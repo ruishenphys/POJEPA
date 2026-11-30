@@ -476,7 +476,7 @@ def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seed
 
 
 # ---------- 统一补训 c3-supp（INV + STAB + SEG，2026-11-30）----------
-# 批号（统一方案 §4.2、§5）：W = 第一波（定上限用，单独一份任务文件）；CO = 第一波两个上限都失败时，等 Jerry 期间先跑的
+# 批号（统一方案 §4.2、§5）：W = 第一波（单独一份任务文件；2026-11-30 晚起不再用来定上限，是不管结构怎么定都要跑的那一小份）；CO = 第一波两个上限都失败时，等 Jerry 期间先跑的
 # “只开上限”full × 3（单独一份文件，命令和第一批里的逐字相同）；1、2 必跑，第一批先跑“只开上限”和互逆 no_cons 6 条（初判关卡），
 # 再跑 2×2 剩下的 9 条；第三批看第一批结果二选一：3a = 分段真值有竞争力
 # （-st1 加种子、TF + 真值），3b = 明显更差（只在卡空着时跑“只开互逆”）。1、2、3a、3b 的上限按第一波定下的 c 出（--cap c）。
@@ -572,9 +572,10 @@ def supp_lines(batches, caps):
     batches = tuple(sorted(batches, key=SUPP_BATCHES.index))
     n, updates = C2["n"], C2["updates"]
     if batches == ("W",):
-        lines = [f"# 统一补训第一波（定上限用）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加 F 谱范数上限 "
+        lines = [f"# 统一补训第一波：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加 F 谱范数上限 "
                  f"{' 和 '.join(caps)} 的 po_jepa_full × 3 场景（种子 1703），另加和上限无关的 TF+一致性 6 条。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。上限按统一方案 §4.1 的规则定，定下后再出其余各批。",
+                 "# 不管 Jerry 最后定哪种结构都要跑（采用限放大结构时它们是对照，否则是主结构的第一批）；跑完等 Jerry 给下一步，不自己往下出。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
                  "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
     elif batches == ("CO",):
         lines = [f"# 统一补训：第一波两个上限都失败、等 Jerry 期间先跑的“只开上限不开互逆”po_jepa_full × 3 场景（上限 {caps[0]}，种子 1703）；"
