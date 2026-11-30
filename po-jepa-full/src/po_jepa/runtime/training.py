@@ -37,7 +37,7 @@ from po_jepa.losses import (LossConfig, _temporal_raw_contract, _temporal_time_c
     jepa_distance, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
-from po_jepa.model import POJEPA
+from po_jepa.model import POJEPA, require_readout_inverse
 
 @dataclass(frozen=True)
 class TrainingBatch:
@@ -666,6 +666,7 @@ def load_training_checkpoint(path: Path, *, expected_sha256: str, model: POJEPA,
     sampling = _sampling(payload["sampling_state"])
     legacy = _check_rng(payload["rng_state"], device)
     model.load_state_dict(payload["model_state"], strict=True)
+    require_readout_inverse(model)   # INV-fix1：读进来的互逆参数也要在有效域内（互逆关时不核）
     optimizer.load_state_dict(payload["optimizer_state"])
     model.train(payload["model_training"])
     random.setstate(payload["rng_state"]["python"])

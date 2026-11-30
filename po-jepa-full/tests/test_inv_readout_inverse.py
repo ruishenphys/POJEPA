@@ -811,9 +811,52 @@ def test_selection_fails_when_the_inverse_leaves_its_float32_domain(v7, monkeypa
     assert record["identity_valid"] is False and record["identity_defect_spectral"] > comparison.INVERSE_IDENTITY_TOLERANCE
     assert any(mark in str(error.value) for mark in runner.DETERMINISTIC_MARKS)
     assert not any(mark in str(error.value) for mark in runner.DIVERGED_MARKS)     # 不算“发散”，状态表里另列
-    monkeypatch.setattr(comparison, "readout_identity_defect", lambda model: float("nan"))   # 量出来不是有限值也算失效
+    import po_jepa.model as model_module
+    monkeypatch.setattr(model_module, "readout_identity_defect", lambda model: float("nan"))   # 量出来不是有限值也算失效
     with pytest.raises(ValueError, match=comparison.INVERSE_LOST_MARK):
         comparison.require_readout_inverse(good)
+
+
+def widen_scales(model, width=12.):
+    with torch.no_grad():
+        model.p_in.log_scale.copy_(torch.linspace(-width, width, model.p_in.log_scale.numel()))
+    return model
+
+
+def test_checkpoint_loaders_refuse_an_inverse_outside_its_float32_domain(tmp_path, monkeypatch):
+    """Codex INV1-fix1：读检查点的两条路径也核有效域。同版读（training.load_training_checkpoint：续训、评测）和跨版本读
+    （addon.v7load.load_v7_selected，--cross-version）：有效域内照常读入，有限但超域的互逆参数读进来就报错（带确定性失败标记），
+    互逆关的模型不核。"""
+    from test_training import e06_provenance
+    import test_addon_v7load as cross
+    from po_jepa.model import INVERSE_LOST_MARK
+    cfg = config()
+    def saved(model, name):
+        path = tmp_path/name
+        digest = training.save_training_checkpoint(path, model=model, optimizer=training.make_optimizer(model), loss_config=cfg,
+            condition="full", completed_steps=0, sampling_state=dict(kind="explicit_prepared_batches", next_batch_index=0,
+                query_generator_state=torch.Generator().manual_seed(2703).get_state()), provenance=e06_provenance())
+        return path, digest
+    def load(path, digest, model):
+        return training.load_training_checkpoint(path, expected_sha256=digest, model=model, optimizer=training.make_optimizer(model),
+            loss_config=cfg, condition="full", expected_provenance=e06_provenance())
+    good, bad = perturb(make_model("b")), widen_scales(perturb(make_model("b")))
+    assert load(*saved(good, "good.pt"), make_model("b", seed=4)).completed_steps == 0
+    with pytest.raises(ValueError, match=INVERSE_LOST_MARK):
+        load(*saved(bad, "bad.pt"), make_model("b", seed=4))
+    assert load(*saved(make_model(), "off.pt"), make_model(seed=4)).completed_steps == 0
+    # 跨版本：用 test_addon_v7load 的“已完成任务”造法和替身（选点重建、训练批来源），其余核对是真实代码
+    stubs = cross.stubs.__wrapped__(monkeypatch)
+    for name, trained in (("good", good), ("bad", bad)):
+        job = cross.make_job(tmp_path/f"cross-{name}", "po_jepa_full", cross.po_payload(trained, cfg, 4))
+        target = make_model("b", seed=4)
+        if name == "good":
+            cross.load(job, "po_jepa_full", target, cfg)
+            assert torch.equal(target.p_in.log_scale, good.p_in.log_scale) and target.training is False
+        else:
+            with pytest.raises(ValueError, match=INVERSE_LOST_MARK):
+                cross.load(job, "po_jepa_full", target, cfg)
+    assert len(stubs["selections"]) == 2
 
 
 def test_readout_restart_snapshot_records_errors(v7, monkeypatch, tmp_path):

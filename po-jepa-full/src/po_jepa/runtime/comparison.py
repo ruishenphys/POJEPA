@@ -53,7 +53,8 @@ from po_jepa.losses import (LossConfig, input_scale, TemporalPredictions, Spatia
 
 from po_jepa.metrics import SampleMetric, temporal_composition_defect, spatial_commutation_defect
 
-from po_jepa.model import POJEPA, InverseReadIn, InverseReadOut, inverse_projection_weights
+from po_jepa.model import (POJEPA, InverseReadIn, InverseReadOut, inverse_projection_weights, INVERSE_IDENTITY_TOLERANCE,
+                           INVERSE_LOST_MARK, readout_identity_defect, require_readout_inverse)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -758,28 +759,7 @@ def readout_inverse_on(model) -> bool:
     return isinstance(model, POJEPA) and getattr(model, "readout_inverse", "off") != "off"
 
 RESTART_DURATIONS = (1., 2., 4., 8.)   # INV：验证点上核一次 raw 重启的时长（第一条验证轨迹，起点 0）
-# INV-fix1（Codex INV1 第 1 条）：互逆的有效域。精确算术里 W_in W_out = I 恒成立，但前向用的是转回 float32 的两个矩阵，
-# 尺度 S 各分量差得越远，舍入误差被放大得越多（约按 S_i/S_j）：log S 分布在 ±4 内时 ‖W_in W_out − I‖₂ ≈ 3e-5，±5 时 2e-4，
-# ±10 时 O(1)（E=1408、d=64 实测）。重启失真的相对大小不超过 ‖W_in W_out − I‖₂，所以每个验证点核一次，超过这个门槛就让训练
-# 失败（不存这个检查点、不参与选点），验证点目录里的 readout_restart.json 留作证据。不开互逆时这个量是 0.1～1 的量级。
-INVERSE_IDENTITY_TOLERANCE = 1e-4
-INVERSE_LOST_MARK = "读入读出互逆精度失效"      # tools/run_jobs.py 的 DETERMINISTIC_MARKS 认这几个字：确定性失败，不自动续训
-
-def readout_identity_defect(model) -> float:
-    """实际前向用的 float32 有效矩阵的合成 W_in W_out 离 I 多远：‖W_in W_out − I‖₂，在 CPU 上用 float64 算。"""
-    with torch.no_grad():
-        w_in, w_out = (w.detach().to(device="cpu", dtype=torch.float64) for w in model.projection_weights())
-        return _spectral_norm(w_in@w_out-torch.eye(w_in.shape[0], dtype=torch.float64))
-
-def require_readout_inverse(model) -> float:
-    """INV-fix1：互逆开时，有效矩阵的合成离 I 超过 INVERSE_IDENTITY_TOLERANCE（或不是有限值）就报错；返回这个量。"""
-    defect = readout_identity_defect(model)
-    if not math.isfinite(defect) or defect > INVERSE_IDENTITY_TOLERANCE:
-        scale = getattr(model.p_in, "log_scale", None)
-        spread = "" if scale is None else f"；log S 的范围 [{scale.min().item():.3g}, {scale.max().item():.3g}]"
-        raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ = {defect:.3e}，超过门槛 "
-                         f"{INVERSE_IDENTITY_TOLERANCE:g}{spread}（重启失真不再可忽略；证据见本验证点的 readout_restart.json）")
-    return defect
+# INV-fix1：互逆的有效域判定在 po_jepa.model（训练选点、同版续训/评测读检查点、跨版本读检查点三处共用）
 
 def readout_restart_snapshot(model, features, device):
     """INV：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/readout_restart.json。
