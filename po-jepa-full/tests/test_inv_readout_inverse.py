@@ -901,3 +901,14 @@ def test_c3_supp_options_are_checked(capsys):
     assert jobs.main(["--stage", "c3-supp", "--batches", "1,3b"]) == 0
     out = capsys.readouterr().out
     assert "B3b-D" in out and "B2-D" not in out and "B3b-C" in out
+
+
+def test_c3_supp_parallel_test_matches_select_the_main_training(tmp_path):
+    """GPU_TASKS.md §8l 第 2 步：四个 --match 在第 1、2 批和带第三批的任务文件里都恰好选中 DW 互逆 + 上限 1 的 full 种子 1703。"""
+    parallel = load_module(TOOLS/"parallel_test.py", "parallel_test_inv")
+    matches = [" --system double_well ", " --condition po_jepa_full ", " --seed 1703 ", "dyadic-invb-K16c-sn1/double_well/"]
+    for batches in (("1",), ("1", "2"), ALL_A, ALL_B):
+        path = tmp_path/f"jobs-{'-'.join(batches)}.txt"
+        path.write_text("\n".join(jobs.job_lines("c3-supp", supp_batches=batches))+"\n", encoding="utf-8")
+        argv = parallel.pick_command(path, matches)
+        assert arg(argv, "--output") == f"{INVB}/double_well/seed1703/po_jepa_full" and arg(argv, "--readout-inverse") == "b"

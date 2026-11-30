@@ -59,9 +59,9 @@
       "target": "src/po_jepa/losses.py",
       "sha256": "8b6b33763d6679b4b8407f1a5b088252e9e0f23b7b2d251235fc9105fcb95a43",
       "operation": "v4_modified",
-      "candidate_sha256": "613d60deb81babf47758d8a11ab4a6525f937bfa66145e1d609fd1c813a2055d",
+      "candidate_sha256": "f8ffe311b22021e4bc99f04ef948fc6c4c8953d7eff819748d8a9838ceab791a",
       "comment_cleanup_baseline_sha256": "8b6b33763d6679b4b8407f1a5b088252e9e0f23b7b2d251235fc9105fcb95a43",
-      "executable_ast_sha256": "74527d88567ea9d73a1614734edf07a3daedd0ea7ba70c7e846bbaf174c10777",
+      "executable_ast_sha256": "64bb99555efd834225434da46169e42afc5c2688512b7eff211bda1788458c8f",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "8feee95bc41b9e519c7c491084ebbd7755aea1a9f1bb763a333fa1e37e681a36",
       "v7_previous_candidate_sha256": "8feee95bc41b9e519c7c491084ebbd7755aea1a9f1bb763a333fa1e37e681a36"
@@ -81,9 +81,9 @@
       "target": "src/po_jepa/model.py",
       "sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
       "operation": "v4_modified",
-      "candidate_sha256": "e13e8540e0f4857e17b6465b74303b39c9aeb54f8d865236100d4339cce37a95",
+      "candidate_sha256": "3d9cf4098d77e210f5a8a1e3d96b18a2bb32dbf21cfb63578bcb00fd34ace879",
       "comment_cleanup_baseline_sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
-      "executable_ast_sha256": "1d9ddff95019ef2959aa388eaed15f92bd63793dddcd328a28ac51353c0620ac",
+      "executable_ast_sha256": "b18850d9c03410ebcce98d612fd1b2e9256303ff11ff417ebd910b074bfd658e",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3",
       "v7_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3"
@@ -155,9 +155,9 @@
         "validation_cost"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "58d9e55501b50f57456e90551670257946feca59ce359b46c7d730945a4d0d97",
+      "candidate_sha256": "2a55e045cf56924cdd9735973451980b4754852095eda0440fe3359ebdae3b7d",
       "comment_cleanup_baseline_sha256": "73c0f7c521b3eec1fd92a6f55d705e722e3eacb79d17f0606b3dd1c09f946b61",
-      "executable_ast_sha256": "32d8679d67466c343e209c77ea87bb2bb317c662c85d813a7bb8816be4f1f7ea",
+      "executable_ast_sha256": "ae40fd1c7e7dba2e4371c2cdc6fd5d0d29c4e052ea11270bd199a256f375065a",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99",
       "v7_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99"
@@ -219,10 +219,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "3eb0704e34c3a95f23a8031cdafe3ad9f1cdd71bdd95806678b40db610471481",
+      "candidate_sha256": "c0f35a278a96ec2d83ac1e526b82d3b587f54c97ee7310de4a2e5df30bc695cd",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "5fa88cc91f7d3d9b0aadfa38eafaa57823ac6a432f76c2f4ee5e22a1ff29d216",
+      "executable_ast_sha256": "b89b2591c78218beb3de512fe825740264dd9e663908c8ee1b05769298b39cc9",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -310,9 +310,9 @@
         "make_query_sequence"
       ],
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "0e7d9ecf3cd8bc467aadc09cf64f473efcee8d9d9e5c8b0eb8c9dfebd84f79ca",
+      "candidate_sha256": "f6d1bce346c08a3d112416617dbed49d3c8d4caea9f581e7073860275f9962bd",
       "comment_cleanup_baseline_sha256": "a928dd40160f5320ad6e7c1ac1eea5730b4bfe97ca8f9acd43e3b6529457995d",
-      "executable_ast_sha256": "71d47e9bf4b1076e441423b52af205893d28009bdf7ee2ce729a2d10b0a315cb",
+      "executable_ast_sha256": "32e06b66c03798011fd2b39564461ee69cb48e0ea26ad75db62ab44f895d8f4b",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v7_previous_candidate_sha256": "45766ed237f938be7388ae4fd0d7239cb8e8cff00b20bfbf6f3da0547caa9af9"
     },
@@ -374,9 +374,9 @@
         "train_step"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "355ecacb207b8ad9856a471afe6a1c240a2abbbb09a979ea2b63fc4da26d70c8",
+      "candidate_sha256": "aea274412a1616ba52d5f9e0b3e7f57d5826359d1ad35c9f442c628b19fad5fb",
       "comment_cleanup_baseline_sha256": "0ef052987ce4034221c4f6f8956b08ab06999757349352e7b51a848e8027b444",
-      "executable_ast_sha256": "6e62c51ca1154785d2d8db04107b12931e53451a57412bcff059c78fd7cffb31",
+      "executable_ast_sha256": "31eb4c94274a3c07e1ad4e2c248e21faa3b7400990d8bb8db5cac511fab801a4",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71",
       "v7_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71"
@@ -387,9 +387,9 @@
       "sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "42329918743e12373af4b33ce347790b4528132a3a8f3b20c1393e0b4fde8e2d",
+      "candidate_sha256": "41b01c3e748fdf67a997eb408ddd00e6f53789ca7686091687a95fdfd061bb5b",
       "comment_cleanup_baseline_sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
-      "executable_ast_sha256": "2704fca15582934a5334153baec31037ec73dec298f695f31e7cecddcbf875f6",
+      "executable_ast_sha256": "788b541dc2c9279bad127ee7b15cdc49702f107976c5ffa78a052b601ab60db3",
       "prior_operation": "existing_v3_runtime",
       "v4_previous_candidate_sha256": "4ebdda70a82b8a8bf63d6a7d0d1d1c8165040f89ec5a4e11516b63a059783418",
       "v7_previous_candidate_sha256": "0f28f0bd0fb535dc8231e8ae5ac0c12fd9bf8500f4c31d27f4e6659ab1b059df"

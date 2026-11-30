@@ -661,6 +661,8 @@ python $TOOL pack results-small-validation/segment-check logs-addon/jobs-segment
 
 ## 8k. G17: C-3 stabilization retrain (`c3-stab` job file)
 
+> **Superseded by G18 (§8l, 2026-11-30).** If the `c3-stab` job file has not been started, do not start it: go to §8l, which has its own copy of the 3-jobs-per-card test. If it is already running, let it finish and send it back as described below.
+
 This one **trains** (6 runs, more if the parallel test passes). Background: `K16c` (16 modes plus the kept complement) is the main structure (Jerry, 2026-11-30), but its `po_jepa_full` diverged in C-3 batch 1 and again in G15 (dyadic + Xavier). On the returned checkpoints one pass of the predictor amplifies small input differences by one to two orders of magnitude (local Jacobian gain 14–730 over one period), and the consistency loss chains several passes. Most of that gain disappears when the nonlinear term F is switched off (the spectral norms of its linear maps grow during training: the attention value map starts at 1.9, the residual MLP reaches 2–14); the rest comes from the read-in/read-out pair and the rates A. That this amplification is what makes the training diverge is the working hypothesis, and this retrain is its test. The change caps the spectral norm of the five linear maps of F that read the state at `c = 1` (`--spectral-cap 1`; a map below the cap is left untouched). This retrain checks three things: no divergence, short-horizon direct prediction not worse than `po_jepa_no_consistency`, and the 12-period rollout not worse than before. The cap does not prove stability (applied after the fact to those checkpoints it cuts the gain to about a quarter, not to 1), so a run **may still diverge**: that is a result, not a hardware problem.
 
 | Setting | Value |
@@ -770,7 +772,7 @@ python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 results-sma
 
 ## 8l. G18: unified retrain (`c3-supp` job file, 34 training runs in 2 batches, then 11 or 3 more)
 
-This one **trains**, and it **replaces the training part of G17** (§8k): if the `c3-stab` job file has not been started, do not start it; step 0 of §8k (the 3-jobs-per-card test) is still wanted and decides `--per-gpu` below. Background (Jerry, 2026-11-30): two structural changes go in together on the main structure `K16c`, and one training option is tested next to them.
+This one **trains**, and it **replaces G17** (§8k): if the `c3-stab` job file has not been started, do not start it. Background (Jerry, 2026-11-30): two structural changes go in together on the main structure `K16c`, and one training option is tested next to them.
 
 - **Readout inverse** (`--readout-inverse b`, new): the read-in and read-out matrices are tied so that reading a prediction back in loses nothing (`W_in W_out = I` exactly, by construction). This removes the "restart distortion" between segments of a rollout.
 - **Spectral-norm cap 1** on the nonlinear term F (`--spectral-cap 1`, from G17).
@@ -778,7 +780,7 @@ This one **trains**, and it **replaces the training part of G17** (§8k): if the
 
 A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun).
 
-**Speed rule first.** Use `--per-gpu 3` only if §8k step 0 printed `RESULT: PARALLEL OK`. If it printed `ONE JOB PER CARD` (or was not run), use `--per-gpu 1` and run **only batch 1**, then ask Jerry before batches 2 and 3.
+**Speed rule.** Step 2 below tests whether one card can run 3 of these trainings at once. Use `--per-gpu 3` only if it prints `RESULT: PARALLEL OK`. Otherwise use `--per-gpu 1`, run **only batch 1**, and ask Jerry before batch 2.
 
 | Batch | Training runs | What it is for | When |
 |---|---|---|---|
@@ -791,7 +793,7 @@ All runs: 2,000 trajectories × 10,000 updates, dyadic temporal partition, 16 mo
 
 New output: every validation point also writes `validations/<step>/readout_restart.json` (how far `W_in W_out` is from the identity, the sizes of the read-in and read-out matrices, and the measured restart error; read-only, it does not affect checkpoint selection), next to `stability.json` from G17.
 
-### Step 1: pull, generate and run batches 1 and 2
+### Step 1: pull, generate the job file, calibrate
 
 ```bash
 cd $WORK/full-model
@@ -800,10 +802,29 @@ git checkout full-model && git pull --ff-only origin full-model     # only after
 cd po-jepa-full
 ls configs/calibration/addon/{advection_diffusion,double_well,van_der_pol}-2000-u10000~dyadic~zeroinit.yaml   # must list 3 files
 python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 > jobs-sv-c3-supp.txt
-python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --only B1-C      # calibration and checks only: 6 + 2 commands
 ```
 
-With `--per-gpu 1` (speed rule above), or if the `ls` line does not list 3 files, generate only batch 1 (`--batches 1` instead of `--batches 1,2`) and tell Jerry. The file has 84 commands, in sections `B1-C` (8 calibrations and checks), `B1-D` (18 training runs), `B1-D2` (3 equal-step comparisons), `B1-R3` (20 readouts), `B1-G9` (10 shrinkage checks), `B1-E` (3 summaries), then `B2-D` (16), `B2-D2` (4), `B2-E` (2). Sections run one after the other. One training run took about 4.4 hours on its own card in G15 *(est. similar here)*; with 3 per card, batch 1 needs 3 rounds of 6 *(est. ~15 hours)*, batch 2 another 3 rounds.
+If the `ls` line does not list 3 files, generate only batch 1 (`--batches 1` instead of `--batches 1,2`) and tell Jerry (batch 2 has `transformer_consistency` runs that need these C-2 add-on calibrations). The file has 84 commands, in sections `B1-C` (8 calibrations and checks), `B1-D` (18 training runs), `B1-D2` (3 equal-step comparisons), `B1-R3` (20 readouts), `B1-G9` (10 shrinkage checks), `B1-E` (3 summaries), then `B2-D` (16), `B2-D2` (4), `B2-E` (2). This step runs only `B1-C`. A failure there stops the file: send the logs first.
+
+### Step 2: can one card run 3 jobs at once? (~25 minutes)
+
+Same tool and same reading of its output as §8k step 2, on the main training of this file (`double_well`, readout inverse + cap 1, `po_jepa_full`, seed 1703). The four `--match` strings select exactly that one command:
+
+```bash
+python tools/parallel_test.py run jobs-sv-c3-supp.txt --match ' --system double_well ' --match ' --condition po_jepa_full ' \
+    --match ' --seed 1703 ' --match 'dyadic-invb-K16c-sn1/double_well/' --dir ../../tmp-parallel-test-supp --gpus 0,1 --per-gpu 3
+```
+
+Send the printed lines to Jerry (also in `tmp-parallel-test-supp/report.txt`). The last line decides step 3: `RESULT: PARALLEL OK -> use --per-gpu 3` (run batches 1 and 2), `RESULT: ONE JOB PER CARD -> use --per-gpu 1` (regenerate with `--batches 1` and run only that), `RESULT: TEST FAILED -> ...` (do not start step 3; send the output and `tmp-parallel-test-supp/*.log`). If the copies stay behind after a closed terminal: `python tools/parallel_test.py stop --dir ../../tmp-parallel-test-supp`.
+
+### Step 3: run batches 1 and 2
+
+```bash
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 2
+```
+
+Sections run one after the other; `B1-C` is skipped (done in step 1). One training run took about 4.4 hours on its own card in G15 *(est. similar here)*; with 3 per card, batch 1 needs 3 rounds of 6 *(est. ~15 hours)*, batch 2 another 3 rounds. A diverged training is handled as in §8k: the other lines go on, the lines that read it are skipped, nothing is rerun.
 
 **Early look (please do this).** When the batch-1 trainings pass update 1,000, and again at update 2,500, send Jerry the small status table (a few KB, read-only, can run while training):
 
@@ -826,7 +847,7 @@ python $TOOL pack results-small-validation/c3-supp logs-addon/jobs-sv-c3-supp \
 
 Do not wait for batch 2 before sending the batch-1 pack (the summaries of batch 1 are in `summary-B1` under each result folder).
 
-### Step 2 (only when Jerry says so): batch 3a or 3b
+### Step 4 (only when Jerry says so): batch 3a or 3b
 
 Jerry tells you which one. Use exactly one of the two lines:
 

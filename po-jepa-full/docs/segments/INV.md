@@ -1,6 +1,6 @@
 # INV 读入读出互逆（方案一）+ SEG 分段真值监督开关 + 统一补训任务表
 
-2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5，按 Codex UP1 修订过）把分段真值监督开关和一轮补训（Jerry 14:33 选全套）并进同一个分支 · 开工时 full-model 是 735cedf（STAB 合入后）· 分支 `seg/INV-readout-inverse`
+2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5，按 Codex UP1 修订过）把分段真值监督开关和一轮补训（Jerry 14:33 选全套）并进同一个分支 · 基于稳定化分支 seg/STAB-spectral-cap 的头 f69e33f（STAB 还没合入 full-model）· 分支 `seg/INV-readout-inverse`
 
 这份文件是本段的说明和验收单，审核 agent 按 §6 逐条核对。设计推导在项目文件 `eval-protocol/2026-11-30_lossless-consistency-design.md`。
 
@@ -31,7 +31,7 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 | 变体记录 | 非默认时变体 dict 多 `readout_inverse` / `segment_truth`（字符串）。互逆改前向，进标定文件名（`~inva` / `~invb`，接在 `~sn..` 后面），要重新标定 λ；分段真值只改目标式，和 G14 的权重缩放同一写法，不进标定文件名（λ 沿用同一变体不加它时的标定），汇总分组接 `~st1`、结果目录名接 `-st1`；`calibrate`、`calibrate-addon`、`check-addon`、`sweep`、`equal-step` 一律拒绝 |
 | 检查点 | `model_config.projection.readout_inverse`（off 时不写）、`loss_config.segment_truth_weight`（0 时不写）；三种互逆、加不加真值的检查点互相读不进来 |
 | 观测 | 互逆或稳定化打开时，每个验证点写 `validations/<步>/readout_restart.json`（`readout_restart_snapshot_v1`）：实际 float32 有效矩阵的 ‖M − I‖（最大元、谱范数）、σ(W_in)、σ(W_out) 及乘积；互逆时 basis V 的 σ_min、σ_max、条件数、‖V‖_F（UP1 第 7、9 条：符号翻正只在 V 列满秩时连续；V 的整体尺度冗余、Adam 下会漂），U 的正交误差、S 的最小/最大/条件数、(I − UUᵀ)G 的谱范数和 F 范数；第一条验证轨迹起点 0、时长 1/2/4/8 上一次 raw 重启的相对误差 ‖P_in(Φ_τ(Z)) − (X_0 + Y_τ − Y_0)‖/‖Y_τ − Y_0‖。只读，不参与选点；出错只记 `error` |
-| 默认 | 两项都关：p_in/p_out 仍是 nn.Linear，前向、梯度、随机数、参数名、检查点键、`job.json`、预登记、标定文件名逐位或逐键不变（和 735cedf 的训练一步、前向、随机数状态逐位对照过） |
+| 默认 | 两项都关：p_in/p_out 仍是 nn.Linear，前向、梯度、随机数、参数名、检查点键、`job.json`、预登记、标定文件名逐位或逐键不变（和 f69e33f 的训练一步、前向、随机数状态逐位对照过） |
 
 ## 3. 改动
 
@@ -79,7 +79,7 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 1. 参数化：W_in W_out = I 在 float64 精确、float32 在 1e-6 内；U 的符号翻正是否让 U 在枢轴过零时连续；梯度是否经 QR 正确传回 A、s、G（gradcheck）；秩亏时是否报错。
 2. 初始化：随机数消耗、动力学参数与 off 逐位相同；A、S、G、偏置的初值；参数名和数量（b = off + 64，a = off − 64E）。
 3. 重启：(a)(b) 开时 K16c 与 K 取满下 ‖P_in(Φ_τ(Z)) − Y_τ‖/‖Y_τ − Y_0‖ 在 1e-5 内，关时不为零；一次 Φ 的两次读出用同一个 W_out；读出次数（hook 计数）不变。
-4. 默认关闭时：前向、梯度、随机数、参数名、检查点键、`job.json`、预登记、标定文件名是否与 735cedf 逐位或逐键相同。
+4. 默认关闭时：前向、梯度、随机数、参数名、检查点键、`job.json`、预登记、标定文件名是否与 f69e33f 逐位或逐键相同。
 5. 变体管线：环境变量 → `v7_variant` → `load_protocol` → 模型和损失配置 → 检查点快照；后缀和标签在 `checks`、`summarize_v7`、`summarize_small_validation`、任务表四处一致；`_job_env` 还原后评测工具建出的模型带互逆、损失带 β；不同取法、加不加真值的检查点互相读不进来；`resume` 后仍带两项。
 6. 分段真值：只在三个条件上可建；标定类命令全部拒绝（`run.py` 和子进程两层）；总目标 = 原 total + w(s)·β·L_seg；日志键；TF 一致性用的是 generic 支路的同一个 composed；space_only + β = 1 与 rollout_sup λ_r = 1 等价。
 7. `readout_restart_snapshot` 只读（参数、梯度、模式、全局随机数），值和独立算法一致，出错只记录。
@@ -88,4 +88,4 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 
 ## 7. 验证记录
 
-级别 CPU（没有 GPU 试跑）。新测试 59 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 735cedf 逐位对照：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。
+级别 CPU（没有 GPU 试跑）。新测试 60 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 f69e33f 逐位对照：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。
