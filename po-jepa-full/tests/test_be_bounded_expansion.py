@@ -157,6 +157,16 @@ def test_caps_hold_exactly_and_leave_small_maps_alone(mode):
             assert torch.allclose(used.double(), raw.detach().double()*cap/exact, rtol=1e-6, atol=0), name
     c_b = math.sqrt(.05/BOUND/1.1)
     assert caps == (1., .7, .3, 1/1.1, c_b, c_b)+((1., 1.) if mode == "content" else ())
+    # 每个矩阵都放到上限之上（Codex BEcode1：残差输出原来 σ ≈ 0.016，乘 30 还在上限内，没走到缩放那一支）
+    with torch.no_grad():
+        for raw, cap in zip(dynamics.bounded_maps()[0], caps):
+            raw.mul_(3*cap/torch.linalg.matrix_norm(raw.detach().double(), 2).item())
+    weights = dynamics.bounded_weights()
+    assert all(s > 2.9*c for s, c in zip(weights.sigma.tolist(), caps))
+    effective = [weights.value, weights.residual_y, weights.residual_x, weights.residual_out, weights.b_first, weights.b_second]
+    effective += [weights.query, weights.key] if mode == "content" else []
+    for used, cap in zip(effective, caps):
+        assert torch.linalg.matrix_norm(used.detach().double(), 2).item() == pytest.approx(cap, rel=1e-6)
     assert 1.1*caps[3]*(caps[1]+caps[2]) == pytest.approx(1.)                  # 残差网络对 (y, x) 的 Lipschitz 常数 ≤ 1
     assert 1.1*c_b*c_b*BOUND == pytest.approx(.05)                             # B 通路 c_B·|a|_max = action_path_budget
 
@@ -291,11 +301,20 @@ def test_action_norm_guard():
         model.dynamics.token_forcing(coefficients, torch.tensor([[.5, -.5], [0., .7]]), query.dynamics)    # 正好在界上
         with pytest.raises(ValueError, match="action_norm_bound"):
             model.dynamics.token_forcing(coefficients, torch.tensor([[.5, .5001], [0., 0.]]), query.dynamics)
+        # BE-fix1（Codex BEcode1 P3）：完整积分路径也拦（以前用了不存在的字段名，这一段从没执行）
+        # 仿真协议的逐通道范围 [−0.5, 0.5] 本来就让 |a| ≤ √0.5；这里换一个更宽的协议（±1），让超界的动作通过动作段的校验、
+        # 真正走到积分里的这道检查
+        from po_jepa.actions import ControlSpec
+        wide = ControlSpec(2, .25, ("u_x", "u_y"), ("p/s", "p/s"), (-1., -1.), (1., 1.), (1., 1.), (0., 0.), "BE test")
         controls = make_controls([1., 2.])
-        controls = replace(controls, values=controls.values*1.5) if hasattr(controls, "values") else controls
-        if hasattr(controls, "values"):
-            with pytest.raises(ValueError, match="action_norm_bound"):
-                model(make_z(2), controls, durations(1., 2.), GRID)
+        finite = torch.isfinite(controls.u_values)
+        inside = replace(controls, control_spec=wide,
+                         u_values=torch.where(finite, torch.full_like(controls.u_values, .5), controls.u_values))
+        model(make_z(2), inside, durations(1., 2.), GRID)                     # |a| = √0.5，正好在界上
+        outside = replace(controls, control_spec=wide,
+                          u_values=torch.where(finite, torch.full_like(controls.u_values, .6), controls.u_values))
+        with pytest.raises(ValueError, match="action_norm_bound"):
+            model(make_z(2), outside, durations(1., 2.), GRID)
 
 
 # ---------- 5. 潜在增益（命题 1、2） ----------
@@ -485,16 +504,17 @@ def test_variant_protocol_calibration_and_model(v7, monkeypatch, bounded, struct
     assert checks.v7_calibration_path().name == f"double_well-2000-u10000~dyadic~K16c~invb~{bounded}.yaml"
     dynamics = checks.load_protocol()["model"]["dynamics"]
     assert dynamics["bounded_expansion"] == structure and dynamics["action_norm_bound"] == pytest.approx(BOUND, abs=1e-15)
+    assert checks.BOUNDED_EXPANSION_CONDITIONS == ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only",
+                                                   "po_jepa_space_only")
     for condition in checks.BOUNDED_EXPANSION_CONDITIONS:
-        if condition == "po_jepa_rollout_sup":
-            continue
         model, _ = comparison.build_condition(condition, CPU)
         assert model.dynamics.config.bounded_expansion == structure and comparison.bounded_expansion_on(model)
         assert sum(p.numel() for p in model.parameters()) == count
         training._parameters(model)
     # 容量对齐（1% 容差）照旧：同宽 TF 228,064；不参与计算的参数单独记（BE：Q、K 和 g 的 64 列 12,288；BE-c：4,096）
     assert abs(228_064-count)/count < .01
-    for condition in ("transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
+    # BE-fix1（Codex BEcode1 P2）：rollout_sup 要补跑标定，BE 下补跑标定被拒绝，所以在建条件时就拒绝
+    for condition in ("po_jepa_rollout_sup", "transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
         with pytest.raises(ValueError, match="限放大结构"):
             comparison.build_condition(condition, CPU)
     checks.require_variant_allowed(None, "calibrate")
@@ -571,6 +591,7 @@ def test_run_py_passes_and_checks_the_flag(monkeypatch, tmp_path):
     n = len(seen)
     for argv in (["calibrate-addon", *common, *structure, "--bounded-expansion", "be"],
                  ["run", *common, *structure, "--bounded-expansion", "be", "--condition", "transformer_consistency", "--seed", "1703"],
+                 ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "po_jepa_rollout_sup", "--seed", "1703"],
                  ["calibrate", *common, *structure, "--bounded-expansion", "on"]):
         with pytest.raises(SystemExit):
             run.main([*argv, "--output", str(tmp_path/"bad")])
@@ -608,8 +629,16 @@ def test_snapshot_is_read_only_and_records_the_three_gains(mode):
         assert record["latent_fd_gain"] == pytest.approx(record["latent_gain"], rel=2e-2)
     assert record["corollary1_bound"][0] >= record["latent_bound"][0] and record["scale_condition"] > 1
     assert record["free_perpendicular_spectral"] > 0 and not record["graph_flagged"]
-    gain, _ = latent_gain(model, z, controls, duration)
+    flow, x = comparison.latent_flow(model, z, controls, duration, GRID)
+    frozen, _ = comparison.frozen_routing(model, flow, x)
+    gain = comparison._jacobian_lanczos(frozen, x, comparison.STABILITY_POWER_ITERATIONS, {})[0]
     assert record["latent_gain"] == pytest.approx(gain.tolist(), rel=1e-6)
+    assert record["latent_gain_routing"] == "frozen_on_reference_trajectory"
+    if mode == "content":                    # 连接随状态变的那一个另记，不和界比
+        feedback = comparison._jacobian_lanczos(flow, x, comparison.STABILITY_POWER_ITERATIONS, {})[0]
+        assert record["latent_gain_content_feedback"] == pytest.approx(feedback.tolist(), rel=1e-6)
+    else:
+        assert "latent_gain_content_feedback" not in record
     assert all(m.training for m in model.modules())
 
 
@@ -690,3 +719,102 @@ def test_lanczos_residual_matches_the_independent_one():
         assert details["relative_residual"] == pytest.approx(independent.tolist(), rel=1e-3, abs=1e-7)
         assert min(details["relative_residual"]) > 1e-4 and details["stop_reason"] == "limit" and not details["converged"]
         assert details["iterations"] == steps and gain.max().item() < 1.0554
+
+
+
+# ---------- 11. BE-fix1（Codex BEcode1）：content 的潜在增益要固定连接；零输入的快照 ----------
+
+def content_counterexample():
+    """Codex BEcode1 P1 的反例（NumPy 独立实现，这里用模型复现）：只用 2 个通道，4 个 token 向量各重复 16 次，
+    Q̄ = K̄ 读 y、x 的这两个通道各 1/√2，V̄ = I，θ → 1，β → 2，阻尼 → 0，B 和残差输出为 0，位置偏置为 0，r = N。"""
+    model = make_be("content", top_r=64)
+    d = model.dynamics
+    with torch.no_grad():
+        for head in (d.gamma_head, d.omega_head):
+            head.weight.zero_()
+        d.gamma_head.bias.fill_(-60.)
+        d.omega_head.bias.zero_()
+        d.be.gamma0_raw.fill_(-60.)
+        d.be.mix_raw.fill_(20.)
+        d.be.beta_raw.fill_(20.)
+        d.token_v.weight.copy_(torch.eye(64))
+        q = torch.zeros(32, 128)
+        q[0, 0] = q[1, 1] = q[0, 64] = q[1, 65] = 2**-.5
+        d.token_q.weight.copy_(q)
+        d.token_k.weight.copy_(q)
+        for layer in (d.token_b_net[2], d.token_residual_net[2]):
+            layer.weight.zero_()
+            layer.bias.zero_()
+    d._token_pair_bias = lambda _: torch.zeros(64, 64)
+    tokens = torch.tensor([[.1257302211, -.1321048633], [.6404226504, .1049001172], [-.5356693732, .3615950549],
+                           [1.3040000451, .9470809631]])
+    x = torch.zeros(1, 64, 64)
+    x[0, :, :2] = tokens.repeat_interleave(16, 0)
+    controls = make_controls([1.])
+    controls = replace(controls, u_values=torch.where(torch.isfinite(controls.u_values), torch.zeros_like(controls.u_values),
+                                                      controls.u_values))
+    return model, x, controls
+
+
+def test_content_latent_gain_freezes_the_connection():
+    model, x, controls = content_counterexample()
+    flow, _ = comparison.latent_flow(model, make_z(1), controls, durations(1.), GRID)
+    frozen, evaluations = comparison.frozen_routing(model, flow, x)
+    assert evaluations == 4                                                     # 4 步指数欧拉，每步一次 F
+    fixed, details = comparison._jacobian_lanczos(frozen, x, 300, {}), None
+    feedback = comparison._jacobian_lanczos(flow, x, 300, {})[0]
+    assert fixed[0].item() == pytest.approx(1.4491706, rel=1e-5)               # Codex 的 NumPy 读数 1.4491706427
+    assert feedback.item() == pytest.approx(2.3265388, rel=1e-5)               # 2.3265387788
+    assert fixed[0].item() <= step_bound(.45, 1.) < math.exp(.45) < feedback.item()
+    with torch.no_grad():
+        assert torch.equal(frozen(x), flow(x))                                  # 参考点上前向相同，只是雅可比不含 dW̃
+    assert "_routing_tape" not in model.dynamics.__dict__
+
+
+def test_frozen_routing_is_a_no_op_for_position_and_checks_the_evaluation_count():
+    model = perturb(make_be("position"))
+    z, controls, duration = make_z(2), make_controls([1., 2.]), durations(1., 2.)
+    flow, x = comparison.latent_flow(model, z, controls, duration, GRID)
+    frozen, evaluations = comparison.frozen_routing(model, flow, x)
+    assert evaluations > 0
+    a = comparison._jacobian_lanczos(frozen, x, 60, {})[0]
+    b = comparison._jacobian_lanczos(flow, x, 60, {})[0]
+    assert torch.allclose(a, b, rtol=1e-6)
+    short, _ = comparison.latent_flow(model, z, controls, durations(.5, 1.), GRID)
+    for record_flow, run_flow in ((short, flow), (flow, short)):              # 调度不同：形状对不上或条数对不上，都报错
+        with pytest.raises(ValueError, match="frozen routing"):
+            _replay_with(model, record_flow, run_flow, x)
+    assert "_routing_tape" not in model.dynamics.__dict__
+
+
+def _replay_with(model, record_flow, run_flow, x):
+    """用 record_flow 记连接，再用 run_flow 回放（步数不同时必须报错）。"""
+    tape = dict(mode="record", entries=[], position=0)
+    model.dynamics._routing_tape = tape
+    try:
+        with torch.no_grad():
+            record_flow(x)
+        tape["mode"] = "replay"
+        with torch.no_grad():
+            run_flow(x)
+        if tape["position"] != len(tape["entries"]):
+            raise ValueError("frozen routing: fewer right-hand-side evaluations than recorded")
+    finally:
+        del model.dynamics._routing_tape
+
+
+@pytest.mark.parametrize("mode", ["position", "content"])
+def test_zero_input_snapshot_is_strict_json(mode, tmp_path):
+    """Codex BEcode1 P2：零输入时有限差分是 0/0。现在记成 *_error，整份记录能按 allow_nan=False 写盘。"""
+    from po_jepa.runtime import data
+    model = make_be(mode)
+    z = torch.zeros((2, 64, E))
+    record = comparison.bounded_expansion_snapshot(model, z, make_controls([1., 2.]), durations(1., 2.), GRID)
+    data.cache._write_json(tmp_path/"stability.json", dict(bounded_expansion=record))
+    assert "not measurable" in record["finite_difference_error"]
+    assert "latent_fd_gain" not in record and "graph_response" not in record
+    if mode == "content":
+        assert "latent_gain_content_feedback" in record or "latent_gain_content_feedback_error" in record
+    nested = dict(a=float("nan"), b=[1., float("inf")], c=dict(d=[float("nan")], e=2.), f="x")
+    comparison._drop_nonfinite(nested)
+    assert set(nested) == {"a_error", "b_error", "c", "f"} and set(nested["c"]) == {"d_error", "e"}

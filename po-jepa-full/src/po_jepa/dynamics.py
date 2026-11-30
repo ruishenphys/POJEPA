@@ -814,7 +814,21 @@ class ModalDynamics(nn.Module):
         used = rows*column.clamp_min(1.).rsqrt().gather(1, flat).reshape(rows.shape)
         if any(not torch.isfinite(value).all() for value in (total, rows, used)):
             raise ValueError("bounded-expansion routing must be finite")
-        return query, key, scores, total, BoundedRouting(index, rows, column, used)
+        routing = BoundedRouting(index, rows, column, used)
+        tape = self.__dict__.get("_routing_tape")
+        if tape is not None:
+            # BE-fix1（Codex BEcode1 P1）：只给验证点的观测用（runtime.comparison.frozen_routing）。record 依次记下每次 F 的连接
+            # （无梯度），replay 按同样的顺序换成记下的常数连接：content 的界只在连接固定时成立，量潜在增益要固定参考轨迹上的连接
+            if tape["mode"] == "record":
+                tape["entries"].append(BoundedRouting(*(value.detach().clone() for value in (index, rows, column, used))))
+            else:
+                if tape["position"] >= len(tape["entries"]):
+                    raise ValueError("frozen routing: more right-hand-side evaluations than recorded")
+                routing = tape["entries"][tape["position"]]
+                tape["position"] += 1
+                if routing.neighbor_index.shape != index.shape or routing.neighbor_index.device != index.device:
+                    raise ValueError("frozen routing: the replayed connection does not match this evaluation")
+        return query, key, scores, total, routing
 
     def _bounded_nonlinear(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> NonlinearResult:
         """BE：F = (γ₀ + (1 − θ)L)·T_res + θL·T_att（模块说明），返回 [Psi^T F; P_perp F]。

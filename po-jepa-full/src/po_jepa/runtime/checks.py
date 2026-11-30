@@ -124,8 +124,9 @@ SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_c
 BOUNDED_EXPANSION_ENV = "PO_JEPA_BOUNDED_EXPANSION"
 BOUNDED_EXPANSIONS = ("off", "be", "bec")
 BOUNDED_EXPANSION_STRUCTURE = dict(be="position", bec="content")   # 环境变量取值 → DynamicsConfig.bounded_expansion
-BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only",
-                                "po_jepa_rollout_sup")
+# BE-fix1（Codex BEcode1 P2）：不含 po_jepa_rollout_sup。它要补跑标定（calibrate-addon），而补跑标定会建 TF，BE 下被拒绝；
+# 任务表也不用它。要用时另做 BE 专用的补跑标定入口，不能借旧结构的 λ
+BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only")
 # 仿真场景的控制协议：物理范围 [−0.5, 0.5]²、scale 1、offset 0，和 runtime.cache._window_controls 里那一个逐参数相同
 # （cache.py 的源码被锁定，见 tests/test_addon_long_window.py，所以抄在这里，由 tests/test_be_bounded_expansion.py 用 ast 对照）。
 # 由它算模型侧动作的欧氏模长上界 |a|_max = √0.5；BE 的 B 通路上限 c_B = action_path_budget / |a|_max；积分时动作超出它直接报错

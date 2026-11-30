@@ -902,6 +902,7 @@ def stability_snapshot(model, features, device):
     finally:
         for module, mode in modes.items(): module.training = mode
     record["seconds"] = time.perf_counter()-started
+    _drop_nonfinite(record)
     return record
 
 BE_FD_RELATIVE_STEP = 1e-2         # BE：完整映射有限差分的相对步长（设计文档 §7 第 9 条）
@@ -926,13 +927,61 @@ def latent_flow(model, raw, controls, duration, grid):
         return model.synthesize(final, query)
     return flow, query.projected.detach()
 
+def _nonfinite(value) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, tuple)):
+        return any(_nonfinite(item) for item in value)
+    return False
+
+def _drop_nonfinite(record: dict) -> None:
+    """BE-fix1（Codex BEcode1 P2）：stability.json 用 allow_nan=False 写，任何 NaN/inf 都会让写盘报错、训练停下。观测里出现的
+    非有限值逐键换成 <键>_error（嵌套的 dict 逐层处理），观测照记、训练照常。"""
+    for key in list(record):
+        value = record[key]
+        if isinstance(value, dict):
+            _drop_nonfinite(value)
+        elif _nonfinite(value):
+            del record[key]
+            record[key+"_error"] = f"nonfinite value {value!r:.200} (not measurable)"
+
+def frozen_routing(model, flow, x):
+    """BE-fix1（Codex BEcode1 P1）：连接固定在参考轨迹上的潜在映射。
+
+    先无梯度跑一次 flow(x)，依次记下每次 F 的连接（top-r 下标、行权重、列和、列归一后的 w̃，dynamics.bounded_routing 的 record）；
+    返回的函数每次调用都按同样的顺序把连接换成记下的常数（replay），所以它的雅可比不含 dW̃/dY、dW̃/dX，命题 1、2 的
+    “连接固定”前提成立。position 的连接本来就和输入无关，replay 前后相同；content 只有这样才能和 e^{L_tot τ} 比。
+    每次调用前后都核对用掉的条数和记下的一样（积分调度只看时长，和输入无关）。"""
+    dynamics = model.dynamics
+    tape = dict(mode="record", entries=[], position=0)
+    dynamics._routing_tape = tape
+    try:
+        with torch.no_grad():
+            flow(x)
+    finally:
+        del dynamics._routing_tape
+    tape["mode"] = "replay"
+    def frozen(point):
+        tape["position"] = 0
+        dynamics._routing_tape = tape
+        try:
+            result = flow(point)
+        finally:
+            del dynamics._routing_tape
+        if tape["position"] != len(tape["entries"]):
+            raise ValueError("frozen routing: fewer right-hand-side evaluations than recorded")
+        return result
+    return frozen, len(tape["entries"])
+
 def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
     """BE：stability.json 里的 bounded_expansion 一节（只读；各项出错各记各的，不让训练失败）。
 
     - 结构：γ₀、θ、（β）、L、c_B 和 |a|_max、L_tot、各时长的界 e^{L_tot τ}；被限矩阵上限前的 σ 和上限；不参与计算的参数（BE：Q、K；
       两者：条件网络读 g 的 64 列）；起点（Y_0 = X）上的连接：最大列和、每行最大权重的均值和最大值、列归一后 W̃ 的谱范数。
-    - (i) 潜在增益：图谱固定时 X ↦ Y_τ 的自动微分雅可比最大奇异值（潜在坐标里 Golub-Kahan-Lanczos，不经原始空间往返；记前三个 Ritz 值、乘积次数、残差），对 e^{L_tot τ}；
-      超过 e^{L_tot τ}·(1 + 1e-3) 记 latent_bound_exceeded（按命题不该发生）。
+    - (i) 潜在增益：图谱固定、连接也固定在参考轨迹上（frozen_routing）时 X ↦ Y_τ 的自动微分雅可比最大奇异值（潜在坐标里
+      Golub-Kahan-Lanczos，不经原始空间往返；记前三个 Ritz 值、乘积次数、残差），对 e^{L_tot τ}；超过 e^{L_tot τ}·(1 + 1e-3) 记
+      latent_bound_exceeded（按命题不该发生）。content 另记连接随状态变的 latent_gain_content_feedback（含 dW̃/dY、dW̃/dX，
+      没有理论界，只记录；Codex BEcode1 的反例里固定连接 1.449、随状态变 2.327，界 1.568）。
     - (ii) 原始空间：同一节外的 jacobian_gain；这里记 κ(S)、‖G‖、‖(I − UUᵀ)G‖ 和推论 1 的界 max(1, ρ) + ‖(I − UUᵀ)G‖(1 + ρ)，
       ρ = κ(S)·e^{L_tot τ}。
     - (iii) 完整映射（图谱随输入重建）的有限差分，相对步长 1e-2：沿 (i) 的最大方向 v 扰动原始输入 z ± h·W_out v（读入后 X ± h v），
@@ -981,9 +1030,11 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
     direction = {}
     def latent():
         flow, x = latent_flow(model, raw, controls, duration, grid)
+        frozen, evaluations = frozen_routing(model, flow, x)
         details = {}
-        gain, v = _jacobian_lanczos(flow, x, STABILITY_POWER_ITERATIONS, details)
+        gain, v = _jacobian_lanczos(frozen, x, STABILITY_POWER_ITERATIONS, details)
         direction["v"] = v
+        record.update(latent_gain_routing="frozen_on_reference_trajectory", latent_gain_frozen_evaluations=evaluations)
         record.update(latent_gain=gain.tolist(), latent_gain_iterations=details["iterations"],
                       latent_gain_products=details["products"], latent_gain_converged=details["converged"],
                       latent_gain_stop_reason=details["stop_reason"],
@@ -991,6 +1042,13 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                       latent_gain_top_singular_values=details["top_singular_values"],
                       latent_gain_ratio=[g/b for g, b in zip(gain.tolist(), bound)],
                       latent_bound_exceeded=any(g > b*(1+BE_BOUND_SLACK) for g, b in zip(gain.tolist(), bound)))
+    def content_feedback():
+        flow, x = latent_flow(model, raw, controls, duration, grid)
+        details = {}
+        gain, _ = _jacobian_lanczos(flow, x, STABILITY_POWER_ITERATIONS, details)
+        record.update(latent_gain_content_feedback=gain.tolist(), latent_gain_content_feedback_iterations=details["iterations"],
+                      latent_gain_content_feedback_stop_reason=details["stop_reason"],
+                      latent_gain_content_feedback_top_singular_values=details["top_singular_values"])
     def readout():
         with torch.no_grad():
             u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device="cpu", dtype=torch.float64)
@@ -1005,18 +1063,26 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             rho = [kappa*b for b in bound]
             record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular,
                           corollary1_bound=[max(1., r)+perpendicular*(1+r) for r in rho])
+    flat = lambda value: value.flatten(1).norm(dim=1)
+    def resolvable(base, perturbation, what):
+        """BE-fix1（Codex BEcode1 P2）：扰动范数为 0 或在 float32 里分辨不出来时不量（报错进 *_error），不把 0/0 = NaN 记下来。"""
+        if not bool((flat(perturbation) > 0).all()) or bool(((base+perturbation) == base).flatten(1).all(dim=1).any()):
+            raise ValueError(f"{what}: the perturbation is zero or below float32 resolution (e.g. a zero input); not measurable")
+    def latent_finite_difference():
+        if "v" not in direction:
+            raise ValueError("no latent direction (the latent gain was not measured)")
+        with torch.no_grad():
+            _, w_out = model.projection_weights()
+            x = model.project_in(raw)
+            v = direction["v"]
+            step = BE_FD_RELATIVE_STEP*flat(x)[:, None, None]
+            delta = functional.linear(v*step, w_out)
+            resolvable(raw, delta, "latent finite difference")
+            plus = model.project_in(model(raw+delta, controls, duration, grid))
+            minus = model.project_in(model(raw-delta, controls, duration, grid))
+            record["latent_fd_gain"] = (flat(plus-minus)/(2*flat(v*step))).double().cpu().tolist()
     def finite_differences():
         with torch.no_grad():
-            w_in, w_out = model.projection_weights()
-            x = model.project_in(raw)
-            flat = lambda value: value.flatten(1).norm(dim=1)
-            if "v" in direction:
-                v = direction["v"]
-                step = BE_FD_RELATIVE_STEP*flat(x)[:, None, None]
-                delta = functional.linear(v*step, w_out)
-                plus = model.project_in(model(raw+delta, controls, duration, grid))
-                minus = model.project_in(model(raw-delta, controls, duration, grid))
-                record["latent_fd_gain"] = (flat(plus-minus)/(2*flat(v*step))).double().cpu().tolist()
             u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device=raw.device)
             generator = torch.Generator(device="cpu").manual_seed(1)
             base = model(raw, controls, duration, grid)
@@ -1025,13 +1091,18 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 r = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
                 d = r-(r@u)@u.T
                 d = d*(BE_FD_RELATIVE_STEP*flat(raw)/flat(d).clamp_min(1e-30))[:, None, None]
+                resolvable(raw, d, "graph-only response")
                 response = model(raw+d, controls, duration, grid)-base-d
                 worst = torch.maximum(worst, (flat(response)/flat(d)).double().cpu())
             record.update(graph_response=worst.tolist(), graph_flagged=bool((worst > BE_FLAG_GRAPH).any()),
                           fd_relative_step=BE_FD_RELATIVE_STEP)
-    for name, measure in (("structure", structure), ("routing", routing), ("latent_gain", latent), ("readout", readout),
-                          ("finite_difference", finite_differences)):
+    measures = [("structure", structure), ("routing", routing), ("latent_gain", latent)]
+    if config.bounded_expansion == "content":
+        measures.append(("latent_gain_content_feedback", content_feedback))
+    for name, measure in measures+[("readout", readout), ("latent_finite_difference", latent_finite_difference),
+                                   ("finite_difference", finite_differences)]:
         attempt(name, measure)
+    _drop_nonfinite(record)
     record["seconds"] = time.perf_counter()-started
     return record
 

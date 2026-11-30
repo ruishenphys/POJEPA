@@ -35,7 +35,7 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 ## 3. 变体、入口、任务表
 
 - 环境变量 `PO_JEPA_BOUNDED_EXPANSION` 取 off、be、bec；对应 `run.py --bounded-expansion off|be|bec`。标定文件名接 `~be` 或 `~bec`，放在 `~inv<x>` 之后，所以要重新标定 λ。结果根接 `-be` 或 `-bec`。
-- 只能建这五个条件：po_jepa_full、no_consistency、time_only、space_only、rollout_sup。建 TF、Koopman、fixed_fourier 会报错；`run.py` 拒绝 calibrate-addon 和 check-addon。
+- 只能建这四个条件：po_jepa_full、no_consistency、time_only、space_only。建 rollout_sup、TF、Koopman、fixed_fourier 会报错；`run.py` 拒绝 calibrate-addon 和 check-addon。rollout_sup 去掉的原因（Codex BEcode1 P2）：它要补跑标定，补跑标定要建 TF，BE 下被拒绝，标定链不通；任务表也不用它。
 - `c3-supp` 新加两批，各自单独一份任务文件：
   - `--batches WB --cap 1`：BE 的 full × 3 场景；对照是互逆 b 加上限 1 的 full × 3，和 W 的逐字相同；再加 TF 6 条，也和 W 的逐字相同。
   - `--batches WBc`（不写 `--cap`）：BE-c 的 full × 3。
@@ -43,7 +43,8 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 
 ## 4. 观测：三种增益分开记（stability.json 的 `bounded_expansion` 一节）
 
-1. 潜在增益：图谱固定时 X ↦ Y_τ 的雅可比最大奇异值，对 e^{L_tot τ} 验收。超过 (1+1e-3) 倍时记 `latent_bound_exceeded`；按命题这不该发生，出现就先当实现错误或量法错误查。
+1. 潜在增益：图谱固定、连接也固定在参考轨迹上时 X ↦ Y_τ 的雅可比最大奇异值（`comparison.frozen_routing`：先跑一次记下每次 F 的连接，量的时候按同样顺序回放成常数），对 e^{L_tot τ} 验收。超过 (1+1e-3) 倍时记 `latent_bound_exceeded`；按命题这不该发生，出现就先当实现错误或量法错误查。BE-c 另记连接随状态变的 `latent_gain_content_feedback`，它没有理论界，只记录（Codex BEcode1 P1：反例里固定连接 1.449，随状态变 2.327，界 1.568；测试在模型上复现了这两个数）。position 的连接和输入无关，两种量法相同。
+   观测里出现 NaN 或 inf（例如零输入时有限差分是 0/0）时，那一项换成 `<键>_error`，不写非有限值，免得 `allow_nan=False` 的写盘让训练停下（Codex BEcode1 P2）。
 2. 原始空间的 `jacobian_gain`（同一份文件的上一层），另记推论 1 的界。
 3. 完整映射（图谱随输入重建）的有限差分，相对步长 1e-2：一个是潜在坐标里的差商，另一个是图谱单独那一项，超过 10% 时记 `graph_flagged`。这两个读数都没有理论界。
 
@@ -53,7 +54,7 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 
 不参与计算的参数：BE 是 Q、K 加 g 的 64 列，共 12,288 个，占 5.4%；BE-c 是 g 的 64 列，4,096 个。容量对齐照旧：同宽 TF 228,064，BE 227,683，BE-c 227,684，都在 1% 以内。这个口径对 PO 偏保守，要报给 Jerry，由他定。
 
-## 5. 验收单（`tests/test_be_bounded_expansion.py`，47 条）
+## 5. 验收单（`tests/test_be_bounded_expansion.py`，51 条）
 
 | # | 内容 |
 |---|---|
@@ -71,7 +72,7 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 | 12 | 检查点：往返一致；BE、BE-c、关着的三者互相读不进 |
 | 13 | 变体、协议、标定文件名、参数个数；只能建 5 个条件；环境变量校验 |
 | 14 | 汇总标签、`plan_v7._job_env`、`run.py` 的参数和环境一致性 |
-| 15 | 快照只读：参数、.grad、随机数状态、训练模式都不动；三种增益都记下；BE 的有限差分和自动微分相差 2% 以内 |
+| 15 | 快照只读：参数、.grad、随机数状态、训练模式都不动；三种增益都记下；BE 的有限差分和自动微分相差 2% 以内；BE-c 的潜在增益固定连接、随状态变的另记（Codex 反例 1.449 / 2.327 复现）；连接回放的条数、形状对不上时报错；零输入时整份记录能严格写成 JSON |
 | 16 | WB / WBc 任务表：格子、11 个开关、和 W 重合的命令逐字相同、`--cap` 校验；每条命令 `run.py` 都接受，环境变量被污染时拒绝 |
 
 故意改坏 15 处（BE 的数值代码和估计器），15 处都被抓到。第一轮有 1 处没抓到：Lanczos 残差取错分量。为此补了第 9 条里“残差和独立算的相符”这一测试，补上后抓到。
