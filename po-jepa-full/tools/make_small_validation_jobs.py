@@ -27,16 +27,21 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 加种子另出一份任务文件时带 --reuse-calibration（不排标定和检查，沿用第一份的标定，写进同一个结果根）：
       #   python tools/make_small_validation_jobs.py --stage c3-stab --seeds 1704,1705 --conditions po_jepa_full \
       #       --reuse-calibration > jobs-sv-c3-stab-seeds.txt
-  python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 > jobs-sv-c3-supp.txt
-      # 统一补训（Jerry 2026-11-30 定方案一“读入读出互逆”，14:33 决策卡选全套；条件表和分批见
-      # unified-plan/2026-11-30_unified-fix-plan.md §5，UP1 修订版）：全部 K16c、多段切分、10000 步、2000 条、阻尼下限 0。
-      # 第一批 18 条：P1 目标 2×2（互逆 b + 谱范数上限 1，种子 1703，3 场景：space_only、full、space_only + 分段真值、
+  python tools/make_small_validation_jobs.py --stage c3-supp --batches W --cap 1 > jobs-sv-c3-supp-wave.txt
+  python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 --cap 1 > jobs-sv-c3-supp.txt
+      # 统一补训（Jerry 2026-11-30 定方案一“读入读出互逆”，14:33 决策卡选全套；条件表、分批和定上限的规则见
+      # unified-plan/2026-11-30_unified-fix-plan.md §4.1、§5）：全部 K16c、多段切分、10000 步、2000 条、阻尼下限 0。
+      # 先出第一波（--batches W，单独一份任务文件）：互逆 b + 谱范数上限的 full × 3 场景（种子 1703），--cap 1 或 1,0.5
+      #   （0.5 那 3 条要 Jerry 同意加跑），加上和上限无关的 TF+一致性 6 条（DW、VdP × 种子 1703、1704、1705；种子 1703
+      #   用新代码重训，不复用 C-2）。第一波跑完、按统一方案的规则定下上限 c 之后，再用 --cap c 出其余各批：
+      # 第一批 18 条：P1 目标 2×2（互逆 b + 上限 c，种子 1703，3 场景：space_only、full、space_only + 分段真值、
       #   full + 分段真值，另加 no_cons）和“只开上限不开互逆”的 full 3 条；第二批 16 条：full（3 场景）、no_cons（DW、VdP）
-      #   另 2 个种子，TF+一致性（DW、VdP）种子 1703、1704、1705（种子 1703 用新代码重训，不复用 C-2）；第三批等通知、二选一：
+      #   另 2 个种子，和第一波同样的 TF+一致性 6 条；第三批等通知、二选一：
       #   3a（分段真值有竞争力，11 条）= full、space_only 加分段真值另 2 个种子 × DW、VdP，TF+一致性加分段真值 3 场景种子 1703；
       #   3b（明显更差，3 条）= “只开互逆不开上限”的 full。
-      # 默认（不写 --batches）= 1,2。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
-
+      # 第一批的 full × 3、第二批的 TF 6 条、第一批互逆根的标定和第一波里同一上限的命令逐字相同、结果写到同一目录，
+      #   run_jobs 会当成已完成跳过（所以第一批实际新跑 15 条、第二批 10 条）。
+      # c3-supp 必须写 --batches 和 --cap。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -469,18 +474,28 @@ def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seed
 
 
 # ---------- 统一补训 c3-supp（INV + STAB + SEG，2026-11-30）----------
-# 批号（统一方案 §5，UP1 修订版）：1、2 必跑；第三批看第一批结果二选一：3a = 分段真值有竞争力（-st1 加种子、TF + 真值），
-# 3b = 明显更差（只在卡空着时跑“只开互逆”）。
-SUPP_BATCHES = ("1", "2", "3a", "3b")
+# 批号（统一方案 §5）：W = 第一波（定上限用，单独一份任务文件）；1、2 必跑；第三批看第一批结果二选一：3a = 分段真值有竞争力
+# （-st1 加种子、TF + 真值），3b = 明显更差（只在卡空着时跑“只开互逆”）。1、2、3a、3b 的上限按第一波定下的 c 出（--cap c）。
+SUPP_BATCHES = ("W", "1", "2", "3a", "3b")
+SUPP_CAPS = ("1", "0.5")        # 第一波固定有 1，0.5 要 Jerry 同意加跑；其余各批二选一
 SUPP_OUT = f"{OUT}/c3-supp"     # 统一补训的结果根都在这个目录下（各变体一个子目录）
 SUPP_DW_VDP = ("double_well", "van_der_pol")
 SUPP_EXTRA_SEEDS = (1704, 1705)
 # TF 对照沿用 C-2 的变体（dyadic-zero、K=16 截断）：TF 的结构和这几个 PO-JEPA 开关无关，λ 是 C-2 在同一个克隆里标的补跑标定
 # （configs/calibration/addon/<场景>-2000-u10000~dyadic~zeroinit.yaml，不在 git 里）。种子 1703 的 TF-cons 不直接复用 C-2 的检查点：
-# 复用要先过新代码下的等价性核对（统一方案 §5），这里改为在 DW、VdP 上用新代码重训（第二批多 2 条），AD 仍只作参考。
+# 复用要先过新代码下的等价性核对（统一方案 §5），这里改为在 DW、VdP 上用新代码重训，AD 仍只作参考。
 SUPP_TF_FLAGS = "--temporal-partition dyadic --readout-init zero"
-SUPP_A, SUPP_A_ST = ("b", "1", False), ("b", "1", True)     # 主变体：互逆 b + 上限 1；同变体加分段真值
-SUPP_CAP_ONLY, SUPP_INV_ONLY = ("off", "1", False), ("b", "none", False)
+SUPP_INV_ONLY = ("b", "none", False)
+
+
+def supp_main(cap, segment=False):
+    """主变体：互逆 b + 上限 cap；segment=True 是同变体加分段真值。"""
+    return ("b", cap, segment)
+
+
+def supp_cap_only(cap):
+    """“只开上限不开互逆”。"""
+    return ("off", cap, False)
 
 
 def supp_root(inverse, cap, segment) -> str:
@@ -498,50 +513,73 @@ def supp_flags(inverse, cap, segment) -> str:
             + (" --segment-truth 1" if segment else ""))
 
 
-def supp_cells(batch):
-    """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment) 或 "tf" / "tf-st1"（TF 对照）。"""
+def supp_cells(batch, caps):
+    """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment) 或 "tf" / "tf-st1"（TF 对照）。
+    caps：第一波是一到两个上限（先 1 后 0.5），其余各批是定下的那一个。TF 的命令和上限无关，第一波和第二批逐字相同。"""
+    tf = ("tf", "transformer_consistency", (SEED, *SUPP_EXTRA_SEEDS), SUPP_DW_VDP)
+    if batch == "W":     # PO-JEPA 排在前面：run_jobs 按段内顺序（同优先级）派卡，2 卡 × 3 时 6 条 PO-JEPA 先占满
+        return [(supp_main(c), "po_jepa_full", (SEED,), SCENES) for c in caps]+[tf]
+    (cap,) = caps
+    main, main_st = supp_main(cap), supp_main(cap, True)
     if batch == "1":
-        return [(SUPP_A, "po_jepa_no_consistency", (SEED,), SCENES), (SUPP_A, "po_jepa_space_only", (SEED,), SCENES),
-                (SUPP_A, "po_jepa_full", (SEED,), SCENES), (SUPP_A_ST, "po_jepa_space_only", (SEED,), SCENES), (SUPP_A_ST, "po_jepa_full", (SEED,), SCENES),
-                (SUPP_CAP_ONLY, "po_jepa_full", (SEED,), SCENES)]
+        return [(main, "po_jepa_no_consistency", (SEED,), SCENES), (main, "po_jepa_space_only", (SEED,), SCENES),
+                (main, "po_jepa_full", (SEED,), SCENES), (main_st, "po_jepa_space_only", (SEED,), SCENES), (main_st, "po_jepa_full", (SEED,), SCENES),
+                (supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES)]
     if batch == "2":
-        return [(SUPP_A, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), (SUPP_A, "po_jepa_no_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
-                ("tf", "transformer_consistency", (SEED, *SUPP_EXTRA_SEEDS), SUPP_DW_VDP)]
+        return [(main, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), (main, "po_jepa_no_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), tf]
     if batch == "3a":
-        return [(SUPP_A_ST, "po_jepa_full", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), (SUPP_A_ST, "po_jepa_space_only", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
+        return [(main_st, "po_jepa_full", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), (main_st, "po_jepa_space_only", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
                 ("tf-st1", "transformer_consistency", (SEED,), SCENES)]
     return [(SUPP_INV_ONLY, "po_jepa_full", (SEED,), SCENES)]
 
 
-def supp_lines(batches=SUPP_BATCHES):
-    """统一补训的任务文件（Jerry 2026-11-30；GPU_TASKS.md §8l）。段名带批号前缀（B1-C、B1-D …、B3a-D）；run_jobs 按段名、
-    序号和命令记完成，带上后一批重新生成同名任务文件时，前面批次已完成的命令会跳过。
+def supp_lines(batches, caps):
+    """统一补训的任务文件（Jerry 2026-11-30；GPU_TASKS.md §8l）。段名带批号前缀（W-C、B1-C、B1-D …、B3a-D）；run_jobs 按段名、
+    序号和命令记完成，带上后一批重新生成同名任务文件时，前面批次已完成的命令会跳过；另一份任务文件里已经跑完的命令
+    （第一波和其余各批重合的那些），run_jobs 看到结果目录已完成也会跳过。
     标定：每个不带 -st1 的 PO-JEPA 结果根在第一次出现的那一批标一次（3 个场景）并检查一次；-st1 的根不标定，沿用同名不带 -st1
-    根的标定文件（分段真值不进标定文件名），那一份在第一批里已标。TF 两个根用 C-2 克隆里的补跑标定。
+    根的标定文件（分段真值不进标定文件名），那一份在第一批里已标（第一波标过的互逆根，第一批里会跳过）。TF 两个根用 C-2 克隆里的补跑标定。
     读出（R3）和收缩检查（G9）只覆盖 P1（第一批互逆 b 的 2×2 四格和 no_cons）的 DW、VdP。"""
-    batches = tuple(batches)
+    batches, caps = tuple(batches), tuple(caps)
     if not batches or not set(batches) <= set(SUPP_BATCHES) or len(set(batches)) != len(batches):
         raise ValueError(f"--batches 只能是不重复的 {', '.join(SUPP_BATCHES)}")
+    if not caps or not set(caps) <= set(SUPP_CAPS) or len(set(caps)) != len(caps):
+        raise ValueError(f"--cap 只能是 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
+    if "W" in batches:
+        if batches != ("W",):
+            raise ValueError("第一波（W）单独出一份任务文件：上限要等第一波跑完才定，其余各批再用 --cap 出")
+        if "1" not in caps:
+            raise ValueError("第一波必须有上限 1（0.5 是 Jerry 同意加跑的对照）：--cap 1 或 --cap 1,0.5")
+        caps = tuple(sorted(caps, key=SUPP_CAPS.index))       # 先 1 后 0.5：后加 0.5 重新生成时，上限 1 的命令序号不变
+    elif len(caps) != 1:
+        raise ValueError("第一批起只用第一波定下的那一个上限：--cap 1 或 --cap 0.5")
     if {"3a", "3b"} <= set(batches):
         raise ValueError("第三批二选一：3a（分段真值有竞争力）和 3b（只开互逆）不能同时出")
     if {"3a", "3b"} & set(batches) and "1" not in batches:
         raise ValueError("第三批沿用第一批标的 λ：要出第三批也要带第一批（已经跑完的段 run_jobs 会跳过）")
     batches = tuple(sorted(batches, key=SUPP_BATCHES.index))
     n, updates = C2["n"], C2["updates"]
-    lines = [f"# 统一补训（第 {'、'.join(batches)} 批）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
-             "Jerry 2026-11-30 定的方案一（读入读出互逆 b）加最小稳定化（F 谱范数上限 1）；分段真值监督（-st1）是待测的开关，不进主方法。",
-             "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-             "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；第二、三批的 TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
+    if batches == ("W",):
+        lines = [f"# 统一补训第一波（定上限用）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加 F 谱范数上限 "
+                 f"{' 和 '.join(caps)} 的 po_jepa_full × 3 场景（种子 1703），另加和上限无关的 TF+一致性 6 条。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。上限按统一方案 §4.1 的规则定，定下后再出其余各批。",
+                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
+    else:
+        lines = [f"# 统一补训（第 {'、'.join(batches)} 批，上限 {caps[0]}）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
+                 f"Jerry 2026-11-30 定的方案一（读入读出互逆 b）加最小稳定化（F 谱范数上限 {caps[0]}，按第一波定下）；"
+                 "分段真值监督（-st1）是待测的开关，不进主方法。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。和第一波重合的命令（结果已完成）会跳过。",
+                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；第一波已跑完；第二、三批的 TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
     calibrated = set()
     def root_of(variant):
         return f"{SUPP_OUT}/dyadic-zero-tf"+("-st1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_root(*variant)
     def flags_of(variant):
         return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_flags(*variant)
     for batch in batches:
-        part = f"B{batch}"
-        cells = supp_cells(batch)
+        part = "W" if batch == "W" else f"B{batch}"
+        cells = supp_cells(batch, caps)
         bases = list(dict.fromkeys((v[0], v[1], False) for v, *_ in cells if not isinstance(v, str)))
-        bases = [v for v in bases if v not in calibrated and not (v == SUPP_A and batch != "1")]
+        bases = [v for v in bases if v not in calibrated and not (v == supp_main(caps[0]) and batch not in ("W", "1"))]
         if bases:
             lines.append(f"# ===== {part}-C 标定和检查（GPU，{len(bases)*(len(SCENES)+1)} 条；{len(bases)} 个变体 × 3 场景重标 σ_z、λ_t、λ_s，"
                          "各条件各种子共用，同名 -st1 根也用它）=====")
@@ -567,7 +605,8 @@ def supp_lines(batches=SUPP_BATCHES):
                              f"{flags_of(v)} --training-run {root}/{sc}/seed{seed}/po_jepa_no_consistency "
                              f"--limit-run {root}/{sc}/seed{seed}/po_jepa_full --features-root {feats(sc, n)} --device cuda:0 "
                              f"--output {root}/equal-step/{sc}/seed{seed}/po_jepa_no_consistency")
-        read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in (SUPP_A, SUPP_A_ST) and sc in SUPP_DW_VDP]
+        p1 = (supp_main(caps[0]), supp_main(caps[0], True))
+        read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in p1 and sc in SUPP_DW_VDP]
         if read:   # 读出和收缩检查只覆盖 P1 的 DW、VdP（统一方案 §5）
             lines.append(f"# ===== {part}-R3 长时程读出、反事实（GPU，{2*len(read)} 条，互不依赖）=====")
             for v, c, seed, sc in read:
@@ -590,7 +629,7 @@ def supp_lines(batches=SUPP_BATCHES):
 
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
-              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None):
+              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None):
     if stage != "c1" and v6_features:
         raise ValueError("--v6-features 只用于 --stage c1（只有 C-1 的 double_well 是 200 条）")
     if stage != "c2" and (partition or init):
@@ -600,10 +639,12 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
         raise ValueError("--batch 只用于 --stage c3，而且 c3 必须给（1 = K16c、Kfull；2 = K32c、K64c）")
     if stage != "c3-stab" and (reuse_calibration or any(value is not None for value in (spectral_cap, damping_floor, scenes, conditions, seeds))):
         raise ValueError("--spectral-cap / --damping-floor / --scenes / --conditions / --seeds / --reuse-calibration 只用于 --stage c3-stab")
-    if stage != "c3-supp" and supp_batches is not None:
-        raise ValueError("--batches 只用于 --stage c3-supp")
+    if stage != "c3-supp" and (supp_batches is not None or supp_caps is not None):
+        raise ValueError("--batches / --cap 只用于 --stage c3-supp")
     if stage == "c3-supp":
-        return supp_lines(("1", "2") if supp_batches is None else supp_batches)
+        if supp_batches is None or supp_caps is None:
+            raise ValueError("--stage c3-supp 要写 --batches 和 --cap（先出第一波 --batches W --cap 1，定下上限后再出其余各批，GPU_TASKS.md §8l）")
+        return supp_lines(supp_batches, supp_caps)
     if stage == "c3-stab":
         return c3s_lines(spectral_cap or "1", damping_floor or "0", scenes or SCENES, conditions or C3S_CONDITIONS, seeds or (SEED,),
                          reuse_calibration)
@@ -629,7 +670,8 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp"), required=True)
-    p.add_argument("--batches", help="c3-supp：逗号分隔的批号 1、2、3a、3b，默认 1,2（第三批二选一，要带第一批：它用第一批的标定）")
+    p.add_argument("--batches", help="c3-supp 必须给：W（第一波，单独一份文件），或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
+    p.add_argument("--cap", help="c3-supp 必须给：F 的谱范数上限。第一波写 1 或 1,0.5；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
     p.add_argument("--temporal-partition", choices=PARTITIONS, help="c2 必须给：C-1 定下的时间一致性切分")
     p.add_argument("--readout-init", choices=INITS, help="c2 必须给：C-1 定下的 P_out 初始化")
@@ -649,11 +691,13 @@ def main(argv=None):
             raise ValueError("--seeds 要写逗号分隔的整数")
         if a.batches is not None and not all(x in SUPP_BATCHES for x in split(a.batches)):
             raise ValueError(f"--batches 要写逗号分隔的批号（{', '.join(SUPP_BATCHES)}）")
+        if a.cap is not None and not all(x in SUPP_CAPS for x in split(a.cap)):
+            raise ValueError(f"--cap 要写 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
         lines = job_lines(a.stage, v6_features=a.v6_features, partition=a.temporal_partition, init=a.readout_init, shards=a.shards,
                           batch=a.batch, spectral_cap=a.spectral_cap, damping_floor=a.damping_floor, scenes=split(a.scenes),
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
-                          supp_batches=None if a.batches is None else split(a.batches))
+                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

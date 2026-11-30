@@ -634,7 +634,8 @@ def test_suffix_and_labels_agree_between_runtime_summaries_and_job_table():
         assert checks.variant_suffix(variant) == "~dyadic~K16c"+suffix
         assert summary._variant_suffix(dict(variant=variant)) == "~dyadic~K16c"+suffix+st
         assert small.variant_label(variant) == label
-    for v in (jobs.SUPP_A, jobs.SUPP_A_ST, jobs.SUPP_CAP_ONLY, jobs.SUPP_INV_ONLY):
+    for v in (*(f(c) for c in jobs.SUPP_CAPS for f in (jobs.supp_main, lambda c: jobs.supp_main(c, True), jobs.supp_cap_only)),
+              jobs.SUPP_INV_ONLY):
         inverse, cap, segment = v
         variant = dict(base, **({"readout_inverse": inverse} if inverse != "off" else {}), **({"spectral_cap": cap} if cap != "none" else {}),
                        **({"segment_truth": "1"} if segment else {}))
@@ -776,13 +777,21 @@ import run_jobs  # noqa: E402
 
 SCENES = ("advection_diffusion", "double_well", "van_der_pol")
 OUT = "../../results-small-validation/c3-supp"
-INVB, INVB_ST = f"{OUT}/dyadic-invb-K16c-sn1", f"{OUT}/dyadic-invb-K16c-sn1-st1"
-CAP_ONLY, INV_ONLY = f"{OUT}/dyadic-xavier-K16c-sn1", f"{OUT}/dyadic-invb-K16c"
+INV_ONLY = f"{OUT}/dyadic-invb-K16c"
 TF, TF_ST = f"{OUT}/dyadic-zero-tf", f"{OUT}/dyadic-zero-tf-st1"
+DW_VDP = ("double_well", "van_der_pol")
 
 
-def write(tmp_path, lines):
-    path = tmp_path/"jobs.txt"
+def invb(cap, st=False):
+    return f"{OUT}/dyadic-invb-K16c-sn{cap}"+("-st1" if st else "")
+
+
+def cap_only(cap):
+    return f"{OUT}/dyadic-xavier-K16c-sn{cap}"
+
+
+def write(tmp_path, lines, name="jobs.txt"):
+    path = tmp_path/name
     path.write_text("\n".join(lines)+"\n", encoding="utf-8")
     return run_jobs.parse_sections(path)
 
@@ -792,17 +801,24 @@ def arg(a, key):
 
 
 ALL_A, ALL_B = ("1", "2", "3a"), ("1", "2", "3b")
+supp = lambda batches, caps: jobs.job_lines("c3-supp", supp_batches=batches, supp_caps=caps)
 
 
 def test_c3_supp_sections_and_counts(tmp_path):
-    first = [("B1-C", 8), ("B1-D", 18), ("B1-D2", 3), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3), ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
-    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp"))] == first      # 默认 = 1,2
-    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp", supp_batches=ALL_A))] == \
-        first+[("B3a-D", 11), ("B3a-E", 2)]
-    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp", supp_batches=("3b", "1")))] == \
-        first[:6]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
-    # 带上后一批重新生成时，前面批次的命令逐字不变（run_jobs 按段名、序号、命令哈希记完成，会跳过）
-    assert jobs.job_lines("c3-supp", supp_batches=ALL_A)[3:len(jobs.job_lines("c3-supp"))] == jobs.job_lines("c3-supp")[3:]
+    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("W",), ("1",)))] == [("W-C", 4), ("W-D", 9), ("W-E", 2)]
+    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("W",), ("0.5", "1")))] == [("W-C", 8), ("W-D", 12), ("W-E", 3)]
+    # 后加 0.5 重新生成：上限 1 的标定和训练命令序号、内容都不变（TF 往后挪，run_jobs 看结果目录已完成会跳过）
+    one, both = write(tmp_path, supp(("W",), ("1",)), "one.txt"), write(tmp_path, supp(("W",), ("1", "0.5")), "both.txt")
+    assert both[0]["commands"][:4] == one[0]["commands"] and both[1]["commands"][:3] == one[1]["commands"][:3]
+    assert both[1]["commands"][6:] == one[1]["commands"][3:]
+    for cap in jobs.SUPP_CAPS:
+        first = [("B1-C", 8), ("B1-D", 18), ("B1-D2", 3), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3), ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
+        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("1", "2"), (cap,)))] == first
+        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(ALL_A, (cap,)))] == first+[("B3a-D", 11), ("B3a-E", 2)]
+        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("3b", "1"), (cap,)))] == \
+            first[:6]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
+        # 带上后一批重新生成时，前面批次的命令逐字不变（run_jobs 按段名、序号、命令哈希记完成，会跳过）
+        assert supp(ALL_A, (cap,))[3:len(supp(("1", "2"), (cap,)))] == supp(("1", "2"), (cap,))[3:]
 
 
 def cells_of(lines):
@@ -810,23 +826,25 @@ def cells_of(lines):
     return runs, [(arg(a, "--output").rsplit("/", 3)[0], arg(a, "--system"), arg(a, "--seed"), arg(a, "--condition")) for a in runs]
 
 
-def test_c3_supp_training_cells_are_the_unified_plan_table():
-    s1703, extra = ("1703",), ("1704", "1705")
-    expect = lambda root, condition, seeds, scenes=SCENES: {(root, sc, seed, condition) for sc in scenes for seed in seeds}
-    dw_vdp = ("double_well", "van_der_pol")
-    first = (expect(INVB, "po_jepa_space_only", s1703) | expect(INVB, "po_jepa_full", s1703)
-             | expect(INVB_ST, "po_jepa_space_only", s1703) | expect(INVB_ST, "po_jepa_full", s1703)
-             | expect(INVB, "po_jepa_no_consistency", s1703) | expect(CAP_ONLY, "po_jepa_full", s1703))                       # 18
-    second = (expect(INVB, "po_jepa_full", extra) | expect(INVB, "po_jepa_no_consistency", extra, dw_vdp)
-              | expect(TF, "transformer_consistency", s1703+extra, dw_vdp))                                                  # 16
-    third_a = (expect(INVB_ST, "po_jepa_full", extra, dw_vdp) | expect(INVB_ST, "po_jepa_space_only", extra, dw_vdp)
-               | expect(TF_ST, "transformer_consistency", s1703))                                                             # 11
-    third_b = expect(INV_ONLY, "po_jepa_full", s1703)                                                                         # 3
-    for batches, cells_expected in ((("1", "2"), first | second), (ALL_A, first | second | third_a), (ALL_B, first | second | third_b)):
-        runs, cells = cells_of(jobs.job_lines("c3-supp", supp_batches=batches))
-        assert len(cells) == len(set(cells)) == len(cells_expected) and set(cells) == cells_expected
-    assert (len(first), len(second), len(third_a), len(third_b)) == (18, 16, 11, 3)
-    runs, _ = cells_of(jobs.job_lines("c3-supp", supp_batches=ALL_A)+jobs.job_lines("c3-supp", supp_batches=("1", "3b")))
+def expect(root, condition, seeds, scenes=SCENES):
+    return {(root, sc, seed, condition) for sc in scenes for seed in seeds}
+
+
+S1703, EXTRA = ("1703",), ("1704", "1705")
+TF_CELLS = expect(TF, "transformer_consistency", S1703+EXTRA, DW_VDP)
+
+
+def plan_table(cap):
+    first = (expect(invb(cap), "po_jepa_space_only", S1703) | expect(invb(cap), "po_jepa_full", S1703)
+             | expect(invb(cap, True), "po_jepa_space_only", S1703) | expect(invb(cap, True), "po_jepa_full", S1703)
+             | expect(invb(cap), "po_jepa_no_consistency", S1703) | expect(cap_only(cap), "po_jepa_full", S1703))
+    second = expect(invb(cap), "po_jepa_full", EXTRA) | expect(invb(cap), "po_jepa_no_consistency", EXTRA, DW_VDP) | TF_CELLS
+    third_a = (expect(invb(cap, True), "po_jepa_full", EXTRA, DW_VDP) | expect(invb(cap, True), "po_jepa_space_only", EXTRA, DW_VDP)
+               | expect(TF_ST, "transformer_consistency", S1703))
+    return first, second, third_a, expect(INV_ONLY, "po_jepa_full", S1703)
+
+
+def check_run_flags(runs):
     for a in runs:
         root = arg(a, "--output").rsplit("/", 3)[0]
         assert arg(a, "--trajectories") == "2000" and arg(a, "--updates") == "10000" and arg(a, "--temporal-partition") == "dyadic"
@@ -837,32 +855,68 @@ def test_c3_supp_training_cells_are_the_unified_plan_table():
         assert arg(a, "--modes") == "16" and arg(a, "--complement") == "shared" and "--damping-floor" not in a
         assert arg(a, "--readout-inverse") == ("b" if "invb" in root else None)
         assert arg(a, "--readout-init") == (None if "invb" in root else "xavier")
-        assert arg(a, "--spectral-cap") == (None if root == INV_ONLY else "1")
+        assert arg(a, "--spectral-cap") == (None if root == INV_ONLY else root.split("-sn")[1].removesuffix("-st1"))
+
+
+def test_c3_supp_training_cells_are_the_unified_plan_table():
+    for cap in jobs.SUPP_CAPS:
+        first, second, third_a, third_b = plan_table(cap)
+        assert (len(first), len(second), len(third_a), len(third_b)) == (18, 16, 11, 3)
+        for batches, cells_expected in ((("1", "2"), first | second), (ALL_A, first | second | third_a), (ALL_B, first | second | third_b)):
+            runs, cells = cells_of(supp(batches, (cap,)))
+            assert len(cells) == len(set(cells)) == len(cells_expected) and set(cells) == cells_expected
+            check_run_flags(runs)
+    # 第一波：上限 1（和 0.5）的 full × 3 场景种子 1703 + TF 6 条，PO-JEPA 排在 TF 前面
+    for caps in (("1",), ("1", "0.5")):
+        runs, cells = cells_of(supp(("W",), caps))
+        wave = set().union(*(expect(invb(c), "po_jepa_full", S1703) for c in caps)) | TF_CELLS
+        assert len(cells) == len(set(cells)) == len(wave) and set(cells) == wave
+        assert [c[0] == TF for c in cells] == [False]*3*len(caps)+[True]*6
+        check_run_flags(runs)
+
+
+def test_c3_supp_wave_lines_are_the_same_commands_as_the_later_batches():
+    """第一波和其余各批重合的命令逐字相同、结果目录相同：run_jobs 在另一份任务文件里看到它们已完成就跳过，不会重训。"""
+    for cap in jobs.SUPP_CAPS:
+        wave = set(supp(("W",), ("1", "0.5")))
+        rest = supp(ALL_A, (cap,))
+        shared = [l for l in rest if l in wave and l.startswith("python ")]
+        kinds = sorted((shlex.split(l)[2], arg(shlex.split(l), "--condition")) for l in shared)
+        assert kinds == sorted([("calibrate", None)]*3+[("check", None)]+[("run", "po_jepa_full")]*3+[("run", "transformer_consistency")]*6)
+        assert all(invb(cap)+"/" in l or TF+"/" in l for l in shared)
+        other = "0.5" if cap == "1" else "1"
+        assert not any(invb(other) in l for l in rest)          # 其余各批只用定下的那个上限
 
 
 def test_c3_supp_calibration_equal_step_and_tool_lines():
-    lines = jobs.job_lines("c3-supp", supp_batches=ALL_A)
-    python = [shlex.split(l) for l in lines if l.startswith("python ")]
-    calibrations = [a for a in python if a[2] in ("calibrate", "check")]
-    assert not any("--segment-truth" in a for a in calibrations)                 # 分段真值不标定，沿用同名不带 -st1 的根
-    assert {arg(a, "--output").rsplit("/", 2 if a[2] == "calibrate" else 1)[0].removesuffix("/calibrate") for a in calibrations} \
-        == {INVB, CAP_ONLY}
-    assert sum(a[2] == "calibrate" for a in calibrations) == 6 and sum(a[2] == "check" for a in calibrations) == 2
-    third_b = [shlex.split(l) for l in jobs.job_lines("c3-supp", supp_batches=("1", "3b")) if l.startswith("python run.py c")]
-    assert {arg(a, "--output").split("/")[4] for a in third_b} == {"dyadic-invb-K16c-sn1", "dyadic-xavier-K16c-sn1", "dyadic-invb-K16c"}
-    equal = [a for a in python if a[2] == "equal-step"]
-    assert len(equal) == 7 and not any("--segment-truth" in a for a in equal)
-    assert all(arg(a, "--training-run").startswith(INVB+"/") and arg(a, "--limit-run").endswith("/po_jepa_full") for a in equal)
-    tools = [a for a in python if a[1].startswith("tools/") and "summarize_v7.py" not in a[1]]
-    assert len(tools) == 30 and all(arg(a, "--job").rsplit("/", 3)[0] in (INVB, INVB_ST) for a in tools)
-    assert {arg(a, "--job").split("/")[-3] for a in tools} == {"double_well", "van_der_pol"}
-    assert {arg(a, "--job").rsplit("/", 1)[1] for a in tools} == {"po_jepa_full", "po_jepa_space_only", "po_jepa_no_consistency"}
-    summaries = [arg(a, "--output") for a in python if "summarize_v7.py" in a[1]]
-    assert len(summaries) == len(set(summaries)) == 7
-    old = {arg(shlex.split(l), "--output") for stage, kw in (("c3-stab", {}), ("c3-xavier", {}), ("c3", dict(batch=1)))
-           for l in jobs.job_lines(stage, **kw) if l.startswith("python ")}
-    mine = {arg(a, "--output") for a in python}
-    assert not mine & old and len(mine) == len(python)
+    for cap in jobs.SUPP_CAPS:
+        lines = supp(ALL_A, (cap,))
+        python = [shlex.split(l) for l in lines if l.startswith("python ")]
+        calibrations = [a for a in python if a[2] in ("calibrate", "check")]
+        assert not any("--segment-truth" in a for a in calibrations)                 # 分段真值不标定，沿用同名不带 -st1 的根
+        assert {arg(a, "--output").rsplit("/", 2 if a[2] == "calibrate" else 1)[0].removesuffix("/calibrate") for a in calibrations} \
+            == {invb(cap), cap_only(cap)}
+        assert sum(a[2] == "calibrate" for a in calibrations) == 6 and sum(a[2] == "check" for a in calibrations) == 2
+        assert all(arg(a, "--spectral-cap") == cap for a in calibrations)
+        third_b = [shlex.split(l) for l in supp(("1", "3b"), (cap,)) if l.startswith("python run.py c")]
+        assert {arg(a, "--output").split("/")[4] for a in third_b} == {f"dyadic-invb-K16c-sn{cap}", f"dyadic-xavier-K16c-sn{cap}", "dyadic-invb-K16c"}
+        equal = [a for a in python if a[2] == "equal-step"]
+        assert len(equal) == 7 and not any("--segment-truth" in a for a in equal)
+        assert all(arg(a, "--training-run").startswith(invb(cap)+"/") and arg(a, "--limit-run").endswith("/po_jepa_full") for a in equal)
+        tools = [a for a in python if a[1].startswith("tools/") and "summarize_v7.py" not in a[1]]
+        assert len(tools) == 30 and all(arg(a, "--job").rsplit("/", 3)[0] in (invb(cap), invb(cap, True)) for a in tools)
+        assert {arg(a, "--job").split("/")[-3] for a in tools} == {"double_well", "van_der_pol"}
+        assert {arg(a, "--job").rsplit("/", 1)[1] for a in tools} == {"po_jepa_full", "po_jepa_space_only", "po_jepa_no_consistency"}
+        summaries = [arg(a, "--output") for a in python if "summarize_v7.py" in a[1]]
+        assert len(summaries) == len(set(summaries)) == 7
+        old = {arg(shlex.split(l), "--output") for stage, kw in (("c3-stab", {}), ("c3-xavier", {}), ("c3", dict(batch=1)))
+               for l in jobs.job_lines(stage, **kw) if l.startswith("python ")}
+        mine = {arg(a, "--output") for a in python}
+        assert not mine & old and len(mine) == len(python)
+    wave = [shlex.split(l) for l in supp(("W",), ("1", "0.5")) if l.startswith("python ")]
+    assert {arg(a, "--output") for a in wave if a[2] == "calibrate"} == {f"{invb(c)}/calibrate/{sc}" for c in ("1", "0.5") for sc in SCENES}
+    assert sorted(arg(a, "--output") for a in wave if "summarize_v7.py" in a[1]) == \
+        sorted(f"{r}/summary-W" for r in (invb("1"), invb("0.5"), TF))
 
 
 def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeypatch):
@@ -875,7 +929,8 @@ def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeyp
     work.mkdir(parents=True)
     monkeypatch.chdir(work)
     counted = 0
-    for line in dict.fromkeys(jobs.job_lines("c3-supp", supp_batches=ALL_A)+jobs.job_lines("c3-supp", supp_batches=("1", "3b"))):
+    every = supp(("W",), ("1", "0.5"))+[l for cap in jobs.SUPP_CAPS for b in (ALL_A, ("1", "3b")) for l in supp(b, (cap,))]
+    for line in dict.fromkeys(every):
         if not line.startswith("python run.py"):
             continue
         argv = shlex.split(line)
@@ -884,31 +939,41 @@ def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeyp
         env = seen[-1]
         assert env.get("PO_JEPA_READOUT_INVERSE", "off") == (arg(argv, "--readout-inverse") or "off")
         assert env.get("PO_JEPA_SEGMENT_TRUTH", "0") == (arg(argv, "--segment-truth") or "0")
+        assert env.get("PO_JEPA_SPECTRAL_CAP", "none") == (arg(argv, "--spectral-cap") or "none")
         counted += 1
-    assert counted == (8+4)+(18+16+11+3)+7
+    # 每个上限：(8+4) 标定检查 + (18+16+11+3) 训练 + 7 同步数对照；TF 9 条和只开互逆 4+3 条两个上限共用；第一波全部重合
+    assert counted == 2*((8+4)+(18+16+11+3)+7) - (6+3) - (4+3)
 
 
 def test_c3_supp_options_are_checked(capsys):
-    for argv in (["--stage", "c3-supp", "--batches", "3a"], ["--stage", "c3-supp", "--batches", "1,1"],
-                 ["--stage", "c3-supp", "--batches", "3"], ["--stage", "c3-supp", "--batches", "1,3a,3b"],
-                 ["--stage", "c3-supp", "--batches", "a"], ["--stage", "c3-supp", "--batches", ""],
-                 ["--stage", "c3-stab", "--batches", "1"], ["--stage", "c3-supp", "--spectral-cap", "1"],
-                 ["--stage", "c3-supp", "--seeds", "1704"]):
+    for argv in (["--stage", "c3-supp", "--batches", "3a", "--cap", "1"], ["--stage", "c3-supp", "--batches", "1,1", "--cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "3", "--cap", "1"], ["--stage", "c3-supp", "--batches", "1,3a,3b", "--cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "a", "--cap", "1"], ["--stage", "c3-supp", "--batches", "", "--cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "1,2"], ["--stage", "c3-supp", "--cap", "1"], ["--stage", "c3-supp"],
+                 ["--stage", "c3-supp", "--batches", "1,2", "--cap", "1,0.5"], ["--stage", "c3-supp", "--batches", "1,2", "--cap", "2"],
+                 ["--stage", "c3-supp", "--batches", "1,2", "--cap", ""], ["--stage", "c3-supp", "--batches", "W", "--cap", "0.5"],
+                 ["--stage", "c3-supp", "--batches", "W,1", "--cap", "1"], ["--stage", "c3-supp", "--batches", "W", "--cap", "1,1"],
+                 ["--stage", "c3-stab", "--batches", "1"], ["--stage", "c3-stab", "--cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--spectral-cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--seeds", "1704"]):
         with pytest.raises(SystemExit) as error:
             jobs.main(argv)
         assert error.value.code == 2, argv
     capsys.readouterr()
-    assert jobs.main(["--stage", "c3-supp", "--batches", "1,3b"]) == 0
+    assert jobs.main(["--stage", "c3-supp", "--batches", "1,3b", "--cap", "0.5"]) == 0
     out = capsys.readouterr().out
-    assert "B3b-D" in out and "B2-D" not in out and "B3b-C" in out
+    assert "B3b-D" in out and "B2-D" not in out and "B3b-C" in out and "-sn0.5/" in out and "-sn1/" not in out
+    assert jobs.main(["--stage", "c3-supp", "--batches", "W", "--cap", "0.5,1"]) == 0
+    out = capsys.readouterr().out
+    assert "W-D" in out and "-sn0.5/" in out and "-sn1/" in out and "B1-" not in out
 
 
 def test_c3_supp_parallel_test_matches_select_the_main_training(tmp_path):
-    """GPU_TASKS.md §8l 第 2 步：四个 --match 在第 1、2 批和带第三批的任务文件里都恰好选中 DW 互逆 + 上限 1 的 full 种子 1703。"""
+    """GPU_TASKS.md §8l 第 2 步：四个 --match 在第一波任务文件（带不带 0.5）里恰好选中 DW 互逆 + 上限 1 的 full 种子 1703。"""
     parallel = load_module(TOOLS/"parallel_test.py", "parallel_test_inv")
     matches = [" --system double_well ", " --condition po_jepa_full ", " --seed 1703 ", "dyadic-invb-K16c-sn1/double_well/"]
-    for batches in (("1",), ("1", "2"), ALL_A, ALL_B):
-        path = tmp_path/f"jobs-{'-'.join(batches)}.txt"
-        path.write_text("\n".join(jobs.job_lines("c3-supp", supp_batches=batches))+"\n", encoding="utf-8")
+    for caps in (("1",), ("1", "0.5")):
+        path = tmp_path/f"jobs-wave-{len(caps)}.txt"
+        path.write_text("\n".join(supp(("W",), caps))+"\n", encoding="utf-8")
         argv = parallel.pick_command(path, matches)
-        assert arg(argv, "--output") == f"{INVB}/double_well/seed1703/po_jepa_full" and arg(argv, "--readout-inverse") == "b"
+        assert arg(argv, "--output") == f"{invb('1')}/double_well/seed1703/po_jepa_full" and arg(argv, "--readout-inverse") == "b"
