@@ -758,6 +758,28 @@ def readout_inverse_on(model) -> bool:
     return isinstance(model, POJEPA) and getattr(model, "readout_inverse", "off") != "off"
 
 RESTART_DURATIONS = (1., 2., 4., 8.)   # INV：验证点上核一次 raw 重启的时长（第一条验证轨迹，起点 0）
+# INV-fix1（Codex INV1 第 1 条）：互逆的有效域。精确算术里 W_in W_out = I 恒成立，但前向用的是转回 float32 的两个矩阵，
+# 尺度 S 各分量差得越远，舍入误差被放大得越多（约按 S_i/S_j）：log S 分布在 ±4 内时 ‖W_in W_out − I‖₂ ≈ 3e-5，±5 时 2e-4，
+# ±10 时 O(1)（E=1408、d=64 实测）。重启失真的相对大小不超过 ‖W_in W_out − I‖₂，所以每个验证点核一次，超过这个门槛就让训练
+# 失败（不存这个检查点、不参与选点），验证点目录里的 readout_restart.json 留作证据。不开互逆时这个量是 0.1～1 的量级。
+INVERSE_IDENTITY_TOLERANCE = 1e-4
+INVERSE_LOST_MARK = "读入读出互逆精度失效"      # tools/run_jobs.py 的 DETERMINISTIC_MARKS 认这几个字：确定性失败，不自动续训
+
+def readout_identity_defect(model) -> float:
+    """实际前向用的 float32 有效矩阵的合成 W_in W_out 离 I 多远：‖W_in W_out − I‖₂，在 CPU 上用 float64 算。"""
+    with torch.no_grad():
+        w_in, w_out = (w.detach().to(device="cpu", dtype=torch.float64) for w in model.projection_weights())
+        return _spectral_norm(w_in@w_out-torch.eye(w_in.shape[0], dtype=torch.float64))
+
+def require_readout_inverse(model) -> float:
+    """INV-fix1：互逆开时，有效矩阵的合成离 I 超过 INVERSE_IDENTITY_TOLERANCE（或不是有限值）就报错；返回这个量。"""
+    defect = readout_identity_defect(model)
+    if not math.isfinite(defect) or defect > INVERSE_IDENTITY_TOLERANCE:
+        scale = getattr(model.p_in, "log_scale", None)
+        spread = "" if scale is None else f"；log S 的范围 [{scale.min().item():.3g}, {scale.max().item():.3g}]"
+        raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ = {defect:.3e}，超过门槛 "
+                         f"{INVERSE_IDENTITY_TOLERANCE:g}{spread}（重启失真不再可忽略；证据见本验证点的 readout_restart.json）")
+    return defect
 
 def readout_restart_snapshot(model, features, device):
     """INV：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/readout_restart.json。
@@ -779,6 +801,9 @@ def readout_restart_snapshot(model, features, device):
             sigma_in, sigma_out = _spectral_norm(w_in), _spectral_norm(w_out)
             record.update(identity_defect_max=defect.abs().max().item(), identity_defect_spectral=_spectral_norm(defect),
                           sigma_in=sigma_in, sigma_out=sigma_out, sigma_product=sigma_in*sigma_out)
+            if readout_inverse_on(model):   # INV-fix1：有效域门槛（_selection 按同一个量判定，超过就让训练失败）
+                record.update(identity_tolerance=INVERSE_IDENTITY_TOLERANCE,
+                              identity_valid=bool(record["identity_defect_spectral"] <= INVERSE_IDENTITY_TOLERANCE))
             if readout_inverse_on(model):
                 basis = model.p_in.basis.detach().to(device="cpu", dtype=torch.float64)
                 singular = torch.linalg.svdvals(basis)
@@ -795,6 +820,8 @@ def readout_restart_snapshot(model, features, device):
                     perpendicular = free-u@(u.T@free)
                     record["free_perpendicular"] = dict(spectral=_spectral_norm(perpendicular),
                                                         frobenius=torch.linalg.matrix_norm(perpendicular).item())
+                    # Codex INV1：平行分量 UᵀG 不进前向、梯度为 0，但 AdamW 的逐坐标缩放会让它漂；记下大小
+                    record["free_parallel_frobenius"] = torch.linalg.matrix_norm(u.T@free).item()
             rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in RESTART_DURATIONS]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
             raw = torch.cat([w.inputs.raw_z for w in windows])
@@ -830,6 +857,8 @@ def _selection(condition, model, optimizer, features, output, device, config, st
         data.cache._write_json(output/"validations"/f"{step:04d}"/"readout_restart.json", readout_restart_snapshot(model, features, device))
         if check._parameter_identity(model) != identity:
             raise ValueError("readout restart snapshot changed parameters or gradients")
+    if readout_inverse_on(model):   # INV-fix1：超出互逆的有效域就失败，这个检查点不存、不参与选点（快照已写，留作证据）
+        require_readout_inverse(model)
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)

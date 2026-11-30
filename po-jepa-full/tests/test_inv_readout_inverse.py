@@ -757,6 +757,7 @@ def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7
     perpendicular = free-u@(u.T@free)
     assert record["free_perpendicular"]["frobenius"] == pytest.approx(perpendicular.norm().item(), rel=1e-8)
     assert record["free_perpendicular"]["spectral"] == pytest.approx(torch.linalg.svdvals(perpendicular)[0].item(), rel=1e-8)
+    assert record["free_parallel_frobenius"] == pytest.approx((u.T@free).norm().item(), rel=1e-6)
     assert [q.duration_cycles for q in seen] == [1., 2., 4., 8.] and {q.start_tick for q in seen} == {0}
     assert len(record["restart_relative_error"]) == 4 and max(record["restart_relative_error"]) < 1e-5
     assert all(m > 0 for m in record["restart_motion"])
@@ -764,6 +765,55 @@ def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7
     plain = comparison.readout_restart_snapshot(make_model(cap=1.), tmp_path, CPU)
     assert "error" not in plain and plain["readout_inverse"] == "off" and not {"scale", "basis", "orthonormality_defect_max"} & set(plain)
     assert plain["identity_defect_max"] > .1 and min(plain["restart_relative_error"]) > 1e-2
+
+
+def test_float32_identity_degrades_with_heterogeneous_scales_at_production_width():
+    """Codex INV1 第 1 条：精确算术里恒等，但转回 float32 的两个有效矩阵，尺度 S 各分量差得越远，合成离 I 越远（按 S_i/S_j 放大）。
+    生产宽度 E=1408、d=64，非零 G：log S 在 ±1 内远小于门槛，±7 内超过门槛，±10 时 O(1)。"""
+    from po_jepa.model import inverse_projection_weights
+    from po_jepa.runtime.comparison import INVERSE_IDENTITY_TOLERANCE
+    generator = torch.Generator().manual_seed(1703)
+    a, g = torch.randn(1408, 64, generator=generator), torch.randn(1408, 64, generator=generator)*.1
+    def defect(width):
+        w_in, w_out = inverse_projection_weights(a, torch.linspace(-width, width, 64), g)
+        exact = w_in.double()@w_out.double()-torch.eye(64, dtype=torch.float64)
+        return torch.linalg.matrix_norm(exact, ord=2).item()
+    small, edge, large, broken = defect(1.), defect(4.), defect(7.), defect(10.)
+    assert small < 1e-6 and edge < INVERSE_IDENTITY_TOLERANCE < large and broken > .5
+    assert small < edge < large < broken
+
+
+def test_selection_fails_when_the_inverse_leaves_its_float32_domain(v7, monkeypatch, tmp_path):
+    """INV-fix1：验证点上 ‖W_in W_out − I‖₂ 超过门槛就让训练失败：快照照写（留证据，identity_valid = false），检查点不存；
+    报错文字带 run_jobs 认的确定性失败标记（不自动续训）。门槛内的正常模型照常存检查点。"""
+    from po_jepa.runtime import comparison
+    sys.path.insert(0, str(TOOLS))
+    import run_jobs as runner
+    fake_windows(monkeypatch, comparison)
+    def validate(model, features, output, device, config):
+        output.mkdir(parents=True)
+        return dict(metric="future_jepa_distance", mean=1., windows=400)
+    saved = []
+    monkeypatch.setattr(comparison, "validate_condition", validate)
+    monkeypatch.setattr(comparison, "save_checkpoint", lambda *a, **k: saved.append(a[1]) or "0"*64)
+    good = perturb(make_model("b"))
+    comparison._selection("po_jepa_full", good, None, tmp_path, tmp_path/"good", CPU, config(), 500, None, dict(source="test"), None)
+    record = json.loads((tmp_path/"good"/"validations"/"0500"/"readout_restart.json").read_text())
+    assert record["identity_valid"] is True and record["identity_tolerance"] == comparison.INVERSE_IDENTITY_TOLERANCE and len(saved) == 1
+    assert comparison.require_readout_inverse(good) == pytest.approx(record["identity_defect_spectral"], rel=1e-12)
+    bad = perturb(make_model("b"))
+    with torch.no_grad():
+        bad.p_in.log_scale.copy_(torch.linspace(-12., 12., bad.p_in.log_scale.numel()))
+    with pytest.raises(ValueError) as error:
+        comparison._selection("po_jepa_full", bad, None, tmp_path, tmp_path/"bad", CPU, config(), 500, None, dict(source="test"), None)
+    assert comparison.INVERSE_LOST_MARK in str(error.value) and len(saved) == 1
+    record = json.loads((tmp_path/"bad"/"validations"/"0500"/"readout_restart.json").read_text())
+    assert record["identity_valid"] is False and record["identity_defect_spectral"] > comparison.INVERSE_IDENTITY_TOLERANCE
+    assert any(mark in str(error.value) for mark in runner.DETERMINISTIC_MARKS)
+    assert not any(mark in str(error.value) for mark in runner.DIVERGED_MARKS)     # 不算“发散”，状态表里另列
+    monkeypatch.setattr(comparison, "readout_identity_defect", lambda model: float("nan"))   # 量出来不是有限值也算失效
+    with pytest.raises(ValueError, match=comparison.INVERSE_LOST_MARK):
+        comparison.require_readout_inverse(good)
 
 
 def test_readout_restart_snapshot_records_errors(v7, monkeypatch, tmp_path):
@@ -870,18 +920,28 @@ def plan_table(cap):
     return first, second, third_a, expect(INV_ONLY, "po_jepa_full", S1703)
 
 
+SWITCHES = ("--temporal-partition", "--readout-init", "--modes", "--complement", "--time-weight-scale", "--space-weight-scale",
+            "--spectral-cap", "--damping-floor", "--readout-inverse", "--segment-truth")
+# 每个开关一个和任务表里所有取值都不同、又能通过 run.py 选项校验的值（模拟机器上残留的环境变量）
+POLLUTION = dict(PO_JEPA_TEMPORAL_PARTITION="bisection", PO_JEPA_MODES="32", PO_JEPA_TIME_WEIGHT_SCALE="0.5",
+                 PO_JEPA_SPACE_WEIGHT_SCALE="0.25", PO_JEPA_SPECTRAL_CAP="2", PO_JEPA_DAMPING_FLOOR="0.05", PO_JEPA_READOUT_INVERSE="a")
+
+
 def check_run_flags(runs):
     for a in runs:
         root = arg(a, "--output").rsplit("/", 3)[0]
         assert arg(a, "--trajectories") == "2000" and arg(a, "--updates") == "10000" and arg(a, "--temporal-partition") == "dyadic"
-        assert ("--segment-truth" in a) == root.endswith("-st1") and arg(a, "--segment-truth") in (None, "1")
+        # INV-fix1（Codex INV1 第 2 条）：十个变体开关全部写出，关着的也写
+        assert all(a.count(flag) == 1 for flag in SWITCHES), a
+        assert arg(a, "--segment-truth") == ("1" if root.endswith("-st1") else "0")
+        assert (arg(a, "--time-weight-scale"), arg(a, "--space-weight-scale"), arg(a, "--damping-floor")) == ("1", "1", "0")
         if root.startswith(TF):
-            assert arg(a, "--readout-init") == "zero" and "--readout-inverse" not in a and "--spectral-cap" not in a
+            assert (arg(a, "--readout-init"), arg(a, "--readout-inverse"), arg(a, "--spectral-cap")) == ("zero", "off", "none")
+            assert (arg(a, "--modes"), arg(a, "--complement")) == ("16", "none")
             continue
-        assert arg(a, "--modes") == "16" and arg(a, "--complement") == "shared" and "--damping-floor" not in a
-        assert arg(a, "--readout-inverse") == ("b" if "invb" in root else None)
-        assert arg(a, "--readout-init") == (None if "invb" in root else "xavier")
-        assert arg(a, "--spectral-cap") == (None if root == INV_ONLY else root.split("-sn")[1].removesuffix("-st1"))
+        assert arg(a, "--modes") == "16" and arg(a, "--complement") == "shared" and arg(a, "--readout-init") == "xavier"
+        assert arg(a, "--readout-inverse") == ("b" if "invb" in root else "off")
+        assert arg(a, "--spectral-cap") == ("none" if root == INV_ONLY else root.split("-sn")[1].removesuffix("-st1"))
 
 
 def test_c3_supp_training_cells_are_the_unified_plan_table():
@@ -944,7 +1004,7 @@ def test_c3_supp_calibration_equal_step_and_tool_lines():
         lines = supp(ALL_A, (cap,))
         python = [shlex.split(l) for l in lines if l.startswith("python ")]
         calibrations = [a for a in python if a[2] in ("calibrate", "check")]
-        assert not any("--segment-truth" in a for a in calibrations)                 # 分段真值不标定，沿用同名不带 -st1 的根
+        assert all(arg(a, "--segment-truth") == "0" for a in calibrations)          # 分段真值不标定，沿用同名不带 -st1 的根
         assert {arg(a, "--output").rsplit("/", 2 if a[2] == "calibrate" else 1)[0].removesuffix("/calibrate") for a in calibrations} \
             == {invb(cap), cap_only(cap)}
         assert sum(a[2] == "calibrate" for a in calibrations) == 6 and sum(a[2] == "check" for a in calibrations) == 2
@@ -952,7 +1012,7 @@ def test_c3_supp_calibration_equal_step_and_tool_lines():
         third_b = [shlex.split(l) for l in supp(("1", "3b"), (cap,)) if l.startswith("python run.py c")]
         assert {arg(a, "--output").split("/")[4] for a in third_b} == {f"dyadic-invb-K16c-sn{cap}", f"dyadic-xavier-K16c-sn{cap}", "dyadic-invb-K16c"}
         equal = [a for a in python if a[2] == "equal-step"]
-        assert len(equal) == 7 and not any("--segment-truth" in a for a in equal)
+        assert len(equal) == 7 and all(arg(a, "--segment-truth") == "0" for a in equal)
         assert all(arg(a, "--training-run").startswith(invb(cap)+"/") and arg(a, "--limit-run").endswith("/po_jepa_full") for a in equal)
         tools = [a for a in python if a[1].startswith("tools/") and "summarize_v7.py" not in a[1]]
         assert len(tools) == 30 and all(arg(a, "--job").rsplit("/", 3)[0] in (invb(cap), invb(cap, True)) for a in tools)
@@ -994,6 +1054,38 @@ def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeyp
         counted += 1
     # 每个上限：(8+4) 标定检查 + (18+16+11+3) 训练 + 7 同步数对照；TF 9 条和只开互逆 4+3 条两个上限共用；第一波全部重合
     assert counted == 2*((8+4)+(18+16+11+3)+7) - (6+3) - (4+3)
+
+
+def test_c3_supp_lines_refuse_a_polluted_environment(tmp_path, monkeypatch):
+    """Codex INV1 第 2 条：机器上残留任何一个和任务行不同的 PO_JEPA_* 变体环境变量时，run.py 在启动子进程前就报错
+    （以前省略关着的开关，残留的环境变量会被继承，例如“只开上限”的行带着互逆跑、写进 xavier 的目录）。"""
+    entry = load_module(ROOT/"run.py", "c3supp_run_py_polluted")
+    started = []
+    monkeypatch.setattr(entry.subprocess, "run", lambda command, **kw: started.append(kw["env"]) or Namespace(returncode=0))
+    work = tmp_path/"work"/"full-model"/"po-jepa-full"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    lines = supp(("W",), ("1", "0.5"))+[l for cap in jobs.SUPP_CAPS for b in (ALL_A, ("1", "3b"), ("CO",)) for l in supp(b, (cap,))]
+    one_per_root = {}
+    for line in lines:
+        if line.startswith("python run.py"):
+            argv = shlex.split(line)
+            one_per_root.setdefault((argv[2], arg(argv, "--output").split("/")[4], arg(argv, "--condition")), argv)
+    assert len(one_per_root) >= 20
+    variables = {**POLLUTION, "PO_JEPA_READOUT_INIT": None, "PO_JEPA_COMPLEMENT": None, "PO_JEPA_SEGMENT_TRUTH": None}
+    for argv in one_per_root.values():
+        Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
+        flipped = dict(variables, PO_JEPA_READOUT_INIT="zero" if arg(argv, "--readout-init") == "xavier" else "xavier",
+                       PO_JEPA_COMPLEMENT="none" if arg(argv, "--complement") == "shared" else "shared",
+                       PO_JEPA_SEGMENT_TRUTH="0" if arg(argv, "--segment-truth") == "1" else "1")
+        for name, value in flipped.items():
+            for other in list(flipped):
+                monkeypatch.delenv(other, raising=False)
+            monkeypatch.setenv(name, value)
+            with pytest.raises(SystemExit) as error:
+                entry.main(argv[2:])
+            assert error.value.code == 2, (name, argv)
+    assert started == []
 
 
 def test_c3_supp_options_are_checked(capsys):

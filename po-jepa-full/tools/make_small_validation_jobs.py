@@ -489,7 +489,11 @@ SUPP_EXTRA_SEEDS = (1704, 1705)
 # TF 对照沿用 C-2 的变体（dyadic-zero、K=16 截断）：TF 的结构和这几个 PO-JEPA 开关无关，λ 是 C-2 在同一个克隆里标的补跑标定
 # （configs/calibration/addon/<场景>-2000-u10000~dyadic~zeroinit.yaml，不在 git 里）。种子 1703 的 TF-cons 不直接复用 C-2 的检查点：
 # 复用要先过新代码下的等价性核对（统一方案 §5），这里改为在 DW、VdP 上用新代码重训，AD 仍只作参考。
-SUPP_TF_FLAGS = "--temporal-partition dyadic --readout-init zero"
+# INV-fix1（Codex INV1 第 2 条）：每条命令把十个变体开关全部写出来，关着的也写（off、0、none）。run.py 对没写的开关沿用
+# 同名环境变量，省略就可能被机器上残留的 PO_JEPA_* 改成别的变体、写进名不副实的目录；写全后环境变量和参数不同，run.py 在
+# 启动前就报错。TF 对照的结构默认值（K = 16 截断、不保留补空间）也写明。
+SUPP_TF_FLAGS = ("--temporal-partition dyadic --readout-init zero --modes 16 --complement none --time-weight-scale 1 "
+                 "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse off")
 SUPP_INV_ONLY = ("b", "none", False)
 
 
@@ -512,10 +516,11 @@ def supp_root(inverse, cap, segment) -> str:
 
 
 def supp_flags(inverse, cap, segment) -> str:
-    """同一结果根的 run.py 变体参数；互逆时不写 --readout-init（默认 Xavier，P_out 由互逆参数化给出）。"""
-    return ("--temporal-partition dyadic"+("" if inverse != "off" else " --readout-init xavier")+" --modes 16 --complement shared"
-            + (f" --spectral-cap {cap}" if cap != "none" else "")+(f" --readout-inverse {inverse}" if inverse != "off" else "")
-            + (" --segment-truth 1" if segment else ""))
+    """同一结果根的 run.py 变体参数，十个开关全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。互逆时 --readout-init 仍写
+    xavier（默认值，不进变体后缀；P_out 由互逆参数化给出，这个开关不起作用）。"""
+    return ("--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --time-weight-scale 1 "
+            f"--space-weight-scale 1 --spectral-cap {cap} --damping-floor 0 --readout-inverse {inverse} "
+            f"--segment-truth {1 if segment else 0}")
 
 
 def supp_cells(batch, caps):
@@ -586,7 +591,7 @@ def supp_lines(batches, caps):
     def root_of(variant):
         return f"{SUPP_OUT}/dyadic-zero-tf"+("-st1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_root(*variant)
     def flags_of(variant):
-        return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_flags(*variant)
+        return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else " --segment-truth 0") if isinstance(variant, str) else supp_flags(*variant)
     for batch in batches:
         part = batch if batch in SUPP_ALONE else f"B{batch}"
         cells = supp_cells(batch, caps)

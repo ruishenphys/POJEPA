@@ -778,7 +778,9 @@ This one **trains**, and it **replaces G17** (§8k): if the `c3-stab` job file h
 - **Spectral-norm cap 1** on the nonlinear term F (`--spectral-cap 1`, from G17).
 - **Segment truth supervision** (`--segment-truth 1`, new, a candidate only): the end point of the chained segments is also compared with the true future, on top of the usual losses. Result folders of runs with it end in `-st1`.
 
-A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun).
+A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun). With the readout inverse there is a second kind of stop that is also a result: `读入读出互逆精度失效` (the read-in and read-out matrices drifted so far apart in scale that, in float32, reading back no longer loses nothing). The runner treats it like a divergence (no automatic resume); send the line and the step.
+
+Every `run.py` line of these files names all ten variant switches, also the ones that are off. If a line stops at once with `... 和环境变量 PO_JEPA_... 不一致`, a variable is left over in your shell: `unset` it (or open a new terminal) and run the same command again.
 
 **Speed rule.** Step 2 below tests whether one card can run 3 of these trainings at once. Use `--per-gpu 3` only if it prints `RESULT: PARALLEL OK`. Otherwise use `--per-gpu 1`, run **only the wave** (step 3), and ask Jerry before step 5.
 
