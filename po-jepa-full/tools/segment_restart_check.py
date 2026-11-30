@@ -11,10 +11,12 @@ trajectory gets, for each T in --times and each block length b in --blocks with 
 | direct:T | Phi_T(z), one full call (d4.direct_prediction, identical to evaluation.point_metrics) |
 | raw:b=b:T | T/b full calls of Phi_b, each restarted from the previous raw 1408-d prediction (d4.rollout; b=1 is the v7.1 unit rollout) |
 | carry:b=b:T | PO-JEPA only. T/b segments; each segment starts from the previous segment's latent token field Y (the state is passed on, it does not go through P_out -> features -> P_in), while the graph spectrum is rebuilt from the current raw prediction and the context (g, A, B, F conditioning) is re-anchored on Y. Readout per segment: Z_{i+1} = Z_i + P_out(Y_end) - P_out(Y_start) (residual readout) |
+| carryz:b=b:T | PO-JEPA only. Same as carry, but the context is built from P_in(current raw prediction) as in a raw restart; only the state is carried. (The trained context networks only ever saw P_in(Z_hat), so this separates "state read back wrong" from "context re-anchored on an input it never saw".) |
 | frozen:b=b:T | PO-JEPA only. T/b segments of POJEPA.integrate_internal_continuation on the start query: state and context both passed on. Must equal direct:T up to float rounding (sanity check, reported as frozen_gap) |
 
-Reading: raw - direct is the whole restart effect; raw - carry is what the state round trip (P_in after P_out, and
-re-truncation for K16) costs; carry - direct is the effect of re-anchoring the context while the state is kept.
+Reading: raw - direct is the whole restart effect; raw - carryz is what reading the state back through P_in after
+P_out (and re-truncation for K16) costs; carryz - direct is the effect of re-anchoring the context; carry - carryz is
+the effect of building that context from Y instead of P_in(Z_hat).
 Baselines (Transformer, AC, identity) get direct and raw only. For AC-style predictors "direct" is already their
 own tick-by-tick autoregressive rollout with growing context.
 
@@ -127,14 +129,36 @@ def raw_chain(model, raw, controls, block, n, grid):
     return outs
 
 
-def carry_chain(model, raw, controls, block, n, grid):
+def _decoded_context_query(model, z, y, grid):
+    """Query whose context (g, A, B, token X of F) is built from P_in(z) as in a raw restart, but whose initial state is
+    the carried Y projected on the spectrum of z (plus the complement R = Y - Psi Psi^T Y when the model keeps it)."""
+    import torch
+    from po_jepa.model import QueryContext
+    from po_jepa.spectral import modal_analysis, modal_synthesis
+    query = model.prepare_query(z, grid)
+    basis = query.spectrum.basis
+    initial = modal_analysis(y, basis)
+    if query.initial_coefficients.shape[1] != initial.shape[1]:          # complement kept: [C; R]
+        initial = torch.cat((initial, y-modal_synthesis(initial, basis)), dim=1)
+    if initial.shape != query.initial_coefficients.shape:
+        raise RuntimeError("carried state does not match the query's state layout")
+    return QueryContext(query.projected, query.grid, query.spectrum, initial, query.dynamics)
+
+
+def carry_chain(model, raw, controls, block, n, grid, *, context="state"):
     """State-carrying restart: the next segment starts from the latent field Y of the previous one (not from P_in of
-    the decoded features); spectrum from the current raw prediction, context re-anchored on Y."""
+    the decoded features); spectrum from the current raw prediction.
+    context="state": the context is re-anchored on Y (key carry). context="decoded": the context is built from
+    P_in(current raw prediction), as in a raw restart, so only the state is carried (key carryz)."""
     from po_jepa.runtime.addon import d4
+    if context not in ("state", "decoded"):
+        raise ValueError("context must be 'state' or 'decoded'")
     outs, z, y = [], raw, None
     for piece in d4.pieces(controls, (block,)*n):
         if y is None:
             query = model.prepare_query(z, grid)
+        elif context == "decoded":
+            query = _decoded_context_query(model, z, y, grid)
         else:
             with _carried_projection(model, y):
                 query = model.prepare_query(z, grid)
@@ -170,7 +194,8 @@ def value_names(times, blocks, pojepa):
     for b, t in pairs:
         names.append(f"raw:b={b:g}:T={t:g}")
         if pojepa:
-            names += [f"carry:b={b:g}:T={t:g}", f"frozen:b={b:g}:T={t:g}", f"frozen_gap:b={b:g}:T={t:g}"]
+            names += [f"carry:b={b:g}:T={t:g}", f"carryz:b={b:g}:T={t:g}", f"frozen:b={b:g}:T={t:g}",
+                      f"frozen_gap:b={b:g}:T={t:g}"]
     return tuple(names)
 
 
@@ -194,12 +219,14 @@ def trajectory_values(model, windows, config, times, blocks):
             chains[("raw", b)] = raw_chain(model, raw, controls, b, n, grid)
             if pojepa:
                 chains[("carry", b)] = carry_chain(model, raw, controls, b, n, grid)
+                chains[("carryz", b)] = carry_chain(model, raw, controls, b, n, grid, context="decoded")
                 chains[("frozen", b)] = frozen_chain(model, raw, controls, b, n, grid)
         for b, t in pairs:
             k = int(t/b)-1
             values[f"raw:b={b:g}:T={t:g}"] = dist(chains[("raw", b)][k], t)
             if pojepa:
                 values[f"carry:b={b:g}:T={t:g}"] = dist(chains[("carry", b)][k], t)
+                values[f"carryz:b={b:g}:T={t:g}"] = dist(chains[("carryz", b)][k], t)
                 frozen = chains[("frozen", b)][k]
                 values[f"frozen:b={b:g}:T={t:g}"] = dist(frozen, t)
                 scale = float(direct[t].double().norm())
@@ -325,6 +352,7 @@ def main(argv=None):
                   times=list(a.times), blocks=list(a.blocks), counts=dict(trajectories=len(rows), limit=a.limit),
                   definitions=dict(direct="d4.direct_prediction", raw="d4.rollout prefixes (restart from raw prediction)",
                                    carry="state Y carried, spectrum from current raw prediction, context re-anchored on Y",
+                                   carryz="state Y carried, spectrum and context from the current raw prediction (P_in of it)",
                                    frozen="integrate_internal_continuation on the start query (should equal direct)",
                                    frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample"),
                   means=means, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),

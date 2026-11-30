@@ -278,3 +278,53 @@ def _as_real(monkeypatch):
     monkeypatch.setattr(long_cache, "check_manifest", as_real_long)
     monkeypatch.setattr(cache, "_VERIFIED_CACHE", {})
     monkeypatch.setattr(long_cache, "_VERIFIED", {})
+
+
+# ---------- carryz：只传状态，上下文仍按 P_in(Ẑ) 算（另一线程建议的 e2） ----------
+
+@pytest.mark.parametrize("kind", ["K16", "K16c"])
+def test_carryz_by_hand(kind):
+    model, w = model_of(kind), windows((H,))[float(H)]
+    raw, ctl = w.inputs.raw_z, w.inputs.controls
+    p1, p2, _ = d4.pieces(ctl, (4., 4., H-8.))
+    from po_jepa.spectral import modal_analysis, modal_synthesis
+    with torch.no_grad():
+        outs = src.carry_chain(model, raw, ctl, 4., 4, GRID, context="decoded")
+        q1 = model.prepare_query(raw, GRID)
+        y1 = model.synthesize(model.dynamics.integrate_segments(q1.initial_coefficients, p1, q1.dynamics,
+                                                                duration=src._cycles(4.), config=model.integrator).final, q1)
+        z1 = raw+(model.project_out(y1)-model.project_out(model.synthesize(q1.initial_coefficients, q1)))
+        q2 = model.prepare_query(z1, GRID)                 # 上下文、图谱照 raw 重启的算法（读 P_in(Ẑ)）
+        c = modal_analysis(y1, q2.spectrum.basis)
+        if kind == "K16c":
+            c = torch.cat((c, y1-modal_synthesis(c, q2.spectrum.basis)), 1)
+        y2 = model.synthesize(model.dynamics.integrate_segments(c, p2, q2.dynamics, duration=src._cycles(4.),
+                                                                config=model.integrator).final, q2)
+        z2 = z1+(model.project_out(y2)-model.project_out(model.synthesize(c, q2)))
+        assert torch.equal(outs[0], z1) and torch.equal(outs[1], z2)
+        assert torch.equal(q2.projected, model.p_in(z1))
+        if kind == "K16c":                                  # 补空间：起点场就是传来的 Y
+            assert (model.synthesize(c, q2)-y1).norm()/y1.norm() < 1e-5
+        carry = src.carry_chain(model, raw, ctl, 4., 4, GRID)
+        rawc = src.raw_chain(model, raw, ctl, 4., 4, GRID)
+    for other in (carry[-1], rawc[-1]):
+        assert (outs[-1]-other).norm()/other.norm() > 1e-4
+
+
+def test_carry_context_argument_checked():
+    model, w = model_of("K16"), windows((H,))[float(H)]
+    with pytest.raises(ValueError):
+        src.carry_chain(model, w.inputs.raw_z, w.inputs.controls, 4., 4, GRID, context="other")
+
+
+def test_trajectory_values_use_the_right_chain_per_key():
+    times, blocks = (8., H), (4.,)
+    ws, model, cfg = windows(times), model_of("K16c"), config()
+    values = src.trajectory_values(model, ws, cfg, times, blocks)
+    full = ws[H].inputs
+    with torch.no_grad():
+        for key, kwargs, fn in (("carry", {}, src.carry_chain), ("carryz", dict(context="decoded"), src.carry_chain),
+                                ("raw", {}, src.raw_chain), ("frozen", {}, src.frozen_chain)):
+            out = fn(model, full.raw_z, full.controls, 4., 4, GRID, **kwargs)
+            for t in times:
+                assert values[f"{key}:b=4:T={t:g}"] == d4._jepa(out[int(t/4)-1], ws[t].target.raw_z, cfg)
