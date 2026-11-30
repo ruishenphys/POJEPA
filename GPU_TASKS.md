@@ -821,7 +821,7 @@ python tools/parallel_test.py run jobs-sv-c3-supp-wave.txt --match ' --system do
     --match ' --seed 1703 ' --match 'dyadic-invb-K16c-sn1/double_well/' --dir ../../tmp-parallel-test-supp --gpus 0,1 --per-gpu 3
 ```
 
-Send the printed lines to Jerry (also in `tmp-parallel-test-supp/report.txt`). The last line decides the rest: `RESULT: PARALLEL OK -> use --per-gpu 3`, `RESULT: ONE JOB PER CARD -> use --per-gpu 1` (run only the wave, then ask Jerry), `RESULT: TEST FAILED -> ...` (do not start step 3; send the output and `tmp-parallel-test-supp/*.log`). If the copies stay behind after a closed terminal: `python tools/parallel_test.py stop --dir ../../tmp-parallel-test-supp`.
+Send the printed lines to Jerry (also in `tmp-parallel-test-supp/report.txt`). The last line decides the rest: `RESULT: PARALLEL OK -> use --per-gpu 3`, `RESULT: ONE JOB PER CARD -> use --per-gpu 1` (run only the wave, then ask Jerry), `RESULT: TEST FAILED -> ...` (do not start step 3; send the output and `tmp-parallel-test-supp/*.log`). If the copies stay behind after a closed terminal: `python tools/parallel_test.py stop --dir ../../tmp-parallel-test-supp`. A second Ctrl-C kills the copies at once. If any command prints `could not stop process group(s)`, look at `nvidia-smi`, do not start step 3, and tell Jerry.
 
 ### Step 3: run the wave
 
