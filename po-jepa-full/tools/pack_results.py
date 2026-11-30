@@ -183,9 +183,14 @@ def _stored_path(path):
     return str(posix)
 
 
-def collect(roots, exclude):
-    """Sorted (stored path, real path) of every regular file under the roots, minus excluded ones."""
+def collect(roots, exclude, pt_under=None):
+    """Sorted (stored path, real path) of every regular file under the roots, minus excluded ones.
+
+    pt_under (bytes): a '*.pt' file no larger than this is kept even when the '*.pt' pattern excludes it
+    (small predictor checkpoints, a few MB each); every other exclude pattern still applies to it.
+    """
     found = {}
+    others = [pattern for pattern in exclude if pattern != "*.pt"]
     for root in roots:
         root = Path(root)
         if root.is_file():
@@ -202,7 +207,9 @@ def collect(roots, exclude):
                 continue
             stored = _stored_path(item)
             if not selected(stored, (), exclude):
-                continue
+                if not (pt_under is not None and stored.endswith(".pt") and selected(stored, (), others)
+                        and item.stat().st_size <= pt_under):
+                    continue
             try:
                 portable_parts(stored)
             except ValueError:
@@ -333,7 +340,7 @@ def _create(path):
 
 
 def pack(roots, output, *, exclude, min_blob=DEFAULT_MIN_BLOB, workers=1, level=6, verify=True, log=print,
-         start_method=None):
+         start_method=None, pt_under=None):
     """Write the pack to output (never overwrites); returns counts and sizes."""
     output = Path(output)
     if output.exists():
@@ -341,7 +348,7 @@ def pack(roots, output, *, exclude, min_blob=DEFAULT_MIN_BLOB, workers=1, level=
     temp = output.with_name(output.name+".partial")
     if temp.exists():
         temp.unlink()
-    items = collect(roots, exclude)
+    items = collect(roots, exclude, pt_under)
     started = time.time()
     total = sum(Path(real).stat().st_size for _, real in items)
     log(f"packing {len(items)} files, {total/1e9:.2f} GB, workers={workers}, min-blob={min_blob}, level={level}")
@@ -571,6 +578,9 @@ def main(argv=None):
     a.add_argument("--output", required=True)
     a.add_argument("--exclude", action="append", default=[], help="fnmatch pattern on the stored path; repeatable")
     a.add_argument("--no-default-excludes", action="store_true", help=f"do not add {list(DEFAULT_EXCLUDES)}")
+    a.add_argument("--pt-under", type=float, metavar="MB",
+                   help="keep '*.pt' files up to this size (MB, 1 MB = 10**6 bytes) although '*.pt' is excluded, "
+                        "e.g. 16 keeps the small predictor checkpoints and still leaves the multi-GB ones out")
     a.add_argument("--min-blob", type=int, default=DEFAULT_MIN_BLOB)
     a.add_argument("--level", type=int, default=6, choices=range(10), help="xz preset (default 6)")
     a.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
@@ -590,9 +600,12 @@ def main(argv=None):
     if args.command == "pack":
         if args.min_blob < 16 or args.workers < 1:
             p.error("--min-blob must be >= 16 and --workers >= 1")
+        if args.pt_under is not None and not 0 < args.pt_under < float("inf"):
+            p.error("--pt-under must be a positive number of MB")
         excludes = list(args.exclude)+([] if args.no_default_excludes else list(DEFAULT_EXCLUDES))
         pack(args.paths, args.output, exclude=excludes, min_blob=args.min_blob, workers=args.workers,
-             level=args.level, verify=not args.no_verify)
+             level=args.level, verify=not args.no_verify,
+             pt_under=None if args.pt_under is None else int(args.pt_under*10**6))
     elif args.command == "verify":
         verify_pack(args.pack)
     elif args.command == "list":

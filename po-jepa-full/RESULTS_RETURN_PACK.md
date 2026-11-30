@@ -55,6 +55,8 @@ python <工作目录>/pack_results.py pack po-jepa-droid/full --output droid-ful
 - 最后两行应该是 `verified N files: every rebuilt file matches its sha256 and size` 和 `wrote ....pack.sqlite: ... MB`。把 `.pack.sqlite` 发给 Jerry，不用再压缩。
 - 被打断时只会留下 `.pack.sqlite.partial`，重跑同一条命令即可。报错就把屏幕输出发给 Jerry。
 - 不想打包的部分用 `--exclude '<模式>'`（可以写多次；`*` 也匹配 `/`，和 `zip -x` 一样）。
+- 检查点（`*.pt`）默认不带。加 `--pt-under 16` 会带上不超过 16 MB 的 `.pt`：PO-JEPA、Transformer 和缩小版基线的检查点每个只有几 MB，官方规模 AC 的（3～4 GB）仍然不带。小规模验证和补训请加这个选项，训练发散或结果异常时就不用再单独传一次检查点；正式训练是否加，以任务单为准（每条训练约多 60 MB）。
+- 打包前可以先跑 `python full-model/po-jepa-full/tools/run_status.py <结果目录> --trace --output status.md`，把 `status.md` 一起打进包里（也可以在训练中途单独发）。
 - 文件名里带 `\`、`:` 或控制字符的文件在 Windows 上没法还原，打包时会报错并给出文件名；改名或用 `--exclude` 去掉即可。用 2026-11-17 早先取的旧版工具打的包，新版照样能核对和解包。
 
 ## 三、Jerry 这边解包（Windows 也一样）

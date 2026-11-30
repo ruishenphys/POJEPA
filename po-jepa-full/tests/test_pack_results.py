@@ -95,6 +95,36 @@ def test_every_file_is_rebuilt_byte_for_byte_and_weights_are_left_out(packed):
     assert tool.verify_pack(out, log=lambda m: None) == len(originals) == info["files"]
 
 
+def test_pt_under_keeps_small_checkpoints_only(tmp_path, monkeypatch):
+    tool = _tool()
+    monkeypatch.chdir(tmp_path)
+    run = tmp_path/"results"/"job"/"checkpoints"
+    run.mkdir(parents=True)
+    small, edge, big = bytes(range(256))*8, b"\1"*3000, b"\2"*3001
+    (run/"step-0000.pt").write_bytes(small)
+    (run/"edge.pt").write_bytes(edge)
+    (run/"big.pt").write_bytes(big)
+    (run/"scratch.pt").write_bytes(b"\3"*10)
+    (run/"half.pt.partial").write_bytes(b"\4"*10)
+    (run.parent/"report.json").write_text('{"a": 1}')
+    excludes = list(tool.DEFAULT_EXCLUDES)+["*scratch*"]
+    plain = tool.pack(["results"], tmp_path/"plain.pack.sqlite", exclude=excludes, workers=1, log=lambda m: None)
+    assert plain["files"] == 1                                       # 不加选项：和以前一样，.pt 都不带
+    out = tmp_path/"small.pack.sqlite"
+    tool.pack(["results"], out, exclude=excludes, workers=1, log=lambda m: None, pt_under=3000)
+    pack = tool.Pack(out)
+    assert {p for p, _, _, _ in pack.paths()} == {"results/job/report.json", "results/job/checkpoints/step-0000.pt",
+                                                  "results/job/checkpoints/edge.pt"}   # 恰好等于上限的留下，其他排除规则照旧
+    assert pack.rebuild("results/job/checkpoints/step-0000.pt") == small and pack.rebuild("results/job/checkpoints/edge.pt") == edge
+    assert tool.verify_pack(out, log=lambda m: None) == 3
+    (tmp_path/"cli").mkdir()
+    assert tool.main(["pack", "results", "--output", "cli/c.pack.sqlite", "--pt-under", "0.0025", "--workers", "1"]) == 0
+    assert {p for p, _, _, _ in tool.Pack(tmp_path/"cli/c.pack.sqlite").paths()} == {
+        "results/job/report.json", "results/job/checkpoints/scratch.pt", "results/job/checkpoints/step-0000.pt"}
+    with pytest.raises(SystemExit):
+        tool.main(["pack", "results", "--output", "cli/d.pack.sqlite", "--pt-under", "0"])
+
+
 def _stream(out, table):
     import lzma
     db = sqlite3.connect(out)
