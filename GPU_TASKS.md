@@ -33,6 +33,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G13 | Second-order scenes in the formal-training job file (§8g): `tools/make_v8_jobs.py` now lists all 12 scenes by default, the 5 second-order scenes encoded from two frames (`<scene>~tubelet=pair`) | **Nothing to run now**: it runs with the formal training of the simulation dataset (advisor's cluster) | part of the formal training; the 5 scenes add about 70% to every stage, see §8g | formal training; `full-model` with S25b4 merged |
 | G14 | C-1-scale isolation of the double_well "moves too little" shrinkage (§8h): `po_jepa_no_consistency`, temporal-only and spatial-only consistency, two more seeds of the key cells, and a λ_t scan (×0.5, ×0.25), all 200 trajectories × 2,000 updates on double_well and van_der_pol; then action response and motion gain | **Ready once its pull request is merged**; pull only after the C-3 batch-1 remainder in that clone has finished | ~10–15 GPU-hours *(est.)*: 29 short training runs + 66 evaluation lines, ~6–8 hours on two cards | the C-1 clone (its 9 `*-200-u2000~*.yaml` calibrations, the C-1 job folders) and the G12 probes and truth files under `results-small-validation/c1-readout/` |
 | G15 | C-3 extra training with the dyadic-xavier fix (§8i): `Kfull` and `K16c` × dyadic temporal partition × Xavier-initialised `P_out`, one `po_jepa_full` per variant and scene (6 runs), with calibration, readout, modal check, G9 shrinkage check and summary (`c3-xavier` job file, 36 commands); plus sending back the batch-1 checkpoints for the `K16c` divergence analysis | **Ready once its pull request is merged**; run it **after** the C-3 batch-1 remainder (§8e) and only then pull | ~20–24 GPU-hours *(est.)*, ~11 hours on two cards | readout probes and truth files under `results-small-validation/readout/` (G4) |
+| G16 | Segmented vs direct prediction (§8j, `tools/segment_restart_check.py`, evaluation only): on the long-horizon test sets, direct prediction against segmented prediction (blocks of 8/4/2/1 cycles) at T = 8…64, and for PO-JEPA the same segments with the latent state carried over instead of decoded and re-read | **Ready once its pull request is merged**; pull only in a clone with no running job file | ~6–12 GPU-hours *(est.)*, 31 commands, ~3–6 hours on two cards | the long-horizon test features from G4 (`features-small-validation/<scene>~horizon=128-2000`); the v7.1, C-2 and C-3 job folders with their selected checkpoints and the C-3 calibration files (**run it in the clone where C-3 ran**) |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
 
@@ -598,6 +599,62 @@ python $TOOL pack \
 ```
 
 About 100 files, roughly 0.3 GB *(est.)*. If a path does not exist, drop it and say which one. Do not delete or move these checkpoints afterwards.
+
+## 8j. G16: segmented vs direct prediction (`tools/segment_restart_check.py`, evaluation only)
+
+Question: the paper's claim is that predicting a far time in segments works better than in one jump. So far the only segmented evaluation is the v7.1 unit rollout (12 × 1 cycle, every step restarted from the 1408-d prediction), and it is never better than the model's own direct prediction. This task measures, on the long-horizon test sets (start tick 0, the same 200 test trajectories, extended to 128 ticks):
+
+| key | what |
+|---|---|
+| `direct:T=t` | one direct prediction Φ_t (same as the main evaluation) |
+| `raw:b=…:T=t` | t/b calls of Φ_b, each restarted from the previous raw prediction (b = 1 is the v7.1 unit rollout) |
+| `carry:b=…:T=t` | PO-JEPA only: same segments, but each one starts from the previous segment's latent token field instead of decoding it to features and reading it back; the graph and the context are rebuilt at each segment |
+| `frozen:b=…:T=t`, `frozen_gap` | PO-JEPA only: state and context both carried; must equal `direct` (self-check, `frozen_gap` ≈ 1e-6) |
+
+t ∈ {8, 12, 16, 24, 32, 48, 64}, b ∈ {8, 4, 2, 1}. Nothing is trained and no training or evaluation code changes (`src/` is untouched); every line uses `--cross-version` because the jobs were trained on older commits.
+
+```bash
+cd $WORK/full-model/po-jepa-full          # the clone where C-3 ran (it has the C-3 calibration files, not in git)
+git pull                                  # only if no job file of this clone is still running (§1)
+R=../../results-small-validation; O=$R/segment-check; V71=../../results-v7/full/v7.1
+LF=../../features-small-validation; BF=../../features-v7
+SCENES="advection_diffusion double_well van_der_pol"
+line() {  # $1 job folder, $2 scene, $3 output name, $4 extra arguments
+  echo "python tools/segment_restart_check.py --job $1 --features $LF/$2~horizon=128-2000 --base-features $BF/$2-2000 --cross-version --output $O/$2/$3.json --device cuda:0 $4"
+}
+{
+echo "# ===== S1 PO-JEPA, C-3 structures (GPU, 10 commands) ====="
+for s in $SCENES; do line $R/c3/dyadic-zero-Kfull/$s/seed1703/po_jepa_full $s c3-Kfull-zero_po_jepa_full; done
+for s in advection_diffusion double_well; do line $R/c3/dyadic-zero-Kfull/$s/seed1703/po_jepa_no_consistency $s c3-Kfull-zero_po_jepa_no_consistency; done
+line $R/c3/dyadic-zero-K16c/advection_diffusion/seed1703/po_jepa_full advection_diffusion c3-K16c-zero_po_jepa_full
+for s in advection_diffusion double_well; do line $R/c3/dyadic-zero-K16c/$s/seed1703/po_jepa_no_consistency $s c3-K16c-zero_po_jepa_no_consistency; done
+line $R/c3/dyadic-xavier-K16c/double_well/seed1703/po_jepa_full double_well c3-K16c-xavier_po_jepa_full
+line $R/c3/dyadic-xavier-Kfull/advection_diffusion/seed1703/po_jepa_full advection_diffusion c3-Kfull-xavier_po_jepa_full
+echo "# ===== S2 C-2 (K16 truncated) PO-JEPA and Transformer+consistency (GPU, 12 commands) ====="
+for c in po_jepa_full po_jepa_no_consistency po_jepa_rollout_sup transformer_consistency; do
+  for s in $SCENES; do line $R/c2/dyadic-zero/$s/seed1703/$c $s c2_$c; done
+done
+echo "# ===== S3 v7.1 baselines (GPU, 9 commands) ====="
+for c in matched_transformer vjepa2_ac_small; do for s in $SCENES; do line $V71/$s/seed1703/$c $s v71_$c; done; done
+for s in $SCENES; do line $V71/$s/seed1703/vjepa2_ac $s v71_vjepa2_ac "--ac-checkpoint ../../checkpoints/vjepa2-ac-vitg.pt"; done
+} > jobs-segment-check.txt
+grep -c '^python' jobs-segment-check.txt      # must print 31
+python tools/run_jobs.py jobs-segment-check.txt --gpus 0,1
+```
+
+- Sections S1 → S2 → S3; logs in `../../logs-addon/jobs-segment-check/`; rerunning skips finished lines; each line refuses to overwrite its `--output`. If one line fails, run the remaining sections one at a time with `--only S2`, `--only S3` and send the log of the failed line.
+- The C-3 `van_der_pol` `po_jepa_no_consistency` runs are left out on purpose (their rollout already fails in the normal evaluation). The diverged C-3 runs have no checkpoint to read and are not listed.
+- If the official `vjepa2_ac` lines run out of memory (its direct prediction to T = 64 keeps all 64 predicted frames as context), rerun just those three with `--times 8,12,16,24,32` added at the end; that is enough.
+- Time *(est.)*: a PO-JEPA line runs about 250 full predictions per trajectory (200 trajectories), roughly 20–30 minutes; Transformer and AC-small lines are a few minutes; official AC up to ~1 hour per scene. In total ~6–12 GPU-hours, ~3–6 hours on two cards.
+- **When the K16c stabilization runs are back** (the extra training with the new stabilization, `double_well` and `van_der_pol`), add one `line <their job folder> <scene> stab-K16c_po_jepa_full` each and run them the same way; the answer for the final structure is the most important one.
+
+Send back (a few MB):
+
+```bash
+cd $WORK
+python $TOOL pack results-small-validation/segment-check logs-addon/jobs-segment-check \
+    full-model/po-jepa-full/jobs-segment-check.txt nvidia-smi.txt --output segment-check.pack.sqlite
+```
 
 ## 9. What to send back
 
