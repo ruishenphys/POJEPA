@@ -156,6 +156,12 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
     # 多段切分写进快照（检查点标签），二等分和多段切分的检查点不会互相读错。
     if native["temporal_partition"] == "bisection":
         del native["temporal_partition"]
+    # SEG：同理，默认的 0（不加分段真值监督）不进快照；打开时写进去，两种检查点互相读会报 mismatch
+    segment = native.pop("segment_truth_weight")
+    if segment > 0:
+        if condition not in SEGMENT_TRUTH_LABELS:
+            raise ValueError(f"segment truth supervision only applies to {SEGMENT_TRUTH_LABELS} (got {condition})")
+        native["segment_truth_weight"] = segment
     for name, scalar in native.items():
         if isinstance(scalar, str):
             continue
@@ -188,15 +194,19 @@ def _parameters(model: POJEPA) -> list:
         modules = ("dynamics.condition_trunk.0", "dynamics.gamma_head", "dynamics.omega_head",
             "dynamics.token_b_net.0", "dynamics.token_b_net.2", "dynamics.token_q", "dynamics.token_k", "dynamics.token_v",
             "dynamics.token_bias_net.0", "dynamics.token_bias_net.2", "dynamics.token_residual_net.0",
-            "dynamics.token_residual_net.2", "p_in", "p_out")
+            "dynamics.token_residual_net.2")
         no_bias = ("token_q", "token_k", "token_v")
     else:
         modules = ("dynamics.condition_trunk.0", "dynamics.gamma_head",
             "dynamics.omega_head", "dynamics.b_head", "dynamics.q_proj", "dynamics.k_proj", "dynamics.v_proj",
             "dynamics.spectral_bias_net.0", "dynamics.spectral_bias_net.2", "dynamics.spatial_bias_net.0",
-            "dynamics.spatial_bias_net.2", "dynamics.action_residual_net.0", "dynamics.action_residual_net.2", "p_in", "p_out")
+            "dynamics.spatial_bias_net.2", "dynamics.action_residual_net.0", "dynamics.action_residual_net.2")
         no_bias = ("q_proj", "k_proj", "v_proj")
     expected = [name+"."+field for name in modules for field in (("weight",) if name.endswith(no_bias) else ("weight", "bias"))]
+    # INV：读入读出互逆时 p_in/p_out 换成参数化容器（model.InverseReadIn/InverseReadOut），参数名跟着取法变
+    expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
+                 "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
+                 "b": ["p_in.basis", "p_in.log_scale", "p_in.bias", "p_out.free", "p_out.bias"]}[getattr(model, "readout_inverse", "off")]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -286,6 +296,19 @@ def _batch(batch: TrainingBatch, model: POJEPA) -> None:
         raise ValueError("batch needs one nonempty sample ID per row")
     _provenance(batch.provenance)
 
+# SEG：分段真值监督只接这两个损失标签（po_jepa_full、transformer_consistency 用 full，po_jepa_space_only 用 space_only）
+SEGMENT_TRUTH_LABELS = ("full", "space_only")
+
+def add_segment_truth(losses: dict, temporal, raw_target: Tensor, config: LossConfig, scale: float) -> dict:
+    """SEG：β > 0 时把 w(s)·β·L_JEPA(Φ_Π(Z), Z*) 加进 total，日志多 segment_jepa、weighted_segment 两格；β = 0 时原样返回。
+
+    temporal 是时间一致性支路同一次的预测（TemporalPredictions / PartitionPredictions），不另做前向。"""
+    if not config.segment_truth_weight > 0:
+        return losses
+    from po_jepa.rollout_supervision import segment_truth_term
+    segment, weighted = segment_truth_term(temporal, raw_target, config=config, consistency_scale=scale)
+    return dict(losses, segment_jepa=segment.mean, weighted_segment=weighted, total=losses["total"]+weighted)
+
 def consistency_warmup_scale(config: LossConfig, completed_steps: int) -> float:
     """v4 式17 的 w(s)=min(1,s/W)，s 为本次更新前已完成的步数；W=0 时恒为 1。"""
     warmup = config.consistency_warmup_updates
@@ -316,13 +339,15 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
     jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
     spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
     space = spatial_consistency_loss(spatial, config=loss_config)
-    total = weighted_total_loss(jepa, time, space, config=loss_config,
-                                consistency_scale=consistency_warmup_scale(loss_config, completed_steps))
+    scale = consistency_warmup_scale(loss_config, completed_steps)
+    total = weighted_total_loss(jepa, time, space, config=loss_config, consistency_scale=scale)
     losses = dict(jepa=jepa.mean, time=time.mean, space=space.mean, weighted_time=total.weighted_time,
                   weighted_space=total.weighted_space, total=total.total)
+    # SEG：分段真值监督（默认 β = 0，不动 losses）
+    losses = add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
     if any(not torch.isfinite(value) for value in losses.values()):
         raise ValueError("all six training losses must be finite before backward")
-    total.total.backward()
+    losses["total"].backward()
     grad_max_abs = 0.
     for name, parameter in parameters:
         if parameter.grad is None or not torch.isfinite(parameter.grad).all():
@@ -409,13 +434,17 @@ def _model_config(model: POJEPA) -> dict:
     """保存当前projection/graph/dynamics/integrator原生配置，固定buffer另逐值核查。"""
     from po_jepa.model import ProjectionConfig
     projection = ProjectionConfig(model.encoder_dim, model.dynamic_dim, readout=model.readout,
-                                  readout_init=getattr(model, "readout_init", "xavier"))
+                                  readout_init=getattr(model, "readout_init", "xavier"),
+                                  readout_inverse=getattr(model, "readout_inverse", "off"))
     for config in (model.spectrum.config, model.dynamics.config, model.integrator):
         config.__post_init__()
     snapshot = asdict(projection)
     # S28b：默认的 Xavier 不进快照（旧检查点的 model_config 逐键不变）；零初始化写进去，两种检查点不会互相读错
     if snapshot["readout_init"] == "xavier":
         del snapshot["readout_init"]
+    # INV：同理，默认的 off 不进快照；互逆写进去（a、b 和关三种检查点互相读不进来，参数名也不同）
+    if snapshot["readout_inverse"] == "off":
+        del snapshot["readout_inverse"]
     dynamics = asdict(model.dynamics.config)
     # C3：默认的 complement="none" 不进快照（C-2 及以前的检查点 model_config 逐键不变、照样能读）；方案 B 写进去，两种检查点不会互相读错
     if dynamics.get("complement") == "none":

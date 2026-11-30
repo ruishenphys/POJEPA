@@ -179,17 +179,19 @@ def transformer_consistency_step(model, optimizer, batch, loss_config, completed
     prediction = model(batch.raw_z, batch.controls, batch.duration, batch.transfer.source)
     jepa = jepa_distance(prediction, batch.raw_target, config=loss_config)
     # S28b：和 PO-JEPA 同一个时间一致性开关、同一串 k（多段切分时 direct 不进 JEPA 项，JEPA 仍是上面那次原动作前向）
-    _, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                               config=loss_config, step=completed_steps, sample_ids=batch.sample_ids, generic=True)
+    temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                      config=loss_config, step=completed_steps, sample_ids=batch.sample_ids, generic=True)
     spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
     space = spatial_consistency_loss(spatial, config=loss_config)
-    total = weighted_total_loss(jepa, time, space, config=loss_config,
-                                consistency_scale=training.consistency_warmup_scale(loss_config, completed_steps))
+    scale = training.consistency_warmup_scale(loss_config, completed_steps)
+    total = weighted_total_loss(jepa, time, space, config=loss_config, consistency_scale=scale)
     losses = dict(jepa=jepa.mean, time=time.mean, space=space.mean, weighted_time=total.weighted_time,
                   weighted_space=total.weighted_space, total=total.total)
+    # SEG：和 PO-JEPA 同一项（时间一致性支路的分段终点对真值），给 TF+一致性同样的监督（training.add_segment_truth）
+    losses = training.add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
     if any(not torch.isfinite(value) for value in losses.values()):
         raise ValueError("all six training losses must be finite before backward")
-    total.total.backward()
+    losses["total"].backward()
     return _finish(parameters, optimizer, loss_config, completed_steps,
                    {k: value.detach().item() for k, value in losses.items()}, "Transformer")
 
@@ -286,7 +288,7 @@ def observed_update(condition, model, optimizer, batch, config, completed):
         handle.remove()
     if (result.completed_steps != completed+1
         or len(scales) != expected_readouts(condition, model, loss_config=config, batch=batch, step=completed)
-        or set(result.loss_values) != learning.LOSS_NAMES
+        or set(result.loss_values) != learning.loss_names(config)
         or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
         or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
         raise ValueError("condition update count/readouts/finite diagnostics mismatch")

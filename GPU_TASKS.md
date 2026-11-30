@@ -35,6 +35,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G15 | C-3 extra training with the dyadic-xavier fix (§8i): `Kfull` and `K16c` × dyadic temporal partition × Xavier-initialised `P_out`, one `po_jepa_full` per variant and scene (6 runs), with calibration, readout, modal check, G9 shrinkage check and summary (`c3-xavier` job file, 36 commands); plus sending back the batch-1 checkpoints for the `K16c` divergence analysis | **Ready once its pull request is merged**; run it **after** the C-3 batch-1 remainder (§8e) and only then pull | ~20–24 GPU-hours *(est.)*, ~11 hours on two cards | readout probes and truth files under `results-small-validation/readout/` (G4) |
 | G16 | Segmented vs direct prediction (§8j, `tools/segment_restart_check.py`, evaluation only): on the long-horizon test sets, direct prediction against segmented prediction (blocks of 8/4/2/1 cycles) at T = 8…64, and for PO-JEPA the same segments with the latent state carried over instead of decoded and re-read | **Ready once its pull request is merged**; pull only in a clone with no running job file | ~6–12 GPU-hours *(est.)*, 31 commands, ~3–6 hours on two cards | the long-horizon test features from G4 (`features-small-validation/<scene>~horizon=128-2000`); the v7.1, C-2 and C-3 job folders with their selected checkpoints and the C-3 calibration files (**run it in the clone where C-3 ran**) |
 | G17 | C-3 stabilization retrain (§8k): `K16c` × dyadic + Xavier `P_out` × spectral-norm cap 1 on the nonlinear term F (`c3-stab` job file): `po_jepa_full` and `po_jepa_no_consistency` on the 3 scenes (6 runs), with calibration, equal-step comparison, readout, modal check, G9 shrinkage check and summary (34 commands). Before it, a 15-minute test of running 3 jobs per card; if the test passes, two more seeds of `po_jepa_full` and a cap-0.5 standby group follow | **Ready once its pull request is merged** | 6 runs ~27 GPU-hours *(est.)*, about 5–9 hours of wall time with 3 jobs per card; the follow-up files about 40 GPU-hours more | readout probes and truth files under `results-small-validation/readout/` (G4); for the parallel test, the `c3-xavier` clone (still at 022eda4) and its `double_well` `K16c` job folder |
+| G18 | Unified retrain (§8l, replaces the training part of G17): readout inverse + cap 1 on `K16c`, the 2×2 of time consistency × segment truth, seeds, Transformer comparison (`c3-supp` job file, 44 training runs in 3 batches; batch 3 waits for Jerry) | **Ready once its pull request is merged** | ~170 GPU-hours *(est.)*, about 1.2–1.6 days with 3 jobs per card on two cards | the C-2 clone (its add-on calibrations); readout probes and truth files under `results-small-validation/readout/` (G4) |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
 
@@ -766,6 +767,75 @@ python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 results-sma
 ```
 
 **Please keep** `results-small-validation/c3/dyadic-xavier-K16c-sn1/` and `results-small-validation/c3/dyadic-xavier-K16c-sn0.5/` with their checkpoints afterwards. After this, nothing else is queued here: the formal-training baselines are not started from this section (they wait for the formal-training job file of the main structure).
+
+## 8l. G18: unified retrain (`c3-supp` job file, 44 training runs in 3 batches)
+
+This one **trains**, and it **replaces the training part of G17** (§8k): if the `c3-stab` job file has not been started, do not start it; step 0 of §8k (the 3-jobs-per-card test) is still wanted and decides `--per-gpu` below. Background (Jerry, 2026-11-30): two structural changes go in together on the main structure `K16c`, and one training option is tested next to them.
+
+- **Readout inverse** (`--readout-inverse b`, new): the read-in and read-out matrices are tied so that reading a prediction back in loses nothing (`W_in W_out = I` exactly, by construction). This removes the "restart distortion" between segments of a rollout.
+- **Spectral-norm cap 1** on the nonlinear term F (`--spectral-cap 1`, from G17).
+- **Segment truth supervision** (`--segment-truth 1`, new, a candidate only): the end point of the chained segments is also compared with the true future, on top of the usual losses. Result folders of runs with it end in `-st1`.
+
+A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun).
+
+**Speed rule first.** Use `--per-gpu 3` only if §8k step 0 printed `RESULT: PARALLEL OK`. If it printed `ONE JOB PER CARD` (or was not run), use `--per-gpu 1` and run **only batch 1**, then ask Jerry before batches 2 and 3.
+
+| Batch | Training runs | What it is for | When |
+|---|---|---|---|
+| 1 | 18: with readout inverse b + cap 1, seed 1703, 3 scenes × {`po_jepa_space_only`, `po_jepa_full`, `po_jepa_space_only` + segment truth, `po_jepa_full` + segment truth, `po_jepa_no_consistency`}; plus "cap only" (no inverse) `po_jepa_full` × 3 scenes | the 2×2 of time consistency × segment truth; divergence; direct prediction vs. no consistency; what the inverse adds | first |
+| 2 | 14: seeds 1704, 1705 of `po_jepa_full` (3 scenes), `po_jepa_no_consistency` (`double_well`, `van_der_pol`), `transformer_consistency` (`double_well`, `van_der_pol`) | seed spread; divergence count over 9 `po_jepa_full` runs; comparison with the Transformer | right after batch 1, same file |
+| 3 | 12: seeds 1704, 1705 of `po_jepa_full` + segment truth (3 scenes); `transformer_consistency` + segment truth (3 scenes, seed 1703); "inverse only" (no cap) `po_jepa_full` × 3 scenes | only needed if batch 1 shows segment truth is competitive | **wait for Jerry** |
+
+All runs: 2,000 trajectories × 10,000 updates, dyadic temporal partition, 16 modes plus the kept complement, no damping floor. Results go to `results-small-validation/c3-supp/<variant>/` (`dyadic-invb-K16c-sn1`, `dyadic-invb-K16c-sn1-st1`, `dyadic-xavier-K16c-sn1`, `dyadic-invb-K16c`, `dyadic-zero-tf`, `dyadic-zero-tf-st1`), separate from every earlier batch, including `c3/dyadic-xavier-K16c-sn1` of G17. New calibration files: `configs/calibration/<scene>-2000-u10000~dyadic~K16c~sn1~invb.yaml` (and `~dyadic~K16c~invb` for batch 3); runs with segment truth reuse the calibration of the same variant without it, so the `-st1` folders have no calibration step. The `transformer_consistency` lines reuse the C-2 add-on calibration (`configs/calibration/addon/<scene>-2000-u10000~dyadic~zeroinit.yaml`), so run this file **in the clone that ran C-2**.
+
+New output: every validation point also writes `validations/<step>/readout_restart.json` (how far `W_in W_out` is from the identity, and the measured restart error; read-only, it does not affect checkpoint selection), next to `stability.json` from G17.
+
+### Step 1: pull, generate and run batches 1 and 2
+
+```bash
+cd $WORK/full-model
+git fetch origin full-model
+git checkout full-model && git pull --ff-only origin full-model     # only after every job file of this clone is finished (§1)
+cd po-jepa-full
+ls configs/calibration/addon/{advection_diffusion,double_well,van_der_pol}-2000-u10000~dyadic~zeroinit.yaml   # must list 3 files
+python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 > jobs-sv-c3-supp.txt
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3
+```
+
+With `--per-gpu 1` (speed rule above), or if the `ls` line does not list 3 files, generate only batch 1 (`--batches 1` instead of `--batches 1,2`) and tell Jerry. The file has 101 commands in batches 1 and 2, in sections `B1-C` (8 calibrations and checks), `B1-D` (18 training runs), `B1-D2` (3 equal-step comparisons), `B1-R3` (20 readouts), `B1-G9` (10 shrinkage checks), `B1-E` (3 summaries), then `B2-D` (14), `B2-D2` (4), `B2-E` (2). Sections run one after the other. One training run took about 4.4 hours on its own card in G15 *(est. similar here)*; with 3 per card, batch 1 needs 3 rounds of 6 *(est. ~15 hours)*, batch 2 another 3 rounds.
+
+**Early look (please do this).** When the batch-1 trainings pass update 1,000, and again at update 2,500, send Jerry the small status table (a few KB, read-only, can run while training):
+
+```bash
+python tools/run_status.py ../../results-small-validation/c3-supp --trace --output status-c3-supp.md
+```
+
+Jerry may stop single runs after these looks; otherwise let everything run. Send it again as soon as any training fails.
+
+Send back after batch 1, and again after batch 2, **with the checkpoints**:
+
+```bash
+cd $WORK
+nvidia-smi > nvidia-smi.txt
+TOOL=full-model/po-jepa-full/tools/pack_results.py
+python $TOOL pack results-small-validation/c3-supp logs-addon/jobs-sv-c3-supp \
+    full-model/po-jepa-full/configs/calibration full-model/po-jepa-full/jobs-sv-c3-supp.txt nvidia-smi.txt \
+    --pt-under 16 --output c3-supp.pack.sqlite
+```
+
+Do not wait for batch 2 before sending the batch-1 pack (the summaries of batch 1 are in `summary-B1` under each result folder).
+
+### Step 2 (only when Jerry says so): batch 3
+
+```bash
+cd $WORK/full-model/po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2,3 > jobs-sv-c3-supp.txt
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3
+```
+
+Same file name on purpose: the finished lines of batches 1 and 2 are skipped, and only `B3-C` (4), `B3-D` (12) and `B3-E` (3) run. Send back with the same pack command.
+
+**Please keep** `results-small-validation/c3-supp/` with its checkpoints afterwards.
 
 ## 9. What to send back
 

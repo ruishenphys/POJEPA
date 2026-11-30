@@ -175,14 +175,18 @@ def variant_of(job) -> dict:
 
 
 def variant_label(variant) -> str:
-    """bisection-xavier 这种写法；C3 的空间变体（K、补空间）再接 -K32c、-Kfull、-K16c（和结果目录名一致）。"""
-    label = f"{variant['temporal_partition']}-{variant['readout_init']}"
+    """bisection-xavier 这种写法；C3 的空间变体（K、补空间）再接 -K32c、-Kfull、-K16c（和结果目录名一致）。
+    INV：读入读出互逆时第二段换成 inva / invb（P_out 不再是独立的 Xavier 初始化），如 dyadic-invb-K16c-sn1。"""
+    inverse = variant.get("readout_inverse", "off")
+    label = f"{variant['temporal_partition']}-{variant['readout_init'] if inverse == 'off' else 'inv'+inverse}"
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         label += f"-K{modes}"+("c" if complement == "shared" else "")
     # STAB：谱范数上限、阻尼下限再接 -sn1、-gf0.05（和结果目录名一致）
     cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
     label += (f"-sn{cap}" if cap != "none" else "")+(f"-gf{floor}" if floor != "0" else "")
+    # SEG：分段真值监督再接 -st1
+    label += f"-st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     return label
 
 

@@ -27,6 +27,7 @@ loss:
   lr_decay_updates: 2000         # 预热+衰减的总长度 = training.updates_per_condition；0 表示恒定 1e-3
   lr_warmup_updates: 100         # 前 100 次（5%）学习率从 1e-5 线性升到 1e-3，之后余弦衰减
   grad_clip_norm: 1.0            # 全局梯度范数裁剪（optimizer.step 前）；0 表示不裁剪。v4 第一次运行第 1009 步的梯度尖峰触发了塌缩
+  segment_truth_weight: 0.0      # SEG（2026-11-30）：分段真值监督 β；0 = 不加。v7 下由环境变量 PO_JEPA_SEGMENT_TRUTH 覆盖（1 → 1.0）
   temporal_partition: bisection  # S28b：时间一致性切分；bisection = 式15 二等分（默认），dyadic = 引理 5.4 的 2^k 等分。v7 下由环境变量 PO_JEPA_TEMPORAL_PARTITION 覆盖
 calibration:
   rho: 0.05                      # lambda_c = rho * median|grad L_JEPA| / median|grad L_c|，即加权一致性梯度约为 JEPA 梯度的 5%

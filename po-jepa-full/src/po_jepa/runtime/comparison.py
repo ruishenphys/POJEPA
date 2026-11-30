@@ -53,7 +53,7 @@ from po_jepa.losses import (LossConfig, input_scale, TemporalPredictions, Spatia
 
 from po_jepa.metrics import SampleMetric, temporal_composition_defect, spatial_commutation_defect
 
-from po_jepa.model import POJEPA
+from po_jepa.model import POJEPA, InverseReadIn, InverseReadOut, inverse_projection_weights
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -183,7 +183,7 @@ def preregister():
 
 def build_condition(condition: str, device):
     """共用固定模型工厂与初始化，仅按条件设置批准的损失权重。"""
-    check.require_weight_scale_allowed(condition)   # G14-fix1：缩放只给 λ 来自基础标定的三个条件
+    check.require_variant_allowed(condition)   # G14-fix1：缩放只给 λ 来自基础标定的三个条件
     if condition in ADDON_CONDITIONS: return addon_conditions.build(condition, device)   # 07 §2.4
     config = check.load_protocol()
     loss = LossConfig(**{f.name:config["loss"][f.name] for f in fields(LossConfig)})
@@ -582,7 +582,10 @@ def _validate_registration(condition, model, sequence, registration):
         return
     match = registration["parameter_match"]
     if not parameter_match(match["po_parameters"], match["transformer_parameters"])["matched"]:
-        raise ValueError("capacity matching failed; fixed 1% unchanged")
+        # INV：读入读出互逆取法 a 少了自由读出 G（PO-JEPA 约少 9 万参数），预登记的 Transformer 候选都配不上，会停在这里
+        raise ValueError(f"capacity matching failed; fixed 1% unchanged (PO-JEPA {match['po_parameters']}, "
+                         f"Transformer {match['transformer_parameters']}; PO_JEPA_READOUT_INVERSE=a has no matched baseline, "
+                         "see docs/segments/INV.md)")
     expected = match["transformer_parameters" if condition == "matched_transformer" else "po_parameters"]
     if parameter_counts(model)["total"] != expected:
         raise ValueError("actual condition model count differs from preregistration")
@@ -717,7 +720,7 @@ def stability_snapshot(model, features, device):
                               bound_per_token_norm=cap+SILU_LIPSCHITZ*cap*cap)
             record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
                 ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
-                ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, torch.nn.Linear)}
+                ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, (torch.nn.Linear, InverseReadIn, InverseReadOut))}
             rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in (1., 2., 4., 8.)]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
             raw = torch.cat([w.inputs.raw_z for w in windows])
@@ -750,6 +753,63 @@ def stability_snapshot(model, features, device):
     record["seconds"] = time.perf_counter()-started
     return record
 
+def readout_inverse_on(model) -> bool:
+    """INV：这个模型开了读入读出互逆（只有 PO-JEPA 类模型有这一项）。"""
+    return isinstance(model, POJEPA) and getattr(model, "readout_inverse", "off") != "off"
+
+RESTART_DURATIONS = (1., 2., 4., 8.)   # INV：验证点上核一次 raw 重启的时长（第一条验证轨迹，起点 0）
+
+def readout_restart_snapshot(model, features, device):
+    """INV：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/readout_restart.json。
+
+    内容：实际前向用的 float32 有效矩阵的合成 M = W_in W_out 离 I 多远（float64 里算）、W_in 与 W_out 的谱范数及乘积
+    （斜分解下原范数换算常数的上界量级）；互逆时还有 U 的正交误差、尺度 S 的最小/最大/条件数（b）、自由读出 (I − UUᵀ)G 的
+    谱范数和 F 范数（b）；第一条验证轨迹起点 0、时长 1/2/4/8 上一次 raw 重启的相对误差
+    |P_in(Φ_τ(Z)) − (X_0 + Y_τ − Y_0)| / |Y_τ − Y_0|（互逆时应在 float32 舍入量级，关时反映 M − I）。
+    互逆或稳定化打开时写（互逆关的稳定化补训也写，两条可以直接比）；观测出错只记 error，训练照常。"""
+    started = time.perf_counter()
+    record = dict(schema="readout_restart_snapshot_v1", readout_inverse=getattr(model, "readout_inverse", "off"))
+    modes = {m: m.training for m in model.modules()}
+    try:
+        model.eval()
+        with torch.no_grad():
+            w_in = model.p_in.weight.detach().to(device="cpu", dtype=torch.float64)
+            w_out = model.p_out.weight.detach().to(device="cpu", dtype=torch.float64)
+            defect = w_in@w_out-torch.eye(w_in.shape[0], dtype=torch.float64)
+            sigma_in, sigma_out = _spectral_norm(w_in), _spectral_norm(w_out)
+            record.update(identity_defect_max=defect.abs().max().item(), identity_defect_spectral=_spectral_norm(defect),
+                          sigma_in=sigma_in, sigma_out=sigma_out, sigma_product=sigma_in*sigma_out)
+            if readout_inverse_on(model):
+                u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device="cpu", dtype=torch.float64)
+                record["orthonormality_defect_max"] = (u.T@u-torch.eye(u.shape[1], dtype=torch.float64)).abs().max().item()
+                if model.p_in.log_scale is not None:
+                    scale = model.p_in.log_scale.detach().to(device="cpu", dtype=torch.float64).exp()
+                    record["scale"] = dict(min=scale.min().item(), max=scale.max().item(), condition=(scale.max()/scale.min()).item())
+                if model.p_out.free is not None:
+                    free = model.p_out.free.detach().to(device="cpu", dtype=torch.float64)
+                    perpendicular = free-u@(u.T@free)
+                    record["free_perpendicular"] = dict(spectral=_spectral_norm(perpendicular),
+                                                        frobenius=torch.linalg.matrix_norm(perpendicular).item())
+            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in RESTART_DURATIONS]
+            windows = data.load_windows(features, rows, split="validation", device=str(device))
+            raw = torch.cat([w.inputs.raw_z for w in windows])
+            controls = data.stack_controls([w.inputs.controls for w in windows])
+            duration = torch.cat([w.inputs.duration for w in windows])
+            trace = model.trace_forward(raw, controls, duration, windows[0].inputs.grid)
+            start = model.synthesize(trace.query.initial_coefficients, trace.query)
+            motion = trace.synthesized-start
+            restarted = model.project_in(trace.raw_prediction)
+            error = (restarted-(trace.query.projected+motion)).flatten(1).norm(dim=1).double().cpu()
+            size = motion.flatten(1).norm(dim=1).double().cpu()
+            record.update(queries=[asdict(q) for q in rows], restart_motion=size.tolist(),
+                          restart_relative_error=(error/size.clamp_min(1e-30)).tolist())
+    except Exception as error:   # 只读观测：出错记下来，训练照常
+        record["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    return record
+
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
@@ -760,6 +820,11 @@ def _selection(condition, model, optimizer, features, output, device, config, st
         data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
         if check._parameter_identity(model) != identity:
             raise ValueError("stability snapshot changed parameters or gradients")
+    if stabilization_on(model) or readout_inverse_on(model):   # INV：只读观测，和选点无关（默认变体不写这个文件）
+        identity = check._parameter_identity(model)
+        data.cache._write_json(output/"validations"/f"{step:04d}"/"readout_restart.json", readout_restart_snapshot(model, features, device))
+        if check._parameter_identity(model) != identity:
+            raise ValueError("readout restart snapshot changed parameters or gradients")
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)
@@ -795,7 +860,7 @@ def _observed_update(condition, model, optimizer, batch, config, completed):
     expected = 1 if condition == "matched_transformer" else (
         (temporal_phi_calls(config, batch.duration, batch.sample_ids, completed)+2)*check.readouts_per_phi(model))
     if (result.completed_steps != completed+1 or len(scales) != expected
-        or set(result.loss_values) != learning.LOSS_NAMES
+        or set(result.loss_values) != learning.loss_names(config)
         or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
         or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
         raise ValueError("condition update count/readouts/finite diagnostics mismatch")

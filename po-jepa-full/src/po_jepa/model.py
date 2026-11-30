@@ -4,19 +4,33 @@ P_in/P_out 为 1408↔64 线性投影，采用 Xavier uniform 与零偏置（S28
 每次完整 Phi 重建图谱和上下文；零时长也经谱投影与读出，不强制恒等。
 C3（方案 B，dynamics.complement="shared"）：积分状态是 [C; R]，C0 = Psi^T X、R0 = X - Psi Psi^T X（Y0 = X，不丢信息），
 读出合成 Y = Psi C + R；complement="none" 时与以前逐位相同。
+INV（2026-11-30，Jerry 决策卡定方案一，`eval-protocol/2026-11-30_lossless-consistency-design.md`）：读入读出互逆开关
+readout_inverse。"off"（默认）时 P_in/P_out 仍是两个独立的 nn.Linear，参数、随机数、前向和梯度与以前逐位相同；
+"a"/"b" 时读出矩阵按参数化恒为读入矩阵的右逆 W_in W_out = I（硬约束，不是正则）：
+  U = qr(A) 的 Q（列按 R 对角线符号翻正，UᵀU = I），S = diag(exp(s))，
+  W_in = S Uᵀ，W_out = [U + (I − UUᵀ)G] S⁻¹，于是 W_in W_out = S UᵀU S⁻¹ + S Uᵀ(I − UUᵀ) G S⁻¹ = I。
+  (a)：S = I、G = 0，即 W_in = Uᵀ、W_out = U；(b)：S、G 都可学。
+残差读出下互逆使 raw 重启 P_in(Φ_τ(Z)) = X_0 + (Y_τ − Y_0) 在 float32 舍入误差内成立（补空间时就是 Y_τ），
+被换掉的只有上下文（图谱、A、B、F 的条件）。这只是参数化；它不保证论文假设 5.1 的 Lipschitz 条件。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional
 
 from .actions import ActionSegments
 from .dynamics import DynamicsContext, IntegrationResult, IntegratorConfig, ModalDynamics
 from .geometry import GridSpec
 from .spectral import GraphSpectrum, SpectralResult, modal_analysis, modal_synthesis
+
+
+# INV：读入读出互逆的取法。"off" = 原来的两个独立 nn.Linear；"a" = W_in = Uᵀ、W_out = U；"b" = 带尺度 S 和自由读出 G。
+READOUT_INVERSES = ("off", "a", "b")
 
 
 @dataclass(frozen=True)
@@ -34,9 +48,18 @@ class ProjectionConfig:
     # S28b（M2）：P_out 的初始化。"xavier"（默认）= Xavier uniform；"zero" = 先照常抽 Xavier（随机数消耗不变，
     # 其余参数和 Xavier 版逐位相同）再把权重清零，残差读出的起点因此恰为 Φ_τ = Id。只允许残差读出。
     readout_init: str = "xavier"
+    # INV：读入读出互逆（模块说明）。只接残差读出（直接读出下重启多出一个偏置常数项，互逆也恢复不了潜在状态）和 Xavier 初始化
+    # （零初始化的 P_out 不是任何 P_in 的右逆）。
+    readout_inverse: str = "off"
 
     def __post_init__(self) -> None:
         """分配参数前拒绝布尔数、非整数和未约定宽度。"""
+        if type(self.readout_inverse) is not str or self.readout_inverse not in READOUT_INVERSES:
+            raise ValueError(f"readout_inverse must be one of {READOUT_INVERSES}")
+        if self.readout_inverse != "off" and self.readout != "residual":
+            raise ValueError("readout_inverse needs the residual readout (with a direct readout the restart keeps a bias offset)")
+        if self.readout_inverse != "off" and self.readout_init != "xavier":
+            raise ValueError("readout_inverse needs readout_init 'xavier' (a zero P_out is not a right inverse of P_in)")
         if self.readout not in ("direct", "residual"):
             raise ValueError("readout must be 'direct' or 'residual'")
         if type(self.readout_init) is not str or self.readout_init not in ("xavier", "zero"):
@@ -47,6 +70,8 @@ class ProjectionConfig:
             raise ValueError("encoder_dim must be a positive integer")
         if type(self.dynamic_dim) is not int or self.dynamic_dim != 64:
             raise ValueError("dynamic_dim must be the fixed first-round width 64")
+        if self.readout_inverse != "off" and self.encoder_dim < self.dynamic_dim:
+            raise ValueError("readout_inverse needs encoder_dim >= dynamic_dim (W_in W_out = I needs a full-row-rank W_in)")
 
 
 @dataclass(frozen=True)
@@ -62,6 +87,8 @@ class QueryContext:
     spectrum: SpectralResult
     initial_coefficients: Tensor
     dynamics: DynamicsContext
+    # INV：互逆时本次 Φ 的有效 (W_in [64,E], W_out [E,64])，两次读出共用这里的 W_out；关时为 None
+    projection: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +104,85 @@ class PredictionTrace:
     query: QueryContext
     integration: IntegrationResult
     synthesized: Tensor
+
+
+def inverse_projection_weights(basis: Tensor, log_scale: Tensor | None, free: Tensor | None) -> tuple:
+    """INV：互逆读入读出的有效矩阵 (W_in [d,E], W_out [E,d])，W_in W_out = I。
+
+    basis A [E,d]（E ≥ d，满列秩）；log_scale s [d] 或 None（S = I）；free G [E,d] 或 None（G = 0）。
+    U = A 的薄 QR 的 Q，每列乘 R 对角元的符号（对满秩 A 唯一且光滑，和 A 的列正缩放无关）；S = diag(exp(s))；
+    W_in = S Uᵀ，W_out = [U + G − U(UᵀG)] S⁻¹。全程 float64 计算再转回 basis 的精度，梯度经 QR 传回 A、s、G。
+    G 平行于 U 的分量不进 W_out（梯度为 0）。
+    """
+    dtype = basis.dtype
+    a = basis.double()
+    q, r = torch.linalg.qr(a, mode="reduced")
+    diagonal = torch.diagonal(r).detach()
+    if not torch.isfinite(diagonal).all() or bool((diagonal == 0).any()):
+        raise ValueError("readout inverse basis must have full column rank")
+    u = q*torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
+    w_out = u if free is None else u+(free.double()-u@(u.transpose(0, 1)@free.double()))
+    w_in = u.transpose(0, 1)
+    if log_scale is not None:
+        scale = torch.exp(log_scale.double())
+        w_in, w_out = scale[:, None]*w_in, w_out/scale[None, :]
+    return w_in.to(dtype), w_out.to(dtype)
+
+
+def INVERSE_INITIAL_LOG_SCALE(encoder_dim: int, dynamic_dim: int) -> float:
+    """INV (b)：log S 的初值 ½·log(2E/(E+d))，即 Xavier uniform 行范数的均方根（不看实际抽样，确定的常数）。"""
+    return 0.5*math.log(2*encoder_dim/(encoder_dim+dynamic_dim))
+
+
+class InverseReadIn(nn.Module):
+    """INV：互逆时的 P_in 参数容器：basis A [E,64]、(b) log_scale s [64]、bias b_in [64]（注册顺序即参数顺序）。
+
+    weight 属性是有效 W_in = S Uᵀ（每次读都重算，给只读用途：设备、诊断、谱范数）；前向由 POJEPA 传入同次的有效矩阵。
+    """
+
+    def __init__(self, encoder_dim: int, dynamic_dim: int, basis: Tensor, oblique: bool) -> None:
+        super().__init__()
+        self.in_features, self.out_features = encoder_dim, dynamic_dim
+        self.basis = nn.Parameter(basis)
+        if oblique:
+            # S 的初值取 Xavier uniform 行范数平方的期望 E·2/(E+d) 的平方根（E=1408、d=64 时约 1.383），使 X = S UᵀZ 的尺度
+            # 和关时 Xavier 的 P_in 同量级（统一方案 2026-11-30）
+            self.log_scale = nn.Parameter(torch.full((dynamic_dim,), INVERSE_INITIAL_LOG_SCALE(encoder_dim, dynamic_dim),
+                                                     device="cpu", dtype=torch.float32))
+        else:
+            self.register_parameter("log_scale", None)
+        self.bias = nn.Parameter(torch.zeros(dynamic_dim, device="cpu", dtype=torch.float32))
+
+    @property
+    def weight(self) -> Tensor:
+        return inverse_projection_weights(self.basis, self.log_scale, None)[0]
+
+    def forward(self, x: Tensor, weight: Tensor | None = None) -> Tensor:
+        return functional.linear(x, self.weight if weight is None else weight, self.bias)
+
+
+class InverseReadOut(nn.Module):
+    """INV：互逆时的 P_out 参数容器：(b) free G [E,64]、bias b_out [E]（残差读出里两次相消，梯度恒为 0，和原 p_out.bias 相同）。
+
+    W_out 还要用 P_in 的 A、s：只保存对读入模块的普通引用（不注册成子模块，state_dict 里不重复）。
+    """
+
+    def __init__(self, encoder_dim: int, dynamic_dim: int, read_in: InverseReadIn, free: Tensor | None) -> None:
+        super().__init__()
+        self.in_features, self.out_features = dynamic_dim, encoder_dim
+        object.__setattr__(self, "_read_in", read_in)
+        if free is not None:
+            self.free = nn.Parameter(free)
+        else:
+            self.register_parameter("free", None)
+        self.bias = nn.Parameter(torch.zeros(encoder_dim, device="cpu", dtype=torch.float32))
+
+    @property
+    def weight(self) -> Tensor:
+        return inverse_projection_weights(self._read_in.basis, self._read_in.log_scale, self.free)[1]
+
+    def forward(self, x: Tensor, weight: Tensor | None = None) -> Tensor:
+        return functional.linear(x, self.weight if weight is None else weight, self.bias)
 
 
 class POJEPA(nn.Module):
@@ -100,6 +206,7 @@ class POJEPA(nn.Module):
         self.dynamic_dim = projection.dynamic_dim
         self.readout = projection.readout
         self.readout_init = projection.readout_init
+        self.readout_inverse = projection.readout_inverse
         self.spectrum = spectrum
         self.dynamics = dynamics
         self.integrator = integrator
@@ -115,6 +222,17 @@ class POJEPA(nn.Module):
             # S28b（M2）：Xavier 已经抽过（随机数消耗和 Xavier 版相同），再清零：Ẑ = Z + P_out(ΨC_τ) − P_out(ΨC_0) 起点恰为 Z
             with torch.no_grad():
                 self.p_out.weight.zero_()
+        if self.readout_inverse != "off":
+            # INV：两次 Xavier 照常抽（随机数消耗和关时相同），A 取 Xavier 的 W_inᵀ，第二次抽样丢弃；(b) 的 G = 0、
+            # S = sqrt(2E/(E+d))·I（W_out = U S⁻¹，X 的尺度和关时同量级）；(a) S = I、G 恒为 0。两个偏置为 0。
+            # 替换后的模块占原来的位置，参数顺序仍是 dynamics、p_in、p_out。
+            oblique = self.readout_inverse == "b"
+            read_in = InverseReadIn(self.encoder_dim, self.dynamic_dim,
+                                    self.p_in.weight.detach().transpose(0, 1).contiguous(), oblique)
+            read_out = InverseReadOut(self.encoder_dim, self.dynamic_dim, read_in,
+                                      torch.zeros(self.encoder_dim, self.dynamic_dim, device="cpu", dtype=torch.float32)
+                                      if oblique else None)
+            self.p_in, self.p_out = read_in, read_out
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""
@@ -159,7 +277,11 @@ class POJEPA(nn.Module):
             raise TypeError("raw_z must be a tensor and grid must be a GridSpec")
         if raw_z.is_nested or raw_z.layout != torch.strided or raw_z.is_meta:
             raise ValueError("raw_z must use a real dense model device")
+        # INV：读入仍只经 self.project_in(raw_z)（单参数的普通方法；tools/segment_restart_check.py 的 carry/carryz 会临时替换它），
+        # 互逆时 project_in 自己算 W_in；读出用的 W_out 在这里算一次存进 QueryContext，两次读出共用（同一组参数、同一个确定的
+        # QR，和 project_in 里的 W_in 逐位配对）。
         x = self.project_in(raw_z)
+        projection = self.projection_weights()
         graph = self.spectrum.config
         if graph.fixed_modes and x.shape[1] < graph.max_modes:
             raise ValueError("fixed_modes requires every grid to have at least K tokens")
@@ -180,7 +302,7 @@ class POJEPA(nn.Module):
                                                     spectrum.complement_eigenvalue)
         else:
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
-        return QueryContext(x, grid, spectrum, initial, context)
+        return QueryContext(x, grid, spectrum, initial, context, projection)
 
     def synthesize(self, state: Tensor, query: QueryContext) -> Tensor:
         """积分状态→token 场 [B,N,64]：现模型 Psi C；complement="shared" 时 Psi C + R（R 是状态的后 N 行）。"""
@@ -219,41 +341,57 @@ class POJEPA(nn.Module):
         integration = self.dynamics.integrate_segments(query.initial_coefficients, controls,
             query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace)
         synthesized = self.synthesize(integration.final, query)
-        raw = self.project_out(synthesized)
+        # INV：互逆时两次读出用 prepare_query 里算好的同一个 W_out
+        read_out = None if query.projection is None else query.projection[1]
+        raw = self.project_out(synthesized, read_out)
         if self.readout == "residual":
             # 偏置在两项中精确相消；C_tau=C_0 时差为 0，输出逐位等于输入 Z。
             initial = self.synthesize(query.initial_coefficients, query)
-            raw = raw_z + (raw - self.project_out(initial))
+            raw = raw_z + (raw - self.project_out(initial, read_out))
         return PredictionTrace(raw, query, integration, synthesized)
 
-    def project_in(self, raw_z: Tensor) -> Tensor:
+    def projection_weights(self) -> tuple | None:
+        """INV：互逆时本次的有效 (W_in [64,E], W_out [E,64])（一次 QR，带梯度）；关时为 None。"""
+        if self.readout_inverse == "off":
+            return None
+        return inverse_projection_weights(self.p_in.basis, self.p_in.log_scale, self.p_out.free)
+
+    def project_in(self, raw_z: Tensor, weight: Tensor | None = None) -> Tensor:
         """图1：Z [B,N,E] float32→X [B,N,64]，逐 token 计算 Z W_in^T+b_in。
 
         同设备无量纲特征；保留当前或预测反馈 Z 的梯度，不 detach 或归一化。
+        INV：互逆时 weight 是同次 Φ 的有效 W_in（不给就现算）；关时必须不给。
         """
-        return self._project(raw_z, self.p_in, "raw_z")
+        return self._project(raw_z, self.p_in, "raw_z", weight)
 
-    def project_out(self, synthesized: Tensor) -> Tensor:
+    def project_out(self, synthesized: Tensor, weight: Tensor | None = None) -> Tensor:
         """图1：X_hat [B,N,64] float32→raw Z_hat [B,N,E]，逐 token 线性读出。
 
-        输入同设备并保留梯度；不做谱合成、LN 或残差，不强制与 P_in 互逆。
+        输入同设备并保留梯度；不做谱合成、LN 或残差。readout_inverse="off" 时不强制与 P_in 互逆；
+        互逆时 weight 是同次 Φ 的有效 W_out（不给就现算）。
         """
-        return self._project(synthesized, self.p_out, "synthesized")
+        return self._project(synthesized, self.p_out, "synthesized", weight)
 
     @staticmethod
-    def _project(x: Tensor, layer: nn.Linear, name: str) -> Tensor:
+    def _project(x: Tensor, layer: nn.Module, name: str, weight: Tensor | None = None) -> Tensor:
         """两条入口共用边界核对；实际Linear保留全部允许的反向传播路径。"""
+        linear = isinstance(layer, nn.Linear)
+        if linear and weight is not None:
+            raise ValueError("an explicit projection weight is only used with the readout inverse")
         if not isinstance(x, Tensor):
             raise TypeError(f"{name} must be a tensor")
         if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != layer.in_features:
             raise ValueError(f"{name} must have shape [positive B, positive N, {layer.in_features}]")
-        if x.dtype != torch.float32 or layer.weight.dtype != torch.float32 or layer.bias.dtype != torch.float32:
+        matrix = layer.weight if linear or weight is None else weight
+        if not isinstance(matrix, Tensor) or matrix.shape != (layer.out_features, layer.in_features):
+            raise ValueError(f"{name} projection weight must have shape [{layer.out_features}, {layer.in_features}]")
+        if x.dtype != torch.float32 or matrix.dtype != torch.float32 or layer.bias.dtype != torch.float32:
             raise ValueError(f"{name} and projection parameters must be float32")
-        if x.device != layer.weight.device or x.device != layer.bias.device:
+        if x.device != matrix.device or x.device != layer.bias.device:
             raise ValueError(f"{name} and projection parameters must share a device")
         if not torch.isfinite(x).all():
             raise ValueError(f"{name} must contain finite values")
-        result = layer(x)
+        result = layer(x) if linear else layer(x, matrix)
         if result.dtype != torch.float32 or not torch.isfinite(result).all():
             raise ValueError("projection output must be finite float32")
         return result

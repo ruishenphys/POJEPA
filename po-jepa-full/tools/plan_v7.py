@@ -225,7 +225,11 @@ def _job_env(job_dir):
                       PO_JEPA_SPACE_WEIGHT_SCALE=variant.get("space_weight_scale", "1"),
                       # STAB：谱范数上限、阻尼下限（默认 none / 0 时 job.json 没有这两个键）
                       PO_JEPA_SPECTRAL_CAP=variant.get("spectral_cap", "none"),
-                      PO_JEPA_DAMPING_FLOOR=variant.get("damping_floor", "0"))
+                      PO_JEPA_DAMPING_FLOOR=variant.get("damping_floor", "0"),
+                      # INV：读入读出互逆（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_READOUT_INVERSE=variant.get("readout_inverse", "off"),
+                      # SEG：分段真值监督（默认 0 时 job.json 没有这个键）
+                      PO_JEPA_SEGMENT_TRUTH=variant.get("segment_truth", "0"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job
