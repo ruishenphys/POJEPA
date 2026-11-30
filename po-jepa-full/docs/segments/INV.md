@@ -1,6 +1,6 @@
 # INV 读入读出互逆（方案一）+ SEG 分段真值监督开关 + 统一补训任务表
 
-2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5，按 Codex UP1 修订过）把分段真值监督开关和一轮补训（Jerry 14:33 选全套）并进同一个分支 · 基于稳定化分支 seg/STAB-spectral-cap 的头 97d6903（STAB1-fix3 8b45b14 加一个文档提交；STAB 是 PR #31，还没合入 full-model）· 分支 `seg/INV-readout-inverse`
+2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5，按 Codex UP1 修订过）把分段真值监督开关和一轮补训（Jerry 14:33 选全套）并进同一个分支 · 基于稳定化分支 seg/STAB-spectral-cap 的头 93bb882（STAB1-fix3 8b45b14 加一个文档提交，再并入 full-model 95432b3 = PR #30；STAB 是 PR #31，还没合入 full-model）· 分支 `seg/INV-readout-inverse`
 
 这份文件是本段的说明和验收单，审核 agent 按 §6 逐条核对。设计推导在项目文件 `eval-protocol/2026-11-30_lossless-consistency-design.md`。
 
@@ -70,7 +70,7 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 ## 5. 对其他部分的影响
 
 - 源码身份（`consumer_sources`）含 `model.py`、`training.py`、`comparison.py`、`checks.py` 等：合入前训练的结果在新代码下评测要加 `--cross-version`。
-- `tools/segment_restart_check.py`（PR #30，诊断线程）：carry/carryz 替换 `model.project_in` 再调 `prepare_query` 的路径保留（测试 `test_project_in_stays_a_plain_single_argument_method`）。互逆开时 raw 重启和 carryz 在数学上相等，PR #30 合入后可加一条同一检查点上两种模式在浮点误差内一致的断言。
+- `tools/segment_restart_check.py`（PR #30，诊断线程）：carry/carryz 替换 `model.project_in` 再调 `prepare_query` 的路径保留（测试 `test_project_in_stays_a_plain_single_argument_method`）。互逆开时 raw 重启和 carryz（以及 carry）在数学上相等：PR #30 合入后已加交叉核对 `test_segment_restart_check_raw_equals_carryz_only_with_the_inverse`（K16c、K 取满，a、b：相对差 ≤ 4e-6，门槛 1e-4；不开互逆时 0.85～1.95，门槛 > 1e-2）。
 - 正式训练任务表 `tools/make_v8_jobs.py`、DROID 不带这两个开关（和 STAB 一样，另报）。
 - `fixed_fourier`、`koopman`、`matched_transformer` 不收互逆（它们不是 POJEPA）；分段真值下建这些条件报错。
 
@@ -88,4 +88,4 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 
 ## 7. 验证记录
 
-级别 CPU（没有 GPU 试跑）。新测试 62 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 f69e33f 逐位对照（基底后来换成 8b45b14 = STAB1-fix3，src 里只改了注释、可执行语句的语法树不变）：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。
+级别 CPU（没有 GPU 试跑）。新测试 63 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 f69e33f 逐位对照（基底后来换成 8b45b14 = STAB1-fix3，src 里只改了注释、可执行语句的语法树不变）：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。

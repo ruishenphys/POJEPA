@@ -296,6 +296,30 @@ def test_restart_is_lossless_with_the_inverse(inverse, structure):
 
 
 @pytest.mark.parametrize("structure", [dict(complement="shared", modes=8), dict(complement="none", modes=64)], ids=["K16c", "Kfull"])
+@pytest.mark.parametrize("inverse", ["off", "a", "b"])
+def test_segment_restart_check_raw_equals_carryz_only_with_the_inverse(inverse, structure):
+    """和 tools/segment_restart_check.py（PR #30）交叉核对：互逆开着、保留补空间或 K 取满时，从解码预测重启（raw）的
+    P_in(Ẑ) 就是上一段的 Y，所以 raw、carryz（只传状态）、carry（状态和上下文都从 Y）三条链在浮点误差内相同；
+    不开互逆时 raw 和 carryz 明显不同（那就是重启失真）。"""
+    restart = load_module(TOOLS/"segment_restart_check.py", "segment_restart_check_inv")
+    model = make_model(inverse, **structure) if inverse == "off" else perturb(make_model(inverse, **structure))
+    block, n = 2., 3
+    z, controls = make_z(1, seed=4), make_controls([block*n], seed=4)
+    with torch.no_grad():
+        raw = restart.raw_chain(model, z, controls, block, n, GRID)
+        carryz = restart.carry_chain(model, z, controls, block, n, GRID, context="decoded")
+        carry = restart.carry_chain(model, z, controls, block, n, GRID, context="state")
+    for chain in (carryz, carry):     # 第一段都是一次完整调用（读出的加法顺序和 forward 不同，只差舍入）
+        assert ((chain[0]-raw[0]).norm()/(raw[0]-z).norm()).item() < 1e-6
+    gap = [((r-c).norm()/(r-z).norm()).item() for r, c in zip(raw[1:], carryz[1:])]
+    gap_state = [((r-c).norm()/(r-z).norm()).item() for r, c in zip(raw[1:], carry[1:])]
+    if inverse == "off":
+        assert min(gap) > 1e-2
+    else:
+        assert max(gap) < 1e-4 and max(gap_state) < 1e-4
+
+
+@pytest.mark.parametrize("structure", [dict(complement="shared", modes=8), dict(complement="none", modes=64)], ids=["K16c", "Kfull"])
 def test_restart_is_not_lossless_without_the_inverse(structure):
     with torch.no_grad():
         exact, to_end, _ = restart_errors(make_model(**structure))
