@@ -27,13 +27,15 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 加种子另出一份任务文件时带 --reuse-calibration（不排标定和检查，沿用第一份的标定，写进同一个结果根）：
       #   python tools/make_small_validation_jobs.py --stage c3-stab --seeds 1704,1705 --conditions po_jepa_full \
       #       --reuse-calibration > jobs-sv-c3-stab-seeds.txt
-  python tools/make_small_validation_jobs.py --stage c3-supp > jobs-sv-c3-supp.txt
-      # 统一补训（Jerry 2026-11-30 定方案一“读入读出互逆”，14:33 决策卡选全套，之后加 3 条 space_only
-      # 共 44 条；条件表和分批见 unified-plan/2026-11-30_unified-fix-plan.md §5）：全部 K16c、多段切分、10000 步、2000 条、阻尼下限 0。
+  python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 > jobs-sv-c3-supp.txt
+      # 统一补训（Jerry 2026-11-30 定方案一“读入读出互逆”，14:33 决策卡选全套；条件表和分批见
+      # unified-plan/2026-11-30_unified-fix-plan.md §5，UP1 修订版）：全部 K16c、多段切分、10000 步、2000 条、阻尼下限 0。
       # 第一批 18 条：P1 目标 2×2（互逆 b + 谱范数上限 1，种子 1703，3 场景：space_only、full、space_only + 分段真值、
-      #   full + 分段真值，另加 no_cons）和“只开上限不开互逆”的 full 3 条；第二批 14 条：full、no_cons（DW、VdP）、TF+一致性（DW、VdP）
-      #   另 2 个种子；第三批 12 条（等通知）：full + 分段真值另 2 个种子、TF+一致性 + 分段真值种子 1703、“只开互逆不开上限”。
-      # --batches 1,2 只出前两批（默认 1,2,3）。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
+      #   full + 分段真值，另加 no_cons）和“只开上限不开互逆”的 full 3 条；第二批 16 条：full（3 场景）、no_cons（DW、VdP）
+      #   另 2 个种子，TF+一致性（DW、VdP）种子 1703、1704、1705（种子 1703 用新代码重训，不复用 C-2）；第三批等通知、二选一：
+      #   3a（分段真值有竞争力，11 条）= full、space_only 加分段真值另 2 个种子 × DW、VdP，TF+一致性加分段真值 3 场景种子 1703；
+      #   3b（明显更差，3 条）= “只开互逆不开上限”的 full。
+      # 默认（不写 --batches）= 1,2。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
 
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
@@ -467,12 +469,15 @@ def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seed
 
 
 # ---------- 统一补训 c3-supp（INV + STAB + SEG，2026-11-30）----------
-SUPP_BATCHES = (1, 2, 3)
+# 批号（统一方案 §5，UP1 修订版）：1、2 必跑；第三批看第一批结果二选一：3a = 分段真值有竞争力（-st1 加种子、TF + 真值），
+# 3b = 明显更差（只在卡空着时跑“只开互逆”）。
+SUPP_BATCHES = ("1", "2", "3a", "3b")
 SUPP_OUT = f"{OUT}/c3-supp"     # 统一补训的结果根都在这个目录下（各变体一个子目录）
 SUPP_DW_VDP = ("double_well", "van_der_pol")
 SUPP_EXTRA_SEEDS = (1704, 1705)
 # TF 对照沿用 C-2 的变体（dyadic-zero、K=16 截断）：TF 的结构和这几个 PO-JEPA 开关无关，λ 是 C-2 在同一个克隆里标的补跑标定
-# （configs/calibration/addon/<场景>-2000-u10000~dyadic~zeroinit.yaml，不在 git 里）；种子 1703 的 TF-cons 复用 C-2。
+# （configs/calibration/addon/<场景>-2000-u10000~dyadic~zeroinit.yaml，不在 git 里）。种子 1703 的 TF-cons 不直接复用 C-2 的检查点：
+# 复用要先过新代码下的等价性核对（统一方案 §5），这里改为在 DW、VdP 上用新代码重训（第二批多 2 条），AD 仍只作参考。
 SUPP_TF_FLAGS = "--temporal-partition dyadic --readout-init zero"
 SUPP_A, SUPP_A_ST = ("b", "1", False), ("b", "1", True)     # 主变体：互逆 b + 上限 1；同变体加分段真值
 SUPP_CAP_ONLY, SUPP_INV_ONLY = ("off", "1", False), ("b", "none", False)
@@ -495,29 +500,35 @@ def supp_flags(inverse, cap, segment) -> str:
 
 def supp_cells(batch):
     """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment) 或 "tf" / "tf-st1"（TF 对照）。"""
-    if batch == 1:
+    if batch == "1":
         return [(SUPP_A, "po_jepa_no_consistency", (SEED,), SCENES), (SUPP_A, "po_jepa_space_only", (SEED,), SCENES),
                 (SUPP_A, "po_jepa_full", (SEED,), SCENES), (SUPP_A_ST, "po_jepa_space_only", (SEED,), SCENES), (SUPP_A_ST, "po_jepa_full", (SEED,), SCENES),
                 (SUPP_CAP_ONLY, "po_jepa_full", (SEED,), SCENES)]
-    if batch == 2:
+    if batch == "2":
         return [(SUPP_A, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), (SUPP_A, "po_jepa_no_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
-                ("tf", "transformer_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP)]
-    return [(SUPP_A_ST, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), ("tf-st1", "transformer_consistency", (SEED,), SCENES),
-            (SUPP_INV_ONLY, "po_jepa_full", (SEED,), SCENES)]
+                ("tf", "transformer_consistency", (SEED, *SUPP_EXTRA_SEEDS), SUPP_DW_VDP)]
+    if batch == "3a":
+        return [(SUPP_A_ST, "po_jepa_full", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), (SUPP_A_ST, "po_jepa_space_only", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
+                ("tf-st1", "transformer_consistency", (SEED,), SCENES)]
+    return [(SUPP_INV_ONLY, "po_jepa_full", (SEED,), SCENES)]
 
 
 def supp_lines(batches=SUPP_BATCHES):
-    """统一补训的任务文件（Jerry 2026-11-30；GPU_TASKS.md §8l）。段名带批号前缀（B1-C、B1-D …），用 run_jobs --only 分批跑。
+    """统一补训的任务文件（Jerry 2026-11-30；GPU_TASKS.md §8l）。段名带批号前缀（B1-C、B1-D …、B3a-D）；run_jobs 按段名、
+    序号和命令记完成，带上后一批重新生成同名任务文件时，前面批次已完成的命令会跳过。
     标定：每个不带 -st1 的 PO-JEPA 结果根在第一次出现的那一批标一次（3 个场景）并检查一次；-st1 的根不标定，沿用同名不带 -st1
     根的标定文件（分段真值不进标定文件名），那一份在第一批里已标。TF 两个根用 C-2 克隆里的补跑标定。
     读出（R3）和收缩检查（G9）只覆盖 P1（第一批互逆 b 的 2×2 四格和 no_cons）的 DW、VdP。"""
     batches = tuple(batches)
     if not batches or not set(batches) <= set(SUPP_BATCHES) or len(set(batches)) != len(batches):
-        raise ValueError(f"--batches 只能是不重复的 {SUPP_BATCHES}")
-    if 3 in batches and 1 not in batches:
-        raise ValueError("第三批的 -st1 根沿用第一批标的 λ：要出第三批也要带第一批（已经跑完的段 run_jobs 会跳过）")
+        raise ValueError(f"--batches 只能是不重复的 {', '.join(SUPP_BATCHES)}")
+    if {"3a", "3b"} <= set(batches):
+        raise ValueError("第三批二选一：3a（分段真值有竞争力）和 3b（只开互逆）不能同时出")
+    if {"3a", "3b"} & set(batches) and "1" not in batches:
+        raise ValueError("第三批沿用第一批标的 λ：要出第三批也要带第一批（已经跑完的段 run_jobs 会跳过）")
+    batches = tuple(sorted(batches, key=SUPP_BATCHES.index))
     n, updates = C2["n"], C2["updates"]
-    lines = [f"# 统一补训（第 {'、'.join(map(str, sorted(batches)))} 批）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
+    lines = [f"# 统一补训（第 {'、'.join(batches)} 批）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
              "Jerry 2026-11-30 定的方案一（读入读出互逆 b）加最小稳定化（F 谱范数上限 1）；分段真值监督（-st1）是待测的开关，不进主方法。",
              "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
              "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；第二、三批的 TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
@@ -526,11 +537,11 @@ def supp_lines(batches=SUPP_BATCHES):
         return f"{SUPP_OUT}/dyadic-zero-tf"+("-st1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_root(*variant)
     def flags_of(variant):
         return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_flags(*variant)
-    for batch in sorted(batches):
+    for batch in batches:
         part = f"B{batch}"
         cells = supp_cells(batch)
         bases = list(dict.fromkeys((v[0], v[1], False) for v, *_ in cells if not isinstance(v, str)))
-        bases = [v for v in bases if v not in calibrated and not (v == SUPP_A and batch != 1)]
+        bases = [v for v in bases if v not in calibrated and not (v == SUPP_A and batch != "1")]
         if bases:
             lines.append(f"# ===== {part}-C 标定和检查（GPU，{len(bases)*(len(SCENES)+1)} 条；{len(bases)} 个变体 × 3 场景重标 σ_z、λ_t、λ_s，"
                          "各条件各种子共用，同名 -st1 根也用它）=====")
@@ -556,7 +567,7 @@ def supp_lines(batches=SUPP_BATCHES):
                              f"{flags_of(v)} --training-run {root}/{sc}/seed{seed}/po_jepa_no_consistency "
                              f"--limit-run {root}/{sc}/seed{seed}/po_jepa_full --features-root {feats(sc, n)} --device cuda:0 "
                              f"--output {root}/equal-step/{sc}/seed{seed}/po_jepa_no_consistency")
-        read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == 1 and v in (SUPP_A, SUPP_A_ST) and sc in SUPP_DW_VDP]
+        read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in (SUPP_A, SUPP_A_ST) and sc in SUPP_DW_VDP]
         if read:   # 读出和收缩检查只覆盖 P1 的 DW、VdP（统一方案 §5）
             lines.append(f"# ===== {part}-R3 长时程读出、反事实（GPU，{2*len(read)} 条，互不依赖）=====")
             for v, c, seed, sc in read:
@@ -592,7 +603,7 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
     if stage != "c3-supp" and supp_batches is not None:
         raise ValueError("--batches 只用于 --stage c3-supp")
     if stage == "c3-supp":
-        return supp_lines(SUPP_BATCHES if supp_batches is None else supp_batches)
+        return supp_lines(("1", "2") if supp_batches is None else supp_batches)
     if stage == "c3-stab":
         return c3s_lines(spectral_cap or "1", damping_floor or "0", scenes or SCENES, conditions or C3S_CONDITIONS, seeds or (SEED,),
                          reuse_calibration)
@@ -618,7 +629,7 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp"), required=True)
-    p.add_argument("--batches", help="c3-supp：逗号分隔的批号，默认 1,2,3（第三批要带第一批，它的 -st1 根用第一批的标定）")
+    p.add_argument("--batches", help="c3-supp：逗号分隔的批号 1、2、3a、3b，默认 1,2（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
     p.add_argument("--temporal-partition", choices=PARTITIONS, help="c2 必须给：C-1 定下的时间一致性切分")
     p.add_argument("--readout-init", choices=INITS, help="c2 必须给：C-1 定下的 P_out 初始化")
@@ -636,13 +647,13 @@ def main(argv=None):
         split = lambda text: None if text is None else tuple(x for x in text.split(",") if x)
         if a.seeds is not None and not all(x.isdigit() for x in split(a.seeds)):
             raise ValueError("--seeds 要写逗号分隔的整数")
-        if a.batches is not None and not all(x.isdigit() for x in split(a.batches)):
-            raise ValueError("--batches 要写逗号分隔的整数")
+        if a.batches is not None and not all(x in SUPP_BATCHES for x in split(a.batches)):
+            raise ValueError(f"--batches 要写逗号分隔的批号（{', '.join(SUPP_BATCHES)}）")
         lines = job_lines(a.stage, v6_features=a.v6_features, partition=a.temporal_partition, init=a.readout_init, shards=a.shards,
                           batch=a.batch, spectral_cap=a.spectral_cap, damping_floor=a.damping_floor, scenes=split(a.scenes),
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
-                          supp_batches=None if a.batches is None else tuple(int(x) for x in split(a.batches)))
+                          supp_batches=None if a.batches is None else split(a.batches))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

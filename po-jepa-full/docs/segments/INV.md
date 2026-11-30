@@ -1,6 +1,6 @@
 # INV 读入读出互逆（方案一）+ SEG 分段真值监督开关 + 统一补训任务表
 
-2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5）把分段真值监督开关和一轮补训（全套 44 条，Jerry 14:33 选全套）并进同一个分支 · 开工时 full-model 是 735cedf（STAB 合入后）· 分支 `seg/INV-readout-inverse`
+2026-11-30 · Jerry 决策卡定方案一“读入读出互逆”，取法 b 为主（a 作对照）；统一修订方案（项目文件 `unified-plan/2026-11-30_unified-fix-plan.md` §4.2、§3、§5，按 Codex UP1 修订过）把分段真值监督开关和一轮补训（Jerry 14:33 选全套）并进同一个分支 · 开工时 full-model 是 735cedf（STAB 合入后）· 分支 `seg/INV-readout-inverse`
 
 这份文件是本段的说明和验收单，审核 agent 按 §6 逐条核对。设计推导在项目文件 `eval-protocol/2026-11-30_lossless-consistency-design.md`。
 
@@ -10,7 +10,7 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 
 1. **互逆开关** `readout_inverse`（默认 off）：用参数化把 W_in W_out = I 变成硬约束，重启在 float32 舍入内无损（K16c 下 X_1 = Y_τ）。被换掉的只有上下文（图谱、A、B、F 的条件）。
 2. **分段真值监督开关** `segment_truth_weight` β（默认 0）：总目标多一项 w(s)·β·L_JEPA(Φ_Π(Z), Z*)，Φ_Π(Z) 是时间一致性支路已经算好的分段终点 composed（不另做前向），只接 `po_jepa_full`、`po_jepa_space_only`、`transformer_consistency`。它是待测开关，不进主方法。
-3. **统一补训任务表** `--stage c3-supp`（三批共 44 条）和给合作者的说明 `GPU_TASKS.md` §8l。
+3. **统一补训任务表** `--stage c3-supp`（第一批 18、第二批 16 条必跑；第三批等 Jerry 二选一：3a 11 条或 3b 3 条）和给合作者的说明 `GPU_TASKS.md` §8l。
 
 不做：Lipschitz 假设的保证（互逆加谱上限只是设计目标，不是证明，见 §4.6）；默认变体的任何数值或格式；Transformer 结构；评测口径。
 
@@ -30,7 +30,7 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 | 取值 | `PO_JEPA_READOUT_INVERSE` ∈ {off, a, b}，`PO_JEPA_SEGMENT_TRUTH` ∈ {0, 1}；`run.py --readout-inverse / --segment-truth`。只接 v7 协议 |
 | 变体记录 | 非默认时变体 dict 多 `readout_inverse` / `segment_truth`（字符串）。互逆改前向，进标定文件名（`~inva` / `~invb`，接在 `~sn..` 后面），要重新标定 λ；分段真值只改目标式，和 G14 的权重缩放同一写法，不进标定文件名（λ 沿用同一变体不加它时的标定），汇总分组接 `~st1`、结果目录名接 `-st1`；`calibrate`、`calibrate-addon`、`check-addon`、`sweep`、`equal-step` 一律拒绝 |
 | 检查点 | `model_config.projection.readout_inverse`（off 时不写）、`loss_config.segment_truth_weight`（0 时不写）；三种互逆、加不加真值的检查点互相读不进来 |
-| 观测 | 互逆或稳定化打开时，每个验证点写 `validations/<步>/readout_restart.json`（`readout_restart_snapshot_v1`）：实际 float32 有效矩阵的 ‖M − I‖（最大元、谱范数）、σ(W_in)、σ(W_out) 及乘积；互逆时 U 的正交误差、S 的最小/最大/条件数、(I − UUᵀ)G 的谱范数和 F 范数；第一条验证轨迹起点 0、时长 1/2/4/8 上一次 raw 重启的相对误差 ‖P_in(Φ_τ(Z)) − (X_0 + Y_τ − Y_0)‖/‖Y_τ − Y_0‖。只读，不参与选点；出错只记 `error` |
+| 观测 | 互逆或稳定化打开时，每个验证点写 `validations/<步>/readout_restart.json`（`readout_restart_snapshot_v1`）：实际 float32 有效矩阵的 ‖M − I‖（最大元、谱范数）、σ(W_in)、σ(W_out) 及乘积；互逆时 basis V 的 σ_min、σ_max、条件数、‖V‖_F（UP1 第 7、9 条：符号翻正只在 V 列满秩时连续；V 的整体尺度冗余、Adam 下会漂），U 的正交误差、S 的最小/最大/条件数、(I − UUᵀ)G 的谱范数和 F 范数；第一条验证轨迹起点 0、时长 1/2/4/8 上一次 raw 重启的相对误差 ‖P_in(Φ_τ(Z)) − (X_0 + Y_τ − Y_0)‖/‖Y_τ − Y_0‖。只读，不参与选点；出错只记 `error` |
 | 默认 | 两项都关：p_in/p_out 仍是 nn.Linear，前向、梯度、随机数、参数名、检查点键、`job.json`、预登记、标定文件名逐位或逐键不变（和 735cedf 的训练一步、前向、随机数状态逐位对照过） |
 
 ## 3. 改动
@@ -50,21 +50,22 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 | `run.py` | `--readout-inverse`、`--segment-truth`；分段真值下拒绝标定类命令和其他条件 |
 | `tools/plan_v7.py` | `_job_env` 还原两个环境变量 |
 | `tools/summarize_v7.py`、`tools/summarize_small_validation.py` | 分组后缀 `~inv{x}~st1`；标签第二段 `inv{x}`、接 `-st1` |
-| `tools/make_small_validation_jobs.py` | 新阶段 `c3-supp`（`--batches`），结果根 `results-small-validation/c3-supp/<变体>/` |
+| `tools/make_small_validation_jobs.py` | 新阶段 `c3-supp`（`--batches 1,2,3a,3b`，默认 1,2；3a、3b 互斥且都要带第一批），结果根 `results-small-validation/c3-supp/<变体>/`；TF+一致性种子 1703 在 DW、VdP 上用新代码重训，不复用 C-2 检查点（新代码的正式评测入口读不了旧版本检查点；重放 C-2 标定会覆盖克隆里同名的补跑标定） |
 | `GPU_TASKS.md` | G18（§8l） |
 | 测试 | 新 `tests/test_inv_readout_inverse.py`；`tests/test_model.py` 的 `QueryContext` 字段断言补 `projection` |
 
 ## 4. 取舍（审核时请判断）
 
 1. **QR 加符号翻正，而不是极分解 U = A(AᵀA)^{-1/2}**：两者都光滑；QR 便宜、和 Xavier 初值的列空间一致。裸 Householder QR 的列符号随枢轴元符号翻（不连续），翻正后连续（测试里枢轴从 +1e-7 到 −1e-7，裸 Q 变 O(1)，U 变 < 1e-5）。
-2. **G 平行于 U 的分量不进 W_out**：这部分梯度恒为 0，AdamW 的 weight_decay 是 0，不会漂。
-3. **每次 Φ 现算两次 QR，不缓存**：没有跨调用的状态，`project_in` 仍是单参数普通方法（`tools/segment_restart_check.py` 的 carry/carryz 会临时替换它）；两次 QR 对同一组参数是同一个确定计算。
+2. **G 平行于 U 的分量不进 W_out**：这部分梯度恒为 0，AdamW 的 weight_decay 是 0，不会漂。V 不同：U 只依赖 V 的列空间，V 的整体尺度（和列内的上三角混合）是冗余方向，梯度和它正交，但 Adam 的逐元素缩放会让 ‖V‖ 漂，U 的等效学习率随之变；所以验证点记录 ‖V‖_F 和 σ_min(V)。以后谁加权重衰减，会直接作用在这个冗余尺度上。
+3. **每次 Φ 现算两次 QR，不缓存**：没有跨调用的状态，`project_in` 仍是单参数普通方法（`tools/segment_restart_check.py` 的 carry/carryz 会临时替换它）；两次 QR 对同一组参数是同一个确定计算。实测（E=1408、单线程 CPU）：一次有效矩阵前向 3.6 ms，前向加反向 7.4 ms；float32 参数下经 QR 传回 A、s、G 的梯度和全 float64 参考的相对误差 2e-8～4e-8（就是输出转 float32 的舍入）。
 4. **`p_out.bias` 在残差读出里两次相消，梯度恒为 0**：和 off 时一样留着，参数名、计数、优化器分组照旧。
 5. **取法 a 没有匹配的 TF**：只作对照，任务表不用；要用的话得另做参数匹配。
 6. **不保证 Lipschitz 假设**：互逆去掉的是重启时“读歪”这一项；谱上限只压 F 的状态增益。注意力、上下文 g、图谱三条路没有约束，Φ 的放大倍数仍可大于 1。论文里只能写“设计目标”，不能写“满足”。
-7. **分段真值项复用时间一致性支路的 composed**：不多 Φ 调用，readout 计数不变；space_only 的时间一致性权重是 0，但支路照算（以前就这样），所以 space_only + β = 1 和 `po_jepa_rollout_sup` 取 λ_r = 1 是同一个目标式，单线程下一步更新逐位相同（测试核过）。
-8. **分段真值不另标定**：λ_t、λ_s 沿用同一变体不加它时的标定，β 固定 1。所以 `-st1` 的根没有标定段，任务表把对应的不带 `-st1` 的根排在同一批或更早的批里。
-9. **补训结果根放在 `c3-supp/` 下**：“只开上限”的根名 `dyadic-xavier-K16c-sn1` 和 `c3-stab` 相同，同放 `c3/` 会混在一起。
+7. **冻结上下文对照**：第二段在同一个查询上下文里接着积分（`integrate_internal_continuation`），读出和直接预测逐位相同（时长是积分步长整数倍时；不对齐时积分网格不同）。所以互逆之后两支剩下的差只来自上下文重新锚定和积分网格不对齐。
+8. **分段真值项复用时间一致性支路的 composed**：不多 Φ 调用，readout 计数不变；space_only 的时间一致性权重是 0，但支路照算（以前就这样），所以 space_only + β = 1 和 `po_jepa_rollout_sup` 取 λ_r = 1 是同一个目标式，单线程下一步更新逐位相同（测试核过）。
+9. **分段真值不另标定**：λ_t、λ_s 沿用同一变体不加它时的标定，β 固定 1。所以 `-st1` 的根没有标定段，任务表把对应的不带 `-st1` 的根排在同一批或更早的批里。
+10. **补训结果根放在 `c3-supp/` 下**：“只开上限”的根名 `dyadic-xavier-K16c-sn1` 和 `c3-stab` 相同，同放 `c3/` 会混在一起。
 
 ## 5. 对其他部分的影响
 
@@ -82,9 +83,9 @@ K16c 残差读出下，一次 Φ 之后把预测的原始特征再读入（下�
 5. 变体管线：环境变量 → `v7_variant` → `load_protocol` → 模型和损失配置 → 检查点快照；后缀和标签在 `checks`、`summarize_v7`、`summarize_small_validation`、任务表四处一致；`_job_env` 还原后评测工具建出的模型带互逆、损失带 β；不同取法、加不加真值的检查点互相读不进来；`resume` 后仍带两项。
 6. 分段真值：只在三个条件上可建；标定类命令全部拒绝（`run.py` 和子进程两层）；总目标 = 原 total + w(s)·β·L_seg；日志键；TF 一致性用的是 generic 支路的同一个 composed；space_only + β = 1 与 rollout_sup λ_r = 1 等价。
 7. `readout_restart_snapshot` 只读（参数、梯度、模式、全局随机数），值和独立算法一致，出错只记录。
-8. `c3-supp` 任务表：44 条训练的格子和统一方案 §5 的表一致；每条命令带全结构参数；`-st1` 只出现在训练（和它读的结果）上，不出现在标定、检查、同步数对照；第二、三批是否依赖第一批的标定（`--batches 3` 单独出拒绝）；输出路径和以前各批不重叠；TF 根依赖 C-2 克隆里的补跑标定。`GPU_TASKS.md` §8l 的命令能否照抄执行。
+8. `c3-supp` 任务表：训练格子和统一方案 §5（UP1 修订版）一致（第一批 18、第二批 16、3a 11、3b 3）；每条命令带全结构参数；`-st1` 只出现在训练（和它读的结果）上，不出现在标定、检查、同步数对照；第二、三批是否依赖第一批的标定（第三批不带第一批、3a 和 3b 同出都拒绝）；带上后一批重新生成时前面批次的命令逐字不变；输出路径和以前各批不重叠；TF 根依赖 C-2 克隆里的补跑标定。`GPU_TASKS.md` §8l 的命令能否照抄执行。
 9. 文档和注释里有没有把“互逆 + 谱上限”写成满足 Lipschitz 假设。
 
 ## 7. 验证记录
 
-级别 CPU（没有 GPU 试跑）。新测试 51 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 735cedf 逐位对照：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。
+级别 CPU（没有 GPU 试跑）。新测试 59 个；故意改坏 15 处的结果、相关旧测试和全量回归见提交说明和交接。默认关闭和 735cedf 逐位对照：E=32 小模型二等分、多段切分各一步训练的损失、全部参数、随机数状态和前向输出逐位相同。

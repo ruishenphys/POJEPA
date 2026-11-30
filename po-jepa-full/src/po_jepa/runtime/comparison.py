@@ -763,7 +763,7 @@ def readout_restart_snapshot(model, features, device):
     """INV：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/readout_restart.json。
 
     内容：实际前向用的 float32 有效矩阵的合成 M = W_in W_out 离 I 多远（float64 里算）、W_in 与 W_out 的谱范数及乘积
-    （斜分解下原范数换算常数的上界量级）；互逆时还有 U 的正交误差、尺度 S 的最小/最大/条件数（b）、自由读出 (I − UUᵀ)G 的
+    （斜分解下原范数换算常数的上界量级）；互逆时还有 basis V 的 σ_min、σ_max、条件数和 F 范数、U 的正交误差、尺度 S 的最小/最大/条件数（b）、自由读出 (I − UUᵀ)G 的
     谱范数和 F 范数（b）；第一条验证轨迹起点 0、时长 1/2/4/8 上一次 raw 重启的相对误差
     |P_in(Φ_τ(Z)) − (X_0 + Y_τ − Y_0)| / |Y_τ − Y_0|（互逆时应在 float32 舍入量级，关时反映 M − I）。
     互逆或稳定化打开时写（互逆关的稳定化补训也写，两条可以直接比）；观测出错只记 error，训练照常。"""
@@ -780,6 +780,11 @@ def readout_restart_snapshot(model, features, device):
             record.update(identity_defect_max=defect.abs().max().item(), identity_defect_spectral=_spectral_norm(defect),
                           sigma_in=sigma_in, sigma_out=sigma_out, sigma_product=sigma_in*sigma_out)
             if readout_inverse_on(model):
+                basis = model.p_in.basis.detach().to(device="cpu", dtype=torch.float64)
+                singular = torch.linalg.svdvals(basis)
+                # UP1 §4.2 第 7、9 条：符号翻正只在 V 列满秩时连续（σ_min(V)）；V 的整体尺度冗余，Adam 下会漂（‖V‖_F）
+                record["basis"] = dict(sigma_min=singular[-1].item(), sigma_max=singular[0].item(),
+                                       condition=(singular[0]/singular[-1]).item(), frobenius=torch.linalg.matrix_norm(basis).item())
                 u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device="cpu", dtype=torch.float64)
                 record["orthonormality_defect_max"] = (u.T@u-torch.eye(u.shape[1], dtype=torch.float64)).abs().max().item()
                 if model.p_in.log_scale is not None:

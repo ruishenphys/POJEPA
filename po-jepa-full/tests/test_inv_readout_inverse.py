@@ -302,6 +302,39 @@ def test_restart_is_not_lossless_without_the_inverse(structure):
     assert exact.min() > 1e-2 and to_end.min() > 1e-2
 
 
+@pytest.mark.parametrize("inverse", ["a", "b"])
+def test_restart_is_lossless_for_small_motion(inverse):
+    """短时长（1/8～1/2 周期）、运动量只有 ‖X_0‖ 的一成多时，相对误差仍在 float32 舍入量级（不是被大运动量摊薄的）。"""
+    model = perturb(make_model(inverse))
+    with torch.no_grad():
+        trace = model.trace_forward(make_z(4), make_controls([.125, .25, .5, .125]), durations(.125, .25, .5, .125), GRID)
+        y_0 = model.synthesize(trace.query.initial_coefficients, trace.query)
+        motion = (trace.synthesized-y_0).flatten(1).norm(dim=1)
+        error = (model.project_in(trace.raw_prediction)-(trace.query.projected+trace.synthesized-y_0)).flatten(1).norm(dim=1)
+    assert (motion/trace.query.projected.flatten(1).norm(dim=1)).min() < .2 and (error/motion).max() < 1e-5
+
+
+@pytest.mark.parametrize("durations_", [[4., 8.], [1., 2.]])
+@pytest.mark.parametrize("inverse", ["off", "a", "b"])
+def test_frozen_context_continuation_is_the_direct_prediction(inverse, durations_):
+    """冻结上下文对照（统一方案 §4.2）：第二段在同一个查询上下文里接着积分（integrate_internal_continuation），读出和直接预测
+    逐位相同；所以互逆之后两支剩下的差只来自上下文重新锚定。时长取积分步长的整数倍（不对齐时积分网格不同，本来就不逐位相同）。
+    协议默认初始化（head_weight_std 用协议值，不放大）。"""
+    from po_jepa.actions import split_action_segments
+    model = make_model(inverse) if inverse == "off" else perturb(make_model(inverse))
+    assert model.dynamics.config.head_weight_std == checks.load_protocol()["model"]["dynamics"]["head_weight_std"]
+    z, controls = make_z(len(durations_)), make_controls(durations_)
+    total = torch.tensor(durations_, dtype=torch.float64)
+    pair = split_action_segments(controls, tau=total/2, sigma=total/2)
+    with torch.no_grad():
+        first = model._predict_raw_with_trace(z, pair.first, total/2, GRID)
+        y_0 = model.synthesize(first.query.initial_coefficients, first.query)
+        continued = model.integrate_internal_continuation(first.query, first.integration.final, pair.second, total/2)
+        weight = None if first.query.projection is None else first.query.projection[1]
+        frozen = z+(model.project_out(model.synthesize(continued.final, first.query), weight)-model.project_out(y_0, weight))
+        assert torch.equal(frozen, model(z, controls, total, GRID))
+
+
 # ---------- 5. 训练、检查点 ----------
 
 @pytest.mark.parametrize("partition", ["bisection", "dyadic"])
@@ -343,6 +376,9 @@ def test_checkpoint_keeps_the_inverse_apart(tmp_path):
     for other in (make_model(), make_model("a")):
         with pytest.raises(ValueError):
             load(path, digest, other)
+    for source, target in ((make_model(), make_model("b")), (make_model("b"), make_model()), (make_model("a"), make_model("b"))):
+        with pytest.raises(RuntimeError):            # --cross-version 读取（addon.v7load）同样 strict=True：旧检查点读不进互逆模型
+            target.load_state_dict(source.state_dict(), strict=True)
     plain, plain_digest = saved(make_model(), "off.pt")
     assert "readout_inverse" not in torch.load(plain, map_location="cpu", weights_only=True)["model_config"]["projection"]
     with pytest.raises(ValueError):
@@ -683,6 +719,9 @@ def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7
     assert "error" not in record and record["schema"] == "readout_restart_snapshot_v1" and record["readout_inverse"] == "b"
     w_in, w_out = (w.detach().double() for w in model.projection_weights())
     assert record["identity_defect_max"] < 2e-6 and record["orthonormality_defect_max"] < 1e-6
+    singular = torch.linalg.svdvals(model.p_in.basis.detach().double())
+    assert record["basis"] == pytest.approx(dict(sigma_min=singular[-1].item(), sigma_max=singular[0].item(),
+        condition=(singular[0]/singular[-1]).item(), frobenius=model.p_in.basis.detach().double().norm().item()), rel=1e-9)
     assert record["sigma_in"] == pytest.approx(torch.linalg.svdvals(w_in)[0].item(), rel=1e-9)
     assert record["sigma_product"] == pytest.approx(record["sigma_in"]*record["sigma_out"])
     scale = model.p_in.log_scale.detach().double().exp()
@@ -698,7 +737,7 @@ def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7
     assert all(m > 0 for m in record["restart_motion"])
     json.dumps(record)
     plain = comparison.readout_restart_snapshot(make_model(cap=1.), tmp_path, CPU)
-    assert "error" not in plain and plain["readout_inverse"] == "off" and "scale" not in plain and "orthonormality_defect_max" not in plain
+    assert "error" not in plain and plain["readout_inverse"] == "off" and not {"scale", "basis", "orthonormality_defect_max"} & set(plain)
     assert plain["identity_defect_max"] > .1 and min(plain["restart_relative_error"]) > 1e-2
 
 
@@ -752,30 +791,42 @@ def arg(a, key):
     return a[a.index(key)+1] if key in a else None
 
 
+ALL_A, ALL_B = ("1", "2", "3a"), ("1", "2", "3b")
+
+
 def test_c3_supp_sections_and_counts(tmp_path):
-    sections = write(tmp_path, jobs.job_lines("c3-supp"))
-    assert [(s["name"], len(s["commands"])) for s in sections] == [
-        ("B1-C", 8), ("B1-D", 18), ("B1-D2", 3), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3),
-        ("B2-D", 14), ("B2-D2", 4), ("B2-E", 2),
-        ("B3-C", 4), ("B3-D", 12), ("B3-E", 3)]
-    assert [s["name"] for s in write(tmp_path, jobs.job_lines("c3-supp", supp_batches=(1, 2)))] == \
-        ["B1-C", "B1-D", "B1-D2", "B1-R3", "B1-G9", "B1-E", "B2-D", "B2-D2", "B2-E"]
+    first = [("B1-C", 8), ("B1-D", 18), ("B1-D2", 3), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3), ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
+    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp"))] == first      # 默认 = 1,2
+    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp", supp_batches=ALL_A))] == \
+        first+[("B3a-D", 11), ("B3a-E", 2)]
+    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, jobs.job_lines("c3-supp", supp_batches=("3b", "1")))] == \
+        first[:6]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
+    # 带上后一批重新生成时，前面批次的命令逐字不变（run_jobs 按段名、序号、命令哈希记完成，会跳过）
+    assert jobs.job_lines("c3-supp", supp_batches=ALL_A)[3:len(jobs.job_lines("c3-supp"))] == jobs.job_lines("c3-supp")[3:]
+
+
+def cells_of(lines):
+    runs = [shlex.split(l) for l in lines if l.startswith("python run.py run ")]
+    return runs, [(arg(a, "--output").rsplit("/", 3)[0], arg(a, "--system"), arg(a, "--seed"), arg(a, "--condition")) for a in runs]
 
 
 def test_c3_supp_training_cells_are_the_unified_plan_table():
-    runs = [shlex.split(l) for l in jobs.job_lines("c3-supp") if l.startswith("python run.py run ")]
-    cells = [(arg(a, "--output").rsplit("/", 3)[0], arg(a, "--system"), arg(a, "--seed"), arg(a, "--condition")) for a in runs]
-    assert len(cells) == len(set(cells)) == 44
     s1703, extra = ("1703",), ("1704", "1705")
     expect = lambda root, condition, seeds, scenes=SCENES: {(root, sc, seed, condition) for sc in scenes for seed in seeds}
     dw_vdp = ("double_well", "van_der_pol")
-    assert set(cells) == (expect(INVB, "po_jepa_space_only", s1703) | expect(INVB, "po_jepa_full", s1703)
-        | expect(INVB_ST, "po_jepa_space_only", s1703) | expect(INVB_ST, "po_jepa_full", s1703)
-        | expect(INVB, "po_jepa_no_consistency", s1703) | expect(CAP_ONLY, "po_jepa_full", s1703)          # 第一批 18
-        | expect(INVB, "po_jepa_full", extra) | expect(INVB, "po_jepa_no_consistency", extra, dw_vdp)
-        | expect(TF, "transformer_consistency", extra, dw_vdp)                                               # 第二批 14
-        | expect(INVB_ST, "po_jepa_full", extra) | expect(TF_ST, "transformer_consistency", s1703)
-        | expect(INV_ONLY, "po_jepa_full", s1703))                                                          # 第三批 12
+    first = (expect(INVB, "po_jepa_space_only", s1703) | expect(INVB, "po_jepa_full", s1703)
+             | expect(INVB_ST, "po_jepa_space_only", s1703) | expect(INVB_ST, "po_jepa_full", s1703)
+             | expect(INVB, "po_jepa_no_consistency", s1703) | expect(CAP_ONLY, "po_jepa_full", s1703))                       # 18
+    second = (expect(INVB, "po_jepa_full", extra) | expect(INVB, "po_jepa_no_consistency", extra, dw_vdp)
+              | expect(TF, "transformer_consistency", s1703+extra, dw_vdp))                                                  # 16
+    third_a = (expect(INVB_ST, "po_jepa_full", extra, dw_vdp) | expect(INVB_ST, "po_jepa_space_only", extra, dw_vdp)
+               | expect(TF_ST, "transformer_consistency", s1703))                                                             # 11
+    third_b = expect(INV_ONLY, "po_jepa_full", s1703)                                                                         # 3
+    for batches, cells_expected in ((("1", "2"), first | second), (ALL_A, first | second | third_a), (ALL_B, first | second | third_b)):
+        runs, cells = cells_of(jobs.job_lines("c3-supp", supp_batches=batches))
+        assert len(cells) == len(set(cells)) == len(cells_expected) and set(cells) == cells_expected
+    assert (len(first), len(second), len(third_a), len(third_b)) == (18, 16, 11, 3)
+    runs, _ = cells_of(jobs.job_lines("c3-supp", supp_batches=ALL_A)+jobs.job_lines("c3-supp", supp_batches=("1", "3b")))
     for a in runs:
         root = arg(a, "--output").rsplit("/", 3)[0]
         assert arg(a, "--trajectories") == "2000" and arg(a, "--updates") == "10000" and arg(a, "--temporal-partition") == "dyadic"
@@ -790,13 +841,15 @@ def test_c3_supp_training_cells_are_the_unified_plan_table():
 
 
 def test_c3_supp_calibration_equal_step_and_tool_lines():
-    lines = jobs.job_lines("c3-supp")
+    lines = jobs.job_lines("c3-supp", supp_batches=ALL_A)
     python = [shlex.split(l) for l in lines if l.startswith("python ")]
     calibrations = [a for a in python if a[2] in ("calibrate", "check")]
     assert not any("--segment-truth" in a for a in calibrations)                 # 分段真值不标定，沿用同名不带 -st1 的根
     assert {arg(a, "--output").rsplit("/", 2 if a[2] == "calibrate" else 1)[0].removesuffix("/calibrate") for a in calibrations} \
-        == {INVB, CAP_ONLY, INV_ONLY}
-    assert sum(a[2] == "calibrate" for a in calibrations) == 9 and sum(a[2] == "check" for a in calibrations) == 3
+        == {INVB, CAP_ONLY}
+    assert sum(a[2] == "calibrate" for a in calibrations) == 6 and sum(a[2] == "check" for a in calibrations) == 2
+    third_b = [shlex.split(l) for l in jobs.job_lines("c3-supp", supp_batches=("1", "3b")) if l.startswith("python run.py c")]
+    assert {arg(a, "--output").split("/")[4] for a in third_b} == {"dyadic-invb-K16c-sn1", "dyadic-xavier-K16c-sn1", "dyadic-invb-K16c"}
     equal = [a for a in python if a[2] == "equal-step"]
     assert len(equal) == 7 and not any("--segment-truth" in a for a in equal)
     assert all(arg(a, "--training-run").startswith(INVB+"/") and arg(a, "--limit-run").endswith("/po_jepa_full") for a in equal)
@@ -805,7 +858,7 @@ def test_c3_supp_calibration_equal_step_and_tool_lines():
     assert {arg(a, "--job").split("/")[-3] for a in tools} == {"double_well", "van_der_pol"}
     assert {arg(a, "--job").rsplit("/", 1)[1] for a in tools} == {"po_jepa_full", "po_jepa_space_only", "po_jepa_no_consistency"}
     summaries = [arg(a, "--output") for a in python if "summarize_v7.py" in a[1]]
-    assert len(summaries) == len(set(summaries)) == 8
+    assert len(summaries) == len(set(summaries)) == 7
     old = {arg(shlex.split(l), "--output") for stage, kw in (("c3-stab", {}), ("c3-xavier", {}), ("c3", dict(batch=1)))
            for l in jobs.job_lines(stage, **kw) if l.startswith("python ")}
     mine = {arg(a, "--output") for a in python}
@@ -822,7 +875,7 @@ def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeyp
     work.mkdir(parents=True)
     monkeypatch.chdir(work)
     counted = 0
-    for line in jobs.job_lines("c3-supp"):
+    for line in dict.fromkeys(jobs.job_lines("c3-supp", supp_batches=ALL_A)+jobs.job_lines("c3-supp", supp_batches=("1", "3b"))):
         if not line.startswith("python run.py"):
             continue
         argv = shlex.split(line)
@@ -832,18 +885,19 @@ def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeyp
         assert env.get("PO_JEPA_READOUT_INVERSE", "off") == (arg(argv, "--readout-inverse") or "off")
         assert env.get("PO_JEPA_SEGMENT_TRUTH", "0") == (arg(argv, "--segment-truth") or "0")
         counted += 1
-    assert counted == 12+44+7
+    assert counted == (8+4)+(18+16+11+3)+7
 
 
 def test_c3_supp_options_are_checked(capsys):
-    for argv in (["--stage", "c3-supp", "--batches", "3"], ["--stage", "c3-supp", "--batches", "1,1"],
-                 ["--stage", "c3-supp", "--batches", "4"], ["--stage", "c3-supp", "--batches", "a"],
-                 ["--stage", "c3-supp", "--batches", ""], ["--stage", "c3-stab", "--batches", "1"],
-                 ["--stage", "c3-supp", "--spectral-cap", "1"], ["--stage", "c3-supp", "--seeds", "1704"]):
+    for argv in (["--stage", "c3-supp", "--batches", "3a"], ["--stage", "c3-supp", "--batches", "1,1"],
+                 ["--stage", "c3-supp", "--batches", "3"], ["--stage", "c3-supp", "--batches", "1,3a,3b"],
+                 ["--stage", "c3-supp", "--batches", "a"], ["--stage", "c3-supp", "--batches", ""],
+                 ["--stage", "c3-stab", "--batches", "1"], ["--stage", "c3-supp", "--spectral-cap", "1"],
+                 ["--stage", "c3-supp", "--seeds", "1704"]):
         with pytest.raises(SystemExit) as error:
             jobs.main(argv)
         assert error.value.code == 2, argv
     capsys.readouterr()
-    assert jobs.main(["--stage", "c3-supp", "--batches", "1,3"]) == 0
+    assert jobs.main(["--stage", "c3-supp", "--batches", "1,3b"]) == 0
     out = capsys.readouterr().out
-    assert "B3-D" in out and "B2-D" not in out and "B3-C" in out
+    assert "B3b-D" in out and "B2-D" not in out and "B3b-C" in out
