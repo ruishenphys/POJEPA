@@ -86,7 +86,20 @@ def test_config_contract():
         with pytest.raises(ValueError, match="readout inverse"):
             POJEPA(ProjectionConfig(E, 64, readout=readout, readout_inverse=inverse), GraphSpectrum(graph),
                    ModalDynamics(be_config()), IntegratorConfig(**checks.load_protocol()["model"]["integrator"]))
-    assert model_action_norm_bound(__import__("po_jepa.runtime.cache", fromlist=["x"]).SIMULATION_CONTROL_SPEC) == pytest.approx(BOUND, abs=1e-15)
+    assert model_action_norm_bound(checks.simulation_control_spec()) == pytest.approx(BOUND, abs=1e-15)
+
+
+def test_simulation_control_spec_is_the_one_cache_uses():
+    """checks.simulation_control_spec 逐参数等于 cache._window_controls 里建的那一个（cache.py 被锁定，不能直接引用）。"""
+    import ast
+    import inspect
+    from po_jepa.actions import ControlSpec
+    from po_jepa.runtime import cache
+    tree = ast.parse(inspect.getsource(cache._window_controls))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ControlSpec"]
+    assert len(calls) == 1
+    built = eval(compile(ast.Expression(calls[0]), "cache", "eval"), {"ControlSpec": ControlSpec})
+    assert built == checks.simulation_control_spec()
 
 
 def test_off_builds_nothing_new():

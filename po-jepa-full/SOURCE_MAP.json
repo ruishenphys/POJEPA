@@ -118,9 +118,9 @@
         "verify_fixed_protocol"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "28fe892276a81be58e401ec7d16dc637c9cdfac5246f9355b860c3f04a2bb0cb",
+      "candidate_sha256": "3cc53a9e1826074e7255ad334179cf94233e581e35b9d6ec5c01493285c1c03c",
       "comment_cleanup_baseline_sha256": "ed4d4830dc6fcd73181e07fc7e380a0b19cac8fec729ec8e54d6bd033660fcc8",
-      "executable_ast_sha256": "2d5ce247a4e16b01add4095499dd837209d663f58cdd9e1c868a9fa82f3cf968",
+      "executable_ast_sha256": "05814f7a2e47e86e00fe0823b5bf4fb390dad5da561d3ff306e22e4b2ff6b285",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "cleanup_history": [
         {
@@ -155,9 +155,9 @@
         "validation_cost"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "01d88828e71fa5f34f4766240ff14831f4001d6844378e236178acb15f5a077d",
+      "candidate_sha256": "93b71f5209998fd3b94ebf2c639e848a1a59b94c02cc5477c2cc901cdb9cc814",
       "comment_cleanup_baseline_sha256": "73c0f7c521b3eec1fd92a6f55d705e722e3eacb79d17f0606b3dd1c09f946b61",
-      "executable_ast_sha256": "2059bc18b22f4e546f6572417c30fc4e89ba32de5ecc624cbd29acb3c0e82203",
+      "executable_ast_sha256": "e6228892aa675719cc3f5a5f81fd96dad01c4f30d23be15a3cd6f3cd88ce1347",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99",
       "v7_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99"

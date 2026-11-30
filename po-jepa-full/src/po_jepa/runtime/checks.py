@@ -126,8 +126,14 @@ BOUNDED_EXPANSIONS = ("off", "be", "bec")
 BOUNDED_EXPANSION_STRUCTURE = dict(be="position", bec="content")   # 环境变量取值 → DynamicsConfig.bounded_expansion
 BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only",
                                 "po_jepa_rollout_sup")
-# 仿真场景模型侧动作的欧氏模长上界：控制协议的物理范围 [−0.5, 0.5]²、scale 1、offset 0（runtime.cache.SIMULATION_CONTROL_SPEC）。
-# BE 的 B 通路上限 c_B = action_path_budget / 这个数；积分时动作超出它直接报错（dynamics.token_forcing）
+# 仿真场景的控制协议：物理范围 [−0.5, 0.5]²、scale 1、offset 0，和 runtime.cache._window_controls 里那一个逐参数相同
+# （cache.py 的源码被锁定，见 tests/test_addon_long_window.py，所以抄在这里，由 tests/test_be_bounded_expansion.py 用 ast 对照）。
+# 由它算模型侧动作的欧氏模长上界 |a|_max = √0.5；BE 的 B 通路上限 c_B = action_path_budget / |a|_max；积分时动作超出它直接报错
+# （dynamics.token_forcing）
+def simulation_control_spec():
+    from po_jepa.actions import ControlSpec
+    return ControlSpec(2, .25, ("u_x", "u_y"), ("simulation_position_per_second",)*2, (-.5, -.5), (.5, .5), (1., 1.), (0., 0.),
+                       "reference/protocol.md")
 
 def v7_variant() -> dict:
     """S28b：当前 v7 变体 dict(temporal_partition, readout_init)，取自两个环境变量，不设取默认（二等分、Xavier）。
@@ -357,7 +363,7 @@ def load_protocol() -> dict:
                 from po_jepa.actions import model_action_norm_bound
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(
                     bounded_expansion=BOUNDED_EXPANSION_STRUCTURE[variant["bounded_expansion"]],
-                    action_norm_bound=model_action_norm_bound(data.cache.SIMULATION_CONTROL_SPEC)))))
+                    action_norm_bound=model_action_norm_bound(simulation_control_spec())))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)

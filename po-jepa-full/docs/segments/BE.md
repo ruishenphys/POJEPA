@@ -27,7 +27,7 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 | BE（position） | 打分只用相对位置偏置，连接对输入是常数。Q、K 经一个恒为 0 的项留在计算图里：梯度恒为 0，参数表照旧 |
 | BE-c（content） | 打分 = β⟨Q̄û_i, K̄û_j⟩ + 相对位置偏置。û = [y;x]/max(‖[y;x]‖, 0.25·√2·ρ̄)，‖Q̄‖、‖K̄‖ ≤ 1，β = 2·sigmoid(`be.beta_raw`)。打分和状态整体缩放无关，这一点有测试 |
 | T_res | W̄₂ silu(W̄_y y + W̄_x x + W_a a + b₁) + b₂。逐块上限：‖W̄_y‖ ≤ 0.7，‖W̄_x‖ ≤ 0.3，‖W̄₂‖ ≤ 1/1.1；动作列和偏置不限 |
-| B(X) | 两层各 ‖·‖ ≤ √(c_B/1.1)，c_B = 0.05/|a|_max。仿真场景 |a|_max = √0.5，`runtime.cache.SIMULATION_CONTROL_SPEC`。积分时动作超过 |a|_max 直接报错 |
+| B(X) | 两层各 ‖·‖ ≤ √(c_B/1.1)，c_B = 0.05/|a|_max。仿真场景 |a|_max = √0.5，见 `runtime.checks.simulation_control_spec()`。它和 cache.py 里那份逐参数相同，由 ast 测试对照；cache.py 的源码被锁定，所以没动。积分时动作超过 |a|_max 直接报错 |
 | 上限写法 | W̄ = W·c/max(σ,c)，σ 用 float64 SVD 精确求一次；σ ≤ c 时比例恰为 1.0 |
 
 前提：token 模式，complement shared，残差读出，读入读出互逆 a 或 b。和 `spectral_cap`、`damping_floor` 互斥，因为 BE 自带固定上限和 γ₀。
@@ -53,7 +53,7 @@ dY/dt = 𝒜Y + B(X)a + (γ₀ + (1−θ)L)·T_res + θL·T_att
 
 不参与计算的参数：BE 是 Q、K 加 g 的 64 列，共 12,288 个，占 5.4%；BE-c 是 g 的 64 列，4,096 个。容量对齐照旧：同宽 TF 228,064，BE 227,683，BE-c 227,684，都在 1% 以内。这个口径对 PO 偏保守，要报给 Jerry，由他定。
 
-## 5. 验收单（`tests/test_be_bounded_expansion.py`，46 条）
+## 5. 验收单（`tests/test_be_bounded_expansion.py`，47 条）
 
 | # | 内容 |
 |---|---|

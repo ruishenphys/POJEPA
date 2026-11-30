@@ -226,17 +226,14 @@ def _v7_preprocess_record() -> dict:
     return dict(input_dtype=str(p.input_dtype),input_range=list(p.input_range),crop_size=p.crop_size,
         crop_scale=list(p.crop_scale),crop_ratio=list(p.crop_ratio),mean=list(p.mean),std=list(p.std),source=p.source)
 
-# 仿真场景的控制协议（物理单位、范围、模型侧变换）。BE 的动作模长上界由它算（actions.model_action_norm_bound）
-SIMULATION_CONTROL_SPEC=ControlSpec(2,.25,("u_x","u_y"),("simulation_position_per_second",)*2,
-    (-.5,-.5),(.5,.5),(1.,1.),(0.,0.),"reference/protocol.md")
-
 def _window_controls(m: dict,start_tick: int,total: float,device: str):
     """物理控制转换后裁剪，局部周期从0开始，保留起点物理秒原点。"""
     data=m["controls"];c=TrajectoryControls(m["trajectory_id"],np.array(data["starts_ticks"],dtype=np.int64),
         np.array(data["ends_ticks"],dtype=np.int64),np.array(data["values"],dtype=np.float64))
     c.__post_init__()
     if data["units"]!="simulation_position_per_second":raise ValueError("unknown control units")
-    spec=SIMULATION_CONTROL_SPEC
+    spec=ControlSpec(2,.25,("u_x","u_y"),("simulation_position_per_second",)*2,
+        (-.5,-.5),(.5,.5),(1.,1.),(0.,0.),"reference/protocol.md")
     n=len(c.starts_ticks)
     full=from_physical_segments(starts_seconds=torch.tensor(c.starts_ticks[None]*.25,dtype=torch.float64,device="cpu"),
         ends_seconds=torch.tensor(c.ends_ticks[None]*.25,dtype=torch.float64,device="cpu"),u_values=torch.tensor(c.values[None],dtype=torch.float32,device=device),
