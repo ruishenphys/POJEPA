@@ -11,9 +11,22 @@
   其他 run.py 任务（calibrate-addon / check-addon / transfer / d4 / spectral-gap 等）把半截的输出目录改名为 原目录.brokenN 后重跑。
   后面段里用 --training-run / --job 指向的训练目录，如果是靠续训完成的，会自动换成续训的新目录。
 - 某段有命令失败：同段其他命令照常跑完，然后停下，不进入下一段，并列出失败命令的日志。重新运行会再试失败的那几条。
+  例外（2026-11-30）：失败的全是**训练**（run.py run，训练循环在 <输出>/run/job/training/<条件>/ 里留下了 FAILED.json）时不停，
+  接着跑后面的段；后面段里用 --training-run / --job / --limit-run 读这些训练的命令标成“跳过”，其余照跑。最后退出码仍是 1，
+  并列出失败和跳过的命令。训练已完成、只是训练后的评测失败，不算这种情形（照旧停，读它的命令也不拦）。
+  --strict 恢复“任何失败都停”；--keep-going 则任何失败都接着跑后面的段。
+- 汇总命令（tools/summarize_*.py）缺结果时也会正常退出，所以只有任务文件里其他命令全部完成后才给它留完成标记；
+  在那之前每次运行都重新汇总，补跑成功的训练下次就会进汇总。
+- 训练发散（损失、梯度或参数非有限）和“一致性太弱”是确定性的：同一条命令重跑会在同一步再失败。重新运行时这类训练不再自动续训，
+  直接标成失败。--retry-failed 只是放开这道拦截、照旧改成续训再试一次：续训要求代码（MANIFEST）和预登记与原来完全相同，
+  所以它不能用来“改了代码后重试”；改了代码要重训，请换新的输出目录生成任务，旧的失败目录留作记录。
+- 一张卡同时跑几条：--per-gpu 3（等于把每个卡号写 3 遍，--gpus 0,0,0,1,1,1）。小模型（PO-JEPA、Transformer、缩小版基线）每条只用
+  2–3 GB 显存，可以并行；官方规模的 vjepa2_ac 不要并行。
+- 每段结束后在日志目录写一份 summary.json（各命令的状态：done / failed / blocked）。
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -89,6 +102,93 @@ def aside(path):
     return f"{path}.broken{k}"
 
 
+JOB_PLACES = ("", "run", "run/job", "job")      # 任务目录相对 --output 的几种位置（和 complete()、has_job() 一致）
+# 训练步里“算出来的数不是有限值”的报错原文片段：torch 的 clip_grad_norm_（non-finite）；training.py / comparison.py /
+# ac_training.py / addon/conditions.py / baselines.py（nonfinite、must be finite before backward）；losses.py 对算出的
+# 损失量的检查（must remain finite、must produce finite）。不匹配泛泛的 "finite"：输入校验的报错也有这个词。
+# tools/run_status.py 的 DIVERGED_MARKS 必须和这里的前五项相同（tests/test_run_status.py 核对）。
+DIVERGED_MARKS = ("non-finite", "nonfinite", "must be finite before backward", "must remain finite", "must produce finite")
+DETERMINISTIC_MARKS = DIVERGED_MARKS + ("一致性太弱",)      # ConsistencyTooWeak 的报错文本
+
+
+def training_failure(path):
+    """训练循环在训练输出目录（--output 指向的那一层）里留下的失败记录；没有返回 None。
+
+    只认 <输出>/{.,run,run/job,job}/training/<条件>/FAILED.json（comparison.run_prepared_condition 写的），
+    而且那个条件目录里没有 COMPLETE.json。任务入口或评测阶段写在外层的 FAILED.json 不算：
+    训练本身可能已经完成、可以被只评测的命令读（Codex RUN1 第 1 条）。
+    返回 dict(path, step, error_type, error, deterministic)。
+    """
+    path = Path(path)
+    found = []
+    for sub in JOB_PLACES:
+        base = path/sub if sub else path
+        found += sorted(item for item in base.glob("training/*/FAILED.json") if not (item.parent/"COMPLETE.json").exists())
+    for item in found:
+        try:
+            record = json.loads(item.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = {}
+        if not isinstance(record, dict):
+            record = {}
+        error = str(record.get("error", record.get("message", "")))
+        kind = str(record.get("error_type", ""))
+        deterministic = kind == "ConsistencyTooWeak" or any(mark in error for mark in DETERMINISTIC_MARKS)
+        return dict(path=item, step=record.get("completed_updates"), error_type=kind, error=error, deterministic=deterministic)
+    return None
+
+
+def describe_failure(failure):
+    where = f"第 {failure['step']} 步" if failure["step"] is not None else "开始训练前"
+    text = failure["error"].splitlines()[0][:120] if failure["error"] else failure["error_type"] or "FAILED.json"
+    return f"{where}失败：{text}"
+
+
+def is_summary(cmd):
+    """汇总命令：tools/summarize_*.py。缺结果时也正常退出，所以完成标记另有规则（见 run_section）。"""
+    return any(re.fullmatch(r"summarize_\w+\.py", Path(part).name) for part in shlex.split(cmd)[:3])
+
+
+def is_training(cmd):
+    argv = shlex.split(cmd)
+    return len(argv) > 2 and argv[1] == "run.py" and argv[2] in ("run", "resume")
+
+
+def blocked(cmd, workdir, retry_failed=False):
+    """这条命令现在不该跑的原因；可以跑返回 None。
+
+    1. 训练本身：最近一次尝试留下确定性失败（发散、一致性太弱），重跑只会在同一步再失败。
+    2. 读某条训练的命令（--training-run / --job / --limit-run）：那条训练没有任何一次完成，而且训练循环留下了 FAILED.json。
+       没有这种记录的情形（目录不存在、布局不认识、训练完成但评测失败）照旧让命令自己跑、由读取器自己核对。
+    """
+    argv = shlex.split(cmd)
+    for name in ("--training-run", "--job", "--limit-run"):
+        target = option(argv, name)
+        if target and not complete(workdir/target) and finished_attempt(workdir/target) is None:
+            tried = attempts(workdir/target)
+            failure = training_failure(tried[-1]) if tried else None
+            if failure is not None:
+                return f"{name} 指向的训练没有完成（{os.path.relpath(tried[-1], workdir)} {describe_failure(failure)}）"
+    out = option(argv, "--output")
+    if is_training(cmd) and argv[2] == "run" and out and not retry_failed and finished_attempt(workdir/out) is None:
+        tried = attempts(workdir/out)
+        failure = training_failure(tried[-1]) if tried else None
+        if failure is not None and failure["deterministic"]:
+            return (f"上次{describe_failure(failure)}（确定性失败，重跑会在同一步再失败；"
+                    f"要重试加 --retry-failed），目录 {os.path.relpath(tried[-1], workdir)}")
+    return None
+
+
+def training_failed(cmd, workdir):
+    """任务文件里的这条命令是不是“训练，没有一次完成，且留下了 FAILED.json”（这种失败不挡后面的段）。"""
+    argv = shlex.split(cmd)
+    out = option(argv, "--output")
+    if not is_training(cmd) or not out:
+        return False
+    tried = attempts(workdir/out)
+    return bool(tried) and finished_attempt(workdir/out) is None and training_failure(tried[-1]) is not None
+
+
 def prepare(cmd, workdir):
     """把一条命令改写成“可以接着跑”的形式；返回 (要执行的命令, 说明) 或 (None, 说明) 表示已经完成。"""
     argv = shlex.split(cmd)
@@ -141,15 +241,23 @@ def priority(cmd):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("jobs", type=Path, help="make_addon_jobs.py 生成的任务文件")
-    p.add_argument("--gpus", default="0,1", help="用哪几张卡，逗号分隔（默认 0,1）")
+    p.add_argument("--gpus", default="0,1", help="用哪几张卡，逗号分隔（默认 0,1）；同一个卡号写几遍就在那张卡上同时跑几条")
+    p.add_argument("--per-gpu", type=int, default=1, help="每张卡同时跑几条（默认 1）；等于把 --gpus 里每个卡号重复这么多遍")
     p.add_argument("--logs", type=Path, help="日志目录（默认 ../../logs-addon/<任务文件名>）")
     p.add_argument("--only", help="只跑这些段，逗号分隔（例如 A,B）")
     p.add_argument("--dry-run", action="store_true", help="只列出将要执行的命令")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--strict", action="store_true", help="任何命令失败都在该段结束后停下（2026-11-30 之前的行为）")
+    mode.add_argument("--keep-going", action="store_true", help="任何命令失败都接着跑后面的段（默认只有训练失败才接着跑）")
+    p.add_argument("--retry-failed", action="store_true",
+                   help="确定性失败（发散、一致性太弱）的训练也照旧改成续训再试一次（默认不试）；续训要求代码和预登记不变，改了代码请换输出目录重训")
     a = p.parse_args()
     workdir = Path.cwd()
     if not (workdir/"run.py").exists():
         raise SystemExit("请在 full-model/po-jepa-full 目录里运行")
-    gpus = [g.strip() for g in a.gpus.split(",") if g.strip()]
+    if a.per_gpu < 1:
+        raise SystemExit("--per-gpu 要是正整数")
+    gpus = [g.strip() for g in a.gpus.split(",") if g.strip() for _ in range(a.per_gpu)]
     logs = a.logs or workdir.parent.parent/"logs-addon"/a.jobs.stem
     logs.mkdir(parents=True, exist_ok=True)
     lock = logs/"RUNNING.pid"
@@ -163,15 +271,28 @@ def main():
         lock.write_text(str(os.getpid()))
     sections = parse_sections(a.jobs)
     only = set(a.only.split(",")) if a.only else None
+    records = []
+    others = [it["done"] for section in sections for it in section_items(section, logs) if not is_summary(it["cmd"])]
     try:
         for section in sections:
             if only and section["name"] not in only:
                 continue
-            ok = run_section(section, gpus, logs, workdir, a.dry_run)
-            if not ok:
+            ok = run_section(section, gpus, logs, workdir, a.dry_run, a.retry_failed, records, others)
+            if not a.dry_run:
+                write_summary(logs, a.jobs, records)
+            if ok:
+                continue
+            bad = [r for r in records if r["section"] == section["name"] and r["status"] == "failed"]
+            carry_on = not a.strict and (a.keep_going or all(r["training_failure"] for r in bad))
+            if not carry_on:
                 print(f"\n第 {section['name']} 段有任务失败，已停下（没有进入下一段）。看上面列出的日志；"
                       f"修好后重新运行同一条命令会接着跑。", flush=True)
+                report(records)
                 return 1
+            print(f"\n第 {section['name']} 段有 {len(bad)} 条命令失败，接着跑后面的段；读失败训练的命令会标成跳过。", flush=True)
+        failed = report(records)
+        if failed:
+            return 1
         print("\n全部完成。", flush=True)
         return 0
     finally:
@@ -179,60 +300,116 @@ def main():
             lock.unlink()
 
 
-def run_section(section, gpus, logs, workdir, dry_run):
+def report(records):
+    """结尾列出失败和跳过的命令；返回它们的条数。"""
+    bad = [r for r in records if r["status"] in ("failed", "blocked")]
+    if bad:
+        print(f"\n没有完成的命令共 {len(bad)} 条（失败 {sum(r['status'] == 'failed' for r in bad)}，"
+              f"跳过 {sum(r['status'] == 'blocked' for r in bad)}）：", flush=True)
+        for r in bad:
+            print(f"  [{r['key']}] {'失败' if r['status'] == 'failed' else '跳过'}：{r['note'] or r['log']}", flush=True)
+    return len(bad)
+
+
+def write_summary(logs, jobs, records):
+    """各命令的状态，供 tools/run_status.py 和回传的人看；写临时文件再替换，中途断电不会留半个文件。"""
+    path = Path(logs)/"summary.json"
+    temp = path.with_name(path.name+f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps(dict(jobs=str(jobs), written=time.strftime("%Y-%m-%d %H:%M:%S"), commands=records),
+                               ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def section_items(section, logs):
     items = []
     for i, cmd in enumerate(section["commands"]):
         key = f"{section['name']}-{i:03d}"
         tag = hashlib.sha256(cmd.encode()).hexdigest()[:12]
         items.append(dict(key=key, cmd=cmd, done=logs/f"{key}.{tag}.done", log=logs/f"{key}.log"))
+    return items
+
+
+def run_section(section, gpus, logs, workdir, dry_run, retry_failed=False, records=None, others=()):
+    """others：任务文件里所有非汇总命令的完成标记。汇总命令成功后，只有这些标记都在才留自己的完成标记。"""
+    records = [] if records is None else records
+    items = section_items(section, logs)
     todo = [it for it in items if not it["done"].exists()]
     print(f"\n===== {section['name']} {section['title']}：共 {len(items)} 条，已完成 {len(items)-len(todo)} 条，"
-          f"待跑 {len(todo)} 条（{len(gpus)} 张卡）", flush=True)
+          f"待跑 {len(todo)} 条（{len(set(gpus))} 张卡，同时 {len(gpus)} 条）", flush=True)
     if dry_run:
         for it in todo:
-            print(f"  [{it['key']}] {it['cmd']}")
+            reason = blocked(it["cmd"], workdir, retry_failed)
+            print(f"  [{it['key']}] {'（会跳过：'+reason+'）' if reason else ''}{it['cmd']}")
         return True
+    lock = threading.Lock()
+
+    def record(it, status, note="", minutes=None, training_failure=False):
+        with lock:
+            records.append(dict(section=section["name"], key=it["key"], status=status, note=note, minutes=minutes,
+                                training_failure=training_failure, log=str(it["log"]), command=it["cmd"]))
+
+    for it in items:
+        if it["done"].exists():
+            record(it, "done")
     q = queue.Queue()
     for it in sorted(todo, key=lambda it: priority(it["cmd"])):
         q.put(it)
-    failed, lock = [], threading.Lock()
 
-    def worker(gpu):
+    def worker(slot, gpu):
+        label = gpu if gpus.count(gpu) == 1 else f"{gpu}#{slot}"
         while True:
             try:
                 it = q.get_nowait()
             except queue.Empty:
                 return
             with lock:
-                cmd, note = prepare(it["cmd"], workdir)
+                reason = blocked(it["cmd"], workdir, retry_failed)
+                cmd, note = (None, reason) if reason else prepare(it["cmd"], workdir)
+            if reason:
+                # 训练自己的确定性失败算“失败”（这条命令没有结果），读它的命令算“跳过”
+                own = is_training(it["cmd"])
+                record(it, "failed" if own else "blocked", reason, training_failure=own)
+                print(f"  [{it['key']}] {'不重试' if own else '跳过'}：{reason}", flush=True)
+                continue
             if cmd is None:
                 it["done"].write_text(it["cmd"]+"\n"+note+"\n")
+                record(it, "done", note)
                 print(f"  [{it['key']}] 跳过：{note}", flush=True)
                 continue
             start = time.time()
-            print(f"  [{it['key']}] 卡 {gpu} 开始{('（'+note+'）') if note else ''}：{cmd}", flush=True)
+            print(f"  [{it['key']}] 卡 {label} 开始{('（'+note+'）') if note else ''}：{cmd}", flush=True)
             with open(it["log"], "a", encoding="utf-8") as log:
-                log.write(f"\n### {time.strftime('%Y-%m-%d %H:%M:%S')} 卡 {gpu}\n### {cmd}\n" + (f"### {note}\n" if note else ""))
+                log.write(f"\n### {time.strftime('%Y-%m-%d %H:%M:%S')} 卡 {label}\n### {cmd}\n" + (f"### {note}\n" if note else ""))
                 log.flush()
                 env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, PYTHONUNBUFFERED="1")
                 code = subprocess.call(cmd, shell=True, cwd=workdir, env=env, stdout=log, stderr=subprocess.STDOUT)
             minutes = (time.time()-start)/60
             if code == 0:
-                it["done"].write_text(it["cmd"]+"\n"+cmd+"\n")
-                print(f"  [{it['key']}] 卡 {gpu} 完成，{minutes:.0f} 分钟", flush=True)
+                final = not is_summary(it["cmd"]) or all(Path(marker).exists() for marker in others)
+                if final:
+                    it["done"].write_text(it["cmd"]+"\n"+cmd+"\n")
+                else:
+                    note = (note+"；" if note else "")+"汇总已写，但任务文件里还有命令没完成，下次运行会重新汇总"
+                record(it, "done", note, minutes)
+                print(f"  [{it['key']}] 卡 {label} 完成，{minutes:.0f} 分钟"+("" if final else "（还有命令没完成，下次运行会重新汇总）"),
+                      flush=True)
             else:
                 with lock:
-                    failed.append(it)
-                print(f"  [{it['key']}] 卡 {gpu} 失败（退出码 {code}，{minutes:.0f} 分钟），日志 {it['log']}", flush=True)
+                    trained = training_failed(it["cmd"], workdir)
+                    failure = training_failure(attempts(workdir/option(shlex.split(it["cmd"]), "--output"))[-1]) if trained else None
+                detail = f"退出码 {code}" + (f"，{describe_failure(failure)}" if failure else "")
+                record(it, "failed", detail, minutes, training_failure=trained)
+                print(f"  [{it['key']}] 卡 {label} 失败（{detail}，{minutes:.0f} 分钟），日志 {it['log']}", flush=True)
 
-    threads = [threading.Thread(target=worker, args=(g,)) for g in gpus]
+    threads = [threading.Thread(target=worker, args=(slot, g)) for slot, g in enumerate(gpus)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    for it in failed:
-        print(f"  失败：[{it['key']}] {it['cmd']}\n        日志：{it['log']}", flush=True)
-    return not failed
+    mine = [r for r in records if r["section"] == section["name"] and r["status"] == "failed"]
+    for r in mine:
+        print(f"  失败：[{r['key']}] {r['command']}\n        日志：{r['log']}", flush=True)
+    return not mine
 
 
 if __name__ == "__main__":
