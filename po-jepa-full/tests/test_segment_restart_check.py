@@ -328,3 +328,14 @@ def test_trajectory_values_use_the_right_chain_per_key():
             out = fn(model, full.raw_z, full.controls, 4., 4, GRID, **kwargs)
             for t in times:
                 assert values[f"{key}:b=4:T={t:g}"] == d4._jepa(out[int(t/4)-1], ws[t].target.raw_z, cfg)
+
+
+def test_evaluation_sources_are_the_current_files():
+    """Codex SRC1 P2-2：报告记本次执行的评测代码摘要（和检查点里训练时的源码摘要分开）。"""
+    import hashlib
+    got = src.evaluation_sources()
+    assert tuple(got) == src.EVALUATION_SOURCES and "tools/segment_restart_check.py" in got and "MANIFEST.json" in got
+    for name, sha in got.items():
+        assert sha == hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
+    import inspect
+    assert "evaluation_source_sha256=evaluation_sources()" in inspect.getsource(src.main)

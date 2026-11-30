@@ -14,9 +14,15 @@ trajectory gets, for each T in --times and each block length b in --blocks with 
 | carryz:b=b:T | PO-JEPA only. Same as carry, but the context is built from P_in(current raw prediction) as in a raw restart; only the state is carried. (The trained context networks only ever saw P_in(Z_hat), so this separates "state read back wrong" from "context re-anchored on an input it never saw".) |
 | frozen:b=b:T | PO-JEPA only. T/b segments of POJEPA.integrate_internal_continuation on the start query: state and context both passed on. Must equal direct:T up to float rounding (sanity check, reported as frozen_gap) |
 
-Reading: raw - direct is the whole restart effect; raw - carryz is what reading the state back through P_in after
-P_out (and re-truncation for K16) costs; carryz - direct is the effect of re-anchoring the context; carry - carryz is
-the effect of building that context from Y instead of P_in(Z_hat).
+Reading (all of these are signed differences of errors against the truth, not separately identified loss terms):
+- every model: raw - direct is the whole effect of restarting from the decoded prediction.
+- models that keep the whole token field (complement="shared", or K equal to the token count): carry and carryz start
+  each segment exactly from Y (Psi'C' + R' = Y), so raw - carryz is what reading the state back through P_in after P_out
+  costs, carryz - direct is the effect of rebuilding the graph and context at each segment, and carry - carryz the
+  effect of building that context from Y instead of P_in(Z_hat).
+- truncated models (K < token count, complement="none"): carry and carryz restart from Psi'Psi'^T Y, the projection
+  on the new spectrum, so they also lose the part of Y outside the new K modes. There carry/carryz - direct mixes that
+  re-projection with the graph/context rebuild, and raw - carry/carryz only compares two lossy restart strategies.
 Baselines (Transformer, AC, identity) get direct and raw only. For AC-style predictors "direct" is already their
 own tick-by-tick autoregressive rollout with growing context.
 
@@ -302,6 +308,22 @@ def _load_cross_version(a, job_dir, job, device):
     return model, loss, selected, dict(cross_version=record)
 
 
+EVALUATION_SOURCES = ("tools/segment_restart_check.py", "tools/plan_v7.py", "MANIFEST.json",
+                      "src/po_jepa/model.py", "src/po_jepa/dynamics.py", "src/po_jepa/spectral.py", "src/po_jepa/actions.py",
+                      "src/po_jepa/baselines.py", "src/po_jepa/ac_baseline.py", "src/po_jepa/wm_baselines.py",
+                      "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/data.py", "src/po_jepa/runtime/long_cache.py",
+                      "src/po_jepa/runtime/evaluation.py", "src/po_jepa/runtime/v7jobs.py",
+                      "src/po_jepa/runtime/addon/d4.py", "src/po_jepa/runtime/addon/long_window.py",
+                      "src/po_jepa/runtime/addon/v7load.py")
+
+
+def evaluation_sources(root=ROOT):
+    """SHA-256 of the code this run actually executes (this tool, the prediction/integration/action-slicing/window/loader
+    code it calls, and the delivery manifest), kept apart from the training-time source hashes of the checkpoint."""
+    root = Path(root)
+    return {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in EVALUATION_SOURCES}
+
+
 def main(argv=None):
     a = _parse(argv)
     sys.path.insert(0, str(ROOT/"src")); sys.path.insert(0, str(ROOT/"tools"))
@@ -348,11 +370,12 @@ def main(argv=None):
                   seed=job["seed"], updates=job["updates"], horizon=a.horizon, job_dir=str(job_dir),
                   variant=job.get("variant") or {}, structure=structure,
                   best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
-                  **reg, cache_identity=dict(encode_report_sha256=identity["encode_report_sha256"]),
+                  **reg, evaluation_source_sha256=evaluation_sources(),
+                  cache_identity=dict(encode_report_sha256=identity["encode_report_sha256"]),
                   times=list(a.times), blocks=list(a.blocks), counts=dict(trajectories=len(rows), limit=a.limit),
                   definitions=dict(direct="d4.direct_prediction", raw="d4.rollout prefixes (restart from raw prediction)",
-                                   carry="state Y carried, spectrum from current raw prediction, context re-anchored on Y",
-                                   carryz="state Y carried, spectrum and context from the current raw prediction (P_in of it)",
+                                   carry="state Y carried (exactly with a kept complement or full K; projected on the new K modes when truncated), spectrum from current raw prediction, context re-anchored on Y",
+                                   carryz="state Y carried as for carry, spectrum and context from the current raw prediction (P_in of it)",
                                    frozen="integrate_internal_continuation on the start query (should equal direct)",
                                    frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample"),
                   means=means, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
