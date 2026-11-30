@@ -41,6 +41,9 @@ def main(argv=None):
     # G14（2026-11-25，导师建议试更小的一致性系数）：λ_t / λ_s 在本变体标定值上再乘 0.5 或 0.25；同一写法，和已设的环境变量不同时报错
     parser.add_argument('--time-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_t 乘这个系数（默认 1）；设 PO_JEPA_TIME_WEIGHT_SCALE')
     parser.add_argument('--space-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_s 乘这个系数（默认 1）；设 PO_JEPA_SPACE_WEIGHT_SCALE')
+    # STAB（2026-11-30，Jerry 定“最小稳定化”）：同一写法，和已设的环境变量不同时报错
+    parser.add_argument('--spectral-cap',choices=('none','0.5','1','2'),help='STAB：F 里读状态的五个线性映射的谱范数上限 c（默认 none = 不限）；设 PO_JEPA_SPECTRAL_CAP')
+    parser.add_argument('--damping-floor',choices=('0','0.02','0.05','0.1'),help='STAB：阻尼下限 gamma_min，gamma = gamma_min + softplus(raw)（默认 0 = 不加）；设 PO_JEPA_DAMPING_FLOOR')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -81,7 +84,9 @@ def main(argv=None):
                             ('--readout-init','PO_JEPA_READOUT_INIT',args.readout_init),
                             ('--modes','PO_JEPA_MODES',args.modes),('--complement','PO_JEPA_COMPLEMENT',args.complement),
                             ('--time-weight-scale','PO_JEPA_TIME_WEIGHT_SCALE',args.time_weight_scale),
-                            ('--space-weight-scale','PO_JEPA_SPACE_WEIGHT_SCALE',args.space_weight_scale)):
+                            ('--space-weight-scale','PO_JEPA_SPACE_WEIGHT_SCALE',args.space_weight_scale),
+                            ('--spectral-cap','PO_JEPA_SPECTRAL_CAP',args.spectral_cap),
+                            ('--damping-floor','PO_JEPA_DAMPING_FLOOR',args.damping_floor)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value

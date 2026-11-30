@@ -591,11 +591,175 @@ def _validate_registration(condition, model, sequence, registration):
         or registration["comparison_config_sha256"] != data.cache.file_sha(ROOT/"configs/train/comparison.yaml")):
         raise ValueError("shared queries/config/consumer source differs")
 
+STABILITY_POWER_ITERATIONS = 8      # STAB：验证点上估一次 Phi 放大倍数的幂迭代次数（每次 2 个 Phi）
+STABILITY_RELATIVE_STEP = 1e-3      # 中心差分步长：相对于去均值后的输入范数
+
+def stabilization_on(model) -> bool:
+    """STAB：这个模型开了谱范数上限或阻尼下限（只有 PO-JEPA 类模型有这两项）。"""
+    return isinstance(model, POJEPA) and (model.dynamics.config.spectral_cap > 0 or model.dynamics.config.damping_floor > 0)
+
+def _spectral_norm(weight) -> float:
+    return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
+
+def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
+    """STAB：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
+    max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
+
+    差商包含一切前向路径（停了梯度的图谱也在内）。下一个方向取 J^T(差商)（自动微分的 vjp，只用来找方向；
+    停梯度的路径不在里面），也就是近似对 J^T J 做幂迭代，J 非正规时也朝最大奇异方向走；vjp 为零时退回差商的方向。
+    返回各次迭代量到的最大差商。它是连接两个扰动端点的那条线段上 Lipschitz 常数的下界；它**不是**起点雅可比最大奇异值的
+    下界：步长不为零，差商可以比起点的 |J d| 小（注意力很尖时差分饱和，回传检查点上小 3–10 倍），也可以大（x^3 在 0 点
+    雅可比为 0，差商为 h^2）。不是上界、不是证书。要起点的雅可比用 jacobian_gain。
+    只读：不动参数和 .grad（autograd.grad 只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。
+    步长 = 1e-3·max(去均值输入的范数, 1e-3·输入范数, 1e-6)；扰动在 float32 里分辨不出来时报错（不把 0 当成“强收缩”报出去）。"""
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    direction = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
+    norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
+    unit = lambda value: value/norm(value).clamp_min(1e-30)
+    direction = unit(direction)
+    step = STABILITY_RELATIVE_STEP*torch.maximum(norm(raw-raw.mean(dim=(1, 2), keepdim=True)), 1e-3*norm(raw)).clamp_min(1e-6)
+    best = torch.zeros(raw.shape[0], dtype=torch.float64)
+    for index in range(iterations):
+        plus, minus = raw+step*direction, raw-step*direction
+        if (plus == minus).flatten(1).all(dim=1).any():
+            raise ValueError("power-iteration perturbation is below float32 resolution")
+        with torch.no_grad():
+            difference = (model(plus, controls, duration, grid)-model(minus, controls, duration, grid))/(2*step)
+        gain = difference.flatten(1).norm(dim=1).detach().to(device="cpu", dtype=torch.float64)
+        if not torch.isfinite(gain).all():
+            raise ValueError("nonfinite power-iteration gain")
+        best = torch.maximum(best, gain)
+        if index == iterations-1:
+            break
+        with torch.enable_grad():
+            point = raw.detach().clone().requires_grad_(True)
+            pulled, = torch.autograd.grad(model(point, controls, duration, grid), point, grad_outputs=unit(difference).detach())
+        pulled = pulled.detach()
+        direction = torch.where(norm(pulled) > 0, unit(pulled), unit(difference))
+    return best
+
+def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
+    """STAB：逐样本量一次完整 Phi_tau 的自动微分雅可比 J = dPhi/dZ 的最大奇异值的下界 max_i |J v_i|，CPU float64 [B]。
+
+    对 J^T J 做幂迭代：J v 用 torch.autograd.functional.jvp（两次反向的写法），下一个方向取 J^T(J v)（vjp）。
+    这是梯度看到的放大：无穷小扰动，top-r 的选择当常数，停了梯度的图谱不在内；训练里各段梯度连乘的就是这个 J。
+    和 power_gain 的区别：power_gain 是有限步长（输入起伏的千分之一）的差分，含停梯度的路径；注意力很尖时差分会饱和，
+    明显小于这个数（2026-11-30 在回传的发散前检查点上实测小 3–10 倍）。这个数是起点雅可比最大奇异值的下界估计（|J v| <=
+    sigma_max 对任何单位 v 成立；8 次幂迭代不保证收敛到最大奇异值）；power_gain 是有限步长的差商，和这个数谁大谁小没有保证。
+    都不是上界、不是证书。
+    只读：不动参数和 .grad（只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。"""
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
+    unit = lambda value: value/norm(value).clamp_min(1e-30)
+    direction = unit(torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device))
+    function = lambda point: model(point, controls, duration, grid)
+    base = raw.detach()
+    best = torch.zeros(raw.shape[0], dtype=torch.float64)
+    with torch.enable_grad():
+        for index in range(iterations):
+            _, pushed = torch.autograd.functional.jvp(function, base, direction)
+            pushed = pushed.detach()
+            gain = pushed.flatten(1).norm(dim=1).to(device="cpu", dtype=torch.float64)
+            if not torch.isfinite(gain).all():
+                raise ValueError("nonfinite Jacobian gain")
+            best = torch.maximum(best, gain)
+            if index == iterations-1:
+                break
+            point = base.clone().requires_grad_(True)
+            pulled, = torch.autograd.grad(function(point), point, grad_outputs=pushed)
+            pulled = pulled.detach()
+            direction = torch.where(norm(pulled) > 0, unit(pulled), direction)
+    return best
+
+def attention_operator_norm(model, raw, grid):
+    """STAB：起点状态（Y_0 = X）上 F 的注意力矩阵 P（[N,N]，每行 top-r 个非负权重、和为 1）的谱范数，CPU float64 [B]。
+
+    冻结注意力时值支路在整个场的 2-范数下的增益是 c·||P||_2；行和为 1 只保证“逐 token 最大范数”下不放大，||P||_2 可以到
+    sqrt(N/r) 甚至 sqrt(N)（dynamics.py 模块说明）。只在起点量一次，积分途中注意力会变。只读、无梯度。"""
+    dynamics = model.dynamics
+    with torch.no_grad():
+        query = model.prepare_query(raw, grid)
+        action = torch.zeros((raw.shape[0], dynamics.config.action_dim), dtype=torch.float32, device=raw.device)
+        attention = dynamics.nonlinear(query.initial_coefficients, action, query.dynamics).attention   # 注意力分数不读动作
+        index, weights = attention.neighbor_index.to("cpu"), attention.weights.detach().to(device="cpu", dtype=torch.float64)
+        dense = torch.zeros((weights.shape[0], weights.shape[1], weights.shape[1]), dtype=torch.float64)
+        dense.scatter_add_(2, index, weights)
+        return torch.linalg.matrix_norm(dense, 2)
+
+def stability_snapshot(model, features, device):
+    """STAB：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
+
+    内容：被限的五个映射原来的最大奇异值 sigma、实际缩放 scale、缩放后独立重算的谱范数；不限的 P_in、P_out、
+    动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计、起点注意力矩阵的
+    谱范数 ||P||_2 和每个时长的 Phi 放大倍数。放大倍数记两个，都不是上界：power_gain（指定有限步长下量到的最大中心差商，
+    步长记在 power_gain_relative_step）和 jacobian_gain（自动微分雅可比最大奇异值的下界估计，梯度看到的放大）。
+    冻结注意力时 F 的两个上界分开记，范数不同：
+    bound_per_token_norm = c + 1.1c²（逐 token 2-范数取最大）；bound_field_norm_at_start = c·||P||_2 + 1.1c²（整个场的
+    2-范数，P 取起点的）。观测本身出错（例如模型已经跑飞）只记 error / power_gain_error / jacobian_gain_error，
+    不让训练因为观测而失败。"""
+    dynamics = model.dynamics
+    started = time.perf_counter()
+    record = dict(schema="stability_snapshot_v1", spectral_cap=dynamics.config.spectral_cap,
+                  damping_floor=dynamics.config.damping_floor)
+    modes = {m: m.training for m in model.modules()}
+    try:
+        model.eval()
+        with torch.no_grad():
+            from po_jepa.dynamics import SILU_LIPSCHITZ, STABILIZED_MAPS
+            maps = dynamics.stabilized_maps()
+            record.update(maps=list(STABILIZED_MAPS), sigma=[_spectral_norm(w) for w in maps])
+            weights = dynamics.stabilized_weights()
+            cap = dynamics.config.spectral_cap
+            if weights is not None:
+                record.update(scale=weights.scale.detach().cpu().tolist(),
+                              effective_sigma=[_spectral_norm(w) for w in (weights.query, weights.key, weights.value,
+                                                                           weights.residual_in[:, :128], weights.residual_out)],
+                              bound_per_token_norm=cap+SILU_LIPSCHITZ*cap*cap)
+            record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
+                ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
+                ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, torch.nn.Linear)}
+            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in (1., 2., 4., 8.)]
+            windows = data.load_windows(features, rows, split="validation", device=str(device))
+            raw = torch.cat([w.inputs.raw_z for w in windows])
+            controls = data.stack_controls([w.inputs.controls for w in windows])
+            duration = torch.cat([w.inputs.duration for w in windows])
+            grid = windows[0].inputs.grid
+            coefficients = model.prepare_query(raw, grid).dynamics.coefficients
+            gamma, omega = coefficients.gamma.detach().cpu().double(), coefficients.omega.detach().cpu().double()
+            attention = attention_operator_norm(model, raw, grid)
+            record.update(queries=[asdict(q) for q in rows],
+                          gamma=dict(min=gamma.min().item(), median=gamma.median().item(), max=gamma.max().item()),
+                          omega_abs_max=omega.abs().max().item(),
+                          attention_operator_norm=dict(min=attention.min().item(), median=attention.median().item(),
+                                                       max=attention.max().item()))
+            if weights is not None:
+                record["bound_field_norm_at_start"] = cap*attention.max().item()+SILU_LIPSCHITZ*cap*cap
+            try:
+                record.update(power_gain=power_gain(model, raw, controls, duration, grid).tolist(),
+                              power_gain_iterations=STABILITY_POWER_ITERATIONS, power_gain_relative_step=STABILITY_RELATIVE_STEP)
+            except Exception as error:   # 放大倍数量不出来：其余观测照记
+                record["power_gain_error"] = f"{type(error).__name__}: {error}"
+            try:
+                record["jacobian_gain"] = jacobian_gain(model, raw, controls, duration, grid).tolist()
+            except Exception as error:   # 两个放大倍数各记各的：一个量不出来不挡另一个
+                record["jacobian_gain_error"] = f"{type(error).__name__}: {error}"
+    except Exception as error:   # 只读观测：出错记下来，训练照常
+        record["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    return record
+
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
     if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
         raise ValueError("nonfinite/negative validation future distance")
+    if stabilization_on(model):   # STAB：只读观测，和选点无关（默认变体不写这个文件）
+        identity = check._parameter_identity(model)
+        data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
+        if check._parameter_identity(model) != identity:
+            raise ValueError("stability snapshot changed parameters or gradients")
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)

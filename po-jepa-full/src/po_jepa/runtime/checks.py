@@ -97,6 +97,13 @@ WEIGHT_SCALES = ("1", "0.5", "0.25")
 # λ 来自基础标定（而不是补跑标定或恒为 0）的条件，才能缩放；其余条件在建模型时拒绝（G14-fix1，Codex G14 P1：不靠入口参数，
 # 只设环境变量也拦得住）
 WEIGHT_SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_time_only", "po_jepa_space_only")
+# STAB（2026-11-30，Jerry 定“最小稳定化”，新口径）：F 的谱范数上限 c 和阻尼下限 gamma_min（dynamics.py 模块说明）。
+# 取值是固定的几档字符串（文件名、job.json 里原样出现）；默认 none / 0 时变体 dict 里没有这两个键，以前的 job.json、
+# 预登记、标定文件名、检查点逐键不变。两项都改模型的前向，所以进标定文件名（variant_suffix），要重新标定 λ。
+SPECTRAL_CAP_ENV = "PO_JEPA_SPECTRAL_CAP"
+DAMPING_FLOOR_ENV = "PO_JEPA_DAMPING_FLOOR"
+SPECTRAL_CAPS = ("none", "0.5", "1", "2")
+DAMPING_FLOORS = ("0", "0.02", "0.05", "0.1")
 
 def v7_variant() -> dict:
     """S28b：当前 v7 变体 dict(temporal_partition, readout_init)，取自两个环境变量，不设取默认（二等分、Xavier）。
@@ -129,20 +136,37 @@ def v7_variant() -> dict:
             raise ValueError(f"{env} must be one of {WEIGHT_SCALES}")
         if scale != "1":
             variant[key] = scale
+    # STAB：谱范数上限、阻尼下限，只在非默认时进 dict
+    cap = os.environ.get(SPECTRAL_CAP_ENV, "none")
+    floor = os.environ.get(DAMPING_FLOOR_ENV, "0")
+    if cap not in SPECTRAL_CAPS:
+        raise ValueError(f"{SPECTRAL_CAP_ENV} must be one of {SPECTRAL_CAPS}")
+    if floor not in DAMPING_FLOORS:
+        raise ValueError(f"{DAMPING_FLOOR_ENV} must be one of {DAMPING_FLOORS}")
+    if cap != "none":
+        variant["spectral_cap"] = cap
+    if floor != "0":
+        variant["damping_floor"] = floor
     if variant != V7_VARIANT_DEFAULT and not is_v7():
-        raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV} "
-                         "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+        raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
+                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
     """S28b：变体后缀：默认为空，多段切分加 ~dyadic，零初始化加 ~zeroinit（两者都有时按这个顺序）。
     C3：再接空间部分，K 改了加 ~K32 / ~K64 / ~Kfull，补空间再加 c（~K16c、~K32c、~K64c）。
-    G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。"""
+    G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。
+    STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return suffix
+    return suffix+stabilization_suffix(variant)
+
+def stabilization_suffix(variant: dict) -> str:
+    """STAB：稳定化的后缀（标定文件名、汇总分组、结果目录名同一写法）：~sn<c>、~gf<gamma_min>，默认为空。"""
+    cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
+    return (f"~sn{cap}" if cap != "none" else "")+(f"~gf{floor}" if floor != "0" else "")
 
 def weight_scaled() -> bool:
     """G14-fix1：当前环境是否设了不是 1 的一致性权重缩放（读 v7_variant，非法值照样报错）。"""
@@ -215,6 +239,16 @@ def load_protocol() -> dict:
                     if merged["model"]["dynamics"].get("forcing_space") != "token":
                         raise ValueError("the complement variant needs the token-space dynamics (configs/train/v7.yaml)")
                     merged = _merge_v4(merged, dict(model=dict(dynamics=dict(complement=variant["complement"]))))
+            if "spectral_cap" in variant or "damping_floor" in variant:
+                # STAB：只加这两个键；谱范数上限只接 token 模式（configs/train/v7.yaml）
+                extra = {}
+                if "spectral_cap" in variant:
+                    if merged["model"]["dynamics"].get("forcing_space") != "token":
+                        raise ValueError("the spectral cap needs the token-space dynamics (configs/train/v7.yaml)")
+                    extra["spectral_cap"] = float(variant["spectral_cap"])
+                if "damping_floor" in variant:
+                    extra["damping_floor"] = float(variant["damping_floor"])
+                merged = _merge_v4(merged, dict(model=dict(dynamics=extra)))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
