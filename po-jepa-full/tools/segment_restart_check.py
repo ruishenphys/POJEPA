@@ -1,0 +1,348 @@
+"""Segmented-vs-direct prediction check (evaluation only, 2026-11-30).
+
+Question: does PO-JEPA predict a far time T more accurately in segments than in one direct call, and how much
+of the gap between segmented and direct prediction comes from the restart itself?
+
+On the long-horizon test set (`<scene>~horizon=H`, start tick 0, same cache as tools/long_rollout.py) every test
+trajectory gets, for each T in --times and each block length b in --blocks with T a multiple of b and T/b >= 2:
+
+| key | prediction compared with the true feature z*_T |
+|---|---|
+| direct:T | Phi_T(z), one full call (d4.direct_prediction, identical to evaluation.point_metrics) |
+| raw:b=b:T | T/b full calls of Phi_b, each restarted from the previous raw 1408-d prediction (d4.rollout; b=1 is the v7.1 unit rollout) |
+| carry:b=b:T | PO-JEPA only. T/b segments; each segment starts from the previous segment's latent token field Y (the state is passed on, it does not go through P_out -> features -> P_in), while the graph spectrum is rebuilt from the current raw prediction and the context (g, A, B, F conditioning) is re-anchored on Y. Readout per segment: Z_{i+1} = Z_i + P_out(Y_end) - P_out(Y_start) (residual readout) |
+| frozen:b=b:T | PO-JEPA only. T/b segments of POJEPA.integrate_internal_continuation on the start query: state and context both passed on. Must equal direct:T up to float rounding (sanity check, reported as frozen_gap) |
+
+Reading: raw - direct is the whole restart effect; raw - carry is what the state round trip (P_in after P_out, and
+re-truncation for K16) costs; carry - direct is the effect of re-anchoring the context while the state is kept.
+Baselines (Transformer, AC, identity) get direct and raw only. For AC-style predictors "direct" is already their
+own tick-by-tick autoregressive rollout with growing context.
+
+Evaluation only: no training, no change to src/. The carry path calls POJEPA.prepare_query with project_in
+temporarily replaced by the carried Y, so it uses exactly the current graph/context code.
+
+Usage (GPU; --job is a run.py run output folder; condition, dataset and seed are read from it):
+  python tools/segment_restart_check.py --job ../../results-small-validation/c3/dyadic-zero-Kfull/double_well/seed1703/po_jepa_full \\
+      --features ../../features-small-validation/double_well~horizon=128-2000 --base-features ../../features-v7/double_well-2000 \\
+      --cross-version --output ../../results-small-validation/segment-check/double_well/Kfull_full.json --device cuda:0
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TIMES = (8., 12., 16., 24., 32., 48., 64.)
+DEFAULT_BLOCKS = (8., 4., 2., 1.)
+
+
+def _floats(text):
+    values = tuple(float(v) for v in text.split(","))
+    if not values or any(not math.isfinite(v) or v <= 0 or v != int(v) for v in values) or len(set(values)) != len(values):
+        raise argparse.ArgumentTypeError("comma-separated distinct positive integer cycle counts")
+    return values
+
+
+def _parse(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--job", type=Path, required=True, help="run.py run output folder trained on the base scene")
+    p.add_argument("--features", type=Path, required=True, help="long-horizon test cache (encode_v7.py --variant horizon=H --splits test)")
+    p.add_argument("--horizon", type=int, default=128, choices=(64, 128))
+    p.add_argument("--times", type=_floats, default=DEFAULT_TIMES, help="target times in control cycles (default 8,12,16,24,32,48,64)")
+    p.add_argument("--blocks", type=_floats, default=DEFAULT_BLOCKS, help="segment lengths in control cycles (default 8,4,2,1)")
+    p.add_argument("--limit", type=int, default=None, help="only the first N test trajectories (quick look; default all)")
+    p.add_argument("--output", type=Path, required=True, help="result JSON (must not exist)")
+    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--ac-checkpoint", type=Path, help="needed when the condition is vjepa2_ac")
+    p.add_argument("--cross-version", action="store_true",
+                   help="the job was trained on another code version: read the selected checkpoint with addon.v7load (as state_readout.py)")
+    p.add_argument("--base-features", type=Path, help="with --cross-version: the training dataset's main cache (v7load checks the data source)")
+    a = p.parse_args(argv)
+    if a.limit is not None and a.limit < 1:
+        p.error("--limit must be positive")
+    if a.base_features is not None and not a.cross_version:
+        p.error("--base-features only goes with --cross-version")
+    if a.cross_version and a.base_features is None:
+        p.error("--cross-version needs --base-features")
+    if max(a.times) > a.horizon:
+        p.error("--times must not exceed --horizon")
+    if any(max(a.times) % b for b in a.blocks):
+        p.error("every block must divide the largest time")
+    return a
+
+
+# ---------------------------------------------------------------- prediction paths (importable for tests)
+
+def plan(times, blocks):
+    """{block: number of segments to run} and the list of (block, T) pairs that are reported (T multiple of b, T/b >= 2).
+    Every chain runs over the whole max(times), so the action pieces add up to the full window (d4.pieces needs that);
+    each block must therefore divide max(times)."""
+    end = max(times)
+    if any(end % b for b in blocks):
+        raise ValueError("every block must divide the largest time")
+    pairs = [(b, t) for b in blocks for t in times if t % b == 0 and t/b >= 2]
+    runs = {b: int(end/b) for b in sorted({b for b, _ in pairs}, reverse=True)}
+    return runs, pairs
+
+
+def _cycles(value):
+    import torch
+    return torch.tensor([float(value)], dtype=torch.float64)
+
+
+def _readout(model, z, y_start, y_end):
+    """POJEPA._predict_raw_with_trace's readout for a segment that starts at features z with latent field y_start."""
+    out = model.project_out(y_end)
+    if model.readout == "residual":
+        out = z+(out-model.project_out(y_start))
+    return out
+
+
+@contextmanager
+def _carried_projection(model, y):
+    """Make model.prepare_query use y as X = P_in(Z) for one call (instance attribute, removed afterwards)."""
+    if "project_in" in vars(model):
+        raise RuntimeError("model already has an instance-level project_in")
+    model.project_in = lambda raw_z: y
+    try:
+        yield
+    finally:
+        del model.project_in
+    if "project_in" in vars(model):
+        raise RuntimeError("project_in override was not removed")
+
+
+def raw_chain(model, raw, controls, block, n, grid):
+    """d4.rollout prefix by prefix: outputs after 1..n segments of length block, each restarted from the raw prediction."""
+    from po_jepa.runtime.addon import d4
+    outs, x = [], raw
+    for piece in d4.pieces(controls, (block,)*n):
+        x = model(x, piece, _cycles(block), grid)
+        outs.append(x)
+    return outs
+
+
+def carry_chain(model, raw, controls, block, n, grid):
+    """State-carrying restart: the next segment starts from the latent field Y of the previous one (not from P_in of
+    the decoded features); spectrum from the current raw prediction, context re-anchored on Y."""
+    from po_jepa.runtime.addon import d4
+    outs, z, y = [], raw, None
+    for piece in d4.pieces(controls, (block,)*n):
+        if y is None:
+            query = model.prepare_query(z, grid)
+        else:
+            with _carried_projection(model, y):
+                query = model.prepare_query(z, grid)
+        result = model.dynamics.integrate_segments(query.initial_coefficients, piece, query.dynamics,
+                                                   duration=_cycles(block), config=model.integrator)
+        y_start = model.synthesize(query.initial_coefficients, query)
+        y = model.synthesize(result.final, query)
+        z = _readout(model, z, y_start, y)
+        outs.append(z)
+    return outs
+
+
+def frozen_chain(model, raw, controls, block, n, grid):
+    """State and context both passed on (integrate_internal_continuation on the start query): equals direct prediction."""
+    from po_jepa.runtime.addon import d4
+    query = model.prepare_query(raw, grid)
+    y0 = model.synthesize(query.initial_coefficients, query)
+    outs, c = [], query.initial_coefficients
+    for piece in d4.pieces(controls, (block,)*n):
+        c = model.integrate_internal_continuation(query, c, piece, _cycles(block)).final
+        outs.append(_readout(model, raw, y0, model.synthesize(c, query)))
+    return outs
+
+
+def is_pojepa(model):
+    from po_jepa.model import POJEPA
+    return isinstance(model, POJEPA)
+
+
+def value_names(times, blocks, pojepa):
+    _, pairs = plan(times, blocks)
+    names = [f"direct:T={t:g}" for t in times]
+    for b, t in pairs:
+        names.append(f"raw:b={b:g}:T={t:g}")
+        if pojepa:
+            names += [f"carry:b={b:g}:T={t:g}", f"frozen:b={b:g}:T={t:g}", f"frozen_gap:b={b:g}:T={t:g}"]
+    return tuple(names)
+
+
+def trajectory_values(model, windows, config, times, blocks):
+    """All values on one trajectory. windows: {t: CacheWindow} for every t in times, same trajectory, start 0."""
+    import torch
+    from po_jepa.runtime import comparison
+    from po_jepa.runtime.addon import d4
+    full = windows[max(times)]
+    raw, grid, controls = full.inputs.raw_z, full.inputs.grid, full.inputs.controls
+    pojepa = is_pojepa(model)
+    runs, pairs = plan(times, blocks)
+    dist = lambda a, t: float(comparison.jepa_distance(a, windows[t].target.raw_z, config=config).per_sample[0])
+    values, direct = {}, {}
+    with torch.no_grad():
+        for t in times:
+            direct[t] = d4.direct_prediction(model, windows[t])[0]
+            values[f"direct:T={t:g}"] = dist(direct[t], t)
+        chains = {}
+        for b, n in runs.items():
+            chains[("raw", b)] = raw_chain(model, raw, controls, b, n, grid)
+            if pojepa:
+                chains[("carry", b)] = carry_chain(model, raw, controls, b, n, grid)
+                chains[("frozen", b)] = frozen_chain(model, raw, controls, b, n, grid)
+        for b, t in pairs:
+            k = int(t/b)-1
+            values[f"raw:b={b:g}:T={t:g}"] = dist(chains[("raw", b)][k], t)
+            if pojepa:
+                values[f"carry:b={b:g}:T={t:g}"] = dist(chains[("carry", b)][k], t)
+                frozen = chains[("frozen", b)][k]
+                values[f"frozen:b={b:g}:T={t:g}"] = dist(frozen, t)
+                scale = float(direct[t].double().norm())
+                values[f"frozen_gap:b={b:g}:T={t:g}"] = float((frozen-direct[t]).double().norm())/max(scale, 1e-30)
+    order = value_names(times, blocks, pojepa)
+    values = {k: values[k] for k in order}
+    bad = [k for k, v in values.items() if type(v) is not float or not math.isfinite(v)]
+    if bad:
+        raise ValueError(f"nonfinite values: {bad[:5]}")
+    return values
+
+
+# ---------------------------------------------------------------- data
+
+def load_window(features, trajectory_id, duration, device, horizon, times):
+    """runtime.long_rollout.load_window with the allowed times widened to `times` (same identity checks)."""
+    from po_jepa.runtime import data
+    from po_jepa.runtime.addon import long_window
+    spec = data.datasets.active()
+    if spec.knobs.horizon != horizon:
+        raise ValueError(f"active dataset {spec.tag} is not the horizon={horizon} long-horizon test set")
+    if type(trajectory_id) is not int or trajectory_id not in spec.split_range("test"):
+        raise ValueError("long-horizon window requires a test trajectory")
+    approved = data.approved_cache_metadata(features, splits=("test",))
+    window = long_window.read_long_window(Path(features)/f"{trajectory_id:04d}", start_tick=0, duration_cycles=duration,
+                                          expected_split="test", device=str(device), allowed=times)
+    x, y, p = window.inputs, window.target, window.provenance
+    data._window_boundary(window, window)
+    if (x.trajectory_id != trajectory_id or x.split != "test"
+            or p["actual_manifest_sha256"] != approved["manifest_sha256_by_id"][trajectory_id]
+            or p["generation"]["evidence_role"] != "real_frozen_encoder" or p["observation_variant"] != "canonical"
+            or float(x.duration[0]) != duration or float(x.observed_time_seconds[0]) != 0.
+            or float(y.target_time_seconds[0]) != duration*.25
+            or x.controls.source_ids != (f"trajectory-{trajectory_id:04d}",)):
+        raise ValueError("long-horizon test identity/source/origin/endpoint mismatch")
+    return window
+
+
+def evaluate(model, features, config, horizon, times, blocks, device, limit=None):
+    from po_jepa.runtime import data, evaluation
+    spec = data.datasets.active()
+    modes = {m: m.training for m in model.modules()}
+    identity = evaluation._state_identity(model)
+    rows = []
+    ids = list(spec.split_range("test"))[:limit]
+    try:
+        model.eval()
+        for tid in ids:
+            windows = {t: load_window(features, tid, t, device, horizon, times) for t in times}
+            rows.append(dict(trajectory_id=tid, start_tick=0, values=trajectory_values(model, windows, config, times, blocks),
+                             manifest_sha256=windows[max(times)].provenance["actual_manifest_sha256"]))
+    finally:
+        for module, flag in modes.items():
+            module.training = flag
+    if evaluation._state_identity(model) != identity:
+        raise RuntimeError("evaluation changed parameters, gradients or buffers")
+    names = value_names(times, blocks, is_pojepa(model))
+    means = {n: sum(r["values"][n] for r in rows)/len(rows) for n in names} if rows else {}
+    return rows, means
+
+
+def _load_cross_version(a, job_dir, job, device):
+    """As tools/state_readout.py: build the model with the current code, read the selected checkpoint with addon.v7load."""
+    from po_jepa.runtime import comparison
+    from po_jepa.runtime.addon import v7load
+    model, loss = comparison.build_condition(job["condition"], device)
+    try:
+        record = v7load.load_v7_selected(job_dir, job["condition"], model, loss_config=loss, features=a.base_features, device=device)
+    except ValueError as error:
+        raise SystemExit(f"{job_dir}: cross-version checkpoint read failed ({error})")
+    best = record["best"]
+    selected = None if best is None else dict(step=best["step"], checkpoint_sha256=best["checkpoint_sha256"])
+    return model, loss, selected, dict(cross_version=record)
+
+
+def main(argv=None):
+    a = _parse(argv)
+    sys.path.insert(0, str(ROOT/"src")); sys.path.insert(0, str(ROOT/"tools"))
+    import plan_v7
+    job_dir, job = plan_v7._job_env(a.job)          # job environment before anything from po_jepa is imported
+    if a.ac_checkpoint:
+        os.environ["PO_JEPA_AC_CHECKPOINT"] = str(a.ac_checkpoint.resolve())
+    if a.output.exists():
+        raise SystemExit(f"{a.output} exists, not overwriting")
+    import torch
+    from po_jepa import datasets, protocols, systems
+    from po_jepa.runtime import cache, data, v7jobs
+
+    base = datasets.active()
+    scene, _, count = job["dataset"].rpartition("-")
+    if base.tag != datasets.parse(f"{scene}:{count}").tag:
+        raise SystemExit(f"process dataset {base.tag} differs from the job's {job['dataset']}")
+    if base.knobs.horizon != systems.TICKS or base.knobs.changes_timing() or base.knobs.changes_space():
+        raise SystemExit(f"--job dataset {base.tag} is not a plain base scene")
+    if job.get("kind"):
+        raise SystemExit(f"--job is a {job['kind']} task; a run.py run folder is needed")
+    condition = job["condition"]
+    device = torch.device(a.device)
+    started = time.perf_counter()
+    if a.cross_version:
+        model, loss, selected, registration = _load_cross_version(a, job_dir, job, device)
+        reg = dict(registration_sha256=None, cross_version=registration["cross_version"])
+    else:
+        model, loss, selected, registration = v7jobs.load_for_evaluation(condition, None if condition == "identity" else job_dir, device)
+        reg = dict(registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest())
+    scene_name = base.system if not base.variant else f"{base.system}~{base.variant}"
+    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene_name, f"horizon={a.horizon}"))
+    old = datasets._set_for_tests(long_spec)
+    try:
+        identity = data.approved_cache_metadata(a.features, splits=("test",))
+        rows, means = evaluate(model, a.features, loss, a.horizon, a.times, a.blocks, device, a.limit)
+    finally:
+        datasets._set_for_tests(old)
+    structure = None
+    if is_pojepa(model):
+        structure = dict(complement=model.dynamics.config.complement if hasattr(model.dynamics.config, "complement") else None,
+                         max_modes=model.spectrum.config.max_modes, readout=model.readout, readout_init=model.readout_init)
+    report = dict(kind="segment_restart_check", dataset=long_spec.tag, train_dataset=base.tag, condition=condition,
+                  seed=job["seed"], updates=job["updates"], horizon=a.horizon, job_dir=str(job_dir),
+                  variant=job.get("variant") or {}, structure=structure,
+                  best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
+                  **reg, cache_identity=dict(encode_report_sha256=identity["encode_report_sha256"]),
+                  times=list(a.times), blocks=list(a.blocks), counts=dict(trajectories=len(rows), limit=a.limit),
+                  definitions=dict(direct="d4.direct_prediction", raw="d4.rollout prefixes (restart from raw prediction)",
+                                   carry="state Y carried, spectrum from current raw prediction, context re-anchored on Y",
+                                   frozen="integrate_internal_continuation on the start query (should equal direct)",
+                                   frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample"),
+                  means=means, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
+                  scientific_conclusions_verified=False)
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = a.output.with_name(a.output.name+".partial")
+    tmp.write_text(json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False))
+    tmp.replace(a.output)
+    t = max(a.times)
+    line = f"{long_spec.tag} {condition}: {len(rows)} trajectories; T={t:g} direct {means[f'direct:T={t:g}']:.4g}"
+    for b in a.blocks:
+        if f"raw:b={b:g}:T={t:g}" in means:
+            line += f", b={b:g} raw {means[f'raw:b={b:g}:T={t:g}']:.4g}"
+            if f"carry:b={b:g}:T={t:g}" in means:
+                line += f" carry {means[f'carry:b={b:g}:T={t:g}']:.4g}"
+    print(line+f" -> {a.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
