@@ -32,9 +32,10 @@ def test_loss_config_label_matrix(label, weights):
     config = label_config(WEIGHTS[weights])
     if (label, weights) in ACCEPT:
         native = training._loss_config(config, label)
-        # S28b：默认的二等分不进快照（旧检查点的快照逐键不变）
+        # S28b：默认的二等分不进快照；SEG：默认的 0（不加分段真值监督）也不进快照（旧检查点的快照逐键不变）
+        assert config.segment_truth_weight == 0.0
         assert native == {k: v if isinstance(v, str) else float(v) for k, v in asdict(config).items()
-                          if k != "temporal_partition"}
+                          if k not in ("temporal_partition", "segment_truth_weight")}
         assert all(type(v) is float or type(v) is str for v in native.values())
     else:
         with pytest.raises(ValueError) as error:
