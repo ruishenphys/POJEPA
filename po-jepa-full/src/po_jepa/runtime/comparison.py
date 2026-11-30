@@ -602,11 +602,14 @@ def _spectral_norm(weight) -> float:
     return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
 
 def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
-    """STAB：逐样本量一次完整 Phi_tau 对输入 Z 的局部放大倍数的下界 max_i |J d_i|/|d_i|（J = dPhi/dZ，整个场的 2-范数）。
+    """STAB：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
+    max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
 
-    |J d| 用中心差分量，包含一切前向路径（停了梯度的图谱也在内）。下一个方向取 J^T(J d)（自动微分的 vjp，只用来找方向；
-    停梯度的路径不在里面），也就是对 J^T J 做幂迭代，J 非正规时也朝最大奇异方向走；vjp 为零时退回 J d 的方向。
-    返回各次迭代量到的最大差商：它一定是真实局部 Lipschitz 常数的下界，通常接近最大奇异值，但不是上界、不是证书。
+    差商包含一切前向路径（停了梯度的图谱也在内）。下一个方向取 J^T(差商)（自动微分的 vjp，只用来找方向；
+    停梯度的路径不在里面），也就是近似对 J^T J 做幂迭代，J 非正规时也朝最大奇异方向走；vjp 为零时退回差商的方向。
+    返回各次迭代量到的最大差商。它是连接两个扰动端点的那条线段上 Lipschitz 常数的下界；它**不是**起点雅可比最大奇异值的
+    下界：步长不为零，差商可以比起点的 |J d| 小（注意力很尖时差分饱和，回传检查点上小 3–10 倍），也可以大（x^3 在 0 点
+    雅可比为 0，差商为 h^2）。不是上界、不是证书。要起点的雅可比用 jacobian_gain。
     只读：不动参数和 .grad（autograd.grad 只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。
     步长 = 1e-3·max(去均值输入的范数, 1e-3·输入范数, 1e-6)；扰动在 float32 里分辨不出来时报错（不把 0 当成“强收缩”报出去）。"""
     generator = torch.Generator(device="cpu").manual_seed(0)
@@ -641,7 +644,9 @@ def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_
     对 J^T J 做幂迭代：J v 用 torch.autograd.functional.jvp（两次反向的写法），下一个方向取 J^T(J v)（vjp）。
     这是梯度看到的放大：无穷小扰动，top-r 的选择当常数，停了梯度的图谱不在内；训练里各段梯度连乘的就是这个 J。
     和 power_gain 的区别：power_gain 是有限步长（输入起伏的千分之一）的差分，含停梯度的路径；注意力很尖时差分会饱和，
-    明显小于这个数（2026-11-30 在回传的发散前检查点上实测小 3–10 倍）。两个都是下界估计，不是上界、不是证书。
+    明显小于这个数（2026-11-30 在回传的发散前检查点上实测小 3–10 倍）。这个数是起点雅可比最大奇异值的下界估计（|J v| <=
+    sigma_max 对任何单位 v 成立；8 次幂迭代不保证收敛到最大奇异值）；power_gain 是有限步长的差商，和这个数谁大谁小没有保证。
+    都不是上界、不是证书。
     只读：不动参数和 .grad（只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。"""
     generator = torch.Generator(device="cpu").manual_seed(0)
     norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
@@ -686,8 +691,9 @@ def stability_snapshot(model, features, device):
 
     内容：被限的五个映射原来的最大奇异值 sigma、实际缩放 scale、缩放后独立重算的谱范数；不限的 P_in、P_out、
     动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计、起点注意力矩阵的
-    谱范数 ||P||_2 和每个时长的 Phi 放大倍数。放大倍数记两个，都是下界估计：power_gain（有限步长的差分，步长记在
-    power_gain_relative_step）和 jacobian_gain（自动微分的雅可比，梯度看到的放大）。冻结注意力时 F 的两个上界分开记，范数不同：
+    谱范数 ||P||_2 和每个时长的 Phi 放大倍数。放大倍数记两个，都不是上界：power_gain（指定有限步长下量到的最大中心差商，
+    步长记在 power_gain_relative_step）和 jacobian_gain（自动微分雅可比最大奇异值的下界估计，梯度看到的放大）。
+    冻结注意力时 F 的两个上界分开记，范数不同：
     bound_per_token_norm = c + 1.1c²（逐 token 2-范数取最大）；bound_field_norm_at_start = c·||P||_2 + 1.1c²（整个场的
     2-范数，P 取起点的）。观测本身出错（例如模型已经跑飞）只记 error / power_gain_error / jacobian_gain_error，
     不让训练因为观测而失败。"""

@@ -38,7 +38,7 @@
       "target": "src/po_jepa/dynamics.py",
       "sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "63c4a24e78e2a2e2a30217a2a3ed765e189f7b3cf0508fdb992737e8d8d78067",
+      "candidate_sha256": "db099f1a4bd74b3005718f13598a9b7541743fd19e038217320649f287962ee6",
       "comment_cleanup_baseline_sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
       "executable_ast_sha256": "feadf61cd21f8786680ee17c63757a49bb984b2c88669f5fe27c2f51a1a5beb3",
       "prior_operation": "identical_bytes",
@@ -219,7 +219,7 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "59bac7bf0cc550e6ed94312cbd22433bcb8e0cd4d358ebc5c48bd2cb087a9707",
+      "candidate_sha256": "3eb0704e34c3a95f23a8031cdafe3ad9f1cdd71bdd95806678b40db610471481",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
       "executable_ast_sha256": "5fa88cc91f7d3d9b0aadfa38eafaa57823ac6a432f76c2f4ee5e22a1ff29d216",
