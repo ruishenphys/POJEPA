@@ -653,6 +653,8 @@ def test_stability_snapshot_is_read_only_and_reports_independent_norms(v7, monke
     assert {q.trajectory_id for q in seen} == {datasets.validation_ids()[0]}
     assert record["gamma"]["min"] >= .05 and record["gamma"]["min"] <= record["gamma"]["median"] <= record["gamma"]["max"]
     assert len(record["power_gain"]) == 4 and all(math.isfinite(v) and v > 0 for v in record["power_gain"])
+    assert record["power_gain_relative_step"] == 1e-3 and record["power_gain_iterations"] == 8
+    assert len(record["jacobian_gain"]) == 4 and all(math.isfinite(v) and v > 0 for v in record["jacobian_gain"])
     json.dumps(record)
 
 
@@ -692,6 +694,40 @@ def test_power_gain_does_not_touch_parameter_gradients():
     assert all(torch.equal(parameter.grad, torch.full_like(parameter, 3.)) for parameter in model.parameters())
 
 
+def test_jacobian_gain_finds_the_top_singular_value_and_is_read_only():
+    """自动微分的雅可比放大：非正规的线性映射上收敛到最大奇异值（不是特征值）；在真模型上不动参数和梯度、不动全局随机数。"""
+    from po_jepa.runtime import comparison
+    matrix = torch.eye(E)
+    matrix[0, 1] = 10.
+    top = torch.linalg.svdvals(matrix.double())[0].item()
+    linear = lambda z, controls, duration, grid: z @ matrix.T
+    gain = comparison.jacobian_gain(linear, make_z(3), None, None, None)
+    assert gain.shape == (3,) and gain.dtype == torch.float64 and gain.tolist() == pytest.approx([top]*3, rel=1e-4)
+    assert (gain <= top*(1+1e-5)).all()                          # 下界
+    model = make_model(cap=1.)
+    for parameter in model.parameters():
+        parameter.grad = torch.full_like(parameter, 3.)
+    identity, rng = checks._parameter_identity(model), torch.get_rng_state().clone()
+    with torch.no_grad():                                         # 验证点上是在 no_grad 里调用的
+        gain = comparison.jacobian_gain(model, make_z(2), make_controls([1., 2.]), durations(1., 2.), GRID, iterations=3)
+    assert checks._parameter_identity(model) == identity and torch.equal(rng, torch.get_rng_state())
+    assert torch.isfinite(gain).all() and (gain > 0).all()
+    assert all(torch.equal(parameter.grad, torch.full_like(parameter, 3.)) for parameter in model.parameters())
+
+
+def test_jacobian_gain_sees_what_a_finite_step_misses():
+    """两个放大倍数为什么都记：很陡但会饱和的映射（尖的注意力就是这样）上，有限步长的差分远小于梯度看到的放大。
+    这里 Phi(z) = tanh(1e5·z)，输入只有一个元素在 0（导数 1e5），其余在 1（导数为 0）。"""
+    from po_jepa.runtime import comparison
+    z = torch.ones(2, 64, E)
+    z[:, 5, 7] = 0.
+    steep = lambda point, controls, duration, grid: torch.tanh(1e5*point)
+    jacobian = comparison.jacobian_gain(steep, z, None, None, None)
+    finite = comparison.power_gain(steep, z, None, None, None)
+    assert jacobian.tolist() == pytest.approx([1e5, 1e5], rel=1e-4)
+    assert (finite < .02*jacobian).all() and (finite > 0).all()   # 差分步长约 1e-3：差商最多 2/(2e-3) = 1000
+
+
 def test_power_gain_recovers_a_known_linear_map():
     """Phi(z) = z·M（对最后一维线性、M 对称）时，收敛到 M 的最大奇异值（= 主特征值的模）。"""
     from po_jepa.runtime import comparison
@@ -721,6 +757,12 @@ def test_snapshot_records_errors_instead_of_failing(v7, monkeypatch, tmp_path):
     record = comparison.stability_snapshot(model, tmp_path, torch.device("cpu"))
     assert "error" not in record and record["power_gain_error"] == "ValueError: nonfinite power-iteration gain"
     assert "power_gain" not in record and "gamma" in record and "attention_operator_norm" in record
+    assert len(record["jacobian_gain"]) == 4 and "jacobian_gain_error" not in record      # 一个量不出来不挡另一个
+    def no_jacobian(*args, **kwargs):
+        raise RuntimeError("derivative not implemented")
+    monkeypatch.setattr(comparison, "jacobian_gain", no_jacobian)
+    record = comparison.stability_snapshot(model, tmp_path, torch.device("cpu"))
+    assert record["jacobian_gain_error"] == "RuntimeError: derivative not implemented" and "jacobian_gain" not in record
 
 
 def test_selection_writes_the_snapshot_only_when_stabilized(v7, monkeypatch, tmp_path):
@@ -739,7 +781,7 @@ def test_selection_writes_the_snapshot_only_when_stabilized(v7, monkeypatch, tmp
         assert path.exists() == (name == "on")
         assert (tmp_path/name/"validations"/"selection-0500.json").exists()
     record = json.loads((tmp_path/"on"/"validations"/"0500"/"stability.json").read_text())
-    assert record["spectral_cap"] == 1. and len(record["power_gain"]) == 4
+    assert record["spectral_cap"] == 1. and len(record["power_gain"]) == 4 and len(record["jacobian_gain"]) == 4
 
 
 # ---------- 8. 任务表（make_small_validation_jobs.py --stage c3-stab）----------
