@@ -650,6 +650,7 @@ python tools/run_jobs.py jobs-segment-check.txt --gpus 0,1
 - If the official `vjepa2_ac` lines run out of memory (its direct prediction to T = 64 keeps all 64 predicted frames as context), rerun just those three with `--times 8,12,16,24,32` added at the end; that is enough.
 - Time *(est.)*: a PO-JEPA line runs about 250 full predictions per trajectory (200 trajectories), roughly 20–30 minutes; Transformer and AC-small lines are a few minutes; official AC up to ~1 hour per scene. In total ~6–12 GPU-hours, ~3–6 hours on two cards.
 - **When the K16c stabilization runs are back** (the extra training with the new stabilization, `double_well` and `van_der_pol`), add one `line <their job folder> <scene> stab-K16c_po_jepa_full` each and run them the same way; the answer for the final structure is the most important one.
+- Since `seg/segment-restart-gap` each report also carries the Section 5 quantities (`theory:*`, `gap:*`, `eta:*`, with median and 90th percentile); this adds about 120 short predictions per trajectory (a few minutes per line). Lines already run with the older tool do not need a rerun for S-b/S-c; the new quantities are needed on the final checkpoints.
 
 Send back (a few MB):
 

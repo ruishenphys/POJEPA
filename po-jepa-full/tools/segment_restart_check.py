@@ -14,6 +14,17 @@ trajectory gets, for each T in --times and each block length b in --blocks with 
 | carryz:b=b:T | PO-JEPA only. Same as carry, but the context is built from P_in(current raw prediction) as in a raw restart; only the state is carried. (The trained context networks only ever saw P_in(Z_hat), so this separates "state read back wrong" from "context re-anchored on an input it never saw".) |
 | frozen:b=b:T | PO-JEPA only. T/b segments of POJEPA.integrate_internal_continuation on the start query: state and context both passed on. Must equal direct:T up to float rounding (sanity check, reported as frozen_gap) |
 
+Section 5 quantities (the metric of the consistency loss, on the 1408-d features: ||x - y|| = ||x - y||_F / (sqrt(N E) s),
+s^2 = losses.input_scale of the trajectory's start feature Z_0, one s for the whole trajectory):
+
+| key | value |
+|---|---|
+| theory:direct:T, theory:<mode>:b=b:T | error against z*_T in that norm, mode in raw (every model), carry, carryz (PO-JEPA) |
+| gap:<mode>:b=b:T | ||segmented prediction - direct:T||, so theory:direct <= gap + theory:<mode> holds per trajectory |
+| eta:b=b:i=i | one-segment error from the true state: ||Phi_b(z*(t_{i-1})) - z*(t_i)||, t_i = i b, for every segment of a chain |
+
+The report keeps every trajectory's values (rows), their means, and their median and 90th percentile (quantiles).
+
 Reading (all of these are signed differences of errors against the truth, not separately identified loss terms):
 - every model: raw - direct is the whole effect of restarting from the decoded prediction.
 - models that keep the whole token field (complement="shared", or K equal to the token count): carry and carryz start
@@ -199,31 +210,65 @@ def is_pojepa(model):
 
 
 def value_names(times, blocks, pojepa):
-    _, pairs = plan(times, blocks)
+    runs, pairs = plan(times, blocks)
     names = [f"direct:T={t:g}" for t in times]
     for b, t in pairs:
         names.append(f"raw:b={b:g}:T={t:g}")
         if pojepa:
             names += [f"carry:b={b:g}:T={t:g}", f"carryz:b={b:g}:T={t:g}", f"frozen:b={b:g}:T={t:g}",
                       f"frozen_gap:b={b:g}:T={t:g}"]
+    names += [f"theory:direct:T={t:g}" for t in times]
+    for b, t in pairs:
+        for mode in chain_modes(pojepa):
+            names += [f"theory:{mode}:b={b:g}:T={t:g}", f"gap:{mode}:b={b:g}:T={t:g}"]
+    for b, n in runs.items():
+        names += [f"eta:b={b:g}:i={i}" for i in range(1, n+1)]
     return tuple(names)
 
 
-def trajectory_values(model, windows, config, times, blocks):
-    """All values on one trajectory. windows: {t: CacheWindow} for every t in times, same trajectory, start 0."""
+def chain_modes(pojepa):
+    """Segmented chains that get a theory-norm error and a gap to direct."""
+    return ("raw", "carry", "carryz") if pojepa else ("raw",)
+
+
+def segment_starts(times, blocks):
+    """{(b, i): start tick of segment i (1-based)} for every block that has a segmented chain."""
+    runs, _ = plan(times, blocks)
+    return {(b, i): int((i-1)*b) for b, n in runs.items() for i in range(1, n+1)}
+
+
+def theory_distance(prediction, reference, scale):
+    """Section 5 norm, the metric of the consistency loss: ||x - y||_F / (sqrt(N E) s), float64.
+
+    scale = s^2 = losses.input_scale of the window's start feature Z_0 (one value for the whole trajectory)."""
+    d = (prediction.double()-reference.double())
+    if d.ndim != 3 or d.shape[0] != 1:
+        raise ValueError("theory_distance expects one [1, N, E] sample")
+    return float(d.square().mean().sqrt())/math.sqrt(float(scale))
+
+
+def trajectory_values(model, windows, config, times, blocks, segments):
+    """All values on one trajectory. windows: {t: CacheWindow} for every t in times, same trajectory, start 0.
+    segments: {(b, i): CacheWindow} of duration b starting at segment_starts(times, blocks)[(b, i)] (true start state)."""
     import torch
+    from po_jepa import losses
     from po_jepa.runtime import comparison
     from po_jepa.runtime.addon import d4
     full = windows[max(times)]
     raw, grid, controls = full.inputs.raw_z, full.inputs.grid, full.inputs.controls
     pojepa = is_pojepa(model)
     runs, pairs = plan(times, blocks)
+    if set(segments) != set(segment_starts(times, blocks)):
+        raise ValueError("segments must hold exactly one window per (block, segment)")
     dist = lambda a, t: float(comparison.jepa_distance(a, windows[t].target.raw_z, config=config).per_sample[0])
+    scale = float(losses.input_scale(raw)[0])                    # s^2 of the window start Z_0, whole trajectory
+    theory = lambda a, ref: theory_distance(a, ref, scale)
     values, direct = {}, {}
     with torch.no_grad():
         for t in times:
             direct[t] = d4.direct_prediction(model, windows[t])[0]
             values[f"direct:T={t:g}"] = dist(direct[t], t)
+            values[f"theory:direct:T={t:g}"] = theory(direct[t], windows[t].target.raw_z)
         chains = {}
         for b, n in runs.items():
             chains[("raw", b)] = raw_chain(model, raw, controls, b, n, grid)
@@ -239,8 +284,14 @@ def trajectory_values(model, windows, config, times, blocks):
                 values[f"carryz:b={b:g}:T={t:g}"] = dist(chains[("carryz", b)][k], t)
                 frozen = chains[("frozen", b)][k]
                 values[f"frozen:b={b:g}:T={t:g}"] = dist(frozen, t)
-                scale = float(direct[t].double().norm())
-                values[f"frozen_gap:b={b:g}:T={t:g}"] = float((frozen-direct[t]).double().norm())/max(scale, 1e-30)
+                norm = float(direct[t].double().norm())
+                values[f"frozen_gap:b={b:g}:T={t:g}"] = float((frozen-direct[t]).double().norm())/max(norm, 1e-30)
+            for mode in chain_modes(pojepa):
+                prediction = chains[(mode, b)][k]
+                values[f"theory:{mode}:b={b:g}:T={t:g}"] = theory(prediction, windows[t].target.raw_z)
+                values[f"gap:{mode}:b={b:g}:T={t:g}"] = theory(prediction, direct[t])
+        for (b, i), window in segments.items():
+            values[f"eta:b={b:g}:i={i}"] = theory(d4.direct_prediction(model, window)[0], window.target.raw_z)
     order = value_names(times, blocks, pojepa)
     values = {k: values[k] for k in order}
     bad = [k for k, v in values.items() if type(v) is not float or not math.isfinite(v)]
@@ -251,8 +302,10 @@ def trajectory_values(model, windows, config, times, blocks):
 
 # ---------------------------------------------------------------- data
 
-def load_window(features, trajectory_id, duration, device, horizon, times):
-    """runtime.long_rollout.load_window with the allowed times widened to `times` (same identity checks)."""
+def load_window(features, trajectory_id, duration, device, horizon, times, start=0, approved=None):
+    """runtime.long_rollout.load_window with the allowed times widened to `times` and a start tick (same identity
+    checks; the observed and target times must be start/4 and (start+duration)/4 seconds). approved: the result of
+    data.approved_cache_metadata(features, splits=("test",)) when the caller already has it."""
     from po_jepa.runtime import data
     from po_jepa.runtime.addon import long_window
     spec = data.datasets.active()
@@ -260,16 +313,19 @@ def load_window(features, trajectory_id, duration, device, horizon, times):
         raise ValueError(f"active dataset {spec.tag} is not the horizon={horizon} long-horizon test set")
     if type(trajectory_id) is not int or trajectory_id not in spec.split_range("test"):
         raise ValueError("long-horizon window requires a test trajectory")
-    approved = data.approved_cache_metadata(features, splits=("test",))
-    window = long_window.read_long_window(Path(features)/f"{trajectory_id:04d}", start_tick=0, duration_cycles=duration,
+    if approved is None:
+        approved = data.approved_cache_metadata(features, splits=("test",))
+    if type(start) is not int or start < 0:
+        raise ValueError("start must be a nonnegative integer tick")
+    window = long_window.read_long_window(Path(features)/f"{trajectory_id:04d}", start_tick=start, duration_cycles=duration,
                                           expected_split="test", device=str(device), allowed=times)
     x, y, p = window.inputs, window.target, window.provenance
     data._window_boundary(window, window)
     if (x.trajectory_id != trajectory_id or x.split != "test"
             or p["actual_manifest_sha256"] != approved["manifest_sha256_by_id"][trajectory_id]
             or p["generation"]["evidence_role"] != "real_frozen_encoder" or p["observation_variant"] != "canonical"
-            or float(x.duration[0]) != duration or float(x.observed_time_seconds[0]) != 0.
-            or float(y.target_time_seconds[0]) != duration*.25
+            or float(x.duration[0]) != duration or float(x.observed_time_seconds[0]) != start*.25
+            or float(y.target_time_seconds[0]) != (start+duration)*.25
             or x.controls.source_ids != (f"trajectory-{trajectory_id:04d}",)):
         raise ValueError("long-horizon test identity/source/origin/endpoint mismatch")
     return window
@@ -282,11 +338,16 @@ def evaluate(model, features, config, horizon, times, blocks, device, limit=None
     identity = evaluation._state_identity(model)
     rows = []
     ids = list(spec.split_range("test"))[:limit]
+    durations = tuple(sorted(set(times) | set(blocks)))
+    approved = data.approved_cache_metadata(features, splits=("test",))
     try:
         model.eval()
         for tid in ids:
-            windows = {t: load_window(features, tid, t, device, horizon, times) for t in times}
-            rows.append(dict(trajectory_id=tid, start_tick=0, values=trajectory_values(model, windows, config, times, blocks),
+            windows = {t: load_window(features, tid, t, device, horizon, durations, approved=approved) for t in times}
+            segments = {(b, i): load_window(features, tid, b, device, horizon, durations, start=start, approved=approved)
+                        for (b, i), start in segment_starts(times, blocks).items()}
+            rows.append(dict(trajectory_id=tid, start_tick=0,
+                             values=trajectory_values(model, windows, config, times, blocks, segments),
                              manifest_sha256=windows[max(times)].provenance["actual_manifest_sha256"]))
     finally:
         for module, flag in modes.items():
@@ -296,6 +357,19 @@ def evaluate(model, features, config, horizon, times, blocks, device, limit=None
     names = value_names(times, blocks, is_pojepa(model))
     means = {n: sum(r["values"][n] for r in rows)/len(rows) for n in names} if rows else {}
     return rows, means
+
+
+def quantiles(rows, names):
+    """{name: {median, p90}} over trajectories (linear interpolation between order statistics)."""
+    def q(values, p):
+        v = sorted(values)
+        x = p*(len(v)-1)
+        lo = math.floor(x)
+        hi = min(lo+1, len(v)-1)
+        return v[lo]+(v[hi]-v[lo])*(x-lo)
+    if not rows:
+        return {}
+    return {n: dict(median=q([r["values"][n] for r in rows], .5), p90=q([r["values"][n] for r in rows], .9)) for n in names}
 
 
 def _load_cross_version(a, job_dir, job, device):
@@ -318,7 +392,8 @@ EVALUATION_SOURCES = ("tools/segment_restart_check.py", "tools/plan_v7.py", "MAN
                       "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/data.py", "src/po_jepa/runtime/long_cache.py",
                       "src/po_jepa/runtime/evaluation.py", "src/po_jepa/runtime/v7jobs.py",
                       "src/po_jepa/runtime/addon/d4.py", "src/po_jepa/runtime/addon/long_window.py",
-                      "src/po_jepa/runtime/addon/v7load.py")
+                      "src/po_jepa/runtime/addon/v7load.py",
+                      "src/po_jepa/losses.py", "src/po_jepa/runtime/cache.py")
 
 
 def evaluation_sources(root=ROOT):
@@ -364,6 +439,7 @@ def main(argv=None):
     try:
         identity = data.approved_cache_metadata(a.features, splits=("test",))
         rows, means = evaluate(model, a.features, loss, a.horizon, a.times, a.blocks, device, a.limit)
+        spread = quantiles(rows, value_names(a.times, a.blocks, is_pojepa(model)))
     finally:
         datasets._set_for_tests(old)
     structure = None
@@ -381,8 +457,11 @@ def main(argv=None):
                                    carry="state Y carried (exactly with a kept complement or full K; projected on the new K modes when truncated), spectrum from current raw prediction, context re-anchored on Y",
                                    carryz="state Y carried as for carry, spectrum and context from the current raw prediction (P_in of it)",
                                    frozen="integrate_internal_continuation on the start query (should equal direct)",
-                                   frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample"),
-                  means=means, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
+                                   frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample",
+                                   theory="Section 5 norm ||x - y||_F / (sqrt(N E) s), s^2 = losses.input_scale(Z_0) of the trajectory start, on the 1408-d features",
+                                   gap="theory norm of (segmented prediction - direct:T)",
+                                   eta="theory norm of Phi_b(z*(t_{i-1})) - z*(t_i), segment i of length b started from the true feature, s from Z_0"),
+                  means=means, quantiles=spread, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     tmp = a.output.with_name(a.output.name+".partial")
