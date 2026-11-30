@@ -280,6 +280,10 @@ def _variant_suffix(job):
     # STAB：谱范数上限、阻尼下限，和 runtime.checks.stabilization_suffix 同一写法
     cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
     suffix += (f"~sn{cap}" if cap != "none" else "")+(f"~gf{floor}" if floor != "0" else "")
+    # INV：读入读出互逆，和 runtime.checks.readout_inverse_suffix 同一写法
+    suffix += f"~inv{variant['readout_inverse']}" if variant.get("readout_inverse", "off") != "off" else ""
+    # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
+    suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
     suffix += "".join(f"~{tag}{variant[key]}" for key, tag in (("time_weight_scale", "lt"), ("space_weight_scale", "ls"))
                       if variant.get(key, "1") != "1")

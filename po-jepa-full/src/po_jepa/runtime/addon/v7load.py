@@ -178,6 +178,8 @@ def load_v7_selected(job_dir, condition, model, *, loss_config, features, device
         raise ValueError(f"checkpoint data provenance differs from the current features: "
                          f"{ {k: (found[k], current[k]) for k in DATA_FIELDS if found[k] != current[k]} }")
     model.load_state_dict(payload["model_state"], strict=True)
+    # INV-fix1（Codex INV1-fix1）：别的代码版本存的互逆检查点没经过本版的验证点判定，读进来再核一次有效域（互逆关时不核）
+    comparison.require_readout_inverse(model)
     model.eval()
     return dict(record, training_dir=str(root), best=dict(step=best["step"], mean=best["mean"], checkpoint=best["checkpoint"],
                 checkpoint_sha256=best["checkpoint_sha256"]), checkpoint=snapshot, data_fields=found,

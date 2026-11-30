@@ -44,6 +44,10 @@ def main(argv=None):
     # STAB（2026-11-30，Jerry 定“最小稳定化”）：同一写法，和已设的环境变量不同时报错
     parser.add_argument('--spectral-cap',choices=('none','0.5','1','2'),help='STAB：F 里读状态的五个线性映射的谱范数上限 c（默认 none = 不限）；设 PO_JEPA_SPECTRAL_CAP')
     parser.add_argument('--damping-floor',choices=('0','0.02','0.05','0.1'),help='STAB：阻尼下限 gamma_min，gamma = gamma_min + softplus(raw)（默认 0 = 不加）；设 PO_JEPA_DAMPING_FLOOR')
+    # INV（2026-11-30，Jerry 定方案一“读入读出互逆”）：同一写法，和已设的环境变量不同时报错
+    # SEG（2026-11-30 统一方案）：分段真值监督 β（0 = 不加）；和 G14 缩放一样不另标定
+    parser.add_argument('--segment-truth',choices=('0','1'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')
+    parser.add_argument('--readout-inverse',choices=('off','a','b'),help='INV：读入读出互逆 W_in W_out = I（默认 off；a = W_in = Uᵀ、W_out = U；b = 带尺度 S 和自由读出 G）；设 PO_JEPA_READOUT_INVERSE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -86,7 +90,9 @@ def main(argv=None):
                             ('--time-weight-scale','PO_JEPA_TIME_WEIGHT_SCALE',args.time_weight_scale),
                             ('--space-weight-scale','PO_JEPA_SPACE_WEIGHT_SCALE',args.space_weight_scale),
                             ('--spectral-cap','PO_JEPA_SPECTRAL_CAP',args.spectral_cap),
-                            ('--damping-floor','PO_JEPA_DAMPING_FLOOR',args.damping_floor)):
+                            ('--damping-floor','PO_JEPA_DAMPING_FLOOR',args.damping_floor),
+                            ('--readout-inverse','PO_JEPA_READOUT_INVERSE',args.readout_inverse),
+                            ('--segment-truth','PO_JEPA_SEGMENT_TRUTH',args.segment_truth)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -96,6 +102,12 @@ def main(argv=None):
         parser.error(f'{args.command} 不收一致性权重缩放（--time-weight-scale/--space-weight-scale 或同名环境变量）：缩放乘在同一变体的标定值上，不另标定；同步数对照两边用同一份预登记，配不上')
     if scaled and args.condition not in (None,'po_jepa_full','po_jepa_time_only','po_jepa_space_only'):
         parser.error('一致性权重缩放只用于 po_jepa_full、po_jepa_time_only、po_jepa_space_only（其他条件的 λ 不来自基础标定或恒为 0）；检查 --time-weight-scale/--space-weight-scale 和同名环境变量')
+    # SEG：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次
+    if env.get('PO_JEPA_SEGMENT_TRUTH','0')!='0':
+        if args.command in ('calibrate','sweep','calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收分段真值监督（--segment-truth 或 PO_JEPA_SEGMENT_TRUTH）：λ 沿用同一变体不加这一项时的标定；同步数对照两边用同一份预登记，配不上')
+        if args.condition not in (None,'po_jepa_full','po_jepa_space_only','transformer_consistency'):
+            parser.error('分段真值监督只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；检查 --segment-truth 和 PO_JEPA_SEGMENT_TRUTH')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

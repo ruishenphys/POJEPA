@@ -35,6 +35,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G15 | C-3 extra training with the dyadic-xavier fix (§8i): `Kfull` and `K16c` × dyadic temporal partition × Xavier-initialised `P_out`, one `po_jepa_full` per variant and scene (6 runs), with calibration, readout, modal check, G9 shrinkage check and summary (`c3-xavier` job file, 36 commands); plus sending back the batch-1 checkpoints for the `K16c` divergence analysis | **Ready once its pull request is merged**; run it **after** the C-3 batch-1 remainder (§8e) and only then pull | ~20–24 GPU-hours *(est.)*, ~11 hours on two cards | readout probes and truth files under `results-small-validation/readout/` (G4) |
 | G16 | Segmented vs direct prediction (§8j, `tools/segment_restart_check.py`, evaluation only): on the long-horizon test sets, direct prediction against segmented prediction (blocks of 8/4/2/1 cycles) at T = 8…64, and for PO-JEPA the same segments with the latent state carried over instead of decoded and re-read | **Ready once its pull request is merged**; pull only in a clone with no running job file | ~6–12 GPU-hours *(est.)*, 31 commands, ~3–6 hours on two cards | the long-horizon test features from G4 (`features-small-validation/<scene>~horizon=128-2000`); the v7.1, C-2 and C-3 job folders with their selected checkpoints and the C-3 calibration files (**run it in the clone where C-3 ran**) |
 | G17 | C-3 stabilization retrain (§8k): `K16c` × dyadic + Xavier `P_out` × spectral-norm cap 1 on the nonlinear term F (`c3-stab` job file): `po_jepa_full` and `po_jepa_no_consistency` on the 3 scenes (6 runs), with calibration, equal-step comparison, readout, modal check, G9 shrinkage check and summary (34 commands). Before it, a 15-minute test of running 3 jobs per card; if the test passes, two more seeds of `po_jepa_full` and a cap-0.5 standby group follow | **Ready once its pull request is merged** | 6 runs ~27 GPU-hours *(est.)*, about 5–9 hours of wall time with 3 jobs per card; the follow-up files about 40 GPU-hours more | readout probes and truth files under `results-small-validation/readout/` (G4); for the parallel test, the `c3-xavier` clone (still at 022eda4) and its `double_well` `K16c` job folder |
+| G18 | Unified retrain (§8l, replaces the training part of G17): readout inverse + spectral cap on `K16c`, the 2×2 of time consistency × segment truth, seeds, Transformer comparison. First a short **wave** now (3 runs readout inverse + cap 1, plus the 6 Transformer runs); the rest waits for Jerry's structure decision (`c3-supp` job files, 34 or 37 training runs in all, then 11 or 3 more when Jerry says so) | **Wave ready once its pull request is merged; the rest waits for Jerry** | ~170–190 GPU-hours *(est.)*, about 1.5–2 days with 3 jobs per card on two cards | the C-2 clone (its add-on calibrations); readout probes and truth files under `results-small-validation/readout/` (G4) |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
 
@@ -660,6 +661,8 @@ python $TOOL pack results-small-validation/segment-check logs-addon/jobs-segment
 
 ## 8k. G17: C-3 stabilization retrain (`c3-stab` job file)
 
+> **Superseded by G18 (§8l, 2026-11-30).** If the `c3-stab` job file has not been started, do not start it: go to §8l, which has its own copy of the 3-jobs-per-card test. If it is already running, let it finish and send it back as described below.
+
 This one **trains** (6 runs, more if the parallel test passes). Background: `K16c` (16 modes plus the kept complement) is the main structure (Jerry, 2026-11-30), but its `po_jepa_full` diverged in C-3 batch 1 and again in G15 (dyadic + Xavier). On the returned checkpoints one pass of the predictor amplifies small input differences by one to two orders of magnitude (local Jacobian gain 14–730 over one period), and the consistency loss chains several passes. Most of that gain disappears when the nonlinear term F is switched off (the spectral norms of its linear maps grow during training: the attention value map starts at 1.9, the residual MLP reaches 2–14); the rest comes from the read-in/read-out pair and the rates A. That this amplification is what makes the training diverge is the working hypothesis, and this retrain is its test. The change caps the spectral norm of the five linear maps of F that read the state at `c = 1` (`--spectral-cap 1`; a map below the cap is left untouched). This retrain checks three things: no divergence, short-horizon direct prediction not worse than `po_jepa_no_consistency`, and the 12-period rollout not worse than before. The cap does not prove stability (applied after the fact to those checkpoints it cuts the gain to about a quarter, not to 1), so a run **may still diverge**: that is a result, not a hardware problem.
 
 | Setting | Value |
@@ -766,6 +769,142 @@ python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 results-sma
 ```
 
 **Please keep** `results-small-validation/c3/dyadic-xavier-K16c-sn1/` and `results-small-validation/c3/dyadic-xavier-K16c-sn0.5/` with their checkpoints afterwards. After this, nothing else is queued here: the formal-training baselines are not started from this section (they wait for the formal-training job file of the main structure).
+
+## 8l. G18: unified retrain (`c3-supp`: a first wave now; the later batches wait for Jerry)
+
+This one **trains**, and it **replaces G17** (§8k): if the `c3-stab` job file has not been started, do not start it. Background (Jerry, 2026-11-30): two structural changes go in together on the main structure `K16c`, and one training option is tested next to them.
+
+- **Readout inverse** (`--readout-inverse b`, new): the read-in and read-out matrices are tied so that reading a prediction back in loses nothing (`W_in W_out = I` exactly, by construction). This removes the "restart distortion" between segments of a rollout. It is not a stabilizer: it does not by itself make the model amplify small differences less.
+- **Spectral-norm cap 1** on the nonlinear term F (`--spectral-cap 1`, from G17).
+- **Segment truth supervision** (`--segment-truth 1`, new, a candidate only): the end point of the chained segments is also compared with the true future, on top of the usual losses. Result folders of runs with it end in `-st1`.
+
+A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun). With the readout inverse there is a second kind of stop that is also a result: `读入读出互逆精度失效` (the read-in and read-out matrices drifted so far apart in scale that, in float32, reading back no longer loses nothing). The runner treats it like a divergence (no automatic resume); send the line and the step.
+
+Every `run.py` line of these files names all ten variant switches, also the ones that are off. If a line stops at once with `... 和环境变量 PO_JEPA_... 不一致`, a variable is left over in your shell: `unset` it (or open a new terminal) and run the same command again.
+
+**Speed rule.** Step 2 below tests whether one card can run 3 of these trainings at once. Use `--per-gpu 3` only if it prints `RESULT: PARALLEL OK`. Otherwise use `--per-gpu 1`, run **only the wave** (step 3), and ask Jerry before step 5.
+
+**Why a wave first.** Jerry is still deciding the final model structure: a new structure that bounds how fast small differences can grow ("bounded expansion") is being written and reviewed, about 1.5–2 days. The wave is needed whatever he decides, so it runs now: the main configuration (`po_jepa_full`, readout inverse b, cap 1, seed 1703, 3 scenes) and the 6 Transformer runs. If the new structure is adopted, these 3 PO-JEPA runs are its comparison; if not, they are the first main runs. Cap 0.5 is not run. **Steps 4–6 wait for Jerry**: after the wave he sends the next step, which may be steps 5–6 below unchanged or a new job file.
+
+| Part | Training runs | What it is for | When |
+|---|---|---|---|
+| Wave (`W`) | 3: readout inverse b + cap 1, `po_jepa_full`, seed 1703, 3 scenes; plus 6 `transformer_consistency` runs, seeds 1703, 1704, 1705 (`double_well`, `van_der_pol`; seed 1703 is retrained with this code instead of reusing C-2) | comparison for the new structure, or the first main runs; the Transformer comparison | now, its own job file |
+| 1 | 18 with the chosen cap *c*, seed 1703, 3 scenes × {`po_jepa_space_only`, `po_jepa_full`, `po_jepa_space_only` + segment truth, `po_jepa_full` + segment truth, `po_jepa_no_consistency`}; plus "cap only" (no inverse) `po_jepa_full` × 3 scenes. The 3 `po_jepa_full` runs are the wave's and are skipped, so **15 are new**. Order: first "cap only" × 3 and `po_jepa_no_consistency` × 3 (a check point, see step 5), then the other 9 | the 2×2 of time consistency × segment truth; divergence; direct prediction vs. no consistency; what the inverse adds | **wait for Jerry** (may be replaced by a new job file) |
+| 2 | 16: seeds 1704, 1705 of `po_jepa_full` (3 scenes) and `po_jepa_no_consistency` (`double_well`, `van_der_pol`); the 6 Transformer runs of the wave (skipped), so **10 are new** | seed spread; divergence count over 9 `po_jepa_full` runs | **wait for Jerry**; right after batch 1, same file |
+| 3a | 11: seeds 1704, 1705 of `po_jepa_full` + segment truth and `po_jepa_space_only` + segment truth (`double_well`, `van_der_pol`); `transformer_consistency` + segment truth (3 scenes, seed 1703) | if batch 1 shows segment truth is competitive | **wait for Jerry**: he picks 3a **or** 3b |
+| 3b | 3: "inverse only" (no cap) `po_jepa_full` × 3 scenes | if segment truth is clearly worse; only when a card is idle | **wait for Jerry** |
+
+All runs: 2,000 trajectories × 10,000 updates, dyadic temporal partition, 16 modes plus the kept complement, no damping floor. Results go to `results-small-validation/c3-supp/<variant>/` (`dyadic-invb-K16c-sn1`, the same with `-st1`, `dyadic-xavier-K16c-sn<c>`, `dyadic-invb-K16c`, `dyadic-zero-tf`, `dyadic-zero-tf-st1`), separate from every earlier batch, including `c3/dyadic-xavier-K16c-sn1` of G17. New calibration files: `configs/calibration/<scene>-2000-u10000~dyadic~K16c~sn<c>~invb.yaml` (and `~dyadic~K16c~sn1` for "cap only", `~dyadic~K16c~invb` for batch 3b); runs with segment truth reuse the calibration of the same variant without it, so the `-st1` folders have no calibration step. The `transformer_consistency` lines reuse the C-2 add-on calibration (`configs/calibration/addon/<scene>-2000-u10000~dyadic~zeroinit.yaml`), so run these files **in the clone that ran C-2**.
+
+New output: every validation point also writes `validations/<step>/readout_restart.json` (how far `W_in W_out` is from the identity, the sizes `‖W_in‖₂`, `‖W_out‖₂` of the read-in and read-out matrices, and the measured restart error; read-only, it does not affect checkpoint selection), next to `stability.json` from G17 (`jacobian_gain`, `attention_operator_norm`).
+
+### Step 1: pull, generate the wave file, calibrate
+
+```bash
+cd $WORK/full-model
+git fetch origin full-model
+git checkout full-model && git pull --ff-only origin full-model     # only after every job file of this clone is finished (§1)
+cd po-jepa-full
+ls configs/calibration/addon/{advection_diffusion,double_well,van_der_pol}-2000-u10000~dyadic~zeroinit.yaml   # must list 3 files
+python tools/make_small_validation_jobs.py --stage c3-supp --batches W --cap 1 > jobs-sv-c3-supp-wave.txt
+python tools/run_jobs.py jobs-sv-c3-supp-wave.txt --gpus 0,1 --only W-C      # calibration and checks only: 3 + 1 commands
+```
+
+If the `ls` line does not list 3 files, stop and tell Jerry (the Transformer lines need these C-2 add-on calibrations). The file has 15 commands: `W-C` (4 calibrations and checks), `W-D` (3 + 6 = 9 training runs), `W-E` (2 summaries). This step runs only `W-C`. A failure there stops the file: send the logs first.
+
+### Step 2: can one card run 3 jobs at once? (~25 minutes)
+
+Same tool and same reading of its output as §8k step 2, on the main training of the wave (`double_well`, readout inverse + cap 1, `po_jepa_full`, seed 1703). The four `--match` strings select exactly that one command:
+
+```bash
+python tools/parallel_test.py run jobs-sv-c3-supp-wave.txt --match ' --system double_well ' --match ' --condition po_jepa_full ' \
+    --match ' --seed 1703 ' --match 'dyadic-invb-K16c-sn1/double_well/' --dir ../../tmp-parallel-test-supp --gpus 0,1 --per-gpu 3
+```
+
+Send the printed lines to Jerry (also in `tmp-parallel-test-supp/report.txt`). The last line decides the rest: `RESULT: PARALLEL OK -> use --per-gpu 3`, `RESULT: ONE JOB PER CARD -> use --per-gpu 1` (run only the wave, then ask Jerry), `RESULT: TEST FAILED -> ...` (do not start step 3; send the output and `tmp-parallel-test-supp/*.log`). If the copies stay behind after a closed terminal: `python tools/parallel_test.py stop --dir ../../tmp-parallel-test-supp`. A second Ctrl-C kills the copies at once. If any command prints `could not stop process group(s)`, look at `nvidia-smi`, do not start step 3, and tell Jerry.
+
+### Step 3: run the wave
+
+```bash
+python tools/run_jobs.py jobs-sv-c3-supp-wave.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 2
+```
+
+`W-C` is skipped (done in step 1). In `W-D` the PO-JEPA runs are listed first, so they get the cards first; the Transformer runs fill the free places. One training run took about 4.4 hours on its own card in G15 *(est. similar here)*. A diverged training is a result: the other lines go on, the lines that read it are skipped, nothing is rerun.
+
+**Early look (please do this).** When the wave trainings pass update 1,000, and again at update 2,500, send Jerry the status table and the small JSON files of the validation points (a few MB, no checkpoints, read-only, can run while training):
+
+```bash
+python tools/run_status.py ../../results-small-validation/c3-supp --trace --output status-c3-supp.md
+cd $WORK && python full-model/po-jepa-full/tools/pack_results.py pack results-small-validation/c3-supp \
+    full-model/po-jepa-full/status-c3-supp.md full-model/po-jepa-full/configs/calibration --output c3-supp-early.pack.sqlite; cd -
+```
+
+What is read from it: for every validation point, `jacobian_gain` (duration 1 first) and `attention_operator_norm` from `stability.json`, and `‖W_in‖₂`, `‖W_out‖₂` from `readout_restart.json`; the weighted share of the time-consistency gradient (`consistency_gradient.share.time` in `updates/<step>.json`); and `λ_t`, `λ_s` in the new calibration files (that is why the pack has `configs/calibration`). With the inverse, a share that stays above 0.9, or a validation error clearly worse than `po_jepa_no_consistency` of the same scene, is flagged as "consistency may be too strong" and reported to Jerry; nothing is changed automatically. A run is **flagged** (not stopped) when `jacobian_gain` rises at three validation points in a row from update 1,000 on and by more than 50 % in total; a person decides. Jerry may stop single runs after these looks; otherwise let everything run. Send it again as soon as any training fails.
+
+When the wave has finished, send it back **with the checkpoints**:
+
+```bash
+cd $WORK
+nvidia-smi > nvidia-smi.txt
+TOOL=full-model/po-jepa-full/tools/pack_results.py
+python $TOOL pack results-small-validation/c3-supp logs-addon/jobs-sv-c3-supp-wave \
+    full-model/po-jepa-full/configs/calibration full-model/po-jepa-full/jobs-sv-c3-supp-wave.txt nvidia-smi.txt \
+    --pt-under 16 --output c3-supp-wave.pack.sqlite
+```
+
+### Step 4: wait for Jerry
+
+When the wave is back, Jerry sends the next step: steps 5–6 below with `--cap 1`, a new job file for the new structure, or "stop". Do not start step 5 on your own. Only if he asks for the 3 "cap only" runs (no inverse) while he decides:
+
+```bash
+cd $WORK/full-model/po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-supp --batches CO --cap 1 > jobs-sv-c3-supp-caponly.txt
+python tools/run_jobs.py jobs-sv-c3-supp-caponly.txt --gpus 0,1 --per-gpu 3
+```
+
+These are the same commands as in batch 1, so they are skipped later if batch 1 runs with the same cap.
+
+### Step 5 (only when Jerry says so): batches 1 and 2
+
+Start this only after the wave's `run_jobs.py` has finished all its lines (otherwise the cards run more jobs than the parallel test allowed).
+
+```bash
+cd $WORK/full-model/po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 --cap 1 > jobs-sv-c3-supp.txt
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 2
+```
+
+The file has 86 commands, in sections `B1-C` (8 calibrations and checks), `B1-D` (9 training runs: the check-point group), `B1-D2` (3 equal-step comparisons), `B1-G` (2 summaries of the check-point group, `summary-B1-gate`), `B1-D3` (the other 9 training runs), `B1-R3` (20 readouts), `B1-G9` (10 shrinkage checks), `B1-E` (3 summaries), then `B2-D` (16), `B2-D2` (4), `B2-E` (2). The lines that the wave already ran (the inverse calibration of that cap, its 3 `po_jepa_full` runs, the 6 Transformer runs) write to the same folders and are skipped as finished, so 15 + 10 trainings are new *(est. ~2 rounds of 6 each with 3 per card)*. Sections run one after the other. Same early look at updates 1,000 and 2,500 of batch 1 (same commands as step 3).
+
+**Check point after `B1-G` (please do this).** When `B1-G` has finished (the file goes on by itself with `B1-D3`), send Jerry the status table and the early-look pack of step 3 right away; they now hold the 6 runs "cap only" `po_jepa_full` and inverse `po_jepa_no_consistency` and their `summary-B1-gate`. From them Jerry decides whether the inverse runs go on (unified plan §5). If he says stop: press Ctrl-C in `run_jobs.py` (the trainings it started stop too; they continue from where they stopped if he later says go on, by running the same command again). The Transformer runs are not affected (they belong to the wave).
+
+Send back after batch 1, and again after batch 2, **with the checkpoints**:
+
+```bash
+cd $WORK
+nvidia-smi > nvidia-smi.txt
+TOOL=full-model/po-jepa-full/tools/pack_results.py
+python $TOOL pack results-small-validation/c3-supp logs-addon/jobs-sv-c3-supp logs-addon/jobs-sv-c3-supp-wave \
+    full-model/po-jepa-full/configs/calibration full-model/po-jepa-full/jobs-sv-c3-supp.txt \
+    full-model/po-jepa-full/jobs-sv-c3-supp-wave.txt nvidia-smi.txt --pt-under 16 --output c3-supp.pack.sqlite
+```
+
+Do not wait for batch 2 before sending the batch-1 pack (the summaries of batch 1 are in `summary-B1` under each result folder). If you ran the "cap only" file of step 4, add `logs-addon/jobs-sv-c3-supp-caponly` and `full-model/po-jepa-full/jobs-sv-c3-supp-caponly.txt` to the pack command.
+
+### Step 6 (only when Jerry says so): batch 3a or 3b
+
+Jerry tells you which one. Use exactly one of the two lines, with the same `--cap` as step 5:
+
+```bash
+cd $WORK/full-model/po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2,3a --cap 1 > jobs-sv-c3-supp.txt     # 3a
+python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2,3b --cap 1 > jobs-sv-c3-supp.txt     # 3b
+python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3
+```
+
+Same file name on purpose: the finished lines of batches 1 and 2 are skipped, and only the new sections run (3a: `B3a-D` 11 runs and `B3a-E`; 3b: `B3b-C` 4 calibrations and checks, `B3b-D` 3 runs and `B3b-E`). Send back with the same pack command as step 5.
+
+**Please keep** `results-small-validation/c3-supp/` with its checkpoints afterwards.
 
 ## 9. What to send back
 

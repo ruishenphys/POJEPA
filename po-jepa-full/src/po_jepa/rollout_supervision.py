@@ -16,7 +16,12 @@ training._batch 核过）；中间各段的终点不监督（训练批里没有�
 
 返回 float64 的 ReducedLoss，放在 weighted_total_loss 的时间那一格（time），权重是 LossConfig.time_weight（即 λ_r）。
 本模块不改 losses.py。
+
+SEG（2026-11-30）：分段真值监督 segment_truth_term 复用同一个距离，但它是加在总目标上的另一项（不替换时间一致性项），
+权重是 LossConfig.segment_truth_weight（β），同样乘一致性预热 w(s)。
 """
+
+import math
 
 import torch
 from torch import Tensor
@@ -74,3 +79,26 @@ def rollout_supervision_loss(predictions: TemporalPredictions | PartitionPredict
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean) or torch.any(per_sample < 0):
         raise ValueError("rollout supervision loss must be finite and nonnegative float64")
     return ReducedLoss(per_sample, mean)
+
+
+def segment_truth_term(predictions: TemporalPredictions | PartitionPredictions, raw_target: Tensor, *, config: LossConfig,
+                       consistency_scale: float) -> tuple[ReducedLoss, Tensor]:
+    """SEG：分段真值监督项。返回 (L_seg, w(s)·β·L_seg.mean)；L_seg = rollout_supervision_loss(predictions, raw_target)，
+    即分段终点 composed 对同一个真值 raw_target 的 JEPA 距离（float64，保留 composed 的梯度）。
+
+    predictions 是时间一致性支路同一次算好的预测（不另做前向）；β = config.segment_truth_weight 必须 > 0。
+    consistency_scale 是 training.consistency_warmup_scale 的 w(s) ∈ [0, 1]。
+    """
+    if not isinstance(config, LossConfig):
+        raise TypeError("config must be a LossConfig")
+    config.__post_init__()
+    if not config.segment_truth_weight > 0:
+        raise ValueError("segment_truth_term needs a positive segment_truth_weight")
+    scale = float(consistency_scale)
+    if isinstance(consistency_scale, bool) or not math.isfinite(scale) or not 0 <= scale <= 1:
+        raise ValueError("consistency_scale must be a finite number in [0,1]")
+    loss = rollout_supervision_loss(predictions, raw_target, config=config)
+    weighted = float(config.segment_truth_weight)*scale*loss.mean
+    if not torch.isfinite(weighted):
+        raise ValueError("weighted segment truth loss must be finite")
+    return loss, weighted

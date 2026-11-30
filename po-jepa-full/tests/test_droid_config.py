@@ -267,12 +267,14 @@ def test_loss_config_takes_only_the_weights_from_arguments(monkeypatch):
     assert type(got) is LossConfig
     assert {f.name for f in dataclasses.fields(LossConfig)} == {
         *dc.V7_LOSS_ITEMS, "time_weight", "space_weight", "consistency_warmup_updates", "grad_clip_norm",
-        "lr_min", "lr_decay_updates", "lr_warmup_updates", "temporal_partition"}   # S28b：DROID 取默认二等分
+        "lr_min", "lr_decay_updates", "lr_warmup_updates", "temporal_partition",   # S28b：DROID 取默认二等分
+        "segment_truth_weight"}   # SEG（2026-11-30）：DROID 取默认 0（不加分段真值监督）
     assert got == LossConfig(jepa_exponent=v7["jepa_exponent"], layer_norm_epsilon=v7["layer_norm_epsilon"],
                              time_epsilon=v7["time_epsilon"], space_epsilon=v7["space_epsilon"],
                              consistency_metric=v7["consistency_metric"], time_weight=0.0123, space_weight=0.0456,
                              consistency_warmup_updates=3000, grad_clip_norm=1.0, lr_min=1e-4,
                              lr_decay_updates=30000, lr_warmup_updates=1500)
+    assert got.segment_truth_weight == 0.0
     assert got.consistency_metric == "input_scale"
     assert c.loss_config(time_weight=0.0, space_weight=0.0) == dataclasses.replace(got, time_weight=0.0, space_weight=0.0)
 

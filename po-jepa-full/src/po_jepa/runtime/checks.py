@@ -104,6 +104,17 @@ SPECTRAL_CAP_ENV = "PO_JEPA_SPECTRAL_CAP"
 DAMPING_FLOOR_ENV = "PO_JEPA_DAMPING_FLOOR"
 SPECTRAL_CAPS = ("none", "0.5", "1", "2")
 DAMPING_FLOORS = ("0", "0.02", "0.05", "0.1")
+# INV（2026-11-30，Jerry 决策卡定方案一“读入读出互逆”，新口径）：W_in W_out = I 的参数化（model.py 模块说明），
+# off（默认）/ a（W_in = Uᵀ、W_out = U）/ b（带尺度 S 和自由读出 G）。默认 off 时变体 dict 里没有这个键，以前的 job.json、预登记、
+# 标定文件名、检查点逐键不变。它改模型的前向和参数，所以进标定文件名（~inva / ~invb），要重新标定 λ。只接 Xavier 初始化。
+READOUT_INVERSE_ENV = "PO_JEPA_READOUT_INVERSE"
+READOUT_INVERSES = ("off", "a", "b")
+# SEG（2026-11-30 统一方案；进不进补训等 Jerry 的卡）：分段真值监督 β（LossConfig.segment_truth_weight），0（默认）/ 1。
+# 和 G14 的权重缩放同一写法：只改目标式、不改模型前向，所以不进标定文件名（λ 沿用同一变体的标定），汇总分组和结果目录接 ~st1；
+# 只有 SEGMENT_TRUTH_CONDITIONS 能建模型，标定、补跑标定、同步数对照一律拒绝。默认 0 时变体 dict 里没有这个键。
+SEGMENT_TRUTH_ENV = "PO_JEPA_SEGMENT_TRUTH"
+SEGMENT_TRUTHS = ("0", "1")
+SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_consistency")
 
 def v7_variant() -> dict:
     """S28b：当前 v7 变体 dict(temporal_partition, readout_init)，取自两个环境变量，不设取默认（二等分、Xavier）。
@@ -147,21 +158,41 @@ def v7_variant() -> dict:
         variant["spectral_cap"] = cap
     if floor != "0":
         variant["damping_floor"] = floor
+    # INV：读入读出互逆，只在不是 off 时进 dict；零初始化的 P_out 不是右逆，两者不能同时开
+    inverse = os.environ.get(READOUT_INVERSE_ENV, "off")
+    if inverse not in READOUT_INVERSES:
+        raise ValueError(f"{READOUT_INVERSE_ENV} must be one of {READOUT_INVERSES}")
+    if inverse != "off":
+        if init != "xavier":
+            raise ValueError(f"{READOUT_INVERSE_ENV}={inverse} needs {READOUT_INIT_ENV}=xavier (a zero P_out is not a right inverse)")
+        variant["readout_inverse"] = inverse
+    # SEG：分段真值监督，只在不是 0 时进 dict
+    segment = os.environ.get(SEGMENT_TRUTH_ENV, "0")
+    if segment not in SEGMENT_TRUTHS:
+        raise ValueError(f"{SEGMENT_TRUTH_ENV} must be one of {SEGMENT_TRUTHS}")
+    if segment != "0":
+        variant["segment_truth"] = segment
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
-                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
     """S28b：变体后缀：默认为空，多段切分加 ~dyadic，零初始化加 ~zeroinit（两者都有时按这个顺序）。
     C3：再接空间部分，K 改了加 ~K32 / ~K64 / ~Kfull，补空间再加 c（~K16c、~K32c、~K64c）。
     G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。
-    STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。"""
+    STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。
+    INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix），放在最后。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return suffix+stabilization_suffix(variant)
+    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)
+
+def readout_inverse_suffix(variant: dict) -> str:
+    """INV：读入读出互逆的后缀（标定文件名、汇总分组同一写法）：~inva、~invb，默认 off 为空。"""
+    inverse = variant.get("readout_inverse", "off")
+    return f"~inv{inverse}" if inverse != "off" else ""
 
 def stabilization_suffix(variant: dict) -> str:
     """STAB：稳定化的后缀（标定文件名、汇总分组、结果目录名同一写法）：~sn<c>、~gf<gamma_min>，默认为空。"""
@@ -179,6 +210,26 @@ def require_weight_scale_allowed(condition: str, what: str = "") -> None:
         target = f"条件 {condition}" if condition else (what or "这个命令")
         raise ValueError(f"一致性权重缩放（{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}）下不能用于{target}：只用于 "
                          f"{', '.join(WEIGHT_SCALE_CONDITIONS)}；标定、补跑标定和同步数对照都不收缩放")
+
+def segment_truth_on() -> bool:
+    """SEG：当前环境是否打开了分段真值监督（读 v7_variant，非法值照样报错）。"""
+    return "segment_truth" in v7_variant()
+
+def require_segment_truth_allowed(condition: str, what: str = "") -> None:
+    """SEG：分段真值监督下只有 SEGMENT_TRUTH_CONDITIONS 能建模型；condition=None 表示标定类命令，一律拒绝。"""
+    if segment_truth_on() and condition not in SEGMENT_TRUTH_CONDITIONS:
+        target = f"条件 {condition}" if condition else (what or "这个命令")
+        raise ValueError(f"分段真值监督（{SEGMENT_TRUTH_ENV}=1）下不能用于{target}：只用于 {', '.join(SEGMENT_TRUTH_CONDITIONS)}；"
+                         "标定、补跑标定和同步数对照都不收（λ 沿用同一变体不加这一项时的标定）")
+
+def require_variant_allowed(condition: str, what: str = "") -> None:
+    """G14 权重缩放和 SEG 分段真值监督两种“只改目标式、沿用同一变体标定”的开关，一起核条件（各入口只调这一个）。"""
+    require_weight_scale_allowed(condition, what)
+    require_segment_truth_allowed(condition, what)
+
+def segment_truth_suffix(variant: dict) -> str:
+    """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
+    return f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
 
 def weight_scale_suffix(variant: dict) -> str:
     """G14：一致性权重缩放的标签后缀（汇总分组、结果目录名用），默认为空，否则 ~lt0.5、~ls0.25 这样，时间在前。"""
@@ -249,6 +300,14 @@ def load_protocol() -> dict:
                 if "damping_floor" in variant:
                     extra["damping_floor"] = float(variant["damping_floor"])
                 merged = _merge_v4(merged, dict(model=dict(dynamics=extra)))
+            if "readout_inverse" in variant:
+                # INV：只加这一个键；基础协议必须是残差读出（v4.yaml P6），否则 ProjectionConfig 会拒绝
+                if merged["model"]["projection"].get("readout") != "residual":
+                    raise ValueError("the readout inverse needs the residual readout (configs/train/v4.yaml)")
+                merged = _merge_v4(merged, dict(model=dict(projection=dict(readout_inverse=variant["readout_inverse"]))))
+            if "segment_truth" in variant:
+                # SEG：只改损失的这一个键（v4.yaml 里默认 0.0）
+                merged = _merge_v4(merged, dict(loss=dict(segment_truth_weight=float(variant["segment_truth"]))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)

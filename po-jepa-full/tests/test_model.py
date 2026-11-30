@@ -386,7 +386,8 @@ def test_d12_real_shared_kernel_contract_and_coordinate_boundary(monkeypatch, de
     assert tuple(f.name for f in fields(trace)) == ("raw_prediction", "query", "integration", "synthesized")
     query = trace.query
     assert isinstance(query, api().QueryContext)
-    assert tuple(f.name for f in fields(query)) == ("projected", "grid", "spectrum", "initial_coefficients", "dynamics")
+    assert tuple(f.name for f in fields(query)) == ("projected", "grid", "spectrum", "initial_coefficients", "dynamics", "projection")
+    assert query.projection is None   # INV：互逆关时不存有效矩阵
     assert isinstance(query.spectrum, SpectralResult) and isinstance(query.dynamics, DynamicsContext)
     assert isinstance(trace.integration, IntegrationResult) and query.grid is grid
     assert query.projected.shape == (2, 4, 64) and query.initial_coefficients.shape == (2, 3, 64)

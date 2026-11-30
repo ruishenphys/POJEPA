@@ -57,6 +57,10 @@ class LossConfig:
     # S28b：时间一致性的切分。"bisection"（默认）= 式15 二等分；"dyadic" = 每样本一个 k 的 2^k 等分，
     # 分母换成引理 5.4 的 c(Π_k)² + ε，c(Π_k) = T²(1 − 2^{−k})/2（见 partition_consistency_loss）。
     temporal_partition: str = "bisection"
+    # SEG（2026-11-30 统一方案，Jerry 待定是否进补训）：分段真值监督的权重 β。总目标多一项 w(s)·β·L_JEPA(Φ_Π(Z), Z*)，
+    # Φ_Π(Z) 是时间一致性支路已算好的分段终点 composed，度量和 JEPA 项相同（rollout_supervision.rollout_supervision_loss）。
+    # 0（默认）= 不加，目标式和以前逐位相同。只接 po_jepa_full、po_jepa_space_only、transformer_consistency（training._loss_config）。
+    segment_truth_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """拒绝非有限值、伪标量及偏离固定 p/LN 选择的配置。"""
@@ -74,7 +78,7 @@ class LossConfig:
         if isinstance(self.lr_min, bool) or not isinstance(self.lr_min, Real) or not 0 < self.lr_min <= 1e-3:
             raise ValueError("lr_min must be a real number in (0, 1e-3]")
         for name in ("jepa_exponent", "layer_norm_epsilon", "time_epsilon",
-                     "space_epsilon", "time_weight", "space_weight", "grad_clip_norm"):
+                     "space_epsilon", "time_weight", "space_weight", "grad_clip_norm", "segment_truth_weight"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real):
                 raise TypeError(f"{name} must be a real scalar, not bool/tensor/array")
