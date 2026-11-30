@@ -17,9 +17,13 @@ trajectory gets, for each T in --times and each block length b in --blocks with 
 Reading (all of these are signed differences of errors against the truth, not separately identified loss terms):
 - every model: raw - direct is the whole effect of restarting from the decoded prediction.
 - models that keep the whole token field (complement="shared", or K equal to the token count): carry and carryz start
-  each segment exactly from Y (Psi'C' + R' = Y), so raw - carryz is what reading the state back through P_in after P_out
-  costs, carryz - direct is the effect of rebuilding the graph and context at each segment, and carry - carryz the
-  effect of building that context from Y instead of P_in(Z_hat).
+  each segment exactly from Y (Psi'C' + R' = Y). Then raw - carryz is the total effect of the intervention "carry the
+  state instead of reading it back through P_in after P_out", carryz - direct that of rebuilding the graph and context
+  at each segment, and carry - carryz that of building the context from Y instead of P_in(Z_hat). These are
+  intervention effects, not additive cost terms: after the first restart the chains also run on different contexts.
+  A local attribution needs one segment with a fixed context and only the starting state swapped.
+- no sign is implied: the triangle inequality only bounds |error(carry) - error(direct)| by their gap, so carry can be
+  better or worse than direct, and composition beyond the training horizon (T = 12, 16, 24, ...) is judged as measured.
 - truncated models (K < token count, complement="none"): carry and carryz restart from Psi'Psi'^T Y, the projection
   on the new spectrum, so they also lose the part of Y outside the new K modes. There carry/carryz - direct mixes that
   re-projection with the graph/context rebuild, and raw - carry/carryz only compares two lossy restart strategies.

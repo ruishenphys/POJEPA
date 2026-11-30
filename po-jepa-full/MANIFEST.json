@@ -248,7 +248,7 @@
     "tools/protocol_table.py": "074b06c6454b43f408519d62323364fb301b3e5bd3c1b9c9a6dc149b8dfee7b0",
     "tools/refresh_manifests.py": "91bae90fa2b9e96565f36b4bea119d38f9a8b6d333942229800ba6559aea849f",
     "tools/run_jobs.py": "03e0130d492314304588b1201d81fddcbde9e8d16473d8d30db4e42f953f1987",
-    "tools/segment_restart_check.py": "2663b638a7a1f9c18b337214e8f0c5a0e764aafca605d0a46cf3352d2242ec9c",
+    "tools/segment_restart_check.py": "276646c6ec4a94218e97916c3aaf09a8211123f5193ef8fb6661a72039251573",
     "tools/shrinkage_check.py": "2b4276a0b7476f1bed69bb2010cf6805c40e5811dbb34eb971bc76103b373429",
     "tools/smoke_v7_cpu.py": "e853c7d050abff3833b61157edf67aefeffc4c5bac0e623a3e2b33ba19a40391",
     "tools/space_eval.py": "32cab2adcbc31bd0b8d0efc8dcf0e7d9e42ab7f4fd48ff4c55e946a8153ff14c",
