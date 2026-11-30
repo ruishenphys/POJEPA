@@ -780,7 +780,7 @@ This one **trains**, and it **replaces G17** (§8k): if the `c3-stab` job file h
 
 A run **may still diverge**; that is a result, not a hardware problem (same rule as §8k: note the line and the step, do not rerun). With the readout inverse there is a second kind of stop that is also a result: `读入读出互逆精度失效` (the read-in and read-out matrices drifted so far apart in scale that, in float32, reading back no longer loses nothing). The runner treats it like a divergence (no automatic resume); send the line and the step.
 
-Every `run.py` line of these files names all ten variant switches, also the ones that are off. If a line stops at once with `... 和环境变量 PO_JEPA_... 不一致`, a variable is left over in your shell: `unset` it (or open a new terminal) and run the same command again.
+Every `run.py` line of these files names all eleven variant switches (the eleventh is `--bounded-expansion`, step 4b), also the ones that are off. If a line stops at once with `... 和环境变量 PO_JEPA_... 不一致`, a variable is left over in your shell: `unset` it (or open a new terminal) and run the same command again.
 
 **Speed rule.** Step 2 below tests whether one card can run 3 of these trainings at once. Use `--per-gpu 3` only if it prints `RESULT: PARALLEL OK`. Otherwise use `--per-gpu 1`, run **only the wave** (step 3), and ask Jerry before step 5.
 
@@ -863,6 +863,21 @@ python tools/run_jobs.py jobs-sv-c3-supp-caponly.txt --gpus 0,1 --per-gpu 3
 ```
 
 These are the same commands as in batch 1, so they are skipped later if batch 1 runs with the same cap.
+
+### Step 4b (only when Jerry picks the new structure): bounded expansion
+
+If Jerry picks the "bounded expansion" structure (`--bounded-expansion be`, or `bec` for its variant whose attention also looks at the content), he sends this step instead of step 5. **Do not start it on your own.** It needs a pull first (only after every job file of this clone is finished, §1), because the switch is in a newer commit.
+
+```bash
+cd $WORK/full-model/po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-supp --batches WB --cap 1 > jobs-sv-c3-supp-be.txt
+python tools/run_jobs.py jobs-sv-c3-supp-be.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 2
+# only if Jerry also asks for the content variant (3 more runs):
+python tools/make_small_validation_jobs.py --stage c3-supp --batches WBc > jobs-sv-c3-supp-bec.txt
+python tools/run_jobs.py jobs-sv-c3-supp-bec.txt --gpus 0,1 --per-gpu 3
+```
+
+`WB` has 3 new calibrations and 3 new trainings (`po_jepa_full`, seed 1703, 3 scenes) in `c3-supp/dyadic-invb-K16c-be/`, and repeats the wave's 3 "inverse + cap 1" runs and its 6 Transformer runs word for word, so those are skipped if the wave has run (and run now if it has not). `WBc` (no `--cap`) has 3 calibrations and 3 trainings in `c3-supp/dyadic-invb-K16c-bec/`. New calibration files end in `~invb~be` / `~invb~bec`. Same early look and same pack commands as step 3 (add the new job file and its `logs-addon/` folder). New in `stability.json`: a `bounded_expansion` section; if its `latent_bound_exceeded` is `true` at any validation point, send it at once (by design this cannot happen, so it would mean a bug). A run with `--bounded-expansion` also stops at once if an action is outside [−0.5, 0.5]² (`an action norm exceeds action_norm_bound`); send that line. The later batches for the new structure come as a new job file from Jerry.
 
 ### Step 5 (only when Jerry says so): batches 1 and 2
 
