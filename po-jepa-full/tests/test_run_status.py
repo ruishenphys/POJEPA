@@ -80,10 +80,22 @@ def test_half_written_files_are_skipped(tree):
     (folder/"validations/selection-0005.json").write_text("")
     (folder/"updates/notes.json").write_text("{}")
     run = run_status.describe(folder, trace=True)
-    assert run["completed_updates"] == 8 and run["last"]["step"] == 7 and run["validations"] == 1
-    assert [t["step"] for t in run["trace"]] == [4, 5, 6, 7]
+    assert run["completed_updates"] == 7 and run["last"]["step"] == 7 and run["validations"] == 1     # 半个文件不算完成的一步
+    assert [t["step"] for t in run["trace"]] == [3, 4, 5, 6, 7]
     (folder/"FAILED.json").write_text("{")                           # 读不出来的 FAILED.json 仍算失败
     assert run_status.describe(folder)["state"] == "失败"
+
+
+def test_divergence_marks_match_the_runner(tmp_path):
+    import run_jobs
+    assert run_status.DIVERGED_MARKS == run_jobs.DIVERGED_MARKS
+    for name, error, state in (("a", "all six training losses must be finite before backward", "发散"),
+                               ("b", "updated parameter is nonfinite; stop without rollback", "发散"),
+                               ("c", "partition reduction must remain finite float64", "发散"),
+                               ("d", "raw must be finite model-device float32 [B,N,encoder_dim]", "失败"),
+                               ("e", "resume preregistration differs from current source/config/query sequence", "失败")):
+        folder = _training(tmp_path/name, range(1, 3), [(0, 0.5)], failed=dict(completed_updates=2, error_type="ValueError", error=error))
+        assert run_status.classify(folder)[0] == state, error
 
 
 def test_command_line_writes_the_table(tree, tmp_path):

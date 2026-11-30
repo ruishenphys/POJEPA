@@ -74,7 +74,9 @@ with open('calls.txt', 'a') as f:
 job = out/'run/job'
 (job/'training/c').mkdir(parents=True)
 (job/'job.json').write_text('{}')
-if 'bad' in out.name and 'heal' not in argv:
+if 'flaky' in out.name and argv[0] == 'resume':
+    pass
+elif 'bad' in out.name or 'flaky' in out.name:
     error = 'CUDA out of memory' if 'oom' in out.name else 'The total norm of order 2.0 for gradients is non-finite, so it cannot be clipped'
     (job/'training/c/FAILED.json').write_text(json.dumps(dict(completed_updates=7, error_type='RuntimeError', error=error)))
     sys.exit(1)
@@ -108,10 +110,52 @@ def test_training_failure_reads_the_record_and_tells_deterministic_ones(tmp_path
     assert run_jobs.training_failure(tmp_path/"weak")["deterministic"]
     _failed(tmp_path/"oom", completed_updates=5, error_type="RuntimeError", error="CUDA out of memory")
     assert not run_jobs.training_failure(tmp_path/"oom")["deterministic"]
-    (tmp_path/"entry/run/job").mkdir(parents=True)                 # 任务入口写的 FAILED.json（字段是 message）
-    (tmp_path/"entry/run/job/FAILED.json").write_text(json.dumps(dict(stage="train", error_type="ValueError", message="boom")))
-    f = run_jobs.training_failure(tmp_path/"entry")
-    assert f["step"] is None and not f["deterministic"] and "boom" in run_jobs.describe_failure(f)
+    for place in ("run", "run/job"):                              # 任务入口、评测阶段写在外层的 FAILED.json 不算训练失败
+        (tmp_path/"entry"/place).mkdir(parents=True, exist_ok=True)
+        (tmp_path/"entry"/place/"FAILED.json").write_text(json.dumps(dict(stage="evaluation", error_type="RuntimeError", message="boom")))
+    assert run_jobs.training_failure(tmp_path/"entry") is None
+    _failed(tmp_path/"stale", completed_updates=5, error="gradients non-finite")     # 条件目录已有完成标记：不算失败
+    (tmp_path/"stale/run/job/training/c/COMPLETE.json").write_text("{}")
+    assert run_jobs.training_failure(tmp_path/"stale") is None
+
+
+@pytest.mark.parametrize("error,deterministic", [
+    ("all six training losses must be finite before backward", True),          # training.py、addon/conditions.py
+    ("required predictor gradient missing or nonfinite: p", True),
+    ("nonfinite JEPA loss", True), ("nonfinite AC loss", True), ("updated AC parameter nonfinite", True),
+    ("partition raw float32 difference must remain finite", True),             # losses.py：算出的量
+    ("JEPA LayerNorm must produce finite values", True),
+    ("raw must be finite model-device float32 [B,N,encoder_dim]", False),      # 输入校验：不算
+    ("metadata must contain only finite native values and ordinary containers", False),
+    ("resume preregistration differs from current source/config/query sequence", False),
+    ("CUDA error: out of memory", False)])
+def test_deterministic_marks_follow_the_messages_in_the_sources(tmp_path, error, deterministic):
+    _failed(tmp_path/"x", completed_updates=3, error_type="ValueError", error=error)
+    assert run_jobs.training_failure(tmp_path/"x")["deterministic"] is deterministic
+
+
+def test_the_marked_messages_still_exist_in_the_training_sources():
+    text = "".join((ROOT/"src/po_jepa"/name).read_text(encoding="utf-8") for name in (
+        "runtime/training.py", "runtime/comparison.py", "runtime/ac_training.py", "runtime/addon/conditions.py", "losses.py"))
+    for message in ("all six training losses must be finite before backward", "gradient missing or nonfinite",
+                    "updated parameter is nonfinite", "nonfinite JEPA loss", "nonfinite AC loss",
+                    "must remain finite", "must produce finite", "error_if_nonfinite=True"):
+        assert message in text, message
+
+
+def test_a_finished_training_whose_evaluation_failed_is_not_blocked(tmp_path):
+    job = tmp_path/"x/run/job"                                     # Codex RUN1 第 1 条：训练完成、训练后的评测失败
+    (job/"training/po_jepa_full").mkdir(parents=True)
+    (job/"job.json").write_text("{}")
+    (job/"training/po_jepa_full/COMPLETE.json").write_text("{}")
+    (job/"training/po_jepa_full/report.json").write_text("{}")
+    (tmp_path/"x/run/FAILED.json").write_text(json.dumps(dict(stage="evaluation", error_type="RuntimeError",
+                                                              message="evaluation failed: CUDA out of memory")))
+    for reader in ("python run.py evaluate --training-run x --condition po_jepa_full --output eval",
+                   "python tools/state_readout.py rollout --job x --output o", "python run.py equal-step --limit-run x --output q"):
+        assert run_jobs.blocked(reader, tmp_path) is None
+    train = "python run.py run --condition po_jepa_full --output x"
+    assert run_jobs.blocked(train, tmp_path) is None and not run_jobs.training_failed(train, tmp_path)
     (tmp_path/"junk/run/job/training/c").mkdir(parents=True)       # 读不出来的 FAILED.json 也算失败，但不算确定性
     (tmp_path/"junk/run/job/training/c/FAILED.json").write_text("{")
     assert run_jobs.training_failure(tmp_path/"junk")["deterministic"] is False
@@ -185,6 +229,39 @@ def test_runner_retries_a_training_that_failed_for_another_reason(tmp_path):
     r = _runner(tmp_path, jobs)                                    # 显存不够这类失败：重跑时照旧自动续训
     assert r.returncode == 1 and (tmp_path/"r/bad-oom-resume1").exists()
     assert "resume" in (tmp_path/"calls.txt").read_text().splitlines()[-1]
+
+
+def test_summaries_are_rewritten_until_everything_else_is_done(tmp_path):
+    (tmp_path/"run.py").write_text(FAKE_RUN)                       # Codex RUN1 第 2 条：补跑成功后汇总要包含新结果
+    (tmp_path/"dep.py").write_text(FAKE_DEP)
+    (tmp_path/"summarize_fake.py").write_text(
+        "from pathlib import Path\n"
+        "done = sorted(p.parts[1] for p in Path('r').glob('*/run/job/COMPLETE.json'))\n"
+        "Path('summary.txt').write_text(','.join(done) or 'none')\n"
+        "open('summary-runs.txt', 'a').write('x')\n")
+    py = sys.executable
+    jobs = tmp_path/"jobs.txt"
+    jobs.write_text("# ===== D 训练 =====\n"
+                    f"{py} run.py run --output r/flaky-oom\n"
+                    "# ===== R 读训练 =====\n"
+                    f"{py} dep.py --job r/flaky-oom --mark m\n"
+                    "# ===== E 汇总 =====\n"
+                    f"{py} summarize_fake.py\n")
+    runs = lambda: (tmp_path/"summary-runs.txt").read_text()
+    r = _runner(tmp_path, jobs)
+    assert r.returncode == 1 and (tmp_path/"summary.txt").read_text() == "none" and runs() == "x"
+    assert "下次运行会重新汇总" in r.stdout and not list((tmp_path/"logs").glob("E-000.*.done"))
+    r = _runner(tmp_path, jobs, "--only", "E")                     # 只跑汇总段：别的命令没完成，仍不留标记
+    assert r.returncode == 0 and runs() == "xx" and not list((tmp_path/"logs").glob("E-000.*.done"))
+    r = _runner(tmp_path, jobs)                                    # 训练续训成功 → 读它的命令和汇总都重新跑
+    assert r.returncode == 0, r.stdout+r.stderr
+    assert (tmp_path/"summary.txt").read_text() == "flaky-oom-resume1" and runs() == "xxx" and (tmp_path/"m").exists()
+    assert len(list((tmp_path/"logs").glob("E-000.*.done"))) == 1
+    r = _runner(tmp_path, jobs)                                    # 全部完成后不再重复汇总
+    assert r.returncode == 0 and runs() == "xxx"
+    assert run_jobs.is_summary("python tools/summarize_small_validation.py --root a") and run_jobs.is_summary(f"{py} summarize_fake.py")
+    assert not run_jobs.is_summary("python tools/state_readout.py rollout --job summarize_x.py")
+    assert not run_jobs.is_summary("python tools/droid_summary.py x")
 
 
 def test_runner_strict_stops_and_keep_going_continues(tmp_path):

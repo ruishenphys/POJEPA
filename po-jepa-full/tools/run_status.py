@@ -7,7 +7,9 @@
 - 只读 run.py run / resume 写下的文件：<训练目录>/updates/NNNN.json（每步的损失、裁剪前梯度范数、耗时、显存）、
   validations/selection-NNNN.json（验证值）、COMPLETE.json、FAILED.json、report.json。不导入 po_jepa、不用 GPU、不改任何文件，
   训练正在写的时候也可以跑（读到半个文件就跳过那一个）。
-- 状态：完成 / 早停 / 发散（梯度或参数非有限）/ 一致性太弱（早期检查拦下）/ 失败（其他报错）/ 未结束（正在跑或被中断，两者从文件上分不出来）。
+- 状态：完成 / 早停 / 发散（损失、梯度或参数非有限）/ 一致性太弱（早期检查拦下）/ 失败（其他报错）/ 未结束（正在跑或被中断，两者从文件上分不出来）。
+- “已完成步数”是最后一个读得出来的 updates 记录的步数；训练正在写下一步时，它可能比真实进度少一步。
+- 默认只读、不写任何文件；--output、--json 会在你指定的路径写报告。
 - “最好验证”是到目前为止验证值（future_jepa_distance 的均值，越小越好）最小的那一步，和训练选检查点的规则相同（严格更小才换）。
 - 这张表只是给人看进度和发散苗头用的，不是评测结果；正式数字仍以 report.json 和汇总工具为准。
 """
@@ -19,7 +21,8 @@ import statistics
 import sys
 import time
 
-DIVERGED_MARKS = ("non-finite", "nonfinite")
+# 和 tools/run_jobs.py 的 DIVERGED_MARKS 相同（两个工具都要能单独拷走用，所以各写一份；tests/test_run_status.py 核对）
+DIVERGED_MARKS = ("non-finite", "nonfinite", "must be finite before backward", "must remain finite", "must produce finite")
 RECENT = 20          # 每步耗时、显存看最近这么多步
 TRACE_SPAN = 1000    # --trace：没完成的训练最后这么多步
 TRACE_EVERY = 100
@@ -122,11 +125,12 @@ def describe(folder, trace=False):
         if best is None or mean < best["mean"]:      # 严格更小才换，和 comparison._selection 一致
             best = dict(step=step, mean=mean)
     out = dict(path=folder.as_posix(), condition=folder.name, state=state, note=note,
-               completed_updates=steps[-1] if steps else 0, validations=validations, best=best, last=last,
+               completed_updates=last["step"] if last else 0, validations=validations, best=best, last=last,
                seconds_per_update=statistics.mean(seconds) if seconds else None,
                peak_gb=max(peaks)/1e9 if peaks else None)
-    if trace and state not in ("完成", "早停") and steps:
-        end = steps[-1]
+    if trace and state not in ("完成", "早停") and last:
+        end = last["step"]
+        steps = [s for s in steps if s <= end]
         wanted = {s for s in steps if s > end-TRACE_SPAN and s % TRACE_EVERY == 0} | set(steps[-TRACE_TAIL:])
         out["trace"] = [update_row(s, r) for s in sorted(wanted) for r in [read(updates[s])] if r is not None]
     return out
