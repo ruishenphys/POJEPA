@@ -1743,11 +1743,13 @@ def test_config_exact_explicit_fields_and_frozen_state():
     cls = api().DynamicsConfig
     names = ("action_dim", "dynamic_dim", "condition_width", "query_dim", "top_r",
              "spectral_bias_width", "spatial_bias_width", "action_hidden_width", "initial_damping", "head_weight_std",
-             "forcing_space", "complement")
+             "forcing_space", "complement", "spectral_cap", "damping_floor")
     assert tuple(f.name for f in fields(cls)) == names
-    # 原十字段必填；新增 forcing_space 默认 "modal"（v7 原式）、complement 默认 "none"（C3），不影响已有配置
-    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-2])
-    assert fields(cls)[-2].default == "modal" and fields(cls)[-1].default == "none"
+    # 原十字段必填；新增 forcing_space 默认 "modal"（v7 原式）、complement 默认 "none"（C3）、
+    # spectral_cap / damping_floor 默认 0.0（STAB，不限、不加），不影响已有配置
+    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-4])
+    assert fields(cls)[-4].default == "modal" and fields(cls)[-3].default == "none"
+    assert fields(cls)[-2].default == 0. and fields(cls)[-1].default == 0. and type(fields(cls)[-2].default) is float
     with pytest.raises(TypeError):
         cls()
     with pytest.raises(TypeError):
@@ -3441,8 +3443,9 @@ def test_complete_rhs_frozen_public_fields_and_no_forward_side_effects(device):
         value.grad = torch.full_like(value, .3)
     context = dynamics.prepare_context(x, eigenvalues, basis, coords)
     assert tuple(f.name for f in fields(context)) == ("eigenvalues", "basis", "coords", "pooled", "coefficients", "spectral_bias", "spatial_bias",
-                                                     "token_x", "b_field", "token_bias", "complement_eigenvalue")
+                                                     "token_x", "b_field", "token_bias", "complement_eigenvalue", "stabilized")
     assert context.token_x is None and context.b_field is None and context.token_bias is None and context.complement_eigenvalue is None
+    assert context.stabilized is None
     with pytest.raises(FrozenInstanceError):
         context.pooled = x.mean(1)
     values = [x, eigenvalues, basis, coords, c, action, context.coords, context.pooled,

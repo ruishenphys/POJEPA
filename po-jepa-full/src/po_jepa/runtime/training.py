@@ -420,6 +420,10 @@ def _model_config(model: POJEPA) -> dict:
     # C3：默认的 complement="none" 不进快照（C-2 及以前的检查点 model_config 逐键不变、照样能读）；方案 B 写进去，两种检查点不会互相读错
     if dynamics.get("complement") == "none":
         del dynamics["complement"]
+    # STAB：同理，默认的 0（不限谱范数、不加阻尼下限）不进快照；开了就写进去，稳定化和不稳定化的检查点不会互相读错
+    for name in ("spectral_cap", "damping_floor"):
+        if dynamics.get(name) == 0:
+            del dynamics[name]
     return _native_config(dict(projection=snapshot, graph=asdict(model.spectrum.config),
         dynamics=dynamics, integrator=asdict(model.integrator)))
 

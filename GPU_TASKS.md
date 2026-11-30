@@ -33,6 +33,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G13 | Second-order scenes in the formal-training job file (§8g): `tools/make_v8_jobs.py` now lists all 12 scenes by default, the 5 second-order scenes encoded from two frames (`<scene>~tubelet=pair`) | **Nothing to run now**: it runs with the formal training of the simulation dataset (advisor's cluster) | part of the formal training; the 5 scenes add about 70% to every stage, see §8g | formal training; `full-model` with S25b4 merged |
 | G14 | C-1-scale isolation of the double_well "moves too little" shrinkage (§8h): `po_jepa_no_consistency`, temporal-only and spatial-only consistency, two more seeds of the key cells, and a λ_t scan (×0.5, ×0.25), all 200 trajectories × 2,000 updates on double_well and van_der_pol; then action response and motion gain | **Ready once its pull request is merged**; pull only after the C-3 batch-1 remainder in that clone has finished | ~10–15 GPU-hours *(est.)*: 29 short training runs + 66 evaluation lines, ~6–8 hours on two cards | the C-1 clone (its 9 `*-200-u2000~*.yaml` calibrations, the C-1 job folders) and the G12 probes and truth files under `results-small-validation/c1-readout/` |
 | G15 | C-3 extra training with the dyadic-xavier fix (§8i): `Kfull` and `K16c` × dyadic temporal partition × Xavier-initialised `P_out`, one `po_jepa_full` per variant and scene (6 runs), with calibration, readout, modal check, G9 shrinkage check and summary (`c3-xavier` job file, 36 commands); plus sending back the batch-1 checkpoints for the `K16c` divergence analysis | **Ready once its pull request is merged**; run it **after** the C-3 batch-1 remainder (§8e) and only then pull | ~20–24 GPU-hours *(est.)*, ~11 hours on two cards | readout probes and truth files under `results-small-validation/readout/` (G4) |
+| G17 | C-3 stabilization retrain (§8k): `K16c` × dyadic + Xavier `P_out` × spectral-norm cap 1 on the nonlinear term F (`c3-stab` job file): `po_jepa_full` and `po_jepa_no_consistency` on the 3 scenes (6 runs), with calibration, equal-step comparison, readout, modal check, G9 shrinkage check and summary (34 commands). Before it, a 15-minute test of running 3 jobs per card; if the test passes, two more seeds of `po_jepa_full` and a cap-0.5 standby group follow | **Ready once its pull request is merged** | 6 runs ~27 GPU-hours *(est.)*, about 5–9 hours of wall time with 3 jobs per card; the follow-up files about 40 GPU-hours more | readout probes and truth files under `results-small-validation/readout/` (G4); for the parallel test, the `c3-xavier` clone (still at 022eda4) and its `double_well` `K16c` job folder |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
 
@@ -598,6 +599,107 @@ python $TOOL pack \
 ```
 
 About 100 files, roughly 0.3 GB *(est.)*. If a path does not exist, drop it and say which one. Do not delete or move these checkpoints afterwards.
+
+## 8k. G17: C-3 stabilization retrain (`c3-stab` job file)
+
+This one **trains** (6 runs, more if the parallel test passes). Background: `K16c` (16 modes plus the kept complement) is the main structure (Jerry, 2026-11-30), but its `po_jepa_full` diverged in C-3 batch 1 and again in G15 (dyadic + Xavier). On the returned checkpoints the cause is the nonlinear term F: the spectral norms of its linear maps grow during training (the attention value map starts at 1.9, the residual MLP reaches 2–14), one pass of the predictor amplifies its input by 1.7–5, and the consistency loss chains several passes. The fix caps the spectral norm of the five linear maps of F that read the state at `c = 1` (`--spectral-cap 1`; a map below the cap is left untouched). This retrain checks three things: no divergence, short-horizon direct prediction not worse than `po_jepa_no_consistency`, and the 12-period rollout not worse than before. The cap does not prove stability, so a run **may still diverge**: that is a result, not a hardware problem.
+
+| Setting | Value |
+|---|---|
+| Variant | `--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --spectral-cap 1` (no damping floor). Calibration files `configs/calibration/<scene>-2000-u10000~dyadic~K16c~sn1.yaml`, separate from every earlier batch |
+| Scenes | `advection_diffusion`, `double_well`, `van_der_pol`, 2,000 trajectories × 10,000 updates |
+| Conditions, seeds | `po_jepa_full` and `po_jepa_no_consistency`, seed 1703 (first job file); `po_jepa_full` seeds 1704 and 1705 (second job file, only if the parallel test passes) |
+| Results | `results-small-validation/c3/dyadic-xavier-K16c-sn1/`; the cap-0.5 standby group writes `results-small-validation/c3/dyadic-xavier-K16c-sn0.5/` |
+| New output | every validation point also writes `validations/<step>/stability.json` (spectral norms, damping range, measured amplification); read-only, it does not affect checkpoint selection |
+
+**`gradients ... non-finite` (or `nonfinite`) means the model diverged.** Rerunning the same command on another card fails at the same step with the same numbers (checked on 2026-11-26). Do not check the hardware and do not rerun: note which line and which step, and let the other jobs go on.
+
+### Step 0 (before pulling): can one card run 3 jobs at once? (~15 minutes)
+
+Each of these trainings uses about 2.3 GB of GPU memory and little GPU power, so several can share a card. This test starts 6 copies of an already finished training (the G15 `K16c` `double_well` run), 3 per card, stops them after about 500 updates and compares them with the original run. Use the clone that ran `c3-xavier`, **before** pulling (the copies must run the same code as the original).
+
+```bash
+cd $WORK/full-model/po-jepa-full          # still at 022eda4; do NOT pull yet
+CMD=$(grep -- 'run.py run --system double_well' jobs-sv-c3-xavier.txt | grep -- '--modes 16 ' | grep -- '--condition po_jepa_full ')
+T=../../tmp-parallel-test; mkdir -p $T
+for i in 1 2 3 4 5 6; do
+    CUDA_VISIBLE_DEVICES=$(( (i-1)/3 )) nohup ${CMD%% --output *} --output $T/copy$i > $T/copy$i.log 2>&1 &
+done
+until [ -n "$(find $T/copy6 -path '*updates/0520.json' 2>/dev/null)" ]; do sleep 30; done      # about 10–15 minutes; if it takes
+                                           # more than 30, press Ctrl-C, look at $T/copy6.log and send it to Jerry
+pkill -f tmp-parallel-test; sleep 5; pkill -f tmp-parallel-test
+git fetch origin full-model                # a fetch is not a pull: the working tree stays at 022eda4
+git show FETCH_HEAD:po-jepa-full/tools/parallel_test_report.py > $T/parallel_test_report.py
+python $T/parallel_test_report.py ../../results-small-validation/c3/dyadic-xavier-K16c/double_well/seed1703/po_jepa_full $T/copy?
+```
+
+The report tool is new, so the last three lines take that one file out of the new `full-model` without touching the working tree (it uses only the Python standard library and only reads the `updates/*.json` files). It prints one line per copy and a last line `RESULT: ...`. Send the printed lines to Jerry (a screenshot is fine) and keep `tmp-parallel-test/` until the pack below is made. The last line decides how the rest of this section is run:
+
+- `RESULT: PARALLEL OK`: every copy reproduced the original run exactly and each update took at most twice as long, so 3 jobs per card finish at least 1.5 times as much work per hour. Use `--per-gpu 3` below and also run the two follow-up job files.
+- `RESULT: ONE JOB PER CARD`: use `--per-gpu 1` below and run only the first job file. If any line says `DIFFERENT`, please tell Jerry.
+
+### Step 1: pull, generate and run the first job file
+
+```bash
+cd $WORK/full-model
+git fetch origin full-model
+git checkout full-model && git pull --ff-only origin full-model     # only after every job file of this clone is finished (§1)
+cd po-jepa-full
+python tools/make_small_validation_jobs.py --stage c3-stab > jobs-sv-c3-stab.txt
+python tools/run_jobs.py jobs-sv-c3-stab.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 0
+```
+
+34 commands: 3 × `calibrate`, 1 × `check` (`van_der_pol`), 6 training runs (D), 3 equal-step comparisons (D2), 12 readouts and counterfactuals (R3), 2 modal spectra (R4, `advection_diffusion`), 6 × `shrinkage_check.py` (G9), 1 summary. One training run took about 4.4 hours on its own card in G15 (191 minutes of training, 75 minutes of evaluation); the cap adds a few percent. With 3 jobs per card the 6 runs go at the same time.
+
+If a training run diverges, `run_jobs.py` goes on by itself: the other lines finish, the lines that read the diverged run (its equal-step comparison, readouts, shrinkage check) are marked as skipped, and the end of the output lists the failed and skipped lines (exit code 1). Keep the folder and log and do not rerun: a rerun does not retry a diverged training anyway (it would fail at the same step), and `--retry-failed` is not wanted here. A failure in C or C2 (calibration, check) is different: the file stops there; send the logs first.
+
+**A short status while it runs.** When the trainings have passed update 6,000 (the latest divergence so far was at update 5,927), or as soon as one fails, send Jerry a small table:
+
+```bash
+python tools/run_status.py ../../results-small-validation/c3/dyadic-xavier-K16c-sn1 --trace --output status-c3-stab.md
+```
+
+Send `status-c3-stab.md` (a few KB; the tool only reads files and can run while the trainings run). It lists each run's state, step, best validation and last gradient norm, and for unfinished or failed runs the last 1,000 updates every 100.
+
+Send back as soon as this job file is finished, **with the checkpoints** (a few MB each; `--pt-under 16` keeps `.pt` files up to 16 MB):
+
+```bash
+cd $WORK
+nvidia-smi > nvidia-smi.txt
+TOOL=full-model/po-jepa-full/tools/pack_results.py
+python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 logs-addon/jobs-sv-c3-stab \
+    full-model/po-jepa-full/configs/calibration full-model/po-jepa-full/jobs-sv-c3-stab.txt tmp-parallel-test nvidia-smi.txt \
+    --pt-under 16 --output c3-stab.pack.sqlite
+```
+
+About 0.5 GB *(est.)*. Do not wait for the follow-up files below before sending this pack.
+
+### Step 2 (only after `RESULT: PARALLEL OK`; otherwise ask Jerry first): follow-up job files
+
+They keep the cards busy while Jerry looks at the first pack. Start them right after step 1, in this order, in the same clone:
+
+```bash
+cd $WORK/full-model/po-jepa-full
+# (a) two more seeds of po_jepa_full under the same cap; reuses the calibration of step 1, same result folder
+python tools/make_small_validation_jobs.py --stage c3-stab --seeds 1704,1705 --conditions po_jepa_full --reuse-calibration \
+    > jobs-sv-c3-stab-seeds.txt
+python tools/run_jobs.py jobs-sv-c3-stab-seeds.txt --gpus 0,1 --per-gpu 3
+# (b) standby group with a tighter cap (0.5), po_jepa_full only; needed only if cap 1 still diverges, run ahead to save a round trip
+python tools/make_small_validation_jobs.py --stage c3-stab --spectral-cap 0.5 --conditions po_jepa_full > jobs-sv-c3-stab-sn0.5.txt
+python tools/run_jobs.py jobs-sv-c3-stab-sn0.5.txt --gpus 0,1 --per-gpu 3
+```
+
+(a) has 27 commands (6 training runs, no calibration), (b) has 18 (3 × `calibrate`, 1 × `check`, 3 training runs). Divergence is handled as in step 1. Send back:
+
+```bash
+cd $WORK
+python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 results-small-validation/c3/dyadic-xavier-K16c-sn0.5 \
+    logs-addon/jobs-sv-c3-stab-seeds logs-addon/jobs-sv-c3-stab-sn0.5 full-model/po-jepa-full/configs/calibration \
+    full-model/po-jepa-full/jobs-sv-c3-stab-seeds.txt full-model/po-jepa-full/jobs-sv-c3-stab-sn0.5.txt nvidia-smi.txt \
+    --pt-under 16 --output c3-stab-followup.pack.sqlite
+```
+
+**Please keep** `results-small-validation/c3/dyadic-xavier-K16c-sn1/` and `results-small-validation/c3/dyadic-xavier-K16c-sn0.5/` with their checkpoints afterwards. After this, nothing else is queued here: the formal-training baselines are not started from this section (they wait for the formal-training job file of the main structure).
 
 ## 9. What to send back
 

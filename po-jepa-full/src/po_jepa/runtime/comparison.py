@@ -591,11 +591,94 @@ def _validate_registration(condition, model, sequence, registration):
         or registration["comparison_config_sha256"] != data.cache.file_sha(ROOT/"configs/train/comparison.yaml")):
         raise ValueError("shared queries/config/consumer source differs")
 
+STABILITY_POWER_ITERATIONS = 8      # STAB：验证点上估一次 Phi 放大倍数的幂迭代次数（每次 2 个 Phi）
+STABILITY_RELATIVE_STEP = 1e-3      # 中心差分步长：相对于去均值后的输入范数
+
+def stabilization_on(model) -> bool:
+    """STAB：这个模型开了谱范数上限或阻尼下限（只有 PO-JEPA 类模型有这两项）。"""
+    return isinstance(model, POJEPA) and (model.dynamics.config.spectral_cap > 0 or model.dynamics.config.damping_floor > 0)
+
+def _spectral_norm(weight) -> float:
+    return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
+
+def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
+    """STAB：逐样本估一次完整 Phi_tau 对输入 Z 的放大倍数 |J d|/|d|（J = dPhi/dZ，中心差分 + 幂迭代的主方向）。
+
+    只读、无梯度；初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。这是论文 Lipschitz 假设里
+    e^{L tau} 的实测下界（幂迭代给的是主特征方向上的放大，不大于最大奇异值）。"""
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    direction = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
+    norm = lambda value: value.flatten(1).norm(dim=1).clamp_min(1e-30)[:, None, None]
+    direction = direction/norm(direction)
+    step = STABILITY_RELATIVE_STEP*norm(raw-raw.mean(dim=(1, 2), keepdim=True))
+    gain = None
+    with torch.no_grad():
+        for _ in range(iterations):
+            difference = (model(raw+step*direction, controls, duration, grid)-model(raw-step*direction, controls, duration, grid))/(2*step)
+            gain = difference.flatten(1).norm(dim=1)
+            direction = difference/norm(difference)
+    gain = gain.detach().to(device="cpu", dtype=torch.float64)
+    if not torch.isfinite(gain).all():
+        raise ValueError("nonfinite power-iteration gain")
+    return gain
+
+def stability_snapshot(model, features, device):
+    """STAB：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
+
+    内容：被限的五个映射原来的最大奇异值 sigma、实际缩放 scale、缩放后独立重算的谱范数；不限的 P_in、P_out、
+    动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计和每个时长的
+    Phi 放大倍数。观测本身出错（例如模型已经跑飞）只记 error，不让训练因为观测而失败。"""
+    dynamics = model.dynamics
+    started = time.perf_counter()
+    record = dict(schema="stability_snapshot_v1", spectral_cap=dynamics.config.spectral_cap,
+                  damping_floor=dynamics.config.damping_floor)
+    modes = {m: m.training for m in model.modules()}
+    try:
+        model.eval()
+        with torch.no_grad():
+            from po_jepa.dynamics import SILU_LIPSCHITZ, STABILIZED_MAPS
+            maps = dynamics.stabilized_maps()
+            record.update(maps=list(STABILIZED_MAPS), sigma=[_spectral_norm(w) for w in maps])
+            weights = dynamics.stabilized_weights()
+            if weights is not None:
+                cap = dynamics.config.spectral_cap
+                record.update(scale=weights.scale.detach().cpu().tolist(),
+                              effective_sigma=[_spectral_norm(w) for w in (weights.query, weights.key, weights.value,
+                                                                           weights.residual_in[:, :128], weights.residual_out)],
+                              frozen_attention_lipschitz_bound=cap+SILU_LIPSCHITZ*cap*cap)
+            record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
+                ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
+                ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, torch.nn.Linear)}
+            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in (1., 2., 4., 8.)]
+            windows = data.load_windows(features, rows, split="validation", device=str(device))
+            raw = torch.cat([w.inputs.raw_z for w in windows])
+            controls = data.stack_controls([w.inputs.controls for w in windows])
+            duration = torch.cat([w.inputs.duration for w in windows])
+            grid = windows[0].inputs.grid
+            coefficients = model.prepare_query(raw, grid).dynamics.coefficients
+            gamma, omega = coefficients.gamma.detach().cpu().double(), coefficients.omega.detach().cpu().double()
+            record.update(queries=[asdict(q) for q in rows],
+                          gamma=dict(min=gamma.min().item(), median=gamma.median().item(), max=gamma.max().item()),
+                          omega_abs_max=omega.abs().max().item(),
+                          power_gain=power_gain(model, raw, controls, duration, grid).tolist(),
+                          power_gain_iterations=STABILITY_POWER_ITERATIONS)
+    except Exception as error:   # 只读观测：出错记下来，训练照常
+        record["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    return record
+
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
     if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
         raise ValueError("nonfinite/negative validation future distance")
+    if stabilization_on(model):   # STAB：只读观测，和选点无关（默认变体不写这个文件）
+        identity = check._parameter_identity(model)
+        data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
+        if check._parameter_identity(model) != identity:
+            raise ValueError("stability snapshot changed parameters or gradients")
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)

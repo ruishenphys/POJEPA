@@ -180,6 +180,9 @@ def variant_label(variant) -> str:
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         label += f"-K{modes}"+("c" if complement == "shared" else "")
+    # STAB：谱范数上限、阻尼下限再接 -sn1、-gf0.05（和结果目录名一致）
+    cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
+    label += (f"-sn{cap}" if cap != "none" else "")+(f"-gf{floor}" if floor != "0" else "")
     return label
 
 

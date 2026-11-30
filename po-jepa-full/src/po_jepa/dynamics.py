@@ -20,6 +20,21 @@ lambda_perp = 被截掉的特征值的均值（spectral.SpectralResult.complemen
 积分状态把 R 的 N 行接在 C 的 K 行后面，形状 [B,K+N,64]，R 行的阻尼旋转块是 A_perp 广播，所以积分器、指数欧拉步
 都不用改，只改右端。A_perp 对 token 轴是常数（只作用在通道对上），与 P_perp 对易，R 每一步都留在正交补里。
 complement="none"（默认）完全不建 R：没有 P_perp[B+F]、没有 A_perp，F 只看 Psi C，与以前逐位相同。
+
+STAB（2026-11-30，Jerry 定“最小稳定化”，新口径；只接 token 模式）：
+spectral_cap = c > 0 时，F 里读状态 (Y, X) 的五个线性映射各自换成
+    W_bar = W · c / max(sigma_max(W), c)        （sigma_max(W) <= c 时 W_bar = W 逐位不变，否则 sigma_max(W_bar) = c）
+五个映射是 token_q、token_k（读 [Y,X]，128→32）、token_v（读 Y，64→64）、逐 token 残差第一层的状态列 W1[:, :128]
+（读 [Y,X]；后面 m 列读动作，不限）和第二层 W2（64→64）。偏置、动作驱动 B(X)a、相对位置偏置、A 的条件网络、
+P_in / P_out 都不限。参数、初始化、随机数消耗都不变，只是前向用 W_bar；sigma_max 每次建上下文（每次 Phi）重算一次，
+梯度穿过 sigma_max（d sigma = u^T dW v，u、v 是最大奇异向量，在 CPU float64 上无梯度求出）。
+含义：注意力权重冻结时，F 对 (Y, X) 的 Lipschitz 常数 <= c + 1.1·c·c（1.1 是 SiLU 导数的上界 1.0999）。
+它只约束 F 这一项放大来源，不是论文 Lipschitz 假设在 Z 空间成立的证明。没被约束的有：注意力权重对状态的依赖
+（top-r 选择在排序边界上不连续）；A(lambda, g) 和 B(X)a 经起点上下文 g、X 对输入的依赖；原始特征到图谱
+(Psi, lambda) 的敏感度（停梯度不消除前向的敏感度）；P_in / P_out。实测（2026-11-30，发散前后的检查点）加上限后
+一次 Phi 对输入的放大仍有 1.05–2.0，其中约三分之一到一半来自 A 对 g 的依赖。
+damping_floor = gamma_min > 0 时 gamma = gamma_min + softplus(raw_gamma)（默认 0 = 论文原式 gamma = softplus）。
+两项默认都是 0：不建任何新张量，前向、参数、随机数、检查点与以前逐位相同。
 """
 
 from dataclasses import dataclass
@@ -29,6 +44,7 @@ from typing import Literal
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional
 
 from .actions import (ActionSegments, action_at, clip_action_segments,
                       next_step_schedule, validate_action_segments)
@@ -57,11 +73,21 @@ class DynamicsConfig:
     forcing_space: str = "modal"
     # C3：补空间。"none"（默认）= 现模型；"shared" = 方案 B，补空间场 R 整体保留，用 A(lambda_perp,g) 演化（见模块说明）。只接 token 模式
     complement: str = "none"
+    # STAB：F 里读状态的五个线性映射的谱范数上限 c（0 = 不限，现模型；见模块说明）。只接 token 模式
+    spectral_cap: float = 0.0
+    # STAB：阻尼下限 gamma_min（周期^-1；0 = 不加，gamma = softplus(raw)）
+    damping_floor: float = 0.0
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
         if self.forcing_space not in ("modal", "token"):
             raise ValueError("forcing_space must be 'modal' or 'token'")
+        for name in ("spectral_cap", "damping_floor"):
+            value = getattr(self, name)
+            if type(value) is not float or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative float (0 turns it off)")
+        if self.spectral_cap > 0 and self.forcing_space != "token":
+            raise ValueError("spectral_cap requires forcing_space 'token' (it caps the token-space maps of F)")
         if type(self.complement) is not str or self.complement not in ("none", "shared"):
             raise ValueError("complement must be 'none' or 'shared'")
         if self.complement == "shared" and self.forcing_space != "token":
@@ -203,6 +229,29 @@ class SparseAttentionResult:
 
 
 @dataclass(frozen=True)
+class StabilizedWeights:
+    """STAB：一次查询里 F 实际用的五个权重（W_bar，保留到参数的梯度）和它们原来的最大奇异值。
+
+    query/key [32,128]、value [64,64]、residual_in [64,128+m]（只有前 128 列被缩放，动作列原样）、residual_out [64,64]，
+    与参数同设备 float32。sigma [5] 为同设备 float64 无梯度，顺序同 STABILIZED_MAPS；scale [5] = c/max(sigma,c)。
+    """
+
+    query: Tensor
+    key: Tensor
+    value: Tensor
+    residual_in: Tensor
+    residual_out: Tensor
+    sigma: Tensor
+    scale: Tensor
+
+
+# STAB：被限谱范数的五个映射的名字（日志、诊断用），顺序固定
+STABILIZED_MAPS = ("token_q", "token_k", "token_v", "token_residual_net.0[:, :128]", "token_residual_net.2")
+# SiLU 导数的上界（x·sigmoid(x) 的导数最大值 1.0998…），只用于文档和诊断里的 Lipschitz 上界
+SILU_LIPSCHITZ = 1.1
+
+
+@dataclass(frozen=True)
 class DynamicsContext:
     """一次完整查询固定的起点上下文，不跨优化步缓存。
 
@@ -226,6 +275,8 @@ class DynamicsContext:
     # 仅 complement="shared"：lambda_perp [B]，模型 float32 无梯度。有它时积分状态是 [B,K+N,64]（C 行后接 R 行），
     # coefficients 的 gamma/omega/A 也是 K+N 行（后 N 行是 A(lambda_perp,g) 的广播）
     complement_eigenvalue: Tensor | None = None
+    # 仅 spectral_cap > 0：这次查询用的 W_bar（见 StabilizedWeights）；默认 None，F 直接用参数
+    stabilized: StabilizedWeights | None = None
 
 
 @dataclass(frozen=True)
@@ -489,6 +540,8 @@ class ModalDynamics(nn.Module):
         for name in ("raw_gamma", "gamma", "omega"):
             if getattr(context.coefficients, name).shape != (batch, rows, 32):
                 raise ValueError(f"context {name} must have shape [B,K,32] (K+N rows with the complement)")
+        if (self.config.spectral_cap > 0) != isinstance(context.stabilized, StabilizedWeights):
+            raise ValueError("the context carries stabilized weights exactly when spectral_cap > 0")
 
     @property
     def complement_mode(self) -> bool:
@@ -533,7 +586,8 @@ class ModalDynamics(nn.Module):
             ConditionedCoefficients(*(pick(getattr(fixed, name)) for name in
                 ("raw_gamma", "gamma", "omega", "a_blocks", "b_matrix"))),
             pick(context.spectral_bias), pick(context.spatial_bias),
-            pick(context.token_x), pick(context.b_field), context.token_bias, pick(context.complement_eigenvalue))
+            pick(context.token_x), pick(context.b_field), context.token_bias, pick(context.complement_eigenvalue),
+            context.stabilized)
 
     def token_forcing(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> RHSResult:
         """token 模式右端：free=Ac，linear=Psi^T(B(X)a)，interaction=self.nonlinear（Psi^T F(Y,X,a)）。
@@ -566,17 +620,74 @@ class ModalDynamics(nn.Module):
         x = context.token_x
         field = self.token_field(coefficients, context)                          # Y [B,N,64]（补空间时含 R）
         joint = torch.cat((field, x), dim=-1)
-        query, key, value = self.token_q(joint), self.token_k(joint), self.token_v(field)
+        tokens = field.shape[1]
+        residual_input = torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1)
+        weights = context.stabilized
+        if weights is None:
+            query, key, value = self.token_q(joint), self.token_k(joint), self.token_v(field)
+            residual = self.token_residual_net(residual_input)
+        else:
+            # STAB：同一个 F，线性映射换成 W_bar（偏置、激活、动作列不变）
+            query, key = functional.linear(joint, weights.query), functional.linear(joint, weights.key)
+            value = functional.linear(field, weights.value)
+            first, second = self.token_residual_net[0], self.token_residual_net[2]
+            residual = functional.linear(functional.silu(functional.linear(residual_input, weights.residual_in, first.bias)),
+                                         weights.residual_out, second.bias)
         scores = torch.bmm(query, key.transpose(1, 2))/math.sqrt(self.config.query_dim)
         total = scores+context.token_bias
         attention = self.sparse_attention(total, value)
-        tokens = field.shape[1]
-        residual = self.token_residual_net(torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1))
         nonlinear = self.project_token_forcing(attention.aggregate+residual, context)
         if nonlinear.dtype != torch.float32 or not torch.isfinite(nonlinear).all():
             raise ValueError("nonlinear contribution must be finite float32")
         return NonlinearResult(ContentTerms(query, key, value, scores), torch.zeros_like(scores),
                                context.token_bias.expand_as(scores), total, attention, residual, nonlinear)
+
+    def stabilized_maps(self) -> tuple:
+        """STAB：被限谱范数的五个映射（参数的视图，顺序同 STABILIZED_MAPS）。残差第一层只取读状态的前 128 列。"""
+        if not self.token_mode:
+            raise ValueError("the stabilized maps exist only in token mode")
+        return (self.token_q.weight, self.token_k.weight, self.token_v.weight,
+                self.token_residual_net[0].weight[:, :128], self.token_residual_net[2].weight)
+
+    def stabilized_weights(self) -> StabilizedWeights | None:
+        """STAB：spectral_cap = c > 0 时算这次查询用的 W_bar = W · c/max(sigma_max(W), c)；c = 0 返回 None。
+
+        最大奇异向量 u、v 无梯度求出：五个矩阵零填充成 [5,64,128]（零填充不改奇异值）一次搬到 CPU float64，
+        u 是 W W^T 最大特征值的特征向量（eigh），v = W^T u / |W^T u|。sigma = u^T W v 在参数设备上按 float64 重算并
+        保留梯度（sigma 对 u、v 的一阶变分为 0，所以梯度就是 u v^T，数值误差是 u、v 误差的二阶量）。
+        sigma <= c 时 scale = c/c = 1.0，W·1.0 与 W 逐位相同且梯度不经过 sigma；不建缓存，参数每步都变。
+        """
+        cap = self.config.spectral_cap
+        if cap == 0:
+            return None
+        maps = self.stabilized_maps()
+        device = maps[0].device
+        with torch.no_grad():
+            padded = torch.zeros((len(maps), 64, 128), dtype=torch.float32, device=device)
+            for index, weight in enumerate(maps):
+                if weight.ndim != 2 or weight.shape[0] > 64 or weight.shape[1] > 128 or weight.dtype != torch.float32:
+                    raise ValueError("stabilized maps must be float32 matrices within [64,128]")
+                padded[index, :weight.shape[0], :weight.shape[1]] = weight
+            padded = padded.to(device="cpu", dtype=torch.float64)
+            if not torch.isfinite(padded).all():
+                raise ValueError("stabilized maps must be finite")
+            left = torch.linalg.eigh(padded @ padded.transpose(1, 2)).eigenvectors[:, :, -1]            # [5,64]
+            right = torch.einsum("brc,br->bc", padded, left)                                             # W^T u [5,128]
+            right = right/right.norm(dim=1, keepdim=True).clamp_min(torch.finfo(torch.float64).tiny)   # 零矩阵时 v = 0、sigma = 0
+            left, right = left.to(device), right.to(device)
+        sigmas, scales = [], []
+        for index, weight in enumerate(maps):
+            rows, columns = weight.shape
+            sigma = torch.dot(left[index, :rows], weight.to(torch.float64) @ right[index, :columns])
+            sigmas.append(sigma.detach())
+            scales.append(cap/torch.clamp(sigma, min=cap))                                # sigma <= c 时恰为 1.0
+        effective = [weight*scale.to(torch.float32) for weight, scale in zip(maps, scales)]
+        first = self.token_residual_net[0].weight
+        residual_in = torch.cat((effective[3], first[:, 128:]), dim=1)
+        sigma, scale = torch.stack(sigmas), torch.stack([value.detach() for value in scales])
+        if not torch.isfinite(sigma).all() or (sigma < 0).any() or any(not torch.isfinite(value).all() for value in effective):
+            raise ValueError("stabilized weights must be finite with non-negative singular values")
+        return StabilizedWeights(effective[0], effective[1], effective[2], residual_in, effective[4], sigma, scale)
 
     def prepare_context(
         self, x: Tensor, eigenvalues: Tensor, basis: Tensor, coords: Tensor,
@@ -627,7 +738,8 @@ class ModalDynamics(nn.Module):
             conditioned = ConditionedCoefficients(*fields, None)
             b_field = self.token_b_net(x).reshape(*x.shape[:2], 64, self.config.action_dim)
             context = DynamicsContext(eigenvalues, basis, coords_model, pooled, conditioned, None, None,
-                                      x, b_field, self._token_pair_bias(coords_model), complement_eigenvalue)
+                                      x, b_field, self._token_pair_bias(coords_model), complement_eigenvalue,
+                                      self.stabilized_weights())
             self._validate_context(context)
             return context
         conditioned = self.condition(eigenvalues, pooled)
@@ -1091,7 +1203,8 @@ class ModalDynamics(nn.Module):
         输入同模型有限 float32，lambda [B,K] 无梯度、g [B,64] 保留梯度。
         gamma=softplus(raw_gamma)>=0，omega 有符号，A=[[-gamma,-omega],
         [omega,-gamma]]，率单位周期^-1。保留干路/双头图，不调用 B 头；
-        极负 raw 导致 gamma 下溢为0合法，不加阻尼下限。
+        极负 raw 导致 gamma 下溢为0合法；默认不加阻尼下限（STAB：config.damping_floor > 0 时
+        gamma = damping_floor + softplus(raw_gamma)，见 _free_from_features）。
         """
         features = self._condition_features(eigenvalues, pooled)
         return self._free_from_features(features)
@@ -1105,6 +1218,8 @@ class ModalDynamics(nn.Module):
         _validate_model_tensor(features, self.omega_head, "omega head features")
         raw_gamma = self.gamma_head(features)
         gamma = torch.nn.functional.softplus(raw_gamma)
+        if self.config.damping_floor > 0:   # STAB：gamma >= gamma_min；默认 0 时不做这一步，数值逐位不变
+            gamma = gamma+self.config.damping_floor
         omega = self.omega_head(features)
         a_blocks = torch.stack((torch.stack((-gamma, -omega), dim=-1),
                                 torch.stack((omega, -gamma), dim=-1)), dim=-2)

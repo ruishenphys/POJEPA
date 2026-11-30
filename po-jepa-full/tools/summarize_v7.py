@@ -277,6 +277,9 @@ def _variant_suffix(job):
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
+    # STAB：谱范数上限、阻尼下限，和 runtime.checks.stabilization_suffix 同一写法
+    cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
+    suffix += (f"~sn{cap}" if cap != "none" else "")+(f"~gf{floor}" if floor != "0" else "")
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
     suffix += "".join(f"~{tag}{variant[key]}" for key, tag in (("time_weight_scale", "lt"), ("space_weight_scale", "ls"))
                       if variant.get(key, "1") != "1")
