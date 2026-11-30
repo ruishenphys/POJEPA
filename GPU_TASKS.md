@@ -609,6 +609,7 @@ Question: the paper's claim is that predicting a far time in segments works bett
 | `direct:T=t` | one direct prediction Φ_t (same as the main evaluation) |
 | `raw:b=…:T=t` | t/b calls of Φ_b, each restarted from the previous raw prediction (b = 1 is the v7.1 unit rollout) |
 | `carry:b=…:T=t` | PO-JEPA only: same segments, but each one starts from the previous segment's latent token field instead of decoding it to features and reading it back; the graph and the context are rebuilt at each segment |
+| `carryz:b=…:T=t` | PO-JEPA only: as `carry`, but the context is still built from the decoded prediction (only the state is carried) |
 | `frozen:b=…:T=t`, `frozen_gap` | PO-JEPA only: state and context both carried; must equal `direct` (self-check, `frozen_gap` ≈ 1e-6) |
 
 t ∈ {8, 12, 16, 24, 32, 48, 64}, b ∈ {8, 4, 2, 1}. Nothing is trained and no training or evaluation code changes (`src/` is untouched); every line uses `--cross-version` because the jobs were trained on older commits.
