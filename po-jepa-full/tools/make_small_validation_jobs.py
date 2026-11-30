@@ -41,6 +41,8 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       #   3b（明显更差，3 条）= “只开互逆不开上限”的 full。
       # 第一批的 full × 3、第二批的 TF 6 条、第一批互逆根的标定和第一波里同一上限的命令逐字相同、结果写到同一目录，
       #   run_jobs 会当成已完成跳过（所以第一批实际新跑 15 条、第二批 10 条）。
+      # 第一批分两段：先跑“只开上限”full × 3 和互逆 no_cons × 3（B1-D，加同步数对照 B1-D2 和汇总 B1-G），回传后初判互逆留不留，
+      #   再跑 2×2 剩下的 9 条（B1-D3）。第一波两个上限都失败时，等 Jerry 期间可以先出 --batches CO --cap c（只开上限 3 条）。
       # c3-supp 必须写 --batches 和 --cap。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
@@ -474,9 +476,12 @@ def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seed
 
 
 # ---------- 统一补训 c3-supp（INV + STAB + SEG，2026-11-30）----------
-# 批号（统一方案 §5）：W = 第一波（定上限用，单独一份任务文件）；1、2 必跑；第三批看第一批结果二选一：3a = 分段真值有竞争力
+# 批号（统一方案 §4.2、§5）：W = 第一波（定上限用，单独一份任务文件）；CO = 第一波两个上限都失败时，等 Jerry 期间先跑的
+# “只开上限”full × 3（单独一份文件，命令和第一批里的逐字相同）；1、2 必跑，第一批先跑“只开上限”和互逆 no_cons 6 条（初判关卡），
+# 再跑 2×2 剩下的 9 条；第三批看第一批结果二选一：3a = 分段真值有竞争力
 # （-st1 加种子、TF + 真值），3b = 明显更差（只在卡空着时跑“只开互逆”）。1、2、3a、3b 的上限按第一波定下的 c 出（--cap c）。
-SUPP_BATCHES = ("W", "1", "2", "3a", "3b")
+SUPP_BATCHES = ("W", "CO", "1", "2", "3a", "3b")
+SUPP_ALONE = ("W", "CO")        # 各自单独一份任务文件：W = 第一波；CO = 第一波两个上限都失败、等 Jerry 时先跑的“只开上限”3 条
 SUPP_CAPS = ("1", "0.5")        # 第一波固定有 1，0.5 要 Jerry 同意加跑；其余各批二选一
 SUPP_OUT = f"{OUT}/c3-supp"     # 统一补训的结果根都在这个目录下（各变体一个子目录）
 SUPP_DW_VDP = ("double_well", "van_der_pol")
@@ -521,10 +526,12 @@ def supp_cells(batch, caps):
         return [(supp_main(c), "po_jepa_full", (SEED,), SCENES) for c in caps]+[tf]
     (cap,) = caps
     main, main_st = supp_main(cap), supp_main(cap, True)
-    if batch == "1":
-        return [(main, "po_jepa_no_consistency", (SEED,), SCENES), (main, "po_jepa_space_only", (SEED,), SCENES),
-                (main, "po_jepa_full", (SEED,), SCENES), (main_st, "po_jepa_space_only", (SEED,), SCENES), (main_st, "po_jepa_full", (SEED,), SCENES),
-                (supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES)]
+    if batch == "CO":
+        return [(supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES)]
+    if batch == "1":     # 前 9 条是初判关卡那一组（full × 3 是第一波的，会跳过），后 9 条是 2×2 剩下的格；supp_lines 在第 9 条处分段
+        return [(main, "po_jepa_full", (SEED,), SCENES), (supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES),
+                (main, "po_jepa_no_consistency", (SEED,), SCENES), (main, "po_jepa_space_only", (SEED,), SCENES),
+                (main_st, "po_jepa_space_only", (SEED,), SCENES), (main_st, "po_jepa_full", (SEED,), SCENES)]
     if batch == "2":
         return [(main, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), (main, "po_jepa_no_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), tf]
     if batch == "3a":
@@ -545,9 +552,9 @@ def supp_lines(batches, caps):
         raise ValueError(f"--batches 只能是不重复的 {', '.join(SUPP_BATCHES)}")
     if not caps or not set(caps) <= set(SUPP_CAPS) or len(set(caps)) != len(caps):
         raise ValueError(f"--cap 只能是 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
+    if set(SUPP_ALONE) & set(batches) and len(batches) != 1:
+        raise ValueError("W（第一波）和 CO（只开上限 3 条）各自单独出一份任务文件，不和其他批号一起写")
     if "W" in batches:
-        if batches != ("W",):
-            raise ValueError("第一波（W）单独出一份任务文件：上限要等第一波跑完才定，其余各批再用 --cap 出")
         if "1" not in caps:
             raise ValueError("第一波必须有上限 1（0.5 是 Jerry 同意加跑的对照）：--cap 1 或 --cap 1,0.5")
         caps = tuple(sorted(caps, key=SUPP_CAPS.index))       # 先 1 后 0.5：后加 0.5 重新生成时，上限 1 的命令序号不变
@@ -564,6 +571,11 @@ def supp_lines(batches, caps):
                  f"{' 和 '.join(caps)} 的 po_jepa_full × 3 场景（种子 1703），另加和上限无关的 TF+一致性 6 条。",
                  "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。上限按统一方案 §4.1 的规则定，定下后再出其余各批。",
                  "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
+    elif batches == ("CO",):
+        lines = [f"# 统一补训：第一波两个上限都失败、等 Jerry 期间先跑的“只开上限不开互逆”po_jepa_full × 3 场景（上限 {caps[0]}，种子 1703）；"
+                 f"K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0。命令和第一批里的逐字相同，之后出第一批时会跳过。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
+                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成。"]
     else:
         lines = [f"# 统一补训（第 {'、'.join(batches)} 批，上限 {caps[0]}）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
                  f"Jerry 2026-11-30 定的方案一（读入读出互逆 b）加最小稳定化（F 谱范数上限 {caps[0]}，按第一波定下）；"
@@ -576,7 +588,7 @@ def supp_lines(batches, caps):
     def flags_of(variant):
         return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_flags(*variant)
     for batch in batches:
-        part = "W" if batch == "W" else f"B{batch}"
+        part = batch if batch in SUPP_ALONE else f"B{batch}"
         cells = supp_cells(batch, caps)
         bases = list(dict.fromkeys((v[0], v[1], False) for v, *_ in cells if not isinstance(v, str)))
         bases = [v for v in bases if v not in calibrated and not (v == supp_main(caps[0]) and batch not in ("W", "1"))]
@@ -591,10 +603,16 @@ def supp_lines(batches, caps):
                              f"--features-root {feats(CHECK_SCENE, n)} --device cuda:0 --output {supp_root(*v)}/check")
                 calibrated.add(v)
         jobs = [(v, c, seed, sc) for v, c, seeds, scenes in cells for sc in scenes for seed in seeds]
-        lines.append(f"# ===== {part}-D 训练+评测（GPU，{len(jobs)} 条，互不依赖）=====")
-        for v, c, seed, sc in jobs:
-            lines.append(f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags_of(v)} "
-                         f"--features-root {feats(sc, n)} --device cuda:0 --output {root_of(v)}/{sc}/seed{seed}/{c}")
+        def run_line(v, c, seed, sc):
+            return (f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags_of(v)} "
+                    f"--features-root {feats(sc, n)} --device cuda:0 --output {root_of(v)}/{sc}/seed{seed}/{c}")
+        gate = 9 if batch == "1" else len(jobs)     # 第一批：前 9 条（含第一波已跑的 full × 3）一段，跑完先回传、初判互逆留不留
+        if batch == "1":
+            lines.append(f"# ===== {part}-D 训练+评测（GPU，{gate} 条，互不依赖）：初判关卡那一组 = 互逆 full × 3（第一波已跑，跳过）、"
+                         "只开上限 full × 3、互逆 no_cons × 3；这一段和后面的 D2、G 跑完后先回传状态表和 summary-B1-gate =====")
+        else:
+            lines.append(f"# ===== {part}-D 训练+评测（GPU，{len(jobs)} 条，互不依赖）=====")
+        lines += [run_line(*job) for job in jobs[:gate]]
         trained = {(v, c, seed, sc) for v, c, seed, sc in jobs}
         pairs = [(v, seed, sc) for v, c, seed, sc in jobs if c == "po_jepa_no_consistency" and (v, "po_jepa_full", seed, sc) in trained]
         if pairs:
@@ -605,6 +623,14 @@ def supp_lines(batches, caps):
                              f"{flags_of(v)} --training-run {root}/{sc}/seed{seed}/po_jepa_no_consistency "
                              f"--limit-run {root}/{sc}/seed{seed}/po_jepa_full --features-root {feats(sc, n)} --device cuda:0 "
                              f"--output {root}/equal-step/{sc}/seed{seed}/po_jepa_no_consistency")
+        if batch == "1":
+            gate_roots = list(dict.fromkeys(root_of(v) for v, *_ in jobs[:gate]))
+            lines.append(f"# ===== {part}-G 初判关卡的汇总（CPU，{len(gate_roots)} 条）：互逆根和只开上限根各出一份 summary-B1-gate，"
+                         "回传后由 Jerry 决定互逆条目还跑不跑（统一方案 §5）=====")
+            lines += [f"python tools/summarize_v7.py --results {r} --output {r}/summary-{part}-gate" for r in gate_roots]
+            lines.append(f"# ===== {part}-D3 训练+评测（GPU，{len(jobs)-gate} 条，互不依赖）：2×2 剩下的格 = 互逆 space_only、"
+                         "space_only + 分段真值、full + 分段真值 =====")
+            lines += [run_line(*job) for job in jobs[gate:]]
         p1 = (supp_main(caps[0]), supp_main(caps[0], True))
         read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in p1 and sc in SUPP_DW_VDP]
         if read:   # 读出和收缩检查只覆盖 P1 的 DW、VdP（统一方案 §5）
@@ -670,7 +696,7 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp"), required=True)
-    p.add_argument("--batches", help="c3-supp 必须给：W（第一波，单独一份文件），或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
+    p.add_argument("--batches", help="c3-supp 必须给：W（第一波）或 CO（只开上限 3 条），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给：F 的谱范数上限。第一波写 1 或 1,0.5；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
     p.add_argument("--temporal-partition", choices=PARTITIONS, help="c2 必须给：C-1 定下的时间一致性切分")

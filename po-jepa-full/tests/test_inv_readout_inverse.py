@@ -812,11 +812,13 @@ def test_c3_supp_sections_and_counts(tmp_path):
     assert both[0]["commands"][:4] == one[0]["commands"] and both[1]["commands"][:3] == one[1]["commands"][:3]
     assert both[1]["commands"][6:] == one[1]["commands"][3:]
     for cap in jobs.SUPP_CAPS:
-        first = [("B1-C", 8), ("B1-D", 18), ("B1-D2", 3), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3), ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
+        first = [("B1-C", 8), ("B1-D", 9), ("B1-D2", 3), ("B1-G", 2), ("B1-D3", 9), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3),
+                 ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
         assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("1", "2"), (cap,)))] == first
         assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(ALL_A, (cap,)))] == first+[("B3a-D", 11), ("B3a-E", 2)]
         assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("3b", "1"), (cap,)))] == \
-            first[:6]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
+            first[:8]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
+        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("CO",), (cap,)))] == [("CO-C", 4), ("CO-D", 3), ("CO-E", 1)]
         # 带上后一批重新生成时，前面批次的命令逐字不变（run_jobs 按段名、序号、命令哈希记完成，会跳过）
         assert supp(ALL_A, (cap,))[3:len(supp(("1", "2"), (cap,)))] == supp(("1", "2"), (cap,))[3:]
 
@@ -888,6 +890,31 @@ def test_c3_supp_wave_lines_are_the_same_commands_as_the_later_batches():
         assert not any(invb(other) in l for l in rest)          # 其余各批只用定下的那个上限
 
 
+def test_c3_supp_batch_1_runs_the_gate_group_first():
+    """统一方案 §5：第一批先跑“只开上限”full × 3 和互逆 no_cons × 3（加第一波已跑的互逆 full × 3，跳过），同步数对照和
+    gate 汇总排在 2×2 剩下 9 条之前；CO（两个上限都失败时先跑的只开上限 3 条）和第一批里的命令逐字相同。"""
+    for cap in jobs.SUPP_CAPS:
+        sections = {s["name"]: s["commands"] for s in __import__("run_jobs").parse_sections(_tmp_jobs(supp(("1",), (cap,))))}
+        names = list(sections)
+        assert names.index("B1-D") < names.index("B1-D2") < names.index("B1-G") < names.index("B1-D3") < names.index("B1-R3")
+        gate = {cells_of(sections["B1-D"])[1][i] for i in range(9)}
+        assert gate == (expect(invb(cap), "po_jepa_full", S1703) | expect(cap_only(cap), "po_jepa_full", S1703)
+                        | expect(invb(cap), "po_jepa_no_consistency", S1703))
+        assert set(cells_of(sections["B1-D3"])[1]) == (expect(invb(cap), "po_jepa_space_only", S1703)
+                                                       | expect(invb(cap, True), "po_jepa_space_only", S1703) | expect(invb(cap, True), "po_jepa_full", S1703))
+        assert [arg(shlex.split(l), "--output") for l in sections["B1-G"]] == [f"{invb(cap)}/summary-B1-gate", f"{cap_only(cap)}/summary-B1-gate"]
+        co = [l for l in supp(("CO",), (cap,)) if l.startswith("python run.py")]
+        assert len(co) == 7 and set(co) <= set(supp(("1",), (cap,)))
+        assert all(cap_only(cap)+"/" in l for l in co)
+
+
+def _tmp_jobs(lines):
+    import tempfile
+    path = Path(tempfile.mkdtemp())/"jobs.txt"
+    path.write_text("\n".join(lines)+"\n", encoding="utf-8")
+    return path
+
+
 def test_c3_supp_calibration_equal_step_and_tool_lines():
     for cap in jobs.SUPP_CAPS:
         lines = supp(ALL_A, (cap,))
@@ -908,7 +935,7 @@ def test_c3_supp_calibration_equal_step_and_tool_lines():
         assert {arg(a, "--job").split("/")[-3] for a in tools} == {"double_well", "van_der_pol"}
         assert {arg(a, "--job").rsplit("/", 1)[1] for a in tools} == {"po_jepa_full", "po_jepa_space_only", "po_jepa_no_consistency"}
         summaries = [arg(a, "--output") for a in python if "summarize_v7.py" in a[1]]
-        assert len(summaries) == len(set(summaries)) == 7
+        assert len(summaries) == len(set(summaries)) == 9      # 7 个批末汇总 + 第一批初判关卡的 2 个
         old = {arg(shlex.split(l), "--output") for stage, kw in (("c3-stab", {}), ("c3-xavier", {}), ("c3", dict(batch=1)))
                for l in jobs.job_lines(stage, **kw) if l.startswith("python ")}
         mine = {arg(a, "--output") for a in python}
@@ -953,6 +980,8 @@ def test_c3_supp_options_are_checked(capsys):
                  ["--stage", "c3-supp", "--batches", "1,2", "--cap", "1,0.5"], ["--stage", "c3-supp", "--batches", "1,2", "--cap", "2"],
                  ["--stage", "c3-supp", "--batches", "1,2", "--cap", ""], ["--stage", "c3-supp", "--batches", "W", "--cap", "0.5"],
                  ["--stage", "c3-supp", "--batches", "W,1", "--cap", "1"], ["--stage", "c3-supp", "--batches", "W", "--cap", "1,1"],
+                 ["--stage", "c3-supp", "--batches", "CO,1", "--cap", "1"], ["--stage", "c3-supp", "--batches", "W,CO", "--cap", "1"],
+                 ["--stage", "c3-supp", "--batches", "CO", "--cap", "1,0.5"],
                  ["--stage", "c3-stab", "--batches", "1"], ["--stage", "c3-stab", "--cap", "1"],
                  ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--spectral-cap", "1"],
                  ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--seeds", "1704"]):
