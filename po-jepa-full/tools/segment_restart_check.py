@@ -22,6 +22,7 @@ s^2 = losses.input_scale of the trajectory's start feature Z_0, one s for the wh
 | theory:direct:T, theory:<mode>:b=b:T | error against z*_T in that norm, mode in raw (every model), carry, carryz (PO-JEPA) |
 | gap:<mode>:b=b:T | ||segmented prediction - direct:T||, so theory:direct <= gap + theory:<mode> holds per trajectory |
 | eta:b=b:i=i | one-segment error from the true state: ||Phi_b(z*(t_{i-1})) - z*(t_i)||, t_i = i b, for every segment of a chain |
+| restart_state:b=b | PO-JEPA only, latent space: ||X_1 - Y_tau|| / ||Y_tau - Y_0|| after the first Phi_b (X_1 = P_in of the decoded prediction, Y_0/Y_tau the synthesized start/end fields); how far a raw restart misreads the state, relative to how far the state moved |
 
 The report keeps every trajectory's values (rows), their means, and their median and 90th percentile (quantiles).
 
@@ -192,6 +193,24 @@ def carry_chain(model, raw, controls, block, n, grid, *, context="state"):
     return outs
 
 
+def restart_state_ratio(model, raw, controls, block, grid):
+    """Raw restart after the first segment, in latent space: ||X_1 - Y_tau|| / ||Y_tau - Y_0||.
+
+    Y_0, Y_tau: synthesized start and end fields of the first Phi_b call; X_1 = P_in(Z_1) is what a raw restart reads
+    back from the decoded prediction Z_1. 0 when P_in inverts the readout on this field; float64 norms."""
+    import torch
+    from po_jepa.runtime.addon import d4
+    piece = d4.pieces(controls, (block,))[0]
+    with torch.no_grad():
+        query = model.prepare_query(raw, grid)
+        result = model.dynamics.integrate_segments(query.initial_coefficients, piece, query.dynamics,
+                                                   duration=_cycles(block), config=model.integrator)
+        y0 = model.synthesize(query.initial_coefficients, query)
+        y = model.synthesize(result.final, query)
+        x1 = model.project_in(_readout(model, raw, y0, y))
+    return float((x1-y).double().norm())/max(float((y-y0).double().norm()), 1e-30)
+
+
 def frozen_chain(model, raw, controls, block, n, grid):
     """State and context both passed on (integrate_internal_continuation on the start query): equals direct prediction."""
     from po_jepa.runtime.addon import d4
@@ -223,6 +242,8 @@ def value_names(times, blocks, pojepa):
             names += [f"theory:{mode}:b={b:g}:T={t:g}", f"gap:{mode}:b={b:g}:T={t:g}"]
     for b, n in runs.items():
         names += [f"eta:b={b:g}:i={i}" for i in range(1, n+1)]
+    if pojepa:
+        names += [f"restart_state:b={b:g}" for b in runs]
     return tuple(names)
 
 
@@ -292,6 +313,9 @@ def trajectory_values(model, windows, config, times, blocks, segments):
                 values[f"gap:{mode}:b={b:g}:T={t:g}"] = theory(prediction, direct[t])
         for (b, i), window in segments.items():
             values[f"eta:b={b:g}:i={i}"] = theory(d4.direct_prediction(model, window)[0], window.target.raw_z)
+        if pojepa:
+            for b in runs:
+                values[f"restart_state:b={b:g}"] = restart_state_ratio(model, raw, controls, b, grid)
     order = value_names(times, blocks, pojepa)
     values = {k: values[k] for k in order}
     bad = [k for k, v in values.items() if type(v) is not float or not math.isfinite(v)]
@@ -460,7 +484,8 @@ def main(argv=None):
                                    frozen_gap="||frozen - direct|| / ||direct||", distance="comparison.jepa_distance per_sample",
                                    theory="Section 5 norm ||x - y||_F / (sqrt(N E) s), s^2 = losses.input_scale(Z_0) of the trajectory start, on the 1408-d features",
                                    gap="theory norm of (segmented prediction - direct:T)",
-                                   eta="theory norm of Phi_b(z*(t_{i-1})) - z*(t_i), segment i of length b started from the true feature, s from Z_0"),
+                                   eta="theory norm of Phi_b(z*(t_{i-1})) - z*(t_i), segment i of length b started from the true feature, s from Z_0",
+                                   restart_state="||P_in(Z_1) - Y_tau|| / ||Y_tau - Y_0|| after the first Phi_b (latent fields, L2)"),
                   means=means, quantiles=spread, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     a.output.parent.mkdir(parents=True, exist_ok=True)

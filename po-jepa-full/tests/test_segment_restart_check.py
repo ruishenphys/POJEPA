@@ -461,3 +461,25 @@ def test_quantiles():
     q = src.quantiles(rows, ("a",))
     assert q == dict(a=dict(median=3., p90=pytest.approx(4.6)))
     assert src.quantiles([], ("a",)) == {}
+
+
+@pytest.mark.parametrize("kind", ["K16", "K16c"])
+def test_restart_state_ratio_by_hand(kind):
+    """统一方案 UP1 第 3 点：raw 重启读回的状态和潜在终态之差，相对这一段状态走过的距离。"""
+    times, blocks = (8., H), (8., 4.)
+    model, ws = model_of(kind), windows(times)
+    values = src.trajectory_values(model, ws, config(), times, blocks, segments(times, blocks))
+    full = ws[H].inputs
+    for b in (8., 4.):
+        piece = d4.pieces(full.controls, (b,))[0]
+        with torch.no_grad():
+            q = model.prepare_query(full.raw_z, GRID)
+            y0 = model.synthesize(q.initial_coefficients, q)
+            y = model.synthesize(model.dynamics.integrate_segments(q.initial_coefficients, piece, q.dynamics,
+                                                                   duration=src._cycles(b), config=model.integrator).final, q)
+            z1 = src.raw_chain(model, full.raw_z, full.controls, b, 2, GRID)[0]       # raw 链第一段的输出
+            x1 = model.project_in(z1)
+        want = float((x1-y).double().norm()/(y-y0).double().norm())
+        assert values[f"restart_state:b={b:g}"] == pytest.approx(want, rel=1e-5)
+        assert values[f"restart_state:b={b:g}"] > 1e-3        # 随机权重下 P_in 不是读出的逆
+    # 小模型 E=32 < 64，W_in W_out 不可能是恒等，所以这里不核“互逆时为 0”；互逆实现合入后在它自己的测试里核。
