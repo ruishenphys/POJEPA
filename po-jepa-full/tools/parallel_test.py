@@ -410,13 +410,31 @@ def stability_lines(root, stop_step):
         for key in ("power_gain", "jacobian_gain"):
             if isinstance(record.get(key), list):
                 parts.append(f"{key} "+"/".join(f"{v:.3g}" for v in record[key]))
+        if record.get("jacobian_gain_converged") is False:
+            parts.append(f"jacobian_gain stopped at the step limit ({record.get('jacobian_gain_iterations')} steps)")
         parts += [f"{key}: {str(record[key])[:160]}" for key in ("error", "power_gain_error", "jacobian_gain_error") if record.get(key)]
+        problem = any(record.get(key) for key in ("error", "power_gain_error", "jacobian_gain_error"))
+        bounded = record.get("bounded_expansion")
+        if isinstance(bounded, dict):     # BE：潜在增益对 e^{L_tot τ}、图谱单独一项、各项出错
+            if isinstance(bounded.get("latent_gain"), list):
+                parts.append("latent_gain "+"/".join(f"{v:.3g}" for v in bounded["latent_gain"])
+                             + (" of bound "+"/".join(f"{v:.3g}" for v in bounded["latent_bound"]) if isinstance(bounded.get("latent_bound"), list) else "")
+                             + f" ({bounded.get('latent_gain_stop_reason', '?')}, {bounded.get('latent_gain_iterations', '?')} steps)")
+            if bounded.get("latent_bound_exceeded"):
+                parts.append("LATENT GAIN EXCEEDS THE BOUND (should not happen: implementation or measurement error)")
+            if bounded.get("graph_flagged"):
+                parts.append("graph-only response "+"/".join(f"{v:.3g}" for v in bounded.get("graph_response", []))+" above 10%")
+            errors = [key for key in bounded if key.endswith("_error")]
+            parts += [f"bounded_expansion.{key}: {str(bounded[key])[:160]}" for key in errors]
+            problem = problem or bool(errors)
+            flagged = bool(bounded.get("latent_bound_exceeded")) or bool(bounded.get("graph_flagged"))
+        else:
+            flagged = False
         if isinstance(record.get("seconds"), (int, float)):
             parts.append(f"{record['seconds']:.1f} s")
-        problem = any(record.get(key) for key in ("error", "power_gain_error", "jacobian_gain_error"))
-        lines.append(("NOTE: " if problem else "")+f"stability snapshot at update {int(path.parent.name)}: "+"; ".join(parts)
+        lines.append(("NOTE: " if problem or flagged else "")+f"stability snapshot at update {int(path.parent.name)}: "+"; ".join(parts)
                      + (". Part of the snapshot could not be measured; training is not affected. Please send this output." if problem
-                        else ""))
+                        else ". Flagged above; training is not affected. Please send this output." if flagged else ""))
     return lines
 
 

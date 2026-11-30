@@ -543,3 +543,29 @@ def test_bad_arguments_start_nothing(tmp_path, monkeypatch, capsys):
         assert tool.main(["run", str(jobs), *options, "--dir", str(tmp_path/"test"), *extra]) == tool.FAILED
         assert text in capsys.readouterr().out and not (tmp_path/"test").exists()
     assert tool.main(["report", "--dir", str(tmp_path/"test")]) == tool.FAILED
+
+
+def test_bounded_expansion_snapshot_lines(tmp_path):
+    """BE：stability.json 里 bounded_expansion 一节的潜在增益、界、停的原因各占一段；超界或图谱一项超过 10% 时带 NOTE；
+    那一节里某项量不出来也带 NOTE。"""
+    plan = write_all(tmp_path)
+    base = tmp_path/"solo1"/"run"/"job"/"training"/"po_jepa_full"/"validations"
+    good = dict(latent_gain=[1.0123, 1.1], latent_bound=[1.568, 2.46], latent_gain_stop_reason="residual", latent_gain_iterations=24,
+                latent_bound_exceeded=False, graph_flagged=False, graph_response=[1e-4, 2e-4])
+    for step, record in ((0, dict(jacobian_gain=[1.01, 1.2], jacobian_gain_converged=True, bounded_expansion=good, seconds=3.)),
+                         (10, dict(jacobian_gain=[1.01], jacobian_gain_converged=False, jacobian_gain_iterations=150,
+                                   bounded_expansion=dict(good, latent_bound_exceeded=True, graph_flagged=True, graph_response=[.2]))),
+                         (5, dict(bounded_expansion=dict(latent_gain_error="RuntimeError: boom")))):
+        (base/f"{step:04d}").mkdir(parents=True)
+        (base/f"{step:04d}"/"stability.json").write_text(json.dumps(record))
+    lines, code = tool.build_report(plan)
+    assert code == tool.OK
+    snapshot = [l for l in lines if "stability snapshot" in l]
+    assert snapshot[0] == ("stability snapshot at update 0: jacobian_gain 1.01/1.2; latent_gain 1.01/1.1 of bound 1.57/2.46 "
+                           "(residual, 24 steps); 3.0 s")
+    assert snapshot[2].startswith("NOTE: stability snapshot at update 10: jacobian_gain 1.01; jacobian_gain stopped at the step limit "
+                                  "(150 steps); latent_gain") and "LATENT GAIN EXCEEDS THE BOUND" in snapshot[2]
+    assert "graph-only response 0.2 above 10%" in snapshot[2] and snapshot[2].endswith("Flagged above; training is not affected. "
+                                                                                          "Please send this output.")
+    assert snapshot[1] == ("NOTE: stability snapshot at update 5: bounded_expansion.latent_gain_error: RuntimeError: boom. Part of the "
+                           "snapshot could not be measured; training is not affected. Please send this output.")

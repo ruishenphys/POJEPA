@@ -349,11 +349,14 @@ def test_restart_is_lossless(mode):
 
 # ---------- 6. 估计器（稳定化线程、设计线程 2026-11-30 的核对） ----------
 
-def linear_map(singular_values, n=512, seed=3):
+def linear_map(singular_values, n=512, seed=3, tail=None):
+    """已知谱的线性映射：给定的前几个奇异值，其余都是 1（tail 给出时换成 tail[0] 到 tail[1] 的等差数列）。"""
     generator = torch.Generator().manual_seed(seed)
     u, _ = torch.linalg.qr(torch.randn(n, n, generator=generator, dtype=torch.float64))
     v, _ = torch.linalg.qr(torch.randn(n, n, generator=generator, dtype=torch.float64))
-    s = torch.cat((torch.tensor(singular_values, dtype=torch.float64), torch.ones(n-len(singular_values), dtype=torch.float64)))
+    rest = (torch.ones(n-len(singular_values), dtype=torch.float64) if tail is None
+            else torch.linspace(*tail, n-len(singular_values), dtype=torch.float64))
+    s = torch.cat((torch.tensor(singular_values, dtype=torch.float64), rest))
     return ((u*s)@v.T).float()
 
 
@@ -658,3 +661,19 @@ def test_wb_and_wbc_lines_are_accepted_and_refuse_a_polluted_environment(tmp_pat
             entry.main(argv[2:])
         assert error.value.code == 2
     assert {arg(a, "--bounded-expansion") for a in argvs} == {"be", "bec", "off"}
+
+
+def test_lanczos_residual_matches_the_independent_one():
+    """记录的相对残差 = |Jᵀx − σ̂y|/σ̂（y 是返回的右 Ritz 向量，x = Jy/σ̂），对照独立算出的；步数不够时报 limit、不算收敛。"""
+    matrix = linear_map([1.0554, 1.0396, 1.0342], tail=(1.03, .3))     # 尾部连续：Krylov 子空间不会几步就满
+    function = lambda x: (x.reshape(x.shape[0], -1)@matrix.T).reshape(x.shape)
+    base = torch.zeros(2, 16, 32)
+    for steps in (6, 12):
+        details = {}
+        gain, vector = comparison._jacobian_lanczos(function, base, steps, details)
+        y = vector.reshape(2, -1).double()
+        x = y@matrix.double().T/gain[:, None]
+        independent = (x@matrix.double()-gain[:, None]*y).norm(dim=1)/gain
+        assert details["relative_residual"] == pytest.approx(independent.tolist(), rel=1e-3, abs=1e-7)
+        assert min(details["relative_residual"]) > 1e-4 and details["stop_reason"] == "limit" and not details["converged"]
+        assert details["iterations"] == steps and gain.max().item() < 1.0554
