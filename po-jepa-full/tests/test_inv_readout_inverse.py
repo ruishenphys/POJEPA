@@ -543,7 +543,8 @@ def test_transformer_consistency_takes_the_same_segment_term():
 # ---------- 7. 协议、标定文件名、变体记录 ----------
 
 ENVS = (checks.PARTITION_ENV, checks.READOUT_INIT_ENV, checks.MODES_ENV, checks.COMPLEMENT_ENV, checks.SPECTRAL_CAP_ENV,
-        checks.DAMPING_FLOOR_ENV, checks.READOUT_INVERSE_ENV, checks.SEGMENT_TRUTH_ENV, checks.TIME_SCALE_ENV, checks.SPACE_SCALE_ENV)
+        checks.DAMPING_FLOOR_ENV, checks.READOUT_INVERSE_ENV, checks.SEGMENT_TRUTH_ENV, checks.TIME_SCALE_ENV, checks.SPACE_SCALE_ENV,
+        checks.BOUNDED_EXPANSION_ENV)
 
 
 @pytest.fixture
@@ -659,10 +660,10 @@ def test_suffix_and_labels_agree_between_runtime_summaries_and_job_table():
         assert summary._variant_suffix(dict(variant=variant)) == "~dyadic~K16c"+suffix+st
         assert small.variant_label(variant) == label
     for v in (*(f(c) for c in jobs.SUPP_CAPS for f in (jobs.supp_main, lambda c: jobs.supp_main(c, True), jobs.supp_cap_only)),
-              jobs.SUPP_INV_ONLY):
-        inverse, cap, segment = v
+              jobs.SUPP_INV_ONLY, jobs.SUPP_BE, jobs.SUPP_BEC):
+        inverse, cap, segment, bounded = v
         variant = dict(base, **({"readout_inverse": inverse} if inverse != "off" else {}), **({"spectral_cap": cap} if cap != "none" else {}),
-                       **({"segment_truth": "1"} if segment else {}))
+                       **({"segment_truth": "1"} if segment else {}), **({"bounded_expansion": bounded} if bounded != "off" else {}))
         assert jobs.supp_root(*v).rsplit("/", 1)[1] == small.variant_label(variant)
     scaled = dict(base, spectral_cap="1", readout_inverse="b", segment_truth="1", time_weight_scale="0.5")
     assert summary._variant_suffix(dict(variant=scaled)) == "~dyadic~K16c~sn1~invb~st1~lt0.5"
@@ -964,18 +965,20 @@ def plan_table(cap):
 
 
 SWITCHES = ("--temporal-partition", "--readout-init", "--modes", "--complement", "--time-weight-scale", "--space-weight-scale",
-            "--spectral-cap", "--damping-floor", "--readout-inverse", "--segment-truth")
+            "--spectral-cap", "--damping-floor", "--readout-inverse", "--segment-truth", "--bounded-expansion")
 # 每个开关一个和任务表里所有取值都不同、又能通过 run.py 选项校验的值（模拟机器上残留的环境变量）
 POLLUTION = dict(PO_JEPA_TEMPORAL_PARTITION="bisection", PO_JEPA_MODES="32", PO_JEPA_TIME_WEIGHT_SCALE="0.5",
-                 PO_JEPA_SPACE_WEIGHT_SCALE="0.25", PO_JEPA_SPECTRAL_CAP="2", PO_JEPA_DAMPING_FLOOR="0.05", PO_JEPA_READOUT_INVERSE="a")
+                 PO_JEPA_SPACE_WEIGHT_SCALE="0.25", PO_JEPA_SPECTRAL_CAP="2", PO_JEPA_DAMPING_FLOOR="0.05", PO_JEPA_READOUT_INVERSE="a",
+                 PO_JEPA_BOUNDED_EXPANSION="bec")
 
 
 def check_run_flags(runs):
     for a in runs:
         root = arg(a, "--output").rsplit("/", 3)[0]
         assert arg(a, "--trajectories") == "2000" and arg(a, "--updates") == "10000" and arg(a, "--temporal-partition") == "dyadic"
-        # INV-fix1（Codex INV1 第 2 条）：十个变体开关全部写出，关着的也写
+        # INV-fix1（Codex INV1 第 2 条）：变体开关全部写出，关着的也写（BE 起 11 个）
         assert all(a.count(flag) == 1 for flag in SWITCHES), a
+        assert arg(a, "--bounded-expansion") == "off"           # 这几批都不开限放大结构；WB/WBc 在 test_be_bounded_expansion
         assert arg(a, "--segment-truth") == ("1" if root.endswith("-st1") else "0")
         assert (arg(a, "--time-weight-scale"), arg(a, "--space-weight-scale"), arg(a, "--damping-floor")) == ("1", "1", "0")
         if root.startswith(TF):

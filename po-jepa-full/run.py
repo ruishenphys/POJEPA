@@ -48,6 +48,8 @@ def main(argv=None):
     # SEG（2026-11-30 统一方案）：分段真值监督 β（0 = 不加）；和 G14 缩放一样不另标定
     parser.add_argument('--segment-truth',choices=('0','1'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')
     parser.add_argument('--readout-inverse',choices=('off','a','b'),help='INV：读入读出互逆 W_in W_out = I（默认 off；a = W_in = Uᵀ、W_out = U；b = 带尺度 S 和自由读出 G）；设 PO_JEPA_READOUT_INVERSE')
+    # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
+    parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -92,7 +94,8 @@ def main(argv=None):
                             ('--spectral-cap','PO_JEPA_SPECTRAL_CAP',args.spectral_cap),
                             ('--damping-floor','PO_JEPA_DAMPING_FLOOR',args.damping_floor),
                             ('--readout-inverse','PO_JEPA_READOUT_INVERSE',args.readout_inverse),
-                            ('--segment-truth','PO_JEPA_SEGMENT_TRUTH',args.segment_truth)):
+                            ('--segment-truth','PO_JEPA_SEGMENT_TRUTH',args.segment_truth),
+                            ('--bounded-expansion','PO_JEPA_BOUNDED_EXPANSION',args.bounded_expansion)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -108,6 +111,12 @@ def main(argv=None):
             parser.error(f'{args.command} 不收分段真值监督（--segment-truth 或 PO_JEPA_SEGMENT_TRUTH）：λ 沿用同一变体不加这一项时的标定；同步数对照两边用同一份预登记，配不上')
         if args.condition not in (None,'po_jepa_full','po_jepa_space_only','transformer_consistency'):
             parser.error('分段真值监督只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；检查 --segment-truth 和 PO_JEPA_SEGMENT_TRUTH')
+    # BE：按最终传给子进程的环境判断；只建 PO-JEPA 动力学的条件，补跑标定和 check-addon 会建 TF（子进程里建模型时还会再拦一次）
+    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off':
+        if args.command in ('calibrate-addon','check-addon'):
+            parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup'):
+            parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

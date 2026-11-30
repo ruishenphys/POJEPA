@@ -115,6 +115,19 @@ READOUT_INVERSES = ("off", "a", "b")
 SEGMENT_TRUTH_ENV = "PO_JEPA_SEGMENT_TRUTH"
 SEGMENT_TRUTHS = ("0", "1")
 SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_consistency")
+# BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md`；进不进补训等 Jerry 的卡）：限放大结构，
+# off（默认）/ be（连接只按相对位置）/ bec（打分加有界的内容项）。默认 off 时变体 dict 里没有这个键，以前的 job.json、预登记、
+# 标定文件名、检查点逐键不变。它改模型的前向和参数，所以进标定文件名（~be / ~bec，接在 ~inv<x> 后面），要重新标定 λ。
+# 只接 K16c/K32c/K64c（complement shared）、读入读出互逆 a/b，和谱范数上限、阻尼下限互斥（BE 自带固定上限和 γ₀）。
+# 只建 PO-JEPA 动力学的条件能用（BOUNDED_EXPANSION_CONDITIONS）；TF、Koopman、AC、identity、fixed_fourier 不受这个开关影响，
+# 开着它建这些条件会报错，免得结果写进名不副实的 ~be 目录。
+BOUNDED_EXPANSION_ENV = "PO_JEPA_BOUNDED_EXPANSION"
+BOUNDED_EXPANSIONS = ("off", "be", "bec")
+BOUNDED_EXPANSION_STRUCTURE = dict(be="position", bec="content")   # 环境变量取值 → DynamicsConfig.bounded_expansion
+BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only",
+                                "po_jepa_rollout_sup")
+# 仿真场景模型侧动作的欧氏模长上界：控制协议的物理范围 [−0.5, 0.5]²、scale 1、offset 0（runtime.cache.SIMULATION_CONTROL_SPEC）。
+# BE 的 B 通路上限 c_B = action_path_budget / 这个数；积分时动作超出它直接报错（dynamics.token_forcing）
 
 def v7_variant() -> dict:
     """S28b：当前 v7 变体 dict(temporal_partition, readout_init)，取自两个环境变量，不设取默认（二等分、Xavier）。
@@ -172,9 +185,23 @@ def v7_variant() -> dict:
         raise ValueError(f"{SEGMENT_TRUTH_ENV} must be one of {SEGMENT_TRUTHS}")
     if segment != "0":
         variant["segment_truth"] = segment
+    # BE：限放大结构，只在不是 off 时进 dict；适用范围在这里就核，免得建模型时才报
+    bounded = os.environ.get(BOUNDED_EXPANSION_ENV, "off")
+    if bounded not in BOUNDED_EXPANSIONS:
+        raise ValueError(f"{BOUNDED_EXPANSION_ENV} must be one of {BOUNDED_EXPANSIONS}")
+    if bounded != "off":
+        if complement != "shared":
+            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} needs {COMPLEMENT_ENV}=shared (K16c/K32c/K64c)")
+        if inverse == "off":
+            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} needs the readout inverse ({READOUT_INVERSE_ENV}=a or b)")
+        if cap != "none" or floor != "0":
+            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} carries its own fixed caps and damping γ₀: "
+                             f"{SPECTRAL_CAP_ENV} must be none and {DAMPING_FLOOR_ENV} must be 0")
+        variant["bounded_expansion"] = bounded
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
-                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV} "
+                         "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
@@ -182,12 +209,18 @@ def variant_suffix(variant: dict) -> str:
     C3：再接空间部分，K 改了加 ~K32 / ~K64 / ~Kfull，补空间再加 c（~K16c、~K32c、~K64c）。
     G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。
     STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。
-    INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix），放在最后。"""
+    INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix）。
+    BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix），放在最后。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)
+    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)
+
+def bounded_expansion_suffix(variant: dict) -> str:
+    """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。"""
+    bounded = variant.get("bounded_expansion", "off")
+    return f"~{bounded}" if bounded != "off" else ""
 
 def readout_inverse_suffix(variant: dict) -> str:
     """INV：读入读出互逆的后缀（标定文件名、汇总分组同一写法）：~inva、~invb，默认 off 为空。"""
@@ -222,10 +255,19 @@ def require_segment_truth_allowed(condition: str, what: str = "") -> None:
         raise ValueError(f"分段真值监督（{SEGMENT_TRUTH_ENV}=1）下不能用于{target}：只用于 {', '.join(SEGMENT_TRUTH_CONDITIONS)}；"
                          "标定、补跑标定和同步数对照都不收（λ 沿用同一变体不加这一项时的标定）")
 
+def require_bounded_expansion_allowed(condition: str | None) -> None:
+    """BE：限放大结构下只有建 PO-JEPA 动力学的条件（BOUNDED_EXPANSION_CONDITIONS）能建模型；condition=None（标定类命令）由各入口
+    自己决定（run.py calibrate 要按新结构重新标定，所以放行；补跑标定、check-addon 建 TF 时会在这里报错）。"""
+    if condition is not None and "bounded_expansion" in v7_variant() and condition not in BOUNDED_EXPANSION_CONDITIONS:
+        raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
+                         f"~be 目录；只用于 {', '.join(BOUNDED_EXPANSION_CONDITIONS)}")
+
 def require_variant_allowed(condition: str, what: str = "") -> None:
-    """G14 权重缩放和 SEG 分段真值监督两种“只改目标式、沿用同一变体标定”的开关，一起核条件（各入口只调这一个）。"""
+    """G14 权重缩放和 SEG 分段真值监督两种“只改目标式、沿用同一变体标定”的开关，一起核条件（各入口只调这一个）；
+    BE 限放大结构只核条件（标定类命令放行）。"""
     require_weight_scale_allowed(condition, what)
     require_segment_truth_allowed(condition, what)
+    require_bounded_expansion_allowed(condition)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -308,6 +350,14 @@ def load_protocol() -> dict:
             if "segment_truth" in variant:
                 # SEG：只改损失的这一个键（v4.yaml 里默认 0.0）
                 merged = _merge_v4(merged, dict(loss=dict(segment_truth_weight=float(variant["segment_truth"]))))
+            if "bounded_expansion" in variant:
+                # BE：结构和动作上界两个键（L、c_B·|a|_max、β_max 用 DynamicsConfig 的默认值，检查点快照里写全）
+                if merged["model"]["dynamics"].get("forcing_space") != "token" or merged["model"]["dynamics"].get("complement") != "shared":
+                    raise ValueError("bounded expansion needs the token-space dynamics with complement 'shared'")
+                from po_jepa.actions import model_action_norm_bound
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(
+                    bounded_expansion=BOUNDED_EXPANSION_STRUCTURE[variant["bounded_expansion"]],
+                    action_norm_bound=model_action_norm_bound(data.cache.SIMULATION_CONTROL_SPEC)))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)

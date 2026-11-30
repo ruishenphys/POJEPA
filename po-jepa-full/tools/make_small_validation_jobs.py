@@ -480,8 +480,14 @@ def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seed
 # “只开上限”full × 3（单独一份文件，命令和第一批里的逐字相同）；1、2 必跑，第一批先跑“只开上限”和互逆 no_cons 6 条（初判关卡），
 # 再跑 2×2 剩下的 9 条；第三批看第一批结果二选一：3a = 分段真值有竞争力
 # （-st1 加种子、TF + 真值），3b = 明显更差（只在卡空着时跑“只开互逆”）。1、2、3a、3b 的上限按第一波定下的 c 出（--cap c）。
-SUPP_BATCHES = ("W", "CO", "1", "2", "3a", "3b")
-SUPP_ALONE = ("W", "CO")        # 各自单独一份任务文件：W = 第一波；CO = 第一波两个上限都失败、等 Jerry 时先跑的“只开上限”3 条
+# BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md` §6；用哪一套等 Jerry 的卡）：
+# WB = 新第一波：限放大结构 BE（互逆 b + ~be）的 full × 3 场景，加“互逆 + 上限 1、不带 BE”的 full × 3 场景作对照（和 W 的上限 1
+# 那 3 条逐字相同），加和结构无关的 TF+一致性 6 条（和 W 的逐字相同）；WBc = 第二波：BE-c（互逆 b + ~bec，β_max = 2）的 full × 3
+# 场景，作“连接看不看内容”的消融。两者都单独一份任务文件。第一波之后各批（1、2、3a、3b）的主结构换成 BE 要等第一波按设计文档
+# §6 的规则判完，另出（这里还是互逆 + 上限 c 的写法）。
+SUPP_BATCHES = ("W", "CO", "WB", "WBc", "1", "2", "3a", "3b")
+SUPP_ALONE = ("W", "CO", "WB", "WBc")   # 各自单独一份任务文件：W = 第一波；CO = 第一波两个上限都失败、等 Jerry 时先跑的“只开上限”3 条；
+                                        # WB、WBc = 限放大结构的第一波、第二波
 SUPP_CAPS = ("1", "0.5")        # 第一波固定有 1，0.5 要 Jerry 同意加跑；其余各批二选一
 SUPP_OUT = f"{OUT}/c3-supp"     # 统一补训的结果根都在这个目录下（各变体一个子目录）
 SUPP_DW_VDP = ("double_well", "van_der_pol")
@@ -493,42 +499,50 @@ SUPP_EXTRA_SEEDS = (1704, 1705)
 # 同名环境变量，省略就可能被机器上残留的 PO_JEPA_* 改成别的变体、写进名不副实的目录；写全后环境变量和参数不同，run.py 在
 # 启动前就报错。TF 对照的结构默认值（K = 16 截断、不保留补空间）也写明。
 SUPP_TF_FLAGS = ("--temporal-partition dyadic --readout-init zero --modes 16 --complement none --time-weight-scale 1 "
-                 "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse off")
-SUPP_INV_ONLY = ("b", "none", False)
+                 "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse off --bounded-expansion off")
+SUPP_INV_ONLY = ("b", "none", False, "off")
+# BE：限放大结构的两个变体（互逆 b，不开谱上限：BE 自带固定上限，两者互斥）
+SUPP_BE = ("b", "none", False, "be")
+SUPP_BEC = ("b", "none", False, "bec")
 
 
 def supp_main(cap, segment=False):
-    """主变体：互逆 b + 上限 cap；segment=True 是同变体加分段真值。"""
-    return ("b", cap, segment)
+    """主变体：互逆 b + 上限 cap；segment=True 是同变体加分段真值。变体是 (inverse, cap, segment, bounded)。"""
+    return ("b", cap, segment, "off")
 
 
 def supp_cap_only(cap):
     """“只开上限不开互逆”。"""
-    return ("off", cap, False)
+    return ("off", cap, False, "off")
 
 
-def supp_root(inverse, cap, segment) -> str:
-    """PO-JEPA 补训的结果根：c3-supp/dyadic-<invb | xavier>-K16c[-sn<c>][-st1]（目录名和 summarize_small_validation.variant_label
-    同一写法；互逆时 P_out 不再是独立的 Xavier 初始化，第二段写 invb）。放在 c3-supp/ 下：“只开上限”的根名和 c3-stab 的
-    c3/dyadic-xavier-K16c-sn1 相同，同放 c3/ 会和 c3-stab 已经写下的目录（标定、第 0 步的测速）混在一起。"""
+def supp_root(inverse, cap, segment, bounded="off") -> str:
+    """PO-JEPA 补训的结果根：c3-supp/dyadic-<invb | xavier>-K16c[-sn<c>][-be | -bec][-st1]（目录名和
+    summarize_small_validation.variant_label 同一写法；互逆时 P_out 不再是独立的 Xavier 初始化，第二段写 invb）。放在 c3-supp/ 下：
+    “只开上限”的根名和 c3-stab 的 c3/dyadic-xavier-K16c-sn1 相同，同放 c3/ 会和 c3-stab 已经写下的目录（标定、第 0 步的测速）混在一起。"""
     return (f"{SUPP_OUT}/dyadic-{'inv'+inverse if inverse != 'off' else 'xavier'}-K16c"
-            + (f"-sn{cap}" if cap != "none" else "")+("-st1" if segment else ""))
+            + (f"-sn{cap}" if cap != "none" else "")+(f"-{bounded}" if bounded != "off" else "")+("-st1" if segment else ""))
 
 
-def supp_flags(inverse, cap, segment) -> str:
-    """同一结果根的 run.py 变体参数，十个开关全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。互逆时 --readout-init 仍写
+def supp_flags(inverse, cap, segment, bounded="off") -> str:
+    """同一结果根的 run.py 变体参数，十一个开关全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。互逆时 --readout-init 仍写
     xavier（默认值，不进变体后缀；P_out 由互逆参数化给出，这个开关不起作用）。"""
     return ("--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --time-weight-scale 1 "
             f"--space-weight-scale 1 --spectral-cap {cap} --damping-floor 0 --readout-inverse {inverse} "
-            f"--segment-truth {1 if segment else 0}")
+            f"--segment-truth {1 if segment else 0} --bounded-expansion {bounded}")
 
 
 def supp_cells(batch, caps):
-    """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment) 或 "tf" / "tf-st1"（TF 对照）。
-    caps：第一波是一到两个上限（先 1 后 0.5），其余各批是定下的那一个。TF 的命令和上限无关，第一波和第二批逐字相同。"""
+    """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment, bounded) 或 "tf" / "tf-st1"（TF 对照）。
+    caps：第一波是一到两个上限（先 1 后 0.5），其余各批是定下的那一个；WB 是对照的上限 1，WBc 不用。
+    TF 的命令和上限、结构无关，第一波（W、WB）和第二批逐字相同。"""
     tf = ("tf", "transformer_consistency", (SEED, *SUPP_EXTRA_SEEDS), SUPP_DW_VDP)
     if batch == "W":     # PO-JEPA 排在前面：run_jobs 按段内顺序（同优先级）派卡，2 卡 × 3 时 6 条 PO-JEPA 先占满
         return [(supp_main(c), "po_jepa_full", (SEED,), SCENES) for c in caps]+[tf]
+    if batch == "WB":    # BE 排最前，然后是对照（互逆 + 上限 1，和 W 的那 3 条逐字相同），再是 TF
+        return [(SUPP_BE, "po_jepa_full", (SEED,), SCENES), (supp_main("1"), "po_jepa_full", (SEED,), SCENES), tf]
+    if batch == "WBc":
+        return [(SUPP_BEC, "po_jepa_full", (SEED,), SCENES)]
     (cap,) = caps
     main, main_st = supp_main(cap), supp_main(cap, True)
     if batch == "CO":
@@ -555,11 +569,19 @@ def supp_lines(batches, caps):
     batches, caps = tuple(batches), tuple(caps)
     if not batches or not set(batches) <= set(SUPP_BATCHES) or len(set(batches)) != len(batches):
         raise ValueError(f"--batches 只能是不重复的 {', '.join(SUPP_BATCHES)}")
-    if not caps or not set(caps) <= set(SUPP_CAPS) or len(set(caps)) != len(caps):
-        raise ValueError(f"--cap 只能是 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
     if set(SUPP_ALONE) & set(batches) and len(batches) != 1:
-        raise ValueError("W（第一波）和 CO（只开上限 3 条）各自单独出一份任务文件，不和其他批号一起写")
-    if "W" in batches:
+        raise ValueError("W（第一波）、CO（只开上限 3 条）、WB、WBc（限放大结构的第一、二波）各自单独出一份任务文件，不和其他批号一起写")
+    if batches == ("WBc",):
+        if caps:
+            raise ValueError("WBc（BE-c 的 3 条）不用谱上限：不写 --cap")
+    elif not caps or not set(caps) <= set(SUPP_CAPS) or len(set(caps)) != len(caps):
+        raise ValueError(f"--cap 只能是 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
+    if batches == ("WBc",):
+        pass
+    elif batches == ("WB",):
+        if caps != ("1",):
+            raise ValueError("WB（限放大结构的第一波）的对照是“互逆 + 上限 1、不带 BE”：--cap 1")
+    elif "W" in batches:
         if "1" not in caps:
             raise ValueError("第一波必须有上限 1（0.5 是 Jerry 同意加跑的对照）：--cap 1 或 --cap 1,0.5")
         caps = tuple(sorted(caps, key=SUPP_CAPS.index))       # 先 1 后 0.5：后加 0.5 重新生成时，上限 1 的命令序号不变
@@ -577,6 +599,19 @@ def supp_lines(batches, caps):
                  "# 不管 Jerry 最后定哪种结构都要跑（采用限放大结构时它们是对照，否则是主结构的第一批）；跑完等 Jerry 给下一步，不自己往下出。",
                  "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
                  "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
+    elif batches == ("WB",):
+        lines = [f"# 统一补训第一波（限放大结构版，设计文档 §6）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加"
+                 "限放大结构 BE（注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值）的 po_jepa_full × 3 场景，"
+                 "对照是互逆 b 加 F 谱范数上限 1、不带 BE 的 po_jepa_full × 3 场景（种子 1703），另加和结构无关的 TF+一致性 6 条。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。BE 的 stability.json 里 bounded_expansion 一节"
+                 "的 latent_bound_exceeded 是 true 时按命题不该发生，回传时标出来。",
+                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"
+                 "对照和 TF 的命令和第一波 W 的逐字相同，W 跑过的会跳过。"]
+    elif batches == ("WBc",):
+        lines = [f"# 统一补训第二波（限放大结构版，设计文档 §6）：BE-c（打分加有界的内容项，β_max = 2）的 po_jepa_full × 3 场景（种子 1703），"
+                 f"K16c、多段切分、{n} 条 × {updates} 步、读入读出互逆 b、不开谱上限；作“连接看不看内容”的消融。",
+                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
+                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成。"]
     elif batches == ("CO",):
         lines = [f"# 统一补训：第一波两个上限都失败、等 Jerry 期间先跑的“只开上限不开互逆”po_jepa_full × 3 场景（上限 {caps[0]}，种子 1703）；"
                  f"K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0。命令和第一批里的逐字相同，之后出第一批时会跳过。",
@@ -596,8 +631,8 @@ def supp_lines(batches, caps):
     for batch in batches:
         part = batch if batch in SUPP_ALONE else f"B{batch}"
         cells = supp_cells(batch, caps)
-        bases = list(dict.fromkeys((v[0], v[1], False) for v, *_ in cells if not isinstance(v, str)))
-        bases = [v for v in bases if v not in calibrated and not (v == supp_main(caps[0]) and batch not in ("W", "1"))]
+        bases = list(dict.fromkeys((v[0], v[1], False, v[3]) for v, *_ in cells if not isinstance(v, str)))
+        bases = [v for v in bases if v not in calibrated and not (caps and v == supp_main(caps[0]) and batch not in ("W", "WB", "1"))]
         if bases:
             lines.append(f"# ===== {part}-C 标定和检查（GPU，{len(bases)*(len(SCENES)+1)} 条；{len(bases)} 个变体 × 3 场景重标 σ_z、λ_t、λ_s，"
                          "各条件各种子共用，同名 -st1 根也用它）=====")
@@ -637,7 +672,7 @@ def supp_lines(batches, caps):
             lines.append(f"# ===== {part}-D3 训练+评测（GPU，{len(jobs)-gate} 条，互不依赖）：2×2 剩下的格 = 互逆 space_only、"
                          "space_only + 分段真值、full + 分段真值 =====")
             lines += [run_line(*job) for job in jobs[gate:]]
-        p1 = (supp_main(caps[0]), supp_main(caps[0], True))
+        p1 = (supp_main(caps[0]), supp_main(caps[0], True)) if caps else ()
         read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in p1 and sc in SUPP_DW_VDP]
         if read:   # 读出和收缩检查只覆盖 P1 的 DW、VdP（统一方案 §5）
             lines.append(f"# ===== {part}-R3 长时程读出、反事实（GPU，{2*len(read)} 条，互不依赖）=====")
@@ -674,9 +709,10 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
     if stage != "c3-supp" and (supp_batches is not None or supp_caps is not None):
         raise ValueError("--batches / --cap 只用于 --stage c3-supp")
     if stage == "c3-supp":
-        if supp_batches is None or supp_caps is None:
-            raise ValueError("--stage c3-supp 要写 --batches 和 --cap（先出第一波 --batches W --cap 1，定下上限后再出其余各批，GPU_TASKS.md §8l）")
-        return supp_lines(supp_batches, supp_caps)
+        if supp_batches is None or (supp_caps is None and tuple(supp_batches) != ("WBc",)):
+            raise ValueError("--stage c3-supp 要写 --batches 和 --cap（先出第一波 --batches W --cap 1，定下上限后再出其余各批，GPU_TASKS.md §8l；"
+                             "限放大结构版：--batches WB --cap 1，第二波 --batches WBc 不写 --cap）")
+        return supp_lines(supp_batches, supp_caps or ())
     if stage == "c3-stab":
         return c3s_lines(spectral_cap or "1", damping_floor or "0", scenes or SCENES, conditions or C3S_CONDITIONS, seeds or (SEED,),
                          reuse_calibration)
@@ -702,8 +738,8 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp"), required=True)
-    p.add_argument("--batches", help="c3-supp 必须给：W（第一波）或 CO（只开上限 3 条），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
-    p.add_argument("--cap", help="c3-supp 必须给：F 的谱范数上限。第一波写 1 或 1,0.5；其余各批写第一波定下的 1 或 0.5")
+    p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
+    p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
     p.add_argument("--temporal-partition", choices=PARTITIONS, help="c2 必须给：C-1 定下的时间一致性切分")
     p.add_argument("--readout-init", choices=INITS, help="c2 必须给：C-1 定下的 P_out 初始化")
