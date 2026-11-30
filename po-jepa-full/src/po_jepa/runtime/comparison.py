@@ -602,32 +602,62 @@ def _spectral_norm(weight) -> float:
     return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
 
 def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
-    """STAB：逐样本估一次完整 Phi_tau 对输入 Z 的放大倍数 |J d|/|d|（J = dPhi/dZ，中心差分 + 幂迭代的主方向）。
+    """STAB：逐样本量一次完整 Phi_tau 对输入 Z 的局部放大倍数的下界 max_i |J d_i|/|d_i|（J = dPhi/dZ，整个场的 2-范数）。
 
-    只读、无梯度；初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。这是论文 Lipschitz 假设里
-    e^{L tau} 的实测下界（幂迭代给的是主特征方向上的放大，不大于最大奇异值）。"""
+    |J d| 用中心差分量，包含一切前向路径（停了梯度的图谱也在内）。下一个方向取 J^T(J d)（自动微分的 vjp，只用来找方向；
+    停梯度的路径不在里面），也就是对 J^T J 做幂迭代，J 非正规时也朝最大奇异方向走；vjp 为零时退回 J d 的方向。
+    返回各次迭代量到的最大差商：它一定是真实局部 Lipschitz 常数的下界，通常接近最大奇异值，但不是上界、不是证书。
+    只读：不动参数和 .grad（autograd.grad 只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。
+    步长 = 1e-3·max(去均值输入的范数, 1e-3·输入范数, 1e-6)；扰动在 float32 里分辨不出来时报错（不把 0 当成“强收缩”报出去）。"""
     generator = torch.Generator(device="cpu").manual_seed(0)
     direction = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
-    norm = lambda value: value.flatten(1).norm(dim=1).clamp_min(1e-30)[:, None, None]
-    direction = direction/norm(direction)
-    step = STABILITY_RELATIVE_STEP*norm(raw-raw.mean(dim=(1, 2), keepdim=True))
-    gain = None
+    norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
+    unit = lambda value: value/norm(value).clamp_min(1e-30)
+    direction = unit(direction)
+    step = STABILITY_RELATIVE_STEP*torch.maximum(norm(raw-raw.mean(dim=(1, 2), keepdim=True)), 1e-3*norm(raw)).clamp_min(1e-6)
+    best = torch.zeros(raw.shape[0], dtype=torch.float64)
+    for index in range(iterations):
+        plus, minus = raw+step*direction, raw-step*direction
+        if (plus == minus).flatten(1).all(dim=1).any():
+            raise ValueError("power-iteration perturbation is below float32 resolution")
+        with torch.no_grad():
+            difference = (model(plus, controls, duration, grid)-model(minus, controls, duration, grid))/(2*step)
+        gain = difference.flatten(1).norm(dim=1).detach().to(device="cpu", dtype=torch.float64)
+        if not torch.isfinite(gain).all():
+            raise ValueError("nonfinite power-iteration gain")
+        best = torch.maximum(best, gain)
+        if index == iterations-1:
+            break
+        with torch.enable_grad():
+            point = raw.detach().clone().requires_grad_(True)
+            pulled, = torch.autograd.grad(model(point, controls, duration, grid), point, grad_outputs=unit(difference).detach())
+        pulled = pulled.detach()
+        direction = torch.where(norm(pulled) > 0, unit(pulled), unit(difference))
+    return best
+
+def attention_operator_norm(model, raw, grid):
+    """STAB：起点状态（Y_0 = X）上 F 的注意力矩阵 P（[N,N]，每行 top-r 个非负权重、和为 1）的谱范数，CPU float64 [B]。
+
+    冻结注意力时值支路在整个场的 2-范数下的增益是 c·||P||_2；行和为 1 只保证“逐 token 最大范数”下不放大，||P||_2 可以到
+    sqrt(N/r) 甚至 sqrt(N)（dynamics.py 模块说明）。只在起点量一次，积分途中注意力会变。只读、无梯度。"""
+    dynamics = model.dynamics
     with torch.no_grad():
-        for _ in range(iterations):
-            difference = (model(raw+step*direction, controls, duration, grid)-model(raw-step*direction, controls, duration, grid))/(2*step)
-            gain = difference.flatten(1).norm(dim=1)
-            direction = difference/norm(difference)
-    gain = gain.detach().to(device="cpu", dtype=torch.float64)
-    if not torch.isfinite(gain).all():
-        raise ValueError("nonfinite power-iteration gain")
-    return gain
+        query = model.prepare_query(raw, grid)
+        action = torch.zeros((raw.shape[0], dynamics.config.action_dim), dtype=torch.float32, device=raw.device)
+        attention = dynamics.nonlinear(query.initial_coefficients, action, query.dynamics).attention   # 注意力分数不读动作
+        index, weights = attention.neighbor_index.to("cpu"), attention.weights.detach().to(device="cpu", dtype=torch.float64)
+        dense = torch.zeros((weights.shape[0], weights.shape[1], weights.shape[1]), dtype=torch.float64)
+        dense.scatter_add_(2, index, weights)
+        return torch.linalg.matrix_norm(dense, 2)
 
 def stability_snapshot(model, features, device):
     """STAB：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
 
     内容：被限的五个映射原来的最大奇异值 sigma、实际缩放 scale、缩放后独立重算的谱范数；不限的 P_in、P_out、
-    动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计和每个时长的
-    Phi 放大倍数。观测本身出错（例如模型已经跑飞）只记 error，不让训练因为观测而失败。"""
+    动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计、起点注意力矩阵的
+    谱范数 ||P||_2 和每个时长的 Phi 放大倍数（power_gain：下界估计）。冻结注意力时 F 的两个上界分开记，范数不同：
+    bound_per_token_norm = c + 1.1c²（逐 token 2-范数取最大）；bound_field_norm_at_start = c·||P||_2 + 1.1c²（整个场的
+    2-范数，P 取起点的）。观测本身出错（例如模型已经跑飞）只记 error / power_gain_error，不让训练因为观测而失败。"""
     dynamics = model.dynamics
     started = time.perf_counter()
     record = dict(schema="stability_snapshot_v1", spectral_cap=dynamics.config.spectral_cap,
@@ -640,12 +670,12 @@ def stability_snapshot(model, features, device):
             maps = dynamics.stabilized_maps()
             record.update(maps=list(STABILIZED_MAPS), sigma=[_spectral_norm(w) for w in maps])
             weights = dynamics.stabilized_weights()
+            cap = dynamics.config.spectral_cap
             if weights is not None:
-                cap = dynamics.config.spectral_cap
                 record.update(scale=weights.scale.detach().cpu().tolist(),
                               effective_sigma=[_spectral_norm(w) for w in (weights.query, weights.key, weights.value,
                                                                            weights.residual_in[:, :128], weights.residual_out)],
-                              frozen_attention_lipschitz_bound=cap+SILU_LIPSCHITZ*cap*cap)
+                              bound_per_token_norm=cap+SILU_LIPSCHITZ*cap*cap)
             record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
                 ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
                 ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, torch.nn.Linear)}
@@ -657,11 +687,19 @@ def stability_snapshot(model, features, device):
             grid = windows[0].inputs.grid
             coefficients = model.prepare_query(raw, grid).dynamics.coefficients
             gamma, omega = coefficients.gamma.detach().cpu().double(), coefficients.omega.detach().cpu().double()
+            attention = attention_operator_norm(model, raw, grid)
             record.update(queries=[asdict(q) for q in rows],
                           gamma=dict(min=gamma.min().item(), median=gamma.median().item(), max=gamma.max().item()),
                           omega_abs_max=omega.abs().max().item(),
-                          power_gain=power_gain(model, raw, controls, duration, grid).tolist(),
-                          power_gain_iterations=STABILITY_POWER_ITERATIONS)
+                          attention_operator_norm=dict(min=attention.min().item(), median=attention.median().item(),
+                                                       max=attention.max().item()))
+            if weights is not None:
+                record["bound_field_norm_at_start"] = cap*attention.max().item()+SILU_LIPSCHITZ*cap*cap
+            try:
+                record.update(power_gain=power_gain(model, raw, controls, duration, grid).tolist(),
+                              power_gain_iterations=STABILITY_POWER_ITERATIONS)
+            except Exception as error:   # 放大倍数量不出来：其余观测照记
+                record["power_gain_error"] = f"{type(error).__name__}: {error}"
     except Exception as error:   # 只读观测：出错记下来，训练照常
         record["error"] = f"{type(error).__name__}: {error}"
     finally:

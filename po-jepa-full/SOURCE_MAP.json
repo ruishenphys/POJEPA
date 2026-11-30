@@ -38,9 +38,9 @@
       "target": "src/po_jepa/dynamics.py",
       "sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "ba975df59deebbb926afb9896661114f9a242e631d53b95104f007e89d125e90",
+      "candidate_sha256": "bdd169a91743837c54af2bb5ea379633ab23310ac0573cb307b7a55786414ee8",
       "comment_cleanup_baseline_sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
-      "executable_ast_sha256": "71290e3e7c3af3658cc9dd2fac3843015b1769c3e197b6c3d7275bdbaa9e2e2a",
+      "executable_ast_sha256": "feadf61cd21f8786680ee17c63757a49bb984b2c88669f5fe27c2f51a1a5beb3",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "1d1f74a73153016715ad722aa417ee367d8d624f2f162bebc37026044a5d5143"
     },
@@ -219,10 +219,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "6bb2e9c47eb004f318306d241bd615fc2c17ff57c2aea915cb45bc880296567c",
+      "candidate_sha256": "0d651f571d70b1b05ed015e2ed6f51dbe5d50d6c94344e952705e5d309f78824",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "416b5b424ac1fcb59256b290ea82aa6e34a7059245b0d21b78db69d327b084cb",
+      "executable_ast_sha256": "cf292c6f070e55a91a644dbd8c9c5e714f56c2b5d34dad5d40121464df409e92",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"

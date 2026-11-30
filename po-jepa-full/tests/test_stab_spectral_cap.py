@@ -8,6 +8,8 @@ import json
 import math
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -94,6 +96,85 @@ def test_default_off_is_bitwise_the_existing_model():
     assert "spectral_cap" not in snapshot and "damping_floor" not in snapshot
     on = training._model_config(make_model(cap=1., floor=.05))["dynamics"]
     assert on["spectral_cap"] == 1. and on["damping_floor"] == .05
+
+
+PARENT_COMMIT = "5627e02"      # 加稳定化之前的 full-model 头
+PARENT_PROBE = r"""
+import dataclasses, hashlib, json, pathlib, sys
+import torch
+sys.path.insert(0, sys.argv[1])            # 这棵树的 src
+sys.path.insert(1, sys.argv[2])            # 当前树的 tests（只用里面不依赖新代码的造数函数）
+torch.set_num_threads(1)
+from po_jepa import datasets
+from po_jepa.dynamics import DynamicsConfig, IntegratorConfig, ModalDynamics
+from po_jepa.geometry import regular_grid
+from po_jepa.model import POJEPA, ProjectionConfig
+from po_jepa.runtime import checks, training
+from po_jepa.spectral import GraphConfig, GraphSpectrum
+from test_s28b_dyadic_zero_init import E, config, make_batch, make_controls, make_z
+digest = lambda t: hashlib.sha256(t.detach().contiguous().numpy().tobytes()).hexdigest()
+root = pathlib.Path(sys.argv[1]).resolve().parent
+def batch():                               # 来源记录里的源码 SHA 要对上被测的那棵树（造数函数按当前树算的）
+    made = make_batch([1., 2., 4., 8.])
+    sources = {n: hashlib.sha256((root/n).read_bytes()).hexdigest() for n in made.provenance["source_files_sha256"]}
+    return dataclasses.replace(made, provenance={**made.provenance, "source_files_sha256": sources})
+out = {}
+for complement in ("none", "shared"):
+    torch.manual_seed(1703)
+    dynamics = {**checks.load_protocol()["model"]["dynamics"], "forcing_space": "token", "head_weight_std": .05}
+    if complement != "none":
+        dynamics["complement"] = complement
+    graph = GraphConfig(16, 1703, .125, 4., 8, 1e-10, 1e-8, affinity_source="encoder", feature_dim=E, fixed_modes=True)
+    model = POJEPA(ProjectionConfig(E, 64, readout="residual"), GraphSpectrum(graph), ModalDynamics(DynamicsConfig(**dynamics)),
+                   IntegratorConfig(**checks.load_protocol()["model"]["integrator"]))
+    record = dict(rng=digest(torch.get_rng_state()), parameters={n: digest(p) for n, p in model.named_parameters()})
+    z, controls = make_z(3, seed=4), make_controls([1., 2.5, 8.], seed=4)
+    prediction = model(z, controls, torch.tensor([1., 2.5, 8.], dtype=torch.float64), regular_grid(8, 8))
+    record["forward"] = digest(prediction)
+    prediction.square().sum().backward()
+    record["gradients"] = {n: digest(p.grad) for n, p in model.named_parameters()}
+    for partition in ("bisection", "dyadic"):       # 一步完整的训练（含时间、空间一致性支路）
+        model.zero_grad(set_to_none=True)
+        model.train()
+        optimizer = training.make_optimizer(model)
+        result = training.train_step(model, optimizer, batch(), loss_config=config(partition), completed_steps=3)
+        record[partition] = dict(losses=result.loss_values, grad_norm=result.grad_norm,
+                                 parameters={n: digest(p) for n, p in model.named_parameters()})
+    out[complement] = record
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+def test_default_off_matches_the_parent_commit_bitwise(tmp_path):
+    """和加稳定化之前的提交逐位比（STAB1 审核 P2）：同一个探针脚本分别在父提交的 src 和当前 src 上跑（各一个子进程、单线程），
+    初始化后的随机数状态、参数、整条 Phi 的前向、逐参数梯度、bisection / dyadic 各一步训练后的损失和参数都要相同。
+    带和不带补空间各一遍。仓库没有 git 历史（或没有这个提交）时跳过。以后有意改默认数值的段，把 PARENT_COMMIT 换成新的基准。"""
+    repo = ROOT.parent
+    if shutil.which("git") is None or subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{PARENT_COMMIT}^{{commit}}"],
+                                                     capture_output=True).returncode != 0:
+        pytest.skip(f"git history with {PARENT_COMMIT} unavailable")
+    parent = tmp_path/"parent"
+    parent.mkdir()
+    archive = subprocess.run(["git", "-C", str(repo), "archive", PARENT_COMMIT, "po-jepa-full/src", "po-jepa-full/configs",
+                              "po-jepa-full/reference"],
+                             capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(parent)], input=archive, check=True)
+    probe = tmp_path/"probe.py"
+    probe.write_text(PARENT_PROBE, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PO_JEPA_", "OMP_", "MKL_"))}
+    env.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0")
+    results = []
+    for src in (parent/"po-jepa-full"/"src", ROOT/"src"):
+        done = subprocess.run([sys.executable, "-B", str(probe), str(src), str(ROOT/"tests")], capture_output=True, text=True, env=env,
+                              cwd=tmp_path)
+        assert done.returncode == 0, done.stderr[-2000:]
+        results.append(json.loads(done.stdout.strip().splitlines()[-1]))
+    old, new = results
+    assert set(old) == set(new) == {"none", "shared"}
+    for complement in old:
+        for key in ("rng", "parameters", "forward", "gradients", "bisection", "dyadic"):
+            assert old[complement][key] == new[complement][key], (complement, key)
+    assert len(old["shared"]["gradients"]) > 20 and old["shared"]["forward"] != old["none"]["forward"]
 
 
 def test_cap_adds_no_parameters_buffers_or_rng():
@@ -208,8 +289,8 @@ def test_zero_matrix_gives_no_nan():
     assert torch.isfinite(model.dynamics.token_v.weight.grad).all()
 
 
-def test_frozen_attention_lipschitz_bound_holds():
-    """F 的两块各自的 Lipschitz 上界：|V_bar y| <= c|y|；残差 M 对 (Y,X) 的差商 <= 1.1·c·c（动作固定）。"""
+def test_per_token_lipschitz_bound_holds():
+    """逐 token 的两块上界：|V_bar y| <= c|y|；残差 M 对 (Y,X) 的差商 <= 1.1·c·c（动作固定）。注意力聚合另见下一个测试。"""
     cap = 1.
     model = inflate(make_model(cap=cap))
     d = model.dynamics
@@ -229,6 +310,47 @@ def test_frozen_attention_lipschitz_bound_holds():
     hidden = lambda s: torch.nn.functional.silu(plain.token_residual_net[0](torch.cat((s, action), dim=1)))
     raw_ratio = (plain.token_residual_net[2](hidden(a))-plain.token_residual_net[2](hidden(b))).norm(dim=1)/(a-b).norm(dim=1)
     assert raw_ratio.max() > 2*SILU_LIPSCHITZ
+
+
+def test_attention_aggregation_is_not_bounded_by_the_cap_in_the_field_norm():
+    """STAB1 审核 P1 的反例：行和为 1 的注意力矩阵 P 在整个场的 2-范数下可以放大。所有行都选同样 16 个 token 时
+    ||P||_2 = sqrt(N/16)；值支路的增益是 c·||P||_2 而不是 c。attention_operator_norm 量的就是这个 ||P||_2。"""
+    from po_jepa.runtime import comparison
+    cap = 1.
+    model = inflate(make_model(cap=cap))
+    d = model.dynamics
+    with torch.no_grad():                                        # 内容分数和位置偏置都为零：稳定排序让每一行都选前 16 列
+        d.token_q.weight.zero_()
+        for parameter in d.token_bias_net.parameters():
+            parameter.zero_()
+    z = make_z(2, seed=3)
+    tokens, r = GRID.coords.shape[0], d.config.top_r
+    assert (tokens, r) == (64, 16)
+    measured = comparison.attention_operator_norm(model, z, GRID)
+    assert measured.dtype == torch.float64 and measured.tolist() == pytest.approx([math.sqrt(tokens/r)]*2, rel=1e-9)
+    # 独立写法：稠密 P 的最大奇异值
+    query = model.prepare_query(z, GRID)
+    attention = d.nonlinear(query.initial_coefficients, torch.zeros(2, 2), query.dynamics).attention
+    assert (attention.neighbor_index == torch.arange(r)).all()
+    dense = torch.zeros(2, tokens, tokens, dtype=torch.float64)
+    for b in range(2):
+        for n in range(tokens):
+            dense[b, n, attention.neighbor_index[b, n]] = attention.weights[b, n].double()
+    assert torch.allclose(dense.sum(dim=2), torch.ones(2, tokens, dtype=torch.float64), atol=1e-6)   # 行和为 1
+    assert torch.linalg.svdvals(dense)[:, 0].tolist() == pytest.approx(measured.tolist(), rel=1e-9)
+    # 值支路的实际增益：扰动放在被选中的 16 个 token、V_bar 的主右奇异方向上
+    w = d.stabilized_weights()
+    _, sigma, vh = torch.linalg.svd(w.value.double())
+    assert sigma[0].item() == pytest.approx(cap, rel=1e-6)
+    delta = torch.zeros(1, tokens, 64)
+    delta[0, :r] = vh[0].float()
+    aggregate = d.sparse_attention(torch.zeros(1, tokens, tokens), delta @ w.value.T).aggregate
+    gain = (aggregate.norm()/delta.norm()).item()
+    assert gain == pytest.approx(cap*math.sqrt(tokens/r), rel=1e-5) and gain > 1.9*cap     # 2 倍于“c”
+    # 逐 token 取最大的范数下同一个扰动不放大
+    assert aggregate.norm(dim=2).max().item() <= cap*delta.norm(dim=2).max().item()*(1+1e-5)
+    # 没有动过的初始模型上 ||P||_2 也明显大于 1（不是只在构造的反例里才出现）
+    assert comparison.attention_operator_norm(make_model(cap=cap), z, GRID).min().item() > 1.5
 
 
 # ---------- 3. 上下文合同 ----------
@@ -297,6 +419,31 @@ def test_training_step_updates_all_five_maps(partition):
     for name in ("dynamics.token_q.weight", "dynamics.token_k.weight", "dynamics.token_v.weight",
                  "dynamics.token_residual_net.0.weight", "dynamics.token_residual_net.2.weight"):
         assert torch.isfinite(after[name]).all() and not torch.equal(after[name], before[name])
+
+
+def test_stabilized_training_is_deterministic():
+    """同一个种子、同一批数据重复三步训练：参数逐位相同（上限里的 eigh 在 CPU 上算，不带随机数、不带状态）。
+    固定单线程：CPU 多线程下反向累加的顺序不固定，不开上限时同样会在末位上有差别（STAB1-fix1 实测，cap=0 两线程 24/25 个参数不同），
+    那是这台机器 CPU 后端的性质，和稳定化无关。正式训练在 GPU 上，那边的可复现性由任务单里的并行测速（逐步比对）来核。"""
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        states = []
+        for cap in (1., 1., 0., 0.):
+            torch.manual_seed(11)
+            model = make_model(cap=cap) if cap else make_model()
+            if cap:
+                model = inflate(model)
+            model.train()
+            optimizer = training.make_optimizer(model)
+            for step in range(3):
+                training.train_step(model, optimizer, make_batch([1., 2., 4., 8.], seed=step), loss_config=config("dyadic"),
+                                    completed_steps=step)
+            states.append({n: p.detach().clone() for n, p in model.named_parameters()})
+    finally:
+        torch.set_num_threads(threads)
+    assert all(torch.equal(states[0][n], states[1][n]) for n in states[0])
+    assert all(torch.equal(states[2][n], states[3][n]) for n in states[2])
 
 
 def test_checkpoint_keeps_the_stabilization_apart(tmp_path):
@@ -495,7 +642,11 @@ def test_stability_snapshot_is_read_only_and_reports_independent_norms(v7, monke
     assert record["sigma"] == pytest.approx([sigma_max(w) for w in raw], rel=1e-9)
     assert record["scale"] == pytest.approx([min(1., 1./sigma_max(w)) for w in raw], rel=1e-9)
     assert all(value <= 1+1e-6 for value in record["effective_sigma"]) and record["effective_sigma"][0] == pytest.approx(1., rel=1e-6)
-    assert record["frozen_attention_lipschitz_bound"] == pytest.approx(1+1.1)
+    assert record["bound_per_token_norm"] == pytest.approx(1+1.1) and "frozen_attention_lipschitz_bound" not in record
+    norms = record["attention_operator_norm"]
+    assert 1-1e-9 <= norms["min"] <= norms["median"] <= norms["max"] <= math.sqrt(64)+1e-9    # 行和为 1：1 <= ||P||_2 <= sqrt(N)
+    assert norms["max"] == pytest.approx(comparison.attention_operator_norm(model, make_z(4, seed=9), GRID).max().item(), rel=1e-9)
+    assert record["bound_field_norm_at_start"] == pytest.approx(1.*norms["max"]+1.1) and record["bound_field_norm_at_start"] > 2.1
     assert record["unconstrained_sigma"]["p_in"] == pytest.approx(sigma_max(model.p_in.weight), rel=1e-9)
     assert set(record["unconstrained_sigma"]) == {"p_in", "p_out", "token_b_net.0", "token_b_net.2"}
     assert [q.duration_cycles for q in seen] == [1., 2., 4., 8.] and {q.start_tick for q in seen} == {0}
@@ -505,8 +656,44 @@ def test_stability_snapshot_is_read_only_and_reports_independent_norms(v7, monke
     json.dumps(record)
 
 
+def test_power_gain_finds_the_top_singular_value_of_a_non_normal_map():
+    """STAB1 审核 P3：J 非正规时（特征值全是 1、最大奇异值约 10.1），沿 J 自己迭代只会看到 1 附近；J^T J 的方向能量到最大奇异值。"""
+    from po_jepa.runtime import comparison
+    matrix = torch.eye(E)
+    matrix[0, 1] = 10.
+    top = torch.linalg.svdvals(matrix.double())[0].item()
+    assert top == pytest.approx(10.099, rel=1e-3) and torch.linalg.eigvals(matrix).abs().max().item() == pytest.approx(1.)
+    model = lambda z, controls, duration, grid: z @ matrix.T
+    gain = comparison.power_gain(model, make_z(3), None, None, None)
+    assert gain.tolist() == pytest.approx([top]*3, rel=5e-3)
+    assert (gain <= top*(1+2e-3)).all()                           # 下界：不超过真实的最大奇异值（差分舍入内）
+
+
+def test_power_gain_on_constant_input_and_unresolved_steps(monkeypatch):
+    """常量输入（去均值后范数为 0）也量得出来；扰动小到 float32 分辨不出时报错，而不是报一个 0。"""
+    from po_jepa.runtime import comparison
+    model = lambda z, controls, duration, grid: 2*z
+    constant = torch.ones(2, 64, E)
+    assert comparison.power_gain(model, constant, None, None, None).tolist() == pytest.approx([2., 2.], rel=5e-2)
+    assert comparison.power_gain(model, torch.zeros(2, 64, E), None, None, None).tolist() == pytest.approx([2., 2.], rel=1e-3)
+    monkeypatch.setattr(comparison, "STABILITY_RELATIVE_STEP", 1e-9)
+    with pytest.raises(ValueError, match="float32 resolution"):
+        comparison.power_gain(model, constant, None, None, None)
+
+
+def test_power_gain_does_not_touch_parameter_gradients():
+    from po_jepa.runtime import comparison
+    model = make_model(cap=1.)
+    for parameter in model.parameters():
+        parameter.grad = torch.full_like(parameter, 3.)
+    identity = checks._parameter_identity(model)
+    gain = comparison.power_gain(model, make_z(2), make_controls([1., 2.]), durations(1., 2.), GRID, iterations=3)
+    assert checks._parameter_identity(model) == identity and torch.isfinite(gain).all() and (gain > 0).all()
+    assert all(torch.equal(parameter.grad, torch.full_like(parameter, 3.)) for parameter in model.parameters())
+
+
 def test_power_gain_recovers_a_known_linear_map():
-    """Phi(z) = z·M（对最后一维线性）时，幂迭代收敛到 M 的主特征值的模。"""
+    """Phi(z) = z·M（对最后一维线性、M 对称）时，收敛到 M 的最大奇异值（= 主特征值的模）。"""
     from po_jepa.runtime import comparison
     g = torch.Generator().manual_seed(1)
     q, _ = torch.linalg.qr(torch.randn(E, E, generator=g))
@@ -526,6 +713,14 @@ def test_snapshot_records_errors_instead_of_failing(v7, monkeypatch, tmp_path):
     monkeypatch.setattr(comparison.data, "load_windows", broken)
     record = comparison.stability_snapshot(model, tmp_path, torch.device("cpu"))
     assert record["error"] == "ValueError: no cache here" and len(record["sigma"]) == 5 and "power_gain" not in record
+    # 只有放大倍数量不出来：其余观测照记，错误单独记
+    fake_windows(monkeypatch, comparison)
+    def no_gain(*args, **kwargs):
+        raise ValueError("nonfinite power-iteration gain")
+    monkeypatch.setattr(comparison, "power_gain", no_gain)
+    record = comparison.stability_snapshot(model, tmp_path, torch.device("cpu"))
+    assert "error" not in record and record["power_gain_error"] == "ValueError: nonfinite power-iteration gain"
+    assert "power_gain" not in record and "gamma" in record and "attention_operator_norm" in record
 
 
 def test_selection_writes_the_snapshot_only_when_stabilized(v7, monkeypatch, tmp_path):

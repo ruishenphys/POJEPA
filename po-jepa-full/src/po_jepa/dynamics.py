@@ -28,9 +28,14 @@ spectral_cap = c > 0 时，F 里读状态 (Y, X) 的五个线性映射各自换�
 （读 [Y,X]；后面 m 列读动作，不限）和第二层 W2（64→64）。偏置、动作驱动 B(X)a、相对位置偏置、A 的条件网络、
 P_in / P_out 都不限。参数、初始化、随机数消耗都不变，只是前向用 W_bar；sigma_max 每次建上下文（每次 Phi）重算一次，
 梯度穿过 sigma_max（d sigma = u^T dW v，u、v 是最大奇异向量，在 CPU float64 上无梯度求出）。
-含义：注意力权重冻结时，F 对 (Y, X) 的 Lipschitz 常数 <= c + 1.1·c·c（1.1 是 SiLU 导数的上界 1.0999）。
-它只约束 F 这一项放大来源，不是论文 Lipschitz 假设在 Z 空间成立的证明。没被约束的有：注意力权重对状态的依赖
-（top-r 选择在排序边界上不连续）；A(lambda, g) 和 B(X)a 经起点上下文 g、X 对输入的依赖；原始特征到图谱
+含义（注意范数）：注意力权重 P（[N,N]，每行非负、和为 1）冻结时，
+  - 按“逐 token 取 2-范数、再对 token 取最大”量，F 对 (Y, X) 的 Lipschitz 常数 <= c + 1.1·c·c；
+  - 按整个场的 2-范数（Frobenius，自由流不扩张、验证点 power_gain 用的都是它）量，是 <= c·||P||_2 + 1.1·c·c。
+    行和为 1 不保证 ||P||_2 <= 1：所有行都选同样 r 个 token、权重均匀时 ||P||_2 = sqrt(N/r)（16×16 网格、r = 16 时是 4），
+    最坏 sqrt(N)。所以上限压住的是五个映射各自的增益，注意力聚合这一项没有被压住，只在观测文件里量（attention_operator_norm）。
+1.1 是 SiLU 导数的上界（1.0999）。
+它只约束 F 的这几个映射，不是论文 Lipschitz 假设在 Z 空间成立的证明。没被约束的有：注意力聚合的 ||P||_2（上面）；
+注意力权重对状态的依赖（top-r 选择在排序边界上不连续）；A(lambda, g) 和 B(X)a 经起点上下文 g、X 对输入的依赖；原始特征到图谱
 (Psi, lambda) 的敏感度（停梯度不消除前向的敏感度）；P_in / P_out。实测（2026-11-30，发散前后的检查点）加上限后
 一次 Phi 对输入的放大仍有 1.05–2.0，其中约三分之一到一半来自 A 对 g 的依赖。
 damping_floor = gamma_min > 0 时 gamma = gamma_min + softplus(raw_gamma)（默认 0 = 论文原式 gamma = softplus）。
@@ -620,22 +625,25 @@ class ModalDynamics(nn.Module):
         x = context.token_x
         field = self.token_field(coefficients, context)                          # Y [B,N,64]（补空间时含 R）
         joint = torch.cat((field, x), dim=-1)
-        tokens = field.shape[1]
-        residual_input = torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1)
+        # STAB：weights 为 None（默认）时下面每一步的运算和先后顺序都和加上限以前相同（反向的累加顺序也因此不变）；
+        # 有 weights 时是同一个 F，线性映射换成 W_bar（偏置、激活、动作列不变）
         weights = context.stabilized
         if weights is None:
             query, key, value = self.token_q(joint), self.token_k(joint), self.token_v(field)
-            residual = self.token_residual_net(residual_input)
         else:
-            # STAB：同一个 F，线性映射换成 W_bar（偏置、激活、动作列不变）
             query, key = functional.linear(joint, weights.query), functional.linear(joint, weights.key)
             value = functional.linear(field, weights.value)
-            first, second = self.token_residual_net[0], self.token_residual_net[2]
-            residual = functional.linear(functional.silu(functional.linear(residual_input, weights.residual_in, first.bias)),
-                                         weights.residual_out, second.bias)
         scores = torch.bmm(query, key.transpose(1, 2))/math.sqrt(self.config.query_dim)
         total = scores+context.token_bias
         attention = self.sparse_attention(total, value)
+        tokens = field.shape[1]
+        if weights is None:
+            residual = self.token_residual_net(torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1))
+        else:
+            first, second = self.token_residual_net[0], self.token_residual_net[2]
+            residual_input = torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1)
+            residual = functional.linear(functional.silu(functional.linear(residual_input, weights.residual_in, first.bias)),
+                                         weights.residual_out, second.bias)
         nonlinear = self.project_token_forcing(attention.aggregate+residual, context)
         if nonlinear.dtype != torch.float32 or not torch.isfinite(nonlinear).all():
             raise ValueError("nonlinear contribution must be finite float32")

@@ -614,31 +614,7 @@ This one **trains** (6 runs, more if the parallel test passes). Background: `K16
 
 **`gradients ... non-finite` (or `nonfinite`) means the model diverged.** Rerunning the same command on another card fails at the same step with the same numbers (checked on 2026-11-26). Do not check the hardware and do not rerun: note which line and which step, and let the other jobs go on.
 
-### Step 0 (before pulling): can one card run 3 jobs at once? (~15 minutes)
-
-Each of these trainings uses about 2.3 GB of GPU memory and little GPU power, so several can share a card. This test starts 6 copies of an already finished training (the G15 `K16c` `double_well` run), 3 per card, stops them after about 500 updates and compares them with the original run. Use the clone that ran `c3-xavier`, **before** pulling (the copies must run the same code as the original).
-
-```bash
-cd $WORK/full-model/po-jepa-full          # still at 022eda4; do NOT pull yet
-CMD=$(grep -- 'run.py run --system double_well' jobs-sv-c3-xavier.txt | grep -- '--modes 16 ' | grep -- '--condition po_jepa_full ')
-T=../../tmp-parallel-test; mkdir -p $T
-for i in 1 2 3 4 5 6; do
-    CUDA_VISIBLE_DEVICES=$(( (i-1)/3 )) nohup ${CMD%% --output *} --output $T/copy$i > $T/copy$i.log 2>&1 &
-done
-until [ -n "$(find $T/copy6 -path '*updates/0520.json' 2>/dev/null)" ]; do sleep 30; done      # about 10–15 minutes; if it takes
-                                           # more than 30, press Ctrl-C, look at $T/copy6.log and send it to Jerry
-pkill -f tmp-parallel-test; sleep 5; pkill -f tmp-parallel-test
-git fetch origin full-model                # a fetch is not a pull: the working tree stays at 022eda4
-git show FETCH_HEAD:po-jepa-full/tools/parallel_test_report.py > $T/parallel_test_report.py
-python $T/parallel_test_report.py ../../results-small-validation/c3/dyadic-xavier-K16c/double_well/seed1703/po_jepa_full $T/copy?
-```
-
-The report tool is new, so the last three lines take that one file out of the new `full-model` without touching the working tree (it uses only the Python standard library and only reads the `updates/*.json` files). It prints one line per copy and a last line `RESULT: ...`. Send the printed lines to Jerry (a screenshot is fine) and keep `tmp-parallel-test/` until the pack below is made. The last line decides how the rest of this section is run:
-
-- `RESULT: PARALLEL OK`: every copy reproduced the original run exactly and each update took at most twice as long, so 3 jobs per card finish at least 1.5 times as much work per hour. Use `--per-gpu 3` below and also run the two follow-up job files.
-- `RESULT: ONE JOB PER CARD`: use `--per-gpu 1` below and run only the first job file. If any line says `DIFFERENT`, please tell Jerry.
-
-### Step 1: pull, generate and run the first job file
+### Step 1: pull, generate the job file, calibrate
 
 ```bash
 cd $WORK/full-model
@@ -646,12 +622,43 @@ git fetch origin full-model
 git checkout full-model && git pull --ff-only origin full-model     # only after every job file of this clone is finished (§1)
 cd po-jepa-full
 python tools/make_small_validation_jobs.py --stage c3-stab > jobs-sv-c3-stab.txt
-python tools/run_jobs.py jobs-sv-c3-stab.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 0
+python tools/run_jobs.py jobs-sv-c3-stab.txt --gpus 0,1 --only C,C2      # calibration and check only: 3 + 1 commands
 ```
 
-34 commands: 3 × `calibrate`, 1 × `check` (`van_der_pol`), 6 training runs (D), 3 equal-step comparisons (D2), 12 readouts and counterfactuals (R3), 2 modal spectra (R4, `advection_diffusion`), 6 × `shrinkage_check.py` (G9), 1 summary. One training run took about 4.4 hours on its own card in G15 (191 minutes of training, 75 minutes of evaluation); the cap adds a few percent. With 3 jobs per card the 6 runs go at the same time.
+34 commands in the file: 3 × `calibrate`, 1 × `check` (`van_der_pol`), 6 training runs (D), 3 equal-step comparisons (D2), 12 readouts and counterfactuals (R3), 2 modal spectra (R4, `advection_diffusion`), 6 × `shrinkage_check.py` (G9), 1 summary. This step runs only the first four. A failure here (calibration, check) stops the file: send the logs first.
 
-If a training run diverges, `run_jobs.py` goes on by itself: the other lines finish, the lines that read the diverged run (its equal-step comparison, readouts, shrinkage check) are marked as skipped, and the end of the output lists the failed and skipped lines (exit code 1). Keep the folder and log and do not rerun: a rerun does not retry a diverged training anyway (it would fail at the same step), and `--retry-failed` is not wanted here. A failure in C or C2 (calibration, check) is different: the file stops there; send the logs first.
+### Step 2: can one card run 3 jobs at once? (~25 minutes)
+
+Each of these trainings uses about 2.3 GB of GPU memory and little GPU power, so several can share a card. The test tool takes the `double_well` `po_jepa_full` training of this job file and starts copies of it in `tmp-parallel-test/`: first 2 copies, 1 per card, then 6 copies, 3 per card. Each group is stopped by the tool when every copy has written update 520. Nothing outside `tmp-parallel-test/` is written.
+
+```bash
+python tools/parallel_test.py run jobs-sv-c3-stab.txt --match ' --system double_well ' --match ' --condition po_jepa_full ' \
+    --dir ../../tmp-parallel-test --gpus 0,1 --per-gpu 3
+```
+
+It prints a progress line every minute, then one line per copy and a last line `RESULT: ...`. Send the printed lines to Jerry (a screenshot is fine; they are also in `tmp-parallel-test/report.txt`) and keep `tmp-parallel-test/` until the pack below is made. What the lines say:
+
+- per copy: whether the losses and gradient norms of updates 1–500 are the same, bit for bit, as in the first copy (`IDENTICAL` / `DIFFERENT from ... at update N`), and how long updates 200–520 took (wall clock, with the validation at update 500 in between);
+- `speed:` the slowest of the 6 shared copies against the fastest of the 2 solo copies. 3 per card is used only if it finishes at least 1.5 times the work of 1 per card (each copy at most twice as slow).
+
+The last line decides how the rest of this section is run:
+
+- `RESULT: PARALLEL OK -> use --per-gpu 3`: use `--per-gpu 3` in step 3 and also run the follow-up job files of step 4.
+- `RESULT: ONE JOB PER CARD -> use --per-gpu 1`: use `--per-gpu 1` in step 3 and run only the first job file.
+- `RESULT: TEST FAILED -> ...`: do not start step 3. Send the output and `tmp-parallel-test/*.log`.
+- If a line starts with `NOTE:` or says `sharing a card changed the numbers`, please tell Jerry (send the output), and still follow the `RESULT` line.
+
+The tool stops its own copies, also after Ctrl-C. If its terminal was closed or it was killed, run `python tools/parallel_test.py stop --dir ../../tmp-parallel-test` to stop the copies it left. To run the test again, give a new folder (`--dir ../../tmp-parallel-test-2`); it does not overwrite. The test covers training and validation, not the evaluation after training: if a job later fails in evaluation with `CUDA out of memory`, rerun the same `run_jobs.py` command with `--per-gpu 1` (finished commands are skipped, unfinished trainings continue from where they stopped).
+
+### Step 3: run the first job file
+
+```bash
+python tools/run_jobs.py jobs-sv-c3-stab.txt --gpus 0,1 --per-gpu 3      # or --per-gpu 1, see step 2; C and C2 are skipped as done
+```
+
+One training run took about 4.4 hours on its own card in G15 (191 minutes of training, 75 minutes of evaluation); the cap adds a few percent. With 3 jobs per card the 6 runs go at the same time.
+
+If a training run diverges, `run_jobs.py` goes on by itself: the other lines finish, the lines that read the diverged run (its equal-step comparison, readouts, shrinkage check) are marked as skipped, and the end of the output lists the failed and skipped lines (exit code 1). Keep the folder and log and do not rerun: a rerun does not retry a diverged training anyway (it would fail at the same step), and `--retry-failed` is not wanted here.
 
 **A short status while it runs.** When the trainings have passed update 6,000 (the latest divergence so far was at update 5,927), or as soon as one fails, send Jerry a small table:
 
@@ -674,9 +681,9 @@ python $TOOL pack results-small-validation/c3/dyadic-xavier-K16c-sn1 logs-addon/
 
 About 0.5 GB *(est.)*. Do not wait for the follow-up files below before sending this pack.
 
-### Step 2 (only after `RESULT: PARALLEL OK`; otherwise ask Jerry first): follow-up job files
+### Step 4 (only after `RESULT: PARALLEL OK`; otherwise ask Jerry first): follow-up job files
 
-They keep the cards busy while Jerry looks at the first pack. Start them right after step 1, in this order, in the same clone:
+They keep the cards busy while Jerry looks at the first pack. Start them right after step 3, in this order, in the same clone:
 
 ```bash
 cd $WORK/full-model/po-jepa-full
@@ -689,7 +696,7 @@ python tools/make_small_validation_jobs.py --stage c3-stab --spectral-cap 0.5 --
 python tools/run_jobs.py jobs-sv-c3-stab-sn0.5.txt --gpus 0,1 --per-gpu 3
 ```
 
-(a) has 27 commands (6 training runs, no calibration), (b) has 18 (3 × `calibrate`, 1 × `check`, 3 training runs). Divergence is handled as in step 1. Send back:
+(a) has 27 commands (6 training runs, no calibration), (b) has 18 (3 × `calibrate`, 1 × `check`, 3 training runs). Divergence is handled as in step 3. Send back:
 
 ```bash
 cd $WORK
