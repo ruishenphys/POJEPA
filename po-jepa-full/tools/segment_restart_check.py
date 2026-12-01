@@ -197,7 +197,9 @@ def restart_state_ratio(model, raw, controls, block, grid):
     """Raw restart after the first segment, in latent space: ||X_1 - Y_tau|| / ||Y_tau - Y_0||.
 
     Y_0, Y_tau: synthesized start and end fields of the first Phi_b call; X_1 = P_in(Z_1) is what a raw restart reads
-    back from the decoded prediction Z_1. 0 when P_in inverts the readout on this field; float64 norms."""
+    back from the decoded prediction Z_1. 0 when P_in inverts the readout on this field; float64 norms.
+    The denominator is floored at 1e-30: when the state does not move (Y_tau = Y_0) the ratio is undefined and the
+    value is 0 (X_1 = Y_tau as well) or about 1e30 times the numerator; read such a value as "state did not move"."""
     import torch
     from po_jepa.runtime.addon import d4
     piece = d4.pieces(controls, (block,))[0]
@@ -485,7 +487,7 @@ def main(argv=None):
                                    theory="Section 5 norm ||x - y||_F / (sqrt(N E) s), s^2 = losses.input_scale(Z_0) of the trajectory start, on the 1408-d features",
                                    gap="theory norm of (segmented prediction - direct:T)",
                                    eta="theory norm of Phi_b(z*(t_{i-1})) - z*(t_i), segment i of length b started from the true feature, s from Z_0",
-                                   restart_state="||P_in(Z_1) - Y_tau|| / ||Y_tau - Y_0|| after the first Phi_b (latent fields, L2)"),
+                                   restart_state="||P_in(Z_1) - Y_tau|| / max(||Y_tau - Y_0||, 1e-30) after the first Phi_b (latent fields, L2); undefined when the state does not move (then 0 or about 1e30 x numerator)"),
                   means=means, quantiles=spread, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     a.output.parent.mkdir(parents=True, exist_ok=True)

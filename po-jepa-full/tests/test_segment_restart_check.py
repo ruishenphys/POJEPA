@@ -483,3 +483,20 @@ def test_restart_state_ratio_by_hand(kind):
         assert values[f"restart_state:b={b:g}"] == pytest.approx(want, rel=1e-5)
         assert values[f"restart_state:b={b:g}"] > 1e-3        # 随机权重下 P_in 不是读出的逆
     # 小模型 E=32 < 64，W_in W_out 不可能是恒等，所以这里不核“互逆时为 0”；互逆实现合入后在它自己的测试里核。
+
+
+def test_restart_state_ratio_floor_when_state_does_not_move():
+    """SRC2 P3：Y_tau = Y_0 时分母取下限 1e-30（比值无定义）：读回也等于 Y_tau 时是 0，否则约 1e30 倍分子。"""
+    from types import SimpleNamespace
+    w = windows((8.,))[8.]
+    raw, ctl = w.inputs.raw_z, w.inputs.controls
+
+    def fake(offset):
+        y0 = torch.ones(1, 4, 3)
+        query = SimpleNamespace(initial_coefficients=y0, dynamics=None)
+        dynamics = SimpleNamespace(integrate_segments=lambda c, piece, d, duration, config: SimpleNamespace(final=c))
+        return SimpleNamespace(prepare_query=lambda z, grid: query, dynamics=dynamics, integrator=None,
+                               synthesize=lambda state, q: state, project_out=lambda y: torch.zeros_like(raw),
+                               project_in=lambda z: y0+offset, readout="residual")
+    assert src.restart_state_ratio(fake(0.), raw, ctl, 8., GRID) == 0.
+    assert src.restart_state_ratio(fake(.5), raw, ctl, 8., GRID) == pytest.approx(.5*math.sqrt(12)*1e30, rel=1e-6)
