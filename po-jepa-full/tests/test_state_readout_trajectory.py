@@ -218,7 +218,11 @@ def test_trajectory_tool(caches, readout_inputs, tick_truth, active, tmp_path, m
     (tmp_path/"bad.json").write_text(json.dumps(bad))
     with pytest.raises(SystemExit, match="逐 tick"):
         tool.main(["trajectory", *common, "--truth", str(tmp_path/"bad.json"), "--output", str(tmp_path/"d.json")])
-    assert not any((tmp_path/n).exists() for n in ("a.json", "a.npz", "b.json", "c.npz", "d.json"))
+    bad = json.loads(tick_truth.read_text()); bad["long"][2]["manifest_sha256"] = "0"*64
+    (tmp_path/"bad2.json").write_text(json.dumps(bad))
+    with pytest.raises(SystemExit, match="manifest"):
+        tool.main(["trajectory", *common, "--truth", str(tmp_path/"bad2.json"), "--output", str(tmp_path/"e.json")])
+    assert not any((tmp_path/n).exists() for n in ("a.json", "a.npz", "b.json", "c.npz", "d.json", "d.npz", "e.json", "e.npz"))
 
 
 def test_trajectory_tool_with_a_model_that_reads_actions(caches, readout_inputs, tick_truth, active, tmp_path, monkeypatch):
