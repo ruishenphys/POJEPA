@@ -7,6 +7,8 @@
                  和主实验测试窗口的反事实终点（换 donor 动作从同一真实起点重新仿真，核主实验缓存的画面哈希）→ JSON
   rollout        S25c 的 8 步滚动接探针（每个条件、种子一条；GPU）→ JSON
   counterfactual 主实验测试窗口上的反事实预测（每个条件、种子一条；GPU）→ JSON
+  trajectory     2026-12-01，只评测：长时程滚动的逐 tick 读出轨迹（读出、探针下限、真值的数组；GPU）→ JSON + 同名 .npz
+                 （论文图 6(a)、附录 A7；定义见 runtime/state_readout.py 文件头第 6 条）。要 truth --every-tick 做的真值。
 
 用法（--job 是 run.py run 的输出目录；fit、truth 用 --system/--variant/--trajectories 指数据集，和 encode_v7.py 相同）：
   python tools/state_readout.py fit --system double_well --trajectories 2000 --features ../features-v8/double_well-2000 \\
@@ -19,6 +21,12 @@
   python tools/state_readout.py counterfactual --job ../results-v8/full/double_well/seed1703/po_jepa_full \\
       --probe ../results-v8/full/readout/probe/double_well --truth ../results-v8/full/readout/truth/double_well.json \\
       --features ../features-v8/double_well-2000 --output ../results-v8/full/readout/counterfactual/double_well/seed1703/po_jepa_full.json
+  python tools/state_readout.py truth ... --every-tick --output ../results-v8/full/readout/truth-ticks/double_well.json
+  python tools/state_readout.py trajectory --job ../results-v8/full/double_well/seed1703/po_jepa_full \\
+      --probe ../results-v8/full/readout/probe/double_well --truth ../results-v8/full/readout/truth-ticks/double_well.json \\
+      --features ../features-v8/double_well~horizon=128-2000 --output ../results-v8/full/readout/trajectory/double_well/seed1703/po_jepa_full.json
+  trajectory 每条轨迹多 112 次短调用（段内 7 个点 × 16 段），约是 rollout 的 8 倍；数组 200 条 × 129 个 tick × 读出维数 × 3 份
+  float64，一阶、二阶质点场景几 MB，advection_diffusion（256 维）约 160 MB、gray_scott 约 320 MB。
 二阶场景的编码看训练数据集的调节项：不带 tubelet=pair 是单帧复制（dup，特征看不到速度），带的是两帧编码（S25b），报告的 tubelet 字段照实写。
 S25b5（Jerry 2026-11-25 定，新口径）：二阶场景另读速度（定义见 src/po_jepa/runtime/state_readout.py 文件头第 1 条）。命令行不变：
 fit 在 --output 下另写 velocity/ 子目录（速度探针），truth 另写 v_actual、v_counterfactual 和长时程的 v，rollout、counterfactual
@@ -53,7 +61,10 @@ def _parse(argv=None):
     sub.choices["fit"].add_argument("--device", default="cuda:0")
     sub.choices["truth"].add_argument("--long-features", type=Path, required=True, help="长时程测试集缓存（horizon=H）")
     sub.choices["truth"].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
-    for name in ("rollout", "counterfactual"):
+    sub.choices["truth"].add_argument("--every-tick", action="store_true",
+                                      help="长时程每条轨迹另写逐 tick（0…H）的真值 y_ticks（二阶场景另有 v_ticks），trajectory 要用；"
+                                           "不给时输出和以前相同")
+    for name in ("rollout", "counterfactual", "trajectory"):
         s = sub.add_parser(name)
         s.add_argument("--job", type=Path, required=True, help="基础场景上 run.py run 的输出目录")
         s.add_argument("--probe", type=Path, required=True)
@@ -65,9 +76,10 @@ def _parse(argv=None):
         s.add_argument("--cross-version", action="store_true",
                        help="S28c：--job 是别的代码版本训练的（例如 v7 分支的 v7.1 正式运行），按 addon.v7load 读选中检查点"
                             "（核任务和训练目录的完成证据、选点、查询序列、配置快照和 8 个数据字段，不核源码 SHA）")
-    sub.choices["rollout"].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
-    sub.choices["rollout"].add_argument("--base-features", type=Path,
-                                        help="S28c，只和 --cross-version 一起用：训练数据集的主实验缓存（v7load 核检查点的数据来源要读它）")
+    for name in ("rollout", "trajectory"):
+        sub.choices[name].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
+        sub.choices[name].add_argument("--base-features", type=Path,
+                                       help="S28c，只和 --cross-version 一起用：训练数据集的主实验缓存（v7load 核检查点的数据来源要读它）")
     return p.parse_args(argv)
 
 
@@ -196,10 +208,15 @@ def cmd_truth(a):
             _, m, sha = long_cache.read_complete(a.long_features/f"{tid:04d}")
             if m["trajectory_id"] != tid or sha != long_approved["manifest_sha256_by_id"][tid]:
                 raise SystemExit(f"轨迹 {tid}：长时程缓存身份不符")
-            states = _checked_states(system, tid, m, [int(t) for t in times])
+            states = _checked_states(system, tid, m, range(a.horizon+1) if a.every_tick else [int(t) for t in times])
             long.append(dict(trajectory_id=tid, manifest_sha256=sha,
                              y={f"{t:g}": state_readout.target(base.system, states[int(t)], params).tolist() for t in times},
-                             **({"v": {f"{t:g}": vel(states[int(t)]) for t in times}} if velocity else {})))
+                             **({"v": {f"{t:g}": vel(states[int(t)]) for t in times}} if velocity else {}),
+                             # 2026-12-01：逐 tick 的真值（t = 0…H），只在 --every-tick 时写，给 trajectory 用
+                             **(dict(y_ticks=[state_readout.target(base.system, states[t], params).tolist()
+                                              for t in range(a.horizon+1)],
+                                     **({"v_ticks": [vel(states[t]) for t in range(a.horizon+1)]} if velocity else {}))
+                                if a.every_tick else {})))
     finally:
         datasets._set_for_tests(old)
     report = dict(kind="state_readout_truth", dataset=base.tag, long_dataset=long_spec.tag, system=base.system, horizon=a.horizon,
@@ -207,7 +224,8 @@ def cmd_truth(a):
                   long_cache_identity=dict(encode_report_sha256=long_approved["encode_report_sha256"]),
                   counterfactual=counterfactual, long=long, seconds=round(time.perf_counter()-started, 1),
                   tubelet=variants.tubelet_label(base.system, base.knobs),
-                  **({"velocity": True, "velocity_units": state_readout.velocity_units(base.system)} if velocity else {}))
+                  **({"velocity": True, "velocity_units": state_readout.velocity_units(base.system)} if velocity else {}),
+                  **({"every_tick": True} if a.every_tick else {}))
     _write(a.output, report)
     print(f"{base.tag} 真值：反事实 {len(counterfactual)} 个窗口，长时程 {len(long)} 条 → {a.output}")
     return report
@@ -284,9 +302,9 @@ def _load_cross_version(a, job_dir, job, device):
     registration 换成 dict(cross_version=v7load 的记录)：这份任务的预登记是旧代码的，不和当前预登记比。"""
     from po_jepa.runtime import comparison
     from po_jepa.runtime.addon import v7load
-    features = a.base_features if a.command == "rollout" else a.features
+    features = a.base_features if a.command in ("rollout", "trajectory") else a.features
     if features is None:
-        raise SystemExit("rollout --cross-version 要 --base-features（训练数据集的主实验缓存，v7load 核数据来源）")
+        raise SystemExit(f"{a.command} --cross-version 要 --base-features（训练数据集的主实验缓存，v7load 核数据来源）")
     model, loss = comparison.build_condition(job["condition"], device)
     try:
         record = v7load.load_v7_selected(job_dir, job["condition"], model, loss_config=loss, features=features, device=device)
@@ -426,6 +444,95 @@ def cmd_counterfactual(a):
     return report
 
 
+def _arrays_path(output):
+    return output.with_suffix(".npz")
+
+
+def cmd_trajectory(a):
+    """逐 tick 的读出轨迹（只评测，2026-12-01）：定义见 src/po_jepa/runtime/state_readout.py 文件头第 6 条。
+    --output 是 JSON 报告（.json），数组写在同名的 .npz（不用 pickle，np.load(..., allow_pickle=False) 能读）。"""
+    import numpy as np
+    from po_jepa import datasets, protocols
+    from po_jepa.runtime import data, long_rollout, state_readout
+    import segment_restart_check
+    if a.output.suffix != ".json":
+        raise SystemExit("trajectory 的 --output 要以 .json 结尾（数组写在同名的 .npz）")
+    arrays = _arrays_path(a.output)
+    if arrays.exists() or arrays.with_name(arrays.name+".partial").exists():
+        raise SystemExit(f"{arrays} 已存在，不覆盖")
+    job_dir, job, base, probe, probe_meta, truth, model, loss, selected, registration, device = _load_job(a)
+    if truth["horizon"] != a.horizon:
+        raise SystemExit(f"--truth 是 horizon={truth['horizon']} 的真值，不是 {a.horizon}")
+    if truth.get("every_tick") is not True:
+        raise SystemExit("--truth 没有逐 tick 的真值：用 truth --every-tick 重新做一份")
+    started = time.perf_counter()
+    scene = base.system if not base.variant else f"{base.system}~{base.variant}"
+    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
+    if truth["long_dataset"] != long_spec.tag:
+        raise SystemExit("--truth 的长时程数据集不符")
+    by_id = {r["trajectory_id"]: r for r in truth["long"]}
+    ticks = state_readout.trajectory_ticks(a.horizon)
+    velocity = a.velocity_probe is not None
+    names = ("readout", "floor", "truth")+((tuple(state_readout.VELOCITY_PREFIX+k for k in ("readout", "floor", "truth")))
+                                          if velocity else ())
+    old = datasets._set_for_tests(long_spec)
+    rows, stacked = [], {k: [] for k in names}
+    try:
+        identity = data.approved_cache_metadata(a.features, splits=("test",))
+        if identity["encode_report_sha256"] != truth["long_cache_identity"]["encode_report_sha256"]:
+            raise SystemExit("--features 不是 --truth 核过的那份长时程缓存")
+        modes, state = _eval_mode(model)
+        try:
+            for tid in long_spec.split_range("test"):
+                windows = {t: segment_restart_check.load_window(a.features, tid, t, device, a.horizon, ticks[1:], approved=identity)
+                           for t in ticks[1:]}
+                sha = windows[float(a.horizon)].provenance["actual_manifest_sha256"]
+                r = by_id[tid]
+                if r["manifest_sha256"] != sha:
+                    raise SystemExit(f"轨迹 {tid}：真值记的 manifest 与缓存不符")
+                if len(r["y_ticks"]) != len(ticks) or (velocity and len(r["v_ticks"]) != len(ticks)):
+                    raise SystemExit(f"轨迹 {tid}：真值的逐 tick 条数不是 {len(ticks)}")
+                values = state_readout.trajectory_values(model, probe, windows, r["y_ticks"], a.horizon, a.velocity_probe,
+                                                         r["v_ticks"] if velocity else None)
+                for k in names:
+                    stacked[k].append(values[k])
+                rows.append(dict(trajectory_id=tid, manifest_sha256=sha))
+        finally:
+            _restore(model, modes, state)
+    finally:
+        datasets._set_for_tests(old)
+    layout = state_readout.trajectory_layout(a.horizon)
+    out = dict(trajectory_id=np.array([r["trajectory_id"] for r in rows], dtype=np.int64),
+               tick=np.array(ticks, dtype=np.float64),
+               segment_start=np.array(layout["segment_start"], dtype=np.float64),
+               query_duration=np.array(layout["query_duration"], dtype=np.float64),
+               segment_end=np.array(layout["segment_end"], dtype=bool),
+               **{k: np.stack(v) if v else np.zeros((0, len(ticks), 0)) for k, v in stacked.items()})
+    arrays.parent.mkdir(parents=True, exist_ok=True)
+    tmp = arrays.with_name(arrays.name+".partial")
+    with open(tmp, "wb") as f:
+        np.savez(f, **out)
+    tmp.replace(arrays)
+    report = _report("state_readout_trajectory", a, job_dir, job, base, probe_meta, truth, selected, registration, dict(
+        schema=state_readout.TRAJECTORY_SCHEMA, dataset=long_spec.tag, horizon=a.horizon, block=long_rollout.BLOCK,
+        counts=dict(trajectories=len(rows), ticks=len(ticks)),
+        arrays=dict(path=arrays.name, sha256=hashlib.sha256(arrays.read_bytes()).hexdigest(),
+                    shapes={k: list(v.shape) for k, v in out.items()}),
+        definitions=dict(
+            tick="0…H control cycles from the long-horizon start (tick 0)",
+            prediction="t = 8k + j, j = 1…8: one call of duration j from the start of block k (the 8-block rollout's "
+                       "prediction at tick 8k, the input z for k = 0) with that block's first j cycles of actions; "
+                       "j = 8 is the 8-block rollout itself (same predictions as state_readout rollout); t = 0 is the input",
+            readout="R(prediction at t), physical units", floor="R(true feature z*_t)", truth="readout target y_t (truth --every-tick)",
+            velocity="vel_* the same with the velocity probe (second-order scenes)",
+            note="durations j = 3, 5, 6, 7 are not training durations (evaluation.TRAIN_TIMES); "
+                 "rollout's metrics and VPT are unchanged (8-tick resolution)"),
+        rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1)))
+    _write(a.output, report)
+    print(f"{long_spec.tag} {job['condition']}：{len(rows)} 条 × {len(ticks)} 个 tick → {a.output}（数组 {arrays.name}）")
+    return report
+
+
 def main(argv=None):
     a = _parse(argv)
     sys.path.insert(0, str(ROOT/"src")); sys.path.insert(0, str(ROOT/"tools"))
@@ -440,7 +547,8 @@ def main(argv=None):
     # 同一进程里已经导入过（测试里多次调用 main）时按本次的环境变量重设
     if datasets.active().tag != datasets.parse(os.environ["PO_JEPA_DATASET"]).tag:
         datasets._set_for_tests(datasets.parse(os.environ["PO_JEPA_DATASET"]))
-    {"fit": cmd_fit, "truth": cmd_truth, "rollout": cmd_rollout, "counterfactual": cmd_counterfactual}[a.command](a)
+    {"fit": cmd_fit, "truth": cmd_truth, "rollout": cmd_rollout, "counterfactual": cmd_counterfactual,
+     "trajectory": cmd_trajectory}[a.command](a)
     return 0
 
 

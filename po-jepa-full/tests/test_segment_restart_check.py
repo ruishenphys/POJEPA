@@ -500,3 +500,24 @@ def test_restart_state_ratio_floor_when_state_does_not_move():
                                project_in=lambda z: y0+offset, readout="residual")
     assert src.restart_state_ratio(fake(0.), raw, ctl, 8., GRID) == 0.
     assert src.restart_state_ratio(fake(.5), raw, ctl, 8., GRID) == pytest.approx(.5*math.sqrt(12)*1e30, rel=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["K16", "K16c"])
+def test_short_times_add_keys_without_changing_existing_values(kind):
+    """2026-12-01（图 4(a) 的短时长段）：G16 加 --times 1,2,4 只多出新键（direct、theory:direct 和 T = 2、4 上 b = 1、2 的
+    raw/carry/carryz/frozen/gap），原有的键和数值逐位不变（链和 η 的段由 blocks 和最大时长决定，不受短时长影响）。"""
+    blocks = (8., 4., 2., 1.)
+    model = model_of(kind)
+    old_times, new_times = (8., 16.), (1., 2., 4., 8., 16.)
+    old = src.trajectory_values(model, windows(old_times), config(), old_times, blocks, segments(old_times, blocks))
+    new = src.trajectory_values(model, windows(new_times), config(), new_times, blocks, segments(new_times, blocks))
+    assert tuple(new) == src.value_names(new_times, blocks, True)
+    assert set(old) < set(new)
+    for k, v in old.items():
+        assert new[k] == v, k
+    added = set(new)-set(old)
+    for t in (1, 2, 4):
+        assert f"direct:T={t}" in added and f"theory:direct:T={t}" in added
+    assert {"raw:b=1:T=2", "raw:b=2:T=4", "raw:b=1:T=4", "gap:carry:b=2:T=4"} <= added
+    assert not any(k.startswith(("eta:", "restart_state:")) for k in added)
+    assert "raw:b=4:T=4" not in new        # T/b >= 2 才报
