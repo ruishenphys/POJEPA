@@ -239,6 +239,10 @@ class POJEPA(nn.Module):
         self.readout = projection.readout
         self.readout_init = projection.readout_init
         self.readout_inverse = projection.readout_inverse
+        if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off" and (
+                projection.readout != "residual" or projection.readout_inverse == "off"):
+            # BE（dynamics.py 模块说明）：设计只覆盖残差读出加读入读出互逆（重启 X_1 = Y_τ，推论 1、2）
+            raise ValueError("bounded_expansion needs the residual readout with the readout inverse (readout_inverse a or b)")
         self.spectrum = spectrum
         self.dynamics = dynamics
         self.integrator = integrator

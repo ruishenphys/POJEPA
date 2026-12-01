@@ -229,7 +229,9 @@ def _job_env(job_dir):
                       # INV：读入读出互逆（默认 off 时 job.json 没有这个键）
                       PO_JEPA_READOUT_INVERSE=variant.get("readout_inverse", "off"),
                       # SEG：分段真值监督（默认 0 时 job.json 没有这个键）
-                      PO_JEPA_SEGMENT_TRUTH=variant.get("segment_truth", "0"))
+                      PO_JEPA_SEGMENT_TRUTH=variant.get("segment_truth", "0"),
+                      # BE：限放大结构（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_BOUNDED_EXPANSION=variant.get("bounded_expansion", "off"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

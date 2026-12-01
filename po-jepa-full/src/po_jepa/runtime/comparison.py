@@ -32,6 +32,8 @@ import time
 import numpy as np
 
 import torch
+from torch import Tensor
+from torch.nn import functional
 
 import yaml
 
@@ -595,17 +597,61 @@ def _validate_registration(condition, model, sequence, registration):
         or registration["comparison_config_sha256"] != data.cache.file_sha(ROOT/"configs/train/comparison.yaml")):
         raise ValueError("shared queries/config/consumer source differs")
 
-STABILITY_POWER_ITERATIONS = 8      # STAB：验证点上估一次 Phi 放大倍数的幂迭代次数（每次 2 个 Phi）
+STABILITY_POWER_ITERATIONS = 150    # STAB/BE：雅可比最大奇异值（jacobian_gain、潜在增益）的 Golub-Kahan-Lanczos 步数上限（每步 1 个 jvp + 1 个 vjp）
+# BE（稳定化线程、设计线程 2026-11-30 的核对）：残差读出下雅可比是“单位阵 + 低秩”，最大奇异值和后面几个挨得很近
+# （训练后的 BE 小模型：1.0554、1.0396、1.0342）。幂迭代在这种谱上前 20 次几乎不动，按容差判收敛会在第 10 次停在 0.9885，
+# 40 次还低 2%，要 80 次以上。所以雅可比一律用带完全重正交的 Golub-Kahan-Lanczos 双对角化（Krylov 子空间里取最优，
+# 收敛速度看奇异值间隔的平方根而不是间隔本身）：至少 STABILITY_LANCZOS_MIN_STEPS 步，满足下面任一条就停，至多 iterations 步：
+#   residual：最大 Ritz 值的残差 β_k|p_k| ≤ STABILITY_LANCZOS_TOLERANCE·σ；
+#   plateau：最大 Ritz 值在最近 STABILITY_LANCZOS_PLATEAU_WINDOW 步里的相对增量 ≤ STABILITY_LANCZOS_PLATEAU（最大奇异值附近一整簇
+#   挨得很近时残差下降很慢，Ritz 值本身早就稳了；30 倍放大的压力用例上 150 步的值和 300 步的只差 2e-5）。
+# 记前三个 Ritz 值、步数、乘积次数、残差、停的原因（residual / plateau / subspace / limit）和是否收敛（前三种算收敛）。
+# 读数是下界（Ritz 值单调不减、不超过真值），残差给出“离某个真奇异值多远”。
+STABILITY_LANCZOS_MIN_STEPS = 20
+STABILITY_LANCZOS_TOLERANCE = 1e-4
+STABILITY_LANCZOS_PLATEAU = 1e-6
+STABILITY_LANCZOS_PLATEAU_WINDOW = 10
+STABILITY_LANCZOS_REPORTED = 3      # 记前几个 Ritz 值
+# power_gain（有限步长差商）还是幂迭代：差商有 float32 噪声，不适合 Lanczos 的递推；它本来也只是参考读数
+STABILITY_FD_ITERATIONS = 20        # power_gain 的次数上限，按 _Convergence 提前停
+STABILITY_MIN_ITERATIONS = 10
+STABILITY_TOLERANCE = 1e-3
+STABILITY_PATIENCE = 3
 STABILITY_RELATIVE_STEP = 1e-3      # 中心差分步长：相对于去均值后的输入范数
 
 def stabilization_on(model) -> bool:
     """STAB：这个模型开了谱范数上限或阻尼下限（只有 PO-JEPA 类模型有这两项）。"""
     return isinstance(model, POJEPA) and (model.dynamics.config.spectral_cap > 0 or model.dynamics.config.damping_floor > 0)
 
+def bounded_expansion_on(model) -> bool:
+    """BE：这个模型开了限放大结构（只有 PO-JEPA 类模型有这一项）。"""
+    return isinstance(model, POJEPA) and model.dynamics.config.bounded_expansion != "off"
+
+class _Convergence:
+    """power_gain 的停止规则：至少 STABILITY_MIN_ITERATIONS 次，逐样本相对变化连续 STABILITY_PATIENCE 次小于 STABILITY_TOLERANCE 就停。"""
+
+    def __init__(self, iterations: int) -> None:
+        if type(iterations) is not int or iterations < 1:
+            raise ValueError("iterations must be a positive integer")
+        self.iterations, self.minimum = iterations, min(STABILITY_MIN_ITERATIONS, iterations)
+        self.previous, self.stable, self.count = None, 0, 0
+
+    def update(self, gain: Tensor) -> bool:
+        """记下这一次的逐样本估计，返回要不要停。"""
+        self.count += 1
+        if self.previous is not None:
+            change = ((gain-self.previous).abs()/gain.abs().clamp_min(1e-30)).max().item()
+            self.stable = self.stable+1 if change < STABILITY_TOLERANCE else 0
+        self.previous = gain
+        return self.count >= self.iterations or (self.count >= self.minimum and self.stable >= STABILITY_PATIENCE)
+
+    def details(self) -> dict:
+        return dict(iterations=self.count, converged=self.stable >= STABILITY_PATIENCE)
+
 def _spectral_norm(weight) -> float:
     return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
 
-def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
+def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_ITERATIONS, details=None):
     """STAB：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
     max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
 
@@ -615,8 +661,10 @@ def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POW
     下界：步长不为零，差商可以比起点的 |J d| 小（注意力很尖时差分饱和，回传检查点上小 3–10 倍），也可以大（x^3 在 0 点
     雅可比为 0，差商为 h^2）。不是上界、不是证书。要起点的雅可比用 jacobian_gain。
     只读：不动参数和 .grad（autograd.grad 只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。返回 CPU float64 [B]。
-    步长 = 1e-3·max(去均值输入的范数, 1e-3·输入范数, 1e-6)；扰动在 float32 里分辨不出来时报错（不把 0 当成“强收缩”报出去）。"""
+    步长 = 1e-3·max(去均值输入的范数, 1e-3·输入范数, 1e-6)；扰动在 float32 里分辨不出来时报错（不把 0 当成“强收缩”报出去）。
+    iterations 是次数上限，按 _Convergence 的规则提前停；details（dict）给出时写进实际次数和是否收敛。"""
     generator = torch.Generator(device="cpu").manual_seed(0)
+    stop = _Convergence(iterations)
     direction = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
     norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
     unit = lambda value: value/norm(value).clamp_min(1e-30)
@@ -633,47 +681,139 @@ def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POW
         if not torch.isfinite(gain).all():
             raise ValueError("nonfinite power-iteration gain")
         best = torch.maximum(best, gain)
-        if index == iterations-1:
+        if stop.update(gain):
             break
         with torch.enable_grad():
             point = raw.detach().clone().requires_grad_(True)
             pulled, = torch.autograd.grad(model(point, controls, duration, grid), point, grad_outputs=unit(difference).detach())
         pulled = pulled.detach()
         direction = torch.where(norm(pulled) > 0, unit(pulled), unit(difference))
+    if details is not None:
+        details.update(stop.details())
     return best
 
-def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS):
-    """STAB：逐样本量一次完整 Phi_tau 的自动微分雅可比 J = dPhi/dZ 的最大奇异值的下界 max_i |J v_i|，CPU float64 [B]。
+def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS, details=None):
+    """STAB：逐样本量一次完整 Phi_tau 的自动微分雅可比 J = dPhi/dZ 的最大奇异值的下界，CPU float64 [B]。
 
-    对 J^T J 做幂迭代：J v 用 torch.autograd.functional.jvp（两次反向的写法），下一个方向取 J^T(J v)（vjp）。
+    用 Golub-Kahan-Lanczos 双对角化（_jacobian_lanczos）：J v 用 torch.autograd.functional.jvp（两次反向的写法），Jᵀ u 用 vjp。
     这是梯度看到的放大：无穷小扰动，top-r 的选择当常数，停了梯度的图谱不在内；训练里各段梯度连乘的就是这个 J。
     和 power_gain 的区别：power_gain 是有限步长（输入起伏的千分之一）的差分，含停梯度的路径；注意力很尖时差分会饱和，
-    明显小于这个数（2026-11-30 在回传的发散前检查点上实测小 3–10 倍）。这个数是起点雅可比最大奇异值的下界估计（|J v| <=
-    sigma_max 对任何单位 v 成立；8 次幂迭代不保证收敛到最大奇异值）；power_gain 是有限步长的差商，和这个数谁大谁小没有保证。
-    都不是上界、不是证书。
-    只读：不动参数和 .grad（只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。"""
-    generator = torch.Generator(device="cpu").manual_seed(0)
-    norm = lambda value: value.flatten(1).norm(dim=1)[:, None, None]
-    unit = lambda value: value/norm(value).clamp_min(1e-30)
-    direction = unit(torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device))
+    明显小于这个数（2026-11-30 在回传的发散前检查点上实测小 3–10 倍）。这个数是起点雅可比最大奇异值的下界（Ritz 值不超过
+    真值）；power_gain 是有限步长的差商，和这个数谁大谁小没有保证。都不是上界、不是证书。
+    只读：不动参数和 .grad（只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。
+    iterations 是步数上限；details（dict）给出时写进步数、乘积次数、是否收敛、残差和前三个 Ritz 值。"""
     function = lambda point: model(point, controls, duration, grid)
-    base = raw.detach()
-    best = torch.zeros(raw.shape[0], dtype=torch.float64)
+    return _jacobian_lanczos(function, raw, iterations, details)[0]
+
+def _jacobian_lanczos(function, base, iterations, details=None):
+    """对 J = d function/d base（逐样本，batch 在第 0 维，各样本互不相干）做带完全重正交的 Golub-Kahan-Lanczos 双对角化。
+
+    递推：v_1 随机单位；α_1 u_1 = J v_1；β_k v_{k+1} = Jᵀ u_k − α_k v_k；α_{k+1} u_{k+1} = J v_{k+1} − β_k u_k，
+    每个新向量对已有基做两遍 Gram-Schmidt（float64）。于是 J V_k = U_k B_k（B_k 上双对角，对角 α、上对角 β），
+    B_k = P Σ Qᵀ 的最大奇异值 σ̂ 是 J 最大奇异值的下界，右 Ritz 向量 y = V_k q 满足 J y = σ̂ x，|Jᵀ x − σ̂ y| = β_k|p_k|（残差）。
+    某个 α 或 β 掉到 0（找到不变子空间）时换一个和已有基正交的随机向量接着走，对应的 B 元素记 0，递推照样成立。
+    停：至少 STABILITY_LANCZOS_MIN_STEPS 步（不超过上限）后，所有样本的残差 ≤ STABILITY_LANCZOS_TOLERANCE·σ̂（residual），或所有
+    样本的 σ̂ 在最近 STABILITY_LANCZOS_PLATEAU_WINDOW 步里相对增量 ≤ STABILITY_LANCZOS_PLATEAU（plateau）；至多 iterations 步（limit）。
+    返回 (σ̂ 的 CPU float64 [B], 对应的单位右 Ritz 向量 y，和 base 同形状同 dtype)。"""
+    if type(iterations) is not int or iterations < 1:
+        raise ValueError("iterations must be a positive integer")
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    base = base.detach()
+    batch, shape, dtype = base.shape[0], base.shape, base.dtype
+    size = base[0].numel()
+    def random(count=1):
+        return torch.randn((batch, size), generator=generator, dtype=torch.float64).to(base.device)
+    def orthogonalize(vector, basis):
+        if basis:
+            stack = torch.stack(basis, dim=1)                                   # [B, k, n]
+            for _ in range(2):
+                vector = vector-torch.einsum("bk,bkn->bn", torch.einsum("bkn,bn->bk", stack, vector), stack)
+        return vector
+    def normalize(vector, basis, scale):
+        """单位化；范数相对 scale 掉到 float32 分辨率以下的样本换成和 basis 正交的随机单位向量，系数记 0。"""
+        length = vector.norm(dim=1)
+        broken = length <= 1e-6*scale.clamp_min(1e-30)
+        if broken.any():
+            fresh = orthogonalize(random(), basis)
+            fresh = fresh/fresh.norm(dim=1, keepdim=True).clamp_min(1e-300)
+            vector = torch.where(broken[:, None], fresh, vector/length.clamp_min(1e-300)[:, None])
+            length = torch.where(broken, torch.zeros_like(length), length)
+        else:
+            vector = vector/length[:, None]
+        return vector, length
+    def push(vector):    # J v
+        _, out = torch.autograd.functional.jvp(function, base, vector.to(dtype).reshape(shape))
+        return out.detach().reshape(batch, -1).to(torch.float64)
+    def pull(vector, out_shape):    # Jᵀ u
+        point = base.clone().requires_grad_(True)
+        result, = torch.autograd.grad(function(point), point, grad_outputs=vector.to(dtype).reshape(out_shape))
+        return result.detach().reshape(batch, -1).to(torch.float64)
+    products = 0
+    right, left, alphas, betas = [], [], [], []
     with torch.enable_grad():
-        for index in range(iterations):
-            _, pushed = torch.autograd.functional.jvp(function, base, direction)
-            pushed = pushed.detach()
-            gain = pushed.flatten(1).norm(dim=1).to(device="cpu", dtype=torch.float64)
-            if not torch.isfinite(gain).all():
-                raise ValueError("nonfinite Jacobian gain")
-            best = torch.maximum(best, gain)
-            if index == iterations-1:
+        v = random()
+        v = v/v.norm(dim=1, keepdim=True)
+        right.append(v)
+        _, first = torch.autograd.functional.jvp(function, base, v.to(dtype).reshape(shape))
+        out_shape = first.shape
+        p = first.detach().reshape(batch, -1).to(torch.float64)
+        products += 1
+        if not torch.isfinite(p).all():
+            raise ValueError("nonfinite Jacobian product")
+        scale = p.norm(dim=1)
+        u, alpha = normalize(orthogonalize(p, left), left, scale)
+        left.append(u); alphas.append(alpha)
+        steps, top, residual, values, vector, history, reason = 0, None, None, None, None, [], "limit"
+        while True:
+            steps += 1
+            k = len(alphas)
+            bidiagonal = torch.zeros((batch, k, k), dtype=torch.float64, device="cpu")
+            index = torch.arange(k)
+            bidiagonal[:, index, index] = torch.stack(alphas, dim=1).cpu()
+            if k > 1:
+                bidiagonal[:, index[:-1], index[1:]] = torch.stack(betas, dim=1).cpu()
+            P, sigma, Qh = torch.linalg.svd(bidiagonal)
+            # 再走一步 Jᵀ u_k 得到 β_k，算残差 β_k|p_k|
+            q = pull(left[-1], out_shape)-alphas[-1][:, None]*right[-1]
+            products += 1
+            if not torch.isfinite(q).all():
+                raise ValueError("nonfinite Jacobian product")
+            scale = torch.maximum(scale, sigma[:, 0].to(q.device))
+            v, beta = normalize(orthogonalize(q, right), right, scale)
+            top = sigma[:, 0]
+            residual = beta.cpu()*P[:, -1, 0].abs()
+            values = sigma[:, :STABILITY_LANCZOS_REPORTED]
+            vector = torch.einsum("bk,bkn->bn", Qh[:, 0, :].to(v.device), torch.stack(right, dim=1))
+            history.append(top)
+            ready = steps >= min(STABILITY_LANCZOS_MIN_STEPS, iterations)
+            if bool((residual <= STABILITY_LANCZOS_TOLERANCE*top.clamp_min(1e-30)).all()):
+                reason = "residual"
+            elif len(history) > STABILITY_LANCZOS_PLATEAU_WINDOW and bool(
+                    ((top-history[-1-STABILITY_LANCZOS_PLATEAU_WINDOW])/top.clamp_min(1e-30) <= STABILITY_LANCZOS_PLATEAU).all()):
+                reason = "plateau"
+            else:
+                reason = "limit"
+            if ready and reason != "limit":
                 break
-            point = base.clone().requires_grad_(True)
-            pulled, = torch.autograd.grad(function(point), point, grad_outputs=pushed)
-            pulled = pulled.detach()
-            direction = torch.where(norm(pulled) > 0, unit(pulled), direction)
-    return best
+            if len(right) >= size:   # 子空间已满：B 的奇异值就是 J 的
+                reason = "subspace"
+                break
+            if steps >= iterations:
+                reason = "limit"
+                break
+            right.append(v); betas.append(beta)
+            p = push(v)-beta[:, None]*left[-1]
+            products += 1
+            if not torch.isfinite(p).all():
+                raise ValueError("nonfinite Jacobian product")
+            u, alpha = normalize(orthogonalize(p, left), left, scale)
+            left.append(u); alphas.append(alpha)
+    vector = vector/vector.norm(dim=1, keepdim=True).clamp_min(1e-300)
+    if details is not None:
+        details.update(iterations=steps, products=products, converged=reason != "limit", stop_reason=reason,
+                       method="golub_kahan_lanczos",
+                       relative_residual=(residual/top.clamp_min(1e-30)).tolist(), top_singular_values=values.tolist())
+    return top.clone(), vector.to(dtype).reshape(shape)
 
 def attention_operator_norm(model, raw, grid):
     """STAB：起点状态（Y_0 = X）上 F 的注意力矩阵 P（[N,N]，每行 top-r 个非负权重、和为 1）的谱范数，CPU float64 [B]。
@@ -739,18 +879,230 @@ def stability_snapshot(model, features, device):
             if weights is not None:
                 record["bound_field_norm_at_start"] = cap*attention.max().item()+SILU_LIPSCHITZ*cap*cap
             try:
-                record.update(power_gain=power_gain(model, raw, controls, duration, grid).tolist(),
-                              power_gain_iterations=STABILITY_POWER_ITERATIONS, power_gain_relative_step=STABILITY_RELATIVE_STEP)
+                details = {}
+                record.update(power_gain=power_gain(model, raw, controls, duration, grid, details=details).tolist(),
+                              power_gain_iterations=details["iterations"], power_gain_converged=details["converged"],
+                              power_gain_relative_step=STABILITY_RELATIVE_STEP)
             except Exception as error:   # 放大倍数量不出来：其余观测照记
                 record["power_gain_error"] = f"{type(error).__name__}: {error}"
             try:
-                record["jacobian_gain"] = jacobian_gain(model, raw, controls, duration, grid).tolist()
+                details = {}
+                record["jacobian_gain"] = jacobian_gain(model, raw, controls, duration, grid, details=details).tolist()
+                record.update(jacobian_gain_iterations=details["iterations"], jacobian_gain_products=details["products"],
+                              jacobian_gain_converged=details["converged"], jacobian_gain_stop_reason=details["stop_reason"],
+                              jacobian_gain_method=details["method"],
+                              jacobian_gain_relative_residual=details["relative_residual"],
+                              jacobian_gain_top_singular_values=details["top_singular_values"])
             except Exception as error:   # 两个放大倍数各记各的：一个量不出来不挡另一个
                 record["jacobian_gain_error"] = f"{type(error).__name__}: {error}"
+            if bounded_expansion_on(model):   # BE：三种增益分开记（设计文档 §6、§7 第 9 条）
+                record["bounded_expansion"] = bounded_expansion_snapshot(model, raw, controls, duration, grid)
     except Exception as error:   # 只读观测：出错记下来，训练照常
         record["error"] = f"{type(error).__name__}: {error}"
     finally:
         for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    _drop_nonfinite(record)
+    return record
+
+BE_FD_RELATIVE_STEP = 1e-2         # BE：完整映射有限差分的相对步长（设计文档 §7 第 9 条）
+BE_GRAPH_DIRECTIONS = 3             # BE：图谱单独一项量几个读入行空间正交补里的随机方向
+BE_FLAG_GRAPH = 0.1                 # BE：图谱单独一项超过扰动的 10% 就标记（设计文档 §6）
+BE_BOUND_SLACK = 1e-3               # BE：潜在增益超过 e^{L_tot τ}·(1 + 这个数) 就标记（按命题不该发生，先当实现或量法的错误查）
+
+def latent_flow(model, raw, controls, duration, grid):
+    """BE：图谱固定（取自 raw 的那一次重建）时的潜在映射 X ↦ Y_τ，以及起点 X。命题 1、2 限的就是它的雅可比（量法 (1)）。"""
+    query = model.prepare_query(raw, grid)
+    spectrum, dynamics = query.spectrum, model.dynamics
+    complement = query.initial_coefficients.shape[1] > spectrum.basis.shape[2]
+    def flow(x):
+        from po_jepa.spectral import modal_analysis, modal_synthesis
+        initial = modal_analysis(x, spectrum.basis)
+        if complement:
+            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis)), dim=1)
+            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, spectrum.complement_eigenvalue)
+        else:
+            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
+        final = dynamics.integrate_segments(initial, controls, context, duration=duration, config=model.integrator).final
+        return model.synthesize(final, query)
+    return flow, query.projected.detach()
+
+def _nonfinite(value) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, tuple)):
+        return any(_nonfinite(item) for item in value)
+    return False
+
+def _drop_nonfinite(record: dict) -> None:
+    """BE-fix1（Codex BEcode1 P2）：stability.json 用 allow_nan=False 写，任何 NaN/inf 都会让写盘报错、训练停下。观测里出现的
+    非有限值逐键换成 <键>_error（嵌套的 dict 逐层处理），观测照记、训练照常。"""
+    for key in list(record):
+        value = record[key]
+        if isinstance(value, dict):
+            _drop_nonfinite(value)
+        elif _nonfinite(value):
+            del record[key]
+            record[key+"_error"] = f"nonfinite value {value!r:.200} (not measurable)"
+
+def frozen_routing(model, flow, x):
+    """BE-fix1（Codex BEcode1 P1）：连接固定在参考轨迹上的潜在映射。
+
+    先无梯度跑一次 flow(x)，依次记下每次 F 的连接（top-r 下标、行权重、列和、列归一后的 w̃，dynamics.bounded_routing 的 record）；
+    返回的函数每次调用都按同样的顺序把连接换成记下的常数（replay），所以它的雅可比不含 dW̃/dY、dW̃/dX，命题 1、2 的
+    “连接固定”前提成立。position 的连接本来就和输入无关，replay 前后相同；content 只有这样才能和 e^{L_tot τ} 比。
+    每次调用前后都核对用掉的条数和记下的一样（积分调度只看时长，和输入无关）。"""
+    dynamics = model.dynamics
+    tape = dict(mode="record", entries=[], position=0)
+    dynamics._routing_tape = tape
+    try:
+        with torch.no_grad():
+            flow(x)
+    finally:
+        del dynamics._routing_tape
+    tape["mode"] = "replay"
+    def frozen(point):
+        tape["position"] = 0
+        dynamics._routing_tape = tape
+        try:
+            result = flow(point)
+        finally:
+            del dynamics._routing_tape
+        if tape["position"] != len(tape["entries"]):
+            raise ValueError("frozen routing: fewer right-hand-side evaluations than recorded")
+        return result
+    return frozen, len(tape["entries"])
+
+def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
+    """BE：stability.json 里的 bounded_expansion 一节（只读；各项出错各记各的，不让训练失败）。
+
+    - 结构：γ₀、θ、（β）、L、c_B 和 |a|_max、L_tot、各时长的界 e^{L_tot τ}；被限矩阵上限前的 σ 和上限；不参与计算的参数（BE：Q、K；
+      两者：条件网络读 g 的 64 列）；起点（Y_0 = X）上的连接：最大列和、每行最大权重的均值和最大值、列归一后 W̃ 的谱范数。
+    - (i) 潜在增益：图谱固定、连接也固定在参考轨迹上（frozen_routing）时 X ↦ Y_τ 的自动微分雅可比最大奇异值（潜在坐标里
+      Golub-Kahan-Lanczos，不经原始空间往返；记前三个 Ritz 值、乘积次数、残差），对 e^{L_tot τ}；超过 e^{L_tot τ}·(1 + 1e-3) 记
+      latent_bound_exceeded（按命题不该发生）。content 另记连接随状态变的 latent_gain_content_feedback（含 dW̃/dY、dW̃/dX，
+      没有理论界，只记录；Codex BEcode1 的反例里固定连接 1.449、随状态变 2.327，界 1.568）。
+    - (ii) 原始空间：同一节外的 jacobian_gain；这里记 κ(S)、‖G‖、‖(I − UUᵀ)G‖ 和推论 1 的界 max(1, ρ) + ‖(I − UUᵀ)G‖(1 + ρ)，
+      ρ = κ(S)·e^{L_tot τ}。
+    - (iii) 完整映射（图谱随输入重建）的有限差分，相对步长 1e-2：沿 (i) 的最大方向 v 扰动原始输入 z ± h·W_out v（读入后 X ± h v），
+      在潜在坐标里量 |P_in Φ(z+) − P_in Φ(z−)|/(2h|v|)（互逆下 P_in Φ(z) = Y_τ）；读入行空间正交补里的随机方向 d（|d| = 1e-2|z|，
+      读入后的 X 不变）上 |Φ(z + d) − Φ(z) − d|/|d|，只来自图谱，超过 10% 记 graph_flagged。都没有理论界，只记录。"""
+    dynamics, config = model.dynamics, model.dynamics.config
+    started = time.perf_counter()
+    record = dict(schema="bounded_expansion_snapshot_v1", structure=config.bounded_expansion,
+                  expansion_budget=config.expansion_budget, action_path_budget=config.action_path_budget,
+                  action_norm_bound=config.action_norm_bound,
+                  action_lipschitz=config.action_path_budget/config.action_norm_bound,
+                  expansion_rate=dynamics.expansion_rate, durations=duration.tolist())
+    rate = dynamics.expansion_rate
+    bound = [math.exp(rate*float(t)) for t in duration.tolist()]
+    record["latent_bound"] = bound
+    def attempt(name, measure):
+        try:
+            measure()
+        except Exception as error:
+            record[name+"_error"] = f"{type(error).__name__}: {error}"
+    def structure():
+        from po_jepa.dynamics import BOUNDED_CONTENT_MAPS, BOUNDED_MAPS
+        with torch.no_grad():
+            weights = dynamics.bounded_weights()
+            record.update(gamma0=weights.gamma0.item(), theta=weights.theta.item(),
+                          beta=None if weights.beta is None else weights.beta.item(),
+                          maps=list(BOUNDED_MAPS)+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
+                          sigma=weights.sigma.tolist(), cap=weights.cap.tolist())
+            inactive = {"dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
+            if config.bounded_expansion == "position":
+                inactive.update({"dynamics.token_q.weight": dynamics.token_q.weight.numel(),
+                                 "dynamics.token_k.weight": dynamics.token_k.weight.numel()})
+            record.update(inactive_parameters=inactive, inactive_parameter_count=sum(inactive.values()),
+                          registered_parameter_count=parameter_counts(model)["total"])
+    def routing():
+        with torch.no_grad():
+            query = model.prepare_query(raw, grid)
+            field = dynamics.token_field(query.initial_coefficients, query.dynamics)
+            _, _, _, _, result = dynamics.bounded_routing(field, query.dynamics)
+            dense = torch.zeros((raw.shape[0], field.shape[1], field.shape[1]), dtype=torch.float64)
+            dense.scatter_add_(2, result.neighbor_index.cpu(), result.used.detach().double().cpu())
+            row_max = result.weights.max(dim=-1).values.double().cpu()
+            record.update(column_sum_max=result.column.max().item(), row_weight_max_mean=row_max.mean().item(),
+                          row_weight_max=row_max.max().item(),
+                          normalized_attention_operator_norm=torch.linalg.matrix_norm(dense, 2).max().item())
+    direction = {}
+    def latent():
+        flow, x = latent_flow(model, raw, controls, duration, grid)
+        frozen, evaluations = frozen_routing(model, flow, x)
+        details = {}
+        gain, v = _jacobian_lanczos(frozen, x, STABILITY_POWER_ITERATIONS, details)
+        direction["v"] = v
+        record.update(latent_gain_routing="frozen_on_reference_trajectory", latent_gain_frozen_evaluations=evaluations)
+        record.update(latent_gain=gain.tolist(), latent_gain_iterations=details["iterations"],
+                      latent_gain_products=details["products"], latent_gain_converged=details["converged"],
+                      latent_gain_stop_reason=details["stop_reason"],
+                      latent_gain_method=details["method"], latent_gain_relative_residual=details["relative_residual"],
+                      latent_gain_top_singular_values=details["top_singular_values"],
+                      latent_gain_ratio=[g/b for g, b in zip(gain.tolist(), bound)],
+                      latent_bound_exceeded=any(g > b*(1+BE_BOUND_SLACK) for g, b in zip(gain.tolist(), bound)))
+    def content_feedback():
+        flow, x = latent_flow(model, raw, controls, duration, grid)
+        details = {}
+        gain, _ = _jacobian_lanczos(flow, x, STABILITY_POWER_ITERATIONS, details)
+        record.update(latent_gain_content_feedback=gain.tolist(), latent_gain_content_feedback_iterations=details["iterations"],
+                      latent_gain_content_feedback_stop_reason=details["stop_reason"],
+                      latent_gain_content_feedback_top_singular_values=details["top_singular_values"])
+    def readout():
+        with torch.no_grad():
+            u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device="cpu", dtype=torch.float64)
+            kappa = 1.
+            if model.p_in.log_scale is not None:
+                scale = model.p_in.log_scale.detach().to(device="cpu", dtype=torch.float64).exp()
+                kappa = (scale.max()/scale.min()).item()
+            free_norm = perpendicular = 0.
+            if model.p_out.free is not None:
+                free = model.p_out.free.detach().to(device="cpu", dtype=torch.float64)
+                free_norm, perpendicular = _spectral_norm(free), _spectral_norm(free-u@(u.T@free))
+            rho = [kappa*b for b in bound]
+            record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular,
+                          corollary1_bound=[max(1., r)+perpendicular*(1+r) for r in rho])
+    flat = lambda value: value.flatten(1).norm(dim=1)
+    def resolvable(base, perturbation, what):
+        """BE-fix1（Codex BEcode1 P2）：扰动范数为 0 或在 float32 里分辨不出来时不量（报错进 *_error），不把 0/0 = NaN 记下来。"""
+        if not bool((flat(perturbation) > 0).all()) or bool(((base+perturbation) == base).flatten(1).all(dim=1).any()):
+            raise ValueError(f"{what}: the perturbation is zero or below float32 resolution (e.g. a zero input); not measurable")
+    def latent_finite_difference():
+        if "v" not in direction:
+            raise ValueError("no latent direction (the latent gain was not measured)")
+        with torch.no_grad():
+            _, w_out = model.projection_weights()
+            x = model.project_in(raw)
+            v = direction["v"]
+            step = BE_FD_RELATIVE_STEP*flat(x)[:, None, None]
+            delta = functional.linear(v*step, w_out)
+            resolvable(raw, delta, "latent finite difference")
+            plus = model.project_in(model(raw+delta, controls, duration, grid))
+            minus = model.project_in(model(raw-delta, controls, duration, grid))
+            record["latent_fd_gain"] = (flat(plus-minus)/(2*flat(v*step))).double().cpu().tolist()
+    def finite_differences():
+        with torch.no_grad():
+            u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device=raw.device)
+            generator = torch.Generator(device="cpu").manual_seed(1)
+            base = model(raw, controls, duration, grid)
+            worst = torch.zeros(raw.shape[0], dtype=torch.float64)
+            for _ in range(BE_GRAPH_DIRECTIONS):
+                r = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
+                d = r-(r@u)@u.T
+                d = d*(BE_FD_RELATIVE_STEP*flat(raw)/flat(d).clamp_min(1e-30))[:, None, None]
+                resolvable(raw, d, "graph-only response")
+                response = model(raw+d, controls, duration, grid)-base-d
+                worst = torch.maximum(worst, (flat(response)/flat(d)).double().cpu())
+            record.update(graph_response=worst.tolist(), graph_flagged=bool((worst > BE_FLAG_GRAPH).any()),
+                          fd_relative_step=BE_FD_RELATIVE_STEP)
+    measures = [("structure", structure), ("routing", routing), ("latent_gain", latent)]
+    if config.bounded_expansion == "content":
+        measures.append(("latent_gain_content_feedback", content_feedback))
+    for name, measure in measures+[("readout", readout), ("latent_finite_difference", latent_finite_difference),
+                                   ("finite_difference", finite_differences)]:
+        attempt(name, measure)
+    _drop_nonfinite(record)
     record["seconds"] = time.perf_counter()-started
     return record
 
@@ -827,7 +1179,7 @@ def _selection(condition, model, optimizer, features, output, device, config, st
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
     if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
         raise ValueError("nonfinite/negative validation future distance")
-    if stabilization_on(model):   # STAB：只读观测，和选点无关（默认变体不写这个文件）
+    if stabilization_on(model) or bounded_expansion_on(model):   # STAB、BE：只读观测，和选点无关（默认变体不写这个文件）
         identity = check._parameter_identity(model)
         data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
         if check._parameter_identity(model) != identity:

@@ -21,3 +21,5 @@ def strict_portable_default(monkeypatch):
     # G14：一致性权重缩放同样不从外面带进来
     monkeypatch.delenv('PO_JEPA_TIME_WEIGHT_SCALE',raising=False)
     monkeypatch.delenv('PO_JEPA_SPACE_WEIGHT_SCALE',raising=False)
+    # BE：限放大结构的开关同样不从外面带进来
+    monkeypatch.delenv('PO_JEPA_BOUNDED_EXPANSION',raising=False)

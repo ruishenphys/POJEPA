@@ -203,6 +203,10 @@ def _parameters(model: POJEPA) -> list:
             "dynamics.spatial_bias_net.2", "dynamics.action_residual_net.0", "dynamics.action_residual_net.2")
         no_bias = ("q_proj", "k_proj", "v_proj")
     expected = [name+"."+field for name in modules for field in (("weight",) if name.endswith(no_bias) else ("weight", "bias"))]
+    # BE：限放大结构的全局标量在动力学最后（关时没有这几个参数）
+    bounded = getattr(model.dynamics.config, "bounded_expansion", "off")
+    if bounded != "off":
+        expected += ["dynamics.be.gamma0_raw", "dynamics.be.mix_raw"]+(["dynamics.be.beta_raw"] if bounded == "content" else [])
     # INV：读入读出互逆时 p_in/p_out 换成参数化容器（model.InverseReadIn/InverseReadOut），参数名跟着取法变
     expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
                  "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
@@ -452,6 +456,11 @@ def _model_config(model: POJEPA) -> dict:
     # STAB：同理，默认的 0（不限谱范数、不加阻尼下限）不进快照；开了就写进去，稳定化和不稳定化的检查点不会互相读错
     for name in ("spectral_cap", "damping_floor"):
         if dynamics.get(name) == 0:
+            del dynamics[name]
+    # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
+    if dynamics.get("bounded_expansion") == "off":
+        from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
+        for name in ("bounded_expansion", *BOUNDED_EXPANSION_NUMBERS):
             del dynamics[name]
     return _native_config(dict(projection=snapshot, graph=asdict(model.spectrum.config),
         dynamics=dynamics, integrator=asdict(model.integrator)))

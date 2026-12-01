@@ -42,6 +42,27 @@ P_in / P_out 都不限。参数、初始化、随机数消耗都不变，只是�
 P_out·(e^{AT} − I)·P_in（A 取实际值）为主，A 经 g 随输入变再加 0–60%（保持取值不变的对照，docs/segments/STAB.md §10）。
 damping_floor = gamma_min > 0 时 gamma = gamma_min + softplus(raw_gamma)（默认 0 = 论文原式 gamma = softplus）。
 两项默认都是 0：不建任何新张量，前向、参数、随机数、检查点与以前逐位相同。
+
+BE（2026-11-30，统一方案第二阶段“限放大结构”，设计 `unified-plan/2026-11-30_bounded-expansion-design.md` §4.1、§7；
+默认 bounded_expansion="off"，不建任何新参数或张量，前向、参数、随机数、检查点与以前逐位相同）。打开时只接 token 模式、
+complement="shared"（模型另要求残差读出加读入读出互逆，见 model.POJEPA），和 spectral_cap、damping_floor 互斥：
+    dY/dt = 𝒜·Y + B(X)·a + (γ₀ + (1 − θ)·L)·T_res(Y; X, a) + θ·L·T_att(Y)
+  - 𝒜：每个（模态或补空间，通道对）一个阻尼旋转块，γ = γ₀ + softplus(raw)（initial_damping 是 softplus 部分的初值，总阻尼初值
+    γ₀ + initial_damping），A 只读本征值 λ（条件网络的 g 输入恒为 0，那 64 列梯度恒为 0），不读输入的均值；
+    γ₀ = softplus(be.gamma0_raw)（初值 0.02）、θ = sigmoid(be.mix_raw)（初值 0.5）是全局标量；L = expansion_budget。
+  - T_att,i = Σ_j w̃_ij·V̄·y_j，‖V̄‖₂ ≤ 1；w 是每行 top-r 后 softmax 的行随机权重，w̃_ij = w_ij / sqrt(max(c_j, 1))，
+    c_j = Σ_i w_ij（列归一，引理 A：‖W̃‖₂ ≤ 1）。"position"（BE）的打分只有相对位置偏置，连接对输入是常数，token_q/token_k
+    不参与前向（它们经一个恒为 0 的项接在相对位置偏置上，梯度恒为 0，AdamW 下数值不变，参数表、优化器、“每个参数都有有限
+    梯度”的检查都照旧）；"content"（BE-c）的打分加 β·⟨Q̄û_i, K̄û_j⟩，û = [y; x]/max(‖[y; x]‖, 0.25·√2·ρ̄)，ρ̄ 是 X 的
+    逐 token 模长均方根，‖Q̄‖₂、‖K̄‖₂ ≤ 1，β = beta_max·sigmoid(be.beta_raw)（初值 beta_max/2）。打分和状态整体缩放无关。
+  - T_res,i = W̄₂·silu(W̄_y y_i + W̄_x x_i + W_a a + b₁) + b₂，‖W̄_y‖₂ ≤ 0.7、‖W̄_x‖₂ ≤ 0.3、‖W̄₂‖₂ ≤ 1/1.1（逐块限，动作列和偏置
+    不限），所以 1.1·‖W̄₂‖(‖W̄_y‖ + ‖W̄_x‖) ≤ 1。
+  - B(X)_i = W̄₂ᴮ silu(W̄₁ᴮ x_i + b) + b'，两层各 ‖·‖₂ ≤ sqrt(c_B/1.1)，c_B = action_path_budget/action_norm_bound；
+    action_norm_bound 是模型侧动作的欧氏模长上界（仿真场景 [−0.5, 0.5]² 时 √0.5），积分时动作超出它直接报错（命题的前提）。
+  上限都是 W̄ = W·c/max(σ_max(W), c)，σ_max 每次建上下文用 float64 SVD 精确求一次（梯度 u vᵀ，同 STAB 的写法）。
+  图谱固定时（Ψ、λ、λ_⊥、网格、动作、时长、积分调度相同）潜在增益 ‖∂Y_τ/∂X‖₂ ≤ Π_k(1 + h_k·L_tot) ≤ e^{L_tot·τ}，
+  L_tot = L + action_path_budget（设计文档命题 1、2；每步 ‖E_h‖ ≤ e^{−γ₀h}，‖H_h‖ ≤ (1 − e^{−γ₀h})/γ₀）。图谱随输入重建的
+  那一条反馈不在命题内，只在验证点量（runtime.comparison.bounded_expansion_snapshot）。content 的命题只在连接固定时成立。
 """
 
 from dataclasses import dataclass
@@ -84,6 +105,13 @@ class DynamicsConfig:
     spectral_cap: float = 0.0
     # STAB：阻尼下限 gamma_min（周期^-1；0 = 不加，gamma = softplus(raw)）
     damping_floor: float = 0.0
+    # BE：限放大结构（模块说明）。"off"（默认）= 现模型；"position" = BE（连接只按相对位置）；"content" = BE-c（打分加有界的内容项）。
+    # 下面四个数只在打开时起作用，关时必须是默认值（检查点的配置快照只在打开时写它们）
+    bounded_expansion: str = "off"
+    expansion_budget: float = 0.4       # L（周期^-1）
+    action_path_budget: float = 0.05    # c_B·|a|_max（周期^-1）
+    action_norm_bound: float = 0.0      # |a|_max：模型侧动作的欧氏模长上界；打开时必须 > 0
+    beta_max: float = 2.0               # 只对 content：β 的上界
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
@@ -99,6 +127,22 @@ class DynamicsConfig:
             raise ValueError("complement must be 'none' or 'shared'")
         if self.complement == "shared" and self.forcing_space != "token":
             raise ValueError("complement 'shared' requires forcing_space 'token' (the complement field lives in token space)")
+        if type(self.bounded_expansion) is not str or self.bounded_expansion not in BOUNDED_EXPANSIONS:
+            raise ValueError(f"bounded_expansion must be one of {BOUNDED_EXPANSIONS}")
+        for name in BOUNDED_EXPANSION_NUMBERS:
+            value = getattr(self, name)
+            if type(value) is not float or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative float")
+        if self.bounded_expansion == "off":
+            if any(getattr(self, name) != BOUNDED_EXPANSION_DEFAULTS[name] for name in BOUNDED_EXPANSION_NUMBERS):
+                raise ValueError("the bounded-expansion parameters must keep their defaults when bounded_expansion is 'off'")
+        else:
+            if self.forcing_space != "token" or self.complement != "shared":
+                raise ValueError("bounded_expansion needs forcing_space 'token' and complement 'shared'")
+            if self.spectral_cap > 0 or self.damping_floor > 0:
+                raise ValueError("bounded_expansion carries its own fixed caps and damping gamma0: spectral_cap and damping_floor must be 0")
+            if self.action_norm_bound <= 0:
+                raise ValueError("bounded_expansion needs action_norm_bound > 0 (the Euclidean bound of the model-side actions)")
         for name in ("action_dim", "top_r"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
@@ -252,10 +296,61 @@ class StabilizedWeights:
     scale: Tensor
 
 
+@dataclass(frozen=True)
+class BoundedWeights:
+    """BE：一次查询里实际用的上限后矩阵（保留到参数的梯度）和三个标量。
+
+    value [64,64]、residual_y [64,64]、residual_x [64,64]、residual_out [64,64]、b_first [64,64]、b_second [64m,64]；
+    content 时 query/key [32,128]，position 时为 None。gamma0、theta 是 0 维 float32 张量（带梯度），beta 只在 content 时有；
+    sigma [n]、cap [n] 是上限前的精确最大奇异值和上限（CPU float64 无梯度，顺序同 BOUNDED_MAPS（+ BOUNDED_CONTENT_MAPS））。
+    """
+
+    value: Tensor
+    residual_y: Tensor
+    residual_x: Tensor
+    residual_out: Tensor
+    b_first: Tensor
+    b_second: Tensor
+    query: Tensor | None
+    key: Tensor | None
+    gamma0: Tensor
+    theta: Tensor
+    beta: Tensor | None
+    sigma: Tensor
+    cap: Tensor
+
+
+@dataclass(frozen=True)
+class BoundedRouting:
+    """BE：一次 F 的连接：neighbor_index [B,N,r]、行随机权重 weights [B,N,r]、列和 column [B,N]、列归一后的 used [B,N,r]。"""
+
+    neighbor_index: Tensor
+    weights: Tensor
+    column: Tensor
+    used: Tensor
+
+
 # STAB：被限谱范数的五个映射的名字（日志、诊断用），顺序固定
 STABILIZED_MAPS = ("token_q", "token_k", "token_v", "token_residual_net.0[:, :128]", "token_residual_net.2")
 # SiLU 导数的上界（x·sigmoid(x) 的导数最大值 1.0998…），只用于文档和诊断里的 Lipschitz 上界
 SILU_LIPSCHITZ = 1.1
+
+# BE：限放大结构（模块说明）。取值、四个数的默认值、固定上限
+BOUNDED_EXPANSIONS = ("off", "position", "content")
+BOUNDED_EXPANSION_DEFAULTS = dict(expansion_budget=0.4, action_path_budget=0.05, action_norm_bound=0.0, beta_max=2.0)
+BOUNDED_EXPANSION_NUMBERS = tuple(BOUNDED_EXPANSION_DEFAULTS)
+BE_VALUE_CAP = 1.0                      # ‖V̄‖₂
+BE_RESIDUAL_Y_CAP = 0.7                 # 残差网络第一层读 Y 的 64 列
+BE_RESIDUAL_X_CAP = 0.3                 # 残差网络第一层读 X 的 64 列
+BE_RESIDUAL_OUT_CAP = 1/SILU_LIPSCHITZ  # 残差网络第二层；1.1·(1/1.1)·(0.7 + 0.3) = 1
+BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
+BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
+BE_CONTENT_FLOOR = 0.25                 # content：û 的分母下限 0.25·√2·ρ̄
+BE_TINY = 1e-30                         # 平方和的绝对下限（全零输入时前向、反向都有限，û = 0）
+# 被限的映射（日志、诊断用），顺序固定；content 另加 token_q、token_k
+BOUNDED_MAPS = ("token_v", "token_residual_net.0[:, :64]", "token_residual_net.0[:, 64:128]", "token_residual_net.2",
+                "token_b_net.0", "token_b_net.2")
+BOUNDED_CONTENT_MAPS = ("token_q", "token_k")
 
 
 @dataclass(frozen=True)
@@ -284,6 +379,8 @@ class DynamicsContext:
     complement_eigenvalue: Tensor | None = None
     # 仅 spectral_cap > 0：这次查询用的 W_bar（见 StabilizedWeights）；默认 None，F 直接用参数
     stabilized: StabilizedWeights | None = None
+    # 仅 bounded_expansion 打开：这次查询用的上限后矩阵和 γ₀、θ、β（见 BoundedWeights）；默认 None
+    bounded: BoundedWeights | None = None
 
 
 @dataclass(frozen=True)
@@ -371,6 +468,20 @@ class IntegrationResult:
     steps: tuple[IntegrationStep, ...]
 
 
+class _BoundedExpansionParameters(nn.Module):
+    """BE：三个全局标量参数 gamma0_raw（softplus 后为 γ₀，初值 0.02）、mix_raw（sigmoid 后为 θ，初值 0.5）、content 时
+    beta_raw（β = beta_max·sigmoid(beta_raw)，初值 beta_max/2）。常数初始化，不消耗随机数。"""
+
+    def __init__(self, content: bool) -> None:
+        super().__init__()
+        self.gamma0_raw = nn.Parameter(torch.tensor(math.log(math.expm1(BE_GAMMA0_INITIAL)), dtype=torch.float32))
+        self.mix_raw = nn.Parameter(torch.tensor(0., dtype=torch.float32))
+        if content:
+            self.beta_raw = nn.Parameter(torch.tensor(0., dtype=torch.float32))
+        else:
+            self.register_parameter("beta_raw", None)
+
+
 class ModalDynamics(nn.Module):
     """跨样本、网格和模态数共享 A/B、内容、谱/空间偏置与动作残差网络。
 
@@ -414,6 +525,9 @@ class ModalDynamics(nn.Module):
         nn.init.zeros_(self.omega_head.bias)
         if config.forcing_space == "token":
             self._init_token_modules(config)
+            if config.bounded_expansion != "off":
+                # BE：三个全局标量放在最后注册的子模块里（不消耗随机数；关时不建，state_dict 的键和以前相同）
+                self.be = _BoundedExpansionParameters(config.bounded_expansion == "content")
             if not all(torch.isfinite(parameter).all() for parameter in self.parameters()):
                 raise ValueError("initialized condition parameters must be finite float32")
             return
@@ -549,6 +663,18 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"context {name} must have shape [B,K,32] (K+N rows with the complement)")
         if (self.config.spectral_cap > 0) != isinstance(context.stabilized, StabilizedWeights):
             raise ValueError("the context carries stabilized weights exactly when spectral_cap > 0")
+        if self.bounded_mode != isinstance(context.bounded, BoundedWeights):
+            raise ValueError("the context carries bounded-expansion weights exactly when bounded_expansion is on")
+
+    @property
+    def bounded_mode(self) -> bool:
+        """BE：限放大结构打开（position 或 content）。"""
+        return self.config.bounded_expansion != "off"
+
+    @property
+    def expansion_rate(self) -> float:
+        """BE：命题 2 的 L_tot = L + c_B·|a|_max（周期^-1）。"""
+        return self.config.expansion_budget+self.config.action_path_budget
 
     @property
     def complement_mode(self) -> bool:
@@ -594,7 +720,7 @@ class ModalDynamics(nn.Module):
                 ("raw_gamma", "gamma", "omega", "a_blocks", "b_matrix"))),
             pick(context.spectral_bias), pick(context.spatial_bias),
             pick(context.token_x), pick(context.b_field), context.token_bias, pick(context.complement_eigenvalue),
-            context.stabilized)
+            context.stabilized, context.bounded)
 
     def token_forcing(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> RHSResult:
         """token 模式右端：free=Ac，linear=Psi^T(B(X)a)，interaction=self.nonlinear（Psi^T F(Y,X,a)）。
@@ -604,6 +730,12 @@ class ModalDynamics(nn.Module):
             raise ValueError("coefficients must match context batch and modes")
         if action.shape != (coefficients.shape[0], self.config.action_dim):
             raise ValueError("action must have shape [matching B, action_dim]")
+        if self.bounded_mode:
+            # BE：命题 2 的前提 |a| <= |a|_max（c_B 由它反推）；超出时界不成立，直接报错而不是静默算下去
+            bound = self.config.action_norm_bound
+            if bool((torch.linalg.vector_norm(action.detach().double(), dim=-1) > bound*(1+1e-6)).any()):
+                raise ValueError(f"bounded expansion: an action norm exceeds action_norm_bound {bound:.6g} "
+                                 "(the expansion bound assumes |a| <= |a|_max; recompute c_B for this action range)")
         free = self.free_rhs(coefficients, context.coefficients.a_blocks)
         drive = torch.einsum("bncd,bd->bnc", context.b_field, action)            # B(X)a [B,N,64]
         linear = self.project_token_forcing(drive, context)
@@ -624,6 +756,8 @@ class ModalDynamics(nn.Module):
             raise ValueError("coefficients must match context batch and modes")
         if action.shape != (coefficients.shape[0], self.config.action_dim):
             raise ValueError("action must have shape [matching B, action_dim]")
+        if self.bounded_mode:
+            return self._bounded_nonlinear(coefficients, action, context)
         x = context.token_x
         field = self.token_field(coefficients, context)                          # Y [B,N,64]（补空间时含 R）
         joint = torch.cat((field, x), dim=-1)
@@ -651,6 +785,125 @@ class ModalDynamics(nn.Module):
             raise ValueError("nonlinear contribution must be finite float32")
         return NonlinearResult(ContentTerms(query, key, value, scores), torch.zeros_like(scores),
                                context.token_bias.expand_as(scores), total, attention, residual, nonlinear)
+
+    def bounded_routing(self, field: Tensor, context: DynamicsContext) -> tuple:
+        """BE：当前 Y [B,N,64] 下的打分 (query, key, scores, total) 和连接 BoundedRouting（模块说明）。
+
+        position：打分只有相对位置偏置（context.token_bias，已含 Q/K 的零项），query/key/scores 记成零；
+        content：scores = β·⟨Q̄û_i, K̄û_j⟩，û 的分母 max(‖[y; x]‖, 0.25·√2·ρ̄)，ρ̄ = X 的逐 token 模长均方根（全零输入时 û = 0）。
+        每行稳定降序取 top-r，选中槽 softmax 得行随机 w；c_j = Σ_i w_ij，used = w / sqrt(max(c_j, 1))。
+        """
+        weights = context.bounded
+        batch, tokens, _ = field.shape
+        if self.config.bounded_expansion == "content":
+            joint = torch.cat((field, context.token_x), dim=-1)
+            norm = joint.square().sum(dim=-1, keepdim=True).clamp_min(BE_TINY).sqrt()
+            rms = context.token_x.square().sum(dim=-1).mean(dim=-1).clamp_min(BE_TINY).sqrt()[:, None, None]
+            unit = joint/torch.maximum(norm, BE_CONTENT_FLOOR*math.sqrt(2.)*rms)
+            query, key = functional.linear(unit, weights.query), functional.linear(unit, weights.key)
+            scores = weights.beta*torch.bmm(query, key.transpose(1, 2))
+            total = scores+context.token_bias
+        else:
+            query = key = field.new_zeros((batch, tokens, self.config.query_dim))
+            scores = field.new_zeros((batch, tokens, tokens))
+            total = context.token_bias.expand(batch, tokens, tokens)
+        index = torch.argsort(total, dim=-1, descending=True, stable=True)[..., :min(self.config.top_r, tokens)]
+        rows = torch.softmax(total.gather(-1, index), dim=-1)
+        flat = index.reshape(batch, -1)
+        column = field.new_zeros((batch, tokens)).scatter_add(1, flat, rows.reshape(batch, -1))
+        used = rows*column.clamp_min(1.).rsqrt().gather(1, flat).reshape(rows.shape)
+        if any(not torch.isfinite(value).all() for value in (total, rows, used)):
+            raise ValueError("bounded-expansion routing must be finite")
+        routing = BoundedRouting(index, rows, column, used)
+        tape = self.__dict__.get("_routing_tape")
+        if tape is not None:
+            # BE-fix1（Codex BEcode1 P1）：只给验证点的观测用（runtime.comparison.frozen_routing）。record 依次记下每次 F 的连接
+            # （无梯度），replay 按同样的顺序换成记下的常数连接：content 的界只在连接固定时成立，量潜在增益要固定参考轨迹上的连接
+            if tape["mode"] == "record":
+                tape["entries"].append(BoundedRouting(*(value.detach().clone() for value in (index, rows, column, used))))
+            else:
+                if tape["position"] >= len(tape["entries"]):
+                    raise ValueError("frozen routing: more right-hand-side evaluations than recorded")
+                routing = tape["entries"][tape["position"]]
+                tape["position"] += 1
+                if routing.neighbor_index.shape != index.shape or routing.neighbor_index.device != index.device:
+                    raise ValueError("frozen routing: the replayed connection does not match this evaluation")
+        return query, key, scores, total, routing
+
+    def _bounded_nonlinear(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> NonlinearResult:
+        """BE：F = (γ₀ + (1 − θ)L)·T_res + θL·T_att（模块说明），返回 [Psi^T F; P_perp F]。
+
+        NonlinearResult 的 attention.weights 是列归一后实际乘上的 w̃，aggregate 是 T_att，action_residual 是 T_res。
+        """
+        weights = context.bounded
+        x = context.token_x
+        field = self.token_field(coefficients, context)
+        query, key, scores, total, routing = self.bounded_routing(field, context)
+        value = functional.linear(field, weights.value)
+        batch_index = torch.arange(field.shape[0], device=field.device, dtype=torch.int64)[:, None, None]
+        t_att = (routing.used.unsqueeze(-1)*value[batch_index, routing.neighbor_index]).sum(dim=-2)
+        first, second = self.token_residual_net[0], self.token_residual_net[2]
+        hidden = functional.silu(functional.linear(field, weights.residual_y)+functional.linear(x, weights.residual_x)
+                                 +functional.linear(action, first.weight[:, 128:], first.bias).unsqueeze(1))
+        t_res = functional.linear(hidden, weights.residual_out, second.bias)
+        budget = self.config.expansion_budget
+        forcing = (weights.gamma0+(1-weights.theta)*budget)*t_res+(weights.theta*budget)*t_att
+        nonlinear = self.project_token_forcing(forcing, context)
+        if nonlinear.dtype != torch.float32 or not torch.isfinite(nonlinear).all():
+            raise ValueError("nonlinear contribution must be finite float32")
+        attention = SparseAttentionResult(routing.neighbor_index, total.gather(-1, routing.neighbor_index), routing.used, t_att)
+        return NonlinearResult(ContentTerms(query, key, value, scores), torch.zeros_like(scores),
+                               context.token_bias.expand_as(scores), total, attention, t_res, nonlinear)
+
+    def bounded_maps(self) -> tuple:
+        """BE：被限的矩阵（参数的视图）和各自的上限，顺序同 BOUNDED_MAPS（content 再接 BOUNDED_CONTENT_MAPS）。"""
+        if not self.bounded_mode:
+            raise ValueError("the bounded maps exist only with bounded_expansion on")
+        first = self.token_residual_net[0].weight
+        c_b = math.sqrt(self.config.action_path_budget/self.config.action_norm_bound/SILU_LIPSCHITZ)
+        maps = [self.token_v.weight, first[:, :64], first[:, 64:128], self.token_residual_net[2].weight,
+                self.token_b_net[0].weight, self.token_b_net[2].weight]
+        caps = [BE_VALUE_CAP, BE_RESIDUAL_Y_CAP, BE_RESIDUAL_X_CAP, BE_RESIDUAL_OUT_CAP, c_b, c_b]
+        if self.config.bounded_expansion == "content":
+            maps += [self.token_q.weight, self.token_k.weight]
+            caps += [BE_CONTENT_CAP, BE_CONTENT_CAP]
+        return tuple(maps), tuple(caps)
+
+    def bounded_weights(self) -> BoundedWeights | None:
+        """BE：这次查询用的 W̄ = W·c/max(σ_max(W), c) 和 γ₀、θ、β；关时返回 None。
+
+        σ_max 的奇异向量 u、v 在 CPU float64 上用 SVD 无梯度求出（各矩阵零填充成同一形状一次搬运，零填充不改奇异值），
+        σ = uᵀ W v 在参数设备上按 float64 重算并保留梯度（σ 对 u、v 的一阶变分为 0，梯度就是 u vᵀ）；σ <= c 时缩放恰为 1.0。
+        """
+        if not self.bounded_mode:
+            return None
+        maps, caps = self.bounded_maps()
+        device = maps[0].device
+        rows, columns = max(w.shape[0] for w in maps), max(w.shape[1] for w in maps)
+        with torch.no_grad():
+            padded = torch.zeros((len(maps), rows, columns), dtype=torch.float64, device="cpu")
+            for index, weight in enumerate(maps):
+                if weight.ndim != 2 or weight.dtype != torch.float32:
+                    raise ValueError("bounded maps must be float32 matrices")
+                padded[index, :weight.shape[0], :weight.shape[1]] = weight.detach().to(device="cpu", dtype=torch.float64)
+            if not torch.isfinite(padded).all():
+                raise ValueError("bounded maps must be finite")
+            left, _, right = torch.linalg.svd(padded, full_matrices=False)
+            left, right = left[:, :, 0].to(device), right[:, 0, :].to(device)            # [n,rows]、[n,columns]
+        sigmas, effective = [], []
+        for index, (weight, cap) in enumerate(zip(maps, caps)):
+            sigma = torch.dot(left[index, :weight.shape[0]], weight.to(torch.float64) @ right[index, :weight.shape[1]]).abs()
+            sigmas.append(sigma.detach())
+            effective.append(weight*(cap/torch.clamp(sigma, min=cap)).to(torch.float32))
+        sigma = torch.stack(sigmas).to("cpu")
+        if not torch.isfinite(sigma).all() or any(not torch.isfinite(value).all() for value in effective):
+            raise ValueError("bounded weights must be finite")
+        gamma0 = functional.softplus(self.be.gamma0_raw)
+        theta = torch.sigmoid(self.be.mix_raw)
+        content = self.config.bounded_expansion == "content"
+        beta = self.config.beta_max*torch.sigmoid(self.be.beta_raw) if content else None
+        return BoundedWeights(*effective[:6], *(effective[6:8] if content else (None, None)), gamma0, theta, beta,
+                              sigma, torch.tensor(caps, dtype=torch.float64))
 
     def stabilized_maps(self) -> tuple:
         """STAB：被限谱范数的五个映射（参数的视图，顺序同 STABILIZED_MAPS）。残差第一层只取读状态的前 128 列。"""
@@ -733,23 +986,37 @@ class ModalDynamics(nn.Module):
             raise ValueError("coords must have shape [N,2], be finite in [0,1] and have no gradients")
         coords_model = coords.to(device=x.device, dtype=torch.float32)
         pooled = self.pool_context(x)
+        bounded = self.bounded_weights() if self.token_mode else None
+        if bounded is not None:
+            # BE：A 不读输入的均值 g（条件网络的 g 输入恒为 0），所有阻尼加 γ₀
+            pooled = torch.zeros_like(pooled).detach()
         if self.token_mode:
-            free = self._condition_free(eigenvalues, pooled)
+            free = self._condition_free(eigenvalues, pooled, None if bounded is None else bounded.gamma0)
             fields = (free.raw_gamma, free.gamma, free.omega, free.a_blocks)
             if needs_perp:
                 # A_perp = A(lambda_perp, g)：同一个条件网络，补空间 N 行共用一组阻尼旋转块（广播，梯度回到条件网络）
                 _validate_model_tensor(complement_eigenvalue, self.condition_trunk[0], "complement_eigenvalue")
                 if complement_eigenvalue.shape != (x.shape[0],) or complement_eigenvalue.requires_grad:
                     raise ValueError("lambda_perp must be a constant [B] without gradients")
-                perp = self._condition_free(complement_eigenvalue.unsqueeze(1), pooled)
+                perp = self._condition_free(complement_eigenvalue.unsqueeze(1), pooled, None if bounded is None else bounded.gamma0)
                 tokens = x.shape[1]
                 fields = tuple(torch.cat((modal, shared.expand(-1, tokens, *shared.shape[2:])), dim=1)
                                for modal, shared in zip(fields, (perp.raw_gamma, perp.gamma, perp.omega, perp.a_blocks)))
             conditioned = ConditionedCoefficients(*fields, None)
-            b_field = self.token_b_net(x).reshape(*x.shape[:2], 64, self.config.action_dim)
+            if bounded is None:
+                b_field = self.token_b_net(x).reshape(*x.shape[:2], 64, self.config.action_dim)
+                token_bias = self._token_pair_bias(coords_model)
+            else:
+                # BE：B 网络两层各限 sqrt(c_B/1.1)；position 时 Q/K 不参与前向，经恒为 0 的项接进计算图（梯度恒为 0）
+                first, second = self.token_b_net[0], self.token_b_net[2]
+                b_field = functional.linear(functional.silu(functional.linear(x, bounded.b_first, first.bias)),
+                                            bounded.b_second, second.bias).reshape(*x.shape[:2], 64, self.config.action_dim)
+                token_bias = self._token_pair_bias(coords_model)
+                if self.config.bounded_expansion == "position":
+                    token_bias = token_bias+0.*(self.token_q.weight.sum()+self.token_k.weight.sum())
             context = DynamicsContext(eigenvalues, basis, coords_model, pooled, conditioned, None, None,
-                                      x, b_field, self._token_pair_bias(coords_model), complement_eigenvalue,
-                                      self.stabilized_weights())
+                                      x, b_field, token_bias, complement_eigenvalue,
+                                      self.stabilized_weights(), bounded)
             self._validate_context(context)
             return context
         conditioned = self.condition(eigenvalues, pooled)
@@ -1207,7 +1474,7 @@ class ModalDynamics(nn.Module):
             raise ValueError("condition features must be finite float32")
         return features
 
-    def _condition_free(self, eigenvalues: Tensor, pooled: Tensor) -> _FreeCoefficients:
+    def _condition_free(self, eigenvalues: Tensor, pooled: Tensor, gamma0: Tensor | None = None) -> _FreeCoefficients:
         """式9/10：lambda/g 经共享 H 生成32个同模态阻尼旋转块。
 
         输入同模型有限 float32，lambda [B,K] 无梯度、g [B,64] 保留梯度。
@@ -1217,12 +1484,12 @@ class ModalDynamics(nn.Module):
         gamma = damping_floor + softplus(raw_gamma)，见 _free_from_features）。
         """
         features = self._condition_features(eigenvalues, pooled)
-        return self._free_from_features(features)
+        return self._free_from_features(features, gamma0)
 
-    def _free_from_features(self, features: Tensor) -> _FreeCoefficients:
+    def _free_from_features(self, features: Tensor, gamma0: Tensor | None = None) -> _FreeCoefficients:
         """从共享 H [B,K,64] 依次计算 raw_gamma、softplus、omega 与式9/10的 A。
 
-        H 为已验证模型 float32，保留 H/双头梯度；不计算干路或 B。
+        H 为已验证模型 float32，保留 H/双头梯度；不计算干路或 B。BE：gamma0（0 维张量）给出时 gamma = gamma0 + softplus(raw)。
         """
         _validate_model_tensor(features, self.gamma_head, "gamma head features")
         _validate_model_tensor(features, self.omega_head, "omega head features")
@@ -1230,6 +1497,8 @@ class ModalDynamics(nn.Module):
         gamma = torch.nn.functional.softplus(raw_gamma)
         if self.config.damping_floor > 0:   # STAB：gamma >= gamma_min；默认 0 时不做这一步，数值逐位不变
             gamma = gamma+self.config.damping_floor
+        if gamma0 is not None:              # BE：所有阻尼不小于 γ₀（关时不做这一步）
+            gamma = gamma+gamma0
         omega = self.omega_head(features)
         a_blocks = torch.stack((torch.stack((-gamma, -omega), dim=-1),
                                 torch.stack((omega, -gamma), dim=-1)), dim=-2)

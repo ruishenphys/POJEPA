@@ -49,6 +49,16 @@ class ControlSpec:
             raise ValueError("physical lower bounds must not exceed upper bounds")
 
 
+def model_action_norm_bound(spec: ControlSpec) -> float:
+    """BE：模型侧动作 u_model = (u_physical − offset)/scale 的欧氏模长上界：每个通道取变换后区间端点的绝对值较大者，平方和开根。"""
+    if not isinstance(spec, ControlSpec):
+        raise TypeError("spec must be a ControlSpec")
+    spec.__post_init__()
+    ends = [max(abs((lo-off)/scale), abs((hi-off)/scale))
+            for lo, hi, scale, off in zip(spec.lower_bounds, spec.upper_bounds, spec.scale, spec.offset)]
+    return float(math.sqrt(sum(end*end for end in ends)))
+
+
 @dataclass(frozen=True)
 class ActionSegments:
     """一批已知控制路径；张量只读，调用者不得原地改写。

@@ -653,7 +653,9 @@ def test_stability_snapshot_is_read_only_and_reports_independent_norms(v7, monke
     assert {q.trajectory_id for q in seen} == {datasets.validation_ids()[0]}
     assert record["gamma"]["min"] >= .05 and record["gamma"]["min"] <= record["gamma"]["median"] <= record["gamma"]["max"]
     assert len(record["power_gain"]) == 4 and all(math.isfinite(v) and v > 0 for v in record["power_gain"])
-    assert record["power_gain_relative_step"] == 1e-3 and record["power_gain_iterations"] == 8
+    assert record["power_gain_relative_step"] == 1e-3 and 1 <= record["power_gain_iterations"] <= comparison.STABILITY_FD_ITERATIONS
+    assert type(record["power_gain_converged"]) is bool and type(record["jacobian_gain_converged"]) is bool
+    assert 1 <= record["jacobian_gain_iterations"] <= comparison.STABILITY_POWER_ITERATIONS
     assert len(record["jacobian_gain"]) == 4 and all(math.isfinite(v) and v > 0 for v in record["jacobian_gain"])
     json.dumps(record)
 
