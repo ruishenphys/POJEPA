@@ -1,0 +1,338 @@
+"""ACT: privileged-state reference predictor and state-lookup ceiling (evaluation only, tools/state_baseline.py).
+
+What it is. Three pieces, all fitted on the train split only, with the simulator's true states as supervision:
+  probe     R: start features -> state (runtime.state_readout ridge probe, fitted on train trajectories)
+  dynamics  f: (state, action of one control cycle) -> state one cycle later; a small MLP on the true train transitions,
+            applied T times for a T-cycle window (one rule for every duration)
+  decoder   nearest-state lookup: the predicted state's nearest neighbour among the train-split library frames (Euclid in
+            state_readout.target units); the prediction is that real frame's cached features
+Prediction of a window:  y0 = R(z);  y_T = f(...f(f(y0, a_1), a_2)..., a_T);  P = features of the library frame nearest to y_T.
+Ceiling ("oracle"): the same decoder at the TRUE future state, P = lookup(y_T true). It uses the future, so it is not a
+predictor; it measures how much of the feature change is determined by the state, through this decoder (a lower bound
+of what the state determines: the library is finite and the lookup is the crudest decoder).
+
+What it is not (read before comparing it with a trained model):
+  - It is not a like-for-like baseline. PO-JEPA, the Transformer and V-JEPA 2-AC never see simulator states; this
+    predictor is told what the state variables are and is trained on their true values. Report it as a
+    privileged-state reference.
+  - It is not parameter-matched. The MLP has `dynamics_parameters` weights (4,610 for a 2-d state), but the probe adds
+    `probe_weights` and the decoder is the stored library: `library_feature_values` numbers of real train features.
+  - Its prediction is a real frame of another trajectory, so its distance to the target cannot go below the distance
+    between two real frames of the same state (per-trajectory preprocessing; `error:oracle` shows that floor).
+  - It needs a low-dimensional, fully observed state that determines the frame: SUPPORTED scenes only. For
+    advection_diffusion the state is a 256-d field; in simulation (2000-trajectory spec, 200 train trajectories as
+    library) the nearest library field is farther (about 1.8) than the field moves in the window (0.65 at T = 1, 2.8
+    at T = 8), so a lookup there is worse than identity; second-order scenes need velocities. Refused, not approximated.
+No test information enters: probe, dynamics and library come from train trajectories; the windows are validation or
+test windows of runtime.action_check (the tool asserts the sets are disjoint).
+
+Per window (keys of `values`), z = start features, z* = real target, y = simulator states in target units:
+  the keys of action_check (FEATURE_KEYS, READOUT_KEYS) for the modes real / swap / zero, where the "readout" of a
+  prediction is the predictor's own state y_T (not the probe applied to the looked-up frame), floor = ||R(z*) - y_real||
+  probe_error            ||R(z) - y_start||
+  nn:<m>                 distance from the predicted state to its library neighbour, m in real, swap, zero
+  error:oracle, nn:oracle              d(lookup(y_real), z*) and the neighbour distance: the ceiling
+  error:oracle_start, nn:oracle_start  d(lookup(y_start), z): the decoder alone, at the start frame
+  error:true_start, readout:true_start the predictor started from the true y_start instead of R(z) (no probe error)
+Summary: action_check.summarize plus gain:oracle, gain:true_start, the means of error:oracle_start and of the nn
+distances, probe_error_rms and readout_rms:true_start.
+
+Dynamics MLP: [(y - mean)/std, a/ACTION_SCALE] -> HIDDEN tanh -> HIDDEN tanh -> D, output scaled by the per-coordinate
+std of the one-cycle change and added to y; float64, deterministic initialisation from `seed`, full-batch Adam with a
+cosine learning rate, one-step mean-squared error in normalised units. No early stopping, nothing is selected on
+validation or test.
+"""
+
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from . import action_check
+
+SCHEMA = "po_jepa.state_baseline.v1"
+SUPPORTED = ("double_well", "van_der_pol")
+HIDDEN = 64
+STEPS = 4000
+LEARNING_RATE = 3e-3
+SEED = 1703
+ACTION_SCALE = .5
+EXTRA_KEYS = ("probe_error", *(f"nn:{m}" for m in action_check.MODES), "error:oracle", "nn:oracle",
+              "error:oracle_start", "nn:oracle_start", "error:true_start", "readout:true_start")
+
+
+def require_supported(system: str) -> None:
+    if system not in SUPPORTED:
+        raise ValueError(f"the state-lookup baseline supports {SUPPORTED} only (2-d fully observed state that determines "
+                         f"the frame); {system} is refused, see the module docstring")
+
+
+# ---------------------------------------------------------------- dynamics
+
+class Dynamics(torch.nn.Module):
+    """One-control-cycle state map y -> y + delta_std * net([(y - mean)/std, a/ACTION_SCALE]); float64, CPU."""
+
+    def __init__(self, dim: int, action_dim: int = 2, hidden: int = HIDDEN):
+        super().__init__()
+        self.dim, self.action_dim, self.hidden = dim, action_dim, hidden
+        self.net = torch.nn.Sequential(torch.nn.Linear(dim+action_dim, hidden), torch.nn.Tanh(),
+                                       torch.nn.Linear(hidden, hidden), torch.nn.Tanh(), torch.nn.Linear(hidden, dim)).double()
+        for name in ("state_mean", "state_std", "delta_std"):
+            self.register_buffer(name, torch.ones(dim, dtype=torch.float64) if name != "state_mean" else torch.zeros(dim, dtype=torch.float64))
+
+    def inputs(self, state, action):
+        return torch.cat(((state-self.state_mean)/self.state_std, action/ACTION_SCALE), dim=-1)
+
+    def step(self, state, action):
+        """state [B, D], action [B, m] (physical units) -> state one cycle later [B, D]."""
+        return state+self.net(self.inputs(state, action))*self.delta_std
+
+    def roll(self, state, actions):
+        """state [B, D], actions [B, T, m] -> state after T cycles [B, D]."""
+        for k in range(actions.shape[1]):
+            state = self.step(state, actions[:, k])
+        return state
+
+    def parameter_count(self) -> int:
+        return sum(p.numel() for p in self.net.parameters())
+
+
+def _initialise(model: Dynamics, seed: int) -> None:
+    """torch.nn.Linear's default ranges, drawn from a private generator (no global random state)."""
+    g = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for layer in model.net:
+            if isinstance(layer, torch.nn.Linear):
+                bound = 1./math.sqrt(layer.in_features)
+                layer.weight.copy_((torch.rand(layer.weight.shape, generator=g, dtype=torch.float64)*2-1)*bound)
+                layer.bias.copy_((torch.rand(layer.bias.shape, generator=g, dtype=torch.float64)*2-1)*bound)
+
+
+def transitions(states: np.ndarray, actions: np.ndarray) -> tuple:
+    """states [n, L+1, D], actions [n, L, m] -> (y [n*L, D], a [n*L, m], y_next [n*L, D]) float64."""
+    states, actions = np.asarray(states, dtype=np.float64), np.asarray(actions, dtype=np.float64)
+    if states.ndim != 3 or actions.ndim != 3 or states.shape[:2] != (actions.shape[0], actions.shape[1]+1):
+        raise ValueError("states [n, L+1, D] and actions [n, L, m] are needed")
+    if not np.isfinite(states).all() or not np.isfinite(actions).all():
+        raise ValueError("states and actions must be finite")
+    d, m = states.shape[-1], actions.shape[-1]
+    return states[:, :-1].reshape(-1, d), actions.reshape(-1, m), states[:, 1:].reshape(-1, d)
+
+
+def fit_dynamics(states, actions, *, seed=SEED, steps=STEPS, lr=LEARNING_RATE, hidden=HIDDEN) -> tuple:
+    """(Dynamics in eval mode, record). Full-batch Adam on the one-step error of the normalised change."""
+    y, a, y_next = (torch.from_numpy(v) for v in transitions(states, actions))
+    delta = y_next-y
+    model = Dynamics(y.shape[1], a.shape[1], hidden)
+    scale = lambda v: torch.where(v > 0, v, torch.ones_like(v))
+    with torch.no_grad():
+        model.state_mean.copy_(y.mean(0)); model.state_std.copy_(scale(y.std(0, unbiased=False)))
+        model.delta_std.copy_(scale(delta.std(0, unbiased=False)))
+    _initialise(model, seed)
+    target = delta/model.delta_std
+    x = model.inputs(y, a)
+    optimizer = torch.optim.Adam(model.net.parameters(), lr=lr)
+    first = None
+    with torch.enable_grad():
+        for step in range(steps):
+            for group in optimizer.param_groups:
+                group["lr"] = .5*lr*(1.+math.cos(math.pi*step/steps))
+            loss = (model.net(x)-target).square().mean()
+            first = float(loss.detach()) if first is None else first
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    with torch.no_grad():
+        error = model.step(y, a)-y_next
+        final = float((model.net(x)-target).square().mean())
+    if not math.isfinite(final):
+        raise ValueError("dynamics fit diverged")
+    record = dict(samples=int(y.shape[0]), trajectories=int(np.asarray(states).shape[0]), state_dim=int(y.shape[1]),
+                  action_dim=int(a.shape[1]), hidden=hidden, parameters=model.parameter_count(), seed=seed, steps=steps,
+                  learning_rate=lr, first_loss=first, final_loss=final,
+                  one_step_rmse=float(error.square().sum(1).mean().sqrt()),
+                  one_step_change_rms=float(delta.square().sum(1).mean().sqrt()))
+    return model, record
+
+
+# ---------------------------------------------------------------- library (the lookup decoder)
+
+@dataclass(frozen=True)
+class Library:
+    """Train-split frames keyed by their true state: trajectory_ids [M], ticks [M] int64, states [M, D] float64."""
+    trajectory_ids: np.ndarray
+    ticks: np.ndarray
+    states: np.ndarray
+
+    def __post_init__(self):
+        m = len(self.trajectory_ids)
+        if (self.trajectory_ids.dtype != np.int64 or self.ticks.dtype != np.int64 or self.states.dtype != np.float64
+                or self.trajectory_ids.shape != (m,) or self.ticks.shape != (m,) or self.states.ndim != 2
+                or self.states.shape[0] != m or m < 1 or not np.isfinite(self.states).all()):
+            raise ValueError("library arrays have the wrong shape or dtype")
+
+    def nearest(self, state) -> tuple:
+        """(index, Euclidean distance) of the library frame whose state is nearest to `state` [D]; first one on ties."""
+        y = np.asarray(state, dtype=np.float64)
+        if y.shape != self.states.shape[1:] or not np.isfinite(y).all():
+            raise ValueError("lookup state must be a finite vector of the library's dimension")
+        d2 = ((self.states-y)**2).sum(1)
+        index = int(np.argmin(d2))
+        return index, float(math.sqrt(d2[index]))
+
+
+def build_library(ids, states) -> Library:
+    """ids [n], states [n, L, D]: every frame of every listed trajectory."""
+    states = np.asarray(states, dtype=np.float64)
+    n, length = states.shape[:2]
+    return Library(np.repeat(np.asarray(ids, dtype=np.int64), length), np.tile(np.arange(length, dtype=np.int64), n),
+                   states.reshape(n*length, -1).copy())
+
+
+class FeatureStore:
+    """Cached features of library frames: [1, 256, 1408] float32 on `device`. Only train trajectories of the approved cache."""
+
+    def __init__(self, features, device):
+        from po_jepa import datasets
+        from . import data
+        self.root, self.device = Path(features), device
+        self.approved = data.approved_cache_metadata(features, splits=("train",))
+        self.train = datasets.active().split_range("train")
+
+    def __call__(self, library: Library, index: int) -> torch.Tensor:
+        from . import cache
+        tid, tick = int(library.trajectory_ids[index]), int(library.ticks[index])
+        if tid not in self.train:
+            raise ValueError("library frame is not a train trajectory")
+        raw, m, sha = cache._read_complete_cache(self.root/f"{tid:04d}")
+        if (m["trajectory_id"] != tid or m["split"] != "train" or sha != self.approved["manifest_sha256_by_id"][tid]
+                or m["generation"]["evidence_role"] != "real_frozen_encoder" or m["frames"][tick]["tick"] != tick):
+            raise ValueError(f"trajectory {tid}: not a real train cache of this dataset")
+        return torch.from_numpy(np.array(raw[tick:tick+1], dtype=np.float32, copy=True)).to(self.device)
+
+
+# ---------------------------------------------------------------- save / load
+
+def _sha(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 24), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def save(folder, dynamics: Dynamics, library: Library, extra: dict) -> dict:
+    """folder/dynamics.npz, library.npz, baseline.json (with the two files' SHA). The probe is saved by the caller
+    (state_readout.save into folder/probe) before this; folder must already exist and hold no baseline.json."""
+    folder = Path(folder)
+    if (folder/"baseline.json").exists():
+        raise FileExistsError(f"{folder} already holds a baseline")
+    arrays = {k: v.detach().cpu().numpy() for k, v in dynamics.state_dict().items()}
+    np.savez(folder/"dynamics.npz", **arrays)
+    np.savez(folder/"library.npz", trajectory_ids=library.trajectory_ids, ticks=library.ticks, states=library.states)
+    meta = dict(schema=SCHEMA, **extra, dynamics_shape=dict(dim=dynamics.dim, action_dim=dynamics.action_dim, hidden=dynamics.hidden),
+                dynamics_sha256=_sha(folder/"dynamics.npz"), library_sha256=_sha(folder/"library.npz"))
+    tmp = folder/"baseline.json.partial"
+    tmp.write_text(json.dumps(meta, indent=1, ensure_ascii=False, allow_nan=False))
+    tmp.replace(folder/"baseline.json")
+    return meta
+
+
+def load(folder, *, dataset_tag: str, system: str) -> tuple:
+    """(Dynamics, Library, meta); checks schema, dataset, the files' SHA, shapes, and that the library is train-only."""
+    from po_jepa import datasets
+    folder = Path(folder)
+    if not (folder/"baseline.json").exists():
+        raise ValueError(f"{folder} holds no baseline.json")
+    meta = json.loads((folder/"baseline.json").read_text())
+    if meta.get("schema") != SCHEMA:
+        raise ValueError("not a state baseline")
+    if meta.get("dataset") != dataset_tag or meta.get("system") != system:
+        raise ValueError(f"baseline was fitted on {meta.get('dataset')}, not {dataset_tag}")
+    require_supported(system)
+    for name in ("dynamics", "library"):
+        if _sha(folder/f"{name}.npz") != meta[f"{name}_sha256"]:
+            raise ValueError(f"baseline {name}.npz SHA mismatch")
+    shape = meta["dynamics_shape"]
+    dynamics = Dynamics(shape["dim"], shape["action_dim"], shape["hidden"])
+    with np.load(folder/"dynamics.npz") as arrays:
+        state = {k: torch.from_numpy(arrays[k]) for k in arrays.files}
+    dynamics.load_state_dict(state, strict=True)
+    dynamics.eval()
+    for p in dynamics.parameters():
+        p.requires_grad_(False)
+    with np.load(folder/"library.npz") as arrays:
+        library = Library(arrays["trajectory_ids"], arrays["ticks"], arrays["states"])
+    train = datasets.active().split_range("train")
+    if library.states.shape[1] != shape["dim"] or any(int(t) not in train for t in np.unique(library.trajectory_ids)):
+        raise ValueError("baseline library does not match the dynamics or is not train-only")
+    if sorted(set(library.trajectory_ids.tolist())) != sorted(meta["library_trajectories"]):
+        raise ValueError("baseline library trajectories differ from the recorded ones")
+    return dynamics, library, meta
+
+
+# ---------------------------------------------------------------- one window
+
+@torch.no_grad()
+def window_values(dynamics: Dynamics, library: Library, probe, store, config, window, row) -> dict:
+    """All values of one window. row: a truth row of tools/action_check.py (actions, y_start, y per mode);
+    store(library, index) -> features [1, N, E] on the window's device."""
+    x = window.inputs
+    z, target = x.raw_z, window.target.raw_z
+    truth = {m: np.asarray(row["y"][m], dtype=np.float64) for m in action_check.MODES}
+    y_start = np.asarray(row["y_start"], dtype=np.float64)
+    read_start, read_target = probe(torch.cat((z, target)))
+    actions = {m: torch.tensor(np.asarray(row["actions"][m], dtype=np.float64))[None] for m in action_check.MODES}
+
+    def roll(start, mode):
+        return dynamics.roll(torch.from_numpy(np.asarray(start, dtype=np.float64))[None], actions[mode])[0].numpy()
+
+    def decode(state):
+        index, distance = library.nearest(state)
+        return store(library, index), distance
+
+    states = {m: roll(read_start, m) for m in action_check.MODES}
+    decoded = {m: decode(states[m]) for m in action_check.MODES}
+    values = action_check.feature_values({m: decoded[m][0] for m in action_check.MODES}, z, target, config)
+    values.update(action_check.readout_values(states, read_target, y_start, truth))
+    values["probe_error"] = float(np.linalg.norm(read_start-y_start))
+    for m in action_check.MODES:
+        values[f"nn:{m}"] = decoded[m][1]
+    oracle, oracle_start = decode(truth["real"]), decode(y_start)
+    values.update({"error:oracle": action_check._distance(oracle[0], target, config), "nn:oracle": oracle[1],
+                   "error:oracle_start": action_check._distance(oracle_start[0], z, config), "nn:oracle_start": oracle_start[1]})
+    state = roll(y_start, "real")
+    values.update({"error:true_start": action_check._distance(decode(state)[0], target, config),
+                   "readout:true_start": float(np.linalg.norm(state-truth["real"]))})
+    return action_check.finite(values)
+
+
+def summarize(rows) -> dict:
+    """action_check.summarize plus the baseline's own keys."""
+    out = action_check.summarize(rows)
+    if not out:
+        return out
+    v = [r["values"] for r in rows]
+    mean = lambda k: float(np.mean([x[k] for x in v]))
+    rms = lambda k: float(np.sqrt(np.mean([x[k]**2 for x in v])))
+    for name in ("oracle", "true_start"):
+        out[f"error:{name}"] = mean(f"error:{name}")
+        out[f"gain:{name}"] = None if not out["identity"] > 0 else 1.-out[f"error:{name}"]/out["identity"]
+    out.update({"error:oracle_start": mean("error:oracle_start"), "probe_error_rms": rms("probe_error"),
+                "readout_rms:true_start": rms("readout:true_start"),
+                **{f"nn_mean:{m}": mean(f"nn:{m}") for m in (*action_check.MODES, "oracle", "oracle_start")}})
+    return out
+
+
+def report_groups(rows) -> dict:
+    overall = summarize(rows)
+    by_duration = {f"{t:g}": summarize([r for r in rows if r["duration_cycles"] == t]) for t in action_check.DURATIONS}
+    return dict(overall=overall, by_duration=by_duration, verdict=action_check.verdict(overall),
+                verdict_by_duration={t: action_check.verdict(s) for t, s in by_duration.items()})

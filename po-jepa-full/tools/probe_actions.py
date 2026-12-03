@@ -71,17 +71,35 @@ def _parse():
     return p.parse_args()
 
 
-def counterfactual_end(system, simulation, tid, donor, start, duration, with_prev=False):
+def window_controls(tid, start, duration, values):
+    """ACT：tid 自己的下达动作，只把窗口 [start, start+duration) 换成给定的逐 tick 动作 values [duration,2]（物理单位）。
+    和 systems.splice_window 同一种写法（每 tick 一段的 TrajectoryControls），只是窗口内的值由调用者给（例如全零）。"""
+    import numpy as np
+    from po_jepa import systems
+    values = np.asarray(values, dtype=np.float64)
+    if not (0 <= start and duration > 0 and start+duration <= systems.TICKS) or values.shape != (duration, 2):
+        raise ValueError(f"窗口 [{start}, {start+duration}) 要在 [0, {systems.TICKS}) 内，values 要是 [{duration},2]")
+    u = systems.command_ticks(systems.commanded_controls(tid))
+    u[start:start+duration] = values
+    return systems.tick_controls(tid, u)
+
+
+def counterfactual_end(system, simulation, tid, donor, start, duration, with_prev=False, window_values=None):
     """从 tid 的真实起点状态出发，用 donor 在 [start, start+duration) 的控制仿真 → (真实终点状态, 反事实终点状态, 反事实终点画面)。
     with_prev（S25b 两帧编码，只有二阶场景）：第三项换成 [2,256,256,3]，按时间顺序是反事实轨迹在 tick start+duration−1、
-    start+duration 的两帧（duration = 1 时前一帧是真实起点 tick start 的状态）。"""
+    start+duration 的两帧（duration = 1 时前一帧是真实起点 tick start 的状态）。
+    window_values（ACT，可选）：给了就不用 donor 的动作，窗口内换成这组逐 tick 动作 [duration,2]（物理单位，例如全零），
+    donor 必须给 None；不给时和以前逐位相同。"""
     import numpy as np
     from po_jepa import datasets, systems
     from po_jepa import variants
     v = datasets.active().knobs
+    if (window_values is None) == (donor is None):
+        raise ValueError("donor 和 window_values 恰好给一个")
     # S25a 修改（Codex 审核）：只换窗口内的下达动作，窗口前仍是 tid 自己的（有执行延迟时窗口开头执行的是它们）。
     # 基础 v6 场景（最后一段）没有延迟，照旧用 donor 的 sample_controls。
-    swapped = systems.splice_window(systems.commanded_controls(tid), systems.commanded_controls(donor), start, duration)
+    swapped = (systems.splice_window(systems.commanded_controls(tid), systems.commanded_controls(donor), start, duration)
+               if window_values is None else window_controls(tid, start, duration, window_values))
     if system.name in NEW_SYSTEMS+variants.SECOND_ORDER:       # S21b；S25a 二阶场景同一条路径：从第 start 帧的完整状态续算；隐藏状态用 hidden() 换成 frames() 的那种
         if (tid, datasets.active().tag) not in _FULL:
             _FULL.clear(); _FULL[tid, datasets.active().tag] = system.variant_trajectory(tid, v)
@@ -107,7 +125,8 @@ def counterfactual_end(system, simulation, tid, donor, start, duration, with_pre
         states = system.variant_trajectory(tid, v)
         q = system.variant_trajectory(tid, v, controls=controls, start=start, state=states[start], ticks=duration)[-1]
         return states[start+duration], q, system.draw(q[None], tid, v, ticks=[start+duration])[0]   # S21a：movers 要知道 tick
-    controls = simulation.sample_controls(donor)
+    # ACT：给了 window_values 时用上面拼好的逐 tick 动作（基础场景没有延迟、增益、噪声，下达的就是执行的）
+    controls = simulation.sample_controls(donor) if window_values is None else swapped
     if system.name == "advection_diffusion":
         fields = system.fields(tid)
         k = np.fft.fftfreq(fields.shape[-1], d=1./fields.shape[-1])*2*np.pi
