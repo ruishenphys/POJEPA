@@ -100,7 +100,7 @@
 | `tools/state_baseline.py` | `fit`、`evaluate` 两个子命令（新） |
 | `tools/probe_actions.py` | 加 `window_controls` 和 `counterfactual_end(..., window_values=)`；不给新参数时行为不变 |
 | `tests/test_act_action_check.py`、`tests/test_act_state_baseline.py` | 28 + 13 项测试 |
-| 根目录 `GPU_TASKS.md` §8m（G19） | GPU 任务表 |
+| 根目录 `GPU_TASKS.md` §8n（G20） | GPU 任务表 |
 
 ## 5. 现在站不住的地方
 

@@ -752,10 +752,10 @@ def test_run_tool_refusals(vdp_cache, vdp_truth, real, env, tmp_path, monkeypatc
 # ---------------------------------------------------------------- the GPU task sheet
 
 def test_gpu_task_sheet_commands(tmp_path):
-    """GPU_TASKS.md section 8m: the shell block really writes 57 commands in four sections, every command parses with
+    """GPU_TASKS.md section 8n: the shell block really writes 57 commands in four sections, every command parses with
     its tool, and every truth / probe / fit a later section reads is written by section A1."""
     text = (ROOT.parent/"GPU_TASKS.md").read_text(encoding="utf-8")
-    section = text[text.index("## 8m. G19"):text.index("## 9. What to send back")]
+    section = text[text.index("## 8n. G20"):text.index("## 9. What to send back")]
     blocks = [b.split("```")[0] for b in section.split("```bash\n")[1:]]
     setup = "\n".join(l for l in blocks[0].splitlines() if l.startswith(("R=", "SCENES=")))
     body = "\n".join(l for l in blocks[2].splitlines() if not l.startswith(("grep -c", "python tools/run_jobs.py")))
