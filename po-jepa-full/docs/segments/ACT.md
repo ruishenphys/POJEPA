@@ -1,8 +1,8 @@
 # ACT 评测补三样：动作敏感性检查、真终点查表参考、特权状态参考预测器
 
-2026-12-03。分支 `seg/ACT-action-check-state-baseline`，开在 `full-model` 头 `ade2b0b` 上。只加评测工具，不改模型、训练和主评测；`runtime/data.py::consumer_sources()` 里列的文件一个没动，所以训练来源的哈希不变。
+2026-12-03。分支 `seg/ACT-action-check-state-baseline`，最初开在 `full-model` 头 `ade2b0b` 上，合入前接到了 `c51c513`（PR #34 之后的 `full-model`）上。只加评测工具，不改模型、训练和主评测；`runtime/data.py::consumer_sources()` 里列的文件一个没动，所以训练来源的哈希不变。
 
-这份文件是本段的说明和验收单，审核 agent 按 §7 逐条核对。先读 §5，那里是这段工作现在站不住的地方。Codex 审了三轮（ACT1、ACT1-fix1、ACT1-fix2，2026-12-03），三轮结论都是“需修改”（第一轮 3 条 P1，后两轮没有 P1），每条意见和改法在 §8；本文其余部分已经是改过之后的样子。
+这份文件是本段的说明和验收单，审核 agent 按 §7 逐条核对。先读 §5，那里是这段工作现在站不住的地方。Codex 审了四轮（ACT1、ACT1-fix1、ACT1-fix2、ACT1-fix3，2026-12-03），前三轮结论都是“需修改”（第一轮 3 条 P1，后两轮没有 P1），第四轮“可合入”，每条意见和改法在 §8；本文其余部分已经是改过之后的样子。
 
 叫法：第一版把“用真实终点状态查表”叫“上限测试”。Codex 指出它既不是上界也不是下界，现在统一叫“真终点查表参考”（代码里的键仍是 `oracle`），任何地方都不再称上限。
 
@@ -190,5 +190,11 @@ Codex 这一轮还确认：公共分段在登记范围内（整周期的动作�
 |---|---|---|
 | P2-1 | 上一轮新加的那行分段统计，在恒等距离为零（`relative_shift:main` 是 None）时格式化报错。报错发生在报告写完之后，命令失败，重跑又会因为输出已存在被拒 | 报告写完之后打印的行集中到 `console_lines`（`run`）和 `headline`（`evaluate`），缺数一律打印 `-`。`evaluate` 的那一行有同样的毛病（增益为 None），Codex 没提，一并改了 |
 | P3-1 | `screen` 说明里写“缺数不报错”，但探针可用时会直接格式化 `response_gain` 和 `response_amplitude` | 说明文字里的数统一走 `number`，缺数显示 `-` |
+
+**ACT1-fix3（2026-12-03，只读，没有跑测试），结论：可合入。**ACT1-fix2 的 2 条都确认解决，没有新的 P1、P2、P3。Codex 核对了这一轮只动了报告写完之后的打印和 `screen` 的说明文字，统计量、分段、读出、来历检查的代码和上一轮逐字相同。它审的是 `def504f`（基于 `ade2b0b`）。合入前 `full-model` 被 PR #34 更新到 `c51c513`，本分支接了上去：本段的源码和测试文件逐字未变，`GPU_TASKS.md` 里本段加的行逐字未变，`MANIFEST.json` 重算，这份说明文件补了审核和回归记录。PR #34 对 `runtime/state_readout.py` 只加了新函数，本段用到的 `fit`、`save`、`load`、`features`、`target(s)`、`units` 没有改动；这一点是作者核对的，Codex 没有看过接上去之后的树。
+
+四轮下来 Codex 一次也没能运行项目的测试（审核机没有 torch、numpy、pytest），它的结论来自读代码和用标准库做的小探针。测试是否通过只有作者这一侧的记录。
+
+合入前的全量回归跑了两次。第一次在“本分支接到长程比较分支（BH，`aadb9ac`）之后”的树上（4445 项通过，147 项跳过，5 项失败），后来合入顺序改了，那棵树没有合入。第二次在合入的这棵树上（接到 `c51c513` 之后、只差这段文字的提交 `aca2302`，CPU，四路并行）：4432 项通过，147 项跳过，5 项失败。4 项是 `test_delivery.py` 里要 CUDA 的已知项；第 5 项是 `test_droid_s08b.py::test_v7_construction_forward_and_train_step_match_the_pre_s08b_tree`（基线 Transformer 前向的逐位哈希对比），以前没有记录过，单独重跑三次都通过，原因没有定位，本段没有碰它用到的文件。上一次偶发的 `test_wm_baselines.py::test_ac_small_unchanged` 这次通过。
 
 ACT1 那一轮顺带改的：`evaluation_check` 加了覆盖数、容差和结论，不再和 `delta_act` 对账；探针交叉验证的分组从“轨迹编号”改成“在所选轨迹里的序号”（编号等距时，按编号 mod 5 分折会让所有轨迹落进同一折）；任务表的试跑步骤扩到整条路。
