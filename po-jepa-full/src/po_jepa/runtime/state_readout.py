@@ -39,6 +39,12 @@
    重新仿真（probe_actions.counterfactual_end）。每个窗口记 ‖Δ‖、‖Δ̂‖、‖Δ̂ − Δ‖、cos(Δ̂, Δ)，以及 ẑ_A 的读出误差和
    探针在真实终点上的读出误差；汇总 explained = 1 − Σ‖Δ̂ − Δ‖²/Σ‖Δ‖²（identity 恰好是 0）、
    gain = Σ⟨Δ̂, Δ⟩/Σ‖Δ‖²（沿真实方向预测出了多大比例）。动作与 donor 完全相同的窗口（Δ ≡ 0）不进 cos、explained、gain。
+6. 逐 tick 的读出轨迹（tools/state_readout.py trajectory，只评测，2026-12-01 加，给论文图 6(a) 和附录 A7 画读出轨迹对真值）：
+   第 4 条的 8 步滚动不变，另在每段内补查询：t = 8k + j（j = 1…7）从第 k 段的起点（滚动的 ẑ_{8k}，k = 0 时是 z）出发，
+   取这一段前 j 个周期的动作做一次时长 j 的完整调用（trajectory_predictions；段内的点不喂回链里，所以段末的点和第 4 条
+   是同一个预测）。每个 tick 存 R(ẑ_t)、R(z*_t) 和真值 y_t（数组，不做汇总；位置和速度各一套）。j = 3、5、6、7 不是
+   训练用过的时长（evaluation.TRAIN_TIMES = 1、2、4、8），段内这些点是模型在没训练过的时长上的直接查询。第 4 条的指标、VPT 的定义
+   （分辨率仍是 8 个 tick）都不变；逐 tick 的数组只是让以后可以离线换更细的定义。
 """
 
 from dataclasses import dataclass
@@ -364,6 +370,81 @@ def rollout_values(model, probe, windows, truth, horizon, velocity_probe=None, v
     if velocity_probe is not None:
         values.update(_curve(velocity_probe, pz, rz, velocity_truth, times, VELOCITY_PREFIX))
     return d4._finite({k: values[k] for k in rollout_names(horizon, velocity_probe is not None)})
+
+
+# —— 逐 tick 的读出轨迹（只评测，2026-12-01，论文图 6(a)、附录 A7）——
+
+TRAJECTORY_SCHEMA = "po_jepa.state_readout.trajectory.v1"
+
+
+def trajectory_ticks(horizon) -> tuple:
+    """导出的 tick：0, 1, …, H（float）。"""
+    from . import long_rollout
+    return tuple(float(t) for t in range(0, long_rollout._horizon(horizon)+1))
+
+
+def trajectory_layout(horizon) -> dict:
+    """每个 tick 的查询：段长 b = long_rollout.BLOCK（8）。t = k·b + j（1 ≤ j ≤ b）的预测从第 k 段的起点出发、
+    取这一段前 j 个周期的动作、一次时长 j 的完整调用；j = b 就是 8 步滚动本身（段末）。t = 0 是输入本身。
+    → dict(segment_start=[…], query_duration=[…], segment_end=[…])，和 trajectory_ticks(H) 一一对应。"""
+    from . import long_rollout
+    b = int(long_rollout.BLOCK)
+    start, duration, end = [0.], [0.], [False]
+    for t in range(1, long_rollout._horizon(horizon)+1):
+        k = (t-1)//b
+        start.append(float(k*b)); duration.append(float(t-k*b)); end.append(t % b == 0)
+    return dict(segment_start=start, query_duration=duration, segment_end=end)
+
+
+@torch.no_grad()
+def trajectory_predictions(model, full_window, horizon) -> dict:
+    """{t: ẑ_t}，t 取遍 trajectory_ticks(H)。段末（t 是 8 的倍数）就是 rollout_predictions 的 8 步滚动（同一批调用、
+    先整条算完）；段内 t = 8k + j（j = 1…7）是从段起点（k = 0 时是输入 z，否则是滚动的 ẑ_{8k}，原始预测、不 LN）出发的
+    一次时长 j 的完整调用，动作取第 k 段的前 j 个周期（d4.pieces(第 k 段, (j, 8 − j)) 的第一段）。段内的点不喂回链里。
+    t = 0 是输入 z。"""
+    from .addon import d4
+    from . import long_rollout
+    ends = rollout_predictions(model, full_window, horizon)
+    raw, grid = full_window.inputs.raw_z, full_window.inputs.grid
+    b = long_rollout.BLOCK
+    curve = long_rollout.curve_times(horizon)
+    starts = (raw,)+tuple(ends[t] for t in curve[:-1])
+    out = {0.: raw}
+    for k, (piece, x) in enumerate(zip(d4.pieces(full_window.inputs.controls, (b,)*len(curve)), starts)):
+        for j in range(1, int(b)):
+            sub = d4.pieces(piece, (float(j), b-j))[0]
+            out[k*b+j] = model(x, sub, d4._cycles(j), grid)
+        out[(k+1)*b] = ends[(k+1)*b]
+    if tuple(out) != trajectory_ticks(horizon):
+        raise RuntimeError("trajectory ticks differ from the registered order")
+    return out
+
+
+@torch.no_grad()
+def trajectory_values(model, probe, windows, truth, horizon, velocity_probe=None, velocity_truth=None) -> dict:
+    """一条长时程测试轨迹的逐 tick 读出。windows：{t: CacheWindow}，t = 1…H，同一条轨迹、起点 0（windows[t].target.raw_z
+    是真实特征 z*_t，windows[H] 给输入和动作）；truth：[H+1, o] 的读出目标 y_t（t = 0…H，物理单位）。
+    → {"readout": R(ẑ_t), "floor": R(z*_t), "truth": y_t}，各 [H+1, o] float64；t = 0 时 ẑ_0 = z*_0 = 输入。
+    velocity_probe、velocity_truth 一起给时另有 vel_readout、vel_floor、vel_truth（同一批预测）。"""
+    if (velocity_probe is None) != (velocity_truth is None):
+        raise ValueError("velocity_probe 和 velocity_truth 要一起给")
+    ticks = trajectory_ticks(horizon)
+    preds = trajectory_predictions(model, windows[float(horizon)], horizon)
+    full = windows[float(horizon)]
+    pz = torch.cat([preds[t] for t in ticks])
+    rz = torch.cat([full.inputs.raw_z]+[windows[t].target.raw_z for t in ticks[1:]])
+    out = {}
+    for prefix, p, y in (("", probe, truth), (VELOCITY_PREFIX, velocity_probe, velocity_truth)):
+        if p is None:
+            continue
+        y = np.asarray(y, dtype=np.float64)
+        pred_y, real_y = p(pz), p(rz)
+        if y.shape != pred_y.shape:
+            raise ValueError("truth and probe outputs differ in shape")
+        if not np.isfinite(y).all():
+            raise ValueError("nonfinite readout truth")
+        out.update({prefix+"readout": pred_y, prefix+"floor": real_y, prefix+"truth": y})
+    return out
 
 
 # —— 反事实预测 ——

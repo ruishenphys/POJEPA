@@ -47,19 +47,30 @@ def manifest(horizon=64, tid=36):
                                                  units="simulation_position_per_second"))
 
 
-def windows(times, *, dim=E, side=8, seed=3, tid=36):
-    m = manifest(64, tid)
+def _frames(times, dim, side, seed):
     g = torch.Generator().manual_seed(seed)
-    frames = (torch.randn(1, 1, dim, generator=g)*2+torch.randn(int(max(times))+1, side*side, dim, generator=g)).float()
-    grid = cache.regular_grid(side, side)
-    out = {}
-    for t in times:
-        x = cache.WindowInput(frames[:1].clone(), long_cache.window_controls(m, 0, t, "cpu"), torch.tensor([t], dtype=torch.float64),
-                              grid, torch.tensor([0.], dtype=torch.float64), "img-0", tid, "test")
-        y = cache.WindowTarget(frames[int(t):int(t)+1].clone(), torch.tensor([t*.25], dtype=torch.float64), f"img-{int(t)}")
-        out[t] = cache.CacheWindow(x, y, dict(actual_manifest_sha256="m", generation=dict(evidence_role="real_frozen_encoder"),
-                                              observation_variant="canonical"))
-    return out
+    return (torch.randn(1, 1, dim, generator=g)*2+torch.randn(int(max(times))+1, side*side, dim, generator=g)).float()
+
+
+def _window(frames, m, start, t, side, tid):
+    x = cache.WindowInput(frames[start:start+1].clone(), long_cache.window_controls(m, start, t, "cpu"),
+                          torch.tensor([t], dtype=torch.float64), cache.regular_grid(side, side),
+                          torch.tensor([start*.25], dtype=torch.float64), f"img-{start}", tid, "test")
+    end = start+int(t)
+    y = cache.WindowTarget(frames[end:end+1].clone(), torch.tensor([end*.25], dtype=torch.float64), f"img-{end}")
+    return cache.CacheWindow(x, y, dict(actual_manifest_sha256="m", generation=dict(evidence_role="real_frozen_encoder"),
+                                        observation_variant="canonical"))
+
+
+def windows(times, *, dim=E, side=8, seed=3, tid=36):
+    frames, m = _frames(times, dim, side, seed), manifest(64, tid)
+    return {t: _window(frames, m, 0, t, side, tid) for t in times}
+
+
+def segments(times, blocks, *, dim=E, side=8, seed=3, tid=36):
+    """Segment windows of the same toy trajectory as windows(times, ...) (true start state at (i-1) b)."""
+    frames, m = _frames(times, dim, side, seed), manifest(64, tid)
+    return {(b, i): _window(frames, m, start, b, side, tid) for (b, i), start in src.segment_starts(times, blocks).items()}
 
 
 def model_of(kind):
@@ -192,7 +203,7 @@ def test_trajectory_values_keys_pojepa_and_baseline():
     times, blocks = (8., 12., H), (4., 2.)
     ws = windows(times)
     model = model_of("K16c")
-    values = src.trajectory_values(model, ws, config(), times, blocks)
+    values = src.trajectory_values(model, ws, config(), times, blocks, segments(times, blocks))
     assert tuple(values) == src.value_names(times, blocks, True)
     assert all(values[k] < 1e-5 for k in values if k.startswith("frozen_gap"))
     for b, t in src.plan(times, blocks)[1]:
@@ -204,9 +215,9 @@ def test_trajectory_values_keys_pojepa_and_baseline():
     # 基线（ActionToy 不是 POJEPA）：只有 direct 和 raw
     toy_ws = windows(times, dim=1408, side=16)
     toy = ActionToy()
-    tv = src.trajectory_values(toy, toy_ws, config(), times, blocks)
+    tv = src.trajectory_values(toy, toy_ws, config(), times, blocks, segments(times, blocks, dim=1408, side=16))
     assert tuple(tv) == src.value_names(times, blocks, False)
-    assert not any(k.startswith(("carry", "frozen")) for k in tv)
+    assert not any(k.startswith(("carry", "frozen")) or ":carry" in k for k in tv)
     full = toy_ws[H].inputs
     rolled = d4.rollout(toy, full.raw_z, d4.pieces(full.controls, (12., 4.))[0], (4.,)*3, full.grid)
     assert tv["raw:b=4:T=12"] == d4._jepa(rolled, toy_ws[12.].target.raw_z, config())
@@ -320,7 +331,7 @@ def test_carry_context_argument_checked():
 def test_trajectory_values_use_the_right_chain_per_key():
     times, blocks = (8., H), (4.,)
     ws, model, cfg = windows(times), model_of("K16c"), config()
-    values = src.trajectory_values(model, ws, cfg, times, blocks)
+    values = src.trajectory_values(model, ws, cfg, times, blocks, segments(times, blocks))
     full = ws[H].inputs
     with torch.no_grad():
         for key, kwargs, fn in (("carry", {}, src.carry_chain), ("carryz", dict(context="decoded"), src.carry_chain),
@@ -339,3 +350,174 @@ def test_evaluation_sources_are_the_current_files():
         assert sha == hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     import inspect
     assert "evaluation_source_sha256=evaluation_sources()" in inspect.getsource(src.main)
+
+
+# ---------- 理论范数下的误差、和直接预测的差距、单段误差 η（统一方案 S-b/S-c 和稿子分解要的量） ----------
+
+def _theory(a, b, z0):
+    """手算：||a-b||_F / (sqrt(N E) s)，s^2 = Z_0 在 (N, E) 上的总体方差。"""
+    a, b, z0 = a.double(), b.double(), z0.double()
+    s = (z0-z0.mean()).square().mean().sqrt()
+    return float((a-b).norm()/math.sqrt(a[0].numel())/s)
+
+
+def test_segment_starts():
+    assert src.segment_starts((8., 12., 16.), (8., 4.)) == {(8., 1): 0, (8., 2): 8, (4., 1): 0, (4., 2): 4, (4., 3): 8, (4., 4): 12}
+
+
+def test_theory_distance_by_hand_and_shape_check():
+    g = torch.Generator().manual_seed(5)
+    a, b, z0 = (torch.randn(1, 6, 4, generator=g) for _ in range(3))
+    from po_jepa import losses
+    got = src.theory_distance(a, b, float(losses.input_scale(z0)[0]))
+    assert got == pytest.approx(_theory(a, b, z0), rel=1e-12)
+    assert src.theory_distance(3*a, 3*b, 9*float(losses.input_scale(z0)[0])) == pytest.approx(got, rel=1e-6)
+    with pytest.raises(ValueError):
+        src.theory_distance(a[0], b[0], 1.)
+
+
+@pytest.mark.parametrize("kind", ["K16", "K16c", "toy"])
+def test_theory_gap_and_eta_by_hand(kind):
+    times, blocks = (8., 12., H), (8., 4.)
+    if kind == "toy":
+        model, ws, segs = ActionToy(), windows(times, dim=1408, side=16), segments(times, blocks, dim=1408, side=16)
+    else:
+        model, ws, segs = model_of(kind), windows(times), segments(times, blocks)
+    cfg = config()
+    values = src.trajectory_values(model, ws, cfg, times, blocks, segs)
+    assert tuple(values) == src.value_names(times, blocks, kind != "toy")
+    full = ws[H].inputs
+    z0 = full.raw_z
+    modes = ("raw",) if kind == "toy" else ("raw", "carry", "carryz")
+    with torch.no_grad():
+        direct = {t: d4.direct_prediction(model, ws[t])[0] for t in times}
+        for t in times:
+            assert values[f"theory:direct:T={t:g}"] == pytest.approx(_theory(direct[t], ws[t].target.raw_z, z0), rel=1e-9)
+        for b, t in src.plan(times, blocks)[1]:
+            for mode in modes:
+                fn = src.raw_chain if mode == "raw" else src.carry_chain
+                kw = dict(context="decoded") if mode == "carryz" else {}
+                out = fn(model, full.raw_z, full.controls, b, int(H/b), GRID if kind != "toy" else full.grid, **kw)[int(t/b)-1]
+                err = values[f"theory:{mode}:b={b:g}:T={t:g}"]
+                gap = values[f"gap:{mode}:b={b:g}:T={t:g}"]
+                assert err == pytest.approx(_theory(out, ws[t].target.raw_z, z0), rel=1e-9)
+                assert gap == pytest.approx(_theory(out, direct[t], z0), rel=1e-9)
+                assert values[f"theory:direct:T={t:g}"] <= gap+err+1e-12        # 三角不等式，逐窗口
+        for (b, i), w in segs.items():
+            assert float(w.inputs.observed_time_seconds[0]) == (i-1)*b*.25
+            pred = d4.direct_prediction(model, w)[0]
+            assert values[f"eta:b={b:g}:i={i}"] == pytest.approx(_theory(pred, w.target.raw_z, z0), rel=1e-9)
+    assert torch.equal(segs[(4., 3)].inputs.raw_z, ws[8.].target.raw_z)     # 第 3 段（b=4）从真值 z*(8) 起步
+    # 第一段从同一个真值起点出发，和 theory:direct:T=b 是同一个数
+    assert values["eta:b=8:i=1"] == values["theory:direct:T=8"]
+    # η 的 s 用整条轨迹的起点，不是这一段的起点
+    seg = segs[(4., 3)]
+    with torch.no_grad():
+        pred = d4.direct_prediction(model, seg)[0]
+    assert values["eta:b=4:i=3"] != pytest.approx(_theory(pred, seg.target.raw_z, seg.inputs.raw_z), rel=1e-6)
+
+
+def test_segments_must_match_the_plan():
+    times, blocks = (8., H), (4.,)
+    segs = segments(times, blocks)
+    segs.pop((4., 4))
+    with pytest.raises(ValueError):
+        src.trajectory_values(model_of("K16"), windows(times), config(), times, blocks, segs)
+
+
+def test_segment_windows_true_start_on_a_long_cache(tmp_path_factory, monkeypatch):
+    import numpy as np
+    import test_s25c_long_horizon as s25c
+    root = tmp_path_factory.mktemp("segstart")
+    r = s25c._encode(root/"long", "horizon=64")
+    assert r.returncode == 0, r.stderr
+    _as_real(monkeypatch)
+    long = root/"long"
+    raw = np.load(long/"0038"/"raw_z.npy").astype(np.float32)
+    w = src.load_window(long, 38, 4., "cpu", 64, (4., 8., 16.), start=8)
+    assert torch.equal(w.inputs.raw_z, torch.from_numpy(raw[8:9])) and torch.equal(w.target.raw_z, torch.from_numpy(raw[12:13]))
+    full = src.load_window(long, 38, 16., "cpu", 64, (4., 8., 16.))
+    piece = d4.pieces(full.inputs.controls, (8., 4., 4.))[1]
+    assert torch.allclose(w.inputs.controls.u_values, piece.u_values)
+    with pytest.raises(ValueError):
+        src.load_window(long, 38, 4., "cpu", 64, (4., 8.), start=-1)
+    with pytest.raises(ValueError):
+        src.load_window(long, 38, 4., "cpu", 64, (4., 8.), start=61)          # 超出缓存的最后一帧
+    times, blocks = (8., 16.), (8., 4.)
+    rows, means = src.evaluate(ActionToy(), long, config(), 64, times, blocks, torch.device("cpu"), limit=2)
+    assert tuple(means) == src.value_names(times, blocks, False) and len(rows) == 2
+    w2 = src.load_window(long, 37, 4., "cpu", 64, (4., 8., 16.), start=4)
+    z0 = src.load_window(long, 37, 16., "cpu", 64, (4., 8., 16.)).inputs.raw_z
+    with torch.no_grad():
+        pred = d4.direct_prediction(ActionToy(), w2)[0]
+    assert rows[1]["values"]["eta:b=4:i=2"] == pytest.approx(_theory(pred, w2.target.raw_z, z0), rel=1e-9)
+    spread = src.quantiles(rows, src.value_names(times, blocks, False))
+    v = sorted(r["values"]["eta:b=4:i=2"] for r in rows)
+    assert spread["eta:b=4:i=2"]["median"] == pytest.approx((v[0]+v[1])/2) and spread["eta:b=4:i=2"]["p90"] == pytest.approx(v[0]+.9*(v[1]-v[0]))
+
+
+def test_quantiles():
+    rows = [dict(values=dict(a=float(v))) for v in (5, 1, 3, 2, 4)]
+    q = src.quantiles(rows, ("a",))
+    assert q == dict(a=dict(median=3., p90=pytest.approx(4.6)))
+    assert src.quantiles([], ("a",)) == {}
+
+
+@pytest.mark.parametrize("kind", ["K16", "K16c"])
+def test_restart_state_ratio_by_hand(kind):
+    """统一方案 UP1 第 3 点：raw 重启读回的状态和潜在终态之差，相对这一段状态走过的距离。"""
+    times, blocks = (8., H), (8., 4.)
+    model, ws = model_of(kind), windows(times)
+    values = src.trajectory_values(model, ws, config(), times, blocks, segments(times, blocks))
+    full = ws[H].inputs
+    for b in (8., 4.):
+        piece = d4.pieces(full.controls, (b,))[0]
+        with torch.no_grad():
+            q = model.prepare_query(full.raw_z, GRID)
+            y0 = model.synthesize(q.initial_coefficients, q)
+            y = model.synthesize(model.dynamics.integrate_segments(q.initial_coefficients, piece, q.dynamics,
+                                                                   duration=src._cycles(b), config=model.integrator).final, q)
+            z1 = src.raw_chain(model, full.raw_z, full.controls, b, 2, GRID)[0]       # raw 链第一段的输出
+            x1 = model.project_in(z1)
+        want = float((x1-y).double().norm()/(y-y0).double().norm())
+        assert values[f"restart_state:b={b:g}"] == pytest.approx(want, rel=1e-5)
+        assert values[f"restart_state:b={b:g}"] > 1e-3        # 随机权重下 P_in 不是读出的逆
+    # 小模型 E=32 < 64，W_in W_out 不可能是恒等，所以这里不核“互逆时为 0”；互逆实现合入后在它自己的测试里核。
+
+
+def test_restart_state_ratio_floor_when_state_does_not_move():
+    """SRC2 P3：Y_tau = Y_0 时分母取下限 1e-30（比值无定义）：读回也等于 Y_tau 时是 0，否则约 1e30 倍分子。"""
+    from types import SimpleNamespace
+    w = windows((8.,))[8.]
+    raw, ctl = w.inputs.raw_z, w.inputs.controls
+
+    def fake(offset):
+        y0 = torch.ones(1, 4, 3)
+        query = SimpleNamespace(initial_coefficients=y0, dynamics=None)
+        dynamics = SimpleNamespace(integrate_segments=lambda c, piece, d, duration, config: SimpleNamespace(final=c))
+        return SimpleNamespace(prepare_query=lambda z, grid: query, dynamics=dynamics, integrator=None,
+                               synthesize=lambda state, q: state, project_out=lambda y: torch.zeros_like(raw),
+                               project_in=lambda z: y0+offset, readout="residual")
+    assert src.restart_state_ratio(fake(0.), raw, ctl, 8., GRID) == 0.
+    assert src.restart_state_ratio(fake(.5), raw, ctl, 8., GRID) == pytest.approx(.5*math.sqrt(12)*1e30, rel=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["K16", "K16c"])
+def test_short_times_add_keys_without_changing_existing_values(kind):
+    """2026-12-01（图 4(a) 的短时长段）：G16 加 --times 1,2,4 只多出新键（direct、theory:direct 和 T = 2、4 上 b = 1、2 的
+    raw/carry/carryz/frozen/gap），原有的键和数值逐位不变（链和 η 的段由 blocks 和最大时长决定，不受短时长影响）。"""
+    blocks = (8., 4., 2., 1.)
+    model = model_of(kind)
+    old_times, new_times = (8., 16.), (1., 2., 4., 8., 16.)
+    old = src.trajectory_values(model, windows(old_times), config(), old_times, blocks, segments(old_times, blocks))
+    new = src.trajectory_values(model, windows(new_times), config(), new_times, blocks, segments(new_times, blocks))
+    assert tuple(new) == src.value_names(new_times, blocks, True)
+    assert set(old) < set(new)
+    for k, v in old.items():
+        assert new[k] == v, k
+    added = set(new)-set(old)
+    for t in (1, 2, 4):
+        assert f"direct:T={t}" in added and f"theory:direct:T={t}" in added
+    assert {"raw:b=1:T=2", "raw:b=2:T=4", "raw:b=1:T=4", "gap:carry:b=2:T=4"} <= added
+    assert not any(k.startswith(("eta:", "restart_state:")) for k in added)
+    assert "raw:b=4:T=4" not in new        # T/b >= 2 才报
