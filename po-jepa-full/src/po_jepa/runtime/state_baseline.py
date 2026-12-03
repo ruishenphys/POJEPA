@@ -44,6 +44,11 @@ looked-up frame of mode m, yhat_m the dynamics' state before the lookup:
   the keys of action_check (FEATURE_KEYS, TRUTH_KEYS, READOUT_KEYS) for the modes real / swap / zero, computed from
   P_m exactly as for a trained model: readout = R(P_m), the probe applied to the looked-up features. These are the
   keys to put next to a trained model. (error:main = error:real and shift:main = 0: there is no segmentation here.)
+  Same algorithm, NOT the same reliability of the probe (Codex ACT1-fix1): P_m is a real train feature, inside the
+  distribution the probe was fitted on, while a trained model's prediction can lie off it, and `floor` (probe on the
+  real target) validates neither. The readout keys favour this reference in that respect; READOUT_SOURCE says so in
+  every report. The probe is fitted on train trajectories that are not in the library (tools/state_baseline.py fit),
+  so a looked-up frame is at least not one of the probe's own fit frames.
   dynamics_error:<m>     ||yhat_m - y_real||, m in real, swap, zero   (the internal state, BEFORE the lookup)
   dynamics_own:<m>, dynamics_cf_pred:<m>, dynamics_cf_error:<m>, dynamics_cf_inner:<m>   the same quantities as
                          own / cf_pred / cf_error / cf_inner with yhat in place of R(P): the response of the dynamics.
@@ -85,7 +90,11 @@ DYNAMICS_KEYS = (*(f"dynamics_error:{m}" for m in action_check.MODES),
                  *(f"dynamics_{k}:{m}" for m in action_check.ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
 EXTRA_KEYS = (*DYNAMICS_KEYS, "probe_error", *(f"nn:{m}" for m in action_check.MODES), "error:oracle", "nn:oracle",
               "error:oracle_start", "nn:oracle_start", "error:true_start", "dynamics_error:true_start")
-READOUT_SOURCE = "probe applied to the looked-up frame (as for a trained model); dynamics_* keys are the state before the lookup"
+READOUT_SOURCE = ("probe applied to the looked-up frame (the algorithm used for a trained model); dynamics_* keys are the state "
+                  "before the lookup. Same algorithm, not the same reliability: a looked-up frame is a real train feature, "
+                  "inside the distribution the probe was fitted on (not one of its fit frames: probe and library "
+                  "trajectories are disjoint), while a trained model's prediction can lie off that distribution. Do not "
+                  "rank response_* or the screen of this reference against a trained model's without that caveat")
 
 
 def require_supported(system: str) -> None:

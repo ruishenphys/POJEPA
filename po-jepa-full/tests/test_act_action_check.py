@@ -5,6 +5,7 @@ starts each). Expected numbers are recomputed here with numpy (LN distances, RK4
 means and ratios by hand), not with the helpers under test.
 """
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -443,7 +444,9 @@ def test_summarize_by_hand():
     assert s["response_amplitude:swap"] == pytest.approx(5/19)
     assert s["response_cos:swap"] == pytest.approx((1.+1.)/2) and s["response_cos_windows:swap"] == 2
     assert s["own_mean:swap"] == pytest.approx(5.) and s["delta:zero"] == pytest.approx(.025)
-    assert action_check.summarize([]) == {}
+    assert action_check.summarize([]) == {} and "segments_mean:main" not in s
+    counted = action_check.summarize([dict(r, segments=dict(main=2+i, common=4+2*i)) for i, r in enumerate(rows)])
+    assert counted["segments_mean:main"] == 3.5 and counted["segments_mean:common"] == 7. and counted["delta:swap"] == s["delta:swap"]
     no_probe = action_check.summarize([dict(r, values={k: r["values"][k] for k in (*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS)})
                                        for r in rows])
     assert "readout_rms:real" not in no_probe and "response_gain:swap" not in no_probe and "floor_rms_moved:swap" not in no_probe
@@ -478,6 +481,18 @@ def test_screen_separates_no_shift_from_a_wrong_response():
     # probe too coarse on the swapped windows (floor > 0.5 x the true effect): only the shift is left
     assert flag((1., 0.), floor=.51) == "shift_unverified" and flag((1., 0.), floor=.5) == "response_matches"
     assert flag((1., 0.), floor=.51, shift=.01) == "no_shift"
+    # Codex ACT1-fix1 P2: a wrong response with a SMALL feature shift keeps the flag no_shift, but the answer to
+    # "is the change right" is given next to it and in the reason (reversed, overshoot, orthogonal error)
+    for dhat, explained in (((-1., 0.), -3.), ((10., 0.), -80.), ((1., 100.), -9999.), ((0., 0.), 0.)):
+        out = action_check.screen(_response(dhat, shift=.01))
+        assert (out["flag"], out["shift"], out["response"], out["probe_usable"]) == ("no_shift", "small", "differs", True)
+        assert f"explains {explained:.3g} of the true one" in out["reason"] and "gain" in out["reason"]
+    assert action_check.screen(_response((-1., 0.), shift=.01))["reason"].count("gain -1") == 1
+    states = lambda *a, **k: tuple(action_check.screen(_response(*a, **k))[n] for n in ("shift", "response"))
+    assert states((1., 0.)) == ("moved", "matches") and states((1., 0.), shift=.01) == ("small", "matches")
+    assert states((-1., 0.)) == ("moved", "differs") and states((1., 0.), floor=.51) == ("moved", "unverified")
+    assert states((1., 0.), floor=.51, shift=.01) == ("small", "unverified")
+    assert "not checked by a usable probe" in action_check.screen(_response((1., 0.), floor=.51, shift=.01))["reason"]
     out = action_check.screen(_response((1., 0.), floor=.51))
     assert out["probe_usable"] is False and "not checked" in out["reason"] and "not an acceptance rule" in out["note"]
     # no probe at all
@@ -485,6 +500,9 @@ def test_screen_separates_no_shift_from_a_wrong_response():
     assert action_check.screen(bare)["flag"] == "no_shift" and "moves the true end state by 2" in action_check.screen(bare)["reason"]
     assert action_check.screen(dict(bare, **{"relative_shift:swap": .05}))["flag"] == "shift_unverified"
     assert action_check.screen({"moved:swap": 0})["flag"] == "undetermined" and action_check.screen({})["flag"] == "undetermined"
+    assert (action_check.screen({})["shift"], action_check.screen({})["response"]) == ("unknown", "unverified")
+    assert (action_check.screen(bare)["shift"], action_check.screen(bare)["response"]) == ("small", "unverified")
+    assert set(action_check.screen(bare)) == {"flag", "shift", "response", "probe_usable", "thresholds", "reason", "note"}
     assert action_check.screen({"moved:swap": 3})["flag"] == "undetermined"
     assert action_check.screen(bare)["thresholds"] == dict(no_shift=.05, match_explained=.5, probe_usable=.5)
     assert (action_check.NO_SHIFT, action_check.MATCH_EXPLAINED, action_check.PROBE_USABLE) == (.05, .5, .5)
@@ -678,7 +696,12 @@ def test_train_subset(active):
     big = datasets.parse("double_well:2000")                        # train = 0..1599
     ids = tool.train_subset(400, big)
     assert ids == list(range(0, 1600, 4)) and tool.train_subset(100, big) == list(range(0, 1600, 16))
-    assert set(tool.train_subset(100, big)) <= set(ids)             # the baseline's probe trajectories are library trajectories
+    # the reference predictor's probe is fitted on train trajectories outside its library (Codex ACT1-fix1)
+    rest = tool.train_subset(100, big, exclude=ids)
+    assert len(rest) == 100 and not set(rest) & set(ids) and rest[:3] == [1, 17, 33] and rest == sorted(rest)
+    assert tool.train_subset(3, exclude=range(0, 32, 2)) == [1, 11, 21] and tool.train_subset(40, exclude=[0]) == list(range(1, 32))
+    with pytest.raises(ValueError):
+        tool.train_subset(4, exclude=range(31))                     # one trajectory left
 
 
 def test_probe_tool(vdp_cache, real, env, active, tmp_path, monkeypatch, capsys):
@@ -743,8 +766,9 @@ def _val_probe(vdp_cache, folder, ids, split, rank=False):
         states, _ = systems.get().frames(tid)
         x.append(state_readout.features(z, "mean")); y.append(states*27.); groups += [i if rank else tid]*33
     probe, _ = state_readout.fit(torch.cat(x), np.concatenate(y), np.array(groups), "mean")
+    identity = data.approved_cache_metadata(vdp_cache, splits=("train",))["encode_report_sha256"]
     state_readout.save(probe, folder, dict(dataset=VDP.tag, system="van_der_pol", variant="", split=split, trajectories=list(ids),
-                                           quantity="position", units="px"))
+                                           quantity="position", units="px", cache_identity=dict(encode_report_sha256=identity)))
     return probe
 
 
@@ -770,6 +794,12 @@ def test_run_tool(vdp_cache, vdp_truth, real, env, tmp_path, monkeypatch):
         assert r["overall"] == action_check.summarize(r["rows"]) and r["screen"] == action_check.screen(r["overall"])
         assert set(r["screen_by_duration"]) == {"1", "2", "4", "8"} and r["action_alignment"].startswith("real, swap and zero on the common")
         assert r["screen"]["flag"] in ("response_matches", "response_differs", "shift_unverified") and r["evaluation_check"] is None
+        assert r["probe"]["probe_json_sha256"] == hashlib.sha256((tmp_path/"probe-train"/"probe.json").read_bytes()).hexdigest()
+        assert r["probe"]["cache_identity"] == truth["cache_identity"] and r["readout_note"] == action_check.READOUT_NOTE
+        # the common segmentation has at least the segments of the window's own (after the T/2 split), and more on average
+        assert all(row["segments"]["common"] >= row["segments"]["main"] >= 2 for row in r["rows"])
+        assert r["overall"]["segments_mean:common"] > r["overall"]["segments_mean:main"]
+        assert r["overall"]["segments_mean:main"] == pytest.approx(np.mean([row["segments"]["main"] for row in r["rows"]]))
         for row, w in list(zip(r["rows"], truth["windows"]))[::9]:
             tid, s, t = row["trajectory_id"], row["start_tick"], int(row["duration_cycles"])
             raw = np.load(vdp_cache/f"{tid:04d}"/"raw_z.npy").astype(np.float32)
@@ -827,6 +857,8 @@ def test_run_tool_blind_model_and_stored_evaluation(vdp_cache, vdp_truth, real, 
         assert all(row["values"]["error:main"] == row["values"]["error:real"] and row["values"]["shift:main"] == 0. for row in r["rows"])
     assert with_probe["overall"]["response_gain:swap"] == 0. and with_probe["overall"]["response_explained:swap"] == 0.
     assert without["probe"] is None and "readout_rms:real" not in without["overall"] and without["overall"]["cf_true_rms:swap"] > 0
+    assert without["readout_note"] is None and without["screen"]["response"] == "unverified"
+    assert with_probe["screen"]["shift"] == without["screen"]["shift"] == "small"
     assert all(v["flag"] == "no_shift" for r in (with_probe, without) for v in r["screen_by_duration"].values())
 
 
@@ -873,6 +905,13 @@ def test_run_tool_refusals(vdp_cache, vdp_truth, real, env, tmp_path, monkeypatc
         shutil.copytree(good, tmp_path/name)
         (tmp_path/name/"probe.json").write_text(json.dumps(dict(record, trajectories=ids)))
         with pytest.raises(SystemExit, match=message):
+            tool.main([*args, *test, "--probe", str(tmp_path/name)])
+    # Codex ACT1-fix1 P2: a probe of the same dataset fitted on ANOTHER cache (or one that does not say which)
+    for name, identity in (("othercache", dict(encode_report_sha256="0"*64)), ("nocache", None), ("badcache", "x")):
+        shutil.copytree(good, tmp_path/name)
+        changed = dict(record, cache_identity=identity) if identity is not None else {k: v for k, v in record.items() if k != "cache_identity"}
+        (tmp_path/name/"probe.json").write_text(json.dumps(changed))
+        with pytest.raises(SystemExit, match="not fitted on the cache given as --features"):
             tool.main([*args, *test, "--probe", str(tmp_path/name)])
     shutil.copytree(good, tmp_path/"nosplit")
     (tmp_path/"nosplit"/"probe.json").write_text(json.dumps({k: v for k, v in record.items() if k != "split"}))

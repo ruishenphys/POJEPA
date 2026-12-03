@@ -407,8 +407,11 @@ def test_fit_tool(vdp_cache, real, env, active, tmp_path, monkeypatch, capsys):
     out = tmp_path/"fit"
     assert _fit(tool, vdp_cache, out) == 0
     meta = json.loads((out/"baseline.json").read_text())
-    library_ids, probe_ids = list(range(0, 32, 2)), [0, 3, 6, 9, 12, 16, 19, 22, 25, 28]
+    # 16 library trajectories (even ids); the probe on 10 of the 16 others, evenly spaced (Codex ACT1-fix1: a
+    # looked-up frame is then never one of the probe's own fit frames)
+    library_ids, probe_ids = list(range(0, 32, 2)), [1, 3, 7, 9, 13, 17, 19, 23, 25, 29]
     assert meta["library_trajectories"] == library_ids and meta["probe_trajectories"] == probe_ids
+    assert meta["probe_disjoint_from_library"] is True and not set(library_ids) & set(probe_ids)
     assert (meta["dataset"], meta["system"], meta["variant"], meta["split"], meta["units"], meta["decoder"]) == \
         (VDP.tag, "van_der_pol", "", "train", "px", "nearest_state_lookup")
     assert meta["privileged"] == dict(uses_true_states=["probe labels", "dynamics training transitions", "library keys"],
@@ -464,6 +467,8 @@ def test_fit_tool(vdp_cache, real, env, active, tmp_path, monkeypatch, capsys):
         _fit(tool, vdp_cache, tmp_path/"mu", variant="mu=1.0")
     with pytest.raises(SystemExit):
         _fit(tool, vdp_cache, tmp_path/"one", extra=["--library-trajectories", "1", "--device", "cpu"])
+    with pytest.raises(SystemExit, match="leaves fewer than two train trajectories for the probe"):
+        _fit(tool, vdp_cache, tmp_path/"one", extra=["--library-trajectories", "31", "--device", "cpu"])
     assert not any((tmp_path/n).exists() for n in ("ad", "long", "mu", "one"))
     # an interrupted fit leaves only <output>.partial; the same command then runs through and removes it
     (tmp_path/"again.partial"/"probe").mkdir(parents=True)
@@ -605,13 +610,18 @@ def test_evaluate_tool_refusals(vdp_cache, vdp_truth, fitted, active, tmp_path):
         run(noted)
     # a record edited consistently everywhere (probe.json, its SHA and the list in baseline.json) that names an
     # evaluated trajectory, or ids that are not integers, is refused by the split check
-    for name, ids in (("forged", lambda old: [*old, 36]), ("text", lambda old: [str(t) for t in old])):
+    # (the same list check as action_check.py run: distinct integers of the declared split; Codex ACT1-fix1 P3)
+    for name, ids, message in (("forged", lambda old: [*old, 36], "not all in the split it declares"),
+                               ("text", lambda old: [str(t) for t in old], "list of distinct integers"),
+                               ("twice", lambda old: [*old, old[0]], "list of distinct integers"),
+                               ("empty", lambda old: [], "list of distinct integers"),
+                               ("library", lambda old: [*old, 0], "fitted on library trajectories")):
         forged = copy(name)
         pm = json.loads((forged/"probe"/"probe.json").read_text()); pm["trajectories"] = ids(pm["trajectories"])
         (forged/"probe"/"probe.json").write_text(json.dumps(pm))
         edit(forged, lambda m: (m.update(probe_trajectories=pm["trajectories"]),
                                 m["probe"].update(probe_json_sha256=hashlib.sha256((forged/"probe"/"probe.json").read_bytes()).hexdigest())))
-        with pytest.raises(SystemExit, match="not a train trajectory"):
+        with pytest.raises(SystemExit, match=message):
             run(forged)
     # library states that are not the simulator's (first trajectory, record kept consistent): the spot check sees it
     for name, change, message in (("states", lambda lib: lib["states"].__setitem__((5, 0), lib["states"][5, 0]+1e-3), "not the simulator's"),
@@ -663,6 +673,7 @@ def test_trial_path_with_limit(vdp_cache, fitted, active, tmp_path, monkeypatch,
                        "--probe", str(model/"probe"), "--output", str(tmp_path/"run.json"), "--device", "cpu"]) == 0
     text = capsys.readouterr().out
     assert "40 windows; screen: " in text and "stored main evaluation: not found, nothing compared" in text
+    assert "real, swap and zero are on the common segmentation (" in text and "the re-segmentation alone moves" in text
     truth, baseline, run = (json.loads((tmp_path/f"{n}.json").read_text()) for n in ("truth", "baseline", "run"))
     keys = [(w["trajectory_id"], w["start_tick"], w["duration_cycles"]) for w in truth["windows"]]
     assert len(keys) == 40 and {k[0] for k in keys} == {36, 37}

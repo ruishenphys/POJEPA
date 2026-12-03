@@ -63,7 +63,9 @@ Screen (`screen`): a descriptive flag, NOT an acceptance rule. The three thresho
 It keeps two questions apart, "does the prediction change" and "is the change right":
   probe usable on the swapped windows (floor_rms_moved:swap <= PROBE_USABLE * cf_true_rms:swap):
       response_explained:swap >= MATCH_EXPLAINED            -> "response_matches"
-      else relative_shift:swap < NO_SHIFT                   -> "no_shift"
+      else relative_shift:swap < NO_SHIFT                   -> "no_shift"   (response = "differs": the reason gives
+                                                               explained, gain and amplitude, because a small shift
+                                                               can still be a wrong, e.g. reversed, response)
       else                                                  -> "response_differs" (too weak, too strong, reversed or
                                                                in another direction: see gain, amplitude, cos)
   no usable probe:
@@ -71,7 +73,13 @@ It keeps two questions apart, "does the prediction change" and "is the change ri
                                                                a small true effect also gives a small shift; compare
                                                                cf_true_rms:swap with motion_rms_moved:swap)
       else                                                  -> "shift_unverified" (it moves; not shown to move right)
-A probe is fitted on real features; a prediction can lie off that distribution, where R(P) is not validated.
+The flag is the combination; `shift` (small / moved / unknown) and `response` (matches / differs / unverified) are
+returned next to it, so that neither answer hides the other. "no_shift" means "below the working threshold", not
+"exactly unchanged" and not "does not use the actions".
+A probe is fitted on real features; a prediction can lie off that distribution, where R(P) is not validated (floor
+only measures the probe on real target features). READOUT_NOTE goes into every report.
+The three modes are evaluated on the common segmentation, which has more segments than the window's own (the ones the
+model was trained with): segments_mean:common against segments_mean:main, and relative_shift:main, say how much.
 """
 
 from dataclasses import replace
@@ -89,6 +97,10 @@ MODES = ("real", "swap", "zero")
 ALTERNATIVES = ("swap", "zero")
 MAIN = "main"
 SPLITS = ("validation", "test")
+READOUT_NOTE = ("readout keys are a probe fitted on real features applied to the prediction; a trained model's prediction "
+                "can lie off that distribution, where the probe is not validated (floor only measures it on real target "
+                "features). The same algorithm on two predictors is not the same reliability: do not rank response_* or "
+                "the screen across predictors without that caveat")
 NO_SHIFT = .05
 MATCH_EXPLAINED = .5
 PROBE_USABLE = .5
@@ -355,6 +367,8 @@ def summarize(rows) -> dict:
     readout = "readout:real" in v[0]
     identity_all = _mean([x["identity"] for x in v])
     out = dict(windows=len(rows), trajectories=len({r["trajectory_id"] for r in rows}), identity=identity_all)
+    if "segments" in rows[0]:                   # how many action segments the predictor was given (after the T/2 split)
+        out.update({f"segments_mean:{k}": _mean([r["segments"][k] for r in rows]) for k in ("main", "common")})
     for m in (*MODES, MAIN):
         out[f"error:{m}"] = _mean([x[f"error:{m}"] for x in v])
         out[f"gain:{m}"] = None if not identity_all > 0 else 1.-out[f"error:{m}"]/identity_all
@@ -396,10 +410,12 @@ def summarize(rows) -> dict:
 
 
 def screen(summary: dict) -> dict:
-    """Descriptive flag from one summary (see the module docstring); not an acceptance rule; never raises on missing numbers."""
+    """Descriptive flag from one summary (see the module docstring); not an acceptance rule; never raises on missing
+    numbers. Next to the combined flag the two questions are answered separately: shift = small / moved / unknown (does
+    the prediction change) and response = matches / differs / unverified (is the change right, by the readout)."""
     thresholds = dict(no_shift=NO_SHIFT, match_explained=MATCH_EXPLAINED, probe_usable=PROBE_USABLE)
     if not summary or not summary.get("moved:swap"):
-        return dict(flag="undetermined", probe_usable=False, thresholds=thresholds,
+        return dict(flag="undetermined", shift="unknown", response="unverified", probe_usable=False, thresholds=thresholds,
                     reason="no window whose swapped actions differ")
     shift, effect, motion = (summary.get(k) for k in ("relative_shift:swap", "cf_true_rms:swap", "motion_rms_moved:swap"))
     explained, floor = summary.get("response_explained:swap"), summary.get("floor_rms_moved:swap")
@@ -407,25 +423,30 @@ def screen(summary: dict) -> dict:
     size = (f"swapping the actions moves the true end state by {effect:.3g} (rms; the window's motion is {motion:.3g})"
             if effect is not None and motion is not None else "the true size of the intervention is unknown")
     moved = "unknown" if shift is None else f"{shift:.3g}"
+    shift_state = "unknown" if shift is None else "small" if shift < NO_SHIFT else "moved"
+    response_state = "unverified" if not usable else "matches" if explained >= MATCH_EXPLAINED else "differs"
+    readout = "" if not usable else (f"its readout response explains {explained:.3g} of the true one (gain "
+                                     f"{summary.get('response_gain:swap'):.3g}, amplitude ratio "
+                                     f"{summary.get('response_amplitude:swap'):.3g}; probe floor {floor:.3g})")
     if usable and explained >= MATCH_EXPLAINED:
         flag = "response_matches"
         why = f"readout response explains {explained:.3g} of the true response (probe floor {floor:.3g}); {size}"
     elif shift is None:
         flag, why = "undetermined", f"no prediction shift available; {size}"
     elif shift < NO_SHIFT:
+        # a small shift in feature space can still be a wrong (e.g. reversed) response in the readout: say both
         flag = "no_shift"
-        why = f"the prediction moves by {moved} of the identity distance when the actions are swapped; {size}"
+        why = (f"the prediction moves by {moved} of the identity distance when the actions are swapped"
+               + (f", and {readout}" if usable else "; the response is not checked by a usable probe") + f"; {size}")
     elif usable:
         flag = "response_differs"
-        why = (f"the prediction moves ({moved} of the identity distance) but its readout response explains {explained:.3g} of "
-               f"the true one (gain {summary.get('response_gain:swap'):.3g}, amplitude ratio "
-               f"{summary.get('response_amplitude:swap'):.3g}); {size}")
+        why = f"the prediction moves ({moved} of the identity distance) but {readout}; {size}"
     else:
         flag = "shift_unverified"
         probe = ("no readout probe" if explained is None or floor is None else
                  f"probe floor {floor:.3g} on the swapped windows is above {PROBE_USABLE:g} x the true effect")
         why = f"the prediction moves ({moved} of the identity distance); {probe}, so the response is not checked; {size}"
-    return dict(flag=flag, probe_usable=usable, thresholds=thresholds, reason=why,
+    return dict(flag=flag, shift=shift_state, response=response_state, probe_usable=usable, thresholds=thresholds, reason=why,
                 note="descriptive screen with working thresholds (Claude, 2026-12-03); not preregistered, not an acceptance rule")
 
 

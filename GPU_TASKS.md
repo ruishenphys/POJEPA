@@ -925,7 +925,7 @@ Same file name on purpose: the finished lines of batches 1 and 2 are skipped, an
 
 ## 8n. G20: action check, true-end-state lookup reference and privileged-state reference predictor (`tools/action_check.py`, `tools/state_baseline.py`, evaluation only)
 
-Question (2026-12-02 gap localization, `van_der_pol` only, on a laptop): the trained models barely change their prediction when the actions are swapped or set to zero, and a reference procedure that is told the true state (a 4,610-parameter state model plus a lookup in a library of stored train features) does far better than they do. This task measures both properly, on the validation and the test windows of the three scenes. Nothing is trained and no training or main-evaluation code changes.
+Question (2026-12-02 gap localization, `van_der_pol` only, on a laptop): the trained models barely change their prediction when the actions are swapped or set to zero, and a reference procedure that is told the true state (a 4,610-parameter state model plus a lookup in a library of stored train features: with the defaults here 13,200 frames ≈ 4.8 × 10⁹ feature values; not a small model) does far better than they do. This task measures both properly, on the validation and the test windows of the three scenes. Nothing is trained and no training or main-evaluation code changes.
 
 | tool | what one output holds |
 |---|---|
@@ -959,7 +959,7 @@ python tools/action_check.py run --job $S3/dyadic-invb-K16c-be/van_der_pol/seed1
 The four commands exercise every code path of step 2 on 10 test trajectories (the small library and probe of the trial are not used afterwards). What must be printed:
 
 - command 3: a line `van_der_pol-2000 test state reference: 80 windows; true-end-state lookup gain ...` and a table of four rows;
-- command 4: a line `van_der_pol-2000 test po_jepa_full: 80 windows; screen: ...`, then a line `stored main evaluation: 80 of 80 windows compared, ...: OK`, then a table of four rows (T = 1, 2, 4, 8).
+- command 4: a line `van_der_pol-2000 test po_jepa_full: 80 windows; screen: ...`, a line `real, swap and zero are on the common segmentation (...)`, then a line `stored main evaluation: 80 of 80 windows compared, ...: OK`, then a table of four rows (T = 1, 2, 4, 8).
 
 If a command stops with an error, or the `stored main evaluation` line does not end with `OK` (it then says `DIFFERS OR INCOMPLETE`, or `not found`), send the full output of the four commands and do not start step 2.
 

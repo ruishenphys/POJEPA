@@ -240,12 +240,14 @@ def cmd_truth(a):
 
 # ---------------------------------------------------------------- train-split probe
 
-def train_subset(count, spec=None):
-    """`count` train trajectories, evenly spaced over the train range (all of them when count >= their number)."""
+def train_subset(count, spec=None, exclude=()):
+    """`count` train trajectories, evenly spaced over the train range without `exclude` (all of them when count >=
+    their number)."""
     from po_jepa import datasets
     spec = datasets.active() if spec is None else spec
-    ids = list(spec.split_range("train"))
-    if type(count) is not int or count < 2:
+    excluded = set(exclude)
+    ids = [t for t in spec.split_range("train") if t not in excluded]
+    if type(count) is not int or count < 2 or len(ids) < 2:
         raise ValueError("at least two train trajectories are needed")
     if count >= len(ids):
         return ids
@@ -363,6 +365,17 @@ def check_window(row, window, donor, aligned=None):
                              "model differ from the commanded actions of the simulator")
 
 
+def fit_ids(ids, split, what):
+    """The recorded fit trajectories `ids`: a non-empty list of distinct integers, all in `split` of the active dataset."""
+    from po_jepa import datasets
+    spec = datasets.active()
+    if not isinstance(ids, list) or not ids or any(type(t) is not int for t in ids) or len(set(ids)) != len(ids):
+        raise SystemExit(f"{what} does not record the trajectories it was fitted on (a list of distinct integers)")
+    if split not in ("train", "validation", "test") or any(t not in spec.split_range(split) for t in ids):
+        raise SystemExit(f"{what}: its trajectories are not all in the split it declares ({split})")
+    return ids
+
+
 def identical(row):
     """{mode: the mode's commanded actions equal the executed ones over the window} for swap and zero."""
     return {m: row["actions"][m] == row["actions"]["real"] for m in ("swap", "zero")}
@@ -370,10 +383,11 @@ def identical(row):
 
 # ---------------------------------------------------------------- run
 
-def _load_probe(path, split, keys):
-    """A probe that declares a fit on trajectories of another split, disjoint from the evaluated ones. This checks the
-    probe's own record (ids must be integers of the declared split); it cannot prove what a hand-edited probe was
-    really fitted on. The provenance is the command that wrote it (`probe`, or state_baseline.py fit)."""
+def _load_probe(path, split, keys, encode_report_sha256):
+    """A probe that declares a fit on this cache (encode_report_sha256 of --features), on trajectories of another
+    split, disjoint from the evaluated ones. This checks the probe's own record (ids must be integers of the declared
+    split); it cannot prove what a hand-edited probe was really fitted on. The provenance is the command that wrote it
+    (`probe`, or state_baseline.py fit)."""
     from po_jepa import datasets
     from po_jepa.runtime import state_readout
     spec = datasets.active()
@@ -381,11 +395,11 @@ def _load_probe(path, split, keys):
         probe, meta = state_readout.load(path, dataset_tag=spec.tag, system=spec.system)
     except ValueError as error:
         raise SystemExit(f"--probe cannot be read ({error})")
-    fitted, declared = meta.get("trajectories"), meta.get("split")
-    if not isinstance(fitted, list) or not fitted or any(type(t) is not int for t in fitted) or len(set(fitted)) != len(fitted):
-        raise SystemExit("--probe does not record the trajectories it was fitted on (a list of distinct integers)")
-    if declared not in ("train", "validation", "test") or any(t not in spec.split_range(declared) for t in fitted):
-        raise SystemExit(f"--probe: its trajectories are not all in the split it declares ({declared})")
+    declared = meta.get("split")
+    fitted = fit_ids(meta.get("trajectories"), declared, "--probe")
+    identity = meta.get("cache_identity")
+    if not isinstance(identity, dict) or identity.get("encode_report_sha256") != encode_report_sha256:
+        raise SystemExit("--probe was not fitted on the cache given as --features (another encode report)")
     evaluated = {k[0] for k in keys}
     if set(fitted) & evaluated or declared == split:
         raise SystemExit(f"--probe was fitted on {declared} trajectories that are evaluated here: use a probe "
@@ -464,7 +478,9 @@ def evaluate(model, loss, features, split, truth, probe, device):
             values = action_check.model_window(model, loss, window, controls, row["y_start"],
                                                {m: np.asarray(v) for m, v in row["y"].items()}, probe)
             rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
-                             identical=identical(row), values=values))
+                             identical=identical(row), values=values,
+                             segments=dict(main=int(controls[action_check.MAIN].n_segments[0]),
+                                           common=int(controls["real"].n_segments[0]))))
     finally:
         for module, flag in modes.items():
             module.training = flag
@@ -509,7 +525,7 @@ def cmd_run(a, job_dir, job):
     keys = limited_keys(a.split, a.limit)
     probe = meta = None
     if a.probe is not None:
-        probe, meta = _load_probe(a.probe, a.split, keys)
+        probe, meta = _load_probe(a.probe, a.split, keys, truth["cache_identity"]["encode_report_sha256"])
         probe = probe.to(device)
     rows = evaluate(model, loss, a.features, a.split, truth, probe, device)
     groups = action_check.report_groups(rows)
@@ -521,16 +537,24 @@ def cmd_run(a, job_dir, job):
                   truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
                   probe=None if meta is None else dict(path=str(a.probe), kind=meta["fit"]["kind"], split=meta.get("split"),
                                                        weight_sha256=meta["weight_sha256"], cv_r2=meta["fit"]["cv_r2"],
-                                                       cv_rmse=meta["fit"].get("cv_rmse")),
-                  action_alignment="real, swap and zero on the common refinement of the window's and the donor's segments; "
-                                   "main = the window's own segmentation (the main evaluation's call)",
+                                                       cv_rmse=meta["fit"].get("cv_rmse"),
+                                                       probe_json_sha256=hashlib.sha256((a.probe/"probe.json").read_bytes()).hexdigest(),
+                                                       cache_identity=meta["cache_identity"]),
+                  readout_note=None if meta is None else action_check.READOUT_NOTE,
+                  action_alignment="real, swap and zero on the common refinement of the window's and the donor's segments "
+                                   "(more segments than the model was trained with: segments_mean:common against "
+                                   "segments_mean:main); main = the window's own segmentation (the main evaluation's call)",
                   **groups,
                   evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     _write(a.output, report)
+    o = groups["overall"]
     print(f"{base.tag} {a.split} {job['condition']}: {len(rows)} windows; screen: {groups['screen']['flag']} "
           f"({groups['screen']['reason']}) -> {a.output}")
+    print(f"real, swap and zero are on the common segmentation ({o['segments_mean:common']:.3g} segments per window on "
+          f"average; the main evaluation's own has {o['segments_mean:main']:.3g}): the re-segmentation alone moves the "
+          f"prediction by {o['relative_shift:main']:.3g} of the identity distance")
     check = report["evaluation_check"]
     if a.split == "test":
         print("stored main evaluation: " + ("not found, nothing compared" if check is None else

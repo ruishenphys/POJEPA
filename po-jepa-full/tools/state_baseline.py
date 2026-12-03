@@ -12,7 +12,7 @@ Two subcommands:
   fit       (CPU or GPU, once per dataset) -> <output>/probe (a runtime.state_readout probe fitted on train
             trajectories, usable as --probe of action_check.py run for both splits), dynamics.npz, library.npz,
             baseline.json; written to <output>.partial and renamed when complete. --library-trajectories train trajectories (evenly spaced) give the dynamics' transitions and
-            the lookup library; --probe-trajectories of them (evenly spaced over train) fit the probe.
+            the lookup library; --probe-trajectories OTHER train trajectories (evenly spaced over the rest) fit the probe.
   evaluate  (GPU or CPU) one JSON for one split: per window the true-end-state lookup (error:oracle), the predictor under
             real / swap / zero actions with the same keys as action_check.py run (readout = probe applied to the
             looked-up frame), and the dynamics' own state errors (dynamics_*). Needs the truth JSON of action_check.py truth.
@@ -97,7 +97,12 @@ def cmd_fit(a):
     started = time.perf_counter()
     approved = data.approved_cache_metadata(a.features, splits=("train",))
     library_ids = tool.train_subset(a.library_trajectories)
-    probe_ids = tool.train_subset(a.probe_trajectories)
+    # the probe is fitted on train trajectories that are NOT in the library: a looked-up frame is then a real train
+    # feature the probe has not been fitted on (it is still in the probe's distribution; see READOUT_SOURCE)
+    try:
+        probe_ids = tool.train_subset(a.probe_trajectories, exclude=library_ids)
+    except ValueError:
+        raise SystemExit("--library-trajectories leaves fewer than two train trajectories for the probe")
     states, actions = [], []
     for tid in library_ids:
         s, u = _train_trajectory(a.features, approved, system, tid)
@@ -115,6 +120,7 @@ def cmd_fit(a):
     frames = int(library.states.shape[0])
     meta = state_baseline.save(work, dynamics, library, dict(
         common, units=state_readout.units(spec.system), library_trajectories=library_ids, probe_trajectories=probe_ids,
+        probe_disjoint_from_library=True,
         dynamics=dynamics_record, probe=dict(kind=a.kind, weight_sha256=probe_meta["weight_sha256"],
                                              probe_json_sha256=_file_sha(work/"probe"/"probe.json"),
                                              cv_r2=probe_record["cv_r2"], cv_rmse=probe_record["cv_rmse"]),
@@ -209,10 +215,11 @@ def cmd_evaluate(a, meta):
         raise SystemExit("--model: the probe is not the train-split probe written with this baseline")
     truth = tool.load_truth(a.truth, a.split, a.features, a.limit)
     evaluated = {w["trajectory_id"] for w in truth["windows"]} | {w["donor_id"] for w in truth["windows"]}
-    listed = [*meta["library_trajectories"], *meta["probe_trajectories"], *probe_meta["trajectories"]]
-    train = spec.split_range("train")
-    if any(type(t) is not int or t not in train for t in listed):
-        raise SystemExit("--model: a recorded fit trajectory is not a train trajectory")
+    library_ids = tool.fit_ids(meta["library_trajectories"], "train", "--model (library)")
+    probe_ids = tool.fit_ids(probe_meta["trajectories"], "train", "--model (probe)")
+    if set(library_ids) & set(probe_ids):
+        raise SystemExit("--model: the probe was fitted on library trajectories (fit writes them disjoint)")
+    listed = [*library_ids, *probe_ids]
     if evaluated & set(listed) or any(t not in spec.split_range(a.split) for t in evaluated):
         raise SystemExit("the evaluated trajectories overlap the trajectories the baseline was fitted on")
     approved = state_baseline.FeatureStore(a.features, device).approved
