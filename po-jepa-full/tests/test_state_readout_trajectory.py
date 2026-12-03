@@ -222,7 +222,48 @@ def test_trajectory_tool(caches, readout_inputs, tick_truth, active, tmp_path, m
     (tmp_path/"bad2.json").write_text(json.dumps(bad))
     with pytest.raises(SystemExit, match="manifest"):
         tool.main(["trajectory", *common, "--truth", str(tmp_path/"bad2.json"), "--output", str(tmp_path/"e.json")])
-    assert not any((tmp_path/n).exists() for n in ("a.json", "a.npz", "b.json", "c.npz", "d.json", "d.npz", "e.json", "e.npz"))
+    bad = json.loads(tick_truth.read_text()); bad["long"].append(bad["long"][0])
+    (tmp_path/"bad3.json").write_text(json.dumps(bad))
+    with pytest.raises(SystemExit, match="测试段"):
+        tool.main(["trajectory", *common, "--truth", str(tmp_path/"bad3.json"), "--output", str(tmp_path/"f.json")])
+    (tmp_path/"g.json.partial").write_text("x")
+    with pytest.raises(SystemExit, match="强行中断"):
+        tool.main(["trajectory", *common, "--truth", str(tick_truth), "--output", str(tmp_path/"g.json")])
+    assert not any((tmp_path/n).exists() for n in ("a.json", "a.npz", "b.json", "c.npz", "d.json", "d.npz", "e.json", "e.npz",
+                                                    "f.json", "f.npz", "g.json", "g.npz"))
+
+
+@pytest.mark.parametrize("where", ["report", "json_rename"])
+def test_trajectory_tool_failure_leaves_nothing_and_can_rerun(caches, readout_inputs, tick_truth, active, tmp_path, monkeypatch, where):
+    """RTE1 P3：.npz 写好之后出错（组报告时，或 JSON 改名时 .npz 已经发布），不留 .npz 和 .partial，同一路径可以直接重跑。"""
+    from pathlib import Path
+    _, long = caches
+    probe, _ = readout_inputs
+    monkeypatch.setattr(v7jobs, "load_for_evaluation", _fake_load({}))
+    tool = _tool("state_readout")
+    out = tmp_path/"out"/"identity.json"
+    args = ["trajectory", "--job", str(_job(tmp_path)), "--probe", str(probe), "--features", str(long), "--horizon", "64",
+            "--device", "cpu", "--truth", str(tick_truth), "--output", str(out)]
+    with monkeypatch.context() as m:
+        if where == "report":
+            m.setattr(tool, "_trajectory_report", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        else:
+            original = Path.replace
+
+            def replace(self, target):
+                if self.name == "identity.json.partial":
+                    assert out.with_suffix(".npz").exists()        # .npz 已经发布
+                    raise OSError("boom")
+                return original(self, target)
+            m.setattr(Path, "replace", replace)
+        with pytest.raises((RuntimeError, OSError), match="boom"):
+            tool.main(args)
+    assert list(out.parent.iterdir()) == []
+    active(BASE)
+    tool.main(args)
+    r = json.loads(out.read_text())
+    assert r["arrays"]["sha256"] == __import__("hashlib").sha256(out.with_suffix(".npz").read_bytes()).hexdigest()
+    assert sorted(p.name for p in out.parent.iterdir()) == ["identity.json", "identity.npz"]
 
 
 def test_trajectory_tool_with_a_model_that_reads_actions(caches, readout_inputs, tick_truth, active, tmp_path, monkeypatch):

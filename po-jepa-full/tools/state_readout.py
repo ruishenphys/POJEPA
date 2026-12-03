@@ -458,8 +458,11 @@ def cmd_trajectory(a):
     if a.output.suffix != ".json":
         raise SystemExit("trajectory 的 --output 要以 .json 结尾（数组写在同名的 .npz）")
     arrays = _arrays_path(a.output)
-    if arrays.exists() or arrays.with_name(arrays.name+".partial").exists():
+    if arrays.exists():
         raise SystemExit(f"{arrays} 已存在，不覆盖")
+    for stale in (arrays.with_name(arrays.name+".partial"), a.output.with_name(a.output.name+".partial")):
+        if stale.exists():
+            raise SystemExit(f"{stale} 已存在：上一次运行被强行中断留下的，或者另一个进程正在写；确认没有别的进程后删掉它再跑")
     job_dir, job, base, probe, probe_meta, truth, model, loss, selected, registration, device = _load_job(a)
     if truth["horizon"] != a.horizon:
         raise SystemExit(f"--truth 是 horizon={truth['horizon']} 的真值，不是 {a.horizon}")
@@ -470,6 +473,8 @@ def cmd_trajectory(a):
     long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
     if truth["long_dataset"] != long_spec.tag:
         raise SystemExit("--truth 的长时程数据集不符")
+    if [r["trajectory_id"] for r in truth["long"]] != list(long_spec.split_range("test")):
+        raise SystemExit("--truth 的长时程轨迹不是这个数据集的测试段（缺、多或重复）")
     by_id = {r["trajectory_id"]: r for r in truth["long"]}
     ticks = state_readout.trajectory_ticks(a.horizon)
     velocity = a.velocity_probe is not None
@@ -508,16 +513,37 @@ def cmd_trajectory(a):
                query_duration=np.array(layout["query_duration"], dtype=np.float64),
                segment_end=np.array(layout["segment_end"], dtype=bool),
                **{k: np.stack(v) if v else np.zeros((0, len(ticks), 0)) for k, v in stacked.items()})
+    # RTE1 P3：两个文件成套发布。先把 .npz 和 JSON 都写成 .partial，再依次改名（.npz 先、JSON 后，JSON 是完成标记）；
+    # 中途出任何错都把本次写的 .partial 和已改名的 .npz 删掉，原路径可以直接重跑。
     arrays.parent.mkdir(parents=True, exist_ok=True)
-    tmp = arrays.with_name(arrays.name+".partial")
-    with open(tmp, "wb") as f:
-        np.savez(f, **out)
-    tmp.replace(arrays)
-    report = _report("state_readout_trajectory", a, job_dir, job, base, probe_meta, truth, selected, registration, dict(
+    tmp, json_tmp = arrays.with_name(arrays.name+".partial"), a.output.with_name(a.output.name+".partial")
+    published = False
+    try:
+        with open(tmp, "wb") as f:
+            np.savez(f, **out)
+        report = _trajectory_report(a, job_dir, job, base, probe_meta, truth, selected, registration, long_spec, rows, ticks, out,
+                                    arrays.name, hashlib.sha256(tmp.read_bytes()).hexdigest(), device, started)
+        json_tmp.write_text(json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False))
+        if arrays.exists() or a.output.exists():
+            raise SystemExit(f"{a.output} 或 {arrays} 在运行期间出现了，不覆盖")
+        tmp.replace(arrays); published = True
+        json_tmp.replace(a.output)
+    except BaseException:
+        tmp.unlink(missing_ok=True); json_tmp.unlink(missing_ok=True)
+        if published:
+            arrays.unlink(missing_ok=True)
+        raise
+    print(f"{long_spec.tag} {job['condition']}：{len(rows)} 条 × {len(ticks)} 个 tick → {a.output}（数组 {arrays.name}）")
+    return report
+
+
+def _trajectory_report(a, job_dir, job, base, probe_meta, truth, selected, registration, long_spec, rows, ticks, out,
+                       arrays_name, arrays_sha, device, started):
+    from po_jepa.runtime import long_rollout, state_readout
+    return _report("state_readout_trajectory", a, job_dir, job, base, probe_meta, truth, selected, registration, dict(
         schema=state_readout.TRAJECTORY_SCHEMA, dataset=long_spec.tag, horizon=a.horizon, block=long_rollout.BLOCK,
         counts=dict(trajectories=len(rows), ticks=len(ticks)),
-        arrays=dict(path=arrays.name, sha256=hashlib.sha256(arrays.read_bytes()).hexdigest(),
-                    shapes={k: list(v.shape) for k, v in out.items()}),
+        arrays=dict(path=arrays_name, sha256=arrays_sha, shapes={k: list(v.shape) for k, v in out.items()}),
         definitions=dict(
             tick="0…H control cycles from the long-horizon start (tick 0)",
             prediction="t = 8k + j, j = 1…8: one call of duration j from the start of block k (the 8-block rollout's "
@@ -528,9 +554,6 @@ def cmd_trajectory(a):
             note="durations j = 3, 5, 6, 7 are not training durations (evaluation.TRAIN_TIMES); "
                  "rollout's metrics and VPT are unchanged (8-tick resolution)"),
         rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1)))
-    _write(a.output, report)
-    print(f"{long_spec.tag} {job['condition']}：{len(rows)} 条 × {len(ticks)} 个 tick → {a.output}（数组 {arrays.name}）")
-    return report
 
 
 def main(argv=None):
