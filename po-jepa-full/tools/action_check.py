@@ -1,11 +1,13 @@
 """ACT action-sensitivity check (evaluation only): does a trained predictor use the actions?
 
-For every evaluated window the direct prediction is computed three times from the same start frame, with the executed
-actions (real), with another trajectory's actions over the same ticks (swap) and with zero actions (zero), and each is
-scored against the real future in feature distance and, through a frozen state-readout probe, in physical units, next
-to what the simulator says each intervention does. Definitions, keys and the verdict: src/po_jepa/runtime/action_check.py.
-This is meant to run on every checkpoint that enters a comparison; `delta_act` of the main evaluation is the same swap
-but as one unnormalised mean over all grids and durations, with no reference and no rule attached.
+For every evaluated window the direct prediction is computed from the same start frame with the executed actions
+(real), with another trajectory's actions over the same ticks (swap) and with zero actions (zero), the three on one
+common segmentation so that only the action values differ, and once more exactly as the main evaluation calls it
+(main). Each is scored against the real future in feature distance and, through a frozen state-readout probe, in
+physical units, next to what the simulator says each intervention does. Definitions, keys and the descriptive screen:
+src/po_jepa/runtime/action_check.py. This is meant to run on every checkpoint that enters a comparison; `delta_act` of
+the main evaluation is one unnormalised mean over all grids and durations, with no reference and no rule attached
+(and its swap changes the segmentation together with the values).
 
 Three subcommands; truth and run write one JSON each (refuses to overwrite; written via .partial at the end):
 
@@ -16,7 +18,7 @@ Three subcommands; truth and run write one JSON each (refuses to overwrite; writ
   probe  (GPU or CPU, once per dataset) a runtime.state_readout ridge probe fitted on TRAIN trajectories
          (--probe-trajectories of them, evenly spaced), so that it can read predictions of both evaluated splits
          without having seen either. Any base scene. `state_baseline.py fit` writes the same probe into <fit>/probe.
-  run    (GPU, one per job) the three predictions per window, FEATURE_KEYS always and READOUT_KEYS with --probe.
+  run    (GPU, one per job) four predictions per window (real, swap, zero, main), FEATURE_KEYS always and READOUT_KEYS with --probe.
          --probe is a runtime.state_readout probe directory whose fit trajectories are disjoint from the evaluated
          ones: a train-split probe (this tool's `probe`, or <fit>/probe of `state_baseline.py fit`) works for both
          splits; the validation-split probe of `state_readout.py fit` only for --split test.
@@ -29,7 +31,10 @@ Usage (--job is a run.py run output directory trained on the base scene):
   python tools/action_check.py run --job <job> --features ../features-v7/van_der_pol-2000 --split test \\
       --truth <out>/truth/van_der_pol-test.json --probe <fit>/probe --output <out>/run/<name>.json --device cuda:0
 Jobs trained by another commit need --cross-version (read as state_readout.py does); vjepa2_ac needs --ac-checkpoint.
-Base scenes only (33 frames, no timing or space sampling knobs). Second-order scenes: positions only (no velocity probe).
+33-frame scenes without timing or space-sampling knobs (other knobs are not refused here; the reference predictor of
+state_baseline.py is stricter). Second-order scenes: positions only (no velocity probe).
+The checks on --probe and --truth catch mix-ups (wrong dataset, split, cache, overlapping trajectories as recorded);
+they do not prove the origin of a file that was edited by hand.
 """
 import argparse
 from contextlib import contextmanager
@@ -37,12 +42,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TRUTH_KIND = "action_check_truth"
-ACTION_TOLERANCE = 1e-6          # float32 window actions against the float64 commanded actions
+ACTION_TOLERANCE = 1e-6          # float32 window actions against the float64 commanded actions (absolute)
+REPLAY_TOLERANCE = 1e-6          # replayed end state against the trajectory's own state (absolute, hidden-state units)
+FUTURE_TOLERANCE = 1e-5          # error:main against the job's stored future_jepa_distance (absolute)
 
 
 def _parse(argv=None):
@@ -181,8 +189,10 @@ def window_truth(system, simulation, tid, donor, start, duration, states, params
     _, zero_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=zero)
     end = states[start+duration]
     for what, value in (("true end state", true_end), ("replay of the executed actions", replay_state), ("replay end", replay_end)):
-        if not np.allclose(value, end, atol=1e-6):
-            raise SystemExit(f"trajectory {tid} start {start} T {duration}: {what} differs from the trajectory's own state")
+        gap = float(np.max(np.abs(np.asarray(value, dtype=np.float64)-np.asarray(end, dtype=np.float64))))
+        if not gap <= REPLAY_TOLERANCE:              # absolute, in the units of the hidden state
+            raise SystemExit(f"trajectory {tid} start {start} T {duration}: {what} differs from the trajectory's own state "
+                             f"by {gap:.3g} (allowed {REPLAY_TOLERANCE:g})")
     return dict(actions=dict(real=own.tolist(), swap=other.tolist(), zero=zero.tolist()),
                 y_start=target(states[start]).tolist(),
                 y=dict(real=target(end).tolist(), swap=target(swap_state).tolist(), zero=target(zero_state).tolist()))
@@ -262,6 +272,11 @@ def fit_train_probe(features, approved, system, ids, kind, device, folder, commo
     from po_jepa.runtime import state_readout
     spec = datasets.active()
     params = dict(spec.knobs.params)
+    folder = Path(folder)
+    stale = folder.with_name(folder.name+".partial")         # left by an interrupted save of this same command
+    if stale.exists():
+        shutil.rmtree(stale)
+        print(f"removed the unfinished {stale} of an interrupted run")
     x, y, groups = None, [], []
     for i, tid in enumerate(ids):
         raw, hidden = train_trajectory(features, approved, system, tid)
@@ -269,11 +284,14 @@ def fit_train_probe(features, approved, system, ids, kind, device, folder, commo
         if x is None:
             x = torch.empty(len(ids)*f.shape[0], f.shape[1], dtype=torch.float32)
         x[i*f.shape[0]:(i+1)*f.shape[0]] = f
-        y.append(state_readout.targets(spec.system, hidden, params)); groups += [tid]*f.shape[0]
+        y.append(state_readout.targets(spec.system, hidden, params))
+        # the fold of state_readout.fit is "group mod 5": the rank in `ids` is used as the group (one group per
+        # trajectory, as required), so that evenly spaced ids (e.g. every 80th) do not all fall into one fold
+        groups += [i]*f.shape[0]
     try:
         probe, record = state_readout.fit(x, np.concatenate(y), np.array(groups), kind, device=device)
-    except ValueError as error:      # e.g. the cross-validation folds (trajectory id mod 5) are not all populated
-        raise SystemExit(f"probe fit on {len(ids)} train trajectories failed ({error}); try another --probe-trajectories")
+    except ValueError as error:
+        raise SystemExit(f"probe fit on {len(ids)} train trajectories failed ({error})")
     meta = state_readout.save(probe, folder, dict(common, split="train", trajectories=list(ids), quantity="position",
                                                   units=state_readout.units(spec.system)))
     return probe, meta, record
@@ -326,16 +344,21 @@ def load_truth(path, split, features, limit=None):
     return truth
 
 
-def check_window(row, window, donor):
-    """The window and its donor are the ones the truth row describes, and their actions are the commanded ones."""
+def check_window(row, window, donor, aligned=None):
+    """The window and its donor are the ones the truth row describes, and the actions the predictor gets are the ones
+    the simulator used: the cached paths for real and swap, and (aligned = the second result of mode_controls) the
+    three aligned paths for real, swap and zero, each within ACTION_TOLERANCE (absolute)."""
     import numpy as np
     from po_jepa.runtime import action_check
     if (window.provenance["actual_manifest_sha256"] != row["manifest_sha256"]
             or donor.provenance["actual_manifest_sha256"] != row["donor_manifest_sha256"]
             or donor.inputs.trajectory_id != row["donor_id"]):
         raise SystemExit(f"trajectory {row['trajectory_id']}: the truth's manifest or donor differs from the cache")
-    for mode, w in (("real", window), ("swap", donor)):
-        if not np.allclose(action_check.tick_actions(w.inputs.controls), np.asarray(row["actions"][mode]), atol=ACTION_TOLERANCE, rtol=0.):
+    given = [("real", window.inputs.controls), ("swap", donor.inputs.controls)]
+    if aligned is not None:
+        given += [(m, aligned[m]) for m in action_check.MODES]
+    for mode, controls in given:
+        if not np.allclose(action_check.tick_actions(controls), np.asarray(row["actions"][mode]), atol=ACTION_TOLERANCE, rtol=0.):
             raise SystemExit(f"trajectory {row['trajectory_id']} start {row['start_tick']}: the {mode} actions given to the "
                              "model differ from the commanded actions of the simulator")
 
@@ -348,6 +371,9 @@ def identical(row):
 # ---------------------------------------------------------------- run
 
 def _load_probe(path, split, keys):
+    """A probe that declares a fit on trajectories of another split, disjoint from the evaluated ones. This checks the
+    probe's own record (ids must be integers of the declared split); it cannot prove what a hand-edited probe was
+    really fitted on. The provenance is the command that wrote it (`probe`, or state_baseline.py fit)."""
     from po_jepa import datasets
     from po_jepa.runtime import state_readout
     spec = datasets.active()
@@ -355,11 +381,14 @@ def _load_probe(path, split, keys):
         probe, meta = state_readout.load(path, dataset_tag=spec.tag, system=spec.system)
     except ValueError as error:
         raise SystemExit(f"--probe cannot be read ({error})")
-    fitted = meta.get("trajectories")
-    if not isinstance(fitted, list) or not fitted:
-        raise SystemExit("--probe does not record the trajectories it was fitted on")
-    if set(fitted) & {k[0] for k in keys} or meta.get("split") == split:
-        raise SystemExit(f"--probe was fitted on {meta.get('split')} trajectories that are evaluated here: use a probe "
+    fitted, declared = meta.get("trajectories"), meta.get("split")
+    if not isinstance(fitted, list) or not fitted or any(type(t) is not int for t in fitted) or len(set(fitted)) != len(fitted):
+        raise SystemExit("--probe does not record the trajectories it was fitted on (a list of distinct integers)")
+    if declared not in ("train", "validation", "test") or any(t not in spec.split_range(declared) for t in fitted):
+        raise SystemExit(f"--probe: its trajectories are not all in the split it declares ({declared})")
+    evaluated = {k[0] for k in keys}
+    if set(fitted) & evaluated or declared == split:
+        raise SystemExit(f"--probe was fitted on {declared} trajectories that are evaluated here: use a probe "
                          "fitted on another split (state_baseline.py fit writes a train-split probe)")
     return probe, meta
 
@@ -406,16 +435,15 @@ def _stored_evaluation(job_dir, condition):
 
 
 def evaluation_check(rows, stored):
-    """Largest |difference| between this run and the job's stored test evaluation on the shared windows (not an error:
-    the stored delta_act of a PO-JEPA job passes the unsplit controls, this run the split-and-joined ones)."""
+    """This run's error:main against the job's stored future_jepa_distance (same windows, same call): how many of the
+    windows the stored evaluation covers, the largest |difference| and whether it is within FUTURE_TOLERANCE on all of
+    them. (The stored delta_act is not compared: it swaps the donor's path with the donor's own segmentation.)"""
     if not stored:
         return None
     shared = [(r, stored[key]) for r in rows if (key := (r["trajectory_id"], r["start_tick"], r["duration_cycles"])) in stored]
-    if not shared:
-        return dict(windows=0)
-    return dict(windows=len(shared),
-                max_abs_future_difference=max(abs(r["values"]["error:real"]-s[0]) for r, s in shared),
-                max_abs_delta_act_difference=max(abs(r["values"]["error:swap"]-r["values"]["error:real"]-s[1]) for r, s in shared))
+    worst = max((abs(r["values"]["error:main"]-s[0]) for r, s in shared), default=None)
+    return dict(windows=len(rows), compared=len(shared), max_abs_future_difference=worst, tolerance=FUTURE_TOLERANCE,
+                agrees=bool(shared) and len(shared) == len(rows) and worst <= FUTURE_TOLERANCE)
 
 
 def evaluate(model, loss, features, split, truth, probe, device):
@@ -431,11 +459,10 @@ def evaluate(model, loss, features, split, truth, probe, device):
             key = (row["trajectory_id"], row["start_tick"], row["duration_cycles"])
             window = action_check.load_window(features, split, key, device)
             donor = action_check.load_window(features, split, (row["donor_id"], *key[1:]), device)
-            check_window(row, window, donor)
-            controls = action_check.mode_controls(window, donor)
-            values = action_check.model_window(
-                model, loss, window, controls, probe,
-                *((None, None) if probe is None else (row["y_start"], {m: np.asarray(v) for m, v in row["y"].items()})))
+            controls, aligned = action_check.mode_controls(window, donor)
+            check_window(row, window, donor, aligned)
+            values = action_check.model_window(model, loss, window, controls, row["y_start"],
+                                               {m: np.asarray(v) for m, v in row["y"].items()}, probe)
             rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
                              identical=identical(row), values=values))
     finally:
@@ -448,18 +475,21 @@ def evaluate(model, loss, features, split, truth, probe, device):
 
 def table(groups, units):
     """Plain-text per-duration table for the console."""
-    lines = ["T  windows  identity  err real/swap/zero            gain real  rel.delta swap/zero   "
-             f"readout rms real/swap/zero [{units}]   action effect rms swap/zero   response gain swap/zero"]
-    f = lambda v, n=4: "-" if v is None else f"{v:.{n}g}"
+    lines = ["T  windows  identity  gain main/real   err real/swap/zero   rel.delta swap/zero   shift swap/zero/main (of identity)   "
+             f"action effect rms swap/zero [{units}]   readout rms real/swap/zero   response explained (gain) swap, zero   screen"]
+    f = lambda v, n=3: "-" if v is None else f"{v:.{n}g}"
     for t, s in groups["by_duration"].items():
         if not s:
             continue
-        lines.append(f"{t:>2} {s['windows']:>7}  {f(s['identity'])}  {f(s['error:real'])}/{f(s['error:swap'])}/{f(s['error:zero'])}"
-                     f"   {f(s['gain:real'], 3)}   {f(s['relative_delta:swap'], 3)}/{f(s['relative_delta:zero'], 3)}"
-                     f"   {f(s.get('readout_rms:real'), 3)}/{f(s.get('readout_rms:swap'), 3)}/{f(s.get('readout_rms:zero'), 3)}"
-                     f"   {f(s.get('cf_true_rms:swap'), 3)}/{f(s.get('cf_true_rms:zero'), 3)}"
-                     f"   {f(s.get('response_gain:swap'), 3)}/{f(s.get('response_gain:zero'), 3)}"
-                     f"   [{groups['verdict_by_duration'][t]['action_use']}]")
+        lines.append(f"{t:>2} {s['windows']:>7}  {f(s['identity'], 4)}  {f(s['gain:main'])}/{f(s['gain:real'])}"
+                     f"   {f(s['error:real'], 4)}/{f(s['error:swap'], 4)}/{f(s['error:zero'], 4)}"
+                     f"   {f(s['relative_delta:swap'])}/{f(s['relative_delta:zero'])}"
+                     f"   {f(s['relative_shift:swap'])}/{f(s['relative_shift:zero'])}/{f(s['relative_shift:main'])}"
+                     f"   {f(s.get('cf_true_rms:swap'))}/{f(s.get('cf_true_rms:zero'))}"
+                     f"   {f(s.get('readout_rms:real'))}/{f(s.get('readout_rms:swap'))}/{f(s.get('readout_rms:zero'))}"
+                     f"   {f(s.get('response_explained:swap'))} ({f(s.get('response_gain:swap'))}), "
+                     f"{f(s.get('response_explained:zero'))} ({f(s.get('response_gain:zero'))})"
+                     f"   [{groups['screen_by_duration'][t]['flag']}]")
     return "\n".join(lines)
 
 
@@ -492,16 +522,20 @@ def cmd_run(a, job_dir, job):
                   probe=None if meta is None else dict(path=str(a.probe), kind=meta["fit"]["kind"], split=meta.get("split"),
                                                        weight_sha256=meta["weight_sha256"], cv_r2=meta["fit"]["cv_r2"],
                                                        cv_rmse=meta["fit"].get("cv_rmse")),
-                  thresholds=dict(blind_gain=action_check.BLIND_GAIN, weak_gain=action_check.WEAK_GAIN,
-                                  blind_shift=action_check.BLIND_SHIFT, probe_usable=action_check.PROBE_USABLE,
-                                  note="working values (Claude, 2026-12-03), not preregistered"),
+                  action_alignment="real, swap and zero on the common refinement of the window's and the donor's segments; "
+                                   "main = the window's own segmentation (the main evaluation's call)",
                   **groups,
                   evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     _write(a.output, report)
-    print(f"{base.tag} {a.split} {job['condition']}: {len(rows)} windows; action use: {groups['verdict']['action_use']} "
-          f"({groups['verdict']['reason']}) -> {a.output}")
+    print(f"{base.tag} {a.split} {job['condition']}: {len(rows)} windows; screen: {groups['screen']['flag']} "
+          f"({groups['screen']['reason']}) -> {a.output}")
+    check = report["evaluation_check"]
+    if a.split == "test":
+        print("stored main evaluation: " + ("not found, nothing compared" if check is None else
+              f"{check['compared']} of {check['windows']} windows compared, max |error:main - future_jepa_distance| = "
+              f"{check['max_abs_future_difference']}: {'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}"))
     print(table(groups, truth["units"]))
     return report
 

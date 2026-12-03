@@ -1,4 +1,4 @@
-"""ACT: privileged-state reference predictor and state-lookup ceiling (evaluation only, tools/state_baseline.py).
+"""ACT: privileged-state reference predictor and true-end-state lookup reference (evaluation only, tools/state_baseline.py).
 
 What it is. Three pieces, all fitted on the train split only, with the simulator's true states as supervision:
   probe     R: start features -> state (runtime.state_readout ridge probe, fitted on train trajectories)
@@ -7,40 +7,60 @@ What it is. Three pieces, all fitted on the train split only, with the simulator
   decoder   nearest-state lookup: the predicted state's nearest neighbour among the train-split library frames (Euclid in
             state_readout.target units); the prediction is that real frame's cached features
 Prediction of a window:  y0 = R(z);  y_T = f(...f(f(y0, a_1), a_2)..., a_T);  P = features of the library frame nearest to y_T.
-Ceiling ("oracle"): the same decoder at the TRUE future state, P = lookup(y_T true). It uses the future, so it is not a
-predictor; it measures how much of the feature change is determined by the state, through this decoder (a lower bound
-of what the state determines: the library is finite and the lookup is the crudest decoder).
+True-end-state lookup ("oracle" in the keys): the same decoder at the TRUE future state, P = lookup(y_T true). It uses
+the future, so it is not a predictor.
+
+How far the oracle can be read (Codex ACT1): it is a reference, NOT a bound.
+  - The lookup minimises the distance between STATES, not the feature distance to the target. Nothing guarantees
+    d(lookup(y_true), z*) <= d(lookup(y_hat), z*): a farther state neighbour can have closer features (frames of
+    different trajectories differ by more than their state). The predictor can therefore beat the "oracle" on a window
+    or on average without any error in the code.
+  - error:oracle is the error of this one decoder at the true state. It is not a lower bound of the error of all
+    decoders, and gain:oracle is not "the share of the feature change that the state determines". What it does show:
+    one fixed decoder that sees nothing but the true state reaches this gain, so at least this much is reachable from
+    the state alone.
+  - oracle -> true_start -> real are controlled substitutions (true end state; true start state + dynamics; probe +
+    dynamics). Their differences are not additive "losses" and need not be monotone.
 
 What it is not (read before comparing it with a trained model):
   - It is not a like-for-like baseline. PO-JEPA, the Transformer and V-JEPA 2-AC never see simulator states; this
     predictor is told what the state variables are and is trained on their true values. Report it as a
     privileged-state reference.
-  - It is not parameter-matched. The MLP has `dynamics_parameters` weights (4,610 for a 2-d state), but the probe adds
-    `probe_weights` and the decoder is the stored library: `library_feature_values` numbers of real train features.
-  - Its prediction is a real frame of another trajectory, so its distance to the target cannot go below the distance
-    between two real frames of the same state (per-trajectory preprocessing; `error:oracle` shows that floor).
+  - It is not a small model. The MLP has `dynamics_parameters` weights (4,610 for a 2-d state), but the probe adds
+    `probe_weights`, and the decoder is the stored library: `library_feature_values` numbers of real train features
+    (4,757,913,600 for the default 400 trajectories). Never quote the 4,610 without the library.
   - It needs a low-dimensional, fully observed state that determines the frame: SUPPORTED scenes only. For
     advection_diffusion the state is a 256-d field; in simulation (2000-trajectory spec, 200 train trajectories as
-    library) the nearest library field is farther (about 1.8) than the field moves in the window (0.65 at T = 1, 2.8
-    at T = 8), so a lookup there is worse than identity; second-order scenes need velocities. Refused, not approximated.
-No test information enters: probe, dynamics and library come from train trajectories; the windows are validation or
-test windows of runtime.action_check (the tool asserts the sets are disjoint).
+    library, the states of the validation windows as queries; a scope decision, nothing was tuned on it) the nearest
+    library field is farther (about 1.8) than the field moves in the window (0.65 at T = 1, 2.8 at T = 8), so a lookup
+    there is worse than identity; second-order scenes need velocities. Refused, not approximated.
+No test information enters by construction: probe, dynamics and library come from train trajectories; the windows are
+validation or test windows of runtime.action_check, and the tool refuses a model whose recorded trajectories overlap
+the evaluated ones. These checks read the model's own records: they catch mix-ups, they do not prove the origin of
+files that were edited by hand (the provenance is the `fit` command that wrote the folder).
 
-Per window (keys of `values`), z = start features, z* = real target, y = simulator states in target units:
-  the keys of action_check (FEATURE_KEYS, READOUT_KEYS) for the modes real / swap / zero, where the "readout" of a
-  prediction is the predictor's own state y_T (not the probe applied to the looked-up frame), floor = ||R(z*) - y_real||
+Per window (keys of `values`), z = start features, z* = real target, y = simulator states in target units, P_m the
+looked-up frame of mode m, yhat_m the dynamics' state before the lookup:
+  the keys of action_check (FEATURE_KEYS, TRUTH_KEYS, READOUT_KEYS) for the modes real / swap / zero, computed from
+  P_m exactly as for a trained model: readout = R(P_m), the probe applied to the looked-up features. These are the
+  keys to put next to a trained model. (error:main = error:real and shift:main = 0: there is no segmentation here.)
+  dynamics_error:<m>     ||yhat_m - y_real||, m in real, swap, zero   (the internal state, BEFORE the lookup)
+  dynamics_own:<m>, dynamics_cf_pred:<m>, dynamics_cf_error:<m>, dynamics_cf_inner:<m>   the same quantities as
+                         own / cf_pred / cf_error / cf_inner with yhat in place of R(P): the response of the dynamics.
+                         Three states can land on one library frame, so a dynamics response near 1 does not mean the
+                         PREDICTION responds; that is what the action_check keys show.
   probe_error            ||R(z) - y_start||
   nn:<m>                 distance from the predicted state to its library neighbour, m in real, swap, zero
-  error:oracle, nn:oracle              d(lookup(y_real), z*) and the neighbour distance: the ceiling
+  error:oracle, nn:oracle              d(lookup(y_real), z*) and the neighbour distance
   error:oracle_start, nn:oracle_start  d(lookup(y_start), z): the decoder alone, at the start frame
-  error:true_start, readout:true_start the predictor started from the true y_start instead of R(z) (no probe error)
+  error:true_start, dynamics_error:true_start   the predictor started from the true y_start instead of R(z)
 Summary: action_check.summarize plus gain:oracle, gain:true_start, the means of error:oracle_start and of the nn
-distances, probe_error_rms and readout_rms:true_start.
+distances, probe_error_rms, dynamics_error_rms:<m> (and :true_start), dynamics_response_gain / _explained:<m>.
 
 Dynamics MLP: [(y - mean)/std, a/ACTION_SCALE] -> HIDDEN tanh -> HIDDEN tanh -> D, output scaled by the per-coordinate
-std of the one-cycle change and added to y; float64, deterministic initialisation from `seed`, full-batch Adam with a
-cosine learning rate, one-step mean-squared error in normalised units. No early stopping, nothing is selected on
-validation or test.
+std of the one-cycle change and added to y; float64, deterministic initialisation from `seed` (the global random
+generator is neither read nor advanced), full-batch Adam with a cosine learning rate, one-step mean-squared error in
+normalised units. No early stopping, nothing is selected on validation or test.
 """
 
 from dataclasses import dataclass
@@ -61,8 +81,11 @@ STEPS = 4000
 LEARNING_RATE = 3e-3
 SEED = 1703
 ACTION_SCALE = .5
-EXTRA_KEYS = ("probe_error", *(f"nn:{m}" for m in action_check.MODES), "error:oracle", "nn:oracle",
-              "error:oracle_start", "nn:oracle_start", "error:true_start", "readout:true_start")
+DYNAMICS_KEYS = (*(f"dynamics_error:{m}" for m in action_check.MODES),
+                 *(f"dynamics_{k}:{m}" for m in action_check.ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
+EXTRA_KEYS = (*DYNAMICS_KEYS, "probe_error", *(f"nn:{m}" for m in action_check.MODES), "error:oracle", "nn:oracle",
+              "error:oracle_start", "nn:oracle_start", "error:true_start", "dynamics_error:true_start")
+READOUT_SOURCE = "probe applied to the looked-up frame (as for a trained model); dynamics_* keys are the state before the lookup"
 
 
 def require_supported(system: str) -> None:
@@ -79,8 +102,12 @@ class Dynamics(torch.nn.Module):
     def __init__(self, dim: int, action_dim: int = 2, hidden: int = HIDDEN):
         super().__init__()
         self.dim, self.action_dim, self.hidden = dim, action_dim, hidden
-        self.net = torch.nn.Sequential(torch.nn.Linear(dim+action_dim, hidden), torch.nn.Tanh(),
-                                       torch.nn.Linear(hidden, hidden), torch.nn.Tanh(), torch.nn.Linear(hidden, dim)).double()
+        rng = torch.get_rng_state()                 # torch.nn.Linear draws its default weights from the global generator
+        try:
+            self.net = torch.nn.Sequential(torch.nn.Linear(dim+action_dim, hidden), torch.nn.Tanh(),
+                                           torch.nn.Linear(hidden, hidden), torch.nn.Tanh(), torch.nn.Linear(hidden, dim)).double()
+        finally:
+            torch.set_rng_state(rng)                # ... which is put back: constructing a Dynamics has no side effect
         for name in ("state_mean", "state_std", "delta_std"):
             self.register_buffer(name, torch.ones(dim, dtype=torch.float64) if name != "state_mean" else torch.zeros(dim, dtype=torch.float64))
 
@@ -273,7 +300,9 @@ def load(folder, *, dataset_tag: str, system: str) -> tuple:
     train = datasets.active().split_range("train")
     if library.states.shape[1] != shape["dim"] or any(int(t) not in train for t in np.unique(library.trajectory_ids)):
         raise ValueError("baseline library does not match the dynamics or is not train-only")
-    if sorted(set(library.trajectory_ids.tolist())) != sorted(meta["library_trajectories"]):
+    recorded = meta.get("library_trajectories")
+    if (not isinstance(recorded, list) or any(type(t) is not int for t in recorded)
+            or sorted(set(library.trajectory_ids.tolist())) != sorted(recorded) or len(set(recorded)) != len(recorded)):
         raise ValueError("baseline library trajectories differ from the recorded ones")
     return dynamics, library, meta
 
@@ -288,7 +317,7 @@ def window_values(dynamics: Dynamics, library: Library, probe, store, config, wi
     z, target = x.raw_z, window.target.raw_z
     truth = {m: np.asarray(row["y"][m], dtype=np.float64) for m in action_check.MODES}
     y_start = np.asarray(row["y_start"], dtype=np.float64)
-    read_start, read_target = probe(torch.cat((z, target)))
+    read_start = probe(z)[0]
     actions = {m: torch.tensor(np.asarray(row["actions"][m], dtype=np.float64))[None] for m in action_check.MODES}
 
     def roll(start, mode):
@@ -300,39 +329,55 @@ def window_values(dynamics: Dynamics, library: Library, probe, store, config, wi
 
     states = {m: roll(read_start, m) for m in action_check.MODES}
     decoded = {m: decode(states[m]) for m in action_check.MODES}
-    values = action_check.feature_values({m: decoded[m][0] for m in action_check.MODES}, z, target, config)
-    values.update(action_check.readout_values(states, read_target, y_start, truth))
-    values["probe_error"] = float(np.linalg.norm(read_start-y_start))
+    predictions = {m: decoded[m][0] for m in action_check.MODES}
+    predictions[action_check.MAIN] = predictions["real"]                   # no segmentation here: main is real
+    values = action_check.feature_values(predictions, z, target, config)
+    # the comparable readout: the probe applied to the looked-up frames, exactly as for a trained model
+    read = probe(torch.cat([*(predictions[m] for m in action_check.MODES), target]))
+    values.update(action_check.readout_values(dict(zip(action_check.MODES, read[:3])), read[3], y_start, truth))
+    # the dynamics' own states, before the lookup
+    internal = action_check.readout_values(states, read[3], y_start, truth)
     for m in action_check.MODES:
+        values[f"dynamics_error:{m}"] = internal[f"readout:{m}"]
         values[f"nn:{m}"] = decoded[m][1]
+    for m in action_check.ALTERNATIVES:
+        for k in ("own", "cf_pred", "cf_error", "cf_inner"):
+            values[f"dynamics_{k}:{m}"] = internal[f"{k}:{m}"]
+    values["probe_error"] = float(np.linalg.norm(read_start-y_start))
     oracle, oracle_start = decode(truth["real"]), decode(y_start)
     values.update({"error:oracle": action_check._distance(oracle[0], target, config), "nn:oracle": oracle[1],
                    "error:oracle_start": action_check._distance(oracle_start[0], z, config), "nn:oracle_start": oracle_start[1]})
     state = roll(y_start, "real")
     values.update({"error:true_start": action_check._distance(decode(state)[0], target, config),
-                   "readout:true_start": float(np.linalg.norm(state-truth["real"]))})
+                   "dynamics_error:true_start": float(np.linalg.norm(state-truth["real"]))})
     return action_check.finite(values)
 
 
 def summarize(rows) -> dict:
-    """action_check.summarize plus the baseline's own keys."""
+    """action_check.summarize (the comparable keys) plus the reference's own keys."""
     out = action_check.summarize(rows)
     if not out:
         return out
     v = [r["values"] for r in rows]
-    mean = lambda k: float(np.mean([x[k] for x in v]))
-    rms = lambda k: float(np.sqrt(np.mean([x[k]**2 for x in v])))
+    mean = lambda k, xs=v: float(np.mean([x[k] for x in xs]))
+    rms = lambda k, xs=v: float(np.sqrt(np.mean([x[k]**2 for x in xs])))
     for name in ("oracle", "true_start"):
         out[f"error:{name}"] = mean(f"error:{name}")
         out[f"gain:{name}"] = None if not out["identity"] > 0 else 1.-out[f"error:{name}"]/out["identity"]
     out.update({"error:oracle_start": mean("error:oracle_start"), "probe_error_rms": rms("probe_error"),
-                "readout_rms:true_start": rms("readout:true_start"),
+                **{f"dynamics_error_rms:{m}": rms(f"dynamics_error:{m}") for m in (*action_check.MODES, "true_start")},
                 **{f"nn_mean:{m}": mean(f"nn:{m}") for m in (*action_check.MODES, "oracle", "oracle_start")}})
+    for m in action_check.ALTERNATIVES:
+        mv = [r["values"] for r in rows if not r["identical"][m]]
+        total = sum(x[f"cf_true:{m}"]**2 for x in mv)
+        out[f"dynamics_response_gain:{m}"] = None if not total > 0 else sum(x[f"dynamics_cf_inner:{m}"] for x in mv)/total
+        out[f"dynamics_response_explained:{m}"] = None if not total > 0 else 1.-sum(x[f"dynamics_cf_error:{m}"]**2 for x in mv)/total
     return out
 
 
 def report_groups(rows) -> dict:
+    """overall and by_duration; the screen is action_check.screen on the comparable (looked-up) keys."""
     overall = summarize(rows)
     by_duration = {f"{t:g}": summarize([r for r in rows if r["duration_cycles"] == t]) for t in action_check.DURATIONS}
-    return dict(overall=overall, by_duration=by_duration, verdict=action_check.verdict(overall),
-                verdict_by_duration={t: action_check.verdict(s) for t, s in by_duration.items()})
+    return dict(overall=overall, by_duration=by_duration, screen=action_check.screen(overall),
+                screen_by_duration={t: action_check.screen(s) for t, s in by_duration.items()})

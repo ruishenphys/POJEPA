@@ -1,8 +1,9 @@
-"""ACT privileged-state reference predictor and state-lookup ceiling (evaluation only).
+"""ACT privileged-state reference predictor and true-end-state lookup reference (evaluation only).
 
 "Probe reads the physical state, a small dynamics model steps it cycle by cycle, the nearest train frame is the
-prediction", and the ceiling "look the true future state up". Definitions, keys and, above all, what this reference is
-NOT (not like-for-like, not parameter-matched, double_well and van_der_pol only): src/po_jepa/runtime/state_baseline.py.
+prediction", and the reference "look the true future state up" (keys `oracle`; a reference, not an upper bound).
+Definitions, keys and, above all, what this is NOT (not like-for-like, not a small model once the library is counted,
+not a bound, double_well and van_der_pol only): src/po_jepa/runtime/state_baseline.py.
 Everything is fitted on the train split; the evaluated windows are the validation or test windows of the action check,
 with the same three action modes (real / swap / zero), so its output lines up with tools/action_check.py run.
 
@@ -12,8 +13,9 @@ Two subcommands:
             trajectories, usable as --probe of action_check.py run for both splits), dynamics.npz, library.npz,
             baseline.json; written to <output>.partial and renamed when complete. --library-trajectories train trajectories (evenly spaced) give the dynamics' transitions and
             the lookup library; --probe-trajectories of them (evenly spaced over train) fit the probe.
-  evaluate  (GPU or CPU) one JSON for one split: per window the ceiling (error:oracle), the predictor under real / swap
-            / zero actions, its state errors and the decomposition keys. Needs the truth JSON of action_check.py truth.
+  evaluate  (GPU or CPU) one JSON for one split: per window the true-end-state lookup (error:oracle), the predictor under
+            real / swap / zero actions with the same keys as action_check.py run (readout = probe applied to the
+            looked-up frame), and the dynamics' own state errors (dynamics_*). Needs the truth JSON of action_check.py truth.
 
 Usage:
   python tools/state_baseline.py fit --system van_der_pol --trajectories 2000 --features ../features-v7/van_der_pol-2000 \\
@@ -114,6 +116,7 @@ def cmd_fit(a):
     meta = state_baseline.save(work, dynamics, library, dict(
         common, units=state_readout.units(spec.system), library_trajectories=library_ids, probe_trajectories=probe_ids,
         dynamics=dynamics_record, probe=dict(kind=a.kind, weight_sha256=probe_meta["weight_sha256"],
+                                             probe_json_sha256=_file_sha(work/"probe"/"probe.json"),
                                              cv_r2=probe_record["cv_r2"], cv_rmse=probe_record["cv_rmse"]),
         decoder="nearest_state_lookup",
         privileged=dict(uses_true_states=["probe labels", "dynamics training transitions", "library keys"],
@@ -122,10 +125,34 @@ def cmd_fit(a):
                    library_frames=frames, library_feature_values=frames*256*1408),
         seconds=round(time.perf_counter()-started, 1)))
     work.replace(a.output)
-    print(f"{spec.tag} state baseline: dynamics {dynamics.parameter_count()} parameters on {dynamics_record['samples']} transitions, "
+    print(f"{spec.tag} state reference predictor: dynamics {dynamics.parameter_count()} parameters on {dynamics_record['samples']} transitions, "
           f"one-step rmse {dynamics_record['one_step_rmse']:.3g} {meta['units']} (change rms {dynamics_record['one_step_change_rms']:.3g}); "
-          f"probe ({a.kind}) cv rmse {probe_record['cv_rmse']:.3g}; library {frames} frames -> {a.output}")
+          f"probe ({a.kind}) cv rmse {probe_record['cv_rmse']:.3g}; library {frames} frames = {frames*256*1408} stored feature "
+          f"values (not a small model) -> {a.output}")
     return meta
+
+
+def _file_sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def check_library(library, features, approved, system, sample=3):
+    """Every library trajectory holds ticks 0..32 once, and for `sample` of them (first, middle, last) the stored states
+    are the simulator's states of that train trajectory (frame hashes checked against the cache)."""
+    import numpy as np
+    from po_jepa import datasets, systems
+    from po_jepa.runtime import state_readout
+    import action_check as tool
+    spec = datasets.active()
+    ids = sorted(set(library.trajectory_ids.tolist()))
+    for tid in ids:
+        if library.ticks[library.trajectory_ids == tid].tolist() != list(range(systems.TICKS+1)):
+            raise SystemExit(f"--model: library trajectory {tid} does not hold the frames 0..{systems.TICKS} once each")
+    for tid in sorted({ids[0], ids[len(ids)//2], ids[-1]} if sample >= 3 else set(ids[:sample])):
+        _, hidden = tool.train_trajectory(features, approved, system, tid, need_features=False)
+        states = state_readout.targets(spec.system, hidden, dict(spec.knobs.params))
+        if not np.allclose(library.states[library.trajectory_ids == tid], states, atol=1e-9, rtol=0.):
+            raise SystemExit(f"--model: the library states of trajectory {tid} are not the simulator's")
 
 
 def evaluate(dynamics, library, probe, loss, features, split, truth, device):
@@ -145,16 +172,18 @@ def evaluate(dynamics, library, probe, loss, features, split, truth, device):
 
 
 def table(groups, units):
-    lines = [f"T  windows  gain oracle / true-start / real / swap / zero    state rms real/swap/zero [{units}]   "
-             "probe rms   nn oracle   response gain swap/zero"]
+    lines = [f"T  windows  gain true-end lookup / true-start / real / swap / zero    readout rms real/swap/zero [{units}]   "
+             "dynamics state rms real (true start)   probe rms   nn oracle   response explained swap/zero: prediction, dynamics"]
     f = lambda v, n=3: "-" if v is None else f"{v:.{n}g}"
     for t, s in groups["by_duration"].items():
         if not s:
             continue
         lines.append(f"{t:>2} {s['windows']:>7}  {f(s['gain:oracle'])} / {f(s['gain:true_start'])} / {f(s['gain:real'])} / "
                      f"{f(s['gain:swap'])} / {f(s['gain:zero'])}    {f(s['readout_rms:real'])}/{f(s['readout_rms:swap'])}/"
-                     f"{f(s['readout_rms:zero'])}   {f(s['probe_error_rms'])}   {f(s['nn_mean:oracle'])}   "
-                     f"{f(s['response_gain:swap'])}/{f(s['response_gain:zero'])}")
+                     f"{f(s['readout_rms:zero'])}   {f(s['dynamics_error_rms:real'])} ({f(s['dynamics_error_rms:true_start'])})   "
+                     f"{f(s['probe_error_rms'])}   {f(s['nn_mean:oracle'])}   "
+                     f"{f(s['response_explained:swap'])}/{f(s['response_explained:zero'])}, "
+                     f"{f(s['dynamics_response_explained:swap'])}/{f(s['dynamics_response_explained:zero'])}")
     return "\n".join(lines)
 
 
@@ -174,29 +203,39 @@ def cmd_evaluate(a, meta):
         probe, probe_meta = state_readout.load(a.model/"probe", dataset_tag=spec.tag, system=spec.system)
     except ValueError as error:
         raise SystemExit(f"--model cannot be read ({error})")
-    if probe_meta["weight_sha256"] != meta["probe"]["weight_sha256"] or probe_meta.get("split") != "train":
+    if (probe_meta["weight_sha256"] != meta["probe"]["weight_sha256"] or probe_meta.get("split") != "train"
+            or _file_sha(a.model/"probe"/"probe.json") != meta["probe"].get("probe_json_sha256")
+            or probe_meta.get("trajectories") != meta["probe_trajectories"]):
         raise SystemExit("--model: the probe is not the train-split probe written with this baseline")
     truth = tool.load_truth(a.truth, a.split, a.features, a.limit)
     evaluated = {w["trajectory_id"] for w in truth["windows"]} | {w["donor_id"] for w in truth["windows"]}
-    fitted = set(meta["library_trajectories"]) | set(meta["probe_trajectories"]) | set(probe_meta["trajectories"])
-    if evaluated & fitted or any(t not in spec.split_range(a.split) for t in evaluated):
+    listed = [*meta["library_trajectories"], *meta["probe_trajectories"], *probe_meta["trajectories"]]
+    train = spec.split_range("train")
+    if any(type(t) is not int or t not in train for t in listed):
+        raise SystemExit("--model: a recorded fit trajectory is not a train trajectory")
+    if evaluated & set(listed) or any(t not in spec.split_range(a.split) for t in evaluated):
         raise SystemExit("the evaluated trajectories overlap the trajectories the baseline was fitted on")
-    store_identity = state_baseline.FeatureStore(a.features, device).approved["encode_report_sha256"]
-    if meta["cache_identity"]["encode_report_sha256"] != store_identity:
+    approved = state_baseline.FeatureStore(a.features, device).approved
+    if meta["cache_identity"]["encode_report_sha256"] != approved["encode_report_sha256"]:
         raise SystemExit("--features is not the cache the baseline was fitted on")
+    from po_jepa import systems
+    check_library(library, a.features, approved, systems.get())
     loss = comparison.build_condition("identity", device)[1]
     rows = evaluate(dynamics, library, probe.to(device), loss, a.features, a.split, truth, device)
     groups = state_baseline.report_groups(rows)
     report = dict(kind="state_baseline", dataset=spec.tag, split=a.split, limit=a.limit, units=truth["units"],
                   model=str(a.model), baseline_sha256=hashlib.sha256((a.model/"baseline.json").read_bytes()).hexdigest(),
                   decoder=meta["decoder"], privileged=meta["privileged"], sizes=meta["sizes"], dynamics=meta["dynamics"],
+                  readout_source=state_baseline.READOUT_SOURCE,
+                  oracle_note="true-end-state lookup: a reference with this one decoder, not an upper bound",
                   probe=meta["probe"], truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
                   **groups, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     tool._write(a.output, report)
     o = groups["overall"]
-    print(f"{spec.tag} {a.split} state baseline: {len(rows)} windows; ceiling gain {o['gain:oracle']:.3g}, predictor gain "
-          f"{o['gain:real']:.3g} (zero actions {o['gain:zero']:.3g}, swapped {o['gain:swap']:.3g}) -> {a.output}")
+    print(f"{spec.tag} {a.split} state reference: {len(rows)} windows; true-end-state lookup gain {o['gain:oracle']:.3g} "
+          f"(a reference, not a bound), predictor gain {o['gain:real']:.3g} (zero actions {o['gain:zero']:.3g}, swapped "
+          f"{o['gain:swap']:.3g}); screen: {groups['screen']['flag']} -> {a.output}")
     print(table(groups, truth["units"]))
     return report
 

@@ -4,7 +4,7 @@ Why: the main evaluation has had `delta_act` since v7, and it has been about 1e-
 all along, but it never raised an alarm: it is one unnormalised number (mean over every grid and duration of
 d(Phi(z; u_donor), z*) - d(Phi(z; u), z*)), the tables carry no reference for how large it should be, and no acceptance
 rule reads it. This module reports the same intervention per duration, adds a zero-action intervention, a physical
-readout of each prediction, the true size of the intervention from the simulator, and a verdict.
+readout of each prediction, the true size of the intervention from the simulator, and a descriptive screen.
 
 Windows (grid 16, direct prediction, T in DURATIONS control cycles):
   test        every test trajectory x registered start (datasets.test_start_ticks) x T: the "point" queries of the
@@ -14,23 +14,29 @@ Action modes, all for the same start frame z and the same real target z* (the fr
   real   the executed (commanded) actions of the window
   swap   the actions of the donor trajectory over the same ticks (test: datasets.donor_id, the donor of delta_act;
          validation: the next trajectory of datasets.validation_ids(), cyclic)
-  zero   physical zero action over the whole window (same segment boundaries as real, values replaced)
-The direct prediction is the one evaluation.point_metrics scores as future_jepa_distance (controls split at T/2 and
-concatenated again); swap and zero go through the same split, so the three calls differ only in the action values.
+  zero   physical zero action over the whole window
+  main   the executed actions exactly as evaluation.point_metrics passes them for future_jepa_distance
+Only the action VALUES differ between real, swap and zero: both paths are first cut at the union of the window's own
+segment boundaries and the donor's (`refine`), so the three have the same segments, times and segment count; a
+predictor that reads the segmentation but not the values gives exactly zero differences. (A donor has other segment
+boundaries than the window; passing its path as it is would change the segmentation together with the values, and a
+Transformer encodes each segment's start and end.) main keeps the window's own segmentation; it is there to be
+compared with the stored main evaluation, and shift:main = d(P_real, P_main) is what the re-segmentation alone does to
+the prediction. All four go through the same split at T/2 that evaluation.point_metrics applies.
 d(P, Y) = losses.jepa_distance (per-token LayerNorm without affine, mean |.| over tokens and channels).
 
 Per window (keys of `values`):
   identity          d(z, z*)
-  error:<m>         d(P_m, z*), m in real, swap, zero          (error:real is future_jepa_distance)
-  shift:<m>         d(P_m, P_real), m in swap, zero            (how far the prediction itself moves)
-and, with a state-readout probe R (runtime.state_readout, fitted on trajectories disjoint from the evaluated ones) and
-the simulator truth y (state_readout.target units: pixels, or field L2), y_m = end state when the window's commanded
+  error:<m>         d(P_m, z*), m in real, swap, zero, main    (error:main is future_jepa_distance)
+  shift:<m>         d(P_m, P_real), m in swap, zero, main      (how far the prediction itself moves)
+from the simulator truth y (state_readout.target units: pixels, or field L2), y_m = end state when the window's commanded
 actions are replaced by mode m from the same true start state (tools/probe_actions.counterfactual_end):
   motion            ||y_real - y_start||
+  cf_true:<m>       ||y_m - y_real||, m in swap, zero           (true size of the intervention)
+and, with a state-readout probe R (runtime.state_readout, fitted on trajectories disjoint from the evaluated ones):
   floor             ||R(z*) - y_real||                          (probe error on the real target features)
   readout:<m>       ||R(P_m) - y_real||                         (error against what really happened)
   own:<m>           ||R(P_m) - y_m||, m in swap, zero           (error against what that action would have produced)
-  cf_true:<m>       ||y_m - y_real||                            (true size of the intervention)
   cf_pred:<m>       ||R(P_m) - R(P_real)||
   cf_error:<m>      ||(R(P_m) - R(P_real)) - (y_m - y_real)||
   cf_inner:<m>      <R(P_m) - R(P_real), y_m - y_real>
@@ -38,22 +44,34 @@ A window whose mode-m actions equal the executed ones over the window (identical
 out of every "moved" statistic below.
 
 Summary (overall and per duration; `summarize`): window means of identity and error:<m>; gain:<m> = 1 - mean error:<m>
-/ mean identity; over the moved windows of mode m: delta:<m> = mean(error:<m> - error:real) (delta_act restricted to
-one duration and to windows that really differ), its standard error over trajectory means (delta_se:<m>),
-relative_delta:<m> = delta:<m> / mean error:real, worse_share:<m> = share of windows with error:<m> > error:real,
-relative_shift:<m> = mean shift:<m> / mean identity; readout_mean/readout_rms:<m>, floor_mean/floor_rms; and the
-action response in readout space, the definitions of state_readout.counterfactual_summary:
-  response_gain:<m>      = sum <dhat, d> / sum ||d||^2          (1 = the true effect, 0 = no response)
-  response_explained:<m> = 1 - sum ||dhat - d||^2 / sum ||d||^2
+/ mean identity; relative_shift:main = mean shift:main / mean identity; over the moved windows of mode m:
+delta:<m> = mean(error:<m> - error:real), delta_se:<m> = the cluster-robust standard error of that window mean with
+the evaluated trajectory as the cluster (sqrt(G/(G-1) sum_g S_g^2)/n, S_g = sum of the centred differences of
+trajectory g; windows of one trajectory are not independent; donors are shared between trajectories, which this does
+not model), relative_delta:<m> = delta:<m> / mean error:real, worse_share:<m>, relative_shift:<m> = mean shift:<m> /
+mean identity, cf_true_mean/rms:<m>, motion_rms_moved:<m>; with a probe readout_mean/readout_rms:<m>, floor_mean/
+floor_rms (all windows), floor_rms_moved:<m>, and the action response in readout space, the definitions of
+state_readout.counterfactual_summary:
+  response_gain:<m>      = sum <dhat, d> / sum ||d||^2          (projection: 1 = the true size along the true direction)
+  response_explained:<m> = 1 - sum ||dhat - d||^2 / sum ||d||^2 (1 only if the whole response is right)
   response_amplitude:<m> = sum ||dhat|| / sum ||d||,  response_cos:<m> = mean cos(dhat, d)
-with d = y_m - y_real, dhat = R(P_m) - R(P_real).
+with d = y_m - y_real, dhat = R(P_m) - R(P_real). response_gain alone does not show a correct response (an overshoot
+or a large orthogonal error also projects to >= 1); response_explained does.
 
-Verdict (`verdict`; the thresholds are Claude's working values, 2026-12-03, not preregistered; the numbers above are
-the evidence, the verdict is only a flag so that a blind model cannot pass silently):
-  with a usable probe (floor_rms <= PROBE_USABLE * cf_true_rms:swap): from response_gain:swap
-      < BLIND_GAIN "blind", < WEAK_GAIN "weak", otherwise "responsive"
-  without one: from relative_shift:swap (< BLIND_SHIFT "blind", otherwise "undetermined": a prediction that moves is
-      not shown to move correctly without a readout)
+Screen (`screen`): a descriptive flag, NOT an acceptance rule. The three thresholds are Claude's working values
+(2026-12-03): not preregistered, not calibrated on models with a known response; the numbers above are the evidence.
+It keeps two questions apart, "does the prediction change" and "is the change right":
+  probe usable on the swapped windows (floor_rms_moved:swap <= PROBE_USABLE * cf_true_rms:swap):
+      response_explained:swap >= MATCH_EXPLAINED            -> "response_matches"
+      else relative_shift:swap < NO_SHIFT                   -> "no_shift"
+      else                                                  -> "response_differs" (too weak, too strong, reversed or
+                                                               in another direction: see gain, amplitude, cos)
+  no usable probe:
+      relative_shift:swap < NO_SHIFT                        -> "no_shift"   (true only as a statement about the shift:
+                                                               a small true effect also gives a small shift; compare
+                                                               cf_true_rms:swap with motion_rms_moved:swap)
+      else                                                  -> "shift_unverified" (it moves; not shown to move right)
+A probe is fitted on real features; a prediction can lie off that distribution, where R(P) is not validated.
 """
 
 from dataclasses import replace
@@ -69,14 +87,15 @@ from po_jepa.actions import ActionSegments, clip_action_segments, validate_actio
 DURATIONS = (1., 2., 4., 8.)
 MODES = ("real", "swap", "zero")
 ALTERNATIVES = ("swap", "zero")
+MAIN = "main"
 SPLITS = ("validation", "test")
-BLIND_GAIN = .1
-WEAK_GAIN = .5
-BLIND_SHIFT = .05
+NO_SHIFT = .05
+MATCH_EXPLAINED = .5
 PROBE_USABLE = .5
-READOUT_KEYS = ("motion", "floor", *(f"readout:{m}" for m in MODES),
-                *(f"{k}:{m}" for m in ALTERNATIVES for k in ("own", "cf_true", "cf_pred", "cf_error", "cf_inner")))
-FEATURE_KEYS = ("identity", *(f"error:{m}" for m in MODES), *(f"shift:{m}" for m in ALTERNATIVES))
+FEATURE_KEYS = ("identity", *(f"error:{m}" for m in (*MODES, MAIN)), *(f"shift:{m}" for m in (*ALTERNATIVES, MAIN)))
+TRUTH_KEYS = ("motion", *(f"cf_true:{m}" for m in ALTERNATIVES))
+READOUT_KEYS = ("floor", *(f"readout:{m}" for m in MODES),
+                *(f"{k}:{m}" for m in ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
 
 
 # ---------------------------------------------------------------- windows
@@ -175,8 +194,46 @@ def zero_controls(controls: ActionSegments) -> ActionSegments:
     return replace(controls, u_values=values, source_ids=tuple("zero-action" for _ in controls.source_ids))
 
 
-def mode_controls(window, donor) -> dict:
-    """{mode: ActionSegments} for one window; donor is the swap window (same start and duration, another trajectory)."""
+def boundaries(controls: ActionSegments) -> list:
+    """Interior segment boundaries of a one-window path, in cycles from the window start (strictly inside (0, T))."""
+    if not isinstance(controls, ActionSegments) or controls.duration.shape != (1,):
+        raise ValueError("boundaries takes one window's ActionSegments")
+    n, total = int(controls.n_segments[0]), float(controls.duration[0])
+    return [float(e) for e in controls.ends[0, :n] if 0. < float(e) < total]
+
+
+def refine(controls: ActionSegments, cuts) -> ActionSegments:
+    """The same path (values, source, origin), cut additionally at every point of `cuts` that lies inside (0, T).
+    Built from clip_action_segments pieces joined by concatenate_action_segments, so every piece is one segment."""
+    from po_jepa.actions import concatenate_action_segments
+    total = float(controls.duration[0])
+    points = sorted({0., total, *boundaries(controls), *(float(c) for c in cuts if 0. < float(c) < total)})
+    piece = lambda a, b: clip_action_segments(controls, start=torch.tensor([a], dtype=torch.float64),
+                                              end=torch.tensor([b], dtype=torch.float64))
+    out = piece(points[0], points[1])
+    for a, b in zip(points[1:-1], points[2:]):
+        out = concatenate_action_segments(out, piece(a, b))
+    if int(out.n_segments[0]) != len(points)-1 or float(out.duration[0]) != total:
+        raise ValueError("refined path does not have one segment per interval")
+    return out
+
+
+def same_structure(controls: dict) -> None:
+    """Raise unless all paths have the same segments: starts, ends, count, validity, duration, origin, spec, device."""
+    first = next(iter(controls.values()))
+    for c in controls.values():
+        if (c.control_spec != first.control_spec or c.u_values.shape != first.u_values.shape
+                or c.u_values.device != first.u_values.device or c.u_values.dtype != first.u_values.dtype
+                or any(not torch.equal(getattr(c, name), getattr(first, name)) for name in
+                       ("starts", "ends", "n_segments", "segment_valid", "duration", "source_origin_seconds"))):
+            raise ValueError("action modes differ in more than their values")
+
+
+def mode_controls(window, donor) -> tuple:
+    """(direct, aligned) for one window; donor is the swap window (same start and duration, another trajectory).
+    aligned = {real, swap, zero}: the window's and the donor's paths on their common refinement, zero on the same
+    segments; direct = the same three after the T/2 split of the main evaluation, plus main = the window's own path as
+    the main evaluation passes it. direct is what the predictor gets; real, swap and zero differ only in u_values."""
     from po_jepa import metrics
     x = window.inputs
     if (donor.inputs.trajectory_id == x.trajectory_id or donor.inputs.split != x.split
@@ -185,8 +242,14 @@ def mode_controls(window, donor) -> dict:
             or not torch.equal(donor.inputs.controls.source_origin_seconds, x.controls.source_origin_seconds)):
         raise ValueError("donor window must be another trajectory of the same split with the same start and duration")
     metrics._action_pair(x.raw_z, x.controls, donor.inputs.controls, x.duration)
-    real = direct_controls(x.controls, x.duration)
-    return dict(real=real, swap=direct_controls(donor.inputs.controls, x.duration), zero=zero_controls(real))
+    cuts = [*boundaries(x.controls), *boundaries(donor.inputs.controls)]
+    real = refine(x.controls, cuts)
+    aligned = dict(real=real, swap=refine(donor.inputs.controls, cuts), zero=zero_controls(real))
+    same_structure(aligned)
+    direct = {m: direct_controls(c, x.duration) for m, c in aligned.items()}
+    same_structure(direct)
+    direct[MAIN] = direct_controls(x.controls, x.duration)
+    return direct, aligned
 
 
 # ---------------------------------------------------------------- one window
@@ -197,43 +260,58 @@ def _distance(a, b, config) -> float:
 
 
 def feature_values(predictions: dict, start, target, config) -> dict:
-    """FEATURE_KEYS from the three predictions [1, N, E] of one window."""
+    """FEATURE_KEYS from the predictions [1, N, E] of one window (real, swap, zero and main)."""
     values = dict(identity=_distance(start, target, config))
-    for m in MODES:
+    for m in (*MODES, MAIN):
         values[f"error:{m}"] = _distance(predictions[m], target, config)
-    for m in ALTERNATIVES:
+    for m in (*ALTERNATIVES, MAIN):
         values[f"shift:{m}"] = _distance(predictions[m], predictions["real"], config)
     return values
 
 
-def readout_values(read: dict, floor_read, y_start, truth: dict) -> dict:
-    """READOUT_KEYS. read[m] = R(P_m) (or the predictor's own state), floor_read = R(z*), truth[m] = y_m; all [o] float64."""
+def _vectors(y_start, truth: dict) -> tuple:
     y = {m: np.asarray(truth[m], dtype=np.float64) for m in MODES}
+    y0 = np.asarray(y_start, dtype=np.float64)
+    if any(v.ndim != 1 or v.shape != y["real"].shape for v in (*y.values(), y0)):
+        raise ValueError("truths must be vectors of one shape")
+    return y0, y
+
+
+def truth_values(y_start, truth: dict) -> dict:
+    """TRUTH_KEYS: what the simulator says, no probe involved. truth[m] = y_m, all [o] float64."""
+    y0, y = _vectors(y_start, truth)
+    return {"motion": float(np.linalg.norm(y["real"]-y0)),
+            **{f"cf_true:{m}": float(np.linalg.norm(y[m]-y["real"])) for m in ALTERNATIVES}}
+
+
+def readout_values(read: dict, floor_read, y_start, truth: dict) -> dict:
+    """TRUTH_KEYS and READOUT_KEYS. read[m] = R(P_m), floor_read = R(z*), truth[m] = y_m; all [o] float64."""
+    y0, y = _vectors(y_start, truth)
     r = {m: np.asarray(read[m], dtype=np.float64) for m in MODES}
-    y0, f = np.asarray(y_start, dtype=np.float64), np.asarray(floor_read, dtype=np.float64)
-    if any(v.ndim != 1 or v.shape != y["real"].shape for v in (*y.values(), *r.values(), y0, f)):
+    f = np.asarray(floor_read, dtype=np.float64)
+    if any(v.shape != y["real"].shape for v in (*r.values(), f)):
         raise ValueError("readouts and truths must be vectors of one shape")
-    values = dict(motion=float(np.linalg.norm(y["real"]-y0)), floor=float(np.linalg.norm(f-y["real"])))
+    values = dict(truth_values(y_start, truth), floor=float(np.linalg.norm(f-y["real"])))
     for m in MODES:
         values[f"readout:{m}"] = float(np.linalg.norm(r[m]-y["real"]))
     for m in ALTERNATIVES:
         true, pred = y[m]-y["real"], r[m]-r["real"]
-        values.update({f"own:{m}": float(np.linalg.norm(r[m]-y[m])), f"cf_true:{m}": float(np.linalg.norm(true)),
+        values.update({f"own:{m}": float(np.linalg.norm(r[m]-y[m])),
                        f"cf_pred:{m}": float(np.linalg.norm(pred)), f"cf_error:{m}": float(np.linalg.norm(pred-true)),
                        f"cf_inner:{m}": float(pred@true)})
     return values
 
 
 @torch.no_grad()
-def model_window(model, config, window, controls: dict, probe=None, y_start=None, truth=None) -> dict:
-    """All values of one window for a trained predictor (eval mode is the caller's job). probe, y_start, truth go together."""
-    given = (probe is not None, y_start is not None, truth is not None)
-    if any(given) and not all(given):
-        raise ValueError("probe, y_start and truth go together")
+def model_window(model, config, window, controls: dict, y_start, truth, probe=None) -> dict:
+    """All values of one window for a trained predictor (eval mode is the caller's job). controls: the `direct` dict
+    of mode_controls; y_start, truth: the simulator's states of the window; probe: optional state readout."""
     x = window.inputs
-    predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in MODES}
+    predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in (*MODES, MAIN)}
     values = feature_values(predictions, x.raw_z, window.target.raw_z, config)
-    if probe is not None:
+    if probe is None:
+        values.update(truth_values(y_start, truth))
+    else:
         r = probe(torch.cat([*(predictions[m] for m in MODES), window.target.raw_z]))
         values.update(readout_values(dict(zip(MODES, r[:3])), r[3], y_start, truth))
     return finite(values)
@@ -256,19 +334,34 @@ def _rms(xs):
     return float(np.sqrt(np.mean(np.square(xs)))) if len(xs) else None
 
 
+def cluster_se(values, clusters):
+    """Cluster-robust standard error of the plain mean of `values`: sqrt(G/(G-1) * sum_g S_g^2) / n with S_g the sum of
+    (value - mean) over cluster g. None with fewer than two clusters."""
+    values = np.asarray(values, dtype=np.float64)
+    groups = {}
+    for v, c in zip(values-values.mean() if len(values) else values, clusters):
+        groups[c] = groups.get(c, 0.)+float(v)
+    g = len(groups)
+    if g < 2:
+        return None
+    return float(math.sqrt(g/(g-1.)*sum(x*x for x in groups.values()))/len(values))
+
+
 def summarize(rows) -> dict:
     """rows: dict(trajectory_id, values, identical={mode: bool}) of one group of windows (see the module docstring)."""
     if not rows:
         return {}
     v = [r["values"] for r in rows]
     readout = "readout:real" in v[0]
-    out = dict(windows=len(rows), trajectories=len({r["trajectory_id"] for r in rows}), identity=_mean([x["identity"] for x in v]))
-    for m in MODES:
+    identity_all = _mean([x["identity"] for x in v])
+    out = dict(windows=len(rows), trajectories=len({r["trajectory_id"] for r in rows}), identity=identity_all)
+    for m in (*MODES, MAIN):
         out[f"error:{m}"] = _mean([x[f"error:{m}"] for x in v])
-        out[f"gain:{m}"] = None if not out["identity"] > 0 else 1.-out[f"error:{m}"]/out["identity"]
+        out[f"gain:{m}"] = None if not identity_all > 0 else 1.-out[f"error:{m}"]/identity_all
+    out[f"relative_shift:{MAIN}"] = None if not identity_all > 0 else _mean([x[f"shift:{MAIN}"] for x in v])/identity_all
+    out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
     if readout:
-        out.update(motion_mean=_mean([x["motion"] for x in v]), floor_mean=_mean([x["floor"] for x in v]),
-                   floor_rms=_rms([x["floor"] for x in v]))
+        out.update(floor_mean=_mean([x["floor"] for x in v]), floor_rms=_rms([x["floor"] for x in v]))
         for m in MODES:
             out[f"readout_mean:{m}"] = _mean([x[f"readout:{m}"] for x in v])
             out[f"readout_rms:{m}"] = _rms([x[f"readout:{m}"] for x in v])
@@ -277,24 +370,22 @@ def summarize(rows) -> dict:
         mv = [r["values"] for r in moved]
         out[f"moved:{m}"] = len(moved)
         diff = [x[f"error:{m}"]-x["error:real"] for x in mv]
-        by_trajectory = {}
-        for r, d in zip(moved, diff):
-            by_trajectory.setdefault(r["trajectory_id"], []).append(d)
-        means = [float(np.mean(d)) for d in by_trajectory.values()]
         base = _mean([x["error:real"] for x in mv])
         identity = _mean([x["identity"] for x in mv])
         out[f"delta:{m}"] = _mean(diff)
-        out[f"delta_se:{m}"] = float(np.std(means, ddof=1)/math.sqrt(len(means))) if len(means) > 1 else None
+        out[f"delta_se:{m}"] = cluster_se(diff, [r["trajectory_id"] for r in moved]) if mv else None
         out[f"relative_delta:{m}"] = None if not mv or not base > 0 else out[f"delta:{m}"]/base
         out[f"worse_share:{m}"] = _mean([float(d > 0) for d in diff])
         out[f"relative_shift:{m}"] = None if not mv or not identity > 0 else _mean([x[f"shift:{m}"] for x in mv])/identity
+        out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
+                    f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
+                    f"motion_rms_moved:{m}": _rms([x["motion"] for x in mv])})
         if readout:
             total = sum(x[f"cf_true:{m}"]**2 for x in mv)
             amplitude = sum(x[f"cf_true:{m}"] for x in mv)
             cos = [x[f"cf_inner:{m}"]/(x[f"cf_pred:{m}"]*x[f"cf_true:{m}"]) for x in mv
                    if x[f"cf_pred:{m}"] > 0 and x[f"cf_true:{m}"] > 0]
-            out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
-                        f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
+            out.update({f"floor_rms_moved:{m}": _rms([x["floor"] for x in mv]),
                         f"own_mean:{m}": _mean([x[f"own:{m}"] for x in mv]),
                         f"own_rms:{m}": _rms([x[f"own:{m}"] for x in mv]),
                         f"response_gain:{m}": None if not total > 0 else sum(x[f"cf_inner:{m}"] for x in mv)/total,
@@ -304,29 +395,43 @@ def summarize(rows) -> dict:
     return out
 
 
-def verdict(summary: dict) -> dict:
-    """Flag from one summary (see the module docstring); never raises on missing numbers."""
+def screen(summary: dict) -> dict:
+    """Descriptive flag from one summary (see the module docstring); not an acceptance rule; never raises on missing numbers."""
+    thresholds = dict(no_shift=NO_SHIFT, match_explained=MATCH_EXPLAINED, probe_usable=PROBE_USABLE)
     if not summary or not summary.get("moved:swap"):
-        return dict(action_use="undetermined", basis=None, reason="no window whose swapped actions differ")
-    gain, floor, effect = summary.get("response_gain:swap"), summary.get("floor_rms"), summary.get("cf_true_rms:swap")
-    if gain is not None and floor is not None and effect and floor <= PROBE_USABLE*effect:
-        label = "blind" if gain < BLIND_GAIN else "weak" if gain < WEAK_GAIN else "responsive"
-        return dict(action_use=label, basis="response_gain:swap", value=gain, thresholds=dict(blind=BLIND_GAIN, weak=WEAK_GAIN),
-                    reason=f"readout response gain {gain:.3g}; swapping the actions moves the true end state by "
-                           f"{effect:.3g} (rms), probe floor {floor:.3g}")
-    shift = summary.get("relative_shift:swap")
-    why = ("no readout probe" if gain is None else
-           f"probe floor {floor:.3g} is above {PROBE_USABLE:g} x the true action effect {effect:.3g}")
-    if shift is None:
-        return dict(action_use="undetermined", basis=None, reason=why)
-    label = "blind" if shift < BLIND_SHIFT else "undetermined"
-    return dict(action_use=label, basis="relative_shift:swap", value=shift, thresholds=dict(blind=BLIND_SHIFT),
-                reason=f"{why}; the prediction moves by {shift:.3g} of the identity distance when the actions are swapped")
+        return dict(flag="undetermined", probe_usable=False, thresholds=thresholds,
+                    reason="no window whose swapped actions differ")
+    shift, effect, motion = (summary.get(k) for k in ("relative_shift:swap", "cf_true_rms:swap", "motion_rms_moved:swap"))
+    explained, floor = summary.get("response_explained:swap"), summary.get("floor_rms_moved:swap")
+    usable = bool(explained is not None and floor is not None and effect and floor <= PROBE_USABLE*effect)
+    size = (f"swapping the actions moves the true end state by {effect:.3g} (rms; the window's motion is {motion:.3g})"
+            if effect is not None and motion is not None else "the true size of the intervention is unknown")
+    moved = "unknown" if shift is None else f"{shift:.3g}"
+    if usable and explained >= MATCH_EXPLAINED:
+        flag = "response_matches"
+        why = f"readout response explains {explained:.3g} of the true response (probe floor {floor:.3g}); {size}"
+    elif shift is None:
+        flag, why = "undetermined", f"no prediction shift available; {size}"
+    elif shift < NO_SHIFT:
+        flag = "no_shift"
+        why = f"the prediction moves by {moved} of the identity distance when the actions are swapped; {size}"
+    elif usable:
+        flag = "response_differs"
+        why = (f"the prediction moves ({moved} of the identity distance) but its readout response explains {explained:.3g} of "
+               f"the true one (gain {summary.get('response_gain:swap'):.3g}, amplitude ratio "
+               f"{summary.get('response_amplitude:swap'):.3g}); {size}")
+    else:
+        flag = "shift_unverified"
+        probe = ("no readout probe" if explained is None or floor is None else
+                 f"probe floor {floor:.3g} on the swapped windows is above {PROBE_USABLE:g} x the true effect")
+        why = f"the prediction moves ({moved} of the identity distance); {probe}, so the response is not checked; {size}"
+    return dict(flag=flag, probe_usable=usable, thresholds=thresholds, reason=why,
+                note="descriptive screen with working thresholds (Claude, 2026-12-03); not preregistered, not an acceptance rule")
 
 
 def report_groups(rows) -> dict:
-    """overall and by_duration summaries with their verdicts."""
+    """overall and by_duration summaries with their screens."""
     overall = summarize(rows)
     by_duration = {f"{t:g}": summarize([r for r in rows if r["duration_cycles"] == t]) for t in DURATIONS}
-    return dict(overall=overall, by_duration=by_duration, verdict=verdict(overall),
-                verdict_by_duration={t: verdict(s) for t, s in by_duration.items()})
+    return dict(overall=overall, by_duration=by_duration, screen=screen(overall),
+                screen_by_duration={t: screen(s) for t, s in by_duration.items()})

@@ -36,7 +36,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G16 | Segmented vs direct prediction (§8j, `tools/segment_restart_check.py`, evaluation only): on the long-horizon test sets, direct prediction against segmented prediction (blocks of 8/4/2/1 cycles) at T = 1…64, and for PO-JEPA the same segments with the latent state carried over instead of decoded and re-read | **Ready once its pull request is merged**; pull only in a clone with no running job file | ~6–12 GPU-hours *(est.)*, 31 commands, ~3–6 hours on two cards | the long-horizon test features from G4 (`features-small-validation/<scene>~horizon=128-2000`); the v7.1, C-2 and C-3 job folders with their selected checkpoints and the C-3 calibration files (**run it in the clone where C-3 ran**) |
 | G17 | C-3 stabilization retrain (§8k): `K16c` × dyadic + Xavier `P_out` × spectral-norm cap 1 on the nonlinear term F (`c3-stab` job file): `po_jepa_full` and `po_jepa_no_consistency` on the 3 scenes (6 runs), with calibration, equal-step comparison, readout, modal check, G9 shrinkage check and summary (34 commands). Before it, a 15-minute test of running 3 jobs per card; if the test passes, two more seeds of `po_jepa_full` and a cap-0.5 standby group follow | **Ready once its pull request is merged** | 6 runs ~27 GPU-hours *(est.)*, about 5–9 hours of wall time with 3 jobs per card; the follow-up files about 40 GPU-hours more | readout probes and truth files under `results-small-validation/readout/` (G4); for the parallel test, the `c3-xavier` clone (still at 022eda4) and its `double_well` `K16c` job folder |
 | G18 | Unified retrain (§8l, replaces the training part of G17): readout inverse + spectral cap on `K16c`, the 2×2 of time consistency × segment truth, seeds, Transformer comparison. First a short **wave** now (3 runs readout inverse + cap 1, plus the 6 Transformer runs); the rest waits for Jerry's structure decision (`c3-supp` job files, 34 or 37 training runs in all, then 11 or 3 more when Jerry says so) | **Wave ready once its pull request is merged; the rest waits for Jerry** | ~170–190 GPU-hours *(est.)*, about 1.5–2 days with 3 jobs per card on two cards | the C-2 clone (its add-on calibrations); readout probes and truth files under `results-small-validation/readout/` (G4) |
-| G20 | Action check, state-lookup ceiling and privileged-state reference (§8n, `tools/action_check.py`, `tools/state_baseline.py`, evaluation only): for 22 checkpoints (c3-supp BE, inverse + cap 1, Transformer; v7.1 baselines), on the validation and test windows of the 3 scenes, the direct prediction with the executed, swapped and zeroed actions, read out in physical units; for `double_well` and `van_der_pol` also the ceiling (true future state looked up) and a small reference predictor that is told the true state | **Ready once its pull request is merged**; pull only in a clone with no running job file; a 2-minute trial first | ~1–3 GPU-hours *(est.)*, 57 commands | the c3-supp, C-2 and v7.1 job folders with their selected checkpoints and calibration files (**run it in the clone where c3-supp ran**); `features-v7/<scene>-2000` with all three splits |
+| G20 | Action check, true-end-state lookup reference and privileged-state reference predictor (§8n, `tools/action_check.py`, `tools/state_baseline.py`, evaluation only): for 22 checkpoints (c3-supp BE, inverse + cap 1, Transformer; v7.1 baselines), on the validation and test windows of the 3 scenes, the direct prediction with the executed, swapped and zeroed actions, read out in physical units; for `double_well` and `van_der_pol` also a lookup reference (the true future state looked up in a library of train frames; a reference, not an upper bound) and a reference predictor that is told the true state | **Ready once its pull request is merged**; pull only in a clone with no running job file; a 5-minute trial first | ~1–3 GPU-hours *(est.)*, 57 commands | the c3-supp, C-2 and v7.1 job folders with their selected checkpoints and calibration files (**run it in the clone where c3-supp ran**); `features-v7/<scene>-2000` with all three splits |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
 
@@ -923,16 +923,16 @@ Same file name on purpose: the finished lines of batches 1 and 2 are skipped, an
 
 **Please keep** `results-small-validation/c3-supp/` with its checkpoints afterwards.
 
-## 8n. G20: action check, state-lookup ceiling and privileged-state reference (`tools/action_check.py`, `tools/state_baseline.py`, evaluation only)
+## 8n. G20: action check, true-end-state lookup reference and privileged-state reference predictor (`tools/action_check.py`, `tools/state_baseline.py`, evaluation only)
 
-Question (2026-12-02 gap localization, `van_der_pol` only, on a laptop): the trained models barely change their prediction when the actions are swapped or set to zero, and a tiny model that is told the true state does far better than they do. This task measures both properly, on the validation and the test windows of the three scenes. Nothing is trained and no training or main-evaluation code changes.
+Question (2026-12-02 gap localization, `van_der_pol` only, on a laptop): the trained models barely change their prediction when the actions are swapped or set to zero, and a reference procedure that is told the true state (a 4,610-parameter state model plus a lookup in a library of stored train features) does far better than they do. This task measures both properly, on the validation and the test windows of the three scenes. Nothing is trained and no training or main-evaluation code changes.
 
 | tool | what one output holds |
 |---|---|
-| `action_check.py run` (one per checkpoint and split) | per duration T ∈ {1, 2, 4, 8}: error and gain of the direct prediction with the executed actions (`real`), with another trajectory's actions (`swap`) and with zero actions (`zero`); how far the prediction moves; through a state-readout probe, the error in pixels (or field L2), the true size of each intervention from the simulator, and `response_gain` (1 = the prediction responds as the simulator does, 0 = no response); a flag `action_use` = blind / weak / responsive / undetermined |
-| `state_baseline.py evaluate` (`double_well`, `van_der_pol`; one per split) | same windows and keys, for the reference predictor "probe reads the state, a 4,610-parameter network steps it cycle by cycle, the nearest train frame is the prediction", plus the ceiling `gain:oracle` (the true future state looked up) |
+| `action_check.py run` (one per checkpoint and split) | per duration T ∈ {1, 2, 4, 8}: error and gain of the direct prediction with the executed actions (`real`), with another trajectory's actions (`swap`) and with zero actions (`zero`), the three on one common segmentation so that only the action values differ, and once more exactly as the main evaluation calls it (`main`); how far the prediction moves; through a state-readout probe, the error in pixels (or field L2), the true size of each intervention from the simulator, and `response_explained` (1 = the prediction responds as the simulator does, 0 = no response, negative = a wrong response); a descriptive flag `screen` = response_matches / no_shift / response_differs / shift_unverified / undetermined (working thresholds, not an acceptance rule) |
+| `state_baseline.py evaluate` (`double_well`, `van_der_pol`; one per split) | same windows and keys, for the reference predictor "probe reads the state, a 4,610-parameter network steps it cycle by cycle, the nearest of 13,200 stored train frames is the prediction", plus `gain:oracle` (the true future state looked up: a reference for this one decoder, not an upper bound) |
 
-Windows: test = the 1,600 point queries of the main evaluation with T ≤ 8 (200 trajectories × 2 starts × 4); validation = the 400 windows that select the checkpoint. Probe, reference predictor and lookup library are fitted on **train** trajectories only. `advection_diffusion` has no ceiling and no reference predictor (its state is a 256-d field; a lookup is worse than doing nothing there, see `po-jepa-full/docs/segments/ACT.md` §5); its action check runs.
+Windows: test = the 1,600 point queries of the main evaluation with T ≤ 8 (200 trajectories × 2 starts × 4); validation = the 400 windows that select the checkpoint. Probe, reference predictor and lookup library are fitted on **train** trajectories only. `advection_diffusion` has no lookup reference and no reference predictor (its state is a 256-d field; a lookup is worse than doing nothing there, see `po-jepa-full/docs/segments/ACT.md` §5); its action check runs.
 
 ```bash
 cd $WORK/full-model/po-jepa-full          # the clone where c3-supp ran (it has the calibration files, not in git)
@@ -941,17 +941,27 @@ R=../../results-small-validation; O=$R/action-check; S3=$R/c3-supp; V71=../../re
 SCENES="advection_diffusion double_well van_der_pol"; LOW="double_well van_der_pol"
 ```
 
-### Step 1: a 2-minute trial (please do this first; these tools have only run on CPU with a fake encoder)
+### Step 1: a 5-minute trial (please do this first; these tools have only run on CPU with a fake encoder)
 
 ```bash
-python tools/action_check.py truth --system van_der_pol --trajectories 2000 --features $BF/van_der_pol-2000 \
-    --split test --limit 10 --output $O/trial/truth.json
+T=$O/trial; VF=$BF/van_der_pol-2000
+python tools/action_check.py truth --system van_der_pol --trajectories 2000 --features $VF \
+    --split test --limit 10 --output $T/truth.json
+python tools/state_baseline.py fit --system van_der_pol --trajectories 2000 --features $VF \
+    --library-trajectories 40 --probe-trajectories 20 --output $T/fit --device cuda:0
+python tools/state_baseline.py evaluate --model $T/fit --features $VF --split test --limit 10 \
+    --truth $T/truth.json --output $T/baseline.json --device cuda:0
 python tools/action_check.py run --job $S3/dyadic-invb-K16c-be/van_der_pol/seed1703/po_jepa_full \
-    --features $BF/van_der_pol-2000 --split test --limit 10 --truth $O/trial/truth.json --cross-version \
-    --output $O/trial/run.json --device cuda:0
+    --features $VF --split test --limit 10 --truth $T/truth.json --probe $T/fit/probe --cross-version \
+    --output $T/run.json --device cuda:0
 ```
 
-The second command must end with a line `van_der_pol-2000 test po_jepa_full: 80 windows; action use: ...` and a table of four rows (T = 1, 2, 4, 8). If either command stops with an error, send the full output and do not start step 2.
+The four commands exercise every code path of step 2 on 10 test trajectories (the small library and probe of the trial are not used afterwards). What must be printed:
+
+- command 3: a line `van_der_pol-2000 test state reference: 80 windows; true-end-state lookup gain ...` and a table of four rows;
+- command 4: a line `van_der_pol-2000 test po_jepa_full: 80 windows; screen: ...`, then a line `stored main evaluation: 80 of 80 windows compared, ...: OK`, then a table of four rows (T = 1, 2, 4, 8).
+
+If a command stops with an error, or the `stored main evaluation` line does not end with `OK` (it then says `DIFFERS OR INCOMPLETE`, or `not found`), send the full output of the four commands and do not start step 2.
 
 ### Step 2: the job file
 
@@ -969,7 +979,7 @@ echo "python tools/action_check.py probe --system advection_diffusion --trajecto
 for s in $SCENES; do for p in validation test; do
   echo "python tools/action_check.py truth --system $s --trajectories 2000 --features $BF/$s-2000 --split $p --output $O/truth/$s-$p.json"
 done; done
-echo "# ===== A2 ceiling and reference predictor (4 commands) ====="
+echo "# ===== A2 lookup reference and reference predictor (4 commands) ====="
 for s in $LOW; do for p in validation test; do
   echo "python tools/state_baseline.py evaluate --model $O/fit/$s --features $BF/$s-2000 --split $p --truth $O/truth/$s-$p.json --output $O/baseline/$s-$p.json --device cuda:0"
 done; done
@@ -986,10 +996,10 @@ grep -c '^python' jobs-action-check.txt      # must print 57
 python tools/run_jobs.py jobs-action-check.txt --gpus 0,1
 ```
 
-- Sections A1 → A2 → A3 → A4; logs in `../../logs-addon/jobs-action-check/`; rerunning skips finished lines; each line refuses to overwrite its `--output` (an interrupted `fit` leaves only `<output>.partial` and can be rerun as it is). If one line fails, the file stops after that section: send the log of the failed line, then run the remaining sections one at a time with `--only A3`, `--only A4`.
+- Sections A1 → A2 → A3 → A4; logs in `../../logs-addon/jobs-action-check/`; rerunning skips finished lines; each line refuses to overwrite its `--output` (an interrupted `fit` or `probe` leaves only `<output>.partial` and can be rerun as it is). If one line fails, the file stops after that section: send the log of the failed line, then run the remaining sections one at a time with `--only A3`, `--only A4`.
 - Every `run` line uses `--cross-version` (the jobs were trained on other commits). The official `vjepa2_ac` lines must not share a card with another job.
 - A job folder that does not exist on this machine (a run that diverged, or a checkpoint that was deleted): remove its two lines from `jobs-action-check.txt`, say which, and go on. The `c2` Transformer line is the only `advection_diffusion` Transformer with consistency; if the C-2 results are in another folder, change that one path.
-- Time *(est., not measured)*: A1 about 15–30 minutes (the fits read 400 train trajectories each; the truth lines are CPU-only, a few minutes each); A2 a few minutes; a PO-JEPA or Transformer `run` line is 4,800 (test) or 1,200 (validation) predictions, a few minutes each; official AC lines up to ~20 minutes each. In total about 1–3 GPU-hours.
+- Time *(est., not measured)*: A1 about 15–30 minutes (the fits read 400 train trajectories each; the truth lines are CPU-only, a few minutes each); A2 a few minutes; a PO-JEPA or Transformer `run` line is 6,400 (test) or 1,600 (validation) predictions, a few minutes each; official AC lines up to ~20 minutes each. In total about 1–3 GPU-hours.
 - **Later checkpoints.** From now on every checkpoint that enters a comparison gets its two `run` lines (same `run` function, same truth and probe files; nothing in A1 is repeated). Keep `$O/truth`, `$O/fit` and `$O/probe`.
 
 Send back (tens of MB, no checkpoints):
