@@ -36,6 +36,7 @@ Naming: "formal training" means the full-scale runs on the 12-scene simulation d
 | G16 | Segmented vs direct prediction (§8j, `tools/segment_restart_check.py`, evaluation only): on the long-horizon test sets, direct prediction against segmented prediction (blocks of 8/4/2/1 cycles) at T = 1…64, and for PO-JEPA the same segments with the latent state carried over instead of decoded and re-read | **Ready once its pull request is merged**; pull only in a clone with no running job file | ~6–12 GPU-hours *(est.)*, 31 commands, ~3–6 hours on two cards | the long-horizon test features from G4 (`features-small-validation/<scene>~horizon=128-2000`); the v7.1, C-2 and C-3 job folders with their selected checkpoints and the C-3 calibration files (**run it in the clone where C-3 ran**) |
 | G17 | C-3 stabilization retrain (§8k): `K16c` × dyadic + Xavier `P_out` × spectral-norm cap 1 on the nonlinear term F (`c3-stab` job file): `po_jepa_full` and `po_jepa_no_consistency` on the 3 scenes (6 runs), with calibration, equal-step comparison, readout, modal check, G9 shrinkage check and summary (34 commands). Before it, a 15-minute test of running 3 jobs per card; if the test passes, two more seeds of `po_jepa_full` and a cap-0.5 standby group follow | **Ready once its pull request is merged** | 6 runs ~27 GPU-hours *(est.)*, about 5–9 hours of wall time with 3 jobs per card; the follow-up files about 40 GPU-hours more | readout probes and truth files under `results-small-validation/readout/` (G4); for the parallel test, the `c3-xavier` clone (still at 022eda4) and its `double_well` `K16c` job folder |
 | G18 | Unified retrain (§8l, replaces the training part of G17): readout inverse + spectral cap on `K16c`, the 2×2 of time consistency × segment truth, seeds, Transformer comparison. First a short **wave** now (3 runs readout inverse + cap 1, plus the 6 Transformer runs); the rest waits for Jerry's structure decision (`c3-supp` job files, 34 or 37 training runs in all, then 11 or 3 more when Jerry says so) | **Wave ready once its pull request is merged; the rest waits for Jerry** | ~170–190 GPU-hours *(est.)*, about 1.5–2 days with 3 jobs per card on two cards | the C-2 clone (its add-on calibrations); readout probes and truth files under `results-small-validation/readout/` (G4) |
+| G19 | Beyond the training durations (§8m, `tools/beyond_horizon.py`, evaluation only): the WB checkpoints, v7.1 AC-small/official AC, identity, from tick 0 to T = 32 cycles; PO-JEPA stepwise vs each baseline's better way of predicting (chosen on validation) | **Ready once its pull request is merged** (pull only after the running job files are finished) | ~3–5 GPU-hours *(est.)*, 29 commands | WB checkpoints; v7.1 AC checkpoints; C-2 identity |
 | G20 | Action check, true-end-state lookup reference and privileged-state reference predictor (§8n, `tools/action_check.py`, `tools/state_baseline.py`, evaluation only): for 22 checkpoints (c3-supp BE, inverse + cap 1, Transformer; v7.1 baselines), on the validation and test windows of the 3 scenes, the direct prediction with the executed, swapped and zeroed actions, read out in physical units; for `double_well` and `van_der_pol` also a lookup reference (the true future state looked up in a library of train frames; a reference, not an upper bound) and a reference predictor that is told the true state | **Ready once its pull request is merged**; pull only in a clone with no running job file; a 5-minute trial first | ~1–3 GPU-hours *(est.)*, 57 commands | the c3-supp, C-2 and v7.1 job folders with their selected checkpoints and calibration files (**run it in the clone where c3-supp ran**); `features-v7/<scene>-2000` with all three splits |
 
 Suggested order: G1 and G2 first (short). Then G3, G4 and the `c1` job file in parallel on the two cards. G6 comes after the C-1 summary has been sent back and Jerry has confirmed the variant.
@@ -922,6 +923,45 @@ python tools/run_jobs.py jobs-sv-c3-supp.txt --gpus 0,1 --per-gpu 3
 Same file name on purpose: the finished lines of batches 1 and 2 are skipped, and only the new sections run (3a: `B3a-D` 11 runs and `B3a-E`; 3b: `B3b-C` 4 calibrations and checks, `B3b-D` 3 runs and `B3b-E`). Send back with the same pack command as step 5.
 
 **Please keep** `results-small-validation/c3-supp/` with its checkpoints afterwards.
+
+## 8m. G19: who predicts better past the training durations (`beyond-horizon` job file, evaluation only)
+
+Question (Jerry, 2026-12-02): every model was trained on durations up to 8 control cycles. When the prediction time grows past that, is our stepwise prediction more accurate than each baseline predicting the way it is meant to be used? Every model starts from tick 0 of each test trajectory (the main test cache has 33 frames, ticks 0–32, so no new encoding is needed) and predicts T = 1, 2, 3, 4, 8, 12, 16, 24, 32 cycles on the 16×16 grid:
+
+| model | ways of predicting that are computed | which one is compared |
+|---|---|---|
+| PO-JEPA (`c3-supp` WB: bounded expansion × 3 scenes, readout inverse + cap 1 × 3 scenes) | `unit` (T steps of 1 cycle, each from the previous prediction) and `direct` (one call), test split | `unit` (fixed: stepwise is our method) |
+| Transformer + consistency (`c3-supp` WB, DW and VdP × 3 seeds; AD from C-2 as a reference) | `unit` and `direct`, validation and test splits | the one that is better on **validation**, reported on test |
+| V-JEPA 2-AC small (v7.1, 3 seeds) and official (v7.1, seed 1703) | its own autoregressive rollout with the full context (`direct`) and with only the latest 8 frames (`window8`, the context length it was trained with), validation and test | the one that is better on validation |
+| identity (C-2) | `direct` (the start features), test | reference |
+
+Every line also checks itself against the job's own normal evaluation (T ≤ 12, start tick 0): the numbers must agree to 1e-6. Nothing is trained and nothing under `src/` changes; checkpoints are read the `--cross-version` way.
+
+```bash
+cd $WORK/full-model/po-jepa-full          # the clone where c3-supp ran
+git pull                                  # only if no job file of this clone is still running (§1), e.g. G16
+python tools/make_small_validation_jobs.py --stage beyond-horizon > jobs-beyond-horizon.txt
+grep -c '^python' jobs-beyond-horizon.txt       # must print 29
+python tools/run_jobs.py jobs-beyond-horizon.txt --gpus 0,1 --keep-going
+```
+
+- Sections BH-1 (the 12 WB checkpoints, the important part) → BH-2 (AC-small, identity, the C-2 Transformer on AD) → BH-3 (official AC, slowest) → BH-S (summary, CPU). Logs in `../../logs-addon/jobs-beyond-horizon/`; rerunning skips finished lines; each line refuses to overwrite its `--output`.
+- `--keep-going` is needed: without it `run_jobs.py` stops after the first section that has a failed line, and the later sections (AC, identity, the summary) would not run.
+- A line that exits with status 1 has still written its report; the reason is in the report's `problems` (for example "values differ from the formal evaluation", or "execution errors": the code hit an error that is not confirmed as a numerical divergence). Do not rerun it, just send it back with the rest. If a line fails before writing (missing checkpoint, out of memory), send its log; the other lines go on.
+- The summary (BH-S) checks the reports against the 28 lines of the job file. A missing report, or one whose own check failed, is listed at the top of `summary.md`, is not used in any number, and the comparisons that need it are left empty; the summary line then exits with status 1 (so `run_jobs.py` reports it as failed). That is expected in that case: send everything back as it is. Running the job file again recomputes the summary and keeps the old one as `beyond-horizon-summary.previousN`.
+- If an official AC line runs out of memory, run the other lines first and tell Jerry; do not change the command.
+- Time *(est.)*: a PO-JEPA line about 5–10 minutes (about 40 predictions per trajectory, 200 trajectories), Transformer and AC-small lines a few minutes, official AC up to about an hour per scene. In total ~3–5 GPU-hours, ~2–3 hours on two cards.
+
+Send back (a few MB):
+
+```bash
+cd $WORK
+nvidia-smi > nvidia-smi.txt
+TOOL=full-model/po-jepa-full/tools/pack_results.py
+python $TOOL pack results-small-validation/beyond-horizon results-small-validation/beyond-horizon-summary \
+    logs-addon/jobs-beyond-horizon full-model/po-jepa-full/jobs-beyond-horizon.txt nvidia-smi.txt \
+    --output beyond-horizon.pack.sqlite
+```
 
 ## 8n. G20: action check, true-end-state lookup reference and privileged-state reference predictor (`tools/action_check.py`, `tools/state_baseline.py`, evaluation only)
 
