@@ -193,6 +193,15 @@ def table(groups, units):
     return "\n".join(lines)
 
 
+def headline(tag, split, count, groups, output):
+    """The line `evaluate` prints after the report is written; undefined gains (None) print as '-'."""
+    from po_jepa.runtime import action_check
+    n, o = action_check.number, groups["overall"]
+    return (f"{tag} {split} state reference: {count} windows; true-end-state lookup gain {n(o.get('gain:oracle'))} "
+            f"(a reference, not a bound), predictor gain {n(o.get('gain:real'))} (zero actions {n(o.get('gain:zero'))}, swapped "
+            f"{n(o.get('gain:swap'))}); screen: {groups['screen']['flag']} -> {output}")
+
+
 def cmd_evaluate(a, meta):
     import torch
     from po_jepa import datasets
@@ -239,10 +248,7 @@ def cmd_evaluate(a, meta):
                   **groups, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     tool._write(a.output, report)
-    o = groups["overall"]
-    print(f"{spec.tag} {a.split} state reference: {len(rows)} windows; true-end-state lookup gain {o['gain:oracle']:.3g} "
-          f"(a reference, not a bound), predictor gain {o['gain:real']:.3g} (zero actions {o['gain:zero']:.3g}, swapped "
-          f"{o['gain:swap']:.3g}); screen: {groups['screen']['flag']} -> {a.output}")
+    print(headline(spec.tag, a.split, len(rows), groups, a.output))
     print(table(groups, truth["units"]))
     return report
 

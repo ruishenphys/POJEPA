@@ -503,6 +503,16 @@ def test_screen_separates_no_shift_from_a_wrong_response():
     assert (action_check.screen({})["shift"], action_check.screen({})["response"]) == ("unknown", "unverified")
     assert (action_check.screen(bare)["shift"], action_check.screen(bare)["response"]) == ("small", "unverified")
     assert set(action_check.screen(bare)) == {"flag", "shift", "response", "probe_usable", "thresholds", "reason", "note"}
+    # Codex ACT1-fix2 P3: "never raises on missing numbers" also in the reason text (a partial summary by hand)
+    for missing in ("response_gain:swap", "response_amplitude:swap", "motion_rms_moved:swap"):
+        for dhat, shift in (((1., 0.), .3), ((-1., 0.), .3), ((-1., 0.), .01)):
+            part = _response(dhat, shift=shift)
+            full = action_check.screen(part)
+            for value in ("absent", None):
+                cut = {k: v for k, v in part.items() if k != missing} if value == "absent" else dict(part, **{missing: None})
+                out = action_check.screen(cut)
+                assert (out["flag"], out["shift"], out["response"]) == (full["flag"], full["shift"], full["response"])
+    assert "gain -," in action_check.screen({k: v for k, v in _response((-1., 0.)).items() if k != "response_gain:swap"})["reason"]
     assert action_check.screen({"moved:swap": 3})["flag"] == "undetermined"
     assert action_check.screen(bare)["thresholds"] == dict(no_shift=.05, match_explained=.5, probe_usable=.5)
     assert (action_check.NO_SHIFT, action_check.MATCH_EXPLAINED, action_check.PROBE_USABLE) == (.05, .5, .5)
@@ -860,6 +870,32 @@ def test_run_tool_blind_model_and_stored_evaluation(vdp_cache, vdp_truth, real, 
     assert without["readout_note"] is None and without["screen"]["response"] == "unverified"
     assert with_probe["screen"]["shift"] == without["screen"]["shift"] == "small"
     assert all(v["flag"] == "no_shift" for r in (with_probe, without) for v in r["screen_by_duration"].values())
+
+
+def test_console_lines_with_undefined_values():
+    """Codex ACT1-fix2 P2: the lines printed AFTER the report is written must not raise when a summary value is
+    undefined. Zero identity distance on every window (start = target in feature distance): gains and relative
+    shifts are None in the JSON and '-' on the console."""
+    tool = _tool("action_check")
+    rows = [dict(_row(tid, t, False, **{"error:real": .2, "error:swap": .3, "error:main": .2, "cf_true:swap": 1., "motion": 2.}),
+                 segments=dict(main=2, common=3)) for tid in (36, 37) for t in (1., 2., 4., 8.)]
+    for r in rows:                                                   # no probe: only the feature and simulator keys
+        r["values"] = {k: r["values"][k] for k in (*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS)}
+    groups = action_check.report_groups(rows)
+    o = groups["overall"]
+    assert o["identity"] == 0. and o["gain:real"] is None and o["relative_shift:main"] is None and o["relative_shift:swap"] is None
+    lines = tool.console_lines("van_der_pol-40", "test", "po_jepa_full", len(rows), groups, "out.json", None, True)
+    assert len(lines) == 3 and "moves the prediction by - of the identity distance" in lines[1] and "(3 segments per window" in lines[1]
+    assert "own has 2)" in lines[1] and lines[2] == "stored main evaluation: not found, nothing compared"
+    assert lines[0].startswith("van_der_pol-40 test po_jepa_full: 8 windows; screen: undetermined (")
+    assert len(tool.table(groups, "px").splitlines()) == 5
+    # rows without segment counts, an empty group, and a stored evaluation that covers nothing
+    bare = action_check.report_groups([{k: v for k, v in r.items() if k != "segments"} for r in rows])
+    assert "(- segments per window" in tool.console_lines("d", "validation", "c", 8, bare, "o", None, False)[1]
+    empty = action_check.report_groups([])
+    assert len(tool.console_lines("d", "test", "c", 0, empty, "o", dict(compared=0, windows=0, max_abs_future_difference=None, agrees=False), True)) == 3
+    assert tool.table(empty, "px").count("\n") == 0
+    assert action_check.number(None) == "-" and action_check.number(.12345) == "0.123" and action_check.number(1234.5, 4) == "1234"
 
 
 def test_evaluation_check_by_hand():

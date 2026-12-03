@@ -509,6 +509,23 @@ def table(groups, units):
     return "\n".join(lines)
 
 
+def console_lines(tag, split, condition, count, groups, output, check, with_check):
+    """The lines `run` prints after the report is written. Undefined summary values (None, e.g. a zero identity
+    distance) print as '-': nothing here may raise, the report is already on disk."""
+    from po_jepa.runtime import action_check
+    n, o = action_check.number, groups["overall"]
+    lines = [f"{tag} {split} {condition}: {count} windows; screen: {groups['screen']['flag']} ({groups['screen']['reason']}) -> {output}",
+             f"real, swap and zero are on the common segmentation ({n(o.get('segments_mean:common'))} segments per window on "
+             f"average; the main evaluation's own has {n(o.get('segments_mean:main'))}): the re-segmentation alone moves the "
+             f"prediction by {n(o.get('relative_shift:main'))} of the identity distance"]
+    if with_check:
+        lines.append("stored main evaluation: " + ("not found, nothing compared" if check is None else
+                     f"{check['compared']} of {check['windows']} windows compared, max |error:main - future_jepa_distance| = "
+                     f"{check['max_abs_future_difference']}: "
+                     f"{'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}"))
+    return lines
+
+
 def cmd_run(a, job_dir, job):
     import torch
     from po_jepa import datasets
@@ -549,17 +566,8 @@ def cmd_run(a, job_dir, job):
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     _write(a.output, report)
-    o = groups["overall"]
-    print(f"{base.tag} {a.split} {job['condition']}: {len(rows)} windows; screen: {groups['screen']['flag']} "
-          f"({groups['screen']['reason']}) -> {a.output}")
-    print(f"real, swap and zero are on the common segmentation ({o['segments_mean:common']:.3g} segments per window on "
-          f"average; the main evaluation's own has {o['segments_mean:main']:.3g}): the re-segmentation alone moves the "
-          f"prediction by {o['relative_shift:main']:.3g} of the identity distance")
-    check = report["evaluation_check"]
-    if a.split == "test":
-        print("stored main evaluation: " + ("not found, nothing compared" if check is None else
-              f"{check['compared']} of {check['windows']} windows compared, max |error:main - future_jepa_distance| = "
-              f"{check['max_abs_future_difference']}: {'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}"))
+    print("\n".join(console_lines(base.tag, a.split, job["condition"], len(rows), groups, a.output,
+                                  report["evaluation_check"], a.split == "test")))
     print(table(groups, truth["units"]))
     return report
 

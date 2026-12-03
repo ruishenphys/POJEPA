@@ -391,6 +391,21 @@ def test_summarize_extras_by_hand():
     assert state_baseline.summarize(still)["dynamics_response_gain:swap"] is None
 
 
+def test_headline_with_undefined_gains():
+    """Codex ACT1-fix2 P2 (the same pattern in this tool): a zero identity distance gives gains of None; the line
+    printed after the report is written shows '-' instead of raising."""
+    tool = _tool("state_baseline")
+    keys = (*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS, *action_check.READOUT_KEYS, *state_baseline.EXTRA_KEYS)
+    rows = [dict(trajectory_id=36+i % 2, duration_cycles=t, identical=dict(swap=False, zero=False), values={k: 0. for k in keys})
+            for i, t in enumerate((1., 2., 4., 8.))]
+    groups = state_baseline.report_groups(rows)
+    assert groups["overall"]["gain:oracle"] is None and groups["overall"]["gain:real"] is None
+    line = tool.headline("van_der_pol-40", "test", 4, groups, "out.json")
+    assert "true-end-state lookup gain - (a reference, not a bound), predictor gain - (zero actions -, swapped -)" in line
+    assert len(tool.table(groups, "px").splitlines()) == 5
+    assert "screen: undetermined" in tool.headline("d", "test", 0, state_baseline.report_groups([]), "o")
+
+
 # ---------------------------------------------------------------- the tool, end to end on van_der_pol:40
 
 FIT = ["--library-trajectories", "16", "--probe-trajectories", "10", "--kind", "mean", "--device", "cpu"]

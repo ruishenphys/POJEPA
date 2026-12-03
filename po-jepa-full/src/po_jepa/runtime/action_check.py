@@ -409,6 +409,11 @@ def summarize(rows) -> dict:
     return out
 
 
+def number(value, digits: int = 3) -> str:
+    """A summary value for a console line or a reason text: '-' when it is undefined (None), never an exception."""
+    return "-" if value is None else f"{value:.{digits}g}"
+
+
 def screen(summary: dict) -> dict:
     """Descriptive flag from one summary (see the module docstring); not an acceptance rule; never raises on missing
     numbers. Next to the combined flag the two questions are answered separately: shift = small / moved / unknown (does
@@ -420,17 +425,17 @@ def screen(summary: dict) -> dict:
     shift, effect, motion = (summary.get(k) for k in ("relative_shift:swap", "cf_true_rms:swap", "motion_rms_moved:swap"))
     explained, floor = summary.get("response_explained:swap"), summary.get("floor_rms_moved:swap")
     usable = bool(explained is not None and floor is not None and effect and floor <= PROBE_USABLE*effect)
-    size = (f"swapping the actions moves the true end state by {effect:.3g} (rms; the window's motion is {motion:.3g})"
+    size = (f"swapping the actions moves the true end state by {number(effect)} (rms; the window's motion is {number(motion)})"
             if effect is not None and motion is not None else "the true size of the intervention is unknown")
-    moved = "unknown" if shift is None else f"{shift:.3g}"
+    moved = "unknown" if shift is None else number(shift)
     shift_state = "unknown" if shift is None else "small" if shift < NO_SHIFT else "moved"
     response_state = "unverified" if not usable else "matches" if explained >= MATCH_EXPLAINED else "differs"
-    readout = "" if not usable else (f"its readout response explains {explained:.3g} of the true one (gain "
-                                     f"{summary.get('response_gain:swap'):.3g}, amplitude ratio "
-                                     f"{summary.get('response_amplitude:swap'):.3g}; probe floor {floor:.3g})")
+    readout = "" if not usable else (f"its readout response explains {number(explained)} of the true one (gain "
+                                     f"{number(summary.get('response_gain:swap'))}, amplitude ratio "
+                                     f"{number(summary.get('response_amplitude:swap'))}; probe floor {number(floor)})")
     if usable and explained >= MATCH_EXPLAINED:
         flag = "response_matches"
-        why = f"readout response explains {explained:.3g} of the true response (probe floor {floor:.3g}); {size}"
+        why = f"readout response explains {number(explained)} of the true response (probe floor {number(floor)}); {size}"
     elif shift is None:
         flag, why = "undetermined", f"no prediction shift available; {size}"
     elif shift < NO_SHIFT:
@@ -444,7 +449,7 @@ def screen(summary: dict) -> dict:
     else:
         flag = "shift_unverified"
         probe = ("no readout probe" if explained is None or floor is None else
-                 f"probe floor {floor:.3g} on the swapped windows is above {PROBE_USABLE:g} x the true effect")
+                 f"probe floor {number(floor)} on the swapped windows is above {PROBE_USABLE:g} x the true effect")
         why = f"the prediction moves ({moved} of the identity distance); {probe}, so the response is not checked; {size}"
     return dict(flag=flag, shift=shift_state, response=response_state, probe_usable=usable, thresholds=thresholds, reason=why,
                 note="descriptive screen with working thresholds (Claude, 2026-12-03); not preregistered, not an acceptance rule")
