@@ -1,0 +1,599 @@
+"""ACT action-sensitivity check (evaluation only): does a trained predictor use the actions?
+
+For every evaluated window the direct prediction is computed from the same start frame with the executed actions
+(real), with another trajectory's actions over the same ticks (swap) and with zero actions (zero), the three on one
+common segmentation so that only the action values differ, and once more exactly as the main evaluation calls it
+(main). Each is scored against the real future in feature distance and, through a frozen state-readout probe, in
+physical units, next to what the simulator says each intervention does. Definitions, keys and the descriptive screen:
+src/po_jepa/runtime/action_check.py. This is meant to run on every checkpoint that enters a comparison; `delta_act` of
+the main evaluation is one unnormalised mean over all grids and durations, with no reference and no rule attached
+(and its swap changes the segmentation together with the values).
+
+Three subcommands; truth and run write one JSON each (refuses to overwrite; written via .partial at the end):
+
+  truth  (CPU, once per dataset and split, shared by every job and by tools/state_baseline.py)
+         for every window: the commanded per-cycle actions of the three modes and the simulator's start state and end
+         states under each mode, in state_readout.target units. Frame hashes of the simulated trajectories are checked
+         against the cache manifests, so the states belong to the cached features.
+  probe  (GPU or CPU, once per dataset) a runtime.state_readout ridge probe fitted on TRAIN trajectories
+         (--probe-trajectories of them, evenly spaced), so that it can read predictions of both evaluated splits
+         without having seen either. Any base scene. `state_baseline.py fit` writes the same probe into <fit>/probe.
+  run    (GPU, one per job) four predictions per window (real, swap, zero, main), FEATURE_KEYS always and READOUT_KEYS with --probe.
+         --probe is a runtime.state_readout probe directory whose fit trajectories are disjoint from the evaluated
+         ones: a train-split probe (this tool's `probe`, or <fit>/probe of `state_baseline.py fit`) works for both
+         splits; the validation-split probe of `state_readout.py fit` only for --split test.
+
+Usage (--job is a run.py run output directory trained on the base scene):
+  python tools/action_check.py probe --system advection_diffusion --trajectories 2000 \\
+      --features ../features-v7/advection_diffusion-2000 --output <out>/probe/advection_diffusion --device cuda:0
+  python tools/action_check.py truth --system van_der_pol --trajectories 2000 --features ../features-v7/van_der_pol-2000 \\
+      --split test --output <out>/truth/van_der_pol-test.json
+  python tools/action_check.py run --job <job> --features ../features-v7/van_der_pol-2000 --split test \\
+      --truth <out>/truth/van_der_pol-test.json --probe <fit>/probe --output <out>/run/<name>.json --device cuda:0
+Jobs trained by another commit need --cross-version (read as state_readout.py does); vjepa2_ac needs --ac-checkpoint.
+33-frame scenes without timing or space-sampling knobs (other knobs are not refused here; the reference predictor of
+state_baseline.py is stricter). Second-order scenes: positions only (no velocity probe).
+The checks on --probe and --truth catch mix-ups (wrong dataset, split, cache, overlapping trajectories as recorded);
+they do not prove the origin of a file that was edited by hand.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TRUTH_KIND = "action_check_truth"
+ACTION_TOLERANCE = 1e-6          # float32 window actions against the float64 commanded actions (absolute)
+REPLAY_TOLERANCE = 1e-6          # replayed end state against the trajectory's own state (absolute, hidden-state units)
+FUTURE_TOLERANCE = 1e-5          # error:main against the job's stored future_jepa_distance (absolute)
+
+
+def _parse(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    t = sub.add_parser("truth")
+    f = sub.add_parser("probe")
+    f.add_argument("--probe-trajectories", type=int, default=100, help="train trajectories the probe is fitted on (evenly spaced)")
+    f.add_argument("--kind", default="pool4", choices=("mean", "pool4", "full"), help="probe readout kind")
+    f.add_argument("--features", type=Path, required=True, help="main-experiment cache of the base scene (33 frames)")
+    f.add_argument("--output", type=Path, required=True, help="probe directory (must not exist)")
+    f.add_argument("--device", default="cuda:0")
+    for s in (t, f):
+        s.add_argument("--system", required=True)
+        s.add_argument("--variant", default="")
+        s.add_argument("--trajectories", type=int, required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--job", type=Path, required=True, help="run.py run output directory (base scene)")
+    r.add_argument("--truth", type=Path, required=True, help="the truth JSON of the same dataset and split")
+    r.add_argument("--probe", type=Path, help="state-readout probe directory (optional: without it only feature distances)")
+    r.add_argument("--device", default="cuda:0")
+    r.add_argument("--ac-checkpoint", type=Path, help="needed when the condition is vjepa2_ac")
+    r.add_argument("--cross-version", action="store_true",
+                   help="the job was trained by another code version: read the selected checkpoint with addon.v7load")
+    for s in (t, r):
+        s.add_argument("--features", type=Path, required=True, help="main-experiment cache of the base scene (33 frames)")
+        s.add_argument("--split", required=True, choices=("validation", "test"))
+        s.add_argument("--output", type=Path, required=True, help="result JSON (must not exist)")
+        s.add_argument("--limit", type=int, default=None, help="only the first N trajectories of the split (quick look; test split: a multiple of 10)")
+    a = p.parse_args(argv)
+    if a.command != "probe" and a.limit is not None and a.limit < 2:
+        p.error("--limit must be at least 2 (a window needs a donor)")
+    if a.command == "probe" and a.probe_trajectories < 2:
+        p.error("--probe-trajectories must be at least 2")
+    return a
+
+
+def _write(path, report):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name+".partial")
+    tmp.write_text(json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False))
+    tmp.replace(path)
+
+
+def _sha(value):
+    from po_jepa.runtime import cache
+    return hashlib.sha256(cache._json_bytes(value)).hexdigest()
+
+
+def _refuse_sampling(spec):
+    from po_jepa import systems
+    if spec.knobs.horizon != systems.TICKS or spec.knobs.changes_timing() or spec.knobs.changes_space():
+        raise SystemExit(f"{spec.tag} has a long-horizon, timing or space-sampling knob: the action check needs a 33-frame base scene")
+
+
+def limited_keys(split, limit=None):
+    """window_keys of the split, restricted to the first `limit` trajectories (donors are then taken inside that subset)."""
+    from po_jepa.runtime import action_check
+    keys = action_check.window_keys(split)
+    if limit is None:
+        return keys
+    ids = sorted({k[0] for k in keys})[:limit]
+    return [k for k in keys if k[0] in ids]
+
+
+def donor_for(split, tid, keys):
+    """action_check.donor_of; with --limit the registered donor may be outside the subset, then the next trajectory of
+    the subset with the same starts (cyclic). Without --limit this is exactly donor_of."""
+    from po_jepa.runtime import action_check
+    donor = action_check.donor_of(split, tid)
+    starts = lambda t: tuple(sorted({k[1] for k in keys if k[0] == t}))
+    ids = sorted({k[0] for k in keys})
+    if donor in ids:
+        return donor
+    for step in range(1, len(ids)):
+        candidate = ids[(ids.index(tid)+step) % len(ids)]
+        if starts(candidate) == starts(tid):
+            return candidate
+    raise SystemExit(f"trajectory {tid}: no donor with the same starts inside --limit (test starts repeat every 5 "
+                     "trajectories and the donor is 5 further: use a multiple of 10)")
+
+
+# ---------------------------------------------------------------- truth
+
+@contextmanager
+def _memo(system):
+    """Within one truth run, compute each trajectory's reference states / fields once (counterfactual_end asks for the
+    whole trajectory at every call; base double_well costs about 0.25 s each). Callers only read the arrays."""
+    saved = {}
+    for name in ("reference_trajectory", "fields"):
+        original = getattr(system, name, None)
+        if original is None:
+            continue
+        store = {}
+
+        def cached(tid, *args, _original=original, _store=store, **kwargs):
+            key = (tid, args, tuple(sorted(kwargs.items())))
+            if key not in _store:
+                _store.clear()                      # one trajectory at a time (fields are 33 x 256 x 256)
+                _store[key] = _original(tid, *args, **kwargs)
+            return _store[key]
+        saved[name] = original
+        setattr(system, name, cached)
+    try:
+        yield
+    finally:
+        for name in saved:
+            delattr(system, name)                   # back to the class method
+
+
+def _checked_states(system, tid, manifest):
+    """frames() hidden states [33, D]; every frame's hash must equal the cache manifest's (state and feature of one frame)."""
+    states, frames = system.frames(tid)
+    if len(frames) != len(manifest["frames"]):
+        raise SystemExit(f"trajectory {tid}: frames() has {len(frames)} frames, the cache {len(manifest['frames'])}")
+    for t, frame in enumerate(frames):
+        if manifest["frames"][t]["tick"] != t or hashlib.sha256(frame.tobytes()).hexdigest() != manifest["frames"][t]["image_sha256"]:
+            raise SystemExit(f"trajectory {tid} frame {t}: image hash differs from the cache (check --system/--variant/--trajectories)")
+    return states
+
+
+def window_truth(system, simulation, tid, donor, start, duration, states, params):
+    """Commanded per-cycle actions and simulator end states of one window, for the three modes.
+    states: frames() hidden states of tid. Returns dict(actions={mode: [T][2]}, y_start, y={mode: target})."""
+    import numpy as np
+    from po_jepa import systems
+    from po_jepa.runtime import state_readout
+    import probe_actions
+    name = system.name
+    own = systems.command_ticks(systems.commanded_controls(tid))[start:start+duration]
+    other = systems.command_ticks(systems.commanded_controls(donor))[start:start+duration]
+    zero = np.zeros_like(own)
+    target = lambda hidden: state_readout.target(name, hidden, params)
+    true_end, swap_state, _ = probe_actions.counterfactual_end(system, simulation, tid, donor, start, duration)
+    replay_end, replay_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=own)
+    _, zero_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=zero)
+    end = states[start+duration]
+    for what, value in (("true end state", true_end), ("replay of the executed actions", replay_state), ("replay end", replay_end)):
+        gap = float(np.max(np.abs(np.asarray(value, dtype=np.float64)-np.asarray(end, dtype=np.float64))))
+        if not gap <= REPLAY_TOLERANCE:              # absolute, in the units of the hidden state
+            raise SystemExit(f"trajectory {tid} start {start} T {duration}: {what} differs from the trajectory's own state "
+                             f"by {gap:.3g} (allowed {REPLAY_TOLERANCE:g})")
+    return dict(actions=dict(real=own.tolist(), swap=other.tolist(), zero=zero.tolist()),
+                y_start=target(states[start]).tolist(),
+                y=dict(real=target(end).tolist(), swap=target(swap_state).tolist(), zero=target(zero_state).tolist()))
+
+
+def cmd_truth(a):
+    from po_jepa import datasets, simulation, systems, variants
+    from po_jepa.runtime import cache, data, state_readout
+    spec = datasets.active(); system = systems.get()
+    _refuse_sampling(spec)
+    if a.output.exists():
+        raise SystemExit(f"{a.output} exists, not overwriting")
+    started = time.perf_counter()
+    approved = data.approved_cache_metadata(a.features, splits=(a.split,))
+    params = dict(spec.knobs.params)
+    keys = limited_keys(a.split, a.limit)
+    windows, states, manifests = [], {}, {}
+
+    def manifest(tid):
+        if tid not in manifests:
+            _, m, sha = cache._read_complete_cache(a.features/f"{tid:04d}")
+            if m["trajectory_id"] != tid or m["split"] != a.split or sha != approved["manifest_sha256_by_id"][tid]:
+                raise SystemExit(f"trajectory {tid}: cache identity mismatch")
+            manifests[tid] = (m, sha)
+        return manifests[tid]
+
+    with _memo(system):
+        for tid, start, t in keys:
+            donor = donor_for(a.split, tid, keys)
+            m, sha = manifest(tid)
+            if tid not in states:
+                states.clear(); states[tid] = _checked_states(system, tid, m)
+            _, donor_sha = manifest(donor)
+            windows.append(dict(trajectory_id=tid, donor_id=donor, start_tick=start, duration_cycles=t,
+                                manifest_sha256=sha, donor_manifest_sha256=donor_sha,
+                                **window_truth(system, simulation, tid, donor, start, int(t), states[tid], params)))
+    report = dict(kind=TRUTH_KIND, dataset=spec.tag, system=spec.system, split=a.split, limit=a.limit,
+                  units=state_readout.units(spec.system), tubelet=variants.tubelet_label(spec.system, spec.knobs),
+                  cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]),
+                  windows=windows, seconds=round(time.perf_counter()-started, 1))
+    _write(a.output, report)
+    print(f"{spec.tag} {a.split}: truth for {len(windows)} windows -> {a.output}")
+    return report
+
+
+# ---------------------------------------------------------------- train-split probe
+
+def train_subset(count, spec=None, exclude=()):
+    """`count` train trajectories, evenly spaced over the train range without `exclude` (all of them when count >=
+    their number)."""
+    from po_jepa import datasets
+    spec = datasets.active() if spec is None else spec
+    excluded = set(exclude)
+    ids = [t for t in spec.split_range("train") if t not in excluded]
+    if type(count) is not int or count < 2 or len(ids) < 2:
+        raise ValueError("at least two train trajectories are needed")
+    if count >= len(ids):
+        return ids
+    return [ids[int(i*len(ids)/count)] for i in range(count)]
+
+
+def train_trajectory(features, approved, system, tid, need_features=True):
+    """(raw features or None, hidden states [33, D]) of one train trajectory; cache identity and frame hashes checked."""
+    from po_jepa import datasets
+    from po_jepa.runtime import cache
+    spec = datasets.active()
+    raw, m, sha = cache._read_complete_cache(Path(features)/f"{tid:04d}")
+    if (tid not in spec.split_range("train") or m["trajectory_id"] != tid or m["split"] != "train"
+            or sha != approved["manifest_sha256_by_id"][tid] or m["generation"]["evidence_role"] != "real_frozen_encoder"):
+        raise SystemExit(f"trajectory {tid}: not a real train cache of {spec.tag}")
+    return (raw if need_features else None), _checked_states(system, tid, m)
+
+
+def fit_train_probe(features, approved, system, ids, kind, device, folder, common):
+    """Fit a state_readout probe on the train trajectories `ids` and save it to `folder`. Returns (probe, meta, record)."""
+    import numpy as np
+    import torch
+    from po_jepa import datasets
+    from po_jepa.runtime import state_readout
+    spec = datasets.active()
+    params = dict(spec.knobs.params)
+    folder = Path(folder)
+    stale = folder.with_name(folder.name+".partial")         # left by an interrupted save of this same command
+    if stale.exists():
+        shutil.rmtree(stale)
+        print(f"removed the unfinished {stale} of an interrupted run")
+    x, y, groups = None, [], []
+    for i, tid in enumerate(ids):
+        raw, hidden = train_trajectory(features, approved, system, tid)
+        f = state_readout.features(torch.from_numpy(np.array(raw, dtype=np.float32)), kind)
+        if x is None:
+            x = torch.empty(len(ids)*f.shape[0], f.shape[1], dtype=torch.float32)
+        x[i*f.shape[0]:(i+1)*f.shape[0]] = f
+        y.append(state_readout.targets(spec.system, hidden, params))
+        # the fold of state_readout.fit is "group mod 5": the rank in `ids` is used as the group (one group per
+        # trajectory, as required), so that evenly spaced ids (e.g. every 80th) do not all fall into one fold
+        groups += [i]*f.shape[0]
+    try:
+        probe, record = state_readout.fit(x, np.concatenate(y), np.array(groups), kind, device=device)
+    except ValueError as error:
+        raise SystemExit(f"probe fit on {len(ids)} train trajectories failed ({error})")
+    meta = state_readout.save(probe, folder, dict(common, split="train", trajectories=list(ids), quantity="position",
+                                                  units=state_readout.units(spec.system)))
+    return probe, meta, record
+
+
+def probe_common(spec, approved):
+    from po_jepa import variants
+    return dict(dataset=spec.tag, system=spec.system, variant=spec.variant, split="train",
+                cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]),
+                tubelet=variants.tubelet_label(spec.system, spec.knobs), scientific_conclusions_verified=False)
+
+
+def cmd_probe(a):
+    from po_jepa import datasets, systems
+    from po_jepa.runtime import data
+    spec = datasets.active(); system = systems.get()
+    _refuse_sampling(spec)
+    if a.output.exists():
+        raise SystemExit(f"{a.output} exists, not overwriting")
+    approved = data.approved_cache_metadata(a.features, splits=("train",))
+    ids = train_subset(a.probe_trajectories)
+    _, meta, record = fit_train_probe(a.features, approved, system, ids, a.kind, a.device, a.output, probe_common(spec, approved))
+    print(f"{spec.tag} train-split probe ({a.kind}) on {len(ids)} trajectories: cv R2 {record['cv_r2']:.4f}, "
+          f"cv rmse {record['cv_rmse']:.3g} {meta['units']} -> {a.output}")
+    return meta
+
+
+# ---------------------------------------------------------------- run
+
+def load_truth(path, split, features, limit=None):
+    """Truth JSON of the active dataset and split, bound to this cache; windows must be exactly the evaluated ones."""
+    import numpy as np
+    from po_jepa import datasets
+    from po_jepa.runtime import data
+    truth = json.loads(Path(path).read_text())
+    spec = datasets.active()
+    if truth.get("kind") != TRUTH_KIND or truth.get("dataset") != spec.tag or truth.get("split") != split:
+        raise SystemExit(f"--truth is not the {split} action-check truth of {spec.tag}")
+    approved = data.approved_cache_metadata(features, splits=(split,))
+    if truth["cache_identity"]["encode_report_sha256"] != approved["encode_report_sha256"]:
+        raise SystemExit("--features is not the cache the truth was computed on")
+    keys = limited_keys(split, limit)
+    if truth.get("limit") != limit or [(w["trajectory_id"], w["start_tick"], w["duration_cycles"]) for w in truth["windows"]] != keys:
+        raise SystemExit("--truth windows differ from the windows of this split (same --limit?)")
+    for w in truth["windows"]:
+        if w["donor_id"] != donor_for(split, w["trajectory_id"], keys):
+            raise SystemExit(f"trajectory {w['trajectory_id']}: the truth's donor is not this split's donor")
+        if any(np.asarray(w["actions"][m]).shape != (int(w["duration_cycles"]), 2) for m in ("real", "swap", "zero")):
+            raise SystemExit("--truth actions have the wrong shape")
+    return truth
+
+
+def check_window(row, window, donor, aligned=None):
+    """The window and its donor are the ones the truth row describes, and the actions the predictor gets are the ones
+    the simulator used: the cached paths for real and swap, and (aligned = the second result of mode_controls) the
+    three aligned paths for real, swap and zero, each within ACTION_TOLERANCE (absolute)."""
+    import numpy as np
+    from po_jepa.runtime import action_check
+    if (window.provenance["actual_manifest_sha256"] != row["manifest_sha256"]
+            or donor.provenance["actual_manifest_sha256"] != row["donor_manifest_sha256"]
+            or donor.inputs.trajectory_id != row["donor_id"]):
+        raise SystemExit(f"trajectory {row['trajectory_id']}: the truth's manifest or donor differs from the cache")
+    given = [("real", window.inputs.controls), ("swap", donor.inputs.controls)]
+    if aligned is not None:
+        given += [(m, aligned[m]) for m in action_check.MODES]
+    for mode, controls in given:
+        if not np.allclose(action_check.tick_actions(controls), np.asarray(row["actions"][mode]), atol=ACTION_TOLERANCE, rtol=0.):
+            raise SystemExit(f"trajectory {row['trajectory_id']} start {row['start_tick']}: the {mode} actions given to the "
+                             "model differ from the commanded actions of the simulator")
+
+
+def fit_ids(ids, split, what):
+    """The recorded fit trajectories `ids`: a non-empty list of distinct integers, all in `split` of the active dataset."""
+    from po_jepa import datasets
+    spec = datasets.active()
+    if not isinstance(ids, list) or not ids or any(type(t) is not int for t in ids) or len(set(ids)) != len(ids):
+        raise SystemExit(f"{what} does not record the trajectories it was fitted on (a list of distinct integers)")
+    if split not in ("train", "validation", "test") or any(t not in spec.split_range(split) for t in ids):
+        raise SystemExit(f"{what}: its trajectories are not all in the split it declares ({split})")
+    return ids
+
+
+def identical(row):
+    """{mode: the mode's commanded actions equal the executed ones over the window} for swap and zero."""
+    return {m: row["actions"][m] == row["actions"]["real"] for m in ("swap", "zero")}
+
+
+# ---------------------------------------------------------------- run
+
+def _load_probe(path, split, keys, encode_report_sha256):
+    """A probe that declares a fit on this cache (encode_report_sha256 of --features), on trajectories of another
+    split, disjoint from the evaluated ones. This checks the probe's own record (ids must be integers of the declared
+    split); it cannot prove what a hand-edited probe was really fitted on. The provenance is the command that wrote it
+    (`probe`, or state_baseline.py fit)."""
+    from po_jepa import datasets
+    from po_jepa.runtime import state_readout
+    spec = datasets.active()
+    try:
+        probe, meta = state_readout.load(path, dataset_tag=spec.tag, system=spec.system)
+    except ValueError as error:
+        raise SystemExit(f"--probe cannot be read ({error})")
+    declared = meta.get("split")
+    fitted = fit_ids(meta.get("trajectories"), declared, "--probe")
+    identity = meta.get("cache_identity")
+    if not isinstance(identity, dict) or identity.get("encode_report_sha256") != encode_report_sha256:
+        raise SystemExit("--probe was not fitted on the cache given as --features (another encode report)")
+    evaluated = {k[0] for k in keys}
+    if set(fitted) & evaluated or declared == split:
+        raise SystemExit(f"--probe was fitted on {declared} trajectories that are evaluated here: use a probe "
+                         "fitted on another split (state_baseline.py fit writes a train-split probe)")
+    return probe, meta
+
+
+def _load_job(a, job_dir, job, device):
+    """(model, loss, selected, registration fields) as tools/truncation_check.py reads a job."""
+    from po_jepa import datasets
+    from po_jepa.runtime import comparison, v7jobs
+    base = datasets.active()
+    scene, _, count = job["dataset"].rpartition("-")
+    if base.tag != datasets.parse(f"{scene}:{count}").tag:
+        raise SystemExit(f"active dataset {base.tag} differs from the job's {job['dataset']}")
+    if job.get("kind"):
+        raise SystemExit(f"{job_dir} is a {job['kind']} job; a run.py run directory is needed")
+    _refuse_sampling(base)
+    if not a.cross_version:
+        model, loss, selected, registration = v7jobs.load_for_evaluation(
+            job["condition"], None if job["condition"] == "identity" else job_dir, device)
+        return model, loss, selected, dict(registration_sha256=_sha(registration))
+    from po_jepa.runtime.addon import v7load
+    model, loss = comparison.build_condition(job["condition"], device)
+    try:
+        record = v7load.load_v7_selected(job_dir, job["condition"], model, loss_config=loss, features=a.features, device=device)
+    except ValueError as error:
+        raise SystemExit(f"{job_dir}: cross-version checkpoint read failed ({error})")
+    best = record["best"]
+    selected = None if best is None else dict(step=best["step"], checkpoint_sha256=best["checkpoint_sha256"])
+    return model, loss, selected, dict(registration_sha256=None, cross_version=record)
+
+
+def _stored_evaluation(job_dir, condition):
+    """{(trajectory, start, T): (future_jepa_distance, delta_act)} of the job's own test evaluation, grid 16, if present."""
+    folder = Path(job_dir)/"evaluation"/condition/"rows"
+    if not folder.is_dir():
+        return None
+    out = {}
+    for path in sorted(folder.glob("*.json")):
+        row = json.loads(path.read_text())
+        q = row["query"]
+        if q["kind"] == "point" and row["status"] == "ok" and q["grid_size"] == 16:
+            out[(q["trajectory_id"], q["start_tick"], float(q["duration_cycles"]))] = \
+                (row["values"]["future_jepa_distance"], row["values"]["delta_act"])
+    return out
+
+
+def evaluation_check(rows, stored):
+    """This run's error:main against the job's stored future_jepa_distance (same windows, same call): how many of the
+    windows the stored evaluation covers, the largest |difference| and whether it is within FUTURE_TOLERANCE on all of
+    them. (The stored delta_act is not compared: it swaps the donor's path with the donor's own segmentation.)"""
+    if not stored:
+        return None
+    shared = [(r, stored[key]) for r in rows if (key := (r["trajectory_id"], r["start_tick"], r["duration_cycles"])) in stored]
+    worst = max((abs(r["values"]["error:main"]-s[0]) for r, s in shared), default=None)
+    return dict(windows=len(rows), compared=len(shared), max_abs_future_difference=worst, tolerance=FUTURE_TOLERANCE,
+                agrees=bool(shared) and len(shared) == len(rows) and worst <= FUTURE_TOLERANCE)
+
+
+def evaluate(model, loss, features, split, truth, probe, device):
+    """rows for every truth window; restores the model's modes and checks its parameters and buffers are untouched."""
+    import numpy as np
+    from po_jepa.runtime import action_check, evaluation
+    modes = {m: m.training for m in model.modules()}
+    state = evaluation._state_identity(model)
+    rows = []
+    try:
+        model.eval()
+        for row in truth["windows"]:
+            key = (row["trajectory_id"], row["start_tick"], row["duration_cycles"])
+            window = action_check.load_window(features, split, key, device)
+            donor = action_check.load_window(features, split, (row["donor_id"], *key[1:]), device)
+            controls, aligned = action_check.mode_controls(window, donor)
+            check_window(row, window, donor, aligned)
+            values = action_check.model_window(model, loss, window, controls, row["y_start"],
+                                               {m: np.asarray(v) for m, v in row["y"].items()}, probe)
+            rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
+                             identical=identical(row), values=values,
+                             segments=dict(main=int(controls[action_check.MAIN].n_segments[0]),
+                                           common=int(controls["real"].n_segments[0]))))
+    finally:
+        for module, flag in modes.items():
+            module.training = flag
+    if evaluation._state_identity(model) != state:
+        raise RuntimeError("action check changed parameters, gradients or buffers")
+    return rows
+
+
+def table(groups, units):
+    """Plain-text per-duration table for the console."""
+    lines = ["T  windows  identity  gain main/real   err real/swap/zero   rel.delta swap/zero   shift swap/zero/main (of identity)   "
+             f"action effect rms swap/zero [{units}]   readout rms real/swap/zero   response explained (gain) swap, zero   screen"]
+    f = lambda v, n=3: "-" if v is None else f"{v:.{n}g}"
+    for t, s in groups["by_duration"].items():
+        if not s:
+            continue
+        lines.append(f"{t:>2} {s['windows']:>7}  {f(s['identity'], 4)}  {f(s['gain:main'])}/{f(s['gain:real'])}"
+                     f"   {f(s['error:real'], 4)}/{f(s['error:swap'], 4)}/{f(s['error:zero'], 4)}"
+                     f"   {f(s['relative_delta:swap'])}/{f(s['relative_delta:zero'])}"
+                     f"   {f(s['relative_shift:swap'])}/{f(s['relative_shift:zero'])}/{f(s['relative_shift:main'])}"
+                     f"   {f(s.get('cf_true_rms:swap'))}/{f(s.get('cf_true_rms:zero'))}"
+                     f"   {f(s.get('readout_rms:real'))}/{f(s.get('readout_rms:swap'))}/{f(s.get('readout_rms:zero'))}"
+                     f"   {f(s.get('response_explained:swap'))} ({f(s.get('response_gain:swap'))}), "
+                     f"{f(s.get('response_explained:zero'))} ({f(s.get('response_gain:zero'))})"
+                     f"   [{groups['screen_by_duration'][t]['flag']}]")
+    return "\n".join(lines)
+
+
+def console_lines(tag, split, condition, count, groups, output, check, with_check):
+    """The lines `run` prints after the report is written. Undefined summary values (None, e.g. a zero identity
+    distance) print as '-': nothing here may raise, the report is already on disk."""
+    from po_jepa.runtime import action_check
+    n, o = action_check.number, groups["overall"]
+    lines = [f"{tag} {split} {condition}: {count} windows; screen: {groups['screen']['flag']} ({groups['screen']['reason']}) -> {output}",
+             f"real, swap and zero are on the common segmentation ({n(o.get('segments_mean:common'))} segments per window on "
+             f"average; the main evaluation's own has {n(o.get('segments_mean:main'))}): the re-segmentation alone moves the "
+             f"prediction by {n(o.get('relative_shift:main'))} of the identity distance"]
+    if with_check:
+        lines.append("stored main evaluation: " + ("not found, nothing compared" if check is None else
+                     f"{check['compared']} of {check['windows']} windows compared, max |error:main - future_jepa_distance| = "
+                     f"{check['max_abs_future_difference']}: "
+                     f"{'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}"))
+    return lines
+
+
+def cmd_run(a, job_dir, job):
+    import torch
+    from po_jepa import datasets
+    from po_jepa.runtime import action_check
+    if a.ac_checkpoint:
+        os.environ["PO_JEPA_AC_CHECKPOINT"] = str(a.ac_checkpoint.resolve())
+    if a.output.exists():
+        raise SystemExit(f"{a.output} exists, not overwriting")
+    device = torch.device(a.device)
+    started = time.perf_counter()
+    model, loss, selected, registration = _load_job(a, job_dir, job, device)
+    base = datasets.active()
+    truth = load_truth(a.truth, a.split, a.features, a.limit)
+    keys = limited_keys(a.split, a.limit)
+    probe = meta = None
+    if a.probe is not None:
+        probe, meta = _load_probe(a.probe, a.split, keys, truth["cache_identity"]["encode_report_sha256"])
+        probe = probe.to(device)
+    rows = evaluate(model, loss, a.features, a.split, truth, probe, device)
+    groups = action_check.report_groups(rows)
+    report = dict(kind="action_check", dataset=base.tag, split=a.split, limit=a.limit, units=truth["units"],
+                  job_dir=str(job_dir), condition=job["condition"], seed=job["seed"], updates=job["updates"],
+                  variant=job.get("variant") or {},
+                  best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
+                  **registration,
+                  truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
+                  probe=None if meta is None else dict(path=str(a.probe), kind=meta["fit"]["kind"], split=meta.get("split"),
+                                                       weight_sha256=meta["weight_sha256"], cv_r2=meta["fit"]["cv_r2"],
+                                                       cv_rmse=meta["fit"].get("cv_rmse"),
+                                                       probe_json_sha256=hashlib.sha256((a.probe/"probe.json").read_bytes()).hexdigest(),
+                                                       cache_identity=meta["cache_identity"]),
+                  readout_note=None if meta is None else action_check.READOUT_NOTE,
+                  action_alignment="real, swap and zero on the common refinement of the window's and the donor's segments "
+                                   "(more segments than the model was trained with: segments_mean:common against "
+                                   "segments_mean:main); main = the window's own segmentation (the main evaluation's call)",
+                  **groups,
+                  evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
+                  rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
+                  scientific_conclusions_verified=False)
+    _write(a.output, report)
+    print("\n".join(console_lines(base.tag, a.split, job["condition"], len(rows), groups, a.output,
+                                  report["evaluation_check"], a.split == "test")))
+    print(table(groups, truth["units"]))
+    return report
+
+
+def main(argv=None):
+    a = _parse(argv)
+    sys.path.insert(0, str(ROOT/"src")); sys.path.insert(0, str(ROOT/"tools"))
+    # the dataset environment must be set before po_jepa is imported for the first time (datasets reads it once)
+    job_dir = job = None
+    if a.command in ("truth", "probe"):
+        os.environ["PO_JEPA_DATASET"] = f"{a.system}{'~'+a.variant if a.variant else ''}:{a.trajectories}"
+    else:
+        import plan_v7
+        job_dir, job = plan_v7._job_env(a.job)
+    from po_jepa import datasets
+    # the same process may already have imported po_jepa (tests call main several times): follow this call's environment
+    if datasets.active().tag != datasets.parse(os.environ["PO_JEPA_DATASET"]).tag:
+        datasets._set_for_tests(datasets.parse(os.environ["PO_JEPA_DATASET"]))
+    if a.command == "truth":
+        cmd_truth(a)
+    elif a.command == "probe":
+        cmd_probe(a)
+    else:
+        cmd_run(a, job_dir, job)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
