@@ -1355,8 +1355,9 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             detail = (f"中位数只有 {monitor['median_share']}，低于门槛 {monitor['threshold']}"
                       if monitor["measurements"] else "一致性预热结束后没有任何测量")
             print(f"警告：{condition} 的加权一致性梯度占 JEPA 梯度的比例{detail}，一致性项可能没有真正参与训练", flush=True)
+        from .. import spectral_backends
         report = dict(status="completed_prepared_condition_only",condition=condition,evidence_role=role,
-            consistency_monitor=monitor,
+            consistency_monitor=monitor,spectral_fallbacks=spectral_backends.fallback_counts(model),   # FIX1（Codex P3）
             completed_updates=completed,query_sequence_sha256=registration["query_sequence_sha256"],
             preregistration_sha256=hashlib.sha256(data.cache._json_bytes(registration)).hexdigest(),
             best=best,validations=validations,future_error_decreased=best["step"]>0,
@@ -1370,8 +1371,14 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
     except Exception as error:
         data.cache._write_json(output/"FAILED.json",dict(condition=condition,completed_updates=completed,
             attempted_update=attempted,query_sequence_sha256=registration["query_sequence_sha256"],best=best,
-            error_type=type(error).__name__,error=str(error),retry_performed=False,failed_step_may_have_modified_optimizer=True))
+            error_type=type(error).__name__,error=str(error),retry_performed=False,failed_step_may_have_modified_optimizer=True,
+            spectral_fallbacks=_fallback_counts_or_none(model)))
         raise
+
+def _fallback_counts_or_none(model):
+    """FIX1：失败报告里的谱求解兜底次数；模型还没建好时为 None。"""
+    from .. import spectral_backends
+    return None if model is None else spectral_backends.fallback_counts(model)
 
 def consistency_share(condition, model, batch, loss_config, completed):
     """v6：每 monitoring.consistency_interval 次更新，在本步 batch 上分别求三项梯度范数（不改参数/优化器/RNG）。

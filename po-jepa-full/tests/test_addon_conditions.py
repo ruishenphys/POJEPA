@@ -479,6 +479,11 @@ def test_twenty_updates_resume_and_readback(one_thread, monkeypatch, tmp_path, c
     assert w.read(tmp_path/"continuous/updates/0004.json")["consistency_gradient"] is None
     terms = comparison.monitored_consistency_terms(condition, config)
     assert (report["consistency_monitor"] is None) is (terms is None)
+    # FIX1（Codex P3）：训练报告记谱求解兜底次数；有图谱的模型没兜底过是 0 次，没有图谱的是 None
+    from po_jepa import spectral_backends
+    assert report["spectral_fallbacks"] == spectral_backends.fallback_counts(base)
+    if report["spectral_fallbacks"] is not None:
+        assert report["spectral_fallbacks"] == dict(calls=0, samples=0, max_residual=None, max_orthogonality=None)
     if terms is not None:
         assert report["consistency_monitor"]["checked_terms"] == list(terms)
     # 中断在第 stop_at 步之后的那一步，续训从最后一个检查点（第 10 步）补到第 20 步

@@ -4,13 +4,17 @@ With the painter (docs/segments/PAINT.md) the readout is Ẑ = Z + W_out(Y_τ �
 orthonormal read-in basis [E, d] (the QR of p_in.basis that prepare_query uses). The painter can only write Π; inside
 span(U) the prediction is the linear latent term alone. Whether that costs anything depends on how much of the real
 change Δ = Z* − Z lies in span(U). The audit (unified-plan/audit, m2_uspan.py) measured it on the OLD BE read-in basis
-(VdP): span(U) held about 3% of the change energy and about 1% of the metric gain; a basis equal to the top feature
-principal components would have cut the painter's ceiling to 15–18%. This tool measures the same on a trained checkpoint.
+(VdP): span(U) held about 3% of the change energy and about 1% of the metric gain (projection reference); with a basis
+equal to the top feature principal components the Π projection reference would have dropped to 15–18%. This tool measures the same on a trained checkpoint.
 
 On the test windows of tools/action_check.py (grid 16, T in {1, 2, 4, 8}), with Δ = Z* − Z per window:
   energy_share_u   mean over windows of ||UUᵀΔ||² / ||Δ||²   (Frobenius over tokens and channels; windows with Δ = 0 skipped)
-  gain_pi_oracle   1 − mean d(Z + ΠΔ, Z*) / mean d(Z, Z*)   the painter perfect in Π, nothing in span(U): its ceiling
-  gain_u_oracle    1 − mean d(Z + UUᵀΔ, Z*) / mean d(Z, Z*)  span(U) perfect, nothing else: what the latent term could carry
+  gain_pi_reference   1 − mean d(Z + ΠΔ, Z*) / mean d(Z, Z*)   the change's orthogonal projection on Π added, nothing in span(U)
+  gain_u_reference    1 − mean d(Z + UUᵀΔ, Z*) / mean d(Z, Z*)  the change's orthogonal projection on span(U) alone
+These are orthogonal-projection REFERENCE gains, not upper bounds (FIX1, Codex P2): the metric applies a per-token
+LayerNorm, so another prediction that keeps the U coordinates of Z and differs only in Π can score better than Z + ΠΔ
+(e.g. one that differs from Z* by a constant shift per token scores 0). A drop of gain_pi_reference says that the
+part of the change the painter may write shrank; it does not bound what the painter can reach.
 d = comparison.jepa_distance (the main metric's distance). The same three numbers for a random orthonormal basis of the
 same shape (fixed seed RANDOM_SEED) go next to them as the reference.
 On --pca-trajectories train trajectories (evenly spaced, all 33 frames, all tokens), the overlap of span(U) with
@@ -81,7 +85,7 @@ def top_directions(moment, d):
 
 
 def window_values(z, target, bases: dict, config) -> dict:
-    """identity, and for each basis: energy share and the two oracle distances of one window ([1, N, E] float32)."""
+    """identity, and for each basis: energy share and the two projection-reference distances of one window ([1, N, E] float32)."""
     import torch
     from po_jepa.runtime import action_check as act
     out = dict(identity=act._distance(z, target, config))
@@ -90,8 +94,8 @@ def window_values(z, target, bases: dict, config) -> dict:
     for name, u in bases.items():
         inside = (delta@u)@u.T
         out[f"energy_share_u:{name}"] = None if total == 0 else float(inside.square().sum())/total
-        out[f"pi_oracle:{name}"] = act._distance((z.double()+delta-inside).float(), target, config)
-        out[f"u_oracle:{name}"] = act._distance((z.double()+inside).float(), target, config)
+        out[f"pi_reference:{name}"] = act._distance((z.double()+delta-inside).float(), target, config)
+        out[f"u_reference:{name}"] = act._distance((z.double()+inside).float(), target, config)
     return out
 
 
@@ -105,9 +109,9 @@ def summarize(rows, bases) -> dict:
     for name in bases:
         shares = [x[f"energy_share_u:{name}"] for x in v if x[f"energy_share_u:{name}"] is not None]
         out[f"energy_share_u:{name}"] = float(np.mean(shares)) if shares else None
-        for oracle in ("pi", "u"):
-            error = float(np.mean([x[f"{oracle}_oracle:{name}"] for x in v]))
-            out[f"gain_{oracle}_oracle:{name}"] = None if identity == 0 else 1-error/identity
+        for ref in ("pi", "u"):
+            error = float(np.mean([x[f"{ref}_reference:{name}"] for x in v]))
+            out[f"gain_{ref}_reference:{name}"] = None if identity == 0 else 1-error/identity
     return out
 
 
@@ -178,8 +182,9 @@ def cmd_run(a, job_dir, job):
                   **registration, feature_dim=e, latent_dim=d, pca_trajectories=ids,
                   overlaps=overlaps, random_overlap=d/e, overlap_watch=OVERLAP_WATCH, watch=watch,
                   definitions=dict(energy_share_u="mean ||U U^T D||^2 / ||D||^2, D = Z* - Z",
-                                   gain_pi_oracle="1 - mean d(Z + Pi D, Z*) / mean d(Z, Z*), Pi = I - U U^T",
-                                   gain_u_oracle="1 - mean d(Z + U U^T D, Z*) / mean d(Z, Z*)",
+                                   references="orthogonal-projection reference gains, not upper bounds of the metric",
+                                   gain_pi_reference="1 - mean d(Z + Pi D, Z*) / mean d(Z, Z*), Pi = I - U U^T",
+                                   gain_u_reference="1 - mean d(Z + U U^T D, Z*) / mean d(Z, Z*)",
                                    overlap="mean squared cosine of the principal angles", random_basis_seed=RANDOM_SEED,
                                    watch="working value of the audit, not calibrated, not an acceptance rule"),
                   **groups, rows=rows, seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False)
@@ -190,7 +195,7 @@ def cmd_run(a, job_dir, job):
           f"(random subspace {f(d/e)}){'; WATCH: '+', '.join(watch) if watch else ''}")
     for t, s in groups["by_duration"].items():
         print(f"T={t}: energy in span(U) {f(s['energy_share_u:model'])} (random {f(s['energy_share_u:random'])}), "
-              f"painter ceiling {f(s['gain_pi_oracle:model'])}, span(U) alone {f(s['gain_u_oracle:model'])}")
+              f"Pi projection reference {f(s['gain_pi_reference:model'])}, span(U) projection reference {f(s['gain_u_reference:model'])}")
     return 0
 
 

@@ -278,13 +278,17 @@ class GraphSpectrum(nn.Module):
                     values, vectors = spectral_backends.eigh(matrix, self.eig_backend, threads=self.eig_threads,
                                                              device=model_device)
             except torch.linalg.LinAlgError as error:
-                # FIX（排查清单 N8）：只有求解器不收敛才到这里（原来整条评测在这里崩）；逐样本换求解器重算，
-                # 之后的检查一条不少。次数记在实例上（普通属性，不进 state_dict），并发一条 RuntimeWarning。
+                # FIX（排查清单 N8）：eigh 抛 LinAlgError 才到这里（CPU 上是不收敛，原来整条评测在这里崩）；逐样本换求解器
+                # 重算，结果要过兜底的数值质量门槛（残差、正交、升序），之后的检查一条不少。次数记在实例上（普通属性，不进 state_dict），并发一条 RuntimeWarning。
                 from . import spectral_backends
-                values, vectors, solvers = spectral_backends.eigh_fallback(matrix, error)
+                values, vectors, solvers, quality = spectral_backends.eigh_fallback(matrix, error)
                 replaced = sum(s != "torch_syevd" for s in solvers)
                 self.eigh_fallbacks = getattr(self, "eigh_fallbacks", 0)+1
                 self.eigh_fallback_samples = getattr(self, "eigh_fallback_samples", 0)+replaced
+                for key in ("max_residual", "max_orthogonality"):
+                    name = "eigh_fallback_"+key
+                    old = getattr(self, name, None)
+                    setattr(self, name, quality[key] if old is None else max(old, quality[key]))
                 warnings.warn(f"graph spectrum: batched eigh failed ({error}); recomputed per sample, "
                               f"{replaced} of {len(solvers)} with {sorted(set(solvers)-{'torch_syevd'})}",
                               RuntimeWarning, stacklevel=2)

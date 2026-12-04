@@ -91,6 +91,7 @@ def test_forced_failure_recomputes_per_sample_and_keeps_good_samples_bitwise(mon
     with pytest.warns(RuntimeWarning):
         g.lowest_eigenpairs(lap, k=8, model_device=torch.device("cpu"))
     assert g.eigh_fallbacks == 2 and g.eigh_fallback_samples == 2
+    assert 0 <= g.eigh_fallback_max_residual < 1e-12 and 0 <= g.eigh_fallback_max_orthogonality < 1e-12
 
 
 def test_scipy_driver_order_and_ev_after_evr(monkeypatch):
@@ -107,8 +108,9 @@ def test_scipy_driver_order_and_ev_after_evr(monkeypatch):
             raise np.linalg.LinAlgError("forced evr failure")
         return real(a, lower=lower, driver=driver, check_finite=check_finite)
     monkeypatch.setattr(scipy.linalg, "eigh", scipy_fake)
-    values, vectors, solvers = spectral_backends.eigh_fallback(lap, RuntimeError("batched"))
+    values, vectors, solvers, quality = spectral_backends.eigh_fallback(lap, RuntimeError("batched"))
     assert drivers == ["evr", "ev"] and solvers == ["scipy_ev", "torch_syevd"]
+    assert quality["max_residual"] < 1e-12 and quality["max_orthogonality"] < 1e-12
     v_ref, w_ref = REAL_EIGH(lap, UPLO="L")
     torch.testing.assert_close(values, v_ref, atol=1e-12, rtol=0)
     torch.testing.assert_close(projector(vectors, 6), projector(w_ref, 6), atol=1e-9, rtol=0)
@@ -122,7 +124,7 @@ def test_fallback_reads_only_the_lower_triangle(monkeypatch):
     junk[0][upper] = 7.
     fake, _ = failing_eigh(junk[0])
     monkeypatch.setattr(torch.linalg, "eigh", fake)
-    values, vectors, solvers = spectral_backends.eigh_fallback(junk, RuntimeError("batched"))
+    values, vectors, solvers, _ = spectral_backends.eigh_fallback(junk, RuntimeError("batched"))
     assert solvers == ["scipy_evr"]
     v_ref, w_ref = REAL_EIGH(lap, UPLO="L")
     torch.testing.assert_close(values, v_ref, atol=1e-12, rtol=0)
@@ -137,7 +139,7 @@ def test_every_solver_failing_raises_with_the_sample(monkeypatch):
     def scipy_fake(*args, **kwargs):
         raise np.linalg.LinAlgError("forced")
     monkeypatch.setattr(scipy.linalg, "eigh", scipy_fake)
-    with pytest.raises(ValueError, match="sample 1 with torch and scipy drivers"):
+    with pytest.raises(ValueError, match="recovery failed on sample 1 .*torch_syevd: _?LinAlgError; scipy_evr: LinAlgError; scipy_ev: LinAlgError"):
         g.lowest_eigenpairs(lap, k=4, model_device=torch.device("cpu"))
     assert g.eigh_fallbacks == 0
 
@@ -178,8 +180,53 @@ def test_fallback_through_the_full_model(monkeypatch):
         with pytest.warns(RuntimeWarning):
             got = model(z, controls, tau, GRID)
     assert model.spectrum.eigh_fallbacks == 1 and model.spectrum.eigh_fallback_samples == 1
-    assert spectral_backends.fallback_counts(model) == dict(calls=1, samples=1)
+    counts = spectral_backends.fallback_counts(model)
+    assert (counts["calls"], counts["samples"]) == (1, 1) and counts["max_residual"] < 1e-10
     assert spectral_backends.fallback_counts(torch.nn.Linear(2, 2)) is None       # no graph spectrum (TF, AC, identity)
     assert torch.isfinite(got).all()
     torch.testing.assert_close(got[1:], expected[1:], atol=0, rtol=0)      # 好样本逐位不变
     torch.testing.assert_close(got[0], expected[0], atol=1e-4, rtol=1e-4)   # 坏样本换求解器，舍入内一致
+
+
+def test_quality_gate_rejects_a_finite_but_wrong_solution(monkeypatch):
+    """FIX1（Codex P2）：一个求解器返回有限但残差大的结果，不能被收下：换下一个；全都这样就报错并给出质量数值。"""
+    g, lap = laplacians(batch=2, seed=5)
+    fake, _ = failing_eigh(lap[1])
+    monkeypatch.setattr(torch.linalg, "eigh", fake)
+    import scipy.linalg
+    real = scipy.linalg.eigh
+    drivers = []
+
+    def wrong_evr(a, lower=True, driver=None, check_finite=True):
+        drivers.append(driver)
+        values, vectors = real(a, lower=lower, driver=driver, check_finite=check_finite)
+        if driver == "evr":
+            values = values.copy(); values[-1] += .5             # orthonormal, ascending, finite, residual 0.5
+        return values, vectors
+    monkeypatch.setattr(scipy.linalg, "eigh", wrong_evr)
+    with pytest.warns(RuntimeWarning, match="\\['scipy_ev'\\]"):
+        result = g.lowest_eigenpairs(lap, k=8, model_device=torch.device("cpu"))
+    assert drivers == ["evr", "ev"] and g.eigh_fallback_max_residual < 1e-12
+    v_ref, _ = REAL_EIGH(lap, UPLO="L")
+    torch.testing.assert_close(result.eigenvalues_cpu[1], v_ref[1, :8], atol=1e-12, rtol=0)
+
+    def always_wrong(a, lower=True, driver=None, check_finite=True):
+        values, vectors = real(a, lower=lower, driver=driver, check_finite=check_finite)
+        return values, vectors*np.array([1.]*(len(values)-1)+[1.5])       # one column not unit: orthogonality fails
+    monkeypatch.setattr(scipy.linalg, "eigh", always_wrong)
+    with pytest.raises(ValueError, match="scipy_evr: residual .*orthogonality .*scipy_ev: residual"):
+        g.lowest_eigenpairs(lap, k=8, model_device=torch.device("cpu"))
+
+
+def test_quality_by_hand():
+    a = torch.tensor([[2., 0.], [1., 3.]], dtype=torch.float64)            # lower triangle: [[2, 1], [1, 3]]
+    sym = torch.tensor([[2., 1.], [1., 3.]], dtype=torch.float64)
+    v, w = REAL_EIGH(sym)
+    q = spectral_backends.fallback_quality(a, v, w)
+    assert q["ok"] and q["ascending"] and q["residual"] < 1e-14 and q["orthogonality"] < 1e-14
+    bad = spectral_backends.fallback_quality(a, v.flip(0), w.flip(1))
+    assert not bad["ok"] and not bad["ascending"]
+    shifted = spectral_backends.fallback_quality(a, v+torch.tensor([0., .1], dtype=torch.float64), w)
+    assert not shifted["ok"] and shifted["residual"] == pytest.approx(.1/max(1., float(sym.norm())), rel=1e-9)
+    nan = spectral_backends.fallback_quality(a, v*float("nan"), w)
+    assert not nan["ok"] and nan["residual"] == float("inf")

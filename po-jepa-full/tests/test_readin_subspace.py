@@ -81,13 +81,13 @@ def test_window_values_by_hand():
         assert v["energy_share_u:model"] == pytest.approx(share, abs=1e-6)
         assert v["identity"] == pytest.approx(_numpy_distance(z[0].numpy(), target[0].numpy()), rel=1e-5)
         perfect, untouched = ("u", "pi") if share == 1. else ("pi", "u")
-        assert v[f"{perfect}_oracle:model"] == pytest.approx(0., abs=1e-5)
-        assert v[f"{untouched}_oracle:model"] == pytest.approx(v["identity"], rel=1e-5)
+        assert v[f"{perfect}_reference:model"] == pytest.approx(0., abs=1e-5)
+        assert v[f"{untouched}_reference:model"] == pytest.approx(v["identity"], rel=1e-5)
     mixed = z+inside+outside
     v = t.window_values(z, mixed, dict(model=u), loss)
     d = (inside+outside).double()
     assert v["energy_share_u:model"] == pytest.approx(float(inside.double().square().sum()/d.square().sum()), rel=1e-6)
-    assert v["pi_oracle:model"] == pytest.approx(_numpy_distance((z+outside)[0].numpy(), mixed[0].numpy()), rel=1e-4)
+    assert v["pi_reference:model"] == pytest.approx(_numpy_distance((z+outside)[0].numpy(), mixed[0].numpy()), rel=1e-4)
     assert t.window_values(z, z.clone(), dict(model=u), loss)["energy_share_u:model"] is None
 
 
@@ -128,8 +128,8 @@ def test_run_tool_end_to_end(vdp_cache, real, env, tmp_path, monkeypatch):
     delta = y-z
     inside = delta@u@u.T
     assert row["values"]["energy_share_u:model"] == pytest.approx(float((inside**2).sum()/(delta**2).sum()), rel=1e-6)
-    assert row["values"]["pi_oracle:model"] == pytest.approx(_numpy_distance((z+delta-inside).astype(np.float32), y), rel=1e-4)
-    assert row["values"]["u_oracle:model"] == pytest.approx(_numpy_distance((z+inside).astype(np.float32), y), rel=1e-4)
+    assert row["values"]["pi_reference:model"] == pytest.approx(_numpy_distance((z+delta-inside).astype(np.float32), y), rel=1e-4)
+    assert row["values"]["u_reference:model"] == pytest.approx(_numpy_distance((z+inside).astype(np.float32), y), rel=1e-4)
     # overlap with the feature principal components, recomputed with numpy on the same four trajectories
     tokens = np.concatenate([np.load(vdp_cache/f"{i:04d}"/"raw_z.npy").astype(np.float64).reshape(-1, 1408) for i in (0, 8, 16, 24)])
     values, vectors = np.linalg.eigh(np.cov(tokens.T, bias=True))

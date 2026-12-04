@@ -219,10 +219,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "f6e53d925345329bb73a6826300a1d5deed4a04b97c7f1d02405769bbbd29aca",
+      "candidate_sha256": "04ae1a24e252e76857728316ce0ea97d62655360839aac1c9f9442296e13df41",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "aa01720b31ef0337f2535ceb8749ba703b971c539e7e63d7345b6e8347f7c18a",
+      "executable_ast_sha256": "642bc1e871662a850b1a8f52c413be2f42ed12600c912d5ae6209afd7e288c01",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -410,9 +410,9 @@
       "target": "src/po_jepa/spectral.py",
       "sha256": "742348374c97adad299fa7e7647c423ec4f6a9a6a1ce65ceeb97cb01b9f614e3",
       "operation": "v4_modified",
-      "candidate_sha256": "b4d2ea17600a824795b6c44ac6fadb1bb55a4217c4e4111b3774111fb8c18f1e",
+      "candidate_sha256": "3333e56071c81a624f795497534170bf3af78ab2c99f3e6e618bdc40bf2ffb07",
       "comment_cleanup_baseline_sha256": "742348374c97adad299fa7e7647c423ec4f6a9a6a1ce65ceeb97cb01b9f614e3",
-      "executable_ast_sha256": "3c466f0212258efea3dae494740857d5d3a6db33a36a165e78f39d53e8cff5a7",
+      "executable_ast_sha256": "519ea663e58e01e1adabde9dc29f81a558d83ce91fd1c7aebb16d8c4f0cc65e4",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "d8e630fef100b17245951ce47ee168815e166b73c19374a9c35cef16db8f557e",
       "v7_previous_candidate_sha256": "d8e630fef100b17245951ce47ee168815e166b73c19374a9c35cef16db8f557e"

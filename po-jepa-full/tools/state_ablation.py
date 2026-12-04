@@ -18,9 +18,12 @@ against the real future in the main metric:
 
 Read: gain:full − gain:no_dynamics is what the integrated state is worth in the metric; gain:full − gain:painter_frozen
 the part that goes through the painter; gain:latent_only the part that the linear latent readout carries on its own
-(audit N2 measured about 1% of the gain as the ceiling of that subspace with the old BE read-in basis). The variants
+(audit N2 measured about 1% of the gain for the projection on that subspace with the old BE read-in basis). The variants
 are not retrained models: an ablated readout is a model the painter was never trained to be, so these are attributions
-of THIS model's score, not what a model trained without the state would reach.
+of THIS model's score, not what a model trained without the state would reach. The values are not additive: the
+painter is nonlinear, so value:painter_frozen + value:latent_only need not equal value:no_dynamics.
+status "passed" covers the model() check and every stored main-evaluation window that was found; how many were
+found is evaluation_check.compared out of evaluation_check.windows (read it, a partial or missing store still passes).
 
 Windows (as tools/action_check.py, runtime.action_check.window_keys): grid 16, direct prediction with the controls of
 the main evaluation (split at T/2), T in {1, 2, 4, 8} cycles; test = every test trajectory x registered start;

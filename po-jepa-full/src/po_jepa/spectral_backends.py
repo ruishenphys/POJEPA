@@ -12,14 +12,17 @@
 后端只影响速度和舍入，不是配置字段、不进 `_model_config` 快照；DROID 的条件工厂从 `model.spectral_backend` 设到
 `model.spectrum.eig_backend` 并写进登记（S09）。哪个后端算“一致”由 `check/env` 按 `agreement` 判（09 §6.3）。
 
-FIX（2026-12-04，排查清单 N8）：`eigh_fallback` 只在上面那次求解抛 `torch.linalg.LinAlgError`（LAPACK 不收敛）时才被
-`GraphSpectrum.lowest_eigenpairs` 调用：逐样本重算，每个样本依次试 torch 的 eigh（同一 syevd）、scipy 的 evr 驱动
-（syevr，MRRR）、ev 驱动（syev，QR 迭代），都只读下三角（与 UPLO='L' 相同）。没抛错的调用一行都不经过这里，结果逐位不变。
+FIX（2026-12-04，排查清单 N8）：`eigh_fallback` 只在上面那次求解抛 `torch.linalg.LinAlgError` 时才被
+`GraphSpectrum.lowest_eigenpairs` 调用（CPU 上这就是 LAPACK 不收敛；CUDA 上 cuSOLVER 的 INVALID_VALUE 也映射成这个异常，
+所以准确说是“对 eigh 的 LinAlgError 尝试恢复”，CUDA 批量失败后整批改在 CPU 上逐样本重算）：每个样本依次试 torch 的 eigh
+（CPU 同一 syevd）、scipy 的 evr 驱动（syevr，MRRR）、ev 驱动（syev，QR 迭代），都只读下三角（与 UPLO='L' 相同），
+结果要过 `fallback_quality` 的数值质量门槛（FIX1，Codex P2）。没抛错的调用一行都不经过这里，结果逐位不变。
 """
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import os
 
 import numpy as np
@@ -64,6 +67,23 @@ def eigh(matrix: Tensor, backend: str = DEFAULT, *, threads: int | None = None,
 
 
 FALLBACK_DRIVERS = ("evr", "ev")   # scipy.linalg.eigh 的驱动，按顺序试（eigh_fallback）
+# FIX1（Codex P2）：兜底结果的数值质量门槛（只在兜底路径上查；正常路径不经过这里）。L 是规范化拉普拉斯，谱在 [0,2]、‖L‖₂ ≤ 2，
+# float64 下 syevd/syevr/syev 的残差和正交误差通常在 1e-13 量级；超过下面的值就当这个求解器失败，换下一个。
+FALLBACK_RESIDUAL_TOL = 1e-8      # max_j ‖A w_j − v_j w_j‖₂ / max(1, ‖A‖_F)，A 取下三角对称化后的矩阵
+FALLBACK_ORTHOGONALITY_TOL = 1e-8  # ‖WᵀW − I‖_F
+
+
+def fallback_quality(sample: Tensor, values: Tensor, vectors: Tensor) -> dict:
+    """一个样本的兜底特征对质量：按 UPLO='L' 对称化后的残差（相对 max(1, ‖A‖_F)）、正交误差、特征值是否升序且有限。"""
+    lower = torch.tril(sample)
+    a = lower+torch.tril(sample, -1).transpose(0, 1)
+    finite = bool(torch.isfinite(values).all() and torch.isfinite(vectors).all())
+    residual = float(torch.linalg.vector_norm(a@vectors-vectors*values[None, :], dim=0).max()/max(1., float(a.norm()))) \
+        if finite else math.inf
+    orthogonality = float(torch.linalg.matrix_norm(vectors.T@vectors-torch.eye(a.shape[0], dtype=a.dtype))) if finite else math.inf
+    ascending = finite and bool((values[1:] >= values[:-1]).all())
+    ok = finite and ascending and residual <= FALLBACK_RESIDUAL_TOL and orthogonality <= FALLBACK_ORTHOGONALITY_TOL
+    return dict(residual=residual, orthogonality=orthogonality, ascending=ascending, ok=ok)
 
 
 def _scipy_eigh(sample: Tensor, driver: str) -> tuple[Tensor, Tensor]:
@@ -74,44 +94,54 @@ def _scipy_eigh(sample: Tensor, driver: str) -> tuple[Tensor, Tensor]:
             torch.from_numpy(np.ascontiguousarray(vectors, dtype=np.float64)))
 
 
-def eigh_fallback(matrix: Tensor, error: Exception) -> tuple[Tensor, Tensor, list]:
-    """整批 eigh 抛 LinAlgError 之后才调用：CPU float64 [B,N,N] → (特征值 [B,N]，特征向量 [B,N,N]，每个样本用的求解器名)。
+def eigh_fallback(matrix: Tensor, error: Exception) -> tuple[Tensor, Tensor, list, dict]:
+    """整批 eigh 抛 LinAlgError 之后才调用：CPU float64 [B,N,N] → (特征值 [B,N]，特征向量 [B,N,N]，每个样本用的求解器名，
+    质量摘要 dict(max_residual, max_orthogonality))。
 
-    逐样本先试 torch.linalg.eigh（UPLO='L'），失败再依次试 scipy 的 FALLBACK_DRIVERS；全都失败报 ValueError，带样本号和
-    原始错误。返回的特征对还要过 lowest_eigenpairs 原有的全部检查（有限、[0,2]、残差、正交、间隙），这里不放宽任何一条。
+    逐样本依次试 torch.linalg.eigh（UPLO='L'）和 scipy 的 FALLBACK_DRIVERS；一个求解器抛错，或结果过不了 fallback_quality
+    （有限、升序、残差 ≤ FALLBACK_RESIDUAL_TOL、正交误差 ≤ FALLBACK_ORTHOGONALITY_TOL），就试下一个；全都不行报 ValueError，
+    带样本号、各求解器的失败原因和原始错误。返回的特征对之后还要过 lowest_eigenpairs 原有的检查（那里只查有限和谱范围）。
     """
     if not isinstance(matrix, Tensor) or matrix.device.type != "cpu" or matrix.dtype != torch.float64 or matrix.ndim != 3:
         raise ValueError("eigh_fallback takes a CPU float64 [B,N,N] tensor")
-    values, vectors, solvers = [], [], []
+    values, vectors, solvers, qualities = [], [], [], []
+    attempts = (("torch_syevd", lambda a: torch.linalg.eigh(a, UPLO="L"), (torch.linalg.LinAlgError,)),
+                *((f"scipy_{d}", lambda a, d=d: _scipy_eigh(a, d), (np.linalg.LinAlgError, ValueError)) for d in FALLBACK_DRIVERS))
     for b in range(matrix.shape[0]):
         sample = matrix[b].contiguous()
-        try:
-            v, w = torch.linalg.eigh(sample, UPLO="L")
-            solver = "torch_syevd"
-        except torch.linalg.LinAlgError:
-            for driver in FALLBACK_DRIVERS:
-                try:
-                    v, w = _scipy_eigh(sample, driver)
-                    solver = f"scipy_{driver}"
-                    break
-                except (np.linalg.LinAlgError, ValueError):
-                    continue
-            else:
-                raise ValueError(f"eigensolver failed to converge on sample {b} with torch and scipy drivers "
-                                 f"{FALLBACK_DRIVERS} (first error: {error})") from error
+        reasons = []
+        for name, solve, failures in attempts:
+            try:
+                v, w = solve(sample)
+            except failures as failure:
+                reasons.append(f"{name}: {type(failure).__name__}")
+                continue
+            quality = fallback_quality(sample, v, w)
+            if quality["ok"]:
+                break
+            reasons.append(f"{name}: residual {quality['residual']:.3g}, orthogonality {quality['orthogonality']:.3g}, "
+                           f"ascending {quality['ascending']}")
+        else:
+            raise ValueError(f"eigensolver recovery failed on sample {b} ({'; '.join(reasons)}; first error: {error})") from error
         values.append(v)
         vectors.append(w)
-        solvers.append(solver)
-    return torch.stack(values), torch.stack(vectors), solvers
+        solvers.append(name)
+        qualities.append(quality)
+    summary = dict(max_residual=max(q["residual"] for q in qualities),
+                   max_orthogonality=max(q["orthogonality"] for q in qualities))
+    return torch.stack(values), torch.stack(vectors), solvers, summary
 
 
 def fallback_counts(model) -> dict | None:
-    """评测报告用：模型的 GraphSpectrum 走过几次求解失败兜底（calls）、其中换了求解器的样本数（samples）；
-    没有图谱的模型（TF、AC、identity）为 None。计数从模型建好起累计，同一模型对象跑多份报告时要自己相减。"""
+    """报告用：模型的 GraphSpectrum 走过几次求解失败兜底（calls）、其中换了求解器的样本数（samples）、兜底结果的最大残差和
+    正交误差（没兜底过为 None）；没有图谱的模型（TF、AC、identity）为 None。计数是这个模型对象从建好起的累计（训练报告里
+    包括训练步、验证和一致性观测，不包括续训前的历史），同一模型对象跑多份报告时要自己相减。"""
     spectrum = getattr(model, "spectrum", None)
     if spectrum is None or not hasattr(spectrum, "eigh_fallbacks"):
         return None
-    return dict(calls=int(spectrum.eigh_fallbacks), samples=int(spectrum.eigh_fallback_samples))
+    return dict(calls=int(spectrum.eigh_fallbacks), samples=int(spectrum.eigh_fallback_samples),
+                max_residual=getattr(spectrum, "eigh_fallback_max_residual", None),
+                max_orthogonality=getattr(spectrum, "eigh_fallback_max_orthogonality", None))
 
 
 def agreement(reference: tuple[Tensor, Tensor], other: tuple[Tensor, Tensor], k: int) -> dict:
