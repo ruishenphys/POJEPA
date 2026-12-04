@@ -11,6 +11,10 @@
 
 后端只影响速度和舍入，不是配置字段、不进 `_model_config` 快照；DROID 的条件工厂从 `model.spectral_backend` 设到
 `model.spectrum.eig_backend` 并写进登记（S09）。哪个后端算“一致”由 `check/env` 按 `agreement` 判（09 §6.3）。
+
+FIX（2026-12-04，排查清单 N8）：`eigh_fallback` 只在上面那次求解抛 `torch.linalg.LinAlgError`（LAPACK 不收敛）时才被
+`GraphSpectrum.lowest_eigenpairs` 调用：逐样本重算，每个样本依次试 torch 的 eigh（同一 syevd）、scipy 的 evr 驱动
+（syevr，MRRR）、ev 驱动（syev，QR 迭代），都只读下三角（与 UPLO='L' 相同）。没抛错的调用一行都不经过这里，结果逐位不变。
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import os
 
+import numpy as np
 import torch
 from torch import Tensor
 
@@ -56,6 +61,57 @@ def eigh(matrix: Tensor, backend: str = DEFAULT, *, threads: int | None = None,
         raise ValueError("cuda_float64 needs the model on a CUDA device")
     values, vectors = torch.linalg.eigh(matrix.to(device), UPLO="L")
     return values.to("cpu", torch.float64), vectors.to("cpu", torch.float64)
+
+
+FALLBACK_DRIVERS = ("evr", "ev")   # scipy.linalg.eigh 的驱动，按顺序试（eigh_fallback）
+
+
+def _scipy_eigh(sample: Tensor, driver: str) -> tuple[Tensor, Tensor]:
+    """一个 CPU float64 [N,N] 样本 → (特征值 [N]，特征向量 [N,N])，只读下三角，升序。"""
+    import scipy.linalg
+    values, vectors = scipy.linalg.eigh(sample.numpy(), lower=True, driver=driver, check_finite=True)
+    return (torch.from_numpy(np.ascontiguousarray(values, dtype=np.float64)),
+            torch.from_numpy(np.ascontiguousarray(vectors, dtype=np.float64)))
+
+
+def eigh_fallback(matrix: Tensor, error: Exception) -> tuple[Tensor, Tensor, list]:
+    """整批 eigh 抛 LinAlgError 之后才调用：CPU float64 [B,N,N] → (特征值 [B,N]，特征向量 [B,N,N]，每个样本用的求解器名)。
+
+    逐样本先试 torch.linalg.eigh（UPLO='L'），失败再依次试 scipy 的 FALLBACK_DRIVERS；全都失败报 ValueError，带样本号和
+    原始错误。返回的特征对还要过 lowest_eigenpairs 原有的全部检查（有限、[0,2]、残差、正交、间隙），这里不放宽任何一条。
+    """
+    if not isinstance(matrix, Tensor) or matrix.device.type != "cpu" or matrix.dtype != torch.float64 or matrix.ndim != 3:
+        raise ValueError("eigh_fallback takes a CPU float64 [B,N,N] tensor")
+    values, vectors, solvers = [], [], []
+    for b in range(matrix.shape[0]):
+        sample = matrix[b].contiguous()
+        try:
+            v, w = torch.linalg.eigh(sample, UPLO="L")
+            solver = "torch_syevd"
+        except torch.linalg.LinAlgError:
+            for driver in FALLBACK_DRIVERS:
+                try:
+                    v, w = _scipy_eigh(sample, driver)
+                    solver = f"scipy_{driver}"
+                    break
+                except (np.linalg.LinAlgError, ValueError):
+                    continue
+            else:
+                raise ValueError(f"eigensolver failed to converge on sample {b} with torch and scipy drivers "
+                                 f"{FALLBACK_DRIVERS} (first error: {error})") from error
+        values.append(v)
+        vectors.append(w)
+        solvers.append(solver)
+    return torch.stack(values), torch.stack(vectors), solvers
+
+
+def fallback_counts(model) -> dict | None:
+    """评测报告用：模型的 GraphSpectrum 走过几次求解失败兜底（calls）、其中换了求解器的样本数（samples）；
+    没有图谱的模型（TF、AC、identity）为 None。计数从模型建好起累计，同一模型对象跑多份报告时要自己相减。"""
+    spectrum = getattr(model, "spectrum", None)
+    if spectrum is None or not hasattr(spectrum, "eigh_fallbacks"):
+        return None
+    return dict(calls=int(spectrum.eigh_fallbacks), samples=int(spectrum.eigh_fallback_samples))
 
 
 def agreement(reference: tuple[Tensor, Tensor], other: tuple[Tensor, Tensor], k: int) -> dict:
