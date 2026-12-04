@@ -47,6 +47,12 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 第一批分两段：先跑“只开上限”full × 3 和互逆 no_cons × 3（B1-D，加同步数对照 B1-D2 和汇总 B1-G），回传后初判互逆留不留，
       #   再跑 2×2 剩下的 9 条（B1-D3）。第一波两个上限都失败时，等 Jerry 期间可以先出 --batches CO --cap c（只开上限 3 条）。
       # c3-supp 必须写 --batches 和 --cap。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
+  python tools/make_small_validation_jobs.py --stage scale-ladder --scales 30m > jobs-scale-30m.txt
+      # 规模阶梯（2026-12-04，Jerry 卡上定用“训练量放大”跑；GPU_TASKS.md §8o，给导师的运行包 SCALE_LADDER_RUNBOOK.md）：
+      # 主结构（K16c + 读入读出互逆 b + 限放大结构 be 带画图部分）的 po_jepa_full 和同规模 TF（matched_transformer），
+      # 档位 1m / 3m / 10m / 30m（configs/train/scale.yaml），2000 条 × 20000 步（微批 32），种子 1703，默认场景 van_der_pol、
+      # double_well（--scenes 可加 advection_diffusion，另出一份文件）。每个档位一份任务文件（每档能并行几条不同），
+      # 一份文件里：标定 → 检查 → 训练 → 汇总。--scales 可写几个档位（逗号分隔），按档位从大到小排。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -698,6 +704,71 @@ def supp_lines(batches, caps):
     return lines
 
 
+# ---------- 规模阶梯（2026-12-04，SCALE；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md）----------
+# 每档四段：S<档>-C 标定、S<档>-C2 检查（读标定，所以另起一段）、S<档>-D 训练、S<档>-E 汇总。
+# Jerry 12-04 14:27 卡上定：100 万 / 300 万 / 1000 万 / 3000 万 × {我们 full、同规模 TF} × 场景（先 VdP、DW，AD 后补）× 1 种子，
+# 微批 32、2 万步（--updates 20000），用导师和机哥的卡。档位的宽度和 TF 形状在 configs/train/scale.yaml。
+# 同规模 TF 是 matched_transformer（预登记规则选的普通 TF，不带一致性项，不要补跑标定），和 po_jepa_full 同一个变体、同一个结果根，
+# summarize_v7 直接出两者的配对比较。每条命令把十一个变体开关和 --scale 全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。
+SCALE_TIERS = ("1m", "3m", "10m", "30m")
+SCALE_SCENES = ("van_der_pol", "double_well")
+SCALE_CONDITIONS = ("po_jepa_full", "matched_transformer")
+SCALE_OUT = "../../results-scale-ladder"
+SCALE_TRAINING = dict(n=2000, updates=20000)
+
+
+def scale_root(tier) -> str:
+    """结果根：results-scale-ladder/dyadic-invb-K16c-be-paint-s<档位>（和 summarize_small_validation.variant_label 同一写法）。"""
+    return f"{SCALE_OUT}/dyadic-invb-K16c-be-paint-s{tier}"
+
+
+def scale_flags(tier) -> str:
+    return ("--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --time-weight-scale 1 "
+            "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse b --segment-truth 0 "
+            f"--bounded-expansion be --scale {tier}")
+
+
+def scale_lines(tiers, scenes, seeds=(SEED,)):
+    """规模阶梯的任务文件。段名带档位（S30m-C、S30m-C2、S30m-D、S30m-E），几个档位写进同一份文件时互不冲突；
+    同一档位补场景时另出一份文件（命令序号不同）。标定每个 (档位, 场景) 一次，检查每个档位一次（用第一个场景）。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCENES) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--scenes 只能是不重复的 {', '.join(SCENES)}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))     # 大档在前：最长的先占卡
+    n, updates = SCALE_TRAINING["n"], SCALE_TRAINING["updates"]
+    # 这份任务文件给导师（Tomas）的集群用，注释写英文
+    lines = [f"# Scale ladder (decided 2026-12-04, more training): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
+             f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Main structure (K16c + read-in/read-out "
+             "inverse b + bounded expansion be, with the painter) as po_jepa_full, against the same-scale Transformer "
+             "(matched_transformer, parameter counts within 1%).",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on.",
+             f"# Needs the features {FEATURES}/<scene>-{n} (2000 trajectories, all three splits). Measure how many jobs fit on one card "
+             "with tools/parallel_test.py first (SCALE_LADDER_RUNBOOK.md step 4)."]
+    for tier in tiers:
+        root, flags = scale_root(tier), scale_flags(tier)
+        lines.append(f"# ===== S{tier}-C calibration (GPU, {len(scenes)} commands): tier {tier} recalibrates sigma_z, "
+                     f"lambda_t, lambda_s on {len(scenes)} scenes; the Transformer reads the same calibration file =====")
+        for sc in scenes:
+            lines.append(f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
+                         f"--device cuda:0 --output {root}/calibrate/{sc}")
+        # Codex SCALE1 P1：check 读第一个场景的标定，同一段里会和标定并行（run_jobs 只在段与段之间等），所以单独一段
+        lines.append(f"# ===== S{tier}-C2 check (GPU, 1 command, after the calibration of {scenes[0]}) =====")
+        lines.append(f"python run.py check {ds(scenes[0], n)} --updates {updates} {flags} --features-root {feats(scenes[0], n)} "
+                     f"--device cuda:0 --output {root}/check-{scenes[0]}")
+        jobs = [(sc, seed, c) for c in SCALE_CONDITIONS for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-E summary (CPU, 1 command) =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
+    return lines
+
+
 # ---------- 超出训练时长的长程比较（2026-12-02，只评测；tools/beyond_horizon.py，GPU_TASKS.md §8m）----------
 # Jerry 12-02：论文要比的是“我们分步预测，对方按它自己的用法预测，预测时长变长后谁更好”。每个模型从测试轨迹的 tick 0 出发，
 # 在训练没见过的时长 16、24、32（和 1–12 的短时长）上评测；PO-JEPA 走分步滚动（直接预测顺带算），TF+一致性直接预测和逐步滚动都算、
@@ -750,7 +821,14 @@ def beyond_lines():
 
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
-              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None):
+              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None):
+    if (stage == "scale-ladder") != (scales is not None):
+        raise ValueError("--scales 只用于 --stage scale-ladder，而且 scale-ladder 必须给（1m、3m、10m、30m 里的一个或几个）")
+    if stage == "scale-ladder":
+        if conditions is not None or reuse_calibration or v6_features or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-ladder 只收 --scales、--scenes、--seeds")
+        return scale_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
     if stage != "c1" and v6_features:
         raise ValueError("--v6-features 只用于 --stage c1（只有 C-1 的 double_well 是 200 条）")
     if stage != "c2" and (partition or init):
@@ -793,7 +871,9 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon"), required=True)
+    p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder"),
+                   required=True)
+    p.add_argument("--scales", help=f"scale-ladder 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）")
     p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
@@ -803,9 +883,9 @@ def main(argv=None):
     p.add_argument("--batch", type=int, choices=sorted(C3_BATCHES), help="c3 必须给：1 = K16c、Kfull（各 full + no_cons），2 = K32c、K64c（只 full）")
     p.add_argument("--spectral-cap", choices=C3S_CAPS, help="c3-stab：F 的谱范数上限（默认 1）")
     p.add_argument("--damping-floor", choices=C3S_FLOORS, help="c3-stab：阻尼下限（默认 0 = 不加）")
-    p.add_argument("--scenes", help=f"c3-stab：逗号分隔的场景，默认 {','.join(SCENES)}")
+    p.add_argument("--scenes", help=f"c3-stab、scale-ladder：逗号分隔的场景，默认 {','.join(SCENES)}（scale-ladder 默认 {','.join(SCALE_SCENES)}）")
     p.add_argument("--conditions", help=f"c3-stab：逗号分隔的条件，默认 {','.join(C3S_CONDITIONS)}（必须含 po_jepa_full）")
-    p.add_argument("--seeds", help=f"c3-stab：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
+    p.add_argument("--seeds", help=f"c3-stab、scale-ladder：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
     p.add_argument("--reuse-calibration", action="store_true",
                    help="c3-stab：加种子的第二份任务文件，不排标定和检查（沿用同一变体第一份任务文件的标定）")
     a = p.parse_args(argv)
@@ -821,7 +901,7 @@ def main(argv=None):
                           batch=a.batch, spectral_cap=a.spectral_cap, damping_floor=a.damping_floor, scenes=split(a.scenes),
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
-                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap))
+                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

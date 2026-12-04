@@ -189,6 +189,7 @@ def variant_label(variant) -> str:
     # BE：限放大结构再接 -be、-bec（和谱范数上限、阻尼下限互斥；和结果目录名一致）
     label += f"-{variant['bounded_expansion']}" if variant.get("bounded_expansion", "off") != "off" else ""
     label += "-paint" if variant.get("painter", "off") != "off" else ""   # PAINT：带画图部分的 BE，和旧 BE 分组
+    label += f"-s{variant['scale']}" if variant.get("scale", "base") != "base" else ""   # SCALE：规模档位再接 -s1m、-s10m
     # SEG：分段真值监督再接 -st1
     label += f"-st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     return label

@@ -24,6 +24,16 @@ schedules:
     # 检查点精简只对 prune_conditions（V-JEPA 2-AC，每个 3–4 GB）做：只保留最好验证点前后各 keep_neighbors 个，加最近一个（续训用），
     # 其余在每次验证后删除。PO-JEPA、Transformer 每个只有几 MB，全部保留（同步数对照要用）。选点规则不变。
     checkpoints: {keep_neighbors: 2, prune_conditions: [vjepa2_ac_small, vjepa2_ac]}
+  # SCALE（2026-12-04，Jerry 卡上定规模阶梯用“训练量放大”跑）：微批 32、2 万步（看 64 万个窗口，10000 档的 16 倍）。
+  # 预热、衰减、验证间隔、早检、早停都按 10000 档同比例放到 2 倍（验证点仍是 20 个）；学习率、梯度裁剪不改
+  20000:
+    training: {updates_per_condition: 20000, microbatch: 32}
+    loss: {lr_decay_updates: 20000, lr_warmup_updates: 1000, consistency_warmup_updates: 2000}
+    validation: {interval_updates: 1000}
+    monitoring: {early_check_updates: 2800, consistency_interval: 100}
+    # 早停规则和 10000 档相同：patience 数的是全程最好验证点之后的验证次数，min_updates 只是门槛，所以最早第 10000 步就可能停
+    early_stopping: {min_updates: 10000, patience_validations: 4}
+    checkpoints: {keep_neighbors: 2, prune_conditions: [vjepa2_ac_small, vjepa2_ac]}
 # v6 sweep 中 rho 0.05/0.2/1.0 对验证误差几乎没有影响，选中 1.0；v7 固定 rho=1.0，不再 sweep，每个系统只标定一次
 calibration:
   rho: 1.0

@@ -160,9 +160,9 @@ def _decoded_context_query(model, z, y, grid):
     from po_jepa.spectral import modal_analysis, modal_synthesis
     query = model.prepare_query(z, grid)
     basis = query.spectrum.basis
-    initial = modal_analysis(y, basis)
+    initial = modal_analysis(y, basis, model.dynamic_dim)
     if query.initial_coefficients.shape[1] != initial.shape[1]:          # complement kept: [C; R]
-        initial = torch.cat((initial, y-modal_synthesis(initial, basis)), dim=1)
+        initial = torch.cat((initial, y-modal_synthesis(initial, basis, model.dynamic_dim)), dim=1)
     if initial.shape != query.initial_coefficients.shape:
         raise RuntimeError("carried state does not match the query's state layout")
     return QueryContext(query.projected, query.grid, query.spectrum, initial, query.dynamics, query.projection,

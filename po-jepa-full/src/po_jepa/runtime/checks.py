@@ -58,7 +58,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 PROTOCOL_ENV = "PO_JEPA_PROTOCOL"
 UPDATES_ENV = "PO_JEPA_UPDATES"
-V7_UPDATES = (2000, 10000)
+# SCALE（2026-12-04，Jerry 卡上定规模阶梯用“训练量放大”跑）：20000 = 微批 32、2 万步（configs/train/v7.yaml 的 schedules）
+V7_UPDATES = (2000, 10000, 20000)
 
 def is_v7() -> bool:
     """run.py 的 v7 命令设置 PO_JEPA_PROTOCOL=v7；未设置时与 v6 完全相同。"""
@@ -131,6 +132,14 @@ BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_je
 # （cache.py 的源码被锁定，见 tests/test_addon_long_window.py，所以抄在这里，由 tests/test_be_bounded_expansion.py 用 ast 对照）。
 # 由它算模型侧动作的欧氏模长上界 |a|_max = √0.5；BE 的 B 通路上限 c_B = action_path_budget / |a|_max；积分时动作超出它直接报错
 # （dynamics.token_forcing）
+# SCALE（2026-12-04，规模阶梯，configs/train/scale.yaml）：主结构（K16c + 互逆 b + BE 带画图部分）和同规模 TF 的参数规模档位。
+# base（默认）= 现在的 22.8 万规模，不读 scale.yaml，变体 dict 里没有这个键，以前的 job.json、预登记、标定文件名、检查点逐键不变。
+# 别的档位改模型的宽度，所以进标定文件名（~s1m、~s10m，接在 ~be~paint 后面），每档各自标定 λ。只接 BE 带画图部分的主结构（be；
+# bec 没有配法），在这个变体下 matched_transformer 也能建（同规模 TF，形状取本档位的配置，参数数和本档 PO 差在 1% 以内）。
+SCALE_ENV = "PO_JEPA_SCALE"
+SCALES = ("base", "1m", "3m", "10m", "30m")
+SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
+
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
     return ControlSpec(2, .25, ("u_x", "u_y"), ("simulation_position_per_second",)*2, (-.5, -.5), (.5, .5), (1., 1.), (0., 0.),
@@ -208,9 +217,18 @@ def v7_variant() -> dict:
         # PAINT（2026-12-04，Jerry 定“直接加入、不做开关”）：BE 固定带画图部分（model.py 模块说明）。不是环境变量，由 BE 自动带出，
         # 写进变体只为让 job.json、标定文件名、结果分组和汇总把它和不带画图部分的旧 BE（full-model 5a343d8）分开
         variant["painter"] = "on"
+    # SCALE：规模档位，只在不是 base 时进 dict；只接主结构 K16c + 互逆 b + be（带画图部分）
+    scale = os.environ.get(SCALE_ENV, "base")
+    if scale not in SCALES:
+        raise ValueError(f"{SCALE_ENV} must be one of {SCALES}")
+    if scale != "base":
+        if (bounded, inverse, modes, complement) != ("be", "b", "16", "shared"):
+            raise ValueError(f"{SCALE_ENV}={scale} is configured only for the main structure: {BOUNDED_EXPANSION_ENV}=be, "
+                             f"{READOUT_INVERSE_ENV}=b, {MODES_ENV}=16, {COMPLEMENT_ENV}=shared")
+        variant["scale"] = scale
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
-                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV} "
+                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -220,12 +238,40 @@ def variant_suffix(variant: dict) -> str:
     G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。
     STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。
     INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix）。
-    BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix），放在最后。"""
+    BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix）。
+    SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix），放在最后；base 为空。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)
+    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
+
+def scale_suffix(variant: dict) -> str:
+    """SCALE：规模档位的后缀（标定文件名、汇总分组同一写法）：~s1m、~s3m、~s10m、~s30m，默认 base 为空。"""
+    scale = variant.get("scale", "base")
+    return f"~s{scale}" if scale != "base" else ""
+
+def scale_tier() -> dict | None:
+    """SCALE：当前档位在 configs/train/scale.yaml 里的配置（dynamics、painter、transformer）；base 时返回 None（不读文件）。"""
+    scale = v7_variant().get("scale", "base") if is_v7() else "base"
+    if scale == "base":
+        return None
+    config = yaml.safe_load((ROOT/"configs/train/scale.yaml").read_text(encoding="utf-8"))
+    if config.get("schema_version") != 1 or set(config.get("tiers", {})) != set(SCALES[1:]):
+        raise ValueError("configs/train/scale.yaml must list exactly the tiers " + ", ".join(SCALES[1:]))
+    tier = config["tiers"][scale]
+    from po_jepa.dynamics import WIDTH_FIELDS
+    if (set(tier) != {"dynamics", "painter", "transformer"} or set(tier["dynamics"]) != set(WIDTH_FIELDS)
+            or set(tier["painter"]) != {"width", "layers", "heads", "feedforward"}
+            or set(tier["transformer"]) != {"width", "heads", "layers", "feedforward_candidates"}):
+        raise ValueError(f"configs/train/scale.yaml tier {scale} must give exactly dynamics {WIDTH_FIELDS}, painter "
+                         "(width, layers, heads, feedforward) and transformer (width, heads, layers, feedforward_candidates)")
+    return dict(tier, name=scale)
+
+def require_scale_allowed(condition: str | None) -> None:
+    """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency 和同规模 TF）；condition=None（标定类命令）放行。"""
+    if condition is not None and "scale" in v7_variant() and condition not in SCALE_CONDITIONS:
+        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(SCALE_CONDITIONS)} 配了规模")
 
 def bounded_expansion_suffix(variant: dict) -> str:
     """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。
@@ -269,7 +315,10 @@ def require_segment_truth_allowed(condition: str, what: str = "") -> None:
 def require_bounded_expansion_allowed(condition: str | None) -> None:
     """BE：限放大结构下只有建 PO-JEPA 动力学的条件（BOUNDED_EXPANSION_CONDITIONS）能建模型；condition=None（标定类命令）由各入口
     自己决定（run.py calibrate 要按新结构重新标定，所以放行；补跑标定、check-addon 建 TF 时会在这里报错）。"""
-    if condition is not None and "bounded_expansion" in v7_variant() and condition not in BOUNDED_EXPANSION_CONDITIONS:
+    variant = v7_variant()
+    if condition == "matched_transformer" and "scale" in variant:
+        return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）
+    if condition is not None and "bounded_expansion" in variant and condition not in BOUNDED_EXPANSION_CONDITIONS:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
                          f"~be 目录；只用于 {', '.join(BOUNDED_EXPANSION_CONDITIONS)}")
 
@@ -279,6 +328,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_weight_scale_allowed(condition, what)
     require_segment_truth_allowed(condition, what)
     require_bounded_expansion_allowed(condition)
+    require_scale_allowed(condition)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -369,6 +419,13 @@ def load_protocol() -> dict:
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(
                     bounded_expansion=BOUNDED_EXPANSION_STRUCTURE[variant["bounded_expansion"]],
                     action_norm_bound=model_action_norm_bound(simulation_control_spec())))))
+            tier = scale_tier()
+            if tier is not None:
+                # SCALE：本档位的六个动力学宽度、读入读出宽度和画图部分规格（model.painter 只在档位下出现；base 时画图部分用 PAINTER_SPEC）
+                if merged["model"]["projection"]["encoder_dim"] != 1408:
+                    raise ValueError("the scale tiers are configured for encoder_dim 1408")
+                merged = _merge_v4(merged, dict(model=dict(projection=dict(dynamic_dim=tier["dynamics"]["dynamic_dim"]),
+                                                           dynamics=dict(tier["dynamics"]), painter=dict(tier["painter"]))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -428,8 +485,16 @@ def build_full_model(config: dict, device: torch.device) -> POJEPA:
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(config["training"]["initial_model_seed"])
         model = POJEPA(ProjectionConfig(**m["projection"]), GraphSpectrum(GraphConfig(**m["graph"])),
-            ModalDynamics(DynamicsConfig(**m["dynamics"])), IntegratorConfig(**m["integrator"]))
+            ModalDynamics(DynamicsConfig(**m["dynamics"])), IntegratorConfig(**m["integrator"]),
+            painter_spec=_painter_spec(m.get("painter")))
     return model.to(device)
+
+def _painter_spec(tier_painter: dict | None) -> dict | None:
+    """SCALE：档位的画图部分规格（宽、层、头、前馈）接在 PAINTER_SPEC 的频率和门初值上；没有档位时 None（POJEPA 用 PAINTER_SPEC）。"""
+    if tier_painter is None:
+        return None
+    from po_jepa.model import PAINTER_SPEC
+    return dict(PAINTER_SPEC, **tier_painter)
 
 def make_query_sequence() -> list:
     """固定100×4查询；独立CPU generator2703，逐行抽轨迹→起点→训练时长。"""

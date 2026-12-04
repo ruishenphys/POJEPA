@@ -23,7 +23,7 @@ def main(argv=None):
                         help='v7：物理系统')
     parser.add_argument('--variant',default='',help='v7 可调数据集的调节项，例如 gain=2,axes=x；须与编码时相同（见 src/po_jepa/variants.py）')
     parser.add_argument('--trajectories',type=int,required=True,choices=(200,500,2000),help='v7：轨迹总条数（划分 80/10/10）')
-    parser.add_argument('--updates',type=int,required=True,choices=(2000,10000),help='v7：每个条件的训练步数（2000 试跑，10000 正式）')
+    parser.add_argument('--updates',type=int,required=True,choices=(2000,10000,20000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32）')
     parser.add_argument('--condition',choices=('po_jepa_full','po_jepa_no_consistency','matched_transformer','identity',
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
                         'fixed_fourier','koopman','po_jepa_rollout_sup','dino_wm_small','jepa_wm_small'),help='v7：run/resume/evaluate 每次只跑一个条件，可并行提交（po_jepa_time_only 起 6 个是补跑的新条件，07 §2.6、08 §6；最后 2 个是 DINO-WM、JEPA-WM 参数匹配基线，2026-11-25）')
@@ -50,6 +50,8 @@ def main(argv=None):
     parser.add_argument('--readout-inverse',choices=('off','a','b'),help='INV：读入读出互逆 W_in W_out = I（默认 off；a = W_in = Uᵀ、W_out = U；b = 带尺度 S 和自由读出 G）；设 PO_JEPA_READOUT_INVERSE')
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
+    # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer；设 PO_JEPA_SCALE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -95,7 +97,8 @@ def main(argv=None):
                             ('--damping-floor','PO_JEPA_DAMPING_FLOOR',args.damping_floor),
                             ('--readout-inverse','PO_JEPA_READOUT_INVERSE',args.readout_inverse),
                             ('--segment-truth','PO_JEPA_SEGMENT_TRUTH',args.segment_truth),
-                            ('--bounded-expansion','PO_JEPA_BOUNDED_EXPANSION',args.bounded_expansion)):
+                            ('--bounded-expansion','PO_JEPA_BOUNDED_EXPANSION',args.bounded_expansion),
+                            ('--scale','PO_JEPA_SCALE',args.scale)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -112,7 +115,14 @@ def main(argv=None):
         if args.condition not in (None,'po_jepa_full','po_jepa_space_only','transformer_consistency'):
             parser.error('分段真值监督只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；检查 --segment-truth 和 PO_JEPA_SEGMENT_TRUTH')
     # BE：按最终传给子进程的环境判断；只建 PO-JEPA 动力学的条件，补跑标定和 check-addon 会建 TF（子进程里建模型时还会再拦一次）
-    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off':
+    # SCALE：以前的任务行都不写 --scale；机器上残留的 PO_JEPA_SCALE 会把它们悄悄跑成别的规模，所以没写 --scale 时不收继承的档位
+    if args.scale is None and env.get('PO_JEPA_SCALE','base')!='base':
+        parser.error(f"环境变量 PO_JEPA_SCALE={env['PO_JEPA_SCALE']} 只能和 --scale 一起用（这条命令没写 --scale）：unset 它或在命令里写明 --scale")
+    # SCALE：档位下同规模 TF 和主结构同一个变体（子进程里建模型时还会再拦一次）
+    scaled_model=env.get('PO_JEPA_SCALE','base')!='base'
+    if scaled_model and (args.command in ('calibrate-addon','check-addon') or args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer')):
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer，不收补跑标定和 check-addon')
+    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and args.condition=='matched_transformer'):
         if args.command in ('calibrate-addon','check-addon'):
             parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only'):
