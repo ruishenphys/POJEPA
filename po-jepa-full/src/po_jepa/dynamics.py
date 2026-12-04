@@ -918,7 +918,7 @@ class ModalDynamics(nn.Module):
                               sigma, torch.tensor(caps, dtype=torch.float64))
 
     def stabilized_maps(self) -> tuple:
-        """STAB：被限谱范数的五个映射（参数的视图，顺序同 STABILIZED_MAPS）。残差第一层只取读状态的前 128 列。"""
+        """STAB：被限谱范数的五个映射（参数的视图，顺序同 STABILIZED_MAPS）。残差第一层只取读状态的前 2d 列（第一轮 d = 64 时 128 列）。"""
         if not self.token_mode:
             raise ValueError("the stabilized maps exist only in token mode")
         return (self.token_q.weight, self.token_k.weight, self.token_v.weight,
@@ -927,7 +927,7 @@ class ModalDynamics(nn.Module):
     def stabilized_weights(self) -> StabilizedWeights | None:
         """STAB：spectral_cap = c > 0 时算这次查询用的 W_bar = W · c/max(sigma_max(W), c)；c = 0 返回 None。
 
-        最大奇异向量 u、v 无梯度求出：五个矩阵零填充成 [5,64,128]（零填充不改奇异值）一次搬到 CPU float64，
+        最大奇异向量 u、v 无梯度求出：五个矩阵零填充成 [5, 最大行, 最大列]（第一轮 [5,64,128]；零填充不改奇异值）一次搬到 CPU float64，
         u 是 W W^T 最大特征值的特征向量（eigh），v = W^T u / |W^T u|。sigma = u^T W v 在参数设备上按 float64 重算并
         保留梯度（sigma 对 u、v 的一阶变分为 0，所以梯度就是 u v^T，数值误差是 u、v 误差的二阶量）。
         sigma <= c 时 scale = c/c = 1.0，W·1.0 与 W 逐位相同且梯度不经过 sigma；不建缓存，参数每步都变。
