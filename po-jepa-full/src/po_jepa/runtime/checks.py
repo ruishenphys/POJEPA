@@ -205,6 +205,9 @@ def v7_variant() -> dict:
             raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} carries its own fixed caps and damping γ₀: "
                              f"{SPECTRAL_CAP_ENV} must be none and {DAMPING_FLOOR_ENV} must be 0")
         variant["bounded_expansion"] = bounded
+        # PAINT（2026-12-04，Jerry 定“直接加入、不做开关”）：BE 固定带画图部分（model.py 模块说明）。不是环境变量，由 BE 自动带出，
+        # 写进变体只为让 job.json、标定文件名、结果分组和汇总把它和不带画图部分的旧 BE（full-model 5a343d8）分开
+        variant["painter"] = "on"
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV} "
@@ -225,9 +228,10 @@ def variant_suffix(variant: dict) -> str:
     return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)
 
 def bounded_expansion_suffix(variant: dict) -> str:
-    """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。"""
+    """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。
+    PAINT：带画图部分的 BE 再接 ~paint（~be~paint、~bec~paint）；旧 BE 的变体 dict 没有 painter 键，后缀和以前相同。"""
     bounded = variant.get("bounded_expansion", "off")
-    return f"~{bounded}" if bounded != "off" else ""
+    return (f"~{bounded}" if bounded != "off" else "")+("~paint" if variant.get("painter", "off") != "off" else "")
 
 def readout_inverse_suffix(variant: dict) -> str:
     """INV：读入读出互逆的后缀（标定文件名、汇总分组同一写法）：~inva、~invb，默认 off 为空。"""

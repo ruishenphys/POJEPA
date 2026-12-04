@@ -497,7 +497,8 @@ def test_restart_state_ratio_floor_when_state_does_not_move():
         dynamics = SimpleNamespace(integrate_segments=lambda c, piece, d, duration, config: SimpleNamespace(final=c))
         return SimpleNamespace(prepare_query=lambda z, grid: query, dynamics=dynamics, integrator=None,
                                synthesize=lambda state, q: state, project_out=lambda y: torch.zeros_like(raw),
-                               project_in=lambda z: y0+offset, readout="residual")
+                               project_in=lambda z: y0+offset, readout="residual",
+                               read_out=lambda z, start, end, q, duration: z+torch.zeros_like(raw))   # PAINT：残差读出走 read_out
     assert src.restart_state_ratio(fake(0.), raw, ctl, 8., GRID) == 0.
     assert src.restart_state_ratio(fake(.5), raw, ctl, 8., GRID) == pytest.approx(.5*math.sqrt(12)*1e30, rel=1e-6)
 

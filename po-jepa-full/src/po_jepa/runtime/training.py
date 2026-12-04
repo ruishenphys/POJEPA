@@ -37,7 +37,7 @@ from po_jepa.losses import (LossConfig, _temporal_raw_contract, _temporal_time_c
     jepa_distance, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
-from po_jepa.model import POJEPA, require_readout_inverse
+from po_jepa.model import PAINTER_SPEC, POJEPA, painter_parameter_names, require_painter_checkpoint, require_readout_inverse
 
 @dataclass(frozen=True)
 class TrainingBatch:
@@ -211,6 +211,9 @@ def _parameters(model: POJEPA) -> list:
     expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
                  "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
                  "b": ["p_in.basis", "p_in.log_scale", "p_in.bias", "p_out.free", "p_out.bias"]}[getattr(model, "readout_inverse", "off")]
+    # PAINT：BE 固定带画图部分，不建自由读出 G；画图部分的参数在最后
+    if bounded != "off":
+        expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(PAINTER_SPEC["layers"])]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -462,6 +465,9 @@ def _model_config(model: POJEPA) -> dict:
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
         for name in ("bounded_expansion", *BOUNDED_EXPANSION_NUMBERS):
             del dynamics[name]
+    # PAINT：画图部分的固定规格写进快照（只有 BE 有；不带画图部分的旧 BE 检查点因此和本版互相读不进来）
+    if getattr(model, "painter", None) is not None:
+        snapshot["painter"] = dict(PAINTER_SPEC, frequencies=list(PAINTER_SPEC["frequencies"]))
     return _native_config(dict(projection=snapshot, graph=asdict(model.spectrum.config),
         dynamics=dynamics, integrator=asdict(model.integrator)))
 
@@ -663,6 +669,7 @@ def load_training_checkpoint(path: Path, *, expected_sha256: str, model: POJEPA,
     if type(payload) is not dict or not required <= payload.keys() or type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
         raise ValueError("unsupported checkpoint schema/fields")
     _count(payload["completed_steps"], "completed_steps")
+    require_painter_checkpoint(payload["model_config"], model)   # PAINT：旧 BE 检查点给出明确的报错
     if (not _same_native(payload["condition"], condition) or not _same_native(payload["loss_config"], _loss_config(loss_config, condition))
         or not _same_native(payload["model_config"], _model_config(model)) or not _same_native(payload["optimizer_config"], _optimizer_config(optimizer))
         or not _same_native(payload["provenance"], _provenance(expected_provenance))

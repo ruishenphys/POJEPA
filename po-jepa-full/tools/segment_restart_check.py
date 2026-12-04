@@ -119,12 +119,13 @@ def _cycles(value):
     return torch.tensor([float(value)], dtype=torch.float64)
 
 
-def _readout(model, z, y_start, y_end):
-    """POJEPA._predict_raw_with_trace's readout for a segment that starts at features z with latent field y_start."""
-    out = model.project_out(y_end)
+def _readout(model, z, y_start, y_end, query, duration):
+    """POJEPA._predict_raw_with_trace's readout for a segment that starts at features z with latent field y_start.
+    Residual readout goes through POJEPA.read_out (with the painter of the bounded-expansion structure, 2026-12-04, the
+    readout also needs the segment's query and its duration counted from the segment start)."""
     if model.readout == "residual":
-        out = z+(out-model.project_out(y_start))
-    return out
+        return model.read_out(z, y_start, y_end, query, duration)
+    return model.project_out(y_end)
 
 
 @contextmanager
@@ -164,7 +165,8 @@ def _decoded_context_query(model, z, y, grid):
         initial = torch.cat((initial, y-modal_synthesis(initial, basis)), dim=1)
     if initial.shape != query.initial_coefficients.shape:
         raise RuntimeError("carried state does not match the query's state layout")
-    return QueryContext(query.projected, query.grid, query.spectrum, initial, query.dynamics)
+    return QueryContext(query.projected, query.grid, query.spectrum, initial, query.dynamics, query.projection,
+                        query.readout_basis)
 
 
 def carry_chain(model, raw, controls, block, n, grid, *, context="state"):
@@ -188,7 +190,7 @@ def carry_chain(model, raw, controls, block, n, grid, *, context="state"):
                                                    duration=_cycles(block), config=model.integrator)
         y_start = model.synthesize(query.initial_coefficients, query)
         y = model.synthesize(result.final, query)
-        z = _readout(model, z, y_start, y)
+        z = _readout(model, z, y_start, y, query, _cycles(block))
         outs.append(z)
     return outs
 
@@ -209,7 +211,7 @@ def restart_state_ratio(model, raw, controls, block, grid):
                                                    duration=_cycles(block), config=model.integrator)
         y0 = model.synthesize(query.initial_coefficients, query)
         y = model.synthesize(result.final, query)
-        x1 = model.project_in(_readout(model, raw, y0, y))
+        x1 = model.project_in(_readout(model, raw, y0, y, query, _cycles(block)))
     return float((x1-y).double().norm())/max(float((y-y0).double().norm()), 1e-30)
 
 
@@ -219,9 +221,9 @@ def frozen_chain(model, raw, controls, block, n, grid):
     query = model.prepare_query(raw, grid)
     y0 = model.synthesize(query.initial_coefficients, query)
     outs, c = [], query.initial_coefficients
-    for piece in d4.pieces(controls, (block,)*n):
+    for i, piece in enumerate(d4.pieces(controls, (block,)*n)):
         c = model.integrate_internal_continuation(query, c, piece, _cycles(block)).final
-        outs.append(_readout(model, raw, y0, model.synthesize(c, query)))
+        outs.append(_readout(model, raw, y0, model.synthesize(c, query), query, _cycles(block*(i+1))))
     return outs
 
 

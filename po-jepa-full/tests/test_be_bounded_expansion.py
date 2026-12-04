@@ -116,13 +116,17 @@ def test_off_builds_nothing_new():
 
 @pytest.mark.parametrize("mode", ["position", "content"])
 def test_parameters_init_and_rng(mode):
-    """三个标量是常数初始化，不消耗随机数：其余参数和同种子的关着的模型逐个相同。"""
+    """三个标量是常数初始化，不消耗随机数：其余参数和同种子的关着的模型逐个相同。
+    PAINT：BE 固定带画图部分（在最后构造，前面各参数的初值不变），不建自由读出 G。"""
     from test_inv_readout_inverse import make_model
+    from po_jepa.model import PAINTER_SPEC, painter_parameter_names
     model, plain = make_be(mode), make_model("b")
     names = [n for n, _ in model.named_parameters()]
     extra = ["dynamics.be.gamma0_raw", "dynamics.be.mix_raw"]+(["dynamics.be.beta_raw"] if mode == "content" else [])
-    assert [n for n in names if n not in dict(plain.named_parameters())] == extra
-    assert all(torch.equal(p, dict(model.named_parameters())[n]) for n, p in plain.named_parameters())
+    painter = ["painter."+n for n in painter_parameter_names(PAINTER_SPEC["layers"])]
+    assert [n for n in names if n not in dict(plain.named_parameters())] == extra+painter
+    assert [n for n in dict(plain.named_parameters()) if n not in names] == ["p_out.free"]
+    assert all(torch.equal(p, dict(model.named_parameters())[n]) for n, p in plain.named_parameters() if n != "p_out.free")
     weights = model.dynamics.bounded_weights()
     assert weights.gamma0.item() == pytest.approx(BE_GAMMA0_INITIAL, rel=1e-6) and weights.theta.item() == .5
     assert (weights.beta is None) == (mode == "position") and (mode == "position" or weights.beta.item() == 1.)
@@ -494,14 +498,14 @@ def be_structure(monkeypatch, bounded="be", inverse="b", cap=None):
         monkeypatch.setenv(checks.SPECTRAL_CAP_ENV, cap)
 
 
-@pytest.mark.parametrize("bounded,structure,count", [("be", "position", 227_683), ("bec", "content", 227_684)])
+@pytest.mark.parametrize("bounded,structure,count", [("be", "position", 228_165), ("bec", "content", 228_166)])
 def test_variant_protocol_calibration_and_model(v7, monkeypatch, bounded, structure, count):
     from po_jepa.runtime import v7jobs
     be_structure(monkeypatch, bounded)
     variant = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", readout_inverse="b",
-                   bounded_expansion=bounded)
+                   bounded_expansion=bounded, painter="on")
     assert checks.v7_variant() == variant and v7jobs.with_variant(dict(condition="po_jepa_full"))["variant"] == variant
-    assert checks.v7_calibration_path().name == f"double_well-2000-u10000~dyadic~K16c~invb~{bounded}.yaml"
+    assert checks.v7_calibration_path().name == f"double_well-2000-u10000~dyadic~K16c~invb~{bounded}~paint.yaml"
     dynamics = checks.load_protocol()["model"]["dynamics"]
     assert dynamics["bounded_expansion"] == structure and dynamics["action_norm_bound"] == pytest.approx(BOUND, abs=1e-15)
     assert checks.BOUNDED_EXPANSION_CONDITIONS == ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only",
@@ -512,13 +516,16 @@ def test_variant_protocol_calibration_and_model(v7, monkeypatch, bounded, struct
         assert sum(p.numel() for p in model.parameters()) == count
         training._parameters(model)
     # 容量对齐（1% 容差）照旧：同宽 TF 228,064；不参与计算的参数单独记（BE：Q、K 和 g 的 64 列 12,288；BE-c：4,096）
+    # PAINT：G（90,112）换成画图部分（90,594），预登记的三个 TF 候选里仍选前馈 224（228,064）
     assert abs(228_064-count)/count < .01
+    choice = comparison.choose_architecture()
+    assert choice["matched"] and choice["selected"]["feedforward"] == 224 and choice["po_parameters"] == count
     # BE-fix1（Codex BEcode1 P2）：rollout_sup 要补跑标定，BE 下补跑标定被拒绝，所以在建条件时就拒绝
     for condition in ("po_jepa_rollout_sup", "transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
         with pytest.raises(ValueError, match="限放大结构"):
             comparison.build_condition(condition, CPU)
     checks.require_variant_allowed(None, "calibrate")
-    assert checks.variant_suffix(variant) == f"~dyadic~K16c~invb~{bounded}"
+    assert checks.variant_suffix(variant) == f"~dyadic~K16c~invb~{bounded}~paint"
 
 
 def test_variant_env_contract(v7, monkeypatch):
@@ -627,8 +634,12 @@ def test_snapshot_is_read_only_and_records_the_three_gains(mode):
     assert record["normalized_attention_operator_norm"] <= 1+1e-6
     if mode == "position":       # 连接不随状态变：有限差分（含图谱那一项，很小）和自动微分只差二阶项；content 的 top-r 会变，不比
         assert record["latent_fd_gain"] == pytest.approx(record["latent_gain"], rel=2e-2)
-    assert record["corollary1_bound"][0] >= record["latent_bound"][0] and record["scale_condition"] > 1
-    assert record["free_perpendicular_spectral"] > 0 and not record["graph_flagged"]
+    # PAINT：BE 没有 G，推论 1 的界不含画图部分，不记；记两个门（ρ(τ) = 1 − exp(−rτ)，τ = 1、2）和画图部分的响应
+    assert "corollary1_bound" not in record and record["scale_condition"] > 1
+    assert record["free_perpendicular_spectral"] == 0 and not record["graph_flagged"]
+    paint, erase = record["painter_paint_gate"], record["painter_erase_gate"]
+    assert paint[1] == pytest.approx(1-(1-paint[0])**2, rel=1e-5) and erase[1] == pytest.approx(1-(1-erase[0])**2, rel=1e-4)
+    assert len(record["painter_response"]) == 2 and all(math.isfinite(v) for v in record["painter_response"])
     flow, x = comparison.latent_flow(model, z, controls, duration, GRID)
     frozen, _ = comparison.frozen_routing(model, flow, x)
     gain = comparison._jacobian_lanczos(frozen, x, comparison.STABILITY_POWER_ITERATIONS, {})[0]

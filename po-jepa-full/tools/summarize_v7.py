@@ -284,6 +284,7 @@ def _variant_suffix(job):
     suffix += f"~inv{variant['readout_inverse']}" if variant.get("readout_inverse", "off") != "off" else ""
     # BE：限放大结构，和 runtime.checks.bounded_expansion_suffix 同一写法
     suffix += f"~{variant['bounded_expansion']}" if variant.get("bounded_expansion", "off") != "off" else ""
+    suffix += "~paint" if variant.get("painter", "off") != "off" else ""   # PAINT：带画图部分的 BE，和旧 BE 分组
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
