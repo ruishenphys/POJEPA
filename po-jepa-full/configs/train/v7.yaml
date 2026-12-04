@@ -31,6 +31,7 @@ schedules:
     loss: {lr_decay_updates: 20000, lr_warmup_updates: 1000, consistency_warmup_updates: 2000}
     validation: {interval_updates: 1000}
     monitoring: {early_check_updates: 2800, consistency_interval: 100}
+    # 早停规则和 10000 档相同：patience 数的是全程最好验证点之后的验证次数，min_updates 只是门槛，所以最早第 10000 步就可能停
     early_stopping: {min_updates: 10000, patience_validations: 4}
     checkpoints: {keep_neighbors: 2, prune_conditions: [vjepa2_ac_small, vjepa2_ac]}
 # v6 sweep 中 rho 0.05/0.2/1.0 对验证误差几乎没有影响，选中 1.0；v7 固定 rho=1.0，不再 sweep，每个系统只标定一次

@@ -866,15 +866,15 @@ def stability_snapshot(model, features, device):
     try:
         model.eval()
         with torch.no_grad():
-            from po_jepa.dynamics import SILU_LIPSCHITZ, STABILIZED_MAPS
+            from po_jepa.dynamics import SILU_LIPSCHITZ, stabilized_map_names
             maps = dynamics.stabilized_maps()
-            record.update(maps=list(STABILIZED_MAPS), sigma=[_spectral_norm(w) for w in maps])
+            record.update(maps=list(stabilized_map_names(dynamics.config.dynamic_dim)), sigma=[_spectral_norm(w) for w in maps])
             weights = dynamics.stabilized_weights()
             cap = dynamics.config.spectral_cap
             if weights is not None:
                 record.update(scale=weights.scale.detach().cpu().tolist(),
                               effective_sigma=[_spectral_norm(w) for w in (weights.query, weights.key, weights.value,
-                                                                           weights.residual_in[:, :128], weights.residual_out)],
+                                                                           weights.residual_in[:, :2*dynamics.config.dynamic_dim], weights.residual_out)],
                               bound_per_token_norm=cap+SILU_LIPSCHITZ*cap*cap)
             record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
                 ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
@@ -1028,12 +1028,12 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
         except Exception as error:
             record[name+"_error"] = f"{type(error).__name__}: {error}"
     def structure():
-        from po_jepa.dynamics import BOUNDED_CONTENT_MAPS, BOUNDED_MAPS
+        from po_jepa.dynamics import BOUNDED_CONTENT_MAPS, bounded_map_names
         with torch.no_grad():
             weights = dynamics.bounded_weights()
             record.update(gamma0=weights.gamma0.item(), theta=weights.theta.item(),
                           beta=None if weights.beta is None else weights.beta.item(),
-                          maps=list(BOUNDED_MAPS)+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
+                          maps=list(bounded_map_names(model.dynamics.config.dynamic_dim))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
                           sigma=weights.sigma.tolist(), cap=weights.cap.tolist())
             inactive = {"dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
             if config.bounded_expansion == "position":

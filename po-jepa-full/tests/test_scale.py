@@ -11,6 +11,7 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 import yaml
@@ -373,7 +374,7 @@ def test_scale_ladder_job_file(tmp_path):
     lines = jobs.job_lines("scale-ladder", scales=("1m", "30m"))
     python = runs_of(lines)
     sections = [l.split()[2] for l in lines if l.startswith("# =====")]
-    assert sections == ["S30m-C", "S30m-D", "S30m-E", "S1m-C", "S1m-D", "S1m-E"]                 # 大档在前
+    assert sections == ["S30m-C", "S30m-C2", "S30m-D", "S30m-E", "S1m-C", "S1m-C2", "S1m-D", "S1m-E"]                 # 大档在前
     for a in python:
         assert all(a.count(flag) == 1 for flag in (*SWITCHES, "--scale")), a
         tier = arg(a, "--scale")
@@ -416,3 +417,28 @@ def test_scale_ladder_lines_are_accepted_and_refuse_a_polluted_environment(tmp_p
         with pytest.raises(SystemExit) as error:
             entry.main(argv[2:])
         assert error.value.code == 2
+
+
+# ---------- Codex SCALE1 意见 ----------
+
+def test_map_names_follow_the_width_and_keep_the_first_round_labels():
+    from po_jepa.dynamics import BOUNDED_MAPS, STABILIZED_MAPS, bounded_map_names, stabilized_map_names
+    assert stabilized_map_names(64) == STABILIZED_MAPS and bounded_map_names(64) == BOUNDED_MAPS     # 第一轮记录逐字不变
+    assert stabilized_map_names(128)[3] == "token_residual_net.0[:, :256]"
+    assert bounded_map_names(256)[1:3] == ("token_residual_net.0[:, :256]", "token_residual_net.0[:, 256:512]")
+
+
+def test_wide_learned_modal_blocks(wide_inputs):
+    """modal_spectrum.learned_blocks 按模型的潜在宽读 [K, d/2] 的阻尼旋转块（以前写死 64/32，宽模型直接报错）。"""
+    from po_jepa.runtime import modal_spectrum
+    model = perturb_wide(make_wide()).eval()
+    z = inv.make_z(1, seed=4)
+    s = modal_spectrum.learned_blocks(model, z, GRID)
+    with torch.no_grad():
+        q = model.prepare_query(z, GRID)
+    k = q.spectrum.basis.shape[2]
+    gamma, c = q.dynamics.coefficients.gamma[0, :k], q.initial_coefficients[0, :k]
+    e = c[:, 0::2]**2+c[:, 1::2]**2
+    assert gamma.shape == (k, 64) and len(s["weight"]) == k*64
+    np.testing.assert_allclose(s["decay"], (gamma*4).reshape(-1).double().numpy(), rtol=1e-6)
+    np.testing.assert_allclose(s["weight"], (e/e.sum()).reshape(-1).double().numpy(), rtol=1e-5)

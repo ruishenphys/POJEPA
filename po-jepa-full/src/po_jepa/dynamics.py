@@ -352,8 +352,8 @@ BOUNDED_EXPANSIONS = ("off", "position", "content")
 BOUNDED_EXPANSION_DEFAULTS = dict(expansion_budget=0.4, action_path_budget=0.05, action_norm_bound=0.0, beta_max=2.0)
 BOUNDED_EXPANSION_NUMBERS = tuple(BOUNDED_EXPANSION_DEFAULTS)
 BE_VALUE_CAP = 1.0                      # ‖V̄‖₂
-BE_RESIDUAL_Y_CAP = 0.7                 # 残差网络第一层读 Y 的 64 列
-BE_RESIDUAL_X_CAP = 0.3                 # 残差网络第一层读 X 的 64 列
+BE_RESIDUAL_Y_CAP = 0.7                 # 残差网络第一层读 Y 的 d 列（第一轮 64）
+BE_RESIDUAL_X_CAP = 0.3                 # 残差网络第一层读 X 的 d 列（第一轮 64）
 BE_RESIDUAL_OUT_CAP = 1/SILU_LIPSCHITZ  # 残差网络第二层；1.1·(1/1.1)·(0.7 + 0.3) = 1
 BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
 BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
@@ -363,6 +363,18 @@ BE_TINY = 1e-30                         # 平方和的绝对下限（全零输�
 BOUNDED_MAPS = ("token_v", "token_residual_net.0[:, :64]", "token_residual_net.0[:, 64:128]", "token_residual_net.2",
                 "token_b_net.0", "token_b_net.2")
 BOUNDED_CONTENT_MAPS = ("token_q", "token_k")
+
+
+def stabilized_map_names(dynamic_dim: int) -> tuple:
+    """SCALE：STABILIZED_MAPS 按实际潜在宽写列范围（d = 64 时逐字等于 STABILIZED_MAPS，第一轮记录不变）。"""
+    return tuple(f"token_residual_net.0[:, :{2*dynamic_dim}]" if name == STABILIZED_MAPS[3] else name for name in STABILIZED_MAPS)
+
+
+def bounded_map_names(dynamic_dim: int) -> tuple:
+    """SCALE：BOUNDED_MAPS 按实际潜在宽写列范围（d = 64 时逐字等于 BOUNDED_MAPS，第一轮记录不变）。"""
+    d = dynamic_dim
+    return ("token_v", f"token_residual_net.0[:, :{d}]", f"token_residual_net.0[:, {d}:{2*d}]", "token_residual_net.2",
+            "token_b_net.0", "token_b_net.2")
 
 
 @dataclass(frozen=True)

@@ -25,7 +25,7 @@ Parameter counts, computed from the code (`python tools/scale_table.py --english
 
 `base` is the current small-validation size and is not part of the ladder. The configuration of every tier is `po-jepa-full/configs/train/scale.yaml`.
 
-Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary. In all: **16 trainings** for the 4 tiers on two scenes.
+Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary. Early stopping can end a training at update 10,000 at the earliest (when the best validation was 4 or more validations earlier). In all: **16 trainings** for the 4 tiers on two scenes.
 
 | | GPU time *(est.)*, not measured |
 |---|---|
@@ -94,11 +94,11 @@ for t in 30m 10m 3m 1m; do                   # machine A: 30m 10m; machine B: 3m
   python tools/make_small_validation_jobs.py --stage scale-ladder --scales $t > jobs-scale-$t.txt
   grep -c '^python' jobs-scale-$t.txt        # must print 8
 done
-python tools/run_jobs.py jobs-scale-30m.txt --gpus 0,1 --only S30m-C     # calibration (300 updates + 32 gradient batches per scene) + check: ~10–60 min (est.)
-python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C     # same for each tier this machine runs
+python tools/run_jobs.py jobs-scale-30m.txt --gpus 0,1 --only S30m-C,S30m-C2   # calibration (300 updates + 32 gradient batches per scene), then the check: ~10–60 min (est.)
+python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C,S10m-C2   # same for each tier this machine runs
 ```
 
-A failure in a `-C` section stops that file: send its log (`$WORK/logs-addon/jobs-scale-<tier>/`) before going on.
+A failure in a `-C` or `-C2` section stops that file: send its log (`$WORK/logs-addon/jobs-scale-<tier>/`) before going on.
 
 **Speed test** (one per tier this machine runs; ~20–60 minutes each *(est.)*). It starts copies of the tier's `double_well` `po_jepa_full` training in a scratch folder: first 1 copy per card, then N copies per card, stops each group at a fixed update, and compares speed and bit-identity. Nothing outside the scratch folder is written.
 
@@ -115,7 +115,7 @@ python tools/parallel_test.py run jobs-scale-1m.txt --match ' --system double_we
 - `RESULT: ONE JOB PER CARD -> use --per-gpu 1`: use 1.
 - `RESULT: TEST FAILED -> ...` or `CUDA out of memory`: do not start that tier; send the output and `tmp-parallel-<tier>/*.log`.
 
-Hours for one training alone ≈ (seconds the solo copy took between `--timed-from` and `--stop-step`) / (number of those updates) × 20,000 / 3,600. Please send the printed lines (also in `tmp-parallel-<tier>/report.txt`). If a run stops with Ctrl-C or the terminal closes, `python tools/parallel_test.py stop --dir ../../tmp-parallel-<tier>` stops the copies it left.
+Hours of training updates for one training alone ≈ (seconds the solo copy took between `--timed-from` and `--stop-step`) / (number of those updates) × 20,000 / 3,600. This is a lower bound: the timed window is still in the learning-rate warm-up and contains no validation, while the real run validates every 1,000 updates (20 times) and evaluates after training (both not measured here). Please send the printed lines (also in `tmp-parallel-<tier>/report.txt`). If a run stops with Ctrl-C or the terminal closes, `python tools/parallel_test.py stop --dir ../../tmp-parallel-<tier>` stops the copies it left.
 
 ## 5. Run
 

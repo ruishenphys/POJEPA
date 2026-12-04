@@ -52,7 +52,7 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 主结构（K16c + 读入读出互逆 b + 限放大结构 be 带画图部分）的 po_jepa_full 和同规模 TF（matched_transformer），
       # 档位 1m / 3m / 10m / 30m（configs/train/scale.yaml），2000 条 × 20000 步（微批 32），种子 1703，默认场景 van_der_pol、
       # double_well（--scenes 可加 advection_diffusion，另出一份文件）。每个档位一份任务文件（每档能并行几条不同），
-      # 一份文件里：标定和检查 → 训练 → 汇总。--scales 可写几个档位（逗号分隔），按档位从大到小排。
+      # 一份文件里：标定 → 检查 → 训练 → 汇总。--scales 可写几个档位（逗号分隔），按档位从大到小排。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -705,6 +705,7 @@ def supp_lines(batches, caps):
 
 
 # ---------- 规模阶梯（2026-12-04，SCALE；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md）----------
+# 每档四段：S<档>-C 标定、S<档>-C2 检查（读标定，所以另起一段）、S<档>-D 训练、S<档>-E 汇总。
 # Jerry 12-04 14:27 卡上定：100 万 / 300 万 / 1000 万 / 3000 万 × {我们 full、同规模 TF} × 场景（先 VdP、DW，AD 后补）× 1 种子，
 # 微批 32、2 万步（--updates 20000），用导师和机哥的卡。档位的宽度和 TF 形状在 configs/train/scale.yaml。
 # 同规模 TF 是 matched_transformer（预登记规则选的普通 TF，不带一致性项，不要补跑标定），和 po_jepa_full 同一个变体、同一个结果根，
@@ -728,7 +729,7 @@ def scale_flags(tier) -> str:
 
 
 def scale_lines(tiers, scenes, seeds=(SEED,)):
-    """规模阶梯的任务文件。段名带档位（S30m-C、S30m-D、S30m-E），几个档位写进同一份文件时互不冲突；
+    """规模阶梯的任务文件。段名带档位（S30m-C、S30m-C2、S30m-D、S30m-E），几个档位写进同一份文件时互不冲突；
     同一档位补场景时另出一份文件（命令序号不同）。标定每个 (档位, 场景) 一次，检查每个档位一次（用第一个场景）。"""
     tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
     if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
@@ -749,11 +750,13 @@ def scale_lines(tiers, scenes, seeds=(SEED,)):
              "with tools/parallel_test.py first (SCALE_LADDER_RUNBOOK.md step 4)."]
     for tier in tiers:
         root, flags = scale_root(tier), scale_flags(tier)
-        lines.append(f"# ===== S{tier}-C calibration and check (GPU, {len(scenes)+1} commands): tier {tier} recalibrates sigma_z, "
+        lines.append(f"# ===== S{tier}-C calibration (GPU, {len(scenes)} commands): tier {tier} recalibrates sigma_z, "
                      f"lambda_t, lambda_s on {len(scenes)} scenes; the Transformer reads the same calibration file =====")
         for sc in scenes:
             lines.append(f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
                          f"--device cuda:0 --output {root}/calibrate/{sc}")
+        # Codex SCALE1 P1：check 读第一个场景的标定，同一段里会和标定并行（run_jobs 只在段与段之间等），所以单独一段
+        lines.append(f"# ===== S{tier}-C2 check (GPU, 1 command, after the calibration of {scenes[0]}) =====")
         lines.append(f"python run.py check {ds(scenes[0], n)} --updates {updates} {flags} --features-root {feats(scenes[0], n)} "
                      f"--device cuda:0 --output {root}/check-{scenes[0]}")
         jobs = [(sc, seed, c) for c in SCALE_CONDITIONS for sc in scenes for seed in seeds]
