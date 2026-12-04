@@ -808,7 +808,8 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
              f"{' and '.join(SCALE_DATA['conditions'])}, compared with the same tier trained on {base} trajectories.",
              f"# Needs, in this work folder: {FEATURES}/<scene>-{base} (the features the {base}-trajectory ladder used), the V-JEPA 2 code "
              f"and encoder checkpoint ({UPSTREAM}, {ENCODER}), and the {base}-trajectory calibration file of the tier copied into "
-             "configs/calibration/ (SCALE_LADDER_RUNBOOK.md section 8). The 8000-trajectory lines read that calibration; they never calibrate.",
+             "configs/calibration/ (SCALE_LADDER_RUNBOOK.md section 8). The 8000-trajectory lines read that calibration; they never calibrate. "
+             f"The {base}-trajectory trainings of the tier must have finished: the reuse line checks that the features it links are the ones they used.",
              "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
     for tier in tiers:
         root, flags = scale_data_root(tier), scale_flags(tier)
@@ -817,7 +818,9 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
             lines.append(f"# ===== {part}-A features (1 CPU + {k} GPU commands per scene): the first {base} trajectories are linked from "
                          f"{FEATURES}/<scene>-{base} after re-rendering each and checking it is bit-identical; the {n-base} new ones are encoded =====")
             for sc in scenes:
-                lines.append(f"python tools/encode_v7.py reuse {ds(sc, n)} --from {feats(sc, base)} --output {feats(sc, n)}")
+                # DATA8K1-fix1（Codex F1）：复用前核 2000 条同档两条训练登记的特征 report SHA 等于源特征现在的
+                used = " ".join(f"--training-run {scale_root(tier)}/{sc}/seed{seeds[0]}/{c}" for c in SCALE_DATA["conditions"])
+                lines.append(f"python tools/encode_v7.py reuse {ds(sc, n)} --from {feats(sc, base)} --output {feats(sc, n)} {used}")
                 lines += [f"python tools/encode_v7.py encode {ds(sc, n)} {enc} --output {feats(sc, n)} --device cuda:0 --shard {i}/{k}"
                           for i in range(k)]
             lines.append(f"# ===== {part}-B features, finalize (CPU, {len(scenes)} commands) =====")

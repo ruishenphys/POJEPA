@@ -220,11 +220,30 @@ def _as_real(root):
     """Turn a fake-encoder cache into one that claims the real encoder (as the `real` fixtures of other tests do in memory)."""
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         m = json.loads((folder/"manifest.json").read_bytes())
-        m["generation"].update(evidence_role="real_frozen_encoder", encoder_checkpoint_sha256=cache.CHECKPOINT_SHA)
+        m["generation"].update(evidence_role="real_frozen_encoder", encoder_checkpoint_sha256=cache.CHECKPOINT_SHA,
+                               encoder_load_report=dict(sha256=cache.CHECKPOINT_SHA, encoder_key="target_encoder", strict=True,
+                                                        missing_keys=[], unexpected_keys=[]))
         for name in ("manifest.json", "COMPLETE.json"):
             (folder/name).unlink()
         cache._write_json(folder/"manifest.json", m)
         cache._write_json(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
+
+
+def _job(tmp, src, name, digest=None, dataset="van_der_pol-40"):
+    """A finished `run.py run` job folder (<dir>/run/job/report.json) that trained on the features `src`."""
+    job = tmp/name/"run"/"job"
+    if not job.exists():
+        job.mkdir(parents=True)
+        identity = dict(encode_report_sha256=digest or cache.file_sha(src/"report.json"), system="van_der_pol", dataset_count=40)
+        cache._write_json(job/"report.json", dict(job=dict(dataset=dataset), preflight=dict(cache_identity=identity)))
+        cache._write_json(job/"COMPLETE.json", dict(report_sha256=cache.file_sha(job/"report.json")))
+    return tmp/name
+
+
+def _reuse(tmp, src, out, *extra, jobs=None):
+    jobs = jobs if jobs is not None else [_job(tmp, src, f"job-{src.name}")]
+    return _tool(tmp, "reuse", 50, "--from", str(src), "--output", str(out), *(a for j in jobs for a in ("--training-run", str(j))),
+                 *extra)
 
 
 @pytest.fixture(scope="module")
@@ -250,7 +269,7 @@ def test_reuse_links_verified_base_and_encodes_only_new(source):
     assert sorted(int(p.name) for p in out.iterdir()) == list(range(40, 50))      # encode skips the base ids
     r = _tool(tmp, "finalize", 50, "--output", str(out))
     assert r.returncode != 0 and "reuse" in r.stderr
-    r = _tool(tmp, "reuse", 50, "--from", str(src), "--output", str(out))
+    r = _reuse(tmp, src, out)
     assert r.returncode == 0, r.stderr
     for t in range(40):
         a, b = out/f"{t:04d}", src/f"{t:04d}"
@@ -270,7 +289,7 @@ def test_reuse_links_verified_base_and_encodes_only_new(source):
                                                                     "train", "train"]
     # rerun: nothing changes
     before = cache.file_sha(out/"0005"/"manifest.json")
-    assert _tool(tmp, "reuse", 50, "--from", str(src), "--output", str(out)).returncode == 0
+    assert _reuse(tmp, src, out).returncode == 0
     assert cache.file_sha(out/"0005"/"manifest.json") == before
 
 
@@ -319,30 +338,32 @@ def test_reuse_refuses_a_source_that_differs(source, edit, match):
     tmp, src = source
     bad = _tampered(tmp, src, f"bad-{edit.__name__}", edit)
     out = tmp/f"out-{edit.__name__}"
-    r = _tool(tmp, "reuse", 50, "--from", str(bad), "--output", str(out))
+    r = _reuse(tmp, bad, out)
     assert r.returncode != 0 and match in r.stderr, r.stderr
     assert not (out/"0003"/"COMPLETE.json").exists()
 
 
 def test_reuse_refuses_wrong_sources(source):
     tmp, src = source
-    r = _tool(tmp, "reuse", 40, "--from", str(src), "--output", str(tmp/"x"))
+    r = _tool(tmp, "reuse", 40, "--from", str(src), "--output", str(tmp/"x"), "--training-run", str(_job(tmp, src, "job-ok")))
     assert r.returncode != 0 and "扩训练集" in r.stderr
     r = _tool(tmp, "reuse", 50, "--output", str(tmp/"x"))
     assert r.returncode != 0 and "--from" in r.stderr
+    r = _reuse(tmp, src, tmp/"x", jobs=[])
+    assert r.returncode != 0 and "--training-run" in r.stderr
     r = _tool(tmp, "encode", 40, "--from", str(src), "--output", str(tmp/"x"), "--fake-encoder", "--device", "cpu")
     assert r.returncode != 0 and "--from" in r.stderr
     (tmp/"empty").mkdir(exist_ok=True)
-    r = _tool(tmp, "reuse", 50, "--from", str(tmp/"empty"), "--output", str(tmp/"x"))
+    r = _reuse(tmp, tmp/"empty", tmp/"x", jobs=[_job(tmp, src, "job-ok")])
     assert r.returncode != 0 and "finalize" in r.stderr
-    r = _tool(tmp, "reuse", 50, "--from", str(src), "--output", str(tmp/"y"), "--splits", "test")
+    r = _reuse(tmp, src, tmp/"y", "--splits", "test")
     assert r.returncode != 0 and "三个划分" in r.stderr
 
 
 def test_finalize_refuses_a_base_id_that_was_not_reused(source):
     tmp, src = source
     out = tmp/"mixed"
-    assert _tool(tmp, "reuse", 50, "--from", str(src), "--output", str(out)).returncode == 0
+    assert _reuse(tmp, src, out).returncode == 0
     assert _tool(tmp, "encode", 50, "--output", str(out), "--fake-encoder", "--device", "cpu").returncode == 0
     folder = out/"0002"
     m = json.loads((folder/"manifest.json").read_bytes()); m.pop("reused_from")
@@ -352,6 +373,57 @@ def test_finalize_refuses_a_base_id_that_was_not_reused(source):
     cache._write_json(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
     r = _tool(tmp, "finalize", 50, "--output", str(out))
     assert r.returncode != 0 and "not reused" in r.stderr
+
+
+def test_reuse_refuses_features_other_than_the_trained_ones(source):
+    """Codex DATA8K1 F1: the 2000 trainings registered a report SHA; the source must still be that report, and each source manifest
+    must still be the one that report registered."""
+    tmp, src = source
+    for jobs, match in (([_job(tmp, src, "job-other", digest="f"*64)], "训练时用的特征"),
+                        ([_job(tmp, src, "job-ok"), _job(tmp, src, "job-ds", dataset="van_der_pol-200")], "不是在"),
+                        ([tmp/"no-job"], "不是训练完")):
+        r = _reuse(tmp, src, tmp/"z", jobs=jobs)
+        assert r.returncode != 0 and match in r.stderr, r.stderr
+        assert not (tmp/"z"/"0000").exists()
+    # a trajectory re-encoded after finalize (manifest + COMPLETE rewritten consistently, report.json left as it was)
+    stale = tmp/"stale"
+    subprocess.run(["cp", "-a", str(src), str(stale)], check=True)
+    folder = stale/"0004"
+    m = json.loads((folder/"manifest.json").read_bytes()); m["created_note"] = "re-encoded"
+    for n in ("manifest.json", "COMPLETE.json"):
+        (folder/n).unlink()
+    cache._write_json(folder/"manifest.json", m)
+    cache._write_json(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
+    r = _reuse(tmp, stale, tmp/"z2")
+    assert r.returncode != 0 and "registered" in r.stderr, r.stderr
+    assert not (tmp/"z2"/"0004"/"COMPLETE.json").exists()
+
+
+def _encoder_key(m, folder):
+    m["generation"]["encoder_load_report"]["encoder_key"] = "encoder"
+
+
+def _upstream(m, folder):
+    m["generation"]["upstream_commit"] = "0"*40
+
+
+@pytest.mark.parametrize("edit", [_encoder_key, _upstream])
+def test_reuse_checks_the_encoder_identity(source, edit):
+    tmp, src = source
+    bad = _tampered(tmp, src, f"bad-{edit.__name__}", edit)
+    r = _reuse(tmp, bad, tmp/f"out-{edit.__name__}")
+    assert r.returncode != 0 and "encoder/preprocess identity" in r.stderr, r.stderr
+
+
+def test_rerun_rechecks_completed_targets(source):
+    tmp, src = source
+    out = tmp/"recheck"
+    assert _reuse(tmp, src, out).returncode == 0
+    # a completed target whose feature file no longer matches its manifest
+    feat = out/"0006"/"raw_z.npy"
+    data = bytearray(feat.read_bytes()); feat.unlink(); data[-1] ^= 1; feat.write_bytes(bytes(data))
+    r = _reuse(tmp, src, out)
+    assert r.returncode != 0 and "completed target" in r.stderr, r.stderr
 
 
 # ---------------------------------------------------------------- job file of the data-amount control
@@ -370,7 +442,11 @@ def test_scale_data_job_file(tmp_path):
     assert list(sections) == ["S30m-N8000-A", "S30m-N8000-B", "S30m-N8000-D", "S30m-N8000-E", "S30m-N8000-F"]
     a = sections["S30m-N8000-A"]
     assert a[0] == ("python tools/encode_v7.py reuse --system van_der_pol --trajectories 8000 "
-                    "--from ../../features-v7/van_der_pol-2000 --output ../../features-v7/van_der_pol-8000")
+                    "--from ../../features-v7/van_der_pol-2000 --output ../../features-v7/van_der_pol-8000 "
+                    + " ".join(f"--training-run {m.scale_root('30m')}/van_der_pol/seed{m.SEED}/{c}"
+                               for c in ("po_jepa_full", "matched_transformer")))
+    assert all(f"--output {m.scale_root('30m')}/van_der_pol/seed{m.SEED}/{c}" in " ".join(m.scale_lines(("30m",), ("van_der_pol",)))
+               for c in ("po_jepa_full", "matched_transformer"))
     assert [c.split("--shard ")[1] for c in a[1:]] == ["0/2", "1/2"] and all(" encode " in c and "--fake" not in c for c in a[1:])
     runs = sections["S30m-N8000-D"]
     assert [c.split("--condition ")[1].split()[0] for c in runs] == ["po_jepa_full", "matched_transformer"]
@@ -383,7 +459,7 @@ def test_scale_data_job_file(tmp_path):
     assert not any(" calibrate" in c or " check " in c for cs in sections.values() for c in cs)
     assert len(sections["S30m-N8000-F"]) == 2 and all("po_jepa_full" in c for c in sections["S30m-N8000-F"])
     _, two = _jobs(dict(stage="scale-data", scales=("30m",), scenes=None))
-    assert sum(c.startswith("python run.py run") for c in two) == 4 and sum(" reuse " in c for c in two) == 2
+    assert sum(c.startswith("python run.py run") for c in two) == 4 and sum(c.startswith("python tools/encode_v7.py reuse") for c in two) == 2
 
 
 @pytest.mark.parametrize("argv", [dict(stage="scale-data", scales=("10m",), scenes=None),

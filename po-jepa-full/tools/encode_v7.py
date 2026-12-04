@@ -74,6 +74,9 @@ def _parse():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--from", dest="source", type=Path,
                         help="reuse：同一场景 2000 条的特征目录（encode_v7 编好、finalize 过），前 2000 条从这里复用（DATA8K）")
+    parser.add_argument("--training-run", dest="training_runs", type=Path, action="append", default=[],
+                        help="reuse 必须给（可写几次）：用这份 2000 条特征训练完的 run.py run 任务目录；它报告里登记的特征 report SHA "
+                             "必须等于 --from 现在的 report SHA（DATA8K1-fix1，Codex F1：证明复用的就是 2000 条模型用过的那份）")
     parser.add_argument("--upstream-root", type=Path)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--device", default="cuda:0")
@@ -121,8 +124,8 @@ def main():
 
     if args.mode == "finalize":
         return finalize(out, spec, cache, _splits(args.splits), variants)
-    if (args.mode == "reuse") != (args.source is not None):
-        raise SystemExit("--from 只用于 reuse，reuse 必须给 --from（2000 条的特征目录）")
+    if (args.mode == "reuse") != (args.source is not None) or (args.mode == "reuse") != bool(args.training_runs):
+        raise SystemExit("--from、--training-run 只用于 reuse，reuse 两个都要给（2000 条的特征目录、用它训练完的任务目录）")
     if args.mode == "reuse" or spec.base is not None:
         # DATA8K：扩训练集只接 33 帧、单帧编码、原生 256 的主实验缓存（训练用的那种）
         if spec.base is None:
@@ -131,7 +134,8 @@ def main():
             raise SystemExit(f"{spec.tag}：扩训练集只接 33 帧、单帧编码、不带时间或空间采样的主实验缓存，三个划分都要")
     if args.mode == "reuse":
         index, _, total = args.shard.partition("/")
-        return reuse(out, args.source.resolve(), spec, int(index), int(total), cache, simulation, systems, np)
+        return reuse(out, args.source.resolve(), spec, int(index), int(total), cache, simulation, systems, np, vjepa,
+                     [t.resolve() for t in args.training_runs])
     if paired:
         from po_jepa import tubelet_probe
 
@@ -280,7 +284,8 @@ def main():
 
 
 def _source_metadata(source, base, cache):
-    """reuse 的源：base 数据集（同系统、同调节项、2000 条）完整编码并 finalize 过的特征目录。返回 report 的 SHA。"""
+    """reuse 的源：base 数据集（同系统、同调节项、2000 条）完整编码并 finalize 过的特征目录。
+    返回 (report 的 SHA, {编号: report 登记的 manifest SHA})；reuse 逐条要求源 manifest 现在的 SHA 等于登记的（Codex F1）。"""
     report_path, complete_path = source/"report.json", source/"COMPLETE.json"
     if not report_path.exists() or not complete_path.exists():
         raise SystemExit(f"{source} 不是 finalize 过的特征目录（没有 report.json/COMPLETE.json）")
@@ -293,7 +298,37 @@ def _source_metadata(source, base, cache):
         raise SystemExit(f"{source} 不是 {base.tag} 三个划分都编好的真实编码器特征（report.json 不符）")
     if sorted(r["trajectory_id"] for r in report["records"]) != list(range(base.count)):
         raise SystemExit(f"{source} 的 report.json 没有列全 {base.count} 条")
-    return digest
+    return digest, {r["trajectory_id"]: r["manifest_sha256"] for r in report["records"]}
+
+
+def _training_report_sha(job, base):
+    """run.py run 任务目录（找 run/job、job、run、本身下的 report.json，和 plan_v7._job_env 同一顺序）登记的特征 report SHA。"""
+    for sub in ("run/job", "job", "run", "."):
+        path = job/sub/"report.json"
+        if path.exists() and (job/sub/"COMPLETE.json").exists():
+            break
+    else:
+        raise SystemExit(f"{job} 不是训练完的 run.py run 任务目录（找不到 report.json 和 COMPLETE.json）")
+    report = json.loads(path.read_bytes())
+    identity = (report.get("preflight") or {}).get("cache_identity") or {}
+    if (report.get("job", {}).get("dataset") != base.tag or identity.get("system") != base.system
+            or identity.get("dataset_count") != base.count or identity.get("variant", "") != base.variant
+            or type(identity.get("encode_report_sha256")) is not str):
+        raise SystemExit(f"{job} 不是在 {base.tag} 上训练的任务（report.json 的 job.dataset 或 preflight.cache_identity 不符）")
+    return identity["encode_report_sha256"]
+
+
+def _check_encoder(m, cache, vjepa, tid, base):
+    """源 manifest 的编码器、预处理身份和 cache._read_v7_cache 的要求逐项相同（Codex DATA8K1 第 4 点：不只看 role 字符串）。"""
+    g = m.get("generation", {})
+    r = g.get("encoder_load_report") or {}
+    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != cache.CHECKPOINT_SHA
+            or g.get("upstream_commit") != vjepa.UPSTREAM_COMMIT or g.get("preprocess") != cache._v7_preprocess_record()
+            or m.get("preprocess_sha256") != cache.v7_preprocess_sha256() or r.get("sha256") != cache.CHECKPOINT_SHA
+            or r.get("encoder_key") != "target_encoder" or r.get("strict") is not True or r.get("missing_keys") or r.get("unexpected_keys")
+            or m.get("shape") != [33, 256, 1408] or m.get("grid") != [16, 16] or m.get("observation_variant") != "canonical"):
+        raise ValueError(f"trajectory {tid}: source manifest is not a {base.tag} trajectory of the real frozen encoder "
+                         "(encoder/preprocess identity)")
 
 
 def _link(src, dst, cache):
@@ -308,14 +343,20 @@ def _link(src, dst, cache):
         return "copy"
 
 
-def reuse(out, source, spec, index, total, cache, simulation, systems, np):
-    """DATA8K：扩训练集的前 base.count 条从 base 数据集的特征复用（见文件头）。每条先核源、再重新仿真渲染核逐位相同，最后链接。"""
+def reuse(out, source, spec, index, total, cache, simulation, systems, np, vjepa, training_runs):
+    """DATA8K：扩训练集的前 base.count 条从 base 数据集的特征复用（见文件头）。证据链（DATA8K1-fix1）：每个 --training-run 登记的
+    特征 report SHA = 源 report 现在的 SHA；源 manifest 现在的 SHA = 源 report 登记的；特征、状态文件的 SHA = manifest 登记的；
+    重新仿真渲染和 manifest 逐位相同。最后链接。已完成的目标重跑时也重核它的来源和特征 SHA。"""
     base = spec.base
     if not 0 <= index < total:
         raise SystemExit("--shard 必须是 i/n 且 0 <= i < n")
     if source == out:
         raise SystemExit("--from 和 --output 不能是同一个目录")
-    report_sha = _source_metadata(source, base, cache)
+    report_sha, registered = _source_metadata(source, base, cache)
+    for job in training_runs:
+        used = _training_report_sha(job, base)
+        if used != report_sha:
+            raise SystemExit(f"{job} 训练时用的特征 report SHA 是 {used}，{source} 现在是 {report_sha}：源特征在训练之后变过，不能复用")
     system = systems.get()
     sources = {name: cache.file_sha(ROOT/name) for name in
                ("src/po_jepa/simulation.py", "src/po_jepa/systems.py", "src/po_jepa/new_systems.py", "src/po_jepa/second_order.py",
@@ -326,19 +367,32 @@ def reuse(out, source, spec, index, total, cache, simulation, systems, np):
     for tid in ids:
         folder, src = out/f"{tid:04d}", source/f"{tid:04d}"
         if (folder/"COMPLETE.json").exists():
+            # 已完成：重核它指向同一份源、文件没变（Codex DATA8K1 第 4 点）
+            done_sha = cache.file_sha(folder/"manifest.json")
+            if json.loads((folder/"COMPLETE.json").read_bytes()).get("manifest_sha256") != done_sha:
+                raise ValueError(f"trajectory {tid}: target manifest SHA mismatch")
+            dm = json.loads((folder/"manifest.json").read_bytes())
+            rf = dm.get("reused_from") or {}
+            if (rf.get("manifest_sha256") != registered[tid] or rf.get("report_sha256") != report_sha
+                    or cache.file_sha(folder/"raw_z.npy") != dm.get("feature_sha256")
+                    or cache.file_sha(folder/"states.npy") != dm.get("states_sha256")):
+                raise ValueError(f"trajectory {tid}: the completed target is not the reuse of the current {base.tag} source")
             continue
         if folder.exists():
             shutil.rmtree(folder)       # 上次中断留下的半成品
         manifest_sha = cache.file_sha(src/"manifest.json")
         if json.loads((src/"COMPLETE.json").read_bytes()).get("manifest_sha256") != manifest_sha:
             raise ValueError(f"trajectory {tid}: source manifest SHA mismatch")
+        if manifest_sha != registered[tid]:
+            raise ValueError(f"trajectory {tid}: source manifest differs from the one {source/'report.json'} registered "
+                             "(re-encoded after finalize?)")
         m = json.loads((src/"manifest.json").read_bytes())
         if (m.get("schema_version") != cache.V7_SCHEMA or m.get("status") != "complete" or m.get("system") != base.system
                 or m.get("dataset_count") != base.count or m.get("variant", "") != base.variant or m.get("trajectory_id") != tid
                 or m.get("split") != base.split_for(tid) or m.get("split") != spec.split_for(tid)
-                or m.get("feature_file") != "raw_z.npy" or m.get("states_file") != "states.npy" or "reused_from" in m
-                or m.get("generation", {}).get("evidence_role") != "real_frozen_encoder"):
-            raise ValueError(f"trajectory {tid}: source manifest is not a {base.tag} trajectory {tid} of the real encoder")
+                or m.get("feature_file") != "raw_z.npy" or m.get("states_file") != "states.npy" or "reused_from" in m):
+            raise ValueError(f"trajectory {tid}: source manifest is not a {base.tag} trajectory {tid}")
+        _check_encoder(m, cache, vjepa, tid, base)
         if cache.file_sha(src/"raw_z.npy") != m["feature_sha256"] or cache.file_sha(src/"states.npy") != m["states_sha256"]:
             raise ValueError(f"trajectory {tid}: source feature/state SHA mismatch")
         # 生成器逐位不变：重新仿真、渲染这一条，和源 manifest 记的每帧画面、状态、下达动作、随机种子比
@@ -346,7 +400,7 @@ def reuse(out, source, spec, index, total, cache, simulation, systems, np):
         if [hashlib.sha256(frames[t].tobytes()).hexdigest() for t in range(frames.shape[0])] != [f["image_sha256"] for f in m["frames"]]:
             raise ValueError(f"trajectory {tid}: re-rendered frames differ from {base.tag}")
         stored = np.load(src/"states.npy", allow_pickle=False)
-        if stored.dtype != states.dtype or not np.array_equal(stored, states):
+        if stored.dtype != states.dtype or stored.shape != states.shape or stored.tobytes() != states.tobytes():   # 逐字节
             raise ValueError(f"trajectory {tid}: re-simulated states differ from {base.tag}")
         if m["controls"] != _controls_record(systems.commanded_controls(tid), systems):
             raise ValueError(f"trajectory {tid}: commanded controls differ from {base.tag}")

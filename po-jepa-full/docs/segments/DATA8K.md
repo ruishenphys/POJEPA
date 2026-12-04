@@ -10,4 +10,6 @@
 6. **任务表**（`tools/make_small_validation_jobs.py --stage scale-data --scales 30m [--scenes <场景>]`）：30m 档 `po_jepa_full`、`matched_transformer` 各一条 8000 条训练，命令除条数、特征目录、结果根（`…-s30m-n8000`）外和 2000 条的同档命令逐字相同；段 A 复用和编码、B 汇总编码、D 训练、E 汇总、F 状态消融和读入子空间。选 30m：参数最多、最容易背训练集；TF 也加，因为阶梯读的是“我们减 TF”。运行包 `SCALE_LADDER_RUNBOOK.md` §8（含事先读法），`GPU_TASKS.md` §8o。
 7. 同时把运行包改成按场景分机器（导师跑 VdP 四档、另一台跑 DW 四档）、加 §5b 两个评测工具，和 12-04 发出的两份任务单一致。
 
+8. **DATA8K1-fix1（Codex DATA8K1：需修改，1 P1、2 P2）**：F1 reuse 的证据链闭合：源 manifest 现在的 SHA 必须等于源 report 登记的（重新编码后没重做 finalize 的会被拒）；`--training-run`（必填，可多个）的 2000 条训练报告里 `preflight.cache_identity.encode_report_sha256` 必须等于源 report 现在的 SHA（源特征在训练之后变过就拒）；编码器和预处理身份按 `cache._read_v7_cache` 逐项核；状态逐字节比；已完成的目标重跑时重核来源和文件 SHA。任务表的 reuse 行带同档 2000 条的 full 和 TF 任务目录，所以第二批要等它们训练完。F2 运行包 §1b 写明“分”的定义（测试段、网格 16、T ∈ {1,2,4,8} 各自对“复制起点帧”的增益取平均，百分点；不用 summarize_v7 的混合表）；F3 §8 小差异只写“这个更新预算下没看到明确收益”，两边都做“没训够”检查。打开文件数的估计改成约 7800、最多约 8000。
+
 新测试 `tests/test_data8k.py`。只在 CPU 上验证；没编过真实的 8000 条，没上 GPU。
