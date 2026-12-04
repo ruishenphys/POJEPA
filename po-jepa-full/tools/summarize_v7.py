@@ -285,6 +285,7 @@ def _variant_suffix(job):
     # BE：限放大结构，和 runtime.checks.bounded_expansion_suffix 同一写法
     suffix += f"~{variant['bounded_expansion']}" if variant.get("bounded_expansion", "off") != "off" else ""
     suffix += "~paint" if variant.get("painter", "off") != "off" else ""   # PAINT：带画图部分的 BE，和旧 BE 分组
+    suffix += f"~s{variant['scale']}" if variant.get("scale", "base") != "base" else ""   # SCALE：规模档位，和 checks.scale_suffix 同一写法
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法

@@ -544,7 +544,7 @@ def test_transformer_consistency_takes_the_same_segment_term():
 
 ENVS = (checks.PARTITION_ENV, checks.READOUT_INIT_ENV, checks.MODES_ENV, checks.COMPLEMENT_ENV, checks.SPECTRAL_CAP_ENV,
         checks.DAMPING_FLOOR_ENV, checks.READOUT_INVERSE_ENV, checks.SEGMENT_TRUTH_ENV, checks.TIME_SCALE_ENV, checks.SPACE_SCALE_ENV,
-        checks.BOUNDED_EXPANSION_ENV)
+        checks.BOUNDED_EXPANSION_ENV, checks.SCALE_ENV)
 
 
 @pytest.fixture

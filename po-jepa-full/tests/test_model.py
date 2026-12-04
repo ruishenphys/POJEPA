@@ -245,9 +245,9 @@ def test_constructor_requires_config_and_all_dependency_references():
 
 
 @pytest.mark.parametrize("encoder,dynamic", [(0, 64), (-1, 64), (True, 64), (3., 64),
-                                             (3, 2), (3, 128), (3, True), (3, 64.)])
+                                             (3, 2), (3, 96), (3, True), (3, 64.)])
 def test_bad_config(encoder, dynamic):
-    """明确拒绝非法宽度，不把bool当int或放行未经本轮选择的128。"""
+    """明确拒绝非法宽度，不把bool当int或放行未登记的宽度（SCALE：128、256 是规模档位登记的宽度，换成没登记的 96）。"""
     with pytest.raises((TypeError, ValueError)):
         m = api()
         m.POJEPA(m.ProjectionConfig(encoder, dynamic), object(), object(), object())

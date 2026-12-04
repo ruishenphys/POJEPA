@@ -1,0 +1,29 @@
+# SCALE（2026-12-04，规模阶梯；Jerry 12-04 14:06 “现在的规模肯定要改”，14:27 卡上定阶梯用“训练量放大”跑）。
+# 只在 v7 协议下、环境变量 PO_JEPA_SCALE（run.py --scale）不是 base 时生效；不设或设 base 时本文件不被读，协议、文件名、
+# 预登记和数值和以前逐位相同。生效时 checks.load_protocol() 把选中档位的 dynamics 宽度、projection.dynamic_dim 和 painter 规格
+# 合并进协议，comparison.choose_architecture() 改用本档位的 TF 形状和前馈候选。
+# 只接主结构：K16c（--modes 16 --complement shared）+ 读入读出互逆 b + 限放大结构 be（带画图部分）。同规模 TF（matched_transformer）
+# 也在这个变体下跑（结果和 po_jepa_full 同一个结果根），它的结构只由本文件和参数量规则决定，和 BE 开关无关。
+# 配法依据：`unified-plan/painter/2026-12-04_painter-plan.md` §4.1（诊断说状态接近真值、差在画图，所以大部分参数给画图部分；
+# 动力学和潜在宽度只随档位适度放宽）。参数数由 tools/scale_table.py 从代码精确算出（文档里的数一律由它生成，不手抄）。
+# 选 TF 的规则和 configs/train/comparison.yaml 相同：只按参数数，三个预登记候选里取和本档 PO 参数差最小的，差必须在 1% 以内。
+schema_version: 1
+encoder_dim: 1408
+# painter 只写随档位变的宽、层、头、前馈；坐标傅里叶频率和两个门的初值沿用 model.PAINTER_SPEC
+tiers:
+  1m:
+    dynamics: {dynamic_dim: 64, condition_width: 64, query_dim: 32, spectral_bias_width: 32, spatial_bias_width: 32, action_hidden_width: 64}
+    painter: {width: 120, layers: 4, heads: 4, feedforward: 480}
+    transformer: {width: 120, heads: 4, layers: 4, feedforward_candidates: [472, 480, 488]}
+  3m:
+    dynamics: {dynamic_dim: 64, condition_width: 64, query_dim: 32, spectral_bias_width: 32, spatial_bias_width: 32, action_hidden_width: 64}
+    painter: {width: 192, layers: 6, heads: 6, feedforward: 768}
+    transformer: {width: 192, heads: 6, layers: 6, feedforward_candidates: [728, 736, 744]}
+  10m:
+    dynamics: {dynamic_dim: 128, condition_width: 128, query_dim: 64, spectral_bias_width: 64, spatial_bias_width: 64, action_hidden_width: 128}
+    painter: {width: 384, layers: 5, heads: 12, feedforward: 1536}
+    transformer: {width: 384, heads: 12, layers: 5, feedforward_candidates: [1544, 1552, 1560]}
+  30m:
+    dynamics: {dynamic_dim: 256, condition_width: 256, query_dim: 128, spectral_bias_width: 128, spatial_bias_width: 128, action_hidden_width: 256}
+    painter: {width: 576, layers: 7, heads: 18, feedforward: 2304}
+    transformer: {width: 576, heads: 18, layers: 7, feedforward_candidates: [2408, 2416, 2424]}

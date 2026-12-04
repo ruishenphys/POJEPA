@@ -161,8 +161,9 @@ class DynamicsConfig:
             # 状态按 (0,1)…(d−2,d−1) 两两成阻尼旋转块，d 必须是偶数。第一轮宽度下这里不走，和以前逐位相同
             if self.forcing_space != "token":
                 raise ValueError("widths other than the first-round widths need forcing_space 'token'")
-            if self.dynamic_dim % 2:
-                raise ValueError("dynamic_dim must be even (the state is paired into damped rotation blocks)")
+            if self.dynamic_dim not in (64, 128, 256):
+                # 和 model.DYNAMIC_DIMS 相同（测试核对）；状态两两成阻尼旋转块，所以都是偶数
+                raise ValueError("dynamic_dim must be one of the registered widths (64, 128, 256)")
         for name in ("initial_damping", "head_weight_std"):
             value = getattr(self, name)
             try:

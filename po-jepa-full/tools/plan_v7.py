@@ -231,7 +231,9 @@ def _job_env(job_dir):
                       # SEG：分段真值监督（默认 0 时 job.json 没有这个键）
                       PO_JEPA_SEGMENT_TRUTH=variant.get("segment_truth", "0"),
                       # BE：限放大结构（默认 off 时 job.json 没有这个键）
-                      PO_JEPA_BOUNDED_EXPANSION=variant.get("bounded_expansion", "off"))
+                      PO_JEPA_BOUNDED_EXPANSION=variant.get("bounded_expansion", "off"),
+                      # SCALE：规模档位（默认 base 时 job.json 没有这个键）
+                      PO_JEPA_SCALE=variant.get("scale", "base"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

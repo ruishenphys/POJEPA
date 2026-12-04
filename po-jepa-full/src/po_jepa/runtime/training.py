@@ -37,7 +37,7 @@ from po_jepa.losses import (LossConfig, _temporal_raw_contract, _temporal_time_c
     jepa_distance, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
-from po_jepa.model import PAINTER_SPEC, POJEPA, painter_parameter_names, require_painter_checkpoint, require_readout_inverse
+from po_jepa.model import POJEPA, painter_parameter_names, require_painter_checkpoint, require_readout_inverse
 
 @dataclass(frozen=True)
 class TrainingBatch:
@@ -213,7 +213,7 @@ def _parameters(model: POJEPA) -> list:
                  "b": ["p_in.basis", "p_in.log_scale", "p_in.bias", "p_out.free", "p_out.bias"]}[getattr(model, "readout_inverse", "off")]
     # PAINT：BE 固定带画图部分，不建自由读出 G；画图部分的参数在最后
     if bounded != "off":
-        expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(PAINTER_SPEC["layers"])]
+        expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(model.painter_spec["layers"])]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -467,7 +467,7 @@ def _model_config(model: POJEPA) -> dict:
             del dynamics[name]
     # PAINT：画图部分的固定规格写进快照（只有 BE 有；不带画图部分的旧 BE 检查点因此和本版互相读不进来）
     if getattr(model, "painter", None) is not None:
-        snapshot["painter"] = dict(PAINTER_SPEC, frequencies=list(PAINTER_SPEC["frequencies"]))
+        snapshot["painter"] = dict(model.painter_spec, frequencies=list(model.painter_spec["frequencies"]))   # SCALE：按模型实际的规格
     return _native_config(dict(projection=snapshot, graph=asdict(model.spectrum.config),
         dynamics=dynamics, integrator=asdict(model.integrator)))
 

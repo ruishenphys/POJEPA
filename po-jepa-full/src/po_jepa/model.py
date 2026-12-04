@@ -39,6 +39,10 @@ from .spectral import GraphSpectrum, SpectralResult, modal_analysis, modal_synth
 READOUT_INVERSES = ("off", "a", "b")
 
 
+# SCALE：读入读出（和动力学状态）允许的宽度：第一轮 64，规模档位 10m、30m 用 128、256（configs/train/scale.yaml）
+DYNAMIC_DIMS = (64, 128, 256)
+
+
 @dataclass(frozen=True)
 class ProjectionConfig:
     """无量纲投影通道配置：编码器宽 E，动力学宽固定 64。
@@ -74,9 +78,9 @@ class ProjectionConfig:
             raise ValueError("readout_init 'zero' requires the residual readout (a zero direct readout predicts 0)")
         if type(self.encoder_dim) is not int or self.encoder_dim <= 0:
             raise ValueError("encoder_dim must be a positive integer")
-        if type(self.dynamic_dim) is not int or self.dynamic_dim <= 0 or self.dynamic_dim % 2:
-            # SCALE：第一轮固定 64；规模档位（runtime.scale）可换成别的偶数宽度，POJEPA 构造时核它和动力学的 dynamic_dim 相同
-            raise ValueError("dynamic_dim must be a positive even integer (64 in the first-round protocol)")
+        if type(self.dynamic_dim) is not int or self.dynamic_dim not in DYNAMIC_DIMS:
+            # SCALE：第一轮固定 64；规模档位（configs/train/scale.yaml）另用 128、256，POJEPA 构造时核它和动力学的 dynamic_dim 相同
+            raise ValueError(f"dynamic_dim must be one of the registered widths {DYNAMIC_DIMS} (64 in the first-round protocol)")
         if self.readout_inverse != "off" and self.encoder_dim < self.dynamic_dim:
             raise ValueError("readout_inverse needs encoder_dim >= dynamic_dim (W_in W_out = I needs a full-row-rank W_in)")
 
@@ -326,8 +330,11 @@ class POJEPA(nn.Module):
     """
 
     def __init__(self, projection: ProjectionConfig, spectrum: GraphSpectrum,
-                 dynamics: ModalDynamics, integrator: IntegratorConfig) -> None:
+                 dynamics: ModalDynamics, integrator: IntegratorConfig, *, painter_spec: dict | None = None) -> None:
         """构造 E→64 与 64→E 两层线性投影，新增 129E+64 个参数。
+
+        SCALE：painter_spec 是画图部分的规格（只在 BE 下用）；None 时取 PAINTER_SPEC（22.8 万规模），规模档位由
+        checks.build_full_model 按 configs/train/scale.yaml 传入。不带 BE 时必须是 None。
 
         CPU float32 分配，仅消耗调用者 torch RNG；无激活、LN 或残差，不改变
         注入组件和全局默认设备/精度，设备转移由调用者负责。
@@ -377,9 +384,14 @@ class POJEPA(nn.Module):
                                       if free else None)
             self.p_in, self.p_out = read_in, read_out
         # PAINT：限放大结构固定带画图部分（模块说明）；在 p_in、p_out 之后构造，前面各参数的初值和以前的 BE 逐位相同
-        self.painter = None
+        self.painter = self.painter_spec = None
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off":
-            self.painter = Painter(self.encoder_dim, self.dynamic_dim, PAINTER_SPEC)
+            self.painter_spec = dict(PAINTER_SPEC if painter_spec is None else painter_spec)
+            if set(self.painter_spec) != set(PAINTER_SPEC) or self.painter_spec["width"] % self.painter_spec["heads"]:
+                raise ValueError(f"painter_spec needs exactly the keys {sorted(PAINTER_SPEC)} and a width divisible by heads")
+            self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec)
+        elif painter_spec is not None:
+            raise ValueError("painter_spec applies only to the bounded-expansion structure (it carries the painter)")
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""

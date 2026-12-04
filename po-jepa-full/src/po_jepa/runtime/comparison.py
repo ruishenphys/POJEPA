@@ -141,7 +141,14 @@ def choose_architecture() -> dict:
     po_counts = parameter_counts(po)
     rows = []
     token = po.dynamics.config.forcing_space == "token"
-    for width in config["feedforward_candidates_token" if token else "feedforward_candidates"]:
+    candidates = config["feedforward_candidates_token" if token else "feedforward_candidates"]
+    tier = check.scale_tier()
+    if tier is not None:
+        # SCALE：档位下 TF 的宽、头、层和三个前馈候选取 configs/train/scale.yaml（同一条“只按参数数、1% 以内”的规则）；
+        # 其余（编码宽、动作维、dropout、LN epsilon、残差读出）和 comparison.yaml 相同
+        config = dict(config, width=tier["transformer"]["width"], heads=tier["transformer"]["heads"], layers=tier["transformer"]["layers"])
+        candidates = tier["transformer"]["feedforward_candidates"]
+    for width in candidates:
         spec = TransformerSpec(encoder_dim=config["encoder_dim"], action_dim=config["action_dim"],
             width=config["width"], heads=config["heads"], layers=config["layers"], feedforward=width,
             dropout=config["dropout"], layer_norm_epsilon=config["layer_norm_epsilon"], residual=check.is_v7())
@@ -177,6 +184,8 @@ def preregister():
                      wm_parameter_match={c: parameter_match(matching["po_parameters"], counts[c]) for c in ac_baseline.WM_CONDITIONS})
         if check.v7_variant() != check.V7_VARIANT_DEFAULT:   # S28b：非默认变体写进预登记（默认变体的预登记逐键不变）
             extra["variant"] = check.v7_variant()
+        if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
+            extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
     return dict(**extra, schema="F05_code_preregistration_v1", conditions=list(CONDITIONS), identity_trained=False,
         model_seed=check.model_seed(),
         parameter_match=matching, query_sequence_sha256=sequence_sha(sequence),
