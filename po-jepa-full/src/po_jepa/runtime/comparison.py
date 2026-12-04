@@ -32,6 +32,7 @@ import time
 import numpy as np
 
 import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch import Tensor
 from torch.nn import functional
 
@@ -706,6 +707,13 @@ def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_
     return _jacobian_lanczos(function, raw, iterations, details)[0]
 
 def _jacobian_lanczos(function, base, iterations, details=None):
+    """PAINT1-fix1（Codex P2）：整段在 SDPA 的 MATH 后端下跑。jvp 是两次反向的写法，要对注意力的反向再求导；画图部分的
+    Transformer 默认走融合注意力（CPU flash、GPU flash/高效），这些后端的反向没有二阶导，会报 derivative not implemented。
+    MATH 后端由普通算子拼成，可以任意阶求导；sdpa_kernel 退出时恢复原设置，训练和评测的注意力路径不受影响。"""
+    with sdpa_kernel(SDPBackend.MATH):
+        return _jacobian_lanczos_body(function, base, iterations, details)
+
+def _jacobian_lanczos_body(function, base, iterations, details=None):
     """对 J = d function/d base（逐样本，batch 在第 0 维，各样本互不相干）做带完全重正交的 Golub-Kahan-Lanczos 双对角化。
 
     递推：v_1 随机单位；α_1 u_1 = J v_1；β_k v_{k+1} = Jᵀ u_k − α_k v_k；α_{k+1} u_{k+1} = J v_{k+1} − β_k u_k，
@@ -991,7 +999,10 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
       改成只量读入行空间里的响应 |UUᵀ(Φ(z + d) − Φ(z))|/|d|（画图部分只写 Π 方向，这个分量只能来自图谱；不带画图部分时它就是
       以前的 |Φ(z + d) − Φ(z) − d|，因为那时响应只在 W_out 的列空间里、而 UUᵀd = 0 且 G = 0 时 W_out 的列空间就是 U 的）；Π 方向里
       超出 (1 − ρ_e)d 的部分记 painter_response（画图部分对读入看不见的扰动的响应，没有界，只记录）。推论 1 的界不含画图部分，
-      带画图部分时不记 corollary1_bound，改记两个门 ρ_p、ρ_e 在各时长的值。"""
+      带画图部分时不记 corollary1_bound，改记两个门 ρ_p、ρ_e 在各时长的值。
+      和历史结果比（PAINT1-fix1，Codex 第 6 条）：画图部分之前的 BE-b 建了零初始化的 G，训练后 G ≠ 0 时旧的
+      |Φ(z + d) − Φ(z) − d| 含 W_out 里 G 方向的响应，和这里只量 UUᵀ 分量的 graph_response 不等同；只在 G = 0 的前提下可以直接对照。
+      painter_response 在精确算术下等于 ρ_p|Π(D(z + d) − D(z))|/|d|，含 d 经潜在状态间接进入画图部分的响应，不是固定潜在输入后对 Z 的直接敏感度。"""
     dynamics, config = model.dynamics, model.dynamics.config
     started = time.perf_counter()
     record = dict(schema="bounded_expansion_snapshot_v1", structure=config.bounded_expansion,

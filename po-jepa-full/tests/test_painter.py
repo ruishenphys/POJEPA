@@ -260,3 +260,46 @@ def test_readout_restart_snapshot_reports_the_identity():
         error = model.project_in(trace.raw_prediction)-(trace.query.projected+motion)
     assert (error.flatten(1).norm(dim=1)/motion.flatten(1).norm(dim=1)).max() < 1e-5
     assert comparison.readout_inverse_on(model)
+
+
+# ---------- PAINT1-fix1：完整模型雅可比诊断与注意力路径签名（Codex P2、P3） ----------
+
+def _attention_flags():
+    b = torch.backends
+    return (b.mha.get_fastpath_enabled(), b.cuda.flash_sdp_enabled(), b.cuda.mem_efficient_sdp_enabled(),
+            b.cuda.math_sdp_enabled(), b.cuda.cudnn_sdp_enabled())
+
+
+def test_full_model_jacobian_gain_runs_through_the_painter():
+    """stability_snapshot 的 jacobian_gain 是对完整 Φ 的两次反向 jvp；画图部分非零时也要量得出（融合注意力没有二阶导，
+    诊断里切到 MATH 后端）。只读：参数、.grad、train/eval 状态和注意力全局开关都不变；结果不小于随机方向的 |Jv|/|v|。"""
+    model = make().train()
+    z, tau = make_z(2, seed=5), durations(1., 4.)
+    controls = make_controls(tau.tolist(), seed=5)
+    before = {n: p.detach().clone() for n, p in model.named_parameters()}
+    flags = _attention_flags()
+    details = {}
+    gain = comparison.jacobian_gain(model, z, controls, tau, GRID, details=details)
+    assert gain.shape == (2,) and torch.isfinite(gain).all() and (gain > 0).all() and details["products"] >= 2
+    assert model.training and _attention_flags() == flags
+    assert all(p.grad is None and torch.equal(p, before[n]) for n, p in model.named_parameters())
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    v = torch.randn(z.shape, generator=torch.Generator().manual_seed(11))
+    with sdpa_kernel(SDPBackend.MATH):
+        _, jv = torch.autograd.functional.jvp(lambda x: model(x, controls, tau, GRID), z, v)
+    ratio = jv.flatten(1).double().norm(dim=1)/v.flatten(1).double().norm(dim=1)
+    assert (gain >= .99*ratio).all()
+
+
+def test_runtime_signature_records_the_attention_policy():
+    from po_jepa.runtime import environment
+    signature = environment.runtime_signature(torch.device("cpu"))
+    assert signature["attention"] == dict(zip(("mha_fastpath", "sdp_flash", "sdp_mem_efficient", "sdp_math", "sdp_cudnn"),
+                                              _attention_flags()))
+    old = torch.backends.mha.get_fastpath_enabled()
+    try:
+        torch.backends.mha.set_fastpath_enabled(not old)
+        changed = environment.runtime_signature(torch.device("cpu"))
+    finally:
+        torch.backends.mha.set_fastpath_enabled(old)
+    assert environment.runtime_differences(signature, changed) == ["attention.mha_fastpath"]

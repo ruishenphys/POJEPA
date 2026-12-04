@@ -95,7 +95,7 @@ class QueryContext:
     dynamics: DynamicsContext
     # INV：互逆时本次 Φ 的有效 (W_in [64,E], W_out [E,64])，两次读出共用这里的 W_out；关时为 None
     projection: tuple | None = None
-    # PAINT：带画图部分时读入行空间的正交基 U [E,64]（Π = I − UUᵀ），和 projection 同一次 QR 的参数；不带时为 None
+    # PAINT：带画图部分时读入行空间的正交基 U [E,64]（Π = I − UUᵀ），和 projection 用同一个 basis、同样确定的 QR 重复算出（不是共享一次分解的结果）；不带时为 None
     readout_basis: Tensor | None = None
 
 
@@ -274,8 +274,8 @@ class Painter(nn.Module):
         nn.init.xavier_uniform_(read, gain=1.)
         self.read = nn.Parameter(read)
         self.offset = nn.Parameter(torch.zeros(encoder_dim, device="cpu", dtype=torch.float32))
-        self.paint_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["paint_rate_init"]), dtype=torch.float32))
-        self.erase_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["erase_rate_init"]), dtype=torch.float32))
+        self.paint_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["paint_rate_init"]), device="cpu", dtype=torch.float32))
+        self.erase_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["erase_rate_init"]), device="cpu", dtype=torch.float32))
         self.latent = nn.Linear(2*dynamic_dim, width, device="cpu", dtype=torch.float32)
         self.position = nn.Linear(2+4*len(self.frequencies), width, bias=False, device="cpu", dtype=torch.float32)
         self.duration = nn.Linear(1, width, bias=False, device="cpu", dtype=torch.float32)
@@ -424,7 +424,7 @@ class POJEPA(nn.Module):
         # QR，和 project_in 里的 W_in 逐位配对）。
         x = self.project_in(raw_z)
         projection = self.projection_weights()
-        # PAINT：Π 用的正交基 U（只依赖 basis 的同一个确定 QR，和 W_in、W_out 逐位配对）
+        # PAINT：Π 用的正交基 U（同一个 basis 再做一次同样确定的 float64 QR，和 W_in、W_out 用的 U 逐位相同）
         readout_basis = None if self.painter is None else inverse_projection_weights(self.p_in.basis, None, None)[1]
         graph = self.spectrum.config
         if graph.fixed_modes and x.shape[1] < graph.max_modes:
