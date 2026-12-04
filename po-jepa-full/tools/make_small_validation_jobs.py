@@ -41,6 +41,9 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       #   3b（明显更差，3 条）= “只开互逆不开上限”的 full。
       # 第一批的 full × 3、第二批的 TF 6 条、第一批互逆根的标定和第一波里同一上限的命令逐字相同、结果写到同一目录，
       #   run_jobs 会当成已完成跳过（所以第一批实际新跑 15 条、第二批 10 条）。
+  python tools/make_small_validation_jobs.py --stage beyond-horizon > jobs-beyond-horizon.txt
+      # 超出训练时长的长程比较（2026-12-02，只评测，GPU_TASKS.md §8m）：补训 WB 的 12 个检查点、v7.1 的 AC-small/官方 AC、
+      # C-2 的 identity 和对流扩散 TF，从 tick 0 预测到 32 个周期（训练最长 8），每种走法都报，tools/summarize_beyond_horizon.py 汇总。
       # 第一批分两段：先跑“只开上限”full × 3 和互逆 no_cons × 3（B1-D，加同步数对照 B1-D2 和汇总 B1-G），回传后初判互逆留不留，
       #   再跑 2×2 剩下的 9 条（B1-D3）。第一波两个上限都失败时，等 Jerry 期间可以先出 --batches CO --cap c（只开上限 3 条）。
       # c3-supp 必须写 --batches 和 --cap。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
@@ -695,6 +698,57 @@ def supp_lines(batches, caps):
     return lines
 
 
+# ---------- 超出训练时长的长程比较（2026-12-02，只评测；tools/beyond_horizon.py，GPU_TASKS.md §8m）----------
+# Jerry 12-02：论文要比的是“我们分步预测，对方按它自己的用法预测，预测时长变长后谁更好”。每个模型从测试轨迹的 tick 0 出发，
+# 在训练没见过的时长 16、24、32（和 1–12 的短时长）上评测；PO-JEPA 走分步滚动（直接预测顺带算），TF+一致性直接预测和逐步滚动都算、
+# 在验证集上选（Jerry 决策卡），V-JEPA 2-AC 走它自己的自回归滚动（完整上下文和只看最近 8 帧两种，验证集上选），identity 作参照。
+# 主实验缓存每条 33 帧（tick 0–32），不用重编码。全部用 v7load 读检查点（--cross-version 的读法），和各任务自己的正式评测逐条核等价。
+BH_OUT = f"{OUT}/beyond-horizon"
+BH_AC = "../../checkpoints/vjepa2-ac-vitg.pt"
+
+
+def beyond_cells():
+    """(段, 标签, 任务目录, 场景, 种子, 条件, 走法, 划分)。段：BH-1 主比较（c3-supp WB 的 12 条），BH-2 AC-small 和参照，BH-3 官方 AC。"""
+    po = "unit,direct"
+    cells = []
+    for label, variant in (("c3-supp-be", SUPP_BE), ("c3-supp-sn1", supp_main("1"))):
+        cells += [("BH-1", label, f"{supp_root(*variant)}/{sc}/seed{SEED}/po_jepa_full", sc, SEED, "po_jepa_full", po, "test")
+                  for sc in SCENES]
+    cells += [("BH-1", "c3-supp-tf", f"{SUPP_OUT}/dyadic-zero-tf/{sc}/seed{seed}/transformer_consistency", sc, seed,
+               "transformer_consistency", "unit,direct", "validation,test") for sc in SUPP_DW_VDP for seed in (SEED, *SUPP_EXTRA_SEEDS)]
+    cells += [("BH-2", "v7.1", f"{RESULTS_V71}/{sc}/seed{seed}/vjepa2_ac_small", sc, seed, "vjepa2_ac_small", "direct,window8",
+               "validation,test") for sc in SCENES for seed in SEEDS_V71]
+    cells += [("BH-2", "c2-dyadic-zero", f"{OUT}/c2/dyadic-zero/{sc}/seed{SEED}/identity", sc, SEED, "identity", "direct", "test")
+              for sc in SCENES]
+    cells.append(("BH-2", "c2-dyadic-zero", f"{OUT}/c2/dyadic-zero/advection_diffusion/seed{SEED}/transformer_consistency",
+                  "advection_diffusion", SEED, "transformer_consistency", "unit,direct", "validation,test"))
+    cells += [("BH-3", "v7.1", f"{RESULTS_V71}/{sc}/seed{SEED}/vjepa2_ac", sc, SEED, "vjepa2_ac", "direct,window8", "validation,test")
+              for sc in SCENES]
+    return cells
+
+
+def beyond_lines():
+    n = C2["n"]
+    cells = beyond_cells()
+    count = lambda part: sum(c[0] == part for c in cells)
+    titles = dict(BH1=f"BH-1 主比较（GPU，{count('BH-1')} 条）：补训 WB 的 BE × 3、互逆 + 上限 1 × 3、TF + 一致性 6 条",
+                  BH2=f"BH-2 AC-small（v7.1，3 种子）、identity 参照、对流扩散的 TF（C-2，参照）（GPU，{count('BH-2')} 条）",
+                  BH3=f"BH-3 官方 V-JEPA 2-AC（v7.1，种子 {SEED}；最慢）（GPU，{count('BH-3')} 条）")
+    lines = ["# 超出训练时长的长程比较（只评测，不训练）：每个模型从 tick 0 出发预测时长 1、2、3、4、8、12、16、24、32（训练最长 8），"
+             "16×16，验证段和测试段各 200 条；结果写 beyond-horizon/<标签>/<场景>/seed<种子>/<条件>.json。",
+             "# 前提：c3-supp 的 WB 批已跑完（检查点在原处）；v7.1 的 AC 检查点和 C-2 的 identity、TF 任务目录还在；特征是 ../../features-v7/。",
+             "# 用 run_jobs.py 的 --keep-going 跑：一条失败（退出码 1）时报告照样写出（原因在报告的 problems 里），其余各条和后面的段照跑。",
+             "# 汇总按这张表清点 28 份报告：缺的、自检没过的都列在 summary.md 开头，不进任何均值和比较，汇总退出码为 1。"]
+    for i, (part, label, job, sc, seed, c, routes, splits) in enumerate(cells):
+        if not i or part != cells[i-1][0]:
+            lines.append(f"# ===== {titles[part.replace('-', '')]} =====")
+        lines.append(f"python tools/beyond_horizon.py --job {job} --features {feats(sc, n)} --routes {routes} --splits {splits} "
+                     f"--output {BH_OUT}/{label}/{sc}/seed{seed}/{c}.json --device cuda:0" + (f" --ac-checkpoint {BH_AC}" if c == "vjepa2_ac" else ""))
+    lines += ["# ===== BH-S 汇总（CPU，1 条）=====",
+              f"python tools/summarize_beyond_horizon.py --results {BH_OUT} --output {OUT}/beyond-horizon-summary"]
+    return lines
+
+
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
               scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None):
     if stage != "c1" and v6_features:
@@ -708,6 +762,8 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
         raise ValueError("--spectral-cap / --damping-floor / --scenes / --conditions / --seeds / --reuse-calibration 只用于 --stage c3-stab")
     if stage != "c3-supp" and (supp_batches is not None or supp_caps is not None):
         raise ValueError("--batches / --cap 只用于 --stage c3-supp")
+    if stage == "beyond-horizon":
+        return beyond_lines()
     if stage == "c3-supp":
         if supp_batches is None or (supp_caps is None and tuple(supp_batches) != ("WBc",)):
             raise ValueError("--stage c3-supp 要写 --batches 和 --cap（先出第一波 --batches W --cap 1，定下上限后再出其余各批，GPU_TASKS.md §8l；"
@@ -737,7 +793,7 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp"), required=True)
+    p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon"), required=True)
     p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
