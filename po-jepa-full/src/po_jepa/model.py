@@ -100,7 +100,7 @@ class QueryContext:
     dynamics: DynamicsContext
     # INV：互逆时本次 Φ 的有效 (W_in [64,E], W_out [E,64])，两次读出共用这里的 W_out；关时为 None
     projection: tuple | None = None
-    # PAINT：带画图部分时读入行空间的正交基 U [E,64]（Π = I − UUᵀ），和 projection 用同一个 basis、同样确定的 QR 重复算出（不是共享一次分解的结果）；不带时为 None
+    # PAINT：带画图部分时读入行空间的正交基 U [E,d]（第一轮 d = 64；Π = I − UUᵀ），和 projection 用同一个 basis、同样确定的 QR 重复算出（不是共享一次分解的结果）；不带时为 None
     readout_basis: Tensor | None = None
 
 
