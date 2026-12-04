@@ -342,8 +342,10 @@ def test_restart_is_lossless_for_small_motion(inverse):
 @pytest.mark.parametrize("inverse", ["off", "a", "b"])
 def test_frozen_context_continuation_is_the_direct_prediction(inverse, durations_):
     """冻结上下文对照（统一方案 §4.2）：第二段在同一个查询上下文里接着积分（integrate_internal_continuation），读出和直接预测
-    逐位相同；所以互逆之后两支剩下的差只来自上下文重新锚定。时长取积分步长的整数倍（不对齐时积分网格不同，本来就不逐位相同）。
-    协议默认初始化（head_weight_std 用协议值，不放大）。"""
+    在数学上相同；所以互逆之后两支剩下的差只来自上下文重新锚定。时长取积分步长的整数倍（不对齐时积分网格不同）。
+    协议默认初始化（head_weight_std 用协议值，不放大）。
+    AUDIT1（Codex 问题 23）：两条执行路径（分两段积分、混合时长时活跃子批不同）只在 float32 舍入内相同，逐位相同依赖平台和
+    线程数（Windows 多线程上不成立），所以改成相对 Frobenius 差 < 1e-5（实测 2e-7～1.2e-6）。"""
     from po_jepa.actions import split_action_segments
     model = make_model(inverse) if inverse == "off" else perturb(make_model(inverse))
     assert model.dynamics.config.head_weight_std == checks.load_protocol()["model"]["dynamics"]["head_weight_std"]
@@ -356,7 +358,8 @@ def test_frozen_context_continuation_is_the_direct_prediction(inverse, durations
         continued = model.integrate_internal_continuation(first.query, first.integration.final, pair.second, total/2)
         weight = None if first.query.projection is None else first.query.projection[1]
         frozen = z+(model.project_out(model.synthesize(continued.final, first.query), weight)-model.project_out(y_0, weight))
-        assert torch.equal(frozen, model(z, controls, total, GRID))
+        direct = model(z, controls, total, GRID)
+        assert ((frozen-direct).flatten(1).norm(dim=1)/direct.flatten(1).norm(dim=1)).max() < 1e-5
 
 
 # ---------- 5. 训练、检查点 ----------

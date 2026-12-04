@@ -63,13 +63,15 @@ def _key(q):
 def load_job(folder):
     job = json.loads((folder/"job.json").read_text())
     report = json.loads((folder/"report.json").read_text())
-    rows = {}
+    rows, failed = {}, 0
     for path in sorted((folder/"evaluation"/job["condition"]/"rows").glob("*.json")):
         r = json.loads(path.read_text())
         if r["status"] == "ok":
             rows[_key(r["query"])] = r
+        else:
+            failed += 1   # AUDIT1（Codex 问题 15）：没成功的行不进均值，但要在“核对未通过”里报出来
     curves = folder/"figures"/"curves.json"
-    return dict(folder=str(folder), job=job, report=report, rows=rows,
+    return dict(folder=str(folder), job=job, report=report, rows=rows, failed_rows=failed,
                 curves=json.loads(curves.read_text()) if curves.exists() else None)
 
 
@@ -105,20 +107,32 @@ def condition_means(job):
     return out
 
 
+def _point_keys(job, metric, grid):
+    """有这个指标的单点窗口键（grid：只取这个网格）。"""
+    return {k for k, r in job["rows"].items()
+            if k[0] == "point" and (grid is None or k[4] == grid) and r["values"].get(metric) is not None}
+
+
 def paired(full, other, metric="future_jepa_distance", grid=None):
-    """逐窗口配对差（full − 对照），先在每条轨迹内平均，再在轨迹间统计。grid：只取这个网格的单点。"""
+    """逐窗口配对差（full − 对照），先在每条轨迹内平均，再在轨迹间统计。grid：只取这个网格的单点。
+
+    AUDIT1（Codex 问题 15）：均值仍只在两边都有的窗口上算，另报两边窗口集合是否相同（complete）和各自多出的窗口数；
+    不相同时 main() 记进“核对未通过”，跨种子汇总不收这一对。"""
+    a_keys, b_keys = _point_keys(full, metric, grid), _point_keys(other, metric, grid)
     per_traj = defaultdict(list)
-    for k, r in full["rows"].items():
-        if k[0] != "point" or k not in other["rows"] or (grid is not None and k[4] != grid):
-            continue
-        a, b = r["values"].get(metric), other["rows"][k]["values"].get(metric)
-        if a is not None and b is not None:
-            per_traj[k[1]].append(a-b)
+    for k in a_keys & b_keys:
+        per_traj[k[1]].append(full["rows"][k]["values"][metric]-other["rows"][k]["values"][metric])
     diffs = [sum(v)/len(v) for v in per_traj.values()]
     if not diffs:
         return None
     se = statistics.stdev(diffs)/math.sqrt(len(diffs)) if len(diffs) > 1 else None
-    return dict(mean=sum(diffs)/len(diffs), se=se, trajectories=len(diffs), full_better=sum(d < 0 for d in diffs))
+    return dict(mean=sum(diffs)/len(diffs), se=se, trajectories=len(diffs), full_better=sum(d < 0 for d in diffs),
+                complete=a_keys == b_keys, only_full=len(a_keys-b_keys), only_other=len(b_keys-a_keys))
+
+
+def _incomplete(result) -> bool:
+    """AUDIT1：一个 paired() 结果是不是在不同的窗口集合上配的（None 不算）。"""
+    return result is not None and not result.get("complete", True)
 
 
 def main():
@@ -160,6 +174,9 @@ def main():
             if c in by_c and ref in by_c and by_c[c]["report"]["initial_model_sha256"] != by_c[ref]["report"]["initial_model_sha256"]:
                 problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
         for c, j in by_c.items():
+            if j.get("failed_rows"):
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                     problem=f"{c} 有 {j['failed_rows']} 行评测没成功（不进均值和配对）"))
             table.append(dict(dataset=dataset, updates=updates, seed=seed, condition=c, **condition_means(j),
                               best_step=(j["report"].get("best") or {}).get("step"),
                               completed_updates=j["report"]["training"].get("completed_updates"),
@@ -168,10 +185,16 @@ def main():
         if f:
             for ref in REFERENCES:
                 if ref in by_c:
-                    comparisons.append(dict(dataset=dataset, updates=updates, seed=seed, reference=ref,
-                                            future=paired(f, by_c[ref]), delta_act=paired(f, by_c[ref], "delta_act"),
-                                            future_by_grid={str(g): paired(f, by_c[ref], grid=g) for g in (16, 12, 8)},
-                                            rollout=paired(f, by_c[ref], "rollout_future_jepa_distance")))
+                    record = dict(dataset=dataset, updates=updates, seed=seed, reference=ref,
+                                  future=paired(f, by_c[ref]), delta_act=paired(f, by_c[ref], "delta_act"),
+                                  future_by_grid={str(g): paired(f, by_c[ref], grid=g) for g in (16, 12, 8)},
+                                  rollout=paired(f, by_c[ref], "rollout_future_jepa_distance"))
+                    parts = [record["future"], record["delta_act"], record["rollout"], *record["future_by_grid"].values()]
+                    record["complete"] = not any(_incomplete(x) for x in parts)
+                    if not record["complete"]:
+                        problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                             problem=f"po_jepa_full 和 {ref} 的评测窗口不一致（配对只在共同窗口上算，跨种子汇总不收）"))
+                    comparisons.append(record)
     missing = missing_jobs(groups, expected_addon)
 
     # 跨种子
@@ -193,7 +216,8 @@ def main():
                                completed_updates=[r["completed_updates"] for r in rows],
                                stopped_early=sum(bool(r["stopped_early"]) for r in rows)))
         for ref in REFERENCES:
-            rows = [x for x in comparisons if x["dataset"] == dataset and x["updates"] == updates and x["reference"] == ref and x["future"]]
+            rows = [x for x in comparisons if x["dataset"] == dataset and x["updates"] == updates and x["reference"] == ref
+                    and x["future"] and x["complete"]]
             if rows:
                 ms = [x["future"]["mean"] for x in rows]
                 across.append(dict(dataset=dataset, updates=updates, comparison=f"po_jepa_full − {ref}", seeds=len(rows),
