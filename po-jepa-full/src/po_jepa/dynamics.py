@@ -78,6 +78,12 @@ from .actions import (ActionSegments, action_at, clip_action_segments,
                       next_step_schedule, validate_action_segments)
 
 
+# SCALE：六个宽度的第一轮固定值（default.yaml）；规模档位（runtime.scale）只在 token 模式下换成别的值
+WIDTH_FIELDS = ("dynamic_dim", "condition_width", "query_dim", "spectral_bias_width", "spatial_bias_width", "action_hidden_width")
+FIRST_ROUND_WIDTHS = dict(dynamic_dim=64, condition_width=64, query_dim=32, spectral_bias_width=32, spatial_bias_width=32,
+                          action_hidden_width=64)
+
+
 @dataclass(frozen=True)
 class DynamicsConfig:
     """冻结的动力学结构与初始化配置。
@@ -147,11 +153,16 @@ class DynamicsConfig:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
-        for name, width in (("dynamic_dim", 64), ("condition_width", 64), ("query_dim", 32),
-                            ("spectral_bias_width", 32), ("spatial_bias_width", 32), ("action_hidden_width", 64)):
-            value = getattr(self, name)
-            if type(value) is not int or value != width:
-                raise ValueError(f"{name} must be the fixed first-round width {width}")
+        widths = tuple((name, getattr(self, name)) for name in WIDTH_FIELDS)
+        if any(type(value) is not int or value <= 0 for _, value in widths):
+            raise ValueError(f"the widths {WIDTH_FIELDS} must be positive integers")
+        if widths != tuple(FIRST_ROUND_WIDTHS.items()):
+            # SCALE：规模档位（runtime.scale）可以放宽这六个宽度，只接 token 模式（modal 原式的形状仍写死第一轮的宽度）；
+            # 状态按 (0,1)…(d−2,d−1) 两两成阻尼旋转块，d 必须是偶数。第一轮宽度下这里不走，和以前逐位相同
+            if self.forcing_space != "token":
+                raise ValueError("widths other than the first-round widths need forcing_space 'token'")
+            if self.dynamic_dim % 2:
+                raise ValueError("dynamic_dim must be even (the state is paired into damped rotation blocks)")
         for name in ("initial_damping", "head_weight_std"):
             value = getattr(self, name)
             try:
@@ -516,8 +527,8 @@ class ModalDynamics(nn.Module):
             value = torch.tensor(float(getattr(config, name)), device="cpu", dtype=torch.float32)
             if not torch.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be representable as finite positive float32 for initialization")
-        self.gamma_head = nn.Linear(64, 32, bias=True, device="cpu", dtype=torch.float32)
-        self.omega_head = nn.Linear(64, 32, bias=True, device="cpu", dtype=torch.float32)
+        self.gamma_head = nn.Linear(config.condition_width, config.dynamic_dim//2, bias=True, device="cpu", dtype=torch.float32)
+        self.omega_head = nn.Linear(config.condition_width, config.dynamic_dim//2, bias=True, device="cpu", dtype=torch.float32)
         nn.init.normal_(self.gamma_head.weight, mean=0., std=config.head_weight_std)
         nn.init.normal_(self.omega_head.weight, mean=0., std=config.head_weight_std)
         damping = float(config.initial_damping)
@@ -576,21 +587,21 @@ class ModalDynamics(nn.Module):
         相对位置偏置 5→32→1 读 [dx,dy,|dx|,|dy|,dist]（[0,1] 坐标，跨分辨率同义）；残差 (128+m)→64→64。
         输出头 Normal(0,head_weight_std)，隐藏层 Xavier、偏置 0，与 modal 分支同一初始化规则。
         """
-        m, std = config.action_dim, config.head_weight_std
+        m, std, d = config.action_dim, config.head_weight_std, config.dynamic_dim
         def mlp(n_in, hidden, n_out):
             net = nn.Sequential(nn.Linear(n_in, hidden, bias=True, device="cpu", dtype=torch.float32), nn.SiLU(),
                                 nn.Linear(hidden, n_out, bias=True, device="cpu", dtype=torch.float32))
             nn.init.xavier_uniform_(net[0].weight, gain=1.); nn.init.zeros_(net[0].bias)
             nn.init.normal_(net[2].weight, mean=0., std=std); nn.init.zeros_(net[2].bias)
             return net
-        self.token_b_net = mlp(64, config.action_hidden_width, 64*m)
-        self.token_q = nn.Linear(128, config.query_dim, bias=False, device="cpu", dtype=torch.float32)
-        self.token_k = nn.Linear(128, config.query_dim, bias=False, device="cpu", dtype=torch.float32)
-        self.token_v = nn.Linear(64, 64, bias=False, device="cpu", dtype=torch.float32)
+        self.token_b_net = mlp(d, config.action_hidden_width, d*m)
+        self.token_q = nn.Linear(2*d, config.query_dim, bias=False, device="cpu", dtype=torch.float32)
+        self.token_k = nn.Linear(2*d, config.query_dim, bias=False, device="cpu", dtype=torch.float32)
+        self.token_v = nn.Linear(d, d, bias=False, device="cpu", dtype=torch.float32)
         for layer in (self.token_q, self.token_k, self.token_v):
             nn.init.xavier_uniform_(layer.weight, gain=1.)
         self.token_bias_net = mlp(5, config.spatial_bias_width, 1)
-        self.token_residual_net = mlp(128+m, config.action_hidden_width, 64)
+        self.token_residual_net = mlp(2*d+m, config.action_hidden_width, d)
 
     @property
     def token_mode(self) -> bool:
@@ -651,16 +662,16 @@ class ModalDynamics(nn.Module):
             raise ValueError("complement 'shared' takes no lambda_perp when K = N (the complement is empty)")
         elif context.complement_eigenvalue is not None:
             raise ValueError("complement 'none' takes no lambda_perp")
-        rows = self.state_rows(context)
-        if context.token_x.shape != (batch, tokens, 64) or context.b_field.shape != (batch, tokens, 64, self.config.action_dim):
-            raise ValueError("token context X/B field must have shapes [B,N,64]/[B,N,64,m]")
+        rows, d = self.state_rows(context), self.config.dynamic_dim
+        if context.token_x.shape != (batch, tokens, d) or context.b_field.shape != (batch, tokens, d, self.config.action_dim):
+            raise ValueError("token context X/B field must have shapes [B,N,d]/[B,N,d,m] (d = dynamic_dim)")
         if context.token_bias.shape != (tokens, tokens) or context.coords.shape != (tokens, 2):
             raise ValueError("token bias/coords must have shapes [N,N]/[N,2]")
         if context.coefficients.b_matrix is not None or context.spectral_bias is not None or context.spatial_bias is not None:
             raise ValueError("token mode has no modal B matrix or modal attention biases")
         for name in ("raw_gamma", "gamma", "omega"):
-            if getattr(context.coefficients, name).shape != (batch, rows, 32):
-                raise ValueError(f"context {name} must have shape [B,K,32] (K+N rows with the complement)")
+            if getattr(context.coefficients, name).shape != (batch, rows, d//2):
+                raise ValueError(f"context {name} must have shape [B,K,d/2] (K+N rows with the complement)")
         if (self.config.spectral_cap > 0) != isinstance(context.stabilized, StabilizedWeights):
             raise ValueError("the context carries stabilized weights exactly when spectral_cap > 0")
         if self.bounded_mode != isinstance(context.bounded, BoundedWeights):
@@ -726,7 +737,7 @@ class ModalDynamics(nn.Module):
         """token 模式右端：free=Ac，linear=Psi^T(B(X)a)，interaction=self.nonlinear（Psi^T F(Y,X,a)）。
         complement="shared"：状态 [C;R]，free 的 R 行用 A_perp，linear/interaction 是 [Psi^T G; P_perp G]。"""
         self._validate_context(context)
-        if coefficients.shape[:2] != (context.eigenvalues.shape[0], self.state_rows(context)) or coefficients.shape[2] != 64:
+        if coefficients.shape[:2] != (context.eigenvalues.shape[0], self.state_rows(context)) or coefficients.shape[2] != self.config.dynamic_dim:
             raise ValueError("coefficients must match context batch and modes")
         if action.shape != (coefficients.shape[0], self.config.action_dim):
             raise ValueError("action must have shape [matching B, action_dim]")
@@ -752,7 +763,7 @@ class ModalDynamics(nn.Module):
         spatial_scores 为相对位置偏置；action_residual 为 token 空间 M [B,N,64]；nonlinear 为投影后 [B,K,64]。
         """
         self._validate_context(context)
-        if coefficients.shape[:2] != (context.eigenvalues.shape[0], self.state_rows(context)) or coefficients.shape[2] != 64:
+        if coefficients.shape[:2] != (context.eigenvalues.shape[0], self.state_rows(context)) or coefficients.shape[2] != self.config.dynamic_dim:
             raise ValueError("coefficients must match context batch and modes")
         if action.shape != (coefficients.shape[0], self.config.action_dim):
             raise ValueError("action must have shape [matching B, action_dim]")
@@ -844,7 +855,7 @@ class ModalDynamics(nn.Module):
         t_att = (routing.used.unsqueeze(-1)*value[batch_index, routing.neighbor_index]).sum(dim=-2)
         first, second = self.token_residual_net[0], self.token_residual_net[2]
         hidden = functional.silu(functional.linear(field, weights.residual_y)+functional.linear(x, weights.residual_x)
-                                 +functional.linear(action, first.weight[:, 128:], first.bias).unsqueeze(1))
+                                 +functional.linear(action, first.weight[:, 2*self.config.dynamic_dim:], first.bias).unsqueeze(1))
         t_res = functional.linear(hidden, weights.residual_out, second.bias)
         budget = self.config.expansion_budget
         forcing = (weights.gamma0+(1-weights.theta)*budget)*t_res+(weights.theta*budget)*t_att
@@ -859,9 +870,9 @@ class ModalDynamics(nn.Module):
         """BE：被限的矩阵（参数的视图）和各自的上限，顺序同 BOUNDED_MAPS（content 再接 BOUNDED_CONTENT_MAPS）。"""
         if not self.bounded_mode:
             raise ValueError("the bounded maps exist only with bounded_expansion on")
-        first = self.token_residual_net[0].weight
+        first, d = self.token_residual_net[0].weight, self.config.dynamic_dim
         c_b = math.sqrt(self.config.action_path_budget/self.config.action_norm_bound/SILU_LIPSCHITZ)
-        maps = [self.token_v.weight, first[:, :64], first[:, 64:128], self.token_residual_net[2].weight,
+        maps = [self.token_v.weight, first[:, :d], first[:, d:2*d], self.token_residual_net[2].weight,
                 self.token_b_net[0].weight, self.token_b_net[2].weight]
         caps = [BE_VALUE_CAP, BE_RESIDUAL_Y_CAP, BE_RESIDUAL_X_CAP, BE_RESIDUAL_OUT_CAP, c_b, c_b]
         if self.config.bounded_expansion == "content":
@@ -910,7 +921,7 @@ class ModalDynamics(nn.Module):
         if not self.token_mode:
             raise ValueError("the stabilized maps exist only in token mode")
         return (self.token_q.weight, self.token_k.weight, self.token_v.weight,
-                self.token_residual_net[0].weight[:, :128], self.token_residual_net[2].weight)
+                self.token_residual_net[0].weight[:, :2*self.config.dynamic_dim], self.token_residual_net[2].weight)
 
     def stabilized_weights(self) -> StabilizedWeights | None:
         """STAB：spectral_cap = c > 0 时算这次查询用的 W_bar = W · c/max(sigma_max(W), c)；c = 0 返回 None。
@@ -925,11 +936,13 @@ class ModalDynamics(nn.Module):
             return None
         maps = self.stabilized_maps()
         device = maps[0].device
+        # SCALE：零填充的形状取五个矩阵的最大行、列（第一轮宽度下就是原来的 [64,128]）
+        rows_max, columns_max = max(w.shape[0] for w in maps), max(w.shape[1] for w in maps)
         with torch.no_grad():
-            padded = torch.zeros((len(maps), 64, 128), dtype=torch.float32, device=device)
+            padded = torch.zeros((len(maps), rows_max, columns_max), dtype=torch.float32, device=device)
             for index, weight in enumerate(maps):
-                if weight.ndim != 2 or weight.shape[0] > 64 or weight.shape[1] > 128 or weight.dtype != torch.float32:
-                    raise ValueError("stabilized maps must be float32 matrices within [64,128]")
+                if weight.ndim != 2 or weight.dtype != torch.float32:
+                    raise ValueError("stabilized maps must be float32 matrices")
                 padded[index, :weight.shape[0], :weight.shape[1]] = weight
             padded = padded.to(device="cpu", dtype=torch.float64)
             if not torch.isfinite(padded).all():
@@ -946,7 +959,7 @@ class ModalDynamics(nn.Module):
             scales.append(cap/torch.clamp(sigma, min=cap))                                # sigma <= c 时恰为 1.0
         effective = [weight*scale.to(torch.float32) for weight, scale in zip(maps, scales)]
         first = self.token_residual_net[0].weight
-        residual_in = torch.cat((effective[3], first[:, 128:]), dim=1)
+        residual_in = torch.cat((effective[3], first[:, 2*self.config.dynamic_dim:]), dim=1)
         sigma, scale = torch.stack(sigmas), torch.stack([value.detach() for value in scales])
         if not torch.isfinite(sigma).all() or (sigma < 0).any() or any(not torch.isfinite(value).all() for value in effective):
             raise ValueError("stabilized weights must be finite with non-negative singular values")
@@ -970,8 +983,8 @@ class ModalDynamics(nn.Module):
             raise ValueError("lambda_perp is required with complement 'shared' when K < N and refused otherwise")
         for name, value in (("x", x), ("eigenvalues", eigenvalues), ("basis", basis)):
             _validate_model_tensor(value, self.condition_trunk[0], name)
-        if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != 64:
-            raise ValueError("x must have shape [positive B, positive N, 64]")
+        if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != self.config.dynamic_dim:
+            raise ValueError("x must have shape [positive B, positive N, dynamic_dim]")
         if eigenvalues.ndim != 2 or eigenvalues.shape[0] != x.shape[0] or not 1 <= eigenvalues.shape[1] <= x.shape[1]:
             raise ValueError("eigenvalues must have matching shape [B, 1 <= K <= N]")
         if basis.shape != (x.shape[0], x.shape[1], eigenvalues.shape[1]):
@@ -1004,13 +1017,13 @@ class ModalDynamics(nn.Module):
                                for modal, shared in zip(fields, (perp.raw_gamma, perp.gamma, perp.omega, perp.a_blocks)))
             conditioned = ConditionedCoefficients(*fields, None)
             if bounded is None:
-                b_field = self.token_b_net(x).reshape(*x.shape[:2], 64, self.config.action_dim)
+                b_field = self.token_b_net(x).reshape(*x.shape[:2], self.config.dynamic_dim, self.config.action_dim)
                 token_bias = self._token_pair_bias(coords_model)
             else:
                 # BE：B 网络两层各限 sqrt(c_B/1.1)；position 时 Q/K 不参与前向，经恒为 0 的项接进计算图（梯度恒为 0）
                 first, second = self.token_b_net[0], self.token_b_net[2]
                 b_field = functional.linear(functional.silu(functional.linear(x, bounded.b_first, first.bias)),
-                                            bounded.b_second, second.bias).reshape(*x.shape[:2], 64, self.config.action_dim)
+                                            bounded.b_second, second.bias).reshape(*x.shape[:2], self.config.dynamic_dim, self.config.action_dim)
                 token_bias = self._token_pair_bias(coords_model)
                 if self.config.bounded_expansion == "position":
                     token_bias = token_bias+0.*(self.token_q.weight.sum()+self.token_k.weight.sum())
@@ -1041,12 +1054,13 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"{name} must use a real dense device, not meta")
             if value.dtype != torch.float32 or not torch.isfinite(value).all():
                 raise ValueError(f"{name} must contain finite float32 values")
-        if coefficients.ndim != 3 or coefficients.shape[0] < 1 or coefficients.shape[1] < 1 or coefficients.shape[2] != 64:
-            raise ValueError("coefficients must have shape [positive B, positive K, 64]")
+        d = self.config.dynamic_dim
+        if coefficients.ndim != 3 or coefficients.shape[0] < 1 or coefficients.shape[1] < 1 or coefficients.shape[2] != d:
+            raise ValueError("coefficients must have shape [positive B, positive K, dynamic_dim]")
         batch, modes = coefficients.shape[:2]
-        if a_blocks.shape != (batch, modes, 32, 2, 2) or a_blocks.device != coefficients.device:
-            raise ValueError("a_blocks must have matching shape [B,K,32,2,2] and share the coefficients device")
-        result = torch.einsum("bkrpq,bkrq->bkrp", a_blocks, coefficients.reshape(batch, modes, 32, 2)).reshape(batch, modes, 64)
+        if a_blocks.shape != (batch, modes, d//2, 2, 2) or a_blocks.device != coefficients.device:
+            raise ValueError("a_blocks must have matching shape [B,K,d/2,2,2] and share the coefficients device")
+        result = torch.einsum("bkrpq,bkrq->bkrp", a_blocks, coefficients.reshape(batch, modes, d//2, 2)).reshape(batch, modes, d)
         if result.dtype != torch.float32 or not torch.isfinite(result).all():
             raise ValueError("free contribution must be finite float32")
         return result
@@ -1113,8 +1127,9 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"{name} must use a real dense device, not meta")
             if value.dtype not in (torch.float32, torch.float64) or not torch.isfinite(value).all():
                 raise ValueError(f"{name} must contain finite real float32 or float64 values")
-        if gamma.ndim != 3 or gamma.shape[0] < 1 or gamma.shape[1] < 1 or gamma.shape[2] != 32 or omega.shape != gamma.shape:
-            raise ValueError("gamma and omega must have matching shape [positive B, positive K, 32]")
+        if (gamma.ndim != 3 or gamma.shape[0] < 1 or gamma.shape[1] < 1 or gamma.shape[2] != self.config.dynamic_dim//2
+                or omega.shape != gamma.shape):
+            raise ValueError("gamma and omega must have matching shape [positive B, positive K, dynamic_dim/2]")
         if gamma.dtype != omega.dtype or gamma.device != omega.device:
             raise ValueError("gamma and omega must share dtype and device")
         if gamma.dtype == torch.float64 and gamma.device.type != "cpu":
@@ -1166,10 +1181,11 @@ class ModalDynamics(nn.Module):
         if not torch.isfinite(forcing).all():
             raise ValueError("step forcing must be finite float32")
         batch, modes = coefficients.shape[:2]
-        paired = coefficients.reshape(batch, modes, 32, 2)
-        paired_forcing = forcing.reshape(batch, modes, 32, 2)
+        d = self.config.dynamic_dim
+        paired = coefficients.reshape(batch, modes, d//2, 2)
+        paired_forcing = forcing.reshape(batch, modes, d//2, 2)
         updated = (torch.einsum("bkrpq,bkrq->bkrp", propagator.exponential, paired)
-                   +torch.einsum("bkrpq,bkrq->bkrp", propagator.forcing_integral, paired_forcing)).reshape(batch, modes, 64)
+                   +torch.einsum("bkrpq,bkrq->bkrp", propagator.forcing_integral, paired_forcing)).reshape(batch, modes, d)
         if updated.dtype != torch.float32 or not torch.isfinite(updated).all():
             raise ValueError("updated coefficients must be finite float32")
         return StepResult(updated, result, propagator)
@@ -1194,8 +1210,8 @@ class ModalDynamics(nn.Module):
         if type(collect_trace) is not bool:
             raise TypeError("collect_trace must be bool")
         _validate_model_tensor(initial, self.condition_trunk[0], "initial")
-        if initial.ndim != 3 or min(initial.shape[:2]) < 1 or initial.shape[2] != 64:
-            raise ValueError("initial must have shape [positive B, positive K,64]")
+        if initial.ndim != 3 or min(initial.shape[:2]) < 1 or initial.shape[2] != self.config.dynamic_dim:
+            raise ValueError("initial must have shape [positive B, positive K, dynamic_dim]")
         self._validate_context(context)
         if initial.shape[:2] != (context.eigenvalues.shape[0], self.state_rows(context)):
             raise ValueError("initial must match context batch and modes")
@@ -1446,8 +1462,8 @@ class ModalDynamics(nn.Module):
         固定均值反向 dX=J/N；参数跨网格共享不保证空间重采样一致。
         """
         _validate_model_tensor(x, self.condition_trunk[0], "x")
-        if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != 64:
-            raise ValueError("x must have shape [positive B, positive N, 64]")
+        if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != self.config.dynamic_dim:
+            raise ValueError("x must have shape [positive B, positive N, dynamic_dim]")
         pooled = x.mean(dim=1)
         if pooled.dtype != torch.float32 or not torch.isfinite(pooled).all():
             raise ValueError("pooled context must be finite float32")
@@ -1463,8 +1479,8 @@ class ModalDynamics(nn.Module):
         _validate_model_tensor(pooled, self.condition_trunk[0], "pooled")
         if eigenvalues.ndim != 2 or eigenvalues.shape[0] < 1 or eigenvalues.shape[1] < 1:
             raise ValueError("eigenvalues must have shape [positive B, positive K]")
-        if pooled.ndim != 2 or pooled.shape != (eigenvalues.shape[0], 64):
-            raise ValueError("pooled must have shape [matching B, 64]")
+        if pooled.ndim != 2 or pooled.shape != (eigenvalues.shape[0], self.config.dynamic_dim):
+            raise ValueError("pooled must have shape [matching B, dynamic_dim]")
         if eigenvalues.requires_grad:
             raise ValueError("eigenvalues must be constants without gradients from C04")
         # 仅沿模态轴复用本样本上下文，不混合batch或引入模态编号。

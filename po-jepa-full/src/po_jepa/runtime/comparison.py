@@ -925,9 +925,9 @@ def latent_flow(model, raw, controls, duration, grid):
     complement = query.initial_coefficients.shape[1] > spectrum.basis.shape[2]
     def flow(x):
         from po_jepa.spectral import modal_analysis, modal_synthesis
-        initial = modal_analysis(x, spectrum.basis)
+        initial = modal_analysis(x, spectrum.basis, model.dynamic_dim)
         if complement:
-            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis)), dim=1)
+            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, model.dynamic_dim)), dim=1)
             context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, spectrum.complement_eigenvalue)
         else:
             context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)

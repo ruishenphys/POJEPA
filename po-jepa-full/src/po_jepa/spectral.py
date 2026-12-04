@@ -310,7 +310,7 @@ class GraphSpectrum(nn.Module):
         return self.lowest_eigenpairs(laplacian, k=k, model_device=model_device)
 
 
-def _validate_modal_tensors(values: Tensor, basis: Tensor) -> None:
+def _validate_modal_tensors(values: Tensor, basis: Tensor, width: int = 64) -> None:
     """核同设备 float32 模态张量：正 B/N、1<=K<=N、特征宽 64。
 
     允许非连续视图；Psi 必须无梯度，误传直接报错，不额外 detach、QR 或求谱。
@@ -328,21 +328,22 @@ def _validate_modal_tensors(values: Tensor, basis: Tensor) -> None:
             raise ValueError(f"{name} must contain finite values")
     if values.device != basis.device:
         raise ValueError("values and basis must be on the same device")
-    if values.shape[0] != basis.shape[0] or values.shape[2] != 64:
-        raise ValueError("batch must match exactly and feature width must be 64")
+    if values.shape[0] != basis.shape[0] or values.shape[2] != width:
+        # SCALE：特征宽默认第一轮的 64；规模档位下由模型传入它的 dynamic_dim
+        raise ValueError(f"batch must match exactly and feature width must be {width}")
     if basis.shape[2] > basis.shape[1]:
         raise ValueError("basis must satisfy 1 <= K <= N")
     if basis.requires_grad:
         raise ValueError("basis must be the stop-gradient C04 model constant")
 
 
-def modal_analysis(x: Tensor, basis: Tensor) -> Tensor:
+def modal_analysis(x: Tensor, basis: Tensor, width: int = 64) -> Tensor:
     """式7：C=Psi^T X，X [B,N,64]、Psi [B,N,K]→C [B,K,64]。
 
     同设备 float32 无量纲特征，不加面积/度权或 sqrt(N)。Psi 无梯度，
     X/P_in 保留梯度；固定 Psi 时 dX=Psi G。K<N 为子空间投影，一般有损。
     """
-    _validate_modal_tensors(x, basis)
+    _validate_modal_tensors(x, basis, width)
     if x.shape[1] != basis.shape[1]:
         raise ValueError("analysis requires matching spatial N axes")
     coefficients = torch.bmm(basis.transpose(1, 2), x)
@@ -351,13 +352,13 @@ def modal_analysis(x: Tensor, basis: Tensor) -> Tensor:
     return coefficients
 
 
-def modal_synthesis(coefficients: Tensor, basis: Tensor) -> Tensor:
+def modal_synthesis(coefficients: Tensor, basis: Tensor, width: int = 64) -> Tensor:
     """图1：X_hat=Psi C，C [B,K,64]、Psi [B,N,K]→[B,N,64]。
 
     同设备 float32，无面积权、归一化、偏置或残差。Psi 无梯度，C 正常
     反传，dC=Psi^T H；与分析组合为 Psi Psi^T X，不保证投影读出互逆。
     """
-    _validate_modal_tensors(coefficients, basis)
+    _validate_modal_tensors(coefficients, basis, width)
     if coefficients.shape[1] != basis.shape[2]:
         raise ValueError("synthesis requires matching modal K axes")
     field = torch.bmm(basis, coefficients)

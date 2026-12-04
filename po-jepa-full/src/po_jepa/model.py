@@ -74,8 +74,9 @@ class ProjectionConfig:
             raise ValueError("readout_init 'zero' requires the residual readout (a zero direct readout predicts 0)")
         if type(self.encoder_dim) is not int or self.encoder_dim <= 0:
             raise ValueError("encoder_dim must be a positive integer")
-        if type(self.dynamic_dim) is not int or self.dynamic_dim != 64:
-            raise ValueError("dynamic_dim must be the fixed first-round width 64")
+        if type(self.dynamic_dim) is not int or self.dynamic_dim <= 0 or self.dynamic_dim % 2:
+            # SCALE：第一轮固定 64；规模档位（runtime.scale）可换成别的偶数宽度，POJEPA 构造时核它和动力学的 dynamic_dim 相同
+            raise ValueError("dynamic_dim must be a positive even integer (64 in the first-round protocol)")
         if self.readout_inverse != "off" and self.encoder_dim < self.dynamic_dim:
             raise ValueError("readout_inverse needs encoder_dim >= dynamic_dim (W_in W_out = I needs a full-row-rank W_in)")
 
@@ -343,6 +344,10 @@ class POJEPA(nn.Module):
                 projection.readout != "residual" or projection.readout_inverse == "off"):
             # BE（dynamics.py 模块说明）：设计只覆盖残差读出加读入读出互逆（重启 X_1 = Y_τ，推论 1、2）
             raise ValueError("bounded_expansion needs the residual readout with the readout inverse (readout_inverse a or b)")
+        dynamics_width = getattr(getattr(dynamics, "config", None), "dynamic_dim", projection.dynamic_dim)
+        if dynamics_width != projection.dynamic_dim:
+            # SCALE：读入读出的宽度和动力学状态的宽度必须相同（第一轮两边都是 64）
+            raise ValueError(f"projection dynamic_dim {projection.dynamic_dim} differs from the dynamics dynamic_dim {dynamics_width}")
         self.spectrum = spectrum
         self.dynamics = dynamics
         self.integrator = integrator
@@ -436,12 +441,12 @@ class POJEPA(nn.Module):
         # 07 §2.1：建图、规范化、求谱由 spectrum_for 按 v7 原顺序一次做完，所以 N<K 的检查提到它前面。
         spectrum = self.spectrum.spectrum_for(raw_z if graph.affinity_source == "encoder" else x, grid,
                                               k=modes, model_device=x.device)
-        initial = modal_analysis(x, spectrum.basis)
+        initial = modal_analysis(x, spectrum.basis, self.dynamic_dim)
         if complement:
             if spectrum.complement_eigenvalue is None:
                 raise ValueError("complement 'shared' needs lambda_perp from the graph spectrum (fixed Fourier has none)")
             # C3：R0 = P_perp X = X - Psi Psi^T X，接在 C0 后面；Y0 = Psi C0 + R0 = X
-            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis)), dim=1)
+            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, self.dynamic_dim)), dim=1)
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords,
                                                     spectrum.complement_eigenvalue)
         else:
@@ -452,7 +457,7 @@ class POJEPA(nn.Module):
         """积分状态→token 场 [B,N,64]：现模型 Psi C；complement="shared" 时 Psi C + R（R 是状态的后 N 行）。"""
         modes = query.spectrum.basis.shape[2]
         complement = self.dynamics.complement_mode and query.spectrum.basis.shape[1] > modes
-        field = modal_synthesis(state[:, :modes] if complement else state, query.spectrum.basis)
+        field = modal_synthesis(state[:, :modes] if complement else state, query.spectrum.basis, self.dynamic_dim)
         return field+state[:, modes:] if complement else field
 
     def integrate_internal_continuation(
