@@ -1,0 +1,13 @@
+# DATA8K：8000 条扩训练集和阶梯的数据量对照（2026-12-04）
+
+起因：Jerry 12-04 22:05 UTC 担心参数放大后每个场景 2000 条不够，22:07 同意在规模阶梯里加一条数据量对照，并说以后可能每个场景都要 8000 条。
+
+1. **数据集定义**（`src/po_jepa/datasets.py`）：`COUNTS` 加 8000，`EXTENDED = {8000: 2000}`。8000 条 = 2000 条的数据集原样（编号 0…1999，划分不变：训练 0…1599、验证 1600…1799、测试 1800…1999）+ 只进训练段的 2000…7999。训练段 7600 条（`IdRanges`，tuple 子类，`in` 按区间判断）；`validation_ids`、`test_start_ticks`、`donor_id` 和 2000 条逐个相同，所以两边在同一批验证、测试窗口上比。每条轨迹的随机流只由系统和编号决定（`simulation.seed_entropy`），前 2000 条的物理、动作、画面和 2000 条逐位相同。其余条数的行为不变。
+2. **训练抽样**（`runtime/learning.py`、`runtime/checks.py` 的 `make_query_sequence`）：先在 [0, train) 抽下标再用 `DatasetSpec.train_id` 换成编号；普通数据集 `train_id` 是恒等，抽样序列逐位不变（测试对照旧写法）。σ_z 标定的取样同样换成编号。
+3. **标定**：`checks.v7_calibration_path` 按 `calibration_tag` 取文件，8000 条读 2000 条的那份（同一组 σ_z、λ，只有训练数据不同）；`run.py calibrate`、补跑标定在 8000 条上直接拒绝，`workflow.write_v7_calibration`、`calibrate_weights` 再拦一次，不会把 8000 条上量的值写进 2000 条的文件。
+4. **打开文件数**（`run.py`）：缓存按轨迹内存映射、每条占一个文件描述符（`cache._VERIFIED_CACHE` 留着它），7600 条训练轨迹约 7700 个。`--trajectories 8000` 时把软上限提到 16384（不超过硬上限），做不到就开训前报错并给出 `ulimit -n`。
+5. **特征复用**（`tools/encode_v7.py reuse`）：前 2000 条从本机 2000 条的特征硬链接（跨文件系统时复制并核 SHA），链接前核源缓存（完成标记、manifest、特征和状态的 SHA、条数、划分、真实编码器）并在 CPU 上重新仿真渲染这一条，逐帧画面 SHA、隐藏状态、下达动作、随机种子都要和源 manifest 逐位相同；新 manifest 只把 `dataset_count` 改成 8000、加 `reused_from`，编码记录原样保留。扩训练集的 `encode` 只编 2000 以后的编号；`finalize` 核前 2000 条都有 `reused_from`、来自同一份源，新编号都没有，report 记 `reused_from`。只接 33 帧单帧编码的主实验缓存。
+6. **任务表**（`tools/make_small_validation_jobs.py --stage scale-data --scales 30m [--scenes <场景>]`）：30m 档 `po_jepa_full`、`matched_transformer` 各一条 8000 条训练，命令除条数、特征目录、结果根（`…-s30m-n8000`）外和 2000 条的同档命令逐字相同；段 A 复用和编码、B 汇总编码、D 训练、E 汇总、F 状态消融和读入子空间。选 30m：参数最多、最容易背训练集；TF 也加，因为阶梯读的是“我们减 TF”。运行包 `SCALE_LADDER_RUNBOOK.md` §8（含事先读法），`GPU_TASKS.md` §8o。
+7. 同时把运行包改成按场景分机器（导师跑 VdP 四档、另一台跑 DW 四档）、加 §5b 两个评测工具，和 12-04 发出的两份任务单一致。
+
+新测试 `tests/test_data8k.py`。只在 CPU 上验证；没编过真实的 8000 条，没上 GPU。
