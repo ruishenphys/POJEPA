@@ -739,26 +739,29 @@ def scale_lines(tiers, scenes, seeds=(SEED,)):
         raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
     tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))     # 大档在前：最长的先占卡
     n, updates = SCALE_TRAINING["n"], SCALE_TRAINING["updates"]
-    lines = [f"# 规模阶梯（Jerry 2026-12-04 定，训练量放大）：档位 {'、'.join(tiers)}，场景 {'、'.join(scenes)}，种子 "
-             f"{'、'.join(map(str, seeds))}；{n} 条 × {updates} 步、微批 32；主结构 K16c + 读入读出互逆 b + 限放大结构 be（带画图部分）"
-             "的 po_jepa_full，和同规模 TF（matched_transformer，参数差在 1% 以内）。",
-             "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-             f"# 前提：特征 {FEATURES}/<场景>-{n}（2000 条，三个划分都在）。各档能并行几条先用 tools/parallel_test.py 测（运行包第 3 步）。"]
+    # 这份任务文件给导师（Tomas）的集群用，注释写英文
+    lines = [f"# Scale ladder (decided 2026-12-04, more training): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
+             f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Main structure (K16c + read-in/read-out "
+             "inverse b + bounded expansion be, with the painter) as po_jepa_full, against the same-scale Transformer "
+             "(matched_transformer, parameter counts within 1%).",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on.",
+             f"# Needs the features {FEATURES}/<scene>-{n} (2000 trajectories, all three splits). Measure how many jobs fit on one card "
+             "with tools/parallel_test.py first (SCALE_LADDER_RUNBOOK.md step 4)."]
     for tier in tiers:
         root, flags = scale_root(tier), scale_flags(tier)
-        lines.append(f"# ===== S{tier}-C 标定和检查（GPU，{len(scenes)+1} 条）：档位 {tier} 在 {len(scenes)} 个场景上重标 σ_z、λ_t、λ_s，"
-                     "TF 不用 λ 但读同一份标定文件 =====")
+        lines.append(f"# ===== S{tier}-C calibration and check (GPU, {len(scenes)+1} commands): tier {tier} recalibrates sigma_z, "
+                     f"lambda_t, lambda_s on {len(scenes)} scenes; the Transformer reads the same calibration file =====")
         for sc in scenes:
             lines.append(f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
                          f"--device cuda:0 --output {root}/calibrate/{sc}")
         lines.append(f"python run.py check {ds(scenes[0], n)} --updates {updates} {flags} --features-root {feats(scenes[0], n)} "
                      f"--device cuda:0 --output {root}/check-{scenes[0]}")
         jobs = [(sc, seed, c) for c in SCALE_CONDITIONS for sc in scenes for seed in seeds]
-        lines.append(f"# ===== S{tier}-D 训练+评测（GPU，{len(jobs)} 条，互不依赖；po_jepa_full 在前）=====")
+        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first) =====")
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
         tag = "-".join(scenes)
-        lines.append(f"# ===== S{tier}-E 汇总（CPU，1 条）=====")
+        lines.append(f"# ===== S{tier}-E summary (CPU, 1 command) =====")
         lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
     return lines
 

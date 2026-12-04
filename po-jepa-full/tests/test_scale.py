@@ -308,6 +308,9 @@ def test_scale_table_tool_agrees(monkeypatch):
             total, feedforward, tf_total)
         assert table[scale]["relative_difference"] < .01 and table[scale]["painter_share"] > .85
     assert "| 10m | 10,032,069 |" in tool.markdown(list(table.values()))
+    runbook = (ROOT/"SCALE_LADDER_RUNBOOK.md").read_text(encoding="utf-8")                  # 运行包里的表由工具生成，不手抄
+    block = runbook.split("<!-- scale_table:begin -->\n")[1].split("\n<!-- scale_table:end -->")[0]
+    assert block == tool.markdown(list(table.values()), english=True)
 
 
 # ---------- 4. 入口、标签、任务表 ----------

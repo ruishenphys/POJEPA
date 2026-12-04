@@ -2,6 +2,7 @@
 
   python tools/scale_table.py                 # Markdown 表（运行包、任务单里的参数数都由它生成，不手抄）
   python tools/scale_table.py --json          # 同样的内容，JSON
+  python tools/scale_table.py --english       # 英文表头（SCALE_LADDER_RUNBOOK.md 里那张表，测试核对逐字相同）
 
 主结构是 K16c + 读入读出互逆 b + 限放大结构 be（带画图部分）；TF 按 comparison.choose_architecture 的同一条规则（三个预登记前馈候选里
 取参数差最小的，必须在 1% 以内）。只构造模型、不读数据、不训练，几秒钟。base 行是现在的 22.8 万规模（不设 --scale 时的协议）。
@@ -46,7 +47,18 @@ def rows():
     return out
 
 
-def markdown(table) -> str:
+def markdown(table, english=False) -> str:
+    if english:
+        lines = ["| Tier | Ours (PO) total | dynamics / read-in / read-out bias / painter | painter share | latent width "
+                 "| painter width×layers (heads, ff) | same-scale TF width×layers (heads, ff) | TF total | difference |",
+                 "|---|---|---|---|---|---|---|---|---|"]
+        for r in table:
+            m, p, t = r["po_modules"], r["painter"], r["transformer"]
+            lines.append(f"| {r['scale']} | {r['po_parameters']:,} | {m['dynamics']:,} / {m['p_in']:,} / {m['p_out']:,} / {m['painter']:,} "
+                         f"| {r['painter_share']:.1%} | {r['dynamic_dim']} | {p['width']}×{p['layers']} ({p['heads']}, {p['feedforward']}) "
+                         f"| {t['width']}×{t['layers']} ({t['heads']}, {t['feedforward']}) | {r['transformer_parameters']:,} "
+                         f"| {r['relative_difference']:.2%} |")
+        return "\n".join(lines)
     lines = ["| 档位 | 我们（PO）总参数 | 动力学 / 读入 / 读出偏置 / 画图部分 | 画图部分占比 | 潜在宽 | 画图部分 宽×层（头，前馈） "
              "| 同规模 TF 宽×层（头，前馈） | TF 参数 | 差 |", "|---|---|---|---|---|---|---|---|---|"]
     for r in table:
@@ -61,9 +73,10 @@ def markdown(table) -> str:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--english", action="store_true")
     a = p.parse_args(argv)
     table = rows()
-    sys.stdout.write((json.dumps(table, ensure_ascii=False, indent=1) if a.json else markdown(table))+"\n")
+    sys.stdout.write((json.dumps(table, ensure_ascii=False, indent=1) if a.json else markdown(table, a.english))+"\n")
     return 0 if all(r["matched"] for r in table) else 1
 
 
