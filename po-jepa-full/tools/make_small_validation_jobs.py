@@ -713,6 +713,9 @@ def supp_lines(batches, caps):
 SCALE_TIERS = ("1m", "3m", "10m", "30m")
 SCALE_SCENES = ("van_der_pol", "double_well")
 SCALE_CONDITIONS = ("po_jepa_full", "matched_transformer")
+# Jerry 12-04 20:06 UTC 卡上定（排查清单 N1 甲）：1m 档在 VdP、DW 各加 1 条 po_jepa_no_consistency（同一变体、同一结果根、同一份标定），
+# 用来分清阶梯上如果输给 TF，是结构上限低还是一致性拖了画图部分。每个场景只加 1 条：用本次任务文件的第一个种子。其余档位、条目不变。
+SCALE_NO_CONSISTENCY = dict(tiers=("1m",), scenes=("van_der_pol", "double_well"))
 SCALE_OUT = "../../results-scale-ladder"
 SCALE_TRAINING = dict(n=2000, updates=20000)
 
@@ -760,7 +763,12 @@ def scale_lines(tiers, scenes, seeds=(SEED,)):
         lines.append(f"python run.py check {ds(scenes[0], n)} --updates {updates} {flags} --features-root {feats(scenes[0], n)} "
                      f"--device cuda:0 --output {root}/check-{scenes[0]}")
         jobs = [(sc, seed, c) for c in SCALE_CONDITIONS for sc in scenes for seed in seeds]
-        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first) =====")
+        if tier in SCALE_NO_CONSISTENCY["tiers"]:
+            jobs += [(sc, seeds[0], "po_jepa_no_consistency") for sc in scenes if sc in SCALE_NO_CONSISTENCY["scenes"]]
+        extra = sum(c == "po_jepa_no_consistency" for _, _, c in jobs)
+        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first"
+                     + (f"; the last {extra} are the no-consistency control po_jepa_no_consistency, same calibration" if extra else "")
+                     + ") =====")
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
         tag = "-".join(scenes)

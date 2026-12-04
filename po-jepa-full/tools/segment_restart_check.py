@@ -441,7 +441,7 @@ def main(argv=None):
     if a.output.exists():
         raise SystemExit(f"{a.output} exists, not overwriting")
     import torch
-    from po_jepa import datasets, protocols, systems
+    from po_jepa import datasets, protocols, spectral_backends, systems
     from po_jepa.runtime import cache, data, v7jobs
 
     base = datasets.active()
@@ -490,6 +490,7 @@ def main(argv=None):
                                    gap="theory norm of (segmented prediction - direct:T)",
                                    eta="theory norm of Phi_b(z*(t_{i-1})) - z*(t_i), segment i of length b started from the true feature, s from Z_0",
                                    restart_state="||P_in(Z_1) - Y_tau|| / max(||Y_tau - Y_0||, 1e-30) after the first Phi_b (latent fields, L2); undefined when the state does not move (then 0 or about 1e30 x numerator)"),
+                  spectral_fallbacks=spectral_backends.fallback_counts(model),
                   means=means, quantiles=spread, rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     a.output.parent.mkdir(parents=True, exist_ok=True)

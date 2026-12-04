@@ -524,6 +524,7 @@ def main(argv=None):
         if counts["execution"]:
             problems.append(f"{counts['execution']} execution errors on {split} (not confirmed as numerical divergence); first: "
                             f"{first['type']} at trajectory {first['trajectory_id']} {first['route']} {first['at']}: {first['message'][:200]}")
+    from po_jepa import spectral_backends
     best = record["best"]
     report = dict(kind="beyond_horizon", status="failed" if problems else "passed", problems=problems,
                   dataset=base.tag, condition=condition, seed=job["seed"], updates=job["updates"], job_dir=str(job_dir),
@@ -534,6 +535,7 @@ def main(argv=None):
                   definitions=definitions(a.routes, a.splits), counts={s: len(r) for s, r in rows.items()} | dict(limit=a.limit),
                   equivalence=dict(stats=stats, mismatches=mismatches[:50], mismatch_count=len(mismatches)),
                   failures=failures,
+                  spectral_fallbacks=spectral_backends.fallback_counts(model),
                   means={s: means(r, a.routes) for s, r in rows.items()}, rows=rows, device=str(device),
                   seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False)
     a.output.parent.mkdir(parents=True, exist_ok=True)

@@ -6,6 +6,7 @@ CPU float64 构图/求谱并停止整个谱分支梯度，X 的其他预测路�
 
 from dataclasses import dataclass
 import math
+import warnings
 
 import torch
 from torch import Tensor, nn
@@ -119,6 +120,10 @@ class GraphSpectrum(nn.Module):
 
     eig_backend: str = "cpu_batched"
     eig_threads: int | None = None
+    # FIX（N8）：lowest_eigenpairs 走求解失败兜底的次数和其中真正换了求解器的样本数（普通属性，不进 state_dict；
+    # 实例第一次兜底时才写实例属性，类上的 0 是读数的默认值）。评测工具读它写进报告。
+    eigh_fallbacks: int = 0
+    eigh_fallback_samples: int = 0
 
     def __init__(self, config: GraphConfig) -> None:
         """专属 CPU double 正态→薄 QR→符号规范→float32 Q。
@@ -265,12 +270,28 @@ class GraphSpectrum(nn.Module):
             model_device = torch.device("cuda", index)
         with torch.no_grad():
             matrix = laplacian.detach()
-            if self.eig_backend == "cpu_batched":   # v7 原来那一行（默认）
-                values, vectors = torch.linalg.eigh(matrix, UPLO="L")
-            else:                                   # 09 §6.3 求谱后端（S08b）
+            try:
+                if self.eig_backend == "cpu_batched":   # v7 原来那一行（默认）
+                    values, vectors = torch.linalg.eigh(matrix, UPLO="L")
+                else:                                   # 09 §6.3 求谱后端（S08b）
+                    from . import spectral_backends
+                    values, vectors = spectral_backends.eigh(matrix, self.eig_backend, threads=self.eig_threads,
+                                                             device=model_device)
+            except torch.linalg.LinAlgError as error:
+                # FIX（排查清单 N8）：eigh 抛 LinAlgError 才到这里（CPU 上是不收敛，原来整条评测在这里崩）；逐样本换求解器
+                # 重算，结果要过兜底的数值质量门槛（残差、正交、升序），之后的检查一条不少。次数记在实例上（普通属性，不进 state_dict），并发一条 RuntimeWarning。
                 from . import spectral_backends
-                values, vectors = spectral_backends.eigh(matrix, self.eig_backend, threads=self.eig_threads,
-                                                         device=model_device)
+                values, vectors, solvers, quality = spectral_backends.eigh_fallback(matrix, error)
+                replaced = sum(s != "torch_syevd" for s in solvers)
+                self.eigh_fallbacks = getattr(self, "eigh_fallbacks", 0)+1
+                self.eigh_fallback_samples = getattr(self, "eigh_fallback_samples", 0)+replaced
+                for key in ("max_residual", "max_orthogonality"):
+                    name = "eigh_fallback_"+key
+                    old = getattr(self, name, None)
+                    setattr(self, name, quality[key] if old is None else max(old, quality[key]))
+                warnings.warn(f"graph spectrum: batched eigh failed ({error}); recomputed per sample, "
+                              f"{replaced} of {len(solvers)} with {sorted(set(solvers)-{'torch_syevd'})}",
+                              RuntimeWarning, stacklevel=2)
             if not torch.isfinite(values).all() or not torch.isfinite(vectors).all():
                 raise ValueError("eigensolver must return finite eigenpairs")
             if torch.any(values < -atol) or torch.any(values > 2+atol+2*rtol):

@@ -383,7 +383,20 @@ def test_scale_ladder_job_file(tmp_path):
                 arg(a, "--spectral-cap"), arg(a, "--damping-floor"), arg(a, "--segment-truth")) == ("be", "b", "shared", "16", "none", "0", "0")
         assert arg(a, "--features-root") == f"../../features-v7/{arg(a, '--system')}-2000"
     runs = [(arg(a, "--scale"), arg(a, "--system"), arg(a, "--condition")) for a in python if a[2] == "run"]
-    assert runs == [(t, s, c) for t in ("30m", "1m") for c in ("po_jepa_full", "matched_transformer") for s in ("van_der_pol", "double_well")]
+    base_runs = lambda t: [(t, s, c) for c in ("po_jepa_full", "matched_transformer") for s in ("van_der_pol", "double_well")]
+    # Jerry 12-04 20:06 UTC（排查清单 N1 甲）：只有 1m 档在 VdP、DW 各加 1 条无一致性对照，排在最后
+    assert runs == [*base_runs("30m"), *base_runs("1m"), ("1m", "van_der_pol", "po_jepa_no_consistency"),
+                    ("1m", "double_well", "po_jepa_no_consistency")]
+    assert jobs.SCALE_NO_CONSISTENCY == dict(tiers=("1m",), scenes=("van_der_pol", "double_well"))
+    assert not any(arg(a, "--condition") == "po_jepa_no_consistency" for t in ("3m", "10m", "30m")
+                   for a in runs_of(jobs.job_lines("scale-ladder", scales=(t,))) if a[2] == "run")
+    # 多种子时也只加一条（第一个种子）；场景里没有 VdP/DW 的（只补 AD）不加
+    two = [a for a in runs_of(jobs.job_lines("scale-ladder", scales=("1m",), seeds=(1703, 1704))) if a[2] == "run"]
+    assert [(arg(a, "--system"), arg(a, "--seed")) for a in two if arg(a, "--condition") == "po_jepa_no_consistency"] == [
+        ("van_der_pol", "1703"), ("double_well", "1703")]
+    assert not any(arg(a, "--condition") == "po_jepa_no_consistency"
+                   for a in runs_of(jobs.job_lines("scale-ladder", scales=("1m",), scenes=("advection_diffusion",))))
+    assert any("the last 2 are the no-consistency control" in l for l in lines if l.startswith("# ===== S1m-D"))
     assert sum(a[2] == "calibrate" for a in python) == 4 and sum(a[2] == "check" for a in python) == 2
     ad = jobs.job_lines("scale-ladder", scales=("10m",), scenes=("advection_diffusion",))
     assert {arg(a, "--system") for a in runs_of(ad)} == {"advection_diffusion"}

@@ -8,6 +8,7 @@ The question: does our model (PO-JEPA) gain on a plain Transformer of the same s
 
 - `po_jepa_full`: the current main structure (16 graph modes + kept complement `K16c`, read-in/read-out inverse `b`, bounded expansion `be` with the cross-token painter). Most added parameters go into the painter (the network that paints the predicted latent state back into the 1,408-dimensional V-JEPA 2 features).
 - `matched_transformer`: a standard Transformer predictor whose depth and width follow the painter; its feed-forward width is picked from three preregistered candidates by the usual rule (smallest parameter difference, which must be under 1%).
+- `po_jepa_no_consistency` (tier `1m` only, one line per scene, added 2026-12-04 20:06 UTC by Jerry): the same model as `po_jepa_full` trained without the two consistency losses, same calibration file and result folder. It is a control: if `po_jepa_full` loses to the Transformer, it shows whether the consistency losses (which now act mostly on the painter) are what holds it back. The Transformer has no consistency loss.
 
 Fixed for every line: seed 1703, 2,000 trajectories per scene, **20,000 updates with microbatch 32** (16× the windows of the earlier 10,000-update schedule; warm-up, decay, validation interval, early check and early stopping all stretched ×2, learning rate and gradient clipping unchanged). Scenes: `van_der_pol` and `double_well` now; `advection_diffusion` later, only when Jerry asks.
 
@@ -25,12 +26,13 @@ Parameter counts, computed from the code (`python tools/scale_table.py --english
 
 `base` is the current small-validation size and is not part of the ladder. The configuration of every tier is `po-jepa-full/configs/train/scale.yaml`.
 
-Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary. Early stopping can end a training at update 10,000 at the earliest (when the best validation was 4 or more validations earlier). In all: **16 trainings** for the 4 tiers on two scenes.
+Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary; tier `1m` has 2 more trainings (the no-consistency control on both scenes), 6 in all. Early stopping can end a training at update 10,000 at the earliest (when the best validation was 4 or more validations earlier). In all: **18 trainings** for the 4 tiers on two scenes.
 
 | | GPU time *(est.)*, not measured |
 |---|---|
 | One 30m or 10m `po_jepa_full` training alone on a card | 15–25 hours |
-| All 16 trainings (VdP + DW) | 140–200 GPU-hours |
+| All 16 main trainings (VdP + DW) | 140–200 GPU-hours |
+| The 2 `1m` no-consistency controls | about 5–15 GPU-hours more *(est.)* |
 | Wall clock on 4 cards with several jobs per card | about 1 day |
 | Wall clock on 2 cards | about 2–3 days |
 | `advection_diffusion` later (8 more trainings) | about half of the above |
@@ -45,6 +47,10 @@ Written down before any result exists, so the reading cannot be adjusted to the 
 - **Still rising, no saturation.** If a model's best validation is its last one and the last 4 validations were still improving, that tier is recorded as "not trained enough" and is not used to call saturation.
 - **Diverged or flat, not saturation.** A training that diverges or whose validation score barely moves is recorded as a learning-rate problem, not as saturation or a loss. It is rerun once at one third of the learning rate (1e-3 / 3); that rerun comes as a separate job file from Jerry and is not part of this package.
 - **Difference over training, from the existing records.** For every tier, ours − TF is also read against the update count from the validation records both models already write every 1,000 updates (`report.json`), with no extra training. If the sign changes with the number of updates, the result is written as "depends on training amount", and the formal training then uses at least the ladder's training amount.
+
+- **The no-consistency control (tier `1m`).** `po_jepa_no_consistency` − `po_jepa_full` is read with the same 2-point rule. If the full model loses to the Transformer by 2 points or more and the control is 2 points or more better than the full model, the result is written as "the consistency losses hold the model back at this size", not as a limit of the structure; if the control is not better, the loss stays a loss of the structure. With one seed and one tier this is an indication for the formal training, not a conclusion.
+- **Consistency too strong.** The weights of the two consistency losses are calibrated once, early, when the painter is still near zero. For every `po_jepa_full` line, the median of the measured consistency share after the warm-up (`consistency_monitor.median_share` in `report.json`, per term: weighted consistency gradient / JEPA gradient) is compared with the calibration target (`consistency_monitor.rho`). A median above 3 × rho for either term is recorded as "consistency too strong" and read together with the no-consistency control; the existing early check only catches "too weak".
+- **Beyond the training durations, only stitched predictions.** Training durations go up to 8 cycles. The painter takes the duration τ as an input and its gates are 1 − exp(−rτ), so a direct prediction past 8 cycles extrapolates in τ. For models with the painter, results past 8 cycles are reported only as stitched (segmented) predictions; direct predictions past 8 cycles are marked "extrapolation" and not used in comparisons.
 
 This is why step 6 sends back the full result folders (validation records included) and why the checkpoints stay on disk.
 
@@ -103,7 +109,7 @@ done
 cd $WORK/full-model/po-jepa-full
 for t in 30m 10m 3m 1m; do                   # machine A: 30m 10m; machine B: 3m 1m
   python tools/make_small_validation_jobs.py --stage scale-ladder --scales $t > jobs-scale-$t.txt
-  grep -c '^python' jobs-scale-$t.txt        # must print 8
+  grep -c '^python' jobs-scale-$t.txt        # must print 8 (10 for 1m: two no-consistency controls)
 done
 python tools/run_jobs.py jobs-scale-30m.txt --gpus 0,1 --only S30m-C,S30m-C2   # calibration (300 updates + 32 gradient batches per scene), then the check: ~10–60 min (est.)
 python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C,S10m-C2   # same for each tier this machine runs

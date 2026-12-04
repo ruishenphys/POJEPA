@@ -548,6 +548,7 @@ def test_tool_writes_report_and_checks_equivalence(job, features, real, monkeypa
     assert set(r["means"]["validation"]) == set(bh.value_names(("unit", "direct")))
     assert r["definitions"]["routes"] == ["unit", "direct"] and set(r["evaluation_source_sha256"]) == set(bh.EVALUATION_SOURCES)
     assert r["scientific_conclusions_verified"] is False and not (tmp/"out.json.partial").exists()
+    assert r["spectral_fallbacks"] is None                       # FIX (N8): no graph spectrum in this toy model
     with pytest.raises(SystemExit, match="exists"):
         _main(tmp, features)
     monkeypatch.setattr(d4, "reference_rows", lambda job_dir, condition: {

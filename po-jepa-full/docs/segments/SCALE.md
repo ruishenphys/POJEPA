@@ -1,6 +1,6 @@
 # SCALE1：主结构和同规模 TF 的参数规模档位（规模阶梯 1M / 3M / 10M / 30M）
 
-分支 `seg/SCALE-scale-ladder`，头 95574ce，接在画图部分 PAINT1（d9f7e34，底座 full-model 75c84ed）之后 4 个提交。方案在项目文件夹 `unified-plan/painter/2026-12-04_painter-plan.md` §4。这段代码会影响正式实验数值（宽度、参数匹配、训练日程），请按数学和实现正确性审。
+分支 `seg/SCALE-scale-ladder`，合入头 1b34c13（PR #38，合并提交 f6ce7ad；送审时的头是 95574ce，修 Codex 意见并 rebase 到 7719255 后为 1b34c13），接在画图部分 PAINT1 之后。方案在项目文件夹 `unified-plan/painter/2026-12-04_painter-plan.md` §4。这段代码会影响正式实验数值（宽度、参数匹配、训练日程），请按数学和实现正确性审。
 
 ## 改了什么
 
@@ -19,7 +19,7 @@
 3. 重启恒等和零时长恒等在 d = 128 上照旧（测试核了）；STAB 零填充按五个矩阵的最大行列，零填充不改奇异值，对吗？
 4. `checks.load_protocol` 里档位合并的顺序（BE 合并之后再合档位）、`build_full_model` 传 `painter_spec`、`training._model_config` 记 `model.painter_spec`、检查点读回时（包括 `runtime/addon/v7load.py`、评测工具）是否按同一档位重建模型；不同档位的检查点会不会被错读成别的档位而不报错？
 5. TF 参数匹配：档位下 TF 的宽、头、层取 scale.yaml，其余（编码宽、动作维、dropout、残差读出）取 comparison.yaml；“参数差 < 1%”的判定和预登记记录对吗？base 下 TF 选择逐位不变？
-6. 20000 日程：早停 min_updates 10000、patience 4、验证间隔 1000 → 最早第 14000 步停；学习率不随微批放大是否会让大档欠训练或不稳定（给意见即可，这是实验口径的选择）。
+6. 20000 日程：早停 min_updates 10000、patience 4、验证间隔 1000 → 最早第 10000 步停（送审时这里误写成 14000，Codex SCALE1 P2 已核正）；学习率不随微批放大是否会让大档欠训练或不稳定（给意见即可，这是实验口径的选择）。
 7. 任务表：标定文件按 (场景, 档位) 一份，TF 读同一份；check 用第一个场景；段顺序、并行（`--per-gpu`）下不同档位的文件同时跑会不会写同一个文件。
 8. 运行包里的命令（parallel_test 的 `--stop-step 220 --compare-through 200 --timed-from 100`、pack 的路径、编码命令）能不能照抄运行。
 
