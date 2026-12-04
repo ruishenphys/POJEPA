@@ -5,7 +5,24 @@ from pathlib import Path
 import subprocess
 import sys
 
-ADDON_ENTRY=('calibrate-addon','check-addon')   # 16 §5：补跑子命令交给 po_jepa.runtime.addon.entry，v7 的 cli.py 不动
+ADDON_ENTRY=('calibrate-addon','check-addon')
+OPEN_FILES=16384   # DATA8K：训练每碰到一条轨迹就内存映射一个特征文件、占一个文件描述符（cache._VERIFIED_CACHE 留着它），8000 条要约 7700 个
+
+
+def _open_files(parser):
+    """DATA8K：把本进程（子进程继承）的打开文件数软上限提到 OPEN_FILES（不超过硬上限）；做不到就在开训前报错，不在训练半路
+    以 Too many open files 停下。没有 resource 模块的系统（Windows）不查。"""
+    try:
+        import resource
+    except ImportError:
+        return
+    soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+    want=OPEN_FILES if hard==resource.RLIM_INFINITY else min(OPEN_FILES,hard)
+    if soft!=resource.RLIM_INFINITY and soft<want:
+        resource.setrlimit(resource.RLIMIT_NOFILE,(want,hard));soft=want
+    if soft!=resource.RLIM_INFINITY and soft<OPEN_FILES:
+        parser.error(f'--trajectories 8000 要能同时打开约 7700 个特征文件，本机打开文件数上限只有 {soft}（硬上限 {hard}）：'
+                     f'请先 ulimit -n {OPEN_FILES}（或让管理员调高硬上限）再跑')   # 16 §5：补跑子命令交给 po_jepa.runtime.addon.entry，v7 的 cli.py 不动
 
 
 def main(argv=None):
@@ -22,7 +39,7 @@ def main(argv=None):
     parser.add_argument('--system',required=True,choices=('double_well','van_der_pol','multi_particle','advection_diffusion','landscape','gray_scott','push','pendulum','bouncing_balls','wave','cart_pole','spring_chain'),
                         help='v7：物理系统')
     parser.add_argument('--variant',default='',help='v7 可调数据集的调节项，例如 gain=2,axes=x；须与编码时相同（见 src/po_jepa/variants.py）')
-    parser.add_argument('--trajectories',type=int,required=True,choices=(200,500,2000),help='v7：轨迹总条数（划分 80/10/10）')
+    parser.add_argument('--trajectories',type=int,required=True,choices=(200,500,2000,8000),help='v7：轨迹总条数（划分 80/10/10；8000 = 2000 条的数据集加 6000 条只进训练段，验证段、测试段和标定沿用 2000 条，见 po_jepa/datasets.py）')
     parser.add_argument('--updates',type=int,required=True,choices=(2000,10000,20000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32）')
     parser.add_argument('--condition',choices=('po_jepa_full','po_jepa_no_consistency','matched_transformer','identity',
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
@@ -73,6 +90,11 @@ def main(argv=None):
     if args.condition=='vjepa2_ac' and (args.ac_checkpoint is None or not args.ac_checkpoint.resolve().is_file()):
         parser.error('vjepa2_ac 需要 --ac-checkpoint <vjepa2-ac-vitg.pt>')
     if args.command=='sweep':parser.error('v7 不再 sweep：rho 固定为 1.0，只需 calibrate')
+    # DATA8K：8000 条是扩训练集，沿用 2000 条的标定（同一组 σ_z、λ，只有训练数据不同），不另标定；补跑标定的表头核 tag，也不接
+    if args.trajectories==8000 and args.command in ('calibrate',*ADDON_ENTRY):
+        parser.error(f'{args.command} 不收 --trajectories 8000：8000 条沿用 2000 条的标定，先在 2000 条上 calibrate（同一 --updates 和变体开关）')
+    if args.trajectories==8000 and args.command in ('run','resume','evaluate','check','transfer','d4','equal-step'):
+        _open_files(parser)
     if args.resume_from and args.output.resolve().is_relative_to(args.resume_from.resolve()):
         parser.error('续训新输出必须位于旧训练目录之外，不能写入原证据')
     # S18（10 §3–§5、16 §5）：d4 读一个已完成任务的选中检查点；spectral-gap 每个场景一次，只在 CPU 上跑

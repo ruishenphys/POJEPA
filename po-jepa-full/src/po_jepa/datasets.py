@@ -18,7 +18,27 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
            "gray_scott", "push",     # S20b：物理与渲染在 po_jepa.new_systems
            "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")   # S23b：二阶场景，物理与渲染在 po_jepa.second_order
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
-COUNTS = (40, 200, 500, 2000)
+# DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
+# 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样
+# （1600…1799、1800…1999），新编号 2000…7999 全部是训练轨迹，训练段共 7600 条。所以 2000 条和 8000 条的模型在同一批验证、测试窗口上比。
+COUNTS = (40, 200, 500, 2000, 8000)
+EXTENDED = {8000: 2000}     # 扩训练集的条数 → 沿用其验证段、测试段（和标定）的基础条数
+
+
+class IdRanges(tuple):
+    """几段连续编号拼成的只读序列（扩训练集的训练段：0…1599 加 2000…7999）。是 tuple，可迭代、取下标、比相等；
+    `in` 按区间判断，不逐个比。"""
+
+    def __new__(cls, *ranges: range):
+        if not ranges or any(type(r) is not range or r.step != 1 or len(r) == 0 for r in ranges) or any(
+                a.stop >= b.start for a, b in zip(ranges, ranges[1:])):
+            raise ValueError("IdRanges 要若干个升序、互不相邻也不重叠的非空连续 range")
+        self = super().__new__(cls, (t for r in ranges for t in r))
+        self.ranges = ranges
+        return self
+
+    def __contains__(self, value) -> bool:
+        return any(value in r for r in self.ranges)      # 和 range 的 `in` 同一判法（numpy 整数也收）
 
 
 @dataclass(frozen=True)
@@ -45,19 +65,40 @@ class DatasetSpec:
         return variants.parse(self.system, self.variant)
 
     @property
+    def base_count(self) -> int | None:
+        """扩训练集（DATA8K）时沿用其验证段、测试段和标定的基础条数（8000 → 2000）；普通数据集是 None。"""
+        return EXTENDED.get(self.count)
+
+    @property
+    def base(self) -> "DatasetSpec | None":
+        """扩训练集时的基础数据集（同系统、同调节项、base_count 条）；普通数据集是 None。"""
+        return None if self.base_count is None else DatasetSpec(self.system, self.base_count, self.variant)
+
+    @property
     def train(self) -> int:
+        if self.base is not None:
+            return self.count-self.validation-self.test
         return self.count*8//10
 
     @property
     def validation(self) -> int:
+        if self.base is not None:
+            return self.base.validation
         return self.count//10
 
     @property
     def test(self) -> int:
+        if self.base is not None:
+            return self.base.test
         return self.count-self.train-self.validation
 
-    def split_range(self, split: str) -> range:
-        """train/validation/test 对应的连续编号区间。"""
+    def split_range(self, split: str) -> range | IdRanges:
+        """train/validation/test 对应的编号：普通数据集是连续区间；扩训练集的训练段是基础训练段加 base_count 以后的全部编号
+        （IdRanges），验证段、测试段就是基础数据集的那两段。"""
+        if self.base is not None:
+            if split == "train":
+                return IdRanges(self.base.split_range("train"), range(self.base.count, self.count))
+            return self.base.split_range(split)
         a, b = self.train, self.train+self.validation
         if split == "train":
             return range(0, a)
@@ -69,8 +110,24 @@ class DatasetSpec:
 
     def split_for(self, trajectory_id: int) -> str:
         self.check_id(trajectory_id)
+        if self.base is not None:
+            return "train" if trajectory_id >= self.base.count else self.base.split_for(trajectory_id)
         return ("train" if trajectory_id < self.train
                 else "validation" if trajectory_id < self.train+self.validation else "test")
+
+    def train_id(self, index: int) -> int:
+        """训练段里第 index 条（0…train−1）的轨迹编号。训练抽样先在 [0, train) 抽下标再换成编号：普通数据集就是 index 本身
+        （抽样序列和以前逐位相同），扩训练集跳过验证段、测试段。"""
+        if type(index) is not int or not 0 <= index < self.train:
+            raise ValueError(f"training index must be an integer in [0,{self.train-1}]")
+        if self.base is not None and index >= self.base.train:
+            return index+self.base.validation+self.base.test
+        return index
+
+    @property
+    def calibration_tag(self) -> str:
+        """标定文件名用的数据集标签：扩训练集沿用基础数据集的标定（同一组 σ_z、λ，只有训练数据不同），普通数据集就是 tag。"""
+        return self.tag if self.base is None else self.base.tag
 
     def check_id(self, trajectory_id: int) -> None:
         if type(trajectory_id) is not int or not 0 <= trajectory_id < self.count:

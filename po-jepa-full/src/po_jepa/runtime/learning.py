@@ -46,7 +46,8 @@ def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
     for _ in range(config["training"]["updates_per_condition"]):
         rows = []
         for _ in range(config["training"]["microbatch"]):
-            tid = int(torch.randint(data.datasets.active().train, (), generator=generator))
+            # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
+            tid = data.datasets.active().train_id(int(torch.randint(data.datasets.active().train, (), generator=generator)))
             start = int(torch.randint(21, (), generator=generator))
             durations = config["queries"]["jepa_duration_cycles"]
             duration = durations[int(torch.randint(len(durations), (), generator=generator))]
