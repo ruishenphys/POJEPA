@@ -818,8 +818,10 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
             lines.append(f"# ===== {part}-A features (1 CPU + {k} GPU commands per scene): the first {base} trajectories are linked from "
                          f"{FEATURES}/<scene>-{base} after re-rendering each and checking it is bit-identical; the {n-base} new ones are encoded =====")
             for sc in scenes:
-                # DATA8K1-fix1（Codex F1）：复用前核 2000 条同档两条训练登记的特征 report SHA 等于源特征现在的
-                used = " ".join(f"--training-run {scale_root(tier)}/{sc}/seed{seeds[0]}/{c}" for c in SCALE_DATA["conditions"])
+                # DATA8K1-fix1/-fix2（Codex F1、DATA8K1-fix1 第 4 条）：复用前核同档 2000 条的每个种子、每个条件的训练
+                # 实际用过的特征就是源特征现在登记的那份
+                used = " ".join(f"--training-run {scale_root(tier)}/{sc}/seed{seed}/{c}"
+                                for seed in seeds for c in SCALE_DATA["conditions"])
                 lines.append(f"python tools/encode_v7.py reuse {ds(sc, n)} --from {feats(sc, base)} --output {feats(sc, n)} {used}")
                 lines += [f"python tools/encode_v7.py encode {ds(sc, n)} {enc} --output {feats(sc, n)} --device cuda:0 --shard {i}/{k}"
                           for i in range(k)]

@@ -58,6 +58,11 @@ def option(argv, name):
     return argv[argv.index(name)+1] if name in argv else None
 
 
+def option_slots(argv, name):
+    """参数 name 每次出现的 (值的位置, 值)。--training-run 可以写几次（encode_v7.py reuse，DATA8K1-fix2，Codex DATA8K1-fix1 第 3 条）。"""
+    return [(i+1, argv[i+1]) for i, item in enumerate(argv[:-1]) if item == name]
+
+
 def set_option(argv, name, value):
     argv = list(argv)
     if name in argv:
@@ -164,12 +169,12 @@ def blocked(cmd, workdir, retry_failed=False):
     """
     argv = shlex.split(cmd)
     for name in ("--training-run", "--job", "--limit-run"):
-        target = option(argv, name)
-        if target and not complete(workdir/target) and finished_attempt(workdir/target) is None:
-            tried = attempts(workdir/target)
-            failure = training_failure(tried[-1]) if tried else None
-            if failure is not None:
-                return f"{name} 指向的训练没有完成（{os.path.relpath(tried[-1], workdir)} {describe_failure(failure)}）"
+        for _, target in option_slots(argv, name):     # 每一次出现都查（Codex DATA8K1-fix1 第 3 条）
+            if target and not complete(workdir/target) and finished_attempt(workdir/target) is None:
+                tried = attempts(workdir/target)
+                failure = training_failure(tried[-1]) if tried else None
+                if failure is not None:
+                    return f"{name} 指向的训练没有完成（{os.path.relpath(tried[-1], workdir)} {describe_failure(failure)}）"
     out = option(argv, "--output")
     if is_training(cmd) and argv[2] == "run" and out and not retry_failed and finished_attempt(workdir/out) is None:
         tried = attempts(workdir/out)
@@ -194,13 +199,13 @@ def prepare(cmd, workdir):
     """把一条命令改写成“可以接着跑”的形式；返回 (要执行的命令, 说明) 或 (None, 说明) 表示已经完成。"""
     argv = shlex.split(cmd)
     notes = []
-    for name in ("--training-run", "--job", "--limit-run"):   # 后面段指向的训练目录：换成实际完成的那一次
-        target = option(argv, name)
-        if target and not complete(workdir/target):
-            done = finished_attempt(workdir/target)
-            if done is not None:
-                argv = set_option(argv, name, os.path.relpath(done, workdir))
-                notes.append(f"{name} 改用 {os.path.relpath(done, workdir)}")
+    for name in ("--training-run", "--job", "--limit-run"):   # 后面段指向的训练目录：换成实际完成的那一次（每一次出现）
+        for slot, target in option_slots(argv, name):
+            if target and not complete(workdir/target):
+                done = finished_attempt(workdir/target)
+                if done is not None:
+                    argv = list(argv); argv[slot] = os.path.relpath(done, workdir)
+                    notes.append(f"{name} 改用 {os.path.relpath(done, workdir)}")
     script = argv[1] if len(argv) > 1 else ""
     sub = argv[2] if len(argv) > 2 else ""
     out = option(argv, "--output")

@@ -8,6 +8,7 @@ The encode tests use a small stand-in pair (50 extending 40) patched into datase
 would need 48 GB of fake features.
 """
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -229,15 +230,39 @@ def _as_real(root):
         cache._write_json(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
 
 
-def _job(tmp, src, name, digest=None, dataset="van_der_pol-40"):
-    """A finished `run.py run` job folder (<dir>/run/job/report.json) that trained on the features `src`."""
-    job = tmp/name/"run"/"job"
-    if not job.exists():
-        job.mkdir(parents=True)
-        identity = dict(encode_report_sha256=digest or cache.file_sha(src/"report.json"), system="van_der_pol", dataset_count=40)
-        cache._write_json(job/"report.json", dict(job=dict(dataset=dataset), preflight=dict(cache_identity=identity)))
-        cache._write_json(job/"COMPLETE.json", dict(report_sha256=cache.file_sha(job/"report.json")))
-    return tmp/name
+def _write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    cache._write_json(path, value)
+
+
+def _job(tmp, src, name, condition="po_jepa_full", seed=1703, digest=None, dataset="van_der_pol-40", edit=None):
+    """A finished `run.py run` job folder (<dir>/run/job/) that trained on the features `src`: job.json, report.json with the
+    preflight cache identity, and training/<condition>/ with an update ledger whose feature collections name the source
+    manifests (the shape v7jobs.run_job and comparison.run_prepared_condition write). `edit(job_dir, root)` tampers with it."""
+    top = tmp/name
+    if top.exists():
+        return top
+    job, root = top/"run"/"job", top/"run"/"job"/"training"/condition
+    report = json.loads((src/"report.json").read_bytes())
+    registered = {r["trajectory_id"]: r["manifest_sha256"] for r in report["records"]}
+    meta = dict(condition=condition, dataset=dataset, seed=seed, updates=3, resume_from=None, training_run=None)
+    _write(job/"job.json", meta)
+    identity = dict(encode_report_sha256=digest or cache.file_sha(src/"report.json"), system="van_der_pol", dataset_count=40)
+    _write(job/"report.json", dict(job=meta, preflight=dict(cache_identity=identity)))
+    _write(job/"COMPLETE.json", dict(report_sha256=cache.file_sha(job/"report.json")))
+    for k, ids in enumerate(((0, 5, 31), (7, 7, 12), (0, 5, 31)), start=1):     # the third update reuses the first collection
+        rows = [dict(trajectory_id=t, split="train", cache_manifest_sha256=registered[t]) for t in ids]
+        coll = dict(schema="F03_ordered_window_collection_v1", rows=rows)
+        d = hashlib.sha256(cache._json_bytes(coll)).hexdigest()
+        _write(root/"source-collections"/f"feature_windows-{d}.json", coll)
+        _write(root/"updates"/f"{k:04d}.json", dict(condition=condition, completed_updates=k, provenance=dict(feature_manifest_sha256=d)))
+    _write(root/"report.json", dict(condition=condition, completed_updates=3))
+    _write(root/"COMPLETE.json", dict(report_sha256=cache.file_sha(root/"report.json")))
+    if edit is not None:
+        edit(job, root)
+    return top
 
 
 def _reuse(tmp, src, out, *extra, jobs=None):
@@ -375,16 +400,72 @@ def test_finalize_refuses_a_base_id_that_was_not_reused(source):
     assert r.returncode != 0 and "not reused" in r.stderr
 
 
+def _report_edited(job, root):
+    m = json.loads((job/"report.json").read_bytes()); m["note"] = "edited"; _write(job/"report.json", m)
+
+
+def _evaluate_only(job, root):
+    for name in ("job.json", "report.json"):
+        m = json.loads((job/name).read_bytes())
+        if name == "job.json":
+            m["training_run"] = "../elsewhere"
+        else:
+            m["job"]["training_run"] = "../elsewhere"
+        _write(job/name, m)
+    _write(job/"COMPLETE.json", dict(report_sha256=cache.file_sha(job/"report.json")))
+
+
+def _ledger_gap(job, root):
+    (root/"updates"/"0002.json").unlink()
+
+
+def _recollect(root, number, edit):
+    """Change the collection of one update and register it consistently (new content hash, file, update record)."""
+    u = json.loads((root/"updates"/f"{number:04d}.json").read_bytes())
+    old = root/"source-collections"/f"feature_windows-{u['provenance']['feature_manifest_sha256']}.json"
+    coll = json.loads(old.read_bytes()); edit(coll["rows"])
+    d = hashlib.sha256(cache._json_bytes(coll)).hexdigest()
+    _write(root/"source-collections"/f"feature_windows-{d}.json", coll)
+    u["provenance"]["feature_manifest_sha256"] = d; _write(root/"updates"/f"{number:04d}.json", u)
+
+
+def _other_features(job, root):
+    """Update 2 trained on a manifest the source does not hold."""
+    _recollect(root, 2, lambda rows: rows[1].update(cache_manifest_sha256="e"*64))
+
+
+def _validation_row(job, root):
+    _recollect(root, 1, lambda rows: rows[0].update(trajectory_id=33, split="train"))
+
+
+def _tampered_collection(job, root):
+    u = json.loads((root/"updates"/"0003.json").read_bytes())
+    path = root/"source-collections"/f"feature_windows-{u['provenance']['feature_manifest_sha256']}.json"
+    coll = json.loads(path.read_bytes()); coll["rows"][0]["trajectory_id"] = 1; path.unlink(); cache._write_json(path, coll)
+
+
 def test_reuse_refuses_features_other_than_the_trained_ones(source):
-    """Codex DATA8K1 F1: the 2000 trainings registered a report SHA; the source must still be that report, and each source manifest
-    must still be the one that report registered."""
+    """Codex DATA8K1 F1, DATA8K1-fix1 #1: the trainings must be finished trainings on the source as it is now, down to the
+    manifest of every trajectory their updates used."""
     tmp, src = source
-    for jobs, match in (([_job(tmp, src, "job-other", digest="f"*64)], "训练时用的特征"),
-                        ([_job(tmp, src, "job-ok"), _job(tmp, src, "job-ds", dataset="van_der_pol-200")], "不是在"),
-                        ([tmp/"no-job"], "不是训练完")):
+    cases = (([_job(tmp, src, "job-other", digest="f"*64)], "训练时用的特征"),
+             ([_job(tmp, src, "job-ok"), _job(tmp, src, "job-ds", dataset="van_der_pol-200")], "不是在"),
+             ([_job(tmp, src, "job-id", condition="identity")], "不是在"),
+             ([_job(tmp, src, "job-eval", edit=_evaluate_only)], "不是在"),
+             ([_job(tmp, src, "job-rep", edit=_report_edited)], "COMPLETE.json 登记的 SHA 不符"),
+             ([_job(tmp, src, "job-gap", edit=_ledger_gap)], "更新记录不是"),
+             ([_job(tmp, src, "job-feat", edit=_other_features)], "不是源 report 登记的"),
+             ([_job(tmp, src, "job-val", edit=_validation_row)], "不是源 report 登记的"),
+             ([_job(tmp, src, "job-coll", edit=_tampered_collection)], "内容不符"),
+             ([_job(tmp, src, "job-ok"), _job(tmp, src, "job-ok2")], "重复"),
+             ([tmp/"no-job"], "不是训练完"))
+    for jobs, match in cases:
         r = _reuse(tmp, src, tmp/"z", jobs=jobs)
-        assert r.returncode != 0 and match in r.stderr, r.stderr
+        assert r.returncode != 0 and match in r.stderr, (jobs, r.stderr)
         assert not (tmp/"z"/"0000").exists()
+    r = _reuse(tmp, src, tmp/"z-two", jobs=[_job(tmp, src, "job-ok"), _job(tmp, src, "job-tf", condition="matched_transformer"),
+                                           _job(tmp, src, "job-s2", seed=1704)])
+    assert r.returncode == 0, r.stderr
     # a trajectory re-encoded after finalize (manifest + COMPLETE rewritten consistently, report.json left as it was)
     stale = tmp/"stale"
     subprocess.run(["cp", "-a", str(src), str(stale)], check=True)
@@ -416,14 +497,29 @@ def test_reuse_checks_the_encoder_identity(source, edit):
 
 
 def test_rerun_rechecks_completed_targets(source):
+    """Codex DATA8K1-fix1 #2: a completed target is bound again to the current source, not only to itself."""
     tmp, src = source
     out = tmp/"recheck"
     assert _reuse(tmp, src, out).returncode == 0
-    # a completed target whose feature file no longer matches its manifest
-    feat = out/"0006"/"raw_z.npy"
+    # target features replaced and the target manifest + COMPLETE rewritten consistently (reused_from kept)
+    folder = out/"0006"
+    feat = folder/"raw_z.npy"
     data = bytearray(feat.read_bytes()); feat.unlink(); data[-1] ^= 1; feat.write_bytes(bytes(data))
+    m = json.loads((folder/"manifest.json").read_bytes()); m["feature_sha256"] = cache.file_sha(feat)
+    _write(folder/"manifest.json", m)
+    _write(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
     r = _reuse(tmp, src, out)
-    assert r.returncode != 0 and "completed target" in r.stderr, r.stderr
+    assert r.returncode != 0 and "deviates from the current" in r.stderr, r.stderr
+    # a source trajectory re-encoded after the target was completed (source report not redone)
+    out2, moved = tmp/"recheck2", tmp/"moved-src"
+    subprocess.run(["cp", "-a", str(src), str(moved)], check=True)
+    jobs = [_job(tmp, moved, "job-moved")]
+    assert _reuse(tmp, moved, out2, jobs=jobs).returncode == 0
+    sm = json.loads((moved/"0009"/"manifest.json").read_bytes()); sm["note"] = "re-encoded"
+    _write(moved/"0009"/"manifest.json", sm)
+    _write(moved/"0009"/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(moved/"0009"/"manifest.json")))
+    r = _reuse(tmp, moved, out2, jobs=jobs)
+    assert r.returncode != 0 and "registered" in r.stderr, r.stderr
 
 
 # ---------------------------------------------------------------- job file of the data-amount control
@@ -460,6 +556,15 @@ def test_scale_data_job_file(tmp_path):
     assert len(sections["S30m-N8000-F"]) == 2 and all("po_jepa_full" in c for c in sections["S30m-N8000-F"])
     _, two = _jobs(dict(stage="scale-data", scales=("30m",), scenes=None))
     assert sum(c.startswith("python run.py run") for c in two) == 4 and sum(c.startswith("python tools/encode_v7.py reuse") for c in two) == 2
+
+
+def test_scale_data_reuse_names_every_seed():
+    """Codex DATA8K1-fix1 #4: with several seeds the reuse line names the 2,000-trajectory trainings of every seed."""
+    m, lines = _jobs(dict(stage="scale-data", scales=("30m",), scenes=("double_well",), seeds=(1703, 1704)))
+    reuse = [c for c in lines if c.startswith("python tools/encode_v7.py reuse")]
+    runs = reuse[0].split(" --training-run ")[1:]
+    assert len(reuse) == 1 and sorted(runs) == sorted(f"{m.scale_root('30m')}/double_well/seed{s}/{c}"
+                                                      for s in (1703, 1704) for c in ("po_jepa_full", "matched_transformer"))
 
 
 @pytest.mark.parametrize("argv", [dict(stage="scale-data", scales=("10m",), scenes=None),
