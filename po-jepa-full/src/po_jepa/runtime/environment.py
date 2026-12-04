@@ -49,6 +49,14 @@ def verify_versions():
     return actual
 
 
+def attention_policy():
+    """PAINT1-fix1（Codex P3）：注意力计算路径的全局开关。画图部分的 Transformer 在 eval/no_grad 下可走整层融合快速路径，
+    SDPA 后端也可切换；不同路径不保证逐位一致，所以和 TF32、确定性开关一样记进运行签名。"""
+    return dict(mha_fastpath=torch.backends.mha.get_fastpath_enabled(),
+        sdp_flash=torch.backends.cuda.flash_sdp_enabled(),sdp_mem_efficient=torch.backends.cuda.mem_efficient_sdp_enabled(),
+        sdp_math=torch.backends.cuda.math_sdp_enabled(),sdp_cudnn=torch.backends.cuda.cudnn_sdp_enabled())
+
+
 def runtime_signature(device):
     """续训核线程、计算设置与物理GPU；相同签名不等于跨进程逐位一致保证。"""
     uuid=None if device.type!='cuda' else str(torch.cuda.get_device_properties(device).uuid)
@@ -61,6 +69,7 @@ def runtime_signature(device):
         deterministic_warn_only=torch.is_deterministic_algorithms_warn_only_enabled(),
         matmul_tf32=torch.backends.cuda.matmul.allow_tf32,cudnn_tf32=torch.backends.cudnn.allow_tf32,
         cudnn_benchmark=torch.backends.cudnn.benchmark,cudnn_deterministic=torch.backends.cudnn.deterministic,
+        attention=attention_policy(),
         environment={key:os.environ.get(key) for key in keys})
 
 

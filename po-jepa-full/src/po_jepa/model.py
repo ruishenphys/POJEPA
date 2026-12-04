@@ -12,6 +12,12 @@ readout_inverse。"off"（默认）时 P_in/P_out 仍是两个独立的 nn.Linea
   (a)：S = I、G = 0，即 W_in = Uᵀ、W_out = U；(b)：S、G 都可学。
 残差读出下互逆使 raw 重启 P_in(Φ_τ(Z)) = X_0 + (Y_τ − Y_0) 在 float32 舍入误差内成立（补空间时就是 Y_τ），
 被换掉的只有上下文（图谱、A、B、F 的条件）。这只是参数化；它不保证论文假设 5.1 的 Lipschitz 条件。
+PAINT（2026-12-04，Jerry 决策卡定“直接加入、不做开关”，`unified-plan/painter/2026-12-04_painter-plan.md`）：限放大结构（BE）
+的读出固定带一个跨 token 的非线性画图部分（Painter），没有开关：
+  Ẑ = Z + W_out(Y_τ − Y_0) + Π[ρ_p(τ)·D − ρ_e(τ)·Z]，Π = I − UUᵀ（BE 下不建自由读出 G，W_out = U S⁻¹，W_out W_in = UUᵀ），
+  D = Painter(Z, Y_τ, Y_τ − Y_0, token 坐标, τ)，ρ(τ) = 1 − exp(−r τ)，r = softplus(可学标量)，画图、擦除各一个。
+W_in Π = 0，所以 raw 重启 P_in(Ẑ) = X_0 + (Y_τ − Y_0) 照旧成立（画图部分只写读入看不见的方向）；ρ(0) = 0，零时长仍逐位恒等。
+画图部分不看动作。旧 BE 检查点（不带画图部分）由 full-model 5a343d8 读；本版读到会报 PAINTER_LEGACY_MARK。
 """
 
 from __future__ import annotations
@@ -89,6 +95,8 @@ class QueryContext:
     dynamics: DynamicsContext
     # INV：互逆时本次 Φ 的有效 (W_in [64,E], W_out [E,64])，两次读出共用这里的 W_out；关时为 None
     projection: tuple | None = None
+    # PAINT：带画图部分时读入行空间的正交基 U [E,64]（Π = I − UUᵀ），和 projection 用同一个 basis、同样确定的 QR 重复算出（不是共享一次分解的结果）；不带时为 None
+    readout_basis: Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +225,98 @@ class InverseReadOut(nn.Module):
         return functional.linear(x, self.weight if weight is None else weight, self.bias)
 
 
+# PAINT：画图部分的固定规格（不是协议参数、没有开关；检查点 model_config.projection.painter 原样记下）。
+# 宽 32、4 层、4 头、前馈 80：BE（K16c + 互逆 b）去掉 G 后总参数 228,165，和预登记选出的 TF（228,064）差 0.04%，三个候选里仍选它。
+PAINTER_SPEC = dict(width=32, layers=4, heads=4, feedforward=80, frequencies=(1, 2, 4, 8),
+                    paint_rate_init=math.log(2.), erase_rate_init=-math.log(.99))
+PAINTER_LEGACY_MARK = "检查点早于画图部分"   # 旧 BE 检查点读进带画图部分的模型时的报错前缀
+
+
+def _softplus_inverse(value: float) -> float:
+    """softplus(x) = value 的 x（value > 0），float64 精确到舍入。"""
+    return value+math.log(-math.expm1(-value))
+
+
+def painter_parameter_names(layers: int) -> list:
+    """PAINT：画图部分的参数名和注册顺序（runtime.training._parameters 锁定用）。"""
+    names = ["read", "offset", "paint_rate", "erase_rate", "latent.weight", "latent.bias", "position.weight", "duration.weight"]
+    for i in range(layers):
+        names += [f"body.layers.{i}.{n}" for n in (
+            "self_attn.in_proj_weight", "self_attn.in_proj_bias", "self_attn.out_proj.weight", "self_attn.out_proj.bias",
+            "linear1.weight", "linear1.bias", "linear2.weight", "linear2.bias",
+            "norm1.weight", "norm1.bias", "norm2.weight", "norm2.bias")]
+    return names+["head.weight", "head.bias"]
+
+
+def position_features(coords: Tensor, frequencies: tuple) -> Tensor:
+    """token 中心坐标 [N,2]（[0,1]）→ [x, y] 接各频率的 [sin(2πf x), sin(2πf y), cos(2πf x), cos(2πf y)]，[N, 2 + 4·len(f)]。
+    连续坐标的函数，任何网格都能用（空间一致性的粗网格分支照样算）。"""
+    parts = [coords]
+    for f in frequencies:
+        angle = 2*math.pi*f*coords
+        parts += [torch.sin(angle), torch.cos(angle)]
+    return torch.cat(parts, dim=-1)
+
+
+class Painter(nn.Module):
+    """PAINT：跨 token 的非线性画图部分 D = Painter(Z, Y_τ, Y_τ − Y_0, 坐标, τ)，输出 [B,N,E]（POJEPA 再投到 Π 方向、乘门）。
+
+    读写共用一个矩阵 R [E,w]（绑定权重）：输入 Z R，输出 R·head(h) + c。h 由 w 宽、L 层的标准 Transformer 编码层
+    （和 TF 基线同一种层：GELU、后归一化、无 dropout）在全部 token 上做自注意力得到；token 输入 =
+    ZR + Linear([Y_τ, Y_τ − Y_0]) + Linear(坐标傅里叶特征) + Linear(τ)。不看动作：关于动作和未来的一切只经内部状态 Y_τ。
+    head 和 c 零初始化，所以初始时 D = 0。两个门的速率（softplus 前的标量）也存在这里。
+    """
+
+    def __init__(self, encoder_dim: int, dynamic_dim: int, spec: dict) -> None:
+        super().__init__()
+        width, self.frequencies = spec["width"], tuple(spec["frequencies"])
+        read = torch.empty(encoder_dim, width, device="cpu", dtype=torch.float32)
+        nn.init.xavier_uniform_(read, gain=1.)
+        self.read = nn.Parameter(read)
+        self.offset = nn.Parameter(torch.zeros(encoder_dim, device="cpu", dtype=torch.float32))
+        self.paint_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["paint_rate_init"]), device="cpu", dtype=torch.float32))
+        self.erase_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["erase_rate_init"]), device="cpu", dtype=torch.float32))
+        self.latent = nn.Linear(2*dynamic_dim, width, device="cpu", dtype=torch.float32)
+        self.position = nn.Linear(2+4*len(self.frequencies), width, bias=False, device="cpu", dtype=torch.float32)
+        self.duration = nn.Linear(1, width, bias=False, device="cpu", dtype=torch.float32)
+        layer = nn.TransformerEncoderLayer(width, spec["heads"], spec["feedforward"], dropout=0., activation="gelu",
+                                           batch_first=True, norm_first=False, device="cpu", dtype=torch.float32)
+        self.body = nn.TransformerEncoder(layer, spec["layers"], enable_nested_tensor=False)
+        self.head = nn.Linear(width, width, device="cpu", dtype=torch.float32)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+
+    def gates(self, duration: Tensor) -> tuple:
+        """(ρ_p, ρ_e) [B]，ρ(τ) = 1 − exp(−softplus(a)·τ)；duration 为 CPU float64 周期，结果是模型精度、模型设备。"""
+        time = duration.to(device=self.read.device, dtype=self.read.dtype)
+        return tuple(-torch.expm1(-functional.softplus(rate)*time) for rate in (self.paint_rate, self.erase_rate))
+
+    def forward(self, raw_z: Tensor, end: Tensor, start: Tensor, grid: GridSpec, duration: Tensor) -> Tensor:
+        """raw_z [B,N,E]、end/start = Y_τ/Y_0 [B,N,64]（模型 float32），grid 已知，duration CPU float64 [B]。返回 D [B,N,E]。"""
+        coords = position_features(grid.coords, self.frequencies).to(raw_z)
+        time = duration.to(raw_z)[:, None]
+        tokens = (raw_z@self.read+self.latent(torch.cat((end, end-start), dim=-1))
+                  +self.position(coords)[None]+self.duration(time)[:, None])
+        return self.head(self.body(tokens))@self.read.transpose(0, 1)+self.offset
+
+
+def _temporal_duration(duration: Tensor, batch: int) -> None:
+    """PAINT：画图部分的时长输入是无梯度 CPU float64 [B]、有限、非负（和动力学的 duration 合同相同）。"""
+    if (not isinstance(duration, Tensor) or duration.device.type != "cpu" or duration.dtype != torch.float64
+            or duration.shape != (batch,) or duration.requires_grad or not torch.isfinite(duration).all()
+            or bool((duration < 0).any())):
+        raise ValueError("painter duration must be a finite non-negative CPU float64 [B] without gradient")
+
+
+def require_painter_checkpoint(model_config: dict, model) -> None:
+    """PAINT：带画图部分的模型读一个不带画图部分的旧 BE 检查点时，给出明确的报错（指向产生它的代码版本）。"""
+    painter = getattr(model, "painter", None)
+    stored = model_config.get("projection", {}).get("painter") if isinstance(model_config, dict) else None
+    if painter is not None and stored is None:
+        raise ValueError(f"{PAINTER_LEGACY_MARK}：这个限放大结构的检查点没有画图部分，是 full-model 5a343d8 及以前的代码存的，"
+                         "要用那一版代码读（画图部分是 BE 的固定组成，本版没有不带它的 BE）")
+
+
 class POJEPA(nn.Module):
     """共享所有网格参数的完整预测器，P_in/P_out 对应 p_in/p_out。
 
@@ -263,12 +363,18 @@ class POJEPA(nn.Module):
             # S = sqrt(2E/(E+d))·I（W_out = U S⁻¹，X 的尺度和关时同量级）；(a) S = I、G 恒为 0。两个偏置为 0。
             # 替换后的模块占原来的位置，参数顺序仍是 dynamics、p_in、p_out。
             oblique = self.readout_inverse == "b"
+            # PAINT：BE 下不建自由读出 G（它往读入行空间之外写的能力由画图部分接管，预算也给画图部分），只留尺度 S
+            free = oblique and getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") == "off"
             read_in = InverseReadIn(self.encoder_dim, self.dynamic_dim,
                                     self.p_in.weight.detach().transpose(0, 1).contiguous(), oblique)
             read_out = InverseReadOut(self.encoder_dim, self.dynamic_dim, read_in,
                                       torch.zeros(self.encoder_dim, self.dynamic_dim, device="cpu", dtype=torch.float32)
-                                      if oblique else None)
+                                      if free else None)
             self.p_in, self.p_out = read_in, read_out
+        # PAINT：限放大结构固定带画图部分（模块说明）；在 p_in、p_out 之后构造，前面各参数的初值和以前的 BE 逐位相同
+        self.painter = None
+        if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off":
+            self.painter = Painter(self.encoder_dim, self.dynamic_dim, PAINTER_SPEC)
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""
@@ -318,6 +424,8 @@ class POJEPA(nn.Module):
         # QR，和 project_in 里的 W_in 逐位配对）。
         x = self.project_in(raw_z)
         projection = self.projection_weights()
+        # PAINT：Π 用的正交基 U（同一个 basis 再做一次同样确定的 float64 QR，和 W_in、W_out 用的 U 逐位相同）
+        readout_basis = None if self.painter is None else inverse_projection_weights(self.p_in.basis, None, None)[1]
         graph = self.spectrum.config
         if graph.fixed_modes and x.shape[1] < graph.max_modes:
             raise ValueError("fixed_modes requires every grid to have at least K tokens")
@@ -338,7 +446,7 @@ class POJEPA(nn.Module):
                                                     spectrum.complement_eigenvalue)
         else:
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
-        return QueryContext(x, grid, spectrum, initial, context, projection)
+        return QueryContext(x, grid, spectrum, initial, context, projection, readout_basis)
 
     def synthesize(self, state: Tensor, query: QueryContext) -> Tensor:
         """积分状态→token 场 [B,N,64]：现模型 Psi C；complement="shared" 时 Psi C + R（R 是状态的后 N 行）。"""
@@ -377,14 +485,32 @@ class POJEPA(nn.Module):
         integration = self.dynamics.integrate_segments(query.initial_coefficients, controls,
             query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace)
         synthesized = self.synthesize(integration.final, query)
-        # INV：互逆时两次读出用 prepare_query 里算好的同一个 W_out
-        read_out = None if query.projection is None else query.projection[1]
-        raw = self.project_out(synthesized, read_out)
-        if self.readout == "residual":
-            # 偏置在两项中精确相消；C_tau=C_0 时差为 0，输出逐位等于输入 Z。
-            initial = self.synthesize(query.initial_coefficients, query)
-            raw = raw_z + (raw - self.project_out(initial, read_out))
+        raw = self.read_out(raw_z, self.synthesize(query.initial_coefficients, query), synthesized, query, duration) \
+            if self.readout == "residual" else self.project_out(synthesized, None if query.projection is None else query.projection[1])
         return PredictionTrace(raw, query, integration, synthesized)
+
+    def read_out(self, raw_z: Tensor, start: Tensor, end: Tensor, query: QueryContext, duration: Tensor) -> Tensor:
+        """残差读出：Ẑ = Z + P_out(Y_τ) − P_out(Y_0)（偏置精确相消；Y_τ = Y_0 时差为 0），带画图部分时再加
+        Π[ρ_p(τ)·D − ρ_e(τ)·Z]（模块说明）。raw_z [B,N,E] 是这一段的起点特征，start/end = Y_0/Y_τ [B,N,64]，
+        query 是这一段的查询（W_out、U 取自它），duration 是 CPU float64 [B] 周期（从这一段起点算起）。
+        tools/segment_restart_check.py 的分段读出也走这里。"""
+        if self.readout != "residual":
+            raise ValueError("read_out is the residual readout")
+        # INV：互逆时两次读出用 prepare_query 里算好的同一个 W_out
+        weight = None if query.projection is None else query.projection[1]
+        raw = raw_z+(self.project_out(end, weight)-self.project_out(start, weight))
+        if self.painter is None:
+            return raw
+        if query.readout_basis is None:
+            raise ValueError("the painter readout needs the query's read-in basis U")
+        _temporal_duration(duration, raw_z.shape[0])
+        paint, erase = self.painter.gates(duration)
+        stroke = paint[:, None, None]*self.painter(raw_z, end, start, query.grid, duration)-erase[:, None, None]*raw_z
+        u = query.readout_basis
+        raw = raw+(stroke-(stroke@u)@u.transpose(0, 1))   # Π = I − UUᵀ：W_in Π = S Uᵀ(I − UUᵀ) = 0
+        if not torch.isfinite(raw).all():
+            raise ValueError("painter readout must be finite")
+        return raw
 
     def projection_weights(self) -> tuple | None:
         """INV：互逆时本次的有效 (W_in [64,E], W_out [E,64])（一次 QR，带梯度）；关时为 None。"""

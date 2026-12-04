@@ -32,6 +32,7 @@ import time
 import numpy as np
 
 import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch import Tensor
 from torch.nn import functional
 
@@ -706,6 +707,13 @@ def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_
     return _jacobian_lanczos(function, raw, iterations, details)[0]
 
 def _jacobian_lanczos(function, base, iterations, details=None):
+    """PAINT1-fix1（Codex P2）：整段在 SDPA 的 MATH 后端下跑。jvp 是两次反向的写法，要对注意力的反向再求导；画图部分的
+    Transformer 默认走融合注意力（CPU flash、GPU flash/高效），这些后端的反向没有二阶导，会报 derivative not implemented。
+    MATH 后端由普通算子拼成，可以任意阶求导；sdpa_kernel 退出时恢复原设置，训练和评测的注意力路径不受影响。"""
+    with sdpa_kernel(SDPBackend.MATH):
+        return _jacobian_lanczos_body(function, base, iterations, details)
+
+def _jacobian_lanczos_body(function, base, iterations, details=None):
     """对 J = d function/d base（逐样本，batch 在第 0 维，各样本互不相干）做带完全重正交的 Golub-Kahan-Lanczos 双对角化。
 
     递推：v_1 随机单位；α_1 u_1 = J v_1；β_k v_{k+1} = Jᵀ u_k − α_k v_k；α_{k+1} u_{k+1} = J v_{k+1} − β_k u_k，
@@ -986,7 +994,15 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
       ρ = κ(S)·e^{L_tot τ}。
     - (iii) 完整映射（图谱随输入重建）的有限差分，相对步长 1e-2：沿 (i) 的最大方向 v 扰动原始输入 z ± h·W_out v（读入后 X ± h v），
       在潜在坐标里量 |P_in Φ(z+) − P_in Φ(z−)|/(2h|v|)（互逆下 P_in Φ(z) = Y_τ）；读入行空间正交补里的随机方向 d（|d| = 1e-2|z|，
-      读入后的 X 不变）上 |Φ(z + d) − Φ(z) − d|/|d|，只来自图谱，超过 10% 记 graph_flagged。都没有理论界，只记录。"""
+      读入后的 X 不变）上 |Φ(z + d) − Φ(z) − d|/|d|，只来自图谱，超过 10% 记 graph_flagged。都没有理论界，只记录。
+    PAINT（画图部分，model.py 模块说明）：BE 固定带画图部分、没有 G。画图部分读原始 Z，d 也会经它改输出，所以“只来自图谱”的那一项
+      改成只量读入行空间里的响应 |UUᵀ(Φ(z + d) − Φ(z))|/|d|（画图部分只写 Π 方向，这个分量只能来自图谱；不带画图部分时它就是
+      以前的 |Φ(z + d) − Φ(z) − d|，因为那时响应只在 W_out 的列空间里、而 UUᵀd = 0 且 G = 0 时 W_out 的列空间就是 U 的）；Π 方向里
+      超出 (1 − ρ_e)d 的部分记 painter_response（画图部分对读入看不见的扰动的响应，没有界，只记录）。推论 1 的界不含画图部分，
+      带画图部分时不记 corollary1_bound，改记两个门 ρ_p、ρ_e 在各时长的值。
+      和历史结果比（PAINT1-fix1，Codex 第 6 条）：画图部分之前的 BE-b 建了零初始化的 G，训练后 G ≠ 0 时旧的
+      |Φ(z + d) − Φ(z) − d| 含 W_out 里 G 方向的响应，和这里只量 UUᵀ 分量的 graph_response 不等同；只在 G = 0 的前提下可以直接对照。
+      painter_response 在精确算术下等于 ρ_p|Π(D(z + d) − D(z))|/|d|，含 d 经潜在状态间接进入画图部分的响应，不是固定潜在输入后对 Z 的直接敏感度。"""
     dynamics, config = model.dynamics, model.dynamics.config
     started = time.perf_counter()
     record = dict(schema="bounded_expansion_snapshot_v1", structure=config.bounded_expansion,
@@ -1061,8 +1077,12 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 free = model.p_out.free.detach().to(device="cpu", dtype=torch.float64)
                 free_norm, perpendicular = _spectral_norm(free), _spectral_norm(free-u@(u.T@free))
             rho = [kappa*b for b in bound]
-            record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular,
-                          corollary1_bound=[max(1., r)+perpendicular*(1+r) for r in rho])
+            record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular)
+            if getattr(model, "painter", None) is None:
+                record["corollary1_bound"] = [max(1., r)+perpendicular*(1+r) for r in rho]
+            else:   # PAINT：推论 1 不含画图部分的 Lipschitz 常数，不是界；记两个门
+                paint, erase = model.painter.gates(duration.detach().cpu().double())
+                record.update(painter_paint_gate=paint.double().cpu().tolist(), painter_erase_gate=erase.double().cpu().tolist())
     flat = lambda value: value.flatten(1).norm(dim=1)
     def resolvable(base, perturbation, what):
         """BE-fix1（Codex BEcode1 P2）：扰动范数为 0 或在 float32 里分辨不出来时不量（报错进 *_error），不把 0/0 = NaN 记下来。"""
@@ -1087,15 +1107,27 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             generator = torch.Generator(device="cpu").manual_seed(1)
             base = model(raw, controls, duration, grid)
             worst = torch.zeros(raw.shape[0], dtype=torch.float64)
+            painter = getattr(model, "painter", None)
+            if painter is not None:
+                erase = painter.gates(duration.detach().cpu().double())[1].to(raw)
+                painter_worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             for _ in range(BE_GRAPH_DIRECTIONS):
                 r = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
                 d = r-(r@u)@u.T
                 d = d*(BE_FD_RELATIVE_STEP*flat(raw)/flat(d).clamp_min(1e-30))[:, None, None]
                 resolvable(raw, d, "graph-only response")
-                response = model(raw+d, controls, duration, grid)-base-d
+                change = model(raw+d, controls, duration, grid)-base
+                if painter is None:
+                    response = change-d
+                else:   # PAINT：读入行空间里的分量只能来自图谱；Π 方向超出 (1 − ρ_e)d 的部分记给画图部分
+                    response = (change@u)@u.T
+                    stroke = change-response-(1-erase)[:, None, None]*d
+                    painter_worst = torch.maximum(painter_worst, (flat(stroke)/flat(d)).double().cpu())
                 worst = torch.maximum(worst, (flat(response)/flat(d)).double().cpu())
             record.update(graph_response=worst.tolist(), graph_flagged=bool((worst > BE_FLAG_GRAPH).any()),
                           fd_relative_step=BE_FD_RELATIVE_STEP)
+            if painter is not None:
+                record["painter_response"] = painter_worst.tolist()
     measures = [("structure", structure), ("routing", routing), ("latent_gain", latent)]
     if config.bounded_expansion == "content":
         measures.append(("latent_gain_content_feedback", content_feedback))

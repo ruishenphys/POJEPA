@@ -167,6 +167,8 @@ def load_v7_selected(job_dir, condition, model, *, loss_config, features, device
     payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     if type(payload) is not dict or payload.get("completed_steps") != best["step"]:
         raise ValueError("checkpoint completed_steps differs from the selected step")
+    from po_jepa.model import require_painter_checkpoint
+    require_painter_checkpoint(payload.get("model_config"), model)   # PAINT：旧 BE 检查点给出明确的报错
     snapshot = _payload_family(condition, payload, model, loss_config)
     training._check_model_state(payload["model_state"], model)
     provenance = payload["provenance"]
