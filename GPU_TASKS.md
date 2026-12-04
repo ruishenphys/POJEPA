@@ -1063,6 +1063,7 @@ Full instructions, also usable on a machine that has never run this code: [`po-j
 - `gradients ... non-finite` is a divergence (a result): do not rerun. `SUMMARY.md` lists the other v7 conditions as missing; that is expected.
 - Send back per machine: the pack command in runbook step 6 (MB-sized, no checkpoints; keep them on disk).
 - `advection_diffusion` (`--scenes advection_diffusion`) only when Jerry asks.
+- How the results are read is fixed in advance (runbook §1b, Jerry 2026-12-04): under 2 points no winner; still rising, no saturation; diverged or flat is a learning-rate problem; ours − TF is also read against the update count from the validation records.
 
 ## 9. What to send back
 

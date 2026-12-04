@@ -37,6 +37,17 @@ Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary
 
 Step 4 measures the real speed of each tier; please send its numbers before starting the long runs if they are far from this table.
 
+## 1b. How the results will be read (fixed in advance, decided 2026-12-04)
+
+Written down before any result exists, so the reading cannot be adjusted to the outcome. Nothing here changes what runs.
+
+- **Under 2 points, no winner.** With one seed, if |ours − TF| (the mean over the four prediction durations) is below 2 points, the tier is recorded as "not distinguishable", not as a win or a loss. Seed-to-seed spread of about 2 points was measured on the prototypes; the formal training with 3 seeds decides wins and losses, the ladder only looks for where the gain stops.
+- **Still rising, no saturation.** If a model's best validation is its last one and the last 4 validations were still improving, that tier is recorded as "not trained enough" and is not used to call saturation.
+- **Diverged or flat, not saturation.** A training that diverges or whose validation score barely moves is recorded as a learning-rate problem, not as saturation or a loss. Whether to rerun it (for example at one third of the learning rate) is Jerry's call; it is not part of this package.
+- **Difference over training, from the existing records.** For every tier, ours − TF is also read against the update count from the validation records both models already write every 1,000 updates (`report.json`), with no extra training. If the sign changes with the number of updates, the result is written as "depends on training amount", and the formal training then uses at least the ladder's training amount.
+
+This is why step 6 sends back the full result folders (validation records included) and why the checkpoints stay on disk.
+
 ## 2. Which machine runs what
 
 The tiers are independent: each has its own job file, calibration files and result folder, so they can run on different machines.
