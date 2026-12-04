@@ -32,7 +32,7 @@ Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary
 |---|---|
 | One 30m or 10m `po_jepa_full` training alone on a card | 15–25 hours |
 | All 16 main trainings (VdP + DW) | 140–200 GPU-hours |
-| The 2 `1m` no-consistency controls | small next to the above (a `1m` model, and cheaper per update than `po_jepa_full`) |
+| The 2 `1m` no-consistency controls | about 5–15 GPU-hours more *(est.)* |
 | Wall clock on 4 cards with several jobs per card | about 1 day |
 | Wall clock on 2 cards | about 2–3 days |
 | `advection_diffusion` later (8 more trainings) | about half of the above |
@@ -109,7 +109,7 @@ done
 cd $WORK/full-model/po-jepa-full
 for t in 30m 10m 3m 1m; do                   # machine A: 30m 10m; machine B: 3m 1m
   python tools/make_small_validation_jobs.py --stage scale-ladder --scales $t > jobs-scale-$t.txt
-  grep -c '^python' jobs-scale-$t.txt        # must print 8
+  grep -c '^python' jobs-scale-$t.txt        # must print 8 (10 for 1m: two no-consistency controls)
 done
 python tools/run_jobs.py jobs-scale-30m.txt --gpus 0,1 --only S30m-C,S30m-C2   # calibration (300 updates + 32 gradient batches per scene), then the check: ~10–60 min (est.)
 python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C,S10m-C2   # same for each tier this machine runs
