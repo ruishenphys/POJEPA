@@ -134,17 +134,20 @@ def test_calibration_is_shared_and_never_written_from_8000(active, monkeypatch):
 
 
 def test_sigma_z_ids_are_training_ids(active, monkeypatch):
+    from types import SimpleNamespace
     seen = []
     def read_window(path, **kw):
         seen.append((int(Path(path).name), kw["expected_split"]))
-        raise StopIteration
+        return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.zeros(1, 256, 1408)))
     monkeypatch.setattr(workflow.data.cache, "read_window", read_window)
     config = dict(calibration=dict(sigma_z_ids=8, sigma_z_ticks=[0, 10, 20]), model=dict(graph=dict(q_seed=1703, q_dim=16)))
     active(D8)
-    with pytest.raises(StopIteration):
-        workflow.calibrate_sigma_z("feat", config)
-    tid, split = seen[0]
-    assert split == "train" and tid in D8.split_range("train")
+    out = workflow.calibrate_sigma_z("feat", config)
+    ids = [D8.train_id(int(i*D8.train/8)) for i in range(8)]
+    assert out["sigma_z_ids"] == ids and max(ids) >= 2000
+    assert len(seen) == 24 and all(split == "train" and tid in D8.split_range("train") for tid, split in seen)
+    active(D2)
+    assert workflow.calibrate_sigma_z("feat", config)["sigma_z_ids"] == [int(i*1600/8) for i in range(8)]
 
 
 # ---------------------------------------------------------------- run.py
@@ -289,7 +292,7 @@ def _tampered(tmp, src, name, edit):
 
 
 def _frame(m, folder):
-    m["frames"][7]["image_sha256"] = "0"*64
+    m["frames"][0]["image_sha256"] = "0"*64
 
 
 def _states(m, folder):

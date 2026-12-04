@@ -151,7 +151,7 @@
     "tests/test_beyond_horizon.py": "6321a64e7ecda89cf856d2c6c969be23be8a67d3502dc46405f4e58b3ed1d63a",
     "tests/test_c3_mode_ablation.py": "34661889398c5b2aab4a400f9e449273daee8ef3cface696c223cc30137f1e4d",
     "tests/test_comparison.py": "737b723e40e8e1244cc7a363474a5e84430e6e5c3a8c6264ce132c23f5a34adc",
-    "tests/test_data8k.py": "88590c64468c6b2baa749c4300b198481ab53c485af47d1968d1cb607e8c7da1",
+    "tests/test_data8k.py": "59a79021f2636ed84f0fac1c975001c4cb1f26ca0be43c048da829a95e4016f8",
     "tests/test_delivery.py": "a0138a5b87197c897a4fa41395769e8702590bdb16618bf28900c297b52d2318",
     "tests/test_droid_ac_noprop.py": "ff88e2d72a562d36ac3767736f3ef9d6906134176e2a939c8caf4e59634b0c4d",
     "tests/test_droid_actions.py": "d6c3356438e9a7d2cbf30fb5a230c1eceb270066bc4692c430f029132a41eb34",
