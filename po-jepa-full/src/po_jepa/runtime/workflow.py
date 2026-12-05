@@ -255,6 +255,7 @@ def write_v7_calibration(values,source):
     """v7：把 σ_z / λ 写进本数据集的标定文件（整份重写，保留已有键）。
     G14：一致性权重缩放下拒绝写（缩放后的 λ 会被当成同一变体的标定值写回去）。"""
     checks.require_variant_allowed(None,'calibrate（缩放后的 λ 会被当成同一变体的标定写回）')
+    if data.datasets.active().base is not None:raise ValueError(f'{data.datasets.active().tag} 是扩训练集（DATA8K），沿用 {data.datasets.active().calibration_tag} 的标定，不另标定：先在 {data.datasets.active().calibration_tag} 上跑 calibrate')   # DATA8K：不能把 8000 条上量的值写进 2000 条的标定文件
     path=checks.v7_calibration_path();path.parent.mkdir(parents=True,exist_ok=True)
     current=yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
     current={**dict(time_weight=None,space_weight=None,sigma_z=None),**current,**values}
@@ -271,8 +272,8 @@ def calibrate_sigma_z(features,config):
     取训练段内等距 8 条轨迹 × 帧 0/10/20，σ_z = sqrt(所有帧内 token 两两平方距离的中位数)。
     不同系统画面差别很大，沿用双势阱的 12.46 会让建图失去意义，所以每个系统各标一次。
     """
-    cal=config['calibration'];train=data.datasets.active().train
-    ids=[int(i*train/cal['sigma_z_ids']) for i in range(cal['sigma_z_ids'])]
+    cal=config['calibration'];spec=data.datasets.active();train=spec.train
+    ids=[spec.train_id(int(i*train/cal['sigma_z_ids'])) for i in range(cal['sigma_z_ids'])]   # DATA8K：普通数据集 train_id 是恒等
     g=torch.Generator().manual_seed(config['model']['graph']['q_seed'])
     u,r=torch.linalg.qr(torch.randn(1408,config['model']['graph']['q_dim'],generator=g,dtype=torch.float64))
     q=(u*torch.where(r.diagonal()<0,-1.,1.)).T
@@ -355,6 +356,7 @@ def calibrate_weights(features,output,device):
     训练 pretrain_updates 步，越过初始化瞬态后，再在紧接着的 batches 个训练 batch 上量梯度。
     初始化状态的数值也一并记录，便于对照。不写 checkpoint；结果写 calibration.json 并自动写入 v4.yaml。
     """
+    if data.datasets.active().base is not None:raise ValueError(f'{data.datasets.active().tag} 是扩训练集（DATA8K），沿用 {data.datasets.active().calibration_tag} 的标定，不另标定：先在 {data.datasets.active().calibration_tag} 上跑 calibrate')   # DATA8K
     if checks.is_v7():   # S26a-fix1：不覆写导入的 v7 标定（覆写后本目录的 v7 补跑会用上重算的值）
         path=checks.v7_calibration_path();record=path.parent/checks.IMPORT_RECORD
         if path.exists() and record.exists() and path.name in read(record).get('files',{}):

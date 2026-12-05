@@ -346,7 +346,8 @@ def v7_variant_suffix() -> str:
 def v7_calibration_path() -> Path:
     """每个数据集（系统+条数）和训练步数各自一份标定：λ_time、λ_space、σ_z。
     S28b：每个变体也各自一份（文件名加 v7_variant_suffix），多段切分和零初始化都要重新标定 λ，不沿用默认变体的值。"""
-    return ROOT/"configs/calibration"/f"{datasets.active().tag}-u{v7_updates()}{v7_variant_suffix()}.yaml"
+    # DATA8K：扩训练集（8000 条）读基础数据集（2000 条）的标定，不另标定（datasets.DatasetSpec.calibration_tag）
+    return ROOT/"configs/calibration"/f"{datasets.active().calibration_tag}-u{v7_updates()}{v7_variant_suffix()}.yaml"
 
 IMPORT_RECORD = "IMPORTED.json"   # tools/import_v7_calibration.py 写的导入记录，和标定文件同目录
 
@@ -505,7 +506,8 @@ def make_query_sequence() -> list:
     for _ in range(100):
         rows = []
         for _ in range(cfg["training"]["microbatch"]):
-            tid = int(torch.randint(datasets.active().train, (), generator=generator))
+            # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
+            tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
             start = int(torch.randint(21, (), generator=generator))
             duration = durations[int(torch.randint(len(durations), (), generator=generator))]
             rows.append(data.WindowQuery(tid, start, float(duration)))

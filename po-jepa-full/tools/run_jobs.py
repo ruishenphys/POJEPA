@@ -23,6 +23,7 @@
 - 一张卡同时跑几条：--per-gpu 3（等于把每个卡号写 3 遍，--gpus 0,0,0,1,1,1）。小模型（PO-JEPA、Transformer、缩小版基线）每条只用
   2–3 GB 显存，可以并行；官方规模的 vjepa2_ac 不要并行。
 - 每段结束后在日志目录写一份 summary.json（各命令的状态：done / failed / blocked）。
+- --stop-if-blocked：某段有命令被跳过（blocked）就在该段结束后停下（数据量对照用：前置的 2000 条训练失败时不接着训练）。
 """
 import argparse
 import hashlib
@@ -56,6 +57,11 @@ def parse_sections(path):
 
 def option(argv, name):
     return argv[argv.index(name)+1] if name in argv else None
+
+
+def option_slots(argv, name):
+    """参数 name 每次出现的 (值的位置, 值)。--training-run 可以写几次（encode_v7.py reuse，DATA8K1-fix2，Codex DATA8K1-fix1 第 3 条）。"""
+    return [(i+1, argv[i+1]) for i, item in enumerate(argv[:-1]) if item == name]
 
 
 def set_option(argv, name, value):
@@ -164,12 +170,12 @@ def blocked(cmd, workdir, retry_failed=False):
     """
     argv = shlex.split(cmd)
     for name in ("--training-run", "--job", "--limit-run"):
-        target = option(argv, name)
-        if target and not complete(workdir/target) and finished_attempt(workdir/target) is None:
-            tried = attempts(workdir/target)
-            failure = training_failure(tried[-1]) if tried else None
-            if failure is not None:
-                return f"{name} 指向的训练没有完成（{os.path.relpath(tried[-1], workdir)} {describe_failure(failure)}）"
+        for _, target in option_slots(argv, name):     # 每一次出现都查（Codex DATA8K1-fix1 第 3 条）
+            if target and not complete(workdir/target) and finished_attempt(workdir/target) is None:
+                tried = attempts(workdir/target)
+                failure = training_failure(tried[-1]) if tried else None
+                if failure is not None:
+                    return f"{name} 指向的训练没有完成（{os.path.relpath(tried[-1], workdir)} {describe_failure(failure)}）"
     out = option(argv, "--output")
     if is_training(cmd) and argv[2] == "run" and out and not retry_failed and finished_attempt(workdir/out) is None:
         tried = attempts(workdir/out)
@@ -194,13 +200,13 @@ def prepare(cmd, workdir):
     """把一条命令改写成“可以接着跑”的形式；返回 (要执行的命令, 说明) 或 (None, 说明) 表示已经完成。"""
     argv = shlex.split(cmd)
     notes = []
-    for name in ("--training-run", "--job", "--limit-run"):   # 后面段指向的训练目录：换成实际完成的那一次
-        target = option(argv, name)
-        if target and not complete(workdir/target):
-            done = finished_attempt(workdir/target)
-            if done is not None:
-                argv = set_option(argv, name, os.path.relpath(done, workdir))
-                notes.append(f"{name} 改用 {os.path.relpath(done, workdir)}")
+    for name in ("--training-run", "--job", "--limit-run"):   # 后面段指向的训练目录：换成实际完成的那一次（每一次出现）
+        for slot, target in option_slots(argv, name):
+            if target and not complete(workdir/target):
+                done = finished_attempt(workdir/target)
+                if done is not None:
+                    argv = list(argv); argv[slot] = os.path.relpath(done, workdir)
+                    notes.append(f"{name} 改用 {os.path.relpath(done, workdir)}")
     script = argv[1] if len(argv) > 1 else ""
     sub = argv[2] if len(argv) > 2 else ""
     out = option(argv, "--output")
@@ -250,6 +256,9 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--strict", action="store_true", help="任何命令失败都在该段结束后停下（2026-11-30 之前的行为）")
     mode.add_argument("--keep-going", action="store_true", help="任何命令失败都接着跑后面的段（默认只有训练失败才接着跑）")
+    p.add_argument("--stop-if-blocked", action="store_true",
+                   help="某段有命令因为它读的训练失败而被跳过（blocked）时，该段结束后停下，不进入下一段（DATA8K1-fix4，"
+                        "Codex DATA8K1-fix3 第 1 条：数据量对照的前置训练失败时不要接着训练）；默认照旧接着跑")
     p.add_argument("--retry-failed", action="store_true",
                    help="确定性失败（发散、一致性太弱）的训练也照旧改成续训再试一次（默认不试）；续训要求代码和预登记不变，改了代码请换输出目录重训")
     a = p.parse_args()
@@ -281,6 +290,12 @@ def main():
             ok = run_section(section, gpus, logs, workdir, a.dry_run, a.retry_failed, records, others)
             if not a.dry_run:
                 write_summary(logs, a.jobs, records)
+            skipped = [r for r in records if r["section"] == section["name"] and r["status"] == "blocked"]
+            if a.stop_if_blocked and skipped:
+                print(f"\n第 {section['name']} 段有 {len(skipped)} 条命令因为它读的训练没有完成而被跳过（--stop-if-blocked），"
+                      f"已停下（没有进入下一段）。", flush=True)
+                report(records)
+                return 1
             if ok:
                 continue
             bad = [r for r in records if r["section"] == section["name"] and r["status"] == "failed"]

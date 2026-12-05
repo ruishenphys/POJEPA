@@ -181,6 +181,21 @@ def test_blocked_only_on_recorded_failures(tmp_path):
         assert name in run_jobs.blocked(f"python run.py d4 {name} t{name} --output q", tmp_path)
 
 
+
+def test_every_repeated_training_run_is_checked_and_substituted(tmp_path):
+    """encode_v7.py reuse names several --training-run (DATA8K1-fix2, Codex DATA8K1-fix1 #3): each one is blocked on a recorded
+    failure and replaced by its finished resume, not only the first."""
+    cmd = "python tools/encode_v7.py reuse --from f --output o --training-run r/full --training-run r/tf"
+    _job(tmp_path/"r/full/run/job", done=True)
+    _job(tmp_path/"r/tf/run/job", done=False)
+    _job(tmp_path/"r/tf-resume1/run/job", done=True)
+    new, note = run_jobs.prepare(cmd, tmp_path)
+    assert new.endswith("--training-run r/full --training-run r/tf-resume1") and "r/tf-resume1" in note
+    assert run_jobs.blocked(cmd, tmp_path) is None
+    _failed(tmp_path/"r/tf2", completed_updates=1, error="x")
+    cmd2 = "python tools/encode_v7.py reuse --from f --output o --training-run r/full --training-run r/tf2"
+    assert "--training-run 指向的训练没有完成" in run_jobs.blocked(cmd2, tmp_path)
+
 def _runner(tmp_path, jobs, *extra):
     return subprocess.run([sys.executable, str(ROOT/"tools/run_jobs.py"), str(jobs), "--gpus", "0,1",
                            "--logs", str(tmp_path/"logs"), *extra], cwd=tmp_path, capture_output=True, text=True)
@@ -222,6 +237,17 @@ def test_runner_goes_on_after_a_failed_training_and_skips_its_readers(tmp_path):
     assert (tmp_path/"calls.txt").read_text().splitlines()[-1].startswith("resume ")
     assert not (tmp_path/"logs/RUNNING.pid").exists()
 
+
+
+def test_stop_if_blocked_stops_after_a_section_with_skipped_readers(tmp_path):
+    """DATA8K1-fix4 (Codex DATA8K1-fix3 #1): with --stop-if-blocked a section whose readers were skipped stops the file; without
+    it the later sections run as before."""
+    jobs = _training_jobs(tmp_path)
+    r = _runner(tmp_path, jobs, "--stop-if-blocked")
+    assert r.returncode == 1 and "--stop-if-blocked" in r.stdout
+    assert (tmp_path/"m-good").exists() and not (tmp_path/"m-bad").exists() and not (tmp_path/"e").exists()
+    r = _runner(tmp_path, jobs)
+    assert r.returncode == 1 and (tmp_path/"e").exists()
 
 def test_runner_retries_a_training_that_failed_for_another_reason(tmp_path):
     jobs = _training_jobs(tmp_path, bad="bad-oom")
