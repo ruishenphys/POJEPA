@@ -52,7 +52,7 @@ from po_jepa.koopman import KoopmanPredictor
 
 from po_jepa.losses import (LossConfig, input_scale, TemporalPredictions, SpatialPredictions, jepa_distance,
                             temporal_predictions, spatial_predictions, _temporal_time_contract,
-                            _temporal_raw_contract, temporal_phi_calls)
+                            _temporal_raw_contract)
 
 from po_jepa.metrics import SampleMetric, temporal_composition_defect, spatial_commutation_defect
 
@@ -1275,8 +1275,9 @@ def _observed_update(condition, model, optimizer, batch, config, completed):
     finally:
         handle.remove()
     # S28b：PO 类 = (时间一致性的 Φ 次数 + 空间 2 次) × 每次 Φ 的读出数；二等分时是 5 × readouts_per_phi
+    # SPEED（AUDIT1 #19）：权重为 0 的一致性支路不算，no_consistency 只有长支 1 次 Φ（training.phi_calls_per_update）
     expected = 1 if condition == "matched_transformer" else (
-        (temporal_phi_calls(config, batch.duration, batch.sample_ids, completed)+2)*check.readouts_per_phi(model))
+        training.phi_calls_per_update(config, batch.duration, batch.sample_ids, completed)*check.readouts_per_phi(model))
     if (result.completed_steps != completed+1 or len(scales) != expected
         or set(result.loss_values) != learning.loss_names(config)
         or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
