@@ -42,6 +42,7 @@ from . import checks as check
 from . import learning as learning
 from . import data as data
 from . import training as training
+from . import monitors as monitors
 from po_jepa.actions import split_action_segments, concatenate_action_segments
 
 from po_jepa.baselines import TokenTransformer, TransformerSpec, IdentityPredictor
@@ -80,7 +81,8 @@ def is_ac(condition) -> bool:
 def consumer_sources():
     """当前消费者的.py摘要，与冻结编码生成来源及独立YAML摘要分开。"""
     sources = data.consumer_sources()
-    names = ["src/po_jepa/runtime/learning.py", "src/po_jepa/baselines.py", "src/po_jepa/runtime/comparison.py"]
+    names = ["src/po_jepa/runtime/learning.py", "src/po_jepa/baselines.py", "src/po_jepa/runtime/comparison.py",
+             "src/po_jepa/runtime/monitors.py"]   # MON：训练监测
     if check.is_v7():   # v7：AC 基线、独立任务入口也进预登记，同一 (数据集, 种子) 的各任务必须用同一份代码
         names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
                   "src/po_jepa/wm_baselines.py", "src/po_jepa/third_party/jepa_wms.py",   # 2026-11-25：DINO-WM、JEPA-WM
@@ -1333,13 +1335,19 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             started = time.perf_counter()
             if is_ac(condition):
                 result,scales,ac_lr = _observed_update_ac(condition,model,optimizer,features,rows,device,loss_config,completed)
+                cutoff = None
             else:
-                result,scales = _observed_update(condition,model,optimizer,batch,loss_config,completed)
+                # MON：这一步里每次完整 Phi 求出的谱的截断间隙（只读已有诊断，不多求谱）
+                with monitors.spectral_cutoff_observer(model) as spectra:
+                    result,scales = _observed_update(condition,model,optimizer,batch,loss_config,completed)
+                cutoff = monitors.spectral_cutoff_record(spectra)
                 ac_lr = None
             completed = result.completed_steps
             if device.type == "cuda": torch.cuda.synchronize(device)
             seconds = time.perf_counter()-started
-            share = None if is_ac(condition) else consistency_share(condition, model, batch, loss_config, completed)
+            # MON：PO 类在 v6 的测量点另记按 dynamics/read_in/painter/readout 分组的梯度（同一次求导）；其余条件不变
+            share = None if is_ac(condition) else monitors.consistency_record(condition, model, batch, loss_config, completed,
+                interval=check.load_protocol()["monitoring"]["consistency_interval"], fallback=consistency_share)
             data.cache._write_json(output/"updates"/f"{completed:04d}.json",dict(condition=condition,
                 completed_updates=completed,next_batch_index=completed,queries=[asdict(q) for q in rows],
                 losses=result.loss_values,grad_max_abs=result.grad_max_abs,grad_norm_before_clip=result.grad_norm,
@@ -1347,6 +1355,7 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                 raw_predictions=scales,
                 raw_target=check.tensor_stats(batch.raw_target),phi_calls=None if is_ac(condition) else len(scales)//(1 if condition in ("matched_transformer", PAINTER_ONLY) else check.readouts_per_phi(model)),provenance=provenance,
                 update_and_observer_seconds=seconds,consistency_gradient=share,
+                spectral_cutoff=cutoff,
                 gpu_memory=check._memory(device) if device.type == "cuda" else None))
             del batch
             early_check(output, condition, loss_config, completed, target_rho)
@@ -1367,8 +1376,13 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                       if monitor["measurements"] else "一致性预热结束后没有任何测量")
             print(f"警告：{condition} 的加权一致性梯度占 JEPA 梯度的比例{detail}，一致性项可能没有真正参与训练", flush=True)
         from .. import spectral_backends
+        # MON：谱截断间隙、分组梯度和一致性占比曲线写 monitor-curves.json，摘要进报告（只记录，不影响选点和早停）
+        training_monitors = None if is_ac(condition) else monitors.monitor_curves(output, condition, loss_config,
+            check.load_protocol()["calibration"]["rho"] if target_rho is None else target_rho,
+            monitored_consistency_terms(condition, loss_config) or ())
         report = dict(status="completed_prepared_condition_only",condition=condition,evidence_role=role,
-            consistency_monitor=monitor,spectral_fallbacks=spectral_backends.fallback_counts(model),   # FIX1（Codex P3）
+            consistency_monitor=monitor,training_monitors=training_monitors,
+            spectral_fallbacks=spectral_backends.fallback_counts(model),   # FIX1（Codex P3）
             completed_updates=completed,query_sequence_sha256=registration["query_sequence_sha256"],
             preregistration_sha256=hashlib.sha256(data.cache._json_bytes(registration)).hexdigest(),
             best=best,validations=validations,future_error_decreased=best["step"]>0,
