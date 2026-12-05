@@ -74,6 +74,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from . import update_cache
 from .actions import (ActionSegments, action_at, clip_action_segments,
                       next_step_schedule, validate_action_segments)
 
@@ -901,6 +902,10 @@ class ModalDynamics(nn.Module):
         """
         if not self.bounded_mode:
             return None
+        # SPEED：一次训练更新之内只算一次（update_cache；依赖本模块全部参数的版本号）
+        return update_cache.reuse("bounded_weights", tuple(self.parameters()), self._bounded_weights)
+
+    def _bounded_weights(self) -> BoundedWeights:
         maps, caps = self.bounded_maps()
         device = maps[0].device
         rows, columns = max(w.shape[0] for w in maps), max(w.shape[1] for w in maps)
@@ -944,9 +949,13 @@ class ModalDynamics(nn.Module):
         保留梯度（sigma 对 u、v 的一阶变分为 0，所以梯度就是 u v^T，数值误差是 u、v 误差的二阶量）。
         sigma <= c 时 scale = c/c = 1.0，W·1.0 与 W 逐位相同且梯度不经过 sigma；不建缓存，参数每步都变。
         """
-        cap = self.config.spectral_cap
-        if cap == 0:
+        if self.config.spectral_cap == 0:
             return None
+        # SPEED：一次训练更新之内只算一次（update_cache；依赖本模块全部参数的版本号）
+        return update_cache.reuse("stabilized_weights", tuple(self.parameters()), self._stabilized_weights)
+
+    def _stabilized_weights(self) -> StabilizedWeights:
+        cap = self.config.spectral_cap
         maps = self.stabilized_maps()
         device = maps[0].device
         # SCALE：零填充的形状取五个矩阵的最大行、列（第一轮宽度下就是原来的 [64,128]）

@@ -38,9 +38,9 @@
       "target": "src/po_jepa/dynamics.py",
       "sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "2ddf5b77ef32533ce6b6a24545e69c5b953e5a7e203f901a678786beca65d30d",
+      "candidate_sha256": "4fa4cab6fcae3ba733af9ad22b37ed02d2e939c177ba2c2f0bb2ff2f00dedb6f",
       "comment_cleanup_baseline_sha256": "0ab86d588832abc133a7d54cdda44ecd633fc5fa0778d5e8d29b03f2d91abada",
-      "executable_ast_sha256": "0167db7cbe9cdc6f355f08545b6d3727d8c8272afb7362793cb067aac0940029",
+      "executable_ast_sha256": "fe0ecea3841c8506e93404266111d915108d5092567179aca4446c6454b15dd6",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "1d1f74a73153016715ad722aa417ee367d8d624f2f162bebc37026044a5d5143"
     },
@@ -81,9 +81,9 @@
       "target": "src/po_jepa/model.py",
       "sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
       "operation": "v4_modified",
-      "candidate_sha256": "60a992b776ceac3536c25df44ac50aa2624597011f9e5c9a9838b0de56d8b807",
+      "candidate_sha256": "0c49f23ead939f25dae081bf1e02c876ee992d14aebc422a1d2d314db58780a8",
       "comment_cleanup_baseline_sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
-      "executable_ast_sha256": "8d009c66d47b903377f797ee414ddc7e52a6ff6d71f2b8cd85e5b77664ea41c1",
+      "executable_ast_sha256": "ea56ea481a8f1ee71e9cec105dae6b163489543c9e88b657ecaf8b7cedaca5bf",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3",
       "v7_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3"
@@ -219,10 +219,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "7877da96dd8a711686231359448cf3b2a7defb7b42d98e87536221809b50ab4d",
+      "candidate_sha256": "5f0ac47c4a5f0a1a4588fcaa8d0636b983562fced46690c45fa3efecd8167b0b",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "43646c46dc8b179d04e50ed2bc4be4e26c146c3f10d30c8922901c66f6ef9ad0",
+      "executable_ast_sha256": "0a41d5a76ae38e7a58a7855334e57630049107c878ba26043e6b8e48bffc9551",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -245,9 +245,9 @@
         "write_collections"
       ],
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "b8ae34563b5aed1755a662ed0b9211e1ac43f0dcb733de2e3fb17ab1b442e629",
+      "candidate_sha256": "5950c5fb7f548268c687a5ac46fce54ed4086afe723f7631066996a521e470db",
       "comment_cleanup_baseline_sha256": "8e2faf147defcc9bd20b7ff1b44eba71a407c07dd3a38d8d2bb8e62d614510c2",
-      "executable_ast_sha256": "bd154145f64394d98d86afe2c343bf9ca84d8eaa3e14524d3863bebadbab8e18",
+      "executable_ast_sha256": "9c07eb99f034e66acf5f4088b4386143eddf8be52ef76ffdacac5fd5115ce05e",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v7_previous_candidate_sha256": "428ab318d77c251d315f71a50ee9f7ce41893c1c3159625b096a49f7bd6eae71"
     },
@@ -374,9 +374,9 @@
         "train_step"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "4895f1a5d170e52ee2f0275f7c83df43c80857b3c2d08c29d1eef03ae624ef72",
+      "candidate_sha256": "974071f90a920f2d2abe55d696560adc9f5c4f976c7aedbc839d5ae0123bc332",
       "comment_cleanup_baseline_sha256": "0ef052987ce4034221c4f6f8956b08ab06999757349352e7b51a848e8027b444",
-      "executable_ast_sha256": "4034eb383ba03db2461c5ec3efdc417cf36d3c11c9af5349b16dafeccf4ec504",
+      "executable_ast_sha256": "b49e167823c22d6133aaa51211e419bacd908e2daf4e681c0470e745fba68339",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71",
       "v7_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71"

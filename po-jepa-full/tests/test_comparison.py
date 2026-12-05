@@ -50,8 +50,9 @@ def test_po_initialization_identical_and_weights_only_difference(api):
     assert (cf.time_weight, cf.space_weight) == (loss["time_weight"], loss["space_weight"]) and cf.time_weight > 0 and cf.space_weight > 0
     assert cz.time_weight == cz.space_weight == 0
 
-def test_zero_po_keeps_five_phi_and_actual_unweighted_losses(api, case):
-    """零权重仍走原E06五Phi，time/space实值保留，不能伪造为0。"""
+def test_zero_po_skips_zero_weight_branches_and_logs_none(api, case, monkeypatch):
+    """SPEED（AUDIT1 #19）：零权重只算长支 1 次 Phi，time/space 记 None（没算，不伪造为 0）；
+    关掉 SKIP_ZERO_WEIGHT_BRANCHES 时照旧走 E06 五 Phi，time/space 实值保留。"""
     from test_training import e06_config
     model, batch = case
     calls = []
@@ -59,9 +60,17 @@ def test_zero_po_keeps_five_phi_and_actual_unweighted_losses(api, case):
     result = api.condition_step("po_jepa_no_consistency", model, api.make_optimizer(model), batch,
         e06_config(time_weight=0., space_weight=0.), 0)
     handle.remove()
-    assert len(calls) == 5 and result.completed_steps == 1
+    assert len(calls) == 1 and result.completed_steps == 1
     assert result.loss_values["weighted_time"] == result.loss_values["weighted_space"] == 0
-    assert result.loss_values["time"] > 0 and result.loss_values["space"] > 0
+    assert result.loss_values["time"] is None and result.loss_values["space"] is None
+    from po_jepa.runtime import training
+    monkeypatch.setattr(training, "SKIP_ZERO_WEIGHT_BRANCHES", False)
+    calls.clear()
+    handle = model.p_out.register_forward_hook(lambda *a: calls.append(1))
+    result = api.condition_step("po_jepa_no_consistency", model, api.make_optimizer(model), batch,
+        e06_config(time_weight=0., space_weight=0.), 0)
+    handle.remove()
+    assert len(calls) == 5 and result.loss_values["time"] > 0 and result.loss_values["space"] > 0
 
 def test_transformer_only_one_jepa_update_and_optimizer_coverage(api, case):
     """TF仅一次JEPA前向/反传；未算的一致性日志是None，不是误差为0。"""

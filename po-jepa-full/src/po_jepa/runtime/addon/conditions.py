@@ -27,6 +27,7 @@ import torch
 from .. import checks as check
 from .. import training
 from . import calibration
+from po_jepa import update_cache
 from po_jepa.baselines import TokenTransformer, TransformerSpec
 from po_jepa.fourier import FourierSpectrum, build_fixed_fourier
 from po_jepa.generic_consistency import spatial_predictions, temporal_predictions
@@ -212,12 +213,14 @@ def rollout_sup_step(model, optimizer, batch, loss_config, completed_steps):
         raise ValueError("caller must explicitly model.train() with gradient mode enabled outside inference")
     training._batch(batch, model)
     optimizer.zero_grad(set_to_none=True)
-    temporal = rollout_predictions(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                                   config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
-    jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
-    rollout = rollout_supervision_loss(temporal, batch.raw_target, config=loss_config)
-    spatial = po_spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
-    space = spatial_consistency_loss(spatial, config=loss_config)
+    # SPEED（AUDIT1 #19）：和 train_step 一样，前向期间只依赖参数的分解每次更新只算一次
+    with update_cache.parameter_maps_once():
+        temporal = rollout_predictions(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                       config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
+        jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
+        rollout = rollout_supervision_loss(temporal, batch.raw_target, config=loss_config)
+        spatial = po_spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+        space = spatial_consistency_loss(spatial, config=loss_config)
     total = weighted_total_loss(jepa, rollout, space, config=loss_config,
                                 consistency_scale=training.consistency_warmup_scale(loss_config, completed_steps))
     losses = dict(jepa=jepa.mean, time=rollout.mean, space=space.mean, weighted_time=total.weighted_time,
@@ -263,7 +266,8 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
 
 
 def expected_readouts(condition, model, *, loss_config=None, batch=None, step=None) -> int:
-    """07 §2.4：每次更新 p_out 被调用的次数。PO 类（含 po_jepa_rollout_sup）5 × readouts_per_phi（残差读出 10），
+    """07 §2.4：每次更新 p_out 被调用的次数。PO 类（含 po_jepa_rollout_sup）5 × readouts_per_phi（残差读出 10；SPEED 起
+    time_only 3 次 Φ、space_only 3 次 Φ，见下），
     transformer_consistency 6，koopman 2。
     S28b：多段切分时时间一致性的 Φ 次数随这批抽到的 k 变（losses.temporal_phi_calls），要给 loss_config、batch、step；
     不给 loss_config 或是二等分时数值同上。"""
@@ -273,7 +277,14 @@ def expected_readouts(condition, model, *, loss_config=None, batch=None, step=No
     temporal = 3 if loss_config is None else temporal_phi_calls(loss_config, batch.duration, batch.sample_ids, step)
     if condition == "transformer_consistency":
         return 1+temporal+2
-    return (temporal+2)*check.readouts_per_phi(model)
+    if condition == "po_jepa_rollout_sup":
+        return (temporal+2)*check.readouts_per_phi(model)
+    # SPEED（AUDIT1 #19）：经 training.train_step 的条件不算权重为 0 的一致性支路（time_only 不算空间支路、space_only 只算长支）
+    if loss_config is not None:
+        return training.phi_calls_per_update(loss_config, batch.duration, batch.sample_ids, step)*check.readouts_per_phi(model)
+    label, skip = LOSS_LABELS[condition], training.SKIP_ZERO_WEIGHT_BRANCHES
+    calls = (3 if label in ("full", "time_only") or not skip else 1)+(2 if label in ("full", "space_only") or not skip else 0)
+    return calls*check.readouts_per_phi(model)
 
 
 def observed_update(condition, model, optimizer, batch, config, completed):

@@ -222,7 +222,7 @@ def test_koopman_optimizer_contract():
 # ---------- 单步、读出次数（07 §2.4、08 §3、§5.4） ----------
 
 @pytest.mark.parametrize("condition, readouts, phi_calls", [
-    ("po_jepa_time_only", 10, 5), ("po_jepa_space_only", 10, 5), ("fixed_fourier", 10, 5),
+    ("po_jepa_time_only", 6, 3), ("po_jepa_space_only", 6, 3), ("fixed_fourier", 10, 5),   # SPEED：单项标签不算零权重那支
     ("transformer_consistency", 6, 6), ("koopman", 2, 1), ("po_jepa_rollout_sup", 10, 5)])
 def test_one_update_readouts_and_all_gradients(one_thread, condition, readouts, phi_calls):
     model, batch, config = case(condition)
@@ -244,7 +244,10 @@ def test_one_update_readouts_and_all_gradients(one_thread, condition, readouts, 
         assert losses["time"] is None and losses["space"] is None and losses["total"] == losses["jepa"]
         assert losses["weighted_time"] == 0. and losses["weighted_space"] == 0.
     else:
-        assert all(math.isfinite(losses[k]) for k in ("jepa", "time", "space", "total"))
+        # SPEED：单项标签不算零权重那支，日志记 None
+        skipped = dict(po_jepa_time_only="space", po_jepa_space_only="time").get(condition)
+        assert all(math.isfinite(losses[k]) for k in ("jepa", "time", "space", "total") if k != skipped)
+        assert skipped is None or losses[skipped] is None
     if condition == "po_jepa_time_only":
         assert losses["weighted_space"] == 0. and losses["weighted_time"] > 0
     if condition == "po_jepa_space_only":
@@ -468,7 +471,7 @@ def test_twenty_updates_resume_and_readback(one_thread, monkeypatch, tmp_path, c
     assert not tensors_equal(reference.state_dict(), base.state_dict())
     record = w.read(tmp_path/"continuous/updates/0005.json")
     assert record["condition"] == condition
-    assert record["phi_calls"] == dict(transformer_consistency=6, koopman=1).get(condition, 5)
+    assert record["phi_calls"] == dict(transformer_consistency=6, koopman=1, po_jepa_time_only=3, po_jepa_space_only=3).get(condition, 5)
     assert len(record["raw_predictions"]) == conditions.expected_readouts(condition, base)
     share = record["consistency_gradient"]
     if condition == "koopman":
