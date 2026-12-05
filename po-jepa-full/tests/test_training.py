@@ -315,7 +315,8 @@ def test_e06_step_finite_boundaries_never_silently_count_success(monkeypatch, fa
         assert torch.isfinite(model.p_in.weight).all() and not torch.isfinite(optimizer.state[model.p_in.weight]["exp_avg_sq"]).all()
 
 def test_e06_step_no_consistency_full_model_and_two_fresh_graph_updates(monkeypatch):
-    """批准对照只双零权重，仍每步5Phi；两步重新构图且日志只含Python标量。"""
+    """批准对照只双零权重；SPEED（AUDIT1 #19）起不算权重为 0 的两支一致性，每步只有长支 1 次 Phi（关掉 SKIP_ZERO_WEIGHT_BRANCHES
+    仍是 5 次）；两步重新构图，日志的 time/space 记 None（同 matched_transformer），其余只含 Python 标量。"""
     module = e06_script()
     from test_model import d12_record
     model, batch = e06_case()
@@ -324,12 +325,17 @@ def test_e06_step_no_consistency_full_model_and_two_fresh_graph_updates(monkeypa
     config = e06_config(time_weight=0., space_weight=0.)
     first = module.train_step(model, optimizer, batch, loss_config=config, completed_steps=0, condition="no_consistency")
     second = module.train_step(model, optimizer, batch, loss_config=config, completed_steps=first.completed_steps, condition="no_consistency")
-    assert first.completed_steps == 1 and second.completed_steps == 2 and len(queries) == 10
-    assert len({id(q[2]) for q in queries}) == 10
+    assert first.completed_steps == 1 and second.completed_steps == 2 and len(queries) == 2
+    assert len({id(q[2]) for q in queries}) == 2
     for result in (first, second):
         assert result.loss_values["total"] == result.loss_values["jepa"]
         assert result.loss_values["weighted_time"] == result.loss_values["weighted_space"] == 0.
-        assert all(type(value) is float for value in result.loss_values.values())
+        assert result.loss_values["time"] is None and result.loss_values["space"] is None
+        assert all(type(value) is float for key, value in result.loss_values.items() if key not in ("time", "space"))
+    monkeypatch.setattr(module, "SKIP_ZERO_WEIGHT_BRANCHES", False)
+    queries.clear()
+    module.train_step(model, optimizer, batch, loss_config=config, completed_steps=2, condition="no_consistency")
+    assert len(queries) == 5
 
 def e06_checkpoint_api():
     """保存恢复层独立RED；不以只存字段的类型存在冒称基本恢复已经实现。"""

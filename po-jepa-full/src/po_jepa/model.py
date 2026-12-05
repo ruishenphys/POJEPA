@@ -29,6 +29,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from . import update_cache
 from .actions import ActionSegments
 from .dynamics import DynamicsContext, IntegrationResult, IntegratorConfig, ModalDynamics
 from .geometry import GridSpec
@@ -127,13 +128,24 @@ def inverse_projection_weights(basis: Tensor, log_scale: Tensor | None, free: Te
     W_in = S Uᵀ，W_out = [U + G − U(UᵀG)] S⁻¹。全程 float64 计算再转回 basis 的精度，梯度经 QR 传回 A、s、G。
     G 平行于 U 的分量不进 W_out（梯度为 0）。
     """
-    dtype = basis.dtype
+    # SPEED：一次训练更新之内三种取法共用同一个 QR，整个结果也按参数复用（update_cache；不在 train_step 里时照旧每次现算）
+    return update_cache.reuse("inverse_projection", (basis, log_scale, free),
+                              lambda: _inverse_projection_weights(basis, log_scale, free))
+
+
+def _signed_basis(basis: Tensor) -> Tensor:
+    """U = A 的薄 QR 的 Q，每列乘 R 对角元的符号（float64，带梯度）。"""
     a = basis.double()
     q, r = torch.linalg.qr(a, mode="reduced")
     diagonal = torch.diagonal(r).detach()
     if not torch.isfinite(diagonal).all() or bool((diagonal == 0).any()):
         raise ValueError("readout inverse basis must have full column rank")
-    u = q*torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
+    return q*torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
+
+
+def _inverse_projection_weights(basis: Tensor, log_scale: Tensor | None, free: Tensor | None) -> tuple:
+    dtype = basis.dtype
+    u = update_cache.reuse("signed_basis", (basis,), lambda: _signed_basis(basis))
     w_out = u if free is None else u+(free.double()-u@(u.transpose(0, 1)@free.double()))
     w_in = u.transpose(0, 1)
     if log_scale is not None:
