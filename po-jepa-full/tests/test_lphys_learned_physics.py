@@ -448,14 +448,17 @@ def test_fit_parameters_double_well(active):
 
 
 def test_parameter_verdict_by_hand():
-    fit = lambda theta: dict(names=["coupling", "tilt"], theta=theta)
-    f = lambda model, probe, se: {"1": dict(model=fit(model), probe=fit(probe), difference_se=se)}
+    fit = lambda theta, ok=True: dict(names=["coupling", "tilt"], theta=theta, converged=ok)
+    f = lambda model, probe, se, ok=(True, True): {"1": dict(model=fit(model, ok[0]), probe=fit(probe, ok[1]), difference_se=se)}
     truth = {"coupling": .25, "tilt": 0.}
     v = lp.parameter_verdict(f([.26, .01], [.25, 0.], [.005, .005]), truth)
     assert v["verdict"] == "pass" and v["durations"]["1"]["difference"] == pytest.approx([.01, .01])
     # |.01| + 1.645 * .01 = .02645 > .025
     assert lp.parameter_verdict(f([.26, .0], [.25, 0.], [.01, .001]), truth)["verdict"] == "fail"
-    assert lp.parameter_verdict(f([.25, .0], [.25, 0.], None), truth)["verdict"] == "fail"
+    # no clustered SE, or either fit not converged: undetermined (not fail)
+    assert lp.parameter_verdict(f([.25, .0], [.25, 0.], None), truth)["verdict"] == "undetermined"
+    assert lp.parameter_verdict(f([.26, .01], [.25, 0.], [.005, .005], (False, True)), truth)["verdict"] == "undetermined"
+    assert lp.parameter_verdict(f([.26, .01], [.25, 0.], [.005, .005], (True, False)), truth)["verdict"] == "undetermined"
     # the probe's own fit misses the truth by more than the margin: undetermined
     assert lp.parameter_verdict(f([.3, 0.], [.3, 0.], [0., 0.]), truth)["verdict"] == "undetermined"
     assert lp.parameter_verdict({"2": f([.25, 0.], [.25, 0.], [0., 0.])["1"]}, truth)["verdict"] == "undetermined"
@@ -661,7 +664,8 @@ def test_interp_tool(vdp_cache, real, env, tmp_path, monkeypatch):
 def test_interp_verdict_by_hand():
     assert lp.interp_verdict({"1": dict(delta=0., delta_se=.01), "3": dict(delta=-.01, delta_se=.005)})["verdict"] == "pass"
     assert lp.interp_verdict({"1": dict(delta=0., delta_se=.011)})["verdict"] == "fail"       # 0 - 1.96 * .011 < -.02
-    assert lp.interp_verdict({"1": dict(delta=.5, delta_se=None)})["verdict"] == "fail"
+    assert lp.interp_verdict({"1": dict(delta=.5, delta_se=None)})["verdict"] == "undetermined"
+    assert lp.interp_verdict({"1": dict(delta=.5, delta_se=.01), "2": dict(delta=None, delta_se=None)})["verdict"] == "undetermined"
     assert lp.interp_verdict({})["verdict"] == "undetermined"
     assert lp.bump(2., 1., 4.) == pytest.approx(1.) and lp.bump(1., 0., 1.) is None
     assert lp.bump_verdict(1.1) == "pass" and lp.bump_verdict(1.11) == "fail" and lp.bump_verdict(None) == "undetermined"
@@ -878,3 +882,7 @@ def test_resolution_by_hand(tmp_path, monkeypatch):
                "--output", str(tmp_path/"w.json")])
     w = json.loads((tmp_path/"w.json").read_text())
     assert w["verdict"]["resolutions"] == {"192": True, "320": True, "384": False} and w["verdict"]["verdict"] == "fail"
+    # a resolution without one of the training durations cannot be judged
+    cut = {k: v for k, v in r["by_resolution"]["320"].items() if k != "8"}
+    v = lp.resolution_verdict({"192": r["by_resolution"]["192"], "320": cut, "384": r["by_resolution"]["384"]})
+    assert v["resolutions"]["320"] is None and v["verdict"] == "undetermined"

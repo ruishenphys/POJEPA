@@ -558,15 +558,18 @@ def parameter_verdict(by_duration: dict, truth: dict) -> dict:
         diff = [m-p for m, p in zip(f["model"]["theta"], f["probe"]["theta"])]
         bias = [p-truth[n] for p, n in zip(f["probe"]["theta"], names)]
         se = f.get("difference_se")
+        fitted = bool(f["model"]["converged"] and f["probe"]["converged"] and se is not None)
         probe_ok = all(abs(b) <= C_DELTA[n] for b, n in zip(bias, names))
-        equivalent = se is not None and all(abs(d)+C_Z*s <= C_DELTA[n] for d, s, n in zip(diff, se, names))
-        per[t] = dict(difference=diff, difference_se=se, probe_bias=bias, probe_ok=probe_ok, equivalent=bool(equivalent),
-                      status="undetermined" if not probe_ok else "pass" if equivalent else "fail")
+        equivalent = fitted and all(abs(d)+C_Z*s <= C_DELTA[n] for d, s, n in zip(diff, se, names))
+        per[t] = dict(difference=diff, difference_se=se, probe_bias=bias, fitted=fitted, probe_ok=probe_ok,
+                      equivalent=bool(equivalent),
+                      status="undetermined" if not (fitted and probe_ok) else "pass" if equivalent else "fail")
     key = f"{C_PRIMARY:g}"
     return dict(verdict=per[key]["status"] if key in per else "undetermined", primary_duration=C_PRIMARY, durations=per,
                 margins=dict(C_DELTA),
-                rule=f"at T = {C_PRIMARY:g}: undetermined if the probe's own fit misses the true parameters by more than the "
-                     f"margin; else pass if the 90% interval of (model - probe) lies inside +-margin (TOST, alpha 0.05)")
+                rule=f"at T = {C_PRIMARY:g}: undetermined if either fit did not converge, the clustered SE of the difference "
+                     "is not defined (fewer than two trajectories or a singular fit), or the probe's own fit misses the true "
+                     f"parameters by more than the margin; else pass if the 90% interval of (model - probe) lies inside +-margin (TOST, alpha 0.05)")
 
 
 def vdp_verdict(model: dict, floor: dict) -> dict:
@@ -605,10 +608,13 @@ def bump_verdict(high) -> str:
 
 
 def interp_verdict(cells: dict) -> dict:
-    """cells {T: dict(delta, delta_se)} at grid 12."""
-    per = {t: bool(c["delta_se"] is not None and c["delta"]-1.96*c["delta_se"] >= E_INTERP) for t, c in cells.items()}
-    return dict(verdict="undetermined" if not per else "pass" if all(per.values()) else "fail", durations=per,
-                rule=f"grid 12, every duration: gain(native) - gain(interpolated) - 1.96 se >= {E_INTERP:g}")
+    """cells {T: dict(delta, delta_se)} at grid 12 (delta or delta_se None: that duration cannot be judged)."""
+    per = {t: None if c.get("delta") is None or c.get("delta_se") is None else bool(c["delta"]-1.96*c["delta_se"] >= E_INTERP)
+           for t, c in cells.items()}
+    judged = bool(per) and all(x is not None for x in per.values())
+    return dict(verdict="undetermined" if not judged else "pass" if all(per.values()) else "fail", durations=per,
+                rule=f"grid 12, every duration: gain(native) - gain(interpolated) - 1.96 se >= {E_INTERP:g}; undetermined if "
+                     "any duration has no clustered SE (fewer than two trajectories)")
 
 
 def frame_rate_verdict(by_duration: dict) -> dict:
@@ -623,8 +629,9 @@ def frame_rate_verdict(by_duration: dict) -> dict:
 def resolution_verdict(by_resolution: dict) -> dict:
     per = {}
     for res, cells in by_resolution.items():
-        ok = [bool(cells.get(f"{t:g}", {}).get("delta_ci95", [None])[0] is not None and cells[f"{t:g}"]["delta_ci95"][0] >= G_DROP)
-              for t in G_TRAIN]
-        per[res] = all(ok)
-    return dict(verdict="undetermined" if not per else "pass" if all(per.values()) else "fail", resolutions=per,
-                rule=f"every resolution, T = 1, 2, 4, 8: 95% lower bound of gain(native grid) - gain(base grid) >= {G_DROP:g}")
+        lows = [(cells.get(f"{t:g}") or {}).get("delta_ci95", [None])[0] for t in G_TRAIN]
+        per[res] = None if any(x is None for x in lows) else all(x >= G_DROP for x in lows)
+    judged = bool(per) and all(x is not None for x in per.values())
+    return dict(verdict="undetermined" if not judged else "pass" if all(per.values()) else "fail", resolutions=per,
+                rule=f"every resolution, T = 1, 2, 4, 8: 95% lower bound of gain(native grid) - gain(base grid) >= {G_DROP:g}; "
+                     "undetermined if a resolution lacks one of these durations")
