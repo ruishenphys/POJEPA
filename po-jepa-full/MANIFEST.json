@@ -156,7 +156,7 @@
     "tests/test_droid_ac_noprop.py": "ff88e2d72a562d36ac3767736f3ef9d6906134176e2a939c8caf4e59634b0c4d",
     "tests/test_droid_actions.py": "d6c3356438e9a7d2cbf30fb5a230c1eceb270066bc4692c430f029132a41eb34",
     "tests/test_droid_batches.py": "dfc060d63f2af9ace55c627c7145387dcb7d4c2110695c1107f73e7c51df04b9",
-    "tests/test_droid_calibrate_check.py": "dfefbdf09242ed4da517a861da8cd4f292f8788a01b6fafb09c9a236ac347cf2",
+    "tests/test_droid_calibrate_check.py": "6a55ae6cec7fe1a6325888b247b3218a98ce21e893f665d127ea7990a519b28c",
     "tests/test_droid_config.py": "80e46547aefc621ad3d9301f9a6543feaa668c3a5f0953f9f577f0284e94edff",
     "tests/test_droid_download.py": "10ce9cbe4531d84c0a58225c38a16949acb5a9d989804efa2d12f508cf0205e7",
     "tests/test_droid_encode.py": "644acfaed4a13a033b118d8596b2d124cb0c72368a3b6a6911f1b98e4b362f6a",

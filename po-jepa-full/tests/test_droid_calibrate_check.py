@@ -91,7 +91,7 @@ def test_sigma_z_is_the_v7_rule_on_the_same_rows(root, monkeypatch):
 
     def read_window(path, *, start_tick, duration_cycles, expected_split, device):
         return Window(reader.rows(pool[int(Path(path).name)], [start_tick]))
-    monkeypatch.setattr(workflow, "data", SimpleNamespace(datasets=SimpleNamespace(active=lambda: SimpleNamespace(train=6)),
+    monkeypatch.setattr(workflow, "data", SimpleNamespace(datasets=SimpleNamespace(active=lambda: SimpleNamespace(train=6, train_id=lambda i: i)),
                                                           cache=SimpleNamespace(read_window=read_window)))
     v7 = workflow.calibrate_sigma_z("features", {"calibration": {"sigma_z_ids": 4, "sigma_z_ticks": [0, 8, 16]},
                                                  "model": {"graph": {"q_seed": 1703, "q_dim": 16}}})
