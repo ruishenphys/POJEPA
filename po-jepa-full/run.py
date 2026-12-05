@@ -69,6 +69,12 @@ def main(argv=None):
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
     parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
+    # METHOD（2026-12-05，进步空间分析 §4 第 7 项）：四个方法开关，默认都关；同一写法，和已设的环境变量不同时报错（docs/segments/METHOD.md）
+    parser.add_argument('--coarse-state',choices=('0','0.1','1'),help='METHOD 一：动力学状态的无标签粗尺度损失 λ_g（默认 0 = 不加）；只用于 BE 主结构的 po_jepa_full、po_jepa_no_consistency，λ 沿用同一变体的标定；先跑 tools/fit_coarse_code.py；设 PO_JEPA_COARSE_STATE')
+    parser.add_argument('--painter-consistency',choices=('pass','stop'),help='METHOD 二：stop = 两项一致性的梯度不更新画图部分（默认 pass）；只用于 BE 主结构的 po_jepa_full，λ 沿用同一变体的标定；设 PO_JEPA_PAINTER_CONSISTENCY')
+    parser.add_argument('--action-budget',choices=('0.05','0.2'),help='METHOD 三：BE 动作通路随状态变部分的预算 c_B·|a|_max（默认 0.05）；改前向，要重新 calibrate；设 PO_JEPA_ACTION_BUDGET')
+    parser.add_argument('--dynamics-width',choices=('tier','wide'),help='METHOD 三：wide = 同档加宽动力学（只在 --scale 1m、3m；参数从画图部分前馈里扣，同一个 TF）；改前向，要重新 calibrate；设 PO_JEPA_DYNAMICS_WIDTH')
+    parser.add_argument('--cutoff-taper',choices=('0','0.05'),help='METHOD 四：谱截断处特征值平滑收拢的窗宽 δ_rel（默认 0 = 不收拢）；改前向，要重新 calibrate；设 PO_JEPA_CUTOFF_TAPER')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -120,7 +126,12 @@ def main(argv=None):
                             ('--readout-inverse','PO_JEPA_READOUT_INVERSE',args.readout_inverse),
                             ('--segment-truth','PO_JEPA_SEGMENT_TRUTH',args.segment_truth),
                             ('--bounded-expansion','PO_JEPA_BOUNDED_EXPANSION',args.bounded_expansion),
-                            ('--scale','PO_JEPA_SCALE',args.scale)):
+                            ('--scale','PO_JEPA_SCALE',args.scale),
+                            ('--coarse-state','PO_JEPA_COARSE_STATE',args.coarse_state),
+                            ('--painter-consistency','PO_JEPA_PAINTER_CONSISTENCY',args.painter_consistency),
+                            ('--action-budget','PO_JEPA_ACTION_BUDGET',args.action_budget),
+                            ('--dynamics-width','PO_JEPA_DYNAMICS_WIDTH',args.dynamics_width),
+                            ('--cutoff-taper','PO_JEPA_CUTOFF_TAPER',args.cutoff_taper)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -154,6 +165,20 @@ def main(argv=None):
             parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only'):
             parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only（po_jepa_rollout_sup 要补跑标定，BE 下没有）；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
+    # METHOD：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次（checks.require_method_allowed）
+    method={key:env.get(name,default) for key,name,default in (('coarse','PO_JEPA_COARSE_STATE','0'),('painter','PO_JEPA_PAINTER_CONSISTENCY','pass'),
+            ('budget','PO_JEPA_ACTION_BUDGET','0.05'),('width','PO_JEPA_DYNAMICS_WIDTH','tier'),('taper','PO_JEPA_CUTOFF_TAPER','0'))}
+    if method['coarse']!='0' or method['painter']!='pass':
+        if args.command in ('calibrate','sweep','calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --coarse-state、--painter-consistency（或同名环境变量）：λ 沿用同一变体不开它们时的标定')
+        allowed=('po_jepa_full',) if method['painter']!='pass' else ('po_jepa_full','po_jepa_no_consistency')
+        if args.condition not in (None,*allowed):
+            parser.error(f"--coarse-state 只用于 po_jepa_full、po_jepa_no_consistency，--painter-consistency stop 只用于 po_jepa_full（这条是 {args.condition}）")
+    if method['budget']!='0.05' or method['width']!='tier' or method['taper']!='0':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --action-budget、--dynamics-width、--cutoff-taper（或同名环境变量）')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--action-budget、--dynamics-width、--cutoff-taper 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

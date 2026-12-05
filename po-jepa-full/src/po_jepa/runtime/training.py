@@ -166,6 +166,17 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in SEGMENT_TRUTH_LABELS:
             raise ValueError(f"segment truth supervision only applies to {SEGMENT_TRUTH_LABELS} (got {condition})")
         native["segment_truth_weight"] = segment
+    # METHOD 开关一、二：同理，默认值（0、"pass"）不进快照；打开时写进去，开和关的检查点互相读会报 mismatch
+    coarse = native.pop("coarse_state_weight")
+    if coarse > 0:
+        if condition not in COARSE_STATE_LABELS:
+            raise ValueError(f"the coarse state loss only applies to {COARSE_STATE_LABELS} (got {condition})")
+        native["coarse_state_weight"] = coarse
+    painter = native.pop("painter_consistency")
+    if painter != "pass":
+        if condition not in PAINTER_STOP_LABELS:
+            raise ValueError(f"stopping the consistency gradient at the painter only applies to {PAINTER_STOP_LABELS} (got {condition})")
+        native["painter_consistency"] = painter
     for name, scalar in native.items():
         if isinstance(scalar, str):
             continue
@@ -218,6 +229,9 @@ def _parameters(model: POJEPA) -> list:
     # PAINT：BE 固定带画图部分，不建自由读出 G；画图部分的参数在最后
     if bounded != "off":
         expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(model.painter_spec["layers"])]
+    # METHOD 开关一：粗尺度损失的头在最后（关时没有）
+    if getattr(model, "coarse_head", None) is not None:
+        expected += ["coarse_head.weight", "coarse_head.bias"]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -309,6 +323,49 @@ def _batch(batch: TrainingBatch, model: POJEPA) -> None:
 
 # SEG：分段真值监督只接这两个损失标签（po_jepa_full、transformer_consistency 用 full，po_jepa_space_only 用 space_only）
 SEGMENT_TRUTH_LABELS = ("full", "space_only")
+# METHOD 开关一：粗尺度损失接 po_jepa_full（full）和 po_jepa_no_consistency（no_consistency）；开关二只接 full（要有一致性项）
+COARSE_STATE_LABELS = ("full", "no_consistency")
+PAINTER_STOP_LABELS = ("full",)
+
+
+def add_coarse_state(losses: dict, model, latent, batch: TrainingBatch, config: LossConfig) -> dict:
+    """METHOD 开关一：λ_g > 0 时把 λ_g·L_c 加进 total（coarse_code.coarse_state_loss），日志多 coarse_state、weighted_coarse 两格；
+    λ_g = 0 时原样返回。latent = JEPA 项那次 direct 的 (Y_0, Y_T)（时间支路的 temporal.direct_latent，或跳过时间支路时
+    long_branch_prediction 带出的那一对），不另做前向。"""
+    if not config.coarse_state_weight > 0:
+        return losses
+    if getattr(model, "coarse_head", None) is None or latent is None:
+        raise ValueError("the coarse state loss needs a model with the coarse head and the direct branch's latent states")
+    from po_jepa.coarse_code import coarse_state_loss
+    start, end = latent
+    grid = batch.transfer.source
+    loss = coarse_state_loss(model, start, end, batch.raw_z, batch.raw_target, grid.height, grid.width)
+    weighted = float(config.coarse_state_weight)*loss.to(dtype=torch.float64)
+    return dict(losses, coarse_state=loss, weighted_coarse=weighted, total=losses["total"]+weighted)
+
+
+def backward_total(losses: dict, parameters: list, config: LossConfig) -> None:
+    """总损失反传。METHOD 开关二 painter_consistency="stop" 时分两次：先反传一致性以外的各项（JEPA、分段真值、粗尺度，
+    画图部分照常拿梯度），再把加权一致性 λ_t·w·L_time + λ_s·w·L_space 只对画图部分以外的参数求梯度、加上去。
+    一致性的数值、λ 和它对动力学、读入的梯度都不变（画图部分在一致性支路里照常前向，只是当常函数，梯度照样穿过它流到 Y）；
+    画图部分只受预测项的梯度。默认 "pass" 时就是 losses["total"].backward()。"""
+    if config.painter_consistency == "pass":
+        losses["total"].backward()
+        return
+    consistency = losses["weighted_time"]+losses["weighted_space"]
+    rest = losses["jepa"].to(dtype=torch.float64)
+    for name in ("weighted_segment", "weighted_coarse"):
+        if name in losses:
+            rest = rest+losses[name]
+    rest.backward(retain_graph=True)
+    others = [p for name, p in parameters if not name.startswith("painter.")]
+    if len(others) == len(parameters):
+        raise ValueError("painter_consistency 'stop' needs a model with a painter")
+    if not consistency.requires_grad:      # SPEED：两支一致性都没算（权重 0）时没有一致性梯度
+        return
+    for parameter, grad in zip(others, torch.autograd.grad(consistency, others, allow_unused=True)):
+        if grad is not None:
+            parameter.grad = grad if parameter.grad is None else parameter.grad+grad
 
 def add_segment_truth(losses: dict, temporal, raw_target: Tensor, config: LossConfig, scale: float) -> dict:
     """SEG：β > 0 时把 w(s)·β·L_JEPA(Φ_Π(Z), Z*) 加进 total，日志多 segment_jepa、weighted_segment 两格；β = 0 时原样返回。
@@ -349,7 +406,8 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         losses, need_time, need_space = _forward_losses(model, batch, loss_config, completed_steps)
     if any(value is not None and not torch.isfinite(value) for value in losses.values()):
         raise ValueError("all six training losses must be finite before backward")
-    losses["total"].backward()
+    # METHOD 开关二：一致性的梯度是否进画图部分（默认 "pass"：就是 losses["total"].backward()）
+    backward_total(losses, parameters, loss_config)
     grad_max_abs = 0.
     for name, parameter in parameters:
         if parameter.grad is None or not torch.isfinite(parameter.grad).all():
@@ -381,14 +439,20 @@ def phi_calls_per_update(loss_config: LossConfig, duration: Tensor, sample_ids: 
     need_time, need_space = consistency_branches_needed(loss_config)
     return (temporal_phi_calls(loss_config, duration, sample_ids, step) if need_time else 1)+(2 if need_space else 0)
 
-def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid) -> Tensor:
+def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid, *,
+                           keep_latent: bool = False):
     """时间一致性支路的长支 direct = Φ(Z, u1⊕u2, τ+σ)，和 temporal_predictions、partition_predictions 里的 direct
-    同一套运算（动作在 τ 处切开再拼回去），逐位相同（tests/test_speed_update_cache.py 核）。只算这一次 Φ。"""
+    同一套运算（动作在 τ 处切开再拼回去），逐位相同（tests/test_speed_update_cache.py 核）。只算这一次 Φ。
+    METHOD 开关一：keep_latent=True 时返回 (direct, (Y_0, Y_T))（losses._direct_prediction，同一个内核，direct 逐位相同）。"""
     _temporal_raw_contract(raw_z, "raw_z")
     _temporal_time_contract(tau, "tau", raw_z.shape[0])
     _temporal_time_contract(sigma, "sigma", raw_z.shape[0])
     pair = split_action_segments(controls, tau=tau, sigma=sigma)
-    return model(raw_z, concatenate_action_segments(pair.first, pair.second), tau+sigma, grid)
+    joined = concatenate_action_segments(pair.first, pair.second)
+    if keep_latent:
+        from po_jepa.losses import _direct_prediction
+        return _direct_prediction(model, raw_z, joined, tau+sigma, grid, True)
+    return model(raw_z, joined, tau+sigma, grid)
 
 def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig, completed_steps: int) -> tuple:
     """train_step 的前向：返回 (losses, need_time, need_space)。losses 的六个键不变；没算的一致性支路
@@ -397,9 +461,12 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
     temporal = time = space = None
     if need_time:
         # S28b：时间一致性按 loss_config.temporal_partition 选二等分或多段切分（k 由 completed_steps 和样本 ID 定）；JEPA 仍用长支 direct。
+        # METHOD 开关一：粗尺度损失要 direct 那次的状态场（不开时不传，调用和以前逐字相同）
+        extra = dict(keep_direct_latent=True) if loss_config.coarse_state_weight > 0 else {}
         temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                                          config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
+                                          config=loss_config, step=completed_steps, sample_ids=batch.sample_ids, **extra)
         direct = temporal.direct
+        latent = temporal.direct_latent
     else:
         # Codex SPEED1 P3：被跳过的时间支路原来顺带做的输入合同检查照做（都很便宜）：输入尺度 s² > 0（常量输入拒绝），
         # 多段切分时 τ == σ 且每个时长都有合法的切分层级
@@ -408,7 +475,11 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
             if not torch.equal(batch.tau, batch.sigma):
                 raise ValueError("dyadic temporal partition requires the equal-halves query tau == sigma == T/2")
             dyadic_levels(batch.tau+batch.sigma, batch.sample_ids, step=completed_steps)
-        direct = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source)
+        if loss_config.coarse_state_weight > 0:
+            direct, latent = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                                    keep_latent=True)
+        else:
+            direct, latent = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source), None
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config)
     if need_space:
         spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
@@ -429,6 +500,8 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
                       weighted_time=total.weighted_time, weighted_space=total.weighted_space, total=total.total)
     # SEG：分段真值监督（默认 β = 0，不动 losses）
     losses = add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
+    # METHOD 开关一：粗尺度状态损失（默认 λ_g = 0，不动 losses）
+    losses = add_coarse_state(losses, model, latent, batch, loss_config)
     return losses, need_time, need_space
 
 BASE_LR = 1e-3
@@ -536,6 +609,9 @@ def _model_config(model: POJEPA) -> dict:
     for name in ("spectral_cap", "damping_floor"):
         if dynamics.get(name) == 0:
             del dynamics[name]
+    # METHOD 开关四：同理，默认的 0（截断处不收拢）不进快照；打开时写进去，两种检查点不会互相读错
+    if dynamics.get("cutoff_taper") == 0:
+        del dynamics["cutoff_taper"]
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
@@ -544,6 +620,10 @@ def _model_config(model: POJEPA) -> dict:
     # PAINT：画图部分的固定规格写进快照（只有 BE 有；不带画图部分的旧 BE 检查点因此和本版互相读不进来）
     if getattr(model, "painter", None) is not None:
         snapshot["painter"] = dict(model.painter_spec, frequencies=list(model.painter_spec["frequencies"]))   # SCALE：按模型实际的规格
+    # METHOD 开关一：带粗尺度损失头的模型写上区块数和码维数（关时没有这个键；粗码本身是 buffer，读入时逐值核对）
+    if getattr(model, "coarse_head", None) is not None:
+        from po_jepa.coarse_code import COARSE_CELLS
+        snapshot["coarse"] = dict(cells=COARSE_CELLS, dims=int(model.coarse_head.out_features))
     return _native_config(dict(projection=snapshot, graph=asdict(model.spectrum.config),
         dynamics=dynamics, integrator=asdict(model.integrator)))
 

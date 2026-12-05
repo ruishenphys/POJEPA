@@ -290,3 +290,28 @@ python tools/run_jobs.py jobs-segment-truth-$T.txt --gpus 0,1 --per-gpu N    # N
 ```
 
 The file has three sections: `S<tier>-ST` trains (each about the cost of the tier's `po_jepa_full` *(est.: the term reuses the consistency branch's forward pass)*); `S<tier>-STC` evaluates, on the main test windows, the segmented chain the training supervises (`tools/segment_chain_eval.py`, every k, plus the direct prediction and the one-cycle rollout) for the ladder's `po_jepa_full` (read across versions, `--cross-version`) and for each β (evaluation only, about as many model calls per window as the main evaluation's rollout and a bit more *(est.)*); `S<tier>-STE` writes one summary per β and the paired comparison `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-st-compare/summary-<scenes>/SUMMARY.md`. The comparison first checks that each β run and the ladder's run are the same experiment except β (variant, query sequence, model seed, parameter match, tier config, initial weights, λ_t, λ_s, σ_z, the data source of every test window) and that the evaluations are complete; it refuses otherwise and says what differs. Their preregistration hashes differ by design (β is in the preregistration, and the ladder ran on an older commit). Send back with step 6 (the `-st*` and `-st-compare` folders are already under `results-scale-ladder`), adding `logs-addon/jobs-segment-truth-<tier>` and the job file.
+
+## 11. Method switches (only when Jerry sends one)
+
+Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four switches of our own method, all off in the ladder; Jerry picks at most one after reading the ladder. Details and the derivation: `docs/segments/METHOD.md`.
+
+| `--method` | Switch | What it changes | Calibration |
+|---|---|---|---|
+| `coarse0.1`, `coarse1` | `--coarse-state 0.1` / `1` | adds a label-free coarse-scale loss on the dynamics state (520 parameters) | reads the tier's ladder calibration; first fits the coarse code once per scene (CPU, `S<tier>-M0`) |
+| `painterstop` | `--painter-consistency stop` | the two consistency terms no longer update the painter | reads the tier's ladder calibration |
+| `budget0.2` | `--action-budget 0.2` | relaxes the action-path budget of the bounded dynamics from 0.05 to 0.2 (bound constant 0.45 → 0.6) | recalibrates (`S<tier>-MC`) |
+| `widedyn` (tiers `1m`, `3m` only) | `--dynamics-width wide` | doubles the inner dynamics widths, painter feed-forward shrinks to keep the same Transformer | recalibrates |
+| `taper0.05` | `--cutoff-taper 0.05` | smooths the eigenvalues fed to the damping/rotation network near the spectral cutoff | recalibrates |
+
+Every training line is the tier's `po_jepa_full` ladder line plus the one switch, with its own output folder `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier><label>/`; it is compared with the tier's ladder Transformer. Run on the machine that ran this tier of the ladder for these scenes, after its ladder trainings finished:
+
+```bash
+cd $WORK/full-model/po-jepa-full
+git pull                                     # to the commit Jerry sends; no job of this clone may still be running or resuming
+T=1m; M=<method Jerry names>
+python tools/make_small_validation_jobs.py --stage scale-method --method $M --scales $T --scenes <scene(s) this machine ran> > jobs-method-$M-$T.txt
+grep -c '^python' jobs-method-$M-$T.txt
+python tools/run_jobs.py jobs-method-$M-$T.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+A training costs about the same as the tier's `po_jepa_full` *(est.; `widedyn` slightly more in the dynamics, not measured)*. Send back with step 6, adding `logs-addon/jobs-method-<method>-<tier>` and the job file; for the coarse loss also `configs/coarse/*.json`.

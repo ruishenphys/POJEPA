@@ -415,8 +415,15 @@ def _variant_suffix(job):
     suffix += f"~{variant['bounded_expansion']}" if variant.get("bounded_expansion", "off") != "off" else ""
     suffix += "~paint" if variant.get("painter", "off") != "off" else ""   # PAINT：带画图部分的 BE，和旧 BE 分组
     suffix += f"~s{variant['scale']}" if variant.get("scale", "base") != "base" else ""   # SCALE：规模档位，和 checks.scale_suffix 同一写法
+    # METHOD：改前向的三个开关，和 runtime.checks.method_forward_suffix 同一写法（标定文件名也带）
+    suffix += f"~ab{variant['action_budget']}" if variant.get("action_budget", "0.05") != "0.05" else ""
+    suffix += f"~d{variant['dynamics_width']}" if variant.get("dynamics_width", "tier") != "tier" else ""
+    suffix += f"~ct{variant['cutoff_taper']}" if variant.get("cutoff_taper", "0") != "0" else ""
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
+    # METHOD：只改目标式或梯度路径的两个开关，和 runtime.checks.method_objective_suffix 同一写法
+    suffix += f"~cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
+    suffix += f"~pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
     suffix += "".join(f"~{tag}{variant[key]}" for key, tag in (("time_weight_scale", "lt"), ("space_weight_scale", "ls"))
                       if variant.get(key, "1") != "1")

@@ -233,7 +233,13 @@ def _job_env(job_dir):
                       # BE：限放大结构（默认 off 时 job.json 没有这个键）
                       PO_JEPA_BOUNDED_EXPANSION=variant.get("bounded_expansion", "off"),
                       # SCALE：规模档位（默认 base 时 job.json 没有这个键）
-                      PO_JEPA_SCALE=variant.get("scale", "base"))
+                      PO_JEPA_SCALE=variant.get("scale", "base"),
+                      # METHOD：四个方法开关（默认值时 job.json 没有这几个键）
+                      PO_JEPA_COARSE_STATE=variant.get("coarse_state", "0"),
+                      PO_JEPA_PAINTER_CONSISTENCY=variant.get("painter_consistency", "pass"),
+                      PO_JEPA_ACTION_BUDGET=variant.get("action_budget", "0.05"),
+                      PO_JEPA_DYNAMICS_WIDTH=variant.get("dynamics_width", "tier"),
+                      PO_JEPA_CUTOFF_TAPER=variant.get("cutoff_taper", "0"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

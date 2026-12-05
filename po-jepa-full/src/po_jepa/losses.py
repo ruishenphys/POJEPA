@@ -21,6 +21,9 @@ from .model import POJEPA
 # S28b（M1，导师 2026-11-11 定方向，Jerry 2026-11-17 定抽法）：时间一致性的切分方式。
 # bisection = 原式15 的二等分（τ = σ = T/2）；dyadic = 引理 5.4 的 2^k 等分，每个样本抽一个 k。
 TEMPORAL_PARTITIONS = ("bisection", "dyadic")
+# METHOD 开关二（2026-12-05）：一致性项的梯度是否进画图部分。"pass"（默认）= 照旧；"stop" = 两项一致性的梯度不更新画图部分的参数
+# （画图部分只受 JEPA 等预测项的梯度；一致性的数值、λ 和对其他参数的梯度都不变），见 runtime.training.train_step
+PAINTER_CONSISTENCY = ("pass", "stop")
 DYADIC_LEVELS = (1, 2, 3)
 # 段长小于积分器步长 0.25 周期的 k 不抽（Jerry 2026-11-17）；T = 1 只抽 k = 1, 2。
 DYADIC_MIN_SEGMENT_CYCLES = 0.25
@@ -61,11 +64,17 @@ class LossConfig:
     # Φ_Π(Z) 是时间一致性支路已算好的分段终点 composed，度量和 JEPA 项相同（rollout_supervision.rollout_supervision_loss）。
     # 0（默认）= 不加，目标式和以前逐位相同。只接 po_jepa_full、po_jepa_space_only、transformer_consistency（training._loss_config）。
     segment_truth_weight: float = 0.0
+    # METHOD 开关一（coarse_code.py 模块说明）：动力学状态的无标签粗尺度损失权重 λ_g；0（默认）= 不加，目标式逐位不变
+    coarse_state_weight: float = 0.0
+    # METHOD 开关二（PAINTER_CONSISTENCY）：默认 "pass" 时梯度路径逐位不变
+    painter_consistency: str = "pass"
 
     def __post_init__(self) -> None:
         """拒绝非有限值、伪标量及偏离固定 p/LN 选择的配置。"""
         if self.consistency_metric not in ("raw_sum", "ln_mean", "input_scale"):
             raise ValueError("consistency_metric must be 'raw_sum', 'ln_mean' or 'input_scale'")
+        if type(self.painter_consistency) is not str or self.painter_consistency not in PAINTER_CONSISTENCY:
+            raise ValueError(f"painter_consistency must be one of {PAINTER_CONSISTENCY}")
         if type(self.temporal_partition) is not str or self.temporal_partition not in TEMPORAL_PARTITIONS:
             raise ValueError("temporal_partition must be 'bisection' or 'dyadic'")
         if type(self.consistency_warmup_updates) is not int or self.consistency_warmup_updates < 0:
@@ -78,7 +87,8 @@ class LossConfig:
         if isinstance(self.lr_min, bool) or not isinstance(self.lr_min, Real) or not 0 < self.lr_min <= 1e-3:
             raise ValueError("lr_min must be a real number in (0, 1e-3]")
         for name in ("jepa_exponent", "layer_norm_epsilon", "time_epsilon",
-                     "space_epsilon", "time_weight", "space_weight", "grad_clip_norm", "segment_truth_weight"):
+                     "space_epsilon", "time_weight", "space_weight", "grad_clip_norm", "segment_truth_weight",
+                     "coarse_state_weight"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real):
                 raise TypeError(f"{name} must be a real scalar, not bool/tensor/array")
@@ -274,6 +284,8 @@ class TemporalPredictions:
     sigma: Tensor
     # v5：输入 Z_t 的逐样本尺度 s^2（float64 [B]，停梯度）；input_scale 度量需要，其他度量可为 None。
     input_scale: Tensor | None = None
+    # METHOD 开关一：direct 那次 Φ 的 (Y_0, Y_T) 状态场 [B,N,d]（只在 keep_direct_latent 时有，带梯度；否则 None）
+    direct_latent: tuple | None = None
 
 
 def _temporal_raw_contract(value: Tensor, name: str) -> None:
@@ -305,8 +317,17 @@ def _temporal_time_contract(value: Tensor, name: str, batch: int) -> None:
         raise ValueError(f"{name} must be finite and strictly positive")
 
 
+def _direct_prediction(model, raw_z: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec, keep_latent: bool):
+    """METHOD 开关一：长支 direct。keep_latent=False 时就是 model(...)（原写法）；True 时走同一个内核 _predict_raw_with_trace
+    （forward 本身就是它的 raw_prediction，所以 raw 逐位相同），另把这次 Φ 的起点、终点状态场 (Y_0, Y_T) 带出来，不多算一次 Φ。"""
+    if not keep_latent:
+        return model(raw_z, controls, duration, grid), None
+    trace = model._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=False)
+    return trace.raw_prediction, (model.synthesize(trace.query.initial_coefficients, trace.query), trace.synthesized)
+
+
 def temporal_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
-                         tau: Tensor, sigma: Tensor, grid: GridSpec) -> TemporalPredictions:
+                         tau: Tensor, sigma: Tensor, grid: GridSpec, *, keep_direct_latent: bool = False) -> TemporalPredictions:
     """式15：同一路径切分后，显式调用同一完整 Phi 三次。
 
     raw_z 为模型 float32 [B,N,E]，grid/controls 在预测前已知；tau/sigma
@@ -329,14 +350,14 @@ def temporal_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     pair = split_action_segments(controls, tau=tau, sigma=sigma)
     long_controls = concatenate_action_segments(pair.first, pair.second)
     total = tau+sigma
-    direct = model(raw_z, long_controls, total, grid)
+    direct, latent = _direct_prediction(model, raw_z, long_controls, total, grid, keep_direct_latent)
     intermediate = model(raw_z, pair.first, tau, grid)
     composed = model(intermediate, pair.second, sigma, grid)
     difference = direct-composed
     if not torch.isfinite(difference).all():
         raise ValueError("temporal raw float32 difference must remain finite")
     return TemporalPredictions(direct, intermediate, composed, difference, tau.clone(), sigma.clone(),
-                               input_scale(raw_z))
+                               input_scale(raw_z), latent)
 
 
 def temporal_consistency_loss(predictions: TemporalPredictions, *, config: LossConfig) -> ReducedLoss:
@@ -432,6 +453,7 @@ class PartitionPredictions:
     duration: Tensor
     levels: Tensor
     input_scale: Tensor | None = None
+    direct_latent: tuple | None = None   # METHOD 开关一，同 TemporalPredictions.direct_latent
 
 
 def _levels_contract(levels: Tensor, duration: Tensor) -> None:
@@ -446,7 +468,7 @@ def _levels_contract(levels: Tensor, duration: Tensor) -> None:
 
 
 def _partition_core(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor,
-                    levels: Tensor, grid: GridSpec) -> PartitionPredictions:
+                    levels: Tensor, grid: GridSpec, *, keep_direct_latent: bool = False) -> PartitionPredictions:
     """POJEPA 与通用模型共用的引理 5.4 两支（调用者先核模型类型）。
 
     direct 和 temporal_predictions 的长支逐行相同（同样把 u 在 τ 处切开再拼成 u1⊕u2）。composed 按 k 分组：
@@ -468,7 +490,7 @@ def _partition_core(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor,
     _levels_contract(levels, total)
     pair = split_action_segments(controls, tau=tau, sigma=sigma)
     long_controls = concatenate_action_segments(pair.first, pair.second)
-    direct = model(raw_z, long_controls, total, grid)
+    direct, latent = _direct_prediction(model, raw_z, long_controls, total, grid, keep_direct_latent)
     composed = None
     for k in sorted(set(levels.tolist())):
         rows = [b for b, level in enumerate(levels.tolist()) if level == k]
@@ -488,15 +510,15 @@ def _partition_core(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor,
     difference = direct-composed
     if not torch.isfinite(difference).all():
         raise ValueError("partition raw float32 difference must remain finite")
-    return PartitionPredictions(direct, composed, difference, total.clone(), levels.clone(), input_scale(raw_z))
+    return PartitionPredictions(direct, composed, difference, total.clone(), levels.clone(), input_scale(raw_z), latent)
 
 
 def partition_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor,
-                          levels: Tensor, grid: GridSpec) -> PartitionPredictions:
+                          levels: Tensor, grid: GridSpec, *, keep_direct_latent: bool = False) -> PartitionPredictions:
     """S28b：引理 5.4 / 式 (partition_rollout) 的 Φ_T(Z) 与 Φ_{Π_k}(Z)，每次更新 1 + Σ_{不同 k} 2^k 次完整 Φ。"""
     if not isinstance(model, POJEPA):
         raise TypeError("model must be a POJEPA")
-    return _partition_core(model, raw_z, controls, tau, sigma, levels, grid)
+    return _partition_core(model, raw_z, controls, tau, sigma, levels, grid, keep_direct_latent=keep_direct_latent)
 
 
 def partition_consistency_loss(predictions: PartitionPredictions, *, config: LossConfig) -> ReducedLoss:
@@ -549,7 +571,8 @@ def temporal_phi_calls(config: LossConfig, duration: Tensor, sample_ids: tuple[s
 
 
 def time_consistency(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid: GridSpec,
-                     *, config: LossConfig, step: int | None, sample_ids: tuple[str, ...], generic: bool = False):
+                     *, config: LossConfig, step: int | None, sample_ids: tuple[str, ...], generic: bool = False,
+                     keep_direct_latent: bool = False):
     """S28b：按 config.temporal_partition 选时间一致性，返回 (predictions, ReducedLoss)；predictions.direct 是 JEPA 项的长支。
 
     bisection：temporal_predictions + temporal_consistency_loss（原式15，3 次 Φ，step 不用）。
@@ -564,13 +587,17 @@ def time_consistency(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor
     else:
         import sys
         owner = sys.modules[__name__]
+    # METHOD 开关一：要 direct 的状态场时才传这个关键字（通用模型 generic_consistency 没有状态场，也不收它）
+    extra = dict(keep_direct_latent=True) if keep_direct_latent else {}
+    if keep_direct_latent and generic:
+        raise ValueError("keep_direct_latent needs a PO-JEPA model (the generic models have no latent state field)")
     if config.temporal_partition == "bisection":
-        predictions = owner.temporal_predictions(model, raw_z, controls, tau, sigma, grid)
+        predictions = owner.temporal_predictions(model, raw_z, controls, tau, sigma, grid, **extra)
         return predictions, temporal_consistency_loss(predictions, config=config)
     if step is None:
         raise ValueError("dyadic temporal partition needs the explicit update index step")
     levels = dyadic_levels(tau+sigma, sample_ids, step=step)
-    predictions = owner.partition_predictions(model, raw_z, controls, tau, sigma, levels, grid)
+    predictions = owner.partition_predictions(model, raw_z, controls, tau, sigma, levels, grid, **extra)
     return predictions, partition_consistency_loss(predictions, config=config)
 
 

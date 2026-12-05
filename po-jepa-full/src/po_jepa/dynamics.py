@@ -119,6 +119,10 @@ class DynamicsConfig:
     action_path_budget: float = 0.05    # c_B·|a|_max（周期^-1）
     action_norm_bound: float = 0.0      # |a|_max：模型侧动作的欧氏模长上界；打开时必须 > 0
     beta_max: float = 2.0               # 只对 content：β 的上界
+    # METHOD 开关四：截断处平滑收拢的窗宽 δ_rel（0 = 关，现模型）。打开时喂给 A 的特征值换成
+    # λ̃_k = λ_k + s_k(λ_⊥ − λ_k)，s_k = clamp(1 − (λ_c − λ_k)/(δ_rel λ_c), 0, 1)，λ_c = λ_{K+1}（taper_cutoff_eigenvalues）。
+    # 只改 A 的输入；状态、积分、读出、B、F 都不动，命题 1、2 的前提和证明不变。只接 complement="shared"
+    cutoff_taper: float = 0.0
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
@@ -132,6 +136,10 @@ class DynamicsConfig:
             raise ValueError("spectral_cap requires forcing_space 'token' (it caps the token-space maps of F)")
         if type(self.complement) is not str or self.complement not in ("none", "shared"):
             raise ValueError("complement must be 'none' or 'shared'")
+        if type(self.cutoff_taper) is not float or not math.isfinite(self.cutoff_taper) or not 0 <= self.cutoff_taper < 1:
+            raise ValueError("cutoff_taper must be a finite float in [0, 1) (0 turns it off)")
+        if self.cutoff_taper > 0 and self.complement != "shared":
+            raise ValueError("cutoff_taper needs complement 'shared' (it pulls the modes near the cutoff onto A(lambda_perp))")
         if self.complement == "shared" and self.forcing_space != "token":
             raise ValueError("complement 'shared' requires forcing_space 'token' (the complement field lives in token space)")
         if type(self.bounded_expansion) is not str or self.bounded_expansion not in BOUNDED_EXPANSIONS:
@@ -351,6 +359,24 @@ SILU_LIPSCHITZ = 1.1
 # BE：限放大结构（模块说明）。取值、四个数的默认值、固定上限
 BOUNDED_EXPANSIONS = ("off", "position", "content")
 BOUNDED_EXPANSION_DEFAULTS = dict(expansion_budget=0.4, action_path_budget=0.05, action_norm_bound=0.0, beta_max=2.0)
+
+
+def taper_cutoff_eigenvalues(eigenvalues: Tensor, cutoff: Tensor, perp: Tensor, delta_rel: float) -> Tensor:
+    """METHOD 开关四：截断处平滑收拢。eigenvalues [B,K]、cutoff = λ_{K+1} [B]、perp = λ_⊥ [B]，同设备 float32 无梯度。
+
+    λ̃_k = λ_k + s_k(λ_⊥ − λ_k)，s_k = clamp(1 − (λ_c − λ_k)/δ, 0, 1)，δ = δ_rel·λ_c。用 lerp 写：s = 0 时恰好是 λ_k，
+    s = 1 时恰好是 λ_⊥（两端都逐位精确）；离截断处超过 δ 的模态不变。λ_k = λ_c（截断处恰好重根）时 s = 1，这个模态用的 A
+    就是补空间的 A(λ_⊥)，自由算子不依赖重根里选哪个方向放进第 K 槽。δ_rel > 0；λ_c > 0（K < N 时归一化拉普拉斯的 λ_{K+1}）。
+    """
+    if not 0 < delta_rel < 1:
+        raise ValueError("delta_rel must be in (0, 1)")
+    if eigenvalues.ndim != 2 or cutoff.shape != eigenvalues.shape[:1] or perp.shape != eigenvalues.shape[:1]:
+        raise ValueError("eigenvalues must be [B,K] with cutoff and lambda_perp [B]")
+    if not bool((cutoff > 0).all()):
+        raise ValueError("the first truncated eigenvalue lambda_{K+1} must be positive")
+    lam_c = cutoff.unsqueeze(1)
+    weight = (1-(lam_c-eigenvalues)/(delta_rel*lam_c)).clamp(0, 1)
+    return torch.lerp(eigenvalues, perp.unsqueeze(1).expand_as(eigenvalues), weight).detach()
 BOUNDED_EXPANSION_NUMBERS = tuple(BOUNDED_EXPANSION_DEFAULTS)
 BE_VALUE_CAP = 1.0                      # ‖V̄‖₂
 BE_RESIDUAL_Y_CAP = 0.7                 # 残差网络第一层读 Y 的 d 列（第一轮 64）
@@ -989,7 +1015,7 @@ class ModalDynamics(nn.Module):
 
     def prepare_context(
         self, x: Tensor, eigenvalues: Tensor, basis: Tensor, coords: Tensor,
-        complement_eigenvalue: Tensor | None = None,
+        complement_eigenvalue: Tensor | None = None, cutoff_eigenvalue: Tensor | None = None,
     ) -> DynamicsContext:
         """起点 X/谱/网格→本次固定 g、A/B 与两项偏置。
 
@@ -999,10 +1025,14 @@ class ModalDynamics(nn.Module):
         谱偏置→空间描述/偏置。保留 g/A/B/偏置图，不重求谱或缓存跨查询量。
         complement="shared" 时必须给 lambda_perp [B]（同设备 float32 无梯度），A 系数多出 N 行 A(lambda_perp,g)；
         complement="none" 时必须不给。
+        METHOD 开关四：cutoff_taper > 0 且有补空间时必须给 cutoff_eigenvalue = λ_{K+1} [B]（同设备 float32 无梯度），否则必须不给；
+        只换喂给 A 的特征值（taper_cutoff_eigenvalues），context 里存的仍是原特征值。
         """
         needs_perp = self.complement_mode and x.ndim == 3 and eigenvalues.ndim == 2 and eigenvalues.shape[1] < x.shape[1]
         if needs_perp != (complement_eigenvalue is not None):
             raise ValueError("lambda_perp is required with complement 'shared' when K < N and refused otherwise")
+        if (needs_perp and self.config.cutoff_taper > 0) != (cutoff_eigenvalue is not None):
+            raise ValueError("cutoff_eigenvalue (lambda_{K+1}) is required with cutoff_taper > 0 when K < N and refused otherwise")
         for name, value in (("x", x), ("eigenvalues", eigenvalues), ("basis", basis)):
             _validate_model_tensor(value, self.condition_trunk[0], name)
         if x.ndim != 3 or x.shape[0] < 1 or x.shape[1] < 1 or x.shape[2] != self.config.dynamic_dim:
@@ -1026,7 +1056,15 @@ class ModalDynamics(nn.Module):
             # BE：A 不读输入的均值 g（条件网络的 g 输入恒为 0），所有阻尼加 γ₀
             pooled = torch.zeros_like(pooled).detach()
         if self.token_mode:
-            free = self._condition_free(eigenvalues, pooled, None if bounded is None else bounded.gamma0)
+            fed = eigenvalues
+            if cutoff_eigenvalue is not None:
+                # METHOD 开关四：截断处平滑收拢（只改喂给 A 的特征值）
+                _validate_model_tensor(cutoff_eigenvalue, self.condition_trunk[0], "cutoff_eigenvalue")
+                _validate_model_tensor(complement_eigenvalue, self.condition_trunk[0], "complement_eigenvalue")
+                if cutoff_eigenvalue.shape != (x.shape[0],) or cutoff_eigenvalue.requires_grad:
+                    raise ValueError("cutoff_eigenvalue must be a constant [B] without gradients")
+                fed = taper_cutoff_eigenvalues(eigenvalues, cutoff_eigenvalue, complement_eigenvalue, self.config.cutoff_taper)
+            free = self._condition_free(fed, pooled, None if bounded is None else bounded.gamma0)
             fields = (free.raw_gamma, free.gamma, free.omega, free.a_blocks)
             if needs_perp:
                 # A_perp = A(lambda_perp, g)：同一个条件网络，补空间 N 行共用一组阻尼旋转块（广播，梯度回到条件网络）
