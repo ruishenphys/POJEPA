@@ -43,6 +43,8 @@ GAP_FLAG = 1e-3
 # N7 登记的读法：一致性预热结束后，加权一致性梯度占比的中位数超过 ρ 的 3 倍记“一致性过强”；只记录。
 TOO_STRONG_FACTOR = 3.
 CURVES_FILE = "monitor-curves.json"
+# time 一格记的是滚动监督损失（不是时间一致性）的条件：曲线照记，但不读“一致性过强”
+ROLLOUT_TIME_CONDITIONS = ("po_jepa_rollout_sup",)
 
 
 # ---------------------------------------------------------------- 1. 谱截断间隙
@@ -151,6 +153,21 @@ def gradient_groups(names, gradients, coefficients) -> dict:
                 total += float((x.double()*y.double()).sum())
         return total
 
+    def combined(indices):
+        """Codex MON1 P2：逐参数先合成 e_i = Σ a_k g_{k,i}（float64）再求 ‖e‖² 和 <a_k g_k, e>；
+        不用 Gram 展开相减（强抵消时会把非零的 e 舍成 0）。"""
+        energy, project = 0., {k: 0. for k in TERMS}
+        for i in indices:
+            parts = {k: coefficients[k]*gradients[k][i].double() for k in TERMS
+                     if gradients[k][i] is not None and coefficients[k] != 0}
+            if not parts:
+                continue
+            e = sum(parts.values())
+            energy += float(e.square().sum())
+            for k, part in parts.items():
+                project[k] += float((part*e).sum())
+        return energy, project
+
     out = {}
     energy_all = None
     for group in [*[g for g, _ in GROUPS if g in members], "all"]:
@@ -158,9 +175,7 @@ def gradient_groups(names, gradients, coefficients) -> dict:
         gram = {(a, b): dot(a, b, indices) for i, a in enumerate(TERMS) for b in TERMS[i:]}
         g = lambda a, b: gram[(a, b) if (a, b) in gram else (b, a)]
         norm = {k: math.sqrt(max(g(k, k), 0.)) for k in TERMS}
-        # e = Σ a_k g_k；<a_k g_k, e> = a_k Σ_j a_j <g_k, g_j>
-        project = {k: coefficients[k]*sum(coefficients[j]*g(k, j) for j in TERMS) for k in TERMS}
-        energy = sum(project.values())
+        energy, project = combined(indices)
         row = dict(parameters=len(indices),
                    grad_norm={k: norm[k] for k in TERMS},
                    cosine={f"{a}_{b}": _ratio(g(a, b), norm[a]*norm[b]) for a, b in
@@ -239,6 +254,10 @@ def monitor_curves(output, condition, loss_config, rho, terms) -> dict:
                                  samples=sum(v["samples"] for v in cutoff.values() if "below_flag" in v)))
     warm = [r for r in gradient if r["step"] >= loss_config.consistency_warmup_updates]
     terms = list(terms)
+    # Codex MON1 P2：po_jepa_rollout_sup 的 time 一格是有真值的滚动监督 L_roll，不是时间一致性，不做 N7 读法
+    time_term = "rollout_supervision" if condition in ROLLOUT_TIME_CONDITIONS else "time_consistency"
+    if time_term != "time_consistency":
+        terms = [k for k in terms if k != "time"]
     median_share = {k: _median(r["share"][k] for r in warm if r["share"]) for k in terms}
     consistency = dict(measurements=len(warm), rho=rho, too_strong_factor=TOO_STRONG_FACTOR, median_share=median_share,
         too_strong={k: (v > TOO_STRONG_FACTOR*rho if v is not None and rho is not None else None)
@@ -256,11 +275,13 @@ def monitor_curves(output, condition, loss_config, rho, terms) -> dict:
         min_relative_gap=min(gaps) if gaps else None, median_step_min_relative_gap=_median(gaps),
         steps_below_flag=sum(r["below_flag"] > 0 for r in spectral),
         samples_below_flag=sum(r["below_flag"] for r in spectral), samples=sum(r["samples"] for r in spectral))
-    summary = dict(curves_file=CURVES_FILE, consistency=consistency, gradient_groups=groups or None,
+    summary = dict(curves_file=CURVES_FILE, time_term=time_term, consistency=consistency, gradient_groups=groups or None,
                    spectral_cutoff=spectral_summary)
     cache._write_json(Path(output)/CURVES_FILE, dict(condition=condition, summary=summary,
         notes=["gradient measured after the update on the same batch (v6 timing); not the AdamW update",
                "contribution c_k = <a_k g_k, e>/|e|^2 with e = sum_k a_k g_k; segment-truth term excluded",
-               "too_strong is the registered N7 reading (median share > 3 rho after warmup); training is not stopped"],
+               "too_strong is the registered N7 reading (median share > 3 rho after warmup); training is not stopped",
+               "time_term names what the 'time' slot holds; for rollout_supervision it is the supervised rollout loss "
+               "and is excluded from the too_strong reading"],
         loss_share=loss_share, gradient=gradient, spectral_cutoff=spectral))
     return summary

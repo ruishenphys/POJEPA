@@ -268,3 +268,24 @@ def test_loop_writes_monitors_without_changing_training(monkeypatch, tmp_path, s
     plain, plain_optimizer, _ = run(tmp_path/"off")
     assert all(torch.equal(a, b) for a, b in zip(model.state_dict().values(), plain.state_dict().values()))
     torch.testing.assert_close(optimizer.state_dict(), plain_optimizer.state_dict(), rtol=0, atol=0)
+
+
+def test_strong_cancellation_keeps_a_nonzero_combined_gradient():
+    """Codex MON1 P2：g_J = (1, 2^-27)、g_t = (-1, 0)：e = (0, 2^-27) 非零，Gram 展开会舍成 0。"""
+    names = ("dynamics.w",)
+    gradients = dict(jepa=(torch.tensor([1., 2.**-27]),), time=(torch.tensor([-1., 0.]),), space=(None,))
+    row = monitors.gradient_groups(names, gradients, dict(jepa=1., time=1., space=0.))["dynamics"]
+    assert row["combined_norm"] == 2.**-27 and row["energy_share"] == 1.
+    assert row["contribution"]["jepa"] == pytest.approx(1.) and row["contribution"]["time"] == 0.
+    assert sum(row["contribution"].values()) == pytest.approx(1.)
+
+
+def test_rollout_supervision_is_not_read_as_time_consistency(tmp_path):
+    """Codex MON1 P2：po_jepa_rollout_sup 的 time 是 L_roll，不做 N7 读法；space 照读。"""
+    (tmp_path/"updates").mkdir()
+    for step in (10, 20, 30):
+        (tmp_path/"updates"/f"{step:04d}.json").write_text(json.dumps(_row(step, dict(time=.2, space=.2))), encoding="utf-8")
+    loss = config("dyadic", consistency_warmup_updates=4)
+    summary = monitors.monitor_curves(tmp_path, "po_jepa_rollout_sup", loss, .05, ("time", "space"))
+    assert summary["time_term"] == "rollout_supervision"
+    assert summary["consistency"]["too_strong"] == dict(space=True)
