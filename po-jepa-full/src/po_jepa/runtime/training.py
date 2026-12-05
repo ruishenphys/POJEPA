@@ -37,7 +37,7 @@ from po_jepa.actions import (ActionSegments, concatenate_action_segments, split_
 from po_jepa.geometry import SpatialTransfer
 
 from po_jepa.losses import (LossConfig, ReducedLoss, _temporal_raw_contract, _temporal_time_contract,
-    jepa_distance, temporal_predictions, temporal_consistency_loss, time_consistency,
+    jepa_distance, temporal_phi_calls, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
 from po_jepa.model import POJEPA, painter_parameter_names, require_painter_checkpoint, require_readout_inverse
@@ -371,6 +371,12 @@ def consistency_branches_needed(loss_config: LossConfig) -> tuple:
     if not SKIP_ZERO_WEIGHT_BRANCHES:
         return True, True
     return (loss_config.time_weight > 0 or loss_config.segment_truth_weight > 0), loss_config.space_weight > 0
+
+def phi_calls_per_update(loss_config: LossConfig, duration: Tensor, sample_ids: tuple, step: int) -> int:
+    """train_step 一次更新的完整 Φ 次数（读出次数核对用，乘每次 Φ 的读出数）：时间支路算时 temporal_phi_calls
+    （二等分 3，多段切分 1 + Σ 2^k），不算时只有长支 1 次；空间支路算时 2 次，不算时 0。"""
+    need_time, need_space = consistency_branches_needed(loss_config)
+    return (temporal_phi_calls(loss_config, duration, sample_ids, step) if need_time else 1)+(2 if need_space else 0)
 
 def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid) -> Tensor:
     """时间一致性支路的长支 direct = Φ(Z, u1⊕u2, τ+σ)，和 temporal_predictions、partition_predictions 里的 direct

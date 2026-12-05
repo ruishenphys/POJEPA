@@ -266,7 +266,8 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
 
 
 def expected_readouts(condition, model, *, loss_config=None, batch=None, step=None) -> int:
-    """07 §2.4：每次更新 p_out 被调用的次数。PO 类（含 po_jepa_rollout_sup）5 × readouts_per_phi（残差读出 10），
+    """07 §2.4：每次更新 p_out 被调用的次数。PO 类（含 po_jepa_rollout_sup）5 × readouts_per_phi（残差读出 10；SPEED 起
+    time_only 3 次 Φ、space_only 3 次 Φ，见下），
     transformer_consistency 6，koopman 2。
     S28b：多段切分时时间一致性的 Φ 次数随这批抽到的 k 变（losses.temporal_phi_calls），要给 loss_config、batch、step；
     不给 loss_config 或是二等分时数值同上。"""
@@ -276,7 +277,14 @@ def expected_readouts(condition, model, *, loss_config=None, batch=None, step=No
     temporal = 3 if loss_config is None else temporal_phi_calls(loss_config, batch.duration, batch.sample_ids, step)
     if condition == "transformer_consistency":
         return 1+temporal+2
-    return (temporal+2)*check.readouts_per_phi(model)
+    if condition == "po_jepa_rollout_sup":
+        return (temporal+2)*check.readouts_per_phi(model)
+    # SPEED（AUDIT1 #19）：经 training.train_step 的条件不算权重为 0 的一致性支路（time_only 不算空间支路、space_only 只算长支）
+    if loss_config is not None:
+        return training.phi_calls_per_update(loss_config, batch.duration, batch.sample_ids, step)*check.readouts_per_phi(model)
+    label, skip = LOSS_LABELS[condition], training.SKIP_ZERO_WEIGHT_BRANCHES
+    calls = (3 if label in ("full", "time_only") or not skip else 1)+(2 if label in ("full", "space_only") or not skip else 0)
+    return calls*check.readouts_per_phi(model)
 
 
 def observed_update(condition, model, optimizer, batch, config, completed):
