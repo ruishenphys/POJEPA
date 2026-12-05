@@ -320,3 +320,105 @@ def test_summary_knows_the_arm():
     missing = summary.missing_jobs(groups)
     assert dict(dataset="double_well-2000", updates=20000, seed=1703, condition=CONDITION) in missing
     assert not any(m["condition"] == CONDITION for m in summary.missing_jobs({k: v for k, v in groups.items() if CONDITION not in v}))
+
+
+# PO1 审核（Codex P2-1、P2-2）：no_consistency − painter_only 的直接配对，和跨版本配对的兼容性核对。
+def _fake_job(root, condition, errors, *, registration="old", prereg=None, cache="c0", queries=None, manifests=None,
+              dataset="van_der_pol-2000", seed=1703):
+    import json
+    folder = root/condition/"run"/"job"
+    rows = folder/"evaluation"/condition/"rows"
+    rows.mkdir(parents=True)
+    job = dict(condition=condition, dataset=dataset, seed=seed, updates=20000)
+    prereg = dict(prereg or dict(query_sequence_sha256="q", dataset=dataset, consumer_sha256={"a.py": registration},
+                                 delivery_manifest_sha256=registration))
+    (folder/"job.json").write_text(json.dumps(job))
+    (folder/"COMPLETE.json").write_text("{}")
+    (folder/"preregistration.json").write_text(json.dumps(prereg))
+    (folder/"report.json").write_text(json.dumps(dict(
+        registration_sha256=f"reg-{json.dumps(prereg, sort_keys=True)}", initial_model_sha256=condition,
+        preflight=dict(cache_identity=dict(encode_report_sha256=cache)), best=dict(step=1),
+        training=dict(completed_updates=10))))
+    queries = queries or [dict(kind="point", trajectory_id=t, start_tick=0, duration_cycles=1.0, grid_size=16, stratum=None)
+                          for t in range(len(errors))]
+    (folder/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(queries=queries, sources={"e.py": registration})))
+    for i, (q, e) in enumerate(zip(queries, errors)):
+        (rows/f"{i:05d}.json").write_text(json.dumps(dict(
+            query=q, status="ok", values=dict(future_jepa_distance=e, delta_act=0.0, tcd_normalized=0.0),
+            source=dict(actual_manifest_sha256=(manifests or {}).get(i, f"m{i}")),
+            donor=dict(manifest_sha256=f"d{i}"))))
+    return folder
+
+
+def _run_summary(tmp_path, monkeypatch, name):
+    import json
+    summary = load_module(TOOLS/"summarize_v7.py", name)
+    out = tmp_path/"summary"
+    monkeypatch.setattr(sys, "argv", ["summarize_v7.py", "--results", str(tmp_path/"results"), "--output", str(out)])
+    summary.main()
+    return json.loads((out/"summary.json").read_text()), (out/"SUMMARY.md").read_text(encoding="utf-8")
+
+
+def test_summary_pairs_no_consistency_against_painter_only(tmp_path, monkeypatch):
+    root = tmp_path/"results"
+    for c, e in (("po_jepa_full", [0.5, 0.8]), ("po_jepa_no_consistency", [0.6, 0.7]), ("matched_transformer", [0.7, 0.9]),
+                 (CONDITION, [0.9, 1.0])):
+        _fake_job(root, c, e)
+    s, md = _run_summary(tmp_path, monkeypatch, "summarize_v7_po_pairs")
+    direct = [c for c in s["comparisons"] if c["minuend"] == "po_jepa_no_consistency" and c["reference"] == CONDITION]
+    assert len(direct) == 1
+    f = direct[0]["future"]
+    assert math.isclose(f["mean"], -0.3) and math.isclose(f["se"], 0.0, abs_tol=1e-12) and f["full_better"] == 2
+    assert f["complete"] and direct[0]["compatibility"]["status"] == "same_registration"
+    labels = [r["comparison"] for r in s["across_seeds"] if "comparison" in r]
+    assert "po_jepa_no_consistency − painter_only" in labels and "po_jepa_full − painter_only" in labels
+    assert "po_jepa_no_consistency − painter_only" in md and "前项 − 后项" in md
+    assert all(r["seeds"] == 1 for r in s["across_seeds"] if "comparison" in r)   # 前项不同的配对不混进同一行
+    assert not any(c["minuend"] == "po_jepa_no_consistency" and c["reference"] != CONDITION for c in s["comparisons"])
+
+
+@pytest.mark.parametrize("change, status, reason", [
+    (dict(), "compatible", None),
+    (dict(prereg=dict(query_sequence_sha256="other", dataset="van_der_pol-2000", consumer_sha256={}, delivery_manifest_sha256="n")),
+     "incompatible", "预登记不同：query_sequence_sha256"),
+    (dict(cache="c1"), "incompatible", "冻结缓存身份不同"),
+    (dict(queries=[dict(kind="point", trajectory_id=t, start_tick=1, duration_cycles=1.0, grid_size=16, stratum=None) for t in range(2)]),
+     "incompatible", "评测查询列表不同"),
+    (dict(manifests={1: "changed"}), "incompatible", "逐窗口历史 manifest 不同：1 个窗口"),
+    (dict(errors=[0.9]), "incompatible", "完整窗口集合不同"),
+])
+def test_summary_checks_cross_version_pairs(tmp_path, monkeypatch, change, status, reason):
+    root = tmp_path/"results"
+    for c, e in (("po_jepa_full", [0.5, 0.8]), ("po_jepa_no_consistency", [0.6, 0.7]), ("matched_transformer", [0.7, 0.9])):
+        _fake_job(root, c, e)
+    change = dict(change)
+    _fake_job(root, CONDITION, change.pop("errors", [0.9, 1.0]), registration="new", **change)
+    s, md = _run_summary(tmp_path, monkeypatch, f"summarize_v7_po_cross_{status}_{abs(hash(str(change)))}")
+    pairs = [c for c in s["comparisons"] if c["reference"] == CONDITION]
+    assert len(pairs) == 2 and all(c["compatibility"]["status"] == status for c in pairs)
+    assert any(p["problem"] == "预登记 SHA 不一致" for p in s["problems"])
+    labels = [r["comparison"] for r in s["across_seeds"] if "comparison" in r]
+    if status == "compatible":
+        assert pairs[0]["compatibility"]["evidence"]["consumer_files_differ"] == ["a.py"]
+        assert pairs[0]["compatibility"]["evidence"]["evaluation_sources_differ"] == ["e.py"]
+        assert "po_jepa_no_consistency − painter_only" in labels and "可比" in md
+    else:
+        assert any(reason in r for r in pairs[0]["compatibility"]["reasons"])
+        if reason == "完整窗口集合不同":
+            assert all(c["future"]["only_full"] == 1 and not c["complete"] for c in pairs)
+        assert "po_jepa_full − painter_only" not in labels and "po_jepa_no_consistency − painter_only" not in labels
+        assert any("跨版本兼容性不通过" in p["problem"] for p in s["problems"]) and "不通过，不进平均" in md
+        assert "po_jepa_full − po_jepa_no_consistency" in labels   # 同版本的配对不受影响
+
+
+def test_summary_cross_version_without_records_is_unverified(tmp_path, monkeypatch):
+    root = tmp_path/"results"
+    for c, e in (("po_jepa_full", [0.5, 0.8]), ("po_jepa_no_consistency", [0.6, 0.7]), ("matched_transformer", [0.7, 0.9])):
+        _fake_job(root, c, e)
+    folder = _fake_job(root, CONDITION, [0.9, 1.0], registration="new")
+    (folder/"preregistration.json").unlink()
+    s, md = _run_summary(tmp_path, monkeypatch, "summarize_v7_po_unverified")
+    pairs = [c for c in s["comparisons"] if c["reference"] == CONDITION]
+    assert all(c["compatibility"]["status"] == "unverified" for c in pairs)
+    assert any("缺 preregistration.json" in r for r in pairs[0]["compatibility"]["reasons"])
+    assert "未核实，不进平均" in md and "po_jepa_full − painter_only" not in [r.get("comparison") for r in s["across_seeds"]]

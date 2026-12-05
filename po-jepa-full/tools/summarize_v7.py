@@ -39,6 +39,14 @@ WM_CONDITIONS = ("dino_wm_small", "jepa_wm_small")
 # 档位上跑：缺失的核法和 DINO-WM、JEPA-WM 相同（结果里出现过就每组都要）；配对比较照常出 po_jepa_full − painter_only。
 SCALE_EXTRA_CONDITIONS = ("painter_only",)
 CONDITIONS = (*V7_CONDITIONS, *WM_CONDITIONS, *ADDON_CONDITIONS, *SCALE_EXTRA_CONDITIONS)
+# PO1 审核（Codex P2-2）：除 full − 对照外另出的直接配对（前项 − 后项）。no_consistency − painter_only 是阶梯第一步
+# “不加一致性时，加上潜在结构、动作和投影这一组合有没有用”，两个已有平均差相减还原不出它的配对 SE 和胜出轨迹数。
+EXTRA_PAIRS = (("po_jepa_no_consistency", "painter_only"),)
+# PO1 审核（Codex P2-1）：同组预登记 SHA 不同（例如 painter_only 跑在比阶梯新的代码上）时，配对前逐项核兼容性。
+# 预登记里只允许源码摘要和交付清单摘要不同；查询序列、配置、档位、数据集、预算、种子、早停等其余键必须逐键相同；
+# 另核冻结缓存身份、评测查询列表、两边完整窗口键集合和逐窗口（含换动作的供体）历史 manifest。核不过或核不了的配对照算，
+# 但标出来、不进跨种子平均。
+CROSS_VERSION_ALLOWED_KEYS = ("consumer_sha256", "delivery_manifest_sha256")
 # S28b（C3，Jerry 2026-11-17）：identity 退出对比，不再当配对比较的对照；它照算，只在单独一节报（数值自检、归一化参照）
 REFERENCES = tuple(c for c in CONDITIONS[1:] if c != "identity")
 SELF_CHECK = ("identity",)
@@ -157,6 +165,65 @@ def _failed_rows_problem(key, condition, job):
                 problem=f"{condition} 有 {job['failed_rows']} 行评测没成功（不进均值和配对）") if job.get("failed_rows") else None
 
 
+def _read_json(path):
+    return json.loads(Path(path).read_text()) if Path(path).exists() else None
+
+
+def compatibility(a, b):
+    """两份任务能不能逐窗口配对（PO1 审核 P2-1）。预登记 SHA 相同直接算可比；不同时逐项核，返回
+    status：same_registration / compatible / incompatible / unverified，reasons 是核不过或核不了的项，
+    evidence 记允许不同的源码文件和评测源码文件。"""
+    if a["report"]["registration_sha256"] == b["report"]["registration_sha256"]:
+        return dict(status="same_registration", reasons=[], evidence={})
+    reasons, missing, evidence = [], [], {}
+    pa, pb = (_read_json(Path(j["folder"])/"preregistration.json") for j in (a, b))
+    if pa is None or pb is None:
+        missing.append("缺 preregistration.json")
+    else:
+        keys = sorted((set(pa) | set(pb)) - set(CROSS_VERSION_ALLOWED_KEYS))
+        bad = [k for k in keys if pa.get(k) != pb.get(k)]
+        if bad:
+            reasons.append("预登记不同：" + "、".join(bad))
+        ca, cb = pa.get("consumer_sha256") or {}, pb.get("consumer_sha256") or {}
+        evidence["consumer_files_differ"] = sorted(k for k in set(ca) | set(cb) if ca.get(k) != cb.get(k))
+    ia, ib = ((j["report"].get("preflight") or {}).get("cache_identity") for j in (a, b))
+    if ia is None or ib is None:
+        missing.append("缺冻结缓存身份")
+    elif ia != ib:
+        reasons.append("冻结缓存身份不同")
+    ea, eb = (_read_json(Path(j["folder"])/"evaluation"/j["job"]["condition"]/"registration.json") for j in (a, b))
+    if ea is None or eb is None:
+        missing.append("缺评测 registration.json")
+    else:
+        if ea.get("queries") != eb.get("queries"):
+            reasons.append("评测查询列表不同")
+        sa, sb = ea.get("sources") or {}, eb.get("sources") or {}
+        evidence["evaluation_sources_differ"] = sorted(k for k in set(sa) | set(sb) if sa.get(k) != sb.get(k)) \
+            if isinstance(sa, dict) and isinstance(sb, dict) else sa != sb
+    if set(a["rows"]) != set(b["rows"]):
+        reasons.append(f"完整窗口集合不同（只在一边：{len(set(a['rows']) ^ set(b['rows']))} 个）")
+    manifest = lambda r: ((r.get("source") or {}).get("actual_manifest_sha256"), (r.get("donor") or {}).get("manifest_sha256"))
+    common = set(a["rows"]) & set(b["rows"])
+    if any(manifest(a["rows"][k])[0] is None for k in common) or any(manifest(b["rows"][k])[0] is None for k in common):
+        missing.append("窗口缺历史 manifest")
+    differ = sum(manifest(a["rows"][k]) != manifest(b["rows"][k]) for k in common)
+    if differ:
+        reasons.append(f"逐窗口历史 manifest 不同：{differ} 个窗口")
+    status = "incompatible" if reasons else "unverified" if missing else "compatible"
+    return dict(status=status, reasons=reasons + missing, evidence=evidence)
+
+
+COMPARABLE = ("same_registration", "compatible")
+
+
+def _compare(dataset, updates, seed, minuend, a, ref, b):
+    return dict(dataset=dataset, updates=updates, seed=seed, minuend=minuend, reference=ref,
+                compatibility=compatibility(a, b),
+                future=paired(a, b), delta_act=paired(a, b, "delta_act"),
+                future_by_grid={str(g): paired(a, b, grid=g) for g in (16, 12, 8)},
+                rollout=paired(a, b, "rollout_future_jepa_distance"))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", type=Path, required=True)
@@ -203,20 +270,21 @@ def main():
                               completed_updates=j["report"]["training"].get("completed_updates"),
                               stopped_early=(j["report"]["training"].get("early_stopping") or {}).get("stopped_early"),
                               consistency_monitor=j["report"]["training"].get("consistency_monitor")))
-        if f:
-            for ref in REFERENCES:
-                if ref in by_c:
-                    record = dict(dataset=dataset, updates=updates, seed=seed, reference=ref,
-                                  future=paired(f, by_c[ref]), delta_act=paired(f, by_c[ref], "delta_act"),
-                                  future_by_grid={str(g): paired(f, by_c[ref], grid=g) for g in (16, 12, 8)},
-                                  rollout=paired(f, by_c[ref], "rollout_future_jepa_distance"))
-                    record["incomplete"] = pair_checks(f, by_c[ref], MAIN_PAIR_PARTS)
-                    record["complete"] = not record["incomplete"]
-                    if not record["complete"]:
-                        problems.append(dict(dataset=dataset, updates=updates, seed=seed,
-                                             problem=f"po_jepa_full 和 {ref} 的评测窗口不一致（{'、'.join(record['incomplete'])}；"
-                                                     "配对只在共同窗口上算，跨种子汇总不收）"))
-                    comparisons.append(record)
+        pairs = [("po_jepa_full", ref) for ref in REFERENCES] + list(EXTRA_PAIRS)
+        for left, ref in pairs:
+            if left in by_c and ref in by_c:
+                record = _compare(dataset, updates, seed, left, by_c[left], ref, by_c[ref])
+                record["incomplete"] = pair_checks(by_c[left], by_c[ref], MAIN_PAIR_PARTS)
+                record["complete"] = not record["incomplete"]
+                if not record["complete"]:
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                         problem=f"{left} 和 {ref} 的评测窗口不一致（{'、'.join(record['incomplete'])}；"
+                                                 "配对只在共同窗口上算，跨种子汇总不收）"))
+                if record["compatibility"]["status"] not in COMPARABLE:
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                         problem=f"{left} − {ref} 跨版本兼容性{'不通过' if record['compatibility']['status'] == 'incompatible' else '未核实'}"
+                                                 f"（{'；'.join(record['compatibility']['reasons'])}），不进跨种子平均"))
+                comparisons.append(record)
     missing = missing_jobs(groups, expected_addon)
 
     # 跨种子
@@ -237,12 +305,12 @@ def main():
                                rollout_direct_mean=_mean([(r["rollout"] or {}).get("direct_future") for r in rows]),
                                completed_updates=[r["completed_updates"] for r in rows],
                                stopped_early=sum(bool(r["stopped_early"]) for r in rows)))
-        for ref in REFERENCES:
-            rows = [x for x in comparisons if x["dataset"] == dataset and x["updates"] == updates and x["reference"] == ref
-                    and x["future"] and x["complete"]]
+        for left, ref in [("po_jepa_full", ref) for ref in REFERENCES] + list(EXTRA_PAIRS):
+            rows = [x for x in comparisons if x["dataset"] == dataset and x["updates"] == updates and x["minuend"] == left
+                    and x["reference"] == ref and x["future"] and x["complete"] and x["compatibility"]["status"] in COMPARABLE]
             if rows:
                 ms = [x["future"]["mean"] for x in rows]
-                across.append(dict(dataset=dataset, updates=updates, comparison=f"po_jepa_full − {ref}", seeds=len(rows),
+                across.append(dict(dataset=dataset, updates=updates, comparison=f"{left} − {ref}", seeds=len(rows),
                                    mean=_mean(ms), seed_std=statistics.stdev(ms) if len(ms) > 1 else None,
                                    seeds_full_better=sum(m < 0 for m in ms),
                                    trajectories_full_better=[x["future"]["full_better"] for x in rows],
@@ -703,13 +771,26 @@ def _markdown(s):
         if "comparison" in r:
             g = r["by_grid"]
             lines.append(f"| {r['dataset']} | {r['updates']} | {r['comparison']} | {_f(g['16'])} | {_f(g['12'])} | {_f(g['8'])} | {_f(r['rollout'])} |")
-    lines += ["", "## 配对比较（full − 对照，负数 = full 更好）", "",
+    lines += ["", "## 配对比较（full − 对照，负数 = full 更好）", ""]
+    if any(r.get("comparison", "").startswith(tuple(f"{left} −" for left, _ in EXTRA_PAIRS)) for r in s["across_seeds"]):
+        lines += ["“po_jepa_no_consistency − painter_only”这类行是前项 − 后项，负数 = 前项更好；“full 更好”两列对这些行指前项。", ""]
+    lines += [
               "| 数据集 | 步数 | 比较 | 种子 | 平均差 | 种子间 SD | full 更好的种子 | 每个种子里 full 更好的轨迹 |", "|---|---|---|---|---|---|---|---|"]
     for r in s["across_seeds"]:
         if "comparison" in r:
             traj = ", ".join(f"{w}/{n}" for w, n in zip(r["trajectories_full_better"], r["trajectories"]))
             lines.append(f"| {r['dataset']} | {r['updates']} | {r['comparison']} | {r['seeds']} | {_f(r['mean'])} | "
                          f"{_f(r['seed_std'])} | {r['seeds_full_better']}/{r['seeds']} | {traj} |")
+    cross = [c for c in s.get("comparisons") or [] if (c.get("compatibility") or {}).get("status", "same_registration") != "same_registration"]
+    if cross:   # PO1 审核 P2-1：预登记不同的配对逐项核过的结果
+        lines += ["", "## 跨版本配对的兼容性核对（预登记 SHA 不同的配对）", "",
+                  "| 数据集 | 步数 | 种子 | 比较 | 结果 | 原因 | 不同的源码文件 | 不同的评测源码 |", "|---|---|---|---|---|---|---|---|"]
+        label = dict(compatible="可比", incompatible="不通过，不进平均", unverified="未核实，不进平均")
+        for c in cross:
+            e = c["compatibility"]["evidence"]
+            lines.append(f"| {c['dataset']} | {c['updates']} | {c['seed']} | {c['minuend']} − {c['reference']} | "
+                         f"{label[c['compatibility']['status']]} | {'；'.join(c['compatibility']['reasons']) or '—'} | "
+                         f"{', '.join(e.get('consumer_files_differ') or []) or '—'} | {e.get('evaluation_sources_differ') or '—'} |")
     if s.get("equal_step"):
         lines += ["", "## 同步数对照（补充）：对照截到 po_jepa_full 实际训练的步数（full − 对照，负数 = full 更好）", "",
                   "| 数据集 | 步数 | 种子 | 对照 | full 步数 | 对照选中步 | 对照各自早停的选中步 | 16×16 | 12×12 | 8×8 | 16×16 滚动 | 主表 16×16 |",
