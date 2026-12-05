@@ -238,6 +238,17 @@ def test_runner_goes_on_after_a_failed_training_and_skips_its_readers(tmp_path):
     assert not (tmp_path/"logs/RUNNING.pid").exists()
 
 
+
+def test_stop_if_blocked_stops_after_a_section_with_skipped_readers(tmp_path):
+    """DATA8K1-fix4 (Codex DATA8K1-fix3 #1): with --stop-if-blocked a section whose readers were skipped stops the file; without
+    it the later sections run as before."""
+    jobs = _training_jobs(tmp_path)
+    r = _runner(tmp_path, jobs, "--stop-if-blocked")
+    assert r.returncode == 1 and "--stop-if-blocked" in r.stdout
+    assert (tmp_path/"m-good").exists() and not (tmp_path/"m-bad").exists() and not (tmp_path/"e").exists()
+    r = _runner(tmp_path, jobs)
+    assert r.returncode == 1 and (tmp_path/"e").exists()
+
 def test_runner_retries_a_training_that_failed_for_another_reason(tmp_path):
     jobs = _training_jobs(tmp_path, bad="bad-oom")
     assert _runner(tmp_path, jobs).returncode == 1 and (tmp_path/"e").exists() and not (tmp_path/"m-bad").exists()

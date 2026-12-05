@@ -42,10 +42,15 @@ S25-fix3：每条 manifest 的 generation.encode_batch 记 --batch，finalize �
 
 DATA8K 扩训练集（2026-12-04，--trajectories 8000；划分见 po_jepa/datasets.py：编号 0…1999 就是 2000 条的数据集，验证段、测试段
 不变，2000…7999 只进训练段）。前 2000 条不重新编码，从本机已有的 2000 条特征复用（reuse），保证和 2000 条的模型用的是同一份特征：
+  RUNS="--training-run <2000 条 full 的任务目录> --training-run <2000 条 TF 的任务目录>"
   python tools/encode_v7.py reuse --system van_der_pol --trajectories 8000 \
-      --from ../features-v7/van_der_pol-2000 --output ../features-v7/van_der_pol-8000
-  python tools/encode_v7.py encode --system van_der_pol --trajectories 8000 ...（同上面的编码命令，只编 2000…7999）
+      --from ../features-v7/van_der_pol-2000 --output ../features-v7/van_der_pol-8000 $RUNS
+  python tools/encode_v7.py encode --system van_der_pol --trajectories 8000 ...（同上面的编码命令，只编 2000…7999）\
+      --from ../features-v7/van_der_pol-2000 $RUNS
   python tools/encode_v7.py finalize --system van_der_pol --trajectories 8000 --output ../features-v7/van_der_pol-8000
+reuse 和扩训练集的 encode 都必须给 --from 和 --training-run（用这份 2000 条特征训练完的任务目录，可写几次），开始前先核：
+源特征 finalize 过、每个任务真的在这份特征上训练完（训练账本里用过的每条轨迹的 manifest SHA 等于源 report 现在登记的）。
+平时用 make_small_validation_jobs.py --stage scale-data 生成这些命令（SCALE_LADDER_RUNBOOK.md §8）。
 reuse 逐条核源缓存（完成标记、manifest、特征和状态的 SHA、条数和划分），并在 CPU 上重新仿真、渲染这一条，核每帧画面的 SHA、
 隐藏状态、下达动作和随机种子都和源 manifest 逐位相同（生成器对前 2000 条逐位不变的直接证据）；然后把 raw_z.npy、states.npy
 硬链接过来（不占新磁盘；不在同一文件系统时退回复制并核 SHA），manifest 只把 dataset_count 改成 8000，另记 reused_from
@@ -73,10 +78,10 @@ def _parse():
     parser.add_argument("--variant", default="", help="可调数据集的调节项，例如 gain=2,axes=x（见 src/po_jepa/variants.py）")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--from", dest="source", type=Path,
-                        help="reuse：同一场景 2000 条的特征目录（encode_v7 编好、finalize 过），前 2000 条从这里复用（DATA8K）")
+                        help="reuse、扩训练集的 encode：同一场景 2000 条的特征目录（encode_v7 编好、finalize 过），前 2000 条从这里复用（DATA8K）")
     parser.add_argument("--training-run", dest="training_runs", type=Path, action="append", default=[],
-                        help="reuse 必须给（可写几次）：用这份 2000 条特征训练完的 run.py run 任务目录；它实际训练用过的每条轨迹必须是 "
-                             "--from 现在登记的那份（DATA8K1-fix1/-fix2，Codex F1：证明复用的就是 2000 条模型用过的那份）")
+                        help="reuse 和扩训练集的 encode 必须给（可写几次）：用这份 2000 条特征训练完的 run.py run 任务目录；它实际训练用过的 "
+                             "每条轨迹必须是 --from 现在登记的那份（DATA8K1-fix1/-fix2/-fix3：证明复用的就是 2000 条模型用过的那份）")
     parser.add_argument("--upstream-root", type=Path)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--device", default="cuda:0")

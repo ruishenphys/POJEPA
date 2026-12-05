@@ -809,7 +809,8 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
              f"# Needs, in this work folder: {FEATURES}/<scene>-{base} (the features the {base}-trajectory ladder used), the V-JEPA 2 code "
              f"and encoder checkpoint ({UPSTREAM}, {ENCODER}), and the {base}-trajectory calibration file of the tier copied into "
              "configs/calibration/ (SCALE_LADDER_RUNBOOK.md section 8). The 8000-trajectory lines read that calibration; they never calibrate. "
-             f"The {base}-trajectory trainings of the tier must have finished: the reuse line checks that the features it links are the ones they used.",
+             f"The {base}-trajectory trainings of the tier must have finished: the reuse and encode lines check that the features are the ones they used. "
+             "Run this file with run_jobs.py --stop-if-blocked, so that a failed baseline training stops it before anything is trained.",
              "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
     for tier in tiers:
         root, flags = scale_data_root(tier), scale_flags(tier)

@@ -601,6 +601,7 @@ def test_scale_data_job_file(tmp_path):
         f"--training-run {m.scale_root('30m')}/van_der_pol/seed{m.SEED}/{c}" for c in ("po_jepa_full", "matched_transformer"))
     assert [c.split("--shard ")[1] for c in a[1:]] == ["0/2" + runs2000, "1/2" + runs2000]
     assert all(" encode " in c and "--fake" not in c for c in a[1:])
+    assert any("--stop-if-blocked" in line for line in lines if line.startswith("#"))
     runs = sections["S30m-N8000-D"]
     assert [c.split("--condition ")[1].split()[0] for c in runs] == ["po_jepa_full", "matched_transformer"]
     ladder = [c for c in m.scale_lines(("30m",), ("van_der_pol",)) if c.startswith("python run.py run")]
