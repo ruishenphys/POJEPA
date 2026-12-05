@@ -21,9 +21,11 @@ state-readout probe (runtime.state_readout, ridge on real features):
   physical score   pgain_T = 1 - e_T / c_T,  c_T = mean_w ||R(z) - y||  (the same probe reading the copied start frame:
                    the reference row reference:identity), pscore = mean of pgain_T over the four T, in percent.
                    Both sides go through the same probe, so 0 = no better than not moving, as for the main score.
-  probe floor      f_T = mean_w ||R(z*) - y||: the probe on the REAL future features. It is the readout error of a
-                   perfect feature prediction, so no predictor is expected below it; its pgain is the most the physical
-                   score can show with this probe.
+  probe floor      f_T = mean_w ||R(z*) - y||: the probe on the REAL future features, a reference row (key name kept
+                   from action_check). It is NOT a lower bound of e_T and its pgain is NOT an upper bound of the physical
+                   score (Codex MT1): a predicted feature can cancel part of the probe's own bias and read closer to y
+                   than the real frame does. A predictor below it shows neither an error in the code nor more physical
+                   truth by that fact alone.
 Caveat (action_check.READOUT_NOTE): the probe is fitted on real features; a prediction can lie off that distribution,
 where R is not validated. The physical score is a reading of the prediction through one fixed linear probe, not a
 measurement of an internal state.
@@ -32,8 +34,18 @@ Reports written before readout:main existed (2026-12-05) only have readout:real 
 segmentation of the action check, which can move the prediction: relative_shift:main). Such a report is used with
 readout:real and the row says so ("source real"); rerun action_check with the current code to get "main".
 
+Provenance (Codex MT1): every input must carry the truth file's SHA-256 and the probe's weight and probe.json SHA-256
+(64 hex characters, not just "equal across inputs"), and the probe must be a train-split probe (probe.split == "train").
+Per-window agreement: identity distance within IDENTITY_TOLERANCE (absolute); probe floor within FLOOR_TOLERANCE x
+max(1, |floor|), i.e. absolute 1e-9 below 1 and relative 1e-9 above.
+Denominators: a duration whose copy-start readout c_T (or identity distance) is 0 has no gain; the table says so in its
+problems and shows "0 分母" instead of a number. No epsilon is added. Small but non-zero denominators are used as they
+are; the identity row shows c_T next to the score, read the raw errors with it.
+
 Seeds: rows with the same dataset, condition, variant and number of updates are one line (mean over seeds, the seed SD
-of the score next to it); per-seed numbers are in main_table.json.
+of the score next to it); per-seed numbers are in main_table.json. Two inputs of one line with the same seed (e.g. a
+report and an archived copy found under another path) are refused: they would count twice. Reference rows have no seed
+and must be unique per line.
 
 Usage:
   python tools/main_table.py --inputs <dir or JSON> [<dir or JSON> ...] --output <dir>
@@ -43,9 +55,11 @@ Directories are searched recursively for *.json with kind "action_check". Writes
 import argparse
 import json
 from pathlib import Path
+import re
 import statistics
 
 DURATIONS = ("1", "2", "4", "8")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 IDENTITY = "reference:identity"
 REFERENCE_PREFIX = "reference:"
 IDENTITY_TOLERANCE = 1e-6        # the per-window identity distance must agree across inputs (same windows, same features)
@@ -134,6 +148,12 @@ def check_group(dataset, reports):
             raise SystemExit(f"{f}: run with --limit {r['limit']} (a trial); the main table needs every test window")
         if not r.get("probe"):
             raise SystemExit(f"{f}: run without --probe; the physical score needs the probe readout")
+        for what, value in (("truth_sha256", r.get("truth_sha256")), ("probe.weight_sha256", r["probe"].get("weight_sha256")),
+                            ("probe.probe_json_sha256", r["probe"].get("probe_json_sha256"))):
+            if not isinstance(value, str) or not SHA256.fullmatch(value):
+                raise SystemExit(f"{f}: {what} is missing or not a SHA-256; the inputs cannot be bound to one truth and probe")
+        if r["probe"].get("split") != "train":
+            raise SystemExit(f"{f}: probe split {r['probe'].get('split')!r}; the main table uses a train-split probe")
         if readout_source(r) is None:
             raise SystemExit(f"{f}: rows without readout values")
         for t in DURATIONS:
@@ -218,6 +238,15 @@ def build(reports):
         merged = {}
         for x in lines:
             merged.setdefault((x["condition"], x["variant"], x["updates"]), []).append(x)
+        for key, xs in merged.items():
+            seeds = [x["seed"] for x in xs]
+            if len(set(seeds)) != len(seeds):
+                raise SystemExit(f"{dataset}: {key[0]} ({key[1] or 'no variant'}, {key[2]} updates) has more than one input "
+                                 f"for one seed (would count twice): " + "; ".join(f"seed {x['seed']}: {x['file']}" for x in xs))
+        for name, values in (("copy-start readout (physical denominator)", copy_readout), ("identity distance", identity_distance)):
+            for t in DURATIONS:
+                if values is not None and values[t] == 0:
+                    problems.append(f"T={t}: {name} is 0, so that gain is not defined (shown as 0 分母)")
         table_rows = []
         for (condition, variant, updates), xs in merged.items():
             reference = condition.startswith(REFERENCE_PREFIX)
@@ -255,10 +284,15 @@ def markdown(tables):
              "主指标和物理量指标并列（Jerry 2026-12-05 定）。定义见 `tools/main_table.py` 文件头。未经人工核对，不构成科学结论。", "",
              "- 主指标：16×16、直接预测、T = 1/2/4/8，增益 = 1 − 预测的未来 JEPA 距离 / 复制起点帧的距离，四个时长取平均（运行手册 §1b）。",
              "- 物理量指标：同一个冻结的训练集探针读预测出来的特征，和仿真真值比的误差（每个时长的平均）；物理量增益 = 1 − 误差 / 复制起点帧经同一探针读出的误差，四个时长取平均。",
-             "- 探针下限：探针读真实未来特征的误差。完美的特征预测也只能到这里。",
+             "- 探针读真实未来特征：探针读真实未来帧的误差，是参照，不是下界；预测的读出误差可以比它小（预测特征可能抵消探针自身的偏差），低于它本身不说明代码有错，也不说明物理更真。",
              "- 参照行不是参数匹配的对手：平均画面不看输入；线性外推存了一个主成分基（几千万个数），不训练网络。", ""]
     for dataset, t in tables.items():
         units = t["units"]
+        copy = t["copy_readout"]
+
+        def cell(value, denominators, d):
+            """A per-duration gain; "0 分母" where the denominator is 0 (not the same as missing: "—")."""
+            return "0 分母" if value is None and denominators is not None and denominators[d] == 0 else _pct(value)
         lines += [f"## {dataset}", "",
                   f"测试窗口 {t['windows']} 个；探针 {t['probe'].get('kind')}（训练集拟合，交叉验证 R² {_num(t['probe'].get('cv_r2'))}）；"
                   f"读出单位 {units}。", "",
@@ -275,12 +309,13 @@ def markdown(tables):
                 check = "⚠ "+check
             lines.append(f"| {name} | {row['count'] if not row['seeds'] else ','.join(map(str, row['seeds']))} | "
                          f"{_pct(row['main_score'])} | {_pct(row['main_score_seed_sd'])} | "
-                         + " | ".join(_pct(row["main_gain"][d]) for d in DURATIONS) + f" | {_pct(row['physical_score'])} | "
-                         + " | ".join(_pct(row["physical_gain"][d]) for d in DURATIONS) + " | "
+                         + " | ".join(cell(row["main_gain"][d], t["identity_distance"], d) for d in DURATIONS)
+                         + f" | {_pct(row['physical_score'])} | "
+                         + " | ".join(cell(row["physical_gain"][d], copy, d) for d in DURATIONS) + " | "
                          + " | ".join(_num(row["physical_error"][d]) for d in DURATIONS) + f" | {check} |")
         f = t["probe_floor"]
-        lines.append("| 探针下限（读真实未来特征） | — | — | — | — | — | — | — | " + _pct(f["physical_score"]) + " | "
-                     + " | ".join(_pct(f["physical_gain"][d]) for d in DURATIONS) + " | "
+        lines.append("| 探针读真实未来帧（参照，不是下界） | — | — | — | — | — | — | — | " + _pct(f["physical_score"]) + " | "
+                     + " | ".join(cell(f["physical_gain"][d], copy, d) for d in DURATIONS) + " | "
                      + " | ".join(_num(f["error"][d]) for d in DURATIONS) + " |  |")
         if t["problems"]:
             lines += ["", "⚠ 核对提示：", ""] + [f"- {p}" for p in t["problems"]]
