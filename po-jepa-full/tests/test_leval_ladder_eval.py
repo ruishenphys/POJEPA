@@ -408,15 +408,16 @@ def test_action_check_format(vdp_cache, reference_fit, vdp_truth, real, env, tmp
     tool.main(["action-check", "--fit", str(reference_fit), "--features", str(vdp_cache), "--split", "test",
                "--truth", str(vdp_truth["test"]), "--probe", str(tmp_path/"probe"), "--output-dir", str(out)])
     reports = {p.stem: json.loads(p.read_text()) for p in out.glob("*.json")}
-    assert set(reports) == set(rp.ROWS)
+    assert set(reports) == set(rp.ALL_ROWS)                                 # LPHYS: and the nearest-neighbour rows
     for row, r in reports.items():
         assert r["kind"] == "action_check" and r["condition"] == f"reference:{row}" and r["job_dir"] is None
         assert r["overall"] == action_check.summarize(r["rows"]) and len(r["rows"]) == 80
         assert r["reference"]["row"] == row and r["probe"]["split"] == "train"
     assert reports["identity"]["overall"]["gain:main"] == 0.
-    for row in ("mean_frame", "dmd_noact_r64", "dmd_noact_r256"):          # no action input: no response at all
+    for row in ("mean_frame", "dmd_noact_r64", "dmd_noact_r256", "nn_noact"):   # no action input: no response at all
         assert reports[row]["overall"]["delta:swap"] == 0. and reports[row]["overall"]["delta:negate"] == 0.
     assert reports["dmdS_r64"]["overall"]["relative_shift:swap"] > 0.       # takes the actions
+    assert reports["nn"]["overall"]["relative_shift:swap"] > 0. and reports["nn"]["reference"]["nn_note"] == rp.NN_NOTE
     # the action_check numbers of a reference equal the evaluate numbers on the same grid-16 windows
     ev = tmp_path/"ev.json"
     tool.main(["evaluate", "--fit", str(reference_fit), "--features", str(vdp_cache), "--output", str(ev)])

@@ -1,13 +1,17 @@
 """LEVAL: mean-frame and linear-extrapolation references on the formal evaluation matrix (evaluation only, no training
 of any model, no GPU needed). Definitions: src/po_jepa/runtime/reference_predictors.py (rows identity, mean_frame,
-dmd_noact_r64/256, dmdS_r64/256, as unified-plan/root-cause/results-1/scripts/rc_r1.py).
+dmd_noact_r64/256, dmdS_r64/256, as unified-plan/root-cause/results-1/scripts/rc_r1.py; LPHYS 2026-12-05: rows nn and
+nn_noact, "copy the future of the nearest training sample").
 
 Three subcommands:
 
   fit           (CPU, once per dataset) reads every TRAIN trajectory twice (mean frame and per-grid coefficients) and
                 the --basis-trajectories evenly spaced ones once more per grid (PCA basis), for grids 16, 12 and 8.
-                Writes <output>/fit.pt (mean frames, rank-256 bases, linear maps; about 0.7 GB at 1408 channels) and
-                <output>/fit.json (identity, fit and basis trajectories, variance explained, peak memory).
+                Writes <output>/fit.pt (mean frames, rank-256 bases, linear maps; about 0.7 GB at 1408 channels),
+                <output>/nn_library.pt (LPHYS: the rank-256 coefficients of every train frame at grids 16, 12 and 8,
+                float32, and the per-tick actions: about 3 * train * 33 * 256 * 4 bytes, 0.16 GB at 1,600 train
+                trajectories) and <output>/fit.json (identity, fit and basis trajectories, variance explained, peak
+                memory, the SHA of nn_library.pt).
                 Memory: about 4 * basis * 33 * 256 * 1408 bytes for the grid-16 library (3.0 GB at the default 64), plus
                 the three bases (0.7 GB) and the coefficients (24 * train * 33 * 256 bytes, 0.3 GB at 1,600 train
                 trajectories): about 4-5 GB at the defaults. Time: dominated by reading the features 2 + 3 x basis/train
@@ -22,8 +26,10 @@ Three subcommands:
   action-check  (CPU or GPU) the same references through tools/action_check.py's evaluate (grid 16, T = 1, 2, 4, 8,
                 validation or test windows, with --truth and --probe): one action_check report per reference row,
                 condition "reference:<row>", job_dir/seed/updates/best null, so that tables built from action_check
-                reports can carry the reference rows. The rows that take actions (dmdS) respond to swap/zero/negate;
-                the others do not.
+                reports can carry the reference rows. The rows that take actions (dmdS, nn) respond to
+                swap/zero/negate; the others do not.
+The nn rows (LPHYS) read the neighbour's real future frame from the train cache given as --features (the same cache
+the fit was made on; each train trajectory's file is hashed once per process when it is first used).
 
 Usage:
   python tools/reference_predictors.py fit --system van_der_pol --trajectories 2000 --features ../features-v7/van_der_pol-2000 \\
@@ -182,19 +188,21 @@ def fit(features, basis_count, device, log=print):
         if (i+1) % 200 == 0:
             log(f"  coefficients: {i+1}/{len(ids)} trajectories ({time.perf_counter()-started:.0f} s)")
     u = torch.cat(actions)
-    fits, coefs = {}, {}
+    fits, coefs, library = {}, {}, {}
     for g in rp.GRIDS:
         c = torch.stack(coef[g])                                      # [n, 33, rmax]
         maps = rp.fit_maps(c[:, :-1].reshape(-1, c.shape[-1]), c[:, 1:].reshape(-1, c.shape[-1]), u)
         fits[g] = dict(mu=mu[g], basis=bases[g], eigenvalues=eigen[g], maps=maps["maps"])
         coefs[g] = maps["action_coef"]
+        library[g] = c.float()                                        # LPHYS: the nn rows' search space
     transfers = {str(g): None if rp.transfer_for(g) is None else rp.transfer_for(g).method for g in rp.GRIDS}
     record = dict(fit_trajectories=ids, basis_trajectories=basis_ids, frames_per_trajectory=int(raw.shape[0]),
                   ranks=list(rp.RANKS), grids=list(rp.GRIDS), transfers=transfers, layer_norm_epsilon=eps, ridge=rp.RIDGE,
                   variance_explained={str(g): var[g] for g in rp.GRIDS},
                   action_coef={str(g): {str(r): v for r, v in coefs[g].items()} for g in rp.GRIDS},
-                  grid_note=rp.GRID_NOTE, action_note=rp.ACTION_NOTE, seconds=round(time.perf_counter()-started, 1),
-                  peak_rss_gb=_peak_gb())
+                  grid_note=rp.GRID_NOTE, action_note=rp.ACTION_NOTE, nn_note=rp.NN_NOTE,
+                  seconds=round(time.perf_counter()-started, 1), peak_rss_gb=_peak_gb())
+    record["_nn_library"] = dict(coef=library, actions=torch.stack(actions))     # popped by cmd_fit
     return fits, record
 
 
@@ -220,16 +228,20 @@ def cmd_fit(a):
         raise SystemExit(f"{a.output} exists, not overwriting")
     approved = data.approved_cache_metadata(a.features, splits=("train",))
     fits, record = fit(a.features, a.basis_trajectories, a.device)
+    library = record.pop("_nn_library")
     tmp = a.output.with_name(a.output.name+".partial")
     if tmp.exists():
         import shutil
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
     torch.save(_pack(fits), tmp/"fit.pt")
+    torch.save(dict(coef={str(g): c for g, c in library["coef"].items()}, actions=library["actions"],
+                    trajectories=torch.tensor(record["fit_trajectories"], dtype=torch.int64)), tmp/"nn_library.pt")
     meta = dict(kind=FIT_KIND, dataset=spec.tag, dataset_env=os.environ["PO_JEPA_DATASET"], system=spec.system,
                 variant=spec.variant, tubelet=variants.tubelet_label(spec.system, spec.knobs),
                 cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]),
-                fit_pt_sha256=_sha(tmp/"fit.pt"), **record, scientific_conclusions_verified=False)
+                fit_pt_sha256=_sha(tmp/"fit.pt"), nn_library_sha256=_sha(tmp/"nn_library.pt"),
+                **record, scientific_conclusions_verified=False)
     _write(tmp/"fit.json", meta)
     tmp.replace(a.output)
     print(f"{spec.tag}: references fitted on {len(record['fit_trajectories'])} train trajectories (basis "
@@ -256,11 +268,74 @@ def load_fit(folder, features, split):
     if set(meta["fit_trajectories"]) - set(spec.split_range("train")):
         raise SystemExit("--fit records trajectories outside the train split")
     fits = _unpack(torch.load(folder/"fit.pt", map_location="cpu", weights_only=True))
+    meta["_folder"] = str(folder)
     return fits, meta
+
+
+def load_library(folder, features, meta):
+    """LPHYS: the nn rows' NeighbourLibrary of a fit directory; its frames are read from the train cache `features` (the
+    cache the fit was made on: the caller has checked the encode report through load_fit), with the same identity checks
+    as read_train. A fit written before LPHYS has no nn_library.pt: refused (rerun fit)."""
+    import numpy as np
+    import torch
+    from po_jepa import datasets
+    from po_jepa.runtime import cache, data, reference_predictors as rp
+    folder = Path(folder)
+    if "nn_library_sha256" not in meta or not (folder/"nn_library.pt").exists():
+        raise SystemExit("--fit has no nearest-neighbour library (written before LPHYS): rerun `fit` at this commit")
+    if _sha(folder/"nn_library.pt") != meta["nn_library_sha256"]:
+        raise SystemExit("--fit: nn_library.pt differs from its fit.json")
+    payload = torch.load(folder/"nn_library.pt", map_location="cpu", weights_only=True)
+    ids = payload["trajectories"].tolist()
+    if ids != meta["fit_trajectories"]:
+        raise SystemExit("--fit: the library's trajectories are not the fit trajectories")
+    approved = data.approved_cache_metadata(features, splits=("train",))
+    spec = datasets.active()
+    train = spec.split_range("train")
+    verified = {}                          # tid -> (mtime_ns, size) of its three cache files when it was fully checked
+
+    def frame(tid, tick):
+        path = Path(features)/f"{tid:04d}"
+        # Codex LPHYS1-r2: the same invalidation as cache._read_complete_cache (a failure marker on every read; the state
+        # of COMPLETE.json, manifest.json and raw_z.npy as the key), without keeping the verified arrays in memory
+        if (path/"failure.json").exists():
+            raise SystemExit(f"trajectory {tid}: the train cache has a retained failure marker")
+        stat = tuple((s.st_mtime_ns, s.st_size) for s in ((path/n).stat() for n in ("COMPLETE.json", "manifest.json", "raw_z.npy")))
+        if verified.get(tid) != stat:
+            # full identity check once per file (uncached: the reader's memo would keep up to 1,600 files mapped), against
+            # the fit's dataset even while a caller has another one active (state_readout trajectory on the long set)
+            old = datasets._set_for_tests(spec)
+            try:
+                raw, m, sha = cache._read_complete_cache_uncached(path)
+            finally:
+                datasets._set_for_tests(old)
+            if (tid not in train or m["trajectory_id"] != tid or m["split"] != "train"
+                    or sha != approved["manifest_sha256_by_id"][tid] or m["generation"]["evidence_role"] != "real_frozen_encoder"):
+                raise SystemExit(f"trajectory {tid}: not a real train cache of {spec.tag}")
+            del raw
+            verified[tid] = stat
+        raw = np.load(path/"raw_z.npy", allow_pickle=False, mmap_mode="r")
+        if not 0 <= tick < raw.shape[0]:
+            raise ValueError("library frame outside the trajectory")
+        out = torch.from_numpy(np.array(raw[tick:tick+1], dtype=np.float32, copy=True))
+        del raw
+        return out
+    return rp.NeighbourLibrary({int(g): c for g, c in payload["coef"].items()}, payload["actions"], ids, frame)
+
+
+def build_rows(fits, eps, features, meta, rows=None, device="cpu"):
+    """{row: ReferencePredictor} for `rows` (default ALL_ROWS); the nn rows get the library of the fit."""
+    from po_jepa.runtime import reference_predictors as rp
+    rows = rp.ALL_ROWS if rows is None else tuple(rows)
+    library = None
+    if any(r in rp.NN_ROWS for r in rows):
+        library = load_library(meta["_folder"], features, meta)
+    return {r: rp.ReferencePredictor(r, fits, eps, library if r in rp.NN_ROWS else None).to(device).eval() for r in rows}
 
 
 def _fit_record(folder, meta):
     return dict(path=str(folder), fit_json_sha256=_sha(Path(folder)/"fit.json"), fit_pt_sha256=meta["fit_pt_sha256"],
+                nn_library_sha256=meta.get("nn_library_sha256"),
                 fit_trajectories=len(meta["fit_trajectories"]), basis_trajectories=len(meta["basis_trajectories"]),
                 variance_explained=meta["variance_explained"], transfers=meta["transfers"])
 
@@ -279,21 +354,27 @@ def point_queries(limit=None):
 
 
 def evaluate(models, config, features, queries, device):
-    """One row per query: dict(query, stratum, values={row: distance}, source)."""
+    """One row per query: dict(query, stratum, values={row: distance}, source[, neighbours={nn row: [train trajectory,
+    start tick]}])."""
     from dataclasses import asdict
-    from po_jepa.runtime import comparison, evaluation
+    from po_jepa.runtime import comparison, evaluation, reference_predictors as rp
     rows = []
     for q in queries:
         window = evaluation.load_test_window(features, q, device)
         evaluation._recipient(window, q)
         raw, target, grid = evaluation.spatial_view(window, q.grid_size)
         x = window.inputs
-        values = {}
+        values, neighbours = {}, {}
         for name, model in models.items():
             prediction = model(raw, x.controls, x.duration, grid)
             values[name] = float(comparison.jepa_distance(prediction, target, config=config).per_sample[0])
-        rows.append(dict(query=asdict(q), stratum=q.stratum, values=values,
-                         source=dict(manifest_sha256=window.provenance["actual_manifest_sha256"])))
+            if getattr(model, "row", None) in rp.NN_ROWS:
+                neighbours[name] = list(model.last[:2])
+        row = dict(query=asdict(q), stratum=q.stratum, values=values,
+                   source=dict(manifest_sha256=window.provenance["actual_manifest_sha256"]))
+        if neighbours:
+            row["neighbours"] = neighbours
+        rows.append(row)
     return rows
 
 
@@ -324,10 +405,11 @@ def identity_check(rows, stored):
 def table(summary):
     from po_jepa.runtime import reference_predictors as rp
     f = lambda v: "-" if v is None else f"{100*v:6.1f}"
-    lines = ["grid  T  windows  gain % " + "  ".join(f"{r:>14}" for r in rp.ROWS[1:])]
+    rows = [r for r in rp.ALL_ROWS[1:] if summary and r in summary[0]["gain"]]
+    lines = ["grid  T  windows  gain % " + "  ".join(f"{r:>14}" for r in rows)]
     for s in summary:
         lines.append(f"{s['grid_size']:>4} {s['duration_cycles']:>3g} {s['windows']:>8}         "
-                     + "  ".join(f"{f(s['gain'][r]):>14}" for r in rp.ROWS[1:]))
+                     + "  ".join(f"{f(s['gain'][r]):>14}" for r in rows))
     return "\n".join(lines)
 
 
@@ -341,13 +423,13 @@ def cmd_evaluate(a):
     started = time.perf_counter()
     fits, meta = load_fit(a.fit, a.features, "test")
     config = _eps()
-    models = {row: rp.ReferencePredictor(row, fits, config.layer_norm_epsilon).to(a.device).eval() for row in rp.ROWS}
+    models = build_rows(fits, config.layer_norm_epsilon, a.features, meta, device=a.device)
     queries = point_queries(a.limit)
     rows = evaluate(models, config, a.features, queries, a.device)
     summary = rp.summarize(rows)
     check = None if a.identity_job is None else identity_check(rows, stored_identity(a.identity_job))
-    report = dict(kind=KIND, dataset=spec.tag, split="test", limit=a.limit, rows_definition=list(rp.ROWS),
-                  fit=_fit_record(a.fit, meta), grid_note=rp.GRID_NOTE, action_note=rp.ACTION_NOTE,
+    report = dict(kind=KIND, dataset=spec.tag, split="test", limit=a.limit, rows_definition=list(rp.ALL_ROWS),
+                  fit=_fit_record(a.fit, meta), grid_note=rp.GRID_NOTE, action_note=rp.ACTION_NOTE, nn_note=rp.NN_NOTE,
                   excluded="the SCD pair queries of the evaluation matrix (no future distance)",
                   identity_check=check, identity_job=None if a.identity_job is None else str(a.identity_job),
                   summary=summary, rows=rows, device=str(a.device), seconds=round(time.perf_counter()-started, 1),
@@ -387,20 +469,22 @@ def cmd_action_check(a):
         probe, probe_meta = tool._load_probe(a.probe, a.split, keys, truth["cache_identity"]["encode_report_sha256"])
         probe = probe.to(device)
     fits16 = {16: fits[16]}
+    models = build_rows(fits16, config.layer_norm_epsilon, a.features, meta, device=device)
     tmp = a.output_dir.with_name(a.output_dir.name+".partial")
     if tmp.exists():
         import shutil
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
-    for row in rp.ROWS:
+    for row in rp.ALL_ROWS:
         started = time.perf_counter()
-        model = rp.ReferencePredictor(row, fits16, config.layer_norm_epsilon).to(device)
+        model = models[row]
         rows = tool.evaluate(model, config, a.features, a.split, truth, probe, device)
         groups = action_check.report_groups(rows)
         report = dict(kind="action_check", dataset=spec.tag, split=a.split, limit=a.limit, units=truth["units"],
                       job_dir=None, condition=f"reference:{row}", seed=None, updates=None, variant={}, best=None,
                       registration_sha256=None, reference=dict(_fit_record(a.fit, meta), row=row, grid_note=rp.GRID_NOTE,
-                                                                action_note=rp.ACTION_NOTE),
+                                                                action_note=rp.ACTION_NOTE,
+                                                                **(dict(nn_note=rp.NN_NOTE) if row in rp.NN_ROWS else {})),
                       truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
                       probe=None if probe_meta is None else tool.probe_record(a.probe, probe_meta),
                       readout_note=None if probe_meta is None else action_check.READOUT_NOTE,
