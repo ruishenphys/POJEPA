@@ -328,19 +328,19 @@ def test_make_v8_jobs_addon_rollout_only_on_twelve_scenes():
         names = protocols.ALL_SCENES   # 目录名就是场景名（landscape 的调节项已是规范写法）
         assert outputs == {f"../results-v8/{root}/{n}/seed{seed}/po_jepa_rollout_sup" for n in names for seed in seeds}
         assert "po_jepa_rollout_sup 的 λ_r" in "\n".join(lines)
-    both = _jobs("--stage", "addon", "--scenes", "push", "--conditions", "po_jepa_rollout_sup,koopman")
+    both = _jobs("--stage", "addon", "--scenes", "push~policy=goal", "--conditions", "po_jepa_rollout_sup,koopman")
     assert [shlex.split(l)[shlex.split(l).index("--condition")+1] for l in both if l.startswith("python run.py run ")][:2] == [
         "koopman", "po_jepa_rollout_sup"]   # 按 ADDON_CONDITIONS 的顺序
 
 
 def test_make_v8_jobs_conditions_option():
     for stage in ("variants", "strength", "long", "timing"):
-        lines = _jobs("--stage", stage, "--scenes", "push", "--conditions", "fixed_fourier,koopman", "--shards", "1")
+        lines = _jobs("--stage", stage, "--scenes", "push~policy=goal", "--conditions", "fixed_fourier,koopman", "--shards", "1")
         evals = [l for l in lines if l.startswith(("python run.py transfer", "python tools/long_rollout.py", "python tools/timing_eval.py",
                                                   "python tools/plan_v7.py"))]
         assert evals and all(("fixed_fourier" in l) != ("koopman" in l) for l in evals)
         assert not any("--ac-checkpoint" in l for l in evals) and all("--no-baselines" in l for l in evals if "plan_v7" in l)
-    space = [l for l in _jobs("--stage", "space", "--scenes", "push", "--conditions", "fixed_fourier,transformer_consistency", "--shards", "1")
+    space = [l for l in _jobs("--stage", "space", "--scenes", "push~policy=goal", "--conditions", "fixed_fourier,transformer_consistency", "--shards", "1")
              if l.startswith("python tools/space_eval.py")]
     assert space and all(("fixed_fourier" in l) != ("transformer_consistency" in l) for l in space)
     assert "koopman 还不能评空间采样" in _jobs("--stage", "space", "--conditions", "koopman", ok=False)
@@ -361,7 +361,7 @@ def test_make_v8_jobs_conditions_option():
 
 
 def test_every_addon_command_passes_run_py(tmp_path, monkeypatch):
-    lines = _jobs("--stage", "addon", "--scenes", "push,landscape~shape=multi_well")
+    lines = _jobs("--stage", "addon", "--scenes", "push~policy=goal,landscape~depth=0.25,drive=2,shape=multi_well")   # 2026-12-05：调节项里有逗号
     run = _run_py()
     monkeypatch.setattr(run.subprocess, "run", lambda command, **kw: Namespace(returncode=0))
     monkeypatch.chdir(tmp_path)
@@ -461,10 +461,10 @@ def test_summarize_rollout_only_run(tmp_path, monkeypatch):
 
 def test_make_v8_jobs_addon_summary_gets_selected_conditions():
     """AE 汇总行把本次排的补跑条件传给 summarize_v7（S27a 审核 P2-1）。"""
-    rollout = [l for l in _jobs("--stage", "addon", "--scenes", "push", "--conditions", "po_jepa_rollout_sup") if "summarize_v7" in l]
+    rollout = [l for l in _jobs("--stage", "addon", "--scenes", "push~policy=goal", "--conditions", "po_jepa_rollout_sup") if "summarize_v7" in l]
     assert rollout == ["python tools/summarize_v7.py --results ../results-v8/full --output ../results-v8/full/summary "
                        "--addon-conditions po_jepa_rollout_sup"]
-    every = [l for l in _jobs("--stage", "addon-pilot", "--scenes", "push") if "summarize_v7" in l]
+    every = [l for l in _jobs("--stage", "addon-pilot", "--scenes", "push~policy=goal") if "summarize_v7" in l]
     assert every == ["python tools/summarize_v7.py --results ../results-v8/pilot --output ../results-v8/pilot/summary "
                      f"--addon-conditions {','.join(conditions.ADDON_CONDITIONS)}"]
 

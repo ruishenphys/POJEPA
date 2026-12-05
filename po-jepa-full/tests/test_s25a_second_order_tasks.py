@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -293,8 +294,10 @@ def test_goal_gap_threshold_per_scene():
 
 def test_second_order_protocol_levels_and_applicability():
     assert protocols.SCENES == ("double_well", "van_der_pol", "multi_particle", "advection_diffusion",
-                                "landscape~shape=multi_well", "gray_scott", "push")             # 默认任务表的场景不变
-    assert protocols.SECOND_ORDER_SCENES == SECOND and protocols.ALL_SCENES == protocols.SCENES+SECOND
+                                "landscape~depth=0.25,drive=2,shape=multi_well", "gray_scott", "push~policy=goal")   # 2026-12-05
+    dup = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain~drive=3")
+    assert protocols.SECOND_ORDER_SYSTEMS == SECOND and protocols.SECOND_ORDER_SCENES == dup
+    assert protocols.ALL_SCENES == protocols.SCENES+dup
     assert protocols.BY_ID["P1"].levels["pendulum"] == {"轻": "g_over_l=12", "标准": "g_over_l=14", "重": "g_over_l=16"}
     assert protocols.BY_ID["P2"].levels["bouncing_balls"] == {"轻": "restitution=0.8", "标准": "restitution=0.7", "重": "restitution=0.5"}
     for name in SECOND:                       # 档位都在参数范围里（parse 会核），且三档单调远离默认值
@@ -339,15 +342,16 @@ def _jobs(*args):
 def test_v8_jobs_default_is_unchanged_and_second_order_is_opt_in():
     default = _jobs("--stage", "full")
     # S25b4：默认里的二阶场景都是两帧编码（tubelet=pair）；单帧复制要显式 --scenes 才排，默认没有警告行
-    assert all("--variant tubelet=pair " in l for l in default for s in SECOND if f"--system {s} " in l)
+    assert all(re.search(r"--variant (\S*,)?tubelet=pair ", l) for l in default for s in SECOND if f"--system {s} " in l)
     assert any(f"--system {s} " in l for l in default for s in SECOND) and not any("二阶" in l for l in default[:1])
-    lines = _jobs("--stage", "full", "--scenes", ",".join(SECOND))
+    dup = protocols.SECOND_ORDER_SCENES        # 2026-12-05：spring_chain 的单帧复制对照写成 spring_chain~drive=3
+    lines = _jobs("--stage", "full", "--scenes", ",".join(dup))
     assert lines[0].startswith("# 注意：二阶场景") and "dup" in lines[0]
     cmds = [l for l in lines if l and not l.startswith("#")]
     assert sum("probe_actions.py" in l for l in cmds) == 5 and sum("run.py run" in l for l in cmds) == 5*3*8
-    var = [l for l in _jobs("--stage", "variants", "--scenes", ",".join(SECOND)) if l and not l.startswith("#")]
+    var = [l for l in _jobs("--stage", "variants", "--scenes", ",".join(dup)) if l and not l.startswith("#")]
     plan = [l for l in var if "plan_v7.py" in l]
-    assert len(plan) == 5*8 and sum("run.py transfer" in l for l in var) == 8*sum(len(protocols.tests(s)) for s in SECOND)
+    assert len(plan) == 5*8 and sum("run.py transfer" in l for l in var) == 8*sum(len(protocols.tests(s)) for s in dup)
     mk = _tool("make_v8_jobs"); plan_v7 = _tool("plan_v7")
     for l in plan:
         if "--no-baselines" in l:

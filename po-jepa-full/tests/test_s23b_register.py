@@ -313,7 +313,8 @@ def test_protocols_do_not_pick_up_second_order_scenes():
     """协议的场景表（SCENES，v8 任务表默认）不变：二阶场景不在里面。S25a 起二阶场景有 P1 档位，P13 给它们组合档
     （tests/test_s25a_second_order_tasks.py 核），它们在 protocols.SECOND_ORDER_SCENES。"""
     assert not set(NAMES) & {protocols.system_of(s) for s in protocols.SCENES}
-    assert protocols.SECOND_ORDER_SCENES == NAMES
+    assert protocols.SECOND_ORDER_SYSTEMS == NAMES      # 2026-12-05：系统名和场景串分开（SECOND_ORDER_SCENES 里 spring_chain 带 drive=3）
+    assert tuple(protocols.system_of(s) for s in protocols.SECOND_ORDER_SCENES) == NAMES
     assert sum(len(protocols.tests(s)) for s in protocols.SCENES) == 82
 
 
@@ -323,5 +324,23 @@ def test_original_protocol_entries_are_frozen():
     import hashlib, json
     rows = [[s, pid, lv, var] for s in protocols.SCENES for (pid, lv, var) in protocols.tests(s, levels=("轻", "标准", "重"))]
     assert len(rows) == 234 and sum(r[2] == "标准" for r in rows) == 82
-    blob = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
-    assert hashlib.sha256(blob).hexdigest() == "cb5b07c09788ce203321ed18aab44ad605d3b89c1021ae5dd13ba19b5734a230"
+    # 2026-12-05 场景修正：landscape、push 的基础场景改了（下面逐条核），其余 5 个场景的条目不变：
+    # 只取这 5 个场景的哈希在 42bde93（改前）上算出
+    keep = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "gray_scott")
+    blob = json.dumps([r for r in rows if r[0] in keep], ensure_ascii=False, separators=(",", ":")).encode()
+    assert hashlib.sha256(blob).hexdigest() == "af51ea0ff88f22e3a912601cc59c039045faf4fd2d5c72f7cc6030e046267b02"
+    # landscape：改前的 37 条，只有 depth 按新基础 0.25 重新定档（1.5/2/3 倍 → 0.375/0.5/0.75，0.75/0.5/0.25 倍 → 0.1875/0.125/0.0625）
+    depth = {"depth=1.5": "depth=0.375", "depth=2": "depth=0.5", "depth=3": "depth=0.75",
+             "depth=0.75": "depth=0.1875", "depth=0.5": "depth=0.125", "depth=0.25": "depth=0.0625"}
+    old = [["P1", "轻", "depth=1.5"], ["P1", "标准", "depth=2"], ["P1", "重", "depth=3"], ["P2", "轻", "depth=0.75"],
+           ["P2", "标准", "depth=0.5"], ["P2", "重", "depth=0.25"]]
+    want = [[pid, lv, depth[v]] for pid, lv, v in old]
+    want += [[p, l, v] for _, p, l, v in rows if _ == "double_well" and p not in ("P1", "P2", "P13")]   # P3–P12 与双井相同
+    want += [["P13", "轻", "depth=0.375,gain=1.5,color=white"], ["P13", "标准", "depth=0.5,gain=2,background=checker,color=white"],
+             ["P13", "重", "depth=0.75,gain=3,background=noise,color=blue"]]
+    assert [r[1:] for r in rows if r[0] == "landscape~depth=0.25,drive=2,shape=multi_well"] == want
+    # push：改前的 34 条，只有 P7 标准档 goal → random（基础已是 goal）
+    got = [r[1:] for r in rows if r[0] == "push~policy=goal"]
+    assert len(got) == 34 and [r for r in got if r[0] == "P7"] == [["P7", "轻", "policy=mixed"], ["P7", "标准", "policy=random"]]
+    assert [r for r in got if r[0] in ("P1", "P2")] == [["P1", "轻", "mu_s=0.45"], ["P1", "标准", "mu_s=0.6"], ["P1", "重", "mu_s=0.9"],
+                                                       ["P2", "轻", "slope=0.1"], ["P2", "标准", "slope=0.2"], ["P2", "重", "slope=0.25"]]

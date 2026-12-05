@@ -789,7 +789,11 @@ class AdvectionDiffusion(System):
 
 
 class Landscape(System):
-    """势能地形族（v7 可调数据集新增）：过阻尼小球 dq/dt = −depth·∇V(q) − ∇V_wall(q) + u。
+    """势能地形族（v7 可调数据集新增）：过阻尼小球 dq/dt = −depth·∇V(q) − ∇V_wall(q) + drive·u。
+    drive（2026-12-05 加）是动作驱动强度，场景自己的物理常数（默认 1 = 原式，乘 1.0 逐位不变）；不是 P4 的执行增益 gain。
+    v8 基础场景是 `landscape~depth=0.25,drive=2,shape=multi_well`（protocols.SCENES）：depth=1 时弛豫时间只有半个 tick，
+    100 条里 0 次越阱，动作几乎改不了终点；depth=0.25、drive=2 时每条平均约 0.5 次越阱，势能和动作对终点的作用相当
+    （unified-plan/scenes/2026-12-05_scene-fixes-spec.md）。
 
     shape 选地形（都是一阶系统，画面上能看到小球位置与地形底图）：
     - multi_well：V = (x²−1)² + (y²−1)²，四个势阱在 (±1, ±1)；
@@ -834,7 +838,13 @@ class Landscape(System):
         return sum(1.5*np.exp(-((x-a)**2+(y-b)**2)/(2*.3**2)) for a, b in self.OBSTACLES)+.1*(x*x+y*y)
 
     def vfield(self, q, u, v):
-        return -v.param(self.name, "depth")*self.potential_grad(q, v.shape)+u
+        return -v.param(self.name, "depth")*self.potential_grad(q, v.shape)+v.param(self.name, "drive")*u
+
+    def policy_anchor(self, trajectory_id, v, g):
+        """goal 策略的开环推算：同 System.policy_anchor，只是下达动作到小球速度的倍数是 drive（dq/dt 里 u 的系数），
+        所以“1 秒内走到目标”的下达动作 = (目标 − 位置)/drive（不计势能）。drive = 1 时与 System.policy_anchor 逐位相同。"""
+        p0, target, _ = super().policy_anchor(trajectory_id, v, g)
+        return p0, target, float(v.param(self.name, "drive"))
 
     def vinitial(self, trajectory_id, v):
         return simulation._rng(trajectory_id, 0).uniform(-1.8, 1.8, 2)
@@ -1062,7 +1072,7 @@ REGISTRY = {
     "pendulum": SecondOrderSystem("pendulum", 2, "阻尼单摆，二维力取切向分量"),
     "bouncing_balls": SecondOrderSystem("bouncing_balls", 12, "方盒弹球（碰撞、恢复系数、阻力）"),
     "wave": SecondOrderSystem("wave", 514, "周期域阻尼波动方程，动作移动压膜激振源"),
-    "cart_pole": SecondOrderSystem("cart_pole", 4, "小车倒立摆（只推水平方向，欠驱动）"),
+    "cart_pole": SecondOrderSystem("cart_pole", 4, "小车摆（只推水平方向，欠驱动；随机推力下杆多数时间下垂）"),
     "spring_chain": SecondOrderSystem("spring_chain", 16, "两端固定的线性弹簧链，动作推第 0 个质点"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)

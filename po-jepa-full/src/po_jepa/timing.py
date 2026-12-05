@@ -357,11 +357,8 @@ class _SecondOrder(_Scene):
         """spring_chain：时长 (b−a)·0.25 s 的矩阵指数（同 SpringChain.matrices / tick，只换时长）。"""
         from scipy.linalg import expm
         impl, params = self.impl, self.params
-        n, kk, gamma = (self.mod.param(impl.name, params, x) for x in ("n", "stiffness", "damping"))
-        lap = 2*np.eye(n)-np.eye(n, k=1)-np.eye(n, k=-1)
-        A = np.zeros((2*n+1, 2*n+1))
-        A[:n, n:2*n] = np.eye(n); A[n:2*n, :n] = -kk*lap; A[n:2*n, n:2*n] = -gamma*np.eye(n); A[n, 2*n] = impl.K
-        E = expm(A*((b-a)*PERIOD))
+        n = self.mod.param(impl.name, params, "n")
+        E = expm(impl.generator(params)*((b-a)*PERIOD))     # 生成元和 SpringChain.matrices 共用（含 drive）
         Phi, Gam = E[:2*n, :2*n], E[:2*n, 2*n]
         pos = q[:2*n].reshape(n, 2); vel = q[2*n:].reshape(n, 2)
         rest = np.stack((impl.rest(n), np.zeros(n)), -1)

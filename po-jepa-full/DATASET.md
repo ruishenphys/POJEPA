@@ -28,14 +28,14 @@
 | `van_der_pol` | dx/dt = v + u_x，dv/dt = μ(1 − x²)v − x + u_y（μ = 0.5） | 相平面上的一个光点 | 2 |
 | `multi_particle` | n 个过阻尼粒子，两两软排斥加简谐外势，动作只推第 0 个（n = 3） | n 个彩色光点 | 2n |
 | `advection_diffusion` | ∂c/∂t = D∇²c − w·∇c，w = flow·u（周期域，傅里叶精确解） | 浓度热图 | 256（16×16 池化） |
-| `landscape` | dq/dt = −depth·∇V(q) + u，V 可选 4 种地形 | 光点和地形底图 | 2 |
+| `landscape` | dq/dt = −depth·∇V(q) + drive·u，V 可选 4 种地形 | 光点和地形底图 | 2 |
 | `gray_scott` | Gray–Scott 反应扩散 ∂U/∂t = D_u∇²U − UV² + F(1−U)，∂V/∂t = D_v∇²V + UV² − (F+k)V + a·G(x−p)(1−V)，注入点 dp/dt = 0.4·u（周期域） | U、V 两色叠加的浓度图和注入点圆环 | 514（U、V 各 16×16 池化，加注入点） |
 | `push` | 准静态推方块：推杆 dc/dt = 2u − f，方块按椭圆极限面和库仑静摩擦阈值滑动、转动，可加坡面 | 方块（带朝向标记）和推杆光点 | 5 |
 | `pendulum` | θ̈ = −(g/L) sin θ − γθ̇ + 4(u_x cos θ + u_y sin θ)（二维力取切向分量） | 支点、摆杆和摆锤光点 | 2（θ, θ̇） |
 | `bouncing_balls` | 方盒里 n 个球，dv/dt = −βv + [i = 0]·1.5u，球与墙、球与球按恢复系数碰撞（事件驱动） | 方框和 n 个彩色圆盘 | 4n（位置、速度；n = 3） |
 | `wave` | 周期域 u_tt = c²∇²u − γu_t + load·c²∇²B(x − p)，激振源 dp/dt = 0.4·u（傅里叶精确传播子） | 正负两色的位移场和激振源圆环 | 514（u、u_t 各 16×16 池化，加激振源） |
-| `cart_pole` | 小车倒立摆的拉格朗日方程，只受水平推力 F = 1.5u_x（u_y 不起作用），轨道两端有缓冲 | 轨道、小车、摆杆和摆锤光点 | 4（x, ẋ, θ, θ̇） |
-| `spring_chain` | 两端固定的线性弹簧链，d̈_i = −k(2d_i − d_{i−1} − d_{i+1}) − γḋ_i + [i = 0]·1.5u（矩阵指数精确推进） | 墙、弹簧线和 n 个彩色光点 | 4n（位置、速度；n = 4） |
+| `cart_pole` | 小车摆（小车加摆）的拉格朗日方程，只受水平推力 F = 1.5u_x（u_y 不起作用），轨道两端有缓冲。没有控制器扶，随机推力下杆多数时间下垂（不是“倒立”摆） | 轨道、小车、摆杆和摆锤光点 | 4（x, ẋ, θ, θ̇） |
+| `spring_chain` | 两端固定的线性弹簧链，d̈_i = −k(2d_i − d_{i−1} − d_{i+1}) − γḋ_i + [i = 0]·1.5·drive·u（矩阵指数精确推进） | 墙、弹簧线和 n 个彩色光点 | 4n（位置、速度；n = 4） |
 
 `landscape` 的 4 种地形：
 
@@ -52,14 +52,14 @@
 | 物理 | `mu` | 0.5 | [0.1, 1.5] | Van der Pol 非线性强度 |
 | 物理 | `n`、`repulsion`、`trap` | 3、1.5、0.5 | 1–5、[0, 3]、[0.2, 1] | 粒子数、排斥强度、外势强度 |
 | 物理 | `diffusion`、`flow`、`blobs` | 2e-4、0.4、3 | [0, 2e-3]、[0.1, 1]、1–5 | 扩散系数、流速比例、初始染料团数 |
-| 物理 | `shape`、`depth` | —、1 | 4 种、[0.25, 3] | 地形形状、地形深度 |
+| 物理 | `shape`、`depth`、`drive` | —、1、1 | 4 种、[0.05, 3]、[0.25, 4] | 地形形状、地形深度、动作驱动强度（dq/dt 里 u 的系数） |
 | 物理 | `feed`、`kill`、`inject` | 0.04、0.06、0.05 | [0.035, 0.05]、[0.0595, 0.063]、[0, 0.2] | Gray–Scott 补给率、消耗率、注入强度 |
 | 物理 | `mu_s`、`slope`、`slope_dir`、`size` | 0.3、0、0、0.8 | [0, 1]、[0, 0.6]、[−180, 180] 度、[0.4, 1.2] | 推方块的静摩擦系数、坡度、坡向、方块边长 |
 | 物理 | `g_over_l`、`damping` | 9.81、0.2 | [4, 16] s⁻²、[0, 1] s⁻¹ | 单摆 g/L、阻尼 |
 | 物理 | `n`、`restitution`、`drag` | 3、0.9、0.2 | 1–5、[0.5, 1]、[0, 1] s⁻¹ | 弹球个数、恢复系数、线性阻力 |
 | 物理 | `speed`、`damping`、`load` | 0.15、0.1、0.25 | [0.08, 0.3] 域长/秒、[0, 0.5] s⁻¹、[0, 0.4] | 波速、阻尼、激振源压下的深度 |
-| 物理 | `length`、`mass_ratio`、`friction` | 1、0.3、0.5 | [0.6, 1.4]、[0.1, 1]、[0, 1] | 倒立摆杆长、摆锤与小车质量比、小车摩擦 |
-| 物理 | `n`、`stiffness`、`damping` | 4、16、0.1 | 2–6、[9, 25] s⁻²、[0, 0.5] s⁻¹ | 弹簧链质点数、劲度、阻尼 |
+| 物理 | `length`、`mass_ratio`、`friction` | 1、0.3、0.5 | [0.6, 1.4]、[0.1, 1]、[0, 1] | 小车摆杆长、摆锤与小车质量比、小车摩擦 |
+| 物理 | `n`、`stiffness`、`damping`、`drive` | 4、16、0.1、1 | 2–6、[9, 25] s⁻²、[0, 0.5] s⁻¹、[0.25, 4] | 弹簧链质点数、劲度、阻尼、动作驱动强度（第 0 个质点加速度里 1.5·drive·u） |
 | 控制 | `gain` | 1 | [0.25, 4] | 动作强度（作用在物理上的倍数） |
 | 控制 | `axes` | xy | xy / x / y | 只能推一个方向（欠驱动） |
 | 控制 | `segments` | 148 | 148 / 1 / 2 / 4 / 8 | 动作切换长度：v6 的 1/4/8 随机，或固定周期 |
@@ -166,7 +166,11 @@ S25f 的读出（`src/po_jepa/runtime/state_readout.py`）用和动作探针 *_p
 
 ## 评测协议
 
-训练只在基础场景上（`landscape` 取多势阱地形）。测试按协议换调节项，每个协议在基础场景测试段同一批 200 条轨迹上评
+训练只在基础场景上（`protocols.DEFAULT_SCENES`）。2026-12-05 起三个基础场景带调节项，让名字里的物理在默认数据里真的发生（任务单 `unified-plan/scenes/2026-12-05_scene-fixes-spec.md`，项目文件夹）：
+`landscape~depth=0.25,drive=2,shape=multi_well`（原来 depth=1 时小球落到阱底就不动，100 条里 0 次越阱，动作几乎改不了终点；现在每条平均约 0.5 次越阱，势能和动作对终点的作用相当）、
+`push~policy=goal`（随机策略下方块动的窗口只有 3–12%；goal 策略 29–54%，带 0.1 的探索噪声，模型仍要用动作）、
+`spring_chain~drive=3,tubelet=pair`（原来动作对质点只改 1–2 像素）。`drive` 是场景自己的动作驱动强度，不用 `gain`，因为 `gain` 是 P4 那根轴；没有执行噪声和饱和时 `drive=k` 与 `gain=k` 的轨迹相同（地形逐位相同，弹簧链只差矩阵指数的舍入），附加检验场 `double_well~gain=4` 用的是 `gain`，不在协议表里。`spring_chain~drive=3` 在 P4 重档（执行 9 倍）下约 3.5% 的测试轨迹有质点短暂穿过端墙（约 0.1% 的帧；线性弹簧模型允许，画面上像穿墙），不出画面。基础场景已有、协议又要改档的调节项（`landscape` 的 `depth`、`push` 的 `policy`）按新基础重新定档（倍数不变），其余撞名照旧报错。这三个场景的旧结果（v7.1 的地形、12-03 设计稿里推方块和弹簧链的小样本数字）属于旧定义，引用时注明。
+测试按协议换调节项，每个协议在基础场景测试段同一批 200 条轨迹上评
 （变体测试集的编号与基础场景测试段一一对应，初始随机抽样相同；`gray_scott` 的第 0 帧是按当前物理参数烧入后的状态，换 feed、kill 时第 0 帧的 U、V 也会不同，只有注入点相同），写法参照 CausalWorld：每个协议只动一类变量，P13 把物理、执行、
 观察三类叠在一起。P0 是分布内（基础场景测试段本身）。强度分轻、标准、重三档：分布外评测
 （`tools/make_v8_jobs.py --stage variants`）只评标准档，强度曲线（`--stage strength`）评轻档和重档。规划只在 P0 上做。
@@ -184,7 +188,7 @@ v7 的表本身不改（v7 正式实验和仿真补跑都在用）。协议的�
 | P4 执行增益 | 执行 | 执行动作 = 增益 × 下达动作（模型看不到） | `gain=1.5` | `gain=2` | `gain=3` | — |
 | P5 执行延迟 | 执行 | 执行动作晚若干 tick（模型看不到） | — | `delay=1` | `delay=2` | — |
 | P6 执行饱和 | 执行 | 执行动作按分量截断到 [−s, s]（模型看不到） | `saturation=0.4` | `saturation=0.3` | `saturation=0.15` | — |
-| P7 采集策略 | 动作分布 | 测试轨迹的动作换成朝目标（goal）或一半朝目标（mixed） | `policy=mixed` | `policy=goal` | — | `advection_diffusion`、`gray_scott`、`pendulum`、`bouncing_balls`、`wave`、`cart_pole`、`spring_chain` |
+| P7 采集策略 | 动作分布 | 测试轨迹的动作换成朝目标（goal）或一半朝目标（mixed）；基础已是 goal 的换成 mixed 或 random（`push`：轻 `policy=mixed`、标准 `policy=random`） | `policy=mixed` | `policy=goal` | — | `advection_diffusion`、`gray_scott`、`pendulum`、`bouncing_balls`、`wave`、`cart_pole`、`spring_chain` |
 | P8 外观 | 观察 | 背景和受控物体颜色 | `color=white` | `background=checker,color=white` | `background=noise,color=blue` | — |
 | P9 静止干扰光点 | 观察 | 灰色干扰光点，不受控制 | `distractors=1` | `distractors=2` | `distractors=4` | `advection_diffusion`、`gray_scott`、`wave` |
 | P10 会动的干扰光点 | 观察 | 绕画面中心匀速转的灰色光点 | `movers=1` | `movers=2` | `movers=4` | `advection_diffusion`、`gray_scott`、`wave` |
@@ -200,7 +204,7 @@ P1、P2 各场景的档位（P13 用 P1 的同一档）：
 | `van_der_pol` | `mu=0.8` | `mu=1` | `mu=1.5` | `mu=0.35` | `mu=0.2` | `mu=0.1` |
 | `multi_particle` | `repulsion=2` | `repulsion=2.5` | `repulsion=3` | `trap=0.65` | `trap=0.8` | `trap=1` |
 | `advection_diffusion` | `diffusion=0.0005` | `diffusion=0.001` | `diffusion=0.002` | `flow=0.6` | `flow=0.8` | `flow=1` |
-| `landscape` | `depth=1.5` | `depth=2` | `depth=3` | `depth=0.75` | `depth=0.5` | `depth=0.25` |
+| `landscape` | `depth=0.375` | `depth=0.5` | `depth=0.75` | `depth=0.1875` | `depth=0.125` | `depth=0.0625` |
 | `gray_scott` | `feed=0.043` | `feed=0.046` | `feed=0.05` | `kill=0.061` | `kill=0.062` | `kill=0.063` |
 | `push` | `mu_s=0.45` | `mu_s=0.6` | `mu_s=0.9` | `slope=0.1` | `slope=0.2` | `slope=0.25` |
 | `pendulum` | `g_over_l=12` | `g_over_l=14` | `g_over_l=16` | `damping=0.4` | `damping=0.6` | `damping=1` |

@@ -618,8 +618,8 @@ def test_make_v8_jobs_readout_stage():
     assert all(("--ac-checkpoint" in c) == ("/vjepa2_ac " in c+" " or c.split("--job ")[1].split()[0].endswith("/vjepa2_ac")) for c in roll+cf)
     assert all("/po_jepa_" in c for c in modal)
     assert {c.split("--job ../results-v8/full/")[1].split("/")[0] for c in modal} == {
-        "advection_diffusion", "spring_chain~tubelet=pair", "wave~tubelet=pair"}
-    second = run("--stage", "readout", "--scenes", "spring_chain,wave,pendulum", "--conditions", "po_jepa_full,identity")
+        "advection_diffusion", "spring_chain~drive=3,tubelet=pair", "wave~tubelet=pair"}
+    second = run("--stage", "readout", "--scenes", "spring_chain~drive=3,wave,pendulum", "--conditions", "po_jepa_full,identity")
     assert second[0].startswith("# 注意：二阶场景")
     assert len([l for l in second if l.startswith("python tools/modal_spectrum.py")]) == 2*3*1
     assert [l for l in lines if l.startswith("# =====")][0].startswith("# ===== R1")

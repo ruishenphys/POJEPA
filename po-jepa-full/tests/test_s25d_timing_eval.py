@@ -645,11 +645,11 @@ def test_make_v8_jobs_timing_stage():
     evals = [c for c in commands if "tools/timing_eval.py" in c]
     assert len(encode) == 12*6*4 and len(final) == 12*6 and len(evals) == 12*6*3*8 and commands[-1].startswith("python tools/summarize_v7.py")
     assert all("--splits test" in c and "--trajectories 2000" in c for c in encode+final)
-    assert "--variant fps=16,shape=multi_well" in next(c for c in encode if "landscape" in c and "fps=16" in c)
+    assert "--variant depth=0.25,drive=2,fps=16,shape=multi_well" in next(c for c in encode if "landscape" in c and "fps=16" in c)
     c = next(c for c in evals if "landscape" in c and "jitter" in c and "seed1704/vjepa2_ac " in c)
-    assert ("--job ../results-v8/full/landscape~shape=multi_well/seed1704/vjepa2_ac --test-variant jitter=0.4 --features "
-            "../features-v8/landscape~jitter=0.4,shape=multi_well-2000 --output "
-            "../results-v8/full/timing/landscape~jitter=0.4,shape=multi_well/seed1704/vjepa2_ac.json --device cuda:0 --ac-checkpoint") in c
+    assert ("--job ../results-v8/full/landscape~depth=0.25,drive=2,shape=multi_well/seed1704/vjepa2_ac --test-variant jitter=0.4 --features "
+            "../features-v8/landscape~depth=0.25,drive=2,jitter=0.4,shape=multi_well-2000 --output "
+            "../results-v8/full/timing/landscape~depth=0.25,drive=2,jitter=0.4,shape=multi_well/seed1704/vjepa2_ac.json --device cuda:0 --ac-checkpoint") in c
     second = _jobs("--stage", "timing", "--scenes", "wave", "--conditions", "identity", "--shards", "1")
     assert second[0].startswith("# 注意：二阶场景 wave") and len([l for l in second if l.startswith("python tools/timing_eval.py")]) == 18
     for stage in ("pilot", "full", "variants", "long"):

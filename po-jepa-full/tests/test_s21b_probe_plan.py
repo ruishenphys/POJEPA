@@ -225,8 +225,11 @@ def test_plan_runs_on_gray_scott(tmp_path):
 
 def test_v7_test_variants_are_the_standard_level():
     v7 = _tool("make_v7_jobs")
-    assert set(v7.BASE_SCENES) <= set(protocols.SCENES)
-    for scene in v7.BASE_SCENES:
+    # 2026-12-05：v8 的 landscape 基础场景换成 depth=0.25,drive=2，v7 的地形测试集不能给 v8 复用；其余 4 个照旧
+    reused = [s for s in v7.BASE_SCENES if protocols.system_of(s) != "landscape"]
+    assert len(reused) == 4 and set(reused) <= set(protocols.SCENES)
+    assert "landscape~shape=multi_well" in v7.BASE_SCENES and "landscape~shape=multi_well" not in protocols.SCENES
+    for scene in reused:
         standard = [t for _, _, t in protocols.tests(scene)]
         assert set(v7.TEST_VARIANTS[protocols.system_of(scene)]) <= set(standard)
         for t in v7.TEST_VARIANTS[protocols.system_of(scene)]:     # 目录名（规范字符串）也相同，v7 编码的变体测试集能复用
@@ -252,9 +255,9 @@ def test_protocols_parse_and_applicability_follow_validate():
                     datasets.DatasetSpec(protocols.system_of(scene), 2000, protocols.merged(scene, text))
     # 每个场景只缺 validate 不允许的协议
     missing = {s: {p.id for p in protocols.PROTOCOLS if not protocols.tests(s, protocols.LEVELS, [p.id])} for s in protocols.SCENES}
-    assert missing["double_well"] == missing["landscape~shape=multi_well"] == set()
+    assert missing["double_well"] == missing["landscape~depth=0.25,drive=2,shape=multi_well"] == set()
     assert missing["advection_diffusion"] == missing["gray_scott"] == {"P3", "P7", "P9", "P10"}
-    assert missing["push"] == {"P3"}
+    assert missing["push~policy=goal"] == {"P3"}
     # P13 = P1 + P4 + P8 的同一档；每个通用协议只动一个类别
     for s in protocols.SCENES:
         system = protocols.system_of(s)
@@ -289,8 +292,10 @@ def test_v8_variants_stage_covers_every_standard_test():
     for s in protocols.DEFAULT_SCENES:
         system = protocols.system_of(s)
         for _, _, t in protocols.tests(s):
-            knobs = protocols.merged(s, t); folder = f"../features-v8/{system}~{knobs}-2000"
-            assert sum(f"--variant {knobs} " in l and f"--output {folder} " in l for l in v1) == 4
+            # 2026-12-05：push~policy=goal 叠 P7 标准档 policy=random 后调节项全是默认值，测试集就是不带调节项的 push
+            knobs = protocols.merged(s, t); folder = f"../features-v8/{system}~{knobs}-2000" if knobs else f"../features-v8/{system}-2000"
+            flag = f"--variant {knobs} " if knobs else f"--system {system} --trajectories"
+            assert sum(flag in l and f"--output {folder} " in l for l in v1) == 4
             assert sum(f"--system {system} " in l and f"--test-variant {t} " in l and f"--features-root {folder} " in l for l in v3) == 8
     oracle = [l for l in plan if "--no-baselines" not in l]
     assert len(oracle) == 12 and all("identity" in l for l in oracle)
@@ -316,14 +321,14 @@ def test_v8_strength_stage_is_light_and_heavy_only():
                    for _, _, t in protocols.tests(s, ("轻", "重"))}
     standard = {(protocols.system_of(s), protocols.merged(s, t)) for s in protocols.DEFAULT_SCENES for _, _, t in protocols.tests(s)}
     assert not got & standard                                  # 标准档在 variants 阶段已经评过
-    subset = _jobs("--stage", "strength", "--protocols", "P4", "--scenes", "push", "--conditions", "identity")
+    subset = _jobs("--stage", "strength", "--protocols", "P4", "--scenes", "push~policy=goal", "--conditions", "identity")
     assert [l.split("--test-variant ")[1].split()[0] for l in subset if "run.py transfer" in l] == ["gain=1.5", "gain=3"]
 
 
 def test_v8_full_stage_has_all_scenes_and_probes():
     lines = _jobs("--stage", "full")
     probes = [l for l in lines if "probe_actions.py" in l]
-    assert len(probes) == 12 and any("--system landscape --variant shape=multi_well" in l for l in probes)   # S25b4：12 个场景
+    assert len(probes) == 12 and any("--system landscape --variant depth=0.25,drive=2,shape=multi_well " in l for l in probes)   # S25b4：12 个场景
     runs = [l for l in lines if "run.py run" in l]
     assert len(runs) == 12*3*8 and sum("--system push " in l for l in runs) == 24
     pilot = _jobs("--stage", "pilot")

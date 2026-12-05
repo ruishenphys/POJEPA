@@ -12,10 +12,14 @@ import pytest
 from po_jepa import protocols, variants
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRST = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape~shape=multi_well",
-         "gray_scott", "push")
-SECOND = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")
-PAIR = tuple(s+"~tubelet=pair" for s in SECOND)
+# 2026-12-05 场景修正：landscape、push、spring_chain 的基础场景带调节项（unified-plan/scenes/2026-12-05_scene-fixes-spec.md）
+FIRST = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape~depth=0.25,drive=2,shape=multi_well",
+         "gray_scott", "push~policy=goal")
+SECOND = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")          # 系统名
+SECOND_BASE = {"spring_chain": {"drive": "3"}}                                        # 二阶场景基础调节项（不含 tubelet）
+SECOND_SCENES = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain~drive=3")   # 单帧复制对照的写法
+PAIR = ("pendulum~tubelet=pair", "bouncing_balls~tubelet=pair", "wave~tubelet=pair", "cart_pole~tubelet=pair",
+        "spring_chain~drive=3,tubelet=pair")
 CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "identity", "vjepa2_ac_small", "vjepa2_ac",
               "dino_wm_small", "jepa_wm_small")   # 2026-11-25
 ADDON = ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "fixed_fourier", "koopman", "po_jepa_rollout_sup")
@@ -52,27 +56,33 @@ def _scene_of_path(path):
 # —— 协议表 ——
 
 def test_scene_lists():
-    assert protocols.SCENES == FIRST and protocols.SECOND_ORDER_SCENES == SECOND
+    assert protocols.SCENES == FIRST and protocols.SECOND_ORDER_SYSTEMS == SECOND
+    assert protocols.SECOND_ORDER_SCENES == SECOND_SCENES
     assert protocols.PAIR_SCENES == PAIR
     assert protocols.DEFAULT_SCENES == FIRST+PAIR and len(protocols.DEFAULT_SCENES) == 12
-    assert set(protocols.JOB_SCENES) == set(FIRST+PAIR+SECOND) and len(protocols.JOB_SCENES) == 17
+    assert set(protocols.JOB_SCENES) == set(FIRST+PAIR+SECOND_SCENES) and len(protocols.JOB_SCENES) == 17
+    for s in FIRST+PAIR+SECOND_SCENES:
+        system, _, knobs = s.partition("~")
+        assert variants.format(system, variants.parse(system, knobs)) == knobs   # 已是规范写法（目录名不变形）
     for s in PAIR:
         system, _, knobs = s.partition("~")
-        assert variants.format(system, variants.parse(system, knobs)) == "tubelet=pair"   # 已是规范写法（目录名不变形）
+        assert _knobs(knobs) == {**SECOND_BASE.get(system, {}), "tubelet": "pair"}
         assert variants.parse(system, knobs).tubelet == "pair"
 
 
 @pytest.mark.parametrize("scene", PAIR)
 def test_pair_scene_has_same_cells_and_every_test_dataset_is_pair(scene):
     system = scene.partition("~")[0]
+    base = SECOND_BASE.get(system, {})
+    dup = system + ("~" + ",".join(f"{k}={v}" for k, v in base.items()) if base else "")
     cells = protocols.tests(scene, protocols.LEVELS)
-    assert cells == protocols.tests(system, protocols.LEVELS) and cells
+    assert cells == protocols.tests(dup, protocols.LEVELS) and cells
     for _, _, t in cells:
         merged = protocols.merged(scene, t)
-        assert _knobs(merged) == {**_knobs(t), "tubelet": "pair"}
+        assert _knobs(merged) == {**base, **_knobs(t), "tubelet": "pair"}
         assert variants.parse(system, merged).tubelet == "pair"
     for t in (*protocols.TIMING_TESTS, *protocols.SPACE_TESTS, "horizon=128"):
-        assert _knobs(protocols.merged(scene, t)) == {**_knobs(t), "tubelet": "pair"}
+        assert _knobs(protocols.merged(scene, t)) == {**base, **_knobs(t), "tubelet": "pair"}
 
 
 def test_cell_counts_are_written_out():
@@ -80,7 +90,7 @@ def test_cell_counts_are_written_out():
         return sum(len(protocols.tests(s, (level,))) for s in scenes)
     assert [count(FIRST, lv) for lv in protocols.LEVELS] == [75, 82, 77]   # S21b 的 82 格不变
     assert [count(PAIR, lv) for lv in protocols.LEVELS] == [48, 53, 53]
-    assert [count(SECOND, lv) for lv in protocols.LEVELS] == [48, 53, 53]   # 单帧复制对照，格子相同
+    assert [count(SECOND_SCENES, lv) for lv in protocols.LEVELS] == [48, 53, 53]   # 单帧复制对照，格子相同
 
 
 def test_table_states_pair_cells_and_dataset_md_is_current():
@@ -103,8 +113,8 @@ def test_default_full_stage_has_12_scenes_and_second_order_is_pair():
     assert sum("encode_v7.py encode" in l for l in cmds) == 12*4
     assert sum("probe_actions.py" in l for l in cmds) == 12 and sum("run.py calibrate " in l for l in cmds) == 12
     want = {("double_well", ""), ("van_der_pol", ""), ("multi_particle", ""), ("advection_diffusion", ""),
-            ("landscape", "shape=multi_well"), ("gray_scott", ""), ("push", ""),
-            *((s, "tubelet=pair") for s in SECOND)}
+            ("landscape", "depth=0.25,drive=2,shape=multi_well"), ("gray_scott", ""), ("push", "policy=goal"),
+            *((s.partition("~")[0], s.partition("~")[2]) for s in PAIR)}
     got = {(_arg(l, "--system"), _arg(l, "--variant") or "") for l in cmds if "--system" in l}
     assert got == want
     for l in runs:
@@ -169,7 +179,8 @@ def test_plan_lines_plan_on_the_pair_base_scene_without_test_variant():
         job = _arg(l, "--job")
         system, knobs = _scene_of_path(job)
         if system in SECOND:
-            assert knobs == {"tubelet": "pair"} and _arg(l, "--output").split("/")[4] == f"{system}~tubelet=pair"
+            name = next(s for s in PAIR if s.startswith(system+"~"))
+            assert knobs == {**SECOND_BASE.get(system, {}), "tubelet": "pair"} and _arg(l, "--output").split("/")[4] == name
         oracle = _arg(l, "--oracle-samples")
         if job.endswith("/identity"):
             assert oracle == {"gray_scott": "16", "push": "32", "wave": "32"}.get(system)
