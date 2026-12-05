@@ -343,9 +343,10 @@ def window_values(dynamics: Dynamics, library: Library, probe, store, config, wi
     values = action_check.feature_values(predictions, z, target, config)
     # the comparable readout: the probe applied to the looked-up frames, exactly as for a trained model
     read = probe(torch.cat([*(predictions[m] for m in action_check.MODES), target]))
-    values.update(action_check.readout_values(dict(zip(action_check.MODES, read[:3])), read[3], y_start, truth))
+    read_main = dict(zip(action_check.MODES, read[:3]), **{action_check.MAIN: read[0]})   # main is real (see above)
+    values.update(action_check.readout_values(read_main, read[3], y_start, truth))
     # the dynamics' own states, before the lookup
-    internal = action_check.readout_values(states, read[3], y_start, truth)
+    internal = action_check.readout_values(dict(states, **{action_check.MAIN: states["real"]}), read[3], y_start, truth)
     for m in action_check.MODES:
         values[f"dynamics_error:{m}"] = internal[f"readout:{m}"]
         values[f"nn:{m}"] = decoded[m][1]

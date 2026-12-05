@@ -35,7 +35,8 @@ actions are replaced by mode m from the same true start state (tools/probe_actio
   cf_true:<m>       ||y_m - y_real||, m in swap, zero           (true size of the intervention)
 and, with a state-readout probe R (runtime.state_readout, fitted on trajectories disjoint from the evaluated ones):
   floor             ||R(z*) - y_real||                          (probe error on the real target features)
-  readout:<m>       ||R(P_m) - y_real||                         (error against what really happened)
+  readout:<m>       ||R(P_m) - y_real||, m in real, swap, zero, main   (error against what really happened; readout:main
+                    is the physical error of the very prediction the main evaluation scores, added 2026-12-05 for the main table)
   own:<m>           ||R(P_m) - y_m||, m in swap, zero           (error against what that action would have produced)
   cf_pred:<m>       ||R(P_m) - R(P_real)||
   cf_error:<m>      ||(R(P_m) - R(P_real)) - (y_m - y_real)||
@@ -106,7 +107,7 @@ MATCH_EXPLAINED = .5
 PROBE_USABLE = .5
 FEATURE_KEYS = ("identity", *(f"error:{m}" for m in (*MODES, MAIN)), *(f"shift:{m}" for m in (*ALTERNATIVES, MAIN)))
 TRUTH_KEYS = ("motion", *(f"cf_true:{m}" for m in ALTERNATIVES))
-READOUT_KEYS = ("floor", *(f"readout:{m}" for m in MODES),
+READOUT_KEYS = ("floor", *(f"readout:{m}" for m in (*MODES, MAIN)),
                 *(f"{k}:{m}" for m in ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
 
 
@@ -297,14 +298,15 @@ def truth_values(y_start, truth: dict) -> dict:
 
 
 def readout_values(read: dict, floor_read, y_start, truth: dict) -> dict:
-    """TRUTH_KEYS and READOUT_KEYS. read[m] = R(P_m), floor_read = R(z*), truth[m] = y_m; all [o] float64."""
+    """TRUTH_KEYS and READOUT_KEYS. read[m] = R(P_m) for m in real, swap, zero and main, floor_read = R(z*),
+    truth[m] = y_m; all [o] float64. readout:main is read against y_real (main uses the executed actions)."""
     y0, y = _vectors(y_start, truth)
-    r = {m: np.asarray(read[m], dtype=np.float64) for m in MODES}
+    r = {m: np.asarray(read[m], dtype=np.float64) for m in (*MODES, MAIN)}
     f = np.asarray(floor_read, dtype=np.float64)
     if any(v.shape != y["real"].shape for v in (*r.values(), f)):
         raise ValueError("readouts and truths must be vectors of one shape")
     values = dict(truth_values(y_start, truth), floor=float(np.linalg.norm(f-y["real"])))
-    for m in MODES:
+    for m in (*MODES, MAIN):
         values[f"readout:{m}"] = float(np.linalg.norm(r[m]-y["real"]))
     for m in ALTERNATIVES:
         true, pred = y[m]-y["real"], r[m]-r["real"]
@@ -324,8 +326,8 @@ def model_window(model, config, window, controls: dict, y_start, truth, probe=No
     if probe is None:
         values.update(truth_values(y_start, truth))
     else:
-        r = probe(torch.cat([*(predictions[m] for m in MODES), window.target.raw_z]))
-        values.update(readout_values(dict(zip(MODES, r[:3])), r[3], y_start, truth))
+        r = probe(torch.cat([*(predictions[m] for m in (*MODES, MAIN)), window.target.raw_z]))
+        values.update(readout_values(dict(zip((*MODES, MAIN), r[:4])), r[4], y_start, truth))
     return finite(values)
 
 
@@ -376,7 +378,7 @@ def summarize(rows) -> dict:
     out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
     if readout:
         out.update(floor_mean=_mean([x["floor"] for x in v]), floor_rms=_rms([x["floor"] for x in v]))
-        for m in MODES:
+        for m in (*MODES, MAIN):
             out[f"readout_mean:{m}"] = _mean([x[f"readout:{m}"] for x in v])
             out[f"readout_rms:{m}"] = _rms([x[f"readout:{m}"] for x in v])
     for m in ALTERNATIVES:
