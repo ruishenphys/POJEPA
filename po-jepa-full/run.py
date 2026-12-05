@@ -63,7 +63,7 @@ def main(argv=None):
     parser.add_argument('--damping-floor',choices=('0','0.02','0.05','0.1'),help='STAB：阻尼下限 gamma_min，gamma = gamma_min + softplus(raw)（默认 0 = 不加）；设 PO_JEPA_DAMPING_FLOOR')
     # INV（2026-11-30，Jerry 定方案一“读入读出互逆”）：同一写法，和已设的环境变量不同时报错
     # SEG（2026-11-30 统一方案）：分段真值监督 β（0 = 不加）；和 G14 缩放一样不另标定
-    parser.add_argument('--segment-truth',choices=('0','1'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')
+    parser.add_argument('--segment-truth',choices=('0','0.5','1','2'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')
     parser.add_argument('--readout-inverse',choices=('off','a','b'),help='INV：读入读出互逆 W_in W_out = I（默认 off；a = W_in = Uᵀ、W_out = U；b = 带尺度 S 和自由读出 G）；设 PO_JEPA_READOUT_INVERSE')
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')

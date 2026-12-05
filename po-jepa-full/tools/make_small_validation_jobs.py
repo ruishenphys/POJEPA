@@ -57,6 +57,10 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 只有画图部分的训练臂（AUDIT1 #7，Jerry 2026-12-05 卡上定；GPU_TASKS.md §8p）：在阶梯定下的最终候选档位上，VdP、DW 各一条
       # painter_only（同档画图部分单独当预测器，不看动作，只用 JEPA 损失）；这一档如果没有无一致性对照（1m 以外），每个场景再补一条
       # po_jepa_no_consistency。写进同档阶梯的结果根、读同一份标定，所以要在跑过这一档阶梯的那台机器上跑（标定和 full、TF 的结果都在）。
+  python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales 1m > jobs-segment-truth-1m.txt
+      # 分段真值监督的训练臂（AUDIT1 #9，Jerry 2026-12-05 定；GPU_TASKS.md §8q）：同档阶梯的 po_jepa_full 加分段真值项，
+      # 小档默认 β = 0.5、1、2 × VdP、DW，种子 1703；最终候选档位写 --betas 1。读同档阶梯的标定、结果根另起（-st<β>），
+      # 要在跑过这一档阶梯的那台机器上跑；最后 tools/segment_truth_compare.py 和阶梯的 full（β = 0）配对比较。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -825,6 +829,69 @@ def scale_painter_only_lines(tiers, scenes, seeds=(SEED,)):
     return lines
 
 
+# ---------- 分段真值监督的训练臂（2026-12-05，SEGSUP，AUDIT1 #9；GPU_TASKS.md §8q，SCALE_LADDER_RUNBOOK.md §10）----------
+# Jerry 12-05 18:41 UTC 定打开分段真值监督，用来支撑“分步预测比直接预测好”。阶梯本身不动（--segment-truth 0）；这里在阶梯之外
+# 加 po_jepa_full + 分段真值（总目标多 w(s)·β·L_JEPA(分段终点, 真值)），其余开关和同档阶梯逐字相同。
+# 先在小档（1m）试权重：β = 0.5、1、2 × VdP、DW × 种子 1703，共 6 条，和同档阶梯的 full（β = 0）、无一致性对照比；
+# β = 1 是主设定（和 JEPA 项同一个距离、同样大的真值拉力），0.5、2 只看敏感性，不在测试集上挑 β（验证集选点只看直接预测，
+# 没有分步的验证量）。最终候选档位再用 --betas 1 出一份。β 只改目标式、不改模型前向，标定文件名里没有它，所以读同档阶梯的
+# 标定文件，要在跑过这一档阶梯的那台机器上跑；结果根另起（-st<β>），不和阶梯的 po_jepa_full 同目录。
+SCALE_SEGMENT_TRUTH = dict(scenes=("van_der_pol", "double_well"), betas=("0.5", "1", "2"), condition="po_jepa_full")
+
+
+def scale_segment_truth_root(tier, beta) -> str:
+    """结果根：results-scale-ladder/dyadic-invb-K16c-be-paint-s<档位>-st<β>（和 summarize_small_validation.variant_label 同一写法）。"""
+    return f"{scale_root(tier)}-st{beta}"
+
+
+def scale_segment_truth_flags(tier, beta) -> str:
+    """和同档阶梯逐字相同，只把 --segment-truth 0 换成 β。"""
+    flags = scale_flags(tier)
+    if flags.count("--segment-truth 0 ") != 1:
+        raise ValueError("scale_flags must carry exactly one --segment-truth 0")
+    return flags.replace("--segment-truth 0 ", f"--segment-truth {beta} ")
+
+
+def scale_segment_truth_lines(tiers, scenes, seeds=(SEED,), betas=None):
+    """分段真值监督臂：S<档>-ST 训练加评测（po_jepa_full × β × 场景），S<档>-STE 每个 β 的结果根各出一份汇总。
+    前提：这一档的阶梯（标定、full、TF）已在本机跑完（读同一份标定；比较用的 β = 0 的 full 在阶梯的结果根里）。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    betas = tuple(betas) if betas is not None else SCALE_SEGMENT_TRUTH["betas"]
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-segment-truth 的 --scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_SEGMENT_TRUTH["scenes"]) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-segment-truth 的 --scenes 只能是不重复的 {', '.join(SCALE_SEGMENT_TRUTH['scenes'])}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    if not betas or not set(betas) <= set(SCALE_SEGMENT_TRUTH["betas"]) or len(set(betas)) != len(betas):
+        raise ValueError(f"--betas 只能是不重复的 {', '.join(SCALE_SEGMENT_TRUTH['betas'])}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    betas = tuple(sorted(betas, key=float))
+    updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_SEGMENT_TRUTH["condition"]
+    lines = [f"# Scale ladder, segment-truth arm (AUDIT1 #9, decided 2026-12-05): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; "
+             f"seeds {', '.join(map(str, seeds))}; beta {', '.join(betas)}; {n} trajectories x {updates} updates, microbatch 32. "
+             f"{c} with one more loss term, w(s)*beta*L_JEPA(end of the segmented chain, truth); everything else as in the tier's ladder line.",
+             "# Run on the machine that ran this tier of the scale ladder for these scenes, after its trainings finished: the lines read "
+             "the tier's calibration file (beta is not part of its name) and write into their own result folders (-st<beta>).",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    for tier in tiers:
+        jobs = [(beta, sc, seed) for beta in betas for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-ST training + evaluation (GPU, {len(jobs)} independent commands: {c} with the segment-truth "
+                     f"term, beta {', '.join(betas)}; same calibration as the tier's ladder) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {scale_segment_truth_flags(tier, beta)} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {scale_segment_truth_root(tier, beta)}/{sc}/seed{seed}/{c}"
+                  for beta, sc, seed in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-STE summary (CPU, {len(betas)+1} commands): one summary per beta, then the paired comparison "
+                     "with the ladder's po_jepa_full (beta 0) and the stepwise-versus-direct gap of each =====")
+        lines += [f"python tools/summarize_v7.py --results {scale_segment_truth_root(tier, beta)} "
+                  f"--output {scale_segment_truth_root(tier, beta)}/summary-{tag}" for beta in betas]
+        runs = " ".join(f"--run {beta}={scale_segment_truth_root(tier, beta)}/{sc}/seed{seed}/{c}" for beta, sc, seed in jobs)
+        base = " ".join(f"--run 0={scale_root(tier)}/{sc}/seed{seed}/{c}" for sc in scenes for seed in seeds)
+        lines.append(f"python tools/segment_truth_compare.py {base} {runs} --output {scale_root(tier)}-st-compare/summary-{tag}")
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -946,10 +1013,18 @@ def beyond_lines():
 
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
-              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None):
-    if (stage in ("scale-ladder", "scale-data", "scale-painter-only")) != (scales is not None):
-        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only，而且这三个阶段必须给（scale-ladder、"
-                         "scale-painter-only：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None,
+              betas=None):
+    if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-segment-truth")) != (scales is not None):
+        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-segment-truth，而且这四个阶段必须给"
+                         "（scale-ladder、scale-painter-only、scale-segment-truth：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+    if stage != "scale-segment-truth" and betas is not None:
+        raise ValueError("--betas 只用于 --stage scale-segment-truth")
+    if stage == "scale-segment-truth":
+        if conditions is not None or reuse_calibration or v6_features or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-segment-truth 只收 --scales、--scenes、--seeds、--betas")
+        return scale_segment_truth_lines(scales, scenes or SCALE_SEGMENT_TRUTH["scenes"], seeds or (SEED,), betas)
     if stage == "scale-painter-only":
         if conditions is not None or reuse_calibration or v6_features or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
@@ -1008,9 +1083,11 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data", "scale-painter-only"), required=True)
+                                        "scale-data", "scale-painter-only", "scale-segment-truth"), required=True)
     p.add_argument("--scales", help=f"scale-ladder、scale-painter-only 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
+    p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
+                                   "（小档试权重；最终候选档位写 1）")
     p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
@@ -1038,7 +1115,8 @@ def main(argv=None):
                           batch=a.batch, spectral_cap=a.spectral_cap, damping_floor=a.damping_floor, scenes=split(a.scenes),
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
-                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales))
+                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales),
+                          betas=split(a.betas))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

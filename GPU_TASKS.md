@@ -1073,6 +1073,13 @@ Decided 2026-12-05 (AUDIT1 #7). Full instructions: runbook §9 ([`po-jepa-full/S
 - At the tier the ladder picks: `painter_only` (the tier's painter alone, no latent dynamics, does not see the actions, JEPA loss only) on `van_der_pol` and `double_well`, plus `po_jepa_no_consistency` on both when the tier is not `1m`. Same switches, calibration and result folder as the tier's ladder lines, so on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-painter-only --scales <tier> --scenes <scene> > jobs-painter-only-<tier>.txt` and `run_jobs.py` on it.
 - The summary flags a different preregistration between these lines and the ladder lines (newer code); that is expected (the change leaves the ladder's models bit-identical).
 
+## 8q. G23: segment-truth arm (`scale-segment-truth` job file, trains; only when Jerry sends it)
+
+Decided 2026-12-05 (AUDIT1 #9). Full instructions: runbook §10 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
+
+- `po_jepa_full` with one more loss term, `w(s)·β·L_JEPA(end of the segmented chain, truth)`; every other switch as in the tier's ladder line. First at tier `1m`: β = 0.5, 1, 2 on `van_der_pol` and `double_well` (6 trainings); later, at the final candidate tier, β = 1 only (`--betas 1`).
+- β does not change the model or the calibration file name, so the lines read the tier's ladder calibration: run them on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales <tier> --scenes <scene> > jobs-segment-truth-<tier>.txt` and `run_jobs.py` on it. Results go to their own folders (`…-s<tier>-st<β>`); the last line pairs them with the ladder's `po_jepa_full`.
+
 ## 9. What to send back
 
 Use the de-duplicating pack tool `tools/pack_results.py` (only the Python standard library; `.pt` weights are skipped by default), not zip. Run it in `$WORK`. Every path you list must exist; drop the ones that have not been produced yet. The last two lines must be `verified N files: …` and `wrote ….pack.sqlite: … MB`. Send the `.pack.sqlite` files to Jerry as they are.

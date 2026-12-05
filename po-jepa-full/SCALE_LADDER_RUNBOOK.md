@@ -243,3 +243,24 @@ python tools/run_jobs.py jobs-painter-only-$T.txt --gpus 0,1 --per-gpu N    # N 
 ```
 
 A `painter_only` training costs somewhat less than the tier's `po_jepa_full` (no latent dynamics, no consistency branches) *(est.)*. The summary `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>/summary-<scenes>-painter-only/` pairs `po_jepa_full − painter_only` next to the ladder's comparisons; it also lists "预登记 SHA 不一致" (different preregistration) between these lines and the ladder lines, because the code changed between them. That is expected and does not mean the comparison is wrong: the merge that adds this arm leaves `po_jepa_full`, `po_jepa_no_consistency` and `matched_transformer` bit-identical (checked before merging). Send back with step 6, adding `logs-addon/jobs-painter-only-<tier>` and the job file.
+
+## 10. Segment-truth arm (only when Jerry sends it)
+
+Decided 2026-12-05 (AUDIT1 #9). The paper claims that predicting in steps (several short segments, each restarted from the previous prediction) is better than one direct prediction. The ladder trains only the direct prediction against the truth; the segmented chain is only asked to agree with it (the consistency term). This arm adds one loss term that also asks the end of the segmented chain to match the truth:
+
+- total loss = the ladder's loss + `w(s) · β · L_JEPA(end of the segmented chain, truth)`, with the same distance as the JEPA term, the same consistency warm-up `w(s)`, and the segmented chain the consistency branch already computes (no extra forward pass). Intermediate segment ends are not supervised (the training batch holds only the end frame).
+- `po_jepa_full` only; every other switch, the calibration file and the trajectories are the tier's ladder line. Results go to their own folders, `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-st<β>/`.
+- First at tier `1m`: β = 0.5, 1, 2 on `van_der_pol` and `double_well`, seed 1703 (6 trainings). β = 1 (the segmented chain pulled to the truth as hard as the direct prediction) is the main setting; 0.5 and 2 show the sensitivity. Later, at the final candidate tier, β = 1 only.
+
+Run on the machine that ran this tier of the ladder for these scenes, after its ladder trainings have finished (the lines read its calibration file and the last line reads its `po_jepa_full`):
+
+```bash
+cd $WORK/full-model/po-jepa-full
+git pull                                     # to the commit Jerry sends; no job of this clone may still be running or resuming
+T=1m                                         # or the tier Jerry names, then add --betas 1
+python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales $T --scenes <scene(s) this machine ran> > jobs-segment-truth-$T.txt
+grep -c '^python' jobs-segment-truth-$T.txt  # 3 trainings per scene at the default betas, + 3 summaries + 1 comparison
+python tools/run_jobs.py jobs-segment-truth-$T.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+A training costs about the same as the tier's `po_jepa_full` *(est.: the term reuses the consistency branch's forward pass and adds no model call)*. The comparison `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-st-compare/summary-<scenes>/SUMMARY.md` lists, for each β (β = 0 is the ladder's model), the stepwise-minus-direct error of the same model and the difference to the ladder's model; it notes the different preregistration (newer code), which is expected: with β = 0 the training is bit-identical. Send back with step 6 (the `-st*` and `-st-compare` folders are already under `results-scale-ladder`), adding `logs-addon/jobs-segment-truth-<tier>` and the job file.

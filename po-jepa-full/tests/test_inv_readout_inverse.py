@@ -602,8 +602,8 @@ def test_inverse_sets_protocol_calibration_model_and_job_record(v7, monkeypatch,
 
 
 def test_inverse_and_segment_env_contract(v7, monkeypatch):
-    for env, bad in ((checks.READOUT_INVERSE_ENV, "c"), (checks.READOUT_INVERSE_ENV, "B"), (checks.SEGMENT_TRUTH_ENV, "2"),
-                     (checks.SEGMENT_TRUTH_ENV, "1.0")):
+    for env, bad in ((checks.READOUT_INVERSE_ENV, "c"), (checks.READOUT_INVERSE_ENV, "B"), (checks.SEGMENT_TRUTH_ENV, "3"),
+                     (checks.SEGMENT_TRUTH_ENV, "1.0")):   # SEGSUP：0.5、2 现在合法
         monkeypatch.setenv(env, bad)
         with pytest.raises(ValueError, match=env):
             checks.v7_variant()
@@ -667,7 +667,7 @@ def test_suffix_and_labels_agree_between_runtime_summaries_and_job_table():
         assert jobs.supp_root(*v).rsplit("/", 1)[1] == small.variant_label(variant)
     scaled = dict(base, spectral_cap="1", readout_inverse="b", segment_truth="1", time_weight_scale="0.5")
     assert summary._variant_suffix(dict(variant=scaled)) == "~dyadic~K16c~sn1~invb~st1~lt0.5"
-    assert checks.READOUT_INVERSES == ("off", "a", "b") and checks.SEGMENT_TRUTHS == ("0", "1")
+    assert checks.READOUT_INVERSES == ("off", "a", "b") and checks.SEGMENT_TRUTHS == ("0", "0.5", "1", "2")
 
 
 def test_job_env_restores_both_switches(tmp_path, monkeypatch):

@@ -114,7 +114,10 @@ READOUT_INVERSES = ("off", "a", "b")
 # 和 G14 的权重缩放同一写法：只改目标式、不改模型前向，所以不进标定文件名（λ 沿用同一变体的标定），汇总分组和结果目录接 ~st1；
 # 只有 SEGMENT_TRUTH_CONDITIONS 能建模型，标定、补跑标定、同步数对照一律拒绝。默认 0 时变体 dict 里没有这个键。
 SEGMENT_TRUTH_ENV = "PO_JEPA_SEGMENT_TRUTH"
-SEGMENT_TRUTHS = ("0", "1")
+# SEGSUP（2026-12-05，Jerry 定打开分段真值监督支撑“分步预测比直接预测好”，AUDIT1 #9）：加 0.5、2 两档，只给规模阶梯之外的
+# 额外训练臂在小档上看 β 的敏感性（make_small_validation_jobs --stage scale-segment-truth）；β 和 JEPA 项同一个距离、同一单位，
+# β = 1 是“分段终点和直接预测受同样大的真值拉力”，是主设定。0、1 的含义和以前逐位相同。
+SEGMENT_TRUTHS = ("0", "0.5", "1", "2")
 SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_consistency")
 # BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md`；进不进补训等 Jerry 的卡）：限放大结构，
 # off（默认）/ be（连接只按相对位置）/ bec（打分加有界的内容项）。默认 off 时变体 dict 里没有这个键，以前的 job.json、预登记、
