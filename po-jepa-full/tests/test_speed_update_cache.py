@@ -197,3 +197,28 @@ def test_segment_truth_keeps_the_time_branch():
     """β > 0 要用时间支路同一次的预测：space_only + 分段真值时时间支路照算（日志 time 有值）。"""
     assert training.consistency_branches_needed(config(time_weight=0., segment_truth_weight=1.)) == (True, True)
     assert training.consistency_branches_needed(config(time_weight=0., space_weight=0.)) == (False, False)
+
+
+# ---------- 4. Codex SPEED1：来源登记、跳过路径的输入合同 ----------
+
+def test_update_cache_is_in_every_training_source_fingerprint():
+    """update_cache 参与训练前向：仿真的 consumer_sources、DROID 的来源清单、train_step 的必需来源都要有它。"""
+    from po_jepa.droid import batches
+    from po_jepa.runtime import data
+    name = "src/po_jepa/update_cache.py"
+    assert name in data.consumer_sources() and name in batches.V7_SOURCES
+    provenance = make_batch([1.]).provenance
+    trimmed = dict(provenance, source_files_sha256={k: v for k, v in provenance["source_files_sha256"].items() if k != name})
+    with pytest.raises(ValueError, match="participating own sources"):
+        training._provenance(trimmed)
+
+
+@pytest.mark.parametrize("partition", ["dyadic", "bisection"])
+def test_skip_path_keeps_the_input_contract(partition):
+    """跳过时间支路时，常量输入（s² = 0）照样在反传前被拒绝，和全算时一样。"""
+    model, batch = models()["position"], make_batch([2., 4.])
+    batch = training.TrainingBatch(**{**batch.__dict__, "raw_z": torch.ones_like(batch.raw_z)})
+    model = copy.deepcopy(model); model.train()
+    with pytest.raises(ValueError, match="input scale must be finite and strictly positive"):
+        training.train_step(model, training.make_optimizer(model), batch,
+                            loss_config=config(partition, **labelled("no_consistency")), completed_steps=0, condition="no_consistency")

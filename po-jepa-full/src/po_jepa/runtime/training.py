@@ -36,7 +36,7 @@ from po_jepa.actions import (ActionSegments, concatenate_action_segments, split_
 
 from po_jepa.geometry import SpatialTransfer
 
-from po_jepa.losses import (LossConfig, ReducedLoss, _temporal_raw_contract, _temporal_time_contract,
+from po_jepa.losses import (LossConfig, ReducedLoss, _temporal_raw_contract, dyadic_levels, input_scale, _temporal_time_contract,
     jepa_distance, temporal_phi_calls, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
@@ -67,7 +67,7 @@ class TrainingBatch:
 class TrainingStepResult:
     """成功后步数、六项detached Python浮点日志及梯度最大绝对值，不保存图。"""
     completed_steps: int
-    loss_values: dict[str, float]
+    loss_values: dict[str, float | None]   # 没算的一致性支路（和 TF）记 None
     grad_max_abs: float
     # v4：裁剪前的全局梯度 L2 范数（grad_max_abs 同样记裁剪前的值）；None 表示未记录。
     grad_norm: float | None = None
@@ -133,7 +133,8 @@ def _provenance(value: dict) -> dict:
     elif value["split"] != "train" or any(not _sha(value[n]) for n in unknown):
         raise ValueError("real prepared features require explicit train split and artifact hashes")
     sources = value["source_files_sha256"]
-    names = {f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geometry", "losses", "model", "spectral")}
+    # SPEED（Codex SPEED1 P2）：update_cache 参与训练前向（一次更新内复用分解），也必须登记
+    names = {f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geometry", "losses", "model", "spectral", "update_cache")}
     names.add("src/po_jepa/runtime/training.py")
     if type(sources) is not dict or not names <= sources.keys():
         raise ValueError("source_files_sha256 must record all participating own sources")
@@ -366,7 +367,9 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
 SKIP_ZERO_WEIGHT_BRANCHES = True
 
 def consistency_branches_needed(loss_config: LossConfig) -> tuple:
-    """(要不要算时间一致性支路, 要不要算空间一致性支路)。权重 λ_t、λ_s 为 0 的那一支对 total 和梯度的贡献恰为 0，不算；
+    """(要不要算时间一致性支路, 要不要算空间一致性支路)。权重 λ_t、λ_s 为 0 的那一支对 total 和梯度的贡献恰为 0，不算
+    （前提：原来那一支的前向和反传都有限；有限时 total、梯度、AdamW 状态相同。原来那一支出现 inf/NaN 时旧代码会报错停下，
+    跳过后不再计算、也不再报这个错。输入合同检查照做，见 _forward_losses）；
     分段真值监督（β > 0）要用时间支路同一次的预测，那时时间支路照算。SKIP_ZERO_WEIGHT_BRANCHES 为 False 时两支都算。"""
     if not SKIP_ZERO_WEIGHT_BRANCHES:
         return True, True
@@ -398,8 +401,13 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
                                           config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
         direct = temporal.direct
     else:
-        if loss_config.temporal_partition != "bisection" and not torch.equal(batch.tau, batch.sigma):
-            raise ValueError("dyadic temporal partition requires the equal-halves query tau == sigma == T/2")
+        # Codex SPEED1 P3：被跳过的时间支路原来顺带做的输入合同检查照做（都很便宜）：输入尺度 s² > 0（常量输入拒绝），
+        # 多段切分时 τ == σ 且每个时长都有合法的切分层级
+        input_scale(batch.raw_z)
+        if loss_config.temporal_partition != "bisection":
+            if not torch.equal(batch.tau, batch.sigma):
+                raise ValueError("dyadic temporal partition requires the equal-halves query tau == sigma == T/2")
+            dyadic_levels(batch.tau+batch.sigma, batch.sample_ids, step=completed_steps)
         direct = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source)
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config)
     if need_space:
