@@ -14,4 +14,6 @@
 
 9. **DATA8K1-fix2（Codex DATA8K1-fix1：需修改，2 P1、2 P2）**：P1 `--training-run` 不再只看报告里的 preflight：报告与 COMPLETE 相符、job.json 等于报告的 job、条件不是 identity、不是只评测任务；再读训练目录本身，`updates/0001…N` 恰好是 `completed_updates` 条，每条更新登记的特征集合在 `source-collections/` 里且内容 SHA 相符，集合每一行都是训练段轨迹、`cache_manifest_sha256` 等于源 report 现在登记的那条（续训把前缀账本和集合复制进新目录，所以续训完成的目录同样覆盖全部更新）；（条件、种子）不得重复。P1 已完成的目标重跑时重新绑定当前的源：源这一条的 manifest SHA 等于登记的，目标 manifest 去掉 `reused_from` 后等于源 manifest（只改 `dataset_count`），目标文件 SHA 等于源登记的。P2 `run_jobs.py` 对重复出现的 `--training-run` 每一次都做失败拦截和续训目录替换（`option_slots`）。P2 任务表的 reuse 行带所有种子、所有条件的 2000 条训练目录。运行包 §8 写明 2000 条训练失败时怎么办。
 
+10. **DATA8K1-fix3（Codex DATA8K1-fix2：需修改，1 P1、2 P2）**：P1 更新记录文件名是 `{步:04d}.json`，10000 步起五位数，字典序排序会把跑满 20000 步的训练误判为账本不全；改成按文件名集合比较、按数字顺序读（同 `resume.verify_updates`）。P2 续训任务开始时旧训练已完成，`v7jobs.run_job` 直接用旧目录的训练再评测，新目录没有 `training/<条件>/`：沿 `job.json` 的 `resume_from` 往回找（最多 8 层，每层条件、种子、数据集、预登记相同，不跟只评测的 `training_run`）。P2 扩训练集的 `encode` 也必须带 `--from` 和 `--training-run` 并先做同样的核对，任务表的编码行带上它们：2000 条训练失败时 `run_jobs` 把 reuse 和两条编码一起拦下，`-B` finalize 随后停下整份任务表，不白编 6000 条。这一层核对针对拿错目录和事后改动，是对训练程序留下的工件做一致性检查，不是对伪造的认证。
+
 新测试 `tests/test_data8k.py`。只在 CPU 上验证；没编过真实的 8000 条，没上 GPU。

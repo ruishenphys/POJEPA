@@ -124,18 +124,22 @@ def main():
 
     if args.mode == "finalize":
         return finalize(out, spec, cache, _splits(args.splits), variants)
-    if (args.mode == "reuse") != (args.source is not None) or (args.mode == "reuse") != bool(args.training_runs):
-        raise SystemExit("--from、--training-run 只用于 reuse，reuse 两个都要给（2000 条的特征目录、用它训练完的任务目录）")
+    # DATA8K1-fix3（Codex DATA8K1-fix2 第 3 条）：扩训练集的 encode 和 reuse 一样先核 2000 条的训练，训练没完成或失败时
+    # run_jobs 把同段的 reuse 和 encode 一起拦下（都带 --training-run），不白编 6000 条
+    needs = args.mode == "reuse" or (args.mode == "encode" and spec.base is not None)
+    if (args.source is not None) != needs or bool(args.training_runs) != needs:
+        raise SystemExit("--from、--training-run 只用于 reuse 和扩训练集的 encode，这两种都要给（2000 条的特征目录、用它训练完的任务目录）")
     if args.mode == "reuse" or spec.base is not None:
         # DATA8K：扩训练集只接 33 帧、单帧编码、原生 256 的主实验缓存（训练用的那种）
         if spec.base is None:
             raise SystemExit(f"reuse 只用于扩训练集（--trajectories {', '.join(map(str, datasets.EXTENDED))}），{spec.tag} 不是")
         if timed or spaced or paired or spec.knobs.horizon != systems.TICKS or _splits(args.splits) != ("train", "validation", "test"):
             raise SystemExit(f"{spec.tag}：扩训练集只接 33 帧、单帧编码、不带时间或空间采样的主实验缓存，三个划分都要")
+    if needs:
+        evidence = base_evidence(args.source.resolve(), spec.base, cache, [t.resolve() for t in args.training_runs])
     if args.mode == "reuse":
         index, _, total = args.shard.partition("/")
-        return reuse(out, args.source.resolve(), spec, int(index), int(total), cache, simulation, systems, np, vjepa,
-                     [t.resolve() for t in args.training_runs])
+        return reuse(out, args.source.resolve(), spec, int(index), int(total), cache, simulation, systems, np, vjepa, evidence)
     if paired:
         from po_jepa import tubelet_probe
 
@@ -311,6 +315,33 @@ def _read_complete(folder, cache, what):
     return json.loads(report_path.read_bytes())
 
 
+def _job_folder(path):
+    """run.py 的输出目录（--output）或其下的 run/job、job、run：有 job.json 的那一层。"""
+    path = Path(path).resolve()
+    for sub in ("run/job", "job", "run", "."):
+        if (path/sub/"job.json").exists():
+            return path/sub
+    raise SystemExit(f"{path} 不是训练完的 run.py run 任务目录（找不到 job.json）")
+
+
+def _trained_root(folder, meta, base):
+    """这个任务的训练实际在哪：自己的 training/<条件>/ 完成了就是它；没有（续训任务开始时旧训练已经完成，v7jobs.run_job
+    直接用旧目录的训练再评测，Codex DATA8K1-fix2 第 2 条）就沿 job.json 的 resume_from 往回找，最多 8 层（同
+    v7jobs._linked_training_root）。每一层的条件、种子、数据集和预登记都要和这个任务相同；只评测的 training_run 不跟。"""
+    condition, seed, registration = meta["condition"], meta.get("seed"), json.loads((folder/"preregistration.json").read_bytes())
+    for _ in range(9):
+        root = folder/"training"/condition
+        if (root/"COMPLETE.json").exists() or not meta.get("resume_from"):
+            return root
+        folder = _job_folder(meta["resume_from"])
+        meta = json.loads((folder/"job.json").read_bytes())
+        if (meta.get("condition") != condition or meta.get("seed") != seed or meta.get("dataset") != base.tag
+                or meta.get("training_run")
+                or json.loads((folder/"preregistration.json").read_bytes()) != registration):
+            raise SystemExit(f"{folder}：续训链上的任务和 --training-run 不是同一条训练（条件、数据集或预登记不同）")
+    raise SystemExit(f"{folder} 的 resume_from 链超过 8 层")
+
+
 def _training_source(job, base, cache, report_sha, registered):
     """DATA8K1-fix2（Codex DATA8K1-fix1 第 1 条）：--training-run 是一条在 base 特征上真的训练完的 run.py run 任务，
     而且它实际训练用过的每一条轨迹都是源 report 现在登记的那份 manifest。
@@ -322,12 +353,7 @@ def _training_source(job, base, cache, report_sha, registered):
     在 source-collections/ 里、内容 SHA 等于文件名里的 SHA，集合的每一行都是训练段的轨迹、cache_manifest_sha256 等于
     源 report 登记的那条（续训把前缀的更新记录和集合原样复制进新目录，所以续训完成的目录也覆盖全部更新）。
     返回 (条件, 种子)。"""
-    for sub in ("run/job", "job", "run", "."):
-        if (job/sub/"job.json").exists():
-            folder = job/sub
-            break
-    else:
-        raise SystemExit(f"{job} 不是训练完的 run.py run 任务目录（找不到 job.json）")
+    folder = _job_folder(job)
     report = _read_complete(folder, cache, f"--training-run {job}")
     meta = json.loads((folder/"job.json").read_bytes())
     condition = meta.get("condition")
@@ -340,14 +366,15 @@ def _training_source(job, base, cache, report_sha, registered):
     if identity.get("encode_report_sha256") != report_sha:
         raise SystemExit(f"{job} 训练时用的特征 report SHA 是 {identity.get('encode_report_sha256')}，源现在是 {report_sha}："
                          "源特征在训练之后变过，不能复用")
-    root = folder/"training"/condition
+    root = _trained_root(folder, meta, base)
     trained = _read_complete(root, cache, f"--training-run {job} 的训练")
     n = trained.get("completed_updates")
-    updates = sorted(p.name for p in (root/"updates").glob("*.json"))
-    if type(n) is not int or n < 1 or updates != [f"{k:04d}.json" for k in range(1, n+1)]:
+    # 文件名是 {步:04d}.json，10000 步起是五位数：按集合比、按数字顺序读（Codex DATA8K1-fix2 第 1 条，同 resume.verify_updates）
+    names = [f"{k:04d}.json" for k in range(1, n+1)] if type(n) is int and n >= 1 else None
+    if names is None or {p.name for p in (root/"updates").glob("*.json")} != set(names):
         raise SystemExit(f"{root}：更新记录不是 0001…{n}（训练没有完成或账本不全）")
     seen = set()
-    for name in updates:
+    for name in names:
         digest = (json.loads((root/"updates"/name).read_bytes()).get("provenance") or {}).get("feature_manifest_sha256")
         if digest in seen:
             continue
@@ -365,6 +392,15 @@ def _training_source(job, base, cache, report_sha, registered):
             raise SystemExit(f"{path} 是空集合")
         seen.add(digest)
     return condition, meta.get("seed")
+
+
+def base_evidence(source, base, cache, training_runs):
+    """源特征（finalize 过的 base 数据集）和用它训练完的任务（_training_source）都核过后返回 (源 report SHA, {编号: manifest SHA})。"""
+    report_sha, registered = _source_metadata(source, base, cache)
+    used = [_training_source(job, base, cache, report_sha, registered) for job in training_runs]
+    if len(set(used)) != len(used):
+        raise SystemExit(f"--training-run 里有重复的（条件、种子）：{used}")
+    return report_sha, registered
 
 
 def _check_encoder(m, cache, vjepa, tid, base):
@@ -405,7 +441,7 @@ def _link(src, dst, cache):
         return "copy"
 
 
-def reuse(out, source, spec, index, total, cache, simulation, systems, np, vjepa, training_runs):
+def reuse(out, source, spec, index, total, cache, simulation, systems, np, vjepa, evidence):
     """DATA8K：扩训练集的前 base.count 条从 base 数据集的特征复用（见文件头）。证据链（DATA8K1-fix1、-fix2）：每个
     --training-run 是在 base 上真的训练完的任务，它实际训练过的每条轨迹的 manifest SHA 等于源 report 现在登记的，登记的特征
     report SHA 等于源 report 现在的 SHA（_training_source）；源 manifest 现在的 SHA 等于源 report 登记的；特征、状态文件的
@@ -415,10 +451,7 @@ def reuse(out, source, spec, index, total, cache, simulation, systems, np, vjepa
         raise SystemExit("--shard 必须是 i/n 且 0 <= i < n")
     if source == out:
         raise SystemExit("--from 和 --output 不能是同一个目录")
-    report_sha, registered = _source_metadata(source, base, cache)
-    used = [_training_source(job, base, cache, report_sha, registered) for job in training_runs]
-    if len(set(used)) != len(used):
-        raise SystemExit(f"--training-run 里有重复的（条件、种子）：{used}")
+    report_sha, registered = evidence           # base_evidence：源和 --training-run 都已核过
     system = systems.get()
     sources = {name: cache.file_sha(ROOT/name) for name in
                ("src/po_jepa/simulation.py", "src/po_jepa/systems.py", "src/po_jepa/new_systems.py", "src/po_jepa/second_order.py",

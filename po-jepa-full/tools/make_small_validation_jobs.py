@@ -823,8 +823,9 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
                 used = " ".join(f"--training-run {scale_root(tier)}/{sc}/seed{seed}/{c}"
                                 for seed in seeds for c in SCALE_DATA["conditions"])
                 lines.append(f"python tools/encode_v7.py reuse {ds(sc, n)} --from {feats(sc, base)} --output {feats(sc, n)} {used}")
-                lines += [f"python tools/encode_v7.py encode {ds(sc, n)} {enc} --output {feats(sc, n)} --device cuda:0 --shard {i}/{k}"
-                          for i in range(k)]
+                # DATA8K1-fix3（Codex DATA8K1-fix2 第 3 条）：编码行也带 --from、--training-run，2000 条训练失败时和 reuse 一起被拦
+                lines += [f"python tools/encode_v7.py encode {ds(sc, n)} {enc} --output {feats(sc, n)} --device cuda:0 --shard {i}/{k} "
+                          f"--from {feats(sc, base)} {used}" for i in range(k)]
             lines.append(f"# ===== {part}-B features, finalize (CPU, {len(scenes)} commands) =====")
             lines += [f"python tools/encode_v7.py finalize {ds(sc, n)} --output {feats(sc, n)}" for sc in scenes]
         jobs = [(sc, seed, c) for c in SCALE_DATA["conditions"] for sc in scenes for seed in seeds]

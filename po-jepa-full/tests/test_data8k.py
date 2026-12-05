@@ -237,7 +237,8 @@ def _write(path, value):
     cache._write_json(path, value)
 
 
-def _job(tmp, src, name, condition="po_jepa_full", seed=1703, digest=None, dataset="van_der_pol-40", edit=None):
+def _job(tmp, src, name, condition="po_jepa_full", seed=1703, digest=None, dataset="van_der_pol-40", edit=None, updates=3,
+         resume_from=None):
     """A finished `run.py run` job folder (<dir>/run/job/) that trained on the features `src`: job.json, report.json with the
     preflight cache identity, and training/<condition>/ with an update ledger whose feature collections name the source
     manifests (the shape v7jobs.run_job and comparison.run_prepared_condition write). `edit(job_dir, root)` tampers with it."""
@@ -247,22 +248,33 @@ def _job(tmp, src, name, condition="po_jepa_full", seed=1703, digest=None, datas
     job, root = top/"run"/"job", top/"run"/"job"/"training"/condition
     report = json.loads((src/"report.json").read_bytes())
     registered = {r["trajectory_id"]: r["manifest_sha256"] for r in report["records"]}
-    meta = dict(condition=condition, dataset=dataset, seed=seed, updates=3, resume_from=None, training_run=None)
+    meta = dict(condition=condition, dataset=dataset, seed=seed, updates=3, resume_from=resume_from, training_run=None)
     _write(job/"job.json", meta)
+    _write(job/"preregistration.json", dict(seed=seed, protocol="v7"))
     identity = dict(encode_report_sha256=digest or cache.file_sha(src/"report.json"), system="van_der_pol", dataset_count=40)
     _write(job/"report.json", dict(job=meta, preflight=dict(cache_identity=identity)))
     _write(job/"COMPLETE.json", dict(report_sha256=cache.file_sha(job/"report.json")))
-    for k, ids in enumerate(((0, 5, 31), (7, 7, 12), (0, 5, 31)), start=1):     # the third update reuses the first collection
-        rows = [dict(trajectory_id=t, split="train", cache_manifest_sha256=registered[t]) for t in ids]
+    batches = ((0, 5, 31), (7, 7, 12))
+    for k in range(1, updates+1):            # updates alternate between two collections (the ledger reuses collections)
+        rows = [dict(trajectory_id=t, split="train", cache_manifest_sha256=registered[t]) for t in batches[(k-1) % 2]]
         coll = dict(schema="F03_ordered_window_collection_v1", rows=rows)
         d = hashlib.sha256(cache._json_bytes(coll)).hexdigest()
-        _write(root/"source-collections"/f"feature_windows-{d}.json", coll)
-        _write(root/"updates"/f"{k:04d}.json", dict(condition=condition, completed_updates=k, provenance=dict(feature_manifest_sha256=d)))
-    _write(root/"report.json", dict(condition=condition, completed_updates=3))
+        if k <= 2:
+            _write(root/"source-collections"/f"feature_windows-{d}.json", coll)
+        (root/"updates").mkdir(parents=True, exist_ok=True)
+        (root/"updates"/f"{k:04d}.json").write_text(json.dumps(dict(condition=condition, completed_updates=k,
+                                                                    provenance=dict(feature_manifest_sha256=d))))
+    _write(root/"report.json", dict(condition=condition, completed_updates=updates))
     _write(root/"COMPLETE.json", dict(report_sha256=cache.file_sha(root/"report.json")))
     if edit is not None:
         edit(job, root)
     return top
+
+
+def _encode(tmp, src, out, jobs=None):
+    jobs = jobs if jobs is not None else [_job(tmp, src, f"job-{src.name}")]
+    return _tool(tmp, "encode", 50, "--output", str(out), "--fake-encoder", "--device", "cpu", "--from", str(src),
+                 *(a for j in jobs for a in ("--training-run", str(j))))
 
 
 def _reuse(tmp, src, out, *extra, jobs=None):
@@ -290,6 +302,9 @@ def test_reuse_links_verified_base_and_encodes_only_new(source):
     r = _tool(tmp, "finalize", 50, "--output", str(out))
     assert r.returncode != 0
     r = _tool(tmp, "encode", 50, "--output", str(out), "--fake-encoder", "--device", "cpu")
+    assert r.returncode != 0 and "--training-run" in r.stderr           # the extended encode checks the trainings too
+    assert not out.exists()
+    r = _encode(tmp, src, out)
     assert r.returncode == 0, r.stderr
     assert sorted(int(p.name) for p in out.iterdir()) == list(range(40, 50))      # encode skips the base ids
     r = _tool(tmp, "finalize", 50, "--output", str(out))
@@ -389,7 +404,7 @@ def test_finalize_refuses_a_base_id_that_was_not_reused(source):
     tmp, src = source
     out = tmp/"mixed"
     assert _reuse(tmp, src, out).returncode == 0
-    assert _tool(tmp, "encode", 50, "--output", str(out), "--fake-encoder", "--device", "cpu").returncode == 0
+    assert _encode(tmp, src, out).returncode == 0
     folder = out/"0002"
     m = json.loads((folder/"manifest.json").read_bytes()); m.pop("reused_from")
     for n in ("manifest.json", "COMPLETE.json"):
@@ -522,6 +537,45 @@ def test_rerun_rechecks_completed_targets(source):
     assert r.returncode != 0 and "registered" in r.stderr, r.stderr
 
 
+def test_long_ledgers_and_resumed_trainings_are_accepted(source):
+    """Codex DATA8K1-fix2 #1, #2: update files are {step:04d}.json, five digits from 10,000 on, and are compared as a set; a
+    resumed job whose training had already finished points back to it through resume_from."""
+    tmp, src = source
+    long = _job(tmp, src, "job-long", updates=10001)
+    r = _reuse(tmp, src, tmp/"z-long", jobs=[long])
+    assert r.returncode == 0, r.stderr
+    # resumed job: its own folder has no training/<condition>/, the training is in the folder resume_from names
+    old = _job(tmp, src, "job-old")
+    new = tmp/"job-old-resume1"/"run"/"job"
+    new.mkdir(parents=True)
+    for name in ("preregistration.json", "report.json", "COMPLETE.json"):
+        (new/name).write_bytes((old/"run"/"job"/name).read_bytes())
+    meta = json.loads((old/"run"/"job"/"job.json").read_bytes()); meta["resume_from"] = str(old)
+    _write(new/"job.json", meta)
+    rep = json.loads((new/"report.json").read_bytes()); rep["job"] = meta; _write(new/"report.json", rep)
+    _write(new/"COMPLETE.json", dict(report_sha256=cache.file_sha(new/"report.json")))
+    r = _reuse(tmp, src, tmp/"z-res", jobs=[tmp/"job-old-resume1"])
+    assert r.returncode == 0, r.stderr
+    # the chain must stay on the same training
+    meta2 = dict(meta, resume_from=str(_job(tmp, src, "job-other-seed", seed=1704)))
+    bad = tmp/"job-bad-resume1"/"run"/"job"
+    bad.mkdir(parents=True)
+    (bad/"preregistration.json").write_bytes((new/"preregistration.json").read_bytes())
+    _write(bad/"job.json", meta2)
+    _write(bad/"report.json", dict(rep, job=meta2))
+    _write(bad/"COMPLETE.json", dict(report_sha256=cache.file_sha(bad/"report.json")))
+    r = _reuse(tmp, src, tmp/"z-bad", jobs=[tmp/"job-bad-resume1"])
+    assert r.returncode != 0 and "续训链" in r.stderr, r.stderr
+
+
+def test_extended_encode_checks_the_trainings_first(source):
+    """Codex DATA8K1-fix2 #3: the extended encode names the same trainings and stops before encoding when they do not hold."""
+    tmp, src = source
+    out = tmp/"enc-bad"
+    r = _encode(tmp, src, out, jobs=[_job(tmp, src, "job-gap", edit=_ledger_gap)])
+    assert r.returncode != 0 and "更新记录不是" in r.stderr and not out.exists()
+
+
 # ---------------------------------------------------------------- job file of the data-amount control
 
 def _jobs(argv):
@@ -543,7 +597,10 @@ def test_scale_data_job_file(tmp_path):
                                for c in ("po_jepa_full", "matched_transformer")))
     assert all(f"--output {m.scale_root('30m')}/van_der_pol/seed{m.SEED}/{c}" in " ".join(m.scale_lines(("30m",), ("van_der_pol",)))
                for c in ("po_jepa_full", "matched_transformer"))
-    assert [c.split("--shard ")[1] for c in a[1:]] == ["0/2", "1/2"] and all(" encode " in c and "--fake" not in c for c in a[1:])
+    runs2000 = " --from ../../features-v7/van_der_pol-2000 " + " ".join(
+        f"--training-run {m.scale_root('30m')}/van_der_pol/seed{m.SEED}/{c}" for c in ("po_jepa_full", "matched_transformer"))
+    assert [c.split("--shard ")[1] for c in a[1:]] == ["0/2" + runs2000, "1/2" + runs2000]
+    assert all(" encode " in c and "--fake" not in c for c in a[1:])
     runs = sections["S30m-N8000-D"]
     assert [c.split("--condition ")[1].split()[0] for c in runs] == ["po_jepa_full", "matched_transformer"]
     ladder = [c for c in m.scale_lines(("30m",), ("van_der_pol",)) if c.startswith("python run.py run")]
