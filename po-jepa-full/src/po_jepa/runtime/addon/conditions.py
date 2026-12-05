@@ -27,6 +27,7 @@ import torch
 from .. import checks as check
 from .. import training
 from . import calibration
+from po_jepa import update_cache
 from po_jepa.baselines import TokenTransformer, TransformerSpec
 from po_jepa.fourier import FourierSpectrum, build_fixed_fourier
 from po_jepa.generic_consistency import spatial_predictions, temporal_predictions
@@ -212,12 +213,14 @@ def rollout_sup_step(model, optimizer, batch, loss_config, completed_steps):
         raise ValueError("caller must explicitly model.train() with gradient mode enabled outside inference")
     training._batch(batch, model)
     optimizer.zero_grad(set_to_none=True)
-    temporal = rollout_predictions(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                                   config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
-    jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
-    rollout = rollout_supervision_loss(temporal, batch.raw_target, config=loss_config)
-    spatial = po_spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
-    space = spatial_consistency_loss(spatial, config=loss_config)
+    # SPEED（AUDIT1 #19）：和 train_step 一样，前向期间只依赖参数的分解每次更新只算一次
+    with update_cache.parameter_maps_once():
+        temporal = rollout_predictions(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                       config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
+        jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
+        rollout = rollout_supervision_loss(temporal, batch.raw_target, config=loss_config)
+        spatial = po_spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+        space = spatial_consistency_loss(spatial, config=loss_config)
     total = weighted_total_loss(jepa, rollout, space, config=loss_config,
                                 consistency_scale=training.consistency_warmup_scale(loss_config, completed_steps))
     losses = dict(jepa=jepa.mean, time=rollout.mean, space=space.mean, weighted_time=total.weighted_time,

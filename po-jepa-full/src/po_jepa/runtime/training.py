@@ -29,11 +29,14 @@ import torch
 
 from torch import Tensor
 
-from po_jepa.actions import ActionSegments, split_action_segments, validate_action_segments
+from po_jepa import update_cache
+
+from po_jepa.actions import (ActionSegments, concatenate_action_segments, split_action_segments,
+    validate_action_segments)
 
 from po_jepa.geometry import SpatialTransfer
 
-from po_jepa.losses import (LossConfig, _temporal_raw_contract, _temporal_time_contract,
+from po_jepa.losses import (LossConfig, ReducedLoss, _temporal_raw_contract, _temporal_time_contract,
     jepa_distance, temporal_predictions, temporal_consistency_loss, time_consistency,
     spatial_predictions, spatial_consistency_loss, weighted_total_loss)
 
@@ -340,19 +343,10 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         raise ValueError("caller must explicitly model.train() with gradient mode enabled outside inference")
     _batch(batch, model)
     optimizer.zero_grad(set_to_none=True)
-    # S28b：时间一致性按 loss_config.temporal_partition 选二等分或多段切分（k 由 completed_steps 和样本 ID 定）；JEPA 仍用长支 direct。
-    temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                                      config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
-    jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config)
-    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
-    space = spatial_consistency_loss(spatial, config=loss_config)
-    scale = consistency_warmup_scale(loss_config, completed_steps)
-    total = weighted_total_loss(jepa, time, space, config=loss_config, consistency_scale=scale)
-    losses = dict(jepa=jepa.mean, time=time.mean, space=space.mean, weighted_time=total.weighted_time,
-                  weighted_space=total.weighted_space, total=total.total)
-    # SEG：分段真值监督（默认 β = 0，不动 losses）
-    losses = add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
-    if any(not torch.isfinite(value) for value in losses.values()):
+    # SPEED（AUDIT1 #19）：前向期间只依赖参数的分解（互逆 QR、BE/谱上限的奇异向量）每次更新只算一次（update_cache）
+    with update_cache.parameter_maps_once():
+        losses, need_time, need_space = _forward_losses(model, batch, loss_config, completed_steps)
+    if any(value is not None and not torch.isfinite(value) for value in losses.values()):
         raise ValueError("all six training losses must be finite before backward")
     losses["total"].backward()
     grad_max_abs = 0.
@@ -365,7 +359,63 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
     if any(not torch.isfinite(p).all() for _, p in parameters):
         raise ValueError("updated parameter is nonfinite; stop without rollback")
     _optimizer_finite(optimizer)
-    return TrainingStepResult(completed_steps+1, {k: value.detach().item() for k, value in losses.items()}, grad_max_abs, grad_norm)
+    return TrainingStepResult(completed_steps+1, {k: None if value is None else value.detach().item() for k, value in losses.items()},
+                              grad_max_abs, grad_norm)
+
+# SPEED（AUDIT1 #19）：权重为 0 的一致性支路不算。为 False 时照旧全算（等价性测试用它对照）。
+SKIP_ZERO_WEIGHT_BRANCHES = True
+
+def consistency_branches_needed(loss_config: LossConfig) -> tuple:
+    """(要不要算时间一致性支路, 要不要算空间一致性支路)。权重 λ_t、λ_s 为 0 的那一支对 total 和梯度的贡献恰为 0，不算；
+    分段真值监督（β > 0）要用时间支路同一次的预测，那时时间支路照算。SKIP_ZERO_WEIGHT_BRANCHES 为 False 时两支都算。"""
+    if not SKIP_ZERO_WEIGHT_BRANCHES:
+        return True, True
+    return (loss_config.time_weight > 0 or loss_config.segment_truth_weight > 0), loss_config.space_weight > 0
+
+def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid) -> Tensor:
+    """时间一致性支路的长支 direct = Φ(Z, u1⊕u2, τ+σ)，和 temporal_predictions、partition_predictions 里的 direct
+    同一套运算（动作在 τ 处切开再拼回去），逐位相同（tests/test_speed_update_cache.py 核）。只算这一次 Φ。"""
+    _temporal_raw_contract(raw_z, "raw_z")
+    _temporal_time_contract(tau, "tau", raw_z.shape[0])
+    _temporal_time_contract(sigma, "sigma", raw_z.shape[0])
+    pair = split_action_segments(controls, tau=tau, sigma=sigma)
+    return model(raw_z, concatenate_action_segments(pair.first, pair.second), tau+sigma, grid)
+
+def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig, completed_steps: int) -> tuple:
+    """train_step 的前向：返回 (losses, need_time, need_space)。losses 的六个键不变；没算的一致性支路
+    time/space 记 None（和 matched_transformer 的日志相同），weighted_time/weighted_space 记 0。"""
+    need_time, need_space = consistency_branches_needed(loss_config)
+    temporal = time = space = None
+    if need_time:
+        # S28b：时间一致性按 loss_config.temporal_partition 选二等分或多段切分（k 由 completed_steps 和样本 ID 定）；JEPA 仍用长支 direct。
+        temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                          config=loss_config, step=completed_steps, sample_ids=batch.sample_ids)
+        direct = temporal.direct
+    else:
+        if loss_config.temporal_partition != "bisection" and not torch.equal(batch.tau, batch.sigma):
+            raise ValueError("dyadic temporal partition requires the equal-halves query tau == sigma == T/2")
+        direct = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source)
+    jepa = jepa_distance(direct, batch.raw_target, config=loss_config)
+    if need_space:
+        spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+        space = spatial_consistency_loss(spatial, config=loss_config)
+    scale = consistency_warmup_scale(loss_config, completed_steps)
+    if need_time and need_space:
+        total = weighted_total_loss(jepa, time, space, config=loss_config, consistency_scale=scale)
+        losses = dict(jepa=jepa.mean, time=time.mean, space=space.mean, weighted_time=total.weighted_time,
+                      weighted_space=total.weighted_space, total=total.total)
+    else:
+        # 没算的一支以“权重 0 × 0”占位，交给同一个 weighted_total_loss 做全部核对和求和：
+        # 原来是 jepa64 + 0·L_t + 0·L_s，现在是 jepa64 + 0·0 + 0·L_s 之类，值逐位相同，那一支对梯度的贡献本来就恰为 0
+        zero = jepa.mean.new_zeros((), dtype=torch.float64)
+        placeholder = ReducedLoss(zero.new_zeros(1), zero)
+        total = weighted_total_loss(jepa, time if need_time else placeholder, space if need_space else placeholder,
+                                    config=loss_config, consistency_scale=scale)
+        losses = dict(jepa=jepa.mean, time=time.mean if need_time else None, space=space.mean if need_space else None,
+                      weighted_time=total.weighted_time, weighted_space=total.weighted_space, total=total.total)
+    # SEG：分段真值监督（默认 β = 0，不动 losses）
+    losses = add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
+    return losses, need_time, need_space
 
 BASE_LR = 1e-3
 
