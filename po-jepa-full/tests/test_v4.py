@@ -195,7 +195,8 @@ def test_training_loop_observed_update_accepts_residual_readout_on_cpu(condition
     model, loss = comparison.build_condition(condition, torch.device("cpu"))
     model.train()
     result, scales = comparison._observed_update(condition, model, comparison.make_optimizer(model), _production_batch(), loss, 0)
-    assert result.completed_steps == 1 and len(scales) == 10
+    # SPEED（AUDIT1 #19）：no_consistency 只算长支 1 次 Phi（2 次 P_out）
+    assert result.completed_steps == 1 and len(scales) == (10 if condition == "po_jepa_full" else 2)
 
 
 # ---- v4 第一次 GPU 运行后的纯代码修复（C2/C3/C5/C7/E02/E03/E04） ----
