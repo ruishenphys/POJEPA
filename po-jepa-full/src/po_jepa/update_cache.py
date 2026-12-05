@@ -1,6 +1,6 @@
 """SPEED（AUDIT1 #19，2026-12-05）：一次参数更新之内，只依赖参数的分解只算一次、复用。
 
-一次训练更新要做 5～11 次完整 Φ（时间一致性 1 + Σ 2^k、空间一致性 2）。参数在 backward 和 optimizer.step 之前不变，
+一次训练更新要做 1 + Σ_{这批抽到的不同 k} 2^k + 2 次完整 Φ（时间一致性 + 空间一致性 2；二等分 5 次，多段切分 k ∈ {1,2,3} 时 5～17 次）。参数在 backward 和 optimizer.step 之前不变，
 所以下面几样只依赖参数的量在同一次更新的每次 Φ 里都相同，却在每次 Φ 里重算：
   - 互逆读入读出的薄 QR（model.inverse_projection_weights；每次 Φ 3 次：project_in 的 W_in、projection_weights、画图部分的 U）；
   - BE 上限的最大奇异向量（dynamics.bounded_weights；GPU 上要把参数搬到 CPU 做 float64 SVD，每次都同步）；

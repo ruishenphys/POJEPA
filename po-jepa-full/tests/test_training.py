@@ -123,7 +123,7 @@ def e06_provenance():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    names = [f"src/po_jepa/{name}.py" for name in ("actions", "dynamics", "geometry", "losses", "model", "spectral")]
+    names = [f"src/po_jepa/{name}.py" for name in ("actions", "dynamics", "geometry", "losses", "model", "spectral", "update_cache")]
     names.append("src/po_jepa/runtime/training.py")
     return dict(evidence_role="synthetic_development_only", split="development_smoke",
         paper_sha256="d851778ecf4a1f160da9c681a831b3bc9333dae2b60eaeefa6090c0af44aaff1",

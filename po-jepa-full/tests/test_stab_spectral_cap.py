@@ -116,7 +116,8 @@ digest = lambda t: hashlib.sha256(t.detach().contiguous().numpy().tobytes()).hex
 root = pathlib.Path(sys.argv[1]).resolve().parent
 def batch():                               # 来源记录里的源码 SHA 要对上被测的那棵树（造数函数按当前树算的）
     made = make_batch([1., 2., 4., 8.])
-    sources = {n: hashlib.sha256((root/n).read_bytes()).hexdigest() for n in made.provenance["source_files_sha256"]}
+    sources = {n: hashlib.sha256((root/n).read_bytes()).hexdigest() for n in made.provenance["source_files_sha256"]
+               if (root/n).exists()}   # SPEED：父提交没有 update_cache.py
     return dataclasses.replace(made, provenance={**made.provenance, "source_files_sha256": sources})
 out = {}
 for complement in ("none", "shared"):
