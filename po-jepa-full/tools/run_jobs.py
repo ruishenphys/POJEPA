@@ -217,7 +217,13 @@ def prepare(cmd, workdir):
             if done is not None:
                 return None, f"已完成（{os.path.relpath(done, workdir)}）"
             tried = [p for p in attempts(out_path) if has_job(p)]
-            if tried:
+            if tried and option(argv, "--condition") == "identity":
+                # LSCORE-fix1（Codex LSCORE1 F2）：identity 不训练，没有可续的状态；中断后在新目录从头再评一次（命令仍是 run，
+                # 不带 --resume-from；档位下入口只收 run），旧目录原样留作证据
+                k = len(attempts(out_path))
+                argv = set_option(argv, "--output", f"{out}-resume{k}")
+                notes.append(f"identity 上次没跑完，在 {out}-resume{k} 重新评测（不训练，不续）")
+            elif tried:
                 source = tried[-1]
                 k = len(attempts(out_path))
                 argv[2] = "resume"

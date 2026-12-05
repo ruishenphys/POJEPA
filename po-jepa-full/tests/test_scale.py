@@ -257,9 +257,12 @@ def test_tier_protocol_counts_and_matched_transformer(v20000, monkeypatch, scale
                 training._parameters(model)
                 snapshot = training._model_config(model)
                 assert snapshot["projection"]["painter"]["width"] == tier["painter"]["width"]
-        for condition in ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "identity", "koopman"):
+        for condition in ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "koopman"):
             with pytest.raises(ValueError):
                 comparison.build_condition(condition, CPU)
+        # LSCORE：档位下另放行“不动”（identity，没有参数，阶梯主分数的分母）
+        model, _ = comparison.build_condition("identity", CPU)
+        assert isinstance(model, comparison.IdentityPredictor) and not list(model.parameters())
 
 
 def test_scale_needs_the_main_structure(v20000, monkeypatch):
@@ -349,9 +352,13 @@ def test_run_py_scale_flag(monkeypatch, tmp_path):
         assert run.main(["run", *common, *structure, "--condition", condition, "--output", str(tmp_path/f"o{i}")]) == 0
         assert (seen[-1]["PO_JEPA_SCALE"], seen[-1]["PO_JEPA_UPDATES"]) == ("3m", "20000")
     assert run.main(["calibrate", *common, *structure, "--output", str(tmp_path/"c")]) == 0
+    assert run.main(["run", *common, *structure, "--condition", "identity", "--output", str(tmp_path/"id")]) == 0   # LSCORE
+    assert (seen[-1]["PO_JEPA_SCALE"], seen[-1]["PO_JEPA_BOUNDED_EXPANSION"]) == ("3m", "be")
     n = len(seen)
-    for argv in (["run", *common, *structure, "--condition", "identity"],
+    for argv in (["evaluate", *common, *structure, "--condition", "identity", "--training-run", str(tmp_path)],  # identity 只收 run
                  ["run", *common, *structure, "--condition", "po_jepa_space_only"],
+                 ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
+                  "--condition", "identity"],                                  # 不带 --scale：BE 下照旧不收 identity
                  ["calibrate-addon", *common, *structure],
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "matched_transformer"],                      # 不带 --scale：BE 下照旧不收 TF
@@ -387,8 +394,9 @@ def test_scale_ladder_job_file(tmp_path):
     runs = [(arg(a, "--scale"), arg(a, "--system"), arg(a, "--condition")) for a in python if a[2] == "run"]
     base_runs = lambda t: [(t, s, c) for c in ("po_jepa_full", "matched_transformer") for s in ("van_der_pol", "double_well")]
     # Jerry 12-04 20:06 UTC（排查清单 N1 甲）：只有 1m 档在 VdP、DW 各加 1 条无一致性对照，排在最后
-    assert runs == [*base_runs("30m"), *base_runs("1m"), ("1m", "van_der_pol", "po_jepa_no_consistency"),
-                    ("1m", "double_well", "po_jepa_no_consistency")]
+    identity = lambda t: [(t, s, "identity") for s in ("van_der_pol", "double_well")]        # LSCORE：每档每场景一条，排在最后
+    assert runs == [*base_runs("30m"), *identity("30m"), *base_runs("1m"), ("1m", "van_der_pol", "po_jepa_no_consistency"),
+                    ("1m", "double_well", "po_jepa_no_consistency"), *identity("1m")]
     assert jobs.SCALE_NO_CONSISTENCY == dict(tiers=("1m",), scenes=("van_der_pol", "double_well"))
     assert not any(arg(a, "--condition") == "po_jepa_no_consistency" for t in ("3m", "10m", "30m")
                    for a in runs_of(jobs.job_lines("scale-ladder", scales=(t,))) if a[2] == "run")
@@ -398,7 +406,7 @@ def test_scale_ladder_job_file(tmp_path):
         ("van_der_pol", "1703"), ("double_well", "1703")]
     assert not any(arg(a, "--condition") == "po_jepa_no_consistency"
                    for a in runs_of(jobs.job_lines("scale-ladder", scales=("1m",), scenes=("advection_diffusion",))))
-    assert any("the last 2 are the no-consistency control" in l for l in lines if l.startswith("# ===== S1m-D"))
+    assert any("then 2 no-consistency controls" in l for l in lines if l.startswith("# ===== S1m-D"))
     assert sum(a[2] == "calibrate" for a in python) == 4 and sum(a[2] == "check" for a in python) == 2
     ad = jobs.job_lines("scale-ladder", scales=("10m",), scenes=("advection_diffusion",))
     assert {arg(a, "--system") for a in runs_of(ad)} == {"advection_diffusion"}
