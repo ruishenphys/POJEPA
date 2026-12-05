@@ -20,31 +20,30 @@ import summarize_ladder as ladder  # noqa: E402
 VARIANT = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", readout_inverse="b",
                bounded_expansion="be", painter="on", scale="1m")
 LABEL = "dyadic-invb-K16c-be-paint-s1m"
-TIMES = (1., 2., 3., 4., 8., 12.)
-TRAJ = (1800, 1801, 1802)
-STARTS = (0, 10)
+# 测试用小数据集：40 条（测试段 36–39 四条，每条 5 个起点），正式查询集照 evaluation.build_index 的规则生成；阶梯的 2000 条
+# 和它是同一套规则（test_formal_keys_equal_build_index 核两者相同）
+N = 40
+TRAJ = (36, 37, 38, 39)
+STARTS = (0, 5, 10, 15, 20)
 
 
-def queries():
-    out = []
-    for tid in TRAJ:
-        for start in STARTS:
-            for t in TIMES:
-                for g in (16, 12, 8):
-                    if g == 8 and t in (3., 12.):
-                        continue
-                    stratum = ("joint_heldout" if t in (3., 12.) else "grid_heldout") if g == 12 else ("time_heldout" if t in (3., 12.) else "id")
-                    out.append(dict(trajectory_id=tid, start_tick=start, duration_cycles=t, grid_size=g, kind="point", stratum=stratum))
-            out.append(dict(trajectory_id=tid, start_tick=start, duration_cycles=1., grid_size=8, kind="pair", stratum="id"))
-    return out
+@pytest.fixture(autouse=True)
+def small_ladder(monkeypatch):
+    monkeypatch.setattr(ladder, "LADDER_BUDGET", dict(n=N, updates=20000))
+
+
+def queries(n=N):
+    keys = sorted(ladder.formal_keys(f"van_der_pol-{n}"))
+    return [dict(kind=k, trajectory_id=t, start_tick=s, duration_cycles=d, grid_size=g, stratum=st) for k, t, s, d, g, st in keys]
 
 
 def identity_distance(q):
-    return 1.0 + .1*q["duration_cycles"] + .01*q["trajectory_id"] % 7 + .001*q["start_tick"]
+    return 1.0 + .1*q["duration_cycles"] + .01*(q["trajectory_id"] % 7) + .001*q["start_tick"]
 
 
-def write_job(folder, condition, distance, *, seed=1703, dataset="van_der_pol-2000", updates=20000, variant=VARIANT,
-              manifest=lambda q: f"m{q['trajectory_id']}", drop=0, fail=None, nested=True, keep=lambda q: True):
+def write_job(folder, condition, distance, *, seed=1703, dataset=f"van_der_pol-{N}", updates=20000, variant=VARIANT,
+              manifest=lambda q: f"m{q['trajectory_id']}", drop=0, fail=None, nested=True, keep=lambda q: True,
+              row_edit=None, reg_condition=None, n=N):
     """run.py run 的输出：<folder>/run/job/{job.json, report.json, COMPLETE.json, evaluation/<条件>/{registration.json, rows/}}。"""
     job = folder/"run"/"job" if nested else folder
     rows = job/"evaluation"/condition/"rows"
@@ -53,8 +52,8 @@ def write_job(folder, condition, distance, *, seed=1703, dataset="van_der_pol-20
     (job/"job.json").write_text(json.dumps(meta))
     (job/"report.json").write_text(json.dumps(dict(job=meta, training=dict(completed_updates=0 if condition == "identity" else updates))))
     (job/"COMPLETE.json").write_text("{}")
-    qs = [q for q in queries() if keep(q)]
-    (job/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(condition=condition, queries=qs)))
+    qs = [q for q in queries(n) if keep(q)]
+    (job/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(condition=reg_condition or condition, queries=qs)))
     for i, q in enumerate(qs[:len(qs)-drop]):
         if q["kind"] == "point":
             values = dict(future_jepa_distance=distance(q), tcd_normalized=.1, delta_act=0., tcd_frobenius=0., tcd_rms=0.,
@@ -64,6 +63,8 @@ def write_job(folder, condition, distance, *, seed=1703, dataset="van_der_pol-20
         row = dict(query=q, condition=condition, seed=seed, status="ok", values=values, source=dict(actual_manifest_sha256=manifest(q)))
         if fail is not None and fail(q):
             row.update(status="failed", values=None)
+        if row_edit is not None:
+            row_edit(q, row)
         (rows/f"{i:05d}.json").write_text(json.dumps(row))
     return folder
 
@@ -114,12 +115,12 @@ def test_ratio_of_window_means_not_mean_of_ratios(tmp_path):
     """gain_T 是窗口平均距离之比（不是逐窗口比值的平均）：让模型在大距离窗口上差、小距离窗口上好，两种算法结果不同。"""
     root = tmp_path/LABEL
     seed = root/"van_der_pol"/"seed1703"
-    write_job(seed/"identity", "identity", lambda q: 1.0 if q["trajectory_id"] == 1800 else 3.0)
-    write_job(seed/"po_jepa_full", "po_jepa_full", lambda q: .5 if q["trajectory_id"] == 1800 else 3.0)
+    write_job(seed/"identity", "identity", lambda q: 1.0 if q["trajectory_id"] == 36 else 3.0)
+    write_job(seed/"po_jepa_full", "po_jepa_full", lambda q: .5 if q["trajectory_id"] == 36 else 3.0)
     g = cells(ladder.summarize([root]))["po_jepa_full"]["gain_by_duration"]["1"]["gain"]
     n = len(STARTS)
-    assert g == pytest.approx(1-(n*.5+2*n*3.0)/(n*1.0+2*n*3.0))
-    assert g != pytest.approx(1-(.5/1.0+2*1.0)/3)
+    assert g == pytest.approx(1-(n*.5+3*n*3.0)/(n*1.0+3*n*3.0))
+    assert g != pytest.approx(1-(.5/1.0+3*1.0)/4)
 
 
 @pytest.mark.parametrize("diff,call", [(1.999, "not distinguishable"), (-1.999, "not distinguishable"), (2.0, "po_jepa_full higher"),
@@ -151,21 +152,37 @@ def test_without_identity_there_is_no_score(tmp_path):
     assert s["results"][0]["scenes"]["van_der_pol"]["cells"] == {} and any("identity" in p for p in s["problems"])
 
 
-@pytest.mark.parametrize("break_", ["drop", "fail", "manifest", "registration", "subset", "variant", "seed", "dataset"])
+@pytest.mark.parametrize("break_", ["drop", "fail", "manifest", "registration", "subset", "variant", "seed", "dataset", "updates",
+                                    "row_condition", "row_seed", "reg_condition", "metric_missing", "metric_type", "metric_negative",
+                                    "failed_marker"])
 def test_admission(tmp_path, break_):
     root = ladder_root(tmp_path, full=FULL)
     seed = root/"van_der_pol"/"seed1703"
-    kw = dict(drop=dict(drop=1), fail=dict(fail=lambda q: q["trajectory_id"] == 1801 and q["duration_cycles"] == 4.),
-              manifest=dict(manifest=lambda q: "other" if q["trajectory_id"] == 1802 else f"m{q['trajectory_id']}"),
+    kw = dict(drop=dict(drop=1), fail=dict(fail=lambda q: q["trajectory_id"] == 37 and q["duration_cycles"] == 4.),
+              manifest=dict(manifest=lambda q: "other" if q["trajectory_id"] == 38 else f"m{q['trajectory_id']}"),
+              updates=dict(updates=2000),
+              row_condition=dict(row_edit=lambda q, r: r.update(condition="po_jepa_full") if q["trajectory_id"] == 37 else None),
+              row_seed=dict(row_edit=lambda q, r: r.update(seed=1705) if q["trajectory_id"] == 37 else None),
+              reg_condition=dict(reg_condition="po_jepa_full"),
+              metric_missing=dict(row_edit=lambda q, r: r["values"].pop("future_jepa_distance") if q["kind"] == "point" and q["grid_size"] == 16
+                                  and q["duration_cycles"] == 2. and q["trajectory_id"] == 39 else None),
+              metric_type=dict(row_edit=lambda q, r: r["values"].update(future_jepa_distance=True) if q["kind"] == "point"
+                               and q["grid_size"] == 16 and q["duration_cycles"] == 4. and q["trajectory_id"] == 39 else None),
+              metric_negative=dict(row_edit=lambda q, r: r["values"].update(future_jepa_distance=-.1) if q["kind"] == "point"
+                                   and q["grid_size"] == 16 and q["duration_cycles"] == 8. and q["trajectory_id"] == 39 else None),
+              failed_marker={},
               variant=dict(variant=dict(VARIANT, scale="3m")), seed=dict(seed=1704), dataset=dict(dataset="double_well-2000"),
               # 登记和行彼此一致，但比 identity 少一个 T=8、16×16 的窗口：不许在子集上算分
-              subset=dict(keep=lambda q: not (q["trajectory_id"] == 1800 and q["start_tick"] == 0 and q["duration_cycles"] == 8.
+              subset=dict(keep=lambda q: not (q["trajectory_id"] == 36 and q["start_tick"] == 0 and q["duration_cycles"] == 8.
                                               and q["grid_size"] == 16)),
               registration={})[break_]
     write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(TF), **kw)
     if break_ == "registration":
         reg = seed/"matched_transformer"/"run"/"job"/"evaluation"/"matched_transformer"/"registration.json"
         r = json.loads(reg.read_text()); r["queries"] = r["queries"][:-1]; reg.write_text(json.dumps(r))
+    if break_ == "failed_marker":       # 同一尝试里既有 COMPLETE 又有 FAILED
+        (seed/"matched_transformer"/"run"/"job"/"training").mkdir()
+        (seed/"matched_transformer"/"run"/"job"/"training"/"FAILED.json").write_text("{}")
     s = ladder.summarize([root])
     c = cells(s)
     assert "po_jepa_full" in c and "matched_transformer" not in c, break_
@@ -176,8 +193,48 @@ def test_admission(tmp_path, break_):
 def test_identity_with_a_different_feature_manifest_blocks_every_cell(tmp_path):
     root = ladder_root(tmp_path, full=FULL, tf=TF, manifest=lambda q: "x")
     s = ladder.summarize([root])
-    assert cells(s) == {} if "1703" in s["results"][0]["scenes"]["van_der_pol"]["cells"] else True
+    assert s["results"][0]["scenes"]["van_der_pol"]["cells"] == {}
     assert len([p for p in s["problems"] if "同一份特征" in p]) == 2
+
+
+def test_registration_must_be_the_formal_test_set(tmp_path):
+    """Codex LSCORE1 F1：条件和 identity 一起只登记训练轨迹（或一起缩小）也不出分。"""
+    root = tmp_path/LABEL
+    seed = root/"van_der_pol"/"seed1703"
+    for c, d in (("identity", identity_distance), ("po_jepa_full", ratio_distance(FULL)), ("matched_transformer", ratio_distance(TF))):
+        write_job(seed/c, c, d, keep=lambda q: q["trajectory_id"] == 36)          # 一起缩小到一条测试轨迹
+    s = ladder.summarize([root])
+    assert s["results"][0]["scenes"] == {} or s["results"][0]["scenes"]["van_der_pol"]["cells"] == {}
+    assert sum("固定查询集" in p for p in s["problems"]) == 3
+    assert ladder.formal_keys(f"van_der_pol-{N}") and all(k[1] in TRAJ for k in ladder.formal_keys(f"van_der_pol-{N}"))
+
+
+def test_zero_identity_does_not_stop_the_other_cells(tmp_path):
+    """F3：identity 的距离全为 0 时这个场景不出分但汇总照常写出，另一个场景照常出分。"""
+    root = ladder_root(tmp_path, full=FULL)
+    dw = root/"double_well"/"seed1703"
+    write_job(dw/"identity", "identity", lambda q: 0.0, dataset=f"double_well-{N}")
+    write_job(dw/"po_jepa_full", "po_jepa_full", lambda q: 0.0, dataset=f"double_well-{N}")
+    s = ladder.summarize([root])
+    assert "po_jepa_full" in cells(s) and s["results"][0]["scenes"]["double_well"]["cells"] == {}
+    assert any("不大于 0" in p for p in s["problems"])
+
+
+def test_formal_keys_equal_build_index():
+    from po_jepa import datasets
+    from po_jepa.runtime import evaluation
+    from summarize_small_validation import _key
+    import make_small_validation_jobs as m
+    assert ladder.LADDER_BUDGET != m.SCALE_TRAINING      # 测试里换成了小数据集；真值见下一行
+    assert (2000, 20000) == (m.SCALE_TRAINING["n"], m.SCALE_TRAINING["updates"])
+    assert (ladder.EVAL_TIMES, ladder.EVAL_TRAIN_TIMES) == (evaluation.TIMES, evaluation.TRAIN_TIMES)
+    for n in (N, 2000, 8000):
+        old = datasets._set_for_tests(datasets.DatasetSpec("double_well", n))
+        try:
+            built = {_key(dict(vars(q), stratum=q.stratum)) for q in evaluation.build_index()}
+        finally:
+            datasets._set_for_tests(old)
+        assert built == ladder.formal_keys(f"double_well-{n}"), n
 
 
 def test_unfinished_and_failed_runs_are_missing_not_problems(tmp_path):
@@ -210,20 +267,33 @@ def test_two_identity_seeds_must_agree(tmp_path):
 
 
 def test_identity_across_roots_and_data_suffix(tmp_path):
+    """数据量对照的结果根（-n<条数>）：任务的数据集必须是那个条数。测试里用 -n200 代替 -n8000（同一规则，查询集小）。"""
     a = ladder_root(tmp_path, full=FULL, tf=TF)
-    b = ladder_root(tmp_path, full=FULL, label="dyadic-invb-K16c-be-paint-s1m-n8000", dataset="van_der_pol-8000")
-    # b 的 po_jepa_full 用 2000 条的数据集 → 和结果根名的 8000 条不符，整个结果根不出分数
+    label = "dyadic-invb-K16c-be-paint-s1m-n200"
+    b = ladder_root(tmp_path, full=FULL, label=label)            # identity、full 都是 40 条 → 和结果根名不符
     s = ladder.summarize([a, b])
-    assert any("8000" in p for p in s["problems"]) and s["results"][1]["scenes"] == {}
+    assert any("van_der_pol-200" in p for p in s["problems"]) and not any(
+        e["cells"] for e in s["results"][1]["scenes"].values())
     import shutil
     shutil.rmtree(b)
-    b = tmp_path/"dyadic-invb-K16c-be-paint-s1m-n8000"
-    write_job(b/"van_der_pol"/"seed1703"/"identity", "identity", lambda q: identity_distance(q)*1.5, dataset="van_der_pol-8000")
-    write_job(b/"van_der_pol"/"seed1703"/"po_jepa_full", "po_jepa_full", ratio_distance(FULL), dataset="van_der_pol-8000")
+    b = tmp_path/label
+    write_job(b/"van_der_pol"/"seed1703"/"identity", "identity", lambda q: identity_distance(q)*1.5, dataset="van_der_pol-200", n=200)
+    write_job(b/"van_der_pol"/"seed1703"/"po_jepa_full", "po_jepa_full", ratio_distance(FULL), dataset="van_der_pol-200", n=200)
     s = ladder.summarize([a, b])
-    assert s["results"][1]["scenes"]["van_der_pol"]["cells"]["1703"]["po_jepa_full"]["score"] > 0
-    assert s["identity_checks"] == [dict(scene="van_der_pol", a=LABEL, b=b.name, equal=False, differing_windows=4*len(TRAJ)*len(STARTS))]
-    assert any("identity" in p for p in s["problems"])
+    assert s["results"][1]["scenes"]["van_der_pol"]["cells"]["1703"]["po_jepa_full"]["score"] == pytest.approx(
+        100*sum(1-r/1.5 for r in FULL.values())/4)
+    # F5：两个根的主分数窗口集合不同（40 条和 200 条的测试段不同），不能报“相等”
+    check = s["identity_checks"][0]
+    assert check["equal"] is False and check["differing_windows"] > 0
+    assert any("identity" in p and label in p for p in s["problems"])
+
+
+def test_identity_agree_needs_the_same_windows(tmp_path):
+    a = write_job(tmp_path/"a", "identity", identity_distance, nested=False)
+    b = write_job(tmp_path/"b", "identity", identity_distance, nested=False, keep=lambda q: q["trajectory_id"] != 36)
+    from summarize_small_validation import load_job
+    ja, jb = load_job(a), load_job(b)
+    assert ladder.identity_agree(ja, ja) == [] and len(ladder.identity_agree(ja, jb)) == 4*len(STARTS)
 
 
 def test_cli_writes_both_files(tmp_path):
@@ -260,6 +330,10 @@ def test_ladder_identity_lines_mirror_the_training_lines():
         assert f"python tools/summarize_ladder.py --results {root} --output {root}/score-van_der_pol-double_well" in lines
     counts = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,))) for t in jobs.SCALE_TIERS}
     assert counts == {"1m": 13, "3m": 11, "10m": 11, "30m": 11}     # 运行包 §4 的 grep -c（原 8、1m 10；加 2 条 identity、1 条主分数）
+    one = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,), scenes=(s,)))
+           for t in jobs.SCALE_TIERS for s in ("van_der_pol", "double_well")}
+    assert one == {"1m": 8, "3m": 7, "10m": 7, "30m": 7}           # 单场景（Codex LSCORE1 F4：1m 是 8 条）
+    assert sum(l.startswith("python ") for l in jobs.job_lines("scale-identity", scales=jobs.SCALE_TIERS, scenes=("double_well",))) == 5
 
 
 def test_data_amount_control_has_identity_and_score():
@@ -289,3 +363,32 @@ def test_scale_identity_stage(tmp_path):
             jobs.job_lines("scale-identity", **kwargs)
     with pytest.raises(SystemExit):
         jobs.main(["--stage", "scale-identity"])
+
+
+def test_interrupted_identity_is_rerun_not_resumed(tmp_path, monkeypatch):
+    """Codex LSCORE1 F2：identity 写了 job.json 后中断，run_jobs 不改写成 resume（档位下入口不收），在 -resume1 重新 run。"""
+    import run_jobs
+    import importlib.util
+    line = next(l for l in jobs.job_lines("scale-ladder", scales=("1m",), scenes=("double_well",)) if "--condition identity" in l)
+    work = tmp_path/"work"/"full-model"/"po-jepa-full"
+    work.mkdir(parents=True)
+    out = work/shlex.split(line)[shlex.split(line).index("--output")+1]
+    (out/"run"/"job").mkdir(parents=True)
+    (out/"run"/"job"/"job.json").write_text("{}")                     # 开始过、没完成
+    cmd, note = run_jobs.prepare(line, work)
+    argv = shlex.split(cmd)
+    assert argv[2] == "run" and "--resume-from" not in argv and arg(argv, "--output").endswith("/identity-resume1"), note
+    spec = importlib.util.spec_from_file_location("run_lscore", ROOT/"run.py")
+    entry = importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+    seen = []
+    monkeypatch.setattr(entry.subprocess, "run", lambda command, **kw: seen.append(command) or type("R", (), {"returncode": 0})())
+    monkeypatch.chdir(work)
+    Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
+    for name in ("PO_JEPA_SCALE", "PO_JEPA_BOUNDED_EXPANSION"):
+        monkeypatch.delenv(name, raising=False)
+    assert entry.main(argv[2:]) == 0 and len(seen) == 1
+    # 训练条件照旧续训
+    train = next(l for l in jobs.job_lines("scale-ladder", scales=("1m",), scenes=("double_well",)) if "--condition po_jepa_full" in l)
+    tout = work/arg(shlex.split(train), "--output")
+    (tout/"run"/"job").mkdir(parents=True); (tout/"run"/"job"/"job.json").write_text("{}")
+    assert shlex.split(run_jobs.prepare(train, work)[0])[2] == "resume"

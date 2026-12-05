@@ -16,12 +16,18 @@
 
 准入（任何一项不过，这一格不出分数，原因写进 problems；不拿部分窗口凑分数）：
 - 任务完成（job.json、report.json、COMPLETE.json；续训目录 -resume1… 一并找）；不是 equal_step 这类别的任务；
-- 任务身份对：job.json 的条件、种子和所在目录一致；同一结果根里所有任务的数据集、步数预算、变体相同，变体标签和结果根目录名一致
-  （数据量对照的结果根多一个 -n<条数> 后缀）；
+- 任务身份对：job.json 的条件、种子和所在目录一致，registration.json 的条件和每条评测行的条件、种子和任务一致；
+  数据集是阶梯的 2000 条（结果根带 -n<条数> 后缀时是那个条数）、步数预算 20000；变体标签和结果根目录名一致；
+  所选的完成尝试里没有 FAILED.json（LSCORE-fix1，Codex LSCORE1 F1）；
+- 登记的评测查询正好是正式评测的固定查询集（evaluation.build_index 对这个数据集给出的：全部测试轨迹、登记起点、六个时长、
+  三种网格和网格对），不是它的子集或别的轨迹（F1）；
 - 评测行完整：行键正好等于登记的查询、没有重复、没有失败行、值全部有限（summarize_small_validation.row_problems）；
 - 条件和 identity 登记的评测查询完全相同，每个 W_T 非空；W_T 里每个窗口两边读的是同一份特征（行的 source.actual_manifest_sha256 相同）；
+- 主指标每行都在、是有限非负实数，identity 的窗口平均严格大于 0，算出的 gain 和分数有限（F3；不补 epsilon、不跳窗口）；
 - identity：每个 (结果根, 场景) 至少一条完成的 identity；有几条（几个种子）时，W_T 上的距离必须逐窗口相等，否则这个场景不出分数。
-另核（只报，不挡分数）：同一场景不同结果根的 identity 在共同窗口上逐窗口相等（identity 不依赖档位；不等说明特征或评测代码变了）。
+另核（只报，不挡分数）：同一场景不同结果根的 identity 主分数窗口集合相同、逐窗口距离相等（identity 不依赖档位；不等说明特征或评测
+代码变了）。8000 条和 2000 条的特征 manifest 本来就不同（encode_v7.py reuse 重写 manifest），所以跨根只比距离不比 manifest。
+只出各结果根的分数和根内比较；数据量对照的 Δ_data = 分数(8000) − 分数(2000) 由读表的人相减（同一表里两行）。
 没完成的任务列在 missing（训练还在跑、发散留下 FAILED.json 的都在这里），不算 problems。
 
 输出 <目录>/ladder_score.json 和 LADDER_SCORE.md。退出码 0（汇总不挡后面的命令）；问题数打印在最后一行。
@@ -35,11 +41,17 @@ import sys
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS.parent/"src"))
 import summarize_small_validation as sv  # noqa: E402
+from po_jepa import datasets  # noqa: E402   纯 Python（不导入 torch），只用来算正式测试查询集
 
 SCORE_TIMES = (1., 2., 4., 8.)
 SCORE_GRID = 16
 SCORE_METRIC = "future_jepa_distance"
+LADDER_BUDGET = dict(n=2000, updates=20000)       # 阶梯的数据集条数和步数（make_small_validation_jobs.SCALE_TRAINING，测试核对）
+# 正式评测矩阵（runtime.evaluation 的 TIMES、TRAIN_TIMES 和 build_index，测试核对两边相同）
+EVAL_TIMES = (1., 2., 3., 4., 8., 12.)
+EVAL_TRAIN_TIMES = (1., 2., 4., 8.)
 TIE_POINTS = 2.0
 REFERENCE = "identity"
 COMPARISONS = (("po_jepa_full", "matched_transformer"), ("po_jepa_no_consistency", "po_jepa_full"))
@@ -55,6 +67,45 @@ DATA_SUFFIX = re.compile(r"-n(\d+)$")
 
 def _fmean(xs):
     return math.fsum(xs)/len(xs)
+
+
+def _stratum(duration, grid):
+    unseen = duration not in EVAL_TRAIN_TIMES
+    if grid == 12:
+        return "joint_heldout" if unseen else "grid_heldout"
+    return "time_heldout" if unseen else "id"
+
+
+def formal_keys(dataset_tag) -> set:
+    """数据集 <场景>-<条数> 的正式评测查询键（和 evaluation.build_index 相同的集合，键格式同 summarize_small_validation._key）。"""
+    scene, _, count = dataset_tag.rpartition("-")
+    spec = datasets.DatasetSpec(scene, int(count))
+    single = [(t, g, "point") for t in EVAL_TIMES for g in (16, 8, 12) if g != 8 or t in EVAL_TRAIN_TIMES]
+    pairs = [(t, g, "pair") for t in EVAL_TIMES for g in (8, 12)]
+    return {(kind, tid, start, float(t), g, _stratum(t, g)) for tid in spec.split_range("test")
+            for start in datasets.test_start_ticks(tid, spec) for t, g, kind in single+pairs}
+
+
+def identity_problems(j, condition, seed) -> list:
+    """registration.json 的条件、每条评测行的条件和种子和任务一致（F1）。"""
+    out = []
+    folder = Path(j["folder"])
+    try:
+        reg = json.loads((folder/"evaluation"/condition/"registration.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        reg = {}
+    if reg.get("condition") != condition:
+        out.append(f"registration.json 的条件 {reg.get('condition')} 不是 {condition}")
+    wrong = [k for k, r in j["rows"].items() if r.get("condition") != condition or r.get("seed") != seed]
+    if wrong:
+        out.append(f"{len(wrong)} 条评测行的条件或种子和任务不同")
+    if any(True for _ in folder.rglob("FAILED.json")):
+        out.append("所选的完成尝试里有 FAILED.json（完成和失败记录冲突）")
+    return out
+
+
+def _valid_distance(x) -> bool:
+    return type(x) in (int, float) and math.isfinite(x) and x >= 0
 
 
 def score_keys(job) -> dict:
@@ -79,6 +130,13 @@ def gain_problems(job, identity) -> list:
         differ = [k for k in keys if _manifest(job["rows"][k]) is None or _manifest(job["rows"][k]) != _manifest(identity["rows"][k])]
         if differ:
             out.append(f"T={t:g} 有 {len(differ)} 个窗口和 identity 读的不是同一份特征（source.actual_manifest_sha256）")
+        # F3：主指标在、有限、非负；identity 的平均严格大于 0（不补 epsilon、不跳窗口）
+        for name, x in (("条件", job), ("identity", identity)):
+            bad = [k for k in keys if not _valid_distance(x["rows"][k]["values"].get(SCORE_METRIC))]
+            if bad:
+                out.append(f"T={t:g} 有 {len(bad)} 个窗口{name}的 {SCORE_METRIC} 缺失或不是有限非负数")
+        if not any("缺失或不是" in o for o in out) and not _fmean([identity["rows"][k]["values"][SCORE_METRIC] for k in keys]) > 0:
+            out.append(f"T={t:g} identity 的平均距离不大于 0，增益没有定义")
     return out
 
 
@@ -103,9 +161,11 @@ def call(difference, a, b) -> str:
 
 
 def identity_agree(a, b) -> list:
-    """两份 identity 在共同的主分数窗口上逐窗口比较距离；返回不等的键。"""
-    common = set().union(*score_keys(a).values()) & set().union(*score_keys(b).values())
-    return sorted(k for k in common if a["rows"][k]["values"][SCORE_METRIC] != b["rows"][k]["values"][SCORE_METRIC])
+    """两份 identity 的主分数窗口：键集合不同时，多出或缺少的键都算不等（F5）；相同时逐窗口比较距离。返回不等的键。"""
+    ka, kb = set().union(*score_keys(a).values()), set().union(*score_keys(b).values())
+    if ka != kb or not ka:
+        return sorted(ka ^ kb) or ["no score windows"]
+    return sorted(k for k in ka if a["rows"][k]["values"].get(SCORE_METRIC) != b["rows"][k]["values"].get(SCORE_METRIC))
 
 
 def _conditions(seed_dir):
@@ -146,6 +206,21 @@ def root_summary(root, problems, missing) -> dict:
                     bad.append(f"job.json 的数据集 {job.get('dataset')} 不是场景 {scene_dir.name}")
                 if sv.variant_label(sv.variant_of(job)) != expected_variant:
                     bad.append(f"变体 {sv.variant_label(sv.variant_of(job))} 和结果根 {label} 不符")
+                n = int(DATA_SUFFIX.search(label).group(1)) if DATA_SUFFIX.search(label) else LADDER_BUDGET["n"]
+                if job.get("dataset") != f"{scene_dir.name}-{n}":
+                    bad.append(f"数据集 {job.get('dataset')} 不是阶梯的 {scene_dir.name}-{n}")
+                if job.get("updates") != LADDER_BUDGET["updates"]:
+                    bad.append(f"步数预算 {job.get('updates')} 不是阶梯的 {LADDER_BUDGET['updates']}")
+                if not bad:
+                    bad += identity_problems(j, c, where["seed"])
+                    try:
+                        formal = formal_keys(job["dataset"])
+                    except ValueError as error:
+                        bad.append(f"数据集 {job['dataset']} 没有正式测试查询集：{error}")
+                    else:
+                        if set(j["expected_keys"] or ()) != formal:
+                            bad.append(f"登记的评测查询不是正式评测的固定查询集（登记 {len(set(j['expected_keys'] or ()))}，"
+                                       f"正式 {len(formal)}，不在正式集里的 {len(set(j['expected_keys'] or ()) - formal)}）")
                 if bad:
                     problems.append(f"{label}/{scene_dir.name}/{seed_dir.name}/{c}（{folder}）不进主分数：{'；'.join(bad)}")
                     continue
@@ -181,6 +256,8 @@ def root_summary(root, problems, missing) -> dict:
                 problems.append(f"{label}/{scene}/seed{seed}/{c} 不进主分数：{'；'.join(bad)}")
                 continue
             per_time = gains(j, identity)
+            if not all(math.isfinite(v["gain"]) for v in per_time.values()) or not math.isfinite(score(per_time)):
+                problems.append(f"{label}/{scene}/seed{seed}/{c} 不进主分数：增益或分数不是有限数"); continue
             entry["cells"].setdefault(str(seed), {})[c] = dict(score=score(per_time), gain_by_duration=per_time, folder=j["folder"],
                                                               completed_updates=(j["report"].get("training") or {}).get("completed_updates"))
         for seed, cells in entry["cells"].items():
@@ -215,7 +292,7 @@ def summarize(roots) -> dict:
             differ = identity_agree(first, other)
             checks.append(dict(scene=scene, a=refs[0][0], b=label, equal=not differ, differing_windows=len(differ)))
             if differ:
-                problems.append(f"{scene}：{refs[0][0]} 和 {label} 的 identity 有 {len(differ)} 个主分数窗口距离不同"
+                problems.append(f"{scene}：{refs[0][0]} 和 {label} 的 identity 有 {len(differ)} 个主分数窗口不同（窗口集合或距离）"
                                 "（identity 不依赖档位，应逐窗口相同；查特征和评测代码）")
     return dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
                 score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
