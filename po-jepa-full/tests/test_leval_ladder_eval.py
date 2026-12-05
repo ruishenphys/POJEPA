@@ -499,10 +499,11 @@ def test_cross_version_reads_a_ladder_painter_job(vdp_cache, vdp_truth, real, en
     assert r["cross_version"]["source_files_sha256"] and r["registration_sha256"] is None
     check = r["evaluation_check"]
     assert check["compared"] == check["windows"] == 80 and check["agrees"], check
-    # Codex LEVAL1 P3: the claim is bitwise, not "within the 1e-5 tolerance" of evaluation_check
-    assert check["max_abs_future_difference"] == 0., check
-    # the PO-JEPA feed observation: canonical and main give the same prediction on every window (one Phi call each,
-    # the T/2 boundary on an integration step end), so the AUDIT1 #1 difference is exactly zero for this model
-    assert all(x["values"]["error:canonical"] == x["values"]["error:main"] for x in r["rows"])
-    assert r["overall"]["gain_delta:canonical"] == 0.
+    # Codex LEVAL1 P3: tighter than the 1e-5 tolerance of evaluation_check. Not bitwise: the old writer and the new
+    # reader are two processes on different code; runs gave 0 and 1.1e-8 (float32 roundoff of a ~0.5 distance)
+    assert check["max_abs_future_difference"] <= 1e-6, check
+    # the PO-JEPA feed observation: canonical and main give the same prediction on every window up to roundoff (one
+    # full-model call each, the T/2 boundary on an integration step end), so the AUDIT1 #1 difference is ~0 here
+    assert max(abs(x["values"]["error:canonical"]-x["values"]["error:main"]) for x in r["rows"]) <= 1e-6
+    assert abs(r["overall"]["gain_delta:canonical"]) <= 1e-6
     assert set(r["rows"][0]["values"]) >= {"error:negate", "error:canonical"}

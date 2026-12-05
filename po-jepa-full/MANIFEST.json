@@ -186,7 +186,7 @@
     "tests/test_geometry.py": "3c28b11262ce03804678e5822113365bd3aa83db12f54eea8077af1cd2369897",
     "tests/test_inv_readout_inverse.py": "260260268c056c5d66b0d86135fd6797f605c9652dc68e806e51c8bf6ff3880d",
     "tests/test_ledger_integrity.py": "3331f306fe6ea9141bc6642c1d405c95c730eef34e250f984206bb2499f5b61a",
-    "tests/test_leval_ladder_eval.py": "5a0f93aa8ad4a221071f331106c45709f4557197ea93bfcc525171bcefa97902",
+    "tests/test_leval_ladder_eval.py": "88f44c8ffbbc92bbecc9962ecbffd3c7f43368cc64b22c723ab6112151718315",
     "tests/test_losses.py": "96e3105abcf4d417e30ca5cd4fb21c026db3bd709da7f83d3b74790e0ff849aa",
     "tests/test_main_table.py": "46c9af3ae2b7ce91b0f20c91ff7a4f78f5acde613bc8b63d3a5c49f32ad56ee0",
     "tests/test_metrics.py": "959e324b1d16818705fe03fe47b3e0153638300f2587878b5f7bdef09f8fe8e0",
