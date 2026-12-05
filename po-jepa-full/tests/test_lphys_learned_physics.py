@@ -574,7 +574,9 @@ def test_bump_by_hand(tmp_path, monkeypatch):
     windows = [(tid, s) for tid in range(36, 40) for s in (0, 5)]
     rng = np.random.default_rng(3)
     ident = {(tid, s, t, g): 1.+.1*t+rng.random() for tid, s in windows for g, t in set(cells)}
-    model = {k: v*(.5 if k[2] != 3. else .8)*(1.2 if k[3] == 12 else 1.) for k, v in ident.items()}
+    # unequal neighbours (0.4 at T = 2, 0.6 at T = 4; 0.45 at grid 8) so that the geometric mean matters
+    factor = lambda t, g: {2.: .4, 3.: .8, 4.: .6}.get(t, .5) if g == 16 else .45 if g == 8 else .6
+    model = {k: v*factor(k[2], k[3]) for k, v in ident.items()}
     job = _job(tmp_path); _stored_rows(job, "po_jepa_full", model)
     id_job = tmp_path/"identity"; (id_job/"run"/"job").mkdir(parents=True)
     (id_job/"run"/"job"/"job.json").write_text(json.dumps(dict(seed=1703, updates=10000, dataset=VDP.tag, condition="identity")))
@@ -583,12 +585,14 @@ def test_bump_by_hand(tmp_path, monkeypatch):
     r = json.loads((tmp_path/"b.json").read_text())
     e = lambda g, t: np.mean([model[(w[0], w[1], t, g)] for w in windows])/np.mean([ident[(w[0], w[1], t, g)] for w in windows])
     b = r["bumps"]
-    assert b["T3_grid16"]["b"] == pytest.approx(e(16, 3.)/math.sqrt(e(16, 2.)*e(16, 4.))) == pytest.approx(1.6)
+    assert b["T3_grid16"]["b"] == pytest.approx(e(16, 3.)/math.sqrt(e(16, 2.)*e(16, 4.))) == pytest.approx(.8/math.sqrt(.24))
     assert b["T3_grid16"]["verdict"] == "fail" and b["T3_grid16"]["windows"] == 8 and b["T3_grid16"]["trajectories"] == 4
     for t in (1, 2, 4, 8):
-        assert b[f"grid12_T{t}"]["b"] == pytest.approx(1.2) and b[f"grid12_T{t}"]["verdict"] == "fail"
+        low16 = {2.: .4, 4.: .6}.get(float(t), .5)
+        assert b[f"grid12_T{t}"]["b"] == pytest.approx(.6/math.sqrt(.45*low16)) and b[f"grid12_T{t}"]["verdict"] == "fail"
+        assert b[f"grid12_T{t}"]["e"] == pytest.approx([.6, .45, low16])
     lo, hi = b["T3_grid16"]["ci95"]
-    assert lo <= 1.6 <= hi
+    assert lo <= .8/math.sqrt(.24) <= hi
     assert os.environ.get("PO_JEPA_SEED") is None or os.environ["PO_JEPA_SEED"] == "1703"
     # no bump when the held-out cells are where their neighbours put them
     flat = tmp_path/"flat"; flat.mkdir()

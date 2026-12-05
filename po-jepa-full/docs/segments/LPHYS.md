@@ -60,4 +60,6 @@
 
 ## 5. 验证
 
-见交接 `交接/2026-12-05_learned-physics-eval.md`（测试、故意改坏、Codex 审核、全量回归）。
+- 新测试 `tests/test_lphys_learned_physics.py` 27 项，全部手算或照仿真器代码逐式写出对照；改动到的旧测试 `tests/test_leval_ladder_eval.py` 同步加最近邻行。
+- 故意改坏 15 处，15/15 被测出：B 反演控制不倒序、不取负、反演 surprise 对终帧算、理想反演从起点仿真、间隙比除以运动量；C 夹心方差影响函数减半、变体积分少一个子步、模型拟合用探针真值终帧；D 越井不带滞回、长时集忽略 `--long-variant`；E 凸起比用算术平均、插值对照从起始帧取；最近邻动作项不除以 T；F 差值符号反了；G 基准增益除以原分辨率 identity。
+- Codex 审核、全量回归结果见交接 `交接/2026-12-05_learned-physics-eval.md`。
