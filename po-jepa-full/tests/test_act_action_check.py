@@ -149,6 +149,14 @@ class ReadsStructure(torch.nn.Module):
         return out.float()
 
 
+class CountsSegments(torch.nn.Module):
+    """Moves channel 2 by 0.1 per action segment: a prediction that depends on the segmentation, in the probe's channels."""
+    def forward(self, raw, controls, duration, grid):
+        out = raw.double().clone()
+        out[..., 2] += .1*int(controls.n_segments[0])
+        return out.float()
+
+
 def stub_probe(z):
     """A 'probe' with a formula that is easy to redo by hand: token mean of raw channels 2 and 3, times 10."""
     return z.double().mean(1)[:, 2:4].cpu().numpy()*10.
@@ -328,12 +336,13 @@ def test_feature_and_readout_values_by_hand():
         assert v[f"error:{m}"] == pytest.approx(_d(preds[m], target), rel=1e-5)
     for m in ("swap", "zero", "main"):
         assert v[f"shift:{m}"] == pytest.approx(_d(preds[m], preds["real"]), rel=1e-5)
-    read = dict(real=[1., 2.], swap=[4., 6.], zero=[1., 1.])
+    read = dict(real=[1., 2.], swap=[4., 6.], zero=[1., 1.], main=[3., 6.])
     truth = dict(real=[0., 2.], swap=[3., 2.], zero=[0., 0.])
     r = action_check.readout_values(read, [0., 2.5], [-3., -2.], truth)
     assert set(r) == {*action_check.TRUTH_KEYS, *action_check.READOUT_KEYS}
     assert r["motion"] == 5. and r["floor"] == .5
     assert (r["readout:real"], r["readout:swap"], r["readout:zero"]) == (1., math.hypot(4, 4), math.hypot(1, 1))
+    assert r["readout:main"] == 5.                                  # main is read against the real end state: (3, 4)
     # swap: true effect (3, 0), predicted (3, 4); zero: true (0, -2), predicted (0, -1)
     assert (r["cf_true:swap"], r["cf_pred:swap"], r["cf_error:swap"], r["cf_inner:swap"]) == (3., 5., 4., 9.)
     assert (r["cf_true:zero"], r["cf_pred:zero"], r["cf_error:zero"], r["cf_inner:zero"]) == (2., 1., 1., 2.)
@@ -383,6 +392,14 @@ def test_model_window_against_numpy(active):
     s = action_check.model_window(ReadsStructure(), loss, w, controls, np.array([0., 0.]), truth, stub_probe)
     assert s["shift:swap"] == 0. and s["shift:zero"] == 0. and s["error:swap"] == s["error:real"] and s["cf_pred:swap"] == 0.
     assert s["shift:main"] > 0.
+    # readout:main reads the main prediction itself (own segmentation), not the real one (common segmentation)
+    c = action_check.model_window(CountsSegments(), loss, w, controls, np.array([0., 0.]), truth, stub_probe)
+    n_main, n_real = int(controls["main"].n_segments[0]), int(controls["real"].n_segments[0])
+    assert n_main != n_real
+    for m, n in (("main", n_main), ("real", n_real)):
+        p = zz.copy(); p[:, 2] += .1*n
+        assert c[f"readout:{m}"] == pytest.approx(np.linalg.norm(p.mean(0)[2:4]*10.-truth["real"]), rel=1e-6)
+    assert abs(c["readout:main"]-c["readout:real"]) > 1e-3
     with pytest.raises(ValueError):
         action_check.finite(dict(a=float("nan")))
 
@@ -410,18 +427,18 @@ def test_cluster_se_by_hand():
 def test_summarize_by_hand():
     rows = [_row(1, 1., False, **{"identity": .4, "error:real": .2, "error:swap": .3, "error:zero": .2, "shift:swap": .1,
                                  "error:main": .25, "shift:main": .04,
-                                 "floor": 1., "readout:real": 3., "readout:swap": 5., "motion": 10.,
+                                 "floor": 1., "readout:real": 3., "readout:swap": 5., "readout:main": 2., "motion": 10.,
                                  "cf_true:swap": 4., "cf_pred:swap": 2., "cf_error:swap": 2., "cf_inner:swap": 8., "own:swap": 1.}),
             _row(1, 1., False, **{"identity": .6, "error:real": .4, "error:swap": .4, "error:zero": .5, "shift:swap": .3,
                                  "error:main": .35, "shift:main": .06,
-                                 "floor": 2., "readout:real": 4., "readout:swap": 4., "motion": 20.,
+                                 "floor": 2., "readout:real": 4., "readout:swap": 4., "readout:main": 1., "motion": 20.,
                                  "cf_true:swap": 3., "cf_pred:swap": 3., "cf_error:swap": 0., "cf_inner:swap": 9., "own:swap": 2.}),
             _row(2, 1., False, **{"identity": .5, "error:real": .3, "error:swap": .6, "error:zero": .3, "shift:swap": .2,
                                  "error:main": .3,
-                                 "floor": 2., "readout:real": 0., "readout:swap": 12., "motion": 0.,
+                                 "floor": 2., "readout:real": 0., "readout:swap": 12., "readout:main": 3., "motion": 0.,
                                  "cf_true:swap": 12., "cf_pred:swap": 0., "cf_error:swap": 12., "cf_inner:swap": 0., "own:swap": 12.}),
             _row(3, 1., True, **{"identity": .5, "error:real": .1, "error:swap": .1, "error:zero": .1, "error:main": .1,
-                                "floor": 7., "readout:real": 5., "readout:swap": 5., "motion": 30.})]
+                                "floor": 7., "readout:real": 5., "readout:swap": 5., "readout:main": 6., "motion": 30.})]
     s = action_check.summarize(rows)
     assert (s["windows"], s["trajectories"], s["moved:swap"], s["moved:zero"]) == (4, 3, 3, 4)
     assert s["identity"] == pytest.approx(.5) and s["error:real"] == pytest.approx(.25) and s["error:swap"] == pytest.approx(.35)
@@ -437,6 +454,7 @@ def test_summarize_by_hand():
     # the probe floor on the windows that enter the response (Codex ACT1 P1): the unmoved window's 7 is not in it
     assert s["floor_rms_moved:swap"] == pytest.approx(math.sqrt(9/3)) and s["floor_rms_moved:zero"] == pytest.approx(math.sqrt(58/4))
     assert s["readout_mean:real"] == pytest.approx(3.) and s["readout_rms:real"] == pytest.approx(math.sqrt(50/4))
+    assert s["readout_mean:main"] == pytest.approx(3.) and s["readout_rms:main"] == pytest.approx(math.sqrt(50/4))
     assert s["motion_mean"] == pytest.approx(15.) and s["motion_rms"] == pytest.approx(math.sqrt(1400/4))
     assert s["motion_rms_moved:swap"] == pytest.approx(math.sqrt(500/3))
     assert s["cf_true_mean:swap"] == pytest.approx(19/3) and s["cf_true_rms:swap"] == pytest.approx(math.sqrt(169/3))
@@ -449,7 +467,7 @@ def test_summarize_by_hand():
     assert counted["segments_mean:main"] == 3.5 and counted["segments_mean:common"] == 7. and counted["delta:swap"] == s["delta:swap"]
     no_probe = action_check.summarize([dict(r, values={k: r["values"][k] for k in (*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS)})
                                        for r in rows])
-    assert "readout_rms:real" not in no_probe and "response_gain:swap" not in no_probe and "floor_rms_moved:swap" not in no_probe
+    assert "readout_rms:real" not in no_probe and "readout_mean:main" not in no_probe and "response_gain:swap" not in no_probe and "floor_rms_moved:swap" not in no_probe
     assert no_probe["delta:swap"] == s["delta:swap"] and no_probe["cf_true_rms:swap"] == s["cf_true_rms:swap"]
     assert no_probe["motion_rms_moved:swap"] == s["motion_rms_moved:swap"]
     groups = action_check.report_groups(rows)
