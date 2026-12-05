@@ -243,3 +243,24 @@ python tools/run_jobs.py jobs-painter-only-$T.txt --gpus 0,1 --per-gpu N    # N 
 ```
 
 A `painter_only` training costs somewhat less than the tier's `po_jepa_full` (no latent dynamics, no consistency branches) *(est.)*. The summary `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>/summary-<scenes>-painter-only/` pairs `po_jepa_full − painter_only` and `po_jepa_no_consistency − painter_only` next to the ladder's comparisons. It also lists "预登记 SHA 不一致" (different preregistration) between these lines and the ladder lines, because the code changed between them. That warning alone does not make a comparison valid or invalid: for every pair whose preregistrations differ, the summary checks that only the source and delivery-manifest digests differ (query sequence, configs, tier, dataset, budget, seed and early stopping must match key by key), that the frozen cache identity, the evaluation query list and the full set of evaluated windows are the same, and that every window (and its swapped-action donor) has the same trajectory manifest. Its table "跨版本配对的兼容性核对" shows the result and the source files that differ. Pairs that fail ("不通过") or cannot be checked ("未核实") are still listed per seed but are left out of the across-seed means, and are listed under "核对未通过". Send back with step 6, adding `logs-addon/jobs-painter-only-<tier>` and the job file.
+
+## 10. Segment-truth arm (only when Jerry sends it)
+
+Decided 2026-12-05 (AUDIT1 #9). The paper claims that predicting in steps (several short segments, each restarted from the previous prediction) is better than one direct prediction. The ladder trains only the direct prediction against the truth; the segmented chain is only asked to agree with it (the consistency term). This arm adds one loss term that also asks the end of the segmented chain to match the truth:
+
+- total loss = the ladder's loss + `w(s) · β · L_JEPA(end of the segmented chain, truth)`, with the same distance as the JEPA term, the same consistency warm-up `w(s)`, and the segmented chain the consistency branch already computes (2^k segments of length T/2^k; no extra forward pass). Intermediate segment ends are not supervised (the training batch holds only the end frame).
+- `po_jepa_full` only; every other switch, the calibration file and the trajectories are the tier's ladder line. Results go to their own folders, `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-st<β>/`.
+- First at tier `1m`: β = 0.5, 1, 2 on `van_der_pol` and `double_well`, seed 1703 (6 trainings). β = 1 (after the warm-up, the chain's end and the direct prediction get the same distance and the same coefficient) is the main setting; 0.5 and 2 show the sensitivity. Later, at the final candidate tier, β = 1 only.
+
+Run on the machine that ran this tier of the ladder for these scenes, after its ladder trainings have finished (the lines read its calibration file, and the evaluation and comparison lines read its `po_jepa_full`):
+
+```bash
+cd $WORK/full-model/po-jepa-full
+git pull                                     # to the commit Jerry sends; no job of this clone may still be running or resuming
+T=1m                                         # or the tier Jerry names, then add --betas 1
+python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales $T --scenes <scene(s) this machine ran> > jobs-segment-truth-$T.txt
+grep -c '^python' jobs-segment-truth-$T.txt  # per scene at the default betas: 3 trainings + 4 chain evaluations; + 3 summaries + 1 comparison
+python tools/run_jobs.py jobs-segment-truth-$T.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+The file has three sections: `S<tier>-ST` trains (each about the cost of the tier's `po_jepa_full` *(est.: the term reuses the consistency branch's forward pass)*); `S<tier>-STC` evaluates, on the main test windows, the segmented chain the training supervises (`tools/segment_chain_eval.py`, every k, plus the direct prediction and the one-cycle rollout) for the ladder's `po_jepa_full` (read across versions, `--cross-version`) and for each β (evaluation only, about as many model calls per window as the main evaluation's rollout and a bit more *(est.)*); `S<tier>-STE` writes one summary per β and the paired comparison `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-st-compare/summary-<scenes>/SUMMARY.md`. The comparison first checks that each β run and the ladder's run are the same experiment except β (variant, query sequence, model seed, parameter match, tier config, initial weights, λ_t, λ_s, σ_z, the data source of every test window) and that the evaluations are complete; it refuses otherwise and says what differs. Their preregistration hashes differ by design (β is in the preregistration, and the ladder ran on an older commit). Send back with step 6 (the `-st*` and `-st-compare` folders are already under `results-scale-ladder`), adding `logs-addon/jobs-segment-truth-<tier>` and the job file.
