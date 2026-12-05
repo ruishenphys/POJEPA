@@ -410,7 +410,17 @@ def consistency_gradient_norms(model: POJEPA, batch: TrainingBatch, *, loss_conf
     不更新参数、不写 optimizer；仅用于训练前在初始化状态下标定 lambda_t/lambda_s。
     S28b：step 是这批在查询序列里的序号（= train_step 的 completed_steps）；多段切分时必须给，用来抽和训练同一串 k。
     """
-    parameters = [p for _, p in _parameters(model)]
+    return consistency_gradients(model, batch, loss_config=loss_config, step=step)[0]
+
+def consistency_gradients(model: POJEPA, batch: TrainingBatch, *, loss_config: LossConfig,
+                          step: int | None = None) -> tuple[dict, tuple[str, ...], dict]:
+    """MON：consistency_gradient_norms 的本体，另把三项各自的逐参数梯度交回，供训练监测按参数分组（runtime/monitors.py）。
+
+    返回 (范数字典, 参数名, {"jepa"/"time"/"space": 与参数名同序的梯度元组，未用到的参数为 None})；
+    范数字典和以前逐位相同（同一段代码）。梯度已脱离计算图，不进 .grad、不改参数和优化器。
+    """
+    named = _parameters(model)
+    parameters = [p for _, p in named]
     _batch(batch, model)
     temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
                                       config=loss_config, step=step, sample_ids=batch.sample_ids)
@@ -419,10 +429,12 @@ def consistency_gradient_norms(model: POJEPA, batch: TrainingBatch, *, loss_conf
     spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
     space = spatial_consistency_loss(spatial, config=loss_config).mean
     result = dict(jepa=jepa.item(), time=time.item(), space=space.item())
+    gradients = {}
     for name, loss in (("jepa", jepa), ("time", time), ("space", space)):
         grads = torch.autograd.grad(loss, parameters, retain_graph=name != "space", allow_unused=True)
         result["grad_"+name] = math.sqrt(sum(float(g.double().square().sum()) for g in grads if g is not None))
-    return result
+        gradients[name] = grads
+    return result, tuple(n for n, _ in named), gradients
 
 def _native_config(value):
     """配置持久化为原生快照；合法Real按实际消费float精度转换，不pickle配置类。"""
