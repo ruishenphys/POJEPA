@@ -724,7 +724,7 @@ def _markdown(s):
             traj = ", ".join(f"{w}/{n}" for w, n in zip(r["trajectories_full_better"], r["trajectories"]))
             lines.append(f"| {r['dataset']} | {r['updates']} | {r['comparison']} | {r['seeds']} | {_f(r['mean'])} | "
                          f"{_f(r['seed_std'])} | {r['seeds_full_better']}/{r['seeds']} | {traj} |")
-    cross = [c for c in s["comparisons"] if c["compatibility"]["status"] != "same_registration"]
+    cross = [c for c in s.get("comparisons") or [] if (c.get("compatibility") or {}).get("status", "same_registration") != "same_registration"]
     if cross:   # PO1 审核 P2-1：预登记不同的配对逐项核过的结果
         lines += ["", "## 跨版本配对的兼容性核对（预登记 SHA 不同的配对）", "",
                   "| 数据集 | 步数 | 种子 | 比较 | 结果 | 原因 | 不同的源码文件 | 不同的评测源码 |", "|---|---|---|---|---|---|---|---|"]
