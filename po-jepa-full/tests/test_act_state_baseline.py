@@ -688,7 +688,7 @@ def test_trial_path_with_limit(vdp_cache, fitted, active, tmp_path, monkeypatch,
                        "--probe", str(model/"probe"), "--output", str(tmp_path/"run.json"), "--device", "cpu"]) == 0
     text = capsys.readouterr().out
     assert "40 windows; screen: " in text and "stored main evaluation: not found, nothing compared" in text
-    assert "real, swap and zero are on the common segmentation (" in text and "the re-segmentation alone moves" in text
+    assert "real, swap, zero and negate are on the common segmentation (" in text and "the re-segmentation alone moves" in text
     truth, baseline, run = (json.loads((tmp_path/f"{n}.json").read_text()) for n in ("truth", "baseline", "run"))
     keys = [(w["trajectory_id"], w["start_tick"], w["duration_cycles"]) for w in truth["windows"]]
     assert len(keys) == 40 and {k[0] for k in keys} == {36, 37}
@@ -697,7 +697,7 @@ def test_trial_path_with_limit(vdp_cache, fitted, active, tmp_path, monkeypatch,
         assert report["truth_sha256"] == hashlib.sha256((tmp_path/"truth.json").read_bytes()).hexdigest()
     # the same simulator numbers and the same probe on both sides
     for a, b in zip(baseline["rows"], run["rows"]):
-        assert all(a["values"][k] == b["values"][k] for k in action_check.TRUTH_KEYS) and a["identical"] == b["identical"]
+        assert all(a["values"][k] == b["values"][k] for k in action_check.TRUTH_KEYS) and a["identical"] == {m: b["identical"][m] for m in action_check.ALTERNATIVES}
         assert a["values"]["floor"] == pytest.approx(b["values"]["floor"], rel=1e-6)
     assert run["probe"]["weight_sha256"] == baseline["probe"]["weight_sha256"]
     with pytest.raises(SystemExit, match="windows differ"):               # the full-split truth with a limited run
