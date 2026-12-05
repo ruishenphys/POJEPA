@@ -19,7 +19,7 @@ from test_act_action_check import (ReadsActions, _job, _loader, _tool, _val_prob
 from test_s25c_long_horizon import active, real  # noqa: F401
 
 T = (1., 2., 4., 8.)
-PROBE = dict(path="p", kind="mean", split="train", weight_sha256="w"*64, cv_r2=.9, cv_rmse=1., probe_json_sha256="j"*64,
+PROBE = dict(path="p", kind="mean", split="train", weight_sha256="a"*64, cv_r2=.9, cv_rmse=1., probe_json_sha256="b"*64,
              cache_identity=dict(encode_report_sha256="e"*64))
 
 
@@ -39,7 +39,7 @@ def _rows(identity, error, readout, floor, real=None, trajectories=(7, 8)):
 def _report(condition, rows, seed=None, updates=None, check=True, **extra):
     by_duration = {f"{t:g}": dict(windows=sum(r["duration_cycles"] == t for r in rows)) for t in T}
     r = dict(kind="action_check", dataset="van_der_pol-40", split="test", limit=None, units="px", condition=condition,
-             seed=seed, updates=updates, variant={}, truth_sha256="t"*64, probe=dict(PROBE), readout_note="note",
+             seed=seed, updates=updates, variant={}, truth_sha256="c"*64, probe=dict(PROBE), readout_note="note",
              overall=dict(relative_shift_main=0.), by_duration=by_duration, rows=rows,
              evaluation_check=None if condition.startswith("reference:") or check is None else dict(agrees=check))
     r.update(extra)
@@ -105,7 +105,7 @@ def test_scores_by_hand(tmp_path):
     assert f["physical_score"] == pytest.approx((.75+.875+.9+.95)/4)
     assert t["problems"] == []
     md = (tmp_path/"out"/"MAIN_TABLE.md").read_text()
-    assert "| 不动（复制起点帧） |" in md and "| 平均画面（训练集 LN 平均帧，不看输入） |" in md and "| 探针下限（读真实未来特征） |" in md
+    assert "| 不动（复制起点帧） |" in md and "| 平均画面（训练集 LN 平均帧，不看输入） |" in md and "| 探针读真实未来帧（参照，不是下界） |" in md
     assert "| po_jepa_full @10000 | 1703,1704 | 42.5 | 0.0 | 50.0 | 50.0 | 20.0 | 50.0 | 25.0 |" in md
     with pytest.raises(SystemExit, match="not overwriting"):
         tool.main(["--inputs", str(inputs), "--output", str(tmp_path/"out")])
@@ -129,6 +129,35 @@ def test_physical_score_reads_main_not_real(tmp_path):
     assert "读出来自 real" in tool.markdown({"x": t})
 
 
+def test_duplicate_seed_is_refused(tmp_path):
+    """Codex MT1 P1: one seed found twice (e.g. a report and an archived copy) must not count twice."""
+    tool = _tool("main_table")
+    reports = [(tmp_path/"a", _model_report(1703)), (tmp_path/"b", _model_report(1704, scale=2.)),
+               (tmp_path/"copy", _model_report(1703)), (tmp_path/"i", _identity_report())]
+    with pytest.raises(SystemExit, match="more than one input for one seed"):
+        tool.build(reports)
+    other_updates = _model_report(1703); other_updates["updates"] = 20000        # another line: allowed
+    t = tool.build([reports[0], (tmp_path/"u", other_updates), reports[3]])["van_der_pol-40"]
+    assert [r["updates"] for r in t["rows"] if r["kind"] == "model"] == [10000, 20000]
+    mean = _report("reference:mean_frame", _rows(IDENTITY, IDENTITY, {t: (1., 1.) for t in T}, FLOOR))
+    with pytest.raises(SystemExit, match="more than one input for one seed"):
+        tool.build([reports[3], (tmp_path/"m1", mean), (tmp_path/"m2", copy.deepcopy(mean))])
+
+
+def test_zero_denominator_is_said(tmp_path):
+    """Codex MT1 P3: a zero copy-start readout gives no gain, is listed in problems and shown as 0 分母, no epsilon."""
+    tool = _tool("main_table")
+    ident = _identity_report()
+    for row in ident["rows"]:
+        if row["duration_cycles"] == 2.:
+            row["values"]["readout:main"] = 0.
+    t = tool.build([(tmp_path/"m", _model_report(1703)), (tmp_path/"i", ident)])["van_der_pol-40"]
+    model = t["rows"][1]
+    assert model["physical_gain"]["2"] is None and model["physical_score"] is None and model["physical_gain"]["1"] == pytest.approx(.5)
+    assert any("T=2" in p and "is 0" in p for p in t["problems"])
+    assert "0 分母" in tool.markdown({"x": t})
+
+
 def test_reference_names():
     tool = _tool("main_table")
     assert tool.reference_name("reference:dmd_noact_r256") == "线性外推（不看动作），秩 256"
@@ -150,8 +179,8 @@ def test_checks_and_flags(tmp_path):
     refuse(lambda r: r.update(split="validation"), "test-split")
     refuse(lambda r: r.update(limit=10), "trial")
     refuse(lambda r: r.update(probe=None), "without --probe")
-    refuse(lambda r: r["probe"].update(weight_sha256="x"*64), "probe")
-    refuse(lambda r: r.update(truth_sha256="x"*64), "truth file")
+    refuse(lambda r: r["probe"].update(weight_sha256="f"*64), "probe")
+    refuse(lambda r: r.update(truth_sha256="f"*64), "truth file")
     refuse(lambda r: r.update(units="field_l2"), "units")
     refuse(lambda r: r["rows"].pop(), "windows")
     refuse(lambda r: r["rows"][0].update(trajectory_id=99), "windows")
@@ -159,6 +188,14 @@ def test_checks_and_flags(tmp_path):
     refuse(lambda r: r["rows"][3]["values"].update(floor=r["rows"][3]["values"]["floor"]+1e-6), "probe floor")
     refuse(lambda r: r["by_duration"].pop("8"), "duration 8")
     refuse(lambda r: r.update(rows=r["rows"]+r["rows"][:1]), "repeated|windows")
+    # Codex MT1 P2: provenance must be present and a SHA-256, not just equal; the probe must be a train-split probe
+    for drop in ("truth_sha256",):
+        refuse(lambda r: r.pop(drop), "truth_sha256 is missing")
+    refuse(lambda r: r["probe"].pop("weight_sha256"), "weight_sha256 is missing")
+    refuse(lambda r: r["probe"].update(probe_json_sha256="B"*64), "probe_json_sha256 is missing or not")
+    refuse(lambda r: r.update(truth_sha256="c"*63), "not a SHA-256")
+    refuse(lambda r: r["probe"].update(split="validation"), "train-split probe")
+    refuse(lambda r: r["probe"].pop("split"), "train-split probe")
     for row in good[0][1]["rows"]:
         row["values"].pop("readout:real")
     flagged = tool.build(good)["van_der_pol-40"]                                   # readout:main alone is enough
