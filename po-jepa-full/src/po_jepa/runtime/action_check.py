@@ -16,28 +16,38 @@ Action modes, all for the same start frame z and the same real target z* (the fr
          validation: the next trajectory of datasets.validation_ids(), cyclic)
   zero   physical zero action over the whole window
   main   the executed actions exactly as evaluation.point_metrics passes them for future_jepa_distance
+  negate (LEVAL) every physical action value u -> -u of real, on real's segments (negate_controls; a value whose negation
+         leaves the physical bounds is refused, never clipped; tools/action_check.py truth counts them first)
+  canonical (LEVAL, AUDIT1 #1) the executed actions on the window's own segments WITHOUT the T/2 split: what a
+         matched_transformer is given in training (canonical_controls); main has one more boundary at T/2 unless the
+         window already switches there. gain_delta:canonical = gain:canonical - gain:main is the AUDIT1 #1 number
 Only the action VALUES differ between real, swap and zero: both paths are first cut at the union of the window's own
 segment boundaries and the donor's (`refine`), so the three have the same segments, times and segment count; a
 predictor that reads the segmentation but not the values gives exactly zero differences. (A donor has other segment
 boundaries than the window; passing its path as it is would change the segmentation together with the values, and a
 Transformer encodes each segment's start and end.) main keeps the window's own segmentation; it is there to be
 compared with the stored main evaluation, and shift:main = d(P_real, P_main) is what the re-segmentation alone does to
-the prediction. All four go through the same split at T/2 that evaluation.point_metrics applies.
+the prediction. real, swap, zero, negate and main go through the same split at T/2 that evaluation.point_metrics
+applies; canonical does not (that is its point).
+The sets: MODES / ALTERNATIVES / FEATURE_KEYS / TRUTH_KEYS / READOUT_KEYS are the three modes that
+tools/state_baseline.py also computes; CHECK_MODES (+ negate), CHECK_ALTERNATIVES and CHECK_*_KEYS are what
+tools/action_check.py run computes. The per-window and summary functions handle whichever modes they are given.
 d(P, Y) = losses.jepa_distance (per-token LayerNorm without affine, mean |.| over tokens and channels).
 
 Per window (keys of `values`):
   identity          d(z, z*)
-  error:<m>         d(P_m, z*), m in real, swap, zero, main    (error:main is future_jepa_distance)
-  shift:<m>         d(P_m, P_real), m in swap, zero, main      (how far the prediction itself moves)
+  error:<m>         d(P_m, z*), m in real, swap, zero, negate, main, canonical    (error:main is future_jepa_distance)
+  shift:<m>         d(P_m, P_real), m in swap, zero, negate, main, canonical      (how far the prediction itself moves)
 from the simulator truth y (state_readout.target units: pixels, or field L2), y_m = end state when the window's commanded
 actions are replaced by mode m from the same true start state (tools/probe_actions.counterfactual_end):
   motion            ||y_real - y_start||
-  cf_true:<m>       ||y_m - y_real||, m in swap, zero           (true size of the intervention)
+  cf_true:<m>       ||y_m - y_real||, m in swap, zero, negate   (true size of the intervention)
 and, with a state-readout probe R (runtime.state_readout, fitted on trajectories disjoint from the evaluated ones):
   floor             ||R(z*) - y_real||                          (probe error on the real target features)
-  readout:<m>       ||R(P_m) - y_real||, m in real, swap, zero, main   (error against what really happened; readout:main
-                    is the physical error of the very prediction the main evaluation scores, added 2026-12-05 for the main table)
-  own:<m>           ||R(P_m) - y_m||, m in swap, zero           (error against what that action would have produced)
+  readout:<m>       ||R(P_m) - y_real||, m in real, swap, zero, negate, main, canonical  (error against what really
+                    happened; readout:main is the physical error of the very prediction the main evaluation scores,
+                    added 2026-12-05 for the main table)
+  own:<m>           ||R(P_m) - y_m||, m in swap, zero, negate   (error against what that action would have produced)
   cf_pred:<m>       ||R(P_m) - R(P_real)||
   cf_error:<m>      ||(R(P_m) - R(P_real)) - (y_m - y_real)||
   cf_inner:<m>      <R(P_m) - R(P_real), y_m - y_real>
@@ -45,7 +55,9 @@ A window whose mode-m actions equal the executed ones over the window (identical
 out of every "moved" statistic below.
 
 Summary (overall and per duration; `summarize`): window means of identity and error:<m>; gain:<m> = 1 - mean error:<m>
-/ mean identity; relative_shift:main = mean shift:main / mean identity; over the moved windows of mode m:
+/ mean identity; relative_shift:<s> = mean shift:<s> / mean identity for s in main, canonical; gain_delta:canonical =
+gain:canonical - gain:main with gain_delta_se:canonical = cluster_se((error:main - error:canonical) / mean identity);
+over the moved windows of mode m (swap, zero, negate):
 delta:<m> = mean(error:<m> - error:real), delta_se:<m> = the cluster-robust standard error of that window mean with
 the evaluated trajectory as the cluster (sqrt(G/(G-1) sum_g S_g^2)/n, S_g = sum of the centred differences of
 trajectory g; windows of one trajectory are not independent; donors are shared between trajectories, which this does
@@ -109,6 +121,19 @@ FEATURE_KEYS = ("identity", *(f"error:{m}" for m in (*MODES, MAIN)), *(f"shift:{
 TRUTH_KEYS = ("motion", *(f"cf_true:{m}" for m in ALTERNATIVES))
 READOUT_KEYS = ("floor", *(f"readout:{m}" for m in (*MODES, MAIN)),
                 *(f"{k}:{m}" for m in ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
+# LEVAL (2026-12-05): two more modes of tools/action_check.py run. MODES / ALTERNATIVES / *_KEYS above stay the three
+# modes that tools/state_baseline.py also computes; the CHECK_* sets are what action_check.py run computes.
+NEGATE = "negate"
+CANONICAL = "canonical"
+CHECK_MODES = (*MODES, NEGATE)
+CHECK_ALTERNATIVES = (*ALTERNATIVES, NEGATE)
+SEGMENTATIONS = (MAIN, CANONICAL)             # the window's real actions on its own segments: with / without the T/2 split
+CHECK_FEATURE_KEYS = ("identity", *(f"error:{m}" for m in (*CHECK_MODES, *SEGMENTATIONS)),
+                      *(f"shift:{m}" for m in (*CHECK_ALTERNATIVES, *SEGMENTATIONS)))
+CHECK_TRUTH_KEYS = ("motion", *(f"cf_true:{m}" for m in CHECK_ALTERNATIVES))
+CHECK_READOUT_KEYS = ("floor", *(f"readout:{m}" for m in (*CHECK_MODES, *SEGMENTATIONS)),
+                      *(f"{k}:{m}" for m in CHECK_ALTERNATIVES for k in ("own", "cf_pred", "cf_error", "cf_inner")))
+ALL_MODES = (*CHECK_MODES, *SEGMENTATIONS)     # the order in which present modes are processed
 
 
 # ---------------------------------------------------------------- windows
@@ -207,6 +232,41 @@ def zero_controls(controls: ActionSegments) -> ActionSegments:
     return replace(controls, u_values=values, source_ids=tuple("zero-action" for _ in controls.source_ids))
 
 
+def negate_controls(controls: ActionSegments) -> ActionSegments:
+    """Same path (segments, times, device), every physical value u -> -u: u_model' = (-(u_model*scale+offset) - offset) /
+    scale. Refuses (ValueError, with the excess) a negated value outside the physical bounds; nothing is clipped."""
+    spec = controls.control_spec
+    scale, offset = controls.u_values.new_tensor(spec.scale), controls.u_values.new_tensor(spec.offset)
+    negated = -(controls.u_values*scale+offset)
+    valid = negated[controls.segment_valid.to(negated.device)]
+    # compared in the dtype of the values, as actions.from_physical_segments checks the physical bounds
+    lo, hi = negated.new_tensor(spec.lower_bounds), negated.new_tensor(spec.upper_bounds)
+    if valid.numel() and bool(((valid < lo) | (valid > hi)).any()):
+        excess = float(torch.maximum((lo-valid).max(), (valid-hi).max()))
+        raise ValueError(f"negated action outside the physical bounds by {excess:.6g}")
+    return replace(controls, u_values=(negated-offset)/scale, source_ids=tuple("negated-action" for _ in controls.source_ids))
+
+
+def negate_excess(negated, spec) -> float:
+    """How far physical values `negated` [..., m] lie outside spec's bounds (0 when all inside); max over the entries."""
+    v = np.asarray(negated, dtype=np.float64).reshape(-1, spec.action_dim)
+    if not v.size:
+        return 0.
+    lo, hi = np.array(spec.lower_bounds, dtype=np.float64), np.array(spec.upper_bounds, dtype=np.float64)
+    return float(max(0., np.max(lo-v), np.max(v-hi)))
+
+
+def canonical_controls(controls: ActionSegments) -> ActionSegments:
+    """AUDIT1 #1: the window's own executed path WITHOUT the T/2 split, i.e. exactly what a matched_transformer gets in
+    training (comparison.condition_step passes batch.controls; data.collate_windows takes them unchanged from
+    cache.training_batch_fields = window.inputs.controls). The main evaluation instead passes direct_controls (cut at T/2
+    and concatenated again: one more segment boundary unless the window already switches there). Returned as is: the
+    test pins it to the training call (tests/test_leval_ladder_eval.py)."""
+    if not isinstance(controls, ActionSegments) or controls.duration.shape != (1,):
+        raise ValueError("canonical_controls takes one window's ActionSegments")
+    return controls
+
+
 def boundaries(controls: ActionSegments) -> list:
     """Interior segment boundaries of a one-window path, in cycles from the window start (strictly inside (0, T))."""
     if not isinstance(controls, ActionSegments) or controls.duration.shape != (1,):
@@ -244,9 +304,11 @@ def same_structure(controls: dict) -> None:
 
 def mode_controls(window, donor) -> tuple:
     """(direct, aligned) for one window; donor is the swap window (same start and duration, another trajectory).
-    aligned = {real, swap, zero}: the window's and the donor's paths on their common refinement, zero on the same
-    segments; direct = the same three after the T/2 split of the main evaluation, plus main = the window's own path as
-    the main evaluation passes it. direct is what the predictor gets; real, swap and zero differ only in u_values."""
+    aligned = {real, swap, zero, negate}: the window's and the donor's paths on their common refinement, zero and
+    negate (u -> -u of real) on the same segments; direct = the same four after the T/2 split of the main evaluation,
+    plus main = the window's own path as the main evaluation passes it and canonical = the window's own path as
+    training passes it (no split). direct is what the predictor gets; real, swap, zero and negate differ only in
+    u_values."""
     from po_jepa import metrics
     x = window.inputs
     if (donor.inputs.trajectory_id == x.trajectory_id or donor.inputs.split != x.split
@@ -257,11 +319,12 @@ def mode_controls(window, donor) -> tuple:
     metrics._action_pair(x.raw_z, x.controls, donor.inputs.controls, x.duration)
     cuts = [*boundaries(x.controls), *boundaries(donor.inputs.controls)]
     real = refine(x.controls, cuts)
-    aligned = dict(real=real, swap=refine(donor.inputs.controls, cuts), zero=zero_controls(real))
+    aligned = dict(real=real, swap=refine(donor.inputs.controls, cuts), zero=zero_controls(real), negate=negate_controls(real))
     same_structure(aligned)
     direct = {m: direct_controls(c, x.duration) for m, c in aligned.items()}
     same_structure(direct)
     direct[MAIN] = direct_controls(x.controls, x.duration)
+    direct[CANONICAL] = canonical_controls(x.controls)
     return direct, aligned
 
 
@@ -272,18 +335,31 @@ def _distance(a, b, config) -> float:
     return float(comparison.jepa_distance(a, b, config=config).per_sample[0])
 
 
+def _present(keys, order=ALL_MODES) -> list:
+    """The modes of `order` that are keys of `keys`, in that order (state_baseline passes real/swap/zero and main,
+    action_check.py run all of ALL_MODES)."""
+    return [m for m in order if m in keys]
+
+
 def feature_values(predictions: dict, start, target, config) -> dict:
-    """FEATURE_KEYS from the predictions [1, N, E] of one window (real, swap, zero and main)."""
+    """FEATURE_KEYS (CHECK_FEATURE_KEYS) from the predictions [1, N, E] of one window: error:<m> for every mode given
+    (real, swap, zero, negate, main, canonical; "real" is required), shift:<m> = d(P_m, P_real) for every other one."""
+    if "real" not in predictions or set(predictions) - set(ALL_MODES):
+        raise ValueError(f"predictions must contain real and only modes of {ALL_MODES}")
     values = dict(identity=_distance(start, target, config))
-    for m in (*MODES, MAIN):
+    present = _present(predictions)
+    for m in present:
         values[f"error:{m}"] = _distance(predictions[m], target, config)
-    for m in (*ALTERNATIVES, MAIN):
-        values[f"shift:{m}"] = _distance(predictions[m], predictions["real"], config)
+    for m in present:
+        if m != "real":
+            values[f"shift:{m}"] = _distance(predictions[m], predictions["real"], config)
     return values
 
 
 def _vectors(y_start, truth: dict) -> tuple:
-    y = {m: np.asarray(truth[m], dtype=np.float64) for m in MODES}
+    if "real" not in truth or set(truth) - set(CHECK_MODES):
+        raise ValueError(f"truths must contain real and only modes of {CHECK_MODES}")
+    y = {m: np.asarray(truth[m], dtype=np.float64) for m in _present(truth, CHECK_MODES)}
     y0 = np.asarray(y_start, dtype=np.float64)
     if any(v.ndim != 1 or v.shape != y["real"].shape for v in (*y.values(), y0)):
         raise ValueError("truths must be vectors of one shape")
@@ -291,24 +367,30 @@ def _vectors(y_start, truth: dict) -> tuple:
 
 
 def truth_values(y_start, truth: dict) -> dict:
-    """TRUTH_KEYS: what the simulator says, no probe involved. truth[m] = y_m, all [o] float64."""
+    """TRUTH_KEYS (CHECK_TRUTH_KEYS): what the simulator says, no probe involved. truth[m] = y_m, all [o] float64, for
+    real and the alternatives given."""
     y0, y = _vectors(y_start, truth)
     return {"motion": float(np.linalg.norm(y["real"]-y0)),
-            **{f"cf_true:{m}": float(np.linalg.norm(y[m]-y["real"])) for m in ALTERNATIVES}}
+            **{f"cf_true:{m}": float(np.linalg.norm(y[m]-y["real"])) for m in y if m != "real"}}
 
 
 def readout_values(read: dict, floor_read, y_start, truth: dict) -> dict:
-    """TRUTH_KEYS and READOUT_KEYS. read[m] = R(P_m) for m in real, swap, zero and main, floor_read = R(z*),
-    truth[m] = y_m; all [o] float64. readout:main is read against y_real (main uses the executed actions)."""
+    """TRUTH_KEYS and READOUT_KEYS (CHECK_*). read[m] = R(P_m), floor_read = R(z*), truth[m] = y_m; all [o] float64.
+    readout:<m> = ||R(P_m) - y_real|| for every mode read (it may read more modes than have a truth, e.g. main and canonical);
+    own / cf_* for every alternative that has a truth (it must also be read)."""
     y0, y = _vectors(y_start, truth)
-    r = {m: np.asarray(read[m], dtype=np.float64) for m in (*MODES, MAIN)}
+    if set(read) - set(ALL_MODES) or any(m not in read for m in y):
+        raise ValueError("every mode with a truth must be read, and only modes of ALL_MODES")
+    r = {m: np.asarray(read[m], dtype=np.float64) for m in _present(read)}
     f = np.asarray(floor_read, dtype=np.float64)
     if any(v.shape != y["real"].shape for v in (*r.values(), f)):
         raise ValueError("readouts and truths must be vectors of one shape")
     values = dict(truth_values(y_start, truth), floor=float(np.linalg.norm(f-y["real"])))
-    for m in (*MODES, MAIN):
+    for m in r:
         values[f"readout:{m}"] = float(np.linalg.norm(r[m]-y["real"]))
-    for m in ALTERNATIVES:
+    for m in y:
+        if m == "real":
+            continue
         true, pred = y[m]-y["real"], r[m]-r["real"]
         values.update({f"own:{m}": float(np.linalg.norm(r[m]-y[m])),
                        f"cf_pred:{m}": float(np.linalg.norm(pred)), f"cf_error:{m}": float(np.linalg.norm(pred-true)),
@@ -316,18 +398,26 @@ def readout_values(read: dict, floor_read, y_start, truth: dict) -> dict:
     return values
 
 
+READ_MODES = (*CHECK_MODES, *SEGMENTATIONS)       # the predictions model_window gives to the probe
+
+
 @torch.no_grad()
 def model_window(model, config, window, controls: dict, y_start, truth, probe=None) -> dict:
     """All values of one window for a trained predictor (eval mode is the caller's job). controls: the `direct` dict
-    of mode_controls; y_start, truth: the simulator's states of the window; probe: optional state readout."""
+    of mode_controls (every mode it holds is predicted); y_start, truth: the simulator's states of the window
+    (truth[m] for the action modes); probe: optional state readout, applied to the predictions of READ_MODES that are
+    present and to the real target."""
     x = window.inputs
-    predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in (*MODES, MAIN)}
+    if set(controls) - set(ALL_MODES):
+        raise ValueError(f"controls must hold only modes of {ALL_MODES}")
+    predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in _present(controls)}
     values = feature_values(predictions, x.raw_z, window.target.raw_z, config)
     if probe is None:
         values.update(truth_values(y_start, truth))
     else:
-        r = probe(torch.cat([*(predictions[m] for m in (*MODES, MAIN)), window.target.raw_z]))
-        values.update(readout_values(dict(zip((*MODES, MAIN), r[:4])), r[4], y_start, truth))
+        read = _present(predictions, READ_MODES)
+        r = probe(torch.cat([*(predictions[m] for m in read), window.target.raw_z]))
+        values.update(readout_values(dict(zip(read, r[:len(read)])), r[len(read)], y_start, truth))
     return finite(values)
 
 
@@ -362,26 +452,40 @@ def cluster_se(values, clusters):
 
 
 def summarize(rows) -> dict:
-    """rows: dict(trajectory_id, values, identical={mode: bool}) of one group of windows (see the module docstring)."""
+    """rows: dict(trajectory_id, values, identical={mode: bool}) of one group of windows (see the module docstring).
+    Every mode whose error:<m> the rows carry is summarised (state_baseline: real/swap/zero/main; action_check.py run
+    also negate and canonical)."""
     if not rows:
         return {}
     v = [r["values"] for r in rows]
     readout = "readout:real" in v[0]
+    present = _present({m for m in ALL_MODES if f"error:{m}" in v[0]})
+    alternatives = [m for m in present if m in CHECK_ALTERNATIVES]
     identity_all = _mean([x["identity"] for x in v])
     out = dict(windows=len(rows), trajectories=len({r["trajectory_id"] for r in rows}), identity=identity_all)
-    if "segments" in rows[0]:                   # how many action segments the predictor was given (after the T/2 split)
-        out.update({f"segments_mean:{k}": _mean([r["segments"][k] for r in rows]) for k in ("main", "common")})
-    for m in (*MODES, MAIN):
+    if "segments" in rows[0]:                   # how many action segments the predictor was given
+        out.update({f"segments_mean:{k}": _mean([r["segments"][k] for r in rows]) for k in rows[0]["segments"]})
+    for m in present:
         out[f"error:{m}"] = _mean([x[f"error:{m}"] for x in v])
         out[f"gain:{m}"] = None if not identity_all > 0 else 1.-out[f"error:{m}"]/identity_all
-    out[f"relative_shift:{MAIN}"] = None if not identity_all > 0 else _mean([x[f"shift:{MAIN}"] for x in v])/identity_all
+    for m in SEGMENTATIONS:
+        if m in present:
+            out[f"relative_shift:{m}"] = None if not identity_all > 0 else _mean([x[f"shift:{m}"] for x in v])/identity_all
+    if CANONICAL in present and MAIN in present:
+        # AUDIT1 #1: gain(canonical) - gain(main) on the same windows; its standard error treats the identity mean as
+        # fixed: cluster_se of (error:main - error:canonical) / identity mean, clustered by trajectory
+        diff = [(x[f"error:{MAIN}"]-x[f"error:{CANONICAL}"])/identity_all for x in v] if identity_all > 0 else []
+        out[f"gain_delta:{CANONICAL}"] = (None if not identity_all > 0
+                                          else out[f"gain:{CANONICAL}"]-out[f"gain:{MAIN}"])
+        out[f"gain_delta_se:{CANONICAL}"] = cluster_se(diff, [r["trajectory_id"] for r in rows]) if diff else None
     out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
     if readout:
         out.update(floor_mean=_mean([x["floor"] for x in v]), floor_rms=_rms([x["floor"] for x in v]))
-        for m in (*MODES, MAIN):
-            out[f"readout_mean:{m}"] = _mean([x[f"readout:{m}"] for x in v])
-            out[f"readout_rms:{m}"] = _rms([x[f"readout:{m}"] for x in v])
-    for m in ALTERNATIVES:
+        for m in ALL_MODES:
+            if f"readout:{m}" in v[0]:
+                out[f"readout_mean:{m}"] = _mean([x[f"readout:{m}"] for x in v])
+                out[f"readout_rms:{m}"] = _rms([x[f"readout:{m}"] for x in v])
+    for m in alternatives:
         moved = [r for r in rows if not r["identical"][m]]
         mv = [r["values"] for r in moved]
         out[f"moved:{m}"] = len(moved)

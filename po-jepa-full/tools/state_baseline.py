@@ -172,7 +172,7 @@ def evaluate(dynamics, library, probe, loss, features, split, truth, device):
         donor = action_check.load_window(features, split, (row["donor_id"], *key[1:]), device)
         tool.check_window(row, window, donor)
         rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
-                         identical=tool.identical(row),
+                         identical=tool.identical(row, action_check.ALTERNATIVES),
                          values=state_baseline.window_values(dynamics, library, probe, store, loss, window, row)))
     return rows
 
@@ -205,7 +205,7 @@ def headline(tag, split, count, groups, output):
 def cmd_evaluate(a, meta):
     import torch
     from po_jepa import datasets
-    from po_jepa.runtime import comparison, state_baseline, state_readout
+    from po_jepa.runtime import action_check, comparison, state_baseline, state_readout
     import action_check as tool
     spec = datasets.active()
     tool._refuse_sampling(spec)
@@ -222,7 +222,7 @@ def cmd_evaluate(a, meta):
             or _file_sha(a.model/"probe"/"probe.json") != meta["probe"].get("probe_json_sha256")
             or probe_meta.get("trajectories") != meta["probe_trajectories"]):
         raise SystemExit("--model: the probe is not the train-split probe written with this baseline")
-    truth = tool.load_truth(a.truth, a.split, a.features, a.limit)
+    truth = tool.load_truth(a.truth, a.split, a.features, a.limit, modes=action_check.MODES)
     evaluated = {w["trajectory_id"] for w in truth["windows"]} | {w["donor_id"] for w in truth["windows"]}
     library_ids = tool.fit_ids(meta["library_trajectories"], "train", "--model (library)")
     probe_ids = tool.fit_ids(probe_meta["trajectories"], "train", "--model (probe)")
