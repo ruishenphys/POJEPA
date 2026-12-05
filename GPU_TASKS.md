@@ -1071,7 +1071,7 @@ Full instructions, also usable on a machine that has never run this code: [`po-j
 Decided 2026-12-05 (AUDIT1 #7). Full instructions: runbook §9 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
 
 - At the tier the ladder picks: `painter_only` (the tier's painter alone, no latent dynamics, does not see the actions, JEPA loss only) on `van_der_pol` and `double_well`, plus `po_jepa_no_consistency` on both when the tier is not `1m`. Same switches, calibration and result folder as the tier's ladder lines, so on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-painter-only --scales <tier> --scenes <scene> > jobs-painter-only-<tier>.txt` and `run_jobs.py` on it.
-- The summary flags a different preregistration between these lines and the ladder lines (newer code); that is expected (the change leaves the ladder's models bit-identical).
+- The summary flags a different preregistration between these lines and the ladder lines (newer code). It then checks each such pair for compatibility (same query sequence, configs, cache, evaluation queries, windows and per-window manifests; only source digests may differ) and leaves pairs that fail or cannot be checked out of the across-seed means. It pairs `po_jepa_full − painter_only` and `po_jepa_no_consistency − painter_only`. Details: SCALE_LADDER_RUNBOOK §9.
 
 ## 8q. G23: segment-truth arm (`scale-segment-truth` job file, trains; only when Jerry sends it)
 

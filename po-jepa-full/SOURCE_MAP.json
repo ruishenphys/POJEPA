@@ -219,10 +219,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "7a59c3748b99408f3cfc0dec71d037abb40302b111cf57bdac1ef204a4fe51b8",
+      "candidate_sha256": "7877da96dd8a711686231359448cf3b2a7defb7b42d98e87536221809b50ab4d",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "f754ab43718f549b0e886e479e339eb9aac6b6761544c3711f6286fdda9afe84",
+      "executable_ast_sha256": "43646c46dc8b179d04e50ed2bc4be4e26c146c3f10d30c8922901c66f6ef9ad0",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -374,9 +374,9 @@
         "train_step"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "3e9d1c10f080b42d2f81864fa7d542baeec03479912adb3ac9bdc52ed1a2773d",
+      "candidate_sha256": "4895f1a5d170e52ee2f0275f7c83df43c80857b3c2d08c29d1eef03ae624ef72",
       "comment_cleanup_baseline_sha256": "0ef052987ce4034221c4f6f8956b08ab06999757349352e7b51a848e8027b444",
-      "executable_ast_sha256": "8ab87f079f9fbb15f5f5355763ff177de1bb8246af7f2d0f566da7597adba56b",
+      "executable_ast_sha256": "4034eb383ba03db2461c5ec3efdc417cf36d3c11c9af5349b16dafeccf4ec504",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71",
       "v7_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71"

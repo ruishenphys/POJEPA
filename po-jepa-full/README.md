@@ -19,6 +19,7 @@
 | [docs/design/14-testing-and-acceptance.md](docs/design/14-testing-and-acceptance.md) | 测试分层和每段的验收标准 | 已写（含 DROID 各段） |
 | [docs/design/15-workflow.md](docs/design/15-workflow.md) | 开发流程：分段、三个 agent 加 Codex、合并条件、时间表 | 已写 |
 | [01](docs/design/01-droid-config.md)–[06](docs/design/06-droid-windows-and-batches.md)、[09](docs/design/09-droid-training.md)、[11](docs/design/11-droid-planning.md)、[12](docs/design/12-droid-jobs.md) | DROID 的配置、索引划分、下载、准备、编码、窗口、训练循环、规划、任务图；DROID 的评测、汇总、验收在 10 §8、13 §8、14 §3 | 已写 |
+| [docs/training-monitors.md](docs/training-monitors.md) | 训练中只记录的三项监测：谱截断间隙、按动力学/读入/画图部分分组的梯度、一致性占比曲线（MON） | 已写 |
 | [docs/design/droid-golden/](docs/design/droid-golden/README.md) | 5 条真实 DROID 回合上官方代码算出的参照值和生成脚本 | 已写 |
 
 ## 目录（代码阶段）
