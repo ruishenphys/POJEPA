@@ -32,6 +32,20 @@ quantity is computed from the train frames transferred to that grid: these are r
 learning dynamics, not a held-out generalisation test (written into every output as GRID_NOTE).
 Actions: per control cycle, the mean of the physical action over the cycle (cycle_actions); for whole-cycle paths (every
 formal window) that is the commanded value of the cycle, and the split at T/2 of tools/action_check.py does not change it.
+
+LPHYS (2026-12-05): nearest-neighbour rows, "copy a training sample" (learned-physics evidence review §5, reference ladder;
+condition reference:nn of the action_check format). Library = every (train trajectory j, start tick s) with s + T <= 32,
+described by the rank-RMAX coefficients c_{j,s} of F(z_{j,s}) at grid g (the same mu and V as the dmd rows) and by the
+commanded per-cycle physical actions u_{j,s}, ..., u_{j,s+T-1}. For a query (start frame z, window actions a_0..a_{T-1},
+duration T):
+  nn_noact   (j, s) = argmin ||c(z) - c_{j,s}||^2 / sigma_c^2
+  nn         (j, s) = argmin ||c(z) - c_{j,s}||^2 / sigma_c^2 + (1/T) sum_k ||a_k - u_{j,s+k}||^2 / sigma_u^2
+  prediction P = the REAL cached train frame z_{j,s+T}, transferred to grid g like every grid-g target (no PCA
+             reconstruction: the neighbour's future is copied as it is)
+sigma_c^2 = mean ||c - mean c||^2 over every library frame of the grid, sigma_u^2 = mean ||u - mean u||^2 over every
+library tick: each block has expectation 2 for two unrelated samples, so start frame and action sequence weigh the same.
+Ties: the first minimum in (trajectory, tick) order. The distance is Euclidean in the rank-RMAX PCA coefficients, an
+approximation of the LN feature distance (what the basis leaves out is not compared). NN_NOTE goes into every output.
 """
 
 import math
@@ -48,6 +62,12 @@ GRIDS = (16, 12, 8)
 RIDGE = 1e-3
 ENCODER_DIM = 1408
 ROWS = ("identity", "mean_frame", *(f"dmd_noact_r{r}" for r in RANKS), *(f"dmdS_r{r}" for r in RANKS))
+NN_ROWS = ("nn", "nn_noact")          # LPHYS: copy the future of the nearest training sample
+ALL_ROWS = (*ROWS, *NN_ROWS)
+TICKS = 32                            # base scenes: 33 frames, ticks 0..32
+NN_NOTE = ("nearest neighbour in the rank-256 PCA coefficients of the LN start frame at the query's grid (plus, for nn, "
+           "the window's per-cycle actions, each block divided by its mean squared spread); the prediction is the "
+           "neighbour's real cached future frame (train trajectories only), transferred to the grid")
 GRID_NOTE = ("at grids 12 and 8 every reference is fitted on train frames transferred to that grid with the formal "
              "transfer: a reference of what a linear-dynamics fit reaches at that grid, not held-out generalisation")
 ACTION_NOTE = ("per-cycle actions = mean physical action over each control cycle (= the commanded value for every "
@@ -138,22 +158,94 @@ def basis(frames: torch.Tensor, mu: torch.Tensor, rank: int) -> tuple:
     return v, ew[:rmax], var
 
 
+class NeighbourLibrary:
+    """LPHYS: what the nn rows search. coef {grid: [n, 33, r] float32} (the rank-r coefficients of every train frame),
+    actions [n, 32, m] float64 (commanded per-tick physical actions), trajectories (the n train ids, in library order),
+    frame(trajectory_id, tick) -> [1, 256, E] float32 raw cached frame at grid 16 (the caller checks the cache identity).
+    sigma_c2 {grid: float} and sigma_u2 are computed here from the library itself."""
+
+    def __init__(self, coef: dict, actions: torch.Tensor, trajectories, frame):
+        self.coef = {int(g): c.float().contiguous() for g, c in coef.items()}
+        self.actions = torch.as_tensor(actions, dtype=torch.float64)
+        self.trajectories = [int(t) for t in trajectories]
+        self.frame = frame
+        n = len(self.trajectories)
+        if any(c.ndim != 3 or c.shape[:2] != (n, TICKS+1) for c in self.coef.values()) \
+                or self.actions.shape[:2] != (n, TICKS) or n < 1:
+            raise ValueError("library coefficients must be [n, 33, r] and actions [n, 32, m] for the n trajectories")
+        self.sigma_c2 = {g: float((c.double()-c.double().mean((0, 1))).pow(2).sum(-1).mean()) for g, c in self.coef.items()}
+        flat = self.actions.reshape(-1, self.actions.shape[-1])
+        self.sigma_u2 = float((flat-flat.mean(0)).pow(2).sum(-1).mean())
+        if not all(v > 0 for v in self.sigma_c2.values()) or not self.sigma_u2 > 0:
+            raise ValueError("the library has no spread (all frames or all actions equal)")
+
+    def search(self, c, grid: int, steps: int, actions=None) -> tuple:
+        """(j, s, state term, action term) of the nearest library window of `steps` cycles; c [r] float64 coefficients
+        of the query; actions [steps, m] float64 physical (None: start frame only)."""
+        if not 1 <= steps <= TICKS:
+            raise ValueError("nearest-neighbour windows need 1 <= T <= 32 whole cycles")
+        lib = self.coef[grid]
+        width = TICKS+1-steps                                   # start ticks 0 .. 32 - T
+        cand = lib[:, :width].double()
+        state = (cand-c.double()[None, None]).pow(2).sum(-1)/self.sigma_c2[grid]      # [n, width]
+        act = torch.zeros_like(state)
+        if actions is not None:
+            a = torch.as_tensor(actions, dtype=torch.float64)
+            if a.shape != (steps, self.actions.shape[-1]):
+                raise ValueError("query actions must be [T, m]")
+            for k in range(steps):
+                act += (self.actions[:, k:k+width]-a[k]).pow(2).sum(-1)
+            act /= steps*self.sigma_u2
+        total = (state+act).reshape(-1)
+        i = int(torch.argmin(total))                            # first minimum in (trajectory, tick) order
+        j, s = divmod(i, width)
+        return j, s, float(state[j, s]), float(act[j, s])
+
+
 class ReferencePredictor(nn.Module):
     """One reference row as a predictor with the evaluation's call: forward(raw, controls, duration, grid) -> [B, N, E].
-    It holds the fit of every grid (buffers) and picks the one whose side is grid.height. Rows: ROWS. No parameters."""
+    It holds the fit of every grid (buffers) and picks the one whose side is grid.height. Rows: ALL_ROWS (the nn rows
+    need `library`, a NeighbourLibrary). No parameters. After an nn call, `last` = (train trajectory, start tick,
+    state term, action term) of the neighbour."""
 
-    def __init__(self, row: str, fits: dict, eps: float):
+    def __init__(self, row: str, fits: dict, eps: float, library: NeighbourLibrary | None = None):
         super().__init__()
-        if row not in ROWS:
-            raise ValueError(f"row must be one of {ROWS}")
+        if row not in ALL_ROWS:
+            raise ValueError(f"row must be one of {ALL_ROWS}")
+        if (row in NN_ROWS) != (library is not None):
+            raise ValueError("the nn rows (and only they) take a NeighbourLibrary")
         self.row, self.eps, self.grids = row, float(eps), tuple(sorted(fits))
         self.rank = None if not row.startswith("dmd") else int(row.rsplit("_r", 1)[1])
         self.kind = None if self.rank is None else ("noact" if row.startswith("dmd_noact") else "actS")
+        self.library, self.last = library, None
         for g, fit in fits.items():
             self.register_buffer(f"mu_{g}", fit["mu"].float().clone())
             if self.rank is not None:
                 self.register_buffer(f"basis_{g}", fit["basis"][:, :self.rank].float().clone())
                 self.register_buffer(f"map_{g}", fit["maps"][(self.rank, self.kind)].double().clone())
+            if row in NN_ROWS:
+                if g not in library.coef or library.coef[g].shape[-1] != fit["basis"].shape[1]:
+                    raise ValueError(f"the library has no grid-{g} coefficients of the fit's rank")
+                self.register_buffer(f"basis_{g}", fit["basis"].float().clone())
+
+    def _neighbour(self, raw, controls, duration, g):
+        steps = float(duration[0])
+        if duration.shape != (1,) or steps != int(steps) or not 1 <= steps <= TICKS:
+            raise ValueError("nearest-neighbour references need one window with a whole number of cycles in 1..32")
+        mu, v = getattr(self, f"mu_{g}"), getattr(self, f"basis_{g}")
+        c = ((ln_flat(raw, self.eps)[0]-mu.to(raw.device))@v.to(raw.device)).double().cpu()
+        actions = None
+        if self.row == "nn":
+            actions = torch.from_numpy(cycle_actions(controls))
+            if actions.shape[0] != int(steps):
+                raise ValueError("controls do not cover the window duration")
+        j, s, ds, da = self.library.search(c, g, int(steps), actions)
+        tid = self.library.trajectories[j]
+        frame = self.library.frame(tid, s+int(steps))
+        if frame.shape != (1, 256, raw.shape[-1]) or frame.dtype != torch.float32:
+            raise ValueError("library frames must be [1, 256, E] float32 grid-16 frames")
+        self.last = (tid, s, ds, da)
+        return to_grid(frame.to(raw.device), g).clone()
 
     def forward(self, raw, controls, duration, grid):
         if raw.ndim != 3 or raw.shape[0] != 1 or raw.dtype != torch.float32:
@@ -163,6 +255,8 @@ class ReferencePredictor(nn.Module):
             raise ValueError(f"no reference fit for a {grid.height}x{grid.width} grid with {raw.shape[1]} tokens")
         if self.row == "identity":
             return raw
+        if self.row in NN_ROWS:
+            return self._neighbour(raw, controls, duration, g)
         mu = getattr(self, f"mu_{g}")
         if self.row == "mean_frame":
             return mu.reshape(1, g*g, raw.shape[-1]).to(raw.device).clone()
@@ -187,14 +281,18 @@ class ReferencePredictor(nn.Module):
 
 def summarize(rows: list) -> list:
     """Per (grid, duration): windows, window-mean distance of every row and gain = 1 - mean / mean identity (rows of
-    the formal matrix: rows[i] = dict(query=..., values={row: distance}))."""
+    the formal matrix: rows[i] = dict(query=..., values={row: distance})). The rows of ALL_ROWS that the values carry
+    (identity is required)."""
     cells = {}
     for r in rows:
         q = r["query"]
         cells.setdefault((q["grid_size"], float(q["duration_cycles"])), []).append(r["values"])
     out = []
     for (g, t), values in sorted(cells.items(), key=lambda kv: (-kv[0][0], kv[0][1])):
-        mean = {k: float(np.mean([v[k] for v in values])) for k in ROWS}
+        present = [k for k in ALL_ROWS if k in values[0]]
+        if "identity" not in present or any(set(v) != set(present) for v in values):
+            raise ValueError("every row must carry identity and the same reference rows")
+        mean = {k: float(np.mean([v[k] for v in values])) for k in present}
         out.append(dict(grid_size=g, duration_cycles=t, windows=len(values), distance=mean,
-                        gain={k: None if not mean["identity"] > 0 else 1.-mean[k]/mean["identity"] for k in ROWS}))
+                        gain={k: None if not mean["identity"] > 0 else 1.-mean[k]/mean["identity"] for k in present}))
     return out

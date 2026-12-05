@@ -61,6 +61,9 @@ def _parse(argv=None):
     sub.choices["fit"].add_argument("--device", default="cuda:0")
     sub.choices["truth"].add_argument("--long-features", type=Path, required=True, help="长时程测试集缓存（horizon=H）")
     sub.choices["truth"].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
+    sub.choices["truth"].add_argument("--long-variant", default="",
+                                      help="LPHYS（2026-12-05）：只加在长时程测试集上的执行调节项或物理参数（例如 gain=4），"
+                                           "基础场景训练的检查点在别的物理上读（外推读法）；不给时和以前相同")
     sub.choices["truth"].add_argument("--every-tick", action="store_true",
                                       help="长时程每条轨迹另写逐 tick（0…H）的真值 y_ticks（二阶场景另有 v_ticks），trajectory 要用；"
                                            "不给时输出和以前相同")
@@ -77,6 +80,8 @@ def _parse(argv=None):
                        help="S28c：--job 是别的代码版本训练的（例如 v7 分支的 v7.1 正式运行），按 addon.v7load 读选中检查点"
                             "（核任务和训练目录的完成证据、选点、查询序列、配置快照和 8 个数据字段，不核源码 SHA）")
     for name in ("rollout", "trajectory"):
+        sub.choices[name].add_argument("--long-variant", default="",
+                                       help="LPHYS：真值是 truth --long-variant 做的时给同一个值；不给时和以前相同")
         sub.choices[name].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
         sub.choices[name].add_argument("--base-features", type=Path,
                                        help="S28c，只和 --cross-version 一起用：训练数据集的主实验缓存（v7load 核检查点的数据来源要读它）")
@@ -100,6 +105,29 @@ def _refuse_sampling(spec, what):
     from po_jepa import systems
     if spec.knobs.horizon != systems.TICKS or spec.knobs.changes_timing() or spec.knobs.changes_space():
         raise SystemExit(f"{spec.tag} 带长时程、时间采样或空间采样调节项：{what}要用 33 帧的基础场景（主实验数据集）")
+
+
+def long_dataset(base, horizon, long_variant=""):
+    """长时程测试集：基础场景的调节项 + horizon（以前的做法），LPHYS 起可另叠 long_variant（只许执行调节项和物理参数，
+    例如 gain=4：默认双井训练的检查点在跨阱的 gain=4 长时程集上读，外推读法）。其余调节项（画面、控制、时间、空间
+    采样、tubelet）会改模型的输入分布或测试窗口，拒绝。"""
+    from po_jepa import datasets, protocols
+    scene = base.system if not base.variant else f"{base.system}~{base.variant}"
+    extra = f"horizon={horizon}"+(f",{long_variant}" if long_variant else "")
+    try:
+        spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, extra))
+    except ValueError as error:
+        raise SystemExit(f"--long-variant {long_variant!r}：{error}")
+    if long_variant:
+        k, b = spec.knobs, base.knobs
+        if any(i.partition("=")[0] == "horizon" for i in long_variant.split(",")):
+            raise SystemExit("--long-variant 不能带 horizon（用 --horizon）")
+        same = replace(k, horizon=b.horizon, params=b.params, gain=b.gain, noise=b.noise, delay=b.delay, saturation=b.saturation)
+        if same != b:
+            raise SystemExit(f"--long-variant {long_variant!r}：只许执行调节项（gain、noise、delay、saturation）和物理参数")
+        if spec.tag == long_dataset(base, horizon).tag:
+            raise SystemExit(f"--long-variant {long_variant!r} 没有改变长时程测试集")
+    return spec
 
 
 def _checked_states(system, tid, m, ticks):
@@ -197,8 +225,7 @@ def cmd_truth(a):
                                            y_counterfactual=state_readout.target(base.system, cf_state, params).tolist(),
                                            **(dict(v_actual=vel(states[start+int(t)]), v_counterfactual=vel(cf_state))
                                               if velocity else {})))
-    scene = base.system if not base.variant else f"{base.system}~{base.variant}"
-    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
+    long_spec = long_dataset(base, a.horizon, a.long_variant)
     old = datasets._set_for_tests(long_spec)
     try:
         long_approved = data.approved_cache_metadata(a.long_features, splits=("test",))
@@ -225,7 +252,8 @@ def cmd_truth(a):
                   counterfactual=counterfactual, long=long, seconds=round(time.perf_counter()-started, 1),
                   tubelet=variants.tubelet_label(base.system, base.knobs),
                   **({"velocity": True, "velocity_units": state_readout.velocity_units(base.system)} if velocity else {}),
-                  **({"every_tick": True} if a.every_tick else {}))
+                  **({"every_tick": True} if a.every_tick else {}),
+                  **({"long_variant": a.long_variant} if a.long_variant else {}))
     _write(a.output, report)
     print(f"{base.tag} 真值：反事实 {len(counterfactual)} 个窗口，长时程 {len(long)} 条 → {a.output}")
     return report
@@ -363,10 +391,9 @@ def cmd_rollout(a):
     if truth["horizon"] != a.horizon:
         raise SystemExit(f"--truth 是 horizon={truth['horizon']} 的真值，不是 {a.horizon}")
     started = time.perf_counter()
-    scene = base.system if not base.variant else f"{base.system}~{base.variant}"
-    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
-    if truth["long_dataset"] != long_spec.tag:
-        raise SystemExit("--truth 的长时程数据集不符")
+    long_spec = long_dataset(base, a.horizon, a.long_variant)
+    if truth["long_dataset"] != long_spec.tag or truth.get("long_variant", "") != a.long_variant:
+        raise SystemExit("--truth 的长时程数据集不符（--long-variant 要和 truth 的相同）")
     by_id = {r["trajectory_id"]: r for r in truth["long"]}
     old = datasets._set_for_tests(long_spec)
     rows = []
@@ -469,10 +496,9 @@ def cmd_trajectory(a):
     if truth.get("every_tick") is not True:
         raise SystemExit("--truth 没有逐 tick 的真值：用 truth --every-tick 重新做一份")
     started = time.perf_counter()
-    scene = base.system if not base.variant else f"{base.system}~{base.variant}"
-    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
-    if truth["long_dataset"] != long_spec.tag:
-        raise SystemExit("--truth 的长时程数据集不符")
+    long_spec = long_dataset(base, a.horizon, a.long_variant)
+    if truth["long_dataset"] != long_spec.tag or truth.get("long_variant", "") != a.long_variant:
+        raise SystemExit("--truth 的长时程数据集不符（--long-variant 要和 truth 的相同）")
     if [r["trajectory_id"] for r in truth["long"]] != list(long_spec.split_range("test")):
         raise SystemExit("--truth 的长时程轨迹不是这个数据集的测试段（缺、多或重复）")
     by_id = {r["trajectory_id"]: r for r in truth["long"]}
