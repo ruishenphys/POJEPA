@@ -833,7 +833,7 @@ def scale_painter_only_lines(tiers, scenes, seeds=(SEED,)):
 # Jerry 12-05 18:41 UTC 定打开分段真值监督，用来支撑“分步预测比直接预测好”。阶梯本身不动（--segment-truth 0）；这里在阶梯之外
 # 加 po_jepa_full + 分段真值（总目标多 w(s)·β·L_JEPA(分段终点, 真值)），其余开关和同档阶梯逐字相同。
 # 先在小档（1m）试权重：β = 0.5、1、2 × VdP、DW × 种子 1703，共 6 条，和同档阶梯的 full（β = 0）、无一致性对照比；
-# β = 1 是主设定（和 JEPA 项同一个距离、同样大的真值拉力），0.5、2 只看敏感性，不在测试集上挑 β（验证集选点只看直接预测，
+# β = 1 是主设定（预热结束后和 JEPA 项同一个距离、同一个系数；梯度不必相等），0.5、2 只看敏感性，不在测试集上挑 β（验证集选点只看直接预测，
 # 没有分步的验证量）。最终候选档位再用 --betas 1 出一份。β 只改目标式、不改模型前向，标定文件名里没有它，所以读同档阶梯的
 # 标定文件，要在跑过这一档阶梯的那台机器上跑；结果根另起（-st<β>），不和阶梯的 po_jepa_full 同目录。
 SCALE_SEGMENT_TRUTH = dict(scenes=("van_der_pol", "double_well"), betas=("0.5", "1", "2"), condition="po_jepa_full")
@@ -881,15 +881,29 @@ def scale_segment_truth_lines(tiers, scenes, seeds=(SEED,), betas=None):
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {scale_segment_truth_flags(tier, beta)} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {scale_segment_truth_root(tier, beta)}/{sc}/seed{seed}/{c}"
                   for beta, sc, seed in jobs]
+        # SEGSUP1-fix1（Codex P4）：训练监督的是 2^k 段的分段链，主评测只有每步 1 周期的滚动；另用 tools/segment_chain_eval.py
+        # 在同一批测试窗口上量每个 k 的分段链对真值，阶梯的 full（β = 0，95ccb7c 训练，要 --cross-version）和每个 β 各一条
+        compare = scale_segment_truth_compare_root(tier)
+        evaluated = [("0", sc, seed, f"{scale_root(tier)}/{sc}/seed{seed}/{c}") for sc in scenes for seed in seeds]
+        evaluated += [(beta, sc, seed, f"{scale_segment_truth_root(tier, beta)}/{sc}/seed{seed}/{c}") for beta, sc, seed in jobs]
+        lines.append(f"# ===== S{tier}-STC segmented chain against the truth (GPU, {len(evaluated)} evaluation-only commands: the ladder's "
+                     f"{c} (beta 0, read across versions) and each beta, every k the training draws, same test windows) =====")
+        lines += [f"python tools/segment_chain_eval.py --job {job} --features {feats(sc, n)} "
+                  f"--output {compare}/segment_chain/{sc}/seed{seed}/st{beta}.json --device cuda:0"
+                  + (" --cross-version" if beta == "0" else "") for beta, sc, seed, job in evaluated]
         tag = "-".join(scenes)
         lines.append(f"# ===== S{tier}-STE summary (CPU, {len(betas)+1} commands): one summary per beta, then the paired comparison "
                      "with the ladder's po_jepa_full (beta 0) and the stepwise-versus-direct gap of each =====")
         lines += [f"python tools/summarize_v7.py --results {scale_segment_truth_root(tier, beta)} "
                   f"--output {scale_segment_truth_root(tier, beta)}/summary-{tag}" for beta in betas]
-        runs = " ".join(f"--run {beta}={scale_segment_truth_root(tier, beta)}/{sc}/seed{seed}/{c}" for beta, sc, seed in jobs)
-        base = " ".join(f"--run 0={scale_root(tier)}/{sc}/seed{seed}/{c}" for sc in scenes for seed in seeds)
-        lines.append(f"python tools/segment_truth_compare.py {base} {runs} --output {scale_root(tier)}-st-compare/summary-{tag}")
+        pairs = " ".join(f"--run {beta}={job} --chain {beta}={compare}/segment_chain/{sc}/seed{seed}/st{beta}.json"
+                         for beta, sc, seed, job in evaluated)
+        lines.append(f"python tools/segment_truth_compare.py {pairs} --output {compare}/summary-{tag}")
     return lines
+
+
+def scale_segment_truth_compare_root(tier) -> str:
+    return f"{scale_root(tier)}-st-compare"
 
 
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------

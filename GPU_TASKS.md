@@ -1078,7 +1078,7 @@ Decided 2026-12-05 (AUDIT1 #7). Full instructions: runbook §9 ([`po-jepa-full/S
 Decided 2026-12-05 (AUDIT1 #9). Full instructions: runbook §10 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
 
 - `po_jepa_full` with one more loss term, `w(s)·β·L_JEPA(end of the segmented chain, truth)`; every other switch as in the tier's ladder line. First at tier `1m`: β = 0.5, 1, 2 on `van_der_pol` and `double_well` (6 trainings); later, at the final candidate tier, β = 1 only (`--betas 1`).
-- β does not change the model or the calibration file name, so the lines read the tier's ladder calibration: run them on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales <tier> --scenes <scene> > jobs-segment-truth-<tier>.txt` and `run_jobs.py` on it. Results go to their own folders (`…-s<tier>-st<β>`); the last line pairs them with the ladder's `po_jepa_full`.
+- β does not change the model or the calibration file name, so the lines read the tier's ladder calibration: run them on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales <tier> --scenes <scene> > jobs-segment-truth-<tier>.txt` and `run_jobs.py` on it. Results go to their own folders (`…-s<tier>-st<β>`). Then evaluation-only lines score the supervised segmented chain on the test windows for the ladder's `po_jepa_full` and each β, and the last line pairs everything with the ladder's `po_jepa_full` after checking that only β differs.
 
 ## 9. What to send back
 

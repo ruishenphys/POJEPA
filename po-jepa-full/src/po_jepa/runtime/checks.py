@@ -116,7 +116,7 @@ READOUT_INVERSES = ("off", "a", "b")
 SEGMENT_TRUTH_ENV = "PO_JEPA_SEGMENT_TRUTH"
 # SEGSUP（2026-12-05，Jerry 定打开分段真值监督支撑“分步预测比直接预测好”，AUDIT1 #9）：加 0.5、2 两档，只给规模阶梯之外的
 # 额外训练臂在小档上看 β 的敏感性（make_small_validation_jobs --stage scale-segment-truth）；β 和 JEPA 项同一个距离、同一单位，
-# β = 1 是“分段终点和直接预测受同样大的真值拉力”，是主设定。0、1 的含义和以前逐位相同。
+# β = 1 是“预热结束后分段终点和直接预测用同一个距离、同一个系数对真值”（共享参数上的梯度不必相等，两条路径的雅可比不同），是主设定。0、1 的含义和以前逐位相同。
 SEGMENT_TRUTHS = ("0", "0.5", "1", "2")
 SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_consistency")
 # BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md`；进不进补训等 Jerry 的卡）：限放大结构，
