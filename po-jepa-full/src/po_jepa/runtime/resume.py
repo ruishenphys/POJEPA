@@ -136,11 +136,31 @@ def verify_ledger(source,sequence,state,registration,completed,final=None):
     verify_updates(source,sequence,completed,final)
 
 
+def _selection_paths(folder):
+    """validations/selection-<步>.json 按步数（整数）排序。
+
+    文件名是 selection-{step:04d}.json，第 10000 步起变成五位数，按文件名字典序排会把
+    selection-10000 排到 selection-2000 前面，续训前缀核对就会误报（RESUME10K）。
+    名字不是这个写法（前导零、非数字等）的直接拒绝，不靠排序猜。
+    """
+    found=[]
+    for path in Path(folder).glob('selection-*.json'):
+        digits=path.name[len('selection-'):-len('.json')]
+        if not (digits.isascii() and digits.isdigit()) or path.name!=f'selection-{int(digits):04d}.json':
+            raise ValueError(f'unexpected validation selection file name {path.name}')
+        found.append((int(digits),path))
+    return [path for _,path in sorted(found)]
+
+
 def _prefix(source, sequence, state, registration, interval):
     """核完整验证前缀；不将中断的验证目录或部分更新冒充成功保存点。"""
     from .workflow import verify_selection
     verify_sequence(source,sequence,state,registration)
-    selections=[read(p) for p in sorted((source/'validations').glob('selection-*.json'))]
+    paths=_selection_paths(source/'validations')
+    selections=[read(p) for p in paths]
+    for path,row in zip(paths,selections):   # 文件名的步数要和记录里的步数一致，否则按名字排的序不代表按步数排
+        if type(row) is not dict or type(row.get('step')) is not int or path.name!=f"selection-{row['step']:04d}.json":
+            raise ValueError('resume validation selection name/step differs')
     if not selections: raise ValueError('no complete validated checkpoint; start a new run explicitly')
     step=selections[-1]['step']
     if type(step) is not int or step<0 or step>len(sequence): raise ValueError('resume step outside budget')

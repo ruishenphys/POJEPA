@@ -398,7 +398,9 @@ def stability_lines(root, stop_step):
     lines = []
     if folder is None:
         return lines
-    for path in sorted(folder.parent.glob("validations/*/stability.json")):
+    # 按步数排（目录名第 10000 步起是五位数，按名字排会乱序；RESUME10K1 Codex P3）
+    for path in sorted(folder.parent.glob("validations/*/stability.json"),
+                       key=lambda p: (0, int(p.parent.name), "") if p.parent.name.isdigit() else (1, 0, p.parent.name)):
         if not path.parent.name.isdigit() or int(path.parent.name) > stop_step:
             continue
         try:

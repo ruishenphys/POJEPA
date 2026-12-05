@@ -84,18 +84,24 @@ def _esc(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _step_of(digits):
+    """文件名里的步数；不是纯数字的名字排到最后（按名字），不在画图这里报错。"""
+    return (0, int(digits), "") if digits.isascii() and digits.isdigit() else (1, 0, digits)
+
+
 def training_curves(root) -> dict:
     """从一个训练目录读每步损失与每次验证结果。"""
     root = Path(root)
     steps, losses = [], {}
-    for path in sorted((root/"updates").glob("*.json")):
+    # 文件名是 {步:04d}.json / selection-{步:04d}.json，第 10000 步起是五位数，按名字排会乱序，统一按步数排（RESUME10K）
+    for path in sorted((root/"updates").glob("*.json"), key=lambda p: _step_of(p.stem)):
         u = json.loads(path.read_text())
         steps.append(u["completed_updates"])
         for key in ("jepa", "weighted_time", "weighted_space", "total", "ac_teacher_forcing", "ac_rollout"):
             if key in u["losses"]:
                 losses.setdefault(key, []).append(u["losses"][key])
     validation = []
-    for path in sorted((root/"validations").glob("selection-*.json")):
+    for path in sorted((root/"validations").glob("selection-*.json"), key=lambda p: _step_of(p.stem[len("selection-"):])):
         s = json.loads(path.read_text())
         validation.append(dict(step=s["step"], future_jepa_distance=s["mean"]))
     validation.sort(key=lambda r: r["step"])
