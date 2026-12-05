@@ -375,9 +375,11 @@ def make_optimizer(condition: str, model) -> torch.optim.Optimizer:
 
 
 def expected_readouts(condition: str, model) -> int | None:
-    """07 §2.4：一次更新里 p_out 被调用的次数；AC 没有 p_out（None）。"""
+    """07 §2.4：一次更新里 p_out 被调用的次数；AC 没有 p_out（None）。
+    SPEED（AUDIT1 #19）：po_jepa_no_consistency 不算权重为 0 的两支一致性，只有长支 1 次 Φ（training.SKIP_ZERO_WEIGHT_BRANCHES）。"""
     if condition in PO_CONDITIONS:
-        return 5*checks.readouts_per_phi(model)
+        skip = LOSS_LABELS[condition] == "no_consistency" and training.SKIP_ZERO_WEIGHT_BRANCHES
+        return (1 if skip else 5)*checks.readouts_per_phi(model)
     return dict(matched_transformer=1, transformer_consistency=6, koopman=2).get(condition)
 
 

@@ -51,7 +51,8 @@ def test_negative_zero_counts_as_zero_weight():
 
 @pytest.mark.parametrize("label", ["time_only", "space_only"])
 def test_train_step_single_term_label(monkeypatch, label):
-    """单项标签照样算 5 次 Φ 和两个一致性项；零权重那项对 total 的贡献恰为 0；双正权重配单项标签报错。"""
+    """单项标签：SPEED（AUDIT1 #19）起权重为 0 的那项不算（time_only 3 次 Φ、space_only 长支 + 空间 2 次 = 3 次），日志记 None；
+    关掉 SKIP_ZERO_WEIGHT_BRANCHES 时照旧 5 次 Φ、两项都有值、零权重那项对 total 的贡献恰为 0；双正权重配单项标签报错。"""
     weights, message = SINGLE[label]
     model, batch = e06_case()
     optimizer = training.make_optimizer(model)
@@ -60,13 +61,19 @@ def test_train_step_single_term_label(monkeypatch, label):
     result = training.train_step(model, optimizer, batch, loss_config=config, completed_steps=0, condition=label)
     values = result.loss_values
     assert result.completed_steps == 1
-    assert len(queries) == 5
-    assert values["time"] > 0 and values["space"] > 0
+    assert len(queries) == 3
+    skipped, kept = ("space", "time") if label == "time_only" else ("time", "space")
+    assert values[skipped] is None and values[kept] > 0
     zero, live = ("weighted_space", "weighted_time") if label == "time_only" else ("weighted_time", "weighted_space")
     assert values[zero] == 0. and values[live] > 0
     assert values["total"] == values["jepa"]+values[live]
+    monkeypatch.setattr(training, "SKIP_ZERO_WEIGHT_BRANCHES", False)
+    queries.clear()
+    values = training.train_step(model, optimizer, batch, loss_config=config, completed_steps=1, condition=label).loss_values
+    assert len(queries) == 5 and values["time"] > 0 and values["space"] > 0 and values[zero] == 0.
+    assert values["total"] == values["jepa"]+values[live]
     with pytest.raises(ValueError, match="^"+message+"$"):
-        training.train_step(model, optimizer, batch, loss_config=e06_config(), completed_steps=1, condition=label)
+        training.train_step(model, optimizer, batch, loss_config=e06_config(), completed_steps=2, condition=label)
 
 
 @pytest.mark.parametrize("label", ["time_only", "space_only"])
