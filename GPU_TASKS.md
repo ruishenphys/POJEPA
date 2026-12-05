@@ -1066,6 +1066,13 @@ Full instructions, also usable on a machine that has never run this code: [`po-j
 - `advection_diffusion` (`--scenes advection_diffusion`) only when Jerry asks.
 - How the results are read is fixed in advance (runbook §1b, Jerry 2026-12-04): under 2 points no winner; still rising, no saturation; diverged or flat is a learning-rate problem (rerun once at a third of the learning rate, separate job file); ours − TF is also read against the update count from the validation records; the `1m` no-consistency control with the same 2-point rule; a consistency share above 3 × rho is "too strong"; past 8 cycles only stitched predictions of painter models are compared.
 
+## 8p. G22: painter-only arm at the final candidate tier (`scale-painter-only` job file, trains; only when Jerry sends it)
+
+Decided 2026-12-05 (AUDIT1 #7). Full instructions: runbook §9 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
+
+- At the tier the ladder picks: `painter_only` (the tier's painter alone, no latent dynamics, does not see the actions, JEPA loss only) on `van_der_pol` and `double_well`, plus `po_jepa_no_consistency` on both when the tier is not `1m`. Same switches, calibration and result folder as the tier's ladder lines, so on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-painter-only --scales <tier> --scenes <scene> > jobs-painter-only-<tier>.txt` and `run_jobs.py` on it.
+- The summary flags a different preregistration between these lines and the ladder lines (newer code); that is expected (the change leaves the ladder's models bit-identical).
+
 ## 9. What to send back
 
 Use the de-duplicating pack tool `tools/pack_results.py` (only the Python standard library; `.pt` weights are skipped by default), not zip. Run it in `$WORK`. Every path you list must exist; drop the ones that have not been produced yet. The last two lines must be `verified N files: …` and `wrote ….pack.sqlite: … MB`. Send the `.pack.sqlite` files to Jerry as they are.

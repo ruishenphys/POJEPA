@@ -149,6 +149,14 @@ class ReadsStructure(torch.nn.Module):
         return out.float()
 
 
+class CountsSegments(torch.nn.Module):
+    """Moves channel 2 by 0.1 per action segment: a prediction that depends on the segmentation, in the probe's channels."""
+    def forward(self, raw, controls, duration, grid):
+        out = raw.double().clone()
+        out[..., 2] += .1*int(controls.n_segments[0])
+        return out.float()
+
+
 def stub_probe(z):
     """A 'probe' with a formula that is easy to redo by hand: token mean of raw channels 2 and 3, times 10."""
     return z.double().mean(1)[:, 2:4].cpu().numpy()*10.
@@ -277,8 +285,9 @@ def test_mode_controls_differ_only_in_values(active):
     w, donor = _window(z, z+1, own, 36, 2), _window(z, z+2, other, 37, 2)
     assert action_check.boundaries(other) == [3.] and _segments(own) != _segments(other)
     direct, aligned = action_check.mode_controls(w, donor)
-    assert tuple(aligned) == action_check.MODES and tuple(direct) == (*action_check.MODES, action_check.MAIN)
-    for m in action_check.MODES:
+    assert tuple(aligned) == action_check.CHECK_MODES                                    # LEVAL: + negate, + canonical
+    assert tuple(direct) == (*action_check.CHECK_MODES, action_check.MAIN, action_check.CANONICAL)
+    for m in action_check.CHECK_MODES:
         assert _segments(aligned[m]) == [(0., 2.), (2., 3.), (3., 6.), (6., 8.)]
         # after the T/2 split of the main evaluation: one more boundary at 4, the same for the three
         assert _segments(direct[m]) == [(0., 2.), (2., 3.), (3., 4.), (4., 6.), (6., 8.)]
@@ -294,7 +303,7 @@ def test_mode_controls_differ_only_in_values(active):
     assert torch.equal(direct["main"].u_values, main.u_values)
     # a structure-only predictor: real = swap = zero exactly, main differs (another segmentation)
     blind = ReadsStructure()
-    out = {m: blind(z, direct[m], own.duration, w.inputs.grid) for m in direct}
+    out = {m: blind(z, direct[m], own.duration, w.inputs.grid) for m in direct if m != action_check.CANONICAL}
     assert torch.equal(out["swap"], out["real"]) and torch.equal(out["zero"], out["real"]) and not torch.equal(out["main"], out["real"])
     # ... and with the paths as cached (what the first version passed) it would have looked action-sensitive
     raw = {"real": action_check.direct_controls(own, own.duration), "swap": action_check.direct_controls(other, own.duration)}
@@ -311,7 +320,8 @@ def test_mode_controls_differ_only_in_values(active):
     # T = 1: the split at 0.5 is inside a control cycle, still the same structure for the three
     one, two = _controls(*FULL, tid=36, start=5, total=1.), _controls([[-.3, .1]]*8, [4]*8, tid=37, start=5, total=1.)
     d1, a1 = action_check.mode_controls(_window(z, z, one, 36, 5), _window(z, z, two, 37, 5))
-    assert _segments(a1["swap"]) == [(0., 1.)] and all(_segments(d1[m]) == [(0., .5), (.5, 1.)] for m in d1)
+    assert _segments(a1["swap"]) == [(0., 1.)] and all(_segments(d1[m]) == [(0., .5), (.5, 1.)] for m in d1 if m != "canonical")
+    assert _segments(d1["canonical"]) == [(0., 1.)]
 
 
 # ---------------------------------------------------------------- one window
@@ -328,12 +338,13 @@ def test_feature_and_readout_values_by_hand():
         assert v[f"error:{m}"] == pytest.approx(_d(preds[m], target), rel=1e-5)
     for m in ("swap", "zero", "main"):
         assert v[f"shift:{m}"] == pytest.approx(_d(preds[m], preds["real"]), rel=1e-5)
-    read = dict(real=[1., 2.], swap=[4., 6.], zero=[1., 1.])
+    read = dict(real=[1., 2.], swap=[4., 6.], zero=[1., 1.], main=[3., 6.])
     truth = dict(real=[0., 2.], swap=[3., 2.], zero=[0., 0.])
     r = action_check.readout_values(read, [0., 2.5], [-3., -2.], truth)
     assert set(r) == {*action_check.TRUTH_KEYS, *action_check.READOUT_KEYS}
     assert r["motion"] == 5. and r["floor"] == .5
     assert (r["readout:real"], r["readout:swap"], r["readout:zero"]) == (1., math.hypot(4, 4), math.hypot(1, 1))
+    assert r["readout:main"] == 5.                                  # main is read against the real end state: (3, 4)
     # swap: true effect (3, 0), predicted (3, 4); zero: true (0, -2), predicted (0, -1)
     assert (r["cf_true:swap"], r["cf_pred:swap"], r["cf_error:swap"], r["cf_inner:swap"]) == (3., 5., 4., 9.)
     assert (r["cf_true:zero"], r["cf_pred:zero"], r["cf_error:zero"], r["cf_inner:zero"]) == (2., 1., 1., 2.)
@@ -355,10 +366,10 @@ def test_model_window_against_numpy(active):
     other = _controls(*OTHER, tid=37, start=2, total=8.)
     w, donor = _window(z, target, own, 36, 2), _window(z, z, other, 37, 2)
     model, loss = ReadsActions(.5).eval(), comparison.build_condition("identity", "cpu")[1]
-    truth = dict(real=np.array([1., 2.]), swap=np.array([-2., 3.]), zero=np.array([.5, 1.]))
+    truth = dict(real=np.array([1., 2.]), swap=np.array([-2., 3.]), zero=np.array([.5, 1.]), negate=np.array([1.5, 2.5]))
     controls = action_check.mode_controls(w, donor)[0]
     v = action_check.model_window(model, loss, w, controls, np.array([0., 0.]), truth, stub_probe)
-    assert set(v) == {*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS, *action_check.READOUT_KEYS}
+    assert set(v) == {*action_check.CHECK_FEATURE_KEYS, *action_check.CHECK_TRUTH_KEYS, *action_check.CHECK_READOUT_KEYS}
     # integrals over ticks 2..9: own = 2(.1,-.2) + 4(0,0) + 2(.3,.4) = (.8, .4); donor = 3(-.3,.1) + 5(.2,.2) = (.1, 1.3); zero = 0
     zz = z[0].double().numpy()
     def predict(ix, iy):
@@ -377,12 +388,20 @@ def test_model_window_against_numpy(active):
     assert v["cf_true:zero"] == pytest.approx(math.hypot(.5, 1.)) and v["own:swap"] == pytest.approx(np.linalg.norm(read["swap"]-truth["swap"]), rel=1e-6)
     assert v["floor"] == pytest.approx(np.linalg.norm(target[0].double().numpy().mean(0)[2:4]*10.-truth["real"]), rel=1e-6)
     plain = action_check.model_window(model, loss, w, controls, np.array([0., 0.]), truth)
-    assert set(plain) == {*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS} and plain["error:swap"] == v["error:swap"]
+    assert set(plain) == {*action_check.CHECK_FEATURE_KEYS, *action_check.CHECK_TRUTH_KEYS} and plain["error:swap"] == v["error:swap"]
     assert plain["cf_true:swap"] == v["cf_true:swap"] == pytest.approx(math.hypot(3., 1.))
     # the structure-only predictor: zero differences between the three modes, a non-zero re-segmentation shift
     s = action_check.model_window(ReadsStructure(), loss, w, controls, np.array([0., 0.]), truth, stub_probe)
     assert s["shift:swap"] == 0. and s["shift:zero"] == 0. and s["error:swap"] == s["error:real"] and s["cf_pred:swap"] == 0.
     assert s["shift:main"] > 0.
+    # readout:main reads the main prediction itself (own segmentation), not the real one (common segmentation)
+    c = action_check.model_window(CountsSegments(), loss, w, controls, np.array([0., 0.]), truth, stub_probe)
+    n_main, n_real = int(controls["main"].n_segments[0]), int(controls["real"].n_segments[0])
+    assert n_main != n_real
+    for m, n in (("main", n_main), ("real", n_real)):
+        p = zz.copy(); p[:, 2] += .1*n
+        assert c[f"readout:{m}"] == pytest.approx(np.linalg.norm(p.mean(0)[2:4]*10.-truth["real"]), rel=1e-6)
+    assert abs(c["readout:main"]-c["readout:real"]) > 1e-3
     with pytest.raises(ValueError):
         action_check.finite(dict(a=float("nan")))
 
@@ -410,18 +429,18 @@ def test_cluster_se_by_hand():
 def test_summarize_by_hand():
     rows = [_row(1, 1., False, **{"identity": .4, "error:real": .2, "error:swap": .3, "error:zero": .2, "shift:swap": .1,
                                  "error:main": .25, "shift:main": .04,
-                                 "floor": 1., "readout:real": 3., "readout:swap": 5., "motion": 10.,
+                                 "floor": 1., "readout:real": 3., "readout:swap": 5., "readout:main": 2., "motion": 10.,
                                  "cf_true:swap": 4., "cf_pred:swap": 2., "cf_error:swap": 2., "cf_inner:swap": 8., "own:swap": 1.}),
             _row(1, 1., False, **{"identity": .6, "error:real": .4, "error:swap": .4, "error:zero": .5, "shift:swap": .3,
                                  "error:main": .35, "shift:main": .06,
-                                 "floor": 2., "readout:real": 4., "readout:swap": 4., "motion": 20.,
+                                 "floor": 2., "readout:real": 4., "readout:swap": 4., "readout:main": 1., "motion": 20.,
                                  "cf_true:swap": 3., "cf_pred:swap": 3., "cf_error:swap": 0., "cf_inner:swap": 9., "own:swap": 2.}),
             _row(2, 1., False, **{"identity": .5, "error:real": .3, "error:swap": .6, "error:zero": .3, "shift:swap": .2,
                                  "error:main": .3,
-                                 "floor": 2., "readout:real": 0., "readout:swap": 12., "motion": 0.,
+                                 "floor": 2., "readout:real": 0., "readout:swap": 12., "readout:main": 3., "motion": 0.,
                                  "cf_true:swap": 12., "cf_pred:swap": 0., "cf_error:swap": 12., "cf_inner:swap": 0., "own:swap": 12.}),
             _row(3, 1., True, **{"identity": .5, "error:real": .1, "error:swap": .1, "error:zero": .1, "error:main": .1,
-                                "floor": 7., "readout:real": 5., "readout:swap": 5., "motion": 30.})]
+                                "floor": 7., "readout:real": 5., "readout:swap": 5., "readout:main": 6., "motion": 30.})]
     s = action_check.summarize(rows)
     assert (s["windows"], s["trajectories"], s["moved:swap"], s["moved:zero"]) == (4, 3, 3, 4)
     assert s["identity"] == pytest.approx(.5) and s["error:real"] == pytest.approx(.25) and s["error:swap"] == pytest.approx(.35)
@@ -437,6 +456,7 @@ def test_summarize_by_hand():
     # the probe floor on the windows that enter the response (Codex ACT1 P1): the unmoved window's 7 is not in it
     assert s["floor_rms_moved:swap"] == pytest.approx(math.sqrt(9/3)) and s["floor_rms_moved:zero"] == pytest.approx(math.sqrt(58/4))
     assert s["readout_mean:real"] == pytest.approx(3.) and s["readout_rms:real"] == pytest.approx(math.sqrt(50/4))
+    assert s["readout_mean:main"] == pytest.approx(3.) and s["readout_rms:main"] == pytest.approx(math.sqrt(50/4))
     assert s["motion_mean"] == pytest.approx(15.) and s["motion_rms"] == pytest.approx(math.sqrt(1400/4))
     assert s["motion_rms_moved:swap"] == pytest.approx(math.sqrt(500/3))
     assert s["cf_true_mean:swap"] == pytest.approx(19/3) and s["cf_true_rms:swap"] == pytest.approx(math.sqrt(169/3))
@@ -449,7 +469,7 @@ def test_summarize_by_hand():
     assert counted["segments_mean:main"] == 3.5 and counted["segments_mean:common"] == 7. and counted["delta:swap"] == s["delta:swap"]
     no_probe = action_check.summarize([dict(r, values={k: r["values"][k] for k in (*action_check.FEATURE_KEYS, *action_check.TRUTH_KEYS)})
                                        for r in rows])
-    assert "readout_rms:real" not in no_probe and "response_gain:swap" not in no_probe and "floor_rms_moved:swap" not in no_probe
+    assert "readout_rms:real" not in no_probe and "readout_mean:main" not in no_probe and "response_gain:swap" not in no_probe and "floor_rms_moved:swap" not in no_probe
     assert no_probe["delta:swap"] == s["delta:swap"] and no_probe["cf_true_rms:swap"] == s["cf_true_rms:swap"]
     assert no_probe["motion_rms_moved:swap"] == s["motion_rms_moved:swap"]
     groups = action_check.report_groups(rows)
@@ -656,7 +676,7 @@ def test_truth_tool(vdp_cache, vdp_truth, real, env, tmp_path, monkeypatch):
             np.testing.assert_allclose(w["y"]["swap"], _vdp_rk4(states[s], w["actions"]["swap"])*27., atol=1e-7)
             np.testing.assert_allclose(w["y"]["zero"], _vdp_rk4(states[s], np.zeros((d, 2)))*27., atol=1e-7)
             assert tool.identical(w) == dict(swap=w["actions"]["swap"] == w["actions"]["real"],
-                                             zero=not np.any(w["actions"]["real"]))
+                                             zero=not np.any(w["actions"]["real"]), negate=not np.any(w["actions"]["real"]))
         quiet = [w for w in t["windows"] if not np.any(w["actions"]["real"])]
         assert quiet and all(np.allclose(w["y"]["zero"], w["y"]["real"], atol=1e-9) and tool.identical(w)["zero"] for w in quiet)
         assert any(tool.identical(w)["zero"] is False for w in t["windows"])
@@ -802,7 +822,7 @@ def test_run_tool(vdp_cache, vdp_truth, real, env, tmp_path, monkeypatch):
         assert len(r["rows"]) == 80 and r["overall"]["windows"] == 80 and r["by_duration"]["4"]["windows"] == 20
         assert "thresholds" not in r and "verdict" not in r and r["scientific_conclusions_verified"] is False
         assert r["overall"] == action_check.summarize(r["rows"]) and r["screen"] == action_check.screen(r["overall"])
-        assert set(r["screen_by_duration"]) == {"1", "2", "4", "8"} and r["action_alignment"].startswith("real, swap and zero on the common")
+        assert set(r["screen_by_duration"]) == {"1", "2", "4", "8"} and r["action_alignment"].startswith("real, swap, zero and negate on the common")
         assert r["screen"]["flag"] in ("response_matches", "response_differs", "shift_unverified") and r["evaluation_check"] is None
         assert r["probe"]["probe_json_sha256"] == hashlib.sha256((tmp_path/"probe-train"/"probe.json").read_bytes()).hexdigest()
         assert r["probe"]["cache_identity"] == truth["cache_identity"] and r["readout_note"] == action_check.READOUT_NOTE
@@ -885,15 +905,16 @@ def test_console_lines_with_undefined_values():
     o = groups["overall"]
     assert o["identity"] == 0. and o["gain:real"] is None and o["relative_shift:main"] is None and o["relative_shift:swap"] is None
     lines = tool.console_lines("van_der_pol-40", "test", "po_jepa_full", len(rows), groups, "out.json", None, True)
-    assert len(lines) == 3 and "moves the prediction by - of the identity distance" in lines[1] and "(3 segments per window" in lines[1]
-    assert "own has 2)" in lines[1] and lines[2] == "stored main evaluation: not found, nothing compared"
+    assert len(lines) == 4 and "moves the prediction by - of the identity distance" in lines[1] and "(3 segments per window" in lines[1]
+    assert "own has 2)" in lines[1] and lines[3] == "stored main evaluation: not found, nothing compared"
+    assert lines[2].startswith("canonical = the training feed") and "gain canonical - main = -" in lines[2]
     assert lines[0].startswith("van_der_pol-40 test po_jepa_full: 8 windows; screen: undetermined (")
     assert len(tool.table(groups, "px").splitlines()) == 5
     # rows without segment counts, an empty group, and a stored evaluation that covers nothing
     bare = action_check.report_groups([{k: v for k, v in r.items() if k != "segments"} for r in rows])
     assert "(- segments per window" in tool.console_lines("d", "validation", "c", 8, bare, "o", None, False)[1]
     empty = action_check.report_groups([])
-    assert len(tool.console_lines("d", "test", "c", 0, empty, "o", dict(compared=0, windows=0, max_abs_future_difference=None, agrees=False), True)) == 3
+    assert len(tool.console_lines("d", "test", "c", 0, empty, "o", dict(compared=0, windows=0, max_abs_future_difference=None, agrees=False), True)) == 4
     assert tool.table(empty, "px").count("\n") == 0
     assert action_check.number(None) == "-" and action_check.number(.12345) == "0.123" and action_check.number(1234.5, 4) == "1234"
 

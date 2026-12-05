@@ -70,6 +70,10 @@ V7_CONDITIONS = (*CONDITIONS, *AC_CONDITIONS)
 from .addon import conditions as addon_conditions
 ADDON_CONDITIONS = addon_conditions.ADDON_CONDITIONS
 ALL_CONDITIONS = (*V7_CONDITIONS, *ADDON_CONDITIONS)
+# AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下能建；共享函数开头按名字交给 runtime.painter_only（同补跑条件的写法）
+from . import painter_only as painter_only_condition
+from po_jepa.painter_only import PainterOnlyPredictor
+PAINTER_ONLY = painter_only_condition.CONDITION
 
 def is_ac(condition) -> bool:
     return condition in AC_CONDITIONS
@@ -87,6 +91,7 @@ def consumer_sources():
         # 07 §2.7：补跑新条件的源码（runtime/addon/ 下全部 .py，后续段加的文件也自动进来）
         names += ["src/po_jepa/fourier.py", "src/po_jepa/koopman.py", "src/po_jepa/generic_consistency.py", "src/po_jepa/ln_metrics.py",
                   "src/po_jepa/rollout_supervision.py",   # 08 §6：po_jepa_rollout_sup 的滚动损失
+                  "src/po_jepa/painter_only.py", "src/po_jepa/runtime/painter_only.py",   # AUDIT1 #7：只有画图部分的训练臂
                   *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/"src/po_jepa/runtime/addon").glob("*.py"))]
     for name in names:
         sources[name] = data.cache.file_sha(ROOT/name)
@@ -200,6 +205,7 @@ def build_condition(condition: str, device):
     """共用固定模型工厂与初始化，仅按条件设置批准的损失权重。"""
     check.require_variant_allowed(condition)   # G14-fix1：缩放只给 λ 来自基础标定的三个条件
     if condition in ADDON_CONDITIONS: return addon_conditions.build(condition, device)   # 07 §2.4
+    if condition == PAINTER_ONLY: return painter_only_condition.build(device)   # AUDIT1 #7
     config = check.load_protocol()
     loss = LossConfig(**{f.name:config["loss"][f.name] for f in fields(LossConfig)})
     if condition == "identity":
@@ -238,6 +244,7 @@ def _tf_parameters(model) -> list:
 def make_optimizer(model):
     """全部预测器参数恰一次进入原AdamW设置；identity没有优化器。"""
     if isinstance(model, KoopmanPredictor): return addon_conditions.make_koopman_optimizer(model)   # 07 §2.4
+    if isinstance(model, PainterOnlyPredictor): return painter_only_condition.make_optimizer(model)   # AUDIT1 #7
     if isinstance(model, ACPredictor):
         from . import ac_training
         return ac_training.make_optimizer(model, model.ac_condition)
@@ -292,6 +299,7 @@ def _tf_batch(batch, model):
 def condition_step(condition, model, optimizer, batch, loss_config, completed_steps):
     """成功才计步：PO 五次 Phi 联合更新，Transformer 仅 JEPA 一次反传。"""
     if condition in ADDON_CONDITIONS: return addon_conditions.condition_step(condition, model, optimizer, batch, loss_config, completed_steps)   # 07 §2.4
+    if condition == PAINTER_ONLY: return painter_only_condition.condition_step(model, optimizer, batch, loss_config, completed_steps)   # AUDIT1 #7
     if condition in ("po_jepa_full", "po_jepa_no_consistency"):
         label = "full" if condition == "po_jepa_full" else "no_consistency"
         return training.train_step(model, optimizer, batch, loss_config=loss_config,
@@ -331,7 +339,7 @@ def evaluate_batch(model, raw, controls, duration, transfer, target, loss_config
         temporal = temporal_predictions(model, raw, controls, tau, sigma, transfer.source)
         spatial = spatial_predictions(model, raw, controls, duration, transfer)
     else:
-        if not isinstance(model, (TokenTransformer, IdentityPredictor, ACPredictor, KoopmanPredictor)):
+        if not isinstance(model, (TokenTransformer, IdentityPredictor, ACPredictor, KoopmanPredictor, PainterOnlyPredictor)):
             raise TypeError("unregistered evaluation predictor")
         pair = split_action_segments(controls, tau=tau, sigma=sigma)
         direct = model(raw, concatenate_action_segments(pair.first, pair.second), duration, transfer.source)
@@ -358,6 +366,7 @@ def _provenance(value):
 def save_checkpoint(condition, path, model, optimizer, config, completed, sampling, provenance):
     """PO 沿共同保存器；Transformer 使用自身原生 schema，原子发布并拒覆盖。"""
     if condition in ADDON_CONDITIONS: return addon_conditions.save_checkpoint(condition, path, model, optimizer, config, completed, sampling, provenance)   # 07 §2.4
+    if condition == PAINTER_ONLY: return painter_only_condition.save_checkpoint(path, model, optimizer, config, completed, sampling, provenance)   # AUDIT1 #7
     provenance = _provenance(provenance)
     if condition in ("po_jepa_full", "po_jepa_no_consistency"):
         return training.save_training_checkpoint(path, model=model, optimizer=optimizer, loss_config=config,
@@ -585,6 +594,7 @@ def prune_checkpoints(output, validations, retention, condition, final=False):
 def _validate_registration(condition, model, sequence, registration):
     """先核实际模型计数、封存查询/源码/配置；容量不匹配或身份过时则不创建运行目录。"""
     if condition in ADDON_CONDITIONS: return addon_conditions.validate_registration(condition, model, sequence, registration)   # 07 §2.4
+    if condition == PAINTER_ONLY: return painter_only_condition.validate_registration(model, sequence, registration)   # AUDIT1 #7
     if condition not in V7_CONDITIONS or not sequence or any(not rows for rows in sequence):
         raise ValueError("registered trainable condition and nonempty sequence required")
     if is_ac(condition):
@@ -1259,6 +1269,7 @@ def _observed_update_ac(condition, model, optimizer, features, rows, device, con
 def _observed_update(condition, model, optimizer, batch, config, completed):
     """记录实际raw读出（TF 1次；PO-JEPA 5次Phi，残差读出时每次2次），不加额外前向/backward；TF未算的缺陷为None。"""
     if condition in ADDON_CONDITIONS: return addon_conditions.observed_update(condition, model, optimizer, batch, config, completed)   # 07 §2.4
+    if condition == PAINTER_ONLY: return painter_only_condition.observed_update(model, optimizer, batch, config, completed)   # AUDIT1 #7
     scales = []
     handle = model.p_out.register_forward_hook(lambda owner,args,value:scales.append(check.tensor_stats(value)))
     try:
@@ -1342,7 +1353,7 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                 losses=result.loss_values,grad_max_abs=result.grad_max_abs,grad_norm_before_clip=result.grad_norm,
                 grad_clip_norm=loss_config.grad_clip_norm,learning_rate=ac_lr if ac_lr is not None else training.scheduled_lr(loss_config,completed-1),
                 raw_predictions=scales,
-                raw_target=check.tensor_stats(batch.raw_target),phi_calls=None if is_ac(condition) else len(scales)//(1 if condition == "matched_transformer" else check.readouts_per_phi(model)),provenance=provenance,
+                raw_target=check.tensor_stats(batch.raw_target),phi_calls=None if is_ac(condition) else len(scales)//(1 if condition in ("matched_transformer", PAINTER_ONLY) else check.readouts_per_phi(model)),provenance=provenance,
                 update_and_observer_seconds=seconds,consistency_gradient=share,
                 spectral_cutoff=cutoff,
                 gpu_memory=check._memory(device) if device.type == "cuda" else None))
@@ -1402,7 +1413,7 @@ def consistency_share(condition, model, batch, loss_config, completed):
     """
     if condition in ADDON_CONDITIONS: return addon_conditions.consistency_share(condition, model, batch, loss_config, completed)   # 07 §2.4
     interval = check.load_protocol()["monitoring"]["consistency_interval"]
-    if condition == "matched_transformer" or completed % interval:
+    if condition in ("matched_transformer", PAINTER_ONLY) or completed % interval:   # AUDIT1 #7：只有画图部分只用 JEPA 损失
         return None
     # S28b：这批是第 completed-1 次更新用的，多段切分按同一步序号抽 k（和训练那一步的 k 相同）
     norms = training.consistency_gradient_norms(model, batch, loss_config=loss_config, step=max(completed-1, 0))
@@ -1419,7 +1430,7 @@ def monitored_consistency_terms(condition, loss_config):
     """
     if condition == "po_jepa_full":
         return ("time", "space")
-    if condition in V7_CONDITIONS or condition == "identity":
+    if condition in V7_CONDITIONS or condition in ("identity", PAINTER_ONLY):
         return None
     if condition not in ADDON_CONDITIONS:
         raise ValueError("unknown condition for consistency monitoring")

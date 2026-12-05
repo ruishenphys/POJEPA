@@ -247,6 +247,8 @@ def test_tier_protocol_counts_and_matched_transformer(v20000, monkeypatch, scale
         tier["transformer"]["width"], tier["transformer"]["heads"], tier["transformer"]["layers"])
     if scale in ("1m", "3m"):        # 大档构造要几秒到几十秒，条件的构造只在两个小档上走一遍（参数数已由 choose_architecture 核过）
         for condition in checks.SCALE_CONDITIONS:
+            if condition == "painter_only":     # AUDIT1 #7：只有画图部分的参数数和规格由 test_painter_only 核
+                continue
             model, loss = comparison.build_condition(condition, CPU)
             assert sum(p.numel() for p in model.parameters()) == (tf_total if condition == "matched_transformer" else total)
             assert (loss.time_weight > 0) == (condition == "po_jepa_full")

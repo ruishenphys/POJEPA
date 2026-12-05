@@ -53,6 +53,10 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 档位 1m / 3m / 10m / 30m（configs/train/scale.yaml），2000 条 × 20000 步（微批 32），种子 1703，默认场景 van_der_pol、
       # double_well（--scenes 可加 advection_diffusion，另出一份文件）。每个档位一份任务文件（每档能并行几条不同），
       # 一份文件里：标定 → 检查 → 训练 → 汇总。--scales 可写几个档位（逗号分隔），按档位从大到小排。
+  python tools/make_small_validation_jobs.py --stage scale-painter-only --scales <最终候选档位> > jobs-painter-only.txt
+      # 只有画图部分的训练臂（AUDIT1 #7，Jerry 2026-12-05 卡上定；GPU_TASKS.md §8p）：在阶梯定下的最终候选档位上，VdP、DW 各一条
+      # painter_only（同档画图部分单独当预测器，不看动作，只用 JEPA 损失）；这一档如果没有无一致性对照（1m 以外），每个场景再补一条
+      # po_jepa_no_consistency。写进同档阶梯的结果根、读同一份标定，所以要在跑过这一档阶梯的那台机器上跑（标定和 full、TF 的结果都在）。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -777,6 +781,50 @@ def scale_lines(tiers, scenes, seeds=(SEED,)):
     return lines
 
 
+# ---------- 只有画图部分的训练臂（2026-12-05，AUDIT1 #7；GPU_TASKS.md §8p）----------
+# Jerry 12-05 13:50 UTC 卡上定加“只有画图部分”的训练臂，放最终候选档位，VdP、DW 各一条；13:56 UTC 卡上定只用 JEPA 损失、
+# 同档补无一致性（四臂“只有画图部分 → 无一致性 → full”逐步归因，TF 另比）。档位等阶梯结果定，所以 --scales 收任一档位。
+# 行和阶梯同一个变体、同一组开关、同一个结果根，painter_only 读同一份标定（只用 σ_z，λ 恒为 0）；无一致性对照已在阶梯里的档位
+# （SCALE_NO_CONSISTENCY["tiers"]，1m）不重复排。每个场景只排第一个种子（和阶梯的无一致性对照同一规则）。
+SCALE_PAINTER_ONLY = dict(scenes=("van_der_pol", "double_well"), condition="painter_only")
+
+
+def scale_painter_only_lines(tiers, scenes, seeds=(SEED,)):
+    """只有画图部分的训练臂：S<档>-P 训练加评测（painter_only，必要时加 po_jepa_no_consistency），S<档>-PE 汇总（同一结果根，
+    另出一份带 painter_only 的汇总，不覆盖阶梯原来的 summary-<场景>）。前提：这一档的阶梯（标定、full、TF）已在本机跑完。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-painter-only 的 --scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_PAINTER_ONLY["scenes"]) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-painter-only 的 --scenes 只能是不重复的 {', '.join(SCALE_PAINTER_ONLY['scenes'])}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    updates, n, seed = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], seeds[0]
+    lines = [f"# Scale ladder, painter-only arm (AUDIT1 #7, decided 2026-12-05): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; "
+             f"seed {seed}; {n} trajectories x {updates} updates, microbatch 32. painter_only = the tier's painter alone as the "
+             "predictor (no latent dynamics, no read-in/read-out, does not see the actions), trained with the JEPA loss only.",
+             "# Run on the machine that ran this tier of the scale ladder for these scenes, after its trainings finished: the lines read "
+             "the tier's calibration file and write into the same result folder, next to po_jepa_full and matched_transformer.",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    for tier in tiers:
+        root, flags = scale_root(tier), scale_flags(tier)
+        jobs = [(sc, SCALE_PAINTER_ONLY["condition"]) for sc in scenes]
+        if tier not in SCALE_NO_CONSISTENCY["tiers"]:
+            jobs += [(sc, "po_jepa_no_consistency") for sc in scenes]
+        extra = len(jobs)-len(scenes)
+        lines.append(f"# ===== S{tier}-P training + evaluation (GPU, {len(jobs)} independent commands: painter_only"
+                     + (f", then the no-consistency control po_jepa_no_consistency ({extra}), same calibration" if extra else
+                        "; this tier's no-consistency control is already in the ladder")
+                     + ") =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, c in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-PE summary (CPU, 1 command): all conditions of the tier, including painter_only =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}-painter-only")
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -899,9 +947,14 @@ def beyond_lines():
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
               scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None):
-    if (stage in ("scale-ladder", "scale-data")) != (scales is not None):
-        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data，而且这两个阶段必须给（scale-ladder：1m、3m、10m、30m 里的一个或几个；"
-                         "scale-data：30m）")
+    if (stage in ("scale-ladder", "scale-data", "scale-painter-only")) != (scales is not None):
+        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only，而且这三个阶段必须给（scale-ladder、"
+                         "scale-painter-only：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+    if stage == "scale-painter-only":
+        if conditions is not None or reuse_calibration or v6_features or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-painter-only 只收 --scales、--scenes、--seeds")
+        return scale_painter_only_lines(scales, scenes or SCALE_PAINTER_ONLY["scenes"], seeds or (SEED,))
     if stage == "scale-data":
         if conditions is not None or reuse_calibration or v6_features or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
@@ -955,9 +1008,9 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data"), required=True)
-    p.add_argument("--scales", help=f"scale-ladder 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；scale-data（数据量对照）必须给 "
-                                    f"{', '.join(SCALE_DATA['tiers'])}")
+                                        "scale-data", "scale-painter-only"), required=True)
+    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
+                                    f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
     p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
