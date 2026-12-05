@@ -26,7 +26,7 @@ Parameter counts, computed from the code (`python tools/scale_table.py --english
 
 `base` is the current small-validation size and is not part of the ladder. The configuration of every tier is `po-jepa-full/configs/train/scale.yaml`.
 
-Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 1 summary; tier `1m` has 2 more trainings (the no-consistency control on both scenes), 6 in all. Early stopping can end a training at update 10,000 at the earliest (when the best validation was 4 or more validations earlier). In all: **18 trainings** for the 4 tiers on two scenes.
+Per tier: 2 calibrations, 1 check, 4 trainings (2 scenes × 2 models), 2 `identity` evaluations (one per scene: "copy the start frame", no training, minutes; added 2026-12-05), 2 summaries (the v7 tables and the ladder score of §1b); tier `1m` has 2 more trainings (the no-consistency control on both scenes), 6 in all. Early stopping can end a training at update 10,000 at the earliest (when the best validation was 4 or more validations earlier). In all: **18 trainings** for the 4 tiers on two scenes.
 
 | | GPU time *(est.)*, not measured |
 |---|---|
@@ -43,7 +43,9 @@ Step 4 measures the real speed of each tier; please send its numbers before star
 
 Written down before any result exists, so the reading cannot be adjusted to the outcome. Nothing here changes what runs.
 
-**The score these rules use** (made explicit 2026-12-04, DATA8K1-fix1, Codex F2; the same score the project has reported so far): on the test split, grid 16, direct prediction, for each training duration T ∈ {1, 2, 4, 8} cycles separately, gain_T = 1 − mean(`future_jepa_distance`) / mean(d(Z, Z*)), where d(Z, Z*) is the same distance for "copy the start frame" on the same windows; the score is the mean of the four gain_T, in percent. "Points" are percentage points of that score, and "under 2 points" means |difference| < 2.0. The held-out durations 3 and 12 and the other grids are not part of it, so the `summarize_v7` tables (which pool all point rows) are not what these rules read; the analysis computes the score from the stored evaluation rows.
+**The score these rules use** (made explicit 2026-12-04, DATA8K1-fix1, Codex F2; the same score the project has reported so far): on the test split, grid 16, direct prediction, for each training duration T ∈ {1, 2, 4, 8} cycles separately, gain_T = 1 − mean(`future_jepa_distance`) / mean(d(Z, Z*)), where d(Z, Z*) is the same distance for "copy the start frame" on the same windows; the score is the mean of the four gain_T, in percent. "Points" are percentage points of that score, and "under 2 points" means |difference| < 2.0. The held-out durations 3 and 12 and the other grids are not part of it, so the `summarize_v7` tables (which pool all point rows) are not what these rules read.
+
+**This is the one main statistic of the ladder** (fixed 2026-12-05 before any ladder result, Jerry, from Codex AUDIT1 #14/#17/#21). Precisely: the windows W_T are all registered test windows of grid 16 and duration T (each window weight 1); gain_T = 1 − (mean over W_T of the model's `future_jepa_distance`) / (mean over W_T of the same distance for `identity`), a ratio of means, not a mean of ratios; score = 100 × (gain_1 + gain_2 + gain_4 + gain_8) / 4; the 2-point rule is applied to the unrounded difference. The denominator comes from the `identity` condition ("prediction = start frame", no parameters, no training), which every tier now evaluates once per scene in its own result folder. `tools/summarize_ladder.py` computes the score directly from the stored evaluation rows (section `S<tier>-E` writes `score-<scenes>/LADDER_SCORE.md` and `ladder_score.json` in the tier's result folder), together with ours − TF and the `1m` no-consistency − full, per duration and averaged. A cell gets no score (and the reason is listed) when its evaluation rows are incomplete, when it and `identity` were registered with different evaluation windows, or when any window read different feature files; nothing is scored on a subset of windows. Every other number (held-out durations and grids, stitched predictions, physical read-outs) is a secondary measure. **Single seed and a fixed number of updates per tier: the score only chooses tiers (where the gain stops); it is not a confirmatory result.** Wins and losses are decided by the formal training with 3 seeds.
 
 - **Under 2 points, no winner.** With one seed, if |ours − TF| (the mean over the four prediction durations) is below 2 points, the tier is recorded as "not distinguishable", not as a win or a loss. Seed-to-seed spread of about 2 points was measured on the prototypes; the formal training with 3 seeds decides wins and losses, the ladder only looks for where the gain stops.
 - **Still rising, no saturation.** If a model's best validation is its last one and the last 4 validations were still improving, that tier is recorded as "not trained enough" and is not used to call saturation.
@@ -60,7 +62,7 @@ This is why step 6 sends back the full result folders (validation records includ
 
 The tiers are independent: each has its own job file, calibration files and result folder, so they can run on different machines.
 
-- **Split by scene, not by tier (sent 2026-12-04): the advisor's 2 cards run all four tiers on `van_der_pol`, the other machine's 2 cards all four tiers on `double_well`** (job files with `--scenes <scene>`: 5 commands per tier, 6 for `1m`). Every tier of one scene then runs on one machine and one environment, so the trend over tiers is not mixed with machine differences, and the two machines carry about the same load (9 trainings each, about 70–120 GPU-hours *(est.)*). The two task sheets that were sent (project folder `task-sheets/2026-12-04_scale-ladder_for-advisor.md` and `..._for-GPU.md`) are this runbook with that split, at commit `95ccb7c`.
+- **Split by scene, not by tier (sent 2026-12-04): the advisor's 2 cards run all four tiers on `van_der_pol`, the other machine's 2 cards all four tiers on `double_well`** (job files with `--scenes <scene>`: 5 commands per tier, 6 for `1m` in the job files that were sent; 7 and 9 since 2026-12-05 with the `identity` line and the score, §5c). Every tier of one scene then runs on one machine and one environment, so the trend over tiers is not mixed with machine differences, and the two machines carry about the same load (9 trainings each, about 70–120 GPU-hours *(est.)*). The two task sheets that were sent (project folder `task-sheets/2026-12-04_scale-ladder_for-advisor.md` and `..._for-GPU.md`) are this runbook with that split, at commit `95ccb7c`.
 - With only one machine of 2 cards: run all four, largest first (`30m`, `10m`, `3m`, `1m`).
 - A scene/tier pair (both its models) must stay on one machine and one environment, so the comparison inside it is fair; the data-amount control of §8 runs on the machine that ran its scene.
 
@@ -111,7 +113,7 @@ done
 cd $WORK/full-model/po-jepa-full
 for t in 30m 10m 3m 1m; do                   # machine A: 30m 10m; machine B: 3m 1m
   python tools/make_small_validation_jobs.py --stage scale-ladder --scales $t > jobs-scale-$t.txt
-  grep -c '^python' jobs-scale-$t.txt        # must print 8 (10 for 1m: two no-consistency controls)
+  grep -c '^python' jobs-scale-$t.txt        # must print 11 (13 for 1m: two no-consistency controls); with --scenes <one scene>: 7 (9 for 1m)
 done
 python tools/run_jobs.py jobs-scale-30m.txt --gpus 0,1 --only S30m-C,S30m-C2   # calibration (300 updates + 32 gradient batches per scene), then the check: ~10–60 min (est.)
 python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C,S10m-C2   # same for each tier this machine runs
@@ -148,7 +150,7 @@ python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --per-gpu 2      # may ru
 
 Two tiers sharing the same cards add up: keep (jobs per card of tier 1) + (jobs per card of tier 2) within what step 4 allowed, and watch `nvidia-smi` for memory. If a job later fails in evaluation with `CUDA out of memory`, rerun the same line with `--per-gpu 1` (finished commands are skipped, unfinished trainings continue).
 
-**`gradients ... non-finite` means the model diverged.** That is a result, not a hardware fault: do not rerun it, note the line and update, the other jobs go on. The summary section (`-E`) runs at the end; its `SUMMARY.md` lists the other v7 conditions (no_consistency, identity, AC) as missing, which is expected here.
+**`gradients ... non-finite` means the model diverged.** That is a result, not a hardware fault: do not rerun it, note the line and update, the other jobs go on. The summary section (`-E`) runs at the end; its `SUMMARY.md` lists the other v7 conditions (no_consistency, AC) as missing, which is expected here. The second line of `-E` writes the ladder score (`score-<scenes>/LADDER_SCORE.md`, §1b).
 
 Short status at any time (reads files only, a few KB):
 
@@ -171,6 +173,28 @@ for t in 30m 10m 3m 1m; do
   done
 done
 ```
+
+## 5c. Machines that started the ladder before 2026-12-05: add the `identity` evaluations and the score
+
+Job files made before 2026-12-05 have no `identity` line, and their code refuses `identity` at a `--scale` tier. Do **not** pull the ladder clone. Make a second clone in the same work folder (its relative paths `../../results-scale-ladder` and `../../features-v7` point to the same folders), copy each tier's calibration file into it, and run the add-on file. It trains nothing, reads no training result, takes minutes per line *(est.)*, and may run while the ladder is still training (one GPU slot):
+
+```bash
+cd $WORK
+LADDER=$WORK/full-model/po-jepa-full                          # the ladder clone (full-model-ladder in the task sheets)
+git clone -b full-model https://github.com/ruishenphys/POJEPA.git full-model-identity
+cd full-model-identity && git checkout <commit Jerry sends> && cd po-jepa-full
+S=van_der_pol                                                  # the scene this machine runs
+for t in 30m 10m 3m 1m; do
+  CAL=$S-2000-u20000~dyadic~K16c~invb~be~paint~s$t.yaml
+  cp $LADDER/configs/calibration/$CAL configs/calibration/
+  sha256sum $LADDER/configs/calibration/$CAL configs/calibration/$CAL   # both lines must show the same hash
+done
+python tools/make_small_validation_jobs.py --stage scale-identity --scales 30m,10m,3m,1m --scenes $S > jobs-scale-identity.txt
+grep -c '^python' jobs-scale-identity.txt                      # must print 5
+python tools/run_jobs.py jobs-scale-identity.txt --gpus 0 --per-gpu 1
+```
+
+Each `S<tier>-I` line writes `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>/$S/seed1703/identity`, the same folder a new job file would. The last section (`SZ`) writes the score of all four tiers to `results-scale-ladder/score-30m-10m-3m-1m-$S/`; trainings not finished yet are listed there as missing, so rerun that one line (`python tools/summarize_ladder.py ...`, the last line of the file) after the ladder has finished. A tier whose calibration has not been written yet (its `-C` not run) cannot run its `identity` line: run the file again later (finished lines are skipped). Because this clone is a different commit, `summarize_v7`'s `SUMMARY.md` will list "预登记 SHA 不一致" for `identity` against the trainings of the same tier; that is expected (`identity` only checks the windows and features, which `summarize_ladder.py` compares window by window). Send `results-scale-ladder/*/$S/seed1703/identity`, `results-scale-ladder/score-*` and `jobs-scale-identity.txt` with step 6.
 
 ## 6. Send back
 
@@ -212,11 +236,11 @@ CAL=$S-2000-u20000~dyadic~K16c~invb~be~paint~s30m.yaml          # the 2,000-traj
 cp $LADDER/configs/calibration/$CAL configs/calibration/
 sha256sum $LADDER/configs/calibration/$CAL configs/calibration/$CAL     # both lines must show the same hash
 python tools/make_small_validation_jobs.py --stage scale-data --scales 30m --scenes $S > jobs-scale-data-30m.txt
-grep -c '^python' jobs-scale-data-30m.txt                        # must print 9
+grep -c '^python' jobs-scale-data-30m.txt                        # must print 11
 python tools/run_jobs.py jobs-scale-data-30m.txt --gpus 0,1 --per-gpu 1 --stop-if-blocked
 ```
 
-Start it only after the two `30m` trainings of this scene on 2,000 trajectories have finished: the reuse line checks that every trajectory those trainings actually trained on (their update records and `source-collections/`) is the one the 2,000 features hold now, and stops otherwise. A training finished by resuming (`<dir>-resume1`, …) is picked up by `run_jobs.py` automatically. If one of the two 2,000-trajectory trainings failed (diverged, `FAILED.json`), the reuse and both encode lines are skipped as blocked (they all name those trainings) and `--stop-if-blocked` stops the file after `-A`, so nothing is encoded or trained (also when the 8,000 features already exist from an earlier run): keep the failed folder, wait for the rerun Jerry sends (§1b), then put its finished folder in place of that `--training-run` path in `jobs-scale-data-30m.txt`; if no rerun finishes, the data-amount control of this scene is recorded as not done. The job file runs: `-A` link the first 2,000 trajectories (each is re-simulated and re-rendered and must match the 2,000 cache bit for bit, else it stops) and encode the 6,000 new ones on both cards (needs `$WORK/vjepa2` at commit `204698b45b3712590f06245fbfba32d3be539812` and `$WORK/checkpoints/vjepa2-vitg-fpc64-256.pth`, as in step 3 (b)); `-B` finalize; `-D` the two trainings (use the `--per-gpu` the speed test of `30m` allowed); `-E` summary; `-F` the two step-5b evaluations of `po_jepa_full`. Send back with step 6, adding `results-scale-ladder/dyadic-invb-K16c-be-paint-s30m-n8000` (already under `results-scale-ladder`), `logs-addon/jobs-scale-data-30m` and `full-model-data8k/po-jepa-full/jobs-scale-data-30m.txt`.
+Start it only after the two `30m` trainings of this scene on 2,000 trajectories have finished: the reuse line checks that every trajectory those trainings actually trained on (their update records and `source-collections/`) is the one the 2,000 features hold now, and stops otherwise. A training finished by resuming (`<dir>-resume1`, …) is picked up by `run_jobs.py` automatically. If one of the two 2,000-trajectory trainings failed (diverged, `FAILED.json`), the reuse and both encode lines are skipped as blocked (they all name those trainings) and `--stop-if-blocked` stops the file after `-A`, so nothing is encoded or trained (also when the 8,000 features already exist from an earlier run): keep the failed folder, wait for the rerun Jerry sends (§1b), then put its finished folder in place of that `--training-run` path in `jobs-scale-data-30m.txt`; if no rerun finishes, the data-amount control of this scene is recorded as not done. The job file runs: `-A` link the first 2,000 trajectories (each is re-simulated and re-rendered and must match the 2,000 cache bit for bit, else it stops) and encode the 6,000 new ones on both cards (needs `$WORK/vjepa2` at commit `204698b45b3712590f06245fbfba32d3be539812` and `$WORK/checkpoints/vjepa2-vitg-fpc64-256.pth`, as in step 3 (b)); `-B` finalize; `-D` the two trainings and one `identity` evaluation (use the `--per-gpu` the speed test of `30m` allowed); `-E` the v7 summary and the score of §1b; `-F` the two step-5b evaluations of `po_jepa_full`. Send back with step 6, adding `results-scale-ladder/dyadic-invb-K16c-be-paint-s30m-n8000` (already under `results-scale-ladder`), `logs-addon/jobs-scale-data-30m` and `full-model-data8k/po-jepa-full/jobs-scale-data-30m.txt`.
 
 **How it will be read (fixed in advance; revised before any result, DATA8K1-fix1, Codex F2/F3).** The score is the one defined in §1b (test, grid 16, mean over T ∈ {1, 2, 4, 8} of the gain over "copy the start frame", in percent). Per scene and model, Δ_data = score(8,000) − score(2,000) (positive = more data helps; the underlying distances go the other way, lower is better). Single seed, so the 2-point rule is a screening rule fixed in advance, not a proof of equality:
 - Δ_data ≥ 2.0 points for a model: at 30M parameters that model gains from more data at this budget; the formal training and any larger tier use 8,000.

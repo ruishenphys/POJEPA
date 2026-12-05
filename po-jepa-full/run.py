@@ -68,7 +68,7 @@ def main(argv=None):
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer；设 PO_JEPA_SCALE')
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -142,12 +142,14 @@ def main(argv=None):
         parser.error(f"环境变量 PO_JEPA_SCALE={env['PO_JEPA_SCALE']} 只能和 --scale 一起用（这条命令没写 --scale）：unset 它或在命令里写明 --scale")
     # SCALE：档位下同规模 TF 和主结构同一个变体（子进程里建模型时还会再拦一次）
     scaled_model=env.get('PO_JEPA_SCALE','base')!='base'
-    if scaled_model and (args.command in ('calibrate-addon','check-addon') or args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only')):
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only，不收补跑标定和 check-addon')
+    # LSCORE（2026-12-05）：另收 identity（“不动”，阶梯主分数的分母），只用于 run（不训练，只评测）
+    scaled_reference=scaled_model and args.condition=='identity' and args.command=='run'
+    if scaled_model and (args.command in ('calibrate-addon','check-addon') or (args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only') and not scaled_reference)):
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only（另外 run 收 identity），不收补跑标定和 check-addon')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
-    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and args.condition in ('matched_transformer','painter_only')):
+    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition in ('matched_transformer','painter_only') or scaled_reference)):
         if args.command in ('calibrate-addon','check-addon'):
             parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only'):

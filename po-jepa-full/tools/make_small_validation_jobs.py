@@ -53,6 +53,9 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 档位 1m / 3m / 10m / 30m（configs/train/scale.yaml），2000 条 × 20000 步（微批 32），种子 1703，默认场景 van_der_pol、
       # double_well（--scenes 可加 advection_diffusion，另出一份文件）。每个档位一份任务文件（每档能并行几条不同），
       # 一份文件里：标定 → 检查 → 训练 → 汇总。--scales 可写几个档位（逗号分隔），按档位从大到小排。
+      # LSCORE（2026-12-05）：每档每个场景另有一条 identity（“不动”，只评测），汇总段另出阶梯主分数（tools/summarize_ladder.py）。
+  python tools/make_small_validation_jobs.py --stage scale-identity --scales 30m,10m --scenes double_well > jobs-scale-identity.txt
+      # 已经用不含 identity 的阶梯任务文件开跑的机器补跑这几条 identity 并出主分数（另起 clone，SCALE_LADDER_RUNBOOK.md §5c）。
   python tools/make_small_validation_jobs.py --stage scale-painter-only --scales <最终候选档位> > jobs-painter-only.txt
       # 只有画图部分的训练臂（AUDIT1 #7，Jerry 2026-12-05 卡上定；GPU_TASKS.md §8p）：在阶梯定下的最终候选档位上，VdP、DW 各一条
       # painter_only（同档画图部分单独当预测器，不看动作，只用 JEPA 损失）；这一档如果没有无一致性对照（1m 以外），每个场景再补一条
@@ -722,6 +725,22 @@ SCALE_CONDITIONS = ("po_jepa_full", "matched_transformer")
 SCALE_NO_CONSISTENCY = dict(tiers=("1m",), scenes=("van_der_pol", "double_well"))
 SCALE_OUT = "../../results-scale-ladder"
 SCALE_TRAINING = dict(n=2000, updates=20000)
+# LSCORE（Jerry 2026-12-05 13:50 UTC 卡上定，AUDIT1 #14/#17/#21）：阶梯唯一主分数 = 测试集、16×16、直接预测、T = 1/2/4/8 上
+# 相对“不动”（identity：预测 = 起点帧）的增益取平均，由 tools/summarize_ladder.py 直接算。分母来自每档每个场景一条 identity
+# （不训练、没有参数，只评测；用本次任务文件的第一个种子，评测窗口和种子无关），写进同档的结果根，排在 -D 段最后；-E 段多一条主分数汇总。
+SCALE_SCORE_TOOL = "tools/summarize_ladder.py"
+
+
+def scale_identity_line(root, flags, scene, n, updates, seed) -> str:
+    """一条“不动”评测：和同档同场景的训练行同一写法，只是条件换成 identity（不训练）。"""
+    return (f"python run.py run {ds(scene, n)} --updates {updates} --seed {seed} --condition identity {flags} "
+            f"--features-root {feats(scene, n)} --device cuda:0 --output {root}/{scene}/seed{seed}/identity")
+
+
+def scale_score_line(roots, tag) -> str:
+    """主分数汇总（CPU）：每个结果根各出一份 score-<场景>/（LADDER_SCORE.md、ladder_score.json）。"""
+    return (f"python {SCALE_SCORE_TOOL} " + " ".join(f"--results {r}" for r in roots)
+            + f" --output {roots[0] if len(roots) == 1 else SCALE_OUT}/score-{tag}")
 
 
 def scale_root(tier) -> str:
@@ -770,14 +789,17 @@ def scale_lines(tiers, scenes, seeds=(SEED,)):
         if tier in SCALE_NO_CONSISTENCY["tiers"]:
             jobs += [(sc, seeds[0], "po_jepa_no_consistency") for sc in scenes if sc in SCALE_NO_CONSISTENCY["scenes"]]
         extra = sum(c == "po_jepa_no_consistency" for _, _, c in jobs)
-        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first"
-                     + (f"; the last {extra} are the no-consistency control po_jepa_no_consistency, same calibration" if extra else "")
-                     + ") =====")
+        lines.append(f"# ===== S{tier}-D training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; po_jepa_full first"
+                     + (f"; then {extra} no-consistency control{'s' if extra > 1 else ''} po_jepa_no_consistency, same calibration" if extra else "")
+                     + f"; the last {len(scenes)} are 'identity' (prediction = start frame: no training, no parameters, evaluation only, "
+                     "minutes), the denominator of the ladder score) =====")
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
+        lines += [scale_identity_line(root, flags, sc, n, updates, seeds[0]) for sc in scenes]
         tag = "-".join(scenes)
-        lines.append(f"# ===== S{tier}-E summary (CPU, 1 command) =====")
+        lines.append(f"# ===== S{tier}-E summary (CPU, 2 commands): the v7 tables, and the ladder score (SCALE_LADDER_RUNBOOK.md §1b) =====")
         lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
+        lines.append(scale_score_line((root,), tag))
     return lines
 
 
@@ -820,8 +842,10 @@ def scale_painter_only_lines(tiers, scenes, seeds=(SEED,)):
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, c in jobs]
         tag = "-".join(scenes)
-        lines.append(f"# ===== S{tier}-PE summary (CPU, 1 command): all conditions of the tier, including painter_only =====")
+        lines.append(f"# ===== S{tier}-PE summary (CPU, 2 commands): all conditions of the tier, including painter_only; and the ladder "
+                     "score (LSCORE, runbook §1b), which needs the tier's identity line =====")
         lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}-painter-only")
+        lines.append(scale_score_line((root,), f"{tag}-painter-only"))
     return lines
 
 
@@ -878,11 +902,14 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
             lines.append(f"# ===== {part}-B features, finalize (CPU, {len(scenes)} commands) =====")
             lines += [f"python tools/encode_v7.py finalize {ds(sc, n)} --output {feats(sc, n)}" for sc in scenes]
         jobs = [(sc, seed, c) for c in SCALE_DATA["conditions"] for sc in scenes for seed in seeds]
-        lines.append(f"# ===== {part}-D training + evaluation (GPU, {len(jobs)} independent commands; po_jepa_full first) =====")
+        lines.append(f"# ===== {part}-D training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; po_jepa_full first; "
+                     f"the last {len(scenes)} are 'identity' (prediction = start frame, evaluation only), the denominator of the score) =====")
         lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
                   f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
-        lines.append(f"# ===== {part}-E summary (CPU, 1 command) =====")
+        lines += [scale_identity_line(root, flags, sc, n, updates, seeds[0]) for sc in scenes]
+        lines.append(f"# ===== {part}-E summary (CPU, 2 commands): the v7 tables, and the score of SCALE_LADDER_RUNBOOK.md §1b =====")
         lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{'-'.join(scenes)}")
+        lines.append(scale_score_line((root,), "-".join(scenes)))
         full = [(sc, seed) for sc in scenes for seed in seeds]
         lines.append(f"# ===== {part}-F state ablation and read-in subspace of po_jepa_full (evaluation only, {2*len(full)} commands) =====")
         for sc, seed in full:
@@ -891,6 +918,34 @@ def scale_data_lines(tiers, scenes, seeds=(SEED,)):
                          f"--output {root}/extra-evals/state_ablation/{sc}/seed{seed}/po_jepa_full.json")
             lines.append(f"python tools/readin_subspace.py --job {job} --features {feats(sc, n)} --device cpu "
                          f"--output {root}/extra-evals/readin_subspace/{sc}/seed{seed}/po_jepa_full.json")
+    return lines
+
+
+# ---------- 阶梯补“不动”评测和主分数（LSCORE，2026-12-05；SCALE_LADDER_RUNBOOK.md §5c）----------
+# 给已经用不含 identity 的任务文件开跑的机器：在同一工作目录另起一个 clone（阶梯的 clone 不 pull），复制各档的标定文件，
+# 只跑每档每个场景一条 identity，再对这些档位出主分数。identity 不读任何训练结果，和训练同时跑也可以。
+
+
+def scale_identity_lines(tiers, scenes, seeds=(SEED,)):
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_SCENES) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-identity 的 --scenes 只能是不重复的 {', '.join(SCALE_SCENES)}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    n, updates = SCALE_TRAINING["n"], SCALE_TRAINING["updates"]
+    lines = [f"# Scale ladder add-on (2026-12-05): 'identity' (prediction = start frame) for tiers {', '.join(tiers)}, scenes "
+             f"{', '.join(scenes)}, and the ladder score (SCALE_LADDER_RUNBOOK.md §1b, §5c). Evaluation only: no training, no parameters.",
+             "# Run it from a second clone in the same work folder (never pull the ladder clone), after copying each tier's calibration "
+             "file from the ladder clone's configs/calibration/ (§5c). It reads no training result, so it may run while the ladder trains; "
+             "the score section only reports the trainings that have finished."]
+    for tier in tiers:
+        lines.append(f"# ===== S{tier}-I identity (GPU, {len(scenes)} command{'s' if len(scenes) > 1 else ''}; minutes each) =====")
+        lines += [scale_identity_line(scale_root(tier), scale_flags(tier), sc, n, updates, seeds[0]) for sc in scenes]
+    lines.append("# ===== SZ ladder score (CPU, 1 command; rerun it after the trainings finish) =====")
+    lines.append(scale_score_line(tuple(scale_root(t) for t in tiers), "-".join((*tiers, *scenes))))
     return lines
 
 
@@ -947,14 +1002,19 @@ def beyond_lines():
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
               scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None):
-    if (stage in ("scale-ladder", "scale-data", "scale-painter-only")) != (scales is not None):
-        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only，而且这三个阶段必须给（scale-ladder、"
-                         "scale-painter-only：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+    if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity")) != (scales is not None):
+        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity，而且这四个阶段必须给"
+                         "（scale-ladder、scale-painter-only、scale-identity：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
     if stage == "scale-painter-only":
         if conditions is not None or reuse_calibration or v6_features or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
             raise ValueError("--stage scale-painter-only 只收 --scales、--scenes、--seeds")
         return scale_painter_only_lines(scales, scenes or SCALE_PAINTER_ONLY["scenes"], seeds or (SEED,))
+    if stage == "scale-identity":
+        if conditions is not None or reuse_calibration or v6_features or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-identity 只收 --scales、--scenes、--seeds")
+        return scale_identity_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
     if stage == "scale-data":
         if conditions is not None or reuse_calibration or v6_features or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
@@ -1008,8 +1068,8 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data", "scale-painter-only"), required=True)
-    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
+                                        "scale-data", "scale-painter-only", "scale-identity"), required=True)
+    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
     p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
@@ -1020,9 +1080,9 @@ def main(argv=None):
     p.add_argument("--batch", type=int, choices=sorted(C3_BATCHES), help="c3 必须给：1 = K16c、Kfull（各 full + no_cons），2 = K32c、K64c（只 full）")
     p.add_argument("--spectral-cap", choices=C3S_CAPS, help="c3-stab：F 的谱范数上限（默认 1）")
     p.add_argument("--damping-floor", choices=C3S_FLOORS, help="c3-stab：阻尼下限（默认 0 = 不加）")
-    p.add_argument("--scenes", help=f"c3-stab、scale-ladder、scale-data：逗号分隔的场景，默认 {','.join(SCENES)}（scale-ladder 默认 {','.join(SCALE_SCENES)}）")
+    p.add_argument("--scenes", help=f"c3-stab、scale-ladder、scale-data、scale-identity：逗号分隔的场景，默认 {','.join(SCENES)}（scale-ladder 默认 {','.join(SCALE_SCENES)}）")
     p.add_argument("--conditions", help=f"c3-stab：逗号分隔的条件，默认 {','.join(C3S_CONDITIONS)}（必须含 po_jepa_full）")
-    p.add_argument("--seeds", help=f"c3-stab、scale-ladder、scale-data：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
+    p.add_argument("--seeds", help=f"c3-stab、scale-ladder、scale-data、scale-identity：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
     p.add_argument("--reuse-calibration", action="store_true",
                    help="c3-stab：加种子的第二份任务文件，不排标定和检查（沿用同一变体第一份任务文件的标定）")
     a = p.parse_args(argv)

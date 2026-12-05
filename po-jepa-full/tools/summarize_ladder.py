@@ -1,0 +1,286 @@
+"""规模阶梯的唯一主分数（LSCORE，Jerry 2026-12-05 13:50 UTC 卡上定；Codex AUDIT1 #14/#17/#21）。只读，不需要 GPU。
+
+  python tools/summarize_ladder.py --results ../../results-scale-ladder/dyadic-invb-K16c-be-paint-s30m --output <目录>
+  （--results 可写几次：几个档位的结果根一起出一张表；数据量对照的 -n8000 结果根同样可以放进来）
+
+主分数（写死，阶梯结果揭开前定；SCALE_LADDER_RUNBOOK.md §1b）：
+- 只用测试集上登记的评测行（run.py 写的 evaluation/<条件>/rows），单点（point）、16×16 网格、直接预测 future_jepa_distance；
+- 对 T ∈ {1, 2, 4, 8} 个控制周期分别取窗口集合 W_T（登记的 16×16、时长 T 的全部测试窗口；每个窗口权重相同），
+  gain_T = 1 − mean_{W_T} d(条件) / mean_{W_T} d(identity)，identity = “不动”（预测 = 起点帧），在同一批窗口、同一份特征上；
+- 主分数 = 100 × (gain_1 + gain_2 + gain_4 + gain_8) / 4，单位“点”（百分点）。T = 3、12 和 12×12、8×8 网格、分步滚动都不进主分数。
+- 比较：同一结果根、同一场景、同一种子下，“我们 − TF” = 分数(po_jepa_full) − 分数(matched_transformer)；
+  |差| < 2.0 点记“分不出”，否则记哪一边高。另报 分数(po_jepa_no_consistency) − 分数(po_jepa_full)（1m 档的无一致性对照），同一规则。
+  2.0 点按未四舍五入的值比。
+- 定位（AUDIT1 #17）：每档 1 个种子、固定 20000 步，这个分数只用来筛档位（找增益在哪一档停下），不是确认性结论；
+  胜负由之后 3 个种子的正式训练定。
+
+准入（任何一项不过，这一格不出分数，原因写进 problems；不拿部分窗口凑分数）：
+- 任务完成（job.json、report.json、COMPLETE.json；续训目录 -resume1… 一并找）；不是 equal_step 这类别的任务；
+- 任务身份对：job.json 的条件、种子和所在目录一致；同一结果根里所有任务的数据集、步数预算、变体相同，变体标签和结果根目录名一致
+  （数据量对照的结果根多一个 -n<条数> 后缀）；
+- 评测行完整：行键正好等于登记的查询、没有重复、没有失败行、值全部有限（summarize_small_validation.row_problems）；
+- 条件和 identity 登记的评测查询完全相同，每个 W_T 非空；W_T 里每个窗口两边读的是同一份特征（行的 source.actual_manifest_sha256 相同）；
+- identity：每个 (结果根, 场景) 至少一条完成的 identity；有几条（几个种子）时，W_T 上的距离必须逐窗口相等，否则这个场景不出分数。
+另核（只报，不挡分数）：同一场景不同结果根的 identity 在共同窗口上逐窗口相等（identity 不依赖档位；不等说明特征或评测代码变了）。
+没完成的任务列在 missing（训练还在跑、发散留下 FAILED.json 的都在这里），不算 problems。
+
+输出 <目录>/ladder_score.json 和 LADDER_SCORE.md。退出码 0（汇总不挡后面的命令）；问题数打印在最后一行。
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import summarize_small_validation as sv  # noqa: E402
+
+SCORE_TIMES = (1., 2., 4., 8.)
+SCORE_GRID = 16
+SCORE_METRIC = "future_jepa_distance"
+TIE_POINTS = 2.0
+REFERENCE = "identity"
+COMPARISONS = (("po_jepa_full", "matched_transformer"), ("po_jepa_no_consistency", "po_jepa_full"))
+INTERPRETATION = ("screening only: one seed per tier and a fixed number of updates; used to find the tier where the gain stops, "
+                  "not a confirmatory result (wins and losses are decided by the 3-seed formal training)")
+SCORE_DEFINITION = ("test split, grid 16, direct prediction, future_jepa_distance; for each T in {1, 2, 4, 8} control cycles "
+                    "gain_T = 1 - mean_W d(condition) / mean_W d(identity) over the same registered windows W (each window weight 1), "
+                    "identity = prediction equals the start frame; score = 100 * mean of the four gain_T, in points; "
+                    f"|difference| < {TIE_POINTS} points = not distinguishable")
+RESUME = re.compile(r"-resume\d+$")
+DATA_SUFFIX = re.compile(r"-n(\d+)$")
+
+
+def _fmean(xs):
+    return math.fsum(xs)/len(xs)
+
+
+def score_keys(job) -> dict:
+    """T -> 登记的 16×16、时长 T 的单点查询键（排好序）。"""
+    keys = job["expected_keys"] or []
+    return {t: sorted(k for k in keys if k[0] == "point" and k[4] == SCORE_GRID and k[3] == t) for t in SCORE_TIMES}
+
+
+def _manifest(row):
+    return (row.get("source") or {}).get("actual_manifest_sha256")
+
+
+def gain_problems(job, identity) -> list:
+    """条件和 identity 能不能逐窗口配上：登记相同、每个 W_T 非空、两边同一份特征。空表示能算。"""
+    out = []
+    if set(job["expected_keys"] or ()) != set(identity["expected_keys"] or ()):
+        out.append("和 identity 登记的评测查询不同")
+        return out
+    for t, keys in score_keys(job).items():
+        if not keys:
+            out.append(f"T={t:g} 没有登记的 16×16 测试窗口"); continue
+        differ = [k for k in keys if _manifest(job["rows"][k]) is None or _manifest(job["rows"][k]) != _manifest(identity["rows"][k])]
+        if differ:
+            out.append(f"T={t:g} 有 {len(differ)} 个窗口和 identity 读的不是同一份特征（source.actual_manifest_sha256）")
+    return out
+
+
+def gains(job, identity) -> dict:
+    """{T: dict(gain, model_mean, identity_mean, windows)}；调用前 gain_problems 必须为空。"""
+    out = {}
+    for t, keys in score_keys(job).items():
+        a = _fmean([job["rows"][k]["values"][SCORE_METRIC] for k in keys])
+        b = _fmean([identity["rows"][k]["values"][SCORE_METRIC] for k in keys])
+        out[f"{t:g}"] = dict(gain=1-a/b, model_mean=a, identity_mean=b, windows=len(keys))
+    return out
+
+
+def score(per_time) -> float:
+    return 100*_fmean([per_time[f"{t:g}"]["gain"] for t in SCORE_TIMES])
+
+
+def call(difference, a, b) -> str:
+    if abs(difference) < TIE_POINTS:
+        return "not distinguishable"
+    return f"{a} higher" if difference > 0 else f"{b} higher"
+
+
+def identity_agree(a, b) -> list:
+    """两份 identity 在共同的主分数窗口上逐窗口比较距离；返回不等的键。"""
+    common = set().union(*score_keys(a).values()) & set().union(*score_keys(b).values())
+    return sorted(k for k in common if a["rows"][k]["values"][SCORE_METRIC] != b["rows"][k]["values"][SCORE_METRIC])
+
+
+def _conditions(seed_dir):
+    """seed 目录下的条件目录名（续训目录 -resume<k> 归到原名下）。"""
+    return sorted({RESUME.sub("", p.name) for p in Path(seed_dir).iterdir() if p.is_dir()})
+
+
+def root_summary(root, problems, missing) -> dict:
+    """一个结果根（一个档位，或它的 -n<条数> 数据量对照）。"""
+    root = Path(root)
+    label = root.name
+    if not root.is_dir():
+        problems.append(f"{label}：结果根 {root} 不存在")
+        return dict(root=str(root), label=label, scenes={})
+    expected_variant = DATA_SUFFIX.sub("", label)
+    loaded, identity_dataset = {}, None
+    seed_name = re.compile(r"seed\d+")
+    for scene_dir in sorted(p for p in root.iterdir() if p.is_dir() and any(q.is_dir() and seed_name.fullmatch(q.name) for q in p.iterdir())):
+        for seed_dir in sorted(p for p in scene_dir.iterdir() if p.is_dir() and seed_name.fullmatch(p.name)):
+            for c in _conditions(seed_dir):
+                path = seed_dir/c
+                folder = sv.finished_attempt(path)
+                where = dict(root=label, scene=scene_dir.name, seed=int(seed_dir.name[4:]), condition=c)
+                if folder is None:
+                    failed = any(any(p.rglob("FAILED.json")) for p in [path, *Path(seed_dir).glob(f"{c}-resume*")] if p.exists())
+                    missing.append(dict(where, reason="failed (FAILED.json)" if failed else "not finished"))
+                    continue
+                j = sv.load_job(folder)
+                bad = sv.row_problems(j)
+                job = j["job"]
+                if job.get("kind"):
+                    bad.append(f"是 {job['kind']} 任务，不是阶梯的训练 + 评测")
+                if job.get("condition") != c:
+                    bad.append(f"job.json 的条件 {job.get('condition')} 和目录名 {c} 不同")
+                if job.get("seed") != where["seed"]:
+                    bad.append(f"job.json 的种子 {job.get('seed')} 和目录名 {seed_dir.name} 不同")
+                if job.get("dataset", "").rpartition("-")[0] != scene_dir.name:
+                    bad.append(f"job.json 的数据集 {job.get('dataset')} 不是场景 {scene_dir.name}")
+                if sv.variant_label(sv.variant_of(job)) != expected_variant:
+                    bad.append(f"变体 {sv.variant_label(sv.variant_of(job))} 和结果根 {label} 不符")
+                if bad:
+                    problems.append(f"{label}/{scene_dir.name}/{seed_dir.name}/{c}（{folder}）不进主分数：{'；'.join(bad)}")
+                    continue
+                loaded[(scene_dir.name, where["seed"], c)] = j
+    budgets = {(j["job"]["dataset"].rpartition("-")[2], j["job"]["updates"]) for j in loaded.values()}
+    if len(budgets) > 1:
+        problems.append(f"{label}：同一结果根里数据集条数或步数预算不止一种 {sorted(budgets)}，整个结果根不出分数")
+        return dict(root=str(root), label=label, scenes={})
+    suffix = DATA_SUFFIX.search(label)
+    if suffix and budgets and next(iter(budgets))[0] != suffix.group(1):
+        problems.append(f"{label}：结果根名写的是 {suffix.group(1)} 条，任务的数据集是 {next(iter(budgets))[0]} 条，整个结果根不出分数")
+        return dict(root=str(root), label=label, scenes={})
+    scenes = {}
+    for scene in sorted({k[0] for k in loaded}):
+        refs = {seed: j for (s, seed, c), j in loaded.items() if s == scene and c == REFERENCE}
+        entry = dict(identity_seeds=sorted(refs), cells={}, comparisons=[])
+        scenes[scene] = entry
+        if not refs:
+            problems.append(f"{label}/{scene}：没有完成的 identity，这个场景不出分数")
+            continue
+        seeds = sorted(refs)
+        identity = refs[seeds[0]]
+        unequal = [s for s in seeds[1:] if set(refs[s]["expected_keys"]) != set(identity["expected_keys"]) or identity_agree(identity, refs[s])]
+        if unequal:
+            problems.append(f"{label}/{scene}：几个种子的 identity 在主分数窗口上不相等（种子 {seeds[0]} 对 {unequal}），这个场景不出分数")
+            continue
+        entry["identity"] = dict(folder=identity["folder"], seed=seeds[0])
+        for (s, seed, c), j in sorted(loaded.items()):
+            if s != scene or c == REFERENCE:
+                continue
+            bad = gain_problems(j, identity)
+            if bad:
+                problems.append(f"{label}/{scene}/seed{seed}/{c} 不进主分数：{'；'.join(bad)}")
+                continue
+            per_time = gains(j, identity)
+            entry["cells"].setdefault(str(seed), {})[c] = dict(score=score(per_time), gain_by_duration=per_time, folder=j["folder"],
+                                                              completed_updates=(j["report"].get("training") or {}).get("completed_updates"))
+        for seed, cells in entry["cells"].items():
+            for a, b in COMPARISONS:
+                if a in cells and b in cells:
+                    d = cells[a]["score"]-cells[b]["score"]
+                    by_t = {t: 100*(cells[a]["gain_by_duration"][t]["gain"]-cells[b]["gain_by_duration"][t]["gain"])
+                            for t in cells[a]["gain_by_duration"]}
+                    entry["comparisons"].append(dict(seed=int(seed), a=a, b=b, difference=d, call=call(d, a, b),
+                                                     difference_by_duration=by_t))
+    return dict(root=str(root), label=label, dataset_size=next(iter(budgets))[0] if budgets else None,
+                updates=next(iter(budgets))[1] if budgets else None, scenes=scenes, _identity={s: e.get("identity") for s, e in scenes.items()})
+
+
+def summarize(roots) -> dict:
+    problems, missing, results = [], [], []
+    for r in roots:
+        results.append(root_summary(r, problems, missing))
+    # 另核：同一场景不同结果根的 identity 逐窗口相等（只报）
+    checks = []
+    by_scene = {}
+    for res in results:
+        for scene, ref in (res.pop("_identity", None) or {}).items():
+            if ref:
+                by_scene.setdefault(scene, []).append((res["label"], ref["folder"]))
+    for scene, refs in by_scene.items():
+        if len(refs) < 2:
+            continue
+        first = sv.load_job(refs[0][1])
+        for label, folder in refs[1:]:
+            other = sv.load_job(folder)
+            differ = identity_agree(first, other)
+            checks.append(dict(scene=scene, a=refs[0][0], b=label, equal=not differ, differing_windows=len(differ)))
+            if differ:
+                problems.append(f"{scene}：{refs[0][0]} 和 {label} 的 identity 有 {len(differ)} 个主分数窗口距离不同"
+                                "（identity 不依赖档位，应逐窗口相同；查特征和评测代码）")
+    return dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
+                score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
+                problems=problems, missing=missing)
+
+
+def _f(x, digits=2):
+    return "—" if x is None else f"{x:.{digits}f}"
+
+
+def markdown(summary) -> str:
+    lines = ["# 规模阶梯主分数（LSCORE）", "",
+             "主分数：测试集、16×16、直接预测；T = 1、2、4、8 各算 gain_T = 1 − 平均距离(条件) / 平均距离(identity = 不动，预测 = 起点帧)"
+             "（同一批登记窗口、每个窗口权重相同），四个 gain_T 的算术平均 × 100，单位“点”。"
+             f"差的绝对值 < {TIE_POINTS} 点记“分不出”。",
+             "", "**只用来筛档位**：每档 1 个种子、固定步数，不是确认性结论；胜负由 3 个种子的正式训练定。", ""]
+    if summary["problems"]:
+        lines += ["## 问题（这些格不出分数）", ""] + [f"- {p}" for p in summary["problems"]] + [""]
+    for res in summary["results"]:
+        lines += [f"## {res['label']}", ""]
+        if res.get("dataset_size"):
+            lines += [f"数据集 {res['dataset_size']} 条，步数预算 {res['updates']}。", ""]
+        for scene, e in res["scenes"].items():
+            lines += [f"### {scene}", ""]
+            if not e.get("identity"):
+                lines += ["没有可用的 identity，不出分数。", ""]; continue
+            lines += [f"identity：种子 {e['identity']['seed']}（{e['identity']['folder']}）", "",
+                      "| 种子 | 条件 | 主分数（点） | gain T=1 | T=2 | T=4 | T=8 | 窗口数/时长 | 实际步数 |", "|---|---|---|---|---|---|---|---|---|"]
+            for seed, cells in sorted(e["cells"].items()):
+                for c, x in cells.items():
+                    g = x["gain_by_duration"]
+                    lines.append(f"| {seed} | {c} | {_f(x['score'])} | " + " | ".join(_f(100*g[f'{t:g}']['gain']) for t in SCORE_TIMES)
+                                 + f" | {g['1']['windows']} | {x['completed_updates']} |")
+            if e["comparisons"]:
+                lines += ["", "| 种子 | 比较 | 差（点） | T=1 | T=2 | T=4 | T=8 | 读法 |", "|---|---|---|---|---|---|---|---|"]
+                for x in e["comparisons"]:
+                    lines.append(f"| {x['seed']} | {x['a']} − {x['b']} | {_f(x['difference'])} | "
+                                 + " | ".join(_f(x['difference_by_duration'][f'{t:g}']) for t in SCORE_TIMES) + f" | {x['call']} |")
+            lines.append("")
+    if summary["identity_checks"]:
+        lines += ["## identity 跨结果根核对（只报）", "", "| 场景 | A | B | 逐窗口相同 |", "|---|---|---|---|"]
+        for x in summary["identity_checks"]:
+            same = "是" if x["equal"] else f"否（{x['differing_windows']} 个窗口不同）"
+            lines.append(f"| {x['scene']} | {x['a']} | {x['b']} | {same} |")
+        lines.append("")
+    if summary["missing"]:
+        lines += ["## 还没完成的任务（不进分数）", ""] + [f"- {m['root']}/{m['scene']}/seed{m['seed']}/{m['condition']}：{m['reason']}"
+                                                  for m in summary["missing"]] + [""]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--results", type=Path, action="append", required=True, help="一个结果根（一个档位）；可写几次")
+    p.add_argument("--output", type=Path, required=True)
+    a = p.parse_args(argv)
+    if len(set(map(str, a.results))) != len(a.results):
+        p.error("--results 有重复")
+    summary = summarize(a.results)
+    a.output.mkdir(parents=True, exist_ok=True)
+    (a.output/"ladder_score.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False), encoding="utf-8")
+    (a.output/"LADDER_SCORE.md").write_text(markdown(summary), encoding="utf-8")
+    print(f"ladder score: {len(summary['problems'])} problems, {len(summary['missing'])} not finished -> {a.output/'LADDER_SCORE.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

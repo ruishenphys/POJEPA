@@ -141,6 +141,9 @@ SCALES = ("base", "1m", "3m", "10m", "30m")
 # AUDIT1 #7（2026-12-05，Jerry 卡上定）：只有画图部分的训练臂 painter_only（画图部分单独当预测器，规格取同一档位，
 # runtime/painter_only.py）也只在档位下能建，和同档主结构同一个变体、同一个结果根
 SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "painter_only")
+# LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
+# 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
+SCALE_REFERENCE_CONDITIONS = ("identity",)
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -271,9 +274,11 @@ def scale_tier() -> dict | None:
     return dict(tier, name=scale)
 
 def require_scale_allowed(condition: str | None) -> None:
-    """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。"""
-    if condition is not None and "scale" in v7_variant() and condition not in SCALE_CONDITIONS:
-        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(SCALE_CONDITIONS)} 配了规模")
+    """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
+    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。"""
+    if condition is not None and "scale" in v7_variant() and condition not in (*SCALE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS):
+        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(SCALE_CONDITIONS)} 配了规模"
+                         f"（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
 
 def bounded_expansion_suffix(variant: dict) -> str:
     """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。
@@ -318,8 +323,8 @@ def require_bounded_expansion_allowed(condition: str | None) -> None:
     """BE：限放大结构下只有建 PO-JEPA 动力学的条件（BOUNDED_EXPANSION_CONDITIONS）能建模型；condition=None（标定类命令）由各入口
     自己决定（run.py calibrate 要按新结构重新标定，所以放行；补跑标定、check-addon 建 TF 时会在这里报错）。"""
     variant = v7_variant()
-    if condition in ("matched_transformer", "painter_only") and "scale" in variant:
-        return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only 同理
+    if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS) and "scale" in variant:
+        return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
     if condition is not None and "bounded_expansion" in variant and condition not in BOUNDED_EXPANSION_CONDITIONS:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
                          f"~be 目录；只用于 {', '.join(BOUNDED_EXPANSION_CONDITIONS)}")

@@ -603,7 +603,8 @@ def test_scale_data_job_file(tmp_path):
     assert all(" encode " in c and "--fake" not in c for c in a[1:])
     assert any("--stop-if-blocked" in line for line in lines if line.startswith("#"))
     runs = sections["S30m-N8000-D"]
-    assert [c.split("--condition ")[1].split()[0] for c in runs] == ["po_jepa_full", "matched_transformer"]
+    # LSCORE：最后一条是“不动”（identity，主分数的分母）
+    assert [c.split("--condition ")[1].split()[0] for c in runs] == ["po_jepa_full", "matched_transformer", "identity"]
     ladder = [c for c in m.scale_lines(("30m",), ("van_der_pol",)) if c.startswith("python run.py run")]
     for run_line, base_line in zip(runs, ladder):
         # same command as the 2000-trajectory line of the tier except the count, the features and the result root
@@ -613,7 +614,7 @@ def test_scale_data_job_file(tmp_path):
     assert not any(" calibrate" in c or " check " in c for cs in sections.values() for c in cs)
     assert len(sections["S30m-N8000-F"]) == 2 and all("po_jepa_full" in c for c in sections["S30m-N8000-F"])
     _, two = _jobs(dict(stage="scale-data", scales=("30m",), scenes=None))
-    assert sum(c.startswith("python run.py run") for c in two) == 4 and sum(c.startswith("python tools/encode_v7.py reuse") for c in two) == 2
+    assert sum(c.startswith("python run.py run") for c in two) == 6 and sum(c.startswith("python tools/encode_v7.py reuse") for c in two) == 2   # 4 训练 + 2 identity
 
 
 def test_scale_data_reuse_names_every_seed():
