@@ -169,13 +169,13 @@ S25f 的读出（`src/po_jepa/runtime/state_readout.py`）用和动作探针 *_p
 训练只在基础场景上（`protocols.DEFAULT_SCENES`）。2026-12-05 起三个基础场景带调节项，让名字里的物理在默认数据里真的发生（任务单 `unified-plan/scenes/2026-12-05_scene-fixes-spec.md`，项目文件夹）：
 `landscape~depth=0.25,drive=2,shape=multi_well`（原来 depth=1 时小球落到阱底就不动，100 条里 0 次越阱，动作几乎改不了终点；现在每条平均约 0.5 次越阱，势能和动作对终点的作用相当）、
 `push~policy=goal`（随机策略下方块动的窗口只有 3–12%；goal 策略 29–54%，带 0.1 的探索噪声，模型仍要用动作）、
-`spring_chain~drive=3,tubelet=pair`（原来动作对质点只改 1–2 像素）。`drive` 是场景自己的动作驱动强度，不用 `gain`，因为 `gain` 是 P4 那根轴；没有执行噪声和饱和时 `drive=k` 与 `gain=k` 的轨迹相同（地形逐位相同，弹簧链只差矩阵指数的舍入），附加检验场 `double_well~gain=4` 用的是 `gain`，不在协议表里。`spring_chain~drive=3` 在 P4 重档（执行 9 倍）下约 3.5% 的测试轨迹有质点短暂穿过端墙（约 0.1% 的帧；线性弹簧模型允许，画面上像穿墙），不出画面。基础场景已有、协议又要改档的调节项（`landscape` 的 `depth`、`push` 的 `policy`）按新基础重新定档（倍数不变），其余撞名照旧报错。这三个场景的旧结果（v7.1 的地形、12-03 设计稿里推方块和弹簧链的小样本数字）属于旧定义，引用时注明。
+`spring_chain~drive=3,tubelet=pair`（原来动作对质点只改 1–2 像素）。`drive` 是场景自己的动作驱动强度，不用 `gain`，因为 `gain` 是 P4 那根轴；在相同的下达动作下、没有执行噪声和饱和时 `drive=k` 与 `gain=k` 的轨迹相同（goal、mixed 策略的下达动作按 `drive` 推算，模型看不到的 `gain` 不进推算，所以这两种策略下两者的数据集不同）（地形逐位相同，弹簧链只差矩阵指数的舍入），附加检验场 `double_well~gain=4` 用的是 `gain`，不在协议表里。`spring_chain~drive=3` 在 P4 重档（执行 9 倍）下约 3.5% 的测试轨迹有质点短暂穿过端墙（约 0.1% 的帧；线性弹簧模型允许，画面上像穿墙），不出画面。基础场景已有、协议又要改档的调节项（`landscape` 的 `depth`、`push` 的 `policy`）按新基础重新定档（倍数不变），其余撞名照旧报错。这三个场景的旧结果（v7.1 的地形、12-03 设计稿里推方块和弹簧链的小样本数字）属于旧定义，引用时注明。
 测试按协议换调节项，每个协议在基础场景测试段同一批 200 条轨迹上评
 （变体测试集的编号与基础场景测试段一一对应，初始随机抽样相同；`gray_scott` 的第 0 帧是按当前物理参数烧入后的状态，换 feed、kill 时第 0 帧的 U、V 也会不同，只有注入点相同），写法参照 CausalWorld：每个协议只动一类变量，P13 把物理、执行、
 观察三类叠在一起。P0 是分布内（基础场景测试段本身）。强度分轻、标准、重三档：分布外评测
 （`tools/make_v8_jobs.py --stage variants`）只评标准档，强度曲线（`--stage strength`）评轻档和重档。规划只在 P0 上做。
 
-v7 的分布外测试表（`tools/make_v7_jobs.py` 的 `TEST_VARIANTS`，30 个）正好是这里对应协议在 v7 五个场景上的标准档，
+v7 的分布外测试表（`tools/make_v7_jobs.py` 的 `TEST_VARIANTS`，30 个）在 `double_well`、`van_der_pol`、`multi_particle`、`advection_diffusion` 四个场景上正好是这里对应协议的标准档，这四个场景 v7 编码的变体测试集可以复用；`landscape` 的基础场景和 P1、P2 档位 2026-12-05 起都改了，要按新基础重新生成，
 v7 的表本身不改（v7 正式实验和仿真补跑都在用）。协议的唯一来源是 `src/po_jepa/protocols.py`，下表由
 `tools/protocol_table.py --write` 生成。
 
