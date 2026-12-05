@@ -1,10 +1,12 @@
 """ACT action-sensitivity check (evaluation only): does a trained predictor use the actions?
 
 For every evaluated window the direct prediction is computed from the same start frame with the executed actions
-(real), with another trajectory's actions over the same ticks (swap) and with zero actions (zero), the three on one
-common segmentation so that only the action values differ, and once more exactly as the main evaluation calls it
-(main). Each is scored against the real future in feature distance and, through a frozen state-readout probe, in
-physical units, next to what the simulator says each intervention does. Definitions, keys and the descriptive screen:
+(real), with another trajectory's actions over the same ticks (swap), with zero actions (zero) and with every physical
+action negated (negate, LEVAL), the four on one common segmentation so that only the action values differ, once more
+exactly as the main evaluation calls it (main), and once with the window's own segments without the main evaluation's
+split at T/2, i.e. as a matched_transformer is fed in training (canonical, LEVAL, Codex AUDIT1 #1). Each is scored
+against the real future in feature distance and, through a frozen state-readout probe, in physical units, next to
+what the simulator says each intervention does. Definitions, keys and the descriptive screen:
 src/po_jepa/runtime/action_check.py. This is meant to run on every checkpoint that enters a comparison; `delta_act` of
 the main evaluation is one unnormalised mean over all grids and durations, with no reference and no rule attached
 (and its swap changes the segmentation together with the values).
@@ -12,13 +14,16 @@ the main evaluation is one unnormalised mean over all grids and durations, with 
 Three subcommands; truth and run write one JSON each (refuses to overwrite; written via .partial at the end):
 
   truth  (CPU, once per dataset and split, shared by every job and by tools/state_baseline.py)
-         for every window: the commanded per-cycle actions of the three modes and the simulator's start state and end
+         for every window: the commanded per-cycle actions of the four modes and the simulator's start state and end
          states under each mode, in state_readout.target units. Frame hashes of the simulated trajectories are checked
          against the cache manifests, so the states belong to the cached features.
   probe  (GPU or CPU, once per dataset) a runtime.state_readout ridge probe fitted on TRAIN trajectories
          (--probe-trajectories of them, evenly spaced), so that it can read predictions of both evaluated splits
          without having seen either. Any base scene. `state_baseline.py fit` writes the same probe into <fit>/probe.
-  run    (GPU, one per job) four predictions per window (real, swap, zero, main), FEATURE_KEYS always and READOUT_KEYS with --probe.
+  run    (GPU, one per job) six predictions per window (real, swap, zero, negate, main, canonical), CHECK_FEATURE_KEYS
+         always and CHECK_READOUT_KEYS with --probe. The truth must carry negate (truths written before LEVAL do not:
+         rerun truth). A window whose negated actions leave the physical bounds makes `truth` stop (count and largest
+         excess in the message); nothing is clipped. Base scenes have symmetric bounds (-0.5..0.5), so this cannot occur.
          --probe is a runtime.state_readout probe directory whose fit trajectories are disjoint from the evaluated
          ones: a train-split probe (this tool's `probe`, or <fit>/probe of `state_baseline.py fit`) works for both
          splits; the validation-split probe of `state_readout.py fit` only for --split test.
@@ -173,8 +178,9 @@ def _checked_states(system, tid, manifest):
 
 
 def window_truth(system, simulation, tid, donor, start, duration, states, params):
-    """Commanded per-cycle actions and simulator end states of one window, for the three modes.
-    states: frames() hidden states of tid. Returns dict(actions={mode: [T][2]}, y_start, y={mode: target})."""
+    """Commanded per-cycle actions and simulator end states of one window, for the four modes (real, swap, zero,
+    negate = -real in physical units). states: frames() hidden states of tid.
+    Returns dict(actions={mode: [T][2]}, y_start, y={mode: target})."""
     import numpy as np
     from po_jepa import systems
     from po_jepa.runtime import state_readout
@@ -183,24 +189,27 @@ def window_truth(system, simulation, tid, donor, start, duration, states, params
     own = systems.command_ticks(systems.commanded_controls(tid))[start:start+duration]
     other = systems.command_ticks(systems.commanded_controls(donor))[start:start+duration]
     zero = np.zeros_like(own)
+    negate = -own
     target = lambda hidden: state_readout.target(name, hidden, params)
     true_end, swap_state, _ = probe_actions.counterfactual_end(system, simulation, tid, donor, start, duration)
     replay_end, replay_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=own)
     _, zero_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=zero)
+    _, negate_state, _ = probe_actions.counterfactual_end(system, simulation, tid, None, start, duration, window_values=negate)
     end = states[start+duration]
     for what, value in (("true end state", true_end), ("replay of the executed actions", replay_state), ("replay end", replay_end)):
         gap = float(np.max(np.abs(np.asarray(value, dtype=np.float64)-np.asarray(end, dtype=np.float64))))
         if not gap <= REPLAY_TOLERANCE:              # absolute, in the units of the hidden state
             raise SystemExit(f"trajectory {tid} start {start} T {duration}: {what} differs from the trajectory's own state "
                              f"by {gap:.3g} (allowed {REPLAY_TOLERANCE:g})")
-    return dict(actions=dict(real=own.tolist(), swap=other.tolist(), zero=zero.tolist()),
+    return dict(actions=dict(real=own.tolist(), swap=other.tolist(), zero=zero.tolist(), negate=negate.tolist()),
                 y_start=target(states[start]).tolist(),
-                y=dict(real=target(end).tolist(), swap=target(swap_state).tolist(), zero=target(zero_state).tolist()))
+                y=dict(real=target(end).tolist(), swap=target(swap_state).tolist(), zero=target(zero_state).tolist(),
+                       negate=target(negate_state).tolist()))
 
 
 def cmd_truth(a):
     from po_jepa import datasets, simulation, systems, variants
-    from po_jepa.runtime import cache, data, state_readout
+    from po_jepa.runtime import action_check, cache, data, state_readout
     spec = datasets.active(); system = systems.get()
     _refuse_sampling(spec)
     if a.output.exists():
@@ -219,22 +228,37 @@ def cmd_truth(a):
             manifests[tid] = (m, sha)
         return manifests[tid]
 
+    outside, worst, bounds = [], 0., None
     with _memo(system):
         for tid, start, t in keys:
             donor = donor_for(a.split, tid, keys)
             m, sha = manifest(tid)
+            if bounds is None:                       # the physical bounds of the actions the models are given
+                bounds = cache._window_controls(m, 0, 1., "cpu").control_spec
+            own = systems.command_ticks(systems.commanded_controls(tid))[start:start+int(t)]
+            excess = action_check.negate_excess(-own, bounds)
+            if excess > 0:                           # LEVAL: counted, never clipped; the run refuses them anyway
+                outside.append((tid, start, t)); worst = max(worst, excess)
+                continue
             if tid not in states:
                 states.clear(); states[tid] = _checked_states(system, tid, m)
             _, donor_sha = manifest(donor)
             windows.append(dict(trajectory_id=tid, donor_id=donor, start_tick=start, duration_cycles=t,
                                 manifest_sha256=sha, donor_manifest_sha256=donor_sha,
                                 **window_truth(system, simulation, tid, donor, start, int(t), states[tid], params)))
+    if outside:
+        raise SystemExit(f"{len(outside)} of {len(keys)} windows: the negated actions leave the physical bounds "
+                         f"{bounds.lower_bounds}..{bounds.upper_bounds} (by up to {worst:.6g}); the negate mode refuses "
+                         f"to clip them (first: {outside[:3]}). Nothing written.")
     report = dict(kind=TRUTH_KIND, dataset=spec.tag, system=spec.system, split=a.split, limit=a.limit,
                   units=state_readout.units(spec.system), tubelet=variants.tubelet_label(spec.system, spec.knobs),
                   cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]),
+                  negate_bounds=dict(lower=list(bounds.lower_bounds), upper=list(bounds.upper_bounds), outside_windows=0,
+                                     note="every window's negated actions are inside the physical bounds (checked)"),
                   windows=windows, seconds=round(time.perf_counter()-started, 1))
     _write(a.output, report)
-    print(f"{spec.tag} {a.split}: truth for {len(windows)} windows -> {a.output}")
+    print(f"{spec.tag} {a.split}: truth for {len(windows)} windows (modes {', '.join(action_check.CHECK_MODES)}; "
+          f"negated actions inside the bounds in every window) -> {a.output}")
     return report
 
 
@@ -323,11 +347,13 @@ def cmd_probe(a):
 
 # ---------------------------------------------------------------- run
 
-def load_truth(path, split, features, limit=None):
-    """Truth JSON of the active dataset and split, bound to this cache; windows must be exactly the evaluated ones."""
+def load_truth(path, split, features, limit=None, modes=None):
+    """Truth JSON of the active dataset and split, bound to this cache; windows must be exactly the evaluated ones.
+    modes: the action modes it must carry (default action_check.CHECK_MODES; tools/state_baseline.py asks for MODES)."""
     import numpy as np
     from po_jepa import datasets
-    from po_jepa.runtime import data
+    from po_jepa.runtime import action_check, data
+    modes = action_check.CHECK_MODES if modes is None else tuple(modes)
     truth = json.loads(Path(path).read_text())
     spec = datasets.active()
     if truth.get("kind") != TRUTH_KIND or truth.get("dataset") != spec.tag or truth.get("split") != split:
@@ -341,15 +367,18 @@ def load_truth(path, split, features, limit=None):
     for w in truth["windows"]:
         if w["donor_id"] != donor_for(split, w["trajectory_id"], keys):
             raise SystemExit(f"trajectory {w['trajectory_id']}: the truth's donor is not this split's donor")
-        if any(np.asarray(w["actions"][m]).shape != (int(w["duration_cycles"]), 2) for m in ("real", "swap", "zero")):
+        if any(m not in w["actions"] or m not in w["y"] for m in modes):
+            raise SystemExit(f"--truth has no {'/'.join(m for m in modes if m not in w['actions'] or m not in w['y'])} "
+                             "actions or end states (written before that mode existed): rerun `truth` at this commit")
+        if any(np.asarray(w["actions"][m]).shape != (int(w["duration_cycles"]), 2) for m in modes):
             raise SystemExit("--truth actions have the wrong shape")
     return truth
 
 
 def check_window(row, window, donor, aligned=None):
     """The window and its donor are the ones the truth row describes, and the actions the predictor gets are the ones
-    the simulator used: the cached paths for real and swap, and (aligned = the second result of mode_controls) the
-    three aligned paths for real, swap and zero, each within ACTION_TOLERANCE (absolute)."""
+    the simulator used: the cached paths for real and swap, and (aligned = the second result of mode_controls) every
+    aligned path (real, swap, zero, negate), each within ACTION_TOLERANCE (absolute)."""
     import numpy as np
     from po_jepa.runtime import action_check
     if (window.provenance["actual_manifest_sha256"] != row["manifest_sha256"]
@@ -358,7 +387,9 @@ def check_window(row, window, donor, aligned=None):
         raise SystemExit(f"trajectory {row['trajectory_id']}: the truth's manifest or donor differs from the cache")
     given = [("real", window.inputs.controls), ("swap", donor.inputs.controls)]
     if aligned is not None:
-        given += [(m, aligned[m]) for m in action_check.MODES]
+        if set(aligned) != set(action_check.CHECK_MODES):
+            raise SystemExit(f"aligned paths must be exactly {action_check.CHECK_MODES}")
+        given += [(m, aligned[m]) for m in action_check.CHECK_MODES]
     for mode, controls in given:
         if not np.allclose(action_check.tick_actions(controls), np.asarray(row["actions"][mode]), atol=ACTION_TOLERANCE, rtol=0.):
             raise SystemExit(f"trajectory {row['trajectory_id']} start {row['start_tick']}: the {mode} actions given to the "
@@ -376,9 +407,13 @@ def fit_ids(ids, split, what):
     return ids
 
 
-def identical(row):
-    """{mode: the mode's commanded actions equal the executed ones over the window} for swap and zero."""
-    return {m: row["actions"][m] == row["actions"]["real"] for m in ("swap", "zero")}
+def identical(row, modes=None):
+    """{mode: the mode's commanded actions equal the executed ones over the window} for `modes` (default: swap, zero and
+    negate, action_check.CHECK_ALTERNATIVES; tools/state_baseline.py passes ALTERNATIVES). negate equals real only
+    where every action is zero."""
+    from po_jepa.runtime import action_check
+    modes = action_check.CHECK_ALTERNATIVES if modes is None else modes
+    return {m: row["actions"][m] == row["actions"]["real"] for m in modes}
 
 
 # ---------------------------------------------------------------- run
@@ -476,11 +511,12 @@ def evaluate(model, loss, features, split, truth, probe, device):
             controls, aligned = action_check.mode_controls(window, donor)
             check_window(row, window, donor, aligned)
             values = action_check.model_window(model, loss, window, controls, row["y_start"],
-                                               {m: np.asarray(v) for m, v in row["y"].items()}, probe)
+                                               {m: np.asarray(row["y"][m]) for m in action_check.CHECK_MODES}, probe)
             rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
                              identical=identical(row), values=values,
                              segments=dict(main=int(controls[action_check.MAIN].n_segments[0]),
-                                           common=int(controls["real"].n_segments[0]))))
+                                           common=int(controls["real"].n_segments[0]),
+                                           canonical=int(controls[action_check.CANONICAL].n_segments[0]))))
     finally:
         for module, flag in modes.items():
             module.training = flag
@@ -491,20 +527,26 @@ def evaluate(model, loss, features, split, truth, probe, device):
 
 def table(groups, units):
     """Plain-text per-duration table for the console."""
-    lines = ["T  windows  identity  gain main/real   err real/swap/zero   rel.delta swap/zero   shift swap/zero/main (of identity)   "
-             f"action effect rms swap/zero [{units}]   readout rms real/swap/zero   response explained (gain) swap, zero   screen"]
+    lines = ["T  windows  identity  gain main/real/canonical (canonical-main)   err real/swap/zero/negate   "
+             "rel.delta swap/zero/negate   shift swap/zero/negate/main/canonical (of identity)   "
+             f"action effect rms swap/zero/negate [{units}]   readout rms real/swap/zero/negate   "
+             "response explained (gain) swap, zero, negate   screen"]
     f = lambda v, n=3: "-" if v is None else f"{v:.{n}g}"
     for t, s in groups["by_duration"].items():
         if not s:
             continue
-        lines.append(f"{t:>2} {s['windows']:>7}  {f(s['identity'], 4)}  {f(s['gain:main'])}/{f(s['gain:real'])}"
-                     f"   {f(s['error:real'], 4)}/{f(s['error:swap'], 4)}/{f(s['error:zero'], 4)}"
-                     f"   {f(s['relative_delta:swap'])}/{f(s['relative_delta:zero'])}"
-                     f"   {f(s['relative_shift:swap'])}/{f(s['relative_shift:zero'])}/{f(s['relative_shift:main'])}"
-                     f"   {f(s.get('cf_true_rms:swap'))}/{f(s.get('cf_true_rms:zero'))}"
-                     f"   {f(s.get('readout_rms:real'))}/{f(s.get('readout_rms:swap'))}/{f(s.get('readout_rms:zero'))}"
+        lines.append(f"{t:>2} {s['windows']:>7}  {f(s['identity'], 4)}  {f(s['gain:main'])}/{f(s['gain:real'])}/"
+                     f"{f(s.get('gain:canonical'))} ({f(s.get('gain_delta:canonical'))})"
+                     f"   {f(s['error:real'], 4)}/{f(s['error:swap'], 4)}/{f(s['error:zero'], 4)}/{f(s.get('error:negate'), 4)}"
+                     f"   {f(s['relative_delta:swap'])}/{f(s['relative_delta:zero'])}/{f(s.get('relative_delta:negate'))}"
+                     f"   {f(s['relative_shift:swap'])}/{f(s['relative_shift:zero'])}/{f(s.get('relative_shift:negate'))}/"
+                     f"{f(s['relative_shift:main'])}/{f(s.get('relative_shift:canonical'))}"
+                     f"   {f(s.get('cf_true_rms:swap'))}/{f(s.get('cf_true_rms:zero'))}/{f(s.get('cf_true_rms:negate'))}"
+                     f"   {f(s.get('readout_rms:real'))}/{f(s.get('readout_rms:swap'))}/{f(s.get('readout_rms:zero'))}/"
+                     f"{f(s.get('readout_rms:negate'))}"
                      f"   {f(s.get('response_explained:swap'))} ({f(s.get('response_gain:swap'))}), "
-                     f"{f(s.get('response_explained:zero'))} ({f(s.get('response_gain:zero'))})"
+                     f"{f(s.get('response_explained:zero'))} ({f(s.get('response_gain:zero'))}), "
+                     f"{f(s.get('response_explained:negate'))} ({f(s.get('response_gain:negate'))})"
                      f"   [{groups['screen_by_duration'][t]['flag']}]")
     return "\n".join(lines)
 
@@ -515,15 +557,34 @@ def console_lines(tag, split, condition, count, groups, output, check, with_chec
     from po_jepa.runtime import action_check
     n, o = action_check.number, groups["overall"]
     lines = [f"{tag} {split} {condition}: {count} windows; screen: {groups['screen']['flag']} ({groups['screen']['reason']}) -> {output}",
-             f"real, swap and zero are on the common segmentation ({n(o.get('segments_mean:common'))} segments per window on "
+             f"real, swap, zero and negate are on the common segmentation ({n(o.get('segments_mean:common'))} segments per window on "
              f"average; the main evaluation's own has {n(o.get('segments_mean:main'))}): the re-segmentation alone moves the "
-             f"prediction by {n(o.get('relative_shift:main'))} of the identity distance"]
+             f"prediction by {n(o.get('relative_shift:main'))} of the identity distance",
+             f"canonical = the training feed (the window's own segments, no split at T/2: {n(o.get('segments_mean:canonical'))} "
+             f"segments per window against main's {n(o.get('segments_mean:main'))}): gain canonical - main = "
+             f"{n(o.get('gain_delta:canonical'))} (se {n(o.get('gain_delta_se:canonical'))}); per duration "
+             + ", ".join(f"T={t}: {n(s.get('gain_delta:canonical'))}" for t, s in groups["by_duration"].items() if s)]
     if with_check:
         lines.append("stored main evaluation: " + ("not found, nothing compared" if check is None else
                      f"{check['compared']} of {check['windows']} windows compared, max |error:main - future_jepa_distance| = "
                      f"{check['max_abs_future_difference']}: "
                      f"{'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}"))
     return lines
+
+
+ACTION_ALIGNMENT = ("real, swap, zero and negate on the common refinement of the window's and the donor's segments (more "
+                    "segments than the model was trained with: segments_mean:common against segments_mean:main), split at "
+                    "T/2; main = the window's own segmentation split at T/2 (the main evaluation's call); canonical = the "
+                    "window's own segmentation without the split (what matched_transformer gets in training, AUDIT1 #1: "
+                    "gain_delta:canonical)")
+
+
+def probe_record(path, meta):
+    """The probe fields of a run report (also used by tools/reference_predictors.py action-check)."""
+    return dict(path=str(path), kind=meta["fit"]["kind"], split=meta.get("split"), weight_sha256=meta["weight_sha256"],
+                cv_r2=meta["fit"]["cv_r2"], cv_rmse=meta["fit"].get("cv_rmse"),
+                probe_json_sha256=hashlib.sha256((Path(path)/"probe.json").read_bytes()).hexdigest(),
+                cache_identity=meta["cache_identity"])
 
 
 def cmd_run(a, job_dir, job):
@@ -552,15 +613,10 @@ def cmd_run(a, job_dir, job):
                   best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
                   **registration,
                   truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
-                  probe=None if meta is None else dict(path=str(a.probe), kind=meta["fit"]["kind"], split=meta.get("split"),
-                                                       weight_sha256=meta["weight_sha256"], cv_r2=meta["fit"]["cv_r2"],
-                                                       cv_rmse=meta["fit"].get("cv_rmse"),
-                                                       probe_json_sha256=hashlib.sha256((a.probe/"probe.json").read_bytes()).hexdigest(),
-                                                       cache_identity=meta["cache_identity"]),
+                  probe=None if meta is None else probe_record(a.probe, meta),
                   readout_note=None if meta is None else action_check.READOUT_NOTE,
-                  action_alignment="real, swap and zero on the common refinement of the window's and the donor's segments "
-                                   "(more segments than the model was trained with: segments_mean:common against "
-                                   "segments_mean:main); main = the window's own segmentation (the main evaluation's call)",
+                  action_alignment=ACTION_ALIGNMENT,
+                  negate_bounds=truth.get("negate_bounds"),
                   **groups,
                   evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),

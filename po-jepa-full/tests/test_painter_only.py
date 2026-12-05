@@ -369,7 +369,7 @@ def test_summary_pairs_no_consistency_against_painter_only(tmp_path, monkeypatch
     assert len(direct) == 1
     f = direct[0]["future"]
     assert math.isclose(f["mean"], -0.3) and math.isclose(f["se"], 0.0, abs_tol=1e-12) and f["full_better"] == 2
-    assert f["unmatched"] == 0 and direct[0]["compatibility"]["status"] == "same_registration"
+    assert f["complete"] and direct[0]["compatibility"]["status"] == "same_registration"
     labels = [r["comparison"] for r in s["across_seeds"] if "comparison" in r]
     assert "po_jepa_no_consistency − painter_only" in labels and "po_jepa_full − painter_only" in labels
     assert "po_jepa_no_consistency − painter_only" in md and "前项 − 后项" in md
@@ -405,7 +405,7 @@ def test_summary_checks_cross_version_pairs(tmp_path, monkeypatch, change, statu
     else:
         assert any(reason in r for r in pairs[0]["compatibility"]["reasons"])
         if reason == "完整窗口集合不同":
-            assert all(c["future"]["unmatched"] == 1 for c in pairs)
+            assert all(c["future"]["only_full"] == 1 and not c["complete"] for c in pairs)
         assert "po_jepa_full − painter_only" not in labels and "po_jepa_no_consistency − painter_only" not in labels
         assert any("跨版本兼容性不通过" in p["problem"] for p in s["problems"]) and "不通过，不进平均" in md
         assert "po_jepa_full − po_jepa_no_consistency" in labels   # 同版本的配对不受影响

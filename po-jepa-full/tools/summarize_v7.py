@@ -71,13 +71,15 @@ def _key(q):
 def load_job(folder):
     job = json.loads((folder/"job.json").read_text())
     report = json.loads((folder/"report.json").read_text())
-    rows = {}
+    rows, failed = {}, 0
     for path in sorted((folder/"evaluation"/job["condition"]/"rows").glob("*.json")):
         r = json.loads(path.read_text())
         if r["status"] == "ok":
             rows[_key(r["query"])] = r
+        else:
+            failed += 1   # AUDIT1（Codex 问题 15）：没成功的行不进均值，但要在“核对未通过”里报出来
     curves = folder/"figures"/"curves.json"
-    return dict(folder=str(folder), job=job, report=report, rows=rows,
+    return dict(folder=str(folder), job=job, report=report, rows=rows, failed_rows=failed,
                 curves=json.loads(curves.read_text()) if curves.exists() else None)
 
 
@@ -113,12 +115,25 @@ def condition_means(job):
     return out
 
 
+def _point_keys(job, metric, grid):
+    """有这个指标的单点窗口键（grid：只取这个网格）。"""
+    return {k for k, r in job["rows"].items()
+            if k[0] == "point" and (grid is None or k[4] == grid) and r["values"].get(metric) is not None}
+
+
+def window_check(full, other, metric="future_jepa_distance", grid=None):
+    """AUDIT1（Codex 问题 15）：两边有这个指标的单点窗口集合是否相同。和均值分开算，没有共同窗口时也照报：
+    两边都没有 = 完整（这项不适用）；只有一边有、或两边都有但不重合 = 不完整。"""
+    a_keys, b_keys = _point_keys(full, metric, grid), _point_keys(other, metric, grid)
+    return dict(complete=a_keys == b_keys, only_full=len(a_keys-b_keys), only_other=len(b_keys-a_keys))
+
+
 def paired(full, other, metric="future_jepa_distance", grid=None):
     """逐窗口配对差（full − 对照），先在每条轨迹内平均，再在轨迹间统计。grid：只取这个网格的单点。
-    unmatched：只在一边出现的单点窗口数（两边窗口集合不同的提示；配对只用交集）。"""
+
+    AUDIT1：均值仍只在两边都有的窗口上算，累加顺序和以前一样（按 full 的行顺序），所以窗口集合相同时数字逐位不变；
+    结果另带 window_check() 的三项。没有共同窗口时仍返回 None，完整性由调用方用 window_check() / pair_checks() 核。"""
     per_traj = defaultdict(list)
-    keys = lambda job: {k for k in job["rows"] if k[0] == "point" and (grid is None or k[4] == grid)}
-    unmatched = len(keys(full) ^ keys(other))
     for k, r in full["rows"].items():
         if k[0] != "point" or k not in other["rows"] or (grid is not None and k[4] != grid):
             continue
@@ -130,7 +145,24 @@ def paired(full, other, metric="future_jepa_distance", grid=None):
         return None
     se = statistics.stdev(diffs)/math.sqrt(len(diffs)) if len(diffs) > 1 else None
     return dict(mean=sum(diffs)/len(diffs), se=se, trajectories=len(diffs), full_better=sum(d < 0 for d in diffs),
-                unmatched=unmatched)
+                **window_check(full, other, metric, grid))
+
+
+# AUDIT1：主表配对比较核的各项（名字, 指标, 网格）
+MAIN_PAIR_PARTS = (("未来误差", "future_jepa_distance", None), ("delta_act", "delta_act", None),
+                   ("16×16 多步滚动", "rollout_future_jepa_distance", None),
+                   *((f"{g}×{g}", "future_jepa_distance", g) for g in (16, 12, 8)))
+
+
+def pair_checks(full, other, parts):
+    """AUDIT1：parts 里窗口集合不一致的项名（空 = 全部一致）。"""
+    return [name for name, metric, grid in parts if not window_check(full, other, metric, grid)["complete"]]
+
+
+def _failed_rows_problem(key, condition, job):
+    """AUDIT1：没成功的评测行（不进均值和配对）写进“核对未通过”。"""
+    return dict(dataset=key[0], updates=key[1], seed=key[2],
+                problem=f"{condition} 有 {job['failed_rows']} 行评测没成功（不进均值和配对）") if job.get("failed_rows") else None
 
 
 def _read_json(path):
@@ -231,6 +263,8 @@ def main():
             if c in by_c and ref in by_c and by_c[c]["report"]["initial_model_sha256"] != by_c[ref]["report"]["initial_model_sha256"]:
                 problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
         for c, j in by_c.items():
+            if (bad := _failed_rows_problem((dataset, updates, seed), c, j)):
+                problems.append(bad)
             table.append(dict(dataset=dataset, updates=updates, seed=seed, condition=c, **condition_means(j),
                               best_step=(j["report"].get("best") or {}).get("step"),
                               completed_updates=j["report"]["training"].get("completed_updates"),
@@ -239,12 +273,18 @@ def main():
         pairs = [("po_jepa_full", ref) for ref in REFERENCES] + list(EXTRA_PAIRS)
         for left, ref in pairs:
             if left in by_c and ref in by_c:
-                c = _compare(dataset, updates, seed, left, by_c[left], ref, by_c[ref])
-                comparisons.append(c)
-                if c["compatibility"]["status"] not in COMPARABLE:
+                record = _compare(dataset, updates, seed, left, by_c[left], ref, by_c[ref])
+                record["incomplete"] = pair_checks(by_c[left], by_c[ref], MAIN_PAIR_PARTS)
+                record["complete"] = not record["incomplete"]
+                if not record["complete"]:
                     problems.append(dict(dataset=dataset, updates=updates, seed=seed,
-                                         problem=f"{left} − {ref} 跨版本兼容性{'不通过' if c['compatibility']['status'] == 'incompatible' else '未核实'}"
-                                                 f"（{'；'.join(c['compatibility']['reasons'])}），不进跨种子平均"))
+                                         problem=f"{left} 和 {ref} 的评测窗口不一致（{'、'.join(record['incomplete'])}；"
+                                                 "配对只在共同窗口上算，跨种子汇总不收）"))
+                if record["compatibility"]["status"] not in COMPARABLE:
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                         problem=f"{left} − {ref} 跨版本兼容性{'不通过' if record['compatibility']['status'] == 'incompatible' else '未核实'}"
+                                                 f"（{'；'.join(record['compatibility']['reasons'])}），不进跨种子平均"))
+                comparisons.append(record)
     missing = missing_jobs(groups, expected_addon)
 
     # 跨种子
@@ -267,7 +307,7 @@ def main():
                                stopped_early=sum(bool(r["stopped_early"]) for r in rows)))
         for left, ref in [("po_jepa_full", ref) for ref in REFERENCES] + list(EXTRA_PAIRS):
             rows = [x for x in comparisons if x["dataset"] == dataset and x["updates"] == updates and x["minuend"] == left
-                    and x["reference"] == ref and x["future"] and x["compatibility"]["status"] in COMPARABLE]
+                    and x["reference"] == ref and x["future"] and x["complete"] and x["compatibility"]["status"] in COMPARABLE]
             if rows:
                 ms = [x["future"]["mean"] for x in rows]
                 across.append(dict(dataset=dataset, updates=updates, comparison=f"{left} − {ref}", seeds=len(rows),
@@ -301,7 +341,7 @@ def main():
 
     equal = equal_step_rows(groups, equal_jobs, problems)
     summary = dict(jobs=len(jobs), table=table, comparisons=comparisons, across_seeds=across, equal_step=equal,
-                   transfer=transfer_drops(groups), planning=planning_reports(a.results), long=long_reports(a.results),
+                   transfer=transfer_drops(groups, problems), planning=planning_reports(a.results), long=long_reports(a.results),
                    timing=timing_reports(a.results), space=space_reports(a.results),
                    problems=problems, missing=missing, duplicates=duplicates, scientific_conclusions_verified=False)
     (a.output/"summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
@@ -338,11 +378,23 @@ def equal_step_rows(groups, equal_jobs, problems):
             problems.append(dict(dataset=key[0], updates=key[1], seed=key[2], problem=f"同步数对照 {c} 预登记 SHA 不一致"))
             continue
         main = groups[key].get(c)
+        if (bad := _failed_rows_problem(key, f"同步数对照 {c}", j)):   # AUDIT1：同步数任务不经过主循环，失败行在这里报
+            problems.append(bad)
+        incomplete = pair_checks(full, j, EQUAL_STEP_PARTS)
+        if incomplete:
+            problems.append(dict(dataset=key[0], updates=key[1], seed=key[2],
+                                 problem=f"同步数对照 {c} 和 po_jepa_full 的评测窗口不一致（{'、'.join(incomplete)}；配对只在共同窗口上算）"))
         rows.append(dict(dataset=key[0], updates=key[1], seed=key[2], condition=c, **j["report"]["equal_step"],
                          equal_step={str(g): paired(full, j, grid=g) for g in (16, 12, 8)},
                          equal_step_rollout=paired(full, j, "rollout_future_jepa_distance"),
-                         main={str(g): paired(full, main, grid=g) for g in (16, 12, 8)} if main else None))
+                         main={str(g): paired(full, main, grid=g) for g in (16, 12, 8)} if main else None,
+                         complete=not incomplete, incomplete=incomplete))
     return rows
+
+
+# AUDIT1：同步数对照核的各项（只核它报的：三个网格和 16×16 滚动）
+EQUAL_STEP_PARTS = (*((f"{g}×{g}", "future_jepa_distance", g) for g in (16, 12, 8)),
+                    ("16×16 多步滚动", "rollout_future_jepa_distance", None))
 
 
 def _variant_suffix(job):
@@ -377,8 +429,9 @@ def _label(job):
     return job["dataset"]+suffix if job.get("kind") != "transfer" else f"{job['train_dataset']}{suffix} → {job['dataset']}{suffix}"
 
 
-def transfer_drops(groups):
-    """分布外评测相对基础测试集的变化（同一条件、同一种子、同编号窗口逐条配对）：正数 = 换了调节项后变差。"""
+def transfer_drops(groups, problems=None):
+    """分布外评测相对基础测试集的变化（同一条件、同一种子、同编号窗口逐条配对）：正数 = 换了调节项后变差。
+    AUDIT1：两边窗口集合不一致时照给共同窗口上的变化，但标 complete=False，并写进 problems（给了时）。"""
     out = []
     for (label, updates, seed), by_c in sorted(groups.items()):
         if " → " not in label:
@@ -388,9 +441,13 @@ def transfer_drops(groups):
         for c, j in by_c.items():
             if c in base:
                 d = paired(j, base[c])
+                check = window_check(j, base[c])
+                if not check["complete"] and problems is not None:
+                    problems.append(dict(dataset=label, updates=updates, seed=seed,
+                                         problem=f"分布外评测 {c} 和基础测试集的窗口不一致（变化只在共同窗口上算）"))
                 if d:
                     out.append(dict(transfer=label, updates=updates, seed=seed, condition=c, change=d["mean"], se=d["se"],
-                                    trajectories=d["trajectories"]))
+                                    trajectories=d["trajectories"], **check))
     return out
 
 
@@ -741,13 +798,15 @@ def _markdown(s):
         for r in s["equal_step"]:
             e = {g: (r["equal_step"][g] or {}).get("mean") for g in ("16", "12", "8")}
             m = (r["main"] or {}).get("16") or {}
-            lines.append(f"| {r['dataset']} | {r['updates']} | {r['seed']} | {r['condition']} | {r['limit_updates']} | {r['selected_step']} | "
+            lines.append(f"| {r['dataset']} | {r['updates']} | {r['seed']} | {r['condition']}{'' if r.get('complete', True) else ' ⚠窗口不一致'} | "
+                         f"{r['limit_updates']} | {r['selected_step']} | "
                          f"{r['own_best_step']} | {_f(e['16'])} | {_f(e['12'])} | {_f(e['8'])} | "
                          f"{_f((r['equal_step_rollout'] or {}).get('mean'))} | {_f(m.get('mean'))} |")
     if s["transfer"]:
         lines += ["", "## 分布外评测：换调节项后的变化（正数 = 变差；同编号窗口配对）", "",
                   "| 训练 → 测试 | 步数 | 种子 | 条件 | 未来误差变化 | SE | 轨迹数 |", "|---|---|---|---|---|---|---|"]
-        lines += [f"| {r['transfer']} | {r['updates']} | {r['seed']} | {r['condition']} | {_f(r['change'])} | {_f(r['se'])} | {r['trajectories']} |"
+        lines += [f"| {r['transfer']} | {r['updates']} | {r['seed']} | {r['condition']}{'' if r.get('complete', True) else ' ⚠窗口不一致'} | "
+                  f"{_f(r['change'])} | {_f(r['se'])} | {r['trajectories']} |"
                   for r in s["transfer"]]
     if s["planning"]:
         lines += ["", "## 规划：推到目标的成功率（误差 ≤ 0.5 × 不动时的误差）", "",
