@@ -281,7 +281,7 @@ def test_addon_condition_lists_agree():
     assert _tool("make_v8_jobs").ADDON_CONDITIONS == conditions.ADDON_CONDITIONS
     summarize = _tool("summarize_v7")
     assert summarize.ADDON_CONDITIONS == conditions.ADDON_CONDITIONS
-    assert summarize.CONDITIONS == (*_tool("make_v8_jobs").CONDITIONS, *conditions.ADDON_CONDITIONS)
+    assert summarize.CONDITIONS == (*_tool("make_v8_jobs").CONDITIONS, *conditions.ADDON_CONDITIONS, *summarize.SCALE_EXTRA_CONDITIONS)
     assert set(summarize.INITIAL_SAME_AS) == set(conditions.ADDON_CONDITIONS)-{"koopman"}
 
 

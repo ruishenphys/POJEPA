@@ -223,3 +223,23 @@ Start it only after the two `30m` trainings of this scene on 2,000 trajectories 
 - |Δ_data| < 2.0 points for both models: "no clear gain from more data at this update budget". This is not written as "2,000 trajectories are enough": with the same 20,000 updates each training trajectory is drawn about 400 times with 2,000 and about 84 times with 8,000, so the 8,000 line may simply have used its data less.
 - Both lines of a model are checked for "not trained enough" (§1b). If the 8,000 line is still improving at the end, a small Δ_data is recorded as "8,000 not trained enough" and says nothing about data; if only the 2,000 line is, the comparison is recorded as "training-limited" and not used for a data conclusion.
 - ours − TF at 8,000 against ours − TF at 2,000 (same score): if the sign or the "not distinguishable" call changes, the ladder's conclusion at the top tier is written as "depends on the amount of data".
+
+## 9. Painter-only arm at the final candidate tier (only when Jerry sends it)
+
+Decided 2026-12-05 (AUDIT1 #7; Jerry chose on two cards). Above `1m`, about 96% of `po_jepa_full`'s parameters are the painter, which reads the current features and the duration directly; a win over the Transformer could then come from the painter alone. To tell, one more model is trained at the tier the ladder picks as the final candidate, on `van_der_pol` and `double_well`, one line each:
+
+- `painter_only`: the tier's painter alone as the predictor, Ẑ = Z + ρ_p(τ)·D(Z, coordinates, τ) − ρ_e(τ)·Z. Same width, layers, heads, feed-forward, frequencies and gate initial values as the painter inside `po_jepa_full`; its latent input is removed, and there is no read-in/read-out, graph spectrum or latent dynamics. It does not see the actions, and it can write every feature direction (no Π projection). Trained with the JEPA loss only, like the Transformer. Parameters: the tier's painter minus (2·d + 1)·w, about 95–96% of `po_jepa_full`.
+- `po_jepa_no_consistency` on both scenes, when the tier is not `1m` (at `1m` it is already in the ladder). Then each step of "painter only → + latent dynamics and actions (no-consistency) → + consistency losses (full)" adds one thing; the Transformer is compared separately.
+
+The lines use the same switches, calibration file and result folder as the tier's ladder lines, so run them **on the machine that ran this tier for these scenes, after its ladder trainings have finished**:
+
+```bash
+cd $WORK/full-model/po-jepa-full
+git pull                                     # to the commit Jerry sends; no job of this clone may still be running or resuming
+T=<tier Jerry names>                         # 1m, 3m, 10m or 30m
+python tools/make_small_validation_jobs.py --stage scale-painter-only --scales $T --scenes <scene(s) this machine ran> > jobs-painter-only-$T.txt
+grep -c '^python' jobs-painter-only-$T.txt   # 2 per scene (1 per scene at 1m) + 1 summary
+python tools/run_jobs.py jobs-painter-only-$T.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+A `painter_only` training costs somewhat less than the tier's `po_jepa_full` (no latent dynamics, no consistency branches) *(est.)*. The summary `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>/summary-<scenes>-painter-only/` pairs `po_jepa_full − painter_only` next to the ladder's comparisons; it also lists "预登记 SHA 不一致" (different preregistration) between these lines and the ladder lines, because the code changed between them. That is expected and does not mean the comparison is wrong: the merge that adds this arm leaves `po_jepa_full`, `po_jepa_no_consistency` and `matched_transformer` bit-identical (checked before merging). Send back with step 6, adding `logs-addon/jobs-painter-only-<tier>` and the job file.

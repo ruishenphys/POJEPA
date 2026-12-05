@@ -114,9 +114,9 @@ def test_condition_lists_labels_and_entry_points():
                                           transformer_consistency="full", fixed_fourier="full", koopman="no_consistency",
                                           po_jepa_rollout_sup="rollout_sup")
     assert evaluation.CONDITIONS == ("matched_transformer", "po_jepa_no_consistency", "po_jepa_full", "identity",
-                                     "vjepa2_ac", "vjepa2_ac_small", "dino_wm_small", "jepa_wm_small", *ADDON)
+                                     "vjepa2_ac", "vjepa2_ac_small", "dino_wm_small", "jepa_wm_small", *ADDON, "painter_only")
     assert v7jobs.JOB_CONDITIONS == ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "identity",
-                                     "vjepa2_ac_small", "vjepa2_ac", *ADDON, "dino_wm_small", "jepa_wm_small")
+                                     "vjepa2_ac_small", "vjepa2_ac", *ADDON, "dino_wm_small", "jepa_wm_small", "painter_only")
     for name in ADDON:
         evaluation.EvaluationQuery(180, 0, 2., 16, "point").key(name)
     with pytest.raises(ValueError, match="^not an add-on condition$"):
@@ -908,7 +908,8 @@ def test_consumer_sources_register_new_files(v7, monkeypatch):
     addon = sorted(p.relative_to(comparison.ROOT).as_posix() for p in (comparison.ROOT/"src/po_jepa/runtime/addon").glob("*.py"))
     assert {"__init__.py", "calibration.py", "conditions.py"} <= {name.rsplit("/", 1)[1] for name in addon}   # S17、S18 加的文件也在这里
     added = ["src/po_jepa/fourier.py", "src/po_jepa/koopman.py", "src/po_jepa/generic_consistency.py", "src/po_jepa/ln_metrics.py",
-             "src/po_jepa/rollout_supervision.py", *addon]
+             "src/po_jepa/rollout_supervision.py",
+             "src/po_jepa/painter_only.py", "src/po_jepa/runtime/painter_only.py", *addon]   # AUDIT1 #7：只有画图部分的训练臂
     assert checks.is_v7()
     assert list(sources)[-len(added):] == added
     for name in added:

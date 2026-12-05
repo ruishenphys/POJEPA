@@ -35,7 +35,10 @@ ADDON_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only", "transformer_cons
 # 2026-11-25：DINO-WM、JEPA-WM 参数匹配基线（和 po_jepa.ac_baseline.WM_CONDITIONS 相同，测试核对）。v8 任务表默认排，
 # 但 v7、小规模验证的结果里没有：只在结果里出现过时才按组核缺失（同补跑条件没写 --addon-conditions 时的规则）。
 WM_CONDITIONS = ("dino_wm_small", "jepa_wm_small")
-CONDITIONS = (*V7_CONDITIONS, *WM_CONDITIONS, *ADDON_CONDITIONS)
+# AUDIT1 #7（2026-12-05）：只有画图部分的训练臂（和 po_jepa.runtime.comparison.PAINTER_ONLY 相同，测试核对）。只在规模阶梯的最终候选
+# 档位上跑：缺失的核法和 DINO-WM、JEPA-WM 相同（结果里出现过就每组都要）；配对比较照常出 po_jepa_full − painter_only。
+SCALE_EXTRA_CONDITIONS = ("painter_only",)
+CONDITIONS = (*V7_CONDITIONS, *WM_CONDITIONS, *ADDON_CONDITIONS, *SCALE_EXTRA_CONDITIONS)
 # S28b（C3，Jerry 2026-11-17）：identity 退出对比，不再当配对比较的对照；它照算，只在单独一节报（数值自检、归一化参照）
 REFERENCES = tuple(c for c in CONDITIONS[1:] if c != "identity")
 SELF_CHECK = ("identity",)
@@ -236,7 +239,7 @@ def missing_jobs(groups, expected_addon=None):
     """每组（数据集, 步数, 种子）缺的条件。expected_addon 给了：每组都要 v7 条件 + 这些补跑条件；
     没给：结果里出现过的补跑条件，只在本组出现过补跑条件时要求（补跑是可选的）。"""
     seen = {c for by_c in groups.values() for c in by_c if c in ADDON_CONDITIONS}
-    wm = [c for c in WM_CONDITIONS if any(c in by_c for by_c in groups.values())]   # 出现过就每组都要
+    wm = [c for c in (*WM_CONDITIONS, *SCALE_EXTRA_CONDITIONS) if any(c in by_c for by_c in groups.values())]   # 出现过就每组都要
     out = []
     for (d, u, s), by_c in sorted(groups.items()):
         if expected_addon is not None:
