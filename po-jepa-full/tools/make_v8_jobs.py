@@ -13,6 +13,9 @@
 和 v7 的区别（S21b）：
 - 场景默认是 po_jepa.protocols.DEFAULT_SCENES（S25b4 起 12 个）：一阶 7 个（SCENES：v7 的 5 个加 gray_scott、push）
   加二阶 5 个的两帧编码写法（PAIR_SCENES：<场景>~tubelet=pair）。
+  2026-12-05 场景修正：landscape~depth=0.25,drive=2,shape=multi_well、push~policy=goal、spring_chain~drive=3,tubelet=pair
+  （名字里的物理在默认数据里真的发生；v7 的 landscape~shape=multi_well 特征不能给 v8 用）。--scenes 按 protocols.split_scenes 切：
+  不带 “~” 而带 “=” 的一段接回上一个场景的调节项。
 - 分布外测试表来自评测协议 po_jepa.protocols（P1–P13，三档强度；DATASET.md 有协议表），不是 v7 的 TEST_VARIANTS。
   v7 的 TEST_VARIANTS 和 make_v7_jobs.py 一字不改：v7 正式实验和仿真补跑（make_addon_jobs.py）都在用它。
 - 正式阶段的动作探针（B2）每个场景都跑，不只 double_well。
@@ -101,7 +104,10 @@ def main():
     p.add_argument("--ac-checkpoint", default="../checkpoints/vjepa2-ac-vitg.pt")
     p.add_argument("--plan-episodes", type=int, default=100)
     a = p.parse_args()
-    scenes = [s for s in a.scenes.split(",") if s]
+    try:
+        scenes = protocols.split_scenes(a.scenes)    # 2026-12-05：基础场景的调节项里有逗号，不能直接按逗号切
+    except ValueError as e:
+        raise SystemExit(str(e))
     for s in scenes:
         if s not in protocols.JOB_SCENES:
             raise SystemExit(f"{s} 不是 v8 的基础场景：{protocols.JOB_SCENES}")
@@ -139,6 +145,11 @@ def main():
     def name(scene, extra=None):
         system, knobs = split_scene(scene) if extra is None else (split_scene(scene)[0], protocols.merged(scene, extra))
         return system if not knobs else f"{system}~{knobs}"
+
+    def var(scene, extra):
+        """测试集的 --variant 参数。2026-12-05：push~policy=goal 叠 P7 标准档 policy=random 后调节项全是默认值，不写 --variant。"""
+        knobs = protocols.merged(scene, extra)
+        return f" --variant {knobs}" if knobs else ""
 
     def feats(scene, extra=None):
         return f"{a.features}/{name(scene, extra)}-{n}"
@@ -179,11 +190,11 @@ def main():
         print(f"# ===== L1 编码长时程测试集（GPU，{len(scenes)*a.shards} 条；只编码测试段）=====")
         for s in scenes:
             for i in range(a.shards):
-                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]} --variant {protocols.merged(s, long)} "
+                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]}{var(s, long)} "
                       f"--trajectories {n} --splits test {enc} --output {feats(s, long)} --device cuda:0 --shard {i}/{a.shards}")
         print("# ===== L2 汇总编码（CPU）=====")
         for s in scenes:
-            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]} --variant {protocols.merged(s, long)} "
+            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]}{var(s, long)} "
                   f"--trajectories {n} --splits test --output {feats(s, long)}")
         print(f"# ===== L3 长时程滚动（GPU，{len(scenes)*len(seeds)*len(conditions)} 条，互不依赖）=====")
         for s in scenes:
@@ -237,11 +248,11 @@ def main():
         print(f"# ===== T1 编码时间采样测试集（GPU，{len(tests)*a.shards} 条；只编码测试段）=====")
         for s, t in tests:
             for i in range(a.shards):
-                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]}{var(s, t)} "
                       f"--trajectories {n} --splits test {enc} --output {feats(s, t)} --device cuda:0 --shard {i}/{a.shards}")
         print("# ===== T2 汇总编码（CPU）=====")
         for s, t in tests:
-            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]}{var(s, t)} "
                   f"--trajectories {n} --splits test --output {feats(s, t)}")
         print(f"# ===== T3 按帧评测（GPU，{len(tests)*len(seeds)*len(conditions)} 条，互不依赖）=====")
         for s, t in tests:
@@ -267,11 +278,11 @@ def main():
         print(f"# ===== S1 编码空间采样测试集（GPU，{len(tests)*a.shards} 条；只编码测试段）=====")
         for s, t in tests:
             for i in range(a.shards):
-                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]}{var(s, t)} "
                       f"--trajectories {n} --splits test {enc} --output {feats(s, t)} --device cuda:0 --shard {i}/{a.shards}")
         print("# ===== S2 汇总编码（CPU）=====")
         for s, t in tests:
-            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]}{var(s, t)} "
                   f"--trajectories {n} --splits test --output {feats(s, t)}")
         print(f"# ===== S3 评测（GPU，{len(tests)*len(seeds)*len(conditions)} 条，互不依赖）=====")
         for s, t in tests:
@@ -294,11 +305,11 @@ def main():
         print(f"# ===== V1 编码变体测试集（GPU，{len(tests)*a.shards} 条；只编码测试段 200 条，编号与基础场景测试段一一对应）=====")
         for s, pid, level, t in tests:
             for i in range(a.shards):
-                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+                print(f"python tools/encode_v7.py encode --system {split_scene(s)[0]}{var(s, t)} "
                       f"--trajectories {n} --splits test {enc} --output {feats(s, t)} --device cuda:0 --shard {i}/{a.shards}")
         print("# ===== V2 汇总编码（CPU）=====")
         for s, pid, level, t in tests:
-            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]} --variant {protocols.merged(s, t)} "
+            print(f"python tools/encode_v7.py finalize --system {split_scene(s)[0]}{var(s, t)} "
                   f"--trajectories {n} --splits test --output {feats(s, t)}")
         print(f"# ===== V3 分布外评测（GPU，{len(tests)*len(conditions)} 条，种子 1703；只评 16×16 网格单点）=====")
         for s, pid, level, t in tests:

@@ -48,7 +48,9 @@ PARAMS = {
     "van_der_pol": {"mu": (.5, (.1, 1.5))},
     "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.))},
     "advection_diffusion": {"diffusion": (2e-4, (0., 2e-3)), "flow": (.4, (.1, 1.)), "blobs": (3, (1, 5))},
-    "landscape": {"depth": (1., (.25, 3.))},
+    # 2026-12-05 场景修正：depth 下限 0.25 → 0.05（基础场景改成 depth=0.25，P2 要到 0.0625）；drive 是动作驱动强度
+    # （dq/dt 里 u 的系数，场景自己的物理常数，和 advection_diffusion 的 flow 同一类；不是 P4 的执行增益 gain），默认 1 = 原式
+    "landscape": {"depth": (1., (.05, 3.)), "drive": (1., (.25, 4.))},
     # S20b：v8 新场景（物理与渲染在 po_jepa.new_systems，那里的 PARAMS 就是这两项；范围的依据见 docs/segments/S20a.md §2）
     "gray_scott": {"feed": (.04, (.035, .05)), "kill": (.06, (.0595, .063)), "inject": (.05, (0., .2))},
     "push": {"mu_s": (.3, (0., 1.)), "slope": (0., (0., .6)), "slope_dir": (0., (-180., 180.)), "size": (.8, (.4, 1.2))},
@@ -57,7 +59,8 @@ PARAMS = {
     "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.))},
     "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4))},
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.))},
-    "spring_chain": {"n": (4, (2, 6)), "stiffness": (16., (9., 25.)), "damping": (.1, (0., .5))},
+    # 2026-12-05：spring_chain 加 drive（第 0 个质点加速度里动作项 K·drive·u），默认 1 = 原式
+    "spring_chain": {"n": (4, (2, 6)), "stiffness": (16., (9., 25.)), "damping": (.1, (0., .5)), "drive": (1., (.25, 4.))},
 }
 SHAPES = ("multi_well", "ring", "periodic", "obstacles")
 COLORS = {"orange": (230., 150., 50.), "white": (235., 235., 235.), "green": (80., 200., 90.), "blue": (70., 120., 235.)}

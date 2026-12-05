@@ -562,11 +562,11 @@ def test_make_v8_jobs_long_stage():
     rollout = [c for c in commands if "long_rollout.py" in c]
     assert len(encode) == 12*4 and len(final) == 12 and len(rollout) == 12*3*8 and commands[-1].startswith("python tools/summarize_v7.py")
     assert all("--splits test" in c and "horizon=128" in c and "--trajectories 2000" in c for c in encode+final)
-    assert "--variant horizon=128,shape=multi_well" in next(c for c in encode if "landscape" in c)
+    assert "--variant depth=0.25,drive=2,horizon=128,shape=multi_well" in next(c for c in encode if "landscape" in c)
     c = next(c for c in rollout if "landscape" in c and "seed1705/vjepa2_ac " in c)
-    assert ("--job ../results-v8/full/landscape~shape=multi_well/seed1705/vjepa2_ac --features "
-            "../features-v8/landscape~horizon=128,shape=multi_well-2000 --horizon 128 "
-            "--output ../results-v8/full/long/landscape~shape=multi_well/seed1705/vjepa2_ac.json --device cuda:0 --ac-checkpoint") in c
+    assert ("--job ../results-v8/full/landscape~depth=0.25,drive=2,shape=multi_well/seed1705/vjepa2_ac --features "
+            "../features-v8/landscape~depth=0.25,drive=2,horizon=128,shape=multi_well-2000 --horizon 128 "
+            "--output ../results-v8/full/long/landscape~depth=0.25,drive=2,shape=multi_well/seed1705/vjepa2_ac.json --device cuda:0 --ac-checkpoint") in c
     assert not lines[0].startswith("# 注意")
     second = _jobs("--stage", "long", "--scenes", "pendulum", "--conditions", "identity", "--shards", "1")
     assert second[0].startswith("# 注意：二阶场景 pendulum") and len([l for l in second if l.startswith("python tools/long_rollout.py")]) == 3

@@ -265,7 +265,9 @@ class Pendulum(SecondOrder):
 # ———————————————————————————— cart_pole ————————————————————————————
 
 class CartPole(SecondOrder):
-    """小车倒立摆（水平轨道上的小车 + 无质量杆末端的点质量摆锤），动作只有水平推力 F = K·u_x（u_y 不起作用，欠驱动）。
+    """小车摆（水平轨道上的小车 + 无质量杆末端的点质量摆锤），动作只有水平推力 F = K·u_x（u_y 不起作用，欠驱动）。
+    2026-12-05 改名（原叫“小车倒立摆”）：没有控制器扶，随机推力下杆多数时间下垂（实测 91% 的帧杆在水平线以下，
+    离正上方 30° 以内只占 0.7%）；小车和摆的耦合是真的，物理不改。英文名 cart_pole 不改。
 
     θ = 0 竖直向上，θ 增大时摆锤往右倒；摆锤位置 (x + l sin θ, l cos θ)。拉格朗日方程（M 小车质量 = 1，m = mass_ratio·M）：
       (M+m)·ẍ + m·l·cos θ·θ̈ = F + m·l·θ̇²·sin θ − b·ẋ + F_wall
@@ -344,11 +346,12 @@ class CartPole(SecondOrder):
 class SpringChain(SecondOrder):
     """弹簧链：n 个单位质量的质点，静止位置在 x 轴上等距排开（两端固定在 x = ±2 的墙上），相邻质点、端点与墙之间是线性弹簧。
     位移 d_i ∈ R²（两个方向互不耦合、方程相同）：
-      d̈_i = −k·(2d_i − d_{i−1} − d_{i+1}) − γ·ḋ_i + [i = 0]·K·u，d_{−1} = d_n = 0（墙）
-    动作推第 0 个（最左边）质点，K = 1.5。第 0 个质点在每个模态里都有分量（sin(jπ/(n+1)) ≠ 0），所以每个模态都能被激发。
+      d̈_i = −k·(2d_i − d_{i−1} − d_{i+1}) − γ·ḋ_i + [i = 0]·K·drive·u，d_{−1} = d_n = 0（墙）
+    动作推第 0 个（最左边）质点，K = 1.5；drive 是动作驱动强度（2026-12-05 加，默认 1 = 原式），v8 基础场景用 drive=3
+    （drive=1 时动作对受控质点只改 0.7–1.6 像素，见 unified-plan/scenes/2026-12-05_scene-fixes-spec.md）。第 0 个质点在每个模态里都有分量（sin(jπ/(n+1)) ≠ 0），所以每个模态都能被激发。
     模态频率（无阻尼）ω_j = 2√k·sin(jπ/(2(n+1)))，j = 1…n；有阻尼时 ω_j,d = √(ω_j² − γ²/4)，衰减率 γ/2。
     分段常数动作下按矩阵指数精确推进（scipy.linalg.expm，[d, ḋ, 1] 的增广系统），没有时间离散误差。
-    物理参数：n（默认 4，2…6）、stiffness k（默认 16 s⁻²，[9, 25]）、damping γ（默认 0.1 s⁻¹，[0, 0.5]）。
+    物理参数：n（默认 4，2…6）、stiffness k（默认 16 s⁻²，[9, 25]）、damping γ（默认 0.1 s⁻¹，[0, 0.5]）、drive（默认 1，[0.25, 4]）。
     初值（t = −1，流 0）：d ∈ U(−0.15, 0.15)²、ḋ ∈ U(−0.5, 0.5)²。
     画面（每单位 48 像素）：两端浅灰墙条，灰色弹簧细线，质点是光点（第 0 个调节项颜色，其余青、品红、黄、绿、紫）。
     状态：质点世界位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
@@ -368,13 +371,19 @@ class SpringChain(SecondOrder):
         pos = d+np.stack((self.rest(n), np.zeros(n)), -1)
         return np.concatenate((pos.ravel(), dv.ravel()))
 
-    def matrices(self, params):
-        """→ (Φ [2n,2n], Γ [2n])：z = [d, ḋ]（单个方向）一个 tick 后 z' = Φ·z + Γ·u（u 是该方向的动作）。"""
-        n, k, gamma = (param(self.name, params, x) for x in ("n", "stiffness", "damping"))
+    def generator(self, params):
+        """[d, ḋ, 1]（单个方向）增广系统的生成元 A [2n+1, 2n+1]：d̈ = −k·lap·d − γ·ḋ + e_0·K·drive·u。
+        matrices 和 timing（tick 内部时刻）共用这一份。drive = 1 时 K·1.0 = K，与加 drive 之前逐位相同。"""
+        n, k, gamma, drive = (param(self.name, params, x) for x in ("n", "stiffness", "damping", "drive"))
         lap = 2*np.eye(n)-np.eye(n, k=1)-np.eye(n, k=-1)
         A = np.zeros((2*n+1, 2*n+1))
-        A[:n, n:2*n] = np.eye(n); A[n:2*n, :n] = -k*lap; A[n:2*n, n:2*n] = -gamma*np.eye(n); A[n, 2*n] = self.K
-        E = expm(A*PERIOD)
+        A[:n, n:2*n] = np.eye(n); A[n:2*n, :n] = -k*lap; A[n:2*n, n:2*n] = -gamma*np.eye(n); A[n, 2*n] = self.K*drive
+        return A
+
+    def matrices(self, params):
+        """→ (Φ [2n,2n], Γ [2n])：z = [d, ḋ]（单个方向）一个 tick 后 z' = Φ·z + Γ·u（u 是该方向的动作）。"""
+        n = param(self.name, params, "n")
+        E = expm(self.generator(params)*PERIOD)
         return E[:2*n, :2*n], E[:2*n, 2*n]
 
     def tick(self, q, u, params):

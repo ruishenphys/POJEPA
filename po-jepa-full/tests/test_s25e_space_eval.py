@@ -674,14 +674,14 @@ def test_make_v8_jobs_space_stage():
     evals = [c for c in commands if "tools/space_eval.py" in c]
     assert len(encode) == 12*6*4 and len(final) == 12*6 and len(evals) == 12*6*3*8 and commands[-1].startswith("python tools/summarize_v7.py")
     assert all("--splits test" in c and "--trajectories 2000" in c for c in encode+final)
-    assert "--variant drift=0.5,pan=1,shape=multi_well,zoom=0.75" in next(c for c in encode if "landscape" in c and "drift" in c)
+    assert "--variant depth=0.25,drift=0.5,drive=2,pan=1,shape=multi_well,zoom=0.75" in next(c for c in encode if "landscape" in c and "drift" in c)
     c = next(c for c in evals if "landscape" in c and "resolution=384" in c and "seed1704/vjepa2_ac " in c)
-    assert ("--job ../results-v8/full/landscape~shape=multi_well/seed1704/vjepa2_ac --test-variant resolution=384 --features "
-            "../features-v8/landscape~resolution=384,shape=multi_well-2000 --base-features ../features-v8/landscape~shape=multi_well-2000 "
-            "--output ../results-v8/full/space/landscape~resolution=384,shape=multi_well/seed1704/vjepa2_ac.json --device cuda:0 "
+    assert ("--job ../results-v8/full/landscape~depth=0.25,drive=2,shape=multi_well/seed1704/vjepa2_ac --test-variant resolution=384 --features "
+            "../features-v8/landscape~depth=0.25,drive=2,resolution=384,shape=multi_well-2000 --base-features ../features-v8/landscape~depth=0.25,drive=2,shape=multi_well-2000 "
+            "--output ../results-v8/full/space/landscape~depth=0.25,drive=2,resolution=384,shape=multi_well/seed1704/vjepa2_ac.json --device cuda:0 "
             "--ac-checkpoint") in c
     full = _jobs("--stage", "full")                         # 参照特征目录就是 full 阶段编码的那个
-    assert any("--output ../features-v8/landscape~shape=multi_well-2000 " in l for l in full if "encode_v7.py encode" in l)
+    assert any("--output ../features-v8/landscape~depth=0.25,drive=2,shape=multi_well-2000 " in l for l in full if "encode_v7.py encode" in l)
     second = _jobs("--stage", "space", "--scenes", "wave", "--conditions", "identity", "--shards", "1")
     assert second[0].startswith("# 注意：二阶场景 wave") and len([l for l in second if l.startswith("python tools/space_eval.py")]) == 18
     for stage in ("pilot", "full", "variants", "long", "timing"):

@@ -3,7 +3,17 @@
 
 这里是协议的唯一来源：tools/make_v8_jobs.py 的分布外评测任务、DATASET.md 的协议表（tools/protocol_table.py 生成）、
 测试都从这里取。v7 的分布外测试表（tools/make_v7_jobs.py 的 TEST_VARIANTS，仿真补跑也在用）不改；它的 30 个调节项
-正好是这里对应协议在 v7 五个场景上的“标准档”，所以 v7 已经编码的变体测试集可以直接复用。
+在 double_well、van_der_pol、multi_particle、advection_diffusion 上正好是这里对应协议的“标准档”，这四个场景 v7 已经编码的
+变体测试集可以直接复用。landscape 从 2026-12-05 起基础场景换成 depth=0.25,drive=2（见下），v7 的地形测试集不能给 v8 复用。
+
+2026-12-05 场景修正（unified-plan/scenes/2026-12-05_scene-fixes-spec.md）：三个场景的默认数据里名字说的物理几乎不发生，
+改了基础场景的写法（12 场景基准的定义）：
+- landscape~depth=0.25,drive=2,shape=multi_well：原来 depth=1 时 100 条里 0 次越阱、动作几乎改不了终点；
+- push~policy=goal：随机策略下方块动的窗口只有 3–12%；
+- spring_chain~drive=3（两帧写法 spring_chain~drive=3,tubelet=pair）：原来动作对质点只改 1–2 像素。
+drive 是场景自己的动作驱动强度（variants.PARAMS），不用 gain：gain 是 P4 那根轴，写进基础场景会和 P4 撞车。
+基础场景里已有的调节项被协议改档的（landscape 的 depth、push 的 policy）登记在 REBASED，merged 只放行这几个；
+对应的档位按新基础重新定（倍数不变，见 P1、P2、P7）。
 
 强度三档：轻、标准、重。分布外评测（make_v8_jobs --stage variants）只评标准档；强度曲线（--stage strength）评轻档和重档。
 有的协议只有两档（延迟只能取整数 tick；采集策略只有 mixed、goal 两种）。某个场景不适用的协议（variants.validate 会拒绝的，
@@ -23,14 +33,18 @@ from dataclasses import dataclass
 from . import datasets, variants
 
 LEVELS = ("轻", "标准", "重")
-# v8 的 7 个基础场景（训练场景）：v7 的 5 个（landscape 取多势阱地形，与 v7 相同）+ S20 的两个新场景
-SCENES = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape~shape=multi_well",
-          "gray_scott", "push")
-# S25a：二阶场景（S23b 登记，序号 7–11）。这种不带调节项的写法是单帧复制对照，make_v8_jobs 要显式 --scenes 才排（见文件头）
-SECOND_ORDER_SCENES = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")
+# v8 的 7 个基础场景（训练场景）：v7 的 5 个 + S20 的两个新场景。2026-12-05：landscape 改成 depth=0.25,drive=2
+# （多势阱地形，和 v7 不同），push 改成 goal 策略（见文件头）。写法都是 variants.format 的规范顺序（测试核）
+SCENES = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape~depth=0.25,drive=2,shape=multi_well",
+          "gray_scott", "push~policy=goal")
+# S25a：二阶场景（S23b 登记，序号 7–11）的系统名。只当系统名用（按系统名查表、比较）；场景串用下面的 SECOND_ORDER_SCENES
+SECOND_ORDER_SYSTEMS = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")
+# 二阶场景的单帧复制（dup）写法：对照，make_v8_jobs 要显式 --scenes 才排（见文件头）。2026-12-05：spring_chain 带 drive=3
+SECOND_ORDER_SCENES = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain~drive=3")
 ALL_SCENES = SCENES+SECOND_ORDER_SCENES
-# S25b4：二阶场景的两帧编码写法（S25b 的调节项 tubelet=pair）；任务表默认 = 7 个一阶场景 + 这 5 个
-PAIR_SCENES = tuple(f"{s}~tubelet=pair" for s in SECOND_ORDER_SCENES)
+# S25b4：二阶场景的两帧编码写法（S25b 的调节项 tubelet=pair）；任务表默认 = 7 个一阶场景 + 这 5 个。按规范顺序拼
+PAIR_SCENES = tuple(f"{system}~{variants.format(system, variants.parse(system, ','.join(x for x in (knobs, 'tubelet=pair') if x)))}"
+                    for system, _, knobs in (s.partition("~") for s in SECOND_ORDER_SCENES))
 DEFAULT_SCENES = SCENES+PAIR_SCENES
 # make_v8_jobs --scenes 接受的场景：默认的 12 个，加上二阶场景的单帧复制对照
 JOB_SCENES = DEFAULT_SCENES+SECOND_ORDER_SCENES
@@ -61,7 +75,8 @@ PROTOCOLS = (
         "van_der_pol": {"轻": "mu=0.8", "标准": "mu=1", "重": "mu=1.5"},
         "multi_particle": {"轻": "repulsion=2", "标准": "repulsion=2.5", "重": "repulsion=3"},
         "advection_diffusion": {"轻": "diffusion=0.0005", "标准": "diffusion=0.001", "重": "diffusion=0.002"},
-        "landscape": {"轻": "depth=1.5", "标准": "depth=2", "重": "depth=3"},
+        # 2026-12-05：基础 depth 1 → 0.25，档位按同样的倍数（1.5/2/3 倍）重新定
+        "landscape": {"轻": "depth=0.375", "标准": "depth=0.5", "重": "depth=0.75"},
         "gray_scott": {"轻": "feed=0.043", "标准": "feed=0.046", "重": "feed=0.05"},
         "push": {"轻": "mu_s=0.45", "标准": "mu_s=0.6", "重": "mu_s=0.9"},
         # S25a 二阶场景（Claude 定，Jerry 可以改；都在 variants.PARAMS 的范围里，S23a 的参数扫描覆盖）
@@ -76,7 +91,8 @@ PROTOCOLS = (
         "van_der_pol": {"轻": "mu=0.35", "标准": "mu=0.2", "重": "mu=0.1"},
         "multi_particle": {"轻": "trap=0.65", "标准": "trap=0.8", "重": "trap=1"},
         "advection_diffusion": {"轻": "flow=0.6", "标准": "flow=0.8", "重": "flow=1"},
-        "landscape": {"轻": "depth=0.75", "标准": "depth=0.5", "重": "depth=0.25"},
+        # 2026-12-05：基础 depth 0.25，按 0.75/0.5/0.25 倍往浅调；drive 是动作强度，和 P4 重复，不拿来当 P2
+        "landscape": {"轻": "depth=0.1875", "标准": "depth=0.125", "重": "depth=0.0625"},
         "gray_scott": {"轻": "kill=0.061", "标准": "kill=0.062", "重": "kill=0.063"},
         "push": {"轻": "slope=0.1", "标准": "slope=0.2", "重": "slope=0.25"},
         "pendulum": {"轻": "damping=0.4", "标准": "damping=0.6", "重": "damping=1"},
@@ -93,8 +109,10 @@ PROTOCOLS = (
              _common({"标准": "delay=1", "重": "delay=2"})),
     Protocol("P6", "执行饱和", "执行", "执行动作按分量截断到 [−s, s]（模型看不到）",
              _common({"轻": "saturation=0.4", "标准": "saturation=0.3", "重": "saturation=0.15"})),
-    Protocol("P7", "采集策略", "动作分布", "测试轨迹的动作换成朝目标（goal）或一半朝目标（mixed）",
-             _common({"轻": "policy=mixed", "标准": "policy=goal"})),
+    # 2026-12-05：push 的基础已是 goal，P7 换成一半随机（mixed）或随机（random）
+    Protocol("P7", "采集策略", "动作分布", "测试轨迹的动作换成朝目标（goal）或一半朝目标（mixed）；基础已是 goal 的换成 mixed 或 random",
+             {**_common({"轻": "policy=mixed", "标准": "policy=goal"}),
+              "push": {"轻": "policy=mixed", "标准": "policy=random"}}),
     Protocol("P8", "外观", "观察", "背景和受控物体颜色",
              _common({"轻": "color=white", "标准": "background=checker,color=white", "重": "background=noise,color=blue"})),
     Protocol("P9", "静止干扰光点", "观察", "灰色干扰光点，不受控制",
@@ -121,17 +139,39 @@ PROTOCOLS = PROTOCOLS+(Protocol("P13", "组合", "组合", "P1、P4、P8 的同�
 BY_ID = {p.id: p for p in PROTOCOLS}
 
 
+def split_scenes(text: str) -> list[str]:
+    """逗号分隔的场景列表 → 场景串列表（make_v8_jobs --scenes）。2026-12-05 起基础场景的调节项里也有逗号
+    （landscape~depth=0.25,drive=2,shape=multi_well），所以不带 “~” 而带 “=” 的一段是上一个场景的调节项，接回去。"""
+    out = []
+    for part in text.split(","):
+        if not part:
+            continue
+        if "=" in part and "~" not in part:
+            if not out or "~" not in out[-1]:
+                raise ValueError(f"场景列表里的 {part} 前面没有带 ~ 的场景")
+            out[-1] += ","+part
+        else:
+            out.append(part)
+    return out
+
+
 def system_of(scene: str) -> str:
     return scene.partition("~")[0]
 
 
+# 2026-12-05：基础场景写了、协议又要改档的（系统，调节项）。只有这几个允许测试调节项覆盖基础调节项，其余照旧报错
+# （例如基础写了 gain 再叠 P4，会悄悄把“执行增益”换成别的意思）
+REBASED = frozenset({("landscape", "depth"), ("push", "policy")})
+
+
 def merged(scene: str, extra: str) -> str:
-    """基础场景的调节项叠上测试调节项，返回规范字符串（和 make_v7_jobs.merged 相同的规则）。"""
+    """基础场景的调节项叠上测试调节项，返回规范字符串。和 make_v7_jobs.merged 相同的规则（同名报错），
+    只有 REBASED 里登记的（系统，调节项）由测试调节项覆盖基础调节项。"""
     system, _, base = scene.partition("~")
     items = dict(i.split("=", 1) for i in base.split(",") if i)
     for item in extra.split(","):
         name, _, value = item.partition("=")
-        if name in items:
+        if name in items and (system, name) not in REBASED:
             raise ValueError(f"{scene} 的基础调节项里已经有 {name}，测试调节项不能覆盖它")
         items[name] = value
     return variants.format(system, variants.parse(system, ",".join(f"{k}={v}" for k, v in items.items())))
@@ -169,13 +209,21 @@ def table() -> str:
 
     lines = ["| 协议 | 类别 | 变什么 | 轻 | 标准 | 重 | 不适用的场景 |", "|---|---|---|---|---|---|---|"]
     for p in PROTOCOLS:
-        same = {tuple(cell(p, system_of(s), level) for level in LEVELS) for s in DEFAULT_SCENES}
+        rows = {system_of(s): tuple(cell(p, system_of(s), level) for level in LEVELS) for s in DEFAULT_SCENES}
+        same = set(rows.values())
+        what = p.what
         if len(same) == 1:
             shown = [f"`{x}`" if x else "—" for x in next(iter(same))]
-        else:
+        elif p.id in ("P1", "P2", "P13"):
             shown = ["见下表"]*3
+        else:
+            # 2026-12-05：通用协议里个别场景另定档（push 的 P7）。表里给多数场景的档位，例外写在“变什么”后面
+            common = max(same, key=lambda t: sum(r == t for r in rows.values()))
+            shown = [f"`{x}`" if x else "—" for x in common]
+            what += "".join(f"（`{m}`：" + "、".join(f"{lv} `{x}`" for lv, x in zip(LEVELS, t) if x) + "）"
+                            for m, t in rows.items() if t != common)
         missing = [system_of(s) for s in DEFAULT_SCENES if not any(applicable(p, s, level) for level in LEVELS)]
-        lines.append(f"| {p.id} {p.name} | {p.group} | {p.what} | " + " | ".join(shown) +
+        lines.append(f"| {p.id} {p.name} | {p.group} | {what} | " + " | ".join(shown) +
                      f" | {'、'.join(f'`{m}`' for m in missing) or '—'} |")
     lines += ["", "P1、P2 各场景的档位（P13 用 P1 的同一档）：", "",
               "| 场景 | P1 轻 | P1 标准 | P1 重 | P2 轻 | P2 标准 | P2 重 |", "|---|---|---|---|---|---|---|"]
