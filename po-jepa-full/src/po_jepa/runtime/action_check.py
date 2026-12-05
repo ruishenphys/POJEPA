@@ -232,19 +232,37 @@ def zero_controls(controls: ActionSegments) -> ActionSegments:
     return replace(controls, u_values=values, source_ids=tuple("zero-action" for _ in controls.source_ids))
 
 
+NEGATE_ROUNDOFF_ULPS = 8         # float32 roundoff allowed on the bounds by negate_controls (Codex LEVAL1 P2)
+
+
+def negate_roundoff(spec) -> np.ndarray:
+    """Per action dimension, the physical roundoff negate_controls tolerates on a bound: NEGATE_ROUNDOFF_ULPS float32
+    epsilons times (largest |bound| + |offset|). A command exactly on a bound that went through the float32 encoding
+    u = (a - o)/s can come back as -(u*s+o) a few ulps beyond the opposite bound; anything larger is a real excess."""
+    eps = float(np.finfo(np.float32).eps)
+    return np.array([NEGATE_ROUNDOFF_ULPS*eps*(max(abs(lo), abs(hi))+abs(off))
+                     for lo, hi, off in zip(spec.lower_bounds, spec.upper_bounds, spec.offset)], dtype=np.float64)
+
+
 def negate_controls(controls: ActionSegments) -> ActionSegments:
     """Same path (segments, times, device), every physical value u -> -u: u_model' = (-(u_model*scale+offset) - offset) /
-    scale. Refuses (ValueError, with the excess) a negated value outside the physical bounds; nothing is clipped."""
+    scale. Refuses (ValueError, with the excess) a negated value outside the physical bounds by more than the float32
+    roundoff of negate_roundoff; a value within that roundoff is put on the transformed bound exactly as
+    actions.validate_action_segments computes it (so the model call accepts it). Nothing else is clipped."""
     spec = controls.control_spec
     scale, offset = controls.u_values.new_tensor(spec.scale), controls.u_values.new_tensor(spec.offset)
     negated = -(controls.u_values*scale+offset)
     valid = negated[controls.segment_valid.to(negated.device)]
-    # compared in the dtype of the values, as actions.from_physical_segments checks the physical bounds
     lo, hi = negated.new_tensor(spec.lower_bounds), negated.new_tensor(spec.upper_bounds)
-    if valid.numel() and bool(((valid < lo) | (valid > hi)).any()):
-        excess = float(torch.maximum((lo-valid).max(), (valid-hi).max()))
-        raise ValueError(f"negated action outside the physical bounds by {excess:.6g}")
-    return replace(controls, u_values=(negated-offset)/scale, source_ids=tuple("negated-action" for _ in controls.source_ids))
+    if valid.numel():
+        excess = torch.maximum(lo-valid, valid-hi).double()           # [k, m], > 0 outside
+        allowed = torch.from_numpy(negate_roundoff(spec)).to(excess.device)
+        if bool((excess > allowed).any()):
+            raise ValueError(f"negated action outside the physical bounds by {float(excess.max()):.6g}")
+    values = (negated-offset)/scale
+    lower, upper = (lo-offset)/scale, (hi-offset)/scale           # the transformed bounds of validate_action_segments
+    values = torch.minimum(torch.maximum(values, lower), upper)    # moves only values within the roundoff above
+    return replace(controls, u_values=values, source_ids=tuple("negated-action" for _ in controls.source_ids))
 
 
 def negate_excess(negated, spec) -> float:

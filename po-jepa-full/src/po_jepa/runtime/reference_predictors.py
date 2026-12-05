@@ -1,6 +1,7 @@
 """LEVAL (2026-12-05): untrained reference predictors on the formal evaluation matrix (evaluation only).
 
-What can be reached without learning dynamics from the frame, as rows next to every model (Codex AUDIT1 / headroom
+What simple fitted predictors reach (the mean frame; linear dynamics in a PCA basis of the LN features, fitted by
+ridge, no neural network), as rows next to every model (Codex AUDIT1 / headroom
 analysis 2026-12-05 §4, task sheet task-sheets/2026-12-05_ladder-eval-only_for-GPU.md §4 item 3). The definitions are
 those of the root-cause prototype unified-plan/root-cause/results-1/scripts/rc_r1.py (rows mean_frame, dmd_noact_r,
 dmdS_r), moved onto the formal windows, grids and distance:
@@ -48,7 +49,7 @@ RIDGE = 1e-3
 ENCODER_DIM = 1408
 ROWS = ("identity", "mean_frame", *(f"dmd_noact_r{r}" for r in RANKS), *(f"dmdS_r{r}" for r in RANKS))
 GRID_NOTE = ("at grids 12 and 8 every reference is fitted on train frames transferred to that grid with the formal "
-             "transfer: a reference of what is reachable without learning dynamics, not held-out generalisation")
+             "transfer: a reference of what a linear-dynamics fit reaches at that grid, not held-out generalisation")
 ACTION_NOTE = ("per-cycle actions = mean physical action over each control cycle (= the commanded value for every "
                "formal window); fitted on the commanded per-tick actions of the train trajectories")
 
@@ -83,7 +84,7 @@ def cycle_actions(controls: ActionSegments) -> np.ndarray:
         raise ValueError("window duration must be a positive whole number of control cycles")
     clipped = clip_action_segments(controls, start=torch.zeros(1, dtype=torch.float64), end=controls.duration)
     n = int(clipped.n_segments[0])
-    starts, ends = clipped.starts[0, :n].double().numpy(), clipped.ends[0, :n].double().numpy()
+    starts, ends = clipped.starts[0, :n].double().cpu().numpy(), clipped.ends[0, :n].double().cpu().numpy()
     spec = controls.control_spec
     values = clipped.u_values[0, :n].detach().double().cpu().numpy()*np.array(spec.scale)+np.array(spec.offset)
     out = np.zeros((int(total), spec.action_dim))
@@ -166,14 +167,15 @@ class ReferencePredictor(nn.Module):
         if self.row == "mean_frame":
             return mu.reshape(1, g*g, raw.shape[-1]).to(raw.device).clone()
         v, w = getattr(self, f"basis_{g}"), getattr(self, f"map_{g}")
-        c = ((ln_flat(raw, self.eps)[0]-mu.to(raw.device))@v.to(raw.device)).double().cpu()
+        # the rollout runs in float64 on the device of the map buffer (Codex LEVAL1 P1: every operand on one device)
+        c = ((ln_flat(raw, self.eps)[0]-mu.to(raw.device))@v.to(raw.device)).double().to(w.device)
         steps = float(duration[0])
         if duration.shape != (1,) or steps != int(steps) or steps < 1:
             raise ValueError("reference rollouts need one window with a positive whole number of cycles")
-        actions = torch.from_numpy(cycle_actions(controls)) if self.kind == "actS" else None
+        actions = torch.from_numpy(cycle_actions(controls)).to(w.device) if self.kind == "actS" else None
         if actions is not None and actions.shape[0] != int(steps):
             raise ValueError("controls do not cover the window duration")
-        one = torch.ones(1, dtype=torch.float64)
+        one = torch.ones(1, dtype=torch.float64, device=w.device)
         for k in range(int(steps)):
             x = torch.cat((c, one)) if actions is None else torch.cat((c, actions[k], one))
             c = x@w

@@ -60,6 +60,28 @@ def test_negate_controls_by_hand(active):
     assert action_check.negate_excess(np.zeros((0, 2)), spec) == 0.
 
 
+def test_negate_on_the_bound_after_float32_encoding(active):
+    """Codex LEVAL1 P2: a command exactly on a bound, encoded in float32 (scale .7, offset .01), negates a few ulps past
+    the opposite bound; it is accepted, lands inside the transformed bounds the model call checks, and a real excess
+    is still refused."""
+    from po_jepa.actions import validate_action_segments
+    active(VDP)
+    own = _controls(*FULL, tid=36, start=2, total=8.)
+    spec = _spec(scale=(.7, .7), offset=(.01, .01), lower=(-.5, -.5), upper=(.5, .5))
+    phys = torch.tensor([[[.5, -.5], [-.5, .5], [.25, 0.]]])
+    u = (phys-phys.new_tensor(spec.offset))/phys.new_tensor(spec.scale)   # float32, as from_physical_segments encodes
+    c = replace(own, control_spec=spec, u_values=u)
+    raw = -(u*u.new_tensor(spec.scale)+u.new_tensor(spec.offset))
+    assert float(raw.min()) < -.5                                 # the roundoff case Codex found: -0.50000006
+    n = action_check.negate_controls(c)
+    validate_action_segments(n, query_duration=n.duration.double().cpu())   # the model call's own check passes
+    np.testing.assert_allclose(n.u_values.double().numpy()*.7+.01, -phys.double().numpy(), atol=1e-6)
+    assert action_check.negate_roundoff(spec) == pytest.approx([8*np.finfo(np.float32).eps*.51]*2)
+    with pytest.raises(ValueError, match="outside the physical bounds"):   # 1e-4 past a bound is not roundoff
+        action_check.negate_controls(replace(c, control_spec=_spec(scale=(.7, .7), offset=(.01, .01),
+                                                                   lower=(-.4999, -.5), upper=(.5, .5))))
+
+
 def test_mode_controls_negate_and_canonical(active):
     active(VDP)
     z = torch.randn(1, 256, 1408, generator=torch.Generator().manual_seed(0))
@@ -323,6 +345,24 @@ def test_references_against_numpy(vdp_cache, reference_fit, real, env, tmp_path,
                 assert row["values"][name] == pytest.approx(_d(p, target), rel=1e-3), (name, q)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_references_on_cuda_match_cpu(vdp_cache, reference_fit, real, env):
+    """Codex LEVAL1 P1: every row runs with --device cuda (buffers, coefficients, actions on one device) and gives the
+    CPU numbers."""
+    tool = _tool("reference_predictors")
+    fits, _ = tool.load_fit(reference_fit, vdp_cache, "test")
+    config = comparison.build_condition("identity", "cpu")[1]
+    queries = [q for q in tool.point_queries() if q.trajectory_id == 36][::7]
+    out = {}
+    for device in ("cpu", "cuda:0"):
+        models = {row: rp.ReferencePredictor(row, fits, config.layer_norm_epsilon).to(device).eval() for row in rp.ROWS}
+        out[device] = tool.evaluate(models, config, vdp_cache, queries, device)
+    for a, b in zip(out["cpu"], out["cuda:0"]):
+        assert a["query"] == b["query"]
+        for row in rp.ROWS:
+            assert b["values"][row] == pytest.approx(a["values"][row], rel=1e-4)
+
+
 def test_evaluate_tool_and_identity_check(vdp_cache, reference_fit, real, env, tmp_path, monkeypatch):
     tool = _tool("reference_predictors")
     monkeypatch.setattr(os, "environ", dict(os.environ))
@@ -352,6 +392,10 @@ def test_evaluate_tool_and_identity_check(vdp_cache, reference_fit, real, env, t
     rows[0].write_text(json.dumps(first))
     check = tool.identity_check(r["rows"], tool.stored_identity(job))
     assert not check["agrees"] and check["max_abs_difference"] == pytest.approx(1e-4, rel=1e-3)
+    with pytest.raises(SystemExit, match="identity rows differ"):       # and the command fails, after writing
+        tool.main(["evaluate", "--fit", str(reference_fit), "--features", str(vdp_cache), "--output",
+                   str(tmp_path/"bad.json"), "--identity-job", str(job)])
+    assert not json.loads((tmp_path/"bad.json").read_text())["identity_check"]["agrees"]
     with pytest.raises(SystemExit, match="exists"):
         tool.main(["evaluate", "--fit", str(reference_fit), "--features", str(vdp_cache), "--output", str(out)])
 
@@ -455,4 +499,10 @@ def test_cross_version_reads_a_ladder_painter_job(vdp_cache, vdp_truth, real, en
     assert r["cross_version"]["source_files_sha256"] and r["registration_sha256"] is None
     check = r["evaluation_check"]
     assert check["compared"] == check["windows"] == 80 and check["agrees"], check
+    # Codex LEVAL1 P3: the claim is bitwise, not "within the 1e-5 tolerance" of evaluation_check
+    assert check["max_abs_future_difference"] == 0., check
+    # the PO-JEPA feed observation: canonical and main give the same prediction on every window (one Phi call each,
+    # the T/2 boundary on an integration step end), so the AUDIT1 #1 difference is exactly zero for this model
+    assert all(x["values"]["error:canonical"] == x["values"]["error:main"] for x in r["rows"])
+    assert r["overall"]["gain_delta:canonical"] == 0.
     assert set(r["rows"][0]["values"]) >= {"error:negate", "error:canonical"}

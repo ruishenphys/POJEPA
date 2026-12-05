@@ -359,6 +359,10 @@ def cmd_evaluate(a):
               f"{check['compared']} of {check['queries']} queries compared, max |difference| = {check['max_abs_difference']}: "
               f"{'OK' if check['agrees'] else 'DIFFERS OR INCOMPLETE (look at this before using the numbers)'}")
     print(table(summary))
+    if check is not None and not check["agrees"]:
+        # Codex LEVAL1: the identity agreement is an acceptance check, so it fails the command (the report is written)
+        raise SystemExit(f"identity rows differ from {a.identity_job} or are incomplete: the references are not on the "
+                         f"evaluation's windows; see identity_check in {a.output}")
     return report
 
 
