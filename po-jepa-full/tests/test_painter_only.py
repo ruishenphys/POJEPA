@@ -285,7 +285,10 @@ def test_job_file_puts_the_arm_in_the_ladder_root(tmp_path):
             assert ladder[("van_der_pol", "po_jepa_no_consistency")]
         sections = [l.split()[2] for l in lines if l.startswith("# =====")]
         assert sections == [f"S{tier}-P", f"S{tier}-PE"]
-        assert lines[-1].endswith(f"{jobs.scale_root(tier)}/summary-van_der_pol-double_well-painter-only")
+        assert lines[-2].endswith(f"{jobs.scale_root(tier)}/summary-van_der_pol-double_well-painter-only")
+        # LSCORE：同一结果根再出一份阶梯主分数（painter_only 一起打分）
+        assert lines[-1] == (f"python tools/summarize_ladder.py --results {jobs.scale_root(tier)} "
+                             f"--output {jobs.scale_root(tier)}/score-van_der_pol-double_well-painter-only")
     assert len(runs_of(jobs.job_lines("scale-painter-only", scales=("3m",), scenes=("double_well",)))) == 2
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("3m",), scenes=("advection_diffusion",)),
                    dict(scales=("3m",), conditions=("po_jepa_full",)), dict(scales=("3m",), spectral_cap="1")):
