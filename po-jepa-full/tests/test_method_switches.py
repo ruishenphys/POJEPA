@@ -84,7 +84,7 @@ def loss_dict(model, batch, cfg, step):
     out = dict(jepa=jepa.mean, time=time.mean, space=space.mean, weighted_time=total.weighted_time,
                weighted_space=total.weighted_space, total=total.total)
     out = training.add_segment_truth(out, temporal, batch.raw_target, cfg, scale)
-    return training.add_coarse_state(out, model, temporal, batch, cfg)
+    return training.add_coarse_state(out, model, temporal.direct_latent, batch, cfg)
 
 
 # ---------- 0. 默认值逐位不变 ----------
@@ -227,19 +227,24 @@ def test_coarse_loss_formula_and_where_its_gradient_goes(wide_e, one_thread):
     assert all(b.grad is None for b in model.buffers())                          # 粗码停梯度
 
 
-def test_train_step_with_the_coarse_loss(wide_e, one_thread):
+@pytest.mark.parametrize("condition", ["full", "no_consistency"])
+def test_train_step_with_the_coarse_loss(wide_e, one_thread, condition):
+    """no_consistency（λ_t = λ_s = 0）时 SPEED 跳过时间支路，状态场来自 long_branch_prediction 那一次 Φ。"""
     batch = inv.make_batch([1., 2., 4., 8.])
     base = perturb_wide(make_wide())
-    warm = dict(consistency_warmup_updates=8)
+    warm = dict(consistency_warmup_updates=8, **({} if condition == "full" else dict(time_weight=0., space_weight=0.)))
     plain, headed = copy.deepcopy(base), with_head(copy.deepcopy(base), fitted(batch))
     runs = {}
     for name, model, cfg in (("off", plain, inv.config(**warm)), ("on", headed, inv.config(coarse_state_weight=.1, **warm))):
         model.train()
-        runs[name] = training.train_step(model, training.make_optimizer(model), batch, loss_config=cfg, completed_steps=4).loss_values
+        runs[name] = training.train_step(model, training.make_optimizer(model), batch, loss_config=cfg, completed_steps=4,
+                                         condition=condition).loss_values
     off, on = runs["off"], runs["on"]
     assert set(on) == learning.loss_names(inv.config(coarse_state_weight=.1)) == learning.LOSS_NAMES | learning.COARSE_LOSS_NAMES
     for key in learning.LOSS_NAMES-{"total"}:
-        assert on[key] == off[key]                                               # 同一次前向
+        assert on[key] == off[key]                                               # 同一次前向（JEPA 逐位相同）
+    if condition == "no_consistency":
+        assert on["time"] is None and on["space"] is None                         # 时间支路确实被跳过
     assert on["weighted_coarse"] == pytest.approx(.1*on["coarse_state"], rel=1e-12)   # 不乘一致性预热
     assert on["total"] == pytest.approx(off["total"]+on["weighted_coarse"], rel=1e-12)
     params = dict(plain.named_parameters())
