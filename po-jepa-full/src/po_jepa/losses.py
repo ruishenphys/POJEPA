@@ -120,6 +120,18 @@ class ReducedLoss:
     mean: Tensor
 
 
+# METHOD（Codex METHOD1b P2）：协议里可以没有的 LossConfig 字段。默认协议（configs/train/v4.yaml）不写它们，保持和底座逐键相同；
+# 方法开关打开时 checks.load_protocol 才把它们合并进协议
+OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency")
+
+
+def loss_config_from_protocol(loss: dict) -> LossConfig:
+    """协议的 loss 段 → LossConfig：每个字段都要在协议里，OPTIONAL_PROTOCOL_LOSS_FIELDS 缺省时取 dataclass 默认值（开关关）。"""
+    from dataclasses import fields
+    return LossConfig(**{f.name: loss[f.name] for f in fields(LossConfig)
+                         if f.name in loss or f.name not in OPTIONAL_PROTOCOL_LOSS_FIELDS})
+
+
 def jepa_distance(raw_prediction: Tensor, raw_target: Tensor, *, config: LossConfig) -> ReducedLoss:
     """式14：双侧局部 LN 后的逐样本 MAE。
 

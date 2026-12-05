@@ -128,4 +128,3 @@ def coarse_state_loss(model, start: Tensor, end: Tensor, raw_z: Tensor, raw_targ
 def coarse_head_parameters(dynamic_dim: int) -> int:
     """头的参数数 d·k + k（文档、测试用）。"""
     return dynamic_dim*COARSE_DIMS+COARSE_DIMS
-

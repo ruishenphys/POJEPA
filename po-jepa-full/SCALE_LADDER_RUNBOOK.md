@@ -297,7 +297,7 @@ Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four sw
 
 | `--method` | Switch | What it changes | Calibration |
 |---|---|---|---|
-| `coarse0.1`, `coarse1` | `--coarse-state 0.1` / `1` | adds a label-free coarse-scale loss on the dynamics state (520 parameters) | reads the tier's ladder calibration; first fits the coarse code once per scene (CPU, `S<tier>-M0`) |
+| `coarse0.1`, `coarse1` | `--coarse-state 0.1` / `1` | adds a label-free coarse-scale loss on the dynamics state (8d + 8 parameters: 520 at `1m`/`3m`, 1,032 at `10m`, 2,056 at `30m`) | reads the tier's ladder calibration; first fits the coarse code once per scene (CPU, `S<tier>-M0`) |
 | `painterstop` | `--painter-consistency stop` | the two consistency terms no longer update the painter | reads the tier's ladder calibration |
 | `budget0.2` | `--action-budget 0.2` | relaxes the action-path budget of the bounded dynamics from 0.05 to 0.2 (bound constant 0.45 → 0.6) | recalibrates (`S<tier>-MC`) |
 | `widedyn` (tiers `1m`, `3m` only) | `--dynamics-width wide` | doubles the inner dynamics widths, painter feed-forward shrinks to keep the same Transformer | recalibrates |

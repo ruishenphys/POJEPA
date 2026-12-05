@@ -258,7 +258,7 @@ def cmd_floor(a):
     approved = data.approved_cache_metadata(a.features, splits=("test",))
     ids = list(spec.split_range("test"))[:a.count]
     config = checks.load_protocol()
-    loss = comparison.LossConfig(**{f.name: config["loss"][f.name] for f in fields(comparison.LossConfig)})
+    loss = comparison.loss_config_from_protocol(config["loss"])
     device = torch.device(a.device)
     encoder = (_real_encoder(a.upstream_root.resolve(), a.checkpoint.resolve(), device, paired=True) if paired else
                _real_encoder(a.upstream_root.resolve(), a.checkpoint.resolve(), device))

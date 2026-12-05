@@ -15,7 +15,7 @@ import torch
 
 from po_jepa import ac_baseline, datasets
 from po_jepa.geometry import regular_grid
-from po_jepa.losses import LossConfig
+from po_jepa.losses import LossConfig, loss_config_from_protocol
 from po_jepa.runtime import ac_training, checks, comparison, evaluation, v7jobs
 from test_model import d12_controls
 from test_s25c_long_horizon import _encode, active, real  # noqa: F401
@@ -33,7 +33,7 @@ def _tool():
 
 def _loss():
     c = checks.load_protocol()["loss"]
-    return LossConfig(**{f.name: c[f.name] for f in fields(LossConfig)})
+    return loss_config_from_protocol(c)
 
 
 def _model(seed=0):

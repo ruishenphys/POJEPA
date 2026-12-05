@@ -27,7 +27,7 @@ from .. import cache, checks as check, comparison, data, training
 from ..workflow import OVERLAY, ROOT, read
 from . import calibration
 from po_jepa.fourier import build_fixed_fourier
-from po_jepa.losses import LossConfig
+from po_jepa.losses import LossConfig, loss_config_from_protocol
 
 IMPORT_RECORD = check.IMPORT_RECORD
 # 和 tools/import_v7_calibration.py 的 V7_COMMITS 相同（测试核对）：只接受 token 写法 0ac45fe 导入的 v7 标定
@@ -98,7 +98,7 @@ def _jepa_only(condition, device):
     """16 §3.2 第 2 步，S10b §4.1：返回 (模型, 两个权重为 0 的损失配置)。"""
     if condition == "fixed_fourier":
         config = check.load_protocol()
-        loss = LossConfig(**{f.name: config["loss"][f.name] for f in fields(LossConfig)})
+        loss = loss_config_from_protocol(config["loss"])
         return build_fixed_fourier(config["model"], check.model_seed(), device), replace(loss, time_weight=0., space_weight=0.)
     if condition == "transformer_consistency":
         return comparison.build_condition("matched_transformer", device)

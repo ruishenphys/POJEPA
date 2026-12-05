@@ -51,7 +51,7 @@ from po_jepa.geometry import apply_spatial_transfer, build_spatial_transfer
 
 from po_jepa.koopman import KoopmanPredictor
 
-from po_jepa.losses import (LossConfig, input_scale, TemporalPredictions, SpatialPredictions, jepa_distance,
+from po_jepa.losses import (LossConfig, loss_config_from_protocol, input_scale, TemporalPredictions, SpatialPredictions, jepa_distance,
                             temporal_predictions, spatial_predictions, _temporal_time_contract,
                             _temporal_raw_contract)
 
@@ -207,7 +207,7 @@ def build_condition(condition: str, device):
     if condition in ADDON_CONDITIONS: return addon_conditions.build(condition, device)   # 07 §2.4
     if condition == PAINTER_ONLY: return painter_only_condition.build(device)   # AUDIT1 #7
     config = check.load_protocol()
-    loss = LossConfig(**{f.name:config["loss"][f.name] for f in fields(LossConfig)})
+    loss = loss_config_from_protocol(config["loss"])
     if condition == "identity":
         return IdentityPredictor().to(device), loss
     if is_ac(condition):
@@ -415,7 +415,7 @@ def load_transformer_checkpoint(path, expected_sha, model, optimizer, expected_p
         or payload["runtime"] != training._runtime(device) or type(payload["model_training"]) is not bool):
         raise ValueError("Transformer checkpoint configuration/source/runtime mismatch")
     fixed = check.load_protocol()["loss"]
-    expected_loss = replace(LossConfig(**{f.name:fixed[f.name] for f in fields(LossConfig)}), time_weight=0., space_weight=0.)
+    expected_loss = replace(loss_config_from_protocol(fixed), time_weight=0., space_weight=0.)
     if payload["loss_config"] != training._loss_config(expected_loss, "no_consistency"):
         raise ValueError("Transformer checkpoint loss configuration mismatch")
     training._count(payload["completed_steps"], "completed_steps")
@@ -949,7 +949,9 @@ def latent_flow(model, raw, controls, duration, grid):
         initial = modal_analysis(x, spectrum.basis, model.dynamic_dim)
         if complement:
             initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, model.dynamic_dim)), dim=1)
-            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, spectrum.complement_eigenvalue)
+            # METHOD 开关四：和主预测同一个 λ_{K+1}（开关关着时 None，调用和以前相同）
+            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, spectrum.complement_eigenvalue,
+                                               model.cutoff_eigenvalue(spectrum))
         else:
             context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
         final = dynamics.integrate_segments(initial, controls, context, duration=duration, config=model.integrator).final

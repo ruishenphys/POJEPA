@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from po_jepa import ac_baseline, wm_baselines
 from po_jepa.geometry import regular_grid
-from po_jepa.losses import LossConfig
+from po_jepa.losses import LossConfig, loss_config_from_protocol
 from po_jepa.runtime import ac_training, checks
 from po_jepa.third_party import jepa_wms
 from test_model import d12_controls
@@ -24,7 +24,7 @@ PO_PARAMETERS = 227_617
 
 def _loss():
     c = checks.load_protocol()["loss"]
-    return LossConfig(**{f.name: c[f.name] for f in fields(LossConfig)})
+    return loss_config_from_protocol(c)
 
 
 def _model(condition, seed=0):

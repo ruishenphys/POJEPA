@@ -484,16 +484,20 @@ class POJEPA(nn.Module):
                 raise ValueError("complement 'shared' needs lambda_perp from the graph spectrum (fixed Fourier has none)")
             # C3：R0 = P_perp X = X - Psi Psi^T X，接在 C0 后面；Y0 = Psi C0 + R0 = X
             initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, self.dynamic_dim)), dim=1)
-            cutoff = None
-            if self.dynamics.config.cutoff_taper > 0:
-                # METHOD 开关四：λ_{K+1} = λ_K + 截断处间隙（原生 CPU float64 诊断量，恰好重根时间隙为 0、λ_{K+1} 逐位等于 λ_K），再转模型副本
-                gap = spectrum.diagnostics.cutoff_gap
-                cutoff = (spectrum.eigenvalues_cpu[:, -1]+gap).to(spectrum.complement_eigenvalue)
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords,
-                                                    spectrum.complement_eigenvalue, cutoff)
+                                                    spectrum.complement_eigenvalue, self.cutoff_eigenvalue(spectrum))
         else:
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
         return QueryContext(x, grid, spectrum, initial, context, projection, readout_basis)
+
+    def cutoff_eigenvalue(self, spectrum) -> Tensor | None:
+        """METHOD 开关四：截断处平滑收拢要的 λ_{K+1} [B]（模型副本 float32）；开关关着时 None。凡是用补空间建上下文的地方
+        （主预测、comparison.latent_flow 的固定图谱诊断）都从这里取，保证同一个谱给同一个 λ_{K+1}。
+        λ_{K+1} = λ_K + 截断处间隙（原生 CPU float64 诊断量；恰好重根时间隙为 0，λ_{K+1} 逐位等于 λ_K），再转模型副本。"""
+        if not self.dynamics.config.cutoff_taper > 0:
+            return None
+        gap = spectrum.diagnostics.cutoff_gap
+        return (spectrum.eigenvalues_cpu[:, -1]+gap).to(spectrum.complement_eigenvalue)
 
     def synthesize(self, state: Tensor, query: QueryContext) -> Tensor:
         """积分状态→token 场 [B,N,64]：现模型 Psi C；complement="shared" 时 Psi C + R（R 是状态的后 N 行）。"""

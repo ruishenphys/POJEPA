@@ -698,3 +698,109 @@ def test_labels_agree_between_runtime_summaries_and_job_env(tmp_path, monkeypatc
     (tmp_path/"b").mkdir(); (tmp_path/"b/job.json").write_text(json.dumps(dict(job, variant=variant)))
     plan._job_env(tmp_path/"b")
     assert {k: os.environ[f"PO_JEPA_{k.upper()}"] for k in method} == method
+
+
+# ---------- 5. 任务文件（Codex METHOD1b P2：一条臂只差一个开关）----------
+
+METHOD_FLAGS = ("--coarse-state", "--painter-consistency", "--action-budget", "--dynamics-width", "--cutoff-taper")
+
+
+@pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05"])
+def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monkeypatch, tmp_path):
+    import shlex
+    import subprocess
+    jobs = load_module(TOOLS/"make_small_validation_jobs.py", "jobs_method")
+    from test_segment_truth_arm import arg, runs_of, strip
+    tiers = jobs.WIDE_DYNAMICS_TIERS if method == "widedyn" else jobs.SCALE_TIERS
+    flag = jobs.SCALE_METHOD["methods"][method][0].split()
+    for tier in tiers:
+        lines = jobs.job_lines("scale-method", scales=(tier,), method=method)
+        ladder = {(a[2], arg(a, "--system")): a for a in runs_of(jobs.job_lines("scale-ladder", scales=(tier,)))
+                  if a[2] == "calibrate" or arg(a, "--condition") == "po_jepa_full"}
+        runs = runs_of(lines)
+        assert runs and all(a[2] in ("run", "calibrate") for a in runs)
+        for a in runs:
+            assert arg(a, flag[0]) == flag[1]                                    # 选中的开关
+            for name, value in jobs.METHOD_DEFAULT_FLAGS:                         # 其余开关显式写成默认值
+                if name != flag[0]:
+                    assert arg(a, name) == value
+            assert strip(a, (*METHOD_FLAGS, "--output")) == strip(ladder[(a[2], arg(a, "--system"))], (*METHOD_FLAGS, "--output"))
+            assert arg(a, "--output").startswith(jobs.scale_method_root(tier, method))
+    # 父环境里残留另一个方法开关时，这条命令被 run.py 拦下（不会悄悄变成两个开关的组合）
+    run = load_module(ROOT/"run.py", "run_method_pins")
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, check, env: seen.append(env) or subprocess.CompletedProcess(argv, 0))
+    for name in ENVS:
+        monkeypatch.delenv(name, raising=False)
+    line = next(a for a in runs if a[2] == "run")
+    argv = [x if x != arg(line, "--features-root") else str(tmp_path) for x in line[2:]]
+    argv[argv.index("--output")+1] = str(tmp_path/"ok")
+    assert run.main(argv) == 0
+    other = "PO_JEPA_ACTION_BUDGET" if flag[0] != "--action-budget" else "PO_JEPA_COARSE_STATE"
+    monkeypatch.setenv(other, "0.2" if other == "PO_JEPA_ACTION_BUDGET" else "0.1")
+    argv[argv.index("--output")+1] = str(tmp_path/"bad")
+    with pytest.raises(SystemExit):
+        run.main(argv)
+    assert len(seen) == 1
+
+
+# ---------- 6. Codex METHOD1b 的其余几条 ----------
+
+@pytest.mark.parametrize("weights", [{}, dict(time_weight=0., space_weight=0.)])
+def test_gradient_monitor_accepts_the_coarse_head(wide_e, one_thread, weights):
+    """P1：粗尺度头登记在监测分组里，第一个测量步（completed = 0）不报错，记录里有 coarse_head 这一组。"""
+    from po_jepa.runtime import monitors
+    batch = inv.make_batch([1., 2., 4., 8.])
+    model = with_head(perturb_wide(make_wide()), fitted(batch)).train()
+    cfg = inv.config(coarse_state_weight=.1, **weights)
+    record = monitors.consistency_record("po_jepa_full", model, batch, cfg, 0, interval=100, fallback=None)
+    assert "coarse_head" in record["groups"] and record["groups"]["coarse_head"]["parameters"] == 2
+    plain = monitors.consistency_record("po_jepa_full", perturb_wide(make_wide()).train(), batch, inv.config(**weights), 0,
+                                        interval=100, fallback=None)
+    assert "coarse_head" not in plain["groups"]                                  # 关时记录和以前同样几组
+
+
+def test_gradient_monitor_reports_the_routed_gradient_under_stop(wide_e, one_thread):
+    """P2：stop 时 groups 是实际进训练的梯度（画图部分没有一致性梯度），groups_objective 是原始目标梯度。"""
+    from po_jepa.runtime import monitors
+    batch = inv.make_batch([1., 2., 4., 8.])
+    model = perturb_wide(make_wide()).train()
+    passed = monitors.consistency_record("po_jepa_full", model, batch, inv.config(), 0, interval=100, fallback=None)
+    stop = monitors.consistency_record("po_jepa_full", model, batch, inv.config(painter_consistency="stop"), 0, interval=100,
+                                       fallback=None)
+    assert "gradient_routing" not in passed and "groups_objective" not in passed
+    assert stop["gradient_routing"] == "painter_consistency_stop"
+    assert stop["groups_objective"] == passed["groups"]                          # 原始目标梯度：和 pass 的记录相同
+    painter = stop["groups"]["painter"]
+    assert painter["grad_norm"]["time"] == 0. and painter["grad_norm"]["space"] == 0. and painter["grad_norm"]["jepa"] > 0
+    assert passed["groups"]["painter"]["grad_norm"]["time"] > 0
+    for group in ("dynamics", "read_in"):
+        assert stop["groups"][group]["grad_norm"] == passed["groups"][group]["grad_norm"]
+    assert stop["groups"]["all"]["combined_norm"] != passed["groups"]["all"]["combined_norm"]
+
+
+def test_taper_reaches_the_fixed_spectrum_diagnostic(wide_e, one_thread):
+    """P2：comparison.latent_flow 重建上下文时带上和主预测同一个 λ_{K+1}，开 taper 时照常给出 Y_τ。"""
+    z, controls, duration = make_z(2, seed=6), make_controls([1., 2.], seed=6), durations(1., 2.)
+    for taper in (0., .05):
+        model = tapered(taper)
+        flow, x = comparison.latent_flow(model, z, controls, duration, GRID)
+        with torch.no_grad():
+            got = flow(x)
+            trace = model._predict_raw_with_trace(z, controls, duration, GRID, collect_trace=False)
+        assert torch.allclose(got, trace.synthesized, rtol=1e-5, atol=1e-6)
+
+
+def test_default_protocol_has_no_method_loss_keys(v20000, monkeypatch):
+    """P2：开关全关时协议的 loss 段不多出方法开关的键（和底座逐键相同）；构造 LossConfig 时缺省取开关关的默认值。"""
+    main_structure(monkeypatch, scale="1m")
+    loss = checks.load_protocol()["loss"]
+    assert not set(losses.OPTIONAL_PROTOCOL_LOSS_FIELDS) & set(loss)
+    cfg = losses.loss_config_from_protocol(loss)
+    assert cfg.coarse_state_weight == 0. and cfg.painter_consistency == "pass"
+    monkeypatch.setenv(checks.PAINTER_CONSISTENCY_ENV, "stop")
+    assert losses.loss_config_from_protocol(checks.load_protocol()["loss"]).painter_consistency == "stop"
+    bad = dict(loss)
+    del bad["time_weight"]
+    with pytest.raises(KeyError):
+        losses.loss_config_from_protocol(bad)                                     # 其余字段照旧必须在协议里

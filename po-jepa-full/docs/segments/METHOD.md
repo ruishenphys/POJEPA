@@ -6,7 +6,7 @@
 
 | 开关 | 命令行 / 环境变量 | 取值 | 改什么 | 标定 | 条件 | 标签 |
 |---|---|---|---|---|---|---|
-| 一 粗尺度状态损失 | `--coarse-state` / `PO_JEPA_COARSE_STATE` | 0、0.1、1 | 目标式，多 520 参数的头 | 沿用同一变体 | full、no_consistency | `~cs<λ_g>` |
+| 一 粗尺度状态损失 | `--coarse-state` / `PO_JEPA_COARSE_STATE` | 0、0.1、1 | 目标式，多 8d + 8 参数的头（1m、3m 520，10m 1,032，30m 2,056） | 沿用同一变体 | full、no_consistency | `~cs<λ_g>` |
 | 二 一致性梯度不进画图部分 | `--painter-consistency` / `PO_JEPA_PAINTER_CONSISTENCY` | pass、stop | 梯度路径 | 沿用同一变体 | full | `~pcstop` |
 | 三a 放宽动作通路预算 | `--action-budget` / `PO_JEPA_ACTION_BUDGET` | 0.05、0.2 | 前向（B 网络上限） | 重新标定 | full、no_consistency、标定 | `~ab0.2` |
 | 三b 同档加宽动力学 | `--dynamics-width` / `PO_JEPA_DYNAMICS_WIDTH` | tier、wide（只 1m、3m） | 前向（宽度） | 重新标定 | 同上 | `~dwide` |
@@ -17,7 +17,7 @@
 ## 一 粗尺度状态损失（管“状态学得准”这一环）
 
 - 粗码（固定、不训练、不用物理标签）：c(Z) = diag(1/s)·Vᵀ(pool(LN(Z)) − μ) ∈ R^{16×8}。LN 和 JEPA 目标同一个；pool 把 16×16 网格平均成 4×4 区块；μ、V（前 8 个主成分）、s 在训练段真实特征的第 0、10、20 帧上拟合一次（`tools/fit_coarse_code.py`，float64 矩、eigh、符号按最大分量为正固定），存 `configs/coarse/<标定标签>.json`，不覆盖已有文件。
-- 头 h(y) = W y + b（d·8 + 8 = 520 参数，计入容量；建在所有其他参数之后，所以关时参数顺序不变；1m 档仍配同一个 TF）。
+- 头 h(y) = W y + b（d·8 + 8 参数：d = 64 的 1m、3m 是 520，d = 128 的 10m 是 1,032，d = 256 的 30m 是 2,056；计入容量；建在所有其他参数之后，所以关时参数顺序不变；1m 档实测仍配同一个 TF）。
 - L_c = mean|h(pool Y_T) − c(Z*)| + mean|h(pool Y_0) − c(Z)|。Y_T、Y_0 是时间一致性支路里 JEPA 项用的那次直接预测的状态场（`keep_direct_latent`，同一次 Φ，不另做前向）；c 停梯度。总目标加 λ_g·L_c，不乘一致性预热（它和 JEPA 项一样是预测损失）。
 - 画图部分不在 L_c 的梯度路径上（测试 `test_coarse_loss_formula_and_where_its_gradient_goes`），所以“动作只经物理算子进来”的归因不变。不会塌缩：c 是冻结特征的确定函数。
 - 依据：原型实验（12-02 报告 §11.4）加这个损失后位置误差 12.9 → 5.2 像素。正式结构上没测过。
@@ -25,6 +25,7 @@
 ## 二 一致性梯度不进画图部分（不在动作链上，管“一致性拖累画图部分”）
 
 - `painter_consistency=stop`：先反传 JEPA、分段真值、粗尺度各项（画图部分照常拿梯度），再把 λ_t·w·L_time + λ_s·w·L_space 只对画图部分以外的参数求梯度、加上去。一致性的数值、λ、它对动力学和读入的梯度都不变（画图部分在一致性支路里照常前向，梯度照样穿过它流到 Y）。测试核了梯度等于“手工分组的参考梯度”、日志数值逐位不变。
+- 注意：stop 只保证**裁剪前**非画图参数的梯度和 pass 相同；屏蔽改变全局梯度范数，裁剪后的梯度和 AdamW 更新不同。λ 沿用阶梯标定，但屏蔽后画图部分实际拿到的一致性梯度为 0，不能再说有效梯度满足标定时的 ρ = 1。训练监测在 stop 下 `groups` 记应用路由后的有效梯度、`groups_objective` 记原始目标梯度（Codex METHOD1b P2）。
 - **为什么不做“一致性只约束潜在空间”**：那会改一致性项本身的值（比较对象从 Ẑ 换成 Y），λ 的标定（一致性梯度中位数 = ρ × JEPA 梯度中位数）失效，要重新标定，而且改了论文里“时间一致性”的数学含义。stop-gradient 保留同一个 δ 和同一个 λ，只改画图部分的梯度来源，最小。要做 latent-only 需要 Jerry 先定口径。
 
 ## 三 放宽动作预算、同档加宽动力学（管“动作进得了状态”这一环）
@@ -47,7 +48,7 @@
 - 每周期 0.6 仍大于物理系统自己的每周期扩张（DW 1.29、VdP 1.51，对数 0.255、0.412），所以界不会把真实动力学排除在外。
 - 代码里 `expansion_rate` 就是 L + b_act，`comparison` 的 BE 快照 `latent_bound` 直接用它，开关打开时报告里的界自动跟着变（测试 `test_budget_sets_the_b_caps_and_the_rate`、`test_stressed_weights_stay_inside_the_relaxed_bound`：把权重推到上限，实测增益仍在 b = 0.2 的离散界内）。
 - **论文要改的地方**：假设 5.1 的常数 L 在下游引理里换成 L_tot = L + b_act（默认 0.45，开关打开 0.6）；推论 1 的原始空间因子 κ(S) 不变。默认设定下论文原有的数不变。
-- 加宽动力学：两个上限是谱范数上限，和宽度无关，所以界完全不变。1m、3m 档五个内部宽度翻倍（condition 128、query 64、spectral_bias 64、spatial_bias 64、action_hidden 128；dynamic_dim 仍是 64），从画图部分前馈里扣出参数（1m：438，3m：748），总参数 1m 1,037,777 对 TF 1,037,848，3m 3,139,341 对 3,139,072，都选中和阶梯同一个 TF（`configs/train/scale_wide_dynamics.yaml`，测试核了）。
+- 加宽动力学：两个上限是谱范数上限，和宽度无关，所以界完全不变。1m、3m 档五个内部宽度翻倍（condition 128、query 64、spectral_bias 64、spatial_bias 64、action_hidden 128；dynamic_dim 仍是 64），从画图部分前馈里扣出参数（1m：438，3m：748），总参数（实际构造后数 numel）1m 1,038,741 对 TF 1,037,848（差 0.086%），3m 3,139,341 对 3,139,072（差 0.009%），都选中和阶梯同一个 TF（`configs/train/scale_wide_dynamics.yaml`，测试核了）。
 
 ## 四 截断处平滑收拢（数学表述，不在动作链上）
 
@@ -73,7 +74,7 @@ python tools/make_small_validation_jobs.py --stage scale-method --method <coarse
 
 ## 验证（到哪一层）
 
-- 实现、CPU：`tests/test_method_switches.py` 33 条；相关旧测试（分段真值、档位、画图部分、只有画图部分、BE、互逆）通过；故意改坏 15 处全部抓到（14 处前三个开关，1 处开关四）；合入前全量回归一次。
+- 实现、CPU：`tests/test_method_switches.py` 32 个测试函数、45 个用例（含参数化）；和底座 9323bfa 对照：开关全关时协议字典逐键相同，两种切分下两步训练的损失、参数、模型和损失配置快照逐位相同（一次性脚本，不进测试）；相关旧测试（分段真值、档位、画图部分、只有画图部分、BE、互逆）通过；故意改坏 15 处全部抓到（14 处前三个开关，1 处开关四）；合入前全量回归一次。
 - 没做：目标设备（GPU）、正式实验、科学结论。没有在 GPU 上试跑；粗码没有在真实特征上拟合过（工具在替身数据上测过）。
 
 ## 缺口

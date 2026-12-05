@@ -943,6 +943,10 @@ SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_fu
     "budget0.2": ("--action-budget 0.2", "-ab0.2", True, False), "widedyn": ("--dynamics-width wide", "-dwide", True, False),
     "taper0.05": ("--cutoff-taper 0.05", "-ct0.05", True, False)})
 WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
+# Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
+# 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）
+METHOD_DEFAULT_FLAGS = (("--coarse-state", "0"), ("--painter-consistency", "pass"), ("--action-budget", "0.05"),
+                        ("--dynamics-width", "tier"), ("--cutoff-taper", "0"))
 
 
 def scale_method_root(tier, method) -> str:
@@ -978,7 +982,9 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
                      "code of the coarse state loss on the training split; writes configs/coarse/<scene>-2000.json =====")
         lines += [f"python tools/fit_coarse_code.py --system {sc} --trajectories {n} --features-root {feats(sc, n)}" for sc in scenes]
     for tier in tiers:
-        root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag}"
+        chosen = flag.split()[0]
+        pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS if name != chosen)
+        root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag} {pins}"
         if calibrate:
             lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, lambda_t, lambda_s for the switched structure =====")
             lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
