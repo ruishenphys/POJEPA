@@ -218,7 +218,7 @@
     "tests/test_s25e_space_eval.py": "52401ecd75294ba0b137be68a33ec3d858f81394acc947918dfa03897fcc5f75",
     "tests/test_s25f_state_readout.py": "6e9194a4977e56200aea0618045ebf3bc238a0180ade4303568bf8b90d9ee8e4",
     "tests/test_s26a_addon_space.py": "32ff6cca8682f528b4d89b3fcd182c109c31dfad6a576a20f08be0bb82d69300",
-    "tests/test_s26a_addon_v8.py": "f143d8a69163c400ddb27e92056485335eafa599d0356911d2f0bd68f439dabd",
+    "tests/test_s26a_addon_v8.py": "70b7e774a8da33ca7adab8955cdda7a9e63d3c191bdf750408ed900c9730416c",
     "tests/test_s28b_dyadic_zero_init.py": "41e9315d192dd880cfa73f6301a1a2bae9d38d8bb13aa897c0aac3c3a6e6bed5",
     "tests/test_s28b_theory.py": "db4a68fbc7bd85fe878be6f91ab64f73cd8713d5034ac6746cba601b0e005e88",
     "tests/test_s28c_small_validation.py": "839462dbd0abf478282e871d864a1dfaaa7742d5a0d84bad6c0c4cb76a1354ff",
