@@ -69,7 +69,7 @@ def _parse(argv=None):
                                            "不给时输出和以前相同")
     for name in ("rollout", "counterfactual", "trajectory"):
         s = sub.add_parser(name)
-        s.add_argument("--job", type=Path, required=True, help="基础场景上 run.py run 的输出目录")
+        s.add_argument("--job", type=Path, help="基础场景上 run.py run 的输出目录（trajectory 也可以换成 --reference-fit 和 --row）")
         s.add_argument("--probe", type=Path, required=True)
         s.add_argument("--truth", type=Path, required=True)
         s.add_argument("--features", type=Path, required=True)
@@ -85,7 +85,20 @@ def _parse(argv=None):
         sub.choices[name].add_argument("--horizon", type=int, default=LONG_HORIZON, choices=(64, 128))
         sub.choices[name].add_argument("--base-features", type=Path,
                                        help="S28c，只和 --cross-version 一起用：训练数据集的主实验缓存（v7load 核检查点的数据来源要读它）")
-    return p.parse_args(argv)
+    t = sub.choices["trajectory"]
+    t.add_argument("--reference-fit", type=Path, help="LPHYS（Codex LPHYS1-r2）：代替 --job，tools/reference_predictors.py fit 的目录")
+    t.add_argument("--row", help="和 --reference-fit 一起：参照行（identity、mean_frame、dmd*、nn、nn_noact）")
+    t.add_argument("--reference-features", type=Path,
+                   help="和 --reference-fit 一起：参照行拟合用的基础场景主实验缓存（nn 行从它的训练轨迹取邻居的真实未来帧）")
+    a = p.parse_args(argv)
+    reference = a.command == "trajectory" and a.reference_fit is not None
+    if a.command == "trajectory" and reference:
+        if a.job is not None or a.row is None or a.reference_features is None or a.cross_version or a.ac_checkpoint:
+            p.error("--reference-fit 要和 --row、--reference-features 一起给，不能再给 --job、--cross-version、--ac-checkpoint")
+    elif a.command in ("rollout", "counterfactual", "trajectory"):
+        if a.job is None or getattr(a, "row", None) is not None or getattr(a, "reference_features", None) is not None:
+            p.error("要给 --job（--row、--reference-features 只和 --reference-fit 一起用）")
+    return a
 
 
 def _write(path, report):
@@ -297,7 +310,9 @@ def _load_job(a):
     a.velocity_probe = None if vprobe is None else vprobe.to(torch.device(a.device))
     a.velocity_meta = vmeta
     device = torch.device(a.device)
-    if a.cross_version:
+    if getattr(a, "reference_fit", None) is not None:
+        model, loss, selected, registration = _load_reference(a, device)
+    elif a.cross_version:
         model, loss, selected, registration = _load_cross_version(a, job_dir, job, device)
     else:
         if getattr(a, "base_features", None) is not None:
@@ -305,6 +320,19 @@ def _load_job(a):
         model, loss, selected, registration = v7jobs.load_for_evaluation(
             job["condition"], None if job["condition"] == "identity" else job_dir, device)
     return job_dir, job, base, probe.to(device), probe_meta, truth, model, loss, selected, registration, device
+
+
+def _load_reference(a, device):
+    """LPHYS（Codex LPHYS1-r2）：参照行当预测器，返回值和 v7jobs.load_for_evaluation 同形；registration 换成
+    dict(reference=拟合记录和行名)。拟合要在 --reference-features（基础场景主实验缓存）上做的。"""
+    import reference_predictors as ref_tool
+    from po_jepa.runtime import comparison, reference_predictors as rp
+    if a.row not in rp.ALL_ROWS:
+        raise SystemExit(f"--row 要是 {rp.ALL_ROWS} 之一")
+    fits, meta = ref_tool.load_fit(a.reference_fit, a.reference_features, "train")
+    config = comparison.build_condition("identity", "cpu")[1]
+    model = ref_tool.build_rows(fits, config.layer_norm_epsilon, a.reference_features, meta, rows=(a.row,), device=device)[a.row]
+    return model, config, None, dict(reference=dict(ref_tool._fit_record(a.reference_fit, meta), row=a.row))
 
 
 def _check_velocity_pair(probe_meta, vmeta):
@@ -347,7 +375,7 @@ def _report(kind, a, job_dir, job, base, probe_meta, truth, selected, registrati
     from po_jepa import variants
     from po_jepa.runtime import state_readout
     return dict(kind=kind, train_dataset=base.tag, condition=job["condition"], seed=job["seed"], updates=job["updates"],
-                job_dir=str(job_dir), units=truth["units"],
+                job_dir=None if job_dir is None else str(job_dir), units=truth["units"],
                 tubelet=variants.tubelet_label(base.system, base.knobs),
                 best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
                 **_registration_fields(registration),
@@ -365,6 +393,8 @@ def _registration_fields(registration):
     from po_jepa.runtime import cache
     if "cross_version" in registration:
         return dict(registration_sha256=None, cross_version=registration["cross_version"])
+    if "reference" in registration:
+        return dict(registration_sha256=None, reference=registration["reference"])
     return dict(registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest())
 
 
@@ -589,6 +619,12 @@ def main(argv=None):
     # 之后再设不起作用（G4 R3：rollout、counterfactual 原来在 cmd_* 里先导入、后设任务环境，数据集停在默认的 double_well-200）
     if a.command in ("fit", "truth"):
         os.environ["PO_JEPA_DATASET"] = f"{a.system}{'~'+a.variant if a.variant else ''}:{a.trajectories}"
+    elif getattr(a, "reference_fit", None) is not None:
+        # LPHYS（Codex LPHYS1-r2）：参照行的逐 tick 读出轨迹（D 的参照）；数据集取自参照拟合
+        fit = json.loads((a.reference_fit/"fit.json").read_text())
+        os.environ["PO_JEPA_DATASET"] = fit["dataset_env"]
+        os.environ.setdefault("PO_JEPA_PROTOCOL", "v7")
+        a.job_dir, a.job_record = None, dict(dataset=fit["dataset"], condition=f"reference:{a.row}", seed=None, updates=None)
     else:
         import plan_v7                                       # 顶层不导入 po_jepa
         a.job_dir, a.job_record = plan_v7._job_env(a.job)    # 设 PO_JEPA_DATASET/SEED/UPDATES/PROTOCOL 和变体

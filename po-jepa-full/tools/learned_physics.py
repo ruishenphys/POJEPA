@@ -15,10 +15,14 @@ Subcommands (each writes one JSON and refuses to overwrite; written via .partial
              same call on the reversed clip. With --probe: readout surprise, the gap ratio and (van_der_pol,
              double_well) the parameter fits.
   interp     (GPU) E's interpolation control on every grid-12 and grid-8 point query of the evaluation matrix.
-  bump       (CPU) E's bump ratios b(T=3), b(grid 12) from a job's stored evaluation rows and an identity job's rows.
-  long-stats (CPU) D from a tools/state_readout.py trajectory export (JSON + .npz, horizon 128).
-  frame-rate (CPU) F from tools/timing_eval.py reports at fps 8 and 16 of a job and of the identity job.
+  bump       (CPU) E's bump ratios b(T=3), b(grid 12) from a job's stored evaluation rows and an identity job's rows, or
+             of a reference row from a tools/reference_predictors.py evaluate report (its own identity row).
+  long-stats (CPU) D from a tools/state_readout.py trajectory export (JSON + .npz, horizon 128) of a job or of a
+             reference row (state_readout.py trajectory --reference-fit --row --reference-features).
+  frame-rate (CPU) F from tools/timing_eval.py reports at fps 8 and 16 of a job and of the identity job (same checkpoint).
   resolution (CPU) G from tools/space_eval.py reports at resolution 192 / 320 / 384 of a job and of the identity job.
+             F and G have no reference rows but identity (whole-cycle calls on grids 16/12/8 only), which passes them by
+             construction: stability conditions, not evidence of learned physics on their own.
 
 Usage (S = van_der_pol / double_well / advection_diffusion; F = the 2,000-trajectory cache of S):
   python tools/learned_physics.py truth --system $S --trajectories 2000 --features $F --output <out>/truth/$S.json
@@ -28,6 +32,8 @@ Usage (S = van_der_pol / double_well / advection_diffusion; F = the 2,000-trajec
       --truth <out>/truth/$S.json --probe <probe> --output <out>/run/reference-dmdS_r256.json
   python tools/learned_physics.py interp --job <job> --features $F --output <out>/interp/<name>.json --device cuda:0
   python tools/learned_physics.py bump --job <job> --identity-job <identity job> --output <out>/bump/<name>.json
+  python tools/learned_physics.py bump --references <reference_predictors evaluate report> --row nn \
+      --output <out>/bump/reference-nn.json
   python tools/learned_physics.py long-stats --trajectory <state_readout trajectory JSON> --output <out>/long/<name>.json
   python tools/learned_physics.py frame-rate --model <fps=8 report> <fps=16 report> --identity <fps=8> <fps=16> \
       --output <out>/frame-rate/<name>.json
@@ -72,8 +78,11 @@ def _parse(argv=None):
     sub.choices["run"].add_argument("--truth", type=Path, required=True)
     sub.choices["run"].add_argument("--probe", type=Path, help="state-readout probe (train split); without it: feature distances only")
     b = sub.add_parser("bump")
-    b.add_argument("--job", type=Path, required=True)
-    b.add_argument("--identity-job", type=Path, required=True, help="a run.py job of condition identity on the same dataset")
+    b.add_argument("--job", type=Path, help="run.py run output directory (its stored evaluation rows)")
+    b.add_argument("--identity-job", type=Path, help="with --job: a run.py job of condition identity on the same dataset")
+    b.add_argument("--references", type=Path, help="instead of --job: a tools/reference_predictors.py evaluate report "
+                                                   "(its own identity row is the denominator)")
+    b.add_argument("--row", help="with --references: the reference row")
     b.add_argument("--output", type=Path, required=True)
     ls = sub.add_parser("long-stats")
     ls.add_argument("--trajectory", type=Path, required=True, help="tools/state_readout.py trajectory JSON (its .npz next to it)")
@@ -87,6 +96,9 @@ def _parse(argv=None):
     if a.command in ("run", "interp"):
         if (a.job is None) == (a.reference_fit is None) or (a.reference_fit is not None) != (a.row is not None):
             p.error("give either --job, or --reference-fit with --row")
+    if a.command == "bump" and not ((a.job is not None and a.identity_job is not None and a.references is None and a.row is None)
+                                    or (a.job is None and a.identity_job is None and a.references is not None and a.row is not None)):
+        p.error("give either --job with --identity-job, or --references with --row")
     if getattr(a, "limit", None) is not None and a.limit < 2:
         p.error("--limit must be at least 2")
     return a
@@ -371,11 +383,16 @@ def interp_summary(rows):
         ident = float(np.mean([r["values"]["identity"] for r in sel]))
         native = float(np.mean([r["values"]["error:native"] for r in sel]))
         interp = float(np.mean([r["values"]["error:interp"] for r in sel]))
-        diff = [(r["values"]["error:interp"]-r["values"]["error:native"])/ident for r in sel] if ident > 0 else []
+        delta = None if not ident > 0 else (interp-native)/ident
+        # Codex LPHYS1-r2 P1: delta = mean(D) / mean(I) is a ratio of two window means; its clustered SE uses the ratio's
+        # influence (D_i - delta I_i) / mean(I), D_i = interp_i - native_i, I_i = identity_i (not D_i / mean(I) with the
+        # identity mean held fixed)
+        diff = [(r["values"]["error:interp"]-r["values"]["error:native"]-delta*r["values"]["identity"])/ident
+                for r in sel] if ident > 0 else []
         out.setdefault(str(g), {})[f"{t:g}"] = dict(
             windows=len(sel), identity=ident, error_native=native, error_interp=interp,
             gain_native=None if not ident > 0 else 1.-native/ident, gain_interp=None if not ident > 0 else 1.-interp/ident,
-            delta=None if not ident > 0 else (interp-native)/ident,
+            delta=delta,
             delta_se=action_check.cluster_se(diff, [r["trajectory_id"] for r in sel]) if diff else None)
     return out
 
@@ -483,24 +500,50 @@ def _read_job(path):
     raise SystemExit(f"{path}: no job.json")
 
 
+def _reference_grid(path, row):
+    """(report, rows, identity) of a reference_predictors evaluate report: {(trajectory, start, T, grid): distance} of
+    `row` and of the report's own identity row (Codex LPHYS1-r2: E bump for the reference rows)."""
+    import reference_predictors as ref_tool
+    report = json.loads(Path(path).read_text())
+    if report.get("kind") != ref_tool.KIND:
+        raise SystemExit("--references is not a tools/reference_predictors.py evaluate report")
+    if row not in report["rows_definition"] or "identity" not in report["rows_definition"]:
+        raise SystemExit(f"--row {row} is not a row of the report ({report['rows_definition']})")
+    if report.get("identity_check") is not None and not report["identity_check"]["agrees"]:
+        raise SystemExit("--references: its identity rows did not agree with the stored identity evaluation")
+    rows, identity = {}, {}
+    for r in report["rows"]:
+        q = r["query"]
+        if q["kind"] == "point":
+            k = (q["trajectory_id"], q["start_tick"], float(q["duration_cycles"]), q["grid_size"])
+            rows[k], identity[k] = r["values"][row], r["values"]["identity"]
+    return report, rows, identity
+
+
 def cmd_bump(a, job_dir, job):
     from po_jepa.runtime import learned_physics as lp
     if a.output.exists():
         raise SystemExit(f"{a.output} exists, not overwriting")
-    id_dir, id_job = _read_job(a.identity_job)
-    if id_job["condition"] != "identity" or id_job["dataset"] != job["dataset"]:
-        raise SystemExit("--identity-job must be an identity job of the same dataset")
-    rows, identity = _stored_grid(job_dir, job["condition"]), _stored_grid(id_dir, "identity")
+    if a.references is not None:
+        ref, rows, identity = _reference_grid(a.references, a.row)
+        source = dict(dataset=ref["dataset"], job_dir=None, condition=f"reference:{a.row}", seed=None, updates=None,
+                      identity_job=None, references=dict(path=str(a.references), sha256=_file_sha(a.references), fit=ref["fit"]))
+    else:
+        id_dir, id_job = _read_job(a.identity_job)
+        if id_job["condition"] != "identity" or id_job["dataset"] != job["dataset"]:
+            raise SystemExit("--identity-job must be an identity job of the same dataset")
+        rows, identity = _stored_grid(job_dir, job["condition"]), _stored_grid(id_dir, "identity")
+        source = dict(dataset=job["dataset"], job_dir=str(job_dir), condition=job["condition"], seed=job["seed"],
+                      updates=job["updates"], identity_job=str(id_dir))
     if not rows or not identity:
-        raise SystemExit("the job or the identity job has no stored evaluation rows")
+        raise SystemExit("no stored evaluation rows (job, identity job or reference report)")
     values = bump_values(rows, identity)
-    report = dict(kind="learned_physics_bump", dataset=job["dataset"], job_dir=str(job_dir), condition=job["condition"],
-                  seed=job["seed"], updates=job["updates"], identity_job=str(id_dir), bumps=values,
+    report = dict(kind="learned_physics_bump", **source, bumps=values,
                   definition="e = mean distance / mean identity distance over the same windows; b = e(mid) / sqrt(e(low) e(high)); "
                              "95% interval: trajectory bootstrap",
                   rule=f"no bump: 95% upper bound of b <= {lp.E_BUMP:g}", scientific_conclusions_verified=False)
     _write(a.output, report)
-    print(f"{job['dataset']} {job['condition']}: " + ", ".join(f"{k} b={v['b'] if v['b'] is None else round(v['b'], 3)} "
+    print(f"{source['dataset']} {source['condition']}: " + ", ".join(f"{k} b={v['b'] if v['b'] is None else round(v['b'], 3)} "
                                                                 f"[{v['verdict']}]" for k, v in values.items()) + f" -> {a.output}")
     return report
 
@@ -585,10 +628,22 @@ def _reports(paths, kind, knob, wanted):
 
 def _paired_reports(a, kind, knob, wanted):
     model, ident = _reports(a.model, kind, knob, wanted), _reports(a.identity, kind, knob, wanted)
-    if len({(r["job_dir"], r["condition"], r["seed"]) for r in model.values()}) != 1:
-        raise SystemExit("--model reports come from different jobs")
+    # Codex LPHYS1-r2: the reports of one side must read the same checkpoint (selected step and its SHA, updates and the
+    # job's registration), not only the same job directory
+    who = lambda r: (r["job_dir"], r["condition"], r["seed"], r["updates"], json.dumps(r["best"], sort_keys=True),
+                     r["registration_sha256"])
+    try:
+        if len({who(r) for r in model.values()}) != 1:
+            raise SystemExit("--model reports come from different jobs or checkpoints (job, seed, updates, selected "
+                             "checkpoint or registration differ)")
+        if len({who(r) for r in ident.values()}) != 1:
+            raise SystemExit("--identity reports come from different jobs")
+    except KeyError as error:
+        raise SystemExit(f"a report has no {error} (written before timing_eval/space_eval recorded it?)")
     if any(r["condition"] != "identity" for r in ident.values()):
         raise SystemExit("--identity reports must be of the identity condition")
+    if any(not isinstance(r["best"], dict) or not isinstance(r["best"].get("checkpoint_sha256"), str) for r in model.values()):
+        raise SystemExit("--model reports must record the selected checkpoint's SHA")
     for v in wanted:
         if model[v]["dataset"] != ident[v]["dataset"] or model[v]["cache_identity"] != ident[v]["cache_identity"]:
             raise SystemExit(f"{knob}={v}: the model and identity reports read different test caches")
@@ -612,7 +667,7 @@ def cmd_frame_rate(a):
     out = dict(kind="learned_physics_frame_rate", train_dataset=m["train_dataset"], condition=m["condition"], seed=m["seed"],
                updates=m["updates"], job_dir=m["job_dir"], reports={str(f): _report_record(r) for f, r in model.items()},
                identity_reports={str(f): _report_record(r) for f, r in ident.items()}, by_duration=cells, verdict=verdict,
-               definition="excess_f = sum(composed:n - direct:n) / sum(identity direct:n) over windows paired across fps "
+               definition="excess_f = sum(composed:n - direct:n) / sum(identity direct:n at fps f) over windows paired across fps "
                           "(n = T fps / 4 frames); difference = excess_16 - excess_8, trajectory bootstrap",
                scientific_conclusions_verified=False)
     _write(a.output, out)
@@ -649,7 +704,7 @@ def main(argv=None):
         os.environ.setdefault("PO_JEPA_PROTOCOL", "v7")
     elif a.command in ("run", "interp"):
         job_dir, job = _env(a)
-    elif a.command == "bump":
+    elif a.command == "bump" and a.job is not None:
         job_dir, job = _read_job(a.job)
     if "PO_JEPA_DATASET" in os.environ:
         from po_jepa import datasets

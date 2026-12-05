@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from po_jepa.runtime import action_check, cache, comparison, evaluation, learned
 from test_act_action_check import (FULL, TEST_IDS, VDP, ReadsActions, _controls, _d, _job, _ln, _loader, _tool, _val_probe,
                                    _vdp_rk4, encode, env, vdp_cache, vdp_truth)  # noqa: F401
 from test_leval_ladder_eval import reference_fit  # noqa: F401
-from test_s25c_long_horizon import active, real  # noqa: F401
+from test_s25c_long_horizon import ROOT, active, real  # noqa: F401
 from test_s25f_state_readout import caches, readout_inputs  # noqa: F401
 
 STARTS = (0, 5, 10, 15, 20)
@@ -253,15 +254,18 @@ def test_run_tool(vdp_cache, lp_truth, real, env, tmp_path, monkeypatch):
         pf, pr = _by_hand(raw, s, t, w["actions"])
         v = row["values"]
         assert set(v) == {"identity", "error:forward", "error:reversed", "motion", "ideal:reversed", "readout:forward",
-                          "readout:reversed", "floor:start", "floor:end"}
+                          "readout:reversed", "truth:forward", "truth:reversed", "floor:start", "floor:end"}
         assert v["identity"] == pytest.approx(_d(raw[s], raw[s+t]), rel=1e-5)
         assert v["error:forward"] == pytest.approx(_d(pf, raw[s+t]), rel=2e-5)
         assert v["error:reversed"] == pytest.approx(_d(pr, raw[s]), rel=2e-5)
         assert v["motion"] == pytest.approx(np.linalg.norm(np.subtract(w["y_end"], w["y_start"])), rel=1e-12)
         assert v["ideal:reversed"] == pytest.approx(np.linalg.norm(np.subtract(w["y_reversed"], w["y_start"])), rel=1e-12)
         read = probe(torch.from_numpy(np.stack([pf, pr, raw[s], raw[s+t]])))
-        assert v["readout:forward"] == pytest.approx(np.linalg.norm(read[0]-np.asarray(w["y_end"])), rel=1e-4)
-        assert v["readout:reversed"] == pytest.approx(np.linalg.norm(read[1]-np.asarray(w["y_start"])), rel=1e-4)
+        # readout surprise against the readout of the real target frame (Codex LPHYS1-r2), and against the simulator targets
+        assert v["readout:forward"] == pytest.approx(np.linalg.norm(read[0]-read[3]), rel=1e-4)
+        assert v["readout:reversed"] == pytest.approx(np.linalg.norm(read[1]-read[2]), rel=1e-4)
+        assert v["truth:forward"] == pytest.approx(np.linalg.norm(read[0]-np.asarray(w["y_end"])), rel=1e-4)
+        assert v["truth:reversed"] == pytest.approx(np.linalg.norm(read[1]-np.asarray(w["y_start"])), rel=1e-4)
         assert v["floor:start"] == pytest.approx(np.linalg.norm(read[2]-np.asarray(w["y_start"])), rel=1e-4)
         assert v["floor:end"] == pytest.approx(np.linalg.norm(read[3]-np.asarray(w["y_end"])), rel=1e-4)
     rev = r["reversal"]
@@ -331,8 +335,12 @@ def test_run_tool_reference_rows(vdp_cache, lp_truth, reference_fit, real, env, 
     assert all(r["values"]["error:forward"] == r["values"]["error:reversed"] == r["values"]["identity"] for r in ident["rows"])
     o = ident["reversal"]["overall"]
     assert o["share_reversed_more"] == .5 and o["gap"] == 0. and o["gap_relative"] == 0.
-    # the readout of a copied start: readout:forward = floor of the start against the end, readout:reversed the same of
-    # the end against the start, so the gap ratio is not 1 for a copy
+    # a copied start ties exactly in readout units too (both surprises are |R(z_s) - R(z_{s+T})|): gap ratio exactly 0,
+    # whatever the probe's own error (Codex LPHYS1-r2: against the simulator targets a probe offset along the motion gave
+    # a copy a gap ratio of 0.5 to 0.9)
+    assert all(r["values"]["readout:forward"] == r["values"]["readout:reversed"] for r in ident["rows"])
+    assert o["gap_readout"] == 0. and o["gap_ratio"] == 0. and o["share_reversed_more_readout"] == .5
+    assert o["truth_forward"] != o["truth_reversed"]
     assert ident["parameters"]["by_duration"]["1"]["truth"]["theta"][0] == pytest.approx(.5, abs=lp.PARAM_SELF_CHECK)
     assert nn["condition"] == "reference:nn" and nn["reference"]["nn_library_sha256"] is not None
     assert all(math.isfinite(r["values"]["error:reversed"]) for r in nn["rows"])
@@ -347,7 +355,8 @@ def _rows(values):
 def test_reversal_summary_by_hand():
     v = lambda fwd, rev, ident, mot, ideal, rf, rr, fs, fe: {"identity": ident, "error:forward": fwd, "error:reversed": rev,
                                                              "motion": mot, "ideal:reversed": ideal, "readout:forward": rf,
-                                                             "readout:reversed": rr, "floor:start": fs, "floor:end": fe}
+                                                             "readout:reversed": rr, "truth:forward": rf+1.,
+                                                             "truth:reversed": rr+2., "floor:start": fs, "floor:end": fe}
     rows = _rows([(1, v(.2, .5, 1., 3., 4., 1., 3., .5, .5)), (1, v(.3, .3, 1., 2., 2., 2., 2., .5, 1.)),
                   (2, v(.4, .2, 2., 1., None, 1., 5., 1., 1.)), (3, v(.1, .6, 2., 2., 6., 1., 4., 0., 2.))])
     s = lp.reversal_summary(rows)
@@ -360,7 +369,10 @@ def test_reversal_summary_by_hand():
     assert s["gap_se"] == pytest.approx(math.sqrt(3/2*np.sum(e**2))/4)
     assert s["ideal_mean"] == pytest.approx(4.) and s["ideal_median"] == pytest.approx(4.)
     assert s["gap_readout"] == pytest.approx(np.mean([2., 0., 4., 3.])) and s["share_reversed_more_readout"] == pytest.approx(3.5/4)
-    assert s["floor_rms"] == pytest.approx(math.sqrt(np.mean(np.square([.5, .5, .5, 1., 1., 1., 0., 2.]))))
+    assert s["floor_rms_all"] == pytest.approx(math.sqrt(np.mean(np.square([.5, .5, .5, 1., 1., 1., 0., 2.]))))
+    # the power check's floor over the accepted windows only (the third window's reversed path was refused)
+    assert s["floor_rms"] == pytest.approx(math.sqrt(np.mean(np.square([.5, .5, .5, 1., 0., 2.]))))
+    assert s["truth_forward"] == pytest.approx(1.25+1.) and s["truth_reversed"] == pytest.approx(3.5+2.)
     # the gap ratio only over windows whose reversed path the simulator accepted: (2 + 0 + 3) / (4 + 2 + 6)
     assert s["gap_ratio"] == pytest.approx(5/12)
     lo, hi = s["gap_ratio_ci95"]
@@ -605,6 +617,26 @@ def test_bump_by_hand(tmp_path, monkeypatch):
     assert all(v["b"] == pytest.approx(1.) and v["verdict"] == "pass" for v in r["bumps"].values())
     with pytest.raises(SystemExit, match="identity job"):
         tool.main(["bump", "--job", str(job2), "--identity-job", str(job2), "--output", str(tmp_path/"c.json")])
+    # a reference row from a reference_predictors evaluate report (its own identity row): the same b as the job with the
+    # same distances (Codex LPHYS1-r2: E for the reference rows)
+    ref_rows = [dict(query=dict(kind="point", trajectory_id=k[0], start_tick=k[1], duration_cycles=k[2], grid_size=k[3]),
+                     values={"identity": v, "nn": model[k], "mean_frame": .5*v}) for k, v in ident.items()]
+    ref = tmp_path/"references.json"
+    ref.write_text(json.dumps(dict(kind="reference_predictors", dataset=VDP.tag, rows_definition=["identity", "mean_frame", "nn"],
+                                   fit=dict(path="f"), identity_check=dict(agrees=True), rows=ref_rows)))
+    tool.main(["bump", "--references", str(ref), "--row", "nn", "--output", str(tmp_path/"ref.json")])
+    rr = json.loads((tmp_path/"ref.json").read_text())
+    assert rr["condition"] == "reference:nn" and rr["job_dir"] is None and rr["references"]["sha256"] == tool._file_sha(ref)
+    assert {k: v["b"] for k, v in rr["bumps"].items()} == pytest.approx({k: v["b"] for k, v in b.items()})
+    bad = tmp_path/"references-bad.json"
+    bad.write_text(json.dumps(dict(json.loads(ref.read_text()), identity_check=dict(agrees=False))))
+    with pytest.raises(SystemExit, match="did not agree"):
+        tool.main(["bump", "--references", str(bad), "--row", "nn", "--output", str(tmp_path/"c.json")])
+    with pytest.raises(SystemExit, match="not a row"):
+        tool.main(["bump", "--references", str(ref), "--row", "dmdS_r64", "--output", str(tmp_path/"c.json")])
+    with pytest.raises(SystemExit):
+        tool.main(["bump", "--references", str(ref), "--job", str(job2), "--output", str(tmp_path/"c.json")])
+    assert not (tmp_path/"c.json").exists()
 
 
 class GridOffset(torch.nn.Module):
@@ -659,6 +691,25 @@ def test_interp_tool(vdp_cache, real, env, tmp_path, monkeypatch):
     assert cell["delta"] == pytest.approx((np.mean([x["values"]["error:interp"] for x in sel])
                                            - np.mean([x["values"]["error:native"] for x in sel]))/ident)
     assert r["verdict"] == lp.interp_verdict(s12)
+
+
+def test_interp_delta_se_is_the_ratio_se():
+    """Codex LPHYS1-r2 P1: delta = mean(interp - native) / mean(identity) with a random identity; the clustered SE is the
+    ratio's (both of Codex's examples, 200 one-window trajectories, identity 1 and 9 in turn, delta = -0.019)."""
+    tool = _tool("learned_physics")
+    ident = [1. if i % 2 == 0 else 9. for i in range(200)]
+
+    def summary(gap):
+        rows = [dict(grid_size=12, duration_cycles=1., trajectory_id=i,
+                     values={"identity": ident[i], "error:native": .5, "error:interp": .5+gap(i)}) for i in range(200)]
+        return tool.interp_summary(rows)["12"]["1"]
+    proportional = summary(lambda i: -.019*ident[i])          # D_i = -0.019 I_i: the ratio has no spread
+    assert proportional["delta"] == pytest.approx(-.019) and proportional["delta_se"] == pytest.approx(0., abs=1e-12)
+    assert lp.interp_verdict({"1": proportional})["verdict"] == "pass"
+    constant = summary(lambda i: -.095)                       # D_i = -0.095: psi_i = (-0.095 + 0.019 I_i) / 5 = -+0.0152
+    assert constant["delta"] == pytest.approx(-.019)
+    assert constant["delta_se"] == pytest.approx(math.sqrt(200/199*200*.0152**2)/200)      # 0.0010775
+    assert lp.interp_verdict({"1": constant})["verdict"] == "fail"                          # -0.019 - 1.96 se < -0.02
 
 
 def test_interp_verdict_by_hand():
@@ -735,6 +786,35 @@ def test_nn_library_refusals(vdp_cache, reference_fit, real, env, tmp_path):
         rp.NeighbourLibrary({16: torch.zeros(2, 33, 3)}, torch.ones(2, 32, 2), [0, 1], None)
 
 
+def test_nn_library_frames_follow_the_cache(vdp_cache, reference_fit, real, env, tmp_path, monkeypatch):
+    """Codex LPHYS1-r2: a library frame re-checks its trajectory when COMPLETE / manifest / raw change, and a failure
+    marker written after the first check is refused (as cache._read_complete_cache)."""
+    tool = _tool("reference_predictors")
+    _, meta = tool.load_fit(reference_fit, vdp_cache, "test")
+    farm = tmp_path/"cache"
+    farm.mkdir()
+    for item in vdp_cache.iterdir():
+        (farm/item.name).symlink_to(item)
+    tid = meta["fit_trajectories"][0]
+    (farm/f"{tid:04d}").unlink()
+    shutil.copytree(vdp_cache/f"{tid:04d}", farm/f"{tid:04d}")
+    calls, read = [], cache._read_complete_cache_uncached
+    monkeypatch.setattr(cache, "_read_complete_cache_uncached", lambda p: calls.append(p) or read(p))
+    library = tool.load_library(reference_fit, farm, meta)
+    raw = np.load(vdp_cache/f"{tid:04d}"/"raw_z.npy")
+    assert torch.equal(library.frame(tid, 3), torch.from_numpy(raw[3:4]))
+    library.frame(tid, 4)
+    assert len(calls) == 1                                                    # checked once
+    manifest = farm/f"{tid:04d}"/"manifest.json"
+    st = manifest.stat()
+    os.utime(manifest, ns=(st.st_atime_ns, st.st_mtime_ns+10**9))
+    library.frame(tid, 3)
+    assert len(calls) == 2                                                    # the manifest changed: checked again
+    (farm/f"{tid:04d}"/"failure.json").write_text("{}")
+    with pytest.raises(SystemExit, match="failure marker"):
+        library.frame(tid, 3)
+
+
 # ---------------------------------------------------------------- state_readout --long-variant (D, extrapolation reading)
 
 @pytest.fixture(scope="module")
@@ -787,11 +867,62 @@ def test_state_readout_long_variant(caches, gain4_long, readout_inputs, active, 
     assert not any((tmp_path/n).exists() for n in ("x.json", "y.json", "y.npz"))
 
 
+@pytest.fixture(scope="module")
+def vdp_long(tmp_path_factory):
+    """van_der_pol~horizon=64 test split, fake encoder (the long set of the reference rows' trajectory test)."""
+    import subprocess
+    import sys
+    from test_s25c_long_horizon import _clean_env
+    out = tmp_path_factory.mktemp("lphys-vdp-long")/"long"
+    args = ["--system", "van_der_pol", "--trajectories", "40", "--variant", "horizon=64", "--output", str(out)]
+    for mode, extra in (("encode", ["--fake-encoder", "--device", "cpu", "--splits", "test"]), ("finalize", ["--splits", "test"])):
+        r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/encode_v7.py"), mode, *args, *extra], env=_clean_env(),
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    return out
+
+
+def test_state_readout_trajectory_of_reference_rows(vdp_cache, vdp_long, reference_fit, real, env, tmp_path, monkeypatch):
+    """Codex LPHYS1-r2 (D for the reference rows): state_readout trajectory --reference-fit --row. identity reads R(z_0) at
+    every tick; nn reads its neighbours' real frames from the base cache while the long set is active."""
+    tool = _tool("state_readout")
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    args = ["--system", "van_der_pol", "--trajectories", "40", "--features", str(vdp_cache)]
+    tool.main(["fit", *args, "--kind", "mean", "--output", str(tmp_path/"probe"), "--device", "cpu"])
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    tool.main(["truth", *args, "--long-features", str(vdp_long), "--horizon", "64", "--every-tick", "--output", str(tmp_path/"truth.json")])
+    common = ["--reference-fit", str(reference_fit), "--reference-features", str(vdp_cache), "--probe", str(tmp_path/"probe"),
+              "--truth", str(tmp_path/"truth.json"), "--features", str(vdp_long), "--horizon", "64", "--device", "cpu"]
+    for row in ("identity", "nn"):
+        monkeypatch.setattr(os, "environ", dict(os.environ))
+        tool.main(["trajectory", *common, "--row", row, "--output", str(tmp_path/f"{row}.json")])
+    r = json.loads((tmp_path/"identity.json").read_text())
+    assert (r["condition"], r["job_dir"], r["registration_sha256"], r["reference"]["row"]) == ("reference:identity", None, None, "identity")
+    assert (r["dataset"], r["train_dataset"]) == ("van_der_pol~horizon=64-40", VDP.tag)
+    ident, nn = (np.load(tmp_path/f"{n}.npz", allow_pickle=False) for n in ("identity", "nn"))
+    # identity returns its input, and every block starts from the previous block's end: R(z_0) at every tick
+    np.testing.assert_allclose(ident["readout"], np.repeat(ident["floor"][:, :1], ident["readout"].shape[1], 1), rtol=0, atol=1e-6)
+    assert np.isfinite(nn["readout"]).all() and nn["readout"].shape == ident["readout"].shape
+    np.testing.assert_array_equal(nn["floor"], ident["floor"])
+    assert np.abs(nn["readout"]-ident["readout"]).max() > 1e-3
+    assert json.loads((tmp_path/"nn.json").read_text())["reference"]["nn_library_sha256"] is not None
+    for bad in (["--output", str(tmp_path/"x.json")], ["--row", "nn", "--job", str(tmp_path), "--output", str(tmp_path/"x.json")]):
+        monkeypatch.setattr(os, "environ", dict(os.environ))
+        with pytest.raises(SystemExit):
+            tool.main(["trajectory", *common, *bad])
+    assert not (tmp_path/"x.json").exists()
+
+
 # ---------------------------------------------------------------- F frame rate, G native resolution (reports by hand)
 
-def _timing_report(path, fps, condition, rows, job="j"):
+def _best(condition, checkpoint="c"):
+    return None if condition == "identity" else dict(step=9000, checkpoint_sha256=checkpoint*64)
+
+
+def _timing_report(path, fps, condition, rows, job="j", checkpoint="c"):
     path.write_text(json.dumps(dict(kind="timing_eval", dataset=f"van_der_pol~fps={fps}-2000", train_dataset="van_der_pol-2000",
                                     test_variant=f"fps={fps}", condition=condition, seed=1703, updates=10000, job_dir=job,
+                                    best=_best(condition, checkpoint), registration_sha256="r"*64,
                                     cache_identity=dict(encode_report_sha256=f"{fps}"*8), rows=rows)))
     return path
 
@@ -839,6 +970,29 @@ def test_frame_rate_by_hand(tmp_path, monkeypatch):
     g = json.loads((tmp_path/"g.json").read_text())
     assert g["by_duration"]["1"]["difference"] == pytest.approx(.04-r["by_duration"]["1"]["excess_fps8"]) == pytest.approx(.04-.0125)
     assert g["verdict"]["verdict"] == "fail"
+    # Codex LPHYS1-r2: each frame rate in units of its own identity distance (an fps-16 identity twice the fps-8 one)
+    i16 = _timing_report(tmp_path/"i16x2.json", 16, "identity", _timing_rows(16, lambda tid, s, t: 2*ident(tid, s, t),
+                                                                             lambda tid, s, t: 2*ident(tid, s, t)), job="i")
+    tool.main(["frame-rate", "--model", str(paths[8]), str(paths[16]), "--identity", str(paths["i8"]), str(i16),
+               "--output", str(tmp_path/"h.json")])
+    h = json.loads((tmp_path/"h.json").read_text())
+    for t in ("1", "2"):
+        tt = float(t)
+        num = lambda e: sum(e*ident(tid, s, tt)*(1+.1*s) for tid in range(4) for s in (0., 5.))
+        den = sum(ident(tid, s, tt) for tid in range(4) for s in (0., 5.))
+        c = h["by_duration"][t]
+        assert c["excess_fps8"] == pytest.approx(num(.01)/den) and c["excess_fps16"] == pytest.approx(num(.02)/(2*den))
+        assert c["difference"] == pytest.approx(0., abs=1e-12) and c["identity_fps16_over_fps8"] == pytest.approx(2.)
+    # an interval needs two trajectories: a duration without one is not judged (Codex LPHYS1-r2 P3)
+    ok = dict(windows=8, difference=0., difference_ci95=[-.01, .01])
+    assert lp.frame_rate_verdict({"1": ok, "2": dict(windows=2, difference=0., difference_ci95=[None, None])})["verdict"] == "undetermined"
+    assert lp.frame_rate_verdict({"1": ok, "2": dict(windows=0)})["verdict"] == "undetermined"
+    assert lp.frame_rate_verdict({"1": ok, "2": ok})["verdict"] == "pass"
+    # reports of another checkpoint of the same job are refused (Codex LPHYS1-r2)
+    other = _timing_report(tmp_path/"m16c.json", 16, "po_jepa_full", json.loads(paths[16].read_text())["rows"], checkpoint="d")
+    with pytest.raises(SystemExit, match="different jobs or checkpoints"):
+        tool.main(["frame-rate", "--model", str(paths[8]), str(other), "--identity", str(paths["i8"]), str(paths["i16"]),
+                   "--output", str(tmp_path/"x.json")])
     with pytest.raises(SystemExit, match="identity condition"):
         tool.main(["frame-rate", "--model", str(paths[8]), str(paths[16]), "--identity", str(paths[8]), str(paths[16]),
                    "--output", str(tmp_path/"x.json")])
@@ -850,12 +1004,13 @@ def test_frame_rate_by_hand(tmp_path, monkeypatch):
     assert not (tmp_path/"x.json").exists()
 
 
-def _space_report(path, res, condition, value, base_value, job="j"):
+def _space_report(path, res, condition, value, base_value, job="j", checkpoint="c"):
     rows = [dict(trajectory_id=tid, start_tick=s, duration=t, values={f"direct:T={t}": value(tid, s, t), f"base_direct:T={t}": base_value(tid, s, t),
                                                                       f"gap:T={t}": value(tid, s, t)-base_value(tid, s, t)})
             for tid in range(5) for s in (0, 10) for t in (1, 2, 3, 4, 8, 12)]
     path.write_text(json.dumps(dict(kind="space_eval", dataset=f"van_der_pol~resolution={res}-2000", train_dataset="van_der_pol-2000",
                                     test_variant=f"resolution={res}", condition=condition, seed=1703, updates=10000, job_dir=job,
+                                    best=_best(condition, checkpoint), registration_sha256="r"*64,
                                     cache_identity=dict(encode_report_sha256="a"*64, base_encode_report_sha256="b"*64), rows=rows)))
     return path
 

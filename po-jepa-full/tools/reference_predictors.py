@@ -290,20 +290,30 @@ def load_library(folder, features, meta):
     if ids != meta["fit_trajectories"]:
         raise SystemExit("--fit: the library's trajectories are not the fit trajectories")
     approved = data.approved_cache_metadata(features, splits=("train",))
-    train = datasets.active().split_range("train")
-    verified = {}                          # tid -> (mtime_ns, size) of raw_z.npy when its whole file was checked
+    spec = datasets.active()
+    train = spec.split_range("train")
+    verified = {}                          # tid -> (mtime_ns, size) of its three cache files when it was fully checked
 
     def frame(tid, tick):
         path = Path(features)/f"{tid:04d}"
-        stat = (path/"raw_z.npy").stat()
-        if verified.get(tid) != (stat.st_mtime_ns, stat.st_size):
-            # full identity check once per file (uncached: the reader's memo would keep up to 1,600 files mapped)
-            raw, m, sha = cache._read_complete_cache_uncached(path)
+        # Codex LPHYS1-r2: the same invalidation as cache._read_complete_cache (a failure marker on every read; the state
+        # of COMPLETE.json, manifest.json and raw_z.npy as the key), without keeping the verified arrays in memory
+        if (path/"failure.json").exists():
+            raise SystemExit(f"trajectory {tid}: the train cache has a retained failure marker")
+        stat = tuple((s.st_mtime_ns, s.st_size) for s in ((path/n).stat() for n in ("COMPLETE.json", "manifest.json", "raw_z.npy")))
+        if verified.get(tid) != stat:
+            # full identity check once per file (uncached: the reader's memo would keep up to 1,600 files mapped), against
+            # the fit's dataset even while a caller has another one active (state_readout trajectory on the long set)
+            old = datasets._set_for_tests(spec)
+            try:
+                raw, m, sha = cache._read_complete_cache_uncached(path)
+            finally:
+                datasets._set_for_tests(old)
             if (tid not in train or m["trajectory_id"] != tid or m["split"] != "train"
                     or sha != approved["manifest_sha256_by_id"][tid] or m["generation"]["evidence_role"] != "real_frozen_encoder"):
-                raise SystemExit(f"trajectory {tid}: not a real train cache of {datasets.active().tag}")
+                raise SystemExit(f"trajectory {tid}: not a real train cache of {spec.tag}")
             del raw
-            verified[tid] = (stat.st_mtime_ns, stat.st_size)
+            verified[tid] = stat
         raw = np.load(path/"raw_z.npy", allow_pickle=False, mmap_mode="r")
         if not 0 <= tick < raw.shape[0]:
             raise ValueError("library frame outside the trajectory")

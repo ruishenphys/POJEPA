@@ -13,16 +13,19 @@ B  time reversal ("violation of expectation"). A first-order scene's frame is it
    (reverse_controls: u'(t) = -u(T - t), physical units). If the dynamics were reversible the reversed clip would be what
    those actions produce; they are not (Van der Pol turns the wrong way round its limit cycle, the double well climbs out
    of its wells, a diffusing field sharpens). Per window:
-     surprise forward  S_f = d(Phi(z_s; u), z_{s+T}),        s_f = ||R(Phi(z_s; u)) - y_{s+T}||
-     surprise reversed S_r = d(Phi(z_{s+T}; u'), z_s),       s_r = ||R(Phi(z_{s+T}; u')) - y_s||
+     surprise forward  S_f = d(Phi(z_s; u), z_{s+T}),        s_f = ||R(Phi(z_s; u)) - R(z_{s+T})||
+     surprise reversed S_r = d(Phi(z_{s+T}; u'), z_s),       s_r = ||R(Phi(z_{s+T}; u')) - R(z_s)||
+     (readout of the prediction against the readout of the real target frame, so the probe's error at real frames cancels
+     for a predictor that returns real frames; truth:forward / truth:reversed against y_{s+T} / y_s are reported too)
      ideal               e* = ||y'_{s} - y_s||, y' = simulate(state at s+T, u'): what a predictor that knows the
                          simulator would be surprised by on the reversed clip (its forward surprise is 0)
    Statistics (per duration T and over all four): share_reversed_more = mean(1[S_r > S_f] + 0.5 1[S_r = S_f]) (and in
    readout units), gap = mean(S_r - S_f) with its trajectory-clustered standard error, gap_relative = gap / mean
-   d(z_s, z_{s+T}); in readout units the gap ratio rho = sum(s_r - s_f) / sum e*: 1 for a simulator-exact predictor, 0
-   for any predictor that is blind to the drift (copying the start, integrating only the actions, any time-symmetric
-   rule). Its 95% interval is a trajectory-cluster bootstrap (BOOTSTRAP draws, seed BOOTSTRAP_SEED).
-   "copy the start" ties exactly in feature distance (d is symmetric): share 0.5, gap 0.
+   d(z_s, z_{s+T}); in readout units the gap ratio rho = sum(s_r - s_f) / sum e*: about 1 for a simulator-exact predictor
+   (up to the probe's error at the simulated reversed frame relative to the start frame), about 0 for a predictor that is
+   blind to the drift (integrating only the actions, any time-symmetric rule) and exactly 0 for copying the start, in
+   feature distance (d is symmetric: share 0.5, gap 0) and in readout units alike. Its 95% interval is a trajectory-cluster
+   bootstrap (BOOTSTRAP draws, seed BOOTSTRAP_SEED). The probe floor of the power check is over the same accepted windows.
 C  hidden-parameter recovery (van_der_pol mu; double_well coupling and tilt). For each duration T the parameters theta are
    fitted by least squares so that the simulator's own vector field (system.vfield + system.wall, the variant
    integrator: RK4, 128 substeps per cycle, piecewise-constant actions), integrated from the TRUE start state with the
@@ -49,7 +52,7 @@ E  held-out bump and the interpolation control. Cell error e = mean d(prediction
    transferred target; P_native = Phi_g(transfer_g(z_s)) is the stored grid-g evaluation. delta = gain(native) -
    gain(interp) per cell.
 F  frame rate (tools/timing_eval.py reports at fps 8 and 16 of the model and of the identity job): at the physical
-   durations T = 1, 2 ticks, excess_f = sum(composed frame by frame - direct) / sum(identity), windows paired across the
+   durations T = 1, 2 ticks, excess_f = sum(composed frame by frame - direct) / sum(identity at f), windows paired across the
    two frame rates by (trajectory, start tick); difference = excess_16 - excess_8 (trajectory bootstrap).
 G  native resolution (tools/space_eval.py reports at 192 / 320 / 384 of the model and of the identity job): gain =
    1 - sum(direct) / sum(identity) on the native grid and on the base grid over the same windows; delta = native - base.
@@ -170,8 +173,13 @@ def reversal_window(model, config, window, y_start, y_end, y_reversed, probe=Non
     v["motion"] = float(np.linalg.norm(y1-y0))
     v["ideal:reversed"] = None if y_reversed is None else float(np.linalg.norm(np.asarray(y_reversed, dtype=np.float64)-y0))
     if probe is not None:
-        r = probe(torch.cat([p_f, p_r, x.raw_z, window.target.raw_z]))
-        v.update({"readout:forward": float(np.linalg.norm(r[0]-y1)), "readout:reversed": float(np.linalg.norm(r[1]-y0)),
+        r = np.asarray(probe(torch.cat([p_f, p_r, x.raw_z, window.target.raw_z])), dtype=np.float64)   # Probe returns numpy
+        # Codex LPHYS1-r2 (B): the readout surprise is measured against the probe's readout of the real target frame, so the
+        # probe's own error at the real frames cancels for a predictor that returns a real frame (copying the start ties
+        # exactly, as in feature distance); against the simulator targets y (truth:*) it does not, and a copied start with
+        # a probe offset along the motion got a gap ratio of 0.5 to 0.9
+        v.update({"readout:forward": float(np.linalg.norm(r[0]-r[3])), "readout:reversed": float(np.linalg.norm(r[1]-r[2])),
+                  "truth:forward": float(np.linalg.norm(r[0]-y1)), "truth:reversed": float(np.linalg.norm(r[1]-y0)),
                   "floor:start": float(np.linalg.norm(r[2]-y0)), "floor:end": float(np.linalg.norm(r[3]-y1))})
         if keep_vectors:
             v["read:forward"] = [float(a) for a in r[0]]
@@ -235,12 +243,15 @@ def reversal_summary(rows) -> dict:
         out["ideal_median"] = float(np.median([x["ideal:reversed"] for _, x in valid]))
     if "readout:forward" in v[0]:
         rd = [x["readout:reversed"]-x["readout:forward"] for x in v]
-        floors = [f for x in v for f in (x["floor:start"], x["floor:end"])]
+        floor = lambda xs: float(np.sqrt(np.mean(np.square([f for x in xs for f in (x["floor:start"], x["floor:end"])]))))
         out.update(readout_forward=float(np.mean([x["readout:forward"] for x in v])),
                    readout_reversed=float(np.mean([x["readout:reversed"] for x in v])),
+                   truth_forward=float(np.mean([x["truth:forward"] for x in v])),
+                   truth_reversed=float(np.mean([x["truth:reversed"] for x in v])),
                    share_reversed_more_readout=_share([x["readout:reversed"] for x in v], [x["readout:forward"] for x in v]),
-                   gap_readout=float(np.mean(rd)), gap_readout_se=cluster_se(rd, tid),
-                   floor_rms=float(np.sqrt(np.mean(np.square(floors)))))
+                   gap_readout=float(np.mean(rd)), gap_readout_se=cluster_se(rd, tid), floor_rms_all=floor(v),
+                   # the power check reads the floor over the same windows as the ideal and the gap ratio (Codex LPHYS1-r2)
+                   floor_rms=floor([x for _, x in valid]) if valid else None)
         if valid:
             num = [x["readout:reversed"]-x["readout:forward"] for _, x in valid]
             den = [x["ideal:reversed"] for _, x in valid]
@@ -447,7 +458,7 @@ def frame_rate_excess(model_rows: dict, identity_rows: dict) -> dict:
     """F per physical duration T: excess of composing frame by frame over one direct call, in units of the identity
     distance, at each fps, and the fps-16 minus fps-8 difference. model_rows {fps: [timing_eval rows]}, identity_rows
     {fps: [rows of the identity job]} (identity's direct:n=k = d(z_i, z_{i+n})). Windows are paired by (trajectory,
-    start tick); e_f = sum(composed - direct) / sum(identity) over the windows present at both fps."""
+    start tick); e_f = sum(composed - direct) / sum(identity at fps f) over the windows present at both fps."""
     out = {}
     for t in F_DURATIONS:
         per = {}
@@ -464,8 +475,9 @@ def frame_rate_excess(model_rows: dict, identity_rows: dict) -> dict:
             continue
         by = {}
         for k in keys:
-            by.setdefault(k[0], []).append((per[8][k][0], per[16][k][0], per[8][k][1]))
-        stat = lambda groups, i: sum(x[i] for g in groups for x in g)/sum(x[2] for g in groups for x in g)
+            by.setdefault(k[0], []).append((per[8][k][0], per[16][k][0], per[8][k][1], per[16][k][1]))
+        # each frame rate in units of its own identity distance (Codex LPHYS1-r2: fps 16 was divided by the fps-8 identity)
+        stat = lambda groups, i: sum(x[i] for g in groups for x in g)/sum(x[i+2] for g in groups for x in g)
         diff = lambda groups: stat(groups, 1)-stat(groups, 0)
         lo, hi = _cluster_bootstrap(by, diff)
         flat = list(by.values())
@@ -618,12 +630,14 @@ def interp_verdict(cells: dict) -> dict:
 
 
 def frame_rate_verdict(by_duration: dict) -> dict:
-    per = {t: bool(c.get("difference_ci95", [None, None])[1] is not None and c["difference_ci95"][1] <= F_EXCESS)
-           for t, c in by_duration.items()}
-    complete = set(per) == {f"{t:g}" for t in F_DURATIONS} and all(by_duration[t].get("windows") for t in per)
+    high = {t: (c.get("difference_ci95") or [None, None])[1] for t, c in by_duration.items()}
+    per = {t: None if h is None else bool(h <= F_EXCESS) for t, h in high.items()}
+    # Codex LPHYS1-r2 P3: a duration without windows or without an interval (fewer than two trajectories) is not judged
+    complete = set(per) == {f"{t:g}" for t in F_DURATIONS} and all(x is not None for x in per.values())
     return dict(verdict="undetermined" if not complete else "pass" if all(per.values()) else "fail", durations=per,
                 rule=f"T = 1 and 2 ticks: the 95% upper bound of (excess at fps 16 - excess at fps 8) <= {F_EXCESS:g} "
-                     "(excess = (composed frame by frame - direct) / identity distance)")
+                     "(excess = (composed frame by frame - direct) / identity distance at that frame rate); undetermined "
+                     "if a duration has no interval")
 
 
 def resolution_verdict(by_resolution: dict) -> dict:
