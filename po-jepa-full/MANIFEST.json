@@ -264,7 +264,7 @@
     "tools/make_v8_jobs.py": "6a5dcfbc3c493b0e1d408051e4fd80498d085a0fe96185b3bc5a294fa056f143",
     "tools/modal_spectrum.py": "0c3f4cf5d862695d9d677cd2744d3c50114e7504c8ff8e56aa0c14d6aa519d0a",
     "tools/pack_results.py": "51deb34b85d6c8c3c70c9d437feb67cfcbd9e6942bf7cafda81c4551ffc8f3ca",
-    "tools/parallel_test.py": "18aeee4905715c64e13c3735ad185413d9835928725e8966246cdbea988cac18",
+    "tools/parallel_test.py": "5542dda7815f5ba66fb7a97929e6c5bbb5d290b3d5b07a3a48f0cf6637a6472e",
     "tools/plan_v7.py": "9e58677fe1b965e80e8e9e3ded5cf271eafaa151a93cc594a2b1aed77ec14467",
     "tools/preview_new_systems.py": "b3a0c508266fc9d086b8d5e5d36828ea533129030751e1c4ad05c800cb64bb69",
     "tools/preview_second_order.py": "31c1652aa88d7f256533b68affc743658f16a841d20227e251b24650243e9794",
