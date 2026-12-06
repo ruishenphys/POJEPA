@@ -63,6 +63,16 @@ complement="shared"（模型另要求残差读出加读入读出互逆，见 mod
   图谱固定时（Ψ、λ、λ_⊥、网格、动作、时长、积分调度相同）潜在增益 ‖∂Y_τ/∂X‖₂ ≤ Π_k(1 + h_k·L_tot) ≤ e^{L_tot·τ}，
   L_tot = L + action_path_budget（设计文档命题 1、2；每步 ‖E_h‖ ≤ e^{−γ₀h}，‖H_h‖ ≤ (1 − e^{−γ₀h})/γ₀）。图谱随输入重建的
   那一条反馈不在命题内，只在验证点量（runtime.comparison.bounded_expansion_snapshot）。content 的命题只在连接固定时成立。
+
+B1 动作响应通道（2026-12-06，`unified-plan/audit/2026-12-05_cutoff-and-action-path-alternatives.md` §2.3，原型
+`unified-plan/action-response/2026-12-05_action-response-prototype-results.md`；默认不算，integrate_segments 不给 response 时
+前向、梯度、随机数和以前逐位相同）。给了响应态的初值 S_0（新查询时为 0）就在同一次积分里顺带推进
+    S_{n+1} = E_n S_n + H_n f_n，  f_n = [Ψᵀ B(X_0) a_n; P_⊥ B(X_0) a_n]（就是这一步 rhs 的 action_linear），
+E_n、H_n 是这一步状态更新用的同一组 exp(𝒜Δ_n)、∫₀^{Δ_n} exp(𝒜s)ds。动作分段常值，所以这就是
+S_τ = ∫₀^τ e^{𝒜(τ−s)} B(X_0) a(s) ds 的精确值（不是近似）。S 只读 𝒜、B(X_0) 和动作，不读状态、不反馈进状态，所以状态的
+积分、命题 1、2 的常数都不变；S 对动作序列严格线性，零动作时逐位为 0。response_propagation=False 是对照（原型的 c0 臂）：
+S⁰_{n+1} = S⁰_n + Δ_n f_n = ∫₀^τ B(X_0) a(s) ds，去掉传播算子。BE 下每步 ‖E‖ ≤ e^{−γ₀Δ}、‖H‖ ≤ (1 − e^{−γ₀Δ})/γ₀，
+[Ψᵀ; P_⊥] 保范，所以 ‖S_τ‖ ≤ max_n ‖B(X_0)a_n‖·(1 − e^{−γ₀τ})/γ₀。画图部分怎么用它见 model.py 模块说明。
 """
 
 from dataclasses import dataclass
@@ -517,6 +527,8 @@ class IntegrationResult:
     final: Tensor
     n_steps: Tensor
     steps: tuple[IntegrationStep, ...]
+    # B1：给了响应态初值时的终点响应态（和 final 同形状、保留图）；不给时 None（模块说明）。和其余字段一样不设默认值（D11 契约）
+    response: Tensor | None
 
 
 class _BoundedExpansionParameters(nn.Module):
@@ -1250,9 +1262,22 @@ class ModalDynamics(nn.Module):
             raise ValueError("updated coefficients must be finite float32")
         return StepResult(updated, result, propagator)
 
+    @staticmethod
+    def propagate_response(response: Tensor, forcing: Tensor, propagator: IntegrationCoefficients) -> Tensor:
+        """B1：S_next = E S + H f（模块说明），和 exponential_euler_step 的状态更新同一种逐通道对左乘写法。
+        S、f [B,rows,d] 模型 float32，propagator 是这一步状态更新用的同一组 E、H。"""
+        batch, rows, d = response.shape
+        if forcing.shape != response.shape:
+            raise ValueError("response forcing must match the response state")
+        paired = response.reshape(batch, rows, d//2, 2)
+        paired_forcing = forcing.reshape(batch, rows, d//2, 2)
+        return (torch.einsum("bkrpq,bkrq->bkrp", propagator.exponential, paired)
+                +torch.einsum("bkrpq,bkrq->bkrp", propagator.forcing_integral, paired_forcing)).reshape(batch, rows, d)
+
     def integrate_segments(
         self, initial: Tensor, controls: ActionSegments, context: DynamicsContext, *,
         duration: Tensor, config: IntegratorConfig, collect_trace: bool = False,
+        response: Tensor | None = None, response_propagation: bool = True,
     ) -> IntegrationResult:
         """按已知右连续控制及独立查询时长推进 C，不重启完整 Phi。
 
@@ -1262,6 +1287,9 @@ class ModalDynamics(nn.Module):
         子 batch 进单步，固定 lambda/Psi/g/A/B/偏置，重算当前 N，不跨动作边界。
         非原地恢复 batch；零查询不取动作，正短区间必须推进。返回 final、
         逐样本步数与可选同次 trace；保留图，trace 使用后释放。
+        B1：response 是响应态初值（和 initial 同形状、同设备的有限 float32；新查询时为 0），给了就逐步推进
+        S_next = E S + H·action_linear（response_propagation=False 时 S_next = S + Δ·action_linear），终点放进
+        IntegrationResult.response；不给时 response_propagation 必须是默认值，前向和以前逐位相同。
         """
         if not isinstance(config, IntegratorConfig):
             raise TypeError("config must be an IntegratorConfig")
@@ -1308,6 +1336,14 @@ class ModalDynamics(nn.Module):
         clipped = clip_action_segments(controls, start=time, end=duration)
         if not torch.equal(clipped.duration, duration):
             raise ValueError("clipped duration must equal requested duration exactly")
+        if type(response_propagation) is not bool:
+            raise TypeError("response_propagation must be bool")
+        if response is not None:
+            if (not isinstance(response, Tensor) or response.shape != initial.shape or response.dtype != initial.dtype
+                    or response.device != initial.device or not torch.isfinite(response).all()):
+                raise ValueError("response must be a finite tensor with the shape, dtype and device of initial")
+        elif not response_propagation:
+            raise ValueError("response_propagation applies only when a response state is given")
         current = initial
         n_steps = torch.zeros((batch,), dtype=torch.int64, device="cpu")
         steps = []
@@ -1337,13 +1373,24 @@ class ModalDynamics(nn.Module):
             before = current.index_select(0, model_indices)
             result = self.exponential_euler_step(before, action, active_context, delta=delta, config=config)
             current = current.index_copy(0, model_indices, result.coefficients)
+            if response is not None:
+                # B1：同一步的 E、H 和 f = action_linear（模块说明）；不读状态，所以对动作严格线性
+                forcing = result.rhs.action_linear
+                previous = response.index_select(0, model_indices)
+                if response_propagation:
+                    advanced = self.propagate_response(previous, forcing, result.propagator)
+                else:
+                    advanced = previous+delta.to(device=forcing.device, dtype=forcing.dtype)[:, None, None]*forcing
+                if not torch.isfinite(advanced).all():
+                    raise ValueError("action response must stay finite")
+                response = response.index_copy(0, model_indices, advanced)
             time = time.index_copy(0, indices, next_time)
             n_steps = n_steps+schedule.active.to(dtype=torch.int64)
             if collect_trace:
                 steps.append(IntegrationStep(indices, start, delta, segment, before, result))
         if not torch.equal(time, duration):
             raise ValueError("actual integration clock must reach the original requested duration")
-        return IntegrationResult(current, n_steps, tuple(steps))
+        return IntegrationResult(current, n_steps, tuple(steps), response)
 
     def action_residual(self, coefficients: Tensor, action: Tensor) -> Tensor:
         """M_a：当前 C [B,K,64] 与已知 a [B,m]→[B,K,64] 系数/周期。

@@ -174,6 +174,14 @@ METHOD_CONDITIONS = dict(coarse_state=("po_jepa_full", "po_jepa_no_consistency")
                          dynamics_width=("po_jepa_full", "po_jepa_no_consistency"),
                          cutoff_taper=("po_jepa_full", "po_jepa_no_consistency"))
 METHOD_CALIBRATED = ("action_budget", "dynamics_width", "cutoff_taper")   # 改前向的三个：标定类命令要按新结构重新标定，所以放行
+# B1 动作响应通道（2026-12-06，原型过线后做成默认关的开关；model.py、dynamics.py 模块说明，docs/segments/B1.md）：画图部分多读
+# 物理部分对动作的响应 S_τ（on），或去掉传播算子的对照 S⁰（noprop）。默认 off 时变体 dict 里没有这个键，job.json、预登记、标定文件名、
+# 检查点、数值都和以前逐位相同。它改模型的前向和参数（画图部分多 d·w 个参数、前馈相应扣回），所以进标定文件名（~ar、~arnp，接在最后），
+# 要按新结构重新标定 λ；只接主结构（BE 带画图部分），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等
+# 不受影响的条件拒绝，比较用同档阶梯里的那条 TF）。
+ACTION_RESPONSE_ENV = "PO_JEPA_ACTION_RESPONSE"
+ACTION_RESPONSES = ("off", "on", "noprop")
+ACTION_RESPONSE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -287,10 +295,19 @@ def v7_variant() -> dict:
         variant["dynamics_width"] = width
     if taper != "0":
         variant["cutoff_taper"] = taper
+    # B1：动作响应通道，只在不是 off 时进 dict；只接主结构（BE 带画图部分）
+    response = os.environ.get(ACTION_RESPONSE_ENV, "off")
+    if response not in ACTION_RESPONSES:
+        raise ValueError(f"{ACTION_RESPONSE_ENV} must be one of {ACTION_RESPONSES}")
+    if response != "off":
+        if bounded != "be":
+            raise ValueError(f"{ACTION_RESPONSE_ENV}={response} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        variant["action_response"] = response
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
-                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV} "
+                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -301,13 +318,14 @@ def variant_suffix(variant: dict) -> str:
     STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。
     INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix）。
     BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix）。
-    SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix），放在最后；base 为空。"""
+    SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix）；base 为空。
+    B1：动作响应通道再接 ~ar / ~arnp（action_response_suffix），放在最后；off 为空。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
     return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
-            +method_forward_suffix(variant))
+            +method_forward_suffix(variant)+action_response_suffix(variant))
 
 def method_forward_suffix(variant: dict) -> str:
     """METHOD 开关三、四：改前向的三个开关的后缀（标定文件名、汇总分组同一写法），接在档位后面：~ab0.2、~dwide、~ct0.05，默认为空。"""
@@ -333,6 +351,18 @@ def require_method_allowed(condition: str | None, what: str = "") -> None:
             target = f"条件 {condition}" if condition else (what or "这个命令")
             raise ValueError(f"方法开关 {key}={variant[key]} 下不能用于{target}：只用于 {', '.join(allowed)}"
                              +("" if key in METHOD_CALIBRATED else "；标定类命令不收（λ 沿用同一变体不开这个开关时的标定）"))
+
+def action_response_suffix(variant: dict) -> str:
+    """B1：动作响应通道的后缀（标定文件名、汇总分组、结果目录同一写法）：on → ~ar，noprop → ~arnp，默认 off 为空。"""
+    return {"off": "", "on": "~ar", "noprop": "~arnp"}[variant.get("action_response", "off")]
+
+def require_action_response_allowed(condition: str | None, what: str = "") -> None:
+    """B1：动作响应通道开着时只有 ACTION_RESPONSE_CONDITIONS 能建模型（TF、只有画图部分、identity 等不受影响的条件拒绝，免得结果写进
+    名不副实的目录）；condition=None（标定类命令）放行：它改前向，要按新结构重新标定。补跑标定、check-addon、同步数对照由 run.py 拒绝。"""
+    variant = v7_variant()
+    if "action_response" in variant and condition is not None and condition not in ACTION_RESPONSE_CONDITIONS:
+        raise ValueError(f"动作响应通道（{ACTION_RESPONSE_ENV}={variant['action_response']}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(ACTION_RESPONSE_CONDITIONS)}（比较用同档阶梯里不开它的那条 TF）")
 
 def scale_suffix(variant: dict) -> str:
     """SCALE：规模档位的后缀（标定文件名、汇总分组同一写法）：~s1m、~s3m、~s10m、~s30m，默认 base 为空。"""
@@ -420,6 +450,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_bounded_expansion_allowed(condition)
     require_scale_allowed(condition)
     require_method_allowed(condition, what)
+    require_action_response_allowed(condition, what)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -532,6 +563,14 @@ def load_protocol() -> dict:
                                                            painter=dict(feedforward=wide["painter_feedforward"]))))
             if "cutoff_taper" in variant:
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(cutoff_taper=float(variant["cutoff_taper"])))))
+            if "action_response" in variant:
+                # B1：画图部分规格加 action_response 键，前馈宽度扣回 Linear_S 的 d·w 个参数（model.action_response_feedforward；base 时
+                # 规格是 PAINTER_SPEC，这里才出现 model.painter）。放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算
+                from po_jepa.model import PAINTER_SPEC, action_response_feedforward
+                painter = _painter_spec(merged["model"].get("painter")) or dict(PAINTER_SPEC)
+                feedforward = action_response_feedforward(painter, merged["model"]["projection"]["dynamic_dim"])
+                merged = _merge_v4(merged, dict(model=dict(painter=dict(feedforward=feedforward,
+                                                                        action_response=variant["action_response"]))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -622,7 +661,8 @@ def wide_dynamics_tier(scale: str) -> dict:
     return tier
 
 def _painter_spec(tier_painter: dict | None) -> dict | None:
-    """SCALE：档位的画图部分规格（宽、层、头、前馈）接在 PAINTER_SPEC 的频率和门初值上；没有档位时 None（POJEPA 用 PAINTER_SPEC）。"""
+    """SCALE：档位的画图部分规格（宽、层、头、前馈）接在 PAINTER_SPEC 的频率和门初值上；没有档位时 None（POJEPA 用 PAINTER_SPEC）。
+    B1：动作响应通道开着时 model.painter 还有 action_response 键（base 时只有前馈和这个键），原样接上。"""
     if tier_painter is None:
         return None
     from po_jepa.model import PAINTER_SPEC

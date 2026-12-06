@@ -169,9 +169,12 @@ def test_gate_is_the_semigroup_consistent_exponential():
 
 
 def test_painter_does_not_see_the_actions():
-    """动作只进动力学：同一组 (Z, Y_τ, Y_0, τ)，画图部分的输出和控制无关（forward 不收控制）；换控制时 D 的变化只经 Y_τ。"""
+    """动作只进动力学：同一组 (Z, Y_τ, Y_0, τ)，画图部分的输出和控制无关（forward 不收控制）；换控制时 D 的变化只经 Y_τ。
+    B1（默认关）多一个可选的 response：它是动力学积出来的响应态 S_τ（对动作线性、经 B 和 𝒜），也不是控制本身。"""
     import inspect
-    assert list(inspect.signature(Painter.forward).parameters) == ["self", "raw_z", "end", "start", "grid", "duration"]
+    assert list(inspect.signature(Painter.forward).parameters) == ["self", "raw_z", "end", "start", "grid", "duration", "response"]
+    response = inspect.signature(Painter.forward).parameters["response"]
+    assert response.kind is inspect.Parameter.KEYWORD_ONLY and response.default is None
 
 
 # ---------- 3. 训练、检查点、工具 ----------

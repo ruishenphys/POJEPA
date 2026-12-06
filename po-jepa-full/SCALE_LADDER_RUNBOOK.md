@@ -315,3 +315,20 @@ python tools/run_jobs.py jobs-method-$M-$T.txt --gpus 0,1 --per-gpu N    # N as 
 ```
 
 A training costs about the same as the tier's `po_jepa_full` *(est.; `widedyn` slightly more in the dynamics, not measured)*. Send back with step 6, adding `logs-addon/jobs-method-<method>-<tier>` and the job file; for the coarse loss also `configs/coarse/*.json`.
+
+## 12. Action response channel (B1; only when Jerry sends it)
+
+Added 2026-12-06 (design and checks: [`docs/segments/B1.md`](docs/segments/B1.md)). A prototype on frozen models found that the painter predicts better when it also reads how the latent dynamics responds to the actions: the response state S_τ = ∫ e^{𝒜(τ−s)} B(X_0) a(s) ds, computed in the same integration as the state (it does not feed back into the state). The switch `--action-response on` adds one bias-free linear input κ·S_τ (κ = 20) to every painter token and trims the painter's feed-forward width so the parameter count and the chosen Transformer stay the same (`python tools/scale_table.py --english --action-response on`). `--action-response noprop` is the control arm without the propagator (S⁰_τ = ∫ B(X_0) a(s) ds). With the switch off (the default) nothing changes, bit for bit.
+
+The arms change the forward pass, so each recalibrates λ (its calibration file ends in `~ar` / `~arnp`), and results go to their own folders, `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier>-ar/` and `…-arnp/`. Run them on the machine that ran this tier for these scenes, after its ladder trainings have finished (they are compared with that tier's `po_jepa_full` and Transformer):
+
+```bash
+cd $WORK/full-model/po-jepa-full
+git pull                                     # to the commit Jerry sends; no job of this clone may still be running or resuming
+T=<tier Jerry names>                         # 1m, 3m, 10m or 30m
+python tools/make_small_validation_jobs.py --stage scale-action-response --scales $T --scenes <scene(s) this machine ran> > jobs-action-response-$T.txt
+grep -c '^python' jobs-action-response-$T.txt   # per scene and arm: 1 calibration + 1 training; + 1 summary per arm (10 for 2 scenes, 2 arms)
+python tools/run_jobs.py jobs-action-response-$T.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+`--responses on` leaves out the control arm. A training costs about the same as the tier's `po_jepa_full` *(est.: one more linear map per token and a second small recursion inside the integration)*. Send back with step 6, adding `logs-addon/jobs-action-response-<tier>`, the two result folders and the job file.

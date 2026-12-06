@@ -1088,6 +1088,13 @@ Decided 2026-12-05 (headroom analysis §4 item 7). Full instructions: runbook §
 - `po_jepa_full` with one of four switches of our own method (coarse-scale state loss, consistency not updating the painter, relaxed action budget or wider dynamics, cutoff taper); every other switch as in the tier's ladder line, same Transformer for comparison.
 - Run on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-method --method <method> --scales <tier> --scenes <scene> > jobs-method-<method>-<tier>.txt` and `run_jobs.py` on it. Switches that change the forward pass recalibrate first; results go to their own folders.
 
+## 8s. G25: action response channel (`scale-action-response` job file, trains; only when Jerry sends it)
+
+Added 2026-12-06 (design: [`po-jepa-full/docs/segments/B1.md`](po-jepa-full/docs/segments/B1.md)). Full instructions: runbook §12 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
+
+- `po_jepa_full` with `--action-response on` (the painter also reads the latent dynamics' response to the actions, κ·S_τ) and the control arm `--action-response noprop`, on `van_der_pol` and `double_well`, every other switch as in the tier's ladder line. Off by default; with it off nothing changes.
+- Each arm recalibrates (calibration file `…~ar.yaml` / `…~arnp.yaml`) and writes its own result folder (`…-s<tier>-ar`, `…-s<tier>-arnp`). Run on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-action-response --scales <tier> --scenes <scene> > jobs-action-response-<tier>.txt` and `run_jobs.py` on it.
+
 ## 9. What to send back
 
 Use the de-duplicating pack tool `tools/pack_results.py` (only the Python standard library; `.pt` weights are skipped by default), not zip. Run it in `$WORK`. Every path you list must exist; drop the ones that have not been produced yet. The last two lines must be `verified N files: …` and `wrote ….pack.sqlite: … MB`. Send the `.pack.sqlite` files to Jerry as they are.

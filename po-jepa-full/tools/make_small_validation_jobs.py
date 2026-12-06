@@ -67,6 +67,9 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
   python tools/make_small_validation_jobs.py --stage scale-method --method coarse0.1 --scales 1m > jobs-method-coarse0.1-1m.txt
       # 方法开关的训练臂（METHOD，docs/segments/METHOD.md）：--method 是 coarse0.1、coarse1、painterstop、budget0.2、widedyn（只 1m、3m）、
       # taper0.05 里的一个，每次只开一个；同档阶梯的 po_jepa_full 加这个开关，VdP、DW 各一条。改前向的三个先重新标定。
+  python tools/make_small_validation_jobs.py --stage scale-action-response --scales 1m > jobs-action-response-1m.txt
+      # 动作响应通道的训练臂（B1，docs/segments/B1.md）：同档阶梯的 po_jepa_full 加 --action-response on（画图部分多读物理部分对动作
+      # 的响应）和 noprop（去掉传播算子的对照），VdP、DW 各一条；改前向，每条臂先重新标定。比较用同档阶梯里那条 TF 和 full。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -999,6 +1002,66 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     return lines
 
 
+# ---------- 动作响应通道的训练臂（2026-12-06，B1；docs/segments/B1.md）----------
+# 原型对照（unified-plan/action-response/）在 DW 上按预登记补充规则过线：画图部分多读物理部分对动作的响应 S_τ。每条行和同档阶梯的
+# po_jepa_full 逐字相同，只多 --action-response 和换 --output；同一个 TF（阶梯里那条，Linear_S 的参数从画图部分前馈里扣回）。
+# 它改前向，先按新结构重新标定（每个场景一条，标定文件名带 ~ar / ~arnp）。默认两条臂都出：on（B1 本身）和 noprop（去掉传播算子的
+# 对照 S⁰，原型报告要求同时报“去掉传播算子掉多少分”，决定论文能不能写“动作经物理传播到达画图部分”）；--responses 可只出一条。
+SCALE_ACTION_RESPONSE = dict(scenes=("van_der_pol", "double_well"), responses=("on", "noprop"), condition="po_jepa_full",
+                             labels=dict(on="-ar", noprop="-arnp"))
+
+
+def scale_action_response_root(tier, response) -> str:
+    """结果根：阶梯的根接 -ar / -arnp（和 summarize_small_validation.variant_label 同一写法），如 ...-s1m-ar。"""
+    return scale_root(tier)+SCALE_ACTION_RESPONSE["labels"][response]
+
+
+def scale_action_response_lines(tiers, scenes, seeds=(SEED,), responses=None):
+    """动作响应通道臂：S<档>-AC<臂> 重新标定，S<档>-A<臂> 训练加评测（po_jepa_full），S<档>-AE 每条臂的结果根各出一份汇总。
+    前提：这一档的阶梯（full、TF）已在本机跑完（比较用阶梯里那条 TF 和不开通道的 full）。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    responses = tuple(responses) if responses is not None else SCALE_ACTION_RESPONSE["responses"]
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-action-response 的 --scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_ACTION_RESPONSE["scenes"]) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-action-response 的 --scenes 只能是不重复的 {', '.join(SCALE_ACTION_RESPONSE['scenes'])}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    if not responses or not set(responses) <= set(SCALE_ACTION_RESPONSE["responses"]) or len(set(responses)) != len(responses):
+        raise ValueError(f"--responses 只能是不重复的 {', '.join(SCALE_ACTION_RESPONSE['responses'])}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    responses = tuple(r for r in SCALE_ACTION_RESPONSE["responses"] if r in responses)
+    updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_ACTION_RESPONSE["condition"]
+    lines = [f"# Scale ladder, action response channel (B1, docs/segments/B1.md, 2026-12-06): tiers {', '.join(tiers)}; scenes "
+             f"{', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; arms {', '.join(responses)}; {n} trajectories x {updates} updates, "
+             f"microbatch 32. {c} whose painter also reads kappa*S_tau, the response of the physics part to the actions (noprop: the "
+             "same without the propagator); everything else as in the tier's ladder line, compared with the tier's ladder Transformer.",
+             "# Run on the machine that ran this tier of the scale ladder for these scenes, after its trainings finished. "
+             "The switch changes the forward pass: each arm recalibrates lambda on its own (calibration file name ends in ~ar / ~arnp).",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    for tier in tiers:
+        for response in responses:
+            # 和方法开关臂同一做法（Codex METHOD1b P2）：方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错
+            pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS)
+            root = scale_action_response_root(tier, response)
+            flags = f"{scale_flags(tier)} {pins} --action-response {response}"
+            arm = "" if response == "on" else "np"
+            lines.append(f"# ===== S{tier}-AC{arm} calibration (GPU, {len(scenes)} commands): sigma_z, lambda_t, lambda_s with "
+                         f"--action-response {response} =====")
+            lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
+                      f"--device cuda:0 --output {root}/calibrate/{sc}" for sc in scenes]
+            jobs = [(sc, seed) for sc in scenes for seed in seeds]
+            lines.append(f"# ===== S{tier}-A{arm} training + evaluation (GPU, {len(jobs)} independent commands: {c} "
+                         f"--action-response {response}) =====")
+            lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                      f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-AE summary (CPU, {len(responses)} commands, one per arm) =====")
+        lines += [f"python tools/summarize_v7.py --results {scale_action_response_root(tier, r)} "
+                  f"--output {scale_action_response_root(tier, r)}/summary-{tag}" for r in responses]
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -1152,14 +1215,22 @@ def beyond_lines():
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
               scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None,
-              betas=None, method=None):
+              betas=None, method=None, responses=None):
     if stage != "scale-method" and method is not None:
         raise ValueError("--method 只用于 --stage scale-method")
+    if stage != "scale-action-response" and responses is not None:
+        raise ValueError("--responses 只用于 --stage scale-action-response")
     if stage == "scale-method":
         if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
             raise ValueError("--stage scale-method 只收而且必须给 --scales、--method，另可给 --scenes、--seeds")
         return scale_method_lines(scales, scenes or SCALE_METHOD["scenes"], seeds or (SEED,), method)
+    if stage == "scale-action-response":
+        # B1：只收而且必须给 --scales，另可给 --scenes、--seeds、--responses
+        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-action-response 只收而且必须给 --scales，另可给 --scenes、--seeds、--responses")
+        return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds or (SEED,), responses)
     if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth")) != (scales is not None):
         raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth，而且这五个阶段必须给"
                          "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
@@ -1233,8 +1304,11 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method"), required=True)
+                                        "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
+                                        "scale-action-response"), required=True)
     p.add_argument("--method", choices=tuple(SCALE_METHOD["methods"]), help="scale-method 必须给：打开哪一个方法开关（docs/segments/METHOD.md）")
+    p.add_argument("--responses", help="scale-action-response：逗号分隔的臂，on（动作响应通道 B1）、noprop（去掉传播算子的对照），"
+                                       f"默认 {','.join(SCALE_ACTION_RESPONSE['responses'])}")
     p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
@@ -1267,7 +1341,7 @@ def main(argv=None):
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
                           supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales),
-                          betas=split(a.betas), method=a.method)
+                          betas=split(a.betas), method=a.method, responses=split(a.responses))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

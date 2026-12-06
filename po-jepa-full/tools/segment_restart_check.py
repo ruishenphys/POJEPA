@@ -119,13 +119,37 @@ def _cycles(value):
     return torch.tensor([float(value)], dtype=torch.float64)
 
 
-def _readout(model, z, y_start, y_end, query, duration):
+def _readout(model, z, y_start, y_end, query, duration, response=None):
     """POJEPA._predict_raw_with_trace's readout for a segment that starts at features z with latent field y_start.
     Residual readout goes through POJEPA.read_out (with the painter of the bounded-expansion structure, 2026-12-04, the
-    readout also needs the segment's query and its duration counted from the segment start)."""
+    readout also needs the segment's query and its duration counted from the segment start).
+    B1 (action response channel, 2026-12-06): response is the segment's response field S_tau (synthesized like Y; it starts
+    at 0 with every new query, as in a raw call); None when the channel is off."""
     if model.readout == "residual":
-        return model.read_out(z, y_start, y_end, query, duration)
+        return model.read_out(z, y_start, y_end, query, duration, **({} if response is None else dict(response=response)))
     return model.project_out(y_end)
+
+
+def _response_on(model):
+    """B1: True when the model's action response channel is on (models built before B1 have no such attribute)."""
+    return getattr(model, "action_response", "off") != "off"
+
+
+def _fresh_segment(model, query, piece, block):
+    """One Phi_b call from the query's own start (raw restart / carried context): the call made before B1 when the channel
+    is off; with the channel on the response state also starts at 0, as in a raw call. The on path goes through
+    POJEPA.integrate_internal_continuation, which also passes response_propagation (False for the noprop control arm):
+    calling dynamics.integrate_segments with a response directly would silently propagate the noprop arm."""
+    if _response_on(model):
+        return model.integrate_internal_continuation(query, query.initial_coefficients, piece, _cycles(block),
+                                                     response=model.initial_response(query))
+    return model.dynamics.integrate_segments(query.initial_coefficients, piece, query.dynamics, duration=_cycles(block),
+                                             config=model.integrator)
+
+
+def _response_field(model, result, query):
+    """B1: the synthesized response field of an integration result (None when the action response channel is off)."""
+    return model.synthesize(result.response, query) if _response_on(model) else None
 
 
 @contextmanager
@@ -186,11 +210,10 @@ def carry_chain(model, raw, controls, block, n, grid, *, context="state"):
         else:
             with _carried_projection(model, y):
                 query = model.prepare_query(z, grid)
-        result = model.dynamics.integrate_segments(query.initial_coefficients, piece, query.dynamics,
-                                                   duration=_cycles(block), config=model.integrator)
+        result = _fresh_segment(model, query, piece, block)     # B1：每段都是新查询，响应态从 0 开始
         y_start = model.synthesize(query.initial_coefficients, query)
         y = model.synthesize(result.final, query)
-        z = _readout(model, z, y_start, y, query, _cycles(block))
+        z = _readout(model, z, y_start, y, query, _cycles(block), _response_field(model, result, query))
         outs.append(z)
     return outs
 
@@ -207,11 +230,10 @@ def restart_state_ratio(model, raw, controls, block, grid):
     piece = d4.pieces(controls, (block,))[0]
     with torch.no_grad():
         query = model.prepare_query(raw, grid)
-        result = model.dynamics.integrate_segments(query.initial_coefficients, piece, query.dynamics,
-                                                   duration=_cycles(block), config=model.integrator)
+        result = _fresh_segment(model, query, piece, block)
         y0 = model.synthesize(query.initial_coefficients, query)
         y = model.synthesize(result.final, query)
-        x1 = model.project_in(_readout(model, raw, y0, y, query, _cycles(block)))
+        x1 = model.project_in(_readout(model, raw, y0, y, query, _cycles(block), _response_field(model, result, query)))
     return float((x1-y).double().norm())/max(float((y-y0).double().norm()), 1e-30)
 
 
@@ -220,10 +242,14 @@ def frozen_chain(model, raw, controls, block, n, grid):
     from po_jepa.runtime.addon import d4
     query = model.prepare_query(raw, grid)
     y0 = model.synthesize(query.initial_coefficients, query)
-    outs, c = [], query.initial_coefficients
+    # B1：响应态和状态一起接着积分（从 query 起点的 0 开始），读出用到这一段末尾为止的累计 S_tau；关时调用和以前相同
+    outs, c, response = [], query.initial_coefficients, model.initial_response(query) if _response_on(model) else None
     for i, piece in enumerate(d4.pieces(controls, (block,)*n)):
-        c = model.integrate_internal_continuation(query, c, piece, _cycles(block)).final
-        outs.append(_readout(model, raw, y0, model.synthesize(c, query), query, _cycles(block*(i+1))))
+        result = model.integrate_internal_continuation(query, c, piece, _cycles(block),
+                                                       **({} if response is None else dict(response=response)))
+        c, response = result.final, result.response
+        outs.append(_readout(model, raw, y0, model.synthesize(c, query), query, _cycles(block*(i+1)),
+                             _response_field(model, result, query)))
     return outs
 
 

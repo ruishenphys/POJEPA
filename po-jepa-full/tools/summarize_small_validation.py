@@ -196,6 +196,8 @@ def variant_label(variant) -> str:
     label += f"-ab{variant['action_budget']}" if variant.get("action_budget", "0.05") != "0.05" else ""
     label += f"-d{variant['dynamics_width']}" if variant.get("dynamics_width", "tier") != "tier" else ""
     label += f"-ct{variant['cutoff_taper']}" if variant.get("cutoff_taper", "0") != "0" else ""
+    # B1：动作响应通道再接 -ar、-arnp（和 checks.action_response_suffix 同一写法；和 checks 一样接在改前向的方法开关后面）
+    label += {"off": "", "on": "-ar", "noprop": "-arnp"}[variant.get("action_response", "off")]
     label += f"-cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
     label += f"-pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
     return label

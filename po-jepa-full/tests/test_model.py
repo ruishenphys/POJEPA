@@ -383,7 +383,8 @@ def test_d12_real_shared_kernel_contract_and_coordinate_boundary(monkeypatch, de
     steps = d12_record(monkeypatch, model.dynamics, "exponential_euler_step")
     trace = model._predict_raw_with_trace(z, controls, duration, grid, collect_trace=True)
     assert isinstance(trace, api().PredictionTrace)
-    assert tuple(f.name for f in fields(trace)) == ("raw_prediction", "query", "integration", "synthesized")
+    assert tuple(f.name for f in fields(trace)) == ("raw_prediction", "query", "integration", "synthesized", "response")
+    assert trace.response is None                               # B1 动作响应通道默认关
     query = trace.query
     assert isinstance(query, api().QueryContext)
     assert tuple(f.name for f in fields(query)) == ("projected", "grid", "spectrum", "initial_coefficients", "dynamics", "projection",
@@ -743,7 +744,7 @@ def test_d12_production_signatures_accept_only_known_start_controls_and_grid():
     """API不接target/真实中间观察/隐藏物理状态/query复用开关或预测callback。"""
     expected = {
         "prepare_query": ("self", "raw_z", "grid"),
-        "integrate_internal_continuation": ("self", "query", "current_coefficients", "controls", "duration"),
+        "integrate_internal_continuation": ("self", "query", "current_coefficients", "controls", "duration", "response"),
         "_predict_raw_with_trace": ("self", "raw_z", "controls", "duration", "grid", "collect_trace"),
     }
     for name, names in expected.items():
@@ -753,6 +754,9 @@ def test_d12_production_signatures_accept_only_known_start_controls_and_grid():
                    for parameter in signature.parameters.values())
     trace_argument = inspect.signature(api().POJEPA._predict_raw_with_trace).parameters["collect_trace"]
     assert trace_argument.kind is inspect.Parameter.KEYWORD_ONLY and trace_argument.default is False
+    # B1：response 是动力学自己积出来的响应态 S（续算时由调用方带着走），不是目标或真实观察；只收关键字、默认不给
+    response_argument = inspect.signature(api().POJEPA.integrate_internal_continuation).parameters["response"]
+    assert response_argument.kind is inspect.Parameter.KEYWORD_ONLY and response_argument.default is None
 
 
 @pytest.mark.parametrize("component", ["spectrum", "dynamics", "integrator"])

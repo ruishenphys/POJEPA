@@ -228,7 +228,8 @@ def _parameters(model: POJEPA) -> list:
                  "b": ["p_in.basis", "p_in.log_scale", "p_in.bias", "p_out.free", "p_out.bias"]}[getattr(model, "readout_inverse", "off")]
     # PAINT：BE 固定带画图部分，不建自由读出 G；画图部分的参数在最后
     if bounded != "off":
-        expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(model.painter_spec["layers"])]
+        expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(
+            model.painter_spec["layers"], getattr(model, "action_response", "off") != "off")]   # B1：Linear_S 在画图部分最后
     # METHOD 开关一：粗尺度损失的头在最后（关时没有）
     if getattr(model, "coarse_head", None) is not None:
         expected += ["coarse_head.weight", "coarse_head.bias"]

@@ -18,6 +18,15 @@ PAINT（2026-12-04，Jerry 决策卡定“直接加入、不做开关”，`unif
   D = Painter(Z, Y_τ, Y_τ − Y_0, token 坐标, τ)，ρ(τ) = 1 − exp(−r τ)，r = softplus(可学标量)，画图、擦除各一个。
 W_in Π = 0，所以 raw 重启 P_in(Ẑ) = X_0 + (Y_τ − Y_0) 照旧成立（画图部分只写读入看不见的方向）；ρ(0) = 0，零时长仍逐位恒等。
 画图部分不看动作。旧 BE 检查点（不带画图部分）由 full-model 5a343d8 读；本版读到会报 PAINTER_LEGACY_MARK。
+B1 动作响应通道（2026-12-06，默认关；`unified-plan/audit/2026-12-05_cutoff-and-action-path-alternatives.md` §2.3，
+原型 `unified-plan/action-response/2026-12-05_action-response-prototype-results.md`，docs/segments/B1.md）：画图部分规格里
+有 action_response 键（"on" 或对照 "noprop"）时，动力学在同一次积分里顺带算响应态 S_τ（dynamics.py 模块说明），画图部分的
+token 输入多一项 Linear_S(κ·S_τ)：
+  token = Z R + Linear([Y_τ, Y_τ − Y_0]) + Linear_S(κ·S_τ) + Linear(坐标傅里叶特征) + Linear(τ)，
+Linear_S 是 d→w、不带偏置（零动作时这一项恰好为 0），κ = 1/action_path_budget（默认预算 0.05 时 κ = 20），固定、不学、
+不随数据定。动作仍然只进物理算子 B(X)a：到达画图部分的动作信息只经 Y_τ 和 S_τ 两路，都是 𝒜、B 算出来的；S 不反馈进状态，
+命题 1、2 和 0.05 的预算不变；梯度经 S 照常回到 B 和 𝒜（不停梯度）。多出的 d·w 个参数从画图部分的前馈宽度里扣回
+（action_response_feedforward），总参数仍配同一个 TF。键不在时（默认）不建 Linear_S、不算 S，参数、随机数、前向和以前逐位相同。
 """
 
 from __future__ import annotations
@@ -118,6 +127,8 @@ class PredictionTrace:
     query: QueryContext
     integration: IntegrationResult
     synthesized: Tensor
+    # B1：动作响应通道开着时响应态的 token 场 S_τ [B,N,64]（画图部分实际读到的那一个，乘 κ 之前）；关时 None。不设默认值
+    response: Tensor | None
 
 
 def inverse_projection_weights(basis: Tensor, log_scale: Tensor | None, free: Tensor | None) -> tuple:
@@ -247,6 +258,20 @@ class InverseReadOut(nn.Module):
 PAINTER_SPEC = dict(width=32, layers=4, heads=4, feedforward=80, frequencies=(1, 2, 4, 8),
                     paint_rate_init=math.log(2.), erase_rate_init=-math.log(.99))
 PAINTER_LEGACY_MARK = "检查点早于画图部分"   # 旧 BE 检查点读进带画图部分的模型时的报错前缀
+# B1：画图部分规格里的可选键 action_response 的取值（不在 = 关）。"on" = 响应态 S（带传播算子）；"noprop" = 对照 S⁰（去掉传播算子，
+# 原型的 c0 臂，量“动作经物理传播”这句话能不能写）
+ACTION_RESPONSES = ("on", "noprop")
+
+
+def action_response_feedforward(spec: dict, dynamic_dim: int) -> int:
+    """B1：Linear_S 多出 d·w 个参数，从画图部分每层前馈宽度里扣 Δf = floor(d·w / (L·(2w + 1)) + 1/2)（每层前馈每宽 1 有
+    2w + 1 个参数：linear1 的 w 个权重和 1 个偏置、linear2 的 w 个权重），返回扣后的前馈宽度。各档的总参数和不开时差在 0.1% 以内，
+    仍选中同一个 TF（tests/test_action_response.py 逐档核；tools/scale_table.py --action-response 出表）。"""
+    width, layers, feedforward = spec["width"], spec["layers"], spec["feedforward"]
+    cut = math.floor(dynamic_dim*width/(layers*(2*width+1))+.5)
+    if cut >= feedforward:
+        raise ValueError("the action response channel does not fit into the painter's feedforward width")
+    return feedforward-cut
 
 
 def _softplus_inverse(value: float) -> float:
@@ -254,15 +279,15 @@ def _softplus_inverse(value: float) -> float:
     return value+math.log(-math.expm1(-value))
 
 
-def painter_parameter_names(layers: int) -> list:
-    """PAINT：画图部分的参数名和注册顺序（runtime.training._parameters 锁定用）。"""
+def painter_parameter_names(layers: int, action_response: bool = False) -> list:
+    """PAINT：画图部分的参数名和注册顺序（runtime.training._parameters 锁定用）。B1：开着时 Linear_S 的权重在最后。"""
     names = ["read", "offset", "paint_rate", "erase_rate", "latent.weight", "latent.bias", "position.weight", "duration.weight"]
     for i in range(layers):
         names += [f"body.layers.{i}.{n}" for n in (
             "self_attn.in_proj_weight", "self_attn.in_proj_bias", "self_attn.out_proj.weight", "self_attn.out_proj.bias",
             "linear1.weight", "linear1.bias", "linear2.weight", "linear2.bias",
             "norm1.weight", "norm1.bias", "norm2.weight", "norm2.bias")]
-    return names+["head.weight", "head.bias"]
+    return names+["head.weight", "head.bias"]+(["response.weight"] if action_response else [])
 
 
 def position_features(coords: Tensor, frequencies: tuple) -> Tensor:
@@ -282,9 +307,12 @@ class Painter(nn.Module):
     （和 TF 基线同一种层：GELU、后归一化、无 dropout）在全部 token 上做自注意力得到；token 输入 =
     ZR + Linear([Y_τ, Y_τ − Y_0]) + Linear(坐标傅里叶特征) + Linear(τ)。不看动作：关于动作和未来的一切只经内部状态 Y_τ。
     head 和 c 零初始化，所以初始时 D = 0。两个门的速率（softplus 前的标量）也存在这里。
+    B1：spec 有 action_response 键时另建 Linear_S（d→w，不带偏置，PyTorch 默认初始化，建在最后：规格相同时前面各参数的初值不变；
+    正式协议同时削减前馈宽度，那时 linear1、linear2 的形状和初值都和关时不同），
+    token 输入多一项 Linear_S(response_scale·S_τ)（模块说明）；没有这个键时不建、forward 不收 response。
     """
 
-    def __init__(self, encoder_dim: int, dynamic_dim: int, spec: dict) -> None:
+    def __init__(self, encoder_dim: int, dynamic_dim: int, spec: dict, response_scale: float | None = None) -> None:
         super().__init__()
         width, self.frequencies = spec["width"], tuple(spec["frequencies"])
         read = torch.empty(encoder_dim, width, device="cpu", dtype=torch.float32)
@@ -302,18 +330,39 @@ class Painter(nn.Module):
         self.head = nn.Linear(width, width, device="cpu", dtype=torch.float32)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
+        # B1：动作响应通道（默认规格里没有这个键，不建任何东西；关就是不写这个键，不收 "off"，免得快照多出一个键）
+        self.action_response = "off"
+        if "action_response" not in spec:
+            if response_scale is not None:
+                raise ValueError("response_scale applies only with the action response channel")
+        else:
+            if spec["action_response"] not in ACTION_RESPONSES:
+                raise ValueError(f"painter action_response must be one of {ACTION_RESPONSES} (leave the key out to switch it off)")
+            self.action_response = spec["action_response"]
+            if type(response_scale) is not float or not math.isfinite(response_scale) or response_scale <= 0:
+                raise ValueError("the action response channel needs a finite positive float response_scale")
+            self.response_scale = response_scale
+            self.response = nn.Linear(dynamic_dim, width, bias=False, device="cpu", dtype=torch.float32)
 
     def gates(self, duration: Tensor) -> tuple:
         """(ρ_p, ρ_e) [B]，ρ(τ) = 1 − exp(−softplus(a)·τ)；duration 为 CPU float64 周期，结果是模型精度、模型设备。"""
         time = duration.to(device=self.read.device, dtype=self.read.dtype)
         return tuple(-torch.expm1(-functional.softplus(rate)*time) for rate in (self.paint_rate, self.erase_rate))
 
-    def forward(self, raw_z: Tensor, end: Tensor, start: Tensor, grid: GridSpec, duration: Tensor) -> Tensor:
-        """raw_z [B,N,E]、end/start = Y_τ/Y_0 [B,N,64]（模型 float32），grid 已知，duration CPU float64 [B]。返回 D [B,N,E]。"""
+    def forward(self, raw_z: Tensor, end: Tensor, start: Tensor, grid: GridSpec, duration: Tensor,
+                *, response: Tensor | None = None) -> Tensor:
+        """raw_z [B,N,E]、end/start = Y_τ/Y_0 [B,N,64]（模型 float32），grid 已知，duration CPU float64 [B]。返回 D [B,N,E]。
+        B1：开着时 response 是响应态的 token 场 S_τ [B,N,64]（必须给）；关时必须不给。"""
         coords = position_features(grid.coords, self.frequencies).to(raw_z)
         time = duration.to(raw_z)[:, None]
         tokens = (raw_z@self.read+self.latent(torch.cat((end, end-start), dim=-1))
                   +self.position(coords)[None]+self.duration(time)[:, None])
+        if self.action_response != "off":
+            if not isinstance(response, Tensor) or response.shape != end.shape:
+                raise ValueError("the action response channel needs the response field S_τ with the shape of Y_τ")
+            tokens = tokens+self.response(self.response_scale*response)
+        elif response is not None:
+            raise ValueError("this painter has no action response channel (response must be None)")
         return self.head(self.body(tokens))@self.read.transpose(0, 1)+self.offset
 
 
@@ -398,11 +447,19 @@ class POJEPA(nn.Module):
             self.p_in, self.p_out = read_in, read_out
         # PAINT：限放大结构固定带画图部分（模块说明）；在 p_in、p_out 之后构造，前面各参数的初值和以前的 BE 逐位相同
         self.painter = self.painter_spec = None
+        # B1：动作响应通道（模块说明），取画图部分规格里的 action_response 键；不在时 "off"
+        self.action_response = "off"
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off":
             self.painter_spec = dict(PAINTER_SPEC if painter_spec is None else painter_spec)
-            if set(self.painter_spec) != set(PAINTER_SPEC) or self.painter_spec["width"] % self.painter_spec["heads"]:
-                raise ValueError(f"painter_spec needs exactly the keys {sorted(PAINTER_SPEC)} and a width divisible by heads")
-            self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec)
+            if (set(self.painter_spec)-{"action_response"} != set(PAINTER_SPEC)
+                    or self.painter_spec["width"] % self.painter_spec["heads"]):
+                raise ValueError(f"painter_spec needs exactly the keys {sorted(PAINTER_SPEC)} (plus the optional action_response) "
+                                 "and a width divisible by heads")
+            scale = None
+            if "action_response" in self.painter_spec:
+                self.action_response = self.painter_spec["action_response"]
+                scale = 1./float(dynamics.config.action_path_budget)   # κ = 1/预算（默认 0.05 时 20）
+            self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec, scale)
         elif painter_spec is not None:
             raise ValueError("painter_spec applies only to the bounded-expansion structure (it carries the painter)")
         # METHOD 开关一（coarse_code.py 模块说明）：粗尺度损失的头 h 和固定粗码（μ、V、s 是 buffer，检查点读入时逐值核对）。
@@ -508,19 +565,33 @@ class POJEPA(nn.Module):
 
     def integrate_internal_continuation(
         self, query: QueryContext, current_coefficients: Tensor,
-        controls: ActionSegments, duration: Tensor,
+        controls: ActionSegments, duration: Tensor, *, response: Tensor | None = None,
     ) -> IntegrationResult:
         """内部诊断：C [B,K,64] 在既有 query 上继续积分，不重建完整 Phi。
 
         C 为模型 float32；控制已知，duration 为无梯度 CPU float64 [B] 非负
         周期。保持 query/梯度，不投影、求谱、Pool 或读出；不得跨优化步，也
         不能代替式15从 raw 预测重新构建的短支。
+        B1：动作响应通道开着时必须给响应态（接着上一段的终点响应态；从 query 起点开始时为 0），结果的 response 是接续后的响应态；
+        关着时必须不给。
         """
         self._validate_components()
         if not isinstance(query, QueryContext):
             raise TypeError("query must be a QueryContext")
+        if (response is None) != (self.action_response == "off"):
+            raise ValueError("the response state is required exactly when the action response channel is on")
         return self.dynamics.integrate_segments(current_coefficients, controls, query.dynamics,
-            duration=duration, config=self.integrator)
+            duration=duration, config=self.integrator, **self._response_arguments(response))
+
+    def _response_arguments(self, response: Tensor | None) -> dict:
+        """B1：integrate_segments 的响应态参数；关时为空（调用和以前相同）。"""
+        if self.action_response == "off":
+            return {}
+        return dict(response=response, response_propagation=self.action_response == "on")
+
+    def initial_response(self, query: QueryContext) -> Tensor | None:
+        """B1：一次新查询的响应态初值 S_0 = 0（和积分状态同形状，不带梯度）；关时 None。"""
+        return None if self.action_response == "off" else torch.zeros_like(query.initial_coefficients)
 
     def _predict_raw_with_trace(
         self, raw_z: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec,
@@ -534,19 +605,27 @@ class POJEPA(nn.Module):
         """
         query = self.prepare_query(raw_z, grid)
         integration = self.dynamics.integrate_segments(query.initial_coefficients, controls,
-            query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace)
+            query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace,
+            **self._response_arguments(self.initial_response(query)))
         synthesized = self.synthesize(integration.final, query)
-        raw = self.read_out(raw_z, self.synthesize(query.initial_coefficients, query), synthesized, query, duration) \
+        # B1：响应态的 token 场 S_τ = Ψ S[:K] + S[K:]（和状态同一种合成）；关时 None，下面的调用和以前相同
+        response = None if integration.response is None else self.synthesize(integration.response, query)
+        raw = self.read_out(raw_z, self.synthesize(query.initial_coefficients, query), synthesized, query, duration,
+                            **({} if response is None else dict(response=response))) \
             if self.readout == "residual" else self.project_out(synthesized, None if query.projection is None else query.projection[1])
-        return PredictionTrace(raw, query, integration, synthesized)
+        return PredictionTrace(raw, query, integration, synthesized, response)
 
-    def read_out(self, raw_z: Tensor, start: Tensor, end: Tensor, query: QueryContext, duration: Tensor) -> Tensor:
+    def read_out(self, raw_z: Tensor, start: Tensor, end: Tensor, query: QueryContext, duration: Tensor,
+                 *, response: Tensor | None = None) -> Tensor:
         """残差读出：Ẑ = Z + P_out(Y_τ) − P_out(Y_0)（偏置精确相消；Y_τ = Y_0 时差为 0），带画图部分时再加
         Π[ρ_p(τ)·D − ρ_e(τ)·Z]（模块说明）。raw_z [B,N,E] 是这一段的起点特征，start/end = Y_0/Y_τ [B,N,64]，
         query 是这一段的查询（W_out、U 取自它），duration 是 CPU float64 [B] 周期（从这一段起点算起）。
+        B1：动作响应通道开着时 response 是这一段的响应态 token 场 S_τ [B,N,64]（必须给）；关时必须不给。
         tools/segment_restart_check.py 的分段读出也走这里。"""
         if self.readout != "residual":
             raise ValueError("read_out is the residual readout")
+        if (response is None) != (self.action_response == "off"):
+            raise ValueError("read_out needs the response field S_τ exactly when the action response channel is on")
         # INV：互逆时两次读出用 prepare_query 里算好的同一个 W_out
         weight = None if query.projection is None else query.projection[1]
         raw = raw_z+(self.project_out(end, weight)-self.project_out(start, weight))
@@ -556,7 +635,8 @@ class POJEPA(nn.Module):
             raise ValueError("the painter readout needs the query's read-in basis U")
         _temporal_duration(duration, raw_z.shape[0])
         paint, erase = self.painter.gates(duration)
-        stroke = paint[:, None, None]*self.painter(raw_z, end, start, query.grid, duration)-erase[:, None, None]*raw_z
+        stroke = paint[:, None, None]*self.painter(raw_z, end, start, query.grid, duration,
+                                                   **({} if response is None else dict(response=response)))-erase[:, None, None]*raw_z
         u = query.readout_basis
         raw = raw+(stroke-(stroke@u)@u.transpose(0, 1))   # Π = I − UUᵀ：W_in Π = S Uᵀ(I − UUᵀ) = 0
         if not torch.isfinite(raw).all():
