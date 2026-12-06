@@ -284,7 +284,7 @@
     "tools/long_rollout.py": "e091cf3a67725b235db731c64d71da26f206ab0c9e30f7286d8c6b3a707012cc",
     "tools/main_table.py": "f7d68c472e5e5c7b3db10d8f45b6c4d3e3635a28bcbc674d6d5f612219cbe7da",
     "tools/make_addon_jobs.py": "591e2972f401aed4ded0f95d5fd1790a1b4c917d97f66fc5783617b353b3ed8b",
-    "tools/make_small_validation_jobs.py": "dd51c79f9ad9d1bc802f6ff7ce09b72dd3bb7d0ae1137244c8ab4411e1699100",
+    "tools/make_small_validation_jobs.py": "67445d2d1b3ca04d3d544b85d34f446eb9652946356337e57b0920eba4b75b1e",
     "tools/make_v7_jobs.py": "aea7de2b28c5010ee50637f07b6f06b628e673f1ac9ff30eafdda75e8d0b03a4",
     "tools/make_v8_jobs.py": "d51858b8ef11100d9b3ee641b497db79e5eca43b21f3a30630b41c3f7f6e2dfd",
     "tools/modal_spectrum.py": "0c3f4cf5d862695d9d677cd2744d3c50114e7504c8ff8e56aa0c14d6aa519d0a",

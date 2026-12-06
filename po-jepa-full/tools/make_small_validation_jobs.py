@@ -999,6 +999,7 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
         tag = "-".join(scenes)
         lines.append(f"# ===== S{tier}-ME summary (CPU, 1 command) =====")
         lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
+    return lines
 
 
 # ---------- 动作响应通道的训练臂（2026-12-06，B1；docs/segments/B1.md）----------
