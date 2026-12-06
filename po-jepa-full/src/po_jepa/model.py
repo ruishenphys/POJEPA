@@ -342,7 +342,8 @@ class POJEPA(nn.Module):
     """
 
     def __init__(self, projection: ProjectionConfig, spectrum: GraphSpectrum,
-                 dynamics: ModalDynamics, integrator: IntegratorConfig, *, painter_spec: dict | None = None) -> None:
+                 dynamics: ModalDynamics, integrator: IntegratorConfig, *, painter_spec: dict | None = None,
+                 coarse_code: dict | None = None) -> None:
         """构造 E→64 与 64→E 两层线性投影，新增 129E+64 个参数。
 
         SCALE：painter_spec 是画图部分的规格（只在 BE 下用）；None 时取 PAINTER_SPEC（22.8 万规模），规模档位由
@@ -404,6 +405,18 @@ class POJEPA(nn.Module):
             self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec)
         elif painter_spec is not None:
             raise ValueError("painter_spec applies only to the bounded-expansion structure (it carries the painter)")
+        # METHOD 开关一（coarse_code.py 模块说明）：粗尺度损失的头 h 和固定粗码（μ、V、s 是 buffer，检查点读入时逐值核对）。
+        # 只在给了 coarse_code 时建，而且建在所有别的参数之后：前面各参数的初值和关时逐位相同；关时没有这几个张量。
+        self.coarse_head = None
+        if coarse_code is not None:
+            if self.painter is None:
+                raise ValueError("the coarse state loss is configured only for the bounded-expansion main structure")
+            self.coarse_head = nn.Linear(self.dynamic_dim, coarse_code["dims"], device="cpu", dtype=torch.float32)
+            self.register_buffer("coarse_mean", coarse_code["mean"].to(device="cpu", dtype=torch.float32).clone())
+            self.register_buffer("coarse_basis", coarse_code["basis"].to(device="cpu", dtype=torch.float32).clone())
+            self.register_buffer("coarse_scale", coarse_code["scale"].to(device="cpu", dtype=torch.float32).clone())
+            if self.coarse_mean.shape != (self.encoder_dim,) or self.coarse_basis.shape != (self.encoder_dim, coarse_code["dims"]):
+                raise ValueError("the coarse code must match the encoder width")
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""
@@ -472,10 +485,19 @@ class POJEPA(nn.Module):
             # C3：R0 = P_perp X = X - Psi Psi^T X，接在 C0 后面；Y0 = Psi C0 + R0 = X
             initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, self.dynamic_dim)), dim=1)
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords,
-                                                    spectrum.complement_eigenvalue)
+                                                    spectrum.complement_eigenvalue, self.cutoff_eigenvalue(spectrum))
         else:
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
         return QueryContext(x, grid, spectrum, initial, context, projection, readout_basis)
+
+    def cutoff_eigenvalue(self, spectrum) -> Tensor | None:
+        """METHOD 开关四：截断处平滑收拢要的 λ_{K+1} [B]（模型副本 float32）；开关关着时 None。凡是用补空间建上下文的地方
+        （主预测、comparison.latent_flow 的固定图谱诊断）都从这里取，保证同一个谱给同一个 λ_{K+1}。
+        λ_{K+1} = λ_K + 截断处间隙（原生 CPU float64 诊断量；恰好重根时间隙为 0，λ_{K+1} 逐位等于 λ_K），再转模型副本。"""
+        if not self.dynamics.config.cutoff_taper > 0:
+            return None
+        gap = spectrum.diagnostics.cutoff_gap
+        return (spectrum.eigenvalues_cpu[:, -1]+gap).to(spectrum.complement_eigenvalue)
 
     def synthesize(self, state: Tensor, query: QueryContext) -> Tensor:
         """积分状态→token 场 [B,N,64]：现模型 Psi C；complement="shared" 时 Psi C + R（R 是状态的后 N 行）。"""

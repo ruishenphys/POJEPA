@@ -1,0 +1,13 @@
+# METHOD 开关三之二（2026-12-05，进步空间分析 §2.2、排查清单 N4）：同一参数档位里加宽动力学。
+# 只在 v7 协议、规模档位 1m 或 3m、环境变量 PO_JEPA_DYNAMICS_WIDTH（run.py --dynamics-width）是 wide 时读；不设或设 tier 时本文件不被读。
+# 这两档的动力学只有约 4.6 万参数（宽 64），画图部分占 87%–96%。wide 把动力学的五个内部宽度翻倍（潜在宽 dynamic_dim 不变，
+# 所以读入读出、画图部分读状态的那一层都不变），多出的约 4.2 万参数从画图部分的前馈宽度里扣，使总参数仍和本档的同规模 TF
+# （configs/train/scale.yaml 里同一个 TF，不另选）差在 1% 以内。参数数由 tools/scale_table.py --dynamics-width wide 从代码算出。
+schema_version: 1
+tiers:
+  1m:
+    dynamics: {condition_width: 128, query_dim: 64, spectral_bias_width: 64, spatial_bias_width: 64, action_hidden_width: 128}
+    painter_feedforward: 438
+  3m:
+    dynamics: {condition_width: 128, query_dim: 64, spectral_bias_width: 64, spatial_bias_width: 64, action_hidden_width: 128}
+    painter_feedforward: 748

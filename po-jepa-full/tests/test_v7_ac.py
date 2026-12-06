@@ -7,14 +7,14 @@ import torch
 from po_jepa import ac_baseline
 from po_jepa.baselines import TokenTransformer, TransformerSpec
 from po_jepa.geometry import regular_grid
-from po_jepa.losses import LossConfig
+from po_jepa.losses import LossConfig, loss_config_from_protocol
 from po_jepa.runtime import ac_training, checks
 from test_model import d12_controls
 
 
 def _loss():
     c = checks.load_protocol()["loss"]
-    return LossConfig(**{f.name: c[f.name] for f in fields(LossConfig)})
+    return loss_config_from_protocol(c)
 
 
 def test_tick_actions_time_average():

@@ -32,7 +32,7 @@ from po_jepa.baselines import TokenTransformer, TransformerSpec
 from po_jepa.fourier import FourierSpectrum, build_fixed_fourier
 from po_jepa.generic_consistency import spatial_predictions, temporal_predictions
 from po_jepa.koopman import KoopmanConfig, KoopmanPredictor, build_koopman, choose_modes, parameter_count
-from po_jepa.losses import (LossConfig, jepa_distance, spatial_consistency_loss, temporal_consistency_loss,
+from po_jepa.losses import (LossConfig, loss_config_from_protocol, jepa_distance, spatial_consistency_loss, temporal_consistency_loss,
                             temporal_phi_calls, time_consistency, weighted_total_loss)
 from po_jepa.losses import spatial_predictions as po_spatial_predictions
 from po_jepa.model import POJEPA
@@ -102,7 +102,7 @@ def build(condition, device):
     time_weight 换成补跑标定的 λ_r，space_weight 是协议的 λ_s（calibration.load_addon_weights 核过等于协议值）。"""
     _require(condition)
     config = check.load_protocol()
-    loss = LossConfig(**{f.name: config["loss"][f.name] for f in fields(LossConfig)})
+    loss = loss_config_from_protocol(config["loss"])
     if condition == "po_jepa_time_only":
         return check.build_full_model(config, device), replace(loss, space_weight=0.)
     if condition == "po_jepa_space_only":

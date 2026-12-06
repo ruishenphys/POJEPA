@@ -192,6 +192,12 @@ def variant_label(variant) -> str:
     label += f"-s{variant['scale']}" if variant.get("scale", "base") != "base" else ""   # SCALE：规模档位再接 -s1m、-s10m
     # SEG：分段真值监督再接 -st1
     label += f"-st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
+    # METHOD：四个方法开关再接 -ab0.2、-dwide、-ct0.05、-cs0.1、-pcstop（和 checks 的两个后缀同一顺序）
+    label += f"-ab{variant['action_budget']}" if variant.get("action_budget", "0.05") != "0.05" else ""
+    label += f"-d{variant['dynamics_width']}" if variant.get("dynamics_width", "tier") != "tier" else ""
+    label += f"-ct{variant['cutoff_taper']}" if variant.get("cutoff_taper", "0") != "0" else ""
+    label += f"-cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
+    label += f"-pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
     return label
 
 

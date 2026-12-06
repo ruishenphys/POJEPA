@@ -147,6 +147,33 @@ SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transform
 # LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
 # 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
 SCALE_REFERENCE_CONDITIONS = ("identity",)
+# METHOD（2026-12-05，进步空间分析 §4 第 7 项；Jerry 18:59 UTC 定：数据、步数、参数档位、评测都和对比模型一致时，方法自己加的
+# 损失或改动属于方法本身）：阶梯诊断出病因后能直接打开的四个方法开关，默认都关，关时变体 dict 里没有这些键，job.json、预登记、
+# 标定文件名、检查点、数值都和以前逐位相同。都只接主结构（BE 带画图部分）；docs/segments/METHOD.md 有推导和用法。
+#   一 粗尺度状态损失 coarse_state（λ_g = 0.1 / 1）：只改目标式、多一个 520 参数的头，λ 沿用同一变体的标定（不进标定文件名），
+#      汇总分组和结果目录接 ~cs<λ_g>；只给 po_jepa_full、po_jepa_no_consistency，标定类命令拒绝。要先跑 run.py coarse-code。
+#   二 一致性梯度不进画图部分 painter_consistency=stop：只改梯度路径，λ 沿用同一变体的标定（不进标定文件名），接 ~pcstop；
+#      只给 po_jepa_full，标定类命令拒绝。
+#   三 放宽动作通路预算 action_budget（0.2，默认 0.05）、同档加宽动力学 dynamics_width=wide（只在 1m、3m 档）：改模型前向，进标定
+#      文件名（~ab0.2、~dwide），要按新结构重新标定 λ；只给 po_jepa_full、po_jepa_no_consistency 和标定。
+#   四 截断处平滑收拢 cutoff_taper（δ_rel = 0.05，默认 0；2026-12-05 截断与动作通路替代方案报告第 1 部分）：改喂给 A 的特征值，
+#      改前向，进标定文件名（~ct0.05）；只给 po_jepa_full、po_jepa_no_consistency 和标定。
+COARSE_STATE_ENV = "PO_JEPA_COARSE_STATE"
+COARSE_STATES = ("0", "0.1", "1")
+PAINTER_CONSISTENCY_ENV = "PO_JEPA_PAINTER_CONSISTENCY"
+PAINTER_CONSISTENCIES = ("pass", "stop")
+ACTION_BUDGET_ENV = "PO_JEPA_ACTION_BUDGET"
+ACTION_BUDGETS = ("0.05", "0.2")
+DYNAMICS_WIDTH_ENV = "PO_JEPA_DYNAMICS_WIDTH"
+DYNAMICS_WIDTHS = ("tier", "wide")
+WIDE_DYNAMICS_TIERS = ("1m", "3m")
+CUTOFF_TAPER_ENV = "PO_JEPA_CUTOFF_TAPER"
+CUTOFF_TAPERS = ("0", "0.05")
+METHOD_CONDITIONS = dict(coarse_state=("po_jepa_full", "po_jepa_no_consistency"), painter_consistency=("po_jepa_full",),
+                         action_budget=("po_jepa_full", "po_jepa_no_consistency"),
+                         dynamics_width=("po_jepa_full", "po_jepa_no_consistency"),
+                         cutoff_taper=("po_jepa_full", "po_jepa_no_consistency"))
+METHOD_CALIBRATED = ("action_budget", "dynamics_width", "cutoff_taper")   # 改前向的三个：标定类命令要按新结构重新标定，所以放行
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -234,9 +261,36 @@ def v7_variant() -> dict:
             raise ValueError(f"{SCALE_ENV}={scale} is configured only for the main structure: {BOUNDED_EXPANSION_ENV}=be, "
                              f"{READOUT_INVERSE_ENV}=b, {MODES_ENV}=16, {COMPLEMENT_ENV}=shared")
         variant["scale"] = scale
+    # METHOD：四个方法开关，只在不是默认值时进 dict；都只接主结构（BE 带画图部分）
+    coarse = os.environ.get(COARSE_STATE_ENV, "0")
+    painter = os.environ.get(PAINTER_CONSISTENCY_ENV, "pass")
+    budget = os.environ.get(ACTION_BUDGET_ENV, "0.05")
+    width = os.environ.get(DYNAMICS_WIDTH_ENV, "tier")
+    taper = os.environ.get(CUTOFF_TAPER_ENV, "0")
+    for env, value, allowed in ((COARSE_STATE_ENV, coarse, COARSE_STATES), (PAINTER_CONSISTENCY_ENV, painter, PAINTER_CONSISTENCIES),
+                                (ACTION_BUDGET_ENV, budget, ACTION_BUDGETS), (DYNAMICS_WIDTH_ENV, width, DYNAMICS_WIDTHS),
+                                (CUTOFF_TAPER_ENV, taper, CUTOFF_TAPERS)):
+        if value not in allowed:
+            raise ValueError(f"{env} must be one of {allowed}")
+    if (coarse, painter, budget, taper) != ("0", "pass", "0.05", "0") and bounded != "be":
+        raise ValueError(f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{CUTOFF_TAPER_ENV} are configured only for "
+                         f"the main structure with the painter ({BOUNDED_EXPANSION_ENV}=be)")
+    if width != "tier" and scale not in WIDE_DYNAMICS_TIERS:
+        raise ValueError(f"{DYNAMICS_WIDTH_ENV}=wide is configured only for the scale tiers {WIDE_DYNAMICS_TIERS} ({SCALE_ENV})")
+    if coarse != "0":
+        variant["coarse_state"] = coarse
+    if painter != "pass":
+        variant["painter_consistency"] = painter
+    if budget != "0.05":
+        variant["action_budget"] = budget
+    if width != "tier":
+        variant["dynamics_width"] = width
+    if taper != "0":
+        variant["cutoff_taper"] = taper
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
-                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV} "
+                         f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
+                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -252,7 +306,33 @@ def variant_suffix(variant: dict) -> str:
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
+    return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
+            +method_forward_suffix(variant))
+
+def method_forward_suffix(variant: dict) -> str:
+    """METHOD 开关三、四：改前向的三个开关的后缀（标定文件名、汇总分组同一写法），接在档位后面：~ab0.2、~dwide、~ct0.05，默认为空。"""
+    return ((f"~ab{variant['action_budget']}" if variant.get("action_budget", "0.05") != "0.05" else "")
+            +(f"~d{variant['dynamics_width']}" if variant.get("dynamics_width", "tier") != "tier" else "")
+            +(f"~ct{variant['cutoff_taper']}" if variant.get("cutoff_taper", "0") != "0" else ""))
+
+def method_objective_suffix(variant: dict) -> str:
+    """METHOD 开关一、二：只改目标式或梯度路径的两个开关的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~cs0.1、~pcstop。"""
+    return ((f"~cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else "")
+            +(f"~pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""))
+
+def require_method_allowed(condition: str | None, what: str = "") -> None:
+    """METHOD：开着某个方法开关时只有它的 METHOD_CONDITIONS 能建模型（TF、只有画图部分等不受影响的条件拒绝，免得结果写进名不副实的
+    目录）；condition=None（标定类命令）只对改前向的三个（METHOD_CALIBRATED）放行，另两个沿用同一变体的标定，拒绝。"""
+    variant = v7_variant()
+    for key, allowed in METHOD_CONDITIONS.items():
+        if key not in variant:
+            continue
+        if condition is None and key in METHOD_CALIBRATED:
+            continue
+        if condition not in allowed:
+            target = f"条件 {condition}" if condition else (what or "这个命令")
+            raise ValueError(f"方法开关 {key}={variant[key]} 下不能用于{target}：只用于 {', '.join(allowed)}"
+                             +("" if key in METHOD_CALIBRATED else "；标定类命令不收（λ 沿用同一变体不开这个开关时的标定）"))
 
 def scale_suffix(variant: dict) -> str:
     """SCALE：规模档位的后缀（标定文件名、汇总分组同一写法）：~s1m、~s3m、~s10m、~s30m，默认 base 为空。"""
@@ -339,6 +419,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_segment_truth_allowed(condition, what)
     require_bounded_expansion_allowed(condition)
     require_scale_allowed(condition)
+    require_method_allowed(condition, what)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -437,6 +518,20 @@ def load_protocol() -> dict:
                     raise ValueError("the scale tiers are configured for encoder_dim 1408")
                 merged = _merge_v4(merged, dict(model=dict(projection=dict(dynamic_dim=tier["dynamics"]["dynamic_dim"]),
                                                            dynamics=dict(tier["dynamics"]), painter=dict(tier["painter"]))))
+            # METHOD：四个方法开关（默认都不在 variant 里，协议逐键不变）
+            if "coarse_state" in variant:
+                merged = _merge_v4(merged, dict(loss=dict(coarse_state_weight=float(variant["coarse_state"])),
+                                                model=dict(coarse_code_file=_root_relative(coarse_code_path()))))
+            if "painter_consistency" in variant:
+                merged = _merge_v4(merged, dict(loss=dict(painter_consistency=variant["painter_consistency"])))
+            if "action_budget" in variant:
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(action_path_budget=float(variant["action_budget"])))))
+            if "dynamics_width" in variant:
+                wide = wide_dynamics_tier(variant["scale"])
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(wide["dynamics"]),
+                                                           painter=dict(feedforward=wide["painter_feedforward"]))))
+            if "cutoff_taper" in variant:
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(cutoff_taper=float(variant["cutoff_taper"])))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -495,10 +590,36 @@ def build_full_model(config: dict, device: torch.device) -> POJEPA:
     m = config["model"]
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(config["training"]["initial_model_seed"])
+        # METHOD 开关一：粗码是拟合好的固定量，从文件读（不耗随机数）；头建在最后，前面各参数的初值和关时逐位相同
+        coarse = None
+        if "coarse_code_file" in m:
+            from po_jepa.coarse_code import read_coarse_code
+            coarse = read_coarse_code(ROOT/m["coarse_code_file"])
         model = POJEPA(ProjectionConfig(**m["projection"]), GraphSpectrum(GraphConfig(**m["graph"])),
             ModalDynamics(DynamicsConfig(**m["dynamics"])), IntegratorConfig(**m["integrator"]),
-            painter_spec=_painter_spec(m.get("painter")))
+            painter_spec=_painter_spec(m.get("painter")), **({} if coarse is None else dict(coarse_code=coarse)))
     return model.to(device)
+
+def _root_relative(path: Path) -> str:
+    """代码根下的文件写相对路径（协议、预登记里不带机器路径）；根外（只有测试）写绝对路径，ROOT/绝对路径 仍是它本身。"""
+    return path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+
+def coarse_code_path() -> Path:
+    """METHOD 开关一：本数据集的粗码文件（configs/coarse/<标定标签>.json，和 σ_z 一样每个数据集一份，和步数、种子、变体无关）。"""
+    return ROOT/"configs/coarse"/f"{datasets.active().calibration_tag}.json"
+
+def wide_dynamics_tier(scale: str) -> dict:
+    """METHOD 开关三之二：configs/train/scale_wide_dynamics.yaml 里本档的五个动力学宽度和画图部分前馈宽度。"""
+    from po_jepa.dynamics import WIDTH_FIELDS
+    config = yaml.safe_load((ROOT/"configs/train/scale_wide_dynamics.yaml").read_text(encoding="utf-8"))
+    if config.get("schema_version") != 1 or set(config.get("tiers", {})) != set(WIDE_DYNAMICS_TIERS):
+        raise ValueError("configs/train/scale_wide_dynamics.yaml must list exactly the tiers " + ", ".join(WIDE_DYNAMICS_TIERS))
+    tier = config["tiers"][scale]
+    if (set(tier) != {"dynamics", "painter_feedforward"} or set(tier["dynamics"]) != set(WIDTH_FIELDS)-{"dynamic_dim"}
+            or any(type(v) is not int or v <= 0 for v in (*tier["dynamics"].values(), tier["painter_feedforward"]))):
+        raise ValueError(f"configs/train/scale_wide_dynamics.yaml tier {scale} must give the five inner dynamics widths "
+                         "(not dynamic_dim) and painter_feedforward as positive integers")
+    return tier
 
 def _painter_spec(tier_painter: dict | None) -> dict | None:
     """SCALE：档位的画图部分规格（宽、层、头、前馈）接在 PAINTER_SPEC 的频率和门初值上；没有档位时 None（POJEPA 用 PAINTER_SPEC）。"""

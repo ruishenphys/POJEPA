@@ -36,7 +36,8 @@ from po_jepa.runtime import cache, training
 PO_GRADIENT_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only",
                           "fixed_fourier")
 # 参数名前缀 → 组名；顺序就是记录里的顺序。不属于任何前缀的参数报错（新加参数时要先定归属）。
-GROUPS = (("dynamics", "dynamics."), ("read_in", "p_in."), ("painter", "painter."), ("readout", "p_out."))
+GROUPS = (("dynamics", "dynamics."), ("read_in", "p_in."), ("painter", "painter."), ("readout", "p_out."),
+          ("coarse_head", "coarse_head."))   # METHOD 开关一的粗尺度头（关时没有这组参数，记录里也没有这一组）
 TERMS = ("jepa", "time", "space")
 # 相对间隙低于这个值的样本单独计数（Codex 审核核实时用的门槛：真实特征上最小 2.3e-3）；只是描述性标记。
 GAP_FLAG = 1e-3
@@ -211,7 +212,16 @@ def consistency_record(condition, model, batch, loss_config, completed, *, inter
     record = share_record(norms, loss_config, completed)
     scale = record["warmup_scale"]
     coefficients = dict(jepa=1., time=float(loss_config.time_weight)*scale, space=float(loss_config.space_weight)*scale)
-    record["groups"] = gradient_groups(names, gradients, coefficients)
+    if getattr(loss_config, "painter_consistency", "pass") == "stop":
+        # METHOD 开关二（Codex METHOD1b P2）：实际训练里画图部分不拿两项一致性的梯度。groups 记应用这条路由后的有效梯度
+        # （画图部分参数的 time、space 梯度置零），groups_objective 另记三项目标的原始梯度；上面的 share 仍是原始目标梯度的范数
+        record["gradient_routing"] = "painter_consistency_stop"
+        record["groups_objective"] = gradient_groups(names, gradients, coefficients)
+        effective = {k: tuple(None if k != "jepa" and name.startswith("painter.") else g for name, g in zip(names, grads))
+                     for k, grads in gradients.items()}
+        record["groups"] = gradient_groups(names, effective, coefficients)
+    else:
+        record["groups"] = gradient_groups(names, gradients, coefficients)
     return record
 
 

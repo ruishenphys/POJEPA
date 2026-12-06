@@ -74,7 +74,7 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
                training_run=str(training_run) if training_run else None)
     job = with_variant(job)
     cache._write_json(output/"job.json", job)
-    loss = comparison.LossConfig(**{f.name: config["loss"][f.name] for f in fields(comparison.LossConfig)})
+    loss = comparison.loss_config_from_protocol(config["loss"])
     selected, initial_hash, train_report, root = None, None, None, None
 
     if condition == "identity":

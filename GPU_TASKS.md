@@ -1081,6 +1081,13 @@ Decided 2026-12-05 (AUDIT1 #9). Full instructions: runbook §10 ([`po-jepa-full/
 - `po_jepa_full` with one more loss term, `w(s)·β·L_JEPA(end of the segmented chain, truth)`; every other switch as in the tier's ladder line. First at tier `1m`: β = 0.5, 1, 2 on `van_der_pol` and `double_well` (6 trainings); later, at the final candidate tier, β = 1 only (`--betas 1`).
 - β does not change the model or the calibration file name, so the lines read the tier's ladder calibration: run them on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-segment-truth --scales <tier> --scenes <scene> > jobs-segment-truth-<tier>.txt` and `run_jobs.py` on it. Results go to their own folders (`…-s<tier>-st<β>`). Then evaluation-only lines score the supervised segmented chain on the test windows for the ladder's `po_jepa_full` and each β, and the last line pairs everything with the ladder's `po_jepa_full` after checking that only β differs.
 
+## 8r. G24: method switches (`scale-method` job file, trains; only when Jerry sends one)
+
+Decided 2026-12-05 (headroom analysis §4 item 7). Full instructions: runbook §11 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
+
+- `po_jepa_full` with one of four switches of our own method (coarse-scale state loss, consistency not updating the painter, relaxed action budget or wider dynamics, cutoff taper); every other switch as in the tier's ladder line, same Transformer for comparison.
+- Run on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-method --method <method> --scales <tier> --scenes <scene> > jobs-method-<method>-<tier>.txt` and `run_jobs.py` on it. Switches that change the forward pass recalibrate first; results go to their own folders.
+
 ## 9. What to send back
 
 Use the de-duplicating pack tool `tools/pack_results.py` (only the Python standard library; `.pt` weights are skipped by default), not zip. Run it in `$WORK`. Every path you list must exist; drop the ones that have not been produced yet. The last two lines must be `verified N files: …` and `wrote ….pack.sqlite: … MB`. Send the `.pack.sqlite` files to Jerry as they are.

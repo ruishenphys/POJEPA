@@ -29,9 +29,13 @@ LOSS_NAMES = {"jepa", "time", "space", "weighted_time", "weighted_space", "total
 # SEG：分段真值监督打开（LossConfig.segment_truth_weight > 0）时每步日志多这两格：L_seg 和 w(s)·β·L_seg（已计入 total）
 SEGMENT_LOSS_NAMES = {"segment_jepa", "weighted_segment"}
 
+# METHOD 开关一：粗尺度状态损失打开（LossConfig.coarse_state_weight > 0）时多这两格：L_c 和 λ_g·L_c（已计入 total）
+COARSE_LOSS_NAMES = {"coarse_state", "weighted_coarse"}
+
 def loss_names(config) -> set:
-    """一次更新的日志键：默认六格；分段真值监督打开时再加 SEGMENT_LOSS_NAMES。"""
-    return LOSS_NAMES | SEGMENT_LOSS_NAMES if getattr(config, "segment_truth_weight", 0.) > 0 else LOSS_NAMES
+    """一次更新的日志键：默认六格；分段真值监督打开时再加 SEGMENT_LOSS_NAMES，粗尺度状态损失打开时再加 COARSE_LOSS_NAMES。"""
+    names = LOSS_NAMES | SEGMENT_LOSS_NAMES if getattr(config, "segment_truth_weight", 0.) > 0 else LOSS_NAMES
+    return names | COARSE_LOSS_NAMES if getattr(config, "coarse_state_weight", 0.) > 0 else names
 
 def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
     """CPU generator2703 逐行抽轨迹→起点→时长，不消耗模型全局 RNG。

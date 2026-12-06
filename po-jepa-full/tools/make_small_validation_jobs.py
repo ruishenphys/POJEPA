@@ -64,6 +64,9 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 分段真值监督的训练臂（AUDIT1 #9，Jerry 2026-12-05 定；GPU_TASKS.md §8q）：同档阶梯的 po_jepa_full 加分段真值项，
       # 小档默认 β = 0.5、1、2 × VdP、DW，种子 1703；最终候选档位写 --betas 1。读同档阶梯的标定、结果根另起（-st<β>），
       # 要在跑过这一档阶梯的那台机器上跑；最后 tools/segment_truth_compare.py 和阶梯的 full（β = 0）配对比较。
+  python tools/make_small_validation_jobs.py --stage scale-method --method coarse0.1 --scales 1m > jobs-method-coarse0.1-1m.txt
+      # 方法开关的训练臂（METHOD，docs/segments/METHOD.md）：--method 是 coarse0.1、coarse1、painterstop、budget0.2、widedyn（只 1m、3m）、
+      # taper0.05 里的一个，每次只开一个；同档阶梯的 po_jepa_full 加这个开关，VdP、DW 各一条。改前向的三个先重新标定。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -930,6 +933,72 @@ def scale_segment_truth_compare_root(tier) -> str:
     return f"{scale_root(tier)}-st-compare"
 
 
+# ---------- 方法开关的训练臂（2026-12-05，METHOD；docs/segments/METHOD.md，SCALE_LADDER_RUNBOOK.md §11）----------
+# 进步空间分析 §4 第 7 项：阶梯诊断出病因后能直接打开的四个方法开关，每次只开一个（时间只够一轮方法改动）。每条行和同档阶梯的
+# po_jepa_full 逐字相同，只多一个开关和换 --output；同一个 TF（阶梯里那条）。粗尺度损失、一致性梯度不进画图部分只改目标式，读同档
+# 阶梯的标定；放宽动作预算、加宽动力学、截断处平滑收拢改前向，先按新结构重新标定（每个场景一条）。粗尺度损失先在每个场景拟合一次粗码（CPU）。
+SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_full", methods={
+    "coarse0.1": ("--coarse-state 0.1", "-cs0.1", False, True), "coarse1": ("--coarse-state 1", "-cs1", False, True),
+    "painterstop": ("--painter-consistency stop", "-pcstop", False, False),
+    "budget0.2": ("--action-budget 0.2", "-ab0.2", True, False), "widedyn": ("--dynamics-width wide", "-dwide", True, False),
+    "taper0.05": ("--cutoff-taper 0.05", "-ct0.05", True, False)})
+WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
+# Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
+# 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）
+METHOD_DEFAULT_FLAGS = (("--coarse-state", "0"), ("--painter-consistency", "pass"), ("--action-budget", "0.05"),
+                        ("--dynamics-width", "tier"), ("--cutoff-taper", "0"))
+
+
+def scale_method_root(tier, method) -> str:
+    """结果根：阶梯的根接方法开关的标签（和 summarize_small_validation.variant_label 同一写法），如 ...-s1m-cs0.1。"""
+    return scale_root(tier)+SCALE_METHOD["methods"][method][1]
+
+
+def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
+    """方法开关臂：S<档>-M0 拟合粗码（只有粗尺度损失，CPU）或 S<档>-MC 重新标定（只有改前向的三个），S<档>-M 训练加评测
+    （po_jepa_full），S<档>-ME 汇总。前提：这一档的阶梯（标定、full、TF）已在本机跑完。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if method not in SCALE_METHOD["methods"]:
+        raise ValueError(f"--stage scale-method 要写 --method（{', '.join(SCALE_METHOD['methods'])} 里的一个）")
+    allowed = WIDE_DYNAMICS_TIERS if method == "widedyn" else SCALE_TIERS
+    if not tiers or not set(tiers) <= set(allowed) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-method --method {method} 的 --scales 只能是不重复的 {', '.join(allowed)}")
+    if not scenes or not set(scenes) <= set(SCALE_SCENES) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-method 的 --scenes 只能是不重复的 {', '.join(SCALE_SCENES)}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    flag, _, calibrate, coarse = SCALE_METHOD["methods"][method]
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_METHOD["condition"]
+    lines = [f"# Scale ladder, method switch {method} ({flag}; docs/segments/METHOD.md, decided 2026-12-05): tiers {', '.join(tiers)}; "
+             f"scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. "
+             f"{c} with this one switch; everything else as in the tier's ladder line, compared with the tier's ladder Transformer.",
+             "# Run on the machine that ran this tier of the scale ladder for these scenes, after its trainings finished. "
+             + ("This switch changes the forward pass: it recalibrates lambda on its own (own calibration file name)."
+                if calibrate else "This switch reads the tier's calibration file (it is not part of its name)."),
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    if coarse:
+        lines.append(f"# ===== S-M0 coarse code (CPU, {len(scenes)} commands, once per scene for every tier): fits the fixed coarse "
+                     "code of the coarse state loss on the training split; writes configs/coarse/<scene>-2000.json =====")
+        lines += [f"python tools/fit_coarse_code.py --system {sc} --trajectories {n} --features-root {feats(sc, n)}" for sc in scenes]
+    for tier in tiers:
+        chosen = flag.split()[0]
+        pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS if name != chosen)
+        root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag} {pins}"
+        if calibrate:
+            lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, lambda_t, lambda_s for the switched structure =====")
+            lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
+                      f"--device cuda:0 --output {root}/calibrate/{sc}" for sc in scenes]
+        jobs = [(sc, seed) for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-M training + evaluation (GPU, {len(jobs)} independent commands: {c} {flag}) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-ME summary (CPU, 1 command) =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -1083,7 +1152,14 @@ def beyond_lines():
 
 def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
               scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None,
-              betas=None):
+              betas=None, method=None):
+    if stage != "scale-method" and method is not None:
+        raise ValueError("--method 只用于 --stage scale-method")
+    if stage == "scale-method":
+        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-method 只收而且必须给 --scales、--method，另可给 --scenes、--seeds")
+        return scale_method_lines(scales, scenes or SCALE_METHOD["scenes"], seeds or (SEED,), method)
     if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth")) != (scales is not None):
         raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth，而且这五个阶段必须给"
                          "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
@@ -1157,7 +1233,8 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth"), required=True)
+                                        "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method"), required=True)
+    p.add_argument("--method", choices=tuple(SCALE_METHOD["methods"]), help="scale-method 必须给：打开哪一个方法开关（docs/segments/METHOD.md）")
     p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
@@ -1190,7 +1267,7 @@ def main(argv=None):
                           conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
                           reuse_calibration=a.reuse_calibration,
                           supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales),
-                          betas=split(a.betas))
+                          betas=split(a.betas), method=a.method)
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

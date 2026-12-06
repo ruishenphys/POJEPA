@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from po_jepa.losses import LossConfig, jepa_distance
+from po_jepa.losses import LossConfig, jepa_distance, loss_config_from_protocol
 from po_jepa.painter_only import (CONDITION, PainterOnlyPredictor, PainterOnlySpec, build_painter_only, parameter_count,
                                   spec_from_painter)
 
@@ -42,7 +42,7 @@ def spec_for_current_tier() -> PainterOnlySpec:
 def build(device):
     """comparison.build_condition 的 painter_only 分支：返回 (model, loss)，两个一致性权重为 0。"""
     config = check.load_protocol()
-    loss = LossConfig(**{f.name: config["loss"][f.name] for f in fields(LossConfig)})
+    loss = loss_config_from_protocol(config["loss"])
     model = build_painter_only(spec_for_current_tier(), check.model_seed(), device)
     return model, replace(loss, time_weight=0., space_weight=0.)
 

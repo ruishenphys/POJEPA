@@ -114,7 +114,7 @@ def train_conditions(features,output,device,resume_from=None):
             validation_interval=checks.load_protocol()['validation']['interval_updates'],
             **({'resume_from':source} if source is not None and source.exists() else {}))
         del model,optimizer
-    loss=comparison.LossConfig(**{f.name:checks.load_protocol()['loss'][f.name] for f in fields(comparison.LossConfig)})
+    loss=comparison.loss_config_from_protocol(checks.load_protocol()['loss'])
     identity=comparison.identity_reference(features,output/'identity',device,loss,registration)
     table=comparison.comparison_table(reports,identity,registration)
     cache._write_json(output/'initial-models.json',initial)
