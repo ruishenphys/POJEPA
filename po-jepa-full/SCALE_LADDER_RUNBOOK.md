@@ -121,6 +121,8 @@ python tools/run_jobs.py jobs-scale-10m.txt --gpus 0,1 --only S10m-C,S10m-C2   #
 
 A failure in a `-C` or `-C2` section stops that file: send its log (`$WORK/logs-addon/jobs-scale-<tier>/`) before going on.
 
+The `-C2` check of clones at `95ccb7c` (and any commit before the fix of 2026-12-06) always stops after a few seconds with `resource check requires exactly 100 updates of four windows`: it still expected the 4 windows per update of the old schedules, the 20,000-update schedule uses 32. Those clones skip `-C2` as the note of 2026-12-06 says (calibrations stay valid; step 5 with `--only S<tier>-D,S<tier>-E`). Job files made from a commit with the fix run the check with the schedule's 32 windows per update.
+
 **Speed test** (one per tier this machine runs; ~20–60 minutes each *(est.)*). It starts copies of the tier's `double_well` `po_jepa_full` training in a scratch folder: first 1 copy per card, then N copies per card, stops each group at a fixed update, and compares speed and bit-identity. Nothing outside the scratch folder is written.
 
 ```bash
