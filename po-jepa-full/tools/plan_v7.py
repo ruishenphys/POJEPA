@@ -239,7 +239,9 @@ def _job_env(job_dir):
                       PO_JEPA_PAINTER_CONSISTENCY=variant.get("painter_consistency", "pass"),
                       PO_JEPA_ACTION_BUDGET=variant.get("action_budget", "0.05"),
                       PO_JEPA_DYNAMICS_WIDTH=variant.get("dynamics_width", "tier"),
-                      PO_JEPA_CUTOFF_TAPER=variant.get("cutoff_taper", "0"))
+                      PO_JEPA_CUTOFF_TAPER=variant.get("cutoff_taper", "0"),
+                      # B1：动作响应通道（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_ACTION_RESPONSE=variant.get("action_response", "off"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

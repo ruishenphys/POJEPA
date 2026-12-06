@@ -16,6 +16,15 @@ against the real future in the main metric:
                                                                                    with end = start; only τ is left)
   painter_only    Z + Π[ρ_p D(Z, Y_τ, Y_τ − Y_0) − ρ_e Z]                          (the linear latent term dropped)
 
+With the action response channel (B1, 2026-12-06, docs/segments/B1.md) the painter also reads κ·S_τ, the linear response
+of the physics part to the actions (D(Z, Y_τ, Y_τ − Y_0, S_τ)). It comes out of the same integration as Y_τ, so wherever the
+state is frozen (painter_frozen, no_dynamics: Y_τ := Y_0) S_τ := S_0 = 0 as well, and one more variant is reported:
+
+  no_response     Z + W_out(Y_τ − Y_0) + Π[ρ_p D(Z, Y_τ, Y_τ − Y_0, S_τ := 0) − ρ_e Z]   (only for B1 models)
+
+gain:full − gain:no_response is what the response channel carries on top of the state (together with action_check's
+"zero the actions" it splits the action effect into the linear physics response and the rest; values are not additive).
+
 Read: gain:full − gain:no_dynamics is what the integrated state is worth in the metric; gain:full − gain:painter_frozen
 the part that goes through the painter; gain:latent_only the part that the linear latent readout carries on its own
 (audit N2 measured about 1% of the gain for the projection on that subspace with the old BE read-in basis). The variants
@@ -55,6 +64,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = ("full", "latent_only", "painter_frozen", "no_dynamics", "painter_only")
 ABLATED = VARIANTS[1:]
+RESPONSE_VARIANT = "no_response"     # B1：只有开着动作响应通道的模型才有这一行（S_τ := 0，其余照旧）
 FULL_TOLERANCE = 1e-6         # |error:full − d(model(), Z*)| (same forward, same readout call)
 
 
@@ -85,13 +95,24 @@ def variant_predictions(model, window, controls):
     end = trace.synthesized
     weight = None if query.projection is None else query.projection[1]
     latent = model.project_out(end, weight)-model.project_out(start, weight)
-    static = model.read_out(raw, start, start, query, duration)          # Z + 0 + Π[ρ_p D(Z, Y_0, 0) − ρ_e Z]
-    full = model.read_out(raw, start, end, query, duration)              # the model's own readout
+    # B1：开着动作响应通道时 read_out 要响应态 S_τ（trace.response）；状态冻结（Y_τ := Y_0）时 S_τ := S_0 = 0；关时不传
+    response = trace.response
+    moving = {} if response is None else dict(response=response)
+    frozen = {} if response is None else dict(response=torch.zeros_like(response))
+    static = model.read_out(raw, start, start, query, duration, **frozen)    # Z + 0 + Π[ρ_p D(Z, Y_0, 0) − ρ_e Z]
+    full = model.read_out(raw, start, end, query, duration, **moving)        # the model's own readout
     if not torch.equal(full, trace.raw_prediction):
         raise RuntimeError("read_out on the trace differs from the trace's own prediction")
     out = dict(full=full, latent_only=raw+latent, painter_frozen=static+latent, no_dynamics=static,
                painter_only=full-latent)
+    if response is not None:
+        out[RESPONSE_VARIANT] = model.read_out(raw, start, end, query, duration, **frozen)   # S_τ := 0，状态照旧
     return out, model(raw, controls, duration, grid)
+
+
+def variant_names(rows) -> tuple:
+    """这批窗口里有的读法：五个共有的，B1 模型另有 no_response（每个窗口都一样，取第一个）。"""
+    return VARIANTS+((RESPONSE_VARIANT,) if rows and f"error:{RESPONSE_VARIANT}" in rows[0]["values"] else ())
 
 
 def window_values(model, config, window, controls):
@@ -115,11 +136,12 @@ def summarize(rows) -> dict:
     identity = float(np.mean([x["identity"] for x in v]))
     out = dict(windows=len(rows), trajectories=len(set(clusters)), identity=identity)
     gain = {}
-    for name in VARIANTS:
+    names = variant_names(rows)
+    for name in names:
         error = float(np.mean([x[f"error:{name}"] for x in v]))
         out[f"error:{name}"] = error
         gain[name] = out[f"gain:{name}"] = None if identity == 0 else 1-error/identity
-    for name in ABLATED:
+    for name in names[1:]:
         diffs = [x[f"error:{name}"]-x["error:full"] for x in v]
         out[f"delta:{name}"] = float(np.mean(diffs))
         out[f"delta_se:{name}"] = act.cluster_se(diffs, clusters)
@@ -164,11 +186,13 @@ def require_painter(model, condition):
 
 def table(groups) -> str:
     f = lambda x: "-" if x is None else f"{x:.4g}"
-    lines = ["T  windows  identity  " + "  ".join(f"gain:{v}" for v in VARIANTS) + "   value(no_dynamics, painter_frozen, latent_only)"]
+    names = VARIANTS+((RESPONSE_VARIANT,) if f"gain:{RESPONSE_VARIANT}" in groups["overall"] else ())   # B1
+    valued = ("no_dynamics", "painter_frozen", "latent_only")+names[len(VARIANTS):]
+    lines = ["T  windows  identity  " + "  ".join(f"gain:{v}" for v in names) + f"   value({', '.join(valued)})"]
     for t, s in [*groups["by_duration"].items(), ("all", groups["overall"])]:
         if s:
-            lines.append(f"{t:>3} {s['windows']:>7}  {f(s['identity'])}  " + "  ".join(f(s[f"gain:{v}"]) for v in VARIANTS)
-                         + f"   {f(s['value:no_dynamics'])}, {f(s['value:painter_frozen'])}, {f(s['value:latent_only'])}")
+            lines.append(f"{t:>3} {s['windows']:>7}  {f(s['identity'])}  " + "  ".join(f(s[f"gain:{v}"]) for v in names)
+                         + "   " + ", ".join(f(s[f"value:{v}"]) for v in valued))
     return "\n".join(lines)
 
 
@@ -204,7 +228,11 @@ def cmd_run(a, job_dir, job):
                       "latent_only": "Z + W_out(Y_tau - Y_0)",
                       "painter_frozen": "Z + W_out(Y_tau - Y_0) + Pi[rho_p D(Z, Y_0, 0) - rho_e Z]",
                       "no_dynamics": "Z + Pi[rho_p D(Z, Y_0, 0) - rho_e Z]",
-                      "painter_only": "Z + Pi[rho_p D(Z, Y_tau, Y_tau - Y_0) - rho_e Z]"},
+                      "painter_only": "Z + Pi[rho_p D(Z, Y_tau, Y_tau - Y_0) - rho_e Z]",
+                      # B1：开着动作响应通道时 D 还读 S_tau；状态冻结的两行里 S_tau := 0；多一行 no_response
+                      **({} if getattr(model, "action_response", "off") == "off" else {
+                          "action_response": f"{model.action_response}: D also reads kappa*S_tau; S_tau := 0 where the state is frozen",
+                          RESPONSE_VARIANT: "Z + W_out(Y_tau - Y_0) + Pi[rho_p D(Z, Y_tau, Y_tau - Y_0, S_tau := 0) - rho_e Z]"})},
                       distance="comparison.jepa_distance", gain="1 - mean error / mean identity",
                       delta="mean(error:<v> - error:full), se clustered by trajectory", value="gain:full - gain:<v>",
                       note="attribution of this model's score; the ablated readouts were never trained"),

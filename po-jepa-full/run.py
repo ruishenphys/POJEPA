@@ -75,6 +75,8 @@ def main(argv=None):
     parser.add_argument('--action-budget',choices=('0.05','0.2'),help='METHOD 三：BE 动作通路随状态变部分的预算 c_B·|a|_max（默认 0.05）；改前向，要重新 calibrate；设 PO_JEPA_ACTION_BUDGET')
     parser.add_argument('--dynamics-width',choices=('tier','wide'),help='METHOD 三：wide = 同档加宽动力学（只在 --scale 1m、3m；参数从画图部分前馈里扣，同一个 TF）；改前向，要重新 calibrate；设 PO_JEPA_DYNAMICS_WIDTH')
     parser.add_argument('--cutoff-taper',choices=('0','0.05'),help='METHOD 四：谱截断处特征值平滑收拢的窗宽 δ_rel（默认 0 = 不收拢）；改前向，要重新 calibrate；设 PO_JEPA_CUTOFF_TAPER')
+    # B1（2026-12-06）：动作响应通道，默认 off；同一写法，和已设的环境变量不同时报错（docs/segments/B1.md）
+    parser.add_argument('--action-response',choices=('off','on','noprop'),help='B1：画图部分多读物理部分对动作的响应 S_τ（on；noprop = 去掉传播算子的对照 S⁰），默认 off；只接主结构 --bounded-expansion be，只用于 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_ACTION_RESPONSE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -131,7 +133,8 @@ def main(argv=None):
                             ('--painter-consistency','PO_JEPA_PAINTER_CONSISTENCY',args.painter_consistency),
                             ('--action-budget','PO_JEPA_ACTION_BUDGET',args.action_budget),
                             ('--dynamics-width','PO_JEPA_DYNAMICS_WIDTH',args.dynamics_width),
-                            ('--cutoff-taper','PO_JEPA_CUTOFF_TAPER',args.cutoff_taper)):
+                            ('--cutoff-taper','PO_JEPA_CUTOFF_TAPER',args.cutoff_taper),
+                            ('--action-response','PO_JEPA_ACTION_RESPONSE',args.action_response)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -179,6 +182,15 @@ def main(argv=None):
             parser.error(f'{args.command} 不收 --action-budget、--dynamics-width、--cutoff-taper（或同名环境变量）')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
             parser.error(f'--action-budget、--dynamics-width、--cutoff-taper 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+    # B1：以前的任务行都不写 --action-response；机器上残留的 PO_JEPA_ACTION_RESPONSE 会把它们悄悄跑成别的结构，所以没写时不收继承的值
+    if args.action_response is None and env.get('PO_JEPA_ACTION_RESPONSE','off')!='off':
+        parser.error(f"环境变量 PO_JEPA_ACTION_RESPONSE={env['PO_JEPA_ACTION_RESPONSE']} 只能和 --action-response 一起用（这条命令没写）：unset 它或在命令里写明 --action-response")
+    # B1：按最终传给子进程的环境判断，子进程里建模型时还会再拦一次（checks.require_action_response_allowed）
+    if env.get('PO_JEPA_ACTION_RESPONSE','off')!='off':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --action-response（或 PO_JEPA_ACTION_RESPONSE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--action-response 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯里不开它的那条）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

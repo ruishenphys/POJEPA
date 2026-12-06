@@ -4324,7 +4324,8 @@ def test_d11_piecewise_constant_analytic_solution_and_hand_trace(device, zero_ra
     monkeypatch.setattr(dynamics, "exponential_euler_step", capture)
     result = dynamics.integrate_segments(c, controls, context, duration=duration,
         config=integration_config(max_step=np.float64(.25)), collect_trace=True)
-    assert tuple(f.name for f in fields(result)) == ("final", "n_steps", "steps")
+    assert tuple(f.name for f in fields(result)) == ("final", "n_steps", "steps", "response")
+    assert result.response is None                              # B1 响应态只在调用方给 response 时才算（默认关）
     assert tuple(f.name for f in fields(result.steps[0])) == ("batch_index", "start_time", "delta", "segment_index", "before", "result")
     with pytest.raises(FrozenInstanceError):
         result.final = c
