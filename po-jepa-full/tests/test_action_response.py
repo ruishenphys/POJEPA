@@ -77,7 +77,7 @@ def test_off_builds_nothing_and_on_only_adds_the_last_painter_parameter():
     assert [n for n, _ in off.painter.named_parameters()] == painter_parameter_names(PAINTER_SPEC["layers"])
     assert [n for n, _ in on.painter.named_parameters()] == painter_parameter_names(PAINTER_SPEC["layers"], True)
     assert painter_parameter_names(4, True)[-1] == "response.weight" and painter_parameter_names(4)[-1] == "head.bias"
-    # Linear_S 建在最后：其余参数的初值和关时逐位相同；不带偏置；d×w
+    # Linear_S 建在最后：同一画图部分规格下其余参数的初值逐位不变（正式协议另削减前馈宽度，那时不保证）；不带偏置；d×w
     shared = dict(off.named_parameters())
     for name, p in on.named_parameters():
         if name != "painter.response.weight":

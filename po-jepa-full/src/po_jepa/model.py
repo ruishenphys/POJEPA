@@ -307,7 +307,8 @@ class Painter(nn.Module):
     （和 TF 基线同一种层：GELU、后归一化、无 dropout）在全部 token 上做自注意力得到；token 输入 =
     ZR + Linear([Y_τ, Y_τ − Y_0]) + Linear(坐标傅里叶特征) + Linear(τ)。不看动作：关于动作和未来的一切只经内部状态 Y_τ。
     head 和 c 零初始化，所以初始时 D = 0。两个门的速率（softplus 前的标量）也存在这里。
-    B1：spec 有 action_response 键时另建 Linear_S（d→w，不带偏置，PyTorch 默认初始化，建在最后，前面各参数的初值和关时逐位相同），
+    B1：spec 有 action_response 键时另建 Linear_S（d→w，不带偏置，PyTorch 默认初始化，建在最后：规格相同时前面各参数的初值不变；
+    正式协议同时削减前馈宽度，那时 linear1、linear2 的形状和初值都和关时不同），
     token 输入多一项 Linear_S(response_scale·S_τ)（模块说明）；没有这个键时不建、forward 不收 response。
     """
 
