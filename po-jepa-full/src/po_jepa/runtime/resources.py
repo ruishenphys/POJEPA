@@ -25,17 +25,35 @@ def synchronize(device):
     if device.type=='cuda': torch.cuda.synchronize(device)
 
 
+RESOURCE_UPDATES=100   # checks.make_query_sequence() 固定出 100 次更新
+
+
+def schedule_microbatch(protocol=None):
+    """当前日程每次更新的窗口数：协议 training.microbatch（default.yaml 4；v7 的 20000 步日程 32，configs/train/v7.yaml）。
+
+    和 checks.make_query_sequence()、learning.make_query_sequence() 读同一个键，所以资源试跑每次更新的窗口数和正式训练相同。
+    CHECKMB（2026-12-06）：以前这里写死 4，20000 步日程下 check 必然报错。
+    """
+    value=(checks.load_protocol() if protocol is None else protocol)['training']['microbatch']
+    if isinstance(value,bool) or not isinstance(value,int) or value<1:
+        raise ValueError(f'training.microbatch must be a positive integer, not {value!r}')
+    return value
+
+
 def resource_check(features, output, device):
     """100次正常联合更新和400窗生产验证；不保存为正式训练checkpoint。
 
-    输入沿用固定100×4训练查询，正常更新没有诊断快照开销。返回实际耗时/显存，
+    输入是训练查询序列的前100次更新，每次更新的窗口数取当前日程的微批（schedule_microbatch），
+    正常更新没有诊断快照开销。返回实际耗时/显存，
     不发明原协议没有的秒数阈值；异常、非有限损失或缺少计数均阻断正式训练。
     """
     output.mkdir(parents=True,exist_ok=False)
     model,config=comparison.build_condition('po_jepa_full',device)
     optimizer=comparison.make_optimizer(model); sequence=checks.make_query_sequence()
-    if len(sequence)!=100 or any(len(rows)!=4 for rows in sequence):
-        raise ValueError('resource check requires exactly 100 updates of four windows')
+    microbatch=schedule_microbatch()
+    if len(sequence)!=RESOURCE_UPDATES or any(len(rows)!=microbatch for rows in sequence):
+        raise ValueError(f'resource check requires exactly {RESOURCE_UPDATES} updates of {microbatch} windows (training.microbatch '
+                         f'of this schedule), got {len(sequence)} updates of {sorted({len(rows) for rows in sequence})} windows')
     if device.type=='cuda': torch.cuda.reset_peak_memory_stats(device)
     synchronize(device); started=time.perf_counter(); completed=0; trace=[]; ratio=None
     for rows in sequence:
@@ -54,11 +72,11 @@ def resource_check(features, output, device):
     synchronize(device); seconds=time.perf_counter()-started
     memory=checks._memory(device) if device.type=='cuda' else None
     validation=comparison.validate_condition(model,features,output/'validation',device,config)
-    if (completed!=100 or validation['windows']!=4*5*len(data.datasets.validation_ids()) or not math.isfinite(seconds) or seconds<=0
+    if (completed!=RESOURCE_UPDATES or validation['windows']!=4*5*len(data.datasets.validation_ids()) or not math.isfinite(seconds) or seconds<=0
         or not math.isfinite(validation['seconds']) or validation['seconds']<=0
         or not math.isfinite(validation['mean']) or validation['mean']<0):
         raise ValueError('incomplete/nonfinite resource acceptance')
-    return dict(completed_updates=completed,microbatch=4,hundred_update_seconds=seconds,
+    return dict(completed_updates=completed,microbatch=microbatch,hundred_update_seconds=seconds,
         includes_loading_and_update_logging=True,diagnostic_overhead_included=False,
         training_memory=memory,validation=validation,
         combined_memory=checks._memory(device) if device.type=='cuda' else None,
