@@ -182,6 +182,15 @@ METHOD_CALIBRATED = ("action_budget", "dynamics_width", "cutoff_taper")   # 改�
 ACTION_RESPONSE_ENV = "PO_JEPA_ACTION_RESPONSE"
 ACTION_RESPONSES = ("off", "on", "noprop")
 ACTION_RESPONSE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# LRDIV（2026-12-12，规模阶梯 10m、30m 发散后按 SCALE_LADDER_RUNBOOK.md §1b 用 1e-3/3 重跑；docs/segments/LRDIV.md）：学习率除数 d，
+# 作用在整条日程上（training.registered_lr、training.scheduled_lr：峰值 1e-3 → 1e-3/d，地板 lr_min → lr_min/d，预热、衰减步数不变），
+# 优化器登记值和两边的核验值一起改，PO 和同规模 TF 用同一个 d。默认 1 时变体 dict 里没有这个键，job.json、预登记、检查点、数值和以前
+# 逐位相同。只改学习率、不改前向和目标式，所以不进标定文件名（读同档阶梯的标定，σ_z、λ 不变）；结果目录、汇总分组接 -lr<d> / ~lr<d>。
+# 只接规模档位的主结构，只给 po_jepa_full、po_jepa_no_consistency、matched_transformer（identity 不训练，run 收它、不起作用）；
+# 标定类命令（calibrate、补跑标定、同步数对照）拒绝：标定里也有训练步，换学习率会把同一变体的标定写成另一份。
+LR_DIVISOR_ENV = "PO_JEPA_LR_DIVISOR"
+LR_DIVISORS = ("1", "3")
+LR_DIVISOR_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -304,10 +313,18 @@ def v7_variant() -> dict:
             raise ValueError(f"{ACTION_RESPONSE_ENV}={response} is configured only for the main structure with the painter "
                              f"({BOUNDED_EXPANSION_ENV}=be)")
         variant["action_response"] = response
+    # LRDIV：学习率除数，只在不是 1 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
+    divisor = os.environ.get(LR_DIVISOR_ENV, "1")
+    if divisor not in LR_DIVISORS:
+        raise ValueError(f"{LR_DIVISOR_ENV} must be one of {LR_DIVISORS}")
+    if divisor != "1":
+        if scale == "base":
+            raise ValueError(f"{LR_DIVISOR_ENV}={divisor} is configured only for the scale tiers ({SCALE_ENV} one of {SCALES[1:]})")
+        variant["lr_divisor"] = divisor
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
-                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV} "
+                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -363,6 +380,27 @@ def require_action_response_allowed(condition: str | None, what: str = "") -> No
     if "action_response" in variant and condition is not None and condition not in ACTION_RESPONSE_CONDITIONS:
         raise ValueError(f"动作响应通道（{ACTION_RESPONSE_ENV}={variant['action_response']}）下不能建条件 {condition}：只用于 "
                          f"{', '.join(ACTION_RESPONSE_CONDITIONS)}（比较用同档阶梯里不开它的那条 TF）")
+
+def lr_divisor() -> int:
+    """LRDIV：当前的学习率除数 d（training.registered_lr、scheduled_lr 用）。不设或 1 时直接返回 1，不读别的环境变量（DROID、v6 等
+    不走 v7 变体的路径照旧）；不是 1 时经 v7_variant 全部核一遍（只接 v7 协议下的规模档位），非法值报错。"""
+    value = os.environ.get(LR_DIVISOR_ENV, "1")
+    if value not in LR_DIVISORS:
+        raise ValueError(f"{LR_DIVISOR_ENV} must be one of {LR_DIVISORS}")
+    return 1 if value == "1" else int(v7_variant()["lr_divisor"])
+
+def lr_divisor_suffix(variant: dict) -> str:
+    """LRDIV：学习率除数的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~lr3，默认 1 为空。"""
+    return f"~lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
+
+def require_lr_divisor_allowed(condition: str | None, what: str = "") -> None:
+    """LRDIV：除数不是 1 时只有 LR_DIVISOR_CONDITIONS 能建模型（另放行不训练的 identity）；condition=None（标定类命令）一律拒绝：
+    标定里也有训练步，标定文件名又不带除数，换学习率标出来的 λ 会被当成同一变体的标定写回。"""
+    variant = v7_variant()
+    if "lr_divisor" in variant and condition not in (*LR_DIVISOR_CONDITIONS, *SCALE_REFERENCE_CONDITIONS):
+        target = f"条件 {condition}" if condition else (what or "这个命令")
+        raise ValueError(f"学习率除数（{LR_DIVISOR_ENV}={variant['lr_divisor']}）下不能用于{target}：只用于 "
+                         f"{', '.join(LR_DIVISOR_CONDITIONS)}（run 另收 identity）；标定、补跑标定和同步数对照都不收（读同档阶梯不除时的标定）")
 
 def scale_suffix(variant: dict) -> str:
     """SCALE：规模档位的后缀（标定文件名、汇总分组同一写法）：~s1m、~s3m、~s10m、~s30m，默认 base 为空。"""
@@ -451,6 +489,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_scale_allowed(condition)
     require_method_allowed(condition, what)
     require_action_response_allowed(condition, what)
+    require_lr_divisor_allowed(condition, what)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""

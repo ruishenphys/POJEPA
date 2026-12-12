@@ -70,6 +70,10 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
   python tools/make_small_validation_jobs.py --stage scale-action-response --scales 1m > jobs-action-response-1m.txt
       # 动作响应通道的训练臂（B1，docs/segments/B1.md）：同档阶梯的 po_jepa_full 加 --action-response on（画图部分多读物理部分对动作
       # 的响应）和 noprop（去掉传播算子的对照），VdP、DW 各一条；改前向，每条臂先重新标定。比较用同档阶梯里那条 TF 和 full。
+  python tools/make_small_validation_jobs.py --stage scale-lr --scales 30m,10m --scenes double_well > jobs-scale-lr3.txt
+      # 学习率三分之一重跑（LRDIV，docs/segments/LRDIV.md；SCALE_LADDER_RUNBOOK.md §1b）：同档阶梯的 po_jepa_full 和同规模 TF 加
+      # --lr-divisor 3（整条学习率日程除以 3），其余开关、数据、种子、步数逐字相同；每档另有检查一条、identity 一条和两条汇总。
+      # 不排标定：读同档阶梯的标定文件（先从阶梯的 clone 复制）。结果根接 -lr3，不碰阶梯原来的结果根。
 C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
 三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
@@ -1062,6 +1066,67 @@ def scale_action_response_lines(tiers, scenes, seeds=(SEED,), responses=None):
     return lines
 
 
+# ---------- 学习率三分之一重跑（2026-12-12，LRDIV；docs/segments/LRDIV.md，SCALE_LADDER_RUNBOOK.md §1b）----------
+# 运行包 §1b（2026-12-04 事先写定）：发散或不动的训练算“学习率问题”，用 1e-3/3 重跑一次。机哥 12-09、12-11 回传的 DW 阶梯里 30m 两条、
+# 10m 两条都在第 2000～5000 步塌缩，所以出这个阶段。每档：S<档>-L2 检查（读同档阶梯的标定，确认除数下的优化器能建、能走）、
+# S<档>-L 训练加评测（po_jepa_full、同规模 TF，最后是 identity，三条都带 --lr-divisor 3，同一个结果根）、S<档>-LE 汇总
+# （summarize_v7 + 阶梯主分数）。只改学习率这一个量：开关和同档阶梯逐字相同，只在后面加 --lr-divisor 3；不排标定（标定文件名不带除数，
+# 读同档阶梯的那份，σ_z、λ 不变）。阶梯 1m 档的无一致性对照不在这里重跑（§1b 只重跑发散的那几条）。
+SCALE_LR = dict(divisor="3", conditions=SCALE_CONDITIONS)
+
+
+def scale_lr_root(tier) -> str:
+    """结果根：阶梯的根接 -lr3（和 summarize_small_validation.variant_label 同一写法），如 ...-s30m-lr3。"""
+    return f"{scale_root(tier)}-lr{SCALE_LR['divisor']}"
+
+
+def scale_lr_flags(tier) -> str:
+    """和同档阶梯逐字相同，后面加 --lr-divisor 3。"""
+    return f"{scale_flags(tier)} --lr-divisor {SCALE_LR['divisor']}"
+
+
+def scale_lr_lines(tiers, scenes, seeds=(SEED,)):
+    """学习率三分之一重跑：每档 S<档>-L2 检查、S<档>-L 训练加评测（full、TF、identity）、S<档>-LE 汇总。
+    前提：这一档阶梯的标定文件已从阶梯的 clone 复制到本 clone 的 configs/calibration/（不重新标定）。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-lr 的 --scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_SCENES) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-lr 的 --scenes 只能是不重复的 {', '.join(SCALE_SCENES)}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))     # 大档在前：最长的先占卡
+    n, updates, d = SCALE_TRAINING["n"], SCALE_TRAINING["updates"], SCALE_LR["divisor"]
+    # 这份任务文件给机哥，注释写英文
+    lines = [f"# Scale ladder rerun at one third of the learning rate (LRDIV, runbook §1b: a training that diverges or does not move "
+             f"is rerun once at 1e-3/3): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; "
+             f"{n} trajectories x {updates} updates, microbatch 32. Every line is the tier's ladder line plus --lr-divisor {d}: the whole "
+             f"learning-rate schedule divided by {d} (peak 1e-3 -> 1e-3/{d}, floor lr_min -> lr_min/{d}, same warm-up and decay).",
+             "# No calibration lines: copy each tier's ladder calibration file into configs/calibration/ first (its name has no divisor; "
+             f"sigma_z, lambda_t, lambda_s stay as they are). Results go to new folders ending in -lr{d}; the ladder's folders are not touched.",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on. "
+             "Once only: a rerun that breaks down again is the result, do not rerun it."]
+    for tier in tiers:
+        root, flags = scale_lr_root(tier), scale_lr_flags(tier)
+        lines.append(f"# ===== S{tier}-L2 check (GPU, 1 command): reads the tier's ladder calibration of {scenes[0]}, "
+                     f"runs the optimizer at --lr-divisor {d} =====")
+        lines.append(f"python run.py check {ds(scenes[0], n)} --updates {updates} {flags} --features-root {feats(scenes[0], n)} "
+                     f"--device cuda:0 --output {root}/check-{scenes[0]}")
+        jobs = [(sc, seed, c) for c in SCALE_LR["conditions"] for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-L training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; po_jepa_full first, "
+                     "then the same-scale Transformer; "
+                     + ("the last line is 'identity'" if len(scenes) == 1 else f"the last {len(scenes)} are 'identity'")
+                     + " (no training, evaluation only, minutes), the denominator of the ladder score, in the same result folder) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
+        lines += [scale_identity_line(root, flags, sc, n, updates, seeds[0]) for sc in scenes]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-LE summary (CPU, 2 commands): the v7 tables, and the ladder score (runbook §1b) =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}")
+        lines.append(scale_score_line((root,), tag))
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -1231,9 +1296,9 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
             raise ValueError("--stage scale-action-response 只收而且必须给 --scales，另可给 --scenes、--seeds、--responses")
         return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds or (SEED,), responses)
-    if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth")) != (scales is not None):
-        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth，而且这五个阶段必须给"
-                         "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+    if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-lr")) != (scales is not None):
+        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth、scale-lr，而且这六个阶段必须给"
+                         "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
     if stage != "scale-segment-truth" and betas is not None:
         raise ValueError("--betas 只用于 --stage scale-segment-truth")
     if stage == "scale-segment-truth":
@@ -1246,6 +1311,12 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
             raise ValueError("--stage scale-painter-only 只收 --scales、--scenes、--seeds")
         return scale_painter_only_lines(scales, scenes or SCALE_PAINTER_ONLY["scenes"], seeds or (SEED,))
+    if stage == "scale-lr":
+        # LRDIV：只收 --scales、--scenes、--seeds（除数固定 3，运行包 §1b）
+        if conditions is not None or reuse_calibration or v6_features or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-lr 只收 --scales、--scenes、--seeds")
+        return scale_lr_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
     if stage == "scale-identity":
         if conditions is not None or reuse_calibration or v6_features or any(
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
@@ -1305,11 +1376,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
                                         "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
-                                        "scale-action-response"), required=True)
+                                        "scale-action-response", "scale-lr"), required=True)
     p.add_argument("--method", choices=tuple(SCALE_METHOD["methods"]), help="scale-method 必须给：打开哪一个方法开关（docs/segments/METHOD.md）")
     p.add_argument("--responses", help="scale-action-response：逗号分隔的臂，on（动作响应通道 B1）、noprop（去掉传播算子的对照），"
                                        f"默认 {','.join(SCALE_ACTION_RESPONSE['responses'])}")
-    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
+    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
                                    "（小档试权重；最终候选档位写 1）")
