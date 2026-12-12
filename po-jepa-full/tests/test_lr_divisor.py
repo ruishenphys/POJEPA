@@ -428,3 +428,24 @@ def test_job_lines_are_accepted_by_run_py_and_refuse_a_polluted_environment(tmp_
         Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
         with pytest.raises(SystemExit):
             entry.main(argv[2:])
+
+
+# ---------- 6. Codex LRDIV1 P2：DROID 不收除数，即使继承了一整套合法的阶梯环境 ----------
+
+def test_droid_refuses_an_inherited_ladder_divisor(monkeypatch):
+    from po_jepa.droid import conditions as cd
+    from po_jepa.droid.config import load_config
+    config = load_config(ROOT/"configs"/"droid"/"pilot.yaml")
+    for name in ENVS:
+        monkeypatch.delenv(name, raising=False)
+    model, _, _ = cd.build("po_jepa_no_consistency", config=config, seed=1703, sigma_z=1.0, device="cpu")
+    assert cd.make_optimizer("po_jepa_no_consistency", model).param_groups[0]["lr"] == 1e-3
+    lr_env(monkeypatch, "1", scale="30m")                                   # 显式 1：照旧
+    cd.build("po_jepa_no_consistency", config=config, seed=1703, sigma_z=1.0, device="cpu")
+    lr_env(monkeypatch, "3", scale="30m")                                   # 合法的 30m 阶梯环境 + 除数 3
+    assert training.registered_lr() == 1e-3/3                               # 仿真路径放行……
+    for condition in ("po_jepa_no_consistency", "po_jepa_full", "matched_transformer"):
+        with pytest.raises(ValueError, match="DROID 不收学习率除数"):         # ……DROID 的工厂和优化器都拒绝
+            cd.build(condition, config=config, seed=1703, sigma_z=1.0, device="cpu")
+        with pytest.raises(ValueError, match="DROID 不收学习率除数"):
+            cd.make_optimizer(condition, model)

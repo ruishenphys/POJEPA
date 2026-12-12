@@ -389,6 +389,14 @@ def lr_divisor() -> int:
         raise ValueError(f"{LR_DIVISOR_ENV} must be one of {LR_DIVISORS}")
     return 1 if value == "1" else int(v7_variant()["lr_divisor"])
 
+def require_default_lr_divisor(what: str) -> None:
+    """LRDIV-fix1（Codex LRDIV1 P2）：不走 v7 仿真条件工厂的路径（DROID）不收学习率除数。只看 PO_JEPA_LR_DIVISOR 本身，
+    不靠环境里的 v7 变体判断任务身份：进程继承了一整套合法的阶梯环境（v7、主结构、档位、除数 3）时，lr_divisor() 会放行，
+    这里照样拒绝。不设或 1 时直接返回（原路径不变）。"""
+    value = os.environ.get(LR_DIVISOR_ENV, "1")
+    if value != "1":
+        raise ValueError(f"{what} 不收学习率除数（{LR_DIVISOR_ENV}={value}）：它只用于仿真规模阶梯的 run.py 任务；unset 它再跑")
+
 def lr_divisor_suffix(variant: dict) -> str:
     """LRDIV：学习率除数的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~lr3，默认 1 为空。"""
     return f"~lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
