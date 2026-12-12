@@ -6,6 +6,7 @@
 """
 import json
 import shlex
+from dataclasses import asdict, fields
 import sys
 from pathlib import Path
 
@@ -32,9 +33,12 @@ def small_ladder(monkeypatch):
     monkeypatch.setattr(ladder, "LADDER_BUDGET", dict(n=N, updates=20000))
 
 
-def queries(n=N):
+def queries(n=N, stratum=False):
+    """run.py 写的 query 是 dataclasses.asdict(EvaluationQuery)：五个字段，没有 stratum（它是由时长和网格推出的属性，
+    test_fixture_query_fields_are_what_run_py_writes 核对）。stratum=True 时另写上 stratum（LSCORE 原来夹具的写法）。"""
     keys = sorted(ladder.formal_keys(f"van_der_pol-{n}"))
-    return [dict(kind=k, trajectory_id=t, start_tick=s, duration_cycles=d, grid_size=g, stratum=st) for k, t, s, d, g, st in keys]
+    return [dict(kind=k, trajectory_id=t, start_tick=s, duration_cycles=d, grid_size=g, **(dict(stratum=st) if stratum else {}))
+            for k, t, s, d, g, st in keys]
 
 
 def identity_distance(q):
@@ -43,7 +47,7 @@ def identity_distance(q):
 
 def write_job(folder, condition, distance, *, seed=1703, dataset=f"van_der_pol-{N}", updates=20000, variant=VARIANT,
               manifest=lambda q: f"m{q['trajectory_id']}", drop=0, fail=None, nested=True, keep=lambda q: True,
-              row_edit=None, reg_condition=None, n=N):
+              row_edit=None, reg_condition=None, n=N, stratum=False):
     """run.py run 的输出：<folder>/run/job/{job.json, report.json, COMPLETE.json, evaluation/<条件>/{registration.json, rows/}}。"""
     job = folder/"run"/"job" if nested else folder
     rows = job/"evaluation"/condition/"rows"
@@ -52,7 +56,7 @@ def write_job(folder, condition, distance, *, seed=1703, dataset=f"van_der_pol-{
     (job/"job.json").write_text(json.dumps(meta))
     (job/"report.json").write_text(json.dumps(dict(job=meta, training=dict(completed_updates=0 if condition == "identity" else updates))))
     (job/"COMPLETE.json").write_text("{}")
-    qs = [q for q in queries(n) if keep(q)]
+    qs = [q for q in queries(n, stratum) if keep(q)]
     (job/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(condition=reg_condition or condition, queries=qs)))
     for i, q in enumerate(qs[:len(qs)-drop]):
         if q["kind"] == "point":
@@ -231,10 +235,61 @@ def test_formal_keys_equal_build_index():
     for n in (N, 2000, 8000):
         old = datasets._set_for_tests(datasets.DatasetSpec("double_well", n))
         try:
-            built = {_key(dict(vars(q), stratum=q.stratum)) for q in evaluation.build_index()}
+            written = [asdict(q) for q in evaluation.build_index()]           # run.py 写进 registration.json / 行的就是这个
+            labelled = {_key(dict(vars(q), stratum=q.stratum)) for q in evaluation.build_index()}
         finally:
             datasets._set_for_tests(old)
-        assert built == ladder.formal_keys(f"double_well-{n}"), n
+        assert all("stratum" not in q for q in written)
+        j = dict(expected_keys=[_key(q) for q in written], rows={}, duplicate_rows=0)
+        assert {k[-1] for k in j["expected_keys"]} == {None}
+        assert ladder.fill_strata(j) == []
+        assert set(j["expected_keys"]) == labelled == ladder.formal_keys(f"double_well-{n}"), n
+        assert len(j["expected_keys"]) == len(labelled)
+
+
+def test_fixture_query_fields_are_what_run_py_writes():
+    """夹具的 query 字段和 run.py 写的 asdict(EvaluationQuery) 一样（2026-12-12：LSCORE 的夹具多写了 stratum，真实行没有，
+    官方汇总把机哥 95ccb7c 的 11 个格子全拒了）。"""
+    from po_jepa.runtime import evaluation
+    assert {f.name for f in fields(evaluation.EvaluationQuery)} == set(queries()[0])
+    assert "stratum" not in {f.name for f in fields(evaluation.EvaluationQuery)}
+
+
+def test_rows_without_stratum_score_like_rows_with_stratum(tmp_path):
+    """写了 stratum 和没写的两种行（以及两边混着：identity 写了、模型没写）给出同一个分数。"""
+    a = ladder.summarize([ladder_root(tmp_path/"a", full=FULL, tf=TF)])
+    b = ladder.summarize([ladder_root(tmp_path/"b", full=FULL, tf=TF, stratum=True)])
+    assert a["problems"] == b["problems"] == []
+    assert cells(a)["po_jepa_full"]["score"] == cells(b)["po_jepa_full"]["score"]
+    assert cells(a)["matched_transformer"]["score"] == cells(b)["matched_transformer"]["score"]
+    assert cells(a)["po_jepa_full"]["score"] == pytest.approx(100*(.30+.20+.10+.05)/4, abs=1e-9)
+
+
+def test_written_stratum_that_disagrees_with_duration_and_grid_is_a_problem(tmp_path):
+    def wrong(q, r):
+        if q["trajectory_id"] == 37 and q["grid_size"] == 16 and q["duration_cycles"] == 2.:
+            r["query"] = dict(r["query"], stratum="time_heldout")
+    root = tmp_path/LABEL
+    seed = root/"van_der_pol"/"seed1703"
+    write_job(seed/"identity", "identity", identity_distance)
+    write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(FULL), row_edit=wrong)
+    s = ladder.summarize([root])
+    assert any("po_jepa_full" in p and "stratum" in p for p in s["problems"])
+    assert "po_jepa_full" not in s["results"][0]["scenes"]["van_der_pol"]["cells"].get("1703", {})
+
+
+def test_rows_that_collide_after_filling_stratum_are_duplicates(tmp_path):
+    """同一窗口一行没写 stratum、一行写了推出的 stratum：补齐后同键，算重复行，不静默保留一行。"""
+    root = tmp_path/LABEL
+    seed = root/"van_der_pol"/"seed1703"
+    write_job(seed/"identity", "identity", identity_distance)
+    folder = write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(FULL))
+    rows = folder/"run"/"job"/"evaluation"/"po_jepa_full"/"rows"
+    first = json.loads((rows/"00000.json").read_text())
+    first["query"]["stratum"] = ladder._stratum(first["query"]["duration_cycles"], first["query"]["grid_size"])
+    (rows/"99999.json").write_text(json.dumps(first))
+    s = ladder.summarize([root])
+    assert any("po_jepa_full" in p and "重复" in p for p in s["problems"])
 
 
 def test_unfinished_and_failed_runs_are_missing_not_problems(tmp_path):

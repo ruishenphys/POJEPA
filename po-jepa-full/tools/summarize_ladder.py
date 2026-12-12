@@ -20,7 +20,8 @@
   数据集是阶梯的 2000 条（结果根带 -n<条数> 后缀时是那个条数）、步数预算 20000；变体标签和结果根目录名一致；
   所选的完成尝试里没有 FAILED.json（LSCORE-fix1，Codex LSCORE1 F1）；
 - 登记的评测查询正好是正式评测的固定查询集（evaluation.build_index 对这个数据集给出的：全部测试轨迹、登记起点、六个时长、
-  三种网格和网格对），不是它的子集或别的轨迹（F1）；
+  三种网格和网格对），不是它的子集或别的轨迹（F1）；run.py 写的 query 不带 stratum（它是由时长和网格推出的属性），读入时
+  按同一规则补上再比（fill_strata；写了 stratum 但和推出的不同记问题）；
 - 评测行完整：行键正好等于登记的查询、没有重复、没有失败行、值全部有限（summarize_small_validation.row_problems）；
 - 条件和 identity 登记的评测查询完全相同，每个 W_T 非空；W_T 里每个窗口两边读的是同一份特征（行的 source.actual_manifest_sha256 相同）；
 - 主指标每行都在、是有限非负实数，identity 的窗口平均严格大于 0，算出的 gain 和分数有限（F3；不补 epsilon、不跳窗口）；
@@ -74,6 +75,42 @@ def _stratum(duration, grid):
     if grid == 12:
         return "joint_heldout" if unseen else "grid_heldout"
     return "time_heldout" if unseen else "id"
+
+
+def fill_strata(j) -> list:
+    """把读进来的查询键补上 stratum（原地改 j 的 expected_keys 和 rows）。返回问题；空表示一致。
+
+    run.py 写 registration.json 和评测行时 query = dataclasses.asdict(EvaluationQuery)，而 stratum 是由时长和网格推出的属性、
+    不是字段，所以真实输出的 query 里没有 stratum，summarize_small_validation._key 读出的键最后一位是 None（95ccb7c 到 477cbcb
+    都这样；LSCORE 的测试夹具手写了 stratum，没暴露）。这里按 _stratum（和 EvaluationQuery.stratum 同一规则，测试核对）补上，
+    只换标签、不改窗口和数值；已写了 stratum 的键必须和推出的相同，否则记问题；补齐后撞键的评测行记为重复（不静默合并）。"""
+    out, wrong = [], set()
+
+    def fill(k):
+        kind, tid, start, t, g, s = k
+        d = _stratum(t, g)
+        if s is not None and s != d:
+            wrong.add(k)
+        return (kind, tid, start, t, g, d)
+
+    if j["expected_keys"] is not None:
+        j["expected_keys"] = [fill(k) for k in j["expected_keys"]]
+    rows = {}
+    for k, r in j["rows"].items():
+        k2 = fill(k)
+        if k2 in rows:
+            j["duplicate_rows"] += 1; continue
+        rows[k2] = r
+    j["rows"] = rows
+    if wrong:
+        out.append(f"{len(wrong)} 个查询写的 stratum 和由时长、网格推出的不同（例 {sorted(wrong, key=str)[0]}）")
+    return out
+
+
+def load(folder):
+    """sv.load_job 加 fill_strata。返回 (任务, 问题)。"""
+    j = sv.load_job(folder)
+    return j, fill_strata(j)
 
 
 def formal_keys(dataset_tag) -> set:
@@ -193,8 +230,8 @@ def root_summary(root, problems, missing) -> dict:
                     failed = any(any(p.rglob("FAILED.json")) for p in [path, *Path(seed_dir).glob(f"{c}-resume*")] if p.exists())
                     missing.append(dict(where, reason="failed (FAILED.json)" if failed else "not finished"))
                     continue
-                j = sv.load_job(folder)
-                bad = sv.row_problems(j)
+                j, bad = load(folder)
+                bad += sv.row_problems(j)
                 job = j["job"]
                 if job.get("kind"):
                     bad.append(f"是 {job['kind']} 任务，不是阶梯的训练 + 评测")
@@ -286,9 +323,9 @@ def summarize(roots) -> dict:
     for scene, refs in by_scene.items():
         if len(refs) < 2:
             continue
-        first = sv.load_job(refs[0][1])
+        first = load(refs[0][1])[0]
         for label, folder in refs[1:]:
-            other = sv.load_job(folder)
+            other = load(folder)[0]
             differ = identity_agree(first, other)
             checks.append(dict(scene=scene, a=refs[0][0], b=label, equal=not differ, differing_windows=len(differ)))
             if differ:
