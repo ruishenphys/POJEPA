@@ -11,7 +11,8 @@
 - 比较：同一结果根、同一场景、同一种子下，“我们 − TF” = 分数(po_jepa_full) − 分数(matched_transformer)；
   |差| < 2.0 点记“分不出”，否则记哪一边高。另报 分数(po_jepa_no_consistency) − 分数(po_jepa_full)（1m 档的无一致性对照），同一规则；
   SPLIT（2026-12-13）：同一结果根里有一致性拆分对照时，另报 分数(po_jepa_time_only) − 分数(po_jepa_full)、
-  分数(po_jepa_space_only) − 分数(po_jepa_full)，同一规则。
+  分数(po_jepa_space_only) − 分数(po_jepa_full)，同一规则；这两对另核训练可比（预登记兼容、冻结缓存、评测查询、窗口 manifest，
+  同 summarize_v7.compatibility）和初值相同，核不过或核不了不出差值和胜负，原因写进 problems（SPLIT-fix1，Codex SPLIT1 P2）。
   2.0 点按未四舍五入的值比。
 - 定位（AUDIT1 #17）：每档 1 个种子、固定 20000 步，这个分数只用来筛档位（找增益在哪一档停下），不是确认性结论；
   胜负由之后 3 个种子的正式训练定。
@@ -77,6 +78,9 @@ REFERENCE = "identity"
 # 结果根里没有这两个条件时不出这两行，以前的输出逐字不变
 COMPARISONS = (("po_jepa_full", "matched_transformer"), ("po_jepa_no_consistency", "po_jepa_full"),
                ("po_jepa_time_only", "po_jepa_full"), ("po_jepa_space_only", "po_jepa_full"))
+# SPLIT-fix1（Codex SPLIT1 P2）：两个单项消融 − full 只差一项 λ，模型、初值、训练查询都该相同，比较前另核训练可比性
+# （split_pair_problems）；核不过或核不了只不出这一对的差值和胜负，两条的单模型分数照出。原有两对不变
+SPLIT_COMPARISONS = (("po_jepa_time_only", "po_jepa_full"), ("po_jepa_space_only", "po_jepa_full"))
 INTERPRETATION = ("screening only: one seed per tier and a fixed number of updates; used to find the tier where the gain stops, "
                   "not a confirmatory result (wins and losses are decided by the 3-seed formal training)")
 SCORE_DEFINITION = ("test split, grid 16, direct prediction, future_jepa_distance; for each T in {1, 2, 4, 8} control cycles "
@@ -270,6 +274,27 @@ def main_row_problems(j) -> list:
     return sv.row_problems(view)
 
 
+def split_pair_problems(a, b) -> list:
+    """单项消融 a 和 po_jepa_full b 能不能配对出胜负（SPLIT-fix1，Codex SPLIT1 P2）。空表示能。
+    训练可比：两边都有预登记摘要，且 summarize_v7.compatibility 判 same_registration 或 compatible（跨版本只许源码摘要、
+    交付清单摘要不同；另核冻结缓存身份、评测查询列表、完整窗口集合、逐窗口历史 manifest）；
+    初值：两边都有 initial_model_sha256 且相同（08 §1.3，summarize_v7.INITIAL_SAME_AS）。"""
+    import summarize_v7 as v7                       # 只在有单项消融时才用到；纯 Python，不导入 torch
+    out = []
+    if any(not j["report"].get("registration_sha256") for j in (a, b)):
+        out.append("缺预登记摘要 registration_sha256，训练可比性核不了")
+    else:
+        compat = v7.compatibility(a, b)
+        if compat["status"] not in v7.COMPARABLE:
+            out.append(f"训练不可比（summarize_v7.compatibility 判 {compat['status']}：{'；'.join(compat['reasons'])}）")
+    ia, ib = (j["report"].get("initial_model_sha256") for j in (a, b))
+    if not ia or not ib:
+        out.append("缺初值摘要 initial_model_sha256，初值核不了")
+    elif ia != ib:
+        out.append(f"初值和 {b['job']['condition']} 不同（08 §1.3）")
+    return out
+
+
 def _conditions(seed_dir):
     """seed 目录下的条件目录名（续训目录 -resume<k> 归到原名下）。"""
     return sorted({RESUME.sub("", p.name) for p in Path(seed_dir).iterdir() if p.is_dir()})
@@ -381,6 +406,11 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
         for seed, cells in entry["cells"].items():
             for a, b in COMPARISONS:
                 if a in cells and b in cells:
+                    if (a, b) in SPLIT_COMPARISONS:
+                        bad = split_pair_problems(loaded[(scene, int(seed), a)], loaded[(scene, int(seed), b)])
+                        if bad:
+                            problems.append(f"{label}/{scene}/seed{seed}：{a} − {b} 不出差值和胜负（两条的单模型分数照出）：{'；'.join(bad)}")
+                            continue
                     d = cells[a]["score"]-cells[b]["score"]
                     by_t = {t: 100*(cells[a]["gain_by_duration"][t]["gain"]-cells[b]["gain_by_duration"][t]["gain"])
                             for t in cells[a]["gain_by_duration"]}
