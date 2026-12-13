@@ -234,6 +234,10 @@ def test_conditions_and_calibration_write(tree, monkeypatch):
             checks.require_variant_allowed(condition)
     path = workflow.write_v7_calibration(dict(sigma_z=.7, time_weight=None, space_weight=None), "test")
     assert path.name == f"{LADDER}~s1m~perp1.yaml"
+    # 自己建别的条件、和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）在子进程里也拦（同 CNORM1 Codex P2）
+    with pytest.raises(ValueError, match="补空间特征值"):
+        checks.require_consistency_switches_allowed(None, "equal-step", builds_other_conditions=True)
+    checks.require_consistency_switches_allowed(None, "calibrate")
 
 
 # ---------- 3. run.py、任务环境、汇总、任务表 ----------
