@@ -64,9 +64,11 @@ def _parameters(model) -> list:
 
 
 def make_optimizer(model) -> torch.optim.AdamW:
-    """AdamW(lr=1e-3, betas=(.9,.999), eps=1e-8, weight_decay=0)，全部参数恰好一次（和主结构、Transformer 相同）。"""
+    """AdamW(lr=1e-3, betas=(.9,.999), eps=1e-8, weight_decay=0)，全部参数恰好一次（和主结构、Transformer 相同）。
+    LRDIV：lr 取 training.registered_lr()（默认 1e-3）；学习率除数下 painter_only 在建模型时就被拒绝（checks.require_lr_divisor_allowed），
+    这里只是让登记值和日程永远出自同一个函数。"""
     parameters = _parameters(model)
-    return torch.optim.AdamW([p for _, p in parameters], lr=1e-3, betas=(.9, .999), eps=1e-8, weight_decay=0.)
+    return torch.optim.AdamW([p for _, p in parameters], lr=training.registered_lr(), betas=(.9, .999), eps=1e-8, weight_decay=0.)
 
 
 def _optimizer(model, optimizer) -> list:

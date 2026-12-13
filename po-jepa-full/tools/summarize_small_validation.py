@@ -200,6 +200,8 @@ def variant_label(variant) -> str:
     label += {"off": "", "on": "-ar", "noprop": "-arnp"}[variant.get("action_response", "off")]
     label += f"-cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
     label += f"-pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
+    # LRDIV：学习率除数再接 -lr3，放在最后（和 make_small_validation_jobs.scale_lr_root、checks.lr_divisor_suffix 同一写法）
+    label += f"-lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
     return label
 
 

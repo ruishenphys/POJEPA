@@ -251,9 +251,10 @@ def _parameters(model: POJEPA) -> list:
     return parameters
 
 def make_optimizer(model: POJEPA) -> torch.optim.AdamW:
-    """全部完整预测参数使用固定 AdamW，不包含 encoder、buffer 或 raw 特征。"""
+    """全部完整预测参数使用固定 AdamW，不包含 encoder、buffer 或 raw 特征。
+    LRDIV：登记的 lr 是 registered_lr()（默认 1e-3；学习率除数 d 下 1e-3/d），其余超参不变。"""
     parameters = _parameters(model)
-    return torch.optim.AdamW([p for _, p in parameters], lr=1e-3, betas=(.9, .999), eps=1e-8, weight_decay=0)
+    return torch.optim.AdamW([p for _, p in parameters], lr=registered_lr(), betas=(.9, .999), eps=1e-8, weight_decay=0)
 
 def _optimizer(model: POJEPA, optimizer: torch.optim.AdamW) -> list:
     """更新/保存恢复共用覆盖核验：固定标准选项、同一对象顺序和有限已有状态。"""
@@ -263,7 +264,7 @@ def _optimizer(model: POJEPA, optimizer: torch.optim.AdamW) -> list:
     actual = optimizer.param_groups[0]["params"]
     if [id(p) for p in actual] != [id(p) for _, p in parameters]:
         raise ValueError("optimizer must cover all predictor parameters once in original order")
-    fixed = dict(lr=1e-3, betas=(.9, .999), eps=1e-8, weight_decay=0, amsgrad=False,
+    fixed = dict(lr=registered_lr(), betas=(.9, .999), eps=1e-8, weight_decay=0, amsgrad=False,   # LRDIV：按当前除数核
                  maximize=False, foreach=None, capturable=False, differentiable=False, fused=None)
     if any(optimizer.defaults.get(k) != v or optimizer.param_groups[0].get(k) != v for k, v in fixed.items()):
         raise ValueError("AdamW configuration differs from fixed first-round defaults")
@@ -507,12 +508,31 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
 
 BASE_LR = 1e-3
 
+def lr_divisor() -> int:
+    """LRDIV：学习率除数 d（checks.lr_divisor，环境变量 PO_JEPA_LR_DIVISOR，默认 1）。checks 导入本模块，所以在这里才导入它。"""
+    from . import checks
+    return checks.lr_divisor()
+
+def registered_lr() -> float:
+    """LRDIV：优化器登记的学习率 = 日程峰值：默认 BASE_LR（1e-3，和以前逐位相同），除数 d 下 BASE_LR/d。
+    make_optimizer、_optimizer 的核验、Transformer 和只有画图部分的优化器都用它，所以两边登记值、核验值永远一致。"""
+    divisor = lr_divisor()
+    return BASE_LR if divisor == 1 else BASE_LR/divisor
+
 def scheduled_lr(config: LossConfig, completed_steps: int) -> float:
     """v5：第 completed_steps 次更新（从 0 计）使用的学习率。
 
     前 W=lr_warmup_updates 次线性预热到 1e-3，然后在剩下的 S-W 次内余弦衰减到 lr_min（S=lr_decay_updates），
     之后保持 lr_min；S=0 时（预热后）恒为 1e-3。
+    LRDIV：除数 d 不是 1 时整条日程除以 d（峰值 1e-3/d、地板 lr_min/d，预热、衰减步数不变）：先按原式算出这一步的值再除以 d，
+    d = 1 时直接返回原式的值（逐位不变）。
     """
+    divisor = lr_divisor()
+    value = _undivided_lr(config, completed_steps)
+    return value if divisor == 1 else value/divisor
+
+def _undivided_lr(config: LossConfig, completed_steps: int) -> float:
+    """scheduled_lr 在 d = 1 时的原式（v5 起未改）。"""
     warmup, total = config.lr_warmup_updates, config.lr_decay_updates
     if completed_steps < warmup:
         return BASE_LR*(completed_steps+1)/warmup
@@ -522,7 +542,7 @@ def scheduled_lr(config: LossConfig, completed_steps: int) -> float:
     return config.lr_min+(BASE_LR-config.lr_min)*.5*(1+math.cos(math.pi*progress))
 
 def scheduled_step(optimizer: torch.optim.AdamW, config: LossConfig, completed_steps: int) -> None:
-    """v5：只在这一次 step 内把 lr 设为调度值，之后恢复登记的 1e-3。
+    """v5：只在这一次 step 内把 lr 设为调度值，之后恢复登记的 1e-3（LRDIV：恢复登记值 registered_lr()，除数 d 下 1e-3/d）。
 
     AdamW 的 lr 不进入动量状态，所以调度是"步数的函数"、无额外状态：checkpoint、续训和
     固定超参核验都不受影响，续训从 completed_steps 自动接上同一条曲线。

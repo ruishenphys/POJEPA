@@ -262,6 +262,7 @@ def build(condition: str, *, config: DroidConfig, seed: int, sigma_z: float, dev
     """
     if condition not in ALL:
         raise ValueError(f"unknown DROID condition {condition!r}")
+    checks.require_default_lr_divisor("DROID")   # LRDIV-fix1（Codex LRDIV1 P2）：DROID 用自己的配方，残留的阶梯除数拒绝
     if type(seed) is not int or seed < 0:
         raise ValueError(f"seed must be a non-negative int, got {seed!r}")
     device = torch.device(device)
@@ -361,6 +362,7 @@ def check_reference(condition: str, info: dict, reference_info: dict) -> None:
 def make_optimizer(condition: str, model) -> torch.optim.Optimizer:
     """09 §2.2 的优化器列：PO-JEPA 类 `training.make_optimizer`，Transformer 类 v7 的 AdamW，Koopman 同 Transformer
     （07 §2.4），AC `ac_training.make_optimizer`（权重衰减 0.04，偏置和一维参数不衰减）。"""
+    checks.require_default_lr_divisor("DROID")   # LRDIV-fix1：PO、TF 两支会经共享的 registered_lr 吃到除数
     if condition in PO_CONDITIONS:
         return training.make_optimizer(model)
     if condition in TRANSFORMER_CONDITIONS:
