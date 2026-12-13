@@ -1,4 +1,4 @@
-# CNORM：一致性目标的四项改动做成开关（本段实现前两项）
+# CNORM：一致性目标的四项改动做成开关（已实现前三项）
 
 分支 `seg/CNORM-consistency-switches`，基于 full-model 2fd796e。来源是一致性审查（`unified-plan/consistency-audit/2026-12-13_consistency-method-audit.md`）§2、§3.2、§3.1、§4 和 §5 的第 6～9 项。2026-12-13 Jerry 说“已经找到问题就直接改”，协调者据此定的做法是：四项都先做成正式开关，默认关；关着时，正在准备的 10m/30m 学习率重跑只差学习率这一个量；哪一项转成默认，等对比结果出来后由 Jerry 定。这段代码会影响正式实验数值（训练目标），请按数学和实现两方面审。
 
@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|---|---|
 | 一 λ 取另一档 | `--consistency-weights-from` / `PO_JEPA_CONSISTENCY_WEIGHTS_FROM` | own、1m、3m、10m、30m | λ_t、λ_s 的来源 | 不标定，读来源档的标定 | 档位下的 full | `~lw<档>` | 实现 |
 | 二 均衡分母 | `--consistency-normalization` / `PO_JEPA_CONSISTENCY_NORMALIZATION` | lemma、balanced | 两项一致性的分母 | 重新标定，进文件名 | full、no_consistency、标定 | `~cnbal` | 实现 |
-| 三 λ_⊥ 与网格无关 | （待做） | | 补空间的特征值 | 重新标定 | | | 只写设计（§3） |
+| 三 λ_⊥ 与网格无关 | `--complement-eigenvalue` / `PO_JEPA_COMPLEMENT_EIGENVALUE` | mean、unit | 补空间 A_perp 读的特征值 | 重新标定，进文件名 | full、no_consistency、标定 | `~perp1` | 实现（CNORM3，§3） |
 | 四 TF 多分辨率对照臂 | （待做） | | 对照臂的训练目标 | | TF、no_consistency | | 只写设计（§4） |
 
 **两个开关默认都关。关着时变体 dict 里没有这两个键，job.json、预登记、标定文件名、协议、检查点里的损失快照，以及两种切分下两步训练的损失、参数、优化器状态和标定梯度，都和 2fd796e 逐位相同。** 验证用的是一次性脚本，见 §6。两个开关都只接主结构（`--bounded-expansion be`，带画图部分）。和 METHOD 的方法开关一样，以前的任务行都不写这两个参数，所以只设环境变量、没写参数时，run.py 会拒绝运行，免得残留的环境变量把旧任务悄悄跑成别的目标式。
@@ -102,16 +102,35 @@ R2 是额外的统一假设，不能由 R1、状态 Lipschitz 和 Φ₀ = Id 推
 
 按时长分别标定 λ_T，让每个时长的一致性梯度中位数在标定时等于 JEPA 梯度的同一比例。缺点有三条：要改标定流程和标定文件格式；只在标定那一刻均衡，标定时模型还没训练过一致性，缺陷分布和训练后差很多；论文里没有对应的数学。如果 Jerry 更想要这种，可以另做。
 
-## 3. 开关三（设计，下一段实现）：λ_⊥ 与网格无关
+## 3. 开关三：λ_⊥ 与网格无关（`--complement-eigenvalue unit`，CNORM3 段实现）
 
-**现状**（`dynamics.py` 模块说明、`spectral.py`）：补空间的阻尼和转速由 A(λ_⊥) 给出，λ_⊥ 是被截掉的特征值的均值，即 (tr L − Σ_{k≤K}λ_k)/(N − K)。亲和矩阵的对角线恒为 1（`spectral.normalized_laplacian` 要求单位对角），所以归一化拉普拉斯的对角元是 1 − 1/d_i，tr L = N − Σ_i 1/d_i。物理带宽固定时，粗网格上每个节点带宽内的邻居少，度数 d_i 小，1/d_i 大，于是 λ_⊥ 变小。审查的合成场核对：8×8 比 16×16 低 19～24%（0.949 → 0.767，带特征 0.881 → 0.669）。这是结构本身造成的空间不一致，而补空间承载了 Y 的大部分能量。
+分支 `seg/CNORM3-complement-eigenvalue`，接在开关一、二（PR #61）之上。
 
-**候选定义**（都与网格无关，或比现在更接近无关）：
-- (a) λ_⊥ ≡ 1：自环为零时，归一化拉普拉斯谱的均值恰为 tr/N = 1，谱范围是 [0, 2]，所以 1 是谱中心，严格与网格无关。代价是 16×16 上的值也从约 0.95 / 0.88 变成 1，改动 5～12%。
-- (b) λ_⊥ = λ_{K+1}（截断处的第一个特征值）：低端特征值随网格收敛（审查实测前几个低频特征值跨网格差约 1%），但第 17 个在 8×8 上（16 个模态已占谱的四分之一）是否还对得上，要实测。
-- (c) 去掉自环项再取均值：(N − Σ_{k≤K}λ_k)/(N − K)。这个随 K/N 变，8×8 上反而更大，不推荐。
+**现状**（`dynamics.py` 模块说明、`spectral.py`）：补空间的阻尼和转速由 A(λ_⊥, g) 给出，λ_⊥ 是被截掉的特征值的均值，即 (tr L − Σ_{k≤K}λ_k)/(N − K)。亲和矩阵的对角线恒为 1（`spectral.normalized_laplacian` 要求单位对角），所以归一化拉普拉斯的对角元是 1 − 1/d_i，tr L = N − Σ_i 1/d_i。物理带宽固定时，粗网格上每个节点带宽内的邻居少，度数 d_i 小，1/d_i 大，于是 λ_⊥ 变小。补空间承载了 Y 的大部分能量，这是结构本身造成的空间不一致（论文命题 4.3 的第三项）。
 
-**建议**：下一段先用审查脚本 `unified-plan/consistency-audit/scripts/spectral_grid_check.py` 在三种网格上量 (a)(b) 的跨网格差，然后实现差最小的那个。我倾向 (a)，因为它不依赖测量，论文里一句话就能说清。它改前向，所以要进标定文件名、重新标定；和截断处平滑收拢（METHOD 开关四，用到 λ_⊥）组合时，收拢的目标值也跟着换。命题 4.1 和 BE 的界不受影响：它们只要求每个块是阻尼 ≥ γ₀ 的阻尼旋转，不要求 λ_⊥ 取什么值。
+**三种候选的实测**（一次性脚本 `segments/CNORM3/perp_grid.py`，K = 16、σ_x = 0.125，常数场 1 个、带两团特征的平滑场 6 个，粗网格用训练里的同一个 R；12×12 / 8×8 相对 16×16 的最大相对差）：
+
+| 候选 | 16×16 上的值 | 12×12 | 8×8 |
+|---|---|---|---|
+| 现状：截掉特征值的均值 | 0.86～0.95 | 5.5% | 25.6% |
+| (b) 截断处第一个特征值 λ_{K+1} | 0.33～0.48 | 4.1% | 12.6% |
+| (c) 去掉自环再取均值 (N − Σ_{k≤K}λ_k)/(N − K) | 1.05～1.06 | 4.6% | 21.8% |
+| **(a) 常数 1** | 1 | 0 | 0 |
+
+**选 (a)，理由**：
+- 严格与网格无关，不依赖 N、K 和输入；1 是零自环归一化拉普拉斯谱 [0, 2] 的均值 tr/N，也就是谱中心，论文里一句话说得清。
+- 离训练网格上现在的值最近（16×16 上只差 5%～14%），改动最小；(b) 把补空间的特征值压到现在的一半以下，等于把补空间当成低频，改得最多，而且跨网格还差 12.6%。
+- 换成常数后，补空间的自由流 e^{τA(1, g)} 对 token 轴和网格都是常数（BE 下条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥），和任意线性池化 R 严格可交换。
+
+**定义**：`DynamicsConfig.complement_eigenvalue`（`mean` 默认 / `unit`）。`unit` 时 `ModalDynamics.prepare_context` 先按原样核传进来的谱均值（形状 [B]、设备、无梯度），再换成同形状的常数 1；A_perp、上下文里存的 λ_⊥、截断处收拢（METHOD 开关四）的目标值都用这个 1。谱本身（`SpectralResult.complement_eigenvalue`）、R 的定义、P_perp、积分、读出都不动，不加参数。所有建上下文的地方（主预测、`comparison.latent_flow`）都经过 `prepare_context`，所以只有这一处换值。
+
+**命题 4.1 和 BE 的界不受影响**：它们只要求每个块是阻尼 ≥ γ₀ 的阻尼旋转，不要求 λ_⊥ 取什么值（`expansion_rate` 不变，测试核对）。
+
+**和截断处平滑收拢组合**：λ̃_k = λ_k + s_k(1 − λ_k)。λ_K 在 16×16 上约 0.33～0.48，所以收拢窗里的模态被拉向 1，比拉向现在的 0.86～0.95 跳得更多一点；这是“目标值同改”的直接结果，组合时要知道。任务表每次只开一个方法开关，不出这种组合。
+
+**接入**：和开关二相同。进标定文件名（`~perp1`，接在 `~cnbal` 后面），要按 ρ = 1 重新标定；只接 BE 主结构；只给 po_jepa_full、po_jepa_no_consistency 和标定，TF、只有画图部分、identity 拒绝；`calibrate-addon`、`check-addon`、`equal-step` 拒绝；只设环境变量不写参数时 run.py 拒绝。检查点快照只在 `unit` 时写这个键，开和关的检查点互相读会报 mismatch。任务表 `--stage scale-method --method perp1`（标签 `-perp1`，先 S<档>-MC 标定再训练），其余方法臂把它钉成 `--complement-eigenvalue mean`。
+
+**论文**：论文已写明“与网格无关的 λ_⊥ 不在本文评估的配置里”，本段不改论文。如果 `unit` 转成默认，方法节里 λ_⊥ 的定义改成常数 1，命题 4.3 的第三项（补空间特征值随网格变）在这个配置下为零。
 
 ## 4. 开关四（设计，下一段实现）：TF 多分辨率对照臂
 
@@ -126,16 +145,17 @@ L = L_JEPA^{16×16}(Φ(Z), Z*) + μ·L_JEPA^{8×8}(Φ(RZ), RZ*)，μ = 1。
 - μ 取 1（两种分辨率等权），不标定。
 - 两条臂都出（TF 和 no_consistency），档位先 1m、3m，DW。
 
-## 5. 用法（开关一、二）
+## 5. 用法（开关一、二、三）
 
 在跑过这一档阶梯的机器上，等这一档的阶梯训练跑完：
 
 ```bash
 python tools/make_small_validation_jobs.py --stage scale-method --method balanced --scales 1m --scenes double_well > jobs-method-balanced-1m.txt
 python tools/make_small_validation_jobs.py --stage scale-method --method lambda3m --scales 1m --scenes double_well > jobs-method-lambda3m-1m.txt
+python tools/make_small_validation_jobs.py --stage scale-method --method perp1 --scales 1m --scenes double_well > jobs-method-perp1-1m.txt
 ```
 
-balanced 先重新标定（S1m-MC），再训练（S1m-M）；lambda3m 不标定，直接训练（要求 3m 的标定在本机）。每条训练行和同档阶梯的 po_jepa_full 逐字相同，只是多了这一个开关，其余方法开关（含另一个 CNORM 开关）显式写成默认值，--output 换成 `…-s<档>-cnbal` / `…-s<档>-lw3m`。比较用同档阶梯的 TF 和 full。运行包 `SCALE_LADDER_RUNBOOK.md` §11，`GPU_TASKS.md` §8r。
+balanced、perp1 先重新标定（S1m-MC），再训练（S1m-M）；lambda3m 不标定，直接训练（要求 3m 的标定在本机）。每条训练行和同档阶梯的 po_jepa_full 逐字相同，只是多了这一个开关，其余方法开关（含另外两个 CNORM 开关）显式写成默认值，--output 换成 `…-s<档>-cnbal` / `…-s<档>-lw3m` / `…-s<档>-perp1`。perp1 的判读看 12×12（真留出）和 8×8 上的分数相对阶梯 full 的变化，以及 16×16 上主分数有没有掉。比较用同档阶梯的 TF 和 full。运行包 `SCALE_LADDER_RUNBOOK.md` §11，`GPU_TASKS.md` §8r。
 
 **建议的第一批**（审查 §5 第 6、7 项，1m DW）：`lambda3m`、`balanced` 各一条。判读时，主分数（直接预测）和多步滚动分数要并排看：均衡分母的目的是让 T = 4、8 也受约束，预期主要体现在滚动分数和 T = 8 上。
 
@@ -146,9 +166,10 @@ balanced 先重新标定（S1m-MC），再训练（S1m-M）；lambda3m 不标定
 - 关时逐位对照（一次性脚本，不进测试，CNORM1 审核包里附）：在 2fd796e 和本分支上分别算 base 和 1m 主结构的协议、标定文件名、变体，两种切分下两步训练的损失、参数、优化器状态、损失快照、标定梯度，两边的 JSON 逐字节相同。
 - 故意改坏 15 处，只跑 test_cnorm_switches.py，15/15 抓到（分母取 max、系数漏 /2 或多 /2、c₁ 写成 T²、空间分母写成 τ、balanced 仍用旧系数、快照漏写、协议漏写、来源档没换、σ_z 不核、后缀漏接、标定放行、只继承环境变量不拦、评测工具不恢复）。
 - 改了四个旧测试：任务表测试的钉住开关列表、`ENVS`、DROID 的 LossConfig 字段表，以及 `test_addon_loss_labels` 的快照比较。最后这个在 METHOD 合入后就漏改了，底座 2fd796e 上本来就有 4 项失败，这里一并改正。
+- **开关三（CNORM3）**：新测试 `tests/test_cnorm3_complement_eigenvalue.py`，22 项：配置核对；开着时上下文里的 λ_⊥ 是 1，A 系数和“关着、手喂 1”逐位相同，前 K 行不变、后 N 行变；常数场在 16/12/8 三种网格上补空间的阻尼、转速、A 块逐位相同（关着时不同，均值 16×16 > 12×12 > 8×8）；整次前向和“关着、把谱均值换成 1”逐位相同；和收拢组合时目标值是 1；快照、参数数、界的常数；变体、协议、标定文件名（含和 ~cnbal 的顺序）、build_full_model；条件、标定写文件；run.py 的放行和拒绝；任务环境恢复；汇总标签；任务表。关时逐位对照（一次性脚本 `segments/CNORM3/bitwise.py`，在开关一、二的脚本上加了 base 和 1m 主结构的 build_full_model 参数和快照、BE 主结构一次前向）：455f441 和本分支的 JSON 逐字节相同。故意改坏 15 处（`segments/CNORM3/mutate.py`），只跑新测试文件，15/15 抓到。改了三个旧测试的列表：`ENVS`、任务表测试的钉住开关、`test_dynamics` 的 DynamicsConfig 字段表。
 
 ## 7. 缺口
 
 - 没训练，所以均衡分母能不能拿回 1m 在 T = 1 上的损失、能不能提高滚动分数，都是未知的。
-- 开关三、四只有设计（§3、§4），下一段实现。
+- 开关三已实现（§3），同样没训练；开关四只有设计（§4），粗支监督口径等 Jerry 定。
 - 论文：如果 balanced 转成默认，假设 5.2 的时间部分要改成 ε_t·min(τ, σ)，补上从 (R1)(R2) 推出它的引理，引理 5.4 的系数 c(Π) 换成 c₁(Π)；空间部分要换成与时长无关的假设 ‖RΦ^h_τ(z) − Φ^{h'}_τ(Rz)‖ ≤ ε_s（见 §2.2，这是换假设，不是从原假设推出）。默认设定下论文原有的式子不变。
