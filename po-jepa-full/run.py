@@ -68,7 +68,7 @@ def main(argv=None):
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only 和单项消融 po_jepa_time_only、po_jepa_space_only（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
     # METHOD（2026-12-05，进步空间分析 §4 第 7 项）：四个方法开关，默认都关；同一写法，和已设的环境变量不同时报错（docs/segments/METHOD.md）
     parser.add_argument('--coarse-state',choices=('0','0.1','1'),help='METHOD 一：动力学状态的无标签粗尺度损失 λ_g（默认 0 = 不加）；只用于 BE 主结构的 po_jepa_full、po_jepa_no_consistency，λ 沿用同一变体的标定；先跑 tools/fit_coarse_code.py；设 PO_JEPA_COARSE_STATE')
     parser.add_argument('--painter-consistency',choices=('pass','stop'),help='METHOD 二：stop = 两项一致性的梯度不更新画图部分（默认 pass）；只用于 BE 主结构的 po_jepa_full，λ 沿用同一变体的标定；设 PO_JEPA_PAINTER_CONSISTENCY')
@@ -169,8 +169,9 @@ def main(argv=None):
     scaled_model=env.get('PO_JEPA_SCALE','base')!='base'
     # LSCORE（2026-12-05）：另收 identity（“不动”，阶梯主分数的分母），只用于 run（不训练，只评测）
     scaled_reference=scaled_model and args.condition=='identity' and args.command=='run'
-    if scaled_model and (args.command in ('calibrate-addon','check-addon') or (args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only') and not scaled_reference)):
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only（另外 run 收 identity），不收补跑标定和 check-addon')
+    # SPLIT（2026-12-13）：另收两个单项消融 po_jepa_time_only、po_jepa_space_only（同档 full 的模型和标定，另一项 λ 置 0；checks.SCALE_SPLIT_CONDITIONS）
+    if scaled_model and (args.command in ('calibrate-addon','check-addon') or (args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only') and not scaled_reference)):
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only（另外 run 收 identity），不收补跑标定和 check-addon')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')

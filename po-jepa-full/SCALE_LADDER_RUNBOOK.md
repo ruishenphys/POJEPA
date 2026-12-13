@@ -337,3 +337,17 @@ python tools/run_jobs.py jobs-action-response-$T.txt --gpus 0,1 --per-gpu N    #
 ```
 
 `--responses on` leaves out the control arm. A training costs about the same as the tier's `po_jepa_full` *(est.: one more linear map per token and a second small recursion inside the integration)*. Send back with step 6, adding `logs-addon/jobs-action-response-<tier>`, the two result folders and the job file.
+
+## 13. Consistency split at tier `1m` (only when Jerry sends it)
+
+Added 2026-12-13 (design and checks: [`docs/segments/SPLIT.md`](docs/segments/SPLIT.md)). At tier `1m` the no-consistency control scored above `po_jepa_full`; to see which consistency term costs the points, two single-term ablations of `po_jepa_full` are trained: `po_jepa_time_only` (temporal consistency only, λ_s = 0) and `po_jepa_space_only` (spatial consistency only, λ_t = 0). The other λ is the tier's calibrated value; the model and its initial weights are those of `po_jepa_full`. Each line is the tier's ladder `po_jepa_full` line with only `--condition` changed, and writes into the tier's ladder result folder, next to `po_jepa_full`, the no-consistency control and `identity`. (The third arm, "consistency gradients do not reach the painter", is §11 `painterstop`.)
+
+Run it from the same second clone as the learning-rate rerun (never pull the ladder clone), after copying the tier's ladder calibration file into its `configs/calibration/` (there are no calibration lines):
+
+```bash
+python tools/make_small_validation_jobs.py --stage scale-split --scales 1m --scenes double_well > jobs-scale-split-1m.txt
+grep -c '^python' jobs-scale-split-1m.txt     # per scene 2 trainings; + 2 summaries (v7 tables, ladder score)
+python tools/run_jobs.py jobs-scale-split-1m.txt --gpus 0,1 --per-gpu N    # N as the speed test of this tier allowed
+```
+
+A training costs a little less than the tier's `po_jepa_full` (one consistency branch is skipped) *(est.)*. The summaries `summary-<scenes>-split/` (`po_jepa_full − po_jepa_time_only`, `po_jepa_full − po_jepa_space_only`, checked across versions as in §9) and `score-<scenes>-split/` (`po_jepa_time_only − po_jepa_full`, `po_jepa_space_only − po_jepa_full`, same 2-point rule as §1b) go into the tier's result folder. Send back with step 6, adding `logs-addon/jobs-scale-split-1m` and the job file.

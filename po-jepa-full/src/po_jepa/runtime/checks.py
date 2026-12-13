@@ -144,6 +144,11 @@ SCALES = ("base", "1m", "3m", "10m", "30m")
 # AUDIT1 #7（2026-12-05，Jerry 卡上定）：只有画图部分的训练臂 painter_only（画图部分单独当预测器，规格取同一档位，
 # runtime/painter_only.py）也只在档位下能建，和同档主结构同一个变体、同一个结果根
 SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "painter_only")
+# SPLIT（2026-12-13，Jerry 看完一致性审查说“已经找到问题就直接改”）：只开时间一致性、只开空间一致性的两个单项消融也能在档位下建，
+# 用来拆开 1m 档“去掉一致性反而高”来自哪一项。它们是 addon.conditions.build 的同一个 build_full_model（同档宽度、同一份标定的 σ_z），
+# 只把另一项的 λ 置 0（time_only：λ_s = 0；space_only：λ_t = 0），所以和同档 po_jepa_full 同一个变体、同一个结果根、同一份标定，
+# 初始权重和 full 逐位相同。单列一个元组，不并进 SCALE_CONDITIONS（阶梯的条件集合和以前的测试、任务表不变）。
+SCALE_SPLIT_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only")
 # LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
 # 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
 SCALE_REFERENCE_CONDITIONS = ("identity",)
@@ -530,10 +535,11 @@ def scale_tier() -> dict | None:
 
 def require_scale_allowed(condition: str | None) -> None:
     """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
-    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。"""
-    if condition is not None and "scale" in v7_variant() and condition not in (*SCALE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS):
-        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(SCALE_CONDITIONS)} 配了规模"
-                         f"（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
+    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。"""
+    if condition is not None and "scale" in v7_variant() and condition not in (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS,
+                                                                                *SCALE_REFERENCE_CONDITIONS):
+        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join((*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS))} "
+                         f"配了规模（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
 
 def bounded_expansion_suffix(variant: dict) -> str:
     """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。
