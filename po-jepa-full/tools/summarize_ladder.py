@@ -9,7 +9,9 @@
   gain_T = 1 − mean_{W_T} d(条件) / mean_{W_T} d(identity)，identity = “不动”（预测 = 起点帧），在同一批窗口、同一份特征上；
 - 主分数 = 100 × (gain_1 + gain_2 + gain_4 + gain_8) / 4，单位“点”（百分点）。T = 3、12 和 12×12、8×8 网格、分步滚动都不进主分数。
 - 比较：同一结果根、同一场景、同一种子下，“我们 − TF” = 分数(po_jepa_full) − 分数(matched_transformer)；
-  |差| < 2.0 点记“分不出”，否则记哪一边高。另报 分数(po_jepa_no_consistency) − 分数(po_jepa_full)（1m 档的无一致性对照），同一规则。
+  |差| < 2.0 点记“分不出”，否则记哪一边高。另报 分数(po_jepa_no_consistency) − 分数(po_jepa_full)（1m 档的无一致性对照），同一规则；
+  SPLIT（2026-12-13）：同一结果根里有一致性拆分对照时，另报 分数(po_jepa_time_only) − 分数(po_jepa_full)、
+  分数(po_jepa_space_only) − 分数(po_jepa_full)，同一规则。
   2.0 点按未四舍五入的值比。
 - 定位（AUDIT1 #17）：每档 1 个种子、固定 20000 步，这个分数只用来筛档位（找增益在哪一档停下），不是确认性结论；
   胜负由之后 3 个种子的正式训练定。
@@ -71,7 +73,10 @@ EVAL_TIMES = (1., 2., 3., 4., 8., 12.)
 EVAL_TRAIN_TIMES = (1., 2., 4., 8.)
 TIE_POINTS = 2.0
 REFERENCE = "identity"
-COMPARISONS = (("po_jepa_full", "matched_transformer"), ("po_jepa_no_consistency", "po_jepa_full"))
+# SPLIT（2026-12-13）：一致性拆分对照的两个单项消融和无一致性对照同一方向（消融 − full，正数 = 去掉那一项后分数更高）；
+# 结果根里没有这两个条件时不出这两行，以前的输出逐字不变
+COMPARISONS = (("po_jepa_full", "matched_transformer"), ("po_jepa_no_consistency", "po_jepa_full"),
+               ("po_jepa_time_only", "po_jepa_full"), ("po_jepa_space_only", "po_jepa_full"))
 INTERPRETATION = ("screening only: one seed per tier and a fixed number of updates; used to find the tier where the gain stops, "
                   "not a confirmatory result (wins and losses are decided by the 3-seed formal training)")
 SCORE_DEFINITION = ("test split, grid 16, direct prediction, future_jepa_distance; for each T in {1, 2, 4, 8} control cycles "

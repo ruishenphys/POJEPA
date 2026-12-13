@@ -257,7 +257,8 @@ def test_tier_protocol_counts_and_matched_transformer(v20000, monkeypatch, scale
                 training._parameters(model)
                 snapshot = training._model_config(model)
                 assert snapshot["projection"]["painter"]["width"] == tier["painter"]["width"]
-        for condition in ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "koopman"):
+        # SPLIT（2026-12-13）：两个单项消融 po_jepa_time_only、po_jepa_space_only 档位下也能建（tests/test_scale_split.py 核）；其余补跑条件照旧拒绝
+        for condition in ("transformer_consistency", "koopman"):
             with pytest.raises(ValueError):
                 comparison.build_condition(condition, CPU)
         # LSCORE：档位下另放行“不动”（identity，没有参数，阶梯主分数的分母）
@@ -356,7 +357,7 @@ def test_run_py_scale_flag(monkeypatch, tmp_path):
     assert (seen[-1]["PO_JEPA_SCALE"], seen[-1]["PO_JEPA_BOUNDED_EXPANSION"]) == ("3m", "be")
     n = len(seen)
     for argv in (["evaluate", *common, *structure, "--condition", "identity", "--training-run", str(tmp_path)],  # identity 只收 run
-                 ["run", *common, *structure, "--condition", "po_jepa_space_only"],
+                 ["run", *common, *structure, "--condition", "transformer_consistency"],   # SPLIT 起 po_jepa_space_only 放行
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "identity"],                                  # 不带 --scale：BE 下照旧不收 identity
                  ["calibrate-addon", *common, *structure],

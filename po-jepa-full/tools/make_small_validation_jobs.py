@@ -71,6 +71,11 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
   python tools/make_small_validation_jobs.py --stage scale-action-response --scales 1m > jobs-action-response-1m.txt
       # 动作响应通道的训练臂（B1，docs/segments/B1.md）：同档阶梯的 po_jepa_full 加 --action-response on（画图部分多读物理部分对动作
       # 的响应）和 noprop（去掉传播算子的对照），VdP、DW 各一条；改前向，每条臂先重新标定。比较用同档阶梯里那条 TF 和 full。
+  python tools/make_small_validation_jobs.py --stage scale-split --scales 1m --scenes double_well > jobs-scale-split-1m.txt
+      # 一致性拆分对照（SPLIT，docs/segments/SPLIT.md，2026-12-13）：同档阶梯的 po_jepa_full 那行只换 --condition，出只开时间一致性
+      # （po_jepa_time_only，λ_s = 0）和只开空间一致性（po_jepa_space_only，λ_t = 0）两条，λ 读同档阶梯的标定，写进同档阶梯的结果根，
+      # 和阶梯的 full、无一致性对照、identity 同组配对；不排标定、不排 identity。第三条“一致性梯度不进画图部分”是 --stage scale-method
+      # --method painterstop。
   python tools/make_small_validation_jobs.py --stage scale-lr --scales 30m,10m --scenes double_well > jobs-scale-lr3.txt
       # 学习率三分之一重跑（LRDIV，docs/segments/LRDIV.md；SCALE_LADDER_RUNBOOK.md §1b）：同档阶梯的 po_jepa_full 和同规模 TF 加
       # --lr-divisor 3（整条学习率日程除以 3），其余开关、数据、种子、步数逐字相同；每档另有检查一条、identity 一条和两条汇总。
@@ -1142,6 +1147,54 @@ def scale_lr_lines(tiers, scenes, seeds=(SEED,)):
     return lines
 
 
+# ---------- 一致性拆分对照（2026-12-13，SPLIT；docs/segments/SPLIT.md）----------
+# 一致性审查（项目文件夹 unified-plan/consistency-audit/2026-12-13_consistency-method-audit.md §5 第 5 项）：1m 档“去掉一致性反而高
+# 2.44 点”要拆开看是时间项、空间项，还是一致性梯度进了画图部分。后者是方法开关臂 --stage scale-method --method painterstop；
+# 前两者是这里的两个单项消融：po_jepa_time_only（λ_s = 0）、po_jepa_space_only（λ_t = 0），λ 取同档阶梯的标定，模型和初值和同档
+# po_jepa_full 逐位相同。每条行和同档阶梯的 po_jepa_full 那行逐字相同，只换 --condition；写进同档阶梯的结果根（同一个变体），
+# 和阶梯的 full、无一致性对照、TF、identity 同组配对：summarize_v7 出 full − time_only、full − space_only（跨版本时先核兼容性），
+# summarize_ladder 出 time_only − full、space_only − full（和 no_consistency − full 同一方向）。不排标定、不排 identity（读同档阶梯的）。
+SCALE_SPLIT = dict(scenes=("van_der_pol", "double_well"), conditions=("po_jepa_time_only", "po_jepa_space_only"))
+
+
+def scale_split_lines(tiers, scenes, seeds=(SEED,)):
+    """一致性拆分对照：每档 S<档>-X 训练加评测（time_only、space_only × 场景 × 种子），S<档>-XE 汇总（summarize_v7 和阶梯主分数，
+    输出名接 -split，不覆盖阶梯原来的汇总）。前提：这一档阶梯的标定文件已从阶梯的 clone 复制到本 clone 的 configs/calibration/，
+    结果根里已有同档阶梯的 po_jepa_full、po_jepa_no_consistency 和 identity（主分数的分母）。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_TIERS) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-split 的 --scales 只能是不重复的 {', '.join(SCALE_TIERS)}")
+    if not scenes or not set(scenes) <= set(SCALE_SPLIT["scenes"]) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-split 的 --scenes 只能是不重复的 {', '.join(SCALE_SPLIT['scenes'])}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
+    n, updates = SCALE_TRAINING["n"], SCALE_TRAINING["updates"]
+    # 这份任务文件给机哥，注释写英文
+    lines = [f"# Scale ladder, consistency split (SPLIT, 2026-12-13): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
+             f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Two single-term ablations of po_jepa_full: "
+             "po_jepa_time_only (temporal consistency only, lambda_s = 0) and po_jepa_space_only (spatial consistency only, lambda_t = 0); "
+             "the other lambda is the tier's calibrated value, the model and its initial weights are those of po_jepa_full. "
+             "Every line is the tier's ladder po_jepa_full line with only --condition changed.",
+             "# Run it from a second clone in the same work folder (never pull the ladder clone), after copying each tier's ladder "
+             "calibration file into configs/calibration/ (no calibration lines here). The lines write into the tier's ladder result "
+             "folder, next to po_jepa_full, po_jepa_no_consistency and identity, which the summaries pair them with.",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    for tier in tiers:
+        root, flags = scale_root(tier), scale_flags(tier)
+        jobs = [(sc, seed, c) for c in SCALE_SPLIT["conditions"] for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-X training + evaluation (GPU, {len(jobs)} independent commands: "
+                     f"{' and '.join(SCALE_SPLIT['conditions'])}; same calibration as the tier's ladder) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-XE summary (CPU, 2 commands): the v7 tables with po_jepa_full minus each ablation, and the ladder "
+                     "score with each ablation minus po_jepa_full (needs the tier's identity line in the same folder) =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --output {root}/summary-{tag}-split")
+        lines.append(scale_score_line((root,), f"{tag}-split"))
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -1311,6 +1364,12 @@ def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, bat
                 v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
             raise ValueError("--stage scale-action-response 只收而且必须给 --scales，另可给 --scenes、--seeds、--responses")
         return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds or (SEED,), responses)
+    if stage == "scale-split":
+        # SPLIT：只收 --scales、--scenes、--seeds
+        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
+                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
+            raise ValueError("--stage scale-split 只收而且必须给 --scales，另可给 --scenes、--seeds")
+        return scale_split_lines(scales, scenes or SCALE_SPLIT["scenes"], seeds or (SEED,))
     if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-lr")) != (scales is not None):
         raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth、scale-lr，而且这六个阶段必须给"
                          "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
@@ -1391,11 +1450,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
                                         "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
-                                        "scale-action-response", "scale-lr"), required=True)
+                                        "scale-action-response", "scale-lr", "scale-split"), required=True)
     p.add_argument("--method", choices=tuple(SCALE_METHOD["methods"]), help="scale-method 必须给：打开哪一个方法开关（docs/segments/METHOD.md）")
     p.add_argument("--responses", help="scale-action-response：逗号分隔的臂，on（动作响应通道 B1）、noprop（去掉传播算子的对照），"
                                        f"默认 {','.join(SCALE_ACTION_RESPONSE['responses'])}")
-    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
+    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr、scale-split 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
                                    "（小档试权重；最终候选档位写 1）")
