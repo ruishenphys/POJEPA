@@ -24,3 +24,10 @@
 - 故意改坏 15 处（档位白名单漏一个或全放开、run.py 漏一个或多放 TF+一致性、time_only 的 λ_t 被改、space_only 的 λ_s 被改、任务表写到别的根、多一个开关、只出一个条件、汇总覆盖阶梯原来的输出、默认种子改了、主分数比较方向反了或漏了、初值核对漏 space_only、白名单多放 koopman），只跑本测试文件，15/15 被抓住。
 
 没有在 GPU 上跑过。
+
+## 3. Codex SPLIT1 补审和修改（SPLIT-fix1）
+
+Codex SPLIT1（审 `git diff 9a61a4c a4ffc46`，PR #60 合入后补审）：需修改，1 条 P2，没有 P1、P3。训练路径、档位和 BE 整条路径、任务表、其余入口和残留环境变量都没发现问题。
+
+- P2（属实，已改）：`summarize_ladder` 的两行 time_only − full、space_only − full 只要两条都进了 cells 就出差值和胜负，不核两条的训练预登记和初值。查询序列或初值不同的两条也会出“某一边高”。改法：新函数 `split_pair_problems`，这两对出差值前先核三样。一是两边都有 `registration_sha256`。二是 `summarize_v7.compatibility` 判 same_registration 或 compatible（跨版本只许源码摘要、交付清单摘要不同，另核冻结缓存身份、评测查询列表、完整窗口集合、逐窗口历史 manifest）；判 incompatible 或 unverified 都不出。三是两边都有 `initial_model_sha256` 且相同。核不过或核不了时不出这一对的差值和胜负，原因写进 problems，两条的单模型分数照出。原有两对（full − TF、no_consistency − full）不加这道核，输出不变。
+- 测试：test_scale_split 加 7 个（跨版本兼容照出；查询序列不同、冻结缓存不同、缺 preregistration.json（unverified）、初值不同、缺初值、缺预登记摘要各自只少这一对，单模型分数照出），原来的阶梯比较测试补上两边的预登记、初值、缓存身份。故意改坏 12 处（漏核、只拦 incompatible 放过 unverified、缺摘要判断用 all、初值比自己、兼容性比自己、少一对等），只跑 test_scale_split 和 test_ladder_score，12/12 被抓住。

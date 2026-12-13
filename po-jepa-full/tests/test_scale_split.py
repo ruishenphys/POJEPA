@@ -273,10 +273,7 @@ def test_ladder_score_compares_each_ablation_with_full(tmp_path, monkeypatch):
     before = t.ladder.summarize([tmp_path/t.LABEL])
     assert [(x["a"], x["b"]) for x in before["results"][0]["scenes"]["van_der_pol"]["comparisons"]] == [
         ("po_jepa_full", "matched_transformer")]                                    # 没有消融：输出和以前一样
-    time_only = {k: v*1.1 for k, v in t.FULL.items()}                               # 距离多 10%：每个 gain 少 0.1·ratio
-    space_only = {k: v*.5 for k, v in t.FULL.items()}
-    t.write_job(seed/"po_jepa_time_only", "po_jepa_time_only", t.ratio_distance(time_only))
-    t.write_job(seed/"po_jepa_space_only", "po_jepa_space_only", t.ratio_distance(space_only))
+    _write_split(t, seed)
     s = t.ladder.summarize([tmp_path/t.LABEL])
     assert s["problems"] == [] and s["missing"] == []
     scene = s["results"][0]["scenes"]["van_der_pol"]
@@ -288,3 +285,62 @@ def test_ladder_score_compares_each_ablation_with_full(tmp_path, monkeypatch):
     assert math.isclose(found[("po_jepa_space_only", "po_jepa_full")]["difference"], expect(.5), abs_tol=1e-9)
     md = t.ladder.markdown(s)
     assert "po_jepa_time_only − po_jepa_full" in md and "po_jepa_space_only − po_jepa_full" in md
+
+
+# ---------- 6. SPLIT-fix1（Codex SPLIT1 P2）：单项消融 − full 的配对先核训练可比性和初值 ----------
+
+PREREG = dict(query_sequence_sha256="train-A", consumer_sha256=dict(a="x"), delivery_manifest_sha256="d", seed=1703)
+
+
+def _stamp(job_root, *, registration="R", init="full-init", prereg=None, cache="C"):
+    """给 test_ladder_score 的假任务补上训练配对要核的东西：report 的预登记摘要、初值摘要、冻结缓存身份和 preregistration.json。"""
+    job = job_root/"run"/"job"
+    report = json.loads((job/"report.json").read_text())
+    report.update(registration_sha256=registration, initial_model_sha256=init, preflight=dict(cache_identity=cache))
+    (job/"report.json").write_text(json.dumps(report))
+    if prereg is not False:                                                         # False：不写，兼容性只能判“核不了”
+        (job/"preregistration.json").write_text(json.dumps(prereg or PREREG))
+
+
+def _write_split(t, seed, **stamps):
+    """po_jepa_full 和两条单项消融（time_only 距离多 10%，space_only 少一半）；stamps 按条件覆盖 _stamp 的参数。"""
+    time_only = {k: v*1.1 for k, v in t.FULL.items()}                               # 距离多 10%：每个 gain 少 0.1·ratio
+    space_only = {k: v*.5 for k, v in t.FULL.items()}
+    t.write_job(seed/"po_jepa_time_only", "po_jepa_time_only", t.ratio_distance(time_only))
+    t.write_job(seed/"po_jepa_space_only", "po_jepa_space_only", t.ratio_distance(space_only))
+    for c in ("po_jepa_full", *SPLIT):
+        _stamp(seed/c, **stamps.get(c, {}))
+
+
+def _split_summary(tmp_path, monkeypatch, **stamps):
+    import test_ladder_score as t
+    monkeypatch.setattr(t.ladder, "LADDER_BUDGET", dict(n=t.N, updates=20000))
+    seed = tmp_path/t.LABEL/"van_der_pol"/"seed1703"
+    t.write_job(seed/"identity", "identity", t.identity_distance)
+    t.write_job(seed/"po_jepa_full", "po_jepa_full", t.ratio_distance(t.FULL))
+    _write_split(t, seed, **stamps)
+    s = t.ladder.summarize([tmp_path/t.LABEL])
+    scene = s["results"][0]["scenes"]["van_der_pol"]
+    return s, {(x["a"], x["b"]) for x in scene["comparisons"]}, scene["cells"]["1703"]
+
+
+def test_ladder_split_pair_across_versions_is_admitted(tmp_path, monkeypatch):
+    other = dict(PREREG, consumer_sha256=dict(a="y"), delivery_manifest_sha256="e")   # 只有允许不同的两个键不同
+    s, pairs, _ = _split_summary(tmp_path, monkeypatch, po_jepa_time_only=dict(registration="R2", prereg=other))
+    assert s["problems"] == [] and pairs == {("po_jepa_time_only", "po_jepa_full"), ("po_jepa_space_only", "po_jepa_full")}
+
+
+@pytest.mark.parametrize("stamp, reason", [
+    (dict(registration="R2", prereg=dict(PREREG, query_sequence_sha256="train-B")), "预登记不同：query_sequence_sha256"),
+    (dict(registration="R2", cache="C2"), "冻结缓存身份不同"),
+    (dict(registration="R2", prereg=False), "判 unverified：缺 preregistration.json"),
+    (dict(init="other-init"), "初值和 po_jepa_full 不同"),
+    (dict(init=None), "缺初值摘要"),
+    (dict(registration=None), "缺预登记摘要"),
+])
+def test_ladder_split_pair_without_training_comparability_gives_no_call(tmp_path, monkeypatch, stamp, reason):
+    s, pairs, cells = _split_summary(tmp_path, monkeypatch, po_jepa_space_only=stamp)
+    assert pairs == {("po_jepa_time_only", "po_jepa_full")}                         # 只少了这一对的差值和胜负
+    assert {"po_jepa_full", *SPLIT} <= set(cells)                                   # 单模型分数照出
+    bad = [p for p in s["problems"] if "po_jepa_space_only − po_jepa_full 不出差值和胜负" in p]
+    assert len(bad) == 1 and reason in bad[0] and len(s["problems"]) == 1
