@@ -257,6 +257,14 @@ def identity_agree(a, b) -> list:
     return sorted(k for k in ka if a["rows"][k]["values"].get(SCORE_METRIC) != b["rows"][k]["values"].get(SCORE_METRIC))
 
 
+def main_row_problems(j) -> list:
+    """sv.row_problems，但不看滚动距离的数值（LROLL-fix1，Codex LROLL1 P1）：滚动距离是 NaN、±Inf 时只缺滚动分数
+    （rollout_problems / identity_rollout_problems 会报），不连累主分数。其他指标、行完整性照旧；不改共享的 sv.row_problems。"""
+    view = dict(j, rows={k: dict(r, values={m: v for m, v in r["values"].items() if m != ROLLOUT_METRIC})
+                         if isinstance(r.get("values"), dict) else r for k, r in j["rows"].items()})
+    return sv.row_problems(view)
+
+
 def _conditions(seed_dir):
     """seed 目录下的条件目录名（续训目录 -resume<k> 归到原名下）。"""
     return sorted({RESUME.sub("", p.name) for p in Path(seed_dir).iterdir() if p.is_dir()})
@@ -284,7 +292,7 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
                     missing.append(dict(where, reason="failed (FAILED.json)" if failed else "not finished"))
                     continue
                 j, bad = load(folder)
-                bad += sv.row_problems(j)
+                bad += main_row_problems(j)
                 job = j["job"]
                 if job.get("kind"):
                     bad.append(f"是 {job['kind']} 任务，不是阶梯的训练 + 评测")
@@ -338,7 +346,8 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
             problems.append(f"{label}/{scene}：几个种子的 identity 在主分数窗口上不相等（种子 {seeds[0]} 对 {unequal}），这个场景不出分数")
             continue
         entry["identity"] = dict(folder=identity["folder"], seed=seeds[0])
-        id_roll = identity_rollout_problems(identity)
+        # 每个 identity 种子都核（LROLL-fix1，Codex LROLL1 P2）；任一不等只禁这个场景的滚动分数
+        id_roll = [f"identity 种子 {seed}：{x}" for seed in seeds for x in identity_rollout_problems(refs[seed])]
         if id_roll:
             roll_problems.append(f"{label}/{scene}：这个场景不出滚动分数：{'；'.join(id_roll)}")
         for (s, seed, c), j in sorted(loaded.items()):

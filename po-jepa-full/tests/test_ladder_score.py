@@ -538,3 +538,55 @@ def test_rollout_shown_in_markdown(tmp_path):
     assert "| 1703 | po_jepa_full | 16.25 | 30.00 | 20.00 | 10.00 | 5.00 | 21.25 | 20 | 20000 |" in md     # 主表并排一列
     assert "| 1703 | po_jepa_full | 21.25 | 30.00 | 25.00 | 20.00 | 10.00 | 16.25 |" in md
     assert "| 1703 | po_jepa_full − matched_transformer | 19.25 |" in md
+
+
+# ---- LROLL-fix1（Codex LROLL1 P1、P2）----
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_condition_rollout_keeps_the_main_score(tmp_path, bad):
+    root = ladder_root(tmp_path, full=FULL)
+    seed = root/"van_der_pol"/"seed1703"
+
+    def edit(q, row):
+        if q["grid_size"] == 16 and q["duration_cycles"] == 4. and q["trajectory_id"] == 37 and q["start_tick"] == 0 and row["values"]:
+            row["values"]["rollout_future_jepa_distance"] = bad
+    write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(TF), row_edit=edit)
+    s = ladder.summarize([root])
+    c = cells(s)
+    assert s["problems"] == [] and c["matched_transformer"]["score"] == pytest.approx(15.0)
+    comp = s["results"][0]["scenes"]["van_der_pol"]["comparisons"][0]
+    assert comp["difference"] == pytest.approx(1.25) and "rollout_difference" not in comp
+    assert "rollout_score" not in c["matched_transformer"] and "rollout_score" in c["po_jepa_full"]
+    assert len(s["rollout_problems"]) == 1 and "T=4 有 1 个窗口" in s["rollout_problems"][0]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_nonfinite_identity_rollout_keeps_the_main_scores(tmp_path, bad):
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, tf=TF, full_roll=FULL_ROLL, tf_roll=TF_ROLL,
+                                      rollout=lambda q: bad if q["duration_cycles"] == 2. else identity_distance(q))])
+    c = cells(s)
+    assert s["problems"] == [] and c["po_jepa_full"]["score"] == pytest.approx(16.25) and c["matched_transformer"]["score"] == pytest.approx(15.0)
+    assert "rollout_score" not in c["po_jepa_full"] and "rollout_score" not in c["matched_transformer"]
+    assert len(s["rollout_problems"]) == 1 and "这个场景不出滚动分数" in s["rollout_problems"][0]
+
+
+def test_nonfinite_other_metric_still_blocks_the_main_score(tmp_path):
+    """只放过滚动距离；别的指标非有限照旧挡主分数。"""
+    root = ladder_root(tmp_path, full=FULL)
+    seed = root/"van_der_pol"/"seed1703"
+
+    def edit(q, row):
+        if q["grid_size"] == 16 and q["duration_cycles"] == 4. and q["trajectory_id"] == 37 and q["start_tick"] == 0 and row["values"]:
+            row["values"]["tcd_normalized"] = float("nan")
+    write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(TF), row_edit=edit)
+    s = ladder.summarize([root])
+    assert "matched_transformer" not in cells(s) and any("非有限" in p for p in s["problems"])
+
+
+def test_every_identity_seed_rollout_is_checked(tmp_path):
+    root = ladder_root(tmp_path, full=FULL, full_roll=FULL_ROLL)
+    write_job(root/"van_der_pol"/"seed1704"/"identity", "identity", identity_distance, seed=1704,
+              rollout=lambda q: identity_distance(q)*(1.1 if q["duration_cycles"] == 4. and q["trajectory_id"] == 36 else 1))
+    s = ladder.summarize([root])
+    assert s["problems"] == [] and cells(s)["po_jepa_full"]["score"] == pytest.approx(16.25)
+    assert "rollout_score" not in cells(s)["po_jepa_full"]
+    assert len(s["rollout_problems"]) == 1 and "identity 种子 1704" in s["rollout_problems"][0]
