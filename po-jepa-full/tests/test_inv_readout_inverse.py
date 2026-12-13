@@ -550,7 +550,8 @@ ENVS = (checks.PARTITION_ENV, checks.READOUT_INIT_ENV, checks.MODES_ENV, checks.
         checks.BOUNDED_EXPANSION_ENV, checks.SCALE_ENV, checks.COARSE_STATE_ENV, checks.PAINTER_CONSISTENCY_ENV,
         checks.ACTION_BUDGET_ENV, checks.DYNAMICS_WIDTH_ENV, checks.CUTOFF_TAPER_ENV,   # METHOD：四个方法开关
         checks.ACTION_RESPONSE_ENV,                                                         # B1
-        checks.LR_DIVISOR_ENV)                                                              # LRDIV
+        checks.LR_DIVISOR_ENV,                                                              # LRDIV
+        checks.CONSISTENCY_WEIGHTS_FROM_ENV, checks.CONSISTENCY_NORMALIZATION_ENV)          # CNORM
 
 
 @pytest.fixture

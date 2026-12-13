@@ -423,6 +423,9 @@ def execute(args):
     """统一真实入口：检查失败即停止，保留退出证据；本地CPU测试不走此生产入口。"""
     if args.command=='calibrate':
         verify_bundle();return calibrate_weights(Path(args.features_root),Path(args.output).resolve(),torch.device(args.device)) and 0
+    if checks.is_v7() and args.command in ('check','sweep'):
+        # CNORM1 Codex P2：λ 取另一档时 check、sweep 不收（原来只在 run.py 外层拦）；均衡分母照常放行
+        checks.require_consistency_switches_allowed(None,args.command)
     bundle_sha=verify_bundle();device=torch.device(args.device)
     if device.type!='cuda' or device.index is None:raise ValueError('explicit cuda:N target required')
     output=Path(args.output).resolve()

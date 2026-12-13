@@ -32,10 +32,12 @@ def test_loss_config_label_matrix(label, weights):
     config = label_config(WEIGHTS[weights])
     if (label, weights) in ACCEPT:
         native = training._loss_config(config, label)
-        # S28b：默认的二等分不进快照；SEG：默认的 0（不加分段真值监督）也不进快照（旧检查点的快照逐键不变）
+        # S28b：默认的二等分不进快照；SEG：默认的 0（不加分段真值监督）也不进快照（旧检查点的快照逐键不变）；
+        # METHOD 开关一、二和 CNORM 开关二的默认值同样不进快照（这个测试在 METHOD 合入后漏改，底座 2fd796e 上就失败，CNORM 一并改正）
         assert config.segment_truth_weight == 0.0
         assert native == {k: v if isinstance(v, str) else float(v) for k, v in asdict(config).items()
-                          if k not in ("temporal_partition", "segment_truth_weight")}
+                          if k not in ("temporal_partition", "segment_truth_weight", "coarse_state_weight", "painter_consistency",
+                                       "consistency_normalization")}
         assert all(type(v) is float or type(v) is str for v in native.values())
     else:
         with pytest.raises(ValueError) as error:

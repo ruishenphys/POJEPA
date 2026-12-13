@@ -66,7 +66,8 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 要在跑过这一档阶梯的那台机器上跑；最后 tools/segment_truth_compare.py 和阶梯的 full（β = 0）配对比较。
   python tools/make_small_validation_jobs.py --stage scale-method --method coarse0.1 --scales 1m > jobs-method-coarse0.1-1m.txt
       # 方法开关的训练臂（METHOD，docs/segments/METHOD.md）：--method 是 coarse0.1、coarse1、painterstop、budget0.2、widedyn（只 1m、3m）、
-      # taper0.05 里的一个，每次只开一个；同档阶梯的 po_jepa_full 加这个开关，VdP、DW 各一条。改前向的三个先重新标定。
+      # taper0.05、balanced（CNORM 均衡分母）、lambda3m（CNORM λ 取 3m 档，不出 3m 本档）里的一个，每次只开一个；同档阶梯的
+      # po_jepa_full 加这个开关，VdP、DW 各一条。改前向的三个和 balanced 先重新标定。
   python tools/make_small_validation_jobs.py --stage scale-action-response --scales 1m > jobs-action-response-1m.txt
       # 动作响应通道的训练臂（B1，docs/segments/B1.md）：同档阶梯的 po_jepa_full 加 --action-response on（画图部分多读物理部分对动作
       # 的响应）和 noprop（去掉传播算子的对照），VdP、DW 各一条；改前向，每条臂先重新标定。比较用同档阶梯里那条 TF 和 full。
@@ -948,12 +949,16 @@ SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_fu
     "coarse0.1": ("--coarse-state 0.1", "-cs0.1", False, True), "coarse1": ("--coarse-state 1", "-cs1", False, True),
     "painterstop": ("--painter-consistency stop", "-pcstop", False, False),
     "budget0.2": ("--action-budget 0.2", "-ab0.2", True, False), "widedyn": ("--dynamics-width wide", "-dwide", True, False),
-    "taper0.05": ("--cutoff-taper 0.05", "-ct0.05", True, False)})
+    "taper0.05": ("--cutoff-taper 0.05", "-ct0.05", True, False),
+    # CNORM（2026-12-13，一致性审查 §5 第 6、7 项；docs/segments/CNORM.md）：均衡分母改了损失量级，先重新标定；λ 取 3m 档读 3m 的标定
+    "balanced": ("--consistency-normalization balanced", "-cnbal", True, False),
+    "lambda3m": ("--consistency-weights-from 3m", "-lw3m", False, False)})
 WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
 # Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
-# 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）
+# 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）。CNORM 的两个开关同样钉成默认值
 METHOD_DEFAULT_FLAGS = (("--coarse-state", "0"), ("--painter-consistency", "pass"), ("--action-budget", "0.05"),
-                        ("--dynamics-width", "tier"), ("--cutoff-taper", "0"))
+                        ("--dynamics-width", "tier"), ("--cutoff-taper", "0"), ("--consistency-weights-from", "own"),
+                        ("--consistency-normalization", "lemma"))
 
 
 def scale_method_root(tier, method) -> str:
@@ -967,7 +972,9 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
     if method not in SCALE_METHOD["methods"]:
         raise ValueError(f"--stage scale-method 要写 --method（{', '.join(SCALE_METHOD['methods'])} 里的一个）")
-    allowed = WIDE_DYNAMICS_TIERS if method == "widedyn" else SCALE_TIERS
+    # CNORM：λ 取 3m 档的臂不在 3m 本档上出（那就是阶梯本身）
+    allowed = (WIDE_DYNAMICS_TIERS if method == "widedyn" else tuple(t for t in SCALE_TIERS if t != "3m") if method == "lambda3m"
+               else SCALE_TIERS)
     if not tiers or not set(tiers) <= set(allowed) or len(set(tiers)) != len(tiers):
         raise ValueError(f"--stage scale-method --method {method} 的 --scales 只能是不重复的 {', '.join(allowed)}")
     if not scenes or not set(scenes) <= set(SCALE_SCENES) or len(set(scenes)) != len(scenes):
@@ -977,12 +984,18 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     flag, _, calibrate, coarse = SCALE_METHOD["methods"][method]
     tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
     updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_METHOD["condition"]
-    lines = [f"# Scale ladder, method switch {method} ({flag}; docs/segments/METHOD.md, decided 2026-12-05): tiers {', '.join(tiers)}; "
+    source = ("docs/segments/CNORM.md, 2026-12-13" if method in ("balanced", "lambda3m") else
+              "docs/segments/METHOD.md, decided 2026-12-05")
+    lines = [f"# Scale ladder, method switch {method} ({flag}; {source}): tiers {', '.join(tiers)}; "
              f"scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. "
              f"{c} with this one switch; everything else as in the tier's ladder line, compared with the tier's ladder Transformer.",
              "# Run on the machine that ran this tier of the scale ladder for these scenes, after its trainings finished. "
-             + ("This switch changes the forward pass: it recalibrates lambda on its own (own calibration file name)."
-                if calibrate else "This switch reads the tier's calibration file (it is not part of its name)."),
+             + ("This switch changes the scale of the consistency losses: it recalibrates lambda on its own (own calibration file "
+                "name)." if method == "balanced" else
+                "This switch changes the forward pass: it recalibrates lambda on its own (own calibration file name)." if calibrate else
+                "This switch reads the calibration file of the 3m tier for lambda (sigma_z from this tier); the 3m tier must have been "
+                "calibrated on this machine." if method == "lambda3m" else
+                "This switch reads the tier's calibration file (it is not part of its name)."),
              "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
     if coarse:
         lines.append(f"# ===== S-M0 coarse code (CPU, {len(scenes)} commands, once per scene for every tier): fits the fixed coarse "

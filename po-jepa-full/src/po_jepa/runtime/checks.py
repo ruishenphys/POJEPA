@@ -191,6 +191,21 @@ ACTION_RESPONSE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 LR_DIVISOR_ENV = "PO_JEPA_LR_DIVISOR"
 LR_DIVISORS = ("1", "3")
 LR_DIVISOR_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
+# CNORM（2026-12-13，一致性审查 §2、§3.2、§5 第 6、7 项；Jerry “已经找到问题就直接改”，协调者定先做成默认关的开关，
+# docs/segments/CNORM.md）：一致性目标的强度和分母两个开关。默认关时变体 dict 里没有这两个键，job.json、预登记、标定文件名、
+# 检查点、数值都和以前逐位相同。都只接主结构（BE 带画图部分）。
+#   一 λ 取另一档 consistency_weights_from（1m、3m、10m、30m；默认 own = 本档自己的标定）：λ_t、λ_s 读同一变体在另一档的标定文件，
+#      σ_z 仍读本档的（两份的 σ_z 必须相同，同一数据集同一规则）。不改模型、不另标定，所以不进标定文件名，汇总分组和结果目录接 ~lw<档>；
+#      只给档位下的 po_jepa_full（λ 只在它身上起作用），标定类命令拒绝。
+#   二 均衡分母 consistency_normalization=balanced（losses.CONSISTENCY_NORMALIZATIONS）：时间项分母 c(Π)² → c₁(Π)²，空间项 τ² → 1。
+#      改了损失的量级，要按 ρ = 1 重新标定，所以进标定文件名（~cnbal，接在最后）；只给 po_jepa_full、po_jepa_no_consistency 和标定
+#      （no_consistency 的 λ = 0，训练不受影响，放行只因为标定要用它先只训 JEPA）。
+CONSISTENCY_WEIGHTS_FROM_ENV = "PO_JEPA_CONSISTENCY_WEIGHTS_FROM"
+CONSISTENCY_WEIGHTS_FROM = ("own", "1m", "3m", "10m", "30m")
+CONSISTENCY_WEIGHTS_FROM_CONDITIONS = ("po_jepa_full",)
+CONSISTENCY_NORMALIZATION_ENV = "PO_JEPA_CONSISTENCY_NORMALIZATION"
+CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
+CONSISTENCY_NORMALIZATION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -321,10 +336,32 @@ def v7_variant() -> dict:
         if scale == "base":
             raise ValueError(f"{LR_DIVISOR_ENV}={divisor} is configured only for the scale tiers ({SCALE_ENV} one of {SCALES[1:]})")
         variant["lr_divisor"] = divisor
+    # CNORM：两个开关，只在不是默认值时进 dict；都只接主结构（BE 带画图部分），λ 取另一档还要有档位、且不是本档
+    weights_from = os.environ.get(CONSISTENCY_WEIGHTS_FROM_ENV, "own")
+    normalization = os.environ.get(CONSISTENCY_NORMALIZATION_ENV, "lemma")
+    if weights_from not in CONSISTENCY_WEIGHTS_FROM:
+        raise ValueError(f"{CONSISTENCY_WEIGHTS_FROM_ENV} must be one of {CONSISTENCY_WEIGHTS_FROM}")
+    if normalization not in CONSISTENCY_NORMALIZATIONS:
+        raise ValueError(f"{CONSISTENCY_NORMALIZATION_ENV} must be one of {CONSISTENCY_NORMALIZATIONS}")
+    if (weights_from, normalization) != ("own", "lemma") and bounded != "be":
+        raise ValueError(f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV} are configured only for the main structure "
+                         f"with the painter ({BOUNDED_EXPANSION_ENV}=be)")
+    if weights_from != "own":
+        if scale == "base":
+            raise ValueError(f"{CONSISTENCY_WEIGHTS_FROM_ENV}={weights_from} needs a scale tier ({SCALE_ENV})")
+        if weights_from == scale:
+            raise ValueError(f"{CONSISTENCY_WEIGHTS_FROM_ENV}={weights_from} is this run's own tier: leave it at own")
+        if width != "tier":
+            raise ValueError(f"{CONSISTENCY_WEIGHTS_FROM_ENV} does not combine with {DYNAMICS_WIDTH_ENV}=wide "
+                             "(the widened dynamics is calibrated only on its own tier)")
+        variant["consistency_weights_from"] = weights_from
+    if normalization != "lemma":
+        variant["consistency_normalization"] = normalization
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
-                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV} "
+                         f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -336,13 +373,42 @@ def variant_suffix(variant: dict) -> str:
     INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix）。
     BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix）。
     SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix）；base 为空。
-    B1：动作响应通道再接 ~ar / ~arnp（action_response_suffix），放在最后；off 为空。"""
+    B1：动作响应通道再接 ~ar / ~arnp（action_response_suffix）；off 为空。
+    CNORM：均衡分母再接 ~cnbal（consistency_normalization_suffix），放在最后；lemma 为空。λ 取另一档不进这个后缀。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
     return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
-            +method_forward_suffix(variant)+action_response_suffix(variant))
+            +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant))
+
+def consistency_normalization_suffix(variant: dict) -> str:
+    """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
+    return {"lemma": "", "balanced": "~cnbal"}[variant.get("consistency_normalization", "lemma")]
+
+def consistency_weights_suffix(variant: dict) -> str:
+    """CNORM 开关一：λ 取另一档的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~lw3m 这样，默认 own 为空。"""
+    source = variant.get("consistency_weights_from", "own")
+    return f"~lw{source}" if source != "own" else ""
+
+def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+    """CNORM：λ 取另一档只给 CONSISTENCY_WEIGHTS_FROM_CONDITIONS，标定类命令（condition=None）拒绝（它不改模型和目标式，λ 不是本档标定的）；
+    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）。
+    builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
+    condition=None 时均衡分母也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
+    variant = v7_variant()
+    source = variant.get("consistency_weights_from")
+    if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
+        target = f"条件 {condition}" if condition else (what or "这个命令")
+        raise ValueError(f"λ 取另一档（{CONSISTENCY_WEIGHTS_FROM_ENV}={source}）下不能用于{target}：只用于 "
+                         f"{', '.join(CONSISTENCY_WEIGHTS_FROM_CONDITIONS)}；标定类命令不收（λ 读 {source} 档的标定，本档不另标定）")
+    if "consistency_normalization" in variant and condition is None and builds_other_conditions:
+        raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能用于{what or '这个命令'}："
+                         "它要建不受这个开关影响的条件，或和别的任务共用同一份预登记")
+    if ("consistency_normalization" in variant and condition is not None
+            and condition not in CONSISTENCY_NORMALIZATION_CONDITIONS):
+        raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(CONSISTENCY_NORMALIZATION_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def method_forward_suffix(variant: dict) -> str:
     """METHOD 开关三、四：改前向的三个开关的后缀（标定文件名、汇总分组同一写法），接在档位后面：~ab0.2、~dwide、~ct0.05，默认为空。"""
@@ -498,6 +564,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_method_allowed(condition, what)
     require_action_response_allowed(condition, what)
     require_lr_divisor_allowed(condition, what)
+    require_consistency_switches_allowed(condition, what)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -512,11 +579,23 @@ def v7_variant_suffix() -> str:
     """标定文件名里的变体后缀（variant_suffix(v7_variant())）。"""
     return variant_suffix(v7_variant())
 
-def v7_calibration_path() -> Path:
+def v7_calibration_path(variant: dict | None = None) -> Path:
     """每个数据集（系统+条数）和训练步数各自一份标定：λ_time、λ_space、σ_z。
-    S28b：每个变体也各自一份（文件名加 v7_variant_suffix），多段切分和零初始化都要重新标定 λ，不沿用默认变体的值。"""
+    S28b：每个变体也各自一份（文件名加 v7_variant_suffix），多段切分和零初始化都要重新标定 λ，不沿用默认变体的值。
+    CNORM：variant 给了就按它的后缀（λ 取另一档时读那一档的文件），不给就是当前变体（和以前相同）。"""
     # DATA8K：扩训练集（8000 条）读基础数据集（2000 条）的标定，不另标定（datasets.DatasetSpec.calibration_tag）
-    return ROOT/"configs/calibration"/f"{datasets.active().calibration_tag}-u{v7_updates()}{v7_variant_suffix()}.yaml"
+    suffix = v7_variant_suffix() if variant is None else variant_suffix(variant)
+    return ROOT/"configs/calibration"/f"{datasets.active().calibration_tag}-u{v7_updates()}{suffix}.yaml"
+
+def consistency_weights_path() -> Path | None:
+    """CNORM 开关一：λ 取另一档时，那一档同一变体的标定文件（变体 dict 里档位换成来源档、去掉这个开关键）；没开时 None。"""
+    variant = v7_variant()
+    source = variant.get("consistency_weights_from")
+    if source is None:
+        return None
+    reference = {key: value for key, value in variant.items() if key != "consistency_weights_from"}
+    reference["scale"] = source
+    return v7_calibration_path(reference)
 
 IMPORT_RECORD = "IMPORTED.json"   # tools/import_v7_calibration.py 写的导入记录，和标定文件同目录
 
@@ -618,17 +697,36 @@ def load_protocol() -> dict:
                 feedforward = action_response_feedforward(painter, merged["model"]["projection"]["dynamic_dim"])
                 merged = _merge_v4(merged, dict(model=dict(painter=dict(feedforward=feedforward,
                                                                         action_response=variant["action_response"]))))
+            if "consistency_normalization" in variant:
+                # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
+                merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
             cal = yaml.safe_load(path.read_text(encoding="utf-8"))
             merged = _merge_v4(merged, dict(model=dict(graph=dict(sigma_z=cal["sigma_z"]))))
-            if cal.get("time_weight") is not None:
+            weights = cal
+            source = consistency_weights_path()
+            if source is not None:
+                # CNORM 开关一：λ 读来源档同一变体的标定（σ_z 仍是本档的；两份 σ_z 必须相同，同一数据集同一规则），来源文件和 SHA 记进协议
+                # 和预登记（comparison.preregister）。本档的标定只需要有 σ_z，λ 有没有都不读（CNORM1 Codex P2）
+                if not source.exists():
+                    raise ValueError(f"λ 取 {variant['consistency_weights_from']} 档（{CONSISTENCY_WEIGHTS_FROM_ENV}）：没有那一档的标定 "
+                                     f"{source.name}；先在这台机器上跑完那一档的 calibrate（同一 --updates 和变体开关）")
+                require_import_record_matches(source)
+                weights = yaml.safe_load(source.read_text(encoding="utf-8"))
+                if weights.get("sigma_z") != cal["sigma_z"]:
+                    raise ValueError(f"{source.name} 的 σ_z（{weights.get('sigma_z')!r}）和本档 {path.name}（{cal['sigma_z']!r}）不同："
+                                     "两份不是同一数据集上标定的")
+                merged = _merge_v4(merged, dict(consistency_weights_source=dict(
+                    tier=variant["consistency_weights_from"], file=_root_relative(source),
+                    sha256=hashlib.sha256(source.read_bytes()).hexdigest())))
+            if weights.get("time_weight") is not None:
                 # G14：缩放乘在本变体标定出的 λ 上（float(1/2^k) 精确）；默认 1 时逐位不变
                 scale_t = float(variant.get("time_weight_scale", "1"))
                 scale_s = float(variant.get("space_weight_scale", "1"))
-                merged = _merge_v4(merged, dict(loss=dict(time_weight=cal["time_weight"]*scale_t if scale_t != 1. else cal["time_weight"],
-                                                          space_weight=cal["space_weight"]*scale_s if scale_s != 1. else cal["space_weight"])))
+                merged = _merge_v4(merged, dict(loss=dict(time_weight=weights["time_weight"]*scale_t if scale_t != 1. else weights["time_weight"],
+                                                          space_weight=weights["space_weight"]*scale_s if scale_s != 1. else weights["space_weight"])))
             else:
                 merged = _merge_v4(merged, dict(v7_uncalibrated=True))
         else:
