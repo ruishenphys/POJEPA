@@ -47,8 +47,11 @@ def identity_distance(q):
 
 def write_job(folder, condition, distance, *, seed=1703, dataset=f"van_der_pol-{N}", updates=20000, variant=VARIANT,
               manifest=lambda q: f"m{q['trajectory_id']}", drop=0, fail=None, nested=True, keep=lambda q: True,
-              row_edit=None, reg_condition=None, n=N, stratum=False):
-    """run.py run 的输出：<folder>/run/job/{job.json, report.json, COMPLETE.json, evaluation/<条件>/{registration.json, rows/}}。"""
+              row_edit=None, reg_condition=None, n=N, stratum=False, rollout=None):
+    """run.py run 的输出：<folder>/run/job/{job.json, report.json, COMPLETE.json, evaluation/<条件>/{registration.json, rows/}}。
+
+    16×16 单点行和 evaluation.point_metrics 一样另写 rollout_future_jepa_distance（has_rollout）：rollout(q)，默认等于直接距离
+    （identity 两者按定义相同）。"""
     job = folder/"run"/"job" if nested else folder
     rows = job/"evaluation"/condition/"rows"
     rows.mkdir(parents=True)
@@ -62,6 +65,8 @@ def write_job(folder, condition, distance, *, seed=1703, dataset=f"van_der_pol-{
         if q["kind"] == "point":
             values = dict(future_jepa_distance=distance(q), tcd_normalized=.1, delta_act=0., tcd_frobenius=0., tcd_rms=0.,
                           tcd_per_second2=0., tcd_rms_per_second2=0.)
+            if q["grid_size"] == 16:
+                values["rollout_future_jepa_distance"] = (rollout or distance)(q)
         else:
             values = dict(scd_normalized=.1)
         row = dict(query=q, condition=condition, seed=seed, status="ok", values=values, source=dict(actual_manifest_sha256=manifest(q)))
@@ -82,14 +87,14 @@ def ratio_distance(ratios, other=5.0):
     return d
 
 
-def ladder_root(tmp_path, *, full=None, tf=None, label=LABEL, **identity_kw):
+def ladder_root(tmp_path, *, full=None, tf=None, label=LABEL, full_roll=None, tf_roll=None, **identity_kw):
     root = tmp_path/label
     seed = root/"van_der_pol"/"seed1703"
     write_job(seed/"identity", "identity", identity_distance, **identity_kw)
     if full is not None:
-        write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(full))
+        write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(full), rollout=full_roll and ratio_distance(full_roll, other=7.0))
     if tf is not None:
-        write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(tf))
+        write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(tf), rollout=tf_roll and ratio_distance(tf_roll, other=7.0))
     return root
 
 
@@ -447,3 +452,89 @@ def test_interrupted_identity_is_rerun_not_resumed(tmp_path, monkeypatch):
     tout = work/arg(shlex.split(train), "--output")
     (tout/"run"/"job").mkdir(parents=True); (tout/"run"/"job"/"job.json").write_text("{}")
     assert shlex.split(run_jobs.prepare(train, work)[0])[2] == "resume"
+
+
+# ---- LROLL（2026-12-13）：多步滚动分数和主分数并排报 ----
+FULL_ROLL = {1.: .70, 2.: .75, 4.: .80, 8.: .90}     # T=1 和直接相同；gain 30/25/20/10 → 21.25 点
+TF_ROLL = {1.: .72, 2.: .95, 4.: 1.05, 8.: 1.20}     # gain 28/5/−5/−20 → 2.0 点
+
+
+def test_rollout_score_uses_the_main_windows_and_identity_denominator(tmp_path):
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, tf=TF, full_roll=FULL_ROLL, tf_roll=TF_ROLL)])
+    assert s["problems"] == [] and s["rollout_problems"] == []
+    c = cells(s)
+    # 主分数不变
+    assert c["po_jepa_full"]["score"] == pytest.approx(16.25) and c["matched_transformer"]["score"] == pytest.approx(15.0)
+    assert c["po_jepa_full"]["rollout_score"] == pytest.approx(100*(.30+.25+.20+.10)/4, abs=1e-9)
+    assert c["matched_transformer"]["rollout_score"] == pytest.approx(100*(.28+.05-.05-.20)/4, abs=1e-9)
+    r, g = c["po_jepa_full"]["rollout_gain_by_duration"], c["po_jepa_full"]["gain_by_duration"]
+    assert set(r) == {"1", "2", "4", "8"}
+    for t in r:     # 同一批窗口、同一个分母（identity 的直接距离）
+        assert r[t]["windows"] == g[t]["windows"] == len(TRAJ)*len(STARTS) and r[t]["identity_mean"] == g[t]["identity_mean"]
+    assert r["1"]["gain"] == g["1"]["gain"]
+    comp = s["results"][0]["scenes"]["van_der_pol"]["comparisons"][0]
+    assert comp["difference"] == pytest.approx(1.25) and comp["call"] == "not distinguishable"
+    assert comp["rollout_difference"] == pytest.approx(21.25-2.0) and comp["rollout_call"] == "po_jepa_full higher"
+    assert comp["rollout_difference_by_duration"]["8"] == pytest.approx(30.0)
+
+
+def test_rollout_numerator_only_reads_grid16_training_durations(tmp_path):
+    """T = 3、12 和 12×12、8×8 的格子给很大的滚动距离（other=7），不影响滚动分数。"""
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, full_roll={1.: .7, 2.: .7, 4.: .7, 8.: .7})])
+    assert cells(s)["po_jepa_full"]["rollout_score"] == pytest.approx(30.0)
+
+
+def test_missing_rollout_only_drops_the_rollout_score(tmp_path):
+    root = ladder_root(tmp_path, full=FULL)
+    seed = root/"van_der_pol"/"seed1703"
+
+    def drop(q, row):
+        if q["grid_size"] == 16 and q["duration_cycles"] == 4. and q["trajectory_id"] == 37 and row["values"]:
+            del row["values"]["rollout_future_jepa_distance"]
+    write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(TF), row_edit=drop)
+    s = ladder.summarize([root])
+    c = cells(s)
+    assert s["problems"] == [] and c["matched_transformer"]["score"] == pytest.approx(15.0)
+    assert "rollout_score" not in c["matched_transformer"] and "rollout_score" in c["po_jepa_full"]
+    assert len(s["rollout_problems"]) == 1 and "T=4 有 5 个窗口" in s["rollout_problems"][0]
+    comp = s["results"][0]["scenes"]["van_der_pol"]["comparisons"][0]
+    assert "rollout_difference" not in comp and comp["difference"] == pytest.approx(1.25)
+
+
+def test_negative_rollout_distance_is_a_rollout_problem(tmp_path):
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, full_roll={1.: .7, 2.: -.1, 4.: .8, 8.: .9})])
+    assert s["problems"] == [] and "rollout_score" not in cells(s)["po_jepa_full"]
+    assert "T=2" in s["rollout_problems"][0]
+
+
+def test_identity_rollout_must_equal_its_direct_distance(tmp_path):
+    root = tmp_path/LABEL
+    seed = root/"van_der_pol"/"seed1703"
+    write_job(seed/"identity", "identity", identity_distance, rollout=lambda q: identity_distance(q)*(1+1e-9))
+    write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(FULL))
+    s = ladder.summarize([root])
+    assert s["problems"] == [] and cells(s)["po_jepa_full"]["score"] == pytest.approx(16.25)
+    assert "rollout_score" not in cells(s)["po_jepa_full"]
+    assert len(s["rollout_problems"]) == 1 and "这个场景不出滚动分数" in s["rollout_problems"][0]
+
+
+def test_identity_without_rollout_values_still_gives_rollout_scores(tmp_path):
+    """分母本来就是 identity 的直接距离；identity 行没写滚动距离时照算（核对只在写了时做）。"""
+    root = tmp_path/LABEL
+    seed = root/"van_der_pol"/"seed1703"
+
+    def strip(q, row):
+        if row["values"]:
+            row["values"].pop("rollout_future_jepa_distance", None)
+    write_job(seed/"identity", "identity", identity_distance, row_edit=strip)
+    write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(FULL), rollout=ratio_distance(FULL_ROLL))
+    s = ladder.summarize([root])
+    assert s["rollout_problems"] == [] and cells(s)["po_jepa_full"]["rollout_score"] == pytest.approx(21.25)
+
+
+def test_rollout_shown_in_markdown(tmp_path):
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, tf=TF, full_roll=FULL_ROLL, tf_roll=TF_ROLL)])
+    md = ladder.markdown(s)
+    assert "| 1703 | po_jepa_full | 16.25 | 30.00 | 20.00 | 10.00 | 5.00 | 21.25 | 20 | 20000 |" in md     # 主表并排一列
+    assert "| 1703 | po_jepa_full | 21.25 | 30.00 | 25.00 | 20.00 | 10.00 | 16.25 |" in md
+    assert "| 1703 | po_jepa_full − matched_transformer | 19.25 |" in md

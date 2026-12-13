@@ -31,6 +31,21 @@
 只出各结果根的分数和根内比较；数据量对照的 Δ_data = 分数(8000) − 分数(2000) 由读表的人相减（同一表里两行）。
 没完成的任务列在 missing（训练还在跑、发散留下 FAILED.json 的都在这里），不算 problems。
 
+多步滚动分数（LROLL，2026-12-13；一致性方法审查 §3.3、§5 第 2 项）：和主分数并排报的并列指标，不替换主分数、不进 2 点筛档规则的
+主读法、不改主分数的准入。口径和主分数只差分子换一个已有的评测量：
+- 同一批窗口 W_T（测试集、16×16、单点、T ∈ {1, 2, 4, 8}，每个窗口权重 1），同一个分母（identity 的 future_jepa_distance 窗口平均，
+  就是主分数的分母）；分子换成条件的 rollout_future_jepa_distance（evaluation.unit_rollout：每步 1 个控制周期、接着自己的预测
+  自回归走满 T 步、不看中间真值，主评测本来就算、写在同一条评测行里）；
+- rollout_gain_T = 1 − mean_{W_T} d_roll(条件) / mean_{W_T} d(identity)；滚动分数 = 100 × 四个 rollout_gain_T 的平均，单位“点”。
+  T = 1 时滚动只走一步、喂原样动作；直接预测喂的是在 T/2 处切开再拼回的动作（point_metrics；LEVAL 的“两种喂法”，AUDIT1 #1）。
+  PO-JEPA 按段积分，两者逐位相同；TF 按段出 token，多一个切点，所以 TF 的 rollout_gain_1 和 gain_1 可以差零点几点
+  （DW 阶梯回传实测 1m 25.30 对 25.10、3m 36.05 对 35.93），这是喂法差别，不是滚动误差。
+- identity 预测 = 起点帧，滚动和直接是同一个预测，所以 identity 的滚动距离按定义等于直接距离；identity 行里有滚动距离时逐窗口
+  核对两者相等，不等就这个场景不出滚动分数（说明评测代码变了）。
+- 只在主分数已经算出的格子上算（同一套准入）；条件的滚动距离缺失或不是有限非负数时，这一格只缺滚动分数，主分数照出，
+  原因写进 rollout_problems（不写进 problems）。比较的两条规则相同（我们 − TF、无一致性 − 我们，|差| < 2.0 点记“分不出”），
+  单列，只作描述。
+
 输出 <目录>/ladder_score.json 和 LADDER_SCORE.md。退出码 0（汇总不挡后面的命令）；问题数打印在最后一行。
 """
 import argparse
@@ -49,6 +64,7 @@ from po_jepa import datasets  # noqa: E402   纯 Python（不导入 torch），�
 SCORE_TIMES = (1., 2., 4., 8.)
 SCORE_GRID = 16
 SCORE_METRIC = "future_jepa_distance"
+ROLLOUT_METRIC = "rollout_future_jepa_distance"      # evaluation.point_metrics 在 16×16 单点上写（has_rollout）
 LADDER_BUDGET = dict(n=2000, updates=20000)       # 阶梯的数据集条数和步数（make_small_validation_jobs.SCALE_TRAINING，测试核对）
 # 正式评测矩阵（runtime.evaluation 的 TIMES、TRAIN_TIMES 和 build_index，测试核对两边相同）
 EVAL_TIMES = (1., 2., 3., 4., 8., 12.)
@@ -62,6 +78,11 @@ SCORE_DEFINITION = ("test split, grid 16, direct prediction, future_jepa_distanc
                     "gain_T = 1 - mean_W d(condition) / mean_W d(identity) over the same registered windows W (each window weight 1), "
                     "identity = prediction equals the start frame; score = 100 * mean of the four gain_T, in points; "
                     f"|difference| < {TIE_POINTS} points = not distinguishable")
+ROLLOUT_DEFINITION = ("parallel measure, not the main score: same windows W and same denominator as the main score; numerator "
+                      "rollout_future_jepa_distance (T steps of one control cycle, each from the model's own prediction, no "
+                      "intermediate truth); rollout_gain_T = 1 - mean_W d_roll(condition) / mean_W d(identity); rollout score = "
+                      "100 * mean of the four rollout_gain_T; at T = 1 it is one step on the canonical controls (direct prediction feeds "
+                      "the controls split at T/2, which only a token model such as TF sees); descriptive only")
 RESUME = re.compile(r"-resume\d+$")
 DATA_SUFFIX = re.compile(r"-n(\d+)$")
 
@@ -187,6 +208,37 @@ def gains(job, identity) -> dict:
     return out
 
 
+def identity_rollout_problems(identity) -> list:
+    """identity 的滚动距离（有的话）逐窗口等于直接距离（预测都是起点帧）。空表示一致。"""
+    out = []
+    for t, keys in score_keys(identity).items():
+        differ = [k for k in keys if ROLLOUT_METRIC in identity["rows"][k]["values"]
+                  and identity["rows"][k]["values"][ROLLOUT_METRIC] != identity["rows"][k]["values"].get(SCORE_METRIC)]
+        if differ:
+            out.append(f"T={t:g} 有 {len(differ)} 个窗口 identity 的 {ROLLOUT_METRIC} 和 {SCORE_METRIC} 不同（identity 两者应逐位相同）")
+    return out
+
+
+def rollout_problems(job) -> list:
+    """条件的滚动距离在 W_T 每个窗口都在、是有限非负数。调用前 gain_problems 必须为空。空表示能算。"""
+    out = []
+    for t, keys in score_keys(job).items():
+        bad = [k for k in keys if not _valid_distance(job["rows"][k]["values"].get(ROLLOUT_METRIC))]
+        if bad:
+            out.append(f"T={t:g} 有 {len(bad)} 个窗口的 {ROLLOUT_METRIC} 缺失或不是有限非负数")
+    return out
+
+
+def rollout_gains(job, identity) -> dict:
+    """{T: dict(gain, model_mean, identity_mean, windows)}，分母和 gains() 相同（identity 的直接距离）；调用前 rollout_problems 必须为空。"""
+    out = {}
+    for t, keys in score_keys(job).items():
+        a = _fmean([job["rows"][k]["values"][ROLLOUT_METRIC] for k in keys])
+        b = _fmean([identity["rows"][k]["values"][SCORE_METRIC] for k in keys])
+        out[f"{t:g}"] = dict(gain=1-a/b, model_mean=a, identity_mean=b, windows=len(keys))
+    return out
+
+
 def score(per_time) -> float:
     return 100*_fmean([per_time[f"{t:g}"]["gain"] for t in SCORE_TIMES])
 
@@ -210,8 +262,9 @@ def _conditions(seed_dir):
     return sorted({RESUME.sub("", p.name) for p in Path(seed_dir).iterdir() if p.is_dir()})
 
 
-def root_summary(root, problems, missing) -> dict:
-    """一个结果根（一个档位，或它的 -n<条数> 数据量对照）。"""
+def root_summary(root, problems, missing, roll_problems=None) -> dict:
+    """一个结果根（一个档位，或它的 -n<条数> 数据量对照）。roll_problems 收只影响滚动分数的问题。"""
+    roll_problems = [] if roll_problems is None else roll_problems
     root = Path(root)
     label = root.name
     if not root.is_dir():
@@ -285,6 +338,9 @@ def root_summary(root, problems, missing) -> dict:
             problems.append(f"{label}/{scene}：几个种子的 identity 在主分数窗口上不相等（种子 {seeds[0]} 对 {unequal}），这个场景不出分数")
             continue
         entry["identity"] = dict(folder=identity["folder"], seed=seeds[0])
+        id_roll = identity_rollout_problems(identity)
+        if id_roll:
+            roll_problems.append(f"{label}/{scene}：这个场景不出滚动分数：{'；'.join(id_roll)}")
         for (s, seed, c), j in sorted(loaded.items()):
             if s != scene or c == REFERENCE:
                 continue
@@ -295,24 +351,40 @@ def root_summary(root, problems, missing) -> dict:
             per_time = gains(j, identity)
             if not all(math.isfinite(v["gain"]) for v in per_time.values()) or not math.isfinite(score(per_time)):
                 problems.append(f"{label}/{scene}/seed{seed}/{c} 不进主分数：增益或分数不是有限数"); continue
-            entry["cells"].setdefault(str(seed), {})[c] = dict(score=score(per_time), gain_by_duration=per_time, folder=j["folder"],
-                                                              completed_updates=(j["report"].get("training") or {}).get("completed_updates"))
+            entry["cells"].setdefault(str(seed), {})[c] = cell = dict(
+                score=score(per_time), gain_by_duration=per_time, folder=j["folder"],
+                completed_updates=(j["report"].get("training") or {}).get("completed_updates"))
+            if id_roll:
+                continue
+            bad = rollout_problems(j)
+            if bad:
+                roll_problems.append(f"{label}/{scene}/seed{seed}/{c} 不出滚动分数（主分数照出）：{'；'.join(bad)}")
+                continue
+            rolled = rollout_gains(j, identity)
+            if not all(math.isfinite(v["gain"]) for v in rolled.values()) or not math.isfinite(score(rolled)):
+                roll_problems.append(f"{label}/{scene}/seed{seed}/{c} 不出滚动分数（主分数照出）：滚动增益或分数不是有限数"); continue
+            cell.update(rollout_score=score(rolled), rollout_gain_by_duration=rolled)
         for seed, cells in entry["cells"].items():
             for a, b in COMPARISONS:
                 if a in cells and b in cells:
                     d = cells[a]["score"]-cells[b]["score"]
                     by_t = {t: 100*(cells[a]["gain_by_duration"][t]["gain"]-cells[b]["gain_by_duration"][t]["gain"])
                             for t in cells[a]["gain_by_duration"]}
-                    entry["comparisons"].append(dict(seed=int(seed), a=a, b=b, difference=d, call=call(d, a, b),
-                                                     difference_by_duration=by_t))
+                    x = dict(seed=int(seed), a=a, b=b, difference=d, call=call(d, a, b), difference_by_duration=by_t)
+                    if "rollout_score" in cells[a] and "rollout_score" in cells[b]:
+                        rd = cells[a]["rollout_score"]-cells[b]["rollout_score"]
+                        x.update(rollout_difference=rd, rollout_call=call(rd, a, b), rollout_difference_by_duration={
+                            t: 100*(cells[a]["rollout_gain_by_duration"][t]["gain"]-cells[b]["rollout_gain_by_duration"][t]["gain"])
+                            for t in cells[a]["rollout_gain_by_duration"]})
+                    entry["comparisons"].append(x)
     return dict(root=str(root), label=label, dataset_size=next(iter(budgets))[0] if budgets else None,
                 updates=next(iter(budgets))[1] if budgets else None, scenes=scenes, _identity={s: e.get("identity") for s, e in scenes.items()})
 
 
 def summarize(roots) -> dict:
-    problems, missing, results = [], [], []
+    problems, missing, results, roll_problems = [], [], [], []
     for r in roots:
-        results.append(root_summary(r, problems, missing))
+        results.append(root_summary(r, problems, missing, roll_problems))
     # 另核：同一场景不同结果根的 identity 逐窗口相等（只报）
     checks = []
     by_scene = {}
@@ -333,7 +405,7 @@ def summarize(roots) -> dict:
                                 "（identity 不依赖档位，应逐窗口相同；查特征和评测代码）")
     return dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
                 score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
-                problems=problems, missing=missing)
+                problems=problems, missing=missing, rollout_definition=ROLLOUT_DEFINITION, rollout_problems=roll_problems)
 
 
 def _f(x, digits=2):
@@ -345,9 +417,14 @@ def markdown(summary) -> str:
              "主分数：测试集、16×16、直接预测；T = 1、2、4、8 各算 gain_T = 1 − 平均距离(条件) / 平均距离(identity = 不动，预测 = 起点帧)"
              "（同一批登记窗口、每个窗口权重相同），四个 gain_T 的算术平均 × 100，单位“点”。"
              f"差的绝对值 < {TIE_POINTS} 点记“分不出”。",
-             "", "**只用来筛档位**：每档 1 个种子、固定步数，不是确认性结论；胜负由 3 个种子的正式训练定。", ""]
+             "", "**只用来筛档位**：每档 1 个种子、固定步数，不是确认性结论；胜负由 3 个种子的正式训练定。", "",
+             "多步滚动分数（并列指标，不替换主分数）：同一批窗口、同一个 identity 分母，分子换成每步 1 个控制周期、接着自己的预测"
+             "走满 T 步（不看中间真值）的距离 rollout_future_jepa_distance。T = 1 时只走一步：PO-JEPA 和直接预测相同，TF 因为直接预测"
+             "喂的是 T/2 处切开的动作，可差零点几点。只作描述。", ""]
     if summary["problems"]:
         lines += ["## 问题（这些格不出分数）", ""] + [f"- {p}" for p in summary["problems"]] + [""]
+    if summary.get("rollout_problems"):
+        lines += ["## 只影响滚动分数的问题（主分数照出）", ""] + [f"- {p}" for p in summary["rollout_problems"]] + [""]
     for res in summary["results"]:
         lines += [f"## {res['label']}", ""]
         if res.get("dataset_size"):
@@ -357,17 +434,33 @@ def markdown(summary) -> str:
             if not e.get("identity"):
                 lines += ["没有可用的 identity，不出分数。", ""]; continue
             lines += [f"identity：种子 {e['identity']['seed']}（{e['identity']['folder']}）", "",
-                      "| 种子 | 条件 | 主分数（点） | gain T=1 | T=2 | T=4 | T=8 | 窗口数/时长 | 实际步数 |", "|---|---|---|---|---|---|---|---|---|"]
+                      "| 种子 | 条件 | 主分数（点） | gain T=1 | T=2 | T=4 | T=8 | 多步滚动分数（点） | 窗口数/时长 | 实际步数 |",
+                      "|---|---|---|---|---|---|---|---|---|---|"]
             for seed, cells in sorted(e["cells"].items()):
                 for c, x in cells.items():
                     g = x["gain_by_duration"]
                     lines.append(f"| {seed} | {c} | {_f(x['score'])} | " + " | ".join(_f(100*g[f'{t:g}']['gain']) for t in SCORE_TIMES)
-                                 + f" | {g['1']['windows']} | {x['completed_updates']} |")
+                                 + f" | {_f(x.get('rollout_score'))} | {g['1']['windows']} | {x['completed_updates']} |")
+            rolled = [(seed, c, x) for seed, cells in sorted(e["cells"].items()) for c, x in cells.items() if "rollout_score" in x]
+            if rolled:
+                lines += ["", "多步滚动（并列指标）：", "", "| 种子 | 条件 | 滚动分数（点） | 滚动 gain T=1 | T=2 | T=4 | T=8 | 主分数（点） |",
+                          "|---|---|---|---|---|---|---|---|"]
+                for seed, c, x in rolled:
+                    r = x["rollout_gain_by_duration"]
+                    lines.append(f"| {seed} | {c} | {_f(x['rollout_score'])} | " + " | ".join(_f(100*r[f'{t:g}']['gain']) for t in SCORE_TIMES)
+                                 + f" | {_f(x['score'])} |")
             if e["comparisons"]:
                 lines += ["", "| 种子 | 比较 | 差（点） | T=1 | T=2 | T=4 | T=8 | 读法 |", "|---|---|---|---|---|---|---|---|"]
                 for x in e["comparisons"]:
                     lines.append(f"| {x['seed']} | {x['a']} − {x['b']} | {_f(x['difference'])} | "
                                  + " | ".join(_f(x['difference_by_duration'][f'{t:g}']) for t in SCORE_TIMES) + f" | {x['call']} |")
+                roll = [x for x in e["comparisons"] if "rollout_difference" in x]
+                if roll:
+                    lines += ["", "| 种子 | 多步滚动比较 | 差（点） | T=1 | T=2 | T=4 | T=8 | 读法（只作描述） |", "|---|---|---|---|---|---|---|---|"]
+                    for x in roll:
+                        lines.append(f"| {x['seed']} | {x['a']} − {x['b']} | {_f(x['rollout_difference'])} | "
+                                     + " | ".join(_f(x['rollout_difference_by_duration'][f'{t:g}']) for t in SCORE_TIMES)
+                                     + f" | {x['rollout_call']} |")
             lines.append("")
     if summary["identity_checks"]:
         lines += ["## identity 跨结果根核对（只报）", "", "| 场景 | A | B | 逐窗口相同 |", "|---|---|---|---|"]
@@ -392,7 +485,8 @@ def main(argv=None):
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output/"ladder_score.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False), encoding="utf-8")
     (a.output/"LADDER_SCORE.md").write_text(markdown(summary), encoding="utf-8")
-    print(f"ladder score: {len(summary['problems'])} problems, {len(summary['missing'])} not finished -> {a.output/'LADDER_SCORE.md'}")
+    print(f"ladder score: {len(summary['problems'])} problems, {len(summary['rollout_problems'])} rollout-only problems, "
+          f"{len(summary['missing'])} not finished -> {a.output/'LADDER_SCORE.md'}")
     return 0
 
 
