@@ -348,6 +348,70 @@ def test_calibration_write_refuses_weights_from(tree, monkeypatch):
     assert path.name == f"{LADDER}~s1m~cnbal.yaml"
 
 
+# ---------- 3b. CNORM1 Codex 意见 ----------
+
+def test_weights_from_needs_only_sigma_z_of_the_own_tier(tree, monkeypatch):
+    """CNORM1 Codex P2：本档标定只有 σ_z（λ 没标）时，照样读来源档的 λ。"""
+    monkeypatch.setenv(checks.SCALE_ENV, "10m")
+    write_cal(tree, f"{LADDER}~s10m.yaml", time_weight=None, space_weight=None)
+    assert checks.load_protocol().get("v7_uncalibrated") is True              # 不开开关：本档没 λ，照旧未标定
+    monkeypatch.setenv(checks.CONSISTENCY_WEIGHTS_FROM_ENV, "3m")
+    write_cal(tree, f"{LADDER}~s3m.yaml", time_weight=1.101, space_weight=0.956)
+    protocol = checks.load_protocol()
+    assert "v7_uncalibrated" not in protocol
+    assert (protocol["loss"]["time_weight"], protocol["loss"]["space_weight"]) == (1.101, 0.956)
+    assert protocol["model"]["graph"]["sigma_z"] == .7 and protocol["consistency_weights_source"]["tier"] == "3m"
+    write_cal(tree, f"{LADDER}~s3m.yaml", time_weight=None, space_weight=None)  # 来源档也没 λ：未标定
+    assert checks.load_protocol().get("v7_uncalibrated") is True
+
+
+def test_preregistration_records_the_weights_source(tree, monkeypatch):
+    """CNORM1 Codex P1：来源档文件的路径和 SHA 进预登记；换了来源文件，预登记不同。默认时没有这个键。"""
+    from po_jepa.runtime import comparison
+    monkeypatch.setenv(checks.SCALE_ENV, "1m")
+    write_cal(tree, f"{LADDER}~s1m.yaml")
+    own, _, _ = comparison.preregister()
+    assert "consistency_weights_source" not in own
+    monkeypatch.setenv(checks.CONSISTENCY_WEIGHTS_FROM_ENV, "3m")
+    write_cal(tree, f"{LADDER}~s3m.yaml", time_weight=1.101, space_weight=0.956)
+    first, _, _ = comparison.preregister()
+    assert first["consistency_weights_source"] == checks.load_protocol()["consistency_weights_source"]
+    write_cal(tree, f"{LADDER}~s3m.yaml", time_weight=1.2, space_weight=0.956)
+    second, _, _ = comparison.preregister()
+    assert second["consistency_weights_source"]["sha256"] != first["consistency_weights_source"]["sha256"]
+    assert second != first
+    # λ、σ_z 都不变，只有来源文件的字节变了：预登记照样不同（续训按预登记逐键核对，会拒绝）
+    path = tree/"configs/calibration"/f"{LADDER}~s3m.yaml"
+    path.write_text(path.read_text(encoding="utf-8")+"# re-calibrated\n", encoding="utf-8")
+    assert checks.load_protocol()["loss"]["time_weight"] == 1.2
+    third, _, _ = comparison.preregister()
+    assert third["consistency_weights_source"]["sha256"] != second["consistency_weights_source"]["sha256"] and third != second
+
+
+def test_inner_commands_refuse_the_switches(tree, monkeypatch, tmp_path):
+    """CNORM1 Codex P2：子进程里也拦，不只在 run.py。"""
+    from types import SimpleNamespace
+    from po_jepa.runtime import v7jobs
+    from po_jepa.runtime.addon import calibrate as addon_calibrate, entry as addon_entry
+    monkeypatch.setenv(checks.SCALE_ENV, "1m")
+    monkeypatch.setattr(workflow, "verify_bundle", lambda: pytest.fail("应在核源码包之前拒绝"))
+    monkeypatch.setenv(checks.CONSISTENCY_WEIGHTS_FROM_ENV, "3m")
+    for command in ("check", "sweep"):
+        with pytest.raises(ValueError, match="λ 取另一档"):
+            workflow.execute(SimpleNamespace(command=command, device="cpu", output=str(tmp_path/command)))
+    monkeypatch.delenv(checks.CONSISTENCY_WEIGHTS_FROM_ENV)
+    monkeypatch.setenv(checks.CONSISTENCY_NORMALIZATION_ENV, "balanced")
+    with pytest.raises(ValueError, match="均衡分母.*equal-step"):
+        v7jobs.equal_step_job(tmp_path, tmp_path/"eq", "cpu", "po_jepa_no_consistency", training_run=None, limit_run=None)
+    for module in (addon_entry, addon_calibrate):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert "require_consistency_switches_allowed(None" in source and "builds_other_conditions=True" in source
+    for what in ("calibrate-addon", "check-addon", "补跑标定"):
+        with pytest.raises(ValueError, match="均衡分母"):
+            checks.require_consistency_switches_allowed(None, what, builds_other_conditions=True)
+    checks.require_consistency_switches_allowed(None, "check")                # check、sweep、calibrate：均衡分母放行
+
+
 # ---------- 4. run.py、评测工具、汇总、任务表 ----------
 
 def _run_py(monkeypatch, tmp_path, *extra, env=None):

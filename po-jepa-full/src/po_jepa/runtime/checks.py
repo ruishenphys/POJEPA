@@ -391,15 +391,20 @@ def consistency_weights_suffix(variant: dict) -> str:
     source = variant.get("consistency_weights_from", "own")
     return f"~lw{source}" if source != "own" else ""
 
-def require_consistency_switches_allowed(condition: str | None, what: str = "") -> None:
+def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """CNORM：λ 取另一档只给 CONSISTENCY_WEIGHTS_FROM_CONDITIONS，标定类命令（condition=None）拒绝（它不改模型和目标式，λ 不是本档标定的）；
-    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）。"""
+    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）。
+    builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
+    condition=None 时均衡分母也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
         target = f"条件 {condition}" if condition else (what or "这个命令")
         raise ValueError(f"λ 取另一档（{CONSISTENCY_WEIGHTS_FROM_ENV}={source}）下不能用于{target}：只用于 "
                          f"{', '.join(CONSISTENCY_WEIGHTS_FROM_CONDITIONS)}；标定类命令不收（λ 读 {source} 档的标定，本档不另标定）")
+    if "consistency_normalization" in variant and condition is None and builds_other_conditions:
+        raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能用于{what or '这个命令'}："
+                         "它要建不受这个开关影响的条件，或和别的任务共用同一份预登记")
     if ("consistency_normalization" in variant and condition is not None
             and condition not in CONSISTENCY_NORMALIZATION_CONDITIONS):
         raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能建条件 {condition}：只用于 "
@@ -702,8 +707,9 @@ def load_protocol() -> dict:
             merged = _merge_v4(merged, dict(model=dict(graph=dict(sigma_z=cal["sigma_z"]))))
             weights = cal
             source = consistency_weights_path()
-            if source is not None and cal.get("time_weight") is not None:
+            if source is not None:
                 # CNORM 开关一：λ 读来源档同一变体的标定（σ_z 仍是本档的；两份 σ_z 必须相同，同一数据集同一规则），来源文件和 SHA 记进协议
+                # 和预登记（comparison.preregister）。本档的标定只需要有 σ_z，λ 有没有都不读（CNORM1 Codex P2）
                 if not source.exists():
                     raise ValueError(f"λ 取 {variant['consistency_weights_from']} 档（{CONSISTENCY_WEIGHTS_FROM_ENV}）：没有那一档的标定 "
                                      f"{source.name}；先在这台机器上跑完那一档的 calibrate（同一 --updates 和变体开关）")

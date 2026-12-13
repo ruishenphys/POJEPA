@@ -191,6 +191,9 @@ def preregister():
                      wm_parameter_match={c: parameter_match(matching["po_parameters"], counts[c]) for c in ac_baseline.WM_CONDITIONS})
         if check.v7_variant() != check.V7_VARIANT_DEFAULT:   # S28b：非默认变体写进预登记（默认变体的预登记逐键不变）
             extra["variant"] = check.v7_variant()
+        source = check.load_protocol().get("consistency_weights_source")
+        if source is not None:   # CNORM1 Codex P1：λ 取另一档时，来源档标定文件的路径和 SHA 进预登记（默认时没有这个键）
+            extra["consistency_weights_source"] = source
         if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
             extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
     return dict(**extra, schema="F05_code_preregistration_v1", conditions=list(CONDITIONS), identity_trained=False,
