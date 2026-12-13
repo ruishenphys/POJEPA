@@ -702,16 +702,18 @@ def test_labels_agree_between_runtime_summaries_and_job_env(tmp_path, monkeypatc
 
 # ---------- 5. 任务文件（Codex METHOD1b P2：一条臂只差一个开关）----------
 
-METHOD_FLAGS = ("--coarse-state", "--painter-consistency", "--action-budget", "--dynamics-width", "--cutoff-taper")
+METHOD_FLAGS = ("--coarse-state", "--painter-consistency", "--action-budget", "--dynamics-width", "--cutoff-taper",
+                "--consistency-weights-from", "--consistency-normalization")   # CNORM 的两个开关也钉成默认值
 
 
-@pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05"])
+@pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05", "balanced", "lambda3m"])
 def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monkeypatch, tmp_path):
     import shlex
     import subprocess
     jobs = load_module(TOOLS/"make_small_validation_jobs.py", "jobs_method")
     from test_segment_truth_arm import arg, runs_of, strip
-    tiers = jobs.WIDE_DYNAMICS_TIERS if method == "widedyn" else jobs.SCALE_TIERS
+    tiers = (jobs.WIDE_DYNAMICS_TIERS if method == "widedyn" else tuple(t for t in jobs.SCALE_TIERS if t != "3m") if method == "lambda3m"
+             else jobs.SCALE_TIERS)
     flag = jobs.SCALE_METHOD["methods"][method][0].split()
     for tier in tiers:
         lines = jobs.job_lines("scale-method", scales=(tier,), method=method)

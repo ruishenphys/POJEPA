@@ -200,6 +200,9 @@ def variant_label(variant) -> str:
     label += {"off": "", "on": "-ar", "noprop": "-arnp"}[variant.get("action_response", "off")]
     label += f"-cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
     label += f"-pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
+    # CNORM：均衡分母接 -cnbal，λ 取另一档接 -lw3m 这样（和 checks 的两个后缀同一写法）
+    label += {"lemma": "", "balanced": "-cnbal"}[variant.get("consistency_normalization", "lemma")]
+    label += f"-lw{variant['consistency_weights_from']}" if variant.get("consistency_weights_from", "own") != "own" else ""
     # LRDIV：学习率除数再接 -lr3，放在最后（和 make_small_validation_jobs.scale_lr_root、checks.lr_divisor_suffix 同一写法）
     label += f"-lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
     # MRES：多分辨率对照臂再接 -mr1，放在最后（和 make_small_validation_jobs.scale_multires_root、checks.multires_suffix 同一写法）

@@ -39,6 +39,7 @@ def execute(args):
     if not checks.is_v7():
         raise ValueError("补跑子命令只用于 v7 协议（run.py 会设 PO_JEPA_PROTOCOL=v7）")
     checks.require_variant_allowed(None, args.command)   # G14-fix1（Codex G14 P1）
+    checks.require_consistency_switches_allowed(None, args.command, builds_other_conditions=True)   # CNORM1 Codex P2
     bundle = workflow.verify_bundle()
     device = torch.device(args.device)
     if args.command == "check-addon" and (device.type != "cuda" or device.index is None):

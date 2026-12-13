@@ -524,11 +524,15 @@ def _variant_suffix(job):
     suffix += f"~ct{variant['cutoff_taper']}" if variant.get("cutoff_taper", "0") != "0" else ""
     # B1：动作响应通道，和 runtime.checks.action_response_suffix 同一写法（标定文件名也带）
     suffix += {"off": "", "on": "~ar", "noprop": "~arnp"}[variant.get("action_response", "off")]
+    # CNORM 开关二：均衡分母，和 runtime.checks.consistency_normalization_suffix 同一写法（标定文件名也带）
+    suffix += {"lemma": "", "balanced": "~cnbal"}[variant.get("consistency_normalization", "lemma")]
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # METHOD：只改目标式或梯度路径的两个开关，和 runtime.checks.method_objective_suffix 同一写法
     suffix += f"~cs{variant['coarse_state']}" if variant.get("coarse_state", "0") != "0" else ""
     suffix += f"~pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
+    # CNORM 开关一：λ 取另一档，和 runtime.checks.consistency_weights_suffix 同一写法（不进标定文件名）
+    suffix += f"~lw{variant['consistency_weights_from']}" if variant.get("consistency_weights_from", "own") != "own" else ""
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
     suffix += "".join(f"~{tag}{variant[key]}" for key, tag in (("time_weight_scale", "lt"), ("space_weight_scale", "ls"))
                       if variant.get(key, "1") != "1")

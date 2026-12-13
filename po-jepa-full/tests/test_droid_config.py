@@ -270,6 +270,7 @@ def test_loss_config_takes_only_the_weights_from_arguments(monkeypatch):
         "lr_min", "lr_decay_updates", "lr_warmup_updates", "temporal_partition",   # S28b：DROID 取默认二等分
         "segment_truth_weight",   # SEG（2026-11-30）：DROID 取默认 0（不加分段真值监督）
         "coarse_state_weight", "painter_consistency",   # METHOD：DROID 取默认（不加粗尺度损失、一致性梯度照常）
+        "consistency_normalization",   # CNORM：DROID 取默认（引理 5.4 的分母）
         "multires_weight"}   # MRES：DROID 取默认 0（不加多分辨率项）
     assert got == LossConfig(jepa_exponent=v7["jepa_exponent"], layer_norm_epsilon=v7["layer_norm_epsilon"],
                              time_epsilon=v7["time_epsilon"], space_epsilon=v7["space_epsilon"],

@@ -244,6 +244,9 @@ def _job_env(job_dir):
                       PO_JEPA_ACTION_RESPONSE=variant.get("action_response", "off"),
                       # LRDIV：学习率除数（默认 1 时 job.json 没有这个键）；检查点里登记的 lr 要和它对上才读得进来
                       PO_JEPA_LR_DIVISOR=variant.get("lr_divisor", "1"),
+                      # CNORM：λ 取另一档、均衡分母（默认 own / lemma 时 job.json 没有这两个键）
+                      PO_JEPA_CONSISTENCY_WEIGHTS_FROM=variant.get("consistency_weights_from", "own"),
+                      PO_JEPA_CONSISTENCY_NORMALIZATION=variant.get("consistency_normalization", "lemma"),
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
                       PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"))
     scene, _, count = job["dataset"].rpartition("-")

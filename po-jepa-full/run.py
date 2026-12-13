@@ -79,6 +79,9 @@ def main(argv=None):
     parser.add_argument('--action-response',choices=('off','on','noprop'),help='B1：画图部分多读物理部分对动作的响应 S_τ（on；noprop = 去掉传播算子的对照 S⁰），默认 off；只接主结构 --bounded-expansion be，只用于 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_ACTION_RESPONSE')
     # LRDIV（2026-12-12，阶梯 10m、30m 按运行包 §1b 用 1e-3/3 重跑）：同一写法，和已设的环境变量不同时报错（docs/segments/LRDIV.md）
     parser.add_argument('--lr-divisor',choices=('1','3'),help='LRDIV：学习率整条日程除以这个数（默认 1；3 = 峰值 1e-3/3、地板 lr_min/3，预热和衰减步数不变）；只接 --scale 档位的主结构，只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不训练的 identity）和 check，不另标定（读同档阶梯的标定）；设 PO_JEPA_LR_DIVISOR')
+    # CNORM（2026-12-13，一致性审查 §5 第 6、7 项）：一致性目标的两个开关，默认关；同一写法，和已设的环境变量不同时报错（docs/segments/CNORM.md）
+    parser.add_argument('--consistency-weights-from',choices=('own','1m','3m','10m','30m'),help='CNORM 一：λ_t、λ_s 读同一变体在这一档的标定（默认 own = 本档自己的；σ_z 仍读本档的）；只接 --scale 档位下 BE 主结构的 po_jepa_full，不另标定，calibrate 不收；设 PO_JEPA_CONSISTENCY_WEIGHTS_FROM')
+    parser.add_argument('--consistency-normalization',choices=('lemma','balanced'),help='CNORM 二：一致性两项的分母（默认 lemma = 引理 5.4 的 c(Π)² 和 τ²；balanced = 各时长均衡的 c₁(Π)² = (Σ_{i≥2} min(t_{i−1},τ_i))² 和 1）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改了损失量级，要重新 calibrate；设 PO_JEPA_CONSISTENCY_NORMALIZATION')
     # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项）：多分辨率对照臂，默认 0；同一写法，和已设的环境变量不同时报错（docs/segments/MRES.md）
     parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
     args=parser.parse_args(argv)
@@ -140,6 +143,8 @@ def main(argv=None):
                             ('--cutoff-taper','PO_JEPA_CUTOFF_TAPER',args.cutoff_taper),
                             ('--action-response','PO_JEPA_ACTION_RESPONSE',args.action_response),
                             ('--lr-divisor','PO_JEPA_LR_DIVISOR',args.lr_divisor),
+                            ('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM',args.consistency_weights_from),
+                            ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION',args.consistency_normalization),
                             ('--multires-jepa','PO_JEPA_MULTIRES_JEPA',args.multires_jepa)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
@@ -208,6 +213,22 @@ def main(argv=None):
             parser.error('学习率除数（--lr-divisor 或 PO_JEPA_LR_DIVISOR）只接规模档位：命令里要写 --scale <档位>')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer') and not scaled_reference:
             parser.error(f'学习率除数只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收 identity；这条是 {args.condition}）')
+    # CNORM：以前的任务行都不写这两个开关；机器上残留的同名环境变量会把它们悄悄跑成别的目标式，所以没写参数时不收继承的非默认值
+    for flag,name,default,value in (('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM','own',args.consistency_weights_from),
+                                    ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION','lemma',args.consistency_normalization)):
+        if value is None and env.get(name,default)!=default:
+            parser.error(f'环境变量 {name}={env[name]} 只能和 {flag} 一起用（这条命令没写）：unset 它或在命令里写明 {flag}')
+    # CNORM：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_consistency_switches_allowed）
+    if env.get('PO_JEPA_CONSISTENCY_WEIGHTS_FROM','own')!='own':
+        if args.command in ('calibrate','sweep','calibrate-addon','check-addon','equal-step','check'):
+            parser.error(f'{args.command} 不收 --consistency-weights-from（或 PO_JEPA_CONSISTENCY_WEIGHTS_FROM）：λ 读另一档的标定，本档不另标定')
+        if args.condition not in (None,'po_jepa_full'):
+            parser.error(f'--consistency-weights-from 只用于 po_jepa_full（这条是 {args.condition}；其他条件的 λ 恒为 0 或不是一致性权重）')
+    if env.get('PO_JEPA_CONSISTENCY_NORMALIZATION','lemma')!='lemma':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --consistency-normalization（或 PO_JEPA_CONSISTENCY_NORMALIZATION）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--consistency-normalization 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")

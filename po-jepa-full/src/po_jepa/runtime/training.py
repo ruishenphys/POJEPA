@@ -183,6 +183,12 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in PAINTER_STOP_LABELS:
             raise ValueError(f"stopping the consistency gradient at the painter only applies to {PAINTER_STOP_LABELS} (got {condition})")
         native["painter_consistency"] = painter
+    # CNORM 开关二：同理，默认 "lemma" 不进快照；balanced 写进去，开和关的检查点互相读会报 mismatch
+    normalization = native.pop("consistency_normalization")
+    if normalization != "lemma":
+        if condition not in CONSISTENCY_NORMALIZATION_LABELS:
+            raise ValueError(f"the balanced consistency normalization only applies to {CONSISTENCY_NORMALIZATION_LABELS} (got {condition})")
+        native["consistency_normalization"] = normalization
     for name, scalar in native.items():
         if isinstance(scalar, str):
             continue
@@ -334,6 +340,9 @@ SEGMENT_TRUTH_LABELS = ("full", "space_only")
 # METHOD 开关一：粗尺度损失接 po_jepa_full（full）和 po_jepa_no_consistency（no_consistency）；开关二只接 full（要有一致性项）
 COARSE_STATE_LABELS = ("full", "no_consistency")
 PAINTER_STOP_LABELS = ("full",)
+# CNORM 开关二：均衡分母只接有一致性项的条件；no_consistency 在内是因为标定（calibrate）先用它只训 JEPA，再按同一 LossConfig
+# 量两项一致性的梯度（λ = 0，它自己的训练不受影响）
+CONSISTENCY_NORMALIZATION_LABELS = ("full", "no_consistency", "time_only", "space_only")
 # MRES：多分辨率对照臂只接 no_consistency 这个损失标签（po_jepa_no_consistency 和 matched_transformer 都用它；
 # po_jepa_full 的 8×8 粗支已经由空间一致性训练，不加）
 MULTIRES_LABELS = ("no_consistency",)
