@@ -293,7 +293,7 @@ The file has three sections: `S<tier>-ST` trains (each about the cost of the tie
 
 ## 11. Method switches (only when Jerry sends one)
 
-Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four switches of our own method, all off in the ladder; Jerry picks at most one after reading the ladder. Details and the derivation: `docs/segments/METHOD.md`.
+Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four switches of our own method, all off in the ladder; Jerry picks at most one after reading the ladder. Details and the derivation: `docs/segments/METHOD.md`. The two consistency switches `balanced` and `lambda3m` were added 2026-12-13 (consistency audit §5 items 6, 7): `docs/segments/CNORM.md`.
 
 | `--method` | Switch | What it changes | Calibration |
 |---|---|---|---|
@@ -302,6 +302,8 @@ Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four sw
 | `budget0.2` | `--action-budget 0.2` | relaxes the action-path budget of the bounded dynamics from 0.05 to 0.2 (bound constant 0.45 → 0.6) | recalibrates (`S<tier>-MC`) |
 | `widedyn` (tiers `1m`, `3m` only) | `--dynamics-width wide` | doubles the inner dynamics widths, painter feed-forward shrinks to keep the same Transformer | recalibrates |
 | `taper0.05` | `--cutoff-taper 0.05` | smooths the eigenvalues fed to the damping/rotation network near the spectral cutoff | recalibrates |
+| `balanced` (CNORM, 2026-12-13) | `--consistency-normalization balanced` | divides the temporal consistency defect by the first-order coefficient c₁(Π)² instead of c(Π)², and the spatial one by 1 instead of τ², so that long durations carry a comparable share of the consistency pressure | recalibrates (calibration file `…~cnbal.yaml`) |
+| `lambda3m` (CNORM; tiers `1m`, `10m`, `30m`) | `--consistency-weights-from 3m` | takes λ_t, λ_s from the `3m` tier's calibration (σ_z stays this tier's) | no calibration; the `3m` tier must have been calibrated on this machine |
 
 Every training line is the tier's `po_jepa_full` ladder line plus the one switch, with its own output folder `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier><label>/`; it is compared with the tier's ladder Transformer. Run on the machine that ran this tier of the ladder for these scenes, after its ladder trainings finished:
 

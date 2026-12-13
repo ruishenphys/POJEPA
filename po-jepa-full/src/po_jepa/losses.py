@@ -24,6 +24,11 @@ TEMPORAL_PARTITIONS = ("bisection", "dyadic")
 # METHOD 开关二（2026-12-05）：一致性项的梯度是否进画图部分。"pass"（默认）= 照旧；"stop" = 两项一致性的梯度不更新画图部分的参数
 # （画图部分只受 JEPA 等预测项的梯度；一致性的数值、λ 和对其他参数的梯度都不变），见 runtime.training.train_step
 PAINTER_CONSISTENCY = ("pass", "stop")
+# CNORM 开关二（2026-12-13，一致性审查 §3.2；docs/segments/CNORM.md）：一致性两项的分母。"lemma"（默认）= 照旧：时间项按引理 5.4 的二阶
+# 局部缺陷 ε_t·τσ 归一（分母 c(Π)² + ε，c(Π) = Σ_{i≥2} t_{i−1}τ_i），空间项按 ε_s·τ 归一（分母 τ² + ε）。"balanced" = 各时长均衡：
+# 时间项按一阶局部缺陷 ε_t·min(τ, σ) 归一（分母 c₁(Π)² + ε，c₁(Π) = Σ_{i≥2} min(t_{i−1}, τ_i)，2^k 等分时 = T(1 − 2^{−k})），
+# 空间项按时长一致的缺陷 ε_s 归一（分母 1，不按时长缩放）。分子 δ 两种都相同。改了损失的量级，要重新标定 λ
+CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
 DYADIC_LEVELS = (1, 2, 3)
 # 段长小于积分器步长 0.25 周期的 k 不抽（Jerry 2026-11-17）；T = 1 只抽 k = 1, 2。
 DYADIC_MIN_SEGMENT_CYCLES = 0.25
@@ -68,6 +73,8 @@ class LossConfig:
     coarse_state_weight: float = 0.0
     # METHOD 开关二（PAINTER_CONSISTENCY）：默认 "pass" 时梯度路径逐位不变
     painter_consistency: str = "pass"
+    # CNORM 开关二（CONSISTENCY_NORMALIZATIONS）：默认 "lemma" 时两项一致性的分母逐位不变
+    consistency_normalization: str = "lemma"
 
     def __post_init__(self) -> None:
         """拒绝非有限值、伪标量及偏离固定 p/LN 选择的配置。"""
@@ -75,6 +82,9 @@ class LossConfig:
             raise ValueError("consistency_metric must be 'raw_sum', 'ln_mean' or 'input_scale'")
         if type(self.painter_consistency) is not str or self.painter_consistency not in PAINTER_CONSISTENCY:
             raise ValueError(f"painter_consistency must be one of {PAINTER_CONSISTENCY}")
+        if (type(self.consistency_normalization) is not str
+                or self.consistency_normalization not in CONSISTENCY_NORMALIZATIONS):
+            raise ValueError(f"consistency_normalization must be one of {CONSISTENCY_NORMALIZATIONS}")
         if type(self.temporal_partition) is not str or self.temporal_partition not in TEMPORAL_PARTITIONS:
             raise ValueError("temporal_partition must be 'bisection' or 'dyadic'")
         if type(self.consistency_warmup_updates) is not int or self.consistency_warmup_updates < 0:
@@ -122,7 +132,8 @@ class ReducedLoss:
 
 # METHOD（Codex METHOD1b P2）：协议里可以没有的 LossConfig 字段。默认协议（configs/train/v4.yaml）不写它们，保持和底座逐键相同；
 # 方法开关打开时 checks.load_protocol 才把它们合并进协议
-OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency")
+# CNORM：consistency_normalization 同理，开关二打开时才进协议
+OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency", "consistency_normalization")
 
 
 def loss_config_from_protocol(loss: dict) -> LossConfig:
@@ -379,6 +390,7 @@ def temporal_consistency_loss(predictions: TemporalPredictions, *, config: LossC
     正周期，epsilon 单位周期^4。结果 [B]/零维均为同设备 float64，保留
     两支与反馈梯度。直接使用保存的 difference，其来源由生产器保证。
     不除元素数、开方或 LN；分母须有限正，epsilon 转换下溢及非有限结果报错。
+    CNORM 开关二 balanced：分母换成 min(τ, σ)² + time_epsilon（一阶局部缺陷）。
     """
     if not isinstance(predictions, TemporalPredictions):
         raise TypeError("predictions must be TemporalPredictions")
@@ -400,7 +412,9 @@ def temporal_consistency_loss(predictions: TemporalPredictions, *, config: LossC
     tau64 = predictions.tau.to(device=d64.device, dtype=torch.float64)
     sigma64 = predictions.sigma.to(device=d64.device, dtype=torch.float64)
     numerator = _consistency_reduce(d64, config)
-    denominator = (tau64*sigma64).square()+epsilon
+    # CNORM 开关二：balanced 时 c₁ = min(τ, σ)（两段的一阶局部缺陷），lemma 时 τσ
+    coefficient = torch.minimum(tau64, sigma64) if config.consistency_normalization == "balanced" else tau64*sigma64
+    denominator = coefficient.square()+epsilon
     if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
         raise ValueError("temporal numerator and positive denominator must remain finite float64")
     per_sample = numerator/denominator
@@ -440,6 +454,16 @@ def dyadic_levels(duration: Tensor, sample_ids: tuple[str, ...], *, step: int) -
         digest = hashlib.sha256(f"po-jepa-dyadic-v1|{step}|{row}|{sample}".encode("utf-8")).digest()
         levels.append(options[int.from_bytes(digest[:8], "big") % len(options)])
     return torch.tensor(levels, dtype=torch.int64)
+
+
+def dyadic_first_order_coefficient(duration: Tensor, levels: Tensor) -> Tensor:
+    """CNORM 开关二：一阶局部缺陷下引理 5.4 的系数 c₁(Π_k) = Σ_{i≥2} min(t_{i−1}, τ_i)；CPU float64 [B]。
+
+    2^k 等分时每段 h = T/2^k，t_{i−1} = (i−1)h ≥ h，所以 c₁ = (2^k − 1)h = T(1 − 2^{−k})。k = 1 时 = T/2 = min(τ, σ)，
+    和二等分 balanced 分母里的 min(τ, σ) 相同。
+    """
+    factor = torch.tensor([1.-2.**-int(k) for k in levels.tolist()], dtype=torch.float64)
+    return duration*factor
 
 
 def dyadic_coefficient(duration: Tensor, levels: Tensor) -> Tensor:
@@ -538,6 +562,7 @@ def partition_consistency_loss(predictions: PartitionPredictions, *, config: Los
 
     分子和 temporal_consistency_loss 同一个 δ（_consistency_difference + _consistency_reduce，input_scale 度量下是
     mean_(N,E)(D/s)²），只把分母 (τσ)² + ε 换成 c(Π_k)² + ε；k = 1 时两者逐位相同。结果 [B]/零维为同设备 float64。
+    CNORM 开关二 balanced：分母换成 c₁(Π_k)² + ε，c₁(Π_k) = T(1 − 2^{−k})（dyadic_first_order_coefficient）。
     """
     if not isinstance(predictions, PartitionPredictions):
         raise TypeError("predictions must be PartitionPredictions")
@@ -557,7 +582,9 @@ def partition_consistency_loss(predictions: PartitionPredictions, *, config: Los
         raise ValueError("time_epsilon precision must remain finite and strictly positive in float64")
     d64 = _consistency_difference(predictions.direct, predictions.composed, difference, config, predictions.input_scale)
     numerator = _consistency_reduce(d64, config)
-    coefficient = dyadic_coefficient(predictions.duration, predictions.levels).to(device=d64.device)
+    # CNORM 开关二：balanced 时换成一阶系数 c₁(Π_k) = T(1 − 2^{−k})
+    coefficient = (dyadic_first_order_coefficient if config.consistency_normalization == "balanced"
+                   else dyadic_coefficient)(predictions.duration, predictions.levels).to(device=d64.device)
     denominator = coefficient.square()+epsilon
     if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
         raise ValueError("partition numerator and positive denominator must remain finite float64")
@@ -673,6 +700,7 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
     结果 [B]/零维均为同设备 float64，保留两支梯度；直接使用保存 difference。
     不除元素数、开方或 LN；epsilon 下溢、分母非正/溢出和非有限结果报错。
     这是训练平方损失，与评价 SCD 的范数定义不同。
+    CNORM 开关二 balanced：分母恒为 1（不按时长缩放，不加 epsilon）。
     """
     if not isinstance(predictions, SpatialPredictions):
         raise TypeError("predictions must be SpatialPredictions")
@@ -698,7 +726,8 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
                                   predictions.input_scale)
     t64 = predictions.duration.to(device=d64.device, dtype=torch.float64)
     numerator = _consistency_reduce(d64, config)
-    denominator = t64.square()+epsilon
+    # CNORM 开关二：balanced 时分母恒为 1（空间缺陷不按时长缩放）；lemma 时 τ² + ε
+    denominator = torch.ones_like(t64) if config.consistency_normalization == "balanced" else t64.square()+epsilon
     if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
         raise ValueError("spatial numerator and positive denominator must remain finite float64")
     per_sample = numerator/denominator
