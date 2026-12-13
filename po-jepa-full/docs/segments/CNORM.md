@@ -120,7 +120,7 @@ R2 是额外的统一假设，不能由 R1、状态 Lipschitz 和 Φ₀ = Id 推
 **选 (a)，理由**：
 - 严格与网格无关，不依赖 N、K 和输入；1 是零自环归一化拉普拉斯谱 [0, 2] 的均值 tr/N，也就是谱中心，论文里一句话说得清。
 - 离训练网格上现在的值最近（16×16 上只差 5%～14%），改动最小；(b) 把补空间的特征值压到现在的一半以下，等于把补空间当成低频，改得最多，而且跨网格还差 12.6%。
-- 换成常数后，补空间的自由流 e^{τA(1, g)} 对 token 轴和网格都是常数（BE 下条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥），和任意线性池化 R 严格可交换。
+- 换成常数后，在 BE 下（条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥）补空间的自由流 e^{τA(1, 0)} 对 token 轴和网格都是常数，和任意线性池化 R 严格可交换；不在 BE 下时 A_perp 还读 g = mean_N(X)，这条不成立，开关也只接 BE 主结构（Codex CNORM3 P3）。
 
 **定义**：`DynamicsConfig.complement_eigenvalue`（`mean` 默认 / `unit`）。`unit` 时 `ModalDynamics.prepare_context` 先按原样核传进来的谱均值（形状 [B]、设备、无梯度），再换成同形状的常数 1；A_perp、上下文里存的 λ_⊥、截断处收拢（METHOD 开关四）的目标值都用这个 1。谱本身（`SpectralResult.complement_eigenvalue`）、R 的定义、P_perp、积分、读出都不动，不加参数。所有建上下文的地方（主预测、`comparison.latent_flow`）都经过 `prepare_context`，所以只有这一处换值。
 

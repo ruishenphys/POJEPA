@@ -20,7 +20,9 @@ lambda_perp = 被截掉的特征值的均值（spectral.SpectralResult.complemen
 CNORM 开关三 complement_eigenvalue="unit"（默认 "mean" = 上式）：lambda_perp ≡ 1，与网格无关（docs/segments/CNORM.md §3）。
     均值 (tr L − Σ_{k≤K} λ_k)/(N − K) 随网格变，因为亲和矩阵对角恒为 1，tr L = N − Σ_i 1/d_i，粗网格度数小、1/d_i 大
     （常数场上 16×16、12×12、8×8 分别约 0.949、0.906、0.767）。1 是零自环归一化拉普拉斯谱 [0, 2] 的均值 tr/N，即谱中心，
-    不依赖 N、K 和输入。换成常数后 A_perp 对 token 轴、对网格都是常数，补空间的自由流 e^{τA_perp} 与任意线性池化 R 可交换。
+    不依赖 N、K 和输入。换成常数后 A_perp 对 token 轴是常数；在 BE 下（条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥）它对网格
+    也是常数，补空间的自由流 e^{τA_perp} 与任意线性池化 R 可交换。不在 BE 下时 A_perp 还读 g = mean_N(X)，跨网格的 g 不同，
+    这条可交换性不成立（开关只接 BE 主结构）。
     只换 A_perp 的输入（截断处平滑收拢的目标值随之一起换），R 的定义、P_perp、积分和读出都不动；命题 4.1 与 BE 的界只要求
     每个块是阻尼 ≥ γ₀ 的阻尼旋转，不依赖 lambda_perp 的取值。
 积分状态把 R 的 N 行接在 C 的 K 行后面，形状 [B,K+N,64]，R 行的阻尼旋转块是 A_perp 广播，所以积分器、指数欧拉步
