@@ -17,6 +17,14 @@ complement="shared"（C3 方案 B，Jerry 2026-11-22：前 K 个模态照常，�
     dC/dt = A(Lambda,g) C + Psi^T [ B(X_t,a) + F(Y,X_t,a) ],
     dR/dt = A(lambda_perp,g) R + P_perp [ B(X_t,a) + F(Y,X_t,a) ],
 lambda_perp = 被截掉的特征值的均值（spectral.SpectralResult.complement_eigenvalue），A_perp 用同一个条件网络、不加参数。
+CNORM 开关三 complement_eigenvalue="unit"（默认 "mean" = 上式）：lambda_perp ≡ 1，与网格无关（docs/segments/CNORM.md §3）。
+    均值 (tr L − Σ_{k≤K} λ_k)/(N − K) 随网格变，因为亲和矩阵对角恒为 1，tr L = N − Σ_i 1/d_i，粗网格度数小、1/d_i 大
+    （常数场上 16×16、12×12、8×8 分别约 0.949、0.906、0.767）。1 是零自环归一化拉普拉斯谱 [0, 2] 的均值 tr/N，即谱中心，
+    不依赖 N、K 和输入。换成常数后 A_perp 对 token 轴是常数；在 BE 下（条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥）它对网格
+    也是常数，补空间的自由流 e^{τA_perp} 与任意线性池化 R 可交换。不在 BE 下时 A_perp 还读 g = mean_N(X)，跨网格的 g 不同，
+    这条可交换性不成立（开关只接 BE 主结构）。
+    只换 A_perp 的输入（截断处平滑收拢的目标值随之一起换），R 的定义、P_perp、积分和读出都不动；命题 4.1 与 BE 的界只要求
+    每个块是阻尼 ≥ γ₀ 的阻尼旋转，不依赖 lambda_perp 的取值。
 积分状态把 R 的 N 行接在 C 的 K 行后面，形状 [B,K+N,64]，R 行的阻尼旋转块是 A_perp 广播，所以积分器、指数欧拉步
 都不用改，只改右端。A_perp 对 token 轴是常数（只作用在通道对上），与 P_perp 对易，R 每一步都留在正交补里。
 complement="none"（默认）完全不建 R：没有 P_perp[B+F]、没有 A_perp，F 只看 Psi C，与以前逐位相同。
@@ -133,6 +141,9 @@ class DynamicsConfig:
     # λ̃_k = λ_k + s_k(λ_⊥ − λ_k)，s_k = clamp(1 − (λ_c − λ_k)/(δ_rel λ_c), 0, 1)，λ_c = λ_{K+1}（taper_cutoff_eigenvalues）。
     # 只改 A 的输入；状态、积分、读出、B、F 都不动，命题 1、2 的前提和证明不变。只接 complement="shared"
     cutoff_taper: float = 0.0
+    # CNORM 开关三：补空间 A_perp 读的特征值。"mean"（默认，现模型）= 被截掉的特征值的均值；"unit" = 常数 1（与网格无关，
+    # 模块说明）。只换 prepare_context 里喂给 A_perp（和截断处收拢的目标值）的 lambda_perp，只接 complement="shared"
+    complement_eigenvalue: str = "mean"
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
@@ -150,6 +161,10 @@ class DynamicsConfig:
             raise ValueError("cutoff_taper must be a finite float in [0, 1) (0 turns it off)")
         if self.cutoff_taper > 0 and self.complement != "shared":
             raise ValueError("cutoff_taper needs complement 'shared' (it pulls the modes near the cutoff onto A(lambda_perp))")
+        if type(self.complement_eigenvalue) is not str or self.complement_eigenvalue not in COMPLEMENT_EIGENVALUES:
+            raise ValueError(f"complement_eigenvalue must be one of {COMPLEMENT_EIGENVALUES}")
+        if self.complement_eigenvalue != "mean" and self.complement != "shared":
+            raise ValueError("complement_eigenvalue 'unit' needs complement 'shared' (it sets the eigenvalue of A_perp)")
         if self.complement == "shared" and self.forcing_space != "token":
             raise ValueError("complement 'shared' requires forcing_space 'token' (the complement field lives in token space)")
         if type(self.bounded_expansion) is not str or self.bounded_expansion not in BOUNDED_EXPANSIONS:
@@ -368,6 +383,8 @@ SILU_LIPSCHITZ = 1.1
 
 # BE：限放大结构（模块说明）。取值、四个数的默认值、固定上限
 BOUNDED_EXPANSIONS = ("off", "position", "content")
+# CNORM 开关三：补空间特征值的两种取法（DynamicsConfig.complement_eigenvalue；runtime.checks.COMPLEMENT_EIGENVALUES 同一组）
+COMPLEMENT_EIGENVALUES = ("mean", "unit")
 BOUNDED_EXPANSION_DEFAULTS = dict(expansion_budget=0.4, action_path_budget=0.05, action_norm_bound=0.0, beta_max=2.0)
 
 
@@ -1043,6 +1060,13 @@ class ModalDynamics(nn.Module):
         needs_perp = self.complement_mode and x.ndim == 3 and eigenvalues.ndim == 2 and eigenvalues.shape[1] < x.shape[1]
         if needs_perp != (complement_eigenvalue is not None):
             raise ValueError("lambda_perp is required with complement 'shared' when K < N and refused otherwise")
+        if needs_perp and self.config.complement_eigenvalue == "unit":
+            # CNORM 开关三：先按原样核传进来的谱均值（形状、设备、无梯度），再换成同形状的常数 1；context 里存的、A_perp 读的、
+            # 截断处收拢的目标值都是这个 1
+            _validate_model_tensor(complement_eigenvalue, self.condition_trunk[0], "complement_eigenvalue")
+            if complement_eigenvalue.ndim != 1 or complement_eigenvalue.requires_grad:
+                raise ValueError("lambda_perp must be a constant [B] without gradients")
+            complement_eigenvalue = torch.ones_like(complement_eigenvalue)
         if (needs_perp and self.config.cutoff_taper > 0) != (cutoff_eigenvalue is not None):
             raise ValueError("cutoff_eigenvalue (lambda_{K+1}) is required with cutoff_taper > 0 when K < N and refused otherwise")
         for name, value in (("x", x), ("eigenvalues", eigenvalues), ("basis", basis)):

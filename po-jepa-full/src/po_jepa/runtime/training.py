@@ -642,6 +642,9 @@ def _model_config(model: POJEPA) -> dict:
     # METHOD 开关四：同理，默认的 0（截断处不收拢）不进快照；打开时写进去，两种检查点不会互相读错
     if dynamics.get("cutoff_taper") == 0:
         del dynamics["cutoff_taper"]
+    # CNORM 开关三：同理，默认的 "mean"（补空间用截掉特征值的均值）不进快照；"unit" 写进去，两种检查点不会互相读错
+    if dynamics.get("complement_eigenvalue") == "mean":
+        del dynamics["complement_eigenvalue"]
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS

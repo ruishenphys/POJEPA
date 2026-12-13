@@ -295,7 +295,7 @@ The file has three sections: `S<tier>-ST` trains (each about the cost of the tie
 
 ## 11. Method switches (only when Jerry sends one)
 
-Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four switches of our own method, all off in the ladder; Jerry picks at most one after reading the ladder. Details and the derivation: `docs/segments/METHOD.md`. The two consistency switches `balanced` and `lambda3m` were added 2026-12-13 (consistency audit §5 items 6, 7): `docs/segments/CNORM.md`.
+Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four switches of our own method, all off in the ladder; Jerry picks at most one after reading the ladder. Details and the derivation: `docs/segments/METHOD.md`. The consistency switches `balanced` and `lambda3m` (consistency audit §5 items 6, 7) and `perp1` (item 8) were added 2026-12-13: `docs/segments/CNORM.md`.
 
 | `--method` | Switch | What it changes | Calibration |
 |---|---|---|---|
@@ -306,6 +306,7 @@ Decided 2026-12-05 (headroom analysis §4 item 7; cutoff report part 1). Four sw
 | `taper0.05` | `--cutoff-taper 0.05` | smooths the eigenvalues fed to the damping/rotation network near the spectral cutoff | recalibrates |
 | `balanced` (CNORM, 2026-12-13) | `--consistency-normalization balanced` | divides the temporal consistency defect by the first-order coefficient c₁(Π)² instead of c(Π)², and the spatial one by 1 instead of τ², so that long durations carry a comparable share of the consistency pressure | recalibrates (calibration file `…~cnbal.yaml`) |
 | `lambda3m` (CNORM; tiers `1m`, `10m`, `30m`) | `--consistency-weights-from 3m` | takes λ_t, λ_s from the `3m` tier's calibration (σ_z stays this tier's) | no calibration; the `3m` tier must have been calibrated on this machine |
+| `perp1` (CNORM, 2026-12-13) | `--complement-eigenvalue unit` | the damping/rotation of the complement field reads the constant eigenvalue 1 (centre of the normalised Laplacian spectrum) instead of the mean of the truncated eigenvalues, which changes with the grid | recalibrates (calibration file `…~perp1.yaml`) |
 
 Every training line is the tier's `po_jepa_full` ladder line plus the one switch, with its own output folder `results-scale-ladder/dyadic-invb-K16c-be-paint-s<tier><label>/`; it is compared with the tier's ladder Transformer. Run on the machine that ran this tier of the ladder for these scenes, after its ladder trainings finished:
 

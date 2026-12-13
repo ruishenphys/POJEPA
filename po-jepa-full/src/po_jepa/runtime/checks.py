@@ -206,6 +206,12 @@ CONSISTENCY_WEIGHTS_FROM_CONDITIONS = ("po_jepa_full",)
 CONSISTENCY_NORMALIZATION_ENV = "PO_JEPA_CONSISTENCY_NORMALIZATION"
 CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
 CONSISTENCY_NORMALIZATION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+#   三 补空间特征值与网格无关 complement_eigenvalue=unit（dynamics.COMPLEMENT_EIGENVALUES；默认 mean = 截掉特征值的均值）：A_perp 读的
+#      λ_⊥ 换成常数 1（谱中心，与 N、K、输入无关；dynamics.py 模块说明）。改前向，要按 ρ = 1 重新标定，所以进标定文件名（~perp1，
+#      接在 ~cnbal 后面）；只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 不受影响，拒绝）。
+COMPLEMENT_EIGENVALUE_ENV = "PO_JEPA_COMPLEMENT_EIGENVALUE"
+COMPLEMENT_EIGENVALUES = ("mean", "unit")
+COMPLEMENT_EIGENVALUE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -357,11 +363,20 @@ def v7_variant() -> dict:
         variant["consistency_weights_from"] = weights_from
     if normalization != "lemma":
         variant["consistency_normalization"] = normalization
+    # CNORM 开关三：只在不是默认值时进 dict；只接主结构（BE 带画图部分，必有补空间 K16c/K32c/K64c）
+    perp = os.environ.get(COMPLEMENT_EIGENVALUE_ENV, "mean")
+    if perp not in COMPLEMENT_EIGENVALUES:
+        raise ValueError(f"{COMPLEMENT_EIGENVALUE_ENV} must be one of {COMPLEMENT_EIGENVALUES}")
+    if perp != "mean":
+        if bounded != "be":
+            raise ValueError(f"{COMPLEMENT_EIGENVALUE_ENV}={perp} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        variant["complement_eigenvalue"] = perp
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV} "
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -374,17 +389,23 @@ def variant_suffix(variant: dict) -> str:
     BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix）。
     SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix）；base 为空。
     B1：动作响应通道再接 ~ar / ~arnp（action_response_suffix）；off 为空。
-    CNORM：均衡分母再接 ~cnbal（consistency_normalization_suffix），放在最后；lemma 为空。λ 取另一档不进这个后缀。"""
+    CNORM：均衡分母再接 ~cnbal（consistency_normalization_suffix），lemma 为空；补空间特征值取 1 再接 ~perp1
+    （complement_eigenvalue_suffix），放在最后，mean 为空。λ 取另一档不进这个后缀。"""
     suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
     modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
     if modes != "16" or complement != "none":
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
     return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
-            +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant))
+            +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
+            +complement_eigenvalue_suffix(variant))
 
 def consistency_normalization_suffix(variant: dict) -> str:
     """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
     return {"lemma": "", "balanced": "~cnbal"}[variant.get("consistency_normalization", "lemma")]
+
+def complement_eigenvalue_suffix(variant: dict) -> str:
+    """CNORM 开关三：补空间特征值的后缀（标定文件名、汇总分组、结果目录同一写法）：unit → ~perp1，默认 mean 为空。"""
+    return {"mean": "", "unit": "~perp1"}[variant.get("complement_eigenvalue", "mean")]
 
 def consistency_weights_suffix(variant: dict) -> str:
     """CNORM 开关一：λ 取另一档的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~lw3m 这样，默认 own 为空。"""
@@ -393,9 +414,10 @@ def consistency_weights_suffix(variant: dict) -> str:
 
 def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """CNORM：λ 取另一档只给 CONSISTENCY_WEIGHTS_FROM_CONDITIONS，标定类命令（condition=None）拒绝（它不改模型和目标式，λ 不是本档标定的）；
-    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）。
+    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）；
+    补空间特征值取 1 只给 COMPLEMENT_EIGENVALUE_CONDITIONS，标定类命令放行（改了前向，要按新结构重新标定）。
     builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
-    condition=None 时均衡分母也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
+    condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -409,6 +431,14 @@ def require_consistency_switches_allowed(condition: str | None, what: str = "", 
             and condition not in CONSISTENCY_NORMALIZATION_CONDITIONS):
         raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能建条件 {condition}：只用于 "
                          f"{', '.join(CONSISTENCY_NORMALIZATION_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
+    # 开关三和开关二一样：改前向，标定类命令放行（要按新结构重新标定），但自己建别的条件、共用预登记的命令拒绝
+    if "complement_eigenvalue" in variant and condition is None and builds_other_conditions:
+        raise ValueError(f"补空间特征值取 1（{COMPLEMENT_EIGENVALUE_ENV}={variant['complement_eigenvalue']}）下不能用于{what or '这个命令'}："
+                         "它要建不受这个开关影响的条件，或和别的任务共用同一份预登记")
+    if ("complement_eigenvalue" in variant and condition is not None
+            and condition not in COMPLEMENT_EIGENVALUE_CONDITIONS):
+        raise ValueError(f"补空间特征值取 1（{COMPLEMENT_EIGENVALUE_ENV}={variant['complement_eigenvalue']}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(COMPLEMENT_EIGENVALUE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def method_forward_suffix(variant: dict) -> str:
     """METHOD 开关三、四：改前向的三个开关的后缀（标定文件名、汇总分组同一写法），接在档位后面：~ab0.2、~dwide、~ct0.05，默认为空。"""
@@ -697,6 +727,9 @@ def load_protocol() -> dict:
                 feedforward = action_response_feedforward(painter, merged["model"]["projection"]["dynamic_dim"])
                 merged = _merge_v4(merged, dict(model=dict(painter=dict(feedforward=feedforward,
                                                                         action_response=variant["action_response"]))))
+            if "complement_eigenvalue" in variant:
+                # CNORM 开关三：只改动力学的这一个键（默认协议里没有，DynamicsConfig 缺省取 mean）
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(complement_eigenvalue=variant["complement_eigenvalue"]))))
             if "consistency_normalization" in variant:
                 # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
                 merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
