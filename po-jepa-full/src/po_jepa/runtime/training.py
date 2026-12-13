@@ -38,7 +38,7 @@ from po_jepa.geometry import SpatialTransfer
 
 from po_jepa.losses import (LossConfig, ReducedLoss, _temporal_raw_contract, dyadic_levels, input_scale, _temporal_time_contract,
     jepa_distance, temporal_phi_calls, temporal_predictions, temporal_consistency_loss, time_consistency,
-    spatial_predictions, spatial_consistency_loss, weighted_total_loss)
+    spatial_predictions, spatial_consistency_loss, weighted_total_loss, multires_jepa_loss)
 
 from po_jepa.model import POJEPA, painter_parameter_names, require_painter_checkpoint, require_readout_inverse
 
@@ -172,6 +172,12 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in COARSE_STATE_LABELS:
             raise ValueError(f"the coarse state loss only applies to {COARSE_STATE_LABELS} (got {condition})")
         native["coarse_state_weight"] = coarse
+    # MRES：多分辨率对照臂的 μ 同理，默认 0 不进快照；打开时写进去，开和关的检查点互相读会报 mismatch
+    multires = native.pop("multires_weight")
+    if multires > 0:
+        if condition not in MULTIRES_LABELS:
+            raise ValueError(f"the multi-resolution JEPA term only applies to {MULTIRES_LABELS} (got {condition})")
+        native["multires_weight"] = multires
     painter = native.pop("painter_consistency")
     if painter != "pass":
         if condition not in PAINTER_STOP_LABELS:
@@ -328,6 +334,9 @@ SEGMENT_TRUTH_LABELS = ("full", "space_only")
 # METHOD 开关一：粗尺度损失接 po_jepa_full（full）和 po_jepa_no_consistency（no_consistency）；开关二只接 full（要有一致性项）
 COARSE_STATE_LABELS = ("full", "no_consistency")
 PAINTER_STOP_LABELS = ("full",)
+# MRES：多分辨率对照臂只接 no_consistency 这个损失标签（po_jepa_no_consistency 和 matched_transformer 都用它；
+# po_jepa_full 的 8×8 粗支已经由空间一致性训练，不加）
+MULTIRES_LABELS = ("no_consistency",)
 
 
 def add_coarse_state(losses: dict, model, latent, batch: TrainingBatch, config: LossConfig) -> dict:
@@ -346,6 +355,25 @@ def add_coarse_state(losses: dict, model, latent, batch: TrainingBatch, config: 
     return dict(losses, coarse_state=loss, weighted_coarse=weighted, total=losses["total"]+weighted)
 
 
+def multires_term(model, batch: TrainingBatch, config: LossConfig) -> tuple:
+    """MRES：(L_8, μ·L_8)。L_8 = losses.multires_jepa_loss（粗网格预测对池化真值的 JEPA 距离，ReducedLoss），
+    μ·L_8 为 float64 零维张量。R 取训练批的 batch.transfer（16→8 平均池化，空间一致性用的同一个），动作和时长取 batch.controls、
+    batch.duration（和空间一致性的粗支一样不切动作）。主结构和 TF 共用；不乘一致性预热 w(s)（它是真值监督项，不是一致性项）。"""
+    term = multires_jepa_loss(model, batch.raw_z, batch.raw_target, batch.controls, batch.duration, batch.transfer, config=config)
+    weighted = float(config.multires_weight)*term.mean.to(dtype=torch.float64)
+    if not torch.isfinite(weighted):
+        raise ValueError("weighted multi-resolution JEPA term must be finite")
+    return term, weighted
+
+
+def add_multires(losses: dict, model, batch: TrainingBatch, config: LossConfig) -> dict:
+    """MRES：μ > 0 时把 μ·L_JEPA(Φ(RZ), RZ*) 加进 total，日志多 multires_jepa、weighted_multires 两格；μ = 0 时原样返回（不多做前向）。"""
+    if not config.multires_weight > 0:
+        return losses
+    term, weighted = multires_term(model, batch, config)
+    return dict(losses, multires_jepa=term.mean, weighted_multires=weighted, total=losses["total"]+weighted)
+
+
 def backward_total(losses: dict, parameters: list, config: LossConfig) -> None:
     """总损失反传。METHOD 开关二 painter_consistency="stop" 时分两次：先反传一致性以外的各项（JEPA、分段真值、粗尺度，
     画图部分照常拿梯度），再把加权一致性 λ_t·w·L_time + λ_s·w·L_space 只对画图部分以外的参数求梯度、加上去。
@@ -356,7 +384,7 @@ def backward_total(losses: dict, parameters: list, config: LossConfig) -> None:
         return
     consistency = losses["weighted_time"]+losses["weighted_space"]
     rest = losses["jepa"].to(dtype=torch.float64)
-    for name in ("weighted_segment", "weighted_coarse"):
+    for name in ("weighted_segment", "weighted_coarse", "weighted_multires"):
         if name in losses:
             rest = rest+losses[name]
     rest.backward(retain_graph=True)
@@ -439,7 +467,9 @@ def phi_calls_per_update(loss_config: LossConfig, duration: Tensor, sample_ids: 
     """train_step 一次更新的完整 Φ 次数（读出次数核对用，乘每次 Φ 的读出数）：时间支路算时 temporal_phi_calls
     （二等分 3，多段切分 1 + Σ 2^k），不算时只有长支 1 次；空间支路算时 2 次，不算时 0。"""
     need_time, need_space = consistency_branches_needed(loss_config)
-    return (temporal_phi_calls(loss_config, duration, sample_ids, step) if need_time else 1)+(2 if need_space else 0)
+    # MRES：多分辨率对照臂多 1 次（粗网格上的直接预测）
+    return ((temporal_phi_calls(loss_config, duration, sample_ids, step) if need_time else 1)+(2 if need_space else 0)
+            +(1 if loss_config.multires_weight > 0 else 0))
 
 def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegments, tau: Tensor, sigma: Tensor, grid, *,
                            keep_latent: bool = False):
@@ -504,6 +534,8 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
     losses = add_segment_truth(losses, temporal, batch.raw_target, loss_config, scale)
     # METHOD 开关一：粗尺度状态损失（默认 λ_g = 0，不动 losses）
     losses = add_coarse_state(losses, model, latent, batch, loss_config)
+    # MRES：多分辨率对照臂的粗网格 JEPA 项（默认 μ = 0，不动 losses）
+    losses = add_multires(losses, model, batch, loss_config)
     return losses, need_time, need_space
 
 BASE_LR = 1e-3

@@ -32,10 +32,15 @@ SEGMENT_LOSS_NAMES = {"segment_jepa", "weighted_segment"}
 # METHOD 开关一：粗尺度状态损失打开（LossConfig.coarse_state_weight > 0）时多这两格：L_c 和 λ_g·L_c（已计入 total）
 COARSE_LOSS_NAMES = {"coarse_state", "weighted_coarse"}
 
+# MRES：多分辨率对照臂打开（LossConfig.multires_weight > 0）时多这两格：L_JEPA^{8×8} 和 μ·L_JEPA^{8×8}（已计入 total）
+MULTIRES_LOSS_NAMES = {"multires_jepa", "weighted_multires"}
+
 def loss_names(config) -> set:
-    """一次更新的日志键：默认六格；分段真值监督打开时再加 SEGMENT_LOSS_NAMES，粗尺度状态损失打开时再加 COARSE_LOSS_NAMES。"""
+    """一次更新的日志键：默认六格；分段真值监督打开时再加 SEGMENT_LOSS_NAMES，粗尺度状态损失打开时再加 COARSE_LOSS_NAMES，
+    多分辨率对照臂打开时再加 MULTIRES_LOSS_NAMES。"""
     names = LOSS_NAMES | SEGMENT_LOSS_NAMES if getattr(config, "segment_truth_weight", 0.) > 0 else LOSS_NAMES
-    return names | COARSE_LOSS_NAMES if getattr(config, "coarse_state_weight", 0.) > 0 else names
+    names = names | COARSE_LOSS_NAMES if getattr(config, "coarse_state_weight", 0.) > 0 else names
+    return names | MULTIRES_LOSS_NAMES if getattr(config, "multires_weight", 0.) > 0 else names
 
 def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
     """CPU generator2703 逐行抽轨迹→起点→时长，不消耗模型全局 RNG。

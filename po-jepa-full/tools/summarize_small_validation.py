@@ -202,6 +202,8 @@ def variant_label(variant) -> str:
     label += f"-pc{variant['painter_consistency']}" if variant.get("painter_consistency", "pass") != "pass" else ""
     # LRDIV：学习率除数再接 -lr3，放在最后（和 make_small_validation_jobs.scale_lr_root、checks.lr_divisor_suffix 同一写法）
     label += f"-lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
+    # MRES：多分辨率对照臂再接 -mr1，放在最后（和 make_small_validation_jobs.scale_multires_root、checks.multires_suffix 同一写法）
+    label += f"-mr{variant['multires_jepa']}" if variant.get("multires_jepa", "0") != "0" else ""
     return label
 
 

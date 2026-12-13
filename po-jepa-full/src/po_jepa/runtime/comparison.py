@@ -318,7 +318,18 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
     loss = jepa_distance(prediction, batch.raw_target, config=loss_config).mean
     if not torch.isfinite(loss):
         raise ValueError("nonfinite JEPA loss")
-    loss.backward()
+    multires = None
+    if loss_config.multires_weight > 0:
+        # MRES：多分辨率对照臂，total = L_JEPA^{16×16} + μ·L_JEPA^{8×8}(Φ(RZ), RZ*)（float64，和主结构 weighted_total_loss 同一精度），
+        # 一次反传；μ = 0（默认）时走下面原来的 loss.backward()，逐位不变
+        term, weighted = training.multires_term(model, batch, loss_config)
+        total = loss.to(dtype=torch.float64)+weighted
+        if not torch.isfinite(total):
+            raise ValueError("nonfinite multi-resolution total loss")
+        total.backward()
+        multires = dict(multires_jepa=term.mean.detach().item(), weighted_multires=weighted.detach().item(), total=total.detach().item())
+    else:
+        loss.backward()
     if any(p.grad is None or not torch.isfinite(p.grad).all() for _, p in parameters):
         raise ValueError("required Transformer gradient missing or nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for _, p in parameters)
@@ -327,8 +338,10 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
     if any(not torch.isfinite(p).all() for _, p in parameters):
         raise ValueError("updated Transformer parameter nonfinite")
     training._optimizer_finite(optimizer)
-    return training.TrainingStepResult(completed_steps+1,
-        dict(jepa=loss.detach().item(), time=None, space=None, weighted_time=0., weighted_space=0., total=loss.detach().item()), maximum, grad_norm)
+    values = dict(jepa=loss.detach().item(), time=None, space=None, weighted_time=0., weighted_space=0., total=loss.detach().item())
+    if multires is not None:
+        values.update(multires)   # MRES：日志多 multires_jepa、weighted_multires 两格，total 换成含 μ·L_8 的值
+    return training.TrainingStepResult(completed_steps+1, values, maximum, grad_norm)
 
 @torch.no_grad()
 def evaluate_batch(model, raw, controls, duration, transfer, target, loss_config):
@@ -1281,7 +1294,8 @@ def _observed_update(condition, model, optimizer, batch, config, completed):
         handle.remove()
     # S28b：PO 类 = (时间一致性的 Φ 次数 + 空间 2 次) × 每次 Φ 的读出数；二等分时是 5 × readouts_per_phi
     # SPEED（AUDIT1 #19）：权重为 0 的一致性支路不算，no_consistency 只有长支 1 次 Φ（training.phi_calls_per_update）
-    expected = 1 if condition == "matched_transformer" else (
+    # MRES：多分辨率对照臂 TF 多 1 次读出（粗网格上的直接预测），主结构由 phi_calls_per_update 算进去
+    expected = (2 if config.multires_weight > 0 else 1) if condition == "matched_transformer" else (
         training.phi_calls_per_update(config, batch.duration, batch.sample_ids, completed)*check.readouts_per_phi(model))
     if (result.completed_steps != completed+1 or len(scales) != expected
         or set(result.loss_values) != learning.loss_names(config)

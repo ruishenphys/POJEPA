@@ -79,6 +79,8 @@ def main(argv=None):
     parser.add_argument('--action-response',choices=('off','on','noprop'),help='B1：画图部分多读物理部分对动作的响应 S_τ（on；noprop = 去掉传播算子的对照 S⁰），默认 off；只接主结构 --bounded-expansion be，只用于 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_ACTION_RESPONSE')
     # LRDIV（2026-12-12，阶梯 10m、30m 按运行包 §1b 用 1e-3/3 重跑）：同一写法，和已设的环境变量不同时报错（docs/segments/LRDIV.md）
     parser.add_argument('--lr-divisor',choices=('1','3'),help='LRDIV：学习率整条日程除以这个数（默认 1；3 = 峰值 1e-3/3、地板 lr_min/3，预热和衰减步数不变）；只接 --scale 档位的主结构，只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不训练的 identity）和 check，不另标定（读同档阶梯的标定）；设 PO_JEPA_LR_DIVISOR')
+    # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项）：多分辨率对照臂，默认 0；同一写法，和已设的环境变量不同时报错（docs/segments/MRES.md）
+    parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -137,7 +139,8 @@ def main(argv=None):
                             ('--dynamics-width','PO_JEPA_DYNAMICS_WIDTH',args.dynamics_width),
                             ('--cutoff-taper','PO_JEPA_CUTOFF_TAPER',args.cutoff_taper),
                             ('--action-response','PO_JEPA_ACTION_RESPONSE',args.action_response),
-                            ('--lr-divisor','PO_JEPA_LR_DIVISOR',args.lr_divisor)):
+                            ('--lr-divisor','PO_JEPA_LR_DIVISOR',args.lr_divisor),
+                            ('--multires-jepa','PO_JEPA_MULTIRES_JEPA',args.multires_jepa)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -205,6 +208,17 @@ def main(argv=None):
             parser.error('学习率除数（--lr-divisor 或 PO_JEPA_LR_DIVISOR）只接规模档位：命令里要写 --scale <档位>')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer') and not scaled_reference:
             parser.error(f'学习率除数只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收 identity；这条是 {args.condition}）')
+    # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
+    if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
+        parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")
+    # MRES：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_multires_allowed、v7_variant）
+    if env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
+        if args.command not in ('run','resume','evaluate'):
+            parser.error(f'{args.command} 不收多分辨率对照臂（--multires-jepa 或 PO_JEPA_MULTIRES_JEPA）：只用于 run、resume、evaluate；μ 不标定，λ 和 σ_z 读同档阶梯不开它时的标定')
+        if not scaled_model:
+            parser.error('多分辨率对照臂（--multires-jepa 或 PO_JEPA_MULTIRES_JEPA）只接规模档位：命令里要写 --scale <档位>')
+        if args.condition not in ('po_jepa_no_consistency','matched_transformer') and not scaled_reference:
+            parser.error(f'多分辨率对照臂只用于 matched_transformer、po_jepa_no_consistency（run 另收 identity；这条是 {args.condition}）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

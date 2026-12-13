@@ -243,7 +243,9 @@ def _job_env(job_dir):
                       # B1：动作响应通道（默认 off 时 job.json 没有这个键）
                       PO_JEPA_ACTION_RESPONSE=variant.get("action_response", "off"),
                       # LRDIV：学习率除数（默认 1 时 job.json 没有这个键）；检查点里登记的 lr 要和它对上才读得进来
-                      PO_JEPA_LR_DIVISOR=variant.get("lr_divisor", "1"))
+                      PO_JEPA_LR_DIVISOR=variant.get("lr_divisor", "1"),
+                      # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
+                      PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

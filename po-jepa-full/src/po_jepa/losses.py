@@ -68,6 +68,11 @@ class LossConfig:
     coarse_state_weight: float = 0.0
     # METHOD 开关二（PAINTER_CONSISTENCY）：默认 "pass" 时梯度路径逐位不变
     painter_consistency: str = "pass"
+    # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂的粗网格 JEPA 权重 μ。总目标多一项
+    # μ·L_JEPA(Φ(RZ), RZ*)：R 是训练批里空间一致性用的同一个 16→8 平均池化（batch.transfer），起点和真值都用它粗化，距离和 JEPA 项
+    # 相同（池化真值监督，Jerry 2026-12-13 02:03 UTC 卡上定，不做自蒸馏）。0（默认）= 不加，目标式逐位不变。
+    # 只接 matched_transformer、po_jepa_no_consistency（runtime.training.MULTIRES_LABELS，两者的损失标签都是 no_consistency）
+    multires_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """拒绝非有限值、伪标量及偏离固定 p/LN 选择的配置。"""
@@ -88,7 +93,7 @@ class LossConfig:
             raise ValueError("lr_min must be a real number in (0, 1e-3]")
         for name in ("jepa_exponent", "layer_norm_epsilon", "time_epsilon",
                      "space_epsilon", "time_weight", "space_weight", "grad_clip_norm", "segment_truth_weight",
-                     "coarse_state_weight"):
+                     "coarse_state_weight", "multires_weight"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real):
                 raise TypeError(f"{name} must be a real scalar, not bool/tensor/array")
@@ -122,7 +127,8 @@ class ReducedLoss:
 
 # METHOD（Codex METHOD1b P2）：协议里可以没有的 LossConfig 字段。默认协议（configs/train/v4.yaml）不写它们，保持和底座逐键相同；
 # 方法开关打开时 checks.load_protocol 才把它们合并进协议
-OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency")
+# MRES：multires_weight 同理，多分辨率对照臂打开时才进协议
+OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency", "multires_weight")
 
 
 def loss_config_from_protocol(loss: dict) -> LossConfig:
@@ -706,3 +712,32 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
         raise ValueError("spatial reduction must remain finite float64")
     return ReducedLoss(per_sample, mean)
+
+
+def multires_prediction(model, raw_z: Tensor, controls: ActionSegments, duration: Tensor, transfer: SpatialTransfer) -> Tensor:
+    """MRES：粗网格上的直接预测 Φ(RZ)：起点先用训练批的 R（transfer，16→8 平均池化）粗化，再在 transfer.target 网格上做一次完整
+    前向。和 spatial_predictions 的 coarse_prediction 同一个调用（同一组参数、同一份动作和时长，不切动作），逐位相同；
+    model 可以是主结构（POJEPA）或同规模 TF（TokenTransformer），两者的 forward 签名相同。R 不带参数，起点冻结，梯度只经模型参数。"""
+    if not isinstance(transfer, SpatialTransfer):
+        raise TypeError("transfer must be a SpatialTransfer")
+    transfer.__post_init__()
+    _temporal_raw_contract(raw_z, "raw_z")
+    if raw_z.shape[1] != transfer.source.height*transfer.source.width:
+        raise ValueError("raw_z N must match transfer.source")
+    _temporal_time_contract(duration, "duration", raw_z.shape[0])
+    coarse_z = apply_spatial_transfer(raw_z, transfer)
+    _temporal_raw_contract(coarse_z, "coarse_z")
+    return model(coarse_z, controls, duration, transfer.target)
+
+
+def multires_jepa_loss(model, raw_z: Tensor, raw_target: Tensor, controls: ActionSegments, duration: Tensor,
+                       transfer: SpatialTransfer, *, config: LossConfig) -> ReducedLoss:
+    """MRES：L_JEPA^{8×8} = jepa_distance(Φ(RZ), RZ*)：粗网格预测对“池化后的真值”（同一个 R 作用在真实未来上，停梯度）的 JEPA 距离，
+    和 16×16 的 JEPA 项同一个式14（双侧逐 token LN 后的 MAE，按 N_target·E 取均值、再按批平均）。
+    池化真值监督（Jerry 2026-12-13 卡上定）：监督信号来自真值，不来自自身细网格预测的池化（那是 po_jepa_full 的空间一致性）。
+    评测和验证里 8×8 格子的误差（evaluation.spatial_view、comparison.coarse_future）是同一个量。"""
+    if raw_target.shape != raw_z.shape:
+        raise ValueError("raw target must match the input shape")
+    prediction = multires_prediction(model, raw_z, controls, duration, transfer)
+    target = apply_spatial_transfer(raw_target.detach(), transfer)
+    return jepa_distance(prediction, target, config=config)
