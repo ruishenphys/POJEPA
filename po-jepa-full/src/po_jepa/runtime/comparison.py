@@ -251,7 +251,8 @@ def make_optimizer(model):
     if isinstance(model, POJEPA):
         return training.make_optimizer(model)
     parameters = _tf_parameters(model)
-    return torch.optim.AdamW([p for _, p in parameters], lr=1e-3, betas=(.9, .999), eps=1e-8, weight_decay=0.)
+    # LRDIV：登记的 lr 和主结构同一个函数（默认 1e-3；学习率除数 d 下 1e-3/d），_tf_optimizer 按它核
+    return torch.optim.AdamW([p for _, p in parameters], lr=training.registered_lr(), betas=(.9, .999), eps=1e-8, weight_decay=0.)
 
 def _tf_optimizer(model, optimizer):
     """先核精确覆盖/顺序/超参；不能因为某次梯度为零就移走一部分参数。"""

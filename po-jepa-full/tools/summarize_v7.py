@@ -429,6 +429,8 @@ def _variant_suffix(job):
     # G14：一致性权重缩放，和 runtime.checks.weight_scale_suffix 同一写法
     suffix += "".join(f"~{tag}{variant[key]}" for key, tag in (("time_weight_scale", "lt"), ("space_weight_scale", "ls"))
                       if variant.get(key, "1") != "1")
+    # LRDIV：学习率除数，和 runtime.checks.lr_divisor_suffix 同一写法，放在最后
+    suffix += f"~lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
     return suffix
 
 
