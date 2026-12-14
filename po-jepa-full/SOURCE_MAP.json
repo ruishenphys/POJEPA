@@ -155,9 +155,9 @@
         "validation_cost"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "17cb5752680f7457a3024b7b46789f04465a7601e8d4c2f55e885974c41b72b8",
+      "candidate_sha256": "e2956f1b02d723e804073aebd673b7af58fbff241588d31cfb6e6110ca13efff",
       "comment_cleanup_baseline_sha256": "73c0f7c521b3eec1fd92a6f55d705e722e3eacb79d17f0606b3dd1c09f946b61",
-      "executable_ast_sha256": "24d19eb74e0c6e1f572031d4aa5678a56b451e802ffdf8c55d934cd246962648",
+      "executable_ast_sha256": "6b381df21db670be1da78fcc89f889caca574ec20f86c2ab305db75578b9f2b3",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99",
       "v7_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99"

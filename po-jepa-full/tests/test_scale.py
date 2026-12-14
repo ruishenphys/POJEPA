@@ -355,12 +355,13 @@ def test_run_py_scale_flag(monkeypatch, tmp_path):
     assert run.main(["calibrate", *common, *structure, "--output", str(tmp_path/"c")]) == 0
     assert run.main(["run", *common, *structure, "--condition", "identity", "--output", str(tmp_path/"id")]) == 0   # LSCORE
     assert (seen[-1]["PO_JEPA_SCALE"], seen[-1]["PO_JEPA_BOUNDED_EXPANSION"]) == ("3m", "be")
+    # MS（2026-12-13）：补跑标定在档位下只标 po_jepa_rollout_sup 的 λ_r（不建 TF、fixed_fourier），放行
+    assert run.main(["calibrate-addon", *common, *structure, "--output", str(tmp_path/"ca")]) == 0
     n = len(seen)
     for argv in (["evaluate", *common, *structure, "--condition", "identity", "--training-run", str(tmp_path)],  # identity 只收 run
                  ["run", *common, *structure, "--condition", "transformer_consistency"],   # SPLIT 起 po_jepa_space_only 放行
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "identity"],                                  # 不带 --scale：BE 下照旧不收 identity
-                 ["calibrate-addon", *common, *structure],
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "matched_transformer"],                      # 不带 --scale：BE 下照旧不收 TF
                  ["run", *common, *structure[:-1], "1g", "--condition", "po_jepa_full"]):

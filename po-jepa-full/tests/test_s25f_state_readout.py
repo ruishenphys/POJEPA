@@ -600,7 +600,8 @@ def test_modal_tool(tmp_path_factory, real, active, tmp_path, monkeypatch):
 
 def test_make_v8_jobs_readout_stage():
     def run(*args):
-        r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *args], env=_clean_env(), capture_output=True, text=True)
+        from formal_jobs_args import formal_args   # MS：任务表 --scale 必填
+        r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(args)], env=_clean_env(), capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         return r.stdout.splitlines()
     lines = run("--stage", "readout")
@@ -609,15 +610,15 @@ def test_make_v8_jobs_readout_stage():
     fit = [c for c in commands if " fit " in c]; truth = [c for c in commands if " truth " in c]
     roll = [c for c in commands if "state_readout.py rollout" in c]; cf = [c for c in commands if "state_readout.py counterfactual" in c]
     modal = [c for c in commands if "modal_spectrum.py" in c]
-    assert len(fit) == len(truth) == scenes and len(roll) == len(cf) == scenes*3*8
+    assert len(fit) == len(truth) == scenes and len(roll) == len(cf) == scenes*3*4   # MS：档位下默认 4 个条件
     assert len(modal) == 3*3*2          # 默认场景里线性的：advection_diffusion、两帧的 spring_chain、wave；PO-JEPA 条件两个
-    assert "--features ../features-v8/double_well-2000 --output ../results-v8/full/readout/probe/double_well" in fit[0]
+    assert "--features ../features-v8/double_well-2000 --output ../results-v8/full-s1m/readout/probe/double_well" in fit[0]
     assert "--long-features ../features-v8/double_well~horizon=128-2000 --horizon 128" in truth[0]
     assert all("horizon=128" in c.split("--features ")[1].split()[0] for c in roll)
     assert not any("horizon=128" in c for c in cf)
     assert all(("--ac-checkpoint" in c) == ("/vjepa2_ac " in c+" " or c.split("--job ")[1].split()[0].endswith("/vjepa2_ac")) for c in roll+cf)
     assert all("/po_jepa_" in c for c in modal)
-    assert {c.split("--job ../results-v8/full/")[1].split("/")[0] for c in modal} == {
+    assert {c.split("--job ../results-v8/full-s1m/")[1].split("/")[0] for c in modal} == {
         "advection_diffusion", "spring_chain~drive=3,tubelet=pair", "wave~tubelet=pair"}
     second = run("--stage", "readout", "--scenes", "spring_chain~drive=3,wave,pendulum", "--conditions", "po_jepa_full,identity")
     assert second[0].startswith("# 注意：二阶场景")

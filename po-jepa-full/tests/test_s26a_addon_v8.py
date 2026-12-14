@@ -24,6 +24,7 @@ from po_jepa.runtime import workflow as w
 from po_jepa.runtime.addon import calibrate, calibration, conditions, entry
 from test_addon_conditions import po, transformer
 from test_training import e06_case, e06_config
+from formal_jobs_args import formal_args  # noqa: E402  (MS：任务表 --scale 必填)
 
 ROOT = Path(__file__).resolve().parents[1]
 CPU = torch.device("cpu")
@@ -265,7 +266,7 @@ def _clean_env():
 
 
 def _jobs(*args, ok=True):
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *args], env=_clean_env(), capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(args)], env=_clean_env(), capture_output=True, text=True)
     assert (r.returncode == 0) == ok, r.stderr
     return r.stdout.splitlines() if ok else r.stderr
 
@@ -285,6 +286,12 @@ def test_addon_condition_lists_agree():
     assert set(summarize.INITIAL_SAME_AS) == set(conditions.ADDON_CONDITIONS)-{"koopman"}
 
 
+# MS（2026-12-13）：任务表改成主结构后 --scale 必填，档位下补跑条件只能排有真值滚动对照（其余在档位下没有配法，报错）；
+# 结果根 ../results-v8/<full|pilot>-s1m。下面的期望值照写死。
+TIER_ADDON = ("po_jepa_time_only", "po_jepa_space_only", "po_jepa_rollout_sup")
+FULL_ROOT, PILOT_ROOT = "../results-v8/full-s1m", "../results-v8/pilot-s1m"
+
+
 def test_make_v8_jobs_addon_stage():
     from po_jepa import protocols
     lines = _jobs("--stage", "addon")
@@ -292,33 +299,33 @@ def test_make_v8_jobs_addon_stage():
     cal = [l for l in commands if " calibrate-addon " in l]
     check = [l for l in commands if " check-addon " in l]
     runs = [l for l in commands if l.startswith("python run.py run ")]
-    k = len(conditions.ADDON_CONDITIONS)
-    assert k == 6 and len(cal) == len(protocols.DEFAULT_SCENES) == 12 and len(check) == 1 and len(runs) == 12*3*k   # S25b4
-    assert len(commands) == len(cal)+len(check)+len(runs)+1 and commands[-1].startswith("python tools/summarize_v7.py --results ../results-v8/full ")
-    assert all("--base-calibration local" in l and "--trajectories 2000 --updates 10000" in l for l in cal+check)
+    k = len(TIER_ADDON)
+    assert len(cal) == len(protocols.DEFAULT_SCENES) == 12 and len(check) == 1 and len(runs) == 12*3*k   # S25b4
+    assert len(commands) == len(cal)+len(check)+len(runs)+1 and commands[-1].startswith(f"python tools/summarize_v7.py --results {FULL_ROOT} ")
+    assert all("--base-calibration local" in l and "--bounded-expansion be --scale 1m --updates 10000" in l for l in cal+check)
     assert not any("--base-calibration" in l for l in runs)
-    expected = {f"../results-v8/full/{scene}/seed{seed}/{c}"
-                for scene in protocols.DEFAULT_SCENES for seed in (1703, 1704, 1705) for c in conditions.ADDON_CONDITIONS}
+    expected = {f"{FULL_ROOT}/{scene}/seed{seed}/{c}"
+                for scene in protocols.DEFAULT_SCENES for seed in (1703, 1704, 1705) for c in TIER_ADDON}
     outputs = {shlex.split(l)[shlex.split(l).index("--output")+1] for l in runs}
     assert outputs == expected
-    assert {shlex.split(l)[shlex.split(l).index("--condition")+1] for l in runs} == set(conditions.ADDON_CONDITIONS)
+    assert {shlex.split(l)[shlex.split(l).index("--condition")+1] for l in runs} == set(TIER_ADDON)
     # 评测阶段的 --job 路径和训练输出一致：long 阶段选补跑条件时读的就是上面这些目录
-    long = [l for l in _jobs("--stage", "long", "--conditions", ",".join(conditions.ADDON_CONDITIONS), "--shards", "1")
+    long = [l for l in _jobs("--stage", "long", "--conditions", ",".join(TIER_ADDON), "--shards", "1")
             if l.startswith("python tools/long_rollout.py")]
     assert {shlex.split(l)[shlex.split(l).index("--job")+1] for l in long} == expected
     pilot = [l for l in _jobs("--stage", "addon-pilot") if not l.startswith("#")]
     assert len([l for l in pilot if l.startswith("python run.py run ")]) == 12*1*k
-    assert all("--trajectories 200 --updates 2000" in l and "../results-v8/pilot/" in l for l in pilot if l.startswith("python run.py"))
+    assert all("--trajectories 200" in l and "--updates 2000" in l and f"{PILOT_ROOT}/" in l for l in pilot if l.startswith("python run.py"))
     second = _jobs("--stage", "addon", "--scenes", "pendulum")
     assert second[0].startswith("# 注意：二阶场景 pendulum") and len([l for l in second if " run.py run " in f" {l}"]) == 3*k
 
 
 def test_make_v8_jobs_addon_rollout_only_on_twelve_scenes():
     """08 §6（Jerry 2026-11-12 定）：只排 po_jepa_rollout_sup，12 个场景各一条（正式 3 个种子 36 条、试跑 1 个种子 12 条），
-    补跑标定每个场景照样 1 条（三个要标定的条件一起标）。"""
+    补跑标定每个场景照样 1 条（MS 起主结构下只标 λ_r 这一项）。"""
     from po_jepa import protocols
     scenes = ",".join(protocols.ALL_SCENES)
-    for stage, seeds, root in (("addon", (1703, 1704, 1705), "full"), ("addon-pilot", (1703,), "pilot")):
+    for stage, seeds, root in (("addon", (1703, 1704, 1705), FULL_ROOT), ("addon-pilot", (1703,), PILOT_ROOT)):
         lines = _jobs("--stage", stage, "--scenes", scenes, "--conditions", "po_jepa_rollout_sup")
         runs = [l for l in lines if l.startswith("python run.py run ")]
         cal = [l for l in lines if " calibrate-addon " in l]
@@ -326,24 +333,26 @@ def test_make_v8_jobs_addon_rollout_only_on_twelve_scenes():
         assert all("--condition po_jepa_rollout_sup " in l for l in runs)
         outputs = {shlex.split(l)[shlex.split(l).index("--output")+1] for l in runs}
         names = protocols.ALL_SCENES   # 目录名就是场景名（landscape 的调节项已是规范写法）
-        assert outputs == {f"../results-v8/{root}/{n}/seed{seed}/po_jepa_rollout_sup" for n in names for seed in seeds}
+        assert outputs == {f"{root}/{n}/seed{seed}/po_jepa_rollout_sup" for n in names for seed in seeds}
         assert "po_jepa_rollout_sup 的 λ_r" in "\n".join(lines)
-    both = _jobs("--stage", "addon", "--scenes", "push~policy=goal", "--conditions", "po_jepa_rollout_sup,koopman")
-    assert [shlex.split(l)[shlex.split(l).index("--condition")+1] for l in both if l.startswith("python run.py run ")][:2] == [
-        "koopman", "po_jepa_rollout_sup"]   # 按 ADDON_CONDITIONS 的顺序
+    # 档位下没有配法的补跑条件：报错，不悄悄只排 rollout_sup
+    assert "还不能排 koopman" in _jobs("--stage", "addon", "--scenes", "push~policy=goal", "--conditions",
+                                     "po_jepa_rollout_sup,koopman", ok=False)
 
 
 def test_make_v8_jobs_conditions_option():
-    for stage in ("variants", "strength", "long", "timing"):
-        lines = _jobs("--stage", stage, "--scenes", "push~policy=goal", "--conditions", "fixed_fourier,koopman", "--shards", "1")
+    for stage in ("variants", "strength", "long", "timing", "space"):
+        lines = _jobs("--stage", stage, "--scenes", "push~policy=goal", "--conditions", "po_jepa_rollout_sup,identity", "--shards", "1")
         evals = [l for l in lines if l.startswith(("python run.py transfer", "python tools/long_rollout.py", "python tools/timing_eval.py",
-                                                  "python tools/plan_v7.py"))]
-        assert evals and all(("fixed_fourier" in l) != ("koopman" in l) for l in evals)
-        assert not any("--ac-checkpoint" in l for l in evals) and all("--no-baselines" in l for l in evals if "plan_v7" in l)
-    space = [l for l in _jobs("--stage", "space", "--scenes", "push~policy=goal", "--conditions", "fixed_fourier,transformer_consistency", "--shards", "1")
-             if l.startswith("python tools/space_eval.py")]
-    assert space and all(("fixed_fourier" in l) != ("transformer_consistency" in l) for l in space)
-    assert "koopman 还不能评空间采样" in _jobs("--stage", "space", "--conditions", "koopman", ok=False)
+                                                  "python tools/plan_v7.py", "python tools/space_eval.py"))]
+        assert evals and all(("po_jepa_rollout_sup" in l) != ("identity" in l) for l in evals)
+        assert not any("--ac-checkpoint" in l for l in evals)
+        assert all("--no-baselines" in l for l in evals if "plan_v7" in l and "po_jepa_rollout_sup" in l)
+    for stage in ("space", "long", "full", "variants"):            # 档位下没有配法的条件：报错（含 koopman 的空间采样）
+        for bad in ("koopman", "fixed_fourier", "vjepa2_ac_small", "dino_wm_small"):
+            if stage == "full" and bad in ("koopman", "fixed_fourier"):
+                continue
+            assert f"还不能排 {bad}" in _jobs("--stage", stage, "--conditions", bad, ok=False)
     assert "没有这些条件" in _jobs("--stage", "long", "--conditions", "fictional", ok=False)
     for stage in ("full", "pilot"):   # 2026-11-25 起 pilot、full 可以只排几个主表条件（导师要求按方法分开跑），补跑条件仍拒绝
         assert "的 --conditions 只能是不重复的主表条件" in _jobs("--stage", stage, "--conditions", "koopman", ok=False)
@@ -354,8 +363,9 @@ def test_make_v8_jobs_conditions_option():
         # S27a 审核 P2-2：显式写 v7 的完整条件列表也要拒绝，不能当成“没写”而排 6 个补跑条件
         v7 = ",".join(_tool("make_v8_jobs").CONDITIONS)
         assert "的 --conditions 只能是不重复的补跑条件" in _jobs("--stage", stage, "--conditions", v7, ok=False)
-    for stage in ("full", "pilot"):     # 显式写完整的默认列表 = 不写
-        assert _jobs("--stage", stage, "--conditions", ",".join(_tool("make_v8_jobs").CONDITIONS)) == _jobs("--stage", stage)
+    for stage in ("full", "pilot"):     # MS：显式写完整的主表条件（含档位下没有配法的 4 个）= 不写 --conditions：都报错
+        full = ",".join(_tool("make_v8_jobs").CONDITIONS)
+        assert "还不能排 vjepa2_ac_small, vjepa2_ac, dino_wm_small, jepa_wm_small" in _jobs("--stage", stage, "--conditions", full, ok=False)
     for stage in ("pilot", "full", "variants", "strength", "long", "timing", "space"):      # 默认任务表不排补跑条件
         assert not any(c in l for l in _jobs("--stage", stage) for c in conditions.ADDON_CONDITIONS)
 
@@ -373,7 +383,7 @@ def test_every_addon_command_passes_run_py(tmp_path, monkeypatch):
         Path(argv[argv.index("--features-root")+1]).mkdir(parents=True, exist_ok=True)
         assert run.main(argv[2:]) == 0, line
         count += 1
-    assert count == 2+1+2*3*len(conditions.ADDON_CONDITIONS)
+    assert count == 2+1+2*3*len(TIER_ADDON)
 
 
 # ---------- 汇总 ----------
@@ -462,11 +472,11 @@ def test_summarize_rollout_only_run(tmp_path, monkeypatch):
 def test_make_v8_jobs_addon_summary_gets_selected_conditions():
     """AE 汇总行把本次排的补跑条件传给 summarize_v7（S27a 审核 P2-1）。"""
     rollout = [l for l in _jobs("--stage", "addon", "--scenes", "push~policy=goal", "--conditions", "po_jepa_rollout_sup") if "summarize_v7" in l]
-    assert rollout == ["python tools/summarize_v7.py --results ../results-v8/full --output ../results-v8/full/summary "
+    assert rollout == [f"python tools/summarize_v7.py --results {FULL_ROOT} --output {FULL_ROOT}/summary "
                        "--addon-conditions po_jepa_rollout_sup"]
     every = [l for l in _jobs("--stage", "addon-pilot", "--scenes", "push~policy=goal") if "summarize_v7" in l]
-    assert every == ["python tools/summarize_v7.py --results ../results-v8/pilot --output ../results-v8/pilot/summary "
-                     f"--addon-conditions {','.join(conditions.ADDON_CONDITIONS)}"]
+    assert every == [f"python tools/summarize_v7.py --results {PILOT_ROOT} --output {PILOT_ROOT}/summary "
+                     f"--addon-conditions {','.join(TIER_ADDON)}"]   # MS：档位下默认就是能建的补跑条件
 
 
 @pytest.mark.parametrize("condition,reference", [("po_jepa_time_only", "po_jepa_full"), ("po_jepa_space_only", "po_jepa_full"),

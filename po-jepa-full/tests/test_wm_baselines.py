@@ -402,11 +402,10 @@ def test_jobs_table_and_summary_lists():
     import make_v8_jobs
     import summarize_v7
     assert make_v8_jobs.CONDITIONS[-2:] == WM and summarize_v7.WM_CONDITIONS == WM
-    out = subprocess.run([sys.executable, str(ROOT/"tools/make_v8_jobs.py"), "--stage", "full"], capture_output=True, text=True,
-                         check=True).stdout
-    for c in WM:
-        lines = [x for x in out.splitlines() if x.startswith("python run.py run ") and f"--condition {c} " in x]
-        assert len(lines) == 12*3 and all("--ac-checkpoint" not in x for x in lines)
+    # MS（2026-12-13）：正式任务表改成主结构后 --scale 必填；两个参数匹配基线在档位下还没有配法（按 22.8 万匹配），排它们报错，
+    # 不悄悄漏排（等阶梯定档后定怎么比）
+    r = subprocess.run([sys.executable, str(ROOT/"tools/make_v8_jobs.py"), "--stage", "full", "--scale", "1m"], capture_output=True, text=True)
+    assert r.returncode != 0 and all(c in r.stderr for c in WM) and not r.stdout.startswith("python")
     groups = {("d", 10000, 1703): {c: 1 for c in summarize_v7.V7_CONDITIONS}}
     assert summarize_v7.missing_jobs(groups) == []
     groups[("d", 10000, 1704)] = {**{c: 1 for c in summarize_v7.V7_CONDITIONS}, "jepa_wm_small": 1}
@@ -467,16 +466,17 @@ def test_observed_update_on_a_cache(condition, train_cache, real, monkeypatch):
 
 
 def test_full_stage_can_schedule_only_some_conditions():
-    """导师要求按方法分开跑：--stage full --conditions 只排这些条件的 D 段训练，A–C 段照常；补跑条件、重复、未知条件拒绝。"""
+    """导师要求按方法分开跑：--stage full --conditions 只排这些条件的 D 段训练，A–C 段照常；补跑条件、重复、未知条件拒绝。
+    MS（2026-12-13）：--scale 必填，档位下只排能建的条件（两个参数匹配基线在档位下还没有配法，报错）。"""
     tool = ROOT/"tools/make_v8_jobs.py"
-    run = lambda *extra: subprocess.run([sys.executable, str(tool), "--stage", "full", *extra], capture_output=True, text=True)   # noqa: E731
-    out = run("--conditions", "jepa_wm_small,dino_wm_small").stdout
+    run = lambda *extra: subprocess.run([sys.executable, str(tool), "--stage", "full", "--scale", "1m", *extra], capture_output=True, text=True)   # noqa: E731
+    out = run("--conditions", "identity,matched_transformer").stdout
     train = [x for x in out.splitlines() if x.startswith("python run.py run ")]
-    assert len(train) == 2*12*3 and {x.split("--condition ")[1].split()[0] for x in train} == set(WM)
-    assert train[0].split("--condition ")[1].split()[0] == "dino_wm_small"        # 按 CONDITIONS 的顺序
+    assert len(train) == 2*12*3 and {x.split("--condition ")[1].split()[0] for x in train} == {"identity", "matched_transformer"}
+    assert train[0].split("--condition ")[1].split()[0] == "matched_transformer"        # 按 CONDITIONS 的顺序
     assert any(x.startswith("python run.py calibrate ") for x in out.splitlines())
-    everything = [x for x in run().stdout.splitlines() if x.startswith("python run.py run ")]
-    assert len(everything) == 8*12*3
+    r = run("--conditions", "jepa_wm_small,dino_wm_small")
+    assert r.returncode != 0 and "还不能排 dino_wm_small, jepa_wm_small" in r.stderr
     for bad in ("koopman", "dino_wm_small,dino_wm_small", "nope", ""):
         r = run("--conditions", bad)
         assert r.returncode != 0 and not r.stdout.startswith("python")

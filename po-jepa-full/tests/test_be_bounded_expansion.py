@@ -520,8 +520,10 @@ def test_variant_protocol_calibration_and_model(v7, monkeypatch, bounded, struct
     assert abs(228_064-count)/count < .01
     choice = comparison.choose_architecture()
     assert choice["matched"] and choice["selected"]["feedforward"] == 224 and choice["po_parameters"] == count
-    # BE-fix1（Codex BEcode1 P2）：rollout_sup 要补跑标定，BE 下补跑标定被拒绝，所以在建条件时就拒绝
-    for condition in ("po_jepa_rollout_sup", "transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
+    # BE-fix1（Codex BEcode1 P2）原来在这里也拒绝 rollout_sup；MS（2026-12-13）起补跑标定在 BE 下只标它的 λ_r，放行
+    # （建出来和 full 相同、λ_r 读补跑标定，见 tests/test_ms_rollout_sup_main_structure.py），其余照旧拒绝
+    checks.require_variant_allowed("po_jepa_rollout_sup")
+    for condition in ("transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
         with pytest.raises(ValueError, match="限放大结构"):
             comparison.build_condition(condition, CPU)
     checks.require_variant_allowed(None, "calibrate")
@@ -595,10 +597,13 @@ def test_run_py_passes_and_checks_the_flag(monkeypatch, tmp_path):
     assert seen[-1]["PO_JEPA_BOUNDED_EXPANSION"] == "bec"
     assert run.main(["calibrate", *common, "--output", str(tmp_path/"o3")]) == 0
     assert "PO_JEPA_BOUNDED_EXPANSION" not in seen[-1]
+    # MS（2026-12-13）：补跑标定、check-addon 在 BE 下只标、只查能建的条件；rollout_sup 放行
+    for i, argv in enumerate((["calibrate-addon", *common, *structure, "--bounded-expansion", "be"],
+                              ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "po_jepa_rollout_sup", "--seed", "1703"])):
+        assert run.main([*argv, "--output", str(tmp_path/f"ms{i}")]) == 0
     n = len(seen)
-    for argv in (["calibrate-addon", *common, *structure, "--bounded-expansion", "be"],
-                 ["run", *common, *structure, "--bounded-expansion", "be", "--condition", "transformer_consistency", "--seed", "1703"],
-                 ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "po_jepa_rollout_sup", "--seed", "1703"],
+    for argv in (["run", *common, *structure, "--bounded-expansion", "be", "--condition", "transformer_consistency", "--seed", "1703"],
+                 ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "koopman", "--seed", "1703"],
                  ["calibrate", *common, *structure, "--bounded-expansion", "on"]):
         with pytest.raises(SystemExit):
             run.main([*argv, "--output", str(tmp_path/"bad")])

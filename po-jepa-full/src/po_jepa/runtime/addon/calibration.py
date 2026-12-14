@@ -12,6 +12,10 @@ po_jepa_rollout_sup 的 time_weight 是有真值滚动损失的 λ_r（08 §6，
 S28d：多段切分变体（文件名带 ~dyadic）里 po_jepa_rollout_sup 这一项另有 rollout_partition: dyadic，表示 λ_r 是对 2^k 段
 滚动标的；没有这个键的 ~dyadic 文件是 S28d 以前的代码（两段滚动）标的，读的时候拒绝。二等分变体的文件格式不变。
     v7_calibration_sha256: …
+MS（2026-12-13，正式任务表接主结构）：主结构变体（限放大结构 BE，或规模档位；文件名带 ~be~paint、~s1m 等）下补跑标定只有
+po_jepa_rollout_sup 一项（calibrated_conditions）：transformer_consistency、fixed_fourier 在这些变体下建不出来（checks 的放行规则），
+文件顶层键是 po_jepa_rollout_sup、sigma_z_used、v7_calibration_sha256（file_keys）。λ_r 的标定方法、读取时的核对都和以前相同。
+默认变体（以及 S28b/C3/STAB/INV 等不带 BE 的变体）仍是三项，文件格式逐键不变。
 """
 
 import math
@@ -30,6 +34,8 @@ from po_jepa import losses as po_losses
 from po_jepa.rollout_supervision import rollout_predictions, rollout_supervision_loss
 
 CALIBRATED_CONDITIONS = ("fixed_fourier", "transformer_consistency", "po_jepa_rollout_sup")
+# MS：主结构变体（BE 或规模档位）下只标这一项（见文件头）
+MAIN_STRUCTURE_CALIBRATED_CONDITIONS = ("po_jepa_rollout_sup",)
 ENTRY_KEYS = frozenset({"rho", "space_weight", "time_weight", "source"})
 # S28d：多段切分变体下 po_jepa_rollout_sup 这一项多一个键，值是标定时用的切分（只能是 dyadic）
 ROLLOUT_PARTITION_KEY = "rollout_partition"
@@ -43,6 +49,23 @@ def entry_keys(condition: str, partition: str) -> frozenset:
 FILE_KEYS = frozenset({*CALIBRATED_CONDITIONS, "sigma_z_used", "v7_calibration_sha256"})
 
 
+def main_structure_variant() -> bool:
+    """MS：当前变体是不是主结构（变体 dict 里有 bounded_expansion 或 scale）。它们进标定文件名，所以同一个补跑标定文件名
+    永远对应同一组条件；只改目标式、不进文件名的开关（G14 缩放、SEG 等）不影响这里。"""
+    variant = check.v7_variant() if check.is_v7() else {}
+    return "bounded_expansion" in variant or "scale" in variant
+
+
+def calibrated_conditions() -> tuple:
+    """MS：当前变体的补跑标定标哪几个条件：主结构变体只有 po_jepa_rollout_sup，其余变体是 CALIBRATED_CONDITIONS（和以前相同）。"""
+    return MAIN_STRUCTURE_CALIBRATED_CONDITIONS if main_structure_variant() else CALIBRATED_CONDITIONS
+
+
+def file_keys() -> frozenset:
+    """MS：当前变体的补跑标定文件应有的顶层键（默认变体就是 FILE_KEYS）。"""
+    return frozenset({*calibrated_conditions(), "sigma_z_used", "v7_calibration_sha256"})
+
+
 def addon_calibration_path() -> Path:
     """configs/calibration/addon/<tag>-u<步数>.yaml：文件名和 checks.v7_calibration_path() 的相同（16 §3.2）。"""
     return check.ROOT/"configs/calibration/addon"/check.v7_calibration_path().name
@@ -51,19 +74,21 @@ def addon_calibration_path() -> Path:
 def load_addon_weights(condition: str) -> dict:
     """读补跑标定并核对，返回 dict(time_weight=float, space_weight=float)。
 
-    要求：condition 在 CALIBRATED_CONDITIONS 里；文件存在；顶层键恰好是 FILE_KEYS；这一项的键恰好是
+    要求：condition 在 calibrated_conditions() 里；文件存在；顶层键恰好是 file_keys()（默认变体即 FILE_KEYS）；这一项的键恰好是
     ENTRY_KEYS；两个 λ 是有限正数（int 或 float，不收 bool）；rho 等于协议的 calibration.rho；sigma_z_used 等于协议的
     model.graph.sigma_z；v7_calibration_sha256 等于 checks.v7_calibration_path() 当前文件的 SHA；po_jepa_rollout_sup 的
     space_weight 等于协议的 loss.space_weight（基础标定的 λ_s，08 §6）。任一不符报 ValueError。
     """
-    if condition not in CALIBRATED_CONDITIONS:
-        raise ValueError(f"only {', '.join(CALIBRATED_CONDITIONS)} use the add-on calibration")
+    calibrated, keys = calibrated_conditions(), file_keys()
+    if condition not in calibrated:
+        raise ValueError(f"only {', '.join(calibrated)} use the add-on calibration"
+                         + (" in the main-structure variant (bounded expansion or a scale tier)" if main_structure_variant() else ""))
     path = addon_calibration_path()
     if not path.exists():
         raise ValueError(f"补跑标定文件不存在：{path}；请先运行 python run.py calibrate-addon")
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if type(value) is not dict or set(value) != FILE_KEYS:
-        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(FILE_KEYS))}")
+    if type(value) is not dict or set(value) != keys:
+        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(keys))}")
     entry = value[condition]
     protocol = check.load_protocol()
     partition = protocol["loss"].get("temporal_partition", "bisection")
@@ -96,8 +121,8 @@ def load_addon_weights(condition: str) -> dict:
 
 
 def require_addon_calibration() -> None:
-    """07 §2.6：CALIBRATED_CONDITIONS 的任务开始前，三项补跑标定都要能读出并通过核对。"""
-    for condition in CALIBRATED_CONDITIONS:
+    """07 §2.6：CALIBRATED_CONDITIONS 的任务开始前，三项补跑标定都要能读出并通过核对。MS：主结构变体下只有 rollout_sup 一项。"""
+    for condition in calibrated_conditions():
         load_addon_weights(condition)
 
 

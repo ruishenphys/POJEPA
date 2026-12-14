@@ -74,9 +74,10 @@ def test_ladder_conditions_unchanged_and_other_addons_still_refused(v20000, monk
             continue
         _, loss = comparison.build_condition(condition, CPU)
         assert (loss.time_weight > 0, loss.space_weight > 0) == ((condition == "po_jepa_full",)*2)
-    for condition in ("transformer_consistency", "koopman", "fixed_fourier", "po_jepa_rollout_sup"):
+    for condition in ("transformer_consistency", "koopman", "fixed_fourier"):
         with pytest.raises(ValueError, match="规模档位"):
             checks.require_scale_allowed(condition)
+    checks.require_scale_allowed("po_jepa_rollout_sup")                               # MS（2026-12-13）：档位下放行 rollout_sup
     checks.require_scale_allowed(None)
     monkeypatch.delenv(checks.SCALE_ENV)                                              # 不在档位下：两个条件本来就能建（BE 放行）
     for condition in SPLIT:
@@ -153,9 +154,10 @@ def test_run_py_takes_the_split_conditions_at_a_tier(monkeypatch, tmp_path, caps
                  [*common, "--condition", "koopman"]):
         with pytest.raises(SystemExit):
             run.main(["run", *argv, "--output", str(next(out))])
-    with pytest.raises(SystemExit):
-        run.main(["calibrate-addon", *common, "--output", str(next(out))])
     assert len(seen) == n
+    assert run.main(["calibrate-addon", *common, "--output", str(next(out))]) == 0   # MS：档位下补跑标定只标 rollout_sup，放行
+    assert len(seen) == n+1
+    n = len(seen)
     capsys.readouterr()
     with pytest.raises(SystemExit):                                                # 档位白名单本身拦下（不是靠后面的 BE 检查）
         run.main(["run", *common, "--condition", "transformer_consistency", "--output", str(next(out))])
