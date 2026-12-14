@@ -304,6 +304,11 @@ def test_variant_protocol_registration_and_conditions(v20000, monkeypatch):
         with pytest.raises(ValueError, match="current structure"):
             checks.v7_variant()
     monkeypatch.delenv(checks.STRUCTURE_ENV)
+    for name, value in ((checks.CONSISTENCY_NORMALIZATION_ENV, "balanced"), (checks.COMPLEMENT_EIGENVALUE_ENV, "unit")):
+        monkeypatch.setenv(name, value)                                    # Codex MRES1：臂和阶梯只差 μ
+        with pytest.raises(ValueError, match="does not combine"):
+            checks.v7_variant()
+        monkeypatch.delenv(name)
     monkeypatch.setenv(checks.PROTOCOL_ENV, "v6")                          # 只在 v7 协议下
     with pytest.raises(ValueError, match="v7 protocol"):
         checks.v7_variant()
@@ -360,9 +365,15 @@ ARM_NC = {1.: .75, 2.: .85, 4.: .95, 8.: .99}         # gain 25/15/5/1 → 11.5 
 BASE_NC = {1.: .78, 2.: .88, 4.: .96, 8.: .99}        # gain 22/12/4/1 → 9.75 点
 
 
-def _with_init(folder, sha):
-    report = folder/"run"/"job"/"report.json"
-    report.write_text(json.dumps(dict(json.loads(report.read_text()), initial_model_sha256=sha)))
+def _with_init(folder, sha, *, variant, prereg_extra=None):
+    """补上跨根配对要核的东西（Codex MRES1 P2-2）：预登记摘要、初值摘要、冻结缓存身份和 preregistration.json（变体按任务写）。"""
+    job = folder/"run"/"job"
+    prereg = dict(query_sequence_sha256="train-A", consumer_sha256=dict(a="x"), delivery_manifest_sha256="d", seed=1703,
+                  variant=variant, **(prereg_extra or {}))
+    report = json.loads((job/"report.json").read_text())
+    report.update(registration_sha256=json.dumps(prereg, sort_keys=True), initial_model_sha256=sha, preflight=dict(cache_identity="C"))
+    (job/"report.json").write_text(json.dumps(report))
+    (job/"preregistration.json").write_text(json.dumps(prereg))
 
 
 @pytest.fixture
@@ -371,7 +382,7 @@ def small_ladder(monkeypatch):
     monkeypatch.setattr(t.ladder, "LADDER_BUDGET", dict(n=t.N, updates=20000))
 
 
-def ladder_pair(tmp_path, *, arm_identity=None, init=None, with_base=True, base_nc=True):
+def ladder_pair(tmp_path, *, arm_identity=None, init=None, with_base=True, base_nc=True, prereg_extra=None):
     import test_ladder_score as t
     base = t.ladder_root(tmp_path, full=t.FULL, tf=t.TF) if with_base else None
     seed = tmp_path/t.LABEL/"van_der_pol"/"seed1703"
@@ -379,14 +390,14 @@ def ladder_pair(tmp_path, *, arm_identity=None, init=None, with_base=True, base_
         if base_nc:
             t.write_job(seed/"po_jepa_no_consistency", "po_jepa_no_consistency", t.ratio_distance(BASE_NC))
         for c in ("po_jepa_full", "matched_transformer", "po_jepa_no_consistency")[:3 if base_nc else 2]:
-            _with_init(seed/c, f"init-{c}")
+            _with_init(seed/c, f"init-{c}", variant=t.VARIANT)
     arm_variant = dict(t.VARIANT, multires_jepa="1")
     arm = tmp_path/(t.LABEL+"-mr1")
     aseed = arm/"van_der_pol"/"seed1703"
     t.write_job(aseed/"identity", "identity", arm_identity or t.identity_distance, variant=arm_variant)
     for c, ratios in (("matched_transformer", ARM_TF), ("po_jepa_no_consistency", ARM_NC)):
         t.write_job(aseed/c, c, t.ratio_distance(ratios), variant=arm_variant)
-        _with_init(aseed/c, (init or {}).get(c, f"init-{c}"))
+        _with_init(aseed/c, (init or {}).get(c, f"init-{c}"), variant=arm_variant, prereg_extra=(prereg_extra or {}).get(c))
     return t, base, arm
 
 
@@ -428,7 +439,20 @@ def test_ladder_cross_root_pairs_refusals(tmp_path, small_ladder):
     assert [(x["a"], x["b"]) for x in s["arm_comparisons"]] == [
         ("po_jepa_full", "matched_transformer-mr1"), ("po_jepa_full", "po_jepa_no_consistency-mr1"),
         ("po_jepa_no_consistency-mr1", "po_jepa_no_consistency")]
-    assert any("初始权重 SHA 不同" in p for p in s["problems"])
+    assert any("matched_transformer-mr1 − matched_transformer 不出差值和胜负" in p and "初值和 matched_transformer 不同" in p
+               for p in s["problems"])
+    # Codex MRES1 P2-2：训练预登记除 multires_jepa 外还有别的不同（这里 TF 臂的早停）：涉及 TF 臂的两对都不出，其余两对照出
+    _, base, arm = ladder_pair(tmp_path/"g", prereg_extra=dict(matched_transformer=dict(early_stopping="other")))
+    s = t.ladder.summarize([base, arm])
+    assert [(x["a"], x["b"]) for x in s["arm_comparisons"]] == [
+        ("po_jepa_full", "po_jepa_no_consistency-mr1"), ("po_jepa_no_consistency-mr1", "po_jepa_no_consistency")]
+    assert sum("训练不可比" in p and "early_stopping" in p for p in s["problems"]) == 2
+    # 同一条件两边初值摘要都缺（空串）：核不了，不出这一对；不同条件的一对不要求初值
+    _, base, arm = ladder_pair(tmp_path/"h", init=dict(po_jepa_no_consistency=""))
+    s = t.ladder.summarize([base, arm])
+    assert ("po_jepa_no_consistency-mr1", "po_jepa_no_consistency") not in {(x["a"], x["b"]) for x in s["arm_comparisons"]}
+    assert ("po_jepa_full", "po_jepa_no_consistency-mr1") in {(x["a"], x["b"]) for x in s["arm_comparisons"]}
+    assert any("缺初值摘要" in p for p in s["problems"])
     _, _, arm = ladder_pair(tmp_path/"c", with_base=False)
     s = t.ladder.summarize([arm])
     assert s["arm_comparisons"] == [] and any("找不到同档阶梯的结果根" in p for p in s["problems"])
@@ -464,7 +488,7 @@ def fake_job(root, condition, errors, *, variant, prereg_extra=None, init=None, 
     (folder/"COMPLETE.json").write_text("{}")
     (folder/"preregistration.json").write_text(json.dumps(prereg))
     (folder/"report.json").write_text(json.dumps(dict(
-        registration_sha256=f"reg-{json.dumps(prereg, sort_keys=True)}", initial_model_sha256=init or f"init-{condition}",
+        registration_sha256=f"reg-{json.dumps(prereg, sort_keys=True)}", initial_model_sha256=f"init-{condition}" if init is None else init,
         preflight=dict(cache_identity=dict(encode_report_sha256=cache)), best=dict(step=1), training=dict(completed_updates=10))))
     (folder/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(queries=GRID_QUERIES, sources={"e.py": registration})))
     for i, q in enumerate(GRID_QUERIES):
@@ -484,18 +508,20 @@ def errors(a16, a12, a8):
 ARM_VARIANT = dict(LADDER_VARIANT, multires_jepa="1")
 
 
-def v7_tables(tmp_path, monkeypatch, name, *, arm_kw=None, separate=True, base_conditions=None):
+def v7_tables(tmp_path, monkeypatch, name, *, arm_kw=None, separate=True, base_conditions=None, local_ladder=(), baseline_too=False):
     ladder_root = tmp_path/"results"/"ladder"
     arm_root = (tmp_path/"arm") if separate else (tmp_path/"results"/"arm")
-    for c, e in (base_conditions or (("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9)),
-                                     ("po_jepa_no_consistency", errors(.55, .8, .8)))):
-        fake_job(ladder_root, c, e, variant=LADDER_VARIANT)
+    for c, e, *kw in (base_conditions or (("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9)),
+                                          ("po_jepa_no_consistency", errors(.55, .8, .8)))):
+        fake_job(ladder_root, c, e, variant=LADDER_VARIANT, **(kw[0] if kw else {}))
+    for c, e in local_ladder:                     # --results 里另一份阶梯任务（另一个目录）
+        fake_job(arm_root/"ladder-copy", c, e, variant=LADDER_VARIANT)
     for c, e in (("matched_transformer", errors(.62, .7, .4)), ("po_jepa_no_consistency", errors(.56, .65, .35))):
         fake_job(arm_root, c, e, variant=ARM_VARIANT, registration="new", **(arm_kw or {}).get(c, {}))
     summary = load_module(TOOLS/"summarize_v7.py", name)
     out = tmp_path/"summary"
     argv = ["summarize_v7.py", "--results", str(arm_root if separate else tmp_path/"results"), "--output", str(out)]
-    if separate:
+    if separate or baseline_too:
         argv += ["--baseline-results", str(ladder_root)]
     monkeypatch.setattr(sys, "argv", argv)
     summary.main()
@@ -550,6 +576,22 @@ def test_v7_cross_group_refusals(tmp_path, monkeypatch):
     summary.main()
     s = json.loads((tmp_path/"d"/"out"/"summary.json").read_text())
     assert s["multires_arm"]["comparisons"] == [] and any("找不到同档阶梯" in p["problem"] for p in s["problems"])
+    # Codex MRES1 P2-1：同一条件两边初值摘要都缺（空串 → 两边都写 None 或空）：不当成相同，判 unverified，不进平均
+    s, _ = v7_tables(tmp_path/"f", monkeypatch, "summarize_v7_mres_noinit", arm_kw=dict(matched_transformer=dict(init="")),
+                     base_conditions=(("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9), dict(init="")),
+                                      ("po_jepa_no_consistency", errors(.55, .8, .8))))
+    pair = [c for c in s["multires_arm"]["comparisons"] if c["minuend"] == "matched_transformer~mr1"][0]
+    assert pair["compatibility"]["status"] == "unverified" and any("缺初始权重 SHA" in r for r in pair["compatibility"]["reasons"])
+    assert "matched_transformer~mr1 − matched_transformer" not in {r["comparison"] for r in s["multires_arm"]["across_seeds"]}
+    assert len(s["multires_arm"]["across_seeds"]) == 3
+    # Codex MRES1 P2-3：--results 里另有一份只含 TF 的阶梯组，不遮住 --baseline-results 的 full、无一致性；同一条件两份不同任务就报歧义
+    s, _ = v7_tables(tmp_path/"g", monkeypatch, "summarize_v7_mres_partial", local_ladder=(("matched_transformer", errors(.6, .9, .9)),))
+    assert {r["comparison"] for r in s["multires_arm"]["across_seeds"]} == {
+        "po_jepa_full − matched_transformer~mr1", "po_jepa_full − po_jepa_no_consistency~mr1", "po_jepa_no_consistency~mr1 − po_jepa_no_consistency"}
+    assert any("同档阶梯的 matched_transformer 有 2 份任务" in p["problem"] for p in s["problems"])
+    # 同一个阶梯根既在 --results 又在 --baseline-results：同一个任务只算一次，四对照出
+    s, _ = v7_tables(tmp_path/"h", monkeypatch, "summarize_v7_mres_twice", separate=False, baseline_too=True)
+    assert len(s["multires_arm"]["across_seeds"]) == 4 and not any("份任务" in p["problem"] for p in s["problems"])
     # 阶梯没有无一致性对照（3m 档）：这一对报缺，其余照出
     s, _ = v7_tables(tmp_path/"e", monkeypatch, "summarize_v7_mres_nonc",
                      base_conditions=(("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9))))
@@ -607,7 +649,12 @@ def test_run_py_passes_and_checks_the_flag(monkeypatch, tmp_path):
                  ["run", *common, "--condition", "painter_only", "--multires-jepa", "1"],
                  ["evaluate", *common, "--condition", "identity", "--training-run", str(tmp_path), "--multires-jepa", "1"],
                  ["run", *no_scale, "--condition", "matched_transformer", "--multires-jepa", "1"],     # 不带 --scale
-                 ["run", *common, "--condition", "matched_transformer", "--multires-jepa", "2"]):
+                 ["run", *common, "--condition", "matched_transformer", "--multires-jepa", "2"],
+                 # Codex MRES1 P3：外层和 checks.v7_variant 一样只接现结构，也不和 CNORM 的均衡分母、补空间特征值 unit 同开
+                 ["run", *common, "--condition", "po_jepa_no_consistency", "--multires-jepa", "1", "--structure", "lf"],
+                 ["run", *common, "--condition", "po_jepa_no_consistency", "--multires-jepa", "1", "--structure", "lf-drive"],
+                 ["run", *common, "--condition", "po_jepa_no_consistency", "--multires-jepa", "1", "--consistency-normalization", "balanced"],
+                 ["run", *common, "--condition", "po_jepa_no_consistency", "--multires-jepa", "1", "--complement-eigenvalue", "unit"]):
         with pytest.raises(SystemExit):
             run.main([*argv, "--output", str(next(out))])
     assert len(seen) == n

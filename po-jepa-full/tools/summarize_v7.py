@@ -408,22 +408,34 @@ def _base_label(job):
 def multires_rows(groups, arms, baseline_roots, problems):
     """MRES：多分辨率对照臂和同档阶梯的跨组配对（MULTIRES_PAIRS）。阶梯组先在 groups 里找，找不到再到 baseline_roots 里找
     （那些任务只用来配对）。返回 dict(comparisons=[逐种子], across_seeds=[跨种子平均])。"""
-    base_groups = defaultdict(dict)
+    # 阶梯候选按条件收（Codex MRES1 P2-3）：--results 里的同档阶梯组和 --baseline-results 的任务合在一起，同一个任务目录只算一次；
+    # 同一条件有两份不同的任务就不选（报出来），不让一边的部分组遮住另一边的条件
+    candidates = defaultdict(lambda: defaultdict(dict))
     for root in baseline_roots or ():
         for f in find_jobs(root):
             j = load_job(f)
             if j["job"].get("kind") or MULTIRES_KEY in (j["job"].get("variant") or {}):
                 continue        # 同步数对照、分布外评测和别的臂不当阶梯
             key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
-            base_groups[key].setdefault(j["job"]["condition"], j)
+            candidates[key][j["job"]["condition"]][str(Path(j["folder"]).resolve())] = j
+    for key, group in groups.items():
+        if key not in arms:
+            for c, j in group.items():
+                candidates[key][c][str(Path(j["folder"]).resolve())] = j
     records = []
     for key in sorted(arms):
         arm = groups[key]
         dataset, updates, seed = key
         some = next(iter(arm.values()))["job"]
         base_key = (_base_label(some), updates, seed)
-        base = groups.get(base_key) if base_key in groups and base_key not in arms else base_groups.get(base_key)
-        if not base:
+        base = {}
+        for c, found in sorted(candidates.get(base_key, {}).items()):
+            if len(found) > 1:
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                     problem=f"同档阶梯的 {c} 有 {len(found)} 份任务（{'、'.join(sorted(found))}），不知道配哪一份，这个条件不出跨组配对"))
+            else:
+                base[c] = next(iter(found.values()))
+        if not candidates.get(base_key):
             problems.append(dict(dataset=dataset, updates=updates, seed=seed,
                                  problem=f"多分辨率对照臂找不到同档阶梯的任务（{base_key[0]}；用 --baseline-results 给阶梯的结果根），不出跨组配对"))
             continue
@@ -441,9 +453,15 @@ def multires_rows(groups, arms, baseline_roots, problems):
             record = _compare(base_key[0], updates, seed, name(ca, ra), x, name(cb, rb), y, allowed_variant_keys=(MULTIRES_KEY,))
             record["incomplete"] = pair_checks(x, y, MAIN_PAIR_PARTS)
             record["complete"] = not record["incomplete"]
-            if ca == cb and x["report"].get("initial_model_sha256") != y["report"].get("initial_model_sha256"):
-                record["compatibility"] = dict(record["compatibility"], status="incompatible",
-                                               reasons=[*record["compatibility"]["reasons"], "初始权重 SHA 不同（开关不改初始化，应相同）"])
+            if ca == cb:      # 同一条件：初值要两边都有、而且相同（Codex MRES1 P2-1：两边都缺不算相同）
+                ia, ib = (j["report"].get("initial_model_sha256") for j in (x, y))
+                if not ia or not ib:
+                    status = "incompatible" if record["compatibility"]["status"] == "incompatible" else "unverified"
+                    record["compatibility"] = dict(record["compatibility"], status=status,
+                                                   reasons=[*record["compatibility"]["reasons"], "缺初始权重 SHA，初值核不了"])
+                elif ia != ib:
+                    record["compatibility"] = dict(record["compatibility"], status="incompatible",
+                                                   reasons=[*record["compatibility"]["reasons"], "初始权重 SHA 不同（开关不改初始化，应相同）"])
             if not record["complete"]:
                 problems.append(dict(dataset=dataset, updates=updates, seed=seed,
                                      problem=f"{record['minuend']} 和 {record['reference']} 的评测窗口不一致（{'、'.join(record['incomplete'])}）"))

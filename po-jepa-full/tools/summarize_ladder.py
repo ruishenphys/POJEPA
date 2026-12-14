@@ -290,7 +290,7 @@ def main_row_problems(j) -> list:
     return sv.row_problems(view)
 
 
-def split_pair_problems(a, b) -> list:
+def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True) -> list:
     """单项消融 a 和 po_jepa_full b 能不能配对出胜负（SPLIT-fix1，Codex SPLIT1 P2）。空表示能。
     训练可比：两边都有预登记摘要，且 summarize_v7.compatibility 判 same_registration 或 compatible（跨版本只许源码摘要、
     交付清单摘要不同；另核冻结缓存身份、评测查询列表、完整窗口集合、逐窗口历史 manifest）；
@@ -300,9 +300,11 @@ def split_pair_problems(a, b) -> list:
     if any(not j["report"].get("registration_sha256") for j in (a, b)):
         out.append("缺预登记摘要 registration_sha256，训练可比性核不了")
     else:
-        compat = v7.compatibility(a, b)
+        compat = v7.compatibility(a, b, allowed_variant_keys)
         if compat["status"] not in v7.COMPARABLE:
             out.append(f"训练不可比（summarize_v7.compatibility 判 {compat['status']}：{'；'.join(compat['reasons'])}）")
+    if not check_init:      # MRES 跨根配对里不同条件的一对（full − 臂）：初值本来就不同，只核训练可比
+        return out
     ia, ib = (j["report"].get("initial_model_sha256") for j in (a, b))
     if not ia or not ib:
         out.append("缺初值摘要 initial_model_sha256，初值核不了")
@@ -472,14 +474,6 @@ def summarize(roots) -> dict:
     return out
 
 
-def _initial_sha(folder):
-    """report.json 里的初始权重 SHA（MRES：同一条件的 arm − 阶梯要相同）；读不到为 None。"""
-    try:
-        return json.loads((Path(folder)/"report.json").read_text(encoding="utf-8")).get("initial_model_sha256")
-    except (OSError, ValueError):
-        return None
-
-
 def arm_comparisons(identities, problems) -> list:
     """MRES：-mr1 根和同档阶梯根之间的配对（ARM_COMPARISONS）。identities = [(结果根的汇总, {场景: identity 的 folder/seed})]。"""
     by_label = {res["label"]: (res, refs) for res, refs in identities}
@@ -512,9 +506,13 @@ def arm_comparisons(identities, problems) -> list:
                             problems.append(f"{res['label']}/{scene}/seed{seed}：缺 {'、'.join(gone)}，{name(ca, ra)} − {name(cb, rb)} 不出")
                         continue
                     x, y = cells[ra][ca], cells[rb][cb]
-                    if ca == cb and (_initial_sha(x["folder"]) is None or _initial_sha(x["folder"]) != _initial_sha(y["folder"])):
-                        problems.append(f"{res['label']}/{scene}/seed{seed}：{name(ca, ra)} 和 {name(cb, rb)} 的初始权重 SHA 不同或读不到，"
-                                        "不出这一对（开关不改初始化，应相同）")
+                    # Codex MRES1 P2-2：和 SPLIT 同一套核对：训练预登记只许 multires_jepa 这一个变体键不同（另核冻结缓存、
+                    # 查询列表、窗口集合和逐窗口 manifest）；同一条件另要两边初值摘要都有且相同
+                    bad = split_pair_problems(load(Path(x["folder"]))[0], load(Path(y["folder"]))[0],
+                                              allowed_variant_keys=("multires_jepa",), check_init=ca == cb)
+                    if bad:
+                        problems.append(f"{res['label']}/{scene}/seed{seed}：{name(ca, ra)} − {name(cb, rb)} 不出差值和胜负"
+                                        f"（两条的单模型分数照出）：{'；'.join(bad)}")
                         continue
                     d = x["score"]-y["score"]
                     rec = dict(scene=scene, seed=int(seed), base_root=base_label, arm_root=res["label"], a=name(ca, ra), b=name(cb, rb),

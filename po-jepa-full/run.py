@@ -264,6 +264,10 @@ def main(argv=None):
             parser.error('多分辨率对照臂（--multires-jepa 或 PO_JEPA_MULTIRES_JEPA）只接规模档位：命令里要写 --scale <档位>')
         if args.condition not in ('po_jepa_no_consistency','matched_transformer') and not scaled_reference:
             parser.error(f'多分辨率对照臂只用于 matched_transformer、po_jepa_no_consistency（run 另收 identity；这条是 {args.condition}）')
+        # Codex MRES1 P3：和子进程里的 checks.v7_variant 同一套：只接现结构，不和 CNORM 的均衡分母、补空间特征值 unit 同开
+        for name,default in (('PO_JEPA_STRUCTURE','be'),('PO_JEPA_CONSISTENCY_NORMALIZATION','lemma'),('PO_JEPA_COMPLEMENT_EIGENVALUE','mean')):
+            if env.get(name,default)!=default:
+                parser.error(f'多分辨率对照臂只和同档阶梯差 μ 这一个因素：不能和 {name}={env[name]} 同开（臂和阶梯配对，阶梯跑的是默认值）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]

@@ -410,6 +410,12 @@ def v7_variant() -> dict:
         if structure != "be":
             raise ValueError(f"{MULTIRES_ENV}={multires} is configured only for the current structure ({STRUCTURE_ENV}=be): "
                              "the arm is paired with the tier's ladder, which runs that structure")
+        # Codex MRES1：臂和阶梯只许差 μ 这一个因素；CNORM 的均衡分母、补空间特征值 unit 会改协议或前向，同开就不是“只加多分辨率监督”
+        clashes = [name for name, on in ((CONSISTENCY_NORMALIZATION_ENV, normalization != "lemma"),
+                                         (COMPLEMENT_EIGENVALUE_ENV, perp != "mean")) if on]
+        if clashes:
+            raise ValueError(f"{MULTIRES_ENV}={multires} does not combine with {', '.join(clashes)} (the arm differs from the tier's "
+                             "ladder only by the multi-resolution term)")
         variant["multires_jepa"] = multires
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"

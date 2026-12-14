@@ -44,3 +44,11 @@ L = L_JEPA^{16×16}(Φ(Z), Z*) + μ·L_JEPA^{8×8}(Φ(RZ), RZ*)，μ = 1。
 - 故意改坏 15 处，只跑本测试文件，15/15 被抓住（后来补的“报缺”另改坏 2 处，2/2 被抓住）。
 
 没有在 GPU 上跑过。
+
+## 6. Codex MRES1（2026-12-14，需修改：3 个 P2、1 个 P3，全部属实，已改）
+
+- P2-1：`summarize_v7` 同条件配对两边初值摘要都缺时曾当成相同。现在要两边都有且相同；缺就判 unverified、不进平均。
+- P2-2：`summarize_ladder` 跨根配对没核训练预登记。现在复用 SPLIT 的 `split_pair_problems`（加 `allowed_variant_keys`、`check_init`）：只许 `multires_jepa` 这一个变体键不同，另核冻结缓存、查询列表、窗口集合、逐窗口 manifest；同条件另核初值。核不过只不出这一对的差值和胜负。
+- P2-3：`summarize_v7` 曾按整组选阶梯，`--results` 里一个只有部分条件的阶梯组会遮住 `--baseline-results`。现在按条件合并两边候选，同一任务目录只算一次；同一条件有两份不同任务时报歧义、这个条件不出。
+- P3：run.py 外层没拦 LF 结构。现在外层和 `checks.v7_variant` 一样拒绝 `--structure lf/lf-drive`；另按 Codex 的判断，臂也拒绝和 CNORM 的均衡分母（balanced）、补空间特征值 unit 同开（臂和阶梯只差 μ）。
+- Codex 本机没有 torch、pytest（Python 3.15），新测试、逐位对照和梯度数值没在它那里跑过；这些在云端跑过（§5）。
