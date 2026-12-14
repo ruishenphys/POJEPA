@@ -152,6 +152,9 @@ def _po_model(model, job, what):
     if model.dynamics.complement_mode:
         # C3: the decomposition here (projection onto Psi_16 / Psi_64, modal right-hand side) assumes the truncated model
         raise SystemExit(f"{what} keeps the spectral complement (C3 scheme B); this tool is for the truncated model only")
+    if getattr(model, "lifted_flow", "off") != "off":
+        # LF: B(Y_t) is recomputed from the current state at every step (no fixed ctx.b_field); not covered by this tool
+        raise SystemExit(f"{what} uses the lifted-flow structure (~lf); this tool reads the fixed drive field of the BE structure")
     return model
 
 

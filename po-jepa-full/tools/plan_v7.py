@@ -248,7 +248,9 @@ def _job_env(job_dir):
                       PO_JEPA_CONSISTENCY_WEIGHTS_FROM=variant.get("consistency_weights_from", "own"),
                       PO_JEPA_CONSISTENCY_NORMALIZATION=variant.get("consistency_normalization", "lemma"),
                       # CNORM 开关三：补空间特征值（默认 mean 时 job.json 没有这个键）
-                      PO_JEPA_COMPLEMENT_EIGENVALUE=variant.get("complement_eigenvalue", "mean"))
+                      PO_JEPA_COMPLEMENT_EIGENVALUE=variant.get("complement_eigenvalue", "mean"),
+                      # LF：结构开关（默认 be 时 job.json 没有这个键）
+                      PO_JEPA_STRUCTURE=variant.get("structure", "be"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

@@ -223,6 +223,17 @@ CONSISTENCY_NORMALIZATION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency"
 COMPLEMENT_EIGENVALUE_ENV = "PO_JEPA_COMPLEMENT_EIGENVALUE"
 COMPLEMENT_EIGENVALUES = ("mean", "unit")
 COMPLEMENT_EIGENVALUE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# LF 整体流结构（2026-12-14，Jerry 卡上定全套；方案 unified-plan/formal-method/2026-12-14_formal-method-proposal.md，docs/segments/LF.md）：
+# 结构开关 --structure（环境变量 PO_JEPA_STRUCTURE）。be（默认）= 现在的主结构，变体 dict 里没有这个键，job.json、预登记、标定文件名、
+# 检查点、数值都和以前逐位相同；lf = 整体流结构（图谱取自观测并沿预测携带、动力学只读当前状态、流读出、时间损失不进目标）；
+# lf-drive = 再加模态动作驱动 Ψβ(λ)a。改前向和目标式，要按新结构重新标定 λ_s（λ_t 记 0），进标定文件名（~lf、~lfd，接在最后）；
+# 只接主结构（BE 带画图部分），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等不受影响的条件拒绝，
+# 比较用同档阶梯里的那条 TF）。和 B1、分段真值、粗尺度损失、一致性梯度不进画图部分、λ 取另一档、时间权重缩放不能同时开
+# （这些都绑着现结构的时间支路或响应态，等 Jerry 本机比完再定要不要放开）。
+STRUCTURE_ENV = "PO_JEPA_STRUCTURE"
+STRUCTURES = ("be", "lf", "lf-drive")
+STRUCTURE_LIFTED_FLOW = {"lf": "on", "lf-drive": "drive"}     # 环境变量取值 → DynamicsConfig.lifted_flow
+STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -383,6 +394,22 @@ def v7_variant() -> dict:
             raise ValueError(f"{COMPLEMENT_EIGENVALUE_ENV}={perp} is configured only for the main structure with the painter "
                              f"({BOUNDED_EXPANSION_ENV}=be)")
         variant["complement_eigenvalue"] = perp
+    # LF：结构开关，只在不是 be 时进 dict；只接主结构（BE position 带画图部分），和绑着现结构时间支路或响应态的开关互斥
+    structure = os.environ.get(STRUCTURE_ENV, "be")
+    if structure not in STRUCTURES:
+        raise ValueError(f"{STRUCTURE_ENV} must be one of {STRUCTURES}")
+    if structure != "be":
+        if bounded != "be":
+            raise ValueError(f"{STRUCTURE_ENV}={structure} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        clashes = [name for name, on in ((ACTION_RESPONSE_ENV, response != "off"), (SEGMENT_TRUTH_ENV, segment != "0"),
+                                         (COARSE_STATE_ENV, coarse != "0"), (PAINTER_CONSISTENCY_ENV, painter != "pass"),
+                                         (CONSISTENCY_WEIGHTS_FROM_ENV, weights_from != "own"),
+                                         (TIME_SCALE_ENV, "time_weight_scale" in variant)) if on]
+        if clashes:
+            raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
+                             "or the response state of the current structure)")
+        variant["structure"] = structure
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
@@ -408,7 +435,24 @@ def variant_suffix(variant: dict) -> str:
         suffix += f"~K{modes}"+("c" if complement == "shared" else "")
     return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant))
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant))
+
+def structure_suffix(variant: dict) -> str:
+    """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
+    return {"be": "", "lf": "~lf", "lf-drive": "~lfd"}[variant.get("structure", "be")]
+
+def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+    """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
+    但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    structure = v7_variant().get("structure")
+    if structure is None:
+        return
+    if condition is None and builds_other_conditions:
+        raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
+                         "或和别的任务共用同一份预登记")
+    if condition is not None and condition not in STRUCTURE_CONDITIONS:
+        raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def consistency_normalization_suffix(variant: dict) -> str:
     """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
@@ -428,7 +472,9 @@ def require_consistency_switches_allowed(condition: str | None, what: str = "", 
     均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）；
     补空间特征值取 1 只给 COMPLEMENT_EIGENVALUE_CONDITIONS，标定类命令放行（改了前向，要按新结构重新标定）。
     builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
-    condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
+    condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。
+    LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。"""
+    require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -757,6 +803,15 @@ def load_protocol() -> dict:
             if "consistency_normalization" in variant:
                 # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
                 merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
+            if "structure" in variant:
+                # LF：动力学的 lifted_flow 键、损失的 time_consistency = structure 和 λ_t = 0（标定前的占位值也换成 0），画图部分前馈宽度
+                # 按少掉（加上）的参数补回（model.lifted_flow_feedforward），放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算
+                from po_jepa.model import PAINTER_SPEC, lifted_flow_feedforward
+                lifted = STRUCTURE_LIFTED_FLOW[variant["structure"]]
+                painter = _painter_spec(merged["model"].get("painter")) or dict(PAINTER_SPEC)
+                feedforward = lifted_flow_feedforward(painter, merged["model"]["dynamics"], lifted)
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(lifted_flow=lifted), painter=dict(feedforward=feedforward)),
+                                                loss=dict(time_consistency="structure", time_weight=0.)))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -778,6 +833,9 @@ def load_protocol() -> dict:
                 merged = _merge_v4(merged, dict(consistency_weights_source=dict(
                     tier=variant["consistency_weights_from"], file=_root_relative(source),
                     sha256=hashlib.sha256(source.read_bytes()).hexdigest())))
+            if "structure" in variant and weights.get("time_weight") not in (None, 0, 0.):
+                # LF：整体流结构的标定只标 λ_s，λ_t 记 0；读到正的 λ_t 说明标定文件不是按这个结构标的
+                raise ValueError(f"{path.name} 的 time_weight = {weights.get('time_weight')!r}：整体流结构（{STRUCTURE_ENV}）的标定 λ_t 必须是 0")
             if weights.get("time_weight") is not None:
                 # G14：缩放乘在本变体标定出的 λ 上（float(1/2^k) 精确）；默认 1 时逐位不变
                 scale_t = float(variant.get("time_weight_scale", "1"))

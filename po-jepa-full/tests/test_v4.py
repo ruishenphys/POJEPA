@@ -235,6 +235,7 @@ def test_calibration_pretrains_with_jepa_then_uses_median_of_per_batch_gradient_
     assert result["time_weight"] == pytest.approx(.05*10/2) and result["space_weight"] == pytest.approx(.05*10/4)
     assert result["initial_state"]["time_weight"] == pytest.approx(.05*10/1000)
     assert result["mean"]["grad_jepa"] > 3000
+    assert "time_consistency" not in result                                     # LF：默认时 calibration.json 逐键不变
 
 
 def test_old_v5_calibration_is_rejected(monkeypatch, tmp_path):

@@ -84,6 +84,8 @@ def main(argv=None):
     parser.add_argument('--consistency-normalization',choices=('lemma','balanced'),help='CNORM 二：一致性两项的分母（默认 lemma = 引理 5.4 的 c(Π)² 和 τ²；balanced = 各时长均衡的 c₁(Π)² = (Σ_{i≥2} min(t_{i−1},τ_i))² 和 1）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改了损失量级，要重新 calibrate；设 PO_JEPA_CONSISTENCY_NORMALIZATION')
     # CNORM 开关三（2026-12-13，一致性审查 §5 第 8 项；docs/segments/CNORM.md §3）：补空间特征值与网格无关，默认关；写法同上
     parser.add_argument('--complement-eigenvalue',choices=('mean','unit'),help='CNORM 三：补空间 A_perp 读的特征值 λ_⊥（默认 mean = 被截掉的特征值的均值，随网格变；unit = 常数 1，谱中心，与网格无关）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_COMPLEMENT_EIGENVALUE')
+    # LF（2026-12-14，Jerry 卡上定正式方法按整体流结构全套改；docs/segments/LF.md）：结构开关，默认 be（现主结构）；写法同上
+    parser.add_argument('--structure',choices=('be','lf','lf-drive'),help='LF：模型结构（默认 be = 现主结构；lf = 整体流结构：图谱取自观测并沿预测携带、动力学只读当前状态、流读出、时间一致性由结构保证不进目标；lf-drive = lf 加模态动作驱动 Ψβ(λ)a）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向和目标式，要重新 calibrate（只标 λ_s）；设 PO_JEPA_STRUCTURE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -145,7 +147,8 @@ def main(argv=None):
                             ('--lr-divisor','PO_JEPA_LR_DIVISOR',args.lr_divisor),
                             ('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM',args.consistency_weights_from),
                             ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION',args.consistency_normalization),
-                            ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE',args.complement_eigenvalue)):
+                            ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE',args.complement_eigenvalue),
+                            ('--structure','PO_JEPA_STRUCTURE',args.structure)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -220,7 +223,8 @@ def main(argv=None):
     # CNORM：以前的任务行都不写这三个开关；机器上残留的同名环境变量会把它们悄悄跑成别的目标式，所以没写参数时不收继承的非默认值
     for flag,name,default,value in (('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM','own',args.consistency_weights_from),
                                     ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION','lemma',args.consistency_normalization),
-                                    ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE','mean',args.complement_eigenvalue)):
+                                    ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE','mean',args.complement_eigenvalue),
+                                    ('--structure','PO_JEPA_STRUCTURE','be',args.structure)):   # LF：同理
         if value is None and env.get(name,default)!=default:
             parser.error(f'环境变量 {name}={env[name]} 只能和 {flag} 一起用（这条命令没写）：unset 它或在命令里写明 {flag}')
     # CNORM：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_consistency_switches_allowed）
@@ -239,6 +243,12 @@ def main(argv=None):
             parser.error(f'{args.command} 不收 --complement-eigenvalue（或 PO_JEPA_COMPLEMENT_EIGENVALUE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
             parser.error(f'--complement-eigenvalue 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+    # LF：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_structure_allowed、v7_variant）
+    if env.get('PO_JEPA_STRUCTURE','be')!='be':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --structure（或 PO_JEPA_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]
