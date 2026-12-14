@@ -284,11 +284,19 @@ def main():
         if len(set(regs.values())) > 1:
             problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="预登记 SHA 不一致", detail=regs))
         f, n = by_c.get("po_jepa_full"), by_c.get("po_jepa_no_consistency")
-        if f and n and f["report"]["initial_model_sha256"] != n["report"]["initial_model_sha256"]:
-            problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 与 no-consistency 初始权重不同"))
+        # Codex MRES1-fix1 P2：初值摘要安全读取，缺了报“核不了”，不在这里崩（以前直接索引，缺键时 KeyError）
+        init = lambda j: j["report"].get("initial_model_sha256")
+        if f and n:
+            if not init(f) or not init(n):
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 或 no-consistency 缺初始权重摘要，初值核不了"))
+            elif init(f) != init(n):
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 与 no-consistency 初始权重不同"))
         for c, ref in INITIAL_SAME_AS.items():
-            if c in by_c and ref in by_c and by_c[c]["report"]["initial_model_sha256"] != by_c[ref]["report"]["initial_model_sha256"]:
-                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
+            if c in by_c and ref in by_c:
+                if not init(by_c[c]) or not init(by_c[ref]):
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 或 {ref} 缺初始权重摘要，初值核不了（08 §1.3）"))
+                elif init(by_c[c]) != init(by_c[ref]):
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
         for c, j in by_c.items():
             if (bad := _failed_rows_problem((dataset, updates, seed), c, j)):
                 problems.append(bad)
@@ -313,7 +321,7 @@ def main():
                                                  f"（{'；'.join(record['compatibility']['reasons'])}），不进跨种子平均"))
                 comparisons.append(record)
     missing = missing_jobs(groups, expected_addon, arms)
-    multires = multires_rows(groups, arms, a.baseline_results, problems) if arms or a.baseline_results else None
+    multires = multires_rows(groups, arms, a.baseline_results, problems, local_jobs=jobs) if arms or a.baseline_results else None
 
     # 跨种子
     across = []
@@ -405,7 +413,7 @@ def _base_label(job):
     return _label(dict(job, variant=variant))
 
 
-def multires_rows(groups, arms, baseline_roots, problems):
+def multires_rows(groups, arms, baseline_roots, problems, local_jobs=None):
     """MRES：多分辨率对照臂和同档阶梯的跨组配对（MULTIRES_PAIRS）。阶梯组先在 groups 里找，找不到再到 baseline_roots 里找
     （那些任务只用来配对）。返回 dict(comparisons=[逐种子], across_seeds=[跨种子平均])。"""
     # 阶梯候选按条件收（Codex MRES1 P2-3）：--results 里的同档阶梯组和 --baseline-results 的任务合在一起，同一个任务目录只算一次；
@@ -418,10 +426,13 @@ def multires_rows(groups, arms, baseline_roots, problems):
                 continue        # 同步数对照、分布外评测和别的臂不当阶梯
             key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
             candidates[key][j["job"]["condition"]][str(Path(j["folder"]).resolve())] = j
-    for key, group in groups.items():
-        if key not in arms:
-            for c, j in group.items():
-                candidates[key][c][str(Path(j["folder"]).resolve())] = j
+    # --results 里的阶梯候选从归组前的全部任务收（Codex MRES1-fix1 P2：groups 里同组同条件只留第一份，第二份看不见就配不出歧义）
+    local = local_jobs if local_jobs is not None else [j for key, group in groups.items() if key not in arms for j in group.values()]
+    for j in local:
+        if j["job"].get("kind") or MULTIRES_KEY in (j["job"].get("variant") or {}):
+            continue
+        key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
+        candidates[key][j["job"]["condition"]][str(Path(j["folder"]).resolve())] = j
     records = []
     for key in sorted(arms):
         arm = groups[key]

@@ -490,6 +490,10 @@ def fake_job(root, condition, errors, *, variant, prereg_extra=None, init=None, 
     (folder/"report.json").write_text(json.dumps(dict(
         registration_sha256=f"reg-{json.dumps(prereg, sort_keys=True)}", initial_model_sha256=f"init-{condition}" if init is None else init,
         preflight=dict(cache_identity=dict(encode_report_sha256=cache)), best=dict(step=1), training=dict(completed_updates=10))))
+    if init is False:                            # 初值字段整个不写（Codex MRES1-fix1：缺键和空串是两条路径）
+        report = json.loads((folder/"report.json").read_text())
+        del report["initial_model_sha256"]
+        (folder/"report.json").write_text(json.dumps(report))
     (folder/"evaluation"/condition/"registration.json").write_text(json.dumps(dict(queries=GRID_QUERIES, sources={"e.py": registration})))
     for i, q in enumerate(GRID_QUERIES):
         e = errors[q["grid_size"]][q["trajectory_id"]]
@@ -508,7 +512,8 @@ def errors(a16, a12, a8):
 ARM_VARIANT = dict(LADDER_VARIANT, multires_jepa="1")
 
 
-def v7_tables(tmp_path, monkeypatch, name, *, arm_kw=None, separate=True, base_conditions=None, local_ladder=(), baseline_too=False):
+def v7_tables(tmp_path, monkeypatch, name, *, arm_kw=None, separate=True, base_conditions=None, local_ladder=(), baseline_too=False,
+              local_ladder_results=()):
     ladder_root = tmp_path/"results"/"ladder"
     arm_root = (tmp_path/"arm") if separate else (tmp_path/"results"/"arm")
     for c, e, *kw in (base_conditions or (("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9)),
@@ -516,6 +521,8 @@ def v7_tables(tmp_path, monkeypatch, name, *, arm_kw=None, separate=True, base_c
         fake_job(ladder_root, c, e, variant=LADDER_VARIANT, **(kw[0] if kw else {}))
     for c, e in local_ladder:                     # --results 里另一份阶梯任务（另一个目录）
         fake_job(arm_root/"ladder-copy", c, e, variant=LADDER_VARIANT)
+    for c, e in local_ladder_results:             # 和阶梯同一个 --results 下的另一份阶梯任务（另一个目录）
+        fake_job(tmp_path/"results"/"ladder-copy", c, e, variant=LADDER_VARIANT)
     for c, e in (("matched_transformer", errors(.62, .7, .4)), ("po_jepa_no_consistency", errors(.56, .65, .35))):
         fake_job(arm_root, c, e, variant=ARM_VARIANT, registration="new", **(arm_kw or {}).get(c, {}))
     summary = load_module(TOOLS/"summarize_v7.py", name)
@@ -592,6 +599,22 @@ def test_v7_cross_group_refusals(tmp_path, monkeypatch):
     # 同一个阶梯根既在 --results 又在 --baseline-results：同一个任务只算一次，四对照出
     s, _ = v7_tables(tmp_path/"h", monkeypatch, "summarize_v7_mres_twice", separate=False, baseline_too=True)
     assert len(s["multires_arm"]["across_seeds"]) == 4 and not any("份任务" in p["problem"] for p in s["problems"])
+    # Codex MRES1-fix1 P2：阶梯和臂放在同一个 --results 里，同档 TF 有两份不同目录的任务：TF 那两对既不逐种子出、也不进平均，
+    # 结果不随目录顺序变
+    s, _ = v7_tables(tmp_path/"i", monkeypatch, "summarize_v7_mres_localdup", separate=False,
+                     local_ladder_results=(("matched_transformer", errors(.9, .9, .9)),))
+    assert {r["comparison"] for r in s["multires_arm"]["across_seeds"]} == {"po_jepa_full − matched_transformer~mr1",
+        "po_jepa_full − po_jepa_no_consistency~mr1", "po_jepa_no_consistency~mr1 − po_jepa_no_consistency"}
+    assert not [c for c in s["multires_arm"]["comparisons"] if "matched_transformer" in (c["minuend"], c["reference"])]   # 阶梯 TF 不配
+    assert any("同档阶梯的 matched_transformer 有 2 份任务" in p["problem"] for p in s["problems"])
+    # 混放、两边无一致性的初值字段整个缺：不崩，主流程报“核不了”，跨组那一对判 unverified
+    s, _ = v7_tables(tmp_path/"j", monkeypatch, "summarize_v7_mres_nokey", separate=False,
+                     arm_kw=dict(po_jepa_no_consistency=dict(init=False)),
+                     base_conditions=(("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9)),
+                                      ("po_jepa_no_consistency", errors(.55, .8, .8), dict(init=False))))
+    pair = [c for c in s["multires_arm"]["comparisons"] if c["minuend"] == "po_jepa_no_consistency~mr1"][0]
+    assert pair["compatibility"]["status"] == "unverified"
+    assert any("缺初始权重摘要，初值核不了" in p["problem"] for p in s["problems"])
     # 阶梯没有无一致性对照（3m 档）：这一对报缺，其余照出
     s, _ = v7_tables(tmp_path/"e", monkeypatch, "summarize_v7_mres_nonc",
                      base_conditions=(("po_jepa_full", errors(.5, .6, .3)), ("matched_transformer", errors(.6, .9, .9))))
