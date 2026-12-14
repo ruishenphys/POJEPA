@@ -16,7 +16,7 @@ L = L_JEPA^{16×16}(Φ(Z), Z*) + μ·L_JEPA^{8×8}(Φ(RZ), RZ*)，μ = 1。
 - PO（po_jepa_no_consistency）：`training.add_multires` 在 `_forward_losses` 里加 `multires_jepa`、`weighted_multires`，`total` 加上加权项；画图部分的停梯度路径同样处理；每步 Φ 调用次数加 1。
 - TF（matched_transformer）：`comparison` 里 TF 的一步在 μ > 0 时用 `training.multires_term` 算这一项，`total = 主项 + μ·项` 再反传，更新日志多 `multires_jepa`、`weighted_multires`、`total`；训练读出次数核验从 1 改成 2。μ = 0 时走原来的代码，一行不变。
 - 记录：变体 dict 多 `multires_jepa: "1"`，进 job.json、预登记；`load_protocol` 把它并成 `loss.multires_weight = 1.0`；损失快照只在 μ > 0 时写这个字段，PO 检查点跨 μ 续训会被拒。
-- 范围：只接规模档位（`--scale`）；条件只收 `po_jepa_no_consistency`、`matched_transformer`，run 另收不训练的 `identity`（主分数的分母，要和同根训练变体一致）；`po_jepa_full` 拒绝（它已经有自己的空间一致性）。命令只收 run、resume、evaluate；calibrate、calibrate-addon、equal-step、painter_only 拒绝（run.py 和子进程里 `checks.require_multires_allowed` 两处）。残留 `PO_JEPA_MULTIRES_JEPA` 而命令没写 `--multires-jepa` 时拒绝。`plan_v7._job_env` 按 job.json 设回开关。
+- 范围：只接规模档位（`--scale`）；条件只收 `po_jepa_no_consistency`、`matched_transformer`，run 另收不训练的 `identity`（主分数的分母，要和同根训练变体一致）；`po_jepa_full` 拒绝（它已经有自己的空间一致性）。只接现结构（`--structure be`）：LF 整体流结构（lf、lf-drive）拒绝，因为臂要和同档阶梯配对，阶梯跑的是现结构（2026-12-14 并入 c67d03b 时加）。命令只收 run、resume、evaluate；calibrate、calibrate-addon、equal-step、painter_only 拒绝（run.py 和子进程里 `checks.require_multires_allowed` 两处）。残留 `PO_JEPA_MULTIRES_JEPA` 而命令没写 `--multires-jepa` 时拒绝。`plan_v7._job_env` 按 job.json 设回开关。
 - 标定：不重标，读同档阶梯那份标定文件（只加一项损失）。
 - 命名：结果根和主分数标签接 `-mr1`，v7 汇总分组接 `~mr1`，都放在最后。
 
