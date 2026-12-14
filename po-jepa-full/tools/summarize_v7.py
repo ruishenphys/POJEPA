@@ -398,17 +398,18 @@ EQUAL_STEP_PARTS = (*((f"{g}×{g}", "future_jepa_distance", g) for g in (16, 12,
 
 
 def _variant_suffix(job):
-    """S28b：非默认变体（job.json 的 variant：多段切分、零初始化）加在数据集名后，和标定文件名同一写法；默认变体为空。"""
+    """S28b：非默认变体（job.json 的 variant：多段切分等）加在数据集名后，和标定文件名同一写法；默认变体为空。
+    CLEAN（2026-12-14）：零初始化、K 消融 32/64/full、谱范数上限、阻尼下限已删；带这些键的旧任务不在这里汇总（分组名会对不上），
+    直接报错，用 full-model 45f3df5 或以前的 summarize_v7 汇总。"""
     variant = job.get("variant") or {}
-    suffix = (("~dyadic" if variant.get("temporal_partition") == "dyadic" else "")
-              + ("~zeroinit" if variant.get("readout_init") == "zero" else ""))
-    # C3：空间部分（K、补空间），和 runtime.checks.variant_suffix 同一写法
-    modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
-    if modes != "16" or complement != "none":
-        suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    # STAB：谱范数上限、阻尼下限，和 runtime.checks.stabilization_suffix 同一写法
-    cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
-    suffix += (f"~sn{cap}" if cap != "none" else "")+(f"~gf{floor}" if floor != "0" else "")
+    removed = {k: variant[k] for k in ("modes", "spectral_cap", "damping_floor") if k in variant}
+    if variant.get("readout_init", "xavier") != "xavier":
+        removed["readout_init"] = variant["readout_init"]
+    if removed:
+        raise ValueError(f"任务的变体 {removed} 已在 2026-12-14 删除（CLEAN）：用 full-model 45f3df5 或以前的 tools/summarize_v7.py 汇总")
+    suffix = "~dyadic" if variant.get("temporal_partition") == "dyadic" else ""
+    # C3：补空间，和 runtime.checks.variant_suffix 同一写法
+    suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     # INV：读入读出互逆，和 runtime.checks.readout_inverse_suffix 同一写法
     suffix += f"~inv{variant['readout_inverse']}" if variant.get("readout_inverse", "off") != "off" else ""
     # BE：限放大结构，和 runtime.checks.bounded_expansion_suffix 同一写法

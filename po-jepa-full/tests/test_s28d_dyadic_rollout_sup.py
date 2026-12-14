@@ -362,14 +362,3 @@ def test_calibrate_addon_writes_the_marker_only_under_dyadic(monkeypatch, tmp_pa
             assert entry.pop("rollout_partition") == "dyadic"
         assert set(entry) == calibration.ENTRY_KEYS
         assert all(set(written[c]) == calibration.ENTRY_KEYS for c in ("fixed_fourier", "transformer_consistency"))
-
-
-def test_c2_job_file_note_points_to_the_new_rollout():
-    """S28c 的 c2 任务文件：多段切分变体开头的说明改成指向 S28d（不再是“等 Jerry 定”）；二等分变体没有这一行。"""
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(checks.ROOT)/"tools"))
-    import make_small_validation_jobs as jobs
-    notes = [l for l in jobs.job_lines("c2", partition="dyadic", init="zero") if "po_jepa_rollout_sup" in l and l.startswith("# 注意")]
-    assert len(notes) == 1 and "2^k 段有真值滚动" in notes[0] and "S28d" in notes[0] and "等 Jerry 定" not in notes[0]
-    assert not [l for l in jobs.job_lines("c2", partition="bisection", init="xavier") if l.startswith("# 注意")]

@@ -1,6 +1,6 @@
 """图1的逐 token 投影与完整 Z→Z 预测器。
 
-P_in/P_out 为 1408↔64 线性投影，采用 Xavier uniform 与零偏置（S28b：readout_init="zero" 时 P_out 权重清零）。
+P_in/P_out 为 1408↔64 线性投影，采用 Xavier uniform 与零偏置（S28b 的 P_out 零初始化已于 2026-12-14 删除，CLEAN）。
 每次完整 Phi 重建图谱和上下文；零时长也经谱投影与读出，不强制恒等。
 C3（方案 B，dynamics.complement="shared"）：积分状态是 [C; R]，C0 = Psi^T X、R0 = X - Psi Psi^T X（Y0 = X，不丢信息），
 读出合成 Y = Psi C + R；complement="none" 时与以前逐位相同。
@@ -79,11 +79,7 @@ class ProjectionConfig:
     # v4：readout="residual" 时 Z_hat=Z+P_out(Psi C_tau)-P_out(Psi C_0)，零时长严格恒等；
     # "direct" 保持一轮 Z_hat=P_out(Psi C_tau)。
     readout: str = "direct"
-    # S28b（M2）：P_out 的初始化。"xavier"（默认）= Xavier uniform；"zero" = 先照常抽 Xavier（随机数消耗不变，
-    # 其余参数和 Xavier 版逐位相同）再把权重清零，残差读出的起点因此恰为 Φ_τ = Id。只允许残差读出。
-    readout_init: str = "xavier"
-    # INV：读入读出互逆（模块说明）。只接残差读出（直接读出下重启多出一个偏置常数项，互逆也恢复不了潜在状态）和 Xavier 初始化
-    # （零初始化的 P_out 不是任何 P_in 的右逆）。
+    # INV：读入读出互逆（模块说明）。只接残差读出（直接读出下重启多出一个偏置常数项，互逆也恢复不了潜在状态）。
     readout_inverse: str = "off"
 
     def __post_init__(self) -> None:
@@ -92,14 +88,8 @@ class ProjectionConfig:
             raise ValueError(f"readout_inverse must be one of {READOUT_INVERSES}")
         if self.readout_inverse != "off" and self.readout != "residual":
             raise ValueError("readout_inverse needs the residual readout (with a direct readout the restart keeps a bias offset)")
-        if self.readout_inverse != "off" and self.readout_init != "xavier":
-            raise ValueError("readout_inverse needs readout_init 'xavier' (a zero P_out is not a right inverse of P_in)")
         if self.readout not in ("direct", "residual"):
             raise ValueError("readout must be 'direct' or 'residual'")
-        if type(self.readout_init) is not str or self.readout_init not in ("xavier", "zero"):
-            raise ValueError("readout_init must be 'xavier' or 'zero'")
-        if self.readout_init == "zero" and self.readout != "residual":
-            raise ValueError("readout_init 'zero' requires the residual readout (a zero direct readout predicts 0)")
         if type(self.encoder_dim) is not int or self.encoder_dim <= 0:
             raise ValueError("encoder_dim must be a positive integer")
         if type(self.dynamic_dim) is not int or self.dynamic_dim not in DYNAMIC_DIMS:
@@ -502,7 +492,6 @@ class POJEPA(nn.Module):
         self.encoder_dim = projection.encoder_dim
         self.dynamic_dim = projection.dynamic_dim
         self.readout = projection.readout
-        self.readout_init = projection.readout_init
         self.readout_inverse = projection.readout_inverse
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off" and (
                 projection.readout != "residual" or projection.readout_inverse == "off"):
@@ -523,10 +512,6 @@ class POJEPA(nn.Module):
         for layer in (self.p_in, self.p_out):
             nn.init.xavier_uniform_(layer.weight, gain=1.)
             nn.init.zeros_(layer.bias)
-        if self.readout_init == "zero":
-            # S28b（M2）：Xavier 已经抽过（随机数消耗和 Xavier 版相同），再清零：Ẑ = Z + P_out(ΨC_τ) − P_out(ΨC_0) 起点恰为 Z
-            with torch.no_grad():
-                self.p_out.weight.zero_()
         if self.readout_inverse != "off":
             # INV：两次 Xavier 照常抽（随机数消耗和关时相同），A 取 Xavier 的 W_inᵀ，第二次抽样丢弃；(b) 的 G = 0、
             # S = sqrt(2E/(E+d))·I（W_out = U S⁻¹，X 的尺度和关时同量级）；(a) S = I、G 恒为 0。两个偏置为 0。

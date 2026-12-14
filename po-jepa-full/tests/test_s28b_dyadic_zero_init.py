@@ -1,4 +1,5 @@
-"""S28b：时间一致性多段切分（M1）、P_out 零初始化（M2）、v7 变体选择和检查点标签。
+"""S28b：时间一致性多段切分（M1）、v7 变体选择和检查点标签。
+CLEAN（2026-12-14）：P_out 零初始化（M2）已删，它的测试一起删了；文件名照旧（十几个测试文件从这里导入小模型和批次）。
 
 对照：差距清单 §2 M1/M2、§3 C2；论文引理 5.4 的 c(Π) = Σ_{i≥2} t_{i−1}τ_i，2^k 等分时 = T²(1 − 2^{−k})/2。
 """
@@ -25,12 +26,12 @@ SPEC = ControlSpec(2, .25, ("u_x", "u_y"), ("p/s", "p/s"), (-.5, -.5), (.5, .5),
 CUTS = (.75, 1.5, 2.5, 3.25, 5.5)   # 动作切换点（周期），故意不落在 2^k 等分点上
 
 
-def make_model(readout_init="xavier", seed=1703):
+def make_model(seed=1703):
     """v7 写法的小模型：encoder 建图、K=8 固定、残差读出、token 驱动；E=32 只为快。"""
     torch.manual_seed(seed)
     dynamics = checks.load_protocol()["model"]["dynamics"]
     graph = GraphConfig(16, 1703, .125, 4., 8, 1e-10, 1e-8, affinity_source="encoder", feature_dim=E, fixed_modes=True)
-    return POJEPA(ProjectionConfig(E, 64, readout="residual", readout_init=readout_init), GraphSpectrum(graph),
+    return POJEPA(ProjectionConfig(E, 64, readout="residual"), GraphSpectrum(graph),
                   ModalDynamics(DynamicsConfig(**{**dynamics, "forcing_space": "token"})),
                   IntegratorConfig(**checks.load_protocol()["model"]["integrator"]))
 
@@ -311,55 +312,6 @@ def test_checkpoint_from_one_partition_refuses_the_other(tmp_path):
     assert progress.completed_steps == 1
 
 
-# ---------- M2：零初始化 ----------
-
-def test_zero_init_consumes_same_rng_and_only_zeroes_p_out_weight():
-    """先抽 Xavier 再清零：随机数消耗相同，p_out.weight 以外的参数与 Xavier 版逐位相同（2×2 筛选只差这一项）。"""
-    xavier = make_model("xavier")
-    after_xavier = torch.get_rng_state().clone()
-    zero = make_model("zero")
-    assert torch.equal(after_xavier, torch.get_rng_state())
-    for (name, a), (_, b) in zip(xavier.state_dict().items(), zero.state_dict().items()):
-        if name == "p_out.weight":
-            assert torch.count_nonzero(b) == 0 and torch.count_nonzero(a) > 0
-        else:
-            assert torch.equal(a, b), name
-    assert zero.p_out.weight.requires_grad
-
-
-@pytest.mark.parametrize("duration", [0., .25, 1., 3., 8., 12.])
-def test_zero_init_starts_exactly_at_identity(duration):
-    """零初始化后第 0 步对任意 τ 都有 Φ_τ(Z) = Z 逐位（方案 §5.1 残差读出那一行）。"""
-    model, z = make_model("zero"), make_z(2)
-    controls = make_controls([max(duration, .25)]*2)
-    out = model(z, controls, torch.full((2,), duration, dtype=torch.float64), regular_grid(8, 8))
-    assert torch.equal(out, z)
-
-
-def test_zero_init_first_update_learns_from_p_out():
-    """起点一致性损失恰为 0（两支都等于 Z），JEPA 梯度只经 p_out.weight 进来；一步之后 p_out 不再为 0，其余参数也开始有梯度。"""
-    model, batch = make_model("zero"), make_batch([2., 4.])
-    model.train()
-    optimizer = training.make_optimizer(model)
-    result = training.train_step(model, optimizer, batch, loss_config=config("dyadic"), completed_steps=0)
-    assert result.loss_values["time"] == 0. and result.loss_values["space"] == 0.
-    grads = {n: p.grad for n, p in model.named_parameters()}
-    assert grads["p_out.weight"].abs().sum() > 0
-    assert all(torch.count_nonzero(g) == 0 for n, g in grads.items() if n != "p_out.weight")
-    assert torch.count_nonzero(model.p_out.weight) > 0
-    training.train_step(model, optimizer, batch, loss_config=config("dyadic"), completed_steps=1)
-    assert model.p_in.weight.grad.abs().sum() > 0
-
-
-def test_zero_init_config_contract_and_snapshot_label():
-    with pytest.raises(ValueError, match="residual"):
-        ProjectionConfig(E, 64, readout="direct", readout_init="zero")
-    with pytest.raises(ValueError, match="readout_init"):
-        ProjectionConfig(E, 64, readout="residual", readout_init="normal")
-    assert "readout_init" not in training._model_config(make_model("xavier"))["projection"]
-    assert training._model_config(make_model("zero"))["projection"]["readout_init"] == "zero"
-
-
 # ---------- v7 变体选择 ----------
 
 @pytest.fixture
@@ -381,24 +333,21 @@ def test_default_variant_leaves_protocol_and_calibration_unchanged(v7, monkeypat
     assert "v7_uncalibrated" not in config
 
 
-@pytest.mark.parametrize("partition,init,suffix", [("dyadic", "xavier", "~dyadic"), ("bisection", "zero", "~zeroinit"),
-                                                   ("dyadic", "zero", "~dyadic~zeroinit")])
+@pytest.mark.parametrize("partition,init,suffix", [("dyadic", "xavier", "~dyadic")])
 def test_variant_env_sets_protocol_and_own_calibration(v7, monkeypatch, partition, init, suffix):
-    """变体写进协议（loss.temporal_partition、model.projection.readout_init），标定文件按变体分开，没标定就拒跑。"""
+    """变体写进协议（loss.temporal_partition），标定文件按变体分开，没标定就拒跑；--readout-init xavier 显式写出时和不写相同。"""
     from po_jepa.runtime import comparison, workflow
     monkeypatch.setenv(checks.PARTITION_ENV, partition)
     monkeypatch.setenv(checks.READOUT_INIT_ENV, init)
     config = checks.load_protocol()
     assert config["loss"]["temporal_partition"] == partition
-    assert config["model"]["projection"].get("readout_init", "xavier") == init
+    assert "readout_init" not in config["model"]["projection"]
     assert checks.v7_calibration_path().name == f"double_well-200-u2000{suffix}.yaml"
     assert config["v7_uncalibrated"]
     with pytest.raises(ValueError, match="还没标定"):
         workflow.require_calibrated_weights()
     model, loss = comparison.build_condition("po_jepa_full", torch.device("cpu"))
-    assert loss.temporal_partition == partition and model.readout_init == init
-    if init == "zero":
-        assert torch.count_nonzero(model.p_out.weight) == 0
+    assert loss.temporal_partition == partition and not hasattr(model, "readout_init")
     from po_jepa.runtime import v7jobs
     assert v7jobs.with_variant(dict(condition="po_jepa_full")) == dict(condition="po_jepa_full",
                                                                      variant=dict(temporal_partition=partition, readout_init=init))
@@ -414,9 +363,10 @@ def test_variant_env_rejected_outside_v7_and_bad_values(monkeypatch):
     with pytest.raises(ValueError, match=checks.PARTITION_ENV):
         checks.v7_variant()
     monkeypatch.setenv(checks.PARTITION_ENV, "bisection")
-    monkeypatch.setenv(checks.READOUT_INIT_ENV, "orthogonal")
-    with pytest.raises(ValueError, match=checks.READOUT_INIT_ENV):
-        checks.v7_variant()
+    for removed in ("orthogonal", "zero"):    # CLEAN：零初始化已删
+        monkeypatch.setenv(checks.READOUT_INIT_ENV, removed)
+        with pytest.raises(ValueError, match=checks.READOUT_INIT_ENV):
+            checks.v7_variant()
 
 
 def test_rollout_sup_build_follows_the_variant_partition(v7, monkeypatch):
@@ -443,5 +393,5 @@ def test_summary_groups_variants_apart():
     spec.loader.exec_module(module)
     job = dict(dataset="double_well-200", condition="po_jepa_full")
     assert module._label(job) == "double_well-200"
-    assert module._label(dict(job, variant=dict(temporal_partition="dyadic", readout_init="zero"))) == "double_well-200~dyadic~zeroinit"
+    assert module._label(dict(job, variant=dict(temporal_partition="dyadic", readout_init="xavier"))) == "double_well-200~dyadic"
     assert "identity" not in module.REFERENCES and "po_jepa_no_consistency" in module.REFERENCES

@@ -8,9 +8,7 @@ import importlib.util
 import json
 import math
 import os
-import shlex
 import sys
-from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,15 +34,13 @@ TOOLS = ROOT/"tools"
 CPU = torch.device("cpu")
 
 
-def make_model(inverse="off", *, complement="shared", modes=8, seed=1703, cap=None):
+def make_model(inverse="off", *, complement="shared", modes=8, seed=1703):
     """S28b 写法的小模型（残差读出、token 驱动、encoder 建图），E=96；complement="shared" + K=8 对应主结构 K16c，
     complement="none" + modes=64（8×8 网格全部 64 个模态）对应 K 取满。"""
     torch.manual_seed(seed)
     dynamics = {**checks.load_protocol()["model"]["dynamics"], "forcing_space": "token"}
     if complement != "none":
         dynamics["complement"] = complement
-    if cap is not None:
-        dynamics["spectral_cap"] = cap
     graph = GraphConfig(16, 1703, .125, 4., modes, 1e-10, 1e-8, affinity_source="encoder", feature_dim=E, fixed_modes=True)
     return POJEPA(ProjectionConfig(E, 64, readout="residual", readout_inverse=inverse), GraphSpectrum(graph),
                   ModalDynamics(DynamicsConfig(**dynamics)), IntegratorConfig(**checks.load_protocol()["model"]["integrator"]))
@@ -214,8 +210,6 @@ def test_config_contract():
             ProjectionConfig(E, 64, readout="residual", readout_inverse=bad)
     with pytest.raises(ValueError, match="residual readout"):
         ProjectionConfig(E, 64, readout="direct", readout_inverse="b")
-    with pytest.raises(ValueError, match="readout_init 'xavier'"):
-        ProjectionConfig(E, 64, readout="residual", readout_init="zero", readout_inverse="a")
     with pytest.raises(ValueError, match="encoder_dim >= dynamic_dim"):
         ProjectionConfig(32, 64, readout="residual", readout_inverse="b")
     assert ProjectionConfig(64, 64, readout="residual", readout_inverse="a").readout_inverse == "a"
@@ -367,7 +361,7 @@ def test_frozen_context_continuation_is_the_direct_prediction(inverse, durations
 @pytest.mark.parametrize("partition", ["bisection", "dyadic"])
 @pytest.mark.parametrize("inverse", ["a", "b"])
 def test_training_step_updates_the_inverse_parameters_and_keeps_m_identity(inverse, partition):
-    model = perturb(make_model(inverse, cap=1.))
+    model = perturb(make_model(inverse))
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
     model.train()
     optimizer = training.make_optimizer(model)
@@ -567,11 +561,9 @@ def v7(monkeypatch):
     datasets._set_for_tests(old)
 
 
-def main_structure(monkeypatch, inverse="b", segment=None, cap="1"):
+def main_structure(monkeypatch, inverse="b", segment=None):
     monkeypatch.setenv(checks.PARTITION_ENV, "dyadic")
     monkeypatch.setenv(checks.COMPLEMENT_ENV, "shared")
-    if cap is not None:
-        monkeypatch.setenv(checks.SPECTRAL_CAP_ENV, cap)
     if inverse is not None:
         monkeypatch.setenv(checks.READOUT_INVERSE_ENV, inverse)
     if segment is not None:
@@ -591,10 +583,10 @@ def test_inverse_sets_protocol_calibration_model_and_job_record(v7, monkeypatch,
     default_model, _ = comparison.build_condition("po_jepa_full", CPU)
     main_structure(monkeypatch, inverse)
     assert checks.load_protocol()["model"]["projection"]["readout_inverse"] == inverse
-    assert checks.v7_calibration_path().name == f"double_well-2000-u10000~dyadic~K16c~sn1~inv{inverse}.yaml"
+    assert checks.v7_calibration_path().name == f"double_well-2000-u10000~dyadic~K16c~inv{inverse}.yaml"
     with pytest.raises(ValueError, match="还没标定"):
         workflow.require_calibrated_weights()
-    variant = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", spectral_cap="1", readout_inverse=inverse)
+    variant = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", readout_inverse=inverse)
     assert checks.v7_variant() == variant
     assert v7jobs.with_variant(dict(condition="po_jepa_full")) == dict(condition="po_jepa_full", variant=variant)
     for condition in ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_space_only"):
@@ -630,7 +622,7 @@ def test_inverse_and_segment_env_contract(v7, monkeypatch):
 def test_segment_truth_keeps_the_calibration_and_only_builds_three_conditions(v7, monkeypatch):
     from po_jepa.runtime import comparison
     main_structure(monkeypatch, "b", "1")
-    assert checks.v7_calibration_path().name == "double_well-2000-u10000~dyadic~K16c~sn1~invb.yaml"
+    assert checks.v7_calibration_path().name == "double_well-2000-u10000~dyadic~K16c~invb.yaml"
     assert checks.v7_variant()["segment_truth"] == "1" and checks.segment_truth_suffix(checks.v7_variant()) == "~st1"
     assert checks.load_protocol()["loss"]["segment_truth_weight"] == 1.
     for condition in ("po_jepa_full", "po_jepa_space_only"):
@@ -657,25 +649,18 @@ def test_suffix_and_labels_agree_between_runtime_summaries_and_job_table():
     summary = load_module(TOOLS/"summarize_v7.py", "summarize_v7_inv")
     sys.path.insert(0, str(TOOLS))
     small = load_module(TOOLS/"summarize_small_validation.py", "summarize_sv_inv")
-    jobs = load_module(TOOLS/"make_small_validation_jobs.py", "jobs_inv")
     base = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared")
-    for extra, suffix, label in ((dict(spectral_cap="1", readout_inverse="b"), "~sn1~invb", "dyadic-invb-K16c-sn1"),
+    for extra, suffix, label in ((dict(readout_inverse="b"), "~invb", "dyadic-invb-K16c"),
                                  (dict(readout_inverse="a"), "~inva", "dyadic-inva-K16c"),
-                                 (dict(spectral_cap="1", readout_inverse="b", segment_truth="1"), "~sn1~invb", "dyadic-invb-K16c-sn1-st1"),
-                                 (dict(spectral_cap="1", segment_truth="1"), "~sn1", "dyadic-xavier-K16c-sn1-st1")):
+                                 (dict(readout_inverse="b", segment_truth="1"), "~invb", "dyadic-invb-K16c-st1"),
+                                 (dict(segment_truth="1"), "", "dyadic-xavier-K16c-st1")):
         variant = dict(base, **extra)
         st = "~st1" if "segment_truth" in extra else ""
         assert checks.variant_suffix(variant) == "~dyadic~K16c"+suffix
         assert summary._variant_suffix(dict(variant=variant)) == "~dyadic~K16c"+suffix+st
         assert small.variant_label(variant) == label
-    for v in (*(f(c) for c in jobs.SUPP_CAPS for f in (jobs.supp_main, lambda c: jobs.supp_main(c, True), jobs.supp_cap_only)),
-              jobs.SUPP_INV_ONLY, jobs.SUPP_BE, jobs.SUPP_BEC):
-        inverse, cap, segment, bounded = v
-        variant = dict(base, **({"readout_inverse": inverse} if inverse != "off" else {}), **({"spectral_cap": cap} if cap != "none" else {}),
-                       **({"segment_truth": "1"} if segment else {}), **({"bounded_expansion": bounded} if bounded != "off" else {}))
-        assert jobs.supp_root(*v).rsplit("/", 1)[1] == small.variant_label(variant)
-    scaled = dict(base, spectral_cap="1", readout_inverse="b", segment_truth="1", time_weight_scale="0.5")
-    assert summary._variant_suffix(dict(variant=scaled)) == "~dyadic~K16c~sn1~invb~st1~lt0.5"
+    scaled = dict(base, readout_inverse="b", segment_truth="1", time_weight_scale="0.5")
+    assert summary._variant_suffix(dict(variant=scaled)) == "~dyadic~K16c~invb~st1~lt0.5"
     assert checks.READOUT_INVERSES == ("off", "a", "b") and checks.SEGMENT_TRUTHS == ("0", "0.5", "1", "2")
 
 
@@ -686,11 +671,11 @@ def test_job_env_restores_both_switches(tmp_path, monkeypatch):
     (tmp_path/"a").mkdir(); (tmp_path/"a/job.json").write_text(json.dumps(job))
     module._job_env(tmp_path/"a")
     assert (os.environ["PO_JEPA_READOUT_INVERSE"], os.environ["PO_JEPA_SEGMENT_TRUTH"]) == ("off", "0")
-    variant = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", spectral_cap="1", readout_inverse="b",
+    variant = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", readout_inverse="b",
                    segment_truth="1")
     (tmp_path/"b").mkdir(); (tmp_path/"b/job.json").write_text(json.dumps(dict(job, variant=variant)))
     module._job_env(tmp_path/"b")
-    assert (os.environ["PO_JEPA_READOUT_INVERSE"], os.environ["PO_JEPA_SEGMENT_TRUTH"], os.environ["PO_JEPA_SPECTRAL_CAP"]) == ("b", "1", "1")
+    assert (os.environ["PO_JEPA_READOUT_INVERSE"], os.environ["PO_JEPA_SEGMENT_TRUTH"]) == ("b", "1")
 
 
 def test_run_py_passes_and_checks_the_flags(monkeypatch, tmp_path):
@@ -741,7 +726,7 @@ def fake_windows(monkeypatch, comparison, seen=None):
 
 def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7, monkeypatch, tmp_path):
     from po_jepa.runtime import comparison
-    model = perturb(make_model("b", cap=1.))
+    model = perturb(make_model("b"))
     model.train()
     for p in model.parameters():
         p.grad = torch.ones_like(p)
@@ -772,7 +757,7 @@ def test_readout_restart_snapshot_is_read_only_and_matches_independent_values(v7
     assert len(record["restart_relative_error"]) == 4 and max(record["restart_relative_error"]) < 1e-5
     assert all(m > 0 for m in record["restart_motion"])
     json.dumps(record)
-    plain = comparison.readout_restart_snapshot(make_model(cap=1.), tmp_path, CPU)
+    plain = comparison.readout_restart_snapshot(make_model(), tmp_path, CPU)
     assert "error" not in plain and plain["readout_inverse"] == "off" and not {"scale", "basis", "orthonormality_defect_max"} & set(plain)
     assert plain["identity_defect_max"] > .1 and min(plain["restart_relative_error"]) > 1e-2
 
@@ -878,7 +863,7 @@ def test_readout_restart_snapshot_records_errors(v7, monkeypatch, tmp_path):
     assert record["error"] == "ValueError: no cache here" and "sigma_in" in record and "restart_relative_error" not in record
 
 
-def test_selection_writes_the_restart_snapshot_for_inverse_or_stabilized(v7, monkeypatch, tmp_path):
+def test_selection_writes_the_restart_snapshot_only_for_inverse(v7, monkeypatch, tmp_path):
     from po_jepa.runtime import comparison
     fake_windows(monkeypatch, comparison)
     def validate(model, features, output, device, config):
@@ -887,8 +872,7 @@ def test_selection_writes_the_restart_snapshot_for_inverse_or_stabilized(v7, mon
     monkeypatch.setattr(comparison, "validate_condition", validate)
     monkeypatch.setattr(comparison, "save_checkpoint", lambda *a, **k: "0"*64)
     for name, model, files in (("inv", make_model("b"), {"readout_restart.json"}),
-                               ("cap", make_model(cap=1.), {"readout_restart.json", "stability.json"}),
-                               ("both", make_model("a", cap=1.), {"readout_restart.json", "stability.json"}),
+                               ("inva", make_model("a"), {"readout_restart.json"}),
                                ("off", make_model(), set())):
         comparison._selection("po_jepa_full", model, None, tmp_path, tmp_path/name, CPU, config(), 500, None, dict(source="test"), None)
         assert {p.name for p in (tmp_path/name/"validations"/"0500").iterdir()} == files, name
@@ -896,25 +880,12 @@ def test_selection_writes_the_restart_snapshot_for_inverse_or_stabilized(v7, mon
     assert record["readout_inverse"] == "b" and max(record["restart_relative_error"]) < 1e-5
 
 
-# ---------- 9. 任务表（make_small_validation_jobs.py --stage c3-supp）----------
+# ---------- 9. 任务表的共用辅助（各段的任务表测试从这里导入）----------
+# CLEAN（2026-12-14）：c3-supp 统一补训阶段的任务表已删（Jerry 卡上定），它的测试一起删了。
 
 sys.path.insert(0, str(TOOLS))
-import make_small_validation_jobs as jobs  # noqa: E402
+import make_small_validation_jobs as jobs  # noqa: E402,F401
 import run_jobs  # noqa: E402
-
-SCENES = ("advection_diffusion", "double_well", "van_der_pol")
-OUT = "../../results-small-validation/c3-supp"
-INV_ONLY = f"{OUT}/dyadic-invb-K16c"
-TF, TF_ST = f"{OUT}/dyadic-zero-tf", f"{OUT}/dyadic-zero-tf-st1"
-DW_VDP = ("double_well", "van_der_pol")
-
-
-def invb(cap, st=False):
-    return f"{OUT}/dyadic-invb-K16c-sn{cap}"+("-st1" if st else "")
-
-
-def cap_only(cap):
-    return f"{OUT}/dyadic-xavier-K16c-sn{cap}"
 
 
 def write(tmp_path, lines, name="jobs.txt"):
@@ -927,253 +898,10 @@ def arg(a, key):
     return a[a.index(key)+1] if key in a else None
 
 
-ALL_A, ALL_B = ("1", "2", "3a"), ("1", "2", "3b")
-supp = lambda batches, caps: jobs.job_lines("c3-supp", supp_batches=batches, supp_caps=caps)
-
-
-def test_c3_supp_sections_and_counts(tmp_path):
-    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("W",), ("1",)))] == [("W-C", 4), ("W-D", 9), ("W-E", 2)]
-    assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("W",), ("0.5", "1")))] == [("W-C", 8), ("W-D", 12), ("W-E", 3)]
-    # 后加 0.5 重新生成：上限 1 的标定和训练命令序号、内容都不变（TF 往后挪，run_jobs 看结果目录已完成会跳过）
-    one, both = write(tmp_path, supp(("W",), ("1",)), "one.txt"), write(tmp_path, supp(("W",), ("1", "0.5")), "both.txt")
-    assert both[0]["commands"][:4] == one[0]["commands"] and both[1]["commands"][:3] == one[1]["commands"][:3]
-    assert both[1]["commands"][6:] == one[1]["commands"][3:]
-    for cap in jobs.SUPP_CAPS:
-        first = [("B1-C", 8), ("B1-D", 9), ("B1-D2", 3), ("B1-G", 2), ("B1-D3", 9), ("B1-R3", 20), ("B1-G9", 10), ("B1-E", 3),
-                 ("B2-D", 16), ("B2-D2", 4), ("B2-E", 2)]
-        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("1", "2"), (cap,)))] == first
-        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(ALL_A, (cap,)))] == first+[("B3a-D", 11), ("B3a-E", 2)]
-        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("3b", "1"), (cap,)))] == \
-            first[:8]+[("B3b-C", 4), ("B3b-D", 3), ("B3b-E", 1)]
-        assert [(s["name"], len(s["commands"])) for s in write(tmp_path, supp(("CO",), (cap,)))] == [("CO-C", 4), ("CO-D", 3), ("CO-E", 1)]
-        # 带上后一批重新生成时，前面批次的命令逐字不变（run_jobs 按段名、序号、命令哈希记完成，会跳过）
-        assert supp(ALL_A, (cap,))[3:len(supp(("1", "2"), (cap,)))] == supp(("1", "2"), (cap,))[3:]
-
-
-def cells_of(lines):
-    runs = [shlex.split(l) for l in lines if l.startswith("python run.py run ")]
-    return runs, [(arg(a, "--output").rsplit("/", 3)[0], arg(a, "--system"), arg(a, "--seed"), arg(a, "--condition")) for a in runs]
-
-
-def expect(root, condition, seeds, scenes=SCENES):
-    return {(root, sc, seed, condition) for sc in scenes for seed in seeds}
-
-
-S1703, EXTRA = ("1703",), ("1704", "1705")
-TF_CELLS = expect(TF, "transformer_consistency", S1703+EXTRA, DW_VDP)
-
-
-def plan_table(cap):
-    first = (expect(invb(cap), "po_jepa_space_only", S1703) | expect(invb(cap), "po_jepa_full", S1703)
-             | expect(invb(cap, True), "po_jepa_space_only", S1703) | expect(invb(cap, True), "po_jepa_full", S1703)
-             | expect(invb(cap), "po_jepa_no_consistency", S1703) | expect(cap_only(cap), "po_jepa_full", S1703))
-    second = expect(invb(cap), "po_jepa_full", EXTRA) | expect(invb(cap), "po_jepa_no_consistency", EXTRA, DW_VDP) | TF_CELLS
-    third_a = (expect(invb(cap, True), "po_jepa_full", EXTRA, DW_VDP) | expect(invb(cap, True), "po_jepa_space_only", EXTRA, DW_VDP)
-               | expect(TF_ST, "transformer_consistency", S1703))
-    return first, second, third_a, expect(INV_ONLY, "po_jepa_full", S1703)
-
-
 SWITCHES = ("--temporal-partition", "--readout-init", "--modes", "--complement", "--time-weight-scale", "--space-weight-scale",
             "--spectral-cap", "--damping-floor", "--readout-inverse", "--segment-truth", "--bounded-expansion")
-# 每个开关一个和任务表里所有取值都不同、又能通过 run.py 选项校验的值（模拟机器上残留的环境变量）
+# 每个开关一个和任务表里所有取值都不同的值（模拟机器上残留的环境变量；任务行显式写了开关时 run.py 见到两处不同就报错）。
+# CLEAN 之后 --modes、--spectral-cap、--damping-floor 只收默认值，这里的 32、2、0.05 是已删的旧取值，照样算残留。
 POLLUTION = dict(PO_JEPA_TEMPORAL_PARTITION="bisection", PO_JEPA_MODES="32", PO_JEPA_TIME_WEIGHT_SCALE="0.5",
                  PO_JEPA_SPACE_WEIGHT_SCALE="0.25", PO_JEPA_SPECTRAL_CAP="2", PO_JEPA_DAMPING_FLOOR="0.05", PO_JEPA_READOUT_INVERSE="a",
                  PO_JEPA_BOUNDED_EXPANSION="bec")
-
-
-def check_run_flags(runs):
-    for a in runs:
-        root = arg(a, "--output").rsplit("/", 3)[0]
-        assert arg(a, "--trajectories") == "2000" and arg(a, "--updates") == "10000" and arg(a, "--temporal-partition") == "dyadic"
-        # INV-fix1（Codex INV1 第 2 条）：变体开关全部写出，关着的也写（BE 起 11 个）
-        assert all(a.count(flag) == 1 for flag in SWITCHES), a
-        assert arg(a, "--bounded-expansion") == "off"           # 这几批都不开限放大结构；WB/WBc 在 test_be_bounded_expansion
-        assert arg(a, "--segment-truth") == ("1" if root.endswith("-st1") else "0")
-        assert (arg(a, "--time-weight-scale"), arg(a, "--space-weight-scale"), arg(a, "--damping-floor")) == ("1", "1", "0")
-        if root.startswith(TF):
-            assert (arg(a, "--readout-init"), arg(a, "--readout-inverse"), arg(a, "--spectral-cap")) == ("zero", "off", "none")
-            assert (arg(a, "--modes"), arg(a, "--complement")) == ("16", "none")
-            continue
-        assert arg(a, "--modes") == "16" and arg(a, "--complement") == "shared" and arg(a, "--readout-init") == "xavier"
-        assert arg(a, "--readout-inverse") == ("b" if "invb" in root else "off")
-        assert arg(a, "--spectral-cap") == ("none" if root == INV_ONLY else root.split("-sn")[1].removesuffix("-st1"))
-
-
-def test_c3_supp_training_cells_are_the_unified_plan_table():
-    for cap in jobs.SUPP_CAPS:
-        first, second, third_a, third_b = plan_table(cap)
-        assert (len(first), len(second), len(third_a), len(third_b)) == (18, 16, 11, 3)
-        for batches, cells_expected in ((("1", "2"), first | second), (ALL_A, first | second | third_a), (ALL_B, first | second | third_b)):
-            runs, cells = cells_of(supp(batches, (cap,)))
-            assert len(cells) == len(set(cells)) == len(cells_expected) and set(cells) == cells_expected
-            check_run_flags(runs)
-    # 第一波：上限 1（和 0.5）的 full × 3 场景种子 1703 + TF 6 条，PO-JEPA 排在 TF 前面
-    for caps in (("1",), ("1", "0.5")):
-        runs, cells = cells_of(supp(("W",), caps))
-        wave = set().union(*(expect(invb(c), "po_jepa_full", S1703) for c in caps)) | TF_CELLS
-        assert len(cells) == len(set(cells)) == len(wave) and set(cells) == wave
-        assert [c[0] == TF for c in cells] == [False]*3*len(caps)+[True]*6
-        check_run_flags(runs)
-
-
-def test_c3_supp_wave_lines_are_the_same_commands_as_the_later_batches():
-    """第一波和其余各批重合的命令逐字相同、结果目录相同：run_jobs 在另一份任务文件里看到它们已完成就跳过，不会重训。"""
-    for cap in jobs.SUPP_CAPS:
-        wave = set(supp(("W",), ("1", "0.5")))
-        rest = supp(ALL_A, (cap,))
-        shared = [l for l in rest if l in wave and l.startswith("python ")]
-        kinds = sorted((shlex.split(l)[2], arg(shlex.split(l), "--condition")) for l in shared)
-        assert kinds == sorted([("calibrate", None)]*3+[("check", None)]+[("run", "po_jepa_full")]*3+[("run", "transformer_consistency")]*6)
-        assert all(invb(cap)+"/" in l or TF+"/" in l for l in shared)
-        other = "0.5" if cap == "1" else "1"
-        assert not any(invb(other) in l for l in rest)          # 其余各批只用定下的那个上限
-
-
-def test_c3_supp_batch_1_runs_the_gate_group_first():
-    """统一方案 §5：第一批先跑“只开上限”full × 3 和互逆 no_cons × 3（加第一波已跑的互逆 full × 3，跳过），同步数对照和
-    gate 汇总排在 2×2 剩下 9 条之前；CO（两个上限都失败时先跑的只开上限 3 条）和第一批里的命令逐字相同。"""
-    for cap in jobs.SUPP_CAPS:
-        sections = {s["name"]: s["commands"] for s in __import__("run_jobs").parse_sections(_tmp_jobs(supp(("1",), (cap,))))}
-        names = list(sections)
-        assert names.index("B1-D") < names.index("B1-D2") < names.index("B1-G") < names.index("B1-D3") < names.index("B1-R3")
-        gate = {cells_of(sections["B1-D"])[1][i] for i in range(9)}
-        assert gate == (expect(invb(cap), "po_jepa_full", S1703) | expect(cap_only(cap), "po_jepa_full", S1703)
-                        | expect(invb(cap), "po_jepa_no_consistency", S1703))
-        assert set(cells_of(sections["B1-D3"])[1]) == (expect(invb(cap), "po_jepa_space_only", S1703)
-                                                       | expect(invb(cap, True), "po_jepa_space_only", S1703) | expect(invb(cap, True), "po_jepa_full", S1703))
-        assert [arg(shlex.split(l), "--output") for l in sections["B1-G"]] == [f"{invb(cap)}/summary-B1-gate", f"{cap_only(cap)}/summary-B1-gate"]
-        co = [l for l in supp(("CO",), (cap,)) if l.startswith("python run.py")]
-        assert len(co) == 7 and set(co) <= set(supp(("1",), (cap,)))
-        assert all(cap_only(cap)+"/" in l for l in co)
-
-
-def _tmp_jobs(lines):
-    import tempfile
-    path = Path(tempfile.mkdtemp())/"jobs.txt"
-    path.write_text("\n".join(lines)+"\n", encoding="utf-8")
-    return path
-
-
-def test_c3_supp_calibration_equal_step_and_tool_lines():
-    for cap in jobs.SUPP_CAPS:
-        lines = supp(ALL_A, (cap,))
-        python = [shlex.split(l) for l in lines if l.startswith("python ")]
-        calibrations = [a for a in python if a[2] in ("calibrate", "check")]
-        assert all(arg(a, "--segment-truth") == "0" for a in calibrations)          # 分段真值不标定，沿用同名不带 -st1 的根
-        assert {arg(a, "--output").rsplit("/", 2 if a[2] == "calibrate" else 1)[0].removesuffix("/calibrate") for a in calibrations} \
-            == {invb(cap), cap_only(cap)}
-        assert sum(a[2] == "calibrate" for a in calibrations) == 6 and sum(a[2] == "check" for a in calibrations) == 2
-        assert all(arg(a, "--spectral-cap") == cap for a in calibrations)
-        third_b = [shlex.split(l) for l in supp(("1", "3b"), (cap,)) if l.startswith("python run.py c")]
-        assert {arg(a, "--output").split("/")[4] for a in third_b} == {f"dyadic-invb-K16c-sn{cap}", f"dyadic-xavier-K16c-sn{cap}", "dyadic-invb-K16c"}
-        equal = [a for a in python if a[2] == "equal-step"]
-        assert len(equal) == 7 and all(arg(a, "--segment-truth") == "0" for a in equal)
-        assert all(arg(a, "--training-run").startswith(invb(cap)+"/") and arg(a, "--limit-run").endswith("/po_jepa_full") for a in equal)
-        tools = [a for a in python if a[1].startswith("tools/") and "summarize_v7.py" not in a[1]]
-        assert len(tools) == 30 and all(arg(a, "--job").rsplit("/", 3)[0] in (invb(cap), invb(cap, True)) for a in tools)
-        assert {arg(a, "--job").split("/")[-3] for a in tools} == {"double_well", "van_der_pol"}
-        assert {arg(a, "--job").rsplit("/", 1)[1] for a in tools} == {"po_jepa_full", "po_jepa_space_only", "po_jepa_no_consistency"}
-        summaries = [arg(a, "--output") for a in python if "summarize_v7.py" in a[1]]
-        assert len(summaries) == len(set(summaries)) == 9      # 7 个批末汇总 + 第一批初判关卡的 2 个
-        old = {arg(shlex.split(l), "--output") for stage, kw in (("c3-stab", {}), ("c3-xavier", {}), ("c3", dict(batch=1)))
-               for l in jobs.job_lines(stage, **kw) if l.startswith("python ")}
-        mine = {arg(a, "--output") for a in python}
-        assert not mine & old and len(mine) == len(python)
-    wave = [shlex.split(l) for l in supp(("W",), ("1", "0.5")) if l.startswith("python ")]
-    assert {arg(a, "--output") for a in wave if a[2] == "calibrate"} == {f"{invb(c)}/calibrate/{sc}" for c in ("1", "0.5") for sc in SCENES}
-    assert sorted(arg(a, "--output") for a in wave if "summarize_v7.py" in a[1]) == \
-        sorted(f"{r}/summary-W" for r in (invb("1"), invb("0.5"), TF))
-
-
-def test_c3_supp_run_py_lines_are_accepted_and_set_the_variant(tmp_path, monkeypatch):
-    entry = load_module(ROOT/"run.py", "c3supp_run_py")
-    seen = []
-    monkeypatch.setattr(entry.subprocess, "run", lambda command, **kw: seen.append(kw["env"]) or Namespace(returncode=0))
-    for name in ENVS:
-        monkeypatch.delenv(name, raising=False)
-    work = tmp_path/"work"/"full-model"/"po-jepa-full"
-    work.mkdir(parents=True)
-    monkeypatch.chdir(work)
-    counted = 0
-    every = supp(("W",), ("1", "0.5"))+[l for cap in jobs.SUPP_CAPS for b in (ALL_A, ("1", "3b")) for l in supp(b, (cap,))]
-    for line in dict.fromkeys(every):
-        if not line.startswith("python run.py"):
-            continue
-        argv = shlex.split(line)
-        Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
-        assert entry.main(argv[2:]) == 0, line
-        env = seen[-1]
-        assert env.get("PO_JEPA_READOUT_INVERSE", "off") == (arg(argv, "--readout-inverse") or "off")
-        assert env.get("PO_JEPA_SEGMENT_TRUTH", "0") == (arg(argv, "--segment-truth") or "0")
-        assert env.get("PO_JEPA_SPECTRAL_CAP", "none") == (arg(argv, "--spectral-cap") or "none")
-        counted += 1
-    # 每个上限：(8+4) 标定检查 + (18+16+11+3) 训练 + 7 同步数对照；TF 9 条和只开互逆 4+3 条两个上限共用；第一波全部重合
-    assert counted == 2*((8+4)+(18+16+11+3)+7) - (6+3) - (4+3)
-
-
-def test_c3_supp_lines_refuse_a_polluted_environment(tmp_path, monkeypatch):
-    """Codex INV1 第 2 条：机器上残留任何一个和任务行不同的 PO_JEPA_* 变体环境变量时，run.py 在启动子进程前就报错
-    （以前省略关着的开关，残留的环境变量会被继承，例如“只开上限”的行带着互逆跑、写进 xavier 的目录）。"""
-    entry = load_module(ROOT/"run.py", "c3supp_run_py_polluted")
-    started = []
-    monkeypatch.setattr(entry.subprocess, "run", lambda command, **kw: started.append(kw["env"]) or Namespace(returncode=0))
-    work = tmp_path/"work"/"full-model"/"po-jepa-full"
-    work.mkdir(parents=True)
-    monkeypatch.chdir(work)
-    lines = supp(("W",), ("1", "0.5"))+[l for cap in jobs.SUPP_CAPS for b in (ALL_A, ("1", "3b"), ("CO",)) for l in supp(b, (cap,))]
-    one_per_root = {}
-    for line in lines:
-        if line.startswith("python run.py"):
-            argv = shlex.split(line)
-            one_per_root.setdefault((argv[2], arg(argv, "--output").split("/")[4], arg(argv, "--condition")), argv)
-    assert len(one_per_root) >= 20
-    variables = {**POLLUTION, "PO_JEPA_READOUT_INIT": None, "PO_JEPA_COMPLEMENT": None, "PO_JEPA_SEGMENT_TRUTH": None}
-    for argv in one_per_root.values():
-        Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
-        flipped = dict(variables, PO_JEPA_READOUT_INIT="zero" if arg(argv, "--readout-init") == "xavier" else "xavier",
-                       PO_JEPA_COMPLEMENT="none" if arg(argv, "--complement") == "shared" else "shared",
-                       PO_JEPA_SEGMENT_TRUTH="0" if arg(argv, "--segment-truth") == "1" else "1")
-        for name, value in flipped.items():
-            for other in list(flipped):
-                monkeypatch.delenv(other, raising=False)
-            monkeypatch.setenv(name, value)
-            with pytest.raises(SystemExit) as error:
-                entry.main(argv[2:])
-            assert error.value.code == 2, (name, argv)
-    assert started == []
-
-
-def test_c3_supp_options_are_checked(capsys):
-    for argv in (["--stage", "c3-supp", "--batches", "3a", "--cap", "1"], ["--stage", "c3-supp", "--batches", "1,1", "--cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "3", "--cap", "1"], ["--stage", "c3-supp", "--batches", "1,3a,3b", "--cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "a", "--cap", "1"], ["--stage", "c3-supp", "--batches", "", "--cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "1,2"], ["--stage", "c3-supp", "--cap", "1"], ["--stage", "c3-supp"],
-                 ["--stage", "c3-supp", "--batches", "1,2", "--cap", "1,0.5"], ["--stage", "c3-supp", "--batches", "1,2", "--cap", "2"],
-                 ["--stage", "c3-supp", "--batches", "1,2", "--cap", ""], ["--stage", "c3-supp", "--batches", "W", "--cap", "0.5"],
-                 ["--stage", "c3-supp", "--batches", "W,1", "--cap", "1"], ["--stage", "c3-supp", "--batches", "W", "--cap", "1,1"],
-                 ["--stage", "c3-supp", "--batches", "CO,1", "--cap", "1"], ["--stage", "c3-supp", "--batches", "W,CO", "--cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "CO", "--cap", "1,0.5"],
-                 ["--stage", "c3-stab", "--batches", "1"], ["--stage", "c3-stab", "--cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--spectral-cap", "1"],
-                 ["--stage", "c3-supp", "--batches", "W", "--cap", "1", "--seeds", "1704"]):
-        with pytest.raises(SystemExit) as error:
-            jobs.main(argv)
-        assert error.value.code == 2, argv
-    capsys.readouterr()
-    assert jobs.main(["--stage", "c3-supp", "--batches", "1,3b", "--cap", "0.5"]) == 0
-    out = capsys.readouterr().out
-    assert "B3b-D" in out and "B2-D" not in out and "B3b-C" in out and "-sn0.5/" in out and "-sn1/" not in out
-    assert jobs.main(["--stage", "c3-supp", "--batches", "W", "--cap", "0.5,1"]) == 0
-    out = capsys.readouterr().out
-    assert "W-D" in out and "-sn0.5/" in out and "-sn1/" in out and "B1-" not in out
-
-
-def test_c3_supp_parallel_test_matches_select_the_main_training(tmp_path):
-    """GPU_TASKS.md §8l 第 2 步：四个 --match 在第一波任务文件（带不带 0.5）里恰好选中 DW 互逆 + 上限 1 的 full 种子 1703。"""
-    parallel = load_module(TOOLS/"parallel_test.py", "parallel_test_inv")
-    matches = [" --system double_well ", " --condition po_jepa_full ", " --seed 1703 ", "dyadic-invb-K16c-sn1/double_well/"]
-    for caps in (("1",), ("1", "0.5")):
-        path = tmp_path/f"jobs-wave-{len(caps)}.txt"
-        path.write_text("\n".join(supp(("W",), caps))+"\n", encoding="utf-8")
-        argv = parallel.pick_command(path, matches)
-        assert arg(argv, "--output") == f"{invb('1')}/double_well/seed1703/po_jepa_full" and arg(argv, "--readout-inverse") == "b"

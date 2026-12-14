@@ -394,7 +394,7 @@ def test_job_file_is_the_ladder_plus_the_divisor(tmp_path):
                              f"python tools/summarize_ladder.py --results {root} --output {root}/score-double_well"]
     assert jobs.scale_lr_root("30m") == "../../results-scale-ladder/dyadic-invb-K16c-be-paint-s30m-lr3"
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("10m", "10m")), dict(scales=("10m",), scenes=("pendulum",)),
-                   dict(scales=("10m",), conditions=("po_jepa_full",)), dict(scales=("10m",), betas=("1",)),
+                   dict(scales=("10m",), betas=("1",)),
                    dict(scales=None)):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-lr", **kwargs)

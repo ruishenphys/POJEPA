@@ -19,7 +19,7 @@ from po_jepa import datasets
 from po_jepa.runtime import cache, long_cache
 from po_jepa.runtime.addon import d4
 
-from test_c3_mode_ablation import make_model
+from test_c3_complement import make_model
 from test_s28b_dyadic_zero_init import E, config
 from test_s25c_long_horizon import ActionToy
 
