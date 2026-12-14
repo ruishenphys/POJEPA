@@ -418,7 +418,7 @@ def test_scale_identity_stage(tmp_path):
     import run_jobs
     path = tmp_path/"j.txt"; path.write_text("\n".join(lines)+"\n")
     assert [s["name"] for s in run_jobs.parse_sections(path)] == ["S30m-I", "S1m-I", "SZ"]
-    for kwargs in (dict(scales=("1m",), scenes=("advection_diffusion",)), dict(scales=("2m",)), dict(scales=("1m",), conditions=("x",))):
+    for kwargs in (dict(scales=("1m",), scenes=("advection_diffusion",)), dict(scales=("2m",)), dict(scales=("1m",), method="painterstop")):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-identity", **kwargs)
     with pytest.raises(SystemExit):

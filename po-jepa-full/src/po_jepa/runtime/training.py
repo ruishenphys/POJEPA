@@ -620,14 +620,11 @@ def _model_config(model: POJEPA) -> dict:
     """保存当前projection/graph/dynamics/integrator原生配置，固定buffer另逐值核查。"""
     from po_jepa.model import ProjectionConfig
     projection = ProjectionConfig(model.encoder_dim, model.dynamic_dim, readout=model.readout,
-                                  readout_init=getattr(model, "readout_init", "xavier"),
                                   readout_inverse=getattr(model, "readout_inverse", "off"))
     for config in (model.spectrum.config, model.dynamics.config, model.integrator):
         config.__post_init__()
     snapshot = asdict(projection)
-    # S28b：默认的 Xavier 不进快照（旧检查点的 model_config 逐键不变）；零初始化写进去，两种检查点不会互相读错
-    if snapshot["readout_init"] == "xavier":
-        del snapshot["readout_init"]
+    # S28b 的零初始化写过 readout_init（Xavier 不写）；CLEAN 删掉零初始化后只剩 Xavier，快照照旧没有这个键
     # INV：同理，默认的 off 不进快照；互逆写进去（a、b 和关三种检查点互相读不进来，参数名也不同）
     if snapshot["readout_inverse"] == "off":
         del snapshot["readout_inverse"]
@@ -635,10 +632,7 @@ def _model_config(model: POJEPA) -> dict:
     # C3：默认的 complement="none" 不进快照（C-2 及以前的检查点 model_config 逐键不变、照样能读）；方案 B 写进去，两种检查点不会互相读错
     if dynamics.get("complement") == "none":
         del dynamics["complement"]
-    # STAB：同理，默认的 0（不限谱范数、不加阻尼下限）不进快照；开了就写进去，稳定化和不稳定化的检查点不会互相读错
-    for name in ("spectral_cap", "damping_floor"):
-        if dynamics.get(name) == 0:
-            del dynamics[name]
+    # STAB 的 spectral_cap、damping_floor 只在打开时写过快照；CLEAN 删掉 STAB 后配置里没有这两项，快照照旧没有这两个键
     # METHOD 开关四：同理，默认的 0（截断处不收拢）不进快照；打开时写进去，两种检查点不会互相读错
     if dynamics.get("cutoff_taper") == 0:
         del dynamics["cutoff_taper"]

@@ -203,7 +203,7 @@ def test_job_file_options_and_refusals(tmp_path):
         ["0.5", "0.5", "2", "2"]
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("1m",), betas=("0",)), dict(scales=("1m",), betas=("1", "1")),
                    dict(scales=("1m",), betas=("3",)), dict(scales=("1m",), scenes=("advection_diffusion",)),
-                   dict(scales=("1m",), conditions=("po_jepa_full",)), dict(scales=("1m",), spectral_cap="1")):
+                   dict(scales=("1m",), method="painterstop")):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-segment-truth", **kwargs)
     with pytest.raises(ValueError, match="--betas"):

@@ -353,7 +353,7 @@ def test_the_real_model_checks(features, real, active):
 def test_a_diverging_po_jepa_model_is_numerical(part):
     """The real PO-JEPA predictor with part of its weights scaled until float32 overflows: whichever of its own checks
     fires first (their messages say "... must be finite float32"), the tested tensor is non-finite, so it is numerical."""
-    from test_c3_mode_ablation import GRID, durations, make_model
+    from test_c3_complement import GRID, durations, make_model
     from test_s28b_dyadic_zero_init import make_controls, make_z
     model = make_model().eval()
     z, controls, duration = make_z(1), make_controls([2.]), durations(2.)

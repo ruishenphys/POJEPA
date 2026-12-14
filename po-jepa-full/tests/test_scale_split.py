@@ -192,7 +192,7 @@ def test_job_file_is_the_ladder_full_line_with_the_condition_changed(tmp_path):
     assert [(arg(a, "--scale"), arg(a, "--condition"), arg(a, "--system")) for a in runs_of(both)][:4] == [
         ("10m", c, s) for c in SPLIT for s in ("van_der_pol", "double_well")]
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("1m", "1m")), dict(scales=("1m",), scenes=("advection_diffusion",)),
-                   dict(scales=("1m",), conditions=("po_jepa_full",)), dict(scales=("1m",), betas=("1",)), dict(scales=None),
+                   dict(scales=("1m",), betas=("1",)), dict(scales=None),
                    dict(scales=("1m",), seeds=(1699,))):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-split", **kwargs)

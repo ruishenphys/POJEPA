@@ -51,16 +51,17 @@ def main(argv=None):
     # S28c：S28b 的两个变体开关改成命令行参数（tools/run_jobs.py 按 argv 执行，任务行前面不能加环境变量）；不写时沿用环境变量（S28b 写法），
     # 写了就以参数为准，和已设的环境变量不同时报错，不让两处说法打架
     parser.add_argument('--temporal-partition',choices=('bisection','dyadic'),help='S28b M1：时间一致性切分（默认二等分）；设 PO_JEPA_TEMPORAL_PARTITION')
-    parser.add_argument('--readout-init',choices=('xavier','zero'),help='S28b M2：P_out 初始化（默认 Xavier）；设 PO_JEPA_READOUT_INIT')
-    # C3（2026-11-22 K 消融 + 方案 B）：同一写法，参数和已设的环境变量不同时报错
-    parser.add_argument('--modes',choices=('16','32','64','full'),help='C3：空间基底数 K（默认 16 固定；full = 每个网格 K = token 数）；设 PO_JEPA_MODES')
+    # CLEAN（2026-12-14）：--readout-init、--modes、--spectral-cap、--damping-floor 对应的零初始化、K 消融 32/64/full、谱范数上限和
+    # 阻尼下限已删；参数保留（已发出的任务行都显式写了默认值），只收默认值
+    parser.add_argument('--readout-init',choices=('xavier',),help='S28b M2：P_out 初始化，只剩 Xavier；设 PO_JEPA_READOUT_INIT')
+    # C3（2026-11-22 方案 B）：同一写法，参数和已设的环境变量不同时报错
+    parser.add_argument('--modes',choices=('16',),help='C3：空间基底数 K，只剩 16 固定；设 PO_JEPA_MODES')
     parser.add_argument('--complement',choices=('none','shared'),help='C3：补空间（默认 none；shared = 方案 B，前 K 个模态照常、补空间整体保留并参与演化）；设 PO_JEPA_COMPLEMENT')
     # G14（2026-11-25，导师建议试更小的一致性系数）：λ_t / λ_s 在本变体标定值上再乘 0.5 或 0.25；同一写法，和已设的环境变量不同时报错
     parser.add_argument('--time-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_t 乘这个系数（默认 1）；设 PO_JEPA_TIME_WEIGHT_SCALE')
     parser.add_argument('--space-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_s 乘这个系数（默认 1）；设 PO_JEPA_SPACE_WEIGHT_SCALE')
-    # STAB（2026-11-30，Jerry 定“最小稳定化”）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--spectral-cap',choices=('none','0.5','1','2'),help='STAB：F 里读状态的五个线性映射的谱范数上限 c（默认 none = 不限）；设 PO_JEPA_SPECTRAL_CAP')
-    parser.add_argument('--damping-floor',choices=('0','0.02','0.05','0.1'),help='STAB：阻尼下限 gamma_min，gamma = gamma_min + softplus(raw)（默认 0 = 不加）；设 PO_JEPA_DAMPING_FLOOR')
+    parser.add_argument('--spectral-cap',choices=('none',),help='STAB 已删：只收 none（不限谱范数）；设 PO_JEPA_SPECTRAL_CAP')
+    parser.add_argument('--damping-floor',choices=('0',),help='STAB 已删：只收 0（不加阻尼下限）；设 PO_JEPA_DAMPING_FLOOR')
     # INV（2026-11-30，Jerry 定方案一“读入读出互逆”）：同一写法，和已设的环境变量不同时报错
     # SEG（2026-11-30 统一方案）：分段真值监督 β（0 = 不加）；和 G14 缩放一样不另标定
     parser.add_argument('--segment-truth',choices=('0','0.5','1','2'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')

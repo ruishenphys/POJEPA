@@ -1,52 +1,13 @@
-"""小规模验证（方案 `full-model-next-trial` §5，2026-11-17）的任务文件：每行一个独立任务，按 “# =====” 分段，格式和
+"""小规模验证和规模阶梯的任务文件：每行一个独立任务，按 “# =====” 分段，格式和
 make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/run_jobs.py 跑，路径相对于这个目录。
 
-  python tools/make_small_validation_jobs.py --stage b-v7.1 > jobs-sv-b-v7.1.txt
-      # B 层诊断（只评测）：在 v7.1 正式运行的检查点上读物理量（冻结线性探针 + 长时程 VPT）、反事实动作、线性场景模态对照
-  python tools/make_small_validation_jobs.py --stage c1 --v6-features "$V6" > jobs-sv-c1.txt
-      # C-1 筛选：PO-JEPA 的 2×2（二等分/多段切分 × Xavier/零初始化），3 个场景 × 200 条 × 2000 步，种子 1703，共 12 条训练
-  python tools/make_small_validation_jobs.py --stage c2 --temporal-partition <P> --readout-init <I> > jobs-sv-c2.txt
-      # C-2 对照：C-1 选定的变体，3 个场景 × 2000 条 × 10000 步，种子 1703；po_jepa_full、po_jepa_no_consistency、
-      # transformer_consistency、fixed_fourier、po_jepa_rollout_sup 共 15 条训练，加 3 条 identity（逐位核对，决定能不能复用 v7.1）
-  python tools/make_small_validation_jobs.py --stage c3 --batch 1 > jobs-sv-c3-b1.txt
-  python tools/make_small_validation_jobs.py --stage c3 --batch 2 > jobs-sv-c3-b2.txt
-      # C-3 空间基底数 K 消融 + 方案 B（方案 small-validation-results/c3-plan/2026-11-22_mode-ablation-plan.md §4），
-      # 都是 C-2 的 dyadic-zero，只改空间部分。第一批：K16c（K=16 + 补空间）、Kfull（每个网格 K = token 数）各
-      # po_jepa_full + po_jepa_no_consistency，共 12 条训练，加 3 条 identity（和 C-2 逐位核对）；
-      # 第二批：K32c、K64c（K=32/64 + 补空间）只训 po_jepa_full，共 6 条。四个变体都不丢信息（Jerry 2026-11-22：
-      # 只改基底个数，不管 K 取多少都把全部信息存进去）；C-2 的 K16（截断、丢信息）和 transformer_consistency 复用 C-2，不重训。
-  python tools/make_small_validation_jobs.py --stage c3-xavier > jobs-sv-c3-xavier.txt
-      # C-3 补训（Jerry 2026-11-25 定“少动”修法：多段切分 + P_out Xavier 初始化，dyadic-xavier）：Kfull 和 K16c 各 3 个场景
-      # 1 条 po_jepa_full（2000 条 × 10000 步，种子 1703），带标定、检查、R3 读出、R4 模态、G9 收缩检查和汇总。
-      # 对照（no_cons、TF+一致性、dyadic-zero 的 Kfull full）都复用 C-3 第一批和 C-2，不重训。
-  python tools/make_small_validation_jobs.py --stage c3-stab > jobs-sv-c3-stab.txt
-      # 稳定化补训（Jerry 2026-11-30 定：主结构 K16c + 最小稳定化，新口径）：K16c × dyadic-xavier × F 谱范数上限
-      # （--spectral-cap，默认 1；--damping-floor 默认 0 = 不加阻尼下限），默认 3 个场景各 po_jepa_full + po_jepa_no_consistency，
-      # 种子 1703；--scenes / --conditions / --seeds 可以缩或加（例如 --seeds 1703,1704,1705）。带标定、检查、同步数对照、
-      # R3 读出、R4 模态、G9 收缩检查和汇总。验证点另写只读的稳定性观测 validations/<步>/stability.json。
-      # 加种子另出一份任务文件时带 --reuse-calibration（不排标定和检查，沿用第一份的标定，写进同一个结果根）：
-      #   python tools/make_small_validation_jobs.py --stage c3-stab --seeds 1704,1705 --conditions po_jepa_full \
-      #       --reuse-calibration > jobs-sv-c3-stab-seeds.txt
-  python tools/make_small_validation_jobs.py --stage c3-supp --batches W --cap 1 > jobs-sv-c3-supp-wave.txt
-  python tools/make_small_validation_jobs.py --stage c3-supp --batches 1,2 --cap 1 > jobs-sv-c3-supp.txt
-      # 统一补训（Jerry 2026-11-30 定方案一“读入读出互逆”，14:33 决策卡选全套；条件表、分批和定上限的规则见
-      # unified-plan/2026-11-30_unified-fix-plan.md §4.1、§5）：全部 K16c、多段切分、10000 步、2000 条、阻尼下限 0。
-      # 先出第一波（--batches W，单独一份任务文件）：互逆 b + 谱范数上限的 full × 3 场景（种子 1703），--cap 1 或 1,0.5
-      #   （0.5 那 3 条要 Jerry 同意加跑），加上和上限无关的 TF+一致性 6 条（DW、VdP × 种子 1703、1704、1705；种子 1703
-      #   用新代码重训，不复用 C-2）。第一波跑完、按统一方案的规则定下上限 c 之后，再用 --cap c 出其余各批：
-      # 第一批 18 条：P1 目标 2×2（互逆 b + 上限 c，种子 1703，3 场景：space_only、full、space_only + 分段真值、
-      #   full + 分段真值，另加 no_cons）和“只开上限不开互逆”的 full 3 条；第二批 16 条：full（3 场景）、no_cons（DW、VdP）
-      #   另 2 个种子，和第一波同样的 TF+一致性 6 条；第三批等通知、二选一：
-      #   3a（分段真值有竞争力，11 条）= full、space_only 加分段真值另 2 个种子 × DW、VdP，TF+一致性加分段真值 3 场景种子 1703；
-      #   3b（明显更差，3 条）= “只开互逆不开上限”的 full。
-      # 第一批的 full × 3、第二批的 TF 6 条、第一批互逆根的标定和第一波里同一上限的命令逐字相同、结果写到同一目录，
-      #   run_jobs 会当成已完成跳过（所以第一批实际新跑 15 条、第二批 10 条）。
+CLEAN（2026-12-14，Jerry 定）：已跑完、结论已定的小规模验证阶段 b-v7.1、c1、c2、c3、c3-xavier、c3-stab 和统一补训 c3-supp
+已从这里删掉（它们用的零初始化、K 消融 32/64/full、谱范数上限和阻尼下限也一起删了）。要重新生成那些任务文件，回到
+full-model 45f3df5 或以前的提交。超出训练时长的长程比较（beyond-horizon，已跑完）的任务表保留，读的目录名写死。
+
   python tools/make_small_validation_jobs.py --stage beyond-horizon > jobs-beyond-horizon.txt
       # 超出训练时长的长程比较（2026-12-02，只评测，GPU_TASKS.md §8m）：补训 WB 的 12 个检查点、v7.1 的 AC-small/官方 AC、
       # C-2 的 identity 和对流扩散 TF，从 tick 0 预测到 32 个周期（训练最长 8），每种走法都报，tools/summarize_beyond_horizon.py 汇总。
-      # 第一批分两段：先跑“只开上限”full × 3 和互逆 no_cons × 3（B1-D，加同步数对照 B1-D2 和汇总 B1-G），回传后初判互逆留不留，
-      #   再跑 2×2 剩下的 9 条（B1-D3）。第一波两个上限都失败时，等 Jerry 期间可以先出 --batches CO --cap c（只开上限 3 条）。
-      # c3-supp 必须写 --batches 和 --cap。分段真值（--segment-truth 1）沿用同一变体不加它时的标定，结果根接 -st1。
   python tools/make_small_validation_jobs.py --stage scale-ladder --scales 30m > jobs-scale-30m.txt
       # 规模阶梯（2026-12-04，Jerry 卡上定用“训练量放大”跑；GPU_TASKS.md §8o，给导师的运行包 SCALE_LADDER_RUNBOOK.md）：
       # 主结构（K16c + 读入读出互逆 b + 限放大结构 be 带画图部分）的 po_jepa_full 和同规模 TF（matched_transformer），
@@ -80,655 +41,28 @@ make_v7_jobs.py 相同，在 工作目录/full-model/po-jepa-full 里用 tools/r
       # 学习率三分之一重跑（LRDIV，docs/segments/LRDIV.md；SCALE_LADDER_RUNBOOK.md §1b）：同档阶梯的 po_jepa_full 和同规模 TF 加
       # --lr-divisor 3（整条学习率日程除以 3），其余开关、数据、种子、步数逐字相同；每档另有检查一条、identity 一条和两条汇总。
       # 不排标定：读同档阶梯的标定文件（先从阶梯的 clone 复制）。结果根接 -lr3，不碰阶梯原来的结果根。
-C-2 的变体必须显式给：由 C-1 的汇总（tools/summarize_small_validation.py c1）按预先写好的规则推荐，Jerry 可以改。
-三个阶段的先后：b-v7.1 和 c1 互不依赖，可以同时排；c2 在 c1 之后，它的 R 段（新检查点的读出）要用 b-v7.1 的探针和真值。
 
 共同的约定：
-- 场景 advection_diffusion、double_well、van_der_pol（方案 §5.3：v7.1 里区分力最大的 3 个），种子 1703。
-- 特征复用 v7 树编好的 `../../features-v7/<场景>-<条数>`（不重编码）；C-1 的 double_well-200 和 v7 试跑一样读 v6 的特征目录
-  （--v6-features，绝对路径；make_addon_jobs.py 的 V6_REQUIRED 说明）。长时程测试集（horizon=128，只编码测试段）是新编的，
-  写在 `../../features-small-validation/`。
-- 结果写 `../../results-small-validation/`：b-v7.1/、readout/（探针、真值、动作探针：和模型无关，C-2 复用）、c1/<变体>/、c2/<变体>/。
-  变体目录名是 <切分>-<初始化>（bisection-xavier、dyadic-zero 等），每个变体一个结果根，summarize_v7 / summarize_addon 不会把两个变体混在一组。
-- 变体用 run.py 的 --temporal-partition / --readout-init（S28c），任务行里总是两个都写，不依赖外面的环境变量。
-- 每个非默认变体先 run.py calibrate 重新标定 λ（S28b：标定文件按变体分，`<场景>-<条数>-u<步数>~dyadic~zeroinit.yaml`，没标定就拒跑）；
-  默认变体（bisection-xavier）用 git 里 v7.1 的标定（configs/calibration/，损失定义没变）。C-2 的补跑条件（transformer_consistency、
-  fixed_fourier、po_jepa_rollout_sup）用 run.py calibrate-addon --base-calibration local 在同一变体下标定。
-- 这个任务表和 make_addon_jobs.py（v7 场景补跑，导入 v7 标定）不能共用一份工作树（base-calibration 两种来源互斥，S26a）；
-  用一份新 clone 的 full-model 跑。
+- 特征复用 v7 树编好的 `../../features-v7/<场景>-<条数>`（不重编码）；场景 advection_diffusion、double_well、van_der_pol，种子 1703。
+- 每条 run.py 命令把变体开关全部写出（关着的也写），不依赖外面的环境变量（见 scale_flags）。
 """
 import argparse
-import shlex
-from pathlib import Path
 import sys
 
 SCENES = ("advection_diffusion", "double_well", "van_der_pol")
 SEED = 1703
 SEEDS_V71 = (1703, 1704, 1705)
-PARTITIONS = ("bisection", "dyadic")
-INITS = ("xavier", "zero")
-DEFAULT_VARIANT = ("bisection", "xavier")
-VARIANTS = tuple((p, i) for p in PARTITIONS for i in INITS)
-C1 = dict(n=200, updates=2000)
-C2 = dict(n=2000, updates=10000)
-# v7.1 正式运行的 6 个条件（B 层读它们的检查点）；C-2 训练的 5 个条件（方案 §5.3）和数值自检 identity
-V71_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "identity", "vjepa2_ac_small", "vjepa2_ac")
-C2_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "transformer_consistency", "fixed_fourier", "po_jepa_rollout_sup")
-# C-2 不重训、复用 v7.1 种子 1703 的条件（前提：identity 逐位相同，summarize_small_validation.py c2 核）
-REUSED_FROM_V71 = ("matched_transformer", "vjepa2_ac_small", "vjepa2_ac")
-EQUAL_STEP = ("po_jepa_no_consistency", "transformer_consistency", "fixed_fourier", "po_jepa_rollout_sup")
-MODAL_SCENES = ("advection_diffusion",)   # runtime/modal_spectrum.LINEAR_SCENES 里在 SCENES 中的
-LONG_HORIZON = 128
-CHECK_SCENE = "van_der_pol"
-FEATURES, LONG_FEATURES = "../../features-v7", "../../features-small-validation"
+FEATURES = "../../features-v7"
 RESULTS_V71, OUT = "../../results-v7/full/v7.1", "../../results-small-validation"
-# C-3（2026-11-22 方案 §4，Jerry 当天改成全部不丢信息）：变体名 → run.py 的 --modes/--complement；分两批，四个变体都保留补空间或 K 取满
-C3_VARIANTS = dict(K16c=("16", "shared"), Kfull=("full", "none"), K32c=("32", "shared"), K64c=("64", "shared"))
-C3_BATCHES = {1: ("K16c", "Kfull"), 2: ("K32c", "K64c")}
-C3_CONDITIONS = {1: ("po_jepa_full", "po_jepa_no_consistency"), 2: ("po_jepa_full",)}
-C3_BASE = ("dyadic", "zero")            # C-2 定下的变体（Jerry 2026-11-19），C-3 只改空间部分
-C3_IDENTITY_VARIANT = "K16c"            # 第一批的 3 条 identity 放在这个变体的结果根下（identity 不用模型，和变体无关）
-# C-3 补训（Jerry 2026-11-25）：“少动”是 dyadic + 零初始化叠加造成的（G12），改成多段切分 + Xavier，只在 Kfull 上补训 full
-C3X_BASE = ("dyadic", "xavier")
-C3X_VARIANTS = ("Kfull", "K16c")       # K16c：第一批 dyadic-zero 下 DW、VdP 训练发散，看 Xavier 下还在不在
-C3X_CONDITIONS = ("po_jepa_full",)
-# 稳定化补训（Jerry 2026-11-30）：主结构 K16c × dyadic-xavier，加 F 的谱范数上限（和可选的阻尼下限）。
-# 默认 3 个场景都排：K16c × dyadic-xavier 下 van_der_pol、advection_diffusion 发散过，double_well 在 dyadic-zero 下发散过。
-# no_consistency 一起重训：正式训练里所有 PO-JEPA 条件都用稳定化后的结构，验收的“不比 no_cons 差”要同一结构的 no_cons；
-# 上一轮 van_der_pol 的 no_cons 评测在滚动里跑飞（求谱失败），也要看稳定化后还在不在。
-C3S_BASE = ("dyadic", "xavier")
-C3S_VARIANT = "K16c"
-C3S_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
-C3S_CAPS = ("0.5", "1", "2")              # run.py --spectral-cap 里除 none 以外的档
-C3S_FLOORS = ("0", "0.02", "0.05", "0.1")  # run.py --damping-floor
-ENCODER, AC, UPSTREAM = "../../checkpoints/vjepa2-vitg-fpc64-256.pth", "../../checkpoints/vjepa2-ac-vitg.pt", "../../vjepa2"
-V6_REQUIRED = ("c1 必须给 --v6-features：v7 里 200 条的 double_well 读的是 v6 的特征目录（v7 试跑同样），给 v7 试跑用的同一个"
-               "绝对路径（v7 交接说明里 V6= 那一行）")
-
-
-def variant_name(partition, init) -> str:
-    return f"{partition}-{init}"
-
-
-def variant_flags(partition, init) -> str:
-    return f"--temporal-partition {partition} --readout-init {init}"
+ENCODER, UPSTREAM = "../../checkpoints/vjepa2-vitg-fpc64-256.pth", "../../vjepa2"
 
 
 def ds(scene, n) -> str:
     return f"--system {scene} --trajectories {n}"
 
 
-def long_name(scene) -> str:
-    return f"{scene}~horizon={LONG_HORIZON}"
-
-
-def feats(scene, n, v6_features="") -> str:
-    if v6_features and scene == "double_well" and n == 200:
-        return shlex.quote(v6_features)
+def feats(scene, n) -> str:
     return f"{FEATURES}/{scene}-{n}"
-
-
-def long_feats(scene) -> str:
-    return f"{LONG_FEATURES}/{long_name(scene)}-{C2['n']}"
-
-
-def ac_flag(condition) -> str:
-    return f" --ac-checkpoint {AC}" if condition == "vjepa2_ac" else ""
-
-
-def readout_lines(job_root, out, conditions, seeds, *, cross_version, scenes=SCENES):
-    """R 段：长时程读出（VPT）和反事实（每个 场景×种子×条件 各 1 条），线性场景加模态对照（只 PO-JEPA 条件）。
-    探针和真值在 {OUT}/readout/ 下（b-v7.1 段写，C-2 复用）。cross_version：任务目录是别的代码版本训练的（v7.1）。"""
-    n = C2["n"]
-    flag = " --cross-version" if cross_version else ""
-    lines = [f"# ===== R3 长时程读出、反事实（GPU，{2*len(scenes)*len(seeds)*len(conditions)} 条，互不依赖）====="]
-    for s in scenes:
-        for seed in seeds:
-            for c in conditions:
-                common = (f"--job {job_root}/{s}/seed{seed}/{c} --probe {OUT}/readout/probe/{s} "
-                          f"--truth {OUT}/readout/truth/{s}.json")
-                base = f" --base-features {feats(s, n)}" if cross_version else ""
-                lines.append(f"python tools/state_readout.py rollout {common} --features {long_feats(s)} --horizon {LONG_HORIZON}"
-                             f"{base}{flag} --output {out}/rollout/{s}/seed{seed}/{c}.json --device cuda:0{ac_flag(c)}")
-                lines.append(f"python tools/state_readout.py counterfactual {common} --features {feats(s, n)}{flag} "
-                             f"--output {out}/counterfactual/{s}/seed{seed}/{c}.json --device cuda:0{ac_flag(c)}")
-    modal = [s for s in scenes if s in MODAL_SCENES]
-    po = [c for c in conditions if c.startswith("po_jepa")]
-    lines.append(f"# ===== R4 模态频率对照（GPU，{len(modal)*len(seeds)*len(po)} 条；只有线性场景、PO-JEPA 条件；探索性）=====")
-    for s in modal:
-        for seed in seeds:
-            for c in po:
-                lines.append(f"python tools/modal_spectrum.py --job {job_root}/{s}/seed{seed}/{c} --features {feats(s, n)}{flag} "
-                             f"--output {out}/modal/{s}/seed{seed}/{c}.json --device cuda:0")
-    return lines
-
-
-def b_lines(shards):
-    """B 层（方案 §5.2 第 1–3 条）在 v7.1 正式运行的检查点上：只评测，不训练。"""
-    n = C2["n"]
-    enc = f"--upstream-root {UPSTREAM} --checkpoint {ENCODER}"
-    out = f"{OUT}/b-v7.1"
-    lines = ["# 前提：v7.1 正式运行（v7 分支）的任务目录在 ../../results-v7/full/v7.1/，检查点还在；特征在 ../../features-v7/。",
-             "# 检查点是 v7 分支的代码训练的，读出和模态工具用 --cross-version（addon.v7load，核数据来源和配置快照，不核源码 SHA）。",
-             f"# ===== L1 编码长时程测试集（GPU，{len(SCENES)*shards} 条；horizon={LONG_HORIZON}，只编码测试段 200 条 × {LONG_HORIZON+1} 帧）====="]
-    for s in SCENES:
-        for i in range(shards):
-            lines.append(f"python tools/encode_v7.py encode --system {s} --variant horizon={LONG_HORIZON} --trajectories {n} --splits test "
-                         f"{enc} --output {long_feats(s)} --device cuda:0 --shard {i}/{shards}")
-    lines.append("# ===== L2 汇总编码（CPU）=====")
-    for s in SCENES:
-        lines.append(f"python tools/encode_v7.py finalize --system {s} --variant horizon={LONG_HORIZON} --trajectories {n} --splits test "
-                     f"--output {long_feats(s)}")
-    lines.append(f"# ===== R0 动作探针（GPU，{len(SCENES)} 条，每条约 10 分钟）：换动作后真实终点特征和画面变多少（动作信号上限）=====")
-    for s in SCENES:
-        lines.append(f"python tools/probe_actions.py {ds(s, n)} {enc} --features-root {feats(s, n)} "
-                     f"--output {OUT}/readout/probe-actions-{s}.json --device cuda:0")
-    lines.append(f"# ===== R1 拟合探针（GPU，{len(SCENES)} 条；主实验缓存的验证段，full 读出约 10 GB 内存）=====")
-    for s in SCENES:
-        lines.append(f"python tools/state_readout.py fit {ds(s, n)} --features {feats(s, n)} --output {OUT}/readout/probe/{s} --device cuda:0")
-    lines.append(f"# ===== R2 真值（CPU，{len(SCENES)} 条；反事实重新仿真）=====")
-    for s in SCENES:
-        lines.append(f"python tools/state_readout.py truth {ds(s, n)} --features {feats(s, n)} --long-features {long_feats(s)} "
-                     f"--horizon {LONG_HORIZON} --output {OUT}/readout/truth/{s}.json")
-    lines += readout_lines(RESULTS_V71, out, V71_CONDITIONS, SEEDS_V71, cross_version=True)
-    lines += ["# ===== R5 汇总（CPU，1 条）=====",
-              f"python tools/summarize_small_validation.py readout --results {out} --actions {OUT}/readout --output {out}/summary"]
-    return lines
-
-
-def c1_lines(v6_features):
-    """C-1 筛选（方案 §5.3）：只训 po_jepa_full，4 个变体 × 3 个场景。"""
-    n, updates = C1["n"], C1["updates"]
-    root = f"{OUT}/c1"
-    others = [v for v in VARIANTS if v != DEFAULT_VARIANT]
-    lines = ["# 前提：v7 试跑的 200 条特征在 ../../features-v7/<场景>-200（double_well-200 读 --v6-features）。",
-             f"# 默认变体 {variant_name(*DEFAULT_VARIANT)} 用 git 里 v7 试跑的标定（configs/calibration/<场景>-200-u2000.yaml），不重标。",
-             f"# ===== C 标定（GPU，{len(others)*len(SCENES)} 条；每个非默认变体、每个场景 1 条）====="]
-    for v in others:
-        for s in SCENES:
-            lines.append(f"python run.py calibrate {ds(s, n)} --updates {updates} {variant_flags(*v)} --features-root {feats(s, n, v6_features)} "
-                         f"--device cuda:0 --output {root}/calibrate/{variant_name(*v)}/{s}")
-    lines.append(f"# ===== C2 检查（GPU，{len(others)} 条；每个非默认变体在 {CHECK_SCENE} 上 1 条：依赖、设备、完整梯度、100 步成本）=====")
-    for v in others:
-        lines.append(f"python run.py check {ds(CHECK_SCENE, n)} --updates {updates} {variant_flags(*v)} "
-                     f"--features-root {feats(CHECK_SCENE, n, v6_features)} --device cuda:0 --output {root}/check/{variant_name(*v)}")
-    lines.append(f"# ===== D 训练+评测（GPU，{len(VARIANTS)*len(SCENES)} 条，互不依赖；只训 po_jepa_full）=====")
-    for v in VARIANTS:
-        for s in SCENES:
-            lines.append(f"python run.py run {ds(s, n)} --updates {updates} --seed {SEED} --condition po_jepa_full {variant_flags(*v)} "
-                         f"--features-root {feats(s, n, v6_features)} --device cuda:0 --output {root}/{variant_name(*v)}/{s}/seed{SEED}/po_jepa_full")
-    lines.append(f"# ===== E 汇总（CPU，{len(VARIANTS)+1} 条）：每个变体一张 v7 汇总表，再出 2×2 对照和 C-2 变体的推荐 =====")
-    for v in VARIANTS:
-        lines.append(f"python tools/summarize_v7.py --results {root}/{variant_name(*v)} --output {root}/{variant_name(*v)}/summary")
-    lines.append(f"python tools/summarize_small_validation.py c1 --results {root} --output {root}/summary")
-    return lines
-
-
-def c2_lines(partition, init):
-    """C-2 对照（方案 §5.3）：C-1 定下的变体，5 个条件 + identity，3 个场景。"""
-    n, updates = C2["n"], C2["updates"]
-    v = (partition, init)
-    name = variant_name(*v)
-    root = f"{OUT}/c2/{name}"
-    flags = variant_flags(*v)
-    lines = [f"# 变体 {name}（C-1 汇总推荐，或 Jerry 指定）。前提：b-v7.1 的 R1、R2 已完成（探针和真值），L1–L2 的长时程测试集已编好。",
-             f"# matched_transformer、vjepa2_ac_small、vjepa2_ac 不重训，复用 v7.1 种子 {SEED}（E 段先核 identity 和 v7.1 逐位相同）。"]
-    if partition == "dyadic":
-        lines.append("# 注意：多段切分变体下 po_jepa_rollout_sup 是 2^k 段有真值滚动，和 po_jepa_full 同一串 k（S28d，Jerry 2026-11-17 定）；"
-                     "AC 补跑标定的 λ_r 也按 2^k 段标，标定文件里 po_jepa_rollout_sup 一项带 rollout_partition: dyadic，"
-                     "没有这个键的旧标定文件会被拒绝。")
-    if v != DEFAULT_VARIANT:
-        lines.append(f"# ===== C 标定（GPU，{len(SCENES)} 条；本变体的 σ_z、λ_t、λ_s）=====")
-        for s in SCENES:
-            lines.append(f"python run.py calibrate {ds(s, n)} --updates {updates} {flags} --features-root {feats(s, n)} "
-                         f"--device cuda:0 --output {root}/calibrate/{s}")
-    else:
-        lines.append("# 默认变体：用 git 里 v7.1 的标定（configs/calibration/<场景>-2000-u10000.yaml），不重标。")
-    lines.append(f"# ===== AC 补跑标定（GPU，{len(SCENES)} 条；transformer_consistency、fixed_fourier 的 λ，po_jepa_rollout_sup 的 λ_r）=====")
-    for s in SCENES:
-        lines.append(f"python run.py calibrate-addon {ds(s, n)} --updates {updates} {flags} --features-root {feats(s, n)} "
-                     f"--base-calibration local --device cuda:0 --output {root}/calibrate-addon/{s}")
-    lines += [f"# ===== C2 检查（GPU，2 条；{CHECK_SCENE}）=====",
-              f"python run.py check {ds(CHECK_SCENE, n)} --updates {updates} {flags} --features-root {feats(CHECK_SCENE, n)} "
-              f"--device cuda:0 --output {root}/check",
-              f"python run.py check-addon {ds(CHECK_SCENE, n)} --updates {updates} {flags} --features-root {feats(CHECK_SCENE, n)} "
-              f"--base-calibration local --device cuda:0 --output {root}/check-addon"]
-    conditions = (*C2_CONDITIONS, "identity")
-    lines.append(f"# ===== D 训练+评测（GPU，{len(SCENES)*len(conditions)} 条，互不依赖；identity 不训练，只作逐位核对）=====")
-    for s in SCENES:
-        for c in conditions:
-            lines.append(f"python run.py run {ds(s, n)} --updates {updates} --seed {SEED} --condition {c} {flags} "
-                         f"--features-root {feats(s, n)} --device cuda:0 --output {root}/{s}/seed{SEED}/{c}")
-    lines.append(f"# ===== D2 同步数对照（GPU，{len(SCENES)*len(EQUAL_STEP)} 条，只评测）：截到 po_jepa_full 实际训练的步数 =====")
-    for s in SCENES:
-        for c in EQUAL_STEP:
-            lines.append(f"python run.py equal-step {ds(s, n)} --updates {updates} --seed {SEED} --condition {c} {flags} "
-                         f"--training-run {root}/{s}/seed{SEED}/{c} --limit-run {root}/{s}/seed{SEED}/po_jepa_full "
-                         f"--features-root {feats(s, n)} --device cuda:0 --output {root}/equal-step/{s}/seed{SEED}/{c}")
-    lines += readout_lines(root, f"{root}/readout", C2_CONDITIONS, (SEED,), cross_version=False)
-    lines += ["# ===== E 汇总（CPU，2 条）：本变体的 v7 汇总表；再和 v7.1（复用的 TF、AC，B 层底数）合起来出方案 §5.4 的验收表 =====",
-              f"python tools/summarize_v7.py --results {root} --output {root}/summary --addon-conditions "
-              f"{','.join(c for c in C2_CONDITIONS if c not in ('po_jepa_full', 'po_jepa_no_consistency'))}",
-              f"python tools/summarize_small_validation.py c2 --results {root} --v7-results {RESULTS_V71} "
-              f"--readout {root}/readout --v7-readout {OUT}/b-v7.1 --output {root}/acceptance"]
-    return lines
-
-
-def c3_root(name, base=C3_BASE) -> str:
-    return f"{OUT}/c3/{variant_name(*base)}-{name}"
-
-
-def c3_flags(name, base=C3_BASE) -> str:
-    modes, complement = C3_VARIANTS[name]
-    return f"{variant_flags(*base)} --modes {modes} --complement {complement}"
-
-
-def c3_lines(batch):
-    """C-3（方案 §4、§6）：每个新变体重标 λ、检查一次，训练 + 评测，第一批另有 identity、同步数对照和 G9 收缩检查。"""
-    n, updates = C2["n"], C2["updates"]
-    names, conditions = C3_BATCHES[batch], C3_CONDITIONS[batch]
-    c2_root = f"{OUT}/c2/{variant_name(*C3_BASE)}"
-    lines = [f"# C-3 第 {batch} 批：{', '.join(names)}，都是 C-2 的 {variant_name(*C3_BASE)}（多段切分 + P_out 零初始化），只改空间部分。",
-             f"# K16（现模型）和 transformer_consistency 复用 C-2（{c2_root}，不重训）；"
-             + ("E 段先核这里的 identity 和 C-2 逐位相同。" if batch == 1 else "复用前提是第一批的 identity 已和 C-2 逐位相同。"),
-             "# 前提：b-v7.1 的 R1、R2（探针、真值）和 L1–L2（长时程测试集）已完成；C-2 的任务目录还在。",
-             "# 变体：" + "；".join(f"{v} = --modes {C3_VARIANTS[v][0]} --complement {C3_VARIANTS[v][1]}" for v in names),
-             f"# ===== C 标定（GPU，{len(names)*len(SCENES)} 条；每个变体每个场景重标 σ_z、λ_t、λ_s）====="]
-    for v in names:
-        for s in SCENES:
-            lines.append(f"python run.py calibrate {ds(s, n)} --updates {updates} {c3_flags(v)} --features-root {feats(s, n)} "
-                         f"--device cuda:0 --output {c3_root(v)}/calibrate/{s}")
-    lines.append(f"# ===== C2 检查（GPU，{len(names)} 条；每个变体在 {CHECK_SCENE} 上 1 条：依赖、设备、完整梯度、100 步成本）=====")
-    for v in names:
-        lines.append(f"python run.py check {ds(CHECK_SCENE, n)} --updates {updates} {c3_flags(v)} --features-root {feats(CHECK_SCENE, n)} "
-                     f"--device cuda:0 --output {c3_root(v)}/check")
-    identity = batch == 1
-    count = len(names)*len(SCENES)*len(conditions)+(len(SCENES) if identity else 0)
-    lines.append(f"# ===== D 训练+评测（GPU，{count} 条，互不依赖" + ("；identity 不训练，只作和 C-2 的逐位核对" if identity else "") + "）=====")
-    for v in names:
-        for s in SCENES:
-            for c in (*conditions, *(("identity",) if identity and v == C3_IDENTITY_VARIANT else ())):
-                lines.append(f"python run.py run {ds(s, n)} --updates {updates} --seed {SEED} --condition {c} {c3_flags(v)} "
-                             f"--features-root {feats(s, n)} --device cuda:0 --output {c3_root(v)}/{s}/seed{SEED}/{c}")
-    if "po_jepa_no_consistency" in conditions:
-        lines.append(f"# ===== D2 同步数对照（GPU，{len(names)*len(SCENES)} 条，只评测）：no_consistency 截到同一变体 po_jepa_full 实际训练的步数 =====")
-        for v in names:
-            for s in SCENES:
-                lines.append(f"python run.py equal-step {ds(s, n)} --updates {updates} --seed {SEED} --condition po_jepa_no_consistency "
-                             f"{c3_flags(v)} --training-run {c3_root(v)}/{s}/seed{SEED}/po_jepa_no_consistency "
-                             f"--limit-run {c3_root(v)}/{s}/seed{SEED}/po_jepa_full --features-root {feats(s, n)} --device cuda:0 "
-                             f"--output {c3_root(v)}/equal-step/{s}/seed{SEED}/po_jepa_no_consistency")
-    # R 段：每个变体各自的结果根，两节（R3 读出、R4 模态）合并成一节，各变体的行同时排
-    r3, r4 = [], []
-    for v in names:
-        part = readout_lines(c3_root(v), f"{c3_root(v)}/readout", conditions, (SEED,), cross_version=False)
-        split = next(i for i, l in enumerate(part) if l.startswith("# ===== R4"))
-        r3 += part[1:split]; r4 += part[split+1:]
-    lines.append(f"# ===== R3 长时程读出、反事实（GPU，{len(r3)} 条，互不依赖）=====")
-    lines += r3
-    lines.append(f"# ===== R4 模态频率对照（GPU，{len(r4)} 条；只有线性场景、PO-JEPA 条件；探索性；方案 B 只对照前 16 个模态）=====")
-    lines += r4
-    if batch == 1:
-        lines.append(f"# ===== G9 收缩检查（GPU，{len(names)*len(SCENES)*len(conditions)} 条，只评测；tools/shrinkage_check.py，和 C-2 的 G9 同一口径）=====")
-        for v in names:
-            for s in SCENES:
-                for c in conditions:
-                    lines.append(f"python tools/shrinkage_check.py --job {c3_root(v)}/{s}/seed{SEED}/{c} --probe {OUT}/readout/probe/{s} "
-                                 f"--truth {OUT}/readout/truth/{s}.json --features {feats(s, n)} "
-                                 f"--output {c3_root(v)}/shrinkage/{s}/seed{SEED}/{c}.json --device cuda:0")
-    lines.append(f"# ===== E 汇总（CPU，{len(names)+1} 条）：每个变体一张 v7 汇总表；再和 C-2（K16、TF+一致性）合起来出方案 §5 的判据表 =====")
-    for v in names:
-        lines.append(f"python tools/summarize_v7.py --results {c3_root(v)} --output {c3_root(v)}/summary")
-    lines.append(f"python tools/summarize_small_validation.py c3 --results {OUT}/c3 --c2-results {c2_root} --output {OUT}/c3/summary")
-    return lines
-
-
-def c3x_lines():
-    """C-3 补训（Jerry 2026-11-25）：dyadic-xavier 下 Kfull、K16c 各 3 个场景 1 条 po_jepa_full，和 C-3 第一批同一套段（不排 identity、D2）。
-    Kfull 确认“少动”修法；K16c 看第一批 dyadic-zero 下 DW、VdP 的训练发散在 Xavier 下是否还在（导师要 K 跨网格相同，K16c 是主候选）。
-    结果根 {OUT}/c3/dyadic-xavier-<变体>；变体后缀 ~dyadic~Kfull、~dyadic~K16c，标定文件和第一批的 ~dyadic~zeroinit~* 分开。"""
-    n, updates = C2["n"], C2["updates"]
-    base, names = C3X_BASE, C3X_VARIANTS
-    lines = [f"# C-3 补训：{', '.join(names)} × {variant_name(*base)}（多段切分 + P_out Xavier 初始化，Jerry 2026-11-25 定的“少动”修法），"
-             "只训 po_jepa_full。",
-             "# 变体：" + "；".join(f"{v} = --modes {C3_VARIANTS[v][0]} --complement {C3_VARIANTS[v][1]}" for v in names),
-             f"# 对照复用、不重训：no_cons 和 dyadic-zero 的 full 在 {OUT}/c3/{variant_name(*C3_BASE)}-<变体>（C-3 第一批），"
-             f"TF+一致性和 K16 在 {OUT}/c2/{variant_name(*C3_BASE)}（C-2）。",
-             "# 前提：b-v7.1 的 R1、R2（探针、真值）和 L1–L2（长时程测试集）已完成。",
-             f"# ===== C 标定（GPU，{len(names)*len(SCENES)} 条；每个变体每个场景重标 σ_z、λ_t、λ_s）====="]
-    for v in names:
-        for s in SCENES:
-            lines.append(f"python run.py calibrate {ds(s, n)} --updates {updates} {c3_flags(v, base)} --features-root {feats(s, n)} "
-                         f"--device cuda:0 --output {c3_root(v, base)}/calibrate/{s}")
-    lines.append(f"# ===== C2 检查（GPU，{len(names)} 条；每个变体在 {CHECK_SCENE} 上 1 条：依赖、设备、完整梯度、100 步成本）=====")
-    for v in names:
-        lines.append(f"python run.py check {ds(CHECK_SCENE, n)} --updates {updates} {c3_flags(v, base)} "
-                     f"--features-root {feats(CHECK_SCENE, n)} --device cuda:0 --output {c3_root(v, base)}/check")
-    lines.append(f"# ===== D 训练+评测（GPU，{len(names)*len(SCENES)*len(C3X_CONDITIONS)} 条，互不依赖）=====")
-    for v in names:
-        for s in SCENES:
-            for c in C3X_CONDITIONS:
-                lines.append(f"python run.py run {ds(s, n)} --updates {updates} --seed {SEED} --condition {c} {c3_flags(v, base)} "
-                             f"--features-root {feats(s, n)} --device cuda:0 --output {c3_root(v, base)}/{s}/seed{SEED}/{c}")
-    r3, r4 = [], []
-    for v in names:
-        part = readout_lines(c3_root(v, base), f"{c3_root(v, base)}/readout", C3X_CONDITIONS, (SEED,), cross_version=False)
-        split = next(i for i, l in enumerate(part) if l.startswith("# ===== R4"))
-        r3 += part[1:split]; r4 += part[split+1:]
-    lines.append(f"# ===== R3 长时程读出、反事实（GPU，{len(r3)} 条，互不依赖）=====")
-    lines += r3
-    lines.append(f"# ===== R4 模态频率对照（GPU，{len(r4)} 条；只有线性场景、PO-JEPA 条件；探索性）=====")
-    lines += r4
-    lines.append(f"# ===== G9 收缩检查（GPU，{len(names)*len(SCENES)*len(C3X_CONDITIONS)} 条，只评测；tools/shrinkage_check.py，"
-                 "和 C-2、C-3 的 G9 同一口径）=====")
-    for v in names:
-        root = c3_root(v, base)
-        for s in SCENES:
-            for c in C3X_CONDITIONS:
-                lines.append(f"python tools/shrinkage_check.py --job {root}/{s}/seed{SEED}/{c} --probe {OUT}/readout/probe/{s} "
-                             f"--truth {OUT}/readout/truth/{s}.json --features {feats(s, n)} "
-                             f"--output {root}/shrinkage/{s}/seed{SEED}/{c}.json --device cuda:0")
-    lines.append(f"# ===== E 汇总（CPU，{len(names)} 条）：每个变体一张 v7 汇总表（和第一批、C-2 的对照由回传分析做）=====")
-    for v in names:
-        lines.append(f"python tools/summarize_v7.py --results {c3_root(v, base)} --output {c3_root(v, base)}/summary")
-    return lines
-
-
-def c3s_name(cap, floor) -> str:
-    """稳定化变体的目录名后缀，和 summarize_small_validation.variant_label 同一写法：-sn1、-sn1-gf0.05。"""
-    return f"-sn{cap}"+(f"-gf{floor}" if floor != "0" else "")
-
-
-def c3s_lines(cap="1", floor="0", scenes=SCENES, conditions=C3S_CONDITIONS, seeds=(SEED,), reuse_calibration=False):
-    """稳定化补训（Jerry 2026-11-30）：K16c × dyadic-xavier × --spectral-cap <cap>（× --damping-floor <floor>）。
-    结果根 {OUT}/c3/dyadic-xavier-K16c-sn<cap>[-gf<floor>]；标定文件后缀 ~dyadic~K16c~sn<cap>[~gf<floor>]，和不稳定化的分开。
-    标定只用种子 1703、各条件各种子共用；D 段每个 场景 × 种子 × 条件 1 条；有 no_consistency 时加同步数对照。
-    reuse_calibration：加种子用的第二份任务文件，不排 C、C2（沿用同一变体第一份任务文件标好的 λ），其余相同、写进同一个结果根。"""
-    if cap not in C3S_CAPS or floor not in C3S_FLOORS:
-        raise ValueError(f"--spectral-cap 只能是 {C3S_CAPS}，--damping-floor 只能是 {C3S_FLOORS}")
-    if not scenes or not set(scenes) <= set(SCENES) or len(set(scenes)) != len(scenes):
-        raise ValueError(f"--scenes 只能是不重复的 {SCENES}")
-    if not conditions or not set(conditions) <= set(C3S_CONDITIONS) or len(set(conditions)) != len(conditions):
-        raise ValueError(f"--conditions 只能是不重复的 {C3S_CONDITIONS}")
-    if "po_jepa_full" not in conditions:
-        raise ValueError("--conditions 必须含 po_jepa_full（同步数对照和验收都以它为准）")
-    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
-        raise ValueError(f"--seeds 只能是不重复的预登记种子 {SEEDS_V71}")
-    scenes = tuple(s for s in SCENES if s in scenes)
-    conditions = tuple(c for c in C3S_CONDITIONS if c in conditions)
-    seeds = tuple(sorted(seeds))
-    n, updates = C2["n"], C2["updates"]
-    modes, complement = C3_VARIANTS[C3S_VARIANT]
-    flags = (f"{variant_flags(*C3S_BASE)} --modes {modes} --complement {complement} --spectral-cap {cap}"
-             + (f" --damping-floor {floor}" if floor != "0" else ""))
-    root = f"{OUT}/c3/{variant_name(*C3S_BASE)}-{C3S_VARIANT}{c3s_name(cap, floor)}"
-    check_scene = CHECK_SCENE if CHECK_SCENE in scenes else scenes[0]
-    lines = [f"# 稳定化补训：{C3S_VARIANT} × {variant_name(*C3S_BASE)} × F 谱范数上限 {cap}"
-             + (f" × 阻尼下限 {floor}" if floor != "0" else "（不加阻尼下限）") + "；Jerry 2026-11-30 定的主结构，新口径。",
-             f"# 场景 {', '.join(scenes)}；条件 {', '.join(conditions)}；种子 {', '.join(map(str, seeds))}。",
-             "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-             "# 前提：b-v7.1 的 R1、R2（探针、真值）和 L1–L2（长时程测试集）已完成。"]
-    if reuse_calibration:
-        lines.append("# 不排标定和检查：沿用同一变体第一份任务文件（不带 --reuse-calibration 的那份）的 C 段标好的 λ，"
-                     "那份的 C 段跑完之后才能跑这一份；没标定时训练会拒跑。")
-    else:
-        lines.append(f"# ===== C 标定（GPU，{len(scenes)} 条；每个场景重标 σ_z、λ_t、λ_s，各条件各种子共用）=====")
-        for s in scenes:
-            lines.append(f"python run.py calibrate {ds(s, n)} --updates {updates} {flags} --features-root {feats(s, n)} "
-                         f"--device cuda:0 --output {root}/calibrate/{s}")
-        lines += [f"# ===== C2 检查（GPU，1 条；{check_scene}：依赖、设备、完整梯度、100 步成本）=====",
-                  f"python run.py check {ds(check_scene, n)} --updates {updates} {flags} --features-root {feats(check_scene, n)} "
-                  f"--device cuda:0 --output {root}/check"]
-    lines.append(f"# ===== D 训练+评测（GPU，{len(scenes)*len(seeds)*len(conditions)} 条，互不依赖）=====")
-    for s in scenes:
-        for seed in seeds:
-            for c in conditions:
-                lines.append(f"python run.py run {ds(s, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
-                             f"--features-root {feats(s, n)} --device cuda:0 --output {root}/{s}/seed{seed}/{c}")
-    if "po_jepa_no_consistency" in conditions:
-        lines.append(f"# ===== D2 同步数对照（GPU，{len(scenes)*len(seeds)} 条，只评测）：no_consistency 截到 po_jepa_full 实际训练的步数 =====")
-        for s in scenes:
-            for seed in seeds:
-                lines.append(f"python run.py equal-step {ds(s, n)} --updates {updates} --seed {seed} --condition po_jepa_no_consistency "
-                             f"{flags} --training-run {root}/{s}/seed{seed}/po_jepa_no_consistency "
-                             f"--limit-run {root}/{s}/seed{seed}/po_jepa_full --features-root {feats(s, n)} --device cuda:0 "
-                             f"--output {root}/equal-step/{s}/seed{seed}/po_jepa_no_consistency")
-    part = readout_lines(root, f"{root}/readout", conditions, seeds, cross_version=False, scenes=scenes)
-    split = next(i for i, l in enumerate(part) if l.startswith("# ===== R4"))
-    lines += part[:split]
-    if len(part) > split+1:   # 只有排了线性场景（advection_diffusion）才有 R4
-        lines += part[split:]
-    lines.append(f"# ===== G9 收缩检查（GPU，{len(scenes)*len(seeds)*len(conditions)} 条，只评测；tools/shrinkage_check.py，"
-                 "和 C-2、C-3 的 G9 同一口径）=====")
-    for s in scenes:
-        for seed in seeds:
-            for c in conditions:
-                lines.append(f"python tools/shrinkage_check.py --job {root}/{s}/seed{seed}/{c} --probe {OUT}/readout/probe/{s} "
-                             f"--truth {OUT}/readout/truth/{s}.json --features {feats(s, n)} "
-                             f"--output {root}/shrinkage/{s}/seed{seed}/{c}.json --device cuda:0")
-    lines += ["# ===== E 汇总（CPU，1 条）：本变体的 v7 汇总表（和不稳定化的 K16c、C-2 的对照由回传分析做）=====",
-              f"python tools/summarize_v7.py --results {root} --output {root}/summary"]
-    return lines
-
-
-# ---------- 统一补训 c3-supp（INV + STAB + SEG，2026-11-30）----------
-# 批号（统一方案 §4.2、§5）：W = 第一波（单独一份任务文件；2026-11-30 晚起不再用来定上限，是不管结构怎么定都要跑的那一小份）；CO = 第一波两个上限都失败时，等 Jerry 期间先跑的
-# “只开上限”full × 3（单独一份文件，命令和第一批里的逐字相同）；1、2 必跑，第一批先跑“只开上限”和互逆 no_cons 6 条（初判关卡），
-# 再跑 2×2 剩下的 9 条；第三批看第一批结果二选一：3a = 分段真值有竞争力
-# （-st1 加种子、TF + 真值），3b = 明显更差（只在卡空着时跑“只开互逆”）。1、2、3a、3b 的上限按第一波定下的 c 出（--cap c）。
-# BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md` §6；用哪一套等 Jerry 的卡）：
-# WB = 新第一波：限放大结构 BE（互逆 b + ~be）的 full × 3 场景，加“互逆 + 上限 1、不带 BE”的 full × 3 场景作对照（和 W 的上限 1
-# 那 3 条逐字相同），加和结构无关的 TF+一致性 6 条（和 W 的逐字相同）；WBc = 第二波：BE-c（互逆 b + ~bec，β_max = 2）的 full × 3
-# 场景，作“连接看不看内容”的消融。两者都单独一份任务文件。第一波之后各批（1、2、3a、3b）的主结构换成 BE 要等第一波按设计文档
-# §6 的规则判完，另出（这里还是互逆 + 上限 c 的写法）。
-SUPP_BATCHES = ("W", "CO", "WB", "WBc", "1", "2", "3a", "3b")
-SUPP_ALONE = ("W", "CO", "WB", "WBc")   # 各自单独一份任务文件：W = 第一波；CO = 第一波两个上限都失败、等 Jerry 时先跑的“只开上限”3 条；
-                                        # WB、WBc = 限放大结构的第一波、第二波
-SUPP_CAPS = ("1", "0.5")        # 第一波固定有 1，0.5 要 Jerry 同意加跑；其余各批二选一
-SUPP_OUT = f"{OUT}/c3-supp"     # 统一补训的结果根都在这个目录下（各变体一个子目录）
-SUPP_DW_VDP = ("double_well", "van_der_pol")
-SUPP_EXTRA_SEEDS = (1704, 1705)
-# TF 对照沿用 C-2 的变体（dyadic-zero、K=16 截断）：TF 的结构和这几个 PO-JEPA 开关无关，λ 是 C-2 在同一个克隆里标的补跑标定
-# （configs/calibration/addon/<场景>-2000-u10000~dyadic~zeroinit.yaml，不在 git 里）。种子 1703 的 TF-cons 不直接复用 C-2 的检查点：
-# 复用要先过新代码下的等价性核对（统一方案 §5），这里改为在 DW、VdP 上用新代码重训，AD 仍只作参考。
-# INV-fix1（Codex INV1 第 2 条）：每条命令把十个变体开关全部写出来，关着的也写（off、0、none）。run.py 对没写的开关沿用
-# 同名环境变量，省略就可能被机器上残留的 PO_JEPA_* 改成别的变体、写进名不副实的目录；写全后环境变量和参数不同，run.py 在
-# 启动前就报错。TF 对照的结构默认值（K = 16 截断、不保留补空间）也写明。
-SUPP_TF_FLAGS = ("--temporal-partition dyadic --readout-init zero --modes 16 --complement none --time-weight-scale 1 "
-                 "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse off --bounded-expansion off")
-SUPP_INV_ONLY = ("b", "none", False, "off")
-# BE：限放大结构的两个变体（互逆 b，不开谱上限：BE 自带固定上限，两者互斥）
-SUPP_BE = ("b", "none", False, "be")
-SUPP_BEC = ("b", "none", False, "bec")
-
-
-def supp_main(cap, segment=False):
-    """主变体：互逆 b + 上限 cap；segment=True 是同变体加分段真值。变体是 (inverse, cap, segment, bounded)。"""
-    return ("b", cap, segment, "off")
-
-
-def supp_cap_only(cap):
-    """“只开上限不开互逆”。"""
-    return ("off", cap, False, "off")
-
-
-def supp_root(inverse, cap, segment, bounded="off") -> str:
-    """PO-JEPA 补训的结果根：c3-supp/dyadic-<invb | xavier>-K16c[-sn<c>][-be | -bec][-st1]（目录名和
-    summarize_small_validation.variant_label 同一写法；互逆时 P_out 不再是独立的 Xavier 初始化，第二段写 invb）。放在 c3-supp/ 下：
-    “只开上限”的根名和 c3-stab 的 c3/dyadic-xavier-K16c-sn1 相同，同放 c3/ 会和 c3-stab 已经写下的目录（标定、第 0 步的测速）混在一起。"""
-    return (f"{SUPP_OUT}/dyadic-{'inv'+inverse if inverse != 'off' else 'xavier'}-K16c"
-            + (f"-sn{cap}" if cap != "none" else "")+(f"-{bounded}" if bounded != "off" else "")+("-st1" if segment else ""))
-
-
-def supp_flags(inverse, cap, segment, bounded="off") -> str:
-    """同一结果根的 run.py 变体参数，十一个开关全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。互逆时 --readout-init 仍写
-    xavier（默认值，不进变体后缀；P_out 由互逆参数化给出，这个开关不起作用）。"""
-    return ("--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --time-weight-scale 1 "
-            f"--space-weight-scale 1 --spectral-cap {cap} --damping-floor 0 --readout-inverse {inverse} "
-            f"--segment-truth {1 if segment else 0} --bounded-expansion {bounded}")
-
-
-def supp_cells(batch, caps):
-    """一批的 (变体, 条件, 种子, 场景) 列表；变体是 (inverse, cap, segment, bounded) 或 "tf" / "tf-st1"（TF 对照）。
-    caps：第一波是一到两个上限（先 1 后 0.5），其余各批是定下的那一个；WB 是对照的上限 1，WBc 不用。
-    TF 的命令和上限、结构无关，第一波（W、WB）和第二批逐字相同。"""
-    tf = ("tf", "transformer_consistency", (SEED, *SUPP_EXTRA_SEEDS), SUPP_DW_VDP)
-    if batch == "W":     # PO-JEPA 排在前面：run_jobs 按段内顺序（同优先级）派卡，2 卡 × 3 时 6 条 PO-JEPA 先占满
-        return [(supp_main(c), "po_jepa_full", (SEED,), SCENES) for c in caps]+[tf]
-    if batch == "WB":    # BE 排最前，然后是对照（互逆 + 上限 1，和 W 的那 3 条逐字相同），再是 TF
-        return [(SUPP_BE, "po_jepa_full", (SEED,), SCENES), (supp_main("1"), "po_jepa_full", (SEED,), SCENES), tf]
-    if batch == "WBc":
-        return [(SUPP_BEC, "po_jepa_full", (SEED,), SCENES)]
-    (cap,) = caps
-    main, main_st = supp_main(cap), supp_main(cap, True)
-    if batch == "CO":
-        return [(supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES)]
-    if batch == "1":     # 前 9 条是初判关卡那一组（full × 3 是第一波的，会跳过），后 9 条是 2×2 剩下的格；supp_lines 在第 9 条处分段
-        return [(main, "po_jepa_full", (SEED,), SCENES), (supp_cap_only(cap), "po_jepa_full", (SEED,), SCENES),
-                (main, "po_jepa_no_consistency", (SEED,), SCENES), (main, "po_jepa_space_only", (SEED,), SCENES),
-                (main_st, "po_jepa_space_only", (SEED,), SCENES), (main_st, "po_jepa_full", (SEED,), SCENES)]
-    if batch == "2":
-        return [(main, "po_jepa_full", SUPP_EXTRA_SEEDS, SCENES), (main, "po_jepa_no_consistency", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), tf]
-    if batch == "3a":
-        return [(main_st, "po_jepa_full", SUPP_EXTRA_SEEDS, SUPP_DW_VDP), (main_st, "po_jepa_space_only", SUPP_EXTRA_SEEDS, SUPP_DW_VDP),
-                ("tf-st1", "transformer_consistency", (SEED,), SCENES)]
-    return [(SUPP_INV_ONLY, "po_jepa_full", (SEED,), SCENES)]
-
-
-def supp_lines(batches, caps):
-    """统一补训的任务文件（Jerry 2026-11-30；GPU_TASKS.md §8l）。段名带批号前缀（W-C、B1-C、B1-D …、B3a-D）；run_jobs 按段名、
-    序号和命令记完成，带上后一批重新生成同名任务文件时，前面批次已完成的命令会跳过；另一份任务文件里已经跑完的命令
-    （第一波和其余各批重合的那些），run_jobs 看到结果目录已完成也会跳过。
-    标定：每个不带 -st1 的 PO-JEPA 结果根在第一次出现的那一批标一次（3 个场景）并检查一次；-st1 的根不标定，沿用同名不带 -st1
-    根的标定文件（分段真值不进标定文件名），那一份在第一批里已标（第一波标过的互逆根，第一批里会跳过）。TF 两个根用 C-2 克隆里的补跑标定。
-    读出（R3）和收缩检查（G9）只覆盖 P1（第一批互逆 b 的 2×2 四格和 no_cons）的 DW、VdP。"""
-    batches, caps = tuple(batches), tuple(caps)
-    if not batches or not set(batches) <= set(SUPP_BATCHES) or len(set(batches)) != len(batches):
-        raise ValueError(f"--batches 只能是不重复的 {', '.join(SUPP_BATCHES)}")
-    if set(SUPP_ALONE) & set(batches) and len(batches) != 1:
-        raise ValueError("W（第一波）、CO（只开上限 3 条）、WB、WBc（限放大结构的第一、二波）各自单独出一份任务文件，不和其他批号一起写")
-    if batches == ("WBc",):
-        if caps:
-            raise ValueError("WBc（BE-c 的 3 条）不用谱上限：不写 --cap")
-    elif not caps or not set(caps) <= set(SUPP_CAPS) or len(set(caps)) != len(caps):
-        raise ValueError(f"--cap 只能是 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
-    if batches == ("WBc",):
-        pass
-    elif batches == ("WB",):
-        if caps != ("1",):
-            raise ValueError("WB（限放大结构的第一波）的对照是“互逆 + 上限 1、不带 BE”：--cap 1")
-    elif "W" in batches:
-        if "1" not in caps:
-            raise ValueError("第一波必须有上限 1（0.5 是 Jerry 同意加跑的对照）：--cap 1 或 --cap 1,0.5")
-        caps = tuple(sorted(caps, key=SUPP_CAPS.index))       # 先 1 后 0.5：后加 0.5 重新生成时，上限 1 的命令序号不变
-    elif len(caps) != 1:
-        raise ValueError("第一批起只用第一波定下的那一个上限：--cap 1 或 --cap 0.5")
-    if {"3a", "3b"} <= set(batches):
-        raise ValueError("第三批二选一：3a（分段真值有竞争力）和 3b（只开互逆）不能同时出")
-    if {"3a", "3b"} & set(batches) and "1" not in batches:
-        raise ValueError("第三批沿用第一批标的 λ：要出第三批也要带第一批（已经跑完的段 run_jobs 会跳过）")
-    batches = tuple(sorted(batches, key=SUPP_BATCHES.index))
-    n, updates = C2["n"], C2["updates"]
-    if batches == ("W",):
-        lines = [f"# 统一补训第一波：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加 F 谱范数上限 "
-                 f"{' 和 '.join(caps)} 的 po_jepa_full × 3 场景（种子 1703），另加和上限无关的 TF+一致性 6 条。",
-                 "# 不管 Jerry 最后定哪种结构都要跑（采用限放大结构时它们是对照，否则是主结构的第一批）；跑完等 Jerry 给下一步，不自己往下出。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
-    elif batches == ("WB",):
-        lines = [f"# 统一补训第一波（限放大结构版，设计文档 §6）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；读入读出互逆 b 加"
-                 "限放大结构 BE（注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值）的 po_jepa_full × 3 场景，"
-                 "对照是互逆 b 加 F 谱范数上限 1、不带 BE 的 po_jepa_full × 3 场景（种子 1703），另加和结构无关的 TF+一致性 6 条。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。BE 的 stability.json 里 bounded_expansion 一节"
-                 "的 latent_bound_exceeded 是 true 时按命题不该发生，回传时标出来。",
-                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"
-                 "对照和 TF 的命令和第一波 W 的逐字相同，W 跑过的会跳过。"]
-    elif batches == ("WBc",):
-        lines = [f"# 统一补训第二波（限放大结构版，设计文档 §6）：BE-c（打分加有界的内容项，β_max = 2）的 po_jepa_full × 3 场景（种子 1703），"
-                 f"K16c、多段切分、{n} 条 × {updates} 步、读入读出互逆 b、不开谱上限；作“连接看不看内容”的消融。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成。"]
-    elif batches == ("CO",):
-        lines = [f"# 统一补训：第一波两个上限都失败、等 Jerry 期间先跑的“只开上限不开互逆”po_jepa_full × 3 场景（上限 {caps[0]}，种子 1703）；"
-                 f"K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0。命令和第一批里的逐字相同，之后出第一批时会跳过。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。",
-                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成。"]
-    else:
-        lines = [f"# 统一补训（第 {'、'.join(batches)} 批，上限 {caps[0]}）：K16c、多段切分、{n} 条 × {updates} 步、阻尼下限 0；"
-                 f"Jerry 2026-11-30 定的方案一（读入读出互逆 b）加最小稳定化（F 谱范数上限 {caps[0]}，按第一波定下）；"
-                 "分段真值监督（-st1）是待测的开关，不进主方法。",
-                 "# 遇到 gradients ... non-finite 就是模型发散，不用查硬件：记下步数，其他任务照跑。和第一波重合的命令（结果已完成）会跳过。",
-                 "# 前提：b-v7.1 的 R1、R2（探针、真值）已完成；第一波已跑完；第二、三批的 TF 要在跑过 C-2 的克隆里跑（用 C-2 的 dyadic-zero 补跑标定）。"]
-    calibrated = set()
-    def root_of(variant):
-        return f"{SUPP_OUT}/dyadic-zero-tf"+("-st1" if variant == "tf-st1" else "") if isinstance(variant, str) else supp_root(*variant)
-    def flags_of(variant):
-        return SUPP_TF_FLAGS+(" --segment-truth 1" if variant == "tf-st1" else " --segment-truth 0") if isinstance(variant, str) else supp_flags(*variant)
-    for batch in batches:
-        part = batch if batch in SUPP_ALONE else f"B{batch}"
-        cells = supp_cells(batch, caps)
-        bases = list(dict.fromkeys((v[0], v[1], False, v[3]) for v, *_ in cells if not isinstance(v, str)))
-        bases = [v for v in bases if v not in calibrated and not (caps and v == supp_main(caps[0]) and batch not in ("W", "WB", "1"))]
-        if bases:
-            lines.append(f"# ===== {part}-C 标定和检查（GPU，{len(bases)*(len(SCENES)+1)} 条；{len(bases)} 个变体 × 3 场景重标 σ_z、λ_t、λ_s，"
-                         "各条件各种子共用，同名 -st1 根也用它）=====")
-            for v in bases:
-                for sc in SCENES:
-                    lines.append(f"python run.py calibrate {ds(sc, n)} --updates {updates} {supp_flags(*v)} --features-root {feats(sc, n)} "
-                                 f"--device cuda:0 --output {supp_root(*v)}/calibrate/{sc}")
-                lines.append(f"python run.py check {ds(CHECK_SCENE, n)} --updates {updates} {supp_flags(*v)} "
-                             f"--features-root {feats(CHECK_SCENE, n)} --device cuda:0 --output {supp_root(*v)}/check")
-                calibrated.add(v)
-        jobs = [(v, c, seed, sc) for v, c, seeds, scenes in cells for sc in scenes for seed in seeds]
-        def run_line(v, c, seed, sc):
-            return (f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags_of(v)} "
-                    f"--features-root {feats(sc, n)} --device cuda:0 --output {root_of(v)}/{sc}/seed{seed}/{c}")
-        gate = 9 if batch == "1" else len(jobs)     # 第一批：前 9 条（含第一波已跑的 full × 3）一段，跑完先回传、初判互逆留不留
-        if batch == "1":
-            lines.append(f"# ===== {part}-D 训练+评测（GPU，{gate} 条，互不依赖）：初判关卡那一组 = 互逆 full × 3（第一波已跑，跳过）、"
-                         "只开上限 full × 3、互逆 no_cons × 3；这一段和后面的 D2、G 跑完后先回传状态表和 summary-B1-gate =====")
-        else:
-            lines.append(f"# ===== {part}-D 训练+评测（GPU，{len(jobs)} 条，互不依赖）=====")
-        lines += [run_line(*job) for job in jobs[:gate]]
-        trained = {(v, c, seed, sc) for v, c, seed, sc in jobs}
-        pairs = [(v, seed, sc) for v, c, seed, sc in jobs if c == "po_jepa_no_consistency" and (v, "po_jepa_full", seed, sc) in trained]
-        if pairs:
-            lines.append(f"# ===== {part}-D2 同步数对照（GPU，{len(pairs)} 条，只评测）：no_consistency 截到 po_jepa_full 实际训练的步数 =====")
-            for v, seed, sc in pairs:
-                root = root_of(v)
-                lines.append(f"python run.py equal-step {ds(sc, n)} --updates {updates} --seed {seed} --condition po_jepa_no_consistency "
-                             f"{flags_of(v)} --training-run {root}/{sc}/seed{seed}/po_jepa_no_consistency "
-                             f"--limit-run {root}/{sc}/seed{seed}/po_jepa_full --features-root {feats(sc, n)} --device cuda:0 "
-                             f"--output {root}/equal-step/{sc}/seed{seed}/po_jepa_no_consistency")
-        if batch == "1":
-            gate_roots = list(dict.fromkeys(root_of(v) for v, *_ in jobs[:gate]))
-            lines.append(f"# ===== {part}-G 初判关卡的汇总（CPU，{len(gate_roots)} 条）：互逆根和只开上限根各出一份 summary-B1-gate，"
-                         "回传后由 Jerry 决定互逆条目还跑不跑（统一方案 §5）=====")
-            lines += [f"python tools/summarize_v7.py --results {r} --output {r}/summary-{part}-gate" for r in gate_roots]
-            lines.append(f"# ===== {part}-D3 训练+评测（GPU，{len(jobs)-gate} 条，互不依赖）：2×2 剩下的格 = 互逆 space_only、"
-                         "space_only + 分段真值、full + 分段真值 =====")
-            lines += [run_line(*job) for job in jobs[gate:]]
-        p1 = (supp_main(caps[0]), supp_main(caps[0], True)) if caps else ()
-        read = [(v, c, seed, sc) for v, c, seed, sc in jobs if batch == "1" and v in p1 and sc in SUPP_DW_VDP]
-        if read:   # 读出和收缩检查只覆盖 P1 的 DW、VdP（统一方案 §5）
-            lines.append(f"# ===== {part}-R3 长时程读出、反事实（GPU，{2*len(read)} 条，互不依赖）=====")
-            for v, c, seed, sc in read:
-                root = root_of(v)
-                common = f"--job {root}/{sc}/seed{seed}/{c} --probe {OUT}/readout/probe/{sc} --truth {OUT}/readout/truth/{sc}.json"
-                lines.append(f"python tools/state_readout.py rollout {common} --features {long_feats(sc)} --horizon {LONG_HORIZON} "
-                             f"--output {root}/readout/rollout/{sc}/seed{seed}/{c}.json --device cuda:0")
-                lines.append(f"python tools/state_readout.py counterfactual {common} --features {feats(sc, n)} "
-                             f"--output {root}/readout/counterfactual/{sc}/seed{seed}/{c}.json --device cuda:0")
-            lines.append(f"# ===== {part}-G9 收缩检查（GPU，{len(read)} 条，只评测；tools/shrinkage_check.py，和 C-2、C-3 的 G9 同一口径）=====")
-            for v, c, seed, sc in read:
-                root = root_of(v)
-                lines.append(f"python tools/shrinkage_check.py --job {root}/{sc}/seed{seed}/{c} --probe {OUT}/readout/probe/{sc} "
-                             f"--truth {OUT}/readout/truth/{sc}.json --features {feats(sc, n)} "
-                             f"--output {root}/shrinkage/{sc}/seed{seed}/{c}.json --device cuda:0")
-        roots = list(dict.fromkeys(root_of(v) for v, *_ in cells))
-        lines.append(f"# ===== {part}-E 汇总（CPU，{len(roots)} 条）：本批涉及的结果根各重出一份 v7 汇总表（各根之间、和 C-2/C-3 的对照由回传分析做）=====")
-        lines += [f"python tools/summarize_v7.py --results {r} --output {r}/summary-{part}" for r in roots]
-    return lines
 
 
 # ---------- 规模阶梯（2026-12-04，SCALE；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md）----------
@@ -736,7 +70,9 @@ def supp_lines(batches, caps):
 # Jerry 12-04 14:27 卡上定：100 万 / 300 万 / 1000 万 / 3000 万 × {我们 full、同规模 TF} × 场景（先 VdP、DW，AD 后补）× 1 种子，
 # 微批 32、2 万步（--updates 20000），用导师和机哥的卡。档位的宽度和 TF 形状在 configs/train/scale.yaml。
 # 同规模 TF 是 matched_transformer（预登记规则选的普通 TF，不带一致性项，不要补跑标定），和 po_jepa_full 同一个变体、同一个结果根，
-# summarize_v7 直接出两者的配对比较。每条命令把十一个变体开关和 --scale 全部写出（关着的也写，见 SUPP_TF_FLAGS 上的说明）。
+# summarize_v7 直接出两者的配对比较。每条命令把十一个变体开关和 --scale 全部写出，关着的也写（off、0、none；INV-fix1，Codex INV1
+# 第 2 条）：run.py 对没写的开关沿用同名环境变量，省略就可能被机器上残留的 PO_JEPA_* 改成别的变体、写进名不副实的目录；
+# 写全后环境变量和参数不同，run.py 在启动前就报错。
 SCALE_TIERS = ("1m", "3m", "10m", "30m")
 SCALE_SCENES = ("van_der_pol", "double_well")
 SCALE_CONDITIONS = ("po_jepa_full", "matched_transformer")
@@ -1302,17 +638,22 @@ def scale_identity_lines(tiers, scenes, seeds=(SEED,)):
 # 主实验缓存每条 33 帧（tick 0–32），不用重编码。全部用 v7load 读检查点（--cross-version 的读法），和各任务自己的正式评测逐条核等价。
 BH_OUT = f"{OUT}/beyond-horizon"
 BH_AC = "../../checkpoints/vjepa2-ac-vitg.pt"
+BH_N = 2000                                  # 读的都是 2000 条的检查点（C-2、c3-supp、v7.1）
+# c3-supp WB 的结果根（BE、互逆 + 谱上限 1）和 TF + 一致性的根；TF 在 DW、VdP 上各 3 个种子
+BH_SUPP_ROOTS = (("c3-supp-be", f"{OUT}/c3-supp/dyadic-invb-K16c-be"), ("c3-supp-sn1", f"{OUT}/c3-supp/dyadic-invb-K16c-sn1"))
+BH_TF_ROOT = f"{OUT}/c3-supp/dyadic-zero-tf"
+BH_DW_VDP = ("double_well", "van_der_pol")
 
 
 def beyond_cells():
-    """(段, 标签, 任务目录, 场景, 种子, 条件, 走法, 划分)。段：BH-1 主比较（c3-supp WB 的 12 条），BH-2 AC-small 和参照，BH-3 官方 AC。"""
+    """(段, 标签, 任务目录, 场景, 种子, 条件, 走法, 划分)。段：BH-1 主比较（c3-supp WB 的 12 条），BH-2 AC-small 和参照，BH-3 官方 AC。
+    CLEAN：c3-supp 阶段已删，这里按它当时的写法把目录名写死（BH_SUPP_ROOTS、BH_TF_ROOT），生成的任务行和 45f3df5 逐字相同。"""
     po = "unit,direct"
     cells = []
-    for label, variant in (("c3-supp-be", SUPP_BE), ("c3-supp-sn1", supp_main("1"))):
-        cells += [("BH-1", label, f"{supp_root(*variant)}/{sc}/seed{SEED}/po_jepa_full", sc, SEED, "po_jepa_full", po, "test")
-                  for sc in SCENES]
-    cells += [("BH-1", "c3-supp-tf", f"{SUPP_OUT}/dyadic-zero-tf/{sc}/seed{seed}/transformer_consistency", sc, seed,
-               "transformer_consistency", "unit,direct", "validation,test") for sc in SUPP_DW_VDP for seed in (SEED, *SUPP_EXTRA_SEEDS)]
+    for label, root in BH_SUPP_ROOTS:
+        cells += [("BH-1", label, f"{root}/{sc}/seed{SEED}/po_jepa_full", sc, SEED, "po_jepa_full", po, "test") for sc in SCENES]
+    cells += [("BH-1", "c3-supp-tf", f"{BH_TF_ROOT}/{sc}/seed{seed}/transformer_consistency", sc, seed,
+               "transformer_consistency", "unit,direct", "validation,test") for sc in BH_DW_VDP for seed in SEEDS_V71]
     cells += [("BH-2", "v7.1", f"{RESULTS_V71}/{sc}/seed{seed}/vjepa2_ac_small", sc, seed, "vjepa2_ac_small", "direct,window8",
                "validation,test") for sc in SCENES for seed in SEEDS_V71]
     cells += [("BH-2", "c2-dyadic-zero", f"{OUT}/c2/dyadic-zero/{sc}/seed{SEED}/identity", sc, SEED, "identity", "direct", "test")
@@ -1325,7 +666,7 @@ def beyond_cells():
 
 
 def beyond_lines():
-    n = C2["n"]
+    n = BH_N
     cells = beyond_cells()
     count = lambda part: sum(c[0] == part for c in cells)
     titles = dict(BH1=f"BH-1 主比较（GPU，{count('BH-1')} 条）：补训 WB 的 BE × 3、互逆 + 上限 1 × 3、TF + 一致性 6 条",
@@ -1346,147 +687,64 @@ def beyond_lines():
     return lines
 
 
-def job_lines(stage, *, v6_features="", partition=None, init=None, shards=4, batch=None, spectral_cap=None, damping_floor=None,
-              scenes=None, conditions=None, seeds=None, reuse_calibration=False, supp_batches=None, supp_caps=None, scales=None,
-              betas=None, method=None, responses=None):
+def job_lines(stage, *, scenes=None, seeds=None, scales=None, betas=None, method=None, responses=None):
     if stage != "scale-method" and method is not None:
         raise ValueError("--method 只用于 --stage scale-method")
     if stage != "scale-action-response" and responses is not None:
         raise ValueError("--responses 只用于 --stage scale-action-response")
-    if stage == "scale-method":
-        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-method 只收而且必须给 --scales、--method，另可给 --scenes、--seeds")
-        return scale_method_lines(scales, scenes or SCALE_METHOD["scenes"], seeds or (SEED,), method)
-    if stage == "scale-action-response":
-        # B1：只收而且必须给 --scales，另可给 --scenes、--seeds、--responses
-        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-action-response 只收而且必须给 --scales，另可给 --scenes、--seeds、--responses")
-        return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds or (SEED,), responses)
-    if stage == "scale-split":
-        # SPLIT：只收 --scales、--scenes、--seeds
-        if scales is None or conditions is not None or reuse_calibration or v6_features or betas is not None or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-split 只收而且必须给 --scales，另可给 --scenes、--seeds")
-        return scale_split_lines(scales, scenes or SCALE_SPLIT["scenes"], seeds or (SEED,))
-    if (stage in ("scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-lr")) != (scales is not None):
-        raise ValueError("--scales 只用于 --stage scale-ladder、scale-data、scale-painter-only、scale-identity、scale-segment-truth、scale-lr，而且这六个阶段必须给"
-                         "（scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr：1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
     if stage != "scale-segment-truth" and betas is not None:
         raise ValueError("--betas 只用于 --stage scale-segment-truth")
-    if stage == "scale-segment-truth":
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-segment-truth 只收 --scales、--scenes、--seeds、--betas")
-        return scale_segment_truth_lines(scales, scenes or SCALE_SEGMENT_TRUTH["scenes"], seeds or (SEED,), betas)
-    if stage == "scale-painter-only":
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-painter-only 只收 --scales、--scenes、--seeds")
-        return scale_painter_only_lines(scales, scenes or SCALE_PAINTER_ONLY["scenes"], seeds or (SEED,))
-    if stage == "scale-lr":
-        # LRDIV：只收 --scales、--scenes、--seeds（除数固定 3，运行包 §1b）
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-lr 只收 --scales、--scenes、--seeds")
-        return scale_lr_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
-    if stage == "scale-identity":
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-identity 只收 --scales、--scenes、--seeds")
-        return scale_identity_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
-    if stage == "scale-data":
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-data 只收 --scales、--scenes、--seeds")
-        return scale_data_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
-    if stage == "scale-ladder":
-        if conditions is not None or reuse_calibration or v6_features or any(
-                v is not None for v in (spectral_cap, damping_floor, partition, init, batch, supp_batches, supp_caps)):
-            raise ValueError("--stage scale-ladder 只收 --scales、--scenes、--seeds")
-        return scale_lines(scales, scenes or SCALE_SCENES, seeds or (SEED,))
-    if stage != "c1" and v6_features:
-        raise ValueError("--v6-features 只用于 --stage c1（只有 C-1 的 double_well 是 200 条）")
-    if stage != "c2" and (partition or init):
-        raise ValueError("--temporal-partition / --readout-init 只用于 --stage c2（C-1 四个变体都排；C-3 固定用 C-2 定下的 dyadic-zero，"
-                         "c3-xavier、c3-stab 固定用 dyadic-xavier）")
-    if (stage == "c3") != (batch is not None):
-        raise ValueError("--batch 只用于 --stage c3，而且 c3 必须给（1 = K16c、Kfull；2 = K32c、K64c）")
-    if stage != "c3-stab" and (reuse_calibration or any(value is not None for value in (spectral_cap, damping_floor, scenes, conditions, seeds))):
-        raise ValueError("--spectral-cap / --damping-floor / --scenes / --conditions / --seeds / --reuse-calibration 只用于 --stage c3-stab")
-    if stage != "c3-supp" and (supp_batches is not None or supp_caps is not None):
-        raise ValueError("--batches / --cap 只用于 --stage c3-supp")
     if stage == "beyond-horizon":
+        if any(v is not None for v in (scenes, seeds, scales)):
+            raise ValueError("--stage beyond-horizon 不收别的参数")
         return beyond_lines()
-    if stage == "c3-supp":
-        if supp_batches is None or (supp_caps is None and tuple(supp_batches) != ("WBc",)):
-            raise ValueError("--stage c3-supp 要写 --batches 和 --cap（先出第一波 --batches W --cap 1，定下上限后再出其余各批，GPU_TASKS.md §8l；"
-                             "限放大结构版：--batches WB --cap 1，第二波 --batches WBc 不写 --cap）")
-        return supp_lines(supp_batches, supp_caps or ())
-    if stage == "c3-stab":
-        return c3s_lines(spectral_cap or "1", damping_floor or "0", scenes or SCENES, conditions or C3S_CONDITIONS, seeds or (SEED,),
-                         reuse_calibration)
-    if stage == "c3-xavier":
-        return c3x_lines()
-    if stage == "c3":
-        if batch not in C3_BATCHES:
-            raise ValueError(f"--batch 只能是 {sorted(C3_BATCHES)}")
-        return c3_lines(batch)
-    if stage == "b-v7.1":
-        return b_lines(shards)
-    if stage == "c1":
-        if not v6_features:
-            raise ValueError(V6_REQUIRED)
-        if not Path(v6_features).is_absolute():
-            raise ValueError(f"--v6-features 要写绝对路径（和 v7 试跑用的相同），不是 {v6_features}")
-        return c1_lines(v6_features)
-    if partition not in PARTITIONS or init not in INITS:
-        raise ValueError("--stage c2 要显式给 --temporal-partition 和 --readout-init（C-1 汇总推荐的变体，或 Jerry 指定的）")
-    return c2_lines(partition, init)
+    if scales is None:
+        raise ValueError(f"--stage {stage} 必须给 --scales（1m、3m、10m、30m 里的一个或几个；scale-data：30m）")
+    seeds = seeds or (SEED,)
+    if stage == "scale-method":
+        return scale_method_lines(scales, scenes or SCALE_METHOD["scenes"], seeds, method)
+    if stage == "scale-action-response":
+        return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds, responses)
+    if stage == "scale-split":
+        return scale_split_lines(scales, scenes or SCALE_SPLIT["scenes"], seeds)
+    if stage == "scale-segment-truth":
+        return scale_segment_truth_lines(scales, scenes or SCALE_SEGMENT_TRUTH["scenes"], seeds, betas)
+    if stage == "scale-painter-only":
+        return scale_painter_only_lines(scales, scenes or SCALE_PAINTER_ONLY["scenes"], seeds)
+    if stage == "scale-lr":
+        return scale_lr_lines(scales, scenes or SCALE_SCENES, seeds)
+    if stage == "scale-identity":
+        return scale_identity_lines(scales, scenes or SCALE_SCENES, seeds)
+    if stage == "scale-data":
+        return scale_data_lines(scales, scenes or SCALE_SCENES, seeds)
+    if stage == "scale-ladder":
+        return scale_lines(scales, scenes or SCALE_SCENES, seeds)
+    raise ValueError(f"没有阶段 {stage}")
+
+
+STAGES = ("beyond-horizon", "scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
+          "scale-action-response", "scale-lr", "scale-split")
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", choices=("b-v7.1", "c1", "c2", "c3", "c3-xavier", "c3-stab", "c3-supp", "beyond-horizon", "scale-ladder",
-                                        "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
-                                        "scale-action-response", "scale-lr", "scale-split"), required=True)
+    p.add_argument("--stage", choices=STAGES, required=True)
     p.add_argument("--method", choices=tuple(SCALE_METHOD["methods"]), help="scale-method 必须给：打开哪一个方法开关（docs/segments/METHOD.md）")
     p.add_argument("--responses", help="scale-action-response：逗号分隔的臂，on（动作响应通道 B1）、noprop（去掉传播算子的对照），"
                                        f"默认 {','.join(SCALE_ACTION_RESPONSE['responses'])}")
-    p.add_argument("--scales", help=f"scale-ladder、scale-painter-only、scale-identity、scale-segment-truth、scale-lr、scale-split 必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
+    p.add_argument("--scales", help=f"scale-* 各阶段必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
                                     f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
                                    "（小档试权重；最终候选档位写 1）")
-    p.add_argument("--batches", help="c3-supp 必须给：W（第一波）、CO（只开上限 3 条）、WB（限放大结构的第一波）或 WBc（BE-c 的第二波），各自单独一份文件；或逗号分隔的 1、2、3a、3b（第三批二选一，要带第一批：它用第一批的标定）")
-    p.add_argument("--cap", help="c3-supp 必须给（WBc 除外）：F 的谱范数上限。第一波写 1 或 1,0.5；WB 写 1（对照的上限）；其余各批写第一波定下的 1 或 0.5")
-    p.add_argument("--v6-features", default="", help="c1 必须给：v7 试跑用的 v6 double_well-200 特征目录（绝对路径）")
-    p.add_argument("--temporal-partition", choices=PARTITIONS, help="c2 必须给：C-1 定下的时间一致性切分")
-    p.add_argument("--readout-init", choices=INITS, help="c2 必须给：C-1 定下的 P_out 初始化")
-    p.add_argument("--shards", type=int, default=4, help="b-v7.1：长时程测试集的编码切成几片（每片一张卡）")
-    p.add_argument("--batch", type=int, choices=sorted(C3_BATCHES), help="c3 必须给：1 = K16c、Kfull（各 full + no_cons），2 = K32c、K64c（只 full）")
-    p.add_argument("--spectral-cap", choices=C3S_CAPS, help="c3-stab：F 的谱范数上限（默认 1）")
-    p.add_argument("--damping-floor", choices=C3S_FLOORS, help="c3-stab：阻尼下限（默认 0 = 不加）")
-    p.add_argument("--scenes", help=f"c3-stab、scale-ladder、scale-data、scale-identity：逗号分隔的场景，默认 {','.join(SCENES)}（scale-ladder 默认 {','.join(SCALE_SCENES)}）")
-    p.add_argument("--conditions", help=f"c3-stab：逗号分隔的条件，默认 {','.join(C3S_CONDITIONS)}（必须含 po_jepa_full）")
-    p.add_argument("--seeds", help=f"c3-stab、scale-ladder、scale-data、scale-identity：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
-    p.add_argument("--reuse-calibration", action="store_true",
-                   help="c3-stab：加种子的第二份任务文件，不排标定和检查（沿用同一变体第一份任务文件的标定）")
+    p.add_argument("--scenes", help=f"scale-* 各阶段：逗号分隔的场景，默认 {','.join(SCALE_SCENES)}（scale-ladder 可加 advection_diffusion）")
+    p.add_argument("--seeds", help=f"scale-* 各阶段：逗号分隔的种子，默认 {SEED}（可选 {','.join(map(str, SEEDS_V71))}）")
     a = p.parse_args(argv)
     try:
         split = lambda text: None if text is None else tuple(x for x in text.split(",") if x)
         if a.seeds is not None and not all(x.isdigit() for x in split(a.seeds)):
             raise ValueError("--seeds 要写逗号分隔的整数")
-        if a.batches is not None and not all(x in SUPP_BATCHES for x in split(a.batches)):
-            raise ValueError(f"--batches 要写逗号分隔的批号（{', '.join(SUPP_BATCHES)}）")
-        if a.cap is not None and not all(x in SUPP_CAPS for x in split(a.cap)):
-            raise ValueError(f"--cap 要写 {' 或 '.join(SUPP_CAPS)}（第一波可以写 1,0.5）")
-        lines = job_lines(a.stage, v6_features=a.v6_features, partition=a.temporal_partition, init=a.readout_init, shards=a.shards,
-                          batch=a.batch, spectral_cap=a.spectral_cap, damping_floor=a.damping_floor, scenes=split(a.scenes),
-                          conditions=split(a.conditions), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
-                          reuse_calibration=a.reuse_calibration,
-                          supp_batches=None if a.batches is None else split(a.batches), supp_caps=split(a.cap), scales=split(a.scales),
-                          betas=split(a.betas), method=a.method, responses=split(a.responses))
+        lines = job_lines(a.stage, scenes=split(a.scenes), seeds=None if a.seeds is None else tuple(int(x) for x in split(a.seeds)),
+                          scales=split(a.scales), betas=split(a.betas), method=a.method, responses=split(a.responses))
     except ValueError as error:
         p.error(str(error))
     sys.stdout.write("\n".join(lines)+"\n")

@@ -18,7 +18,7 @@ d is comparison.jepa_distance(prediction, z*_t).per_sample (the formal evaluatio
 The unit chain runs once over the 32-cycle window and is read at every t (prefixes); a prefix equals the same rollout on
 the t-cycle window (tests check this bit for bit).
 
-Which routes a job gets (task table, tools/make_small_validation_jobs.py --stage c3-supp-beyond):
+Which routes a job gets (task table, tools/make_small_validation_jobs.py --stage beyond-horizon):
 - PO-JEPA: stepwise is the method being compared; direct is computed alongside on the test split as a side result.
 - Transformer + consistency (our own matched baseline, no "native" usage of its own): both routes, on validation and
   test; tools/summarize_beyond_horizon.py picks its better route per T on validation and reports it on test

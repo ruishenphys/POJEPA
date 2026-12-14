@@ -628,7 +628,7 @@ def test_scale_data_reuse_names_every_seed():
 
 @pytest.mark.parametrize("argv", [dict(stage="scale-data", scales=("10m",), scenes=None),
                                   dict(stage="scale-data", scales=("30m",), scenes=("advection_diffusion",)),
-                                  dict(stage="scale-data", scales=("30m",), scenes=None, conditions=("po_jepa_full",)),
+                                  dict(stage="scale-data", scales=("30m",), scenes=None, method="painterstop"),
                                   dict(stage="scale-data", scales=None, scenes=None)])
 def test_scale_data_refuses(argv):
     with pytest.raises(ValueError):

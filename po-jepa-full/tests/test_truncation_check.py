@@ -200,7 +200,7 @@ def test_project_refuses_mismatched_or_non_po_spectrum_job(caches, real, env, tm
     tf_job, po_job = _job(tmp_path/"tf", "transformer_consistency"), _job(tmp_path/"po", "po_jepa_full")
     path = po_job/"run"/"job"/"job.json"
     record = json.loads(path.read_text())
-    path.write_text(json.dumps(dict(record, variant=dict(temporal_partition="dyadic", readout_init="zero"))))
+    path.write_text(json.dumps(dict(record, variant=dict(temporal_partition="dyadic", readout_init="xavier", readout_inverse="b"))))
     models = {str((tf_job/"run"/"job").resolve()): Leak(), str((po_job/"run"/"job").resolve()): po}
     monkeypatch.setattr(v7jobs, "load_for_evaluation", _loader(models, loss))
     args = ["project", "--job", str(tf_job), "--features", str(base), "--device", "cpu", "--grids", "8",

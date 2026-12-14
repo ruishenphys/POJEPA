@@ -23,8 +23,8 @@ from test_s28b_dyadic_zero_init import make_controls
 
 
 def models():
-    """BE 两种连接（带互逆 b 和画图部分，正式结构）和旧的谱范数上限结构（互逆 b、上限 0.5）。"""
-    return dict(position=make("position"), content=make("content"), cap=perturb(make_model("b", cap=.5)))
+    """BE 两种连接（带互逆 b 和画图部分，正式结构）和不带 BE 的互逆 b（谱范数上限 STAB 已删，CLEAN 2026-12-14）。"""
+    return dict(position=make("position"), content=make("content"), invb=perturb(make_model("b")))
 
 
 def no_reuse(monkeypatch):
@@ -49,7 +49,7 @@ def labelled(condition):
 
 # ---------- 1. 复用：前向逐位相同，每次更新只算一次 ----------
 
-@pytest.mark.parametrize("name", ["position", "content", "cap"])
+@pytest.mark.parametrize("name", ["position", "content", "invb"])
 def test_forward_is_bitwise_identical_and_decompositions_run_once(name):
     model = models()[name]
     z, controls, tau = make_z(2), make_controls([2., 4.]), durations(2., 4.)
@@ -60,8 +60,9 @@ def test_forward_is_bitwise_identical_and_decompositions_run_once(name):
     for a, b in zip(fresh, shared):
         assert torch.equal(a, b)
     expected = {"signed_basis": 1, "inverse_projection": 2}
-    expected["stabilized_weights" if name == "cap" else "bounded_weights"] = 1
-    # 互逆 b 不带画图部分（cap）时是 (A,s,None)、(A,s,G) 两种取法；带画图部分时 G 不建，是 (A,s,None) 和 U 的 (A,None,None)
+    if name != "invb":
+        expected["bounded_weights"] = 1
+    # 互逆 b 不带画图部分（invb）时是 (A,s,None)、(A,s,G) 两种取法；带画图部分时 G 不建，是 (A,s,None) 和 U 的 (A,None,None)
     assert update_cache.COMPUTED == expected
 
 
@@ -115,9 +116,11 @@ def assert_close_steps(a, b):
         assert (ga[n]-gb[n]).abs().max().item() <= max(1e-4*scale, 1e-6*overall), n
 
 
-@pytest.mark.parametrize("name", ["position", "content", "cap"])
+@pytest.mark.parametrize("name", ["position", "content", "invb"])
 @pytest.mark.parametrize("partition", ["dyadic", "bisection"])
-def test_reuse_changes_gradients_only_by_rounding(name, partition, monkeypatch):
+def test_reuse_changes_gradients_only_by_rounding(name, partition, monkeypatch, one_thread):
+    # 单线程：不带 BE 的互逆 b（invb）初值没有放大上限，多线程反传归约顺序不定带来的噪声在 CPU 负载下能到容差的 2 倍；
+    # 单线程时复用和不复用的梯度差只有容差的千分之一量级（CLEAN 2026-12-14 实测）
     model, batch, loss_config = models()[name], make_batch([1., 2., 4., 8.]), config(partition, grad_clip_norm=1.)
     reused = step(model, batch, loss_config, "full")
     no_reuse(monkeypatch)
