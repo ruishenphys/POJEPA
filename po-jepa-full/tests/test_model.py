@@ -743,9 +743,9 @@ def test_d12_noncontiguous_raw_and_current_coefficients_are_preserved():
 def test_d12_production_signatures_accept_only_known_start_controls_and_grid():
     """API不接target/真实中间观察/隐藏物理状态/query复用开关或预测callback。"""
     expected = {
-        "prepare_query": ("self", "raw_z", "grid"),
+        "prepare_query": ("self", "raw_z", "grid", "operator"),
         "integrate_internal_continuation": ("self", "query", "current_coefficients", "controls", "duration", "response"),
-        "_predict_raw_with_trace": ("self", "raw_z", "controls", "duration", "grid", "collect_trace"),
+        "_predict_raw_with_trace": ("self", "raw_z", "controls", "duration", "grid", "collect_trace", "operator"),
     }
     for name, names in expected.items():
         signature = inspect.signature(getattr(api().POJEPA, name))
@@ -757,6 +757,10 @@ def test_d12_production_signatures_accept_only_known_start_controls_and_grid():
     # B1：response 是动力学自己积出来的响应态 S（续算时由调用方带着走），不是目标或真实观察；只收关键字、默认不给
     response_argument = inspect.signature(api().POJEPA.integrate_internal_continuation).parameters["response"]
     assert response_argument.kind is inspect.Parameter.KEYWORD_ONLY and response_argument.default is None
+    # LF：operator 是从观测建好、沿预测携带的算子（谱、网格），不是目标或真实中间观察；只收关键字、默认不给，关时给了就拒绝
+    for name in ("prepare_query", "_predict_raw_with_trace"):
+        operator_argument = inspect.signature(getattr(api().POJEPA, name)).parameters["operator"]
+        assert operator_argument.kind is inspect.Parameter.KEYWORD_ONLY and operator_argument.default is None
 
 
 @pytest.mark.parametrize("component", ["spectrum", "dynamics", "integrator"])
@@ -904,7 +908,7 @@ def test_e01_public_entries_execute_the_shared_kernel_once(monkeypatch):
     plain = model(raw, controls, duration, grid)
     traced = model.trace_forward(raw, controls, duration, grid)
     assert len(calls) == 2
-    assert calls[0][1] == {"collect_trace": False} and calls[1][1] == {"collect_trace": True}
+    assert calls[0][1] == {"collect_trace": False, "operator": None} and calls[1][1] == {"collect_trace": True, "operator": None}
     assert isinstance(plain, torch.Tensor) and isinstance(traced, api().PredictionTrace)
     assert plain is calls[0][2].raw_prediction and traced is calls[1][2]
     assert calls[0][2].integration.steps == () and traced.integration.steps
@@ -918,9 +922,12 @@ def test_e01_public_signatures_and_complete_reference_sentinel_rejection():
 
     for entry, result in (("forward", "Tensor"), ("trace_forward", "PredictionTrace")):
         signature = inspect.signature(getattr(api().POJEPA, entry))
-        assert tuple(signature.parameters) == ("self", "raw_z", "controls", "duration", "grid")
+        # LF：最后多一个只收关键字的 operator（默认 None，携带的算子；关时给了就拒绝）
+        assert tuple(signature.parameters) == ("self", "raw_z", "controls", "duration", "grid", "operator")
         assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and p.default is inspect.Parameter.empty
-                   for p in signature.parameters.values())
+                   for p in list(signature.parameters.values())[:-1])
+        operator_argument = signature.parameters["operator"]
+        assert operator_argument.kind is inspect.Parameter.KEYWORD_ONLY and operator_argument.default is None
         assert signature.return_annotation == result
         for component in ("spectrum", "dynamics", "integrator"):
             model = d12_model()

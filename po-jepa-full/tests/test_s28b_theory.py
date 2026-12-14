@@ -3,8 +3,8 @@
 已有、这里不重复的：命题 4.1 的闭式 e^{Aτ}、‖e^{Aτ}‖₂ = e^{−γτ} ≤ 1、半群 e^{A(τ+σ)} = e^{Aσ}e^{Aτ}
 （test_dynamics.py::test_damped_rotation_matches_matrix_exp_and_fixed_semigroup、
 ::test_propagation_recovers_blocks_and_nonexpansive_spectral_norm）；残差读出 τ = 0 时 Ẑ = Z 逐位
-（test_v4.py::test_residual_readout_is_exact_identity_at_zero_duration）；零初始化后任意 τ 都 Ẑ = Z、
-多段切分归一化 c(Π_k)² 和 k = 1 逐位相同（test_s28b_dyadic_zero_init.py）。
+（test_v4.py::test_residual_readout_is_exact_identity_at_zero_duration）；多段切分归一化 c(Π_k)² 和 k = 1 逐位相同
+（test_s28b_dyadic_zero_init.py；那里原来的零初始化一节随 P_out 零初始化在 CLEAN 2026-12-14 删了）。
 
 这里补：驱动对动作线性、a = 0 且 F = 0 时退化为自由流、TCD/SCD 评测式、引理 5.3/5.4 和联合时空界的实测。
 """
@@ -203,15 +203,12 @@ def test_theorem_joint_space_time_bound(partition, other):
 
 
 def test_bounds_hold_after_training_updates():
-    """训练几步之后（参数不再是初始化）三个界照样成立；零初始化起点上三个左边都恰为 0。"""
+    """训练几步之后（参数不再是初始化）三个界照样成立。（原来从零初始化起点出发、先查三个左边恰为 0；零初始化已删，CLEAN 2026-12-14。）"""
     from po_jepa.runtime import training
     from test_s28b_dyadic_zero_init import config, make_batch
-    model, batch = make_model("zero"), make_batch([2., 2.])
+    model, batch = make_model(), make_batch([2., 2.])
     grid = regular_grid(8, 8)
     transfer = batch.transfer
-    with torch.no_grad():
-        zero = theory_bounds.joint_bound(model, batch.raw_z, batch.controls, (.5,)*4, (1., 1.), transfer)
-    assert zero["lhs"] == [0., 0.]
     model.train()
     optimizer = training.make_optimizer(model)
     for step in range(4):

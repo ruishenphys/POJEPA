@@ -74,21 +74,20 @@ def v7_updates() -> int:
         raise ValueError(f"{UPDATES_ENV} must be one of {V7_UPDATES}")
     return int(value)
 
-# S28b：v7 协议下选时间一致性切分（M1）和 P_out 初始化（M2）的变体；不设时就是原来的二等分 + Xavier。
+# S28b：v7 协议下选时间一致性切分（M1）的变体；不设时就是原来的二等分。P_out 初始化（M2）只剩 Xavier：零初始化在
+# Jerry 11-25 改用 dyadic-xavier 后淘汰，2026-12-14 删除（CLEAN）。环境变量和 run.py --readout-init 保留、只收 xavier
+# （已发出的任务行都显式写了 --readout-init xavier），变体 dict 照旧带 readout_init="xavier"，job.json、预登记逐键不变。
 PARTITION_ENV = "PO_JEPA_TEMPORAL_PARTITION"
 READOUT_INIT_ENV = "PO_JEPA_READOUT_INIT"
+READOUT_INITS = ("xavier",)
 V7_VARIANT_DEFAULT = dict(temporal_partition="bisection", readout_init="xavier")
-# C3（方案 2026-11-22 `c3-plan/2026-11-22_mode-ablation-plan.md`）：空间基底数 K 和补空间。默认 K=16 固定、不建补空间时
-# 变体 dict 里没有这两个键（C-2 及以前的 job.json、预登记、标定文件名逐键不变）。
+# C3（方案 2026-11-22 `c3-plan/2026-11-22_mode-ablation-plan.md`）：补空间。K 只剩 16（导师 10-27 的 K=16 固定）：
+# K 消融的 32、64、取满在 Jerry 11-30 定主结构 K16c 后淘汰，2026-12-14 删除（CLEAN）；PO_JEPA_MODES 和 run.py --modes 保留、只收 16。
+# 不建补空间时变体 dict 里没有 complement 键（C-2 及以前的 job.json、预登记、标定文件名逐键不变）。
 MODES_ENV = "PO_JEPA_MODES"
 COMPLEMENT_ENV = "PO_JEPA_COMPLEMENT"
-MODES = ("16", "32", "64", "full")
+MODES = ("16",)
 COMPLEMENTS = ("none", "shared")
-# 补空间接 16、32、64（Jerry 2026-11-22：不管 K 取多少都要把全部信息存进去）。K64c 在 8×8 上 K = N，补空间为空、自动不建 R；
-# K 取满本来就不丢信息，不再叠补空间
-COMPLEMENT_MODES = ("16", "32", "64")
-# K 取满：fixed_modes false、K = min(max_modes, N)；max_modes 取 1024，32×32 以内的网格都是 K = N（主实验 16×16/12×12/8×8 即 256/144/64）
-FULL_MAX_MODES = 1024
 # G14（2026-11-25，导师 Tomas 建议试更小的一致性系数）：在本变体标定出的 λ_t / λ_s 上再乘一个缩放系数。只有 1、0.5、0.25
 # 三档（都是 2 的幂，乘法在 float64 里精确）；默认 1 时变体 dict 里没有这两个键（以前的 job.json、预登记、标定逐键不变）。
 # 缩放不改标定文件名：λ 是同一变体的标定值乘系数，不另标定；calibrate 在缩放下拒跑（workflow.write_v7_calibration）。
@@ -98,13 +97,10 @@ WEIGHT_SCALES = ("1", "0.5", "0.25")
 # λ 来自基础标定（而不是补跑标定或恒为 0）的条件，才能缩放；其余条件在建模型时拒绝（G14-fix1，Codex G14 P1：不靠入口参数，
 # 只设环境变量也拦得住）
 WEIGHT_SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_time_only", "po_jepa_space_only")
-# STAB（2026-11-30，Jerry 定“最小稳定化”，新口径）：F 的谱范数上限 c 和阻尼下限 gamma_min（dynamics.py 模块说明）。
-# 取值是固定的几档字符串（文件名、job.json 里原样出现）；默认 none / 0 时变体 dict 里没有这两个键，以前的 job.json、
-# 预登记、标定文件名、检查点逐键不变。两项都改模型的前向，所以进标定文件名（variant_suffix），要重新标定 λ。
+# STAB（2026-11-30 的“最小稳定化”：F 的谱范数上限和阻尼下限）在 Jerry 11-30 22:12 改选限放大结构 BE 后淘汰，2026-12-14 删除
+# （CLEAN）。环境变量和 run.py --spectral-cap / --damping-floor 保留、只收默认的 none / 0（阶梯等已发出的任务行都显式写了它们）。
 SPECTRAL_CAP_ENV = "PO_JEPA_SPECTRAL_CAP"
 DAMPING_FLOOR_ENV = "PO_JEPA_DAMPING_FLOOR"
-SPECTRAL_CAPS = ("none", "0.5", "1", "2")
-DAMPING_FLOORS = ("0", "0.02", "0.05", "0.1")
 # INV（2026-11-30，Jerry 决策卡定方案一“读入读出互逆”，新口径）：W_in W_out = I 的参数化（model.py 模块说明），
 # off（默认）/ a（W_in = Uᵀ、W_out = U）/ b（带尺度 S 和自由读出 G）。默认 off 时变体 dict 里没有这个键，以前的 job.json、预登记、
 # 标定文件名、检查点逐键不变。它改模型的前向和参数，所以进标定文件名（~inva / ~invb），要重新标定 λ。只接 Xavier 初始化。
@@ -122,15 +118,17 @@ SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_c
 # BE（2026-11-30，统一方案第二阶段，`unified-plan/2026-11-30_bounded-expansion-design.md`；进不进补训等 Jerry 的卡）：限放大结构，
 # off（默认）/ be（连接只按相对位置）/ bec（打分加有界的内容项）。默认 off 时变体 dict 里没有这个键，以前的 job.json、预登记、
 # 标定文件名、检查点逐键不变。它改模型的前向和参数，所以进标定文件名（~be / ~bec，接在 ~inv<x> 后面），要重新标定 λ。
-# 只接 K16c/K32c/K64c（complement shared）、读入读出互逆 a/b，和谱范数上限、阻尼下限互斥（BE 自带固定上限和 γ₀）。
+# 只接 K16c（complement shared）、读入读出互逆 a/b（BE 自带固定上限和 γ₀）。
 # 只建 PO-JEPA 动力学的条件能用（BOUNDED_EXPANSION_CONDITIONS）；TF、Koopman、AC、identity、fixed_fourier 不受这个开关影响，
 # 开着它建这些条件会报错，免得结果写进名不副实的 ~be 目录。
 BOUNDED_EXPANSION_ENV = "PO_JEPA_BOUNDED_EXPANSION"
 BOUNDED_EXPANSIONS = ("off", "be", "bec")
 BOUNDED_EXPANSION_STRUCTURE = dict(be="position", bec="content")   # 环境变量取值 → DynamicsConfig.bounded_expansion
-# BE-fix1（Codex BEcode1 P2）：不含 po_jepa_rollout_sup。它要补跑标定（calibrate-addon），而补跑标定会建 TF，BE 下被拒绝；
-# 任务表也不用它。要用时另做 BE 专用的补跑标定入口，不能借旧结构的 λ
+# BE-fix1（Codex BEcode1 P2）：原来不含 po_jepa_rollout_sup，因为它要补跑标定（calibrate-addon），而补跑标定会建 TF，BE 下被拒绝。
+# MS（2026-12-13，正式任务表接主结构）：补跑标定在 BE 下只标 rollout_sup 的 λ_r（addon.calibration.calibrated_conditions），
+# 不建 TF、fixed_fourier，所以单列一个元组放行它（不借旧结构的 λ：标定文件名跟变体走，~be~paint 另一份）
 BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only")
+BOUNDED_EXPANSION_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # 仿真场景的控制协议：物理范围 [−0.5, 0.5]²、scale 1、offset 0，和 runtime.cache._window_controls 里那一个逐参数相同
 # （cache.py 的源码被锁定，见 tests/test_addon_long_window.py，所以抄在这里，由 tests/test_be_bounded_expansion.py 用 ast 对照）。
 # 由它算模型侧动作的欧氏模长上界 |a|_max = √0.5；BE 的 B 通路上限 c_B = action_path_budget / |a|_max；积分时动作超出它直接报错
@@ -144,6 +142,15 @@ SCALES = ("base", "1m", "3m", "10m", "30m")
 # AUDIT1 #7（2026-12-05，Jerry 卡上定）：只有画图部分的训练臂 painter_only（画图部分单独当预测器，规格取同一档位，
 # runtime/painter_only.py）也只在档位下能建，和同档主结构同一个变体、同一个结果根
 SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "painter_only")
+# SPLIT（2026-12-13，Jerry 看完一致性审查说“已经找到问题就直接改”）：只开时间一致性、只开空间一致性的两个单项消融也能在档位下建，
+# 用来拆开 1m 档“去掉一致性反而高”来自哪一项。它们是 addon.conditions.build 的同一个 build_full_model（同档宽度、同一份标定的 σ_z），
+# 只把另一项的 λ 置 0（time_only：λ_s = 0；space_only：λ_t = 0），所以和同档 po_jepa_full 同一个变体、同一个结果根、同一份标定，
+# 初始权重和 full 逐位相同。单列一个元组，不并进 SCALE_CONDITIONS（阶梯的条件集合和以前的测试、任务表不变）。
+SCALE_SPLIT_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only")
+# MS（2026-12-13，正式任务表接主结构）：有真值滚动对照 po_jepa_rollout_sup 也能在档位下建。它是 addon.conditions.build 的同一个
+# build_full_model（同档宽度、同一份基础标定的 σ_z 和 λ_s），λ_r 读同档同变体的补跑标定（calibrate-addon 在档位下只标这一项），
+# 初始权重和同档 po_jepa_full 逐位相同。单列一个元组，不并进 SCALE_CONDITIONS（阶梯的条件集合和以前的测试、任务表不变）。
+SCALE_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
 # 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
 SCALE_REFERENCE_CONDITIONS = ("identity",)
@@ -206,6 +213,23 @@ CONSISTENCY_WEIGHTS_FROM_CONDITIONS = ("po_jepa_full",)
 CONSISTENCY_NORMALIZATION_ENV = "PO_JEPA_CONSISTENCY_NORMALIZATION"
 CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
 CONSISTENCY_NORMALIZATION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+#   三 补空间特征值与网格无关 complement_eigenvalue=unit（dynamics.COMPLEMENT_EIGENVALUES；默认 mean = 截掉特征值的均值）：A_perp 读的
+#      λ_⊥ 换成常数 1（谱中心，与 N、K、输入无关；dynamics.py 模块说明）。改前向，要按 ρ = 1 重新标定，所以进标定文件名（~perp1，
+#      接在 ~cnbal 后面）；只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 不受影响，拒绝）。
+COMPLEMENT_EIGENVALUE_ENV = "PO_JEPA_COMPLEMENT_EIGENVALUE"
+COMPLEMENT_EIGENVALUES = ("mean", "unit")
+COMPLEMENT_EIGENVALUE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# LF 整体流结构（2026-12-14，Jerry 卡上定全套；方案 unified-plan/formal-method/2026-12-14_formal-method-proposal.md，docs/segments/LF.md）：
+# 结构开关 --structure（环境变量 PO_JEPA_STRUCTURE）。be（默认）= 现在的主结构，变体 dict 里没有这个键，job.json、预登记、标定文件名、
+# 检查点、数值都和以前逐位相同；lf = 整体流结构（图谱取自观测并沿预测携带、动力学只读当前状态、流读出、时间损失不进目标）；
+# lf-drive = 再加模态动作驱动 Ψβ(λ)a。改前向和目标式，要按新结构重新标定 λ_s（λ_t 记 0），进标定文件名（~lf、~lfd，接在最后）；
+# 只接主结构（BE 带画图部分），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等不受影响的条件拒绝，
+# 比较用同档阶梯里的那条 TF）。和 B1、分段真值、粗尺度损失、一致性梯度不进画图部分、λ 取另一档、时间权重缩放不能同时开
+# （这些都绑着现结构的时间支路或响应态，等 Jerry 本机比完再定要不要放开）。
+STRUCTURE_ENV = "PO_JEPA_STRUCTURE"
+STRUCTURES = ("be", "lf", "lf-drive")
+STRUCTURE_LIFTED_FLOW = {"lf": "on", "lf-drive": "drive"}     # 环境变量取值 → DynamicsConfig.lifted_flow
+STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂。po_jepa_full 的空间一致性每步都在 8×8 上跑粗支
 # （同一个 16→8 平均池化 R），TF 和无一致性对照从没见过 8×8；这条臂给它们加 μ·L_JEPA(Φ(RZ), RZ*)（池化真值监督，Jerry 2026-12-13
 # 02:03 UTC 卡上定；μ = 1 不标定），用来分开“一致性本身”和“训练时见过两种分辨率”。默认 0 时变体 dict 里没有这个键，job.json、预登记、
@@ -222,27 +246,23 @@ def simulation_control_spec():
                        "reference/protocol.md")
 
 def v7_variant() -> dict:
-    """S28b：当前 v7 变体 dict(temporal_partition, readout_init)，取自两个环境变量，不设取默认（二等分、Xavier）。
+    """S28b：当前 v7 变体 dict(temporal_partition, readout_init, …)，取自环境变量，不设取默认（二等分、Xavier）。
 
     只在 v7 协议下生效（v6 设了就报错，免得以为生效了）。"""
     partition = os.environ.get(PARTITION_ENV, "bisection")
     init = os.environ.get(READOUT_INIT_ENV, "xavier")
     if partition not in ("bisection", "dyadic"):
         raise ValueError(f"{PARTITION_ENV} must be bisection or dyadic")
-    if init not in ("xavier", "zero"):
-        raise ValueError(f"{READOUT_INIT_ENV} must be xavier or zero")
+    if init not in READOUT_INITS:
+        raise ValueError(f"{READOUT_INIT_ENV} must be xavier (the zero P_out init was removed 2026-12-14)")
     variant = dict(temporal_partition=partition, readout_init=init)
-    # C3：K 和补空间，只在非默认时进 dict
+    # C3：补空间，只在非默认时进 dict；K 只剩 16
     modes = os.environ.get(MODES_ENV, "16")
     complement = os.environ.get(COMPLEMENT_ENV, "none")
     if modes not in MODES:
-        raise ValueError(f"{MODES_ENV} must be one of {MODES}")
+        raise ValueError(f"{MODES_ENV} must be 16 (the K ablation 32/64/full was removed 2026-12-14)")
     if complement not in COMPLEMENTS:
         raise ValueError(f"{COMPLEMENT_ENV} must be one of {COMPLEMENTS}")
-    if complement != "none" and modes not in COMPLEMENT_MODES:
-        raise ValueError(f"{COMPLEMENT_ENV}={complement} needs a truncated basis: {MODES_ENV} must be one of {COMPLEMENT_MODES}")
-    if modes != "16":
-        variant["modes"] = modes
     if complement != "none":
         variant["complement"] = complement
     # G14：一致性权重缩放，只在不是 1 时进 dict
@@ -252,24 +272,16 @@ def v7_variant() -> dict:
             raise ValueError(f"{env} must be one of {WEIGHT_SCALES}")
         if scale != "1":
             variant[key] = scale
-    # STAB：谱范数上限、阻尼下限，只在非默认时进 dict
-    cap = os.environ.get(SPECTRAL_CAP_ENV, "none")
-    floor = os.environ.get(DAMPING_FLOOR_ENV, "0")
-    if cap not in SPECTRAL_CAPS:
-        raise ValueError(f"{SPECTRAL_CAP_ENV} must be one of {SPECTRAL_CAPS}")
-    if floor not in DAMPING_FLOORS:
-        raise ValueError(f"{DAMPING_FLOOR_ENV} must be one of {DAMPING_FLOORS}")
-    if cap != "none":
-        variant["spectral_cap"] = cap
-    if floor != "0":
-        variant["damping_floor"] = floor
-    # INV：读入读出互逆，只在不是 off 时进 dict；零初始化的 P_out 不是右逆，两者不能同时开
+    # STAB 已删（CLEAN）：两个环境变量只收默认值
+    if os.environ.get(SPECTRAL_CAP_ENV, "none") != "none":
+        raise ValueError(f"{SPECTRAL_CAP_ENV} must be none (the spectral cap was removed 2026-12-14)")
+    if os.environ.get(DAMPING_FLOOR_ENV, "0") != "0":
+        raise ValueError(f"{DAMPING_FLOOR_ENV} must be 0 (the damping floor was removed 2026-12-14)")
+    # INV：读入读出互逆，只在不是 off 时进 dict
     inverse = os.environ.get(READOUT_INVERSE_ENV, "off")
     if inverse not in READOUT_INVERSES:
         raise ValueError(f"{READOUT_INVERSE_ENV} must be one of {READOUT_INVERSES}")
     if inverse != "off":
-        if init != "xavier":
-            raise ValueError(f"{READOUT_INVERSE_ENV}={inverse} needs {READOUT_INIT_ENV}=xavier (a zero P_out is not a right inverse)")
         variant["readout_inverse"] = inverse
     # SEG：分段真值监督，只在不是 0 时进 dict
     segment = os.environ.get(SEGMENT_TRUTH_ENV, "0")
@@ -283,12 +295,9 @@ def v7_variant() -> dict:
         raise ValueError(f"{BOUNDED_EXPANSION_ENV} must be one of {BOUNDED_EXPANSIONS}")
     if bounded != "off":
         if complement != "shared":
-            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} needs {COMPLEMENT_ENV}=shared (K16c/K32c/K64c)")
+            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} needs {COMPLEMENT_ENV}=shared (K16c)")
         if inverse == "off":
             raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} needs the readout inverse ({READOUT_INVERSE_ENV}=a or b)")
-        if cap != "none" or floor != "0":
-            raise ValueError(f"{BOUNDED_EXPANSION_ENV}={bounded} carries its own fixed caps and damping γ₀: "
-                             f"{SPECTRAL_CAP_ENV} must be none and {DAMPING_FLOOR_ENV} must be 0")
         variant["bounded_expansion"] = bounded
         # PAINT（2026-12-04，Jerry 定“直接加入、不做开关”）：BE 固定带画图部分（model.py 模块说明）。不是环境变量，由 BE 自动带出，
         # 写进变体只为让 job.json、标定文件名、结果分组和汇总把它和不带画图部分的旧 BE（full-model 5a343d8）分开
@@ -298,9 +307,9 @@ def v7_variant() -> dict:
     if scale not in SCALES:
         raise ValueError(f"{SCALE_ENV} must be one of {SCALES}")
     if scale != "base":
-        if (bounded, inverse, modes, complement) != ("be", "b", "16", "shared"):
+        if (bounded, inverse, complement) != ("be", "b", "shared"):
             raise ValueError(f"{SCALE_ENV}={scale} is configured only for the main structure: {BOUNDED_EXPANSION_ENV}=be, "
-                             f"{READOUT_INVERSE_ENV}=b, {MODES_ENV}=16, {COMPLEMENT_ENV}=shared")
+                             f"{READOUT_INVERSE_ENV}=b, {COMPLEMENT_ENV}=shared")
         variant["scale"] = scale
     # METHOD：四个方法开关，只在不是默认值时进 dict；都只接主结构（BE 带画图部分）
     coarse = os.environ.get(COARSE_STATE_ENV, "0")
@@ -366,6 +375,31 @@ def v7_variant() -> dict:
         variant["consistency_weights_from"] = weights_from
     if normalization != "lemma":
         variant["consistency_normalization"] = normalization
+    # CNORM 开关三：只在不是默认值时进 dict；只接主结构（BE 带画图部分，必有补空间 K16c/K32c/K64c）
+    perp = os.environ.get(COMPLEMENT_EIGENVALUE_ENV, "mean")
+    if perp not in COMPLEMENT_EIGENVALUES:
+        raise ValueError(f"{COMPLEMENT_EIGENVALUE_ENV} must be one of {COMPLEMENT_EIGENVALUES}")
+    if perp != "mean":
+        if bounded != "be":
+            raise ValueError(f"{COMPLEMENT_EIGENVALUE_ENV}={perp} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        variant["complement_eigenvalue"] = perp
+    # LF：结构开关，只在不是 be 时进 dict；只接主结构（BE position 带画图部分），和绑着现结构时间支路或响应态的开关互斥
+    structure = os.environ.get(STRUCTURE_ENV, "be")
+    if structure not in STRUCTURES:
+        raise ValueError(f"{STRUCTURE_ENV} must be one of {STRUCTURES}")
+    if structure != "be":
+        if bounded != "be":
+            raise ValueError(f"{STRUCTURE_ENV}={structure} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        clashes = [name for name, on in ((ACTION_RESPONSE_ENV, response != "off"), (SEGMENT_TRUTH_ENV, segment != "0"),
+                                         (COARSE_STATE_ENV, coarse != "0"), (PAINTER_CONSISTENCY_ENV, painter != "pass"),
+                                         (CONSISTENCY_WEIGHTS_FROM_ENV, weights_from != "own"),
+                                         (TIME_SCALE_ENV, "time_weight_scale" in variant)) if on]
+        if clashes:
+            raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
+                             "or the response state of the current structure)")
+        variant["structure"] = structure
     # MRES：多分辨率对照臂，只在不是 0 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
     multires = os.environ.get(MULTIRES_ENV, "0")
     if multires not in MULTIRES_VALUES:
@@ -373,35 +407,59 @@ def v7_variant() -> dict:
     if multires != "0":
         if scale == "base":
             raise ValueError(f"{MULTIRES_ENV}={multires} is configured only for the scale tiers ({SCALE_ENV} one of {SCALES[1:]})")
+        if structure != "be":
+            raise ValueError(f"{MULTIRES_ENV}={multires} is configured only for the current structure ({STRUCTURE_ENV}=be): "
+                             "the arm is paired with the tier's ladder, which runs that structure")
         variant["multires_jepa"] = multires
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{MULTIRES_ENV} "
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
-    """S28b：变体后缀：默认为空，多段切分加 ~dyadic，零初始化加 ~zeroinit（两者都有时按这个顺序）。
-    C3：再接空间部分，K 改了加 ~K32 / ~K64 / ~Kfull，补空间再加 c（~K16c、~K32c、~K64c）。
+    """S28b：变体后缀：默认为空，多段切分加 ~dyadic（零初始化的 ~zeroinit 已随零初始化删除）。
+    C3：再接空间部分，补空间加 ~K16c（K 消融的 ~K32、~K64、~Kfull 等已删）。
     G14：一致性权重缩放不进这个后缀（它是标定文件名；缩放沿用同一变体的标定），汇总分组用 weight_scale_suffix。
-    STAB：谱范数上限加 ~sn<c>（~sn1、~sn0.5），阻尼下限加 ~gf<gamma_min>（~gf0.05），接在空间部分后面。
+    STAB 的 ~sn<c>、~gf<gamma_min> 已随谱范数上限、阻尼下限删除。
     INV：读入读出互逆再接 ~inva / ~invb（readout_inverse_suffix）。
     BE：限放大结构再接 ~be / ~bec（bounded_expansion_suffix）。
     SCALE：规模档位再接 ~s1m / ~s3m / ~s10m / ~s30m（scale_suffix）；base 为空。
     B1：动作响应通道再接 ~ar / ~arnp（action_response_suffix）；off 为空。
-    CNORM：均衡分母再接 ~cnbal（consistency_normalization_suffix），放在最后；lemma 为空。λ 取另一档不进这个后缀。"""
-    suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")+("~zeroinit" if variant["readout_init"] == "zero" else "")
-    modes, complement = variant.get("modes", "16"), variant.get("complement", "none")
-    if modes != "16" or complement != "none":
-        suffix += f"~K{modes}"+("c" if complement == "shared" else "")
-    return (suffix+stabilization_suffix(variant)+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
-            +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant))
+    CNORM：均衡分母再接 ~cnbal（consistency_normalization_suffix），lemma 为空；补空间特征值取 1 再接 ~perp1
+    （complement_eigenvalue_suffix），放在最后，mean 为空。λ 取另一档不进这个后缀。"""
+    suffix = ("~dyadic" if variant["temporal_partition"] == "dyadic" else "")
+    suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
+    return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
+            +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant))
+
+def structure_suffix(variant: dict) -> str:
+    """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
+    return {"be": "", "lf": "~lf", "lf-drive": "~lfd"}[variant.get("structure", "be")]
+
+def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+    """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
+    但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    structure = v7_variant().get("structure")
+    if structure is None:
+        return
+    if condition is None and builds_other_conditions:
+        raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
+                         "或和别的任务共用同一份预登记")
+    if condition is not None and condition not in STRUCTURE_CONDITIONS:
+        raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def consistency_normalization_suffix(variant: dict) -> str:
     """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
     return {"lemma": "", "balanced": "~cnbal"}[variant.get("consistency_normalization", "lemma")]
+
+def complement_eigenvalue_suffix(variant: dict) -> str:
+    """CNORM 开关三：补空间特征值的后缀（标定文件名、汇总分组、结果目录同一写法）：unit → ~perp1，默认 mean 为空。"""
+    return {"mean": "", "unit": "~perp1"}[variant.get("complement_eigenvalue", "mean")]
 
 def consistency_weights_suffix(variant: dict) -> str:
     """CNORM 开关一：λ 取另一档的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~lw3m 这样，默认 own 为空。"""
@@ -410,9 +468,12 @@ def consistency_weights_suffix(variant: dict) -> str:
 
 def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """CNORM：λ 取另一档只给 CONSISTENCY_WEIGHTS_FROM_CONDITIONS，标定类命令（condition=None）拒绝（它不改模型和目标式，λ 不是本档标定的）；
-    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）。
+    均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）；
+    补空间特征值取 1 只给 COMPLEMENT_EIGENVALUE_CONDITIONS，标定类命令放行（改了前向，要按新结构重新标定）。
     builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
-    condition=None 时均衡分母也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。"""
+    condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。
+    LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。"""
+    require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -426,6 +487,14 @@ def require_consistency_switches_allowed(condition: str | None, what: str = "", 
             and condition not in CONSISTENCY_NORMALIZATION_CONDITIONS):
         raise ValueError(f"均衡分母（{CONSISTENCY_NORMALIZATION_ENV}={variant['consistency_normalization']}）下不能建条件 {condition}：只用于 "
                          f"{', '.join(CONSISTENCY_NORMALIZATION_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
+    # 开关三和开关二一样：改前向，标定类命令放行（要按新结构重新标定），但自己建别的条件、共用预登记的命令拒绝
+    if "complement_eigenvalue" in variant and condition is None and builds_other_conditions:
+        raise ValueError(f"补空间特征值取 1（{COMPLEMENT_EIGENVALUE_ENV}={variant['complement_eigenvalue']}）下不能用于{what or '这个命令'}："
+                         "它要建不受这个开关影响的条件，或和别的任务共用同一份预登记")
+    if ("complement_eigenvalue" in variant and condition is not None
+            and condition not in COMPLEMENT_EIGENVALUE_CONDITIONS):
+        raise ValueError(f"补空间特征值取 1（{COMPLEMENT_EIGENVALUE_ENV}={variant['complement_eigenvalue']}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(COMPLEMENT_EIGENVALUE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def method_forward_suffix(variant: dict) -> str:
     """METHOD 开关三、四：改前向的三个开关的后缀（标定文件名、汇总分组同一写法），接在档位后面：~ab0.2、~dwide、~ct0.05，默认为空。"""
@@ -530,10 +599,12 @@ def scale_tier() -> dict | None:
 
 def require_scale_allowed(condition: str | None) -> None:
     """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
-    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。"""
-    if condition is not None and "scale" in v7_variant() and condition not in (*SCALE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS):
-        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(SCALE_CONDITIONS)} 配了规模"
-                         f"（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
+    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。
+    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。"""
+    configured = (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS, *SCALE_ADDON_CONDITIONS)
+    if condition is not None and "scale" in v7_variant() and condition not in (*configured, *SCALE_REFERENCE_CONDITIONS):
+        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(configured)} "
+                         f"配了规模（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
 
 def bounded_expansion_suffix(variant: dict) -> str:
     """BE：限放大结构的后缀（标定文件名、汇总分组同一写法）：~be、~bec，默认 off 为空。
@@ -545,11 +616,6 @@ def readout_inverse_suffix(variant: dict) -> str:
     """INV：读入读出互逆的后缀（标定文件名、汇总分组同一写法）：~inva、~invb，默认 off 为空。"""
     inverse = variant.get("readout_inverse", "off")
     return f"~inv{inverse}" if inverse != "off" else ""
-
-def stabilization_suffix(variant: dict) -> str:
-    """STAB：稳定化的后缀（标定文件名、汇总分组、结果目录名同一写法）：~sn<c>、~gf<gamma_min>，默认为空。"""
-    cap, floor = variant.get("spectral_cap", "none"), variant.get("damping_floor", "0")
-    return (f"~sn{cap}" if cap != "none" else "")+(f"~gf{floor}" if floor != "0" else "")
 
 def weight_scaled() -> bool:
     """G14-fix1：当前环境是否设了不是 1 的一致性权重缩放（读 v7_variant，非法值照样报错）。"""
@@ -576,13 +642,15 @@ def require_segment_truth_allowed(condition: str, what: str = "") -> None:
 
 def require_bounded_expansion_allowed(condition: str | None) -> None:
     """BE：限放大结构下只有建 PO-JEPA 动力学的条件（BOUNDED_EXPANSION_CONDITIONS）能建模型；condition=None（标定类命令）由各入口
-    自己决定（run.py calibrate 要按新结构重新标定，所以放行；补跑标定、check-addon 建 TF 时会在这里报错）。"""
+    自己决定（run.py calibrate 要按新结构重新标定，所以放行；MS 起补跑标定、check-addon 只建 condition_allowed 放行的条件，
+    BE 下就是 po_jepa_rollout_sup 和两个单项消融，不再建 TF）。"""
     variant = v7_variant()
     if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS) and "scale" in variant:
         return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
-    if condition is not None and "bounded_expansion" in variant and condition not in BOUNDED_EXPANSION_CONDITIONS:
+    allowed = (*BOUNDED_EXPANSION_CONDITIONS, *BOUNDED_EXPANSION_ADDON_CONDITIONS)
+    if condition is not None and "bounded_expansion" in variant and condition not in allowed:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
-                         f"~be 目录；只用于 {', '.join(BOUNDED_EXPANSION_CONDITIONS)}")
+                         f"~be 目录；只用于 {', '.join(allowed)}")
 
 def require_variant_allowed(condition: str, what: str = "") -> None:
     """G14 权重缩放和 SEG 分段真值监督两种“只改目标式、沿用同一变体标定”的开关，一起核条件（各入口只调这一个）；
@@ -596,6 +664,15 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_lr_divisor_allowed(condition, what)
     require_consistency_switches_allowed(condition, what)
     require_multires_allowed(condition, what)
+
+def condition_allowed(condition: str) -> bool:
+    """MS：当前变体下能不能建这个条件（require_variant_allowed 不报错）。补跑标定、check-addon 用它挑当前变体能建的补跑条件，
+    放行规则只写在 require_variant_allowed 一处。"""
+    try:
+        require_variant_allowed(condition)
+    except ValueError:
+        return False
+    return True
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""
@@ -659,30 +736,14 @@ def load_protocol() -> dict:
         variant = v7_variant()   # S28b：默认变体不改协议的任何一个值（合并后逐键和以前相同）
         if variant != V7_VARIANT_DEFAULT:
             merged = _merge_v4(merged, dict(loss=dict(temporal_partition=variant["temporal_partition"])))
-            if variant["readout_init"] != "xavier":
-                merged = _merge_v4(merged, dict(model=dict(projection=dict(readout_init=variant["readout_init"]))))
-            if "modes" in variant or "complement" in variant:
-                # C3：只改空间部分；基础协议必须是导师 10-27 的 K=16 固定（v4.yaml P2），否则变体名和实际 K 对不上
+            if "complement" in variant:
+                # C3：只改空间部分；基础协议必须是导师 10-27 的 K=16 固定（v4.yaml P2），否则变体名 K16c 和实际 K 对不上
                 graph = merged["model"]["graph"]
                 if graph["max_modes"] != 16 or graph["fixed_modes"] is not True:
-                    raise ValueError("C3 mode variants start from the fixed K=16 protocol (configs/train/v4.yaml)")
-                modes = variant.get("modes", "16")
-                merged = _merge_v4(merged, dict(model=dict(graph=dict(
-                    max_modes=FULL_MAX_MODES if modes == "full" else int(modes), fixed_modes=modes != "full"))))
-                if variant.get("complement", "none") != "none":
-                    if merged["model"]["dynamics"].get("forcing_space") != "token":
-                        raise ValueError("the complement variant needs the token-space dynamics (configs/train/v7.yaml)")
-                    merged = _merge_v4(merged, dict(model=dict(dynamics=dict(complement=variant["complement"]))))
-            if "spectral_cap" in variant or "damping_floor" in variant:
-                # STAB：只加这两个键；谱范数上限只接 token 模式（configs/train/v7.yaml）
-                extra = {}
-                if "spectral_cap" in variant:
-                    if merged["model"]["dynamics"].get("forcing_space") != "token":
-                        raise ValueError("the spectral cap needs the token-space dynamics (configs/train/v7.yaml)")
-                    extra["spectral_cap"] = float(variant["spectral_cap"])
-                if "damping_floor" in variant:
-                    extra["damping_floor"] = float(variant["damping_floor"])
-                merged = _merge_v4(merged, dict(model=dict(dynamics=extra)))
+                    raise ValueError("the K16c variant starts from the fixed K=16 protocol (configs/train/v4.yaml)")
+                if merged["model"]["dynamics"].get("forcing_space") != "token":
+                    raise ValueError("the complement variant needs the token-space dynamics (configs/train/v7.yaml)")
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(complement=variant["complement"]))))
             if "readout_inverse" in variant:
                 # INV：只加这一个键；基础协议必须是残差读出（v4.yaml P6），否则 ProjectionConfig 会拒绝
                 if merged["model"]["projection"].get("readout") != "residual":
@@ -731,9 +792,21 @@ def load_protocol() -> dict:
                 feedforward = action_response_feedforward(painter, merged["model"]["projection"]["dynamic_dim"])
                 merged = _merge_v4(merged, dict(model=dict(painter=dict(feedforward=feedforward,
                                                                         action_response=variant["action_response"]))))
+            if "complement_eigenvalue" in variant:
+                # CNORM 开关三：只改动力学的这一个键（默认协议里没有，DynamicsConfig 缺省取 mean）
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(complement_eigenvalue=variant["complement_eigenvalue"]))))
             if "consistency_normalization" in variant:
                 # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
                 merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
+            if "structure" in variant:
+                # LF：动力学的 lifted_flow 键、损失的 time_consistency = structure 和 λ_t = 0（标定前的占位值也换成 0），画图部分前馈宽度
+                # 按少掉（加上）的参数补回（model.lifted_flow_feedforward），放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算
+                from po_jepa.model import PAINTER_SPEC, lifted_flow_feedforward
+                lifted = STRUCTURE_LIFTED_FLOW[variant["structure"]]
+                painter = _painter_spec(merged["model"].get("painter")) or dict(PAINTER_SPEC)
+                feedforward = lifted_flow_feedforward(painter, merged["model"]["dynamics"], lifted)
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(lifted_flow=lifted), painter=dict(feedforward=feedforward)),
+                                                loss=dict(time_consistency="structure", time_weight=0.)))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -755,6 +828,9 @@ def load_protocol() -> dict:
                 merged = _merge_v4(merged, dict(consistency_weights_source=dict(
                     tier=variant["consistency_weights_from"], file=_root_relative(source),
                     sha256=hashlib.sha256(source.read_bytes()).hexdigest())))
+            if "structure" in variant and weights.get("time_weight") not in (None, 0, 0.):
+                # LF：整体流结构的标定只标 λ_s，λ_t 记 0；读到正的 λ_t 说明标定文件不是按这个结构标的
+                raise ValueError(f"{path.name} 的 time_weight = {weights.get('time_weight')!r}：整体流结构（{STRUCTURE_ENV}）的标定 λ_t 必须是 0")
             if weights.get("time_weight") is not None:
                 # G14：缩放乘在本变体标定出的 λ 上（float(1/2^k) 精确）；默认 1 时逐位不变
                 scale_t = float(variant.get("time_weight_scale", "1"))

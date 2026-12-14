@@ -1,5 +1,20 @@
-"""生成 v8 要提交的全部命令（每行一个独立任务），格式和 make_v7_jobs.py 相同：按 “# =====” 分段，段与段之间有依赖，
-同一段里的命令互不依赖、可以同时跑在不同的卡上；GPU 命令都写 --device cuda:0（排队系统用 CUDA_VISIBLE_DEVICES 分卡）。
+"""生成正式训练（文件名里的 v8 是旧代号）要提交的全部命令（每行一个独立任务），格式和 make_v7_jobs.py 相同：按 “# =====” 分段，
+段与段之间有依赖，同一段里的命令互不依赖、可以同时跑在不同的卡上；GPU 命令都写 --device cuda:0（排队系统用 CUDA_VISIBLE_DEVICES 分卡）。
+
+MS（2026-12-13）：正式训练用主结构，--scale <档位> 必填。以前的任务表不传任何结构开关，生成的是默认结构（二等分、K16 无补空间、
+无互逆、无 BE、无画图部分，即已淘汰的 v7.1 结构）。现在每条 run.py 命令（calibrate、check、run、transfer、calibrate-addon、
+check-addon）都带和规模阶梯逐字相同的主结构开关（MAIN_STRUCTURE_FLAGS + --scale <档位>，tools/make_small_validation_jobs.scale_flags，
+测试核对）：多段切分、Xavier、K16c、互逆 b、限放大结构 BE（带画图部分）。正式规模由阶梯定档（Jerry 2026-12-04：“跑完按饱和点定
+仿真正式规模”），所以档位只收阶梯的 1m、3m、10m、30m。结果根是 <--results>/<pilot|full>-s<档位>，不同档位不混。
+评测工具（plan_v7、long_rollout、timing_eval、space_eval、state_readout、modal_spectrum）按 job.json 里的变体建模型，不用另传开关。
+档位下能建的条件见 TIER_CONDITIONS、TIER_ADDON_CONDITIONS；其余条件（22.8 万参数匹配的 AC、DINO-WM、JEPA-WM，官方 AC，
+transformer_consistency、fixed_fourier、koopman）在档位下还没有配法，排它们（包括不写 --conditions 时的默认全排）直接报错，
+不悄悄漏排。它们在档位下怎么比（保持原规模还是跟着放大）等阶梯定档后由 Jerry 定。步数仍是 2000（试跑）/10000（正式），
+没有跟阶梯的 20000；学习率除数不接。
+
+  python tools/make_v8_jobs.py --stage pilot --scale 3m --conditions po_jepa_full,po_jepa_no_consistency,matched_transformer,identity > jobs-pilot.txt
+  python tools/make_v8_jobs.py --stage full  --scale 3m --conditions <同上> > jobs-full.txt
+（下面各阶段的例子都要加 --scale <档位>，档位下要用 --conditions 写明能建的条件。）
 
   python tools/make_v8_jobs.py --stage pilot    > jobs-v8-pilot.txt      # 试跑：12 个场景各 200 条、2000 步、1 个种子
   python tools/make_v8_jobs.py --stage full     > jobs-v8-full.txt       # 正式：各 2000 条、10000 步、3 个种子
@@ -72,6 +87,16 @@ CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "
 ADDON_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "fixed_fourier", "koopman",
                     "po_jepa_rollout_sup")   # 08 §6：有真值两段滚动的对照（2026-11-12 加）
 SEEDS = (1703, 1704, 1705)
+# MS：正式训练的主结构，和规模阶梯（make_small_validation_jobs.scale_flags）逐字相同，后面接 --scale <档位>（测试核对）
+MAIN_STRUCTURE_FLAGS = ("--temporal-partition dyadic --readout-init xavier --modes 16 --complement shared --time-weight-scale 1 "
+                        "--space-weight-scale 1 --spectral-cap none --damping-floor 0 --readout-inverse b --segment-truth 0 "
+                        "--bounded-expansion be")
+TIERS = ("1m", "3m", "10m", "30m")   # 阶梯的档位（checks.SCALES 去掉 base）
+# MS：档位下能建的条件（checks.require_variant_allowed 放行，测试核对）：主结构的 full、no_consistency，同规模 TF，不建模型的 identity
+TIER_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "identity")
+# 补跑条件里档位下能建的：两个单项消融（checks.SCALE_SPLIT_CONDITIONS，SPLIT PR #60；用同档基础标定，另一项 λ 置 0）和
+# 有真值滚动对照（checks.SCALE_ADDON_CONDITIONS；补跑标定在档位下只标它的 λ_r）。按 ADDON_CONDITIONS 的顺序
+TIER_ADDON_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only", "po_jepa_rollout_sup")
 # 规划的真值参照（oracle）每次 CEM 的样本数：真值仿真在 CPU 上逐个跑，新场景每个 tick 贵得多
 # （gray_scott 约 60 ms、push 约 30 ms，粒子类约 3 ms），默认 64 会让 identity 那条规划任务占着 GPU 跑几个小时（S21b 实测）
 # S25a：二阶场景每个 tick 本机 CPU 实测 wave 约 12 ms，其余 ≤ 3 ms（pendulum 0.8、bouncing_balls 2.6、cart_pole 2.0、
@@ -96,6 +121,8 @@ def main():
                    help="variants、strength、long、timing、space、readout 评哪些条件（默认 CONDITIONS）；可以加补跑的 6 个（S26a、08 §6，"
                         "要先跑 --stage addon）；addon、addon-pilot 阶段只能写补跑条件，不写时 6 个全排；pilot、full 只排这些主表条件的 "
                         "D 段训练（例如 --conditions dino_wm_small,jepa_wm_small），不写时全排")
+    p.add_argument("--scale", choices=TIERS, required=True,
+                   help="MS：正式训练的规模档位（主结构，阶梯定档后填；结果根 <--results>/<pilot|full>-s<档位>）")
     p.add_argument("--shards", type=int, default=4, help="每个场景的编码切成几片（每片一张卡）")
     p.add_argument("--features", default="../features-v8")
     p.add_argument("--results", default="../results-v8")
@@ -132,14 +159,24 @@ def main():
         if not conditions or not set(conditions) <= set(ADDON_CONDITIONS) or len(set(conditions)) != len(conditions):
             raise SystemExit(f"{a.stage} 的 --conditions 只能是不重复的补跑条件：{ADDON_CONDITIONS}")
         conditions = [c for c in ADDON_CONDITIONS if c in conditions]   # 按 ADDON_CONDITIONS 的顺序排
+    # MS：档位下还没有配法的条件直接报错（包括不写 --conditions 时的默认全排），不悄悄漏排
+    unconfigured = [c for c in conditions if c not in (*TIER_CONDITIONS, *TIER_ADDON_CONDITIONS)]
+    if unconfigured:
+        able = TIER_ADDON_CONDITIONS if addon_stage else TIER_CONDITIONS
+        raise SystemExit(f"规模档位 {a.scale} 下还不能排 {', '.join(unconfigured)}：它们在档位下没有配法（AC、DINO-WM、JEPA-WM 的小模型"
+                         "按 22.8 万参数匹配，官方 AC、transformer_consistency、fixed_fourier、koopman 不受主结构开关影响）"
+                         "，怎么比等阶梯定档后由 Jerry 定；现在用 --conditions 只排 "
+                         f"{','.join(able)} 里的条件")
+    flags = f"{MAIN_STRUCTURE_FLAGS} --scale {a.scale}"
     pilot = a.stage in ("pilot", "addon-pilot")
     n, updates = (200, 2000) if pilot else (2000, 10000)
     seeds = SEEDS[:1] if pilot else SEEDS
-    root = f"{a.results}/{'pilot' if pilot else 'full'}"
+    root = f"{a.results}/{'pilot' if pilot else 'full'}-s{a.scale}"
     second = [s for s in scenes if s in protocols.SECOND_ORDER_SCENES]
     if second:
         print(f"# 注意：二阶场景 {','.join(second)} 按单帧复制（dup）编码，特征里看不到速度，是对照；"
               "两帧编码要写 <场景>~tubelet=pair（默认场景就是这个写法）。")
+    print(f"# 主结构（MS）：{flags}；结果根 {root}")
     enc = f"--upstream-root {a.upstream_root} --checkpoint {a.encoder}"
 
     def name(scene, extra=None):
@@ -158,6 +195,10 @@ def main():
         system, knobs = split_scene(scene)
         return f"--system {system}" + (f" --variant {knobs}" if knobs else "") + f" --trajectories {n}"
 
+    def rds(scene):
+        """MS：run.py 命令的数据集参数后面接主结构开关（编码、探针等不读结构的工具仍用 ds）。"""
+        return f"{ds(scene)} {flags}"
+
     if a.stage in ("addon", "addon-pilot"):
         base = "pilot" if pilot else "full"
         print(f"# S26a 补跑条件（N1 基线、N2 消融；08 §6 的有真值滚动对照）：{', '.join(conditions)}。")
@@ -166,17 +207,17 @@ def main():
         print(f"# ===== AC 补跑标定（GPU，每个场景 1 条，共 {len(scenes)} 条；transformer_consistency、fixed_fourier 的 λ，"
               "po_jepa_rollout_sup 的 λ_r）=====")
         for s in scenes:
-            print(f"python run.py calibrate-addon {ds(s)} --updates {updates} --features-root {feats(s)} --base-calibration local "
+            print(f"python run.py calibrate-addon {rds(s)} --updates {updates} --features-root {feats(s)} --base-calibration local "
                   f"--device cuda:0 --output {root}/calibrate-addon-{name(s)}")
         probe = scenes[min(1, len(scenes)-1)]
         print("# ===== AC2 检查（GPU，AC 段完成后跑 1 条；每种 GPU 型号做一次）=====")
-        print(f"python run.py check-addon {ds(probe)} --updates {updates} --features-root {feats(probe)} --base-calibration local "
+        print(f"python run.py check-addon {rds(probe)} --updates {updates} --features-root {feats(probe)} --base-calibration local "
               f"--device cuda:0 --output {root}/check-addon")
         print(f"# ===== AD 训练+评测（GPU，AC 段对应场景完成后；{len(scenes)*len(seeds)*len(conditions)} 条，互不依赖）=====")
         for s in scenes:
             for seed in seeds:
                 for c in conditions:
-                    print(f"python run.py run {ds(s)} --updates {updates} --seed {seed} --condition {c} "
+                    print(f"python run.py run {rds(s)} --updates {updates} --seed {seed} --condition {c} "
                           f"--features-root {feats(s)} --device cuda:0 --output {root}/{name(s)}/seed{seed}/{c}")
         print("# ===== AE 汇总（CPU，AD 段完成后；和 v7 条件同一张表，每组都要有本次排的补跑条件）=====")
         print(f"python tools/summarize_v7.py --results {root} --output {root}/summary --addon-conditions {','.join(conditions)}")
@@ -316,7 +357,7 @@ def main():
             for c in conditions:
                 run = "" if c == "identity" else f" --training-run {root}/{name(s)}/seed1703/{c}"
                 extra = f" --ac-checkpoint {a.ac_checkpoint}" if c == "vjepa2_ac" else ""
-                print(f"python run.py transfer {ds(s)} --updates {updates} --seed 1703 --condition {c} --test-variant {t}{run} "
+                print(f"python run.py transfer {rds(s)} --updates {updates} --seed 1703 --condition {c} --test-variant {t}{run} "
                       f"--features-root {feats(s, t)} --device cuda:0 --output {root}/transfer/{name(s, t)}/{c}{extra}")
         if a.stage == "variants":
             print(f"# ===== V4 规划（GPU，{len(scenes)*len(conditions)} 条，种子 1703，每条 {a.plan_episodes} 个回合，基础场景 = P0；"
@@ -349,17 +390,17 @@ def main():
                   f" --trajectories {n} {enc} --output {root}/probe-actions-{name(s)}.json --device cuda:0")
     print("# ===== C 标定（GPU，B 段完成后；每个场景 1 条）=====")
     for s in scenes:
-        print(f"python run.py calibrate {ds(s)} --updates {updates} --features-root {feats(s)} --device cuda:0 "
+        print(f"python run.py calibrate {rds(s)} --updates {updates} --features-root {feats(s)} --device cuda:0 "
               f"--output {root}/calibrate-{name(s)}")
     probe = scenes[min(1, len(scenes)-1)]
     print("# ===== C2 检查（GPU，C 段完成后跑 1 条：依赖、设备、完整梯度、100 步成本；每种 GPU 型号做一次）=====")
-    print(f"python run.py check {ds(probe)} --updates {updates} --features-root {feats(probe)} --device cuda:0 --output {root}/check")
+    print(f"python run.py check {rds(probe)} --updates {updates} --features-root {feats(probe)} --device cuda:0 --output {root}/check")
     print(f"# ===== D 训练+评测（GPU，C 段对应场景完成后；{len(scenes)*len(seeds)*len(conditions)} 条，互不依赖）=====")
     for s in scenes:
         for seed in seeds:
             for c in conditions:
                 extra = f" --ac-checkpoint {a.ac_checkpoint}" if c == "vjepa2_ac" else ""
-                print(f"python run.py run {ds(s)} --updates {updates} --seed {seed} --condition {c} "
+                print(f"python run.py run {rds(s)} --updates {updates} --seed {seed} --condition {c} "
                       f"--features-root {feats(s)} --device cuda:0 --output {root}/{name(s)}/seed{seed}/{c}{extra}")
     print("# ===== E 汇总（CPU，D 段完成后；缺的任务会列出来，可以先汇总已完成的）=====")
     print(f"python tools/summarize_v7.py --results {root} --output {root}/summary")

@@ -130,21 +130,6 @@ def test_wide_restart_is_lossless_and_zero_duration_is_identity(wide_inputs):
     assert torch.equal(zero, z)
 
 
-def test_wide_stabilized_maps_pad_to_the_largest_map():
-    """STAB 的零填充按五个矩阵的最大行、列（d = 128 时 [128, 256]）；上限照样只缩超出的那几个。"""
-    base = checks.load_protocol()["model"]["dynamics"]
-    dynamics = ModalDynamics(DynamicsConfig(**{**base, "forcing_space": "token", "spectral_cap": 1., **WIDE}))
-    weights = dynamics.stabilized_weights()
-    first, d = dynamics.token_residual_net[0].weight, 128
-    maps = dynamics.stabilized_maps()
-    assert torch.equal(maps[2], dynamics.token_v.weight) and torch.equal(maps[3], first[:, :2*d])       # 残差第一层读状态的 2d 列
-    for weight, original in zip((weights.query, weights.key, weights.value, weights.residual_out), dynamics.stabilized_maps()[:3]+
-                                (dynamics.stabilized_maps()[4],)):
-        assert weight.shape == original.shape
-        assert torch.linalg.matrix_norm(weight.detach().double(), ord=2) <= 1+1e-6
-    assert weights.residual_in.shape == dynamics.token_residual_net[0].weight.shape
-
-
 def test_wide_training_step_is_finite_and_reaches_the_new_widths(wide_inputs):
     model = perturb_wide(make_wide())
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
@@ -257,7 +242,8 @@ def test_tier_protocol_counts_and_matched_transformer(v20000, monkeypatch, scale
                 training._parameters(model)
                 snapshot = training._model_config(model)
                 assert snapshot["projection"]["painter"]["width"] == tier["painter"]["width"]
-        for condition in ("po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", "koopman"):
+        # SPLIT（2026-12-13）：两个单项消融 po_jepa_time_only、po_jepa_space_only 档位下也能建（tests/test_scale_split.py 核）；其余补跑条件照旧拒绝
+        for condition in ("transformer_consistency", "koopman"):
             with pytest.raises(ValueError):
                 comparison.build_condition(condition, CPU)
         # LSCORE：档位下另放行“不动”（identity，没有参数，阶梯主分数的分母）
@@ -354,12 +340,13 @@ def test_run_py_scale_flag(monkeypatch, tmp_path):
     assert run.main(["calibrate", *common, *structure, "--output", str(tmp_path/"c")]) == 0
     assert run.main(["run", *common, *structure, "--condition", "identity", "--output", str(tmp_path/"id")]) == 0   # LSCORE
     assert (seen[-1]["PO_JEPA_SCALE"], seen[-1]["PO_JEPA_BOUNDED_EXPANSION"]) == ("3m", "be")
+    # MS（2026-12-13）：补跑标定在档位下只标 po_jepa_rollout_sup 的 λ_r（不建 TF、fixed_fourier），放行
+    assert run.main(["calibrate-addon", *common, *structure, "--output", str(tmp_path/"ca")]) == 0
     n = len(seen)
     for argv in (["evaluate", *common, *structure, "--condition", "identity", "--training-run", str(tmp_path)],  # identity 只收 run
-                 ["run", *common, *structure, "--condition", "po_jepa_space_only"],
+                 ["run", *common, *structure, "--condition", "transformer_consistency"],   # SPLIT 起 po_jepa_space_only 放行
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "identity"],                                  # 不带 --scale：BE 下照旧不收 identity
-                 ["calibrate-addon", *common, *structure],
                  ["run", *common, "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
                   "--condition", "matched_transformer"],                      # 不带 --scale：BE 下照旧不收 TF
                  ["run", *common, *structure[:-1], "1g", "--condition", "po_jepa_full"]):
@@ -412,7 +399,7 @@ def test_scale_ladder_job_file(tmp_path):
     assert {arg(a, "--system") for a in runs_of(ad)} == {"advection_diffusion"}
     assert any("summary-advection_diffusion" in l for l in ad)
     for kwargs in (dict(scales=("1g",)), dict(scales=("1m", "1m")), dict(scales=()), dict(scales=("1m",), scenes=("pendulum",)),
-                   dict(scales=("1m",), conditions=("po_jepa_full",)), dict(scales=("1m",), spectral_cap="1")):
+                   dict(scales=("1m",), method="painterstop")):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-ladder", **kwargs)
     with pytest.raises(ValueError):
@@ -445,9 +432,8 @@ def test_scale_ladder_lines_are_accepted_and_refuse_a_polluted_environment(tmp_p
 # ---------- Codex SCALE1 意见 ----------
 
 def test_map_names_follow_the_width_and_keep_the_first_round_labels():
-    from po_jepa.dynamics import BOUNDED_MAPS, STABILIZED_MAPS, bounded_map_names, stabilized_map_names
-    assert stabilized_map_names(64) == STABILIZED_MAPS and bounded_map_names(64) == BOUNDED_MAPS     # 第一轮记录逐字不变
-    assert stabilized_map_names(128)[3] == "token_residual_net.0[:, :256]"
+    from po_jepa.dynamics import BOUNDED_MAPS, bounded_map_names
+    assert bounded_map_names(64) == BOUNDED_MAPS     # 第一轮记录逐字不变
     assert bounded_map_names(256)[1:3] == ("token_residual_net.0[:, :256]", "token_residual_net.0[:, 256:512]")
 
 

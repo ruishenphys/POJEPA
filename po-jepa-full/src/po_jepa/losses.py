@@ -29,6 +29,10 @@ PAINTER_CONSISTENCY = ("pass", "stop")
 # 时间项按一阶局部缺陷 ε_t·min(τ, σ) 归一（分母 c₁(Π)² + ε，c₁(Π) = Σ_{i≥2} min(t_{i−1}, τ_i)，2^k 等分时 = T(1 − 2^{−k})），
 # 空间项按时长一致的缺陷 ε_s 归一（分母 1，不按时长缩放）。分子 δ 两种都相同。改了损失的量级，要重新标定 λ
 CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
+# LF（2026-12-14，整体流结构，model.py 模块说明 LF-4）：时间一致性由谁保证。"loss"（默认）= 照旧，时间损失按 λ_t 进目标；
+# "structure" = 由结构保证（携带算子、积分步在 0.25 周期网格上时 Φ_{τ+σ} = Φ_σ∘Φ_τ 只差 float32 舍入），时间损失按构造为 0，不进目标：
+# λ_t 必须是 0，不加分段真值监督；每个验证点改做自检（runtime.comparison.lifted_flow_snapshot）。只给整体流结构用
+TIME_CONSISTENCY_SOURCES = ("loss", "structure")
 DYADIC_LEVELS = (1, 2, 3)
 # 段长小于积分器步长 0.25 周期的 k 不抽（Jerry 2026-11-17）；T = 1 只抽 k = 1, 2。
 DYADIC_MIN_SEGMENT_CYCLES = 0.25
@@ -75,6 +79,8 @@ class LossConfig:
     painter_consistency: str = "pass"
     # CNORM 开关二（CONSISTENCY_NORMALIZATIONS）：默认 "lemma" 时两项一致性的分母逐位不变
     consistency_normalization: str = "lemma"
+    # LF（TIME_CONSISTENCY_SOURCES）：默认 "loss" 时目标式逐位不变
+    time_consistency: str = "loss"
     # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂的粗网格 JEPA 权重 μ。总目标多一项
     # μ·L_JEPA(Φ(RZ), RZ*)：R 是训练批里空间一致性用的同一个 16→8 平均池化（batch.transfer），起点和真值都用它粗化，距离和 JEPA 项
     # 相同（池化真值监督，Jerry 2026-12-13 02:03 UTC 卡上定，不做自蒸馏）。0（默认）= 不加，目标式逐位不变。
@@ -90,6 +96,8 @@ class LossConfig:
         if (type(self.consistency_normalization) is not str
                 or self.consistency_normalization not in CONSISTENCY_NORMALIZATIONS):
             raise ValueError(f"consistency_normalization must be one of {CONSISTENCY_NORMALIZATIONS}")
+        if type(self.time_consistency) is not str or self.time_consistency not in TIME_CONSISTENCY_SOURCES:
+            raise ValueError(f"time_consistency must be one of {TIME_CONSISTENCY_SOURCES}")
         if type(self.temporal_partition) is not str or self.temporal_partition not in TEMPORAL_PARTITIONS:
             raise ValueError("temporal_partition must be 'bisection' or 'dyadic'")
         if type(self.consistency_warmup_updates) is not int or self.consistency_warmup_updates < 0:
@@ -122,6 +130,9 @@ class LossConfig:
             raise ValueError("jepa_exponent must be the fixed first-round value 1.0")
         if self.layer_norm_epsilon != 1e-5:
             raise ValueError("layer_norm_epsilon must be the fixed first-round value 1e-5")
+        if self.time_consistency == "structure" and (self.time_weight != 0 or self.segment_truth_weight != 0):
+            raise ValueError("time_consistency 'structure' keeps the time loss out of the objective: time_weight and "
+                             "segment_truth_weight must be 0")
 
 
 @dataclass(frozen=True)
@@ -139,7 +150,8 @@ class ReducedLoss:
 # 方法开关打开时 checks.load_protocol 才把它们合并进协议
 # CNORM：consistency_normalization 同理，开关二打开时才进协议
 # MRES：multires_weight 同理，多分辨率对照臂打开时才进协议
-OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency", "consistency_normalization", "multires_weight")
+OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency", "consistency_normalization", "time_consistency",
+                                 "multires_weight")
 
 
 def loss_config_from_protocol(loss: dict) -> LossConfig:

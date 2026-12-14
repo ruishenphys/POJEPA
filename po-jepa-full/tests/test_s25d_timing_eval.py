@@ -24,6 +24,7 @@ from po_jepa.baselines import IdentityPredictor
 from po_jepa.runtime import cache, data, timing_cache, timing_eval, v7jobs
 from po_jepa.runtime.addon import d4
 from test_training import e06_config
+from formal_jobs_args import formal_args  # noqa: E402  (MS：任务表 --scale 必填)
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT/"src"
@@ -632,7 +633,7 @@ def test_transfer_refuses_time_sampling(tmp_path, active, variant):
 
 
 def _jobs(*args):
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *args], env=_clean_env(), capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(args)], env=_clean_env(), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return r.stdout.splitlines()
 
@@ -643,13 +644,15 @@ def test_make_v8_jobs_timing_stage():
     encode = [c for c in commands if "encode_v7.py encode" in c]
     final = [c for c in commands if "encode_v7.py finalize" in c]
     evals = [c for c in commands if "tools/timing_eval.py" in c]
-    assert len(encode) == 12*6*4 and len(final) == 12*6 and len(evals) == 12*6*3*8 and commands[-1].startswith("python tools/summarize_v7.py")
+    assert len(encode) == 12*6*4 and len(final) == 12*6 and len(evals) == 12*6*3*4 and commands[-1].startswith("python tools/summarize_v7.py")
     assert all("--splits test" in c and "--trajectories 2000" in c for c in encode+final)
     assert "--variant depth=0.25,drive=2,fps=16,shape=multi_well" in next(c for c in encode if "landscape" in c and "fps=16" in c)
-    c = next(c for c in evals if "landscape" in c and "jitter" in c and "seed1704/vjepa2_ac " in c)
-    assert ("--job ../results-v8/full/landscape~depth=0.25,drive=2,shape=multi_well/seed1704/vjepa2_ac --test-variant jitter=0.4 --features "
+    # MS：档位下默认只排 4 个能建的条件（formal_jobs_args），vjepa2_ac 不在里面；路径在 full-s1m 根下
+    c = next(c for c in evals if "landscape" in c and "jitter" in c and "seed1704/matched_transformer " in c)
+    assert ("--job ../results-v8/full-s1m/landscape~depth=0.25,drive=2,shape=multi_well/seed1704/matched_transformer --test-variant jitter=0.4 --features "
             "../features-v8/landscape~depth=0.25,drive=2,jitter=0.4,shape=multi_well-2000 --output "
-            "../results-v8/full/timing/landscape~depth=0.25,drive=2,jitter=0.4,shape=multi_well/seed1704/vjepa2_ac.json --device cuda:0 --ac-checkpoint") in c
+            "../results-v8/full-s1m/timing/landscape~depth=0.25,drive=2,jitter=0.4,shape=multi_well/seed1704/matched_transformer.json --device cuda:0") == \
+        c.split("timing_eval.py ")[1]
     second = _jobs("--stage", "timing", "--scenes", "wave", "--conditions", "identity", "--shards", "1")
     assert second[0].startswith("# 注意：二阶场景 wave") and len([l for l in second if l.startswith("python tools/timing_eval.py")]) == 18
     for stage in ("pilot", "full", "variants", "long"):

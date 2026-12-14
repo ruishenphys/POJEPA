@@ -9,11 +9,7 @@ import copy
 import json
 import math
 import os
-import shlex
-import sys
-from argparse import Namespace
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 import torch
@@ -26,11 +22,8 @@ from po_jepa.model import POJEPA, ProjectionConfig
 from po_jepa.runtime import checks, comparison, learning, training
 from po_jepa.spectral import GraphConfig, GraphSpectrum
 
-from test_inv_readout_inverse import (CPU, E, ENVS, GRID, POLLUTION, ROOT, SWITCHES, TOOLS, arg, config, durations, load_module,
-                                      make_batch, make_controls, make_z, perturb, restart_errors, v7, write)  # noqa: F401
-
-sys.path.insert(0, str(TOOLS))
-import make_small_validation_jobs as jobs  # noqa: E402
+from test_inv_readout_inverse import (CPU, E, ENVS, GRID, ROOT, TOOLS, config, durations, load_module, make_batch, make_controls,
+                                      make_z, perturb, restart_errors, v7)  # noqa: F401
 
 BOUND = math.sqrt(.5)        # 仿真场景模型侧动作 [−0.5, 0.5]² 的欧氏模长上界
 STEP = .25                   # 协议的 max_step（每周期 4 步）
@@ -73,8 +66,6 @@ def test_config_contract():
     bad = [dict(bounded_expansion="be"), dict(bounded_expansion=True), dict(expansion_budget=.5), dict(action_norm_bound=.7),
            dict(beta_max=1.), dict(bounded_expansion="position"),                     # 打开但 action_norm_bound = 0
            dict(bounded_expansion="position", action_norm_bound=BOUND, complement="none"),
-           dict(bounded_expansion="position", action_norm_bound=BOUND, spectral_cap=1.),
-           dict(bounded_expansion="position", action_norm_bound=BOUND, damping_floor=.05),
            dict(bounded_expansion="position", action_norm_bound=BOUND, expansion_budget=float("nan")),
            dict(bounded_expansion="position", action_norm_bound=BOUND, expansion_budget=1)]
     for change in bad:
@@ -520,8 +511,10 @@ def test_variant_protocol_calibration_and_model(v7, monkeypatch, bounded, struct
     assert abs(228_064-count)/count < .01
     choice = comparison.choose_architecture()
     assert choice["matched"] and choice["selected"]["feedforward"] == 224 and choice["po_parameters"] == count
-    # BE-fix1（Codex BEcode1 P2）：rollout_sup 要补跑标定，BE 下补跑标定被拒绝，所以在建条件时就拒绝
-    for condition in ("po_jepa_rollout_sup", "transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
+    # BE-fix1（Codex BEcode1 P2）原来在这里也拒绝 rollout_sup；MS（2026-12-13）起补跑标定在 BE 下只标它的 λ_r，放行
+    # （建出来和 full 相同、λ_r 读补跑标定，见 tests/test_ms_rollout_sup_main_structure.py），其余照旧拒绝
+    checks.require_variant_allowed("po_jepa_rollout_sup")
+    for condition in ("transformer_consistency", "matched_transformer", "koopman", "fixed_fourier"):
         with pytest.raises(ValueError, match="限放大结构"):
             comparison.build_condition(condition, CPU)
     checks.require_variant_allowed(None, "calibrate")
@@ -556,11 +549,10 @@ def test_labels_agree_between_runtime_summaries_and_job_table():
     summary = load_module(TOOLS/"summarize_v7.py", "summarize_v7_be")
     small = load_module(TOOLS/"summarize_small_validation.py", "summarize_sv_be")
     base = dict(temporal_partition="dyadic", readout_init="xavier", complement="shared", readout_inverse="b")
-    for bounded, variant_ in (("be", jobs.SUPP_BE), ("bec", jobs.SUPP_BEC)):
+    for bounded in ("be", "bec"):
         variant = dict(base, bounded_expansion=bounded)
         assert summary._variant_suffix(dict(variant=variant)) == f"~dyadic~K16c~invb~{bounded}"
         assert small.variant_label(variant) == f"dyadic-invb-K16c-{bounded}"
-        assert jobs.supp_root(*variant_).rsplit("/", 1)[1] == small.variant_label(variant)
         assert summary._variant_suffix(dict(variant=dict(variant, segment_truth="1"))) == f"~dyadic~K16c~invb~{bounded}~st1"
         assert small.variant_label(dict(variant, segment_truth="1")) == f"dyadic-invb-K16c-{bounded}-st1"
 
@@ -595,10 +587,13 @@ def test_run_py_passes_and_checks_the_flag(monkeypatch, tmp_path):
     assert seen[-1]["PO_JEPA_BOUNDED_EXPANSION"] == "bec"
     assert run.main(["calibrate", *common, "--output", str(tmp_path/"o3")]) == 0
     assert "PO_JEPA_BOUNDED_EXPANSION" not in seen[-1]
+    # MS（2026-12-13）：补跑标定、check-addon 在 BE 下只标、只查能建的条件；rollout_sup 放行
+    for i, argv in enumerate((["calibrate-addon", *common, *structure, "--bounded-expansion", "be"],
+                              ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "po_jepa_rollout_sup", "--seed", "1703"])):
+        assert run.main([*argv, "--output", str(tmp_path/f"ms{i}")]) == 0
     n = len(seen)
-    for argv in (["calibrate-addon", *common, *structure, "--bounded-expansion", "be"],
-                 ["run", *common, *structure, "--bounded-expansion", "be", "--condition", "transformer_consistency", "--seed", "1703"],
-                 ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "po_jepa_rollout_sup", "--seed", "1703"],
+    for argv in (["run", *common, *structure, "--bounded-expansion", "be", "--condition", "transformer_consistency", "--seed", "1703"],
+                 ["run", *common, *structure, "--bounded-expansion", "bec", "--condition", "koopman", "--seed", "1703"],
                  ["calibrate", *common, *structure, "--bounded-expansion", "on"]):
         with pytest.raises(SystemExit):
             run.main([*argv, "--output", str(tmp_path/"bad")])
@@ -651,69 +646,6 @@ def test_snapshot_is_read_only_and_records_the_three_gains(mode):
     else:
         assert "latent_gain_content_feedback" not in record
     assert all(m.training for m in model.modules())
-
-
-# ---------- 10. 任务表 c3-supp 的 WB / WBc ----------
-
-OUT = "../../results-small-validation/c3-supp"
-BE_ROOT, BEC_ROOT, CONTROL, TF = f"{OUT}/dyadic-invb-K16c-be", f"{OUT}/dyadic-invb-K16c-bec", f"{OUT}/dyadic-invb-K16c-sn1", \
-    f"{OUT}/dyadic-zero-tf"
-SCENES = ("advection_diffusion", "double_well", "van_der_pol")
-
-
-def runs_of(lines):
-    return [shlex.split(l) for l in lines if l.startswith("python run.py run ")]
-
-
-def test_wb_and_wbc_tables(tmp_path):
-    supp = lambda batches, caps: jobs.job_lines("c3-supp", supp_batches=batches, supp_caps=caps)
-    wb, wbc, w = supp(("WB",), ("1",)), supp(("WBc",), None), supp(("W",), ("1",))
-    cells = lambda lines: [(arg(a, "--output").rsplit("/", 3)[0], arg(a, "--system"), arg(a, "--seed"), arg(a, "--condition"))
-                           for a in runs_of(lines)]
-    assert cells(wb) == ([(BE_ROOT, s, "1703", "po_jepa_full") for s in SCENES]+[(CONTROL, s, "1703", "po_jepa_full") for s in SCENES]
-                         +[c for c in cells(w) if c[0] == TF])
-    assert cells(wbc) == [(BEC_ROOT, s, "1703", "po_jepa_full") for s in SCENES]
-    # 对照和 TF 的命令（含标定）和第一波 W 的逐字相同：跑过的会跳过
-    shared = [l for l in wb if l.startswith("python run.py") and (CONTROL+"/" in l or TF+"/" in l)]
-    assert shared and set(shared) <= set(w)
-    for lines, root, bounded in ((wb, BE_ROOT, "be"), (wbc, BEC_ROOT, "bec")):
-        python = [shlex.split(l) for l in lines if l.startswith("python run.py")]
-        mine = [a for a in python if arg(a, "--output").startswith(root+"/")]
-        assert sum(a[2] == "calibrate" for a in mine) == 3 and sum(a[2] == "run" for a in mine) == 3
-        for a in python:
-            assert all(a.count(flag) == 1 for flag in SWITCHES), a
-            here = arg(a, "--output").startswith(root+"/")
-            assert arg(a, "--bounded-expansion") == (bounded if here else "off")
-            if here:
-                assert (arg(a, "--readout-inverse"), arg(a, "--spectral-cap"), arg(a, "--damping-floor"), arg(a, "--complement"),
-                        arg(a, "--modes"), arg(a, "--segment-truth")) == ("b", "none", "0", "shared", "16", "0")
-    assert [s["name"] for s in write(tmp_path, wb, "wb.txt")] and [s["name"] for s in write(tmp_path, wbc, "wbc.txt")]
-    for batches, caps in ((("WB",), ("0.5",)), (("WB",), ("1", "0.5")), (("WBc",), ("1",)), (("WB", "1"), ("1",)), (("WBc", "W"), ("1",))):
-        with pytest.raises(ValueError):
-            supp(batches, caps)
-
-
-def test_wb_and_wbc_lines_are_accepted_and_refuse_a_polluted_environment(tmp_path, monkeypatch):
-    entry = load_module(ROOT/"run.py", "c3supp_run_py_be")
-    seen = []
-    monkeypatch.setattr(entry.subprocess, "run", lambda command, **kw: seen.append(kw["env"]) or Namespace(returncode=0))
-    work = tmp_path/"work"/"full-model"/"po-jepa-full"
-    work.mkdir(parents=True)
-    monkeypatch.chdir(work)
-    lines = jobs.job_lines("c3-supp", supp_batches=("WB",), supp_caps=("1",))+jobs.job_lines("c3-supp", supp_batches=("WBc",), supp_caps=None)
-    argvs = [shlex.split(l) for l in lines if l.startswith("python run.py")]
-    for argv in argvs:
-        for name in (*ENVS, "PO_JEPA_BOUNDED_EXPANSION"):
-            monkeypatch.delenv(name, raising=False)
-        Path(arg(argv, "--features-root")).mkdir(parents=True, exist_ok=True)
-        assert entry.main(argv[2:]) == 0, argv
-        assert seen[-1].get("PO_JEPA_BOUNDED_EXPANSION", "off") == arg(argv, "--bounded-expansion")
-        flipped = "off" if arg(argv, "--bounded-expansion") != "off" else "bec"
-        monkeypatch.setenv("PO_JEPA_BOUNDED_EXPANSION", flipped)
-        with pytest.raises(SystemExit) as error:
-            entry.main(argv[2:])
-        assert error.value.code == 2
-    assert {arg(a, "--bounded-expansion") for a in argvs} == {"be", "bec", "off"}
 
 
 def test_lanczos_residual_matches_the_independent_one():

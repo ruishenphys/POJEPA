@@ -247,6 +247,10 @@ def _job_env(job_dir):
                       # CNORM：λ 取另一档、均衡分母（默认 own / lemma 时 job.json 没有这两个键）
                       PO_JEPA_CONSISTENCY_WEIGHTS_FROM=variant.get("consistency_weights_from", "own"),
                       PO_JEPA_CONSISTENCY_NORMALIZATION=variant.get("consistency_normalization", "lemma"),
+                      # CNORM 开关三：补空间特征值（默认 mean 时 job.json 没有这个键）
+                      PO_JEPA_COMPLEMENT_EIGENVALUE=variant.get("complement_eigenvalue", "mean"),
+                      # LF：结构开关（默认 be 时 job.json 没有这个键）
+                      PO_JEPA_STRUCTURE=variant.get("structure", "be"),
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
                       PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"))
     scene, _, count = job["dataset"].rpartition("-")

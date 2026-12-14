@@ -51,16 +51,17 @@ def main(argv=None):
     # S28c：S28b 的两个变体开关改成命令行参数（tools/run_jobs.py 按 argv 执行，任务行前面不能加环境变量）；不写时沿用环境变量（S28b 写法），
     # 写了就以参数为准，和已设的环境变量不同时报错，不让两处说法打架
     parser.add_argument('--temporal-partition',choices=('bisection','dyadic'),help='S28b M1：时间一致性切分（默认二等分）；设 PO_JEPA_TEMPORAL_PARTITION')
-    parser.add_argument('--readout-init',choices=('xavier','zero'),help='S28b M2：P_out 初始化（默认 Xavier）；设 PO_JEPA_READOUT_INIT')
-    # C3（2026-11-22 K 消融 + 方案 B）：同一写法，参数和已设的环境变量不同时报错
-    parser.add_argument('--modes',choices=('16','32','64','full'),help='C3：空间基底数 K（默认 16 固定；full = 每个网格 K = token 数）；设 PO_JEPA_MODES')
+    # CLEAN（2026-12-14）：--readout-init、--modes、--spectral-cap、--damping-floor 对应的零初始化、K 消融 32/64/full、谱范数上限和
+    # 阻尼下限已删；参数保留（已发出的任务行都显式写了默认值），只收默认值
+    parser.add_argument('--readout-init',choices=('xavier',),help='S28b M2：P_out 初始化，只剩 Xavier；设 PO_JEPA_READOUT_INIT')
+    # C3（2026-11-22 方案 B）：同一写法，参数和已设的环境变量不同时报错
+    parser.add_argument('--modes',choices=('16',),help='C3：空间基底数 K，只剩 16 固定；设 PO_JEPA_MODES')
     parser.add_argument('--complement',choices=('none','shared'),help='C3：补空间（默认 none；shared = 方案 B，前 K 个模态照常、补空间整体保留并参与演化）；设 PO_JEPA_COMPLEMENT')
     # G14（2026-11-25，导师建议试更小的一致性系数）：λ_t / λ_s 在本变体标定值上再乘 0.5 或 0.25；同一写法，和已设的环境变量不同时报错
     parser.add_argument('--time-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_t 乘这个系数（默认 1）；设 PO_JEPA_TIME_WEIGHT_SCALE')
     parser.add_argument('--space-weight-scale',choices=('1','0.5','0.25'),help='G14：λ_s 乘这个系数（默认 1）；设 PO_JEPA_SPACE_WEIGHT_SCALE')
-    # STAB（2026-11-30，Jerry 定“最小稳定化”）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--spectral-cap',choices=('none','0.5','1','2'),help='STAB：F 里读状态的五个线性映射的谱范数上限 c（默认 none = 不限）；设 PO_JEPA_SPECTRAL_CAP')
-    parser.add_argument('--damping-floor',choices=('0','0.02','0.05','0.1'),help='STAB：阻尼下限 gamma_min，gamma = gamma_min + softplus(raw)（默认 0 = 不加）；设 PO_JEPA_DAMPING_FLOOR')
+    parser.add_argument('--spectral-cap',choices=('none',),help='STAB 已删：只收 none（不限谱范数）；设 PO_JEPA_SPECTRAL_CAP')
+    parser.add_argument('--damping-floor',choices=('0',),help='STAB 已删：只收 0（不加阻尼下限）；设 PO_JEPA_DAMPING_FLOOR')
     # INV（2026-11-30，Jerry 定方案一“读入读出互逆”）：同一写法，和已设的环境变量不同时报错
     # SEG（2026-11-30 统一方案）：分段真值监督 β（0 = 不加）；和 G14 缩放一样不另标定
     parser.add_argument('--segment-truth',choices=('0','0.5','1','2'),help='SEG：总目标多一项 w(s)·β·L_JEPA(分段终点, 真值)，β 取这个值（默认 0 = 不加）；只用于 po_jepa_full、po_jepa_space_only、transformer_consistency；设 PO_JEPA_SEGMENT_TRUTH')
@@ -68,7 +69,7 @@ def main(argv=None):
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、单项消融 po_jepa_time_only、po_jepa_space_only 和有真值滚动对照 po_jepa_rollout_sup（run、transfer 另收不建模型的 identity）；设 PO_JEPA_SCALE')
     # METHOD（2026-12-05，进步空间分析 §4 第 7 项）：四个方法开关，默认都关；同一写法，和已设的环境变量不同时报错（docs/segments/METHOD.md）
     parser.add_argument('--coarse-state',choices=('0','0.1','1'),help='METHOD 一：动力学状态的无标签粗尺度损失 λ_g（默认 0 = 不加）；只用于 BE 主结构的 po_jepa_full、po_jepa_no_consistency，λ 沿用同一变体的标定；先跑 tools/fit_coarse_code.py；设 PO_JEPA_COARSE_STATE')
     parser.add_argument('--painter-consistency',choices=('pass','stop'),help='METHOD 二：stop = 两项一致性的梯度不更新画图部分（默认 pass）；只用于 BE 主结构的 po_jepa_full，λ 沿用同一变体的标定；设 PO_JEPA_PAINTER_CONSISTENCY')
@@ -82,6 +83,10 @@ def main(argv=None):
     # CNORM（2026-12-13，一致性审查 §5 第 6、7 项）：一致性目标的两个开关，默认关；同一写法，和已设的环境变量不同时报错（docs/segments/CNORM.md）
     parser.add_argument('--consistency-weights-from',choices=('own','1m','3m','10m','30m'),help='CNORM 一：λ_t、λ_s 读同一变体在这一档的标定（默认 own = 本档自己的；σ_z 仍读本档的）；只接 --scale 档位下 BE 主结构的 po_jepa_full，不另标定，calibrate 不收；设 PO_JEPA_CONSISTENCY_WEIGHTS_FROM')
     parser.add_argument('--consistency-normalization',choices=('lemma','balanced'),help='CNORM 二：一致性两项的分母（默认 lemma = 引理 5.4 的 c(Π)² 和 τ²；balanced = 各时长均衡的 c₁(Π)² = (Σ_{i≥2} min(t_{i−1},τ_i))² 和 1）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改了损失量级，要重新 calibrate；设 PO_JEPA_CONSISTENCY_NORMALIZATION')
+    # CNORM 开关三（2026-12-13，一致性审查 §5 第 8 项；docs/segments/CNORM.md §3）：补空间特征值与网格无关，默认关；写法同上
+    parser.add_argument('--complement-eigenvalue',choices=('mean','unit'),help='CNORM 三：补空间 A_perp 读的特征值 λ_⊥（默认 mean = 被截掉的特征值的均值，随网格变；unit = 常数 1，谱中心，与网格无关）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_COMPLEMENT_EIGENVALUE')
+    # LF（2026-12-14，Jerry 卡上定正式方法按整体流结构全套改；docs/segments/LF.md）：结构开关，默认 be（现主结构）；写法同上
+    parser.add_argument('--structure',choices=('be','lf','lf-drive'),help='LF：模型结构（默认 be = 现主结构；lf = 整体流结构：图谱取自观测并沿预测携带、动力学只读当前状态、流读出、时间一致性由结构保证不进目标；lf-drive = lf 加模态动作驱动 Ψβ(λ)a）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向和目标式，要重新 calibrate（只标 λ_s）；设 PO_JEPA_STRUCTURE')
     # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项）：多分辨率对照臂，默认 0；同一写法，和已设的环境变量不同时报错（docs/segments/MRES.md）
     parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
     args=parser.parse_args(argv)
@@ -145,6 +150,8 @@ def main(argv=None):
                             ('--lr-divisor','PO_JEPA_LR_DIVISOR',args.lr_divisor),
                             ('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM',args.consistency_weights_from),
                             ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION',args.consistency_normalization),
+                            ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE',args.complement_eigenvalue),
+                            ('--structure','PO_JEPA_STRUCTURE',args.structure),
                             ('--multires-jepa','PO_JEPA_MULTIRES_JEPA',args.multires_jepa)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
@@ -168,17 +175,21 @@ def main(argv=None):
     # SCALE：档位下同规模 TF 和主结构同一个变体（子进程里建模型时还会再拦一次）
     scaled_model=env.get('PO_JEPA_SCALE','base')!='base'
     # LSCORE（2026-12-05）：另收 identity（“不动”，阶梯主分数的分母），只用于 run（不训练，只评测）
-    scaled_reference=scaled_model and args.condition=='identity' and args.command=='run'
-    if scaled_model and (args.command in ('calibrate-addon','check-addon') or (args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only') and not scaled_reference)):
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only（另外 run 收 identity），不收补跑标定和 check-addon')
+    # MS（2026-12-13，正式任务表接主结构）：transfer 也收 identity（分布外评测的“不动”参照，同样不建模型）
+    scaled_reference=scaled_model and args.condition=='identity' and args.command in ('run','transfer')
+    # SPLIT（2026-12-13）：另收两个单项消融 po_jepa_time_only、po_jepa_space_only（同档 full 的模型和标定，另一项 λ 置 0；checks.SCALE_SPLIT_CONDITIONS）
+    # MS：另收有真值滚动对照 po_jepa_rollout_sup（同档 full 的模型、同档的补跑标定 λ_r；checks.SCALE_ADDON_CONDITIONS），
+    # 补跑标定和 check-addon 在档位下只标、只查当前变体能建的条件（addon.calibration.calibrated_conditions、checks.condition_allowed）
+    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup') and not scaled_reference:
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup（另外 run、transfer 收 identity）')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
+    # MS（2026-12-13）：补跑标定、check-addon 在限放大结构下只标 po_jepa_rollout_sup、只查能建的补跑条件，不建 TF，所以不再拒绝；
+    # 条件另收 po_jepa_rollout_sup（checks.BOUNDED_EXPANSION_ADDON_CONDITIONS）
     if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition in ('matched_transformer','painter_only') or scaled_reference)):
-        if args.command in ('calibrate-addon','check-addon'):
-            parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only'):
-            parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only（po_jepa_rollout_sup 要补跑标定，BE 下没有）；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup'):
+            parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
     # METHOD：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次（checks.require_method_allowed）
     method={key:env.get(name,default) for key,name,default in (('coarse','PO_JEPA_COARSE_STATE','0'),('painter','PO_JEPA_PAINTER_CONSISTENCY','pass'),
             ('budget','PO_JEPA_ACTION_BUDGET','0.05'),('width','PO_JEPA_DYNAMICS_WIDTH','tier'),('taper','PO_JEPA_CUTOFF_TAPER','0'))}
@@ -213,9 +224,11 @@ def main(argv=None):
             parser.error('学习率除数（--lr-divisor 或 PO_JEPA_LR_DIVISOR）只接规模档位：命令里要写 --scale <档位>')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer') and not scaled_reference:
             parser.error(f'学习率除数只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（run 另收 identity；这条是 {args.condition}）')
-    # CNORM：以前的任务行都不写这两个开关；机器上残留的同名环境变量会把它们悄悄跑成别的目标式，所以没写参数时不收继承的非默认值
+    # CNORM：以前的任务行都不写这三个开关；机器上残留的同名环境变量会把它们悄悄跑成别的目标式，所以没写参数时不收继承的非默认值
     for flag,name,default,value in (('--consistency-weights-from','PO_JEPA_CONSISTENCY_WEIGHTS_FROM','own',args.consistency_weights_from),
-                                    ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION','lemma',args.consistency_normalization)):
+                                    ('--consistency-normalization','PO_JEPA_CONSISTENCY_NORMALIZATION','lemma',args.consistency_normalization),
+                                    ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE','mean',args.complement_eigenvalue),
+                                    ('--structure','PO_JEPA_STRUCTURE','be',args.structure)):   # LF：同理
         if value is None and env.get(name,default)!=default:
             parser.error(f'环境变量 {name}={env[name]} 只能和 {flag} 一起用（这条命令没写）：unset 它或在命令里写明 {flag}')
     # CNORM：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_consistency_switches_allowed）
@@ -229,6 +242,17 @@ def main(argv=None):
             parser.error(f'{args.command} 不收 --consistency-normalization（或 PO_JEPA_CONSISTENCY_NORMALIZATION）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
             parser.error(f'--consistency-normalization 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+    if env.get('PO_JEPA_COMPLEMENT_EIGENVALUE','mean')!='mean':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --complement-eigenvalue（或 PO_JEPA_COMPLEMENT_EIGENVALUE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--complement-eigenvalue 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+    # LF：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_structure_allowed、v7_variant）
+    if env.get('PO_JEPA_STRUCTURE','be')!='be':
+        if args.command in ('calibrate-addon','check-addon','equal-step'):
+            parser.error(f'{args.command} 不收 --structure（或 PO_JEPA_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
+            parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")

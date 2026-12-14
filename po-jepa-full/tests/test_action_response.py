@@ -517,7 +517,7 @@ def test_job_file_adds_only_the_switch_to_the_ladder_lines(tmp_path):
     one = jobs.job_lines("scale-action-response", scales=("3m",), scenes=("double_well",), responses=("on",))
     assert len(runs_of(one)) == 2 and all(arg(a, "--action-response") == "on" for a in runs_of(one))
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("3m",), scenes=("advection_diffusion",)),
-                   dict(scales=("3m",), responses=("off",)), dict(scales=("3m",), conditions=("po_jepa_full",)),
+                   dict(scales=("3m",), responses=("off",)), dict(scales=("3m",), method="painterstop"),
                    dict(scales=("3m",), betas=("1",))):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-action-response", **kwargs)

@@ -291,7 +291,7 @@ def test_job_file_puts_the_arm_in_the_ladder_root(tmp_path):
                              f"--output {jobs.scale_root(tier)}/score-van_der_pol-double_well-painter-only")
     assert len(runs_of(jobs.job_lines("scale-painter-only", scales=("3m",), scenes=("double_well",)))) == 2
     for kwargs in (dict(scales=("1g",)), dict(scales=()), dict(scales=("3m",), scenes=("advection_diffusion",)),
-                   dict(scales=("3m",), conditions=("po_jepa_full",)), dict(scales=("3m",), spectral_cap="1")):
+                   dict(scales=("3m",), method="painterstop")):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-painter-only", **kwargs)
     path = tmp_path/"jobs.txt"

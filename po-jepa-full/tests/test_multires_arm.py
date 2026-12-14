@@ -299,6 +299,11 @@ def test_variant_protocol_registration_and_conditions(v20000, monkeypatch):
     with pytest.raises(ValueError, match="scale tiers"):
         checks.v7_variant()
     monkeypatch.setenv(checks.SCALE_ENV, "1m")
+    for structure in ("lf", "lf-drive"):                                    # 只接现结构（臂和同档阶梯配对）
+        monkeypatch.setenv(checks.STRUCTURE_ENV, structure)
+        with pytest.raises(ValueError, match="current structure"):
+            checks.v7_variant()
+    monkeypatch.delenv(checks.STRUCTURE_ENV)
     monkeypatch.setenv(checks.PROTOCOL_ENV, "v6")                          # 只在 v7 协议下
     with pytest.raises(ValueError, match="v7 protocol"):
         checks.v7_variant()
@@ -644,7 +649,7 @@ def test_job_file_is_the_ladder_plus_the_switch(tmp_path):
     assert jobs.scale_multires_root("1m") == "../../results-scale-ladder/dyadic-invb-K16c-be-paint-s1m-mr1"
     assert len(runs_of(jobs.job_lines("scale-multires", scales=("1m",), scenes=("van_der_pol", "double_well"), seeds=(1703, 1704)))) == 2*2*2+2
     for kwargs in (dict(scales=("10m",)), dict(scales=()), dict(scales=("1m", "1m")), dict(scales=("1m",), scenes=("pendulum",)),
-                   dict(scales=("1m",), conditions=("matched_transformer",)), dict(scales=("1m",), betas=("1",)),
+                   dict(scales=("1m",), betas=("1",)),
                    dict(scales=None)):
         with pytest.raises(ValueError):
             jobs.job_lines("scale-multires", **kwargs)

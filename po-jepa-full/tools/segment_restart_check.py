@@ -487,6 +487,10 @@ def main(argv=None):
     else:
         model, loss, selected, registration = v7jobs.load_for_evaluation(condition, None if condition == "identity" else job_dir, device)
         reg = dict(registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest())
+    if getattr(model, "lifted_flow", "off") != "off":
+        # LF: restart is exact by construction and the operator is carried (tests/test_lf_lifted_flow.py); this tool re-reads
+        # the spectrum at every restart, which the lifted-flow structure does not do
+        raise SystemExit(f"{condition}: lifted-flow structure (~lf); restart consistency is checked by the validation self-check")
     scene_name = base.system if not base.variant else f"{base.system}~{base.variant}"
     long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene_name, f"horizon={a.horizon}"))
     old = datasets._set_for_tests(long_spec)
@@ -497,9 +501,9 @@ def main(argv=None):
     finally:
         datasets._set_for_tests(old)
     structure = None
-    if is_pojepa(model):
+    if is_pojepa(model):   # readout_init：CLEAN 删掉零初始化后只剩 Xavier，键留着，报告格式不变
         structure = dict(complement=model.dynamics.config.complement if hasattr(model.dynamics.config, "complement") else None,
-                         max_modes=model.spectrum.config.max_modes, readout=model.readout, readout_init=model.readout_init)
+                         max_modes=model.spectrum.config.max_modes, readout=model.readout, readout_init="xavier")
     report = dict(kind="segment_restart_check", dataset=long_spec.tag, train_dataset=base.tag, condition=condition,
                   seed=job["seed"], updates=job["updates"], horizon=a.horizon, job_dir=str(job_dir),
                   variant=job.get("variant") or {}, structure=structure,

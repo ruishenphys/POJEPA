@@ -70,16 +70,15 @@ def test_scale_multiplies_the_calibrated_weights_only(v7, monkeypatch, t, s):
 
 
 def test_scale_follows_the_variant_calibration(v7, monkeypatch, tmp_path):
-    """缩放乘在本变体（这里 ~dyadic~zeroinit）的标定值上，不是默认变体的。"""
+    """缩放乘在本变体（这里 ~dyadic）的标定值上，不是默认变体的。"""
     monkeypatch.setenv(checks.PARTITION_ENV, "dyadic")
-    monkeypatch.setenv(checks.READOUT_INIT_ENV, "zero")
     monkeypatch.setattr(checks, "ROOT", tmp_path)
     for name in ("configs/train/default.yaml", "configs/train/v4.yaml", "configs/train/v7.yaml"):
         (tmp_path/name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path/name).write_bytes((ROOT/name).read_bytes())
     monkeypatch.setattr(checks.data.cache, "verify_fixed_protocol", lambda: None)
     path = checks.v7_calibration_path()
-    assert path.name == "double_well-200-u2000~dyadic~zeroinit.yaml"
+    assert path.name == "double_well-200-u2000~dyadic.yaml"
     path.parent.mkdir(parents=True)
     path.write_text("sigma_z: 0.7\ntime_weight: 3.0\nspace_weight: 5.0\nsource: test\n", encoding="utf-8")
     monkeypatch.setenv(checks.TIME_SCALE_ENV, "0.25")
@@ -133,12 +132,12 @@ def test_job_env_restores_scale(tmp_path, monkeypatch):
 
 def test_summary_groups_scales_apart():
     module = _load(ROOT/"tools/summarize_v7.py", "summarize_v7_g14")
-    for variant in (dict(temporal_partition="dyadic", readout_init="zero", time_weight_scale="0.5"),
+    for variant in (dict(temporal_partition="dyadic", readout_init="xavier", time_weight_scale="0.5"),
                     dict(temporal_partition="dyadic", readout_init="xavier", time_weight_scale="0.25", space_weight_scale="0.5"),
                     dict(temporal_partition="bisection", readout_init="xavier", space_weight_scale="0.25")):
         assert module._variant_suffix(dict(variant=variant)) == checks.variant_suffix(variant)+checks.weight_scale_suffix(variant)
-    assert module._variant_suffix(dict(variant=dict(temporal_partition="dyadic", readout_init="zero", time_weight_scale="0.5"))) \
-        == "~dyadic~zeroinit~lt0.5"
+    assert module._variant_suffix(dict(variant=dict(temporal_partition="dyadic", readout_init="xavier", time_weight_scale="0.5"))) \
+        == "~dyadic~lt0.5"
 
 
 def _run_py(monkeypatch, tmp_path, *extra, env=None):
@@ -182,10 +181,10 @@ def test_run_py_refuses_scale_where_it_has_no_meaning(monkeypatch, tmp_path, ext
 
 # ---------- 分离实验的前提：no_consistency 下切分不改变训练（只差 float32 舍入）----------
 
-def _first_gradient(partition, condition, init, weights):
+def _first_gradient(partition, condition, weights):
     """一次 train_step 后（clip 之前的）全部参数梯度拼成一个向量；clip_gradients 换成只记录。"""
     from test_s28b_dyadic_zero_init import make_model, make_batch, config
-    model, batch = make_model(readout_init=init), make_batch([1., 2., 4., 8.])
+    model, batch = make_model(), make_batch([1., 2., 4., 8.])
     model.train()
     optimizer = training.make_optimizer(model)
     cfg = replace(config(partition), time_weight=weights[0], space_weight=weights[1])
@@ -197,19 +196,18 @@ def _relative(a, b):
     return ((a-b).norm()/a.norm()).item()
 
 
-@pytest.mark.parametrize("init", ["xavier", "zero"])
-def test_no_consistency_partition_only_rounds(init):
+def test_no_consistency_partition_only_rounds():
     """权重都为 0 时，二等分和多段切分的 JEPA 损失逐位相同（同一条长支），整体梯度只差 float32 舍入（零权重时一致性分支仍在
     计算图里，两种切分的图不同，浮点梯度累加的过程不同；精确的内部来源没有追）：相对差 < 1e-4（实测 0～2e-5，随线程数变）。AdamW 会把梯度几乎为 0 的个别参数上的舍入放大，所以两边训练不逐位相同；
-    G14 里 no_consistency 不分切分，dyadic-zero 那一条只当数值噪声（同设定的另一次实现）参照。"""
-    (gb, lb), (gd, ld) = (_first_gradient(p, "no_consistency", init, (0., 0.)) for p in ("bisection", "dyadic"))
+    G14 里 no_consistency 不分切分，dyadic 那一条只当数值噪声（同设定的另一次实现）参照。"""
+    (gb, lb), (gd, ld) = (_first_gradient(p, "no_consistency", (0., 0.)) for p in ("bisection", "dyadic"))
     assert lb["jepa"] == ld["jepa"] and lb["total"] == ld["total"]
     assert _relative(gb, gd) < 1e-4
 
 
 def test_time_only_partition_changes_the_gradient():
     """对照：时间权重为正时，切分真的改变梯度（上面的检查不是恒真的）。"""
-    (gb, _), (gd, _) = (_first_gradient(p, "time_only", "xavier", (.5, 0.)) for p in ("bisection", "dyadic"))
+    (gb, _), (gd, _) = (_first_gradient(p, "time_only", (.5, 0.)) for p in ("bisection", "dyadic"))
     assert _relative(gb, gd) > 1e-3
 
 

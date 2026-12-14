@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from po_jepa import configuration, datasets, protocols, second_order, simulation, systems, variants
+from formal_jobs_args import formal_args  # noqa: E402  (MS：任务表 --scale 必填)
 
 ROOT = Path(__file__).resolve().parents[1]
 SECOND = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")
@@ -334,7 +335,7 @@ def test_every_second_order_protocol_cell_generates(use):
 # —— v8 任务表 ——
 
 def _jobs(*args):
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *args], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(args)], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr
     return r.stdout.splitlines()
 
@@ -348,10 +349,10 @@ def test_v8_jobs_default_is_unchanged_and_second_order_is_opt_in():
     lines = _jobs("--stage", "full", "--scenes", ",".join(dup))
     assert lines[0].startswith("# 注意：二阶场景") and "dup" in lines[0]
     cmds = [l for l in lines if l and not l.startswith("#")]
-    assert sum("probe_actions.py" in l for l in cmds) == 5 and sum("run.py run" in l for l in cmds) == 5*3*8
+    assert sum("probe_actions.py" in l for l in cmds) == 5 and sum("run.py run" in l for l in cmds) == 5*3*4
     var = [l for l in _jobs("--stage", "variants", "--scenes", ",".join(dup)) if l and not l.startswith("#")]
     plan = [l for l in var if "plan_v7.py" in l]
-    assert len(plan) == 5*8 and sum("run.py transfer" in l for l in var) == 8*sum(len(protocols.tests(s)) for s in dup)
+    assert len(plan) == 5*4 and sum("run.py transfer" in l for l in var) == 4*sum(len(protocols.tests(s)) for s in dup)
     mk = _tool("make_v8_jobs"); plan_v7 = _tool("plan_v7")
     for l in plan:
         if "--no-baselines" in l:
@@ -363,6 +364,6 @@ def test_v8_jobs_default_is_unchanged_and_second_order_is_opt_in():
             plan_v7._parse()
         finally:
             sys.argv = old
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), "--stage", "full", "--scenes", "pendulum~n=2"],
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(["--stage", "full", "--scenes", "pendulum~n=2"])],
                        capture_output=True, text=True, cwd=ROOT)
     assert r.returncode != 0

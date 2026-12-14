@@ -1,6 +1,6 @@
 """图1的逐 token 投影与完整 Z→Z 预测器。
 
-P_in/P_out 为 1408↔64 线性投影，采用 Xavier uniform 与零偏置（S28b：readout_init="zero" 时 P_out 权重清零）。
+P_in/P_out 为 1408↔64 线性投影，采用 Xavier uniform 与零偏置（S28b 的 P_out 零初始化已于 2026-12-14 删除，CLEAN）。
 每次完整 Phi 重建图谱和上下文；零时长也经谱投影与读出，不强制恒等。
 C3（方案 B，dynamics.complement="shared"）：积分状态是 [C; R]，C0 = Psi^T X、R0 = X - Psi Psi^T X（Y0 = X，不丢信息），
 读出合成 Y = Psi C + R；complement="none" 时与以前逐位相同。
@@ -27,6 +27,20 @@ Linear_S 是 d→w、不带偏置（零动作时这一项恰好为 0），κ = 1
 不随数据定。动作仍然只进物理算子 B(X)a：到达画图部分的动作信息只经 Y_τ 和 S_τ 两路，都是 𝒜、B 算出来的；S 不反馈进状态，
 命题 1、2 和 0.05 的预算不变；梯度经 S 照常回到 B 和 𝒜（不停梯度）。多出的 d·w 个参数从画图部分的前馈宽度里扣回
 （action_response_feedforward），总参数仍配同一个 TF。键不在时（默认）不建 Linear_S、不算 S，参数、随机数、前向和以前逐位相同。
+LF 整体流结构（2026-12-14，Jerry 卡上定全套；方案 `unified-plan/formal-method/2026-12-14_formal-method-proposal.md` §2；
+默认关：dynamics.config.lifted_flow = "off" 时参数、随机数、前向和以前逐位相同，预测上不挂任何东西）。打开时（"on"/"drive"）：
+  LF-1 算子取自观测、沿预测携带：图谱 (Ψ, λ, λ_⊥) 只从真实观测建；返回的预测张量上挂着这次用的算子（CarriedOperator，
+    CARRIED_OPERATOR_ATTRIBUTE），把这个预测原样再喂给 forward 时沿用它、不从预测帧重建；也可以 forward(..., operator=…) 显式给。
+    直接预测时图谱本来就取自起点帧，所以直接预测和不携带时逐位相同。只携带算子，不携带任何状态（帧、潜在状态、X_0）。
+    任何新张量（切片、拼接、clone、池化、搬设备）都不带这个属性，按观测处理（重新建图）——这正是诊断量“重锚缺陷”的接法。
+  LF-2 动力学只读当前状态和算子（dynamics.py 模块说明 LF）。
+  LF-3 流读出：Ẑ_t = Z + W_out(Y_t − Y_0) + Π[G(Y_t) − G(Y_0)] − ρ_e(t)·Π[Z − G(Y_0)]，Π = I − UUᵀ，
+    G = Painter.flow_field：同规格的跨 token Transformer，输入只有潜在状态场 Y 和 token 坐标（不读帧、τ、动作），输出 R·head(h) + c。
+    没有画图门 ρ_p；擦除门 ρ_e(t) = 1 − e^{−rt} 满足 (1 − ρ_e(τ))(1 − ρ_e(σ)) = 1 − ρ_e(τ + σ)。检查：t = 0 时 G 项逐位相消、
+    ρ_e(0) = 0，Ẑ = Z 逐位成立；W_in Π = 0，重启 P_in(Ẑ_τ) = X_0 + (Y_τ − Y_0) 照旧；从 Ẑ_τ 接着预测时残差
+    Π[Ẑ_τ − G(Y_τ)] = (1 − ρ_e(τ))·Π[Z − G(Y_0)]，再乘 (1 − ρ_e(σ)) 正好接上，G 项伸缩相消。所以携带算子、积分步落在同一网格上时
+    整条输出满足 Φ_{τ+σ} = Φ_σ∘Φ_τ（float32 下只差舍入；tests/test_lf_lifted_flow.py）。
+  B1 动作响应通道和 LF 不相容（响应态 S 不在预测帧里），LF 下拒绝；对应的“大的线性动作响应”由 lifted_flow="drive" 的模态驱动给。
 """
 
 from __future__ import annotations
@@ -65,11 +79,7 @@ class ProjectionConfig:
     # v4：readout="residual" 时 Z_hat=Z+P_out(Psi C_tau)-P_out(Psi C_0)，零时长严格恒等；
     # "direct" 保持一轮 Z_hat=P_out(Psi C_tau)。
     readout: str = "direct"
-    # S28b（M2）：P_out 的初始化。"xavier"（默认）= Xavier uniform；"zero" = 先照常抽 Xavier（随机数消耗不变，
-    # 其余参数和 Xavier 版逐位相同）再把权重清零，残差读出的起点因此恰为 Φ_τ = Id。只允许残差读出。
-    readout_init: str = "xavier"
-    # INV：读入读出互逆（模块说明）。只接残差读出（直接读出下重启多出一个偏置常数项，互逆也恢复不了潜在状态）和 Xavier 初始化
-    # （零初始化的 P_out 不是任何 P_in 的右逆）。
+    # INV：读入读出互逆（模块说明）。只接残差读出（直接读出下重启多出一个偏置常数项，互逆也恢复不了潜在状态）。
     readout_inverse: str = "off"
 
     def __post_init__(self) -> None:
@@ -78,14 +88,8 @@ class ProjectionConfig:
             raise ValueError(f"readout_inverse must be one of {READOUT_INVERSES}")
         if self.readout_inverse != "off" and self.readout != "residual":
             raise ValueError("readout_inverse needs the residual readout (with a direct readout the restart keeps a bias offset)")
-        if self.readout_inverse != "off" and self.readout_init != "xavier":
-            raise ValueError("readout_inverse needs readout_init 'xavier' (a zero P_out is not a right inverse of P_in)")
         if self.readout not in ("direct", "residual"):
             raise ValueError("readout must be 'direct' or 'residual'")
-        if type(self.readout_init) is not str or self.readout_init not in ("xavier", "zero"):
-            raise ValueError("readout_init must be 'xavier' or 'zero'")
-        if self.readout_init == "zero" and self.readout != "residual":
-            raise ValueError("readout_init 'zero' requires the residual readout (a zero direct readout predicts 0)")
         if type(self.encoder_dim) is not int or self.encoder_dim <= 0:
             raise ValueError("encoder_dim must be a positive integer")
         if type(self.dynamic_dim) is not int or self.dynamic_dim not in DYNAMIC_DIMS:
@@ -129,6 +133,30 @@ class PredictionTrace:
     synthesized: Tensor
     # B1：动作响应通道开着时响应态的 token 场 S_τ [B,N,64]（画图部分实际读到的那一个，乘 κ 之前）；关时 None。不设默认值
     response: Tensor | None
+
+
+# LF：模型把每次预测用的算子挂在返回的预测张量上的属性名（只在整体流结构下挂）。接着预测时 forward 收到的正是这个张量对象，
+# 就沿用它的算子；任何新张量（切片、拼接、clone、池化、搬设备）都没有这个属性，按观测处理（重建图谱）。
+CARRIED_OPERATOR_ATTRIBUTE = "_po_jepa_carried_operator"
+
+
+@dataclass(frozen=True)
+class CarriedOperator:
+    """LF-1：取自一次真实观测的算子（图谱 Ψ、λ、λ_⊥ 及诊断量，SpectralResult，全部无梯度）和它所在的网格。
+    沿整条预测携带，直到下一次真实观测；不含任何状态（帧、潜在状态、X_0）。"""
+
+    spectrum: SpectralResult
+    grid: GridSpec
+
+
+def carried_operator(raw: Tensor) -> CarriedOperator | None:
+    """LF：模型挂在自己的预测上的算子；raw 不是本模型在整体流结构下返回的预测时为 None。"""
+    operator = getattr(raw, CARRIED_OPERATOR_ATTRIBUTE, None) if isinstance(raw, Tensor) else None
+    return operator if isinstance(operator, CarriedOperator) else None
+
+
+def _same_grid(first: GridSpec, second: GridSpec) -> bool:
+    return (first.height, first.width) == (second.height, second.width) and torch.equal(first.coords, second.coords)
 
 
 def inverse_projection_weights(basis: Tensor, log_scale: Tensor | None, free: Tensor | None) -> tuple:
@@ -274,14 +302,44 @@ def action_response_feedforward(spec: dict, dynamic_dim: int) -> int:
     return feedforward-cut
 
 
+def lifted_flow_parameter_change(spec: dict, dynamics: dict, lifted_flow: str) -> int:
+    """LF：整体流结构相对现结构少掉的参数数（正数 = 少了）。d = dynamic_dim，w = 画图部分宽，h_a = action_hidden_width：
+    流读出 G 的 latent 只读 Y（少 d·w 个权重），没有时长输入（少 w）和画图门（少 1）；动力学残差第一层不读 X_0（少 h_a·d）。
+    drive 另加模态驱动 β：1 → h_β → d·m（h_β = spectral_bias_width，多 h_β + h_β + h_β·d·m + d·m）。"""
+    d, w, m = dynamics["dynamic_dim"], spec["width"], dynamics["action_dim"]
+    removed = d*w+w+1+dynamics["action_hidden_width"]*d
+    if lifted_flow == "drive":
+        h = dynamics["spectral_bias_width"]
+        removed -= 2*h+h*d*m+d*m
+    elif lifted_flow != "on":
+        raise ValueError("lifted_flow must be 'on' or 'drive' here")
+    return removed
+
+
+def lifted_flow_feedforward(spec: dict, dynamics: dict, lifted_flow: str) -> int:
+    """LF：把 lifted_flow_parameter_change 个参数补回画图部分每层的前馈宽度（和 B1 的 action_response_feedforward 同一个换算：每层前馈
+    每宽 1 有 2w + 1 个参数），Δf = floor(Δ / (L·(2w + 1)) + 1/2)，返回补后的前馈宽度。各档的总参数和现结构差在 0.1% 以内，仍选中
+    同一个 TF（tests/test_lf_lifted_flow.py 逐档核）。"""
+    width, layers, feedforward = spec["width"], spec["layers"], spec["feedforward"]
+    change = lifted_flow_parameter_change(spec, dynamics, lifted_flow)
+    result = feedforward+math.floor(change/(layers*(2*width+1))+.5)
+    if result <= 0:
+        raise ValueError("the lifted-flow parameter change does not fit into the painter's feedforward width")
+    return result
+
+
 def _softplus_inverse(value: float) -> float:
     """softplus(x) = value 的 x（value > 0），float64 精确到舍入。"""
     return value+math.log(-math.expm1(-value))
 
 
-def painter_parameter_names(layers: int, action_response: bool = False) -> list:
-    """PAINT：画图部分的参数名和注册顺序（runtime.training._parameters 锁定用）。B1：开着时 Linear_S 的权重在最后。"""
-    names = ["read", "offset", "paint_rate", "erase_rate", "latent.weight", "latent.bias", "position.weight", "duration.weight"]
+def painter_parameter_names(layers: int, action_response: bool = False, flow: bool = False) -> list:
+    """PAINT：画图部分的参数名和注册顺序（runtime.training._parameters 锁定用）。B1：开着时 Linear_S 的权重在最后。
+    LF：流读出 G 没有画图门 paint_rate 和时长输入 duration（latent 只读 Y，形状不同、名字相同）。"""
+    if flow and action_response:
+        raise ValueError("the lifted-flow painter has no action response channel")
+    names = (["read", "offset", "erase_rate", "latent.weight", "latent.bias", "position.weight"] if flow else
+             ["read", "offset", "paint_rate", "erase_rate", "latent.weight", "latent.bias", "position.weight", "duration.weight"])
     for i in range(layers):
         names += [f"body.layers.{i}.{n}" for n in (
             "self_attn.in_proj_weight", "self_attn.in_proj_bias", "self_attn.out_proj.weight", "self_attn.out_proj.bias",
@@ -312,18 +370,23 @@ class Painter(nn.Module):
     token 输入多一项 Linear_S(response_scale·S_τ)（模块说明）；没有这个键时不建、forward 不收 response。
     """
 
-    def __init__(self, encoder_dim: int, dynamic_dim: int, spec: dict, response_scale: float | None = None) -> None:
+    def __init__(self, encoder_dim: int, dynamic_dim: int, spec: dict, response_scale: float | None = None,
+                 *, flow: bool = False) -> None:
         super().__init__()
         width, self.frequencies = spec["width"], tuple(spec["frequencies"])
+        # LF：flow=True 时是流读出的 G(Y)（模块说明 LF-3）：不建画图门和时长输入，latent 只读 Y（d → w），R 只当写出矩阵
+        self.flow = flow
         read = torch.empty(encoder_dim, width, device="cpu", dtype=torch.float32)
         nn.init.xavier_uniform_(read, gain=1.)
         self.read = nn.Parameter(read)
         self.offset = nn.Parameter(torch.zeros(encoder_dim, device="cpu", dtype=torch.float32))
-        self.paint_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["paint_rate_init"]), device="cpu", dtype=torch.float32))
+        if not flow:
+            self.paint_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["paint_rate_init"]), device="cpu", dtype=torch.float32))
         self.erase_rate = nn.Parameter(torch.tensor(_softplus_inverse(spec["erase_rate_init"]), device="cpu", dtype=torch.float32))
-        self.latent = nn.Linear(2*dynamic_dim, width, device="cpu", dtype=torch.float32)
+        self.latent = nn.Linear((1 if flow else 2)*dynamic_dim, width, device="cpu", dtype=torch.float32)
         self.position = nn.Linear(2+4*len(self.frequencies), width, bias=False, device="cpu", dtype=torch.float32)
-        self.duration = nn.Linear(1, width, bias=False, device="cpu", dtype=torch.float32)
+        if not flow:
+            self.duration = nn.Linear(1, width, bias=False, device="cpu", dtype=torch.float32)
         layer = nn.TransformerEncoderLayer(width, spec["heads"], spec["feedforward"], dropout=0., activation="gelu",
                                            batch_first=True, norm_first=False, device="cpu", dtype=torch.float32)
         self.body = nn.TransformerEncoder(layer, spec["layers"], enable_nested_tensor=False)
@@ -332,6 +395,8 @@ class Painter(nn.Module):
         nn.init.zeros_(self.head.bias)
         # B1：动作响应通道（默认规格里没有这个键，不建任何东西；关就是不写这个键，不收 "off"，免得快照多出一个键）
         self.action_response = "off"
+        if flow and "action_response" in spec:
+            raise ValueError("the lifted-flow painter has no action response channel (B1 does not combine with the lifted flow)")
         if "action_response" not in spec:
             if response_scale is not None:
                 raise ValueError("response_scale applies only with the action response channel")
@@ -345,14 +410,34 @@ class Painter(nn.Module):
             self.response = nn.Linear(dynamic_dim, width, bias=False, device="cpu", dtype=torch.float32)
 
     def gates(self, duration: Tensor) -> tuple:
-        """(ρ_p, ρ_e) [B]，ρ(τ) = 1 − exp(−softplus(a)·τ)；duration 为 CPU float64 周期，结果是模型精度、模型设备。"""
+        """(ρ_p, ρ_e) [B]，ρ(τ) = 1 − exp(−softplus(a)·τ)；duration 为 CPU float64 周期，结果是模型精度、模型设备。
+        LF：流读出没有画图门，只能用 erase_gate。"""
+        if self.flow:
+            raise ValueError("the lifted-flow readout has no paint gate (use erase_gate)")
         time = duration.to(device=self.read.device, dtype=self.read.dtype)
         return tuple(-torch.expm1(-functional.softplus(rate)*time) for rate in (self.paint_rate, self.erase_rate))
+
+    def erase_gate(self, duration: Tensor) -> Tensor:
+        """ρ_e(τ) [B] = 1 − exp(−softplus(a_e)·τ)，和 gates 的第二个逐位相同（同一个表达式）。满足
+        (1 − ρ_e(τ))(1 − ρ_e(σ)) = 1 − ρ_e(τ + σ)（精确算术）。"""
+        time = duration.to(device=self.read.device, dtype=self.read.dtype)
+        return -torch.expm1(-functional.softplus(self.erase_rate)*time)
+
+    def flow_field(self, state: Tensor, grid: GridSpec) -> Tensor:
+        """LF：G(Y) [B,N,E] = R·head(body(Linear(Y) + Linear(坐标傅里叶特征))) + c，只读潜在状态场 Y [B,N,d] 和 token 坐标，
+        不读帧、时长和动作。head 零初始化，所以初始时 G ≡ c（读出里的 G(Y_t) − G(Y_0) 为 0）。"""
+        if not self.flow:
+            raise ValueError("flow_field is the lifted-flow readout G(Y)")
+        coords = position_features(grid.coords, self.frequencies).to(state)
+        tokens = self.latent(state)+self.position(coords)[None]
+        return self.head(self.body(tokens))@self.read.transpose(0, 1)+self.offset
 
     def forward(self, raw_z: Tensor, end: Tensor, start: Tensor, grid: GridSpec, duration: Tensor,
                 *, response: Tensor | None = None) -> Tensor:
         """raw_z [B,N,E]、end/start = Y_τ/Y_0 [B,N,64]（模型 float32），grid 已知，duration CPU float64 [B]。返回 D [B,N,E]。
-        B1：开着时 response 是响应态的 token 场 S_τ [B,N,64]（必须给）；关时必须不给。"""
+        B1：开着时 response 是响应态的 token 场 S_τ [B,N,64]（必须给）；关时必须不给。LF 用 flow_field。"""
+        if self.flow:
+            raise ValueError("the lifted-flow painter is G(Y): use flow_field")
         coords = position_features(grid.coords, self.frequencies).to(raw_z)
         time = duration.to(raw_z)[:, None]
         tokens = (raw_z@self.read+self.latent(torch.cat((end, end-start), dim=-1))
@@ -407,7 +492,6 @@ class POJEPA(nn.Module):
         self.encoder_dim = projection.encoder_dim
         self.dynamic_dim = projection.dynamic_dim
         self.readout = projection.readout
-        self.readout_init = projection.readout_init
         self.readout_inverse = projection.readout_inverse
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off" and (
                 projection.readout != "residual" or projection.readout_inverse == "off"):
@@ -428,10 +512,6 @@ class POJEPA(nn.Module):
         for layer in (self.p_in, self.p_out):
             nn.init.xavier_uniform_(layer.weight, gain=1.)
             nn.init.zeros_(layer.bias)
-        if self.readout_init == "zero":
-            # S28b（M2）：Xavier 已经抽过（随机数消耗和 Xavier 版相同），再清零：Ẑ = Z + P_out(ΨC_τ) − P_out(ΨC_0) 起点恰为 Z
-            with torch.no_grad():
-                self.p_out.weight.zero_()
         if self.readout_inverse != "off":
             # INV：两次 Xavier 照常抽（随机数消耗和关时相同），A 取 Xavier 的 W_inᵀ，第二次抽样丢弃；(b) 的 G = 0、
             # S = sqrt(2E/(E+d))·I（W_out = U S⁻¹，X 的尺度和关时同量级）；(a) S = I、G 恒为 0。两个偏置为 0。
@@ -449,6 +529,8 @@ class POJEPA(nn.Module):
         self.painter = self.painter_spec = None
         # B1：动作响应通道（模块说明），取画图部分规格里的 action_response 键；不在时 "off"
         self.action_response = "off"
+        # LF：整体流结构（模块说明），取动力学配置的 lifted_flow；"off" 时一切和以前相同
+        self.lifted_flow = getattr(getattr(dynamics, "config", None), "lifted_flow", "off")
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off":
             self.painter_spec = dict(PAINTER_SPEC if painter_spec is None else painter_spec)
             if (set(self.painter_spec)-{"action_response"} != set(PAINTER_SPEC)
@@ -457,9 +539,13 @@ class POJEPA(nn.Module):
                                  "and a width divisible by heads")
             scale = None
             if "action_response" in self.painter_spec:
+                if self.lifted_flow != "off":
+                    raise ValueError("the action response channel (B1) does not combine with the lifted flow: its response state "
+                                     "is not in the predicted frame (use lifted_flow 'drive' for the modal action drive)")
                 self.action_response = self.painter_spec["action_response"]
                 scale = 1./float(dynamics.config.action_path_budget)   # κ = 1/预算（默认 0.05 时 20）
-            self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec, scale)
+            self.painter = Painter(self.encoder_dim, self.dynamic_dim, self.painter_spec, scale,
+                                   **({} if self.lifted_flow == "off" else dict(flow=True)))
         elif painter_spec is not None:
             raise ValueError("painter_spec applies only to the bounded-expansion structure (it carries the painter)")
         # METHOD 开关一（coarse_code.py 模块说明）：粗尺度损失的头 h 和固定粗码（μ、V、s 是 buffer，检查点读入时逐值核对）。
@@ -483,7 +569,7 @@ class POJEPA(nn.Module):
                 raise TypeError(f"{name} must be a {expected.__name__} for real prediction")
 
     def forward(self, raw_z: Tensor, controls: ActionSegments,
-                duration: Tensor, grid: GridSpec) -> Tensor:
+                duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> Tensor:
         """图1、式5—9：已知起点与控制经完整 Phi 得到 raw 预测。
 
         raw_z/输出为同网格同序的模型 float32 [B,N,E]，N=H*W；grid 已知，
@@ -492,26 +578,51 @@ class POJEPA(nn.Module):
         梯度，X/C/g/动作/参数与预测反馈保留允许路径，服从外部 no_grad。
         零时长仍为 P_out(Psi Psi^T P_in(Z))；式15第二段只接 raw 输出完整重建。
         接口不接未来观察或标签，不保存逐步 trace。
+        LF：operator 是携带的算子（不给时：raw_z 是本模型的预测就沿用挂在它上面的那个，否则当观测、从 raw_z 建）；返回的预测上
+        挂着这次用的算子（CARRIED_OPERATOR_ATTRIBUTE）。关时 operator 必须不给，返回值上不挂任何东西。
         """
-        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=False).raw_prediction
+        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=False, operator=operator).raw_prediction
 
     def trace_forward(self, raw_z: Tensor, controls: ActionSegments,
-                      duration: Tensor, grid: GridSpec) -> PredictionTrace:
+                      duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> PredictionTrace:
         """与 forward 同次完整 Phi，额外返回 PredictionTrace，不重跑网络。
 
         输入/输出沿 forward：模型 float32 [B,N,E]，无梯度 CPU float64 [B]
         非负周期与已知控制/网格。K=min(max_modes,N)，仅特征值和基底停梯度。
         零时长无积分步但仍谱投影读出；完整重启只接 raw_prediction，使用后释放 trace。
+        LF：operator 同 forward。
         """
-        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=True)
+        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=True, operator=operator)
 
-    def prepare_query(self, raw_z: Tensor, grid: GridSpec) -> QueryContext:
+    def resolve_operator(self, raw_z: Tensor, grid: GridSpec, operator: CarriedOperator | None) -> CarriedOperator | None:
+        """LF-1：这次预测用哪一个携带的算子。显式给的优先；否则 raw_z 若是本模型的预测（挂着算子）就沿用它的；都没有时 None
+        （raw_z 是观测，prepare_query 从它建图谱）。关时：显式给算子报错，挂着的属性不读（关时也不会挂）。
+        核对算子和这次的网格、batch、设备一致，不一致直接报错，不静默改成重建。"""
+        if self.lifted_flow == "off":
+            if operator is not None:
+                raise ValueError("a carried operator applies only to the lifted-flow structure (lifted_flow 'on' or 'drive')")
+            return None
+        if operator is None:
+            operator = carried_operator(raw_z)
+        if operator is None:
+            return None
+        if not isinstance(operator, CarriedOperator) or not isinstance(grid, GridSpec):
+            raise TypeError("operator must be a CarriedOperator and grid a GridSpec")
+        if not _same_grid(operator.grid, grid):
+            raise ValueError("the carried operator was observed on another grid (an operator is carried only on its own grid)")
+        basis = operator.spectrum.basis
+        if not isinstance(raw_z, Tensor) or basis.shape[:2] != raw_z.shape[:2] or basis.device != raw_z.device:
+            raise ValueError("the carried operator must match the batch, tokens and device of raw_z")
+        return operator
+
+    def prepare_query(self, raw_z: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> QueryContext:
         """图1：raw Z [B,N,E]→X、最低 K 谱、C0 与完整起点动力学上下文。
 
         输入有限模型 float32，N=H*W，允许非连续视图及预测反馈梯度。
         P_in→W→L→min(max_modes,N) 特征对→Psi^T X 和 Pool/条件化；仅谱
         分支停梯度。原始 CPU float64 坐标在动力学入口显式转模型 float32。
         错组件/网格/形状/精度/设备报错，不修补或缓存跨查询图。
+        LF-1：给了携带的算子（resolve_operator 核过）时不建图、不求谱，图谱取自它；X、C0、动力学上下文照常从 raw_z 算。
         """
         self._validate_components()
         if not isinstance(raw_z, Tensor) or not isinstance(grid, GridSpec):
@@ -533,8 +644,16 @@ class POJEPA(nn.Module):
         complement = self.dynamics.complement_mode and modes < x.shape[1]
         # affinity 内部只取 detach 副本；encoder 模式用编码器输出 Z 建图，不经过可训练 P_in。
         # 07 §2.1：建图、规范化、求谱由 spectrum_for 按 v7 原顺序一次做完，所以 N<K 的检查提到它前面。
-        spectrum = self.spectrum.spectrum_for(raw_z if graph.affinity_source == "encoder" else x, grid,
-                                              k=modes, model_device=x.device)
+        if operator is not None:
+            # LF-1：沿用携带的图谱（它和这次查询同网格、同 batch，模态数是建它那次的 K）
+            if self.lifted_flow == "off" or not isinstance(operator, CarriedOperator):
+                raise ValueError("a carried operator applies only to the lifted-flow structure")
+            spectrum = operator.spectrum
+            if spectrum.basis.shape[:2] != x.shape[:2] or spectrum.basis.shape[2] != modes:
+                raise ValueError("the carried operator does not match this query's tokens or mode count")
+        else:
+            spectrum = self.spectrum.spectrum_for(raw_z if graph.affinity_source == "encoder" else x, grid,
+                                                  k=modes, model_device=x.device)
         initial = modal_analysis(x, spectrum.basis, self.dynamic_dim)
         if complement:
             if spectrum.complement_eigenvalue is None:
@@ -595,7 +714,7 @@ class POJEPA(nn.Module):
 
     def _predict_raw_with_trace(
         self, raw_z: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec,
-        *, collect_trace: bool = False,
+        *, collect_trace: bool = False, operator: CarriedOperator | None = None,
     ) -> PredictionTrace:
         """唯一内核：raw Z→新 query→完整积分→Psi 合成→P_out。
 
@@ -603,7 +722,8 @@ class POJEPA(nn.Module):
         float64 [B] 非负周期。零时长仍谱投影读出，不补 LN/残差或强制恒等。
         完整第二段仅接 raw_prediction；collect_trace 只保留同次实际步骤。
         """
-        query = self.prepare_query(raw_z, grid)
+        operator = self.resolve_operator(raw_z, grid, operator)
+        query = self.prepare_query(raw_z, grid, **({} if operator is None else dict(operator=operator)))
         integration = self.dynamics.integrate_segments(query.initial_coefficients, controls,
             query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace,
             **self._response_arguments(self.initial_response(query)))
@@ -613,6 +733,9 @@ class POJEPA(nn.Module):
         raw = self.read_out(raw_z, self.synthesize(query.initial_coefficients, query), synthesized, query, duration,
                             **({} if response is None else dict(response=response))) \
             if self.readout == "residual" else self.project_out(synthesized, None if query.projection is None else query.projection[1])
+        if self.lifted_flow != "off":
+            # LF-1：把这次的算子挂在预测上，接着预测时沿用（观测建的或携带来的，同一个对象往下传）
+            setattr(raw, CARRIED_OPERATOR_ATTRIBUTE, operator if operator is not None else CarriedOperator(query.spectrum, grid))
         return PredictionTrace(raw, query, integration, synthesized, response)
 
     def read_out(self, raw_z: Tensor, start: Tensor, end: Tensor, query: QueryContext, duration: Tensor,
@@ -634,9 +757,18 @@ class POJEPA(nn.Module):
         if query.readout_basis is None:
             raise ValueError("the painter readout needs the query's read-in basis U")
         _temporal_duration(duration, raw_z.shape[0])
-        paint, erase = self.painter.gates(duration)
-        stroke = paint[:, None, None]*self.painter(raw_z, end, start, query.grid, duration,
-                                                   **({} if response is None else dict(response=response)))-erase[:, None, None]*raw_z
+        if self.lifted_flow != "off":
+            # LF-3：Ẑ = Z + W_out(Y_t − Y_0) + Π[G(Y_t) − G(Y_0) − ρ_e(t)(Z − G(Y_0))]（模块说明）。G 分两次算（不拼 batch），
+            # 零时长时 Y_t 与 Y_0 逐位相同，G 的差逐位为 0，ρ_e(0) = 0，所以 Ẑ = Z 逐位成立
+            if response is not None:
+                raise ValueError("the lifted-flow readout has no action response channel")
+            erase = self.painter.erase_gate(duration)
+            anchor = self.painter.flow_field(start, query.grid)
+            stroke = (self.painter.flow_field(end, query.grid)-anchor)-erase[:, None, None]*(raw_z-anchor)
+        else:
+            paint, erase = self.painter.gates(duration)
+            stroke = paint[:, None, None]*self.painter(raw_z, end, start, query.grid, duration,
+                                                       **({} if response is None else dict(response=response)))-erase[:, None, None]*raw_z
         u = query.readout_basis
         raw = raw+(stroke-(stroke@u)@u.transpose(0, 1))   # Π = I − UUᵀ：W_in Π = S Uᵀ(I − UUᵀ) = 0
         if not torch.isfinite(raw).all():

@@ -1085,7 +1085,7 @@ Decided 2026-12-05 (AUDIT1 #9). Full instructions: runbook §10 ([`po-jepa-full/
 
 Decided 2026-12-05 (headroom analysis §4 item 7). Full instructions: runbook §11 ([`po-jepa-full/SCALE_LADDER_RUNBOOK.md`](po-jepa-full/SCALE_LADDER_RUNBOOK.md)). Short version:
 
-- `po_jepa_full` with one of the switches of our own method (coarse-scale state loss, consistency not updating the painter, relaxed action budget or wider dynamics, cutoff taper; since 2026-12-13 also `balanced`, duration-balanced consistency denominators, and `lambda3m`, λ taken from the `3m` tier, see [`po-jepa-full/docs/segments/CNORM.md`](po-jepa-full/docs/segments/CNORM.md)); every other switch as in the tier's ladder line, same Transformer for comparison.
+- `po_jepa_full` with one of the switches of our own method (coarse-scale state loss, consistency not updating the painter, relaxed action budget or wider dynamics, cutoff taper; since 2026-12-13 also `balanced`, duration-balanced consistency denominators, `lambda3m`, λ taken from the `3m` tier, and `perp1`, a grid-independent complement eigenvalue, see [`po-jepa-full/docs/segments/CNORM.md`](po-jepa-full/docs/segments/CNORM.md)); every other switch as in the tier's ladder line, same Transformer for comparison.
 - Run on the machine that ran that tier and scene, after its ladder trainings finished: `git pull` (nothing running), then `python tools/make_small_validation_jobs.py --stage scale-method --method <method> --scales <tier> --scenes <scene> > jobs-method-<method>-<tier>.txt` and `run_jobs.py` on it. Switches that change the forward pass recalibrate first; results go to their own folders.
 
 ## 8s. G25: action response channel (`scale-action-response` job file, trains; only when Jerry sends it)

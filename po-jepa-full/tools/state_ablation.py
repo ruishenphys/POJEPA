@@ -182,6 +182,9 @@ def require_painter(model, condition):
     if getattr(model, "painter", None) is None or getattr(model, "readout", None) != "residual":
         raise SystemExit(f"{condition}: no painter in this model (state ablation needs the bounded-expansion readout "
                          "with the painter, suffix ~paint)")
+    if getattr(model, "lifted_flow", "off") != "off":
+        # LF: the flow readout has no painter rate and G reads only Y, so the variants above do not apply (docs/segments/LF.md)
+        raise SystemExit(f"{condition}: lifted-flow structure (~lf); the state ablation variants are defined for the painter readout")
 
 
 def table(groups) -> str:

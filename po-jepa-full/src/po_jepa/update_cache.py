@@ -4,7 +4,7 @@
 所以下面几样只依赖参数的量在同一次更新的每次 Φ 里都相同，却在每次 Φ 里重算：
   - 互逆读入读出的薄 QR（model.inverse_projection_weights；每次 Φ 3 次：project_in 的 W_in、projection_weights、画图部分的 U）；
   - BE 上限的最大奇异向量（dynamics.bounded_weights；GPU 上要把参数搬到 CPU 做 float64 SVD，每次都同步）；
-  - 谱范数上限的最大奇异向量（dynamics.stabilized_weights，spectral_cap > 0 时）。
+  （谱范数上限 STAB 的分解原来也在这里复用，STAB 已于 2026-12-14 删除。）
 
 只在 runtime.training.train_step 的前向里打开（with parameter_maps_once()）；其余地方（评测、标定的梯度范数、诊断工具）
 不开，行为和以前逐位相同。打开时：

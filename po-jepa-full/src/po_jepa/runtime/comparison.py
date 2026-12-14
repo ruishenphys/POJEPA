@@ -658,10 +658,6 @@ STABILITY_TOLERANCE = 1e-3
 STABILITY_PATIENCE = 3
 STABILITY_RELATIVE_STEP = 1e-3      # 中心差分步长：相对于去均值后的输入范数
 
-def stabilization_on(model) -> bool:
-    """STAB：这个模型开了谱范数上限或阻尼下限（只有 PO-JEPA 类模型有这两项）。"""
-    return isinstance(model, POJEPA) and (model.dynamics.config.spectral_cap > 0 or model.dynamics.config.damping_floor > 0)
-
 def bounded_expansion_on(model) -> bool:
     """BE：这个模型开了限放大结构（只有 PO-JEPA 类模型有这一项）。"""
     return isinstance(model, POJEPA) and model.dynamics.config.bounded_expansion != "off"
@@ -691,7 +687,7 @@ def _spectral_norm(weight) -> float:
     return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
 
 def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_ITERATIONS, details=None):
-    """STAB：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
+    """稳定性观测（BE）：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
     max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
 
     差商包含一切前向路径（停了梯度的图谱也在内）。下一个方向取 J^T(差商)（自动微分的 vjp，只用来找方向；
@@ -732,7 +728,7 @@ def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_
     return best
 
 def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_POWER_ITERATIONS, details=None):
-    """STAB：逐样本量一次完整 Phi_tau 的自动微分雅可比 J = dPhi/dZ 的最大奇异值的下界，CPU float64 [B]。
+    """稳定性观测（BE）：逐样本量一次完整 Phi_tau 的自动微分雅可比 J = dPhi/dZ 的最大奇异值的下界，CPU float64 [B]。
 
     用 Golub-Kahan-Lanczos 双对角化（_jacobian_lanczos）：J v 用 torch.autograd.functional.jvp（两次反向的写法），Jᵀ u 用 vjp。
     这是梯度看到的放大：无穷小扰动，top-r 的选择当常数，停了梯度的图谱不在内；训练里各段梯度连乘的就是这个 J。
@@ -862,7 +858,7 @@ def _jacobian_lanczos_body(function, base, iterations, details=None):
     return top.clone(), vector.to(dtype).reshape(shape)
 
 def attention_operator_norm(model, raw, grid):
-    """STAB：起点状态（Y_0 = X）上 F 的注意力矩阵 P（[N,N]，每行 top-r 个非负权重、和为 1）的谱范数，CPU float64 [B]。
+    """稳定性观测（BE）：起点状态（Y_0 = X）上 F 的注意力矩阵 P（[N,N]，每行 top-r 个非负权重、和为 1）的谱范数，CPU float64 [B]。
 
     冻结注意力时值支路在整个场的 2-范数下的增益是 c·||P||_2；行和为 1 只保证“逐 token 最大范数”下不放大，||P||_2 可以到
     sqrt(N/r) 甚至 sqrt(N)（dynamics.py 模块说明）。只在起点量一次，积分途中注意力会变。只读、无梯度。"""
@@ -877,34 +873,26 @@ def attention_operator_norm(model, raw, grid):
         return torch.linalg.matrix_norm(dense, 2)
 
 def stability_snapshot(model, features, device):
-    """STAB：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
+    """BE（原 STAB 的写法）：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
 
-    内容：被限的五个映射原来的最大奇异值 sigma、实际缩放 scale、缩放后独立重算的谱范数；不限的 P_in、P_out、
-    动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、|omega| 统计、起点注意力矩阵的
-    谱范数 ||P||_2 和每个时长的 Phi 放大倍数。放大倍数记两个，都不是上界：power_gain（指定有限步长下量到的最大中心差商，
-    步长记在 power_gain_relative_step）和 jacobian_gain（自动微分雅可比最大奇异值的下界估计，梯度看到的放大）。
-    冻结注意力时 F 的两个上界分开记，范数不同：
-    bound_per_token_norm = c + 1.1c²（逐 token 2-范数取最大）；bound_field_norm_at_start = c·||P||_2 + 1.1c²（整个场的
-    2-范数，P 取起点的）。观测本身出错（例如模型已经跑飞）只记 error / power_gain_error / jacobian_gain_error，
-    不让训练因为观测而失败。"""
+    内容：F 里读状态的五个映射（token_q、token_k、token_v、残差第一层读状态的 2d 列、残差第二层）的谱范数 sigma（参数本身，
+    不是 BE 上限后的）；P_in、P_out、动作驱动两层的谱范数；第一批验证窗口（同一条轨迹、起点 0、时长 1/2/4/8）上的 gamma、
+    |omega| 统计、起点注意力矩阵的谱范数 ||P||_2 和每个时长的 Phi 放大倍数。放大倍数记两个，都不是上界：power_gain（指定有限
+    步长下量到的最大中心差商，步长记在 power_gain_relative_step）和 jacobian_gain（自动微分雅可比最大奇异值的下界估计，梯度
+    看到的放大）。观测本身出错（例如模型已经跑飞）只记 error / power_gain_error / jacobian_gain_error，不让训练因为观测而失败。
+    CLEAN（2026-12-14）：STAB（谱范数上限、阻尼下限）已删；spectral_cap、damping_floor 两个键照写 0.0，文件格式和以前相同。"""
     dynamics = model.dynamics
     started = time.perf_counter()
-    record = dict(schema="stability_snapshot_v1", spectral_cap=dynamics.config.spectral_cap,
-                  damping_floor=dynamics.config.damping_floor)
+    record = dict(schema="stability_snapshot_v1", spectral_cap=0.0, damping_floor=0.0)
     modes = {m: m.training for m in model.modules()}
     try:
         model.eval()
         with torch.no_grad():
-            from po_jepa.dynamics import SILU_LIPSCHITZ, stabilized_map_names
-            maps = dynamics.stabilized_maps()
-            record.update(maps=list(stabilized_map_names(dynamics.config.dynamic_dim)), sigma=[_spectral_norm(w) for w in maps])
-            weights = dynamics.stabilized_weights()
-            cap = dynamics.config.spectral_cap
-            if weights is not None:
-                record.update(scale=weights.scale.detach().cpu().tolist(),
-                              effective_sigma=[_spectral_norm(w) for w in (weights.query, weights.key, weights.value,
-                                                                           weights.residual_in[:, :2*dynamics.config.dynamic_dim], weights.residual_out)],
-                              bound_per_token_norm=cap+SILU_LIPSCHITZ*cap*cap)
+            d = dynamics.config.dynamic_dim
+            maps = (("token_q", dynamics.token_q.weight), ("token_k", dynamics.token_k.weight), ("token_v", dynamics.token_v.weight),
+                    (f"token_residual_net.0[:, :{2*d}]", dynamics.token_residual_net[0].weight[:, :2*d]),
+                    ("token_residual_net.2", dynamics.token_residual_net[2].weight))
+            record.update(maps=[name for name, _ in maps], sigma=[_spectral_norm(w) for _, w in maps])
             record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
                 ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
                 ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, (torch.nn.Linear, InverseReadIn, InverseReadOut))}
@@ -922,8 +910,6 @@ def stability_snapshot(model, features, device):
                           omega_abs_max=omega.abs().max().item(),
                           attention_operator_norm=dict(min=attention.min().item(), median=attention.median().item(),
                                                        max=attention.max().item()))
-            if weights is not None:
-                record["bound_field_norm_at_start"] = cap*attention.max().item()+SILU_LIPSCHITZ*cap*cap
             try:
                 details = {}
                 record.update(power_gain=power_gain(model, raw, controls, duration, grid, details=details).tolist(),
@@ -1064,7 +1050,7 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             weights = dynamics.bounded_weights()
             record.update(gamma0=weights.gamma0.item(), theta=weights.theta.item(),
                           beta=None if weights.beta is None else weights.beta.item(),
-                          maps=list(bounded_map_names(model.dynamics.config.dynamic_dim))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
+                          maps=list(bounded_map_names(model.dynamics.config.dynamic_dim, model.dynamics.lifted_mode))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
                           sigma=weights.sigma.tolist(), cap=weights.cap.tolist())
             inactive = {"dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
             if config.bounded_expansion == "position":
@@ -1120,6 +1106,9 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular)
             if getattr(model, "painter", None) is None:
                 record["corollary1_bound"] = [max(1., r)+perpendicular*(1+r) for r in rho]
+            elif getattr(model, "lifted_flow", "off") != "off":   # LF：流读出没有画图门，只记擦除门
+                erase = model.painter.erase_gate(duration.detach().cpu().double())
+                record.update(painter_erase_gate=erase.double().cpu().tolist())
             else:   # PAINT：推论 1 不含画图部分的 Lipschitz 常数，不是界；记两个门
                 paint, erase = model.painter.gates(duration.detach().cpu().double())
                 record.update(painter_paint_gate=paint.double().cpu().tolist(), painter_erase_gate=erase.double().cpu().tolist())
@@ -1149,7 +1138,7 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             painter = getattr(model, "painter", None)
             if painter is not None:
-                erase = painter.gates(duration.detach().cpu().double())[1].to(raw)
+                erase = painter.erase_gate(duration.detach().cpu().double()).to(raw)   # 和 gates 的第二个逐位相同
                 painter_worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             for _ in range(BE_GRAPH_DIRECTIONS):
                 r = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
@@ -1246,23 +1235,104 @@ def readout_restart_snapshot(model, features, device):
     record["seconds"] = time.perf_counter()-started
     return record
 
+def lifted_flow_on(model) -> bool:
+    """LF：这个模型是整体流结构（只有 PO-JEPA 类模型有这一项）。"""
+    return isinstance(model, POJEPA) and getattr(model, "lifted_flow", "off") != "off"
+
+# LF-4：时间一致性的自检（每个验证点）。携带算子、积分步在 0.25 周期网格上时 Φ_{τ+σ} = Φ_σ∘Φ_τ 只差 float32 舍入，时间损失按构造
+# 为 0，不进目标；这里核实现没有坏。门槛按每个样本 ‖composed − direct‖_F / ‖Z‖_F 定：舍入之外，重启还带着读入读出互逆的残差
+# ‖W_in W_out − I‖ ≤ INVERSE_IDENTITY_TOLERANCE = 1e-4（训练中会到 3e-5 量级），乘运动占比和 BE 界 e^{L_tot τ}（τ = 8 时约 36）最多
+# 到 1e-4 量级，所以取 1e-3；结构性缺陷（现结构、或接着预测时从预测帧重建图谱）在玩具和合成输入上是 1e-2～1e-1 的量级。
+LIFTED_FLOW_DURATIONS = (1., 2., 4., 8.)     # 第一条验证轨迹，起点 0
+LIFTED_FLOW_TOLERANCE = 1e-3
+LIFTED_FLOW_MARK = "整体流结构的时间一致性自检失败"   # 确定性失败：结构保证的恒等式不成立，说明实现坏了
+
+def lifted_flow_snapshot(model, features, device):
+    """LF-4：验证点上的时间一致性自检，写进 validations/<步>/lifted_flow.json；不改参数、梯度、模式和全局随机数。
+
+    第一条验证轨迹起点 0、时长 1/2/4/8 上：二等分（τ = σ = T/2）和 2^k 等分（段长 ≥ 0.25 周期的 k）各做一次携带算子的分段
+    预测，和直接预测比 defect = ‖composed − direct‖_F / ‖Z‖_F（逐样本）；另记相对运动量 ‖direct − Z‖_F 的同一个差。
+    诊断量“重锚缺陷”：二等分的第二段从预测帧的副本（不带算子，按观测重建图谱）接着预测，同样的两个比值；它不参与判定。
+    passed = 每个携带的缺陷都有限且 ≤ LIFTED_FLOW_TOLERANCE；不通过时由 _selection 报错停训。"""
+    from po_jepa.losses import partition_predictions
+    started = time.perf_counter()
+    record = dict(schema="lifted_flow_snapshot_v1", lifted_flow=model.lifted_flow, tolerance=LIFTED_FLOW_TOLERANCE,
+                  durations=list(LIFTED_FLOW_DURATIONS))
+    modes = {m: m.training for m in model.modules()}
+    try:
+        model.eval()
+        with torch.no_grad():
+            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in LIFTED_FLOW_DURATIONS]
+            windows = data.load_windows(features, rows, split="validation", device=str(device))
+            raw = torch.cat([w.inputs.raw_z for w in windows])
+            controls = data.stack_controls([w.inputs.controls for w in windows])
+            duration = torch.cat([w.inputs.duration for w in windows])
+            grid = windows[0].inputs.grid
+            size = raw.flatten(1).norm(dim=1).double().cpu()
+            half = duration/2
+            pair = split_action_segments(controls, tau=half, sigma=half)
+            direct = model(raw, concatenate_action_segments(pair.first, pair.second), duration, grid)
+            motion = (direct-raw).flatten(1).norm(dim=1).double().cpu()
+            def ratios(composed):
+                gap = (composed-direct).flatten(1).norm(dim=1).double().cpu()
+                return (gap/size.clamp_min(1e-30)).tolist(), (gap/motion.clamp_min(1e-30)).tolist()
+            first = model(raw, pair.first, half, grid)
+            checks = {"bisection": ratios(model(first, pair.second, half, grid))}
+            for k in (1, 2, 3):
+                usable = [i for i, t in enumerate(LIFTED_FLOW_DURATIONS) if t/2**k >= .25]
+                index = torch.tensor(usable, dtype=torch.int64)
+                levels = torch.full((len(usable),), k, dtype=torch.int64)
+                sub = data.stack_controls([windows[i].inputs.controls for i in usable])
+                part = partition_predictions(model, raw.index_select(0, index.to(raw.device)), sub, half.index_select(0, index),
+                                             half.index_select(0, index), levels, grid)
+                gap = (part.composed-part.direct).flatten(1).norm(dim=1).double().cpu()
+                checks[f"dyadic_k{k}"] = ((gap/size.index_select(0, index).clamp_min(1e-30)).tolist(),
+                                          (gap/motion.index_select(0, index).clamp_min(1e-30)).tolist(), usable)
+            record["carried"] = {name: dict(defect=value[0], defect_over_motion=value[1],
+                                            **({} if len(value) < 3 else dict(rows=value[2]))) for name, value in checks.items()}
+            worst = max(max(v["defect"]) for v in record["carried"].values())
+            record.update(max_defect=worst, motion=motion.tolist(), input_norm=size.tolist(),
+                          passed=bool(math.isfinite(worst) and worst <= LIFTED_FLOW_TOLERANCE))
+            try:   # 诊断量：不参与判定，出错只记下来
+                reanchor = ratios(model(first.detach().clone(), pair.second, half, grid))
+                record["reanchor"] = dict(defect=reanchor[0], defect_over_motion=reanchor[1])
+            except Exception as error:
+                record["reanchor_error"] = f"{type(error).__name__}: {error}"
+    finally:
+        for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    return record
+
+def require_lifted_flow(record) -> None:
+    """LF-4：自检不通过就报错（这个检查点不存、不参与选点；快照已写，留作证据）。"""
+    if not record.get("passed"):
+        raise ValueError(f"{LIFTED_FLOW_MARK}：携带算子的分段预测和直接预测差 {record.get('max_defect')!r}（相对起点 ‖Z‖），"
+                         f"超过门槛 {LIFTED_FLOW_TOLERANCE:g}")
+
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
     if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
         raise ValueError("nonfinite/negative validation future distance")
-    if stabilization_on(model) or bounded_expansion_on(model):   # STAB、BE：只读观测，和选点无关（默认变体不写这个文件）
+    if bounded_expansion_on(model):   # BE：只读观测，和选点无关（默认变体不写这个文件）
         identity = check._parameter_identity(model)
         data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
         if check._parameter_identity(model) != identity:
             raise ValueError("stability snapshot changed parameters or gradients")
-    if stabilization_on(model) or readout_inverse_on(model):   # INV：只读观测，和选点无关（默认变体不写这个文件）
+    if readout_inverse_on(model):   # INV：只读观测，和选点无关（默认变体不写这个文件）
         identity = check._parameter_identity(model)
         data.cache._write_json(output/"validations"/f"{step:04d}"/"readout_restart.json", readout_restart_snapshot(model, features, device))
         if check._parameter_identity(model) != identity:
             raise ValueError("readout restart snapshot changed parameters or gradients")
     if readout_inverse_on(model):   # INV-fix1：超出互逆的有效域就失败，这个检查点不存、不参与选点（快照已写，留作证据）
         require_readout_inverse(model)
+    if lifted_flow_on(model):   # LF-4：时间一致性自检（结构保证的恒等式），不通过就失败；快照先写，留作证据
+        identity = check._parameter_identity(model)
+        record = lifted_flow_snapshot(model, features, device)
+        data.cache._write_json(output/"validations"/f"{step:04d}"/"lifted_flow.json", record)
+        if check._parameter_identity(model) != identity:
+            raise ValueError("lifted flow snapshot changed parameters or gradients")
+        require_lifted_flow(record)
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)
@@ -1450,6 +1520,9 @@ def monitored_consistency_terms(condition, loss_config):
     补跑的 6 个条件看权重 > 0 的项（按 time、space 的顺序），一项都没有就返回 None；其他名字报 ValueError（S10）。
     """
     if condition == "po_jepa_full":
+        # LF：时间一致性由结构保证（λ_t = 0、时间支路不算），只看空间项
+        if isinstance(loss_config, LossConfig) and loss_config.time_consistency == "structure":
+            return ("space",)
         return ("time", "space")
     if condition in V7_CONDITIONS or condition in ("identity", PAINTER_ONLY):
         return None
@@ -1485,7 +1558,8 @@ def consistency_monitor_summary(output, condition, loss_config, target_rho=None)
     （标定点之后一致性梯度相对变小），按 rho 的比例判会误杀正常候选。rho 只作记录，默认取 v4.yaml 的 calibration.rho。
     07 §2.4：po_jepa_full 以外、有权重 > 0 的一致性项的条件交给 _checked_terms_monitor_summary；po_jepa_full 仍走下面 v7 的原文。
     """
-    terms = None if condition == "po_jepa_full" else monitored_consistency_terms(condition, loss_config)
+    terms = (None if condition == "po_jepa_full" and getattr(loss_config, "time_consistency", "loss") != "structure"
+             else monitored_consistency_terms(condition, loss_config))   # LF：po_jepa_full 只看空间项，走带 checked_terms 的汇总
     if terms is not None:
         return _checked_terms_monitor_summary(output, loss_config, target_rho, terms)
     if condition != "po_jepa_full":

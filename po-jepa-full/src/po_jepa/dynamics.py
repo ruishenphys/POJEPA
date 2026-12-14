@@ -17,35 +17,24 @@ complement="shared"（C3 方案 B，Jerry 2026-11-22：前 K 个模态照常，�
     dC/dt = A(Lambda,g) C + Psi^T [ B(X_t,a) + F(Y,X_t,a) ],
     dR/dt = A(lambda_perp,g) R + P_perp [ B(X_t,a) + F(Y,X_t,a) ],
 lambda_perp = 被截掉的特征值的均值（spectral.SpectralResult.complement_eigenvalue），A_perp 用同一个条件网络、不加参数。
+CNORM 开关三 complement_eigenvalue="unit"（默认 "mean" = 上式）：lambda_perp ≡ 1，与网格无关（docs/segments/CNORM.md §3）。
+    均值 (tr L − Σ_{k≤K} λ_k)/(N − K) 随网格变，因为亲和矩阵对角恒为 1，tr L = N − Σ_i 1/d_i，粗网格度数小、1/d_i 大
+    （常数场上 16×16、12×12、8×8 分别约 0.949、0.906、0.767）。1 是零自环归一化拉普拉斯谱 [0, 2] 的均值 tr/N，即谱中心，
+    不依赖 N、K 和输入。换成常数后 A_perp 对 token 轴是常数；在 BE 下（条件网络的 g 输入恒为 0，A_perp 只取决于 λ_⊥）它对网格
+    也是常数，补空间的自由流 e^{τA_perp} 与任意线性池化 R 可交换。不在 BE 下时 A_perp 还读 g = mean_N(X)，跨网格的 g 不同，
+    这条可交换性不成立（开关只接 BE 主结构）。
+    只换 A_perp 的输入（截断处平滑收拢的目标值随之一起换），R 的定义、P_perp、积分和读出都不动；命题 4.1 与 BE 的界只要求
+    每个块是阻尼 ≥ γ₀ 的阻尼旋转，不依赖 lambda_perp 的取值。
 积分状态把 R 的 N 行接在 C 的 K 行后面，形状 [B,K+N,64]，R 行的阻尼旋转块是 A_perp 广播，所以积分器、指数欧拉步
 都不用改，只改右端。A_perp 对 token 轴是常数（只作用在通道对上），与 P_perp 对易，R 每一步都留在正交补里。
 complement="none"（默认）完全不建 R：没有 P_perp[B+F]、没有 A_perp，F 只看 Psi C，与以前逐位相同。
 
-STAB（2026-11-30，Jerry 定“最小稳定化”，新口径；只接 token 模式）：
-spectral_cap = c > 0 时，F 里读状态 (Y, X) 的五个线性映射各自换成
-    W_bar = W · c / max(sigma_max(W), c)        （sigma_max(W) <= c 时 W_bar = W 逐位不变，否则 sigma_max(W_bar) = c）
-五个映射是 token_q、token_k（读 [Y,X]，128→32）、token_v（读 Y，64→64）、逐 token 残差第一层的状态列 W1[:, :128]
-（读 [Y,X]；后面 m 列读动作，不限）和第二层 W2（64→64）。偏置、动作驱动 B(X)a、相对位置偏置、A 的条件网络、
-P_in / P_out 都不限。参数、初始化、随机数消耗都不变，只是前向用 W_bar；sigma_max 每次建上下文（每次 Phi）重算一次，
-梯度穿过 sigma_max（d sigma = u^T dW v，u、v 是最大奇异向量，在 CPU float64 上无梯度求出）。
-含义（注意范数）：注意力权重 P（[N,N]，每行非负、和为 1）冻结时，
-  - 按“逐 token 取 2-范数、再对 token 取最大”量，F 对 (Y, X) 的 Lipschitz 常数 <= c + 1.1·c·c；
-  - 按整个场的 2-范数（Frobenius，自由流不扩张、验证点 power_gain 用的都是它）量，是 <= c·||P||_2 + 1.1·c·c。
-    行和为 1 不保证 ||P||_2 <= 1：所有行都选同样 r 个 token、权重均匀时 ||P||_2 = sqrt(N/r)（16×16 网格、r = 16 时是 4），
-    最坏 sqrt(N)。所以上限压住的是五个映射各自的增益，注意力聚合这一项没有被压住，只在观测文件里量（attention_operator_norm）。
-1.1 是 SiLU 导数的上界（1.0999）。
-它只约束 F 的这几个映射，不是论文 Lipschitz 假设在 Z 空间成立的证明。没被约束的有：注意力聚合的 ||P||_2（上面）；
-注意力权重对状态的依赖（top-r 选择在排序边界上不连续）；A(lambda, g) 和 B(X)a 经起点上下文 g、X 对输入的依赖；原始特征到图谱
-(Psi, lambda) 的敏感度（停梯度不消除前向的敏感度）；P_in / P_out。实测（2026-11-30，回传的 7 个检查点、合成输入、
-自动微分雅可比的最大奇异值）时长 1 的一次 Phi 对输入的局部放大：不加上限 14–730，上限 1 时 2.7–140，上限 0.5 时 1.1–23。
-上限 1 之下剩下的放大主要来自注意力（聚合的 ||P||_2 实测 3.0–6.6，加上权重对状态的依赖）；关掉 F 之后还剩的部分以
-P_out·(e^{AT} − I)·P_in（A 取实际值）为主，A 经 g 随输入变再加 0–60%（保持取值不变的对照，docs/segments/STAB.md §10）。
-damping_floor = gamma_min > 0 时 gamma = gamma_min + softplus(raw_gamma)（默认 0 = 论文原式 gamma = softplus）。
-两项默认都是 0：不建任何新张量，前向、参数、随机数、检查点与以前逐位相同。
+STAB（2026-11-30 的“最小稳定化”：F 的谱范数上限 spectral_cap 和阻尼下限 damping_floor）在 Jerry 11-30 22:12 改选限放大结构
+BE 后淘汰，2026-12-14 删除（CLEAN）。实现、推导和实测记录在 full-model 45f3df5 及以前的本文件和 docs/segments/STAB.md。
 
 BE（2026-11-30，统一方案第二阶段“限放大结构”，设计 `unified-plan/2026-11-30_bounded-expansion-design.md` §4.1、§7；
 默认 bounded_expansion="off"，不建任何新参数或张量，前向、参数、随机数、检查点与以前逐位相同）。打开时只接 token 模式、
-complement="shared"（模型另要求残差读出加读入读出互逆，见 model.POJEPA），和 spectral_cap、damping_floor 互斥：
+complement="shared"（模型另要求残差读出加读入读出互逆，见 model.POJEPA）：
     dY/dt = 𝒜·Y + B(X)·a + (γ₀ + (1 − θ)·L)·T_res(Y; X, a) + θ·L·T_att(Y)
   - 𝒜：每个（模态或补空间，通道对）一个阻尼旋转块，γ = γ₀ + softplus(raw)（initial_damping 是 softplus 部分的初值，总阻尼初值
     γ₀ + initial_damping），A 只读本征值 λ（条件网络的 g 输入恒为 0，那 64 列梯度恒为 0），不读输入的均值；
@@ -59,7 +48,7 @@ complement="shared"（模型另要求残差读出加读入读出互逆，见 mod
     不限），所以 1.1·‖W̄₂‖(‖W̄_y‖ + ‖W̄_x‖) ≤ 1。
   - B(X)_i = W̄₂ᴮ silu(W̄₁ᴮ x_i + b) + b'，两层各 ‖·‖₂ ≤ sqrt(c_B/1.1)，c_B = action_path_budget/action_norm_bound；
     action_norm_bound 是模型侧动作的欧氏模长上界（仿真场景 [−0.5, 0.5]² 时 √0.5），积分时动作超出它直接报错（命题的前提）。
-  上限都是 W̄ = W·c/max(σ_max(W), c)，σ_max 每次建上下文用 float64 SVD 精确求一次（梯度 u vᵀ，同 STAB 的写法）。
+  上限都是 W̄ = W·c/max(σ_max(W), c)，σ_max 每次建上下文用 float64 SVD 精确求一次（梯度 u vᵀ）。
   图谱固定时（Ψ、λ、λ_⊥、网格、动作、时长、积分调度相同）潜在增益 ‖∂Y_τ/∂X‖₂ ≤ Π_k(1 + h_k·L_tot) ≤ e^{L_tot·τ}，
   L_tot = L + action_path_budget（设计文档命题 1、2；每步 ‖E_h‖ ≤ e^{−γ₀h}，‖H_h‖ ≤ (1 − e^{−γ₀h})/γ₀）。图谱随输入重建的
   那一条反馈不在命题内，只在验证点量（runtime.comparison.bounded_expansion_snapshot）。content 的命题只在连接固定时成立。
@@ -73,6 +62,19 @@ S_τ = ∫₀^τ e^{𝒜(τ−s)} B(X_0) a(s) ds 的精确值（不是近似）�
 积分、命题 1、2 的常数都不变；S 对动作序列严格线性，零动作时逐位为 0。response_propagation=False 是对照（原型的 c0 臂）：
 S⁰_{n+1} = S⁰_n + Δ_n f_n = ∫₀^τ B(X_0) a(s) ds，去掉传播算子。BE 下每步 ‖E‖ ≤ e^{−γ₀Δ}、‖H‖ ≤ (1 − e^{−γ₀Δ})/γ₀，
 [Ψᵀ; P_⊥] 保范，所以 ‖S_τ‖ ≤ max_n ‖B(X_0)a_n‖·(1 − e^{−γ₀τ})/γ₀。画图部分怎么用它见 model.py 模块说明。
+
+LF 整体流结构（2026-12-14，Jerry 卡上定；方案 `unified-plan/formal-method/2026-12-14_formal-method-proposal.md` §2 LF-2；
+默认 lifted_flow="off"，前向、参数、随机数和以前逐位相同）。只接 BE position。右端只读当前状态和（携带的）算子：
+    dY/dt = 𝒜(λ)·Y + B(Y_t)·a + [Ψβ(λ)a] + (γ₀ + (1 − θ)·L)·T_res(Y; a) + θ·L·T_att(Y)
+  - B(Y_t)：和现结构同一个两层网络、同样各限 sqrt(c_B/1.1)，输入从段起点 X_0 换成当前状态场 Y_t，每个积分步重算
+    （bounded_b_field）。对状态的 Lipschitz 贡献 ≤ c_B·1.1·c_B·|a|_max = action_path_budget，L_tot = L + action_path_budget 不变。
+  - T_res(Y; a) = W̄₂·silu(W̄_y y_i + W_a a + b₁) + b₂：第一层只有 [Y, a] 的 d + m 列，‖W̄_y‖₂ ≤ 1.0（原来给 W̄_x 的 0.3 还给
+    W̄_y），1.1·‖W̄₂‖·‖W̄_y‖ ≤ 1，常数不变。T_att 本来只读 Y（position 的连接只看坐标）。
+  - drive：模态行多一项 β(λ_k)a，β 是 1 → spectral_bias_width → d·m 的小网络（输出层零初始化），只读本征值、不读状态，
+    所以不占 Lipschitz 预算、不设上限；Ψβa 落在 span(Ψ) 里，投到补空间为 0。替代 B1（响应态 S 不在预测帧里，和 LF 不相容）。
+  - 上下文里不存 X_0 和 B 场（token_x、b_field 为 None），A 只读 λ（BE 本来就不读 g）。所以给定 (Ψ, λ, λ_⊥, 网格) 后右端是 Y
+    的自治函数：从 Y_τ 接着积分和一直积下去是同一条轨迹，积分步落在同一网格上时逐步相同；BE 命题 1、2 的“图谱固定”前提在
+    携带算子的整条滚动上都成立（model.py 模块说明 LF-1）。
 """
 
 from dataclasses import dataclass
@@ -118,10 +120,6 @@ class DynamicsConfig:
     forcing_space: str = "modal"
     # C3：补空间。"none"（默认）= 现模型；"shared" = 方案 B，补空间场 R 整体保留，用 A(lambda_perp,g) 演化（见模块说明）。只接 token 模式
     complement: str = "none"
-    # STAB：F 里读状态的五个线性映射的谱范数上限 c（0 = 不限，现模型；见模块说明）。只接 token 模式
-    spectral_cap: float = 0.0
-    # STAB：阻尼下限 gamma_min（周期^-1；0 = 不加，gamma = softplus(raw)）
-    damping_floor: float = 0.0
     # BE：限放大结构（模块说明）。"off"（默认）= 现模型；"position" = BE（连接只按相对位置）；"content" = BE-c（打分加有界的内容项）。
     # 下面四个数只在打开时起作用，关时必须是默认值（检查点的配置快照只在打开时写它们）
     bounded_expansion: str = "off"
@@ -133,23 +131,31 @@ class DynamicsConfig:
     # λ̃_k = λ_k + s_k(λ_⊥ − λ_k)，s_k = clamp(1 − (λ_c − λ_k)/(δ_rel λ_c), 0, 1)，λ_c = λ_{K+1}（taper_cutoff_eigenvalues）。
     # 只改 A 的输入；状态、积分、读出、B、F 都不动，命题 1、2 的前提和证明不变。只接 complement="shared"
     cutoff_taper: float = 0.0
+    # CNORM 开关三：补空间 A_perp 读的特征值。"mean"（默认，现模型）= 被截掉的特征值的均值；"unit" = 常数 1（与网格无关，
+    # 模块说明）。只换 prepare_context 里喂给 A_perp（和截断处收拢的目标值）的 lambda_perp，只接 complement="shared"
+    complement_eigenvalue: str = "mean"
+    # LF（整体流结构，模块说明）："off"（默认，现结构）；"on"：B 读当前状态 Y_t、逐 token 残差不读 X_0；"drive"：再加模态动作驱动
+    # Ψβ(λ)a。只接 bounded_expansion="position"
+    lifted_flow: str = "off"
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
         if self.forcing_space not in ("modal", "token"):
             raise ValueError("forcing_space must be 'modal' or 'token'")
-        for name in ("spectral_cap", "damping_floor"):
-            value = getattr(self, name)
-            if type(value) is not float or not math.isfinite(value) or value < 0:
-                raise ValueError(f"{name} must be a finite non-negative float (0 turns it off)")
-        if self.spectral_cap > 0 and self.forcing_space != "token":
-            raise ValueError("spectral_cap requires forcing_space 'token' (it caps the token-space maps of F)")
         if type(self.complement) is not str or self.complement not in ("none", "shared"):
             raise ValueError("complement must be 'none' or 'shared'")
         if type(self.cutoff_taper) is not float or not math.isfinite(self.cutoff_taper) or not 0 <= self.cutoff_taper < 1:
             raise ValueError("cutoff_taper must be a finite float in [0, 1) (0 turns it off)")
         if self.cutoff_taper > 0 and self.complement != "shared":
             raise ValueError("cutoff_taper needs complement 'shared' (it pulls the modes near the cutoff onto A(lambda_perp))")
+        if type(self.complement_eigenvalue) is not str or self.complement_eigenvalue not in COMPLEMENT_EIGENVALUES:
+            raise ValueError(f"complement_eigenvalue must be one of {COMPLEMENT_EIGENVALUES}")
+        if self.complement_eigenvalue != "mean" and self.complement != "shared":
+            raise ValueError("complement_eigenvalue 'unit' needs complement 'shared' (it sets the eigenvalue of A_perp)")
+        if type(self.lifted_flow) is not str or self.lifted_flow not in LIFTED_FLOWS:
+            raise ValueError(f"lifted_flow must be one of {LIFTED_FLOWS}")
+        if self.lifted_flow != "off" and self.bounded_expansion != "position":
+            raise ValueError("lifted_flow needs bounded_expansion 'position' (the content scores read the segment start X_0)")
         if self.complement == "shared" and self.forcing_space != "token":
             raise ValueError("complement 'shared' requires forcing_space 'token' (the complement field lives in token space)")
         if type(self.bounded_expansion) is not str or self.bounded_expansion not in BOUNDED_EXPANSIONS:
@@ -164,8 +170,6 @@ class DynamicsConfig:
         else:
             if self.forcing_space != "token" or self.complement != "shared":
                 raise ValueError("bounded_expansion needs forcing_space 'token' and complement 'shared'")
-            if self.spectral_cap > 0 or self.damping_floor > 0:
-                raise ValueError("bounded_expansion carries its own fixed caps and damping gamma0: spectral_cap and damping_floor must be 0")
             if self.action_norm_bound <= 0:
                 raise ValueError("bounded_expansion needs action_norm_bound > 0 (the Euclidean bound of the model-side actions)")
         for name in ("action_dim", "top_r"):
@@ -311,23 +315,6 @@ class SparseAttentionResult:
 
 
 @dataclass(frozen=True)
-class StabilizedWeights:
-    """STAB：一次查询里 F 实际用的五个权重（W_bar，保留到参数的梯度）和它们原来的最大奇异值。
-
-    query/key [32,128]、value [64,64]、residual_in [64,128+m]（只有前 128 列被缩放，动作列原样）、residual_out [64,64]，
-    与参数同设备 float32。sigma [5] 为同设备 float64 无梯度，顺序同 STABILIZED_MAPS；scale [5] = c/max(sigma,c)。
-    """
-
-    query: Tensor
-    key: Tensor
-    value: Tensor
-    residual_in: Tensor
-    residual_out: Tensor
-    sigma: Tensor
-    scale: Tensor
-
-
-@dataclass(frozen=True)
 class BoundedWeights:
     """BE：一次查询里实际用的上限后矩阵（保留到参数的梯度）和三个标量。
 
@@ -361,13 +348,13 @@ class BoundedRouting:
     used: Tensor
 
 
-# STAB：被限谱范数的五个映射的名字（日志、诊断用），顺序固定
-STABILIZED_MAPS = ("token_q", "token_k", "token_v", "token_residual_net.0[:, :128]", "token_residual_net.2")
-# SiLU 导数的上界（x·sigmoid(x) 的导数最大值 1.0998…），只用于文档和诊断里的 Lipschitz 上界
+# SiLU 导数的上界（x·sigmoid(x) 的导数最大值 1.0998…）：BE 残差第二层的上限 1/1.1 和诊断里的 Lipschitz 上界用它
 SILU_LIPSCHITZ = 1.1
 
 # BE：限放大结构（模块说明）。取值、四个数的默认值、固定上限
 BOUNDED_EXPANSIONS = ("off", "position", "content")
+# CNORM 开关三：补空间特征值的两种取法（DynamicsConfig.complement_eigenvalue；runtime.checks.COMPLEMENT_EIGENVALUES 同一组）
+COMPLEMENT_EIGENVALUES = ("mean", "unit")
 BOUNDED_EXPANSION_DEFAULTS = dict(expansion_budget=0.4, action_path_budget=0.05, action_norm_bound=0.0, beta_max=2.0)
 
 
@@ -392,6 +379,10 @@ BE_VALUE_CAP = 1.0                      # ‖V̄‖₂
 BE_RESIDUAL_Y_CAP = 0.7                 # 残差网络第一层读 Y 的 d 列（第一轮 64）
 BE_RESIDUAL_X_CAP = 0.3                 # 残差网络第一层读 X 的 d 列（第一轮 64）
 BE_RESIDUAL_OUT_CAP = 1/SILU_LIPSCHITZ  # 残差网络第二层；1.1·(1/1.1)·(0.7 + 0.3) = 1
+# LF（整体流结构，模块说明）：残差网络不读 X_0，原来给 W̄_x 的 0.3 还给 W̄_y：1.1·(1/1.1)·1.0 = 1，常数不变
+LF_RESIDUAL_Y_CAP = 1.0
+# LF：DynamicsConfig.lifted_flow 的取值。"off"（默认）= 现结构；"on" = 整体流结构；"drive" = 整体流结构加模态动作驱动 Ψβ(λ)a
+LIFTED_FLOWS = ("off", "on", "drive")
 BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
 BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
 BE_CONTENT_FLOOR = 0.25                 # content：û 的分母下限 0.25·√2·ρ̄
@@ -400,16 +391,16 @@ BE_TINY = 1e-30                         # 平方和的绝对下限（全零输�
 BOUNDED_MAPS = ("token_v", "token_residual_net.0[:, :64]", "token_residual_net.0[:, 64:128]", "token_residual_net.2",
                 "token_b_net.0", "token_b_net.2")
 BOUNDED_CONTENT_MAPS = ("token_q", "token_k")
+# LF：被限的映射（残差网络第一层只剩读 Y 的 d 列和动作列，没有读 X 的那一块）
+LIFTED_BOUNDED_MAPS = ("token_v", "token_residual_net.0[:, :64]", "token_residual_net.2", "token_b_net.0", "token_b_net.2")
 
 
-def stabilized_map_names(dynamic_dim: int) -> tuple:
-    """SCALE：STABILIZED_MAPS 按实际潜在宽写列范围（d = 64 时逐字等于 STABILIZED_MAPS，第一轮记录不变）。"""
-    return tuple(f"token_residual_net.0[:, :{2*dynamic_dim}]" if name == STABILIZED_MAPS[3] else name for name in STABILIZED_MAPS)
-
-
-def bounded_map_names(dynamic_dim: int) -> tuple:
-    """SCALE：BOUNDED_MAPS 按实际潜在宽写列范围（d = 64 时逐字等于 BOUNDED_MAPS，第一轮记录不变）。"""
+def bounded_map_names(dynamic_dim: int, lifted: bool = False) -> tuple:
+    """SCALE：BOUNDED_MAPS 按实际潜在宽写列范围（d = 64 时逐字等于 BOUNDED_MAPS，第一轮记录不变）。
+    LF：lifted=True 时是 LIFTED_BOUNDED_MAPS 的写法（d = 64 时逐字等于它）。"""
     d = dynamic_dim
+    if lifted:
+        return ("token_v", f"token_residual_net.0[:, :{d}]", "token_residual_net.2", "token_b_net.0", "token_b_net.2")
     return ("token_v", f"token_residual_net.0[:, :{d}]", f"token_residual_net.0[:, {d}:{2*d}]", "token_residual_net.2",
             "token_b_net.0", "token_b_net.2")
 
@@ -438,10 +429,10 @@ class DynamicsContext:
     # 仅 complement="shared"：lambda_perp [B]，模型 float32 无梯度。有它时积分状态是 [B,K+N,64]（C 行后接 R 行），
     # coefficients 的 gamma/omega/A 也是 K+N 行（后 N 行是 A(lambda_perp,g) 的广播）
     complement_eigenvalue: Tensor | None = None
-    # 仅 spectral_cap > 0：这次查询用的 W_bar（见 StabilizedWeights）；默认 None，F 直接用参数
-    stabilized: StabilizedWeights | None = None
     # 仅 bounded_expansion 打开：这次查询用的上限后矩阵和 γ₀、θ、β（见 BoundedWeights）；默认 None
     bounded: BoundedWeights | None = None
+    # 仅 lifted_flow="drive"：模态动作驱动 β(λ_k) [B,K,d,m]（只读携带的本征值，带到参数的梯度）；默认 None
+    modal_drive: Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -591,6 +582,16 @@ class ModalDynamics(nn.Module):
             if config.bounded_expansion != "off":
                 # BE：三个全局标量放在最后注册的子模块里（不消耗随机数；关时不建，state_dict 的键和以前相同）
                 self.be = _BoundedExpansionParameters(config.bounded_expansion == "content")
+            if config.lifted_flow == "drive":
+                # LF：模态动作驱动 β(λ)：1 → spectral_bias_width → d·m，隐藏层 Xavier、输出层零初始化（初始时这一项恰为 0，
+                # 和 lifted_flow="on" 的前向相同）。建在最后（be 之后），前面各参数的注册顺序不变
+                width, d, m = config.spectral_bias_width, config.dynamic_dim, config.action_dim
+                self.modal_drive_net = nn.Sequential(nn.Linear(1, width, bias=True, device="cpu", dtype=torch.float32), nn.SiLU(),
+                                                     nn.Linear(width, d*m, bias=True, device="cpu", dtype=torch.float32))
+                nn.init.xavier_uniform_(self.modal_drive_net[0].weight, gain=1.)
+                nn.init.zeros_(self.modal_drive_net[0].bias)
+                nn.init.zeros_(self.modal_drive_net[2].weight)
+                nn.init.zeros_(self.modal_drive_net[2].bias)
             if not all(torch.isfinite(parameter).all() for parameter in self.parameters()):
                 raise ValueError("initialized condition parameters must be finite float32")
             return
@@ -653,7 +654,8 @@ class ModalDynamics(nn.Module):
         for layer in (self.token_q, self.token_k, self.token_v):
             nn.init.xavier_uniform_(layer.weight, gain=1.)
         self.token_bias_net = mlp(5, config.spatial_bias_width, 1)
-        self.token_residual_net = mlp(2*d+m, config.action_hidden_width, d)
+        # LF：逐 token 残差不读 X_0，第一层输入是 [Y, a]（d + m 列）；关时 [Y, X, a]（2d + m 列），和以前逐位相同
+        self.token_residual_net = mlp((d if config.lifted_flow != "off" else 2*d)+m, config.action_hidden_width, d)
 
     @property
     def token_mode(self) -> bool:
@@ -694,9 +696,15 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"context {name} must have matching shape {shape}")
 
     def _validate_token_context(self, context: DynamicsContext) -> None:
-        """token 模式上下文：谱常量无梯度，X_t/B 场/相对偏置形状匹配，A 系数形状匹配，无模态 B/偏置。"""
-        for name in ("eigenvalues", "basis", "coords", "pooled", "token_x", "b_field", "token_bias"):
+        """token 模式上下文：谱常量无梯度，X_t/B 场/相对偏置形状匹配，A 系数形状匹配，无模态 B/偏置。
+        LF：上下文里没有 X_t 和 B 场（两者都是 None：B 每步按当前状态重算，残差不读 X_t）；drive 时有 β(λ) [B,K,d,m]。"""
+        lifted = self.lifted_mode
+        for name in ("eigenvalues", "basis", "coords", "pooled", "token_bias")+(() if lifted else ("token_x", "b_field")):
             _validate_model_tensor(getattr(context, name), self.condition_trunk[0], name)
+        if lifted and (context.token_x is not None or context.b_field is not None):
+            raise ValueError("the lifted flow carries no segment-start X_t or B field in the context (B reads the current state)")
+        if (self.config.lifted_flow == "drive") != (context.modal_drive is not None):
+            raise ValueError("the context carries the modal drive beta(lambda) exactly when lifted_flow is 'drive'")
         for name in ("eigenvalues", "basis", "coords"):
             if getattr(context, name).requires_grad:
                 raise ValueError(f"{name} must be constant without gradients")
@@ -715,8 +723,13 @@ class ModalDynamics(nn.Module):
         elif context.complement_eigenvalue is not None:
             raise ValueError("complement 'none' takes no lambda_perp")
         rows, d = self.state_rows(context), self.config.dynamic_dim
-        if context.token_x.shape != (batch, tokens, d) or context.b_field.shape != (batch, tokens, d, self.config.action_dim):
+        if not lifted and (context.token_x.shape != (batch, tokens, d)
+                           or context.b_field.shape != (batch, tokens, d, self.config.action_dim)):
             raise ValueError("token context X/B field must have shapes [B,N,d]/[B,N,d,m] (d = dynamic_dim)")
+        if context.modal_drive is not None:
+            _validate_model_tensor(context.modal_drive, self.condition_trunk[0], "modal_drive")
+            if context.modal_drive.shape != (batch, modes, d, self.config.action_dim):
+                raise ValueError("the modal drive beta(lambda) must have shape [B,K,d,m]")
         if context.token_bias.shape != (tokens, tokens) or context.coords.shape != (tokens, 2):
             raise ValueError("token bias/coords must have shapes [N,N]/[N,2]")
         if context.coefficients.b_matrix is not None or context.spectral_bias is not None or context.spatial_bias is not None:
@@ -724,8 +737,6 @@ class ModalDynamics(nn.Module):
         for name in ("raw_gamma", "gamma", "omega"):
             if getattr(context.coefficients, name).shape != (batch, rows, d//2):
                 raise ValueError(f"context {name} must have shape [B,K,d/2] (K+N rows with the complement)")
-        if (self.config.spectral_cap > 0) != isinstance(context.stabilized, StabilizedWeights):
-            raise ValueError("the context carries stabilized weights exactly when spectral_cap > 0")
         if self.bounded_mode != isinstance(context.bounded, BoundedWeights):
             raise ValueError("the context carries bounded-expansion weights exactly when bounded_expansion is on")
 
@@ -733,6 +744,11 @@ class ModalDynamics(nn.Module):
     def bounded_mode(self) -> bool:
         """BE：限放大结构打开（position 或 content）。"""
         return self.config.bounded_expansion != "off"
+
+    @property
+    def lifted_mode(self) -> bool:
+        """LF：整体流结构打开（on 或 drive）。"""
+        return self.config.lifted_flow != "off"
 
     @property
     def expansion_rate(self) -> float:
@@ -783,7 +799,7 @@ class ModalDynamics(nn.Module):
                 ("raw_gamma", "gamma", "omega", "a_blocks", "b_matrix"))),
             pick(context.spectral_bias), pick(context.spatial_bias),
             pick(context.token_x), pick(context.b_field), context.token_bias, pick(context.complement_eigenvalue),
-            context.stabilized, context.bounded)
+            context.bounded, pick(context.modal_drive))
 
     def token_forcing(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> RHSResult:
         """token 模式右端：free=Ac，linear=Psi^T(B(X)a)，interaction=self.nonlinear（Psi^T F(Y,X,a)）。
@@ -800,8 +816,17 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"bounded expansion: an action norm exceeds action_norm_bound {bound:.6g} "
                                  "(the expansion bound assumes |a| <= |a|_max; recompute c_B for this action range)")
         free = self.free_rhs(coefficients, context.coefficients.a_blocks)
-        drive = torch.einsum("bncd,bd->bnc", context.b_field, action)            # B(X)a [B,N,64]
-        linear = self.project_token_forcing(drive, context)
+        if self.lifted_mode:
+            # LF：B 读当前状态 Y_t（每步重算）；drive 时模态行再加 β(λ_k)a（Ψβa 在 span(Ψ) 里：Ψᵀ 后就是 βa，P_⊥ 后为 0）
+            b_field = self.bounded_b_field(self.token_field(coefficients, context), context.bounded)
+            drive = torch.einsum("bncd,bd->bnc", b_field, action)                # B(Y_t)a [B,N,d]
+            linear = self.project_token_forcing(drive, context)
+            if context.modal_drive is not None:
+                modal = torch.einsum("bkcd,bd->bkc", context.modal_drive, action)  # β(λ_k)a [B,K,d]
+                linear = linear+torch.cat((modal, modal.new_zeros((modal.shape[0], linear.shape[1]-modal.shape[1], modal.shape[2]))), dim=1)
+        else:
+            drive = torch.einsum("bncd,bd->bnc", context.b_field, action)        # B(X)a [B,N,64]
+            linear = self.project_token_forcing(drive, context)
         interaction = self.nonlinear(coefficients, action, context)
         derivative = free+linear+interaction.nonlinear
         if not torch.isfinite(derivative).all():
@@ -824,25 +849,12 @@ class ModalDynamics(nn.Module):
         x = context.token_x
         field = self.token_field(coefficients, context)                          # Y [B,N,64]（补空间时含 R）
         joint = torch.cat((field, x), dim=-1)
-        # STAB：weights 为 None（默认）时下面每一步的运算和先后顺序都和加上限以前相同（反向的累加顺序也因此不变）；
-        # 有 weights 时是同一个 F，线性映射换成 W_bar（偏置、激活、动作列不变）
-        weights = context.stabilized
-        if weights is None:
-            query, key, value = self.token_q(joint), self.token_k(joint), self.token_v(field)
-        else:
-            query, key = functional.linear(joint, weights.query), functional.linear(joint, weights.key)
-            value = functional.linear(field, weights.value)
+        query, key, value = self.token_q(joint), self.token_k(joint), self.token_v(field)
         scores = torch.bmm(query, key.transpose(1, 2))/math.sqrt(self.config.query_dim)
         total = scores+context.token_bias
         attention = self.sparse_attention(total, value)
         tokens = field.shape[1]
-        if weights is None:
-            residual = self.token_residual_net(torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1))
-        else:
-            first, second = self.token_residual_net[0], self.token_residual_net[2]
-            residual_input = torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1)
-            residual = functional.linear(functional.silu(functional.linear(residual_input, weights.residual_in, first.bias)),
-                                         weights.residual_out, second.bias)
+        residual = self.token_residual_net(torch.cat((joint, action.unsqueeze(1).expand(-1, tokens, -1)), dim=-1))
         nonlinear = self.project_token_forcing(attention.aggregate+residual, context)
         if nonlinear.dtype != torch.float32 or not torch.isfinite(nonlinear).all():
             raise ValueError("nonlinear contribution must be finite float32")
@@ -906,8 +918,13 @@ class ModalDynamics(nn.Module):
         batch_index = torch.arange(field.shape[0], device=field.device, dtype=torch.int64)[:, None, None]
         t_att = (routing.used.unsqueeze(-1)*value[batch_index, routing.neighbor_index]).sum(dim=-2)
         first, second = self.token_residual_net[0], self.token_residual_net[2]
-        hidden = functional.silu(functional.linear(field, weights.residual_y)+functional.linear(x, weights.residual_x)
-                                 +functional.linear(action, first.weight[:, 2*self.config.dynamic_dim:], first.bias).unsqueeze(1))
+        if self.lifted_mode:
+            # LF：T_res(Y; a) 不读 X_0，第一层的动作列从第 d 列开始
+            hidden = functional.silu(functional.linear(field, weights.residual_y)
+                                     +functional.linear(action, first.weight[:, self.config.dynamic_dim:], first.bias).unsqueeze(1))
+        else:
+            hidden = functional.silu(functional.linear(field, weights.residual_y)+functional.linear(x, weights.residual_x)
+                                     +functional.linear(action, first.weight[:, 2*self.config.dynamic_dim:], first.bias).unsqueeze(1))
         t_res = functional.linear(hidden, weights.residual_out, second.bias)
         budget = self.config.expansion_budget
         forcing = (weights.gamma0+(1-weights.theta)*budget)*t_res+(weights.theta*budget)*t_att
@@ -924,6 +941,10 @@ class ModalDynamics(nn.Module):
             raise ValueError("the bounded maps exist only with bounded_expansion on")
         first, d = self.token_residual_net[0].weight, self.config.dynamic_dim
         c_b = math.sqrt(self.config.action_path_budget/self.config.action_norm_bound/SILU_LIPSCHITZ)
+        if self.lifted_mode:
+            # LF：没有读 X 的那一块，W̄_y 的上限是 1.0（顺序同 LIFTED_BOUNDED_MAPS）
+            return ((self.token_v.weight, first[:, :d], self.token_residual_net[2].weight, self.token_b_net[0].weight,
+                     self.token_b_net[2].weight), (BE_VALUE_CAP, LF_RESIDUAL_Y_CAP, BE_RESIDUAL_OUT_CAP, c_b, c_b))
         maps = [self.token_v.weight, first[:, :d], first[:, d:2*d], self.token_residual_net[2].weight,
                 self.token_b_net[0].weight, self.token_b_net[2].weight]
         caps = [BE_VALUE_CAP, BE_RESIDUAL_Y_CAP, BE_RESIDUAL_X_CAP, BE_RESIDUAL_OUT_CAP, c_b, c_b]
@@ -969,61 +990,13 @@ class ModalDynamics(nn.Module):
         theta = torch.sigmoid(self.be.mix_raw)
         content = self.config.bounded_expansion == "content"
         beta = self.config.beta_max*torch.sigmoid(self.be.beta_raw) if content else None
+        if self.lifted_mode:
+            # LF：residual_x 记 None（残差不读 X_0）；lifted_flow 只接 position，没有 query/key/β
+            value, residual_y, residual_out, b_first, b_second = effective
+            return BoundedWeights(value, residual_y, None, residual_out, b_first, b_second, None, None, gamma0, theta, None,
+                                  sigma, torch.tensor(caps, dtype=torch.float64))
         return BoundedWeights(*effective[:6], *(effective[6:8] if content else (None, None)), gamma0, theta, beta,
                               sigma, torch.tensor(caps, dtype=torch.float64))
-
-    def stabilized_maps(self) -> tuple:
-        """STAB：被限谱范数的五个映射（参数的视图，顺序同 STABILIZED_MAPS）。残差第一层只取读状态的前 2d 列（第一轮 d = 64 时 128 列）。"""
-        if not self.token_mode:
-            raise ValueError("the stabilized maps exist only in token mode")
-        return (self.token_q.weight, self.token_k.weight, self.token_v.weight,
-                self.token_residual_net[0].weight[:, :2*self.config.dynamic_dim], self.token_residual_net[2].weight)
-
-    def stabilized_weights(self) -> StabilizedWeights | None:
-        """STAB：spectral_cap = c > 0 时算这次查询用的 W_bar = W · c/max(sigma_max(W), c)；c = 0 返回 None。
-
-        最大奇异向量 u、v 无梯度求出：五个矩阵零填充成 [5, 最大行, 最大列]（第一轮 [5,64,128]；零填充不改奇异值）一次搬到 CPU float64，
-        u 是 W W^T 最大特征值的特征向量（eigh），v = W^T u / |W^T u|。sigma = u^T W v 在参数设备上按 float64 重算并
-        保留梯度（sigma 对 u、v 的一阶变分为 0，所以梯度就是 u v^T，数值误差是 u、v 误差的二阶量）。
-        sigma <= c 时 scale = c/c = 1.0，W·1.0 与 W 逐位相同且梯度不经过 sigma；不建缓存，参数每步都变。
-        """
-        if self.config.spectral_cap == 0:
-            return None
-        # SPEED：一次训练更新之内只算一次（update_cache；依赖本模块全部参数的版本号）
-        return update_cache.reuse("stabilized_weights", tuple(self.parameters()), self._stabilized_weights)
-
-    def _stabilized_weights(self) -> StabilizedWeights:
-        cap = self.config.spectral_cap
-        maps = self.stabilized_maps()
-        device = maps[0].device
-        # SCALE：零填充的形状取五个矩阵的最大行、列（第一轮宽度下就是原来的 [64,128]）
-        rows_max, columns_max = max(w.shape[0] for w in maps), max(w.shape[1] for w in maps)
-        with torch.no_grad():
-            padded = torch.zeros((len(maps), rows_max, columns_max), dtype=torch.float32, device=device)
-            for index, weight in enumerate(maps):
-                if weight.ndim != 2 or weight.dtype != torch.float32:
-                    raise ValueError("stabilized maps must be float32 matrices")
-                padded[index, :weight.shape[0], :weight.shape[1]] = weight
-            padded = padded.to(device="cpu", dtype=torch.float64)
-            if not torch.isfinite(padded).all():
-                raise ValueError("stabilized maps must be finite")
-            left = torch.linalg.eigh(padded @ padded.transpose(1, 2)).eigenvectors[:, :, -1]            # [5,64]
-            right = torch.einsum("brc,br->bc", padded, left)                                             # W^T u [5,128]
-            right = right/right.norm(dim=1, keepdim=True).clamp_min(torch.finfo(torch.float64).tiny)   # 零矩阵时 v = 0、sigma = 0
-            left, right = left.to(device), right.to(device)
-        sigmas, scales = [], []
-        for index, weight in enumerate(maps):
-            rows, columns = weight.shape
-            sigma = torch.dot(left[index, :rows], weight.to(torch.float64) @ right[index, :columns])
-            sigmas.append(sigma.detach())
-            scales.append(cap/torch.clamp(sigma, min=cap))                                # sigma <= c 时恰为 1.0
-        effective = [weight*scale.to(torch.float32) for weight, scale in zip(maps, scales)]
-        first = self.token_residual_net[0].weight
-        residual_in = torch.cat((effective[3], first[:, 2*self.config.dynamic_dim:]), dim=1)
-        sigma, scale = torch.stack(sigmas), torch.stack([value.detach() for value in scales])
-        if not torch.isfinite(sigma).all() or (sigma < 0).any() or any(not torch.isfinite(value).all() for value in effective):
-            raise ValueError("stabilized weights must be finite with non-negative singular values")
-        return StabilizedWeights(effective[0], effective[1], effective[2], residual_in, effective[4], sigma, scale)
 
     def prepare_context(
         self, x: Tensor, eigenvalues: Tensor, basis: Tensor, coords: Tensor,
@@ -1043,6 +1016,13 @@ class ModalDynamics(nn.Module):
         needs_perp = self.complement_mode and x.ndim == 3 and eigenvalues.ndim == 2 and eigenvalues.shape[1] < x.shape[1]
         if needs_perp != (complement_eigenvalue is not None):
             raise ValueError("lambda_perp is required with complement 'shared' when K < N and refused otherwise")
+        if needs_perp and self.config.complement_eigenvalue == "unit":
+            # CNORM 开关三：先按原样核传进来的谱均值（形状、设备、无梯度），再换成同形状的常数 1；context 里存的、A_perp 读的、
+            # 截断处收拢的目标值都是这个 1
+            _validate_model_tensor(complement_eigenvalue, self.condition_trunk[0], "complement_eigenvalue")
+            if complement_eigenvalue.ndim != 1 or complement_eigenvalue.requires_grad:
+                raise ValueError("lambda_perp must be a constant [B] without gradients")
+            complement_eigenvalue = torch.ones_like(complement_eigenvalue)
         if (needs_perp and self.config.cutoff_taper > 0) != (cutoff_eigenvalue is not None):
             raise ValueError("cutoff_eigenvalue (lambda_{K+1}) is required with cutoff_taper > 0 when K < N and refused otherwise")
         for name, value in (("x", x), ("eigenvalues", eigenvalues), ("basis", basis)):
@@ -1088,20 +1068,24 @@ class ModalDynamics(nn.Module):
                 fields = tuple(torch.cat((modal, shared.expand(-1, tokens, *shared.shape[2:])), dim=1)
                                for modal, shared in zip(fields, (perp.raw_gamma, perp.gamma, perp.omega, perp.a_blocks)))
             conditioned = ConditionedCoefficients(*fields, None)
+            modal_drive = None
             if bounded is None:
                 b_field = self.token_b_net(x).reshape(*x.shape[:2], self.config.dynamic_dim, self.config.action_dim)
                 token_bias = self._token_pair_bias(coords_model)
             else:
                 # BE：B 网络两层各限 sqrt(c_B/1.1)；position 时 Q/K 不参与前向，经恒为 0 的项接进计算图（梯度恒为 0）
-                first, second = self.token_b_net[0], self.token_b_net[2]
-                b_field = functional.linear(functional.silu(functional.linear(x, bounded.b_first, first.bias)),
-                                            bounded.b_second, second.bias).reshape(*x.shape[:2], self.config.dynamic_dim, self.config.action_dim)
+                # LF：B 不在这里算（每步按当前状态 Y_t 重算，bounded_b_field），上下文不存 X_0 和 B 场
+                b_field = None if self.lifted_mode else self.bounded_b_field(x, bounded)
                 token_bias = self._token_pair_bias(coords_model)
                 if self.config.bounded_expansion == "position":
                     token_bias = token_bias+0.*(self.token_q.weight.sum()+self.token_k.weight.sum())
+                if self.config.lifted_flow == "drive":
+                    # LF：模态动作驱动 β(λ_k)，只读（携带的）本征值，不读状态和 X_0
+                    modal_drive = self.modal_drive_net(eigenvalues.unsqueeze(-1)).reshape(
+                        *eigenvalues.shape, self.config.dynamic_dim, self.config.action_dim)
             context = DynamicsContext(eigenvalues, basis, coords_model, pooled, conditioned, None, None,
-                                      x, b_field, token_bias, complement_eigenvalue,
-                                      self.stabilized_weights(), bounded)
+                                      None if self.lifted_mode else x, b_field, token_bias, complement_eigenvalue,
+                                      bounded, modal_drive)
             self._validate_context(context)
             return context
         conditioned = self.condition(eigenvalues, pooled)
@@ -1111,6 +1095,13 @@ class ModalDynamics(nn.Module):
         context = DynamicsContext(eigenvalues, basis, coords_model, pooled, conditioned, spectral, spatial)
         self._validate_context(context)
         return context
+
+    def bounded_b_field(self, source: Tensor, bounded: BoundedWeights) -> Tensor:
+        """BE：动作驱动场 B(·) [B,N,d,m]，两层各限 sqrt(c_B/1.1)。现结构 source = 段起点 X_0（建上下文时算一次）；
+        LF source = 当前状态场 Y_t（每步重算）。同一个表达式，现结构的数值和以前逐位相同。"""
+        first, second = self.token_b_net[0], self.token_b_net[2]
+        return functional.linear(functional.silu(functional.linear(source, bounded.b_first, first.bias)),
+                                 bounded.b_second, second.bias).reshape(*source.shape[:2], self.config.dynamic_dim, self.config.action_dim)
 
     def free_rhs(self, coefficients: Tensor, a_blocks: Tensor) -> Tensor:
         """式8/9：C [B,K,64] 与 A [B,K,32,2,2]→Ac [B,K,64]。
@@ -1603,8 +1594,7 @@ class ModalDynamics(nn.Module):
         输入同模型有限 float32，lambda [B,K] 无梯度、g [B,64] 保留梯度。
         gamma=softplus(raw_gamma)>=0，omega 有符号，A=[[-gamma,-omega],
         [omega,-gamma]]，率单位周期^-1。保留干路/双头图，不调用 B 头；
-        极负 raw 导致 gamma 下溢为0合法；默认不加阻尼下限（STAB：config.damping_floor > 0 时
-        gamma = damping_floor + softplus(raw_gamma)，见 _free_from_features）。
+        极负 raw 导致 gamma 下溢为0合法；不加阻尼下限（BE 时另加 γ₀，见 _free_from_features）。
         """
         features = self._condition_features(eigenvalues, pooled)
         return self._free_from_features(features, gamma0)
@@ -1618,8 +1608,6 @@ class ModalDynamics(nn.Module):
         _validate_model_tensor(features, self.omega_head, "omega head features")
         raw_gamma = self.gamma_head(features)
         gamma = torch.nn.functional.softplus(raw_gamma)
-        if self.config.damping_floor > 0:   # STAB：gamma >= gamma_min；默认 0 时不做这一步，数值逐位不变
-            gamma = gamma+self.config.damping_floor
         if gamma0 is not None:              # BE：所有阻尼不小于 γ₀（关时不做这一步）
             gamma = gamma+gamma0
         omega = self.omega_head(features)

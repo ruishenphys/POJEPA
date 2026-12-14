@@ -1,11 +1,11 @@
 """并行测速（只用标准库）：一张卡能不能同时跑几条训练。自己起副本、自己等、自己停、自己出结论，不用手写 shell 循环。
 
-  python tools/parallel_test.py run jobs-sv-c3-stab.txt --match ' --system double_well ' --match ' --condition po_jepa_full ' \
+  python tools/parallel_test.py run jobs-scale-ladder.txt --match ' --system double_well ' --match ' --condition po_jepa_full ' \
       --dir ../../tmp-parallel-test --gpus 0,1 --per-gpu 3
   python tools/parallel_test.py report --dir ../../tmp-parallel-test      # 只按已有文件重新出一遍报告，不起进程
   python tools/parallel_test.py stop --dir ../../tmp-parallel-test        # 上一次被强行打断时，把它留下的副本进程停掉
 
-做法（在要正式跑的那份代码、那条命令上测，所以谱范数上限这类 CPU 上的开销也算进去了）：
+做法（在要正式跑的那份代码、那条命令上测，所以 BE 这类 CPU 上的开销也算进去了）：
 1. 从任务文件里取出**恰好一条**训练命令（每个 --match 的子串都要出现；零条或多条都报错），把 --output 换成副本目录。
 2. 第一阶段 solo：每张卡 1 份副本，跑到第 --stop-step 步（默认 520）就停。第二阶段 shared：每张卡 --per-gpu 份，同样跑到那一步停。
    每份副本是一个独立的进程组，环境变量 PO_JEPA_PARALLEL_TEST=<副本目录> 是它的标记（子进程会继承），日志在 <dir>/<副本名>.log；
@@ -392,7 +392,7 @@ def build_report(plan, failure=None):
 
 
 def stability_lines(root, stop_step):
-    """solo1 已经写出的稳定性快照（validations/<步>/stability.json，只有开了稳定化的变体才写），每个一行。只读、不参与判定：
+    """solo1 已经写出的稳定性快照（validations/<步>/stability.json，只有 BE 变体才写），每个一行。只读、不参与判定：
     为的是在正式开跑之前就看到“两个放大倍数在这台机器上量得出来”，量不出来时把原因带回来。"""
     folder = updates_dir(root)
     lines = []

@@ -703,10 +703,12 @@ def test_labels_agree_between_runtime_summaries_and_job_env(tmp_path, monkeypatc
 # ---------- 5. 任务文件（Codex METHOD1b P2：一条臂只差一个开关）----------
 
 METHOD_FLAGS = ("--coarse-state", "--painter-consistency", "--action-budget", "--dynamics-width", "--cutoff-taper",
-                "--consistency-weights-from", "--consistency-normalization")   # CNORM 的两个开关也钉成默认值
+                "--consistency-weights-from", "--consistency-normalization",   # CNORM 的开关也钉成默认值
+                "--complement-eigenvalue", "--structure")   # LF：结构开关也钉成默认值
 
 
-@pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05", "balanced", "lambda3m"])
+@pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05", "balanced", "lambda3m",
+                                    "perp1", "lf", "lfd"])
 def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monkeypatch, tmp_path):
     import shlex
     import subprocess
