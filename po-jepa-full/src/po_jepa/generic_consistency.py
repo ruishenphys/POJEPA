@@ -22,7 +22,9 @@ def _require_predictor(model) -> None:
     """代替 isinstance(model, POJEPA)：nn.Module、forward(raw, controls, duration, grid)、正整数 encoder_dim。"""
     if not isinstance(model, nn.Module):
         raise TypeError("model must be an nn.Module")
-    parameters = list(inspect.signature(model.forward).parameters.values())
+    # LF：POJEPA.forward 多一个只收关键字、有默认值的 operator（携带的算子）；这种可选关键字参数不算进位置参数的合同
+    parameters = [p for p in inspect.signature(model.forward).parameters.values()
+                  if not (p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is not inspect.Parameter.empty)]
     if (len(parameters) != 4
             or any(p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
                    or p.default is not inspect.Parameter.empty for p in parameters)):

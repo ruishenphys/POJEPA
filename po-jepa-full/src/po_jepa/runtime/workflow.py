@@ -388,7 +388,7 @@ def calibrate_weights(features,output,device):
     after,before=summary(rows),summary(initial)
     median=after['median'];rho=cal['rho']
     # LF：整体流结构的时间一致性由结构保证，时间支路不算（grad_time 记 0），只标 λ_s，λ_t 记 0
-    structural=loss.time_consistency=='structure'
+    structural=getattr(loss,'time_consistency','loss')=='structure'
     for key in (('grad_space',) if structural else ('grad_time','grad_space')):
         if not median[key]>0:raise ValueError(f'median {key} = {median[key]!r}；λ 的分母为 0，不能标定（不除出 inf）')
     def initial_weight(key):
@@ -400,7 +400,7 @@ def calibrate_weights(features,output,device):
         initial_state=dict(per_batch=initial,**before,
             time_weight=initial_weight('grad_time'),space_weight=initial_weight('grad_space')),
         time_weight=0. if structural else rho*median['grad_jepa']/median['grad_time'],space_weight=rho*median['grad_jepa']/median['grad_space'],
-        time_consistency=loss.time_consistency,
+        **({'time_consistency':'structure'} if structural else {}),   # LF：只在整体流结构下记，默认时 calibration.json 逐键不变
         graph=dict(sigma_x=config['model']['graph']['sigma_x'],sigma_z=config['model']['graph']['sigma_z'],
                    max_modes=config['model']['graph']['max_modes']),
         v4_overlay_sha256_before=cache.file_sha(OVERLAY),

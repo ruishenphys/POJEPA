@@ -44,6 +44,8 @@
 - 协议：动力学加 `lifted_flow`（on / drive），损失加 `time_consistency: structure`、`time_weight: 0`，画图部分前馈宽度按少掉（加上）的参数补回（`lifted_flow_feedforward`，在所有改宽度的合并之后算）。标定文件的 λ_t 不是 0（或空）时报错。
 - 条件：只给 po_jepa_full、po_jepa_no_consistency 和标定；单项消融、rollout_sup、TF 等拒绝（比较用同档阶梯里的那条 TF）。calibrate-addon、check-addon、equal-step 在 run.py 外层和子进程里都拒绝。只设环境变量、没写参数时 run.py 拒绝。
 - 任务表：`--stage scale-method --method lf` / `lfd`（先 S<档>-MC 标定再训练）；其余方法臂把它钉成 `--structure be`。`plan_v7._job_env`、`scale_table` 的开关清单、两份汇总的标签都接上了。
+- 通用一致性（`generic_consistency._require_predictor`，补跑条件用）：“forward 恰好四个位置参数”的检查不再把只收关键字、有默认值的参数算进去（POJEPA.forward 多了 `operator`）；只收关键字但没有默认值的仍拒绝。
+- 标定结果（calibration.json）只在 structure 时多记 `time_consistency`，默认时逐键不变（全量回归查出来的：第一版无条件写，默认路径会多一个键）。
 - 工具：`state_ablation`、`truncation_check`、`segment_restart_check` 对 LF 模型明确拒绝（它们读画图门、固定的 B 场、或每次重启重建图谱）。
 
 ## 3. 参数配平（各档仍配同一个 TF）
@@ -88,7 +90,11 @@
 | 自检恒为通过 | validation_self_check… |
 | 协议不把 λ_t 占位值换成 0 | variant_calibration_name_and_protocol ×2 |
 
-## 6. 没做的、留给下一步
+## 6. 全量回归（合入前一次）
+
+5103 个用例（排除 leval 跨版本那 1 个，单独跑）：5081 通过、22 失败。修掉 16 个和本段有关的：都是旧测试的登记表没跟上新增的可选项（损失字段 `time_consistency` 两处、任务行钉的 `--structure be`、通用一致性的 forward 签名检查、v4 标定替身的 loss 为 None），另查出标定结果默认时多写一个键（已改，见 §2）。其余 6 个：test_delivery 4 个是云端没有 CUDA 13.0（已知），test_droid_s08b 1 个是并行负载下的 TF 哈希（单跑通过，已知）。失败的文件改后重跑 60 项全过。
+
+## 7. 没做的、留给下一步
 
 - 没做表达力的试跑（规则：交出去之前不做一两个小时的试跑）。画图部分不再直接读当前帧和 τ 是方案里写明的主要风险，要在 Jerry 本机和现结构同预算比。
 - 基线一处没动（Jerry 定：正式方法定了以后一次性改）。

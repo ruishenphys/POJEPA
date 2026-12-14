@@ -37,7 +37,7 @@ def test_loss_config_label_matrix(label, weights):
         assert config.segment_truth_weight == 0.0
         assert native == {k: v if isinstance(v, str) else float(v) for k, v in asdict(config).items()
                           if k not in ("temporal_partition", "segment_truth_weight", "coarse_state_weight", "painter_consistency",
-                                       "consistency_normalization")}
+                                       "consistency_normalization", "time_consistency")}   # LF：默认 "loss" 同样不进快照
         assert all(type(v) is float or type(v) is str for v in native.values())
     else:
         with pytest.raises(ValueError) as error:

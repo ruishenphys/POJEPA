@@ -450,6 +450,32 @@ def test_consistency_gradients_report_no_time_branch():
     assert comparison.monitored_consistency_terms("po_jepa_full", structure_config()) == ("space",)
 
 
+def test_calibration_sets_only_the_space_weight(monkeypatch, tmp_path):
+    """标定在整体流结构下只标 λ_s（ρ·median|∇JEPA| / median|∇L_space|），λ_t 记 0（grad_time 恒为 0 不当分母），结果记 time_consistency。
+    和 tests/test_v4.py 的标定测试同一套替身。"""
+    import yaml
+    from types import SimpleNamespace
+    from po_jepa.runtime import workflow as w
+    rows = [dict(jepa=1., time=0., space=1., grad_jepa=g, grad_time=0., grad_space=4.) for g in (10., 10., 10000.)]
+    feed = iter(rows*2)
+    monkeypatch.setattr(w.comparison, "build_condition", lambda c, d: (torch.nn.Linear(1, 1), structure_config(space_weight=0.)))
+    monkeypatch.setattr(w.comparison, "make_optimizer", lambda m: None)
+    monkeypatch.setattr(w.comparison.learning, "make_query_sequence", lambda c: ([[i] for i in range(10)], None))
+    monkeypatch.setattr(w.data, "load_training_batch", lambda f, q, **k: q)
+    monkeypatch.setattr(w.training, "consistency_gradient_norms", lambda *a, **k: next(feed))
+    monkeypatch.setattr(w.training, "train_step", lambda model, optimizer, batch, *, loss_config, completed_steps, condition:
+                        SimpleNamespace(completed_steps=completed_steps+1, grad_norm=1., loss_values=dict(jepa=.5)))
+    real = w.checks.load_protocol
+    monkeypatch.setattr(w.checks, "load_protocol", lambda: {**real(), "calibration": dict(rho=.05, batches=3, pretrain_updates=2)})
+    overlay = tmp_path/"v4.yaml"; overlay.write_bytes(w.OVERLAY.read_bytes())
+    monkeypatch.setattr(w, "OVERLAY", overlay)
+    result = w.calibrate_weights(None, tmp_path/"cal", torch.device("cpu"))
+    assert result["time_weight"] == 0. and result["space_weight"] == pytest.approx(.05*10/4)
+    assert result["initial_state"]["time_weight"] == 0. and result["time_consistency"] == "structure"
+    written = yaml.safe_load(overlay.read_text(encoding="utf-8"))["loss"]
+    assert written["time_weight"] == 0. and written["space_weight"] == result["space_weight"]
+
+
 def test_validation_self_check_passes_and_fails(v7, monkeypatch, tmp_path):
     model = paint(make_lf())
     model.train()
