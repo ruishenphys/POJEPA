@@ -1,7 +1,7 @@
 # PLUG：可插拔一致性核（`src/po_jepa/plugin_kernel.py`）
 
 分支 `seg/PLUG-plugin-kernel`，基于 full-model c67d03b。设计、演示方案和论文定位：项目文件 `unified-plan/plugin-kernel/2026-12-14_plugin-kernel-design.md`。
-**正式路径一处不变**：只新增两个文件（模块、测试）和本文档；run.py、tools、任务表、标定、训练都不导入它（测试核）。MANIFEST 没改（模块不在 consumer_sources 里）。
+**正式路径一处不变**：只新增两个文件（模块、测试）和本文档；run.py、tools、任务表、标定、训练都不导入它（测试核）。MANIFEST 只多登记这两个新文件（tools/refresh_manifests.py 重算，其余 335 项不变）；模块不在 consumer_sources 里，训练快照的源码哈希不变。
 
 ## 1. 是什么
 - 核 = lifted_flow 开着的 POJEPA（同一个类），把 encoder_dim E、σ_z、画图部分 G 换成参数。`kernel_model_config` 在 E = 1408 时和正式 LF 协议（主结构 + `--structure lf|lf-drive`，基础档和 1m）的 projection、graph、dynamics、integrator、painter 逐键相同，`build_kernel` 的参数名和形状和 `checks.build_full_model` 逐个相同。
