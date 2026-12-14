@@ -426,6 +426,8 @@ def _variant_suffix(job):
     suffix += {"lemma": "", "balanced": "~cnbal"}[variant.get("consistency_normalization", "lemma")]
     # CNORM 开关三：补空间特征值取 1，和 runtime.checks.complement_eigenvalue_suffix 同一写法（标定文件名也带）
     suffix += {"mean": "", "unit": "~perp1"}[variant.get("complement_eigenvalue", "mean")]
+    # LF：结构开关，和 runtime.checks.structure_suffix 同一写法（标定文件名也带）
+    suffix += {"be": "", "lf": "~lf", "lf-drive": "~lfd"}[variant.get("structure", "be")]
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # METHOD：只改目标式或梯度路径的两个开关，和 runtime.checks.method_objective_suffix 同一写法

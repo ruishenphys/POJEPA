@@ -387,21 +387,25 @@ def calibrate_weights(features,output,device):
                     mean={k:sum(r[k] for r in items)/len(items) for k in items[0]})
     after,before=summary(rows),summary(initial)
     median=after['median'];rho=cal['rho']
-    for key in ('grad_time','grad_space'):
+    # LF：整体流结构的时间一致性由结构保证，时间支路不算（grad_time 记 0），只标 λ_s，λ_t 记 0
+    structural=getattr(loss,'time_consistency','loss')=='structure'
+    for key in (('grad_space',) if structural else ('grad_time','grad_space')):
         if not median[key]>0:raise ValueError(f'median {key} = {median[key]!r}；λ 的分母为 0，不能标定（不除出 inf）')
     def initial_weight(key):
         # S28b：P_out 零初始化时起点 Φ_τ = Id，一致性梯度恰为 0，初始状态这一组（只记录）记 None，不除出 inf
+        if structural and key=='grad_time':return 0.
         return rho*before['median']['grad_jepa']/before['median'][key] if before['median'][key]>0 else None
     result=dict(rho=rho,batches=len(rows),statistic='median',method='v6_after_jepa_pretraining',
         pretrain_updates=pre,pretrain_history=history,per_batch=rows,median=median,mean=after['mean'],
         initial_state=dict(per_batch=initial,**before,
             time_weight=initial_weight('grad_time'),space_weight=initial_weight('grad_space')),
-        time_weight=rho*median['grad_jepa']/median['grad_time'],space_weight=rho*median['grad_jepa']/median['grad_space'],
+        time_weight=0. if structural else rho*median['grad_jepa']/median['grad_time'],space_weight=rho*median['grad_jepa']/median['grad_space'],
+        **({'time_consistency':'structure'} if structural else {}),   # LF：只在整体流结构下记，默认时 calibration.json 逐键不变
         graph=dict(sigma_x=config['model']['graph']['sigma_x'],sigma_z=config['model']['graph']['sigma_z'],
                    max_modes=config['model']['graph']['max_modes']),
         v4_overlay_sha256_before=cache.file_sha(OVERLAY),
         note='time_weight/space_weight 已自动写入 configs/train/v4.yaml；三个种子共用这一组 λ')
-    for key in ('time_weight','space_weight'):
+    for key in (('space_weight',) if structural else ('time_weight','space_weight')):
         if not (result[key]>0 and result[key]<float('inf')):raise ValueError('calibrated weight must be finite and positive: '+key)
     if checks.is_v7():
         path=write_v7_calibration(dict(time_weight=result['time_weight'],space_weight=result['space_weight'],rho=rho),

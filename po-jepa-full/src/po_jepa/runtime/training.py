@@ -183,12 +183,23 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in CONSISTENCY_NORMALIZATION_LABELS:
             raise ValueError(f"the balanced consistency normalization only applies to {CONSISTENCY_NORMALIZATION_LABELS} (got {condition})")
         native["consistency_normalization"] = normalization
+    # LF：同理，默认 "loss" 不进快照；"structure"（整体流结构，时间一致性由结构保证、λ_t = 0）写进去，只接 full、no_consistency
+    source = native.pop("time_consistency")
+    if source != "loss":
+        if condition not in TIME_CONSISTENCY_STRUCTURE_LABELS:
+            raise ValueError(f"time consistency by structure only applies to {TIME_CONSISTENCY_STRUCTURE_LABELS} (got {condition})")
+        native["time_consistency"] = source
     for name, scalar in native.items():
         if isinstance(scalar, str):
             continue
         if not math.isfinite(scalar) or (getattr(config, name) > 0 and scalar == 0):
             raise ValueError(f"{name} is not representable at consumption precision")
     weights = (native["time_weight"], native["space_weight"])
+    if source == "structure" and condition == "full":
+        # LF：时间一致性由结构保证，时间损失不进目标（LossConfig 已核 λ_t = 0），full 只要求空间权重为正
+        if weights[0] == 0. and weights[1] > 0:
+            return native
+        raise ValueError("condition full with time consistency by structure requires a zero time weight and a positive space weight")
     if (condition == "full" and all(w > 0 for w in weights)) or (condition == "no_consistency" and weights == (0., 0.)):
         return native
     if condition == "time_only":
@@ -228,6 +239,11 @@ def _parameters(model: POJEPA) -> list:
     bounded = getattr(model.dynamics.config, "bounded_expansion", "off")
     if bounded != "off":
         expected += ["dynamics.be.gamma0_raw", "dynamics.be.mix_raw"]+(["dynamics.be.beta_raw"] if bounded == "content" else [])
+    # LF：模态动作驱动 β(λ) 的两层在 be 之后（只在 lifted_flow="drive" 时有）
+    lifted = getattr(model.dynamics.config, "lifted_flow", "off")
+    if lifted == "drive":
+        expected += ["dynamics.modal_drive_net.0.weight", "dynamics.modal_drive_net.0.bias",
+                     "dynamics.modal_drive_net.2.weight", "dynamics.modal_drive_net.2.bias"]
     # INV：读入读出互逆时 p_in/p_out 换成参数化容器（model.InverseReadIn/InverseReadOut），参数名跟着取法变
     expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
                  "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
@@ -235,7 +251,8 @@ def _parameters(model: POJEPA) -> list:
     # PAINT：BE 固定带画图部分，不建自由读出 G；画图部分的参数在最后
     if bounded != "off":
         expected = [n for n in expected if n != "p_out.free"]+["painter."+n for n in painter_parameter_names(
-            model.painter_spec["layers"], getattr(model, "action_response", "off") != "off")]   # B1：Linear_S 在画图部分最后
+            model.painter_spec["layers"], getattr(model, "action_response", "off") != "off",   # B1：Linear_S 在画图部分最后
+            **({} if lifted == "off" else dict(flow=True)))]                                     # LF：流读出 G 没有画图门和时长输入
     # METHOD 开关一：粗尺度损失的头在最后（关时没有）
     if getattr(model, "coarse_head", None) is not None:
         expected += ["coarse_head.weight", "coarse_head.bias"]
@@ -331,6 +348,8 @@ def _batch(batch: TrainingBatch, model: POJEPA) -> None:
 
 # SEG：分段真值监督只接这两个损失标签（po_jepa_full、transformer_consistency 用 full，po_jepa_space_only 用 space_only）
 SEGMENT_TRUTH_LABELS = ("full", "space_only")
+# LF：时间一致性由结构保证（losses.TIME_CONSISTENCY_SOURCES 的 "structure"）只接这两个训练标签
+TIME_CONSISTENCY_STRUCTURE_LABELS = ("full", "no_consistency")
 # METHOD 开关一：粗尺度损失接 po_jepa_full（full）和 po_jepa_no_consistency（no_consistency）；开关二只接 full（要有一致性项）
 COARSE_STATE_LABELS = ("full", "no_consistency")
 PAINTER_STOP_LABELS = ("full",)
@@ -589,15 +608,25 @@ def consistency_gradients(model: POJEPA, batch: TrainingBatch, *, loss_config: L
     named = _parameters(model)
     parameters = [p for _, p in named]
     _batch(batch, model)
-    temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
-                                      config=loss_config, step=step, sample_ids=batch.sample_ids)
-    time = time.mean
-    jepa = jepa_distance(temporal.direct, batch.raw_target, config=loss_config).mean
+    if loss_config.time_consistency == "structure":
+        # LF：时间一致性由结构保证，不算时间支路（按构造为 0，梯度只是舍入）：time 记 0、grad_time 记 0、逐参数梯度全为 None。
+        # JEPA 用和 train_step 同一个长支 direct
+        direct = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source)
+        time = None
+    else:
+        temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
+                                          config=loss_config, step=step, sample_ids=batch.sample_ids)
+        time = time.mean
+        direct = temporal.direct
+    jepa = jepa_distance(direct, batch.raw_target, config=loss_config).mean
     spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
     space = spatial_consistency_loss(spatial, config=loss_config).mean
-    result = dict(jepa=jepa.item(), time=time.item(), space=space.item())
+    result = dict(jepa=jepa.item(), time=0. if time is None else time.item(), space=space.item())
     gradients = {}
     for name, loss in (("jepa", jepa), ("time", time), ("space", space)):
+        if loss is None:   # LF：时间支路不算
+            result["grad_"+name], gradients[name] = 0., tuple(None for _ in parameters)
+            continue
         grads = torch.autograd.grad(loss, parameters, retain_graph=name != "space", allow_unused=True)
         result["grad_"+name] = math.sqrt(sum(float(g.double().square().sum()) for g in grads if g is not None))
         gradients[name] = grads
@@ -639,6 +668,9 @@ def _model_config(model: POJEPA) -> dict:
     # CNORM 开关三：同理，默认的 "mean"（补空间用截掉特征值的均值）不进快照；"unit" 写进去，两种检查点不会互相读错
     if dynamics.get("complement_eigenvalue") == "mean":
         del dynamics["complement_eigenvalue"]
+    # LF：同理，默认的 "off"（现结构）不进快照；"on"/"drive" 写进去，两种检查点不会互相读错（参数形状也不同）
+    if dynamics.get("lifted_flow") == "off":
+        del dynamics["lifted_flow"]
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
