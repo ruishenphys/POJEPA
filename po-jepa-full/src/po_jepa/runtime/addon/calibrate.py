@@ -105,7 +105,7 @@ def _jepa_only(condition, device):
     if condition == "po_jepa_rollout_sup":   # 08 §6：和 v7 的 workflow.calibrate_weights 相同的模型和零权重
         # S28d：切分跟变体走（S28b 固定二等分已撤），和同一变体的基础标定、rollout_sup 训练同一种切分
         return comparison.build_condition("po_jepa_no_consistency", device)
-    raise ValueError(f"only {', '.join(calibration.CALIBRATED_CONDITIONS)} use the add-on calibration")
+    raise ValueError(f"only {', '.join(calibration.calibrated_conditions())} use the add-on calibration")
 
 
 def _gradient_norms(condition, model, batch, loss, step) -> dict:
@@ -208,7 +208,7 @@ def _publish(path: Path, text: str) -> None:
 
 
 def calibrate_addon(features, output, device, base="v7-import") -> dict:
-    """16 §3.2：output 是已建好的空目录。依次标定 CALIBRATED_CONDITIONS，全部完成后写记录和补跑标定文件，返回写入的内容。
+    """16 §3.2：output 是已建好的空目录。依次标定 calibration.calibrated_conditions()（默认变体是 CALIBRATED_CONDITIONS，主结构只有 rollout_sup），全部完成后写记录和补跑标定文件，返回写入的内容。
     base（S26a）是基础标定的来源（BASE_CALIBRATIONS）；记录里的 v7_calibration_* 指的就是这份基础标定，另记 base_calibration。"""
     check.require_variant_allowed(None, "补跑标定")   # G14-fix1（Codex G14 P1）：直接调用也拦住
     check.require_consistency_switches_allowed(None, "补跑标定", builds_other_conditions=True)   # CNORM1 Codex P2
@@ -217,7 +217,9 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
         raise ValueError(f"补跑标定文件已存在：{path}。它可能已被训练任务用过，不覆盖；确实要重标定请先告诉 Jerry")
     v7_file = check.v7_calibration_path()
     v7_sha = require_base_calibration(base)
-    results = {c: calibrate_condition(c, Path(features), device) for c in calibration.CALIBRATED_CONDITIONS}
+    # MS：主结构变体（BE 或档位）下只标 po_jepa_rollout_sup（calibration.calibrated_conditions），不建 TF、fixed_fourier
+    calibrated = calibration.calibrated_conditions()
+    results = {c: calibrate_condition(c, Path(features), device) for c in calibrated}
     if require_base_calibration(base) != v7_sha:
         raise ValueError("v7 calibration file changed during calibrate-addon")
     protocol = check.load_protocol()
@@ -238,7 +240,7 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
             v7_calibration_sha256=v7_sha, base_calibration=base, addon_calibration_file=_relative(path), v4_overlay_sha256_after=cache.file_sha(OVERLAY)))
     _publish(path, text)
     try:
-        for c in calibration.CALIBRATED_CONDITIONS:      # 训练任务读这个文件时的核对（S10b §4.2）必须通过
+        for c in calibrated:      # 训练任务读这个文件时的核对（S10b §4.2）必须通过
             if calibration.load_addon_weights(c) != dict(time_weight=results[c]["time_weight"], space_weight=results[c]["space_weight"]):
                 raise ValueError("add-on calibration file reads back different weights")
     except Exception:

@@ -128,9 +128,11 @@ SEGMENT_TRUTH_CONDITIONS = ("po_jepa_full", "po_jepa_space_only", "transformer_c
 BOUNDED_EXPANSION_ENV = "PO_JEPA_BOUNDED_EXPANSION"
 BOUNDED_EXPANSIONS = ("off", "be", "bec")
 BOUNDED_EXPANSION_STRUCTURE = dict(be="position", bec="content")   # 环境变量取值 → DynamicsConfig.bounded_expansion
-# BE-fix1（Codex BEcode1 P2）：不含 po_jepa_rollout_sup。它要补跑标定（calibrate-addon），而补跑标定会建 TF，BE 下被拒绝；
-# 任务表也不用它。要用时另做 BE 专用的补跑标定入口，不能借旧结构的 λ
+# BE-fix1（Codex BEcode1 P2）：原来不含 po_jepa_rollout_sup，因为它要补跑标定（calibrate-addon），而补跑标定会建 TF，BE 下被拒绝。
+# MS（2026-12-13，正式任务表接主结构）：补跑标定在 BE 下只标 rollout_sup 的 λ_r（addon.calibration.calibrated_conditions），
+# 不建 TF、fixed_fourier，所以单列一个元组放行它（不借旧结构的 λ：标定文件名跟变体走，~be~paint 另一份）
 BOUNDED_EXPANSION_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_time_only", "po_jepa_space_only")
+BOUNDED_EXPANSION_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # 仿真场景的控制协议：物理范围 [−0.5, 0.5]²、scale 1、offset 0，和 runtime.cache._window_controls 里那一个逐参数相同
 # （cache.py 的源码被锁定，见 tests/test_addon_long_window.py，所以抄在这里，由 tests/test_be_bounded_expansion.py 用 ast 对照）。
 # 由它算模型侧动作的欧氏模长上界 |a|_max = √0.5；BE 的 B 通路上限 c_B = action_path_budget / |a|_max；积分时动作超出它直接报错
@@ -149,6 +151,10 @@ SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transform
 # 只把另一项的 λ 置 0（time_only：λ_s = 0；space_only：λ_t = 0），所以和同档 po_jepa_full 同一个变体、同一个结果根、同一份标定，
 # 初始权重和 full 逐位相同。单列一个元组，不并进 SCALE_CONDITIONS（阶梯的条件集合和以前的测试、任务表不变）。
 SCALE_SPLIT_CONDITIONS = ("po_jepa_time_only", "po_jepa_space_only")
+# MS（2026-12-13，正式任务表接主结构）：有真值滚动对照 po_jepa_rollout_sup 也能在档位下建。它是 addon.conditions.build 的同一个
+# build_full_model（同档宽度、同一份基础标定的 σ_z 和 λ_s），λ_r 读同档同变体的补跑标定（calibrate-addon 在档位下只标这一项），
+# 初始权重和同档 po_jepa_full 逐位相同。单列一个元组，不并进 SCALE_CONDITIONS（阶梯的条件集合和以前的测试、任务表不变）。
+SCALE_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
 # 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
 SCALE_REFERENCE_CONDITIONS = ("identity",)
@@ -535,10 +541,11 @@ def scale_tier() -> dict | None:
 
 def require_scale_allowed(condition: str | None) -> None:
     """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
-    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。"""
-    if condition is not None and "scale" in v7_variant() and condition not in (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS,
-                                                                                *SCALE_REFERENCE_CONDITIONS):
-        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join((*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS))} "
+    LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。
+    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。"""
+    configured = (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS, *SCALE_ADDON_CONDITIONS)
+    if condition is not None and "scale" in v7_variant() and condition not in (*configured, *SCALE_REFERENCE_CONDITIONS):
+        raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(configured)} "
                          f"配了规模（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
 
 def bounded_expansion_suffix(variant: dict) -> str:
@@ -582,13 +589,15 @@ def require_segment_truth_allowed(condition: str, what: str = "") -> None:
 
 def require_bounded_expansion_allowed(condition: str | None) -> None:
     """BE：限放大结构下只有建 PO-JEPA 动力学的条件（BOUNDED_EXPANSION_CONDITIONS）能建模型；condition=None（标定类命令）由各入口
-    自己决定（run.py calibrate 要按新结构重新标定，所以放行；补跑标定、check-addon 建 TF 时会在这里报错）。"""
+    自己决定（run.py calibrate 要按新结构重新标定，所以放行；MS 起补跑标定、check-addon 只建 condition_allowed 放行的条件，
+    BE 下就是 po_jepa_rollout_sup 和两个单项消融，不再建 TF）。"""
     variant = v7_variant()
     if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS) and "scale" in variant:
         return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
-    if condition is not None and "bounded_expansion" in variant and condition not in BOUNDED_EXPANSION_CONDITIONS:
+    allowed = (*BOUNDED_EXPANSION_CONDITIONS, *BOUNDED_EXPANSION_ADDON_CONDITIONS)
+    if condition is not None and "bounded_expansion" in variant and condition not in allowed:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
-                         f"~be 目录；只用于 {', '.join(BOUNDED_EXPANSION_CONDITIONS)}")
+                         f"~be 目录；只用于 {', '.join(allowed)}")
 
 def require_variant_allowed(condition: str, what: str = "") -> None:
     """G14 权重缩放和 SEG 分段真值监督两种“只改目标式、沿用同一变体标定”的开关，一起核条件（各入口只调这一个）；
@@ -601,6 +610,15 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_action_response_allowed(condition, what)
     require_lr_divisor_allowed(condition, what)
     require_consistency_switches_allowed(condition, what)
+
+def condition_allowed(condition: str) -> bool:
+    """MS：当前变体下能不能建这个条件（require_variant_allowed 不报错）。补跑标定、check-addon 用它挑当前变体能建的补跑条件，
+    放行规则只写在 require_variant_allowed 一处。"""
+    try:
+        require_variant_allowed(condition)
+    except ValueError:
+        return False
+    return True
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""

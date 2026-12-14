@@ -5,6 +5,9 @@ fixed_fourier、po_jepa_rollout_sup 等于 po_jepa_full，transformer_consistenc
 （comparison._validate_registration，koopman 另记 K）；v7 check 的同一批 4 个窗口上的一次真实更新
 （comparison._observed_update：读出次数等于 addon.conditions.expected_readouts），之后每个参数的梯度都存在且有限；
 再用新建的模型做 TIMED_UPDATES 次正常更新（v7 check 的同一个 100×4 查询序列）并计时。依赖和设备由 entry 先核。
+MS（2026-12-13，正式任务表接主结构）：只检查当前变体能建的补跑条件（checks.condition_allowed）。默认变体下 6 个都能建，
+行为和以前逐位相同；主结构（限放大结构 BE，基础规模或档位）下是两个单项消融和 po_jepa_rollout_sup，
+参照只建能建的（BE 基础规模下没有 matched_transformer）。
 """
 
 import math
@@ -27,13 +30,15 @@ REFERENCE = dict(po_jepa_time_only="po_jepa_full", po_jepa_space_only="po_jepa_f
                  transformer_consistency="matched_transformer", koopman=None, po_jepa_rollout_sup="po_jepa_full")
 
 
-def initial_relations(hashes: dict) -> dict:
+def initial_relations(hashes: dict, conditions_=None) -> dict:
     """08 §1.3：hashes 含 8 个名字（6 个新条件和两个参照）的初始哈希。返回每个新条件的参照名（koopman 为 None）；
-    不相等就报错。"""
-    for condition, reference in REFERENCE.items():
+    不相等就报错。MS：conditions_ 给了就只核这几个新条件（hashes 里有它们和它们的参照即可）；不给就是全部 6 个（和以前相同）。"""
+    names = tuple(REFERENCE) if conditions_ is None else tuple(conditions_)
+    for condition in names:
+        reference = REFERENCE[condition]
         if reference is not None and hashes[condition] != hashes[reference]:
             raise ValueError(f"{condition} 的初始权重和 {reference} 不同（08 §1.3）")
-    return dict(REFERENCE)
+    return {condition: REFERENCE[condition] for condition in names}
 
 
 def _diagnostic(condition, features, device, queries, registration, sequence):
@@ -96,18 +101,23 @@ def check_addon(features, output, device) -> dict:
         assets = data.approved_cache_metadata(features)
         registration, sequence, _ = comparison.preregister()
         queries = [data.WindowQuery(i, 5, d) for i, d in enumerate((1., 2., 4., 8.))]   # 和 v7 check 的诊断批相同
-        hashes = {name: v7jobs._model_hash(comparison.build_condition(name, device)[0])
-                  for name in ("po_jepa_full", "matched_transformer")}
+        # MS：只建当前变体能建的（默认变体下就是全部，和以前相同）
+        selected = tuple(c for c in conditions.ADDON_CONDITIONS if check.condition_allowed(c))
+        if not selected:
+            raise ValueError("当前变体下没有能建的补跑条件，check-addon 无事可做")
+        references = tuple(name for name in ("po_jepa_full", "matched_transformer")
+                           if any(REFERENCE[c] == name for c in selected) and check.condition_allowed(name))
+        hashes = {name: v7jobs._model_hash(comparison.build_condition(name, device)[0]) for name in references}
         records = {}
-        for condition in conditions.ADDON_CONDITIONS:
+        for condition in selected:
             print(f"check-addon {condition}", flush=True)
             hashes[condition], records[condition] = _diagnostic(condition, features, device, queries, registration, sequence)
             records[condition]["timed"] = _timed(condition, features, device)
-        relations = initial_relations(hashes)
+        relations = initial_relations(hashes, selected)
         for condition, reference in relations.items():
             records[condition]["initial_reference"] = reference
     report = dict(hardware=hardware, cache_identity=assets, conditions=records,
-                  reference_initial_model_sha256={name: hashes[name] for name in ("po_jepa_full", "matched_transformer")},
+                  reference_initial_model_sha256={name: hashes[name] for name in references},
                   parameter_match=registration["parameter_match"], timed_updates=TIMED_UPDATES,
                   python=sys.version, torch=torch.__version__, cuda=torch.version.cuda, numpy=np.__version__,
                   platform=platform.platform(), cpu_threads=torch.get_num_threads(), check_completed=True)

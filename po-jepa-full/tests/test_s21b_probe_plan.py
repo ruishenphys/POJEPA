@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from po_jepa import datasets, new_systems, protocols, simulation, systems, variants
+from formal_jobs_args import formal_args  # noqa: E402  (MS：任务表 --scale 必填)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -278,7 +279,7 @@ def test_protocol_table_in_dataset_md_is_generated():
 # —— v8 任务表 ——
 
 def _jobs(*args):
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *args], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_v8_jobs.py"), *formal_args(args)], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr
     return [l for l in r.stdout.splitlines() if l and not l.startswith("#")]
 
@@ -288,7 +289,7 @@ def test_v8_variants_stage_covers_every_standard_test():
     v1 = [l for l in lines if "encode_v7.py encode" in l]; v3 = [l for l in lines if "run.py transfer" in l]
     plan = [l for l in lines if "plan_v7.py" in l]
     total = sum(len(protocols.tests(s)) for s in protocols.DEFAULT_SCENES)     # S25b4：默认 12 个场景（二阶带 tubelet=pair）
-    assert len(v1) == 4*total and len(v3) == 8*total and len(plan) == 12*8
+    assert len(v1) == 4*total and len(v3) == 4*total and len(plan) == 12*4   # MS：档位下默认 4 个条件
     for s in protocols.DEFAULT_SCENES:
         system = protocols.system_of(s)
         for _, _, t in protocols.tests(s):
@@ -296,7 +297,7 @@ def test_v8_variants_stage_covers_every_standard_test():
             knobs = protocols.merged(s, t); folder = f"../features-v8/{system}~{knobs}-2000" if knobs else f"../features-v8/{system}-2000"
             flag = f"--variant {knobs} " if knobs else f"--system {system} --trajectories"
             assert sum(flag in l and f"--output {folder} " in l for l in v1) == 4
-            assert sum(f"--system {system} " in l and f"--test-variant {t} " in l and f"--features-root {folder} " in l for l in v3) == 8
+            assert sum(f"--system {system} " in l and f"--test-variant {t} " in l and f"--features-root {folder} " in l for l in v3) == 4
     oracle = [l for l in plan if "--no-baselines" not in l]
     assert len(oracle) == 12 and all("identity" in l for l in oracle)
     # gray_scott 16；push 和（S25b4 起在默认里的）wave~tubelet=pair 32
@@ -330,9 +331,9 @@ def test_v8_full_stage_has_all_scenes_and_probes():
     probes = [l for l in lines if "probe_actions.py" in l]
     assert len(probes) == 12 and any("--system landscape --variant depth=0.25,drive=2,shape=multi_well " in l for l in probes)   # S25b4：12 个场景
     runs = [l for l in lines if "run.py run" in l]
-    assert len(runs) == 12*3*8 and sum("--system push " in l for l in runs) == 24
+    assert len(runs) == 12*3*4 and sum("--system push " in l for l in runs) == 12   # MS：档位下默认 4 个条件
     pilot = _jobs("--stage", "pilot")
-    assert not any("probe_actions.py" in l for l in pilot) and sum("run.py run" in l for l in pilot) == 12*8
+    assert not any("probe_actions.py" in l for l in pilot) and sum("run.py run" in l for l in pilot) == 12*4
 
 
 def test_v7_job_table_is_untouched():

@@ -68,7 +68,7 @@ def main(argv=None):
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only 和单项消融 po_jepa_time_only、po_jepa_space_only（run 另收不建模型的 identity）；设 PO_JEPA_SCALE')
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、单项消融 po_jepa_time_only、po_jepa_space_only 和有真值滚动对照 po_jepa_rollout_sup（run、transfer 另收不建模型的 identity）；设 PO_JEPA_SCALE')
     # METHOD（2026-12-05，进步空间分析 §4 第 7 项）：四个方法开关，默认都关；同一写法，和已设的环境变量不同时报错（docs/segments/METHOD.md）
     parser.add_argument('--coarse-state',choices=('0','0.1','1'),help='METHOD 一：动力学状态的无标签粗尺度损失 λ_g（默认 0 = 不加）；只用于 BE 主结构的 po_jepa_full、po_jepa_no_consistency，λ 沿用同一变体的标定；先跑 tools/fit_coarse_code.py；设 PO_JEPA_COARSE_STATE')
     parser.add_argument('--painter-consistency',choices=('pass','stop'),help='METHOD 二：stop = 两项一致性的梯度不更新画图部分（默认 pass）；只用于 BE 主结构的 po_jepa_full，λ 沿用同一变体的标定；设 PO_JEPA_PAINTER_CONSISTENCY')
@@ -168,18 +168,21 @@ def main(argv=None):
     # SCALE：档位下同规模 TF 和主结构同一个变体（子进程里建模型时还会再拦一次）
     scaled_model=env.get('PO_JEPA_SCALE','base')!='base'
     # LSCORE（2026-12-05）：另收 identity（“不动”，阶梯主分数的分母），只用于 run（不训练，只评测）
-    scaled_reference=scaled_model and args.condition=='identity' and args.command=='run'
+    # MS（2026-12-13，正式任务表接主结构）：transfer 也收 identity（分布外评测的“不动”参照，同样不建模型）
+    scaled_reference=scaled_model and args.condition=='identity' and args.command in ('run','transfer')
     # SPLIT（2026-12-13）：另收两个单项消融 po_jepa_time_only、po_jepa_space_only（同档 full 的模型和标定，另一项 λ 置 0；checks.SCALE_SPLIT_CONDITIONS）
-    if scaled_model and (args.command in ('calibrate-addon','check-addon') or (args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only') and not scaled_reference)):
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only（另外 run 收 identity），不收补跑标定和 check-addon')
+    # MS：另收有真值滚动对照 po_jepa_rollout_sup（同档 full 的模型、同档的补跑标定 λ_r；checks.SCALE_ADDON_CONDITIONS），
+    # 补跑标定和 check-addon 在档位下只标、只查当前变体能建的条件（addon.calibration.calibrated_conditions、checks.condition_allowed）
+    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup') and not scaled_reference:
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup（另外 run、transfer 收 identity）')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
+    # MS（2026-12-13）：补跑标定、check-addon 在限放大结构下只标 po_jepa_rollout_sup、只查能建的补跑条件，不建 TF，所以不再拒绝；
+    # 条件另收 po_jepa_rollout_sup（checks.BOUNDED_EXPANSION_ADDON_CONDITIONS）
     if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition in ('matched_transformer','painter_only') or scaled_reference)):
-        if args.command in ('calibrate-addon','check-addon'):
-            parser.error(f'{args.command} 不收限放大结构（--bounded-expansion 或 PO_JEPA_BOUNDED_EXPANSION）：补跑标定和 check-addon 要建 TF 等不受这个开关影响的条件')
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only'):
-            parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only（po_jepa_rollout_sup 要补跑标定，BE 下没有）；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup'):
+            parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
     # METHOD：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次（checks.require_method_allowed）
     method={key:env.get(name,default) for key,name,default in (('coarse','PO_JEPA_COARSE_STATE','0'),('painter','PO_JEPA_PAINTER_CONSISTENCY','pass'),
             ('budget','PO_JEPA_ACTION_BUDGET','0.05'),('width','PO_JEPA_DYNAMICS_WIDTH','tier'),('taper','PO_JEPA_CUTOFF_TAPER','0'))}
