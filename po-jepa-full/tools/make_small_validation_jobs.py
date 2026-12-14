@@ -959,13 +959,16 @@ SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_fu
     "balanced": ("--consistency-normalization balanced", "-cnbal", True, False),
     "lambda3m": ("--consistency-weights-from 3m", "-lw3m", False, False),
     # CNORM 开关三（docs/segments/CNORM.md §3）：补空间特征值取 1，改前向，先重新标定
-    "perp1": ("--complement-eigenvalue unit", "-perp1", True, False)})
+    "perp1": ("--complement-eigenvalue unit", "-perp1", True, False),
+    # LF（2026-12-14，正式方法候选；docs/segments/LF.md）：整体流结构，改前向和目标式（λ_t 记 0），先重新标定；lfd 再加模态动作驱动
+    "lf": ("--structure lf", "-lf", True, False), "lfd": ("--structure lf-drive", "-lfd", True, False)})
 WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
 # Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
 # 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）。CNORM 的两个开关同样钉成默认值
 METHOD_DEFAULT_FLAGS = (("--coarse-state", "0"), ("--painter-consistency", "pass"), ("--action-budget", "0.05"),
                         ("--dynamics-width", "tier"), ("--cutoff-taper", "0"), ("--consistency-weights-from", "own"),
-                        ("--consistency-normalization", "lemma"), ("--complement-eigenvalue", "mean"))
+                        ("--consistency-normalization", "lemma"), ("--complement-eigenvalue", "mean"),
+                        ("--structure", "be"))   # LF：结构开关同样钉成默认值
 
 
 def scale_method_root(tier, method) -> str:
@@ -992,6 +995,7 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))
     updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_METHOD["condition"]
     source = ("docs/segments/CNORM.md, 2026-12-13" if method in ("balanced", "lambda3m", "perp1") else
+              "docs/segments/LF.md, 2026-12-14" if method in ("lf", "lfd") else
               "docs/segments/METHOD.md, decided 2026-12-05")
     lines = [f"# Scale ladder, method switch {method} ({flag}; {source}): tiers {', '.join(tiers)}; "
              f"scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. "
@@ -1013,7 +1017,9 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
         pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS if name != chosen)
         root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag} {pins}"
         if calibrate:
-            lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, lambda_t, lambda_s for the switched structure =====")
+            lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, "
+                         + ("lambda_s (lambda_t = 0: time consistency by structure)" if method in ("lf", "lfd") else "lambda_t, lambda_s")
+                         + " for the switched structure =====")
             lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
                       f"--device cuda:0 --output {root}/calibrate/{sc}" for sc in scenes]
         jobs = [(sc, seed) for sc in scenes for seed in seeds]

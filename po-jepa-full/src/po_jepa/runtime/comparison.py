@@ -1051,7 +1051,7 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             weights = dynamics.bounded_weights()
             record.update(gamma0=weights.gamma0.item(), theta=weights.theta.item(),
                           beta=None if weights.beta is None else weights.beta.item(),
-                          maps=list(bounded_map_names(model.dynamics.config.dynamic_dim))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
+                          maps=list(bounded_map_names(model.dynamics.config.dynamic_dim, model.dynamics.lifted_mode))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
                           sigma=weights.sigma.tolist(), cap=weights.cap.tolist())
             inactive = {"dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
             if config.bounded_expansion == "position":
@@ -1107,6 +1107,9 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             record.update(scale_condition=kappa, free_spectral=free_norm, free_perpendicular_spectral=perpendicular)
             if getattr(model, "painter", None) is None:
                 record["corollary1_bound"] = [max(1., r)+perpendicular*(1+r) for r in rho]
+            elif getattr(model, "lifted_flow", "off") != "off":   # LF：流读出没有画图门，只记擦除门
+                erase = model.painter.erase_gate(duration.detach().cpu().double())
+                record.update(painter_erase_gate=erase.double().cpu().tolist())
             else:   # PAINT：推论 1 不含画图部分的 Lipschitz 常数，不是界；记两个门
                 paint, erase = model.painter.gates(duration.detach().cpu().double())
                 record.update(painter_paint_gate=paint.double().cpu().tolist(), painter_erase_gate=erase.double().cpu().tolist())
@@ -1136,7 +1139,7 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             painter = getattr(model, "painter", None)
             if painter is not None:
-                erase = painter.gates(duration.detach().cpu().double())[1].to(raw)
+                erase = painter.erase_gate(duration.detach().cpu().double()).to(raw)   # 和 gates 的第二个逐位相同
                 painter_worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             for _ in range(BE_GRAPH_DIRECTIONS):
                 r = torch.randn(raw.shape, generator=generator, dtype=torch.float32).to(raw.device)
@@ -1233,6 +1236,80 @@ def readout_restart_snapshot(model, features, device):
     record["seconds"] = time.perf_counter()-started
     return record
 
+def lifted_flow_on(model) -> bool:
+    """LF：这个模型是整体流结构（只有 PO-JEPA 类模型有这一项）。"""
+    return isinstance(model, POJEPA) and getattr(model, "lifted_flow", "off") != "off"
+
+# LF-4：时间一致性的自检（每个验证点）。携带算子、积分步在 0.25 周期网格上时 Φ_{τ+σ} = Φ_σ∘Φ_τ 只差 float32 舍入，时间损失按构造
+# 为 0，不进目标；这里核实现没有坏。门槛按每个样本 ‖composed − direct‖_F / ‖Z‖_F 定：舍入之外，重启还带着读入读出互逆的残差
+# ‖W_in W_out − I‖ ≤ INVERSE_IDENTITY_TOLERANCE = 1e-4（训练中会到 3e-5 量级），乘运动占比和 BE 界 e^{L_tot τ}（τ = 8 时约 36）最多
+# 到 1e-4 量级，所以取 1e-3；结构性缺陷（现结构、或接着预测时从预测帧重建图谱）在玩具和合成输入上是 1e-2～1e-1 的量级。
+LIFTED_FLOW_DURATIONS = (1., 2., 4., 8.)     # 第一条验证轨迹，起点 0
+LIFTED_FLOW_TOLERANCE = 1e-3
+LIFTED_FLOW_MARK = "整体流结构的时间一致性自检失败"   # 确定性失败：结构保证的恒等式不成立，说明实现坏了
+
+def lifted_flow_snapshot(model, features, device):
+    """LF-4：验证点上的时间一致性自检，写进 validations/<步>/lifted_flow.json；不改参数、梯度、模式和全局随机数。
+
+    第一条验证轨迹起点 0、时长 1/2/4/8 上：二等分（τ = σ = T/2）和 2^k 等分（段长 ≥ 0.25 周期的 k）各做一次携带算子的分段
+    预测，和直接预测比 defect = ‖composed − direct‖_F / ‖Z‖_F（逐样本）；另记相对运动量 ‖direct − Z‖_F 的同一个差。
+    诊断量“重锚缺陷”：二等分的第二段从预测帧的副本（不带算子，按观测重建图谱）接着预测，同样的两个比值；它不参与判定。
+    passed = 每个携带的缺陷都有限且 ≤ LIFTED_FLOW_TOLERANCE；不通过时由 _selection 报错停训。"""
+    from po_jepa.losses import partition_predictions
+    started = time.perf_counter()
+    record = dict(schema="lifted_flow_snapshot_v1", lifted_flow=model.lifted_flow, tolerance=LIFTED_FLOW_TOLERANCE,
+                  durations=list(LIFTED_FLOW_DURATIONS))
+    modes = {m: m.training for m in model.modules()}
+    try:
+        model.eval()
+        with torch.no_grad():
+            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in LIFTED_FLOW_DURATIONS]
+            windows = data.load_windows(features, rows, split="validation", device=str(device))
+            raw = torch.cat([w.inputs.raw_z for w in windows])
+            controls = data.stack_controls([w.inputs.controls for w in windows])
+            duration = torch.cat([w.inputs.duration for w in windows])
+            grid = windows[0].inputs.grid
+            size = raw.flatten(1).norm(dim=1).double().cpu()
+            half = duration/2
+            pair = split_action_segments(controls, tau=half, sigma=half)
+            direct = model(raw, concatenate_action_segments(pair.first, pair.second), duration, grid)
+            motion = (direct-raw).flatten(1).norm(dim=1).double().cpu()
+            def ratios(composed):
+                gap = (composed-direct).flatten(1).norm(dim=1).double().cpu()
+                return (gap/size.clamp_min(1e-30)).tolist(), (gap/motion.clamp_min(1e-30)).tolist()
+            first = model(raw, pair.first, half, grid)
+            checks = {"bisection": ratios(model(first, pair.second, half, grid))}
+            for k in (1, 2, 3):
+                usable = [i for i, t in enumerate(LIFTED_FLOW_DURATIONS) if t/2**k >= .25]
+                index = torch.tensor(usable, dtype=torch.int64)
+                levels = torch.full((len(usable),), k, dtype=torch.int64)
+                sub = data.stack_controls([windows[i].inputs.controls for i in usable])
+                part = partition_predictions(model, raw.index_select(0, index.to(raw.device)), sub, half.index_select(0, index),
+                                             half.index_select(0, index), levels, grid)
+                gap = (part.composed-part.direct).flatten(1).norm(dim=1).double().cpu()
+                checks[f"dyadic_k{k}"] = ((gap/size.index_select(0, index).clamp_min(1e-30)).tolist(),
+                                          (gap/motion.index_select(0, index).clamp_min(1e-30)).tolist(), usable)
+            record["carried"] = {name: dict(defect=value[0], defect_over_motion=value[1],
+                                            **({} if len(value) < 3 else dict(rows=value[2]))) for name, value in checks.items()}
+            worst = max(max(v["defect"]) for v in record["carried"].values())
+            record.update(max_defect=worst, motion=motion.tolist(), input_norm=size.tolist(),
+                          passed=bool(math.isfinite(worst) and worst <= LIFTED_FLOW_TOLERANCE))
+            try:   # 诊断量：不参与判定，出错只记下来
+                reanchor = ratios(model(first.detach().clone(), pair.second, half, grid))
+                record["reanchor"] = dict(defect=reanchor[0], defect_over_motion=reanchor[1])
+            except Exception as error:
+                record["reanchor_error"] = f"{type(error).__name__}: {error}"
+    finally:
+        for module, mode in modes.items(): module.training = mode
+    record["seconds"] = time.perf_counter()-started
+    return record
+
+def require_lifted_flow(record) -> None:
+    """LF-4：自检不通过就报错（这个检查点不存、不参与选点；快照已写，留作证据）。"""
+    if not record.get("passed"):
+        raise ValueError(f"{LIFTED_FLOW_MARK}：携带算子的分段预测和直接预测差 {record.get('max_defect')!r}（相对起点 ‖Z‖），"
+                         f"超过门槛 {LIFTED_FLOW_TOLERANCE:g}")
+
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
@@ -1250,6 +1327,13 @@ def _selection(condition, model, optimizer, features, output, device, config, st
             raise ValueError("readout restart snapshot changed parameters or gradients")
     if readout_inverse_on(model):   # INV-fix1：超出互逆的有效域就失败，这个检查点不存、不参与选点（快照已写，留作证据）
         require_readout_inverse(model)
+    if lifted_flow_on(model):   # LF-4：时间一致性自检（结构保证的恒等式），不通过就失败；快照先写，留作证据
+        identity = check._parameter_identity(model)
+        record = lifted_flow_snapshot(model, features, device)
+        data.cache._write_json(output/"validations"/f"{step:04d}"/"lifted_flow.json", record)
+        if check._parameter_identity(model) != identity:
+            raise ValueError("lifted flow snapshot changed parameters or gradients")
+        require_lifted_flow(record)
     checkpoint = output/"checkpoints"/f"step-{step:04d}.pt"
     digest = save_checkpoint(condition, checkpoint, model, optimizer, config, step,
         dict(kind="explicit_prepared_batches", next_batch_index=step, query_generator_state=state), provenance)
@@ -1436,6 +1520,9 @@ def monitored_consistency_terms(condition, loss_config):
     补跑的 6 个条件看权重 > 0 的项（按 time、space 的顺序），一项都没有就返回 None；其他名字报 ValueError（S10）。
     """
     if condition == "po_jepa_full":
+        # LF：时间一致性由结构保证（λ_t = 0、时间支路不算），只看空间项
+        if isinstance(loss_config, LossConfig) and loss_config.time_consistency == "structure":
+            return ("space",)
         return ("time", "space")
     if condition in V7_CONDITIONS or condition in ("identity", PAINTER_ONLY):
         return None
@@ -1471,7 +1558,8 @@ def consistency_monitor_summary(output, condition, loss_config, target_rho=None)
     （标定点之后一致性梯度相对变小），按 rho 的比例判会误杀正常候选。rho 只作记录，默认取 v4.yaml 的 calibration.rho。
     07 §2.4：po_jepa_full 以外、有权重 > 0 的一致性项的条件交给 _checked_terms_monitor_summary；po_jepa_full 仍走下面 v7 的原文。
     """
-    terms = None if condition == "po_jepa_full" else monitored_consistency_terms(condition, loss_config)
+    terms = (None if condition == "po_jepa_full" and getattr(loss_config, "time_consistency", "loss") != "structure"
+             else monitored_consistency_terms(condition, loss_config))   # LF：po_jepa_full 只看空间项，走带 checked_terms 的汇总
     if terms is not None:
         return _checked_terms_monitor_summary(output, loss_config, target_rho, terms)
     if condition != "po_jepa_full":
