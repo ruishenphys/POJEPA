@@ -21,9 +21,9 @@ SECOND_BASE = {"spring_chain": {"drive": "3"}}                                  
 SECOND_SCENES = ("pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain~drive=3")   # 单帧复制对照的写法
 PAIR = ("pendulum~tubelet=pair", "bouncing_balls~tubelet=pair", "wave~tubelet=pair", "cart_pole~tubelet=pair",
         "spring_chain~drive=3,tubelet=pair")
-# MS（2026-12-13）：任务表改成主结构后 --scale 必填，档位下默认只排能建的条件（formal_jobs_args 补的 4 个主表条件、1 个补跑条件）
+# MS（2026-12-13）：任务表改成主结构后 --scale 必填，档位下默认只排能建的条件（formal_jobs_args 补的 4 个主表条件、3 个补跑条件）
 CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "identity")
-ADDON = ("po_jepa_rollout_sup",)
+ADDON = ("po_jepa_time_only", "po_jepa_space_only", "po_jepa_rollout_sup")   # MS：档位下能排的补跑条件（SPLIT 合入后三个）
 
 
 def _jobs(*args):

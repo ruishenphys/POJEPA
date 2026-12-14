@@ -164,8 +164,8 @@ def main():
     if unconfigured:
         able = TIER_ADDON_CONDITIONS if addon_stage else TIER_CONDITIONS
         raise SystemExit(f"规模档位 {a.scale} 下还不能排 {', '.join(unconfigured)}：它们在档位下没有配法（AC、DINO-WM、JEPA-WM 的小模型"
-                         "按 22.8 万参数匹配，官方 AC、transformer_consistency、fixed_fourier、koopman 不受主结构开关影响，"
-                         ），怎么比等阶梯定档后由 Jerry 定；现在用 --conditions 只排 "
+                         "按 22.8 万参数匹配，官方 AC、transformer_consistency、fixed_fourier、koopman 不受主结构开关影响）"
+                         "，怎么比等阶梯定档后由 Jerry 定；现在用 --conditions 只排 "
                          f"{','.join(able)} 里的条件")
     flags = f"{MAIN_STRUCTURE_FLAGS} --scale {a.scale}"
     pilot = a.stage in ("pilot", "addon-pilot")
