@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 T = (1., 2., 4., 8.)
 STEP = .25
 # float32 舍入：实测 E = 96 约 1e-6，E = 200 加模态驱动的三段链约 1.2e-5，E = 400 约 5e-6（随 E 增大，模型强制 float32、没法在 float64
-# 下复核）；门槛 5e-5 仍比现结构（> 1e-2）、丢掉携带算子（LF 测试）和下面偷看时长的反例（> 1e-2）小三个数量级以上，
-# 也远低于正式 LF 每个验证点自检的 1e-3
+# 下复核）；门槛 5e-5 比现结构（> 1e-2）和下面偷看时长的反例（> 1e-2）小 200 倍以上，也比正式 LF 每个验证点自检的 1e-3
+# 小 20 倍。它只是这些合成输入上的回归门槛，不单独证明残差全是舍入（PLUG1 P2-3 之后加了原始控制路径和非网格动作边界两项）
 TOL = 5e-5
 
 
@@ -108,7 +108,7 @@ def test_config_and_parameters_equal_the_formal_lf(v20000, monkeypatch, structur
 
 
 def test_spec_refuses_bad_values():
-    for bad in (dict(encoder_dim=32), dict(sigma_z=0.), dict(sigma_z=float("nan")), dict(lifted="off"), dict(tier="2m"),
+    for bad in (dict(encoder_dim=32), dict(encoder_dim=96, tier="10m"), dict(encoder_dim=200, tier="30m"), dict(sigma_z=0.), dict(sigma_z=float("nan")), dict(lifted="off"), dict(tier="2m"),
                 dict(action_dim=0), dict(action_norm_bound=1)):
         with pytest.raises(ValueError):
             pk.KernelSpec(**{**dict(encoder_dim=96, sigma_z=1.), **bad})
@@ -220,6 +220,87 @@ def test_a_painter_that_reads_the_duration_is_caught():
     defect = pk.composition_defect(model, z, pair.first, pair.second, concatenate_action_segments(pair.first, pair.second),
                                    tau, sigma, regular_grid(8, 8))
     assert defect.min().item() > 1e-2
+
+
+def test_composition_on_the_original_control_path():
+    """PLUG1 P2-3：直接路径用原始控制（不是切开再接起来的那份）。动作切换点和切点都在 0.25 网格上时步序相同，只差舍入；
+    动作在 0.1 周期处切换、切点 0.25 时步序不同（[.1, .15, ...] 对 [.1, .25 → 切开后 .15, ...]），多出的是积分误差（比网格上大一个数量级，但仍很小）。"""
+    from test_s28b_dyadic_zero_init import SPEC
+    from po_jepa.actions import from_physical_segments
+
+    def controls_with_switch(switch_cycles, rows=2, seed=3):
+        g = torch.Generator().manual_seed(seed)
+        starts = torch.tensor([[0., switch_cycles*.25]]*rows, dtype=torch.float64)
+        ends = torch.tensor([[switch_cycles*.25, 2.*.25]]*rows, dtype=torch.float64)
+        values = (torch.rand(rows, 2, 2, generator=g)-.5).float()
+        return from_physical_segments(starts_seconds=starts, ends_seconds=ends, u_values=values,
+            n_segments=torch.full((rows,), 2, dtype=torch.int64), segment_valid=torch.ones(rows, 2, dtype=torch.bool),
+            origin_seconds=torch.zeros(rows, dtype=torch.float64), control_spec=SPEC, source_ids=tuple(f"sw{i}" for i in range(rows)))
+
+    model = activate(kernel(96, "host_painter"))
+    z, total, grid = make_z(2, 96), durations(2., 2.), regular_grid(8, 8)
+    gaps = {}
+    for switch in (.75, .1):
+        controls = controls_with_switch(switch)
+        pair, tau, sigma = split_pair(controls, total, .5)
+        gaps[switch] = pk.composition_defect(model, z, pair.first, pair.second, controls, tau, sigma, grid).max().item()
+    assert gaps[.75] < TOL, gaps
+    # 积分误差：实测 6e-6 对网格上 5e-7（约 12 倍）。量级仍在 TOL 之内，所以 TOL 分不出这两种来源，只能靠这一对比较
+    assert 3*gaps[.75] < gaps[.1] < 1e-2, gaps
+
+
+class RecordingHost(torch.nn.Module):
+    """记录宿主收到的动作；输出是输入的确定函数。"""
+    def __init__(self, e):
+        super().__init__()
+        self.proj = torch.nn.Linear(e, e)
+        self.seen = []
+
+    def predict(self, context, actions, height, width):
+        self.seen.append(actions.detach().clone())
+        return self.proj(context)
+
+
+class CountingHost(RecordingHost):
+    def predict(self, context, actions, height, width):
+        self.seen.append(None)
+        return self.proj(context)*len(self.seen)
+
+
+def test_host_gets_zero_actions_and_must_be_deterministic():
+    """PLUG1 P2-2、P2-4：宿主收到的动作恒为 0；带 dropout 或随调用变化的宿主在建核时就被拒绝。"""
+    recorder = RecordingHost(96)
+    model = activate(pk.build_kernel(pk.KernelSpec(encoder_dim=96, sigma_z=4.), mode="host_painter", host=recorder,
+                                     host_input_dim=96, host_action_dim=3))
+    recorder.seen.clear()
+    with torch.no_grad():
+        model(make_z(2, 96), make_controls([1., 2.]), durations(1., 2.), regular_grid(8, 8))
+    assert recorder.seen and all(a.shape[1:] == (1, 3) and not a.any() for a in recorder.seen)
+    with pytest.raises(ValueError, match="deterministic"):
+        pk.build_kernel(pk.KernelSpec(encoder_dim=96, sigma_z=4.), mode="host_painter", host=CountingHost(96),
+                        host_input_dim=96, host_action_dim=2)
+    dropout = RecordingHost(96)
+    dropout.drop = torch.nn.Dropout(.1)
+    with pytest.raises(ValueError, match="dropout"):
+        pk.build_kernel(pk.KernelSpec(encoder_dim=96, sigma_z=4.), mode="host_painter", host=dropout,
+                        host_input_dim=96, host_action_dim=2)
+
+
+def test_host_kernel_is_refused_by_the_formal_training_entry_and_records_its_identity():
+    """PLUG1 P2-1：宿主接法下自带 G 的规格置 None，正式训练入口报错，不会带着错的身份往下走；身份在 plug_record 里。"""
+    from po_jepa.runtime import training
+    model = kernel(96, "host_painter")
+    assert model.painter_spec is None
+    with pytest.raises((TypeError, ValueError)):
+        training._parameters(model)
+    record = pk.plug_record(model)
+    assert record["mode"] == "host_painter" and record["painter"]["host"].endswith("AdaLNCore")
+    assert record["painter"]["host_input_dim"] == 96 and record["spec"]["encoder_dim"] == 96
+    plain = kernel(96)
+    assert pk.plug_record(plain) == dict(mode="replace", spec=record["spec"], painter=None)
+    training._parameters(plain)                                                      # 自带 G 的核：参数名单和正式 LF 相同
+    with pytest.raises(ValueError, match="plugin kernel"):
+        pk.plug_record(torch.nn.Linear(2, 2))
 
 
 # ---------- 4. 换网格 ----------

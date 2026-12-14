@@ -17,11 +17,19 @@
   不做的第三种（宿主读当前帧的加性修正）：它让输出依赖不在潜在状态里的量，时间一致只剩近似、要再加时间损失压，
   而且宿主若读起点帧，一致性会变成空话（方案 §4 第 2 条），见 PLUG.md §2.3。
 
-保证在什么条件下成立（PLUG.md §1.3）：
-- 时间：给定观测确定的算子，Φ_{τ+σ} = Φ_σ∘Φ_τ 对 0.25 周期网格上的切分在 float32 舍入内成立，零时长逐位恒等，任何 E、任何 G 只读 Y
-  时都成立（这是结构性质，和特征好坏无关）。
-- 空间：任何规则网格都能直接跑（图谱按 token 坐标和特征现建，λ_⊥ = 1 与网格无关）；但“换网格只差一组基”只是近似，
+保证在什么条件下成立（PLUG.md §2）：
+- 时间：给定观测确定的算子、G 是 Y 的确定函数，两条路径的积分步序相同时（切点和动作切换点都落在 0.25 周期网格上就够：积分步长
+  = min(0.25, 剩余时长, 到动作边界)，actions.py），Φ_{τ+σ} = Φ_σ∘Φ_τ 在精确算术下成立，float32 下只差舍入和互逆残差
+  （读入读出互逆转回 float32，尺度的条件数会放大残差）；零时长逐位恒等。动作切换点不在网格上时步序不同，多出积分误差（测试量）。
+  这是结构性质，和特征好坏无关。
+- 空间：任何规则网格都能直接跑（图谱按 token 坐标和特征现建；补空间本征值 λ_⊥ 和正式 LF 一样取默认 "mean"，
+  CNORM 开关三的 "unit" 没接进来）；但“换网格只差一组基”只是近似，
   靠空间损失压，不是构造给的。换网格后准不准取决于特征本身像不像一个平滑的场，所以要拿非 JEPA 特征作对照（feature_tokens）。
+- 宿主当 G 时的前提：host.predict 必须是输入的确定函数（没有 dropout 等随机层、没有随调用变化的状态、不读外部帧）。接口本身
+  保证不了这一点，build_kernel 只能做两项必要检查（eval 模式下无 p > 0 的 Dropout；同一输入调两次逐位相同），并只对仓库里核过的
+  DinoWMCore、AdaLNCore 声称成立。
+- 本模块只给前向和自检。宿主接法的核不能走正式训练入口（training.make_optimizer 的参数名单只认自带 G，会报错；painter_spec
+  在宿主接法下设为 None，身份记在 model.plug 里），演示要自己的优化器和配置记录（plug_record）。
 - 只有全局向量、没有 token 网格（N = 1）时图谱退化，只剩时间一致性：build_kernel 拒绝 N < K 的网格（fixed_modes），
   全局向量的接法见 PLUG.md §1.4，本模块不实现。
 """
@@ -58,7 +66,7 @@ _INTEGRATOR = dict(method="exponential_euler", max_step=.25, endpoint_rtol=1e-12
 
 @dataclass(frozen=True)
 class KernelSpec:
-    """一个核的全部选择。encoder_dim 是宿主编码器 token 的宽 E（≥ 64，读入读出互逆要 W_in 行满秩）；sigma_z 用 sigma_z_rule 在
+    """一个核的全部选择。encoder_dim 是宿主编码器 token 的宽 E（≥ 本档潜在宽，读入读出互逆要 W_in 行满秩）；sigma_z 用 sigma_z_rule 在
     宿主特征上标；lifted 是 "on"（LF）或 "drive"（LF + 模态动作驱动）；tier 是规模档（None = 22.8 万的基础档，"1m" 等读
     configs/train/scale.yaml 同一档的动力学宽度和画图部分规格）；action_dim、action_norm_bound 是宿主数据的动作维和模长上界
     （仿真 2、√0.5）。"""
@@ -70,8 +78,8 @@ class KernelSpec:
     action_norm_bound: float = math.sqrt(.5)   # 模型侧动作的欧氏模长上界（仿真 [−0.5, 0.5]²）；BE 的动作项预算按它算
 
     def __post_init__(self) -> None:
-        if type(self.encoder_dim) is not int or self.encoder_dim < _PROJECTION["dynamic_dim"]:
-            raise ValueError("encoder_dim must be an integer >= 64 (the readout inverse needs a full-row-rank read-in)")
+        if type(self.encoder_dim) is not int or self.encoder_dim <= 0:
+            raise ValueError("encoder_dim must be a positive integer")
         if type(self.sigma_z) not in (int, float) or not math.isfinite(self.sigma_z) or self.sigma_z <= 0:
             raise ValueError("sigma_z must be a finite positive number (calibrate it with sigma_z_rule on the host features)")
         if self.lifted not in LIFTED:
@@ -82,6 +90,12 @@ class KernelSpec:
             raise ValueError("action_dim must be a positive integer")
         if type(self.action_norm_bound) is not float or not math.isfinite(self.action_norm_bound) or self.action_norm_bound <= 0:
             raise ValueError("action_norm_bound must be a finite positive float")
+        width = _DYNAMICS["dynamic_dim"]
+        if self.tier is not None:
+            width = yaml.safe_load((ROOT/"configs/train/scale.yaml").read_text(encoding="utf-8"))["tiers"][self.tier]["dynamics"]["dynamic_dim"]
+        if self.encoder_dim < width:
+            # 读入读出互逆要 W_in [d, E] 行满秩：E ≥ 本档潜在宽 d（基础档、1m、3m 为 64，10m 为 128，30m 为 256）
+            raise ValueError(f"encoder_dim must be >= the tier's dynamic_dim {width} (the readout inverse needs a full-row-rank read-in)")
 
 
 def kernel_model_config(spec: KernelSpec) -> dict:
@@ -144,6 +158,35 @@ class HostFlowPainter(nn.Module):
         return self.gain*out[:, 0]
 
 
+def _require_deterministic_host(painter: "HostFlowPainter", dynamic_dim: int) -> None:
+    """宿主当 G 的两项必要检查（不充分，见模块说明）：没有 p > 0 的 Dropout；在 8×8 网格上同一个 Y 调两次逐位相同（gain 临时置 1，
+    在 fork_rng 里，不动调用者的随机数和参数）。"""
+    for module in painter.host.modules():
+        if isinstance(module, nn.modules.dropout._DropoutNd) and module.p > 0:
+            raise ValueError("the host must not contain dropout with p > 0 (G has to be a deterministic function of Y)")
+    from .geometry import regular_grid
+    grid = regular_grid(8, 8)
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
+        torch.random.default_generator.manual_seed(0)
+        y = torch.randn(2, 64, dynamic_dim)
+        gain = painter.gain.detach().clone()
+        try:
+            painter.gain.fill_(1.)
+            first, second = painter.flow_field(y, grid), painter.flow_field(y.clone(), grid)
+        finally:
+            painter.gain.copy_(gain)
+    if not torch.equal(first, second):
+        raise ValueError("host.predict is not a deterministic function of its input (two calls on the same Y differ)")
+
+
+def plug_record(model: POJEPA) -> dict:
+    """核的身份记录（演示脚本存进自己的检查点配置）：接法、宿主类型和维度、核规格。"""
+    record = getattr(model, "plug", None)
+    if not isinstance(record, dict):
+        raise ValueError("model is not a plugin kernel built by build_kernel")
+    return dict(record)
+
+
 def build_kernel(spec: KernelSpec, *, mode: str = "replace", host: nn.Module | None = None, host_input_dim: int | None = None,
                  host_action_dim: int | None = None, seed: int = 1703) -> POJEPA:
     """建核。mode="replace"：核自带的流读出 G；mode="host_painter"：把 host 换进去当 G（host_input_dim、host_action_dim 是宿主
@@ -165,6 +208,12 @@ def build_kernel(spec: KernelSpec, *, mode: str = "replace", host: nn.Module | N
             # 宿主当 G 时不留核自带的 G（不占参数）；擦除门的初值和自带的相同
             model.painter = HostFlowPainter(host, dynamic_dim=model.dynamic_dim, host_input_dim=host_input_dim,
                                             host_action_dim=host_action_dim, encoder_dim=spec.encoder_dim)
+            # 自带 G 的规格不再描述这个模型：置 None，正式训练入口（参数名单、配置快照）会报错而不是用错的身份往下走
+            model.painter_spec = None
+    if mode == "host_painter":
+        _require_deterministic_host(model.painter, model.dynamic_dim)
+    model.plug = dict(mode=mode, spec=dict(spec.__dict__), painter=None if mode == "replace" else dict(
+        host=type(host).__module__+"."+type(host).__qualname__, host_input_dim=host_input_dim, host_action_dim=host_action_dim))
     return model
 
 
