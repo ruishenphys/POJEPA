@@ -32,6 +32,8 @@ ap.add_argument("--ext", required=True); ap.add_argument("--weights", required=T
 ap.add_argument("--device", default="cuda"); ap.add_argument("--chunk", type=int, default=8); ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--enc", default="vjepa2")
 a = ap.parse_args()
+for k in ("work", "repo", "ext", "weights"):          # 子进程的工作目录是本脚本目录，相对路径要先解析成绝对路径
+    setattr(a, k, str(Path(getattr(a, k)).resolve()))
 
 env = dict(os.environ, PEXAM_WORK=a.work, PEXAM_REPO=a.repo, PEXAM_EXT=a.ext, PEXAM_WEIGHTS=a.weights, PEXAM_DEVICE=a.device,
            PYTHONIOENCODING="utf-8")
