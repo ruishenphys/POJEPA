@@ -333,7 +333,7 @@
     "tools/summarize_seeds.py": "3279fc1bb3480636db3e2848c1a1a08a8eebc905956d2dfed79922d2bd5f28d6",
     "tools/summarize_small_validation.py": "920e04bb306bc5ed1fb21347b85ca228dee7d7e2b7768f8162105268095a45e9",
     "tools/summarize_v7.py": "f18a5b051b87670a7bfc458e42bb25fe73383a4cfdbbfa8fc653ef339aee2bba",
-    "tools/tabletop_calibrate.py": "09e54c2e61f9e9b57f8377a5e3fd3fcd243759682f473cebd95a6022e86d8b9a",
+    "tools/tabletop_calibrate.py": "dff7e0b6e7207ffcda5f13bd446c1e25e81dc18cf9872663d864012787f96b44",
     "tools/tabletop_generate.py": "177281a5c19cf4638e02d89f8a3fb307e5b251b261829f701316c5afa52019e5",
     "tools/timing_eval.py": "08f97a083df3d77f16b20ab5e7e46043255363a25376a9aad9bfcd1822d0a0f5",
     "tools/truncation_check.py": "7ccfdbc898496a8fb4c07d45b43734096a48c2b419f64951afaaffbad818ffd9",

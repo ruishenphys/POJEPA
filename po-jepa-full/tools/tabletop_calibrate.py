@@ -257,12 +257,12 @@ def _run_window(scene, state, u, start, ticks, dy=None):
     # a fully converged solver: with the production tolerance, solver noise alone gives gains of e^4 per tick at 1e-6
     m.opt.tolerance, m.opt.ls_tolerance, m.opt.iterations = 0., 0., 500
     try:
-        return _run(scene, state, u, start, ticks, dy)
+        return _run_ticks(scene, state, u, start, ticks, dy)
     finally:
         m.opt.tolerance, m.opt.ls_tolerance, m.opt.iterations = saved
 
 
-def _run(scene, state, u, start, ticks, dy):
+def _run_ticks(scene, state, u, start, ticks, dy):
     import mujoco
     m = scene.model
     d = scene.data()
