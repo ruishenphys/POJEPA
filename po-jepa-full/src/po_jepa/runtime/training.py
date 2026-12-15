@@ -189,6 +189,12 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in CONSISTENCY_NORMALIZATION_LABELS:
             raise ValueError(f"the balanced consistency normalization only applies to {CONSISTENCY_NORMALIZATION_LABELS} (got {condition})")
         native["consistency_normalization"] = normalization
+    # SSTR：同理，默认 "squared" 不进快照；"invariant"（尺度不变空间项）写进去，只接 full、no_consistency，开和关的检查点互相读会报 mismatch
+    form = native.pop("space_consistency_form")
+    if form != "squared":
+        if condition not in SPACE_INVARIANT_LABELS:
+            raise ValueError(f"the scale-invariant spatial consistency term only applies to {SPACE_INVARIANT_LABELS} (got {condition})")
+        native["space_consistency_form"] = form
     # LF：同理，默认 "loss" 不进快照；"structure"（整体流结构，时间一致性由结构保证、λ_t = 0）写进去，只接 full、no_consistency
     source = native.pop("time_consistency")
     if source != "loss":
@@ -262,6 +268,9 @@ def _parameters(model: POJEPA) -> list:
     # METHOD 开关一：粗尺度损失的头在最后（关时没有）
     if getattr(model, "coarse_head", None) is not None:
         expected += ["coarse_head.weight", "coarse_head.bias"]
+    # SSTR2：块内一阶矩的读入矩阵在最后（dg 关时没有）
+    if getattr(model, "moment_reader", None) is not None:
+        expected += ["moment_reader.gain"]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -362,6 +371,9 @@ PAINTER_STOP_LABELS = ("full",)
 # CNORM 开关二：均衡分母只接有一致性项的条件；no_consistency 在内是因为标定（calibrate）先用它只训 JEPA，再按同一 LossConfig
 # 量两项一致性的梯度（λ = 0，它自己的训练不受影响）
 CONSISTENCY_NORMALIZATION_LABELS = ("full", "no_consistency", "time_only", "space_only")
+# SSTR：尺度不变空间项只接这两个训练标签（no_consistency 在内是因为标定先用它只训 JEPA，再按同一 LossConfig 量空间项的梯度；
+# 它自己的 λ_s = 0，训练不受影响）
+SPACE_INVARIANT_LABELS = ("full", "no_consistency")
 # MRES：多分辨率对照臂只接 no_consistency 这个损失标签（po_jepa_no_consistency 和 matched_transformer 都用它；
 # po_jepa_full 的 8×8 粗支已经由空间一致性训练，不加）
 MULTIRES_LABELS = ("no_consistency",)
@@ -514,6 +526,10 @@ def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegment
         return _direct_prediction(model, raw_z, joined, tau+sigma, grid, True)
     return model(raw_z, joined, tau+sigma, grid)
 
+def _spatial_reference(batch: TrainingBatch, loss_config: LossConfig) -> dict:
+    """SSTR：尺度不变空间项要真实未来定 ε_inv 的尺度，这时给 spatial_predictions 传 raw_target；默认 squared 时为空（调用和以前逐字相同）。"""
+    return dict(raw_target=batch.raw_target) if loss_config.space_consistency_form == "invariant" else {}
+
 def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig, completed_steps: int) -> tuple:
     """train_step 的前向：返回 (losses, need_time, need_space)。losses 的六个键不变；没算的一致性支路
     time/space 记 None（和 matched_transformer 的日志相同），weighted_time/weighted_space 记 0。"""
@@ -542,7 +558,8 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
             direct, latent = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source), None
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config)
     if need_space:
-        spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+        spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                      **_spatial_reference(batch, loss_config))
         space = spatial_consistency_loss(spatial, config=loss_config)
     scale = consistency_warmup_scale(loss_config, completed_steps)
     if need_time and need_space:
@@ -651,7 +668,8 @@ def consistency_gradients(model: POJEPA, batch: TrainingBatch, *, loss_config: L
         time = time.mean
         direct = temporal.direct
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config).mean
-    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                  **_spatial_reference(batch, loss_config))
     space = spatial_consistency_loss(spatial, config=loss_config).mean
     result = dict(jepa=jepa.item(), time=0. if time is None else time.item(), space=space.item())
     gradients = {}

@@ -432,7 +432,9 @@ def interp_prediction(model, window, grid_size):
     raw, target, grid = evaluation.spatial_view(window, grid_size)
     transfer = comparison.build_spatial_transfer(x.grid, target_height=grid_size, target_width=grid_size)
     p16 = model(x.raw_z, controls, x.duration, x.grid)
-    return comparison.apply_spatial_transfer(p16, transfer), model(raw, controls, x.duration, grid), target, raw
+    # SSTR2：粗起点和测试的 point_metrics 同一种粗化（dg 打开时 8×8 带块内一阶矩）
+    native = model(raw, controls, x.duration, grid, **evaluation.coarse_kwargs(model, window, grid_size))
+    return comparison.apply_spatial_transfer(p16, transfer), native, target, raw
 
 
 # ---------------------------------------------------------------- F, G: frame rate and native resolution (GPU reports)
