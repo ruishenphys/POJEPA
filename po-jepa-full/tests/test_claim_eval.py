@@ -244,6 +244,20 @@ def test_run_and_compare(vdp_cache, real, env, tmp_path, monkeypatch, capsys):
                "--output", str(tmp_path/"cmp2.json")])
     c2 = json.loads((tmp_path/"cmp2.json").read_text())
     assert c2["stored_check_failed"] == ["bad"] and c2["checks"] is None
+    assert c["limit"] is None and c["checks_withheld"] is None and c2["checks_withheld"] == "stored evaluation check failed"
+    # Codex CLAIM1 (interim): another probe is refused; a --limit quick look gets numbers but no checks
+    other_probe = json.loads((tmp_path/"b.json").read_text()); other_probe["probe"]["weight_sha256"] = "0"*64
+    (tmp_path/"op.json").write_text(json.dumps(other_probe))
+    with pytest.raises(SystemExit, match="probe"):
+        tool.main(["compare", "--runs", f"a={tmp_path/'a.json'}", f"op={tmp_path/'op.json'}", "--method", "a",
+                   "--output", str(tmp_path/"cmp4.json")])
+    quick = {n: json.loads((tmp_path/f"{n}.json").read_text()) for n in ("a", "b")}
+    for n, r in quick.items():
+        r["limit"] = 2; (tmp_path/f"q{n}.json").write_text(json.dumps(r))
+    tool.main(["compare", "--runs", f"a={tmp_path/'qa.json'}", f"b={tmp_path/'qb.json'}", "--method", "b", "--tf", "a",
+               "--output", str(tmp_path/"cmp5.json")])
+    c5 = json.loads((tmp_path/"cmp5.json").read_text())
+    assert c5["checks"] is None and "--limit" in c5["checks_withheld"] and c5["pairs"]["a-b"] == c["pairs"]["a-b"]
     # other windows are refused
     other = json.loads((tmp_path/"b.json").read_text()); other["rows"] = other["rows"][:-1]
     (tmp_path/"other.json").write_text(json.dumps(other))

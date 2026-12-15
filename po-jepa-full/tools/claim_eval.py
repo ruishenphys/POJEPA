@@ -364,6 +364,9 @@ def _same_windows(reports):
             raise SystemExit(f"{name}: other windows or ball positions")
         if [w["bins"]["identity"] for w in r["rows"]] != [w["bins"]["identity"] for w in first["rows"]]:
             raise SystemExit(f"{name}: the identity distances differ (another cache?)")
+        probe = lambda x: None if x["probe"] is None else (x["probe"]["weight_sha256"], x["probe"]["probe_json_sha256"])
+        if probe(r) != probe(first):
+            raise SystemExit(f"{name}: another state-readout probe (or none): readouts are comparable only with one probe")
 
 
 def contributions(a, b, kind="direct"):
@@ -434,6 +437,7 @@ def cmd_compare(a):
             raise SystemExit(f"{name} is not among --runs")
     _same_windows(reports)
     bad = [n for n, r in reports.items() if not r["stored_check"]["agrees"]]
+    limited = next(iter(reports.values()))["limit"] is not None      # _same_windows: one --limit for all
     table = {n: dict(condition=r["condition"], structure=(r["variant"] or {}).get("structure", "be"),
                      score=r["overall"]["score"], bin_score=r["overall"]["bin_score"],
                      readout_rms={t: v.get("readout_rms") for t, v in r["by_duration"].items()},
@@ -448,7 +452,11 @@ def cmd_compare(a):
     report = dict(kind=KIND+"_compare", dataset=next(iter(reports.values()))["dataset"],
                   inputs={n: dict(path=str(p), sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for n, p in paths.items()},
                   stored_check_failed=bad, identity_share=next(iter(reports.values()))["overall"]["identity_share"],
-                  table=table, pairs=pairs, checks=None if bad else checks(reports, a.method, a.tf, a.control),
+                  limit=next(iter(reports.values()))["limit"],
+                  table=table, pairs=pairs,
+                  checks=None if bad or limited else checks(reports, a.method, a.tf, a.control),
+                  checks_withheld=("stored evaluation check failed" if bad else
+                                   "--limit quick look: the pre-registered checks need every registered window" if limited else None),
                   thresholds=dict(far_share=FAR_SHARE, near_margin=NEAR_MARGIN, coarse_ratio=COARSE_RATIO, tf_times=list(TF_TIMES),
                                   rollout_times=list(ROLLOUT_TIMES)),
                   scientific_conclusions_verified=False)
