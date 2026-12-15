@@ -252,7 +252,9 @@ def _job_env(job_dir):
                       # LF：结构开关（默认 be 时 job.json 没有这个键）
                       PO_JEPA_STRUCTURE=variant.get("structure", "be"),
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
-                      PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"))
+                      PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"),
+                      # SSTR：空间一致性结构开关（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_SPACE_STRUCTURE=variant.get("space_structure", "off"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

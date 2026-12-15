@@ -239,6 +239,19 @@ STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 MULTIRES_ENV = "PO_JEPA_MULTIRES_JEPA"
 MULTIRES_VALUES = ("0", "1")
 MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
+# SSTR（2026-12-15，统一方案 §2.2、§2.3；Jerry 12-15 10:03 定“时空一致性是表示层要求，按构造保证，不做自己发现”；docs/segments/SSTR.md）：
+# 空间一致性的结构开关 --space-structure（环境变量 PO_JEPA_SPACE_STRUCTURE）。off（默认）时变体 dict 里没有这个键，job.json、预登记、
+# 标定文件名、协议、检查点、数值都和以前逐位相同。两个部件可单开、可同开：
+#   inv = 训练里的空间项换成尺度不变形式（losses.SPACE_CONSISTENCY_FORMS 的 invariant），对“整体缩小运动”不变，不再往不动收缩；
+#   nyq = 画图部分的位置特征按网格去混叠（model.POSITION_BANDS 的 nyquist；16×16 前向逐位不变，8×8、12×12 屏蔽 f = 8）；
+#   inv-nyq = 两个都开。
+# 都改训练里空间项的梯度（nyq 改粗支的前向），要按 ρ = 1 重新标定，所以进标定文件名（~sinv、~snyq、~sinvnyq，接在最后）。只接主结构
+# （BE 带画图部分；现结构 be 和整体流 lf、lf-drive 都收），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等
+# 不受影响的条件拒绝，比较用同档阶梯里的那条 TF）。inv 不和 CNORM 的均衡分母同开（尺度不变形式整个替换了空间项的分母），也不和
+# 多分辨率对照臂同开（那条臂只配现结构的阶梯）。
+SPACE_STRUCTURE_ENV = "PO_JEPA_SPACE_STRUCTURE"
+SPACE_STRUCTURES = ("off", "inv", "nyq", "inv-nyq")
+SPACE_STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -417,11 +430,25 @@ def v7_variant() -> dict:
             raise ValueError(f"{MULTIRES_ENV}={multires} does not combine with {', '.join(clashes)} (the arm differs from the tier's "
                              "ladder only by the multi-resolution term)")
         variant["multires_jepa"] = multires
+    # SSTR：空间一致性的结构开关，只在不是 off 时进 dict；只接主结构（BE position 带画图部分）
+    space = os.environ.get(SPACE_STRUCTURE_ENV, "off")
+    if space not in SPACE_STRUCTURES:
+        raise ValueError(f"{SPACE_STRUCTURE_ENV} must be one of {SPACE_STRUCTURES}")
+    if space != "off":
+        if bounded != "be":
+            raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        clashes = [name for name, on in ((MULTIRES_ENV, multires != "0"),
+                                         (CONSISTENCY_NORMALIZATION_ENV, normalization != "lemma" and space_invariant(space))) if on]
+        if clashes:
+            raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} does not combine with {', '.join(clashes)} (the scale-invariant term replaces "
+                             "the spatial denominator; the multi-resolution arm is paired with the current-structure ladder)")
+        variant["space_structure"] = space
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV} "
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV}/{SPACE_STRUCTURE_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -440,7 +467,33 @@ def variant_suffix(variant: dict) -> str:
     suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant)+structure_suffix(variant))
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+space_structure_suffix(variant))
+
+def space_invariant(value: str) -> bool:
+    """SSTR：这个取值开没开尺度不变空间项（inv、inv-nyq）。"""
+    return value in ("inv", "inv-nyq")
+
+def space_nyquist(value: str) -> bool:
+    """SSTR：这个取值开没开位置特征去混叠（nyq、inv-nyq）。"""
+    return value in ("nyq", "inv-nyq")
+
+def space_structure_suffix(variant: dict) -> str:
+    """SSTR：空间一致性结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：inv → ~sinv，nyq → ~snyq，inv-nyq → ~sinvnyq，
+    默认 off 为空。放在最后（在 LF 的 ~lf / ~lfd 后面）。"""
+    return {"off": "", "inv": "~sinv", "nyq": "~snyq", "inv-nyq": "~sinvnyq"}[variant.get("space_structure", "off")]
+
+def require_space_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+    """SSTR：空间一致性结构开关开着时只有 SPACE_STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改了空间项的梯度，
+    要按新形式重新标定），但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    space = v7_variant().get("space_structure")
+    if space is None:
+        return
+    if condition is None and builds_other_conditions:
+        raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
+                         "或和别的任务共用同一份预登记")
+    if condition is not None and condition not in SPACE_STRUCTURE_CONDITIONS:
+        raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
 
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
@@ -480,6 +533,8 @@ def require_consistency_switches_allowed(condition: str | None, what: str = "", 
     condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。
     LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。"""
     require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
+    # SSTR：空间一致性结构开关的同类拒绝也在这里（同一组参数）
+    require_space_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -804,6 +859,13 @@ def load_protocol() -> dict:
             if "consistency_normalization" in variant:
                 # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
                 merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
+            if "space_structure" in variant:
+                # SSTR：inv 只改损失的 space_consistency_form 键（默认协议里没有，loss_config_from_protocol 缺省取 squared）；
+                # nyq 只给画图部分规格加 position_band 键（base 时规格是 PAINTER_SPEC，这里才出现 model.painter；参数形状不变）
+                if space_invariant(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(loss=dict(space_consistency_form="invariant")))
+                if space_nyquist(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(model=dict(painter=dict(position_band="nyquist"))))
             if "structure" in variant:
                 # LF：动力学的 lifted_flow 键、损失的 time_consistency = structure 和 λ_t = 0（标定前的占位值也换成 0），画图部分前馈宽度
                 # 按少掉（加上）的参数补回（model.lifted_flow_feedforward），放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算

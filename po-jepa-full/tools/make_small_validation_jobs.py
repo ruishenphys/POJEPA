@@ -28,7 +28,8 @@ full-model 45f3df5 或以前的提交。超出训练时长的长程比较（beyo
   python tools/make_small_validation_jobs.py --stage scale-method --method coarse0.1 --scales 1m > jobs-method-coarse0.1-1m.txt
       # 方法开关的训练臂（METHOD，docs/segments/METHOD.md）：--method 是 coarse0.1、coarse1、painterstop、budget0.2、widedyn（只 1m、3m）、
       # taper0.05、balanced（CNORM 均衡分母）、lambda3m（CNORM λ 取 3m 档，不出 3m 本档）、perp1（CNORM 补空间特征值取 1）里的
-      # 一个，每次只开一个；同档阶梯的 po_jepa_full 加这个开关，VdP、DW 各一条。改前向的四个和 balanced 先重新标定。
+      # 一个，每次只开一个（SSTR 另有 sinv、snyq、sinvnyq，以及整体流结构加两项的 lf-sinvnyq）；同档阶梯的 po_jepa_full 加这个开关，
+      # VdP、DW 各一条。改前向的四个、balanced 和 SSTR 的四个先重新标定。
   python tools/make_small_validation_jobs.py --stage scale-action-response --scales 1m > jobs-action-response-1m.txt
       # 动作响应通道的训练臂（B1，docs/segments/B1.md）：同档阶梯的 po_jepa_full 加 --action-response on（画图部分多读物理部分对动作
       # 的响应）和 noprop（去掉传播算子的对照），VdP、DW 各一条；改前向，每条臂先重新标定。比较用同档阶梯里那条 TF 和 full。
@@ -302,14 +303,20 @@ SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_fu
     # CNORM 开关三（docs/segments/CNORM.md §3）：补空间特征值取 1，改前向，先重新标定
     "perp1": ("--complement-eigenvalue unit", "-perp1", True, False),
     # LF（2026-12-14，正式方法候选；docs/segments/LF.md）：整体流结构，改前向和目标式（λ_t 记 0），先重新标定；lfd 再加模态动作驱动
-    "lf": ("--structure lf", "-lf", True, False), "lfd": ("--structure lf-drive", "-lfd", True, False)})
+    "lf": ("--structure lf", "-lf", True, False), "lfd": ("--structure lf-drive", "-lfd", True, False),
+    # SSTR（2026-12-15，统一方案 §2.2、§2.3；docs/segments/SSTR.md）：空间一致性结构开关，改空间项的梯度，先重新标定。sinv = 尺度不变空间项，
+    # snyq = 位置特征去混叠，sinvnyq = 两个都开；lf-sinvnyq = 整体流结构再开两个（正式方法候选：LF 下训练里只剩空间这一项一致性）
+    "sinv": ("--space-structure inv", "-sinv", True, False), "snyq": ("--space-structure nyq", "-snyq", True, False),
+    "sinvnyq": ("--space-structure inv-nyq", "-sinvnyq", True, False),
+    "lf-sinvnyq": ("--structure lf --space-structure inv-nyq", "-lf-sinvnyq", True, False)})
 WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
 # Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
 # 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）。CNORM 的两个开关同样钉成默认值
 METHOD_DEFAULT_FLAGS = (("--coarse-state", "0"), ("--painter-consistency", "pass"), ("--action-budget", "0.05"),
                         ("--dynamics-width", "tier"), ("--cutoff-taper", "0"), ("--consistency-weights-from", "own"),
                         ("--consistency-normalization", "lemma"), ("--complement-eigenvalue", "mean"),
-                        ("--structure", "be"))   # LF：结构开关同样钉成默认值
+                        ("--structure", "be"),   # LF：结构开关同样钉成默认值
+                        ("--space-structure", "off"))   # SSTR：同理
 
 
 def scale_method_root(tier, method) -> str:
@@ -337,6 +344,7 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     updates, n, c = SCALE_TRAINING["updates"], SCALE_TRAINING["n"], SCALE_METHOD["condition"]
     source = ("docs/segments/CNORM.md, 2026-12-13" if method in ("balanced", "lambda3m", "perp1") else
               "docs/segments/LF.md, 2026-12-14" if method in ("lf", "lfd") else
+              "docs/segments/SSTR.md, 2026-12-15" if method in ("sinv", "snyq", "sinvnyq", "lf-sinvnyq") else
               "docs/segments/METHOD.md, decided 2026-12-05")
     lines = [f"# Scale ladder, method switch {method} ({flag}; {source}): tiers {', '.join(tiers)}; "
              f"scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. "
@@ -354,12 +362,13 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
                      "code of the coarse state loss on the training split; writes configs/coarse/<scene>-2000.json =====")
         lines += [f"python tools/fit_coarse_code.py --system {sc} --trajectories {n} --features-root {feats(sc, n)}" for sc in scenes]
     for tier in tiers:
-        chosen = flag.split()[0]
-        pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS if name != chosen)
+        chosen = {token for token in flag.split() if token.startswith("--")}   # SSTR：lf-sinvnyq 一条臂开两个开关
+        pins = " ".join(f"{name} {value}" for name, value in METHOD_DEFAULT_FLAGS if name not in chosen)
         root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag} {pins}"
         if calibrate:
             lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, "
-                         + ("lambda_s (lambda_t = 0: time consistency by structure)" if method in ("lf", "lfd") else "lambda_t, lambda_s")
+                         + ("lambda_s (lambda_t = 0: time consistency by structure)" if method in ("lf", "lfd", "lf-sinvnyq")
+                            else "lambda_t, lambda_s")
                          + " for the switched structure =====")
             lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
                       f"--device cuda:0 --output {root}/calibrate/{sc}" for sc in scenes]

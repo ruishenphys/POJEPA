@@ -33,6 +33,16 @@ CONSISTENCY_NORMALIZATIONS = ("lemma", "balanced")
 # "structure" = 由结构保证（携带算子、积分步在 0.25 周期网格上时 Φ_{τ+σ} = Φ_σ∘Φ_τ 只差 float32 舍入），时间损失按构造为 0，不进目标：
 # λ_t 必须是 0，不加分段真值监督；每个验证点改做自检（runtime.comparison.lifted_flow_snapshot）。只给整体流结构用
 TIME_CONSISTENCY_SOURCES = ("loss", "structure")
+# SSTR（2026-12-15，统一方案 §2.3 (d)；Jerry 12-15 10:03 定“时空一致性是表示层要求，按构造保证”；docs/segments/SSTR.md）：训练里空间一致性项的形式。
+# "squared"（默认）= 照旧（式16，sum/mean(δ²) 除以 τ² + ε 或 CNORM 的 1）；"invariant" = 尺度不变的缺陷
+#   L_inv = mean(δ²) / (mean(a²) + mean(b²) + ε_inv)，δ = RΦ_h(Z) − Φ_H(RZ) = a − b，a = RΦ_h(Z) − RZ，b = Φ_H(RZ) − RZ，
+#   均值都沿 (N_target, E)，逐样本算再按批平均；ε_inv = SPACE_INVARIANT_EPSILON_FRACTION × 本批真实变化能量 mean(（RZ* − RZ)²) 的中位数（停梯度）。
+# 把预测的运动整体缩放（Φ → I + α(Φ − I)，δ、a、b 都乘 α）时分子分母同乘 α²，α²(D) ≫ ε_inv 时损失与 α 无关，沿缩放方向梯度为 0：
+# 罚项不再把运动往零收缩（方案 §2.1 命题 2 的前提消失）。只罚方向不一致和两网格间的相对幅度不一致，绝对幅度交给 JEPA 项。
+# 分子分母都在 raw 空间、同一种 (N,E) 均值上算：input_scale 度量的 1/s² 和 raw_sum 的元素数在比值里相消，两种度量结果相同；
+# ln_mean（逐路径 LN）下缩放不变只一阶成立，不收。
+SPACE_CONSISTENCY_FORMS = ("squared", "invariant")
+SPACE_INVARIANT_EPSILON_FRACTION = 1e-3
 DYADIC_LEVELS = (1, 2, 3)
 # 段长小于积分器步长 0.25 周期的 k 不抽（Jerry 2026-11-17）；T = 1 只抽 k = 1, 2。
 DYADIC_MIN_SEGMENT_CYCLES = 0.25
@@ -86,6 +96,8 @@ class LossConfig:
     # 相同（池化真值监督，Jerry 2026-12-13 02:03 UTC 卡上定，不做自蒸馏）。0（默认）= 不加，目标式逐位不变。
     # 只接 matched_transformer、po_jepa_no_consistency（runtime.training.MULTIRES_LABELS，两者的损失标签都是 no_consistency）
     multires_weight: float = 0.0
+    # SSTR（SPACE_CONSISTENCY_FORMS）：默认 "squared" 时空间项逐位不变
+    space_consistency_form: str = "squared"
 
     def __post_init__(self) -> None:
         """拒绝非有限值、伪标量及偏离固定 p/LN 选择的配置。"""
@@ -98,6 +110,17 @@ class LossConfig:
             raise ValueError(f"consistency_normalization must be one of {CONSISTENCY_NORMALIZATIONS}")
         if type(self.time_consistency) is not str or self.time_consistency not in TIME_CONSISTENCY_SOURCES:
             raise ValueError(f"time_consistency must be one of {TIME_CONSISTENCY_SOURCES}")
+        if type(self.space_consistency_form) is not str or self.space_consistency_form not in SPACE_CONSISTENCY_FORMS:
+            raise ValueError(f"space_consistency_form must be one of {SPACE_CONSISTENCY_FORMS}")
+        if self.space_consistency_form == "invariant":
+            # SSTR：尺度不变形式只在 raw 空间上严格成立（ln_mean 逐路径 LN 后只一阶）；它整个替换了空间项的分母，
+            # 和只改分母的 CNORM 均衡分母同开时，后者对空间项不起作用、只剩时间项，口径含糊，拒绝
+            if self.consistency_metric == "ln_mean":
+                raise ValueError("space_consistency_form 'invariant' is defined on raw differences: consistency_metric must be "
+                                 "'raw_sum' or 'input_scale'")
+            if self.consistency_normalization != "lemma":
+                raise ValueError("space_consistency_form 'invariant' replaces the spatial denominator: it does not combine with "
+                                 "consistency_normalization 'balanced'")
         if type(self.temporal_partition) is not str or self.temporal_partition not in TEMPORAL_PARTITIONS:
             raise ValueError("temporal_partition must be 'bisection' or 'dyadic'")
         if type(self.consistency_warmup_updates) is not int or self.consistency_warmup_updates < 0:
@@ -150,8 +173,9 @@ class ReducedLoss:
 # 方法开关打开时 checks.load_protocol 才把它们合并进协议
 # CNORM：consistency_normalization 同理，开关二打开时才进协议
 # MRES：multires_weight 同理，多分辨率对照臂打开时才进协议
+# SSTR：space_consistency_form 同理，开关打开（inv）时才进协议
 OPTIONAL_PROTOCOL_LOSS_FIELDS = ("coarse_state_weight", "painter_consistency", "consistency_normalization", "time_consistency",
-                                 "multires_weight")
+                                 "multires_weight", "space_consistency_form")
 
 
 def loss_config_from_protocol(loss: dict) -> LossConfig:
@@ -673,10 +697,15 @@ class SpatialPredictions:
     target_grid: GridSpec
     # v5：细网格输入 Z_t^h 的逐样本尺度 s^2，粗细两侧共用。
     input_scale: Tensor | None = None
+    # SSTR：尺度不变空间项要的两个量（只在 spatial_predictions 收到 raw_target 时有，否则 None）：
+    # coarse_start = RZ（模型 float32 [B,N_target,E]，和 coarse 支的起点是同一个张量）；
+    # reference_energy = mean_(N,E)((RZ* − RZ)²)，float64 [B]，停梯度（真实未来经同一个 R 粗化，定 ε_inv 的尺度）。
+    coarse_start: Tensor | None = None
+    reference_energy: Tensor | None = None
 
 
 def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
-                        duration: Tensor, transfer: SpatialTransfer) -> SpatialPredictions:
+                        duration: Tensor, transfer: SpatialTransfer, *, raw_target: Tensor | None = None) -> SpatialPredictions:
     """式16：比较同一完整 Phi 的 R Phi(Z) 与 Phi(RZ)。
 
     raw_z 为模型 float32 [B,N_source,E]，允许非连续输入及源梯度；控制
@@ -684,6 +713,8 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     fine=Phi(Z,source)，restricted=R(fine)，coarse=Phi(RZ,target)；
     粗支重建自身图谱、Pool 和完整动力学，不剪细模态或继承 query。
     R 保留梯度，target 坐标直接沿用 transfer.target，不 LN、detach 或重编码。
+    SSTR：给 raw_target（真实未来 Z*，[B,N_source,E]，和 raw_z 同形）时另存 coarse_start = RZ 和
+    reference_energy = mean_(N,E)((RZ* − RZ)²)（停梯度，float64），供尺度不变空间项用；两次 Φ 的调用和不给时逐位相同。
     """
     if not isinstance(model, POJEPA):
         raise TypeError("model must be a POJEPA")
@@ -706,8 +737,31 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     difference = restricted_prediction-coarse_prediction
     if not torch.isfinite(difference).all():
         raise ValueError("spatial raw float32 difference must remain finite")
+    extra = {}
+    if raw_target is not None:
+        if not isinstance(raw_target, Tensor) or raw_target.shape != raw_z.shape or raw_target.device != raw_z.device:
+            raise ValueError("raw_target must match raw_z in shape and device")
+        _temporal_raw_contract(raw_target, "raw_target")
+        with torch.no_grad():
+            change = apply_spatial_transfer(raw_target.detach(), transfer).to(torch.float64)-coarse_z.detach().to(torch.float64)
+            energy = change.square().mean(dim=(1, 2))
+        if not torch.isfinite(energy).all():
+            raise ValueError("spatial reference change energy must be finite")
+        extra = dict(coarse_start=coarse_z, reference_energy=energy)
     return SpatialPredictions(restricted_prediction, coarse_prediction, difference,
-                              duration.clone(), transfer.target, input_scale(raw_z))
+                              duration.clone(), transfer.target, input_scale(raw_z), **extra)
+
+
+def spatial_invariant_epsilon(reference_energy: Tensor) -> Tensor:
+    """SSTR：ε_inv = SPACE_INVARIANT_EPSILON_FRACTION × median_B(reference_energy)（float64 零维，停梯度）。中位数取 torch.quantile 0.5
+    （偶数个样本时是中间两个的平均）。真实变化全为 0 的批（ε_inv = 0）拒绝：那时分母可以为 0，比值无定义。"""
+    if (not isinstance(reference_energy, Tensor) or reference_energy.dtype != torch.float64 or reference_energy.ndim != 1
+            or reference_energy.numel() == 0 or reference_energy.requires_grad):
+        raise ValueError("reference_energy must be a nonempty float64 [B] without gradient")
+    epsilon = SPACE_INVARIANT_EPSILON_FRACTION*torch.quantile(reference_energy, 0.5)
+    if not torch.isfinite(epsilon) or not epsilon > 0:
+        raise ValueError("the scale-invariant spatial term needs a batch with nonzero true change (epsilon must be finite and positive)")
+    return epsilon
 
 
 def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossConfig) -> ReducedLoss:
@@ -737,6 +791,8 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
             raise ValueError("spatial raw fields must share shape/device and N must match target_grid")
     difference = predictions.difference
     _temporal_time_contract(predictions.duration, "duration", difference.shape[0])
+    if config.space_consistency_form == "invariant":
+        return _spatial_invariant_loss(predictions)
     epsilon = float(config.space_epsilon)
     if not math.isfinite(epsilon) or epsilon <= 0:
         raise ValueError("space_epsilon precision must remain finite and strictly positive in float64")
@@ -748,6 +804,36 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
     denominator = torch.ones_like(t64) if config.consistency_normalization == "balanced" else t64.square()+epsilon
     if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
         raise ValueError("spatial numerator and positive denominator must remain finite float64")
+    per_sample = numerator/denominator
+    mean = per_sample.mean()
+    if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
+        raise ValueError("spatial reduction must remain finite float64")
+    return ReducedLoss(per_sample, mean)
+
+
+def _spatial_invariant_loss(predictions: SpatialPredictions) -> ReducedLoss:
+    """SSTR：尺度不变空间项（SPACE_CONSISTENCY_FORMS 的说明）。per_sample_b = mean(δ_b²) / (mean(a_b²) + mean(b_b²) + ε_inv)，
+    均值沿 (N_target, E)，全在 float64；a = restricted − RZ、b = coarse − RZ 带梯度（分母不停梯度，缩放不变靠它），ε_inv 停梯度。
+    δ 直接用保存的 difference（和 squared 形式同一个分子），所以 δ = a − b 只差 float32 舍入。结果 [B]/零维 float64，值在 [0, 2] 内
+    （mean(δ²) ≤ 2(mean(a²) + mean(b²))）。"""
+    start, energy = predictions.coarse_start, predictions.reference_energy
+    if start is None or energy is None:
+        raise ValueError("the scale-invariant spatial term needs spatial_predictions(..., raw_target=...) "
+                         "(coarse_start and reference_energy)")
+    _temporal_raw_contract(start, "coarse_start")
+    if start.shape != predictions.restricted_prediction.shape or start.device != predictions.restricted_prediction.device:
+        raise ValueError("coarse_start must match the spatial predictions")
+    if energy.shape != start.shape[:1] or energy.device != start.device:
+        raise ValueError("reference_energy must be [B] on the predictions' device")
+    epsilon = spatial_invariant_epsilon(energy)
+    d64 = predictions.difference.to(dtype=torch.float64)
+    start64 = start.to(dtype=torch.float64)
+    fine_change = predictions.restricted_prediction.to(dtype=torch.float64)-start64
+    coarse_change = predictions.coarse_prediction.to(dtype=torch.float64)-start64
+    numerator = d64.square().mean(dim=(1, 2))
+    denominator = fine_change.square().mean(dim=(1, 2))+coarse_change.square().mean(dim=(1, 2))+epsilon
+    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
+        raise ValueError("scale-invariant spatial numerator and positive denominator must remain finite float64")
     per_sample = numerator/denominator
     mean = per_sample.mean()
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):

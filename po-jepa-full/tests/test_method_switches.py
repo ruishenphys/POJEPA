@@ -704,11 +704,12 @@ def test_labels_agree_between_runtime_summaries_and_job_env(tmp_path, monkeypatc
 
 METHOD_FLAGS = ("--coarse-state", "--painter-consistency", "--action-budget", "--dynamics-width", "--cutoff-taper",
                 "--consistency-weights-from", "--consistency-normalization",   # CNORM 的开关也钉成默认值
-                "--complement-eigenvalue", "--structure")   # LF：结构开关也钉成默认值
+                "--complement-eigenvalue", "--structure",   # LF：结构开关也钉成默认值
+                "--space-structure")   # SSTR：同理
 
 
 @pytest.mark.parametrize("method", ["coarse0.1", "coarse1", "painterstop", "budget0.2", "widedyn", "taper0.05", "balanced", "lambda3m",
-                                    "perp1", "lf", "lfd"])
+                                    "perp1", "lf", "lfd", "sinv", "snyq", "sinvnyq", "lf-sinvnyq"])
 def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monkeypatch, tmp_path):
     import shlex
     import subprocess
@@ -717,6 +718,7 @@ def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monk
     tiers = (jobs.WIDE_DYNAMICS_TIERS if method == "widedyn" else tuple(t for t in jobs.SCALE_TIERS if t != "3m") if method == "lambda3m"
              else jobs.SCALE_TIERS)
     flag = jobs.SCALE_METHOD["methods"][method][0].split()
+    chosen = dict(zip(flag[::2], flag[1::2]))   # SSTR：lf-sinvnyq 一条臂开两个开关（--structure lf --space-structure inv-nyq）
     for tier in tiers:
         lines = jobs.job_lines("scale-method", scales=(tier,), method=method)
         ladder = {(a[2], arg(a, "--system")): a for a in runs_of(jobs.job_lines("scale-ladder", scales=(tier,)))
@@ -724,9 +726,9 @@ def test_method_job_lines_differ_from_the_ladder_only_in_the_switch(method, monk
         runs = runs_of(lines)
         assert runs and all(a[2] in ("run", "calibrate") for a in runs)
         for a in runs:
-            assert arg(a, flag[0]) == flag[1]                                    # 选中的开关
+            assert all(arg(a, name) == value for name, value in chosen.items())    # 选中的开关
             for name, value in jobs.METHOD_DEFAULT_FLAGS:                         # 其余开关显式写成默认值
-                if name != flag[0]:
+                if name not in chosen:
                     assert arg(a, name) == value
             assert strip(a, (*METHOD_FLAGS, "--output")) == strip(ladder[(a[2], arg(a, "--system"))], (*METHOD_FLAGS, "--output"))
             assert arg(a, "--output").startswith(jobs.scale_method_root(tier, method))
