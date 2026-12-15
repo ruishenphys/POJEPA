@@ -16,7 +16,7 @@
 | `start_state` | 从读卷器读出的位置（和速度）恢复起点：二阶场景 = 位置探针 + 速度探针；推方块朝向用 (cos θ, sin θ) 探针 | §5.2 |
 | `render`、`pair_ticks` | 与 `frames()` 同一条渲染路；两帧编码需要的帧号 | §5 开头 |
 
-编码、读卷、判分在项目文件夹 `unified-plan/physics-exam/classical/scripts/`（`pexam2_validate.py`、`pexam2_score.py`、`encoders.py`、`run_local.py`）。
+编码、读卷、判分脚本在 `tools/physics_exam_classical/`（`pexam2_validate.py`、`pexam2_score.py`、`encoders.py`、`run_local.py`、`extract_encoder.py`；项目文件夹 `unified-plan/physics-exam/classical/scripts/` 是同一份）。一条命令：`python -I tools/physics_exam_classical/run_local.py --tier reduced --work <工作目录> --repo . --ext <含 vjepa2 的目录> --weights <含 A_target_encoder.pt 的目录> --device cuda --chunk 4`。
 
 ## 2. 验证
 
