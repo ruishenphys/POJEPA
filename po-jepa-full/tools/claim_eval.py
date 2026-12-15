@@ -63,6 +63,10 @@ FAR_SHARE = .70
 NEAR_MARGIN = .5                    # score points
 COARSE_RATIO = 1.2
 TF_TIMES = (4., 8.)
+# pre-registered probe (CLAIM.md §2): tools/action_check.py probe defaults, train split, pool4, 100 evenly spaced trajectories
+ROUNDING = 1e-9                     # thresholds are met at equality; absorbs float rounding of the sums (Codex CLAIM1b P3-1)
+PROBE_KIND = "pool4"
+PROBE_TRAJECTORIES = 100
 ROLLOUT_TIMES = (2., 4., 8.)
 
 
@@ -312,6 +316,11 @@ def cmd_run(a, job_dir, job):
     probe = meta = None
     if a.probe is not None:
         probe, meta = tool._load_probe(a.probe, "test", keys, approved["encode_report_sha256"])
+        expected = tool.train_subset(PROBE_TRAJECTORIES)
+        if meta.get("split") != "train" or meta["fit"]["kind"] != PROBE_KIND or meta.get("trajectories") != expected:
+            raise SystemExit(f"--probe is not the pre-registered probe (train split, kind {PROBE_KIND}, the "
+                             f"{PROBE_TRAJECTORIES} evenly spaced train trajectories of tools/action_check.py probe): "
+                             f"split {meta.get('split')}, kind {meta['fit']['kind']}, {len(meta.get('trajectories') or [])} trajectories")
         probe = probe.to(device)
     system, params = systems.get(), dict(spec.knobs.params)
     rows, y, current = [], None, None
@@ -401,8 +410,9 @@ def checks(reports, method, tf, controls=()):
     c4 = dict(tf_lead=lead, contributions=c)
     if lead > 0:
         share = c["far"]/lead
-        near_ok = m["overall"]["bin_score"]["direct"]["near"] >= t["overall"]["bin_score"]["direct"]["near"]-NEAR_MARGIN
-        c4.update(far_share=share, far_share_ok=share >= FAR_SHARE, near_ok=near_ok, passed=share >= FAR_SHARE and near_ok)
+        near_ok = m["overall"]["bin_score"]["direct"]["near"] >= t["overall"]["bin_score"]["direct"]["near"]-NEAR_MARGIN-ROUNDING
+        far_ok = share >= FAR_SHARE-ROUNDING
+        c4.update(far_share=share, far_share_ok=far_ok, near_ok=near_ok, passed=far_ok and near_ok)
     else:
         c4.update(passed=None, note="TF does not lead here: the premise of C4 does not hold, no verdict")
     out["C4"] = c4

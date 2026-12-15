@@ -83,6 +83,17 @@ def test_contributions_add_up_and_by_hand():
     assert sum(c.values()) == pytest.approx(a["overall"]["score"]["direct"]-b["overall"]["score"]["direct"])
 
 
+def test_contributions_unequal_denominators_by_hand():
+    """Codex CLAIM1b P3-1: identity totals differ between T; the mean over T weights each T equally."""
+    identity = {"1": dict(near=2., mid=1., far=1.), "2": dict(near=10., mid=5., far=5.)}       # I = 4 and 20
+    a, tool = _report({"1": dict(direct=dict(near=1., mid=1., far=1.)), "2": dict(direct=dict(near=5., mid=5., far=5.))}, identity)
+    b, _ = _report({"1": dict(direct=dict(near=1., mid=1., far=2.)), "2": dict(direct=dict(near=5., mid=5., far=7.))}, identity)
+    c = tool.contributions(a, b)
+    # far: ((2-1)/4 + (7-5)/20)/2 = (.25 + .1)/2 = .175 -> 17.5 points (pooled over T it would be 3/24 -> 12.5)
+    assert c == pytest.approx(dict(near=0., mid=0., far=17.5))
+    assert a["overall"]["score"]["direct"]-b["overall"]["score"]["direct"] == pytest.approx(17.5)
+
+
 def _fake(by_t, score, near, readout=None, linear=None):
     out = dict(overall=dict(score=dict(direct=score), bin_score=dict(direct=dict(near=near, mid=0., far=0.))), by_duration={})
     for t, s in by_t.items():
@@ -107,6 +118,11 @@ def test_checks_logic():
     m3 = _fake({t: dict(near=1.08, mid=1., far=1.12) for t in times}, 10., 5.)
     r3 = tool.checks(dict(lf=m3, tf=t), "lf", "tf")["C4"]
     assert r3["far_share"] == pytest.approx(.6) and r3["passed"] is False
+    # equality at both C4 thresholds passes: far share exactly 0.70 (1.4 of 2 points) and near exactly TF - 0.5
+    m_eq = _fake({t: dict(near=1.06, mid=1., far=1.14) for t in times}, 10., 5.)
+    t_eq = _fake({t: dict(near=1., mid=1., far=1.) for t in times}, 12., 5.5)
+    r_eq = tool.checks(dict(lf=m_eq, tf=t_eq), "lf", "tf")["C4"]
+    assert r_eq["far_share"] == pytest.approx(.7) and r_eq["near_ok"] and r_eq["passed"]
     # TF does not lead: no verdict
     assert tool.checks(dict(lf=t, tf=m), "lf", "tf")["C4"]["passed"] is None
     assert tool.checks(dict(lf=m), "lf", None) == dict(pending="no TF run given")
@@ -165,7 +181,23 @@ def test_run_and_compare(vdp_cache, real, env, tmp_path, monkeypatch, capsys):
     from po_jepa.runtime import action_check
     monkeypatch.setattr(os, "environ", dict(os.environ))
     loss = comparison.build_condition("identity", "cpu")[1]
-    probe = _val_probe(vdp_cache, tmp_path/"probe", (0, 6, 12, 18, 24, 30), "train")
+    # the pre-registered probe is pool4 on 100 train trajectories; the 40-trajectory fixture uses kind mean on 6 of them
+    monkeypatch.setattr(tool, "PROBE_KIND", "mean"); monkeypatch.setattr(tool, "PROBE_TRAJECTORIES", 6)
+    ids = _tool("action_check").train_subset(6)
+    probe = _val_probe(vdp_cache, tmp_path/"probe", tuple(ids), "train", rank=True)
+    loss0 = comparison.build_condition("identity", "cpu")[1]
+    monkeypatch.setattr(v7jobs, "load_for_evaluation", _loader(ReadsActions(.5), loss0))
+    refused = _job(tmp_path/"refused")
+    for name, folder, kind, fit_ids in (("val", "pv", "mean", (0, 6, 12, 18, 24, 30)), ("other", "po", "mean", (0, 6, 12, 18, 24, 30))):
+        _val_probe(vdp_cache, tmp_path/folder, fit_ids, "validation" if name == "val" else "train")
+        with pytest.raises(SystemExit, match="pre-registered probe|split it declares"):
+            tool.main(["run", "--job", str(refused), "--features", str(vdp_cache), "--probe", str(tmp_path/folder),
+                       "--device", "cpu", "--limit", "2", "--output", str(tmp_path/f"refused-{name}.json")])
+    monkeypatch.setattr(tool, "PROBE_KIND", "pool4")
+    with pytest.raises(SystemExit, match="pre-registered probe"):
+        tool.main(["run", "--job", str(refused), "--features", str(vdp_cache), "--probe", str(tmp_path/"probe"),
+                   "--device", "cpu", "--limit", "2", "--output", str(tmp_path/"refused-kind.json")])
+    monkeypatch.setattr(tool, "PROBE_KIND", "mean")
     reports = {}
     for name, gain in (("a", .5), ("b", 0.)):
         model = Curved(gain) if gain else ReadsActions(gain)
@@ -205,16 +237,18 @@ def test_run_and_compare(vdp_cache, real, env, tmp_path, monkeypatch, capsys):
             w = action_check.load_window(vdp_cache, "test", (tid, s, float(t)), "cpu")
             direct, rolled, coarse, target12, grid12 = _expected(model, w, loss)
             yend = np.asarray(y[s+t])
-            assert row["readout"]["direct"] == pytest.approx(np.linalg.norm(probe(direct)[0]-yend), rel=1e-6)
-            assert row["readout"]["rollout"] == pytest.approx(np.linalg.norm(probe(rolled)[0]-yend), rel=1e-6)
+            assert row["readout"]["direct"] == pytest.approx(np.linalg.norm(probe(direct)[0]-yend), rel=1e-5)  # batch vs single matmul
+            assert row["readout"]["rollout"] == pytest.approx(np.linalg.norm(probe(rolled)[0]-yend), rel=1e-5)  # batch vs single matmul
             if name == "a" and t > 1:      # the curved model's rollout is not its direct prediction
                 assert abs(row["distance"]["rollout"]-row["distance"]["direct"]) > 1e-4
                 assert row["readout"]["rollout"] != pytest.approx(row["readout"]["direct"], rel=1e-3)
-            assert row["readout"]["stay"] == pytest.approx(np.linalg.norm(probe(w.inputs.raw_z)[0]-yend), rel=1e-6)
-            assert row["readout"]["floor"] == pytest.approx(np.linalg.norm(probe(w.target.raw_z)[0]-yend), rel=1e-6)
+            assert row["readout"]["stay"] == pytest.approx(np.linalg.norm(probe(w.inputs.raw_z)[0]-yend), rel=1e-5)  # batch vs single matmul
+            assert row["readout"]["floor"] == pytest.approx(np.linalg.norm(probe(w.target.raw_z)[0]-yend), rel=1e-5)  # batch vs single matmul
             up = geometry.build_spatial_transfer(grid12, target_height=16, target_width=16)
+            assert row["readout"]["floor_coarse"] == pytest.approx(
+                np.linalg.norm(probe(geometry.apply_spatial_transfer(target12, up))[0]-yend), rel=1e-5)
             assert row["readout"]["coarse"] == pytest.approx(
-                np.linalg.norm(probe(geometry.apply_spatial_transfer(coarse, up))[0]-yend), rel=1e-6)
+                np.linalg.norm(probe(geometry.apply_spatial_transfer(coarse, up))[0]-yend), rel=1e-5)
             assert row["reference"]["state_stay"] == pytest.approx(np.linalg.norm(np.asarray(y[s])-yend))
             if s >= 1:
                 lin = np.asarray(y[s])+t*(np.asarray(y[s])-np.asarray(y[s-1]))
