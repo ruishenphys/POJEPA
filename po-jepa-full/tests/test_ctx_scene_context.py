@@ -629,6 +629,13 @@ def test_rate_table_matches_the_simulator_measurements():
                 continue
             measured[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
                 round(row["std"]["T8"]["max"], 4)
+    iterations = {}
+    for name in table["sources"]:
+        for row in json.loads((checks.EXPANSION_BUDGET_RATES.parent/name).read_text(encoding="utf-8"))["rows"]:
+            if "iterations" in row:
+                iterations[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
+                    row["iterations"]["max"]
+    assert table["power_iterations"] == iterations and {"gray_scott", "wave~tubelet=pair"} <= set(iterations)
     analytic = set(table["analytic"])
     assert set(table["rates"]) == set(measured) | analytic and not analytic & set(measured)
     assert all(table["rates"][k] == v for k, v in measured.items()) and all(table["rates"][k] == 0. for k in analytic)
@@ -653,6 +660,7 @@ def test_budget_rule_variant_protocol_and_preregistration(tree, monkeypatch, sce
         rule = checks.simulator_expansion_budget()
         assert rule["expansion_budget"] == expected
         assert rule["per_dataset_budget"]["pendulum~tubelet=pair"] == .77 and rule["per_dataset_budget"]["double_well"] == .4
+        assert rule["per_dataset_budget"]["gray_scott"] == .4 and rule["power_iterations"]["gray_scott"] == 11
         protocol = checks.load_protocol()
         assert protocol["model"]["dynamics"]["expansion_budget"] == expected
         strip = lambda c: {**c, "model": {**c["model"], "dynamics": {k: v for k, v in c["model"]["dynamics"].items()

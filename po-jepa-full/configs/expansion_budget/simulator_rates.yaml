@@ -2,7 +2,7 @@
 # Simulator divergence rate per scene: max over windows of log sigma_max(J_{k+7}...J_k)/8 (8-tick windows), in coordinates
 # standardized per state coordinate, evenly spaced training trajectories (tools/lyapunov_budget.py; the json files listed under sources).
 # Low-dimensional states: central-difference Jacobians; the 32770-dimensional field states (wave, gray_scott): block power iteration
-# (a lower bound of sigma_max). advection_diffusion is a linear Fourier multiplier with modulus <= 1, so its rate is 0 (analytic).
+# run until the estimate changes < 1% between rounds (a lower bound of sigma_max; rounds used listed under power_iterations). advection_diffusion is a linear Fourier multiplier with modulus <= 1, so its rate is 0 (analytic).
 # Rule (--expansion-budget-rule sim): L = max(floor, margin x the largest rate over the training datasets), rounded up to 0.01.
 # Fixed before any model result is read; reads only the simulator.
 schema_version: 1
@@ -12,7 +12,12 @@ floor: 0.4
 margin: 1.2
 sources:
   classical9_lyapunov.json: b7576b1128f039eecd07deaa02fdee928f04c20183d277bd41fdfc210a8a0d69
-  other_scenes_lyapunov.json: e26411252d7dd9bc440cedab7de2fadcd3d96f23b78a43065b0971acfc080e1c
+  other_scenes_lyapunov.json: 96d334e428c993a828a40b4392912d801d8a24195dfb38020d05a9f2e4d3c16a
+power_iterations:
+  "wave~tubelet=pair": 8
+  "wave~speed=0.22,tubelet=pair": 11
+  "wave~damping=0.3,tubelet=pair": 10
+  "gray_scott": 11
 analytic:
   - advection_diffusion
 rates:
@@ -41,8 +46,8 @@ rates:
   "spring_chain~stiffness=12,tubelet=pair": 0.0648
   "spring_chain~damping=0.3,stiffness=20,tubelet=pair": 0.03
   "van_der_pol": 0.1268
-  "wave~tubelet=pair": 0.0119
-  "wave~speed=0.22,tubelet=pair": 0.0101
+  "wave~tubelet=pair": 0.011
+  "wave~speed=0.22,tubelet=pair": 0.01
   "wave~damping=0.3,tubelet=pair": 0.005
   "gray_scott": 0.2262
   "advection_diffusion": 0.0

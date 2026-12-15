@@ -519,6 +519,8 @@ def simulator_expansion_budget() -> dict:
     rule = lambda rate: math.ceil(round(max(floor, margin*rate)*100, 9))/100
     return dict(expansion_budget=rule(max(rates.values())), rates=rates, floor=floor, margin=margin, window_ticks=8,
                 table_sha256=data.cache.file_sha(path),
+                # 高维场（块幂迭代、迭代到相邻两轮变化 < 1%）用的轮数，和发散率一起进预登记
+                power_iterations=dict(table.get("power_iterations", {})),
                 # 预登记的表：表里每个场景单独训练时的 L（同一规则）
                 per_dataset_budget={scene: rule(float(rate)) for scene, rate in table["rates"].items()})
 

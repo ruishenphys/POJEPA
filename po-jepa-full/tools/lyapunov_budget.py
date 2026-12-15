@@ -47,12 +47,13 @@ def jacobian(system, tid, v, tick, q, scale):
     return J
 
 
-def power_rates(system, v, spec, paths, scale, vectors=4, iterations=5, window=8):
+def power_rates(system, v, spec, paths, scale, vectors=4, window=8, tolerance=.01, max_iterations=40):
     """高维状态（wave、gray_scott 的可续算状态 32770 维）：不建整个雅可比，在标准化坐标里对 M = D⁻¹ J_T D（T = 8 tick）做块幂迭代，
     M v 用中心差分（只扰动状态，推进 T tick）。r = log max‖M v‖/T，v 是迭代后的单位向量：是 σ_max 的下界（幂迭代收敛到主特征方向）。
+    迭代到估计值稳定：相邻两轮 max‖M v‖ 的相对变化 < tolerance（1%），最多 max_iterations 轮，记每个窗口用的轮数。
     窗口取 k = 0、8、16、24（不重叠）。"""
     rng = np.random.default_rng(1703)
-    rates = []
+    rates, used = [], []
     for tid, path in paths.items():
         for k in range(0, min(TICKS, len(path)-1)-window+1, window):
             q = path[k]
@@ -63,17 +64,24 @@ def power_rates(system, v, spec, paths, scale, vectors=4, iterations=5, window=8
                 minus = system.variant_trajectory(tid, v, start=k, state=q-h*scale*x, ticks=window)[-1]
                 return (np.asarray(plus)-np.asarray(minus))/(2*h)/scale
             V = np.linalg.qr(rng.standard_normal((q.shape[0], vectors)))[0]
-            for _ in range(iterations):
+            previous = None
+            for iteration in range(1, max_iterations+1):
                 W = np.stack([apply(V[:, i]) for i in range(vectors)], axis=1)
                 norms = np.linalg.norm(W, axis=0)
                 V = np.linalg.qr(W)[0]
-            rates.append(float(math.log(max(norms.max(), 1e-300))/window))
+                if previous is not None and abs(norms.max()-previous) < tolerance*previous:
+                    break
+                previous = norms.max()
+            else:
+                raise RuntimeError(f"{spec.tag} trajectory {tid} tick {k}: block power iteration did not settle in {max_iterations} rounds")
+            rates.append(float(math.log(max(norms.max(), 1e-300))/window)); used.append(iteration)
     a = np.asarray(rates)
     summary = dict(windows=len(a), max=float(a.max()), p95=float(np.quantile(a, .95)), median=float(np.median(a)),
                    fraction_over_budget=float((a > BUDGET).mean()))
     return dict(dataset=spec.tag, state_dim=next(iter(paths.values())).shape[1], trajectories=list(paths),
-                method=f"block power iteration on D^-1 J_T D (T = {window} ticks, {vectors} vectors, {iterations} iterations; "
-                       "lower bound of sigma_max)", std={f"T{window}": summary})
+                method=f"block power iteration on D^-1 J_T D (T = {window} ticks, {vectors} vectors, until the estimate changes "
+                       f"< {tolerance:.0%} between rounds; lower bound of sigma_max)",
+                iterations=dict(max=max(used), per_window=used), std={f"T{window}": summary})
 
 
 def log_sigma(J):
