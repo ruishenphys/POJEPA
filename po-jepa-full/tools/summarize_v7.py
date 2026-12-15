@@ -563,6 +563,8 @@ def _variant_suffix(job):
     # SSTR：空间一致性结构开关，和 runtime.checks.space_structure_suffix 同一写法（标定文件名也带）
     space = variant.get("space_structure", "off")   # SSTR2：带 dg 的取值同一写法（各部件名连起来）
     suffix += "" if space == "off" else "~s"+space.replace("-", "")
+    # TRN：动作搬运，和 runtime.checks.action_transport_suffix 同一写法（标定文件名也带）
+    suffix += {"off": "", "periodic": "~trp", "zero": "~trz"}[variant.get("action_transport", "off")]
     # SEG：分段真值监督，和 runtime.checks.segment_truth_suffix 同一写法
     suffix += f"~st{variant['segment_truth']}" if variant.get("segment_truth", "0") != "0" else ""
     # METHOD：只改目标式或梯度路径的两个开关，和 runtime.checks.method_objective_suffix 同一写法

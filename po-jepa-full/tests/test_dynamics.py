@@ -1745,17 +1745,18 @@ def test_config_exact_explicit_fields_and_frozen_state():
              "spectral_bias_width", "spatial_bias_width", "action_hidden_width", "initial_damping", "head_weight_std",
              "forcing_space", "complement",
              "bounded_expansion", "expansion_budget", "action_path_budget", "action_norm_bound", "beta_max", "cutoff_taper",
-             "complement_eigenvalue", "lifted_flow")   # LF：整体流结构开关，默认 off
+             "complement_eigenvalue", "lifted_flow",   # LF：整体流结构开关，默认 off
+             "action_transport")                        # TRN：动作搬运，默认 off
     assert tuple(f.name for f in fields(cls)) == names
     # 原十字段必填；新增 forcing_space 默认 "modal"（v7 原式）、complement 默认 "none"（C3）、
     # BE 五个字段默认关（"off" 和设计文档的默认数）（STAB 的 spectral_cap / damping_floor 已删，CLEAN 2026-12-14），
     # METHOD 开关四 cutoff_taper 默认 0.0（不收拢）、CNORM 开关三 complement_eigenvalue 默认 "mean"（截掉特征值的均值），不影响已有配置
-    # LF 结构开关 lifted_flow 默认 "off"（接在最后）
-    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-10])
-    assert fields(cls)[-10].default == "modal" and fields(cls)[-9].default == "none"
-    assert [f.default for f in fields(cls)[-8:-3]] == ["off", .4, .05, 0., 2.]
-    assert fields(cls)[-3].default == 0. and type(fields(cls)[-3].default) is float
-    assert fields(cls)[-2].default == "mean" and fields(cls)[-1].default == "off"
+    # LF 结构开关 lifted_flow 默认 "off"；TRN 动作搬运 action_transport 默认 "off"（接在最后）
+    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-11])
+    assert fields(cls)[-11].default == "modal" and fields(cls)[-10].default == "none"
+    assert [f.default for f in fields(cls)[-9:-4]] == ["off", .4, .05, 0., 2.]
+    assert fields(cls)[-4].default == 0. and type(fields(cls)[-4].default) is float
+    assert fields(cls)[-3].default == "mean" and fields(cls)[-2].default == "off" and fields(cls)[-1].default == "off"
     with pytest.raises(TypeError):
         cls()
     with pytest.raises(TypeError):
