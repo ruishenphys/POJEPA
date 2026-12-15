@@ -22,6 +22,7 @@ from . import comparison as comparison
 from po_jepa.actions import clip_action_segments
 
 from po_jepa import metrics
+from po_jepa.losses import coarse_input
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -125,6 +126,14 @@ def spatial_view(window, size):
     return (comparison.apply_spatial_transfer(window.inputs.raw_z,transfer),
             comparison.apply_spatial_transfer(window.target.raw_z,transfer),transfer.target)
 
+def coarse_kwargs(model, window, size):
+    """SSTR2：spatial_view 那个粗起点的前向额外参数（losses.coarse_input 的同一种粗化）：dg 打开的模型在 2×2 块平均的网格上收块内一阶矩，
+    其余（16×16、12×12、dg 关的模型、identity）是空 dict。只给“从池化观测出发的一步”，从预测出发的续算不带。"""
+    if size == 16:
+        return {}
+    transfer = comparison.build_spatial_transfer(window.inputs.grid,target_height=size,target_width=size)
+    return coarse_input(model,window.inputs.raw_z,transfer)[1]
+
 def _aligned_pair(window, donor, query):
     """核真实recipient/donor ID、同起点/时长和控制定义；donor latent/标签不用。"""
     if (window.inputs.trajectory_id != query.trajectory_id or window.inputs.split != "test"
@@ -216,20 +225,21 @@ def point_metrics(model, window, donor, query, config):
     _recipient(window,query)
     _aligned_pair(window,donor,query)
     raw, target, grid = spatial_view(window,query.grid_size)
+    extra = coarse_kwargs(model,window,query.grid_size)   # SSTR2：dg 打开时 8×8 起点带块内一阶矩（从预测出发的第二段不带）
     controls, duration = window.inputs.controls, window.inputs.duration
     tau = duration*.5
     pair = comparison.split_action_segments(controls,tau=tau,sigma=tau)
-    direct = model(raw,comparison.concatenate_action_segments(pair.first,pair.second),duration,grid)
-    first = model(raw,pair.first,tau,grid)
+    direct = model(raw,comparison.concatenate_action_segments(pair.first,pair.second),duration,grid,**extra)
+    first = model(raw,pair.first,tau,grid,**extra)
     composed = model(first,pair.second,tau,grid)
     record = comparison.TemporalPredictions(direct,first,composed,direct-composed,tau.clone(),tau.clone())
     future = metrics.SampleMetric(comparison.jepa_distance(direct,target,config=config).per_sample,"future_jepa_distance","dimensionless")
     if isinstance(model,comparison.POJEPA):
-        delta = metrics.action_intervention_margin(model,raw,controls,donor.inputs.controls,duration,grid,target,loss_config=config)
+        delta = metrics.action_intervention_margin(model,raw,controls,donor.inputs.controls,duration,grid,target,loss_config=config,**extra)
     else:
         metrics._action_pair(raw,controls,donor.inputs.controls,duration)
-        actual = comparison.jepa_distance(model(raw,controls,duration,grid),target,config=config).per_sample
-        alternative = comparison.jepa_distance(model(raw,donor.inputs.controls,duration,grid),target,config=config).per_sample
+        actual = comparison.jepa_distance(model(raw,controls,duration,grid,**extra),target,config=config).per_sample
+        alternative = comparison.jepa_distance(model(raw,donor.inputs.controls,duration,grid,**extra),target,config=config).per_sample
         delta = metrics.SampleMetric(alternative-actual,"delta_act","dimensionless")
     items = [future,metrics.temporal_composition_defect(record),metrics.temporal_composition_rms_defect(record),delta]
     if has_rollout(query.kind,query.grid_size):
@@ -251,13 +261,24 @@ def pair_metrics(model, window, query):
     transfer = comparison.build_spatial_transfer(window.inputs.grid,target_height=query.grid_size,target_width=query.grid_size)
     raw, controls, duration = window.inputs.raw_z, window.inputs.controls, window.inputs.duration
     fine = comparison.apply_spatial_transfer(model(raw,controls,duration,transfer.source),transfer)
-    coarse = model(comparison.apply_spatial_transfer(raw,transfer),controls,duration,transfer.target)
-    record = comparison.SpatialPredictions(fine,coarse,fine-coarse,duration.clone(),transfer.target)
-    values = _values((metrics.spatial_commutation_defect(record),metrics.spatial_commutation_rms_defect(record)))
-    values.update(scd_per_second=values["scd_frobenius"]*4,scd_rms_per_second=values["scd_rms"]*4,
-                  scd_normalized=values["scd_rms"]/math.sqrt(float(comparison.input_scale(raw)[0])))
+    values, scales = {}, {}
+    # SSTR2：dg 开着的变体两种口径都报：模型自己的粗化（带块内一阶矩，和训练同一种）用原名；只用块平均的口径加后缀 _mean_input
+    # （和 dg 关的模型可比）。dg 关的变体只有原名一组（键集合和以前相同）。
+    for suffix, moments in (("", True), *((("_mean_input", False),) if moment_metrics() else ())):
+        coarse_z, extra = coarse_input(model,raw,transfer,moments=moments)
+        coarse = model(coarse_z,controls,duration,transfer.target,**extra)
+        record = comparison.SpatialPredictions(fine,coarse,fine-coarse,duration.clone(),transfer.target)
+        part = _values((metrics.spatial_commutation_defect(record),metrics.spatial_commutation_rms_defect(record)))
+        part.update(scd_per_second=part["scd_frobenius"]*4,scd_rms_per_second=part["scd_rms"]*4,
+                    scd_normalized=part["scd_rms"]/math.sqrt(float(comparison.input_scale(raw)[0])))
+        values.update({name+suffix: value for name, value in part.items()})
+        scales["coarse_scale"+suffix] = _scale(coarse)
     return values,dict(source_grid=[16,16],target_grid=[query.grid_size]*2,
-                       fine_after_R_scale=_scale(fine),coarse_scale=_scale(coarse))
+                       fine_after_R_scale=_scale(fine),**scales)
+
+def moment_metrics():
+    """SSTR2：这次运行的变体带 dg（空间结构开关含 dg）时，pair 指标两种口径都报。"""
+    return comparison.check.space_moments(comparison.check.v7_variant().get("space_structure","off"))
 
 def has_rollout(kind, grid=None):
     """v7.1：多步滚动只在 16×16 单点上做（6 个时长，T 步共 30 次前向，约为原 16×16 评测成本的一倍）。"""
@@ -273,8 +294,11 @@ def metric_units(kind, grid=None):
             units["rollout_future_jepa_distance"] = "dimensionless"
         return units
     if kind == "pair":
-        return dict(scd_frobenius="control_cycle^-1",scd_rms="control_cycle^-1",scd_per_second="second^-1",scd_rms_per_second="second^-1",
-                    scd_normalized="control_cycle^-1")
+        units = dict(scd_frobenius="control_cycle^-1",scd_rms="control_cycle^-1",scd_per_second="second^-1",scd_rms_per_second="second^-1",
+                     scd_normalized="control_cycle^-1")
+        if moment_metrics():   # SSTR2：dg 开着时另报只用块平均的口径
+            units.update({name+"_mean_input": unit for name, unit in list(units.items())})
+        return units
     raise ValueError("unknown metric kind")
 
 def _record_map(records, queries, conditions):

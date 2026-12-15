@@ -15,7 +15,7 @@ from torch.nn import functional as F
 
 from .actions import (ActionSegments, split_action_segments, concatenate_action_segments,
                       _exact_split_slice, select_action_rows)
-from .geometry import GridSpec, SpatialTransfer, apply_spatial_transfer
+from .geometry import GridSpec, SpatialTransfer, apply_spatial_transfer, block_moments, carries_block_moments
 from .model import POJEPA
 
 # S28b（M1，导师 2026-11-11 定方向，Jerry 2026-11-17 定抽法）：时间一致性的切分方式。
@@ -704,8 +704,19 @@ class SpatialPredictions:
     reference_energy: Tensor | None = None
 
 
+def coarse_input(model, raw_z: Tensor, transfer: SpatialTransfer, *, moments: bool = True) -> tuple[Tensor, dict]:
+    """SSTR2：粗支的输入 (RZ, 前向的额外参数)。模型带块内一阶矩读入（moment_gain 不是 None，dg 打开）且 R 是 2×2 块平均时，额外参数是
+    dict(moments=block_moments(Z))；否则是空 dict（12×12 的双线性 R、dg 关的模型、identity 等，和以前同一个调用）。moments=False 给
+    “只用块平均”的口径（SCD 两种口径都报）。凡是用池化粗输入的地方都经这里，保证同一种粗化。"""
+    coarse_z = apply_spatial_transfer(raw_z, transfer)
+    if moments and getattr(model, "moment_gain", None) is not None and carries_block_moments(transfer):
+        return coarse_z, dict(moments=block_moments(raw_z, transfer))
+    return coarse_z, {}
+
+
 def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
-                        duration: Tensor, transfer: SpatialTransfer, *, raw_target: Tensor | None = None) -> SpatialPredictions:
+                        duration: Tensor, transfer: SpatialTransfer, *, raw_target: Tensor | None = None,
+                        moments: bool = True) -> SpatialPredictions:
     """式16：比较同一完整 Phi 的 R Phi(Z) 与 Phi(RZ)。
 
     raw_z 为模型 float32 [B,N_source,E]，允许非连续输入及源梯度；控制
@@ -715,6 +726,7 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     R 保留梯度，target 坐标直接沿用 transfer.target，不 LN、detach 或重编码。
     SSTR：给 raw_target（真实未来 Z*，[B,N_source,E]，和 raw_z 同形）时另存 coarse_start = RZ 和
     reference_energy = mean_(N,E)((RZ* − RZ)²)（停梯度，float64），供尺度不变空间项用；两次 Φ 的调用和不给时逐位相同。
+    SSTR2：粗支的输入经 coarse_input（dg 打开时带块内一阶矩；moments=False 时只用块平均，给 SCD 的另一种口径）。
     """
     if not isinstance(model, POJEPA):
         raise TypeError("model must be a POJEPA")
@@ -731,9 +743,9 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     fine_prediction = model(raw_z, controls, duration, transfer.source)
     restricted_prediction = apply_spatial_transfer(fine_prediction, transfer)
     _temporal_raw_contract(restricted_prediction, "restricted_prediction")
-    coarse_z = apply_spatial_transfer(raw_z, transfer)
+    coarse_z, coarse_kwargs = coarse_input(model, raw_z, transfer, moments=moments)
     _temporal_raw_contract(coarse_z, "coarse_z")
-    coarse_prediction = model(coarse_z, controls, duration, transfer.target)
+    coarse_prediction = model(coarse_z, controls, duration, transfer.target, **coarse_kwargs)
     difference = restricted_prediction-coarse_prediction
     if not torch.isfinite(difference).all():
         raise ValueError("spatial raw float32 difference must remain finite")
@@ -844,7 +856,8 @@ def _spatial_invariant_loss(predictions: SpatialPredictions) -> ReducedLoss:
 def multires_prediction(model, raw_z: Tensor, controls: ActionSegments, duration: Tensor, transfer: SpatialTransfer) -> Tensor:
     """MRES：粗网格上的直接预测 Φ(RZ)：起点先用训练批的 R（transfer，16→8 平均池化）粗化，再在 transfer.target 网格上做一次完整
     前向。和 spatial_predictions 的 coarse_prediction 同一个调用（同一组参数、同一份动作和时长，不切动作），逐位相同；
-    model 可以是主结构（POJEPA）或同规模 TF（TokenTransformer），两者的 forward 签名相同。R 不带参数，起点冻结，梯度只经模型参数。"""
+    model 可以是主结构（POJEPA）或同规模 TF（TokenTransformer），两者的 forward 签名相同。R 不带参数，起点冻结，梯度只经模型参数。
+    SSTR2：起点经 coarse_input（dg 打开时两边都带块内一阶矩）。"""
     if not isinstance(transfer, SpatialTransfer):
         raise TypeError("transfer must be a SpatialTransfer")
     transfer.__post_init__()
@@ -852,9 +865,9 @@ def multires_prediction(model, raw_z: Tensor, controls: ActionSegments, duration
     if raw_z.shape[1] != transfer.source.height*transfer.source.width:
         raise ValueError("raw_z N must match transfer.source")
     _temporal_time_contract(duration, "duration", raw_z.shape[0])
-    coarse_z = apply_spatial_transfer(raw_z, transfer)
+    coarse_z, coarse_kwargs = coarse_input(model, raw_z, transfer)
     _temporal_raw_contract(coarse_z, "coarse_z")
-    return model(coarse_z, controls, duration, transfer.target)
+    return model(coarse_z, controls, duration, transfer.target, **coarse_kwargs)
 
 
 def multires_jepa_loss(model, raw_z: Tensor, raw_target: Tensor, controls: ActionSegments, duration: Tensor,

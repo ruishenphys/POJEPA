@@ -27,9 +27,9 @@
       "target": "src/po_jepa/baselines.py",
       "sha256": "7aba3c05b3991e6d4947908ac48654fd4057c43ef4a56870a606b57fa7e42517",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "fa2fe0bae61b55a2a66bc0b2290cc84a5ccb5a584a2e05bc89933eb870bd2ef8",
+      "candidate_sha256": "0cc63c117179ef243d951a59270fc68dac5952f575946744a7631748e4cd111b",
       "comment_cleanup_baseline_sha256": "7aba3c05b3991e6d4947908ac48654fd4057c43ef4a56870a606b57fa7e42517",
-      "executable_ast_sha256": "f23dc33741255e27a74c17f729430eaebb08bb915e394613b4c2d0c24ea64960",
+      "executable_ast_sha256": "bb0f36f77fc1589d3e01740895940d41ed2e31a44b6869562313d8923372ce6f",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "29c0e4ed620efaad866858e57b18b659825c10b7ec4c2f4de449df5996eb7327"
     },
@@ -49,19 +49,20 @@
       "target": "src/po_jepa/geometry.py",
       "sha256": "78caed6bd4436eba963c9b51f3d4a930258ff3a8bc973d56257e70c7e3cdc9ff",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "875ad6b16799baed1e1f7194f6a56e32512440079082fe324e412e5dbc519fe6",
+      "candidate_sha256": "171d8c308c2be26439eb450d1e9c13d882a72e5a7655f57d4b6fbd8a7042c338",
       "comment_cleanup_baseline_sha256": "78caed6bd4436eba963c9b51f3d4a930258ff3a8bc973d56257e70c7e3cdc9ff",
-      "executable_ast_sha256": "09549a8c2c5049c5d3f250e95edbc57b75708bcc871e13d38b426b6b47979ad9",
-      "prior_operation": "identical_bytes"
+      "executable_ast_sha256": "3739b2a948d524ebb7beb8c6371ec2f86a6f345b6bb0bac33245c2d5d9620d6c",
+      "prior_operation": "identical_bytes",
+      "v7_previous_candidate_sha256": "875ad6b16799baed1e1f7194f6a56e32512440079082fe324e412e5dbc519fe6"
     },
     {
       "source": "first_round/src/po_jepa/losses.py",
       "target": "src/po_jepa/losses.py",
       "sha256": "8b6b33763d6679b4b8407f1a5b088252e9e0f23b7b2d251235fc9105fcb95a43",
       "operation": "v4_modified",
-      "candidate_sha256": "1d30b2268196fa0dc84f8e9e1df4f95513c9c98edb35cd4fd0e1e276ccd55984",
+      "candidate_sha256": "f820e1ef566b8b5d7cc53528a7972d3913ac9384264e9b89ea7d55f96c273742",
       "comment_cleanup_baseline_sha256": "8b6b33763d6679b4b8407f1a5b088252e9e0f23b7b2d251235fc9105fcb95a43",
-      "executable_ast_sha256": "fe53c9f3e8d142994fee5a3a6e0f0ebef4d40f292a933b7a6a766a5ec48b4e6f",
+      "executable_ast_sha256": "3a7cb3e10468daa6d2bb4ec7eee4988ee375e20b4746e427d99cc25c1d138f1a",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "8feee95bc41b9e519c7c491084ebbd7755aea1a9f1bb763a333fa1e37e681a36",
       "v7_previous_candidate_sha256": "8feee95bc41b9e519c7c491084ebbd7755aea1a9f1bb763a333fa1e37e681a36"
@@ -71,19 +72,20 @@
       "target": "src/po_jepa/metrics.py",
       "sha256": "4cc6196ba22036075a2d03d02001165597ad970d318a54e4bfb93bddb00f17cf",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "d246f0ebaac87b48716c0fb4854ec4fb5c66f51700ffa2f18a9e461c56075a68",
+      "candidate_sha256": "b175ae349b3843ef84c0510fad16924115ae28b90c2451380095afab868095d3",
       "comment_cleanup_baseline_sha256": "4cc6196ba22036075a2d03d02001165597ad970d318a54e4bfb93bddb00f17cf",
-      "executable_ast_sha256": "e7b0e72a7dec882e38d853accd7b37ce575efbc73c107a8155e43058a776091e",
-      "prior_operation": "identical_bytes"
+      "executable_ast_sha256": "ffb801b7c0a1cdb99dd232b95db33ca8b82be5183c6663195c4ab7dbba1e35ce",
+      "prior_operation": "identical_bytes",
+      "v7_previous_candidate_sha256": "d246f0ebaac87b48716c0fb4854ec4fb5c66f51700ffa2f18a9e461c56075a68"
     },
     {
       "source": "first_round/src/po_jepa/model.py",
       "target": "src/po_jepa/model.py",
       "sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
       "operation": "v4_modified",
-      "candidate_sha256": "191f8df8252de00c7ddea7a449c97b7c7b2f0dc47da6b17de1cb656b88b54e3a",
+      "candidate_sha256": "06bf3cf4de38ffbb7f775a37270167625bce30fa16a4251465e9b6d06f017e81",
       "comment_cleanup_baseline_sha256": "c37009b8a022f813c2fac6b9f9f7d037061c655ddbe2d4b8b3485d411c089938",
-      "executable_ast_sha256": "aa56d1499d2b431887cef6b58fb770f9c36d26f89ddef63d3c908794f157e45c",
+      "executable_ast_sha256": "8aee6ef112276a18fbb45bb9629967e8580859eae4f35afe5fd2f20293ca34a2",
       "prior_operation": "identical_bytes",
       "v4_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3",
       "v7_previous_candidate_sha256": "3a4be80bee9f2be733301d22bd9e26c307562ea39c6194ac72883ee3663f68e3"
@@ -155,9 +157,9 @@
         "validation_cost"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "45294562468870250ffa2cce5cfc60a90aa1184453fef45a148347d3e1228121",
+      "candidate_sha256": "e338ddef630ad912c45c73ae4dc32d8408221b6d676f39247e2a91c0273120e3",
       "comment_cleanup_baseline_sha256": "73c0f7c521b3eec1fd92a6f55d705e722e3eacb79d17f0606b3dd1c09f946b61",
-      "executable_ast_sha256": "251f33ffe86e2e566d9bd414884d067f0204160aded36baed55ad121053e1103",
+      "executable_ast_sha256": "721bf5e2b530a7515affeaf69717b99e2841a2ed92136f1db32b8205bb0822e2",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99",
       "v7_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99"
@@ -219,10 +221,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "0a360daa00e16c94e2baf38cd187a81ca1c86cd443ba82f7bdd244fa1d404abd",
+      "candidate_sha256": "ee52d780ae68a3c6da969a7ab74543605cafbc3f190c3056e79f96591875c70f",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "8abed5a7be0c46d4571e5d4c17fe3676dd4b3e22f82da3bcf0f568c25d22a83d",
+      "executable_ast_sha256": "62444a5be8152abfbb0e1b87118072ec9a6150c7ddaca745b019aa5068716364",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -294,9 +296,9 @@
         "summarize_records"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "adb1e0e878916b870645c8f478d92d6bfe522528a3773d3fb3b998884d773e0c",
+      "candidate_sha256": "80d1f811620278b09e99329db773c3532ec44259e8408fb4ae004c434e46c3fe",
       "comment_cleanup_baseline_sha256": "d3d39eb924d97ab9f3be719d0d24f74235296bcb704d0428c42da552d1e4bdae",
-      "executable_ast_sha256": "8d7aaa5a0b3df7d892e1797e183a0a98b13149970e10ae5379f9fd455b974d9d",
+      "executable_ast_sha256": "c946315559a82017bdea169e8263846745ee2d245ec6ce870a4f5be4e8fa02d6",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "6a0c67f40a5ba28bdb553d0222ac7251ef58b374a700f4e9338227b2103178a5",
       "v7_previous_candidate_sha256": "6a0c67f40a5ba28bdb553d0222ac7251ef58b374a700f4e9338227b2103178a5"
@@ -374,9 +376,9 @@
         "train_step"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "00393664541e7f0e518a2a5f09376f01b97ea94cc9a9f796dcd016d068a9d581",
+      "candidate_sha256": "61daf7fee208c2aff37f1760531fd9f0fa1dc711f363fbc34bcfaae042c764d6",
       "comment_cleanup_baseline_sha256": "0ef052987ce4034221c4f6f8956b08ab06999757349352e7b51a848e8027b444",
-      "executable_ast_sha256": "6035a50e780eccc7f0acbd1db358a16ebae8f8cc5a9686653dd2504493a94a00",
+      "executable_ast_sha256": "354d7cb2fbce7e160417bc2c817701d36d727fcf4d767bf6c4ffbb4446d79f5f",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71",
       "v7_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71"
@@ -493,7 +495,9 @@
       "src/po_jepa/actions.py",
       "src/po_jepa/baselines.py",
       "src/po_jepa/dynamics.py",
+      "src/po_jepa/geometry.py",
       "src/po_jepa/losses.py",
+      "src/po_jepa/metrics.py",
       "src/po_jepa/model.py",
       "src/po_jepa/runtime/cache.py",
       "src/po_jepa/runtime/checks.py",
