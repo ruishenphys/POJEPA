@@ -147,7 +147,7 @@
     "tests/test_addon_entry.py": "1cf428d0a31122334e1d2caa2766f92f80a73c38d456945954a11fe78dc27e35",
     "tests/test_addon_eval_cli.py": "c0fd9133ee7e89690bbb9046cdbaa36d547efac6df172c0697f4771e08dc7a96",
     "tests/test_addon_fourier.py": "67e030c6a00e3c1941c9fefea1b27487dea4d762ecb60b01a616b5d7f1678237",
-    "tests/test_addon_generic_consistency.py": "2c7d45cb094489092eb46907235743174fe9460016c2c22a6b18b46b7d3749a0",
+    "tests/test_addon_generic_consistency.py": "6766162f67e50f499e18e7742831cff8b31b7496c6f610ac58f455eaf94d57fa",
     "tests/test_addon_import.py": "1da0f55fcb08e2b655372fb15ae1a176fc3b012cd5b5d49e1634503d00e4b0a2",
     "tests/test_addon_jobs.py": "1b8529f0d9d53d4d3fb62e0a50b63dc75951576c51726ebdb6adb10135a7819e",
     "tests/test_addon_koopman.py": "fa64682b8b8fa884f429cc931ecac4807499d299b223e280341641cee3c5ad94",
