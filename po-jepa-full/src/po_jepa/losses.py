@@ -37,8 +37,9 @@ TIME_CONSISTENCY_SOURCES = ("loss", "structure")
 # "squared"（默认）= 照旧（式16，sum/mean(δ²) 除以 τ² + ε 或 CNORM 的 1）；"invariant" = 尺度不变的缺陷
 #   L_inv = mean(δ²) / (mean(a²) + mean(b²) + ε_inv)，δ = RΦ_h(Z) − Φ_H(RZ) = a − b，a = RΦ_h(Z) − RZ，b = Φ_H(RZ) − RZ，
 #   均值都沿 (N_target, E)，逐样本算再按批平均；ε_inv = SPACE_INVARIANT_EPSILON_FRACTION × 本批真实变化能量 mean(（RZ* − RZ)²) 的中位数（停梯度）。
-# 把预测的运动整体缩放（Φ → I + α(Φ − I)，δ、a、b 都乘 α）时分子分母同乘 α²，α²(D) ≫ ε_inv 时损失与 α 无关，沿缩放方向梯度为 0：
-# 罚项不再把运动往零收缩（方案 §2.1 命题 2 的前提消失）。只罚方向不一致和两网格间的相对幅度不一致，绝对幅度交给 JEPA 项。
+# 把预测的运动整体缩放（Φ → I + α(Φ − I)，δ、a、b 都乘 α）时分子分母同乘 α²，沿缩放方向 dL/dα|₁ = 2Nε/(D + ε)²，相对 L 是 2ε/(D + ε)：
+# α²D ≫ ε_inv 时近乎为 0 但不是 0（Codex SSTR1 F1），罚项把运动往零收缩的压力从 O(1) 降到 O(ε/D)。ε 取批中位数，自身真实变化远小于
+# 批中位数的样本 D 可以和 ε 同量级，那时压力不可忽略（docs/segments/SSTR.md §1 限制）。只罚方向不一致和两网格间的相对幅度不一致，绝对幅度交给 JEPA 项。
 # 分子分母都在 raw 空间、同一种 (N,E) 均值上算：input_scale 度量的 1/s² 和 raw_sum 的元素数在比值里相消，两种度量结果相同；
 # ln_mean（逐路径 LN）下缩放不变只一阶成立，不收。
 SPACE_CONSISTENCY_FORMS = ("squared", "invariant")
@@ -766,13 +767,15 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
 
 def spatial_invariant_epsilon(reference_energy: Tensor) -> Tensor:
     """SSTR：ε_inv = SPACE_INVARIANT_EPSILON_FRACTION × median_B(reference_energy)（float64 零维，停梯度）。中位数取 torch.quantile 0.5
-    （偶数个样本时是中间两个的平均）。真实变化全为 0 的批（ε_inv = 0）拒绝：那时分母可以为 0，比值无定义。"""
+    （偶数个样本时是中间两个的平均）。中位数不为正的批拒绝（过半样本粗化后的真实变化为 0 就会这样，不只是全批为 0；粗化可能消掉
+    细网格上的变化）：ε_inv = 0 时分母可以为 0，比值无定义。不加下限：那会改目标式（Codex SSTR1 F2）。"""
     if (not isinstance(reference_energy, Tensor) or reference_energy.dtype != torch.float64 or reference_energy.ndim != 1
             or reference_energy.numel() == 0 or reference_energy.requires_grad):
         raise ValueError("reference_energy must be a nonempty float64 [B] without gradient")
     epsilon = SPACE_INVARIANT_EPSILON_FRACTION*torch.quantile(reference_energy, 0.5)
     if not torch.isfinite(epsilon) or not epsilon > 0:
-        raise ValueError("the scale-invariant spatial term needs a batch with nonzero true change (epsilon must be finite and positive)")
+        raise ValueError("the scale-invariant spatial term needs a positive batch median of the coarse true-change energy "
+                         "(epsilon must be finite and positive)")
     return epsilon
 
 

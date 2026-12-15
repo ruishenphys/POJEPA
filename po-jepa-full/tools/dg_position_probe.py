@@ -25,8 +25,8 @@ full-rank Lam absorbs any rotation of the read-in, so row dg does not depend on 
 
 Probe: ridge regression from the flattened tokens to the position columns of states.npy; ridge strength picked on the
 validation split from --alphas (the dg gain lam is fitted on the validation split too, see fit_dg), error reported on the test split (RMSE over samples and position columns, in the units
-of states.npy). Splits are contiguous blocks (60/20/20 by default, or by --groups so one trajectory never spans two
-splits), so neighbouring frames do not leak across splits.
+of states.npy). Splits are contiguous blocks (60/20/20); with --groups whole trajectories, so one trajectory never spans two
+splits. The gate is read only with --groups (frame blocks can cut a trajectory at a boundary; gate_b_pass is then null).
 
 Reading line (pre-registered in docs/segments/SSTR2.md before any run):
     recovered = (err_mean - err_dg) / (err_mean - err_fine)
@@ -126,7 +126,9 @@ def fit_dg(mean: np.ndarray, m_x: np.ndarray, m_y: np.ndarray, y: np.ndarray, pa
     probe step: ridge on train, alpha on val. Lam step: with that probe fixed, least squares for Lam (prediction is linear
     in Lam) on the training split when it has more samples than the probe has features (the probe does not interpolate
     it), else on the validation split. The iterate with the lowest validation error is kept (the first one is the mean
-    probe, so dg never reports worse than mean on val); test is touched only for the kept iterate."""
+    probe, so dg never reports worse than mean on val). Every iterate computes its test error, but selection reads only
+    val; the reported test error is the kept iterate's. When Lam is fitted on val, val is no longer an independent check for
+    dg (its labels were used twice); the gate reads test, which no row ever fits on."""
     train, val, test = parts
     m, t, d = mean.shape
     fit_on = train if len(train) > t*d else val
@@ -183,7 +185,8 @@ def main(argv=None) -> dict:
     parser.add_argument("--features", required=True)
     parser.add_argument("--states", required=True)
     parser.add_argument("--position-columns", required=True, help="comma-separated columns of states.npy (e.g. 0,1)")
-    parser.add_argument("--groups", help="optional [M] .npy of trajectory ids for grouped splits")
+    parser.add_argument("--groups", help="[M] .npy of trajectory ids for grouped splits; required for gate_b_pass (without it the "
+                        "result is a diagnostic and gate_b_pass is null)")
     parser.add_argument("--read-in", help="optional [d, E] .npy W_in; default PCA of the training tokens")
     parser.add_argument("--dims", type=int, default=64)
     parser.add_argument("--alphas", default="1e-4,1e-3,1e-2,1e-1,1,10")
@@ -211,7 +214,13 @@ def main(argv=None) -> dict:
     if len(y) != len(features) or not np.isfinite(y).all():
         raise ValueError("states must have one finite row per feature sample")
     groups = None if args.groups is None else np.load(args.groups)
+    if groups is not None and (groups.shape != (len(y),)):
+        raise ValueError("--groups must be one trajectory id per sample")
     parts = splits(len(y), groups)
+    if groups is not None:
+        ids = [set(groups[p].tolist()) for p in parts]
+        if ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2]:
+            raise ValueError("a trajectory spans two splits")
     alphas = [float(a) for a in args.alphas.split(",")]
     rng = np.random.default_rng(0)
     # memory: never materialise the whole [M, 256, E] array in float64 (E = 1408: tens of GB). The PCA read-in is fitted on
@@ -223,7 +232,9 @@ def main(argv=None) -> dict:
         block = np.asarray(features[train_frames[start:start+args.chunk]], dtype=np.float32).reshape(-1, GRID*GRID, features.shape[-1])
         pick = rng.choice(GRID*GRID, size=min(per_frame, GRID*GRID), replace=False)
         tokens.append(block[:, pick].reshape(-1, features.shape[-1]).astype(np.float64))
-    train_tokens = np.concatenate(tokens)[:args.pca_sample]
+    train_tokens = np.concatenate(tokens)
+    if len(train_tokens) > args.pca_sample:      # uniform over the training frames (Codex SSTR2: a head cut favoured the early frames)
+        train_tokens = train_tokens[np.sort(rng.choice(len(train_tokens), size=args.pca_sample, replace=False))]
     del tokens
     w, source = read_in(train_tokens, args.dims, args.read_in)
     del train_tokens
@@ -252,7 +263,10 @@ def main(argv=None) -> dict:
     result = dict(tool="dg_position_probe", features=str(args.features), states=str(args.states), position_columns=columns,
                   samples=m, split_sizes=[len(p) for p in parts], read_in=source, dims=d, rows=rows,
                   test_rmse=err, position_lost_by_mean=bool(lost), recovered_by_dg=recovered, recovered=recovery,
-                  gate_b_pass=bool(lost and math.isfinite(recovered) and recovered >= .5),
+                  grouped_split=groups is not None,
+                  # Codex SSTR2 P2-2: frame splits let neighbouring frames of one trajectory sit in train and test, so without
+                  # --groups the gate is not read (diagnostic numbers only)
+                  gate_b_pass=(bool(lost and math.isfinite(recovered) and recovered >= .5) if groups is not None else None),
                   line=dict(gap=args.gap, recovered=.5))
     tmp = out.with_suffix(out.suffix+".partial")
     tmp.write_text(json.dumps(result, indent=2))

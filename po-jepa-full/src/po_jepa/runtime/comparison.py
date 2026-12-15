@@ -328,6 +328,7 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
     if not all(m.training for m in model.modules()) or not torch.is_grad_enabled() or torch.is_inference_mode_enabled():
         raise ValueError("explicit train mode and enabled gradients required")
     optimizer.zero_grad(set_to_none=True)
+    moment_calls = training.moment_reader_calls(model)
     prediction = model(batch.raw_z, batch.controls, batch.duration, batch.transfer.source)
     loss = jepa_distance(prediction, batch.raw_target, config=loss_config).mean
     if not torch.isfinite(loss):
@@ -344,6 +345,7 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
         multires = dict(multires_jepa=term.mean.detach().item(), weighted_multires=weighted.detach().item(), total=total.detach().item())
     else:
         loss.backward()
+    training.unused_moment_gradient(model, moment_calls)   # SSTR2（Codex P1-1）：不带多分辨率项时 Λ 没有梯度，记成 0
     if any(p.grad is None or not torch.isfinite(p.grad).all() for _, p in parameters):
         raise ValueError("required Transformer gradient missing or nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for _, p in parameters)
