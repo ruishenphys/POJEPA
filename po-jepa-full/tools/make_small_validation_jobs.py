@@ -41,6 +41,11 @@ full-model 45f3df5 或以前的提交。超出训练时长的长程比较（beyo
       # 学习率三分之一重跑（LRDIV，docs/segments/LRDIV.md；SCALE_LADDER_RUNBOOK.md §1b）：同档阶梯的 po_jepa_full 和同规模 TF 加
       # --lr-divisor 3（整条学习率日程除以 3），其余开关、数据、种子、步数逐字相同；每档另有检查一条、identity 一条和两条汇总。
       # 不排标定：读同档阶梯的标定文件（先从阶梯的 clone 复制）。结果根接 -lr3，不碰阶梯原来的结果根。
+  python tools/make_small_validation_jobs.py --stage scale-multires --scales 1m,3m --scenes double_well > jobs-scale-multires.txt
+      # 多分辨率对照臂（MRES，docs/segments/MRES.md；一致性审查 §3.1、§5 第 9 项）：同档阶梯的 matched_transformer 和
+      # po_jepa_no_consistency 加 --multires-jepa 1（多一项 8×8 池化真值监督 μ·L_JEPA(Φ(RZ), RZ*)，μ = 1），其余开关、数据、种子、
+      # 步数逐字相同；每档另有 identity 一条和两条汇总（和阶梯跨根配对）。只 1m、3m，默认只 DW。不排标定、不排检查：读同档阶梯的
+      # 标定文件，要在跑过这一档阶梯的 clone 上跑（或先把阶梯的标定文件复制过来）。结果根接 -mr1，不碰阶梯原来的结果根。
 
 共同的约定：
 - 特征复用 v7 树编好的 `../../features-v7/<场景>-<条数>`（不重编码）；场景 advection_diffusion、double_well、van_der_pol，种子 1703。
@@ -537,6 +542,66 @@ def scale_split_lines(tiers, scenes, seeds=(SEED,)):
     return lines
 
 
+# ---------- 多分辨率对照臂（2026-12-13，MRES；docs/segments/MRES.md）----------
+# 一致性审查 §3.1：po_jepa_full 的空间一致性粗支每步都在 8×8 上跑（同一个 16→8 平均池化 R），TF 和无一致性对照从没见过 8×8，
+# 所以 12×12（真留出）和滚动上的优势分不清是“一致性本身”还是“训练时见过两种分辨率”。这条臂给 TF、无一致性对照加
+# μ·L_JEPA(Φ(RZ), RZ*)（池化真值监督，Jerry 2026-12-13 02:03 UTC 卡上定；μ = 1 不标定）。CNORM.md §4 定的范围：两条臂都出，
+# 档位先 1m、3m，DW。行和同档阶梯逐字相同，只在开关后面加 --multires-jepa 1、结果根换成 -mr1；identity 一条（主分数的分母，
+# 和阶梯根里的 identity 逐窗口相同才配对）。没有标定、检查行：读同档阶梯的标定（λ 对这两个条件恒为 0，只用 σ_z）。3m 档阶梯里没有
+# 无一致性对照，“臂 − 阶梯”的无一致性那一对要等同档有 po_jepa_no_consistency（例如 scale-painter-only 那一份补的）才出，
+# 这里不另排（免得和那份写进同一个目录）。
+SCALE_MULTIRES = dict(tiers=("1m", "3m"), scenes=("double_well",), mu="1",
+                      conditions=("matched_transformer", "po_jepa_no_consistency"))
+
+
+def scale_multires_root(tier) -> str:
+    """结果根：阶梯的根接 -mr1（和 summarize_small_validation.variant_label 同一写法），如 ...-s1m-mr1。"""
+    return f"{scale_root(tier)}-mr{SCALE_MULTIRES['mu']}"
+
+
+def scale_multires_flags(tier) -> str:
+    """和同档阶梯逐字相同，后面加 --multires-jepa 1。"""
+    return f"{scale_flags(tier)} --multires-jepa {SCALE_MULTIRES['mu']}"
+
+
+def scale_multires_lines(tiers, scenes, seeds=(SEED,)):
+    """多分辨率对照臂：每档 S<档>-MR 训练加评测（TF、无一致性对照各一条，identity 一条），S<档>-MRE 汇总（summarize_v7 带
+    --baseline-results 阶梯根、summarize_ladder 两根一起给，出跨根配对）。前提：这一档阶梯（标定、full、TF）已在本 clone 跑完。"""
+    tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
+    if not tiers or not set(tiers) <= set(SCALE_MULTIRES["tiers"]) or len(set(tiers)) != len(tiers):
+        raise ValueError(f"--stage scale-multires 的 --scales 只能是不重复的 {', '.join(SCALE_MULTIRES['tiers'])}")
+    if not scenes or not set(scenes) <= set(SCALE_SCENES) or len(set(scenes)) != len(scenes):
+        raise ValueError(f"--stage scale-multires 的 --scenes 只能是不重复的 {', '.join(SCALE_SCENES)}")
+    if not seeds or not set(seeds) <= set(SEEDS_V71) or len(set(seeds)) != len(seeds):
+        raise ValueError(f"--seeds 只能是不重复的 {', '.join(map(str, SEEDS_V71))}")
+    tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))     # 大档在前：最长的先占卡
+    n, updates, mu = SCALE_TRAINING["n"], SCALE_TRAINING["updates"], SCALE_MULTIRES["mu"]
+    # 给 GPU 机器的任务文件，注释写英文
+    lines = [f"# Multi-resolution control arm (MRES, decided 2026-12-13): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
+             f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Every line is the tier's ladder line "
+             f"for matched_transformer or po_jepa_no_consistency plus --multires-jepa {mu}: the training loss gets one more JEPA term "
+             "on the 8x8 grid (the 16->8 average pooling R applied to both the start and the true future, weight 1).",
+             "# Run on the clone that ran this tier of the scale ladder (it reads the tier's calibration file, no calibration or check "
+             f"lines here). Results go to new folders ending in -mr{mu}; the ladder's folders are not touched, the summaries read both.",
+             "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    for tier in tiers:
+        root, flags, ladder = scale_multires_root(tier), scale_multires_flags(tier), scale_root(tier)
+        jobs = [(sc, seed, c) for c in SCALE_MULTIRES["conditions"] for sc in scenes for seed in seeds]
+        lines.append(f"# ===== S{tier}-MR training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; the same-scale "
+                     "Transformer first, then the no-consistency control; "
+                     + ("the last line is 'identity'" if len(scenes) == 1 else f"the last {len(scenes)} are 'identity'")
+                     + " (no training, evaluation only, minutes), the denominator of the ladder score, in the same result folder) =====")
+        lines += [f"python run.py run {ds(sc, n)} --updates {updates} --seed {seed} --condition {c} {flags} "
+                  f"--features-root {feats(sc, n)} --device cuda:0 --output {root}/{sc}/seed{seed}/{c}" for sc, seed, c in jobs]
+        lines += [scale_identity_line(root, flags, sc, n, updates, seeds[0]) for sc in scenes]
+        tag = "-".join(scenes)
+        lines.append(f"# ===== S{tier}-MRE summary (CPU, 2 commands): the v7 tables with the pairs against the tier's ladder (by grid, "
+                     "12x12 is the held-out grid), and the ladder score of both folders with the cross-folder pairs =====")
+        lines.append(f"python tools/summarize_v7.py --results {root} --baseline-results {ladder} --output {root}/summary-{tag}")
+        lines.append(f"python {SCALE_SCORE_TOOL} --results {ladder} --results {root} --output {root}/score-{tag}")
+    return lines
+
+
 # ---------- 规模阶梯的数据量对照（2026-12-04，DATA8K；GPU_TASKS.md §8o，SCALE_LADDER_RUNBOOK.md §8）----------
 # Jerry 12-04 22:07 UTC：担心参数放大后每个场景 2000 条不够，同意在阶梯里加一条数据量对照。在 30m 档（最容易背训练集的一档）对
 # po_jepa_full 和同规模 TF 各加一条用 8000 条训练的（datasets.EXTENDED：2000 条的数据集加 6000 条只进训练段，验证段、测试段不变，
@@ -713,6 +778,8 @@ def job_lines(stage, *, scenes=None, seeds=None, scales=None, betas=None, method
         return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds, responses)
     if stage == "scale-split":
         return scale_split_lines(scales, scenes or SCALE_SPLIT["scenes"], seeds)
+    if stage == "scale-multires":
+        return scale_multires_lines(scales, scenes or SCALE_MULTIRES["scenes"], seeds)
     if stage == "scale-segment-truth":
         return scale_segment_truth_lines(scales, scenes or SCALE_SEGMENT_TRUTH["scenes"], seeds, betas)
     if stage == "scale-painter-only":
@@ -729,7 +796,7 @@ def job_lines(stage, *, scenes=None, seeds=None, scales=None, betas=None, method
 
 
 STAGES = ("beyond-horizon", "scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
-          "scale-action-response", "scale-lr", "scale-split")
+          "scale-action-response", "scale-lr", "scale-split", "scale-multires")
 
 
 def main(argv=None):
@@ -739,7 +806,8 @@ def main(argv=None):
     p.add_argument("--responses", help="scale-action-response：逗号分隔的臂，on（动作响应通道 B1）、noprop（去掉传播算子的对照），"
                                        f"默认 {','.join(SCALE_ACTION_RESPONSE['responses'])}")
     p.add_argument("--scales", help=f"scale-* 各阶段必须给：逗号分隔的档位（{', '.join(SCALE_TIERS)}）；"
-                                    f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}")
+                                    f"scale-data（数据量对照）必须给 {', '.join(SCALE_DATA['tiers'])}；"
+                                    f"scale-multires（多分辨率对照臂）只收 {', '.join(SCALE_MULTIRES['tiers'])}")
     p.add_argument("--betas", help=f"scale-segment-truth：逗号分隔的分段真值权重 β，默认 {','.join(SCALE_SEGMENT_TRUTH['betas'])}"
                                    "（小档试权重；最终候选档位写 1）")
     p.add_argument("--scenes", help=f"scale-* 各阶段：逗号分隔的场景，默认 {','.join(SCALE_SCENES)}（scale-ladder 可加 advection_diffusion）")

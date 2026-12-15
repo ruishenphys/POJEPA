@@ -12,6 +12,14 @@
 
 v7.1 起另外报：按网格（16/12/8）拆开的未来误差和配对差（主表的“未来误差”仍是全部单点的平均，与以前同口径）、
 16×16 上每步 1 周期的多步滚动误差（与同一批窗口的直接预测并列）、各条件实际训练步数和是否早停。
+
+MRES（2026-12-13，多分辨率对照臂，docs/segments/MRES.md）：变体带 multires_jepa 的任务（TF、无一致性对照加 8×8 池化真值监督，
+分组标签接 ~mr1）自成一组，组内不出 full − 对照（组里没有 full）；另出跨组配对 multires_arm：和“去掉 multires_jepa 的同一变体”那组
+（同档阶梯；它的结果根用 --baseline-results 给，可写几次，那些任务只用来配对、不进主表；也可以和臂放在同一个 --results 下）逐窗口配对：
+  阶梯 po_jepa_full − 臂 matched_transformer~mr1、阶梯 po_jepa_full − 臂 po_jepa_no_consistency~mr1、
+  臂 matched_transformer~mr1 − 阶梯 matched_transformer、臂 po_jepa_no_consistency~mr1 − 阶梯 po_jepa_no_consistency；
+和主表配对同一套（paired、按网格 16/12/8、16×16 滚动、窗口完整性）；兼容性核对（compatibility）只放行预登记里变体的 multires_jepa
+这一个键不同，同一条件的一对另要初始权重 SHA 相同。只在有臂的任务时出 multires_arm 这个键（以前的输出逐键不变）。
 """
 import argparse
 from collections import defaultdict
@@ -53,6 +61,13 @@ SELF_CHECK = ("identity",)
 # 08 §1.3：同一数据集、同一种子下补跑条件的初始权重必须和这个 v7 条件相同（koopman 没有对照）
 INITIAL_SAME_AS = dict(po_jepa_time_only="po_jepa_full", po_jepa_space_only="po_jepa_full", fixed_fourier="po_jepa_full",
                        transformer_consistency="matched_transformer", po_jepa_rollout_sup="po_jepa_full")
+# MRES：多分辨率对照臂。变体键、臂里的条件、跨组配对（前项, 后项），各是 (条件, "base" 阶梯组 / "arm" 臂组)
+MULTIRES_KEY = "multires_jepa"
+MULTIRES_ARM_CONDITIONS = ("matched_transformer", "po_jepa_no_consistency", "identity")
+MULTIRES_PAIRS = ((("po_jepa_full", "base"), ("matched_transformer", "arm")),
+                  (("po_jepa_full", "base"), ("po_jepa_no_consistency", "arm")),
+                  (("matched_transformer", "arm"), ("matched_transformer", "base")),
+                  (("po_jepa_no_consistency", "arm"), ("po_jepa_no_consistency", "base")))
 POINT_METRICS = ("future_jepa_distance", "tcd_normalized", "delta_act")
 PAIR_METRICS = ("scd_normalized",)
 
@@ -169,10 +184,18 @@ def _read_json(path):
     return json.loads(Path(path).read_text()) if Path(path).exists() else None
 
 
-def compatibility(a, b):
+def _without_variant_keys(prereg, keys):
+    """MRES：预登记里变体去掉 keys 这几个键（去掉后和默认变体相同也照样留着 variant 键，两边同一写法）。"""
+    if not keys or not isinstance(prereg.get("variant"), dict):
+        return prereg
+    return dict(prereg, variant={k: v for k, v in prereg["variant"].items() if k not in keys})
+
+
+def compatibility(a, b, allowed_variant_keys=()):
     """两份任务能不能逐窗口配对（PO1 审核 P2-1）。预登记 SHA 相同直接算可比；不同时逐项核，返回
     status：same_registration / compatible / incompatible / unverified，reasons 是核不过或核不了的项，
-    evidence 记允许不同的源码文件和评测源码文件。"""
+    evidence 记允许不同的源码文件和评测源码文件。
+    MRES：allowed_variant_keys 是预登记的变体里允许不同的键（多分辨率对照臂和阶梯只差 multires_jepa）；默认空，和以前逐位相同。"""
     if a["report"]["registration_sha256"] == b["report"]["registration_sha256"]:
         return dict(status="same_registration", reasons=[], evidence={})
     reasons, missing, evidence = [], [], {}
@@ -180,6 +203,7 @@ def compatibility(a, b):
     if pa is None or pb is None:
         missing.append("缺 preregistration.json")
     else:
+        pa, pb = (_without_variant_keys(x, allowed_variant_keys) for x in (pa, pb))
         keys = sorted((set(pa) | set(pb)) - set(CROSS_VERSION_ALLOWED_KEYS))
         bad = [k for k in keys if pa.get(k) != pb.get(k)]
         if bad:
@@ -216,9 +240,9 @@ def compatibility(a, b):
 COMPARABLE = ("same_registration", "compatible")
 
 
-def _compare(dataset, updates, seed, minuend, a, ref, b):
+def _compare(dataset, updates, seed, minuend, a, ref, b, allowed_variant_keys=()):
     return dict(dataset=dataset, updates=updates, seed=seed, minuend=minuend, reference=ref,
-                compatibility=compatibility(a, b),
+                compatibility=compatibility(a, b, allowed_variant_keys),
                 future=paired(a, b), delta_act=paired(a, b, "delta_act"),
                 future_by_grid={str(g): paired(a, b, grid=g) for g in (16, 12, 8)},
                 rollout=paired(a, b, "rollout_future_jepa_distance"))
@@ -228,6 +252,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--baseline-results", type=Path, action="append", default=None,
+                   help="MRES：同档阶梯的结果根（可写几次）；只用来和 --results 里的多分辨率对照臂（~mr1）跨组配对，不进主表")
     p.add_argument("--addon-conditions", default=None,
                    help="逗号分隔，每组都必须有的补跑条件（不重复）；不写时按结果里出现过的补跑条件核（见文件头）")
     a = p.parse_args()
@@ -243,6 +269,7 @@ def main():
     jobs = [j for j in jobs if j["job"].get("kind") != "equal_step"]
     groups = defaultdict(dict)        # (测试数据集, 步数, 种子) -> condition -> job；分布外评测的测试数据集带调节项
     duplicates = []
+    arms = {(_label(j["job"]), j["job"]["updates"], j["job"]["seed"]) for j in jobs if MULTIRES_KEY in (j["job"].get("variant") or {})}
     for j in jobs:
         key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
         c = j["job"]["condition"]
@@ -257,11 +284,19 @@ def main():
         if len(set(regs.values())) > 1:
             problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="预登记 SHA 不一致", detail=regs))
         f, n = by_c.get("po_jepa_full"), by_c.get("po_jepa_no_consistency")
-        if f and n and f["report"]["initial_model_sha256"] != n["report"]["initial_model_sha256"]:
-            problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 与 no-consistency 初始权重不同"))
+        # Codex MRES1-fix1 P2：初值摘要安全读取，缺了报“核不了”，不在这里崩（以前直接索引，缺键时 KeyError）
+        init = lambda j: j["report"].get("initial_model_sha256")
+        if f and n:
+            if not init(f) or not init(n):
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 或 no-consistency 缺初始权重摘要，初值核不了"))
+            elif init(f) != init(n):
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem="full 与 no-consistency 初始权重不同"))
         for c, ref in INITIAL_SAME_AS.items():
-            if c in by_c and ref in by_c and by_c[c]["report"]["initial_model_sha256"] != by_c[ref]["report"]["initial_model_sha256"]:
-                problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
+            if c in by_c and ref in by_c:
+                if not init(by_c[c]) or not init(by_c[ref]):
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 或 {ref} 缺初始权重摘要，初值核不了（08 §1.3）"))
+                elif init(by_c[c]) != init(by_c[ref]):
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed, problem=f"{c} 与 {ref} 初始权重不同（08 §1.3）"))
         for c, j in by_c.items():
             if (bad := _failed_rows_problem((dataset, updates, seed), c, j)):
                 problems.append(bad)
@@ -285,7 +320,8 @@ def main():
                                          problem=f"{left} − {ref} 跨版本兼容性{'不通过' if record['compatibility']['status'] == 'incompatible' else '未核实'}"
                                                  f"（{'；'.join(record['compatibility']['reasons'])}），不进跨种子平均"))
                 comparisons.append(record)
-    missing = missing_jobs(groups, expected_addon)
+    missing = missing_jobs(groups, expected_addon, arms)
+    multires = multires_rows(groups, arms, a.baseline_results, problems, local_jobs=jobs) if arms or a.baseline_results else None
 
     # 跨种子
     across = []
@@ -344,24 +380,120 @@ def main():
                    transfer=transfer_drops(groups, problems), planning=planning_reports(a.results), long=long_reports(a.results),
                    timing=timing_reports(a.results), space=space_reports(a.results),
                    problems=problems, missing=missing, duplicates=duplicates, scientific_conclusions_verified=False)
+    if multires is not None:      # MRES：只在有多分辨率对照臂时出这个键
+        summary["multires_arm"] = multires
     (a.output/"summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     (a.output/"SUMMARY.md").write_text(_markdown(summary), encoding="utf-8")
     print(f"{len(jobs)} 个任务；问题 {len(problems)} 个；缺失 {len(missing)} 个 → {a.output/'SUMMARY.md'}")
 
 
-def missing_jobs(groups, expected_addon=None):
+def missing_jobs(groups, expected_addon=None, arms=()):
     """每组（数据集, 步数, 种子）缺的条件。expected_addon 给了：每组都要 v7 条件 + 这些补跑条件；
-    没给：结果里出现过的补跑条件，只在本组出现过补跑条件时要求（补跑是可选的）。"""
-    seen = {c for by_c in groups.values() for c in by_c if c in ADDON_CONDITIONS}
-    wm = [c for c in (*WM_CONDITIONS, *SCALE_EXTRA_CONDITIONS) if any(c in by_c for by_c in groups.values())]   # 出现过就每组都要
+    没给：结果里出现过的补跑条件，只在本组出现过补跑条件时要求（补跑是可选的）。
+    MRES：多分辨率对照臂的组（arms）只要 MULTIRES_ARM_CONDITIONS；臂的组不算进“出现过就每组都要”的条件。"""
+    plain = {k: v for k, v in groups.items() if k not in arms}
+    seen = {c for by_c in plain.values() for c in by_c if c in ADDON_CONDITIONS}
+    wm = [c for c in (*WM_CONDITIONS, *SCALE_EXTRA_CONDITIONS) if any(c in by_c for by_c in plain.values())]   # 出现过就每组都要
     out = []
     for (d, u, s), by_c in sorted(groups.items()):
+        if (d, u, s) in arms:
+            out += [dict(dataset=d, updates=u, seed=s, condition=c) for c in MULTIRES_ARM_CONDITIONS if c not in by_c]
+            continue
         if expected_addon is not None:
             addon = [c for c in ADDON_CONDITIONS if c in expected_addon]
         else:
             addon = [c for c in ADDON_CONDITIONS if c in seen] if set(by_c) & set(ADDON_CONDITIONS) else []
         out += [dict(dataset=d, updates=u, seed=s, condition=c) for c in (*V7_CONDITIONS, *addon, *wm) if c not in by_c]
     return out
+
+
+def _base_label(job):
+    """MRES：同一任务去掉 multires_jepa 之后的分组标签（臂对应的阶梯那组）。"""
+    variant = {k: v for k, v in (job.get("variant") or {}).items() if k != MULTIRES_KEY}
+    return _label(dict(job, variant=variant))
+
+
+def multires_rows(groups, arms, baseline_roots, problems, local_jobs=None):
+    """MRES：多分辨率对照臂和同档阶梯的跨组配对（MULTIRES_PAIRS）。阶梯组先在 groups 里找，找不到再到 baseline_roots 里找
+    （那些任务只用来配对）。返回 dict(comparisons=[逐种子], across_seeds=[跨种子平均])。"""
+    # 阶梯候选按条件收（Codex MRES1 P2-3）：--results 里的同档阶梯组和 --baseline-results 的任务合在一起，同一个任务目录只算一次；
+    # 同一条件有两份不同的任务就不选（报出来），不让一边的部分组遮住另一边的条件
+    candidates = defaultdict(lambda: defaultdict(dict))
+    for root in baseline_roots or ():
+        for f in find_jobs(root):
+            j = load_job(f)
+            if j["job"].get("kind") or MULTIRES_KEY in (j["job"].get("variant") or {}):
+                continue        # 同步数对照、分布外评测和别的臂不当阶梯
+            key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
+            candidates[key][j["job"]["condition"]][str(Path(j["folder"]).resolve())] = j
+    # --results 里的阶梯候选从归组前的全部任务收（Codex MRES1-fix1 P2：groups 里同组同条件只留第一份，第二份看不见就配不出歧义）
+    local = local_jobs if local_jobs is not None else [j for key, group in groups.items() if key not in arms for j in group.values()]
+    for j in local:
+        if j["job"].get("kind") or MULTIRES_KEY in (j["job"].get("variant") or {}):
+            continue
+        key = (_label(j["job"]), j["job"]["updates"], j["job"]["seed"])
+        candidates[key][j["job"]["condition"]][str(Path(j["folder"]).resolve())] = j
+    records = []
+    for key in sorted(arms):
+        arm = groups[key]
+        dataset, updates, seed = key
+        some = next(iter(arm.values()))["job"]
+        base_key = (_base_label(some), updates, seed)
+        base = {}
+        for c, found in sorted(candidates.get(base_key, {}).items()):
+            if len(found) > 1:
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                     problem=f"同档阶梯的 {c} 有 {len(found)} 份任务（{'、'.join(sorted(found))}），不知道配哪一份，这个条件不出跨组配对"))
+            else:
+                base[c] = next(iter(found.values()))
+        if not candidates.get(base_key):
+            problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                 problem=f"多分辨率对照臂找不到同档阶梯的任务（{base_key[0]}；用 --baseline-results 给阶梯的结果根），不出跨组配对"))
+            continue
+        side = dict(arm=arm, base=base)
+        for (ca, ra), (cb, rb) in MULTIRES_PAIRS:
+            name = lambda c, r: c+dataset[len(base_key[0]):] if r == "arm" else c
+            if ca not in side[ra] or cb not in side[rb]:
+                arm_side = (ca, ra) if ra == "arm" else (cb, rb)
+                if arm_side[0] in side["arm"]:     # 臂有、对面没有：报缺，不悄悄少一对（例如 3m 阶梯没有无一致性对照）
+                    gone = [name(c, r) for c, r in ((ca, ra), (cb, rb)) if c not in side[r]]
+                    problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                         problem=f"缺 {'、'.join(gone)}，{name(ca, ra)} − {name(cb, rb)} 不出"))
+                continue
+            x, y = side[ra][ca], side[rb][cb]
+            record = _compare(base_key[0], updates, seed, name(ca, ra), x, name(cb, rb), y, allowed_variant_keys=(MULTIRES_KEY,))
+            record["incomplete"] = pair_checks(x, y, MAIN_PAIR_PARTS)
+            record["complete"] = not record["incomplete"]
+            if ca == cb:      # 同一条件：初值要两边都有、而且相同（Codex MRES1 P2-1：两边都缺不算相同）
+                ia, ib = (j["report"].get("initial_model_sha256") for j in (x, y))
+                if not ia or not ib:
+                    status = "incompatible" if record["compatibility"]["status"] == "incompatible" else "unverified"
+                    record["compatibility"] = dict(record["compatibility"], status=status,
+                                                   reasons=[*record["compatibility"]["reasons"], "缺初始权重 SHA，初值核不了"])
+                elif ia != ib:
+                    record["compatibility"] = dict(record["compatibility"], status="incompatible",
+                                                   reasons=[*record["compatibility"]["reasons"], "初始权重 SHA 不同（开关不改初始化，应相同）"])
+            if not record["complete"]:
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                     problem=f"{record['minuend']} 和 {record['reference']} 的评测窗口不一致（{'、'.join(record['incomplete'])}）"))
+            if record["compatibility"]["status"] not in COMPARABLE:
+                problems.append(dict(dataset=dataset, updates=updates, seed=seed,
+                                     problem=f"{record['minuend']} − {record['reference']} 兼容性"
+                                             f"{'不通过' if record['compatibility']['status'] == 'incompatible' else '未核实'}"
+                                             f"（{'；'.join(record['compatibility']['reasons'])}），不进跨种子平均"))
+            records.append(record)
+    across = []
+    for dataset, updates, left, ref in sorted({(r["dataset"], r["updates"], r["minuend"], r["reference"]) for r in records}):
+        rows = [x for x in records if (x["dataset"], x["updates"], x["minuend"], x["reference"]) == (dataset, updates, left, ref)
+                and x["future"] and x["complete"] and x["compatibility"]["status"] in COMPARABLE]
+        if rows:
+            ms = [x["future"]["mean"] for x in rows]
+            across.append(dict(dataset=dataset, updates=updates, comparison=f"{left} − {ref}", seeds=len(rows),
+                               mean=_mean(ms), seed_std=statistics.stdev(ms) if len(ms) > 1 else None,
+                               seeds_minuend_better=sum(m < 0 for m in ms),
+                               by_grid={g: _mean([(x["future_by_grid"].get(g) or {}).get("mean") for x in rows]) for g in ("16", "12", "8")},
+                               rollout=_mean([(x["rollout"] or {}).get("mean") for x in rows])))
+    return dict(comparisons=records, across_seeds=across)
 
 
 def equal_step_rows(groups, equal_jobs, problems):
@@ -440,6 +572,8 @@ def _variant_suffix(job):
                       if variant.get(key, "1") != "1")
     # LRDIV：学习率除数，和 runtime.checks.lr_divisor_suffix 同一写法，放在最后
     suffix += f"~lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""
+    # MRES：多分辨率对照臂，和 runtime.checks.multires_suffix 同一写法，放在最后
+    suffix += f"~mr{variant['multires_jepa']}" if variant.get("multires_jepa", "0") != "0" else ""
     return suffix
 
 
@@ -811,6 +945,21 @@ def _markdown(s):
             lines.append(f"| {c['dataset']} | {c['updates']} | {c['seed']} | {c['minuend']} − {c['reference']} | "
                          f"{label[c['compatibility']['status']]} | {'；'.join(c['compatibility']['reasons']) or '—'} | "
                          f"{', '.join(e.get('consumer_files_differ') or []) or '—'} | {e.get('evaluation_sources_differ') or '—'} |")
+    if s.get("multires_arm"):
+        m = s["multires_arm"]
+        lines += ["", "## 多分辨率对照臂（MRES）：和同档阶梯的跨组配对（前项 − 后项，跨种子平均；负数 = 前项更好）", "",
+                  "带 ~mr1 的是 TF、无一致性对照加了 8×8 池化真值监督的臂（它们的 8×8 也有监督了）；不带的取自同档阶梯。"
+                  "12×12 是留出网格，这条臂主要看那一列和 16×16 滚动。", "",
+                  "| 数据集 | 步数 | 比较 | 种子 | 未来误差 | 16×16 | 12×12 | 8×8 | 16×16 多步滚动 | 前项更好的种子 |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for r in m["across_seeds"]:
+            g = r["by_grid"]
+            lines.append(f"| {r['dataset']} | {r['updates']} | {r['comparison']} | {r['seeds']} | {_f(r['mean'])} | {_f(g['16'])} | "
+                         f"{_f(g['12'])} | {_f(g['8'])} | {_f(r['rollout'])} | {r['seeds_minuend_better']}/{r['seeds']} |")
+        skipped = [c for c in m["comparisons"] if not c["complete"] or c["compatibility"]["status"] not in COMPARABLE]
+        if skipped:
+            lines += ["", "没进平均的配对（原因见“核对未通过”）：" + "；".join(
+                f"{c['dataset']} 种子 {c['seed']} {c['minuend']} − {c['reference']}" for c in skipped)]
     if s.get("equal_step"):
         lines += ["", "## 同步数对照（补充）：对照截到 po_jepa_full 实际训练的步数（full − 对照，负数 = full 更好）", "",
                   "| 数据集 | 步数 | 种子 | 对照 | full 步数 | 对照选中步 | 对照各自早停的选中步 | 16×16 | 12×12 | 8×8 | 16×16 滚动 | 主表 16×16 |",

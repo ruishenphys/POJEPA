@@ -49,6 +49,16 @@
   原因写进 rollout_problems（不写进 problems）。比较的两条规则相同（我们 − TF、无一致性 − 我们，|差| < 2.0 点记“分不出”），
   单列，只作描述。
 
+多分辨率对照臂（MRES，2026-12-13；一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：TF 和无一致性对照加一项 8×8 池化真值监督
+（run.py --multires-jepa 1），结果根是同档阶梯的根接 -mr1。两种根一起用 --results 给时，另出跨根配对 arm_comparisons（只在有 -mr1 根时
+出这个键）：同一场景、同一种子，分数(前项) − 分数(后项)，前后项取自阶梯根（base）或 -mr1 根（arm）：
+  阶梯 po_jepa_full − arm matched_transformer、阶梯 po_jepa_full − arm po_jepa_no_consistency、
+  arm matched_transformer − 阶梯 matched_transformer、arm po_jepa_no_consistency − 阶梯 po_jepa_no_consistency；
+滚动分数同样配一列。两边各用自己根里的 identity 做分母，所以要求两根的 identity 在主分数窗口上逐窗口相等（identity_agree），
+同一条件的两份（arm − 阶梯）初始权重 SHA 相同（开关不改初始化）；任何一项不过，这一对不出，原因写进 problems。读法和根内比较同一规则
+（|差| < 2.0 点“分不出”），只作描述。这条臂要回答的是 12×12（留出）和滚动上的优势有多少来自“见过 8×8”，12×12 不进主分数，
+按网格拆开的配对差看 summarize_v7（--baseline-results）。
+
 输出 <目录>/ladder_score.json 和 LADDER_SCORE.md。退出码 0（汇总不挡后面的命令）；问题数打印在最后一行。
 """
 import argparse
@@ -94,6 +104,12 @@ ROLLOUT_DEFINITION = ("parallel measure, not the main score: same windows W and 
                       "the controls split at T/2, which only a token model such as TF sees); descriptive only")
 RESUME = re.compile(r"-resume\d+$")
 DATA_SUFFIX = re.compile(r"-n(\d+)$")
+# MRES：多分辨率对照臂的结果根 = 同档阶梯的根接 -mr1（summarize_small_validation.variant_label）；跨根配对（前项, 后项），各是 (条件, 根)
+ARM_SUFFIX = re.compile(r"-mr(\d+)$")
+ARM_COMPARISONS = ((("po_jepa_full", "base"), ("matched_transformer", "arm")),
+                   (("po_jepa_full", "base"), ("po_jepa_no_consistency", "arm")),
+                   (("matched_transformer", "arm"), ("matched_transformer", "base")),
+                   (("po_jepa_no_consistency", "arm"), ("po_jepa_no_consistency", "base")))
 
 
 def _fmean(xs):
@@ -274,7 +290,7 @@ def main_row_problems(j) -> list:
     return sv.row_problems(view)
 
 
-def split_pair_problems(a, b) -> list:
+def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True) -> list:
     """单项消融 a 和 po_jepa_full b 能不能配对出胜负（SPLIT-fix1，Codex SPLIT1 P2）。空表示能。
     训练可比：两边都有预登记摘要，且 summarize_v7.compatibility 判 same_registration 或 compatible（跨版本只许源码摘要、
     交付清单摘要不同；另核冻结缓存身份、评测查询列表、完整窗口集合、逐窗口历史 manifest）；
@@ -284,9 +300,11 @@ def split_pair_problems(a, b) -> list:
     if any(not j["report"].get("registration_sha256") for j in (a, b)):
         out.append("缺预登记摘要 registration_sha256，训练可比性核不了")
     else:
-        compat = v7.compatibility(a, b)
+        compat = v7.compatibility(a, b, allowed_variant_keys)
         if compat["status"] not in v7.COMPARABLE:
             out.append(f"训练不可比（summarize_v7.compatibility 判 {compat['status']}：{'；'.join(compat['reasons'])}）")
+    if not check_init:      # MRES 跨根配对里不同条件的一对（full − 臂）：初值本来就不同，只核训练可比
+        return out
     ia, ib = (j["report"].get("initial_model_sha256") for j in (a, b))
     if not ia or not ib:
         out.append("缺初值摘要 initial_model_sha256，初值核不了")
@@ -432,8 +450,9 @@ def summarize(roots) -> dict:
     # 另核：同一场景不同结果根的 identity 逐窗口相等（只报）
     checks = []
     by_scene = {}
-    for res in results:
-        for scene, ref in (res.pop("_identity", None) or {}).items():
+    identities = [(res, res.pop("_identity", None) or {}) for res in results]   # MRES：跨根配对也要用，先取出来
+    for res, refs in identities:
+        for scene, ref in refs.items():
             if ref:
                 by_scene.setdefault(scene, []).append((res["label"], ref["folder"]))
     for scene, refs in by_scene.items():
@@ -447,9 +466,66 @@ def summarize(roots) -> dict:
             if differ:
                 problems.append(f"{scene}：{refs[0][0]} 和 {label} 的 identity 有 {len(differ)} 个主分数窗口不同（窗口集合或距离）"
                                 "（identity 不依赖档位，应逐窗口相同；查特征和评测代码）")
-    return dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
-                score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
-                problems=problems, missing=missing, rollout_definition=ROLLOUT_DEFINITION, rollout_problems=roll_problems)
+    out = dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
+               score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
+               problems=problems, missing=missing, rollout_definition=ROLLOUT_DEFINITION, rollout_problems=roll_problems)
+    if any(ARM_SUFFIX.search(res["label"]) for res in results):   # MRES：只在有 -mr1 根时出这个键（阶梯原来的输出逐键不变）
+        out["arm_comparisons"] = arm_comparisons(identities, problems)
+    return out
+
+
+def arm_comparisons(identities, problems) -> list:
+    """MRES：-mr1 根和同档阶梯根之间的配对（ARM_COMPARISONS）。identities = [(结果根的汇总, {场景: identity 的 folder/seed})]。"""
+    by_label = {res["label"]: (res, refs) for res, refs in identities}
+    out = []
+    for res, refs in identities:
+        match = ARM_SUFFIX.search(res["label"])
+        if not match:
+            continue
+        base_label = res["label"][:match.start()]
+        if base_label not in by_label:
+            problems.append(f"{res['label']}：多分辨率对照臂找不到同档阶梯的结果根 {base_label}（两个根要一起用 --results 给），不出跨根配对")
+            continue
+        base, base_refs = by_label[base_label]
+        for scene in sorted(set(res["scenes"]) & set(base["scenes"])):
+            if not refs.get(scene) or not base_refs.get(scene):
+                continue      # 没有 identity 的场景已在 problems 里
+            differ = identity_agree(load(refs[scene]["folder"])[0], load(base_refs[scene]["folder"])[0])
+            if differ:
+                problems.append(f"{res['label']}/{scene}：和 {base_label} 的 identity 有 {len(differ)} 个主分数窗口不同，不出跨根配对")
+                continue
+            arm_cells, base_cells = res["scenes"][scene]["cells"], base["scenes"][scene]["cells"]
+            for seed in sorted(set(arm_cells) & set(base_cells), key=int):
+                cells = dict(arm=arm_cells[seed], base=base_cells[seed])
+                for (ca, ra), (cb, rb) in ARM_COMPARISONS:
+                    name = lambda c, r: c+res["label"][match.start():] if r == "arm" else c
+                    if ca not in cells[ra] or cb not in cells[rb]:
+                        arm_side = (ca, ra) if ra == "arm" else (cb, rb)
+                        if arm_side[0] in cells["arm"]:     # 臂有、对面没有：报缺，不悄悄少一对（例如 3m 阶梯没有无一致性对照）
+                            gone = [name(c, r) for c, r in ((ca, ra), (cb, rb)) if c not in cells[r]]
+                            problems.append(f"{res['label']}/{scene}/seed{seed}：缺 {'、'.join(gone)}，{name(ca, ra)} − {name(cb, rb)} 不出")
+                        continue
+                    x, y = cells[ra][ca], cells[rb][cb]
+                    # Codex MRES1 P2-2：和 SPLIT 同一套核对：训练预登记只许 multires_jepa 这一个变体键不同（另核冻结缓存、
+                    # 查询列表、窗口集合和逐窗口 manifest）；同一条件另要两边初值摘要都有且相同
+                    bad = split_pair_problems(load(Path(x["folder"]))[0], load(Path(y["folder"]))[0],
+                                              allowed_variant_keys=("multires_jepa",), check_init=ca == cb)
+                    if bad:
+                        problems.append(f"{res['label']}/{scene}/seed{seed}：{name(ca, ra)} − {name(cb, rb)} 不出差值和胜负"
+                                        f"（两条的单模型分数照出）：{'；'.join(bad)}")
+                        continue
+                    d = x["score"]-y["score"]
+                    rec = dict(scene=scene, seed=int(seed), base_root=base_label, arm_root=res["label"], a=name(ca, ra), b=name(cb, rb),
+                               difference=d, call=call(d, name(ca, ra), name(cb, rb)),
+                               difference_by_duration={t: 100*(x["gain_by_duration"][t]["gain"]-y["gain_by_duration"][t]["gain"])
+                                                       for t in x["gain_by_duration"]})
+                    if "rollout_score" in x and "rollout_score" in y:
+                        rd = x["rollout_score"]-y["rollout_score"]
+                        rec.update(rollout_difference=rd, rollout_call=call(rd, name(ca, ra), name(cb, rb)), rollout_difference_by_duration={
+                            t: 100*(x["rollout_gain_by_duration"][t]["gain"]-y["rollout_gain_by_duration"][t]["gain"])
+                            for t in x["rollout_gain_by_duration"]})
+                    out.append(rec)
+    return out
 
 
 def _f(x, digits=2):
@@ -511,6 +587,18 @@ def markdown(summary) -> str:
         for x in summary["identity_checks"]:
             same = "是" if x["equal"] else f"否（{x['differing_windows']} 个窗口不同）"
             lines.append(f"| {x['scene']} | {x['a']} | {x['b']} | {same} |")
+        lines.append("")
+    arms = summary.get("arm_comparisons")
+    if arms:
+        lines += ["## 多分辨率对照臂的跨根配对（MRES，只作描述）", "",
+                  "前后项后面带 -mr1 的取自多分辨率对照臂的结果根（TF、无一致性对照加 8×8 池化真值监督），不带的取自同档阶梯的结果根；"
+                  "两根的 identity 逐窗口相同。12×12（留出网格）的拆开配对看 summarize_v7 --baseline-results。", "",
+                  "| 场景 | 种子 | 比较 | 主分数差（点） | T=1 | T=2 | T=4 | T=8 | 读法 | 滚动分数差（点） | 读法 |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for x in arms:
+            lines.append(f"| {x['scene']} | {x['seed']} | {x['a']} − {x['b']} | {_f(x['difference'])} | "
+                         + " | ".join(_f(x['difference_by_duration'][f'{t:g}']) for t in SCORE_TIMES)
+                         + f" | {x['call']} | {_f(x.get('rollout_difference'))} | {x.get('rollout_call', '—')} |")
         lines.append("")
     if summary["missing"]:
         lines += ["## 还没完成的任务（不进分数）", ""] + [f"- {m['root']}/{m['scene']}/seed{m['seed']}/{m['condition']}：{m['reason']}"

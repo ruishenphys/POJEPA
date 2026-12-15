@@ -230,6 +230,15 @@ STRUCTURE_ENV = "PO_JEPA_STRUCTURE"
 STRUCTURES = ("be", "lf", "lf-drive")
 STRUCTURE_LIFTED_FLOW = {"lf": "on", "lf-drive": "drive"}     # 环境变量取值 → DynamicsConfig.lifted_flow
 STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂。po_jepa_full 的空间一致性每步都在 8×8 上跑粗支
+# （同一个 16→8 平均池化 R），TF 和无一致性对照从没见过 8×8；这条臂给它们加 μ·L_JEPA(Φ(RZ), RZ*)（池化真值监督，Jerry 2026-12-13
+# 02:03 UTC 卡上定；μ = 1 不标定），用来分开“一致性本身”和“训练时见过两种分辨率”。默认 0 时变体 dict 里没有这个键，job.json、预登记、
+# 标定文件名、检查点、数值都和以前逐位相同。只改目标式（多一次粗网格前向），λ、σ_z 沿用同档阶梯的标定（不进标定文件名；两个条件的
+# λ 本来就是 0）；结果目录、汇总分组接 -mr1 / ~mr1。只接规模档位，只给 matched_transformer、po_jepa_no_consistency（run 另收不训练的
+# identity，主分数要它和同根的训练变体一致）；标定类命令拒绝。
+MULTIRES_ENV = "PO_JEPA_MULTIRES_JEPA"
+MULTIRES_VALUES = ("0", "1")
+MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -391,11 +400,28 @@ def v7_variant() -> dict:
             raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
                              "or the response state of the current structure)")
         variant["structure"] = structure
+    # MRES：多分辨率对照臂，只在不是 0 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
+    multires = os.environ.get(MULTIRES_ENV, "0")
+    if multires not in MULTIRES_VALUES:
+        raise ValueError(f"{MULTIRES_ENV} must be one of {MULTIRES_VALUES}")
+    if multires != "0":
+        if scale == "base":
+            raise ValueError(f"{MULTIRES_ENV}={multires} is configured only for the scale tiers ({SCALE_ENV} one of {SCALES[1:]})")
+        if structure != "be":
+            raise ValueError(f"{MULTIRES_ENV}={multires} is configured only for the current structure ({STRUCTURE_ENV}=be): "
+                             "the arm is paired with the tier's ladder, which runs that structure")
+        # Codex MRES1：臂和阶梯只许差 μ 这一个因素；CNORM 的均衡分母、补空间特征值 unit 会改协议或前向，同开就不是“只加多分辨率监督”
+        clashes = [name for name, on in ((CONSISTENCY_NORMALIZATION_ENV, normalization != "lemma"),
+                                         (COMPLEMENT_EIGENVALUE_ENV, perp != "mean")) if on]
+        if clashes:
+            raise ValueError(f"{MULTIRES_ENV}={multires} does not combine with {', '.join(clashes)} (the arm differs from the tier's "
+                             "ladder only by the multi-resolution term)")
+        variant["multires_jepa"] = multires
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV} "
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV} "
                          "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
@@ -542,6 +568,19 @@ def require_lr_divisor_allowed(condition: str | None, what: str = "") -> None:
         raise ValueError(f"学习率除数（{LR_DIVISOR_ENV}={variant['lr_divisor']}）下不能用于{target}：只用于 "
                          f"{', '.join(LR_DIVISOR_CONDITIONS)}（run 另收 identity）；标定、补跑标定和同步数对照都不收（读同档阶梯不除时的标定）")
 
+def multires_suffix(variant: dict) -> str:
+    """MRES：多分辨率对照臂的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~mr1，默认为空。"""
+    return f"~mr{variant['multires_jepa']}" if variant.get("multires_jepa", "0") != "0" else ""
+
+def require_multires_allowed(condition: str | None, what: str = "") -> None:
+    """MRES：多分辨率对照臂打开时只有 MULTIRES_CONDITIONS 能建模型（另放行不训练的 identity）；condition=None（标定类命令）一律拒绝：
+    μ 不标定，λ、σ_z 读同档阶梯不开它时的标定，标定文件名又不带它。"""
+    variant = v7_variant()
+    if "multires_jepa" in variant and condition not in (*MULTIRES_CONDITIONS, *SCALE_REFERENCE_CONDITIONS):
+        target = f"条件 {condition}" if condition else (what or "这个命令")
+        raise ValueError(f"多分辨率对照臂（{MULTIRES_ENV}={variant['multires_jepa']}）下不能用于{target}：只用于 "
+                         f"{', '.join(MULTIRES_CONDITIONS)}（run 另收 identity）；标定、补跑标定和同步数对照都不收（读同档阶梯的标定）")
+
 def scale_suffix(variant: dict) -> str:
     """SCALE：规模档位的后缀（标定文件名、汇总分组同一写法）：~s1m、~s3m、~s10m、~s30m，默认 base 为空。"""
     scale = variant.get("scale", "base")
@@ -630,6 +669,7 @@ def require_variant_allowed(condition: str, what: str = "") -> None:
     require_action_response_allowed(condition, what)
     require_lr_divisor_allowed(condition, what)
     require_consistency_switches_allowed(condition, what)
+    require_multires_allowed(condition, what)
 
 def condition_allowed(condition: str) -> bool:
     """MS：当前变体下能不能建这个条件（require_variant_allowed 不报错）。补跑标定、check-addon 用它挑当前变体能建的补跑条件，
@@ -739,6 +779,9 @@ def load_protocol() -> dict:
                                                 model=dict(coarse_code_file=_root_relative(coarse_code_path()))))
             if "painter_consistency" in variant:
                 merged = _merge_v4(merged, dict(loss=dict(painter_consistency=variant["painter_consistency"])))
+            if "multires_jepa" in variant:
+                # MRES：只加损失的这一个键（默认协议里没有，LossConfig 默认 0）
+                merged = _merge_v4(merged, dict(loss=dict(multires_weight=float(variant["multires_jepa"]))))
             if "action_budget" in variant:
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(action_path_budget=float(variant["action_budget"])))))
             if "dynamics_width" in variant:
