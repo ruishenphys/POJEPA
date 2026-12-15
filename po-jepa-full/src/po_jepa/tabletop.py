@@ -90,12 +90,16 @@ N_TRAIN = (2, 3)
 # object size relative to the coarse grid: at the table centre the camera maps 1 m to about 220 px horizontally, so a
 # 32-px coarse cell of the 256-px frame (8x8 grid) is about 0.145 m. Horizontal half extent (box half side, cylinder or
 # sphere radius) per class: small = full width 8-13 px (< 1/2 cell), cell = 29-35 px (about one cell), large = 48-62 px.
+# A small box is bounded by its footprint circle instead (half sides drawn from the class range / sqrt 2, so its width
+# stays below half a cell at every yaw; Codex TT1 F5); cell and large boxes keep the half-side rule (a rotated cell box
+# is up to about 1.6 cells wide).
 SIZE_CLASS_NAMES = ("small", "cell", "large")
 SIZE_CLASSES = {"small": (.018, .03), "cell": (.065, .08), "large": (.11, .14)}
 HEIGHT_CLASSES = {"small": (.018, .03), "cell": (.04, .07), "large": (.05, .08)}
 MAX_LARGE = 2
 CELL_PAIR_PROB = .25                 # share of trajectories (without stack) whose objects 0, 1 are small and touching
-CELL_PAIR_GAP = .0005                # m between their faces at the start
+CELL_PAIR_GAP = .0005                # m between their surfaces at the start
+STACK_OFFSET = .01                   # m, the top of a stack is off the bottom's centre by up to this per axis
 N_OOD = 4
 
 ENTITY_EXTRA = ("pusher", "table", "floor", "rim")    # entity ids n..n+3 after the n objects
@@ -104,6 +108,7 @@ STREAM_LAYOUT = 0
 STREAM_ACTIONS = 1
 STREAM_PHYSICS = 13
 STREAM_APPEARANCE = 14
+STREAM_EXTRA = 15                    # ood_count: layout of the objects added to the paired train scene
 
 PUSHER_RGBA = (.92, .92, .92, 1.)
 SPRING_RGBA = (.85, .72, .30, 1.)
@@ -203,16 +208,22 @@ class Env:
     spring_rest: float = 0.          # rest length = initial centre distance
     tilt: float = 0.                 # rad
     tilt_azimuth: float = 0.         # rad, direction (in the table plane) gravity pulls towards
-    stack: tuple = ()                # (bottom, top) = (n-2, n-1) when stack is on
+    stack: tuple = ()                # (bottom, top) = (m-2, m-1), m = n_paired, when stack is on
     colors: tuple = ()               # per-object rgba
     table_texture: str = "plain"     # plain | checker | grid
     table_rgb: tuple = ((.35, .33, .30), (.30, .28, .26))
     size_classes: tuple = ()         # per object: small | cell | large (horizontal size relative to a 32-px coarse cell)
     cell_pair: bool = False          # objects 0 and 1 are small and start touching
+    n_paired: int = 0                # objects shared with the train scene of the same id (0: all); ood_count adds the rest
 
     @property
     def n(self) -> int:
         return len(self.objects)
+
+    @property
+    def m(self) -> int:
+        """objects 0..m-1 are those of the train scene of the same trajectory id (all of them outside ood_count)."""
+        return self.n_paired or self.n
 
     def has(self, switch: str) -> bool:
         return switch in self.switches
@@ -240,10 +251,30 @@ def _size(shape, cls, r):
     lo, hi = SIZE_CLASSES[cls]; hlo, hhi = HEIGHT_CLASSES[cls]
     a, b, h = (lo+(hi-lo)*r[0], lo+(hi-lo)*r[1], hlo+(hhi-hlo)*r[2])
     if shape == "box":
+        if cls == "small":
+            a, b = a/math.sqrt(2.), b/math.sqrt(2.)       # footprint circle within the class range (Codex TT1 F5)
         return (float(a), float(b), float(h))
     if shape == "cylinder":
         return (float(a), float(h))
     return (float(a),)
+
+
+def _pair_distance(shape0, size0, shape1, size1, gap) -> float:
+    """horizontal centre distance at which two objects resting on the table, sharing their yaw and lined up along their
+    common x axis, have a surface gap `gap` (Codex TT1 F6). Half extent along that axis: box size[0], else the radius.
+    Two spheres: their centres differ in height. A sphere next to a box or cylinder (vertical sides from the table up):
+    the side face if the sphere centre is not above the other's top, else the top edge."""
+    e = [s[0] for s in (size0, size1)]
+    top = [2*s[2] if sh == "box" else (2*s[1] if sh == "cylinder" else 2*s[0]) for sh, s in ((shape0, size0), (shape1, size1))]
+    if shape0 == "sphere" and shape1 == "sphere":
+        return math.sqrt((e[0]+e[1]+gap)**2-(e[0]-e[1])**2)
+    for i in (0, 1):
+        if (shape0, shape1)[i] == "sphere" and (shape0, shape1)[1-i] != "sphere":
+            r, ej, tj = e[i], e[1-i], top[1-i]
+            if r <= tj:
+                return r+ej+gap
+            return ej+math.sqrt((r+gap)**2-(r-tj)**2)
+    return e[0]+e[1]+gap
 
 
 def _pusher_clear(p, pos, foot) -> bool:
@@ -254,23 +285,26 @@ def _pusher_clear(p, pos, foot) -> bool:
 def sample_env(trajectory_id: int, family: str = "train") -> Env:
     """the environment of one trajectory. Stream 13: switches, n, shapes, sizes, masses, friction, rolling, restitution,
     spring stiffness, tilt. Stream 0: layout and initial velocities. Stream 14: appearance. The draw order inside each
-    stream is fixed and does not depend on the family except where the family sets the value (n, mass, mu, combo)."""
+    stream is fixed and does not depend on the family except where the family sets the value (n, mass, mu, combo).
+    ood_count (Codex TT1 F1): objects 0..m-1 (m = the train n of this id), their layout, the pusher, the initial
+    velocities and the actions are those of the train scene of the same id; the added objects m..3 are drawn from the
+    same per-object arrays and placed on stream 15 clear of everything else."""
     combos = allowed_combos(family)
     g = rng(trajectory_id, STREAM_PHYSICS)
     combo = combos[int(g.integers(len(combos)))]
     n_draw = int(g.integers(N_TRAIN[0], N_TRAIN[1]+1))
-    n = N_OOD if family == "ood_count" else n_draw
-    if "spring" in combo and "stack" in combo:
-        n = max(n, 3)                                      # spring (0,1) and stack (n-2,n-1) must not be the same pair
+    m = max(n_draw, 3) if ("spring" in combo and "stack" in combo) else n_draw
+    # spring (0,1) and stack (m-2,m-1) must not be the same pair; m objects are shared with the train scene of this id
+    n = N_OOD if family == "ood_count" else m
     shapes = [SHAPES[int(i)] for i in g.integers(len(SHAPES), size=N_OOD)][:n]
     if "stack" in combo:
-        shapes[n-2] = "box"                                # the bottom of a stack needs a flat top
+        shapes[m-2] = "box"                                # the bottom of a stack needs a flat top
     classes = [SIZE_CLASS_NAMES[int(i)] for i in g.integers(len(SIZE_CLASS_NAMES), size=N_OOD)][:n]
     for i in [i for i, c in enumerate(classes) if c == "large"][MAX_LARGE:]:
         classes[i] = "cell"                                # at most MAX_LARGE large objects fit the layout square
     size_r = g.random((N_OOD, 3))
     ratios = np.exp(g.uniform(0., math.log(MASS_RATIO_TRAIN[1]/MASS_RATIO_TRAIN[0]), N_OOD))[:n]*MASS_RATIO_TRAIN[0]
-    heavy = int(g.integers(n))
+    heavy = int(g.integers(m))
     if family == "ood_mass":
         ratios[heavy] = MASS_RATIO_OOD
     mu_train = g.uniform(*MU_TRAIN, N_OOD)[:n]
@@ -285,16 +319,21 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     if cell_pair:
         classes[0] = classes[1] = "small"                  # two small objects start touching (inside one coarse cell)
     if "stack" in combo:
-        for i in (n-2, n-1):                               # a stack of large objects leaves the top of the frame
+        for i in (m-2, m-1):                               # a stack of large objects leaves the top of the frame
             if classes[i] == "large":
                 classes[i] = "cell"
     sizes = [_size(shapes[i], classes[i], size_r[i]) for i in range(n)]
 
     # layout (stream 0)
     gl = rng(trajectory_id, STREAM_LAYOUT)
-    stack = (n-2, n-1) if "stack" in combo else ()
+    stack = (m-2, m-1) if "stack" in combo else ()
     foot = [math.hypot(s[0], s[1]) if sh == "box" else s[0] for sh, s in zip(shapes, sizes)]
     hh = [s[2] if sh == "box" else (s[1] if sh == "cylinder" else s[0]) for sh, s in zip(shapes, sizes)]
+    # layout spacing: a stack bottom reserves room for its top too (the top may overhang it, by up to STACK_OFFSET*sqrt 2
+    # off centre; Codex TT1 F3)
+    lay = list(foot)
+    if stack:
+        lay[stack[0]] = max(foot[stack[0]], foot[stack[1]]+STACK_OFFSET*math.sqrt(2.))
     pos = [None]*n
     yaw = gl.uniform(0., 2*math.pi, N_OOD)[:n]
     pair_dir = gl.uniform(0., 2*math.pi)
@@ -303,17 +342,17 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     # free objects are placed largest first (a greedy random layout otherwise strands a second large object); object 1
     # of a cell pair moves with object 0 (touching along their common x axis, CELL_PAIR_GAP apart); a stack top sits on
     # its bottom
-    free = [i for i in range(n) if not (cell_pair and i == 1) and not (stack and i == stack[1])]
-    for i in sorted(free, key=lambda i: -foot[i]):
+    free = [i for i in range(m) if not (cell_pair and i == 1) and not (stack and i == stack[1])]
+    for i in sorted(free, key=lambda i: -lay[i]):
         for _ in range(LAYOUT_TRIES):
             xy = gl.uniform(-SUPPORT_LAYOUT, SUPPORT_LAYOUT, 2)
             cand = {i: (float(xy[0]), float(xy[1]), hh[i])}
             if cell_pair and i == 0:
-                d = sizes[0][0]+sizes[1][0]+CELL_PAIR_GAP
+                d = _pair_distance(shapes[0], sizes[0], shapes[1], sizes[1], CELL_PAIR_GAP)
                 sign = 1. if math.cos(pair_dir) >= 0 else -1.
                 cand[1] = (cand[0][0]+sign*d*math.cos(yaw[0]), cand[0][1]+sign*d*math.sin(yaw[0]), hh[1])
             if all(max(abs(c[0]), abs(c[1])) <= SUPPORT_LAYOUT+.05 and
-                   all(pos[j] is None or math.hypot(c[0]-pos[j][0], c[1]-pos[j][1]) > foot[k]+foot[j]+.02
+                   all(pos[j] is None or math.hypot(c[0]-pos[j][0], c[1]-pos[j][1]) > lay[k]+lay[j]+.02
                        for j in range(n)) for k, c in cand.items()):
                 break
         else:
@@ -322,16 +361,16 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
             pos[k] = c
     if stack:
         b, t = stack
-        off = gl.uniform(-.01, .01, 2)
+        off = gl.uniform(-STACK_OFFSET, STACK_OFFSET, 2)
         pos[t] = (pos[b][0]+off[0], pos[b][1]+off[1], 2*hh[b]+hh[t])
-    order = [int(i) for i in gl.permutation(N_OOD) if i < n]   # the pusher starts close to one object (contact-rich
+    order = [int(i) for i in gl.permutation(N_OOD) if i < m]   # the pusher starts close to one object (contact-rich
     p = None                                                    # data); next object if no clear spot, then anywhere
     for target in order:
         for _ in range(500):
             ang = gl.uniform(0., 2*math.pi); gap = gl.uniform(*PUSHER_GAP_RANGE)
             r = foot[target]+PUSHER_RADIUS+gap
             q = np.array([pos[target][0]+r*math.cos(ang), pos[target][1]+r*math.sin(ang)])
-            if _pusher_clear(q, pos, foot):
+            if _pusher_clear(q, pos[:m], foot[:m]):
                 p = q
                 break
         if p is not None:
@@ -339,7 +378,7 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     else:
         for _ in range(LAYOUT_TRIES):
             q = gl.uniform(-PUSHER_LAYOUT, PUSHER_LAYOUT, 2)
-            if _pusher_clear(q, pos, foot):
+            if _pusher_clear(q, pos[:m], foot[:m]):
                 p = q
                 break
         else:
@@ -349,6 +388,18 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     heading = gl.uniform(0., 2*math.pi, N_OOD)[:n]
     vel = [(0., 0.) if (not moving[i] or (stack and i in stack) or (cell_pair and i < 2)) else
            (float(speed[i]*math.cos(heading[i])), float(speed[i]*math.sin(heading[i]))) for i in range(n)]
+    if n > m:                                              # ood_count: the added objects, clear of objects and pusher
+        ge = rng(trajectory_id, STREAM_EXTRA)
+        for i in sorted(range(m, n), key=lambda i: -lay[i]):
+            for _ in range(LAYOUT_TRIES):
+                xy = ge.uniform(-SUPPORT_LAYOUT, SUPPORT_LAYOUT, 2)
+                if (all(pos[j] is None or math.hypot(xy[0]-pos[j][0], xy[1]-pos[j][1]) > lay[i]+lay[j]+.02
+                        for j in range(n) if not (stack and j == stack[1])) and
+                        math.hypot(xy[0]-p[0], xy[1]-p[1]) > foot[i]+PUSHER_RADIUS+.02):
+                    pos[i] = (float(xy[0]), float(xy[1]), hh[i])
+                    break
+            else:
+                raise RuntimeError(f"tabletop layout of the added objects failed (trajectory {trajectory_id})")
 
     # appearance (stream 14)
     ga = rng(trajectory_id, STREAM_APPEARANCE)
@@ -365,12 +416,12 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
                         float(roll[i]), float(rest[i]), tuple(float(x) for x in pos[i]), float(yaw[i]), vel[i])
                     for i in range(n))
     spring = "spring" in combo
-    rest_len = math.hypot(pos[0][0]-pos[1][0], pos[0][1]-pos[1][1]) if spring else 0.
+    rest_len = math.dist(pos[0], pos[1]) if spring else 0.     # 3-D centre distance (Codex TT1 F2)
     return Env(family, combo, objects, (float(p[0]), float(p[1])),
                spring_k=spring_k if spring else 0., spring_rest=rest_len,
                tilt=tilt if "tilt" in combo else 0., tilt_azimuth=azimuth if "tilt" in combo else 0.,
                stack=stack, colors=colors, table_texture=texture, table_rgb=(base, second),
-               size_classes=tuple(classes), cell_pair=cell_pair)
+               size_classes=tuple(classes), cell_pair=cell_pair, n_paired=m if n > m else 0)
 
 
 def _hsv(h, s, v):
@@ -522,6 +573,18 @@ class Scene:
         self.mj.mj_forward(self.model, d)
 
 
+def _check_sane(scene: Scene, d, t_expected: float, where: str):
+    """a bad step makes MuJoCo reset the data (mj_resetData) and count a warning, leaving a finite but discontinuous
+    state; a finite qpos alone does not catch it (Codex TT1 F7). Fail on any bad-state warning, a non-finite state or a
+    clock that is not where the step count puts it."""
+    mj = scene.mj
+    bad = [w for w in ("mjWARN_BADQPOS", "mjWARN_BADQVEL", "mjWARN_BADQACC")
+           if d.warning[int(getattr(mj.mjtWarning, w))].number > 0]
+    if bad or not (np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all()) or abs(d.time-t_expected) > DT/2:
+        raise FloatingPointError(f"tabletop simulation became invalid {where} (warnings {bad}, time {d.time:.6f} != "
+                                 f"{t_expected:.6f})")
+
+
 def initial_state(scene: Scene) -> np.ndarray:
     """full integration state at t = -1: objects placed, pusher at its start, settle SETTLE_SECONDS under vertical gravity
     with the pusher held, then velocities zeroed, tilted gravity restored and the initial planar velocities set; the clock
@@ -531,9 +594,11 @@ def initial_state(scene: Scene) -> np.ndarray:
     d.qpos[scene.pusher_q] = env.pusher
     g_tilted = m.opt.gravity.copy()
     m.opt.gravity[:] = (0., 0., -GRAVITY)
-    for _ in range(int(round(SETTLE_SECONDS/DT))):
+    settle = int(round(SETTLE_SECONDS/DT))
+    for _ in range(settle):
         d.ctrl[:] = 0.
         mj.mj_step(m, d)
+    _check_sane(scene, d, settle*DT, "while settling")
     m.opt.gravity[:] = g_tilted
     d.qvel[:] = 0.
     d.qacc_warmstart[:] = 0.
@@ -604,6 +669,7 @@ def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *,
     scene.set_state(d, state)
     n = env.n; E = n+len(ENTITY_EXTRA)
     states = [scene.get_state(d)]
+    t0 = d.time
     scratch = scene.data()                          # frame records are read from a fresh forward pass of the state:
     frames = [_frame_record(scene, d)] if record else []    # after mj_step, xpos etc. still belong to the step start
     impulse = np.zeros((ticks, E, E, 3))            # impulse[k, a, b] = impulse on entity a from entity b during tick
@@ -651,8 +717,7 @@ def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *,
                 e = (p1-p0)/max(np.linalg.norm(p1-p0), 1e-12)
                 spring_imp[k, 0] += -tf*e*DT                 # tension (tf < 0) pulls 0 towards 1
                 spring_imp[k, 1] += tf*e*DT
-        if not np.isfinite(d.qpos).all():
-            raise FloatingPointError(f"tabletop state became non-finite at tick {tick}")
+        _check_sane(scene, d, t0+(k+1)*SUBSTEPS*DT, f"at tick {tick}")
         states.append(scene.get_state(d))
         if record:
             scene.set_state(scratch, states[-1])
@@ -684,7 +749,7 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
         length = int(g.choice([1, 4, 8]))
         zero = g.random() < .2
         seek = g.random() < SEEK_PROB
-        j = int(g.integers(env.n))
+        j = int(g.integers(env.m))                   # ood_count: the actions of the paired train scene
         rand = g.uniform(-.5, .5, 2)
         end = min(tick+length, TICKS)
         if zero:

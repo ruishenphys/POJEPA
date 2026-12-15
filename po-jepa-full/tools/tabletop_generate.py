@@ -20,7 +20,8 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows and macOS use the default backend (Codex TT1 F4)
 import numpy as np  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]

@@ -11,7 +11,8 @@ import sys
 import numpy as np
 import pytest
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows and macOS use the default backend (Codex TT1 F4)
 mujoco = pytest.importorskip("mujoco")
 
 from po_jepa import tabletop as tt  # noqa: E402
@@ -224,30 +225,56 @@ def test_family_factors(envs):
                 assert e.tilt == 0 and np.allclose(e.gravity(), [0, 0, -9.81])
             if "stack" in e.switches:
                 b, t = e.stack
-                assert (b, t) == (e.n-2, e.n-1) and e.objects[b].shape == "box"
+                assert (b, t) == (e.m-2, e.m-1) and e.objects[b].shape == "box"
                 assert e.objects[t].pos[2] == pytest.approx(2*e.objects[b].half_height+e.objects[t].half_height)
             if "spring" in e.switches:
                 assert 3 <= e.spring_k <= 12
                 p0, p1 = e.objects[0].pos, e.objects[1].pos
-                assert e.spring_rest == pytest.approx(math.hypot(p0[0]-p1[0], p0[1]-p1[1]))
+                assert e.spring_rest == pytest.approx(math.sqrt(sum((a-b)**2 for a, b in zip(p0, p1))))   # 3-D
     seen = {e.switches for e in envs["train"]}
     assert seen == set(tt.allowed_combos("train"))
 
 
 def test_single_factor_shift_keeps_the_rest_of_the_environment(envs):
-    """ood_mass and ood_friction change only masses / friction of the same trajectory id."""
-    for i in range(30):
+    """ood_mass and ood_friction change only masses / friction of the same trajectory id: every other field of the
+    environment and the actions are equal (Codex TT1: compare whole environments, not a few fields)."""
+    for i in range(60):
         a, b, c = envs["train"][i], envs["ood_mass"][i], envs["ood_friction"][i]
+        massless = lambda e: dataclasses.replace(e, family="", objects=tuple(dataclasses.replace(o, mass=0.) for o in e.objects))
+        frictionless = lambda e: dataclasses.replace(e, family="", objects=tuple(dataclasses.replace(o, mu=0.) for o in e.objects))
+        assert massless(b) == massless(a) and frictionless(c) == frictionless(a)
+        assert sum(x.mass != y.mass for x, y in zip(a.objects, b.objects)) == 1
+        assert max(o.mass for o in b.objects) == pytest.approx(4*.2)
+        assert all(.02 <= o.mu <= .06 for o in c.objects)
         for x in (b, c):
-            assert x.switches == a.switches and x.n == a.n and x.pusher == a.pusher and x.colors == a.colors
-            assert [o.pos for o in x.objects] == [o.pos for o in a.objects]
-        assert [o.mu for o in b.objects] == [o.mu for o in a.objects]
-        assert [o.mass for o in c.objects] == [o.mass for o in a.objects]
+            assert np.array_equal(tt.default_actions(i, x), tt.default_actions(i, a))
+
+
+def test_count_family_adds_objects_to_the_paired_train_scene(envs):
+    """ood_count (Codex TT1 F1): objects 0..m-1 (m = the train n of the id), the pusher, spring, stack, tilt, colours of
+    the shared objects and the actions equal those of the train scene of the same id; only objects are added."""
+    added = 0
+    for i in range(150):
+        a, b = envs["train"][i], envs["ood_count"][i]
+        assert b.n == 4 and b.m == a.n == a.m and a.n_paired == 0
+        assert b.objects[:a.n] == a.objects and b.size_classes[:a.n] == a.size_classes and b.colors[:a.n] == a.colors
+        same = dataclasses.replace(b, family="", objects=b.objects[:a.n], size_classes=b.size_classes[:a.n],
+                                   colors=b.colors[:a.n], n_paired=0)
+        assert same == dataclasses.replace(a, family="")
+        assert np.array_equal(tt.default_actions(i, b), tt.default_actions(i, a))
+        added += b.n-a.n
+    assert added > 150
 
 
 def test_layout_is_non_overlapping_and_on_the_table(envs):
     for es in envs.values():
         for e in es:
+            if e.stack:                                      # a stack top clears every object but its bottom (F3)
+                b, t = e.stack
+                for j in range(e.n):
+                    if j not in e.stack:
+                        p, q = e.objects[t], e.objects[j]
+                        assert math.hypot(p.pos[0]-q.pos[0], p.pos[1]-q.pos[1]) > p.footprint+q.footprint+.02
             pair = {0, 1} if e.cell_pair else set()
             placed = [i for i in range(e.n) if not (e.stack and i == e.stack[1])]
             for i in placed:
@@ -273,25 +300,35 @@ def test_size_classes_and_cell_pair(envs):
                 assert "large" not in [e.size_classes[i] for i in e.stack]
             for o, c in zip(e.objects, e.size_classes):
                 lo, hi = ranges[c]
-                horiz = o.size[:2] if o.shape == "box" else o.size[:1]
-                assert all(lo <= x <= hi for x in horiz)
+                if o.shape == "box" and c == "small":        # footprint circle in the range: narrow at every yaw (F5)
+                    assert lo <= o.footprint <= hi and all(lo/math.sqrt(2) <= x <= hi/math.sqrt(2) for x in o.size[:2])
+                else:
+                    horiz = o.size[:2] if o.shape == "box" else o.size[:1]
+                    assert all(lo <= x <= hi for x in horiz)
                 seen.add(c)
             if e.cell_pair:
                 pairs += 1
                 a, b = e.objects[0], e.objects[1]
                 assert e.size_classes[:2] == ("small", "small") and a.yaw == b.yaw and not e.stack
                 assert a.vel == b.vel == (0., 0.)
-                d = math.hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1])
-                assert d == pytest.approx(a.size[0]+b.size[0]+.0005, abs=1e-12)
+                if pairs <= 40:                              # surface gap from MuJoCo's own distance query (F6)
+                    scene = tt.Scene(e)
+                    d = mujoco.MjData(scene.model)
+                    mujoco.mj_forward(scene.model, d)
+                    g0, g1 = (mujoco.mj_name2id(scene.model, mujoco.mjtObj.mjOBJ_GEOM, f"obj{k}") for k in (0, 1))
+                    assert mujoco.mj_geomDistance(scene.model, d, g0, g1, .01, None) == pytest.approx(.0005, abs=1e-7)
                 assert (b.pos[0]-a.pos[0])*math.sin(a.yaw) == pytest.approx((b.pos[1]-a.pos[1])*math.cos(a.yaw), abs=1e-12)
     assert seen == {"small", "cell", "large"} and 60 < pairs < 250
 
 
 def test_rendered_width_follows_the_size_class():
-    """a sphere's rendered width at the table centre: small < 16 px (half a 32-px cell), cell 26-38 px, large > 44 px."""
+    """rendered width at the table centre: small < 16 px (half a 32-px cell) also for the widest small box turned by
+    45 degrees (F5), cell 26-38 px, large > 44 px (spheres)."""
     widths = {}
-    for cls, r in (("small", .025), ("cell", .072), ("large", .125)):
-        env = cal.env_of(cal.obj(size=(r,), pos=(0., 0., r)))
+    s = .03/math.sqrt(2)
+    for cls, shape, size in (("small", "sphere", (.025,)), ("small_box", "box", (s, s, .03)), ("cell", "sphere", (.072,)),
+                             ("large", "sphere", (.125,))):
+        env = cal.env_of(cal.obj(shape, size=size, pos=(0., 0., size[-1]), yaw=math.pi/4))
         env = dataclasses.replace(env, colors=((1., 0., 0., 1.),), table_texture="plain", table_rgb=((.3, .3, .3), (.3, .3, .3)))
         scene = tt.Scene(env)
         rend = tt.Renderer(scene)
@@ -299,7 +336,7 @@ def test_rendered_width_follows_the_size_class():
         rend.close()
         cols = np.nonzero(((img[..., 0] > 100) & (img[..., 1] < 70)).any(axis=0))[0]
         widths[cls] = cols.max()-cols.min()+1
-    assert widths["small"] < 16 and 26 <= widths["cell"] <= 38 and widths["large"] > 44, widths
+    assert widths["small"] < 16 and 12 < widths["small_box"] < 16 and 26 <= widths["cell"] <= 38 and widths["large"] > 44, widths
 
 
 def test_appearance_does_not_change_physics():
@@ -409,3 +446,56 @@ def test_tick_expansion_of_free_drift():
     r_full, r_pos = cal.tick_expansion(scene, s, np.zeros(2), np.random.default_rng(0), k=32)
     assert abs(r_pos) < 1e-4
     assert .44 < r_full <= math.log((1+math.sqrt(5))/2)+1e-4
+
+
+def test_spring_starts_unstretched():
+    """the rest length is the 3-D distance of the attachment sites as placed, so the spring carries no force before
+    settling (F2; MuJoCo's own tendon length as the reference); settling moves objects by a few mm at most."""
+    seen = 0
+    for i in range(200):
+        e = tt.sample_env(i, "train")
+        if not e.has("spring") or abs(e.objects[0].half_height-e.objects[1].half_height) < .01:
+            continue
+        scene = tt.Scene(e)
+        d = mujoco.MjData(scene.model)                   # model defaults = placed poses
+        mujoco.mj_forward(scene.model, d)
+        assert d.ten_length[scene.spring] == pytest.approx(e.spring_rest, abs=1e-9)
+        scene.set_state(d, tt.initial_state(scene))
+        assert abs(d.ten_length[scene.spring]-e.spring_rest) < .01
+        seen += 1
+        if seen == 4:
+            break
+    assert seen == 4
+
+
+def test_invalid_simulation_is_rejected(tmp_path, monkeypatch):
+    """a velocity beyond MuJoCo's limit makes it reset the data (finite again, clock back to 0); advance must fail
+    instead of recording the reset state (F7). MuJoCo writes MUJOCO_LOG.TXT into the working directory: use a temporary one."""
+    monkeypatch.chdir(tmp_path)
+    env = cal.env_of(cal.obj(pos=(0., 0., .04)))
+    scene = tt.Scene(env)
+    s0 = tt.initial_state(scene)
+    d = scene.data()
+    scene.set_state(d, s0)
+    d.qvel[scene.vadr[0]] = 1e11
+    bad = scene.get_state(d)
+    with pytest.raises(FloatingPointError, match="invalid"):
+        tt.advance(scene, bad, np.zeros((32, 2)), start=-1, ticks=1, record=False)
+    tt.advance(scene, s0, np.zeros((32, 2)), start=-1, ticks=1, record=False)      # the valid state passes
+
+
+def test_sanity_check_flags_each_condition():
+    """each of the three conditions alone fails the check: a bad-state warning, a non-finite velocity, a clock off."""
+    scene = tt.Scene(cal.env_of(cal.obj(pos=(0., 0., .04))))
+    d = scene.data()
+    scene.set_state(d, tt.initial_state(scene))
+    tt._check_sane(scene, d, d.time, "here")                                      # a valid state passes
+    with pytest.raises(FloatingPointError, match="mjWARN_BADQACC"):
+        d.warning[int(mujoco.mjtWarning.mjWARN_BADQACC)].number = 1
+        tt._check_sane(scene, d, d.time, "here")
+    d.warning[int(mujoco.mjtWarning.mjWARN_BADQACC)].number = 0
+    with pytest.raises(FloatingPointError, match="time"):
+        tt._check_sane(scene, d, d.time+tt.PERIOD, "here")
+    d.qvel[scene.vadr[0]+3] = np.nan
+    with pytest.raises(FloatingPointError, match="warnings \\[\\]"):
+        tt._check_sane(scene, d, d.time, "here")
