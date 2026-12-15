@@ -15,6 +15,7 @@ import io
 
 import json
 
+from contextlib import contextmanager
 import math
 
 import os
@@ -726,6 +727,19 @@ def _keep_scene(raw):
     value = observation(raw)
     return (lambda point: point) if value is None else (lambda point: attach(point, value))
 
+@contextmanager
+def _fixed_scene(model, schedule):
+    """CTX1-fix1 复审 P2：在这个 with 块里模型的前向一律用给定的调制日程（ξ、起点时间），不从输入重新推断；退出时恢复。
+    schedule 为 None（场景上下文关）时什么都不换。只给稳定性诊断用。"""
+    if schedule is None:
+        yield
+        return
+    model.scene_schedule = lambda raw_z, operator: schedule
+    try:
+        yield
+    finally:
+        del model.scene_schedule
+
 def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_ITERATIONS, details=None):
     """稳定性观测（BE）：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
     max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
@@ -1072,7 +1086,12 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
       带画图部分时不记 corollary1_bound，改记两个门 ρ_p、ρ_e 在各时长的值。
       和历史结果比（PAINT1-fix1，Codex 第 6 条）：画图部分之前的 BE-b 建了零初始化的 G，训练后 G ≠ 0 时旧的
       |Φ(z + d) − Φ(z) − d| 含 W_out 里 G 方向的响应，和这里只量 UUᵀ 分量的 graph_response 不等同；只在 G = 0 的前提下可以直接对照。
-      painter_response 在精确算术下等于 ρ_p|Π(D(z + d) − D(z))|/|d|，含 d 经潜在状态间接进入画图部分的响应，不是固定潜在输入后对 Z 的直接敏感度。"""
+      painter_response 在精确算术下等于 ρ_p|Π(D(z + d) − D(z))|/|d|，含 d 经潜在状态间接进入画图部分的响应，不是固定潜在输入后对 Z 的直接敏感度。
+    CTX（场景上下文，CTX1-fix1 复审 P2）：扰动后的输入重新挂上同一份场景观测（_keep_scene）。ξ 由起点帧推断，读入看不见的 d 也会经
+      SceneEncoder 改 ξ，所以 graph_response（及 graph_flagged、painter_response）在开上下文时固定 ξ 和起点时间（用 z 上推断的那一份
+      日程，_fixed_scene），只让图谱重建，才仍是“只来自图谱”；ξ 随 z + d 重新推断的同一量另记 scene_graph_response（图谱加场景推断
+      的反馈，没有界，只记录）。(iii) 的潜在有限差分 latent_fd_gain 是完整映射，开上下文时含 ξ 的重新推断（latent_fd_scene 记明）。
+      只开时间输入时没有 ξ，起点时间固定，两者相同，不另记。关时这些键都没有，输出和以前相同。"""
     dynamics, config = model.dynamics, model.dynamics.config
     started = time.perf_counter()
     record = dict(schema="bounded_expansion_snapshot_v1", structure=config.bounded_expansion,
@@ -1178,12 +1197,18 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             plus = model.project_in(model(moved(raw+delta), controls, duration, grid))
             minus = model.project_in(model(moved(raw-delta), controls, duration, grid))
             record["latent_fd_gain"] = (flat(plus-minus)/(2*flat(v*step))).double().cpu().tolist()
+            if getattr(model, "scene_encoder", None) is not None:   # CTX1-fix1 复审 P2：完整映射，含 ξ 的重新推断
+                record["latent_fd_scene"] = "full map: xi re-inferred from the perturbed start frame"
     def finite_differences():
         with torch.no_grad():
             u = inverse_projection_weights(model.p_in.basis.detach(), None, None)[1].to(device=raw.device)
             generator = torch.Generator(device="cpu").manual_seed(1)
             base = model(raw, controls, duration, grid)
             worst = torch.zeros(raw.shape[0], dtype=torch.float64)
+            # CTX1-fix1 复审 P2：开上下文时 graph_response 固定 ξ（z 上推断的那份日程）；带 ξ 时另记随 z + d 重新推断 ξ 的响应
+            schedule = None if getattr(model, "scene_modulation", None) is None else model.scene_schedule(raw, None)
+            inferred = schedule is not None and schedule.scene is not None
+            scene_worst = torch.zeros(raw.shape[0], dtype=torch.float64)
             painter = getattr(model, "painter", None)
             if painter is not None:
                 erase = painter.erase_gate(duration.detach().cpu().double()).to(raw)   # 和 gates 的第二个逐位相同
@@ -1193,7 +1218,12 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 d = r-(r@u)@u.T
                 d = d*(BE_FD_RELATIVE_STEP*flat(raw)/flat(d).clamp_min(1e-30))[:, None, None]
                 resolvable(raw, d, "graph-only response")
-                change = model(moved(raw+d), controls, duration, grid)-base
+                with _fixed_scene(model, schedule):
+                    change = model(moved(raw+d), controls, duration, grid)-base
+                if inferred:
+                    full = model(moved(raw+d), controls, duration, grid)-base
+                    full = full-d if painter is None else (full@u)@u.T
+                    scene_worst = torch.maximum(scene_worst, (flat(full)/flat(d)).double().cpu())
                 if painter is None:
                     response = change-d
                 else:   # PAINT：读入行空间里的分量只能来自图谱；Π 方向超出 (1 − ρ_e)d 的部分记给画图部分
@@ -1203,6 +1233,10 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 worst = torch.maximum(worst, (flat(response)/flat(d)).double().cpu())
             record.update(graph_response=worst.tolist(), graph_flagged=bool((worst > BE_FLAG_GRAPH).any()),
                           fd_relative_step=BE_FD_RELATIVE_STEP)
+            if schedule is not None:
+                record["graph_response_scene"] = "xi and start time fixed at the schedule inferred from z (graph rebuilt only)"
+            if inferred:
+                record["scene_graph_response"] = scene_worst.tolist()
             if painter is not None:
                 record["painter_response"] = painter_worst.tolist()
     measures = [("structure", structure), ("routing", routing), ("latent_gain", latent)]

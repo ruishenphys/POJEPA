@@ -409,6 +409,16 @@ def test_bounded_expansion_snapshot_uses_the_scene_schedule(frames, time):
     plain = comparison.bounded_expansion_snapshot(paint(make_be(lifted_flow="drive")), make_z(2), make_controls([1., 2.]),
                                                   times(1., 2.), GRID)
     assert "dynamics.condition_trunk.0.weight[:, 1:]" in plain["inactive_parameters"]   # 关时照旧计 g 的列
+    # CTX1-fix1 复审 P2：graph_response 固定 ξ（只让图谱重建）；带 ξ 时另记重新推断 ξ 的 scene_graph_response；关时没有这些键
+    assert not {"graph_response_scene", "scene_graph_response", "latent_fd_scene"} & set(plain)
+    assert "scene_schedule" not in vars(model) and record["graph_response_scene"].startswith("xi and start time fixed")
+    assert ("scene_graph_response" in record) == ("latent_fd_scene" in record) == (frames > 0)
+    if frames:
+        assert record["scene_graph_response"] != record["graph_response"]               # ξ 的反馈确实被分开了
+        with torch.no_grad():
+            model.scene_encoder.head.weight.zero_()                                      # ξ 恒为偏置：两种量法逐位相同
+        constant = comparison.bounded_expansion_snapshot(model, z, make_controls([1., 2.]), times(1., 2.), GRID)
+        assert constant["scene_graph_response"] == constant["graph_response"]
 
 
 def test_checkpoint_snapshot_off_unchanged_and_scene_spec_recorded():
@@ -626,9 +636,6 @@ def test_mixture_evaluation_run_writes_per_dataset_results(mixture, monkeypatch,
         loads.append((query.dataset, query.trajectory_id))
         return dataclasses.make_dataclass("W", ["inputs", "provenance"])(
             dataclasses.make_dataclass("I", ["trajectory_id"])(query.trajectory_id), dict(actual_manifest_sha256="m", query=query.dataset))
-    def fake_metrics(kind):
-        return lambda model, w, *rest: ({n: float(len(w.provenance["query"])) for n in evaluation.metric_units(kind, rest[-2].grid_size
-                                         if kind == "point" else rest[-1].grid_size)}, {})
     monkeypatch.setattr(evaluation, "load_test_window", fake_load)
     monkeypatch.setattr(evaluation, "point_metrics", lambda model, w, donor, query, config: (
         {n: float(len(query.dataset)) for n in evaluation.metric_units("point", query.grid_size)}, {}))
