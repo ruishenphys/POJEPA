@@ -2,11 +2,15 @@
 
   python tools/tabletop_calibrate.py restitution [--write]   # dampratio -> measured restitution table
   python tools/tabletop_calibrate.py checks [--out FILE]     # analytic physics checks, JSON report
+  python tools/tabletop_calibrate.py divergence [--per-family 10] [--out FILE]   # 1-tick flow-map expansion
 
 restitution: a sphere (r = 0.04 m, m = 0.2 kg) falls onto the table with normal impact speed V_IMPACT; e = (upward
 speed at separation) / (downward speed at first contact), both read from the vertical velocity of the free joint.
 With --write the table is written between the <restitution-table> markers of src/po_jepa/tabletop.py.
 checks: see physics_checks(); each entry has the simulated value, the analytic value and the relative error.
+divergence: finite-size expansion rate of the 1-tick flow map along sampled trajectories (tick_expansion), to check
+the BE bound L (0.4 per tick now). Reported per family as quantiles and maximum, split into ticks with and without a
+contact onset between bodies.
 """
 import argparse
 import json
@@ -159,11 +163,87 @@ def physics_checks() -> dict:
     return report
 
 
+DIV_DELTA = .002                     # m, size of the finite perturbation
+DIV_DIRECTIONS = 8                   # random directions per tick
+
+
+def _object_xy(scene, d):
+    return np.concatenate([np.concatenate([d.qpos[a:a+2], tt.PERIOD*d.qvel[v:v+2]])
+                           for a, v in zip(scene.qadr, scene.vadr)])
+
+
+def tick_expansion(scene, state, cmd, g, delta=DIV_DELTA, k=DIV_DIRECTIONS):
+    """finite-size expansion of the 1-tick flow map at `state` with constant ctrl `cmd`. Perturb the objects' planar
+    state y = (x, y, T vx, T vy per object; T = PERIOD) by delta along k random unit directions, run one tick, and return
+    (max over directions of log(|y'(T) - y(T)| / delta) for directions over the full y,
+     the same for directions that move positions only and output positions only).
+    The pusher is not perturbed. Free inertial drift gives log((1+sqrt 5)/2) = 0.481 for the first number and 0 for
+    the second."""
+    import mujoco
+    m = scene.model
+    d = scene.data()
+
+    def run(dy):
+        scene.set_state(d, state)
+        for i, (a, v) in enumerate(zip(scene.qadr, scene.vadr)):
+            d.qpos[a:a+2] += dy[4*i:4*i+2]
+            d.qvel[v:v+2] += dy[4*i+2:4*i+4]/tt.PERIOD
+        mujoco.mj_forward(m, d)
+        for _ in range(tt.SUBSTEPS):
+            d.ctrl[:] = cmd
+            mujoco.mj_step(m, d)
+        return _object_xy(scene, d)
+
+    n = scene.env.n
+    base = run(np.zeros(4*n))
+    pos = np.zeros(4*n, dtype=bool)
+    for i in range(n):
+        pos[4*i:4*i+2] = True
+    full, ponly = [], []
+    for _ in range(k):
+        e = g.standard_normal(4*n); e /= np.linalg.norm(e)
+        full.append(np.linalg.norm(run(delta*e)-base)/delta)
+        e = g.standard_normal(4*n)*pos; e /= np.linalg.norm(e)
+        ponly.append(np.linalg.norm((run(delta*e)-base)[pos])/delta)
+    return math.log(max(full)), math.log(max(ponly))
+
+
+def divergence(per_family: int = 10, families=tt.FAMILIES) -> dict:
+    out = {}
+    for fam in families:
+        rates, pos_rates, contact = [], [], []
+        for tid in range(per_family):
+            env = tt.sample_env(tid, fam)
+            u = tt.default_actions(tid, env)
+            scene, states, rec = tt.trajectory(env, u)
+            g = np.random.default_rng([1703, tid])
+            n = env.n
+            touch = {int(t) for t, _, a, b in rec["contact_onsets"] if a < n and b <= n}  # body-body or pusher onsets
+            for k in range(tt.TICKS):
+                r_full, r_pos = tick_expansion(scene, states[k+1], tt.SPEED*u[k], g)
+                rates.append(r_full); pos_rates.append(r_pos); contact.append(k in touch)
+        c = np.array(contact)
+
+        def q(x):
+            return dict(count=int(x.size), median=float(np.median(x)), p95=float(np.quantile(x, .95)),
+                        p99=float(np.quantile(x, .99)), max=float(x.max())) if x.size else dict(count=0)
+        out[fam] = {name: dict(all=q(r), contact_ticks=q(r[c]), free_ticks=q(r[~c]))
+                    for name, r in (("planar_state", np.array(rates)), ("position", np.array(pos_rates)))}
+    return dict(units="log(expansion) per 0.25 s tick", delta_m=DIV_DELTA, directions=DIV_DIRECTIONS,
+                per_family=per_family,
+                note=("finite-size (2 mm) expansion of the objects' planar state over one tick. planar_state: "
+                      "(position, PERIOD*velocity), free inertial drift alone gives 0.481; position: position "
+                      "perturbation -> position, free drift gives 0. contact_ticks: a body-body or pusher-body "
+                      "contact begins in the tick. Infinitesimal Jacobians (mjd_transitionFD) are not used: frictional "
+                      "stick/slip makes them meaningless (log sigma up to ~200)."),
+                families=out)
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("restitution"); a.add_argument("--write", action="store_true")
     b = sub.add_parser("checks"); b.add_argument("--out")
+    c = sub.add_parser("divergence"); c.add_argument("--per-family", type=int, default=10); c.add_argument("--out")
     args = ap.parse_args()
     if args.cmd == "restitution":
         rows = restitution_table()
@@ -175,6 +255,12 @@ def main():
         if args.write:
             write_table(rows)
             print("written to src/po_jepa/tabletop.py")
+    elif args.cmd == "divergence":
+        rep = divergence(args.per_family)
+        text = json.dumps(rep, indent=1)
+        print(text)
+        if args.out:
+            pathlib.Path(args.out).write_text(text, encoding="utf-8")
     else:
         rep = physics_checks()
         text = json.dumps(rep, indent=1)

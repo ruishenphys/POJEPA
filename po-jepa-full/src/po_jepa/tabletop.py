@@ -66,7 +66,8 @@ TORSION_MU = .001                    # torsional friction (m) of object-support 
 SPRING_DAMPING = 0.                  # N s/m; none: implicitfast integrates tendon damping implicitly, which the explicit impulse record would miss
 SETTLE_SECONDS = .5
 DEBOUNCE = 10                        # substeps (20 ms): a pair must be apart this long before a new contact onset counts
-SUPPORT_LAYOUT = .22                 # objects start inside [-0.22, 0.22]^2
+SUPPORT_LAYOUT = .28                 # free objects start inside [-0.28, 0.28]^2
+LAYOUT_TRIES = 5000
 PUSHER_LAYOUT = .4                   # pusher start inside [-0.4, 0.4]^2 ...
 PUSHER_GAP_RANGE = (.03, .12)        # ... at this clearance from one randomly chosen object
 
@@ -86,6 +87,15 @@ RESTITUTION_RANGE = (.3, .8)         # effective restitution e_i (normal impact 
 SPRING_K_RANGE = (3., 12.)           # N/m
 TILT_DEG_RANGE = (2., 5.)            # tan(5 deg) = 0.087 < min training mu: boxes stay unless pushed
 N_TRAIN = (2, 3)
+# object size relative to the coarse grid: at the table centre the camera maps 1 m to about 220 px horizontally, so a
+# 32-px coarse cell of the 256-px frame (8x8 grid) is about 0.145 m. Horizontal half extent (box half side, cylinder or
+# sphere radius) per class: small = full width 8-13 px (< 1/2 cell), cell = 29-35 px (about one cell), large = 48-62 px.
+SIZE_CLASS_NAMES = ("small", "cell", "large")
+SIZE_CLASSES = {"small": (.018, .03), "cell": (.065, .08), "large": (.11, .14)}
+HEIGHT_CLASSES = {"small": (.018, .03), "cell": (.04, .07), "large": (.05, .08)}
+MAX_LARGE = 2
+CELL_PAIR_PROB = .25                 # share of trajectories (without stack) whose objects 0, 1 are small and touching
+CELL_PAIR_GAP = .0005                # m between their faces at the start
 N_OOD = 4
 
 ENTITY_EXTRA = ("pusher", "table", "floor", "rim")    # entity ids n..n+3 after the n objects
@@ -197,6 +207,8 @@ class Env:
     colors: tuple = ()               # per-object rgba
     table_texture: str = "plain"     # plain | checker | grid
     table_rgb: tuple = ((.35, .33, .30), (.30, .28, .26))
+    size_classes: tuple = ()         # per object: small | cell | large (horizontal size relative to a 32-px coarse cell)
+    cell_pair: bool = False          # objects 0 and 1 are small and start touching
 
     @property
     def n(self) -> int:
@@ -222,12 +234,21 @@ def allowed_combos(family: str) -> list[tuple]:
     raise ValueError(f"unknown family {family!r}; families: {FAMILIES}")
 
 
-def _size(g, shape):
+def _size(shape, cls, r):
+    """size of one object from its class and three uniforms r in [0,1): horizontal half extent (box half sides, cylinder
+    and sphere radius) from SIZE_CLASSES, height half extent from HEIGHT_CLASSES (sphere: its radius)."""
+    lo, hi = SIZE_CLASSES[cls]; hlo, hhi = HEIGHT_CLASSES[cls]
+    a, b, h = (lo+(hi-lo)*r[0], lo+(hi-lo)*r[1], hlo+(hhi-hlo)*r[2])
     if shape == "box":
-        return (g.uniform(.035, .055), g.uniform(.035, .055), g.uniform(.035, .055))
+        return (float(a), float(b), float(h))
     if shape == "cylinder":
-        return (g.uniform(.035, .055), g.uniform(.035, .055))
-    return (g.uniform(.035, .05),)
+        return (float(a), float(h))
+    return (float(a),)
+
+
+def _pusher_clear(p, pos, foot) -> bool:
+    return bool(np.all(np.abs(p) <= PUSHER_LAYOUT) and
+                all(math.hypot(p[0]-q[0], p[1]-q[1]) > foot[i]+PUSHER_RADIUS+.02 for i, q in enumerate(pos)))
 
 
 def sample_env(trajectory_id: int, family: str = "train") -> Env:
@@ -244,7 +265,10 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     shapes = [SHAPES[int(i)] for i in g.integers(len(SHAPES), size=N_OOD)][:n]
     if "stack" in combo:
         shapes[n-2] = "box"                                # the bottom of a stack needs a flat top
-    sizes = [_size(g, s) for s in shapes]
+    classes = [SIZE_CLASS_NAMES[int(i)] for i in g.integers(len(SIZE_CLASS_NAMES), size=N_OOD)][:n]
+    for i in [i for i, c in enumerate(classes) if c == "large"][MAX_LARGE:]:
+        classes[i] = "cell"                                # at most MAX_LARGE large objects fit the layout square
+    size_r = g.random((N_OOD, 3))
     ratios = np.exp(g.uniform(0., math.log(MASS_RATIO_TRAIN[1]/MASS_RATIO_TRAIN[0]), N_OOD))[:n]*MASS_RATIO_TRAIN[0]
     heavy = int(g.integers(n))
     if family == "ood_mass":
@@ -257,6 +281,14 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     spring_k = float(g.uniform(*SPRING_K_RANGE))
     tilt = math.radians(float(g.uniform(*TILT_DEG_RANGE)))
     azimuth = float(g.uniform(0., 2*math.pi))
+    cell_pair = bool(g.random() < CELL_PAIR_PROB) and "stack" not in combo
+    if cell_pair:
+        classes[0] = classes[1] = "small"                  # two small objects start touching (inside one coarse cell)
+    if "stack" in combo:
+        for i in (n-2, n-1):                               # a stack of large objects leaves the top of the frame
+            if classes[i] == "large":
+                classes[i] = "cell"
+    sizes = [_size(shapes[i], classes[i], size_r[i]) for i in range(n)]
 
     # layout (stream 0)
     gl = rng(trajectory_id, STREAM_LAYOUT)
@@ -264,35 +296,58 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     foot = [math.hypot(s[0], s[1]) if sh == "box" else s[0] for sh, s in zip(shapes, sizes)]
     hh = [s[2] if sh == "box" else (s[1] if sh == "cylinder" else s[0]) for sh, s in zip(shapes, sizes)]
     pos = [None]*n
-    for i in range(n):
-        if stack and i == stack[1]:
-            b = stack[0]
-            off = gl.uniform(-.01, .01, 2)
-            pos[i] = (pos[b][0]+off[0], pos[b][1]+off[1], 2*hh[b]+hh[i])
-            continue
-        for _ in range(1000):
+    yaw = gl.uniform(0., 2*math.pi, N_OOD)[:n]
+    pair_dir = gl.uniform(0., 2*math.pi)
+    if cell_pair:
+        yaw[1] = yaw[0]
+    # free objects are placed largest first (a greedy random layout otherwise strands a second large object); object 1
+    # of a cell pair moves with object 0 (touching along their common x axis, CELL_PAIR_GAP apart); a stack top sits on
+    # its bottom
+    free = [i for i in range(n) if not (cell_pair and i == 1) and not (stack and i == stack[1])]
+    for i in sorted(free, key=lambda i: -foot[i]):
+        for _ in range(LAYOUT_TRIES):
             xy = gl.uniform(-SUPPORT_LAYOUT, SUPPORT_LAYOUT, 2)
-            if all(pos[j] is None or (stack and j == stack[1]) or
-                   math.hypot(xy[0]-pos[j][0], xy[1]-pos[j][1]) > foot[i]+foot[j]+.02 for j in range(i)):
+            cand = {i: (float(xy[0]), float(xy[1]), hh[i])}
+            if cell_pair and i == 0:
+                d = sizes[0][0]+sizes[1][0]+CELL_PAIR_GAP
+                sign = 1. if math.cos(pair_dir) >= 0 else -1.
+                cand[1] = (cand[0][0]+sign*d*math.cos(yaw[0]), cand[0][1]+sign*d*math.sin(yaw[0]), hh[1])
+            if all(max(abs(c[0]), abs(c[1])) <= SUPPORT_LAYOUT+.05 and
+                   all(pos[j] is None or math.hypot(c[0]-pos[j][0], c[1]-pos[j][1]) > foot[k]+foot[j]+.02
+                       for j in range(n)) for k, c in cand.items()):
                 break
         else:
             raise RuntimeError(f"tabletop layout failed (trajectory {trajectory_id})")
-        pos[i] = (float(xy[0]), float(xy[1]), hh[i])
-    yaw = gl.uniform(0., 2*math.pi, N_OOD)[:n]
-    target = int(gl.integers(n))                       # the pusher starts close to one object (contact-rich data)
-    for _ in range(1000):
-        ang = gl.uniform(0., 2*math.pi); gap = gl.uniform(*PUSHER_GAP_RANGE)
-        r = foot[target]+PUSHER_RADIUS+gap
-        p = np.array([pos[target][0]+r*math.cos(ang), pos[target][1]+r*math.sin(ang)])
-        if (np.all(np.abs(p) <= PUSHER_LAYOUT) and
-                all(math.hypot(p[0]-q[0], p[1]-q[1]) > foot[i]+PUSHER_RADIUS+.02 for i, q in enumerate(pos))):
+        for k, c in cand.items():
+            pos[k] = c
+    if stack:
+        b, t = stack
+        off = gl.uniform(-.01, .01, 2)
+        pos[t] = (pos[b][0]+off[0], pos[b][1]+off[1], 2*hh[b]+hh[t])
+    order = [int(i) for i in gl.permutation(N_OOD) if i < n]   # the pusher starts close to one object (contact-rich
+    p = None                                                    # data); next object if no clear spot, then anywhere
+    for target in order:
+        for _ in range(500):
+            ang = gl.uniform(0., 2*math.pi); gap = gl.uniform(*PUSHER_GAP_RANGE)
+            r = foot[target]+PUSHER_RADIUS+gap
+            q = np.array([pos[target][0]+r*math.cos(ang), pos[target][1]+r*math.sin(ang)])
+            if _pusher_clear(q, pos, foot):
+                p = q
+                break
+        if p is not None:
             break
     else:
-        raise RuntimeError(f"tabletop pusher layout failed (trajectory {trajectory_id})")
+        for _ in range(LAYOUT_TRIES):
+            q = gl.uniform(-PUSHER_LAYOUT, PUSHER_LAYOUT, 2)
+            if _pusher_clear(q, pos, foot):
+                p = q
+                break
+        else:
+            raise RuntimeError(f"tabletop pusher layout failed (trajectory {trajectory_id})")
     moving = gl.random(N_OOD)[:n] < .5
     speed = gl.uniform(.2, 1., N_OOD)[:n]
     heading = gl.uniform(0., 2*math.pi, N_OOD)[:n]
-    vel = [(0., 0.) if (not moving[i] or (stack and i in stack)) else
+    vel = [(0., 0.) if (not moving[i] or (stack and i in stack) or (cell_pair and i < 2)) else
            (float(speed[i]*math.cos(heading[i])), float(speed[i]*math.sin(heading[i]))) for i in range(n)]
 
     # appearance (stream 14)
@@ -314,7 +369,8 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     return Env(family, combo, objects, (float(p[0]), float(p[1])),
                spring_k=spring_k if spring else 0., spring_rest=rest_len,
                tilt=tilt if "tilt" in combo else 0., tilt_azimuth=azimuth if "tilt" in combo else 0.,
-               stack=stack, colors=colors, table_texture=texture, table_rgb=(base, second))
+               stack=stack, colors=colors, table_texture=texture, table_rgb=(base, second),
+               size_classes=tuple(classes), cell_pair=cell_pair)
 
 
 def _hsv(h, s, v):

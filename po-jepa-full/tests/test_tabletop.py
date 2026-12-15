@@ -248,16 +248,58 @@ def test_single_factor_shift_keeps_the_rest_of_the_environment(envs):
 def test_layout_is_non_overlapping_and_on_the_table(envs):
     for es in envs.values():
         for e in es:
-            free = [i for i in range(e.n) if not (e.stack and i == e.stack[1])]
-            for i in free:
-                assert max(abs(e.objects[i].pos[0]), abs(e.objects[i].pos[1])) <= .22
+            pair = {0, 1} if e.cell_pair else set()
+            placed = [i for i in range(e.n) if not (e.stack and i == e.stack[1])]
+            for i in placed:
+                lim = .33 if i in pair else .28
+                assert max(abs(e.objects[i].pos[0]), abs(e.objects[i].pos[1])) <= lim
                 assert math.hypot(e.pusher[0]-e.objects[i].pos[0], e.pusher[1]-e.objects[i].pos[1]) > \
                     e.objects[i].footprint+tt.PUSHER_RADIUS+.02
-            for i in free:
-                for j in free:
-                    if i < j:
+                for j in placed:
+                    if i < j and not {i, j} == pair:
                         a, b = e.objects[i], e.objects[j]
                         assert math.hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1]) > a.footprint+b.footprint+.02
+
+
+def test_size_classes_and_cell_pair(envs):
+    """horizontal half extent per class (m): small 0.018-0.03, cell 0.065-0.08, large 0.11-0.14; at most two large;
+    a cell pair is two small objects with the same yaw whose faces are 0.5 mm apart along their common x axis."""
+    ranges = {"small": (.018, .03), "cell": (.065, .08), "large": (.11, .14)}
+    seen, pairs = set(), 0
+    for es in envs.values():
+        for e in es:
+            assert len(e.size_classes) == e.n and sum(c == "large" for c in e.size_classes) <= 2
+            if e.stack:
+                assert "large" not in [e.size_classes[i] for i in e.stack]
+            for o, c in zip(e.objects, e.size_classes):
+                lo, hi = ranges[c]
+                horiz = o.size[:2] if o.shape == "box" else o.size[:1]
+                assert all(lo <= x <= hi for x in horiz)
+                seen.add(c)
+            if e.cell_pair:
+                pairs += 1
+                a, b = e.objects[0], e.objects[1]
+                assert e.size_classes[:2] == ("small", "small") and a.yaw == b.yaw and not e.stack
+                assert a.vel == b.vel == (0., 0.)
+                d = math.hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1])
+                assert d == pytest.approx(a.size[0]+b.size[0]+.0005, abs=1e-12)
+                assert (b.pos[0]-a.pos[0])*math.sin(a.yaw) == pytest.approx((b.pos[1]-a.pos[1])*math.cos(a.yaw), abs=1e-12)
+    assert seen == {"small", "cell", "large"} and 60 < pairs < 250
+
+
+def test_rendered_width_follows_the_size_class():
+    """a sphere's rendered width at the table centre: small < 16 px (half a 32-px cell), cell 26-38 px, large > 44 px."""
+    widths = {}
+    for cls, r in (("small", .025), ("cell", .072), ("large", .125)):
+        env = cal.env_of(cal.obj(size=(r,), pos=(0., 0., r)))
+        env = dataclasses.replace(env, colors=((1., 0., 0., 1.),), table_texture="plain", table_rgb=((.3, .3, .3), (.3, .3, .3)))
+        scene = tt.Scene(env)
+        rend = tt.Renderer(scene)
+        img = rend.frames([tt.initial_state(scene)])[0].astype(float)
+        rend.close()
+        cols = np.nonzero(((img[..., 0] > 100) & (img[..., 1] < 70)).any(axis=0))[0]
+        widths[cls] = cols.max()-cols.min()+1
+    assert widths["small"] < 16 and 26 <= widths["cell"] <= 38 and widths["large"] > 44, widths
 
 
 def test_appearance_does_not_change_physics():
@@ -356,3 +398,14 @@ def test_kinetic_energy_matches_mujoco():
         mujoco.mj_energyVel(scene.model, d)
         ours = rec["ke_trans"][f].sum()+rec["ke_rot"][f].sum()+.5*tt.PUSHER_MASS*np.sum(rec["pusher_vel"][f]**2)
         assert ours == pytest.approx(d.energy[1], rel=1e-9, abs=1e-12)
+
+
+def test_tick_expansion_of_free_drift():
+    """a sphere sliding on a frictionless table: position -> position expansion is 1 (log 0); on the planar state
+    (x, T v) the flow is the shear [[1,1],[0,1]], whose largest stretch is (1+sqrt 5)/2 (log 0.4812)."""
+    env = cal.env_of(cal.obj(mu=0., roll=0., pos=(-.2, 0., .04), vel=(.3, .1)))
+    scene = tt.Scene(env)
+    s = tt.initial_state(scene)
+    r_full, r_pos = cal.tick_expansion(scene, s, np.zeros(2), np.random.default_rng(0), k=32)
+    assert abs(r_pos) < 1e-4
+    assert .44 < r_full <= math.log((1+math.sqrt(5))/2)+1e-4
