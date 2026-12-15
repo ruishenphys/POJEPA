@@ -4,8 +4,8 @@ A pusher moves on a table and pushes 2-4 rigid bodies (box, cylinder, sphere). P
 rolling resistance, collisions with a per-pair restitution, optional spring between two objects, optional table tilt,
 optional stacking, optional rim (low walls); without a rim objects can fall off the table edge onto the floor.
 Pure functions: environment sampling, MJCF construction, simulation with ground truth, rendering, continuation.
-Not registered in datasets/systems yet (stage 2); the conventions below already match the second-order scenes so the
-stage-2 adapter is thin. Full spec and acceptance list: docs/segments/TT1.md.
+Registered in datasets/systems/variants by TT2 (docs/segments/TT2.md): datasets.SYSTEMS[12] = "tabletop",
+systems.TabletopSystem, variants family / tubelet. Full spec and acceptance list of the generator: docs/segments/TT1.md.
 
 Conventions (same as second_order.py):
 - control period 0.25 s, 32 control ticks; input u is the executed action [T,2] float64 (stage 2: systems.applied_ticks);
@@ -665,16 +665,19 @@ def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *,
     return np.stack(states), rec
 
 
-def default_actions(trajectory_id: int, env: Env) -> np.ndarray:
-    """executed actions [32,2] for the standalone generator, on this scene's stream 1. Segments as in
-    simulation.sample_controls (lengths {1,4,8}, the last one cut at tick 32; 20% zero segments); a non-zero segment is
-    with probability SEEK_PROB an open-loop "seek" segment, otherwise uniform in [-0.5,0.5]^2. A seek segment aims the
-    pusher, from its open-loop position (initial position + SPEED * integrated commands, clipped to the pusher range),
-    at a random object's *initial* position pushed through by PUSH_THROUGH, at the speed that reaches it at the segment
-    end, clipped to [-0.5,0.5] per axis. Open loop: no simulated state is read, so the actions are a fixed input as in
-    every other scene. Stage 2 decides whether this becomes the scene's default policy or a `policy` value."""
+def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """the commanded actions as segments (starts int64 [S], ends int64 [S], values float64 [S,2]), half-open tick
+    intervals covering [0, 32), on this scene's stream 1. Segments as in simulation.sample_controls (lengths {1,4,8},
+    the last one cut at tick 32; 20% zero segments); a non-zero segment is with probability SEEK_PROB an open-loop
+    "seek" segment, otherwise uniform in [-0.5,0.5]^2. A seek segment aims the pusher, from its open-loop position
+    (initial position + SPEED * integrated commands, clipped to the pusher range), at a random object's *initial*
+    position pushed through by PUSH_THROUGH, at the speed that reaches it at the segment end, clipped to [-0.5,0.5] per
+    axis. Open loop: no simulated state is read, so the actions are a fixed input as in every other scene.
+    TT2: this is the registered scene's commanded control (systems.commanded_controls wraps it in a TrajectoryControls);
+    the segments are kept so the cache records the same piecewise-constant control as every other scene."""
     g = rng(trajectory_id, STREAM_ACTIONS)
-    u = np.zeros((TICKS, 2)); tick = 0
+    starts, ends, values = [], [], []
+    tick = 0
     p = np.array(env.pusher, dtype=np.float64)
     targets = np.array([o.pos[:2] for o in env.objects])
     while tick < TICKS:
@@ -692,9 +695,19 @@ def default_actions(trajectory_id: int, env: Env) -> np.ndarray:
             value = np.clip((goal-p)/(SPEED*(end-tick)*PERIOD), -.5, .5)
         else:
             value = rand
-        u[tick:end] = value
+        starts.append(tick); ends.append(end); values.append(value)
         p = np.clip(p+SPEED*value*(end-tick)*PERIOD, -PUSHER_RANGE, PUSHER_RANGE)
         tick = end
+    return (np.array(starts, dtype=np.int64), np.array(ends, dtype=np.int64),
+            np.array(values, dtype=np.float64).reshape(-1, 2))
+
+
+def default_actions(trajectory_id: int, env: Env) -> np.ndarray:
+    """executed actions [32,2] for the standalone generator: default_segments expanded per tick (the registered scene
+    gets the same array from systems.applied_ticks)."""
+    u = np.zeros((TICKS, 2))
+    for a, b, value in zip(*default_segments(trajectory_id, env)):
+        u[a:b] = value
     return u
 
 
@@ -712,6 +725,24 @@ def hidden(rec: dict) -> np.ndarray:
     F, n = rec["obj_pos"].shape[:2]
     per = np.concatenate([rec["obj_pos"], rec["obj_quat"], rec["obj_vel"], rec["obj_angvel"]], axis=2).reshape(F, 13*n)
     return np.concatenate([per, rec["pusher_pos"], rec["pusher_vel"]], axis=1)
+
+
+HIDDEN_DIM = 13*N_OOD+4              # TT2: dataset hidden state, N_OOD object slots + pusher (fixed width for any n)
+
+
+def padded_hidden(rec: dict) -> np.ndarray:
+    """TT2: per-frame hidden state with a fixed width [F, HIDDEN_DIM] = [F, 56]: N_OOD = 4 object slots of 13 (pos 3,
+    quat 4, linear velocity 3, angular velocity 3, world frame; objects 0..n-1 in order, the empty slots NaN), then the
+    pusher (pos 2, velocity 2) in the last 4 columns. hidden(rec) is the unpadded [F, 13n+4]; n = number of slots whose
+    first column is finite. The width is fixed because a dataset mixes n = 2 and 3 (ood_count: 4)."""
+    h = hidden(rec)
+    F, n = rec["obj_pos"].shape[:2]
+    if n > N_OOD:
+        raise ValueError(f"{n} objects do not fit the {N_OOD} hidden-state slots")
+    out = np.full((F, HIDDEN_DIM), np.nan)
+    out[:, :13*n] = h[:, :13*n]
+    out[:, 13*N_OOD:] = h[:, 13*n:]
+    return out
 
 
 class Renderer:

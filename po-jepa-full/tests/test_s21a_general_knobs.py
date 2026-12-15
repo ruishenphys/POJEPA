@@ -56,7 +56,7 @@ def test_defaults_parse_format_and_ranges():
 
 def test_where_each_new_knob_applies():
     cov = variants.coverage()
-    every = datasets.SYSTEMS
+    every = tuple(s for s in datasets.SYSTEMS if s != "tabletop")  # TT2：tabletop 只接 family、tubelet，通用调节项不适用
     assert cov["saturation"] == every and cov["occluders"] == every
     # S23b 的二阶场景：光点类（pendulum、bouncing_balls、cart_pole、spring_chain）接受干扰光点，wave 是场；policy、
     # process_noise 都不接受（tests/test_s23b_register.py 核原因）
@@ -69,8 +69,8 @@ def test_where_each_new_knob_applies():
                          ("gray_scott", "process_noise=0.1"), ("advection_diffusion", "process_noise=0.1")):
         with pytest.raises(ValueError):
             variants.parse(system, knob)
-    # 每个 Variant 字段（除物理参数和 landscape 的 shape）都在覆盖表里，分组不重不漏
-    fields = set(Variant.__dataclass_fields__) - {"params", "shape"}
+    # 每个 Variant 字段（除物理参数、landscape 的 shape 和 TT2 tabletop 的 family 这两个场景专属项）都在覆盖表里，分组不重不漏
+    fields = set(Variant.__dataclass_fields__) - {"params", "shape", "family"}
     grouped = [n for names in variants.KNOB_GROUPS.values() for n in names]
     assert set(variants.GENERAL_SAMPLES) == fields == set(grouped) and len(grouped) == len(set(grouped))
 
@@ -80,7 +80,7 @@ def test_dataset_md_coverage_table_is_generated_from_code():
     tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
     assert tool.render(text) == text, "运行 python tools/knob_coverage.py --write"
-    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | 9 |" in text
+    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | 9 |" in text
 
 
 # —— saturation ——

@@ -158,10 +158,26 @@ POLICY_EXPLORE = .1      # goal 策略的探索噪声标准差（动作单位，
 
 def commanded_controls(trajectory_id: int):
     """模型看到的（下达的）动作。switch_offset = 0 时见 _commanded_ticks（TrajectoryControls 或 LongControls）；
-    S24b switch_offset > 0 时是同一组段、边界往后挪 switch_offset 个 tick 的 SubtickControls。"""
-    v = datasets.active().knobs
+    S24b switch_offset > 0 时是同一组段、边界往后挪 switch_offset 个 tick 的 SubtickControls。
+    TT2：tabletop 的下达动作是生成器自己的“随机 + 找物体”分段（tabletop.default_segments，同一个随机流 1），见 tabletop_controls。"""
+    spec = datasets.active()
+    if spec.system == variants.TABLETOP:
+        return tabletop_controls(trajectory_id)
+    v = spec.knobs
     controls = _commanded_ticks(trajectory_id, v)
     return controls if not v.switch_offset else shift_controls(controls, v.switch_offset)
+
+
+def tabletop_controls(trajectory_id: int) -> simulation.TrajectoryControls:
+    """TT2：tabletop 的下达动作。环境按当前数据集的场景族抽（family 不写就是 train），动作在随机流 1 上按 tabletop.default_segments
+    分段（开环：只用初始布局，不读仿真状态，所以核缓存的动作时不用跑 MuJoCo）。经 applied_ticks 展开后与
+    tabletop.default_actions(同一环境) 逐位相同（测试核）。"""
+    spec = datasets.active()
+    if spec.system != variants.TABLETOP:
+        raise ValueError(f"tabletop_controls 需要当前数据集是 tabletop，现在是 {spec.system}")
+    from . import tabletop
+    env = tabletop.sample_env(trajectory_id, spec.knobs.family or "train")
+    return simulation.TrajectoryControls(trajectory_id, *tabletop.default_segments(trajectory_id, env))
 
 
 def command_ticks(controls) -> np.ndarray:
@@ -1060,6 +1076,62 @@ class SecondOrderSystem(NewSystem):
         raise ValueError(f"{self.name} 是二阶场景：policy 只能是 random（见 variants.validate）")
 
 
+class TabletopSystem(NewSystem):
+    """TT2：MuJoCo 桌面经典力学沙盒的登记（物理与渲染在 po_jepa.tabletop，TT1；说明 docs/segments/TT2.md）。
+
+    帧数约定和 SecondOrderSystem 相同：生成器每条轨迹 34 帧，下标 f = tick f−1；frames() 给数据集的 33 帧（tick 0…32），
+    frames_with_prev() 给全部 34 帧（两帧 tubelet=pair 编码用）。环境（物体、参数、部件开关、外观）每条轨迹按随机流
+    13/0/14 抽，场景族是调节项 family；下达动作见 tabletop_controls，执行动作经 applied_ticks（tabletop 只收 family、tubelet，
+    所以执行动作就是下达动作）。隐藏状态是 tabletop.padded_hidden 的定宽 56 维（4 个物体槽，空槽 NaN；推杆在最后 4 列）。
+    接触冲量、推杆做功、环境参数等完整真值不进特征缓存，用 tools/tabletop_generate.py 另导出。
+    续算接口（反事实探针、规划用的 variant_trajectory / draw / hidden）没接：调用直接报错。
+    """
+
+    def _env_and_actions(self, trajectory_id):
+        spec = datasets.active()
+        if spec.system != self.name:
+            raise ValueError(f"{self.name} 需要当前数据集是 {self.name}，现在是 {spec.system}")
+        from . import tabletop
+        v = spec.knobs
+        env = tabletop.sample_env(trajectory_id, v.family or "train")
+        return tabletop, env, applied_ticks(trajectory_id, v, commanded_controls(trajectory_id))
+
+    def frames_with_prev(self, trajectory_id):
+        """→ (隐藏状态 [34, 56], 画面 [34,256,256,3] uint8)，下标 f 对应 tick f−1。"""
+        tabletop, env, u = self._env_and_actions(trajectory_id)
+        scene, states, rec = tabletop.trajectory(env, u)
+        r = tabletop.Renderer(scene)
+        try:
+            frames = r.frames(states)
+        finally:
+            r.close()
+        return tabletop.padded_hidden(rec), frames
+
+    def frames(self, trajectory_id):
+        """→ (隐藏状态 [33, 56], 画面 [33,256,256,3] uint8)，tick 0…32。"""
+        states, frames = self.frames_with_prev(trajectory_id)
+        return states[1:], frames[1:]
+
+    def reference_trajectory(self, trajectory_id, *, steps_per_tick=None):
+        """隐藏状态 [33, 56]（tick 0…32），不渲染。步长固定为 tabletop.DT（每 tick 125 步），steps_per_tick 不适用。"""
+        if steps_per_tick is not None:
+            raise ValueError("tabletop 的步长固定（tabletop.DT = 2 ms，每 tick 125 步）：steps_per_tick 不适用")
+        tabletop, env, u = self._env_and_actions(trajectory_id)
+        return tabletop.padded_hidden(tabletop.trajectory(env, u)[2])[1:]
+
+    def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
+        raise NotImplementedError("tabletop 的续算接口（反事实探针、规划）没接（TT2 范围外）；续算用 tabletop.advance")
+
+    def draw(self, states, trajectory_id, v, ticks=None):
+        raise NotImplementedError("tabletop 的画面要用 frames() / frames_with_prev() 生成")
+
+    def hidden(self, states):
+        raise NotImplementedError("tabletop 的隐藏状态由 frames() 给出（tabletop.padded_hidden）")
+
+    def policy_anchor(self, trajectory_id, v, g):
+        raise ValueError("tabletop 的动作是生成器自己的“随机 + 找物体”，不接 policy（见 variants.TABLETOP_KNOBS）")
+
+
 REGISTRY = {
     "double_well": DoubleWell("double_well", 2, "v6 过阻尼双势阱"),
     "van_der_pol": VanDerPol("van_der_pol", 2, "Van der Pol 极限环（相平面）"),
@@ -1074,6 +1146,8 @@ REGISTRY = {
     "wave": SecondOrderSystem("wave", 514, "周期域阻尼波动方程，动作移动压膜激振源"),
     "cart_pole": SecondOrderSystem("cart_pole", 4, "小车摆（只推水平方向，欠驱动；随机推力下杆多数时间下垂）"),
     "spring_chain": SecondOrderSystem("spring_chain", 16, "两端固定的线性弹簧链，动作推第 0 个质点"),
+    # TT2：MuJoCo 桌面沙盒；state_dim = tabletop.HIDDEN_DIM（4 个物体槽 × 13 + 推杆 4，空槽 NaN）
+    "tabletop": TabletopSystem("tabletop", 56, "MuJoCo 桌面经典力学沙盒：推杆推 2～4 个刚体（碰撞、摩擦、滚动、堆叠、弹簧、倾斜）"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

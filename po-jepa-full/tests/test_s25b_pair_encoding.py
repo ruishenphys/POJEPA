@@ -112,7 +112,7 @@ def test_tubelet_knob_parse_format_and_scope():
         variants.parse("landscape", "shape=ring,tubelet=pair")
     with pytest.raises(ValueError, match="tubelet"):
         variants.parse("pendulum", "tubelet=triple")
-    assert variants.coverage()["tubelet"] == variants.SECOND_ORDER
+    assert variants.coverage()["tubelet"] == variants.SECOND_ORDER+("tabletop",)      # TT2：MuJoCo 桌面沙盒也是二阶的
 
 
 @pytest.mark.parametrize("system", variants.SECOND_ORDER)
