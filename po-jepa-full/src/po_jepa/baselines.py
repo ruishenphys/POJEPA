@@ -66,8 +66,12 @@ class TokenTransformer(nn.Module):
     这些是已登记的baseline编码选择；不是原稿动力学公式。无dropout、额外历史、
     hidden q或时间压缩。仅空间token经P_out读出raw Z；所有参数真正参与前向。
     """
-    def __init__(self, spec: TransformerSpec):
-        """调用者控制初始化RNG；生产工厂另以固定1703局部隔离构造。"""
+    def __init__(self, spec: TransformerSpec, *, scene: dict | None = None):
+        """调用者控制初始化RNG；生产工厂另以固定1703局部隔离构造。
+
+        CTX（po_jepa.scene_context）：scene 是协议的 model.scene（帧数 K、时间开关、ξ 和编码器宽度），给了就在所有原有模块之后
+        （原有参数的初值和关时逐位相同）建同规格的上下文编码器和两个无偏置的线性层：空间 token 再加 Linear_ξ(ξ) + Linear_t(φ(t0))。
+        TF 拿到的上下文和 PO-JEPA 完全相同（同样的帧、动作、时间）。不给时（默认）不建任何新模块，参数、前向和以前相同。"""
         super().__init__()
         spec.__post_init__()
         self.spec, self.encoder_dim = spec, spec.encoder_dim
@@ -82,6 +86,19 @@ class TokenTransformer(nn.Module):
         self.p_out = nn.Linear(spec.width, spec.encoder_dim)
         if spec.residual:   # 先按原样构造（随机数消耗不变）再置零
             nn.init.zeros_(self.p_out.weight); nn.init.zeros_(self.p_out.bias)
+        self.scene_spec = self.scene_encoder = self.scene_embed = self.time_embed = None
+        if scene is not None:
+            from .scene_context import SCENE_DEFAULTS, SCENE_FRAMES, TIME_FEATURES, TIME_INPUTS, SceneEncoder
+            self.scene_spec = dict(scene)
+            if (set(self.scene_spec) != {"frames", "time", *SCENE_DEFAULTS} or self.scene_spec["frames"] not in (0, *SCENE_FRAMES)
+                    or self.scene_spec["time"] not in TIME_INPUTS or (self.scene_spec["frames"] == 0 and self.scene_spec["time"] == "off")):
+                raise ValueError("invalid scene spec for the Transformer")
+            if self.scene_spec["frames"]:
+                self.scene_encoder = SceneEncoder(spec.encoder_dim, spec.action_dim, dim=self.scene_spec["dim"],
+                                                  width=self.scene_spec["width"], hidden=self.scene_spec["hidden"])
+                self.scene_embed = nn.Linear(self.scene_spec["dim"], spec.width, bias=False)
+            if self.scene_spec["time"] == "on":
+                self.time_embed = nn.Linear(TIME_FEATURES, spec.width, bias=False)
 
     def action_tokens(self, controls: ActionSegments, duration: Tensor) -> tuple[Tensor, Tensor]:
         """只取查询前缀，保留逐段值/起止周期；先where清padding，再投影，绝不NaN乘零。"""
@@ -104,6 +121,9 @@ class TokenTransformer(nn.Module):
         if not torch.isfinite(time).all() or torch.any((duration > 0) & (time.detach().cpu().double() == 0)):
             raise ValueError("query time not representable at model precision")
         spatial = self.p_in(raw)+self.grid_embed(grid.coords.to(raw))[None]+self.duration_embed(time[:, None])[:, None]
+        carried = None
+        if self.scene_spec is not None:
+            spatial, carried = self._scene_tokens(raw, spatial, duration)
         tokens = torch.cat((spatial, self.action_embed(actions)), 1)
         padding = torch.cat((torch.zeros(raw.shape[:2], dtype=torch.bool, device=raw.device), ~valid), 1)
         output = self.p_out(self.encoder(tokens, src_key_padding_mask=padding)[:, :raw.shape[1]])
@@ -111,7 +131,34 @@ class TokenTransformer(nn.Module):
             output = raw+output
         if not torch.isfinite(output).all():
             raise ValueError("nonfinite Transformer raw prediction")
+        if carried is not None:
+            setattr(output, TF_SCENE_ATTRIBUTE, carried)
         return output
+
+    def _scene_tokens(self, raw: Tensor, spatial: Tensor, duration: Tensor) -> tuple:
+        """CTX：raw 是观测（挂着 SceneObservation）时推断 ξ、取 t0；是本模型的预测时沿用挂在它上面的 (ξ, 终点时刻)（和 PO-JEPA 的携带
+        同一口径，接着预测不重推 ξ）。返回加了 ξ、时间嵌入的空间 token 和要挂到输出上的 (ξ, t0 + τ)。"""
+        from .scene_context import observation, time_features
+        carried = getattr(raw, TF_SCENE_ATTRIBUTE, None)
+        if carried is not None and carried[2] is self:
+            xi, origin = carried[0], carried[1]
+        else:
+            value = observation(raw)
+            if value is None:
+                raise ValueError("the scene context is on but this observation carries no context (scene_context.SceneObservation)")
+            if value.batch != raw.shape[0] or value.context_frames != self.scene_spec["frames"]:
+                raise ValueError("the scene observation must match the batch and the context frames of this Transformer")
+            xi = None if self.scene_encoder is None else self.scene_encoder(raw, value)
+            origin = value.time_origin
+        if xi is not None:
+            spatial = spatial+self.scene_embed(xi)[:, None]
+        if self.time_embed is not None:
+            spatial = spatial+self.time_embed(time_features(origin).to(spatial))[:, None]
+        return spatial, (xi, origin+duration.to(torch.float64), self)
+
+
+# CTX：TF 挂在自己预测上的 (ξ, 终点绝对时刻, 模型本身)；只在场景上下文打开时挂
+TF_SCENE_ATTRIBUTE = "_po_jepa_tf_scene"
 
 
 class IdentityPredictor(nn.Module):

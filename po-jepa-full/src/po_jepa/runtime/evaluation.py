@@ -115,6 +115,8 @@ def load_test_window(features, query, device):
         or float(y.target_time_seconds[0]) != (query.start_tick+query.duration_cycles)*.25
         or x.controls.source_ids != (f"trajectory-{query.trajectory_id:04d}",)):
         raise ValueError("test identity/source/origin/endpoint mismatch")
+    # CTX：开关打开时给起点帧挂上下文（起点前 K 帧、下达动作、起点时间）；关时什么都不做
+    comparison.data.scene_data.attach_window(Path(features)/f"{query.trajectory_id:04d}", window, query.start_tick)
     return window
 
 def spatial_view(window, size):

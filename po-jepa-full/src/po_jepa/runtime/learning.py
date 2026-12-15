@@ -51,16 +51,23 @@ def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
     if config != check.load_protocol():
         raise ValueError("F04 requires the complete unchanged F01 protocol")
     generator = torch.Generator(device="cpu").manual_seed(config["randomness"]["window_seed"])
+    mixture = data.datasets.mixture()
     sequence = []
     for _ in range(config["training"]["updates_per_condition"]):
         rows = []
         for _ in range(config["training"]["microbatch"]):
-            # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
-            tid = data.datasets.active().train_id(int(torch.randint(data.datasets.active().train, (), generator=generator)))
+            if mixture is not None:
+                # CTX 混合数据：每行先均匀抽一个数据集，再在它的训练段里照旧抽编号、起点、时长；混合数据关时不走这一支、不多消耗随机数
+                spec = mixture.components[int(torch.randint(len(mixture.components), (), generator=generator))]
+                tid = spec.train_id(int(torch.randint(spec.train, (), generator=generator)))
+            else:
+                # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
+                tid = data.datasets.active().train_id(int(torch.randint(data.datasets.active().train, (), generator=generator)))
             start = int(torch.randint(21, (), generator=generator))
             durations = config["queries"]["jepa_duration_cycles"]
             duration = durations[int(torch.randint(len(durations), (), generator=generator))]
-            rows.append(data.WindowQuery(tid, start, duration))
+            rows.append(data.WindowQuery(tid, start, duration) if mixture is None
+                        else data.MixtureWindowQuery(tid, start, duration, dataset=spec.tag))
         sequence.append(rows)
     return sequence, generator.get_state().clone()
 

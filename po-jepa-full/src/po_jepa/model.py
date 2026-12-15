@@ -147,6 +147,8 @@ class CarriedOperator:
 
     spectrum: SpectralResult
     grid: GridSpec
+    # CTX：沿预测携带的调制日程（scene_context.SceneSchedule：从观测推断的 ξ、这一段终点的绝对时间）；CTX 关时 None
+    scene: object | None = None
 
 
 def carried_operator(raw: Tensor) -> CarriedOperator | None:
@@ -477,7 +479,7 @@ class POJEPA(nn.Module):
 
     def __init__(self, projection: ProjectionConfig, spectrum: GraphSpectrum,
                  dynamics: ModalDynamics, integrator: IntegratorConfig, *, painter_spec: dict | None = None,
-                 coarse_code: dict | None = None) -> None:
+                 coarse_code: dict | None = None, scene: dict | None = None) -> None:
         """构造 E→64 与 64→E 两层线性投影，新增 129E+64 个参数。
 
         SCALE：painter_spec 是画图部分的规格（只在 BE 下用）；None 时取 PAINTER_SPEC（22.8 万规模），规模档位由
@@ -560,6 +562,27 @@ class POJEPA(nn.Module):
             self.register_buffer("coarse_scale", coarse_code["scale"].to(device="cpu", dtype=torch.float32).clone())
             if self.coarse_mean.shape != (self.encoder_dim,) or self.coarse_basis.shape != (self.encoder_dim, coarse_code["dims"]):
                 raise ValueError("the coarse code must match the encoder width")
+        # CTX（scene_context.py 模块说明）：上下文编码器和调制模块建在所有别的参数之后（前面各参数的初值和关时逐位相同）；
+        # 关时（scene 为 None）不建、属性为 None，参数表和以前相同
+        self.scene_spec = self.scene_encoder = self.scene_modulation = None
+        modulated = getattr(getattr(dynamics, "config", None), "scene_modulation", "off") == "on"
+        if (scene is not None) != modulated:
+            raise ValueError("the scene spec is given exactly when the dynamics' scene_modulation is 'on'")
+        if scene is not None:
+            from .scene_context import SCENE_DEFAULTS, SCENE_FRAMES, TIME_INPUTS, SceneEncoder, SceneModulation
+            self.scene_spec = dict(scene)
+            if (set(self.scene_spec) != {"frames", "time", *SCENE_DEFAULTS} or self.scene_spec["frames"] not in (0, *SCENE_FRAMES)
+                    or self.scene_spec["time"] not in TIME_INPUTS or (self.scene_spec["frames"] == 0 and self.scene_spec["time"] == "off")):
+                raise ValueError(f"scene spec needs frames in {(0, *SCENE_FRAMES)}, time in {TIME_INPUTS} (not both off) and "
+                                 f"the keys {sorted(SCENE_DEFAULTS)}")
+            if self.lifted_flow == "off":
+                raise ValueError("the scene context applies only to the lifted-flow structure")
+            if self.scene_spec["frames"]:
+                self.scene_encoder = SceneEncoder(self.encoder_dim, dynamics.config.action_dim, dim=self.scene_spec["dim"],
+                                                  width=self.scene_spec["width"], hidden=self.scene_spec["hidden"])
+            self.scene_modulation = SceneModulation(scene_dim=self.scene_spec["dim"] if self.scene_spec["frames"] else 0,
+                                                    time=self.scene_spec["time"] == "on", dynamic_dim=self.dynamic_dim,
+                                                    hidden=self.scene_spec["hidden"])
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""
@@ -654,6 +677,7 @@ class POJEPA(nn.Module):
         else:
             spectrum = self.spectrum.spectrum_for(raw_z if graph.affinity_source == "encoder" else x, grid,
                                                   k=modes, model_device=x.device)
+        scene = self.scene_schedule(raw_z, operator)
         initial = modal_analysis(x, spectrum.basis, self.dynamic_dim)
         if complement:
             if spectrum.complement_eigenvalue is None:
@@ -661,10 +685,38 @@ class POJEPA(nn.Module):
             # C3：R0 = P_perp X = X - Psi Psi^T X，接在 C0 后面；Y0 = Psi C0 + R0 = X
             initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, self.dynamic_dim)), dim=1)
             context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords,
-                                                    spectrum.complement_eigenvalue, self.cutoff_eigenvalue(spectrum))
+                                                    spectrum.complement_eigenvalue, self.cutoff_eigenvalue(spectrum),
+                                                    **({} if scene is None else dict(scene=scene)))
         else:
-            context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
+            context = self.dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords,
+                                                    **({} if scene is None else dict(scene=scene)))
         return QueryContext(x, grid, spectrum, initial, context, projection, readout_basis)
+
+    def scene_schedule(self, raw_z: Tensor, operator: CarriedOperator | None):
+        """CTX：这次预测的调制日程。携带的算子里有就沿用（ξ 不重推、时间原点是上一段的终点）；否则 raw_z 必须是挂着上下文的观测
+        （scene_context.SceneObservation），从它推断 ξ、取起点时间。关时返回 None（携带的算子也不能带日程）。"""
+        if self.scene_modulation is None:
+            if operator is not None and operator.scene is not None:
+                raise ValueError("a carried scene schedule applies only with the scene context on")
+            return None
+        from .scene_context import SceneSchedule, observation
+        if operator is not None:
+            if not isinstance(operator.scene, SceneSchedule) or operator.scene.module is not self.scene_modulation:
+                raise ValueError("the carried operator has no scene schedule of this model (it was not made by this model's prediction)")
+            if operator.scene.time_origin.shape != raw_z.shape[:1]:
+                raise ValueError("the carried scene schedule must match the batch of raw_z")
+            return operator.scene
+        value = observation(raw_z)
+        if value is None:
+            raise ValueError("the scene context is on but this observation carries no context (scene_context.SceneObservation): "
+                             "load it through the context-aware readers, or pool it with geometry.apply_spatial_transfer")
+        if value.batch != raw_z.shape[0]:
+            raise ValueError("the scene observation must match the batch of raw_z")
+        frames = self.scene_spec["frames"]
+        if value.context_frames != frames:
+            raise ValueError(f"the observation carries {value.context_frames} context frames, the model reads {frames}")
+        xi = None if self.scene_encoder is None else self.scene_encoder(raw_z, value)
+        return SceneSchedule(xi, value.time_origin, self.scene_modulation)
 
     def cutoff_eigenvalue(self, spectrum) -> Tensor | None:
         """METHOD 开关四：截断处平滑收拢要的 λ_{K+1} [B]（模型副本 float32）；开关关着时 None。凡是用补空间建上下文的地方
@@ -733,7 +785,10 @@ class POJEPA(nn.Module):
         raw = self.read_out(raw_z, self.synthesize(query.initial_coefficients, query), synthesized, query, duration,
                             **({} if response is None else dict(response=response))) \
             if self.readout == "residual" else self.project_out(synthesized, None if query.projection is None else query.projection[1])
-        if self.lifted_flow != "off":
+        if self.lifted_flow != "off" and query.dynamics.scene is not None:
+            # CTX：携带的算子另带调制日程，时间原点挪到这一段的终点 t0 + τ（ξ 不变），所以每段是新对象
+            setattr(raw, CARRIED_OPERATOR_ATTRIBUTE, CarriedOperator(query.spectrum, grid, query.dynamics.scene.shifted(duration)))
+        elif self.lifted_flow != "off":
             # LF-1：把这次的算子挂在预测上，接着预测时沿用（观测建的或携带来的，同一个对象往下传）
             setattr(raw, CARRIED_OPERATOR_ATTRIBUTE, operator if operator is not None else CarriedOperator(query.spectrum, grid))
         return PredictionTrace(raw, query, integration, synthesized, response)

@@ -15,6 +15,7 @@ from torch.nn import functional as F
 
 from .actions import (ActionSegments, split_action_segments, concatenate_action_segments,
                       _exact_split_slice, select_action_rows)
+from .scene_context import select_rows
 from .geometry import GridSpec, SpatialTransfer, apply_spatial_transfer
 from .model import POJEPA
 
@@ -550,7 +551,7 @@ def _partition_core(model, raw_z: Tensor, controls: ActionSegments, tau: Tensor,
         rows = [b for b, level in enumerate(levels.tolist()) if level == k]
         whole = len(rows) == batch
         index = torch.tensor(rows, dtype=torch.int64)
-        state = raw_z if whole else raw_z.index_select(0, index.to(raw_z.device))
+        state = raw_z if whole else select_rows(raw_z, index)   # CTX：观测挂着上下文时一并取行（没挂时就是 index_select）
         path = controls if whole else select_action_rows(controls, rows)
         length = (total if whole else total.index_select(0, index))/2**k
         for i in range(2**k):

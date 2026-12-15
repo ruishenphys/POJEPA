@@ -1,0 +1,113 @@
+"""CTX：BE 预算 L 和经典力学族的兼容性核对（统一方案 one-line-commuting-diagram §2.5 第 2 条；docs/segments/CTX.md §5）。
+
+BE 要求模型发散不快于物理：expansion_rate L 要不小于全族的最大发散率。这里用仿真器量：对混合数据清单里每个数据集，沿训练段
+等距取 --trajectories 条轨迹，在 tick k = 0…31 上取真实状态 q_k，用中心差分求一 tick 流映射 q_k ↦ q_{k+1} 的雅可比 J_k
+（同一条轨迹自己的动作和噪声，只扰动状态）。BE 的界是“时长 T 上的增益 ≤ e^{LT}”，所以对 T = 1、2、4、8 tick（查询时长）
+和整条 32 tick 报 r = log σ_max(J_{k+T−1}⋯J_k)/T（每 tick）的分布：最大值、95 分位、中位数、超过 L = 0.4 的窗口比例。报两种坐标：
+  raw  — 仿真器自己的状态坐标；
+  std  — 每个坐标除以它在这些轨迹上的标准差（D J D⁻¹），位置和速度量纲不同时更接近特征看到的尺度。
+有限时间的 r 依赖坐标（Lyapunov 指数本身只在长时间极限下与坐标无关；守恒振荡在不匹配的坐标里一 tick 也会显出剪切），
+所以两种都报，T = 32 是长时间指数的估计。只读仿真器，不读模型和任何结果。
+
+用法：python tools/lyapunov_budget.py --mixture classical9 --trajectories 4 --output <json>
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"src"))
+
+from po_jepa import datasets, systems  # noqa: E402
+
+BUDGET = 0.4          # 现在的 expansion_rate（每 tick），configs/train 里的 BE 默认
+TICKS = 32
+DURATIONS = (1, 2, 4, 8, 32)   # 查询时长 1/2/4/8 周期，加整条轨迹（长时间指数的估计）
+
+
+def one_tick(system, tid, v, tick, state):
+    return np.asarray(system.variant_trajectory(tid, v, start=tick, state=state, ticks=1)[-1], dtype=np.float64)
+
+
+def jacobian(system, tid, v, tick, q, scale):
+    """中心差分；每个坐标的步长 = 1e-6 × 该坐标的尺度。"""
+    d = q.shape[0]
+    J = np.empty((d, d))
+    for i in range(d):
+        h = 1e-6*scale[i]
+        e = np.zeros(d); e[i] = h
+        J[:, i] = (one_tick(system, tid, v, tick, q+e)-one_tick(system, tid, v, tick, q-e))/(2*h)
+    return J
+
+
+def log_sigma(J):
+    return float(math.log(max(np.linalg.svd(J, compute_uv=False)[0], 1e-300)))
+
+
+def measure(spec, trajectories, max_dim):
+    old = datasets._set_for_tests(spec)
+    try:
+        system, v = systems.get(spec.system), spec.knobs
+        ids = [spec.train_id(int(i*spec.train/trajectories)) for i in range(trajectories)]
+        paths = {tid: np.asarray(system.variant_trajectory(tid, v), dtype=np.float64) for tid in ids}
+        d = next(iter(paths.values())).shape[1]
+        if d > max_dim:
+            return dict(dataset=spec.tag, state_dim=d, skipped=f"state dimension {d} > --max-dim {max_dim}")
+        stacked = np.concatenate(list(paths.values()))
+        scale = np.where(stacked.std(0) > 1e-9, stacked.std(0), 1.)
+        jac = {}                                                       # (tid, k) → (J, D⁻¹JD)
+        for tid, path in paths.items():
+            for k in range(min(TICKS, len(path)-1)):
+                J = jacobian(system, tid, v, k, path[k], scale)
+                jac[tid, k] = (J, J*scale[None, :]/scale[:, None])
+        out = dict(dataset=spec.tag, state_dim=d, trajectories=ids)
+        for c, name in enumerate(("raw", "std")):
+            out[name] = {}
+            for T in DURATIONS:
+                rates = []
+                for tid, path in paths.items():
+                    n = min(TICKS, len(path)-1)
+                    for k in range(n-T+1):
+                        product = np.eye(d)
+                        for j in range(k, k+T):
+                            product = jac[tid, j][c]@product
+                        rates.append(log_sigma(product)/T)
+                a = np.asarray(rates)
+                out[name][f"T{T}"] = dict(windows=len(a), max=float(a.max()), p95=float(np.quantile(a, .95)),
+                                          median=float(np.median(a)), fraction_over_budget=float((a > BUDGET).mean()))
+        return out
+    finally:
+        datasets._set_for_tests(old)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--mixture", default="classical9")
+    parser.add_argument("--trajectories", type=int, default=4)
+    parser.add_argument("--max-dim", type=int, default=64, help="状态维数超过它的数据集跳过（wave 的 514 维单独报）")
+    parser.add_argument("--only", nargs="*", help="只量这些数据集标签")
+    parser.add_argument("--output", type=Path, required=True)
+    a = parser.parse_args(argv)
+    mixture = datasets.load_mixture(a.mixture)
+    rows = []
+    for spec in mixture.components:
+        if a.only and spec.tag not in a.only:
+            continue
+        start = time.perf_counter()
+        row = measure(spec, a.trajectories, a.max_dim)
+        row["seconds"] = round(time.perf_counter()-start, 1)
+        rows.append(row)
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+    a.output.write_text(json.dumps(dict(mixture=a.mixture, budget_per_tick=BUDGET, trajectories=a.trajectories, rows=rows),
+                                   indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

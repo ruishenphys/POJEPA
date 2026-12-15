@@ -1,0 +1,37 @@
+# CTX mixed data (2026-12-15, unified plan section 4.4 "classical mechanics joint training"; docs/segments/CTX.md section 3).
+# The nine classical-mechanics scenes of the plan's table (push, bouncing balls, pendulum, wave, landscape, multi-particle,
+# spring chain, double well, cart pole), each as its base scene plus two physical-parameter variants from the existing knobs
+# (variants.PARAMS). Second-order scenes use the pair tubelet (velocity in the features). 500 trajectories per dataset
+# (fp16 cache about 12 GB each, 27 datasets about 320 GB; encode on the GPU machines once the encoder is fixed).
+# The first dataset is the anchor: run.py sets PO_JEPA_DATASET to it. Parameter truths are never model inputs; they only
+# label the datasets for the L6 read-out afterwards.
+schema_version: 1
+name: classical9
+datasets:
+  - double_well:500
+  - double_well~coupling=0.1:500
+  - double_well~coupling=0.45,tilt=0.15:500
+  - landscape~depth=0.25,drive=2,shape=multi_well:500
+  - landscape~depth=0.5,drive=2,shape=multi_well:500
+  - landscape~depth=0.25,drive=1,shape=multi_well:500
+  - multi_particle:500
+  - multi_particle~repulsion=0.75:500
+  - multi_particle~repulsion=2.5,trap=0.8:500
+  - push:500
+  - push~mu_s=0.6:500
+  - push~slope=0.3:500
+  - pendulum~tubelet=pair:500
+  - pendulum~g_over_l=6,tubelet=pair:500
+  - pendulum~damping=0.5,g_over_l=14,tubelet=pair:500
+  - bouncing_balls~tubelet=pair:500
+  - bouncing_balls~restitution=0.7,tubelet=pair:500
+  - bouncing_balls~drag=0.5,tubelet=pair:500
+  - wave~tubelet=pair:500
+  - wave~speed=0.22,tubelet=pair:500
+  - wave~damping=0.3,tubelet=pair:500
+  - cart_pole~tubelet=pair:500
+  - cart_pole~length=0.8,tubelet=pair:500
+  - cart_pole~friction=0.2,length=1.2,tubelet=pair:500
+  - spring_chain~tubelet=pair:500
+  - spring_chain~stiffness=12,tubelet=pair:500
+  - spring_chain~damping=0.3,stiffness=20,tubelet=pair:500

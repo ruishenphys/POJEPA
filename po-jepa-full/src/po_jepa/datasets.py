@@ -6,8 +6,10 @@ v6 及以前把"200 条、160/20/20"写死在十几处；v7 把它们集中到�
 run.py 用 --system / --trajectories 设置环境变量 PO_JEPA_DATASET="<system>:<count>"，
 子进程启动时读取一次；同一进程内不允许中途切换，避免一半代码用旧划分。
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
+from pathlib import Path
 
 ENV = "PO_JEPA_DATASET"
 DEFAULT_SYSTEM = "double_well"
@@ -174,6 +176,92 @@ def _set_for_tests(spec: DatasetSpec) -> DatasetSpec:
     global _ACTIVE
     old, _ACTIVE = _ACTIVE, spec
     return old
+
+
+# CTX 混合数据（2026-12-15，统一方案 §4.4“经典力学联合训练”；docs/segments/CTX.md §3）：PO_JEPA_MIXTURE=<名字> 时训练序列在
+# configs/mixture/<名字>.yaml 列出的几个数据集之间轮流抽窗口。默认不设，一切和以前相同。
+# - 第一个数据集是“锚”：进程的 active() 必须就是它（run.py 按它设 PO_JEPA_DATASET），不在混合读取路径上的代码（快照、σ_z 以外的
+#   单数据集工具）照旧只读锚数据集；
+# - 读某个数据集的窗口时在 scoped(spec) 里读（划分、控制随机流、缓存核验都按那个数据集），特征根目录是 <--features-root>/<数据集 tag>；
+# - 标定文件名的数据集标签是 mix-<名字>（Mixture.tag）。
+MIXTURE_ENV = "PO_JEPA_MIXTURE"
+MIXTURE_DIR = Path(__file__).resolve().parents[2]/"configs/mixture"
+
+
+@dataclass(frozen=True)
+class Mixture:
+    """混合数据：名字和组成它的数据集（顺序固定，第一个是锚）。"""
+    name: str
+    components: tuple
+
+    def __post_init__(self):
+        if not self.name or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789-_" for ch in self.name):
+            raise ValueError("mixture names use lowercase letters, digits, '-' and '_'")
+        if len(self.components) < 2 or any(not isinstance(c, DatasetSpec) for c in self.components):
+            raise ValueError("a mixture lists at least two datasets")
+        if len({c.tag for c in self.components}) != len(self.components):
+            raise ValueError("a mixture lists each dataset once")
+        if any(c.base is not None for c in self.components):
+            raise ValueError("extended training sets (8000) do not enter a mixture")
+
+    @property
+    def tag(self) -> str:
+        return f"mix-{self.name}"
+
+    def component(self, tag: str) -> DatasetSpec:
+        for c in self.components:
+            if c.tag == tag:
+                return c
+        raise ValueError(f"{tag!r} is not a dataset of the mixture {self.name!r}")
+
+
+def load_mixture(name: str) -> Mixture:
+    """读 configs/mixture/<name>.yaml：schema_version 1、name 和文件名相同、datasets 是 'system~knobs:count' 的列表（规范写法）。"""
+    import yaml
+    path = MIXTURE_DIR/f"{name}.yaml"
+    if not path.is_file():
+        raise ValueError(f"unknown mixture {name!r}: no {path}")
+    record = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or record.get("schema_version") != 1 or record.get("name") != name
+            or not isinstance(record.get("datasets"), list)):
+        raise ValueError(f"{path.name} needs schema_version 1, name {name!r} and a datasets list")
+    specs = tuple(parse(entry) for entry in record["datasets"])
+    for entry, spec in zip(record["datasets"], specs):
+        canonical = f"{spec.scene}:{spec.count}"
+        if entry != canonical:
+            raise ValueError(f"{path.name}: write {entry!r} in the canonical form {canonical!r}")
+    return Mixture(name, specs)
+
+
+_MIXTURE = load_mixture(os.environ[MIXTURE_ENV]) if os.environ.get(MIXTURE_ENV) else None
+if _MIXTURE is not None and _MIXTURE.components[0] != _ACTIVE:
+    raise ValueError(f"{MIXTURE_ENV}={_MIXTURE.name}: {ENV} must name the mixture's first dataset {_MIXTURE.components[0].tag} "
+                     f"(got {_ACTIVE.tag})")
+
+
+def mixture() -> Mixture | None:
+    """当前进程的混合数据；没开时 None。只在启动时从环境变量读取一次。"""
+    return _MIXTURE
+
+
+def _set_mixture_for_tests(value: Mixture | None) -> Mixture | None:
+    global _MIXTURE
+    old, _MIXTURE = _MIXTURE, value
+    return old
+
+
+@contextmanager
+def scoped(spec: DatasetSpec):
+    """CTX 混合数据：在这个 with 块里 active() 是 spec（读这个数据集的窗口、划分、控制随机流），退出时换回原值（异常也换回）。
+    只在混合数据打开时用；spec 必须是混合数据里的一个。"""
+    global _ACTIVE
+    if _MIXTURE is None or spec not in _MIXTURE.components:
+        raise ValueError("scoped() is only for the datasets of the active mixture")
+    old, _ACTIVE = _ACTIVE, spec
+    try:
+        yield spec
+    finally:
+        _ACTIVE = old
 
 
 START_TICKS = (0, 5, 10, 15, 20)

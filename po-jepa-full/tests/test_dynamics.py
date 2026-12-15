@@ -1745,17 +1745,19 @@ def test_config_exact_explicit_fields_and_frozen_state():
              "spectral_bias_width", "spatial_bias_width", "action_hidden_width", "initial_damping", "head_weight_std",
              "forcing_space", "complement",
              "bounded_expansion", "expansion_budget", "action_path_budget", "action_norm_bound", "beta_max", "cutoff_taper",
-             "complement_eigenvalue", "lifted_flow")   # LF：整体流结构开关，默认 off
+             "complement_eigenvalue", "lifted_flow",   # LF：整体流结构开关，默认 off
+             "scene_modulation")   # CTX：场景量/时间输入的调制，默认 off
     assert tuple(f.name for f in fields(cls)) == names
     # 原十字段必填；新增 forcing_space 默认 "modal"（v7 原式）、complement 默认 "none"（C3）、
     # BE 五个字段默认关（"off" 和设计文档的默认数）（STAB 的 spectral_cap / damping_floor 已删，CLEAN 2026-12-14），
     # METHOD 开关四 cutoff_taper 默认 0.0（不收拢）、CNORM 开关三 complement_eigenvalue 默认 "mean"（截掉特征值的均值），不影响已有配置
     # LF 结构开关 lifted_flow 默认 "off"（接在最后）
-    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-10])
-    assert fields(cls)[-10].default == "modal" and fields(cls)[-9].default == "none"
-    assert [f.default for f in fields(cls)[-8:-3]] == ["off", .4, .05, 0., 2.]
-    assert fields(cls)[-3].default == 0. and type(fields(cls)[-3].default) is float
-    assert fields(cls)[-2].default == "mean" and fields(cls)[-1].default == "off"
+    # CTX 场景调制开关 scene_modulation 默认 "off"（再接在最后）
+    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-11])
+    assert fields(cls)[-11].default == "modal" and fields(cls)[-10].default == "none"
+    assert [f.default for f in fields(cls)[-9:-4]] == ["off", .4, .05, 0., 2.]
+    assert fields(cls)[-4].default == 0. and type(fields(cls)[-4].default) is float
+    assert fields(cls)[-3].default == "mean" and fields(cls)[-2].default == "off" and fields(cls)[-1].default == "off"
     with pytest.raises(TypeError):
         cls()
     with pytest.raises(TypeError):
@@ -3450,9 +3452,11 @@ def test_complete_rhs_frozen_public_fields_and_no_forward_side_effects(device):
     context = dynamics.prepare_context(x, eigenvalues, basis, coords)
     assert tuple(f.name for f in fields(context)) == ("eigenvalues", "basis", "coords", "pooled", "coefficients", "spectral_bias", "spatial_bias",
                                                      "token_x", "b_field", "token_bias", "complement_eigenvalue", "bounded",
-                                                     "modal_drive")   # LF：模态动作驱动，默认 None
+                                                     "modal_drive",   # LF：模态动作驱动，默认 None
+                                                     "scene", "scene_terms", "condition_eigenvalues")   # CTX：默认 None
     assert context.token_x is None and context.b_field is None and context.token_bias is None and context.complement_eigenvalue is None
     assert context.bounded is None and context.modal_drive is None
+    assert context.scene is None and context.scene_terms is None and context.condition_eigenvalues is None
     with pytest.raises(FrozenInstanceError):
         context.pooled = x.mean(1)
     values = [x, eigenvalues, basis, coords, c, action, context.coords, context.pooled,

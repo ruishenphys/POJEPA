@@ -51,6 +51,7 @@ from po_jepa.losses import LossConfig
 from po_jepa.metrics import future_error
 
 from po_jepa.model import POJEPA, ProjectionConfig
+from po_jepa.scene_context import cat_observations   # CTX：拼观测时一并拼上下文（没挂时就是 torch.cat）
 
 from po_jepa.spectral import GraphConfig, GraphSpectrum
 
@@ -236,6 +237,18 @@ STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
 # 标定文件名、检查点、数值都和以前逐位相同。只改目标式（多一次粗网格前向），λ、σ_z 沿用同档阶梯的标定（不进标定文件名；两个条件的
 # λ 本来就是 0）；结果目录、汇总分组接 -mr1 / ~mr1。只接规模档位，只给 matched_transformer、po_jepa_no_consistency（run 另收不训练的
 # identity，主分数要它和同根的训练变体一致）；标定类命令拒绝。
+# CTX（2026-12-15，统一方案 §4.4、§4.6；docs/segments/CTX.md，po_jepa.scene_context 模块说明）：两个默认关的开关。
+#   上下文推断 ξ（--scene-context K，K ∈ {4, 8}）：观测多带起点前 K 帧和这 K 个 tick 的下达动作，编码成 ξ（8 维），只调 𝒜 的 ω、γ、
+#   动作增益 s_G 和 B 的尺度 s_B；TF 同样拿到这 K 帧（同规格的上下文编码器，ξ 加到 token 上），参数仍按 1% 配平。
+#   显式时间输入（--time-input on）：𝒜、s_G、s_B 读绝对时间（每个积分子步起点取值）；TF 的 token 加时间特征。
+#   默认关时变体 dict 里没有这两个键，job.json、预登记、标定文件名、检查点、数值都和以前逐位相同。只接 LF 整体流结构（ξ 和时间原点沿
+#   携带算子往下传）；改前向，要按新结构重新标定，进标定文件名（~ctx4 / ~ctx8、~tin，接在 ~lf / ~lfd 后面）。只给 po_jepa_full、
+#   po_jepa_no_consistency、matched_transformer（TF 也改了输入，所以和它们同一个变体、同一份标定的 σ_z）和标定。
+SCENE_CONTEXT_ENV = "PO_JEPA_SCENE_CONTEXT"
+SCENE_CONTEXTS = ("0", "4", "8")
+TIME_INPUT_ENV = "PO_JEPA_TIME_INPUT"
+TIME_INPUT_VALUES = ("off", "on")
+SCENE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
 MULTIRES_ENV = "PO_JEPA_MULTIRES_JEPA"
 MULTIRES_VALUES = ("0", "1")
 MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
@@ -400,6 +413,21 @@ def v7_variant() -> dict:
             raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
                              "or the response state of the current structure)")
         variant["structure"] = structure
+    # CTX：上下文推断 ξ、显式时间输入，只在不是默认值时进 dict；只接 LF 整体流结构
+    scene_frames = os.environ.get(SCENE_CONTEXT_ENV, "0")
+    time_input = os.environ.get(TIME_INPUT_ENV, "off")
+    if scene_frames not in SCENE_CONTEXTS:
+        raise ValueError(f"{SCENE_CONTEXT_ENV} must be one of {SCENE_CONTEXTS}")
+    if time_input not in TIME_INPUT_VALUES:
+        raise ValueError(f"{TIME_INPUT_ENV} must be one of {TIME_INPUT_VALUES}")
+    if (scene_frames, time_input) != ("0", "off"):
+        if structure == "be":
+            raise ValueError(f"{SCENE_CONTEXT_ENV}/{TIME_INPUT_ENV} are configured only for the lifted-flow structure "
+                             f"({STRUCTURE_ENV}=lf or lf-drive): the scene vector and the time origin travel with the carried operator")
+        if scene_frames != "0":
+            variant["scene_context"] = scene_frames
+        if time_input != "off":
+            variant["time_input"] = time_input
     # MRES：多分辨率对照臂，只在不是 0 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
     multires = os.environ.get(MULTIRES_ENV, "0")
     if multires not in MULTIRES_VALUES:
@@ -440,7 +468,26 @@ def variant_suffix(variant: dict) -> str:
     suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant)+structure_suffix(variant))
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+scene_suffix(variant))
+
+def scene_suffix(variant: dict) -> str:
+    """CTX：上下文推断 ξ 和显式时间输入的后缀（标定文件名、汇总分组、结果目录同一写法）：~ctx4 / ~ctx8，再接 ~tin；默认为空。
+    放在 ~lf / ~lfd 后面。"""
+    frames = variant.get("scene_context")
+    return (f"~ctx{frames}" if frames else "")+("~tin" if variant.get("time_input") == "on" else "")
+
+def scene_on(variant: dict | None = None) -> bool:
+    """CTX：两个开关有没有打开（任一）。"""
+    variant = v7_variant() if variant is None else variant
+    return "scene_context" in variant or "time_input" in variant
+
+def scene_spec(variant: dict | None = None) -> dict | None:
+    """CTX：协议里的 model.scene（帧数 K、时间开关和 ξ、编码器宽度）；两个开关都关时 None。"""
+    variant = v7_variant() if variant is None else variant
+    if not scene_on(variant):
+        return None
+    from po_jepa.scene_context import SCENE_DEFAULTS
+    return dict(frames=int(variant.get("scene_context", "0")), time=variant.get("time_input", "off"), **SCENE_DEFAULTS)
 
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
@@ -450,14 +497,17 @@ def require_structure_allowed(condition: str | None, what: str = "", *, builds_o
     """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
     但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
     structure = v7_variant().get("structure")
+    if datasets.mixture() is not None and structure not in ("lf", "lf-drive"):   # CTX：混合数据只给整体流结构
+        raise ValueError(f"混合数据（{datasets.MIXTURE_ENV}）只用于整体流结构 lf / lf-drive（{STRUCTURE_ENV}）")
     if structure is None:
         return
     if condition is None and builds_other_conditions:
         raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
                          "或和别的任务共用同一份预登记")
-    if condition is not None and condition not in STRUCTURE_CONDITIONS:
+    allowed = SCENE_CONDITIONS if scene_on() or datasets.mixture() is not None else STRUCTURE_CONDITIONS
+    if condition is not None and condition not in allowed:
         raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能建条件 {condition}：只用于 "
-                         f"{', '.join(STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
+                         f"{', '.join(allowed)}（比较用同档阶梯里的那条 TF；CTX 打开时 TF 也拿上下文，同一变体里建）")
 
 def consistency_normalization_suffix(variant: dict) -> str:
     """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
@@ -653,6 +703,8 @@ def require_bounded_expansion_allowed(condition: str | None) -> None:
     variant = v7_variant()
     if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS) and "scale" in variant:
         return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
+    if condition == "matched_transformer" and (scene_on(variant) or datasets.mixture() is not None):
+        return   # CTX：TF 拿同样的上下文帧、时间和混合数据，和主结构同一个变体（结构门在 require_structure_allowed 另核）
     allowed = (*BOUNDED_EXPANSION_CONDITIONS, *BOUNDED_EXPANSION_ADDON_CONDITIONS)
     if condition is not None and "bounded_expansion" in variant and condition not in allowed:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "
@@ -699,7 +751,9 @@ def v7_calibration_path(variant: dict | None = None) -> Path:
     CNORM：variant 给了就按它的后缀（λ 取另一档时读那一档的文件），不给就是当前变体（和以前相同）。"""
     # DATA8K：扩训练集（8000 条）读基础数据集（2000 条）的标定，不另标定（datasets.DatasetSpec.calibration_tag）
     suffix = v7_variant_suffix() if variant is None else variant_suffix(variant)
-    return ROOT/"configs/calibration"/f"{datasets.active().calibration_tag}-u{v7_updates()}{suffix}.yaml"
+    # CTX 混合数据：整份混合数据标定一次，用 mix-<名字> 做标签
+    tag = datasets.mixture().tag if datasets.mixture() is not None else datasets.active().calibration_tag
+    return ROOT/"configs/calibration"/f"{tag}-u{v7_updates()}{suffix}.yaml"
 
 def consistency_weights_path() -> Path | None:
     """CNORM 开关一：λ 取另一档时，那一档同一变体的标定文件（变体 dict 里档位换成来源档、去掉这个开关键）；没开时 None。"""
@@ -813,6 +867,9 @@ def load_protocol() -> dict:
                 feedforward = lifted_flow_feedforward(painter, merged["model"]["dynamics"], lifted)
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(lifted_flow=lifted), painter=dict(feedforward=feedforward)),
                                                 loss=dict(time_consistency="structure", time_weight=0.)))
+            if scene_on(variant):
+                # CTX：动力学的 scene_modulation 键和 model.scene（帧数、时间开关、ξ 和编码器宽度；TF 也按它建上下文编码器）
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(scene_modulation="on"), scene=scene_spec(variant))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
@@ -897,7 +954,8 @@ def build_full_model(config: dict, device: torch.device) -> POJEPA:
             coarse = read_coarse_code(ROOT/m["coarse_code_file"])
         model = POJEPA(ProjectionConfig(**m["projection"]), GraphSpectrum(GraphConfig(**m["graph"])),
             ModalDynamics(DynamicsConfig(**m["dynamics"])), IntegratorConfig(**m["integrator"]),
-            painter_spec=_painter_spec(m.get("painter")), **({} if coarse is None else dict(coarse_code=coarse)))
+            painter_spec=_painter_spec(m.get("painter")), **({} if coarse is None else dict(coarse_code=coarse)),
+            **({} if "scene" not in m else dict(scene=m["scene"])))
     return model.to(device)
 
 def _root_relative(path: Path) -> str:
@@ -1176,7 +1234,7 @@ def validation_cost(model, features, output, device, config) -> dict:
                 windows = data.load_windows(features, rows, split="validation", device=str(device))
                 for window in windows:
                     data._window_boundary(window, windows[0])
-                metric = future_error(model, torch.cat([w.inputs.raw_z for w in windows]),
+                metric = future_error(model, cat_observations([w.inputs.raw_z for w in windows]),
                     data.stack_controls([w.inputs.controls for w in windows]),
                     torch.cat([w.inputs.duration for w in windows]), windows[0].inputs.grid,
                     torch.cat([w.target.raw_z for w in windows]), loss_config=config)

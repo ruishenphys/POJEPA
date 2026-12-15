@@ -1,0 +1,615 @@
+"""CTX 经典力学联合训练与上下文推断参数（2026-12-15，统一方案 §4.4、§4.6；docs/segments/CTX.md，po_jepa.scene_context 模块说明）。
+
+验收项：开关关时逐位不变（旧测试照旧通过；关时不建模块、不挂属性、torch.cat/index_select 逐位相同）；初值中性（s_G = s_B = 1、
+ξ 列为 0、时间列不为 0）；上下文和时间开着时整条输出在 0.25 周期网格切分上 composed = direct（携带 ξ 和挪过的时间原点）；
+BE 界在 s_B 顶到上限时仍成立；缺上下文时报错；空间池化一并池化上下文；TF 拿同样的上下文并沿预测携带；参数配平；
+双势阱 tilt_drift 阳性对照（A = 0 时和以前同一条路径、带时间时拒绝不带时刻的右端）；混合数据（清单、scoped、抽样、验证、
+标定名、σ_z 汇总、预登记、门）；变体、协议、后缀、run.py、任务环境；数据读入时 t0 < K 的帧补零并记无效。
+"""
+import dataclasses
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+import torch
+
+from po_jepa import datasets, scene_context as sc
+from po_jepa.actions import concatenate_action_segments
+from po_jepa.baselines import TF_SCENE_ATTRIBUTE
+from po_jepa.dynamics import SCENE_B_CAP_FACTOR, IntegratorConfig, ModalDynamics
+from po_jepa.geometry import apply_spatial_transfer, build_spatial_transfer
+from po_jepa.losses import partition_predictions
+from po_jepa.model import POJEPA, ProjectionConfig, carried_operator
+from po_jepa.runtime import checks, comparison, learning, scene_data, training
+from po_jepa.spectral import GraphConfig, GraphSpectrum
+from po_jepa import systems, variants
+
+from test_be_bounded_expansion import E, STEP, be_config, make_be, step_bound
+from test_inv_readout_inverse import CPU, ENVS, GRID, ROOT, TOOLS, load_module, make_controls, make_z
+from test_inv_readout_inverse import durations as times
+from test_cnorm_switches import LADDER, MAIN, _run_py, tree, write_cal  # noqa: F401  (fixture)
+from test_lf_lifted_flow import paint, relative, split_pair, stress
+
+T = (1., 2., 4., 8.)
+SPEC = dict(dim=8, width=16, hidden=32)
+
+
+def make_ctx(frames=4, time="on", lifted="drive", seed=1703):
+    torch.manual_seed(seed)
+    graph = GraphConfig(16, 1703, .125, 4., 8, 1e-10, 1e-8, affinity_source="encoder", feature_dim=E, fixed_modes=True)
+    return POJEPA(ProjectionConfig(E, 64, readout="residual", readout_inverse="b"), GraphSpectrum(graph),
+                  ModalDynamics(be_config("position", lifted_flow=lifted, scene_modulation="on")),
+                  IntegratorConfig(**checks.load_protocol()["model"]["integrator"]), scene=dict(frames=frames, time=time, **SPEC))
+
+
+def scene_obs(b, frames=4, *, seed=3, origin=None, valid=None, tokens=64):
+    g = torch.Generator().manual_seed(seed)
+    origin = torch.arange(b, dtype=torch.float64)*3+5 if origin is None else origin
+    if frames == 0:
+        return sc.SceneObservation(None, None, None, origin)
+    valid = torch.ones(b, frames, dtype=torch.bool) if valid is None else valid
+    return sc.SceneObservation(torch.randn(b, frames, tokens, E, generator=g), torch.rand(b, frames, 2, generator=g)-.5, valid, origin)
+
+
+def observed(b, frames=4, *, seed=0, **kw):
+    z = make_z(b, seed=seed)
+    return sc.attach(z, scene_obs(b, frames, **kw))
+
+
+def paint_scene(model, seed=11, scale=.5):
+    """把 ξ 列、增益输出层打开（初值时 ξ 不起作用、s_G = s_B = 1，有些错误看不出来）。"""
+    paint(model)
+    g = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for p in model.scene_modulation.parameters():
+            p.add_(torch.randn(p.shape, generator=g)*scale)
+    return model.eval()
+
+
+# ---------- 1. 关时逐位不变、初值中性 ----------
+
+def test_off_builds_and_attaches_nothing():
+    model = make_be("position", lifted_flow="drive")
+    assert model.scene_encoder is None and model.scene_modulation is None and model.dynamics.config.scene_modulation == "off"
+    assert not any("scene" in name for name, _ in model.named_parameters())
+    z = make_z(3)
+    rows = [z[i:i+1] for i in range(3)]
+    joined = sc.cat_observations(rows)
+    assert torch.equal(joined, torch.cat(rows)) and sc.observation(joined) is None
+    index = torch.tensor([2, 0])
+    assert torch.equal(sc.select_rows(z, index), z.index_select(0, index)) and sc.observation(sc.select_rows(z, index)) is None
+    with torch.no_grad():
+        out = model(z, make_controls([1., 2., 4.]), times(1., 2., 4.), GRID)
+    assert carried_operator(out).scene is None
+    with pytest.raises(ValueError, match="exactly when"):
+        POJEPA(ProjectionConfig(E, 64, readout="residual", readout_inverse="b"), model.spectrum, ModalDynamics(be_config(
+            "position", lifted_flow="drive")), model.integrator, scene=dict(frames=4, time="on", **SPEC))
+    with pytest.raises(ValueError, match="lifted flow"):
+        be_config("position", scene_modulation="on")
+
+
+@pytest.mark.parametrize("frames,time", [(4, "off"), (8, "on"), (0, "on")])
+def test_neutral_init(frames, time):
+    model = make_ctx(frames, time)
+    base = make_be("position", lifted_flow="drive")
+    shared = {k: v for k, v in model.state_dict().items() if not k.startswith(("scene_encoder", "scene_modulation"))}
+    assert shared.keys() == base.state_dict().keys() and all(torch.equal(v, base.state_dict()[k]) for k, v in shared.items())
+    module = model.scene_modulation
+    weight = module.condition.weight
+    dim = 8 if frames else 0
+    assert torch.equal(weight[:, :dim], torch.zeros_like(weight[:, :dim]))
+    assert (weight[:, dim:].abs().sum() > 0) == (time == "on")
+    z = observed(2, frames)
+    schedule = model.scene_schedule(z, None)
+    terms = schedule.terms(None)
+    assert torch.equal(terms.action_gain, torch.ones(2)) and torch.equal(terms.b_scale, torch.ones(2))
+    if time == "off":
+        assert torch.equal(terms.g, torch.zeros_like(terms.g))        # 只开上下文：初值时 ξ 完全不起作用
+    else:
+        assert terms.g.abs().sum() > 0                                 # 时间列 Xavier：初值中性（不偏向“规律不随时间变”）
+    caps = model.dynamics.bounded_maps()[1]
+    base_caps = base.dynamics.bounded_maps()[1]
+    assert caps[-2:] == pytest.approx(tuple(c*SCENE_B_CAP_FACTOR for c in base_caps[-2:]))
+    assert caps[:-2] == base_caps[:-2]
+
+
+def test_only_context_at_init_differs_from_base_only_by_the_b_cap():
+    """只开上下文、初值：和不开时同一组权重，输出只差 B 上限除以 √2 的那一点（相对运动量 < 1e-3）。"""
+    base = make_be("position", lifted_flow="drive").eval()
+    model = make_ctx(4, "off").eval()
+    z = make_z(4)
+    with torch.no_grad():
+        a = base(z, make_controls(list(T)), times(*T), GRID)
+        b = model(sc.attach(z.clone(), scene_obs(4)), make_controls(list(T)), times(*T), GRID)
+    assert relative(a, b, a-z) < 1e-3
+
+
+# ---------- 2. 分段 = 直接、携带 ----------
+
+@pytest.mark.parametrize("frames,time,lifted", [(4, "on", "drive"), (8, "off", "drive"), (0, "on", "on"), (4, "on", "on")])
+def test_composed_equals_direct_with_context_and_time(frames, time, lifted):
+    model = paint_scene(make_ctx(frames, time, lifted))
+    z, controls, total = observed(4, frames), make_controls(list(T)), times(*T)
+    with torch.no_grad():
+        for fraction in (.5, .25, .75):
+            pair, tau, sigma = split_pair(controls, total, fraction)
+            direct = model(z, concatenate_action_segments(pair.first, pair.second), total, GRID)
+            first = model(z, pair.first, tau, GRID)
+            schedule = carried_operator(first).scene
+            assert torch.equal(schedule.time_origin, sc.observation(z).time_origin+tau)      # 时间原点挪到这一段的终点
+            composed = model(first, pair.second, sigma, GRID)
+            assert relative(composed, direct, direct-z) < 1e-5, fraction
+        for k in (1, 2, 3):
+            rows = [i for i, t in enumerate(T) if t/2**k >= STEP]
+            index = torch.tensor(rows)
+            part = partition_predictions(model, sc.select_rows(z, index), make_controls([T[i] for i in rows]), total[index]/2,
+                                         total[index]/2, torch.full((len(rows),), k), GRID)
+            assert relative(part.composed, part.direct, part.direct-z[index]) < 1e-5, k
+
+
+def test_wrong_time_breaks_the_identity_and_time_matters():
+    """对照：时间开着时，接着预测用错的时间原点（不挪到 t0 + τ）缺陷明显；时间原点、上下文帧都真的改变输出。"""
+    model = paint_scene(make_ctx(4, "on"))
+    z, controls, total = observed(4), make_controls(list(T)), times(*T)
+    with torch.no_grad():
+        pair, tau, sigma = split_pair(controls, total, .5)
+        direct = model(z, controls, total, GRID)
+        first = model(z, pair.first, tau, GRID)
+        operator = carried_operator(first)
+        stale = dataclasses.replace(operator, scene=dataclasses.replace(operator.scene, time_origin=sc.observation(z).time_origin))
+        wrong = model(first.detach().clone(), pair.second, sigma, GRID, operator=stale)
+        assert relative(wrong, direct, direct-z) > 1e-4
+        later = model(sc.attach(z.clone(), dataclasses.replace(sc.observation(z), time_origin=sc.observation(z).time_origin+3)),
+                      controls, total, GRID)
+        other = model(sc.attach(z.clone(), scene_obs(4, seed=99, origin=sc.observation(z).time_origin)), controls, total, GRID)
+        assert relative(later, direct, direct-z) > 1e-4 and relative(other, direct, direct-z) > 1e-4
+
+
+def test_missing_or_mismatched_context_is_refused():
+    model = paint_scene(make_ctx(4, "on"))
+    controls, total = make_controls([1., 2.]), times(1., 2.)
+    with torch.no_grad():
+        with pytest.raises(ValueError, match="carries no context"):
+            model(make_z(2), controls, total, GRID)
+        with pytest.raises(ValueError, match="context frames"):
+            model(observed(2, 8), controls, total, GRID)
+        first = model(observed(2), controls, total, GRID)
+        stranger = paint_scene(make_ctx(4, "on"))
+        with pytest.raises(ValueError, match="scene schedule of this model"):
+            stranger(first, controls, total, GRID)
+    with pytest.raises(ValueError, match="batch"):
+        sc.attach(make_z(3), scene_obs(2))
+    with pytest.raises(ValueError, match="time_origin"):
+        sc.SceneObservation(None, None, None, torch.tensor([-1.], dtype=torch.float64))
+    with pytest.raises(ValueError, match="some rows"):
+        sc.cat_observations([observed(1), make_z(1)])
+    with pytest.raises(ValueError, match="different shapes"):
+        sc.cat_observations([observed(1, 4), observed(1, 8)])
+
+
+def test_cat_select_and_spatial_transfer_carry_the_context():
+    a, b = observed(2, seed=1), observed(3, seed=2, origin=torch.tensor([1., 2., 3.], dtype=torch.float64))
+    joined = sc.cat_observations([a, b])
+    value = sc.observation(joined)
+    assert torch.equal(value.frames, torch.cat((sc.observation(a).frames, sc.observation(b).frames)))
+    assert value.time_origin.tolist() == sc.observation(a).time_origin.tolist()+[1., 2., 3.]
+    picked = sc.observation(sc.select_rows(joined, torch.tensor([4, 0])))
+    assert torch.equal(picked.frames[0], value.frames[4]) and torch.equal(picked.actions[1], value.actions[0])
+    assert picked.time_origin.tolist() == [3., value.time_origin[0].item()]
+    transfer = build_spatial_transfer(GRID, target_height=4, target_width=4)
+    pooled = apply_spatial_transfer(a, transfer)
+    carried = sc.observation(pooled)
+    assert carried.frames.shape == (2, 4, 16, E)
+    assert torch.equal(carried.frames, apply_spatial_transfer(sc.observation(a).frames, transfer))
+    assert torch.equal(carried.time_origin, sc.observation(a).time_origin) and torch.equal(carried.valid, sc.observation(a).valid)
+    assert sc.observation(apply_spatial_transfer(make_z(2), transfer)) is None
+
+
+def test_scene_encoder_ignores_invalid_transitions():
+    """t0 < K：无效的转移不进平均（把无效槽的帧和动作换掉，ξ 逐位不变）；全无效时只剩静态槽（只看起点帧）。"""
+    model = paint_scene(make_ctx(4, "off"))
+    valid = torch.tensor([[False, False, True, True], [False]*4])
+    z = make_z(2)
+    value = scene_obs(2, valid=valid)
+    frames, actions = value.frames.clone(), value.actions.clone()
+    frames[0, 0] = 7.; actions[0, :1] = 3.                 # 槽 0 无效：帧 0 只进槽 0（槽 1 也无效：帧 1 只进槽 0、1）
+    frames[0, 1] = -2.; actions[0, 1] = -3.
+    frames[1] = 5.; actions[1] = 1.
+    encoder = model.scene_encoder
+    with torch.no_grad():
+        xi = encoder(z, value)
+        changed = encoder(z, dataclasses.replace(value, frames=frames, actions=actions))
+        static = encoder(z[1:], sc.SceneObservation(torch.zeros(1, 4, 64, E), torch.zeros(1, 4, 2), torch.zeros(1, 4, dtype=torch.bool),
+                                                    value.time_origin[1:]))
+    assert torch.equal(xi, changed) and torch.allclose(xi[1:], static, rtol=0, atol=1e-6)   # 后者只差 batch 大小带来的舍入
+
+
+def test_scales_multiply_exactly_the_b_and_drive_paths():
+    """s_B → 0 等于把 B 网络输出层置零；s_G → 0 等于把模态驱动输出层置零（两个尺度只乘在各自那一条路径上）。"""
+    model = paint_scene(make_ctx(4, "off"))
+    z, controls, total = observed(2), make_controls([1., 2.]), times(1., 2.)
+    for column, net in ((1, "token_b_net"), (0, "modal_drive_net")):
+        scaled, zeroed = make_ctx(4, "off"), make_ctx(4, "off")
+        scaled.load_state_dict(model.state_dict()); zeroed.load_state_dict(model.state_dict())
+        with torch.no_grad():
+            scaled.scene_modulation.gain[2].weight.zero_()
+            scaled.scene_modulation.gain[2].bias.zero_()
+            scaled.scene_modulation.gain[2].bias[column] = -60.          # 另一个尺度两边都是 1
+            zeroed.scene_modulation.gain[2].weight.zero_()
+            zeroed.scene_modulation.gain[2].bias.zero_()
+            getattr(zeroed.dynamics, net)[2].weight.zero_(); getattr(zeroed.dynamics, net)[2].bias.zero_()
+            a = scaled.eval()(z, controls, total, GRID)
+            b = zeroed.eval()(z, controls, total, GRID)
+            full = model(z, controls, total, GRID)
+        assert relative(a, b, full-z) < 1e-6, net
+        assert relative(full, b, full-z) > 1e-4, net
+
+
+def test_scene_encoder_matches_an_independent_formula():
+    model = paint_scene(make_ctx(4, "off"))
+    encoder = model.scene_encoder
+    z = make_z(2)
+    value = scene_obs(2, valid=torch.tensor([[False, True, True, True], [True]*4]))
+    silu = torch.nn.functional.silu
+    with torch.no_grad():
+        xi = encoder(z, value)
+        for b in range(2):
+            frames = [value.frames[b, j] for j in range(4)]+[z[b]]
+            h = [encoder.project(f) for f in frames]
+            slots = []
+            for j in range(4):
+                if value.valid[b, j]:
+                    a = value.actions[b, j].expand(64, 2)
+                    slots.append(silu(encoder.transition(torch.cat((h[j+1], h[j+1]-h[j], a), -1))).mean(0))
+            slots.append(silu(encoder.transition(torch.cat((h[4], torch.zeros_like(h[4]), torch.zeros(64, 2)), -1))).mean(0))
+            reference = encoder.head(torch.stack(slots).mean(0))
+            assert torch.allclose(xi[b], reference, rtol=0, atol=1e-5)
+
+
+# ---------- 3. BE 界 ----------
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_be_bound_holds_with_the_b_scale_at_its_cap(seed):
+    """s_B 顶到 2（增益输出偏置 +20），B 网络权重放大到上限：三段携带滚动的潜在映射增益 ≤ Π(1 + h L_tot)。"""
+    model = stress(paint_scene(make_ctx(4, "on")), seed)
+    with torch.no_grad():
+        model.scene_modulation.gain[2].bias.copy_(torch.tensor([1., 20.]))
+    dynamics = model.dynamics
+    z, controls, total = observed(2, seed=seed), make_controls([1., 2.], seed=seed), times(1., 2.)
+    first_pair, tau1, rest = split_pair(controls, total, .25)
+    second_pair, tau2, tau3 = split_pair(first_pair.second, rest, 1/3)
+    pieces = ((first_pair.first, tau1), (second_pair.first, tau2), (second_pair.second, tau3))
+    query = model.prepare_query(z, GRID)
+    spectrum, schedule0 = query.spectrum, query.dynamics.scene
+    assert torch.allclose(schedule0.terms(None).b_scale, torch.full((2,), 2.))
+    from po_jepa.spectral import modal_analysis, modal_synthesis
+
+    def flow(x):
+        schedule = schedule0
+        for piece, duration in pieces:
+            initial = modal_analysis(x, spectrum.basis, model.dynamic_dim)
+            initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, model.dynamic_dim)), dim=1)
+            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, GRID.coords, spectrum.complement_eigenvalue,
+                                               model.cutoff_eigenvalue(spectrum), scene=schedule)
+            x = model.synthesize(dynamics.integrate_segments(initial, piece, context, duration=duration, config=model.integrator).final, query)
+            schedule = schedule.shifted(duration)
+        return x
+    x0 = query.projected.detach()
+    with torch.no_grad():
+        rollout = z
+        for piece, duration in pieces:
+            rollout = model(rollout, piece, duration, GRID)
+        reached = flow(x0)
+        assert relative(model.project_in(rollout), reached, reached-x0) < 1e-4
+    details = {}
+    gain, _ = comparison._jacobian_lanczos(flow, x0, 400, details)
+    bounds = [step_bound(dynamics.expansion_rate, t) for t in (1., 2.)]
+    assert details["converged"]
+    assert all(g <= b*(1+1e-5) for g, b in zip(gain.tolist(), bounds)), (gain.tolist(), bounds)
+
+
+def test_context_validation_bounds():
+    model = paint_scene(make_ctx(4, "on"))
+    query = model.prepare_query(observed(2), GRID)
+    context = query.dynamics
+    bad = dataclasses.replace(context, scene_terms=dataclasses.replace(context.scene_terms, b_scale=torch.full((2,), 2.5)))
+    with pytest.raises(ValueError, match="s_B"):
+        model.dynamics._validate_context(bad)
+    with pytest.raises(ValueError, match="exactly when"):
+        model.dynamics._validate_context(dataclasses.replace(context, scene=None))
+    with pytest.raises(ValueError, match="exactly when"):
+        model.dynamics.prepare_context(query.projected, query.spectrum.eigenvalues, query.spectrum.basis, GRID.coords,
+                                       query.spectrum.complement_eigenvalue, model.cutoff_eigenvalue(query.spectrum))
+
+
+# ---------- 4. TF ----------
+
+def tf(frames=4, time="on"):
+    from po_jepa.baselines import TokenTransformer, TransformerSpec
+    torch.manual_seed(1703)
+    spec = TransformerSpec(encoder_dim=E, action_dim=2, width=32, layers=1, heads=2, feedforward=64, residual=True)
+    model = TokenTransformer(spec, scene=dict(frames=frames, time=time, **SPEC) if frames or time == "on" else None).eval()
+    g = torch.Generator().manual_seed(5)
+    with torch.no_grad():                                                            # 残差读出零初始化：挪开，否则输出恒为 Z
+        for p in model.parameters():
+            p.add_(torch.randn(p.shape, generator=g)*.1)
+    return model
+
+
+def test_transformer_off_parameters_unchanged():
+    from po_jepa.baselines import TokenTransformer, TransformerSpec
+    spec = TransformerSpec(encoder_dim=E, action_dim=2, width=32, layers=1, heads=2, feedforward=64, residual=True)
+    torch.manual_seed(1703)
+    plain = TokenTransformer(spec)
+    torch.manual_seed(1703)
+    model = TokenTransformer(spec, scene=dict(frames=8, time="on", **SPEC))
+    assert all(torch.equal(p, model.state_dict()[k]) for k, p in plain.state_dict().items())   # 原有参数初值不变
+    assert {k.split(".")[0] for k in set(model.state_dict())-set(plain.state_dict())} == {"scene_encoder", "scene_embed", "time_embed"}
+
+
+def test_transformer_reads_the_same_context_and_carries_it():
+    plain, model = tf(0, "off"), tf(4, "on")
+    assert set(plain.state_dict()) < set(model.state_dict())
+    assert plain.scene_encoder is None and model.scene_encoder is not None and model.time_embed is not None
+    z, controls, total = observed(2), make_controls([1., 2.]), times(1., 2.)
+    with torch.no_grad():
+        out = model(z, controls, total, GRID)
+        xi, origin, owner = getattr(out, TF_SCENE_ATTRIBUTE)
+        assert owner is model and torch.equal(origin, sc.observation(z).time_origin+total)
+        again = model(out, controls, total, GRID)                                   # 接着预测：沿用 ξ 和终点时刻
+        assert torch.equal(getattr(again, TF_SCENE_ATTRIBUTE)[1], origin+total)
+        shifted = model(sc.attach(z.clone(), dataclasses.replace(sc.observation(z), time_origin=origin)), controls, total, GRID)
+        assert not torch.equal(shifted, out)
+        with pytest.raises(ValueError, match="carries no context"):
+            model(make_z(2), controls, total, GRID)
+        assert not hasattr(plain(make_z(2), controls, total, GRID), TF_SCENE_ATTRIBUTE)
+
+
+# ---------- 5. 双势阱 tilt_drift 阳性对照 ----------
+
+def test_tilt_drift_positive_control():
+    system = systems.get("double_well")
+    base, drift = variants.parse("double_well", "tilt=0.1"), variants.parse("double_well", "tilt=0.1,tilt_drift=0.2")
+    q, u = np.array([.3, -.2]), np.array([.1, 0.])
+    assert not system.time_dependent(base) and system.time_dependent(drift)
+    assert np.array_equal(system.vfield_at(q, u, base, 1.234), system.vfield(q, u, base))
+    with pytest.raises(ValueError, match="time dependent"):
+        system.vfield(q, u, drift)
+    t = 1.7
+    expected = system.vfield(q, u, variants.parse("double_well", f"tilt={.1+.2*math.sin(2*math.pi*t/system.DRIFT_PERIOD)!r}"))
+    assert np.allclose(system.vfield_at(q, u, drift, t), expected, rtol=0, atol=1e-12)
+    assert system.DRIFT_PERIOD == pytest.approx(8.)
+
+
+def test_tilt_drift_trajectory_uses_the_stage_times():
+    """一 tick 的 RK4（128 子步）对照独立写法：四个阶段的时刻 t、t + h/2、t + h/2、t + h。"""
+    system = systems.get("double_well")
+    v = variants.parse("double_well", "tilt=0.1,tilt_drift=0.3")
+    old = datasets._set_for_tests(datasets.parse("double_well~tilt=0.1,tilt_drift=0.3:200"))
+    try:
+        q0 = np.array([.4, -.3])
+        got = system.variant_trajectory(3, v, start=5, state=q0, ticks=1)[-1]
+    finally:
+        datasets._set_for_tests(old)
+    from po_jepa.systems import PERIOD, applied_ticks, commanded_controls
+    old = datasets._set_for_tests(datasets.parse("double_well~tilt=0.1,tilt_drift=0.3:200"))
+    try:
+        u = applied_ticks(3, v, commanded_controls(3))[5]
+    finally:
+        datasets._set_for_tests(old)
+    f = lambda x, t: system.vfield_at(x, u, v, t)+system.wall(x)
+    q, h = q0.copy(), PERIOD/128
+    for sub in range(128):
+        t = (5+sub/128)*PERIOD
+        k1 = f(q, t); k2 = f(q+h*k1/2, t+h/2); k3 = f(q+h*k2/2, t+h/2); k4 = f(q+h*k3, t+h)
+        q = q+h*(k1+2*k2+2*k3+k4)/6
+    assert np.array_equal(got, q)
+
+
+# ---------- 6. 混合数据 ----------
+
+@pytest.fixture
+def mixture(monkeypatch):
+    components = (datasets.DatasetSpec("double_well", 500), datasets.parse("pendulum~tubelet=pair:500"))
+    old_active = datasets._set_for_tests(components[0])
+    old = datasets._set_mixture_for_tests(datasets.Mixture("unit", components))
+    yield datasets.mixture()
+    datasets._set_mixture_for_tests(old)
+    datasets._set_for_tests(old_active)
+
+
+def test_mixture_config_and_scoped(mixture):
+    whole = datasets.load_mixture("classical9")
+    assert whole.tag == "mix-classical9" and len(whole.components) == 27 and whole.components[0].tag == "double_well-500"
+    assert len({c.system for c in whole.components}) == 9 and all(c.count == 500 for c in whole.components)
+    assert mixture.component("pendulum~tubelet=pair-500") is mixture.components[1]
+    with datasets.scoped(mixture.components[1]):
+        assert datasets.active() is mixture.components[1]
+    assert datasets.active() is mixture.components[0]
+    with pytest.raises(RuntimeError):
+        with datasets.scoped(mixture.components[1]):
+            raise RuntimeError("boom")
+    assert datasets.active() is mixture.components[0]
+    with pytest.raises(ValueError, match="mixture"):
+        with datasets.scoped(datasets.DatasetSpec("wave", 500)):
+            pass
+    with pytest.raises(ValueError, match="unknown mixture"):
+        datasets.load_mixture("nope")
+
+
+def test_mixture_queries_validation_and_roots(mixture, tmp_path):
+    from po_jepa.runtime import data
+    rows = data.validation_queries()
+    assert len(rows) == 2*10*20 and {q.dataset for q in rows} == {c.tag for c in mixture.components}
+    for q in rows:
+        with datasets.scoped(mixture.component(q.dataset)):
+            assert q.trajectory_id in datasets.validation_ids()
+    assert data.features_root(tmp_path, mixture.components[1]) == tmp_path/"pendulum~tubelet=pair-500"
+    assert data.query_dataset(data.WindowQuery(0, 0, 1.)) is mixture.components[0]
+    assert data.query_dataset(rows[-1]) is mixture.components[1]
+    with pytest.raises(ValueError):
+        data.MixtureWindowQuery(10_000, 0, 1., dataset="double_well-500")
+
+
+def test_mixture_load_windows_dispatch(mixture, monkeypatch, tmp_path):
+    from po_jepa.runtime import data
+    seen = []
+    monkeypatch.setattr(data, "_load_windows", lambda root, rows, **kw: seen.append((root, datasets.active().tag, list(rows)))
+                        or [f"{datasets.active().tag}:{q.trajectory_id}" for q in rows])
+    p = data.MixtureWindowQuery(datasets.validation_ids(mixture.components[1])[0], 0, 1., dataset=mixture.components[1].tag)
+    d = data.MixtureWindowQuery(datasets.validation_ids()[0], 0, 1., dataset=mixture.components[0].tag)
+    out = data.load_windows(tmp_path, [p, d, p], split="validation", device="cpu")
+    assert out == [f"{mixture.components[1].tag}:{p.trajectory_id}", f"{mixture.components[0].tag}:{d.trajectory_id}",
+                   f"{mixture.components[1].tag}:{p.trajectory_id}"]
+    assert {(root.name, tag) for root, tag, _ in seen} == {(c.tag, c.tag) for c in mixture.components}
+
+
+def test_mixture_sequence_and_off_path(mixture, monkeypatch):
+    protocol = dict(randomness=dict(window_seed=2703), training=dict(updates_per_condition=50, microbatch=4),
+                    queries=dict(jepa_duration_cycles=[1., 2., 4., 8.]))
+    monkeypatch.setattr(learning.check, "load_protocol", lambda: protocol)
+    sequence, _ = learning.make_query_sequence(protocol)
+    rows = [q for batch in sequence for q in batch]
+    tags = [q.dataset for q in rows]
+    assert set(tags) == {c.tag for c in mixture.components} and 60 < tags.count(mixture.components[0].tag) < 140
+    for q in rows:
+        with datasets.scoped(mixture.component(q.dataset)):
+            assert q.trajectory_id in datasets.active().split_range("train")
+    old = datasets._set_mixture_for_tests(None)
+    try:
+        plain, _ = learning.make_query_sequence(protocol)
+    finally:
+        datasets._set_mixture_for_tests(old)
+    generator = torch.Generator().manual_seed(2703)                                  # 关时：和原来的写法逐个相同
+    expected = []
+    for _ in range(50):
+        for _ in range(4):
+            tid = int(torch.randint(datasets.active().train, (), generator=generator))
+            start = int(torch.randint(21, (), generator=generator))
+            duration = [1., 2., 4., 8.][int(torch.randint(4, (), generator=generator))]
+            expected.append((tid, start, duration))
+    assert [(q.trajectory_id, q.start_tick, q.duration_cycles) for b in plain for q in b] == expected
+    assert all(type(q).__name__ == "WindowQuery" for b in plain for q in b)
+
+
+def test_mixture_calibration_name_gate_and_preregistration_key(tree, mixture, monkeypatch):
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "lf-drive")
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "4")
+    assert checks.v7_calibration_path().name.startswith("mix-unit-u20000") and checks.v7_calibration_path().name.endswith("~lfd~ctx4.yaml")
+    checks.require_structure_allowed("matched_transformer")
+    monkeypatch.delenv(checks.SCENE_CONTEXT_ENV)
+    checks.require_structure_allowed("matched_transformer")                         # 只开混合数据时 TF 也在同一份数据上训练
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "be")
+    with pytest.raises(ValueError, match="混合数据"):
+        checks.require_structure_allowed("po_jepa_full")
+
+
+def test_sigma_z_pools_over_the_mixture(mixture, monkeypatch, tmp_path):
+    from po_jepa.runtime import data, workflow
+    reads = []
+
+    def read_window(path, *, start_tick, duration_cycles, expected_split, device):
+        reads.append((path.parent.name, path.name, datasets.active().tag))
+        g = torch.Generator().manual_seed(len(reads))
+        from types import SimpleNamespace
+        return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.randn(1, 256, 1408, generator=g)))
+    monkeypatch.setattr(data.cache, "read_window", read_window)
+    config = dict(calibration=dict(sigma_z_ids=8, sigma_z_ticks=[0, 10]), model=dict(graph=dict(q_seed=1703, q_dim=16)))
+    out = workflow.calibrate_sigma_z(tmp_path, config)
+    assert len(reads) == 2*4*2 and {(r[0], r[2]) for r in reads} == {(c.tag, c.tag) for c in mixture.components}
+    assert len(out["sigma_z_ids"]) == 8 and out["sigma_z"] > 0
+
+
+# ---------- 7. 变体、协议、参数配平、入口 ----------
+
+@pytest.mark.parametrize("frames,time,suffix", [("4", None, "~ctx4"), ("8", "on", "~ctx8~tin"), (None, "on", "~tin")])
+def test_variant_protocol_and_models(tree, monkeypatch, frames, time, suffix):
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "lf-drive")
+    if frames:
+        monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, frames)
+    if time:
+        monkeypatch.setenv(checks.TIME_INPUT_ENV, time)
+    variant = checks.v7_variant()
+    assert checks.variant_suffix(variant).endswith("~lfd"+suffix) and checks.scene_on(variant)
+    write_cal(tree, f"{LADDER}~lfd{suffix}.yaml", time_weight=0., space_weight=3.)
+    protocol = checks.load_protocol()
+    assert protocol["model"]["dynamics"]["scene_modulation"] == "on"
+    assert protocol["model"]["scene"] == dict(frames=int(frames or 0), time=time or "off", **SPEC)
+    model, _ = comparison.build_condition("po_jepa_full", CPU)
+    assert (model.scene_encoder is not None) == bool(frames) and model.scene_modulation.time == (time == "on")
+    assert training._model_config(model)["dynamics"]["scene_modulation"] == "on"
+    transformer, _ = comparison.build_condition("matched_transformer", CPU)
+    assert transformer.scene_spec == protocol["model"]["scene"]
+    choice = comparison.choose_architecture()
+    assert choice["matched"]
+    for condition in ("po_jepa_time_only", "identity"):
+        with pytest.raises(ValueError):
+            checks.require_variant_allowed(condition)
+
+
+def test_defaults_add_no_key_and_bad_values(tree, monkeypatch):
+    write_cal(tree, f"{LADDER}.yaml")
+    base_variant, base = checks.v7_variant(), checks.load_protocol()
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "0")
+    monkeypatch.setenv(checks.TIME_INPUT_ENV, "off")
+    assert checks.v7_variant() == base_variant and checks.load_protocol() == base
+    assert "scene" not in base["model"] and "scene_modulation" not in base["model"]["dynamics"]
+    for env, message in ((dict(PO_JEPA_SCENE_CONTEXT="4"), "lifted-flow"), (dict(PO_JEPA_SCENE_CONTEXT="6"), "must be one of"),
+                         (dict(PO_JEPA_STRUCTURE="lf", PO_JEPA_TIME_INPUT="yes"), "must be one of")):
+        with monkeypatch.context() as m:
+            for k, v in env.items():
+                m.setenv(k, v)
+            with pytest.raises(ValueError, match=message):
+                checks.v7_variant()
+
+
+def test_run_py_passes_and_refuses(monkeypatch, tmp_path):
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "matched_transformer", *MAIN, "--structure", "lf-drive",
+                         "--scene-context", "8", "--time-input", "on")
+    assert code == 0 and (seen[-1]["PO_JEPA_SCENE_CONTEXT"], seen[-1]["PO_JEPA_TIME_INPUT"]) == ("8", "on")
+    code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--structure", "lf", "--mixture", "classical9")
+    assert code == 0 and seen[-1]["PO_JEPA_MIXTURE"] == "classical9"
+    code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN)
+    assert code == 0 and not {"PO_JEPA_SCENE_CONTEXT", "PO_JEPA_TIME_INPUT", "PO_JEPA_MIXTURE"} & set(seen[-1])
+    for extra, env in ((("run", "--condition", "po_jepa_full", "--scene-context", "4"), None),             # 没开整体流结构
+                       (("run", "--condition", "matched_transformer", "--structure", "lf"), None),           # 不开 CTX 时 TF 不收
+                       (("run", "--condition", "po_jepa_full", "--structure", "lf"), dict(PO_JEPA_SCENE_CONTEXT="4")),   # 继承
+                       (("equal-step", "--structure", "lf", "--scene-context", "4"), None)):
+        with pytest.raises(SystemExit):
+            _run_py(monkeypatch, tmp_path, *extra, *MAIN, env=env)
+
+
+def test_job_env(tmp_path, monkeypatch):
+    plan = load_module(TOOLS/"plan_v7.py", "plan_v7_ctx")
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    job = dict(dataset="double_well-500", seed=1703, updates=20000)
+    (tmp_path/"a").mkdir(); (tmp_path/"a/job.json").write_text(json.dumps(job))
+    plan._job_env(tmp_path/"a")
+    assert (os.environ["PO_JEPA_SCENE_CONTEXT"], os.environ["PO_JEPA_TIME_INPUT"], os.environ["PO_JEPA_MIXTURE"]) == ("0", "off", "")
+    (tmp_path/"b").mkdir()
+    (tmp_path/"b/job.json").write_text(json.dumps(dict(job, mixture="classical9",
+                                                       variant=dict(structure="lf-drive", scene_context="8", time_input="on"))))
+    plan._job_env(tmp_path/"b")
+    assert (os.environ["PO_JEPA_SCENE_CONTEXT"], os.environ["PO_JEPA_TIME_INPUT"], os.environ["PO_JEPA_MIXTURE"]) == ("8", "on", "classical9")
+
+
+# ---------- 8. 数据读入 ----------
+
+def test_observation_for_masks_the_frames_before_the_start(monkeypatch, tmp_path):
+    raw = np.arange(33*4*3, dtype=np.float16).reshape(33, 4, 3)
+    manifest = dict(controls=dict(starts_ticks=[0, 2, 5], ends_ticks=[2, 5, 32], values=[[.1, .2], [.3, .4], [.5, -.5]]))
+    monkeypatch.setattr(scene_data.cache, "_read_complete_cache", lambda path: (raw, manifest, None))
+    value = scene_data.observation_for(tmp_path, 2, 4, device="cpu")
+    assert value.valid.tolist() == [[False, False, True, True]] and value.time_origin.tolist() == [2.]
+    assert torch.equal(value.frames[0, :2], torch.zeros(2, 4, 3))
+    assert torch.equal(value.frames[0, 2:], torch.from_numpy(raw[:2].astype(np.float32)))
+    assert np.allclose(value.actions[0].numpy(), [[0, 0], [0, 0], [.1, .2], [.1, .2]])
+    late = scene_data.observation_for(tmp_path, 7, 4, device="cpu")
+    assert late.valid.all() and np.allclose(late.actions[0].numpy(), [[.3, .4], [.3, .4], [.5, -.5], [.5, -.5]])
+    assert torch.equal(late.frames[0], torch.from_numpy(raw[3:7].astype(np.float32)))
+    only_time = scene_data.observation_for(tmp_path, 7, 0, device="cpu")
+    assert only_time.frames is None and only_time.time_origin.tolist() == [7.]
+    with pytest.raises(ValueError, match="tile"):
+        scene_data.tick_actions(dict(controls=dict(starts_ticks=[0, 3], ends_ticks=[2, 32], values=[[0, 0], [0, 0]])))

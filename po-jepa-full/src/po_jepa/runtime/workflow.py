@@ -272,18 +272,27 @@ def calibrate_sigma_z(features,config):
     取训练段内等距 8 条轨迹 × 帧 0/10/20，σ_z = sqrt(所有帧内 token 两两平方距离的中位数)。
     不同系统画面差别很大，沿用双势阱的 12.46 会让建图失去意义，所以每个系统各标一次。
     """
-    cal=config['calibration'];spec=data.datasets.active();train=spec.train
-    ids=[spec.train_id(int(i*train/cal['sigma_z_ids'])) for i in range(cal['sigma_z_ids'])]   # DATA8K：普通数据集 train_id 是恒等
+    cal=config['calibration'];mixture=data.datasets.mixture()
+    # CTX 混合数据：每个数据集等距取 max(1, sigma_z_ids // 数据集数) 条，合在一起取一个中位数（混合数据只标定一次）
+    specs=mixture.components if mixture is not None else (data.datasets.active(),)
+    count=max(1,cal['sigma_z_ids']//len(specs)) if mixture is not None else cal['sigma_z_ids']
+    rows=[(spec,spec.train_id(int(i*spec.train/count))) for spec in specs for i in range(count)]   # DATA8K：普通数据集 train_id 是恒等
     g=torch.Generator().manual_seed(config['model']['graph']['q_seed'])
     u,r=torch.linalg.qr(torch.randn(1408,config['model']['graph']['q_dim'],generator=g,dtype=torch.float64))
     q=(u*torch.where(r.diagonal()<0,-1.,1.)).T
     off=~torch.eye(256,dtype=torch.bool);pairs=[]
-    for tid in ids:
+    for spec,tid in rows:
         for tick in cal['sigma_z_ticks']:
-            w=data.cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+            path=data.features_root(Path(features),spec)/f'{tid:04d}'
+            if mixture is None:
+                w=data.cache.read_window(path,start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+            else:
+                with data.datasets.scoped(spec):
+                    w=data.cache.read_window(path,start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
             z=w.inputs.raw_z[0].double()@q.T
             pairs.append((z[:,None]-z[None]).square().sum(-1)[off])
     pairs=torch.cat(pairs)
+    ids=[tid for _,tid in rows] if mixture is None else [f'{spec.tag}/{tid}' for spec,tid in rows]
     return dict(sigma_z=float(pairs.median().sqrt()),sigma_z_ids=ids,sigma_z_ticks=list(cal['sigma_z_ticks']),
                 featsq_quantiles_5_50_95=[float(pairs.quantile(x)) for x in (.05,.5,.95)])
 

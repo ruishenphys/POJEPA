@@ -48,6 +48,7 @@ from po_jepa.actions import split_action_segments, concatenate_action_segments
 from po_jepa.baselines import TokenTransformer, TransformerSpec, IdentityPredictor
 
 from po_jepa.geometry import apply_spatial_transfer, build_spatial_transfer
+from po_jepa.scene_context import cat_observations, select_rows   # CTX：沿 batch 拼观测时一并拼上下文（没挂时就是 torch.cat）
 
 from po_jepa.koopman import KoopmanPredictor
 
@@ -136,9 +137,11 @@ def parameter_counts(model) -> dict:
 
 def _make_transformer(spec, device):
     """CPU局部种子（默认1703，v6 多种子时为当前种子）构造后转指定设备；不消耗全局初始化/采样RNG。"""
+    # CTX：上下文推断 ξ / 显式时间输入打开时，TF 按协议的 model.scene 建同规格的上下文编码器（建在原有模块之后）；关时不给，逐位不变
+    scene = check.load_protocol()["model"].get("scene")
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(check.model_seed())
-        model = TokenTransformer(spec)
+        model = TokenTransformer(spec, **({} if scene is None else dict(scene=scene)))
     return model.to(device)
 
 def choose_architecture() -> dict:
@@ -176,6 +179,17 @@ def _ac_parameter_counts():
         return {c: ac_baseline.parameter_count(ac_baseline.ACPredictor(ac_baseline.spec_for(c))) for c in AC_CONDITIONS}
 
 
+# CTX（合并线程 2026-12-15 one-line-commuting-diagram §2.5 第 3 条）：混合数据下预登记的“假阻尼”读数。没有 ξ 时一个模型拟合一族参数，
+# 最优解把参数平均掉、学出不存在的阻尼（玩具 scripts/toy_param_average.py：频率差 ±10% → 每周期衰减 0.11，±20% → 0.44）。
+# 在训练前写死：读数、比较的两臂、预言和用到的低阻尼数据集（只取混合数据里有的那几个）；量法由物理考卷（L5）给。
+FALSE_DAMPING_READOUT = dict(
+    name="false_damping", readout="L5 energy decay rate per cycle on low-damping variants",
+    arms=["scene_context=0 (no xi)", "scene_context=4 or 8 (xi)"],
+    prediction="the no-xi arm decays clearly faster than the simulator truth; the xi arm is close to the truth",
+    datasets=["spring_chain~tubelet=pair-500", "spring_chain~stiffness=12,tubelet=pair-500", "wave~tubelet=pair-500",
+              "wave~speed=0.22,tubelet=pair-500", "pendulum~tubelet=pair-500"])
+
+
 def preregister():
     """只构造CPU模型计数并生成共用查询，不编码、训练或评价；返回登记/序列/末状态。"""
     matching = choose_architecture()
@@ -196,6 +210,12 @@ def preregister():
             extra["consistency_weights_source"] = source
         if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
             extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
+        if datasets.mixture() is not None:   # CTX：混合数据的名字、各数据集和清单文件摘要进预登记（没开时没有这个键）
+            mix = datasets.mixture()
+            extra["mixture"] = dict(name=mix.name, tag=mix.tag, datasets=[c.tag for c in mix.components],
+                                    config_sha256=data.cache.file_sha(datasets.MIXTURE_DIR/f"{mix.name}.yaml"),
+                                    prediction_readouts=[dict(FALSE_DAMPING_READOUT,
+                                        datasets=[c.tag for c in mix.components if c.tag in FALSE_DAMPING_READOUT["datasets"]])])
     return dict(**extra, schema="F05_code_preregistration_v1", conditions=list(CONDITIONS), identity_trained=False,
         model_seed=check.model_seed(),
         parameter_match=matching, query_sequence_sha256=sequence_sha(sequence),
@@ -470,8 +490,7 @@ def validate_condition(model, features, output, device, config):
     异常都恢复每个子模块原模式；已有参数/梯度身份检查不被TF适配削弱。
     """
     output.mkdir()
-    queries = [data.WindowQuery(tid, start, duration) for tid in data.datasets.validation_ids()
-               for start in (0,5,10,15,20) for duration in (1.,2.,4.,8.)]
+    queries = data.validation_queries()   # CTX：混合数据关时与原来逐项相同
     modes = {m:m.training for m in model.modules()}
     identity = check._parameter_identity(model)
     totals = dict(future_jepa_distance=0., tcd_frobenius=0., scd_frobenius=0.)
@@ -489,13 +508,13 @@ def validate_condition(model, features, output, device, config):
                 for window in windows: data._window_boundary(window, windows[0])
                 grid = windows[0].inputs.grid
                 transfer = build_spatial_transfer(grid, target_height=8, target_width=8)
-                metrics = evaluate_batch(model, torch.cat([w.inputs.raw_z for w in windows]),
+                metrics = evaluate_batch(model, cat_observations([w.inputs.raw_z for w in windows]),
                     data.stack_controls([w.inputs.controls for w in windows]),
                     torch.cat([w.inputs.duration for w in windows]), transfer,
                     torch.cat([w.target.raw_z for w in windows]), config)
                 values = {name:m.values.detach().cpu().double() for name,m in metrics.items()}
                 if check.is_v7():
-                    values.update(coarse_future(model, torch.cat([w.inputs.raw_z for w in windows]),
+                    values.update(coarse_future(model, cat_observations([w.inputs.raw_z for w in windows]),
                         data.stack_controls([w.inputs.controls for w in windows]),
                         torch.cat([w.inputs.duration for w in windows]), grid,
                         torch.cat([w.target.raw_z for w in windows]), config))
@@ -504,7 +523,7 @@ def validate_condition(model, features, output, device, config):
                 for name in totals: totals[name] += values[name].sum().item()
                 count += 4
                 data.cache._write_json(output/f"{offset:04d}.json", dict(queries=[asdict(q) for q in rows],
-                    source_rows=[data._row_record(w) for w in windows], values={k:v.tolist() for k,v in values.items()}))
+                    source_rows=[data._row_record(w, getattr(q, "dataset", None)) for q, w in zip(rows, windows)], values={k:v.tolist() for k,v in values.items()}))
     finally:
         for module, mode in modes.items(): module.training = mode
     if device.type == "cuda": torch.cuda.synchronize(device)
@@ -898,7 +917,7 @@ def stability_snapshot(model, features, device):
                 ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, (torch.nn.Linear, InverseReadIn, InverseReadOut))}
             rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in (1., 2., 4., 8.)]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
-            raw = torch.cat([w.inputs.raw_z for w in windows])
+            raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])
             duration = torch.cat([w.inputs.duration for w in windows])
             grid = windows[0].inputs.grid
@@ -1217,7 +1236,7 @@ def readout_restart_snapshot(model, features, device):
                     record["free_parallel_frobenius"] = torch.linalg.matrix_norm(u.T@free).item()
             rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in RESTART_DURATIONS]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
-            raw = torch.cat([w.inputs.raw_z for w in windows])
+            raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])
             duration = torch.cat([w.inputs.duration for w in windows])
             trace = model.trace_forward(raw, controls, duration, windows[0].inputs.grid)
@@ -1264,7 +1283,7 @@ def lifted_flow_snapshot(model, features, device):
         with torch.no_grad():
             rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in LIFTED_FLOW_DURATIONS]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
-            raw = torch.cat([w.inputs.raw_z for w in windows])
+            raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])
             duration = torch.cat([w.inputs.duration for w in windows])
             grid = windows[0].inputs.grid
@@ -1283,7 +1302,7 @@ def lifted_flow_snapshot(model, features, device):
                 index = torch.tensor(usable, dtype=torch.int64)
                 levels = torch.full((len(usable),), k, dtype=torch.int64)
                 sub = data.stack_controls([windows[i].inputs.controls for i in usable])
-                part = partition_predictions(model, raw.index_select(0, index.to(raw.device)), sub, half.index_select(0, index),
+                part = partition_predictions(model, select_rows(raw, index), sub, half.index_select(0, index),
                                              half.index_select(0, index), levels, grid)
                 gap = (part.composed-part.direct).flatten(1).norm(dim=1).double().cpu()
                 checks[f"dyadic_k{k}"] = ((gap/size.index_select(0, index).clamp_min(1e-30)).tolist(),

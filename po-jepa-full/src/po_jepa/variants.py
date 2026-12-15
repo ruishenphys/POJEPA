@@ -44,7 +44,9 @@ import math
 
 # 每个场景可调的物理参数：名字 → (默认值, 允许范围)
 PARAMS = {
-    "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3))},
+    # CTX（2026-12-15，统一方案 §4.6 时间开关的阳性对照）：tilt_drift 是倾斜随时间慢变的幅度 A，tilt(t) = tilt + A·sin(2πt/8 s)
+    # （t 从轨迹起点算，一整条 32 tick 轨迹正好一个周期），默认 0 = 不变（数值逐位不变，见 systems.DoubleWell.vfield_at）
+    "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3)), "tilt_drift": (0., (0., .3))},
     "van_der_pol": {"mu": (.5, (.1, 1.5))},
     "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.))},
     "advection_diffusion": {"diffusion": (2e-4, (0., 2e-3)), "flow": (.4, (.1, 1.)), "blobs": (3, (1, 5))},
