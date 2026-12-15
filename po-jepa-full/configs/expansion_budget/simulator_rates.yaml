@@ -6,7 +6,7 @@
 # Rule (--expansion-budget-rule sim): L = max(floor, margin x the largest rate over the training datasets), rounded up to 0.01.
 # Contact scenes (collisions, friction: bouncing_balls, push): the flow is discontinuous at contacts and the infinitesimal rate does not
 # exist (it keeps growing as the perturbation shrinks), so they use the finite-perturbation rate with delta = 0.01 in standardized units
-# (the perception floor), 8 random directions per 8-tick window (project-wide definition 2026-12-15 11:56; contact_finite_lyapunov.json).
+# (a fixed scale, about half a pixel on DW; below the exam's resolution, above the simulator's contact noise floor), 8 random directions per 8-tick window (project-wide definition 2026-12-15 11:56; contact_finite_lyapunov.json).
 # Smooth scenes keep central differences; the two agree there (pendulum +3.7%, cart_pole -0.2%; cart_pole's rail buffer is a soft spring).
 # Fixed before any model result is read; reads only the simulator.
 schema_version: 1
@@ -17,7 +17,7 @@ margin: 1.2
 sources:
   classical9_lyapunov.json: b7576b1128f039eecd07deaa02fdee928f04c20183d277bd41fdfc210a8a0d69
   other_scenes_lyapunov.json: 96d334e428c993a828a40b4392912d801d8a24195dfb38020d05a9f2e4d3c16a
-  contact_finite_lyapunov.json: 041291d6b385e87c5335ba12a8bc04d15b378520db660643b1e303ade388c72d
+  contact_finite_lyapunov.json: 5c346502b6f427690459f699922134fca4140c87ba9d61edc35d87ab4d14d103
 power_iterations:
   "wave~tubelet=pair": 8
   "wave~speed=0.22,tubelet=pair": 11

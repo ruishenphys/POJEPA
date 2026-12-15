@@ -85,8 +85,9 @@ def power_rates(system, v, spec, paths, scale, vectors=4, window=8, tolerance=.0
 
 
 def finite_rates(system, v, spec, paths, scale, delta=1e-2, directions=8, window=8, seed=1703):
-    """有碰撞、摩擦的场景（接触处流不连续，无穷小意义下的发散率不存在）：δ = 1e-2（标准化单位）的有限扰动发散率，即感知底尺度上的
-    有限尺度 Lyapunov 指数（合并线程 2026-12-15 11:56 定的全项目口径，和 MuJoCo 沙盒同一做法）。每个 8 tick 窗口沿 directions 个随机
+    """有碰撞、摩擦的场景（接触处流不连续，无穷小意义下的发散率不存在）：δ = 1e-2（标准化单位）的有限扰动发散率，即固定尺度上的
+    有限尺度 Lyapunov 指数（合并线程 2026-12-15 11:56 定的全项目口径，和 MuJoCo 沙盒同一做法；13:38 改理由：δ 在 DW 上约半个像素，
+    远小于考卷要分辨的定律误差，又高于仿真器接触处的数值底，不是感知底——干净合成场景的感知底随拟合库变大一直下降）。每个 8 tick 窗口沿 directions 个随机
     单位方向 u 扰动 q + δ·D·u，推进 8 tick，r = log max_u ‖D⁻¹(Φ(q + δDu) − Φ(q))‖/δ / 8。光滑场景里 δ → 0 时就是中心差分的 σ_max 的下界。"""
     rng = np.random.default_rng(seed)
     rates = []

@@ -2,7 +2,7 @@
  "delta": 0.01,
  "directions": 8,
  "window_ticks": 8,
- "note": "finite-perturbation divergence rate (finite-size Lyapunov exponent at the perception floor, delta = 0.01 in standardized units); project-wide definition agreed 2026-12-15 11:56; used for the contact scenes (bouncing_balls, push). checks: the same method on two smooth scenes against the central-difference value",
+ "note": "finite-perturbation divergence rate (finite-size Lyapunov exponent at a fixed scale, delta = 0.01 in standardized units: about half a pixel on DW, below the exam's resolution, above the simulator's contact noise floor); project-wide definition agreed 2026-12-15 11:56; used for the contact scenes (bouncing_balls, push). checks: the same method on two smooth scenes against the central-difference value",
  "rows": [
   {
    "dataset": "bouncing_balls~tubelet=pair-500",
