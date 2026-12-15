@@ -1,0 +1,750 @@
+"""TT1: MuJoCo tabletop classical-mechanics sandbox (unified plan 2026-12-15, section 4.3).
+
+A pusher moves on a table and pushes 2-4 rigid bodies (box, cylinder, sphere). Physics: gravity, Coulomb friction,
+rolling resistance, collisions with a per-pair restitution, optional spring between two objects, optional table tilt,
+optional stacking, optional rim (low walls); without a rim objects can fall off the table edge onto the floor.
+Pure functions: environment sampling, MJCF construction, simulation with ground truth, rendering, continuation.
+Not registered in datasets/systems yet (stage 2); the conventions below already match the second-order scenes so the
+stage-2 adapter is thin. Full spec and acceptance list: docs/segments/TT1.md.
+
+Conventions (same as second_order.py):
+- control period 0.25 s, 32 control ticks; input u is the executed action [T,2] float64 (stage 2: systems.applied_ticks);
+  the action is the pusher's commanded planar velocity, v_cmd = SPEED * u (m/s).
+- 34 frames per trajectory, frame f <-> tick f-1: the state is drawn at t = -1 (after a settle phase), one zero-action
+  pre-run tick takes it to t = 0, then tick t applies u[t]. Frames 1..33 are the dataset's 33 frames, frame 0 is the
+  previous frame for pair (two-frame) encoding.
+- random streams: entropy [1703, 1000+SYSTEM_INDEX, trajectory_id, stream]; SYSTEM_INDEX = 12 = the position tabletop
+  will take when appended to datasets.SYSTEMS, so simulation.seed_entropy gives the same entropy after registration.
+  Stream 0 = layout and initial velocities, 1 = actions (stage 2 uses systems.commanded_controls), 13 = physical
+  parameters and component switches, 14 = appearance. Appearance never draws from 0 or 13 and vice versa, so
+  appearance is independent of physics by construction (Kang 2025: video models generalise by colour > size > ...).
+- world: metres, z up, table top at z = 0, gravity 9.81 m/s^2 (rotated by the tilt angle when tilt is on; the camera is
+  fixed to the table, so a tilted table looks like a level table with sideways gravity).
+- every contact is an explicit <pair>, so each pair's friction and restitution follow a written rule (pair_rules()).
+"""
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import math
+import os
+import sys
+
+import numpy as np
+
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")      # headless Linux: EGL (must be set before mujoco is imported)
+
+SYSTEM = "tabletop"
+SYSTEM_INDEX = 12
+TICKS = 32
+PERIOD = .25
+FRAMES = TICKS+2                     # frames 0..33 = tick -1..32
+DT = .002                            # physics step (s)
+SUBSTEPS = 125                       # PERIOD / DT
+SIZE = 256
+GRAVITY = 9.81
+
+SPEED = .8                           # m/s per action unit (actions are in [-0.5, 0.5] per axis -> up to 0.4 m/s)
+TABLE_HALF = .5                      # table is 1.0 m x 1.0 m
+TABLE_THICK = .04
+FLOOR_Z = -.6
+RIM_HEIGHT = .025
+RIM_THICK = .02
+PUSHER_RADIUS = .025
+PUSHER_HALF_HEIGHT = .06
+PUSHER_GAP = .004                    # pusher bottom above the table top (the pusher never touches the table)
+PUSHER_RANGE = .45                   # pusher centre stays in [-0.45, 0.45]^2 (slide-joint limits)
+PUSHER_MASS = 1.
+PUSHER_KV = 200.                     # velocity servo gain (N s/m): force = kv (v_cmd - v), clipped to +-PUSHER_FORCE
+PUSHER_FORCE = 40.
+SEEK_PROB = .5                       # share of non-zero action segments that seek an object (default_actions)
+PUSH_THROUGH = .1                    # m, seek goal lies this far beyond the object's initial centre
+PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
+CONTACT_OMEGA = 250.                 # rad/s, contact spring: solref = (-OMEGA^2, -2 z OMEGA) (direct stiffness/damping)
+TORSION_MU = .001                    # torsional friction (m) of object-support contacts
+SPRING_DAMPING = 0.                  # N s/m; none: implicitfast integrates tendon damping implicitly, which the explicit impulse record would miss
+SETTLE_SECONDS = .5
+DEBOUNCE = 10                        # substeps (20 ms): a pair must be apart this long before a new contact onset counts
+SUPPORT_LAYOUT = .28                 # free objects start inside [-0.28, 0.28]^2
+LAYOUT_TRIES = 5000
+PUSHER_LAYOUT = .4                   # pusher start inside [-0.4, 0.4]^2 ...
+PUSHER_GAP_RANGE = (.03, .12)        # ... at this clearance from one randomly chosen object
+
+SHAPES = ("box", "cylinder", "sphere")
+SWITCHES = ("spring", "tilt", "stack", "rim")
+HELD_OUT_PAIRS = (("spring", "tilt"), ("stack", "rim"))
+FAMILIES = ("train", "ood_pair", "ood_count", "ood_mass", "ood_friction")
+
+# parameter ranges of the training family (each OOD family changes exactly one factor, see sample_env)
+MASS_UNIT = .2                       # kg; m_i = MASS_UNIT * r_i
+MASS_RATIO_TRAIN = (1., 2.)          # r_i log-uniform in [1, 2]
+MASS_RATIO_OOD = 4.                  # ood_mass: one object has r = 4
+MU_TRAIN = (.1, .5)
+MU_OOD = (.02, .06)                  # ood_friction: all objects (below the training range)
+ROLL_RANGE = (.0005, .002)           # rolling-resistance length (m)
+RESTITUTION_RANGE = (.3, .8)         # effective restitution e_i (normal impact on the table at 1 m/s)
+SPRING_K_RANGE = (3., 12.)           # N/m
+TILT_DEG_RANGE = (2., 5.)            # tan(5 deg) = 0.087 < min training mu: boxes stay unless pushed
+N_TRAIN = (2, 3)
+# object size relative to the coarse grid: at the table centre the camera maps 1 m to about 220 px horizontally, so a
+# 32-px coarse cell of the 256-px frame (8x8 grid) is about 0.145 m. Horizontal half extent (box half side, cylinder or
+# sphere radius) per class: small = full width 8-13 px (< 1/2 cell), cell = 29-35 px (about one cell), large = 48-62 px.
+SIZE_CLASS_NAMES = ("small", "cell", "large")
+SIZE_CLASSES = {"small": (.018, .03), "cell": (.065, .08), "large": (.11, .14)}
+HEIGHT_CLASSES = {"small": (.018, .03), "cell": (.04, .07), "large": (.05, .08)}
+MAX_LARGE = 2
+CELL_PAIR_PROB = .25                 # share of trajectories (without stack) whose objects 0, 1 are small and touching
+CELL_PAIR_GAP = .0005                # m between their faces at the start
+N_OOD = 4
+
+ENTITY_EXTRA = ("pusher", "table", "floor", "rim")    # entity ids n..n+3 after the n objects
+
+STREAM_LAYOUT = 0
+STREAM_ACTIONS = 1
+STREAM_PHYSICS = 13
+STREAM_APPEARANCE = 14
+
+PUSHER_RGBA = (.92, .92, .92, 1.)
+SPRING_RGBA = (.85, .72, .30, 1.)
+FLOOR_RGBA = (.12, .13, .15, 1.)
+RIM_RGBA = (.55, .50, .45, 1.)
+CAMERA_ELEVATION_DEG = 60.
+CAMERA_DISTANCE = 1.6
+CAMERA_FOVY = 40.
+
+
+def rng(trajectory_id: int, stream: int) -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(
+        [1703, 1000+SYSTEM_INDEX, int(trajectory_id), int(stream)])))
+
+
+# —— restitution ——
+# Every contact is a linear spring-damper in MuJoCo's direct solref format: reference acceleration -k r - b v with
+# k = CONTACT_OMEGA^2 and b = 2 z CONTACT_OMEGA (mass independent). Its ideal restitution is exp(-pi z / sqrt(1 - z^2));
+# the constraint cannot pull and the step is finite, so the real value is somewhat higher. The table below maps z to the
+# measured restitution of a sphere hitting the table at 1 m/s (gravity off). It is generated by
+# tools/tabletop_calibrate.py restitution --write and checked by tests/test_tabletop.py; do not edit by hand.
+# Impact-speed dependence (0.3-2 m/s) is reported by the same tool (about +-5% at z = 0.3).
+# <restitution-table:begin>
+RESTITUTION_TABLE = (
+    (0.02, 0.940916),
+    (0.04, 0.86824),
+    (0.06, 0.820364),
+    (0.08, 0.77338),
+    (0.1, 0.727466),
+    (0.125, 0.671811),
+    (0.15, 0.618319),
+    (0.175, 0.567189),
+    (0.2, 0.518572),
+    (0.25, 0.429276),
+    (0.3, 0.374622),
+    (0.35, 0.322112),
+    (0.4, 0.272871),
+    (0.45, 0.227508),
+    (0.5, 0.189145),
+)
+# <restitution-table:end>
+
+
+def dampratio_for(e: float) -> float:
+    """effective restitution e -> contact damping ratio z (inverse of RESTITUTION_TABLE, linear interpolation;
+    the ideal linear formula until the table is generated)."""
+    if not 0. < e < 1.:
+        raise ValueError("restitution must be in (0, 1)")
+    if RESTITUTION_TABLE is None:
+        return linear_dampratio(e)
+    z, e_meas = np.asarray(RESTITUTION_TABLE, dtype=np.float64).T
+    if not (e_meas[-1] <= e <= e_meas[0]):
+        raise ValueError(f"restitution {e} outside the calibrated range [{e_meas[-1]:.3f}, {e_meas[0]:.3f}]")
+    return float(np.interp(e, e_meas[::-1], z[::-1]))
+
+
+def linear_dampratio(e: float) -> float:
+    """damping ratio of a linear spring-damper with restitution e: e = exp(-pi z / sqrt(1 - z^2))."""
+    a = -math.log(e)
+    return a/math.sqrt(math.pi**2+a*a)
+
+
+def solref(z: float) -> tuple:
+    return (-CONTACT_OMEGA**2, -2.*z*CONTACT_OMEGA)
+
+
+# —— environment ——
+@dataclasses.dataclass(frozen=True)
+class Obj:
+    shape: str                       # box | cylinder | sphere
+    size: tuple                      # box: half extents (x, y, z); cylinder: (radius, half height); sphere: (radius,)
+    mass: float                      # kg
+    mu: float                        # sliding friction against supports (table, floor, rim)
+    roll: float                      # rolling-resistance length (m)
+    restitution: float               # effective restitution e_i
+    pos: tuple                       # initial centre (x, y, z), before settling
+    yaw: float                       # initial rotation about z
+    vel: tuple                       # planar velocity (vx, vy) given at t = -1
+
+    @property
+    def half_height(self) -> float:
+        return self.size[2] if self.shape == "box" else (self.size[1] if self.shape == "cylinder" else self.size[0])
+
+    @property
+    def footprint(self) -> float:
+        """radius of the bounding circle of the footprint (layout spacing)."""
+        return math.hypot(self.size[0], self.size[1]) if self.shape == "box" else self.size[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class Env:
+    family: str
+    switches: tuple                  # subset of SWITCHES, in SWITCHES order
+    objects: tuple                   # tuple[Obj]
+    pusher: tuple                    # initial pusher centre (x, y)
+    spring_k: float = 0.             # N/m (spring switch); spring joins objects 0 and 1
+    spring_rest: float = 0.          # rest length = initial centre distance
+    tilt: float = 0.                 # rad
+    tilt_azimuth: float = 0.         # rad, direction (in the table plane) gravity pulls towards
+    stack: tuple = ()                # (bottom, top) = (n-2, n-1) when stack is on
+    colors: tuple = ()               # per-object rgba
+    table_texture: str = "plain"     # plain | checker | grid
+    table_rgb: tuple = ((.35, .33, .30), (.30, .28, .26))
+    size_classes: tuple = ()         # per object: small | cell | large (horizontal size relative to a 32-px coarse cell)
+    cell_pair: bool = False          # objects 0 and 1 are small and start touching
+
+    @property
+    def n(self) -> int:
+        return len(self.objects)
+
+    def has(self, switch: str) -> bool:
+        return switch in self.switches
+
+    def gravity(self) -> np.ndarray:
+        s = math.sin(self.tilt)
+        return GRAVITY*np.array([s*math.cos(self.tilt_azimuth), s*math.sin(self.tilt_azimuth), -math.cos(self.tilt)])
+
+
+def allowed_combos(family: str) -> list[tuple]:
+    """component-switch combinations of a family: train (and the single-factor OOD families) never contain a held-out
+    pair; ood_pair contains at least one held-out pair. Every single switch and every non-held-out pair occurs in train."""
+    combos = [tuple(s for s, b in zip(SWITCHES, mask) if b) for mask in itertools.product((0, 1), repeat=len(SWITCHES))]
+    held = [c for c in combos if any(a in c and b in c for a, b in HELD_OUT_PAIRS)]
+    if family == "ood_pair":
+        return held
+    if family in FAMILIES:
+        return [c for c in combos if c not in held]
+    raise ValueError(f"unknown family {family!r}; families: {FAMILIES}")
+
+
+def _size(shape, cls, r):
+    """size of one object from its class and three uniforms r in [0,1): horizontal half extent (box half sides, cylinder
+    and sphere radius) from SIZE_CLASSES, height half extent from HEIGHT_CLASSES (sphere: its radius)."""
+    lo, hi = SIZE_CLASSES[cls]; hlo, hhi = HEIGHT_CLASSES[cls]
+    a, b, h = (lo+(hi-lo)*r[0], lo+(hi-lo)*r[1], hlo+(hhi-hlo)*r[2])
+    if shape == "box":
+        return (float(a), float(b), float(h))
+    if shape == "cylinder":
+        return (float(a), float(h))
+    return (float(a),)
+
+
+def _pusher_clear(p, pos, foot) -> bool:
+    return bool(np.all(np.abs(p) <= PUSHER_LAYOUT) and
+                all(math.hypot(p[0]-q[0], p[1]-q[1]) > foot[i]+PUSHER_RADIUS+.02 for i, q in enumerate(pos)))
+
+
+def sample_env(trajectory_id: int, family: str = "train") -> Env:
+    """the environment of one trajectory. Stream 13: switches, n, shapes, sizes, masses, friction, rolling, restitution,
+    spring stiffness, tilt. Stream 0: layout and initial velocities. Stream 14: appearance. The draw order inside each
+    stream is fixed and does not depend on the family except where the family sets the value (n, mass, mu, combo)."""
+    combos = allowed_combos(family)
+    g = rng(trajectory_id, STREAM_PHYSICS)
+    combo = combos[int(g.integers(len(combos)))]
+    n_draw = int(g.integers(N_TRAIN[0], N_TRAIN[1]+1))
+    n = N_OOD if family == "ood_count" else n_draw
+    if "spring" in combo and "stack" in combo:
+        n = max(n, 3)                                      # spring (0,1) and stack (n-2,n-1) must not be the same pair
+    shapes = [SHAPES[int(i)] for i in g.integers(len(SHAPES), size=N_OOD)][:n]
+    if "stack" in combo:
+        shapes[n-2] = "box"                                # the bottom of a stack needs a flat top
+    classes = [SIZE_CLASS_NAMES[int(i)] for i in g.integers(len(SIZE_CLASS_NAMES), size=N_OOD)][:n]
+    for i in [i for i, c in enumerate(classes) if c == "large"][MAX_LARGE:]:
+        classes[i] = "cell"                                # at most MAX_LARGE large objects fit the layout square
+    size_r = g.random((N_OOD, 3))
+    ratios = np.exp(g.uniform(0., math.log(MASS_RATIO_TRAIN[1]/MASS_RATIO_TRAIN[0]), N_OOD))[:n]*MASS_RATIO_TRAIN[0]
+    heavy = int(g.integers(n))
+    if family == "ood_mass":
+        ratios[heavy] = MASS_RATIO_OOD
+    mu_train = g.uniform(*MU_TRAIN, N_OOD)[:n]
+    mu_ood = g.uniform(*MU_OOD, N_OOD)[:n]
+    mu = mu_ood if family == "ood_friction" else mu_train
+    roll = g.uniform(*ROLL_RANGE, N_OOD)[:n]
+    rest = g.uniform(*RESTITUTION_RANGE, N_OOD)[:n]
+    spring_k = float(g.uniform(*SPRING_K_RANGE))
+    tilt = math.radians(float(g.uniform(*TILT_DEG_RANGE)))
+    azimuth = float(g.uniform(0., 2*math.pi))
+    cell_pair = bool(g.random() < CELL_PAIR_PROB) and "stack" not in combo
+    if cell_pair:
+        classes[0] = classes[1] = "small"                  # two small objects start touching (inside one coarse cell)
+    if "stack" in combo:
+        for i in (n-2, n-1):                               # a stack of large objects leaves the top of the frame
+            if classes[i] == "large":
+                classes[i] = "cell"
+    sizes = [_size(shapes[i], classes[i], size_r[i]) for i in range(n)]
+
+    # layout (stream 0)
+    gl = rng(trajectory_id, STREAM_LAYOUT)
+    stack = (n-2, n-1) if "stack" in combo else ()
+    foot = [math.hypot(s[0], s[1]) if sh == "box" else s[0] for sh, s in zip(shapes, sizes)]
+    hh = [s[2] if sh == "box" else (s[1] if sh == "cylinder" else s[0]) for sh, s in zip(shapes, sizes)]
+    pos = [None]*n
+    yaw = gl.uniform(0., 2*math.pi, N_OOD)[:n]
+    pair_dir = gl.uniform(0., 2*math.pi)
+    if cell_pair:
+        yaw[1] = yaw[0]
+    # free objects are placed largest first (a greedy random layout otherwise strands a second large object); object 1
+    # of a cell pair moves with object 0 (touching along their common x axis, CELL_PAIR_GAP apart); a stack top sits on
+    # its bottom
+    free = [i for i in range(n) if not (cell_pair and i == 1) and not (stack and i == stack[1])]
+    for i in sorted(free, key=lambda i: -foot[i]):
+        for _ in range(LAYOUT_TRIES):
+            xy = gl.uniform(-SUPPORT_LAYOUT, SUPPORT_LAYOUT, 2)
+            cand = {i: (float(xy[0]), float(xy[1]), hh[i])}
+            if cell_pair and i == 0:
+                d = sizes[0][0]+sizes[1][0]+CELL_PAIR_GAP
+                sign = 1. if math.cos(pair_dir) >= 0 else -1.
+                cand[1] = (cand[0][0]+sign*d*math.cos(yaw[0]), cand[0][1]+sign*d*math.sin(yaw[0]), hh[1])
+            if all(max(abs(c[0]), abs(c[1])) <= SUPPORT_LAYOUT+.05 and
+                   all(pos[j] is None or math.hypot(c[0]-pos[j][0], c[1]-pos[j][1]) > foot[k]+foot[j]+.02
+                       for j in range(n)) for k, c in cand.items()):
+                break
+        else:
+            raise RuntimeError(f"tabletop layout failed (trajectory {trajectory_id})")
+        for k, c in cand.items():
+            pos[k] = c
+    if stack:
+        b, t = stack
+        off = gl.uniform(-.01, .01, 2)
+        pos[t] = (pos[b][0]+off[0], pos[b][1]+off[1], 2*hh[b]+hh[t])
+    order = [int(i) for i in gl.permutation(N_OOD) if i < n]   # the pusher starts close to one object (contact-rich
+    p = None                                                    # data); next object if no clear spot, then anywhere
+    for target in order:
+        for _ in range(500):
+            ang = gl.uniform(0., 2*math.pi); gap = gl.uniform(*PUSHER_GAP_RANGE)
+            r = foot[target]+PUSHER_RADIUS+gap
+            q = np.array([pos[target][0]+r*math.cos(ang), pos[target][1]+r*math.sin(ang)])
+            if _pusher_clear(q, pos, foot):
+                p = q
+                break
+        if p is not None:
+            break
+    else:
+        for _ in range(LAYOUT_TRIES):
+            q = gl.uniform(-PUSHER_LAYOUT, PUSHER_LAYOUT, 2)
+            if _pusher_clear(q, pos, foot):
+                p = q
+                break
+        else:
+            raise RuntimeError(f"tabletop pusher layout failed (trajectory {trajectory_id})")
+    moving = gl.random(N_OOD)[:n] < .5
+    speed = gl.uniform(.2, 1., N_OOD)[:n]
+    heading = gl.uniform(0., 2*math.pi, N_OOD)[:n]
+    vel = [(0., 0.) if (not moving[i] or (stack and i in stack) or (cell_pair and i < 2)) else
+           (float(speed[i]*math.cos(heading[i])), float(speed[i]*math.sin(heading[i]))) for i in range(n)]
+
+    # appearance (stream 14)
+    ga = rng(trajectory_id, STREAM_APPEARANCE)
+    hue = ga.uniform(0., 1., N_OOD)[:n]
+    sat = ga.uniform(.55, .9, N_OOD)[:n]
+    val = ga.uniform(.65, .95, N_OOD)[:n]
+    colors = tuple(_hsv(h, s, v)+(1.,) for h, s, v in zip(hue, sat, val))
+    texture = ("plain", "checker", "grid")[int(ga.integers(3))]
+    tone = ga.uniform(.22, .42); tint = ga.uniform(-.04, .04, 3)
+    base = tuple(float(np.clip(tone+t, 0, 1)) for t in tint)
+    second = tuple(float(np.clip(c-.06, 0, 1)) for c in base)
+
+    objects = tuple(Obj(shapes[i], tuple(float(x) for x in sizes[i]), float(MASS_UNIT*ratios[i]), float(mu[i]),
+                        float(roll[i]), float(rest[i]), tuple(float(x) for x in pos[i]), float(yaw[i]), vel[i])
+                    for i in range(n))
+    spring = "spring" in combo
+    rest_len = math.hypot(pos[0][0]-pos[1][0], pos[0][1]-pos[1][1]) if spring else 0.
+    return Env(family, combo, objects, (float(p[0]), float(p[1])),
+               spring_k=spring_k if spring else 0., spring_rest=rest_len,
+               tilt=tilt if "tilt" in combo else 0., tilt_azimuth=azimuth if "tilt" in combo else 0.,
+               stack=stack, colors=colors, table_texture=texture, table_rgb=(base, second),
+               size_classes=tuple(classes), cell_pair=cell_pair)
+
+
+def _hsv(h, s, v):
+    i = int(h*6) % 6; f = h*6-int(h*6)
+    p, q, t = v*(1-s), v*(1-f*s), v*(1-(1-f)*s)
+    return tuple(float(x) for x in [(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)][i])
+
+
+# —— contact rules ——
+def pair_rules(env: Env) -> list[dict]:
+    """every contact pair: geom names, condim, friction (5), restitution. Rules:
+    - object i with a support (table, floor, rim): mu_i, rolling roll_i, torsion TORSION_MU, restitution e_i;
+    - objects i, j: sqrt(mu_i mu_j), restitution sqrt(e_i e_j), no rolling resistance;
+    - pusher with object i: PUSHER_MU, restitution e_i.
+    mu = 0 means frictionless (condim 1)."""
+    out = []
+    supports = ["table", "floor"]+([f"rim{k}" for k in range(4)] if env.has("rim") else [])
+    for i, o in enumerate(env.objects):
+        for s in supports:
+            roll = 0. if s.startswith("rim") else o.roll
+            out.append(dict(geom1=s, geom2=f"obj{i}", mu=o.mu, torsion=TORSION_MU if roll else 0., roll=roll,
+                            restitution=o.restitution))
+    for i, j in itertools.combinations(range(env.n), 2):
+        a, b = env.objects[i], env.objects[j]
+        out.append(dict(geom1=f"obj{i}", geom2=f"obj{j}", mu=math.sqrt(a.mu*b.mu), torsion=0., roll=0.,
+                        restitution=math.sqrt(a.restitution*b.restitution)))
+    for i, o in enumerate(env.objects):
+        out.append(dict(geom1="pusher", geom2=f"obj{i}", mu=PUSHER_MU, torsion=0., roll=0., restitution=o.restitution))
+    for p in out:
+        p["condim"] = 1 if p["mu"] == 0 else (6 if p["roll"] > 0 else 3)
+        p["dampratio"] = dampratio_for(p["restitution"])
+    return out
+
+
+# —— MJCF ——
+def _f(*xs):
+    return " ".join(f"{float(x):.9g}" for x in xs)
+
+
+def _quat_yaw(yaw):
+    return (math.cos(yaw/2), 0., 0., math.sin(yaw/2))
+
+
+def mjcf(env: Env) -> str:
+    el = math.radians(CAMERA_ELEVATION_DEG)
+    cam_pos = (0., -CAMERA_DISTANCE*math.cos(el), CAMERA_DISTANCE*math.sin(el))
+    tex = {"plain": f'<texture name="tabletex" type="2d" builtin="flat" width="64" height="64" rgb1="{_f(*env.table_rgb[0])}" rgb2="{_f(*env.table_rgb[0])}"/>',
+           "checker": f'<texture name="tabletex" type="2d" builtin="checker" width="64" height="64" rgb1="{_f(*env.table_rgb[0])}" rgb2="{_f(*env.table_rgb[1])}"/>',
+           "grid": f'<texture name="tabletex" type="2d" builtin="checker" mark="edge" markrgb="{_f(*env.table_rgb[1])}" width="64" height="64" rgb1="{_f(*env.table_rgb[0])}" rgb2="{_f(*env.table_rgb[0])}"/>'}[env.table_texture]
+    L = [f'<mujoco model="{SYSTEM}">',
+         '<compiler angle="radian" autolimits="true"/>',
+         '<statistic extent="1" center="0 0 0"/>',
+         f'<option timestep="{DT}" integrator="implicitfast" cone="elliptic" impratio="10" gravity="{_f(*env.gravity())}"/>',
+         f'<visual><global offwidth="{SIZE}" offheight="{SIZE}"/><quality shadowsize="0"/>'
+         '<headlight ambient=".35 .35 .35" diffuse=".45 .45 .45" specular=".05 .05 .05"/></visual>',
+         '<asset>', tex,
+         '<material name="tablemat" texture="tabletex" texrepeat="5 5" texuniform="false" specular=".05" reflectance="0"/>',
+         '</asset>',
+         '<worldbody>',
+         '<light name="sun" directional="true" pos="0 0 3" dir=".3 .4 -1" diffuse=".5 .5 .5" castshadow="false"/>',
+         f'<camera name="main" pos="{_f(*cam_pos)}" xyaxes="1 0 0 0 {_f(math.sin(el), math.cos(el))}" fovy="{CAMERA_FOVY}"/>',
+         f'<geom name="floor" type="plane" pos="0 0 {FLOOR_Z}" size="4 4 .1" rgba="{_f(*FLOOR_RGBA)}" contype="0" conaffinity="0"/>',
+         f'<geom name="table" type="box" pos="0 0 {-TABLE_THICK/2}" size="{_f(TABLE_HALF, TABLE_HALF, TABLE_THICK/2)}" material="tablemat" contype="0" conaffinity="0"/>']
+    if env.has("rim"):
+        c = TABLE_HALF-RIM_THICK/2
+        for k, (x, y, sx, sy) in enumerate([(c, 0, RIM_THICK/2, TABLE_HALF), (-c, 0, RIM_THICK/2, TABLE_HALF),
+                                            (0, c, TABLE_HALF, RIM_THICK/2), (0, -c, TABLE_HALF, RIM_THICK/2)]):
+            L.append(f'<geom name="rim{k}" type="box" pos="{_f(x, y, RIM_HEIGHT/2)}" size="{_f(sx, sy, RIM_HEIGHT/2)}" '
+                     f'rgba="{_f(*RIM_RGBA)}" contype="0" conaffinity="0"/>')
+    L += [f'<body name="pusher" pos="0 0 {PUSHER_GAP+PUSHER_HALF_HEIGHT}" gravcomp="1">',
+          f'<joint name="px" type="slide" axis="1 0 0" range="{_f(-PUSHER_RANGE, PUSHER_RANGE)}" damping="0"/>',
+          f'<joint name="py" type="slide" axis="0 1 0" range="{_f(-PUSHER_RANGE, PUSHER_RANGE)}" damping="0"/>',
+          f'<geom name="pusher" type="cylinder" size="{_f(PUSHER_RADIUS, PUSHER_HALF_HEIGHT)}" mass="{PUSHER_MASS}" '
+          f'rgba="{_f(*PUSHER_RGBA)}" contype="0" conaffinity="0"/>',
+          '</body>']
+    for i, o in enumerate(env.objects):
+        rgba = env.colors[i] if env.colors else (.8, .3, .3, 1.)
+        L += [f'<body name="obj{i}" pos="{_f(*o.pos)}" quat="{_f(*_quat_yaw(o.yaw))}">',
+              f'<freejoint name="obj{i}"/>',
+              f'<geom name="obj{i}" type="{o.shape}" size="{_f(*o.size)}" mass="{o.mass!r}" rgba="{_f(*rgba)}" '
+              'contype="0" conaffinity="0"/>',
+              f'<site name="site{i}" size=".002" rgba="0 0 0 0"/>',
+              '</body>']
+    L.append('</worldbody>')
+    if env.has("spring"):
+        L += ['<tendon>',
+              f'<spatial name="spring" stiffness="{env.spring_k!r}" damping="{SPRING_DAMPING}" '
+              f'springlength="{env.spring_rest!r}" width=".004" rgba="{_f(*SPRING_RGBA)}">',
+              '<site site="site0"/><site site="site1"/>', '</spatial>', '</tendon>']
+    L.append('<contact>')
+    for p in pair_rules(env):
+        L.append(f'<pair geom1="{p["geom1"]}" geom2="{p["geom2"]}" condim="{p["condim"]}" '
+                 f'friction="{_f(p["mu"], p["mu"], p["torsion"], p["roll"], p["roll"])}" '
+                 f'solref="{_f(*solref(p["dampratio"]))}"/>')
+    L.append('</contact>')
+    L += ['<actuator>',
+          f'<velocity name="vx" joint="px" kv="{PUSHER_KV}" forcerange="{_f(-PUSHER_FORCE, PUSHER_FORCE)}"/>',
+          f'<velocity name="vy" joint="py" kv="{PUSHER_KV}" forcerange="{_f(-PUSHER_FORCE, PUSHER_FORCE)}"/>',
+          '</actuator>', '</mujoco>']
+    return "\n".join(L)
+
+
+class Scene:
+    """compiled model + index maps for one environment."""
+
+    def __init__(self, env: Env):
+        import mujoco
+        self.mj = mujoco
+        self.env = env
+        self.model = mujoco.MjModel.from_xml_string(mjcf(env))
+        m = self.model
+        self.body = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"obj{i}") for i in range(env.n)])
+        self.qadr = np.array([m.jnt_qposadr[m.body_jntadr[b]] for b in self.body])
+        self.vadr = np.array([m.jnt_dofadr[m.body_jntadr[b]] for b in self.body])
+        self.pusher_q = np.array([m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in ("px", "py")])
+        self.pusher_v = np.array([m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in ("px", "py")])
+        n = env.n
+        ent = np.full(m.ngeom, -1, dtype=np.int64)
+        for i in range(n):
+            ent[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"obj{i}")] = i
+        for k, name in enumerate(ENTITY_EXTRA):
+            names = [f"rim{r}" for r in range(4)] if name == "rim" else [name]
+            for nm in names:
+                gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, nm)
+                if gid >= 0:
+                    ent[gid] = n+k
+        self.entity = ent
+        self.mass = m.body_mass[self.body].copy()
+        self.inertia = m.body_inertia[self.body].copy()           # principal moments, body frame
+        if not (np.allclose(m.body_ipos[self.body], 0) and np.allclose(m.body_iquat[self.body], [1, 0, 0, 0])):
+            raise AssertionError("object inertia frame must coincide with the body frame")
+        self.spring = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, "spring")
+        self.state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        self.state_size = mujoco.mj_stateSize(m, self.state_spec)
+
+    def data(self):
+        return self.mj.MjData(self.model)
+
+    def get_state(self, d) -> np.ndarray:
+        s = np.empty(self.state_size)
+        self.mj.mj_getState(self.model, d, s, self.state_spec)
+        return s
+
+    def set_state(self, d, s) -> None:
+        s = np.asarray(s, dtype=np.float64)
+        if s.shape != (self.state_size,):
+            raise ValueError(f"state must have shape ({self.state_size},)")
+        self.mj.mj_setState(self.model, d, s, self.state_spec)
+        self.mj.mj_forward(self.model, d)
+
+
+def initial_state(scene: Scene) -> np.ndarray:
+    """full integration state at t = -1: objects placed, pusher at its start, settle SETTLE_SECONDS under vertical gravity
+    with the pusher held, then velocities zeroed, tilted gravity restored and the initial planar velocities set; the clock
+    is set to t = -PERIOD (so tick k spans [k*PERIOD, (k+1)*PERIOD))."""
+    mj, m, env = scene.mj, scene.model, scene.env
+    d = scene.data()
+    d.qpos[scene.pusher_q] = env.pusher
+    g_tilted = m.opt.gravity.copy()
+    m.opt.gravity[:] = (0., 0., -GRAVITY)
+    for _ in range(int(round(SETTLE_SECONDS/DT))):
+        d.ctrl[:] = 0.
+        mj.mj_step(m, d)
+    m.opt.gravity[:] = g_tilted
+    d.qvel[:] = 0.
+    d.qacc_warmstart[:] = 0.
+    d.act[:] = 0.
+    d.ctrl[:] = 0.
+    for i, o in enumerate(env.objects):
+        d.qvel[scene.vadr[i]:scene.vadr[i]+2] = o.vel
+    d.time = -PERIOD
+    mj.mj_forward(m, d)
+    return scene.get_state(d)
+
+
+def _frame_record(scene: Scene, d) -> dict:
+    """ground truth at one instant (one frame)."""
+    n = scene.env.n
+    pos = d.xpos[scene.body].copy()
+    quat = d.xquat[scene.body].copy()
+    lin = np.stack([d.qvel[a:a+3] for a in scene.vadr])
+    ang_local = np.stack([d.qvel[a+3:a+6] for a in scene.vadr])
+    R = d.xmat[scene.body].reshape(n, 3, 3)
+    ang = np.einsum("nij,nj->ni", R, ang_local)
+    g = scene.model.opt.gravity
+    ke_t = .5*scene.mass*np.sum(lin**2, axis=1)
+    ke_r = .5*np.sum(scene.inertia*ang_local**2, axis=1)
+    pe = -scene.mass*(pos@g)
+    pe_s = 0.
+    if scene.spring >= 0:
+        stretch = d.ten_length[scene.spring]-scene.env.spring_rest
+        pe_s = .5*scene.env.spring_k*stretch**2
+    return dict(obj_pos=pos, obj_quat=quat, obj_vel=lin, obj_angvel=ang, ke_trans=ke_t, ke_rot=ke_r, pe_grav=pe,
+                pe_spring=pe_s, pusher_pos=d.qpos[scene.pusher_q].copy(), pusher_vel=d.qvel[scene.pusher_v].copy(),
+                time=d.time)
+
+
+def _active_pairs(scene, d) -> set:
+    """entity pairs (a < b) with a nonzero contact force in the current forward pass."""
+    out = set(); f6 = np.zeros(6)
+    for c in range(d.ncon):
+        con = d.contact[c]
+        scene.mj.mj_contactForce(scene.model, d, c, f6)
+        if f6[0] != 0:
+            a, b = scene.entity[con.geom1], scene.entity[con.geom2]
+            out.add((min(a, b), max(a, b)))
+    return out
+
+
+def _point_velocity(scene, d, body_index, point, qvel):
+    """velocity of a material point of object body_index (world frame) for generalized velocity qvel."""
+    a = scene.vadr[body_index]
+    R = d.xmat[scene.body[body_index]].reshape(3, 3)
+    w = R@qvel[a+3:a+6]
+    return qvel[a:a+3]+np.cross(w, point-d.xpos[scene.body[body_index]])
+
+
+def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *, record: bool = True):
+    """from the full state at the start of tick `start` (start = -1 is the zero-action pre-run tick, u ignored for it),
+    step `ticks` ticks with ctrl = SPEED * u[tick]. Returns (states [ticks+1, S], records) where records holds per-frame
+    ground truth (ticks+1 frames) and per-tick contact impulses, pusher work, spring impulses and contact onsets."""
+    mj, m, env = scene.mj, scene.model, scene.env
+    u = np.asarray(u, dtype=np.float64)
+    if u.ndim != 2 or u.shape[1] != 2 or not np.isfinite(u).all():
+        raise ValueError("u must be finite [T,2]")
+    T = len(u)
+    ticks = T-start if ticks is None else ticks
+    if type(start) is not int or type(ticks) is not int or not (-1 <= start and 0 <= ticks and start+ticks <= T):
+        raise ValueError(f"need integers -1 <= start <= start+ticks <= {T}")
+    d = scene.data()
+    scene.set_state(d, state)
+    n = env.n; E = n+len(ENTITY_EXTRA)
+    states = [scene.get_state(d)]
+    scratch = scene.data()                          # frame records are read from a fresh forward pass of the state:
+    frames = [_frame_record(scene, d)] if record else []    # after mj_step, xpos etc. still belong to the step start
+    impulse = np.zeros((ticks, E, E, 3))            # impulse[k, a, b] = impulse on entity a from entity b during tick
+    work = np.zeros((ticks, n))                     # work done by the pusher on each object during tick
+    spring_imp = np.zeros((ticks, n, 3))
+    onsets = []                                     # (tick, substep, a, b), a < b, contact pair begins
+    last_seen = {p: -1 for p in _active_pairs(scene, d)}   # pairs already touching at the start are not onsets
+    f6 = np.zeros(6)
+    for k in range(ticks):
+        tick = start+k
+        cmd = np.zeros(2) if tick < 0 else SPEED*u[tick]
+        for sub in range(SUBSTEPS):
+            d.ctrl[:] = cmd
+            if record:
+                v_before = d.qvel.copy()
+            mj.mj_step(m, d)
+            if not record:
+                continue
+            # after mj_step, contacts, forces, xpos and tendon lengths belong to the forward pass at the start of the
+            # step; qvel is the end-of-step velocity. Work uses the mid-step velocity.
+            v_mid = .5*(v_before+d.qvel)
+            pairs = set()
+            for c in range(d.ncon):
+                con = d.contact[c]
+                a, b = scene.entity[con.geom1], scene.entity[con.geom2]
+                mj.mj_contactForce(m, d, c, f6)
+                fw = con.frame.reshape(3, 3).T@f6[:3]          # force on geom2, world frame
+                if not np.any(fw):
+                    continue
+                impulse[k, b, a] += fw*DT
+                impulse[k, a, b] -= fw*DT
+                pairs.add((min(a, b), max(a, b)))
+                if a == n and b < n:                          # pusher (geom1) acting on object b
+                    work[k, b] += fw@_point_velocity(scene, d, b, con.pos, v_mid)*DT
+                elif b == n and a < n:
+                    work[k, a] += -fw@_point_velocity(scene, d, a, con.pos, v_mid)*DT
+            step = k*SUBSTEPS+sub
+            for p in sorted(pairs):
+                if step-last_seen.get(p, -10**9) > DEBOUNCE:
+                    onsets.append((tick, sub, p[0], p[1]))
+                last_seen[p] = step
+            if scene.spring >= 0:
+                tf = -env.spring_k*(d.ten_length[scene.spring]-env.spring_rest)-SPRING_DAMPING*d.ten_velocity[scene.spring]
+                p0, p1 = d.xpos[scene.body[0]], d.xpos[scene.body[1]]
+                e = (p1-p0)/max(np.linalg.norm(p1-p0), 1e-12)
+                spring_imp[k, 0] += -tf*e*DT                 # tension (tf < 0) pulls 0 towards 1
+                spring_imp[k, 1] += tf*e*DT
+        if not np.isfinite(d.qpos).all():
+            raise FloatingPointError(f"tabletop state became non-finite at tick {tick}")
+        states.append(scene.get_state(d))
+        if record:
+            scene.set_state(scratch, states[-1])
+            frames.append(_frame_record(scene, scratch))
+    rec = None
+    if record:
+        rec = {key: np.stack([np.asarray(f[key]) for f in frames]) for key in frames[0]}
+        rec.update(impulse=impulse, pusher_work=work, spring_impulse=spring_imp,
+                   contact_onsets=np.array(onsets, dtype=np.int64).reshape(-1, 4))
+    return np.stack(states), rec
+
+
+def default_actions(trajectory_id: int, env: Env) -> np.ndarray:
+    """executed actions [32,2] for the standalone generator, on this scene's stream 1. Segments as in
+    simulation.sample_controls (lengths {1,4,8}, the last one cut at tick 32; 20% zero segments); a non-zero segment is
+    with probability SEEK_PROB an open-loop "seek" segment, otherwise uniform in [-0.5,0.5]^2. A seek segment aims the
+    pusher, from its open-loop position (initial position + SPEED * integrated commands, clipped to the pusher range),
+    at a random object's *initial* position pushed through by PUSH_THROUGH, at the speed that reaches it at the segment
+    end, clipped to [-0.5,0.5] per axis. Open loop: no simulated state is read, so the actions are a fixed input as in
+    every other scene. Stage 2 decides whether this becomes the scene's default policy or a `policy` value."""
+    g = rng(trajectory_id, STREAM_ACTIONS)
+    u = np.zeros((TICKS, 2)); tick = 0
+    p = np.array(env.pusher, dtype=np.float64)
+    targets = np.array([o.pos[:2] for o in env.objects])
+    while tick < TICKS:
+        length = int(g.choice([1, 4, 8]))
+        zero = g.random() < .2
+        seek = g.random() < SEEK_PROB
+        j = int(g.integers(env.n))
+        rand = g.uniform(-.5, .5, 2)
+        end = min(tick+length, TICKS)
+        if zero:
+            value = np.zeros(2)
+        elif seek:
+            d = targets[j]-p
+            goal = targets[j]+PUSH_THROUGH*d/max(np.linalg.norm(d), 1e-9)
+            value = np.clip((goal-p)/(SPEED*(end-tick)*PERIOD), -.5, .5)
+        else:
+            value = rand
+        u[tick:end] = value
+        p = np.clip(p+SPEED*value*(end-tick)*PERIOD, -PUSHER_RANGE, PUSHER_RANGE)
+        tick = end
+    return u
+
+
+def trajectory(env: Env, u, *, scene: Scene | None = None):
+    """t = -1 state, zero-action pre-run, then ticks 0..T-1. -> (scene, states [T+2, S], records over T+2 frames)."""
+    scene = Scene(env) if scene is None else scene
+    s0 = initial_state(scene)
+    states, rec = advance(scene, s0, np.asarray(u, dtype=np.float64), start=-1)
+    return scene, states, rec
+
+
+def hidden(rec: dict) -> np.ndarray:
+    """per-frame hidden state [F, 13n+4]: per object (pos 3, quat 4, linear velocity 3, angular velocity 3, world frame),
+    then pusher (pos 2, velocity 2)."""
+    F, n = rec["obj_pos"].shape[:2]
+    per = np.concatenate([rec["obj_pos"], rec["obj_quat"], rec["obj_vel"], rec["obj_angvel"]], axis=2).reshape(F, 13*n)
+    return np.concatenate([per, rec["pusher_pos"], rec["pusher_vel"]], axis=1)
+
+
+class Renderer:
+    """offscreen 256x256 renderer of the fixed camera (MuJoCo, MUJOCO_GL=egl on headless Linux)."""
+
+    def __init__(self, scene: Scene):
+        import mujoco
+        self.scene = scene
+        self.r = mujoco.Renderer(scene.model, SIZE, SIZE)
+        self.d = scene.data()
+
+    def frames(self, states) -> np.ndarray:
+        out = np.empty((len(states), SIZE, SIZE, 3), dtype=np.uint8)
+        for f, s in enumerate(states):
+            self.scene.set_state(self.d, s)
+            self.r.update_scene(self.d, camera="main")
+            out[f] = self.r.render()
+        return out
+
+    def close(self):
+        self.r.close()
+
+
+def generate(trajectory_id: int, family: str = "train", u=None, *, render: bool = True):
+    """one trajectory: (env, u, states [34,S], records, frames [34,256,256,3] uint8 or None)."""
+    env = sample_env(trajectory_id, family)
+    u = default_actions(trajectory_id, env) if u is None else np.asarray(u, dtype=np.float64)
+    scene, states, rec = trajectory(env, u)
+    frames = None
+    if render:
+        r = Renderer(scene)
+        try:
+            frames = r.frames(states)
+        finally:
+            r.close()
+    return env, u, states, rec, frames
