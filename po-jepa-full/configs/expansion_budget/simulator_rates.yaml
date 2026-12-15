@@ -11,6 +11,9 @@
 # (a fixed scale, about half a pixel on DW; below the exam's resolution, above the simulator's contact noise floor), 8 random directions per 8-tick window (project-wide definition 2026-12-15 11:56; contact_finite_lyapunov.json).
 # Smooth scenes keep central differences; the two agree there (pendulum +3.7%, cart_pole -0.2%; cart_pole's rail buffer is a soft spring).
 # Fixed before any model result is read; reads only the simulator.
+# MuJoCo tabletop (scene 13, train family only): finite-perturbation rate from the sandbox's own measurement (tabletop_flow_divergence.json,
+# key budget_rule; delta = 0.01 in its standardized object coordinates, 6 directions, 4 trajectories, recomputed after the Codex TT1 fixes);
+# listed under external with its source, key and settings. Its held-out families (ood_*) are test sets, not training data, and have no entry.
 schema_version: 1
 window_ticks: 8
 coordinates: std
@@ -37,6 +40,14 @@ finite_perturbation:
     - "push~slope=0.3"
 analytic:
   - advection_diffusion
+external:
+  "tabletop~tubelet=pair":
+    source: tabletop_flow_divergence.json
+    sha256: 0e062a7e04c1420cf2cc3ce7c59a65aa08c515a78fbad6b653a171ffbdba217d
+    key: [budget_rule, families, train, "delta_0.01", T8, max]
+    delta: 0.01
+    directions: 6
+    trajectories: 4
 rates:
   "double_well": 0.252
   "double_well~coupling=0.1": 0.2462
@@ -68,3 +79,4 @@ rates:
   "wave~damping=0.3,tubelet=pair": 0.005
   "gray_scott": 0.2262
   "advection_diffusion": 0.0
+  "tabletop~tubelet=pair": 0.9272

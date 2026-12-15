@@ -18,7 +18,8 @@ DEFAULT_COUNT = 200
 # 位置就是随机流里的系统序号（simulation.seed_entropy），插到中间会改掉 v7 场景的随机流。
 SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape",
            "gray_scott", "push",     # S20b：物理与渲染在 po_jepa.new_systems
-           "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")   # S23b：二阶场景，物理与渲染在 po_jepa.second_order
+           "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain",   # S23b：二阶场景，物理与渲染在 po_jepa.second_order
+           "tabletop")      # TT2：MuJoCo 桌面沙盒，物理与渲染在 po_jepa.tabletop（序号 12 = tabletop.SYSTEM_INDEX）
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
 # DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
 # 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样

@@ -148,3 +148,34 @@ def apply_spatial_transfer(values: Tensor, transfer: SpatialTransfer) -> Tensor:
         from .scene_context import transfer_observation
         result = transfer_observation(values, result, transfer)
     return result
+
+
+# SSTR2（2026-12-15，docs/segments/SSTR2.md）：dg = 粗支输入除了块平均再带块内一阶矩。只对 2×2 块平均（16×16→8×8）定义：
+# 一个块的四个值写成 a[r, c] = mean + s_x m_x + s_y m_y + s_x s_y h（第一列/行 s = −1，第二列/行 s = +1），
+# m_x = 右列减左列的一半（两行平均），m_y = 下行减上行的一半（两列平均）；h（棋盘项）不带。12×12 的双线性 R 上没有矩。
+def carries_block_moments(transfer: SpatialTransfer) -> bool:
+    """这个 R 有没有 dg 的块内一阶矩：只有两轴都是 2 倍的块平均有。"""
+    if not isinstance(transfer, SpatialTransfer):
+        raise TypeError("transfer must be SpatialTransfer")
+    return (transfer.method == "average_pool" and transfer.source.height == 2*transfer.target.height
+            and transfer.source.width == 2*transfer.target.width)
+
+
+def block_moments(values: Tensor, transfer: SpatialTransfer) -> Tensor:
+    """[B,N,C] → [B,2,N',C]：第 0 片 m_x，第 1 片 m_y（定义见上）。和 apply_spatial_transfer 同样核输入；保留梯度、dtype、device。"""
+    if not isinstance(transfer, SpatialTransfer):
+        raise TypeError("transfer must be SpatialTransfer")
+    transfer.__post_init__()
+    if not carries_block_moments(transfer):
+        raise ValueError("block moments are defined only for the 2x2 block average (e.g. 16x16 -> 8x8)")
+    if not isinstance(values, Tensor) or not values.is_floating_point():
+        raise TypeError("values must be a floating point tensor")
+    if values.ndim != 3 or any(x <= 0 for x in values.shape):
+        raise ValueError("values must have nonempty [B,N,C] axes")
+    source, target = transfer.source, transfer.target
+    if values.shape[1] != source.height*source.width or not torch.isfinite(values).all():
+        raise ValueError("spatial token N mismatch or nonfinite values")
+    field = values.reshape(values.shape[0], target.height, 2, target.width, 2, values.shape[-1])
+    m_x = (field[:, :, :, :, 1]-field[:, :, :, :, 0]).mean(dim=2)/2
+    m_y = (field[:, :, 1]-field[:, :, 0]).mean(dim=3)/2
+    return torch.stack((m_x, m_y), dim=1).reshape(values.shape[0], 2, target.height*target.width, values.shape[-1])

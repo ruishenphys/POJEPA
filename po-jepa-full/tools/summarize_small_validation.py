@@ -119,6 +119,9 @@ def variant_label(variant) -> str:
     label += {"lemma": "", "balanced": "-cnbal"}[variant.get("consistency_normalization", "lemma")]
     label += {"mean": "", "unit": "-perp1"}[variant.get("complement_eigenvalue", "mean")]   # CNORM 开关三
     label += {"be": "", "lf": "-lf", "lf-drive": "-lfd"}[variant.get("structure", "be")]   # LF：结构开关
+    space = variant.get("space_structure", "off")   # SSTR（SSTR2 的 dg 同一写法：各部件名连起来）
+    label += "" if space == "off" else "-s"+space.replace("-", "")
+    label += {"off": "", "periodic": "-trp", "zero": "-trz"}[variant.get("action_transport", "off")]   # TRN：动作搬运
     label += f"-lw{variant['consistency_weights_from']}" if variant.get("consistency_weights_from", "own") != "own" else ""
     # LRDIV：学习率除数再接 -lr3，放在最后（和 make_small_validation_jobs.scale_lr_root、checks.lr_divisor_suffix 同一写法）
     label += f"-lr{variant['lr_divisor']}" if variant.get("lr_divisor", "1") != "1" else ""

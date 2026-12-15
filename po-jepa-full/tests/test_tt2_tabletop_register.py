@@ -1,0 +1,299 @@
+"""TT2：MuJoCo 桌面沙盒接进数据管线（datasets / systems / variants 登记、编码、命令生成）。说明 docs/segments/TT2.md。
+
+登记和动作部分只用 numpy（tabletop.sample_env 不导入 mujoco），没装 mujoco 也跑；画面、隐藏状态、编码部分要可选依赖 mujoco
+（pip install -e .[tabletop]）和 OpenGL 后端（无头 Linux 用 MUJOCO_GL=egl），没有时跳过。"""
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("MUJOCO_GL", "egl")
+
+from po_jepa import datasets, simulation, systems, variants  # noqa: E402
+from po_jepa import tabletop as tt  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"tools"))
+import make_tabletop_jobs as jobs  # noqa: E402
+
+FAMILIES = ("train", "ood_pair", "ood_count", "ood_mass", "ood_friction")
+
+
+def _use(knobs="", count=2000):
+    return datasets._set_for_tests(datasets.DatasetSpec("tabletop", count, knobs))
+
+
+@pytest.fixture
+def restore():
+    old = datasets.active()
+    yield
+    datasets._set_for_tests(old)
+
+
+def _mujoco():
+    return pytest.importorskip("mujoco")
+
+
+def _clean_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA_")}
+    env["PYTHONPATH"] = str(ROOT/"src")
+    return env
+
+
+# —— 登记顺序、随机流 ——
+
+def test_registered_as_system_12_with_the_generator_stream(restore):
+    assert datasets.SYSTEMS[12] == "tabletop" == variants.TABLETOP and len(datasets.SYSTEMS) == 13
+    assert datasets.SYSTEMS.index("tabletop") == tt.SYSTEM_INDEX
+    assert isinstance(systems.REGISTRY["tabletop"], systems.TabletopSystem)
+    assert systems.REGISTRY["tabletop"].state_dim == tt.HIDDEN_DIM == 56
+    assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
+    _use()
+    for tid, stream in ((0, 0), (7, 1), (1999, 13), (5, 14)):
+        assert simulation.seed_entropy(tid, stream) == [1703, 1012, tid, stream]     # 写死，不从 SYSTEMS 推
+        assert np.array_equal(simulation._rng(tid, stream).random(4), tt.rng(tid, stream).random(4))
+    # 已有场景的熵不变（写死）
+    for name, entropy in (("double_well", [1703, 7, 2]), ("van_der_pol", [1703, 1001, 7, 2]),
+                          ("spring_chain", [1703, 1011, 7, 2])):
+        datasets._set_for_tests(datasets.DatasetSpec(name, 200))
+        assert simulation.seed_entropy(7, 2) == entropy
+
+
+def test_run_py_accepts_tabletop():
+    text = (ROOT/"run.py").read_text(encoding="utf-8")
+    assert "'spring_chain','tabletop')" in text
+
+
+# —— 调节项：family、tubelet，其余拒绝 ——
+
+def test_families_match_the_generator():
+    assert variants.TABLETOP_FAMILIES == tt.FAMILIES[1:] and tt.FAMILIES[0] == "train"
+    assert variants.PARAMS["tabletop"] == {}
+    assert variants.PAIR_SYSTEMS == variants.SECOND_ORDER+("tabletop",)
+    assert "tabletop" not in variants.SECOND_ORDER        # SECOND_ORDER 的读出、探针、规划分支都没接 tabletop
+
+
+@pytest.mark.parametrize("family", variants.TABLETOP_FAMILIES)
+def test_family_and_pair_parse_canonically(family, restore):
+    v = variants.parse("tabletop", f"tubelet=pair,family={family}")
+    assert (v.family, v.tubelet) == (family, "pair")
+    text = variants.format("tabletop", v)
+    assert text == f"family={family},tubelet=pair"
+    spec = datasets.parse(f"tabletop~{text}:2000")
+    assert spec.knobs == v and spec.tag == f"tabletop~{text}-2000"
+    assert variants.tubelet_label("tabletop", v) == "pair"
+    assert variants.parse("tabletop", "").family is None and variants.tubelet_label("tabletop", variants.Variant()) == "dup"
+
+
+@pytest.mark.parametrize("text", ["family=train", "family=ood", "gain=2", "color=white", "horizon=64", "policy=goal",
+                                  "fps=8", "resolution=192", "occluders=1", "pixel_noise=5", "noise=0.1", "delay=1",
+                                  "background=checker", "segments=4", "family=ood_mass,saturation=0.3", "mu=0.2"])
+def test_other_knobs_are_rejected_on_tabletop(text):
+    with pytest.raises(ValueError):
+        variants.parse("tabletop", text)
+
+
+@pytest.mark.parametrize("system,text", [("double_well", "family=ood_mass"), ("pendulum", "family=ood_count,tubelet=pair"),
+                                         ("landscape", "shape=ring,family=ood_pair")])
+def test_family_only_on_tabletop(system, text):
+    with pytest.raises(ValueError, match="family 只用于 tabletop"):
+        variants.parse(system, text)
+
+
+def test_coverage_lists_tabletop_only_for_tubelet():
+    cov = variants.coverage()
+    assert [k for k, v in cov.items() if "tabletop" in v] == ["tubelet"]
+    assert cov["tubelet"] == variants.PAIR_SYSTEMS
+
+
+# —— 下达动作：生成器的分段，不跑 MuJoCo ——
+
+def _old_default_actions(trajectory_id, env):
+    """TT1（b102508）的 default_actions 原样抄写：TT2 把它拆成 default_segments + 展开，结果必须逐位相同。
+    TT1-fix1（Codex TT1 F1）只改一处：seek 目标在与 train 配对的物体里抽（env.m；ood_count 以外 m = n，不变）。"""
+    g = tt.rng(trajectory_id, tt.STREAM_ACTIONS)
+    u = np.zeros((tt.TICKS, 2)); tick = 0
+    p = np.array(env.pusher, dtype=np.float64)
+    targets = np.array([o.pos[:2] for o in env.objects])
+    while tick < tt.TICKS:
+        length = int(g.choice([1, 4, 8]))
+        zero = g.random() < .2
+        seek = g.random() < tt.SEEK_PROB
+        j = int(g.integers(env.m))
+        rand = g.uniform(-.5, .5, 2)
+        end = min(tick+length, tt.TICKS)
+        if zero:
+            value = np.zeros(2)
+        elif seek:
+            d = targets[j]-p
+            goal = targets[j]+tt.PUSH_THROUGH*d/max(np.linalg.norm(d), 1e-9)
+            value = np.clip((goal-p)/(tt.SPEED*(end-tick)*tt.PERIOD), -.5, .5)
+        else:
+            value = rand
+        u[tick:end] = value
+        p = np.clip(p+tt.SPEED*value*(end-tick)*tt.PERIOD, -tt.PUSHER_RANGE, tt.PUSHER_RANGE)
+        tick = end
+    return u
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_commanded_controls_are_the_generator_segments(family, restore):
+    knobs = "" if family == "train" else f"family={family}"
+    _use(knobs)
+    v = datasets.active().knobs
+    for tid in (0, 3, 1601, 1800, 1999):
+        env = tt.sample_env(tid, family)
+        c = systems.commanded_controls(tid)
+        assert isinstance(c, simulation.TrajectoryControls) and c.trajectory_id == tid
+        starts, ends, values = tt.default_segments(tid, env)
+        assert np.array_equal(c.starts_ticks, starts) and np.array_equal(c.ends_ticks, ends) and np.array_equal(c.values, values)
+        u = systems.applied_ticks(tid, v, c)
+        assert np.array_equal(u, tt.default_actions(tid, env)) and np.array_equal(u, _old_default_actions(tid, env))
+        assert np.array_equal(u, systems.command_ticks(c))
+    # tubelet 不改动作
+    _use(("" if family == "train" else f"family={family},") + "tubelet=pair")
+    assert np.array_equal(systems.commanded_controls(1800).values, tt.default_segments(1800, tt.sample_env(1800, family))[2])
+
+
+def test_mass_and_friction_families_pair_with_train(restore):
+    """ood_mass、ood_friction 和 train 同号同布局、同动作（只换物理参数）；用来做配对比较。"""
+    for tid in (1800, 1850, 1999):
+        base = tt.sample_env(tid, "train")
+        for family in ("ood_mass", "ood_friction"):
+            env = tt.sample_env(tid, family)
+            assert env.pusher == base.pusher and [o.pos for o in env.objects] == [o.pos for o in base.objects]
+            assert env.colors == base.colors and env.switches == base.switches
+            _use(f"family={family}")
+            a = systems.commanded_controls(tid).values
+            _use("")
+            assert np.array_equal(a, systems.commanded_controls(tid).values)
+
+
+def test_controls_do_not_need_mujoco():
+    """缓存读取（runtime/cache._read_v7_cache）每个窗口都核下达动作：tabletop 的动作只用 numpy 算，不导入 mujoco。"""
+    code = ("import sys; from po_jepa import systems; c = systems.commanded_controls(1800); "
+            "assert c.values.shape[1] == 2; assert 'mujoco' not in sys.modules, 'mujoco imported'")
+    env = _clean_env(); env["PO_JEPA_DATASET"] = "tabletop~family=ood_count,tubelet=pair:2000"
+    subprocess.run([sys.executable, "-B", "-c", code], env=env, check=True)
+
+
+def test_wrong_dataset_is_rejected(restore):
+    datasets._set_for_tests(datasets.DatasetSpec("double_well", 200))
+    with pytest.raises(ValueError, match="tabletop"):
+        systems.tabletop_controls(0)
+    with pytest.raises(ValueError, match="tabletop"):
+        systems.REGISTRY["tabletop"].frames(0)
+
+
+def test_continuation_interfaces_are_not_wired(restore):
+    _use()
+    s = systems.REGISTRY["tabletop"]
+    for call in (lambda: s.variant_trajectory(0, variants.Variant()), lambda: s.draw(None, 0, variants.Variant()),
+                 lambda: s.hidden(None)):
+        with pytest.raises(NotImplementedError):
+            call()
+    with pytest.raises(ValueError):
+        s.policy_anchor(0, variants.Variant(), None)
+    with pytest.raises(ValueError, match="steps_per_tick"):
+        s.reference_trajectory(0, steps_per_tick=10)
+
+
+# —— 画面和隐藏状态（要 mujoco）——
+
+@pytest.mark.parametrize("family,tid", [("train", 2), ("ood_count", 1801), ("ood_pair", 1802), ("ood_mass", 1803)])
+def test_frames_equal_the_generator(family, tid, restore):
+    _mujoco()
+    _use(("" if family == "train" else f"family={family},") + "tubelet=pair")
+    s = systems.get()
+    hidden, frames = s.frames_with_prev(tid)
+    env, u, states, rec, img = tt.generate(tid, family)
+    assert frames.shape == (34, 256, 256, 3) and frames.dtype == np.uint8 and np.array_equal(frames, img)
+    assert hidden.shape == (34, 56) and np.array_equal(hidden, tt.padded_hidden(rec), equal_nan=True)
+    h33, f33 = s.frames(tid)
+    assert np.array_equal(f33, frames[1:]) and np.array_equal(h33, hidden[1:], equal_nan=True)
+    assert np.array_equal(s.reference_trajectory(tid), hidden[1:], equal_nan=True)
+    # 定宽布局：前 13n 列是各物体，空槽 NaN，最后 4 列是推杆（位置、速度）
+    n = env.n
+    assert np.isfinite(hidden[:, :13*n]).all() and np.isnan(hidden[:, 13*n:52]).all() and np.isfinite(hidden[:, 52:]).all()
+    assert np.array_equal(hidden[:, :13*n], tt.hidden(rec)[:, :13*n])
+    assert np.array_equal(hidden[:, 52:54], rec["pusher_pos"]) and np.array_equal(hidden[:, 54:], rec["pusher_vel"])
+    assert np.array_equal(hidden[:, 7:10], rec["obj_vel"][:, 0])          # 真值带速度（物体 0 的线速度）
+    assert n == (4 if family == "ood_count" else n) and 2 <= n <= 4
+
+
+def test_padded_hidden_rejects_too_many_objects():
+    rec = dict(obj_pos=np.zeros((2, 5, 3)), obj_quat=np.zeros((2, 5, 4)), obj_vel=np.zeros((2, 5, 3)),
+               obj_angvel=np.zeros((2, 5, 3)), pusher_pos=np.zeros((2, 2)), pusher_vel=np.zeros((2, 2)))
+    with pytest.raises(ValueError):
+        tt.padded_hidden(rec)
+
+
+# —— 编码（假编码器，CPU）——
+
+def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
+    _mujoco()
+    out = tmp_path/"tabletop~family=ood_mass,tubelet=pair-40"
+    base = [sys.executable, "-B", str(ROOT/"tools/encode_v7.py")]
+    args = ["--system", "tabletop", "--variant", "family=ood_mass,tubelet=pair", "--trajectories", "40", "--splits", "test",
+            "--output", str(out)]
+    env = _clean_env(); env["MUJOCO_GL"] = os.environ.get("MUJOCO_GL", "egl")
+    subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "1/2"], env=env, check=True,
+                   capture_output=True)
+    subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "0/2"], env=env, check=True,
+                   capture_output=True)
+    subprocess.run(base+["finalize"]+args, env=env, check=True, capture_output=True)
+    report = json.loads((out/"report.json").read_text(encoding="utf-8"))
+    assert report["system"] == "tabletop" and report["variant"] == "family=ood_mass,tubelet=pair"
+    assert [r["trajectory_id"] for r in report["records"]] == [36, 37, 38, 39] and report["tubelet"] == "pair"
+    _use("family=ood_mass,tubelet=pair", 40)
+    hidden, frames = systems.get().frames_with_prev(37)
+    m = json.loads((out/"0037/manifest.json").read_text(encoding="utf-8"))
+    assert m["shape"] == [33, 256, 1408] and m["split"] == "test"
+    assert np.array_equal(np.load(out/"0037/states.npy"), hidden[1:], equal_nan=True)
+    assert [f["image_sha256"] for f in m["frames"]] == [hashlib.sha256(frames[t].tobytes()).hexdigest() for t in range(1, 34)]
+    assert m["tubelet"] == variants.tubelet_record(hashlib.sha256(frames[0].tobytes()).hexdigest())
+    c = systems.commanded_controls(37)
+    assert m["controls"]["values"] == c.values.tolist() and m["controls"]["starts_ticks"] == c.starts_ticks.tolist()
+    g = m["generation"]
+    assert "src/po_jepa/tabletop.py" in g["generator_source_sha256"]
+    assert g["environment"]["mujoco"] == "4.1.0" and "gl_renderer" in g["environment"] and "mujoco_gl" in g["environment"]
+    assert m["rng"]["seed_entropy"] == [1703, 1012, 37, 0]
+
+
+# —— 命令生成（编码器可切换）——
+
+def test_job_lines_cover_main_and_held_out_families():
+    table = jobs.datasets_table()
+    assert [k for k, _, _ in table] == ["tubelet=pair"]+[f"family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
+    assert table[0][1] == ("train", "validation", "test") and all(s == ("test",) for _, s, _ in table[1:])
+    lines = jobs.lines("vjepa2", "../f", 3, truth="../t")
+    enc = [x for x in lines if " encode " in x]
+    assert len(enc) == 5*3 and all("--device cuda:0" in x and "--output ../f/vjepa2/tabletop~" in x for x in enc)
+    assert sum("--splits test" in x for x in enc) == 4*3
+    for x in enc:                   # 每条命令的调节项都是规范写法、能解析
+        knobs = x.split("--variant ")[1].split()[0]
+        assert variants.format("tabletop", variants.parse("tabletop", knobs)) == knobs
+    fin = [x for x in lines if " finalize " in x]
+    assert len(fin) == 5 and lines.index(fin[0]) > lines.index(enc[-1])
+    truth = [x for x in lines if "tabletop_generate.py" in x]
+    assert truth[0].split("--ids ")[1].split()[0] == "0:2000" and all("--ids 1800:2000" in x for x in truth[1:])
+    assert [x.split("--family ")[1].split()[0] for x in truth] == list(FAMILIES)
+    sections = [x for x in lines if x.startswith("# =====")]
+    assert len(sections) == 3
+
+
+@pytest.mark.parametrize("encoder", ["vjepa21", "dinov2", "clip"])
+def test_unwired_encoders_are_refused(encoder):
+    with pytest.raises(SystemExit):
+        jobs.lines(encoder)
+
+
+def test_job_script_runs():
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_tabletop_jobs.py"), "--shards", "2"],
+                       env=_clean_env(), capture_output=True, text=True, check=True)
+    assert r.stdout.count("encode_v7.py encode") == 10 and "tabletop_generate" not in r.stdout

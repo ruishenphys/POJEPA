@@ -1,0 +1,98 @@
+"""TT2：生成 MuJoCo 桌面沙盒（tabletop）的编码命令（每行一个独立任务，格式同 make_v8_jobs.py：按 “# =====” 分段，段与段之间有
+依赖，同段命令可以同时跑在不同的卡上；GPU 命令都写 --device cuda:0，排队系统用 CUDA_VISIBLE_DEVICES 分卡）。
+
+  python tools/make_tabletop_jobs.py --encoder vjepa2 > jobs-tabletop.txt
+  python tools/run_jobs.py jobs-tabletop.txt --gpus 0,1,2,3
+
+画面不预先生成、不拷贝：编码时 tools/encode_v7.py 按轨迹号和随机流在本机现生成（MuJoCo 仿真 + 渲染，约 1 秒/条），再送冻结编码器。
+数据集（DATASETS）：
+- 主数据 tabletop~tubelet=pair，2000 条，三个划分都编（训练 0…1599、验证 1600…1799、ID 测试 1800…1999，都是 train 族）；
+- 四个留出族 tabletop~family=<族>,tubelet=pair，只编测试段 1800…1999（和主数据测试段同号配对；各族只换一个因素）。
+两帧编码（tubelet=pair）：桌面沙盒是二阶的，一帧看不到速度（docs/segments/TT2.md §3）。
+
+编码器可切换（--encoder，ENCODERS）：特征目录按编码器分开（<--features>/<编码器>/<场景>-<条数>），换编码器不会和旧特征混在一起。
+现在只有 vjepa2（冻结 V-JEPA 2 ViT-g，tools/encode_v7.py 钉死的权重 SHA）接进了正式编码；其他编码器要等它的编码代码段合入，
+在 ENCODERS 里加一行（ready=True、编码参数），任务单不用改。没接的编码器直接报错，不悄悄用 V-JEPA 2 编。
+
+另有一段 CPU 真值导出（--truth，可选）：tools/tabletop_generate.py --no-frames 写每条轨迹的完整真值（接触冲量、推杆做功、环境参数、
+MuJoCo 积分状态），给物理考卷和读数核对用，和编码器无关。
+"""
+import argparse
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"src"))
+from po_jepa import datasets, variants  # noqa: E402
+
+COUNT = 2000
+MAIN = "tubelet=pair"
+DATASETS = ((MAIN, ("train", "validation", "test")),
+            *((variants.format(variants.TABLETOP, variants.parse(variants.TABLETOP, f"family={f},tubelet=pair")), ("test",))
+              for f in variants.TABLETOP_FAMILIES))
+# 编码器表：名字 → (是否已接进 encode_v7, 编码参数模板, 说明)。新编码器的代码段合入后在这里加一行
+ENCODERS = {
+    "vjepa2": (True, "--upstream-root {upstream} --checkpoint {checkpoint}",
+               "冻结 V-JEPA 2 ViT-g（vjepa2-vitg-fpc64-256），encode_v7 钉死的权重 SHA"),
+    "vjepa21": (False, None, "V-JEPA 2.1 ViT-g：编码代码段（ENC21）没合入"),
+    "dinov2": (False, None, "DINOv2：正式编码代码段没写（小检验用的是 unified-plan/encoder-v21/scripts 的研究脚本）"),
+}
+
+
+def datasets_table(count=COUNT):
+    """→ [(调节项, 划分元组, DatasetSpec)]，调节项是规范写法。"""
+    return [(knobs, splits, datasets.DatasetSpec(variants.TABLETOP, count, knobs)) for knobs, splits in DATASETS]
+
+
+def lines(encoder="vjepa2", features="../features-tabletop", shards=4, upstream="../vjepa2",
+          checkpoint="../checkpoints/vjepa2-vitg-fpc64-256.pth", truth=None, count=COUNT):
+    if encoder not in ENCODERS:
+        raise SystemExit(f"没有编码器 {encoder!r}；可选 {sorted(ENCODERS)}")
+    ready, template, note = ENCODERS[encoder]
+    if not ready:
+        raise SystemExit(f"编码器 {encoder} 还不能用于正式编码：{note}。现在能用的："
+                         + ", ".join(k for k, v in ENCODERS.items() if v[0]))
+    if type(shards) is not int or shards < 1:
+        raise SystemExit("--shards 必须是正整数")
+    enc = template.format(upstream=upstream, checkpoint=checkpoint)
+    root = f"{features}/{encoder}"
+    table = datasets_table(count)
+    out = [f"# TT2 MuJoCo 桌面沙盒编码（编码器 {encoder}：{note}）；{len(table)} 个数据集，特征根 {root}",
+           "# 画面在本机按种子现生成（MuJoCo），同一数据集的分片要在同一台机器、同一环境上编（渲染后端不同像素会差末位）"]
+    out.append("# ===== A 编码（GPU；每个数据集切 %d 片，同段全部可并行）" % shards)
+    for knobs, splits, spec in table:
+        split_arg = "" if splits == ("train", "validation", "test") else " --splits " + ",".join(splits)
+        for i in range(shards):
+            out.append(f"python tools/encode_v7.py encode --system {spec.system} --variant {knobs} --trajectories {count}"
+                       f"{split_arg} {enc} --output {root}/{spec.tag} --device cuda:0 --shard {i}/{shards}")
+    out.append("# ===== B 汇总（CPU，几秒）")
+    for knobs, splits, spec in table:
+        split_arg = "" if splits == ("train", "validation", "test") else " --splits " + ",".join(splits)
+        out.append(f"python tools/encode_v7.py finalize --system {spec.system} --variant {knobs} --trajectories {count}"
+                   f"{split_arg} --output {root}/{spec.tag}")
+    if truth is not None:
+        out.append("# ===== C 真值导出（CPU，和编码器无关；每条约 0.6 s，--workers 按核数调）")
+        for knobs, splits, spec in table:
+            family = spec.knobs.family or "train"
+            ids = [t for t in range(count) if spec.split_for(t) in splits]
+            if ids != list(range(ids[0], ids[-1]+1)):
+                raise AssertionError("真值导出按连续编号区间写")
+            out.append(f"python tools/tabletop_generate.py --family {family} --ids {ids[0]}:{ids[-1]+1} --no-frames --workers 4 "
+                       f"--out {truth}/{spec.tag}")
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--encoder", default="vjepa2", help=f"编码器：{', '.join(f'{k}（{v[2]}）' for k, v in ENCODERS.items())}")
+    p.add_argument("--features", default="../features-tabletop", help="特征根目录（下面再分编码器）")
+    p.add_argument("--shards", type=int, default=4, help="每个数据集切几片（每片一张卡）")
+    p.add_argument("--upstream-root", default="../vjepa2")
+    p.add_argument("--checkpoint", default="../checkpoints/vjepa2-vitg-fpc64-256.pth")
+    p.add_argument("--truth", default=None, help="给出目录时加 C 段：CPU 真值导出到 <目录>/<数据集>")
+    a = p.parse_args()
+    print("\n".join(lines(a.encoder, a.features, a.shards, a.upstream_root, a.checkpoint, a.truth)))
+
+
+if __name__ == "__main__":
+    main()

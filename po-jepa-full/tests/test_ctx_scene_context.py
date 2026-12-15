@@ -36,11 +36,11 @@ T = (1., 2., 4., 8.)
 SPEC = dict(dim=8, width=16, hidden=32)
 
 
-def make_ctx(frames=4, time="on", lifted="drive", seed=1703):
+def make_ctx(frames=4, time="on", lifted="drive", seed=1703, transport="off"):
     torch.manual_seed(seed)
     graph = GraphConfig(16, 1703, .125, 4., 8, 1e-10, 1e-8, affinity_source="encoder", feature_dim=E, fixed_modes=True)
     return POJEPA(ProjectionConfig(E, 64, readout="residual", readout_inverse="b"), GraphSpectrum(graph),
-                  ModalDynamics(be_config("position", lifted_flow=lifted, scene_modulation="on")),
+                  ModalDynamics(be_config("position", lifted_flow=lifted, scene_modulation="on", action_transport=transport)),
                   IntegratorConfig(**checks.load_protocol()["model"]["integrator"]), scene=dict(frames=frames, time=time, **SPEC))
 
 
@@ -245,6 +245,41 @@ def test_scales_multiply_exactly_the_b_and_drive_paths():
             full = model(z, controls, total, GRID)
         assert relative(a, b, full-z) < 1e-6, net
         assert relative(full, b, full-z) > 1e-4, net
+
+
+@pytest.mark.parametrize("boundary", ["periodic", "zero"])
+def test_action_gain_scales_the_transport_velocity(boundary):
+    """动作搬运（TRN）开着时 s_G 也乘搬运速度 v = s_G·G a：lf（没有模态驱动）上 s_G → 0 等于把 G 置零；
+    搬运一步里增益 c 等于把动作乘 c（v 对 a 线性，和实现无关的对照）。"""
+    def build():
+        model = make_ctx(4, "on", lifted="on", transport=boundary)
+        with torch.no_grad():
+            model.dynamics.transport.gain.copy_(torch.tensor([[.6, -.3], [.2, .5]]))
+        return model
+    model = paint_scene(build())
+    with torch.no_grad():
+        model.dynamics.transport.gain.copy_(torch.tensor([[.6, -.3], [.2, .5]]))
+    z, controls, total = observed(2), make_controls([1., 2.]), times(1., 2.)
+    scaled, zeroed = build(), build()
+    scaled.load_state_dict(model.state_dict()); zeroed.load_state_dict(model.state_dict())
+    with torch.no_grad():
+        for m in (scaled, zeroed):
+            m.scene_modulation.gain[2].weight.zero_(); m.scene_modulation.gain[2].bias.zero_()
+        scaled.scene_modulation.gain[2].bias[0] = -60.                                 # s_G ≈ 0，s_B = 1
+        zeroed.dynamics.transport.gain.zero_()                                         # s_G = s_B = 1，G = 0
+        a, b, full = scaled.eval()(z, controls, total, GRID), zeroed.eval()(z, controls, total, GRID), model(z, controls, total, GRID)
+    assert relative(a, b, full-z) < 1e-6
+    assert relative(full, b, full-z) > 1e-4
+    with torch.no_grad():
+        query = model.prepare_query(z, GRID)
+        context, state = query.dynamics, query.initial_coefficients
+        action, delta = torch.tensor([[.7, -.4], [.3, .9]]), torch.full((2,), .25, dtype=torch.float64)
+        gain = torch.tensor([1.7, .4])
+        one = dataclasses.replace(context, scene_terms=dataclasses.replace(context.scene_terms, action_gain=torch.ones(2)))
+        some = dataclasses.replace(context, scene_terms=dataclasses.replace(context.scene_terms, action_gain=gain))
+        lhs = model.dynamics.apply_transport(state, action, some, delta)
+        rhs = model.dynamics.apply_transport(state, gain[:, None]*action, one, delta)
+    assert torch.allclose(lhs, rhs, rtol=1e-5, atol=1e-6) and not torch.allclose(lhs, model.dynamics.apply_transport(state, action, one, delta))
 
 
 def test_scene_encoder_matches_an_independent_formula():
@@ -807,6 +842,11 @@ def test_observation_for_masks_the_frames_before_the_start(monkeypatch, tmp_path
 
 # ---------- 9. BE 预算 L 的仿真器规则（Jerry 2026-12-15 定） ----------
 
+def rule_table_rate(scene):
+    import yaml
+    return float(yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))["rates"][scene])
+
+
 def test_rate_table_matches_the_simulator_measurements():
     import yaml
     table = yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))
@@ -832,9 +872,19 @@ def test_rate_table_matches_the_simulator_measurements():
                     row["iterations"]["max"]
     assert table["power_iterations"] == iterations and {"gray_scott", "wave~tubelet=pair"} <= set(iterations)
     analytic = set(table["analytic"])
-    assert set(table["rates"]) == set(measured) | analytic and not analytic & set(measured)
-    assert all(table["rates"][k] == v for k, v in measured.items()) and all(table["rates"][k] == 0. for k in analytic)
-    assert {datasets.parse(s+":500").system for s in table["rates"]} == set(datasets.SYSTEMS)     # 12 个场景都有
+    # 别处量的场景（MuJoCo 桌面沙盒）：核源文件 SHA，按登记的键从源文件读出发散率（不写死）
+    external = {}
+    for scene, entry in table["external"].items():
+        path = checks.EXPANSION_BUDGET_RATES.parent/entry["source"]
+        assert checks.data.cache.file_sha(path) == entry["sha256"] and entry["delta"] == .01
+        value = json.loads(path.read_text(encoding="utf-8"))
+        for part in entry["key"]:
+            value = value[part]
+        external[scene] = round(value, 4)
+    assert set(external) == {"tabletop~tubelet=pair"}
+    assert set(table["rates"]) == set(measured) | analytic | set(external) and not (analytic | set(external)) & set(measured)
+    assert all(table["rates"][k] == v for k, v in {**measured, **external}.items()) and all(table["rates"][k] == 0. for k in analytic)
+    assert {datasets.parse(s+":500").system for s in table["rates"]} == set(datasets.SYSTEMS)     # 13 个场景都有
     assert all(c.scene in table["rates"] for c in datasets.load_mixture("classical9").components)
 
 
@@ -858,6 +908,9 @@ def test_budget_rule_variant_protocol_and_preregistration(tree, monkeypatch, sce
         assert rule["per_dataset_budget"]["gray_scott"] == .4 and rule["power_iterations"]["gray_scott"] == 11
         assert rule["per_dataset_budget"]["bouncing_balls~restitution=0.7,tubelet=pair"] == .75
         assert rule["finite_perturbation"]["delta"] == .01 and "push" in rule["finite_perturbation"]["scenes"]
+        top = rule["external"]["tabletop~tubelet=pair"]                              # 桌面沙盒：L 按同一规则从它的发散率算
+        assert top["directions"] == 6 and rule["per_dataset_budget"]["tabletop~tubelet=pair"] == \
+            math.ceil(round(max(.4, 1.2*rule_table_rate("tabletop~tubelet=pair"))*100, 9))/100 > 1
         protocol = checks.load_protocol()
         assert protocol["model"]["dynamics"]["expansion_budget"] == expected
         strip = lambda c: {**c, "model": {**c["model"], "dynamics": {k: v for k, v in c["model"]["dynamics"].items()

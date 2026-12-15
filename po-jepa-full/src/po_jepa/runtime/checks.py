@@ -232,6 +232,12 @@ STRUCTURE_ENV = "PO_JEPA_STRUCTURE"
 STRUCTURES = ("be", "lf", "lf-drive")
 STRUCTURE_LIFTED_FLOW = {"lf": "on", "lf-drive": "drive"}     # 环境变量取值 → DynamicsConfig.lifted_flow
 STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# TRN 动作搬运（2026-12-15，统一方案 unified-plan/unified-physics-operator/2026-12-15_unified-physics-operator-plan.md §3，
+# docs/segments/TRN.md）：--action-transport（环境变量 PO_JEPA_ACTION_TRANSPORT）。off（默认）时变体 dict 里没有这个键，一切逐位不变；
+# periodic / zero = 每个积分步按 Strang 分裂把可移动通道按 v = G a 整幅搬运（边界周期或补零）。只接整体流结构（--structure lf 或
+# lf-drive），条件和标定的限制跟结构开关走；改前向，要按新结构重新标定 λ_s，进标定文件名（~trp、~trz，接在 ~lf / ~lfd 后面）。
+ACTION_TRANSPORT_ENV = "PO_JEPA_ACTION_TRANSPORT"
+ACTION_TRANSPORTS = ("off", "periodic", "zero")
 # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂。po_jepa_full 的空间一致性每步都在 8×8 上跑粗支
 # （同一个 16→8 平均池化 R），TF 和无一致性对照从没见过 8×8；这条臂给它们加 μ·L_JEPA(Φ(RZ), RZ*)（池化真值监督，Jerry 2026-12-13
 # 02:03 UTC 卡上定；μ = 1 不标定），用来分开“一致性本身”和“训练时见过两种分辨率”。默认 0 时变体 dict 里没有这个键，job.json、预登记、
@@ -260,6 +266,27 @@ EXPANSION_BUDGET_RULES = ("fixed", "sim")
 MULTIRES_ENV = "PO_JEPA_MULTIRES_JEPA"
 MULTIRES_VALUES = ("0", "1")
 MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
+# SSTR（2026-12-15，统一方案 §2.2、§2.3；Jerry 12-15 10:03 定“时空一致性是表示层要求，按构造保证，不做自己发现”；docs/segments/SSTR.md）：
+# 空间一致性的结构开关 --space-structure（环境变量 PO_JEPA_SPACE_STRUCTURE）。off（默认）时变体 dict 里没有这个键，job.json、预登记、
+# 标定文件名、协议、检查点、数值都和以前逐位相同。两个部件可单开、可同开：
+#   inv = 训练里的空间项换成尺度不变形式（losses.SPACE_CONSISTENCY_FORMS 的 invariant），对“整体缩小运动”不变，不再往不动收缩；
+#   nyq = 画图部分的位置特征按网格去混叠（model.POSITION_BANDS 的 nyquist；16×16 前向逐位不变，8×8、12×12 屏蔽 f = 8）；
+#   inv-nyq = 两个都开。
+# 都改训练里空间项的梯度（nyq 改粗支的前向），要按 ρ = 1 重新标定，所以进标定文件名（~sinv、~snyq、~sinvnyq，接在最后）。只接主结构
+# （BE 带画图部分；现结构 be 和整体流 lf、lf-drive 都收），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等
+# 不受影响的条件拒绝，比较用同档阶梯里的那条 TF）。inv 不和 CNORM 的均衡分母同开（尺度不变形式整个替换了空间项的分母），也不和
+# 多分辨率对照臂同开（那条臂只配现结构的阶梯）。
+# SSTR2（2026-12-15，统一方案 §2.4；docs/segments/SSTR2.md）：第三个部件 dg = 粗支输入除了 2×2 块平均再带块内一阶矩（model.COARSE_MOMENTS
+# 的 dipole：零初始化的 d×d 读入矩阵，16×16 前向逐位不变，只在由细网格池化得到的 8×8 粗输入上起作用），可和 inv、nyq 任意组合
+# （dg、inv-dg、nyq-dg、inv-nyq-dg；后缀 ~sdg、~sinvdg、~snyqdg、~sinvnyqdg）。凡是用池化粗输入的地方（训练空间项、多分辨率项、验证和
+# 测试的 SCD、8×8 直接预测、考卷的粗网格读数）都用同一种粗化（losses.coarse_input）；SCD 另报只用块平均的口径（*_mean_input）。
+# 单开 dg 时另收多分辨率对照臂（MULTIRES_ENV ≠ 0）和它的 TF：臂上的 TF 也带同样的矩读入（comparison._make_transformer），8×8 上两边
+# 拿同样的信息。进正式方法的门槛（文档 §5）跑数前定好：问题存在且压缩输入确实带位置，并且 TF 臂带矩，三条都满足才打开。
+SPACE_STRUCTURE_ENV = "PO_JEPA_SPACE_STRUCTURE"
+SPACE_STRUCTURES = ("off", "inv", "nyq", "inv-nyq", "dg", "inv-dg", "nyq-dg", "inv-nyq-dg")
+SPACE_STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# SSTR2：单开 dg 且开着多分辨率对照臂时，臂上的两个条件都收（TF 带矩读入），另收臂根里的 identity（主分数的分母，不受矩影响）
+SPACE_MOMENT_ARM_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer", "identity")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -421,6 +448,15 @@ def v7_variant() -> dict:
             raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
                              "or the response state of the current structure)")
         variant["structure"] = structure
+    # TRN：动作搬运，只在不是 off 时进 dict；只接整体流结构
+    transport = os.environ.get(ACTION_TRANSPORT_ENV, "off")
+    if transport not in ACTION_TRANSPORTS:
+        raise ValueError(f"{ACTION_TRANSPORT_ENV} must be one of {ACTION_TRANSPORTS}")
+    if transport != "off":
+        if structure == "be":
+            raise ValueError(f"{ACTION_TRANSPORT_ENV}={transport} is configured only for the lifted-flow structure "
+                             f"({STRUCTURE_ENV}=lf or lf-drive): the split step reads only the current state and the carried operator")
+        variant["action_transport"] = transport
     # CTX：上下文推断 ξ、显式时间输入，只在不是默认值时进 dict；只接 LF 整体流结构
     scene_frames = os.environ.get(SCENE_CONTEXT_ENV, "0")
     time_input = os.environ.get(TIME_INPUT_ENV, "off")
@@ -462,12 +498,28 @@ def v7_variant() -> dict:
             raise ValueError(f"{MULTIRES_ENV}={multires} does not combine with {', '.join(clashes)} (the arm differs from the tier's "
                              "ladder only by the multi-resolution term)")
         variant["multires_jepa"] = multires
+    # SSTR：空间一致性的结构开关，只在不是 off 时进 dict；只接主结构（BE position 带画图部分）
+    space = os.environ.get(SPACE_STRUCTURE_ENV, "off")
+    if space not in SPACE_STRUCTURES:
+        raise ValueError(f"{SPACE_STRUCTURE_ENV} must be one of {SPACE_STRUCTURES}")
+    if space != "off":
+        if bounded != "be":
+            raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} is configured only for the main structure with the painter "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        # SSTR2：单开 dg 可以和多分辨率对照臂同开（臂的粗输入带矩，TF 也带）；inv、nyq 不行（那条臂只配现结构的阶梯）
+        clashes = [name for name, on in ((MULTIRES_ENV, multires != "0" and space != "dg"),
+                                         (CONSISTENCY_NORMALIZATION_ENV, normalization != "lemma" and space_invariant(space))) if on]
+        if clashes:
+            raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} does not combine with {', '.join(clashes)} (the scale-invariant term replaces "
+                             "the spatial denominator; the multi-resolution arm is paired with the current-structure ladder and "
+                             "takes only the block moments, dg)")
+        variant["space_structure"] = space
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV} "
-                         "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV}/{SPACE_STRUCTURE_ENV}/"
+                         f"{ACTION_TRANSPORT_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
@@ -485,12 +537,47 @@ def variant_suffix(variant: dict) -> str:
     suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+scene_suffix(variant)
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+space_structure_suffix(variant)
+            +action_transport_suffix(variant)+scene_suffix(variant)
             +("~Lsim" if variant.get("expansion_budget_rule") == "sim" else ""))
+
+def space_invariant(value: str) -> bool:
+    """SSTR：这个取值开没开尺度不变空间项（inv、inv-nyq、inv-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "inv" in value.split("-")
+
+def space_nyquist(value: str) -> bool:
+    """SSTR：这个取值开没开位置特征去混叠（nyq、inv-nyq、nyq-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "nyq" in value.split("-")
+
+def space_moments(value: str) -> bool:
+    """SSTR2：这个取值开没开粗支的块内一阶矩（dg、inv-dg、nyq-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "dg" in value.split("-")
+
+def space_structure_suffix(variant: dict) -> str:
+    """SSTR：空间一致性结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：inv → ~sinv，nyq → ~snyq，inv-nyq → ~sinvnyq，
+    默认 off 为空。在 LF 的 ~lf / ~lfd 后面、TRN 的 ~trp / ~trz 前面。SSTR2：带 dg 的取值把各部件名连起来：dg → ~sdg，inv-nyq-dg → ~sinvnyqdg。"""
+    value = variant.get("space_structure", "off")
+    if value not in SPACE_STRUCTURES:
+        raise ValueError(f"unknown space structure {value}")
+    return "" if value == "off" else "~s"+value.replace("-", "")
+
+def require_space_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+    """SSTR：空间一致性结构开关开着时只有 SPACE_STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改了空间项的梯度，
+    要按新形式重新标定），但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    space = v7_variant().get("space_structure")
+    if space is None:
+        return
+    if condition is None and builds_other_conditions:
+        raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
+                         "或和别的任务共用同一份预登记")
+    if condition is not None and condition not in SPACE_STRUCTURE_CONDITIONS and not (
+            space == "dg" and "multires_jepa" in v7_variant() and condition in SPACE_MOMENT_ARM_CONDITIONS):
+        raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能建条件 {condition}：只用于 "
+                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF；单开 dg 加多分辨率对照臂时另收臂上的 TF）")
 
 def scene_suffix(variant: dict) -> str:
     """CTX：上下文推断 ξ 和显式时间输入的后缀（标定文件名、汇总分组、结果目录同一写法）：~ctx4 / ~ctx8，再接 ~tin；默认为空。
-    放在 ~lf / ~lfd 后面。"""
+    放在 ~lf / ~lfd、空间一致性 ~s…、动作搬运 ~trp / ~trz 后面，~Lsim 前面。"""
     frames = variant.get("scene_context")
     return (f"~ctx{frames}" if frames else "")+("~tin" if variant.get("time_input") == "on" else "")
 
@@ -523,6 +610,8 @@ def simulator_expansion_budget() -> dict:
                 power_iterations=dict(table.get("power_iterations", {})),
                 # 有碰撞、摩擦的场景用 δ = 1e-2 的有限扰动发散率（全项目口径，2026-12-15 11:56）：δ、方向数和用到的场景
                 finite_perturbation=dict(table.get("finite_perturbation", {})),
+                # 别处量的场景（MuJoCo 桌面沙盒）：源文件、SHA、读的键、δ、方向数、轨迹数
+                external={scene: dict(entry) for scene, entry in table.get("external", {}).items()},
                 # 预登记的表：表里每个场景单独训练时的 L（同一规则）
                 per_dataset_budget={scene: rule(float(rate)) for scene, rate in table["rates"].items()})
 
@@ -538,6 +627,10 @@ def scene_spec(variant: dict | None = None) -> dict | None:
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
     return {"be": "", "lf": "~lf", "lf-drive": "~lfd"}[variant.get("structure", "be")]
+
+def action_transport_suffix(variant: dict) -> str:
+    """TRN：动作搬运的后缀（标定文件名、汇总分组、结果目录同一写法）：periodic → ~trp，zero → ~trz，默认 off 为空。放在最后（结构后缀、空间一致性后缀之后）。"""
+    return {"off": "", "periodic": "~trp", "zero": "~trz"}[variant.get("action_transport", "off")]
 
 def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
@@ -576,6 +669,8 @@ def require_consistency_switches_allowed(condition: str | None, what: str = "", 
     condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。
     LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。"""
     require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
+    # SSTR：空间一致性结构开关的同类拒绝也在这里（同一组参数）
+    require_space_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -904,6 +999,16 @@ def load_protocol() -> dict:
             if "consistency_normalization" in variant:
                 # CNORM 开关二：只改损失的这一个键（默认协议里没有，loss_config_from_protocol 缺省取 lemma）
                 merged = _merge_v4(merged, dict(loss=dict(consistency_normalization=variant["consistency_normalization"])))
+            if "space_structure" in variant:
+                # SSTR：inv 只改损失的 space_consistency_form 键（默认协议里没有，loss_config_from_protocol 缺省取 squared）；
+                # nyq 只给画图部分规格加 position_band 键（base 时规格是 PAINTER_SPEC，这里才出现 model.painter；参数形状不变）
+                if space_invariant(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(loss=dict(space_consistency_form="invariant")))
+                if space_nyquist(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(model=dict(painter=dict(position_band="nyquist"))))
+                # SSTR2：dg 只给画图部分规格加 coarse_moments 键（模型多一个零初始化的 moment_gain [2, d, d]，建在最后）
+                if space_moments(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(model=dict(painter=dict(coarse_moments="dipole"))))
             if "structure" in variant:
                 # LF：动力学的 lifted_flow 键、损失的 time_consistency = structure 和 λ_t = 0（标定前的占位值也换成 0），画图部分前馈宽度
                 # 按少掉（加上）的参数补回（model.lifted_flow_feedforward），放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算
@@ -913,6 +1018,9 @@ def load_protocol() -> dict:
                 feedforward = lifted_flow_feedforward(painter, merged["model"]["dynamics"], lifted)
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(lifted_flow=lifted), painter=dict(feedforward=feedforward)),
                                                 loss=dict(time_consistency="structure", time_weight=0.)))
+                if "action_transport" in variant:
+                    # TRN：只改动力学的这一个键（多 2m 个参数，不补画图部分宽度：base 档 m = 2 时是 4 个，配平误差不变）
+                    merged = _merge_v4(merged, dict(model=dict(dynamics=dict(action_transport=variant["action_transport"]))))
             if scene_on(variant):
                 # CTX：动力学的 scene_modulation 键和 model.scene（帧数、时间开关、ξ 和编码器宽度；TF 也按它建上下文编码器）
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(scene_modulation="on"), scene=scene_spec(variant))))

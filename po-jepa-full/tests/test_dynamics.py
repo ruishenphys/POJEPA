@@ -1746,18 +1746,18 @@ def test_config_exact_explicit_fields_and_frozen_state():
              "forcing_space", "complement",
              "bounded_expansion", "expansion_budget", "action_path_budget", "action_norm_bound", "beta_max", "cutoff_taper",
              "complement_eigenvalue", "lifted_flow",   # LF：整体流结构开关，默认 off
+             "action_transport",                        # TRN：动作搬运，默认 off
              "scene_modulation")   # CTX：场景量/时间输入的调制，默认 off
     assert tuple(f.name for f in fields(cls)) == names
     # 原十字段必填；新增 forcing_space 默认 "modal"（v7 原式）、complement 默认 "none"（C3）、
     # BE 五个字段默认关（"off" 和设计文档的默认数）（STAB 的 spectral_cap / damping_floor 已删，CLEAN 2026-12-14），
     # METHOD 开关四 cutoff_taper 默认 0.0（不收拢）、CNORM 开关三 complement_eigenvalue 默认 "mean"（截掉特征值的均值），不影响已有配置
-    # LF 结构开关 lifted_flow 默认 "off"（接在最后）
-    # CTX 场景调制开关 scene_modulation 默认 "off"（再接在最后）
-    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-11])
-    assert fields(cls)[-11].default == "modal" and fields(cls)[-10].default == "none"
-    assert [f.default for f in fields(cls)[-9:-4]] == ["off", .4, .05, 0., 2.]
-    assert fields(cls)[-4].default == 0. and type(fields(cls)[-4].default) is float
-    assert fields(cls)[-3].default == "mean" and fields(cls)[-2].default == "off" and fields(cls)[-1].default == "off"
+    # LF 结构开关 lifted_flow 默认 "off"；TRN 动作搬运 action_transport 默认 "off"；CTX 场景调制 scene_modulation 默认 "off"（依次接在最后）
+    assert all(f.default is MISSING and f.default_factory is MISSING for f in fields(cls)[:-12])
+    assert fields(cls)[-12].default == "modal" and fields(cls)[-11].default == "none"
+    assert [f.default for f in fields(cls)[-10:-5]] == ["off", .4, .05, 0., 2.]
+    assert fields(cls)[-5].default == 0. and type(fields(cls)[-5].default) is float
+    assert fields(cls)[-4].default == "mean" and [f.default for f in fields(cls)[-3:]] == ["off", "off", "off"]
     with pytest.raises(TypeError):
         cls()
     with pytest.raises(TypeError):
@@ -4332,7 +4332,8 @@ def test_d11_piecewise_constant_analytic_solution_and_hand_trace(device, zero_ra
         config=integration_config(max_step=np.float64(.25)), collect_trace=True)
     assert tuple(f.name for f in fields(result)) == ("final", "n_steps", "steps", "response")
     assert result.response is None                              # B1 响应态只在调用方给 response 时才算（默认关）
-    assert tuple(f.name for f in fields(result.steps[0])) == ("batch_index", "start_time", "delta", "segment_index", "before", "result")
+    assert tuple(f.name for f in fields(result.steps[0])) == ("batch_index", "start_time", "delta", "segment_index", "before", "ee_before",
+                                                             "result")   # TRN1 F3：ee_before = 指数欧拉起点
     with pytest.raises(FrozenInstanceError):
         result.final = c
     with pytest.raises(FrozenInstanceError):
@@ -4351,6 +4352,7 @@ def test_d11_piecewise_constant_analytic_solution_and_hand_trace(device, zero_ra
             torch.testing.assert_close(tensor, torch.tensor(expected, dtype=torch.float64), atol=1e-16, rtol=1e-14)
         assert (step.delta > 0).all() and ((step.start_time+step.delta) > step.start_time).all()
         assert step.before is before and step.result is actual and step.before.requires_grad
+        assert step.ee_before is step.before                  # 搬运关闭：指数欧拉起点就是 before
         close(step.before, numpy64(torch.cat([last[b] for b in indices])))
         for i, b in enumerate(indices):
             last[b] = actual.coefficients[i:i+1]
