@@ -554,11 +554,11 @@ def cmd_dynamics(a, job_dir, job, model, loss, selected, registration, device):
                     if not torch.equal(step.batch_index, torch.zeros(1, dtype=torch.int64)):
                         raise SystemExit("one window per forward expected")
                     action = step_action(clipped, step)
-                    rhs = model.dynamics.rhs(step.before, action, ctx)
+                    rhs = model.dynamics.rhs(step.ee_before, action, ctx)  # TRN1 F3：rhs 在指数欧拉起点上算
                     if not torch.allclose(rhs.derivative, step.result.rhs.derivative, rtol=1e-5, atol=1e-6):
                         raise SystemExit("recomputed right-hand side differs from the traced one (wrong action?)")
                     drive = torch.einsum("bncd,bd->bnc", ctx.b_field, action)
-                    acc[key[2]].add_step(c=step.before, rhs=rhs, basis=ctx.basis, drive=drive)
+                    acc[key[2]].add_step(c=step.ee_before, rhs=rhs, basis=ctx.basis, drive=drive)
             results[str(g)] = {f"{t:g}": acc[t].summary() for t in DURATIONS}
             r = results[str(g)]["8"]
             print(f"grid {g} T=8: max weight {r['attention']['mean_max_weight']:.3g}, entropy/log r "

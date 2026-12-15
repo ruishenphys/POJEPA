@@ -256,6 +256,9 @@ def _parameters(model: POJEPA) -> list:
     if lifted == "drive":
         expected += ["dynamics.modal_drive_net.0.weight", "dynamics.modal_drive_net.0.bias",
                      "dynamics.modal_drive_net.2.weight", "dynamics.modal_drive_net.2.bias"]
+    # TRN：动作搬运增益 G 在最后（只在 action_transport 打开时有）
+    if getattr(model.dynamics.config, "action_transport", "off") != "off":
+        expected += ["dynamics.transport.gain"]
     # INV：读入读出互逆时 p_in/p_out 换成参数化容器（model.InverseReadIn/InverseReadOut），参数名跟着取法变
     expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
                  "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
@@ -736,6 +739,9 @@ def _model_config(model: POJEPA) -> dict:
     # LF：同理，默认的 "off"（现结构）不进快照；"on"/"drive" 写进去，两种检查点不会互相读错（参数形状也不同）
     if dynamics.get("lifted_flow") == "off":
         del dynamics["lifted_flow"]
+    # TRN：同理，默认的 "off"（不搬运）不进快照；"periodic"/"zero" 写进去，两种检查点不会互相读错（多一个参数）
+    if dynamics.get("action_transport") == "off":
+        del dynamics["action_transport"]
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
