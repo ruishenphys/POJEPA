@@ -268,6 +268,9 @@ def _parameters(model: POJEPA) -> list:
     # METHOD 开关一：粗尺度损失的头在最后（关时没有）
     if getattr(model, "coarse_head", None) is not None:
         expected += ["coarse_head.weight", "coarse_head.bias"]
+    # SSTR2：块内一阶矩的读入矩阵在最后（dg 关时没有）
+    if getattr(model, "moment_reader", None) is not None:
+        expected += ["moment_reader.gain"]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")

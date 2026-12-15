@@ -308,7 +308,11 @@ SCALE_METHOD = dict(scenes=("van_der_pol", "double_well"), condition="po_jepa_fu
     # snyq = 位置特征去混叠，sinvnyq = 两个都开；lf-sinvnyq = 整体流结构再开两个（正式方法候选：LF 下训练里只剩空间这一项一致性）
     "sinv": ("--space-structure inv", "-sinv", True, False), "snyq": ("--space-structure nyq", "-snyq", True, False),
     "sinvnyq": ("--space-structure inv-nyq", "-sinvnyq", True, False),
-    "lf-sinvnyq": ("--structure lf --space-structure inv-nyq", "-lf-sinvnyq", True, False)})
+    "lf-sinvnyq": ("--structure lf --space-structure inv-nyq", "-lf-sinvnyq", True, False),
+    # SSTR2（2026-12-15，docs/segments/SSTR2.md）：sdg = 粗输入带块内一阶矩；sinvnyqdg = 三个都开；lf-sinvnyqdg = 整体流结构再开三个。
+    # 只在门槛（文档 §5）满足后才排进正式方法；TF 的对应臂是 scale-multires-dg
+    "sdg": ("--space-structure dg", "-sdg", True, False), "sinvnyqdg": ("--space-structure inv-nyq-dg", "-sinvnyqdg", True, False),
+    "lf-sinvnyqdg": ("--structure lf --space-structure inv-nyq-dg", "-lf-sinvnyqdg", True, False)})
 WIDE_DYNAMICS_TIERS = ("1m", "3m")   # 和 runtime.checks.WIDE_DYNAMICS_TIERS 相同（测试核对）
 # Codex METHOD1b P2：每条行把没选的方法开关显式写成默认值，父环境里残留的 PO_JEPA_* 方法开关和它不同时 run.py 报错，
 # 保证一条臂只差一个开关（顺序和 run.py 的参数顺序相同）。CNORM 的两个开关同样钉成默认值
@@ -345,6 +349,7 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
     source = ("docs/segments/CNORM.md, 2026-12-13" if method in ("balanced", "lambda3m", "perp1") else
               "docs/segments/LF.md, 2026-12-14" if method in ("lf", "lfd") else
               "docs/segments/SSTR.md, 2026-12-15" if method in ("sinv", "snyq", "sinvnyq", "lf-sinvnyq") else
+              "docs/segments/SSTR2.md, 2026-12-15" if method in ("sdg", "sinvnyqdg", "lf-sinvnyqdg") else
               "docs/segments/METHOD.md, decided 2026-12-05")
     lines = [f"# Scale ladder, method switch {method} ({flag}; {source}): tiers {', '.join(tiers)}; "
              f"scenes {', '.join(scenes)}; seeds {', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. "
@@ -367,7 +372,7 @@ def scale_method_lines(tiers, scenes, seeds=(SEED,), method=None):
         root, flags = scale_method_root(tier, method), f"{scale_flags(tier)} {flag} {pins}"
         if calibrate:
             lines.append(f"# ===== S{tier}-MC calibration (GPU, {len(scenes)} commands): sigma_z, "
-                         + ("lambda_s (lambda_t = 0: time consistency by structure)" if method in ("lf", "lfd", "lf-sinvnyq")
+                         + ("lambda_s (lambda_t = 0: time consistency by structure)" if method in ("lf", "lfd", "lf-sinvnyq", "lf-sinvnyqdg")
                             else "lambda_t, lambda_s")
                          + " for the switched structure =====")
             lines += [f"python run.py calibrate {ds(sc, n)} --updates {updates} {flags} --features-root {feats(sc, n)} "
@@ -563,17 +568,18 @@ SCALE_MULTIRES = dict(tiers=("1m", "3m"), scenes=("double_well",), mu="1",
                       conditions=("matched_transformer", "po_jepa_no_consistency"))
 
 
-def scale_multires_root(tier) -> str:
-    """结果根：阶梯的根接 -mr1（和 summarize_small_validation.variant_label 同一写法），如 ...-s1m-mr1。"""
-    return f"{scale_root(tier)}-mr{SCALE_MULTIRES['mu']}"
+def scale_multires_root(tier, moments=False) -> str:
+    """结果根：阶梯的根接 -mr1（和 summarize_small_validation.variant_label 同一写法），如 ...-s1m-mr1；SSTR2 的带矩臂在 -mr1 前面接 -sdg
+    （variant_label 里空间结构开关排在多分辨率臂前面），如 ...-s1m-sdg-mr1。"""
+    return f"{scale_root(tier)}"+("-sdg" if moments else "")+f"-mr{SCALE_MULTIRES['mu']}"
 
 
-def scale_multires_flags(tier) -> str:
-    """和同档阶梯逐字相同，后面加 --multires-jepa 1。"""
-    return f"{scale_flags(tier)} --multires-jepa {SCALE_MULTIRES['mu']}"
+def scale_multires_flags(tier, moments=False) -> str:
+    """和同档阶梯逐字相同，后面加 --multires-jepa 1；SSTR2 的带矩臂再加 --space-structure dg（两边的 8×8 粗输入都带块内一阶矩）。"""
+    return f"{scale_flags(tier)} --multires-jepa {SCALE_MULTIRES['mu']}"+(" --space-structure dg" if moments else "")
 
 
-def scale_multires_lines(tiers, scenes, seeds=(SEED,)):
+def scale_multires_lines(tiers, scenes, seeds=(SEED,), moments=False):
     """多分辨率对照臂：每档 S<档>-MR 训练加评测（TF、无一致性对照各一条，identity 一条），S<档>-MRE 汇总（summarize_v7 带
     --baseline-results 阶梯根、summarize_ladder 两根一起给，出跨根配对）。前提：这一档阶梯（标定、full、TF）已在本 clone 跑完。"""
     tiers, scenes, seeds = tuple(tiers), tuple(scenes), tuple(seeds)
@@ -586,6 +592,9 @@ def scale_multires_lines(tiers, scenes, seeds=(SEED,)):
     tiers = tuple(sorted(tiers, key=SCALE_TIERS.index, reverse=True))     # 大档在前：最长的先占卡
     n, updates, mu = SCALE_TRAINING["n"], SCALE_TRAINING["updates"], SCALE_MULTIRES["mu"]
     # 给 GPU 机器的任务文件，注释写英文
+    head = ("# Block-moment variant of the multi-resolution arm (SSTR2, docs/segments/SSTR2.md): both conditions also read the 2x2 "
+            "block first moments of the pooled 8x8 start (--space-structure dg), so on 8x8 the Transformer gets what PO-JEPA with dg gets. "
+            "Needs the tier's ~sdg calibration (scale-method --method sdg calibration lines) for sigma_z.") if moments else None
     lines = [f"# Multi-resolution control arm (MRES, decided 2026-12-13): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
              f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Every line is the tier's ladder line "
              f"for matched_transformer or po_jepa_no_consistency plus --multires-jepa {mu}: the training loss gets one more JEPA term "
@@ -593,8 +602,10 @@ def scale_multires_lines(tiers, scenes, seeds=(SEED,)):
              "# Run on the clone that ran this tier of the scale ladder (it reads the tier's calibration file, no calibration or check "
              f"lines here). Results go to new folders ending in -mr{mu}; the ladder's folders are not touched, the summaries read both.",
              "# 'gradients ... non-finite' means the model diverged, not a hardware fault: note the line and the update, the other jobs go on."]
+    if head is not None:
+        lines.insert(1, head)
     for tier in tiers:
-        root, flags, ladder = scale_multires_root(tier), scale_multires_flags(tier), scale_root(tier)
+        root, flags, ladder = scale_multires_root(tier, moments), scale_multires_flags(tier, moments), scale_root(tier)
         jobs = [(sc, seed, c) for c in SCALE_MULTIRES["conditions"] for sc in scenes for seed in seeds]
         lines.append(f"# ===== S{tier}-MR training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; the same-scale "
                      "Transformer first, then the no-consistency control; "
@@ -787,8 +798,8 @@ def job_lines(stage, *, scenes=None, seeds=None, scales=None, betas=None, method
         return scale_action_response_lines(scales, scenes or SCALE_ACTION_RESPONSE["scenes"], seeds, responses)
     if stage == "scale-split":
         return scale_split_lines(scales, scenes or SCALE_SPLIT["scenes"], seeds)
-    if stage == "scale-multires":
-        return scale_multires_lines(scales, scenes or SCALE_MULTIRES["scenes"], seeds)
+    if stage in ("scale-multires", "scale-multires-dg"):
+        return scale_multires_lines(scales, scenes or SCALE_MULTIRES["scenes"], seeds, moments=stage == "scale-multires-dg")
     if stage == "scale-segment-truth":
         return scale_segment_truth_lines(scales, scenes or SCALE_SEGMENT_TRUTH["scenes"], seeds, betas)
     if stage == "scale-painter-only":
@@ -805,7 +816,7 @@ def job_lines(stage, *, scenes=None, seeds=None, scales=None, betas=None, method
 
 
 STAGES = ("beyond-horizon", "scale-ladder", "scale-data", "scale-painter-only", "scale-identity", "scale-segment-truth", "scale-method",
-          "scale-action-response", "scale-lr", "scale-split", "scale-multires")
+          "scale-action-response", "scale-lr", "scale-split", "scale-multires", "scale-multires-dg")
 
 
 def main(argv=None):

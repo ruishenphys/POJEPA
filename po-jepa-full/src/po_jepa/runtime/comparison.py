@@ -53,7 +53,7 @@ from po_jepa.koopman import KoopmanPredictor
 
 from po_jepa.losses import (LossConfig, loss_config_from_protocol, input_scale, TemporalPredictions, SpatialPredictions, jepa_distance,
                             temporal_predictions, spatial_predictions, _temporal_time_contract,
-                            _temporal_raw_contract)
+                            _temporal_raw_contract, coarse_input)
 
 from po_jepa.metrics import SampleMetric, temporal_composition_defect, spatial_commutation_defect
 
@@ -136,10 +136,20 @@ def parameter_counts(model) -> dict:
 
 def _make_transformer(spec, device):
     """CPU局部种子（默认1703，v6 多种子时为当前种子）构造后转指定设备；不消耗全局初始化/采样RNG。"""
+    # SSTR2：空间结构开关带 dg 时 TF 也带块内一阶矩的读入（零初始化、建在最后，前面各参数初值不变；参数计数两边各多 2·宽²、2·d²）
+    moments = "dipole" if check.space_moments(check.v7_variant().get("space_structure", "off")) else "off"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(check.model_seed())
-        model = TokenTransformer(spec)
+        model = TokenTransformer(spec, **({} if moments == "off" else dict(coarse_moments=moments)))
     return model.to(device)
+
+def moment_feedforward_shift(width: int, layers: int, dynamic_dim: int) -> int:
+    """SSTR2：dg 打开时两边各多一个块内一阶矩读入矩阵（PO-JEPA 2·d²、TF 2·宽²）。档位里 TF 宽 ≠ d 时两边多出的参数不等，按 LF 补画图部分
+    前馈的同一个换算（每层前馈每宽 1 有 2·宽 + 1 个参数）把差额从 TF 的三个前馈候选里扣掉：Δf = floor(2(宽² − d²) / (L(2宽 + 1)) + 1/2)，
+    选法（只按参数数、1% 以内）不变。dg 关时、或宽 = d（基础档）时为 0，候选和以前相同。"""
+    if not check.space_moments(check.v7_variant().get("space_structure", "off")):
+        return 0
+    return math.floor(2*(width**2-dynamic_dim**2)/(layers*(2*width+1))+.5)
 
 def choose_architecture() -> dict:
     """仅按预登记3个FFN候选的实际参数差选择，不读取任何数据/效果指标。"""
@@ -155,6 +165,7 @@ def choose_architecture() -> dict:
         # 其余（编码宽、动作维、dropout、LN epsilon、残差读出）和 comparison.yaml 相同
         config = dict(config, width=tier["transformer"]["width"], heads=tier["transformer"]["heads"], layers=tier["transformer"]["layers"])
         candidates = tier["transformer"]["feedforward_candidates"]
+    candidates = [width-moment_feedforward_shift(config["width"], config["layers"], po.dynamic_dim) for width in candidates]
     for width in candidates:
         spec = TransformerSpec(encoder_dim=config["encoder_dim"], action_dim=config["action_dim"],
             width=config["width"], heads=config["heads"], layers=config["layers"], feedforward=width,
@@ -364,7 +375,8 @@ def evaluate_batch(model, raw, controls, duration, transfer, target, loss_config
         composed = model(first, pair.second, sigma, transfer.source)
         temporal = TemporalPredictions(direct, first, composed, direct-composed, tau.clone(), sigma.clone())
         fine = apply_spatial_transfer(model(raw, controls, duration, transfer.source), transfer)
-        coarse = model(apply_spatial_transfer(raw, transfer), controls, duration, transfer.target)
+        coarse_z, coarse_kwargs = coarse_input(model, raw, transfer)   # SSTR2：dg 臂的 TF 带块内一阶矩
+        coarse = model(coarse_z, controls, duration, transfer.target, **coarse_kwargs)
         spatial = SpatialPredictions(fine, coarse, fine-coarse, duration.clone(), transfer.target)
     future = SampleMetric(jepa_distance(temporal.direct, target, config=loss_config).per_sample,
                           "future_jepa_distance", "dimensionless")
@@ -458,7 +470,8 @@ def coarse_future(model, raw, controls, duration, grid, target, config):
     out = {}
     for size, name in GRID_METRICS.items():
         transfer = build_spatial_transfer(grid, target_height=size, target_width=size)
-        prediction = model(apply_spatial_transfer(raw, transfer), controls, duration, transfer.target)
+        coarse_z, coarse_kwargs = coarse_input(model, raw, transfer)   # SSTR2：dg 打开时 8×8 起点带块内一阶矩（12×12 没有）
+        prediction = model(coarse_z, controls, duration, transfer.target, **coarse_kwargs)
         out[name] = jepa_distance(prediction, apply_spatial_transfer(target, transfer), config=config).per_sample.detach().cpu().double()
     return out
 

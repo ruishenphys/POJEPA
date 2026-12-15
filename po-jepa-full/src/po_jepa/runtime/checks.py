@@ -249,9 +249,17 @@ MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
 # （BE 带画图部分；现结构 be 和整体流 lf、lf-drive 都收），只给 po_jepa_full、po_jepa_no_consistency 和标定（TF、只有画图部分、identity 等
 # 不受影响的条件拒绝，比较用同档阶梯里的那条 TF）。inv 不和 CNORM 的均衡分母同开（尺度不变形式整个替换了空间项的分母），也不和
 # 多分辨率对照臂同开（那条臂只配现结构的阶梯）。
+# SSTR2（2026-12-15，统一方案 §2.4；docs/segments/SSTR2.md）：第三个部件 dg = 粗支输入除了 2×2 块平均再带块内一阶矩（model.COARSE_MOMENTS
+# 的 dipole：零初始化的 d×d 读入矩阵，16×16 前向逐位不变，只在由细网格池化得到的 8×8 粗输入上起作用），可和 inv、nyq 任意组合
+# （dg、inv-dg、nyq-dg、inv-nyq-dg；后缀 ~sdg、~sinvdg、~snyqdg、~sinvnyqdg）。凡是用池化粗输入的地方（训练空间项、多分辨率项、验证和
+# 测试的 SCD、8×8 直接预测、考卷的粗网格读数）都用同一种粗化（losses.coarse_input）；SCD 另报只用块平均的口径（*_mean_input）。
+# 单开 dg 时另收多分辨率对照臂（MULTIRES_ENV ≠ 0）和它的 TF：臂上的 TF 也带同样的矩读入（comparison._make_transformer），8×8 上两边
+# 拿同样的信息。进正式方法的门槛（文档 §5）跑数前定好：问题存在且压缩输入确实带位置，并且 TF 臂带矩，三条都满足才打开。
 SPACE_STRUCTURE_ENV = "PO_JEPA_SPACE_STRUCTURE"
-SPACE_STRUCTURES = ("off", "inv", "nyq", "inv-nyq")
+SPACE_STRUCTURES = ("off", "inv", "nyq", "inv-nyq", "dg", "inv-dg", "nyq-dg", "inv-nyq-dg")
 SPACE_STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# SSTR2：单开 dg 且开着多分辨率对照臂时，臂上的两个条件都收（TF 带矩读入），另收臂根里的 identity（主分数的分母，不受矩影响）
+SPACE_MOMENT_ARM_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer", "identity")
 
 def simulation_control_spec():
     from po_jepa.actions import ControlSpec
@@ -438,11 +446,13 @@ def v7_variant() -> dict:
         if bounded != "be":
             raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} is configured only for the main structure with the painter "
                              f"({BOUNDED_EXPANSION_ENV}=be)")
-        clashes = [name for name, on in ((MULTIRES_ENV, multires != "0"),
+        # SSTR2：单开 dg 可以和多分辨率对照臂同开（臂的粗输入带矩，TF 也带）；inv、nyq 不行（那条臂只配现结构的阶梯）
+        clashes = [name for name, on in ((MULTIRES_ENV, multires != "0" and space != "dg"),
                                          (CONSISTENCY_NORMALIZATION_ENV, normalization != "lemma" and space_invariant(space))) if on]
         if clashes:
             raise ValueError(f"{SPACE_STRUCTURE_ENV}={space} does not combine with {', '.join(clashes)} (the scale-invariant term replaces "
-                             "the spatial denominator; the multi-resolution arm is paired with the current-structure ladder)")
+                             "the spatial denominator; the multi-resolution arm is paired with the current-structure ladder and "
+                             "takes only the block moments, dg)")
         variant["space_structure"] = space
     if variant != V7_VARIANT_DEFAULT and not is_v7():
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
@@ -470,17 +480,24 @@ def variant_suffix(variant: dict) -> str:
             +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+space_structure_suffix(variant))
 
 def space_invariant(value: str) -> bool:
-    """SSTR：这个取值开没开尺度不变空间项（inv、inv-nyq）。"""
-    return value in ("inv", "inv-nyq")
+    """SSTR：这个取值开没开尺度不变空间项（inv、inv-nyq、inv-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "inv" in value.split("-")
 
 def space_nyquist(value: str) -> bool:
-    """SSTR：这个取值开没开位置特征去混叠（nyq、inv-nyq）。"""
-    return value in ("nyq", "inv-nyq")
+    """SSTR：这个取值开没开位置特征去混叠（nyq、inv-nyq、nyq-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "nyq" in value.split("-")
+
+def space_moments(value: str) -> bool:
+    """SSTR2：这个取值开没开粗支的块内一阶矩（dg、inv-dg、nyq-dg、inv-nyq-dg）。"""
+    return value in SPACE_STRUCTURES and "dg" in value.split("-")
 
 def space_structure_suffix(variant: dict) -> str:
     """SSTR：空间一致性结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：inv → ~sinv，nyq → ~snyq，inv-nyq → ~sinvnyq，
-    默认 off 为空。放在最后（在 LF 的 ~lf / ~lfd 后面）。"""
-    return {"off": "", "inv": "~sinv", "nyq": "~snyq", "inv-nyq": "~sinvnyq"}[variant.get("space_structure", "off")]
+    默认 off 为空。放在最后（在 LF 的 ~lf / ~lfd 后面）。SSTR2：带 dg 的取值把各部件名连起来：dg → ~sdg，inv-nyq-dg → ~sinvnyqdg。"""
+    value = variant.get("space_structure", "off")
+    if value not in SPACE_STRUCTURES:
+        raise ValueError(f"unknown space structure {value}")
+    return "" if value == "off" else "~s"+value.replace("-", "")
 
 def require_space_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """SSTR：空间一致性结构开关开着时只有 SPACE_STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改了空间项的梯度，
@@ -491,9 +508,10 @@ def require_space_structure_allowed(condition: str | None, what: str = "", *, bu
     if condition is None and builds_other_conditions:
         raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
                          "或和别的任务共用同一份预登记")
-    if condition is not None and condition not in SPACE_STRUCTURE_CONDITIONS:
+    if condition is not None and condition not in SPACE_STRUCTURE_CONDITIONS and not (
+            space == "dg" and "multires_jepa" in v7_variant() and condition in SPACE_MOMENT_ARM_CONDITIONS):
         raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能建条件 {condition}：只用于 "
-                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
+                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF；单开 dg 加多分辨率对照臂时另收臂上的 TF）")
 
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
@@ -866,6 +884,9 @@ def load_protocol() -> dict:
                     merged = _merge_v4(merged, dict(loss=dict(space_consistency_form="invariant")))
                 if space_nyquist(variant["space_structure"]):
                     merged = _merge_v4(merged, dict(model=dict(painter=dict(position_band="nyquist"))))
+                # SSTR2：dg 只给画图部分规格加 coarse_moments 键（模型多一个零初始化的 moment_gain [2, d, d]，建在最后）
+                if space_moments(variant["space_structure"]):
+                    merged = _merge_v4(merged, dict(model=dict(painter=dict(coarse_moments="dipole"))))
             if "structure" in variant:
                 # LF：动力学的 lifted_flow 键、损失的 time_consistency = structure 和 λ_t = 0（标定前的占位值也换成 0），画图部分前馈宽度
                 # 按少掉（加上）的参数补回（model.lifted_flow_feedforward），放在所有改宽度的合并之后，按最终的宽度、层数、潜在宽算

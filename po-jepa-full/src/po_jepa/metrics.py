@@ -56,16 +56,17 @@ def _eval_model(model: POJEPA) -> None:
 @torch.no_grad()
 def future_error(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
                  duration: Tensor, grid: GridSpec, raw_target: Tensor, *,
-                 loss_config: LossConfig) -> SampleMetric:
+                 loss_config: LossConfig, moments: Tensor | None = None) -> SampleMetric:
     """式14：完整 Phi raw 预测与指定未来标签的逐样本 JEPA 距离。
 
     起点/标签为同设备有限 float32 [B,N,E]；控制/grid 已知，duration
     为 CPU float64 [B] 非负周期，标签仅用于距离。沿 E 双侧 LN(eps=1e-5)
     后 p=1 MAE，返回 float32 [B]、future_jepa_distance/dimensionless。
     调用者须先 eval；no_grad 不改模式，零时长仍沿原 Phi，不伪造恒等。
+    SSTR2：moments 是起点由细网格 2×2 块平均得来时的块内一阶矩（只有 dg 打开的模型收，见 losses.coarse_input）；不给时调用和以前相同。
     """
     _eval_model(model)
-    prediction = model(raw_z, controls, duration, grid)
+    prediction = model(raw_z, controls, duration, grid, **({} if moments is None else dict(moments=moments)))
     distance = jepa_distance(prediction, raw_target, config=loss_config)
     return SampleMetric(distance.per_sample, "future_jepa_distance", "dimensionless")
 
@@ -208,7 +209,7 @@ def _action_pair(raw_z: Tensor, executed: ActionSegments, alternative: ActionSeg
 def action_intervention_margin(model: POJEPA, raw_z: Tensor, executed: ActionSegments,
                                alternative: ActionSegments, duration: Tensor,
                                grid: GridSpec, raw_target: Tensor, *,
-                               loss_config: LossConfig) -> SampleMetric:
+                               loss_config: LossConfig, moments: Tensor | None = None) -> SampleMetric:
     """Delta_act=d(Phi(Z;alternative),target)-d(Phi(Z;executed),target)。
 
     起点/标签同设备 float32 [B,N,E]；duration 为 CPU float64 [B] 非负
@@ -220,8 +221,8 @@ def action_intervention_margin(model: POJEPA, raw_z: Tensor, executed: ActionSeg
     """
     _eval_model(model)
     _action_pair(raw_z, executed, alternative, duration)
-    executed_metric = future_error(model, raw_z, executed, duration, grid, raw_target, loss_config=loss_config)
-    alternative_metric = future_error(model, raw_z, alternative, duration, grid, raw_target, loss_config=loss_config)
+    executed_metric = future_error(model, raw_z, executed, duration, grid, raw_target, loss_config=loss_config, moments=moments)
+    alternative_metric = future_error(model, raw_z, alternative, duration, grid, raw_target, loss_config=loss_config, moments=moments)
     values = alternative_metric.values-executed_metric.values
     if not torch.isfinite(values).all():
         raise ValueError("Delta_act must remain finite float32")

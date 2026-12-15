@@ -88,7 +88,7 @@ def main(argv=None):
     # LF（2026-12-14，Jerry 卡上定正式方法按整体流结构全套改；docs/segments/LF.md）：结构开关，默认 be（现主结构）；写法同上
     parser.add_argument('--structure',choices=('be','lf','lf-drive'),help='LF：模型结构（默认 be = 现主结构；lf = 整体流结构：图谱取自观测并沿预测携带、动力学只读当前状态、流读出、时间一致性由结构保证不进目标；lf-drive = lf 加模态动作驱动 Ψβ(λ)a）；只接 BE 主结构的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向和目标式，要重新 calibrate（只标 λ_s）；设 PO_JEPA_STRUCTURE')
     # SSTR（2026-12-15，统一方案 §2.2、§2.3；Jerry 12-15 10:03 定空间一致性按构造保证；docs/segments/SSTR.md）：空间一致性结构开关，默认 off；写法同上
-    parser.add_argument('--space-structure',choices=('off','inv','nyq','inv-nyq'),help='SSTR：空间一致性（默认 off = 照旧；inv = 训练里的空间项换成尺度不变形式 ‖δ‖²/(‖RΔ_h‖²+‖Δ_H‖²+ε)，对整体缩小运动不变；nyq = 画图部分的位置特征按网格去混叠，f > n/2 的通道置 0，16×16 前向不变；inv-nyq = 两个都开）；只接 BE 主结构（be、lf、lf-drive）的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改空间项的梯度，要重新 calibrate；inv 不和 --consistency-normalization balanced 同开；设 PO_JEPA_SPACE_STRUCTURE')
+    parser.add_argument('--space-structure',choices=('off','inv','nyq','inv-nyq','dg','inv-dg','nyq-dg','inv-nyq-dg'),help='SSTR：空间一致性（默认 off = 照旧；inv = 训练里的空间项换成尺度不变形式 ‖δ‖²/(‖RΔ_h‖²+‖Δ_H‖²+ε)，对整体缩小运动不变；nyq = 画图部分的位置特征按网格去混叠，f > n/2 的通道置 0，16×16 前向不变；dg = 由 2×2 块平均得来的粗输入再带块内一阶矩（零初始化的 d×d 读入，SSTR2）；可用 - 连起来同开）；只接 BE 主结构（be、lf、lf-drive）的 po_jepa_full、po_jepa_no_consistency 和 calibrate（单开 dg 加 --multires-jepa 时另收 matched_transformer、identity）；改空间项的梯度，要重新 calibrate；inv 不和 --consistency-normalization balanced 同开；设 PO_JEPA_SPACE_STRUCTURE')
     # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项）：多分辨率对照臂，默认 0；同一写法，和已设的环境变量不同时报错（docs/segments/MRES.md）
     parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
     args=parser.parse_args(argv)
@@ -261,8 +261,10 @@ def main(argv=None):
     if env.get('PO_JEPA_SPACE_STRUCTURE','off')!='off':
         if args.command in ('calibrate-addon','check-addon','equal-step'):
             parser.error(f'{args.command} 不收 --space-structure（或 PO_JEPA_SPACE_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
-            parser.error(f'--space-structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+        arm = env['PO_JEPA_SPACE_STRUCTURE']=='dg' and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0'   # SSTR2：多分辨率对照臂的 TF 也带矩
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency')+(('matched_transformer','identity') if arm else ()):
+            parser.error(f'--space-structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条；'
+                         '单开 dg 加 --multires-jepa 时另收 matched_transformer、identity）')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")
@@ -277,8 +279,9 @@ def main(argv=None):
         # Codex MRES1 P3：和子进程里的 checks.v7_variant 同一套：只接现结构，不和 CNORM 的均衡分母、补空间特征值 unit 同开
         for name,default in (('PO_JEPA_STRUCTURE','be'),('PO_JEPA_CONSISTENCY_NORMALIZATION','lemma'),('PO_JEPA_COMPLEMENT_EIGENVALUE','mean'),
                              ('PO_JEPA_SPACE_STRUCTURE','off')):   # SSTR：同理
-            if env.get(name,default)!=default:
-                parser.error(f'多分辨率对照臂只和同档阶梯差 μ 这一个因素：不能和 {name}={env[name]} 同开（臂和阶梯配对，阶梯跑的是默认值）')
+            if env.get(name,default)!=default and not (name=='PO_JEPA_SPACE_STRUCTURE' and env[name]=='dg'):   # SSTR2：带矩的臂另收单开 dg
+                parser.error(f'多分辨率对照臂只和同档阶梯差 μ 这一个因素：不能和 {name}={env[name]} 同开（臂和阶梯配对，阶梯跑的是默认值；'
+                             '单开 --space-structure dg 是带块内一阶矩的那条臂）')
     if args.ac_checkpoint:env['PO_JEPA_AC_CHECKPOINT']=str(args.ac_checkpoint.resolve())
     child=[sys.executable,'-B','-X','utf8','-m','po_jepa.runtime.addon.entry' if args.command in ADDON_ENTRY else 'po_jepa.runtime.cli',args.command,
         '--features-root',str(Path(args.features_root).resolve()),'--device',args.device,'--output',str(args.output.resolve()/'run')]
