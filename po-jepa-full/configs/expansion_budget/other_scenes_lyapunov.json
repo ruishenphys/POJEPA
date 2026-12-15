@@ -1,0 +1,184 @@
+{
+ "mixture": null,
+ "datasets": [
+  "van_der_pol-500",
+  "wave~tubelet=pair-500",
+  "wave~speed=0.22,tubelet=pair-500",
+  "wave~damping=0.3,tubelet=pair-500",
+  "gray_scott-500"
+ ],
+ "budget_per_tick": 0.4,
+ "trajectories": {
+  "van_der_pol, wave": 4,
+  "gray_scott": 2
+ },
+ "rows": [
+  {
+   "dataset": "van_der_pol-500",
+   "state_dim": 2,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 0.2945001539306642,
+     "p95": 0.19880152703189677,
+     "median": 0.11908924596694734,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.20882068754747315,
+     "p95": 0.17245642891526755,
+     "median": 0.10496503219900591,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.1593870453992433,
+     "p95": 0.13402400433794415,
+     "median": 0.06342368071429552,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.12309161143859293,
+     "p95": 0.10052220619498642,
+     "median": 0.03368733569335308,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.02934809586768176,
+     "p95": 0.02925613321416046,
+     "median": 0.011611149413480857,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.3338406086434356,
+     "p95": 0.22735746294560963,
+     "median": 0.11896752042503089,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.23763378479492542,
+     "p95": 0.18063101482804556,
+     "median": 0.10360775761767246,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.15584193843427668,
+     "p95": 0.1288877061853707,
+     "median": 0.06617162798421367,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.1268187482652867,
+     "p95": 0.10236986848752112,
+     "median": 0.030547550093587582,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.030348133756661334,
+     "p95": 0.029901193568332676,
+     "median": 0.010565722675705401,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 1.9
+  },
+  {
+   "dataset": "wave~tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, 5 iterations; lower bound of sigma_max)",
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.011858073595324993,
+     "p95": 0.011186275913887208,
+     "median": 0.006746949053182806,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 50.1
+  },
+  {
+   "dataset": "wave~speed=0.22,tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, 5 iterations; lower bound of sigma_max)",
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.010121402968693238,
+     "p95": 0.009699160118272458,
+     "median": 0.0051365333711962235,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 51.3
+  },
+  {
+   "dataset": "wave~damping=0.3,tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, 5 iterations; lower bound of sigma_max)",
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.0049906782566444385,
+     "p95": 0.004373547308329251,
+     "median": 0.0018286915787913542,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 50.3
+  },
+  {
+   "dataset": "gray_scott-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    200
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, 5 iterations; lower bound of sigma_max)",
+   "std": {
+    "T8": {
+     "windows": 8,
+     "max": 0.22622509464015636,
+     "p95": 0.22366000031789118,
+     "median": 0.1810086315639688,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 140.7
+  }
+ ]
+}

@@ -613,3 +613,79 @@ def test_observation_for_masks_the_frames_before_the_start(monkeypatch, tmp_path
     assert only_time.frames is None and only_time.time_origin.tolist() == [7.]
     with pytest.raises(ValueError, match="tile"):
         scene_data.tick_actions(dict(controls=dict(starts_ticks=[0, 3], ends_ticks=[2, 32], values=[[0, 0], [0, 0]])))
+
+
+# ---------- 9. BE 预算 L 的仿真器规则（Jerry 2026-12-15 定） ----------
+
+def test_rate_table_matches_the_simulator_measurements():
+    import yaml
+    table = yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))
+    measured = {}
+    for name, digest in table["sources"].items():
+        path = checks.EXPANSION_BUDGET_RATES.parent/name
+        assert checks.data.cache.file_sha(path) == digest
+        for row in json.loads(path.read_text(encoding="utf-8"))["rows"]:
+            if "skipped" in row:                  # 高维场第一轮跳过，在 other_scenes 里用块幂迭代量了
+                continue
+            measured[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
+                round(row["std"]["T8"]["max"], 4)
+    analytic = set(table["analytic"])
+    assert set(table["rates"]) == set(measured) | analytic and not analytic & set(measured)
+    assert all(table["rates"][k] == v for k, v in measured.items()) and all(table["rates"][k] == 0. for k in analytic)
+    assert {datasets.parse(s+":500").system for s in table["rates"]} == set(datasets.SYSTEMS)     # 12 个场景都有
+    assert all(c.scene in table["rates"] for c in datasets.load_mixture("classical9").components)
+
+
+@pytest.mark.parametrize("scene,expected", [("double_well:2000", .4), ("pendulum~tubelet=pair:2000", .77),
+                                            ("cart_pole~tubelet=pair:2000", .51)])
+def test_budget_rule_variant_protocol_and_preregistration(tree, monkeypatch, scene, expected):
+    old = datasets._set_for_tests(datasets.parse(scene))
+    try:
+        write_cal(tree, checks.v7_calibration_path().name)
+        base = checks.load_protocol()
+        monkeypatch.setenv(checks.EXPANSION_BUDGET_RULE_ENV, "fixed")
+        assert checks.load_protocol() == base and "expansion_budget_rule" not in checks.v7_variant()
+        monkeypatch.setenv(checks.EXPANSION_BUDGET_RULE_ENV, "sim")
+        write_cal(tree, checks.v7_calibration_path().name)
+        variant = checks.v7_variant()
+        assert variant["expansion_budget_rule"] == "sim" and checks.variant_suffix(variant).endswith("~Lsim")
+        assert checks.v7_calibration_path().name.endswith("~Lsim.yaml")
+        rule = checks.simulator_expansion_budget()
+        assert rule["expansion_budget"] == expected
+        assert rule["per_dataset_budget"]["pendulum~tubelet=pair"] == .77 and rule["per_dataset_budget"]["double_well"] == .4
+        protocol = checks.load_protocol()
+        assert protocol["model"]["dynamics"]["expansion_budget"] == expected
+        strip = lambda c: {**c, "model": {**c["model"], "dynamics": {k: v for k, v in c["model"]["dynamics"].items()
+                                                                    if k != "expansion_budget"}}}
+        assert strip(protocol) == strip(base)                                    # 只差 L 这一个键
+        model, _ = comparison.build_condition("po_jepa_full", CPU)
+        assert model.dynamics.config.expansion_budget == expected
+    finally:
+        datasets._set_for_tests(old)
+
+
+def test_budget_rule_over_the_mixture_and_gates(tree, mixture, monkeypatch):
+    monkeypatch.setenv(checks.EXPANSION_BUDGET_RULE_ENV, "sim")
+    rule = checks.simulator_expansion_budget()
+    assert set(rule["rates"]) == {"double_well", "pendulum~tubelet=pair"} and rule["expansion_budget"] == .77
+    datasets._set_mixture_for_tests(datasets.load_mixture("classical9"))
+    assert checks.simulator_expansion_budget()["expansion_budget"] == .78
+    datasets._set_mixture_for_tests(datasets.Mixture("x", (datasets.parse("double_well:500"), datasets.parse("double_well~tilt=0.3:500"))))
+    with pytest.raises(ValueError, match="no simulator divergence rate"):
+        checks.simulator_expansion_budget()
+    monkeypatch.setenv(checks.BOUNDED_EXPANSION_ENV, "bec")
+    with pytest.raises(ValueError):
+        checks.v7_variant()
+
+
+def test_run_py_budget_rule(monkeypatch, tmp_path):
+    code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--expansion-budget-rule", "sim")
+    assert code == 0 and seen[-1]["PO_JEPA_EXPANSION_BUDGET_RULE"] == "sim"
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *MAIN)
+    assert code == 0 and "PO_JEPA_EXPANSION_BUDGET_RULE" not in seen[-1]
+    with pytest.raises(SystemExit):
+        _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *MAIN, env=dict(PO_JEPA_EXPANSION_BUDGET_RULE="sim"))
+    with pytest.raises(SystemExit):
+        _run_py(monkeypatch, tmp_path, "equal-step", *MAIN, "--expansion-budget-rule", "sim")
+    with pytest.raises(SystemExit):
+        _run_py(monkeypatch, tmp_path, "calibrate", "--temporal-partition", "dyadic", "--expansion-budget-rule", "sim")

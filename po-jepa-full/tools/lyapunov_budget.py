@@ -47,6 +47,35 @@ def jacobian(system, tid, v, tick, q, scale):
     return J
 
 
+def power_rates(system, v, spec, paths, scale, vectors=4, iterations=5, window=8):
+    """高维状态（wave、gray_scott 的可续算状态 32770 维）：不建整个雅可比，在标准化坐标里对 M = D⁻¹ J_T D（T = 8 tick）做块幂迭代，
+    M v 用中心差分（只扰动状态，推进 T tick）。r = log max‖M v‖/T，v 是迭代后的单位向量：是 σ_max 的下界（幂迭代收敛到主特征方向）。
+    窗口取 k = 0、8、16、24（不重叠）。"""
+    rng = np.random.default_rng(1703)
+    rates = []
+    for tid, path in paths.items():
+        for k in range(0, min(TICKS, len(path)-1)-window+1, window):
+            q = path[k]
+
+            def apply(x):
+                h = 1e-6
+                plus = system.variant_trajectory(tid, v, start=k, state=q+h*scale*x, ticks=window)[-1]
+                minus = system.variant_trajectory(tid, v, start=k, state=q-h*scale*x, ticks=window)[-1]
+                return (np.asarray(plus)-np.asarray(minus))/(2*h)/scale
+            V = np.linalg.qr(rng.standard_normal((q.shape[0], vectors)))[0]
+            for _ in range(iterations):
+                W = np.stack([apply(V[:, i]) for i in range(vectors)], axis=1)
+                norms = np.linalg.norm(W, axis=0)
+                V = np.linalg.qr(W)[0]
+            rates.append(float(math.log(max(norms.max(), 1e-300))/window))
+    a = np.asarray(rates)
+    summary = dict(windows=len(a), max=float(a.max()), p95=float(np.quantile(a, .95)), median=float(np.median(a)),
+                   fraction_over_budget=float((a > BUDGET).mean()))
+    return dict(dataset=spec.tag, state_dim=next(iter(paths.values())).shape[1], trajectories=list(paths),
+                method=f"block power iteration on D^-1 J_T D (T = {window} ticks, {vectors} vectors, {iterations} iterations; "
+                       "lower bound of sigma_max)", std={f"T{window}": summary})
+
+
 def log_sigma(J):
     return float(math.log(max(np.linalg.svd(J, compute_uv=False)[0], 1e-300)))
 
@@ -58,10 +87,10 @@ def measure(spec, trajectories, max_dim):
         ids = [spec.train_id(int(i*spec.train/trajectories)) for i in range(trajectories)]
         paths = {tid: np.asarray(system.variant_trajectory(tid, v), dtype=np.float64) for tid in ids}
         d = next(iter(paths.values())).shape[1]
-        if d > max_dim:
-            return dict(dataset=spec.tag, state_dim=d, skipped=f"state dimension {d} > --max-dim {max_dim}")
         stacked = np.concatenate(list(paths.values()))
         scale = np.where(stacked.std(0) > 1e-9, stacked.std(0), 1.)
+        if d > max_dim:
+            return power_rates(system, v, spec, paths, scale)
         jac = {}                                                       # (tid, k) → (J, D⁻¹JD)
         for tid, path in paths.items():
             for k in range(min(TICKS, len(path)-1)):
@@ -91,13 +120,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mixture", default="classical9")
     parser.add_argument("--trajectories", type=int, default=4)
-    parser.add_argument("--max-dim", type=int, default=64, help="状态维数超过它的数据集跳过（wave 的 514 维单独报）")
+    parser.add_argument("--max-dim", type=int, default=64, help="状态维数超过它的数据集改用块幂迭代（power_rates）")
+    parser.add_argument("--datasets", nargs="*", help="不用混合数据清单，直接量这些数据集（'system~knobs:count'）")
     parser.add_argument("--only", nargs="*", help="只量这些数据集标签")
     parser.add_argument("--output", type=Path, required=True)
     a = parser.parse_args(argv)
-    mixture = datasets.load_mixture(a.mixture)
+    specs = [datasets.parse(x) for x in a.datasets] if a.datasets else datasets.load_mixture(a.mixture).components
     rows = []
-    for spec in mixture.components:
+    for spec in specs:
         if a.only and spec.tag not in a.only:
             continue
         start = time.perf_counter()
@@ -105,7 +135,7 @@ def main(argv=None):
         row["seconds"] = round(time.perf_counter()-start, 1)
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
-    a.output.write_text(json.dumps(dict(mixture=a.mixture, budget_per_tick=BUDGET, trajectories=a.trajectories, rows=rows),
+    a.output.write_text(json.dumps(dict(mixture=None if a.datasets else a.mixture, datasets=[s.tag for s in specs], budget_per_tick=BUDGET, trajectories=a.trajectories, rows=rows),
                                    indent=1, ensure_ascii=False), encoding="utf-8")
 
 

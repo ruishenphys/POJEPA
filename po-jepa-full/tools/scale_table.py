@@ -25,7 +25,7 @@ OTHER_SWITCHES = ("PO_JEPA_TIME_WEIGHT_SCALE", "PO_JEPA_SPACE_WEIGHT_SCALE", "PO
                   "PO_JEPA_CONSISTENCY_WEIGHTS_FROM", "PO_JEPA_CONSISTENCY_NORMALIZATION", "PO_JEPA_COMPLEMENT_EIGENVALUE",
                   "PO_JEPA_STRUCTURE",
                   "PO_JEPA_MULTIRES_JEPA",
-                  "PO_JEPA_SCENE_CONTEXT", "PO_JEPA_TIME_INPUT")   # CTX（混合数据在 import 时读，工具进程里不设）
+                  "PO_JEPA_SCENE_CONTEXT", "PO_JEPA_TIME_INPUT", "PO_JEPA_EXPANSION_BUDGET_RULE")   # CTX（混合数据在 import 时读，工具进程里不设）
 
 
 def rows(action_response=None):

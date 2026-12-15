@@ -210,6 +210,9 @@ def preregister():
             extra["consistency_weights_source"] = source
         if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
             extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
+        if check.v7_variant().get("expansion_budget_rule") == "sim":   # CTX：L 的仿真器规则、算出的 L 和各数据集的表（关时没有这个键）
+            extra["expansion_budget_rule"] = dict(rule="L = max(floor, margin x max simulator rate over the training datasets)",
+                                                  **check.simulator_expansion_budget())
         if datasets.mixture() is not None:   # CTX：混合数据的名字、各数据集和清单文件摘要进预登记（没开时没有这个键）
             mix = datasets.mixture()
             extra["mixture"] = dict(name=mix.name, tag=mix.tag, datasets=[c.tag for c in mix.components],

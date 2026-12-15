@@ -92,6 +92,7 @@ def main(argv=None):
     # CTX（2026-12-15，统一方案 §4.4、§4.6；docs/segments/CTX.md）：场景上下文、显式时间输入、混合数据，默认都关；写法同上
     parser.add_argument('--scene-context',choices=('0','4','8'),help='CTX：从起点前 K 帧（和动作）读出场景量 ξ，只调 ω、γ、动作增益和 B 的幅度（默认 0 = 不读；4 或 8 = K）；只接 --structure lf / lf-drive，只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（TF 拿同样的上下文帧）和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_SCENE_CONTEXT')
     parser.add_argument('--time-input',choices=('off','on'),help='CTX：显式时间输入 φ(t)（默认 off；on = 动力学的调制项和 TF 的 token 多读绝对时间特征，初始化中性）；条件和命令同 --scene-context；设 PO_JEPA_TIME_INPUT')
+    parser.add_argument('--expansion-budget-rule',choices=('fixed','sim'),help='CTX：BE 预算 L（默认 fixed = 协议里的 0.4；sim = max(0.4, 1.2 × 训练数据各数据集的仿真器发散率)，表在 configs/expansion_budget/simulator_rates.yaml，Jerry 2026-12-15 定）；只接 --bounded-expansion be；改前向，要重新 calibrate（标定文件名加 ~Lsim）；设 PO_JEPA_EXPANSION_BUDGET_RULE')
     parser.add_argument('--mixture',help='CTX：混合数据清单 configs/mixture/<名字>.yaml（例如 classical9）；--system/--variant/--trajectories 要写清单里第一个数据集（锚）；--features-root 下每个数据集一个子目录 <数据集标签>；只接 --structure lf / lf-drive；标定整份混合数据一次；设 PO_JEPA_MIXTURE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
@@ -159,7 +160,8 @@ def main(argv=None):
                             ('--multires-jepa','PO_JEPA_MULTIRES_JEPA',args.multires_jepa),
                             ('--scene-context','PO_JEPA_SCENE_CONTEXT',args.scene_context),
                             ('--time-input','PO_JEPA_TIME_INPUT',args.time_input),
-                            ('--mixture','PO_JEPA_MIXTURE',args.mixture)):
+                            ('--mixture','PO_JEPA_MIXTURE',args.mixture),
+                            ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE',args.expansion_budget_rule)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -241,7 +243,8 @@ def main(argv=None):
                                     ('--structure','PO_JEPA_STRUCTURE','be',args.structure),   # LF：同理
                                     ('--scene-context','PO_JEPA_SCENE_CONTEXT','0',args.scene_context),   # CTX：同理
                                     ('--time-input','PO_JEPA_TIME_INPUT','off',args.time_input),
-                                    ('--mixture','PO_JEPA_MIXTURE','',args.mixture)):
+                                    ('--mixture','PO_JEPA_MIXTURE','',args.mixture),
+                                    ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE','fixed',args.expansion_budget_rule)):
         if value is None and env.get(name,default)!=default:
             parser.error(f'环境变量 {name}={env[name]} 只能和 {flag} 一起用（这条命令没写）：unset 它或在命令里写明 {flag}')
     # CNORM：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_consistency_switches_allowed）
@@ -269,6 +272,12 @@ def main(argv=None):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency',*(('matched_transformer',) if scene else ())):
             parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条；'
                          '开 --scene-context/--time-input/--mixture 时 matched_transformer 也收，TF 拿同样的上下文和数据）')
+    # CTX：L 的仿真器规则只接限放大主结构；补跑类命令和别的任务共用预登记，不收（子进程里 checks.v7_variant 还会再拦一次）
+    if env.get('PO_JEPA_EXPANSION_BUDGET_RULE','fixed')!='fixed':
+        if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='be':
+            parser.error('--expansion-budget-rule sim 只接 --bounded-expansion be')
+        if args.command in ('calibrate-addon','check-addon','equal-step','sweep','transfer'):
+            parser.error(f'{args.command} 不收 --expansion-budget-rule（或 PO_JEPA_EXPANSION_BUDGET_RULE）')
     # CTX：按最终传给子进程的环境判断，子进程里还会再拦一次（checks.v7_variant、require_structure_allowed、datasets）
     ctx_on=env.get('PO_JEPA_SCENE_CONTEXT','0')!='0' or env.get('PO_JEPA_TIME_INPUT','off')!='off' or env.get('PO_JEPA_MIXTURE','')!=''
     if ctx_on:

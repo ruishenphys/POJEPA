@@ -256,7 +256,9 @@ def _job_env(job_dir):
                       # CTX：场景上下文、显式时间输入（默认 0 / off 时 job.json 没有这两个键）；混合数据记在 job.json 的 mixture 键（锚数据集写在 dataset）
                       PO_JEPA_SCENE_CONTEXT=variant.get("scene_context", "0"),
                       PO_JEPA_TIME_INPUT=variant.get("time_input", "off"),
-                      PO_JEPA_MIXTURE=job.get("mixture", ""))
+                      PO_JEPA_MIXTURE=job.get("mixture", ""),
+                      # CTX：BE 预算 L 的仿真器规则（默认 fixed 时 job.json 没有这个键）
+                      PO_JEPA_EXPANSION_BUDGET_RULE=variant.get("expansion_budget_rule", "fixed"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job

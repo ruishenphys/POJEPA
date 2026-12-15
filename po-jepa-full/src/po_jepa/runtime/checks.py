@@ -17,6 +17,7 @@ import csv
 import hashlib
 
 import json
+import math
 
 import os
 
@@ -249,6 +250,13 @@ SCENE_CONTEXTS = ("0", "4", "8")
 TIME_INPUT_ENV = "PO_JEPA_TIME_INPUT"
 TIME_INPUT_VALUES = ("off", "on")
 SCENE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
+# CTX（合并线程 2026-12-15，one-line-commuting-diagram §2.5 第 2 条）：BE 预算 L 的仿真器规则，默认关（fixed = 协议里的 0.4）。
+#   sim：L = max(0.4, 1.2 × 训练数据各数据集的最大发散率)，进位到 0.01；发散率取 configs/expansion_budget/simulator_rates.yaml
+#   （tools/lyapunov_budget.py：标准化坐标、8 tick 窗口的 log σ_max/T 的最大值），训练前写死，只读仿真器。混合数据取各数据集的最大值。
+#   只接限放大主结构（be）。进变体（expansion_budget_rule）、标定文件名（~Lsim，接在最后）和预登记；关时没有这个键。
+#   注意 L 同时是 T_res、T_att 的系数上限：(γ₀ + (1−θ)L)·T_res + θL·T_att，提高 L 也放大非线性项和跨 token 项的上限。
+EXPANSION_BUDGET_RULE_ENV = "PO_JEPA_EXPANSION_BUDGET_RULE"
+EXPANSION_BUDGET_RULES = ("fixed", "sim")
 MULTIRES_ENV = "PO_JEPA_MULTIRES_JEPA"
 MULTIRES_VALUES = ("0", "1")
 MULTIRES_CONDITIONS = ("po_jepa_no_consistency", "matched_transformer")
@@ -428,6 +436,15 @@ def v7_variant() -> dict:
             variant["scene_context"] = scene_frames
         if time_input != "off":
             variant["time_input"] = time_input
+    # CTX：BE 预算 L 的仿真器规则，只在不是默认值时进 dict；只接限放大主结构
+    budget_rule = os.environ.get(EXPANSION_BUDGET_RULE_ENV, "fixed")
+    if budget_rule not in EXPANSION_BUDGET_RULES:
+        raise ValueError(f"{EXPANSION_BUDGET_RULE_ENV} must be one of {EXPANSION_BUDGET_RULES}")
+    if budget_rule != "fixed":
+        if bounded != "be":
+            raise ValueError(f"{EXPANSION_BUDGET_RULE_ENV}={budget_rule} is configured only for the bounded-expansion main structure "
+                             f"({BOUNDED_EXPANSION_ENV}=be)")
+        variant["expansion_budget_rule"] = budget_rule
     # MRES：多分辨率对照臂，只在不是 0 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
     multires = os.environ.get(MULTIRES_ENV, "0")
     if multires not in MULTIRES_VALUES:
@@ -468,7 +485,8 @@ def variant_suffix(variant: dict) -> str:
     suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+scene_suffix(variant))
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+scene_suffix(variant)
+            +("~Lsim" if variant.get("expansion_budget_rule") == "sim" else ""))
 
 def scene_suffix(variant: dict) -> str:
     """CTX：上下文推断 ξ 和显式时间输入的后缀（标定文件名、汇总分组、结果目录同一写法）：~ctx4 / ~ctx8，再接 ~tin；默认为空。
@@ -480,6 +498,30 @@ def scene_on(variant: dict | None = None) -> bool:
     """CTX：两个开关有没有打开（任一）。"""
     variant = v7_variant() if variant is None else variant
     return "scene_context" in variant or "time_input" in variant
+
+EXPANSION_BUDGET_RATES = ROOT/"configs/expansion_budget/simulator_rates.yaml"
+
+
+def simulator_expansion_budget() -> dict:
+    """CTX：BE 预算的仿真器规则（EXPANSION_BUDGET_RULE_ENV 的说明）。训练数据 = 混合数据的各数据集，没开混合数据时是当前数据集。
+    → dict(expansion_budget=L, rates={场景: 发散率}, table_sha256, floor, margin, window_ticks)。表里没有的场景直接报错。"""
+    path = EXPANSION_BUDGET_RATES
+    table = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if (table.get("schema_version") != 1 or table.get("window_ticks") != 8 or table.get("coordinates") != "std"
+            or not isinstance(table.get("rates"), dict)):
+        raise ValueError(f"{path.name}: needs schema_version 1, window_ticks 8, coordinates std and a rates table")
+    specs = datasets.mixture().components if datasets.mixture() is not None else (datasets.active(),)
+    missing = [s.scene for s in specs if s.scene not in table["rates"]]
+    if missing:
+        raise ValueError(f"no simulator divergence rate for {missing}: run tools/lyapunov_budget.py and add them to {path.name}")
+    rates = {s.scene: float(table["rates"][s.scene]) for s in specs}
+    floor, margin = float(table["floor"]), float(table["margin"])
+    rule = lambda rate: math.ceil(round(max(floor, margin*rate)*100, 9))/100
+    return dict(expansion_budget=rule(max(rates.values())), rates=rates, floor=floor, margin=margin, window_ticks=8,
+                table_sha256=data.cache.file_sha(path),
+                # 预登记的表：表里每个场景单独训练时的 L（同一规则）
+                per_dataset_budget={scene: rule(float(rate)) for scene, rate in table["rates"].items()})
+
 
 def scene_spec(variant: dict | None = None) -> dict | None:
     """CTX：协议里的 model.scene（帧数 K、时间开关和 ξ、编码器宽度）；两个开关都关时 None。"""
@@ -870,6 +912,9 @@ def load_protocol() -> dict:
             if scene_on(variant):
                 # CTX：动力学的 scene_modulation 键和 model.scene（帧数、时间开关、ξ 和编码器宽度；TF 也按它建上下文编码器）
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(scene_modulation="on"), scene=scene_spec(variant))))
+            if variant.get("expansion_budget_rule") == "sim":
+                # CTX：BE 预算 L 换成仿真器规则算出的值（放在所有别的合并之后）
+                merged = _merge_v4(merged, dict(model=dict(dynamics=dict(expansion_budget=simulator_expansion_budget()["expansion_budget"]))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
