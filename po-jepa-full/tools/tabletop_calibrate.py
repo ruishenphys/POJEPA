@@ -3,6 +3,7 @@
   python tools/tabletop_calibrate.py restitution [--write]   # dampratio -> measured restitution table
   python tools/tabletop_calibrate.py checks [--out FILE]     # analytic physics checks, JSON report
   python tools/tabletop_calibrate.py divergence [--per-family 10] [--out FILE]   # 1-tick flow-map expansion
+  python tools/tabletop_calibrate.py budget [--trajectories 4] [--out FILE]      # CTX budget measure (T = 1..32)
 
 restitution: a sphere (r = 0.04 m, m = 0.2 kg) falls onto the table with normal impact speed V_IMPACT; e = (upward
 speed at separation) / (downward speed at first contact), both read from the vertical velocity of the free joint.
@@ -238,12 +239,102 @@ def divergence(per_family: int = 10, families=tt.FAMILIES) -> dict:
                       "stick/slip makes them meaningless (log sigma up to ~200)."),
                 families=out)
 
+BUDGET_DURATIONS = (1, 2, 4, 8, 32)
+BUDGET_DELTAS = (1e-2, 1e-4, 1e-6)   # perturbation size in standardized units; a rate that grows like log(1/delta)/T as
+                                     # delta shrinks means the flow jumps there (contact events)
+
+
+def _planar(scene, d):
+    return np.concatenate([np.concatenate([d.qpos[a:a+2], d.qvel[v:v+2]]) for a, v in zip(scene.qadr, scene.vadr)])
+
+
+def _run_window(scene, state, u, start, ticks, dy=None):
+    """objects' planar state (x, y, vx, vy per object) after `ticks` ticks from the full state at tick `start`, with the
+    planar state displaced by dy (physical units)."""
+    import mujoco
+    m = scene.model
+    saved = (m.opt.tolerance, m.opt.ls_tolerance, m.opt.iterations)
+    # a fully converged solver: with the production tolerance, solver noise alone gives gains of e^4 per tick at 1e-6
+    m.opt.tolerance, m.opt.ls_tolerance, m.opt.iterations = 0., 0., 500
+    try:
+        return _run(scene, state, u, start, ticks, dy)
+    finally:
+        m.opt.tolerance, m.opt.ls_tolerance, m.opt.iterations = saved
+
+
+def _run(scene, state, u, start, ticks, dy):
+    import mujoco
+    m = scene.model
+    d = scene.data()
+    scene.set_state(d, state)
+    if dy is not None:
+        for i, (a, v) in enumerate(zip(scene.qadr, scene.vadr)):
+            d.qpos[a:a+2] += dy[4*i:4*i+2]
+            d.qvel[v:v+2] += dy[4*i+2:4*i+4]
+        mujoco.mj_forward(m, d)
+    for k in range(start, start+ticks):
+        for _ in range(tt.SUBSTEPS):
+            d.ctrl[:] = tt.SPEED*u[k]
+            mujoco.mj_step(m, d)
+    return _planar(scene, d)
+
+
+def budget_rates(trajectories: int = 4, directions: int = 6, families=tt.FAMILIES, seed: int = 1703) -> dict:
+    """the CTX expansion-budget measure (Jerry 2026-12-15 11:06; tools/lyapunov_budget.py on the CTX branch) for the
+    tabletop: state = objects' planar position and velocity, each coordinate type (x, y, vx, vy) divided by its standard
+    deviation pooled over the objects and sampled trajectories of the family (frames 0..32 of the dataset); rate of a T-tick window starting at tick k = log(gain)/T with
+    gain = max over `directions` random unit directions of |F_T(q + delta e) - F_T(q)| / delta in standardized units.
+    Finite-size instead of central-difference Jacobians, at three delta, with a fully converged solver (tolerance 0) for
+    the base and the perturbed runs alike. Trajectories: evenly spaced ids 0, 100, 200, ... of each family, as in lyapunov_budget.py."""
+    out = {}
+    for fam in families:
+        paths = []
+        for i in range(trajectories):
+            tid = i*100
+            env = tt.sample_env(tid, fam)
+            u = tt.default_actions(tid, env)
+            scene, states, rec = tt.trajectory(env, u)
+            plan = np.concatenate([rec["obj_pos"][1:, :, :2], rec["obj_vel"][1:, :, :2]], axis=2).reshape(33, -1)
+            paths.append((tid, env, u, scene, states, plan))
+        res = {f"delta_{dl:g}": {f"T{T}": [] for T in BUDGET_DURATIONS} for dl in BUDGET_DELTAS}
+        # standard deviation of each coordinate type (x, y, vx, vy), pooled over the objects and sampled trajectories of
+        # the family (the number of objects varies, so per-object coordinates cannot be pooled across trajectories)
+        pooled = np.concatenate([plan.reshape(33, -1, 4).reshape(-1, 4) for *_, plan in paths])
+        sd4 = pooled.std(0)
+        for tid, env, u, scene, states, plan in paths:
+            sd = np.tile(sd4, env.n)
+            g = np.random.default_rng([seed, tid])
+            for T in BUDGET_DURATIONS:
+                for k in range(0, 33-T):
+                    base = _run_window(scene, states[k+1], u, k, T)
+                    for dl in BUDGET_DELTAS:
+                        gain = 0.
+                        for _ in range(directions):
+                            e = g.standard_normal(plan.shape[1]); e /= np.linalg.norm(e)
+                            out_k = _run_window(scene, states[k+1], u, k, T, dy=dl*e*sd)
+                            gain = max(gain, np.linalg.norm((out_k-base)/sd)/dl)
+                        res[f"delta_{dl:g}"][f"T{T}"].append(math.log(max(gain, 1e-300))/T)
+        fam_out = {}
+        for key, per_t in res.items():
+            fam_out[key] = {}
+            for T, r in per_t.items():
+                a = np.asarray(r)
+                fam_out[key][T] = dict(windows=int(a.size), max=float(a.max()), p95=float(np.quantile(a, .95)),
+                                       median=float(np.median(a)), fraction_over_0_4=float((a > .4).mean()))
+        out[fam] = fam_out
+    return dict(rule="L = max(0.4, 1.2 x max T8 rate over the training data) (Jerry 2026-12-15 11:06)",
+                coordinates="objects' planar (x, y, vx, vy), each type standardized by its std pooled over the family",
+                trajectories=trajectories, directions=directions, deltas=list(BUDGET_DELTAS), families=out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("restitution"); a.add_argument("--write", action="store_true")
     b = sub.add_parser("checks"); b.add_argument("--out")
     c = sub.add_parser("divergence"); c.add_argument("--per-family", type=int, default=10); c.add_argument("--out")
+    e = sub.add_parser("budget"); e.add_argument("--trajectories", type=int, default=4)
+    e.add_argument("--directions", type=int, default=6); e.add_argument("--out")
     args = ap.parse_args()
     if args.cmd == "restitution":
         rows = restitution_table()
@@ -255,6 +346,12 @@ def main():
         if args.write:
             write_table(rows)
             print("written to src/po_jepa/tabletop.py")
+    elif args.cmd == "budget":
+        rep = budget_rates(args.trajectories, args.directions)
+        text = json.dumps(rep, indent=1)
+        print(text)
+        if args.out:
+            pathlib.Path(args.out).write_text(text, encoding="utf-8")
     elif args.cmd == "divergence":
         rep = divergence(args.per_family)
         text = json.dumps(rep, indent=1)
