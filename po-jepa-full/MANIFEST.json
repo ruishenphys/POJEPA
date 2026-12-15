@@ -239,7 +239,7 @@
     "tests/test_s25b3_pair_sampling.py": "6560121e681eef4068d238d267f5c75f2e43d7867e554e8bf12943c57f2e3d49",
     "tests/test_s25b4_pair_default_jobs.py": "773daa6cd26e083faeb6a7111ec74c3caa030b624ebdac98cf6d573260e5bc71",
     "tests/test_s25b5_velocity_success.py": "f0d0f1992d2511c299d683f36d1933ff35c809eace2fb91b409cc380c8c9469a",
-    "tests/test_s25b_pair_encoding.py": "fee8ed2cc19de92e6b6ba1dd5716f7c89eb272fe7dced340c206e6e26ba23e98",
+    "tests/test_s25b_pair_encoding.py": "765f56585ede05387b134782225e0f56f10138281c592efc93fa9307be3aeb37",
     "tests/test_s25c_long_horizon.py": "57212dc5493c709cd8f3cea2a09a4124ce8afe916572e672cb3a1eab5a30a594",
     "tests/test_s25d_timing_eval.py": "6f3b84ea0545b6f03def3ecc2f8022da80fec32d852b34b58dbf7fb7aeba3e28",
     "tests/test_s25e_space_eval.py": "50f8fe7e016acf57f5981144f0dc24f52d00e80185de903dd1b6dd8e4182cab5",
