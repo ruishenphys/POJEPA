@@ -28,7 +28,7 @@
 
 - `dynamics.py`：`ACTION_TRANSPORTS`、`transport_channels`、`spectral_wavenumbers`、`fourier_shift`（模块级）；`DynamicsConfig.action_transport`（只接 lifted_flow ≠ off）；`_TransportParameters`（放在子模块里，`named_parameters` 里才排在最后）；`ModalDynamics.transport_mode / transport_velocity / transport_grid / apply_transport`；`integrate_segments` 里的分裂步。`transport_grid` 从坐标读 (H, W) 并核对是规则网格、行优先，不是就报错。trace 里 `before` 是搬运前的状态，`result.coefficients` 是整步之后的。
 - `runtime/training.py`：参数锁定表末尾加 `dynamics.transport.gain`；快照只在打开时写 `action_transport`。
-- `runtime/checks.py`：`ACTION_TRANSPORT_ENV`、变体键、`action_transport_suffix`（接在结构后缀后面，进标定文件名）、协议合并（只加 dynamics 的这一个键；多 2m 个参数，base 档 m = 2 时 4 个，不补画图部分宽度）。条件限制跟结构开关走。
+- `runtime/checks.py`：`ACTION_TRANSPORT_ENV`、变体键、`action_transport_suffix`（放在最后：结构后缀、空间一致性后缀之后，进标定文件名）、协议合并（只加 dynamics 的这一个键；多 2m 个参数，base 档 m = 2 时 4 个，不补画图部分宽度）。条件限制跟结构开关走。
 - `run.py`：`--action-transport`；没写 `--structure lf/lf-drive` 时拒绝；继承的环境变量没写参数时拒绝；多分辨率对照臂不收。
 - 工具：`plan_v7._job_env`、`scale_table` 开关清单、`summarize_v7` 后缀、`summarize_small_validation` 标签。任务表（`make_small_validation_jobs --stage scale-method`）没加方法臂：过了 T2、T3 门槛再接。
 
