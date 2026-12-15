@@ -221,10 +221,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "ee52d780ae68a3c6da969a7ab74543605cafbc3f190c3056e79f96591875c70f",
+      "candidate_sha256": "8cdb548155ef5e36a3332c56a876429e2f606be634c9532c45e822f5ac3f604e",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "62444a5be8152abfbb0e1b87118072ec9a6150c7ddaca745b019aa5068716364",
+      "executable_ast_sha256": "820e634e32242f79d0a0827fb23b004ec5faa75d6cb6709c229b5de9adb20527",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
