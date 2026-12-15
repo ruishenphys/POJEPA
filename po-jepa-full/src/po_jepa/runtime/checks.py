@@ -521,6 +521,8 @@ def simulator_expansion_budget() -> dict:
                 table_sha256=data.cache.file_sha(path),
                 # 高维场（块幂迭代、迭代到相邻两轮变化 < 1%）用的轮数，和发散率一起进预登记
                 power_iterations=dict(table.get("power_iterations", {})),
+                # 有碰撞、摩擦的场景用 δ = 1e-2 的有限扰动发散率（全项目口径，2026-12-15 11:56）：δ、方向数和用到的场景
+                finite_perturbation=dict(table.get("finite_perturbation", {})),
                 # 预登记的表：表里每个场景单独训练时的 L（同一规则）
                 per_dataset_budget={scene: rule(float(rate)) for scene, rate in table["rates"].items()})
 

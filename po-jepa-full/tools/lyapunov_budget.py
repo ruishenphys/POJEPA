@@ -84,11 +84,35 @@ def power_rates(system, v, spec, paths, scale, vectors=4, window=8, tolerance=.0
                 iterations=dict(max=max(used), per_window=used), std={f"T{window}": summary})
 
 
+def finite_rates(system, v, spec, paths, scale, delta=1e-2, directions=8, window=8, seed=1703):
+    """有碰撞、摩擦的场景（接触处流不连续，无穷小意义下的发散率不存在）：δ = 1e-2（标准化单位）的有限扰动发散率，即感知底尺度上的
+    有限尺度 Lyapunov 指数（合并线程 2026-12-15 11:56 定的全项目口径，和 MuJoCo 沙盒同一做法）。每个 8 tick 窗口沿 directions 个随机
+    单位方向 u 扰动 q + δ·D·u，推进 8 tick，r = log max_u ‖D⁻¹(Φ(q + δDu) − Φ(q))‖/δ / 8。光滑场景里 δ → 0 时就是中心差分的 σ_max 的下界。"""
+    rng = np.random.default_rng(seed)
+    rates = []
+    for tid, path in paths.items():
+        for k in range(min(TICKS, len(path)-1)-window+1):
+            q = path[k]
+            base = np.asarray(system.variant_trajectory(tid, v, start=k, state=q, ticks=window)[-1], dtype=np.float64)
+            best = 0.
+            for _ in range(directions):
+                u = rng.standard_normal(q.shape[0]); u /= np.linalg.norm(u)
+                moved = np.asarray(system.variant_trajectory(tid, v, start=k, state=q+delta*scale*u, ticks=window)[-1], dtype=np.float64)
+                best = max(best, float(np.linalg.norm((moved-base)/scale))/delta)
+            rates.append(math.log(max(best, 1e-300))/window)
+    a = np.asarray(rates)
+    summary = dict(windows=len(a), max=float(a.max()), p95=float(np.quantile(a, .95)), median=float(np.median(a)),
+                   fraction_over_budget=float((a > BUDGET).mean()))
+    return dict(dataset=spec.tag, state_dim=next(iter(paths.values())).shape[1], trajectories=list(paths),
+                method=f"finite perturbation delta = {delta:g} (standardized units), {directions} random directions per window, "
+                       f"T = {window} ticks", delta=delta, directions=directions, std={f"T{window}": summary})
+
+
 def log_sigma(J):
     return float(math.log(max(np.linalg.svd(J, compute_uv=False)[0], 1e-300)))
 
 
-def measure(spec, trajectories, max_dim):
+def measure(spec, trajectories, max_dim, finite=None):
     old = datasets._set_for_tests(spec)
     try:
         system, v = systems.get(spec.system), spec.knobs
@@ -97,6 +121,8 @@ def measure(spec, trajectories, max_dim):
         d = next(iter(paths.values())).shape[1]
         stacked = np.concatenate(list(paths.values()))
         scale = np.where(stacked.std(0) > 1e-9, stacked.std(0), 1.)
+        if finite is not None:
+            return finite_rates(system, v, spec, paths, scale, delta=finite)
         if d > max_dim:
             return power_rates(system, v, spec, paths, scale)
         jac = {}                                                       # (tid, k) → (J, D⁻¹JD)
@@ -130,6 +156,7 @@ def main(argv=None):
     parser.add_argument("--trajectories", type=int, default=4)
     parser.add_argument("--max-dim", type=int, default=64, help="状态维数超过它的数据集改用块幂迭代（power_rates）")
     parser.add_argument("--datasets", nargs="*", help="不用混合数据清单，直接量这些数据集（'system~knobs:count'）")
+    parser.add_argument("--finite-delta", type=float, help="改用有限扰动发散率（finite_rates），δ 是标准化单位下的扰动大小，口径取 0.01")
     parser.add_argument("--only", nargs="*", help="只量这些数据集标签")
     parser.add_argument("--output", type=Path, required=True)
     a = parser.parse_args(argv)
@@ -139,7 +166,7 @@ def main(argv=None):
         if a.only and spec.tag not in a.only:
             continue
         start = time.perf_counter()
-        row = measure(spec, a.trajectories, a.max_dim)
+        row = measure(spec, a.trajectories, a.max_dim, a.finite_delta)
         row["seconds"] = round(time.perf_counter()-start, 1)
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)

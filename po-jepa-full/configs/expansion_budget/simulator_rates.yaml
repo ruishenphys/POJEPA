@@ -4,6 +4,10 @@
 # Low-dimensional states: central-difference Jacobians; the 32770-dimensional field states (wave, gray_scott): block power iteration
 # run until the estimate changes < 1% between rounds (a lower bound of sigma_max; rounds used listed under power_iterations). advection_diffusion is a linear Fourier multiplier with modulus <= 1, so its rate is 0 (analytic).
 # Rule (--expansion-budget-rule sim): L = max(floor, margin x the largest rate over the training datasets), rounded up to 0.01.
+# Contact scenes (collisions, friction: bouncing_balls, push): the flow is discontinuous at contacts and the infinitesimal rate does not
+# exist (it keeps growing as the perturbation shrinks), so they use the finite-perturbation rate with delta = 0.01 in standardized units
+# (the perception floor), 8 random directions per 8-tick window (project-wide definition 2026-12-15 11:56; contact_finite_lyapunov.json).
+# Smooth scenes keep central differences; the two agree there (pendulum +3.7%, cart_pole -0.2%; cart_pole's rail buffer is a soft spring).
 # Fixed before any model result is read; reads only the simulator.
 schema_version: 1
 window_ticks: 8
@@ -13,11 +17,22 @@ margin: 1.2
 sources:
   classical9_lyapunov.json: b7576b1128f039eecd07deaa02fdee928f04c20183d277bd41fdfc210a8a0d69
   other_scenes_lyapunov.json: 96d334e428c993a828a40b4392912d801d8a24195dfb38020d05a9f2e4d3c16a
+  contact_finite_lyapunov.json: 041291d6b385e87c5335ba12a8bc04d15b378520db660643b1e303ade388c72d
 power_iterations:
   "wave~tubelet=pair": 8
   "wave~speed=0.22,tubelet=pair": 11
   "wave~damping=0.3,tubelet=pair": 10
   "gray_scott": 11
+finite_perturbation:
+  delta: 0.01
+  directions: 8
+  scenes:
+    - "bouncing_balls~tubelet=pair"
+    - "bouncing_balls~restitution=0.7,tubelet=pair"
+    - "bouncing_balls~drag=0.5,tubelet=pair"
+    - "push"
+    - "push~mu_s=0.6"
+    - "push~slope=0.3"
 analytic:
   - advection_diffusion
 rates:
@@ -30,15 +45,15 @@ rates:
   "multi_particle": 0.0646
   "multi_particle~repulsion=0.75": 0.1882
   "multi_particle~repulsion=2.5,trap=0.8": 0.0671
-  "push": 0.2143
-  "push~mu_s=0.6": 0.2093
-  "push~slope=0.3": 0.1797
+  "push": 0.2141
+  "push~mu_s=0.6": 0.1999
+  "push~slope=0.3": 0.176
   "pendulum~tubelet=pair": 0.6341
   "pendulum~g_over_l=6,tubelet=pair": 0.6491
   "pendulum~damping=0.5,g_over_l=14,tubelet=pair": 0.1537
-  "bouncing_balls~tubelet=pair": 0.4796
-  "bouncing_balls~restitution=0.7,tubelet=pair": 0.3112
-  "bouncing_balls~drag=0.5,tubelet=pair": 0.2856
+  "bouncing_balls~tubelet=pair": 0.5349
+  "bouncing_balls~restitution=0.7,tubelet=pair": 0.619
+  "bouncing_balls~drag=0.5,tubelet=pair": 0.5727
   "cart_pole~tubelet=pair": 0.4236
   "cart_pole~length=0.8,tubelet=pair": 0.4618
   "cart_pole~friction=0.2,length=1.2,tubelet=pair": 0.4798

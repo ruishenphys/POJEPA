@@ -620,13 +620,18 @@ def test_observation_for_masks_the_frames_before_the_start(monkeypatch, tmp_path
 def test_rate_table_matches_the_simulator_measurements():
     import yaml
     table = yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))
-    measured = {}
+    measured, finite = {}, set(table["finite_perturbation"]["scenes"])
+    assert table["finite_perturbation"]["delta"] == .01 and finite == {s for s in table["rates"] if s.startswith(("bouncing_balls", "push"))}
     for name, digest in table["sources"].items():
         path = checks.EXPANSION_BUDGET_RATES.parent/name
         assert checks.data.cache.file_sha(path) == digest
-        for row in json.loads(path.read_text(encoding="utf-8"))["rows"]:
-            if "skipped" in row:                  # 高维场第一轮跳过，在 other_scenes 里用块幂迭代量了
+        record = json.loads(path.read_text(encoding="utf-8"))
+        for row in record["rows"]:
+            scene = datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene
+            # 高维场第一轮跳过（在 other_scenes 里用块幂迭代量了）；接触场景只取有限扰动那份（中心差分那份不算）
+            if "skipped" in row or (scene in finite) != ("delta" in record):
                 continue
+            assert "delta" not in record or row["delta"] == .01
             measured[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
                 round(row["std"]["T8"]["max"], 4)
     iterations = {}
@@ -661,6 +666,8 @@ def test_budget_rule_variant_protocol_and_preregistration(tree, monkeypatch, sce
         assert rule["expansion_budget"] == expected
         assert rule["per_dataset_budget"]["pendulum~tubelet=pair"] == .77 and rule["per_dataset_budget"]["double_well"] == .4
         assert rule["per_dataset_budget"]["gray_scott"] == .4 and rule["power_iterations"]["gray_scott"] == 11
+        assert rule["per_dataset_budget"]["bouncing_balls~restitution=0.7,tubelet=pair"] == .75
+        assert rule["finite_perturbation"]["delta"] == .01 and "push" in rule["finite_perturbation"]["scenes"]
         protocol = checks.load_protocol()
         assert protocol["model"]["dynamics"]["expansion_budget"] == expected
         strip = lambda c: {**c, "model": {**c["model"], "dynamics": {k: v for k, v in c["model"]["dynamics"].items()
