@@ -166,17 +166,38 @@ def test_subcell_shift_is_exact_for_band_limited_fields():
     assert torch.allclose(moved[0, :, :, 0], torch.cos(2*math.pi*2*(x-s)/w+.4).expand(h, w), atol=1e-12)
 
 
+def zero_filled_shift(field, sx, sy):
+    """独立写法：整格吸收式补零平移 out(r,c) = field(r − sy, c − sx)，出界丢掉、进来是 0。"""
+    h, w = field.shape[1:3]
+    out = torch.zeros_like(field)
+    for r in range(h):
+        for c in range(w):
+            if 0 <= r-sy < h and 0 <= c-sx < w:
+                out[:, r, c] = field[:, r-sy, c-sx]
+    return out
+
+
 def test_zero_boundary_contracts_and_drops_what_leaves():
     f = smooth_field(2, 8, 8, 3, seed=1).double()
-    for sx, sy in ((.4, -1.3), (2.6, .2), (-7.5, 3.)):
+    for sx, sy in ((.4, -1.3), (2.6, .2), (-7.5, 3.), (7.9, -.6)):
         out = fourier_shift(f, torch.full((2,), sx, dtype=torch.float64), torch.full((2,), sy, dtype=torch.float64), "zero")
         assert (out.flatten(1).norm(dim=1) <= f.flatten(1).norm(dim=1)*(1+1e-12)).all()
-    out = fourier_shift(f, torch.full((2,), 2., dtype=torch.float64), torch.zeros(2, dtype=torch.float64), "zero")
-    expected = torch.zeros_like(f)
-    expected[:, :, 2:] = f[:, :, :-2]
-    assert torch.allclose(out, expected, atol=1e-12)
     with pytest.raises(ValueError, match="boundary"):
         fourier_shift(f, torch.zeros(2), torch.zeros(2), "reflect")
+
+
+def test_zero_boundary_integer_shifts_are_absorbing_and_never_wrap():
+    """TRN1 F1：奇数、偶数格，正负方向，两轴，6×10 非方形，随机（非带限）场；整格位移逐点等于吸收式补零平移；
+    |位移| ≥ 边长（含 2H×2W 双倍域的一整圈）全出界为 0，不回流。"""
+    f = torch.randn(1, 6, 10, 2, generator=torch.Generator().manual_seed(3), dtype=torch.float64)
+    for sx, sy in ((1, 0), (-1, 0), (0, 1), (0, -1), (3, -2), (-5, 5), (9, 0), (0, -5), (10, 0), (0, 6), (16, 0), (20, 0),
+                   (-20, 0), (0, 12), (13, -7)):
+        out = fourier_shift(f, torch.tensor([float(sx)], dtype=torch.float64), torch.tensor([float(sy)], dtype=torch.float64), "zero")
+        assert torch.allclose(out, zero_filled_shift(f, sx, sy), atol=1e-12), (sx, sy)
+    pulse = torch.zeros(1, 8, 8, 1, dtype=torch.float64)
+    pulse[0, 3, 7, 0] = 1.
+    for s in (1., 16.):
+        assert fourier_shift(pulse, torch.tensor([s], dtype=torch.float64), torch.zeros(1, dtype=torch.float64), "zero").abs().max() < 1e-12
 
 
 # ---------- 3. 作用在积分状态上 ----------
@@ -251,6 +272,18 @@ def test_each_step_is_the_strang_split(boundary, monkeypatch):
         manual = dyn.apply_transport(manual, action, context, half)
     assert int(result.n_steps.max()) == 1 and torch.allclose(result.final, manual, atol=1e-6)
     assert torch.equal(result.steps[0].before, initial)
+    # TRN1 F3：rhs 在 ee_before = T_{Δ/2}(before) 上算，重算 rhs 的诊断用它能对上
+    with torch.no_grad():
+        moved = dyn.apply_transport(initial, action, context, half)
+        assert torch.equal(result.steps[0].ee_before, moved)
+        assert torch.allclose(dyn.rhs(result.steps[0].ee_before, action, context).derivative, result.steps[0].result.rhs.derivative,
+                              rtol=1e-5, atol=1e-6)
+    off = make_lf("on")
+    off_initial, off_context, _ = state_and_context(off, make_z(2))
+    with torch.no_grad():
+        traced = off.dynamics.integrate_segments(off_initial, controls, off_context, duration=duration, config=off.integrator,
+                                                 collect_trace=True)
+    assert all(step.ee_before is step.before for step in traced.steps)
     # 搬运真的起作用
     plain = dataclasses.replace(dyn.config, action_transport="off")
     assert (result.final-dyn.exponential_euler_step(initial, action, context, delta=duration, config=model.integrator).coefficients).abs().max() > 1e-3
@@ -481,11 +514,9 @@ def test_derivative_matrix_matches_the_shift():
         assert torch.allclose(derivative_matrix(n), -derivative_matrix(n).t(), atol=1e-12)
 
 
-@pytest.mark.parametrize("eps", [0., .1, .3, 1.])
-def test_strang_equals_the_exact_exponential_when_the_parts_commute(eps):
+def strang_error(eps):
     """float64、一对通道：A = Σ_k ψ_kψ_kᵀ ⊗ R(λ_k)（周期网格拉普拉斯本征基，阻尼旋转只依赖 λ），S = 空间均匀速度的搬运。
-    eps = 0 时两者可交换，T_{h/2}∘e^{hA}∘T_{h/2}（T 用 fourier_shift）和 expm(h(A+S)) 一致到 1e-10；
-    eps > 0 时 A 加一个随位置变的阻尼 eps·m(x)，不再可交换，分裂误差随 eps 单调变大。"""
+    返回 T_{h/2}∘e^{hA}∘T_{h/2}（T 用 fourier_shift）跑 1 周期和 expm(h(A+S)) 的相对误差，及交换子大小。"""
     h, w, step, vx, vy = 6, 8, .25, 1.3, -.7
     lam, psi = torch.linalg.eigh(periodic_laplacian(h, w))
     n = h*w
@@ -506,15 +537,16 @@ def test_strang_equals_the_exact_exponential_when_the_parts_commute(eps):
         y = shift(torch.linalg.matrix_exp(step*a) @ shift(y, step/2), step/2)
     exact = torch.linalg.matrix_exp(4*step*(a+s)) @ y0
     error = ((y-exact).norm()/y0.norm()).item()
-    test_strang_equals_the_exact_exponential_when_the_parts_commute.errors[eps] = error
-    if eps == 0:
-        assert (a@s-s@a).abs().max() < 1e-12 and error < 1e-10, error
-    else:
-        previous = max(e for k, e in test_strang_equals_the_exact_exponential_when_the_parts_commute.errors.items() if k < eps)
-        assert error > previous and error > 1e-6, (eps, error, previous)
+    return error, (a@s-s@a).abs().max().item()
 
 
-test_strang_equals_the_exact_exponential_when_the_parts_commute.errors = {}
+def test_strang_equals_the_exact_exponential_when_the_parts_commute():
+    """eps = 0 时两者可交换，分裂和精确指数一致到 1e-10；eps > 0 时 A 加一个随位置变的阻尼 eps·m(x)，不再可交换，
+    分裂误差随 eps 单调变大。所有 eps 在同一个测试里算、比（TRN1 F2：不靠跨参数例的状态和执行顺序）。"""
+    errors = [strang_error(eps) for eps in (0., .1, .3, 1.)]
+    assert errors[0][1] < 1e-12 and errors[0][0] < 1e-10, errors[0]
+    for (previous, _), (error, _) in zip(errors, errors[1:]):
+        assert error > previous and error > 1e-6, errors
 
 
 def commuting_model_case(basis_kind):
@@ -570,4 +602,5 @@ def test_model_split_step_is_exact_when_the_parts_commute():
     """模型实际代码路径（float32）：可交换（周期网格本征基、A 只依赖 λ、速度均匀）时整段积分等于精确指数；
     换成随机正交基（不可交换）时分裂误差明显变大。"""
     commuting, mixed = commuting_model_case("fourier"), commuting_model_case("random")
-    assert commuting < 1e-5 and mixed > 20*commuting, (commuting, mixed)
+    # TRN1 F4：实测 3.1e-7（float32 舍入量级）；门槛 1e-6 ≈ 3 倍余量，不再用 1e-5 宽放
+    assert commuting < 1e-6 and mixed > 20*commuting, (commuting, mixed)

@@ -87,8 +87,9 @@ TRN 动作搬运（2026-12-15，统一方案 `unified-plan/unified-physics-opera
     “动作部分”。均匀速度下逐点搬运和整团按中心速度搬运是同一个算子；力场部分 v = F(q)（状态依赖、要按刚体整团搬运、占限放大
     预算）不在这一段，留到冻结后。
   - D_m：m 方向的谱导数，Nyquist 频率上取 0，所以 D_m 是实反对称矩阵，e^{hS} 就是傅里叶相移
-    out(r,c) = Y(r − v_y h H, c − v_x h W)，对不到一格的位移也精确。边界 "periodic"：在 H×W 网格上做，e^{hS} 正交、成半群；
-    "zero"：补零到 2H×2W、相移、裁回 H×W，是范数 ≤ 1 的压缩（出界的内容丢掉、进来的是 0），不成半群。两种都不增加任何
+    out(r,c) = Y(r − v_y h H, c − v_x h W)，对不到一格的位移也精确（限没有 Nyquist 分量的带限场）。边界 "periodic"：在 H×W 网格上做，e^{hS} 正交、成半群；
+    "zero"：补零到 2H×2W、保留 Nyquist 相移取实部、裁回 H×W，|位移| ≥ 边长时置 0；范数 ≤ 1 的压缩，整格位移恰好是
+    吸收式补零平移（出界的内容丢掉、进来的是 0、不回流），亚格位移有少量振铃绕回，不成半群。两种都不增加任何
     状态范数，所以命题 1、2 的界（每步 ≤ 1 + hL_tot）不变，搬运不占限放大预算、G 不设上限。
   - 只作用在 token 场 Y = ΨC + R 的 M 通道上：ΔY = e^{hS}Y_M − Y_M，再按 [ΨᵀΔY; P_⊥ΔY] 加回积分状态（project_token_forcing，
     正交换基），其余通道和其余项都不动。
@@ -419,29 +420,40 @@ def transport_channels(dynamic_dim: int) -> int:
     return dynamic_dim//4
 
 
-def spectral_wavenumbers(n: int, *, device, dtype) -> Tensor:
-    """TRN：长度 n 的周期网格（格距 1）上谱导数的波数 2π·fftfreq(n)，偶数 n 的 Nyquist 频率取 0（D 实反对称）。"""
+def spectral_wavenumbers(n: int, *, device, dtype, nyquist: bool = False) -> Tensor:
+    """TRN：长度 n 的周期网格（格距 1）上谱导数的波数 2π·fftfreq(n)。偶数 n 的 Nyquist 频率默认取 0（D 实反对称，
+    periodic 用）；nyquist=True 时保留 fftfreq 的 −π（zero 用：取实部后整格位移恰好是 roll）。"""
     k = torch.fft.fftfreq(n, d=1., device=device, dtype=dtype)*(2*math.pi)
-    if n % 2 == 0:
+    if n % 2 == 0 and not nyquist:
         k[n//2] = 0.
     return k
 
 
-def fourier_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, boundary: str) -> Tensor:
-    """TRN：e^{hS} 作用在 field [B,H,W,r] 上：out(r,c) = field(r − shift_y, c − shift_x)，shift_* [B] 以格为单位（可以不是整数）。
-    periodic：H×W 上的傅里叶相移（Nyquist 不动），正交；zero：补零到 2H×2W 再相移、裁回，范数 ≤ 1。保留对 shift 的梯度。"""
-    if boundary == "zero":
-        height, width = field.shape[1:3]
-        padded = functional.pad(field, (0, 0, 0, width, 0, height))
-        return fourier_shift(padded, shift_x, shift_y, "periodic")[:, :height, :width]
-    if boundary != "periodic":
-        raise ValueError("boundary must be 'periodic' or 'zero'")
+def _phase_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, nyquist: bool) -> Tensor:
+    """TRN：field [B,H,W,r] 在 H×W 周期网格上乘相位 e^{−i(k_y s_y + k_x s_x)} 后取实部。"""
     height, width = field.shape[1:3]
-    ky = spectral_wavenumbers(height, device=field.device, dtype=field.dtype)
-    kx = spectral_wavenumbers(width, device=field.device, dtype=field.dtype)
+    ky = spectral_wavenumbers(height, device=field.device, dtype=field.dtype, nyquist=nyquist)
+    kx = spectral_wavenumbers(width, device=field.device, dtype=field.dtype, nyquist=nyquist)
     angle = -(ky[None, :, None]*shift_y[:, None, None]+kx[None, None, :]*shift_x[:, None, None])     # [B,H,W]
     phase = torch.polar(torch.ones_like(angle), angle).unsqueeze(-1)
     return torch.fft.ifft2(torch.fft.fft2(field, dim=(1, 2))*phase, dim=(1, 2)).real
+
+
+def fourier_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, boundary: str) -> Tensor:
+    """TRN：e^{hS} 作用在 field [B,H,W,r] 上：out(r,c) = field(r − shift_y, c − shift_x)，shift_* [B] 以格为单位（可以不是整数）。
+    periodic：H×W 上的傅里叶相移（Nyquist 不动），正交、成半群。
+    zero（TRN1 F1 改）：补零到 2H×2W，保留 Nyquist 相移后取实部、裁回 H×W；|shift_x| ≥ W 或 |shift_y| ≥ H 的样本整幅置 0。
+    整格位移恰好是吸收式补零平移（出界丢掉、进来是 0，不回流），范数 ≤ 1（酉变换的实部再裁剪、乘 0/1），不成半群；
+    亚格位移是带限插值，振铃尾巴在 2H×2W 上周期，会有少量绕回。保留对 shift 的梯度。"""
+    if boundary == "zero":
+        height, width = field.shape[1:3]
+        padded = functional.pad(field, (0, 0, 0, width, 0, height))
+        moved = _phase_shift(padded, shift_x, shift_y, nyquist=True)[:, :height, :width]
+        inside = (shift_x.abs() < width) & (shift_y.abs() < height)
+        return moved*inside.to(dtype=moved.dtype)[:, None, None, None]
+    if boundary != "periodic":
+        raise ValueError("boundary must be 'periodic' or 'zero'")
+    return _phase_shift(field, shift_x, shift_y, nyquist=False)
 BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
 BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
 BE_CONTENT_FLOOR = 0.25                 # content：û 的分母下限 0.25·√2·ρ̄
@@ -556,6 +568,8 @@ class IntegrationStep:
     batch_index/segment_index 为 CPU int64 [B_active]，start_time/delta
     为 CPU float64 同形状周期；before 为模型 float32 [B_active,K,64]，
     result 为同次 StepResult。保留图并按实际顺序记录，使用后释放。
+    TRN（TRN1 F3）：ee_before 是 result.rhs、result.propagator 实际所在的指数欧拉起点；搬运关闭时就是 before 本身
+    （同一个张量），开启时是 T_{Δ/2}(before)。重算 rhs 的诊断要用 ee_before。
     """
 
     batch_index: Tensor
@@ -563,6 +577,7 @@ class IntegrationStep:
     delta: Tensor
     segment_index: Tensor
     before: Tensor
+    ee_before: Tensor
     result: StepResult
 
 
@@ -1477,13 +1492,15 @@ class ModalDynamics(nn.Module):
             before = current.index_select(0, model_indices)
             if self.transport_mode:
                 # TRN：Strang 分裂 T_{Δ/2} ∘ EE_Δ ∘ T_{Δ/2}，同一步的动作（模块说明）；trace 的 before 是搬运前的状态，
-                # result.coefficients 是整步之后的状态，rhs、propagator 是中间那次指数欧拉的
+                # ee_before 是中间那次指数欧拉的起点，rhs、propagator 在它上面算，result.coefficients 是整步之后的状态
                 half = delta/2
                 moved = self.apply_transport(before, action, active_context, half)
+                ee_before = moved
                 result = self.exponential_euler_step(moved, action, active_context, delta=delta, config=config)
                 result = StepResult(self.apply_transport(result.coefficients, action, active_context, half), result.rhs,
                                     result.propagator)
             else:
+                ee_before = before
                 result = self.exponential_euler_step(before, action, active_context, delta=delta, config=config)
             current = current.index_copy(0, model_indices, result.coefficients)
             if response is not None:
@@ -1500,7 +1517,7 @@ class ModalDynamics(nn.Module):
             time = time.index_copy(0, indices, next_time)
             n_steps = n_steps+schedule.active.to(dtype=torch.int64)
             if collect_trace:
-                steps.append(IntegrationStep(indices, start, delta, segment, before, result))
+                steps.append(IntegrationStep(indices, start, delta, segment, before, ee_before, result))
         if not torch.equal(time, duration):
             raise ValueError("actual integration clock must reach the original requested duration")
         return IntegrationResult(current, n_steps, tuple(steps), response)

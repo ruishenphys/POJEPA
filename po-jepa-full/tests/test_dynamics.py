@@ -4329,7 +4329,8 @@ def test_d11_piecewise_constant_analytic_solution_and_hand_trace(device, zero_ra
         config=integration_config(max_step=np.float64(.25)), collect_trace=True)
     assert tuple(f.name for f in fields(result)) == ("final", "n_steps", "steps", "response")
     assert result.response is None                              # B1 响应态只在调用方给 response 时才算（默认关）
-    assert tuple(f.name for f in fields(result.steps[0])) == ("batch_index", "start_time", "delta", "segment_index", "before", "result")
+    assert tuple(f.name for f in fields(result.steps[0])) == ("batch_index", "start_time", "delta", "segment_index", "before", "ee_before",
+                                                             "result")   # TRN1 F3：ee_before = 指数欧拉起点
     with pytest.raises(FrozenInstanceError):
         result.final = c
     with pytest.raises(FrozenInstanceError):
@@ -4348,6 +4349,7 @@ def test_d11_piecewise_constant_analytic_solution_and_hand_trace(device, zero_ra
             torch.testing.assert_close(tensor, torch.tensor(expected, dtype=torch.float64), atol=1e-16, rtol=1e-14)
         assert (step.delta > 0).all() and ((step.start_time+step.delta) > step.start_time).all()
         assert step.before is before and step.result is actual and step.before.requires_grad
+        assert step.ee_before is step.before                  # 搬运关闭：指数欧拉起点就是 before
         close(step.before, numpy64(torch.cat([last[b] for b in indices])))
         for i, b in enumerate(indices):
             last[b] = actual.coefficients[i:i+1]
