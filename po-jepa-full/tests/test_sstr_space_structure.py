@@ -317,6 +317,9 @@ def test_flow_painter_uses_the_band_too():
     for flow in (False, True):
         painter = Painter(32, 16, spec, flow=flow)
         assert torch.equal(painter.position_features(GRID), position_features(GRID.coords, spec["frequencies"], (8, 8)))
+        wide = regular_grid(8, 16)                                                           # 宽 16、高 8：只屏蔽 y 轴的 f = 8
+        assert torch.equal(painter.position_features(wide), position_features(wide.coords, spec["frequencies"], (16, 8)))
+        assert painter.position_features(wide)[:, 2+4*3].abs().max() > 0                     # x 轴的 f = 8 留着
     with pytest.raises(ValueError, match="position_band"):
         Painter(32, 16, dict(SMALL_PAINTER, position_band="cutoff"))
 
