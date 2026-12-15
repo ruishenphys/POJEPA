@@ -58,8 +58,10 @@ def test_e07_fields_signatures_and_field_only_holders():
         with pytest.raises(FrozenInstanceError):
             setattr(obj, name, None)
     signatures = {
-        "future_error": ["model", "raw_z", "controls", "duration", "grid", "raw_target", "loss_config"],
-        "action_intervention_margin": ["model", "raw_z", "executed", "alternative", "duration", "grid", "raw_target", "loss_config"],
+        # SSTR2：两个都多一个只收关键字的 moments（默认 None，起点由 2×2 块平均得来时的块内一阶矩）
+        "future_error": ["model", "raw_z", "controls", "duration", "grid", "raw_target", "loss_config", "moments"],
+        "action_intervention_margin": ["model", "raw_z", "executed", "alternative", "duration", "grid", "raw_target", "loss_config",
+                                       "moments"],
         "summarize_metric": ["metric", "quantile_levels"],
     }
     for name in ("temporal_composition_defect", "spatial_commutation_defect",
@@ -68,6 +70,7 @@ def test_e07_fields_signatures_and_field_only_holders():
     for name, parameters in signatures.items():
         assert list(inspect.signature(getattr(m, name)).parameters) == parameters
     for name, parameter in (("future_error", "loss_config"), ("action_intervention_margin", "loss_config"),
+                            ("future_error", "moments"), ("action_intervention_margin", "moments"),
                             ("summarize_metric", "quantile_levels")):
         assert inspect.signature(getattr(m, name)).parameters[parameter].kind is inspect.Parameter.KEYWORD_ONLY
 

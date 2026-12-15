@@ -411,3 +411,27 @@ def test_summary_labels_and_job_lines():
     assert len(runs) == 3 and all(l.count("--space-structure dg") == 1 and "--multires-jepa 1" in l and "-sdg-mr1/" in l for l in runs)
     plain = [l for l in jobs.job_lines("scale-multires", scales=("1m",), scenes=("double_well",)) if l.startswith("python run.py")]
     assert all("--space-structure" not in l.split("--multires-jepa")[1] and "-sdg" not in l for l in plain)
+
+
+def test_validation_paths_route_moments_for_the_transformer_arm(one_thread):
+    """验证里 TF 分支的 SCD 和 8×8 直接预测（comparison.evaluate_batch、coarse_future）都经 coarse_input。"""
+    torch.manual_seed(1703)
+    tf = TokenTransformer(TransformerSpec(encoder_dim=inv.E, residual=True), coarse_moments="dipole").eval()
+    with torch.no_grad():
+        tf.p_out.weight.normal_(0., .02, generator=torch.Generator().manual_seed(1))
+        tf.moment_gain.normal_(0., .05, generator=torch.Generator().manual_seed(3))
+    z16 = make_z(2, h=16, seed=4)
+    target = z16*1.1
+    transfer = build_spatial_transfer(regular_grid(16, 16), target_height=8, target_width=8)
+    controls, duration = make_controls([1., 2.], seed=1), durations(1., 2.)
+    from po_jepa import metrics
+    with torch.no_grad():
+        values = comparison.evaluate_batch(tf, z16, controls, duration, transfer, target, inv.config())
+        fine = apply_spatial_transfer(tf(z16, controls, duration, transfer.source), transfer)
+        coarse = tf(apply_spatial_transfer(z16, transfer), controls, duration, transfer.target, moments=block_moments(z16, transfer))
+        record = comparison.SpatialPredictions(fine, coarse, fine-coarse, duration.clone(), transfer.target)
+        expected = metrics.spatial_commutation_defect(record)
+        assert torch.equal(values[expected.name].values, expected.values)
+        future = comparison.coarse_future(tf, z16, controls, duration, transfer.source, target, inv.config())
+        direct = comparison.jepa_distance(coarse, apply_spatial_transfer(target, transfer), config=inv.config()).per_sample
+        assert torch.equal(future["future_jepa_distance_grid8"], direct.double())

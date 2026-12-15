@@ -53,7 +53,7 @@ from po_jepa.koopman import KoopmanPredictor
 
 from po_jepa.losses import (LossConfig, loss_config_from_protocol, input_scale, TemporalPredictions, SpatialPredictions, jepa_distance,
                             temporal_predictions, spatial_predictions, _temporal_time_contract,
-                            _temporal_raw_contract)
+                            _temporal_raw_contract, coarse_input)
 
 from po_jepa.metrics import SampleMetric, temporal_composition_defect, spatial_commutation_defect
 
