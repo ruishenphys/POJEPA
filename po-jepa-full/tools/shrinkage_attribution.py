@@ -4,13 +4,18 @@ Plan: project folder unified-plan/unified-physics-operator/2026-12-15_unified-ph
 Pre-registration (written before any result): unified-plan/shrinkage-attribution/2026-12-15_T1-preregistration.md, copied to
 docs/segments/T1.md. Nothing is trained.
 
-Lemma 1 of the plan: scaling the predicted motion, Phi^a = I + a (Phi - I), scales every consistency defect by a, so a
-consistency penalty pulls a towards 0; it bites only where the coarse grid loses information (objects smaller than a coarse
-cell, the double_well / van_der_pol ball: Gaussian sigma 8 px = half a token). T1 measures the motion ratio of trained jobs
+Lemma 1 of the plan: scaling the predicted motion, Phi^a = I + a (Phi - I), scales the spatial commutation defect
+R Phi_h - Phi_H R exactly by a in raw feature space (R linear), so its squared penalty scales by a^2 and pulls a towards 0;
+the time-composition defect Phi_2t - Phi_t o Phi_t scales by a only to first order (Codex T1a P2-3: not exact, e.g. a
+semigroup Phi_t = 2^t has zero defect and Phi^a a non-zero one), so for the time term the pull is a hypothesis, not a
+lemma. The spatial term bites only where the coarse grid loses information (objects smaller than a coarse cell, the
+double_well / van_der_pol ball: Gaussian sigma 8 px = half a token). T1 measures the motion ratio of trained jobs
 
   alpha = sum <LN P - LN Z_s, LN Z* - LN Z_s> / sum ||LN Z* - LN Z_s||^2
 
-(per-token LayerNorm without affine, losses.jepa_distance's epsilon; identity = 0, perfect = 1, < 1 shrunk, > 1 overshoot),
+(per-token LayerNorm without affine, losses.jepa_distance's epsilon; identity = 0, perfect = 1, > 1 overshoot). It is the
+projection of the LN feature change on the true change: below 1 means shrunk OR partly in another direction (negative:
+against the true change); LN is not linear for finite changes. Read it with the motion ratio and the readout alpha.
 summed over the registered test windows of one duration T and over the tokens of a distance bin, then averaged over
 T = 1, 2, 4, 8 with equal weights (as the main score). P is the direct prediction exactly as evaluation.point_metrics calls
 it (tools/claim_eval.py, the same call), Z_s the start frame, Z* the target frame.
@@ -206,6 +211,32 @@ def summarize(rows):
     return dict(by_duration=by_t, overall=overall)
 
 
+def _window_key(tid, start, t):
+    return [int(tid), int(start), float(t)]
+
+
+def registered_windows(keys):
+    """Count and sha256 of the registered test windows (T in DURATIONS), sorted; compare checks the rows against it."""
+    listed = sorted(_window_key(*k) for k in keys)
+    return dict(windows=len(listed), sha256=hashlib.sha256(json.dumps(listed).encode()).hexdigest())
+
+
+def coverage_problem(report):
+    """None when the rows are exactly the registered windows (each once, every T of DURATIONS); else the reason (Codex
+    T1a P2-2: arms that share a gap would otherwise pass the same-windows check)."""
+    reg = report.get("registered")
+    if not reg:
+        return "no registered-window record"
+    rows = [_window_key(r["trajectory_id"], r["start_tick"], r["duration_cycles"]) for r in report["rows"]]
+    if len(set(map(tuple, rows))) != len(rows):
+        return "duplicate windows"
+    if registered_windows([tuple(k) for k in rows]) != reg:
+        return f"{len(rows)} windows, not the {reg['windows']} registered ones"
+    if sorted(report["by_duration"]) != sorted(f"{t:g}" for t in DURATIONS):
+        return "not every duration T = 1, 2, 4, 8"
+    return None
+
+
 def stored_check(rows, stored):
     diffs = []
     for r in rows:
@@ -237,6 +268,7 @@ def cmd_run(a, job_dir, job, ce):
     model, loss, selected, registration = tool._load_job(a, job_dir, job, device)
     approved = data.approved_cache_metadata(a.features, splits=("test",))
     keys = [k for k in tool.limited_keys("test", a.limit) if float(k[2]) in DURATIONS]
+    registered = registered_windows([k for k in tool.limited_keys("test", None) if float(k[2]) in DURATIONS])
     probe = meta = None
     if a.probe is not None:
         probe, meta = tool._load_probe(a.probe, "test", keys, approved["encode_report_sha256"])
@@ -274,7 +306,7 @@ def cmd_run(a, job_dir, job, ce):
                   probe=None if meta is None else tool.probe_record(a.probe, meta),
                   bins=dict(edges_tokens=list(ce.EDGES), regions=list(REGIONS),
                             displacement_edges_tokens=list(DISPLACEMENT_EDGES), classes=list(CLASSES)),
-                  stored_check=check, **summarize(rows), rows=rows,
+                  stored_check=check, registered=registered, **summarize(rows), rows=rows,
                   device=str(device), seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False)
     _write(a.output, report)
     o = report["overall"]
@@ -301,6 +333,30 @@ def _same_windows(reports):
         probe = lambda x: None if x["probe"] is None else (x["probe"]["weight_sha256"], x["probe"]["probe_json_sha256"])
         if probe(r) != probe(first):
             raise SystemExit(f"{name}: another state-readout probe (or none)")
+
+
+def _normalized_variant(report):
+    v = dict(report.get("variant") or {})
+    v.pop("structure", None)
+    return v
+
+
+def arm_problem(reports):
+    """None when the judged roles differ only in what the pre-registration contrasts (condition, structure); else the
+    reason (Codex T1a P2-1): same training budget and the same variant apart from the structure key."""
+    roles = [r for r in ROLE_ARMS if r in reports]
+    if not roles:
+        return None
+    first = reports[roles[0]]
+    for role in roles[1:]:
+        r = reports[role]
+        if r["updates"] != first["updates"]:
+            return f"{role} trained {r['updates']} updates, {roles[0]} {first['updates']}"
+        a, b = _normalized_variant(first), _normalized_variant(r)
+        if a != b:
+            keys = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+            return f"{role} and {roles[0]} differ in variant keys {keys}"
+    return None
 
 
 def _sums_by_trajectory(report, region, readout=False):
@@ -367,7 +423,7 @@ def checks(reports):
             return dict(pending=f"no '{role}' run given")
     al = {n: r["overall"]["alpha"][PRIMARY_REGION] for n, r in reports.items()}
     nospace, lf, cur = al[ROLE_LF_NOSPACE], al[ROLE_LF], al[ROLE_CURRENT]
-    first = nospace > lf+ROUNDING
+    first = nospace > lf                       # strict, as pre-registered (Codex T1a P3-1)
     second = lf >= cur-ROUNDING
     d1 = bootstrap_difference(reports[ROLE_LF_NOSPACE], reports[ROLE_LF], PRIMARY_REGION)
     d2 = bootstrap_difference(reports[ROLE_LF], reports[ROLE_CURRENT], PRIMARY_REGION)
@@ -389,13 +445,13 @@ def checks(reports):
     if all(r["rows"] and "readout" in r["rows"][0] for r in reports.values()):
         ar = {n: r["overall"]["alpha_readout"] for n, r in reports.items()}
         out["readout"] = dict(alpha={k: ar[k] for k in (ROLE_LF_NOSPACE, ROLE_LF, ROLE_CURRENT)},
-                              ordering_holds=ar[ROLE_LF_NOSPACE] > ar[ROLE_LF]+ROUNDING and ar[ROLE_LF] >= ar[ROLE_CURRENT]-ROUNDING,
+                              ordering_holds=ar[ROLE_LF_NOSPACE] > ar[ROLE_LF] and ar[ROLE_LF] >= ar[ROLE_CURRENT]-ROUNDING,
                               lf_nospace_minus_lf=bootstrap_difference(reports[ROLE_LF_NOSPACE], reports[ROLE_LF], None, True),
                               probe_floor={n: r["overall"]["alpha_readout_probe_floor"] for n, r in reports.items()})
     if ROLE_CURRENT_NOCONS in reports:
         nc = al[ROLE_CURRENT_NOCONS]
         s = attribution_share(nc, cur)
-        out["current_structure"] = dict(alpha=dict(current_nocons=nc, current=cur), nocons_above=nc > cur+ROUNDING,
+        out["current_structure"] = dict(alpha=dict(current_nocons=nc, current=cur), nocons_above=nc > cur,
                                         nocons_minus_current=bootstrap_difference(reports[ROLE_CURRENT_NOCONS],
                                                                                   reports[ROLE_CURRENT], PRIMARY_REGION),
                                         attribution_share=s, attribution_reading=_reading(s))
@@ -419,7 +475,10 @@ def cmd_compare(a):
                              f"{reports[role]['condition']} with {reports[role]['structure']}")
     bad = [n for n, r in reports.items() if not r["stored_check"]["agrees"]]
     limited = next(iter(reports.values()))["limit"] is not None
-    table = {n: dict(condition=r["condition"], structure=r["structure"], best=r["best"], overall=r["overall"],
+    coverage = {n: p for n, r in reports.items() if (p := coverage_problem(r)) is not None}
+    arms = arm_problem(reports)
+    table = {n: dict(condition=r["condition"], structure=r["structure"], updates=r["updates"], variant=r.get("variant") or {},
+                     best=r["best"], overall=r["overall"],
                      by_duration={t: dict(alpha=v["alpha"], alpha_readout=v["alpha_readout"],
                                           by_class={c: (None if x["alpha"] is None else dict(windows=x["windows"],
                                                     alpha_near=x["alpha"]["near"], alpha_all=x["alpha"]["all"],
@@ -430,9 +489,12 @@ def cmd_compare(a):
                   seed=next(iter(reports.values()))["seed"],
                   inputs={n: dict(path=str(p), sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for n, p in paths.items()},
                   stored_check_failed=bad, limit=next(iter(reports.values()))["limit"], table=table,
-                  checks=None if bad or limited else checks(reports),
+                  coverage_problems=coverage, arm_problem=arms,
+                  checks=None if bad or limited or coverage or arms else checks(reports),
                   checks_withheld=("stored evaluation check failed" if bad else
-                                   "--limit quick look: the checks need every registered window" if limited else None),
+                                   "--limit quick look: the checks need every registered window" if limited else
+                                   f"not every registered window: {coverage}" if coverage else
+                                   f"arms not comparable: {arms}" if arms else None),
                   scientific_conclusions_verified=False)
     _write(a.output, report)
     print(json.dumps(dict(stored_check_failed=bad, checks=report["checks"]), indent=1, ensure_ascii=False))

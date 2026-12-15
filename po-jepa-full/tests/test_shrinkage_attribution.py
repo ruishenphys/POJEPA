@@ -81,7 +81,7 @@ def _rows(trajectories, per_t, readout=None):
     for tid in trajectories:
         for t, v in per_t.items():
             ip, et = v(tid) if callable(v) else v
-            m = dict(ip=ip, et=et, ep=ip)
+            m = dict(ip=ip, et=et, ep=abs(ip))
             row = dict(trajectory_id=tid, start_tick=0, duration_cycles=float(t), ball=dict(start=[0., 0.], end=[1., 1.]),
                        motion={r: dict(m) for r in ("near", "mid", "far", "all")}, displacement_class="small",
                        displacement_tokens=1.5, jepa_distance=0.)
@@ -91,10 +91,13 @@ def _rows(trajectories, per_t, readout=None):
     return rows
 
 
-def _report(rows, condition, structure, seed=1703):
+def _report(rows, condition, structure, seed=1703, updates=2000, variant=None):
     tool = _t1()
+    registered = tool.registered_windows([(r["trajectory_id"], r["start_tick"], r["duration_cycles"]) for r in rows])
     return dict(kind=tool.KIND, dataset="d", cache_identity=dict(x=1), limit=None, seed=seed, rows=rows, probe=None,
-                condition=condition, structure=structure, best=None, stored_check=dict(agrees=True), **tool.summarize(rows))
+                condition=condition, structure=structure, best=None, stored_check=dict(agrees=True), registered=registered,
+                updates=updates, variant=dict(variant or {}, **({"structure": structure} if structure != "be" else {})),
+                **tool.summarize(rows))
 
 
 def test_summary_and_bootstrap_by_hand():
@@ -116,6 +119,15 @@ def test_summary_and_bootstrap_by_hand():
     r1, r2 = tool.bootstrap_difference(a, c, "near"), tool.bootstrap_difference(a, c, "near")
     assert r1 == r2 and r1["ci95"][0] <= r1["difference"] <= r1["ci95"][1] and r1["ci95"][0] < r1["ci95"][1]
     assert tool.attribution_share(.8, .6) == pytest.approx(.5) and tool.attribution_share(.8, 1.) is None
+    # paired: two identical heterogeneous arms differ by exactly 0 in every draw
+    h = _report(_rows(ids, {1: lambda tid: (float(tid), 4.+tid), 2: lambda tid: (1., 1.+tid % 4)}), "po_jepa_full", "lf")
+    assert tool.bootstrap_difference(h, copy.deepcopy(h), "near")["ci95"] == [0., 0.]
+    # one draw for every T: x leads at T = 1 by exactly what it trails at T = 2 in every trajectory, so with the same
+    # draw for both T the mean difference is 0 in every draw (independent draws per T would give a non-zero width)
+    x = _report(_rows(ids, {1: lambda tid: (float(tid), 10.), 2: lambda tid: (0., 10.)}), "po_jepa_full", "lf")
+    y = _report(_rows(ids, {1: lambda tid: (0., 10.), 2: lambda tid: (float(tid), 10.)}), "po_jepa_full", "lf")
+    r = tool.bootstrap_difference(x, y, "near")
+    assert r["difference"] == pytest.approx(0., abs=1e-12) and r["ci95"] == pytest.approx([0., 0.], abs=1e-12)
 
 
 def test_checks_logic():
@@ -135,6 +147,9 @@ def test_checks_logic():
     r3 = tool.checks(dict(lf_nospace=nospace, lf=lf, current=arm(2.6, "po_jepa_full", "be")))["primary"]
     assert r3["verdict"].startswith("partly supported")
     assert tool.checks(dict(lf=lf, current=cur)) == dict(pending="no 'lf_nospace' run given")
+    # Codex T1a P3-1: the first clause is strict ">" with no tolerance; a tiny positive difference passes
+    tiny = tool.checks(dict(lf_nospace=arm(2.4+4e-9, "po_jepa_no_consistency", "lf"), lf=lf, current=cur))["primary"]
+    assert tiny["lf_nospace_above_lf"]
     # the current-structure contrast and the readout level are reported when given
     full = tool.checks(dict(lf_nospace=arm(3.2, "po_jepa_no_consistency", "lf", .9), lf=arm(2.4, "po_jepa_full", "lf", .7),
                             current=arm(2., "po_jepa_full", "be", .6), current_nocons=arm(2.2, "po_jepa_no_consistency", "be", .8)))
@@ -148,9 +163,10 @@ def test_checks_logic():
 def test_compare_refuses_mismatches(tmp_path):
     tool = _t1()
     ids = list(range(4))
-    good = dict(lf_nospace=_report(_rows(ids, {1: (3., 4.)}), "po_jepa_no_consistency", "lf"),
-                lf=_report(_rows(ids, {1: (2., 4.)}), "po_jepa_full", "lf"),
-                current=_report(_rows(ids, {1: (1., 4.)}), "po_jepa_full", "be"))
+    four = lambda ip: {t: (ip, 4.) for t in (1, 2, 4, 8)}
+    good = dict(lf_nospace=_report(_rows(ids, four(3.)), "po_jepa_no_consistency", "lf"),
+                lf=_report(_rows(ids, four(2.)), "po_jepa_full", "lf"),
+                current=_report(_rows(ids, four(1.)), "po_jepa_full", "be"))
     def write(reports, tag):
         args = []
         for n, r in reports.items():
@@ -174,6 +190,21 @@ def test_compare_refuses_mismatches(tmp_path):
     tool.main(["compare", "--runs", *write(bad, "bad"), "--output", str(tmp_path/"bad.json")])
     b = json.loads((tmp_path/"bad.json").read_text())
     assert b["checks"] is None and b["stored_check_failed"] == ["lf"]
+    # Codex T1a P2-2: arms that share a gap (only T = 1, or a missing window) are not judged
+    only1 = {n: _report([w for w in r["rows"] if w["duration_cycles"] == 1.], r["condition"], r["structure"]) for n, r in good.items()}
+    tool.main(["compare", "--runs", *write(only1, "t1"), "--output", str(tmp_path/"t1.json")])
+    c1 = json.loads((tmp_path/"t1.json").read_text())
+    assert c1["checks"] is None and "duration" in c1["checks_withheld"] and set(c1["coverage_problems"]) == set(good)
+    gap = {n: dict(r, rows=r["rows"][1:]) for n, r in good.items()}
+    tool.main(["compare", "--runs", *write(gap, "gap"), "--output", str(tmp_path/"gap.json")])
+    assert json.loads((tmp_path/"gap.json").read_text())["checks"] is None
+    # Codex T1a P2-1: another training budget or another variant key is not judged; the table shows both
+    for tag, change in (("upd", dict(updates=20)), ("var", dict(variant=dict(consistency_normalization="balanced")))):
+        other = dict(good, current=dict(good["current"], **change))
+        tool.main(["compare", "--runs", *write(other, tag), "--output", str(tmp_path/f"{tag}.json")])
+        o = json.loads((tmp_path/f"{tag}.json").read_text())
+        assert o["checks"] is None and o["arm_problem"] and "arms not comparable" in o["checks_withheld"]
+    assert c["table"]["lf"]["updates"] == 2000 and c["table"]["lf"]["variant"] == dict(structure="lf")
 
 
 def test_run_end_to_end(vdp_cache, real, env, tmp_path, monkeypatch):
@@ -203,6 +234,7 @@ def test_run_end_to_end(vdp_cache, real, env, tmp_path, monkeypatch):
     r = json.loads(out.read_text())
     assert r["kind"] == "shrinkage_attribution" and len(r["rows"]) == 80 and r["stored_check"]["agrees"]
     assert r["structure"] == "be" and r["scientific_conclusions_verified"] is False
+    assert r["registered"]["windows"] == 80 and tool.coverage_problem(r) is None
     system = systems.get()
     for row in r["rows"][::9]:
         tid, s, t = row["trajectory_id"], row["start_tick"], int(row["duration_cycles"])
