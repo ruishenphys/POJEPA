@@ -38,6 +38,11 @@ tubelet 记录与 33 帧主缓存相同。分批都按 tubelet 计（每批 --ba
 
 S25-fix3：每条 manifest 的 generation.encode_batch 记 --batch，finalize 的 report.json 汇总（encode_batches）。
 
+TT2 MuJoCo 桌面沙盒（--system tabletop，docs/segments/TT2.md）：画面按种子在本机现生成（MuJoCo 渲染），不读预先生成的文件；
+正式写法是两帧编码 --variant tubelet=pair（留出族 family=ood_* 只编 --splits test）。manifest 的 environment 另记 MuJoCo 版本、
+MUJOCO_GL 和 OpenGL 渲染器（像素随渲染后端差末位：同一数据集的分片要在同一台机器、同一环境上编），generator_source_sha256
+多记 src/po_jepa/tabletop.py。命令由 tools/make_tabletop_jobs.py 生成。
+
 中途断了直接重跑同一条命令：已完成（有 COMPLETE.json）的轨迹会跳过，未完成的残留会被清掉重做。
 
 DATA8K 扩训练集（2026-12-04，--trajectories 8000；划分见 po_jepa/datasets.py：编号 0…1999 就是 2000 条的数据集，验证段、测试段
@@ -198,10 +203,13 @@ def main():
                          ("src/po_jepa/simulation.py", "src/po_jepa/systems.py", "src/po_jepa/new_systems.py", "src/po_jepa/second_order.py", "src/po_jepa/variants.py", "src/po_jepa/vjepa.py",
                           "src/po_jepa/datasets.py", "tools/encode_v7.py")+(("src/po_jepa/timing.py",) if timed else ())
                          +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
-                         +(("src/po_jepa/tubelet_probe.py",) if paired else ())}
+                         +(("src/po_jepa/tubelet_probe.py",) if paired else ())
+                         +(("src/po_jepa/tabletop.py",) if spec.system == variants.TABLETOP else ())}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
-                       device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu")
+                       device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
+                       # TT2：tabletop 的画面由 MuJoCo 渲染，像素随 MuJoCo 版本和 OpenGL 后端（NVIDIA EGL、Mesa、Windows WGL）差末位，记下来
+                       **(_mujoco_record() if spec.system == variants.TABLETOP else {}))
     wanted = _splits(args.splits)
     ids = [t for t in range(spec.count) if t % total == index and spec.split_for(t) in wanted]
     if spec.base is not None:
@@ -290,6 +298,25 @@ def main():
             left = sum(1 for t in ids if not (out/f"{t:04d}"/"COMPLETE.json").exists())
             print(f"[{spec.tag} shard {index}/{total}] 已编码 {done} 条，约 {rate:.1f} s/条，本分片剩余 {left} 条", flush=True)
     print(f"[{spec.tag} shard {index}/{total}] 完成", flush=True)
+
+
+def _mujoco_record():
+    """TT2：tabletop 画面的渲染环境（MuJoCo 版本、MUJOCO_GL、OpenGL 渲染器字符串）。"""
+    from po_jepa import tabletop      # 先导入它：无头 Linux 上它在 mujoco 导入前设 MUJOCO_GL=egl（mujoco 导入时就选定后端）
+    import mujoco
+    renderer = None
+    try:
+        scene = tabletop.Scene(tabletop.sample_env(0))
+        r = tabletop.Renderer(scene)
+        try:
+            from OpenGL import GL
+            renderer = GL.glGetString(GL.GL_RENDERER)
+            renderer = renderer.decode() if isinstance(renderer, bytes) else renderer
+        finally:
+            r.close()
+    except Exception as error:      # 读不到渲染器字符串不挡编码，记下原因
+        renderer = f"unavailable: {type(error).__name__}: {error}"
+    return dict(mujoco=mujoco.__version__, mujoco_gl=os.environ.get("MUJOCO_GL"), gl_renderer=renderer)
 
 
 def _source_metadata(source, base, cache):

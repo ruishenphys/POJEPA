@@ -61,6 +61,9 @@ PARAMS = {
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.))},
     # 2026-12-05：spring_chain 加 drive（第 0 个质点加速度里动作项 K·drive·u），默认 1 = 原式
     "spring_chain": {"n": (4, (2, 6)), "stiffness": (16., (9., 25.)), "damping": (.1, (0., .5)), "drive": (1., (.25, 4.))},
+    # TT2：MuJoCo 桌面沙盒（物理与渲染在 po_jepa.tabletop）。物理参数每条轨迹自己抽（质量、摩擦、恢复系数……），不是数据集级的
+    # 调节项；数据集级只有场景族 family 和编码 tubelet（见 TABLETOP_KNOBS）
+    "tabletop": {},
 }
 SHAPES = ("multi_well", "ring", "periodic", "obstacles")
 COLORS = {"orange": (230., 150., 50.), "white": (235., 235., 235.), "green": (80., 200., 90.), "blue": (70., 120., 235.)}
@@ -84,6 +87,13 @@ NOT_ODE = ("advection_diffusion", "gray_scott", "push")+SECOND_ORDER   # 不走 
 NO_SIGMA = ("bouncing_balls",)                                  # S23b：有光点但不是高斯光点（有物理半径的圆盘），sigma 不适用
 # S25b 编码：送进 V-JEPA 2 tubelet（两帧一组）的两帧。dup = 同一帧复制两份；pair = (第 t−1 帧, 第 t 帧)，只用于二阶场景
 TUBELETS = ("dup", "pair")
+# TT2：MuJoCo 桌面沙盒（docs/segments/TT2.md）。它也是二阶的（一帧看不到速度），能用 tubelet=pair，但不放进 SECOND_ORDER：
+# SECOND_ORDER 是 S23b 那 5 个场景的名单，读出口径（configuration.PX）、探针、规划、时间采样都按它分支，tabletop 一个都没接。
+TABLETOP = "tabletop"
+# 场景族（po_jepa.tabletop.FAMILIES 去掉 train；train 就是基础场景，不写 family）。各族只换一个因素，同一轨迹号其余抽样不变
+TABLETOP_FAMILIES = ("ood_pair", "ood_count", "ood_mass", "ood_friction")
+TABLETOP_KNOBS = ("family", "tubelet")          # tabletop 只接这两项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
+PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
 
 
 @dataclass(frozen=True)
@@ -91,6 +101,7 @@ class Variant:
     # 物理参数覆盖（场景相关），按名字排序存成元组，保证可哈希、可复现
     params: tuple = ()
     shape: str | None = None          # 只用于 landscape
+    family: str | None = None         # TT2：只用于 tabletop，留出族（TABLETOP_FAMILIES）；None = train 族（基础场景）
     # 小球控制
     gain: float = 1.
     axes: str = "xy"                  # xy / x / y：只能推一个方向 = 欠驱动
@@ -208,6 +219,14 @@ def validate(system: str, v: Variant) -> None:
             raise ValueError("landscape 的 shape 必须是 " + "/".join(SHAPES))
     elif v.shape is not None:
         raise ValueError("shape 只用于 landscape")
+    if system == TABLETOP:
+        if v.family is not None and v.family not in TABLETOP_FAMILIES:
+            raise ValueError(f"tabletop 的 family 必须是 {'/'.join(TABLETOP_FAMILIES)}（train 族就是基础场景，不写 family）")
+        extra = sorted(f.name for f in fields(Variant) if f.name not in TABLETOP_KNOBS and getattr(v, f.name) != getattr(Variant(), f.name))
+        if extra:
+            raise ValueError(f"tabletop 只接调节项 {TABLETOP_KNOBS}；{extra} 在 MuJoCo 桌面沙盒上没有实现")
+    elif v.family is not None:
+        raise ValueError("family 只用于 tabletop")
     checks = [(.25 <= v.gain <= 4., "gain ∈ [0.25,4]"), (v.axes in ("xy", "x", "y"), "axes ∈ xy/x/y"),
               (v.segments in SEGMENT_SETS, f"segments ∈ {list(SEGMENT_SETS)}"), (0. <= v.zero <= .8, "zero ∈ [0,0.8]"),
               (0. <= v.noise <= .5, "noise ∈ [0,0.5]"), (0 <= v.delay <= 4, "delay ∈ 0–4 tick"),
@@ -252,9 +271,9 @@ def validate(system: str, v: Variant) -> None:
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
     if v.tubelet == "pair":
-        if system not in SECOND_ORDER:
+        if system not in PAIR_SYSTEMS:
             # 一阶场景一帧就能看全状态，继续用 v7 的单帧复制（与已有缓存逐位一致）
-            raise ValueError(f"{system} 是一阶场景：tubelet=pair 只用于二阶场景 {SECOND_ORDER}")
+            raise ValueError(f"{system} 是一阶场景：tubelet=pair 只用于二阶场景 {PAIR_SYSTEMS}")
         # S25b3：时间采样、空间采样可以和 pair 一起用。前一帧固定取 0.25 s（1 tick）前的画面，不取视频流里的上一帧
         # （Jerry 2026-11-22 定；时间采样由 timing.pair_frames 另画，空间采样的帧都在整 tick 上，就是 frames_with_prev 的上一帧），
         # 空间采样用原生分辨率的两帧编码器（native_encoder.NativeClipEncoder），docs/segments/S25b3.md
@@ -351,7 +370,7 @@ def check_tubelet_record(manifest: dict, v: Variant) -> None:
 
 def tubelet_label(system: str, v: Variant):
     """报告里的 tubelet 字段：二阶场景写 dup / pair（特征里有没有速度），一阶场景写 None（一帧就能看全状态）。"""
-    return v.tubelet if system in SECOND_ORDER else None
+    return v.tubelet if system in PAIR_SYSTEMS else None
 
 
 def coverage() -> dict:
