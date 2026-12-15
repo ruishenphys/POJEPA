@@ -54,9 +54,9 @@ LAW_PARAMS = {
     "van_der_pol": ("mu", "k", "G"),                                        # ẋ = v + G·u_x，v̇ = μ(1−x²)v − k·x + G·u_y（0.5，1，1）
     "multi_particle": ("trap", "repulsion", "width", "G"),                 # −k q_i + a Σ (q_i−q_j) e^{−|q_i−q_j|²/2s²} + G·u（0.5，1.5，0.4，1）
     "landscape": ("depth", "drive"),                                       # −depth·∇V + drive·u（0.25，2；drive 就是 G）
-    "push": ("mu_s", "G", "eta_p", "eta_b", "rho"),                        # 静摩擦 0.3、推杆速度 2、两个迁移率 1、摩擦力矩比 0.383
+    "push": ("mu_s", "G", "eta_p", "eta_b", "rho", "stiff"),               # 静摩擦 0.3、推杆速度 2、两个迁移率 1、摩擦力矩比 0.383、接触刚度 150
     "pendulum": ("g_over_l", "damping", "G"),                              # 9.81，0.2，K = 4
-    "cart_pole": ("gravity", "length", "mass_ratio", "friction", "pole_damping", "G"),   # 9.81，1，0.3，0.5，0.1，K = 1.5
+    "cart_pole": ("gravity", "mass_ratio", "friction", "pole_damping", "G"),   # 9.81，0.3，0.5，0.1，K = 1.5
     "spring_chain": ("stiffness", "damping", "G"),                         # 16，0.1，K·drive = 1.5
     "bouncing_balls": ("restitution", "drag", "G"),                        # 0.9，0.2，K = 1.5
 }
@@ -70,9 +70,11 @@ QUALITATIVE = {
     "spring_chain": ("action_blind", "additive_push", "no_interaction"),
     "bouncing_balls": ("action_blind", "additive_push", "no_interaction"),
 }
-# 不列进表的常数（规格 §5.5 的规则，理由写在这里，报告照抄）：软墙、轨道缓冲（渲染域约束，与双井的软墙同类）；push 的接触刚度
-# STIFF（刚性接触的罚函数正则化，准静态下推的结果与它无关）和方块大小 size、弹球半径 R（画面上看得到的几何，不是定律）；
-# landscape 的势阱位置（几何）；push 的坡度（默认 0，乘法扰动无意义）；spring_chain 的质点数、bouncing_balls 的球数（整数）。
+# 不列进表的常数（规格 §5.5 的规则，理由写在这里，报告照抄）：软墙、轨道缓冲（渲染域约束，与双井的软墙同类）；
+# 几何量——小车摆摆长 length、方块边长 size、弹球半径 R、landscape 的势阱位置：它们在画面里直接看得到，属于状态/外观而不是规律；
+# 只扰动动力学会得到画面与动力学不一致的混合系统，连画面一起改则起点画面就不同（测到的是几何不是规律）（PEXAM2-1 #2、#3）；
+# push 的坡度（默认 0，乘法扰动无意义）；spring_chain 的质点数、bouncing_balls 的球数（整数）。
+# push 的接触刚度 STIFF 在方程里独立出现、默认非零，列入（PEXAM2-1 #3）。
 
 FD_EPS = 1e-6
 
@@ -141,6 +143,7 @@ class _Push(new_systems.Push):
         self.ETA_P = new_systems.Push.ETA_P*law.m("eta_p")
         self.ETA_B = new_systems.Push.ETA_B*law.m("eta_b")
         self.RHO = _Push.RHO*law.m("rho")
+        self.STIFF = new_systems.Push.STIFF*law.m("stiff")
         self.CONTACT = law.kind != "no_interaction"
 
     def law_field(self, q, u):
@@ -177,7 +180,7 @@ def _so_values(name, params, law):
     if name == "pendulum":
         return dict(gl=val("g_over_l")*law.m("g_over_l"), gamma=val("damping")*law.m("damping"))
     if name == "cart_pole":
-        return dict(l=val("length")*law.m("length"), ratio=val("mass_ratio")*law.m("mass_ratio"), b=val("friction")*law.m("friction"))
+        return dict(l=val("length"), ratio=val("mass_ratio")*law.m("mass_ratio"), b=val("friction")*law.m("friction"))
     if name == "spring_chain":
         return dict(n=val("n"), k=val("stiffness")*law.m("stiffness"), gamma=val("damping")*law.m("damping"), drive=val("drive"))
     if name == "bouncing_balls":
@@ -326,7 +329,10 @@ def stepper(name, v, law, z0):
         f = _v7_field(name, v, law)
         if law.kind == "linearized":
             f = linearize(f, z0)
-        F = lambda q, u: f(q, u)+S.wall(q)
+        if v.is_default:                    # 默认数据集走 reference_trajectory：没有软墙（PEXAM2-1 #1）
+            F = f
+        else:                               # 有调节项的数据集走 variant_trajectory：vfield + wall
+            F = lambda q, u: f(q, u)+S.wall(q)
         return lambda z, u: _rk4_tick(F, z, u, SUBSTEPS[name])
     if name == "push":
         P = _Push(params, law)
@@ -356,7 +362,13 @@ def stepper(name, v, law, z0):
     else:
         F = _so_field(name, imp, vals)
     if law.kind == "linearized":
-        F = linearize(F, z0)
+        if name == "cart_pole":             # 只线性化光滑动力学，轨道缓冲按当前状态原样加回（PEXAM2-1 #4）
+            smooth = copy.copy(imp); smooth.TRACK = math.inf
+            Fs, Ff = _so_field(name, smooth, vals), F
+            Fl = linearize(Fs, z0)
+            F = lambda z, u: Fl(z, u)+(Ff(z, u)-Fs(z, u))
+        else:
+            F = linearize(F, z0)
     return lambda z, u: _rk4_tick(F, z, u, SUBSTEPS[name])
 
 
@@ -421,13 +433,13 @@ def start_state(name, v, pos, vel=None, aux=None):
     pos = np.asarray(pos, dtype=np.float64)
     if name in FIRST_ORDER_V7:
         S = systems.REGISTRY[name]
-        q = pos/PX[name]; b = S.BOUND*.98
+        q = pos/PX[name]; b = S.BOUND                   # 截到域内最近点（PEXAM2-1 #12：不留 0.98 余量）
         bad = int((np.abs(q) > b).sum())
         return np.clip(q, -b, b), bad
     if name == "push":
         c, bb = pos[:2]/48., pos[2:4]/48.
         th = math.atan2(aux[1], aux[0])
-        q = np.array([c[0], c[1], bb[0], bb[1], th]); b = new_systems.Push.BOUND*.98
+        q = np.array([c[0], c[1], bb[0], bb[1], th]); b = new_systems.Push.BOUND
         bad = int((np.abs(q[:4]) > b).sum())
         q[:4] = np.clip(q[:4], -b, b)
         return q, bad
@@ -442,11 +454,11 @@ def start_state(name, v, pos, vel=None, aux=None):
         x, xb, yb = pos/36.; vx, vxb, vyb = vel/36.
         th = math.atan2(xb-x, yb)
         om = ((vxb-vx)*math.cos(th)-vyb*math.sin(th))/l
-        b = second_order.CartPole.BOUND*.98
+        b = second_order.CartPole.BOUND
         bad = int(abs(x) > b)
         return np.array([float(np.clip(x, -b, b)), vx, th, om]), bad
     if name == "spring_chain":
-        p = pos/48.; w = vel/48.; b = second_order.SpringChain.BOUND*.98
+        p = pos/48.; w = vel/48.; b = second_order.SpringChain.BOUND
         bad = int((np.abs(p) > b).sum())
         return np.concatenate((np.clip(p, -b, b), w)), bad
     if name == "bouncing_balls":
@@ -455,8 +467,15 @@ def start_state(name, v, pos, vel=None, aux=None):
         p = (pos/48.).reshape(n, 2).copy(); w = (vel/48.).reshape(n, 2).copy()
         gaps, _ = imp._gaps(p)
         bad = int((gaps < 0).sum())
+        for i in range(n):                      # 读出的两球心重合时投影的法向无定义（PEXAM2-1 #10）：后一个球沿 +x 挪 1e-6 再投影
+            for j in range(i+1, n):
+                if np.hypot(*(p[j]-p[i])) < 1e-9:
+                    p[j, 0] += 1e-6
         imp._project(p, w)                      # 墙外、重叠的位置推回边界（仓库的投影），去掉法向接近速度
-        return np.concatenate((p.ravel(), w.ravel())), bad
+        z = np.concatenate((p.ravel(), w.ravel()))
+        if not np.isfinite(z).all():
+            raise ValueError("bouncing_balls: start state not finite after projection")
+        return z, bad
     raise ValueError(name)
 
 

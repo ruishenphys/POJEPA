@@ -112,7 +112,6 @@ def test_param_routing_against_repository():
     # 二阶：second_order 的 tick 换参数值
     for name, z0, law, params in (("pendulum", np.array([.8, -1.]), pe.param_law("g_over_l", -.15), {"g_over_l": 9.81*.85}),
                                   ("pendulum", np.array([.8, -1.]), pe.param_law("damping", .5), {"damping": .3}),
-                                  ("cart_pole", np.array([.2, .1, 2.5, .4]), pe.param_law("length", -.3), {"length": .7}),
                                   ("cart_pole", np.array([.2, .1, 2.5, .4]), pe.param_law("mass_ratio", .5), {"mass_ratio": .45}),
                                   ("cart_pole", np.array([.2, .1, 2.5, .4]), pe.param_law("friction", -.5), {"friction": .25}),
                                   ("spring_chain", None, pe.param_law("stiffness", .3), {"stiffness": 16*1.3}),
@@ -158,6 +157,10 @@ def test_constants_without_dataset_knob():
     out = P.law_field(q, np.zeros(2))
     assert out[2] == pytest.approx(f[0]/2.) and out[0] == pytest.approx(-f[0]/1.)
     assert P.RHO == pytest.approx(.383*1.3)
+    # push 接触刚度 STIFF（PEXAM2-1 #3）：接触力 f = STIFF·δ·n，乘子线性进力
+    P1, P2 = pc._Push({}, pe.TRUE_LAW), pc._Push({}, pe.param_law("stiff", .5))
+    f1, _, d1 = P1.contact(q, P1.size); f2, _, d2 = P2.contact(q, P2.size)
+    assert d1 == d2 > 0 and np.allclose(f2, 1.5*f1, atol=1e-12) and pc.new_systems.Push.STIFF == 150.
 
 
 def test_qualitative_laws():
@@ -265,6 +268,56 @@ def test_start_state_clips_and_projects():
     z, bad = pc.start_state("bouncing_balls", vb, pos, vel)
     gaps, _ = second_order.SYSTEMS["bouncing_balls"]._gaps(z[:6].reshape(3, 2))
     assert bad == 2 and gaps.min() > -1e-6
+
+
+def test_review_pexam2_1_boundaries():
+    """Codex PEXAM2-1 的边界反例。"""
+    # #1 默认 VdP、多粒子走 reference_trajectory（没有软墙）：软墙区内的起点也要和仓库默认场同一个物理
+    for name, z0 in (("van_der_pol", np.array([0., 4.])), ("multi_particle", np.array([2.2, 0., 0., 1., 0., -1.]))):
+        v = variants.parse(name, ""); S = systems.REGISTRY[name]
+        assert np.abs(S.wall(z0)).max() > 0                              # 确实在软墙区
+        got = pc.simulate(name, v, z0, np.zeros((1, 2)), pe.TRUE_LAW, 1)[1]
+        ref = pc._rk4_tick(S.field, z0, np.zeros(2), 128)
+        assert np.array_equal(got, ref), name
+    # 有调节项的场景（地形）照旧带软墙
+    vl = variants.parse("landscape", "depth=0.25,drive=2,shape=multi_well")
+    assert not vl.is_default
+    # #2 小车摆摆长不在规律参数表里（几何量），任何定律下 l 都是数据集的值
+    assert "length" not in pc.LAW_PARAMS["cart_pole"] and "size" not in pc.LAW_PARAMS["push"]
+    vc = variants.parse("cart_pole", "tubelet=pair")
+    assert all(pc._so_values("cart_pole", dict(vc.params), law)["l"] == 1. for law in pc.law_set("cart_pole"))
+    # #4 小车摆线性化：只线性化光滑动力学，缓冲按当前状态加回
+    lin = [l for l in pc.law_set("cart_pole") if l.kind == "linearized"][0]
+    z_s, z = np.array([1.5, 1., math.pi, 0.]), np.array([1.7, 1., math.pi, 0.])
+    tick = pc.stepper("cart_pole", vc, lin, z_s)
+    imp = pc._so_impl("cart_pole", lin); vals = pc._so_values("cart_pole", dict(vc.params), lin)
+    import copy as _copy
+    sm = _copy.copy(imp); sm.TRACK = math.inf
+    Fs, Ff = pc._so_field("cart_pole", sm, vals), pc._so_field("cart_pole", imp, vals)
+    Fl = pc.linearize(Fs, z_s)
+    expect = Fl(z, np.zeros(2))+(Ff(z, np.zeros(2))-Fs(z, np.zeros(2)))
+    assert np.allclose(expect, [1., -60.5, 0., -60.5], atol=1e-6)
+    ref = pc._rk4_tick(lambda q, u: Fl(q, u)+(Ff(q, u)-Fs(q, u)), z, np.zeros(2), pc.SUBSTEPS["cart_pole"])
+    assert np.array_equal(tick(z, np.zeros(2)), ref)
+    # 展开点在缓冲区里、评价点在轨道内：缓冲不能被线性外推进来
+    z_s2, z2 = np.array([1.8, 0., math.pi, 0.]), np.array([1.0, 0., math.pi, 0.])
+    f2 = pc.linearize(Fs, z_s2)
+    tick2 = pc.stepper("cart_pole", vc, lin, z_s2)
+    assert np.array_equal(tick2(z2, np.zeros(2)), pc._rk4_tick(lambda q, u: f2(q, u)+(Ff(q, u)-Fs(q, u)), z2, np.zeros(2),
+                                                                pc.SUBSTEPS["cart_pole"]))
+    assert np.abs(Ff(z2, np.zeros(2))-Fs(z2, np.zeros(2))).max() == 0            # 评价点在轨道内：没有缓冲力
+    # 推方块接触刚度进表（Jerry 2026-12-15 卡上定）
+    assert "stiff" in pc.LAW_PARAMS["push"] and "stiff+15%" in [l.name for l in pc.law_set("push")]
+    # #10 弹球读出两球心重合：起点有限、约束满足
+    vb = variants.parse("bouncing_balls", "tubelet=pair")
+    zb, _ = pc.start_state("bouncing_balls", vb, np.array([0., 0., 0., 0., 48., 48.]), np.zeros(6))
+    assert np.isfinite(zb).all()
+    gaps, _ = second_order.SYSTEMS["bouncing_balls"]._gaps(zb[:6].reshape(3, 2))
+    assert gaps.min() > -1e-6
+    # #12 截到域内最近点：域内的点不动、不计越界
+    q = np.array([.99, 0., 0., 0., 0., 0.])*systems.MultiParticle.BOUND
+    z, bad = pc.start_state("multi_particle", variants.parse("multi_particle", ""), q*48.)
+    assert bad == 0 and np.allclose(z, q, atol=1e-12)
 
 
 def test_pair_ticks():
