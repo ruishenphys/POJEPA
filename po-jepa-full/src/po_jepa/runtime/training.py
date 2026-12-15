@@ -288,6 +288,19 @@ def _parameters(model: POJEPA) -> list:
     model.spectrum._working_buffers()
     return parameters
 
+def moment_reader_calls(model) -> int | None:
+    """SSTR2：读入 moment_reader 在开着梯度时被调过几次（dg 关时 None）。"""
+    reader = getattr(model, "moment_reader", None)
+    return None if reader is None else reader.grad_calls
+
+def unused_moment_gradient(model, calls_before: int | None) -> None:
+    """SSTR2（Codex P1-1）：这一步一次也没调矩读入（无一致性、标定预训练、TF 不带多分辨率项）时 Λ 没有梯度，记成 0：
+    AdamW（weight_decay = 0）下 Λ 逐位不动、状态照常覆盖全部参数，参数名单和检查点不变。调过读入却没拿到梯度的照旧由
+    缺失梯度检查报错。"""
+    reader = getattr(model, "moment_reader", None)
+    if reader is not None and reader.grad_calls == calls_before and reader.gain.grad is None:
+        reader.gain.grad = torch.zeros_like(reader.gain)
+
 def make_optimizer(model: POJEPA) -> torch.optim.AdamW:
     """全部完整预测参数使用固定 AdamW，不包含 encoder、buffer 或 raw 特征。
     LRDIV：登记的 lr 是 registered_lr()（默认 1e-3；学习率除数 d 下 1e-3/d），其余超参不变。"""
@@ -471,6 +484,7 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         raise ValueError("caller must explicitly model.train() with gradient mode enabled outside inference")
     _batch(batch, model)
     optimizer.zero_grad(set_to_none=True)
+    moment_calls = moment_reader_calls(model)
     # SPEED（AUDIT1 #19）：前向期间只依赖参数的分解（互逆 QR、BE/谱上限的奇异向量）每次更新只算一次（update_cache）
     with update_cache.parameter_maps_once():
         losses, need_time, need_space = _forward_losses(model, batch, loss_config, completed_steps)
@@ -478,6 +492,7 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         raise ValueError("all six training losses must be finite before backward")
     # METHOD 开关二：一致性的梯度是否进画图部分（默认 "pass"：就是 losses["total"].backward()）
     backward_total(losses, parameters, loss_config)
+    unused_moment_gradient(model, moment_calls)
     grad_max_abs = 0.
     for name, parameter in parameters:
         if parameter.grad is None or not torch.isfinite(parameter.grad).all():

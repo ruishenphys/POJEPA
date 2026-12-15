@@ -435,3 +435,111 @@ def test_validation_paths_route_moments_for_the_transformer_arm(one_thread):
         future = comparison.coarse_future(tf, z16, controls, duration, transfer.source, target, inv.config())
         direct = comparison.jepa_distance(coarse, apply_spatial_transfer(target, transfer), config=inv.config()).per_sample
         assert torch.equal(future["future_jepa_distance_grid8"], direct.double())
+
+
+# ---------- Codex SSTR2 P1-1：没有任何矩支路的更新（无一致性、标定预训练、TF 不带多分辨率项）----------
+
+def test_update_without_a_moment_branch_leaves_the_gain_untouched(wide_e, one_thread):
+    """λ_s = 0、多分辨率项关时这一步不调读入，Λ 没有梯度：照常更新（Λ 的梯度记为 0，逐位不动、AdamW 状态照常覆盖），
+    但调过读入却没拿到梯度的仍然报错。"""
+    _, on = _paired()
+    on.train()
+    optimizer = training.make_optimizer(on)
+    batch = inv.make_batch([1., 2., 4., 8.])
+    before = on.moment_gain.detach().clone()
+    other = {n: p.detach().clone() for n, p in on.named_parameters() if n != "moment_reader.gain"}
+    result = training.train_step(on, optimizer, batch, loss_config=inv.config(time_weight=0., space_weight=0.),
+                                 completed_steps=0, condition="no_consistency")
+    assert all(v is None or math.isfinite(float(v)) for v in result.loss_values.values())
+    assert torch.equal(on.moment_gain, before)
+    assert any(not torch.equal(p, other[n]) for n, p in on.named_parameters() if n != "moment_reader.gain")
+    assert set(optimizer.state) == {p for _, p in on.named_parameters()}
+    # 之后带空间项的一步照常到 Λ
+    training.train_step(on, optimizer, batch, loss_config=inv.config(), completed_steps=1, condition="full")
+    assert torch.count_nonzero(on.moment_gain) > 0
+
+
+def test_a_used_read_in_without_gradient_still_refuses(wide_e, one_thread, monkeypatch):
+    _, on = _paired()
+    on.train()
+    optimizer = training.make_optimizer(on)
+    batch = inv.make_batch([1., 2., 4., 8.])
+    real = type(on.moment_reader).forward
+    monkeypatch.setattr(type(on.moment_reader), "forward",
+                        lambda self, m, r, w: real(self, m, r, w).detach())           # 调了读入，梯度却断了
+    with pytest.raises(ValueError, match="moment_reader.gain"):
+        training.train_step(on, optimizer, batch, loss_config=inv.config(), completed_steps=0, condition="full")
+
+
+def test_transformer_update_without_multires_leaves_the_gain_untouched(monkeypatch):
+    monkeypatch.setenv("PO_JEPA_SPACE_STRUCTURE", "dg")
+    torch.manual_seed(1703)
+    tf = TokenTransformer(TransformerSpec(encoder_dim=inv.E, residual=True), coarse_moments="dipole").train()
+    optimizer = comparison.make_optimizer(tf)
+    batch = inv.make_batch([1., 2., 4., 8.])
+    config = inv.config(time_weight=0., space_weight=0.)
+    result = comparison.condition_step("matched_transformer", tf, optimizer, batch, config, 0)
+    assert math.isfinite(float(result.loss_values["jepa"]))
+    assert torch.count_nonzero(tf.moment_gain) == 0
+
+
+def test_moment_arm_summary_pairs_with_the_sdg_root(tmp_path, monkeypatch):
+    """Codex SSTR2 P2-1：带矩臂的任务表把汇总的基线指到同档 --method sdg 的根；用真的汇总器在合成任务上跑出两条跨组配对。"""
+    import json
+    import shlex
+    import sys
+    from test_multires_arm import LADDER_VARIANT, errors, fake_job
+    jobs = load_module(TOOLS/"make_small_validation_jobs.py", "jobs_sstr2_pairs")
+    lines = jobs.job_lines("scale-multires-dg", scales=("1m",), scenes=("double_well",))
+    summary_line = next(l for l in lines if l.startswith("python tools/summarize_v7.py"))
+    score_line = next(l for l in lines if l.startswith(f"python {jobs.SCALE_SCORE_TOOL}"))
+    argv = shlex.split(summary_line)
+    arm_root, base_root = argv[argv.index("--results")+1], argv[argv.index("--baseline-results")+1]
+    assert base_root == jobs.scale_method_root("1m", "sdg") and arm_root == jobs.scale_multires_root("1m", moments=True)
+    assert f"--results {jobs.scale_method_root('1m', 'sdg')} --results {arm_root}" in score_line
+    assert arm_root.removesuffix("-mr1") == base_root                       # summarize_ladder 去掉 -mr1 找同档根
+    plain = next(l for l in jobs.job_lines("scale-multires", scales=("1m",), scenes=("double_well",))
+                 if l.startswith("python tools/summarize_v7.py"))
+    assert f"--baseline-results {jobs.scale_root('1m')} " in plain          # 不带矩的臂不变
+
+    base_variant = dict(LADDER_VARIANT, space_structure="dg")
+    arm_variant = dict(base_variant, multires_jepa="1")
+    fake_job(tmp_path/"base", "po_jepa_full", errors(.5, .6, .3), variant=base_variant)
+    for c, e in (("matched_transformer", errors(.62, .7, .4)), ("po_jepa_no_consistency", errors(.56, .65, .35))):
+        fake_job(tmp_path/"arm", c, e, variant=arm_variant, registration="new")
+    summary = load_module(TOOLS/"summarize_v7.py", "summarize_v7_sstr2_pairs")
+    out = tmp_path/"summary"
+    monkeypatch.setattr(sys, "argv", ["summarize_v7.py", "--results", str(tmp_path/"arm"), "--baseline-results",
+                                      str(tmp_path/"base"), "--output", str(out)])
+    summary.main()
+    s = json.loads((out/"summary.json").read_text())
+    across = {r["comparison"] for r in s["multires_arm"]["across_seeds"]}
+    assert {"po_jepa_full − matched_transformer~mr1", "po_jepa_full − po_jepa_no_consistency~mr1"} <= across
+    assert all("~sdg" in c["dataset"] for c in s["multires_arm"]["comparisons"])
+    assert not any("找不到同档阶梯" in p["problem"] for p in s["problems"])
+
+
+def test_probe_gate_needs_trajectory_groups(tmp_path, monkeypatch):
+    """Codex SSTR2 P2-2：不给 --groups 时只出诊断数，gate_b_pass 为 null；给了就按整条轨迹切，三段轨迹不相交。"""
+    import json
+    import sys
+    import numpy as np
+    tool = load_module(TOOLS/"dg_position_probe.py", "dg_position_probe_groups")
+    groups = np.repeat(np.arange(11), 5)
+    parts = tool.splits(len(groups), groups)
+    ids = [set(groups[p].tolist()) for p in parts]
+    assert not (ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2]) and sum(map(len, parts)) == len(groups)
+    framewise = tool.splits(len(groups), None)
+    assert set(groups[framewise[0]].tolist()) & set(groups[framewise[1]].tolist())     # 逐帧切会把一条轨迹切开
+    rng = np.random.default_rng(0)
+    np.save(tmp_path/"f.npy", rng.normal(size=(len(groups), 16, 16, 6)).astype(np.float32))
+    np.save(tmp_path/"s.npy", rng.normal(size=(len(groups), 2)))
+    np.save(tmp_path/"g.npy", groups)
+    base = ["dg_position_probe.py", "--features", str(tmp_path/"f.npy"), "--states", str(tmp_path/"s.npy"),
+            "--position-columns", "0,1", "--dims", "3", "--iterations", "1"]
+    for extra, name in (([], "a.json"), (["--groups", str(tmp_path/"g.npy")], "b.json")):
+        monkeypatch.setattr(sys, "argv", base+extra+["--out", str(tmp_path/name)])
+        tool.main()
+    a, b = (json.loads((tmp_path/n).read_text()) for n in ("a.json", "b.json"))
+    assert a["gate_b_pass"] is None and a["grouped_split"] is False
+    assert isinstance(b["gate_b_pass"], bool) and b["grouped_split"] is True
