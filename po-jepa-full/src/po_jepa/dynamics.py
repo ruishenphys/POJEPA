@@ -761,6 +761,14 @@ class ModalDynamics(nn.Module):
             raise ValueError("the context carries the scene schedule, terms and fed eigenvalues exactly when scene_modulation is 'on'")
         if scene_on:
             terms = context.scene_terms
+            # CTX1-fix1（Codex P3-6）：调制量和喂给 A 的特征值同精度、同设备、有限（inf 也过得了 ≥ 0 的检查）；起点时间 CPU float64 有限
+            for name in ("g", "action_gain", "b_scale"):
+                _validate_model_tensor(getattr(terms, name), self.condition_trunk[0], f"scene {name}")
+            _validate_model_tensor(context.condition_eigenvalues, self.condition_trunk[0], "condition_eigenvalues")
+            origin = context.scene.time_origin
+            if (not isinstance(origin, Tensor) or origin.dtype != torch.float64 or origin.device.type != "cpu"
+                    or not bool(torch.isfinite(origin).all())):
+                raise ValueError("the scene time origin must be a finite CPU float64 tensor")
             if (terms.g.shape != (batch, d) or terms.action_gain.shape != (batch,) or terms.b_scale.shape != (batch,)
                     or context.scene.time_origin.shape != (batch,) or context.condition_eigenvalues.shape != (batch, modes)):
                 raise ValueError("scene terms/schedule must match the context batch")

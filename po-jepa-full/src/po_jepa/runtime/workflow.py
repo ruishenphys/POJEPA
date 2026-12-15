@@ -59,7 +59,7 @@ def _preflight(features,output,device):
     """核设备/缓存、五Phi三损失梯度、100正常更新与400窗验证成本。"""
     output.mkdir(parents=True,exist_ok=False)
     hardware=checks.device_metadata(device,output)
-    assets=data.approved_cache_metadata(features);config=checks.load_protocol()
+    assets=data.cache_identity(features);config=checks.load_protocol()   # CTX1-fix1：混合数据下逐个数据集核
     model,loss=comparison.build_condition('po_jepa_full',device)
     optimizer=comparison.make_optimizer(model)
     queries=[data.WindowQuery(i,5,d) for i,d in enumerate((1.,2.,4.,8.))]

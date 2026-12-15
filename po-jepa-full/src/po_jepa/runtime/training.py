@@ -703,6 +703,12 @@ def _model_config(model: POJEPA) -> dict:
     # LF：同理，默认的 "off"（现结构）不进快照；"on"/"drive" 写进去，两种检查点不会互相读错（参数形状也不同）
     if dynamics.get("lifted_flow") == "off":
         del dynamics["lifted_flow"]
+    # CTX：同理，默认的 "off" 不进快照（以前的检查点 model_config 逐键不变）；打开时连同完整的场景规格（帧数 K、时间开关、
+    # ξ 维数、编码器宽度）写进 projection.scene——ctx4 和 ctx8 的参数形状相同，只靠这个键才不会互相读错
+    if dynamics.get("scene_modulation") == "off":
+        del dynamics["scene_modulation"]
+    if getattr(model, "scene_spec", None) is not None:
+        snapshot["scene"] = dict(model.scene_spec)
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS

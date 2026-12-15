@@ -37,11 +37,29 @@ def consumer_sources() -> dict:
                    ("training.py", "cache.py", "data.py", "checks.py"))
     return cache._source_hashes(names)
 
+def cache_identity(root: Path, *, splits=("train", "validation", "test")) -> dict:
+    """任务预检记的缓存身份：没开混合数据时就是 approved_cache_metadata(root)（和以前逐项相同）；混合数据下逐个数据集在
+    scoped 里核 <root>/<tag>，记 dict(mixture=名字, components={tag: 那个数据集的核验结果})（CTX1-fix1，Codex P1-2）。"""
+    mixture = datasets.mixture()
+    if mixture is None:
+        return approved_cache_metadata(root, splits=splits)
+    components = {}
+    for spec in mixture.components:
+        with datasets.scoped(spec):
+            components[spec.tag] = approved_cache_metadata(features_root(root, spec), splits=splits)
+    return dict(mixture=mixture.name, components=components)
+
+
 def approved_cache_metadata(root: Path, *, splits=("train", "validation", "test")) -> dict:
     """核已封存的整套冻结缓存摘要，不重新编码或复跑数值门槛。
 
     v7：splits 是这次要用到的划分；只编码了测试段的“变体测试集”（encode_v7.py --splits test）只能用于评测。
+    CTX1-fix1（Codex P1-2）：混合数据下只在 datasets.scoped(数据集) 里对 <root>/<tag> 用；在外面用（把混合数据的根目录
+    当成一个数据集的缓存）直接拒绝，整套混合数据的核验用 cache_identity。
     """
+    if datasets.mixture() is not None and not datasets.in_scope():
+        raise ValueError("mixed data: a single cache check needs datasets.scoped(<dataset>) on <root>/<tag>; "
+                         "check the whole mixture with data.cache_identity")
     if not datasets.active().is_v6_default:
         return _v7_cache_metadata(Path(root), splits)
     record_path = ROOT/"reference/cache_asset.json"

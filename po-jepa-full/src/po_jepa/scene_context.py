@@ -251,6 +251,23 @@ class SceneSchedule:
     time_origin: Tensor
     module: SceneModulation
 
+    def __post_init__(self):
+        """CTX1-fix1（Codex P3-6）：构造时就核——模块是 SceneModulation；起点时间是有限、无梯度的 CPU float64 [B]；ξ 恰在
+        模块读 ξ（scene_dim > 0）时给出，是模块设备上的有限 float32 [B,scene_dim]（可带梯度）。"""
+        if not isinstance(self.module, SceneModulation):
+            raise TypeError("the scene schedule needs this model's SceneModulation")
+        origin = self.time_origin
+        if (not isinstance(origin, Tensor) or origin.ndim != 1 or origin.shape[0] < 1 or origin.dtype != torch.float64
+                or origin.device.type != "cpu" or origin.requires_grad or not bool(torch.isfinite(origin).all())):
+            raise ValueError("the scene time origin must be a finite CPU float64 [B] without gradients")
+        if (self.scene is None) != (self.module.scene_dim == 0):
+            raise ValueError("xi is given exactly when the scene modulation reads it (scene_dim > 0)")
+        if self.scene is not None:
+            xi = self.scene
+            if (not isinstance(xi, Tensor) or xi.dtype != torch.float32 or xi.shape != (origin.shape[0], self.module.scene_dim)
+                    or xi.device != self.module.condition.weight.device or not bool(torch.isfinite(xi).all())):
+                raise ValueError("xi must be a finite float32 [B, scene_dim] on the modulation's device")
+
     def terms(self, local_time: Tensor | None, index: Tensor | None = None) -> SceneTerms:
         """local_time：子步起点（从这一段起点算的周期，CPU float64 [B']），index：这些样本在上下文 batch 里的下标（CPU int64）；
         时间关时两者都不给。"""

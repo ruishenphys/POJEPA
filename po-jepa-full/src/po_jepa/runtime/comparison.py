@@ -190,6 +190,13 @@ FALSE_DAMPING_READOUT = dict(
               "wave~speed=0.22,tubelet=pair-500", "pendulum~tubelet=pair-500"])
 
 
+# CTX1-fix1（Codex 附注）：场景上下文两臂的初值不对称，训练前写明。PO 的 ξ 进 g 的列和增益输出层零初始化，初值时 ξ 不起作用
+# （s_G = s_B = 1，只有 B 网络上限乘 1/√2 的差别）；TF 的 ξ 嵌入（无偏置线性层）按 PyTorch 默认初始化，初值时就加在 token 上。
+# 显式时间输入两边都是非零初始化（PO 的时间列 Xavier，TF 的时间嵌入默认初始化）。
+SCENE_INIT_NOTE = ("PO: xi columns of W_g and the gain output layer start at zero (xi inactive at init, s_G = s_B = 1; B caps x 1/sqrt 2); "
+                   "TF: the bias-free xi embedding uses the default PyTorch init (xi active at init). Time input: nonzero init in both.")
+
+
 def preregister():
     """只构造CPU模型计数并生成共用查询，不编码、训练或评价；返回登记/序列/末状态。"""
     matching = choose_architecture()
@@ -213,6 +220,8 @@ def preregister():
         if check.v7_variant().get("expansion_budget_rule") == "sim":   # CTX：L 的仿真器规则、算出的 L 和各数据集的表（关时没有这个键）
             extra["expansion_budget_rule"] = dict(rule="L = max(floor, margin x max simulator rate over the training datasets)",
                                                   **check.simulator_expansion_budget())
+        if check.scene_on():   # CTX1-fix1（Codex 附注）：两臂的初值不对称写进预登记（关时没有这个键）
+            extra["scene_context"] = dict(spec=check.scene_spec(), init_note=SCENE_INIT_NOTE)
         if datasets.mixture() is not None:   # CTX：混合数据的名字、各数据集和清单文件摘要进预登记（没开时没有这个键）
             mix = datasets.mixture()
             extra["mixture"] = dict(name=mix.name, tag=mix.tag, datasets=[c.tag for c in mix.components],
@@ -425,6 +434,7 @@ def save_checkpoint(condition, path, model, optimizer, config, completed, sampli
     payload = dict(schema="F05_transformer_checkpoint_v1", config=asdict(model.spec),
         model_state=training._cpu_tree(dict(model.state_dict())), optimizer_state=training._cpu_tree(optimizer.state_dict()),
         optimizer_param_names=[n for n,_ in parameters], provenance=provenance,
+        **({} if getattr(model, "scene_spec", None) is None else dict(scene=dict(model.scene_spec))),   # CTX：关时不写（以前的检查点键不变）
         completed_steps=completed, sampling_state=training._sampling(sampling), model_training=model.training,
         loss_config=training._loss_config(config, "no_consistency"), runtime=training._runtime(parameters[0][1].device),
         rng_state=training._rng_state(parameters[0][1].device))
@@ -450,6 +460,7 @@ def load_transformer_checkpoint(path, expected_sha, model, optimizer, expected_p
     parameters = _tf_optimizer(model, optimizer)
     device = parameters[0][1].device
     if (payload["schema"] != "F05_transformer_checkpoint_v1" or payload["config"] != asdict(model.spec)
+        or payload.get("scene") != getattr(model, "scene_spec", None)   # CTX：场景规格（帧数、时间开关）不同的检查点互相读不进来
         or not training._same_native(payload["provenance"], _provenance(expected_provenance))
         or payload["optimizer_param_names"] != [n for n,_ in parameters]
         or payload["runtime"] != training._runtime(device) or type(payload["model_training"]) is not bool):
@@ -708,6 +719,13 @@ class _Convergence:
 def _spectral_norm(weight) -> float:
     return torch.linalg.matrix_norm(weight.detach().to(device="cpu", dtype=torch.float64), 2).item()
 
+def _keep_scene(raw):
+    """CTX1-fix1：返回把 raw 上的场景观测（scene_context.SceneObservation，上下文帧、起点时刻）重新挂到扰动后输入上的函数；
+    raw 不带观测（CTX 关）时原样返回。稳定性观测里的扰动输入都是新张量，不挂就被场景上下文拒绝。"""
+    from po_jepa.scene_context import attach, observation
+    value = observation(raw)
+    return (lambda point: point) if value is None else (lambda point: attach(point, value))
+
 def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_ITERATIONS, details=None):
     """稳定性观测（BE）：逐样本量一次完整 Phi_tau 在指定有限步长 h 下的最大中心差商
     max_i |Phi(Z + h d_i) - Phi(Z - h d_i)| / (2h)（|d_i| = 1，整个场的 2-范数）。
@@ -728,8 +746,9 @@ def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_
     direction = unit(direction)
     step = STABILITY_RELATIVE_STEP*torch.maximum(norm(raw-raw.mean(dim=(1, 2), keepdim=True)), 1e-3*norm(raw)).clamp_min(1e-6)
     best = torch.zeros(raw.shape[0], dtype=torch.float64)
+    keep = _keep_scene(raw)
     for index in range(iterations):
-        plus, minus = raw+step*direction, raw-step*direction
+        plus, minus = keep(raw+step*direction), keep(raw-step*direction)
         if (plus == minus).flatten(1).all(dim=1).any():
             raise ValueError("power-iteration perturbation is below float32 resolution")
         with torch.no_grad():
@@ -742,7 +761,7 @@ def power_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_FD_
             break
         with torch.enable_grad():
             point = raw.detach().clone().requires_grad_(True)
-            pulled, = torch.autograd.grad(model(point, controls, duration, grid), point, grad_outputs=unit(difference).detach())
+            pulled, = torch.autograd.grad(model(keep(point), controls, duration, grid), point, grad_outputs=unit(difference).detach())
         pulled = pulled.detach()
         direction = torch.where(norm(pulled) > 0, unit(pulled), unit(difference))
     if details is not None:
@@ -759,7 +778,8 @@ def jacobian_gain(model, raw, controls, duration, grid, *, iterations=STABILITY_
     真值）；power_gain 是有限步长的差商，和这个数谁大谁小没有保证。都不是上界、不是证书。
     只读：不动参数和 .grad（只对输入求导），初始方向用独立的 CPU 生成器（不动全局随机数）。
     iterations 是步数上限；details（dict）给出时写进步数、乘积次数、是否收敛、残差和前三个 Ritz 值。"""
-    function = lambda point: model(point, controls, duration, grid)
+    keep = _keep_scene(raw)
+    function = lambda point: model(keep(point), controls, duration, grid)
     return _jacobian_lanczos(function, raw, iterations, details)[0]
 
 def _jacobian_lanczos(function, base, iterations, details=None):
@@ -969,6 +989,8 @@ def latent_flow(model, raw, controls, duration, grid):
     query = model.prepare_query(raw, grid)
     spectrum, dynamics = query.spectrum, model.dynamics
     complement = query.initial_coefficients.shape[1] > spectrum.basis.shape[2]
+    # CTX1-fix1（Codex P2-5）：场景上下文开着时用主预测同一份调制日程（ξ 从 raw 推断一次、和图谱一样固定），关时不传、调用和以前相同
+    scene = {} if getattr(query.dynamics, "scene", None) is None else dict(scene=query.dynamics.scene)
     def flow(x):
         from po_jepa.spectral import modal_analysis, modal_synthesis
         initial = modal_analysis(x, spectrum.basis, model.dynamic_dim)
@@ -976,9 +998,9 @@ def latent_flow(model, raw, controls, duration, grid):
             initial = torch.cat((initial, x-modal_synthesis(initial, spectrum.basis, model.dynamic_dim)), dim=1)
             # METHOD 开关四：和主预测同一个 λ_{K+1}（开关关着时 None，调用和以前相同）
             context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, spectrum.complement_eigenvalue,
-                                               model.cutoff_eigenvalue(spectrum))
+                                               model.cutoff_eigenvalue(spectrum), **scene)
         else:
-            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords)
+            context = dynamics.prepare_context(x, spectrum.eigenvalues, spectrum.basis, grid.coords, **scene)
         final = dynamics.integrate_segments(initial, controls, context, duration=duration, config=model.integrator).final
         return model.synthesize(final, query)
     return flow, query.projected.detach()
@@ -1074,7 +1096,9 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                           beta=None if weights.beta is None else weights.beta.item(),
                           maps=list(bounded_map_names(model.dynamics.config.dynamic_dim, model.dynamics.lifted_mode))+(list(BOUNDED_CONTENT_MAPS) if weights.query is not None else []),
                           sigma=weights.sigma.tolist(), cap=weights.cap.tolist())
-            inactive = {"dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
+            # CTX1-fix1（Codex P2-5）：场景上下文开着时 g 入口读 W_g[ξ, φ(t)]，这些列是活的，不计入不起作用的参数
+            inactive = {} if config.scene_modulation == "on" else {
+                "dynamics.condition_trunk.0.weight[:, 1:]": dynamics.condition_trunk[0].weight[:, 1:].numel()}
             if config.bounded_expansion == "position":
                 inactive.update({"dynamics.token_q.weight": dynamics.token_q.weight.numel(),
                                  "dynamics.token_k.weight": dynamics.token_k.weight.numel()})
@@ -1135,6 +1159,8 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 paint, erase = model.painter.gates(duration.detach().cpu().double())
                 record.update(painter_paint_gate=paint.double().cpu().tolist(), painter_erase_gate=erase.double().cpu().tolist())
     flat = lambda value: value.flatten(1).norm(dim=1)
+    # CTX1-fix1：扰动后的原始输入重新挂上同一份场景观测（上下文帧、起点时刻）；完整映射里 ξ 随扰动后的起点帧重新推断
+    moved = _keep_scene(raw)
     def resolvable(base, perturbation, what):
         """BE-fix1（Codex BEcode1 P2）：扰动范数为 0 或在 float32 里分辨不出来时不量（报错进 *_error），不把 0/0 = NaN 记下来。"""
         if not bool((flat(perturbation) > 0).all()) or bool(((base+perturbation) == base).flatten(1).all(dim=1).any()):
@@ -1149,8 +1175,8 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
             step = BE_FD_RELATIVE_STEP*flat(x)[:, None, None]
             delta = functional.linear(v*step, w_out)
             resolvable(raw, delta, "latent finite difference")
-            plus = model.project_in(model(raw+delta, controls, duration, grid))
-            minus = model.project_in(model(raw-delta, controls, duration, grid))
+            plus = model.project_in(model(moved(raw+delta), controls, duration, grid))
+            minus = model.project_in(model(moved(raw-delta), controls, duration, grid))
             record["latent_fd_gain"] = (flat(plus-minus)/(2*flat(v*step))).double().cpu().tolist()
     def finite_differences():
         with torch.no_grad():
@@ -1167,7 +1193,7 @@ def bounded_expansion_snapshot(model, raw, controls, duration, grid) -> dict:
                 d = r-(r@u)@u.T
                 d = d*(BE_FD_RELATIVE_STEP*flat(raw)/flat(d).clamp_min(1e-30))[:, None, None]
                 resolvable(raw, d, "graph-only response")
-                change = model(raw+d, controls, duration, grid)-base
+                change = model(moved(raw+d), controls, duration, grid)-base
                 if painter is None:
                     response = change-d
                 else:   # PAINT：读入行空间里的分量只能来自图谱；Π 方向超出 (1 − ρ_e)d 的部分记给画图部分
@@ -1316,6 +1342,9 @@ def lifted_flow_snapshot(model, features, device):
             record.update(max_defect=worst, motion=motion.tolist(), input_norm=size.tolist(),
                           passed=bool(math.isfinite(worst) and worst <= LIFTED_FLOW_TOLERANCE))
             try:   # 诊断量：不参与判定，出错只记下来
+                if getattr(model, "scene_modulation", None) is not None:
+                    # CTX1-fix1：重新锚定要预测帧之前 K 帧的真实上下文，这里没有；不量，明确记下原因
+                    raise ValueError("re-anchoring needs the real context before the predicted frame (scene context on); not measured")
                 reanchor = ratios(model(first.detach().clone(), pair.second, half, grid))
                 record["reanchor"] = dict(defect=reanchor[0], defect_over_motion=reanchor[1])
             except Exception as error:

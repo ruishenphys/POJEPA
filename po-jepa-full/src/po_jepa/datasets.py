@@ -254,14 +254,24 @@ def _set_mixture_for_tests(value: Mixture | None) -> Mixture | None:
 def scoped(spec: DatasetSpec):
     """CTX 混合数据：在这个 with 块里 active() 是 spec（读这个数据集的窗口、划分、控制随机流），退出时换回原值（异常也换回）。
     只在混合数据打开时用；spec 必须是混合数据里的一个。"""
-    global _ACTIVE
+    global _ACTIVE, _SCOPE_DEPTH
     if _MIXTURE is None or spec not in _MIXTURE.components:
         raise ValueError("scoped() is only for the datasets of the active mixture")
     old, _ACTIVE = _ACTIVE, spec
+    _SCOPE_DEPTH += 1
     try:
         yield spec
     finally:
         _ACTIVE = old
+        _SCOPE_DEPTH -= 1
+
+
+_SCOPE_DEPTH = 0
+
+
+def in_scope() -> bool:
+    """CTX1-fix1：当前在 scoped() 块里（混合数据下按某一个数据集读缓存）。"""
+    return _SCOPE_DEPTH > 0
 
 
 START_TICKS = (0, 5, 10, 15, 20)

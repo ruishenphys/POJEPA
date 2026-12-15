@@ -23,14 +23,17 @@ def _light_preflight(features, output, device):
     """每个任务都做的轻量检查：GPU 型号/整卡、缓存完整性与系统/条数。完整的梯度与成本检查用 run.py check 单独做一次。"""
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
-    assets = data.approved_cache_metadata(features)
+    assets = data.cache_identity(features)   # CTX1-fix1：混合数据下逐个数据集核 <root>/<tag>
     return dict(hardware=hardware, cache_identity=assets)
 
 
 def with_variant(job: dict) -> dict:
     """S28b：非默认变体（多段切分、零初始化）记进 job.json 的 variant 键，汇总按它分组；默认变体的 job.json 逐键不变。"""
     variant = checks.v7_variant()
-    return job if variant == checks.V7_VARIANT_DEFAULT else dict(job, variant=variant)
+    job = job if variant == checks.V7_VARIANT_DEFAULT else dict(job, variant=variant)
+    # CTX1-fix1（Codex P2-4）：混合数据的名字记进 mixture 键（dataset 仍是锚数据集），plan_v7._job_env 读回 PO_JEPA_MIXTURE；关时没有这个键
+    mixture = data.datasets.mixture()
+    return job if mixture is None else dict(job, mixture=mixture.name)
 
 
 def _model_hash(model) -> str:
@@ -201,6 +204,9 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
     from po_jepa import variants
     if condition not in JOB_CONDITIONS:
         raise ValueError(f"--condition 必须是 {JOB_CONDITIONS} 之一")
+    if data.datasets.mixture() is not None:
+        # CTX1-fix1：混合数据的训练集里已经有各调节项变体，分布外评测还没定义（换数据集会和混合数据的锚数据集冲突）
+        raise ValueError("transfer evaluation is not defined for the mixed data (PO_JEPA_MIXTURE); the knob variants are in the training mixture")
     base = data.datasets.active()
     # 测试调节项叠加在训练数据集的调节项上（同名的以测试为准），例如训练 landscape~shape=multi_well、测试 depth=2
     merged = dict(item.split("=", 1) for item in base.variant.split(",") if item)
@@ -249,7 +255,7 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
 def _light_preflight_test(features, output, device):
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
-    return dict(hardware=hardware, cache_identity=data.approved_cache_metadata(features, splits=("test",)))
+    return dict(hardware=hardware, cache_identity=data.cache_identity(features, splits=("test",)))
 
 
 # v7.1（Jerry 2026-11-10）：早停后各条件训练步数不同，另做“同步数对照”作补充：
