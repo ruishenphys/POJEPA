@@ -1,0 +1,187 @@
+"""TT1: calibration and physics checks of the MuJoCo tabletop sandbox (po_jepa.tabletop).
+
+  python tools/tabletop_calibrate.py restitution [--write]   # dampratio -> measured restitution table
+  python tools/tabletop_calibrate.py checks [--out FILE]     # analytic physics checks, JSON report
+
+restitution: a sphere (r = 0.04 m, m = 0.2 kg) falls onto the table with normal impact speed V_IMPACT; e = (upward
+speed at separation) / (downward speed at first contact), both read from the vertical velocity of the free joint.
+With --write the table is written between the <restitution-table> markers of src/po_jepa/tabletop.py.
+checks: see physics_checks(); each entry has the simulated value, the analytic value and the relative error.
+"""
+import argparse
+import json
+import math
+import pathlib
+import re
+import sys
+
+import numpy as np
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"src"))
+from po_jepa import tabletop as tt  # noqa: E402
+
+V_IMPACT = 1.
+DAMPRATIOS = (.02, .04, .06, .08, .1, .125, .15, .175, .2, .25, .3, .35, .4, .45, .5)
+FAR = (.42, .42)                     # pusher parked in a corner, away from the test objects
+
+
+def obj(shape="sphere", size=(.04,), mass=.2, mu=.3, roll=.001, e=.5, pos=(0., 0., .04), vel=(0., 0.), yaw=0.):
+    return tt.Obj(shape, tuple(size), mass, mu, roll, e, tuple(pos), yaw, tuple(vel))
+
+
+def env_of(*objects, switches=(), **kw):
+    return tt.Env("custom", tuple(switches), tuple(objects), FAR, **kw)
+
+
+def measure_restitution(dampratio: float, v_impact: float = V_IMPACT, radius: float = .04) -> float:
+    """drop test with the pair's dampratio forced to `dampratio` (restitution field bypassed)."""
+    import mujoco
+    env = env_of(obj(size=(radius,), pos=(0., 0., radius+.002)))
+    scene = tt.Scene(env)
+    m = scene.model
+    pid = [k for k in range(m.npair) if m.pair_geom2[k] == mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "obj0")
+           and m.pair_geom1[k] == mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "table")][0]
+    m.pair_solref[pid] = tt.solref(dampratio)
+    d = scene.data()
+    d.qpos[scene.pusher_q] = FAR
+    q, v = scene.qadr[0], scene.vadr[0]
+    d.qpos[q+2] = radius+.002
+    d.qvel[v+2] = -v_impact
+    m.opt.gravity[:] = 0.                       # pure normal impact, no gravity during the collision
+    vin = None
+    for _ in range(2000):
+        mujoco.mj_step(m, d)
+        if d.ncon and vin is None:
+            vin = v_impact
+        if vin is not None and d.ncon == 0:
+            return float(d.qvel[v+2]/vin)
+    raise RuntimeError("sphere did not separate")
+
+
+def restitution_table():
+    return [(z, round(measure_restitution(z), 6)) for z in DAMPRATIOS]
+
+
+def write_table(rows):
+    path = ROOT/"src/po_jepa/tabletop.py"
+    text = path.read_text(encoding="utf-8")
+    body = "RESTITUTION_TABLE = (\n"+"".join(f"    ({z!r}, {e!r}),\n" for z, e in rows)+")\n"
+    new, k = re.subn(r"(# <restitution-table:begin>\n).*?(# <restitution-table:end>)", lambda mt: mt.group(1)+body+mt.group(2),
+                     text, flags=re.S)
+    if k != 1:
+        raise RuntimeError("restitution markers not found")
+    path.write_text(new, encoding="utf-8")
+
+
+def _run(scene, d, seconds, ctrl=(0., 0.)):
+    import mujoco
+    out = []
+    for _ in range(int(round(seconds/tt.DT))):
+        d.ctrl[:] = ctrl
+        mujoco.mj_step(scene.model, d)
+        out.append((d.time, d.qpos.copy(), d.qvel.copy()))
+    return out
+
+
+def _settled(env):
+    scene = tt.Scene(env)
+    d = scene.data()
+    scene.set_state(d, tt.initial_state(scene))
+    return scene, d
+
+
+def physics_checks() -> dict:
+    g = tt.GRAVITY
+    out = {}
+    # 1 sliding box decelerates at mu g (stopping distance v0^2 / (2 mu g))
+    mu, v0 = .3, .8
+    env = env_of(obj("box", (.04, .04, .04), mu=mu, pos=(-.2, 0., .04), vel=(v0, 0.)))
+    scene, d = _settled(env)
+    x0 = d.qpos[scene.qadr[0]]
+    _run(scene, d, 1.)
+    out["slide_stop_distance"] = (float(d.qpos[scene.qadr[0]]-x0), v0**2/(2*mu*g))
+    # 2 box on an incline steeper than its friction angle: a = g (sin a - mu cos a)
+    mu, alpha = .05, math.radians(5.)
+    env = env_of(obj("box", (.04, .04, .04), mu=mu, pos=(0., 0., .04)), switches=("tilt",), tilt=alpha, tilt_azimuth=0.)
+    scene, d = _settled(env)
+    tr = _run(scene, d, .5)
+    vx = np.array([s[2][scene.vadr[0]] for s in tr]); t = np.array([s[0] for s in tr])
+    a = np.polyfit(t[50:], vx[50:], 1)[0]
+    out["incline_acceleration"] = (float(a), g*(math.sin(alpha)-mu*math.cos(alpha)))
+    # 3 box on an incline flatter than its friction angle stays (creep over 8 s, metres; analytic 0)
+    env = env_of(obj("box", (.04, .04, .04), mu=.1, pos=(0., 0., .04)), switches=("tilt",), tilt=math.radians(5.))
+    scene, d = _settled(env)
+    p0 = d.qpos[scene.qadr[0]:scene.qadr[0]+2].copy()
+    _run(scene, d, 8.)
+    out["incline_static_creep_m"] = (float(np.linalg.norm(d.qpos[scene.qadr[0]:scene.qadr[0]+2]-p0)), 0.)
+    # 4 rolling sphere: a = rho g / (r (1 + 2/5)) once rolling without slip
+    rho, r, v0 = .002, .04, .6
+    env = env_of(obj("sphere", (r,), roll=rho, pos=(-.3, 0., r), vel=(v0, 0.)))
+    scene, d = _settled(env)
+    tr = _run(scene, d, 1.)
+    vx = np.array([s[2][scene.vadr[0]] for s in tr]); t = np.array([s[0] for s in tr])
+    sl = slice(200, 450)
+    out["rolling_deceleration"] = (float(-np.polyfit(t[sl], vx[sl], 1)[0]), rho*g/(r*1.4))
+    # 5 head-on collision of two spheres on a frictionless table: momentum conserved, e = sqrt(e1 e2)
+    m1, m2, e1, e2 = .2, .4, .6, .4
+    env = env_of(obj(mass=m1, mu=0., roll=0., e=e1, pos=(-.15, 0., .04), vel=(.6, 0.)),
+                 obj(mass=m2, mu=0., roll=0., e=e2, pos=(.05, 0., .04)))
+    scene, d = _settled(env)
+    p_before = m1*d.qvel[scene.vadr[0]]+m2*d.qvel[scene.vadr[1]]
+    _run(scene, d, .8)
+    v1, v2 = d.qvel[scene.vadr[0]], d.qvel[scene.vadr[1]]
+    out["collision_momentum"] = (float(m1*v1+m2*v2), float(p_before))
+    out["collision_restitution"] = (float((v2-v1)/.6), math.sqrt(e1*e2))
+    # 6 spring between two spheres on a frictionless table: relative oscillation omega = sqrt(k / mu_red)
+    k, m1, m2 = 6., .2, .3
+    env = env_of(obj(mass=m1, mu=0., roll=0., pos=(-.1, 0., .04), vel=(-.15, 0.)),
+                 obj(mass=m2, mu=0., roll=0., pos=(.1, 0., .04), vel=(.1, 0.)),
+                 switches=("spring",), spring_k=k, spring_rest=.2)
+    scene, d = _settled(env)
+    tr = _run(scene, d, 4.)
+    sep = np.array([s[1][scene.qadr[1]]-s[1][scene.qadr[0]] for s in tr])-.2
+    t = np.array([s[0] for s in tr])
+    zc = t[1:][(sep[:-1] < 0) & (sep[1:] >= 0)]
+    out["spring_period"] = (float(np.mean(np.diff(zc))), 2*math.pi/math.sqrt(k/(m1*m2/(m1+m2))))
+    # 7 free pusher tracks the commanded velocity
+    env = env_of(obj(pos=(.3, -.3, .04)))
+    scene = tt.Scene(env); d = scene.data()
+    d.qpos[scene.pusher_q] = (-.3, 0.)
+    _run(scene, d, .25, ctrl=(.4, 0.))
+    out["pusher_velocity"] = (float(d.qvel[scene.pusher_v[0]]), .4)
+    # 8 drop restitution of a sampled value through dampratio_for (calibration round trip)
+    e = .55
+    out["restitution_round_trip"] = (measure_restitution(tt.dampratio_for(e)), e)
+    report = {}
+    for name, (sim, ref) in out.items():
+        report[name] = dict(simulated=sim, analytic=ref, rel_error=abs(sim-ref)/abs(ref) if ref else abs(sim))
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("restitution"); a.add_argument("--write", action="store_true")
+    b = sub.add_parser("checks"); b.add_argument("--out")
+    args = ap.parse_args()
+    if args.cmd == "restitution":
+        rows = restitution_table()
+        for z, e in rows:
+            print(f"dampratio {z:.2f}  e_measured {e:.4f}  e_linear {math.exp(-math.pi*z/math.sqrt(1-z*z)):.4f}")
+        for z in (.1, .2, .3):
+            print(f"dampratio {z}: e at impact .3/.6/1/1.5/2 m/s =",
+                  " ".join(f"{measure_restitution(z, v):.3f}" for v in (.3, .6, 1., 1.5, 2.)))
+        if args.write:
+            write_table(rows)
+            print("written to src/po_jepa/tabletop.py")
+    else:
+        rep = physics_checks()
+        text = json.dumps(rep, indent=1)
+        print(text)
+        if args.out:
+            pathlib.Path(args.out).write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
