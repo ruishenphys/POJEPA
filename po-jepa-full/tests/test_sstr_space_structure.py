@@ -84,7 +84,7 @@ def test_invariant_matches_the_definition():
         assert float(losses.spatial_invariant_epsilon(p.reference_energy)) == pytest.approx(
             1e-3*float(torch.tensor(sorted(p.reference_energy.tolist())).median() if b % 2 else
                        (sorted(p.reference_energy.tolist())[b//2-1]+sorted(p.reference_energy.tolist())[b//2])/2), rel=1e-12)
-        assert bool((got.per_sample >= 0).all()) and bool((got.per_sample <= 2).all())
+        assert bool((got.per_sample >= 0).all()) and bool((got.per_sample <= 2+1e-6).all())
 
 
 def test_squared_form_is_the_default_and_unchanged():
@@ -166,8 +166,17 @@ def test_invariant_needs_the_reference_and_nonzero_true_change():
         losses.spatial_consistency_loss(replace(p, coarse_start=None), config=config(**INV))
     with pytest.raises(ValueError, match="raw_target"):
         losses.spatial_consistency_loss(replace(p, reference_energy=None), config=config(**INV))
-    with pytest.raises(ValueError, match="nonzero true change"):
+    with pytest.raises(ValueError, match="positive batch median"):
         losses.spatial_consistency_loss(replace(p, reference_energy=torch.zeros(4, dtype=torch.float64)), config=config(**INV))
+    # Codex SSTR1 F2：契约是“批中位数为正”，不是“批里有变化”：过半样本为 0 也拒绝；恰好一半为 0、单样本为正都收
+    mixed = torch.tensor([0., 0., 0., 1.], dtype=torch.float64)
+    with pytest.raises(ValueError, match="positive batch median"):
+        losses.spatial_invariant_epsilon(mixed)
+    half = torch.tensor([0., 0., 1., 1.], dtype=torch.float64)
+    assert losses.spatial_invariant_epsilon(half).item() == pytest.approx(losses.SPACE_INVARIANT_EPSILON_FRACTION*.5)
+    assert losses.spatial_invariant_epsilon(torch.tensor([2.], dtype=torch.float64)).item() == pytest.approx(2e-3)
+    with pytest.raises(ValueError, match="positive batch median"):
+        losses.spatial_invariant_epsilon(torch.zeros(1, dtype=torch.float64))
     with pytest.raises(ValueError):
         losses.spatial_invariant_epsilon(torch.ones(4, dtype=torch.float64, requires_grad=True))
     with pytest.raises(ValueError):

@@ -314,6 +314,7 @@ class MomentReadIn(nn.Module):
     def __init__(self, width: int) -> None:
         super().__init__()
         self.gain = nn.Parameter(torch.zeros(2, width, width, device="cpu", dtype=torch.float32))
+        self.grad_calls = 0     # 开着梯度时调用的次数（不是状态）：训练步据此区分“这步没有矩支路”和“调了却断了梯度”（Codex SSTR2 P1-1）
 
     def forward(self, moments: Tensor, reference: Tensor, weight: Tensor) -> Tensor:
         """moments [B,2,N,E]（和 reference [B,N,E] 同 batch、token、宽、dtype、device，有限），weight [d,E] → [B,N,d]。"""
@@ -321,6 +322,8 @@ class MomentReadIn(nn.Module):
             raise ValueError("moments must be [B, 2, N, E] matching the coarse input")
         if moments.dtype != reference.dtype or moments.device != reference.device or not torch.isfinite(moments).all():
             raise ValueError("moments must be finite and share the coarse input's dtype and device")
+        if torch.is_grad_enabled():
+            self.grad_calls += 1
         return torch.matmul(torch.matmul(moments, weight.transpose(0, 1)), self.gain[None]).sum(dim=1)
 
 

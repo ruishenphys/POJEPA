@@ -594,7 +594,9 @@ def scale_multires_lines(tiers, scenes, seeds=(SEED,), moments=False):
     # 给 GPU 机器的任务文件，注释写英文
     head = ("# Block-moment variant of the multi-resolution arm (SSTR2, docs/segments/SSTR2.md): both conditions also read the 2x2 "
             "block first moments of the pooled 8x8 start (--space-structure dg), so on 8x8 the Transformer gets what PO-JEPA with dg gets. "
-            "Needs the tier's ~sdg calibration (scale-method --method sdg calibration lines) for sigma_z.") if moments else None
+            "Needs the tier's ~sdg calibration (scale-method --method sdg calibration lines) for sigma_z. The pairs are against the tier's "
+            "PO-JEPA with dg (the scale-method --method sdg folder, run it first); the ladder's plain Transformer and no-consistency "
+            "control have no dg version, so only the two pairs against po_jepa_full come out.") if moments else None
     lines = [f"# Multi-resolution control arm (MRES, decided 2026-12-13): tiers {', '.join(tiers)}; scenes {', '.join(scenes)}; seeds "
              f"{', '.join(map(str, seeds))}; {n} trajectories x {updates} updates, microbatch 32. Every line is the tier's ladder line "
              f"for matched_transformer or po_jepa_no_consistency plus --multires-jepa {mu}: the training loss gets one more JEPA term "
@@ -605,7 +607,10 @@ def scale_multires_lines(tiers, scenes, seeds=(SEED,), moments=False):
     if head is not None:
         lines.insert(1, head)
     for tier in tiers:
-        root, flags, ladder = scale_multires_root(tier, moments), scale_multires_flags(tier, moments), scale_root(tier)
+        # SSTR2（Codex P2-1）：带矩臂配的是同档带矩的主结构（--method sdg 的根，同一个 space_structure 变体键），不是不带矩的阶梯：
+        # 汇总按“臂的标签去掉多分辨率键”找基线，阶梯分数工具按“根去掉 -mr1”找，两边都落在 ...-sdg
+        root, flags = scale_multires_root(tier, moments), scale_multires_flags(tier, moments)
+        ladder = scale_method_root(tier, "sdg") if moments else scale_root(tier)
         jobs = [(sc, seed, c) for c in SCALE_MULTIRES["conditions"] for sc in scenes for seed in seeds]
         lines.append(f"# ===== S{tier}-MR training + evaluation (GPU, {len(jobs)+len(scenes)} independent commands; the same-scale "
                      "Transformer first, then the no-consistency control; "
