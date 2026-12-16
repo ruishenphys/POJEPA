@@ -251,8 +251,12 @@ def _job_env(job_dir):
                       PO_JEPA_COMPLEMENT_EIGENVALUE=variant.get("complement_eigenvalue", "mean"),
                       # LF：结构开关（默认 be 时 job.json 没有这个键）
                       PO_JEPA_STRUCTURE=variant.get("structure", "be"),
+                      # TRN：动作搬运（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_ACTION_TRANSPORT=variant.get("action_transport", "off"),
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
-                      PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"))
+                      PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"),
+                      # SSTR：空间一致性结构开关（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_SPACE_STRUCTURE=variant.get("space_structure", "off"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job
@@ -290,6 +294,10 @@ def main():
     device = torch.device(a.device)
     condition = job["condition"]
     base = datasets.active()
+    if base.system == variants.TABLETOP:
+        # Codex TT3 #4：tabletop 的续算状态是 MuJoCo 积分状态（前两列是时间、推杆 x），规划的状态摘要、目标、掩码和单位都没接；
+        # 在建模型、读 checkpoint 之前拒绝
+        raise SystemExit("tabletop 的规划没接（状态摘要、目标、掩码、单位都没定义），见 docs/segments/TT3.md")
     # 训练数据集和 --test-variant 给出的测试数据集都在建模型、读 checkpoint 之前核（Codex 复审 S24a–c：原来测试变体在模型载入后才拒绝）
     test_spec = base if a.test_variant is None else datasets.DatasetSpec(
         base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)))

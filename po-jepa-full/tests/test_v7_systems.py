@@ -7,6 +7,12 @@ from po_jepa import datasets, simulation, systems
 
 @pytest.fixture(params=datasets.SYSTEMS)
 def system(request):
+    if request.param == "tabletop":          # TT2：MuJoCo 是可选依赖；无头 Linux 用 EGL
+        import os
+        import sys
+        if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+            os.environ.setdefault("MUJOCO_GL", "egl")      # headless Linux only (Codex TT3 #3)
+        pytest.importorskip("mujoco")
     old = datasets._set_for_tests(datasets.DatasetSpec(request.param, 200, "shape=multi_well" if request.param == "landscape" else ""))
     yield systems.get()
     datasets._set_for_tests(old)
@@ -16,7 +22,7 @@ def test_frames_shape_and_determinism(system):
     s1, f1 = system.frames(3)
     s2, f2 = system.frames(3)
     assert f1.shape == (33, 256, 256, 3) and f1.dtype == np.uint8
-    assert s1.shape == (33, system.state_dim) and np.array_equal(s1, s2) and np.array_equal(f1, f2)
+    assert s1.shape == (33, system.state_dim) and np.array_equal(s1, s2, equal_nan=system.name == "tabletop") and np.array_equal(f1, f2)   # tabletop 空槽是 NaN
     assert not np.array_equal(f1[0], f1[-1])          # 画面确实在变
 
 

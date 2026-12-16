@@ -156,12 +156,39 @@ POLICY_HORIZON = 1.      # 秒：goal 策略按“1 秒内走到目标”给速�
 POLICY_EXPLORE = .1      # goal 策略的探索噪声标准差（动作单位，随机流 9）
 
 
+def control_period(system) -> float:
+    """TT3-fix1（Codex TT3 #1）：一个控制 tick 的物理秒数。tabletop 是 tabletop.PERIOD = 0.125 s（TT3：8 帧/秒），其余场景都是
+    PERIOD = 0.25 s。TT3-fix2：编码 manifest、缓存读出里的 time_seconds 仍是所有 v7 场景共用的模型时钟（一个 tick 记 0.25 s，
+    runtime/cache.py 被 S18a 钉了 SHA，不能改），模型看到的控制和时长都以 tick 计、与它无关；tabletop 的物理时长按这里的值
+    另记在 manifest 的 physical_tick_seconds 和编码报告里。"""
+    if system == variants.TABLETOP:
+        from . import tabletop
+        return tabletop.PERIOD
+    return PERIOD
+
+
 def commanded_controls(trajectory_id: int):
     """模型看到的（下达的）动作。switch_offset = 0 时见 _commanded_ticks（TrajectoryControls 或 LongControls）；
-    S24b switch_offset > 0 时是同一组段、边界往后挪 switch_offset 个 tick 的 SubtickControls。"""
-    v = datasets.active().knobs
+    S24b switch_offset > 0 时是同一组段、边界往后挪 switch_offset 个 tick 的 SubtickControls。
+    TT2：tabletop 的下达动作是生成器自己的“随机 + 找物体”分段（tabletop.default_segments，同一个随机流 1），见 tabletop_controls。"""
+    spec = datasets.active()
+    if spec.system == variants.TABLETOP:
+        return tabletop_controls(trajectory_id)
+    v = spec.knobs
     controls = _commanded_ticks(trajectory_id, v)
     return controls if not v.switch_offset else shift_controls(controls, v.switch_offset)
+
+
+def tabletop_controls(trajectory_id: int) -> simulation.TrajectoryControls:
+    """TT2：tabletop 的下达动作。环境按当前数据集的场景族抽（family 不写就是 train），动作在随机流 1 上按 tabletop.default_segments
+    分段（开环：只用初始布局，不读仿真状态，所以核缓存的动作时不用跑 MuJoCo）。经 applied_ticks 展开后与
+    tabletop.default_actions(同一环境) 逐位相同（测试核）。"""
+    spec = datasets.active()
+    if spec.system != variants.TABLETOP:
+        raise ValueError(f"tabletop_controls 需要当前数据集是 tabletop，现在是 {spec.system}")
+    from . import tabletop
+    env = tabletop.sample_env(trajectory_id, spec.knobs.family or "train")
+    return simulation.TrajectoryControls(trajectory_id, *tabletop.default_segments(trajectory_id, env))
 
 
 def command_ticks(controls) -> np.ndarray:
@@ -210,7 +237,8 @@ def _commanded_ticks(trajectory_id: int, v) -> simulation.TrajectoryControls:
     g = simulation._rng(trajectory_id, 1); lengths = variants.SEGMENT_SETS[v.segments]
     if v.policy != "random":
         g9 = simulation._rng(trajectory_id, 9)
-        estimate, target, kin = get().policy_anchor(trajectory_id, v, g9)
+        system = get()
+        estimate, target, kin = system.policy_anchor(trajectory_id, variants.resolve(system.name, v, trajectory_id), g9)
     starts, ends, values, tick = [], [], [], 0
     while tick < T:
         length = int(g.choice(lengths)) if len(lengths) > 1 else lengths[0]
@@ -460,6 +488,14 @@ def _rk4_trajectory(field, q0: np.ndarray, controls, steps_per_tick: int, check)
     return np.stack(out)
 
 
+def _no_prand_reference(name):
+    """双井、多粒子的 reference_trajectory 是 v6 原式（不读调节项）。当前数据集是这个场景且 prand 开着时直接报错，
+    免得静默返回基础物理（Codex PRAND1 F1）；逐轨迹参数的轨迹走 frames() / variant_trajectory。"""
+    spec = datasets.active()
+    if spec.system == name:
+        variants.require_dataset_params(spec.knobs, f"{name}.reference_trajectory")
+
+
 @dataclass(frozen=True)
 class System:
     name: str
@@ -493,9 +529,10 @@ class System:
         """
         u = applied_ticks(trajectory_id, v, commanded_controls(trajectory_id) if controls is None else controls)
         T = len(u)
-        q = (self.vinitial(trajectory_id, v) if state is None else np.asarray(state, dtype=np.float64)).copy()
+        vr = variants.resolve(self.name, v, trajectory_id)     # PRAND：这条轨迹的参数（prand 关时就是 v 本身）
+        q = (self.vinitial(trajectory_id, vr) if state is None else np.asarray(state, dtype=np.float64)).copy()
         out = [q.copy()]; h = PERIOD/128
-        f = lambda x, ut: self.vfield(x, ut, v)+self.wall(x)
+        f = lambda x, ut: self.vfield(x, ut, vr)+self.wall(x)
         if v.process_noise:
             xi = simulation._rng(trajectory_id, 6).standard_normal((T, 128, q.shape[0]))
             scale = v.process_noise*math.sqrt(h)
@@ -520,7 +557,7 @@ class System:
         return -20.*np.sign(q)*np.maximum(np.abs(q)-self.WALL, 0.)
 
     def draw(self, states, trajectory_id, v, ticks=None):
-        rc, colors, sigma = self.spots(states, v)
+        rc, colors, sigma = self.spots(states, variants.resolve(self.name, v, trajectory_id))
         return compose(rc, colors, v.sigma or sigma, v, trajectory_id, self.backdrop(v), ticks)
 
     def backdrop(self, v):
@@ -541,6 +578,7 @@ class DoubleWell(System):
     """v6 原系统，直接调用 simulation.py。"""
     def initial_state(self, trajectory_id): return simulation.initial_state(trajectory_id)
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=128):
+        _no_prand_reference(self.name)
         return simulation.reference_trajectory(trajectory_id, steps_per_tick=steps_per_tick)
     def render(self, states): return simulation.render_positions(states)
 
@@ -551,8 +589,10 @@ class DoubleWell(System):
 
     def vfield(self, q, u, v):
         c, tilt = v.param(self.name, "coupling"), v.param(self.name, "tilt")
+        a1, a3, ky, drive = (v.param(self.name, n) for n in ("a1", "a3", "k_y", "drive"))
         x, y = q
-        return np.array([x-x**3-c*y+tilt+u[0], -y-c*x+u[1]])
+        # PRAND：每一项的系数都是参数；默认 1.0 时 1.0·x = x、(−1.0)·y = −y 在浮点下精确，与原式 x − x³ − c·y + tilt + u 逐位相同
+        return np.array([a1*x-a3*x**3-c*y+tilt+drive*u[0], -ky*y-c*x+drive*u[1]])
 
     def vinitial(self, trajectory_id, v):
         return simulation.initial_state(trajectory_id)
@@ -636,6 +676,7 @@ class MultiParticle(System):
             raise ValueError("multi_particle state left the rendered domain")
 
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=128):
+        _no_prand_reference(self.name)
         c = simulation.sample_controls(trajectory_id)
         return _rk4_trajectory(self.field, self.initial_state(trajectory_id), c, steps_per_tick, self._check)
 
@@ -653,7 +694,7 @@ class MultiParticle(System):
         w = np.exp(-(d**2).sum(-1)/(2*self.S**2))
         np.fill_diagonal(w, 0.)
         f = -k*p+a*(w[..., None]*d).sum(1)
-        f[0] += u
+        f[0] += v.param(self.name, "drive")*u          # PRAND：动作系数（默认 1.0·u = u，逐位不变）
         return f.reshape(-1)
 
     def vinitial(self, trajectory_id, v):
@@ -897,7 +938,7 @@ class NewSystem(System):
             from . import timing
             return timing.frames(self, trajectory_id)
         impl, u, v = self._impl(trajectory_id)
-        return impl.frames(trajectory_id, u, dict(v.params), v)
+        return impl.frames(trajectory_id, u, variants.trajectory_params(self.name, v, trajectory_id), v)
 
     def render(self, states):
         raise ValueError(f"{self.name} 的画面要用 frames() 生成")
@@ -962,16 +1003,18 @@ class PushSystem(NewSystem):
 
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=256):
         impl, u, v = self._impl(trajectory_id)
-        return impl.trajectory(trajectory_id, u, dict(v.params), steps_per_tick=steps_per_tick)
+        return impl.trajectory(trajectory_id, u, variants.trajectory_params(self.name, v, trajectory_id), steps_per_tick=steps_per_tick)
 
     def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
         impl, u, v = self._impl(trajectory_id, v, controls)
         ticks = self._window(start, state, ticks, len(u))
-        return impl.trajectory(trajectory_id, u, dict(v.params), state=state, start=start, ticks=ticks)
+        return impl.trajectory(trajectory_id, u, variants.trajectory_params(self.name, v, trajectory_id), state=state, start=start,
+                               ticks=ticks)
 
     def draw(self, states, trajectory_id, v, ticks=None):
         from . import new_systems
-        return new_systems.SYSTEMS[self.name].draw(states, trajectory_id, dict(v.params), v, ticks)
+        return new_systems.SYSTEMS[self.name].draw(states, trajectory_id, variants.trajectory_params(self.name, v, trajectory_id), v,
+                                                   ticks)
 
     PUSH_THROUGH = .6       # goal 策略：推杆的目标点在方块中心再往前 0.6（沿推杆→方块方向），让推杆穿过方块中心把它推走
 
@@ -980,10 +1023,11 @@ class PushSystem(NewSystem):
         只用初值（不跑仿真），不消耗随机流 9 的目标数。"""
         from . import new_systems
         impl = new_systems.SYSTEMS[self.name]
-        q0 = impl.initial(trajectory_id, dict(v.params))
+        params = dict(v.params)          # v 已由 _commanded_ticks 换成这条轨迹的参数（variants.resolve）
+        q0 = impl.initial(trajectory_id, params)
         c0, b0 = q0[:2], q0[2:4]
         d = b0-c0
-        return c0.copy(), b0+self.PUSH_THROUGH*d/np.linalg.norm(d), impl.SPEED
+        return c0.copy(), b0+self.PUSH_THROUGH*d/np.linalg.norm(d), impl.speed(params)
 
 
 class SecondOrderSystem(NewSystem):
@@ -1009,7 +1053,7 @@ class SecondOrderSystem(NewSystem):
             from . import timing
             return timing.frames(self, trajectory_id, prev=True)
         impl, u, v = self._impl(trajectory_id)
-        return impl.frames(trajectory_id, u, dict(v.params), v)
+        return impl.frames(trajectory_id, u, variants.trajectory_params(self.name, v, trajectory_id), v)
 
     def frames(self, trajectory_id):
         """→ (隐藏状态 [33, d], 画面 [33,256,256,3] uint8)，tick 0…32（= frames_with_prev 的下标 1…33；长时程 0…horizon）。"""
@@ -1030,18 +1074,19 @@ class SecondOrderSystem(NewSystem):
             if type(steps_per_tick) is not int or steps_per_tick < 1:
                 raise ValueError("steps_per_tick 必须是正整数")
             kw["substeps"] = steps_per_tick
-        params = dict(v.params)
+        params = variants.trajectory_params(self.name, v, trajectory_id)
         return impl.hidden(impl.trajectory(trajectory_id, u, params, **kw)[1:], params)
 
     def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
         impl, u, v = self._impl(trajectory_id, v, controls)
-        ticks = self._window(start, state, ticks, len(u)); params = dict(v.params)
+        ticks = self._window(start, state, ticks, len(u)); params = variants.trajectory_params(self.name, v, trajectory_id)
         if state is None:
             state = impl.start(trajectory_id, params)[1]      # tick 0：初值 + 零动作预跑，与 trajectory() 相同
             impl.check(state, params)
         return impl.advance(state, u, params, start, ticks)
 
     def hidden(self, states):
+        # 不分轨迹：隐藏状态只用到 n（wave 用不到参数），n 不在 PRAND 表里（几何量、个数固定）
         impl = self._module().SYSTEMS[self.name]
         return impl.hidden(states, dict(datasets.active().knobs.params))
 
@@ -1054,10 +1099,112 @@ class SecondOrderSystem(NewSystem):
             if len(states) != v.horizon+1:
                 raise ValueError("只画部分帧时要传 ticks")
             ticks = np.arange(v.horizon+1)
-        return self._module().SYSTEMS[self.name].draw(states, trajectory_id, dict(v.params), v, ticks)
+        return self._module().SYSTEMS[self.name].draw(states, trajectory_id, variants.trajectory_params(self.name, v, trajectory_id),
+                                                      v, ticks)
 
     def policy_anchor(self, trajectory_id, v, g):
         raise ValueError(f"{self.name} 是二阶场景：policy 只能是 random（见 variants.validate）")
+
+
+class TabletopSystem(NewSystem):
+    """TT2：MuJoCo 桌面经典力学沙盒的登记（物理与渲染在 po_jepa.tabletop，TT1；说明 docs/segments/TT2.md）。
+
+    帧数约定和 SecondOrderSystem 相同：生成器每条轨迹 34 帧，下标 f = tick f−1；frames() 给数据集的 33 帧（tick 0…32），
+    frames_with_prev() 给全部 34 帧（两帧 tubelet=pair 编码用）。环境（物体、参数、部件开关、外观）每条轨迹按随机流
+    13/0/14 抽，场景族是调节项 family；下达动作见 tabletop_controls，执行动作经 applied_ticks（tabletop 只收 family、tubelet，
+    所以执行动作就是下达动作）。隐藏状态是 tabletop.padded_hidden 的定宽 56 维（4 个物体槽，空槽 NaN；推杆在最后 4 列）。
+    接触冲量、推杆做功、环境参数等完整真值不进特征缓存，用 tools/tabletop_generate.py 另导出。
+    TT3（排查 2026-12-16 E9）：续算接口和 SecondOrderSystem 相同。variant_trajectory 返回可续算的 MuJoCo 积分状态
+    （mjSTATE_INTEGRATION，长度 23 + 31n），从 tick 0 出发时与 frames() 用的仿真逐位相同；hidden() 把积分状态换成
+    padded_hidden 的 56 维（tabletop.hidden_from_states，逐位相同）；draw() 画积分状态（没有像素噪声，与 frames() 的同一帧
+    逐位相同）。读卷目标、起点重建见 tabletop.planar_target、tabletop.with_planar。
+    """
+
+    _SCENES = {}                      # (trajectory_id, family) -> tabletop.Scene：续算反复调用时不重复编译 MJCF
+    _SCENE_CACHE = 8
+
+    def _env_and_actions(self, trajectory_id, v=None, controls=None):
+        """→ (tabletop 模块, 环境, 执行动作 [32,2])。v：调用方以为的调节项，必须就是当前数据集的；controls：下达动作，
+        None = 这条轨迹自己的（反事实探针、规划换成别的动作）。"""
+        spec = datasets.active()
+        if spec.system != self.name:
+            raise ValueError(f"{self.name} 需要当前数据集是 {self.name}，现在是 {spec.system}")
+        if v is not None and v != spec.knobs:
+            raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
+        from . import tabletop
+        v = spec.knobs
+        env = tabletop.sample_env(trajectory_id, v.family or "train")
+        c = commanded_controls(trajectory_id) if controls is None else controls
+        return tabletop, env, applied_ticks(trajectory_id, v, c)
+
+    def _scene(self, trajectory_id, env):
+        from . import tabletop
+        key = (int(trajectory_id), env.family)
+        scene = self._SCENES.get(key)
+        if scene is None:
+            if len(self._SCENES) >= self._SCENE_CACHE:
+                self._SCENES.pop(next(iter(self._SCENES)))
+            scene = self._SCENES[key] = tabletop.Scene(env)
+        return scene
+
+    def frames_with_prev(self, trajectory_id):
+        """→ (隐藏状态 [34, 56], 画面 [34,256,256,3] uint8)，下标 f 对应 tick f−1。"""
+        tabletop, env, u = self._env_and_actions(trajectory_id)
+        scene, states, rec = tabletop.trajectory(env, u)
+        r = tabletop.Renderer(scene)
+        try:
+            frames = r.frames(states)
+        finally:
+            r.close()
+        return tabletop.padded_hidden(rec), frames
+
+    def frames(self, trajectory_id):
+        """→ (隐藏状态 [33, 56], 画面 [33,256,256,3] uint8)，tick 0…32。"""
+        states, frames = self.frames_with_prev(trajectory_id)
+        return states[1:], frames[1:]
+
+    def reference_trajectory(self, trajectory_id, *, steps_per_tick=None):
+        """隐藏状态 [33, 56]（tick 0…32），不渲染。步长固定为 tabletop.DT（TT3：1.25 ms，每 tick 100 步），steps_per_tick 不适用。"""
+        if steps_per_tick is not None:
+            raise ValueError("tabletop 的步长固定（tabletop.DT = 1.25 ms，每 tick 100 步）：steps_per_tick 不适用")
+        tabletop, env, u = self._env_and_actions(trajectory_id)
+        return tabletop.padded_hidden(tabletop.trajectory(env, u)[2])[1:]
+
+    def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
+        """TT3：从 tick=start 的积分状态 state 出发，用下达动作 controls（经 applied_ticks）推进 ticks 个 tick，返回积分状态
+        [ticks+1, 23+31n]。state=None、start=0 时从这条轨迹 tick 0 的状态出发（初值 + 零动作预跑，tabletop.start_state），
+        与 frames() 用的仿真逐位相同。参数是这条轨迹自己的（真参数）。"""
+        tabletop, env, u = self._env_and_actions(trajectory_id, v, controls)
+        ticks = self._window(start, state, ticks, len(u))
+        scene = self._scene(trajectory_id, env)
+        if state is None:
+            state = tabletop.start_state(scene)
+        elif tabletop.n_objects(len(state)) != env.n:
+            raise ValueError("state 不是这条轨迹的积分状态（物体数不同）")
+        return tabletop.advance(scene, np.asarray(state, dtype=np.float64), u, start, ticks, record=False)[0]
+
+    def draw(self, states, trajectory_id, v, ticks=None):
+        """TT3：积分状态 [F, S] → 画面 [F,256,256,3] uint8。ticks：每帧的 tick（tabletop 没有像素噪声，只核长度）；不给时
+        states 必须是整条 33 帧（tick 0…32）。"""
+        tabletop, env, _ = self._env_and_actions(trajectory_id, v)
+        if ticks is None:
+            if len(states) != TICKS+1:
+                raise ValueError("只画部分帧时要传 ticks")
+        elif len(ticks) != len(states):
+            raise ValueError("ticks 与 states 的帧数不同")
+        r = tabletop.Renderer(self._scene(trajectory_id, env))
+        try:
+            return r.frames(states)
+        finally:
+            r.close()
+
+    def hidden(self, states):
+        """TT3：积分状态 [F, S] → padded_hidden 的 56 维（与 frames() 的隐藏状态逐位相同）。"""
+        from . import tabletop
+        return tabletop.hidden_from_states(states)
+
+    def policy_anchor(self, trajectory_id, v, g):
+        raise ValueError("tabletop 的动作是生成器自己的“随机 + 找物体”，不接 policy（见 variants.TABLETOP_KNOBS）")
 
 
 REGISTRY = {
@@ -1074,6 +1221,8 @@ REGISTRY = {
     "wave": SecondOrderSystem("wave", 514, "周期域阻尼波动方程，动作移动压膜激振源"),
     "cart_pole": SecondOrderSystem("cart_pole", 4, "小车摆（只推水平方向，欠驱动；随机推力下杆多数时间下垂）"),
     "spring_chain": SecondOrderSystem("spring_chain", 16, "两端固定的线性弹簧链，动作推第 0 个质点"),
+    # TT2：MuJoCo 桌面沙盒；state_dim = tabletop.HIDDEN_DIM（4 个物体槽 × 13 + 推杆 4，空槽 NaN）
+    "tabletop": TabletopSystem("tabletop", 56, "MuJoCo 桌面经典力学沙盒：推杆推 2～4 个刚体（碰撞、摩擦、滚动、堆叠、弹簧、倾斜）"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

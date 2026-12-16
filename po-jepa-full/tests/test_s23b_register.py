@@ -45,7 +45,8 @@ def ticks(controls):
 def test_appended_after_push_with_s23a_stream_indices(use):
     # 写死，不从 second_order.SYSTEM_INDEX 推
     assert datasets.SYSTEMS == ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape",
-                                "gray_scott", "push", "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain")
+                                "gray_scott", "push", "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain",
+                                "tabletop")      # TT2 在 spring_chain 后面追加了 MuJoCo 桌面沙盒（序号 12）
     assert variants.SECOND_ORDER == NAMES
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
     for name in NAMES:
@@ -76,7 +77,7 @@ def test_state_dim_is_the_default_hidden_dim(use):
 def test_params_have_one_source_and_parse():
     for name in NAMES:
         assert second_order.PARAMS[name] is variants.PARAMS[name]
-    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.))}
+    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))}   # PRAND 加 drive
     assert variants.PARAMS["spring_chain"]["n"] == (4, (2, 6)) and variants.PARAMS["bouncing_balls"]["n"] == (3, (1, 5))
     v = variants.parse("spring_chain", "n=6,stiffness=9,gain=2")
     assert v.param("spring_chain", "n") == 6 and type(v.param("spring_chain", "n")) is int

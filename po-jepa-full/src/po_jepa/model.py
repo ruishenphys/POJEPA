@@ -289,6 +289,42 @@ PAINTER_LEGACY_MARK = "检查点早于画图部分"   # 旧 BE 检查点读进�
 # B1：画图部分规格里的可选键 action_response 的取值（不在 = 关）。"on" = 响应态 S（带传播算子）；"noprop" = 对照 S⁰（去掉传播算子，
 # 原型的 c0 臂，量“动作经物理传播”这句话能不能写）
 ACTION_RESPONSES = ("on", "noprop")
+# SSTR（2026-12-15，统一方案 §2.2 (a)、§7；跨网格报告 §0 第 4 条；docs/segments/SSTR.md）：画图部分规格里的可选键 position_band（不在 = 关）。
+# "nyquist" = 位置傅里叶特征按网格去混叠：某一轴有 n 个 token 时，频率 f > n/2 的那一轴的 sin、cos 两个通道置 0（position_features）。
+# 16×16 上 (1, 2, 4, 8) 都 ≤ 8，一个不屏蔽，前向逐位不变；12×12、8×8 上屏蔽 f = 8（原来 8×8 上是常数 sin 0、cos −1，12×12 上冒充 f = 4、
+# cos 反号）。f = n/2 本身保留：在格点中心采样时 cos 恰为 0、sin 是棋盘格，和细网格 16→8 块平均后的值只差 sinc 衰减 cos(π/8)。
+# 只改输入特征，不改参数（Linear 的形状和初值不变，被屏蔽的列在粗网格上不起作用）。
+POSITION_BANDS = ("nyquist",)
+# SSTR2（2026-12-15，统一方案 §2.4；docs/segments/SSTR2.md）：画图部分规格里的可选键 coarse_moments（不在 = 关）。"dipole" = 粗支输入
+# 除了块平均再带块内一阶矩（geometry.block_moments，只在 2×2 块平均出来的粗网格上有）：
+#   X_0 = P_in(mean) + (m_x W_inᵀ) Λ_x + (m_y W_inᵀ) Λ_y，Λ_x、Λ_y ∈ R^{d×d} 满秩矩阵、零初始化（MomentReadIn，参数 moment_reader.gain
+#   [2, d, d]，建在所有参数之后）。
+# 同一个 W_in（不带偏置，矩是差分）；Λ = 0 时逐位不变；不给矩（16×16、12×12、原生分辨率）时不做任何运算。
+# 用 d×d 而不是逐通道（方案总负责线程 12-15 定）：逐通道系数只能缩放每个通道自己的内容，能不能分出块内正负号取决于 W_in 把位置信号摊在
+# 哪些通道上（合成正对照：PCA 读入收回 8%，同一读入旋转通道后 98%）；满秩矩阵吸收读入的任意旋转，和基底无关。
+# 读法限制（文档 §2）：重启恒等式在粗支上差一个矩项，LF 下粗网格两步组合不再逐位等于一步，所以粗支只走“从池化观测出发的一步”。
+COARSE_MOMENTS = ("dipole",)
+
+
+class MomentReadIn(nn.Module):
+    """SSTR2：块内一阶矩的读入 Σ_k (M_k Wᵀ) Λ_k，Λ = gain [2, d, d] 零初始化（COARSE_MOMENTS 说明）。做成子模块而不是 POJEPA/TF 上的
+    直接参数：nn.Module 先列自己的直接参数再列子模块，子模块建在最后，参数名 moment_reader.gain 才排在最后（前面的顺序不变）。
+    主结构和 TF 臂共用这一个类（W 分别是有效 W_in、TF 的 P_in 权重，都不带偏置）。"""
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.gain = nn.Parameter(torch.zeros(2, width, width, device="cpu", dtype=torch.float32))
+        self.grad_calls = 0     # 开着梯度时调用的次数（不是状态）：训练步据此区分“这步没有矩支路”和“调了却断了梯度”（Codex SSTR2 P1-1）
+
+    def forward(self, moments: Tensor, reference: Tensor, weight: Tensor) -> Tensor:
+        """moments [B,2,N,E]（和 reference [B,N,E] 同 batch、token、宽、dtype、device，有限），weight [d,E] → [B,N,d]。"""
+        if not isinstance(moments, Tensor) or moments.shape != (reference.shape[0], 2, *reference.shape[1:]):
+            raise ValueError("moments must be [B, 2, N, E] matching the coarse input")
+        if moments.dtype != reference.dtype or moments.device != reference.device or not torch.isfinite(moments).all():
+            raise ValueError("moments must be finite and share the coarse input's dtype and device")
+        if torch.is_grad_enabled():
+            self.grad_calls += 1
+        return torch.matmul(torch.matmul(moments, weight.transpose(0, 1)), self.gain[None]).sum(dim=1)
 
 
 def action_response_feedforward(spec: dict, dynamic_dim: int) -> int:
@@ -348,13 +384,21 @@ def painter_parameter_names(layers: int, action_response: bool = False, flow: bo
     return names+["head.weight", "head.bias"]+(["response.weight"] if action_response else [])
 
 
-def position_features(coords: Tensor, frequencies: tuple) -> Tensor:
+def position_features(coords: Tensor, frequencies: tuple, band: tuple | None = None) -> Tensor:
     """token 中心坐标 [N,2]（[0,1]）→ [x, y] 接各频率的 [sin(2πf x), sin(2πf y), cos(2πf x), cos(2πf y)]，[N, 2 + 4·len(f)]。
-    连续坐标的函数，任何网格都能用（空间一致性的粗网格分支照样算）。"""
+    连续坐标的函数，任何网格都能用（空间一致性的粗网格分支照样算）。
+    SSTR：band = (width, height)（x、y 两轴的 token 数）时按网格去混叠：f > width/2 的 x 通道、f > height/2 的 y 通道置 0
+    （POSITION_BANDS）；没有要屏蔽的频率时不做任何运算，和 band=None 逐位相同。"""
     parts = [coords]
     for f in frequencies:
         angle = 2*math.pi*f*coords
-        parts += [torch.sin(angle), torch.cos(angle)]
+        sine, cosine = torch.sin(angle), torch.cos(angle)
+        if band is not None:
+            keep = [2*f <= n for n in band]
+            if not all(keep):
+                mask = torch.tensor(keep, dtype=coords.dtype, device=coords.device)
+                sine, cosine = sine*mask, cosine*mask
+        parts += [sine, cosine]
     return torch.cat(parts, dim=-1)
 
 
@@ -374,6 +418,10 @@ class Painter(nn.Module):
                  *, flow: bool = False) -> None:
         super().__init__()
         width, self.frequencies = spec["width"], tuple(spec["frequencies"])
+        # SSTR：位置特征按网格去混叠（规格里有 position_band 键时；不在 = 关，和以前逐位相同）
+        self.position_band = spec.get("position_band")
+        if self.position_band is not None and self.position_band not in POSITION_BANDS:
+            raise ValueError(f"painter position_band must be one of {POSITION_BANDS} (leave the key out to switch it off)")
         # LF：flow=True 时是流读出的 G(Y)（模块说明 LF-3）：不建画图门和时长输入，latent 只读 Y（d → w），R 只当写出矩阵
         self.flow = flow
         read = torch.empty(encoder_dim, width, device="cpu", dtype=torch.float32)
@@ -409,6 +457,11 @@ class Painter(nn.Module):
             self.response_scale = response_scale
             self.response = nn.Linear(dynamic_dim, width, bias=False, device="cpu", dtype=torch.float32)
 
+    def position_features(self, grid: GridSpec) -> Tensor:
+        """这一网格的位置傅里叶特征（CPU float64 [N, 2 + 4·len(f)]）。SSTR：position_band = "nyquist" 时按 (width, height) 去混叠。"""
+        band = None if self.position_band is None else (grid.width, grid.height)
+        return position_features(grid.coords, self.frequencies, band)
+
     def gates(self, duration: Tensor) -> tuple:
         """(ρ_p, ρ_e) [B]，ρ(τ) = 1 − exp(−softplus(a)·τ)；duration 为 CPU float64 周期，结果是模型精度、模型设备。
         LF：流读出没有画图门，只能用 erase_gate。"""
@@ -428,7 +481,7 @@ class Painter(nn.Module):
         不读帧、时长和动作。head 零初始化，所以初始时 G ≡ c（读出里的 G(Y_t) − G(Y_0) 为 0）。"""
         if not self.flow:
             raise ValueError("flow_field is the lifted-flow readout G(Y)")
-        coords = position_features(grid.coords, self.frequencies).to(state)
+        coords = self.position_features(grid).to(state)
         tokens = self.latent(state)+self.position(coords)[None]
         return self.head(self.body(tokens))@self.read.transpose(0, 1)+self.offset
 
@@ -438,7 +491,7 @@ class Painter(nn.Module):
         B1：开着时 response 是响应态的 token 场 S_τ [B,N,64]（必须给）；关时必须不给。LF 用 flow_field。"""
         if self.flow:
             raise ValueError("the lifted-flow painter is G(Y): use flow_field")
-        coords = position_features(grid.coords, self.frequencies).to(raw_z)
+        coords = self.position_features(grid).to(raw_z)
         time = duration.to(raw_z)[:, None]
         tokens = (raw_z@self.read+self.latent(torch.cat((end, end-start), dim=-1))
                   +self.position(coords)[None]+self.duration(time)[:, None])
@@ -533,10 +586,10 @@ class POJEPA(nn.Module):
         self.lifted_flow = getattr(getattr(dynamics, "config", None), "lifted_flow", "off")
         if getattr(getattr(dynamics, "config", None), "bounded_expansion", "off") != "off":
             self.painter_spec = dict(PAINTER_SPEC if painter_spec is None else painter_spec)
-            if (set(self.painter_spec)-{"action_response"} != set(PAINTER_SPEC)
+            if (set(self.painter_spec)-{"action_response", "position_band", "coarse_moments"} != set(PAINTER_SPEC)
                     or self.painter_spec["width"] % self.painter_spec["heads"]):
-                raise ValueError(f"painter_spec needs exactly the keys {sorted(PAINTER_SPEC)} (plus the optional action_response) "
-                                 "and a width divisible by heads")
+                raise ValueError(f"painter_spec needs exactly the keys {sorted(PAINTER_SPEC)} (plus the optional action_response, "
+                                 "position_band, coarse_moments) and a width divisible by heads")
             scale = None
             if "action_response" in self.painter_spec:
                 if self.lifted_flow != "off":
@@ -560,6 +613,13 @@ class POJEPA(nn.Module):
             self.register_buffer("coarse_scale", coarse_code["scale"].to(device="cpu", dtype=torch.float32).clone())
             if self.coarse_mean.shape != (self.encoder_dim,) or self.coarse_basis.shape != (self.encoder_dim, coarse_code["dims"]):
                 raise ValueError("the coarse code must match the encoder width")
+        # SSTR2：块内一阶矩的读入增益（COARSE_MOMENTS 说明）。建在所有参数之后（前面各参数初值和关时逐位相同），零初始化；关时没有这个参数
+        self.coarse_moments = "off" if self.painter_spec is None else self.painter_spec.get("coarse_moments", "off")
+        self.moment_reader = None
+        if self.coarse_moments != "off":
+            if self.coarse_moments not in COARSE_MOMENTS:
+                raise ValueError(f"painter coarse_moments must be one of {COARSE_MOMENTS} (leave the key out to switch it off)")
+            self.moment_reader = MomentReadIn(self.dynamic_dim)
 
     def _validate_components(self) -> None:
         """生产预测前核对真实谱、动力学与积分组件。"""
@@ -569,7 +629,8 @@ class POJEPA(nn.Module):
                 raise TypeError(f"{name} must be a {expected.__name__} for real prediction")
 
     def forward(self, raw_z: Tensor, controls: ActionSegments,
-                duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> Tensor:
+                duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None,
+                moments: Tensor | None = None) -> Tensor:
         """图1、式5—9：已知起点与控制经完整 Phi 得到 raw 预测。
 
         raw_z/输出为同网格同序的模型 float32 [B,N,E]，N=H*W；grid 已知，
@@ -580,19 +641,23 @@ class POJEPA(nn.Module):
         接口不接未来观察或标签，不保存逐步 trace。
         LF：operator 是携带的算子（不给时：raw_z 是本模型的预测就沿用挂在它上面的那个，否则当观测、从 raw_z 建）；返回的预测上
         挂着这次用的算子（CARRIED_OPERATOR_ATTRIBUTE）。关时 operator 必须不给，返回值上不挂任何东西。
+        SSTR2：moments 是 raw_z 由细网格 2×2 块平均得来时的块内一阶矩 [B,2,N,E]（geometry.block_moments）；只有 dg 打开的模型收，
+        不给 = 只用块平均（和关时同一条路）。
         """
-        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=False, operator=operator).raw_prediction
+        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=False, operator=operator,
+                                            moments=moments).raw_prediction
 
     def trace_forward(self, raw_z: Tensor, controls: ActionSegments,
-                      duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> PredictionTrace:
+                      duration: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None,
+                      moments: Tensor | None = None) -> PredictionTrace:
         """与 forward 同次完整 Phi，额外返回 PredictionTrace，不重跑网络。
 
         输入/输出沿 forward：模型 float32 [B,N,E]，无梯度 CPU float64 [B]
         非负周期与已知控制/网格。K=min(max_modes,N)，仅特征值和基底停梯度。
         零时长无积分步但仍谱投影读出；完整重启只接 raw_prediction，使用后释放 trace。
-        LF：operator 同 forward。
+        LF：operator 同 forward。SSTR2：moments 同 forward。
         """
-        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=True, operator=operator)
+        return self._predict_raw_with_trace(raw_z, controls, duration, grid, collect_trace=True, operator=operator, moments=moments)
 
     def resolve_operator(self, raw_z: Tensor, grid: GridSpec, operator: CarriedOperator | None) -> CarriedOperator | None:
         """LF-1：这次预测用哪一个携带的算子。显式给的优先；否则 raw_z 若是本模型的预测（挂着算子）就沿用它的；都没有时 None
@@ -615,7 +680,8 @@ class POJEPA(nn.Module):
             raise ValueError("the carried operator must match the batch, tokens and device of raw_z")
         return operator
 
-    def prepare_query(self, raw_z: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None) -> QueryContext:
+    def prepare_query(self, raw_z: Tensor, grid: GridSpec, *, operator: CarriedOperator | None = None,
+                      moments: Tensor | None = None) -> QueryContext:
         """图1：raw Z [B,N,E]→X、最低 K 谱、C0 与完整起点动力学上下文。
 
         输入有限模型 float32，N=H*W，允许非连续视图及预测反馈梯度。
@@ -623,6 +689,7 @@ class POJEPA(nn.Module):
         分支停梯度。原始 CPU float64 坐标在动力学入口显式转模型 float32。
         错组件/网格/形状/精度/设备报错，不修补或缓存跨查询图。
         LF-1：给了携带的算子（resolve_operator 核过）时不建图、不求谱，图谱取自它；X、C0、动力学上下文照常从 raw_z 算。
+        SSTR2：给了块内一阶矩时 X = P_in(raw_z) + moment_read_in(moments)（COARSE_MOMENTS 说明），图谱、C0、上下文都从这个 X 算。
         """
         self._validate_components()
         if not isinstance(raw_z, Tensor) or not isinstance(grid, GridSpec):
@@ -634,6 +701,8 @@ class POJEPA(nn.Module):
         # QR，和 project_in 里的 W_in 逐位配对）。
         x = self.project_in(raw_z)
         projection = self.projection_weights()
+        if moments is not None:
+            x = x+self.moment_read_in(moments, raw_z, projection)
         # PAINT：Π 用的正交基 U（同一个 basis 再做一次同样确定的 float64 QR，和 W_in、W_out 用的 U 逐位相同）
         readout_basis = None if self.painter is None else inverse_projection_weights(self.p_in.basis, None, None)[1]
         graph = self.spectrum.config
@@ -714,7 +783,7 @@ class POJEPA(nn.Module):
 
     def _predict_raw_with_trace(
         self, raw_z: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec,
-        *, collect_trace: bool = False, operator: CarriedOperator | None = None,
+        *, collect_trace: bool = False, operator: CarriedOperator | None = None, moments: Tensor | None = None,
     ) -> PredictionTrace:
         """唯一内核：raw Z→新 query→完整积分→Psi 合成→P_out。
 
@@ -723,7 +792,8 @@ class POJEPA(nn.Module):
         完整第二段仅接 raw_prediction；collect_trace 只保留同次实际步骤。
         """
         operator = self.resolve_operator(raw_z, grid, operator)
-        query = self.prepare_query(raw_z, grid, **({} if operator is None else dict(operator=operator)))
+        query = self.prepare_query(raw_z, grid, **({} if operator is None else dict(operator=operator)),
+                                   **({} if moments is None else dict(moments=moments)))
         integration = self.dynamics.integrate_segments(query.initial_coefficients, controls,
             query.dynamics, duration=duration, config=self.integrator, collect_trace=collect_trace,
             **self._response_arguments(self.initial_response(query)))
@@ -774,6 +844,18 @@ class POJEPA(nn.Module):
         if not torch.isfinite(raw).all():
             raise ValueError("painter readout must be finite")
         return raw
+
+    def moment_read_in(self, moments: Tensor, raw_z: Tensor, projection: tuple | None) -> Tensor:
+        """SSTR2：Σ_k (M_k W_inᵀ) Λ_k，[B,N,d]（M_k = moments[:, k]，k = x、y；W_in 和 X 用的是同一个有效矩阵，不带偏置）。
+        只有 dg 打开的模型收矩；moments 必须是和 raw_z 同 batch、同 token、同宽、同 dtype/device 的有限 [B,2,N,E]。"""
+        if self.moment_reader is None:
+            raise ValueError("block moments are read only by a model with coarse_moments on (the dg space-structure value)")
+        return self.moment_reader(moments, raw_z, self.p_in.weight if projection is None else projection[0])
+
+    @property
+    def moment_gain(self) -> Tensor | None:
+        """SSTR2：Λ [2, d, d]（dg 关时 None）；losses.coarse_input 靠它判断模型收不收矩。"""
+        return None if self.moment_reader is None else self.moment_reader.gain
 
     def projection_weights(self) -> tuple | None:
         """INV：互逆时本次的有效 (W_in [64,E], W_out [E,64])（一次 QR，带梯度）；关时为 None。"""

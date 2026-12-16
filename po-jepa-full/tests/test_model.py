@@ -743,9 +743,10 @@ def test_d12_noncontiguous_raw_and_current_coefficients_are_preserved():
 def test_d12_production_signatures_accept_only_known_start_controls_and_grid():
     """API不接target/真实中间观察/隐藏物理状态/query复用开关或预测callback。"""
     expected = {
-        "prepare_query": ("self", "raw_z", "grid", "operator"),
+        # SSTR2：moments 是起点由细网格 2×2 块平均得来时的块内一阶矩（只从已知起点算，不是真值或中间观察）
+        "prepare_query": ("self", "raw_z", "grid", "operator", "moments"),
         "integrate_internal_continuation": ("self", "query", "current_coefficients", "controls", "duration", "response"),
-        "_predict_raw_with_trace": ("self", "raw_z", "controls", "duration", "grid", "collect_trace", "operator"),
+        "_predict_raw_with_trace": ("self", "raw_z", "controls", "duration", "grid", "collect_trace", "operator", "moments"),
     }
     for name, names in expected.items():
         signature = inspect.signature(getattr(api().POJEPA, name))
@@ -908,7 +909,8 @@ def test_e01_public_entries_execute_the_shared_kernel_once(monkeypatch):
     plain = model(raw, controls, duration, grid)
     traced = model.trace_forward(raw, controls, duration, grid)
     assert len(calls) == 2
-    assert calls[0][1] == {"collect_trace": False, "operator": None} and calls[1][1] == {"collect_trace": True, "operator": None}
+    assert (calls[0][1] == {"collect_trace": False, "operator": None, "moments": None}
+            and calls[1][1] == {"collect_trace": True, "operator": None, "moments": None})
     assert isinstance(plain, torch.Tensor) and isinstance(traced, api().PredictionTrace)
     assert plain is calls[0][2].raw_prediction and traced is calls[1][2]
     assert calls[0][2].integration.steps == () and traced.integration.steps
@@ -923,11 +925,13 @@ def test_e01_public_signatures_and_complete_reference_sentinel_rejection():
     for entry, result in (("forward", "Tensor"), ("trace_forward", "PredictionTrace")):
         signature = inspect.signature(getattr(api().POJEPA, entry))
         # LF：最后多一个只收关键字的 operator（默认 None，携带的算子；关时给了就拒绝）
-        assert tuple(signature.parameters) == ("self", "raw_z", "controls", "duration", "grid", "operator")
+        # SSTR2：再多一个只收关键字的 moments（默认 None，块内一阶矩；dg 关的模型给了就拒绝）
+        assert tuple(signature.parameters) == ("self", "raw_z", "controls", "duration", "grid", "operator", "moments")
         assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and p.default is inspect.Parameter.empty
-                   for p in list(signature.parameters.values())[:-1])
-        operator_argument = signature.parameters["operator"]
-        assert operator_argument.kind is inspect.Parameter.KEYWORD_ONLY and operator_argument.default is None
+                   for p in list(signature.parameters.values())[:-2])
+        for keyword in ("operator", "moments"):
+            argument = signature.parameters[keyword]
+            assert argument.kind is inspect.Parameter.KEYWORD_ONLY and argument.default is None
         assert signature.return_annotation == result
         for component in ("spectrum", "dynamics", "integrator"):
             model = d12_model()

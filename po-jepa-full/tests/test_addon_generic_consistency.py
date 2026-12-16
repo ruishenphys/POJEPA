@@ -127,7 +127,7 @@ def assert_same_predictions(a, b, target_grid):
         if isinstance(x, GridSpec):
             assert x is y is target_grid, field.name
             continue
-        if field.name == "direct_latent":                                       # METHOD 开关一才填，这里两边都是 None
+        if field.name in ("direct_latent", "coarse_start", "reference_energy"):   # METHOD 开关一、SSTR 的 inv 才填，这里两边都是 None
             assert x is None and y is None, field.name
             continue
         assert isinstance(x, torch.Tensor) and isinstance(y, torch.Tensor), field.name

@@ -75,6 +75,27 @@ LF 整体流结构（2026-12-14，Jerry 卡上定；方案 `unified-plan/formal-
   - 上下文里不存 X_0 和 B 场（token_x、b_field 为 None），A 只读 λ（BE 本来就不读 g）。所以给定 (Ψ, λ, λ_⊥, 网格) 后右端是 Y
     的自治函数：从 Y_τ 接着积分和一直积下去是同一条轨迹，积分步落在同一网格上时逐步相同；BE 命题 1、2 的“图谱固定”前提在
     携带算子的整条滚动上都成立（model.py 模块说明 LF-1）。
+
+TRN 动作搬运（2026-12-15，统一方案 `unified-plan/unified-physics-operator/2026-12-15_unified-physics-operator-plan.md` §3；
+默认 action_transport="off"，参数、随机数、前向和以前逐位相同）。只接 LF（lifted_flow 为 on 或 drive）。生成元多一项
+    dY/dt = …（LF 右端）+ S(v)·P_M Y，  S(v) = −Σ_m v_m D_m，  v = G a
+  - M：潜在通道的前 r = d/4 个（transport_channels；d = 64 时 r = 16，两两成对，整对阻尼旋转块）。读入 W_in 是学出来的，
+    “哪些内容可移动”由读入决定，所以固定取前 r 个通道和学一个 r 维正交子空间只差潜在空间的一个正交换基。
+  - v = G a [B,2]：G（transport.gain，[2,m]，零初始化，不消耗随机数）把动作换成整幅画面的速度，单位“画面边长/周期”
+    （列 0 沿 x 向右、列 1 沿 y 向下，和 geometry.regular_grid 的坐标同向），所以同一个 G 在 16×16、8×8、12×12 上是同一个物理
+    位移；G·W 就是“每单位动作每周期移动几个 token”，可以直接对仿真器系数。v 在空间上均匀，和状态无关：这只是方案 §3.2 的
+    “动作部分”。均匀速度下逐点搬运和整团按中心速度搬运是同一个算子；力场部分 v = F(q)（状态依赖、要按刚体整团搬运、占限放大
+    预算）不在这一段，留到冻结后。
+  - D_m：m 方向的谱导数，Nyquist 频率上取 0，所以 D_m 是实反对称矩阵，e^{hS} 就是傅里叶相移
+    out(r,c) = Y(r − v_y h H, c − v_x h W)，对不到一格的位移也精确（限没有 Nyquist 分量的带限场）。边界 "periodic"：在 H×W 网格上做，e^{hS} 正交、成半群；
+    "zero"：补零到 2H×2W、保留 Nyquist 相移取实部、裁回 H×W，|位移| ≥ 边长时置 0；范数 ≤ 1 的压缩，整格位移恰好是
+    吸收式补零平移（出界的内容丢掉、进来的是 0、不回流），亚格位移有少量振铃绕回，不成半群。两种都不增加任何
+    状态范数，所以命题 1、2 的界（每步 ≤ 1 + hL_tot）不变，搬运不占限放大预算、G 不设上限。
+  - 只作用在 token 场 Y = ΨC + R 的 M 通道上：ΔY = e^{hS}Y_M − Y_M，再按 [ΨᵀΔY; P_⊥ΔY] 加回积分状态（project_token_forcing，
+    正交换基），其余通道和其余项都不动。
+  - 和指数欧拉的组合（Strang 分裂）：每个积分步 Δ 是 T_{Δ/2} ∘ EE_Δ ∘ T_{Δ/2}，T 用这一步的动作（积分步不跨动作边界，步内动作
+    常值）。每一步只读这一步开头的状态、动作、Δ 和携带的算子，所以“分段 = 直接”照旧成立：切点在 0.25 周期网格上时，分段预测
+    和直接预测走的是同一串积分步。验证点自检 lifted_flow_snapshot 照样核它。
 """
 
 from dataclasses import dataclass
@@ -137,6 +158,8 @@ class DynamicsConfig:
     # LF（整体流结构，模块说明）："off"（默认，现结构）；"on"：B 读当前状态 Y_t、逐 token 残差不读 X_0；"drive"：再加模态动作驱动
     # Ψβ(λ)a。只接 bounded_expansion="position"
     lifted_flow: str = "off"
+    # TRN（动作搬运，模块说明）："off"（默认）；"periodic"/"zero"：可移动通道按 v = G a 整幅搬运，边界周期或补零。只接 LF
+    action_transport: str = "off"
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
@@ -156,6 +179,11 @@ class DynamicsConfig:
             raise ValueError(f"lifted_flow must be one of {LIFTED_FLOWS}")
         if self.lifted_flow != "off" and self.bounded_expansion != "position":
             raise ValueError("lifted_flow needs bounded_expansion 'position' (the content scores read the segment start X_0)")
+        if type(self.action_transport) is not str or self.action_transport not in ACTION_TRANSPORTS:
+            raise ValueError(f"action_transport must be one of {ACTION_TRANSPORTS}")
+        if self.action_transport != "off" and self.lifted_flow == "off":
+            raise ValueError("action_transport needs the lifted flow (lifted_flow 'on' or 'drive'): the split step reads only "
+                             "the current state and the carried operator")
         if self.complement == "shared" and self.forcing_space != "token":
             raise ValueError("complement 'shared' requires forcing_space 'token' (the complement field lives in token space)")
         if type(self.bounded_expansion) is not str or self.bounded_expansion not in BOUNDED_EXPANSIONS:
@@ -383,6 +411,49 @@ BE_RESIDUAL_OUT_CAP = 1/SILU_LIPSCHITZ  # 残差网络第二层；1.1·(1/1.1)·
 LF_RESIDUAL_Y_CAP = 1.0
 # LF：DynamicsConfig.lifted_flow 的取值。"off"（默认）= 现结构；"on" = 整体流结构；"drive" = 整体流结构加模态动作驱动 Ψβ(λ)a
 LIFTED_FLOWS = ("off", "on", "drive")
+# TRN：DynamicsConfig.action_transport 的取值。"off"（默认）= 不搬运；"periodic"/"zero" = 动作搬运，边界周期或补零（模块说明）
+ACTION_TRANSPORTS = ("off", "periodic", "zero")
+
+
+def transport_channels(dynamic_dim: int) -> int:
+    """TRN：可移动通道数 r = d/4（d = 64、128、256 时 16、32、64，都是偶数，整对阻尼旋转块）。"""
+    return dynamic_dim//4
+
+
+def spectral_wavenumbers(n: int, *, device, dtype, nyquist: bool = False) -> Tensor:
+    """TRN：长度 n 的周期网格（格距 1）上谱导数的波数 2π·fftfreq(n)。偶数 n 的 Nyquist 频率默认取 0（D 实反对称，
+    periodic 用）；nyquist=True 时保留 fftfreq 的 −π（zero 用：取实部后整格位移恰好是 roll）。"""
+    k = torch.fft.fftfreq(n, d=1., device=device, dtype=dtype)*(2*math.pi)
+    if n % 2 == 0 and not nyquist:
+        k[n//2] = 0.
+    return k
+
+
+def _phase_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, nyquist: bool) -> Tensor:
+    """TRN：field [B,H,W,r] 在 H×W 周期网格上乘相位 e^{−i(k_y s_y + k_x s_x)} 后取实部。"""
+    height, width = field.shape[1:3]
+    ky = spectral_wavenumbers(height, device=field.device, dtype=field.dtype, nyquist=nyquist)
+    kx = spectral_wavenumbers(width, device=field.device, dtype=field.dtype, nyquist=nyquist)
+    angle = -(ky[None, :, None]*shift_y[:, None, None]+kx[None, None, :]*shift_x[:, None, None])     # [B,H,W]
+    phase = torch.polar(torch.ones_like(angle), angle).unsqueeze(-1)
+    return torch.fft.ifft2(torch.fft.fft2(field, dim=(1, 2))*phase, dim=(1, 2)).real
+
+
+def fourier_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, boundary: str) -> Tensor:
+    """TRN：e^{hS} 作用在 field [B,H,W,r] 上：out(r,c) = field(r − shift_y, c − shift_x)，shift_* [B] 以格为单位（可以不是整数）。
+    periodic：H×W 上的傅里叶相移（Nyquist 不动），正交、成半群。
+    zero（TRN1 F1 改）：补零到 2H×2W，保留 Nyquist 相移后取实部、裁回 H×W；|shift_x| ≥ W 或 |shift_y| ≥ H 的样本整幅置 0。
+    整格位移恰好是吸收式补零平移（出界丢掉、进来是 0，不回流），范数 ≤ 1（酉变换的实部再裁剪、乘 0/1），不成半群；
+    亚格位移是带限插值，振铃尾巴在 2H×2W 上周期，会有少量绕回。保留对 shift 的梯度。"""
+    if boundary == "zero":
+        height, width = field.shape[1:3]
+        padded = functional.pad(field, (0, 0, 0, width, 0, height))
+        moved = _phase_shift(padded, shift_x, shift_y, nyquist=True)[:, :height, :width]
+        inside = (shift_x.abs() < width) & (shift_y.abs() < height)
+        return moved*inside.to(dtype=moved.dtype)[:, None, None, None]
+    if boundary != "periodic":
+        raise ValueError("boundary must be 'periodic' or 'zero'")
+    return _phase_shift(field, shift_x, shift_y, nyquist=False)
 BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
 BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
 BE_CONTENT_FLOOR = 0.25                 # content：û 的分母下限 0.25·√2·ρ̄
@@ -497,6 +568,8 @@ class IntegrationStep:
     batch_index/segment_index 为 CPU int64 [B_active]，start_time/delta
     为 CPU float64 同形状周期；before 为模型 float32 [B_active,K,64]，
     result 为同次 StepResult。保留图并按实际顺序记录，使用后释放。
+    TRN（TRN1 F3）：ee_before 是 result.rhs、result.propagator 实际所在的指数欧拉起点；搬运关闭时就是 before 本身
+    （同一个张量），开启时是 T_{Δ/2}(before)。重算 rhs 的诊断要用 ee_before。
     """
 
     batch_index: Tensor
@@ -504,6 +577,7 @@ class IntegrationStep:
     delta: Tensor
     segment_index: Tensor
     before: Tensor
+    ee_before: Tensor
     result: StepResult
 
 
@@ -534,6 +608,14 @@ class _BoundedExpansionParameters(nn.Module):
             self.beta_raw = nn.Parameter(torch.tensor(0., dtype=torch.float32))
         else:
             self.register_parameter("beta_raw", None)
+
+
+class _TransportParameters(nn.Module):
+    """TRN：搬运增益 gain = G [2,m]（模块说明），零初始化，不消耗随机数。"""
+
+    def __init__(self, action_dim: int) -> None:
+        super().__init__()
+        self.gain = nn.Parameter(torch.zeros((2, action_dim), device="cpu", dtype=torch.float32))
 
 
 class ModalDynamics(nn.Module):
@@ -592,6 +674,10 @@ class ModalDynamics(nn.Module):
                 nn.init.zeros_(self.modal_drive_net[0].bias)
                 nn.init.zeros_(self.modal_drive_net[2].weight)
                 nn.init.zeros_(self.modal_drive_net[2].bias)
+            if config.action_transport != "off":
+                # TRN：搬运增益 G [2,m]，零初始化（初始时速度恒为 0），不消耗随机数；建在最后，前面各参数的注册顺序不变
+                # （放在子模块里：模块自己的参数在 named_parameters 里排在子模块前面，子模块才能排在最后）
+                self.transport = _TransportParameters(config.action_dim)
             if not all(torch.isfinite(parameter).all() for parameter in self.parameters()):
                 raise ValueError("initialized condition parameters must be finite float32")
             return
@@ -749,6 +835,48 @@ class ModalDynamics(nn.Module):
     def lifted_mode(self) -> bool:
         """LF：整体流结构打开（on 或 drive）。"""
         return self.config.lifted_flow != "off"
+
+    @property
+    def transport_mode(self) -> bool:
+        """TRN：动作搬运打开（periodic 或 zero）。"""
+        return self.config.action_transport != "off"
+
+    def transport_velocity(self, action: Tensor) -> Tensor:
+        """TRN：v = G a [B,2]，单位“画面边长/周期”（列 0 沿 x、列 1 沿 y），和状态无关、对动作线性。"""
+        return action@self.transport.gain.t()
+
+    @staticmethod
+    def transport_grid(coords: Tensor) -> tuple:
+        """TRN：从 token 坐标 [N,2]（[0,1] 格中心，p = y·W + x，geometry.regular_grid）读出 (H, W)，并核对它就是规则网格。
+        搬运要知道每个 token 的行列，非规则网格直接报错，不静默按别的排法算。"""
+        first = coords[0].detach().double().cpu()
+        width, height = int(round(0.5/float(first[0]))), int(round(0.5/float(first[1])))
+        if width < 1 or height < 1 or width*height != coords.shape[0]:
+            raise ValueError("action transport needs regular grid cell-center coordinates")
+        y, x = torch.meshgrid(torch.arange(height, dtype=torch.float64), torch.arange(width, dtype=torch.float64), indexing="ij")
+        expected = torch.stack(((x+.5)/width, (y+.5)/height), -1).reshape(-1, 2)
+        if not torch.allclose(coords.detach().double().cpu(), expected, rtol=0., atol=1e-6):
+            raise ValueError("action transport needs regular grid cell-center coordinates in row-major order (p = y*W + x)")
+        return height, width
+
+    def apply_transport(self, state: Tensor, action: Tensor, context: DynamicsContext, delta: Tensor) -> Tensor:
+        """TRN：T_Δ = e^{ΔS(v)} 作用在积分状态 [B,K(+N),d] 上（模块说明）。只改 token 场 Y = ΨC + R 的前 r 个通道：
+        ΔY = shift(Y_M) − Y_M，状态加 [ΨᵀΔY; P_⊥ΔY]。delta 是无梯度的 CPU float64 [B]（周期）。"""
+        if not self.transport_mode:
+            raise ValueError("apply_transport needs action_transport 'periodic' or 'zero'")
+        height, width = self.transport_grid(context.coords)
+        field = self.token_field(state, context)                                   # Y [B,N,d]
+        batch, tokens, d = field.shape
+        r = transport_channels(d)
+        velocity = self.transport_velocity(action)                                # [B,2]
+        step = delta.to(device=state.device, dtype=state.dtype)
+        movable = field[..., :r].reshape(batch, height, width, r)
+        moved = fourier_shift(movable, velocity[:, 0]*step*width, velocity[:, 1]*step*height, self.config.action_transport)
+        change = torch.cat((moved.reshape(batch, tokens, r)-field[..., :r], field.new_zeros((batch, tokens, d-r))), dim=-1)
+        updated = state+self.project_token_forcing(change, context)
+        if updated.dtype != torch.float32 or not torch.isfinite(updated).all():
+            raise ValueError("transported state must be finite float32")
+        return updated
 
     @property
     def expansion_rate(self) -> float:
@@ -1362,7 +1490,18 @@ class ModalDynamics(nn.Module):
             action = action_at(clipped, time=schedule.time, active=schedule.active).index_select(0, model_indices)
             active_context = self.select_context(context, model_indices)
             before = current.index_select(0, model_indices)
-            result = self.exponential_euler_step(before, action, active_context, delta=delta, config=config)
+            if self.transport_mode:
+                # TRN：Strang 分裂 T_{Δ/2} ∘ EE_Δ ∘ T_{Δ/2}，同一步的动作（模块说明）；trace 的 before 是搬运前的状态，
+                # ee_before 是中间那次指数欧拉的起点，rhs、propagator 在它上面算，result.coefficients 是整步之后的状态
+                half = delta/2
+                moved = self.apply_transport(before, action, active_context, half)
+                ee_before = moved
+                result = self.exponential_euler_step(moved, action, active_context, delta=delta, config=config)
+                result = StepResult(self.apply_transport(result.coefficients, action, active_context, half), result.rhs,
+                                    result.propagator)
+            else:
+                ee_before = before
+                result = self.exponential_euler_step(before, action, active_context, delta=delta, config=config)
             current = current.index_copy(0, model_indices, result.coefficients)
             if response is not None:
                 # B1：同一步的 E、H 和 f = action_linear（模块说明）；不读状态，所以对动作严格线性
@@ -1378,7 +1517,7 @@ class ModalDynamics(nn.Module):
             time = time.index_copy(0, indices, next_time)
             n_steps = n_steps+schedule.active.to(dtype=torch.int64)
             if collect_trace:
-                steps.append(IntegrationStep(indices, start, delta, segment, before, result))
+                steps.append(IntegrationStep(indices, start, delta, segment, before, ee_before, result))
         if not torch.equal(time, duration):
             raise ValueError("actual integration clock must reach the original requested duration")
         return IntegrationResult(current, n_steps, tuple(steps), response)

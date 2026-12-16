@@ -81,8 +81,8 @@ def test_coverage_lists_time_knobs_for_every_scene():
     assert variants.KNOB_GROUPS["时间"] == ("horizon", "fps", "jitter", "exposure", "switch_offset")
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
     for name in ("fps", "jitter", "exposure", "switch_offset"):
-        assert cov[name] == datasets.SYSTEMS
-        assert f"| 时间 | `{name}` | " + " | ".join(["✓"]*12) + " | 12 |" in text
+        assert cov[name] == tuple(s for s in datasets.SYSTEMS if s != "tabletop")  # TT2：tabletop 只接 family、tubelet，通用调节项不适用
+        assert f"| 时间 | `{name}` | " + " | ".join(["✓"]*12) + " | — | 12 |" in text
 
 
 # —— 帧时刻 ——

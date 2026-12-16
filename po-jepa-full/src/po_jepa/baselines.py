@@ -11,6 +11,7 @@ from torch import Tensor, nn
 
 from .actions import ActionSegments, clip_action_segments, validate_action_segments
 from .geometry import GridSpec
+from .model import MomentReadIn
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,14 @@ class TokenTransformer(nn.Module):
     这些是已登记的baseline编码选择；不是原稿动力学公式。无dropout、额外历史、
     hidden q或时间压缩。仅空间token经P_out读出raw Z；所有参数真正参与前向。
     """
-    def __init__(self, spec: TransformerSpec):
-        """调用者控制初始化RNG；生产工厂另以固定1703局部隔离构造。"""
+    def __init__(self, spec: TransformerSpec, *, coarse_moments: str = "off"):
+        """调用者控制初始化RNG；生产工厂另以固定1703局部隔离构造。
+
+        SSTR2：coarse_moments="dipole" 时另建块内一阶矩的读入矩阵 moment_reader.gain [2, 宽, 宽]（model.MomentReadIn，零初始化、建在最后，
+        前面各参数初值不变；
+        和 PO-JEPA 的 model.COARSE_MOMENTS 同一种接法：spatial += Σ_k (M_k P_inᵀ) Λ_k，同一个 P_in 不带偏置）。只给多分辨率对照臂用
+        （dg 打开时 8×8 上和 PO-JEPA 拿同样的信息）。不进 TransformerSpec：规格快照和以前逐字节相同，开关的身份靠 state_dict 里有没有这个参数。
+        """
         super().__init__()
         spec.__post_init__()
         self.spec, self.encoder_dim = spec, spec.encoder_dim
@@ -82,6 +89,15 @@ class TokenTransformer(nn.Module):
         self.p_out = nn.Linear(spec.width, spec.encoder_dim)
         if spec.residual:   # 先按原样构造（随机数消耗不变）再置零
             nn.init.zeros_(self.p_out.weight); nn.init.zeros_(self.p_out.bias)
+        if coarse_moments not in ("off", "dipole"):
+            raise ValueError("coarse_moments must be 'off' or 'dipole'")
+        self.coarse_moments = coarse_moments
+        self.moment_reader = None if coarse_moments == "off" else MomentReadIn(spec.width)
+
+    @property
+    def moment_gain(self) -> Tensor | None:
+        """SSTR2：Λ [2, 宽, 宽]（不带矩时 None）。"""
+        return None if self.moment_reader is None else self.moment_reader.gain
 
     def action_tokens(self, controls: ActionSegments, duration: Tensor) -> tuple[Tensor, Tensor]:
         """只取查询前缀，保留逐段值/起止周期；先where清padding，再投影，绝不NaN乘零。"""
@@ -95,8 +111,9 @@ class TokenTransformer(nn.Module):
             raise ValueError("positive control interval not representable as model float32")
         return torch.cat((values, times), -1), mask
 
-    def forward(self, raw: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec) -> Tensor:
-        """输入[B,N,E]→同形raw；CPU64时长为控制周期，坐标为已知CPU64[N,2]。"""
+    def forward(self, raw: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec, *,
+                moments: Tensor | None = None) -> Tensor:
+        """输入[B,N,E]→同形raw；CPU64时长为控制周期，坐标为已知CPU64[N,2]。SSTR2：moments 同 POJEPA.forward（只有 dg 臂收）。"""
         validate_inputs(raw, controls, duration, grid, self.encoder_dim, self.p_in.weight.device,
                         action_dim=self.spec.action_dim)
         actions, valid = self.action_tokens(controls, duration)
@@ -104,6 +121,10 @@ class TokenTransformer(nn.Module):
         if not torch.isfinite(time).all() or torch.any((duration > 0) & (time.detach().cpu().double() == 0)):
             raise ValueError("query time not representable at model precision")
         spatial = self.p_in(raw)+self.grid_embed(grid.coords.to(raw))[None]+self.duration_embed(time[:, None])[:, None]
+        if moments is not None:
+            if self.moment_reader is None:
+                raise ValueError("block moments are read only by a Transformer built with coarse_moments 'dipole'")
+            spatial = spatial+self.moment_reader(moments, raw, self.p_in.weight)
         tokens = torch.cat((spatial, self.action_embed(actions)), 1)
         padding = torch.cat((torch.zeros(raw.shape[:2], dtype=torch.bool, device=raw.device), ~valid), 1)
         output = self.p_out(self.encoder(tokens, src_key_padding_mask=padding)[:, :raw.shape[1]])

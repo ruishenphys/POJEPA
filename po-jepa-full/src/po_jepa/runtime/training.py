@@ -189,6 +189,12 @@ def _loss_config(config: LossConfig, condition: str) -> dict:
         if condition not in CONSISTENCY_NORMALIZATION_LABELS:
             raise ValueError(f"the balanced consistency normalization only applies to {CONSISTENCY_NORMALIZATION_LABELS} (got {condition})")
         native["consistency_normalization"] = normalization
+    # SSTR：同理，默认 "squared" 不进快照；"invariant"（尺度不变空间项）写进去，只接 full、no_consistency，开和关的检查点互相读会报 mismatch
+    form = native.pop("space_consistency_form")
+    if form != "squared":
+        if condition not in SPACE_INVARIANT_LABELS:
+            raise ValueError(f"the scale-invariant spatial consistency term only applies to {SPACE_INVARIANT_LABELS} (got {condition})")
+        native["space_consistency_form"] = form
     # LF：同理，默认 "loss" 不进快照；"structure"（整体流结构，时间一致性由结构保证、λ_t = 0）写进去，只接 full、no_consistency
     source = native.pop("time_consistency")
     if source != "loss":
@@ -250,6 +256,9 @@ def _parameters(model: POJEPA) -> list:
     if lifted == "drive":
         expected += ["dynamics.modal_drive_net.0.weight", "dynamics.modal_drive_net.0.bias",
                      "dynamics.modal_drive_net.2.weight", "dynamics.modal_drive_net.2.bias"]
+    # TRN：动作搬运增益 G 在最后（只在 action_transport 打开时有）
+    if getattr(model.dynamics.config, "action_transport", "off") != "off":
+        expected += ["dynamics.transport.gain"]
     # INV：读入读出互逆时 p_in/p_out 换成参数化容器（model.InverseReadIn/InverseReadOut），参数名跟着取法变
     expected += {"off": ["p_in.weight", "p_in.bias", "p_out.weight", "p_out.bias"],
                  "a": ["p_in.basis", "p_in.bias", "p_out.bias"],
@@ -262,6 +271,9 @@ def _parameters(model: POJEPA) -> list:
     # METHOD 开关一：粗尺度损失的头在最后（关时没有）
     if getattr(model, "coarse_head", None) is not None:
         expected += ["coarse_head.weight", "coarse_head.bias"]
+    # SSTR2：块内一阶矩的读入矩阵在最后（dg 关时没有）
+    if getattr(model, "moment_reader", None) is not None:
+        expected += ["moment_reader.gain"]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
@@ -278,6 +290,19 @@ def _parameters(model: POJEPA) -> list:
             raise ValueError("fixed buffers must stay finite, fixed and on model device")
     model.spectrum._working_buffers()
     return parameters
+
+def moment_reader_calls(model) -> int | None:
+    """SSTR2：读入 moment_reader 在开着梯度时被调过几次（dg 关时 None）。"""
+    reader = getattr(model, "moment_reader", None)
+    return None if reader is None else reader.grad_calls
+
+def unused_moment_gradient(model, calls_before: int | None) -> None:
+    """SSTR2（Codex P1-1）：这一步一次也没调矩读入（无一致性、标定预训练、TF 不带多分辨率项）时 Λ 没有梯度，记成 0：
+    AdamW（weight_decay = 0）下 Λ 逐位不动、状态照常覆盖全部参数，参数名单和检查点不变。调过读入却没拿到梯度的照旧由
+    缺失梯度检查报错。"""
+    reader = getattr(model, "moment_reader", None)
+    if reader is not None and reader.grad_calls == calls_before and reader.gain.grad is None:
+        reader.gain.grad = torch.zeros_like(reader.gain)
 
 def make_optimizer(model: POJEPA) -> torch.optim.AdamW:
     """全部完整预测参数使用固定 AdamW，不包含 encoder、buffer 或 raw 特征。
@@ -362,6 +387,9 @@ PAINTER_STOP_LABELS = ("full",)
 # CNORM 开关二：均衡分母只接有一致性项的条件；no_consistency 在内是因为标定（calibrate）先用它只训 JEPA，再按同一 LossConfig
 # 量两项一致性的梯度（λ = 0，它自己的训练不受影响）
 CONSISTENCY_NORMALIZATION_LABELS = ("full", "no_consistency", "time_only", "space_only")
+# SSTR：尺度不变空间项只接这两个训练标签（no_consistency 在内是因为标定先用它只训 JEPA，再按同一 LossConfig 量空间项的梯度；
+# 它自己的 λ_s = 0，训练不受影响）
+SPACE_INVARIANT_LABELS = ("full", "no_consistency")
 # MRES：多分辨率对照臂只接 no_consistency 这个损失标签（po_jepa_no_consistency 和 matched_transformer 都用它；
 # po_jepa_full 的 8×8 粗支已经由空间一致性训练，不加）
 MULTIRES_LABELS = ("no_consistency",)
@@ -459,6 +487,7 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         raise ValueError("caller must explicitly model.train() with gradient mode enabled outside inference")
     _batch(batch, model)
     optimizer.zero_grad(set_to_none=True)
+    moment_calls = moment_reader_calls(model)
     # SPEED（AUDIT1 #19）：前向期间只依赖参数的分解（互逆 QR、BE/谱上限的奇异向量）每次更新只算一次（update_cache）
     with update_cache.parameter_maps_once():
         losses, need_time, need_space = _forward_losses(model, batch, loss_config, completed_steps)
@@ -466,6 +495,7 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
         raise ValueError("all six training losses must be finite before backward")
     # METHOD 开关二：一致性的梯度是否进画图部分（默认 "pass"：就是 losses["total"].backward()）
     backward_total(losses, parameters, loss_config)
+    unused_moment_gradient(model, moment_calls)
     grad_max_abs = 0.
     for name, parameter in parameters:
         if parameter.grad is None or not torch.isfinite(parameter.grad).all():
@@ -514,6 +544,10 @@ def long_branch_prediction(model: POJEPA, raw_z: Tensor, controls: ActionSegment
         return _direct_prediction(model, raw_z, joined, tau+sigma, grid, True)
     return model(raw_z, joined, tau+sigma, grid)
 
+def _spatial_reference(batch: TrainingBatch, loss_config: LossConfig) -> dict:
+    """SSTR：尺度不变空间项要真实未来定 ε_inv 的尺度，这时给 spatial_predictions 传 raw_target；默认 squared 时为空（调用和以前逐字相同）。"""
+    return dict(raw_target=batch.raw_target) if loss_config.space_consistency_form == "invariant" else {}
+
 def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig, completed_steps: int) -> tuple:
     """train_step 的前向：返回 (losses, need_time, need_space)。losses 的六个键不变；没算的一致性支路
     time/space 记 None（和 matched_transformer 的日志相同），weighted_time/weighted_space 记 0。"""
@@ -542,7 +576,8 @@ def _forward_losses(model: POJEPA, batch: TrainingBatch, loss_config: LossConfig
             direct, latent = long_branch_prediction(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source), None
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config)
     if need_space:
-        spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+        spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                      **_spatial_reference(batch, loss_config))
         space = spatial_consistency_loss(spatial, config=loss_config)
     scale = consistency_warmup_scale(loss_config, completed_steps)
     if need_time and need_space:
@@ -651,7 +686,8 @@ def consistency_gradients(model: POJEPA, batch: TrainingBatch, *, loss_config: L
         time = time.mean
         direct = temporal.direct
     jepa = jepa_distance(direct, batch.raw_target, config=loss_config).mean
-    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                  **_spatial_reference(batch, loss_config))
     space = spatial_consistency_loss(spatial, config=loss_config).mean
     result = dict(jepa=jepa.item(), time=0. if time is None else time.item(), space=space.item())
     gradients = {}
@@ -703,6 +739,9 @@ def _model_config(model: POJEPA) -> dict:
     # LF：同理，默认的 "off"（现结构）不进快照；"on"/"drive" 写进去，两种检查点不会互相读错（参数形状也不同）
     if dynamics.get("lifted_flow") == "off":
         del dynamics["lifted_flow"]
+    # TRN：同理，默认的 "off"（不搬运）不进快照；"periodic"/"zero" 写进去，两种检查点不会互相读错（多一个参数）
+    if dynamics.get("action_transport") == "off":
+        del dynamics["action_transport"]
     # BE：同理，关时（"off"，四个数必是默认值，DynamicsConfig 核过）不进快照；打开时结构和四个数全写进去
     if dynamics.get("bounded_expansion") == "off":
         from po_jepa.dynamics import BOUNDED_EXPANSION_NUMBERS
