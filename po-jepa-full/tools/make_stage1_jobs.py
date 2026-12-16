@@ -8,7 +8,8 @@
   python tools/make_stage1_jobs.py --stage exam    --scale 3m --third bouncing_balls --draft > jobs-stage1-exam.txt
 
 口径（都从方案和状态总览来，改动要先改方案）：
-- 场景：双井、单摆，加弹球或推方块之一（--third，方案 §2：“看哪个场景的考卷先过验”）。每个场景 2000 条，物理参数逐轨迹抽
+- 场景：双井、单摆，加弹球或推方块之一（--third，方案 §2：“看哪个场景的考卷先过验”）。最小版（--version min，12:20 UTC 暂定）
+  只跑双井、单摆，不收 --third，默认臂 A1–A5，三个种子：A1–A4 × 2 场景 × 3 + A5 × 3 = 27 条训练。每个场景 2000 条，物理参数逐轨迹抽
   （PRAND 的 prand=train；双井的 drive [1, 4] 取代 gain=4，见 docs/segments/PRAND.md §3）。
 - 编码器 V-JEPA 2.1；按系统分：一帧看不出速度的系统（单摆、弹球）两帧成对 tubelet=pair，一阶系统（双井、推方块）单帧复制
   （状态总览 12-16 10:55 条）。
@@ -58,7 +59,7 @@ DRAFT_PREFIX = "# PENDING"
 # ---------- 规模、步数、种子 ----------
 TIERS = ("1m", "3m")                        # 阶梯 1m、3m 用 1e-3 没发散；10m、30m 的学习率口径没定
 TRAINING = dict(msv.SCALE_TRAINING)         # n = 2000，updates = 20000（阶梯）
-SEEDS = dict(full=(1703, 1704, 1705), min=(1703, 1704))   # 方案 §2：完整版 3 个种子，最小版 2 个
+SEEDS = dict(full=(1703, 1704, 1705), min=(1703, 1704, 1705))   # 最小版 12:20 UTC 暂定也是 3 个种子（判定预登记 v1.0 补注）
 
 # ---------- 场景 ----------
 # 系统 → 训练数据集的调节项。tubelet=pair 的是一帧看不出速度的系统（状态总览 12-16 10:55）
@@ -97,6 +98,8 @@ ARMS = {a.name: a for a in (
     Arm("A7", "dg", "po_jepa_full", "LF + inv + dg（消融表，dg 正式方法里关）"),
 )}
 # 结果根 → identity 行是否就绪（整体流结构的根里 identity 现在被 run.py 拒绝）
+# 版本的默认臂：最小版 A1–A5（12:20 UTC 暂定；A6、A7 用 --arms 显式加时照建），完整版全部
+VERSION_ARMS = dict(full=tuple(ARMS), min=("A1", "A2", "A3", "A4", "A5"))
 ROOT_PENDING = dict(method=("P4P6",), dg=("P4P6",), mr1=())
 CALIBRATED_ROOTS = ("method", "dg")         # 自己重新标定（改前向和目标式）；mr1 读现结构的标定（另排一行现结构标定）
 
@@ -199,9 +202,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=("encode", "train", "heldout", "space", "exam"), required=True)
     p.add_argument("--scale", choices=TIERS, required=True, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
-    p.add_argument("--third", choices=THIRD_SCENES, required=True, help="第三个场景（方案 §2：看哪个场景的考卷先过验）")
-    p.add_argument("--version", choices=tuple(SEEDS), default="full", help="full = 3 个种子，min = 2 个（方案 §5 最小版）")
-    p.add_argument("--arms", default=",".join(ARMS), help=f"逗号分隔，默认全部：{','.join(ARMS)}")
+    p.add_argument("--third", choices=THIRD_SCENES, help="第三个场景（方案 §2：看哪个场景的考卷先过验）；完整版必填，最小版不收")
+    p.add_argument("--version", choices=tuple(SEEDS), default="full",
+                   help="full = 三个场景 × A1–A7 × 3 个种子；min = 双井、单摆 × A1–A5 × 3 个种子（12:20 UTC 暂定）")
+    p.add_argument("--arms", help=f"逗号分隔；默认完整版 {','.join(VERSION_ARMS['full'])}，最小版 {','.join(VERSION_ARMS['min'])}")
     p.add_argument("--draft", action="store_true", help="依赖没就绪前置的行写成 '# PENDING[...]' 注释，而不是报错")
     p.add_argument("--features", default="../features-vjepa21", help="V-JEPA 2.1 特征根（不和 V-JEPA 2 的特征混放）")
     p.add_argument("--results", default="../results-stage1")
@@ -209,13 +213,17 @@ def main(argv=None):
     p.add_argument("--upstream-root", default="../vjepa2", help="vjepa2 仓库（ENC21：提交 204698b）")
     p.add_argument("--encoder", default="../checkpoints/vjepa2_1_vitg_384.pt", help="V-JEPA 2.1 ViT-g 检查点（ENC21 核 sha256）")
     a = p.parse_args(argv)
-    arms = [x for x in a.arms.split(",") if x]
+    if a.version == "full" and a.third is None:
+        p.error("完整版要 --third（bouncing_balls 或 push）")
+    if a.version == "min" and a.third is not None:
+        p.error("最小版只跑双井、单摆两个场景，不收 --third（免得以为跑了第三个场景）")
+    arms = [x for x in (a.arms if a.arms is not None else ",".join(VERSION_ARMS[a.version])).split(",") if x]
     if not arms or not set(arms) <= set(ARMS) or len(set(arms)) != len(arms):
         raise SystemExit(f"--arms 只能是不重复的 {','.join(ARMS)}")
     arms = [ARMS[x] for x in ARMS if x in arms]
     if a.shards < 1:
         raise SystemExit("--shards 要是正整数")
-    systems = (*FIXED_SCENES, a.third)
+    systems = (*FIXED_SCENES, *((a.third,) if a.third else ()))
     seeds = SEEDS[a.version]
     n, updates = TRAINING["n"], TRAINING["updates"]
     t = Table(a.draft)
@@ -299,9 +307,11 @@ def main(argv=None):
             t.add(f"python tools/summarize_v7.py --results {root} --output {root}/summary-stage1", needs)
         t.add("python tools/summarize_stage1.py " + " ".join(f"--results {root}" for root in roots)
               + f" --output {a.results}/stage1-s{a.scale}-summary", needs)
-        # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md）；--credit 按 Jerry 选的功劳归属写法
-        t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
-              + f" --output {a.results}/stage1-s{a.scale}-judgement --credit A", needs)
+        # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，功劳归属写法 A）。
+        # 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版也出一份最小版的判定（只用双井、单摆和 A1–A5）
+        for version in (("min", "full") if a.version == "full" else ("min",)):
+            t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
+                  + f" --version {version} --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
         print("\n".join(t.finish()))
         return
 

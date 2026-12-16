@@ -1,7 +1,10 @@
 """Stage 1 整帧表的相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，首版 12:01 UTC、
 12:14 UTC 冻结，都在任何 Stage 1 结果之前；docs/segments/STAGE1.md §5.1）。只读评测行，不需要 GPU，不导入 torch。
 
-  python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --output <目录> [--credit A|B|C]
+  python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --version full|min --output <目录>
+
+版本（预登记 v1.0 补注，12:23 UTC）：full = 双井、单摆加一个第三场景，A1–A7；min = 只用双井、单摆和 A1–A5（12:20 UTC 暂定的最小版），
+推断只覆盖这两个场景。完整版的结果根里也能出最小版的判定（只取那两个场景、五个臂），两份都报。
 
 准入和分数口径照 tools/summarize_ladder.py（root_summary 准入的格子；LSCORE 主分数 = 列 direct，LROLL 滚动分数 = 列 rollout；
 测试段、单点、16×16、T = 1/2/4/8，分母是同根 identity 的直接距离窗口平均）。本工具按预登记：
@@ -46,6 +49,7 @@ DW = "double_well"
 FIXED = jobs.FIXED_SCENES
 FORMAL_SEEDS = tuple(jobs.SEEDS["full"])   # 预登记 §1：正式主张要这三个种子
 A4_CONDITION = jobs.ARMS["A4"].condition
+NOT_RECORDED = "未记录"
 DIVERGED = ("nonfinite", "non-finite", "nan", "inf", "发散", "diverg")
 
 
@@ -177,9 +181,23 @@ def load(roots):
     return Data(cells, identity, problems, failed, calib), summary
 
 
+def _find(record, key):
+    """在标定记录（嵌套 dict）里找第一个叫 key 的字段；没有就是“未记录”。"""
+    if isinstance(record, dict):
+        if key in record:
+            return record[key]
+        for v in record.values():
+            got = _find(v, key)
+            if got != NOT_RECORDED:
+                return got
+    return NOT_RECORDED
+
+
 def a4_training(job) -> dict:
-    """A4 另报（§4.3）：从一条 A4 训练的 report.json 读出已有的一致性梯度占比、损失占比、过强标记、验证曲线和早停。
-    report.json 没有的字段记 None（训练日志现在只有逐项占比，没有“两项合起来”的梯度比）。"""
+    """A4 另报（§4.3）：从一条 A4 训练的 report.json 读出一致性梯度占比（逐项和两项合起来）、损失占比、过强标记、验证曲线和早停，
+    另从 updates/NNNN.json 读两项合起来的梯度比曲线。合梯度比的键（TIERB 加，2026-12-16 定）：
+    updates 的 consistency_gradient.share_combined、report.json 的 training_monitors.consistency.median_share_combined，
+    share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖，a = λ·w(s)。读不到写“未记录”，不报错。"""
     report = job.get("report") or {}
     found = [report]
     folder = Path(job.get("folder", "."))
@@ -193,7 +211,18 @@ def a4_training(job) -> dict:
     consistency = tm.get("consistency") or {}
     vals = train.get("validations") or []
     curve = [dict(step=v.get("step"), value=v.get("value", v.get("future_error"))) for v in vals if isinstance(v, dict)]
+    combined = []
+    for path in sorted(folder.rglob("updates/*.json")) if folder.is_dir() else ():
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        x = (row.get("consistency_gradient") or {}).get("share_combined")
+        if x is not None:
+            combined.append(dict(step=row.get("completed_updates"), share_combined=x))
     return dict(gradient_share_median=consistency.get("median_share", cm.get("median_share")),
+                combined_share_median=consistency.get("median_share_combined", NOT_RECORDED),
+                combined_share_curve=combined or NOT_RECORDED,
                 loss_share_median=consistency.get("median_loss_share"), too_strong=consistency.get("too_strong"),
                 consistency_active=cm.get("active"), validation_curve=curve or None,
                 best_step=(train.get("best") or {}).get("step"), early_stopping=train.get("early_stopping"),
@@ -230,8 +259,23 @@ def _writing(e, credit, a1_a3):
     return text if formal else "探索性（不是正式的三个种子）：" + text
 
 
-def judge(data, credit="A", draws=DRAWS, seed=SEED):
+def restrict(data, version):
+    """按版本取格子：min 只留双井、单摆和 A1–A5；full 全留（第三场景在 delta 里核）。"""
+    if version == "full":
+        return data
+    arms = set(jobs.VERSION_ARMS[version])
+    keep = lambda s: _base(s) in FIXED     # noqa: E731
+    return Data({k: v for k, v in data.cells.items() if keep(k[0]) and k[1] in arms},
+                {k: v for k, v in data.identity.items() if keep(k[0])}, data.problems,
+                {k: v for k, v in data.failed.items() if keep(k[0]) and k[1] in arms},
+                {k: v for k, v in data.a4_calibration.items() if keep(k)})
+
+
+def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full"):
     import numpy as np
+    if version not in jobs.VERSION_ARMS:
+        raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
+    data = restrict(data, version)
     problems = data.problems
     scenes = sorted({s for s, _ in data.identity} | {s for s, _, _ in data.cells})
     # §2.2：每个场景取所有臂、种子和 identity 都有的轨迹（16×16 和 8×8 都要有）
@@ -278,13 +322,17 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
         shared = [s for s in designed(a) if s in designed(b) and (only is None or _base(s) == only)]
         if not shared:
             return None, "没有两臂都设计在内的场景"
+        if a not in jobs.VERSION_ARMS[version] or b not in jobs.VERSION_ARMS[version]:
+            return None, f"{version} 版不含 {a if a not in jobs.VERSION_ARMS[version] else b}（预登记 §3：没跑的比较不出，不用别的顶替）"
         bases = {_base(s) for s in shared}
-        want = ({only} if only else set(FIXED) if jobs.ARMS[a].scenes is None and jobs.ARMS[b].scenes is None
+        both = jobs.ARMS[a].scenes is None and jobs.ARMS[b].scenes is None
+        want = ({only} if only else set(FIXED) if both
                 else set(jobs.ARMS[a].scenes or jobs.ARMS[b].scenes) & set(jobs.ARMS[b].scenes or jobs.ARMS[a].scenes))
         third = bases & set(jobs.THIRD_SCENES)
-        if not want <= bases or (not only and jobs.ARMS[a].scenes is None and jobs.ARMS[b].scenes is None and len(third) != 1) \
-                or len(bases) != len(shared):
-            return None, f"场景不全或重复：有 {sorted(shared)}，表分数要 {sorted(want)} 加一个第三场景（预登记 §2.1，三个场景等权）"
+        thirds = 1 if version == "full" else 0
+        if not want <= bases or (not only and both and len(third) != thirds) or len(bases) != len(shared):
+            return None, (f"场景不全或重复：有 {sorted(shared)}，{version} 版的表分数要 {sorted(want)}"
+                          + ("加一个第三场景（三个场景等权）" if version == "full" else "（最小版两个场景等权）"))
         seeds_a = {sd for (x, sd, s, c) in table if x == a and c == column and s in shared}
         seeds_b = {sd for (x, sd, s, c) in table if x == b and c == column and s in shared}
         seeds = sorted(seeds_a | seeds_b)
@@ -442,9 +490,12 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
               failed={f"{s}/seed{sd}": dict(v, diverged=diverged(v.get("message")) or diverged(v.get("error_type")))
                       for (s, _, sd), v in sorted(a4_failed.items())},
               lambda_TF={column: contrasts["lambda_TF"][column] for column in FAMILY},
-              not_recorded="时间、空间两项合起来相对 JEPA 项的梯度比：训练日志只记逐项占比（share = w·‖∇项‖/‖∇JEPA‖），没有合起来的范数")
+              calibration_combined_share={s: _find(c, "share_combined") for s, c in sorted(data.a4_calibration.items())} or NOT_RECORDED,
+              combined_definition="share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖，a = λ·w(s)，和逐项 share 同一次求导、同一批、同一套参数")
     return dict(stage="stage1-judgement", prereg="unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md",
-                prereg_version="v1.0", draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
+                prereg_version="v1.0（含 12:23 UTC 补注）", version=version,
+                coverage=("双井、单摆两个场景（最小版）；推断不外推到碰撞、接触等非光滑动力学" if version == "min"
+                          else "双井、单摆和一个第三场景（完整版）"), draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
                 decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
                 trajectories=sizes, judged=judged, described=described, dg=dg, two_by_two=two, a4_report=a4, problems=problems)
 
@@ -453,6 +504,7 @@ def markdown(out) -> str:
     f = sl._f
     lines = ["# Stage 1 整帧表相对判定", "", f"预登记 `{out['prereg']}`（{out['prereg_version']}）；抽样 {out['draws']} 次，种子 {out['seed']}；"
              f"功劳归属写法 {out['credit_rule']}；正式主张要种子 {'、'.join(map(str, out['formal_seeds']))}。", "",
+             f"版本 {out['version']}：{out['coverage']}。", "",
              f"{out['decision_bound']}。", "",
              "| 比较 | 列 | 判定 | 逐种子 Δ | 合并 Δ | 95% 区间（描述） | p（领先） | p（落后） | Holm 阈值 | 同向场景 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for name, rows in out["judged"].items():
@@ -486,9 +538,10 @@ def markdown(out) -> str:
     a4 = out["a4_report"]
     lines += ["", "## A4 另报（§4.3）", "", f"- 标定记录：{'有 ' + str(len(a4['calibration'])) + ' 个场景' if a4['calibration'] else '没找到'}",
               f"- 失败 / 发散：{json.dumps(a4['failed'], ensure_ascii=False) if a4['failed'] else '无'}",
-              f"- 没记录的：{a4['not_recorded']}"]
+              f"- 标定时两项合起来的梯度比：{a4['calibration_combined_share']}", f"- 定义：{a4['combined_definition']}"]
     for k, t in a4["training"].items():
-        lines.append(f"- {k}：梯度占比中位数 {t['gradient_share_median']}，损失占比中位数 {t['loss_share_median']}，过强 {t['too_strong']}，"
+        lines.append(f"- {k}：逐项梯度占比中位数 {t['gradient_share_median']}，合起来 {t['combined_share_median']}，"
+                     f"损失占比中位数 {t['loss_share_median']}，过强 {t['too_strong']}，"
                      f"最好验证点第 {t['best_step']} 步，完成 {t['completed_updates']} 步")
     lines += ["", "## 只描述", ""]
     for name, rows in out["described"].items():
@@ -504,12 +557,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", type=Path, action="append", required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--credit", choices=("A", "B", "C"), default="A", help="功劳归属写法（预登记 §4.2；卡没回来之前按 A）")
+    p.add_argument("--version", choices=tuple(jobs.VERSION_ARMS), required=True, help="full 或 min（预登记 v1.0 补注）")
+    p.add_argument("--credit", choices=("A", "B", "C"), default="A", help="功劳归属写法（预登记 v1.0 定为 A；B、C 备查）")
     a = p.parse_args(argv)
     if len(set(map(str, a.results))) != len(a.results):
         p.error("--results 有重复")
     data, _ = load(a.results)
-    out = judge(data, a.credit)
+    out = judge(data, a.credit, version=a.version)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output/"stage1_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     (a.output/"STAGE1_JUDGEMENT.md").write_text(markdown(out), encoding="utf-8")

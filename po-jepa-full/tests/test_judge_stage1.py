@@ -413,7 +413,27 @@ def test_a4_training_report_fields():
     t = got["training"][f"{DW}/seed1703"]
     assert t["gradient_share_median"] == dict(time=.11, space=.07) and t["best_step"] == 2000
     assert t["validation_curve"] == [dict(step=0, value=1.0), dict(step=2000, value=.8)] and t["completed_updates"] == 20000
-    assert "合起来" in got["not_recorded"] and set(got["lambda_TF"]) == {"direct", "rollout"}
+    assert t["combined_share_median"] == "未记录" and t["combined_share_curve"] == "未记录"
+    assert got["calibration_combined_share"] == "未记录" and set(got["lambda_TF"]) == {"direct", "rollout"}
+
+
+def test_a4_combined_share_keys(tmp_path):
+    import json
+    data = make_data()
+    data.a4_calibration = {DW: dict(transformer_consistency=dict(time_weight=.3, share_combined=.21))}
+    folder = tmp_path/"a4"/"run"/"training"/"updates"
+    folder.mkdir(parents=True)
+    for step, x in ((100, .3), (200, .25)):
+        (folder/f"{step:04d}.json").write_text(json.dumps(dict(completed_updates=step, consistency_gradient=dict(
+            share=dict(time=.2, space=.1), share_combined=x))), encoding="utf-8")
+    j = data.cells[(DW, "A4", 1703)]
+    j["folder"] = str(tmp_path/"a4")
+    j["report"] = dict(training_monitors=dict(consistency=dict(median_share=dict(time=.2, space=.1), median_share_combined=.27)))
+    got = jd.judge(data, draws=20)["a4_report"]
+    t = got["training"][f"{DW}/seed1703"]
+    assert t["combined_share_median"] == .27
+    assert t["combined_share_curve"] == [dict(step=100, share_combined=.3), dict(step=200, share_combined=.25)]
+    assert got["calibration_combined_share"] == {DW: .21}
 
 
 def test_load_reads_failures_and_a4_calibration(tmp_path, monkeypatch):
@@ -432,3 +452,49 @@ def test_load_reads_failures_and_a4_calibration(tmp_path, monkeypatch):
     data, _ = jd.load([method])
     assert data.failed == {(DW, "A4", 1704): dict(error_type="ValueError", message="nonfinite JEPA loss")}
     assert data.a4_calibration == {DW: dict(time_weight=.3, space_weight=.2)}
+
+
+
+# ---- 最小版（12:20 UTC 暂定：双井、单摆 × A1–A5 × 三个种子；预登记 v1.0 补注 12:23 UTC） ----
+
+def test_min_version_uses_two_scenes_and_five_arms(out):
+    got = jd.judge(make_data(), draws=300, version="min")
+    assert set(got["trajectories"]) == {DW, PEND} and got["version"] == "min" and "非光滑" in got["coverage"]
+    r = got["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "胜出" and r["formal"] and set(r["by_scene"]) == {DW, PEND} and r["same_direction_scenes"] == "2/2"
+    assert got["judged"]["A1 − A6"]["direct"]["verdict"] == "不出" and "min 版不含 A6" in got["judged"]["A1 − A6"]["direct"]["reason"]
+    assert "reason" in got["dg"]["delta8"]
+    assert got["judged"]["A1 − A5"]["rollout"]["verdict"] == "胜出"
+    assert got["two_by_two"]["direct"]["credit"]["structure_credited"]
+    assert r["merged"] != out["judged"]["A1 − A3"]["direct"]["merged"]
+
+
+def test_min_version_draws_follow_the_two_scene_set(monkeypatch):
+    seen = {}
+    real = jd.scene_draws
+
+    def spy(scenes, sizes, draws, seed):
+        seen["scenes"] = sorted(scenes)
+        return real(scenes, sizes, draws, seed)
+    monkeypatch.setattr(jd, "scene_draws", spy)
+    jd.judge(make_data(), draws=10, version="min")
+    assert seen["scenes"] == sorted([DW, PEND])
+
+
+def test_min_judgement_same_with_or_without_the_third_scene():
+    full_data = jd.judge(make_data(), draws=200, version="min")
+    data = make_data()
+    data.cells = {k: v for k, v in data.cells.items() if k[0] != BB and k[1] in ("A1", "A2", "A3", "A4", "A5")}
+    data.identity = {k: v for k, v in data.identity.items() if k[0] != BB}
+    only_min = jd.judge(data, draws=200, version="min")
+    assert only_min["judged"] == full_data["judged"] and only_min["two_by_two"] == full_data["two_by_two"]
+
+
+def test_full_version_still_needs_the_third_scene():
+    data = make_data()
+    data.cells = {k: v for k, v in data.cells.items() if k[0] != BB}
+    data.identity = {k: v for k, v in data.identity.items() if k[0] != BB}
+    assert jd.judge(data, draws=50)["judged"]["A1 − A3"]["direct"]["verdict"] == "不出"
+    assert jd.judge(data, draws=50, version="min")["judged"]["A1 − A3"]["direct"]["verdict"] == "胜出"
+    with pytest.raises(ValueError):
+        jd.judge(data, draws=10, version="tiny")

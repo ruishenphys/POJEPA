@@ -48,7 +48,7 @@ def _jobs(*args, ok=True):
 
 
 def _draft(stage, *extra, scale="3m", third="bouncing_balls"):
-    return _jobs("--stage", stage, "--scale", scale, "--third", third, "--draft", *extra)
+    return _jobs("--stage", stage, "--scale", scale, *(("--third", third) if third else ()), "--draft", *extra)
 
 
 def _commands(lines):
@@ -104,7 +104,7 @@ def test_canonical_order_matches_variants_once_encoder_is_known(system):
 
 # ---------- 2. 条数、种子、目录 ----------
 
-@pytest.mark.parametrize("version,seeds", (("full", (1703, 1704, 1705)), ("min", (1703, 1704))))
+@pytest.mark.parametrize("version,seeds", (("full", (1703, 1704, 1705)),))
 def test_train_counts(version, seeds):
     lines = _commands(_draft("train", "--version", version))
     runs = [c for c, _ in lines if c.startswith("python run.py run ")]
@@ -122,6 +122,35 @@ def test_train_counts(version, seeds):
     assert len(identity) == 3+3+1 and all(f"--seed {seeds[0]} " in c for c in identity)     # 两个方法根各 3 个场景，-mr1 根只 DW
     outs = [shlex.split(c)[shlex.split(c).index("--output")+1] for c in runs]
     assert len(outs) == len(set(outs))
+
+
+def test_min_version_is_two_scenes_a1_to_a5_three_seeds():
+    """最小版（12:20 UTC 暂定）：双井、单摆 × A1–A4 × 3 + A5（只双井）× 3 = 27 条训练；不收 --third。"""
+    lines = _commands(_draft("train", "--version", "min", third=None))
+    runs = [c for c, _ in lines if c.startswith("python run.py run ")]
+    trainings = [c for c in runs if "--condition identity" not in c]
+    assert len(trainings) == 27
+    assert not any(s in c for c in runs for s in jobs.THIRD_SCENES)
+    conditions = {shlex.split(c)[shlex.split(c).index("--condition")+1] for c in trainings}
+    assert conditions == {jobs.ARMS[x].condition for x in ("A1", "A2", "A3", "A4", "A5")}
+    assert not any(jobs.root_dir("../results-stage1", "3m", "dg") in c for c, _ in lines)        # A7 的根不建
+    assert {int(shlex.split(c)[shlex.split(c).index("--seed")+1]) for c in trainings} == {1703, 1704, 1705}
+    assert len([c for c in runs if "--condition identity" in c]) == 2+1
+    judge = [c for c, _ in lines if "judge_stage1.py" in c]
+    assert len(judge) == 1 and "--version min" in judge[0]
+    full = [c for c, _ in _commands(_draft("train")) if "judge_stage1.py" in c]
+    assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]     # 补注 (4)：两份都报
+
+
+def test_min_version_refuses_a_third_scene_and_full_needs_one():
+    assert "不收 --third" in _jobs("--stage", "train", "--scale", "3m", "--version", "min", "--third", "push", "--draft", ok=False)
+    assert "要 --third" in _jobs("--stage", "train", "--scale", "3m", "--draft", ok=False)
+
+
+def test_min_version_builds_explicit_extra_arms():
+    lines = _commands(_draft("train", "--version", "min", "--arms", "A1,A6,A7", third=None))
+    trainings = [c for c, _ in lines if c.startswith("python run.py run ") and "--condition identity" not in c]
+    assert len(trainings) == 3*2*3
 
 
 def test_calibration_check_and_addon_lines():

@@ -6,7 +6,7 @@
 ## 1. 文件
 
 - `tools/make_stage1_jobs.py`：五个阶段 `encode`、`train`、`heldout`、`space`、`exam`。必填 `--scale 1m|3m`、`--third bouncing_balls|push`；
-  `--version full|min`（3 / 2 个种子）、`--arms` 选子集、`--draft`。
+  `--version full|min`、`--arms` 选子集、`--draft`。完整版必填 `--third`；最小版不收 `--third`（给了就报错），默认臂 A1–A5，A6、A7 用 `--arms` 显式加时照建。
 - `tools/summarize_stage1.py`：各结果根的主分数和滚动分数照 `summarize_ladder.root_summary`（同一套准入），再出 Stage 1 的配对差和 2×2 效应分解，只作描述。
 - `tools/judge_stage1.py`：Stage 1 的相对判定，照预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md` v1.0（项目文件夹，首版 12:01 UTC、12:14 UTC 冻结，都在任何 Stage 1 结果之前）。
 - `tests/test_stage1_jobs.py`、`tests/test_judge_stage1.py`。
@@ -18,7 +18,8 @@
 | 场景 | `double_well~encoder=vjepa21,prand=train`、`pendulum~encoder=vjepa21,prand=train,tubelet=pair`，加 `bouncing_balls~encoder=vjepa21,prand=train,tubelet=pair` 或 `push~encoder=vjepa21,policy=goal,prand=train` | 方案 §2；PRAND §3（双井 drive [1, 4] 取代 gain=4）；状态总览 12-16 10:55（pair / 单帧复制按系统分）；ENC21 线程给的 encoder 调节项和规范顺序 |
 | 条数、步数 | 2000 条、20000 步、微批 32 | = 阶梯 `SCALE_TRAINING`，`summarize_ladder.LADDER_BUDGET` 准入 |
 | 档位 | 1m、3m（方案推荐 3m） | 10m、30m 的学习率要不要除 3 没定，先不收 |
-| 种子 | full 1703/1704/1705，min 1703/1704 | 方案 §2、§5 |
+| 种子 | full、min 都是 1703/1704/1705 | 方案 §2；最小版 12:20 UTC 暂定改为三个种子（Jerry 12:00 授权，协调者 12:19 转达，Jerry 回来可以改） |
+| 版本 | full：三个场景 × A1–A7（训练 57 条）；min：双井、单摆 × A1–A5（A1–A4 × 2 × 3 + A5 × 3 = 27 条） | 同上；判定预登记 v1.0 补注（12:23 UTC） |
 | 留出参数段 | 同名把 `prand=train` 换成 `prand=extrap`、`prand=combo`，只编码测试段，`run.py transfer` 评测 | 方案 §2；PRAND §1（同一编号配对） |
 | 原生分辨率 | `resolution=192`（12×12）、`resolution=320`（20×20），`tools/space_eval.py` | 方案 §2；考卷 §11.8 |
 
@@ -64,7 +65,9 @@
 
 ### 5.1 判定（`judge_stage1.py`，预登记 §2–§4）
 
-    python tools/judge_stage1.py --results <正式方法根> --results <dg 根> --results <-mr1 根> --output <目录> [--credit A|B|C]
+    python tools/judge_stage1.py --results <正式方法根> --results <dg 根> --results <-mr1 根> --version full|min --output <目录>
+
+- 版本（补注 12:23 UTC）：`min` 只取双井、单摆和 A1–A5，两个场景等权，抽样子流按这两个场景排序分配，写法 (i) 写“同向场景数 / 2”，标明不外推到非光滑动力学；`full` 要一个第三场景。完整版任务表的汇总段两份都出（`-judgement-min`、`-judgement-full`），补注 (4)：两份都报。
 
 - 准入同 `summarize_stage1`（再加两臂训练可比 `split_pair_problems`；三个场景缺一个就不出，不悄悄缩成两场景的表）；分数口径同 LSCORE / LROLL，另有 8×8 直接一列只给 dg 用。
 - 重采样：每个场景取所有臂、种子、identity 都有的测试轨迹，`SeedSequence(20261215).spawn(场景数)`、场景按数据集名排序取子流，
@@ -74,17 +77,17 @@
   判 A1 − A3、A1 − A6（两列），A1 − A5（只 DW、只滚动）；A7 − A1 按 dg 预登记（Δ8 ≥ +2.0 且 Δ16 ≥ −1.0，种子平均）；其余配对只描述。
 - 2×2：σ_L、σ_0、λ_LF、λ_TF 各按 2.3 单独判，结构 / 损失主效应、交互只描述，每次抽样核两条恒等式；功劳归属 v1.0 定为 A（σ_L、σ_0 都过，p 取大），B、C 留作备查。
   “A4 被拖垮”（§4.3）：A4 对 A3 某列判落后，或 A4 训练发散（FAILED.json 写的是非有限值），这一列判据 A 不用，只写 σ_0 的结论；写法照 §4.3 的表出。
-  A4 另报：calibrate-addon 的 `calibration-transformer_consistency.json`、每条 A4 训练 report.json 里的逐项梯度占比和损失占比中位数、过强标记、验证曲线、失败记录。两项合起来的梯度比训练日志里没有，输出里写明。
+  A4 另报：calibrate-addon 的 `calibration-transformer_consistency.json`、每条 A4 训练 report.json 里的逐项梯度占比和损失占比中位数、过强标记、验证曲线、失败记录。两项合起来的梯度比读 TIERB 要加的 `share_combined`（updates、report.json 的 `median_share_combined`、标定输出），读不到写“未记录”。
 - 写法规则：同向场景数、DW 在不在、是不是一个场景带动，|合并 Δ| < 2 点标出；只标不改判定。
 - 输出 `stage1_judgement.json`、`STAGE1_JUDGEMENT.md`。
 
 ## 6. 验证
 
-- `tests/test_stage1_jobs.py`：31 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
+- `tests/test_stage1_jobs.py`：33 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
 - 故意改坏 14 处，13 处被抓到；漏的一处（`root_kind` 的认后缀顺序）是等价改动（两种后缀互不为结尾），不是漏洞。
-- `tests/test_judge_stage1.py`：41 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
-  A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定；v1.0 加的两种子探索性、单侧界和 Holm 阈值、A4 被拖垮（落后或发散）、§4.3 写法五种情形、A4 另报和读失败记录）。
-- 判定工具故意改坏首版 17 处抓到 16 处，v1.0 补的 8 处全抓到；漏的一处（A1 − A5 去掉“只 DW”）是等价改动：A5 只设计在 DW，共同场景本来就只有 DW。
+- `tests/test_judge_stage1.py`：46 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
+  A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定；v1.0 加的两种子探索性、单侧界和 Holm 阈值、A4 被拖垮（落后或发散）、§4.3 写法五种情形、A4 另报（含合梯度比的三个键）和读失败记录、最小版两场景五臂）。
+- 判定工具故意改坏首版 17 处抓到 16 处，v1.0 补的 8 处、最小版和合梯度比的 4 处全抓到；漏的一处（A1 − A5 去掉“只 DW”）是等价改动：A5 只设计在 DW，共同场景本来就只有 DW。
 - 考卷段：A5 只答分布内测试段，不答 extrap / combo（预登记 §3“A5 不进留出段”；原先误列，预登记线程指出后改正）。
 - 没有 GPU、没有试跑。验证级别：实现完成 + CPU 验证。
 
@@ -93,5 +96,5 @@
 - 定稿：P4P6、ENC21 合入、M1 结论出来后去掉对应的 PENDING，补“规范顺序和 variants.format 相同”的测试（现在跳过）。
 - 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。
 - 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做。
-- A4 两项合起来的梯度比训练日志没记，要记得由 P4/P6 线程加。
+- A4 两项合起来的梯度比 `share_combined` 由 TIERB（P4/P6）线程在推送前加；它合入后核一次键名。
 - MANIFEST.json、SOURCE_MAP.json 没重算，合入时在原 Python 版本上重算（同 PRAND、TRN）。
