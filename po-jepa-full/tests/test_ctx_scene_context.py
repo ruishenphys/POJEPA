@@ -1036,7 +1036,7 @@ def test_rate_table_matches_the_simulator_measurements():
     assert set(external) == {"tabletop~tubelet=pair"}
     assert set(table["rates"]) == set(measured) | analytic | set(external) and not (analytic | set(external)) & set(measured)
     assert all(table["rates"][k] == v for k, v in {**measured, **external}.items()) and all(table["rates"][k] == 0. for k in analytic)
-    assert {datasets.parse(s+":500").system for s in table["rates"]} == set(datasets.SYSTEMS)     # 13 个场景都有
+    assert {datasets.parse(s+":500").system for s in table["rates"]} == set(datasets.SYSTEMS)-set(getattr(datasets, "LAW_SYSTEMS", ()))     # 13 个场景都有；规律审计系统（DSET1/2）没量发散率，--expansion-budget sim 在它们上直接报错
     assert all(c.scene in table["rates"] for c in datasets.load_mixture("classical9").components)
 
 

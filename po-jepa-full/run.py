@@ -315,8 +315,13 @@ def main(argv=None):
     if ctx_on:
         if env.get('PO_JEPA_STRUCTURE','be') not in ('lf','lf-drive'):
             parser.error('--scene-context、--time-input、--mixture 只接 --structure lf 或 lf-drive')
-        if args.command in ('calibrate-addon','check-addon','equal-step','sweep','transfer'):
-            parser.error(f'{args.command} 不收 --scene-context、--time-input、--mixture（或同名环境变量）')
+        # CTX32：只开场景上下文或时间输入（没开混合数据）时，transfer 照收（测试集同样带上下文，由数据读入挂上）；规模档位下补跑标定、
+        # check-addon 也收（TF 加一致性 A4 和主结构同一个根，TF 拿同样的上下文）。混合数据下这三个命令照旧不收，equal-step、sweep 一律不收
+        ctx_refused=('equal-step','sweep')+(('calibrate-addon','check-addon','transfer') if env.get('PO_JEPA_MIXTURE','')!='' else
+                                           () if scaled_model else ('calibrate-addon','check-addon'))
+        if args.command in ctx_refused:
+            parser.error(f'{args.command} 不收 --scene-context、--time-input、--mixture（或同名环境变量；只开场景上下文或时间输入时收 transfer，'
+                         '规模档位下另收 calibrate-addon、check-addon）')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")

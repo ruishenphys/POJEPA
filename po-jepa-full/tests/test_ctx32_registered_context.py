@@ -390,3 +390,56 @@ def test_k32_composed_equals_direct(lifted):
         sc.attach(other, sc.SceneObservation(sc.observation(z).frames.flip(1), sc.observation(z).actions, sc.observation(z).valid,
                                              sc.observation(z).time_origin))
         assert relative(model(other, controls, total, GRID), direct, direct-z) > 1e-4          # 上下文的时间次序进了 ξ
+
+
+# ---------- 7. run.py 的门 ----------
+
+FORMAL = ("--temporal-partition", "dyadic", "--complement", "shared", "--readout-inverse", "b", "--bounded-expansion", "be",
+          "--scale", "3m", "--structure", "lf", "--space-structure", "inv-nyq")
+M1_VARIANT = "horizon=64,prand=train,spec=1,tubelet=pair"
+
+
+def _run_py(monkeypatch, tmp_path, *extra, env=None, system="oscillator_net", variant=M1_VARIANT):
+    import subprocess as sp
+    from test_inv_readout_inverse import load_module
+    module = load_module(ROOT/"run.py", "run_ctx32")
+    seen = []
+    monkeypatch.setattr(module.subprocess, "run", lambda cmd, check, env: seen.append(env) or sp.CompletedProcess(cmd, 0))
+    for name in ENVS:
+        monkeypatch.delenv(name, raising=False)
+    for k, v in (env or {}).items():
+        monkeypatch.setenv(k, v)
+    (tmp_path/"f").mkdir(exist_ok=True)
+    argv = ["--system", system, *(("--variant", variant) if variant else ()), "--trajectories", "2000", "--updates", "20000",
+            "--features-root", str(tmp_path/"f"), "--output", str(tmp_path/f"o{len(list(tmp_path.iterdir()))}"), *extra]
+    return module.main(argv), seen
+
+
+@pytest.mark.parametrize("command", [("calibrate",), ("calibrate-addon",), ("check-addon",),
+                                     ("run", "--condition", "po_jepa_full"), ("run", "--condition", "po_jepa_no_consistency"),
+                                     ("run", "--condition", "matched_transformer"), ("run", "--condition", "transformer_consistency"),
+                                     ("run", "--condition", "identity"),
+                                     ("transfer", "--condition", "po_jepa_full", "--test-variant", "prand=extrap", "--training-run", "x"),
+                                     ("transfer", "--condition", "transformer_consistency", "--test-variant", "prand=combo", "--training-run", "x")])
+def test_run_py_takes_the_stage1_lines_with_the_registered_context(monkeypatch, tmp_path, command):
+    """Stage 1 正式根（lf + inv-nyq，规模档位）里 A1–A4 的每种命令带 --scene-context 32 都过 run.py 的放行检查。"""
+    code, seen = _run_py(monkeypatch, tmp_path, *command, *FORMAL, "--scene-context", "32")
+    assert code == 0 and seen[-1]["PO_JEPA_SCENE_CONTEXT"] == "32"
+
+
+def test_run_py_dg_root_and_refusals(monkeypatch, tmp_path):
+    dg = (*FORMAL[:-1], "inv-nyq-dg")
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *dg, "--scene-context", "32")     # A7
+    assert code == 0 and seen[-1]["PO_JEPA_SCENE_CONTEXT"] == "32"
+    for extra in (("equal-step",), ("sweep",)):
+        with pytest.raises(SystemExit):
+            _run_py(monkeypatch, tmp_path, *extra, *FORMAL, "--scene-context", "32")
+    with pytest.raises(SystemExit):                                     # 只接整体流结构
+        _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *FORMAL[:10], "--scene-context", "32")
+    with pytest.raises(SystemExit):                                     # 基础规模不收补跑标定
+        _run_py(monkeypatch, tmp_path, "calibrate-addon", *FORMAL[:8], "--structure", "lf", "--scene-context", "32")
+    with pytest.raises(SystemExit):
+        _run_py(monkeypatch, tmp_path, "calibrate", *FORMAL, "--scene-context", "16")
+    # 不带开关：同一条命令照旧放行，子进程环境里是 0（读不读上下文的臂只差这一个开关）
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *FORMAL)
+    assert code == 0 and seen[-1].get("PO_JEPA_SCENE_CONTEXT", "0") == "0"
