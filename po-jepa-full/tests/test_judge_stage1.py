@@ -17,7 +17,7 @@ DW = "double_well~prand=train"
 PEND = "pendulum~prand=train,tubelet=pair"
 BB = "bouncing_balls~prand=train,tubelet=pair"
 SCENES = (DW, PEND, BB)
-SEEDS = (1703, 1704)
+SEEDS = (1703, 1704, 1705)                 # 预登记 v1.0 §1：正式主张要这三个种子
 N = 12
 
 
@@ -43,7 +43,7 @@ def make_job(factor, noise_seed, tids=range(N), roll=1.1, identity=False):
     return dict(expected_keys=keys, rows=rows, report={}, _rollout_ok=True)
 
 
-# 每个臂每个种子的距离倍数（越小越好）
+# 每个臂每个种子的距离倍数（越小越好）；没写 1705 的臂用 1703 的值
 FACTORS = dict(A1={1703: .60, 1704: .62}, A2={1703: .70, 1704: .71}, A3={1703: .80, 1704: .82}, A4={1703: .66, 1704: .65},
                A5={1703: .85, 1704: .86}, A6={1703: .75, 1704: .77}, A7={1703: .61, 1704: .60})
 
@@ -59,7 +59,7 @@ def make_data(factors=FACTORS, seeds=SEEDS, skip=()):
                 continue
             for sd in seeds:
                 if (scene, arm, sd) not in skip:
-                    cells[(scene, arm, sd)] = make_job(by_seed[sd], 100*i+10*int(arm[1:])+sd % 10)
+                    cells[(scene, arm, sd)] = make_job(by_seed.get(sd, by_seed[1703]), 100*i+10*int(arm[1:])+sd % 10)
     return jd.Data(cells, identity)
 
 
@@ -322,3 +322,113 @@ def test_scene_without_identity_is_reported():
     assert got["judged"]["A1 − A3"]["direct"]["verdict"] == "不出"
     assert any(PEND in p and "identity" in p for p in got["problems"])
     assert got["dg"]["delta16"].get("reason")                              # A1 在 PEND 没分数，A7 − A1 也不出
+
+
+# ---- 预登记 v1.0（12:14 UTC）：正式种子、A4 被拖垮、单侧界、A4 另报 ----
+
+def test_two_seeds_are_exploratory():
+    got = jd.judge(make_data(seeds=(1703, 1704)), draws=200)
+    r = got["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "胜出" and r["formal"] is False and "探索性" in r["label"]
+    c = got["two_by_two"]["direct"]
+    assert c["credit"]["sign_rule"] and c["credit"]["holm"] and not c["credit"]["formal"] and not c["credit"]["structure_credited"]
+    assert c["writing"].startswith("探索性") and got["dg"]["formal"] is False
+    assert "探索性" in jd.markdown(got)
+
+
+def test_three_formal_seeds(out):
+    assert out["judged"]["A1 − A3"]["direct"]["formal"] and "label" not in out["judged"]["A1 − A3"]["direct"]
+    assert out["two_by_two"]["direct"]["credit"]["formal"] and out["dg"]["formal"]
+
+
+def test_decision_bound_is_one_sided(out):
+    r = out["judged"]["A1 − A3"]
+    assert {r[c]["holm_threshold"]["ahead"] for c in ("direct", "rollout")} == {.025, .05}
+    assert out["judged"]["A1 − A5"]["rollout"]["holm_threshold"]["ahead"] == .05
+    assert "单侧" in out["decision_bound"] and "只作描述" in out["decision_bound"]
+    assert jd.holm_thresholds(dict(a=.3, b=.01, c=.02)) == dict(b=.05/3, c=.025, a=.05)
+
+
+def test_a4_dragged_when_it_loses_to_a3():
+    factors = dict(FACTORS, A4={1703: .90, 1704: .91})          # 加一致性的 TF 比 TF 差
+    got = jd.judge(make_data(factors), draws=300)["two_by_two"]
+    for column in ("direct", "rollout"):
+        e = got[column]
+        assert e["contrasts"]["lambda_TF"]["verdict"] == "落后" and e["a4_dragged"] and "λ_TF" in e["a4_dragged_reason"]
+        assert e["credit"]["sign_rule"] and e["credit"]["holm"]                 # σ_L、σ_0 都过，但不能用
+        assert not e["credit"]["used"] and not e["credit"]["structure_credited"]
+        assert "只写 σ_0" in e["writing"] and "LF 胜" in e["writing"]
+
+
+def test_a4_divergence_drags_every_column():
+    data = make_data()
+    del data.cells[(DW, "A4", 1704)]
+    data.failed[(DW, "A4", 1704)] = dict(error_type="ValueError", message="nonfinite JEPA loss")
+    got = jd.judge(data, draws=200)
+    for column in ("direct", "rollout"):
+        e = got["two_by_two"][column]
+        assert e["a4_dragged"] and "发散" in e["a4_dragged_reason"] and "estimates" not in e
+        assert e["contrasts"]["sigma_0"]["verdict"] == "胜出" and "只写 σ_0：不加损失时 LF 胜" in e["writing"]
+    assert "训练发散" in got["described"]["A1 − A4"]["direct"]["reason"]
+    assert got["a4_report"]["failed"][f"{DW}/seed1704"]["diverged"]
+
+
+def test_other_failures_are_not_divergence():
+    data = make_data()
+    del data.cells[(DW, "A4", 1704)]
+    data.failed[(DW, "A4", 1704)] = dict(error_type="RuntimeError", message="CUDA out of memory")
+    got = jd.judge(data, draws=100)
+    assert not got["two_by_two"]["direct"]["a4_dragged"]
+    assert "失败：RuntimeError" in got["described"]["A1 − A4"]["direct"]["reason"]
+
+
+@pytest.mark.parametrize("factors, words", [
+    (FACTORS, "结构有独立优势，一致性损失也有贡献"),
+    (dict(FACTORS, A2={1703: .601, 1704: .621}), "不能据此说损失的贡献为零"),
+    (dict(FACTORS, A2={1703: .85, 1704: .86}), "交互"),
+    (dict(FACTORS, A4={1703: .52, 1704: .53}), "可以被损失替代"),
+    (dict(FACTORS, A2={1703: .85, 1704: .86}, A4={1703: .52, 1704: .53}), "没有能归给结构的优势"),
+])
+def test_writing_follows_the_table(factors, words):
+    e = jd.judge(make_data(factors), draws=300)["two_by_two"]["direct"]
+    assert words in e["writing"] and "照报" not in e["writing"]
+
+
+def test_writing_flags_no_a1_a3_win():
+    factors = dict(FACTORS, A3={1703: .58, 1704: .59}, A2={1703: .50, 1704: .51})
+    got = jd.judge(make_data(factors), draws=200)
+    assert got["judged"]["A1 − A3"]["direct"]["verdict"] != "胜出"
+    assert "论文不写这一项的优势" in got["two_by_two"]["direct"]["writing"]
+
+
+def test_a4_training_report_fields():
+    data = make_data()
+    for (s, arm, sd), j in data.cells.items():
+        if arm == "A4":
+            j["report"] = dict(training_monitors=dict(consistency=dict(median_share=dict(time=.11, space=.07),
+                               median_loss_share=dict(time=.2, space=.1), too_strong=dict(time=False, space=False))),
+                               validations=[dict(step=0, value=1.0), dict(step=2000, value=.8)], best=dict(step=2000),
+                               completed_updates=20000)
+    got = jd.judge(data, draws=20)["a4_report"]
+    t = got["training"][f"{DW}/seed1703"]
+    assert t["gradient_share_median"] == dict(time=.11, space=.07) and t["best_step"] == 2000
+    assert t["validation_curve"] == [dict(step=0, value=1.0), dict(step=2000, value=.8)] and t["completed_updates"] == 20000
+    assert "合起来" in got["not_recorded"] and set(got["lambda_TF"]) == {"direct", "rollout"}
+
+
+def test_load_reads_failures_and_a4_calibration(tmp_path, monkeypatch):
+    import json
+    import summarize_stage1 as ss
+    method = tmp_path/jd.jobs.root_dir("", "3m", "method").strip("/").rpartition("/")[2]
+    (method/DW/"seed1704"/"transformer_consistency"/"run").mkdir(parents=True)
+    (method/DW/"seed1704"/"transformer_consistency"/"run"/"FAILED.json").write_text(
+        json.dumps(dict(stage="train", error_type="ValueError", message="nonfinite JEPA loss")), encoding="utf-8")
+    (method/"calibrate-addon"/DW/"out").mkdir(parents=True)
+    (method/"calibrate-addon"/DW/"out"/"calibration-transformer_consistency.json").write_text(
+        json.dumps(dict(time_weight=.3, space_weight=.2)), encoding="utf-8")
+    monkeypatch.setattr(ss, "summarize", lambda roots: dict(results=[], problems=[], missing=[
+        dict(root=method.name, scene=DW, seed=1704, condition="transformer_consistency", reason="failed (FAILED.json)"),
+        dict(root=method.name, scene=DW, seed=1705, condition="matched_transformer", reason="not finished")]))
+    data, _ = jd.load([method])
+    assert data.failed == {(DW, "A4", 1704): dict(error_type="ValueError", message="nonfinite JEPA loss")}
+    assert data.a4_calibration == {DW: dict(time_weight=.3, space_weight=.2)}

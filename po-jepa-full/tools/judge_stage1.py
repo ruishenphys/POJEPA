@@ -1,5 +1,5 @@
-"""Stage 1 整帧表的相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md，2026-12-16 约 12:05 UTC
-写定，在任何 Stage 1 结果之前；docs/segments/STAGE1.md §5）。只读评测行，不需要 GPU，不导入 torch。
+"""Stage 1 整帧表的相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，首版 12:01 UTC、
+12:14 UTC 冻结，都在任何 Stage 1 结果之前；docs/segments/STAGE1.md §5.1）。只读评测行，不需要 GPU，不导入 torch。
 
   python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --output <目录> [--credit A|B|C]
 
@@ -9,11 +9,14 @@
   子流建 default_rng，抽 2000 组 rng.multinomial(n, 均匀)；同一场景里所有臂、种子、identity、各列、各比较共用这一组计数。
   每次抽样重算窗口平均 → gain_T → 场景分数 → 场景等权的表分数 → 每个种子的 Δ → 种子平均 Δ_b。
 - §2.3 判定：前项胜出 ⇔ 每个种子在全测试集上的 Δ > 0，且 p = #{Δ_b ≤ 0}/2000 在本族 Holm（α = 0.05）后通过；落后是镜像
-  （每个种子 Δ < 0，#{Δ_b ≥ 0}/2000 Holm 后通过）；其余“分不出”。族 = 两列（A1 对 A5 只有滚动一列）。
+  （每个种子 Δ < 0，#{Δ_b ≥ 0}/2000 Holm 后通过）；其余“分不出”。族 = 两列（A1 对 A5 只有滚动一列）。判定只用单侧界
+  （p 和 Holm 阈值比）；双侧 95% 区间只作描述。种子：正式主张要 1703、1704、1705 三个种子（§1）；别的种子组合照算，标“探索性”。
 - §3：A1 对 A3、A1 对 A6、A1 对 A5（只 DW，只滚动）判；A7 对 A1 按 dg 预登记（8×8 直接 Δ8 ≥ +2.0 且 16×16 直接 Δ16 ≥ −1.0，读种子平均）；
   其余配对只描述（逐种子、合并、95% 区间）。
 - §4：2×2 估计量（σ_L = A1 对 A4，σ_0 = A2 对 A3，λ_LF = A1 对 A2，λ_TF = A4 对 A3，结构主效应、损失主效应、交互，恒等式
-  结构主效应 − 损失主效应 = A2 对 A4 每次抽样都核）；功劳归属 --credit A（推荐，默认；卡没回来之前按它）、B、C 三种写法都在。
+  结构主效应 − 损失主效应 = A2 对 A4 每次抽样都核）；功劳归属 v1.0 定为 A（默认），B、C 留作备查（--credit）。
+  §4.3：A4 对 A3 单独一族（两列）跑落后检验；某列落后、或 A4 训练发散 = 该列“A4 被拖垮”：判据 A 不用，只出 σ_0 的结论。
+  A4 另报：标定记录、训练中各一致性项的梯度占比和损失占比、验证曲线、是否发散（读已有的 report.json / calibration-*.json）。
 写法规则 §2.3 (i)(ii)：同向场景数和 DW 在不在里面、|合并 Δ| < 2.0 的标记，照出，不改判定。
 §2.5 的另报（换步长、换网格、留出参数段的同抽样区间）没做，见 STAGE1.md §7。
 """
@@ -41,6 +44,9 @@ JUDGED = (("A1", "A3", FAMILY), ("A1", "A6", FAMILY), ("A1", "A5", ("rollout",))
 DESCRIBED = (("A2", "A1"), ("A4", "A3"), ("A1", "A4"), ("A2", "A3"), ("A2", "A4"), ("A7", "A1"))
 DW = "double_well"
 FIXED = jobs.FIXED_SCENES
+FORMAL_SEEDS = tuple(jobs.SEEDS["full"])   # 预登记 §1：正式主张要这三个种子
+A4_CONDITION = jobs.ARMS["A4"].condition
+DIVERGED = ("nonfinite", "non-finite", "nan", "inf", "发散", "diverg")
 
 
 def holm(pvalues, alpha=ALPHA):
@@ -51,6 +57,17 @@ def holm(pvalues, alpha=ALPHA):
         going = going and pvalues[k] <= alpha/(m-i)
         out[k] = going
     return out
+
+
+def holm_thresholds(pvalues, alpha=ALPHA):
+    """{名字: 这一项在 Holm 下比的阈值}（从小到大第 i 个，从 1 数，是 α/(m − i + 1)）。"""
+    order = sorted(pvalues, key=lambda k: (pvalues[k], k))
+    return {k: alpha/(len(order)-i) for i, k in enumerate(order)}
+
+
+def diverged(message) -> bool:
+    text = str(message or "").lower()
+    return any(w in text for w in DIVERGED)
 
 
 def scene_draws(scenes, sizes, draws=DRAWS, seed=SEED):
@@ -103,9 +120,11 @@ def scores(job, identity, column, ids, weights):
 
 
 class Data:
-    """准入后的格子：cells[(场景, 臂, 种子)] = 评测行，identity[(场景, 根)] = 评测行。"""
-    def __init__(self, cells, identity, problems=None):
+    """准入后的格子：cells[(场景, 臂, 种子)] = 评测行，identity[(场景, 根)] = 评测行；
+    failed[(场景, 臂, 种子)] = 失败记录（FAILED.json 的 error_type、message）；a4_calibration[场景] = calibrate-addon 的记录。"""
+    def __init__(self, cells, identity, problems=None, failed=None, a4_calibration=None):
         self.cells, self.identity, self.problems = cells, identity, list(problems or [])
+        self.failed, self.a4_calibration = dict(failed or {}), dict(a4_calibration or {})
 
 
 def load(roots):
@@ -129,11 +148,86 @@ def load(roots):
                         j = sl.load(Path(x["folder"]))[0]
                         j["_rollout_ok"] = "rollout_score" in x
                         cells[(scene, arm.name, int(seed))] = j
-    return Data(cells, identity, problems), summary
+    roots_by_label = {Path(r).name: Path(r) for r in roots}
+    failed = {}
+    for m in summary.get("missing", []):
+        kind = ss.root_kind(m.get("root", ""))
+        arm = next((a for a in jobs.ARMS.values() if a.root == kind and a.condition == m.get("condition")), None)
+        if arm is None or not str(m.get("reason", "")).startswith("failed"):
+            continue
+        base = roots_by_label.get(m["root"], Path(m["root"]))/m["scene"]/f"seed{m['seed']}"
+        records = []
+        for path in sorted(base.glob(f"{m['condition']}*/**/FAILED.json")):
+            try:
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        failed[(m["scene"], arm.name, int(m["seed"]))] = dict(
+            error_type="；".join(str(r.get("error_type")) for r in records if r.get("error_type")) or None,
+            message="；".join(str(r.get("message") or r.get("error")) for r in records) or None)
+    calib = {}
+    method = next((roots_by_label[l] for l in roots_by_label if ss.root_kind(l) == "method"), None)
+    if method is not None:
+        for path in sorted((method/"calibrate-addon").glob(f"*/**/calibration-{A4_CONDITION}.json")):
+            scene = path.relative_to(method/"calibrate-addon").parts[0]
+            try:
+                calib[scene] = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                problems.append(f"{path}：读不了 A4 的标定记录（{error}）")
+    return Data(cells, identity, problems, failed, calib), summary
+
+
+def a4_training(job) -> dict:
+    """A4 另报（§4.3）：从一条 A4 训练的 report.json 读出已有的一致性梯度占比、损失占比、过强标记、验证曲线和早停。
+    report.json 没有的字段记 None（训练日志现在只有逐项占比，没有“两项合起来”的梯度比）。"""
+    report = job.get("report") or {}
+    found = [report]
+    folder = Path(job.get("folder", "."))
+    for path in sorted(folder.rglob("report.json")) if folder.is_dir() else ():
+        try:
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    train = next((r for r in found if r.get("training_monitors") or r.get("consistency_monitor")), {})
+    tm, cm = train.get("training_monitors") or {}, train.get("consistency_monitor") or {}
+    consistency = tm.get("consistency") or {}
+    vals = train.get("validations") or []
+    curve = [dict(step=v.get("step"), value=v.get("value", v.get("future_error"))) for v in vals if isinstance(v, dict)]
+    return dict(gradient_share_median=consistency.get("median_share", cm.get("median_share")),
+                loss_share_median=consistency.get("median_loss_share"), too_strong=consistency.get("too_strong"),
+                consistency_active=cm.get("active"), validation_curve=curve or None,
+                best_step=(train.get("best") or {}).get("step"), early_stopping=train.get("early_stopping"),
+                completed_updates=train.get("completed_updates"))
 
 
 def _base(scene):
     return scene.partition("~")[0]
+
+
+def _writing(e, credit, a1_a3):
+    """预登记 §4.3 的写法（只对写法 A）；探索性的加前缀。"""
+    c = e["contrasts"]
+    won = {k: c[k].get("verdict") == "胜出" for k in c}
+    if e["a4_dragged"]:
+        text = (f"A4 在这一列被一致性正则拖差（{e['a4_dragged_reason']}）：判据 A 不用来支持结构优势，σ_L 不作证据；"
+                f"只写 σ_0：不加损失时 LF {'胜' if won['sigma_0'] else '不胜'}")
+    elif credit != "A":
+        text = f"写法 {credit}（备查，v1.0 定的是 A）：" + ("归结构" if e.get("credit", {}).get("structure_credited") else "不归结构")
+    elif "credit" not in e:
+        text = "2×2 不全，不出功劳归属：" + e.get("reason", "")
+    elif e["credit"]["sign_rule"] and e["credit"]["holm"]:
+        text = ("这一项上 LF 的优势在有、无一致性损失时都存在，不能只用一致性损失解释；"
+                + ("结构有独立优势，一致性损失也有贡献" if won["lambda_LF"] else "结构有独立优势；不能据此说损失的贡献为零"))
+    elif won["sigma_L"] and not won["sigma_0"]:
+        text = "优势要 LF 和一致性损失一起才出现（交互），不单归结构"
+    elif won["sigma_0"] and not won["sigma_L"]:
+        text = "不加损失时 LF 胜，但给 TF 加上一致性损失后追平：结构的好处可以被损失替代，不归结构"
+    else:
+        text = "这一项没有能归给结构的优势"
+    if a1_a3.get("verdict") != "胜出":
+        text += "；A1 对 A3 这一列没有胜出：照报，论文不写这一项的优势"
+    formal = e.get("credit", {}).get("formal", all(c[k].get("formal", True) for k in c))
+    return text if formal else "探索性（不是正式的三个种子）：" + text
 
 
 def judge(data, credit="A", draws=DRAWS, seed=SEED):
@@ -169,6 +263,12 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
 
     comparable = {}
 
+    def failure(scene, arm, sd):
+        f = data.failed.get((scene, arm, sd))
+        if not f:
+            return ""
+        return "（训练发散）" if diverged(f.get("message")) or diverged(f.get("error_type")) else f"（失败：{f.get('error_type') or '原因没写'}）"
+
     def designed(arm):
         a = jobs.ARMS[arm]
         return [s for s in scenes if a.scenes is None or _base(s) in a.scenes]
@@ -188,7 +288,7 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
         seeds_a = {sd for (x, sd, s, c) in table if x == a and c == column and s in shared}
         seeds_b = {sd for (x, sd, s, c) in table if x == b and c == column and s in shared}
         seeds = sorted(seeds_a | seeds_b)
-        gone = [f"{x}/seed{sd}/{s}" for x in (a, b) for sd in seeds for s in shared if (x, sd, s, column) not in table]
+        gone = [f"{x}/seed{sd}/{s}" + failure(s, x, sd) for x in (a, b) for sd in seeds for s in shared if (x, sd, s, column) not in table]
         if not seeds or gone:
             return None, f"缺分数：{'、'.join(gone) or '没有种子'}（先补跑；补不上这一对不出判定）"
         ka, kb = jobs.ARMS[a].root, jobs.ARMS[b].root
@@ -228,6 +328,8 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
                 got[column], rows[column] = d, describe(d)
         ahead = holm({c: rows[c]["p_ahead"] for c in got}) if got else {}
         behind = holm({c: rows[c]["p_behind"] for c in got}) if got else {}
+        th_ahead = holm_thresholds({c: rows[c]["p_ahead"] for c in got}) if got else {}
+        th_behind = holm_thresholds({c: rows[c]["p_behind"] for c in got}) if got else {}
         for column, d in got.items():
             r = rows[column]
             if all(x > 0 for x in d["per_seed"]) and ahead[column]:
@@ -236,6 +338,11 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
                 r["verdict"] = "落后"
             else:
                 r["verdict"] = "分不出"
+            r["holm_threshold"] = dict(ahead=th_ahead[column], behind=th_behind[column])
+            r["decision_bound"] = "单侧：p 和 Holm 阈值比；ci95 只作描述"
+            r["formal"] = tuple(d["seeds"]) == FORMAL_SEEDS
+            if not r["formal"]:
+                r["label"] = f"{len(d['seeds'])} 个种子，探索性（正式主张要种子 {'、'.join(map(str, FORMAL_SEEDS))}）"
             sign = 1 if r["verdict"] == "胜出" else -1 if r["verdict"] == "落后" else None
             if sign is not None:      # 写法规则 (i)(ii)
                 same = [s for s, v in r["by_scene"].items() if sign*v["delta"] > 0]
@@ -257,20 +364,32 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
     for name, column, line in (("delta8", "direct8", DG_RULE["coarse"]), ("delta16", "direct", DG_RULE["fine"])):
         d, why = delta("A7", "A1", column)
         dg[name] = dict(describe(d), threshold=line, meets=bool(d["per_seed"].mean() >= line)) if d else dict(reason=why)
+    dg["formal"] = all(tuple(dg[k].get("seeds", ())) == FORMAL_SEEDS for k in ("delta8", "delta16"))
     dg["passes"] = all(dg[k].get("meets") for k in ("delta8", "delta16")) if all("meets" in dg[k] for k in ("delta8", "delta16")) else None
 
-    # §4：2×2
+    # §4：2×2。四个对比各按 2.3 单独判（族 = 两列）；A4 对 A3 的落后检验就是 §4.3“A4 被拖垮”的预定义
+    contrasts = {name: verdicts(x, y, FAMILY) for name, (x, y) in dict(
+        sigma_L=("A1", "A4"), sigma_0=("A2", "A3"), lambda_LF=("A1", "A2"), lambda_TF=("A4", "A3")).items()}
+    a4_failed = {k: v for k, v in data.failed.items() if k[1] == "A4"}
+    a4_diverged = sorted(f"{s}/seed{sd}" for (s, _, sd), v in a4_failed.items()
+                         if diverged(v.get("message")) or diverged(v.get("error_type")))
     two = {}
     for column in FAMILY:
+        why = []
+        if contrasts["lambda_TF"][column].get("verdict") == "落后":
+            why.append("A4 对 A3 判落后（λ_TF 显著为负）")
+        if a4_diverged:
+            why.append(f"A4 训练发散（{'、'.join(a4_diverged)}）")
+        two[column] = dict(contrasts={k: v[column] for k, v in contrasts.items()}, a4_dragged=bool(why), a4_dragged_reason="；".join(why) or None)
         parts = {name: delta(a, b, column) for name, (a, b) in dict(sigma_L=("A1", "A4"), sigma_0=("A2", "A3"), lambda_LF=("A1", "A2"),
                                                                        lambda_TF=("A4", "A3"), A2_vs_A4=("A2", "A4")).items()}
         missing = {k: why for k, (d, why) in parts.items() if d is None}
         if missing:
-            two[column] = dict(reason="；".join(f"{k}：{v}" for k, v in missing.items()))
+            two[column]["reason"] = "；".join(f"{k}：{v}" for k, v in missing.items())
             continue
         d = {k: v[0] for k, v in parts.items()}
         if not all(d[k]["seeds"] == d["sigma_L"]["seeds"] for k in d):
-            two[column] = dict(reason="四个臂的种子不一致")
+            two[column]["reason"] = "四个臂的种子不一致"
             continue
         full = {k: np.concatenate([[v["per_seed"].mean()], v["draws"]]) for k, v in d.items()}
         structure, loss = (full["sigma_L"]+full["sigma_0"])/2, (full["lambda_LF"]+full["lambda_TF"])/2
@@ -282,7 +401,8 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
         for name, v in (("structure", structure), ("loss", loss), ("interaction", full["lambda_LF"]-full["lambda_TF"])):
             lo, hi = np.quantile(v[1:], [.025, .975])
             est[name] = dict(merged=float(v[0]), ci95=[float(lo), float(hi)])
-        two[column] = dict(estimates=est, _d=d)
+        two[column].update(estimates=est, note="σ_L 不是纯结构效应；λ_LF、λ_TF 是两种不同正则各自的效果；主效应和交互只作描述（预登记 §4.1）",
+                           _d=d)
     credit_rows = {}
     pvals = {}
     for column, entry in two.items():
@@ -303,42 +423,73 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED):
             sign = all(x > 0 for x in d["sigma_L"]["per_seed"]) and -EQUIVALENCE < lo and hi < EQUIVALENCE
             pvals[column] = max(p(d["sigma_L"]), p_eq)
             entry["equivalence"] = dict(delta=EQUIVALENCE, ci90=[float(lo), float(hi)], p_eq=p_eq)
-        credit_rows[column] = sign
-    passed = holm(pvals) if pvals else {}
+        credit_rows[column] = (sign, tuple(d["sigma_L"]["seeds"]) == FORMAL_SEEDS)
+    passed = holm(pvals) if pvals else {}          # 族 = 两列（被拖垮的列也留在族里，只是不用）
+    thresholds = holm_thresholds(pvals) if pvals else {}
     for column in pvals:
-        two[column]["credit"] = dict(rule=credit, p=pvals[column], sign_rule=credit_rows[column],
-                                     holm=passed[column], structure_credited=credit_rows[column] and passed[column])
+        e = two[column]
+        sign, formal = credit_rows[column]
+        ok = sign and passed[column]
+        e["credit"] = dict(rule=credit, p=pvals[column], holm_threshold=thresholds[column], sign_rule=sign, holm=passed[column],
+                           formal=formal, used=not e["a4_dragged"],
+                           structure_credited=bool(ok and formal and not e["a4_dragged"]))
+        if not formal:
+            e["credit"]["label"] = "种子不是正式的三个，探索性"
+    for column, e in two.items():
+        e["writing"] = _writing(e, credit, judged["A1 − A3"].get(column, {}))
+    a4 = dict(calibration=data.a4_calibration or None,
+              training={f"{s}/seed{sd}": a4_training(j) for (s, arm, sd), j in sorted(data.cells.items()) if arm == "A4"},
+              failed={f"{s}/seed{sd}": dict(v, diverged=diverged(v.get("message")) or diverged(v.get("error_type")))
+                      for (s, _, sd), v in sorted(a4_failed.items())},
+              lambda_TF={column: contrasts["lambda_TF"][column] for column in FAMILY},
+              not_recorded="时间、空间两项合起来相对 JEPA 项的梯度比：训练日志只记逐项占比（share = w·‖∇项‖/‖∇JEPA‖），没有合起来的范数")
     return dict(stage="stage1-judgement", prereg="unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md",
-                draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, trajectories=sizes, judged=judged,
-                described=described, dg=dg, two_by_two=two, problems=problems)
+                prereg_version="v1.0", draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
+                decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
+                trajectories=sizes, judged=judged, described=described, dg=dg, two_by_two=two, a4_report=a4, problems=problems)
 
 
 def markdown(out) -> str:
     f = sl._f
-    lines = ["# Stage 1 整帧表相对判定", "", f"预登记 `{out['prereg']}`；抽样 {out['draws']} 次，种子 {out['seed']}；功劳归属写法 {out['credit_rule']}。", "",
-             "| 比较 | 列 | 判定 | 逐种子 Δ | 合并 Δ | 95% 区间 | p（领先） | p（落后） | 同向场景 |", "|---|---|---|---|---|---|---|---|---|"]
+    lines = ["# Stage 1 整帧表相对判定", "", f"预登记 `{out['prereg']}`（{out['prereg_version']}）；抽样 {out['draws']} 次，种子 {out['seed']}；"
+             f"功劳归属写法 {out['credit_rule']}；正式主张要种子 {'、'.join(map(str, out['formal_seeds']))}。", "",
+             f"{out['decision_bound']}。", "",
+             "| 比较 | 列 | 判定 | 逐种子 Δ | 合并 Δ | 95% 区间（描述） | p（领先） | p（落后） | Holm 阈值 | 同向场景 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for name, rows in out["judged"].items():
         for column, r in rows.items():
             if "merged" not in r:
-                lines.append(f"| {name} | {column} | {r['verdict']}（{r['reason']}） | | | | | | |")
+                lines.append(f"| {name} | {column} | {r['verdict']}（{r['reason']}） | | | | | | | |")
                 continue
-            lines.append(f"| {name} | {column} | {r['verdict']}{'（< 2 点）' if r['below_ladder_resolution'] else ''} | "
+            tag = "".join(x for x in ("（< 2 点）" if r["below_ladder_resolution"] else "", f"（{r['label']}）" if r.get("label") else ""))
+            lines.append(f"| {name} | {column} | {r['verdict']}{tag} | "
                          f"{', '.join(f(x) for x in r['per_seed'])} | {f(r['merged'])} | [{f(r['ci95'][0])}, {f(r['ci95'][1])}] | "
-                         f"{r['p_ahead']:.4f} | {r['p_behind']:.4f} | {r.get('same_direction_scenes', '')} |")
+                         f"{r['p_ahead']:.4f} | {r['p_behind']:.4f} | {r['holm_threshold']['ahead']:.4f} / {r['holm_threshold']['behind']:.4f} | "
+                         f"{r.get('same_direction_scenes', '')} |")
     lines += ["", "## dg（A7 − A1，dg 预登记，读种子平均）", ""]
     for k in ("delta8", "delta16"):
         r = out["dg"][k]
         lines.append(f"- {k}：" + (f"{f(r['merged'])}（线 {r['threshold']:+g}，{'过' if r['meets'] else '不过'}）" if "merged" in r else r["reason"]))
     lines += ["", "## 2×2", ""]
     for column, e in out["two_by_two"].items():
+        lines.append(f"- {column} 写法：{e['writing']}")
+        for k, r in e["contrasts"].items():
+            lines.append(f"  - {k}：{r.get('verdict')}" + (f"（{r['reason']}）" if r.get("reason") else f"，合并 {f(r['merged'])}"))
         if "estimates" not in e:
-            lines.append(f"- {column}：{e['reason']}")
+            lines.append(f"  - 估计量不出：{e['reason']}")
             continue
         est = e["estimates"]
         lines.append(f"- {column}：" + "；".join(f"{k} {f(v['merged'])} [{f(v['ci95'][0])}, {f(v['ci95'][1])}]" for k, v in est.items()))
         if "credit" in e:
             c = e["credit"]
-            lines.append(f"  - 功劳归属（写法 {c['rule']}）：{'归结构' if c['structure_credited'] else '不归结构'}（同号 {c['sign_rule']}，p {c['p']:.4f}，Holm {c['holm']}）")
+            lines.append(f"  - 功劳归属（写法 {c['rule']}）：{'归结构' if c['structure_credited'] else '不归结构'}（同号 {c['sign_rule']}，"
+                         f"p {c['p']:.4f}，Holm 阈值 {c['holm_threshold']:.4f}，过 {c['holm']}，正式种子 {c['formal']}，A4 被拖垮 {e['a4_dragged']}）")
+    a4 = out["a4_report"]
+    lines += ["", "## A4 另报（§4.3）", "", f"- 标定记录：{'有 ' + str(len(a4['calibration'])) + ' 个场景' if a4['calibration'] else '没找到'}",
+              f"- 失败 / 发散：{json.dumps(a4['failed'], ensure_ascii=False) if a4['failed'] else '无'}",
+              f"- 没记录的：{a4['not_recorded']}"]
+    for k, t in a4["training"].items():
+        lines.append(f"- {k}：梯度占比中位数 {t['gradient_share_median']}，损失占比中位数 {t['loss_share_median']}，过强 {t['too_strong']}，"
+                     f"最好验证点第 {t['best_step']} 步，完成 {t['completed_updates']} 步")
     lines += ["", "## 只描述", ""]
     for name, rows in out["described"].items():
         for column, r in rows.items():

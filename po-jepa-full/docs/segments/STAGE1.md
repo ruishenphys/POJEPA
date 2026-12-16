@@ -8,7 +8,7 @@
 - `tools/make_stage1_jobs.py`：五个阶段 `encode`、`train`、`heldout`、`space`、`exam`。必填 `--scale 1m|3m`、`--third bouncing_balls|push`；
   `--version full|min`（3 / 2 个种子）、`--arms` 选子集、`--draft`。
 - `tools/summarize_stage1.py`：各结果根的主分数和滚动分数照 `summarize_ladder.root_summary`（同一套准入），再出 Stage 1 的配对差和 2×2 效应分解，只作描述。
-- `tools/judge_stage1.py`：Stage 1 的相对判定，照预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`（项目文件夹，12-16 约 12:05 UTC 写定，在任何 Stage 1 结果之前）。
+- `tools/judge_stage1.py`：Stage 1 的相对判定，照预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md` v1.0（项目文件夹，首版 12:01 UTC、12:14 UTC 冻结，都在任何 Stage 1 结果之前）。
 - `tests/test_stage1_jobs.py`、`tests/test_judge_stage1.py`。
 
 ## 2. 口径（任务表写死，改要先改方案）
@@ -70,8 +70,11 @@
 - 重采样：每个场景取所有臂、种子、identity 都有的测试轨迹，`SeedSequence(20261215).spawn(场景数)`、场景按数据集名排序取子流，
   `rng.multinomial(n, 均匀, size=2000)`；同场景所有臂、种子、identity、列、比较共用一组计数。分数按窗口平均之比重算（= 把轨迹按计数复制后的 LSCORE，测试核过）。
 - 胜出 ⇔ 每个种子全测试集 Δ > 0 且 p = #{Δ_b ≤ 0}/2000 过 Holm（α = 0.05，族 = 直接、滚动两列）；落后是镜像；其余分不出。
+  判定只用单侧界（输出每列的 Holm 阈值）；双侧 95% 区间标“描述”。正式主张要种子 1703、1704、1705；别的组合照算，标“探索性”，功劳归属不归结构。
   判 A1 − A3、A1 − A6（两列），A1 − A5（只 DW、只滚动）；A7 − A1 按 dg 预登记（Δ8 ≥ +2.0 且 Δ16 ≥ −1.0，种子平均）；其余配对只描述。
-- 2×2：σ_L、σ_0、λ_LF、λ_TF、结构 / 损失主效应、交互，每次抽样核两条恒等式；功劳归属默认写法 A（σ_L、σ_0 都过，p 取大），B、C 可选（卡回来后按 Jerry 选的跑）。
+- 2×2：σ_L、σ_0、λ_LF、λ_TF 各按 2.3 单独判，结构 / 损失主效应、交互只描述，每次抽样核两条恒等式；功劳归属 v1.0 定为 A（σ_L、σ_0 都过，p 取大），B、C 留作备查。
+  “A4 被拖垮”（§4.3）：A4 对 A3 某列判落后，或 A4 训练发散（FAILED.json 写的是非有限值），这一列判据 A 不用，只写 σ_0 的结论；写法照 §4.3 的表出。
+  A4 另报：calibrate-addon 的 `calibration-transformer_consistency.json`、每条 A4 训练 report.json 里的逐项梯度占比和损失占比中位数、过强标记、验证曲线、失败记录。两项合起来的梯度比训练日志里没有，输出里写明。
 - 写法规则：同向场景数、DW 在不在、是不是一个场景带动，|合并 Δ| < 2 点标出；只标不改判定。
 - 输出 `stage1_judgement.json`、`STAGE1_JUDGEMENT.md`。
 
@@ -79,9 +82,9 @@
 
 - `tests/test_stage1_jobs.py`：31 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
 - 故意改坏 14 处，13 处被抓到；漏的一处（`root_kind` 的认后缀顺序）是等价改动（两种后缀互不为结尾），不是漏洞。
-- `tests/test_judge_stage1.py`：27 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
-  A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定）。
-- 判定工具故意改坏 17 处，16 处被抓到；漏的一处（A1 − A5 去掉“只 DW”）是等价改动：A5 只设计在 DW，共同场景本来就只有 DW。
+- `tests/test_judge_stage1.py`：41 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
+  A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定；v1.0 加的两种子探索性、单侧界和 Holm 阈值、A4 被拖垮（落后或发散）、§4.3 写法五种情形、A4 另报和读失败记录）。
+- 判定工具故意改坏首版 17 处抓到 16 处，v1.0 补的 8 处全抓到；漏的一处（A1 − A5 去掉“只 DW”）是等价改动：A5 只设计在 DW，共同场景本来就只有 DW。
 - 考卷段：A5 只答分布内测试段，不答 extrap / combo（预登记 §3“A5 不进留出段”；原先误列，预登记线程指出后改正）。
 - 没有 GPU、没有试跑。验证级别：实现完成 + CPU 验证。
 
@@ -89,5 +92,6 @@
 
 - 定稿：P4P6、ENC21 合入、M1 结论出来后去掉对应的 PENDING，补“规范顺序和 variants.format 相同”的测试（现在跳过）。
 - 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。
-- 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做；功劳归属写法等 Jerry 的卡，未回之前按 A。
+- 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做。
+- A4 两项合起来的梯度比训练日志没记，要记得由 P4/P6 线程加。
 - MANIFEST.json、SOURCE_MAP.json 没重算，合入时在原 Python 版本上重算（同 PRAND、TRN）。
