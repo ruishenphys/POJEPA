@@ -324,3 +324,153 @@ def test_pair_ticks():
     need, pairs = pc.pair_ticks((1, 2, 4, 8))
     assert need == [0, 1, 2, 3, 4, 7, 8]
     assert [(need[a], need[b]) for a, b in pairs] == [(0, 1), (1, 2), (3, 4), (7, 8)]
+
+
+# ———————————————————————— 排查 12-16：E7 差商速度、D5 考卷编号 ————————————————————————
+
+@pytest.mark.parametrize("scene", pc.SECOND_ORDER, indirect=True)
+def test_audit_e7_secant_velocity_and_shooting_start(scene):
+    """E7：速度目标 = 位置目标的差商（tick 0 的前一刻是 frames_with_prev 的第 0 个状态）；读出与真值一致时，一 tick 打靶
+    逐个找回 t 时刻的真状态（cart_pole 的角度差 2π 算同一状态），把差商当瞬时速度的旧做法在单摆上差得多。"""
+    name, v = scene
+    S = systems.get(name); P = dict(v.params)
+    for tid in (452, 1803):
+        full, _ = S.frames_with_prev(tid)
+        prev, st = full[0], full[1:]
+        y = state_readout.targets(name, full, P)
+        sec = pc.secant_velocity(name, v, st, prev)
+        np.testing.assert_array_equal(sec, (y[1:]-y[:-1])/pc.PERIOD)
+        u = systems.applied_ticks(tid, v, systems.commanded_controls(tid))
+        for s in (0, 5, 15):
+            pos = state_readout.target(name, st[s], P)
+            q, bad, fb, amb = pc.start_state_secant(name, v, pos, sec[s], u[s-1] if s > 0 else np.zeros(2))
+            d = q-st[s]
+            if name == "cart_pole":
+                d[2] = (d[2]+math.pi) % (2*math.pi)-math.pi
+            assert not fb and bad == 0
+            assert np.abs(d).max() < 1e-9, (tid, s, np.abs(d).max())
+            if name == "pendulum":
+                naive, _ = pc.start_state(name, v, pos, sec[s])
+                assert abs(naive[1]-st[s][1]) > 1e-2
+
+
+def test_audit_e7_shooting_flags_wall_bounce_ambiguity():
+    """Codex PEXAM2-2 #3：弹球在最后一 tick 撞墙时 t 时刻速度两帧不可辨识（位置照样精确找回），多起点把它标成 ambiguous。"""
+    old = datasets.active()
+    try:
+        datasets._set_for_tests(datasets.parse(pc.SCENES["bouncing_balls"]))
+        v = datasets.active().knobs; S = systems.get("bouncing_balls"); P = dict(v.params)
+        full, _ = S.frames_with_prev(1803); prev, st = full[0], full[1:]
+        sec = pc.secant_velocity("bouncing_balls", v, st, prev)
+        u = systems.applied_ticks(1803, v, systems.commanded_controls(1803))
+        s = 1
+        pos = state_readout.target("bouncing_balls", st[s], P)
+        q, bad, fb, amb = pc.start_state_secant("bouncing_balls", v, pos, sec[s], u[s-1])
+        n = len(q)//2
+        assert not fb and np.abs(q[:n]-st[s][:n]).max() < 1e-9
+        assert amb and np.abs(q-st[s]).max() > .1
+    finally:
+        datasets._set_for_tests(old)
+
+
+def test_audit_e7_shooting_uses_previous_tick_action():
+    """打靶用的是 tick s−1 → s 的执行动作：换成零动作就找不回真状态（动作非零的窗口上）。"""
+    old = datasets.active(); datasets._set_for_tests(datasets.parse(pc.SCENES["pendulum"]))
+    try:
+        v = datasets.active().knobs; S = systems.get("pendulum"); P = dict(v.params)
+        full, _ = S.frames_with_prev(452); prev, st = full[0], full[1:]
+        sec = pc.secant_velocity("pendulum", v, st, prev)
+        u = systems.applied_ticks(452, v, systems.commanded_controls(452))
+        s = next(t for t in range(1, 30) if np.abs(u[t-1]).max() > .1)
+        pos = state_readout.target("pendulum", st[s], P)
+        good = pc.start_state_secant("pendulum", v, pos, sec[s], u[s-1])[0]
+        wrong = pc.start_state_secant("pendulum", v, pos, sec[s], np.zeros(2))[0]
+        assert np.abs(good-st[s]).max() < 1e-9 and np.abs(wrong-st[s]).max() > 1e-4
+    finally:
+        datasets._set_for_tests(old)
+
+
+def test_audit_d5_exam_ids_and_leak_check():
+    """D5：考卷测试段是 2000 条切分的 1800–1999；同一系统任何允许条数的数据集（含 8000 条扩训练集）的训练、验证段都不含它；
+    编号落在训练或验证段就拒考；别的系统不管。"""
+    for name in SCENES:
+        assert pc.exam_test_ids(name) == list(range(1800, 2000))
+        spec = datasets.parse(pc.SCENES[name])
+        same = [f"{spec.scene}:{c}" for c in datasets.COUNTS]
+        assert pc.check_no_leak(name, same+["double_well:2000" if spec.system != "double_well" else "pendulum:2000"]) == len(same)
+    with pytest.raises(ValueError, match="D5"):
+        pc.check_no_leak("pendulum", ["pendulum~tubelet=pair:2000"], exam_ids=[450, 1850])
+    with pytest.raises(ValueError, match="D5"):
+        pc.check_no_leak("pendulum", ["pendulum:2000"], exam_ids=[1700])          # 验证段也算见过；调节项不同照样算
+    assert pc.check_no_leak("pendulum", ["pendulum:500"], exam_ids=[1850]) == 1   # 编号超出该数据集：没见过
+
+
+def test_audit_e7_shooting_start_clipped_to_domain():
+    """读出把小车读到轨道外时，打靶后的起点仍截回域内，并照 start_state 的规则数一次截断。"""
+    old = datasets.active(); datasets._set_for_tests(datasets.parse(pc.SCENES["cart_pole"]))
+    try:
+        v = datasets.active().knobs; S = systems.get("cart_pole"); P = dict(v.params)
+        full, _ = S.frames_with_prev(452); prev, st = full[0], full[1:]
+        sec = pc.secant_velocity("cart_pole", v, st, prev)
+        pos = state_readout.target("cart_pole", st[5], P).copy()
+        b = second_order.CartPole.BOUND
+        pos[:2] += 36.*3*b                                  # 小车和摆锤一起平移到轨道外很远
+        u = systems.applied_ticks(452, v, systems.commanded_controls(452))
+        q, bad, fb, _ = pc.start_state_secant("cart_pole", v, pos, sec[5], u[4])
+        assert bad == 1 and abs(q[0]) <= b+1e-12
+    finally:
+        datasets._set_for_tests(old)
+
+
+# ———————————————————————— 规格 §11（12-16 更正）：随机方向定律、Q-cf 的 donor 动作 ————————————————————————
+
+def test_spec11_directions_and_laws():
+    """§11.2：每个场景 default_rng(20261216) 抽 16 × K 个标准正态数、逐行归一；第 k 个参数乘 1 + p·u_jk，相对误差的 L2 范数 = p。"""
+    for name in SCENES:
+        K = len(pc.LAW_PARAMS[name])
+        u = pc.directions(name)
+        g = np.random.default_rng(20261216).standard_normal((16, K))
+        np.testing.assert_array_equal(u, g/np.linalg.norm(g, axis=1, keepdims=True))
+        np.testing.assert_allclose(np.linalg.norm(u, axis=1), 1., atol=1e-12)
+        for j in (0, 7, 15):
+            for p in pe.DOSES:
+                law = pc.direction_law(name, j, p)
+                rel = np.array([law.m(n)-1. for n in pc.LAW_PARAMS[name]])
+                np.testing.assert_allclose(rel, p*u[j], atol=1e-15)
+                assert abs(np.linalg.norm(rel)-p) < 1e-12 and law.kind == "" and law.param == "" and law.dose == p
+        laws = pc.exam_laws(name)
+        assert laws[0] is pe.TRUE_LAW
+        assert len(laws) == 1+16*4+len(pc.LAW_PARAMS[name])*2*4+len(pc.QUALITATIVE[name])
+        assert len({l.name for l in laws}) == len(laws)
+        red = pc.exam_laws(name, doses=(.15, .5), single_doses=(.15,), qualitative=("action_blind",))
+        assert [l.name for l in red if l.kind] == ["action_blind"]
+        assert sum(l.name.startswith("dir") for l in red) == 32 and sum(bool(l.param) for l in red) == 2*K
+
+
+@pytest.mark.parametrize("scene", ["pendulum", "van_der_pol", "cart_pole"], indirect=True)
+def test_spec11_direction_law_simulates_with_all_parameters_changed(scene):
+    """方向定律同时改全部参数：和只改一个参数的定律都不同；p → 0 时回到真定律。"""
+    name, v = scene
+    S, v, st, fr, u, s, tid = _window(name)
+    true = pc.simulate(name, v, st[s], u, pe.TRUE_LAW, 8)
+    d = pc.simulate(name, v, st[s], u, pc.direction_law(name, 3, .15), 8)
+    assert np.abs(d-true).max() > 1e-6
+    for n in pc.LAW_PARAMS[name]:
+        one = pc.simulate(name, v, st[s], u, pe.param_law(n, .15), 8)
+        assert np.abs(d-one).max() > 1e-9
+    np.testing.assert_array_equal(pc.simulate(name, v, st[s], u, pc.direction_law(name, 3, 0.), 8), true)
+
+
+@pytest.mark.parametrize("scene", ["pendulum", "landscape"], indirect=True)
+def test_spec11_counterfactual_controls(scene):
+    """Q-cf 的 donor 动作 = datasets.donor_id 的下达动作只拼进窗口 [s, s+8)，再走本轨迹的执行链（与 probe_actions 同一做法）。"""
+    name, v = scene
+    tid, s = 1803, 5
+    ucf, donor = pc.counterfactual_controls(tid, v, s, 8)
+    assert donor == datasets.donor_id(tid) and donor != tid
+    own = systems.applied_ticks(tid, v, systems.commanded_controls(tid))
+    dn = systems.applied_ticks(donor, v, systems.commanded_controls(donor))
+    np.testing.assert_array_equal(ucf[:s], own[:s]); np.testing.assert_array_equal(ucf[s+8+v.delay:], own[s+8+v.delay:])
+    if not v.noise and not v.delay:
+        np.testing.assert_array_equal(ucf[s:s+8], dn[s:s+8])
+    assert np.abs(ucf[s:s+8]-own[s:s+8]).max() > 0

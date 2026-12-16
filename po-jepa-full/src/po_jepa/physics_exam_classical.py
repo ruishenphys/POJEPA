@@ -4,8 +4,8 @@
 只按规格 §5.5 末行“随各场景数据就绪补表（规则同上：只列默认值非零、在方程里独立出现的常数）”补 8 个场景的规律参数表，
 并按 §5.2、§5.4 给出这些场景的起点重建和定性错误的定律。双井、平流扩散仍在 po_jepa.physics_exam。
 
-场景和验卷数据集（经典力学联合训练线程的 classical9 混合数据里各场景的基础数据集，500 条；van_der_pol 不在 classical9，
-用它的基础场景 500 条）见 SCENES。二阶场景用两帧编码（tubelet=pair），所以起点的速度能从特征读出（规格 §5.2）。
+场景和验卷数据集（经典力学联合训练线程的 classical9 混合数据里各场景的基础数据集；van_der_pol 不在 classical9，用它的
+基础场景）见 SCENES，按 2000 条切分取编号（D5：测试段 1800–1999 不和任何 ≤ 2000 条数据集的训练段重叠）。二阶场景用两帧编码（tubelet=pair），所以起点的速度能从特征读出（规格 §5.2）。
 
 每个场景的定律（规格 §5.3、§5.4）：
 - 参数错 p：LAW_PARAMS 里的一个常数乘 (1 ± p)，其余不变。乘子 1.0 时与仓库仿真器逐位相同（测试核）。范围检查只对数据集的
@@ -36,15 +36,17 @@ from . import new_systems, physics_exam as pe, second_order, systems
 
 PERIOD = systems.PERIOD
 
+# D5（排查 12-16）：同一编号在 500 条和 2000 条数据集里逐位相同，500 条的测试段 450–499 落在 2000 条的训练段 0–1599 里。
+# 考卷改用 2000 条的切分：测试 1800–1999、拟合库先取验证段 1600–1799（再取训练段最小编号）；开考前另用 check_no_leak 核对。
 SCENES = {
-    "van_der_pol": "van_der_pol:500",
-    "multi_particle": "multi_particle:500",
-    "landscape": "landscape~depth=0.25,drive=2,shape=multi_well:500",
-    "push": "push~policy=goal:500",                       # protocols.SCENES（12-05 场景修正：朝目标推）
-    "pendulum": "pendulum~tubelet=pair:500",
-    "bouncing_balls": "bouncing_balls~tubelet=pair:500",
-    "cart_pole": "cart_pole~tubelet=pair:500",
-    "spring_chain": "spring_chain~drive=3,tubelet=pair:500",   # protocols.PAIR_SCENES（12-05：drive=3）
+    "van_der_pol": "van_der_pol:2000",
+    "multi_particle": "multi_particle:2000",
+    "landscape": "landscape~depth=0.25,drive=2,shape=multi_well:2000",
+    "push": "push~policy=goal:2000",                       # protocols.SCENES（12-05 场景修正：朝目标推）
+    "pendulum": "pendulum~tubelet=pair:2000",
+    "bouncing_balls": "bouncing_balls~tubelet=pair:2000",
+    "cart_pole": "cart_pole~tubelet=pair:2000",
+    "spring_chain": "spring_chain~drive=3,tubelet=pair:2000",   # protocols.PAIR_SCENES（12-05：drive=3）
 }
 SECOND_ORDER = ("pendulum", "bouncing_balls", "cart_pole", "spring_chain")
 FIRST_ORDER_V7 = ("van_der_pol", "multi_particle", "landscape")      # 仿真在 systems.py（每 tick 128 个 RK4 子步）
@@ -87,6 +89,46 @@ def law_set(system, doses=pe.DOSES):
             out += [pe.param_law(name, p), pe.param_law(name, -p)]
     out += [pe.Law(k, (), k) for k in QUALITATIVE[system]]
     return out
+
+
+# ———————————————————————— 规格 §11.2（12-16 更正）：全部参数同时按随机方向错 ————————————————————————
+DIRECTIONS = 16
+DIRECTION_SEED = 20261216
+
+
+def directions(system):
+    """§11.2：K = len(LAW_PARAMS[system]) 维单位球面上的 16 个固定方向（每个场景 default_rng(20261216) 抽 16 × K 个标准正态数，
+    逐行除以 L2 范数）。所有模型、窗口、T 共用，重采样不重抽。→ [16, K]。"""
+    g = np.random.default_rng(DIRECTION_SEED).standard_normal((DIRECTIONS, len(LAW_PARAMS[system])))
+    return g/np.linalg.norm(g, axis=1, keepdims=True)
+
+
+def direction_law(system, j, p):
+    """§11.2：错 p 的第 j 个方向的定律，第 k 个参数乘 (1 + p·u_jk)（相对误差向量的 L2 范数正好是 p）。名字 dir{j:02d}@{p}%。"""
+    u = directions(system)[j]
+    return pe.Law(f"dir{j:02d}@{p*100:g}%", tuple((n, 1.+p*float(u[k])) for k, n in enumerate(LAW_PARAMS[system])), "", "", p)
+
+
+def exam_laws(system, doses=pe.DOSES, single_doses=pe.DOSES, qualitative=None):
+    """§11 的参照定律表：真定律、16 个方向 × doses（θ、V2 用）、单参数 ±single_doses（§11.2 降为描述性）、定性错误
+    （qualitative=None 时全部，否则只取给出的）。参数错的定律 kind 都是 ""；方向定律 param 为空、dose = p（> 0）。"""
+    out = [pe.TRUE_LAW]
+    out += [direction_law(system, j, p) for p in doses for j in range(DIRECTIONS)]
+    for name in LAW_PARAMS[system]:
+        for p in single_doses:
+            out += [pe.param_law(name, p), pe.param_law(name, -p)]
+    out += [pe.Law(k, (), k) for k in QUALITATIVE[system] if qualitative is None or k in qualitative]
+    return out
+
+
+def counterfactual_controls(tid, v, start, ticks):
+    """§4.3 / §11.4 的 Q-cf：donor（datasets.donor_id）在 [start, start+ticks) 的下达动作拼进本轨迹（窗口外仍是本轨迹自己的），
+    再按本轨迹的执行链（延迟、增益、执行噪声）得到执行动作 [horizon, 2]，与 tools/probe_actions.counterfactual_end 同一做法。
+    → (执行动作, donor 编号)。"""
+    from . import datasets
+    donor = datasets.donor_id(tid)
+    swapped = systems.splice_window(systems.commanded_controls(tid), systems.commanded_controls(donor), start, ticks)
+    return systems.applied_ticks(tid, v, swapped), donor
 
 
 # ———————————————————————— 一阶：van_der_pol、multi_particle、landscape（systems.py）————————————————————————
@@ -477,6 +519,121 @@ def start_state(name, v, pos, vel=None, aux=None):
             raise ValueError("bouncing_balls: start state not finite after projection")
         return z, bad
     raise ValueError(name)
+
+
+def exam_test_ids(name):
+    """考卷的测试轨迹编号（SCENES 里数据集的测试段）。"""
+    from . import datasets
+    return list(datasets.parse(SCENES[name]).split_range("test"))
+
+
+def check_no_leak(name, model_datasets, exam_ids=None):
+    """D5（排查 12-16）：开考前核对“模型训练、选检查点用过的编号 ∩ 考卷窗口 = ∅”，不满足就拒考（ValueError）。
+    model_datasets：模型见过的数据集字符串（如 'pendulum~tubelet=pair:2000'）。同一系统的数据集，不论调节项（同一编号的
+    初值、动作随机流相同），训练段和验证段都算见过；别的系统不算。exam_ids：考卷用到的测试编号，None = 整个测试段。
+    → 核对过的数据集个数。"""
+    from . import datasets
+    exam = set(exam_test_ids(name) if exam_ids is None else (int(t) for t in exam_ids))
+    system = datasets.parse(SCENES[name]).system
+    checked = 0
+    for ds in model_datasets:
+        spec = datasets.parse(ds)
+        if spec.system != system:
+            continue
+        checked += 1
+        seen = [t for t in sorted(exam) if t < spec.count and spec.split_for(t) in ("train", "validation")]
+        if seen:
+            raise ValueError(f"{name}: exam trajectories {seen[:5]}{'…' if len(seen) > 5 else ''} ({len(seen)} total) "
+                             f"are in the train/validation segments of {ds}; refusing the exam (audit D5)")
+    return checked
+
+
+def secant_velocity(name, v, states, prev):
+    """E7（排查 12-16）：两帧编码（tick t−1、t）看到的速度 = 位置读出目标的差商 (x_t − x_{t−1})/Δt（velocity_target 的单位
+    px/s），不是 t 时刻的瞬时导数。states [n, D] 是 tick 0…n−1 的状态，prev 是 tick −1 的状态（数据集的零动作预跑那一 tick）。"""
+    from .runtime import state_readout
+    params = dict(v.params)
+    y = state_readout.targets(name, np.concatenate((np.asarray(prev)[None], np.asarray(states))), params)
+    return (y[1:]-y[:-1])/PERIOD
+
+
+def _clip_domain(name, q):
+    """单 tick 推进后的完整状态按 start_state 同一规则截回域内（只在读出不准、射出域外时起作用）。"""
+    q = np.asarray(q, dtype=np.float64).copy()
+    if name == "cart_pole":
+        b = second_order.CartPole.BOUND; q[0] = np.clip(q[0], -b, b)
+    elif name == "spring_chain":
+        n = len(q)//2; b = second_order.SpringChain.BOUND; q[:n] = np.clip(q[:n], -b, b)
+    return q
+
+
+SHOOT_STARTS = 4           # 打靶的起点数：主起点 + 3 个固定扰动（Codex PEXAM2-2 #3：碰撞时解可能不唯一）
+SHOOT_SEED = 20261216
+SHOOT_TIE = 1e-8           # 两个解的残差平方和相差在 SHOOT_TIE + 1% 以内算“一样好”
+SHOOT_DIFF = 1e-3          # 一样好的解里，t 时刻完整状态相差超过它（最大分量差）就记为多解
+
+
+def start_state_secant(name, v, pos, vbar, u_prev):
+    """E7：二阶场景的起点重建，速度读出是差商 vbar（secant_velocity 的单位）。读出只给出 t−1、t 两个时刻的构形
+    （pos − Δt·vbar 和 pos），瞬时速度由真定律的一 tick 打靶补出：找 t−1 的完整状态 q₋ 使它的构形 ≈ pos − Δt·vbar、
+    按真定律和执行动作 u_prev（数据集里 tick t−1 → t 的动作；t = 0 时是零动作预跑）推一 tick 后的构形 ≈ pos（像素平方
+    误差最小，scipy least_squares），起点 = 推一 tick 后的状态。
+    解不保证唯一：光滑场景里一 tick 很短，局部唯一，读出与真值一致时回到真状态（测试核）；有碰撞（弹球撞墙/互撞）时
+    不同的 q₋ 可以给出同样的两帧构形。弹球实测（12-16，真读出，5 条测试轨迹 × 32 个起点）：最后一 tick 里撞墙的球，
+    t 时刻的位置被墙定住，入射速度不同、反弹后速度也不同的 q₋ 都给出同样两帧，t 时刻速度两帧不可辨识（约 4 成窗口；
+    别的二阶场景没有这个问题）。所以从 SHOOT_STARTS 个起点各解一次：取残差最小的解，和主起点的解一样好时优先主起点；
+    一样好的解之间 t 时刻状态差超过 SHOOT_DIFF 就标记 ambiguous。多起点只能找到一部分多解（标记数是下界）。起点 oracle
+    在 §11.1 下只作描述，答卷里记 ambiguous 的个数，不改判卷。
+    → (完整状态, 被截到域内的分量数（按 start_state 的规则数 t 时刻的读出）, 打靶是否失败而退回初值, 是否多解)。"""
+    from scipy.optimize import least_squares
+    from .runtime import state_readout
+    params = dict(v.params)
+    pos = np.asarray(pos, dtype=np.float64); vbar = np.asarray(vbar, dtype=np.float64)
+    u1 = np.asarray(u_prev, dtype=np.float64).reshape(1, 2)
+    target = lambda q: state_readout.target(name, q, params)
+    tick = stepper(name, v, pe.TRUE_LAW, None)
+    prev_pos = pos-PERIOD*vbar
+    q_naive, bad = start_state(name, v, pos, vbar)
+    guess, _ = start_state(name, v, prev_pos, vbar)
+    guess = np.asarray(guess, dtype=np.float64)
+
+    def resid(q):
+        q1 = tick(np.asarray(q, dtype=np.float64), u1[0])
+        r = np.concatenate((target(q)-prev_pos, target(q1)-pos))
+        return r if np.isfinite(r).all() else np.full(len(r), 1e6)
+
+    rng = np.random.default_rng(SHOOT_SEED)
+    starts = [guess]+[guess+.3*(np.abs(guess)+1.)*rng.standard_normal(len(guess)) for _ in range(SHOOT_STARTS-1)]
+    sols = []                                  # (残差平方和, t 时刻状态, 是否主起点)
+    for k, x0 in enumerate(starts):
+        try:
+            sol = least_squares(resid, x0, method="lm", xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=200*(len(guess)+1))
+            q1 = tick(sol.x, u1[0])
+            c = float((resid(sol.x)**2).sum())
+        except (ValueError, FloatingPointError):
+            continue
+        if np.isfinite(q1).all() and np.isfinite(c):
+            sols.append((c, q1, k == 0))
+    c0 = float((resid(guess)**2).sum())
+    sols = [x for x in sols if x[0] <= c0]
+    if not sols:
+        return q_naive, bad, True, False
+    best = min(x[0] for x in sols)
+    tied = [x for x in sols if x[0] <= best*1.01+SHOOT_TIE]
+    pick = next((x for x in tied if x[2]), tied[0])
+    q1 = pick[1]
+    def gap(a, b):
+        d = np.asarray(a-b, dtype=np.float64)
+        if name == "cart_pole":
+            d[2] = (d[2]+np.pi) % (2*np.pi)-np.pi            # 摆角差 2π 是同一个状态
+        return float(np.max(np.abs(d)))
+    ambiguous = any(gap(x[1], q1) > SHOOT_DIFF for x in tied)
+    q1 = _clip_domain(name, q1)
+    if name == "bouncing_balls":
+        imp = second_order.SYSTEMS[name]; n = len(q1)//4
+        p, w = q1[:2*n].reshape(n, 2).copy(), q1[2*n:].reshape(n, 2).copy()
+        imp._project(p, w); q1 = np.concatenate((p.ravel(), w.ravel()))
+    return q1, bad, False, bool(ambiguous)
 
 
 def orientation_target(states):
