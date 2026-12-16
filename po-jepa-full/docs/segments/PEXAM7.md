@@ -1,114 +1,111 @@
-# PEXAM7：把窗口级的考卷答卷落成 Stage 1 判分工具的输入（只评测）
+# PEXAM7: turn window-level exam answers into the inputs of the Stage 1 judgement (evaluation only)
 
-2026-12-16 · 考卷规格 §12（`unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`）· 预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`
-v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17–19 条、补注四第 22–24 条，v1.2 §9（两批窗口）· 底座 PEXAM6 c800215 · 分支 `seg/PEXAM7-score-inputs`
+2026-12-16 · exam spec §12 (`unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`) · preregistration `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`
+v1.1 §8.0, §8.3, §8.5; §7 note two items 1, 2, 12; note three items 17–19; note four items 22–24; note seven item 30 (c); v1.2 §9 (two window sets) · base: PEXAM6 (`seg/PEXAM6-relative-judgement`) · branch `seg/PEXAM7-score-inputs`
 
-不改训练、数据、模型，不改 PEXAM4、PEXAM6 的任何判定。`pexam3_validate.py dphys` 多存一个键 `first_diff`；`pexam4_tiers.py` 的报告多三个字段（`reps`、`answers_sha256`、`dphys_sha256`）。其余输出不变。
+No change to training, data or models, and no change to any verdict of PEXAM4 or PEXAM6. `pexam3_validate.py dphys` stores one more key, `first_diff`; the report of `pexam4_tiers.py` gets three more fields (`reps`, `answers_sha256`, `dphys_sha256`). All other outputs are unchanged.
 
-## 0. 两批窗口（预登记 v1.2 §9，Jerry 2026-12-16 16:34 UTC 定“比较用 200 条，及格线用 30 条”）
+## 0. Two window sets (prereg v1.2 §9; decided by Jerry 2026-12-16 16:34 UTC: "compare on 200 trajectories, pass lines on 30")
 
-| | 定律子集（测试段编号最小的 30 条） | 全集（测试段全部 200 条） |
+| | Law subset (the 30 lowest-numbered test trajectories) | Full set (all 200 test trajectories) |
 |---|---|---|
-| 场景文件 | `windows/scene.npz`：真定律 + 方向定律、θ_k、准入 | `windows/scene_full.npz`：只有真定律的参照（感知底、“不动”、m_w、真值） |
-| 来源 | 验卷答卷、dphys、report4 | 验卷链加跑的“只答真定律”一遍（`..._true_n200.npz` 和它的 dphys） |
-| 在这里算什么 | θ_k、准入、过档、`absolute.json`、`admission_tiers.json`（抽样照验卷，n = 30） | 逐轨迹误差和、`admitted.json`、幅度箱、分层、计数表（PEXAM6 按 §2.2 抽样，n = 200） |
+| Scene file | `windows/scene.npz`: true law + direction laws, theta_k, admission | `windows/scene_full.npz`: true-law reference only (perception floor, static, m_w, truth) |
+| Source | validation answers, dphys, report4 | the validation chain's extra "true law only" pass (`..._true_n200.npz` and its dphys) |
+| Computed here | theta_k, admission, tier verdicts, `absolute.json`, `admission_tiers.json` (resampling as in the validation, n = 30) | per-trajectory error sums, `admitted.json`, amplitude bins, strata, count table (PEXAM6 resamples per §2.2, n = 200) |
 
-- 模型只交一次卷，对全集的全部窗口作答；定律子集上用的是其中那 30 条的部分（`ModelAnswers(..., superset=True)`）。全集上的 e* 不和 θ_k 比。
-- 全集分析用的格子 = 定律子集判为中档准入的格子，去掉 §9.2 (i)：全集上归一化分母 Σs − Σf 在全测试集或登记的任何一次抽样里不是正数的格子
-  （`full_set_cells`，抽样流同 PEXAM6 的 `scene_draws`）。(ii) 量程 < 0.5 的照用，另列在 `full_set_cells.json` 的 `low_range`，`cells_range_ok` 是去掉它们的集合。
-  8.3 的时长也要每个量的因果响应格子都在这个集合里。
-- **重合窗口核对**（§9.3，`check_overlap`，不过就什么都不写）：定律子集的窗口都在全集里；donor、首次分叉 tick 相同；仿真器真值、m_w 相同到 1e−9；
-  每个格子感知底、“不动”的窗口平均相差不超过分母 s̄ − f̄ 的 1%（`--tol`）。结果写 `overlap_check.json`。
-- **特征核对**（§9.3 末条）：每份模型答卷必须带 `.real`、`.start`（同一读卷器读训练机缓存里的真实未来特征、起点特征），它们的格子平均误差和场景文件的
-  感知底、“不动”相差不超过分母的 1%（全集上），否则拒收。
-  Q-cf 感知底未做训练机特征核对，原因是训练缓存没有 u′ 的帧（预登记负责线程 17:13 UTC 同意；Q-cf 的全集参照只有验卷线程那一个来源）。
-  §9.3 (a) 的“两段动作相同”用 donor 编号、首次分叉 tick 和 u、u′ 两份真值到 1e−9 来核（同上，17:13 UTC 确认够）。
-- **子集代表性表**（§9.4）`subset_representativeness.json`：每个中档准入格子的 f̄、s̄、量程在两批窗口上各是多少，Q-cf 的 m_w 中位数，逐轨迹参数的均值。
-- 没有 `scene_full.npz` 的场景：只出定律子集的结论，不出逐轨迹和（§9.3：不退回 30 条去做相对比较）。
-- `absolute_detail.json`：过档明细写明“在定律子集上判”；两项核心指标的 e* 在两批窗口上并排报（描述）；维度分数在全集上。
+- A model answers once, on all windows of the full set; the law subset uses the rows of its 30 trajectories (`ModelAnswers(..., superset=True)`). Full-set e* is never compared with theta_k.
+- Cells of the full-set analyses = cells admitted at the medium tier on the law subset, minus §9.2 (i): cells whose full-set denominator Σs − Σf is not positive on the whole test set or in any registered draw
+  (`full_set_cells`, same streams as PEXAM6's `scene_draws`). (ii) cells with range < 0.5 are kept and listed in `full_set_cells.json` under `low_range`; `cells_range_ok` is the set without them.
+  A horizon of §8.3 also needs the causal cell of every quantity to be in this set.
+- **Overlap check** (§9.3, `check_overlap`; nothing is written unless it passes): every law-subset window is in the full set; same donors and first differing tick; simulator truth and m_w equal to 1e−9;
+  per cell, the window means of the perception floor and of static differ by at most 1% of the denominator s̄ − f̄ (`--tol`). Written to `overlap_check.json`.
+- **Feature check** (§9.3, last item): every model answers file must carry `.real` and `.start` (the same reader on the real future / start features of the training machine's cache); their per-cell mean errors must be within 1% of the denominator of the scene file's
+  perception floor / static (on the full set), else the run is refused.
+  The Q-cf perception floor has no feature check, because the training cache has no frames of u′ (agreed by the preregistration owner, 17:13 UTC; the Q-cf full-set reference has a single source, the validation thread).
+  "Same two action segments" of §9.3 (a) is checked through the donor index, the first differing tick and the u and u′ truths to 1e−9 (same confirmation).
+- **Subset representativeness table** (§9.4) `subset_representativeness.json`: f̄, s̄ and range of each medium-admitted cell on both window sets, the median m_w of Q-cf, means of the per-trajectory parameters.
+- A scene without `scene_full.npz`: only the law-subset outputs are written, no per-trajectory sums (§9.3: never fall back to the 30 trajectories for the relative comparison).
+- `absolute_detail.json`: the tier detail says "judged on the law subset"; e* of the two core dimensions on both window sets side by side (descriptive); dimension scores on the full set.
 
-## 1. 位置
+## 1. Where it sits
 
-验卷（答卷、dphys、分档报告）→ **场景文件导出** → `windows/scene.npz`；模型交卷（另一段 EXAMANS）→ `windows/<臂>_seed<种子>.npz`；
-任务表 → `<表>/expected.json`（每个臂在这张表要跑的场景）；
-**落盘** `pexam7_inputs.py` → `reference.npz`、`<臂>_seed<种子>.npz`、`admitted.json`、`absolute.json`、`trend_counts.json` → 判分 `pexam6_judge.py`。
+Validation (answers, dphys, tier report) → **scene file export** → `windows/scene.npz`; model answers (segment EXAMANS) → `windows/<arm>_seed<seed>.npz`;
+job table → `<table>/expected.json` (the scenes each arm runs in this table);
+**this tool** `pexam7_inputs.py` → `reference.npz`, `<arm>_seed<seed>.npz`, `admitted.json`, `absolute.json`, `trend_counts.json`, `provenance.json` → judgement `pexam6_judge.py`.
 
-| 文件 | 内容 |
+| File | Content |
 |---|---|
-| `src/po_jepa/physics_exam_inputs.py` | 核心，纯 numpy |
-| `tools/physics_exam_dwad/pexam7_inputs.py` | 命令行；两种输入文件的键、形状写在文件头 |
-| `tools/physics_exam_dwad/pexam7_export_dwad.py` | 双井、平流扩散、波动：从验卷答卷、dphys、report4 导出场景文件 |
-| `tools/physics_exam_dwad/check_export7.py` | 合成端到端核对：验卷答卷 → 场景文件 → 落盘，和手算一致 |
-| `tests/test_pexam7_inputs.py`、`tools/physics_exam_dwad/mutate_pexam7.py` | 测试 34 项；故意改坏 38 处 |
+| `src/po_jepa/physics_exam_inputs.py` | core, numpy only |
+| `tools/physics_exam_dwad/pexam7_inputs.py` | command line; keys and shapes of both input files are in its header |
+| `tools/physics_exam_dwad/pexam7_export_dwad.py` | double well, advection-diffusion, wave: scene files from validation answers, dphys, report4 |
+| `tools/physics_exam_dwad/check_export7.py` | synthetic end-to-end check: validation answers → scene files → this tool, against hand computation |
+| `tests/test_pexam7_inputs.py`, `tools/physics_exam_dwad/mutate_pexam7.py` | 34 tests; 38 deliberate breaks |
 
-## 2. 算什么（公式和出处）
+## 2. What is computed (formulas and sources)
 
-1. **窗口误差**（规格 §4.1、§4.3，和 `pexam3_score.Answers` 同一条）：Q-main e_w = ‖R(ẑ(u)) − y(u)‖；Q-cf e_w = ‖(R(ẑ(u′)) − R(ẑ(u))) − (y(u′) − y(u))‖；
-   分步 e_w = ‖R(ẑ_step(u)) − y(u)‖。模型交的是读卷器输出，误差只在这里算一处。
-2. **逐轨迹和**：每个格子 `维度|读数|T|量` 交每条轨迹的误差和与窗口数；参照交感知底、不动（Q-cf 是“不看动作”）的误差和。
-   维度分组照规格 §12.5：accuracy = fine_main，causal = fine_cf，temporal = stepwise（T ≥ 2，参照、θ_k、准入用 fine_main 的），
-   spatial = coarse_main（和 native12_main，有才交）；mechanism 未验卷，没有格子。粗网格 Q-cf 不进任何维度，不交。
-3. **过档**（规格 §12.2、§12.5）：每次抽样里 e* = (ē − ē_f)/(ē_s − ē_f)、D(j, p) = Σ d / Σ m、方向定律的 e*_j(p) 一起重算，
-   θ_k = `physics_exam_tiers.tier_theta`；一格过第 k 档 ⇔ e* − θ_k 的单侧 95% 上界 ≤ 0（`cell_pass`）；一项的 p = 该档准入格子 p 的最大值。
-   抽样 = 验卷的写法：按轨迹整群，`default_rng(20261215).integers(0, n, n)` 连抽 2000 次（和 `pexam3_score.boots` 逐次相同），写成逐轨迹计数；
-   不是预登记 §2.2 的相对比较子流（判分线程 16:02 UTC 确认）。
-4. **absolute.json**（补注二第 12 条、补注三第 17–19 条）：每条运行（含 1706、1707）、五个维度、三档都有条目 `p、n_cells、all_cells_pass`（与族无关）。
-   `verdict` 只给原始种子：一张主表 =（臂，种子），列 = 这个臂在这张表**按任务清单要跑**的全部场景（`<表>/expected.json`，必需，训练前定死，
-   不从收到的答卷反推），族 = 这张表这一档有准入格子的全部（维度，场景）项。答卷不在清单里报错。
-   替补种子、清单里有场景没到答卷的（臂，种子）`verdict` 为 null：按版本、按位的族和发散占位由 PEXAM6 做。`admission_tiers.json` 给 PEXAM6 占位用。
-5. **幅度箱**（预登记 §8.3、补注二第 1 条）：时长集合 = 细网格 Q-cf 每个量都中档准入的 T，少于 3 个不出；每个量把这些时长的全部登记窗口的
-   m_w = ‖y_w(u′) − y_w(u)‖ 合起来定八分位边界（`numpy.quantile` 线性插值），值恰在边界上归上一箱；键 `trend|层|T|量`，形状 [轨迹数, 8]。
-   支撑箱由 PEXAM6 定，这里不筛。
-6. **分层**（只描述）：`all`；`from_start` = 两段逐 tick 执行动作在第 0 tick 就不同的窗口，全部窗口都如此时不另出；
-   `nat1/2/3` = 自然运动幅度 ‖y_w(u) − y_s‖ 的三分位：每个量把用到的时长的全部登记窗口**合在一起**定一次边界（补注四第 22 条），
-   恰在边界上归上一层。各层沿用 all 的箱边界。
-7. **首次分叉时刻分布**（§8.3 分层诊断 (1)）：`trend_bins.json` 的 `first_difference`，每个时长上第一次不同的 tick 的窗口数、窗口内没有不同的窗口数。
+1. **Window error** (spec §4.1, §4.3; same as `pexam3_score.Answers`): Q-main e_w = ‖R(ẑ(u)) − y(u)‖; Q-cf e_w = ‖(R(ẑ(u′)) − R(ẑ(u))) − (y(u′) − y(u))‖;
+   stepwise e_w = ‖R(ẑ_step(u)) − y(u)‖. Models hand in reader outputs; errors are computed in this one place.
+2. **Per-trajectory sums**: for each cell `dimension|readout|T|quantity`, the error sum and window count of every trajectory; the reference gives the sums of the perception floor and of static (for Q-cf: action-blind).
+   Dimensions follow spec §12.5: accuracy = fine_main, causal = fine_cf, temporal = stepwise (T ≥ 2; reference, theta_k and admission of fine_main),
+   spatial = coarse_main (and native12_main when present); mechanism is not validated and has no cells. Coarse-grid Q-cf belongs to no dimension and is not written.
+3. **Tier pass** (spec §12.2, §12.5): in every draw e* = (ē − ē_f)/(ē_s − ē_f), D(j, p) = Σ d / Σ m and the direction laws' e*_j(p) are recomputed together,
+   theta_k = `physics_exam_tiers.tier_theta`; a cell passes tier k ⇔ the one-sided 95% upper bound of e* − theta_k is ≤ 0 (`cell_pass`); an item's p = the largest p over its admitted cells of that tier.
+   Resampling = the validation's: whole trajectories, `default_rng(20261215).integers(0, n, n)` drawn 2000 times (identical draw by draw to `pexam3_score.boots`), stored as per-trajectory counts;
+   not the relative comparison's sub-streams of prereg §2.2 (confirmed by the judgement thread, 16:02 UTC).
+4. **absolute.json** (note two item 12, note three items 17–19): every run (1706 and 1707 included), five dimensions, three tiers has an entry `p, n_cells, all_cells_pass` (independent of the family).
+   `verdict` only for original seeds: one main table = (arm, seed), columns = all scenes this arm **is scheduled to run** in this table (`<table>/expected.json`, required, fixed before training,
+   never inferred from the answers received), family = all (dimension, scene) items of this table with admitted cells at this tier. An answers file outside the list is an error.
+   Replacement seeds and (arm, seed) pairs with a listed scene but no answers get `verdict` null: families by version and by seed slot, and divergence placeholders, are PEXAM6's. `admission_tiers.json` serves PEXAM6's placeholders.
+5. **Amplitude bins** (prereg §8.3, note two item 1): horizons = the T at which fine-grid Q-cf is medium-admitted for every quantity; fewer than 3 → not written; per quantity the octile edges are set once on
+   m_w = ‖y_w(u′) − y_w(u)‖ of all registered windows of these horizons pooled (`numpy.quantile`, linear interpolation); a value exactly on an edge goes to the upper bin; keys `trend|stratum|T|quantity`, shape [trajectories, 8].
+   Supported bins are chosen by PEXAM6; nothing is filtered here.
+6. **Strata** (descriptive): `all`; `from_start` = windows whose two executed action sequences differ at tick 0, not written when all windows do;
+   `nat1/2/3` = terciles of the natural motion amplitude ‖y_w(u) − y_s‖: edges set once per quantity on all registered windows of the horizons used, **pooled** (note four item 22),
+   a value exactly on an edge goes to the upper stratum. All strata use the bin edges of `all`.
+7. **First differing tick** (§8.3 stratified diagnosis (1)): `first_difference` in `trend_bins.json`, per horizon the window counts by first differing tick and the count of windows with no difference inside the window.
+8. **Count table** `trend_counts.json` (note four item 24; model-independent, written before any answers are read): per quantity, stratum × octile bin × horizon window counts and distinct-trajectory counts;
+   the 10/25/50/75/90% quantiles of m_w and of the natural motion amplitude per horizon; supported bins `full_set` (≥ 20 windows per horizon in the bin, range ≥ 0.5) and `stable`
+   (plus the stability condition of note two item 2, with PEXAM6's registered per-scene streams `scene_draws`, scene set = the folders of this table that have a full-set scene file). `stable` of stratum `all` = the supported bins of the main analysis.
 
-8. **计数表** `trend_counts.json`（补注四第 24 条，与模型无关，读答卷之前就写）：每个量，层 × 八分位箱 × 时长的窗口数和不同轨迹数；
-   各时长上 m_w 和自然运动幅度的 10/25/50/75/90% 分位数；支撑箱 `full_set`（每个时长箱内 ≥ 20 窗口、量程 ≥ 0.5）和 `stable`
-   （再加补注二第 2 条的稳定性条件，用 PEXAM6 登记的逐场景抽样流 `scene_draws`，场景集合 = 这张表有场景文件的文件夹）。层 all 的 `stable` = 主分析的支撑箱。
+## 3. Guards
 
-## 3. 护栏
+- `adm` must be boolean or 0/1; NaN is refused.
+- When the scene file carries `theta_ci` and `--draws` equals the validation report's draws, the recomputed 2.5 / 97.5 percentiles of the resampled theta_k must equal the report's (catches window misalignment that keeps totals unchanged);
+  the exporter requires `answers_sha256` and `dphys_sha256` of report4 to equal the current files.
+- An output `<arm>_seed<seed>.npz` whose source answers are gone: error; removed only with `--prune`.
+- The theta_k recomputed from the scene file must equal the validation report's theta_k (every tier with admission, `check_theta`), else refused.
+- `answers_sha256` and `reader_sha256|<grid>|<quantity>` of the model answers must equal the scene file's; the window set must be the same; NaN or inf is refused.
+- Feature check of `.real`, `.start`: see §0 (tolerance `--tol`, the 1% of prereg §9.3). A horizon with denominator ≤ 0: a mean difference of at most 1e−9 counts as 0, otherwise inf.
+- A cell admitted at some tier without the model's reading: error, never recorded as "cannot be judged".
 
-- `adm` 必须是布尔或 0/1，有 NaN 拒绝。
-- 场景文件带 `theta_ci` 且 `--draws` 等于验卷报告的抽样次数时，重算的 θ_k 重采样 2.5、97.5 分位必须等于报告里的（能发现“总和不变的窗口错位”）；
-  导出脚本要求 report4 里的 `answers_sha256`、`dphys_sha256` 等于当前文件。
-- 输出目录里有源答卷已不在的 `<臂>_seed<种子>.npz`：报错；`--prune` 才删。
+## 4. Codex review (PEXAM7, 2026-12-16, "changes required") and what was done
 
-- 场景文件重算的 θ_k 必须等于验卷报告里的 θ_k（每个有准入的档，`check_theta`），否则拒绝。
-- 模型答卷的 `answers_sha256`、`reader_sha256|<网格>|<量>` 必须等于场景文件的；窗口集合必须相同；有 NaN、inf 拒绝。
-- `.real`、`.start` 的特征核对见 §0（容差 `--tol`，预登记 §9.3 定的 1%）。分母 ≤ 0 的时长：平均相差不超过 1e−9 记 0，否则记 inf。
-- 某档准入的格子缺模型读数：报错，不记成“不能判”。
-
-## 4. Codex 审核（PEXAM7，2026-12-16，结论“需修改”）和处理
-
-| 意见 | 处理 |
+| Finding | Action |
 |---|---|
-| P1 PEXAM6 没按版本组族、没自查上游 verdict | 审的是旧底座；PEXAM6 b2fe178 已做，本分支已 rebase 到它上面 |
-| P1 场景集合从收到的答卷反推，整场景缺卷时族变小 | `expected.json` 必需；清单里有场景没答卷就不出 verdict |
-| P1 源答卷撤掉后旧输出还会被判分工具读到 | 报错，`--prune` 才删 |
-| P2 `adm` 的 NaN 被当成准入 | 拒绝 |
-| P2 感知底为 0 时 0/0 | 见 §3 |
-| P2 report4 没绑定答卷文件；θ_k 只核全集 | sha256 绑定；θ_k 重采样区间交叉核对 |
-| P2 nat 三分位逐时长分，各时长的层不是同一批窗口 | 补注四第 22 条：合起来分 |
+| P1 PEXAM6 does not form families by version and does not check the upstream verdict | the review ran on an outdated base; PEXAM6 has since implemented it and this branch is rebased onto it |
+| P1 the scene set is inferred from the answers received; a wholly missing scene shrinks the family | `expected.json` is required; a listed scene without answers gives no verdict |
+| P1 old outputs are still read by the judgement after the source answers are withdrawn | error; removed only with `--prune` |
+| P2 NaN in `adm` counted as admitted | refused |
+| P2 0/0 when the perception floor is 0 | see §3 |
+| P2 report4 not bound to the answers file; theta_k only checked on totals | sha256 binding; cross-check of the resampled theta_k intervals |
+| P2 nat terciles set per horizon, so strata are different windows at different horizons | note four item 22: pooled |
 
-修改后未复审。之后又按预登记 v1.2 §9 改成两批窗口（§0），这部分 Codex 没看过。
+Not re-reviewed after these changes. Later additions Codex has not seen: the two window sets of prereg v1.2 §9 (§0), the full-set export, and `provenance.json` (§6).
 
-## 5. 没做
+## 5. Not done
 
-- 双井链的全集导出已写（`pexam7_export_dwad.py --full-ntest N --full-out FILE`，读 `<tag>_base_true_n<N>.npz`）；它和验卷链 2.1 分支（PEXAM5/PEXAM8）的实际文件只在合成数据上对过键名。
-- 另有分支 `seg/PEXAM7-truth-replay`（基于 PEXAM5 2104bfe）：`pexam7_truth.py` 只重放真定律、出全集的仿真器真值（CPU），用来交叉核对验卷链那份的真值，不当参照。
+- The double-well chain's full-set export exists (`pexam7_export_dwad.py --full-ntest N --full-out FILE`, reads `<tag>_base_true_n<N>.npz`); against the real files of the V-JEPA 2.1 validation chain (PEXAM5 / PEXAM8) it has only been checked on a toy sample, not on formal answers.
+- A second branch `seg/PEXAM7-truth-replay`: `pexam7_truth.py` replays the true law only and writes the full-set simulator truth (CPU) to cross-check the validation chain's truth; it is not a reference.
+- Scene file export for the classical scenes (pendulum etc.): `pexam2_*` is not on this base; to be written on the integration base after `pexam7_export_dwad.py` (two quantities, position and velocity).
+- No real model answers have gone through this chain yet.
+- The `first_diff` key added to `pexam3_validate.py dphys` has only been syntax-checked and checked on synthetic data.
 
-- 经典场景（单摆等）的场景文件导出：`pexam2_*` 不在这个底座上，PEXAM 链合并后照 `pexam7_export_dwad.py` 写一份（位置、速度两个量）。
-- 双井的验卷脚本目前只收 DINOv2，V-JEPA 2.1 和逐轨迹参数数据上的验卷答卷还没有，所以没有真实数据走过这条链。
-- `pexam3_validate.py dphys` 新加的 `first_diff` 只做了语法检查和合成核对，没在真实数据上重跑。
+## 6. Provenance (prereg §7 note seven item 30 (c))
 
-## 6. 出处登记（预登记补注七第 30 条 (c)）
+Each table gets a `provenance.json`. It only records; whether the entries agree is judged by PEXAM6.
 
-每张表写 `provenance.json`，只登记、不判定（一致不一致由 PEXAM6 判）：
+- `runs["<arm>/<scene folder>/seed<seed>"]`: the string keys `evaluation_source_sha256`, `tool_sha256`, `train_delivery_manifest_sha256`, `eval_delivery_manifest_sha256`, `train_consumer_sha256` of the answers npz, copied as they are (JSON strings decoded), null when the answers do not carry them; plus `file_sha256` of the answers file.
+- `reference["<scene folder>"]` (scene_full.npz) and `law_subset["<scene folder>"]` (scene.npz): `evaluation_source_sha256`, `tool_sha256`, `file_sha256`. The exporter passes the validation answers' `evaluation_source_sha256` through; `tool_sha256` = the exporter's own digest together with the `tool_sha256` the validation answers registered.
+- `score_inputs.tool_sha256`: digests of this tool's four files (pexam7_inputs.py, physics_exam_inputs.py, physics_exam_relative.py, physics_exam_tiers.py).
 
-- `runs["<臂>/<场景目录名>/seed<种子>"]`：答卷 npz 里的字符串键 `evaluation_source_sha256`、`tool_sha256`、`train_delivery_manifest_sha256`、`eval_delivery_manifest_sha256`、`train_consumer_sha256` 原样抄（JSON 字符串解码），答卷没带的记 null；另加答卷文件的 `file_sha256`。
-- `reference["<场景目录名>"]`（scene_full.npz）和 `law_subset["<场景目录名>"]`（scene.npz）：`evaluation_source_sha256`、`tool_sha256`、`file_sha256`。导出脚本把验卷答卷里的 `evaluation_source_sha256` 原样带过来，`tool_sha256` = 导出脚本自己的摘要加验卷答卷登记的 `tool_sha256`。
-- `score_inputs.tool_sha256`：落盘工具四个文件的摘要（pexam7_inputs.py、physics_exam_inputs.py、physics_exam_relative.py、physics_exam_tiers.py）。
-
-这些键由出答卷的一方写（模型交卷、2.1 验卷）；本段不替它们补，也不拿缺键拒收。
+These keys are written by whoever produces the answers (model answers: EXAMANS; validation: the V-JEPA 2.1 chain). This segment does not fill them in and does not refuse a file that lacks them.
