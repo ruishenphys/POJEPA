@@ -63,7 +63,8 @@ def make_data(factors=FACTORS, seeds=SEEDS, skip=()):
     return jd.Data(cells, identity)
 
 
-SAME_CODE = dict(primary=jd.code_consistency({}), with_reserve=jd.code_consistency({}))   # 核过、同一份代码
+SAME_CODE = lambda data: jd.code_consistency({})   # 核过、同一份代码
+SAME_CODE.unregistered = ()                        # 评测输出的摘要都登记了
 
 
 @pytest.fixture(autouse=True)
@@ -1231,18 +1232,22 @@ def _with_folders(data, root, special=None):
     return data
 
 
+WIRED = jd.CodeCheck(unregistered=())        # 核代码，评测输出的摘要当作都登记了
+
+
 def test_code_check_covers_original_runs_identity_and_calibration_per_version(tmp_path):
     data = _with_folders(marked(make_data(), reserve={(DW, "A3", 1706): (.9, OKM)}), tmp_path)
     data.calibration_code = {DW: M1, PEND: M1, BB: M1}
-    code = jd.check_code(data, "full")
-    assert code["primary"]["consistent"] and code["with_reserve"]["consistent"]
-    assert code["primary"]["runs"] == len(make_data().cells)+len(data.identity)+3 and code["with_reserve"]["runs"] == code["primary"]["runs"]+1
-    small = jd.check_code(data, "min")                               # 最小版只核它用到的场景和臂
+    got = jd.judge(data, code=WIRED)
+    code = got["code"]
+    assert code["checked"] and code["primary"]["consistent"] and code["conditional"] == code["primary"]     # 没有顶上去的替补
+    assert code["primary"]["runs"] == len(make_data().cells)+len(data.identity)+3 and code["conditional_reserve_runs"] == []
+    assert code["unused_reserve_runs_differ"] == [] and code["unregistered"] == []
+    assert not any("第 30 条" in x for x in got["problems"]) and got["collapse"]["usable_for_formal_report"]
+    small = jd.judge(data, version="min", code=WIRED)["code"]         # 最小版只核它用到的场景和臂
     used = jd.restrict(data, "min")
     assert small["primary"]["runs"] == len(used.cells)+len(used.identity)+2 < code["primary"]["runs"]
     assert not any(BB in label for labels in small["primary"]["manifests"].values() for label in labels)
-    got = jd.judge(data, code=code)
-    assert got["code"] == code and not any("第 30 条" in x for x in got["problems"])
     plain_out = jd.judge(marked(make_data(), reserve={(DW, "A3", 1706): (.9, OKM)}))       # 不给 code：没核，写明不能用于正式报告
     assert plain_out["code"] == dict(checked=False) and any("没有核" in x and "不能用于正式报告" in x for x in plain_out["problems"])
     assert plain_out["judged"] == got["judged"]
@@ -1252,36 +1257,62 @@ def test_mismatch_among_original_runs_gives_no_judgement(tmp_path):
     for key, kwargs in (((PEND, "A3", 1704), dict(consumer={"src/po_jepa/model.py": "other"})), ((DW, "A1", 1703), dict(manifest=M2)),
                         ((BB, "A6", 1705), dict(prereg=False))):
         data = _with_folders(marked(make_data()), tmp_path/"-".join(map(str, key[1:])), {key: kwargs})
-        code = jd.check_code(data, "full")
-        assert not code["primary"]["consistent"]
         with pytest.raises(jd.CodeMismatch) as error:
-            jd.judge(data, code=code)
-        assert error.value.report == code["primary"] and "代码不一致" in str(error.value) and f"{key[1]}/{key[0]}/seed{key[2]}" in str(error.value)
+            jd.judge(data, code=WIRED)
+        assert not error.value.report["consistent"] and "代码不一致" in str(error.value) and f"{key[1]}/{key[0]}/seed{key[2]}" in str(error.value)
     data = _with_folders(marked(make_data()), tmp_path/"calibration")       # A4 的标定用了另一份代码
     data.calibration_code = {DW: M2}
     with pytest.raises(jd.CodeMismatch, match="A4 标定"):
-        jd.judge(data, code=jd.check_code(data, "full"))
+        jd.judge(data, code=WIRED)
     data = _with_folders(marked(make_data()), tmp_path/"bb", {(BB, "A3", 1704): dict(manifest=M2)})   # 最小版不用弹球：最小版照出
-    assert jd.judge(data, version="min", code=jd.check_code(data, "min"))["judged"]
+    assert jd.judge(data, version="min", code=WIRED)["judged"]
     with pytest.raises(jd.CodeMismatch):
-        jd.judge(data, code=jd.check_code(data, "full"))
+        jd.judge(data, code=WIRED)
 
 
-def test_mismatch_only_in_reserve_runs_keeps_the_primary_and_drops_the_conditional(tmp_path):
-    reserve = {(DW, "A3", 1706): (.9, OKM), (PEND, "A3", 1706): (.5, BADM), (PEND, "A3", 1707): (.7, OKM)}
-    collapsed = {(DW, "A3", 1704), (PEND, "A3", 1703)}
-    same = _with_folders(marked(make_data(), collapsed, reserve), tmp_path/"same")
-    want = jd.judge(same, code=jd.check_code(same, "full"))
+RESERVE = {(DW, "A3", 1706): (.9, OKM), (PEND, "A3", 1706): (.5, BADM), (PEND, "A3", 1707): (.7, OKM)}
+COLLAPSED = {(DW, "A3", 1704), (PEND, "A3", 1703)}
+
+
+def test_only_the_reserve_runs_a_judgement_uses_are_checked(tmp_path):
+    """条件版只核实际顶上去的替补运行（双井 1706、单摆 1707）；没顶上去的（单摆 1706，自己也塌缩）代码不同只提示。"""
+    same = _with_folders(marked(make_data(), COLLAPSED, RESERVE), tmp_path/"same")
+    want = jd.judge(same, code=WIRED)
+    assert want["code"]["conditional_reserve_runs"] == [f"A3/{DW}/seed1706", f"A3/{PEND}/seed1707"]
+    assert want["code"]["conditional"]["runs"] == want["code"]["primary"]["runs"]+2 and want["code"]["unused_reserve_runs_differ"] == []
     assert want["collapse"]["conditional"]["judged"]["A1 − A3"]["direct"]["verdict"] != "不出"
-    data = _with_folders(marked(make_data(), collapsed, reserve), tmp_path/"differ", {(PEND, "A3", 1707): dict(manifest=M3)})
-    code = jd.check_code(data, "full")
-    assert code["primary"]["consistent"] and not code["with_reserve"]["consistent"]
-    got = jd.judge(data, code=code)
+    data = _with_folders(marked(make_data(), COLLAPSED, RESERVE), tmp_path/"unused", {(PEND, "A3", 1706): dict(manifest=M3)})
+    got = jd.judge(data, code=WIRED)
+    assert got["code"]["conditional"]["consistent"] and f"A3/{PEND}/seed1706" in got["code"]["unused_reserve_runs_differ"][0]
+    assert got["collapse"]["conditional"] == want["collapse"]["conditional"] and got["judged"] == want["judged"]
+    assert not any("代码不一致" in x for x in got["problems"]) and got["reserve_runs_not_used"] == want["reserve_runs_not_used"]
+
+
+def test_mismatch_in_a_used_reserve_run_keeps_the_primary_and_drops_the_conditional(tmp_path):
+    same = _with_folders(marked(make_data(), COLLAPSED, RESERVE), tmp_path/"same")
+    want = jd.judge(same, code=WIRED)
+    plain_want = jd.judge(marked(make_data(), COLLAPSED))            # 没有任何替补运行时的输出：写作表应当和它一样
+    data = _with_folders(marked(make_data(), COLLAPSED, RESERVE), tmp_path/"differ", {(PEND, "A3", 1707): dict(manifest=M3)})
+    got = jd.judge(data, code=WIRED)
+    assert got["code"]["primary"]["consistent"] and not got["code"]["conditional"]["consistent"]
     assert got["judged"] == want["judged"] and got["two_by_two"]["direct"]["contrasts"] == want["two_by_two"]["direct"]["contrasts"]
+    assert got["two_by_two"]["direct"].get("writing") == plain_want["two_by_two"]["direct"].get("writing")   # 重算从没改过的写作表开始
     cond = got["collapse"]["conditional"]
     assert cond is None or all(r["verdict"] == "不出" for r in cond["judged"]["A1 − A3"].values())      # 替补运行整批不用
     assert got["reserve_runs_not_used"] == [] and any("代码不一致" in x and "未塌缩条件版不出" in x and f"A3/{PEND}/seed1707" in x for x in got["problems"])
     assert "代码不一致" in jd.markdown(got)
+
+
+def test_outputs_without_registered_code_are_not_formal(tmp_path):
+    """第 30 条 (c)(d)：动作检查的输出现在不登记摘要，用到它的结论不是正式判定；没读塌缩表时不涉及。"""
+    assert jd.UNREGISTERED == ("动作检查",) and jd.CodeCheck().unregistered == jd.UNREGISTERED
+    data = _with_folders(marked(make_data()), tmp_path/"a")
+    got = jd.judge(data, code=jd.CodeCheck())
+    assert got["code"]["unregistered"] == ["动作检查"] and not got["collapse"]["usable_for_formal_report"]
+    assert any("这一类输出没有登记摘要" in x and "动作检查" in x and "不是正式判定" in x for x in got["problems"])
+    assert got["judged"] == jd.judge(data, code=WIRED)["judged"]
+    bare = _with_folders(make_data(), tmp_path/"b")                   # 没有塌缩表
+    assert jd.judge(bare, code=jd.CodeCheck())["code"]["unregistered"] == []
 
 
 def test_load_reads_the_calibration_manifest(tmp_path, monkeypatch):
@@ -1322,4 +1353,5 @@ def test_command_line_writes_only_the_mismatch_report(tmp_path, monkeypatch, cap
     monkeypatch.setattr(jd, "load", lambda roots, r_col=None: (clean, None))
     assert jd.main(["--results", str(tmp_path/"x"), "--output", str(tmp_path/"ok"), "--version", "full", "--third", "bouncing_balls"]) == 0
     written = json.loads((tmp_path/"ok"/"stage1_judgement.json").read_text(encoding="utf-8"))
-    assert written["code"]["primary"]["consistent"] and written["code"]["primary"]["checked"] and not (tmp_path/"ok"/"stage1_code_mismatch.json").exists()
+    assert written["code"]["primary"]["consistent"] and written["code"]["checked"] and not (tmp_path/"ok"/"stage1_code_mismatch.json").exists()
+    assert written["code"]["unregistered"] == ["动作检查"]            # 命令行用 UNREGISTERED

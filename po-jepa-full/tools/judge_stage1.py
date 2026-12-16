@@ -48,6 +48,7 @@ r_col = 验证段总体 relative_shift:swap），和考卷相对判分（PEXAM6�
 §2.5 的另报（换步长、换网格、留出参数段的同抽样区间）没做，见 STAGE1.md §7。
 """
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -388,11 +389,29 @@ def _code_runs(data) -> tuple:
     return runs, {f"A4 标定/{scene}": m for scene, m in data.calibration_code.items()}
 
 
-def check_code(data, version, manifests=None) -> dict:
-    """primary：原始版判定用到的运行（原始种子的全部臂、identity、A4 标定）；with_reserve：再加对照臂的替补运行
-    （替补版、未塌缩条件版；这里把全部替补运行一起核，比条文“只核用到的运行”严）。"""
-    return dict(primary=code_consistency(*_code_runs(restrict(data, version)), manifests),
-                with_reserve=code_consistency(*_code_runs(restrict(data, version, reserve=True)), manifests))
+# 第 30 条 (c) 里还没有登记摘要的评测输出类别：接上之前，用到它的结论不是正式判定（预登记线程 12-16 17:47 UTC）。
+# 动作检查的状态文件现在不登记产出它的代码摘要；r_col.json、diverged.json、stopped_early.json 都出自它。
+UNREGISTERED = ("动作检查",)
+
+
+class CodeCheck:
+    """judge() 的 code 参数：对一组运行（Data）做 code_consistency。manifests = MANIFEST 副本目录；
+    unregistered = 还没登记摘要的评测输出类别（命令行用 UNREGISTERED）。"""
+    def __init__(self, manifests=None, unregistered=UNREGISTERED):
+        self.manifests, self.unregistered = manifests, tuple(unregistered)
+
+    def __call__(self, data) -> dict:
+        return code_consistency(*_code_runs(data), self.manifests)
+
+
+def _used_reserve(collapse) -> set:
+    """未塌缩条件版实际顶上去的替补运行 {(场景, 臂, 种子)}（第 30 条只核判定用到的运行）。"""
+    cond = (collapse or {}).get("conditional") or {}
+    used = set()
+    for key, entry in (cond.get("seeds") or {}).items():
+        arm, _, scene = key.partition("/")
+        used.update((scene, arm, sd) for sd in entry.get("seeds") or () if sd in jobs.RESERVE_SEEDS)
+    return used
 
 
 def _find(record, key):
@@ -1000,30 +1019,52 @@ def check_scenes(data, version, third=None):
 
 
 def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False, third=None, check=False, code=None):
-    """code：check_code 的输出（命令行总是给）。原始版用到的运行代码不一致：抛 CodeMismatch，不出判定（第 30 条 (d)）；
-    只是加上替补运行后不一致：替补运行整批不用，未塌缩条件版因此不出，原始版照出。不给 code = 没核，输出里写明不能用于正式报告。"""
+    """code：CodeCheck（命令行总是给）。只核每个判定用到的运行（预登记 v1.2 补注七第 30 条，预登记线程 17:47 UTC 的读法）：
+    原始版 = 原始种子的全部臂、identity、A4 标定，不一致就抛 CodeMismatch，不出判定（(d)）；
+    未塌缩条件版 = 再加实际顶上去的替补运行，不一致就整批不用替补运行、条件版不出，原始版照出；
+    没被用到的替补运行代码不同只提示。不给 code = 没核，输出里写明不能用于正式报告。"""
     if version not in jobs.VERSION_ARMS:
         raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
     if supplement and version != "min":
         raise ValueError("只有最小版那份能标为完整版的补充")
     if check or third is not None:
         check_scenes(data, version, third)
-    code_problems = []
+    code_problems, report = [], dict(checked=False)
     if code is None:
-        code = dict(checked=False)
         code_problems.append("没有核各运行是不是出自同一份代码（预登记 v1.2 补注七第 30 条）：这份判定不能用于正式报告")
     else:
-        if not code["primary"]["consistent"]:
-            raise CodeMismatch(code["primary"])
-        if not code["with_reserve"]["consistent"]:
-            code_problems.append(f"{CODE_MISMATCH}（预登记 v1.2 补注七第 30 条）：加上替补运行后 " + "；".join(code["with_reserve"]["reasons"])
-                                 + "。替补运行整批不用，未塌缩条件版不出")
-            data = Data({k: v for k, v in data.cells.items() if k[2] not in jobs.RESERVE_SEEDS}, data.identity, data.problems,
-                        data.failed, data.a4_calibration, data.collapse, data.calibration_code)
+        report = dict(checked=True, primary=code(restrict(data, version)))
+        if not report["primary"]["consistent"]:
+            raise CodeMismatch(report["primary"])
     reserve_runs = sorted(f"{arm}/{s}/seed{sd}" for (s, arm, sd) in data.cells if sd in jobs.RESERVE_SEEDS)
     primary = _core(restrict(data, version), credit, draws, seed, version)
     shared, designed = primary.pop("_shared"), primary.pop("_designed")
+    pristine = copy.deepcopy(primary)                 # _collapse 会改写作表；要重算时从没改过的那份开始
     collapse = _collapse(data, primary, shared, designed, credit, draws, seed, version)
+    if code is not None:
+        everything = restrict(data, version, reserve=True)
+
+        def subset(keep):
+            return Data({k: v for k, v in everything.cells.items() if k[2] not in jobs.RESERVE_SEEDS or keep(k)}, everything.identity,
+                        everything.problems, everything.failed, everything.a4_calibration, everything.collapse, everything.calibration_code)
+        used = _used_reserve(collapse)
+        report["conditional_reserve_runs"] = sorted(f"{arm}/{s}/seed{sd}" for s, arm, sd in used)
+        report["conditional"] = code(subset(lambda k: k in used)) if used else report["primary"]
+        if not report["conditional"]["consistent"]:
+            code_problems.append(f"{CODE_MISMATCH}（预登记 v1.2 补注七第 30 条）：未塌缩条件版用到的替补运行 "
+                                 + "；".join(report["conditional"]["reasons"]) + "。替补运行整批不用，未塌缩条件版不出")
+            data = Data({k: v for k, v in data.cells.items() if k[2] not in jobs.RESERVE_SEEDS}, data.identity, data.problems,
+                        data.failed, data.a4_calibration, data.collapse, data.calibration_code)
+            reserve_runs, primary = [], pristine
+            collapse = _collapse(data, primary, shared, designed, credit, draws, seed, version)
+        else:
+            rest = code(everything)
+            report["unused_reserve_runs_differ"] = [] if rest["consistent"] else rest["reasons"]   # 没用到的运行：只提示，不拒判
+        report["unregistered"] = list(code.unregistered) if collapse["provided"] else []
+        if report["unregistered"]:
+            collapse["usable_for_formal_report"] = False
+            code_problems.append(f"{CODE_MISMATCH}（这一类输出没有登记摘要）：{'、'.join(report['unregistered'])}。用到它的结论"
+                                 "（塌缩标注、敏感性表、未塌缩条件版、功劳句的前提）不是正式判定（预登记 v1.2 补注七第 30 条 (c)(d)）")
     for block in (collapse.get("sensitivity"), collapse.get("conditional")):
         for k in ("_shared", "_designed"):
             (block or {}).pop(k, None)
@@ -1039,7 +1080,7 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
                 coverage=("双井、单摆两个场景（最小版）；推断不外推到碰撞、接触等非光滑动力学" if version == "min"
                           else "双井、单摆和一个第三场景（完整版）"), draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
                 decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
-                code=code, **primary, collapse=collapse, problems=problems)
+                code=report, **primary, collapse=collapse, problems=problems)
 
 
 def mismatch_markdown(report, version) -> str:
@@ -1197,8 +1238,8 @@ def main(argv=None):
     if (a.version == "full") != (a.third is not None):
         p.error("--version full 必须给 --third，--version min 不收 --third")
     try:
-        code = check_code(data, a.version, None if a.code is None else a.code/"manifests")
-        out = judge(data, a.credit, version=a.version, supplement=a.supplement, third=a.third, check=True, code=code)
+        out = judge(data, a.credit, version=a.version, supplement=a.supplement, third=a.third, check=True,
+                    code=CodeCheck(None if a.code is None else a.code/"manifests"))
     except CodeMismatch as error:          # 第 30 条 (d)：不出判定，只写哪几条运行、哪些文件不同
         a.output.mkdir(parents=True, exist_ok=True)
         (a.output/"stage1_code_mismatch.json").write_text(json.dumps(dict(stage="stage1-judgement", status=CODE_MISMATCH, version=a.version,

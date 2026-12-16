@@ -52,6 +52,7 @@ def _draft(stage, *extra, scale="3m", third="bouncing_balls"):
 
 
 PIN = "python tools/make_stage1_jobs.py --pin-sources "
+ANSWER = "python tools/exam_answer.py "
 
 
 def _commands(lines, pin=False):
@@ -315,7 +316,7 @@ def test_collapse_tool_reads_where_the_table_writes(tmp_path):
 def test_reserve_lines_follow_the_original_runs():
     """替补运行：配置和原运行完全相同，只换种子；不重新标定、不重跑 identity、不重新编码。"""
     def strip(c, seed):
-        return c.replace(f"--seed {seed} ", "--seed N ").replace(f"/seed{seed}/", "/seedN/")
+        return c.replace(f"--seed {seed} ", "--seed N ").replace(f"/seed{seed}/", "/seedN/").replace(f"_seed{seed}.npz", "_seedN.npz")
     reserve = "A3:double_well:1706,A6:double_well:1707,A5:double_well:1706"
     for stage in ("train", "collapse", "heldout", "space", "exam"):
         original = [c for c, _ in _commands(_draft(stage, "--version", "min", third=None))]
@@ -496,9 +497,9 @@ def test_exam_starts_with_the_collapse_gate():
 
 
 def test_exam_heldout_sheets_follow_the_heldout_segment():
-    answers = [c for c, _ in _commands(_draft("exam")) if c.startswith("EXAM-ANSWER")]
+    answers = [c for c, _ in _commands(_draft("exam")) if c.startswith(ANSWER)]
     seeds = len(jobs.SEEDS["full"])
-    held = [c for c in answers if any(f"{h}" in c.rpartition("--dataset ")[2] for h in jobs.HELDOUT)]
+    held = [c for c in answers if " --test-variant " in c]
     assert any("-mr1/" in c for c in answers) and not any("-mr1/" in c for c in held)      # 预登记 §3：A5 不进留出段
     transfer = [arm for arm in jobs.ARMS.values() if arm.transfer]
     assert len(held) == len(transfer)*3*seeds*len(jobs.HELDOUT)
@@ -643,14 +644,15 @@ def test_expected_tables_follow_the_job_table():
 def test_expected_tables_equal_the_answer_sheets_of_the_exam_stage(extra, third):
     """清单和 exam 阶段实际要交的答卷是同一套（臂 × 场景），按表分。"""
     version = "min" if extra else "full"
-    answers = [c for c, _ in _commands(_draft("exam", *extra, third=third)) if c.startswith("EXAM-ANSWER")]
+    answers = [c for c, _ in _commands(_draft("exam", *extra, third=third)) if c.startswith(ANSWER)]
     seen = {table: {} for table in jobs.EXAM_TABLES}
     for c in answers:
-        folder, dataset = Path(_arg(c, "--job")), _arg(c, "--dataset")
-        table = next((t for t in jobs.EXAM_TABLES[1:] if f"prand={t}" in dataset), "ID")
+        folder, output = Path(_arg(c, "--job")), Path(_arg(c, "--output"))
+        table = output.parts[-4]
         kind = summ.root_kind(folder.parts[-4])
         arm = next(a.name for a in jobs.ARMS.values() if a.root == kind and a.condition == folder.name)
-        seen[table].setdefault(arm, set()).add(dataset.partition("~")[0])
+        assert arm == _arg(c, "--arm") and output.name == f"{arm}_seed{folder.parts[-2][4:]}.npz"
+        seen[table].setdefault(arm, set()).add(output.parts[-3])
     want = jobs.expected_tables(version, third)
     assert {t: {a: set(s) for a, s in v.items()} for t, v in want.items()} == seen
     assert len(answers) == len(jobs.SEEDS[version])*sum(len(s) for v in want.values() for s in v.values())
@@ -830,3 +832,54 @@ def test_pin_sources_takes_nothing_else():
                   ("--write-expected", "x")):
         assert "--pin-sources" in _jobs("--pin-sources", "x", *extra, ok=False)
     assert "--scale 必填" in _jobs("--stage", "train", "--version", "min", "--draft", ok=False)
+
+
+# ---------- model answer sheets (EXAMANS, tools/exam_answer.py) ----------
+
+def test_answer_lines_follow_the_answer_tool_command_line():
+    """One line per (arm, scene, seed, table): table and scene folder in the output path, readers of the prand=train exam
+    directory for the held-out tables, explicit inputs still open for double well (PEXAM8)."""
+    commands = [(c, k) for c, k in _commands(_draft("exam", "--exam-work", "../w", third="push")) if c.startswith(ANSWER)]
+    assert len({_arg(c, "--output") for c, _ in commands}) == len(commands)          # no two lines write the same sheet
+    for c, keys in commands:
+        output, job = Path(_arg(c, "--output")), Path(_arg(c, "--job"))
+        table, system, arm, seed = output.parts[-4], output.parts[-3], _arg(c, "--arm"), job.parts[-2][4:]
+        assert output.parts[-5] == "stage1-s3m-exam" and output.parts[-2] == "windows" and output.name == f"{arm}_seed{seed}.npz"
+        assert table in jobs.EXAM_TABLES and system in ("double_well", "pendulum", "push") and c.endswith(" --device cuda:0")
+        train = job.parts[-3]                                                         # dataset string of the training run
+        assert train.partition("~")[0] == system and "prand=train" in train and job.name == jobs.ARMS[arm].condition
+        features = _arg(c, "--features")
+        if table == "ID":
+            assert " --test-variant " not in c and " --exam-readers " not in c and features.endswith(f"/{train}-2000")
+        else:
+            assert _arg(c, "--test-variant") == f"prand={table}" and "tubelet" not in _arg(c, "--test-variant")
+            assert features.endswith(f"/{train.replace('prand=train', 'prand='+table)}-2000") and jobs.ARMS[arm].transfer
+        mode = "train" if table == "ID" else table
+        if system == "double_well":
+            assert f" {jobs.DW_EXAM_TOKEN}[{mode}] " in c and " --exam-dir " not in c and "PEXAM8" in keys
+        else:
+            assert _arg(c, "--exam-dir") == f"../w/{system}-prand-{mode}/vjepa21" and jobs.DW_EXAM_TOKEN not in c and "PEXAM8" not in keys
+            assert (table == "ID") or _arg(c, "--exam-readers") == f"../w/{system}-prand-train/vjepa21"
+        assert {"PEXAM", "PRAND-EXAM"} <= keys
+    assert set(jobs.CLASSICAL_EXAM) == set(jobs.FIXED_SCENES+jobs.THIRD_SCENES) - {"double_well"}
+
+
+def test_answer_lines_parse_with_the_answer_tool_when_it_is_merged():
+    tool = ROOT/"tools"/"exam_answer.py"
+    if not tool.exists():
+        pytest.skip("tools/exam_answer.py (EXAMANS) is not merged yet")
+    exam_answer = _tool("exam_answer")
+    for c, _ in _commands(_draft("exam", third="push")):
+        if c.startswith(ANSWER) and jobs.DW_EXAM_TOKEN not in c:
+            a = exam_answer._parse(shlex.split(c)[2:])
+            assert a.arm in jobs.ARMS and a.exam_dir is not None and a.windows == "all"
+
+
+def test_pending_texts_and_draft_tables_are_english_only():
+    """Job tables go to external machines: every line of every table, draft head included, is ASCII."""
+    assert all(text.isascii() for text in jobs.PENDING.values())
+    for extra, third in ((("--version", "min"), None), ((), "bouncing_balls"), (("--version", "min", "--reserve", "A3:double_well:1706"), None)):
+        for stage in STAGES:
+            if stage in ("encode", "reference") and "--reserve" in extra:
+                continue
+            assert all(line.isascii() for line in _draft(stage, *extra, third=third)), stage

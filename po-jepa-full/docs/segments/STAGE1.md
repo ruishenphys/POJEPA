@@ -55,7 +55,8 @@
 | ENC21 | 线程“让正式管线支持 V-JEPA 2.1 编码”合入 | 全部 |
 | ACTRUN | `action_check.py run` 在七条臂真实结构上的适配和测试（线程“适配 Stage 1 动作检查工具”） | collapse 阶段每条运行的检查行 |
 | MANIFEST | MANIFEST.json 覆盖全部结果相关源码（出任务表时按当前目录现查，不用手动去掉；4d6b1e0 上已满足） | 每个阶段第一行（钉源码） |
-| PEXAM、PRAND-EXAM | 模型交卷、判分输入（PEXAM7）、相对判分（PEXAM6）、2.1 上的验卷（PEXAM8）合入；prand 数据上的验卷和读逐轨迹参数 | exam 阶段的答卷和判分行 |
+| PEXAM、PRAND-EXAM | 模型交卷（EXAMANS）、判分输入（PEXAM7）、相对判分（PEXAM6）合入；prand 数据上的验卷（答卷行读它的工作目录） | exam 阶段的答卷和判分行 |
+| PEXAM8 | 双井在 V-JEPA 2.1 上的验卷合入，答卷行里的 `DW-EXAM-INPUTS` 换成显式的 `--answers`、`--reader` | exam 阶段双井的答卷行 |
 
 M1 一项已去掉（12-16 17:05 UTC）：动作机制的教师闸门四个 T 都没过（预注册 v3 §3，`unified-plan/action-use/stage2/2026-12-16_stage2-teacher-gate-result.md`），M1 不进方法，臂的定义不变。那条线程给 Jerry 发了卡，他如果选另起预注册 v4，这一项要加回来。
 P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一条 run.py 行（含 A3、A4 的 calibrate-addon / check-addon、A6、identity）都过 run.py 的参数解析和放行检查。
@@ -116,26 +117,30 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
 （`summarize_v7.compatibility`）总是允许两条运行的 `consumer_sha256` 和 `delivery_manifest_sha256` 不同。预登记线程 17:22 UTC 定为拒判。
 
 - **结果相关源码 R**（`make_stage1_jobs.in_r`）：`src/po_jepa/`、`configs/` 下全部文件和 `run.py`。不含 `configs/calibration/`、`configs/coarse/`：
-  那是 Stage 1 自己的标定命令写出来的文件，不在 MANIFEST 里（这个读法 17:40 UTC 已请预登记线程确认，**还没回**）。
+  那是 Stage 1 自己的标定命令写出来的文件，不在 MANIFEST 里（预登记线程 17:47 UTC 同意，改按“标定产物”管）。
   `configs/train/v4.yaml` 属于 R、照样钉住，但有理由不进 MANIFEST（`R_NOT_IN_MANIFEST`，理由见 ENC21.md §6）。
 - **任务表**：encode 之外每个阶段（替补运行的任务表也是）第一行 `python tools/make_stage1_jobs.py --pin-sources <结果根>/stage1-s<档>-code`。
   第一次调用把工作目录里 R 的逐文件 sha256 写进 `sources.json`；之后每次比，不同就报错并列出文件。每次存一份 MANIFEST.json 的副本到
   `manifests/<sha256>.json`。R 里有文件不在 MANIFEST 或和它不一致就拒绝（第 30 条按 MANIFEST 逐文件比，MANIFEST 不全就比不到）。
   这个目录要随结果一起回传。
-- **判定**（`judge_stage1.code_consistency`、`check_code`，命令行 `--code <上面那个目录>`）：按 (b) 的顺序，读不到登记按不同处理；
+- **判定**（`judge_stage1.code_consistency`、`CodeCheck`，命令行 `--code <上面那个目录>`）：按 (b) 的顺序，读不到登记按不同处理；
   `consumer_sha256` 全相同；`delivery_manifest_sha256` 全相同，或逐文件比 MANIFEST 副本、差异全在 R 之外（列出）；另核测试评测登记的 `sources` 全相同。
-  核的范围：原始版 = 这个版本原始种子的全部臂、identity、A4 标定（calibrate-addon 的 COMPLETE.json 登记的 manifest_sha256）；
-  替补版和条件版 = 再加全部对照臂替补运行（比条文“只核用到的运行”严，已告诉预登记线程）。
+  只核每个判定用到的运行（预登记线程 17:47 UTC）：原始版 = 这个版本原始种子的全部臂、identity、A4 标定（calibrate-addon 的 COMPLETE.json
+  登记的 manifest_sha256）；未塌缩条件版 = 再加实际顶上去的替补运行。没被用到的替补运行代码不同只在 `code.unused_reserve_runs_differ` 里提示。
 - **不一致时**：原始版的运行里有不一致，不写 `stage1_judgement.json`，只写 `stage1_code_mismatch.json` 和 `STAGE1_CODE_MISMATCH.md`，退出码 1
-  （输出目录里上一次留下的旧判定不删，报错里点名）。只有替补运行不一致：替补运行整批不用，未塌缩条件版不出，原始版照出，问题栏写明。
+  （输出目录里上一次留下的旧判定不删，报错里点名）。条件版用到的替补运行不一致：替补运行整批不用，未塌缩条件版不出，原始版照出，问题栏写明。
   函数 `judge()` 不给 `code` 时照出，问题栏写“没有核，不能用于正式报告”。
-- **没接的**：(c) 里的留出参数段、原生分辨率、动作检查、考卷答卷和判分输入各自登记了什么摘要，要等那几段工具定下来再接。
+- **还没登记摘要的评测输出**（`UNREGISTERED = ("动作检查",)`）：动作检查的状态文件不登记产出它的代码摘要，所以读了塌缩表时，
+  `collapse.usable_for_formal_report` 记 False，问题栏写“代码不一致（这一类输出没有登记摘要）”，用到它的结论（塌缩标注、敏感性表、条件版、功劳句前提）
+  不是正式判定。这是过渡写法（数还在输出里，没有删）：适配线程给状态文件加上摘要、这里接上核对后，把这一项从 `UNREGISTERED` 去掉。
+- **没接的**：(c) 里的留出参数段、原生分辨率这两类这个工具不读；考卷答卷和判分输入归考卷判分。标定产物的新规则（预登记线程 17:47 UTC，
+  待记进补注八：每条运行开训时登记读到的标定产物摘要，同臂同场景各种子读到的逐字节相同）要训练代码先登记，这里还没有可核的字段。
 - **硬约束**（评估第 4 条）：`run.py` 的续训和 transfer 比整份预登记（含 MANIFEST 摘要），训练开跑后 MANIFEST 一变就拒绝旧训练。
   所以训练、留出段、原生分辨率三个阶段必须在同一个 MANIFEST 上跑，Stage 1 用到的段要在开跑前全部合入（状态总览 §3）。
 
 ## 6. 验证
 
-- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 68 项通过、7 项跳过（ENC21 合入前 variants 不认 encoder）；`test_collapse_stage1.py` 77 项通过；`test_judge_stage1.py` 85 项通过。
+- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 70 项通过、8 项跳过（7 项等 ENC21 让 variants 认 encoder，1 项等 EXAMANS 的 `tools/exam_answer.py`）；`test_collapse_stage1.py` 77 项通过；`test_judge_stage1.py` 87 项通过。
   共用可比性检查加了参数后，用到它的现有测试 71 项通过（`test_multires_arm.py` 里钉默认值的那一条随之改成 `((), ())`）。全量回归留到合入前跑一次。
 - 任务表生成的每条 `action_check.py`、`reference_predictors.py` 行都用工具自己的参数解析核过（首版把 `--system` 等参数错给了 `reference_predictors.py action-check`，这条测试就是为它加的）。
 - 故意改坏：任务表 14 处抓到 13 处（漏的是等价改动）；判定工具 v1.0 部分 29 处抓到 28 处（漏的是等价改动）；判定的塌缩部分 16 处，首轮漏一处（把没检查的运行也算进标注），补了断言后 16 处全抓到；训练发散的处理（塌缩表和判定两个工具）16 处全抓到；补注五、六的改动 16 处抓到 15 处，漏的一处是等价改动（identity 轨迹不全时即使不提前跳过，算分也会因窗口数不同而拒绝，结果相同）。；第 30 条的检查（判定 12 处、任务表 4 处）16 处，首轮漏一处（不核 MANIFEST 副本的内容和文件名是否对得上），补了断言后全抓到
@@ -148,7 +153,7 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
 ## 7. 遗留
 
 - 定稿：ENC21 合入、适配线程的测试通过后，去掉对应的 PENDING，变基，重做 ENC21 合并后的测试。
-- 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。PEXAM6（头 b15a014）判分入口：`--r-col`、`--diverged`、`--stopped-early` 直接读塌缩表目录里的三份文件，`--frame-judgement` 读整帧判定，完整版必须给 `--scenes`（绑定场景基本名）；占位行已按这些参数写。PEXAM7（头 4890bcd0）落盘读训练前写的 `expected.json`，清单里的场景在那张表下要先有场景文件夹（含 windows/scene.npz）。
+- 考卷阶段的答卷行已按 EXAMANS（f879db7a）的 `tools/exam_answer.py` 命令行写：每个（臂、场景、种子、表）一条，输出 `<考卷结果根>/<表>/<系统名>/windows/<臂>_seed<种子>.npz`，经典布局的场景（单摆、推方块、弹球）用 `--exam-dir <--exam-work>/<系统>-prand-<档>/vjepa21`，留出表加 `--exam-readers`（prand=train 那一档）；双井要显式的 `--answers`、`--reader`，等 PEXAM8，行里留了记号 `DW-EXAM-INPUTS[<档>]`，挂在待办 PEXAM8 上。判分行仍是占位。草稿任务单开头的待办说明已改成英文（任务单给外部机器，一律英文）。PEXAM6（头 b15a014）判分入口：`--r-col`、`--diverged`、`--stopped-early` 直接读塌缩表目录里的三份文件，`--frame-judgement` 读整帧判定，完整版必须给 `--scenes`（绑定场景基本名）；占位行已按这些参数写。PEXAM7（头 4890bcd0）落盘读训练前写的 `expected.json`，清单里的场景在那张表下要先有场景文件夹（含 windows/scene.npz）。
 - 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做。
 - `judge_stage1.py` 的命令行入口带 `--r-col` 没有单独的测试（函数层面测了）。
 - MANIFEST.json、SOURCE_MAP.json 没重算，合入时在原 Python 版本上重算。

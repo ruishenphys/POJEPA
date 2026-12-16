@@ -52,18 +52,27 @@ def _tool(name):
 msv = _tool("make_small_validation_jobs")   # 阶梯的开关、方法臂、多分辨率臂写法（不导入 torch）
 
 # ---------- 还没就绪的前置 ----------
+# The texts below are printed at the head of draft job tables, which go to external machines: English only.
 PENDING = {
-    "ENC21": "V-JEPA 2.1 的编码代码段没合入（线程“让正式管线支持 V-JEPA 2.1 编码”，调节项 encoder=vjepa21）：现在 encode_v7.py "
-             "只建 V-JEPA 2，runtime/cache.py 等把编码器 sha 钉在 V-JEPA 2，2.1 的特征读不进来",
-    "ACTRUN": "动作检查 tools/action_check.py run 还没在 Stage 1 各臂的真实结构上实跑过（预登记 v1.1 §8.2.1：跑不了要补到能跑，"
-              "不许跳过任何一条运行）。适配和测试归线程“适配 Stage 1 动作检查工具”，它的测试过了再去掉这一项；"
-              "本段只做过一次 CPU 试跑（随机初值，A4 没跑成，见 docs/segments/STAGE1.md §6）",
-    "PEXAM": "物理考卷的验卷代码已合入（PEXAM 到 PEXAM4，PR #86，full-model d8621b2），但 Stage 1 模型交卷和判分要用的几段还没合入："
-             "模型交卷这一步（线程“写 Stage 1 模型交卷这一步”）、判分输入 PEXAM7、相对判分 PEXAM6、双井等在 V-JEPA 2.1 上的验卷 PEXAM8，"
-             "答卷和判分命令写不出来",
-    "MANIFEST": "MANIFEST.json 没有覆盖全部结果相关源码（src/po_jepa、configs、run.py；预登记 v1.2 补注七第 30 条按 MANIFEST 逐文件比）："
-                "开跑的提交要先补全、重算 MANIFEST。这一项不用手动去掉，出任务表时按当前目录现查（现在缺哪些见 --pin-sources 的报错）",
-    "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
+    "ENC21": "the V-JEPA 2.1 encoding segment (ENC21, dataset key encoder=vjepa21) is not merged yet: encode_v7.py only builds "
+             "V-JEPA 2 and runtime/cache.py pins the V-JEPA 2 encoder sha, so V-JEPA 2.1 features cannot be written or read",
+    "ACTRUN": "tools/action_check.py run has not been run on the real structure of every Stage 1 arm yet (prereg v1.1 section "
+              "8.2.1: it must be made to work on every run, no run may be skipped). The adaptation and its tests belong to the "
+              "action-check adaptation thread; remove this key when its tests pass. This segment only did one CPU smoke with "
+              "random initial weights (A4 not reached, docs/segments/STAGE1.md section 6)",
+    "PEXAM": "the exam validation code is merged (PEXAM to PEXAM4, PR #86), but the pieces Stage 1 needs are not: the model "
+             "answer step (EXAMANS, tools/exam_answer.py, written, waiting for integration), the scoring inputs (PEXAM7) and the "
+             "relative scoring (PEXAM6). The answer lines below already use the EXAMANS command line; the scoring line is a placeholder",
+    "PEXAM8": "the double-well exam on V-JEPA 2.1 (PEXAM8) is not merged. Its reader layout is not the classical work-directory "
+              "layout, so tools/exam_answer.py needs explicit --answers and --reader arguments there (main reader name: "
+              "report3_300app.json, V8.<grid>.main_reader). The double-well answer lines carry the token DW-EXAM-INPUTS[<mode>] "
+              "where those arguments go; replace the token before removing this key",
+    "MANIFEST": "MANIFEST.json does not cover every result-relevant source file (src/po_jepa, configs, run.py; prereg v1.2 note "
+                "seven, item 30 compares runs file by file through MANIFEST): complete and recompute MANIFEST on the commit "
+                "Stage 1 starts from. This key is not removed by hand: it is checked against the working tree each time a "
+                "table is written (python tools/make_stage1_jobs.py --pin-sources <dir> names the files)",
+    "PRAND-EXAM": "the exam has only been validated on fixed-parameter data (double_well~gain=4 and the like); the validation on "
+                  "per-trajectory-parameter (prand) data, which produces the exam work directories the answer lines read, does not exist yet",
 }
 DRAFT_PREFIX = "# PENDING"
 # reference：编码之后、训练之前（动作真值、读出探针、参照预测器的 relative_shift:swap，预登记 §7 的 15:35 UTC 补注）；
@@ -230,6 +239,31 @@ EXAM_TABLES = ("ID", "combo", "extrap")       # 考卷判分根目录下的三�
 assert {f"prand={x}" for x in EXAM_TABLES[1:]} == set(HELDOUT)
 
 
+# Scenes whose exam uses the classical work-directory layout (tools/physics_exam_classical/run_local.py SCENES): the answer
+# tool finds answers and readers from --exam-dir. Double well uses the PEXAM8 layout and needs explicit --answers / --reader.
+CLASSICAL_EXAM = ("pendulum", "push", "bouncing_balls")
+DW_EXAM_TOKEN = "DW-EXAM-INPUTS"
+
+
+def answer_line(arm, system, seed, split, job_dir, features, exam_work, root, pending) -> tuple:
+    """(command, pending keys) of one model answer sheet. split: "" (table ID) or a HELDOUT item (prand=combo / prand=extrap).
+    Output: <root>/<table>/<system>/windows/<arm>_seed<seed>.npz; the scene folder is the base system name, the same name
+    expected.json lists. Held-out tables read the readers of the prand=train exam directory (exam spec section 13.2)."""
+    mode = split.partition("=")[2] if split else "train"
+    table = mode if split else EXAM_TABLES[0]
+    assert table in EXAM_TABLES
+    here = f"{exam_work}/{system}-prand-{mode}/vjepa21"
+    if system in CLASSICAL_EXAM:
+        inputs = f"--exam-dir {here}" + (f" --exam-readers {exam_work}/{system}-prand-train/vjepa21" if split else "")
+        keys = ("PEXAM", "PRAND-EXAM")
+    else:
+        inputs = f"{DW_EXAM_TOKEN}[{mode}]"
+        keys = ("PEXAM", "PRAND-EXAM", "PEXAM8")
+    return (f"python tools/exam_answer.py --job {job_dir} --arm {arm.name}" + (f" --test-variant {split}" if split else "")
+            + f" --features {features} {inputs} --output {root}/{table}/{system}/windows/{arm.name}_seed{seed}.npz --device cuda:0",
+            (*pending, *keys))
+
+
 def exam_root(results, tier):
     return f"{results}/stage1-s{tier}-exam"
 
@@ -272,7 +306,7 @@ R_TOPS = ("src/po_jepa", "configs")           # 这两个目录下的全部文�
 R_FILES = ("run.py",)
 # 不算进 R：Stage 1 自己的标定命令写出来的文件（run.py calibrate / calibrate-addon，粗码拟合），不在 MANIFEST 里；
 # 标定归第 30 条 (b) 的“A4 的标定”那一类。17:40 UTC 已请预登记线程确认这个读法。
-R_GENERATED = ("configs/calibration/", "configs/coarse/")
+R_GENERATED = ("configs/calibration/", "configs/coarse/", "configs/train/v7_calibration.yaml")   # last one: the old path of the same product
 # 属于 R、照样钉住，但有理由不在 MANIFEST 里（不算 MANIFEST 没覆盖）：
 R_NOT_IN_MANIFEST = {
     "configs/train/v4.yaml": "v6 的 calibrate 会改写它，进 MANIFEST 会坏掉 v6 的复现路径；内容由 check 报告的 v4_overlay_sha256 "
@@ -370,6 +404,8 @@ def main(argv=None):
     p.add_argument("--draft", action="store_true", help="依赖没就绪前置的行写成 '# PENDING[...]' 注释，而不是报错")
     p.add_argument("--features", default="../features-vjepa21", help="V-JEPA 2.1 特征根（不和 V-JEPA 2 的特征混放）")
     p.add_argument("--results", default="../results-stage1")
+    p.add_argument("--exam-work", default="../exam-work", help="exam validation work directory on V-JEPA 2.1 prand data: "
+                   "<dir>/<system>-prand-<train|combo|extrap>/vjepa21 (read by tools/exam_answer.py in the exam stage)")
     p.add_argument("--shards", type=int, default=4, help="每个数据集的编码切成几片（每片一张卡）")
     p.add_argument("--upstream-root", default="../vjepa2", help="vjepa2 仓库（ENC21：提交 204698b）")
     p.add_argument("--encoder", default="../checkpoints/vjepa2_1_vitg_384.pt", help="V-JEPA 2.1 ViT-g 检查点（ENC21 核 sha256）")
@@ -726,10 +762,13 @@ def main(argv=None):
           + f" --version {a.version} --require-complete", needs)
     sheets = sum(1+len(HELDOUT)*arm.transfer for arm, _, _ in jobs)
     t.segment(f"S1-{a.scale}-X", f"answer sheets (GPU, {sheets} independent)")
+    # One command per (arm, scene, seed, table), tools/exam_answer.py (EXAMANS f879db7a). Table ID = test split of the training
+    # dataset; combo / extrap = held-out parameter test sets (prereg section 3: A5 stays out of the held-out segment).
+    # The answer file must not exist; a diverged run exits with an error and writes nothing, which must not stop the other lines.
     for arm, s, seed in jobs:
-        for split in ("", *(HELDOUT if arm.transfer else ())):       # 预登记 §3：A5 不进留出段
-            t.add(f"EXAM-ANSWER --job {job(arm, s, seed)} --dataset {scene_name(s, split or None)}", (*needs, *arm.pending, "PEXAM",
-                  "PRAND-EXAM"))
+        for split in ("", *(HELDOUT if arm.transfer else ())):
+            t.add(*answer_line(arm, s, seed, split, job(arm, s, seed), feats(scene_name(s, split or None)), a.exam_work,
+                               exam_root(a.results, a.scale), (*needs, *arm.pending)))
     t.segment(f"S1-{a.scale}-XE", "scoring (CPU)")
     # 占位：等 PEXAM 合入后换成 pexam7_inputs.py（落盘）和 pexam6_judge.py（判分）的真实命令。参数照 PEXAM6 c800215 的入口：
     # --r-col、--diverged、--stopped-early（PEXAM6 b15a014）读塌缩表目录里的三份文件，--frame-judgement 读整帧判定，完整版要 --scenes（绑定场景的基本名）
