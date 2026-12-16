@@ -64,7 +64,10 @@ def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
                     spec = data.datasets.active()
                 # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
                 tid = spec.train_id(int(torch.randint(spec.train, (), generator=generator)))
-                start = int(torch.randint(21, (), generator=generator))
+                # CTX32：起点区间由这一行的数据集定（datasets.start_tick_bounds）：登记上下文数据集 [32, 56]，其余 [0, 20]——
+                # 其余数据集仍是 randint(21) 加 0，抽样序列和以前逐位相同
+                first, last = data.datasets.start_tick_bounds(spec)
+                start = first+int(torch.randint(last-first+1, (), generator=generator))
                 durations = config["queries"]["jepa_duration_cycles"]
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
                 # TT8：成对样本分支只取未来跨过第一处不同动作的窗口（t0 + min(T, 3) > d，3 = 各臂读的最短未来，见

@@ -297,9 +297,14 @@ def calibrate_sigma_z(features,config,approved=None):
     u,r=torch.linalg.qr(torch.randn(1408,config['model']['graph']['q_dim'],generator=g,dtype=torch.float64))
     q=(u*torch.where(r.diagonal()<0,-1.,1.)).T
     off=~torch.eye(256,dtype=torch.bool);pairs=[]
+    # CTX32：登记上下文数据集的窗口都从 tick 32 起，σ_z 取同样平移后的帧（32、42、52）；其余数据集 shift = 0，和以前相同
+    shift=data.datasets.REGISTERED_CONTEXT_TICKS if mixture is None and data.datasets.registered_context() else 0
     for spec,tid in rows:
         for tick in cal['sigma_z_ticks']:
-            if mixture is None:   # 关时和以前逐字相同
+            if mixture is None and data.datasets.registered_context():
+                w=data.context_cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick+shift,
+                                                 duration_cycles=1.,expected_split='train',device='cpu')
+            elif mixture is None:   # 关时和以前逐字相同
                 w=data.cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
             else:
                 with data.datasets.scoped(spec):
@@ -311,7 +316,7 @@ def calibrate_sigma_z(features,config,approved=None):
             pairs.append((z[:,None]-z[None]).square().sum(-1)[off])
     pairs=torch.cat(pairs)
     ids=[tid for _,tid in rows] if mixture is None else [f'{spec.tag}/{tid}' for spec,tid in rows]
-    return dict(sigma_z=float(pairs.median().sqrt()),sigma_z_ids=ids,sigma_z_ticks=list(cal['sigma_z_ticks']),
+    return dict(sigma_z=float(pairs.median().sqrt()),sigma_z_ids=ids,sigma_z_ticks=[tick+shift for tick in cal['sigma_z_ticks']],
                 featsq_quantiles_5_50_95=[float(pairs.quantile(x)) for x in (.05,.5,.95)])
 
 

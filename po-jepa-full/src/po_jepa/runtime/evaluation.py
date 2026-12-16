@@ -54,7 +54,7 @@ class EvaluationQuery:
             raise ValueError("F06 requires a test trajectory")
         if type(self.start_tick) is not int or self.start_tick not in comparison.data.datasets.test_start_ticks(self.trajectory_id):
             raise ValueError("unregistered evaluation start")
-        if type(self.duration_cycles) not in (int,float) or self.duration_cycles not in TIMES:
+        if type(self.duration_cycles) not in (int,float) or self.duration_cycles not in TIMES or not window_fits(self.start_tick,self.duration_cycles):
             raise ValueError("unregistered evaluation duration")
         if type(self.grid_size) is not int or self.grid_size not in (8,12,16):
             raise ValueError("unregistered grid")
@@ -121,6 +121,11 @@ def donor_id(trajectory_id):
         raise ValueError("donor recipient must belong to test")
     return comparison.data.datasets.donor_id(trajectory_id)
 
+def window_fits(start_tick, duration_cycles) -> bool:
+    """CTX32：窗口终点在轨迹内。普通数据集（起点 ≤ 20、T ≤ 12、32 tick）恒真；登记上下文数据集要 t0 + T ≤ 64。"""
+    ds = comparison.data.datasets
+    return not ds.registered_context() or start_tick+duration_cycles <= ds.active().knobs.horizon
+
 def build_index():
     """生成固定1600个单网格点及1200个唯一SCD对，不读取数据或执行模型。"""
     single = [(t,g,"point") for t in TIMES for g in (16,8,12) if g != 8 or t in TRAIN_TIMES]
@@ -134,8 +139,9 @@ def build_index():
                 rows += [MixtureEvaluationQuery(tid,start,t,g,kind,dataset=spec.tag) for tid in spec.split_range("test")
                          for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs]
         return rows
+    # CTX32：登记上下文数据集（64 tick）上，终点超出轨迹的时长不进索引（只有 T = 12 在起点 56 上）；其余数据集每项都留，和以前相同
     return [EvaluationQuery(tid,start,t,g,kind) for tid in ds.active().split_range("test")
-            for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs]
+            for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs if window_fits(start,t)]
 
 def load_test_window(features, query, device):
     """核真实 test 冻结窗口，不放宽 train/validation 读取边界。
@@ -158,7 +164,7 @@ def load_test_window(features, query, device):
 def _load_test_window(features, query, device):
     query.__post_init__()
     approved = comparison.data.approved_cache_metadata(features, splits=("test",))
-    window = comparison.data.cache.read_window(Path(features)/f"{query.trajectory_id:04d}",
+    window = comparison.data.context_cache.window(Path(features)/f"{query.trajectory_id:04d}",   # CTX32：登记上下文数据集走 65 步读法
         start_tick=query.start_tick,duration_cycles=query.duration_cycles,expected_split="test",device=str(device))
     x, y, p = window.inputs, window.target, window.provenance
     comparison.data._window_boundary(window,window)

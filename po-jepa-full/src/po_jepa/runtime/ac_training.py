@@ -38,7 +38,7 @@ from torch.nn import functional as F
 
 from po_jepa import ac_baseline
 from po_jepa.losses import LossConfig
-from . import cache, data, training
+from . import cache, context_cache, data, training
 
 CLIP_FRAMES = 9
 AUTO_STEPS = 2
@@ -112,12 +112,13 @@ def load_clips(features, rows, device, frames=CLIP_FRAMES) -> tuple[torch.Tensor
     for q in rows:
         if data.datasets.active().split_for(q.trajectory_id) != "train":
             raise ValueError("AC clips must come from the train split")
-        raw, m, _ = cache._read_complete_cache(Path(features)/f"{q.trajectory_id:04d}")
+        # CTX32：登记上下文数据集读 65 步缓存（context_cache.complete），其余就是 cache._read_complete_cache
+        raw, m, _ = context_cache.complete(Path(features)/f"{q.trajectory_id:04d}")
         start = q.start_tick
         if start+frames > raw.shape[0]:
             raise ValueError("clip exceeds trajectory")
         clips.append(torch.from_numpy(np.array(raw[start:start+frames], dtype=np.float32, copy=True)))
-        c = m["controls"]; per_tick = np.zeros((32, 2))
+        c = m["controls"]; per_tick = np.zeros((raw.shape[0]-1, 2))   # 普通数据集 33 帧 → 32 个 tick，和以前相同
         for s, e, v in zip(c["starts_ticks"], c["ends_ticks"], c["values"]):
             per_tick[s:e] = v
         actions.append(torch.tensor(per_tick[start:start+frames-1], dtype=torch.float32))

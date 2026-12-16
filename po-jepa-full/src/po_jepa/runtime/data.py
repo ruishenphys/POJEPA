@@ -25,6 +25,7 @@ from po_jepa.simulation import split_for
 from po_jepa import datasets
 from po_jepa.scene_context import cat_observations
 from . import scene_data
+from . import context_cache
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -127,7 +128,8 @@ class WindowQuery:
     def __post_init__(self):
         """仅允许 train/validation 固定整数查询，不扩展到留出时长。"""
         datasets.active().check_id(self.trajectory_id)
-        if type(self.start_tick) is not int or not 0 <= self.start_tick <= 20:
+        first, last = datasets.start_tick_bounds()   # CTX32：登记上下文数据集 [32, 56]，其余 [0, 20]
+        if type(self.start_tick) is not int or not first <= self.start_tick <= last:
             raise ValueError("start tick must be a native integer in [0,20]")
         if type(self.duration_cycles) not in (int, float) or self.duration_cycles not in (1., 2., 4., 8.):
             raise ValueError("F03 query duration must be 1/2/4/8 control cycles")
@@ -164,6 +166,11 @@ def validation_queries() -> list:
     混合数据下每个数据集取验证段等距的 max(1, 20 // 数据集数) 条，同样的起点和时长（MixtureWindowQuery）。"""
     mixture = datasets.mixture()
     if mixture is None:
+        if datasets.registered_context():
+            # CTX32：登记上下文数据集每条验证轨迹只用它自己的两个登记起点（datasets.registered_start_ticks，和测试同一个轮换；
+            # M3 的碰撞只对着这两个起点瞄，规格书线程 2026-12-16），取 50 条，仍是 50 × 2 × 4 = 400 个窗口
+            return [WindowQuery(tid, start, duration) for tid in datasets.validation_ids()
+                    for start in datasets.registered_start_ticks(tid) for duration in (1., 2., 4., 8.)]
         return [WindowQuery(tid, start, duration) for tid in datasets.validation_ids()
                 for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
     per = max(1, datasets.VALIDATION_TRAJECTORIES//len(mixture.components))
@@ -227,7 +234,8 @@ def _row_record(window, dataset: str | None = None) -> dict:
     x, y = window.inputs, window.target
     period = x.controls.control_spec.control_period_seconds
     tick = float(x.observed_time_seconds[0])/period
-    if not tick.is_integer() or not 0 <= tick <= 20:
+    first, last = datasets.start_tick_bounds(None if dataset is None else datasets.mixture().component(dataset))   # CTX32
+    if not tick.is_integer() or not first <= tick <= last:
         raise ValueError("window observation must be an allowed integer tick")
     return dict(**({} if dataset is None else dict(dataset=dataset)),   # CTX：混合数据时记这一行的数据集
         trajectory_id=x.trajectory_id, split=x.split, start_tick=int(tick),
@@ -309,7 +317,8 @@ def _load_windows(root: Path, queries, *, split: str, device: str):
     if any(not isinstance(q, WindowQuery) or split_for(q.trajectory_id) != split for q in queries):
         raise ValueError("cross-split query refused before cache reads")
     approved = approved_cache_metadata(root)
-    windows = [cache.read_window(Path(root)/f"{q.trajectory_id:04d}", start_tick=q.start_tick,
+    # CTX32：登记上下文数据集（65 步缓存、起点 32…56）走 context_cache.read_window，其余就是 cache.read_window
+    windows = [context_cache.window(Path(root)/f"{q.trajectory_id:04d}", start_tick=q.start_tick,
         duration_cycles=q.duration_cycles, expected_split=split, device=device) for q in queries]
     for q, w in zip(queries, windows):
         if (w.provenance["generation"]["evidence_role"] != "real_frozen_encoder"

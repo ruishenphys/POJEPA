@@ -124,11 +124,9 @@ def main():
     spec = datasets.active()
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
-    # V14-integ-fix1（Codex V14-integ-law P1）：规律审计系统的 spec=4 数据集串的 horizon=64 是 v1.4 的登记时间协议（上下文 32、
-    # 起点 32–56），不是长时程测试集：训练、验证、测试三段都用 65 帧缓存，三段都能编（CTX32 的 datasets.registered_context
-    # 把规律审计系统的 horizon=64 都算登记上下文数据集，合入后与这里一致）
-    if (spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",)
-            and not _law_v14(spec, variants) and not _main_v14(spec)):   # V14-integ-dyn：schedule=v14 主场景同理
+    # CTX32：登记上下文数据集（规律审计系统的 horizon=64 和 v1.3/v1.4 日程的主场景，datasets.registered_context）训练、验证、
+    # 测试都用 65 帧缓存，三段都能编（V14-integ-fix1：spec=4 的 horizon=64 是 v1.4 的登记时间协议，不是长时程测试集）
+    if spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",) and not datasets.registered_context(spec):
         # S25c：长时程测试集只用来评测（tools/long_rollout.py），只编码测试段；训练和验证仍用 33 帧的主实验缓存
         raise SystemExit(f"horizon={spec.knobs.horizon} 是长时程测试集：只能 --splits test（只用来评测，见 tools/long_rollout.py）")
     if timed and spec.knobs.horizon != systems.TICKS:

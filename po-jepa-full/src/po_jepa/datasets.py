@@ -431,6 +431,45 @@ def in_scope() -> bool:
 
 
 START_TICKS = (0, 5, 10, 15, 20)
+# CTX32（2026-12-16，Jerry 16:21 UTC 卡“新数据集看 8 秒，主场景不动”；规格书 v1.2 §17；docs/segments/CTX32.md）：登记上下文数据集。
+#   规律审计系统（LAW_SYSTEMS）的 horizon=64 数据集：轨迹 64 tick（65 个特征步，tick 0…64），每个窗口的起点 t0 前有完整的
+#   32 tick 上下文（特征步 z_{t0−32}…z_{t0} 共 33 步，下达动作 u_{t0−32}…u_{t0−1}），预测 T ∈ {1,2,4,8}，t0 + T ≤ 64。
+#   起点：训练在 [32, 56] 的整数上均匀抽；验证、测试每条轨迹用它自己的两个登记起点（REGISTERED_START_TICKS 里按编号轮换）。
+#   起点范围由数据集决定，不看模型开关：读不读上下文的臂用同一批窗口。别的数据集（含 horizon=64 的长时程测试集）照旧 0…20。
+REGISTERED_CONTEXT_TICKS = 32
+REGISTERED_CONTEXT_HORIZON = 64
+REGISTERED_START_TICKS = (32, 38, 44, 50, 56)
+
+
+def registered_context(spec: "DatasetSpec | None" = None) -> bool:
+    """CTX32：spec（默认当前数据集）是不是登记上下文数据集（上面的说明）。"""
+    spec = active() if spec is None else spec
+    return spec.system in LAW_SYSTEMS and spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
+
+
+def start_tick_bounds(spec: "DatasetSpec | None" = None) -> tuple[int, int]:
+    """窗口起点的闭区间：登记上下文数据集 [32, 56]，其余 [0, 20]（和以前相同）。"""
+    return (REGISTERED_START_TICKS[0], REGISTERED_START_TICKS[-1]) if registered_context(spec) else (START_TICKS[0], START_TICKS[-1])
+
+
+def start_ticks(spec: "DatasetSpec | None" = None) -> tuple[int, ...]:
+    """验证窗口的五个起点（也是测试登记起点的全集）：登记上下文数据集 REGISTERED_START_TICKS，其余 START_TICKS。"""
+    return REGISTERED_START_TICKS if registered_context(spec) else START_TICKS
+
+
+def registered_start_ticks(trajectory_id: int, spec: "DatasetSpec | None" = None) -> tuple[int, int]:
+    """CTX32：登记上下文数据集里一条轨迹的两个登记起点：REGISTERED_START_TICKS[i % 5] 和 [(i + 2) % 5]（i = 编号），排好序。
+    和 physlaw.time_index.registered_starts 同一个轮换（那边是 8 tick 上下文的起点表），训练、验证、测试编号都按它；
+    测试段从 1800 ≡ 0 (mod 5) 起，所以对测试编号它就是 test_start_ticks。M3 的碰撞对着这两个起点瞄。"""
+    spec = active() if spec is None else spec
+    if not registered_context(spec):
+        raise ValueError(f"{spec.tag} is not a registered-context dataset")
+    spec.check_id(trajectory_id)
+    s = REGISTERED_START_TICKS
+    return tuple(sorted((s[trajectory_id % 5], s[(trajectory_id+2) % 5])))
+
+
+REGISTERED_VALIDATION_TRAJECTORIES = 50   # CTX32：每条 2 个登记起点 × 4 时长，50 条仍是 400 个验证窗口
 VALIDATION_TRAJECTORIES = 20   # v6 是 20 条 × 5 起点 × 4 时长 = 400 窗口；v7 保持同样的验证成本
 
 
@@ -438,10 +477,11 @@ def validation_ids(spec: DatasetSpec | None = None) -> list[int]:
     """训练中选 checkpoint 用的验证轨迹：v6 是全部 20 条；更大数据集在验证段内等距取 20 条（固定、不看结果）。"""
     spec = active() if spec is None else spec
     ids = list(spec.split_range("validation"))
-    if len(ids) <= VALIDATION_TRAJECTORIES:
+    count = REGISTERED_VALIDATION_TRAJECTORIES if registered_context(spec) else VALIDATION_TRAJECTORIES   # CTX32
+    if len(ids) <= count:
         return ids
-    step = len(ids)/VALIDATION_TRAJECTORIES
-    return [ids[int(i*step)] for i in range(VALIDATION_TRAJECTORIES)]
+    step = len(ids)/count
+    return [ids[int(i*step)] for i in range(count)]
 
 
 def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tuple[int, ...]:
@@ -454,6 +494,12 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         # DSET2（规格书 v1.2）：逐系统的口径见 time_index.PROTOCOLS（M3：64 tick、K = 32、起点 32…56）；数据集的 horizon 装不下
         # 登记窗口（t₀ + 8 > horizon）时直接报错
         from .physlaw import time_index
+        if registered_context(spec):
+            # CTX32：horizon=64 的登记起点 {32, 38, 44, 50, 56}（≥ 32 tick 上下文），轮换写法和 time_index.registered_starts 相同
+            # （M3 的 time_index.PROTOCOLS 同一张表，测试核对）
+            if spec.split_range("test").start % 5:
+                raise ValueError("the registered-start rotation assumes the test block starts at a multiple of 5")
+            return registered_start_ticks(trajectory_id, spec)
         law_spec = spec.knobs.spec        # V14-integ：spec=4（v1.4）用 v1.4 的窗口结构（time_index.V14_PROTOCOL），M1 也是
         ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system, law_spec)
         ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system, law_spec))

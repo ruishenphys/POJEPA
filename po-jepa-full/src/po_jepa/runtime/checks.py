@@ -267,7 +267,7 @@ ACTION_TRANSPORTS = ("off", "periodic", "zero")
 #   携带算子往下传）；改前向，要按新结构重新标定，进标定文件名（~ctx4 / ~ctx8、~tin，接在 ~lf / ~lfd 后面）。只给 po_jepa_full、
 #   po_jepa_no_consistency、matched_transformer（TF 也改了输入，所以和它们同一个变体、同一份标定的 σ_z）和标定。
 SCENE_CONTEXT_ENV = "PO_JEPA_SCENE_CONTEXT"
-SCENE_CONTEXTS = ("0", "4", "8")
+SCENE_CONTEXTS = ("0", "4", "8", "32")   # CTX32：32 = 登记上下文（标签 ~ctx32），只用于登记上下文数据集（datasets.registered_context）
 TIME_INPUT_ENV = "PO_JEPA_TIME_INPUT"
 TIME_INPUT_VALUES = ("off", "on")
 SCENE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer")
@@ -483,6 +483,12 @@ def v7_variant() -> dict:
         if structure == "be":
             raise ValueError(f"{SCENE_CONTEXT_ENV}/{TIME_INPUT_ENV} are configured only for the lifted-flow structure "
                              f"({STRUCTURE_ENV}=lf or lf-drive): the scene vector and the time origin travel with the carried operator")
+        if int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is None and not datasets.registered_context():
+            # CTX32：32 tick 上下文只给每个窗口起点前都有完整 32 tick 的数据集；33 步的数据集起点 ≤ 20，上下文必然不全
+            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 needs a registered-context dataset (law-audit system with horizon=64); "
+                             f"{datasets.active().tag} is not one")
+        if int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is not None:
+            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 is not configured for mixed data")
         if scene_frames != "0":
             variant["scene_context"] = scene_frames
         if time_input != "off":
@@ -1280,7 +1286,8 @@ def make_query_sequence() -> list:
             while True:
                 # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
                 tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
-                start = int(torch.randint(21, (), generator=generator))
+                first, last = datasets.start_tick_bounds()   # CTX32：登记上下文数据集 [32, 56]，其余 [0, 20]（randint(21) 加 0，逐位相同）
+                start = first+int(torch.randint(last-first+1, (), generator=generator))
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
                 # TT8：成对样本分支只取 t0 + min(T, 3) > d 的窗口，否则整行重抽（同 learning.make_query_sequence）
                 if datasets.active().window_allowed(tid, start, duration):
@@ -1504,7 +1511,8 @@ def _parameter_identity(model) -> dict:
 def validation_cost(model, features, output, device, config) -> dict:
     """eval/no-grad下处理20×5×4=400窗口，只计既定future_jepa_distance和成本。"""
     queries = [data.WindowQuery(tid, start, duration) for tid in datasets.validation_ids()
-               for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
+               for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)] if not datasets.registered_context() \
+        else data.validation_queries()   # CTX32：登记上下文数据集用它的验证窗口（每条两个登记起点），其余逐字不变
     modes = {module: module.training for module in model.modules()}
     identity = _parameter_identity(model)
     total, count = 0., 0

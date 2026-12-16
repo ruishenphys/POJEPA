@@ -1,0 +1,392 @@
+"""CTX32：登记上下文数据集（规律审计系统 horizon=64）的读取链和 32 tick 场景上下文（docs/segments/CTX32.md）。
+
+验收项：登记上下文只认规律审计系统的 horizon=64；起点区间、每条轨迹的两个登记起点、验证条数；别的数据集的起点、验证窗口、
+训练抽样序列逐项不变；65 步缓存的窗口读取对照缓存原数组（起点帧、目标帧、动作、越界拒绝）；32 tick 上下文的帧、动作、有效位
+对照缓存；评测索引不出轨迹；--scene-context 32 只收登记上下文数据集；K = 32 的模型初值中性、分段 = 直接、TF 读同一段上下文；
+编码三段放行只给登记上下文数据集。假特征用 tools/encode_v7.py --fake-encoder（子进程），读取时把 synthetic 标记换成 real。
+"""
+import copy
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import torch
+
+from po_jepa import datasets, scene_context as sc
+from po_jepa.actions import concatenate_action_segments
+from po_jepa.model import carried_operator
+from po_jepa.runtime import ac_training, cache, checks, context_cache, data, evaluation, learning, long_cache, scene_data
+
+from test_ctx_scene_context import make_ctx, observed, paint_scene
+from test_inv_readout_inverse import ENVS, GRID, make_controls
+from test_inv_readout_inverse import durations as times
+from test_lf_lifted_flow import relative, split_pair
+from test_cnorm_switches import tree  # noqa: F401  (fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT/"src"
+M1 = datasets.parse("oscillator_net~horizon=64,prand=train,spec=1,tubelet=pair:2000")
+M1_SHORT = datasets.parse("oscillator_net~prand=train,spec=1,tubelet=pair:2000")
+ENCODED = tuple(range(0, 2000, 200))          # --shard 0/200：训练 0…1400，验证 1600，测试 1800
+T = (1., 2., 4., 8.)
+
+
+def _clean_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA_")}
+    env.update(PYTHONPATH=str(SRC), OMP_NUM_THREADS="2")
+    return env
+
+
+def _encode(out, system, variant, count, *extra):
+    return subprocess.run([sys.executable, "-B", str(ROOT/"tools/encode_v7.py"), "encode", "--system", system, "--variant", variant,
+                           "--trajectories", str(count), "--output", str(out), "--fake-encoder", "--device", "cpu", *extra],
+                          env=_clean_env(), capture_output=True, text=True)
+
+
+@pytest.fixture(scope="module")
+def features(tmp_path_factory):
+    root = tmp_path_factory.mktemp("ctx32")/"m1"
+    r = _encode(root, "oscillator_net", "horizon=64,prand=train,spec=1,tubelet=pair", 2000, "--shard", "0/200")
+    assert r.returncode == 0, r.stderr
+    return root
+
+
+@pytest.fixture
+def real(monkeypatch):
+    """读取时当作真实编码器的缓存（只改内存里的 manifest），并清掉进程内的核验缓存（同 test_s25c_long_horizon）。"""
+    original = long_cache.check_manifest
+
+    def as_real(path, m, sha, spec):
+        m = copy.deepcopy(m); g = m["generation"]
+        g.update(evidence_role="real_frozen_encoder", encoder_checkpoint_sha256=cache.CHECKPOINT_SHA,
+                 encoder_load_report=dict(sha256=cache.CHECKPOINT_SHA, encoder_key="target_encoder", strict=True,
+                                          missing_keys=[], unexpected_keys=[]))
+        return original(path, m, sha, spec)
+    monkeypatch.setattr(long_cache, "check_manifest", as_real)
+    monkeypatch.setattr(long_cache, "_VERIFIED", {})
+
+
+@pytest.fixture
+def active():
+    old = datasets.active()
+    yield lambda spec: datasets._set_for_tests(spec)
+    datasets._set_for_tests(old)
+
+
+def _raw(features, tid):
+    return np.load(features/f"{tid:04d}"/"raw_z.npy", mmap_mode="r")
+
+
+# ---------- 1. 数据集性质 ----------
+
+@pytest.mark.parametrize("system", datasets.LAW_SYSTEMS)
+def test_registered_context_is_the_law_systems_at_horizon_64(system):
+    long = datasets.parse(f"{system}~horizon=64,prand=train,spec=1,tubelet=pair:2000")
+    short = datasets.parse(f"{system}~prand=train,spec=1,tubelet=pair:2000")
+    assert datasets.registered_context(long) and not datasets.registered_context(short)
+    assert datasets.start_tick_bounds(long) == (32, 56) and datasets.start_tick_bounds(short) == (0, 20)
+    assert datasets.start_ticks(long) == (32, 38, 44, 50, 56) == datasets.REGISTERED_START_TICKS
+    assert len(datasets.validation_ids(long)) == 50 and len(datasets.validation_ids(short)) == 20
+    assert set(datasets.validation_ids(long)) <= set(long.split_range("validation"))
+    seen = {}
+    for tid in long.split_range("test"):
+        ticks = datasets.test_start_ticks(tid, long)
+        s = datasets.REGISTERED_START_TICKS
+        assert ticks == tuple(sorted((s[tid % 5], s[(tid+2) % 5]))) == datasets.registered_start_ticks(tid, long)
+        assert all(t >= datasets.REGISTERED_CONTEXT_TICKS and t+8 <= 64 for t in ticks)
+        for t in ticks:
+            seen[t] = seen.get(t, 0)+1
+    assert set(seen) == set(datasets.REGISTERED_START_TICKS) and len(set(seen.values())) == 1     # 五个起点出现次数相同
+    # 轮换对所有编号都一样（训练、验证编号也按它），donor 仍能配上
+    assert datasets.registered_start_ticks(7, long) == datasets.registered_start_ticks(1802, long)
+    assert datasets.test_start_ticks(datasets.donor_id(1803, long), long) == datasets.test_start_ticks(1803, long)
+    with pytest.raises(ValueError, match="not a registered-context"):
+        datasets.registered_start_ticks(0, short)
+    # 8 tick 上下文的旧登记起点（DSET1）不变
+    assert all(t in (8, 12, 16, 20, 24) for tid in (1800, 1801, 1999) for t in datasets.test_start_ticks(tid, short))
+
+
+def test_other_datasets_keep_their_starts_and_validation_set():
+    for text in ("double_well:2000", "double_well~horizon=64:40", "pendulum~tubelet=pair:500"):
+        spec = datasets.parse(text)
+        assert not datasets.registered_context(spec) and datasets.start_tick_bounds(spec) == (0, 20)
+        assert datasets.start_ticks(spec) == datasets.START_TICKS == (0, 5, 10, 15, 20)
+    spec = datasets.parse("double_well:2000")
+    assert len(datasets.validation_ids(spec)) == 20
+    assert datasets.test_start_ticks(1801, spec) == (5, 15)
+
+
+def test_training_sequence_offsets_the_same_draws(tree, monkeypatch, active):   # noqa: F811
+    """登记上下文数据集的训练起点 = 32 + 同一个 randint(25)；普通数据集仍是 randint(21)（随机数的消耗次数相同、取值按区间）。"""
+    monkeypatch.setenv(checks.UPDATES_ENV, "2000")
+    config = checks.load_protocol()
+    base, _ = learning.make_query_sequence(config)
+    starts = [q.start_tick for rows in base[:50] for q in rows]
+    assert min(starts) >= 0 and max(starts) <= 20 and {0, 20} <= set(q.start_tick for rows in base for q in rows)
+    generator = torch.Generator(device="cpu").manual_seed(config["randomness"]["window_seed"])
+    durations = config["queries"]["jepa_duration_cycles"]
+    for row in base[0][:8]:                                              # 独立写法：三次 randint 的顺序和取值范围
+        tid = int(torch.randint(datasets.active().train, (), generator=generator))
+        start = int(torch.randint(21, (), generator=generator))
+        duration = durations[int(torch.randint(len(durations), (), generator=generator))]
+        assert (row.trajectory_id, row.start_tick, row.duration_cycles) == (tid, start, duration)
+    active(M1)
+    monkeypatch.setattr(checks, "load_protocol", lambda: config)
+    long, _ = learning.make_query_sequence(config)
+    generator = torch.Generator(device="cpu").manual_seed(config["randomness"]["window_seed"])
+    for row in long[0][:8]:
+        tid = int(torch.randint(M1.train, (), generator=generator))
+        start = 32+int(torch.randint(25, (), generator=generator))
+        duration = durations[int(torch.randint(len(durations), (), generator=generator))]
+        assert (row.trajectory_id, row.start_tick, row.duration_cycles) == (tid, start, duration)
+    starts = {q.start_tick for rows in long for q in rows}
+    assert min(starts) == 32 and max(starts) == 56 and len(starts) == 25
+    assert all(q.start_tick+q.duration_cycles <= 64 for rows in long for q in rows)
+
+
+def test_validation_queries(active):
+    active(datasets.parse("double_well:2000"))
+    old = data.validation_queries()
+    assert len(old) == 400 and {q.start_tick for q in old} == {0, 5, 10, 15, 20}
+    active(M1)
+    rows = data.validation_queries()
+    assert len(rows) == 400 and len({q.trajectory_id for q in rows}) == 50
+    for q in rows:
+        assert q.start_tick in datasets.registered_start_ticks(q.trajectory_id) and q.duration_cycles in T
+        assert M1.split_for(q.trajectory_id) == "validation"
+    with pytest.raises(ValueError):
+        data.WindowQuery(0, 20, 1.)
+    with pytest.raises(ValueError):
+        data.WindowQuery(0, 57, 1.)
+    data.WindowQuery(0, 32, 8.), data.WindowQuery(0, 56, 8.)
+    active(datasets.parse("double_well:2000"))
+    with pytest.raises(ValueError):
+        data.WindowQuery(0, 32, 1.)
+
+
+# ---------- 2. 65 步缓存的窗口读取 ----------
+
+def test_read_window_matches_the_cache(features, real, active):
+    active(M1)
+    for tid, split in ((0, "train"), (1600, "validation"), (1800, "test")):
+        raw = _raw(features, tid)
+        assert raw.shape == (65, 256, 1408)
+        _, manifest, _ = context_cache.complete(features/f"{tid:04d}")
+        actions = scene_data.tick_actions(manifest)
+        assert actions.shape == (64, 2)
+        for start, duration in ((32, 1.), (41, 4.), (56, 8.), (50, 12.)):
+            w = context_cache.window(features/f"{tid:04d}", start_tick=start, duration_cycles=duration, expected_split=split, device="cpu")
+            end = int(start+duration)
+            assert torch.equal(w.inputs.raw_z[0], torch.from_numpy(np.array(raw[start], dtype=np.float32)))
+            assert torch.equal(w.target.raw_z[0], torch.from_numpy(np.array(raw[end], dtype=np.float32)))
+            assert float(w.inputs.observed_time_seconds[0]) == start*.25 and float(w.target.target_time_seconds[0]) == end*.25
+            assert float(w.inputs.duration[0]) == duration and w.inputs.split == split and w.inputs.trajectory_id == tid
+            assert w.inputs.image_sha256 == manifest["frames"][start]["image_sha256"]
+            assert w.target.image_sha256 == manifest["frames"][end]["image_sha256"]
+            # 动作：裁到 [t0, t0+T) 的分段常值，逐 tick 对照登记的下达动作
+            c = w.inputs.controls
+            n = int(c.n_segments[0])
+            starts, ends = c.starts[0, :n].double(), c.ends[0, :n].double()
+            assert float(starts[0]) == 0. and float(ends[-1]) == duration
+            for k in range(int(duration)):
+                segment = int(((starts <= k) & (k < ends)).nonzero()[0])
+                assert np.allclose(c.u_values[0, segment].numpy(), actions[start+k], atol=1e-7)
+    with pytest.raises(ValueError, match="cross-split"):
+        context_cache.window(features/"0000", start_tick=32, duration_cycles=1., expected_split="test", device="cpu")
+
+
+@pytest.mark.parametrize("start,duration", [(31, 1.), (57, 1.), (0, 8.), (56, 12.), (32, 5.), (32.0, 1.)])
+def test_read_window_refuses_windows_outside_the_registered_range(features, real, active, start, duration):
+    active(M1)
+    with pytest.raises(ValueError):
+        context_cache.read_window(features/"0000", start_tick=start, duration_cycles=duration, expected_split="train", device="cpu")
+
+
+def test_dispatch_keeps_other_datasets_on_cache_read_window(monkeypatch, active):
+    active(datasets.parse("double_well:2000"))
+    seen = []
+    monkeypatch.setattr(cache, "read_window", lambda path, **kw: seen.append((path, kw)) or "window")
+    monkeypatch.setattr(cache, "_read_complete_cache", lambda path: seen.append(path) or "complete")
+    assert context_cache.window(Path("x"), start_tick=3, duration_cycles=2., expected_split="train", device="cpu") == "window"
+    assert seen == [(Path("x"), dict(start_tick=3, duration_cycles=2., expected_split="train", device="cpu"))]
+    assert context_cache.complete(Path("y")) == "complete" and seen[-1] == Path("y")
+    with pytest.raises(ValueError, match="not a registered-context"):
+        context_cache.read_window(Path("x"), start_tick=32, duration_cycles=1., expected_split="train", device="cpu")
+    active(M1_SHORT)                                                    # 32 tick 的规律审计数据集也不是登记上下文
+    with pytest.raises(ValueError, match="not a registered-context"):
+        context_cache.read_window(Path("x"), start_tick=32, duration_cycles=1., expected_split="train", device="cpu")
+
+
+def test_long_horizon_test_sets_still_refuse_training_windows(active):
+    """别的 horizon=64 数据集（长时程测试集）不变：窗口照旧走 cache.read_window，它不收 65 帧。"""
+    active(datasets.parse("double_well~horizon=64:40"))
+    assert not datasets.registered_context() and context_cache.window.__name__ == "window"
+    with pytest.raises(ValueError):
+        data.WindowQuery(0, 32, 1.)
+
+
+# ---------- 3. 32 tick 上下文的读入 ----------
+
+@pytest.fixture
+def ctx32(tree, monkeypatch, active):   # noqa: F811
+    """变体：主结构 + lf + 场景上下文 32，数据集 M1 horizon=64。"""
+    active(M1)
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "lf")
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "32")
+    return tree
+
+
+def test_context_observation_matches_the_cache(features, real, ctx32):
+    assert scene_data.scene_settings() == (32, False)
+    for tid, start in ((0, 32), (200, 47), (1800, 56)):
+        raw = _raw(features, tid)
+        _, manifest, _ = context_cache.complete(features/f"{tid:04d}")
+        actions = scene_data.tick_actions(manifest)
+        value = scene_data.observation_for(features/f"{tid:04d}", start, 32, device="cpu")
+        assert value.frames.shape == (1, 32, 256, 1408) and value.actions.shape == (1, 32, 2) and bool(value.valid.all())
+        assert torch.equal(value.frames[0], torch.from_numpy(np.array(raw[start-32:start], dtype=np.float32)))
+        assert torch.equal(value.actions[0], torch.from_numpy(actions[start-32:start].astype(np.float32)))
+        assert float(value.time_origin[0]) == start
+        # 连起点帧共 33 个特征步 z_{t0−32}…z_{t0}；不含 t0 之后的帧
+        w = context_cache.window(features/f"{tid:04d}", start_tick=start, duration_cycles=8., expected_split=M1.split_for(tid), device="cpu")
+        scene_data.attach_window(features/f"{tid:04d}", w, start)
+        attached = sc.observation(w.inputs.raw_z)
+        assert attached is not None and attached.context_frames == 32 and torch.equal(attached.frames, value.frames)
+        joined = torch.cat((attached.frames[0], w.inputs.raw_z), 0)
+        assert torch.equal(joined, torch.from_numpy(np.array(raw[start-32:start+1], dtype=np.float32)))
+    with pytest.raises(ValueError, match="complete context"):
+        scene_data.observation_for(features/"0000", 20, 32, device="cpu")
+
+
+def test_load_windows_attaches_the_context(features, real, ctx32, monkeypatch):
+    queries = [data.WindowQuery(0, 32, 2.), data.WindowQuery(400, 56, 8.), data.WindowQuery(1400, 45, 1.)]
+    shas = {tid: cache.file_sha(features/f"{tid:04d}"/"manifest.json") for tid in ENCODED}
+    monkeypatch.setattr(data, "approved_cache_metadata", lambda root, **kw: dict(manifest_sha256_by_id=shas))
+    windows = data.load_windows(features, queries, split="train", device="cpu")
+    for q, w in zip(queries, windows):
+        value = sc.observation(w.inputs.raw_z)
+        raw = _raw(features, q.trajectory_id)
+        assert value.context_frames == 32 and float(value.time_origin[0]) == q.start_tick
+        assert torch.equal(value.frames[0, -1], torch.from_numpy(np.array(raw[q.start_tick-1], dtype=np.float32)))
+        assert torch.equal(w.target.raw_z[0], torch.from_numpy(np.array(raw[int(q.start_tick+q.duration_cycles)], dtype=np.float32)))
+    batch = data.collate_windows(windows)
+    value = sc.observation(batch.raw_z)
+    assert batch.raw_z.shape == (3, 256, 1408) and value.frames.shape == (3, 32, 256, 1408) and value.actions.shape == (3, 32, 2)
+    assert [r["start_tick"] for r in batch.provenance["f03_collections"]["feature_windows"]["rows"]] == [32, 56, 45]
+
+
+def test_no_context_arm_reads_the_same_windows_without_context(features, real, active, tree, monkeypatch):   # noqa: F811
+    """模型开关关着：同一批窗口，观测上不挂任何东西（读不读上下文的臂用同一批窗口）。"""
+    active(M1)
+    shas = {tid: cache.file_sha(features/f"{tid:04d}"/"manifest.json") for tid in ENCODED}
+    monkeypatch.setattr(data, "approved_cache_metadata", lambda root, **kw: dict(manifest_sha256_by_id=shas))
+    w = data.load_windows(features, [data.WindowQuery(0, 40, 4.)], split="train", device="cpu")[0]
+    assert sc.observation(w.inputs.raw_z) is None
+    assert torch.equal(w.inputs.raw_z[0], torch.from_numpy(np.array(_raw(features, 0)[40], dtype=np.float32)))
+
+
+def test_jepa_wm_clips_read_the_long_cache(features, real, active):
+    active(M1)
+    clips, actions = ac_training.load_clips(features, [data.WindowQuery(0, 40, 4.), data.WindowQuery(200, 56, 2.)], "cpu",
+                                            frames=ac_training.WM_CLIP_FRAMES)
+    n = ac_training.WM_CLIP_FRAMES
+    assert clips.shape == (2, n, 256, 1408) and actions.shape == (2, n-1, 2)
+    for i, (tid, start) in enumerate(((0, 40), (200, 56))):
+        _, manifest, _ = context_cache.complete(features/f"{tid:04d}")
+        assert torch.equal(clips[i], torch.from_numpy(np.array(_raw(features, tid)[start:start+n], dtype=np.float32)))
+        assert torch.equal(actions[i], torch.from_numpy(scene_data.tick_actions(manifest)[start:start+n-1].astype(np.float32)))
+
+
+# ---------- 4. 评测索引 ----------
+
+def test_evaluation_index_stays_inside_the_trajectory(active):
+    active(M1)
+    index = evaluation.build_index()
+    assert index and all(q.start_tick+q.duration_cycles <= 64 for q in index)
+    assert all(q.start_tick in datasets.test_start_ticks(q.trajectory_id) for q in index)
+    assert {q.duration_cycles for q in index} == set(evaluation.TIMES)
+    assert not any(q.start_tick == 56 and q.duration_cycles == 12. for q in index)
+    assert any(q.start_tick == 50 and q.duration_cycles == 12. for q in index) and any(q.start_tick == 56 and q.duration_cycles == 8. for q in index)
+    tid = next(t for t in M1.split_range("test") if 56 in datasets.test_start_ticks(t))
+    with pytest.raises(ValueError, match="unregistered evaluation duration"):
+        evaluation.EvaluationQuery(tid, 56, 12., 16, "point")
+    per_window = len([q for q in index if q.trajectory_id == tid and q.start_tick == 56])
+    other = next(s for s in datasets.test_start_ticks(tid) if s != 56)
+    assert len([q for q in index if q.trajectory_id == tid and q.start_tick == other]) > per_window
+    active(datasets.parse("double_well:2000"))                          # 普通数据集每一项都留
+    assert evaluation.window_fits(20, 12.) and len(evaluation.build_index()) == 200*2*(len(evaluation.TIMES)*2+4+len(evaluation.TIMES)*2)
+
+
+# ---------- 5. 开关和门 ----------
+
+def test_switch_needs_a_registered_context_dataset(tree, monkeypatch, active):   # noqa: F811
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "lf")
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "32")
+    with pytest.raises(ValueError, match="registered-context dataset"):
+        checks.v7_variant()
+    active(M1_SHORT)
+    with pytest.raises(ValueError, match="registered-context dataset"):
+        checks.v7_variant()
+    active(M1)
+    variant = checks.v7_variant()
+    assert variant["scene_context"] == "32" and checks.scene_suffix(variant) == "~ctx32"
+    assert checks.scene_spec(variant) == dict(frames=32, time="off", dim=8, width=16, hidden=32)
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "8")                   # 4、8 帧在登记上下文数据集上也能开（消融用），不受这个门限制
+    assert checks.v7_variant()["scene_context"] == "8"
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "16")
+    with pytest.raises(ValueError, match="must be one of"):
+        checks.v7_variant()
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "0")
+    assert "scene_context" not in checks.v7_variant()
+
+
+def test_encode_all_splits_only_for_registered_context(tmp_path):
+    r = _encode(tmp_path/"dw", "double_well", "horizon=64", 40, "--splits", "train,test")
+    assert r.returncode != 0 and "--splits test" in r.stderr and not (tmp_path/"dw").exists()
+
+
+# ---------- 6. K = 32 的模型 ----------
+
+def test_k32_model_is_neutral_at_init_and_reads_33_steps():
+    model = make_ctx(32, "off")
+    small = make_ctx(4, "off")
+    assert {k: v.shape for k, v in model.state_dict().items()} == {k: v.shape for k, v in small.state_dict().items()}
+    assert all(torch.equal(v, small.state_dict()[k]) for k, v in model.state_dict().items())    # 参数和初值不随 K 变
+    z = observed(2, 32)
+    terms = model.scene_schedule(z, None).terms(None)
+    assert torch.equal(terms.action_gain, torch.ones(2)) and torch.equal(terms.b_scale, torch.ones(2))
+    assert torch.equal(terms.g, torch.zeros_like(terms.g))
+    with pytest.raises(ValueError, match="context frames"):
+        model.scene_schedule(observed(2, 8), None)
+    with pytest.raises(ValueError, match="scene spec"):
+        make_ctx(16, "off")
+    # ξ 读到 32 个转移里的每一个：改任意一帧或任意一个动作，ξ 都变
+    paint_scene(model)
+    value = sc.observation(z)
+    xi = model.scene_encoder(z, value)
+    for j in (0, 13, 31):
+        frames = value.frames.clone(); frames[:, j] += 1.
+        assert not torch.allclose(model.scene_encoder(z, sc.SceneObservation(frames, value.actions, value.valid, value.time_origin)), xi)
+        actions = value.actions.clone(); actions[:, j] += .3
+        assert not torch.allclose(model.scene_encoder(z, sc.SceneObservation(value.frames, actions, value.valid, value.time_origin)), xi)
+
+
+@pytest.mark.parametrize("lifted", ["drive", "on"])
+def test_k32_composed_equals_direct(lifted):
+    model = paint_scene(make_ctx(32, "off", lifted))
+    z, controls, total = observed(4, 32), make_controls(list(T)), times(*T)
+    with torch.no_grad():
+        for fraction in (.5, .25):
+            pair, tau, sigma = split_pair(controls, total, fraction)
+            direct = model(z, concatenate_action_segments(pair.first, pair.second), total, GRID)
+            first = model(z, pair.first, tau, GRID)
+            assert carried_operator(first).scene.scene is not None
+            composed = model(first, pair.second, sigma, GRID)
+            assert relative(composed, direct, direct-z) < 1e-5
+        other = observed(4, 32, seed=0)
+        sc.attach(other, sc.SceneObservation(sc.observation(z).frames.flip(1), sc.observation(z).actions, sc.observation(z).valid,
+                                             sc.observation(z).time_origin))
+        assert relative(model(other, controls, total, GRID), direct, direct-z) > 1e-4          # 上下文的时间次序进了 ξ

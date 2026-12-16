@@ -51,7 +51,11 @@ def observation_for(path: Path, start_tick: int, frames: int, *, device: str) ->
     origin = torch.tensor([float(start_tick)], dtype=torch.float64)
     if frames == 0:
         return SceneObservation(None, None, None, origin)
-    raw, manifest, _ = cache._read_complete_cache(Path(path))
+    from . import context_cache
+    raw, manifest, _ = context_cache.complete(Path(path))   # CTX32：登记上下文数据集读 65 步缓存，其余和以前相同
+    from po_jepa import datasets
+    if datasets.registered_context() and start_tick < frames:
+        raise ValueError("registered-context windows carry a complete context: the start tick must be at least the context length")
     if start_tick >= raw.shape[0]:
         raise ValueError("start tick outside the cached trajectory")
     actions = tick_actions(manifest)

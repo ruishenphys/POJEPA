@@ -46,7 +46,9 @@ TIME_REFERENCE = 32.
 TIME_PERIODS = (8., 16., 32., 64.)
 TIME_FEATURES = 1+2*len(TIME_PERIODS)
 # 场景上下文的固定规格（configs/train/default.yaml 不改；打开时由 checks 写进协议的 model.scene）
-SCENE_FRAMES = (4, 8)
+# CTX32：32 = 登记上下文（datasets.REGISTERED_CONTEXT_TICKS：起点前 32 个转移，连起点共 33 个特征步），只用于登记上下文数据集
+# （每个窗口的上下文都完整，valid 全真）；编码器、调制和 4 / 8 帧时是同一套模块，参数形状不随 K 变
+SCENE_FRAMES = (4, 8, 32)
 SCENE_DEFAULTS = dict(dim=8, width=16, hidden=32)
 TIME_INPUTS = ("off", "on")
 
