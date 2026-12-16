@@ -44,7 +44,7 @@ p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=
 p.add_argument("--apps", default="blue,checker"); p.add_argument("--napp", type=int, default=50)
 p.add_argument("--force", action="store_true", help="fit even if V8 passed (smoke tests)"); p.add_argument("--ntest", type=int, default=60)
 p = sub.add_parser("floors"); p.add_argument("--probes", required=True); p.add_argument("--ntest", type=int, default=60)
-for name in ("answers", "readsecond"):
+for name in ("answers", "readsecond", "dphys"):
     p = sub.add_parser(name); p.add_argument("--app", default="base"); p.add_argument("--ntest", type=int, default=60)
     p.add_argument("--reduced", action="store_true"); p.add_argument("--tag", default="300app")
     p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=100)
@@ -742,6 +742,38 @@ def cmd_readsecond():
     np.savez(f.with_suffix(".tmp.npz"), **d); os.replace(f.with_suffix(".tmp.npz"), f)
 
 
+def cmd_dphys():
+    """spec §12.1 (PEXAM4): simulator replay of every law of an answers file from the TRUE start under u and u' -> the readout
+    targets y^l (no rendering, no encoder, no reader) and the start targets y_s; written next to the answers file as
+    <name>.dphys.npz (law_y [W, 2, L, NT, y], start_y [W, y]). The law list and the windows are checked against the answers."""
+    name = f"{args.tag}_{args.app}{'_reduced' if args.reduced else ''}_n{args.ntest}"
+    f = ROOT / "answers" / f"{name}.npz"
+    d = np.load(f)
+    laws = law_list(args.reduced)
+    assert [l.name for l in laws] == [str(x) for x in d["laws"]], "law list differs from the answers file"
+    assert np.array_equal(pe.random_directions(NAME), d["directions"]), "direction table differs from the answers file"
+    wins = windows(args.ntest)
+    assert [list(map(int, w)) for w in d["wins"]] == [list(w) for w in wins], "windows differ from the answers file"
+    L = len(laws); NT = len(TIMES); W = len(wins); ydim = d["truth"].shape[-1]
+    law_y = np.zeros((W, 2, L, NT, ydim)); start_y = np.zeros((W, ydim)); t0 = time.time()
+    for w, (tid, s) in enumerate(wins):
+        st, full = full_states(tid)
+        start_y[w] = targets(st)[s]
+        donor = datasets.donor_id(tid, SPEC)
+        us = [systems.applied_ticks(i, V, systems.commanded_controls(i))[s:s+T8] for i in (tid, donor)]
+        for a, u in enumerate(us):
+            if a == 1 and args.reduced:
+                break
+            sts = simulate(full[s], u, laws)
+            law_y[w, a] = np.stack([targets(hidden_of(sts[l])) for l in range(L)])
+            # the replay must reproduce the answers file's simulator truth bit for bit (same start, actions, noise)
+            assert np.allclose(law_y[w, a, 0], d["truth"][w, a], rtol=0, atol=1e-9), "replayed true law != truth in the answers file"
+        if w % 20 == 0:
+            print(f"{args.scene} dphys window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
+    np.savez(f.with_suffix(".dphys.npz"), law_y=law_y, start_y=start_y, laws=d["laws"], wins=d["wins"], reduced=bool(args.reduced))
+    print("saved", f.with_suffix(".dphys.npz"), f"{time.time()-t0:.0f}s", flush=True)
+
+
 if __name__ == "__main__":
-    {"encode": cmd_encode, "fitlinear": cmd_fitlinear, "fitsecond": cmd_fitsecond, "floors": cmd_floors,
+    {"dphys": cmd_dphys, "encode": cmd_encode, "fitlinear": cmd_fitlinear, "fitsecond": cmd_fitsecond, "floors": cmd_floors,
      "answers": cmd_answers, "readsecond": cmd_readsecond, "v8": cmd_v8, "fitnz": cmd_fitnz}[args.cmd]()
