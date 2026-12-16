@@ -172,6 +172,8 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
                     raise ValueError(f"{env}/{name}: run.json 记的臂、训练种子或训练环境和目录名对不上")
                 if not model.get("checkpoint_sha256") or not ident.get("encoder"):
                     raise ValueError(f"{env}/{name}: run.json 没有记检查点或编码器身份")
+                if not model.get("sources_sha256") or not model.get("calibration_sha256"):     # 缺了不能当成“相同”放行
+                    raise ValueError(f"{env}/{name}: run.json 没有记训练源码或标定的 SHA")
                 runs[name] = trained[name] = run
     for row, run in refs.items():
         if run["head"].get("row") != row:

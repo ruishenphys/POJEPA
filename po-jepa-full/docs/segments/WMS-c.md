@@ -29,7 +29,7 @@
 - 运行指纹（Codex WMS-c1 F1、F2 后加）：`run.json` 里决定结果的字段全部进一个 sha256，包括环境、行、代价、动作模式、LN 的 eps、CEM 配置、模型和编码器身份、任务数据身份（Push-T 是 val.npz 的 SHA、形状表来源和内容摘要、96 个回合抽样的摘要）、标准回合表的摘要、上游提交号、源文件 SHA。每个回合文件都带着这个指纹。分块大小、设备、库版本记在 `trace` 里只作追溯，不进指纹。
   - 续跑：已有的 `run.json` 或回合文件指纹不同就拒绝。
   - 读取（`read_run`）：核 schema、指纹，逐回合核它是不是标准回合表的那一行（编号、rank、local_seed、ep_seed），以及环境、行、代价、动作模式和 `run.json` 一致。
-  - 汇总（`check_protocol`）：目录里的环境、臂、训练种子、代价、动作模式要和 `run.json` 一致；所有运行的 CEM 配置、上游提交、源文件、任务数据相同；训练臂的编码器、模型规模档、训练步数、eps 相同，训练源码和标定相同（WMS-b 身份里的 `sources_sha256`、`calibration_sha256`：三臂同一份训练代码、同一份标定），检查点不重复；干预运行和主运行是同一个检查点；每个回合的起点和目标状态在所有运行里相同（容差 1e-6）。任何一条不满足就不汇总。
+  - 汇总（`check_protocol`）：目录里的环境、臂、训练种子、代价、动作模式要和 `run.json` 一致；所有运行的 CEM 配置、上游提交、源文件、任务数据相同；训练臂的编码器、模型规模档、训练步数、eps 相同，训练源码和标定相同（WMS-b 身份里的 `sources_sha256`、`calibration_sha256`：三臂同一份训练代码、同一份标定；缺了也拒收），检查点不重复；干预运行和主运行是同一个检查点；每个回合的起点和目标状态在所有运行里相同（容差 1e-6）。任何一条不满足就不汇总。
 - 和训练登记的关系（WMS-b d6ac960 起）：`load_for_planning` 加载前比较训练时登记的源码 SHA 和当前源码，不同就抛 `training.RegistrationMismatch`，命令行不吞这个异常。登记的清单是模型、损失、AC 基线等共用文件加 `src/po_jepa/wms/` 下全部 `*.py`，只按名字排除 `planning.py` 和 `planning_report.py`（`batches.PLANNING_ONLY`）。所以训练之后这两个文件可以改，别的 wms 文件一改检查点就读不回；规划专用代码只放在这两个文件里，要加第三个文件先和 WMS-b 说。规划自己的留痕：`run.json` 的 `sources` 记 envs、data、encode、planning 四个文件的 SHA，汇总结果记 `planning_report.py` 的 SHA（`report_source_sha256`）。
 - 训练臂结果目录里的 `seed<k>`，k 是检查点登记的训练种子（WMS-b 默认 1703、1704、1705），由 `load_for_planning` 的身份给出，不由命令行另外指定。
 

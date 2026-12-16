@@ -686,6 +686,10 @@ def test_collect_rejects_mixed_protocols(tmp_path):
         redo(**kw)
         with pytest.raises(ValueError):
             pr.collect(tmp_path, "wall")
+    for kw in (dict(train_sources=None), dict(calibration=None)):                            # 缺了不能当成“相同”
+        redo(**kw)
+        with pytest.raises(ValueError, match="没有记训练源码或标定"):
+            pr.collect(tmp_path, "wall")
     redo(records=lambda e: {**ok(e), "init_state": [float(e.index) + (e.index == 40), 1.0]})   # 某个回合的起点不同
     with pytest.raises(ValueError, match="init_state at episode 40"):
         pr.collect(tmp_path, "wall")
