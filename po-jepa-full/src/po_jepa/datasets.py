@@ -26,6 +26,12 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
 # （1600…1799、1800…1999），新编号 2000…7999 全部是训练轨迹，训练段共 7600 条。所以 2000 条和 8000 条的模型在同一批验证、测试窗口上比。
 COUNTS = (40, 200, 500, 2000, 8000)
 EXTENDED = {8000: 2000}     # 扩训练集的条数 → 沿用其验证段、测试段（和标定）的基础条数
+# D5（2026-12-16 数据集与考卷排查报告）：500 条按 0…499 编号时，测试段 450–499 落在同一场景 2000 条数据集的训练段 0–1599 里
+# （同一编号的轨迹逐位相同），拿 2000 条训练的模型考 500 条的测试段就是泄漏。子集写法 'scene:500of2000'（tag `scene-500of2000`）：
+# 500 条从 2000 条的编号空间里取，每段取 2000 条数据集同名段的开头 —— 训练 0…399、验证 1600…1649、测试 1800…1849。
+# 轨迹和 2000 条数据集的同编号逐位相同（随机流只由系统和编号决定），训练段 ⊂ 它的训练段、测试段 ⊂ 它的测试段。
+# 段内条数和 500 条的普通数据集相同（400/50/50）。不写 of 的数据集一切照旧。
+SUBSETS = {500: 2000}       # 子集的条数 → 编号空间（另一个登记过的条数）
 
 
 class IdRanges(tuple):
@@ -51,6 +57,8 @@ class DatasetSpec:
     count: int
     # v7 可调数据集：规范化的调节项字符串（见 po_jepa.variants），空 = 基础场景
     variant: str = ""
+    # D5：子集的编号空间（SUBSETS）；None = 普通数据集，编号 0…count−1
+    id_space: int | None = None
 
     def __post_init__(self):
         if self.system not in SYSTEMS:
@@ -60,6 +68,8 @@ class DatasetSpec:
         from . import variants
         if variants.format(self.system, variants.parse(self.system, self.variant)) != self.variant:
             raise ValueError(f"调节项须写成规范形式：{variants.format(self.system, variants.parse(self.system, self.variant))!r}")
+        if self.id_space is not None and (type(self.id_space) is not int or SUBSETS.get(self.count) != self.id_space):
+            raise ValueError(f"子集只登记了 {', '.join(f'{c}of{n}' for c, n in SUBSETS.items())}")
 
     @property
     def knobs(self):
@@ -102,6 +112,10 @@ class DatasetSpec:
             if split == "train":
                 return IdRanges(self.base.split_range("train"), range(self.base.count, self.count))
             return self.base.split_range(split)
+        if self.id_space is not None:
+            # D5：编号空间那份数据集同名段的开头，长度是本数据集的段长
+            start = DatasetSpec(self.system, self.id_space, self.variant).split_range(split).start
+            return range(start, start+{"train": self.train, "validation": self.validation, "test": self.test}[split])
         a, b = self.train, self.train+self.validation
         if split == "train":
             return range(0, a)
@@ -115,6 +129,8 @@ class DatasetSpec:
         self.check_id(trajectory_id)
         if self.base is not None:
             return "train" if trajectory_id >= self.base.count else self.base.split_for(trajectory_id)
+        if self.id_space is not None:
+            return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         return ("train" if trajectory_id < self.train
                 else "validation" if trajectory_id < self.train+self.validation else "test")
 
@@ -133,8 +149,20 @@ class DatasetSpec:
         return self.tag if self.base is None else self.base.tag
 
     def check_id(self, trajectory_id: int) -> None:
+        if self.id_space is not None:
+            if type(trajectory_id) is not int or trajectory_id not in self.ids:
+                raise ValueError(f"trajectory_id must be an integer in {self.tag}'s segments "
+                                 + ", ".join(f"[{r.start},{r.stop-1}]" for r in self.ids.ranges))
+            return
         if type(trajectory_id) is not int or not 0 <= trajectory_id < self.count:
             raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]")
+
+    @property
+    def ids(self) -> range | IdRanges:
+        """全部轨迹编号（升序）：普通数据集、扩训练集是 0…count−1；D5 子集是三段拼起来（IdRanges）。"""
+        if self.id_space is None:
+            return range(self.count)
+        return IdRanges(*(self.split_range(name) for name in ("train", "validation", "test")))
 
     @property
     def is_v6_default(self) -> bool:
@@ -147,21 +175,27 @@ class DatasetSpec:
         return self.system if not self.variant else f"{self.system}~{self.variant}"
 
     @property
+    def size(self) -> str:
+        """条数的写法：普通数据集是 count，D5 子集是 `<count>of<id_space>`（tag、混合数据清单、PO_JEPA_DATASET 同一写法）。"""
+        return str(self.count) if self.id_space is None else f"{self.count}of{self.id_space}"
+
+    @property
     def tag(self) -> str:
-        return f"{self.scene}-{self.count}"
+        return f"{self.scene}-{self.size}"
 
 
 def parse(value: str | None) -> DatasetSpec:
     if not value:
         return DatasetSpec(DEFAULT_SYSTEM, DEFAULT_COUNT)
-    scene, sep, count = value.rpartition(":")
-    if not sep or not count.isdigit():
-        raise ValueError(f"{ENV} must look like 'double_well:2000' or 'double_well~gain=2:2000', got {value!r}")
+    scene, sep, size = value.rpartition(":")
+    count, of, space = size.partition("of")
+    if not sep or not count.isdigit() or (of and not space.isdigit()):
+        raise ValueError(f"{ENV} must look like 'double_well:2000', 'double_well~gain=2:2000' or 'double_well:500of2000', got {value!r}")
     system, _, knobs = scene.partition("~")
     from . import variants
     if system not in SYSTEMS:
         raise ValueError(f"unknown system {system!r}; registered: {SYSTEMS}")
-    return DatasetSpec(system, int(count), variants.format(system, variants.parse(system, knobs)))
+    return DatasetSpec(system, int(count), variants.format(system, variants.parse(system, knobs)), int(space) if of else None)
 
 
 _ACTIVE = parse(os.environ.get(ENV))
@@ -228,7 +262,7 @@ def load_mixture(name: str) -> Mixture:
         raise ValueError(f"{path.name} needs schema_version 1, name {name!r} and a datasets list")
     specs = tuple(parse(entry) for entry in record["datasets"])
     for entry, spec in zip(record["datasets"], specs):
-        canonical = f"{spec.scene}:{spec.count}"
+        canonical = f"{spec.scene}:{spec.size}"
         if entry != canonical:
             raise ValueError(f"{path.name}: write {entry!r} in the canonical form {canonical!r}")
     return Mixture(name, specs)

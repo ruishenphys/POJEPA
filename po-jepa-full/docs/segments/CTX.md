@@ -20,7 +20,7 @@
 - **携带**：ξ 推断一次，和图谱一起挂在 `CarriedOperator.scene` 上（`SceneSchedule`），预测上挂的时间原点挪到 t0 + τ。接着预测时用同一个 ξ 和正确的绝对时间，所以在 0.25 周期网格上“分段 = 直接”照旧按构造成立。
 - **观测怎样带上下文**：数据读入时（`runtime/scene_data.py`，另读同一份已核验的缓存，`cache.py` 源码锁定不改）把 `SceneObservation` 挂在起点帧张量上（属性 `_po_jepa_scene_observation`）。`cat_observations`、`select_rows`、`geometry.apply_spatial_transfer` 一并拼接、取行、池化。开关开着而观测没带上下文时直接报错。
 - **TF**：同规格的 SceneEncoder，加两个无偏置线性层，把 ξ 和 φ(t0) 加到空间 token 上；预测上挂 (ξ, t0 + τ)，接着预测时沿用。原有参数的初值不变。参数配平：lf-drive 228,096 对 228,064；ctx4 252,890 对 252,504；ctx8+tin 253,754 对 253,080（都在 1% 内）。
-- **混合数据**：`configs/mixture/classical9.yaml` 有 27 个数据集（9 个经典力学场景，每个是基础参数加两个参数变体），每个 500 条。第一个数据集是锚，`--system/--variant/--trajectories` 要写它。特征放在 `<features-root>/<数据集标签>/`。
+- **混合数据**：`configs/mixture/classical9.yaml` 有 27 个数据集（9 个经典力学场景，每个是基础参数加两个参数变体），每个 500 条，都是 500of2000 子集（第 6 节）。第一个数据集是锚，`--system/--variant/--trajectories/--id-space` 要写它（`--system double_well --variant gain=4 --trajectories 500 --id-space 2000`）。特征放在 `<features-root>/<数据集标签>/`。
   - 训练序列每行先均匀抽数据集，再照旧抽编号、起点和时长（`MixtureWindowQuery`）。
   - 验证集每个数据集取 max(1, 20 // 数据集数) 条，起点和时长照旧。
   - σ_z 在各数据集上合在一起取中位数。
@@ -98,3 +98,21 @@
 - **其他附注**：
   - composed = direct 只对落在 0.25 周期网格上的切分成立，第 2 节的测试都用网格上的切分。
   - `plan_v7._job_env` 现在会显式设 CTX 的四个环境变量，默认值和关时相同。
+
+## 6. 按数据集与考卷排查报告改清单（2026-12-16，D1、D5、E8）
+报告：项目文件夹 `unified-plan/dataset-exam-audit/2026-12-16_classical-dataset-and-exam-audit.md`。
+- **D1 场景写法**：推方块用 `push~policy=goal`、弹簧链用 `spring_chain~drive=3,tubelet=pair`（protocols 的正式写法，12-05 场景修正）。两个变体在基础版上只改物理参数。测试核对每个场景的基础版等于 `protocols.DEFAULT_SCENES`，非物理调节项三个都一样。
+- **E8 双井**：三个双井都带 `gain=4`，和 DW 考卷验过的数据一致。gain=1 时 200 条里只有 1 条跨阱。
+- **发散率重算**：新写法的 9 个数据集用同一工具、同一设置重量，源文件是 `classical9_audit_lyapunov.json`（中心差分）和 `contact_finite_audit_lyapunov.json`（推方块，δ = 1e-2）。8 tick 最大值：双井 0.152/0.227/0.148，推方块 0.269/0.316/0.191，弹簧链 0.052/0.061/0.048。混合的 L 仍是 0.78，由单摆 g/l=6 决定。旧写法的条目留在表里，单场景任务还在用。
+- **D5 测试编号 ≥ 1800**：新的数据集写法 `场景:500of2000`（tag `场景-500of2000`，`datasets.SUBSETS`）。500 条从 2000 条的编号空间里取，每段取 2000 条数据集同名段的开头：训练 0–399，验证 1600–1649，测试 1800–1849。
+  - 原因：普通 500 条的测试段 450–499 落在同场景 2000 条的训练段里，同编号的轨迹逐位相同。
+  - 轨迹和 2000 条数据集同编号逐位相同（测试核对），测试起点和 donor 也相同，所以测试窗口是 2000 条测试窗口的一部分。
+  - `check_id` 只收三段里的编号。仿真、编码（`encode_v7 --id-space 2000`）、缓存都按这三段走。
+  - 编码报告和逐条 manifest 记 `id_space`。报告级核对（`_v7_cache_metadata`，预检走它）核 id_space 和编号清单；时间采样、长时程、空间采样三个 manifest 读取器也核。`cache.py` 源码锁定不改：33 帧的逐条读取靠报告级核对和 split 核对，普通 500 条的缓存在子集下只能读到 0–399，而那正是同一批轨迹。普通数据集的 manifest 和报告逐字节不变。
+  - `run.py --id-space 2000` 只接 `--trajectories 500`。
+  - 从训练集派生测试集的地方（transfer、plan_v7 的 --test-variant、long_rollout、segment_restart_check、space_eval、timing_eval、state_readout）沿用训练集的 `id_space`，子集训练的模型不会被派生成普通 500 条、考到 450–499。
+- **还没做**：
+  - D2 参数逐轨迹随机化另开数据段，做完后这份清单要再改，classical9 的编码等它。
+  - 按 job 的 dataset 标签取条数的工具（plan_v7、summarize_ladder、action_check 等，`rpartition("-")` 后转 int）遇到 `500of2000` 会报错，不会算错。CTX 正式任务行那一段要处理。
+- **故意改坏**：15 处抓到 13 处（其中 1 处改在 cache.py，后来按源码锁定撤回了这处改动）。漏掉的 2 处是等价改动：一处是 split_for 的段顺序和右端（check_id 先拦），一处是报告的 id_space 核对（编号清单核对已经拦住）。
+

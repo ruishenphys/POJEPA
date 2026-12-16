@@ -60,7 +60,7 @@ def main(argv=None):
     started = time.perf_counter()
     model, loss, selected, registration = v7jobs.load_for_evaluation(condition, None if condition == "identity" else job_dir, device)
     scene = base.system if not base.variant else f"{base.system}~{base.variant}"
-    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"))
+    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, f"horizon={a.horizon}"), base.id_space)
     old = datasets._set_for_tests(long_spec)
     try:
         identity = data.approved_cache_metadata(a.features, splits=("test",))

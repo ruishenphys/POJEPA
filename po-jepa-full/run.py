@@ -45,6 +45,7 @@ def main(argv=None):
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
                         'fixed_fourier','koopman','po_jepa_rollout_sup','dino_wm_small','jepa_wm_small','painter_only'),help='v7：run/resume/evaluate 每次只跑一个条件，可并行提交（po_jepa_time_only 起 6 个是补跑的新条件，07 §2.6、08 §6；dino_wm_small、jepa_wm_small 是 DINO-WM、JEPA-WM 参数匹配基线，2026-11-25；painter_only 是只有画图部分的训练臂，只在 --scale 档位下，AUDIT1 #7，2026-12-05）')
     parser.add_argument('--ac-checkpoint',type=Path,help='v7：vjepa2_ac 需要的官方权重 vjepa2-ac-vitg.pt')
+    parser.add_argument('--id-space',type=int,choices=(2000,),help='D5：子集的编号空间（只接 --trajectories 500 --id-space 2000：500 条从 2000 条的编号里取，训练 0–399、验证 1600–1649、测试 1800–1849，见 po_jepa/datasets.py SUBSETS）；混合数据清单写成 500of2000 时锚数据集要带它')
     parser.add_argument('--test-variant',help='v7 transfer：测试集的调节项（--system/--variant/--trajectories 写训练用的基础数据集）')
     parser.add_argument('--base-calibration',choices=('v7-import','local'),help='S26a，只用于 calibrate-addon/check-addon：基础标定的来源；默认 v7-import（导入的 v7 标定），v8 任务表的补跑用 local（本目录 run.py calibrate 写的）')
     parser.add_argument('--limit-run',type=Path,help='v7.1 equal-step：po_jepa_full 的任务目录；--training-run 的条件截到它实际训练的步数再评测')
@@ -120,6 +121,8 @@ def main(argv=None):
         parser.error('vjepa2_ac 需要 --ac-checkpoint <vjepa2-ac-vitg.pt>')
     if args.command=='sweep':parser.error('v7 不再 sweep：rho 固定为 1.0，只需 calibrate')
     # DATA8K：8000 条是扩训练集，沿用 2000 条的标定（同一组 σ_z、λ，只有训练数据不同），不另标定；补跑标定的表头核 tag，也不接
+    if args.id_space is not None and args.trajectories!=500:   # D5：只登记了 500of2000（po_jepa/datasets.py SUBSETS）
+        parser.error('--id-space 2000 只接 --trajectories 500（500 条从 2000 条的编号里取）')
     if args.trajectories==8000 and args.command in ('calibrate',*ADDON_ENTRY):
         parser.error(f'{args.command} 不收 --trajectories 8000：8000 条沿用 2000 条的标定，先在 2000 条上 calibrate（同一 --updates 和变体开关）')
     if args.trajectories==8000 and args.command in ('run','resume','evaluate','check','transfer','d4','equal-step'):
@@ -137,7 +140,7 @@ def main(argv=None):
     env['PYTHONPATH']=os.pathsep.join([str(root/'src'),*filter(None,[os.environ.get('PYTHONPATH')])])
     # v7：协议、数据集与训练步数经环境变量传给子进程（见 po_jepa/datasets.py、runtime/checks.py）
     env['PO_JEPA_PROTOCOL']='v7'
-    env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+    env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}{'of'+str(args.id_space) if args.id_space else ''}"
     env['PO_JEPA_UPDATES']=str(args.updates)
     for flag,name,value in (('--temporal-partition','PO_JEPA_TEMPORAL_PARTITION',args.temporal_partition),
                             ('--readout-init','PO_JEPA_READOUT_INIT',args.readout_init),

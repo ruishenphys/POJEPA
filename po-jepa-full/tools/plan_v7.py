@@ -302,7 +302,7 @@ def main():
     base = datasets.active()
     # 训练数据集和 --test-variant 给出的测试数据集都在建模型、读 checkpoint 之前核（Codex 复审 S24a–c：原来测试变体在模型载入后才拒绝）
     test_spec = base if a.test_variant is None else datasets.DatasetSpec(
-        base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)))
+        base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)), base.id_space)
     for checked in (base, test_spec):
         _refuse_unsupported(checked.knobs, systems.TICKS)
     check_same_tubelet(base, test_spec)

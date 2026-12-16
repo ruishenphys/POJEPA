@@ -3,35 +3,40 @@
 # spring chain, double well, cart pole), each as its base scene plus two physical-parameter variants from the existing knobs
 # (variants.PARAMS). Second-order scenes use the pair tubelet (velocity in the features). 500 trajectories per dataset
 # (fp16 cache about 12 GB each, 27 datasets about 320 GB; encode on the GPU machines once the encoder is fixed).
+# 2026-12-16 (dataset and exam audit, D1/D5/E8): every scene string is the one protocols uses (push with policy=goal, spring chain with
+# drive=3, the 12-05 scene fixes), the double well is the gain=4 version the DW exam was validated on (crosses wells; gain=1 almost
+# never does), and every dataset is the 500of2000 subset: 500 trajectories taken from the 2000-trajectory id space (train 0-399,
+# validation 1600-1649, test 1800-1849), so the test windows never fall in any 2000-trajectory training split of the same scene.
+# Per-trajectory parameter randomization (audit D2) is a separate segment; this list will be updated when it lands.
 # The first dataset is the anchor: run.py sets PO_JEPA_DATASET to it. Parameter truths are never model inputs; they only
 # label the datasets for the L6 read-out afterwards.
 schema_version: 1
 name: classical9
 datasets:
-  - double_well:500
-  - double_well~coupling=0.1:500
-  - double_well~coupling=0.45,tilt=0.15:500
-  - landscape~depth=0.25,drive=2,shape=multi_well:500
-  - landscape~depth=0.5,drive=2,shape=multi_well:500
-  - landscape~depth=0.25,drive=1,shape=multi_well:500
-  - multi_particle:500
-  - multi_particle~repulsion=0.75:500
-  - multi_particle~repulsion=2.5,trap=0.8:500
-  - push:500
-  - push~mu_s=0.6:500
-  - push~slope=0.3:500
-  - pendulum~tubelet=pair:500
-  - pendulum~g_over_l=6,tubelet=pair:500
-  - pendulum~damping=0.5,g_over_l=14,tubelet=pair:500
-  - bouncing_balls~tubelet=pair:500
-  - bouncing_balls~restitution=0.7,tubelet=pair:500
-  - bouncing_balls~drag=0.5,tubelet=pair:500
-  - wave~tubelet=pair:500
-  - wave~speed=0.22,tubelet=pair:500
-  - wave~damping=0.3,tubelet=pair:500
-  - cart_pole~tubelet=pair:500
-  - cart_pole~length=0.8,tubelet=pair:500
-  - cart_pole~friction=0.2,length=1.2,tubelet=pair:500
-  - spring_chain~tubelet=pair:500
-  - spring_chain~stiffness=12,tubelet=pair:500
-  - spring_chain~damping=0.3,stiffness=20,tubelet=pair:500
+  - double_well~gain=4:500of2000
+  - double_well~coupling=0.1,gain=4:500of2000
+  - double_well~coupling=0.45,gain=4,tilt=0.15:500of2000
+  - landscape~depth=0.25,drive=2,shape=multi_well:500of2000
+  - landscape~depth=0.5,drive=2,shape=multi_well:500of2000
+  - landscape~depth=0.25,drive=1,shape=multi_well:500of2000
+  - multi_particle:500of2000
+  - multi_particle~repulsion=0.75:500of2000
+  - multi_particle~repulsion=2.5,trap=0.8:500of2000
+  - push~policy=goal:500of2000
+  - push~mu_s=0.6,policy=goal:500of2000
+  - push~policy=goal,slope=0.3:500of2000
+  - pendulum~tubelet=pair:500of2000
+  - pendulum~g_over_l=6,tubelet=pair:500of2000
+  - pendulum~damping=0.5,g_over_l=14,tubelet=pair:500of2000
+  - bouncing_balls~tubelet=pair:500of2000
+  - bouncing_balls~restitution=0.7,tubelet=pair:500of2000
+  - bouncing_balls~drag=0.5,tubelet=pair:500of2000
+  - wave~tubelet=pair:500of2000
+  - wave~speed=0.22,tubelet=pair:500of2000
+  - wave~damping=0.3,tubelet=pair:500of2000
+  - cart_pole~tubelet=pair:500of2000
+  - cart_pole~length=0.8,tubelet=pair:500of2000
+  - cart_pole~friction=0.2,length=1.2,tubelet=pair:500of2000
+  - spring_chain~drive=3,tubelet=pair:500of2000
+  - spring_chain~drive=3,stiffness=12,tubelet=pair:500of2000
+  - spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair:500of2000

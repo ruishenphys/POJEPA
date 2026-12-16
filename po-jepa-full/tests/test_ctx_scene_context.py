@@ -24,7 +24,7 @@ from po_jepa.losses import partition_predictions
 from po_jepa.model import POJEPA, ProjectionConfig, carried_operator
 from po_jepa.runtime import checks, comparison, learning, scene_data, training
 from po_jepa.spectral import GraphConfig, GraphSpectrum
-from po_jepa import systems, variants
+from po_jepa import protocols, systems, variants
 
 from test_be_bounded_expansion import E, STEP, be_config, make_be, step_bound
 from test_inv_readout_inverse import CPU, ENVS, GRID, ROOT, TOOLS, load_module, make_controls, make_z
@@ -552,8 +552,8 @@ def mixture(monkeypatch):
 
 def test_mixture_config_and_scoped(mixture):
     whole = datasets.load_mixture("classical9")
-    assert whole.tag == "mix-classical9" and len(whole.components) == 27 and whole.components[0].tag == "double_well-500"
-    assert len({c.system for c in whole.components}) == 9 and all(c.count == 500 for c in whole.components)
+    assert whole.tag == "mix-classical9" and len(whole.components) == 27 and whole.components[0].tag == "double_well~gain=4-500of2000"
+    assert len({c.system for c in whole.components}) == 9 and all((c.count, c.id_space) == (500, 2000) for c in whole.components)
     assert mixture.component("pendulum~tubelet=pair-500") is mixture.components[1]
     with datasets.scoped(mixture.components[1]):
         assert datasets.active() is mixture.components[1]
@@ -567,6 +567,119 @@ def test_mixture_config_and_scoped(mixture):
             pass
     with pytest.raises(ValueError, match="unknown mixture"):
         datasets.load_mixture("nope")
+
+
+def test_classical9_uses_the_protocol_scene_strings():
+    """排查报告 D1、E8（2026-12-16）：每个场景的基础版就是 protocols 的正式写法（推方块 policy=goal、弹簧链 drive=3），
+    双井是考卷验过的 gain=4；两个变体在基础版上只改物理参数，正式写法的调节项（policy、drive、gain）原样保留。"""
+    official = {datasets.parse(s+":500").system: datasets.parse(s+":500").knobs for s in protocols.DEFAULT_SCENES}
+    official["double_well"] = variants.parse("double_well", "gain=4")
+    whole = datasets.load_mixture("classical9")
+    for system in {c.system for c in whole.components}:
+        group = [c for c in whole.components if c.system == system]
+        assert len(group) == 3 and group[0].knobs == official[system], system
+        # 执行、策略、编码这些非物理调节项（gain、policy、tubelet……）三个都和正式写法相同
+        assert all(dataclasses.replace(c.knobs, params=()) == dataclasses.replace(official[system], params=()) for c in group), system
+    assert all(dict(c.knobs.params)["drive"] == 3. for c in whole.components if c.system == "spring_chain")
+    scenes = [c.scene for c in whole.components]
+    assert "push~policy=goal" in scenes and "spring_chain~drive=3,tubelet=pair" in scenes and "double_well~gain=4" in scenes
+    assert not {"push", "spring_chain~tubelet=pair", "double_well"} & set(scenes)
+
+
+SUBSET = "pendulum~tubelet=pair:500of2000"
+
+
+def test_subset_ids_sit_in_the_2000_splits():
+    """排查报告 D5：500of2000 的训练段取 2000 条训练段的开头，验证、测试段取 2000 条验证、测试段的开头（测试编号 ≥ 1800）。"""
+    sub, full, plain = datasets.parse(SUBSET), datasets.parse("pendulum~tubelet=pair:2000"), datasets.parse("pendulum~tubelet=pair:500")
+    assert sub.tag == "pendulum~tubelet=pair-500of2000" and sub.size == "500of2000" and plain.size == "500" and sub != plain
+    assert (sub.train, sub.validation, sub.test) == (plain.train, plain.validation, plain.test) == (400, 50, 50)
+    assert sub.split_range("train") == range(0, 400)
+    assert sub.split_range("validation") == range(1600, 1650) and sub.split_range("test") == range(1800, 1850)
+    for name in ("train", "validation", "test"):
+        assert set(sub.split_range(name)) <= set(full.split_range(name))
+        assert all(sub.split_for(t) == name == full.split_for(t) for t in sub.split_range(name))
+    assert list(sub.ids) == [*range(400), *range(1600, 1650), *range(1800, 1850)] and len(sub.ids) == 500
+    assert [sub.train_id(i) for i in (0, 399)] == [0, 399]
+    for bad in (400, 1599, 1650, 1799, 1850, 2000, -1, True, 1800.):
+        with pytest.raises(ValueError):
+            sub.check_id(bad)
+        with pytest.raises(ValueError):
+            sub.split_for(bad)
+    for t in (0, 399, 1600, 1649, 1800, 1849):
+        sub.check_id(t)
+    # 测试起点、donor 和 2000 条数据集的同编号相同（轮换从测试段开头数，两边都从 1800 起）
+    assert all(datasets.test_start_ticks(t, sub) == datasets.test_start_ticks(t, full) for t in sub.split_range("test"))
+    assert all(datasets.donor_id(t, sub) in sub.split_range("test") for t in sub.split_range("test"))
+    assert all(datasets.donor_id(t, sub) == datasets.donor_id(t, full) for t in range(1800, 1845))
+    assert datasets.validation_ids(sub) == [1600+int(i*2.5) for i in range(20)]
+    assert datasets.parse(f"{sub.scene}:{sub.size}") == sub and datasets.parse("pendulum~tubelet=pair:500").id_space is None
+    for text in ("pendulum:200of2000", "pendulum:500of8000", "pendulum:500of", "pendulum:2000of2000"):
+        with pytest.raises(ValueError):
+            datasets.parse(text)
+
+
+def test_subset_trajectories_equal_the_2000_dataset():
+    """子集的轨迹和 2000 条数据集的同编号逐位相同（随机流只由系统和编号决定），测试段的状态也对得上。"""
+    from po_jepa import systems
+    sub, full = datasets.parse("double_well~gain=4:500of2000"), datasets.parse("double_well~gain=4:2000")
+    system = systems.get("double_well")
+    paths = {}
+    for spec in (sub, full):
+        old = datasets._set_for_tests(spec)
+        try:
+            paths[spec.size] = [np.asarray(system.variant_trajectory(t, spec.knobs, ticks=4)) for t in (3, 1601, 1849)]
+            if spec is sub:
+                with pytest.raises(ValueError):
+                    system.variant_trajectory(450, spec.knobs, ticks=4)
+        finally:
+            datasets._set_for_tests(old)
+    assert all(np.array_equal(a, b) for a, b in zip(paths["500of2000"], paths["2000"]))
+
+
+def test_subset_cache_identity_is_checked(tmp_path):
+    """v7 缓存的报告和逐条 manifest 都记 id_space：普通 500 条的缓存不能冒充 500of2000（反过来也不行）。"""
+    from po_jepa.runtime import data
+    sub, plain = datasets.parse(SUBSET), datasets.parse("pendulum~tubelet=pair:500")
+
+    def write(spec, root):
+        root.mkdir()
+        report = dict(mode="encode_v7", status="passed", system=spec.system, dataset_count=spec.count, variant=spec.variant,
+                      **({"id_space": spec.id_space} if spec.id_space is not None else {}),
+                      records=[dict(trajectory_id=t, manifest_sha256="0"*64) for t in spec.ids])
+        (root/"report.json").write_text(json.dumps(report))
+        (root/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=data.cache.file_sha(root/"report.json"))))
+    write(sub, tmp_path/"sub"); write(plain, tmp_path/"plain")
+    for spec, own, other in ((sub, "sub", "plain"), (plain, "plain", "sub")):
+        old = datasets._set_for_tests(spec)
+        try:
+            meta = data._v7_cache_metadata(tmp_path/own)
+            assert set(meta["manifest_sha256_by_id"]) == set(spec.ids) and meta.get("id_space") == spec.id_space
+            with pytest.raises(ValueError):
+                data._v7_cache_metadata(tmp_path/other)
+        finally:
+            datasets._set_for_tests(old)
+
+
+def test_subset_manifest_readers_check_id_space():
+    """时间采样、长时程、空间采样三个 manifest 读取器核 id_space，encode_v7 写 manifest、报告时记它。cache.py 源码锁定（S18a 钉了
+    SHA）不改：33 帧的逐条读取靠报告级的编号清单核对（_v7_cache_metadata）和 split 核对挡住，普通 500 条的缓存在子集下只有
+    0–399 能读，那是同一批轨迹。"""
+    from po_jepa.runtime import cache
+    sub = datasets.parse(SUBSET)
+    old = datasets._set_for_tests(sub)
+    try:
+        assert cache.split_for(1800) == "test" and cache.split_for(399) == "train"
+        with pytest.raises(ValueError):
+            cache.split_for(450)
+    finally:
+        datasets._set_for_tests(old)
+    for path in ("src/po_jepa/runtime/timing_cache.py", "src/po_jepa/runtime/long_cache.py", "src/po_jepa/runtime/space_cache.py"):
+        text = (ROOT/path).read_text(encoding="utf-8").replace(" ", "")
+        assert 'm.get("id_space")!=spec.id_space' in text, path
+    encode = (ROOT/"tools/encode_v7.py").read_text(encoding="utf-8")
+    assert encode.count('**({"id_space": spec.id_space} if spec.id_space is not None else {}),') == 2
+    assert 'for t in spec.ids if t % total == index' in encode and 'for tid in (t for t in spec.ids if spec.split_for(t) in splits)' in encode
 
 
 def test_mixture_queries_validation_and_roots(mixture, tmp_path):
@@ -798,6 +911,12 @@ def test_run_py_passes_and_refuses(monkeypatch, tmp_path):
     assert code == 0 and seen[-1]["PO_JEPA_MIXTURE"] == "classical9"
     code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN)
     assert code == 0 and not {"PO_JEPA_SCENE_CONTEXT", "PO_JEPA_TIME_INPUT", "PO_JEPA_MIXTURE"} & set(seen[-1])
+    assert seen[-1]["PO_JEPA_DATASET"] == "double_well:2000"
+    code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--structure", "lf", "--mixture", "classical9",
+                         "--variant", "gain=4", "--trajectories", "500", "--id-space", "2000")     # D5：锚数据集是子集
+    assert code == 0 and seen[-1]["PO_JEPA_DATASET"] == "double_well~gain=4:500of2000"
+    with pytest.raises(SystemExit):
+        _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--id-space", "2000")                    # 2000 条不能再取子集
     for extra, env in ((("run", "--condition", "po_jepa_full", "--scene-context", "4"), None),             # 没开整体流结构
                        (("run", "--condition", "matched_transformer", "--structure", "lf"), None),           # 不开 CTX 时 TF 不收
                        (("run", "--condition", "po_jepa_full", "--structure", "lf"), dict(PO_JEPA_SCENE_CONTEXT="4")),   # 继承

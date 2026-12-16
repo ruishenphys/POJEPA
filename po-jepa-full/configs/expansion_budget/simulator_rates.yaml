@@ -14,6 +14,10 @@
 # MuJoCo tabletop (scene 13, train family only): finite-perturbation rate from the sandbox's own measurement (tabletop_flow_divergence.json,
 # key budget_rule; delta = 0.01 in its standardized object coordinates, 6 directions, 4 trajectories, recomputed after the Codex TT1 fixes);
 # listed under external with its source, key and settings. Its held-out families (ood_*) are test sets, not training data, and have no entry.
+# 2026-12-16 (dataset and exam audit D1/E8): classical9 now uses the protocols scene strings (double well gain=4, push policy=goal,
+# spring chain drive=3); their rates are in classical9_audit_lyapunov.json (central differences) and contact_finite_audit_lyapunov.json
+# (push, finite perturbation), same settings. The earlier strings stay in the table (single-scene runs still name them).
+# The mixture's L is unchanged at 0.78 (set by pendulum g_over_l=6); the new strings' largest rate is push mu_s=0.6,policy=goal 0.3162.
 schema_version: 1
 window_ticks: 8
 coordinates: std
@@ -23,6 +27,8 @@ sources:
   classical9_lyapunov.json: b7576b1128f039eecd07deaa02fdee928f04c20183d277bd41fdfc210a8a0d69
   other_scenes_lyapunov.json: 96d334e428c993a828a40b4392912d801d8a24195dfb38020d05a9f2e4d3c16a
   contact_finite_lyapunov.json: 5c346502b6f427690459f699922134fca4140c87ba9d61edc35d87ab4d14d103
+  classical9_audit_lyapunov.json: 5a72a2230a35c4f041a81f158cffdb03e5a95564fe82235df9cbca1b3236d983
+  contact_finite_audit_lyapunov.json: c3bbab303f15acd7b628e67d26e5232f8e6161afbeb8338d0276aef53a2f15b6
 power_iterations:
   "wave~tubelet=pair": 8
   "wave~speed=0.22,tubelet=pair": 11
@@ -38,6 +44,9 @@ finite_perturbation:
     - "push"
     - "push~mu_s=0.6"
     - "push~slope=0.3"
+    - "push~policy=goal"
+    - "push~mu_s=0.6,policy=goal"
+    - "push~policy=goal,slope=0.3"
 analytic:
   - advection_diffusion
 external:
@@ -80,3 +89,12 @@ rates:
   "gray_scott": 0.2262
   "advection_diffusion": 0.0
   "tabletop~tubelet=pair": 0.9272
+  "double_well~gain=4": 0.152
+  "double_well~coupling=0.1,gain=4": 0.227
+  "double_well~coupling=0.45,gain=4,tilt=0.15": 0.1484
+  "push~policy=goal": 0.269
+  "push~mu_s=0.6,policy=goal": 0.3162
+  "push~policy=goal,slope=0.3": 0.1911
+  "spring_chain~drive=3,tubelet=pair": 0.0518
+  "spring_chain~drive=3,stiffness=12,tubelet=pair": 0.0612
+  "spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair": 0.048

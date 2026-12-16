@@ -91,7 +91,8 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     digest = cache.file_sha(report_path)
     if (complete.get("report_sha256") != digest or report.get("status") != "passed"
         or report.get("mode") != "encode_v7" or report.get("system") != spec.system
-        or report.get("dataset_count") != spec.count or report.get("variant", "") != spec.variant):
+        or report.get("dataset_count") != spec.count or report.get("variant", "") != spec.variant
+        or report.get("id_space") != spec.id_space):
         raise ValueError(f"v7 feature root is not a complete encode of {spec.tag}; run encode/finalize first")
     records = report["records"]
     manifests = {row["trajectory_id"]: row["manifest_sha256"] for row in records}
@@ -102,7 +103,8 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     if len(records) != len(expected) or set(manifests) != expected:
         raise ValueError("v7 trajectory manifest inventory incomplete")
     return dict(encode_report_sha256=digest, system=spec.system, dataset_count=spec.count,
-                **({"variant": spec.variant} if spec.variant else {}), manifest_sha256_by_id=manifests)
+                **({"variant": spec.variant} if spec.variant else {}),
+                **({"id_space": spec.id_space} if spec.id_space is not None else {}), manifest_sha256_by_id=manifests)
 
 @dataclass(frozen=True)
 class WindowQuery:

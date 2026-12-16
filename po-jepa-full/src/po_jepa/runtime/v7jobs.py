@@ -213,7 +213,7 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
     merged.update(item.split("=", 1) for item in test_variant.split(",") if item)
     text = ",".join(f"{k}={v}" for k, v in merged.items())
     test_spec = data.datasets.DatasetSpec(base.system, base.count,
-                                          variants.format(base.system, variants.parse(base.system, text)))
+                                          variants.format(base.system, variants.parse(base.system, text)), base.id_space)   # D5：测试集沿用训练集的编号空间
     if test_spec == base:
         raise ValueError("--test-variant 与训练用的数据集相同；这不是分布外评测")
     if test_spec.knobs.horizon != base.knobs.horizon:
