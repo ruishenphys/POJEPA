@@ -6,7 +6,10 @@ Input layout (written by the model-answer scoring stage; one folder per table ID
   <root>/<table>/<scene>/<arm>_seed<seed>.npz           ids [n]; <cell>.err, <cell>.cnt [n]   (per-trajectory sums over windows)
   <root>/<table>/<scene>/admitted.json                  ["dim|readout|T|q", ...]  medium-tier admitted cells (spec §12.4)
   <root>/<table>/diverged.json (optional)               ["A4", ...]  arms whose training diverged
-  python -I pexam6_judge.py --root DIR --output DIR [--frame-judgement stage1_judgement.json]
+  python -I pexam6_judge.py --root DIR --output DIR --version min|full [--frame-judgement stage1_judgement.json]
+--version min: only the double well and pendulum scenes enter (Stage 1 minimum version, prereg v1.0 note (3)); the per-scene
+substreams are spawned over those scenes only, exactly as judge_stage1.py --version min does, so a scene can get a different
+substream in the two versions. --version full: every scene folder.
 --frame-judgement: the whole-frame half's output (tools/judge_stage1.py); the ID table's scene names and trajectory counts must
 equal its `trajectories`, so both halves use the same per-scene multinomial counts (prereg §2.2).
 """
@@ -23,10 +26,15 @@ def key(s):
     return (d, ro, int(T), q)
 
 
-def load_table(folder):
+MIN_SCENES = ("double_well", "pendulum")
+
+
+def load_table(folder, version="full"):
     answers, refs, admitted = {}, {}, {}
     for sd in sorted(p for p in folder.iterdir() if p.is_dir()):
         s = sd.name
+        if version == "min" and R.base(s) not in MIN_SCENES:
+            continue
         r = np.load(sd / "reference.npz")
         cells = {key(c[:-6]) for c in r.files if c.endswith(".floor")}
         refs[s] = dict(ids=r["ids"], cells={k: dict(floor=r[f"{'|'.join(map(str, k))}.floor"], static=r[f"{'|'.join(map(str, k))}.static"],
@@ -45,16 +53,20 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, required=True); p.add_argument("--output", type=Path, required=True)
     p.add_argument("--frame-judgement", type=Path)
+    p.add_argument("--version", choices=("min", "full"), required=True)
     a = p.parse_args(argv)
-    tables = {f.name: load_table(f) for f in sorted(a.root.iterdir()) if f.is_dir()}
+    tables = {f.name: load_table(f, a.version) for f in sorted(a.root.iterdir()) if f.is_dir()}
     if "ID" not in tables:
         p.error("no ID table")
     if a.frame_judgement:
-        fj = json.loads(a.frame_judgement.read_text(encoding="utf-8"))["trajectories"]
+        fjall = json.loads(a.frame_judgement.read_text(encoding="utf-8"))
+        if fjall.get("version") != a.version:
+            sys.exit(f"whole-frame judgement version {fjall.get('version')!r} != --version {a.version}")
+        fj = fjall["trajectories"]
         mine = {s: len(v) for s, v in tables["ID"].ids.items()}
         if {s: n for s, n in fj.items() if n} != {s: n for s, n in mine.items() if n}:
             sys.exit(f"ID table scenes/trajectories {mine} != whole-frame judgement {fj}: the two halves would not share the draws")
-    out = R.judge(tables)
+    out = dict(version=a.version, tables=R.judge(tables))
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "exam_relative_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print("saved", a.output / "exam_relative_judgement.json")
