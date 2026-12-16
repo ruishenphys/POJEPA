@@ -1,5 +1,7 @@
 # TT2：MuJoCo 桌面沙盒接进数据管线（第二阶段：登记、留出族、编码命令）
 
+> **TT3 之后（`docs/segments/TT3.md`，2026-12-16）**：tick 改成 0.125 s（8 帧/秒，每条 4 s）、推杆改成有限力（0.2 kg、2 N）、续算接口和读卷目标接上、ood_count 与同号 train 配对（TT1-fix1）、BE 上界 L = 0.99（每 0.125 s tick）。下文里 0.25 s、8 s、“续算没接”、L = 1.06 的说法以 TT3 为准。
+
 来源：统一方案 `unified-plan/unified-physics-operator/2026-12-15_unified-physics-operator-plan.md` §4.3、§4.5，总纲
 `2026-12-15_one-line-commuting-diagram.md` §4（项目文件夹）。生成器见 `TT1.md`。基于 full-model b102508。
 
