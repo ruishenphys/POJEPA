@@ -114,9 +114,16 @@ class AdaLNCore(nn.Module):
             nn.init.constant_(m.bias, 0)
             nn.init.constant_(m.weight, 1.0)
 
-    def predict(self, context: Tensor, actions: Tensor, height: int, width: int) -> Tensor:
+    def predict(self, context: Tensor, actions: Tensor, height: int, width: int, scene: Tensor | None = None) -> Tensor:
+        """CTX32：scene [B,宽]（场景向量 ξ 的嵌入，ac_baseline.ACPredictor 建）给了就加在每帧每个 patch 的嵌入上（和 TF 加在空间 token 上
+        同一种接法）；不给时和以前逐位相同。"""
         b, t, n, _ = context.shape
-        x = self.predictor_embed(context).flatten(1, 2)                              # [B,T·N,宽]
+        x = self.predictor_embed(context)
+        if scene is not None:
+            if scene.shape != (b, x.shape[-1]):
+                raise ValueError("the scene embedding must be [B, width]")
+            x = x+scene[:, None, None]
+        x = x.flatten(1, 2)                                                           # [B,T·N,宽]
         z = self.action_encoder(actions)                                              # [B,T,宽]
         mask = vjepa2_ac.build_action_block_causal_attention_mask(t, height, width, add_tokens=0).to(x.device)
         for block in self.predictor_blocks:

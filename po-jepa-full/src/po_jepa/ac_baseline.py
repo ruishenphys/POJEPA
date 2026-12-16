@@ -137,11 +137,21 @@ def spec_for(condition: str) -> ACSpec:
 class ACPredictor(nn.Module):
     """V-JEPA 2-AC 预测器的 PO-JEPA 接口包装：model(raw[B,N,E], controls, duration[B], grid) → raw[B,N,E]。"""
 
-    def __init__(self, spec: ACSpec):
+    def __init__(self, spec: ACSpec, *, scene: dict | None = None):
+        """CTX32：scene 是协议的 model.scene（帧数 K、ξ 和编码器宽度；po_jepa.scene_context），只给 AdaLN（JEPA-WM）用：在核心之后建和
+        PO-JEPA、TF 同规格的上下文编码器和一个无偏置线性层 Linear_ξ(ξ)（ξ 维 → 宽，PyTorch 默认初始化，和 TF 的 ξ 嵌入同一写法），
+        加在每帧每个 patch 的嵌入上。读的上下文和 PO-JEPA、TF 完全相同（同样的帧、动作）。不给时（默认）不建任何新模块，参数、前向、
+        随机数消耗和以前相同。显式时间输入不接（JEPA-WM 没有时间条件）。"""
         super().__init__()
         spec.__post_init__()
         self.spec = spec
         self.encoder_dim = spec.encoder_dim
+        self.scene_spec = self.scene_encoder = self.scene_embed = None
+        if scene is not None:
+            from .scene_context import SCENE_DEFAULTS, SCENE_FRAMES
+            if (spec.conditioning != "adaln" or set(scene) != {"frames", "time", *SCENE_DEFAULTS} or scene["frames"] not in SCENE_FRAMES
+                    or scene["time"] != "off"):
+                raise ValueError("the scene context goes only into the AdaLN (JEPA-WM) predictor, with context frames and without the time input")
         if spec.conditioning != "token":   # DINO-WM / JEPA-WM：核心在 wm_baselines.py，没有状态 token
             from . import wm_baselines
             if spec.conditioning == "feature":
@@ -151,6 +161,12 @@ class ACPredictor(nn.Module):
             else:
                 self.core = wm_baselines.AdaLNCore(encoder_dim=spec.encoder_dim, width=spec.width, depth=spec.depth,
                     heads=spec.heads, mlp_ratio=spec.mlp_ratio, action_dim=spec.action_dim)
+            if scene is not None:   # 建在原有模块之后：原有参数的初值和关时逐位相同
+                from .scene_context import SceneEncoder
+                self.scene_spec = dict(scene)
+                self.scene_encoder = SceneEncoder(spec.encoder_dim, spec.action_dim, dim=scene["dim"], width=scene["width"],
+                                                  hidden=scene["hidden"])
+                self.scene_embed = nn.Linear(scene["dim"], spec.width, bias=False)
             return
         # 与官方 vit_ac_predictor 相同的构造参数（qkv_bias、LayerNorm eps=1e-6）；mlp_ratio 由 spec 给出（官方 4）
         core = vjepa2_ac.VisionTransformerPredictorAC(
@@ -214,17 +230,25 @@ class ACPredictor(nn.Module):
         return dict(loaded=len(cleaned)-len(replaced), replaced=sorted(replaced), note=note)
 
     # ---- 前向 ----
-    def predict_frames(self, context: Tensor, actions: Tensor, height: int, width: int, states: Tensor | None = None) -> Tensor:
+    def predict_frames(self, context: Tensor, actions: Tensor, height: int, width: int, states: Tensor | None = None, *,
+                       scene: Tensor | None = None) -> Tensor:
         """context [B,T,N,E]（已 LN）、actions [B,T,m] → 每个位置的下一帧预测 [B,T,N,E]（已 LN）。
-        true_state 时 states [B,T,7]（模型精度，物理单位）给每帧的状态 token；learned_constant 时 states 必须为 None。"""
+        true_state 时 states [B,T,7]（模型精度，物理单位）给每帧的状态 token；learned_constant 时 states 必须为 None。
+        CTX32：建了上下文编码器的模型必须给 scene（ξ [B, ξ 维]，scene_vector 推断）；没建的不能给。漏给直接报错，不悄悄当成没有上下文。"""
         core = self.core
         b, t, n, e = context.shape
+        if (self.scene_spec is None) != (scene is None):
+            raise ValueError("the scene vector is given exactly when the predictor was built with a scene context")
         if self.spec.conditioning != "token":
             if states is not None:
                 raise ValueError("DINO-WM / JEPA-WM take no states")
             if actions.shape[:2] != (b, t):
                 raise ValueError("one action per context frame")
-            return F.layer_norm(core.predict(context, actions, height, width), (e,))
+            if scene is None:
+                return F.layer_norm(core.predict(context, actions, height, width), (e,))
+            if scene.shape != (b, self.scene_spec["dim"]):
+                raise ValueError("the scene vector must be [B, scene dim]")
+            return F.layer_norm(core.predict(context, actions, height, width, self.scene_embed(scene)), (e,))
         x = core.predictor_embed(context)
         a = core.action_encoder(actions)[:, :, None]
         if self.true_state:
@@ -243,7 +267,25 @@ class ACPredictor(nn.Module):
         x = core.predictor_proj(core.predictor_norm(x))
         return F.layer_norm(x, (e,))
 
-    def rollout(self, z0: Tensor, actions: Tensor, height: int, width: int, states: Tensor | None = None) -> Tensor:
+    def scene_vector(self, raw: Tensor, value=None) -> Tensor | None:
+        """CTX32：这条观测的 ξ [B, ξ 维]；没建上下文编码器时 None。raw [B,N,E] 是没做 LN 的起点帧（和 PO-JEPA、TF 的编码器输入相同）。
+        value 不给时从 raw 上取：raw 是本模型的预测时沿用挂在它上面的 ξ（接着预测不重推，和 TF 同一口径），否则读挂着的
+        SceneObservation；都没有就报错。"""
+        if self.scene_spec is None:
+            return None
+        from .scene_context import observation
+        carried = getattr(raw, AC_SCENE_ATTRIBUTE, None)
+        if value is None and carried is not None and carried[1] is self:
+            return carried[0]
+        value = observation(raw) if value is None else value
+        if value is None:
+            raise ValueError("the scene context is on but this observation carries no context (scene_context.SceneObservation)")
+        if value.batch != raw.shape[0] or value.context_frames != self.scene_spec["frames"]:
+            raise ValueError("the scene observation must match the batch and the context frames of this predictor")
+        return self.scene_encoder(raw, value)
+
+    def rollout(self, z0: Tensor, actions: Tensor, height: int, width: int, states: Tensor | None = None, *,
+                scene: Tensor | None = None) -> Tensor:
         """z0 [B,N,E]（已 LN），actions [B,K,m] → K 步自回归预测 [B,K,N,E]。true_state 时 states [B,K,7] 是第 0…K−1 帧的状态。
         context_frames = W > 0（DINO-WM、JEPA-WM）时第 k 步只看最近 W 帧 frames[k+1−W … k] 和它们的动作；0 时看全部（AC）。"""
         frames = [z0]
@@ -251,7 +293,7 @@ class ACPredictor(nn.Module):
         for k in range(actions.shape[1]):
             lo = max(0, k+1-window) if window else 0
             out = self.predict_frames(torch.stack(frames[lo:], 1), actions[:, lo:k+1], height, width,
-                                      None if states is None else states[:, lo:k+1])
+                                      None if states is None else states[:, lo:k+1], scene=scene)
             frames.append(out[:, -1])
         return torch.stack(frames[1:], 1)
 
@@ -294,8 +336,9 @@ class ACPredictor(nn.Module):
             actions = physical.to(raw)
             states = None if state0 is None else integrate_states(state0, physical[:, :-1]).to(raw)
         z0 = F.layer_norm(raw, (self.encoder_dim,))
+        xi = self.scene_vector(raw)
         with self._autocast(raw):
-            preds = self.rollout(z0, actions, grid.height, grid.width, states).float()
+            preds = self.rollout(z0, actions, grid.height, grid.width, states, scene=xi).float()
         rows = []
         for i, value in enumerate(d.tolist()):
             k = int(math.floor(value))
@@ -308,7 +351,10 @@ class ACPredictor(nn.Module):
             else:                           # 7 维：线性插值，r = t − ⌊t⌋（半整数时就是 v7 的平均）
                 r = value-k
                 rows.append((1-r)*lower+r*preds[i, k])
-        return torch.stack(rows)
+        output = torch.stack(rows)
+        if xi is not None:
+            setattr(output, AC_SCENE_ATTRIBUTE, (xi, self))
+        return output
 
     def small_steps(self, raw: Tensor, actions: Tensor, start_state: Tensor | None, grid: GridSpec) -> Tensor:
         """原始帧率评测的小步前向（10 §8.4，S11b 的 ac_steps）：raw [B,N,E]，actions 物理单位 CPU float64 [B,n,7]
@@ -327,8 +373,12 @@ class ACPredictor(nn.Module):
         states = None if state0 is None else integrate_states(state0, actions[:, :-1]).to(raw)
         z0 = F.layer_norm(raw, (self.encoder_dim,))
         with self._autocast(raw):
-            preds = self.rollout(z0, actions.to(raw), grid.height, grid.width, states).float()
+            preds = self.rollout(z0, actions.to(raw), grid.height, grid.width, states).float()   # 7 维（DROID）不接场景上下文
         return preds[:, -1]
+
+
+# CTX32：JEPA-WM 挂在自己预测上的 (ξ, 模型本身)；只在场景上下文打开时挂（和 baselines.TF_SCENE_ATTRIBUTE 同一种接法）
+AC_SCENE_ATTRIBUTE = "_po_jepa_ac_scene"
 
 
 def tick_actions(controls: ActionSegments, steps: int) -> Tensor:

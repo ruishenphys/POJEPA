@@ -243,8 +243,9 @@ def choose_jepa_wm() -> dict | None:
     rows = []
     for hidden in _scale_baselines_tier(tier["name"])["mlp_hidden_candidates"]:
         spec = ac_baseline.adaln_spec(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
+        scene = ac_scene("jepa_wm_small")   # CTX32：场景上下文打开时计数含上下文编码器和 ξ 嵌入（PO 那边也含），关时 None
         with torch.random.fork_rng(devices=[]):   # 只为计数构造，不碰全局随机状态
-            count = ac_baseline.parameter_count(ac_baseline.ACPredictor(spec))
+            count = ac_baseline.parameter_count(ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene))))
         rows.append(dict(mlp_hidden=hidden, spec=ac_baseline.spec_snapshot(spec), parameters=count,
                          **parameter_match(po_total, count)))
     winner = min(rows, key=lambda r: (r["absolute_difference"], r["mlp_hidden"]))
@@ -254,6 +255,17 @@ def choose_jepa_wm() -> dict | None:
     return dict(**parameter_match(po_total, winner["parameters"]), tier=tier["name"], mlp_hidden=winner["mlp_hidden"],
                 selected=winner["spec"], candidates=rows, selection="minimum_absolute_parameter_difference_then_smaller_hidden",
                 scale_baselines_config_sha256=data.cache.file_sha(ROOT/SCALE_BASELINES_CONFIG))
+
+
+def ac_scene(condition: str) -> dict | None:
+    """CTX32（Stage 1 的 A6）：AC 类条件读不读场景上下文。只有 jepa_wm_small 在场景上下文打开（frames > 0）时读，返回协议的 model.scene；
+    别的条件、关着时 None。开了显式时间输入时 jepa_wm_small 建不出来（JEPA-WM 没有时间条件，不悄悄忽略）。"""
+    if condition != "jepa_wm_small" or not check.is_v7() or not check.scene_on():
+        return None
+    scene = check.load_protocol()["model"].get("scene")
+    if scene is None or scene["time"] != "off" or not scene["frames"]:
+        raise ValueError("jepa_wm_small 只接场景上下文（--scene-context 4/8/32），不接显式时间输入（--time-input）")
+    return dict(scene)
 
 
 def ac_spec(condition: str):
@@ -1543,10 +1555,12 @@ def _observed_update_ac(condition, model, optimizer, features, rows, device, con
     """v7：V-JEPA 2-AC 一步（官方 teacher forcing + 2 步自回归；DINO-WM、JEPA-WM 见 ac_training 文件头），记录读出尺度与本步学习率。"""
     from . import ac_training
     clips, actions = ac_training.load_clips(features, rows, device, ac_training.clip_frames(condition))
+    scene = ac_training.clip_scene(features, rows, device) if getattr(model, "scene_spec", None) is not None else None   # CTX32
     scales = []
     handle = model.core.predictor_proj.register_forward_hook(lambda owner,args,value:scales.append(check.tensor_stats(value.float())))
     try:
-        result, lr = ac_training.train_step(condition, model, optimizer, clips, actions, config, completed)
+        result, lr = ac_training.train_step(condition, model, optimizer, clips, actions, config, completed,
+                                            **({} if scene is None else dict(scene=scene)))
     finally:
         handle.remove()
     if not math.isfinite(result.grad_max_abs):                  # ACTS1: non-finite and count mismatch apart

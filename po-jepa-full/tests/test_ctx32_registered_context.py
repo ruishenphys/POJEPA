@@ -418,7 +418,7 @@ def _run_py(monkeypatch, tmp_path, *extra, env=None, system="oscillator_net", va
 @pytest.mark.parametrize("command", [("calibrate",), ("calibrate-addon",), ("check-addon",),
                                      ("run", "--condition", "po_jepa_full"), ("run", "--condition", "po_jepa_no_consistency"),
                                      ("run", "--condition", "matched_transformer"), ("run", "--condition", "transformer_consistency"),
-                                     ("run", "--condition", "identity"),
+                                     ("run", "--condition", "identity"), ("run", "--condition", "jepa_wm_small"),
                                      ("transfer", "--condition", "po_jepa_full", "--test-variant", "prand=extrap", "--training-run", "x"),
                                      ("transfer", "--condition", "transformer_consistency", "--test-variant", "prand=combo", "--training-run", "x")])
 def test_run_py_takes_the_stage1_lines_with_the_registered_context(monkeypatch, tmp_path, command):
@@ -443,3 +443,149 @@ def test_run_py_dg_root_and_refusals(monkeypatch, tmp_path):
     # 不带开关：同一条命令照旧放行，子进程环境里是 0（读不读上下文的臂只差这一个开关）
     code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "po_jepa_full", *FORMAL)
     assert code == 0 and seen[-1].get("PO_JEPA_SCENE_CONTEXT", "0") == "0"
+
+
+# ---------- 8. A6：JEPA-WM 读同一段上下文（和 TF 一样加 ξ） ----------
+
+from dataclasses import replace as _replace   # noqa: E402
+
+from po_jepa import ac_baseline   # noqa: E402
+from po_jepa.geometry import regular_grid   # noqa: E402
+
+WM_E = 48
+WM_SCENE = dict(frames=32, time="off", dim=8, width=16, hidden=32)
+WM_GRID = regular_grid(16, 16)
+
+
+def _wm(scene=None, seed=1703):
+    torch.manual_seed(seed)
+    return ac_baseline.ACPredictor(_replace(ac_baseline.JEPA_WM_SMALL, encoder_dim=WM_E), **({} if scene is None else dict(scene=scene)))
+
+
+def _wm_obs(b, frames=32, seed=3):
+    g = torch.Generator().manual_seed(seed)
+    return sc.SceneObservation(torch.randn(b, frames, 256, WM_E, generator=g), torch.rand(b, frames, 2, generator=g)-.5,
+                               torch.ones(b, frames, dtype=torch.bool), torch.full((b,), 40., dtype=torch.float64))
+
+
+def test_jepa_wm_scene_is_built_after_the_core_and_off_is_unchanged():
+    off, on = _wm(), _wm(WM_SCENE)
+    assert off.scene_spec is None and off.scene_encoder is None and off.scene_embed is None
+    assert all(torch.equal(v, on.state_dict()[k]) for k, v in off.state_dict().items())        # 原有参数初值逐位相同
+    extra = set(on.state_dict())-set(off.state_dict())
+    assert extra == {"scene_encoder.project.weight", "scene_encoder.project.bias", "scene_encoder.transition.weight",
+                     "scene_encoder.transition.bias", "scene_encoder.head.weight", "scene_encoder.head.bias", "scene_embed.weight"}
+    assert on.scene_embed.weight.shape == (64, 8) and on.scene_spec == WM_SCENE
+    # 上下文编码器和 PO-JEPA、TF 的同一个类、同一规格
+    assert {k: v.shape for k, v in on.scene_encoder.state_dict().items()} == \
+        {k: v.shape for k, v in sc.SceneEncoder(WM_E, 2, dim=8, width=16, hidden=32).state_dict().items()}
+    for bad in (dict(WM_SCENE, time="on"), dict(WM_SCENE, frames=16), dict(WM_SCENE, frames=0)):
+        with pytest.raises(ValueError, match="scene context"):
+            _wm(bad)
+    with pytest.raises(ValueError, match="scene context"):                                      # 只给 AdaLN
+        ac_baseline.ACPredictor(ac_baseline.DINO_WM_SMALL, scene=WM_SCENE)
+
+
+def test_jepa_wm_forward_reads_the_context_and_carries_xi():
+    model = _wm(WM_SCENE).eval()
+    g = torch.Generator().manual_seed(0)
+    raw = torch.randn(2, 256, WM_E, generator=g)
+    controls, short = make_controls([2., 2.]), make_controls([1., 1.])
+    with pytest.raises(ValueError, match="carries no context"):                                 # 漏挂上下文直接报错
+        model(raw, controls, times(2., 2.), WM_GRID)
+    value = _wm_obs(2)
+    with torch.no_grad():
+        out = model(sc.attach(raw.clone(), value), controls, times(2., 2.), WM_GRID)
+        xi = model.scene_vector(sc.attach(raw.clone(), value))
+        # ξ 真的进了预测：换一段上下文，预测变；和手写的“每帧每个 patch 的嵌入加 Linear_ξ(ξ)”一致
+        other = model(sc.attach(raw.clone(), _wm_obs(2, seed=9)), controls, times(2., 2.), WM_GRID)
+        z0 = torch.nn.functional.layer_norm(raw, (WM_E,))
+        actions = ac_baseline.tick_actions(controls, 2).to(raw)
+        manual = model.rollout(z0, actions, 16, 16, scene=xi)[:, 1]
+    assert not torch.allclose(out, other) and torch.equal(out, manual)
+    carried = getattr(out, ac_baseline.AC_SCENE_ATTRIBUTE)
+    assert torch.equal(carried[0], xi) and carried[1] is model
+    # 接着预测沿用同一个 ξ（不重推，不需要再挂上下文）；别的模型的预测不认
+    with torch.no_grad():
+        again = model(out, short, times(1., 1.), WM_GRID)
+    assert torch.equal(getattr(again, ac_baseline.AC_SCENE_ATTRIBUTE)[0], xi)
+    with pytest.raises(ValueError, match="carries no context"):
+        _wm(WM_SCENE)(out, short, times(1., 1.), WM_GRID)
+    # 漏给 / 多给 ξ 都报错
+    with pytest.raises(ValueError, match="exactly when"):
+        model.predict_frames(z0[:, None], actions[:, :1], 16, 16)
+    with pytest.raises(ValueError, match="exactly when"):
+        _wm().predict_frames(z0[:, None], actions[:, :1], 16, 16, scene=xi)
+    with pytest.raises(ValueError, match="context frames"):
+        model(sc.attach(raw.clone(), _wm_obs(2, frames=8)), controls, times(2., 2.), WM_GRID)
+
+
+def test_jepa_wm_training_loss_uses_the_clip_start_context(monkeypatch):
+    model = _wm(WM_SCENE)
+    g = torch.Generator().manual_seed(1)
+    clips, actions = torch.randn(2, 4, 256, WM_E, generator=g), torch.rand(2, 3, 2, generator=g)-.5
+    value = _wm_obs(2)
+    monkeypatch.setattr(checks, "model_seed", lambda: 1703)
+    with pytest.raises(ValueError, match="exactly when"):
+        ac_training._wm_losses("jepa_wm_small", model, clips, actions, 0)
+    with pytest.raises(ValueError, match="exactly when"):
+        ac_training._wm_losses("jepa_wm_small", _wm(), clips, actions, 0, value)
+    loss, parts = ac_training._wm_losses("jepa_wm_small", model, clips, actions, 0, value)
+    loss.backward()
+    assert set(parts) == {"ac_teacher_forcing", "ac_rollout", "ac_rollout_prefix"}
+    # 编码器和 ξ 嵌入都拿到梯度（跟着预测损失一起训）
+    assert all(p.grad is not None and float(p.grad.abs().sum()) > 0 for p in (*model.scene_encoder.parameters(), model.scene_embed.weight))
+    # 手算：ξ 由片段第 0 帧（没做 LN）和起点前的上下文推断
+    with torch.no_grad():
+        xi = model.scene_encoder(clips[:, 0], value)
+        h = torch.nn.functional.layer_norm(clips, (WM_E,))
+        tf = torch.nn.functional.mse_loss(model.predict_frames(h[:, :-1], actions, 16, 16, scene=xi), h[:, 1:])
+    assert parts["ac_teacher_forcing"] == pytest.approx(float(tf), rel=1e-6)
+    with pytest.raises(ValueError, match="only JEPA-WM"):
+        ac_training.train_step("vjepa2_ac_small", ac_baseline.ACPredictor(ac_baseline.SMALL), None, clips, actions, None, 0, scene=value)
+
+
+def test_jepa_wm_clip_scene_reads_the_same_context_as_the_other_arms(features, real, ctx32):
+    rows = [data.WindowQuery(0, 40, 4.), data.WindowQuery(200, 56, 2.)]
+    value = ac_training.clip_scene(features, rows, "cpu")
+    assert value.frames.shape == (2, 32, 256, 1408) and value.actions.shape == (2, 32, 2) and value.time_origin.tolist() == [40., 56.]
+    for i, q in enumerate(rows):
+        single = scene_data.observation_for(features/f"{q.trajectory_id:04d}", q.start_tick, 32, device="cpu")
+        assert torch.equal(value.frames[i], single.frames[0]) and torch.equal(value.actions[i], single.actions[0])
+        assert torch.equal(value.frames[i], torch.from_numpy(np.array(_raw(features, q.trajectory_id)[q.start_tick-32:q.start_tick], dtype=np.float32)))
+
+
+def test_jepa_wm_clip_scene_is_none_when_the_switch_is_off(features, real, active, tree):   # noqa: F811
+    active(M1)
+    assert ac_training.clip_scene(features, [data.WindowQuery(0, 40, 4.)], "cpu") is None
+
+
+from test_tierb_tier_baselines import BASE, formal, lf_cal, v20000  # noqa: E402,F401  (fixtures)
+
+
+@pytest.mark.parametrize("scale", ("1m", "3m"))
+def test_jepa_wm_parameter_match_counts_the_scene_modules(lf_cal, monkeypatch, active, scale):   # noqa: F811
+    """正式根 + --scene-context 32：JEPA-WM 的参数数含上下文编码器和 ξ 嵌入，和同样带上下文的 PO 仍在 1% 以内；建出来的模型读上下文。"""
+    from po_jepa.runtime import comparison, workflow
+    formal(monkeypatch, scale)
+    plain = comparison.choose_jepa_wm()
+    assert comparison.ac_scene("jepa_wm_small") is None
+    active(M1)
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "32")
+    if not checks.v7_calibration_path().exists():
+        workflow.write_v7_calibration(dict(sigma_z=BASE["sigma_z"], time_weight=0., space_weight=BASE["space_weight"], rho=1.0), "test")
+    scene = comparison.ac_scene("jepa_wm_small")
+    assert scene == dict(frames=32, time="off", dim=8, width=16, hidden=32)
+    chosen = comparison.choose_jepa_wm()
+    encoder = sum(p.numel() for p in sc.SceneEncoder(1408, 2, dim=8, width=16, hidden=32).parameters())
+    width = chosen["selected"]["width"]
+    by_hidden = {r["mlp_hidden"]: r["parameters"] for r in plain["candidates"]}
+    assert all(r["parameters"] == by_hidden[r["mlp_hidden"]]+encoder+8*width for r in chosen["candidates"])
+    assert chosen["matched"] and abs(chosen["transformer_parameters"]-chosen["po_parameters"])*100 <= chosen["po_parameters"]
+    assert chosen["po_parameters"] > plain["po_parameters"]                       # PO 那边也含上下文模块
+    model, info = ac_training.build("jepa_wm_small", torch.device("cpu"))
+    assert model.scene_spec == scene and info["scene"] == scene and info["parameters"] == chosen["transformer_parameters"]
+    assert comparison.ac_scene("dino_wm_small") is None
+    monkeypatch.setenv(checks.TIME_INPUT_ENV, "on")
+    with pytest.raises(ValueError, match="不接显式时间输入"):
+        comparison.ac_scene("jepa_wm_small")

@@ -74,10 +74,13 @@ def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
     """模型初始化 RNG 局部隔离（种子同 PO-JEPA）；官方规模从 PO_JEPA_AC_CHECKPOINT 指向的官方权重载入。"""
     from . import checks, comparison
     spec = comparison.ac_spec(condition)   # TIERB：档位下 jepa_wm_small 按档放大（comparison.choose_jepa_wm），其余同 spec_for
+    scene = comparison.ac_scene(condition)   # CTX32：jepa_wm_small 在场景上下文打开时读同样的上下文（关时 None，逐位不变）
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(checks.model_seed())
-        model = ac_baseline.ACPredictor(spec)
+        model = ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene)))
     info = ac_baseline.describe(condition, spec)
+    if scene is not None:
+        info["scene"] = dict(scene)
     if condition == "vjepa2_ac":
         from po_jepa import datasets, encoders
         if datasets.active().knobs.encoder != encoders.DEFAULT:
@@ -125,6 +128,20 @@ def load_clips(features, rows, device, frames=CLIP_FRAMES) -> tuple[torch.Tensor
     return torch.stack(clips).to(device), torch.stack(actions).to(device)
 
 
+def clip_scene(features, rows, device):
+    """CTX32：片段起点的场景观测（每行 (轨迹, 起点) 起点前 K 帧和动作，scene_data.observation_for；和 PO-JEPA、TF 在同一起点读到的
+    完全相同）拼成一批；场景上下文关着时 None。只读片段起点及以前的帧。"""
+    from po_jepa.scene_context import SceneObservation
+    from . import scene_data
+    settings = scene_data.scene_settings()
+    if settings is None or settings[0] == 0:
+        return None
+    values = [scene_data.observation_for(Path(features)/f"{q.trajectory_id:04d}", q.start_tick, settings[0], device=str(device))
+              for q in rows]
+    return SceneObservation(torch.cat([v.frames for v in values]), torch.cat([v.actions for v in values]),
+                            torch.cat([v.valid for v in values]), torch.cat([v.time_origin for v in values]))
+
+
 def _lr(condition, loss_config, completed):
     return training.scheduled_lr(loss_config, completed)*PEAK_LR[condition]/training.BASE_LR
 
@@ -141,12 +158,14 @@ def _clip_states(model, clips, states):
     return states
 
 
-def train_step(condition, model, optimizer, clips, actions, loss_config: LossConfig, completed: int, states=None):
+def train_step(condition, model, optimizer, clips, actions, loss_config: LossConfig, completed: int, states=None, *, scene=None):
     """官方 teacher forcing + 2 步自回归；返回与其他条件同格式的 TrainingStepResult。
     `states`：true_state 时真实状态 [B, 9, 7]（S08b），learned_constant 时必须为 None（v7）。
     DINO-WM、JEPA-WM 走 `_wm_losses`（见文件头）。"""
     if condition in ac_baseline.WM_CONDITIONS:
-        return _wm_step(condition, model, optimizer, clips, actions, loss_config, completed, states)
+        return _wm_step(condition, model, optimizer, clips, actions, loss_config, completed, states, scene)
+    if scene is not None:
+        raise ValueError("only JEPA-WM reads the scene context")
     states = _clip_states(model, clips, states)
     model.train()
     optimizer.zero_grad(set_to_none=True)
@@ -196,13 +215,18 @@ def rollout_prefix(completed: int) -> int:
     return int(np.random.default_rng([checks.model_seed(), int(completed)]).integers(span))
 
 
-def _wm_losses(condition, model, clips, actions, completed):
-    """→ (loss, 记录的分项)。clips [B,4,N,E]（N = 256），actions [B,3,m]；MSE，目标是 LN 后的特征。"""
+def _wm_losses(condition, model, clips, actions, completed, scene=None):
+    """→ (loss, 记录的分项)。clips [B,4,N,E]（N = 256），actions [B,3,m]；MSE，目标是 LN 后的特征。
+    CTX32：模型建了上下文编码器时 scene 是片段起点的场景观测（clip_scene）：ξ 由片段第 0 帧（没做 LN，和评测时的起点帧同一口径）和
+    起点前 K 帧推断一次，teacher forcing 和滚动两次前向都用它（ξ 带梯度，编码器跟着预测损失一起训）。没建时 scene 必须是 None。"""
     if model.spec.conditioning == "token" or clips.shape[1] != WM_CLIP_FRAMES or actions.shape[1] != WM_CLIP_FRAMES-1:
         raise ValueError("DINO-WM / JEPA-WM train on 4-frame clips with 3 actions")
     e = clips.shape[-1]
     h = F.layer_norm(clips, (e,))
-    z_tf = model.predict_frames(h[:, :-1], actions, 16, 16)                      # 预测第 1..3 帧
+    if (getattr(model, "scene_spec", None) is None) != (scene is None):
+        raise ValueError("the scene observation is given exactly when the predictor was built with a scene context")
+    xi = None if scene is None else model.scene_vector(clips[:, 0], scene)
+    z_tf = model.predict_frames(h[:, :-1], actions, 16, 16, scene=xi)            # 预测第 1..3 帧
     tf = F.mse_loss(z_tf, h[:, 1:])
     steps = WM_ROLLOUT_STEPS[condition]
     if steps == 1:
@@ -210,17 +234,17 @@ def _wm_losses(condition, model, clips, actions, completed):
     t = rollout_prefix(completed)
     window = model.spec.context_frames
     context = torch.cat([h[:, :t+1], z_tf[:, t:t+1]], 1).detach()[:, -window:]   # rollout_stop_gradient
-    nxt = model.predict_frames(context, actions[:, :t+2][:, -window:], 16, 16)[:, -1]
+    nxt = model.predict_frames(context, actions[:, :t+2][:, -window:], 16, 16, scene=xi)[:, -1]
     roll = F.mse_loss(nxt, h[:, t+2])
     return tf/(steps+1)+roll/steps, dict(ac_teacher_forcing=tf.detach().item(), ac_rollout=roll.detach().item(), ac_rollout_prefix=t)
 
 
-def _wm_step(condition, model, optimizer, clips, actions, loss_config, completed, states):
+def _wm_step(condition, model, optimizer, clips, actions, loss_config, completed, states, scene=None):
     if states is not None:
         raise ValueError("DINO-WM / JEPA-WM take no states")
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    loss, parts = _wm_losses(condition, model, clips, actions, completed)
+    loss, parts = _wm_losses(condition, model, clips, actions, completed, scene)
     if not torch.isfinite(loss):
         raise ValueError("nonfinite AC loss")
     loss.backward()
@@ -249,7 +273,9 @@ def save_checkpoint(condition, path, model, optimizer, completed, sampling, prov
     path = Path(path)
     if path.exists(): raise FileExistsError(path)
     device = next(model.parameters()).device
+    scene = getattr(model, "scene_spec", None)   # CTX32：场景规格只在打开时写（以前的检查点键不变）
     payload = dict(schema=SCHEMA, condition=condition, spec=ac_baseline.spec_snapshot(model.spec), info=info,
+                   **({} if scene is None else dict(scene=dict(scene))),
                    model_state=training._cpu_tree(dict(model.state_dict())),
                    optimizer_state=training._cpu_tree(optimizer.state_dict()), provenance=provenance,
                    completed_steps=completed, sampling_state=training._sampling(sampling), model_training=model.training,
@@ -270,6 +296,7 @@ def load_checkpoint(condition, path, expected_sha, model, optimizer, expected_pr
         raise ValueError("checkpoint SHA mismatch before loading")
     payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     if (payload["schema"] != SCHEMA or payload["condition"] != condition or payload["spec"] != ac_baseline.spec_snapshot(model.spec)
+            or payload.get("scene") != getattr(model, "scene_spec", None)   # CTX32：场景规格不同的检查点互相读不进来
             or not training._same_native(payload["provenance"], expected_provenance)):
         raise ValueError("AC checkpoint condition/spec/provenance mismatch")
     device = next(model.parameters()).device
