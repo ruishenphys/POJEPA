@@ -72,6 +72,14 @@ def extras(d):
         out["donors"] = d["donors"]
     if "win_params" in d.files:
         out["win_param_names"] = d["win_param_names"]; out["win_params"] = d["win_params"]
+    # prereg §7 note seven item 30 (c): what the answers registered about the code that produced them goes through unchanged;
+    # tool_sha256 = this exporter's digest together with the producing tool's own
+    if "evaluation_source_sha256" in d.files:
+        out["evaluation_source_sha256"] = str(d["evaluation_source_sha256"])
+    tool = {"tools/physics_exam_dwad/pexam7_export_dwad.py": sha(__file__)}
+    if "tool_sha256" in d.files:
+        tool["answers"] = str(d["tool_sha256"])
+    out["tool_sha256"] = json.dumps(tool, sort_keys=True)
     return out
 
 

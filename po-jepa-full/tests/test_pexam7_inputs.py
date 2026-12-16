@@ -1005,3 +1005,31 @@ def test_export_dwad_synthetic_end_to_end():
     """验卷答卷 → 场景文件 → 落盘：重算的 θ_k、准入和手算一致（tools/physics_exam_dwad/check_export7.py）。"""
     r = subprocess.run([sys.executable, str(ROOT / "tools/physics_exam_dwad/check_export7.py")], capture_output=True, text=True)
     assert r.returncode == 0 and "check_export7 OK" in r.stdout, r.stdout+r.stderr
+
+
+def test_cli_provenance_is_copied_not_invented(tmp_path):
+    """预登记补注七第 30 条 (c)：答卷和场景文件登记的出处原样抄进 provenance.json，没登记的记 null，不替它补。"""
+    import hashlib
+    root = tmp_path / "exam"; folder = root / "stage1-s0-exam" / DWS
+    world = synth_pack(n=100, seed=1, start=True)
+    write_scene(folder, world)
+    src = json.dumps({"src/po_jepa/runtime/evaluation.py": "ab"})
+    write_run(folder, world, "A1", 1703, lambda ro, q, T: .05, evaluation_source_sha256=src, tool_sha256="t1", train_delivery_manifest_sha256="m1",
+              eval_delivery_manifest_sha256="m1", train_consumer_sha256=json.dumps({"a.py": "c"}))
+    write_run(folder, world, "A6", 1703, lambda ro, q, T: .6)
+    (root / "stage1-s0-exam" / "expected.json").write_text(json.dumps({"A1": [DWS], "A6": [DWS]}))
+    r = subprocess.run([sys.executable, TOOL, "--root", str(root), "--draws", "200", "--tol", "100"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    p = json.loads((root / "stage1-s0-exam" / "provenance.json").read_text())
+    a1 = p["runs"][f"A1/{DWS}/seed1703"]
+    assert a1["evaluation_source_sha256"] == json.loads(src) and a1["tool_sha256"] == "t1" and a1["train_consumer_sha256"] == {"a.py": "c"}
+    assert a1["train_delivery_manifest_sha256"] == a1["eval_delivery_manifest_sha256"] == "m1"
+    assert a1["file_sha256"] == hashlib.sha256((folder / "windows" / "A1_seed1703.npz").read_bytes()).hexdigest()
+    a6 = p["runs"][f"A6/{DWS}/seed1703"]
+    assert all(a6[k] is None for k in ("evaluation_source_sha256", "tool_sha256", "train_delivery_manifest_sha256",
+                                       "eval_delivery_manifest_sha256", "train_consumer_sha256")) and a6["file_sha256"] != a1["file_sha256"]
+    assert set(p["reference"]) == set(p["law_subset"]) == {DWS}
+    assert p["reference"][DWS]["file_sha256"] == hashlib.sha256((folder / "windows" / "scene_full.npz").read_bytes()).hexdigest()
+    assert p["law_subset"][DWS]["file_sha256"] != p["reference"][DWS]["file_sha256"] and p["reference"][DWS]["tool_sha256"] is None
+    tool = p["score_inputs"]["tool_sha256"]
+    assert tool["tools/physics_exam_dwad/pexam7_inputs.py"] == hashlib.sha256(Path(TOOL).read_bytes()).hexdigest() and len(tool) == 4

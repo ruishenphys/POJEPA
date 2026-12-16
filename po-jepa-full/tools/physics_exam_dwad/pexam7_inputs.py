@@ -41,7 +41,13 @@ and per scene folder <root>/<table>/<scene dataset string>/windows/:
         full set; else the run is refused (encoder, pair/dup or data set differ from the validation's);
         answers_sha256 = scene_full.npz's (scene.npz's when there is no full set) and "reader_sha256|<grid>|<q>" of every grid and
         quantity answered must equal the scene files' (stepwise uses the fine reader); other string keys are copied to the notes.
+        Optional strings for provenance.json (prereg §7 note seven item 30 (c)), copied as is, JSON decoded, null when absent:
+        evaluation_source_sha256, tool_sha256, train_delivery_manifest_sha256, eval_delivery_manifest_sha256,
+        train_consumer_sha256 (run answers); evaluation_source_sha256, tool_sha256 (scene files).
 Writes (the layout in pexam6_judge.py's header):
+  <table>/provenance.json        runs["<arm>/<scene>/seed<seed>"], reference["<scene>"] (scene_full.npz), law_subset["<scene>"]
+                                 (scene.npz): the strings above plus file_sha256 of the source file; score_inputs.tool_sha256 =
+                                 digests of this tool's files. Recorded only; the judgement decides whether they agree.
   full set, per scene:
   <scene>/reference.npz, <arm>_seed<seed>.npz   cells "dim|readout|T|q" and "trend|<stratum>|<T>|<q>", ids = the full set's trajectories
   <scene>/admitted.json          the cells of the full-set analyses: admitted at the medium tier by the validation (law subset) and
@@ -61,13 +67,14 @@ Writes (the layout in pexam6_judge.py's header):
                                  by side (prereg §9.4, descriptive); dimension scores (full set); feature-check gaps
 usage: python -I pexam7_inputs.py --root DIR [--draws 2000] [--tol 0.01] [--prune]
 """
-import argparse, json, math, sys
+import argparse, hashlib, json, math, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import numpy as np  # noqa: E402
 from po_jepa import physics_exam_inputs as X, physics_exam_relative as R  # noqa: E402
 
+ROOT = Path(__file__).resolve().parents[2]
 SCENE_FILE, FULL_FILE = "scene.npz", "scene_full.npz"
 # per-scene outputs that exist only with a full-set scene file
 FULL_OUTPUTS = ("reference.npz", "admitted.json", "full_set_cells.json", "trend_bins.json", "trend_counts.json", "overlap_check.json",
@@ -76,6 +83,34 @@ FULL_OUTPUTS = ("reference.npz", "admitted.json", "full_set_cells.json", "trend_
 
 def _strings(z, skip=()):
     return {k: str(z[k]) for k in z.files if z[k].dtype.kind in "US" and z[k].ndim == 0 and k not in skip}
+
+
+PROVENANCE_FILE = "provenance.json"
+RUN_PROVENANCE = ("evaluation_source_sha256", "tool_sha256", "train_delivery_manifest_sha256", "eval_delivery_manifest_sha256",
+                  "train_consumer_sha256")
+REFERENCE_PROVENANCE = ("evaluation_source_sha256", "tool_sha256")
+SELF_FILES = ("tools/physics_exam_dwad/pexam7_inputs.py", "src/po_jepa/physics_exam_inputs.py", "src/po_jepa/physics_exam_relative.py",
+              "src/po_jepa/physics_exam_tiers.py")
+
+
+def file_sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def provenance_of(meta, keys, path):
+    """Prereg §7 note seven item 30 (c): what the producer of an answers / scene file registered about its own code, copied as is
+    (a JSON string is decoded); a key the file does not carry is null. Nothing is judged here: the judgement compares them."""
+    out = {}
+    for k in keys:
+        v = meta.get(k)
+        if v is not None:
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+        out[k] = v
+    out["file_sha256"] = file_sha(path)
+    return out
 
 
 def load_pack(path, sub=None):
@@ -164,6 +199,7 @@ def expected_scenes(folder, scenes):
 
 def do_table(folder, draws, tol, prune):
     runs, detail = {}, {}
+    prov = dict(runs={}, reference={}, law_subset={}, score_inputs=dict(tool_sha256={n: file_sha(ROOT / n) for n in SELF_FILES}))
     scene_dirs = sorted(p for p in folder.iterdir() if p.is_dir() and (p / "windows" / SCENE_FILE).exists())
     expected = expected_scenes(folder, [p.name for p in scene_dirs])
     # outputs of an earlier call whose source answers are gone would still be read by the judgement (it globs A*_seed*.npz)
@@ -194,6 +230,9 @@ def do_table(folder, draws, tol, prune):
         if sub.meta_reps != draws:
             print(f"note: {scene}: the validation report used {sub.meta_reps} draws, this call {draws}; theta_k intervals not cross-checked", flush=True)
         dump(sd / "admission_tiers.json", X.admission_by_tier(sub))
+        prov["law_subset"][scene] = provenance_of(sub.meta, REFERENCE_PROVENANCE, sd / "windows" / SCENE_FILE)
+        if full is not None:
+            prov["reference"][scene] = provenance_of(full.meta, REFERENCE_PROVENANCE, sd / "windows" / FULL_FILE)
         plan = cells = None
         if full is None:
             print(f"note: {folder.name} {scene}: no {FULL_FILE}; only the law-subset outputs are written, no relative comparison (prereg §9.3)", flush=True)
@@ -226,10 +265,12 @@ def do_table(folder, draws, tol, prune):
                 det.update(estar_full_set=X.cell_estars(full, m_full), dimension_scores_full_set=X.dimension_scores(full, m_full, cells),
                            full_set=dict(trajectories=full.n, windows=len(full.wins)))
             detail[f"{arm}/{scene}/seed{int(seed)}"] = det
+            prov["runs"][f"{arm}/{scene}/seed{int(seed)}"] = provenance_of(m_sub.meta, RUN_PROVENANCE, f)
         print(folder.name, scene, "theta_k intervals cross-checked", n_ci, flush=True)
         print(folder.name, scene, "law subset", sub.n, "full set", full.n if full is not None else None, "runs", sum(1 for k in runs if k[1] == scene),
               "trend", (plan.Ts if plan.written else "not written") if plan is not None else None, flush=True)
     dump(folder / "absolute.json", X.absolute_table(runs, expected))
+    dump(folder / PROVENANCE_FILE, prov)
     dump(folder / "absolute_detail.json", dict(
         windows="tier verdicts are judged on the law subset (prereg §9: the 30 lowest test trajectories); full-set e* is descriptive and never compared with theta_k",
         resampling=dict(kind="trajectory-cluster bootstrap as pexam3_score.boots", seed=X.SEED, draws=draws), runs=detail))

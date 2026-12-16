@@ -102,3 +102,13 @@ v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17�
 - 经典场景（单摆等）的场景文件导出：`pexam2_*` 不在这个底座上，PEXAM 链合并后照 `pexam7_export_dwad.py` 写一份（位置、速度两个量）。
 - 双井的验卷脚本目前只收 DINOv2，V-JEPA 2.1 和逐轨迹参数数据上的验卷答卷还没有，所以没有真实数据走过这条链。
 - `pexam3_validate.py dphys` 新加的 `first_diff` 只做了语法检查和合成核对，没在真实数据上重跑。
+
+## 6. 出处登记（预登记补注七第 30 条 (c)）
+
+每张表写 `provenance.json`，只登记、不判定（一致不一致由 PEXAM6 判）：
+
+- `runs["<臂>/<场景目录名>/seed<种子>"]`：答卷 npz 里的字符串键 `evaluation_source_sha256`、`tool_sha256`、`train_delivery_manifest_sha256`、`eval_delivery_manifest_sha256`、`train_consumer_sha256` 原样抄（JSON 字符串解码），答卷没带的记 null；另加答卷文件的 `file_sha256`。
+- `reference["<场景目录名>"]`（scene_full.npz）和 `law_subset["<场景目录名>"]`（scene.npz）：`evaluation_source_sha256`、`tool_sha256`、`file_sha256`。导出脚本把验卷答卷里的 `evaluation_source_sha256` 原样带过来，`tool_sha256` = 导出脚本自己的摘要加验卷答卷登记的 `tool_sha256`。
+- `score_inputs.tool_sha256`：落盘工具四个文件的摘要（pexam7_inputs.py、physics_exam_inputs.py、physics_exam_relative.py、physics_exam_tiers.py）。
+
+这些键由出答卷的一方写（模型交卷、2.1 验卷）；本段不替它们补，也不拿缺键拒收。
