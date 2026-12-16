@@ -355,7 +355,9 @@ def main(argv=None):
     enc = f"--upstream-root {a.upstream_root} --checkpoint {a.encoder}"
     if a.stage == "encode":
         t.comment("V-JEPA 2.1 features of the training datasets (all three splits) and of the held-out parameter test sets "
-                  "(test split only). tubelet=pair scenes are encoded as two-frame pairs, the others as single-frame copies.")
+                  "(test split only). tubelet=pair scenes are encoded as two-frame pairs, the others as single-frame copies. Loading the "
+                  "V-JEPA 2.1 encoder peaks at about 8.1 GB of host memory per process (measured by the ENC21 thread): allow 8-9 GB "
+                  "for each encode command that runs at the same time.")
         sets = [(scene_name(s), "") for s in systems] + [(scene_name(s, h), " --splits test") for s in systems for h in HELDOUT]
         t.segment("S1-ENC", f"encode (GPU, {len(sets)*a.shards} independent commands)")
         for name, splits in sets:
