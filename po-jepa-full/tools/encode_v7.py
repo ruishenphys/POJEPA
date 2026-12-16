@@ -89,6 +89,8 @@ def _parse():
     parser.add_argument("mode", choices=("encode", "reuse", "finalize"))
     parser.add_argument("--system", required=True)
     parser.add_argument("--trajectories", type=int, required=True)
+    parser.add_argument("--id-space", type=int, choices=(2000,),
+                        help="D5：子集的编号空间（--trajectories 500 --id-space 2000 = 数据集 <场景>-500of2000，见 po_jepa/datasets.py SUBSETS）")
     parser.add_argument("--variant", default="", help="可调数据集的调节项，例如 gain=2,axes=x（见 src/po_jepa/variants.py）")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--from", dest="source", type=Path,
@@ -111,7 +113,8 @@ def _parse():
 
 def main():
     args = _parse()
-    os.environ["PO_JEPA_DATASET"] = f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+    os.environ["PO_JEPA_DATASET"] = (f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+                                     f"{'of'+str(args.id_space) if getattr(args, 'id_space', None) else ''}")
     sys.path.insert(0, str(ROOT/"src"))
     import numpy as np
     import torch
@@ -206,7 +209,7 @@ def main():
                        # TT2：tabletop 的画面由 MuJoCo 渲染，像素随 MuJoCo 版本和 OpenGL 后端（NVIDIA EGL、Mesa、Windows WGL）差末位，记下来
                        **(_mujoco_record() if spec.system == variants.TABLETOP else {}))
     wanted = _splits(args.splits)
-    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）
+    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）；D5：子集只有三段的编号
     ids = [t for t in spec.trajectory_ids() if t % total == index and spec.split_for(t) in wanted]
     if spec.base is not None:
         # DATA8K：前 base_count 条只能来自 reuse（和 2000 条的模型同一份特征），这里只编新加的训练轨迹
@@ -284,6 +287,7 @@ def main():
         manifest = dict(
             schema_version=cache.V7_SCHEMA, status="complete", system=spec.system, dataset_count=spec.count,
             **({"variant": spec.variant} if spec.variant else {}),
+            **({"id_space": spec.id_space} if spec.id_space is not None else {}),   # D5：子集记编号空间，普通数据集的 manifest 逐字节不变
             trajectory_id=tid, split=spec.split_for(tid), shape=list(stored.shape), dtype=args.dtype,
             feature_file="raw_z.npy", feature_sha256=cache.file_sha(folder/"raw_z.npy"),
             states_file="states.npy", states_sha256=cache.file_sha(folder/"states.npy"),
@@ -848,7 +852,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         if complete["manifest_sha256"] != cache.file_sha(folder/"manifest.json"):
             raise ValueError(f"trajectory {tid}: manifest SHA mismatch")
         m = json.loads((folder/"manifest.json").read_bytes())
-        if m["system"] != spec.system or m["dataset_count"] != spec.count or m.get("variant", "") != spec.variant:
+        if (m["system"] != spec.system or m["dataset_count"] != spec.count or m.get("variant", "") != spec.variant
+                or m.get("id_space") != spec.id_space):
             raise ValueError(f"trajectory {tid}: encoded for {m['system']}-{m['dataset_count']}")
         # S25b：manifest 的 tubelet 记录要和数据集的调节项一致（tubelet=pair ⇔ 有记录，且记录逐项等于编码定义）
         try:
@@ -953,6 +958,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                          encode_batch_unrecorded=sum(b is None for b in batches)) if any(b is not None for b in batches) else {})
     report = dict(mode="encode_v7", status="passed", system=spec.system, dataset_count=spec.count,
                   **({"variant": spec.variant} if spec.variant else {}),
+                  **({"id_space": spec.id_space} if spec.id_space is not None else {}),
                   splits=dict(train=spec.train, validation=spec.validation, test=spec.test),
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
                   evidence_roles=sorted(roles), **batch_record,

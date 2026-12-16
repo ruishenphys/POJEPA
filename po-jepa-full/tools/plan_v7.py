@@ -260,7 +260,13 @@ def _job_env(job_dir):
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
                       PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"),
                       # SSTR：空间一致性结构开关（默认 off 时 job.json 没有这个键）
-                      PO_JEPA_SPACE_STRUCTURE=variant.get("space_structure", "off"))
+                      PO_JEPA_SPACE_STRUCTURE=variant.get("space_structure", "off"),
+                      # CTX：场景上下文、显式时间输入（默认 0 / off 时 job.json 没有这两个键）；混合数据记在 job.json 的 mixture 键（锚数据集写在 dataset）
+                      PO_JEPA_SCENE_CONTEXT=variant.get("scene_context", "0"),
+                      PO_JEPA_TIME_INPUT=variant.get("time_input", "off"),
+                      PO_JEPA_MIXTURE=job.get("mixture", ""),
+                      # CTX：BE 预算 L 的仿真器规则（默认 fixed 时 job.json 没有这个键）
+                      PO_JEPA_EXPANSION_BUDGET_RULE=variant.get("expansion_budget_rule", "fixed"))
     scene, _, count = job["dataset"].rpartition("-")
     os.environ["PO_JEPA_DATASET"] = f"{scene}:{count}"
     return job_dir, job
@@ -304,7 +310,7 @@ def main():
         raise SystemExit("tabletop 的规划没接（状态摘要、目标、掩码、单位都没定义），见 docs/segments/TT3.md")
     # 训练数据集和 --test-variant 给出的测试数据集都在建模型、读 checkpoint 之前核（Codex 复审 S24a–c：原来测试变体在模型载入后才拒绝）
     test_spec = base if a.test_variant is None else datasets.DatasetSpec(
-        base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)))
+        base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)), **base.subset_kwargs)
     for checked in (base, test_spec):
         _refuse_unsupported(checked.knobs, systems.TICKS)
     check_same_tubelet(base, test_spec)

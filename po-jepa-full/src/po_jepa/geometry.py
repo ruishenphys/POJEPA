@@ -144,7 +144,12 @@ def apply_spatial_transfer(values: Tensor, transfer: SpatialTransfer) -> Tensor:
         raise ValueError("values must have nonempty [B,N,C] or [B,T,N,C] axes")
     if values.shape[-2] != transfer.source.height*transfer.source.width or not torch.isfinite(values).all():
         raise ValueError("spatial token N mismatch or nonfinite values")
-    return _resize_field(values, transfer.source, transfer.target.height, transfer.target.width, transfer.method)
+    result = _resize_field(values, transfer.source, transfer.target.height, transfer.target.width, transfer.method)
+    # CTX（scene_context.py）：观测挂着上下文时，上下文帧用同一个 R 池化、挂到结果上；没挂时原样返回（逐位不变）
+    if getattr(values, "_po_jepa_scene_observation", None) is not None:
+        from .scene_context import transfer_observation
+        result = transfer_observation(values, result, transfer)
+    return result
 
 
 # SSTR2（2026-12-15，docs/segments/SSTR2.md）：dg = 粗支输入除了块平均再带块内一阶矩。只对 2×2 块平均（16×16→8×8）定义：

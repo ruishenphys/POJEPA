@@ -1,0 +1,257 @@
+{
+ "mixture": null,
+ "datasets": [
+  "van_der_pol-500",
+  "wave~tubelet=pair-500",
+  "wave~speed=0.22,tubelet=pair-500",
+  "wave~damping=0.3,tubelet=pair-500",
+  "gray_scott-500"
+ ],
+ "budget_per_tick": 0.4,
+ "note": "van_der_pol: central-difference Jacobians, 4 trajectories; wave (4 trajectories) and gray_scott (2 trajectories): block power iteration run until the estimate changes < 1% between rounds",
+ "rows": [
+  {
+   "dataset": "van_der_pol-500",
+   "state_dim": 2,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 0.2945001539306642,
+     "p95": 0.19880152703189677,
+     "median": 0.11908924596694734,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.20882068754747315,
+     "p95": 0.17245642891526755,
+     "median": 0.10496503219900591,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.1593870453992433,
+     "p95": 0.13402400433794415,
+     "median": 0.06342368071429552,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.12309161143859293,
+     "p95": 0.10052220619498642,
+     "median": 0.03368733569335308,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.02934809586768176,
+     "p95": 0.02925613321416046,
+     "median": 0.011611149413480857,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.3338406086434356,
+     "p95": 0.22735746294560963,
+     "median": 0.11896752042503089,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.23763378479492542,
+     "p95": 0.18063101482804556,
+     "median": 0.10360775761767246,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.15584193843427668,
+     "p95": 0.1288877061853707,
+     "median": 0.06617162798421367,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.1268187482652867,
+     "p95": 0.10236986848752112,
+     "median": 0.030547550093587582,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.030348133756661334,
+     "p95": 0.029901193568332676,
+     "median": 0.010565722675705401,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 1.9
+  },
+  {
+   "dataset": "wave~tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, until the estimate changes < 1% between rounds; lower bound of sigma_max)",
+   "iterations": {
+    "max": 8,
+    "per_window": [
+     8,
+     6,
+     6,
+     7,
+     4,
+     6,
+     7,
+     6,
+     5,
+     8,
+     6,
+     5,
+     4,
+     8,
+     6,
+     7
+    ]
+   },
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.010962343353407946,
+     "p95": 0.010207072997648975,
+     "median": 0.00506463048922306,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 56.4
+  },
+  {
+   "dataset": "wave~speed=0.22,tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, until the estimate changes < 1% between rounds; lower bound of sigma_max)",
+   "iterations": {
+    "max": 11,
+    "per_window": [
+     6,
+     10,
+     6,
+     6,
+     8,
+     7,
+     10,
+     6,
+     8,
+     7,
+     9,
+     11,
+     4,
+     3,
+     9,
+     5
+    ]
+   },
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.010024345057531145,
+     "p95": 0.00953237340554594,
+     "median": 0.0037432552769507046,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 69.1
+  },
+  {
+   "dataset": "wave~damping=0.3,tubelet=pair-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, until the estimate changes < 1% between rounds; lower bound of sigma_max)",
+   "iterations": {
+    "max": 10,
+    "per_window": [
+     5,
+     8,
+     5,
+     6,
+     8,
+     6,
+     7,
+     6,
+     3,
+     6,
+     6,
+     5,
+     10,
+     7,
+     6,
+     6
+    ]
+   },
+   "std": {
+    "T8": {
+     "windows": 16,
+     "max": 0.0049906782566444385,
+     "p95": 0.004373547308329251,
+     "median": 0.0014437664852295809,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 59.1
+  },
+  {
+   "dataset": "gray_scott-500",
+   "state_dim": 32770,
+   "trajectories": [
+    0,
+    200
+   ],
+   "method": "block power iteration on D^-1 J_T D (T = 8 ticks, 4 vectors, until the estimate changes < 1% between rounds; lower bound of sigma_max)",
+   "iterations": {
+    "max": 11,
+    "per_window": [
+     10,
+     7,
+     11,
+     4,
+     10,
+     5,
+     8,
+     5
+    ]
+   },
+   "std": {
+    "T8": {
+     "windows": 8,
+     "max": 0.22622509464015636,
+     "p95": 0.22366000031789118,
+     "median": 0.1914374661440748,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 202.6
+  }
+ ]
+}

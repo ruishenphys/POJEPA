@@ -6,8 +6,10 @@ v6 及以前把"200 条、160/20/20"写死在十几处；v7 把它们集中到�
 run.py 用 --system / --trajectories 设置环境变量 PO_JEPA_DATASET="<system>:<count>"，
 子进程启动时读取一次；同一进程内不允许中途切换，避免一半代码用旧划分。
 """
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 import os
+from pathlib import Path
 
 ENV = "PO_JEPA_DATASET"
 DEFAULT_SYSTEM = "double_well"
@@ -36,6 +38,12 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
 COUNTS = (40, 200, 500, 2000, 8000)
 LAW_SYSTEMS = SYSTEMS[13:]      # DSET1：规律审计系统（po_jepa.physlaw）
 EXTENDED = {8000: 2000}     # 扩训练集的条数 → 沿用其验证段、测试段（和标定）的基础条数
+# D5（2026-12-16 数据集与考卷排查报告）：500 条按 0…499 编号时，测试段 450–499 落在同一场景 2000 条数据集的训练段 0–1599 里
+# （同一编号的轨迹逐位相同），拿 2000 条训练的模型考 500 条的测试段就是泄漏。子集写法 'scene:500of2000'（tag `scene-500of2000`）：
+# 500 条从 2000 条的编号空间里取，每段取 2000 条数据集同名段的开头 —— 训练 0…399、验证 1600…1649、测试 1800…1849。
+# 轨迹和 2000 条数据集的同编号逐位相同（随机流只由系统和编号决定），训练段 ⊂ 它的训练段、测试段 ⊂ 它的测试段。
+# 段内条数和 500 条的普通数据集相同（400/50/50）。不写 of 的数据集一切照旧。
+SUBSETS = {500: 2000}       # 子集的条数 → 编号空间（另一个登记过的条数）
 
 
 class IdRanges(tuple):
@@ -80,6 +88,9 @@ class DatasetSpec:
     count: int
     # v7 可调数据集：规范化的调节项字符串（见 po_jepa.variants），空 = 基础场景
     variant: str = ""
+    # D5：子集的编号空间（SUBSETS）；None = 普通数据集，编号 0…count−1。参与相等比较、不参与 hash（Codex CTX2 P2-1）：普通数据集的
+    # hash 和加这一项以前相同（仍是 (system, count, variant) 的 hash）；子集和同条数的普通数据集 hash 相同但不相等
+    id_space: int | None = field(default=None, hash=False)
 
     def __post_init__(self):
         if self.system not in SYSTEMS:
@@ -94,6 +105,13 @@ class DatasetSpec:
             raise ValueError(f"调节项须写成规范形式：{variants.format(self.system, variants.parse(self.system, self.variant))!r}")
         if self.system == "tabletop" and variants.parse(self.system, self.variant).pairs and self.count in EXTENDED:
             raise ValueError("pairs=1 不接扩训练集（DATA8K）的条数")
+        if self.id_space is not None and (type(self.id_space) is not int or SUBSETS.get(self.count) != self.id_space):
+            raise ValueError(f"子集只登记了 {', '.join(f'{c}of{n}' for c, n in SUBSETS.items())}")
+
+    @property
+    def subset_kwargs(self) -> dict:
+        """派生同编号空间的数据集时传给 DatasetSpec 的关键字：普通数据集是空字典（调用形式和 D5 以前一样），子集是 {"id_space": …}。"""
+        return {} if self.id_space is None else {"id_space": self.id_space}
 
     @property
     def knobs(self):
@@ -169,8 +187,8 @@ class DatasetSpec:
         return start_tick+min(duration_ticks, BRANCH_SHORTEST_FUTURE) > self.branch_first_diff(trajectory_id)
 
     def trajectory_ids(self) -> list:
-        """全部轨迹编号（升序）：0…count−1，带 pairs 时再加分支编号。编码、汇总按它列轨迹。"""
-        return list(range(self.count))+list(self.branch_ids)
+        """全部轨迹编号（升序）：0…count−1（D5 子集是它的三段），带 pairs 时再加分支编号。编码、汇总按它列轨迹。"""
+        return list(self.ids)+list(self.branch_ids)
 
     @property
     def base_train(self) -> int:
@@ -203,6 +221,10 @@ class DatasetSpec:
             if split == "train":
                 return IdRanges(self.base.split_range("train"), range(self.base.count, self.count))
             return self.base.split_range(split)
+        if self.id_space is not None:
+            # D5：编号空间那份数据集同名段的开头，长度是本数据集的段长
+            start = DatasetSpec(self.system, self.id_space, self.variant).split_range(split).start
+            return range(start, start+{"train": self.base_train, "validation": self.validation, "test": self.test}[split])
         a, b = self.base_train, self.base_train+self.validation
         if split == "train":
             if self.branch_ids:
@@ -220,6 +242,8 @@ class DatasetSpec:
             return "train"                    # TT8：分支编号（check_id 已核它是本数据集的分支）
         if self.base is not None:
             return "train" if trajectory_id >= self.base.count else self.base.split_for(trajectory_id)
+        if self.id_space is not None:
+            return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         return ("train" if trajectory_id < self.base_train
                 else "validation" if trajectory_id < self.base_train+self.validation else "test")
 
@@ -240,6 +264,11 @@ class DatasetSpec:
         return self.tag if self.base is None else self.base.tag
 
     def check_id(self, trajectory_id: int) -> None:
+        if self.id_space is not None:
+            if type(trajectory_id) is not int or trajectory_id not in self.ids:
+                raise ValueError(f"trajectory_id must be an integer in {self.tag}'s segments "
+                                 + ", ".join(f"[{r.start},{r.stop-1}]" for r in self.ids.ranges))
+            return
         if type(trajectory_id) is not int:
             raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]")
         if 0 <= trajectory_id < self.count:
@@ -248,6 +277,13 @@ class DatasetSpec:
             return                            # TT8：本数据集训练段的成对样本分支
         raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]"
                          + (" or a branch id of this dataset" if self.paired else ""))
+
+    @property
+    def ids(self) -> range | IdRanges:
+        """全部轨迹编号（升序）：普通数据集、扩训练集是 0…count−1；D5 子集是三段拼起来（IdRanges）。"""
+        if self.id_space is None:
+            return range(self.count)
+        return IdRanges(*(self.split_range(name) for name in ("train", "validation", "test")))
 
     @property
     def is_v6_default(self) -> bool:
@@ -260,21 +296,27 @@ class DatasetSpec:
         return self.system if not self.variant else f"{self.system}~{self.variant}"
 
     @property
+    def size(self) -> str:
+        """条数的写法：普通数据集是 count，D5 子集是 `<count>of<id_space>`（tag、混合数据清单、PO_JEPA_DATASET 同一写法）。"""
+        return str(self.count) if self.id_space is None else f"{self.count}of{self.id_space}"
+
+    @property
     def tag(self) -> str:
-        return f"{self.scene}-{self.count}"
+        return f"{self.scene}-{self.size}"
 
 
 def parse(value: str | None) -> DatasetSpec:
     if not value:
         return DatasetSpec(DEFAULT_SYSTEM, DEFAULT_COUNT)
-    scene, sep, count = value.rpartition(":")
-    if not sep or not count.isdigit():
-        raise ValueError(f"{ENV} must look like 'double_well:2000' or 'double_well~gain=2:2000', got {value!r}")
+    scene, sep, size = value.rpartition(":")
+    count, of, space = size.partition("of")
+    if not sep or not count.isdigit() or (of and not space.isdigit()):
+        raise ValueError(f"{ENV} must look like 'double_well:2000', 'double_well~gain=2:2000' or 'double_well:500of2000', got {value!r}")
     system, _, knobs = scene.partition("~")
     from . import variants
     if system not in SYSTEMS:
         raise ValueError(f"unknown system {system!r}; registered: {SYSTEMS}")
-    return DatasetSpec(system, int(count), variants.format(system, variants.parse(system, knobs)))
+    return DatasetSpec(system, int(count), variants.format(system, variants.parse(system, knobs)), int(space) if of else None)
 
 
 _ACTIVE = parse(os.environ.get(ENV))
@@ -290,6 +332,102 @@ def _set_for_tests(spec: DatasetSpec) -> DatasetSpec:
     global _ACTIVE
     old, _ACTIVE = _ACTIVE, spec
     return old
+
+
+# CTX 混合数据（2026-12-15，统一方案 §4.4“经典力学联合训练”；docs/segments/CTX.md §3）：PO_JEPA_MIXTURE=<名字> 时训练序列在
+# configs/mixture/<名字>.yaml 列出的几个数据集之间轮流抽窗口。默认不设，一切和以前相同。
+# - 第一个数据集是“锚”：进程的 active() 必须就是它（run.py 按它设 PO_JEPA_DATASET），不在混合读取路径上的代码（快照、σ_z 以外的
+#   单数据集工具）照旧只读锚数据集；
+# - 读某个数据集的窗口时在 scoped(spec) 里读（划分、控制随机流、缓存核验都按那个数据集），特征根目录是 <--features-root>/<数据集 tag>；
+# - 标定文件名的数据集标签是 mix-<名字>（Mixture.tag）。
+MIXTURE_ENV = "PO_JEPA_MIXTURE"
+MIXTURE_DIR = Path(__file__).resolve().parents[2]/"configs/mixture"
+
+
+@dataclass(frozen=True)
+class Mixture:
+    """混合数据：名字和组成它的数据集（顺序固定，第一个是锚）。"""
+    name: str
+    components: tuple
+
+    def __post_init__(self):
+        if not self.name or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789-_" for ch in self.name):
+            raise ValueError("mixture names use lowercase letters, digits, '-' and '_'")
+        if len(self.components) < 2 or any(not isinstance(c, DatasetSpec) for c in self.components):
+            raise ValueError("a mixture lists at least two datasets")
+        if len({c.tag for c in self.components}) != len(self.components):
+            raise ValueError("a mixture lists each dataset once")
+        if any(c.base is not None for c in self.components):
+            raise ValueError("extended training sets (8000) do not enter a mixture")
+
+    @property
+    def tag(self) -> str:
+        return f"mix-{self.name}"
+
+    def component(self, tag: str) -> DatasetSpec:
+        for c in self.components:
+            if c.tag == tag:
+                return c
+        raise ValueError(f"{tag!r} is not a dataset of the mixture {self.name!r}")
+
+
+def load_mixture(name: str) -> Mixture:
+    """读 configs/mixture/<name>.yaml：schema_version 1、name 和文件名相同、datasets 是 'system~knobs:count' 的列表（规范写法）。"""
+    import yaml
+    path = MIXTURE_DIR/f"{name}.yaml"
+    if not path.is_file():
+        raise ValueError(f"unknown mixture {name!r}: no {path}")
+    record = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or record.get("schema_version") != 1 or record.get("name") != name
+            or not isinstance(record.get("datasets"), list)):
+        raise ValueError(f"{path.name} needs schema_version 1, name {name!r} and a datasets list")
+    specs = tuple(parse(entry) for entry in record["datasets"])
+    for entry, spec in zip(record["datasets"], specs):
+        canonical = f"{spec.scene}:{spec.size}"
+        if entry != canonical:
+            raise ValueError(f"{path.name}: write {entry!r} in the canonical form {canonical!r}")
+    return Mixture(name, specs)
+
+
+_MIXTURE = load_mixture(os.environ[MIXTURE_ENV]) if os.environ.get(MIXTURE_ENV) else None
+if _MIXTURE is not None and _MIXTURE.components[0] != _ACTIVE:
+    raise ValueError(f"{MIXTURE_ENV}={_MIXTURE.name}: {ENV} must name the mixture's first dataset {_MIXTURE.components[0].tag} "
+                     f"(got {_ACTIVE.tag})")
+
+
+def mixture() -> Mixture | None:
+    """当前进程的混合数据；没开时 None。只在启动时从环境变量读取一次。"""
+    return _MIXTURE
+
+
+def _set_mixture_for_tests(value: Mixture | None) -> Mixture | None:
+    global _MIXTURE
+    old, _MIXTURE = _MIXTURE, value
+    return old
+
+
+@contextmanager
+def scoped(spec: DatasetSpec):
+    """CTX 混合数据：在这个 with 块里 active() 是 spec（读这个数据集的窗口、划分、控制随机流），退出时换回原值（异常也换回）。
+    只在混合数据打开时用；spec 必须是混合数据里的一个。"""
+    global _ACTIVE, _SCOPE_DEPTH
+    if _MIXTURE is None or spec not in _MIXTURE.components:
+        raise ValueError("scoped() is only for the datasets of the active mixture")
+    old, _ACTIVE = _ACTIVE, spec
+    _SCOPE_DEPTH += 1
+    try:
+        yield spec
+    finally:
+        _ACTIVE = old
+        _SCOPE_DEPTH -= 1
+
+
+_SCOPE_DEPTH = 0
+
+
+def in_scope() -> bool:
+    """CTX1-fix1：当前在 scoped() 块里（混合数据下按某一个数据集读缓存）。"""
+    return _SCOPE_DEPTH > 0
 
 
 START_TICKS = (0, 5, 10, 15, 20)

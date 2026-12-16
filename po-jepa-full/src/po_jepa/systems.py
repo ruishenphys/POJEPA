@@ -598,13 +598,19 @@ class System:
         不读当前数据集，所以 schedule=v14 的生成后验收（po_jepa.v14_scenes）能在定下动作之前调用。→ [stop−start+1, D]。"""
         q = np.asarray(q, dtype=np.float64).copy()
         out = [q.copy()]; h = PERIOD/128
-        f = lambda x, ut: self.vfield(x, ut, vr)+self.wall(x)
+        if self.time_dependent(vr):
+            # CTX：右端随绝对时间变（只有 double_well 的 tilt_drift）；RK4 四个阶段各取自己的时刻 t_n、t_n + h/2、t_n + h/2、t_n + h
+            g = lambda x, ut, t: self.vfield_at(x, ut, vr, t)+self.wall(x)
+        else:
+            f = lambda x, ut: self.vfield(x, ut, vr)+self.wall(x)
+            g = lambda x, ut, t: f(x, ut)
         if process_noise:
             scale = process_noise*math.sqrt(h)
         for tick in range(start, stop):
             for sub in range(128):
-                k1 = f(q, u[tick]); k2 = f(q+h*k1/2, u[tick])
-                k3 = f(q+h*k2/2, u[tick]); k4 = f(q+h*k3, u[tick])
+                t = (tick+sub/128)*PERIOD
+                k1 = g(q, u[tick], t); k2 = g(q+h*k1/2, u[tick], t+h/2)
+                k3 = g(q+h*k2/2, u[tick], t+h/2); k4 = g(q+h*k3, u[tick], t+h)
                 q = q+h*(k1+2*k2+2*k3+k4)/6
                 if process_noise:
                     q = q+scale*xi[tick, sub]
@@ -614,6 +620,14 @@ class System:
         return np.stack(out)
 
     WALL = None    # 可调版本的外围软墙位置（每个坐标）；None = 无
+
+    def time_dependent(self, v) -> bool:
+        """CTX：右端是否随绝对时间变（默认不变；double_well 的 tilt_drift > 0 时变）。"""
+        return False
+
+    def vfield_at(self, q, u, v, t):
+        """CTX：时刻 t（秒，从轨迹起点算）的右端；不随时间变的场景就是 vfield。"""
+        return self.vfield(q, u, v)
 
     def wall(self, q):
         """软墙：坐标超过 WALL 后受 20·(|q|−WALL) 的回推，大增益/大参数时把小球留在画面里（基础场景不用）。"""
@@ -652,8 +666,28 @@ class DoubleWell(System):
     BOUND = 2.6
     WALL = 2.3
 
+    # CTX：tilt_drift 的周期（秒）：一整条 32 tick 的轨迹
+    DRIFT_PERIOD = 32*PERIOD
+
     def vfield(self, q, u, v):
-        c, tilt = v.param(self.name, "coupling"), v.param(self.name, "tilt")
+        tilt = v.param(self.name, "tilt")
+        if self.time_dependent(v):
+            # 倾斜随时间变：不带时刻的调用（时间采样、学到物理检验里的真定律）会静默用错倾斜，所以直接拒绝
+            raise ValueError("double_well with tilt_drift is time dependent: use vfield_at (plain variant trajectories only)")
+        return self._field(q, u, v, tilt)
+
+    def time_dependent(self, v) -> bool:
+        return v.param(self.name, "tilt_drift") != 0
+
+    def vfield_at(self, q, u, v, t):
+        """CTX 阳性对照：tilt(t) = tilt + A·sin(2πt/DRIFT_PERIOD)（模块 variants.PARAMS 的说明）。A = 0 时就是 vfield。"""
+        if not self.time_dependent(v):
+            return self.vfield(q, u, v)
+        tilt = v.param(self.name, "tilt")+v.param(self.name, "tilt_drift")*math.sin(2*math.pi*t/self.DRIFT_PERIOD)
+        return self._field(q, u, v, tilt)
+
+    def _field(self, q, u, v, tilt):
+        c = v.param(self.name, "coupling")
         a1, a3, ky, drive = (v.param(self.name, n) for n in ("a1", "a3", "k_y", "drive"))
         x, y = q
         # PRAND：每一项的系数都是参数；默认 1.0 时 1.0·x = x、(−1.0)·y = −y 在浮点下精确，与原式 x − x³ − c·y + tilt + u 逐位相同

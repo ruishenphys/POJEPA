@@ -550,7 +550,9 @@ ENVS = (checks.PARTITION_ENV, checks.READOUT_INIT_ENV, checks.MODES_ENV, checks.
         checks.STRUCTURE_ENV,                                                               # LF
         checks.ACTION_TRANSPORT_ENV,                                                        # TRN
         checks.MULTIRES_ENV,                                                                # MRES
-        checks.SPACE_STRUCTURE_ENV)                                                         # SSTR
+        checks.SPACE_STRUCTURE_ENV,                                                         # SSTR
+        checks.SCENE_CONTEXT_ENV, checks.TIME_INPUT_ENV, "PO_JEPA_MIXTURE",                 # CTX
+        checks.EXPANSION_BUDGET_RULE_ENV)
 
 
 @pytest.fixture

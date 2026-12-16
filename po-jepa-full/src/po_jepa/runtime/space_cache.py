@@ -110,6 +110,7 @@ def check_manifest(path, m, manifest_sha, spec):
     tokens = g_side*g_side
     if (m.get("status") != "complete" or m.get("feature_file") != "raw_z.npy"
             or m.get("system") != spec.system or m.get("dataset_count") != spec.count or m.get("variant", "") != spec.variant
+            or m.get("id_space") != spec.id_space
             or m.get("shape") != [FRAMES, tokens, 1408] or m.get("dtype") not in cache.V7_DTYPES
             or m.get("grid") != [g_side, g_side] or m.get("token_order") != "row_major"
             or m.get("split") != spec.split_for(m["trajectory_id"]) or m.get("observation_variant") != "canonical"

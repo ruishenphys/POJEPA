@@ -1,0 +1,23 @@
+# CTX mixed data (2026-12-15, unified plan section 4.4 "classical mechanics joint training"; docs/segments/CTX.md section 3).
+# The nine classical-mechanics scenes of the plan's table (push, bouncing balls, pendulum, wave, landscape, multi-particle,
+# spring chain, double well, cart pole). Second-order scenes use the pair tubelet (velocity in the features).
+# 2026-12-16 (Jerry, decision card 02:23): one dataset per scene with per-trajectory physical parameters (PRAND, prand=train:
+# every equation coefficient drawn per trajectory from its training range, variants.PRAND), 2000 trajectories each
+# (9 x 2000 = 18000 trajectories, fp16 about 430 GB; encode on the GPU machines once the encoder is fixed). The 2000-trajectory
+# split puts the test segment at 1800-1999 (audit D5). The exam uses the same strings with prand=extrap / prand=combo.
+# The first dataset is the anchor: run.py sets PO_JEPA_DATASET to it. Parameter truths are never model inputs; they only
+# label the datasets for the L6 read-out afterwards.
+# Non-physical knobs follow protocols (push policy=goal, second-order scenes tubelet=pair). The double well's drive range
+# [1, 4] covers the gain=4 well crossing the DW exam was validated on (audit E8); the spring chain's drive [2, 5] covers drive=3 (D1).
+schema_version: 1
+name: classical9
+datasets:
+  - double_well~prand=train:2000
+  - landscape~prand=train,shape=multi_well:2000
+  - multi_particle~prand=train:2000
+  - push~policy=goal,prand=train:2000
+  - pendulum~prand=train,tubelet=pair:2000
+  - bouncing_balls~prand=train,tubelet=pair:2000
+  - wave~prand=train,tubelet=pair:2000
+  - cart_pole~prand=train,tubelet=pair:2000
+  - spring_chain~prand=train,tubelet=pair:2000

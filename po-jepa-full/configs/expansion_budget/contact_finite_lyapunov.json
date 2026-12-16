@@ -1,0 +1,206 @@
+{
+ "delta": 0.01,
+ "directions": 8,
+ "window_ticks": 8,
+ "note": "finite-perturbation divergence rate (finite-size Lyapunov exponent at a fixed scale, delta = 0.01 in standardized units: about half a pixel on DW, below the exam's resolution, above the simulator's contact noise floor); project-wide definition agreed 2026-12-15 11:56; used for the contact scenes (bouncing_balls, push). checks: the same method on two smooth scenes against the central-difference value",
+ "rows": [
+  {
+   "dataset": "bouncing_balls~tubelet=pair-500",
+   "state_dim": 12,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.5349407937925501,
+     "p95": 0.33967874542552917,
+     "median": 0.026837445380417314,
+     "fraction_over_budget": 0.03
+    }
+   },
+   "seconds": 36.6
+  },
+  {
+   "dataset": "bouncing_balls~restitution=0.7,tubelet=pair-500",
+   "state_dim": 12,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.6189586547612427,
+     "p95": 0.2554839119877745,
+     "median": 0.020949801726430413,
+     "fraction_over_budget": 0.03
+    }
+   },
+   "seconds": 37.1
+  },
+  {
+   "dataset": "bouncing_balls~drag=0.5,tubelet=pair-500",
+   "state_dim": 12,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.5727295931409061,
+     "p95": 0.13737165822891048,
+     "median": -0.004512069167024664,
+     "fraction_over_budget": 0.02
+    }
+   },
+   "seconds": 35.0
+  },
+  {
+   "dataset": "push-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.21409171806635247,
+     "p95": 0.12859821043337039,
+     "median": 2.6090241078690895e-15,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 131.5
+  },
+  {
+   "dataset": "push~mu_s=0.6-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.19992875071934305,
+     "p95": 0.11682053475275707,
+     "median": 5.079270337659988e-15,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 132.3
+  },
+  {
+   "dataset": "push~slope=0.3-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.17603367617334614,
+     "p95": 0.14196498906751526,
+     "median": 4.2799097599291915e-14,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 137.8
+  }
+ ],
+ "checks": [
+  {
+   "dataset": "pendulum~tubelet=pair-500",
+   "finite_T8_max": 0.6572806669870703,
+   "central_difference_T8_max": 0.6340741939542922,
+   "relative_difference": 0.03659898676534213,
+   "row": {
+    "dataset": "pendulum~tubelet=pair-500",
+    "state_dim": 2,
+    "trajectories": [
+     0,
+     100,
+     200,
+     300
+    ],
+    "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+    "delta": 0.01,
+    "directions": 8,
+    "std": {
+     "T8": {
+      "windows": 100,
+      "max": 0.6572806669870703,
+      "p95": 0.39874245514627993,
+      "median": 0.006874754974014012,
+      "fraction_over_budget": 0.05
+     }
+    },
+    "seconds": 6.4
+   }
+  },
+  {
+   "dataset": "cart_pole~tubelet=pair-500",
+   "finite_T8_max": 0.4226741483736411,
+   "central_difference_T8_max": 0.42359654731705915,
+   "relative_difference": -0.002177541222326459,
+   "row": {
+    "dataset": "cart_pole~tubelet=pair-500",
+    "state_dim": 4,
+    "trajectories": [
+     0,
+     100,
+     200,
+     300
+    ],
+    "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+    "delta": 0.01,
+    "directions": 8,
+    "std": {
+     "T8": {
+      "windows": 100,
+      "max": 0.4226741483736411,
+      "p95": 0.33161679725983606,
+      "median": 0.13717981925975561,
+      "fraction_over_budget": 0.01
+     }
+    },
+    "seconds": 10.4
+   }
+  }
+ ]
+}

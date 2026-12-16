@@ -45,6 +45,7 @@ def main(argv=None):
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
                         'fixed_fourier','koopman','po_jepa_rollout_sup','dino_wm_small','jepa_wm_small','painter_only'),help='v7：run/resume/evaluate 每次只跑一个条件，可并行提交（po_jepa_time_only 起 6 个是补跑的新条件，07 §2.6、08 §6；dino_wm_small、jepa_wm_small 是 DINO-WM、JEPA-WM 参数匹配基线，2026-11-25；painter_only 是只有画图部分的训练臂，只在 --scale 档位下，AUDIT1 #7，2026-12-05）')
     parser.add_argument('--ac-checkpoint',type=Path,help='v7：vjepa2_ac 需要的官方权重 vjepa2-ac-vitg.pt')
+    parser.add_argument('--id-space',type=int,choices=(2000,),help='D5：子集的编号空间（只接 --trajectories 500 --id-space 2000：500 条从 2000 条的编号里取，训练 0–399、验证 1600–1649、测试 1800–1849，见 po_jepa/datasets.py SUBSETS）；混合数据清单写成 500of2000 时锚数据集要带它')
     parser.add_argument('--test-variant',help='v7 transfer：测试集的调节项（--system/--variant/--trajectories 写训练用的基础数据集）')
     parser.add_argument('--base-calibration',choices=('v7-import','local'),help='S26a，只用于 calibrate-addon/check-addon：基础标定的来源；默认 v7-import（导入的 v7 标定），v8 任务表的补跑用 local（本目录 run.py calibrate 写的）')
     parser.add_argument('--limit-run',type=Path,help='v7.1 equal-step：po_jepa_full 的任务目录；--training-run 的条件截到它实际训练的步数再评测')
@@ -93,6 +94,11 @@ def main(argv=None):
     parser.add_argument('--action-transport',choices=('off','periodic','zero'),help='TRN：动作搬运（默认 off；periodic / zero = 每个积分步按 Strang 分裂把潜在场的前 d/4 个通道按 v = G a 整幅搬运，G 零初始化、单位画面边长/周期，边界周期或补零）；只接 --structure lf 或 lf-drive 的 po_jepa_full、po_jepa_no_consistency 和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_ACTION_TRANSPORT')
     # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项）：多分辨率对照臂，默认 0；同一写法，和已设的环境变量不同时报错（docs/segments/MRES.md）
     parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
+    # CTX（2026-12-15，统一方案 §4.4、§4.6；docs/segments/CTX.md）：场景上下文、显式时间输入、混合数据，默认都关；写法同上
+    parser.add_argument('--scene-context',choices=('0','4','8'),help='CTX：从起点前 K 帧（和动作）读出场景量 ξ，只调 ω、γ、动作增益和 B 的幅度（默认 0 = 不读；4 或 8 = K）；只接 --structure lf / lf-drive，只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（TF 拿同样的上下文帧）和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_SCENE_CONTEXT')
+    parser.add_argument('--time-input',choices=('off','on'),help='CTX：显式时间输入 φ(t)（默认 off；on = 动力学的调制项和 TF 的 token 多读绝对时间特征，初始化中性）；条件和命令同 --scene-context；设 PO_JEPA_TIME_INPUT')
+    parser.add_argument('--expansion-budget-rule',choices=('fixed','sim'),help='CTX：BE 预算 L（默认 fixed = 协议里的 0.4；sim = max(0.4, 1.2 × 训练数据各数据集的仿真器发散率)，表在 configs/expansion_budget/simulator_rates.yaml，Jerry 2026-12-15 定）；只接 --bounded-expansion be；改前向，要重新 calibrate（标定文件名加 ~Lsim）；设 PO_JEPA_EXPANSION_BUDGET_RULE')
+    parser.add_argument('--mixture',help='CTX：混合数据清单 configs/mixture/<名字>.yaml（例如 classical9）；--system/--variant/--trajectories 要写清单里第一个数据集（锚）；--features-root 下每个数据集一个子目录 <数据集标签>；只接 --structure lf / lf-drive；标定整份混合数据一次；设 PO_JEPA_MIXTURE')
     args=parser.parse_args(argv)
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -115,6 +121,8 @@ def main(argv=None):
         parser.error('vjepa2_ac 需要 --ac-checkpoint <vjepa2-ac-vitg.pt>')
     if args.command=='sweep':parser.error('v7 不再 sweep：rho 固定为 1.0，只需 calibrate')
     # DATA8K：8000 条是扩训练集，沿用 2000 条的标定（同一组 σ_z、λ，只有训练数据不同），不另标定；补跑标定的表头核 tag，也不接
+    if args.id_space is not None and args.trajectories!=500:   # D5：只登记了 500of2000（po_jepa/datasets.py SUBSETS）
+        parser.error('--id-space 2000 只接 --trajectories 500（500 条从 2000 条的编号里取）')
     if args.trajectories==8000 and args.command in ('calibrate',*ADDON_ENTRY):
         parser.error(f'{args.command} 不收 --trajectories 8000：8000 条沿用 2000 条的标定，先在 2000 条上 calibrate（同一 --updates 和变体开关）')
     if args.trajectories==8000 and args.command in ('run','resume','evaluate','check','transfer','d4','equal-step'):
@@ -132,7 +140,7 @@ def main(argv=None):
     env['PYTHONPATH']=os.pathsep.join([str(root/'src'),*filter(None,[os.environ.get('PYTHONPATH')])])
     # v7：协议、数据集与训练步数经环境变量传给子进程（见 po_jepa/datasets.py、runtime/checks.py）
     env['PO_JEPA_PROTOCOL']='v7'
-    env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+    env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}{'of'+str(args.id_space) if args.id_space else ''}"
     env['PO_JEPA_UPDATES']=str(args.updates)
     for flag,name,value in (('--temporal-partition','PO_JEPA_TEMPORAL_PARTITION',args.temporal_partition),
                             ('--readout-init','PO_JEPA_READOUT_INIT',args.readout_init),
@@ -158,7 +166,11 @@ def main(argv=None):
                             ('--structure','PO_JEPA_STRUCTURE',args.structure),
                             ('--action-transport','PO_JEPA_ACTION_TRANSPORT',args.action_transport),
                             ('--multires-jepa','PO_JEPA_MULTIRES_JEPA',args.multires_jepa),
-                            ('--space-structure','PO_JEPA_SPACE_STRUCTURE',args.space_structure)):
+                            ('--space-structure','PO_JEPA_SPACE_STRUCTURE',args.space_structure),
+                            ('--scene-context','PO_JEPA_SCENE_CONTEXT',args.scene_context),
+                            ('--time-input','PO_JEPA_TIME_INPUT',args.time_input),
+                            ('--mixture','PO_JEPA_MIXTURE',args.mixture),
+                            ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE',args.expansion_budget_rule)):
         if value is None:continue
         if env.get(name,value)!=value:parser.error(f'{flag} {value} 和环境变量 {name}={env[name]} 不一致：去掉其中一个')
         env[name]=value
@@ -196,7 +208,10 @@ def main(argv=None):
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
     # MS（2026-12-13）：补跑标定、check-addon 在限放大结构下只标 po_jepa_rollout_sup、只查能建的补跑条件，不建 TF，所以不再拒绝；
     # 条件另收 po_jepa_rollout_sup（checks.BOUNDED_EXPANSION_ADDON_CONDITIONS）
-    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition=='painter_only' or tier_baseline or scaled_reference)):
+    # CTX：开场景上下文、时间输入或混合数据时 TF 拿同样的输入，和主结构同一个变体（下面 LF 那段另核结构）
+    ctx_tf=args.condition=='matched_transformer' and (env.get('PO_JEPA_SCENE_CONTEXT','0')!='0' or env.get('PO_JEPA_TIME_INPUT','off')!='off'
+                                                       or env.get('PO_JEPA_MIXTURE','')!='')
+    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not ctx_tf and not (scaled_model and (args.condition=='painter_only' or tier_baseline or scaled_reference)):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup'):
             parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
     # METHOD：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次（checks.require_method_allowed）
@@ -239,7 +254,11 @@ def main(argv=None):
                                     ('--complement-eigenvalue','PO_JEPA_COMPLEMENT_EIGENVALUE','mean',args.complement_eigenvalue),
                                     ('--structure','PO_JEPA_STRUCTURE','be',args.structure),   # LF：同理
                                     ('--action-transport','PO_JEPA_ACTION_TRANSPORT','off',args.action_transport),   # TRN：同理
-                                    ('--space-structure','PO_JEPA_SPACE_STRUCTURE','off',args.space_structure)):   # SSTR：同理
+                                    ('--space-structure','PO_JEPA_SPACE_STRUCTURE','off',args.space_structure),   # SSTR：同理
+                                    ('--scene-context','PO_JEPA_SCENE_CONTEXT','0',args.scene_context),   # CTX：同理
+                                    ('--time-input','PO_JEPA_TIME_INPUT','off',args.time_input),
+                                    ('--mixture','PO_JEPA_MIXTURE','',args.mixture),
+                                    ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE','fixed',args.expansion_budget_rule)):
         if value is None and env.get(name,default)!=default:
             parser.error(f'环境变量 {name}={env[name]} 只能和 {flag} 一起用（这条命令没写）：unset 它或在命令里写明 {flag}')
     # CNORM：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_consistency_switches_allowed）
@@ -266,9 +285,12 @@ def main(argv=None):
         if args.command in ('calibrate-addon','check-addon','equal-step') and args.command not in tier_root_commands:
             parser.error(f'{args.command} 不收 --structure（或 PO_JEPA_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记'
                          '（规模档位下收 calibrate-addon、check-addon）')
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency') and not (tier_baseline or scaled_reference):
+        scene=(env.get('PO_JEPA_SCENE_CONTEXT','0')!='0' or env.get('PO_JEPA_TIME_INPUT','off')!='off'
+               or env.get('PO_JEPA_MIXTURE','')!='')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency',*(('matched_transformer',) if scene else ())) and not (tier_baseline or scaled_reference):
             parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；基础规模下同规模 TF 用同档阶梯的那条；'
-                         '规模档位下另收 matched_transformer、transformer_consistency、jepa_wm_small，run、transfer 另收 identity）')
+                         '规模档位下另收 matched_transformer、transformer_consistency、jepa_wm_small，run、transfer 另收 identity；'
+                         '开 --scene-context/--time-input/--mixture 时 matched_transformer 也收，TF 拿同样的上下文和数据）')
     # SSTR：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_space_structure_allowed、v7_variant）
     if env.get('PO_JEPA_SPACE_STRUCTURE','off')!='off':
         if args.command in ('calibrate-addon','check-addon','equal-step') and args.command not in tier_root_commands:
@@ -282,6 +304,19 @@ def main(argv=None):
     # TRN：只接整体流结构（条件、命令的限制跟 --structure 走，上面已拦）；子进程里 checks.v7_variant 还会再拦一次
     if env.get('PO_JEPA_ACTION_TRANSPORT','off')!='off' and env.get('PO_JEPA_STRUCTURE','be')=='be':
         parser.error('--action-transport 只接整体流结构：命令里要写 --structure lf 或 lf-drive')
+    # CTX：L 的仿真器规则只接限放大主结构；补跑类命令和别的任务共用预登记，不收（子进程里 checks.v7_variant 还会再拦一次）
+    if env.get('PO_JEPA_EXPANSION_BUDGET_RULE','fixed')!='fixed':
+        if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='be':
+            parser.error('--expansion-budget-rule sim 只接 --bounded-expansion be')
+        if args.command in ('calibrate-addon','check-addon','equal-step','sweep','transfer'):
+            parser.error(f'{args.command} 不收 --expansion-budget-rule（或 PO_JEPA_EXPANSION_BUDGET_RULE）')
+    # CTX：按最终传给子进程的环境判断，子进程里还会再拦一次（checks.v7_variant、require_structure_allowed、datasets）
+    ctx_on=env.get('PO_JEPA_SCENE_CONTEXT','0')!='0' or env.get('PO_JEPA_TIME_INPUT','off')!='off' or env.get('PO_JEPA_MIXTURE','')!=''
+    if ctx_on:
+        if env.get('PO_JEPA_STRUCTURE','be') not in ('lf','lf-drive'):
+            parser.error('--scene-context、--time-input、--mixture 只接 --structure lf 或 lf-drive')
+        if args.command in ('calibrate-addon','check-addon','equal-step','sweep','transfer'):
+            parser.error(f'{args.command} 不收 --scene-context、--time-input、--mixture（或同名环境变量）')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")

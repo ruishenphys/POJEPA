@@ -1,0 +1,526 @@
+{
+ "mixture": null,
+ "note": "2026-12-16 dataset and exam audit D1/E8: the classical9 scene strings changed to the protocols ones (double well gain=4, spring chain drive=3); measured with tools/lyapunov_budget.py --datasets ... --trajectories 4, central differences, same settings as classical9_lyapunov.json",
+ "datasets": [
+  "double_well~gain=4-500",
+  "double_well~coupling=0.1,gain=4-500",
+  "double_well~coupling=0.45,gain=4,tilt=0.15-500",
+  "spring_chain~drive=3,tubelet=pair-500",
+  "spring_chain~drive=3,stiffness=12,tubelet=pair-500",
+  "spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair-500"
+ ],
+ "budget_per_tick": 0.4,
+ "trajectories": 4,
+ "rows": [
+  {
+   "dataset": "double_well~gain=4-500",
+   "state_dim": 2,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 0.24988938635959607,
+     "p95": 0.22171766754873315,
+     "median": -0.23751541863016978,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.2286847576800775,
+     "p95": 0.2086248269991245,
+     "median": -0.2371532404093813,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.1941082138884723,
+     "p95": 0.17244085558069291,
+     "median": -0.23458395100893348,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.15192941351404496,
+     "p95": 0.14166989968226648,
+     "median": -0.23026847628321326,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.09289059599032827,
+     "p95": -0.1068924455902034,
+     "median": -0.1978550588053169,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.250041544106678,
+     "p95": 0.2218902346807044,
+     "median": -0.2373847293392216,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.22880582650849904,
+     "p95": 0.208789822333081,
+     "median": -0.23687728860233637,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.19421529852026811,
+     "p95": 0.1725209927444036,
+     "median": -0.23451296860264406,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.15200052525452334,
+     "p95": 0.1418742557991367,
+     "median": -0.2286602457679435,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.08865245643976484,
+     "p95": -0.10312482607720992,
+     "median": -0.19716236258984926,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 2.3
+  },
+  {
+   "dataset": "double_well~coupling=0.1,gain=4-500",
+   "state_dim": 2,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 0.2489406375572622,
+     "p95": 0.23782750872883515,
+     "median": -0.2475668461169734,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.2465587715576706,
+     "p95": 0.23157985336972836,
+     "median": -0.24744061085534091,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.24459920250630285,
+     "p95": 0.21481860712632891,
+     "median": -0.24730141662712551,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.2269914664092104,
+     "p95": 0.16278872003232497,
+     "median": -0.24397232065478752,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.10288869217359323,
+     "p95": -0.11596232049271642,
+     "median": -0.2149894108244189,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.2489750195541483,
+     "p95": 0.2378621530875545,
+     "median": -0.2475166446914792,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.24659238568947098,
+     "p95": 0.23161401041121532,
+     "median": -0.24737525085946668,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.24462623984806547,
+     "p95": 0.21485692059672087,
+     "median": -0.24714352235744386,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.22701109703673336,
+     "p95": 0.16277177457585,
+     "median": -0.24391518437007287,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.097687896317906,
+     "p95": -0.1120005318426278,
+     "median": -0.21647580502898017,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 2.1
+  },
+  {
+   "dataset": "double_well~coupling=0.45,gain=4,tilt=0.15-500",
+   "state_dim": 2,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 0.26815304841473997,
+     "p95": 0.21540648306745944,
+     "median": -0.2160472402946078,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.2470958755517895,
+     "p95": 0.20171069456675136,
+     "median": -0.21763525829941732,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.18403068621794166,
+     "p95": 0.11698695088255975,
+     "median": -0.2125895292807003,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.1485465504373398,
+     "p95": -0.007065833878605754,
+     "median": -0.20698228954729586,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.16202325665015904,
+     "p95": -0.16410968229049644,
+     "median": -0.1832327006324061,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.26831204578855244,
+     "p95": 0.21553659541377965,
+     "median": -0.2158847292537835,
+     "fraction_over_budget": 0.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.24724164420693726,
+     "p95": 0.20201095323490723,
+     "median": -0.21754550640670506,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.18410836669723388,
+     "p95": 0.11730770741624941,
+     "median": -0.21205351558227087,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.14839675367664176,
+     "p95": -0.009971379806270178,
+     "median": -0.2059285978483126,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.16173107917817275,
+     "p95": -0.16363815410703006,
+     "median": -0.18153459848321707,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 2.1
+  },
+  {
+   "dataset": "spring_chain~drive=3,tubelet=pair-500",
+   "state_dim": 16,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 1.9628791787973408,
+     "p95": 1.9628791787752637,
+     "median": 1.9628791785466042,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.772584229049185,
+     "p95": 0.7725842288044786,
+     "median": 0.7725842285304543,
+     "fraction_over_budget": 1.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.4874641990153874,
+     "p95": 0.48746419880856706,
+     "median": 0.4874641986372855,
+     "fraction_over_budget": 1.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.15410628790672837,
+     "p95": 0.1541062877167647,
+     "median": 0.15410628750390087,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.04850591978134316,
+     "p95": 0.048505919772856156,
+     "median": 0.048505919704742044,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.6260598897315109,
+     "p95": 0.6260598896548205,
+     "median": 0.6260598896077862,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.23806520349621757,
+     "p95": 0.23806520338408987,
+     "median": 0.23806520309437557,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.15120188094202758,
+     "p95": 0.15120188091718664,
+     "median": 0.15120188088177122,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.05177751332712796,
+     "p95": 0.0517775132375879,
+     "median": 0.051777513064123704,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.008504100472129168,
+     "p95": 0.008504100469413547,
+     "median": 0.008504100450799187,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 2.9
+  },
+  {
+   "dataset": "spring_chain~drive=3,stiffness=12,tubelet=pair-500",
+   "state_dim": 16,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 1.8701569171798755,
+     "p95": 1.8701569170251664,
+     "median": 1.8701569168494079,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.6404909840218157,
+     "p95": 0.6404909838923328,
+     "median": 0.6404909835577446,
+     "fraction_over_budget": 1.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.31305422232070756,
+     "p95": 0.3130542222273224,
+     "median": 0.3130542219354668,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.20025958179808556,
+     "p95": 0.20025958172603261,
+     "median": 0.20025958155761103,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.033482617210883116,
+     "p95": 0.033482617188426836,
+     "median": 0.033482617043675625,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.7472525204360636,
+     "p95": 0.7472525202694482,
+     "median": 0.7472525202219866,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.18525579317964802,
+     "p95": 0.18525579303248832,
+     "median": 0.18525579283938215,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.09820260661278486,
+     "p95": 0.0982026063757698,
+     "median": 0.09820260620153094,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.06118972848091365,
+     "p95": 0.06118972844631606,
+     "median": 0.06118972826519585,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.004427770191988579,
+     "p95": 0.004427770181968956,
+     "median": 0.004427770106612336,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 1.2
+  },
+  {
+   "dataset": "spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair-500",
+   "state_dim": 16,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "raw": {
+    "T1": {
+     "windows": 128,
+     "max": 1.945754632115871,
+     "p95": 1.9457546320866628,
+     "median": 1.945754632038962,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.9798305670148206,
+     "p95": 0.9798305667368052,
+     "median": 0.9798305665532578,
+     "fraction_over_budget": 1.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.44246183920984195,
+     "p95": 0.4424618390178853,
+     "median": 0.4424618386238142,
+     "fraction_over_budget": 1.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.2256954261515895,
+     "p95": 0.22569542613320506,
+     "median": 0.22569542596513964,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": 0.02549685049237785,
+     "p95": 0.02549685048610836,
+     "median": 0.02549685044261854,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "std": {
+    "T1": {
+     "windows": 128,
+     "max": 0.5551333579666563,
+     "p95": 0.5551333579189847,
+     "median": 0.5551333578222715,
+     "fraction_over_budget": 1.0
+    },
+    "T2": {
+     "windows": 124,
+     "max": 0.26804234930976883,
+     "p95": 0.2680423491097668,
+     "median": 0.2680423489277698,
+     "fraction_over_budget": 0.0
+    },
+    "T4": {
+     "windows": 116,
+     "max": 0.1028747410823826,
+     "p95": 0.1028747409416639,
+     "median": 0.10287474059071483,
+     "fraction_over_budget": 0.0
+    },
+    "T8": {
+     "windows": 100,
+     "max": 0.04803257598669499,
+     "p95": 0.04803257597022323,
+     "median": 0.04803257595354517,
+     "fraction_over_budget": 0.0
+    },
+    "T32": {
+     "windows": 4,
+     "max": -0.017214844522515562,
+     "p95": -0.017214844523077408,
+     "median": -0.017214844526483843,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 1.2
+  }
+ ]
+}

@@ -23,6 +23,8 @@ from po_jepa.actions import ActionSegments, validate_action_segments
 
 from po_jepa.simulation import split_for
 from po_jepa import datasets
+from po_jepa.scene_context import cat_observations
+from . import scene_data
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -39,11 +41,30 @@ def consumer_sources() -> dict:
                    ("training.py", "cache.py", "data.py", "checks.py"))
     return cache._source_hashes(names)
 
+def cache_identity(root: Path, *, splits=None) -> dict:
+    """任务预检记的缓存身份：没开混合数据时就是 approved_cache_metadata(root)（和以前逐项相同）；混合数据下逐个数据集在
+    scoped 里核 <root>/<tag>，记 dict(mixture=名字, components={tag: 那个数据集的核验结果})（CTX1-fix1，Codex P1-2）。"""
+    mixture = datasets.mixture()
+    extra = {} if splits is None else dict(splits=splits)   # 不给 splits 时和以前的调用逐字相同（用 approved_cache_metadata 的默认）
+    if mixture is None:
+        return approved_cache_metadata(root, **extra)
+    components = {}
+    for spec in mixture.components:
+        with datasets.scoped(spec):
+            components[spec.tag] = approved_cache_metadata(features_root(root, spec), **extra)
+    return dict(mixture=mixture.name, components=components)
+
+
 def approved_cache_metadata(root: Path, *, splits=("train", "validation", "test")) -> dict:
     """核已封存的整套冻结缓存摘要，不重新编码或复跑数值门槛。
 
     v7：splits 是这次要用到的划分；只编码了测试段的“变体测试集”（encode_v7.py --splits test）只能用于评测。
+    CTX1-fix1（Codex P1-2）：混合数据下只在 datasets.scoped(数据集) 里对 <root>/<tag> 用；在外面用（把混合数据的根目录
+    当成一个数据集的缓存）直接拒绝，整套混合数据的核验用 cache_identity。
     """
+    if datasets.mixture() is not None and not datasets.in_scope():
+        raise ValueError("mixed data: a single cache check needs datasets.scoped(<dataset>) on <root>/<tag>; "
+                         "check the whole mixture with data.cache_identity")
     if not datasets.active().is_v6_default:
         return _v7_cache_metadata(Path(root), splits)
     record_path = ROOT/"reference/cache_asset.json"
@@ -74,7 +95,8 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     digest = cache.file_sha(report_path)
     if (complete.get("report_sha256") != digest or report.get("status") != "passed"
         or report.get("mode") != "encode_v7" or report.get("system") != spec.system
-        or report.get("dataset_count") != spec.count or report.get("variant", "") != spec.variant):
+        or report.get("dataset_count") != spec.count or report.get("variant", "") != spec.variant
+        or report.get("id_space") != spec.id_space):
         raise ValueError(f"v7 feature root is not a complete encode of {spec.tag}; run encode/finalize first")
     if spec.system == "tabletop":
         # TT4-fix1（Codex TT4 P1）：沙盒的数据随 tabletop.py 变（TT3 改物理、TT4 改动作和 ood_mass 的 μ），而逐窗口核的下达动作
@@ -92,7 +114,8 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     if len(records) != len(expected) or set(manifests) != expected:
         raise ValueError("v7 trajectory manifest inventory incomplete")
     return dict(encode_report_sha256=digest, system=spec.system, dataset_count=spec.count,
-                **({"variant": spec.variant} if spec.variant else {}), manifest_sha256_by_id=manifests)
+                **({"variant": spec.variant} if spec.variant else {}),
+                **({"id_space": spec.id_space} if spec.id_space is not None else {}), manifest_sha256_by_id=manifests)
 
 @dataclass(frozen=True)
 class WindowQuery:
@@ -108,6 +131,51 @@ class WindowQuery:
             raise ValueError("start tick must be a native integer in [0,20]")
         if type(self.duration_cycles) not in (int, float) or self.duration_cycles not in (1., 2., 4., 8.):
             raise ValueError("F03 query duration must be 1/2/4/8 control cycles")
+
+@dataclass(frozen=True)
+class MixtureWindowQuery(WindowQuery):
+    """CTX 混合数据：WindowQuery 加上它所属的数据集（tag，混合数据里的一个）。轨迹编号、起点、时长按那个数据集核（scoped）。
+    混合数据关时不出现；普通 WindowQuery 的字段和 asdict 不变。"""
+    dataset: str = ""
+
+    def __post_init__(self):
+        mixture = datasets.mixture()
+        if mixture is None:
+            raise ValueError("mixture queries need the mixed data (PO_JEPA_MIXTURE)")
+        with datasets.scoped(mixture.component(self.dataset)):
+            WindowQuery.__post_init__(self)
+
+
+def query_dataset(query: WindowQuery) -> "datasets.DatasetSpec":
+    """CTX：查询所属的数据集。混合数据下普通 WindowQuery 属于锚数据集（第一个）；没开混合数据时就是 active()。"""
+    mixture = datasets.mixture()
+    if mixture is None:
+        return datasets.active()
+    return mixture.component(query.dataset) if isinstance(query, MixtureWindowQuery) else mixture.components[0]
+
+
+def features_root(root: Path, spec) -> Path:
+    """CTX：数据集 spec 的特征目录。混合数据下是 <root>/<spec.tag>；没开时就是 root。"""
+    return Path(root)/spec.tag if datasets.mixture() is not None else Path(root)
+
+
+def validation_queries() -> list:
+    """选点用的验证窗口：没开混合数据时是 validation_ids × 起点 (0,5,10,15,20) × 时长 (1,2,4,8)（和以前逐项相同）；
+    混合数据下每个数据集取验证段等距的 max(1, 20 // 数据集数) 条，同样的起点和时长（MixtureWindowQuery）。"""
+    mixture = datasets.mixture()
+    if mixture is None:
+        return [WindowQuery(tid, start, duration) for tid in datasets.validation_ids()
+                for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
+    per = max(1, datasets.VALIDATION_TRAJECTORIES//len(mixture.components))
+    rows = []
+    for spec in mixture.components:
+        ids = datasets.validation_ids(spec)
+        step = len(ids)/per
+        for tid in [ids[int(i*step)] for i in range(per)]:
+            rows += [MixtureWindowQuery(tid, start, duration, dataset=spec.tag)
+                     for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
+    return rows
+
 
 def stack_controls(rows: list[ActionSegments]) -> ActionSegments:
     """沿 B 轴补齐变长控制，零 padding 不参与有效控制。
@@ -154,14 +222,15 @@ def _window_boundary(window, first) -> None:
     if not torch.equal(expected, y.target_time_seconds) or not torch.equal(x.observed_time_seconds, x.controls.source_origin_seconds):
         raise ValueError("physical endpoint/origin must exactly match query cycles")
 
-def _row_record(window) -> dict:
+def _row_record(window, dataset: str | None = None) -> dict:
     """保留逐行真实来源；generation 是历史生成记录，不改写为当前训练源码。"""
     x, y = window.inputs, window.target
     period = x.controls.control_spec.control_period_seconds
     tick = float(x.observed_time_seconds[0])/period
     if not tick.is_integer() or not 0 <= tick <= 20:
         raise ValueError("window observation must be an allowed integer tick")
-    return dict(trajectory_id=x.trajectory_id, split=x.split, start_tick=int(tick),
+    return dict(**({} if dataset is None else dict(dataset=dataset)),   # CTX：混合数据时记这一行的数据集
+        trajectory_id=x.trajectory_id, split=x.split, start_tick=int(tick),
         target_tick=int(tick+float(x.duration[0])), duration_cycles=float(x.duration[0]),
         observed_time_seconds=float(x.observed_time_seconds[0]), target_time_seconds=float(y.target_time_seconds[0]),
         control_source_ids=list(x.controls.source_ids), source_origin_seconds=float(x.controls.source_origin_seconds[0]),
@@ -170,14 +239,14 @@ def _row_record(window) -> dict:
         start_image_sha256=x.image_sha256, target_image_sha256=y.image_sha256,
         generation=window.provenance["generation"])
 
-def _batch_provenance(windows, fields) -> dict:
+def _batch_provenance(windows, fields, tags=None) -> dict:
     """集合哈希引用每行，而非拿第一行冒充整批；synthetic仍不声称真实工件。"""
     provenance = dict(fields[0]["provenance"])
     common = ("evidence_role", "split", "paper_sha256", "upstream_commit", "encoder_checkpoint_sha256",
               "protocol_sha256", "source_files_sha256")
     if any(any(f["provenance"][key] != provenance[key] for key in common) for f in fields):
         raise ValueError("batch common source identities/roles must agree")
-    rows = [_row_record(w) for w in windows]
+    rows = [_row_record(w, None if tags is None else tags[i]) for i, w in enumerate(windows)]
     collections = dict(feature_windows=dict(schema="F03_ordered_window_collection_v1", rows=rows),
         preprocess=dict(schema="F03_ordered_preprocess_collection_v1", rows=[
             {k: r[k] for k in ("trajectory_id", "start_tick", "target_tick", "preprocess_sha256",
@@ -191,7 +260,7 @@ def _batch_provenance(windows, fields) -> dict:
     training._provenance(provenance)
     return provenance
 
-def collate_windows(windows) -> training.TrainingBatch:
+def collate_windows(windows, tags=None) -> training.TrainingBatch:
     """独立窗口→TrainingBatch；只沿B轴拼接，T=tau+sigma逐位保持。
 
     此纯组装接口允许明确synthetic的CPU测试替身；真实入口另拒绝synthetic。
@@ -203,16 +272,40 @@ def collate_windows(windows) -> training.TrainingBatch:
     for window in windows:
         _window_boundary(window, windows[0])
         fields.append(cache.training_batch_fields(window))
-    merged = {key: torch.cat([f[key] for f in fields]) for key in ("raw_z", "raw_target", "duration", "tau", "sigma",
+    merged = {key: torch.cat([f[key] for f in fields]) for key in ("raw_target", "duration", "tau", "sigma",
                                                                 "observed_time_seconds", "target_time_seconds")}
+    # CTX：起点帧挂着上下文时一并拼接（scene_context.cat_observations；都没挂时就是 torch.cat，逐位相同）
+    merged["raw_z"] = cat_observations([f["raw_z"] for f in fields])
+    # CTX 混合数据：tags 是每行的数据集，样本编号前面加上它（不同数据集的同一编号不是同一条轨迹）；不给时（默认）和以前相同
+    if tags is not None and len(tags) != len(windows):
+        raise ValueError("one dataset tag per window")
+    sample_ids = tuple(s if tags is None else f"{tags[i]}/{s}" for i, f in enumerate(fields) for s in f["sample_ids"])
     return training.TrainingBatch(**merged, controls=stack_controls([f["controls"] for f in fields]),
-        transfer=fields[0]["transfer"], sample_ids=tuple(s for f in fields for s in f["sample_ids"]),
-        provenance=_batch_provenance(windows, fields))
+        transfer=fields[0]["transfer"], sample_ids=sample_ids,
+        provenance=_batch_provenance(windows, fields, tags))
 
 def load_windows(root: Path, queries, *, split: str, device: str):
-    """只从真实canonical完整缓存读显式窗口；先拒绝跨split，不访问未来作输入。"""
+    """只从真实canonical完整缓存读显式窗口；先拒绝跨split，不访问未来作输入。
+    CTX 混合数据：按数据集分组，每组在 datasets.scoped(数据集) 里从 <root>/<tag> 读（同一套核验），按原顺序返回。"""
     if split not in ("train", "validation") or not queries:
         raise ValueError("F03 accepts nonempty train/validation queries only")
+    if datasets.mixture() is not None:
+        if any(not isinstance(q, WindowQuery) for q in queries):
+            raise ValueError("cross-split query refused before cache reads")
+        windows = [None]*len(queries)
+        for spec in datasets.mixture().components:
+            index = [i for i, q in enumerate(queries) if query_dataset(q) == spec]
+            if not index:
+                continue
+            with datasets.scoped(spec):
+                rows = [WindowQuery(queries[i].trajectory_id, queries[i].start_tick, queries[i].duration_cycles) for i in index]
+                for i, w in zip(index, _load_windows(features_root(root, spec), rows, split=split, device=device)):
+                    windows[i] = w
+        return windows
+    return _load_windows(root, queries, split=split, device=device)
+
+
+def _load_windows(root: Path, queries, *, split: str, device: str):
     if any(not isinstance(q, WindowQuery) or split_for(q.trajectory_id) != split for q in queries):
         raise ValueError("cross-split query refused before cache reads")
     approved = approved_cache_metadata(root)
@@ -228,11 +321,14 @@ def load_windows(root: Path, queries, *, split: str, device: str):
             or float(w.inputs.observed_time_seconds[0]) != q.start_tick*.25
             or float(w.target.target_time_seconds[0]) != (q.start_tick+q.duration_cycles)*.25):
             raise ValueError("window identity/endpoint does not match approved F02 query")
+        # CTX：开关打开时给起点帧挂上下文（起点前 K 帧、这 K 个 tick 的下达动作、起点时间）；关时什么都不做
+        scene_data.attach_window(Path(root)/f"{q.trajectory_id:04d}", w, q.start_tick)
     return windows
 
 def load_training_batch(root: Path, queries, *, device: str) -> training.TrainingBatch:
-    """先核完整冻结缓存来源再组批，不接受 synthetic 冒充真实编码。"""
-    return collate_windows(load_windows(root, queries, split="train", device=device))
+    """先核完整冻结缓存来源再组批，不接受 synthetic 冒充真实编码。CTX 混合数据时每行记它的数据集。"""
+    tags = None if datasets.mixture() is None else [query_dataset(q).tag for q in queries]
+    return collate_windows(load_windows(root, queries, split="train", device=device), tags)
 
 def write_collections(batch: training.TrainingBatch, directory: Path) -> dict:
     """写确定JSON原字节并核摘要；同名已存在须完全一致，不能覆盖损坏证据。"""
