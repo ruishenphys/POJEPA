@@ -4,7 +4,7 @@
 构造模型，目标设备须符合协议；资源试跑状态不保存为正式 checkpoint。
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 from dataclasses import asdict, fields
 
@@ -490,7 +490,28 @@ def v7_variant() -> dict:
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
                          f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV}/{SPACE_STRUCTURE_ENV}/"
                          f"{ACTION_TRANSPORT_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+    if _calibration_identity:   # TIERB-fix2：calibration_identity() 里只看定标定文件名的键（环境变量照样全部核过）
+        variant = {key: value for key, value in variant.items() if key not in CALIBRATION_REUSE_KEYS}
     return variant
+
+# TIERB-fix2（Codex TIERB1-r2 P1）：变体 dict 里不进标定文件名的键：这些开关只改目标式、学习率或 λ 的来源，沿用同一变体不开它时的标定
+# （各开关的说明见上面 G14、SEG、METHOD 开关一二、LRDIV、CNORM 开关一、MRES）。去掉它们以后 variant_suffix 不变，所以剩下的键就是
+# “标定身份”：同一个标定文件名对应同一个标定身份。tests/test_tierb_tier_baselines.py 逐个键核这张表和 variant_suffix 一致。
+CALIBRATION_REUSE_KEYS = ("time_weight_scale", "space_weight_scale", "segment_truth", "coarse_state", "painter_consistency",
+                          "lr_divisor", "consistency_weights_from", "multires_jepa")
+_calibration_identity = False
+
+@contextmanager
+def calibration_identity():
+    """TIERB-fix2：在这个块里 v7_variant() 返回当前变体的标定身份（去掉 CALIBRATION_REUSE_KEYS）。只给“这份标定文件该有什么”的
+    判断用（addon.calibration.calibrated_conditions）：补跑标定文件的条件集合必须只由文件名决定，不能跟着 SEG 这类沿用标定的开关变，
+    否则不开 SEG 标出的两项文件，开了 SEG 训练时会被当成该只有一项而拒读。能不能建某个条件、能不能跑某个命令仍用块外的完整变体判断。"""
+    global _calibration_identity
+    previous, _calibration_identity = _calibration_identity, True
+    try:
+        yield
+    finally:
+        _calibration_identity = previous
 
 def variant_suffix(variant: dict) -> str:
     """S28b：变体后缀：默认为空，多段切分加 ~dyadic（零初始化的 ~zeroinit 已随零初始化删除）。
@@ -804,6 +825,12 @@ def condition_allowed(condition: str) -> bool:
     except ValueError:
         return False
     return True
+
+def calibration_identity_allows(condition: str) -> bool:
+    """TIERB-fix2：按当前变体的标定身份（calibration_identity）能不能建这个条件：同一个标定文件名下答案相同，不随 SEG、G14 缩放、
+    学习率除数等沿用标定的开关变。补跑标定文件的条件集合用它定。"""
+    with calibration_identity():
+        return condition_allowed(condition)
 
 def segment_truth_suffix(variant: dict) -> str:
     """SEG：分段真值监督的标签后缀（汇总分组、结果目录名用，不进标定文件名）：~st1，默认为空。"""

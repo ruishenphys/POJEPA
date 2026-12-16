@@ -29,7 +29,7 @@ from po_jepa.runtime.addon import calibrate, calibration, check_addon
 from po_jepa.runtime.addon import conditions as addon_conditions
 
 from test_inv_readout_inverse import CPU, ENVS, ROOT, load_module
-from test_ms_rollout_sup_main_structure import BASE, _Null, _batch, _run_check_addon, _state
+from test_ms_rollout_sup_main_structure import BASE, _Null, _batch, _run_check_addon, _state, addon_file  # noqa: F401  (fixture)
 from test_scale import main_structure, v20000  # noqa: F401  (fixture)
 
 TC = "transformer_consistency"
@@ -224,6 +224,100 @@ def test_calibrate_addon_refuses_an_empty_set(lf_cal, monkeypatch, tmp_path):
     monkeypatch.setattr(calibration, "calibrated_conditions", lambda: ())
     with pytest.raises(ValueError, match="没有能标定的补跑条件"):
         calibrate.calibrate_addon(tmp_path, tmp_path, CPU, base="local")
+
+
+# ---------- 2b. TIERB-fix2（Codex TIERB1-r2 P1）：补跑标定文件的条件集合只由标定身份定 ----------
+
+# 各开关单独打开时的环境变量、取值和它在变体 dict 里的键（都在现结构 3m 档上开；TRN 另要整体流结构）
+REUSE_SWITCHES = ((checks.TIME_SCALE_ENV, "0.5", "time_weight_scale"), (checks.SPACE_SCALE_ENV, "0.5", "space_weight_scale"),
+                  (checks.SEGMENT_TRUTH_ENV, "1", "segment_truth"), (checks.COARSE_STATE_ENV, "0.1", "coarse_state"),
+                  (checks.PAINTER_CONSISTENCY_ENV, "stop", "painter_consistency"), (checks.LR_DIVISOR_ENV, "3", "lr_divisor"),
+                  (checks.CONSISTENCY_WEIGHTS_FROM_ENV, "1m", "consistency_weights_from"), (checks.MULTIRES_ENV, "1", "multires_jepa"))
+NAMED_SWITCHES = ((checks.ACTION_BUDGET_ENV, "0.2", "action_budget"), (checks.DYNAMICS_WIDTH_ENV, "wide", "dynamics_width"),
+                  (checks.CUTOFF_TAPER_ENV, "0.05", "cutoff_taper"), (checks.ACTION_RESPONSE_ENV, "on", "action_response"),
+                  (checks.CONSISTENCY_NORMALIZATION_ENV, "balanced", "consistency_normalization"),
+                  (checks.COMPLEMENT_EIGENVALUE_ENV, "unit", "complement_eigenvalue"), (checks.STRUCTURE_ENV, "lf", "structure"),
+                  (checks.SPACE_STRUCTURE_ENV, "inv-nyq", "space_structure"))
+
+
+def test_calibration_reuse_keys_are_the_switches_outside_the_file_name(v20000, monkeypatch):
+    """CALIBRATION_REUSE_KEYS 这张表和 variant_suffix 对得上：表里的开关不改标定文件名，标定身份里没有它；表外的开关改文件名，标定身份里留着。"""
+    assert {key for _, _, key in REUSE_SWITCHES} == set(checks.CALIBRATION_REUSE_KEYS)
+    main_structure(monkeypatch, "3m")
+    base, name = checks.v7_variant(), checks.v7_variant_suffix()
+    for env, value, key in (*REUSE_SWITCHES, *NAMED_SWITCHES):
+        main_structure(monkeypatch, "3m")
+        monkeypatch.setenv(env, value)
+        variant = checks.v7_variant()
+        assert variant == dict(base, **{key: value})
+        with checks.calibration_identity():
+            identity = checks.v7_variant()
+        assert checks.v7_variant() == variant                                      # 出了块就是完整变体
+        if key in checks.CALIBRATION_REUSE_KEYS:
+            assert checks.v7_variant_suffix() == name and identity == base, key
+        else:
+            assert checks.v7_variant_suffix() != name and identity == variant, key
+    main_structure(monkeypatch, "3m")                                              # TRN 只接整体流结构，单独核：进文件名
+    monkeypatch.setenv(checks.STRUCTURE_ENV, "lf")
+    lifted = checks.v7_variant_suffix()
+    monkeypatch.setenv(checks.ACTION_TRANSPORT_ENV, "periodic")
+    assert checks.v7_variant_suffix() != lifted and "action_transport" not in checks.CALIBRATION_REUSE_KEYS
+    with checks.calibration_identity():
+        assert checks.v7_variant()["action_transport"] == "periodic"
+
+
+def test_calibration_identity_restores_itself(v20000, monkeypatch):
+    main_structure(monkeypatch, "3m")
+    monkeypatch.setenv(checks.SEGMENT_TRUTH_ENV, "1")
+    with pytest.raises(RuntimeError):
+        with checks.calibration_identity():
+            with checks.calibration_identity():
+                assert "segment_truth" not in checks.v7_variant()
+            assert "segment_truth" not in checks.v7_variant()                      # 内层退出后外层还在
+            raise RuntimeError("x")
+    assert checks.v7_variant()["segment_truth"] == "1"                             # 出错退出也恢复
+    with checks.calibration_identity():
+        monkeypatch.setenv(checks.SEGMENT_TRUTH_ENV, "7")
+        with pytest.raises(ValueError, match=checks.SEGMENT_TRUTH_ENV):           # 环境变量照样核，非法值不会被“去掉”盖住
+            checks.v7_variant()
+
+
+@pytest.mark.parametrize("segment", ("1", "0.5"))
+def test_segment_truth_reads_the_file_calibrated_without_it(addon_file, monkeypatch, segment):
+    """现结构档位：不开 SEG 标出 TC、rollout_sup 两项；TC 开 SEG 训练时读同一个文件（SEG 不进文件名、也不许重标）。
+    以前条件集合按完整变体挑，SEG 拒绝 rollout_sup，于是要求文件只有 TC 一项，这份正常的两项文件被拒读。"""
+    main_structure(monkeypatch, "3m")
+    assert calibration.calibrated_conditions() == (TC, RS)
+    addon_file()                                                                   # 不开 SEG 时的两项文件
+    keys, name = calibration.file_keys(), checks.v7_variant_suffix()
+    plain = calibration.load_addon_weights(TC)
+    monkeypatch.setenv(checks.SEGMENT_TRUTH_ENV, segment)
+    assert checks.v7_variant_suffix() == name == "~dyadic~K16c~invb~be~paint~s3m"   # 同一个文件名（后缀；夹具把路径换成了临时文件）
+    assert calibration.calibrated_conditions() == (TC, RS) and calibration.file_keys() == keys   # 同一组条件
+    assert checks.condition_allowed(TC) and not checks.condition_allowed(RS)       # 能不能建仍按完整变体
+    assert checks.calibration_identity_allows(RS)
+    assert calibration.load_addon_weights(TC) == plain
+    model, loss = comparison.build_condition(TC, CPU)                              # 读同一份文件建出来
+    assert (loss.time_weight, loss.space_weight) == (plain["time_weight"], plain["space_weight"])
+    assert loss.segment_truth_weight == float(segment)
+    with pytest.raises(ValueError, match="分段真值监督"):                          # rollout_sup 在 SEG 下照旧不能建
+        comparison.build_condition(RS, CPU)
+    with pytest.raises(ValueError, match="分段真值监督"):                          # SEG 下照旧不许重标
+        checks.require_variant_allowed(None, "run.py calibrate-addon")
+    addon_file(**{RS: None})                                                       # 只有 TC 一项的文件现在反而不对，报错带指引
+    with pytest.raises(ValueError, match=f"must contain exactly {RS}, sigma_z_used, {TC}, v7_calibration_sha256；主结构变体下.*改名留作记录"):
+        calibration.load_addon_weights(TC)
+
+
+def test_formal_root_file_is_unchanged_by_the_identity_rule(tc_file, monkeypatch):
+    """正式方法的档位根（整体流结构和 SEG 互斥）：条件集合仍只有 TC；学习率除数这类沿用标定的开关也不改它。"""
+    formal(monkeypatch, "3m")
+    tc_file()
+    assert calibration.calibrated_conditions() == (TC,)
+    monkeypatch.setenv(checks.LR_DIVISOR_ENV, "3")
+    assert calibration.calibrated_conditions() == (TC,) and not checks.condition_allowed(TC)
+    with pytest.raises(ValueError, match="学习率除数"):
+        comparison.build_condition(TC, CPU)
 
 
 # ---------- 3. A4：TF 加一致性 ----------
