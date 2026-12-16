@@ -283,12 +283,12 @@ def calibrate_sigma_z(features,config):
     off=~torch.eye(256,dtype=torch.bool);pairs=[]
     for spec,tid in rows:
         for tick in cal['sigma_z_ticks']:
-            path=data.features_root(Path(features),spec)/f'{tid:04d}'
-            if mixture is None:
-                w=data.cache.read_window(path,start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+            if mixture is None:   # 关时和以前逐字相同
+                w=data.cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
             else:
                 with data.datasets.scoped(spec):
-                    w=data.cache.read_window(path,start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+                    w=data.cache.read_window(data.features_root(Path(features),spec)/f'{tid:04d}',start_tick=tick,
+                                             duration_cycles=1.,expected_split='train',device='cpu')
             z=w.inputs.raw_z[0].double()@q.T
             pairs.append((z[:,None]-z[None]).square().sum(-1)[off])
     pairs=torch.cat(pairs)

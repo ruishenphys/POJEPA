@@ -143,7 +143,7 @@ def test_landscape_and_push_levels_are_rebased():
     assert protocols.BY_ID["P13"].levels["landscape"]["标准"] == "depth=0.5,gain=2,background=checker,color=white"
     assert variants.PARAMS["landscape"] == {"depth": (1., (.05, 3.)), "drive": (1., (.25, 4.))}
     assert variants.PARAMS["spring_chain"]["drive"] == (1., (.25, 4.))
-    assert sum(len(p) for p in variants.PARAMS.values()) == 33
+    assert sum(len(p) for p in variants.PARAMS.values()) == 34          # CTX 加了 double_well.tilt_drift（默认 0）
 
 
 # —— 6. goal 策略按 drive 推算 ——

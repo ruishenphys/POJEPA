@@ -37,16 +37,17 @@ def consumer_sources() -> dict:
                    ("training.py", "cache.py", "data.py", "checks.py"))
     return cache._source_hashes(names)
 
-def cache_identity(root: Path, *, splits=("train", "validation", "test")) -> dict:
+def cache_identity(root: Path, *, splits=None) -> dict:
     """任务预检记的缓存身份：没开混合数据时就是 approved_cache_metadata(root)（和以前逐项相同）；混合数据下逐个数据集在
     scoped 里核 <root>/<tag>，记 dict(mixture=名字, components={tag: 那个数据集的核验结果})（CTX1-fix1，Codex P1-2）。"""
     mixture = datasets.mixture()
+    extra = {} if splits is None else dict(splits=splits)   # 不给 splits 时和以前的调用逐字相同（用 approved_cache_metadata 的默认）
     if mixture is None:
-        return approved_cache_metadata(root, splits=splits)
+        return approved_cache_metadata(root, **extra)
     components = {}
     for spec in mixture.components:
         with datasets.scoped(spec):
-            components[spec.tag] = approved_cache_metadata(features_root(root, spec), splits=splits)
+            components[spec.tag] = approved_cache_metadata(features_root(root, spec), **extra)
     return dict(mixture=mixture.name, components=components)
 
 
