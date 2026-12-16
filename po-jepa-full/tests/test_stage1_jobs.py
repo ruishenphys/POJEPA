@@ -792,6 +792,17 @@ def test_pin_sources_refuses_a_manifest_that_does_not_cover_the_sources(tmp_path
     assert not pin.exists()
     assert jobs.manifest_gaps(unlisted) == (["src/po_jepa/physics_exam.py"], []) and jobs.manifest_gaps(edited) == (["src/po_jepa/model.py"], [])
     assert jobs.manifest_gaps(missing) == ([], ["configs/train/v7.yaml"]) and jobs.manifest_gaps(_tree(tmp_path/"ok", TREE)) == ([], [])
+    # 有理由不进 MANIFEST 的文件（v4.yaml）：不算没覆盖，但照样钉住；一旦进了 MANIFEST 就要和它一致
+    exempt = _tree(tmp_path/"v4", dict(TREE, **{"configs/train/v4.yaml": ("overlay", False)}))
+    assert set(jobs.R_NOT_IN_MANIFEST) == {"configs/train/v4.yaml"} and jobs.manifest_gaps(exempt) == ([], [])
+    assert jobs.pin_sources(tmp_path/"v4-code", exempt) == "written"
+    assert "configs/train/v4.yaml" in jobs.json.loads((tmp_path/"v4-code"/"sources.json").read_text(encoding="utf-8"))["files_sha256"]
+    (exempt/"configs/train/v4.yaml").write_text("rewritten", encoding="utf-8")
+    with pytest.raises(SystemExit, match="不同的文件：configs/train/v4.yaml。"):
+        jobs.pin_sources(tmp_path/"v4-code", exempt)
+    listed = _tree(tmp_path/"v4-listed", dict(TREE, **{"configs/train/v4.yaml": ("overlay", True)}))
+    (listed/"configs/train/v4.yaml").write_text("edited", encoding="utf-8")
+    assert jobs.manifest_gaps(listed) == (["configs/train/v4.yaml"], [])
     with pytest.raises(SystemExit):                    # 空目录
         jobs.pin_sources(pin, _tree(tmp_path/"d", {"docs/a.md": ("doc", True)}))
     good = _tree(tmp_path/"e", TREE)                   # 不是这个工具写的 sources.json：不覆盖，也不当成相同
@@ -800,6 +811,18 @@ def test_pin_sources_refuses_a_manifest_that_does_not_cover_the_sources(tmp_path
     with pytest.raises(SystemExit, match="读不出"):
         jobs.pin_sources(pin, good)
     assert (pin/"sources.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_judgement_reads_the_manifest_copies_the_pin_line_keeps():
+    """判定行的 --code 就是各阶段第一行写的那个目录（判分从它的 manifests/ 取逐文件 MANIFEST）。"""
+    for extra, third in ((("--version", "min"), None), ((), "push")):
+        commands = _commands(_draft("collapse", *extra, third=third), pin=True)
+        directory = commands[0][0][len(PIN):]
+        lines = [c for c, _ in commands if c.startswith("python tools/judge_stage1.py ")]
+        assert lines and all(f" --code {directory} " in c for c in lines)
+    import judge_stage1
+    parser_help = subprocess.run([sys.executable, "-B", str(ROOT/"tools/judge_stage1.py"), "--help"], env=_env(), capture_output=True, text=True).stdout
+    assert "--code" in parser_help and judge_stage1.jobs.in_r("src/po_jepa/model.py")      # 判分和任务表用同一个 R 的定义
 
 
 def test_pin_sources_takes_nothing_else():

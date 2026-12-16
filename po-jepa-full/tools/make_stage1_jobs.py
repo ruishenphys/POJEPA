@@ -273,6 +273,11 @@ R_FILES = ("run.py",)
 # 不算进 R：Stage 1 自己的标定命令写出来的文件（run.py calibrate / calibrate-addon，粗码拟合），不在 MANIFEST 里；
 # 标定归第 30 条 (b) 的“A4 的标定”那一类。17:40 UTC 已请预登记线程确认这个读法。
 R_GENERATED = ("configs/calibration/", "configs/coarse/")
+# 属于 R、照样钉住，但有理由不在 MANIFEST 里（不算 MANIFEST 没覆盖）：
+R_NOT_IN_MANIFEST = {
+    "configs/train/v4.yaml": "v6 的 calibrate 会改写它，进 MANIFEST 会坏掉 v6 的复现路径；内容由 check 报告的 v4_overlay_sha256 "
+                             "和登记里合并后的配置钉住（ENC21 线程核实，协调者 12-16 17:32 UTC 转）",
+}
 
 
 def in_r(name) -> bool:
@@ -299,7 +304,7 @@ def manifest_gaps(root=None) -> tuple:
     root = TOOLS.parent if root is None else Path(root)
     sources = result_sources(root)
     listed = json.loads((root/"MANIFEST.json").read_bytes())["files_sha256"]
-    return (sorted(k for k, v in sources.items() if listed.get(k) != v),
+    return (sorted(k for k, v in sources.items() if listed.get(k) != v and not (k in R_NOT_IN_MANIFEST and k not in listed)),
             sorted(k for k in listed if in_r(k) and k not in sources))
 
 
@@ -638,6 +643,7 @@ def main(argv=None):
                   + f" --version {version}" + (" --supplement" if version == "min" and a.version == "full" else "")
                   + (f" --third {a.third}" if version == "full" else "")      # 补注六第 29 条 (2)：完整版显式给绑定场景
                   + f" --r-col {a.results}/stage1-s{a.scale}-collapse-{version}/r_col.json"
+                  + f" --code {sources_pin(a.results, a.scale)}"              # 补注七第 30 条：代码不一致不出判定
                   + f" --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
         print("\n".join(t.finish()))
         return
@@ -726,10 +732,10 @@ def main(argv=None):
                   "PRAND-EXAM"))
     t.segment(f"S1-{a.scale}-XE", "scoring (CPU)")
     # 占位：等 PEXAM 合入后换成 pexam7_inputs.py（落盘）和 pexam6_judge.py（判分）的真实命令。参数照 PEXAM6 c800215 的入口：
-    # --r-col、--diverged 读塌缩表目录里的两份文件，--frame-judgement 读整帧判定，完整版要 --scenes（绑定场景的基本名）
+    # --r-col、--diverged、--stopped-early（PEXAM6 b15a014）读塌缩表目录里的三份文件，--frame-judgement 读整帧判定，完整版要 --scenes（绑定场景的基本名）
     collapse = f"{a.results}/stage1-s{a.scale}-collapse-{a.version}"
     t.add(f"EXAM-SCORE --root {exam_root(a.results, a.scale)} --tier {a.scale} --version {a.version} --r-col {collapse}/r_col.json "
-          f"--diverged {collapse}/diverged.json --frame-judgement {a.results}/stage1-s{a.scale}-judgement-{a.version}/stage1_judgement.json"
+          f"--diverged {collapse}/diverged.json --stopped-early {collapse}/stopped_early.json --frame-judgement {a.results}/stage1-s{a.scale}-judgement-{a.version}/stage1_judgement.json"
           + (f" --scenes {' '.join(systems)}" if a.version == "full" else ""), (*needs, "PEXAM", "PRAND-EXAM"))
     print("\n".join(t.finish()))
 

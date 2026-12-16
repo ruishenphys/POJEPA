@@ -48,6 +48,7 @@ r_col = 验证段总体 relative_shift:swap），和考卷相对判分（PEXAM6�
 §2.5 的另报（换步长、换网格、留出参数段的同抽样区间）没做，见 STAGE1.md §7。
 """
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -158,10 +159,12 @@ class Data:
     """准入后的格子：cells[(场景, 臂, 种子)] = 评测行，identity[(场景, 根)] = 评测行；
     failed[(场景, 臂, 种子)] = 失败记录（FAILED.json 的 error_type、message）；a4_calibration[场景] = calibrate-addon 的记录；
     collapse[(场景, 臂, 种子)] = dict(status=未塌缩 / 塌缩 / 未检查 / r_col 没有定义, r_col=…)，None = 没有读塌缩标记。"""
-    def __init__(self, cells, identity, problems=None, failed=None, a4_calibration=None, collapse=None):
+    def __init__(self, cells, identity, problems=None, failed=None, a4_calibration=None, collapse=None, calibration_code=None):
         self.cells, self.identity, self.problems = cells, identity, list(problems or [])
         self.failed, self.a4_calibration = dict(failed or {}), dict(a4_calibration or {})
         self.collapse = None if collapse is None else dict(collapse)
+        # calibration_code[场景] = calibrate-addon 的 COMPLETE.json 登记的 manifest_sha256（读不到 = None）；第 30 条 (b) 用
+        self.calibration_code = dict(calibration_code or {})
 
 
 def read_r_col(path) -> dict:
@@ -239,7 +242,7 @@ def load(roots, r_col=None):
         failed[(m["scene"], arm.name, int(m["seed"]))] = dict(
             error_type="；".join(str(r.get("error_type")) for r in records if r.get("error_type")) or None,
             message="；".join(str(r.get("message") or r.get("error")) for r in records) or None)
-    calib = {}
+    calib, calib_code = {}, {}
     method = next((roots_by_label[l] for l in roots_by_label if ss.root_kind(l) == "method"), None)
     if method is not None:
         for path in sorted((method/"calibrate-addon").glob(f"*/**/calibration-{A4_CONDITION}.json")):
@@ -248,7 +251,148 @@ def load(roots, r_col=None):
                 calib[scene] = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
                 problems.append(f"{path}：读不了 A4 的标定记录（{error}）")
-    return Data(cells, identity, problems, failed, calib, None if r_col is None else read_r_col(r_col)), summary
+                continue
+            # calibrate-addon 的输出目录（记录所在目录或它上面几层，到场景目录为止）里的 COMPLETE.json 登记了 manifest_sha256
+            calib_code[scene] = None
+            for folder in (path.parent, *path.parent.parents):
+                done = _read(folder/"COMPLETE.json")
+                if isinstance(done, dict) and done.get("command") == "calibrate-addon":
+                    calib_code[scene] = done.get("manifest_sha256")
+                    break
+                if folder == method/"calibrate-addon"/scene:
+                    break
+    return Data(cells, identity, problems, failed, calib, None if r_col is None else read_r_col(r_col), calib_code), summary
+
+
+def _read(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# ---------- 同一个判定里的运行必须出自同一份代码（预登记 v1.2 补注七第 30 条） ----------
+CODE_MISMATCH = "代码不一致"
+
+
+class CodeMismatch(ValueError):
+    """第 30 条 (d)：不出正式判定。report = code_consistency 的输出。"""
+    def __init__(self, report):
+        super().__init__(f"{CODE_MISMATCH}（预登记 v1.2 补注七第 30 条）：" + "；".join(report["reasons"]))
+        self.report = report
+
+
+def _sha(x):
+    return type(x) is str and len(x) == 64 and all(c in "0123456789abcdef" for c in x)
+
+
+def run_code(folder) -> dict:
+    """一条运行登记的代码身份：preregistration.json 的 delivery_manifest_sha256、consumer_sha256，和测试评测
+    evaluation/<条件>/registration.json 的 sources（训练源码摘要加评测源码摘要）。读不到的项是 None。"""
+    folder = Path(folder)
+    reg = _read(folder/"preregistration.json") or {}
+    job = _read(folder/"job.json") or {}
+    evaluation = _read(folder/"evaluation"/str(job.get("condition"))/"registration.json") or {}
+    manifest, consumer, sources = reg.get("delivery_manifest_sha256"), reg.get("consumer_sha256"), evaluation.get("sources")
+    return dict(manifest=manifest if _sha(manifest) else None, consumer=consumer if isinstance(consumer, dict) and consumer else None,
+                evaluation=sources if isinstance(sources, dict) and sources else None)
+
+
+def _differing(records) -> list:
+    """几份 {文件: 摘要}（可以嵌套一层）里不全相同的键。"""
+    flat = []
+    for r in records:
+        row = {}
+        for k, v in r.items():
+            if isinstance(v, dict):
+                row.update({f"{k}:{name}": x for name, x in v.items()})
+            else:
+                row[k] = v
+        flat.append(row)
+    return sorted(k for k in set().union(*flat) if len({json.dumps(r.get(k), sort_keys=True) for r in flat}) > 1)
+
+
+def code_consistency(runs, calibrations=None, manifests=None) -> dict:
+    """第 30 条 (b) 的机械判法，加 (c) 里这个工具读得到的那一类（测试评测）。
+    runs = {标签: 运行目录}（各臂的运行和 identity）；calibrations = {标签: A4 标定登记的 manifest_sha256 或 None}；
+    manifests = 存 MANIFEST 副本的目录（<sha256>.json，任务表每个阶段开头的 --pin-sources 写的）。顺序：
+    ① 读不到登记的运行按不同处理；② consumer_sha256 必须全相同；③ delivery_manifest_sha256 全相同算相同，不全相同时逐文件
+    比各份 MANIFEST，有差异的文件全在结果相关源码 R 之外才算相同并列出，取不到某份逐文件 MANIFEST 按不同处理；
+    ④ 测试评测登记的 sources（评测源码摘要）必须全相同。"""
+    codes = {label: run_code(folder) for label, folder in sorted(runs.items())}
+    calibrations = dict(sorted((calibrations or {}).items()))
+    reasons = []
+    unreadable = sorted([f"{label}（缺 {'、'.join(k for k, v in c.items() if v is None)}）" for label, c in codes.items() if None in c.values()]
+                        + [f"{label}（缺 manifest_sha256）" for label, m in calibrations.items() if not _sha(m)])
+    if unreadable:
+        reasons.append("读不到登记的代码身份，按不同处理：" + "、".join(unreadable))
+    by_manifest = {}
+    for label, m in [(label, c["manifest"]) for label, c in codes.items()] + list(calibrations.items()):
+        if _sha(m):
+            by_manifest.setdefault(m, []).append(label)
+
+    def groups(key):          # 按内容分组：[(内容, [标签])]，大组在前
+        found = {}
+        for label, c in codes.items():
+            if c[key] is not None:
+                found.setdefault(json.dumps(c[key], sort_keys=True), (c[key], []))[1].append(label)
+        return sorted(found.values(), key=lambda g: (-len(g[1]), g[1]))
+
+    def split(key, word):
+        g = groups(key)
+        if len(g) < 2:
+            return None
+        files = _differing([content for content, _ in g])
+        reasons.append(f"{word}不全相同（{len(g)} 种；不同的文件：{'、'.join(files)}；和多数不同的运行："
+                       f"{'、'.join(label for _, labels in g[1:] for label in labels)}）")
+        return dict(files=files, groups=[labels for _, labels in g])
+
+    consumer = split("consumer", "consumer_sha256 ")
+    outside, inside, missing = [], [], []
+    if len(by_manifest) > 1:
+        listed = {}
+        for m in sorted(by_manifest):
+            path = None if manifests is None else Path(manifests)/f"{m}.json"
+            content = None
+            if path is not None and path.is_file():
+                raw = path.read_bytes()
+                if hashlib.sha256(raw).hexdigest() == m:
+                    try:
+                        content = json.loads(raw).get("files_sha256")
+                    except ValueError:
+                        content = None
+            if isinstance(content, dict) and content:
+                listed[m] = content
+            else:
+                missing.append(m)
+        if missing:
+            reasons.append("delivery_manifest_sha256 不全相同，而且取不到这几份逐文件 MANIFEST（按不同处理）："
+                           + "、".join(f"{m[:12]}…（{'、'.join(by_manifest[m])}）" for m in missing))
+        else:
+            files = _differing(list(listed.values()))
+            inside, outside = [f for f in files if jobs.in_r(f)], [f for f in files if not jobs.in_r(f)]
+            if inside:
+                major = max(by_manifest, key=lambda m: (len(by_manifest[m]), m))
+                reasons.append(f"结果相关源码不同（文件：{'、'.join(inside)}；和多数不同的运行："
+                               f"{'、'.join(label for m in sorted(by_manifest) if m != major for label in by_manifest[m])}）")
+    evaluation = split("evaluation", "测试评测登记的源码摘要（sources）")
+    return dict(rule="预登记 v1.2 补注七第 30 条", checked=True, consistent=not reasons, status="同一份代码" if not reasons else CODE_MISMATCH,
+                runs=len(codes)+len(calibrations), reasons=reasons, unreadable=unreadable,
+                manifests={m: labels for m, labels in sorted(by_manifest.items())}, missing_manifests=missing,
+                differing_outside_sources=outside, differing_sources=inside, consumer=consumer, evaluation=evaluation)
+
+
+def _code_runs(data) -> tuple:
+    runs = {f"{arm}/{scene}/seed{seed}": job.get("folder", "") for (scene, arm, seed), job in data.cells.items()}
+    runs.update({f"identity/{scene}/{kind}": job.get("folder", "") for (scene, kind), job in data.identity.items()})
+    return runs, {f"A4 标定/{scene}": m for scene, m in data.calibration_code.items()}
+
+
+def check_code(data, version, manifests=None) -> dict:
+    """primary：原始版判定用到的运行（原始种子的全部臂、identity、A4 标定）；with_reserve：再加对照臂的替补运行
+    （替补版、未塌缩条件版；这里把全部替补运行一起核，比条文“只核用到的运行”严）。"""
+    return dict(primary=code_consistency(*_code_runs(restrict(data, version)), manifests),
+                with_reserve=code_consistency(*_code_runs(restrict(data, version, reserve=True)), manifests))
 
 
 def _find(record, key):
@@ -347,7 +491,8 @@ def restrict(data, version, reserve=False):
     return Data({k: v for k, v in data.cells.items() if keep(*k)},
                 {k: v for k, v in data.identity.items() if keep(k[0])}, data.problems,
                 {k: v for k, v in data.failed.items() if keep(*k)},
-                {k: v for k, v in data.a4_calibration.items() if keep(k)}, data.collapse)
+                {k: v for k, v in data.a4_calibration.items() if keep(k)}, data.collapse,
+                {k: v for k, v in data.calibration_code.items() if keep(k)})
 
 
 SUPPLEMENT = ("范围受限补充（仅双井、单摆）：完整版的三场景判定是主结论；三场景那份没过时，不能拿这份两场景的写不加限定的主张；"
@@ -854,13 +999,27 @@ def check_scenes(data, version, third=None):
         raise ValueError(f"{version} 版任务表的绑定场景是 {want}，结果根里读到的是 {have}：不一致，不出判定（先补齐，或核对 --third）")
 
 
-def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False, third=None, check=False):
+def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False, third=None, check=False, code=None):
+    """code：check_code 的输出（命令行总是给）。原始版用到的运行代码不一致：抛 CodeMismatch，不出判定（第 30 条 (d)）；
+    只是加上替补运行后不一致：替补运行整批不用，未塌缩条件版因此不出，原始版照出。不给 code = 没核，输出里写明不能用于正式报告。"""
     if version not in jobs.VERSION_ARMS:
         raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
     if supplement and version != "min":
         raise ValueError("只有最小版那份能标为完整版的补充")
     if check or third is not None:
         check_scenes(data, version, third)
+    code_problems = []
+    if code is None:
+        code = dict(checked=False)
+        code_problems.append("没有核各运行是不是出自同一份代码（预登记 v1.2 补注七第 30 条）：这份判定不能用于正式报告")
+    else:
+        if not code["primary"]["consistent"]:
+            raise CodeMismatch(code["primary"])
+        if not code["with_reserve"]["consistent"]:
+            code_problems.append(f"{CODE_MISMATCH}（预登记 v1.2 补注七第 30 条）：加上替补运行后 " + "；".join(code["with_reserve"]["reasons"])
+                                 + "。替补运行整批不用，未塌缩条件版不出")
+            data = Data({k: v for k, v in data.cells.items() if k[2] not in jobs.RESERVE_SEEDS}, data.identity, data.problems,
+                        data.failed, data.a4_calibration, data.collapse, data.calibration_code)
     reserve_runs = sorted(f"{arm}/{s}/seed{sd}" for (s, arm, sd) in data.cells if sd in jobs.RESERVE_SEEDS)
     primary = _core(restrict(data, version), credit, draws, seed, version)
     shared, designed = primary.pop("_shared"), primary.pop("_designed")
@@ -868,7 +1027,7 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
     for block in (collapse.get("sensitivity"), collapse.get("conditional")):
         for k in ("_shared", "_designed"):
             (block or {}).pop(k, None)
-    problems = primary.pop("problems")
+    problems = primary.pop("problems")+code_problems
     if not collapse["complete"]:
         problems.append("塌缩检查不全：" + ("没有读塌缩标记" if not collapse["provided"] else "、".join(collapse["unjudged"]) or "一条运行都没有")
                         + "。这份判定不能用于正式报告（预登记 v1.1 §8.2.1：每条运行都要有 r_col，不许跳过）")
@@ -880,7 +1039,19 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
                 coverage=("双井、单摆两个场景（最小版）；推断不外推到碰撞、接触等非光滑动力学" if version == "min"
                           else "双井、单摆和一个第三场景（完整版）"), draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
                 decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
-                **primary, collapse=collapse, problems=problems)
+                code=code, **primary, collapse=collapse, problems=problems)
+
+
+def mismatch_markdown(report, version) -> str:
+    lines = [f"# Stage 1 整帧表相对判定：{CODE_MISMATCH}，不出正式判定", "",
+             f"版本 {version}。预登记 v1.2 补注七第 30 条：同一个判定里的运行必须出自同一份代码；不满足就不出正式判定，也不降成探索性照出。", "",
+             f"核了 {report['runs']} 条运行和标定。", ""]
+    lines += [f"- {x}" for x in report["reasons"]]
+    lines += ["", "各运行登记的 MANIFEST 摘要：", ""]
+    lines += [f"- `{m}`：{'、'.join(labels)}" for m, labels in report["manifests"].items()]
+    lines += ["", "只有两条路（第 30 条 (e)），走哪条不看任何结果来选：全部运行在同一个提交上重跑；或只重跑受影响的臂，"
+              "前提是 Codex 逐处确认每处改动都只在被重跑的臂独有的代码路径上。先报“合并思考”线程和 Jerry。", ""]
+    return "\n".join(lines)
 
 
 def _collapse_markdown(out) -> list:
@@ -1015,6 +1186,8 @@ def main(argv=None):
                    "不一致就退出；预登记补注六第 29 条）。最小版不收")
     p.add_argument("--r-col", type=Path, help="tools/collapse_stage1.py 写的 r_col.json（和考卷相对判分读同一个文件）；不给就没有塌缩标记，"
                    "判定照出但标明不能用于正式报告")
+    p.add_argument("--code", type=Path, help="任务表每个阶段开头 --pin-sources 写的目录（<结果根>/stage1-s<档>-code）：各运行登记的 "
+                   "MANIFEST 摘要不全相同时，从它的 manifests/ 取逐文件 MANIFEST 来比（预登记 v1.2 补注七第 30 条）；不给或取不到按代码不一致处理")
     a = p.parse_args(argv)
     if len(set(map(str, a.results))) != len(a.results):
         p.error("--results 有重复")
@@ -1024,7 +1197,17 @@ def main(argv=None):
     if (a.version == "full") != (a.third is not None):
         p.error("--version full 必须给 --third，--version min 不收 --third")
     try:
-        out = judge(data, a.credit, version=a.version, supplement=a.supplement, third=a.third, check=True)
+        code = check_code(data, a.version, None if a.code is None else a.code/"manifests")
+        out = judge(data, a.credit, version=a.version, supplement=a.supplement, third=a.third, check=True, code=code)
+    except CodeMismatch as error:          # 第 30 条 (d)：不出判定，只写哪几条运行、哪些文件不同
+        a.output.mkdir(parents=True, exist_ok=True)
+        (a.output/"stage1_code_mismatch.json").write_text(json.dumps(dict(stage="stage1-judgement", status=CODE_MISMATCH, version=a.version,
+                                                                         code=error.report), indent=1, ensure_ascii=False), encoding="utf-8")
+        (a.output/"STAGE1_CODE_MISMATCH.md").write_text(mismatch_markdown(error.report, a.version), encoding="utf-8")
+        stale = [n for n in ("stage1_judgement.json", "STAGE1_JUDGEMENT.md") if (a.output/n).exists()]
+        print(f"stage 1 judgement NOT written: {error} -> {a.output/'STAGE1_CODE_MISMATCH.md'}"
+              + (f"; STALE files from an earlier run are still there, do not use them: {', '.join(stale)}" if stale else ""), file=sys.stderr)
+        return 1
     except ValueError as error:
         print(f"stage 1 judgement NOT written: {error}", file=sys.stderr)
         return 1

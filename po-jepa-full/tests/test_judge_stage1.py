@@ -63,6 +63,9 @@ def make_data(factors=FACTORS, seeds=SEEDS, skip=()):
     return jd.Data(cells, identity)
 
 
+SAME_CODE = dict(primary=jd.code_consistency({}), with_reserve=jd.code_consistency({}))   # 核过、同一份代码
+
+
 @pytest.fixture(autouse=True)
 def comparable(monkeypatch):
     monkeypatch.setattr(sl, "split_pair_problems", lambda a, b, **kw: [])
@@ -612,7 +615,7 @@ def plain(estimates):
 
 
 def test_no_collapse_adds_nothing_and_changes_nothing(out):
-    got = jd.judge(marked(make_data()))
+    got = jd.judge(marked(make_data()), code=SAME_CODE)
     c = got["collapse"]
     assert c["provided"] and c["complete"] and c["usable_for_formal_report"] and not c["unjudged"]
     assert c["annotations"] == {} and c["sensitivity"] is None and c["conditional"] is None and c["threshold"] == 0.01
@@ -789,7 +792,7 @@ def test_compatibility_allowed_keys(tmp_path):
 
     def job(name, seed, updates=20000):
         folder = tmp_path/name
-        (folder/"evaluation"/"c").mkdir(parents=True)
+        (folder/"evaluation"/"c").mkdir(parents=True, exist_ok=True)
         (folder/"preregistration.json").write_text(json.dumps(dict(model_seed=seed, query_sequence_sha256=f"q{seed}", updates=updates, dataset="d")))
         (folder/"evaluation"/"c"/"registration.json").write_text(json.dumps(dict(queries=[1, 2], sources={})))
         rows = {("point", 0): dict(source=dict(actual_manifest_sha256="m"), donor=dict(manifest_sha256="n"))}
@@ -986,7 +989,7 @@ def test_diverged_file_next_to_r_col(tmp_path):
 
 def test_diverged_run_is_settled_but_read_like_unknown():
     data = lost_run(marked(make_data(), {(DW, "A4", 1703)}, {(DW, "A4", 1706): (.66, OKM), (PEND, "A3", 1706): (.8, OKM)}), (PEND, "A3", 1705))
-    got = jd.judge(data, draws=100)
+    got = jd.judge(data, draws=100, code=SAME_CODE)
     c = got["collapse"]
     assert c["complete"] and c["usable_for_formal_report"] and c["unjudged"] == []          # 没有可补算的：不算检查不全
     assert not any("塌缩检查不全" in x for x in got["problems"])
@@ -1115,3 +1118,207 @@ def test_credit_sentence_also_needs_a1_to_beat_a3_in_that_column():
     got = jd.judge(marked(make_data(), hit, {(s, "A3", 1706): (.80, OKM) for s in SCENES}), draws=300)   # 替补和原来差不多：两份都成立
     pre = got["two_by_two"]["direct"]["credit"]["precondition_8_2_3"]
     assert pre["a1_a3_holds"] is True and pre["sentence_allowed"] is True
+
+
+# ---- 同一个判定里的运行必须出自同一份代码（预登记 v1.2 补注七第 30 条） ----
+
+M1, M2, M3 = (c*64 for c in "abc")
+FILES = {"run.py": "1", "src/po_jepa/model.py": "2", "configs/train/v7.yaml": "3", "tools/judge_stage1.py": "4", "docs/a.md": "5"}
+
+
+def _run(root, name, manifest=M1, consumer=None, sources=None, prereg=True, evaluation=True):
+    import json
+    folder = root/name
+    (folder/"evaluation"/"c").mkdir(parents=True, exist_ok=True)
+    (folder/"job.json").write_text(json.dumps(dict(condition="c")))
+    if prereg:
+        (folder/"preregistration.json").write_text(json.dumps(dict(
+            delivery_manifest_sha256=manifest, consumer_sha256=consumer or {"src/po_jepa/model.py": "m"}, seed=1703)))
+    if evaluation:
+        (folder/"evaluation"/"c"/"registration.json").write_text(json.dumps(dict(queries=[], sources=sources or dict(
+            training_consumer_sha256={"src/po_jepa/model.py": "m"}, evaluation_source_sha256={"src/po_jepa/runtime/evaluation.py": "e"}))))
+    return folder
+
+
+def _copies(root, **versions):
+    """<root>/<sha256>.json：每份是 dict(files_sha256=…)；返回 {名字: sha256}。"""
+    import hashlib
+    import json
+    root.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for name, files in versions.items():
+        raw = json.dumps(dict(files_sha256=files)).encode()
+        out[name] = hashlib.sha256(raw).hexdigest()
+        (root/f"{out[name]}.json").write_bytes(raw)
+    return out
+
+
+def test_same_manifest_and_consumer_is_the_same_code(tmp_path):
+    runs = {f"A{i}/dw/seed1703": _run(tmp_path, f"r{i}") for i in (1, 2, 3)}
+    got = jd.code_consistency(runs, {"A4 标定/dw": M1})
+    assert got["consistent"] and got["status"] == "同一份代码" and got["runs"] == 4 and got["reasons"] == []
+    assert got["manifests"] == {M1: [*sorted(runs), "A4 标定/dw"]} and got["consumer"] is None and got["evaluation"] is None
+    assert got["differing_sources"] == got["differing_outside_sources"] == got["missing_manifests"] == got["unreadable"] == []
+
+
+def test_consumer_difference_is_a_mismatch_even_with_one_manifest(tmp_path):
+    runs = {"A1/dw/seed1703": _run(tmp_path, "a"), "A3/dw/seed1703": _run(tmp_path, "b"),
+            "A3/dw/seed1704": _run(tmp_path, "c", consumer={"src/po_jepa/model.py": "other", "src/po_jepa/spectral_backends.py": "new"})}
+    got = jd.code_consistency(runs)
+    assert not got["consistent"] and got["status"] == "代码不一致"
+    assert got["consumer"] == dict(files=["src/po_jepa/model.py", "src/po_jepa/spectral_backends.py"],
+                                   groups=[["A1/dw/seed1703", "A3/dw/seed1703"], ["A3/dw/seed1704"]])
+    assert "consumer_sha256 不全相同" in got["reasons"][0] and "A3/dw/seed1704" in got["reasons"][0] and "A1/dw" not in got["reasons"][0]
+
+
+def test_different_manifests_are_compared_file_by_file(tmp_path):
+    """MANIFEST 摘要不同：逐文件比，差异全在 R 之外才算相同并列出；R 里有一个文件不同就是不一致；取不到副本按不同处理。"""
+    shas = _copies(tmp_path/"manifests", base=FILES, tools=dict(FILES, **{"tools/judge_stage1.py": "x", "tests/t.py": "new"}),
+                   src=dict(FILES, **{"src/po_jepa/model.py": "x"}), config=dict(FILES, **{"configs/train/v7.yaml": "x"}),
+                   entry=dict(FILES, **{"run.py": "x"}), more={**FILES, "src/po_jepa/new.py": "n"})
+    def check(other, manifests=tmp_path/"manifests"):
+        runs = {"A1/dw/seed1703": _run(tmp_path, f"a-{other}", shas["base"]), "A3/dw/seed1703": _run(tmp_path, f"b-{other}", shas["base"]),
+                "A3/dw/seed1706": _run(tmp_path, f"c-{other}", shas[other])}
+        return jd.code_consistency(runs, None, manifests)
+    got = check("tools")
+    assert got["consistent"] and got["differing_outside_sources"] == ["tests/t.py", "tools/judge_stage1.py"] and got["differing_sources"] == []
+    assert len(got["manifests"]) == 2
+    for other, name in (("src", "src/po_jepa/model.py"), ("config", "configs/train/v7.yaml"), ("entry", "run.py"), ("more", "src/po_jepa/new.py")):
+        got = check(other)
+        assert not got["consistent"] and got["differing_sources"] == [name], other
+        assert f"结果相关源码不同（文件：{name}；和多数不同的运行：A3/dw/seed1706）" in got["reasons"]
+    for manifests in (None, tmp_path/"nowhere"):                      # 没给目录、目录里没有
+        got = check("tools", manifests)
+        assert not got["consistent"] and sorted(got["missing_manifests"]) == sorted([shas["base"], shas["tools"]])
+    (tmp_path/"manifests"/f"{shas['tools']}.json").write_text("{}")   # 副本的内容和文件名对不上：不算取到
+    got = check("tools")
+    assert not got["consistent"] and got["missing_manifests"] == [shas["tools"]] and "按不同处理" in got["reasons"][0]
+
+
+def test_unreadable_registration_counts_as_different(tmp_path):
+    ok = {"A1/dw/seed1703": _run(tmp_path, "a"), "A3/dw/seed1703": _run(tmp_path, "b")}
+    for name, kwargs, lacking in (("noreg", dict(prereg=False), "manifest、consumer"), ("noeval", dict(evaluation=False), "evaluation"),
+                                  ("badsha", dict(manifest="d"), "manifest")):
+        got = jd.code_consistency(dict(ok, **{"A3/dw/seed1704": _run(tmp_path, name, **kwargs)}))
+        assert not got["consistent"] and got["unreadable"] == [f"A3/dw/seed1704（缺 {lacking}）"], name
+    got = jd.code_consistency(dict(ok, **{"A3/dw/seed1704": tmp_path/"does-not-exist"}))
+    assert not got["consistent"] and "A3/dw/seed1704" in got["unreadable"][0]
+    got = jd.code_consistency(ok, {"A4 标定/dw": None})                # 标定没有登记 MANIFEST 摘要
+    assert not got["consistent"] and got["unreadable"] == ["A4 标定/dw（缺 manifest_sha256）"]
+
+
+def test_calibration_and_evaluation_code_are_part_of_the_check(tmp_path):
+    shas = _copies(tmp_path/"manifests", base=FILES, src=dict(FILES, **{"src/po_jepa/model.py": "x"}), docs=dict(FILES, **{"docs/a.md": "x"}))
+    runs = {"A1/dw/seed1703": _run(tmp_path, "a", shas["base"]), "A4/dw/seed1703": _run(tmp_path, "b", shas["base"])}
+    got = jd.code_consistency(runs, {"A4 标定/dw": shas["src"]}, tmp_path/"manifests")       # 标定用的代码和训练不同
+    assert not got["consistent"] and "A4 标定/dw" in got["reasons"][0] and got["differing_sources"] == ["src/po_jepa/model.py"]
+    assert jd.code_consistency(runs, {"A4 标定/dw": shas["docs"]}, tmp_path/"manifests")["consistent"]
+    other = dict(training_consumer_sha256={"src/po_jepa/model.py": "m"}, evaluation_source_sha256={"src/po_jepa/runtime/evaluation.py": "fixed"})
+    got = jd.code_consistency(dict(runs, **{"A3/dw/seed1703": _run(tmp_path, "c", shas["base"], sources=other)}))
+    assert not got["consistent"] and got["evaluation"]["files"] == ["evaluation_source_sha256:src/po_jepa/runtime/evaluation.py"]
+    assert "测试评测登记的源码摘要" in got["reasons"][0] and "A3/dw/seed1703" in got["reasons"][0]
+
+
+def _with_folders(data, root, special=None):
+    """给合成格子配上运行目录；special = {(场景, 臂, 种子): _run 的参数}。"""
+    for i, (key, job) in enumerate(sorted(data.cells.items())):
+        job["folder"] = str(_run(root, f"cell{i}", **(special or {}).get(key, {})))
+    for i, (key, job) in enumerate(sorted(data.identity.items())):
+        job = dict(job)
+        job["folder"] = str(_run(root, f"identity{i}"))
+        data.identity[key] = job
+    return data
+
+
+def test_code_check_covers_original_runs_identity_and_calibration_per_version(tmp_path):
+    data = _with_folders(marked(make_data(), reserve={(DW, "A3", 1706): (.9, OKM)}), tmp_path)
+    data.calibration_code = {DW: M1, PEND: M1, BB: M1}
+    code = jd.check_code(data, "full")
+    assert code["primary"]["consistent"] and code["with_reserve"]["consistent"]
+    assert code["primary"]["runs"] == len(make_data().cells)+len(data.identity)+3 and code["with_reserve"]["runs"] == code["primary"]["runs"]+1
+    small = jd.check_code(data, "min")                               # 最小版只核它用到的场景和臂
+    used = jd.restrict(data, "min")
+    assert small["primary"]["runs"] == len(used.cells)+len(used.identity)+2 < code["primary"]["runs"]
+    assert not any(BB in label for labels in small["primary"]["manifests"].values() for label in labels)
+    got = jd.judge(data, code=code)
+    assert got["code"] == code and not any("第 30 条" in x for x in got["problems"])
+    plain_out = jd.judge(marked(make_data(), reserve={(DW, "A3", 1706): (.9, OKM)}))       # 不给 code：没核，写明不能用于正式报告
+    assert plain_out["code"] == dict(checked=False) and any("没有核" in x and "不能用于正式报告" in x for x in plain_out["problems"])
+    assert plain_out["judged"] == got["judged"]
+
+
+def test_mismatch_among_original_runs_gives_no_judgement(tmp_path):
+    for key, kwargs in (((PEND, "A3", 1704), dict(consumer={"src/po_jepa/model.py": "other"})), ((DW, "A1", 1703), dict(manifest=M2)),
+                        ((BB, "A6", 1705), dict(prereg=False))):
+        data = _with_folders(marked(make_data()), tmp_path/"-".join(map(str, key[1:])), {key: kwargs})
+        code = jd.check_code(data, "full")
+        assert not code["primary"]["consistent"]
+        with pytest.raises(jd.CodeMismatch) as error:
+            jd.judge(data, code=code)
+        assert error.value.report == code["primary"] and "代码不一致" in str(error.value) and f"{key[1]}/{key[0]}/seed{key[2]}" in str(error.value)
+    data = _with_folders(marked(make_data()), tmp_path/"calibration")       # A4 的标定用了另一份代码
+    data.calibration_code = {DW: M2}
+    with pytest.raises(jd.CodeMismatch, match="A4 标定"):
+        jd.judge(data, code=jd.check_code(data, "full"))
+    data = _with_folders(marked(make_data()), tmp_path/"bb", {(BB, "A3", 1704): dict(manifest=M2)})   # 最小版不用弹球：最小版照出
+    assert jd.judge(data, version="min", code=jd.check_code(data, "min"))["judged"]
+    with pytest.raises(jd.CodeMismatch):
+        jd.judge(data, code=jd.check_code(data, "full"))
+
+
+def test_mismatch_only_in_reserve_runs_keeps_the_primary_and_drops_the_conditional(tmp_path):
+    reserve = {(DW, "A3", 1706): (.9, OKM), (PEND, "A3", 1706): (.5, BADM), (PEND, "A3", 1707): (.7, OKM)}
+    collapsed = {(DW, "A3", 1704), (PEND, "A3", 1703)}
+    same = _with_folders(marked(make_data(), collapsed, reserve), tmp_path/"same")
+    want = jd.judge(same, code=jd.check_code(same, "full"))
+    assert want["collapse"]["conditional"]["judged"]["A1 − A3"]["direct"]["verdict"] != "不出"
+    data = _with_folders(marked(make_data(), collapsed, reserve), tmp_path/"differ", {(PEND, "A3", 1707): dict(manifest=M3)})
+    code = jd.check_code(data, "full")
+    assert code["primary"]["consistent"] and not code["with_reserve"]["consistent"]
+    got = jd.judge(data, code=code)
+    assert got["judged"] == want["judged"] and got["two_by_two"]["direct"]["contrasts"] == want["two_by_two"]["direct"]["contrasts"]
+    cond = got["collapse"]["conditional"]
+    assert cond is None or all(r["verdict"] == "不出" for r in cond["judged"]["A1 − A3"].values())      # 替补运行整批不用
+    assert got["reserve_runs_not_used"] == [] and any("代码不一致" in x and "未塌缩条件版不出" in x and f"A3/{PEND}/seed1707" in x for x in got["problems"])
+    assert "代码不一致" in jd.markdown(got)
+
+
+def test_load_reads_the_calibration_manifest(tmp_path, monkeypatch):
+    import json
+    import summarize_stage1 as ss
+    method = tmp_path/jd.jobs.root_dir("", "3m", "method").strip("/").rpartition("/")[2]
+    for scene, complete in ((DW, dict(command="calibrate-addon", manifest_sha256=M2)), (PEND, dict(command="check-addon", manifest_sha256=M1)),
+                            (BB, None)):
+        (method/"calibrate-addon"/scene/"tasks").mkdir(parents=True)
+        (method/"calibrate-addon"/scene/"tasks"/"calibration-transformer_consistency.json").write_text(json.dumps(dict(time_weight=.3)))
+        if complete:
+            (method/"calibrate-addon"/scene/"COMPLETE.json").write_text(json.dumps(complete))
+    (method/"calibrate-addon"/"COMPLETE.json").write_text(json.dumps(dict(command="calibrate-addon", manifest_sha256=M3)))   # 场景目录之外的不认
+    monkeypatch.setattr(ss, "summarize", lambda roots: dict(results=[], problems=[], missing=[]))
+    data, _ = jd.load([method])
+    assert data.calibration_code == {DW: M2, PEND: None, BB: None}
+    assert jd.restrict(data, "min").calibration_code == {DW: M2, PEND: None}
+
+
+def test_command_line_writes_only_the_mismatch_report(tmp_path, monkeypatch, capsys):
+    import json
+    data = _with_folders(marked(make_data()), tmp_path/"runs", {(DW, "A3", 1704): dict(consumer={"src/po_jepa/model.py": "other"})})
+    monkeypatch.setattr(jd, "load", lambda roots, r_col=None: (data, None))
+    monkeypatch.setattr(jd, "check_scenes", lambda *a, **k: None)
+    out_dir = tmp_path/"judgement"
+    out_dir.mkdir()
+    (out_dir/"stage1_judgement.json").write_text("{}")               # 上一次留下的旧判定
+    assert jd.main(["--results", str(tmp_path/"x"), "--output", str(out_dir), "--version", "full", "--third", "bouncing_balls"]) == 1
+    err = capsys.readouterr().err
+    assert "stage 1 judgement NOT written" in err and "代码不一致" in err and "STALE" in err and "stage1_judgement.json" in err
+    report = json.loads((out_dir/"stage1_code_mismatch.json").read_text(encoding="utf-8"))
+    assert report["status"] == "代码不一致" and report["code"]["consumer"]["files"] == ["src/po_jepa/model.py"]
+    assert set(report) == {"stage", "status", "version", "code"}     # 没有任何判定内容
+    text = (out_dir/"STAGE1_CODE_MISMATCH.md").read_text(encoding="utf-8")
+    assert "不出正式判定" in text and f"A3/{DW}/seed1704" in text and not (out_dir/"STAGE1_JUDGEMENT.md").exists()
+    assert (out_dir/"stage1_judgement.json").read_text() == "{}"     # 旧文件不动，只在报错里点名
+    clean = _with_folders(marked(make_data()), tmp_path/"clean")     # 一致：照常写判定，输出里带核对记录
+    monkeypatch.setattr(jd, "load", lambda roots, r_col=None: (clean, None))
+    assert jd.main(["--results", str(tmp_path/"x"), "--output", str(tmp_path/"ok"), "--version", "full", "--third", "bouncing_balls"]) == 0
+    written = json.loads((tmp_path/"ok"/"stage1_judgement.json").read_text(encoding="utf-8"))
+    assert written["code"]["primary"]["consistent"] and written["code"]["primary"]["checked"] and not (tmp_path/"ok"/"stage1_code_mismatch.json").exists()
