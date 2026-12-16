@@ -10,9 +10,11 @@ Gates (thresholds are the spec's provisional values; P7 freezes them before any 
        5-fold, gradient-boosted trees and an MLP (the better one), R² >= 0.6 per coordinate on train; combo / extrap reported
        separately; joint worst-direction R²; K = 4, 8, 16; local Fisher condition number and Cramér–Rao bound
   I1a-fit  (not in the default gate list; --gates ...,I1a-fit) simulator-fit readout over a window of any length
-       (physlaw.trajectory_readout): the whole trajectory ("traj") or a pair context of K transitions ("ctx8", "ctx16",
-       "ctx24"). Same line R² >= 0.6, bootstrap over families; combo / extrap judged separately. The window a system
-       declares (LawModel.I1A_READOUT) is the one written to the certification record as I1a-obs.
+       (physlaw.fit_readout): a pair context of K transitions ("ctx8", "ctx16", "ctx24", "ctx32") or the whole trajectory
+       ("traj"). Same line R² >= 0.6, bootstrap over families; combo / extrap judged separately. The window a system
+       declares (LawModel.I1A_READOUT; M1, M2: ctx32, the registered context of spec v1.2) is the one written to the
+       certification record as I1a-obs. --horizon 64 simulates the 64-tick main trajectories for this gate (registered
+       starts 32, 38, 44, 50, 56; each id is read at two of them); on 32-tick data ctx32 is the single window t0 = 32.
   I1b  matched-rollout sensitivity: same id, only one coefficient switched between the ends of its training range, from A's true
        state at t0 - K over K = 8 ticks with A's actions: median gap >= 2.2 f, gaps < f in <= 20 % of windows; adjacent-fifth gap
   I2   event parameters and event rates by coefficient quintile
@@ -43,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 import numpy as np  # noqa: E402
 
-from po_jepa.physlaw import certify, core, leakage, mechanics, time_index, trajectory_readout  # noqa: E402
+from po_jepa.physlaw import certify, core, leakage, mechanics, time_index, fit_readout  # noqa: E402
 
 F_PX = 2.3                  # provisional perception floor (pixels) until P7 measures f_{j,q,T}
 K = time_index.K_CONTEXT
@@ -55,14 +57,18 @@ BAD_SHARE = .2
 COORD_COEF = {"log_m0": "m0", "log_m1": "m1", "log_k": "k", "gamma": "gamma", "mu": "mu"}
 GATES = ("I0", "I1a", "I1b", "I2", "I3", "I4", "I6", "I7")
 FIT_GATE = "I1a-fit"        # optional (minutes to hours of CPU); never part of the default list
-FIT_WINDOWS = {"traj": None, "ctx8": 8, "ctx16": 16, "ctx24": 24}      # name -> K transitions (None = whole trajectory)
+FIT_WINDOWS = {"traj": None, "ctx8": 8, "ctx16": 16, "ctx24": 24, "ctx32": 32}      # name -> K transitions (None = whole trajectory)
+FIT_STARTS_64 = (32, 38, 44, 50, 56)       # registered starts of the 64-tick main trajectories (spec v1.2 §3.8), K = 32;
+                                           # provisional copy until the shared code (time_index) carries them
+FIT_MU_BINS = (0., .2)                     # M2 friction strata of the report: mu = 0, (0, 0.2], > 0.2 px/tick^2
+SCAN_HORIZON = 32                          # ticks simulated per trajectory (set by --horizon, I1a-fit only)
 FIT_NOISE_SEED = 20261216
 
 
 # ———————————————————— simulation helpers ————————————————————
 
 def actions(system, tid):
-    return core.expand(*core.commanded(system, tid, 32), 32)
+    return core.expand(*core.commanded(system, tid, SCAN_HORIZON), SCAN_HORIZON)
 
 
 def simulate(job):
@@ -558,36 +564,49 @@ def i1a(system, train, ood):
 
 # ———————————————————— I1a-fit: simulator-fit readout over a window ————————————————————
 
-def fit_window(m, r, window):
-    """→ (first tick, last tick, first action hidden) of the frames the reader gets. "traj": every frame of the trajectory.
-    "ctxK": the raw frames of the pair context of K transitions ending at t0 (time_index), one start per trajectory."""
+def fit_starts(H, k):
+    """Starts t0 of the contexts of K = k transitions on an H-tick trajectory."""
+    if k == 32:
+        return FIT_STARTS_64 if H == 64 else (32,)
+    return tuple(t for t in STARTS if t >= k)
+
+
+def fit_windows(m, r, window):
+    """→ list of (first tick, last tick, first action hidden) of the frames the reader gets. "traj": every frame of the
+    trajectory. "ctxK": the raw frames of the pair context of K transitions ending at t0 (time_index); every id is read
+    at two of the starts (one when there is only one), the same choice as the context probes (build())."""
     H = len(r["u"])
     k = FIT_WINDOWS[window]
     if k is None:
-        return m.first_tick(), H, False
-    starts = [t for t in STARTS if t >= k]
-    t0 = starts[r["tid"] % len(starts)]
+        return [(m.first_tick(), H, False)]
+    if k == H:                                   # the context that fills a 32-tick trajectory: t0 = H, frames -1 .. H
+        return [(m.first_tick(), H, m.encoding == "pair")]
+    starts = fit_starts(H, k)
     ti = time_index.TimeIndex(m.encoding, horizon=H, K=k)
-    frames = ti.context_raw_frames(t0)
-    ti.assert_context_frames(t0, frames)
-    return frames[0], t0, m.encoding == "pair"
+    out = []
+    for w in range(min(2, len(starts))):
+        t0 = starts[(r["tid"]+2*w) % len(starts)]
+        frames = ti.context_raw_frames(t0)
+        ti.assert_context_frames(t0, frames)
+        out.append((frames[0], t0, m.encoding == "pair"))
+    return out
 
 
-def fit_observation(m, r, window):
+def fit_observation(m, r, window, w=0):
     """Everything the estimator gets, and nothing else: noisy positions of the window, its actions, the scene label.
     The noise depends only on (trajectory id, window)."""
-    first, last, hide = fit_window(m, r, window)
+    first, last, hide = fit_windows(m, r, window)[w]
     pos = np.asarray(r["pos"])[frame(m, first):frame(m, last)+1]
     g = np.random.Generator(np.random.PCG64([FIT_NOISE_SEED, core.SYSTEM_INDEX[m.name], r["tid"], first+1, last]))
     osc = m.name == "oscillator_net"
-    scene = trajectory_readout.Scene(m.name, int(r["n"]), r["topology"] if osc else None, None if osc else r["params"]["mode"])
-    return {"tid": r["tid"], "scene": scene, "observed": pos+g.normal(0., F_PX, pos.shape),
-            "u": trajectory_readout.window_actions(r["u"], first, last, hide), "ticks": (first, last)}
+    scene = fit_readout.Scene(m.name, int(r["n"]), r["topology"] if osc else None, None if osc else r["params"]["mode"])
+    return {"tid": r["tid"], "w": w, "scene": scene, "observed": pos+g.normal(0., F_PX, pos.shape),
+            "u": fit_readout.window_actions(r["u"], first, last, hide), "ticks": (first, last)}
 
 
 def fit_estimate(obs):
-    e = trajectory_readout.estimate(obs["scene"], obs["observed"], obs["u"], F_PX)
-    return {"tid": obs["tid"], "coords": e["coords"], "cost": e["cost"], "costs": e["costs"], "nfev": e["nfev"],
+    e = fit_readout.estimate(obs["scene"], obs["observed"], obs["u"], F_PX)
+    return {"tid": obs["tid"], "w": obs["w"], "coords": e["coords"], "cost": e["cost"], "costs": e["costs"], "nfev": e["nfev"],
             "chi2": e["chi2"], "dof": e["dof"], "theta": e["theta"].tolist()}
 
 
@@ -597,10 +616,10 @@ def fit_diagnostics(m, r, obs, est):
     optimum; one costing less is the noise-limited optimum)."""
     first, last = obs["ticks"]
     s = m.setup(r["tid"], r["mode"])
-    theta = trajectory_readout.true_theta(obs["scene"], s, r["states"][frame(m, first)])
+    theta = fit_readout.true_theta(obs["scene"], s, r["states"][frame(m, first)])
     hidden = np.isnan(obs["u"]).any(1)
-    theta = np.concatenate((theta, *(r["u"][first+i] for i in np.flatnonzero(hidden))))
-    prob = trajectory_readout.Problem(obs["scene"], obs["observed"], obs["u"], F_PX)
+    theta = np.concatenate((theta, *(np.zeros(2) if first+i < 0 else r["u"][first+i] for i in np.flatnonzero(hidden))))
+    prob = fit_readout.Problem(obs["scene"], obs["observed"], obs["u"], F_PX)
     sim = prob.fit.simulate(theta[None])[0]
     res = prob.residuals(theta)
     return {"model_gap_px": float(np.abs(sim-np.asarray(r["pos"])[frame(m, first):frame(m, last)+1]).max()),
@@ -608,9 +627,9 @@ def fit_diagnostics(m, r, obs, est):
 
 
 def fit_job(job):
-    system, r, window = job
+    system, r, window, w = job
     m = core.model(system)
-    obs = fit_observation(m, r, window)
+    obs = fit_observation(m, r, window, w)
     t = time.time()
     est = fit_estimate(obs)
     est["seconds"] = time.time()-t
@@ -620,22 +639,34 @@ def fit_job(job):
 
 
 def fit_rows(system, sims, window, workers, cache=None):
-    """Estimates of every trajectory in sims (list order). cache: a JSON-lines file, appended as fits finish and reused."""
+    """Estimates of every window of every trajectory in sims → (sims repeated per window, rows), aligned.
+    cache: a JSON-lines file, appended as fits finish and reused."""
+    m = core.model(system)
     done = {}
     if cache is not None and cache.exists():
-        done = {row["tid"]: row for row in map(json.loads, cache.read_text().splitlines())}
-    jobs = [(system, {k: r[k] for k in ("tid", "mode", "n", "topology", "pos", "u", "states", "params")}, window)
-            for r in sims if r["tid"] not in done]
+        done = {(row["tid"], row.get("w", 0)): row for row in map(json.loads, cache.read_text().splitlines())}
+    keys = [(r, w) for r in sims for w in range(len(fit_windows(m, r, window)))]
+    jobs = [(system, {k: r[k] for k in ("tid", "mode", "n", "topology", "pos", "u", "states", "params")}, window, w)
+            for r, w in keys if (r["tid"], w) not in done]
     if jobs:
         out = cache.open("a") if cache is not None else None
         with get_context("fork").Pool(max(workers, 1)) as pool:
             for row in pool.imap_unordered(fit_job, jobs):
-                done[row["tid"]] = row
+                done[(row["tid"], row["w"])] = row
                 if out is not None:
                     out.write(json.dumps(jsonable(row))+"\n"); out.flush()
         if out is not None:
             out.close()
-    return [done[r["tid"]] for r in sims]
+    return [r for r, _ in keys], [done[(r["tid"], w)] for r, w in keys]
+
+
+def fit_strata(m, r):
+    """Report strata of one trajectory (truth, for the report only): the scene, and for M2 the friction bin."""
+    if m.name == "oscillator_net":
+        return (r["topology"],)
+    mu = r["params"]["mu"]
+    lo, hi = FIT_MU_BINS
+    return (r["params"]["mode"], "mu=0" if mu <= lo else f"mu<={hi}" if mu <= hi else f"mu>{hi}")
 
 
 def fit_stats(m, sims, rows, select=None):
@@ -659,10 +690,11 @@ def fit_stats(m, sims, rows, select=None):
             continue
         r2v = certify.r2(y[mask], pred[mask])
         ci = certify.bootstrap_ci(certify.r2, G[mask], y[mask], pred[mask], n_boot=1000)
-        sd = trajectory_readout.prior_moments(m.COEFS[COORD_COEF[c]])[1]
+        sd = fit_readout.prior_moments(m.COEFS[COORD_COEF[c]])[1]
         scenes = {}
-        for key in sorted({r["topology"] if m.name == "oscillator_net" else r["params"]["mode"] for r in sims}):
-            sub = mask & np.array([(r["topology"] if m.name == "oscillator_net" else r["params"]["mode"]) == key for r in sims])
+        labels = [fit_strata(m, r) for r in sims]
+        for key in sorted({k for lab in labels for k in lab}):
+            sub = mask & np.array([key in lab for lab in labels])
             if sub.sum() >= 10 and np.var(y[sub]) > 0.:
                 scenes[key] = {"n": int(sub.sum()), "r2": certify.r2(y[sub], pred[sub])}
         out[c] = {"n": int(mask.sum()), "r2": r2v, "ci": ci, "status": certify.judge(r2v, ci, I1A_LINE),
@@ -680,20 +712,22 @@ def fit_stats(m, sims, rows, select=None):
 
 def i1a_fit(system, train, ood, windows, workers, out_dir=None):
     m = core.model(system)
-    res = {"estimator": "simulator fit (physlaw.trajectory_readout)", "noise_px": F_PX, "line": I1A_LINE, "windows": {}}
+    res = {"estimator": "simulator fit (physlaw.fit_readout)", "noise_px": F_PX, "line": I1A_LINE, "windows": {}}
     for w in windows:
-        cache = None if out_dir is None else out_dir/f"{system}_fit_{w}_train.jsonl"
-        rows = fit_rows(system, train, w, workers, cache)
-        coords, joint = fit_stats(m, train, rows)
-        entry = {"n": len(rows), "coords": coords, "joint": joint,
+        tag = "" if len(train[0]["u"]) == 32 else f"_h{len(train[0]['u'])}"
+        cache = None if out_dir is None else out_dir/f"{system}_fit_{w}{tag}_train.jsonl"
+        sims, rows = fit_rows(system, train, w, workers, cache)
+        coords, joint = fit_stats(m, sims, rows)
+        entry = {"n": len(rows), "families": len(train), "horizon": len(train[0]["u"]),
+                 "starts": sorted({s[1] for r in train for s in fit_windows(m, r, w)}), "coords": coords, "joint": joint,
                  "model_gap_px": {"median": float(np.median([r["model_gap_px"] for r in rows])),
                                   "max": float(np.max([r["model_gap_px"] for r in rows]))},
                  "share_cost_above_truth": float(np.mean([r["cost"] > r["cost_truth"]+1e-6 for r in rows])),
                  "seconds_median": float(np.median([r["seconds"] for r in rows])),
                  "seconds_total": float(np.sum([r["seconds"] for r in rows]))}
         for mode, sims in (ood or {}).items():
-            cache = None if out_dir is None else out_dir/f"{system}_fit_{w}_{mode}.jsonl"
-            orows = fit_rows(system, sims, w, workers, cache)
+            cache = None if out_dir is None else out_dir/f"{system}_fit_{w}{tag}_{mode}.jsonl"
+            sims, orows = fit_rows(system, sims, w, workers, cache)
             key = "combo" if mode == "combo" else "extrap"
             sel = (lambda r, c: COORD_COEF[c] in (r["meta"].get("combo") or ())) if mode == "combo" \
                 else (lambda r, c: r["meta"].get("extrap") == COORD_COEF[c])
@@ -902,7 +936,7 @@ def md_report(system, res):
             L.append(f"| {c} | {full:.2f} | {r['r2']:.2f} ({r['ci'][0]:.2f}–{r['ci'][1]:.2f}) | {r['status']} | "
                      f"{fmt(r.get('combo'))} | {fmt(r.get('extrap'))} | {bs} | {adj} |")
     for w, e in res.get(FIT_GATE, {}).get("windows", {}).items():
-        L += ["", f"## I1a-fit, window {w} (n = {e['n']}; fit model vs reference at the truth: median {e['model_gap_px']['median']:.1e} px, "
+        L += ["", f"## I1a-fit, window {w} ({e.get('horizon', 32)}-tick trajectories, last ticks {e.get('starts')}; n = {e['n']} windows of {e.get('families', e['n'])} families; fit model vs reference at the truth: median {e['model_gap_px']['median']:.1e} px, "
               f"max {e['model_gap_px']['max']:.1e} px; fits costing more than the truth {e['share_cost_above_truth']:.1%}; "
               f"{e['seconds_median']:.0f} s per fit)", "",
               "| coordinate | n | R² (95 % CI) | status | median error / prior sd | by scene | combo R² | extrap R² |", "|---|---|---|---|---|---|---|---|"]
@@ -941,6 +975,7 @@ def main():
     p.add_argument("--n-fit", type=int, default=300, help="I1a-fit: training trajectories fitted per window")
     p.add_argument("--n-fit-ood", type=int, default=0, help="I1a-fit: combo and extrap trajectories fitted per window (each)")
     p.add_argument("--fit-windows", default="traj", help=f"I1a-fit windows, comma separated, from {tuple(FIT_WINDOWS)}")
+    p.add_argument("--horizon", type=int, default=32, choices=(32, 64), help="ticks per trajectory; 64 only with --gates I1a-fit")
     p.add_argument("--out", type=Path, default=ROOT/"results"/"physlaw_scan")
     p.add_argument("--write-cert", action="store_true")
     p.add_argument("--resume", action="store_true", help="keep the gates already in <out>/<system>_scan.json")
@@ -950,10 +985,15 @@ def main():
     windows = a.fit_windows.split(",")
     if set(gates)-set(GATES)-{FIT_GATE} or set(windows)-set(FIT_WINDOWS):
         p.error(f"gates are {GATES+(FIT_GATE,)}, fit windows {tuple(FIT_WINDOWS)}")
+    if a.horizon != 32:
+        if gates != [FIT_GATE]:
+            p.error("the other gates are defined on 32-tick trajectories: --horizon 64 goes with --gates I1a-fit alone")
+        global SCAN_HORIZON
+        SCAN_HORIZON = a.horizon
     a.out.mkdir(parents=True, exist_ok=True)
     t = time.time()
     def simulated(mode, n):
-        path = a.out/f"{a.system}_{mode}_{n}.pkl"
+        path = a.out/f"{a.system}_{mode}_{n}{'' if a.horizon == 32 else f'_h{a.horizon}'}.pkl"
         if a.cache and path.exists():
             return pickle.loads(path.read_bytes())
         runs = pmap([(a.system, mode, tid, None, None, None) for tid in range(n)], a.workers)

@@ -1,18 +1,22 @@
-"""Simulator-fit coefficient readout of M1 oscillator_net and M2 forced_bodies (DSET1b; range freeze §3, Jerry 2026-12-16).
+"""Simulator-fit coefficient readout of M1 oscillator_net and M2 forced_bodies (DSET1b; Jerry 2026-12-16).
 
 I1a-obs readout of these two systems: the coefficients are read from a window of consecutive frames of one trajectory. The
-window length is free: a whole trajectory (ticks -1..H, H = 32 or 64) or a context of K transitions (K + 2 raw frames of a
-pair-encoded system). The estimator fits the simulator to the observed positions:
+window length is free. The declared readout (spec v1.2, Jerry 16:21 UTC) is the registered context of K = 32 transitions:
+raw frames I_{t0-33} .. I_{t0} (34 frames of a pair-encoded system), actions u_{t0-32} .. u_{t0-1} given, u_{t0-33} not given.
+A whole trajectory (ticks -1..H) or a shorter context are read by the same code. The estimator fits the simulator to the
+observed positions:
 
     minimise over theta   1/2 sum_{frames, bodies, axes} ((x_sim(theta) - x_obs) / f)^2  +  1/2 sum_c ((theta_c - mean_c) / sd_c)^2
+                          + 1/2 sum_{actions not given} |u|^2 / sd_u^2
 
 Inputs (nothing else may enter): the observed positions x_obs [F, n, 2] (already carrying the f-level noise), the actions of
 the F - 1 transitions between them [F - 1, 2] and the scene label (topology / body count, and for M2 the way the action acts).
 A transition whose action the reader is not given (time_index: the first raw frame of a pair context only observes the
-velocity, its action is not part of the context) is passed as a NaN row and becomes two more unknowns in [-0.5, 0.5].
+velocity, its action is not part of the context) is passed as a NaN row and becomes two more unknowns in [-0.5, 0.5] with
+a Gaussian prior of the commanded-action distribution (20 % zero, else U[-0.5, 0.5]: mean 0, sd sqrt(0.8 / 12) per axis).
 Unknowns theta: every coefficient of every body on stage (M1: ln m_i, ln k, gamma; M2: ln m_i, gamma, mu, mu_s/mu_k), the
 positions and velocities at the first frame, for M1 the rest length of every spring, and the actions not given.
-Prior: independent Gaussians on the coefficients only, mean and standard deviation of the training distribution of the
+Prior: independent Gaussians on the coefficients (and the actions not given) only, never on the state: mean and standard deviation of the training distribution of the
 coordinate (ln for log-uniform coefficients; the zero atom of gamma / mu is part of the distribution). Physical bounds
 gamma >= 0, mu >= 0, mu_s/mu_k >= 1, rest length > 0.
 Starts: three, the prior mean and the prior mean -/+ one standard deviation on every coefficient; the solution of least
@@ -43,6 +47,8 @@ MAX_EVENTS = 8              # events handled inside one step per batch element
 CROSS_BISECTIONS = 40       # event time on the Hermite interpolant
 STARTS = (0., -1., 1.)      # coefficient starts, in prior standard deviations from the prior mean
 U_MAX = .5                  # actions live in [-0.5, 0.5]^2
+U_ZERO = .2                 # share of zero segments of the commanded actions (core.commanded)
+U_PRIOR_SD = math.sqrt((1.-U_ZERO)*(2*U_MAX)**2/12.)      # sd of one axis of a commanded action (mean 0)
 MIN_TRANSITIONS = 2
 MAX_NFEV = 200              # per stage and start
 FIRST_STAGE = 8             # transitions of the first fitted prefix (stages())
@@ -95,12 +101,12 @@ def window_actions(u, first_tick: int, last_tick: int, hide_first: bool) -> np.n
     """Actions of the transitions between the frames of ticks first_tick .. last_tick of a trajectory with commanded actions
     u [H, 2]: row i moves tick first_tick + i to the next. The prehistory tick -1 -> 0 always runs with zero action (known by
     protocol). hide_first: the first transition's action is not given to the reader (pair context, time_index) → NaN row,
-    unless it is the prehistory tick."""
+    also when it is the prehistory tick (a context reader is never told that its first frame is tick -1)."""
     u = core.check_actions(u)
     if type(first_tick) is not int or type(last_tick) is not int or not -1 <= first_tick < last_tick <= len(u):
         raise ValueError("window ticks must satisfy -1 <= first < last <= horizon")
     rows = np.array([np.zeros(2) if t < 0 else u[t] for t in range(first_tick, last_tick)])
-    if hide_first and first_tick >= 0:
+    if hide_first:
         rows[0] = np.nan
     return rows
 
@@ -126,7 +132,7 @@ def layout(scene: Scene, hidden_actions: int = 0) -> dict:
                            np.full(2*n, FD_STEP["v"]), np.full(nu, FD_STEP["u"])))
     table = core.model(scene.system).COEFS
     prior = np.array([prior_moments(table[c[4:] if c.startswith("log_") else c]) for c in coefs])
-    return {"names": names, "coefs": coefs, "nc": nc, "nr": nr, "nu": nu, "n": n, "lower": lower, "upper": upper, "step": step,
+    return {"names": names, "coefs": coefs, "nc": nc, "nr": nr, "nu": nu, "n": n, "n_prior": nc+nu, "lower": lower, "upper": upper, "step": step,
             "prior_mean": prior[:, 0], "prior_sd": prior[:, 1]}
 
 
@@ -377,9 +383,10 @@ class Problem:
         theta = np.atleast_2d(theta)
         sim = self.fit.simulate(theta, self.transitions)
         data = ((sim-self.obs[None, :self.transitions+1])/self.f).reshape(len(theta), -1)
-        nc = self.lay["nc"]
+        nc, nu = self.lay["nc"], self.lay["nu"]
         prior = (theta[:, :nc]-self.lay["prior_mean"])/self.lay["prior_sd"]
-        return np.concatenate((data, prior), 1)
+        hidden = theta[:, theta.shape[1]-nu:]/U_PRIOR_SD
+        return np.concatenate((data, prior, hidden), 1)
 
     def residuals(self, theta):
         return self.residuals_batch(theta)[0]
@@ -413,8 +420,8 @@ def fit(problem, starts=STARTS, stage_list=None, max_nfev: int = MAX_NFEV) -> di
     """The shared entry of every simulator-fit readout (M1, M2 here; other systems pass their own problem object).
 
     problem must offer: lay (dict with "names", "coefs" = the first len(coefs) entries of the parameter vector, "lower",
-    "upper"), total (transitions of the window), transitions (settable: only the first transitions + 1 frames enter the cost),
-    residuals(theta) (data residuals in noise units, then one prior residual per coefficient), jacobian(theta) and
+    "upper", optionally "n_prior" = number of prior residuals at the end of residuals(), default len(coefs)), total (transitions of the window), transitions (settable: only the first transitions + 1 frames enter the cost),
+    residuals(theta) (data residuals in noise units, then the prior residuals), jacobian(theta) and
     start(shift) (coefficients at prior mean + shift sd, the state from the observations only).
     starts: coefficient starts in prior standard deviations; stage_list: growing prefixes ending with problem.total
     (default stages()). → coords {coefficient coordinate: estimate}, theta, names, cost (of the best start), costs (per
@@ -436,8 +443,7 @@ def fit(problem, starts=STARTS, stage_list=None, max_nfev: int = MAX_NFEV) -> di
         if best is None or sol.cost < best[1].cost:
             best = (shift, sol)
     shift, sol = best
-    nc = len(lay["coefs"])
-    data = sol.fun[:len(sol.fun)-nc]
+    data = sol.fun[:len(sol.fun)-lay.get("n_prior", len(lay["coefs"]))]
     return {"coords": {c: float(sol.x[i]) for i, c in enumerate(lay["coefs"])}, "theta": sol.x, "names": lay["names"],
             "cost": float(sol.cost), "costs": costs, "start": shift, "nfev": nfev,
             "chi2": float(data@data), "dof": int(data.size-sol.x.size)}

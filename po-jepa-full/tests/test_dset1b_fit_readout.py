@@ -1,5 +1,6 @@
-"""DSET1b: simulator-fit coefficient readout of M1 / M2 over a window of any length (physlaw.trajectory_readout) and the
-scanner gate I1a-fit (tools/physlaw_scan.py). Range freeze §3 (Jerry 2026-12-16); segment notes docs/segments/DSET1b.md.
+"""DSET1b: simulator-fit coefficient readout of M1 / M2 over a window of any length (physlaw.fit_readout) and the
+scanner gate I1a-fit (tools/physlaw_scan.py). Declared readout: the registered 32-tick context (spec v1.2, Jerry 2026-12-16);
+segment notes docs/segments/DSET1b.md.
 """
 import copy
 from dataclasses import fields, replace
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 
 from po_jepa.physlaw import core, mechanics, time_index
-from po_jepa.physlaw import trajectory_readout as tr
+from po_jepa.physlaw import fit_readout as tr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"tools"))
@@ -84,8 +85,9 @@ def test_window_actions_follow_the_time_index_protocol():
     assert whole.shape == (33, 2) and not whole[0].any() and np.array_equal(whole[1:], u)
     ctx = tr.window_actions(u, 7, 16, True)          # pair context K = 8 at t0 = 16: frames 7..16
     assert ctx.shape == (9, 2) and np.isnan(ctx[0]).all() and np.array_equal(ctx[1:], u[8:16])
-    first = tr.window_actions(u, -1, 8, True)        # earliest window: the prehistory tick is known to run with zero action
-    assert not first[0].any() and np.array_equal(first[1:], u[:8])
+    first = tr.window_actions(u, -1, 8, True)        # earliest context: the reader is not told that its first frame is tick -1
+    assert np.isnan(first[0]).all() and np.array_equal(first[1:], u[:8])
+    assert abs(tr.U_PRIOR_SD-math.sqrt(.8/12.)) < 1e-12
     for a, b in ((-2, 5), (5, 5), (5, 33), (5.0, 9)):
         with pytest.raises(ValueError):
             tr.window_actions(u, a, b, False)
@@ -94,17 +96,23 @@ def test_window_actions_follow_the_time_index_protocol():
 def test_scanner_windows_and_observation():
     m = core.model(M2)
     r = sim(M2, 11)
-    assert scan.fit_window(m, r, "traj") == (-1, 32, False)
-    assert scan.fit_window(m, r, "ctx8") == (scan.STARTS[11 % 5]-9, scan.STARTS[11 % 5], True)
-    assert scan.fit_window(m, r, "ctx24") == (-1, 24, True)
+    assert scan.fit_windows(m, r, "traj") == [(-1, 32, False)]
+    assert scan.fit_windows(m, r, "ctx8") == [(scan.STARTS[t % 5]-9, scan.STARTS[t % 5], True) for t in (11, 13)]
+    assert scan.fit_windows(m, r, "ctx24") == [(-1, 24, True)]
+    assert scan.fit_windows(m, r, "ctx32") == [(-1, 32, True)]          # the registered context t0 = 32 on 32-tick data
+    long = dict(r, u=np.zeros((64, 2)))
+    assert scan.fit_starts(64, 32) == (32, 38, 44, 50, 56)
+    assert scan.fit_windows(m, long, "ctx32") == [(38-33, 38, True), (50-33, 50, True)]     # two registered starts per id
     obs = scan.fit_observation(m, r, "ctx24")
-    assert set(obs) == {"tid", "scene", "observed", "u", "ticks"}
-    assert obs["observed"].shape == (26, r["n"], 2) and obs["u"].shape == (25, 2) and not np.isnan(obs["u"]).any()
-    assert np.isnan(scan.fit_observation(m, r, "ctx8")["u"][0]).all()
+    assert set(obs) == {"tid", "w", "scene", "observed", "u", "ticks"}
+    assert obs["observed"].shape == (26, r["n"], 2) and obs["u"].shape == (25, 2)
+    assert np.isnan(obs["u"][0]).all() and not np.isnan(obs["u"][1:]).any()
+    assert np.isnan(scan.fit_observation(m, r, "ctx8", 1)["u"][0]).all() and scan.fit_observation(m, r, "ctx8", 1)["ticks"][1] == scan.STARTS[13 % 5]
+    assert scan.fit_observation(m, r, "ctx32")["observed"].shape == (34, r["n"], 2)
     noise = np.concatenate([(scan.fit_observation(m, sim(M2, t), "traj")["observed"]-sim(M2, t)["pos"]).ravel() for t in (11, 12)])
     assert abs(noise.std()/scan.F_PX-1.) < .15 and abs(noise.mean()) < .5
     assert np.array_equal(obs["observed"], scan.fit_observation(m, r, "ctx24")["observed"])
-    assert not np.array_equal(obs["observed"], scan.fit_observation(m, r, "traj")["observed"][:26])     # noise per window
+    assert not np.array_equal(obs["observed"], scan.fit_observation(m, r, "ctx32")["observed"][:26])     # noise per window
 
 
 # ———————————————————— no leak: hidden truth changed, observation unchanged → estimate unchanged ————————————————————
@@ -265,6 +273,10 @@ def test_hidden_action_is_recovered():
     u = tr.window_actions(r["u"], first, 32, True)
     e = tr.estimate(scene_of(M1, r), r["pos"][first+1:], u, .02)
     assert np.allclose(e["theta"][-2:], r["u"][first], atol=.02) and e["names"][-2:] == ["u0_x", "u0_y"]
+    prob = tr.Problem(scene_of(M1, r), r["pos"][first+1:], u, 2.3)
+    res = prob.residuals(e["theta"])                              # the action that is not given carries its own prior
+    assert np.allclose(res[-2:], e["theta"][-2:]/tr.U_PRIOR_SD) and prob.lay["n_prior"] == 6
+    assert e["dof"] == r["pos"][first+1:].size-len(e["theta"])
 
 
 def test_unidentifiable_masses_stay_at_the_prior():
@@ -287,7 +299,7 @@ def fake(system, n=120):
         mode = ("push0", "uniform", "gravity")[tid % 3]
         if system == M2 and mode == "gravity":
             coords["log_m0"] = float("nan")
-        sims.append({"tid": tid, "coords": coords, "topology": "dumbbell" if tid % 2 else "triangle", "params": {"mode": mode},
+        sims.append({"tid": tid, "coords": coords, "topology": "dumbbell" if tid % 2 else "triangle", "params": {"mode": mode, "mu": .1*(tid % 4)},
                      "meta": {"combo": ("m0", "k") if tid % 4 == 0 else None, "extrap": "k" if tid % 4 == 1 else None}})
         rows.append({"coords": {c: (v+.1*g.normal() if np.isfinite(v) else 0.) for c, v in coords.items()}, "given_action": tid % 5 != 0})
     return m, sims, rows
@@ -308,27 +320,29 @@ def test_fit_stats_masks_and_line():
     m2, sims2, rows2 = fake(M2)
     out2, _ = scan.fit_stats(m2, sims2, rows2)
     assert out2["log_m0"]["n"] == sum(1 for t in range(120) if t % 3 != 2 and t % 5 != 0)        # NaN truth is never judged
-    assert set(out2["mu"]["by_scene"]) == {"push0", "uniform", "gravity"}
+    assert {"push0", "uniform", "gravity"} <= set(out2["mu"]["by_scene"])
+    assert scan.fit_strata(m2, {"params": {"mode": "push0", "mu": 0.}}) == ("push0", "mu=0")
+    assert scan.fit_strata(m2, {"params": {"mode": "push0", "mu": .2}})[1] == "mu<=0.2" and scan.fit_strata(m2, {"params": {"mode": "push0", "mu": .21}})[1] == "mu>0.2"
 
 
 def test_certification_takes_the_declared_readout():
     assert core.LawModel.I1A_READOUT is None
-    assert core.model(M1).I1A_READOUT == core.model(M2).I1A_READOUT == "traj" and "traj" in scan.FIT_WINDOWS
+    assert core.model(M1).I1A_READOUT == core.model(M2).I1A_READOUT == "ctx32" and scan.FIT_WINDOWS["ctx32"] == 32
     assert scan.FIT_GATE not in scan.GATES
     m = core.model(M1)
     ctx = {c: {"status": "fail", "r2": .1, "ci": (0., .2)} for c in m.COORDS}
     res = {"I1a": {"obs": {"coords": ctx}}}
-    assert scan.declared_i1a(m, res) == (None, "simulator-fit:traj")
+    assert scan.declared_i1a(m, res) == (None, "simulator-fit:ctx32")
     res[scan.FIT_GATE] = {"windows": {"ctx8": {"coords": {}}}}
     assert scan.declared_i1a(m, res)[0] is None                   # another window is not the declared one
     fit = {c: {"status": "pass", "r2": .9, "ci": (.8, .95), "n": 300} for c in m.COORDS}
-    res[scan.FIT_GATE]["windows"]["traj"] = {"coords": fit}
-    assert scan.declared_i1a(m, res) == (fit, "simulator-fit:traj")
+    res[scan.FIT_GATE]["windows"]["ctx32"] = {"coords": fit}
+    assert scan.declared_i1a(m, res) == (fit, "simulator-fit:ctx32")
     full = {"I0": {"pass": True}, "I3": {"pass": True}, "I7": {"pass": True}, "I4": {"pass": True, "median": 8.},
             "I6": {"status": {c: "pass" for c in m.COORDS}, "n_coord": {c: 1600 for c in m.COORDS}},
             "I1b": {c: {"ends": {"pass": True, "median": 9., "share_below_f": .1}} for c in m.COORDS}, "I2": {"pass": None}, **res}
     rec = {r["item"]: r for r in scan.certification_records(M1, full)}["log_k"]["gates"]["I1a-obs"]
-    assert rec["status"] == "pass" and rec["readout"] == "simulator-fit:traj" and rec["threshold"] == .6 and rec["n"] == 300
+    assert rec["status"] == "pass" and rec["readout"] == "simulator-fit:ctx32" and rec["threshold"] == .6 and rec["n"] == 300
     assert rec["context8_probe"]["status"] == "fail"
     del full[scan.FIT_GATE]
     rec = {r["item"]: r for r in scan.certification_records(M1, full)}["log_k"]["gates"]["I1a-obs"]
