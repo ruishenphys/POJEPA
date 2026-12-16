@@ -251,6 +251,8 @@ def _job_env(job_dir):
                       PO_JEPA_COMPLEMENT_EIGENVALUE=variant.get("complement_eigenvalue", "mean"),
                       # LF：结构开关（默认 be 时 job.json 没有这个键）
                       PO_JEPA_STRUCTURE=variant.get("structure", "be"),
+                      # TRN：动作搬运（默认 off 时 job.json 没有这个键）
+                      PO_JEPA_ACTION_TRANSPORT=variant.get("action_transport", "off"),
                       # MRES：多分辨率对照臂（默认 0 时 job.json 没有这个键）；检查点里的损失快照要和它对上才读得进来
                       PO_JEPA_MULTIRES_JEPA=variant.get("multires_jepa", "0"),
                       # SSTR：空间一致性结构开关（默认 off 时 job.json 没有这个键）

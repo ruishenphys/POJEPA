@@ -548,6 +548,7 @@ ENVS = (checks.PARTITION_ENV, checks.READOUT_INIT_ENV, checks.MODES_ENV, checks.
         checks.CONSISTENCY_WEIGHTS_FROM_ENV, checks.CONSISTENCY_NORMALIZATION_ENV,          # CNORM
         checks.COMPLEMENT_EIGENVALUE_ENV,                                                   # CNORM 开关三
         checks.STRUCTURE_ENV,                                                               # LF
+        checks.ACTION_TRANSPORT_ENV,                                                        # TRN
         checks.MULTIRES_ENV,                                                                # MRES
         checks.SPACE_STRUCTURE_ENV)                                                         # SSTR
 

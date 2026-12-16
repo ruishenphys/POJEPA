@@ -230,6 +230,12 @@ STRUCTURE_ENV = "PO_JEPA_STRUCTURE"
 STRUCTURES = ("be", "lf", "lf-drive")
 STRUCTURE_LIFTED_FLOW = {"lf": "on", "lf-drive": "drive"}     # 环境变量取值 → DynamicsConfig.lifted_flow
 STRUCTURE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency")
+# TRN 动作搬运（2026-12-15，统一方案 unified-plan/unified-physics-operator/2026-12-15_unified-physics-operator-plan.md §3，
+# docs/segments/TRN.md）：--action-transport（环境变量 PO_JEPA_ACTION_TRANSPORT）。off（默认）时变体 dict 里没有这个键，一切逐位不变；
+# periodic / zero = 每个积分步按 Strang 分裂把可移动通道按 v = G a 整幅搬运（边界周期或补零）。只接整体流结构（--structure lf 或
+# lf-drive），条件和标定的限制跟结构开关走；改前向，要按新结构重新标定 λ_s，进标定文件名（~trp、~trz，接在 ~lf / ~lfd 后面）。
+ACTION_TRANSPORT_ENV = "PO_JEPA_ACTION_TRANSPORT"
+ACTION_TRANSPORTS = ("off", "periodic", "zero")
 # MRES（2026-12-13，一致性审查 §3.1、§5 第 9 项；docs/segments/MRES.md）：多分辨率对照臂。po_jepa_full 的空间一致性每步都在 8×8 上跑粗支
 # （同一个 16→8 平均池化 R），TF 和无一致性对照从没见过 8×8；这条臂给它们加 μ·L_JEPA(Φ(RZ), RZ*)（池化真值监督，Jerry 2026-12-13
 # 02:03 UTC 卡上定；μ = 1 不标定），用来分开“一致性本身”和“训练时见过两种分辨率”。默认 0 时变体 dict 里没有这个键，job.json、预登记、
@@ -421,6 +427,15 @@ def v7_variant() -> dict:
             raise ValueError(f"{STRUCTURE_ENV}={structure} does not combine with {', '.join(clashes)} (they act on the time branch "
                              "or the response state of the current structure)")
         variant["structure"] = structure
+    # TRN：动作搬运，只在不是 off 时进 dict；只接整体流结构
+    transport = os.environ.get(ACTION_TRANSPORT_ENV, "off")
+    if transport not in ACTION_TRANSPORTS:
+        raise ValueError(f"{ACTION_TRANSPORT_ENV} must be one of {ACTION_TRANSPORTS}")
+    if transport != "off":
+        if structure == "be":
+            raise ValueError(f"{ACTION_TRANSPORT_ENV}={transport} is configured only for the lifted-flow structure "
+                             f"({STRUCTURE_ENV}=lf or lf-drive): the split step reads only the current state and the carried operator")
+        variant["action_transport"] = transport
     # MRES：多分辨率对照臂，只在不是 0 时进 dict；只接规模档位（档位本身只接主结构 K16c + 互逆 b + be）
     multires = os.environ.get(MULTIRES_ENV, "0")
     if multires not in MULTIRES_VALUES:
@@ -458,8 +473,8 @@ def v7_variant() -> dict:
         raise ValueError(f"{PARTITION_ENV}/{READOUT_INIT_ENV}/{MODES_ENV}/{COMPLEMENT_ENV}/{TIME_SCALE_ENV}/{SPACE_SCALE_ENV}/"
                          f"{SPECTRAL_CAP_ENV}/{DAMPING_FLOOR_ENV}/{READOUT_INVERSE_ENV}/{SEGMENT_TRUTH_ENV}/{BOUNDED_EXPANSION_ENV}/{SCALE_ENV}/"
                          f"{COARSE_STATE_ENV}/{PAINTER_CONSISTENCY_ENV}/{ACTION_BUDGET_ENV}/{DYNAMICS_WIDTH_ENV}/{CUTOFF_TAPER_ENV}/{ACTION_RESPONSE_ENV}/{LR_DIVISOR_ENV}/"
-                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV}/{SPACE_STRUCTURE_ENV} "
-                         "only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
+                         f"{CONSISTENCY_WEIGHTS_FROM_ENV}/{CONSISTENCY_NORMALIZATION_ENV}/{COMPLEMENT_EIGENVALUE_ENV}/{MULTIRES_ENV}/{SPACE_STRUCTURE_ENV}/"
+                         f"{ACTION_TRANSPORT_ENV} only apply to the v7 protocol (PO_JEPA_PROTOCOL=v7)")
     return variant
 
 def variant_suffix(variant: dict) -> str:
@@ -477,7 +492,8 @@ def variant_suffix(variant: dict) -> str:
     suffix += "~K16c" if variant.get("complement", "none") == "shared" else ""
     return (suffix+readout_inverse_suffix(variant)+bounded_expansion_suffix(variant)+scale_suffix(variant)
             +method_forward_suffix(variant)+action_response_suffix(variant)+consistency_normalization_suffix(variant)
-            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+space_structure_suffix(variant))
+            +complement_eigenvalue_suffix(variant)+structure_suffix(variant)+space_structure_suffix(variant)
+            +action_transport_suffix(variant))
 
 def space_invariant(value: str) -> bool:
     """SSTR：这个取值开没开尺度不变空间项（inv、inv-nyq、inv-dg、inv-nyq-dg）。"""
@@ -493,7 +509,7 @@ def space_moments(value: str) -> bool:
 
 def space_structure_suffix(variant: dict) -> str:
     """SSTR：空间一致性结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：inv → ~sinv，nyq → ~snyq，inv-nyq → ~sinvnyq，
-    默认 off 为空。放在最后（在 LF 的 ~lf / ~lfd 后面）。SSTR2：带 dg 的取值把各部件名连起来：dg → ~sdg，inv-nyq-dg → ~sinvnyqdg。"""
+    默认 off 为空。在 LF 的 ~lf / ~lfd 后面、TRN 的 ~trp / ~trz 前面。SSTR2：带 dg 的取值把各部件名连起来：dg → ~sdg，inv-nyq-dg → ~sinvnyqdg。"""
     value = variant.get("space_structure", "off")
     if value not in SPACE_STRUCTURES:
         raise ValueError(f"unknown space structure {value}")
@@ -516,6 +532,10 @@ def require_space_structure_allowed(condition: str | None, what: str = "", *, bu
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
     return {"be": "", "lf": "~lf", "lf-drive": "~lfd"}[variant.get("structure", "be")]
+
+def action_transport_suffix(variant: dict) -> str:
+    """TRN：动作搬运的后缀（标定文件名、汇总分组、结果目录同一写法）：periodic → ~trp，zero → ~trz，默认 off 为空。放在最后（结构后缀、空间一致性后缀之后）。"""
+    return {"off": "", "periodic": "~trp", "zero": "~trz"}[variant.get("action_transport", "off")]
 
 def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
     """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
@@ -896,6 +916,9 @@ def load_protocol() -> dict:
                 feedforward = lifted_flow_feedforward(painter, merged["model"]["dynamics"], lifted)
                 merged = _merge_v4(merged, dict(model=dict(dynamics=dict(lifted_flow=lifted), painter=dict(feedforward=feedforward)),
                                                 loss=dict(time_consistency="structure", time_weight=0.)))
+                if "action_transport" in variant:
+                    # TRN：只改动力学的这一个键（多 2m 个参数，不补画图部分宽度：base 档 m = 2 时是 4 个，配平误差不变）
+                    merged = _merge_v4(merged, dict(model=dict(dynamics=dict(action_transport=variant["action_transport"]))))
         path = v7_calibration_path()
         if path.exists():
             require_import_record_matches(path)
