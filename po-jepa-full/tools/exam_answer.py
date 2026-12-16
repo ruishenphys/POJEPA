@@ -15,6 +15,8 @@
 考卷一侧的输入两种给法：
   --exam-dir [--exam-readers]   经典场景验卷的工作目录布局（run_local.py）：主读卷器读 report/reader_choice.json，答卷在 answers/；
   --answers 文件 --reader 网格|量=文件 …   逐个显式给（网格 fine|coarse；量名自定，如 y、pos、vel），可覆盖 --exam-dir 找到的。
+窗口：默认出测试数据集测试段登记的全部窗口（--windows all；Stage 1 的胜负比较用全部测试轨迹），验卷答卷的窗口是其中一部分，
+答卷里的 answers_rows 记它们在 wins 里的行号；--windows answers 只出验卷答卷里的窗口。
 输出路径必须是 <表>/<场景>/windows/<臂>_seed<种子>.npz：表名（ID / combo / extrap）由测试数据集定，臂由 --arm 定、和任务目录的条件
 及结果根核对，种子读 job.json。文件已存在就拒绝。模型预测里出非有限数（发散的运行）时不写文件，直接报错退出。
 """
@@ -36,6 +38,8 @@ def _parse(argv=None):
     p.add_argument("--features", type=Path, required=True, help="测试数据集的正式缓存（encode_v7.py）")
     p.add_argument("--exam-dir", type=Path, help="经典场景验卷这一档的工作目录 <work>/<场景>[-prand-<模式>]/<编码器>")
     p.add_argument("--exam-readers", type=Path, help="读卷器所在的验卷目录（prand 时是 -prand-train 那一档）；默认同 --exam-dir")
+    p.add_argument("--windows", choices=("all", "answers"), default="all",
+                   help="all（默认）：测试数据集测试段登记的全部窗口；answers：只出验卷答卷 wins 里的窗口")
     p.add_argument("--answers", type=Path, help="验卷答卷 npz（给窗口表 wins；它的 sha256 写进答卷）")
     p.add_argument("--reader", action="append", default=[], metavar="网格|量=文件", help="主读卷器权重 npz（w、mx、my），可重复")
     p.add_argument("--output", type=Path, required=True, help="<表>/<场景>/windows/<臂>_seed<种子>.npz（必须不存在）")
@@ -117,8 +121,10 @@ def main(argv=None):
     if "wins" not in fields:
         raise SystemExit(f"{answers_path} 没有窗口表 wins")
     try:                                    # 窗口、donor、逐轨迹参数都按测试数据集核（显式传 spec，不依赖进程里的当前数据集）
-        wins = exam_answer.check_windows(fields["wins"], test_spec)
-        bound = exam_answer.check_answers_binding(fields, wins, test_spec)
+        validated = exam_answer.check_windows(fields["wins"], test_spec)
+        bound = exam_answer.check_answers_binding(fields, validated, test_spec)
+        wins = exam_answer.registered_windows(test_spec) if a.windows == "all" else validated
+        rows = exam_answer.rows_of(validated, wins)
     except ValueError as error:
         raise SystemExit(f"{answers_path}：{error}")
     # 模型按训练数据集建、核预登记和检查点（和 transfer、space_eval 同一个载入）；之后才切到测试数据集读窗口
@@ -139,16 +145,27 @@ def main(argv=None):
                 cache_identity=dict(encode_report_sha256=identity["encode_report_sha256"]), features=str(a.features),
                 answers=str(answers_path), answers_binding=bound,
                 readers={f"{g}|{q}": dict(path=str(r.path), sha256=r.sha256, outputs=r.outputs) for (g, q), r in readers.items()},
-                definitions=exam_answer.definitions(), counts=dict(windows=int(len(wins)), trajectories=len({int(t) for t, _ in wins})),
+                definitions=exam_answer.definitions(), windows=a.windows,
+                counts=dict(windows=int(len(wins)), trajectories=len({int(t) for t, _ in wins}), answers_windows=int(len(validated))),
                 device=str(device), seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False)
-    arrays.update(wins=wins, times=np.array(exam_answer.TIMES, dtype=np.int64), answers_sha256=np.array(answers_sha),
+    # 代码身份（PEXAM7 原样抄进 provenance.json，PEXAM6 据此判“代码不一致”）。训练时的两项读任务目录自己的预登记文件；
+    # load_for_evaluation 已核它和当前代码的预登记逐键相同，所以正常情况下 train、eval 两个 manifest 摘要相等。
+    trained = job_dir/"preregistration.json"
+    trained = json.loads(trained.read_text(encoding="utf-8")) if trained.exists() else {}
+    sources = exam_answer.evaluation_sources(ROOT)
+    code = dict(evaluation_source_sha256=json.dumps(sources, sort_keys=True), tool_sha256=sources["tools/exam_answer.py"],
+                train_delivery_manifest_sha256=trained.get("delivery_manifest_sha256"),
+                eval_delivery_manifest_sha256=registration.get("delivery_manifest_sha256"),
+                train_consumer_sha256=None if "consumer_sha256" not in trained else json.dumps(trained["consumer_sha256"], sort_keys=True))
+    arrays.update({k: np.array(v) for k, v in code.items() if v is not None})
+    arrays.update(wins=wins, answers_rows=rows, times=np.array(exam_answer.TIMES, dtype=np.int64), answers_sha256=np.array(answers_sha),
                   meta=np.array(json.dumps(meta, ensure_ascii=False, sort_keys=True)),
                   **{f"reader_sha256|{g}|{q}": np.array(r.sha256) for (g, q), r in readers.items()})
     a.output.parent.mkdir(parents=True, exist_ok=True)
     tmp = a.output.with_name(a.output.stem+".partial.npz")
     np.savez(tmp, **arrays)
     os.replace(tmp, a.output)
-    print(f"{test_spec.tag} {a.arm}（{condition}，种子 {job['seed']}）：{len(wins)} 个窗口 × {len(exam_answer.TIMES)} 个时长，"
+    print(f"{test_spec.tag} {a.arm}（{condition}，种子 {job['seed']}）：{len(wins)} 个窗口（验卷答卷里 {len(validated)} 个）× {len(exam_answer.TIMES)} 个时长，"
           f"读卷器 {', '.join(f'{g}|{q}' for g, q in readers)} → {a.output}")
     return 0
 

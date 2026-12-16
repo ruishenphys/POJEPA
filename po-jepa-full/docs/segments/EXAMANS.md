@@ -1,6 +1,6 @@
 # EXAMANS：物理考卷的模型答卷（Stage 1 任务表的 EXAM-ANSWER）
 
-分支 `seg/EXAMANS-model-answers`，基于 full-model 8f5004d（TIERB 合入后）。不依赖还没合入的 PEXAM2–7、ENC21、STAGE1：读卷器公式在这里独立实现，和验卷脚本用测试对公式。
+分支 `seg/EXAMANS-model-answers`，基于 full-model 4d6b1e0（PEXAM 合入后）。不依赖还没合入的 PEXAM7、PEXAM8、ENC21、STAGE1：读卷器公式在这里独立实现，和验卷脚本用测试对公式。
 
 这段代码会影响正式实验数值（Stage 1 物理考卷分数的全部模型侧输入），请按数学和实现正确性审。
 
@@ -24,7 +24,9 @@
 
 读卷器（线性，权重 npz：`w` [d, o]、`mx` [d]、`my` [o]）：R(z) = (LN(z) 展平 − mx)·w + my，LN 是逐 token 无仿射 LayerNorm，eps = `state_readout.LN_EPS`。细网格读 256 个 token，粗网格读 64 个 token。和验卷脚本 `pexam2_validate.Linear`、`pexam3_validate.Linear` 同一条公式。
 
-模型预测里出现非有限数（发散的运行）时不写文件，直接报错退出；预登记里发散运行的处理由判分一侧按“没有答卷”走。
+**窗口**（预登记 §7 补注四第 25 条，Jerry 2026-12-16 16:34 UTC 决策卡）：默认 `--windows all`，对测试数据集测试段登记的全部窗口出答卷（每条测试轨迹 × `datasets.test_start_ticks`；2000 条的数据集是 200 条 × 2 个起点 = 400 个窗口），胜负比较和时长趋势用它。验卷答卷的窗口（前 30 条轨迹，及格线和准入用）是其中一部分，`answers_rows[k]` 是验卷答卷第 k 个窗口在 `wins` 里的行号。条数不写死，都从数据集登记读。`--windows answers` 只出验卷答卷里的窗口。
+
+模型预测里出现非有限数（发散的运行）时不写文件，直接报错退出；训练发散、没有选中检查点的运行，`v7jobs.load_for_evaluation` 读不到训练报告的 best 就报错，同样不出答卷（判分一侧记“不适用”）。
 
 **没交的读数**：原生 12×12（验卷里没有原生网格的读卷器）、零动作 Q-free、长时程 T ∈ {16, 32}（规格 §11.8、§12.5：验卷过了才加入）。
 
@@ -32,9 +34,9 @@
 
 | 文件 | 内容 |
 |---|---|
-| `src/po_jepa/runtime/exam_answer.py`（新） | `Reader`、`exam_coarsen`、`check_windows`、`check_answers_binding`、`table_of`、`check_arm`、`predictions`、`answer`、`resolve_classical`、`definitions` |
+| `src/po_jepa/runtime/exam_answer.py`（新） | `Reader`、`exam_coarsen`、`registered_windows`、`rows_of`、`check_windows`、`check_answers_binding`、`table_of`、`check_arm`、`predictions`、`answer`、`resolve_classical`、`definitions` |
 | `tools/exam_answer.py`（新） | 命令行入口 |
-| `tests/test_examans_model_answers.py`（新） | 26 项 |
+| `tests/test_examans_model_answers.py`（新） | 28 项 |
 
 没有改任何已有文件（除 `MANIFEST.json`、`SOURCE_MAP.json` 的登记）。
 
@@ -68,7 +70,8 @@ python tools/exam_answer.py --job … --arm A1 --test-variant prand=extrap \
 
 | 键 | 形状 | 含义 |
 |---|---|---|
-| `wins` | [W, 2] int64 | 轨迹号、起点 tick（顺序同验卷答卷） |
+| `wins` | [W, 2] int64 | 轨迹号、起点 tick；`all` 时按轨迹号、起点升序，`answers` 时顺序同验卷答卷 |
+| `answers_rows` | [W_a] int64 | 验卷答卷第 k 个窗口在 `wins` 里的行号 |
 | `times` | [4] | 1, 2, 4, 8 |
 | `<网格>\|<量>.pred` | [W, 2, 4, o] | 轴 1：0 = 原动作 u，1 = donor 动作 u′ |
 | `<网格>\|<量>.real` | [W, 4, o] | 真实未来的读数 |
@@ -77,6 +80,10 @@ python tools/exam_answer.py --job … --arm A1 --test-variant prand=extrap \
 | `donors` | [W] | donor 轨迹号 |
 | `identical_controls` | [W, 4] bool | 两段动作在 [s, s+T) 内完全相同（Q-cf 的 Δ 恒为 0 的窗口） |
 | `answers_sha256`、`reader_sha256\|<网格>\|<量>` | 标量字符串 | 验卷答卷、读卷器权重文件的 SHA-256 |
+| `evaluation_source_sha256` | JSON 字符串 | 评测侧源码 {相对路径: sha256}，范围是 `exam_answer.EVALUATION_SOURCES`（交卷脚本、本模块、evaluation、comparison、state_readout、v7jobs、data、cache、datasets） |
+| `tool_sha256` | 字符串 | `tools/exam_answer.py` 的 sha256 |
+| `train_delivery_manifest_sha256`、`train_consumer_sha256` | 字符串、JSON 字符串 | 任务目录预登记里的两项（没有就不写这个键） |
+| `eval_delivery_manifest_sha256` | 字符串 | 交卷时当前代码树 `verify_bundle()` 的值（`load_for_evaluation` 算的） |
 | `meta` | JSON 字符串 | 臂、条件、种子、任务目录、变体、表、数据集、选中的检查点、预登记摘要、缓存身份、读卷器路径、定义 |
 
 网格是 `fine` 或 `coarse`。读数是 float64。
@@ -88,5 +95,5 @@ python tools/exam_answer.py --job … --arm A1 --test-variant prand=extrap \
 
 ## 验证
 
-- `pytest tests/test_examans_model_answers.py`：26 项通过。覆盖：读卷器对独立 numpy 公式；粗化等于 `evaluation.spatial_view`；单窗口预测对手算（直接、粗网格、分步、donor 动作）；整表数组对手算；`identical_controls`；发散拒绝；各种入口拒绝；工具端到端（ID、combo 表，经典目录布局）；Stage 1 正式根（lf + inv-nyq，1m 档）里 A1、A2、A3、A4、A6 的真实结构和 dg 结构（A7 的粗网格一阶矩）。
+- `pytest tests/test_examans_model_answers.py`：28 项通过。覆盖：读卷器对独立 numpy 公式；粗化等于 `evaluation.spatial_view`；单窗口预测对手算（直接、粗网格、分步、donor 动作）；整表数组对手算；`identical_controls`；发散拒绝；各种入口拒绝；工具端到端（ID、combo 表，经典目录布局，全部窗口和只出验卷窗口两种、同一窗口数值逐位相同）；Stage 1 正式根（lf + inv-nyq，1m 档）里 A1、A2、A3、A4、A6 的真实结构和 dg 结构（A7 的粗网格一阶矩）。
 - 故意改坏 15 处（读卷器公式、粗化、动作切点、u/u′ 对调、dg 一阶矩、分步、各列取数、表名、臂核对），只跑本测试文件，15 处都被抓到。脚本在审核包 `mutations.py`。

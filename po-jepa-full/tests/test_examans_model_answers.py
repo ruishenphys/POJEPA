@@ -536,6 +536,7 @@ def _job(tmp_path, dataset, condition="po_jepa_full", seed=1704, variant=None, k
     if kind:
         record["kind"] = kind
     (job/"job.json").write_text(json.dumps(record))
+    (job/"preregistration.json").write_text(json.dumps(dict(delivery_manifest_sha256="d"*64, consumer_sha256={"b.py": "2", "a.py": "1"})))
     return tmp_path/"job"
 
 
@@ -557,14 +558,53 @@ def fake_load(monkeypatch):
 
     def load(condition, training_run, device):
         seen.update(condition=condition, training_run=training_run, dataset=datasets.active().tag)
-        return seen.setdefault("model", ActionToy()), e06_config(), dict(step=1200, checkpoint_sha256="c"*64), dict(fake=True)
+        return seen.setdefault("model", ActionToy()), e06_config(), dict(step=1200, checkpoint_sha256="c"*64), dict(fake=True, delivery_manifest_sha256="e"*64)
     monkeypatch.setattr(v7jobs, "load_for_evaluation", load)
     monkeypatch.setattr(os, "environ", dict(os.environ))
     return seen
 
 
-def _reader_args(reader_files):
-    return [x for (g, q), p in reader_files.items() for x in ("--reader", f"{g}|{q}={p}")]
+def _reader_args(reader_files, windows="answers"):
+    return ["--windows", windows]+[x for (g, q), p in reader_files.items() for x in ("--reader", f"{g}|{q}={p}")]
+
+
+def test_registered_windows_and_rows():
+    wins = exam_answer.registered_windows(BASE)
+    assert wins.dtype == np.int64 and wins.tolist() == [[t, s] for t in BASE.split_range("test") for s in sorted(datasets.test_start_ticks(t, BASE))]
+    assert np.array_equal(exam_answer.check_windows(wins, BASE), wins)
+    big = datasets.parse("double_well:2000")
+    w = exam_answer.registered_windows(big)
+    assert len(w) == 2*big.test and len({t for t, _ in w.tolist()}) == big.test == 200
+    assert all(s in datasets.test_start_ticks(t, big) for t, s in w[::37].tolist())
+    sub = wins[[7, 2, 11]]
+    assert exam_answer.rows_of(sub, wins).tolist() == [7, 2, 11]
+    with pytest.raises(ValueError, match="不在答卷的窗口表里"):
+        exam_answer.rows_of([(TEST_IDS[0], 999)], wins)
+
+
+def test_tool_default_answers_every_registered_window(caches, real, active, tmp_path, reader_files, fake_load):
+    """默认 --windows all：测试段全部登记窗口都出；验卷答卷只有其中几行（顺序任意），answers_rows 指回去，那几行的数值和只出它们时逐位相同。"""
+    active(BASE)
+    job = _job(tmp_path, BASE.tag)
+    every = exam_answer.registered_windows(BASE)
+    sub = [tuple(every[i]) for i in (13, 4, 19)]
+    answers = _answers_file(tmp_path/"exam"/"answers.npz", sub, BASE)
+    base = ["--job", str(job), "--arm", "A1", "--features", str(caches["base"]), "--answers", str(answers), "--device", "cpu"]
+    out = tmp_path/"res"/"ID"/"double_well"/"windows"/"A1_seed1704.npz"
+    assert _tool().main(base+_reader_args(reader_files, "all")[2:]+["--output", str(out)]) == 0      # 不写 --windows
+    d = np.load(out)
+    assert np.array_equal(d["wins"], every) and d["answers_rows"].tolist() == [13, 4, 19] and d["answers_rows"].dtype == np.int64
+    assert d["fine|pos.pred"].shape == (len(every), 2, 4, 2)
+    meta = json.loads(str(d["meta"]))
+    assert meta["windows"] == "all" and meta["counts"] == dict(windows=len(every), trajectories=len(TEST_IDS), answers_windows=3)
+    small = tmp_path/"res2"/"ID"/"double_well"/"windows"/"A1_seed1704.npz"
+    assert _tool().main(base+_reader_args(reader_files)+["--output", str(small)]) == 0
+    e = np.load(small)
+    assert e["wins"].tolist() == [list(w) for w in sub] and e["answers_rows"].tolist() == [0, 1, 2]
+    for k in e.files:
+        if "|" in k and not k.startswith("reader_sha256"):
+            assert np.array_equal(d[k][d["answers_rows"]], e[k]), k
+    assert np.array_equal(d["donors"][d["answers_rows"]], e["donors"])
 
 
 def test_tool_writes_the_answer_file(caches, real, active, tmp_path, reader_files, fake_load):
@@ -579,7 +619,8 @@ def test_tool_writes_the_answer_file(caches, real, active, tmp_path, reader_file
     assert fake_load["condition"] == "po_jepa_full" and fake_load["dataset"] == BASE.tag and datasets.active() == BASE
     assert fake_load["training_run"] == (job/"run"/"job").resolve()
     d = np.load(out)
-    assert set(d.files) == {"wins", "times", "donors", "identical_controls", "answers_sha256", "meta",
+    assert set(d.files) == {"evaluation_source_sha256", "tool_sha256", "train_delivery_manifest_sha256", "eval_delivery_manifest_sha256", "train_consumer_sha256",
+                            "wins", "answers_rows", "times", "donors", "identical_controls", "answers_sha256", "meta",
                             "fine|pos.pred", "fine|pos.real", "fine|pos.start", "fine|vel.pred", "fine|vel.real", "fine|vel.start",
                             "coarse|pos.pred", "coarse|pos.real", "coarse|pos.start", "stepwise|pos.pred", "stepwise|vel.pred",
                             "reader_sha256|fine|pos", "reader_sha256|fine|vel", "reader_sha256|coarse|pos"}
@@ -597,9 +638,16 @@ def test_tool_writes_the_answer_file(caches, real, active, tmp_path, reader_file
     assert (meta["schema"], meta["arm"], meta["condition"], meta["seed"], meta["updates"]) == ("po_jepa.exam_answer.v1", "A1", "po_jepa_full", 1704, 20000)
     assert (meta["table"], meta["dataset"], meta["train_dataset"], meta["test_variant"]) == ("ID", BASE.tag, BASE.tag, "")
     assert meta["best"] == dict(step=1200, checkpoint_sha256="c"*64) and len(meta["registration_sha256"]) == 64
-    assert meta["counts"] == dict(windows=10, trajectories=2) and meta["answers_binding"] == dict(donors=True, prand=True)
+    assert meta["counts"] == dict(windows=10, trajectories=2, answers_windows=10) and d["answers_rows"].tolist() == list(range(10)) and meta["answers_binding"] == dict(donors=True, prand=True)
     assert meta["readers"]["fine|vel"]["sha256"] == str(d["reader_sha256|fine|vel"]) and meta["readers"]["fine|vel"]["outputs"] == 3
     assert set(meta["cache_identity"]) == {"encode_report_sha256"} and meta["scientific_conclusions_verified"] is False
+    # 代码身份：评测侧源码逐文件的 sha256、交卷脚本自己的、训练时（任务目录的预登记）和交卷时的 manifest 摘要
+    src = json.loads(str(d["evaluation_source_sha256"]))
+    assert tuple(sorted(src)) == tuple(sorted(exam_answer.EVALUATION_SOURCES)) and "tools/exam_answer.py" in src
+    assert all(v == hashlib.sha256((ROOT/k).read_bytes()).hexdigest() for k, v in src.items())
+    assert str(d["tool_sha256"]) == src["tools/exam_answer.py"]
+    assert str(d["train_delivery_manifest_sha256"]) == "d"*64 and str(d["eval_delivery_manifest_sha256"]) == "e"*64
+    assert json.loads(str(d["train_consumer_sha256"])) == {"a.py": "1", "b.py": "2"}
     assert not list(out.parent.glob("*.partial*"))
     with pytest.raises(SystemExit, match="已存在"):
         _tool().main(args+["--output", str(out)])
@@ -676,7 +724,7 @@ def test_tool_held_out_table(caches, real, active, tmp_path, reader_files, fake_
     wins = [(38, 10), (37, 0)]
     exam = dict(ID=_answers_file(tmp_path/"exam"/"id.npz", wins, TRAIN), combo=_answers_file(tmp_path/"exam"/"combo.npz", wins, COMBO))
     readers = ["--reader", f"fine|y={reader_files['fine', 'pos']}", "--reader", f"coarse|y={reader_files['coarse', 'pos']}"]
-    common = ["--job", str(job), "--arm", "A3", "--device", "cpu", *readers]
+    common = ["--job", str(job), "--arm", "A3", "--device", "cpu", "--windows", "answers", *readers]
     out = {t: tmp_path/"res"/t/"double_well~prand=train"/"windows"/"A3_seed1706.npz" for t in ("ID", "combo")}
     assert _tool().main(common+["--features", str(caches["train"]), "--answers", str(exam["ID"]), "--output", str(out["ID"])]) == 0
     assert fake_load["dataset"] == TRAIN.tag
@@ -715,7 +763,7 @@ def test_tool_reads_the_classical_exam_folder(caches, real, active, tmp_path, re
         (work/"probes"/f"{name}.npz").write_bytes(Path(reader_files[key]).read_bytes())
     answers = _answers_file(work/"answers"/"linear100nz_from_linear100nz_reduced_n30.npz", [(36, 0)], BASE)
     out = tmp_path/"res"/"ID"/"s"/"windows"/"A1_seed1704.npz"
-    assert _tool().main(["--job", str(job), "--arm", "A1", "--features", str(caches["base"]), "--exam-dir", str(work), "--device", "cpu",
+    assert _tool().main(["--job", str(job), "--arm", "A1", "--features", str(caches["base"]), "--exam-dir", str(work), "--device", "cpu", "--windows", "answers",
                          "--output", str(out)]) == 0
     d = np.load(out)
     assert {k for k in d.files if k.startswith("reader_sha256")} == {"reader_sha256|fine|pos", "reader_sha256|fine|vel", "reader_sha256|coarse|y"}

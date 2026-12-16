@@ -47,6 +47,18 @@ ARMS = {"A1": ("po_jepa_full", "method"), "A2": ("po_jepa_no_consistency", "meth
         "A7": ("po_jepa_full", "dg")}
 
 
+# 交卷这一步用到的评测侧源码（相对 po-jepa-full）：交卷脚本、本模块，以及出预测、读窗口、载入模型时直接调用的 po_jepa 评测模块。
+# 它们的 sha256 写进答卷的 evaluation_source_sha256（预登记补注七第 30 条 (c)：一个判定用到的答卷必须出自同一版评测代码）。
+# 模型、损失、数据集等训练侧源码不在这里：那些由预登记的 delivery_manifest_sha256 / consumer_sha256 管。
+EVALUATION_SOURCES = ("tools/exam_answer.py", "src/po_jepa/runtime/exam_answer.py", "src/po_jepa/runtime/evaluation.py",
+                      "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/state_readout.py", "src/po_jepa/runtime/v7jobs.py",
+                      "src/po_jepa/runtime/data.py", "src/po_jepa/runtime/cache.py", "src/po_jepa/datasets.py")
+
+
+def evaluation_sources(root) -> dict:
+    return {name: file_sha(Path(root)/name) for name in EVALUATION_SOURCES}
+
+
 def file_sha(path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -147,6 +159,23 @@ def check_windows(wins, spec) -> np.ndarray:
         if tid not in test or s not in comparison.data.datasets.test_start_ticks(tid, spec):
             raise ValueError(f"窗口（轨迹 {tid}，起点 {s}）不是 {spec.tag} 登记的测试窗口")
     return wins
+
+
+def registered_windows(spec) -> np.ndarray:
+    """这个数据集测试段登记的全部窗口 [W, 2]（轨迹号，起点 tick），按轨迹号、起点升序：测试段每条轨迹 × datasets.test_start_ticks。
+    Stage 1 的模型答卷出在全部窗口上（预登记 §7 补注四第 25 条，Jerry 2026-12-16：胜负比较和时长趋势用测试段全部轨迹，
+    及格线和准入用验卷答卷里的那些窗口）。"""
+    ds = comparison.data.datasets
+    return np.array([(tid, s) for tid in spec.split_range("test") for s in sorted(ds.test_start_ticks(tid, spec))], dtype=np.int64)
+
+
+def rows_of(sub, wins) -> np.ndarray:
+    """sub 的每一行在 wins 里的行号 [len(sub)]；有一行不在就报错。"""
+    index = {tuple(r): i for i, r in enumerate(np.asarray(wins).tolist())}
+    try:
+        return np.array([index[tuple(r)] for r in np.asarray(sub).tolist()], dtype=np.int64)
+    except KeyError as error:
+        raise ValueError(f"窗口 {error.args[0]} 不在答卷的窗口表里")
 
 
 def check_answers_binding(answers, wins, spec) -> dict:
@@ -259,7 +288,9 @@ def answer(model, features, wins, readers, device) -> dict:
 
 def definitions() -> dict:
     return dict(
-        windows="rows of the exam validation answers' wins (trajectory, start tick); T in TIMES ticks",
+        windows="wins: (trajectory, start tick), T in TIMES ticks; --windows all (default) = every registered test window of the test dataset "
+                "(test trajectories x datasets.test_start_ticks), --windows answers = the rows of the exam validation answers' wins; "
+                "answers_rows[k] = row of wins holding the k-th window of the validation answers",
         fine="reader(Phi_T(z_s; u)) [:, 0] and reader(Phi_T(z_s; u')) [:, 1]; Phi_T = model(z, u split at T/2 and re-joined, T, 16x16) "
              "(d4.direct_prediction); u' = commanded actions of datasets.donor_id, same start and duration",
         coarse="the same two calls on the 8x8 grid from R z_s (2x2 block mean, evaluation.spatial_view; coarse_kwargs for dg models)",
