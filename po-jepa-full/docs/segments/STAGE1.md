@@ -1,7 +1,7 @@
 # STAGE1：Stage 1 正式任务表（P5，2026-12-16，框架版，等前置就绪后定稿）
 
-分支 `seg/STAGE1-formal-job-table`，基于 full-model 8289121（TIERB 即 P4/P6 已合入，含 A4 标定的修复 PR #87）。依据：方案 `unified-plan/stage-plan/2026-12-15_stage1-2-plan-and-compute-request.md` §2、§4，
-判定预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`（v1.0 12:14 UTC 冻结；v1.1 §8 15:26 UTC 冻结；§7 补注 15:35、15:55、16:03–16:10、16:31 UTC），都在项目文件夹，都早于任何 Stage 1 结果。
+分支 `seg/STAGE1-formal-job-table`，基于 full-model 113439e（TIERB 即 P4/P6 已合入，含 A4 标定的修复 PR #87、#88；考卷验卷整串 PR #86）。依据：方案 `unified-plan/stage-plan/2026-12-15_stage1-2-plan-and-compute-request.md` §2、§4，
+判定预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`（v1.0 12:14 UTC 冻结；v1.1 §8 15:26 UTC 冻结；§7 补注 15:35、15:55、16:03–16:10、16:31 UTC；v1.2 的补注五、六和 §9，16:53–16:59 UTC），都在项目文件夹，都早于任何 Stage 1 结果。
 状态总览 12-16 的编码器口径（V-JEPA 2.1，按系统分 pair / 单帧复制）、dg 消融臂、考卷 §12。只生成命令、汇总和判定；训练、评测代码不改。
 共用工具只动了一处：`summarize_v7.compatibility` 和 `summarize_ladder.split_pair_problems` 加了可选参数 `allowed_keys`，默认值下行为不变。
 
@@ -52,13 +52,13 @@
 
 | 键 | 等什么 | 影响的行 |
 |---|---|---|
-| M1 | 动作机制 Go/No-go（预计 12-17 傍晚 UTC）；M1 进方法的话臂的定义要改 | encode、reference 之外全部 |
 | ENC21 | 线程“让正式管线支持 V-JEPA 2.1 编码”合入 | 全部 |
 | ACTRUN | `action_check.py run` 在七条臂真实结构上的适配和测试（线程“适配 Stage 1 动作检查工具”） | collapse 阶段每条运行的检查行 |
-| PEXAM、PRAND-EXAM | 考卷代码合入；prand 数据上的验卷和读逐轨迹参数 | exam 阶段的答卷和判分行 |
+| PEXAM、PRAND-EXAM | 模型交卷、判分输入（PEXAM7）、相对判分（PEXAM6）、2.1 上的验卷（PEXAM8）合入；prand 数据上的验卷和读逐轨迹参数 | exam 阶段的答卷和判分行 |
 
+M1 一项已去掉（12-16 17:05 UTC）：动作机制的教师闸门四个 T 都没过（预注册 v3 §3，`unified-plan/action-use/stage2/2026-12-16_stage2-teacher-gate-result.md`），M1 不进方法，臂的定义不变。那条线程给 Jerry 发了卡，他如果选另起预注册 v4，这一项要加回来。
 P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一条 run.py 行（含 A3、A4 的 calibrate-addon / check-addon、A6、identity）都过 run.py 的参数解析和放行检查。
-这条测试不执行命令。A4 的 calibrate-addon 在 8f5004d 的正式根上会被 `require_local_calibration` 拒绝（基础标定 time_weight = 0.0），TIERB 线程已修（PR #87，8289121）；任务表要在 8289121 或更新的提交上跑。修复之后这一行本段没有实跑过。
+这条测试不执行命令。A4 的 calibrate-addon 在 8f5004d 的正式根上会被 `require_local_calibration` 拒绝（基础标定 time_weight = 0.0），TIERB 线程已修（PR #87、#88）；任务表要在 113439e 或更新的提交上跑。修复之后这一行本段没有实跑过。
 
 ## 5. 汇总和判定
 
@@ -66,10 +66,12 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
 
 ### 5.1 判定（`judge_stage1.py`，预登记 §2–§4、§8.2）
 
-    python tools/judge_stage1.py --results <正式方法根> [--results <dg 根>] --results <-mr1 根> --version full|min [--supplement] --r-col <塌缩表目录>/r_col.json --output <目录>
+    python tools/judge_stage1.py --results <正式方法根> [--results <dg 根>] --results <-mr1 根> --version full|min [--third <第三个场景>] [--supplement] --r-col <塌缩表目录>/r_col.json --output <目录>
 
 - 这一行在 collapse 阶段末尾（段 AJ），在塌缩表和它要的替补运行之后。跑了完整版时两份都出，最小版那份加 `--supplement`，标“范围受限补充（仅双井、单摆）”。
-- v1.0 的算法没动：共同测试轨迹、`SeedSequence(20261215)` 按场景名排序分子流、2000 次重采样、同场景共用一组计数；胜出 ⇔ 三个种子 Δ 都 > 0 且单侧 p 过 Holm（α = 0.05，族 = 直接、滚动两列）。
+- 绑定场景（补注六第 29 条 (2)）：完整版必须给 `--third`，和结果根里读到的场景不一致就以退出码 1 停下、不写文件；最小版要双井、单摆齐全。
+- 测试轨迹不取交集（补注六第 29 条 (1)）：场景的轨迹集合是各成员轨迹的并集，谁的轨迹不全谁就不进表，涉及它的比较缺分数、不出；identity 不全时这个根在这个场景的各臂都不进表。
+- v1.0 的算法其余没动：`SeedSequence(20261215)` 按场景名排序分子流、2000 次重采样、同场景共用一组计数；胜出 ⇔ 三个种子 Δ 都 > 0 且单侧 p 过 Holm（α = 0.05，族 = 直接、滚动两列）。
   判 A1 − A3、A1 − A6（两列），A1 − A5（只 DW、只滚动）；A7 − A1 按 dg 预登记；2×2 的四个简单效应各自判，功劳归属用判据 A，A4 被拖垮时照 §4.3。
 - 跨种子可比：种子同时改模型初值和训练查询序列，验证、测试窗口不随种子变，所以跨种子只许 `model_seed`、`query_sequence_sha256` 两个预登记键不同。
 - 给了 `--r-col` 时加出（原始三个种子的那份照出，不删）：
@@ -78,8 +80,10 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
   - 敏感性表：塌缩的种子位置在这次比较的所有场景、两臂上一起去掉；剩两个种子标探索性，剩一个以下不出结论。
   - A5 闸门（§8.2.3）：A5 有塌缩或检查不全时写“没能排除”；肯定句要原始版和条件版都成立，并且要正式的三个种子。
   - 训练发散、没有选中检查点的运行（补注四第 20、21 条）：读 `r_col.json` 旁边的 `diverged.json`，状态“发散（塌缩状态不适用）”，各处照“未知”办，但不算检查不全；
-    逐运行的表照列。这种运行没有分数，涉及它的比较照 v1.0 不出。A4 的运行记了发散就按 §4.3 的“A4 训练发散”办。
-  - 功劳句：A3 或 A4 有塌缩时，哪一列条件版不成立，那一列的功劳句换成 §8.2.3 的写法（原句留在 `writing_v10`）；条件版成立指的是写作表第一行，也就是判据 A 通过且 A4 没有被拖后腿。
+    逐运行的表照列。这种运行没有分数，涉及它的比较照 v1.0 不出。
+  - A4 训练发散（§4.3）只认塌缩表记的“训练发散”，不再按失败信息的字样认；只看这份分析用到的 A4 运行，原始版只看原始三个种子，替补的发散不进原始版（补注五第 26 条，16:59 UTC 更正）。没给 `--r-col` 时认不出，有失败的 A4 运行就在 problems 里写明。
+  - 提前检查停止（ConsistencyTooWeak，补注五第 27 条 (b)）：读 `stopped_early.json`，各处照发散的运行办，标签单列，不算 A4 训练发散。
+  - 功劳句：A3 或 A4 有塌缩时，哪一列条件版不成立，那一列的功劳句换成 §8.2.3 的写法（原句留在 `writing_v10`）；条件版成立指的是写作表第一行，也就是判据 A 通过且 A4 没有被拖后腿。另要 A1 对 A3 在这一列正式胜出，A3 有塌缩运行时条件版里也要胜出（补注六第 29 条 (6)，输出里的 `a1_a3_holds`）。
 - 输出 `stage1_judgement.json`（考卷判分用 `--frame-judgement` 读它）、`STAGE1_JUDGEMENT.md`。
 
 ### 5.2 参照表、塌缩检查、替补种子、闸门（`collapse_stage1.py`）
@@ -95,32 +99,31 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
     `diverged.json`（`[[臂, 场景目录名, 种子], …]`，没有就是空表；r_col 是 null 且列在这里 = 训练发散，null 且不在 = 未知、要补算）。
   - 训练发散的运行（补注四第 20 条）：AC 那一行照跑，动作检查工具写一份状态文件（`status = "training_diverged"`，附失败记录摘要，格式和适配线程约定）。
     本工具只认这份状态文件，并核训练目录里确有 FAILED.json；记“发散（塌缩状态不适用）”，算已判，考卷前的闸门放行。只是没跑完的没有状态文件，照旧“未检查”，要续跑。
+  - 失败分三类（补注五第 27 条，机械判定，动作检查工具判、本工具按失败记录摘要再核一遍）：(a) 发散 = `error_type` 是 ValueError、`error` 含 finite、`completed_updates` ≥ 1；(b) 提前检查停止 = ConsistencyTooWeak，状态文件 `status = "training_stopped_consistency_too_weak"`，不重跑，照发散的运行办，另写 `stopped_early.json`，并在标准错误里打 ATTENTION（要报预登记线程和 Jerry）；(c) 其余失败 = 没跑完，动作检查工具不写文件（退出码 3、4），这里是“未检查”，要重跑或续跑。
   - 替补规则（§8.2.2）：只给对照臂 A3–A6；原始三个种子里塌缩 1 或 2 条时按 1706、1707 的固定顺序补，凑满三条未塌缩或补完为止；三条全塌缩不补；有没检查的运行时这一格先不出计划。
     最小版替补上限 10 条，超了按 A3、A4、A5、A6 的优先顺序给，表里列出超出的部分，要 Jerry 定。
-    原始运行里有训练发散的（对照臂，场景）不补替补、不出条件版。替补运行自己发散时也停，不再补下一条（本段的读法，已请预登记线程确认）。
+    原始运行里有训练发散的（对照臂，场景）不补替补、不出条件版。替补运行自己发散时也停，不再补下一条（补注五第 26 条）；发散的替补照样算进额度。
   - AJ：§5.1 的判定。
 - 考卷清单（补注三第 19 条；PEXAM7 的必需输入）：train 阶段第一行 E0 `make_stage1_jobs.py --write-expected <results>/stage1-s<档>-exam --version … [--third …]`，
   在任何训练之前写 `<考卷根>/<ID|combo|extrap>/expected.json`（`{臂: [场景基本名]}`）：这个版本每个臂在每张表要跑的全部场景，只由版本和第三个场景决定，和 `--arms`、替补、结果无关；
   A5 只在 ID 表里。已有而内容不同就报错，不覆盖。测试核它和 exam 阶段要交的答卷是同一套。
-- exam 阶段第一行 XG：`--require-complete`，任一条训练过的运行还没有塌缩标记就以退出码 1 停下，不出任何答卷。替补运行的答卷名是 `<臂>_seed1706.npz` 这一类（PEXAM6 线程定）。
+- exam 阶段第一行 XG：`--require-complete`，任一条训练过的运行还没有塌缩标记就以退出码 1 停下，不出任何答卷。替补运行的答卷名是 `<臂>_seed1706.npz` 这一类（PEXAM6 线程定）。考卷对每张表测试段全部 200 条轨迹作答，及格线在其中 30 条上判（预登记 §9，Jerry 16:34 UTC 定）。
 
 ## 6. 验证
 
-- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 61 项通过、7 项跳过（ENC21 合入前 variants 不认 encoder）；`test_collapse_stage1.py` 68 项通过；`test_judge_stage1.py` 71 项通过。
+- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 62 项通过、7 项跳过（ENC21 合入前 variants 不认 encoder）；`test_collapse_stage1.py` 77 项通过；`test_judge_stage1.py` 75 项通过。
   共用可比性检查加了参数后，用到它的现有测试 71 项通过（`test_multires_arm.py` 里钉默认值的那一条随之改成 `((), ())`）。全量回归留到合入前跑一次。
 - 任务表生成的每条 `action_check.py`、`reference_predictors.py` 行都用工具自己的参数解析核过（首版把 `--system` 等参数错给了 `reference_predictors.py action-check`，这条测试就是为它加的）。
-- 故意改坏：任务表 14 处抓到 13 处（漏的是等价改动）；判定工具 v1.0 部分 29 处抓到 28 处（漏的是等价改动）；判定的塌缩部分 16 处，首轮漏一处（把没检查的运行也算进标注），补了断言后 16 处全抓到；训练发散的处理（塌缩表和判定两个工具）16 处全抓到。
+- 故意改坏：任务表 14 处抓到 13 处（漏的是等价改动）；判定工具 v1.0 部分 29 处抓到 28 处（漏的是等价改动）；判定的塌缩部分 16 处，首轮漏一处（把没检查的运行也算进标注），补了断言后 16 处全抓到；训练发散的处理（塌缩表和判定两个工具）16 处全抓到；补注五、六的改动 16 处抓到 15 处，漏的一处是等价改动（identity 轨迹不全时即使不提前跳过，算分也会因窗口数不同而拒绝，结果相同）。
 - ENC21 合并试验（本地，不进分支，在 43e50a1 上做的）：并到 ENC21 的 6c12fe4 上，跳过的 7 项全部通过，20 个要编码的数据集串都合法。变基之后没有重做。
 - `action_check.py run` 的 CPU 试跑（不是结果：随机初值的真实结构，3m 档，假编码器 40 条轨迹缓存，80 个验证窗口；工具本身没改）：
   A1、A2、A3、A6、A7 × 双井、单摆（pair）、推方块，加 A5 × 双井，16 例从 job.json 走到落盘。A4 三例停在“补跑标定文件不存在”，是试跑没造标定文件，A4 没有验到。弹球没跑。
   A5 随机初值时每个 T 的读数恰好是 0.0，原因没查，已告诉适配线程。
-- 没有 GPU、没有试跑。参照阶段的数要 2.1 特征和 GPU，这里出不了。验证级别：实现完成 + CPU 验证；Codex 审核还没做。
+- 没有 GPU、没有试跑。参照阶段的数要 2.1 特征和 GPU，这里出不了。验证级别：实现完成 + CPU 验证；Codex 审核还没做（3060 上的审核要等“在 V-JEPA 2.1 上重验物理考卷”线程放行，12-16 17:13 UTC 起）。
 
 ## 7. 遗留
 
-- 定稿：ENC21 合入、M1 结论出来、适配线程的测试通过后，去掉对应的 PENDING，变基，重做 ENC21 合并后的测试。
-- 发散运行的状态文件格式等适配线程确认；显存不够这类不是发散的失败记录怎么记，等预登记线程和适配线程定。
-- 考卷的测试轨迹条数（30 条还是全部 200 条，补注四第 25 条）等 Jerry 定，定了之后考卷阶段的答卷行跟着改。
+- 定稿：ENC21 合入、适配线程的测试通过后，去掉对应的 PENDING，变基，重做 ENC21 合并后的测试。
 - 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。PEXAM6（头 c800215）判分入口：`--r-col`、`--diverged` 直接读塌缩表目录里的两份文件，`--frame-judgement` 读整帧判定，完整版必须给 `--scenes`（绑定场景基本名）；占位行已按这些参数写。PEXAM7（头 4890bcd0）落盘读训练前写的 `expected.json`，清单里的场景在那张表下要先有场景文件夹（含 windows/scene.npz）。
 - 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做。
 - `judge_stage1.py` 的命令行入口带 `--r-col` 没有单独的测试（函数层面测了）。

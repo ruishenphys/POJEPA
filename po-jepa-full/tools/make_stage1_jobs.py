@@ -605,7 +605,10 @@ def main(argv=None):
               "sheet per (arm, scene, seed) with the readings of section 12.5 (fine 16x16 direct Q-main T = 1/2/4/8, Q-cf, "
               "stepwise T >= 2, coarse 8x8, native 12x12, Q-free), on the in-distribution test split and on the held-out "
               "prand=extrap / prand=combo test splits (arms outside the held-out segment, A5, answer the in-distribution split "
-              "only); then the tier tables and the per-dimension relative comparison.")
+              "only); then the tier tables and the per-dimension relative comparison. Prereg section 9 (Jerry, 16:34 UTC): every "
+              "model answers ALL 200 test trajectories (1800-1999) of each table once; wins, losses and the horizon trend use the "
+              "200, the pass lines use the 30 trajectories 1800-1829 that have reference answers. The validation thread's "
+              "'true law only' answers on the 200 trajectories of a scene come before any model sheet of that scene is scored.")
     jobs = runs()
     t.segment(f"S1-{a.scale}-XG", "gate (CPU, FIRST): every trained run has its collapse mark (prereg v1.1 section 8.2.1). Exit "
               "code 1 = do not produce any answer sheet below; run the 'collapse' stage for the listed runs first")
