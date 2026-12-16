@@ -32,8 +32,15 @@ for name in ("fitlinear", "fitsecond"):
     p = sub.add_parser(name); p.add_argument("--grid", choices=("fine", "coarse"), default="fine")
     p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=0)
     p.add_argument("--apps", default=""); p.add_argument("--napp", type=int, default=50); p.add_argument("--chunk", type=int, default=8192)
+    p.add_argument("--keep-kernel", action="store_true", help="fitlinear: cache the kernel for fitnz")
     p.add_argument("--wd", type=float, default=None, help="MLP: run the 5-fold CV of one weight decay only (parallel jobs)")
     p.add_argument("--final", action="store_true", help="MLP: pick the weight decay from the saved CV results and fit on the library")
+p = sub.add_parser("v8"); p.add_argument("--grid", choices=("fine", "coarse"), required=True); p.add_argument("--probe", required=True)
+p.add_argument("--ntest", type=int, default=60); p.add_argument("--covn", type=int, default=50)
+p = sub.add_parser("fitnz"); p.add_argument("--grid", choices=("fine", "coarse"), required=True)
+p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=100)
+p.add_argument("--apps", default="blue,checker"); p.add_argument("--napp", type=int, default=50)
+p.add_argument("--force", action="store_true", help="fit even if V8 passed (smoke tests)")
 p = sub.add_parser("floors"); p.add_argument("--probes", required=True); p.add_argument("--ntest", type=int, default=60)
 for name in ("answers", "readsecond"):
     p = sub.add_parser(name); p.add_argument("--app", default="base"); p.add_argument("--ntest", type=int, default=60)
@@ -163,43 +170,228 @@ def probe_name(kind, grid, nlib, extra, apps):
 
 
 # ------------------------------------------------------------------ linear probe (spec §3.1), streamed dual ridge
-def cmd_fitlinear():
-    """Same math as state_readout.fit (globally centred kernel, select_lambda over tid mod 5, tubelet_probe._ridge_fit,
-    W = X~^T alpha), with the feature axis streamed from disk so that 13 200 samples fit in 15 GB (prototype fitstream)."""
-    from po_jepa import tubelet_probe
-    ids = library(args.nlib, args.extra, args.apps, args.napp)
-    n_rows = 33*len(ids); g = args.grid
+LAMBDA_EXPONENTS = tuple(np.arange(-12., 4.01, .5))     # spec §11.9 ②: grid 10^-12 ... 10^4 (replaces §3.1's 10^-7 ... 10^2)
 
-    def rows(c0, c1):
-        out = np.empty((n_rows, c1-c0), dtype=np.float64)
-        for i, (sp, a, t) in enumerate(ids):
-            out[i*33:(i+1)*33] = feats_full(np.load(feat_dir(sp, a) / f"{t:04d}.npy"), g)[:, c0:c1].double().numpy()
+
+def select_lambda_ext(k, y, groups, noise=()):
+    """state_readout.select_lambda on the §11.9 grid (pooled CV R^2 over folds tid mod 5), plus
+    - the lambda range CV cannot tell from the best (§11.9 ②): exponents whose per-fold SSE excess over the best has a paired
+      t < 2 (5 folds), the contiguous run around the best; its two ends are fitted as descriptive readers;
+    - noise (E5 / V8 'nz' reader): [(kc, s2)], the expected extra test SSE when the validation features get zero-mean noise of
+      covariance s2*C: n_test * s2 * tr(alpha^T Kc~ alpha), Kc~ the train-centred X C X^T (iso: C = I, kc = k); kinds averaged
+      (same formula as pexam2_validate.select_lambda_multi)."""
+    from po_jepa import tubelet_probe
+    E = LAMBDA_EXPONENTS
+    fold = np.asarray(groups) % 5
+    sse = np.zeros((5, len(E)))
+    for f in range(5):
+        test = np.flatnonzero(fold == f); train = np.flatnonzero(fold != f)
+        model = tubelet_probe._ridge_fit(k, y, train)
+        kcs = [(tubelet_probe.centered(kc, train, train, train), s2) for kc, s2 in noise]
+        for i, e in enumerate(E):
+            lam = model[4]*10.**e
+            pred = tubelet_probe._ridge_predict(k, train, test, model, lam)
+            sse[f, i] = float(((y[test]-pred)**2).sum())
+            if kcs:
+                vecs, evals, proj = model[:3]
+                alpha = vecs@(proj/(evals+lam)[:, None])
+                sse[f, i] += len(test)*float(np.mean([s2*np.trace(alpha.T@kc@alpha) for kc, s2 in kcs]))
+    r2 = 1.-sse.sum(0)/float(((y-y.mean(0))**2).sum())
+    best = int(np.argmax(r2))
+    d = sse-sse[:, [best]]
+    sd = d.std(0, ddof=1); tstat = np.where(sd > 0, d.mean(0)/(sd/np.sqrt(5)), np.where(d.mean(0) > 0, np.inf, 0.))
+    same = tstat < 2.
+    lo = best
+    while lo > 0 and same[lo-1]:
+        lo -= 1
+    hi = best
+    while hi < len(E)-1 and same[hi+1]:
+        hi += 1
+    return dict(best=best, lambda_exponent=float(E[best]), cv_r2=r2.tolist(), at_grid_edge=bool(best in (0, len(E)-1)),
+                lo=lo, hi=hi, lambda_lo=float(E[lo]), lambda_hi=float(E[hi]), exponents=list(E))
+
+
+class LibRows:
+    """the grid's LN features of a fitting library, streamed from disk by column blocks (token-aligned)."""
+
+    def __init__(self, ids, g):
+        self.ids = ids; self.g = g; self.n = 33*len(ids)
+        self.D = feats_full(np.load(feat_dir("lib", "base") / f"{LIB_IDS[0]:04d}.npy")[:1], g).shape[1]
+        self.E = 384
+        self.chunk = self.E*21
+
+    def rows(self, c0, c1):
+        out = np.empty((self.n, c1-c0), dtype=np.float64)
+        for i, (sp, a, t) in enumerate(self.ids):
+            out[i*33:(i+1)*33] = feats_full(np.load(feat_dir(sp, a) / f"{t:04d}.npy"), self.g)[:, c0:c1].double().numpy()
         return out
-    D = feats_full(np.load(feat_dir("lib", "base") / f"{LIB_IDS[0]:04d}.npy")[:1], g).shape[1]
+
+    def blocks(self):
+        for c0 in range(0, self.D, self.chunk):
+            yield c0, min(self.D, c0+self.chunk)
+
+
+def solve(k, y, exps):
+    from po_jepa import tubelet_probe
+    fit_rows = np.arange(len(y))
+    vecs, evals, proj, mean_y, scale = tubelet_probe._ridge_fit(k, y, fit_rows)
+    out = []
+    for e in exps:
+        alpha = vecs@(proj/(evals+scale*10.**e)[:, None])
+        pred = tubelet_probe.centered(k, fit_rows, fit_rows, fit_rows)@alpha+mean_y
+        out.append((alpha, 1-float(((y-pred)**2).sum())/float(((y-y.mean(0))**2).sum())))
+    return out, mean_y
+
+
+def write_probes(lib, mean, alphas, names, mean_y):
+    ws = [np.zeros((lib.D, alphas[0].shape[1])) for _ in alphas]
+    for c0, c1 in lib.blocks():
+        xc = lib.rows(c0, c1)-mean[c0:c1]
+        for w, a in zip(ws, alphas):
+            w[c0:c1] = xc.T@a
+    for w, nm in zip(ws, names):
+        np.savez(ROOT / "probes" / f"{nm}.npz", w=w.astype(np.float32), mx=mean.astype(np.float32), my=mean_y)
+
+
+def cmd_fitlinear():
+    """Same math as state_readout.fit (globally centred kernel, CV over tid mod 5, tubelet_probe._ridge_fit, W = X~^T alpha), with
+    the feature axis streamed from disk (13 200 samples in 15 GB), on the §11.9 lambda grid. Also writes the two readers at the
+    ends of the CV-indistinguishable lambda range (<name>_lamlo, <name>_lamhi; descriptive) and caches the kernel for fitnz."""
+    ids = library(args.nlib, args.extra, args.apps, args.napp)
+    g = args.grid; lib = LibRows(ids, g)
     y = np.concatenate([targets(np.load(feat_dir(sp, "base") / f"{t:04d}.states.npy")) for sp, _, t in ids])
     grp = np.concatenate([[t]*33 for _, _, t in ids])     # appearance copies of a trajectory share its fold
     t0 = time.time()
-    mean = np.zeros(D); k = np.zeros((n_rows, n_rows))
-    for c0 in range(0, D, args.chunk):
-        c1 = min(D, c0+args.chunk); xc = rows(c0, c1)
-        mean[c0:c1] = xc.mean(0); xc -= mean[c0:c1]; k += xc@xc.T
-    choice = state_readout.select_lambda(k, y, grp)
-    fit_rows = np.arange(len(y))
-    vecs, evals, proj, mean_y, scale = tubelet_probe._ridge_fit(k, y, fit_rows)
-    lam = scale*10.**choice["lambda_exponent"]
-    alpha = vecs@(proj/(evals+lam)[:, None])
-    pred = tubelet_probe.centered(k, fit_rows, fit_rows, fit_rows)@alpha+mean_y
-    del k
-    w = np.zeros((D, y.shape[1]))
-    for c0 in range(0, D, args.chunk):
-        c1 = min(D, c0+args.chunk); xc = rows(c0, c1)-mean[c0:c1]; w[c0:c1] = xc.T@alpha
-    rec = dict(samples=int(len(y)), trajectories=len(ids), appearance_libraries=args.apps, grid=g,
-               lambda_exponent=choice["lambda_exponent"], lambda_at_grid_edge=choice["at_grid_edge"],
-               cv_r2=choice["cv_r2"][choice["best"]], fit_r2=1-float(((y-pred)**2).sum())/float(((y-y.mean(0))**2).sum()))
+    mean = np.zeros(lib.D); k = np.zeros((lib.n, lib.n))
+    for c0, c1 in lib.blocks():
+        xc = lib.rows(c0, c1); mean[c0:c1] = xc.mean(0); xc -= mean[c0:c1]; k += xc@xc.T
+    choice = select_lambda_ext(k, y, grp)
+    E = LAMBDA_EXPONENTS
+    (alphas_r2, mean_y) = solve(k, y, [E[choice["best"]], E[choice["lo"]], E[choice["hi"]]])
     name = probe_name("linear", g, args.nlib, args.extra, args.apps)
     (ROOT / "probes").mkdir(parents=True, exist_ok=True)
-    np.savez(ROOT / "probes" / f"{name}.npz", w=w.astype(np.float32), mx=mean.astype(np.float32), my=mean_y)
-    log_fit(name, rec); print("fitlinear", name, rec, f"{time.time()-t0:.0f}s", flush=True)
+    if args.keep_kernel:                   # the formal library: keep the kernel for the nz reader (spec §11.9 V8)
+        np.save(ROOT / "probes" / f"kernel_{name}.npy", k); np.savez(ROOT / "probes" / f"kernel_{name}_meta.npz", mean=mean, y=y, grp=grp)
+    del k
+    write_probes(lib, mean, [a for a, _ in alphas_r2], [name, f"{name}_lamlo", f"{name}_lamhi"], mean_y)
+    rec = dict(samples=int(len(y)), trajectories=len(ids), appearance_libraries=args.apps, grid=g,
+               lambda_exponent=choice["lambda_exponent"], lambda_at_grid_edge=choice["at_grid_edge"],
+               lambda_range=[choice["lambda_lo"], choice["lambda_hi"]], cv_r2=choice["cv_r2"][choice["best"]],
+               fit_r2=alphas_r2[0][1], cv_r2_by_exponent=dict(zip([float(e) for e in E], choice["cv_r2"])))
+    log_fit(name, rec); print("fitlinear", name, {k_: v for k_, v in rec.items() if k_ != "cv_r2_by_exponent"}, f"{time.time()-t0:.0f}s", flush=True)
+
+
+# ------------------------------------------------------------------ V8 (spec §11.9): reader robustness to model-sized feature errors
+V8_FRACTIONS = (.3, .6, 1.)       # noise size = fraction x the same window's static-shortcut LN-L1 (per T)
+V8_PRIMARY = .6
+V8_LIMIT = .10                    # floor rise < 10 % of the cell's range (e_static - e_floor)
+V8_COVN = 50                      # token covariance from the first 50 validation trajectories (default look)
+
+
+def token_factor(g, covn=V8_COVN):
+    """L with C = L L^T, C the covariance of the grid's LN tokens over the first V8_COVN validation trajectories, normalised to
+    tr C = E (mean per-component variance 1). Cached."""
+    f = ROOT / "probes" / f"tokcov_{g}_{covn}.npz"
+    if f.exists():
+        return np.load(f)["L"]
+    acc = None; m = None; cnt = 0
+    for t in LIB_IDS[:covn]:
+        x = grid_tokens(np.load(feat_dir("lib", "base") / f"{t:04d}.npy"), g).reshape(-1, 384).double()
+        acc = x.T@x if acc is None else acc+x.T@x; m = x.sum(0) if m is None else m+x.sum(0); cnt += len(x)
+    m = m/cnt; C = (acc/cnt-torch.outer(m, m)).numpy(); C *= C.shape[0]/np.trace(C)
+    ev, U = np.linalg.eigh(C)
+    L = (U*np.sqrt(np.clip(ev, 0., None))).astype(np.float32)
+    np.savez(f, L=L, eigvals=ev)
+    return L
+
+
+def ln_mae(a, b):
+    return float((ln(a)-ln(b)).abs().mean())
+
+
+def cmd_v8():
+    """spec §11.9 V8: noise on the real future features (grid LN tokens): iso sigma*g and token-covariance sigma*g L^T, fixed noise
+    samples per (kind, fraction, T); sigma calibrated so that LN-L1(LN(x + noise), x) is within 1 % of fraction x the static
+    shortcut's LN-L1 (at most 50 iterations, otherwise the size fails). Pass per T: at the 0.6 size both kinds' floor rise
+    (e_noisy - e_f)/(e_static - e_f) < 10 %."""
+    g = args.grid; name = args.probe
+    R = Linear(ROOT / "probes" / f"{name}.npz", g)
+    wins = windows(args.ntest); NT = len(TIMES); W = len(wins)
+    fut, sta, tru = [], [], []
+    for tid, s in wins:
+        z = np.load(feat_dir("test", "base") / f"{tid:04d}.npy").astype(np.float32)
+        y = targets(np.load(feat_dir("test", "base") / f"{tid:04d}.states.npy"))
+        tk = [s+T for T in TIMES]
+        fut.append(grid_tokens(z[tk], g)); sta.append(grid_tokens(np.repeat(z[s:s+1], NT, 0), g)); tru.append(y[tk])
+    fut = torch.stack(fut); sta = torch.stack(sta); tru = np.stack(tru)          # [W, NT, gg, gg, E]
+    L = torch.from_numpy(token_factor(g, args.covn))
+
+    def read(tok):                       # grid LN tokens [W, gg, gg, E] -> reading (reader re-applies LN, as on real tokens)
+        x = ln(tok).reshape(tok.shape[0], -1).double()
+        return ((x-R.mx)@R.w).numpy()+R.my
+    err = lambda r, i: float(np.linalg.norm(r-tru[:, i], axis=-1).mean())
+    floor = [err(read(fut[:, i]), i) for i in range(NT)]; static = [err(read(sta[:, i]), i) for i in range(NT)]
+    smae = [ln_mae(fut[:, i], sta[:, i]) for i in range(NT)]
+    rep = dict(probe=name, grid=g, windows=W, covn=args.covn, fractions=list(V8_FRACTIONS), primary=V8_PRIMARY, limit=V8_LIMIT, floor=floor,
+               static=static, static_ln_mae=smae, noise={})
+    for kind in ("iso", "pca"):
+        for fr in V8_FRACTIONS:
+            rows = []
+            for i in range(NT):
+                gen = torch.Generator().manual_seed(8000+int(fr*100)*10+i+(0 if kind == "iso" else 5000))
+                noise = torch.randn(fut[:, i].shape, generator=gen)
+                if kind == "pca":
+                    noise = noise@L.T
+                target = fr*smae[i]; sigma = target/.798; ok = False
+                for it in range(50):
+                    got = ln_mae(fut[:, i]+sigma*noise, fut[:, i])
+                    if abs(got/target-1) < .01:
+                        ok = True; break
+                    sigma *= target/max(got, 1e-12)
+                e = err(read(fut[:, i]+sigma*noise), i)
+                rng_ = static[i]-floor[i]
+                rows.append(dict(sigma=sigma, ln_mae=got, calibrated=ok, iterations=it+1, err=e,
+                                 rise=(e-floor[i])/rng_ if rng_ > 0 else float("nan")))
+            rep["noise"][f"{kind}_{fr}"] = rows
+            print("V8", name, kind, fr, [round(r["rise"], 4) for r in rows], flush=True)
+    rep["pass_by_T"] = {T: bool(all(rep["noise"][f"{k}_{V8_PRIMARY}"][i]["calibrated"] and rep["noise"][f"{k}_{V8_PRIMARY}"][i]["rise"] < V8_LIMIT
+                                    for k in ("iso", "pca"))) for i, T in enumerate(TIMES)}
+    rep["fail_kinds"] = [k for k in ("iso", "pca") if not all(r["calibrated"] and r["rise"] < V8_LIMIT for r in rep["noise"][f"{k}_{V8_PRIMARY}"])]
+    rep["sigma2_primary"] = {k: float(np.mean([r["sigma"]**2 for r in rep["noise"][f"{k}_{V8_PRIMARY}"]])) for k in ("iso", "pca")}
+    (ROOT / "report").mkdir(exist_ok=True)
+    (ROOT / "report" / f"v8_{name}.json").write_text(json.dumps(rep, indent=1, default=float))
+    print("V8", name, rep["pass_by_T"], "fail kinds", rep["fail_kinds"], flush=True)
+
+
+def cmd_fitnz():
+    """spec §11.9 / E5: when V8 fails, lambda is chosen on noise-perturbed validation features (expected SSE, see
+    select_lambda_ext) with the failing kinds at the V8 0.6 size (sigma^2 averaged over T); same library, kernel and folds.
+    Writes linear_<grid>_<tag>nz; V8 is then re-run on it and decides."""
+    g = args.grid; base = probe_name("linear", g, args.nlib, args.extra, args.apps)
+    v8 = json.loads((ROOT / "report" / f"v8_{base}.json").read_text())
+    if not v8["fail_kinds"] and not args.force:
+        print("fitnz: V8 passed, no nz reader needed", flush=True); return
+    kinds = v8["fail_kinds"] or ["iso", "pca"]
+    k = np.load(ROOT / "probes" / f"kernel_{base}.npy"); meta = np.load(ROOT / "probes" / f"kernel_{base}_meta.npz")
+    y, grp, mean = meta["y"], meta["grp"], meta["mean"]
+    ids = library(args.nlib, args.extra, args.apps, args.napp); lib = LibRows(ids, g)
+    noise = []
+    if "iso" in kinds:
+        noise.append((k, v8["sigma2_primary"]["iso"]))
+    if "pca" in kinds:                      # X C X^T with C = L L^T acting on every token's E-vector
+        L = token_factor(g, v8["covn"]).astype(np.float64); kc = np.zeros_like(k)
+        for c0, c1 in lib.blocks():
+            xc = lib.rows(c0, c1)-mean[c0:c1]
+            xl = (xc.reshape(lib.n, -1, 384)@L).reshape(lib.n, -1); kc += xl@xl.T
+        noise.append((kc, v8["sigma2_primary"]["pca"]))
+    t0 = time.time()
+    choice = select_lambda_ext(k, y, grp, noise)
+    res, mean_y = solve(k, y, [LAMBDA_EXPONENTS[choice["best"]]]); a, r2 = res[0]
+    del k, noise
+    write_probes(lib, mean, [a], [f"{base}nz"], mean_y)
+    log_fit(f"{base}nz", dict(noise_kinds=kinds, sigma2={k_: v8["sigma2_primary"][k_] for k_ in kinds}, lambda_exponent=choice["lambda_exponent"],
+                              lambda_at_grid_edge=choice["at_grid_edge"], cv_r2_noisy=choice["cv_r2"][choice["best"]], fit_r2=r2))
+    print("fitnz", base, kinds, choice["lambda_exponent"], f"{time.time()-t0:.0f}s", flush=True)
 
 
 def log_fit(name, rec):
@@ -328,7 +520,14 @@ SECOND = "mlp" if FIELD else "knn"
 def readers(tag):
     """the linear readers of the answers pass (spec §3.1, §11.8): fine and coarse. The second readers (k-NN / MLP, spec §3.4,
     §11.7) read the saved 4x4-pooled features afterwards (cmd readsecond), so the answers do not wait for the MLP fits."""
-    return {f"linear_{g}": Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g) for g in ("fine", "coarse")}
+    out = {}
+    for g in ("fine", "coarse"):
+        out[f"linear_{g}"] = Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g)
+        for suf in ("nz", "_lamlo", "_lamhi"):          # spec §11.9: nz reader (if V8 needed it), lambda-range ends (descriptive)
+            f = ROOT / "probes" / f"linear_{g}_{tag}{suf}.npz"
+            if f.exists():
+                out[f"linear_{g}{suf.replace('_', '')}"] = Linear(f, g)
+    return out
 
 
 def second_reader(tag, g):
@@ -522,4 +721,4 @@ def cmd_readsecond():
 
 if __name__ == "__main__":
     {"encode": cmd_encode, "fitlinear": cmd_fitlinear, "fitsecond": cmd_fitsecond, "floors": cmd_floors,
-     "answers": cmd_answers, "readsecond": cmd_readsecond}[args.cmd]()
+     "answers": cmd_answers, "readsecond": cmd_readsecond, "v8": cmd_v8, "fitnz": cmd_fitnz}[args.cmd]()

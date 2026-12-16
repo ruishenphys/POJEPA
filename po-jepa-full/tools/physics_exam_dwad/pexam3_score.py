@@ -224,21 +224,44 @@ def main():
     d = np.load(ROOT / "answers" / f"{tag}.npz")
     rep = dict(scene=args.scene, enc=args.enc, answers=tag, second_reader=SECOND, clipped_readstart=int(d["clipped"]),
                directions=d["directions"].tolist(), law_params=[str(x) for x in d["law_params"]])
+    rep["V8"] = {}
     for grid in ("fine", "coarse"):
+        # spec §11.9: V8 on the formal linear reader; if it fails, the nz reader (lambda chosen on noisy validation features) is the
+        # main reader and its own V8 run decides; V8 gates each (grid, T) cell of this grid (missing V8 = not admitted)
+        base = f"linear_{grid}_{args.tag}"
+        v8b = ROOT / "report" / f"v8_{base}.json"
+        v8base = json.loads(v8b.read_text()) if v8b.exists() else None
+        use_nz = bool(v8base and v8base["fail_kinds"] and f"law_linear_{grid}nz" in d)
+        main_reader = f"linear_{grid}nz" if use_nz else f"linear_{grid}"
+        v8f = ROOT / "report" / f"v8_{base}{'nz' if use_nz else ''}.json"
+        v8 = json.loads(v8f.read_text()) if v8f.exists() else None
+        v8_ok = {T: bool(v8 and v8["pass_by_T"].get(str(T), v8["pass_by_T"].get(T, False))) for T in TIMES}
+        rep["V8"][grid] = dict(main_reader=main_reader, base_fail_kinds=None if v8base is None else v8base["fail_kinds"],
+                               pass_by_T=v8_ok, report=None if v8 is None else v8f.name)
         for readout in ("main", "cf"):
-            A1 = Answers(d, f"linear_{grid}", readout); A2 = Answers(d, f"{SECOND}_{grid}", readout)
+            A1 = Answers(d, main_reader, readout); A2 = Answers(d, f"{SECOND}_{grid}", readout)
             c1 = analyse(A1); c2 = analyse(A2)
             r6 = v6(A1, c1, A2, c2)
             cells = {}
             for T in TIMES:
                 c = strip(c1[T])
+                c["V8_pass"] = v8_ok[T]
                 c["in_main_score"] = bool(c["V1_power"] and c["theta_used"] is not None and c["V2_pass"] is True
-                                          and c["V3_shortcuts_fail"] and r6["cells"][T]["cell_pass"])
+                                          and c["V3_shortcuts_fail"] and r6["cells"][T]["cell_pass"] and v8_ok[T])
                 cells[T] = c
             key = f"{grid}_{readout}"
-            rep[key] = dict(cells=cells, V6=r6, second_cells={T: strip(c2[T]) for T in TIMES}, real_vs_true_maxabs=A1.real_vs_true)
+            # spec §11.9 ②: the two ends of the CV-indistinguishable lambda range read the same answers (descriptive only)
+            lam = {}
+            for end in ("lamlo", "lamhi"):
+                if f"law_linear_{grid}{end}" in d:
+                    ce = analyse(Answers(d, f"linear_{grid}{end}", readout))
+                    lam[end] = {T: dict(theta_used=ce[T]["theta_used"], power=ce[T]["power"],
+                                        verdicts_same=all(ce[T][k_] == c1[T][k_] for k_ in ("V1_power", "V1_theta_resolved", "V2_pass", "V3_shortcuts_fail")))
+                                for T in TIMES}
+            rep[key] = dict(main_reader=main_reader, cells=cells, V6=r6, second_cells={T: strip(c2[T]) for T in TIMES},
+                            lambda_range=lam, real_vs_true_maxabs=A1.real_vs_true)
             print(key, {T: (round(cells[T]["power"], 3), (None if cells[T]["theta_used"] is None else round(cells[T]["theta_used"], 3)), cells[T]["V1_theta_resolved"],
-                            cells[T]["V2_pass"], cells[T]["V3_shortcuts_fail"], r6["cells"][T]["cell_pass"], cells[T]["in_main_score"])
+                            cells[T]["V2_pass"], cells[T]["V3_shortcuts_fail"], r6["cells"][T]["cell_pass"], cells[T]["V8_pass"], cells[T]["in_main_score"])
                         for T in TIMES}, "V6 agree", round(r6["agree_frac"], 3), flush=True)
     # coarse/fine descriptive ratios
     ratio = lambda a, b: a/b if b > 0 else float("nan")
@@ -253,7 +276,8 @@ def main():
             continue
         da = np.load(f)
         for grid in ("fine", "coarse"):
-            Ab = Answers(d, f"linear_{grid}", "main"); Aa = Answers(da, f"linear_{grid}", "main")
+            mr = rep["V8"][grid]["main_reader"]
+            Ab = Answers(d, mr, "main"); Aa = Answers(da, mr, "main")
             cb = analyse(Ab, sub); ca = analyse(Aa, None)
             rows = {}
             for T in TIMES:
