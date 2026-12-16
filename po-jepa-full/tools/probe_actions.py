@@ -163,6 +163,9 @@ def main():
     import encode_v7
 
     spec = datasets.active(); system = systems.get(); device = torch.device(a.device)
+    if spec.system == variants.TABLETOP:
+        # Codex TT3 #4：动作探针的通用距离遇到定宽隐藏状态的 NaN 空槽会给 NaN，换动作的路径也没接 tabletop
+        raise SystemExit("tabletop 的动作探针没接（NaN 空槽、物体目标和掩码都没定义），见 docs/segments/TT3.md")
     if spec.knobs.horizon != systems.TICKS:
         # S24a：探针按 33 帧取起点和时长（start+tau ≤ 32）；长时程的探针在第 6 阶段接
         raise SystemExit(f"horizon={spec.knobs.horizon} 是长时程数据集：动作探针还没接（S24a 只做数据生成）")

@@ -110,6 +110,7 @@ def main():
     from po_jepa.runtime import cache, space_cache
 
     spec = datasets.active()
+    period = systems.control_period(spec.system)     # TT3-fix1：一个 tick 的秒数（tabletop 0.125 s，其余 0.25 s）
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
     if spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",):
@@ -204,7 +205,7 @@ def main():
                           "src/po_jepa/datasets.py", "tools/encode_v7.py")+(("src/po_jepa/timing.py",) if timed else ())
                          +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
                          +(("src/po_jepa/tubelet_probe.py",) if paired else ())
-                         +(("src/po_jepa/tabletop.py",) if spec.system == variants.TABLETOP else ())}
+                         +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
                        device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -219,6 +220,14 @@ def main():
     for tid in ids:
         folder = out/f"{tid:04d}"
         if (folder/"COMPLETE.json").exists():
+            if spec.system == variants.TABLETOP:
+                # TT3-fix1（Codex TT3 #2）：tabletop 的物理随 tabletop.py 变（TT3 改了 tick 和推杆），同一目录里旧版本生成器编的
+                # 轨迹不能跳过了事，否则新旧物理混在一个数据集里
+                old = json.loads((folder/"manifest.json").read_bytes())["generation"]["generator_source_sha256"]
+                if old.get(TABLETOP_SOURCE) != generator_sources[TABLETOP_SOURCE]:
+                    raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 tabletop.py 生成的（SHA "
+                                     f"{str(old.get(TABLETOP_SOURCE))[:12]}，现在 {generator_sources[TABLETOP_SOURCE][:12]}）；"
+                                     "换一个输出目录，或者先移走旧特征")
             continue
         if folder.exists():
             shutil.rmtree(folder)       # 上次中断留下的半成品
@@ -269,7 +278,7 @@ def main():
             frames=([dict(frame=k, time_ticks=float(ticks[k]), time_seconds=float(ticks[k])*.25,
                           image_sha256=hashlib.sha256(frames[k].tobytes()).hexdigest()) for k in range(frames_per_trajectory)]
                     if timed else
-                    [dict(tick=t, time_seconds=t*.25, image_sha256=hashlib.sha256(frames[t].tobytes()).hexdigest())
+                    [dict(tick=t, time_seconds=t*period, image_sha256=hashlib.sha256(frames[t].tobytes()).hexdigest())
                      for t in range(frames_per_trajectory)]),
             **({"timing": dict(fps=spec.knobs.fps, jitter=spec.knobs.jitter, exposure=spec.knobs.exposure,
                                switch_offset=spec.knobs.switch_offset)} if timed else {}),
@@ -278,7 +287,7 @@ def main():
                     [dict(frame=k, time_ticks=float(ticks[k])-1., time_seconds=(float(ticks[k])-1.)*.25,
                           image_sha256=hashlib.sha256(prev_frames[k].tobytes()).hexdigest()) for k in range(frames_per_trajectory)])}
                if paired and timed else
-               {"tubelet": variants.tubelet_record(hashlib.sha256(clip_frames[0].tobytes()).hexdigest())} if paired else {}),
+               {"tubelet": variants.tubelet_record(hashlib.sha256(clip_frames[0].tobytes()).hexdigest(), period)} if paired else {}),
             feature_stats=dict(max_abs=float(np.abs(raw).max()), relative_rounding_error=rounding),
             rng=dict(seed_entropy=simulation.seed_entropy(tid, 0), preprocess_seed=simulation.preprocess_seed(tid)),
             generation=dict(evidence_role=role, encoder_checkpoint_sha256=None if args.fake_encoder else cache.CHECKPOINT_SHA,
@@ -631,6 +640,8 @@ def _fake_encoder(torch):
     return encode
 
 
+TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成器版本 = 这个文件的 SHA
+
 def _splits(text):
     names = tuple(s for s in ("train", "validation", "test") if s in text.split(","))
     if not names or set(text.split(",")) - set(names):
@@ -641,7 +652,8 @@ def _splits(text):
 def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=None):
     if variants is None:
         from po_jepa import variants
-    records, missing = [], []
+    from po_jepa import systems
+    records, missing, generators = [], [], set()
     for tid in (t for t in range(spec.count) if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
@@ -654,7 +666,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
             raise ValueError(f"trajectory {tid}: encoded for {m['system']}-{m['dataset_count']}")
         # S25b：manifest 的 tubelet 记录要和数据集的调节项一致（tubelet=pair ⇔ 有记录，且记录逐项等于编码定义）
         try:
-            variants.check_tubelet_record(m, spec.knobs)
+            variants.check_tubelet_record(m, spec.knobs, systems.control_period(spec.system))
         except ValueError as error:
             raise ValueError(f"trajectory {tid}: tubelet 记录与数据集 {spec.tag} 不一致：{error}") from None
         if spec.knobs.changes_timing():
@@ -670,6 +682,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
             # DATA8K：前 base_count 条必须是 reuse 来的（和 2000 条的模型同一份特征），新编号必须是新编码的
             raise ValueError(f"trajectory {tid}: " + ("not reused from " + spec.base.tag if tid < spec.base.count
                                                        else "has reused_from but is a new training trajectory"))
+        if spec.system == variants.TABLETOP:
+            # TT3-fix1（Codex TT3 #2）：同一数据集的轨迹必须是同一版 tabletop.py 生成的
+            generators.add(m["generation"]["generator_source_sha256"].get(TABLETOP_SOURCE))
         records.append(dict(trajectory_id=tid, split=m["split"], manifest_sha256=complete["manifest_sha256"],
                             evidence_role=m["generation"]["evidence_role"],
                             max_abs=m["feature_stats"]["max_abs"],
@@ -678,6 +693,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if missing:
         raise SystemExit(f"还有 {len(missing)} 条没编码完（例如 {missing[:5]}），先把所有分片跑完"
                          + ("（前 2000 条用 reuse，其余用 encode）" if spec.base is not None else ""))
+    if len(generators) > 1:
+        raise ValueError(f"{spec.tag} 的轨迹来自 {len(generators)} 版不同的 tabletop.py（SHA "
+                         f"{sorted(str(g)[:12] for g in generators)}），新旧物理不能混在一个数据集里")
     reused = {}
     if spec.base is not None:
         # DATA8K：前 base_count 条都来自同一份源（同一个 report）
@@ -696,7 +714,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                   **({"variant": spec.variant} if spec.variant else {}),
                   splits=dict(train=spec.train, validation=spec.validation, test=spec.test),
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
-                  evidence_roles=sorted(roles), **batch_record, **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
+                  evidence_roles=sorted(roles), **batch_record,
+                  **({"tabletop_generator_sha256": next(iter(generators))} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),
                   max_relative_rounding_error=max(r["relative_rounding_error"] for r in records))

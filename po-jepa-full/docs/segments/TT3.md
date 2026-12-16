@@ -44,3 +44,19 @@ Jerry 2026-12-16 01:14 UTC 卡上定：帧率和推杆“两样都改”。改�
 - `tests/test_tt3_tabletop_physics_exam.py`：时间基、推杆常数和不抖、重物加速慢和摩擦过大推不动、推杆冲量上限、积分状态布局和逐位解码、续算逐位、换动作、坏调用、读卷目标和掩码、掉桌和配对掩码（含 ood_count 多出的物体）、起点重建只换平面状态。
 - 改了的旧测试：`test_tabletop.py` 的时间常数、时刻、动量平衡（× PERIOD）、推杆位移、恢复系数（容差和表项）；`test_tt2_tabletop_register.py` 的“续算没接”改成只核 policy 和 steps_per_tick。
 - 故意改坏 15 处全抓到（第一轮漏 1 处：配对掩码的 m 偏一位，补了 ood_count 的用例）。
+
+## 5. Codex 审核（TT3-fix1，2026-12-16）
+
+Codex 审 TT2 + TT3（61b6704）：需修改，P1 2、P2 3、P3 2，都核实属实并改了（它的环境没装 MuJoCo，测试没跑，结论靠读代码和内存探针）。
+
+| # | 问题 | 改法 |
+|---|---|---|
+| P1-1 | 编码 manifest 的帧时刻、两帧编码的前一帧偏移、缓存读出的窗口时刻和动作段都写死 0.25 s，沙盒的 4 s 轨迹被记成 8 s | `systems.control_period(system)`（tabletop 0.125 s，其余 0.25 s）；`encode_v7` 写帧时刻、`variants.tubelet_record / check_tubelet_record(…, period)`、`runtime/cache` 的帧时刻核对、`_window_controls`、窗口时刻都按它换算。秒 ÷ 周期后内部周期仍等于 tick 编号，模型看到的控制和时长不变（测试核两种周期给出同一个控制表示）；其余场景的记录逐字节不变 |
+| P1-2 | 同一输出目录里旧版生成器编的轨迹会被跳过、汇总照样通过，新旧物理会混进一个数据集 | tabletop：encode 遇到已完成的轨迹先比 `tabletop.py` 的 SHA，不同就报错退出；finalize 要求所有轨迹同一版 `tabletop.py`，报告记 `tabletop_generator_sha256` |
+| P2-3 | 新测试无条件设 `MUJOCO_GL=egl`，Windows 上 MuJoCo 不支持 | 只在无 DISPLAY 的 Linux 上默认 EGL（同 `test_tabletop.py`）；`equal_nan` 只对 tabletop 放开 |
+| P2-4 | 接上续算后，规划和动作探针没拒绝 tabletop，会把积分状态的前两列（时间、推杆 x）当状态摘要 | `plan_v7`、`probe_actions` 在建模型、读特征之前拒绝 tabletop |
+| P2-5 | `initial_state` 沉降出错时重力不恢复，缓存的 Scene 留着竖直重力 | `try/finally` 恢复 |
+| P3-6 | `tabletop~fps=4`、`gain=1` 这类显式写默认值能解析 | `variants.parse` 按名字只收 family、tubelet |
+| P3-7 | TT2.md 的 ood_count 配对、systems 里的步长说明、DATASET.md 开头的“4 fps”过时 | 改正 |
+
+Codex 另提、记下不改的：推杆力上限是每轴 2 N，合力最大 2√2 N；kv·DT/m < 1 只对没有接触的单轴情形充分，有接触时不抖没有证明（测试只核了空推杆）；`with_planar` 之后 `_check_sane` 通过不等于穿插已消除，考卷要记录重建是否有效；z ≤ 0 的掉桌判据下，越过桌边但中心还在桌面以上的物体还没被掩掉；两物体相碰恢复系数容差 3% → 5% 是放宽验收，不是精度没变。

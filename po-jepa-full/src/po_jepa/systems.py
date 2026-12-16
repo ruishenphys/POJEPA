@@ -156,6 +156,16 @@ POLICY_HORIZON = 1.      # 秒：goal 策略按“1 秒内走到目标”给速�
 POLICY_EXPLORE = .1      # goal 策略的探索噪声标准差（动作单位，随机流 9）
 
 
+def control_period(system) -> float:
+    """TT3-fix1（Codex TT3 #1）：一个控制 tick 的秒数。tabletop 是 tabletop.PERIOD = 0.125 s（TT3：8 帧/秒），其余场景都是
+    PERIOD = 0.25 s。编码 manifest 的帧时刻、两帧编码的前一帧偏移、缓存读出的窗口时刻和动作段都按它换算成秒；
+    换回内部周期（秒 ÷ 周期）后与 tick 编号相同，所以模型看到的控制和时长不受它影响。"""
+    if system == variants.TABLETOP:
+        from . import tabletop
+        return tabletop.PERIOD
+    return PERIOD
+
+
 def commanded_controls(trajectory_id: int):
     """模型看到的（下达的）动作。switch_offset = 0 时见 _commanded_ticks（TrajectoryControls 或 LongControls）；
     S24b switch_offset > 0 时是同一组段、边界往后挪 switch_offset 个 tick 的 SubtickControls。
@@ -1134,9 +1144,9 @@ class TabletopSystem(NewSystem):
         return states[1:], frames[1:]
 
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=None):
-        """隐藏状态 [33, 56]（tick 0…32），不渲染。步长固定为 tabletop.DT（每 tick 125 步），steps_per_tick 不适用。"""
+        """隐藏状态 [33, 56]（tick 0…32），不渲染。步长固定为 tabletop.DT（TT3：1.25 ms，每 tick 100 步），steps_per_tick 不适用。"""
         if steps_per_tick is not None:
-            raise ValueError("tabletop 的步长固定（tabletop.DT = 2 ms，每 tick 125 步）：steps_per_tick 不适用")
+            raise ValueError("tabletop 的步长固定（tabletop.DT = 1.25 ms，每 tick 100 步）：steps_per_tick 不适用")
         tabletop, env, u = self._env_and_actions(trajectory_id)
         return tabletop.padded_hidden(tabletop.trajectory(env, u)[2])[1:]
 
