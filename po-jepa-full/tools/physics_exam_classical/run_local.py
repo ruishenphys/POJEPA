@@ -36,6 +36,7 @@ ap.add_argument("--work", required=True); ap.add_argument("--repo", required=Tru
 ap.add_argument("--ext", required=True); ap.add_argument("--weights", required=True)
 ap.add_argument("--device", default="cuda"); ap.add_argument("--chunk", type=int, default=8); ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--enc", default="vjepa21", choices=("vjepa21", "vjepa2", "dinov2s"))   # 正式编码器 V-JEPA 2.1（12-16）
+ap.add_argument("--fit-tokens", type=int, default=8)   # 拟合时每段的 token 数：只影响内存和浮点求和顺序；V-JEPA 2.1 特征 1408 维，8 段比 16 段少一半峰值
 ap.add_argument("--lib-cap", type=int, default=400)   # E6：拟合库最多翻到这么大（磁盘：V-JEPA 2 每条拟合库轨迹约 24 MB，加同样大小的行缓存）
 a = ap.parse_args()
 for k in ("work", "repo", "ext", "weights"):          # 子进程的工作目录是本脚本目录，相对路径要先解析成绝对路径
@@ -124,7 +125,7 @@ def library(sc, ntest):
     if not done or max(done) < 100:
         n = 100
         run(sc, "encode", "--split", "lib", "--n", str(n), *C)
-        run(sc, "fit", "--sizes", "25,50,100")             # 旧 λ 网格的探针在 fit 里按 lambda_grid 标记判旧、重拟合
+        run(sc, "fit", "--sizes", "25,50,100", "--tokens", str(a.fit_tokens))             # 旧 λ 网格的探针在 fit 里按 lambda_grid 标记判旧、重拟合
         run(sc, "v5lib", "--sizes", "25,50,100", "--ntest", str(ntest))
     else:
         n = max(done)
@@ -132,7 +133,7 @@ def library(sc, ntest):
     while not rep_json(sc, "v5_lib.json")["saturated"] and 2*n <= a.lib_cap:
         n *= 2
         run(sc, "encode", "--split", "lib", "--n", str(n), *C)
-        run(sc, "fit", "--sizes", str(n))
+        run(sc, "fit", "--sizes", str(n), "--tokens", str(a.fit_tokens))
         drop_row_caches(sc, keep=str(n))
         run(sc, "v5lib", "--sizes", str(n), "--ntest", str(ntest))
     v5 = rep_json(sc, "v5_lib.json")
@@ -162,7 +163,7 @@ def reader(sc, n, ntest):
     main = f"linear{n}"
     choice = dict(version=3, lambda_grid=GRID, n=n, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
     if not choice["v8_clean"]:
-        run(sc, "fitnz", "--n", str(n), "--from-v8", str(Path(a.work) / sc / a.enc / "report" / f"v8_{main}.json"))
+        run(sc, "fitnz", "--n", str(n), "--tokens", str(a.fit_tokens), "--from-v8", str(Path(a.work) / sc / a.enc / "report" / f"v8_{main}.json"))
         main = f"linear{n}nz"
         run(sc, "v8", "--probe", main, "--ntest", str(ntest))
         choice.update(noisy=main, v8_noisy=rep_json(sc, f"v8_{main}.json")["pass"])
@@ -199,7 +200,7 @@ for sc in a.scenes.split(","):
     for app in ("blue", "checker"):
         run(sc, "--app", app, "encode", "--split", "lib", "--n", "50", *C)
         run(sc, "--app", app, "encode", "--split", "test", "--n", "50", *C)
-    run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300")
+    run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300", "--tokens", str(a.fit_tokens))
     main = reader(sc, 400, 50)                                   # E5：完整集同样走 V8 → 加噪选 λ 的分支（Codex PEXAM2-2 #1）
     answers(sc, f"answers/{main}_from_{main}_n50.npz", "--probe", main, "--ntest", "50", "--also",
             "knn400,coarse8_linear400,knnc8_400,linear400lo,linear400hi,coarse8_linear400lo,coarse8_linear400hi", *C)
