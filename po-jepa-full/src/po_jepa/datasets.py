@@ -20,7 +20,8 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
            "tabletop",      # TT2：MuJoCo 桌面沙盒，物理与渲染在 po_jepa.tabletop（序号 12 = tabletop.SYSTEM_INDEX）
            # DSET1（物理学习数据集 P1，规格书 v1.0 §3.8）：规律审计系统按 physlaw.core.ORDER 的顺序追加，序号 13 起；
            # 后续阶段只能按 ORDER 接着往后追加（测试核 SYSTEMS[13:] 是 ORDER 的前缀）
-           "oscillator_net", "forced_bodies")
+           "oscillator_net", "forced_bodies",
+           "unequal_collisions")     # DSET2（P2）：M3 不等质量碰撞（含 M3b），physlaw.collisions，序号 15
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
 # DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
 # 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样
@@ -206,9 +207,7 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
     if spec.system in LAW_SYSTEMS:
         # DSET1：规律审计系统的登记起点取 t₀ ∈ {8, 12, 16, 20, 24}（≥ K = 8，规格书 §3.8），每条 2 个、按编号轮换（同上）
         from .physlaw import time_index
-        starts = time_index.EXAM_STARTS
-        i = trajectory_id-spec.split_range("test").start
-        ticks = tuple(sorted((starts[i % 5], starts[(i+2) % 5])))
+        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start)
         for t0 in ticks:
             time_index.TimeIndex("pair").assert_exam_start(t0)
         return ticks

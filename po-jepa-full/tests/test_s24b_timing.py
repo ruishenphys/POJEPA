@@ -82,7 +82,7 @@ def test_coverage_lists_time_knobs_for_every_scene():
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
     for name in ("fps", "jitter", "exposure", "switch_offset"):
         assert cov[name] == tuple(s for s in datasets.SYSTEMS if s != "tabletop" and s not in datasets.LAW_SYSTEMS)  # TT2：tabletop 只接 family、tubelet；DSET1：规律审计系统只接 LAW_KNOBS
-        assert f"| 时间 | `{name}` | " + " | ".join(["✓"]*12) + " | — | — | — | 12 |" in text   # DSET1：后两列是规律审计系统
+        assert f"| 时间 | `{name}` | " + " | ".join(["✓"]*12) + " | — | — | — | — | 12 |" in text   # DSET1、DSET2：后三列是规律审计系统
 
 
 # —— 帧时刻 ——

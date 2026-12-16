@@ -125,7 +125,7 @@ class LawExamAdapter:
         """Redraw states with a trajectory's appearance (reference answer = frames -> encoder -> reader). appearance: a Setup
         (its geometry and colours are used) — law systems draw links from the geometry, so the setup is required."""
         if view != "main":
-            raise ValueError("only the main view exists for M1/M2 (privileged views are ablations, spec §3.4)")
+            raise ValueError("only the main view exists for the implemented law systems (privileged views are ablations, spec §3.4)")
         if not isinstance(appearance, core.Setup):
             raise TypeError("pass the trajectory's Setup as appearance")
         return self.model.draw(states, appearance, resolution)

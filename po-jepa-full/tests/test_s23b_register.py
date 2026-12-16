@@ -47,7 +47,8 @@ def test_appended_after_push_with_s23a_stream_indices(use):
     assert datasets.SYSTEMS == ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape",
                                 "gray_scott", "push", "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain",
                                 "tabletop",      # TT2 在 spring_chain 后面追加了 MuJoCo 桌面沙盒（序号 12）
-                                "oscillator_net", "forced_bodies")      # DSET1：规律审计系统 M1、M2（序号 13、14）
+                                "oscillator_net", "forced_bodies",      # DSET1：规律审计系统 M1、M2（序号 13、14）
+                                "unequal_collisions")                  # DSET2：M3（序号 15）
     assert variants.SECOND_ORDER == NAMES
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
     for name in NAMES:

@@ -1,0 +1,3040 @@
+{
+ "system": "unequal_collisions",
+ "f_px": 2.3,
+ "n_train": 1600,
+ "spec": "v1.0",
+ "version": "dset1-p1-provisional",
+ "ids": "train",
+ "id_range": [
+  0,
+  1600
+ ],
+ "earliest_window": {
+  "prehistory_speed_median": 4.9752672097699175,
+  "later_speed_median": 4.983929997188677,
+  "ks_distance": 0.05484374999999997,
+  "n_first": 1600,
+  "n_later": 12800
+ },
+ "I0": {
+  "analytic": {
+   "head_on": {
+    "max_error_px": 2.842170943040401e-14,
+    "n": 5,
+    "line": 1e-06,
+    "pass": true
+   },
+   "oblique_friction": {
+    "max_error": 2.842170943040401e-14,
+    "n": 4,
+    "line": 1e-06,
+    "pass": true
+   },
+   "tilt_flight": {
+    "max_error_px": 1.9895196601282805e-13,
+    "n": 24,
+    "line": 1e-06,
+    "pass": true
+   },
+   "wall_reflections": {
+    "max_error_px": 2.8421709430404007e-13,
+    "n": 24,
+    "line": 1e-06,
+    "pass": true
+   },
+   "pass": true
+  },
+  "reference_integrator": {
+   "max_state_difference_px": 1.9462333966657752e-09,
+   "max_spin_difference": 1.2679635119638988e-11,
+   "line": 1e-06,
+   "pass": true,
+   "n": 48,
+   "note": "production (closed-form event times) against the fixed-step reference with bisection at 256 sub-steps: positions, velocities [px, px/tick], angles, spins"
+  },
+  "halving": {
+   "pass": true,
+   "not_applicable": true,
+   "max_position_change_px": 1.876287569757551e-09,
+   "line": 0.05,
+   "note": "the production integrator has no step size; the number is the reference integrator's own 64 -> 256 sub-step change"
+  },
+  "events": {
+   "nondegenerate": 117,
+   "detected": 117,
+   "rate": 1.0,
+   "worst_time_error": 2.638138596466888e-10,
+   "count_difference": 0,
+   "degenerate_share": 0.0,
+   "pass": true,
+   "kinds": [
+    "collision",
+    "wall"
+   ]
+  },
+  "budget": {
+   "max_residual": 2.400670380535665e-15,
+   "line": 1e-06,
+   "pass": true
+  },
+  "conservation": {
+   "collisions": 70,
+   "momentum_change_max": 2.8008497591780717e-16,
+   "angular_momentum_change_max": 1.4838951814684698e-16,
+   "energy_bookkeeping_max": 1.0640285529063873e-15,
+   "energy_drift_max": 7.523364616322811e-16,
+   "line": 1e-08,
+   "n": 48,
+   "pass": true,
+   "note": "per collision: |dP| / sqrt(2 E_scale M), |dL| / (that * 128 px) with L = orbital + spin; |dE + dD| / E_scale; energy drift on the elastic frictionless twin with u = 0"
+  },
+  "distributions": {
+   "radius_uniform": {
+    "ks": 0.002699086091391356,
+    "dkw_halfwidth": 0.004294694083467375,
+    "upper": 0.0069937801748587314,
+    "delta": 0.01,
+    "pass": true,
+    "n": 100000
+   },
+   "impact_parameter_uniform": {
+    "ks": 0.0037662242675416957,
+    "dkw_halfwidth": 0.004294694083467375,
+    "upper": 0.008060918351009071,
+    "delta": 0.01,
+    "pass": true,
+    "n": 100000
+   },
+   "contact_time_uniform_in_window": {
+    "ks": 0.0028772004160354525,
+    "dkw_halfwidth": 0.004294694083467375,
+    "upper": 0.007171894499502828,
+    "delta": 0.01,
+    "pass": true,
+    "n": 100000
+   },
+   "pass": true
+  },
+  "pass": true
+ },
+ "I1a": {
+  "reading": "collision_fit",
+  "full": {
+   "coords": {
+    "log_r1": {
+     "model": "gbt",
+     "r2": 0.9451644341987441,
+     "ci": [
+      0.9309565382043458,
+      0.9579278678923858
+     ],
+     "n": 1600,
+     "status": "pass",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.9690371921215872,
+       "ci": [
+        0.952078102667004,
+        0.9859561505703953
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.8954108271477174,
+       "ci": [
+        0.8615472835084824,
+        0.9241148697022986
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.9737459015655267,
+       "ci": [
+        0.9536521352901949,
+        0.9887618629796928
+       ],
+       "status": "pass"
+      }
+     }
+    },
+    "log_r2": {
+     "model": "gbt",
+     "r2": 0.7374546044769817,
+     "ci": [
+      0.6689644095210355,
+      0.7831904255995975
+     ],
+     "n": 362,
+     "status": "pass",
+     "by_scene": {
+      "unequal_collisions/three_disc": {
+       "n": 362,
+       "r2": 0.7374546044769817,
+       "ci": [
+        0.6689644095210355,
+        0.7831904255995975
+       ],
+       "status": "pass"
+      }
+     }
+    },
+    "log_r3": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "log_r4": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "e": {
+     "model": "gbt",
+     "r2": 0.8989836140656426,
+     "ci": [
+      0.8795105798819675,
+      0.9186704864491265
+     ],
+     "n": 1600,
+     "status": "pass",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.9453471104650581,
+       "ci": [
+        0.9097468633119556,
+        0.9738337260104032
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.7796094947334794,
+       "ci": [
+        0.7324751437690159,
+        0.8201514614720937
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.9683709547488636,
+       "ci": [
+        0.9472847820456659,
+        0.9827937657059711
+       ],
+       "status": "pass"
+      }
+     }
+    },
+    "mu_t": {
+     "model": "gbt",
+     "r2": 0.6385348581656166,
+     "ci": [
+      0.5768581734360372,
+      0.6870139035689362
+     ],
+     "n": 534,
+     "status": "boundary",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.6385348581656166,
+       "ci": [
+        0.5768581734360372,
+        0.6870139035689362
+       ],
+       "status": "boundary"
+      }
+     }
+    }
+   },
+   "joint": null
+  },
+  "obs": {
+   "coords": {
+    "log_r1": {
+     "model": "gbt",
+     "r2": 0.7889642490911963,
+     "ci": [
+      0.7696735962209381,
+      0.8071869534612182
+     ],
+     "n": 1600,
+     "status": "pass",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.7986727723336098,
+       "ci": [
+        0.7636669959525495,
+        0.8274464387655386
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.7736380979342026,
+       "ci": [
+        0.7310010222488097,
+        0.8075045718501022
+       ],
+       "status": "pass"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.7951247563359156,
+       "ci": [
+        0.7549993971348374,
+        0.8279054014933447
+       ],
+       "status": "pass"
+      }
+     },
+     "combo": {
+      "n": 257,
+      "r2": -0.949870964802521,
+      "ci": [
+       -1.4744477210786875,
+       -0.5411011024407759
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 56,
+        "r2": -1.215155470323007,
+        "ci": [
+         -2.3310928464302236,
+         -0.5573181385247158
+        ],
+        "status": "fail"
+       },
+       "unequal_collisions/three_disc": {
+        "n": 103,
+        "r2": -0.8089223195353621,
+        "ci": [
+         -1.5574148495127083,
+         -0.28465545772588496
+        ],
+        "status": "fail"
+       },
+       "unequal_collisions/two_disc": {
+        "n": 98,
+        "r2": -0.9837812800512624,
+        "ci": [
+         -2.011457012492305,
+         -0.32559616239901623
+        ],
+        "status": "fail"
+       }
+      }
+     },
+     "extrap": {
+      "n": 120,
+      "r2": 0.7624853933470168,
+      "ci": [
+       0.7251064402930008,
+       0.7860832019742172
+      ],
+      "status": "pass",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 45,
+        "r2": 0.7676914542035772,
+        "ci": [
+         0.703028962275057,
+         0.8041398736272729
+        ],
+        "status": "pass"
+       },
+       "unequal_collisions/three_disc": {
+        "n": 34,
+        "r2": 0.7627053148127294,
+        "ci": [
+         0.6846556872191762,
+         0.7951293851031576
+        ],
+        "status": "pass"
+       },
+       "unequal_collisions/two_disc": {
+        "n": 41,
+        "r2": 0.7456997576263165,
+        "ci": [
+         0.6545478771008149,
+         0.8018667380255355
+        ],
+        "status": "pass"
+       }
+      }
+     }
+    },
+    "log_r2": {
+     "model": "gbt",
+     "r2": 0.2768281171702889,
+     "ci": [
+      0.17431178241597348,
+      0.3756274784621612
+     ],
+     "n": 362,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/three_disc": {
+       "n": 362,
+       "r2": 0.2768281171702889,
+       "ci": [
+        0.17431178241597348,
+        0.3756274784621612
+       ],
+       "status": "fail"
+      }
+     },
+     "combo": {
+      "n": 0,
+      "r2": null
+     },
+     "extrap": {
+      "n": 27,
+      "r2": 0.08801948816496574,
+      "ci": [
+       -0.6295411954209372,
+       0.28125953815757126
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/three_disc": {
+        "n": 27,
+        "r2": null,
+        "status": "pending"
+       }
+      }
+     }
+    },
+    "log_r3": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "log_r4": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "e": {
+     "model": "gbt",
+     "r2": 0.4393164172806885,
+     "ci": [
+      0.3940458990377241,
+      0.4808920264506212
+     ],
+     "n": 1600,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.4714130208022682,
+       "ci": [
+        0.39460939597351896,
+        0.5463395602875026
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.37144702221864645,
+       "ci": [
+        0.30209337890911386,
+        0.4259094736774085
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.47273262752090595,
+       "ci": [
+        0.4005705028841975,
+        0.539693875022192
+       ],
+       "status": "fail"
+      }
+     },
+     "combo": {
+      "n": 300,
+      "r2": -0.9421915648230996,
+      "ci": [
+       -1.5529095121483871,
+       -0.5024139962107733
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 99,
+        "r2": 0.40333614238417026,
+        "ci": [
+         0.2219741451830167,
+         0.5214702612782044
+        ],
+        "status": "fail"
+       },
+       "unequal_collisions/three_disc": {
+        "n": 103,
+        "r2": -34.58617589521352,
+        "ci": [
+         -43.52750336671235,
+         -28.68652287237341
+        ],
+        "status": "fail"
+       },
+       "unequal_collisions/two_disc": {
+        "n": 98,
+        "r2": -29.02836576338468,
+        "ci": [
+         -36.9910036932107,
+         -23.321148937434867
+        ],
+        "status": "fail"
+       }
+      }
+     },
+     "extrap": {
+      "n": 111,
+      "r2": -173.28413687003285,
+      "ci": [
+       -217.0389576691891,
+       -140.31975223112573
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 22,
+        "r2": null,
+        "status": "pending"
+       },
+       "unequal_collisions/three_disc": {
+        "n": 32,
+        "r2": -161.89598819957473,
+        "ci": [
+         -236.1204575408693,
+         -122.37228455111529
+        ],
+        "status": "fail"
+       },
+       "unequal_collisions/two_disc": {
+        "n": 57,
+        "r2": -198.93331017938507,
+        "ci": [
+         -296.66453479457465,
+         -153.81218048437216
+        ],
+        "status": "fail"
+       }
+      }
+     }
+    },
+    "mu_t": {
+     "model": "gbt",
+     "r2": 0.02782061410326986,
+     "ci": [
+      -0.06154324667897713,
+      0.1040755796644482
+     ],
+     "n": 534,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.02782061410326986,
+       "ci": [
+        -0.06154324667897713,
+        0.1040755796644482
+       ],
+       "status": "fail"
+      }
+     },
+     "combo": {
+      "n": 43,
+      "r2": -50.46791830623483,
+      "ci": [
+       -68.72690619947045,
+       -38.695565188464336
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 43,
+        "r2": -50.46791830623483,
+        "ci": [
+         -68.72690619947045,
+         -38.695565188464336
+        ],
+        "status": "fail"
+       }
+      }
+     },
+     "extrap": {
+      "n": 32,
+      "r2": -48.154206949980065,
+      "ci": [
+       -77.58163455752168,
+       -34.10646695964264
+      ],
+      "status": "fail",
+      "by_scene": {
+       "unequal_collisions/spin_friction": {
+        "n": 32,
+        "r2": -48.154206949980065,
+        "ci": [
+         -77.58163455752168,
+         -34.10646695964264
+        ],
+        "status": "fail"
+       }
+      }
+     }
+    }
+   },
+   "joint": null
+  },
+  "obs_raw_window": {
+   "coords": {
+    "log_r1": {
+     "model": "gbt",
+     "r2": 0.4589352488968178,
+     "ci": [
+      0.4304153162898575,
+      0.48939779899726166
+     ],
+     "n": 1600,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.47007007147397295,
+       "ci": [
+        0.416532209920733,
+        0.5252793576830269
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.4622078978593195,
+       "ci": [
+        0.4179677781065981,
+        0.5029338682275355
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.44311015449683056,
+       "ci": [
+        0.3826608454709889,
+        0.4922759516461341
+       ],
+       "status": "fail"
+      }
+     }
+    },
+    "log_r2": {
+     "model": "mlp",
+     "r2": -0.10059391591133227,
+     "ci": [
+      -0.2135457150629216,
+      -0.009452092332875391
+     ],
+     "n": 362,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/three_disc": {
+       "n": 362,
+       "r2": -0.10059391591133227,
+       "ci": [
+        -0.2135457150629216,
+        -0.009452092332875391
+       ],
+       "status": "fail"
+      }
+     }
+    },
+    "log_r3": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "log_r4": {
+     "model": null,
+     "r2": null,
+     "ci": null,
+     "n": 0,
+     "status": "not_applicable"
+    },
+    "e": {
+     "model": "gbt",
+     "r2": 0.1391162544187654,
+     "ci": [
+      0.10286294276100903,
+      0.17145057622115858
+     ],
+     "n": 1600,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": 0.153541116000669,
+       "ci": [
+        0.09498631994368223,
+        0.20650996961694817
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/three_disc": {
+       "n": 526,
+       "r2": 0.11069983143629536,
+       "ci": [
+        0.05438922825076817,
+        0.1584333172490591
+       ],
+       "status": "fail"
+      },
+      "unequal_collisions/two_disc": {
+       "n": 540,
+       "r2": 0.15185350547487564,
+       "ci": [
+        0.09710492337326936,
+        0.213026820540068
+       ],
+       "status": "fail"
+      }
+     }
+    },
+    "mu_t": {
+     "model": "gbt",
+     "r2": -0.13776042425528523,
+     "ci": [
+      -0.2023527464947993,
+      -0.07499318940803214
+     ],
+     "n": 534,
+     "status": "fail",
+     "by_scene": {
+      "unequal_collisions/spin_friction": {
+       "n": 534,
+       "r2": -0.13776042425528523,
+       "ci": [
+        -0.2023527464947993,
+        -0.07499318940803214
+       ],
+       "status": "fail"
+      }
+     }
+    }
+   },
+   "joint": null,
+   "note": "reported only: the generic regressors on raw positions and differences"
+  },
+  "obs_by_K": {
+   "4": {
+    "log_r1": 0.2785906206887625,
+    "log_r2": -0.16469442108089405,
+    "log_r3": null,
+    "log_r4": null,
+    "e": -0.031215086467871522,
+    "mu_t": -0.06428718995073068
+   },
+   "16": {
+    "log_r1": 0.41075636705882557,
+    "log_r2": -0.018753649957606644,
+    "log_r3": null,
+    "log_r4": null,
+    "e": 0.04317174739015206,
+    "mu_t": -0.15192998967886284
+   }
+  },
+  "fisher_obs": {
+   "condition_number_median": 11.8492482498949,
+   "condition_number_max": 1503.1877423207252,
+   "crb_over_prior_sd_median": {
+    "log_r1": 0.05843700625436093,
+    "log_r2": 0.34265957191933255,
+    "log_r3": null,
+    "log_r4": null,
+    "e": 0.19873793788040756,
+    "mu_t": 0.3279165551185134
+   },
+   "n": 20
+  },
+  "fisher_with_unknown_state": {
+   "K=8,f=2.3": {
+    "unequal_collisions/two_disc": {
+     "log_r1": {
+      "n": 138,
+      "prior_sd": 1.0578429338866884,
+      "crb_median": 0.3037531682917778,
+      "best_case_r2": 0.8604684051873495,
+      "best_case_r2_pooled": {
+       "2": 0.9172028124843554,
+       "4": 0.9533499891039086
+      }
+     },
+     "e": {
+      "n": 138,
+      "prior_sd": 0.252842891408811,
+      "crb_median": 0.21984617657466965,
+      "best_case_r2": 0.5548474536014194,
+      "best_case_r2_pooled": {
+       "2": 0.692338851183058,
+       "4": 0.804087850444893
+      }
+     }
+    },
+    "unequal_collisions/three_disc": {
+     "log_r1": {
+      "n": 137,
+      "prior_sd": 1.0798206655500997,
+      "crb_median": 0.33982968522003315,
+      "best_case_r2": 0.864020215372209,
+      "best_case_r2_pooled": {
+       "2": 0.9214926292058278,
+       "4": 0.9568571318974409
+      }
+     },
+     "log_r2": {
+      "n": 99,
+      "prior_sd": 1.0930318413632252,
+      "crb_median": 0.9220739279538394,
+      "best_case_r2": 0.5501618024436259,
+      "best_case_r2_pooled": {
+       "2": 0.6604414549999063,
+       "4": 0.7546328171505846
+      }
+     },
+     "e": {
+      "n": 137,
+      "prior_sd": 0.26253172092615545,
+      "crb_median": 0.18140508272426892,
+      "best_case_r2": 0.6548241814310409,
+      "best_case_r2_pooled": {
+       "2": 0.7754343614512696,
+       "4": 0.8638524050376782
+      }
+     }
+    },
+    "unequal_collisions/spin_friction": {
+     "log_r1": {
+      "n": 125,
+      "prior_sd": 1.1214202118221424,
+      "crb_median": 0.2753449338219987,
+      "best_case_r2": 0.9184659001480867,
+      "best_case_r2_pooled": {
+       "2": 0.9552143808751866,
+       "4": 0.9761965068539511
+      }
+     },
+     "e": {
+      "n": 125,
+      "prior_sd": 0.26156885746963315,
+      "crb_median": 0.15201087932937615,
+      "best_case_r2": 0.6991677802100872,
+      "best_case_r2_pooled": {
+       "2": 0.8068475303203195,
+       "4": 0.8836660359085926
+      }
+     },
+     "mu_t": {
+      "n": 125,
+      "prior_sd": 0.08363956730398736,
+      "crb_median": 0.06348004232455344,
+      "best_case_r2": 0.6799770141618395,
+      "best_case_r2_pooled": {
+       "2": 0.773440377441108,
+       "4": 0.8544705439071197
+      }
+     }
+    }
+   },
+   "K=16,f=2.3": {
+    "unequal_collisions/two_disc": {
+     "log_r1": {
+      "n": 138,
+      "prior_sd": 1.0578429338866884,
+      "crb_median": 0.14315562286529954,
+      "best_case_r2": 0.953110578518505,
+      "best_case_r2_pooled": {
+       "2": 0.9727105431555924,
+       "4": 0.9847672953287099
+      }
+     },
+     "e": {
+      "n": 138,
+      "prior_sd": 0.252842891408811,
+      "crb_median": 0.09065718600779116,
+      "best_case_r2": 0.8155693177834332,
+      "best_case_r2_pooled": {
+       "2": 0.887985351758629,
+       "4": 0.9360291391758871
+      }
+     }
+    },
+    "unequal_collisions/three_disc": {
+     "log_r1": {
+      "n": 137,
+      "prior_sd": 1.0798206655500997,
+      "crb_median": 0.1413615841204499,
+      "best_case_r2": 0.9680033662541875,
+      "best_case_r2_pooled": {
+       "2": 0.9832720025788187,
+       "4": 0.991428759582769
+      }
+     },
+     "log_r2": {
+      "n": 100,
+      "prior_sd": 1.0930675975654207,
+      "crb_median": 0.44604156185443,
+      "best_case_r2": 0.72456268850695,
+      "best_case_r2_pooled": {
+       "2": 0.7956664792496755,
+       "4": 0.8516846401253302
+      }
+     },
+     "e": {
+      "n": 137,
+      "prior_sd": 0.26253172092615545,
+      "crb_median": 0.07670406669749459,
+      "best_case_r2": 0.8764192683066201,
+      "best_case_r2_pooled": {
+       "2": 0.9281868544145183,
+       "4": 0.9600903196102395
+      }
+     }
+    },
+    "unequal_collisions/spin_friction": {
+     "log_r1": {
+      "n": 125,
+      "prior_sd": 1.1214202118221424,
+      "crb_median": 0.10727675796489046,
+      "best_case_r2": 0.9772546664111577,
+      "best_case_r2_pooled": {
+       "2": 0.988197851899191,
+       "4": 0.9939806331187644
+      }
+     },
+     "e": {
+      "n": 125,
+      "prior_sd": 0.26156885746963315,
+      "crb_median": 0.07149266795830975,
+      "best_case_r2": 0.8829168356046138,
+      "best_case_r2_pooled": {
+       "2": 0.9323171332806217,
+       "4": 0.9627614726271929
+      }
+     },
+     "mu_t": {
+      "n": 125,
+      "prior_sd": 0.08363956730398736,
+      "crb_median": 0.028020763887638037,
+      "best_case_r2": 0.8676912318125499,
+      "best_case_r2_pooled": {
+       "2": 0.9206256976650964,
+       "4": 0.9553352060932425
+      }
+     }
+    }
+   },
+   "K=8,f=1.0": {
+    "unequal_collisions/two_disc": {
+     "log_r1": {
+      "n": 138,
+      "prior_sd": 1.0578429338866884,
+      "crb_median": 0.13206659490946093,
+      "best_case_r2": 0.963453977050121,
+      "best_case_r2_pooled": {
+       "2": 0.9805478971020337,
+       "4": 0.9899184449897492
+      }
+     },
+     "e": {
+      "n": 138,
+      "prior_sd": 0.252842891408811,
+      "crb_median": 0.09558529416289976,
+      "best_case_r2": 0.8400979720293684,
+      "best_case_r2_pooled": {
+       "2": 0.90765683390635,
+       "4": 0.9494290668233967
+      }
+     }
+    },
+    "unequal_collisions/three_disc": {
+     "log_r1": {
+      "n": 137,
+      "prior_sd": 1.0798206655500997,
+      "crb_median": 0.14775203705217588,
+      "best_case_r2": 0.9664890373792214,
+      "best_case_r2_pooled": {
+       "2": 0.9824571163853449,
+       "4": 0.9910031670769693
+      }
+     },
+     "log_r2": {
+      "n": 99,
+      "prior_sd": 1.0930318413632252,
+      "crb_median": 0.40090170780601453,
+      "best_case_r2": 0.7867164928826784,
+      "best_case_r2_pooled": {
+       "2": 0.8512361502276827,
+       "4": 0.8971269379120071
+      }
+     },
+     "e": {
+      "n": 137,
+      "prior_sd": 0.26253172092615545,
+      "crb_median": 0.07887177509750826,
+      "best_case_r2": 0.8906329624109177,
+      "best_case_r2_pooled": {
+       "2": 0.9387298195452822,
+       "4": 0.9670953662130658
+      }
+     }
+    },
+    "unequal_collisions/spin_friction": {
+     "log_r1": {
+      "n": 125,
+      "prior_sd": 1.1214202118221424,
+      "crb_median": 0.11971518861826132,
+      "best_case_r2": 0.981684705853339,
+      "best_case_r2_pooled": {
+       "2": 0.9905642047411103,
+       "4": 0.9952029475792518
+      }
+     },
+     "e": {
+      "n": 125,
+      "prior_sd": 0.26156885746963315,
+      "crb_median": 0.06609168666508738,
+      "best_case_r2": 0.9066116659778697,
+      "best_case_r2_pooled": {
+       "2": 0.9475356233120932,
+       "4": 0.9716402488518814
+      }
+     },
+     "mu_t": {
+      "n": 125,
+      "prior_sd": 0.08363956730398736,
+      "crb_median": 0.02760001840197916,
+      "best_case_r2": 0.8812838092454585,
+      "best_case_r2_pooled": {
+       "2": 0.9319635239546413,
+       "4": 0.9631353307581489
+      }
+     }
+    }
+   }
+  },
+  "distinct_terms_passing_obs": {
+   "inertia": [
+    "log_r1"
+   ]
+  },
+  "pass": false
+ },
+ "I1b": {
+  "log_r1": {
+   "ends": {
+    "median": 13.445342446493644,
+    "share_below_f": 0.03278688524590164,
+    "n": 61,
+    "line": 5.06,
+    "pass": true,
+    "values": [
+     0.25,
+     4.0
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 2.7053825260932958,
+    "share_below_f": 0.4,
+    "values": [
+     0.757858283255199,
+     1.3195079107728942
+    ]
+   },
+   "pass": true
+  },
+  "log_r2": {
+   "ends": {
+    "median": 4.022266284639046,
+    "share_below_f": 0.2978723404255319,
+    "n": 47,
+    "line": 5.06,
+    "pass": false,
+    "values": [
+     0.25,
+     4.0
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 0.8404482990026595,
+    "share_below_f": 0.7446808510638298,
+    "values": [
+     0.757858283255199,
+     1.3195079107728942
+    ]
+   },
+   "pass": false
+  },
+  "e": {
+   "ends": {
+    "median": 5.000503106074647,
+    "share_below_f": 0.14754098360655737,
+    "n": 61,
+    "line": 5.06,
+    "pass": false,
+    "values": [
+     0.0,
+     0.8
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 1.0842163569251042,
+    "share_below_f": 0.7666666666666667,
+    "values": [
+     0.32000000000000006,
+     0.48
+    ]
+   },
+   "pass": false
+  },
+  "mu_t": {
+   "ends": {
+    "median": 0.8910192576505278,
+    "share_below_f": 0.7419354838709677,
+    "n": 62,
+    "line": 5.06,
+    "pass": false,
+    "values": [
+     0.0,
+     0.25
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 0.008975108002993438,
+    "share_below_f": 1.0,
+    "values": [
+     0.1,
+     0.15
+    ]
+   },
+   "pass": false
+  },
+  "pass": false
+ },
+ "I2": {
+  "registered": {
+   "context_event_share": 0.5,
+   "prediction_event_share": 0.540625,
+   "window_with_event_share": 1.0,
+   "rate_by_quintile": {
+    "log_r1": {
+     "context_rate_by_quintile": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "max_minus_min_pp": 0.0
+    },
+    "log_r2": {
+     "context_rate_by_quintile": [
+      0.5023696682464455,
+      0.5,
+      0.4976303317535545,
+      0.5,
+      0.5
+     ],
+     "max_minus_min_pp": 0.47393364928909887
+    },
+    "e": {
+     "context_rate_by_quintile": [
+      0.5,
+      0.5,
+      0.5,
+      0.49375,
+      0.50625
+     ],
+     "max_minus_min_pp": 1.2499999999999956
+    },
+    "mu_t": {
+     "context_rate_by_quintile": [
+      0.514018691588785,
+      0.48598130841121495,
+      0.5023474178403756,
+      0.5,
+      0.49765258215962443
+     ],
+     "max_minus_min_pp": 2.803738317757004
+    }
+   },
+   "max_spread_pp": 2.803738317757004
+  },
+  "all_starts": {
+   "context_event_share": 0.39725,
+   "prediction_event_share": 0.428375,
+   "window_with_event_share": 0.7815,
+   "rate_by_quintile": {
+    "log_r1": {
+     "context_rate_by_quintile": [
+      0.3975,
+      0.393125,
+      0.400625,
+      0.391875,
+      0.403125
+     ],
+     "max_minus_min_pp": 1.1250000000000038
+    },
+    "log_r2": {
+     "context_rate_by_quintile": [
+      0.40874524714828897,
+      0.4448669201520912,
+      0.42015209125475284,
+      0.4144486692015209,
+      0.43155893536121676
+     ],
+     "max_minus_min_pp": 3.612167300380226
+    },
+    "e": {
+     "context_rate_by_quintile": [
+      0.394375,
+      0.398125,
+      0.393125,
+      0.415625,
+      0.385
+     ],
+     "max_minus_min_pp": 3.0625000000000013
+    },
+    "mu_t": {
+     "context_rate_by_quintile": [
+      0.37265917602996257,
+      0.3970037453183521,
+      0.3857677902621723,
+      0.3838951310861423,
+      0.3895131086142322
+     ],
+     "max_minus_min_pp": 2.4344569288389515
+    }
+   },
+   "max_spread_pp": 3.612167300380226
+  },
+  "share_line": 0.7,
+  "share_met": false,
+  "spread_line_pp": 10.0,
+  "spread_ok": true,
+  "pass": false,
+  "scope": "event-conditioned subset",
+  "event_parameters": {
+   "log_r1": "ln(m1 / m0) (collision events only)",
+   "log_r2": "ln(m2 / m0) (n >= 3)",
+   "log_r3": "ln(m3 / m0) (many_disc)",
+   "log_r4": "ln(m4 / m0) (many_disc, n = 5)",
+   "e": "normal restitution e = 1 - loss (collision events only)",
+   "mu_t": "tangential Coulomb friction (spin_friction only)"
+  }
+ },
+ "I3": {
+  "hidden_dof": [],
+  "overlap_frame_share": 0.0,
+  "line": 0.05,
+  "pass": true,
+  "note": "no state degree of freedom is hidden (positions drawn, velocities from two frames, colours distinct); overlapping discs are the only identity ambiguity"
+ },
+ "I4": {
+  "T": 8,
+  "median": 7.622710411648491,
+  "share_below_f": 0.07833333333333334,
+  "n": 600,
+  "line": 6.8999999999999995,
+  "pass": true,
+  "note": "donor = actions of id + 5 (the datasets.donor_id spacing); RMS over bodies of the position difference at t0 + T (spec §4.6, scripts/derived_scales.py)"
+ },
+ "I6": {
+  "I6a": {
+   "check": "I6a",
+   "gate": 0.05,
+   "results": {
+    "log_r1": {
+     "r2": -0.07924538087240962,
+     "upper": -0.014696445290687428,
+     "n": 1600
+    },
+    "log_r2": {
+     "r2": -0.0065257932952744735,
+     "upper": 0.007631760485258487,
+     "n": 526
+    },
+    "e": {
+     "r2": -0.2941925024201286,
+     "upper": -0.014068166941641194,
+     "n": 1600
+    },
+    "mu_t": {
+     "r2": -0.013270086299278505,
+     "upper": -0.0019537576827585563,
+     "n": 534
+    }
+   },
+   "pass": true
+  },
+  "I6b": {
+   "check": "I6b",
+   "gate": 0.05,
+   "gbt": {
+    "log_r1": {
+     "r2": -0.17983448646809408,
+     "upper": -0.14407569246903226,
+     "n": 1600
+    },
+    "log_r2": {
+     "r2": -0.18686795856753058,
+     "upper": -0.11210117818129835,
+     "n": 526
+    },
+    "e": {
+     "r2": -0.22730116476733087,
+     "upper": -0.19249766373173527,
+     "n": 1600
+    },
+    "mu_t": {
+     "r2": -0.1076606990610538,
+     "upper": -0.07290510269300329,
+     "n": 534
+    }
+   },
+   "cnn": {
+    "log_r1": {
+     "r2": -0.08379228231100666,
+     "upper": -0.06323657394924141,
+     "n": 1600
+    },
+    "log_r2": {
+     "r2": -0.08092334103001542,
+     "upper": -0.05017515487879194,
+     "n": 526
+    },
+    "e": {
+     "r2": -0.08714530720018221,
+     "upper": -0.06838074652816513,
+     "n": 1600
+    },
+    "mu_t": {
+     "r2": -0.030318246747665034,
+     "upper": -0.0034238091922409375,
+     "n": 534
+    }
+   },
+   "pass": true
+  },
+  "I6c": {
+   "check": "I6c",
+   "gate": null,
+   "results": {
+    "frame0": {
+     "log_r1": {
+      "r2": -0.07924538087240962,
+      "upper": -0.014696445290687428,
+      "n": 1600
+     },
+     "log_r2": {
+      "r2": -0.0065257932952744735,
+      "upper": 0.007631760485258487,
+      "n": 526
+     },
+     "e": {
+      "r2": -0.2941925024201286,
+      "upper": -0.014068166941641194,
+      "n": 1600
+     },
+     "mu_t": {
+      "r2": -0.013270086299278505,
+      "upper": -0.0019537576827585563,
+      "n": 534
+     }
+    },
+    "shuffled_context": {
+     "log_r1": {
+      "r2": -2.143497125117808,
+      "upper": -1.0843722243042586,
+      "n": 1600
+     },
+     "log_r2": {
+      "r2": -1.8753202528980135,
+      "upper": -0.9818428772860205,
+      "n": 526
+     },
+     "e": {
+      "r2": -3.8040937655756633,
+      "upper": -1.7577990979376272,
+      "n": 1600
+     },
+     "mu_t": {
+      "r2": -2.783679159135629,
+      "upper": -1.538806713232122,
+      "n": 534
+     }
+    },
+    "ordered_context": {
+     "log_r1": {
+      "r2": -2.9015646940495325,
+      "upper": -0.8253442975518822,
+      "n": 1600
+     },
+     "log_r2": {
+      "r2": -3.6074665459059316,
+      "upper": -0.6366114179741691,
+      "n": 526
+     },
+     "e": {
+      "r2": -5.439889710316717,
+      "upper": -0.9614162439893325,
+      "n": 1600
+     },
+     "mu_t": {
+      "r2": -9.504899256672969,
+      "upper": -3.4571986621543505,
+      "n": 534
+     }
+    }
+   }
+  },
+  "I6d": {
+   "check": "I6d",
+   "gate": 0.01,
+   "results": {
+    "log_r1": {
+     "r2": -0.004791124179192696,
+     "upper": -0.0029393812466599785,
+     "n": 1600
+    },
+    "log_r2": {
+     "r2": -0.0056009446913380945,
+     "upper": -0.002458092720469146,
+     "n": 526
+    },
+    "e": {
+     "r2": -0.002184704127295767,
+     "upper": -0.0013450320929722216,
+     "n": 1600
+    },
+    "mu_t": {
+     "r2": -0.0026816049315343538,
+     "upper": -0.0007249594516779423,
+     "n": 534
+    }
+   },
+   "pass": true
+  },
+  "n": 1600,
+  "n_coord": {
+   "log_r1": 1600,
+   "log_r2": 526,
+   "e": 1600,
+   "mu_t": 534
+  },
+  "status": {
+   "log_r1": "pass",
+   "log_r2": "pass",
+   "e": "pass",
+   "mu_t": "pass"
+  },
+  "pass": true,
+  "note": "per-coordinate status: pass / fail / boundary (point R² <= 0, upper bound over the line) / pending (n < 200 or non-finite)"
+ },
+ "I7": {
+  "p95_displacement": 10.837258442238717,
+  "line_p95": 16.0,
+  "corner_share_above_16": 0.04348484848484849,
+  "corner_p95": 15.751475065065463,
+  "line_corner": 0.2,
+  "n_corner_trajectories": 200,
+  "four_tick_displacement_median": 25.03718344053665,
+  "four_tick_share_below_f": 4.1666666666666665e-05,
+  "periods": {
+   "collisions_per_trajectory_mean": 1.416875,
+   "share_with_2plus_collisions": 0.289375,
+   "first_collision_tick_p05_p95": [
+    10.158518151851764,
+    20.85900985048059
+   ],
+   "collision_interval_median": 2.0147441063728575,
+   "note": "event-driven: the characteristic time is the collision schedule (anchored to the registered windows)"
+  },
+  "pass": true
+ },
+ "identifiable": {
+  "coords": [
+   "log_r1"
+  ],
+  "terms": [
+   "inertia"
+  ],
+  "pass": false
+ },
+ "by_scene": {
+  "unequal_collisions/spin_friction": {
+   "n_trajectories": 534,
+   "identifiable_mechanism_ids": [
+    "unequal_collisions/spin_friction"
+   ],
+   "I0": {
+    "analytic": {
+     "head_on": {
+      "max_error_px": 2.842170943040401e-14,
+      "n": 5,
+      "line": 1e-06,
+      "pass": true
+     },
+     "oblique_friction": {
+      "max_error": 2.842170943040401e-14,
+      "n": 4,
+      "line": 1e-06,
+      "pass": true
+     },
+     "tilt_flight": {
+      "max_error_px": 1.9895196601282805e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "wall_reflections": {
+      "max_error_px": 2.8421709430404007e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "pass": true
+    },
+    "reference_integrator": {
+     "max_state_difference_px": 2.489883854650543e-09,
+     "max_spin_difference": 1.2679635119638988e-11,
+     "line": 1e-06,
+     "pass": true,
+     "n": 48,
+     "note": "production (closed-form event times) against the fixed-step reference with bisection at 256 sub-steps: positions, velocities [px, px/tick], angles, spins"
+    },
+    "halving": {
+     "pass": true,
+     "not_applicable": true,
+     "max_position_change_px": 2.5170834305754397e-09,
+     "line": 0.05,
+     "note": "the production integrator has no step size; the number is the reference integrator's own 64 -> 256 sub-step change"
+    },
+    "events": {
+     "nondegenerate": 91,
+     "detected": 91,
+     "rate": 1.0,
+     "worst_time_error": 6.015454800945008e-11,
+     "count_difference": 0,
+     "degenerate_share": 0.0,
+     "pass": true,
+     "kinds": [
+      "collision",
+      "wall"
+     ]
+    },
+    "budget": {
+     "max_residual": 6.444948788224891e-15,
+     "line": 1e-06,
+     "pass": true
+    },
+    "conservation": {
+     "collisions": 51,
+     "momentum_change_max": 2.8008497591780717e-16,
+     "angular_momentum_change_max": 1.332081667063329e-16,
+     "energy_bookkeeping_max": 7.851767282683041e-16,
+     "energy_drift_max": 8.099068988264814e-16,
+     "line": 1e-08,
+     "n": 48,
+     "pass": true,
+     "note": "per collision: |dP| / sqrt(2 E_scale M), |dL| / (that * 128 px) with L = orbital + spin; |dE + dD| / E_scale; energy drift on the elastic frictionless twin with u = 0"
+    },
+    "distributions": {
+     "radius_uniform": {
+      "ks": 0.002699086091391356,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.0069937801748587314,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "impact_parameter_uniform": {
+      "ks": 0.0037662242675416957,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.008060918351009071,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "contact_time_uniform_in_window": {
+      "ks": 0.0028772004160354525,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.007171894499502828,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "pass": true
+    },
+    "pass": true
+   },
+   "I1b": {
+    "log_r1": {
+     "ends": {
+      "median": 9.403389634166778,
+      "share_below_f": 0.09375,
+      "n": 64,
+      "line": 5.06,
+      "pass": true,
+      "values": [
+       0.25,
+       4.0
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 2.4110920231347124,
+      "share_below_f": 0.4838709677419355,
+      "values": [
+       0.757858283255199,
+       1.3195079107728942
+      ]
+     },
+     "pass": true
+    },
+    "e": {
+     "ends": {
+      "median": 5.000503106074647,
+      "share_below_f": 0.1935483870967742,
+      "n": 62,
+      "line": 5.06,
+      "pass": false,
+      "values": [
+       0.0,
+       0.8
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 1.0001006212149224,
+      "share_below_f": 0.7741935483870968,
+      "values": [
+       0.32000000000000006,
+       0.48
+      ]
+     },
+     "pass": false
+    },
+    "mu_t": {
+     "ends": {
+      "median": 0.8910192576505278,
+      "share_below_f": 0.7419354838709677,
+      "n": 62,
+      "line": 5.06,
+      "pass": false,
+      "values": [
+       0.0,
+       0.25
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 0.008975108002993438,
+      "share_below_f": 1.0,
+      "values": [
+       0.1,
+       0.15
+      ]
+     },
+     "pass": false
+    },
+    "pass": false
+   },
+   "I2": {
+    "registered": {
+     "context_event_share": 0.5,
+     "prediction_event_share": 0.5168539325842697,
+     "window_with_event_share": 1.0,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.5,
+        0.5,
+        0.5023474178403756,
+        0.5,
+        0.49765258215962443
+       ],
+       "max_minus_min_pp": 0.4694835680751186
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.5,
+        0.5,
+        0.5023474178403756,
+        0.5373831775700935,
+        0.460093896713615
+       ],
+       "max_minus_min_pp": 7.728928085647846
+      },
+      "mu_t": {
+       "context_rate_by_quintile": [
+        0.514018691588785,
+        0.48598130841121495,
+        0.5023474178403756,
+        0.5,
+        0.49765258215962443
+       ],
+       "max_minus_min_pp": 2.803738317757004
+      }
+     },
+     "max_spread_pp": 7.728928085647846
+    },
+    "all_starts": {
+     "context_event_share": 0.3857677902621723,
+     "prediction_event_share": 0.3947565543071161,
+     "window_with_event_share": 0.7659176029962547,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.3857677902621723,
+        0.37640449438202245,
+        0.3913857677902622,
+        0.3838951310861423,
+        0.3913857677902622
+       ],
+       "max_minus_min_pp": 1.4981273408239737
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.37640449438202245,
+        0.3838951310861423,
+        0.3895131086142322,
+        0.3651685393258427,
+        0.41385767790262173
+       ],
+       "max_minus_min_pp": 4.868913857677903
+      },
+      "mu_t": {
+       "context_rate_by_quintile": [
+        0.37265917602996257,
+        0.3970037453183521,
+        0.3857677902621723,
+        0.3838951310861423,
+        0.3895131086142322
+       ],
+       "max_minus_min_pp": 2.4344569288389515
+      }
+     },
+     "max_spread_pp": 4.868913857677903
+    },
+    "share_line": 0.7,
+    "share_met": false,
+    "spread_line_pp": 10.0,
+    "spread_ok": true,
+    "pass": false,
+    "scope": "event-conditioned subset",
+    "event_parameters": {
+     "log_r1": "ln(m1 / m0) (collision events only)",
+     "log_r2": "ln(m2 / m0) (n >= 3)",
+     "log_r3": "ln(m3 / m0) (many_disc)",
+     "log_r4": "ln(m4 / m0) (many_disc, n = 5)",
+     "e": "normal restitution e = 1 - loss (collision events only)",
+     "mu_t": "tangential Coulomb friction (spin_friction only)"
+    }
+   },
+   "I3": {
+    "hidden_dof": [],
+    "overlap_frame_share": 0.0,
+    "line": 0.05,
+    "pass": true,
+    "note": "no state degree of freedom is hidden (positions drawn, velocities from two frames, colours distinct); overlapping discs are the only identity ambiguity"
+   },
+   "I4": {
+    "T": 8,
+    "median": 7.635373317579457,
+    "share_below_f": 0.075,
+    "n": 600,
+    "line": 6.8999999999999995,
+    "pass": true,
+    "note": "donor = actions of id + 5 (the datasets.donor_id spacing); RMS over bodies of the position difference at t0 + T (spec §4.6, scripts/derived_scales.py)"
+   },
+   "I6": {
+    "I6a": {
+     "check": "I6a",
+     "gate": 0.05,
+     "results": {
+      "log_r1": {
+       "r2": -0.045439934147953,
+       "upper": 0.003251891510983965,
+       "n": 534
+      },
+      "e": {
+       "r2": -0.03199792546933189,
+       "upper": -0.010530720237919147,
+       "n": 534
+      },
+      "mu_t": {
+       "r2": -0.013270086299278505,
+       "upper": -0.0019537576827585563,
+       "n": 534
+      }
+     },
+     "pass": true
+    },
+    "I6b": {
+     "check": "I6b",
+     "gate": 0.05,
+     "gbt": {
+      "log_r1": {
+       "r2": -0.068532662632669,
+       "upper": -0.029555021022996016,
+       "n": 534
+      },
+      "e": {
+       "r2": -0.05807731695852825,
+       "upper": -0.02273389256277362,
+       "n": 534
+      },
+      "mu_t": {
+       "r2": -0.1076606990610538,
+       "upper": -0.07290510269300329,
+       "n": 534
+      }
+     },
+     "cnn": {
+      "log_r1": {
+       "r2": -0.06336972288832632,
+       "upper": -0.015556097800505203,
+       "n": 534
+      },
+      "e": {
+       "r2": -0.07274064782520018,
+       "upper": -0.02880456929449977,
+       "n": 534
+      },
+      "mu_t": {
+       "r2": -0.030318246747665034,
+       "upper": -0.0034238091922409375,
+       "n": 534
+      }
+     },
+     "pass": true
+    },
+    "I6c": {
+     "check": "I6c",
+     "gate": null,
+     "results": {
+      "frame0": {
+       "log_r1": {
+        "r2": -0.045439934147953,
+        "upper": 0.003251891510983965,
+        "n": 534
+       },
+       "e": {
+        "r2": -0.03199792546933189,
+        "upper": -0.010530720237919147,
+        "n": 534
+       },
+       "mu_t": {
+        "r2": -0.013270086299278505,
+        "upper": -0.0019537576827585563,
+        "n": 534
+       }
+      },
+      "shuffled_context": {
+       "log_r1": {
+        "r2": -8.51209907898813,
+        "upper": -1.857714009260027,
+        "n": 534
+       },
+       "e": {
+        "r2": -3.043823592308607,
+        "upper": -1.8926359646820874,
+        "n": 534
+       },
+       "mu_t": {
+        "r2": -4.1022370840215805,
+        "upper": -1.4431688882621323,
+        "n": 534
+       }
+      },
+      "ordered_context": {
+       "log_r1": {
+        "r2": -11.031439568805633,
+        "upper": -2.884107298169801,
+        "n": 534
+       },
+       "e": {
+        "r2": -1.484644762211584,
+        "upper": -0.5977702982762991,
+        "n": 534
+       },
+       "mu_t": {
+        "r2": -9.504899256672969,
+        "upper": -3.4571986621543505,
+        "n": 534
+       }
+      }
+     }
+    },
+    "I6d": {
+     "check": "I6d",
+     "gate": 0.01,
+     "results": {
+      "log_r1": {
+       "r2": -0.0005210232352683697,
+       "upper": 1.4541841956916259e-05,
+       "n": 534
+      },
+      "e": {
+       "r2": -0.005195687765326751,
+       "upper": -0.002585960355089079,
+       "n": 534
+      },
+      "mu_t": {
+       "r2": -0.0026816049315343538,
+       "upper": -0.0007249594516779423,
+       "n": 534
+      }
+     },
+     "pass": true
+    },
+    "n": 534,
+    "n_coord": {
+     "log_r1": 534,
+     "e": 534,
+     "mu_t": 534
+    },
+    "status": {
+     "log_r1": "pass",
+     "e": "pass",
+     "mu_t": "pass"
+    },
+    "pass": true,
+    "note": "per-coordinate status: pass / fail / boundary (point R² <= 0, upper bound over the line) / pending (n < 200 or non-finite)"
+   },
+   "I7": {
+    "p95_displacement": 10.404141896786923,
+    "line_p95": 16.0,
+    "corner_share_above_16": 0.04196969696969697,
+    "corner_p95": 15.615164705308981,
+    "line_corner": 0.2,
+    "n_corner_trajectories": 200,
+    "four_tick_displacement_median": 24.306195616618552,
+    "four_tick_share_below_f": 0.0,
+    "periods": {
+     "collisions_per_trajectory_mean": 1.0880149812734083,
+     "share_with_2plus_collisions": 0.07303370786516854,
+     "first_collision_tick_p05_p95": [
+      10.074346245080868,
+      20.48518549737983
+     ],
+     "collision_interval_median": 10.023562225477075,
+     "note": "event-driven: the characteristic time is the collision schedule (anchored to the registered windows)"
+    },
+    "pass": true
+   },
+   "I1a-obs": {
+    "log_r1": {
+     "n": 534,
+     "r2": 0.7986727723336098,
+     "ci": [
+      0.7636669959525495,
+      0.8274464387655386
+     ],
+     "status": "pass"
+    },
+    "e": {
+     "n": 534,
+     "r2": 0.4714130208022682,
+     "ci": [
+      0.39460939597351896,
+      0.5463395602875026
+     ],
+     "status": "fail"
+    },
+    "mu_t": {
+     "n": 534,
+     "r2": 0.02782061410326986,
+     "ci": [
+      -0.06154324667897713,
+      0.1040755796644482
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-combo": {
+    "log_r1": {
+     "n": 56,
+     "r2": -1.215155470323007,
+     "ci": [
+      -2.3310928464302236,
+      -0.5573181385247158
+     ],
+     "status": "fail"
+    },
+    "e": {
+     "n": 99,
+     "r2": 0.40333614238417026,
+     "ci": [
+      0.2219741451830167,
+      0.5214702612782044
+     ],
+     "status": "fail"
+    },
+    "mu_t": {
+     "n": 43,
+     "r2": -50.46791830623483,
+     "ci": [
+      -68.72690619947045,
+      -38.695565188464336
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-extrap": {
+    "log_r1": {
+     "n": 45,
+     "r2": 0.7676914542035772,
+     "ci": [
+      0.703028962275057,
+      0.8041398736272729
+     ],
+     "status": "pass"
+    },
+    "e": {
+     "n": 22,
+     "r2": null,
+     "status": "pending"
+    },
+    "mu_t": {
+     "n": 32,
+     "r2": -48.154206949980065,
+     "ci": [
+      -77.58163455752168,
+      -34.10646695964264
+     ],
+     "status": "fail"
+    }
+   },
+   "identifiable": {
+    "coords": [
+     "log_r1"
+    ],
+    "terms": [
+     "inertia"
+    ],
+    "pass": false
+   }
+  },
+  "unequal_collisions/three_disc": {
+   "n_trajectories": 526,
+   "identifiable_mechanism_ids": [
+    "unequal_collisions/three_disc"
+   ],
+   "I0": {
+    "analytic": {
+     "head_on": {
+      "max_error_px": 2.842170943040401e-14,
+      "n": 5,
+      "line": 1e-06,
+      "pass": true
+     },
+     "oblique_friction": {
+      "max_error": 2.842170943040401e-14,
+      "n": 4,
+      "line": 1e-06,
+      "pass": true
+     },
+     "tilt_flight": {
+      "max_error_px": 1.9895196601282805e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "wall_reflections": {
+      "max_error_px": 2.8421709430404007e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "pass": true
+    },
+    "reference_integrator": {
+     "max_state_difference_px": 5.734975161431066e-09,
+     "max_spin_difference": 0.0,
+     "line": 1e-06,
+     "pass": true,
+     "n": 48,
+     "note": "production (closed-form event times) against the fixed-step reference with bisection at 256 sub-steps: positions, velocities [px, px/tick], angles, spins"
+    },
+    "halving": {
+     "pass": true,
+     "not_applicable": true,
+     "max_position_change_px": 5.641325628857885e-09,
+     "line": 0.05,
+     "note": "the production integrator has no step size; the number is the reference integrator's own 64 -> 256 sub-step change"
+    },
+    "events": {
+     "nondegenerate": 179,
+     "detected": 179,
+     "rate": 1.0,
+     "worst_time_error": 3.788009905747458e-10,
+     "count_difference": 0,
+     "degenerate_share": 0.0,
+     "pass": true,
+     "kinds": [
+      "collision",
+      "wall"
+     ]
+    },
+    "budget": {
+     "max_residual": 2.9647930422046115e-15,
+     "line": 1e-06,
+     "pass": true
+    },
+    "conservation": {
+     "collisions": 108,
+     "momentum_change_max": 2.6776659006034646e-16,
+     "angular_momentum_change_max": 1.4838951814684698e-16,
+     "energy_bookkeeping_max": 1.0640285529063873e-15,
+     "energy_drift_max": 8.201615102735226e-16,
+     "line": 1e-08,
+     "n": 48,
+     "pass": true,
+     "note": "per collision: |dP| / sqrt(2 E_scale M), |dL| / (that * 128 px) with L = orbital + spin; |dE + dD| / E_scale; energy drift on the elastic frictionless twin with u = 0"
+    },
+    "distributions": {
+     "radius_uniform": {
+      "ks": 0.002699086091391356,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.0069937801748587314,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "impact_parameter_uniform": {
+      "ks": 0.0037662242675416957,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.008060918351009071,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "contact_time_uniform_in_window": {
+      "ks": 0.0028772004160354525,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.007171894499502828,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "pass": true
+    },
+    "pass": true
+   },
+   "I1b": {
+    "log_r1": {
+     "ends": {
+      "median": 13.815429876263867,
+      "share_below_f": 0.03225806451612903,
+      "n": 62,
+      "line": 5.06,
+      "pass": true,
+      "values": [
+       0.25,
+       4.0
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 2.898135299934352,
+      "share_below_f": 0.4,
+      "values": [
+       0.757858283255199,
+       1.3195079107728942
+      ]
+     },
+     "pass": true
+    },
+    "log_r2": {
+     "ends": {
+      "median": 4.022266284639046,
+      "share_below_f": 0.2978723404255319,
+      "n": 47,
+      "line": 5.06,
+      "pass": false,
+      "values": [
+       0.25,
+       4.0
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 0.8404482990026595,
+      "share_below_f": 0.7446808510638298,
+      "values": [
+       0.757858283255199,
+       1.3195079107728942
+      ]
+     },
+     "pass": false
+    },
+    "e": {
+     "ends": {
+      "median": 6.003668702444769,
+      "share_below_f": 0.14285714285714285,
+      "n": 63,
+      "line": 5.06,
+      "pass": true,
+      "values": [
+       0.0,
+       0.8
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 1.2558812662047028,
+      "share_below_f": 0.7666666666666667,
+      "values": [
+       0.32000000000000006,
+       0.48
+      ]
+     },
+     "pass": true
+    },
+    "pass": false
+   },
+   "I2": {
+    "registered": {
+     "context_event_share": 0.5,
+     "prediction_event_share": 0.5893536121673004,
+     "window_with_event_share": 1.0,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.5023696682464455,
+        0.5,
+        0.4976303317535545,
+        0.5,
+        0.5
+       ],
+       "max_minus_min_pp": 0.47393364928909887
+      },
+      "log_r2": {
+       "context_rate_by_quintile": [
+        0.5023696682464455,
+        0.5,
+        0.4976303317535545,
+        0.5,
+        0.5
+       ],
+       "max_minus_min_pp": 0.47393364928909887
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.4976303317535545,
+        0.5,
+        0.5023696682464455,
+        0.5190476190476191,
+        0.48095238095238096
+       ],
+       "max_minus_min_pp": 3.809523809523813
+      }
+     },
+     "max_spread_pp": 3.809523809523813
+    },
+    "all_starts": {
+     "context_event_share": 0.42395437262357416,
+     "prediction_event_share": 0.4984790874524715,
+     "window_with_event_share": 0.8140684410646388,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.42585551330798477,
+        0.41634980988593157,
+        0.42015209125475284,
+        0.42015209125475284,
+        0.4372623574144487
+       ],
+       "max_minus_min_pp": 2.0912547528517123
+      },
+      "log_r2": {
+       "context_rate_by_quintile": [
+        0.40874524714828897,
+        0.4448669201520912,
+        0.42015209125475284,
+        0.4144486692015209,
+        0.43155893536121676
+       ],
+       "max_minus_min_pp": 3.612167300380226
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.43346007604562736,
+        0.41825095057034223,
+        0.4049429657794677,
+        0.435361216730038,
+        0.42775665399239543
+       ],
+       "max_minus_min_pp": 3.0418250950570327
+      }
+     },
+     "max_spread_pp": 3.612167300380226
+    },
+    "share_line": 0.7,
+    "share_met": false,
+    "spread_line_pp": 10.0,
+    "spread_ok": true,
+    "pass": false,
+    "scope": "event-conditioned subset",
+    "event_parameters": {
+     "log_r1": "ln(m1 / m0) (collision events only)",
+     "log_r2": "ln(m2 / m0) (n >= 3)",
+     "log_r3": "ln(m3 / m0) (many_disc)",
+     "log_r4": "ln(m4 / m0) (many_disc, n = 5)",
+     "e": "normal restitution e = 1 - loss (collision events only)",
+     "mu_t": "tangential Coulomb friction (spin_friction only)"
+    }
+   },
+   "I3": {
+    "hidden_dof": [],
+    "overlap_frame_share": 0.0,
+    "line": 0.05,
+    "pass": true,
+    "note": "no state degree of freedom is hidden (positions drawn, velocities from two frames, colours distinct); overlapping discs are the only identity ambiguity"
+   },
+   "I4": {
+    "T": 8,
+    "median": 7.531272820361442,
+    "share_below_f": 0.06833333333333333,
+    "n": 600,
+    "line": 6.8999999999999995,
+    "pass": true,
+    "note": "donor = actions of id + 5 (the datasets.donor_id spacing); RMS over bodies of the position difference at t0 + T (spec §4.6, scripts/derived_scales.py)"
+   },
+   "I6": {
+    "I6a": {
+     "check": "I6a",
+     "gate": 0.05,
+     "results": {
+      "log_r1": {
+       "r2": -0.05521234274627229,
+       "upper": -0.019283356033889316,
+       "n": 526
+      },
+      "log_r2": {
+       "r2": -0.0065257932952744735,
+       "upper": 0.007631760485258487,
+       "n": 526
+      },
+      "e": {
+       "r2": -0.008355242849878541,
+       "upper": 0.0034969404256767786,
+       "n": 526
+      }
+     },
+     "pass": true
+    },
+    "I6b": {
+     "check": "I6b",
+     "gate": 0.05,
+     "gbt": {
+      "log_r1": {
+       "r2": -0.14315554197905556,
+       "upper": -0.08627113166421523,
+       "n": 526
+      },
+      "log_r2": {
+       "r2": -0.18686795856753058,
+       "upper": -0.11210117818129835,
+       "n": 526
+      },
+      "e": {
+       "r2": -0.2036692481896416,
+       "upper": -0.13842015047677989,
+       "n": 526
+      }
+     },
+     "cnn": {
+      "log_r1": {
+       "r2": -0.11510305619230876,
+       "upper": -0.07009337552120018,
+       "n": 526
+      },
+      "log_r2": {
+       "r2": -0.08092334103001542,
+       "upper": -0.05017515487879194,
+       "n": 526
+      },
+      "e": {
+       "r2": -0.08409305159502067,
+       "upper": -0.04707825440691897,
+       "n": 526
+      }
+     },
+     "pass": true
+    },
+    "I6c": {
+     "check": "I6c",
+     "gate": null,
+     "results": {
+      "frame0": {
+       "log_r1": {
+        "r2": -0.05521234274627229,
+        "upper": -0.019283356033889316,
+        "n": 526
+       },
+       "log_r2": {
+        "r2": -0.0065257932952744735,
+        "upper": 0.007631760485258487,
+        "n": 526
+       },
+       "e": {
+        "r2": -0.008355242849878541,
+        "upper": 0.0034969404256767786,
+        "n": 526
+       }
+      },
+      "shuffled_context": {
+       "log_r1": {
+        "r2": -21.950217871887954,
+        "upper": -2.852708585572251,
+        "n": 526
+       },
+       "log_r2": {
+        "r2": -11.687797772625466,
+        "upper": -3.5786413671297637,
+        "n": 526
+       },
+       "e": {
+        "r2": -16.242348117319366,
+        "upper": -4.297543830403695,
+        "n": 526
+       }
+      },
+      "ordered_context": {
+       "log_r1": {
+        "r2": -6.8544552417586,
+        "upper": -0.6477706332869576,
+        "n": 526
+       },
+       "log_r2": {
+        "r2": -3.6074665459059316,
+        "upper": -0.6366114179741691,
+        "n": 526
+       },
+       "e": {
+        "r2": -4.082132729336834,
+        "upper": -0.5768889924945229,
+        "n": 526
+       }
+      }
+     }
+    },
+    "I6d": {
+     "check": "I6d",
+     "gate": 0.01,
+     "results": {
+      "log_r1": {
+       "r2": -0.004810134626370699,
+       "upper": -0.002326097007319565,
+       "n": 526
+      },
+      "log_r2": {
+       "r2": -0.0056009446913380945,
+       "upper": -0.002458092720469146,
+       "n": 526
+      },
+      "e": {
+       "r2": -0.005238566246174692,
+       "upper": -0.0008611455625572307,
+       "n": 526
+      }
+     },
+     "pass": true
+    },
+    "n": 526,
+    "n_coord": {
+     "log_r1": 526,
+     "log_r2": 526,
+     "e": 526
+    },
+    "status": {
+     "log_r1": "pass",
+     "log_r2": "pass",
+     "e": "pass"
+    },
+    "pass": true,
+    "note": "per-coordinate status: pass / fail / boundary (point R² <= 0, upper bound over the line) / pending (n < 200 or non-finite)"
+   },
+   "I7": {
+    "p95_displacement": 11.490659854779002,
+    "line_p95": 16.0,
+    "corner_share_above_16": 0.07833333333333334,
+    "corner_p95": 17.632897570834658,
+    "line_corner": 0.2,
+    "n_corner_trajectories": 200,
+    "four_tick_displacement_median": 26.079892556031336,
+    "four_tick_share_below_f": 0.0,
+    "periods": {
+     "collisions_per_trajectory_mean": 2.123574144486692,
+     "share_with_2plus_collisions": 0.7547528517110266,
+     "first_collision_tick_p05_p95": [
+      10.509074981227942,
+      20.780905862567877
+     ],
+     "collision_interval_median": 1.7563123934016733,
+     "note": "event-driven: the characteristic time is the collision schedule (anchored to the registered windows)"
+    },
+    "pass": true
+   },
+   "I1a-obs": {
+    "log_r1": {
+     "n": 526,
+     "r2": 0.7736380979342026,
+     "ci": [
+      0.7310010222488097,
+      0.8075045718501022
+     ],
+     "status": "pass"
+    },
+    "log_r2": {
+     "n": 362,
+     "r2": 0.2768281171702889,
+     "ci": [
+      0.17431178241597348,
+      0.3756274784621612
+     ],
+     "status": "fail"
+    },
+    "e": {
+     "n": 526,
+     "r2": 0.37144702221864645,
+     "ci": [
+      0.30209337890911386,
+      0.4259094736774085
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-combo": {
+    "log_r1": {
+     "n": 103,
+     "r2": -0.8089223195353621,
+     "ci": [
+      -1.5574148495127083,
+      -0.28465545772588496
+     ],
+     "status": "fail"
+    },
+    "e": {
+     "n": 103,
+     "r2": -34.58617589521352,
+     "ci": [
+      -43.52750336671235,
+      -28.68652287237341
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-extrap": {
+    "log_r1": {
+     "n": 34,
+     "r2": 0.7627053148127294,
+     "ci": [
+      0.6846556872191762,
+      0.7951293851031576
+     ],
+     "status": "pass"
+    },
+    "log_r2": {
+     "n": 27,
+     "r2": null,
+     "status": "pending"
+    },
+    "e": {
+     "n": 32,
+     "r2": -161.89598819957473,
+     "ci": [
+      -236.1204575408693,
+      -122.37228455111529
+     ],
+     "status": "fail"
+    }
+   },
+   "identifiable": {
+    "coords": [
+     "log_r1"
+    ],
+    "terms": [
+     "inertia"
+    ],
+    "pass": false
+   }
+  },
+  "unequal_collisions/two_disc": {
+   "n_trajectories": 540,
+   "identifiable_mechanism_ids": [
+    "unequal_collisions/two_disc"
+   ],
+   "I0": {
+    "analytic": {
+     "head_on": {
+      "max_error_px": 2.842170943040401e-14,
+      "n": 5,
+      "line": 1e-06,
+      "pass": true
+     },
+     "oblique_friction": {
+      "max_error": 2.842170943040401e-14,
+      "n": 4,
+      "line": 1e-06,
+      "pass": true
+     },
+     "tilt_flight": {
+      "max_error_px": 1.9895196601282805e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "wall_reflections": {
+      "max_error_px": 2.8421709430404007e-13,
+      "n": 24,
+      "line": 1e-06,
+      "pass": true
+     },
+     "pass": true
+    },
+    "reference_integrator": {
+     "max_state_difference_px": 6.899725235598453e-10,
+     "max_spin_difference": 0.0,
+     "line": 1e-06,
+     "pass": true,
+     "n": 48,
+     "note": "production (closed-form event times) against the fixed-step reference with bisection at 256 sub-steps: positions, velocities [px, px/tick], angles, spins"
+    },
+    "halving": {
+     "pass": true,
+     "not_applicable": true,
+     "max_position_change_px": 5.458957730297698e-10,
+     "line": 0.05,
+     "note": "the production integrator has no step size; the number is the reference integrator's own 64 -> 256 sub-step change"
+    },
+    "events": {
+     "nondegenerate": 89,
+     "detected": 89,
+     "rate": 1.0,
+     "worst_time_error": 4.3094416923850076e-11,
+     "count_difference": 0,
+     "degenerate_share": 0.0,
+     "pass": true,
+     "kinds": [
+      "collision",
+      "wall"
+     ]
+    },
+    "budget": {
+     "max_residual": 3.414598599912791e-15,
+     "line": 1e-06,
+     "pass": true
+    },
+    "conservation": {
+     "collisions": 52,
+     "momentum_change_max": 2.615753583945349e-16,
+     "angular_momentum_change_max": 8.801599251716988e-17,
+     "energy_bookkeeping_max": 1.0008132739366733e-15,
+     "energy_drift_max": 1.0123783501994453e-15,
+     "line": 1e-08,
+     "n": 48,
+     "pass": true,
+     "note": "per collision: |dP| / sqrt(2 E_scale M), |dL| / (that * 128 px) with L = orbital + spin; |dE + dD| / E_scale; energy drift on the elastic frictionless twin with u = 0"
+    },
+    "distributions": {
+     "radius_uniform": {
+      "ks": 0.002699086091391356,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.0069937801748587314,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "impact_parameter_uniform": {
+      "ks": 0.0037662242675416957,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.008060918351009071,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "contact_time_uniform_in_window": {
+      "ks": 0.0028772004160354525,
+      "dkw_halfwidth": 0.004294694083467375,
+      "upper": 0.007171894499502828,
+      "delta": 0.01,
+      "pass": true,
+      "n": 100000
+     },
+     "pass": true
+    },
+    "pass": true
+   },
+   "I1b": {
+    "log_r1": {
+     "ends": {
+      "median": 12.924927820238612,
+      "share_below_f": 0.06451612903225806,
+      "n": 62,
+      "line": 5.06,
+      "pass": true,
+      "values": [
+       0.25,
+       4.0
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 2.618419447898161,
+      "share_below_f": 0.3548387096774194,
+      "values": [
+       0.757858283255199,
+       1.3195079107728942
+      ]
+     },
+     "pass": true
+    },
+    "e": {
+     "ends": {
+      "median": 6.49983483702979,
+      "share_below_f": 0.12903225806451613,
+      "n": 62,
+      "line": 5.06,
+      "pass": true,
+      "values": [
+       0.0,
+       0.8
+      ]
+     },
+     "adjacent_fifth": {
+      "median": 1.2999669674059557,
+      "share_below_f": 0.7741935483870968,
+      "values": [
+       0.32000000000000006,
+       0.48
+      ]
+     },
+     "pass": true
+    },
+    "pass": true
+   },
+   "I2": {
+    "registered": {
+     "context_event_share": 0.5,
+     "prediction_event_share": 0.5166666666666667,
+     "window_with_event_share": 1.0,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5
+       ],
+       "max_minus_min_pp": 0.0
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.5,
+        0.5,
+        0.5,
+        0.49537037037037035,
+        0.5046296296296297
+       ],
+       "max_minus_min_pp": 0.92592592592593
+      }
+     },
+     "max_spread_pp": 0.92592592592593
+    },
+    "all_starts": {
+     "context_event_share": 0.3825925925925926,
+     "prediction_event_share": 0.3933333333333333,
+     "window_with_event_share": 0.7651851851851852,
+     "rate_by_quintile": {
+      "log_r1": {
+       "context_rate_by_quintile": [
+        0.38333333333333336,
+        0.3814814814814815,
+        0.3925925925925926,
+        0.37592592592592594,
+        0.37962962962962965
+       ],
+       "max_minus_min_pp": 1.6666666666666663
+      },
+      "e": {
+       "context_rate_by_quintile": [
+        0.37407407407407406,
+        0.387037037037037,
+        0.3888888888888889,
+        0.3685185185185185,
+        0.39444444444444443
+       ],
+       "max_minus_min_pp": 2.592592592592591
+      }
+     },
+     "max_spread_pp": 2.592592592592591
+    },
+    "share_line": 0.7,
+    "share_met": false,
+    "spread_line_pp": 10.0,
+    "spread_ok": true,
+    "pass": false,
+    "scope": "event-conditioned subset",
+    "event_parameters": {
+     "log_r1": "ln(m1 / m0) (collision events only)",
+     "log_r2": "ln(m2 / m0) (n >= 3)",
+     "log_r3": "ln(m3 / m0) (many_disc)",
+     "log_r4": "ln(m4 / m0) (many_disc, n = 5)",
+     "e": "normal restitution e = 1 - loss (collision events only)",
+     "mu_t": "tangential Coulomb friction (spin_friction only)"
+    }
+   },
+   "I3": {
+    "hidden_dof": [],
+    "overlap_frame_share": 0.0,
+    "line": 0.05,
+    "pass": true,
+    "note": "no state degree of freedom is hidden (positions drawn, velocities from two frames, colours distinct); overlapping discs are the only identity ambiguity"
+   },
+   "I4": {
+    "T": 8,
+    "median": 7.735403839151253,
+    "share_below_f": 0.08166666666666667,
+    "n": 600,
+    "line": 6.8999999999999995,
+    "pass": true,
+    "note": "donor = actions of id + 5 (the datasets.donor_id spacing); RMS over bodies of the position difference at t0 + T (spec §4.6, scripts/derived_scales.py)"
+   },
+   "I6": {
+    "I6a": {
+     "check": "I6a",
+     "gate": 0.05,
+     "results": {
+      "log_r1": {
+       "r2": -0.046825918770183605,
+       "upper": -0.025935369945793076,
+       "n": 540
+      },
+      "e": {
+       "r2": -0.31683686389279564,
+       "upper": 0.0002240963978579833,
+       "n": 540
+      }
+     },
+     "pass": true
+    },
+    "I6b": {
+     "check": "I6b",
+     "gate": 0.05,
+     "gbt": {
+      "log_r1": {
+       "r2": -0.0962001584862795,
+       "upper": -0.062280581595506666,
+       "n": 540
+      },
+      "e": {
+       "r2": -0.0650943392537695,
+       "upper": -0.0287551464954479,
+       "n": 540
+      }
+     },
+     "cnn": {
+      "log_r1": {
+       "r2": -0.13277327076740786,
+       "upper": -0.08786710033736737,
+       "n": 540
+      },
+      "e": {
+       "r2": -0.026803936347087998,
+       "upper": 0.010151213564623342,
+       "n": 540
+      }
+     },
+     "pass": true
+    },
+    "I6c": {
+     "check": "I6c",
+     "gate": null,
+     "results": {
+      "frame0": {
+       "log_r1": {
+        "r2": -0.046825918770183605,
+        "upper": -0.025935369945793076,
+        "n": 540
+       },
+       "e": {
+        "r2": -0.31683686389279564,
+        "upper": 0.0002240963978579833,
+        "n": 540
+       }
+      },
+      "shuffled_context": {
+       "log_r1": {
+        "r2": -8.703269382786551,
+        "upper": -2.4573747053534896,
+        "n": 540
+       },
+       "e": {
+        "r2": -4.442298201935678,
+        "upper": -1.7618554784520952,
+        "n": 540
+       }
+      },
+      "ordered_context": {
+       "log_r1": {
+        "r2": -5.173636631448985,
+        "upper": -1.4893970457713914,
+        "n": 540
+       },
+       "e": {
+        "r2": -13.590315004009847,
+        "upper": -1.6366854793504069,
+        "n": 540
+       }
+      }
+     }
+    },
+    "I6d": {
+     "check": "I6d",
+     "gate": 0.01,
+     "results": {
+      "log_r1": {
+       "r2": -0.02195515310381846,
+       "upper": -0.013979769568469864,
+       "n": 540
+      },
+      "e": {
+       "r2": -0.002743800309703337,
+       "upper": 0.0036817956830669848,
+       "n": 540
+      }
+     },
+     "pass": true
+    },
+    "n": 540,
+    "n_coord": {
+     "log_r1": 540,
+     "e": 540
+    },
+    "status": {
+     "log_r1": "pass",
+     "e": "pass"
+    },
+    "pass": true,
+    "note": "per-coordinate status: pass / fail / boundary (point R² <= 0, upper bound over the line) / pending (n < 200 or non-finite)"
+   },
+   "I7": {
+    "p95_displacement": 10.630469511613008,
+    "line_p95": 16.0,
+    "corner_share_above_16": 0.05136363636363636,
+    "corner_p95": 16.037299696548175,
+    "line_corner": 0.2,
+    "n_corner_trajectories": 200,
+    "four_tick_displacement_median": 24.591596923328744,
+    "four_tick_share_below_f": 0.0001234567901234568,
+    "periods": {
+     "collisions_per_trajectory_mean": 1.0537037037037038,
+     "share_with_2plus_collisions": 0.05,
+     "first_collision_tick_p05_p95": [
+      10.086225818686147,
+      21.115635978030085
+     ],
+     "collision_interval_median": 9.37738019453613,
+     "note": "event-driven: the characteristic time is the collision schedule (anchored to the registered windows)"
+    },
+    "pass": true
+   },
+   "I1a-obs": {
+    "log_r1": {
+     "n": 540,
+     "r2": 0.7951247563359156,
+     "ci": [
+      0.7549993971348374,
+      0.8279054014933447
+     ],
+     "status": "pass"
+    },
+    "e": {
+     "n": 540,
+     "r2": 0.47273262752090595,
+     "ci": [
+      0.4005705028841975,
+      0.539693875022192
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-combo": {
+    "log_r1": {
+     "n": 98,
+     "r2": -0.9837812800512624,
+     "ci": [
+      -2.011457012492305,
+      -0.32559616239901623
+     ],
+     "status": "fail"
+    },
+    "e": {
+     "n": 98,
+     "r2": -29.02836576338468,
+     "ci": [
+      -36.9910036932107,
+      -23.321148937434867
+     ],
+     "status": "fail"
+    }
+   },
+   "I1a-obs-extrap": {
+    "log_r1": {
+     "n": 41,
+     "r2": 0.7456997576263165,
+     "ci": [
+      0.6545478771008149,
+      0.8018667380255355
+     ],
+     "status": "pass"
+    },
+    "e": {
+     "n": 57,
+     "r2": -198.93331017938507,
+     "ci": [
+      -296.66453479457465,
+      -153.81218048437216
+     ],
+     "status": "fail"
+    }
+   },
+   "identifiable": {
+    "coords": [
+     "log_r1"
+    ],
+    "terms": [
+     "inertia"
+    ],
+    "pass": false
+   }
+  }
+ }
+}

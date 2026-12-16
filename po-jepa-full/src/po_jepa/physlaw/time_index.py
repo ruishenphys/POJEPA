@@ -122,6 +122,16 @@ class TimeIndex:
         return rows
 
 
+def registered_starts(trajectory_id: int) -> tuple[int, int]:
+    """The two registered starts of a law-system id: EXAM_STARTS[i % 5] and EXAM_STARTS[(i + 2) % 5], sorted (i = id; the test
+    block starts at 1800 = 0 mod 5, so this is datasets.test_start_ticks for test ids). The scanners use the same rotation for
+    every id, and M3 aims its first collision with it (physlaw.collisions.anchor_window)."""
+    if type(trajectory_id) is not int or trajectory_id < 0:
+        raise ValueError("trajectory_id must be a non-negative int")
+    s = EXAM_STARTS
+    return tuple(sorted((s[trajectory_id % 5], s[(trajectory_id+2) % 5])))
+
+
 def earliest_window_velocity_check(positions: np.ndarray, K: int = K_CONTEXT) -> dict:
     """P1 check of the earliest legal window (spec §3.8): with pair encoding the window t0 = K uses I_{-1} to observe the
     velocity of s_0. positions [N, F, ...] with F = H + 2 frames (index f = tick f-1). Returns the interval-average speeds

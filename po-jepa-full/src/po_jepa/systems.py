@@ -1306,6 +1306,9 @@ REGISTRY = {
     # DSET1：规律审计系统（序号 13 起）；state_dim = 隐藏状态的定宽（4 × 最多物体数：位置、速度，空槽 NaN）
     "oscillator_net": LawSystem("oscillator_net", 20, "M1 振子网络：自由漂浮的哑铃、三角（外推四边形、五边形），可见弹簧，推第 0 个物体"),
     "forced_bodies": LawSystem("forced_bodies", 16, "M2 受力物体：1–3 个圆盘，推力 / 均匀力 / 类重力（隐藏类别），线性阻力和库仑摩擦"),
+    # DSET2：M3 的隐藏状态每个圆盘 6 个数（位置、速度、朝向角、角速度），最多 5 个圆盘，空槽 NaN；动作是桌面倾斜
+    "unequal_collisions": LawSystem("unequal_collisions", 30, "M3 不等质量碰撞：两盘、三盘、带切向摩擦和转动的两盘（M3b；外推 4–5 盘），"
+                                    "动作倾斜桌面，精确事件驱动"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

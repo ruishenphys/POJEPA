@@ -608,6 +608,11 @@ class OscillatorNet(DiscSystem):
         p = setup.params
         return {"log_m0": math.log(p["m0"]), "log_m1": math.log(p["m1"]), "log_k": math.log(p["k"]), "gamma": p["gamma"]}
 
+    def scene_ids_of(self, geometry, params) -> dict:
+        """M1 scenes are the spring topologies (dumbbell, triangle; held out: quad, pentagon), all visible (spec §16.2)."""
+        sid = f"{self.name}/{geometry['topology']}"
+        return {"generator_scene_id": sid, "identifiable_mechanism_id": sid}
+
     def applicability(self, truth, t0, T) -> dict:
         """Per-law applicability of the window [t0, t0+T] (spec §3.6 item 7). Walls break L3/L4/L10; L1/L4/L8/L10 need u = 0;
         L2 needs a non-zero action; L5 (energy conservation proper) needs gamma = 0 for all bodies."""
@@ -757,6 +762,15 @@ class ForcedBodies(DiscSystem):
                  **{f"friction_{i}": m[i]*fric[i] for i in range(n)}}
         return a, p_act, p_diss, terms
 
+    def scene_ids_of(self, geometry, params) -> dict:
+        """M2 scenes are the action couplings push0 / uniform / gravity (spec §16.1 rule 4, §16.2): hidden identity. With one
+        body they are one mechanism class: push0 and uniform coincide exactly, and gravity (a = g0 u, G0 = 1.5) lies inside the
+        push range F0 / m0 in [0.875, 3.5] with m0 unknown. With n >= 2 they differ (only body 0 / a ∝ 1/m_i / equal a) —
+        provisionally: they count as verified distinct mechanisms only after the P7 identity probe (checklist B7)."""
+        mode = params["mode"]
+        return {"generator_scene_id": f"{self.name}/{mode}",
+                "identifiable_mechanism_id": f"{self.name}/{mode}" if geometry["n"] >= 2 else f"{self.name}/single_body"}
+
     def coordinates(self, setup) -> dict:
         p = setup.params; mode = p["mode"]; n = self.n_of(setup)
         nan = float("nan")
@@ -775,6 +789,6 @@ class ForcedBodies(DiscSystem):
 
 
 MODELS = {m.name: m for m in (OscillatorNet(), ForcedBodies())}
-assert tuple(MODELS) == core.IMPLEMENTED
+assert tuple(MODELS) == core.IMPLEMENTED[:2]          # M3 lives in physlaw.collisions
 for _m in MODELS.values():
     core.check_table(_m.COEFS, _m.COMBOS)

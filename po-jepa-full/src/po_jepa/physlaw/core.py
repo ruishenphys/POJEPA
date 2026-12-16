@@ -24,9 +24,9 @@ ORDER = ("oscillator_net", "forced_bodies", "unequal_collisions", "central_orbit
 FIRST_INDEX = 13
 SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 # Registered in datasets.SYSTEMS so far (P1). Later phases append the next names of ORDER, in order, never out of order.
-IMPLEMENTED = ("oscillator_net", "forced_bodies")
+IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions")       # P1: M1, M2; P2 (DSET2): M3
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
-PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25}
+PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25}
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -250,11 +250,20 @@ def check_actions(u) -> np.ndarray:
 # ———————————————————— family split (spec §3.3 "按族划分", §3.8 "划分") ————————————————————
 COUNT = 2000
 SPLITS = {"train": range(0, 1600), "validation": range(1600, 1800), "test": range(1800, 2000)}
+# Certification-only ids (DSET2; spec §16.3 eligibility 6, zero-defect checklist "样本量"): a reserved block after the dataset ids
+# for scene certification when the ~67 test families per scene are too few. They never enter a dataset string (law datasets
+# have exactly COUNT = 2000 trajectories), a training mix, the validation or the test split; how many are used per scene is
+# fixed from the power estimate before P7 (tools/physlaw_scan.py --ids certification) and written into the certification record.
+CERTIFICATION_IDS = range(2000, 4000)
 
 
 def split_of(trajectory_id: int) -> str:
-    if type(trajectory_id) is not int or not 0 <= trajectory_id < COUNT:
-        raise ValueError(f"law-system ids are integers in [0, {COUNT})")
+    """train / validation / test for 0–1999, certification for the reserved block 2000–3999."""
+    if type(trajectory_id) is not int or not (0 <= trajectory_id < COUNT or trajectory_id in CERTIFICATION_IDS):
+        raise ValueError(f"law-system ids are integers in [0, {COUNT}) or the certification block "
+                         f"[{CERTIFICATION_IDS.start}, {CERTIFICATION_IDS.stop})")
+    if trajectory_id in CERTIFICATION_IDS:
+        return "certification"
     return next(s for s, r in SPLITS.items() if trajectory_id in r)
 
 
@@ -284,6 +293,13 @@ def assert_training_mix(ids) -> None:
         raise AssertionError(f"training mix contains validation/test ids {bad[:5]}…")
 
 
+def assert_certification_ids(ids) -> None:
+    """Certification runs only use the reserved block (never a dataset id, so never a train / validation / test family)."""
+    bad = [int(i) for i in ids if int(i) not in CERTIFICATION_IDS]
+    if bad:
+        raise AssertionError(f"certification ids outside {CERTIFICATION_IDS}: {bad[:5]}…")
+
+
 def assert_test_pieces(pieces) -> None:
     """Test pieces only come from families 1800–1999."""
     for p in pieces:
@@ -311,6 +327,7 @@ class Certification:
     kind: str                 # simulator / param / law
     gates: dict = field(default_factory=dict)       # gate -> {"status": ..., "value": ..., "threshold": ..., "ci": ...}
     version: str = CERTIFICATION_VERSION
+    scene: str | None = None  # generator_scene_id when the record is per scene (spec §16.3 eligibility 6), None = whole system
 
     def set(self, gate: str, status: str, **evidence) -> None:
         if status not in STATUSES:
@@ -337,11 +354,16 @@ class Certification:
         return None
 
     def record(self) -> dict:
-        return {"system": self.system, "item": self.item, "kind": self.kind, "certification_level": self.level,
-                "certification_version": self.version, "failure_reason": self.failure_reason, "gates": self.gates}
+        out = {"system": self.system, "item": self.item, "kind": self.kind, "certification_level": self.level,
+               "certification_version": self.version, "failure_reason": self.failure_reason, "gates": self.gates}
+        if self.scene is not None:
+            out["generator_scene_id"] = self.scene
+        return out
 
 
 # ———————————————————— the model base class ————————————————————
+SCENE_ID_FIELDS = ("generator_scene_id", "identifiable_mechanism_id")
+
 
 @dataclass(frozen=True)
 class Setup:
@@ -383,8 +405,21 @@ class LawModel:
             drawn = {**drawn, **params}
             meta = {**meta, "override": tuple(sorted(params))}
         geometry = self.geometry(trajectory_id, shape)
+        meta = {**meta, **self.scene_ids_of(geometry, drawn)}
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      appearance(self.name, trajectory_id, self.n_bodies(geometry), palette))
+
+    # —— scene ids (spec §16.1 rule 4; DSET2) ——
+    def scene_ids_of(self, geometry, params) -> dict:
+        """{"generator_scene_id": "<system>/<scene>", "identifiable_mechanism_id": "<system>/<class>"}. generator_scene_id
+        follows the counting rules of spec §16.1 (visible configuration + mechanisms + action coupling); identifiable_mechanism_id
+        is the class a model can tell apart in the allowed contexts and actions (hidden-identity scenes still need the P7
+        identity probe before they count as verified distinct mechanisms)."""
+        raise NotImplementedError
+
+    def scene_ids(self, setup) -> dict:
+        return {k: setup.meta[k] for k in SCENE_ID_FIELDS} if all(k in setup.meta for k in SCENE_ID_FIELDS) \
+            else self.scene_ids_of(setup.geometry, setup.params)
 
     # —— to implement ——
     def geometry(self, trajectory_id, shape): raise NotImplementedError
@@ -433,8 +468,9 @@ class LawModel:
 
 
 def model(name: str) -> "LawModel":
-    """The implemented LawModel of a registered law system (P1: M1, M2)."""
-    from . import mechanics
-    if name not in mechanics.MODELS:
+    """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3)."""
+    from . import collisions, mechanics
+    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL}
+    if name not in models:
         raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
-    return mechanics.MODELS[name]
+    return models[name]

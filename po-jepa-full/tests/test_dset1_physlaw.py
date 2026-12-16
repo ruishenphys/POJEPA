@@ -136,7 +136,7 @@ def test_commanded_actions_match_the_pipeline(use):
 
 # ———————————————————— coefficients ————————————————————
 
-@pytest.mark.parametrize("name", LAW)
+@pytest.mark.parametrize("name", LAW[:2])     # M3 draws on its identifiable coordinates (tests/test_dset2_collisions.py)
 def test_params_draws(name):
     m = core.model(name)
     combos = {tuple(n for n, _ in c): c for c in m.COMBOS}
@@ -205,7 +205,8 @@ def test_family_split_assertions():
     with pytest.raises(AssertionError):
         core.assert_training_mix([3, 1600])
     with pytest.raises(ValueError):
-        core.split_of(2000)
+        core.split_of(4000)
+    assert core.split_of(2000) == "certification" and core.split_of(3999) == "certification"     # DSET2: reserved block
 
 
 # ———————————————————— time index ————————————————————
