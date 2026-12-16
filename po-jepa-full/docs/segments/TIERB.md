@@ -86,3 +86,35 @@ WM 形状（宽×层，头）：1m 120×4（4），3m 192×6（6），10m 384×5
 - 修：整体流结构的根（变体里有 `structure`）要求 `time_weight` 恰好是 0（和 `checks.load_protocol` 的要求一致，读到正数说明文件不是按这个结构标的）；σ_z、λ_s 照旧要有限正数；其余变体不变。
 - 测试：`test_calibrate_addon_writes_the_tf_entry_in_the_formal_root` 改用真的核对；新增 `test_local_base_calibration_time_weight_follows_the_structure`、`test_calibrate_addon_end_to_end_in_the_formal_root`（正式根 1m 档整条 calibrate-addon：真的基础标定核对、只训 JEPA 的 TF、三项梯度范数、λ、写文件、读回、建 TC；只把预训练步数和批数调小、训练批换成合成批）。三项在没修的代码上都失败，修后通过。
 - 请 Codex 一并看：LF 根里还有没有别处假定基础标定的 λ_t 是正数（check-addon、TC 的 run/resume、汇总）。
+
+## Codex 审核 TIERB1-r2（2026-12-16）和 TIERB-fix2
+
+Codex 审的是 `git diff 4686718 f7bb5ca`（TIERB 加 fix1），报告在 Jerry 电脑 `codex-review/2026-12-16_TIERB1-r2.md`。第一次用的编号 TIERB1 没跑起来（审核包从浅克隆打出，解不开），重打完整包后换编号重跑。
+
+结论：1 项 P1，已核实属实并修掉；其余 8 条重点静态核对通过。
+
+- A4 目标式、λ 的标定和训练用同一套配置、空间项的参考能量用真实未来：通过。
+- 旧变体的算术路径不变：静态通过。
+- dg 根下 TF 的粗输入带块内矩：通过。
+- A6 的选法和四档参数量（1,038,928 / 3,141,952 / 10,024,656 / 30,464,528，Codex 按 AdaLN 各层的尺寸另算了一遍，和上面的表一致）：通过。
+- 放行面（408 次门禁判定、18 个 run.py 用例）：没有被意外扩大，equal-step 照旧拒绝。
+- 旧版本的补跑标定文件被明确拒读，不会按新格式误读：通过。
+- share_combined 只进记录，不进总损失和优化器：通过。
+- fix1 的判据，以及正式根里 A4 整条流程没有别处假定基础标定的 λ_t 是正数：通过。
+
+证据边界：Codex 那边的 Python 是 3.15，没有 torch、pytest，所以它没跑张量测试，以上是读代码加标准库探针的结论。张量数值、逐位不变、训练一步这些，依据仍是上面“验证”一节在云端跑的测试；GPU 上没验过。故意改坏的脚本 `mutate.py` 在审核包里，不在仓库里。
+
+### P1：补跑标定文件的条件集合跟着 SEG 变
+
+- 现象：现结构的规模档位（例如 `--scale 3m`）不开 SEG 时 `calibrate-addon` 标出 `transformer_consistency`、`po_jepa_rollout_sup` 两项。`transformer_consistency --segment-truth 1` 是放行的组合，SEG 不进标定文件名，读的是同一个文件；但 SEG 拒绝 rollout_sup，`calibrated_conditions()` 按完整变体挑条件，于是读取器要求这个文件只有 TC 一项，正常的两项文件被拒读。SEG 下又不许重标，所以这条路径走不通。
+- 这是 TIERB 引入的：以前主结构变体下条件集合是写死的 rollout_sup 一项，TIERB 改成按 `condition_allowed` 挑。
+- 影响面：只有现结构档位上 TC 加 SEG。正式方法的根（整体流结构）和 SEG 互斥，不受影响；A6 不读补跑标定，不受影响。
+- 修：条件集合改按“标定身份”定。`checks.CALIBRATION_REUSE_KEYS` 列出变体 dict 里不进标定文件名的键（G14 缩放、SEG、METHOD 开关一二、学习率除数、λ 取另一档、多分辨率对照臂）；`checks.calibration_identity()` 块里 `v7_variant()` 去掉这些键；`calibrated_conditions()` 用 `checks.calibration_identity_allows`。同一个文件名现在对应同一组条件。某个条件在当前完整变体下能不能建、某个命令能不能跑，仍由 `require_variant_allowed` 按完整变体判断，没有放宽。顶层键仍要求恰好相等。
+- 顺带：主结构变体下顶层键不符的报错加了一句指引（旧版本标的文件改名留作记录，再重跑 `calibrate-addon`）。
+- 测试（`tests/test_tierb_tier_baselines.py` 新增 5 项）：
+  - `test_segment_truth_reads_the_file_calibrated_without_it`（β 取 1、0.5）：不开 SEG 的两项文件，开 SEG 后 TC 读同一份并建出模型；rollout_sup 在 SEG 下照旧不能建，SEG 下照旧不许重标。把修法改回去，这项失败。
+  - `test_calibration_reuse_keys_are_the_switches_outside_the_file_name`：16 个开关逐个打开，表里的 8 个不改文件名后缀，表外的 8 个（再加动作搬运）改。
+  - `test_calibration_identity_restores_itself`：嵌套、出错退出后恢复；环境变量的非法值照样报错。
+  - `test_formal_root_file_is_unchanged_by_the_identity_rule`：正式根仍只有 TC 一项。
+- 验证：相关 7 个测试文件 249 项通过，另跑了碰到 SEG、G14 缩放、METHOD、学习率除数、CNORM、多分辨率臂、互逆读出的 9 个测试文件，309 项通过。按约定修 Codex 意见不做故意改坏、不重跑全量回归。
+

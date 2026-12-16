@@ -38,7 +38,7 @@ from po_jepa.rollout_supervision import rollout_predictions, rollout_supervision
 
 CALIBRATED_CONDITIONS = ("fixed_fourier", "transformer_consistency", "po_jepa_rollout_sup")
 # MS：主结构变体（BE 或规模档位）下只标这一项（见文件头）。TIERB：主结构变体下的候选加上 transformer_consistency（档位下能建），
-# 实际标哪几项按 checks.condition_allowed 从候选里挑（calibrated_conditions），顺序同 CALIBRATED_CONDITIONS
+# 实际标哪几项按标定身份从候选里挑（checks.calibration_identity_allows，TIERB-fix2）（calibrated_conditions），顺序同 CALIBRATED_CONDITIONS
 MAIN_STRUCTURE_CALIBRATED_CONDITIONS = ("transformer_consistency", "po_jepa_rollout_sup")
 ENTRY_KEYS = frozenset({"rho", "space_weight", "time_weight", "source"})
 # S28d：多段切分变体下 po_jepa_rollout_sup 这一项多一个键，值是标定时用的切分（只能是 dyadic）
@@ -62,12 +62,15 @@ def main_structure_variant() -> bool:
 
 def calibrated_conditions() -> tuple:
     """MS：当前变体的补跑标定标哪几个条件：主结构变体只有 po_jepa_rollout_sup，其余变体是 CALIBRATED_CONDITIONS（和以前相同）。
-    TIERB：主结构变体下是 MAIN_STRUCTURE_CALIBRATED_CONDITIONS 里当前变体能建的（checks.condition_allowed）：只有 BE 没有档位时仍只有
+    TIERB：主结构变体下是 MAIN_STRUCTURE_CALIBRATED_CONDITIONS 里当前变体能建的：只有 BE 没有档位时仍只有
     rollout_sup（TF 在 BE 下建不出来）；现结构的规模档位是 transformer_consistency、po_jepa_rollout_sup 两项；整体流结构、空间一致性结构的
-    档位根只有 transformer_consistency（rollout_sup 绑着现结构的时间支路，那里建不出来）。"""
+    档位根只有 transformer_consistency（rollout_sup 绑着现结构的时间支路，那里建不出来）。
+    TIERB-fix2（Codex TIERB1-r2 P1）：“能建”按标定身份判断（checks.calibration_identity_allows，只看进标定文件名的开关），不按完整变体：
+    SEG 不进文件名、又拒绝 rollout_sup，按完整变体挑的话，不开 SEG 标出的两项文件在 transformer_consistency 开 SEG 训练时会被要求只有
+    一项而拒读（SEG 下又不许重标）。现在同一个文件名对应同一组条件；这个条件在当前完整变体下能不能建，由各入口的 require_variant_allowed 管。"""
     if not main_structure_variant():
         return CALIBRATED_CONDITIONS
-    return tuple(c for c in MAIN_STRUCTURE_CALIBRATED_CONDITIONS if check.condition_allowed(c))
+    return tuple(c for c in MAIN_STRUCTURE_CALIBRATED_CONDITIONS if check.calibration_identity_allows(c))
 
 
 def file_keys() -> frozenset:
@@ -97,7 +100,10 @@ def load_addon_weights(condition: str) -> dict:
         raise ValueError(f"补跑标定文件不存在：{path}；请先运行 python run.py calibrate-addon")
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
     if type(value) is not dict or set(value) != keys:
-        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(keys))}")
+        hint = ("；主结构变体下条件集合按标定身份定（TIERB 起现结构的规模档位是 transformer_consistency、po_jepa_rollout_sup 两项，"
+                f"整体流、空间一致性结构的档位根只有 transformer_consistency）：以前版本标的 {path.name} 请改名留作记录，"
+                "再用当前代码、不开 SEG 等沿用标定的开关重跑 run.py calibrate-addon") if main_structure_variant() else ""
+        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(keys))}{hint}")
     entry = value[condition]
     protocol = check.load_protocol()
     partition = protocol["loss"].get("temporal_partition", "bisection")
