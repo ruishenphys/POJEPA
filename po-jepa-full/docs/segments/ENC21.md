@@ -36,6 +36,7 @@ DROID（`po_jepa/droid/`）不在范围内，仍只收 V-JEPA 2（`cache.CHECKPO
 | `src/po_jepa/protocols.py` | `merged(scene, extra)` 的测试调节项不许写 `encoder`（基础场景是 V-JEPA 2 时同名报错拦不住，单独拦） |
 | `runtime/ac_training.py` | 官方预训练 `vjepa2_ac` 在 `encoder ≠ vjepa2` 的数据集上报错（它的预测器是在 V-JEPA 2 特征上预训练的，评估报告 §3 第 2 条）；从头训的小号 AC 照常 |
 | `tools/make_tabletop_jobs.py` | `--encoder vjepa21` 可用：每个数据集调节项加 `encoder=vjepa21`，`--checkpoint` 不给时取 `../checkpoints/vjepa2_1_vitg_384.pt` |
+| `tests/test_droid_encode.py` | `test_architecture_is_the_v7_one` 改到 `encoders.py` 里找 V-JEPA 2 的架构参数（构建从 encode_v7 原样搬过去了），DROID 的架构仍逐项等于 v7 的 |
 | `DATASET.md` | 覆盖表（`tools/knob_coverage.py --write`）多一行 `encoder` |
 
 不改：`vjepa.py`、`tubelet_probe.py`、`native_encoder.py`、DROID、`tools/tubelet_probe.py`（S22 历史探针，自己的单摆数据，不走数据集调节项）、

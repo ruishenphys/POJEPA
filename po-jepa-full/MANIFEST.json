@@ -180,7 +180,7 @@
     "tests/test_droid_calibrate_check.py": "6a55ae6cec7fe1a6325888b247b3218a98ce21e893f665d127ea7990a519b28c",
     "tests/test_droid_config.py": "adeef0cc0f1f7698b90d731b1c74b0ccaaf6cb98e78be4b1ab4b5b64a362a159",
     "tests/test_droid_download.py": "10ce9cbe4531d84c0a58225c38a16949acb5a9d989804efa2d12f508cf0205e7",
-    "tests/test_droid_encode.py": "644acfaed4a13a033b118d8596b2d124cb0c72368a3b6a6911f1b98e4b362f6a",
+    "tests/test_droid_encode.py": "68ba2c93ea5ccb2291d4782d1524cbe218052847354cd7a307f6ae994aba208b",
     "tests/test_droid_encode_extra.py": "f18c2f3576991590e079e60d4b543e9b25619f3e766799356a3104e803d84f1d",
     "tests/test_droid_eval_job.py": "0c20878ce691bd67d4aa468db78e182b878ad9db87e45099a338215e8c41d25d",
     "tests/test_droid_evaluate.py": "2174c9d2ee421ac56f17931dcbab06f9444afa090fcf3e7fe99099acc4550397",
