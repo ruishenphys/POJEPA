@@ -83,7 +83,8 @@
 
 ## 6. 验证
 
-- `tests/test_stage1_jobs.py`：33 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
+- `tests/test_stage1_jobs.py`：33 项通过，7 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照和“每个要编码的数据集都合法”跳过）。云端 CPU，Python 3.13、torch CPU。
+- ENC21 合并试验（12-16 15:00 UTC 后，本地，不进分支）：把本分支并到 ENC21 的 6c12fe4（bundle）上，跳过的 7 项全部通过（共 40 项）；完整版（弹球、推方块）和最小版要编码的 20 个数据集串都过 `variants.parse` / `validate`、都是规范写法；试着把 ENC21 从 PENDING 删掉后 40 项仍通过，编码阶段不写 `--draft` 就能出表。所以 ENC21 合入后的定稿只剩：变基、删 PENDING 的 ENC21 一项、改文档。
 - 故意改坏 14 处，13 处被抓到；漏的一处（`root_kind` 的认后缀顺序）是等价改动（两种后缀互不为结尾），不是漏洞。
 - `tests/test_judge_stage1.py`：47 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
   A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定；v1.0 加的两种子探索性、单侧界和 Holm 阈值、A4 被拖垮（落后或发散）、§4.3 写法五种情形、A4 另报（含合梯度比的三个键）和读失败记录、最小版两场景五臂）。

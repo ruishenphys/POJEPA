@@ -102,6 +102,32 @@ def test_canonical_order_matches_variants_once_encoder_is_known(system):
     assert name.partition("~")[2] == variants.format(system, variants.parse(system, name.partition("~")[2]))
 
 
+@pytest.mark.parametrize("version", (("--third", "bouncing_balls"), ("--third", "push"), ("--version", "min")))
+def test_every_encoded_dataset_is_valid_once_encoder_is_known(version):
+    """编码、留出、空间三段里每个要编码的数据集：variants 认得（parse + validate）、调节项串是规范写法、带 encoder=vjepa21、
+    pair / 单帧复制按系统分对、空间采样和留出参数的只编码测试段。ENC21 合入前 variants 不认 encoder，跳过
+    （2026-12-16 在 ENC21 6c12fe4 的合并试验树上核过：三种版本共 20 个数据集全部通过）。"""
+    if not _encoder_known():
+        pytest.skip("ENC21 没合入：variants 还不认 encoder")
+    seen = set()
+    for stage in ("encode", "heldout", "space"):
+        for command, _ in _commands(_jobs("--stage", stage, "--scale", "3m", "--draft", *version)):
+            if not command.startswith("python tools/encode_v7.py "):
+                continue
+            argv = shlex.split(command)
+            get = lambda k, d=None: argv[argv.index(k)+1] if k in argv else d     # noqa: E731
+            system, text, splits = get("--system"), get("--variant"), get("--splits", "train,validation,test")
+            seen.add((system, text))
+            v = variants.parse(system, text)
+            variants.validate(system, v)
+            assert variants.format(system, v) == text, command
+            assert v.encoder == "vjepa21" and (v.tubelet == "pair") == (system in jobs.PAIR_SYSTEMS), command
+            assert (splits == "test") == (v.prand != "train" or v.changes_space()), command
+            assert get("--output").endswith(f"/{system}~{text}-{get('--trajectories')}"), command
+    scenes = 2 if version[0] == "--version" else 3
+    assert len(seen) == scenes*(1+len(jobs.HELDOUT)+len(jobs.NATIVE))
+
+
 # ---------- 2. 条数、种子、目录 ----------
 
 @pytest.mark.parametrize("version,seeds", (("full", (1703, 1704, 1705)),))
@@ -268,18 +294,29 @@ def test_ready_lines_pass_run_py_and_p4p6_lines_are_refused(stage, tmp_path, mon
 
 @pytest.mark.parametrize("stage", STAGES)
 def test_without_draft_pending_lines_are_an_error(stage):
-    err = _jobs("--stage", stage, "--scale", "3m", "--third", "bouncing_balls", ok=False)
-    assert "ENC21" in err
+    """写成随 PENDING 变：一项就绪（从 PENDING 删掉）后，只依赖它的行变成真命令；全部就绪的阶段不写 --draft 也能出表。"""
     lines = _draft(stage)
-    keys = set().union(*(k for _, k in _commands(lines)))
+    commands = _commands(lines)
+    keys = set().union(*(k for _, k in commands))
     assert keys <= set(jobs.PENDING)
-    assert all(k for _, k in _commands(lines))          # 现在每一行都依赖还没就绪的项
-    assert all(l.startswith("#") for l in lines)         # run_jobs.py 全当注释
+    def base(command):          # 编码行只等 2.1 编码段；其余每行还等臂定稿
+        return ({"ENC21"} if command.startswith("python tools/encode_v7.py ") else {"M1", "ENC21"}) & set(jobs.PENDING)
+    assert all(base(c) <= k for c, k in commands)
+    if not keys:
+        assert _jobs("--stage", stage, "--scale", "3m", "--third", "bouncing_balls") == lines
+        return
+    err = _jobs("--stage", stage, "--scale", "3m", "--third", "bouncing_balls", ok=False)
+    assert all(k in err for k in keys)
+    waiting = [l for l in lines if l.startswith(jobs.DRAFT_PREFIX+"[")]
+    assert len(waiting) == sum(bool(k) for _, k in commands) and waiting
+    if all(base(c) for c, _ in commands):
+        assert all(k for _, k in commands) and all(l.startswith("#") for l in lines if l)    # run_jobs.py 全当注释
 
 
 def test_exam_lines_wait_for_the_exam_code():
     for command, pending in _commands(_draft("exam")):
-        assert {"PEXAM", "PRAND-EXAM", "M1", "ENC21"} <= pending, command
+        assert {"PEXAM", "PRAND-EXAM", "M1", "ENC21"} & set(jobs.PENDING) <= pending, command
+        assert pending, command
 
 
 def test_exam_heldout_sheets_follow_the_heldout_segment():
