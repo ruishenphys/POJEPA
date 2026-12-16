@@ -327,8 +327,19 @@ def test_code_check():
     p = prov(t); p["runs"][f"A3/{DWS}/seed1706"]["tool_sha256"] = "other"
     kw = dict(admission={"ID": adm_of(ab(t))}, provenance={"ID": p})
     assert "A1-A3" in R.judge({"ID": t}, rc(t), {"ID": ab(t)}, **kw)["ID"]
-    o = R.judge({"ID": t}, rc(t, {(DWS, "A3", 1703): 0.}), {"ID": ab(t)}, **kw)["ID"]
-    assert set(o) == {"not_issued", "code"} and "代码不一致" in o["not_issued"] and "seed1706" in o["code"]["problems"][0]
+    r1 = rc(t, {(DWS, "A3", 1703): 0.})
+    o = R.judge({"ID": t}, r1, {"ID": ab(t)}, **kw)["ID"]                      # 替补不一致只挡条件版和靠它的句子，原始版照出
+    c = o["conditional"]
+    assert o["code"]["consistent"] and o["A1-A3"]["accuracy"]["verdict"] == "win" and "tiers_conditional" not in o["A1-A3"]["accuracy"]["co_report"]
+    assert set(c) == {"not_issued", "code", "selection"} and "代码不一致" in c["not_issued"] and "seed1706" in c["code"]["problems"][0]
+    assert c["selection"][f"A3/{DWS}"]["selected"] == [1704, 1705, 1706]
+    fine = R.judge({"ID": t}, r1, {"ID": ab(t)}, admission=kw["admission"], provenance={"ID": prov(t)})["ID"]
+    assert fine["conditional"]["code"]["consistent"] and "A1-A3" in fine["conditional"]
+    assert fine["sentences"]["better_dynamics"]["A3"]["named"] and not o["sentences"]["better_dynamics"]["A3"]["named"]
+    assert fine["sentences"]["not_only_consistency_loss"]["sentence"] and o["sentences"]["not_only_consistency_loss"]["sentence"] is None
+    p2 = prov(t); p2["runs"][f"A3/{DWS}/seed1704"]["tool_sha256"] = "other"      # 原始运行不一致：整张表不出
+    o2 = R.judge({"ID": t}, r1, {"ID": ab(t)}, admission=kw["admission"], provenance={"ID": p2})["ID"]
+    assert set(o2) == {"not_issued", "code"} and "代码不一致" in o2["not_issued"]
     good = R.judge({"ID": t}, rc(t), {"ID": ab(t)}, admission={"ID": adm_of(ab(t))}, provenance={"ID": prov(t)})["ID"]
     assert good["code"]["consistent"] and "A1-A3" in good and "absolute_tiers" in good
     two_tables = R.judge({"ID": t, "combo": t}, rc(t), provenance={"ID": prov(t), "combo": dict(prov(t), score_inputs=dict(tool_sha256="y"))})

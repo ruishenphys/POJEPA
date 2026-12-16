@@ -1207,13 +1207,10 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, p
         scope = lambda arm, dws=dws, design=design: dws if (arm == "A5" or (arm == "A6" and a6_dw_only)) else design   # noqa: E731
         ab = (Absolute(absolute[name], scope, admission=(admission or {}).get(name), diverged=t.diverged, stopped=t.stopped)
               if (absolute or {}).get(name) is not None else None)
-        cond_runs = set()
-        if provenance is not None:                                         # 补注七第 30 条：代码不一致不出正式判定，也不降成探索性照出
-            status0 = run_status(t, r_col)
-            if any(v is True and k[1] in CONTROLS and k[2] in FORMAL_SEEDS for k, v in status0.items()) and not wait:
-                _, info0, _ = conditional_view(t, r_col)                   # 条件版用到的替补运行也在这个输出里，一并核
-                cond_runs = {(s, a, sd) for (a, s), v in info0.items() if v["complete"] for sd in v["selected"]}
-            code = code_check(provenance.get(name), set(t.original().answers) | cond_runs, t.scenes, design)
+        if provenance is not None:
+            # 补注七第 30 条：代码不一致不出正式判定，也不降成探索性照出。原始版和条件版各算一个判定（30(b)）：原始版（含逐运行的过档）
+            # 只核原始三个种子的运行；条件版另核它选中的运行，不一致只挡条件版和靠它的 8.2.3 句子（补注八，方案负责线程 17:47 UTC）
+            code = code_check(provenance.get(name), set(t.original().answers), t.scenes, design)
             if len(score_tools) > 1:
                 code["problems"].append("各张表的判分输入落盘工具摘要不同（score_inputs.tool_sha256）"); code["consistent"] = False
             if not code["consistent"]:
@@ -1221,7 +1218,7 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, p
                 continue
         tiers = tiers_block(ab, sorted(absolute[name]), scope) if ab is not None else None
         if wait:
-            out[name] = dict(not_issued=f"{zh_list(wait)}的全集参照还没有：这张表的相对比较、显著好于“不动”和 8.3 都不出，先补参照（预登记 §9.3）；过档结论照出",
+            out[name] = dict(not_issued=f"{name} 表{zh_list(wait)}的全集参照还没有：这张表的相对比较、显著好于“不动”和 8.3 都不出，先补参照（预登记 §9.3）；过档结论照出",
                              pending_scenes=wait, absolute_tiers=tiers, **(dict(code=code) if provenance is not None else {}))
             continue
         o = t.original()
@@ -1240,12 +1237,20 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, p
         if any(v is True and k[1] in CONTROLS and k[2] in FORMAL_SEEDS for k, v in status.items()):
             cv, info, dropped = conditional_view(t, r_col)
             chosen = {k: v["selected"] for k, v in info.items() if v["complete"]}
-            cond = judge_one(cv, name, ab.select(chosen) if ab is not None else None, a6_dw_only)
-            res["conditional"] = dict(cond, label="验证集筛选的未塌缩种子条件分析（不是对所有随机初始化的无条件结论；原始版照常报告，不被它顶替）",
-                                      selection={f"{a}/{s}": v for (a, s), v in info.items()}, arms_not_in=sorted(dropped))
-            for key, c in (("A1-A3", "A3"), ("A1-A6", "A6"), ("A1-A5", "A5")):   # 补注六第 28 条：有条件版时两份档位各报
-                if c not in dropped and key in res:
-                    add_co_report(res[key], ab.select(chosen) if ab is not None else None, "A1", c, key="tiers_conditional")
+            selection = {f"{a}/{s}": v for (a, s), v in info.items()}
+            ccode = (code_check(provenance.get(name), set(o.answers) | {(s, a, sd) for (a, s), sds in chosen.items() for sd in sds}, t.scenes, design)
+                     if provenance is not None else None)
+            if ccode is not None and not ccode["consistent"]:                  # cond 留 None：finalize 里靠条件版的句子都写不成
+                res["conditional"] = dict(not_issued="代码不一致：未塌缩条件版不出（预登记补注七第 30 条）；原始版照出，靠条件版的 8.2.3 句子不写",
+                                          code=ccode, selection=selection)
+            else:
+                cab = ab.select(chosen) if ab is not None else None
+                cond = judge_one(cv, name, cab, a6_dw_only)
+                res["conditional"] = dict(cond, label="验证集筛选的未塌缩种子条件分析（不是对所有随机初始化的无条件结论；原始版照常报告，不被它顶替）",
+                                          selection=selection, arms_not_in=sorted(dropped), **(dict(code=ccode) if ccode is not None else {}))
+                for key, c in (("A1-A3", "A3"), ("A1-A6", "A6"), ("A1-A5", "A5")):   # 补注六第 28 条：有条件版时两份档位各报
+                    if c not in dropped and key in res:
+                        add_co_report(res[key], cab, "A1", c, key="tiers_conditional")
         res["sentences"] = finalize(name, o, res, cond, status, ab)
         res["absolute_tiers"] = tiers
         if provenance is not None:
