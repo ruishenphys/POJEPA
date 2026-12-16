@@ -1190,7 +1190,8 @@ def test_different_manifests_are_compared_file_by_file(tmp_path):
     for manifests in (None, tmp_path/"nowhere"):                      # 没给目录、目录里没有
         got = check("tools", manifests)
         assert not got["consistent"] and sorted(got["missing_manifests"]) == sorted([shas["base"], shas["tools"]])
-    (tmp_path/"manifests"/f"{shas['tools']}.json").write_text("{}")   # 副本的内容和文件名对不上：不算取到
+    # 副本的内容和文件名（sha256）对不上：不算取到。放的是另一份合法的 MANIFEST，不核文件名的话会被当成“只差 R 之外”
+    (tmp_path/"manifests"/f"{shas['tools']}.json").write_bytes((tmp_path/"manifests"/f"{shas['base']}.json").read_bytes())
     got = check("tools")
     assert not got["consistent"] and got["missing_manifests"] == [shas["tools"]] and "按不同处理" in got["reasons"][0]
 
