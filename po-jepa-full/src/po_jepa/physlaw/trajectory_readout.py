@@ -370,7 +370,8 @@ class Problem:
         self.lay = self.fit.lay
         self.obs = observed
         self.f = float(noise_sd)
-        self.transitions = len(self.fit.u)         # the stage: only the first transitions + 1 frames enter the cost
+        self.total = len(self.fit.u)
+        self.transitions = self.total              # the stage: only the first transitions + 1 frames enter the cost
 
     def residuals_batch(self, theta):
         theta = np.atleast_2d(theta)
@@ -408,26 +409,44 @@ def stages(transitions: int) -> list[int]:
     return out+[transitions]
 
 
-def estimate(scene: Scene, observed, u, noise_sd: float, max_nfev: int = MAX_NFEV) -> dict:
-    """Fit one window of frames. → {"coords": {coefficient coordinate: estimate}, "theta", "names", "cost", "costs", "start", "nfev"}.
-    coords holds every coefficient unknown (ln masses of all bodies, ln k, gamma, mu, ratio)."""
-    prob = Problem(scene, observed, u, noise_sd)
-    lay = prob.lay
+def fit(problem, starts=STARTS, stage_list=None, max_nfev: int = MAX_NFEV) -> dict:
+    """The shared entry of every simulator-fit readout (M1, M2 here; other systems pass their own problem object).
+
+    problem must offer: lay (dict with "names", "coefs" = the first len(coefs) entries of the parameter vector, "lower",
+    "upper"), total (transitions of the window), transitions (settable: only the first transitions + 1 frames enter the cost),
+    residuals(theta) (data residuals in noise units, then one prior residual per coefficient), jacobian(theta) and
+    start(shift) (coefficients at prior mean + shift sd, the state from the observations only).
+    starts: coefficient starts in prior standard deviations; stage_list: growing prefixes ending with problem.total
+    (default stages()). → coords {coefficient coordinate: estimate}, theta, names, cost (of the best start), costs (per
+    start), start, nfev, chi2 (sum of squared data residuals of the best start) and dof (data residuals minus unknowns):
+    chi2 / dof far above 1 says the fit missed the optimum, without looking at any truth."""
+    lay = problem.lay
+    stage_list = stages(problem.total) if stage_list is None else list(stage_list)
+    if not stage_list or stage_list[-1] != problem.total or sorted(stage_list) != stage_list:
+        raise ValueError("stages must grow and end with the whole window")
     best, costs, nfev = None, [], 0
-    total = len(prob.fit.u)
-    for shift in STARTS:
-        theta = prob.start(shift)
-        for stage in stages(total):
-            prob.transitions = stage
-            sol = least_squares(prob.residuals, theta, jac=prob.jacobian, bounds=(lay["lower"], lay["upper"]),
+    for shift in starts:
+        theta = problem.start(shift)
+        for stage in stage_list:
+            problem.transitions = stage
+            sol = least_squares(problem.residuals, theta, jac=problem.jacobian, bounds=(lay["lower"], lay["upper"]),
                                 method="trf", x_scale="jac", max_nfev=max_nfev)
             theta = sol.x; nfev += int(sol.nfev)
         costs.append(float(sol.cost))
         if best is None or sol.cost < best[1].cost:
             best = (shift, sol)
     shift, sol = best
+    nc = len(lay["coefs"])
+    data = sol.fun[:len(sol.fun)-nc]
     return {"coords": {c: float(sol.x[i]) for i, c in enumerate(lay["coefs"])}, "theta": sol.x, "names": lay["names"],
-            "cost": float(sol.cost), "costs": costs, "start": shift, "nfev": nfev}
+            "cost": float(sol.cost), "costs": costs, "start": shift, "nfev": nfev,
+            "chi2": float(data@data), "dof": int(data.size-sol.x.size)}
+
+
+def estimate(scene: Scene, observed, u, noise_sd: float, max_nfev: int = MAX_NFEV) -> dict:
+    """Fit one window of frames of M1 / M2 (see fit()). coords holds every coefficient unknown (ln masses of all bodies,
+    ln k, gamma, mu, ratio)."""
+    return fit(Problem(scene, observed, u, noise_sd), max_nfev=max_nfev)
 
 
 def true_theta(scene: Scene, setup, state) -> np.ndarray:

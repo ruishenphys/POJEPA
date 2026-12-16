@@ -588,7 +588,7 @@ def fit_observation(m, r, window):
 def fit_estimate(obs):
     e = trajectory_readout.estimate(obs["scene"], obs["observed"], obs["u"], F_PX)
     return {"tid": obs["tid"], "coords": e["coords"], "cost": e["cost"], "costs": e["costs"], "nfev": e["nfev"],
-            "theta": e["theta"].tolist()}
+            "chi2": e["chi2"], "dof": e["dof"], "theta": e["theta"].tolist()}
 
 
 def fit_diagnostics(m, r, obs, est):

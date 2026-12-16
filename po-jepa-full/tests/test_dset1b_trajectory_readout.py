@@ -140,9 +140,9 @@ def test_estimate_ignores_hidden_truth(system, tid, monkeypatch):
 
 # ———————————————————— the fit model is the reference simulator ————————————————————
 
-@pytest.mark.parametrize("system,tid", ((M1, 4), (M1, 6), (M1, 2), (M2, 5), (M2, 7), (M2, 6), (M2, 11)))
+@pytest.mark.parametrize("system,tid", ((M1, 4), (M1, 6), (M1, 5), (M2, 5), (M2, 7), (M2, 6), (M2, 11)))
 def test_fit_model_matches_reference_at_the_truth(system, tid):
-    """Walls (M1 4; M2 6), both topologies, friction stops (M2 5, 7, 11), all three couplings."""
+    """Walls (M1 4; M2 6), both topologies, damping (M1 5; M2 5, 7), friction stops (M2 5, 7, 11), all three couplings."""
     r = sim(system, tid)
     model = tr.FitModel(scene_of(system, r), tr.window_actions(r["u"], -1, 32, False))
     out = model.simulate(truth_vector(system, r)[None])[0]
@@ -155,9 +155,12 @@ def test_fit_model_matches_reference_at_the_truth(system, tid):
     assert np.abs(tr.FitModel(scene_of(system, r), u).simulate(theta[None], 4)[0]-r["pos"][12:17]).max() < GAP_PX
 
 
-def test_fit_model_event_kinds_are_covered():
+def test_fit_model_reference_cases_cover_every_term():
     kinds = {e[1] for system, tid in ((M1, 4), (M2, 5), (M2, 6), (M2, 7)) for e in sim(system, tid)["events"]}
     assert {"wall", "stick"} <= kinds
+    assert sim(M1, 5)["params"]["gamma"] > .2 and sim(M1, 5)["topology"] == "triangle" and sim(M1, 6)["topology"] == "dumbbell"
+    assert all(sim(M2, 7)["params"][k] > .1 for k in ("gamma", "mu"))
+    assert {sim(M2, t)["params"]["mode"] for t in (5, 6, 7)} == {"push0", "gravity", "uniform"}
 
 
 def test_fit_model_disc_collision_and_slip_start():
@@ -173,6 +176,21 @@ def test_fit_model_disc_collision_and_slip_start():
     scene = tr.Scene(M2, 2, mode="push0")
     out = tr.FitModel(scene, tr.window_actions(u, -1, 32, False)).simulate(tr.true_theta(scene, s, states[0])[None])[0]
     assert np.abs(out-m.readout_target(states, s)).max() < GAP_PX
+
+
+def test_fit_model_static_friction_band():
+    """A body at rest stays stuck while mu_k < |a_ext| <= mu_s and slips once the push exceeds mu_s."""
+    m = core.model(M2)
+    s = m.setup(0, params={"m0": 1., "gamma": 0., "mu": .3, "ratio": 1.4, "mode": "push0"})
+    s = replace(s, geometry={"n": 1, "x0": np.array([[100., 128.]]), "v0": np.array([[0., 0.]])})
+    u = np.zeros((32, 2)); u[4:12] = (.2, 0.); u[16:24] = (.3, 0.)          # F0 u / m = 0.35 (inside the band), then 0.525
+    rec = {}
+    states = m.trajectory(s, u, record=rec)
+    pos = m.readout_target(states, s)
+    assert np.array_equal(pos[:18], np.broadcast_to(pos[0], (18, 1, 2))) and pos[-1, 0, 0] > pos[0, 0, 0]+5.
+    scene = tr.Scene(M2, 1, mode="push0")
+    out = tr.FitModel(scene, tr.window_actions(u, -1, 32, False)).simulate(tr.true_theta(scene, s, states[0])[None])[0]
+    assert np.abs(out-pos).max() < GAP_PX
 
 
 def test_batch_rows_are_independent():
@@ -228,6 +246,17 @@ def test_recovers_the_truth_without_noise(system, tid, coords, tol):
     for c in coords:
         assert abs(e["coords"][c]-r["coords"][c]) < tol, (c, e["coords"][c], r["coords"][c])
     assert e["cost"] == min(e["costs"]) and len(e["costs"]) == len(tr.STARTS)
+    assert e["dof"] == r["pos"].size-len(e["theta"]) and 0. <= e["chi2"] <= 2.*e["cost"]
+
+
+def test_shared_entry_takes_starts_and_stages():
+    r = sim(M1, 6)
+    prob = tr.Problem(scene_of(M1, r), r["pos"], tr.window_actions(r["u"], -1, 32, False), .02)
+    e = tr.fit(prob, starts=(0.,), stage_list=(12, 33))
+    assert len(e["costs"]) == 1 and e["start"] == 0. and abs(e["coords"]["log_k"]-r["coords"]["log_k"]) < .03
+    for bad in ((8, 16), (33, 8, 33), ()):
+        with pytest.raises(ValueError):
+            tr.fit(prob, stage_list=bad)
 
 
 def test_hidden_action_is_recovered():
