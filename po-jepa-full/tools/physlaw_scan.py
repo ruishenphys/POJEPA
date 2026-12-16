@@ -62,7 +62,7 @@ def context_ok(m, coord, r, t0, k=K, events=None):
     disc-disc collision strictly inside, and for ln(m_j / m_0) one whose collisions connect disc 0 and disc j."""
     if coord in getattr(m, "EVENT_COORDS", ()):
         ev = r["events"] if events is None else events
-        pairs = [tuple(e[2]) for e in ev if e[1] == "collision" and not e[3] and t0-k < e[0] < t0]
+        pairs = [tuple(e[2]) for e in m.context_events(ev, r.get("scene", "")) if t0-k < e[0] < t0]
         if not pairs:
             return False
         if not coord.startswith("log_r"):
@@ -309,15 +309,15 @@ def analytic_collisions(m):
 
 def collision_distributions(m, n=100_000):
     """Samplers vs their declared laws (KS + DKW, n = 1e5 geometry draws, no simulation): radius of disc 0 ~ U[10, 14]; impact
-    parameter b / R ~ U[0, 0.9]; the anchored contact time ~ U inside its window (as a fraction of the window)."""
+    parameter b / R ~ U[0, b_max] (0.9; 0.3 in wall_return), tested as b / b_max; the anchored contact time ~ U inside its window (as a fraction of the window)."""
     from po_jepa.physlaw import collisions as col
     rad, b, frac = [], [], []
     for t in range(n):
         g = m.geometry(t, None)
-        lo, hi = col.anchor_window(t)
-        rad.append(g["radii"][0]); b.append(g["aims"][0]["b_over_R"]); frac.append((g["aims"][0]["t_c"]-lo)/(hi-lo))
+        lo, hi = col.anchor_window(t, g["scene"])          # wall_return has its own window
+        rad.append(g["radii"][0]); b.append(g["aims"][0]["b_over_R"]/g["aims"][0]["b_max"]); frac.append((g["aims"][0]["t_c"]-lo)/(hi-lo))
     res = {"radius_uniform": certify.distribution_equivalence(np.array(rad), lambda x: np.clip((x-col.RADII[0])/(col.RADII[1]-col.RADII[0]), 0., 1.)),
-           "impact_parameter_uniform": certify.distribution_equivalence(np.array(b), lambda x: np.clip(x/col.B_MAX, 0., 1.)),
+           "impact_parameter_uniform": certify.distribution_equivalence(np.array(b), lambda x: np.clip(x, 0., 1.)),
            "contact_time_uniform_in_window": certify.distribution_equivalence(np.array(frac), lambda x: np.clip(x, 0., 1.))}
     res["pass"] = all(v["pass"] for v in res.values())
     return res
@@ -607,6 +607,40 @@ def i1b(system, sims, per=16):
     return out
 
 
+def param_use(system, sims, per=60, T=8):
+    """'Identified, then used' (event systems; reported, not a gate): on registered windows whose context may be used for the
+    coordinate (context_ok: it shows a collision), how much do the T frames *after* t0 depend on the coordinate? Same id, the
+    coefficient at one end of its training range (A) or the other (B): A's trajectory up to t0, then A's and B's continuation
+    from A's true state at t0 with A's actions; RMS position gap over bodies and the T frames (the I1b measure, moved from
+    the context to the prediction). 0 means the prediction after such a context does not involve the coordinate at all."""
+    m = core.model(system)
+    out = {}
+    for coord, coef in coord_coef(m).items():
+        if coord not in m.COORDS:
+            continue
+        c = m.COEFS[coef]
+        pool = [r for r in sims if np.isfinite(r["coords"][coord])][:per]
+        gaps = []
+        A, B = c.value(0.), c.value(1.)
+        for r in pool:
+            for va, vb in ((A, B), (B, A)):
+                sa = m.setup(r["tid"], params={coef: va}); sb = m.setup(r["tid"], params={coef: vb})
+                rec = {}
+                st = m.trajectory(sa, r["u"], record=rec)
+                for t0 in time_index.registered_starts(r["tid"]):
+                    if not context_ok(m, coord, r, t0, events=rec.get("events", [])):
+                        continue
+                    f0 = frame(m, t0)
+                    gaps.append(gap(m.readout_target(st[f0:f0+T+1], sa), rollout(system, sb, st[f0], r["u"], t0, T)))
+        if not gaps:
+            continue
+        g = np.asarray(gaps); dep = g > 1e-9
+        out[coord] = {"n": int(len(g)), "share_depending": float(dep.mean()), "median": float(np.median(g)),
+                      "median_where_depending": float(np.median(g[dep])) if dep.any() else None,
+                      "share_at_least_line": float(np.mean(g >= I1B_MEDIAN)), "line": I1B_MEDIAN, "values": [A, B], "T": T}
+    return out
+
+
 # ———————————————————— I1a ————————————————————
 
 def _pad(x, nmax):
@@ -855,6 +889,17 @@ def i1a_level(m, train, ood, level, reading="raw"):
     return out, joint
 
 
+def event_start(m, r, k=K):
+    """Event systems: the registered start whose context holds a usable collision, the later one first (two_disc, three_disc,
+    spin_friction anchor the contact in the later start's context, wall_return in the earlier one's). → the later start if
+    neither context holds one."""
+    starts = sorted(time_index.registered_starts(r["tid"]), reverse=True)
+    for t0 in starts:
+        if any(np.isfinite(r["coords"][c]) and context_ok(m, c, r, t0, k) for c in m.EVENT_COORDS):
+            return t0
+    return starts[0]
+
+
 def fisher(system, sims, n=20, h=1e-4):
     """Local Fisher information of the observable context (positions of the K + 2 raw frames, noise f) w.r.t. the coordinates:
     condition number and Cramér–Rao bounds relative to the training prior standard deviation."""
@@ -867,7 +912,7 @@ def fisher(system, sims, n=20, h=1e-4):
     for r in sims[:n]:
         live = [c for c in names if np.isfinite(r["coords"][c])]
         # event systems (M3): the registered window whose context holds the anchored collision
-        t0 = time_index.registered_starts(r["tid"])[1] if event_system else STARTS[r["tid"] % len(STARTS)]
+        t0 = event_start(m, r) if event_system else STARTS[r["tid"] % len(STARTS)]
         if event_system:
             live = [c for c in live if context_ok(m, c, r, t0)]
         if not live:
@@ -912,9 +957,7 @@ def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), 
         ti = time_index.TimeIndex(m.encoding, K=kk)
         acc = {}
         for r in sims[:n]:
-            t0 = max(time_index.registered_starts(r["tid"]))
-            if kk > K:
-                t0 = max(t0, 20)
+            t0 = event_start(m, r) if kk == K else max(max(time_index.registered_starts(r["tid"])), 20)
             if t0 < kk:
                 continue
             s0 = m.setup(r["tid"])
@@ -1023,26 +1066,32 @@ def i2_events(system, sims):
     names = [c for c in m.COORDS]
     out = {}
     for label, starts_of in (("registered", lambda tid: time_index.registered_starts(tid)), ("all_starts", lambda tid: STARTS)):
-        rows = []
-        for r in sims:
+        rows, world = [], []
+        for k, r in enumerate(sims):
             for t0 in starts_of(r["tid"]):
-                ctx = any(e[1] == "collision" and not e[3] and t0-K < e[0] < t0 for e in r["events"])
+                ctx = any(t0-K < e[0] < t0 for e in m.context_events(r["events"], r["scene"]))
                 pred = any(e[1] == "collision" and not e[3] and t0 < e[0] < t0+8 for e in r["events"])
-                rows.append((r, ctx, pred))
+                rows.append((r, ctx, pred)); world.append(k)
+        # ties in a coefficient (30 % of the worlds have e = 1 exactly, 35 % mu_t = 0) are broken per trajectory, so the windows
+        # of one trajectory stay in one fifth; a per-window tie-break splits them at random and adds sampling noise of several
+        # points to a rate that is 0.5 by construction (seen in the first four-scene scan: 13 pp in two scenes, opposite signs)
+        tie = np.random.Generator(np.random.PCG64(0)).random(len(sims))[np.array(world)]
         share = float(np.mean([c for _, c, _ in rows])); pshare = float(np.mean([p for _, _, p in rows]))
+        both = float(np.mean([c and p for _, c, p in rows]))
         either = float(np.mean([c or p for _, c, p in rows]))
         spread = {}
         for c in names:
             vals = np.array([r["coords"][c] for r, _, _ in rows]); ok = np.isfinite(vals)
             if ok.sum() < 100:
                 continue
-            order = np.lexsort((np.random.Generator(np.random.PCG64(0)).random(int(ok.sum())), vals[ok]))
+            order = np.lexsort((tie[ok], vals[ok]))
             bins = np.full(len(vals), -1)
             bins[np.flatnonzero(ok)[order]] = np.arange(int(ok.sum()))*5//int(ok.sum())
             ev = np.array([cc for _, cc, _ in rows])
             per = [float(np.mean(ev[ok & (bins == b)])) for b in range(5)]
             spread[c] = {"context_rate_by_quintile": per, "max_minus_min_pp": 100*(max(per)-min(per))}
         out[label] = {"context_event_share": share, "prediction_event_share": pshare, "window_with_event_share": either,
+                      "context_and_prediction_event_share": both,
                       "rate_by_quintile": spread, "max_spread_pp": max((v["max_minus_min_pp"] for v in spread.values()), default=0.)}
     reg = out["registered"]
     out["share_line"] = .7
@@ -1202,6 +1251,8 @@ def by_scene(system, train, res, workers, gates):
                 blk["I6"] = i6(system, rows)
             elif g == "I7":
                 blk["I7"] = i7(system, rows, workers)
+        if event_system:
+            blk["param_use"] = param_use(system, rows)
         if "I1a" in res:
             blk["I1a-obs"] = {c: v["by_scene"][scene] for c, v in res["I1a"]["obs"]["coords"].items()
                               if scene in v.get("by_scene", {})}
@@ -1321,6 +1372,16 @@ def md_scene_report(system, res):
                      f"{i2r['registered']['prediction_event_share']:.0%}; all five starts: contexts "
                      f"{i2r['all_starts']['context_event_share']:.0%}, predictions {i2r['all_starts']['prediction_event_share']:.0%}; "
                      f"rate spread across coefficient quintiles {i2r['registered']['max_spread_pp']:.1f} pp (line 10)")
+        if blk.get("param_use"):
+            L.append("- identified, then used (prediction after a context with a collision; coefficient switched between the "
+                     "ends of its range): " + "; ".join(
+                         f"{c}: depends in {v['share_depending']:.0%} of {v['n']} windows, gap >= {v['line']:.2f} px in "
+                         f"{v['share_at_least_line']:.0%}" + (f", median where it depends {v['median_where_depending']:.1f} px"
+                                                               if v["median_where_depending"] is not None else "")
+                         for c, v in blk["param_use"].items()))
+            if "registered" in blk.get("I2", {}):
+                L.append(f"- registered windows with a collision in the context and another in the prediction: "
+                         f"{blk['I2']['registered']['context_and_prediction_event_share']:.0%}")
         if "I4" in blk:
             L.append(f"- I4 (T = {blk['I4']['T']}): median {blk['I4']['median']:.1f} px, < f in {blk['I4']['share_below_f']:.0%}")
         if "I7" in blk and "p95_displacement" in blk["I7"]:

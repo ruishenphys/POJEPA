@@ -1,10 +1,11 @@
 """M3 unequal_collisions (spec v1.1 §4.1 card M3, with M3b): planar discs, free flight on a tilted table, instantaneous impulsive
-collisions, elastic walls. Classical-mechanics physics framework, system "unequal collisions" with three training scenes and one
+collisions, elastic walls. Classical-mechanics physics framework, system "unequal collisions" with four training scenes and one
 held-out scene (spec §16.1, §16.2):
 
   two_disc       2 discs, normal restitution only                                   (training)
   three_disc     3 discs, normal restitution only                                   (training)
   spin_friction  2 discs with tangential Coulomb friction mu_t and spin (I = m r^2 / 2), orientation markers drawn  (training, M3b)
+  wall_return    2 discs, the struck one between the striker and a wall: it returns and the same pair collides again  (training)
   many_disc      4 or 5 discs, normal restitution only                              (held out; shape=many_disc)
 
 Exact event-driven integration. The action tilts the table: every disc gets the same acceleration a = g0 u (g0 = 0.7 px/tick^2),
@@ -57,9 +58,16 @@ REST_SPEED = NONDEGENERATE_SPEED   # disc-disc contacts slower than this are ela
 T_CONTACT = .01              # ticks: a disc-disc collision this soon after another one of the same disc (same tick) is elastic
 BISECTION = 64               # reference integrator: event-time bisection iterations
 
-TRAIN_SCENES = ("two_disc", "three_disc", "spin_friction")
+TRAIN_SCENES = ("two_disc", "three_disc", "spin_friction", "wall_return")
 HOLDOUT_SCENES = ("many_disc",)
-SCENE_BODIES = {"two_disc": 2, "three_disc": 3, "spin_friction": 2}
+SCENE_BODIES = {"two_disc": 2, "three_disc": 3, "spin_friction": 2, "wall_return": 2}
+# wall_return (Jerry 2026-12-16): the struck disc sits between the striker and a wall, bounces off the wall and meets the
+# striker again, so the mass ratio and e shown by the first collision (in a context) decide whether, when and how the second
+# one happens (in the prediction that follows). See UnequalCollisions.geometry.
+WALL_B_SCALE = 1./3.         # impact parameter b / R ~ U[0, 0.3]: the struck disc leaves towards the wall
+WALL_TILT = math.radians(15.)  # line of centres at contact within this angle of the wall normal
+TARGET_SPEED = 1.5           # px / tick: speed of the struck disc before the first contact ~ U[0, 1.5], any direction
+RETURN_LEAD = (2., 5.)       # ticks after the earlier registered start at which equal masses would meet again
 
 # aiming (stream 0), card M3 with the DSET2 range freeze (docs/segments/DSET2.md §2; the card's values are [提议]):
 # impact parameter b in [0, 0.9 (r_i + r_j)] (= [0, 1.8 r] for equal radii, card); speeds U[3, 7] px/tick (card: U[2, 6]); the
@@ -77,14 +85,18 @@ CLEAR_FRAMES = 3             # raw frames of the context strictly before and str
 MARKER = (.25, .85)          # orientation marker: radial segment from 0.25 r to 0.85 r
 
 
-def anchor_window(trajectory_id):
+def anchor_window(trajectory_id, scene=None):
     """(lo, hi) for the first contact time t_c of an id with registered starts a < b (time_index.registered_starts):
     - context of b (pair encoding: raw frames b - K - 1 .. b): at least CLEAR_FRAMES frames strictly before and strictly after
       the contact, i.e. b - K - 2 + CLEAR_FRAMES < t_c < b + 1 - CLEAR_FRAMES;
     - prediction of a (frames a + 1 .. a + K): the contact at least one tick after a (the frames given to the model are all
-      before it) with at least CLEAR_FRAMES frames after it, i.e. a + 1 <= t_c < a + K + 1 - CLEAR_FRAMES."""
+      before it) with at least CLEAR_FRAMES frames after it, i.e. a + 1 <= t_c < a + K + 1 - CLEAR_FRAMES.
+    wall_return: the first contact sits in the context of the *earlier* start a with the same clearances (the return and the
+    second contact are aimed at a's prediction), which also keeps the tilt drift before the contact small (median 0.5 - 8 px)."""
     a, b = time_index.registered_starts(trajectory_id)
     K = time_index.K_CONTEXT
+    if scene == "wall_return":
+        return float(a-K-2+CLEAR_FRAMES), float(a+1-CLEAR_FRAMES)
     lo = max(b-K-2+CLEAR_FRAMES, a+1)
     hi = min(b+1-CLEAR_FRAMES, a+K+1-CLEAR_FRAMES)
     if not lo < hi:
@@ -210,6 +222,7 @@ class UnequalCollisions(LawModel):
         a < b (time_index.registered_starts) and t_c inside the context of b and the prediction of a, with at least three frames
         on each side, so every registered window shows the collision (one in its context, the other in its prediction). The card's
         U[1, 10] put it in the first contexts only (33 % of contexts, 7 % of prediction windows, DSET2 scan).
+        wall_return: pair (0, 1) aimed by _aim_wall_return (same anchored t_c; disc 1 between disc 0 and a wall).
         two_disc / spin_friction: pair (0, 1). three_disc: pair (0, 1), and disc 2 aimed at the free (pre-collision) path of
         disc 0 or 1 (coin) for t_c + delta, delta ~ U[1, 4], on a path that stays clear of discs 0 and 1 until t_c (so the
         anchored contact happens first); whether disc 2 then meets anything is physics (the target has collided). many_disc:
@@ -220,12 +233,13 @@ class UnequalCollisions(LawModel):
         radii = g.uniform(*RADII, 5)
         theta = g.uniform(0., 2*math.pi, 5)
         spin = g.uniform(-SPIN0, SPIN0, 5)
-        lo, hi = anchor_window(trajectory_id)
+        lo, hi = anchor_window(trajectory_id, None if shape is not None else
+                               TRAIN_SCENES[min(int(len(TRAIN_SCENES)*scene_coin), len(TRAIN_SCENES)-1)])
         t_c = g.uniform(lo, hi, 2)
         delta = g.uniform(*FOLLOW_DELAY); follow_coin = g.random()
         b_frac = g.uniform(0., B_MAX, 3)          # pair (0, 1), pair (2, 3), follower: drawn once, never redrawn by the rejection
         if shape is None:
-            scene = TRAIN_SCENES[min(int(3*scene_coin), 2)]
+            scene = TRAIN_SCENES[min(int(len(TRAIN_SCENES)*scene_coin), len(TRAIN_SCENES)-1)]
             n = SCENE_BODIES[scene]
         elif shape == "many_disc":
             scene, n = shape, 4+min(int(2*count_coin), 1)
@@ -242,7 +256,11 @@ class UnequalCollisions(LawModel):
             for p_i, (i, j) in enumerate(pairs):
                 for _ in range(INNER_TRIES):
                     attempts += 1
-                    aim = self._aim_pair(g, r[i], r[j], float(t_c[p_i]), float(b_frac[p_i]))
+                    if scene == "wall_return":
+                        aim = self._aim_wall_return(g, r[i], r[j], float(t_c[p_i]), float(b_frac[p_i])*WALL_B_SCALE,
+                                                    time_index.registered_starts(trajectory_id)[0]-float(t_c[p_i]))
+                    else:
+                        aim = self._aim_pair(g, r[i], r[j], float(t_c[p_i]), float(b_frac[p_i]))
                     if aim is not None and self._fits(np.stack((aim["xi"], aim["xj"])), r[[i, j]], x[:i], r[:i]) and all(
                             _clear_until(aim[xa]-x[k], aim[va]-v[k], r[b]+r[k]+1., t_first+1.)
                             for xa, va, b in (("xi", "vi", i), ("xj", "vj", j)) for k in range(i)):
@@ -251,7 +269,9 @@ class UnequalCollisions(LawModel):
                     ok = False
                     break
                 x[i], x[j], v[i], v[j] = aim["xi"], aim["xj"], aim["vi"], aim["vj"]
-                aims.append({"pair": (i, j), "t_c": float(t_c[p_i]), "b_over_R": float(b_frac[p_i]), "P": aim["P"]})
+                scale = WALL_B_SCALE if scene == "wall_return" else 1.
+                aims.append({"pair": (i, j), "t_c": float(t_c[p_i]), "b_over_R": float(b_frac[p_i])*scale, "b_max": B_MAX*scale,
+                             "P": aim["P"], **{k: aim[k] for k in ("wall", "gap", "return_time") if k in aim}})
             if ok and follower is not None:
                 target, tf = int(follow_coin > .5), float(t_c[0]+delta)
                 for _ in range(INNER_TRIES):
@@ -309,6 +329,38 @@ class UnequalCollisions(LawModel):
             return None
         P = lo+(hi-lo)*uP
         return {"xi": P+ci, "xj": P+cj, "vi": vi, "vj": vj, "P": P}
+
+    @staticmethod
+    def _aim_wall_return(g, ri, rj, t_c, b_frac, lead):
+        """wall_return: striker i hits disc j, which sits between it and a wall. Fixed consumption per attempt: 7 uniforms
+        (wall, relative speed, tilt of the line of centres, speed and direction of j, position along the wall, return time).
+        At contact the line of centres n (from i to j) is within WALL_TILT of the direction to the wall and j's rim is `gap`
+        from the wall. gap = W dt / 2 with W the approach speed and dt = lead + U[RETURN_LEAD]: for equal masses and a
+        resting j the pair meets again dt after the first contact whatever e is (j covers gap out and back at (1 + e) W / 2
+        while i follows at (1 - e) W / 2), i.e. U[RETURN_LEAD] ticks after the earlier registered start. Other mass ratios
+        return earlier (light j), later or never (heavy j): that dependence is what the scene is for. No coefficient is used.
+        lead = earlier registered start - t_c. → None if a start falls outside the walls."""
+        u = g.random(7)
+        side = min(int(4*u[0]), 3)                       # 0: x = 0, 1: x = BOX, 2: y = 0, 3: y = BOX
+        W = SPEED[0]+(SPEED[1]-SPEED[0])*u[1]
+        axis = side//2
+        to_wall = np.zeros(2); to_wall[axis] = -1. if side % 2 == 0 else 1.
+        phi = math.atan2(to_wall[1], to_wall[0])+(2*u[2]-1.)*WALL_TILT
+        n = np.array([math.cos(phi), math.sin(phi)])     # from i to j at contact
+        beta = math.asin(b_frac)
+        th = phi+math.pi+beta                            # direction e of w = v_j - v_i: d_c = -e sqrt(R^2 - b^2) + p b = R n
+        e = np.array([math.cos(th), math.sin(th)])
+        sj = TARGET_SPEED*u[3]; aj = 2*math.pi*u[4]
+        vj = sj*np.array([math.cos(aj), math.sin(aj)]); vi = vj-W*e
+        gap = .5*W*(lead+RETURN_LEAD[0]+(RETURN_LEAD[1]-RETURN_LEAD[0])*u[6])
+        xj = np.zeros(2)
+        xj[axis] = rj+gap if side % 2 == 0 else BOX-rj-gap
+        xj[1-axis] = CENTER[0]+(CENTER[1]-CENTER[0])*u[5]
+        R = ri+rj
+        xi = xj-R*n
+        tau = t_c+1.
+        return {"xi": xi-vi*tau, "xj": xj-vj*tau, "vi": vi, "vj": vj, "P": xi+ri*n, "wall": side, "gap": float(gap),
+                "return_time": float(t_c+2.*gap/W)}
 
     @staticmethod
     def _aim_follower(g, xt, vt, rt, rj, t_hit, b_frac):
@@ -420,6 +472,14 @@ class UnequalCollisions(LawModel):
         the allowed context and actions; every M3 scene is visible (body count, orientation markers), so the two coincide."""
         sid = f"{self.name}/{geometry['scene']}"
         return {"generator_scene_id": sid, "identifiable_mechanism_id": sid}
+
+    def context_events(self, events, scene):
+        """The collisions that can put a context into the event-conditioned subset (spec §3.2 I2: events placed by aiming with
+        initial values and geometry only, so their rate must not depend on a coefficient). Non-degenerate disc-disc collisions;
+        in wall_return only the first one (the aimed contact): whether and when the pair meets again depends on the mass ratio
+        and e by design, it is an outcome to predict, not a condition to select contexts on."""
+        co = [e for e in events if e[1] == "collision" and not e[3]]
+        return co[:1] if str(scene).endswith("wall_return") else co
 
     # ———————————————— state ————————————————
     @staticmethod

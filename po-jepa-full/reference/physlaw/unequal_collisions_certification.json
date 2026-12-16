@@ -21,7 +21,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     }
    }
   },
@@ -52,17 +52,17 @@
     },
     "I1a-obs": {
      "status": "pass",
-     "value": 0.7889642490911963,
+     "value": 0.719508562472402,
      "ci": [
-      0.7696735962209381,
-      0.8071869534612182
+      0.6943640327007533,
+      0.7439839099648771
      ],
      "threshold": 0.6
     },
     "I1b": {
      "status": "pass",
-     "value": 13.445342446493644,
-     "share_below_f": 0.03278688524590164,
+     "value": 10.877583270287218,
+     "share_below_f": 0.031746031746031744,
      "threshold": 5.06
     },
     "I2": {
@@ -74,7 +74,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -98,7 +98,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 526
+     "n": 390
     },
     "I7": {
      "status": "pass"
@@ -109,17 +109,17 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.2768281171702889,
+     "value": 0.26400090602610315,
      "ci": [
-      0.17431178241597348,
-      0.3756274784621612
+      0.1355980164035661,
+      0.3696719040962432
      ],
      "threshold": 0.6
     },
     "I1b": {
      "status": "fail",
-     "value": 4.022266284639046,
-     "share_below_f": 0.2978723404255319,
+     "value": 2.795226525895097,
+     "share_below_f": 0.42857142857142855,
      "threshold": 5.06
     },
     "I2": {
@@ -131,7 +131,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -179,7 +179,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -227,7 +227,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -262,17 +262,17 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.4393164172806885,
+     "value": 0.34500989459402565,
      "ci": [
-      0.3940458990377241,
-      0.4808920264506212
+      0.2978026824109768,
+      0.38475244698365385
      ],
      "threshold": 0.6
     },
     "I1b": {
-     "status": "fail",
-     "value": 5.000503106074647,
-     "share_below_f": 0.14754098360655737,
+     "status": "pass",
+     "value": 5.841660463176591,
+     "share_below_f": 0.12903225806451613,
      "threshold": 5.06
     },
     "I2": {
@@ -284,7 +284,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -308,7 +308,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 534
+     "n": 405
     },
     "I7": {
      "status": "pass"
@@ -319,17 +319,17 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.02782061410326986,
+     "value": -0.02634852824538436,
      "ci": [
-      -0.06154324667897713,
-      0.1040755796644482
+      -0.12245709874620149,
+      0.06164571033145775
      ],
      "threshold": 0.6
     },
     "I1b": {
      "status": "fail",
-     "value": 0.8910192576505278,
-     "share_below_f": 0.7419354838709677,
+     "value": 0.9342109016919093,
+     "share_below_f": 0.7,
      "threshold": 5.06
     },
     "I2": {
@@ -341,7 +341,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.622710411648491
+     "value": 7.677975063160014
     },
     "I5": {
      "status": "pending",
@@ -368,7 +368,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.635373317579457
+     "value": 7.461043955968723
     }
    },
    "generator_scene_id": "unequal_collisions/spin_friction"
@@ -389,7 +389,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 534
+     "n": 405
     },
     "I7": {
      "status": "pass"
@@ -400,26 +400,26 @@
     },
     "I1a-obs": {
      "status": "pass",
-     "value": 0.7986727723336098,
+     "value": 0.8133996699525616,
      "ci": [
-      0.7636669959525495,
-      0.8274464387655386
+      0.7769354971565008,
+      0.8406736747665594
      ],
-     "n": 534,
+     "n": 405,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
      "status": "pass",
-     "value": 9.403389634166778,
-     "share_below_f": 0.09375,
+     "value": 12.85916484524434,
+     "share_below_f": 0.03333333333333333,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 7.728928085647846,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -429,7 +429,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.635373317579457
+     "value": 7.461043955968723
     },
     "I5": {
      "status": "pending",
@@ -454,7 +454,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 534
+     "n": 405
     },
     "I7": {
      "status": "pass"
@@ -465,26 +465,26 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.4714130208022682,
+     "value": 0.45387160322732356,
      "ci": [
-      0.39460939597351896,
-      0.5463395602875026
+      0.37817691561565825,
+      0.520977589205572
      ],
-     "n": 534,
+     "n": 405,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
-     "status": "fail",
-     "value": 5.000503106074647,
-     "share_below_f": 0.1935483870967742,
+     "status": "pass",
+     "value": 5.887726516826679,
+     "share_below_f": 0.16666666666666666,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 7.728928085647846,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -494,7 +494,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.635373317579457
+     "value": 7.461043955968723
     },
     "I5": {
      "status": "pending",
@@ -519,7 +519,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 534
+     "n": 405
     },
     "I7": {
      "status": "pass"
@@ -530,26 +530,26 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.02782061410326986,
+     "value": -0.02634852824538436,
      "ci": [
-      -0.06154324667897713,
-      0.1040755796644482
+      -0.12245709874620149,
+      0.06164571033145775
      ],
-     "n": 534,
+     "n": 405,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
      "status": "fail",
-     "value": 0.8910192576505278,
-     "share_below_f": 0.7419354838709677,
+     "value": 0.9342109016919093,
+     "share_below_f": 0.7,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 7.728928085647846,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -559,7 +559,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.635373317579457
+     "value": 7.461043955968723
     },
     "I5": {
      "status": "pending",
@@ -587,7 +587,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.531272820361442
+     "value": 7.50637719854514
     }
    },
    "generator_scene_id": "unequal_collisions/three_disc"
@@ -608,7 +608,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 526
+     "n": 390
     },
     "I7": {
      "status": "pass"
@@ -619,26 +619,26 @@
     },
     "I1a-obs": {
      "status": "pass",
-     "value": 0.7736380979342026,
+     "value": 0.7002873061927278,
      "ci": [
-      0.7310010222488097,
-      0.8075045718501022
+      0.6371831622751231,
+      0.7520827843384827
      ],
-     "n": 526,
+     "n": 390,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
      "status": "pass",
-     "value": 13.815429876263867,
-     "share_below_f": 0.03225806451612903,
+     "value": 12.274306148869918,
+     "share_below_f": 0.06349206349206349,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 3.809523809523813,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -648,7 +648,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.531272820361442
+     "value": 7.50637719854514
     },
     "I5": {
      "status": "pending",
@@ -673,7 +673,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 526
+     "n": 390
     },
     "I7": {
      "status": "pass"
@@ -684,26 +684,26 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.2768281171702889,
+     "value": 0.26400090602610315,
      "ci": [
-      0.17431178241597348,
-      0.3756274784621612
+      0.1355980164035661,
+      0.3696719040962432
      ],
-     "n": 362,
+     "n": 263,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
      "status": "fail",
-     "value": 4.022266284639046,
-     "share_below_f": 0.2978723404255319,
+     "value": 2.795226525895097,
+     "share_below_f": 0.42857142857142855,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 3.809523809523813,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -713,7 +713,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.531272820361442
+     "value": 7.50637719854514
     },
     "I5": {
      "status": "pending",
@@ -738,7 +738,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 526
+     "n": 390
     },
     "I7": {
      "status": "pass"
@@ -749,26 +749,26 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.37144702221864645,
+     "value": 0.3229475173554057,
      "ci": [
-      0.30209337890911386,
-      0.4259094736774085
+      0.2251716309675727,
+      0.40211266632705867
      ],
-     "n": 526,
+     "n": 390,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
-     "status": "pass",
-     "value": 6.003668702444769,
-     "share_below_f": 0.14285714285714285,
+     "status": "fail",
+     "value": 5.609509339873735,
+     "share_below_f": 0.20634920634920634,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 3.809523809523813,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -778,7 +778,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.531272820361442
+     "value": 7.50637719854514
     },
     "I5": {
      "status": "pending",
@@ -806,7 +806,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.735403839151253
+     "value": 7.615862696169769
     }
    },
    "generator_scene_id": "unequal_collisions/two_disc"
@@ -827,7 +827,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 540
+     "n": 425
     },
     "I7": {
      "status": "pass"
@@ -838,26 +838,26 @@
     },
     "I1a-obs": {
      "status": "pass",
-     "value": 0.7951247563359156,
+     "value": 0.8127193683440336,
      "ci": [
-      0.7549993971348374,
-      0.8279054014933447
+      0.7752408874388994,
+      0.843088510206125
      ],
-     "n": 540,
+     "n": 425,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
     "I1b": {
      "status": "pass",
      "value": 12.924927820238612,
-     "share_below_f": 0.06451612903225806,
+     "share_below_f": 0.0967741935483871,
      "threshold": 5.06
     },
     "I2": {
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 0.92592592592593,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -867,7 +867,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.735403839151253
+     "value": 7.615862696169769
     },
     "I5": {
      "status": "pending",
@@ -892,7 +892,7 @@
     },
     "I6": {
      "status": "pass",
-     "n": 540
+     "n": 425
     },
     "I7": {
      "status": "pass"
@@ -903,12 +903,12 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.47273262752090595,
+     "value": 0.4171880806982874,
      "ci": [
-      0.4005705028841975,
-      0.539693875022192
+      0.31874236077111456,
+      0.4993839315148747
      ],
-     "n": 540,
+     "n": 425,
      "threshold": 0.6,
      "reading": "collision_fit"
     },
@@ -922,7 +922,7 @@
      "status": "fail",
      "context_event_share": 0.5,
      "share_threshold": 0.7,
-     "max_rate_spread_pp": 0.92592592592593,
+     "max_rate_spread_pp": 0.0,
      "spread_threshold_pp": 10.0,
      "scope": "event-conditioned subset"
     },
@@ -932,7 +932,7 @@
     },
     "I4": {
      "status": "pass",
-     "value": 7.735403839151253
+     "value": 7.615862696169769
     },
     "I5": {
      "status": "pending",
@@ -940,6 +940,160 @@
     }
    },
    "generator_scene_id": "unequal_collisions/two_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.374845444488506
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass",
+     "n": 380
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.5317717290516977,
+     "ci": [
+      0.4536815296310226,
+      0.5937139913638789
+     ],
+     "n": 380,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 7.601699062212698,
+     "share_below_f": 0.18518518518518517,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "fail",
+     "context_event_share": 0.5,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "event-conditioned subset"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.374845444488506
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass",
+     "n": 380
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.1516490926617362,
+     "ci": [
+      0.05493679623099445,
+      0.2413655526964366
+     ],
+     "n": 380,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 3.8215114860211385,
+     "share_below_f": 0.2222222222222222,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "fail",
+     "context_event_share": 0.5,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "event-conditioned subset"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.374845444488506
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
   }
  ]
 }
