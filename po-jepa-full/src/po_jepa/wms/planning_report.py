@@ -52,6 +52,20 @@ def per_seed_diffs(a: dict, b: dict) -> list:
     return [float(np.mean(np.asarray(a[s], dtype=np.float64) - np.asarray(b[s], dtype=np.float64))) for s in common]
 
 
+def ratio_bootstrap(num: np.ndarray, den: np.ndarray, *, resamples: int = BOOTSTRAP, seed: int = BOOTSTRAP_SEED) -> dict:
+    """num、den [S, E]（或 [E]）：R = Σ_e mean_s num / Σ_e mean_s den，按回合重抽（分子分母同一组下标）给 95% 百分位区间。
+    用在换动作相对误差上：分母是真实差分的大小，逐回合可能接近 0（两串动作到了同一个终点），所以比的是总量之比。"""
+    n = np.atleast_2d(np.asarray(num, dtype=np.float64)).mean(0)
+    d = np.atleast_2d(np.asarray(den, dtype=np.float64)).mean(0)
+    if n.shape != d.shape or n.shape[0] < 2 or not (np.isfinite(n).all() and np.isfinite(d).all()) or d.sum() <= 0:
+        raise ValueError("need finite per-episode numerators and denominators with a positive total")
+    idx = np.random.default_rng(seed).integers(0, n.shape[0], size=(resamples, n.shape[0]))
+    den_b = d[idx].sum(1)
+    boot = n[idx].sum(1)/np.where(den_b > 0, den_b, np.nan)
+    lo, hi = np.nanpercentile(boot, [2.5, 97.5])
+    return {"R": float(n.sum()/d.sum()), "ci95": [float(lo), float(hi)]}
+
+
 def holm(pvalues: dict, alpha: float = ALPHA) -> dict:
     """Holm 逐步下降：按 p 从小到大，第 i 个（从 0 数）和 alpha/(m − i) 比，第一次不拒绝之后全部不拒绝。"""
     keys = sorted(pvalues, key=lambda k: (pvalues[k], str(k)))
@@ -119,19 +133,24 @@ def outcomes(run: dict, key: str = "success") -> np.ndarray:
 
 
 def collect(root: Path, env: str, cost: str = PRIMARY_COST) -> dict:
-    """<root>/<env>/<arm>/seed<k>/<cost> 和 <root>/<env>/<random|zero>。缺的臂不收；同一臂各种子的回合表必须一致。"""
+    """<root>/<env>/<arm>/seed<k>/<cost>、<root>/<env>/<random|zero|blind>，以及动作失效干预 <arm>/seed<k>/<cost>-actzero。
+    缺的臂不收；所有运行的回合表必须一致。"""
     base = Path(root)/env
-    arms = {}
-    for arm in pl.ARMS:
-        seeds = sorted((base/arm).glob(f"seed*/{cost}"), key=lambda p: int(p.parent.name[4:])) if (base/arm).exists() else []
-        if seeds:
-            arms[arm] = {int(p.parent.name[4:]): pl.read_run(p) for p in seeds}
+
+    def by_seed(arm: str, leaf: str, actions: str) -> dict:
+        found = sorted((base/arm).glob(f"seed*/{leaf}"), key=lambda p: int(p.parent.name[4:])) if (base/arm).exists() else []
+        runs = {int(p.parent.name[4:]): pl.read_run(p) for p in found}
+        for seed, run in runs.items():
+            if run["head"].get("actions") != actions or run["head"].get("cost") != cost:
+                raise ValueError(f"{env}/{arm}/seed{seed}/{leaf}: run.json 记的 actions、cost 和目录名对不上")
+        return runs
+    arms = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, cost, "own"))}
+    disabled = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, f"{cost}-actzero", "zero"))}
     refs = {row: pl.read_run(base/row) for row in pl.REFERENCE_ROWS if (base/row/"run.json").exists()}
-    seeds_ref = [tuple(r["ep_seed"] for r in run["episodes"]) for runs in arms.values() for run in runs.values()]
-    seeds_ref += [tuple(r["ep_seed"] for r in run["episodes"]) for run in refs.values()]
-    if len(set(seeds_ref)) > 1:
+    every = [run for group in (arms, disabled) for runs in group.values() for run in runs.values()] + list(refs.values())
+    if len({tuple(r["ep_seed"] for r in run["episodes"]) for run in every}) > 1:
         raise ValueError(f"{env}: runs use different episode tables")
-    return {"arms": arms, "refs": refs}
+    return {"arms": arms, "refs": refs, "disabled": disabled}
 
 
 def _mechanism(runs: dict, block: str, kind: str, key: str) -> dict:
@@ -174,6 +193,31 @@ def env_report(found: dict, **kw) -> dict:
             for arm, v in vals.items():
                 mech[f"{block}/{kind}/{arm}/mean"] = float(np.mean([v[s].mean() for s in v]))
     report["mechanism"] = mech
+    # 动作对照（§4.6 第 3、4 条，不进判定、不做多重校正）
+    actions = {"vs_blind": None, "blind_vs_random": None, "disabled_equals_blind": {}, "swap": {}}
+    if "blind" in found["refs"]:
+        blind = outcomes(found["refs"]["blind"])[None]
+        actions["vs_blind"] = {arm: paired_bootstrap(x, blind, **kw) for arm, x in arms.items()}
+        if "random" in found["refs"]:
+            actions["blind_vs_random"] = paired_bootstrap(blind, outcomes(found["refs"]["random"])[None], **kw)
+        plans = [r["plan_model_units"] for r in found["refs"]["blind"]["episodes"]]
+        for arm, runs in found.get("disabled", {}).items():
+            # 干预核对：真检查点在动作置零下规划出来的计划必须和 blind 行逐位相同
+            actions["disabled_equals_blind"][arm] = {s: [r["plan_model_units"] for r in run["episodes"]] == plans
+                                                     for s, run in sorted(runs.items())}
+    for kind in pl.COSTS:
+        vals = {arm: {q: _mechanism(runs, "action_swap", kind, q) for q in ("error", "real_diff", "pred_diff")}
+                for arm, runs in found["arms"].items()}
+        stack = lambda v: np.stack([v[s] for s in sorted(v)])          # noqa: E731
+        for arm, v in vals.items():
+            # 相对误差 = 误差总量 / 真实差分总量：不看动作的模型恰好是 1，完全预测对是 0。响应幅度 = 预测差分 / 真实差分。
+            actions["swap"][f"{kind}/{arm}"] = {"relative_error": ratio_bootstrap(stack(v["error"]), stack(v["real_diff"]), **kw),
+                                                "response_ratio": ratio_bootstrap(stack(v["pred_diff"]), stack(v["real_diff"]), **kw),
+                                                "error_mean": float(stack(v["error"]).mean())}
+        for a, b in CONTRASTS:
+            if a in vals and b in vals:
+                actions["swap"][f"{kind}/{a}-{b}"] = paired_bootstrap(stack(vals[a]["error"]), stack(vals[b]["error"]), **kw)
+    report["actions"] = actions
     return report
 
 

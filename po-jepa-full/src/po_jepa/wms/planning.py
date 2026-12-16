@@ -61,7 +61,8 @@ EPISODES = 96                               # meta.eval_episodes
 UPSTREAM_META_SEED = 1                      # meta.seed
 UPSTREAM_WORLD_SIZE = 8                     # nodes 1 × tasks_per_node 8
 ARMS = ("lf", "tf", "jepa_wm")              # A1 LF、A3 TF、A6 JEPA-WM（WMS-b 的 load_for_planning）
-REFERENCE_ROWS = ("random", "zero")         # 不训练的参照行
+REFERENCE_ROWS = ("random", "zero", "blind")  # 不训练的参照行；blind = 关掉动作的对照（代价对所有候选相同的 CEM）
+ACTION_MODES = ("own", "zero")              # 训练臂喂给模型的动作：own 候选自己的；zero 全部置零（动作失效干预，WMS-c.md §4.6）
 COSTS = ("ln_l2", "ln_l1")                  # 主代价、次代价（WMS-c.md §2）
 LN_EPS = 1e-5                               # = LossConfig.layer_norm_epsilon（项目固定值，jepa_distance 同一个）
 CLIP_MARGIN = 1e-3                          # 归一化动作截到 ±(ACTION_BOUND_SIGMA − CLIP_MARGIN)，避免 float32 舍入碰界
@@ -201,14 +202,23 @@ Predictor = Callable[..., torch.Tensor]
 
 
 def make_cost_fn(model: Predictor, z0: torch.Tensor, z_goal: torch.Tensor, control_spec: ControlSpec, *, kind: str, eps: float = LN_EPS,
-                 chunk: int, tag: str) -> Callable[[torch.Tensor], torch.Tensor]:
-    """候选 u [S, H, 10]（CPU float32）→ 代价 [S]（CPU float64）：每 chunk 个一次前向 model(z0, controls, duration=H, grid)。"""
+                 chunk: int, tag: str, actions: str = "own") -> Callable[[torch.Tensor], torch.Tensor]:
+    """候选 u [S, H, 10]（CPU float32）→ 代价 [S]（CPU float64）：每 chunk 个一次前向 model(z0, controls, duration=H, grid)。
+    actions="zero"（动作失效干预）：模型对每个候选看到的都是全零动作。所有候选的输入逐位相同，所以只前向一次、
+    把这一个代价给所有候选（并列是精确的，不受批内浮点差别影响）。"""
     if z0.ndim != 2 or z_goal.shape != z0.shape:
         raise ValueError("start and goal features must both be [N, E]")
+    if actions not in ACTION_MODES:
+        raise ValueError(f"actions must be one of {ACTION_MODES}")
     grid = regular_grid(GRID, GRID)
     device = z0.device
 
     def cost(u: torch.Tensor) -> torch.Tensor:
+        if actions == "zero":
+            return own(torch.zeros_like(u[:1])).expand(u.shape[0]).clone()
+        return own(u)
+
+    def own(u: torch.Tensor) -> torch.Tensor:
         out = []
         with torch.no_grad():
             for i in range(0, u.shape[0], chunk):
@@ -250,6 +260,11 @@ def cem(cost_fn: Callable[[torch.Tensor], torch.Tensor], config: CEMConfig, *, s
         rounds.append({"min_cost": float(cost.min()), "elite_mean": float(cost[order].mean()),
                        "elite_std": float(cost[order].std()), "mean_sample_cost": float(cost[0])})
     return {"plan": mean[:config.executed].clone(), "rounds": rounds, "clipped_values": clipped}
+
+
+def blind_cost(u: torch.Tensor) -> torch.Tensor:
+    """关掉动作的对照：代价和候选无关（任何不看动作的模型都是这样）。CEM 的精英就是稳定排序下的前 K 个样本。"""
+    return torch.zeros(u.shape[0], dtype=torch.float64)
 
 
 # ---------------------------------------------------------------- 上游环境
@@ -375,11 +390,33 @@ def reset_to_init(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup)
         raise ValueError(f"{env.name}/ep{ep.index}: reset did not return to the episode's start state")
 
 
-def random_plan(env: ev.EnvSpec, ep: Episode, config: CEMConfig) -> torch.Tensor:
-    """random 参照行的动作（归一化单位，[executed, action_dim]）；臂的共同动作读数用同一串。和 CEM 噪声种子错开。"""
-    g = torch.Generator().manual_seed(noise_seed(env.name, ep.index) ^ 0x5A5A)
+RANDOM_STREAMS = (0x5A5A, 0xA5A5)           # 和 CEM 噪声种子异或：0 = random 行 / 共同动作，1 = 换动作读数的第二串
+
+
+def random_plan(env: ev.EnvSpec, ep: Episode, config: CEMConfig, stream: int = 0) -> torch.Tensor:
+    """随机动作（归一化单位，[executed, action_dim]）。stream 0：random 参照行，也是臂的共同动作；stream 1：换动作读数的
+    第二串。两串之间、和 CEM 噪声之间种子都错开。"""
+    g = torch.Generator().manual_seed(noise_seed(env.name, ep.index) ^ RANDOM_STREAMS[stream])
     bound = ev.ACTION_BOUND_SIGMA - CLIP_MARGIN
     return torch.randn(config.executed, config.action_dim, generator=g).clamp(-bound, bound)
+
+
+def swap_difference(pred_a: torch.Tensor, pred_b: torch.Tensor, real_a: torch.Tensor, real_b: torch.Tensor, *,
+                    eps: float = LN_EPS) -> dict:
+    """换动作差分误差：同一起点、两串动作 a、b。ΔP = LN(P_a) − LN(P_b)，ΔZ = LN(Z_a) − LN(Z_b)，全部 [N, E]。
+    每种代价记 error = m(ΔP − ΔZ)、real_diff = m(ΔZ)、pred_diff = m(ΔP)；m 对 ln_l2 是逐元素平方的均值，对 ln_l1 是绝对值的均值。
+    两串共有、和动作无关的预测误差在差分里大部分抵消（LN 逐 token 归一，不是精确抵消）；不看动作的模型 ΔP = 0，error = real_diff。"""
+    xs = (pred_a, pred_b, real_a, real_b)
+    if any(x.ndim != 2 or x.shape != pred_a.shape or x.dtype != torch.float32 for x in xs):
+        raise ValueError("swap difference needs four float32 [N, E] tensors of one shape")
+    e = pred_a.shape[-1]
+    pa, pb, za, zb = (F.layer_norm(x, (e,), eps=eps) for x in xs)
+    dp, dz = pa - pb, za - zb
+    out = {}
+    for kind in COSTS:
+        m = (lambda x: float(x.square().mean())) if kind == "ln_l2" else (lambda x: float(x.abs().mean()))
+        out[kind] = {"error": m(dp - dz), "real_diff": m(dz), "pred_diff": m(dp)}
+    return out
 
 
 def success_details(env: ev.EnvSpec, goal: np.ndarray, final: np.ndarray, verdict: dict) -> dict:
@@ -411,21 +448,25 @@ def encode_pair(encoder, env: ev.EnvSpec, pair: tuple[np.ndarray, np.ndarray], d
 
 def run_episode(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup, *, row: str, model: Predictor | None = None,
                 encoder=None, config: CEMConfig = UPSTREAM_CEM, cost: str = "ln_l2", eps: float = LN_EPS, chunk: int = 100,
-                device="cpu") -> dict:
+                device="cpu", actions: str = "own") -> dict:
     """一条回合：row ∈ ARMS（CEM + 模型）或 REFERENCE_ROWS（不看模型）。执行 executed 个模型步 = 5·executed 个环境步，
-    成功按最后一步的状态（env.eval_state）。环境必须停在 setup 的起点状态（setup_episode 保证）。"""
+    成功按最后一步的状态（env.eval_state）。环境必须停在 setup 的起点状态（setup_episode 保证）。
+    actions="zero" 只对训练臂有意义：规划时模型看到的动作全置零（动作失效干预），执行的仍是 CEM 的均值。"""
+    if actions not in ACTION_MODES or (actions != "own" and row not in ARMS):
+        raise ValueError("actions='zero' is an intervention on a trained arm")
     random.seed(ep.seed); np.random.seed(ep.seed % 2**32); torch.manual_seed(ep.seed)
     started = time.time()
     record = {"schema": SCHEMA, "env": env.name, "row": row, "episode": ep.index, "ep_seed": ep.seed, "rank": ep.rank,
               "local_seed": ep.local_seed, "source": setup.source, "init_state": setup.init_state.tolist(),
-              "goal_state": setup.goal_state.tolist(), "cost": cost if row in ARMS else None}
+              "goal_state": setup.goal_state.tolist(), "cost": cost if row in ARMS else None,
+              "actions": actions if row in ARMS else None}
     spec = ev.control_spec(env)
     if row in ARMS:
         if model is None or encoder is None:
             raise ValueError("a trained arm needs a model and an encoder")
         z0 = encode_pair(encoder, env, setup.init_pair, device)
         zg = encode_pair(encoder, env, setup.goal_pair, device)
-        fn = make_cost_fn(model, z0, zg, spec, kind=cost, eps=eps, chunk=chunk, tag=f"{env.name}/ep{ep.index}")
+        fn = make_cost_fn(model, z0, zg, spec, kind=cost, eps=eps, chunk=chunk, tag=f"{env.name}/ep{ep.index}", actions=actions)
         found = cem(fn, config, seed=noise_seed(env.name, ep.index))
         plan = found["plan"]
         record.update(cem_rounds=found["rounds"], clipped_values=found["clipped_values"], noise_seed=noise_seed(env.name, ep.index))
@@ -433,6 +474,10 @@ def run_episode(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup, *
         plan = random_plan(env, ep, config)
     elif row == "zero":
         plan = zero_plan(env, config.executed)
+    elif row == "blind":
+        found = cem(blind_cost, config, seed=noise_seed(env.name, ep.index))
+        plan = found["plan"]
+        record.update(clipped_values=found["clipped_values"], noise_seed=noise_seed(env.name, ep.index))
     else:
         raise ValueError(f"row must be one of {ARMS + REFERENCE_ROWS}")
     physical = to_physical(plan, env)
@@ -456,24 +501,30 @@ def run_episode(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup, *
                                    "reached_to_goal": float(planning_cost(z_final[None], zg, k, eps=eps)[0]),
                                    "predicted_to_reached": float(planning_cost(pred, z_final, k, eps=eps)[0])}
                                for k in COSTS}
-        # 共同动作读数：所有臂、所有种子都用 random 行的同一串动作，从同一起点真跑一遍，比预测终点和真到的终点。
-        # 动作不由模型挑，所以不含“规划器专挑模型出错的动作”这一项，是各臂可直接比的动力学误差。主回合已结束，不影响上面的结果。
-        common = random_plan(env, ep, config)
-        reset_to_init(env_handle, env, ep, setup)
-        c_obs, _, c_dones, c_infos = env_handle.step_multiple(to_physical(common, env))
-        if len(c_obs) != common.shape[0]*ev.FRAMESKIP or not c_dones[-1]:
-            raise ValueError("the common-action rollout must run the whole episode")
-        c_last = _frame(c_obs[-1])
-        c_prev = _frame(c_obs[-1 - ev.FRAMESKIP]) if len(c_obs) > ev.FRAMESKIP else c_last
-        z_common = encode_pair(encoder, env, (c_prev, c_last), device)
-        with torch.no_grad():
-            c_controls = candidate_controls(common[None].contiguous(), spec, device, (f"{env.name}/ep{ep.index}/common",))
-            c_pred = model(z0[None], c_controls, torch.tensor([float(common.shape[0])], dtype=torch.float64),
-                           regular_grid(GRID, GRID)).float()
-        record["common_action"] = {"final_state": _state(c_infos[-1]["state"]).tolist(),
-                                   **{k: {"predicted_to_reached": float(planning_cost(c_pred, z_common, k, eps=eps)[0]),
-                                          "start_to_reached": float(planning_cost(z0[None], z_common, k, eps=eps)[0])}
+        # 共同动作读数和换动作读数：所有臂、所有种子都用同两串随机动作（a = random 行那一串，b = 第二串），各从同一起点
+        # 真跑一遍。动作不由模型挑，所以不含“规划器专挑模型出错的动作”这一项。主回合已结束，不影响上面的结果。
+        def replay(stream: int, name: str):
+            u = random_plan(env, ep, config, stream)
+            reset_to_init(env_handle, env, ep, setup)
+            r_obs, _, r_dones, r_infos = env_handle.step_multiple(to_physical(u, env))
+            if len(r_obs) != u.shape[0]*ev.FRAMESKIP or not r_dones[-1]:
+                raise ValueError("the fixed-action rollout must run the whole episode")
+            r_last = _frame(r_obs[-1])
+            r_prev = _frame(r_obs[-1 - ev.FRAMESKIP]) if len(r_obs) > ev.FRAMESKIP else r_last
+            z_end = encode_pair(encoder, env, (r_prev, r_last), device)
+            with torch.no_grad():
+                ctl = candidate_controls(u[None].contiguous(), spec, device, (f"{env.name}/ep{ep.index}/{name}",))
+                p_end = model(z0[None], ctl, torch.tensor([float(u.shape[0])], dtype=torch.float64),
+                              regular_grid(GRID, GRID)).float()
+            return z_end, p_end, _state(r_infos[-1]["state"])
+        z_a, p_a, s_a = replay(0, "common")
+        z_b, p_b, s_b = replay(1, "swap")
+        record["common_action"] = {"final_state": s_a.tolist(),
+                                   **{k: {"predicted_to_reached": float(planning_cost(p_a, z_a, k, eps=eps)[0]),
+                                          "start_to_reached": float(planning_cost(z0[None], z_a, k, eps=eps)[0])}
                                       for k in COSTS}}
+        record["action_swap"] = {"final_state_b": s_b.tolist(),
+                                 **swap_difference(p_a[0].cpu(), p_b[0].cpu(), z_a.cpu(), z_b.cpu(), eps=eps)}
     record["seconds"] = time.time() - started
     return record
 
@@ -507,12 +558,12 @@ class _NoGlobals(pickle.Unpickler):
 
 def run(env: ev.EnvSpec, *, row: str, episodes: tuple[Episode, ...], env_handle, out_dir: Path, identity: dict,
         model: Predictor | None = None, encoder=None, config: CEMConfig = UPSTREAM_CEM, cost: str = "ln_l2",
-        eps: float = LN_EPS, chunk: int = 100, device="cpu", pusht_val=None, draws=None) -> Path:
+        eps: float = LN_EPS, chunk: int = 100, device="cpu", pusht_val=None, draws=None, actions: str = "own") -> Path:
     """逐回合写 <out_dir>/episodes/ep<编号3位>.json（已有且身份一致就跳过，可断点续跑），最后写 run.json。"""
     out_dir = Path(out_dir)
     (out_dir/"episodes").mkdir(parents=True, exist_ok=True)
     head = {"schema": RUN_SCHEMA, "env": env.name, "row": row, "cost": cost if row in ARMS else None,
-            "cem": dataclasses.asdict(config), "identity": identity, "upstream_commit": ev.UPSTREAM_COMMIT,
+            "actions": actions if row in ARMS else None, "cem": dataclasses.asdict(config), "identity": identity, "upstream_commit": ev.UPSTREAM_COMMIT,
             "sources": {s: cache.file_sha(ROOT/s) for s in SOURCES}}
     head_file = out_dir/"run.json"
     if head_file.exists():
@@ -527,7 +578,7 @@ def run(env: ev.EnvSpec, *, row: str, episodes: tuple[Episode, ...], env_handle,
             continue
         setup = setup_episode(env_handle, env, ep, pusht_val=pusht_val, draws=draws)
         _write(path, run_episode(env_handle, env, ep, setup, row=row, model=model, encoder=encoder, config=config,
-                                 cost=cost, eps=eps, chunk=chunk, device=device))
+                                 cost=cost, eps=eps, chunk=chunk, device=device, actions=actions))
     return out_dir
 
 
@@ -574,6 +625,8 @@ def main(argv=None) -> int:
     p.add_argument("--run-dir", type=Path, help="训练臂：WMS-b 的训练目录（load_for_planning）")
     p.add_argument("--seed", type=int, help="训练臂的训练种子编号（写进结果路径和身份）")
     p.add_argument("--cost", default="ln_l2", choices=COSTS)
+    p.add_argument("--actions", default="own", choices=ACTION_MODES,
+                   help="zero = 动作失效干预：规划时模型看到的动作全置零，结果写到 <cost>-actzero")
     p.add_argument("--episodes", type=_slice, default=(0, EPISODES))
     p.add_argument("--encoder", default="vjepa21", choices=("vjepa2", "vjepa21"))
     p.add_argument("--encoder-upstream-root", type=Path)
@@ -604,12 +657,14 @@ def main(argv=None) -> int:
         encoder = we.build_row_encoder(a.encoder, pair=env.tubelet == "pair", fake=a.fake_encoder,
                                        upstream_root=a.encoder_upstream_root, checkpoint=a.encoder_checkpoint, device=a.device)
         identity.update(model=ident, train_seed=a.seed, encoder=encoder.identity)
-        out = a.out/env.name/a.row/f"seed{a.seed}"/a.cost
+        out = a.out/env.name/a.row/f"seed{a.seed}"/(a.cost if a.actions == "own" else f"{a.cost}-act{a.actions}")
     else:
+        if a.actions != "own":
+            raise SystemExit("--actions zero only applies to trained arms")
         out = a.out/env.name/a.row
     run(env, row=a.row, episodes=table[a.episodes[0]:a.episodes[1]], env_handle=make_env(env), out_dir=out,
         identity=identity, model=model, encoder=encoder, cost=a.cost, chunk=a.chunk, device=a.device,
-        pusht_val=pusht_val, draws=draws)
+        pusht_val=pusht_val, draws=draws, actions=a.actions)
     print(out)
     return 0
 

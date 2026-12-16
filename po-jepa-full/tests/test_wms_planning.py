@@ -124,6 +124,9 @@ def test_to_physical_and_zero_plan():
                             generator=torch.Generator().manual_seed(pl.noise_seed(env.name, ep.index)))
     assert r.shape == (6, 10) and not torch.allclose(r.flatten()[:16], cem_first.flatten()[:16])   # 前 16 个数和张量形状无关
     assert torch.equal(r, pl.random_plan(env, ep, cfg))
+    r2 = pl.random_plan(env, ep, cfg, 1)                                     # 换动作读数的第二串：和第一串、CEM 噪声都不同
+    assert r2.shape == (6, 10) and not torch.allclose(r2.flatten()[:16], r.flatten()[:16])
+    assert not torch.allclose(r2.flatten()[:16], cem_first.flatten()[:16])
 
 
 # ---------------------------------------------------------------- 代价
@@ -164,6 +167,58 @@ def test_cost_fn_chunking_invariant():
     a = pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=4, tag="t")(u)
     b = pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=100, tag="t")(u)
     assert a.shape == (17,) and torch.allclose(a, b)
+
+
+def test_action_disabled_equals_blind_row():
+    """动作失效干预：模型看到的动作全置零 → 所有候选代价精确并列 → 计划只由共同噪声决定，和 blind 行逐位相同，和模型无关。"""
+    spec = ev.control_spec(ev.get("wall"))
+    calls = []
+
+    def model(raw, controls, duration, grid):
+        calls.append((raw.shape[0], float(controls.u_values.abs().max())))
+        s = controls.u_values.reshape(raw.shape[0], -1)
+        return raw + torch.tanh(s @ w[:s.shape[1]])[:, None] + 0.1          # 方向随 E 变（常数偏移会被 LN 去掉）
+    g = torch.Generator().manual_seed(0)
+    z0, zg, w = torch.randn(256, 8, generator=g), torch.randn(256, 8, generator=g), torch.randn(60, 8, generator=g)/5
+    cfg = pl.CEMConfig(iterations=4, samples=20, elites=5)
+    own = pl.cem(pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=7, tag="t"), cfg, seed=11)
+    calls.clear()
+    off = pl.cem(pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=7, tag="t", actions="zero"), cfg, seed=11)
+    blind = pl.cem(pl.blind_cost, cfg, seed=11)
+    assert calls == [(1, 0.0)]*4                                             # 每轮只前向一次，喂的动作全是 0
+    assert torch.equal(off["plan"], blind["plan"]) and not torch.allclose(off["plan"], own["plan"])
+    assert all(r["elite_std"] == 0 and r["min_cost"] == r["mean_sample_cost"] for r in off["rounds"])
+    assert all(r["min_cost"] > 0 for r in off["rounds"]) and all(r["min_cost"] == 0 for r in blind["rounds"])
+    # blind 的精英 = 稳定排序下的前 K 个样本（含第 0 个均值样本）：第一轮手算
+    n = torch.randn(cfg.horizon, cfg.samples, cfg.action_dim, generator=torch.Generator().manual_seed(11))
+    n[:, 0] = 0
+    one = pl.cem(pl.blind_cost, pl.CEMConfig(iterations=1, samples=20, elites=5), seed=11)
+    assert torch.allclose(one["plan"], n[:, :5].mean(1))
+    with pytest.raises(ValueError):
+        pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=7, tag="t", actions="shuffle")
+
+
+def test_swap_difference_formula_and_limits():
+    g = torch.Generator().manual_seed(3)
+    pa, pb, za, zb = (torch.randn(256, 32, generator=g) for _ in range(4))
+    ln = lambda x: torch.nn.functional.layer_norm(x, (32,), eps=pl.LN_EPS)   # noqa: E731
+    out = pl.swap_difference(pa, pb, za, zb)
+    dp, dz = ln(pa) - ln(pb), ln(za) - ln(zb)
+    assert out["ln_l2"]["error"] == pytest.approx(float((dp - dz).square().mean()), rel=1e-6)
+    assert out["ln_l1"]["error"] == pytest.approx(float((dp - dz).abs().mean()), rel=1e-6)
+    assert out["ln_l2"]["real_diff"] == pytest.approx(float(dz.square().mean()), rel=1e-6)
+    assert out["ln_l1"]["pred_diff"] == pytest.approx(float(dp.abs().mean()), rel=1e-6)
+    blind = pl.swap_difference(pa, pa, za, zb)                               # 不看动作：两串动作预测相同 → 误差 = 真实差分
+    assert all(blind[k]["error"] == blind[k]["real_diff"] and blind[k]["pred_diff"] == 0 for k in pl.COSTS)
+    exact = pl.swap_difference(za, zb, za, zb)                               # 完全预测对
+    assert all(exact[k]["error"] == 0 and exact[k]["pred_diff"] == exact[k]["real_diff"] for k in pl.COSTS)
+    shifted = pl.swap_difference(za*3 + 1, zb*3 + 1, za, zb)                 # LN 去掉逐 token 的尺度和偏移
+    assert all(shifted[k]["error"] < 1e-5 for k in pl.COSTS)
+    drift = torch.randn(256, 32, generator=g)*0.01                           # 两串共有、和动作无关的小误差：差分里大部分抵消
+    both = pl.swap_difference(za + drift, zb + drift, za, zb)                # （LN 逐 token 归一，不是精确抵消）
+    assert both["ln_l2"]["error"] < 0.25*float(pl.planning_cost((za + drift)[None], za, "ln_l2")[0])
+    with pytest.raises(ValueError):
+        pl.swap_difference(pa[None], pb[None], za[None], zb[None])
 
 
 # ---------------------------------------------------------------- CEM
@@ -228,7 +283,8 @@ def test_cem_config_guards():
 
 class _Toy(torch.nn.Module):
     def forward(self, raw, controls, duration, grid):
-        return raw + 0.01*controls.u_values.sum(1)[:, :1, None]
+        # 方向随 E 变：整体常数偏移会被 LN 去掉，那样的模型在 LN 空间里等于不看动作
+        return raw + 0.01*controls.u_values.sum(1)[:, :1, None]*torch.linspace(-1, 1, raw.shape[-1])
 
 
 @pytest.fixture(scope="module")
@@ -285,6 +341,29 @@ def test_wall_arm_episode_record(upstream):
     pred = _Toy()(z0[None], ctl, torch.tensor([6.0], dtype=torch.float64), pl.regular_grid(16, 16))
     for k in pl.COSTS:
         assert rec["common_action"][k]["predicted_to_reached"] == pytest.approx(float(pl.planning_cost(pred, z_end, k)[0]), rel=1e-6)
+    # 换动作读数：第二串随机动作从同一起点真跑，独立重算差分误差
+    setup = pl.setup_episode(h, env, ep)
+    other = pl.random_plan(env, ep, pl.UPSTREAM_CEM, 1)
+    obs_b, _, _, infos_b = h.step_multiple(pl.to_physical(other, env))
+    assert rec["action_swap"]["final_state_b"] == pl._state(infos_b[-1]["state"]).tolist()
+    assert rec["action_swap"]["final_state_b"] != rec["common_action"]["final_state"]
+    z_b = pl.encode_pair(enc, env, (pl._frame(obs_b[-6]), pl._frame(obs_b[-1])), "cpu")
+    ctl_b = pl.candidate_controls(other[None].contiguous(), ev.control_spec(env), "cpu", ("t",))
+    pred_b = _Toy()(z0[None], ctl_b, torch.tensor([6.0], dtype=torch.float64), pl.regular_grid(16, 16))
+    want = pl.swap_difference(pred[0], pred_b[0], z_end, z_b)
+    for k in pl.COSTS:
+        for q in ("error", "real_diff", "pred_diff"):
+            assert rec["action_swap"][k][q] == pytest.approx(want[k][q], rel=1e-6)
+        assert rec["action_swap"][k]["real_diff"] > 0
+    # blind 行和动作失效干预：计划逐位相同，都等于常数代价的 CEM；干预只对训练臂开放
+    cfg = pl.CEMConfig(iterations=2, samples=12, elites=3)
+    blind = pl.run_episode(h, env, ep, pl.setup_episode(h, env, ep), row="blind", config=cfg)
+    off = pl.run_episode(h, env, ep, pl.setup_episode(h, env, ep), row="lf", model=_Toy(), encoder=enc, config=cfg, actions="zero")
+    assert blind["plan_model_units"] == off["plan_model_units"] == pl.cem(pl.blind_cost, cfg, seed=blind["noise_seed"])["plan"].tolist()
+    assert blind["final_state"] == off["final_state"] and off["actions"] == "zero" and rec["actions"] == "own"
+    assert blind["plan_model_units"] != rec["plan_model_units"]
+    with pytest.raises(ValueError):
+        pl.run_episode(h, env, ep, pl.setup_episode(h, env, ep), row="random", actions="zero")
 
 
 def test_pusht_expert_plan_reaches_goal(upstream, monkeypatch):
@@ -387,27 +466,36 @@ def test_verdict_table():
 def test_summarize_end_to_end(tmp_path):
     rng = np.random.default_rng(1)
     table = pl.episode_table()
+    blind_plans = {e.index: [[float(e.index), 0.5]] for e in table}
 
-    def write(path, row, p):
+    def write(path, row, p, actions="own", plans=None):
+        arm = row in pl.ARMS
         path.mkdir(parents=True)
         (path/"episodes").mkdir()
-        (path/"run.json").write_text(json.dumps({"env": "wall", "row": row}))
+        (path/"run.json").write_text(json.dumps({"env": "wall", "row": row, "cost": "ln_l2" if arm else None,
+                                                 "actions": actions if arm else None}))
         for e in table:
+            real = 1.0 + rng.random()
             (path/"episodes"/f"ep{e.index:03d}.json").write_text(json.dumps(
                 {"env": "wall", "row": row, "episode": e.index, "ep_seed": e.seed, "success": bool(rng.random() < p),
-                 "position_diff": 1.0,
-                 **({} if row in pl.REFERENCE_ROWS else
-                    {blk: {k: {"predicted_to_reached": err + rng.random()} for k in pl.COSTS}
-                     for blk in ("mechanism", "common_action")})}))
-    err = 0.0
+                 "position_diff": 1.0, "plan_model_units": (plans or {}).get(e.index, [[rng.random()]]),
+                 **({} if not arm else
+                    {**{blk: {k: {"predicted_to_reached": err + rng.random()} for k in pl.COSTS}
+                        for blk in ("mechanism", "common_action")},
+                     "action_swap": {k: {"error": real*share, "real_diff": real, "pred_diff": real*(1 - share)}
+                                     for k in pl.COSTS}})}))
+    err = share = 0.0
     for s in range(3):
-        err = 0.0
+        err, share = 0.0, 0.25                                               # lf：换动作相对误差 0.25
         write(tmp_path/"wall"/"lf"/f"seed{s}"/"ln_l2", "lf", .9)
-        err = 1.0
+        write(tmp_path/"wall"/"lf"/f"seed{s}"/"ln_l2-actzero", "lf", .05, "zero",
+              blind_plans if s != 2 else None)                               # 种子 2 的干预计划和 blind 对不上
+        err, share = 1.0, 1.0                                                # 基线：不看动作，相对误差 1
         if s != 1:                                                            # tf 的种子 1 训练失败：按编号配对用 0、2
             write(tmp_path/"wall"/"tf"/f"seed{s}"/"ln_l2", "tf", .3)
         write(tmp_path/"wall"/"jepa_wm"/f"seed{s}"/"ln_l2", "jepa_wm", .3)
     write(tmp_path/"wall"/"random", "random", .05)
+    write(tmp_path/"wall"/"blind", "blind", .4, plans=blind_plans)
     rep = pr.summarize(tmp_path, envs=("wall",))
     w = rep["envs"]["wall"]
     assert rep["family_size"] == 2 and w["informative"]
@@ -416,3 +504,31 @@ def test_summarize_end_to_end(tmp_path):
     assert rep["verdict"] == "undetermined"                                  # 只有一个有信息的环境
     m = w["mechanism"]
     assert m["common_action/ln_l2/lf-tf"]["ci95"][1] < 0 and m["mechanism/ln_l1/lf-jepa_wm"]["ci95"][1] < 0
+    act = w["actions"]
+    lf_rate, blind_rate = w["table"]["lf"]["success"], w["table"]["blind"]["success"]
+    assert act["vs_blind"]["lf"]["D"] == pytest.approx(lf_rate - blind_rate) and act["vs_blind"]["lf"]["ci95"][0] > 0
+    assert act["blind_vs_random"]["D"] == pytest.approx(blind_rate - w["table"]["random"]["success"]) and blind_rate > 0.25
+    assert act["disabled_equals_blind"] == {"lf": {0: True, 1: True, 2: False}}
+    assert act["swap"]["ln_l2/lf"]["relative_error"]["R"] == pytest.approx(0.25)
+    assert act["swap"]["ln_l2/lf"]["response_ratio"]["R"] == pytest.approx(0.75)
+    assert act["swap"]["ln_l1/tf"]["relative_error"]["R"] == pytest.approx(1.0)
+    assert act["swap"]["ln_l2/lf-tf"]["ci95"][1] < 0 and act["swap"]["ln_l2/lf-jepa_wm"]["D"] < 0
+    assert w["table"]["blind"]["seeds"] == 1
+    # 目录名和 run.json 记的 actions 对不上就拒收（干预结果不能混进主表）
+    bad = tmp_path/"wall"/"tf"/"seed0"/"ln_l2"/"run.json"
+    bad.write_text(json.dumps({"env": "wall", "row": "tf", "cost": "ln_l2", "actions": "zero"}))
+    with pytest.raises(ValueError):
+        pr.summarize(tmp_path, envs=("wall",))
+
+
+def test_ratio_bootstrap():
+    r = pr.ratio_bootstrap(np.array([[1., 2., 3.], [3., 2., 1.]]), np.array([4., 4., 4.]))
+    assert r["R"] == pytest.approx(0.5) and r["ci95"] == pytest.approx([0.5, 0.5])
+    g = np.random.default_rng(0)
+    den = g.random(96) + 0.5
+    r = pr.ratio_bootstrap(den*0.3 + g.normal(0, .02, 96), den)
+    assert r["ci95"][0] < 0.3 < r["ci95"][1] and r["ci95"][1] - r["ci95"][0] < 0.05
+    # 总量之比，不是逐回合比值的平均：分母接近 0 的回合不能主导
+    assert pr.ratio_bootstrap(np.array([1., 1., 1e-6]), np.array([2., 2., 1e-9]))["R"] == pytest.approx(0.5, rel=1e-5)
+    with pytest.raises(ValueError):
+        pr.ratio_bootstrap(np.ones(5), np.zeros(5))
