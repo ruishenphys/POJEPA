@@ -501,9 +501,10 @@ def windows(ntest):
 
 def law_list(reduced):
     """规格 §11（12-16 更正）的参照定律：真定律、16 个随机方向 × 剂量（θ、V2）、单参数 ±p（描述性）、定性错误。
-    缩减集（§8.3 按 §11 换成方向定律）：方向 × {15%, 50%}，单参数只 ±15%，定性错误只“不看动作”；完整集：全部剂量、全部定性错误。"""
+    缩减集：方向 × 全部 4 档剂量（5、15、30、50%；§12 按物理后果分档要在 (D, e*) 曲线上插值，V2 也能判，12-16 与 §12 线程商定），
+    不做单参数（只是描述性读数，换出编码量），定性错误只“不看动作”；完整集：全部剂量、全部单参数、全部定性错误。"""
     if reduced:
-        return pc.exam_laws(NAME, doses=(pe.THRESHOLD_DOSE, .5), single_doses=(pe.THRESHOLD_DOSE,), qualitative=("action_blind",))
+        return pc.exam_laws(NAME, doses=pe.DOSES, single_doses=(), qualitative=("action_blind",))
     return pc.exam_laws(NAME)
 
 
@@ -661,7 +662,7 @@ def cmd_answers():
     for r in readers:
         ftag = f"{r}_from_{args.probe}{SUFFIX}{'_reduced' if args.reduced else ''}_n{args.ntest}"
         o = out[r]
-        np.savez(ROOT / "answers" / f"{ftag}.npz", protocol="spec11_v2", truth=truth, vtruth=vtruth, cf_truth=cf_truth, cf_vtruth=cf_vtruth,
+        np.savez(ROOT / "answers" / f"{ftag}.npz", protocol="spec11_v3", truth=truth, vtruth=vtruth, cf_truth=cf_truth, cf_vtruth=cf_vtruth,
                  law_read=o["law"], vlaw_read=o["vlaw"], law_nn=law_nn, oracle_nn=oracle_nn,
                  laws=np.array(lname), law_param=np.array([l.param for l in laws]), law_dose=np.array([l.dose for l in laws]),
                  cf_laws=np.array([l.name for l in cf_laws]), cf_law_read=o["cf_law"], cf_vlaw_read=o["cf_vlaw"],

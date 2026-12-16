@@ -6,8 +6,8 @@ answer files and reports are skipped.
                          --weights D:/pexam2/weights --device cuda --chunk 8
 
 tiers
-  reduced  spec §8.3 under the §11 correction: 30 test trajectories x 2 starts; laws = 16 random directions at 15 % and 50 %,
-           single-parameter +-15 % (descriptive), action-blind; Q-main, Q-cf and coarse 8x8 readouts; second readers (k-NN
+  reduced  30 test trajectories x 2 starts; laws = 16 random directions at 5, 15, 30, 50 % (spec §12 needs the dose curve),
+           action-blind (no single-parameter laws); Q-main, Q-cf and coarse 8x8 readouts; second readers (k-NN
            fine and coarse) read the same answers (with §11 they do not depend on the reader except the descriptive oracle). Library (audit E6): 100, doubled while V5 (position and velocity) is not saturated,
            up to --lib-cap; the size reached is frozen in report/library_frozen.json and reused on resume. Reader (audit E5): V8
            noise robustness on linear<N>; if it fails, linear<N>nz (lambda chosen on noisy validation features) is fitted, V8 is
@@ -66,7 +66,7 @@ def run(scene, *cmd, script="pexam2_validate.py", out=None):
 
 C = ["--chunk", str(a.chunk)]
 GRID = "exam_v2"           # pexam2_validate.LAMBDA_GRID：λ 搜索 10^−12…10^4；旧网格的库冻结、读卷器选择、答卷一律重做
-PROTOCOL = "spec11_v2"     # pexam2_validate.cmd_answers 的答卷版本（v2：新 λ 网格的读卷器、λ 灵敏度读卷器、打靶多解计数）
+PROTOCOL = "spec11_v3"   # v3：缩减集方向定律 4 档剂量、不做单参数（§12）     # pexam2_validate.cmd_answers 的答卷版本（v2：新 λ 网格的读卷器、λ 灵敏度读卷器、打靶多解计数）
 V8V = 4                    # pexam2_validate.V8_VERSION
 
 

@@ -11,8 +11,8 @@ as corrected by §11 (2026-12-16, Jerry 01:14 UTC):
   V1-V3, V6; native 12x12 is not available for these scenes; the step-wise readout reuses the fine Q-main references (no own
   validation). A cell's score (models only) is the equal-weight mean of the e* of every powered main readout, each clipped at 2.
 Second-order scenes score position and velocity (secant velocity, audit E7) inside each readout; a readout enters a cell only if
-both pass (strict reading). Reduced set (spec §8.3): directions at 15 % and 50 % only, so V2 is "not tested" and only the
-provisional admission is reported. Push orientation is not scored (PEXAM2-1 #8).
+both pass (strict reading). Reduced set: 30 test trajectories, directions at all four doses (so V2 is tested), no single-parameter
+laws, qualitative = action-blind only; both admissions are reported. Push orientation is not scored (PEXAM2-1 #8).
 usage: python pexam2_score.py --scene S --enc vjepa2 --main linear100 --knn knn100 --coarse coarse8_linear100 --sizes 25,50,100 --ntest 30 --reduced
 """
 import argparse, json, os, re, sys
@@ -39,7 +39,7 @@ QUAL = pc.QUALITATIVE[NAME]
 B = pe.BOOT_REPS
 RED = "_reduced" if args.reduced else ""
 VEL_TARGET = "secant_v1"          # E7：与 pexam2_validate.VEL_TARGET 相同
-PROTOCOL = "spec11_v2"            # 答卷按 §11 生成（pexam2_validate.cmd_answers；v2：新 λ 网格、λ 灵敏度读卷器、打靶多解计数）
+PROTOCOL = "spec11_v3"            # 答卷按 §11 生成（pexam2_validate.cmd_answers；v2：新 λ 网格、λ 灵敏度读卷器、打靶多解计数）
 CLIP = 2.                         # §11.4：每个 e* 进总分前截到 2
 MIN_PAIRS = 10                    # §11.3：可分辨的对少于 10 对时 τ 不判
 
