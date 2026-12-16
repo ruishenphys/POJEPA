@@ -88,7 +88,9 @@ def summarize(roots):
         return agree_cache[key]
 
     scenes = sorted({s for res in kinds.values() for s in res["scenes"]})
-    seeds = sorted({int(seed) for res in kinds.values() for e in res["scenes"].values() for seed in e.get("cells", {})})
+    # 替补种子（1706、1707，只有塌缩过的对照臂才有）不配对：单模型分数照出，配对差和分解只用原始种子
+    seeds = sorted({int(seed) for res in kinds.values() for e in res["scenes"].values() for seed in e.get("cells", {})}
+                   - set(jobs.RESERVE_SEEDS))
     pairs, decomposition = [], []
     for scene in scenes:
         for seed in seeds:

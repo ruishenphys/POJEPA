@@ -1,9 +1,12 @@
-"""Stage 1 整帧表的相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，首版 12:01 UTC、
-12:14 UTC 冻结，都在任何 Stage 1 结果之前；docs/segments/STAGE1.md §5.1）。只读评测行，不需要 GPU，不导入 torch。
+"""Stage 1 整帧表的相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md：v1.0 首版 12:01 UTC、
+12:14 UTC 冻结；v1.1 新增 §8，15:26 UTC 冻结；都在任何 Stage 1 结果之前；docs/segments/STAGE1.md §5.1）。
+只读评测行和动作检查报告，不需要 GPU，不导入 torch。
 
-  python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --version full|min --output <目录>
+  python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --version full|min \
+      --r-col <…/stage1-s<档>-collapse-<版本>/r_col.json> --output <目录>
 
 版本（预登记 v1.0 补注，12:23 UTC）：full = 双井、单摆加一个第三场景，A1–A7；min = 只用双井、单摆和 A1–A5（12:20 UTC 暂定的最小版），
+加只在双井上跑的 A6（Jerry 12-16 15:13 UTC 定；v1.1 §8.4：最小版放开 A1 对 A6，只在双井一个场景上判，句子带“在双井上”），
 推断只覆盖这两个场景。完整版的结果根里也能出最小版的判定（只取那两个场景、五个臂），两份都报（补注 (4)，12:30 UTC 补主次）：
 跑了完整版时 full 是主结论，min 那份加 --supplement，输出标“范围受限补充（仅双井、单摆）”；只跑了最小版时 min 就是正式结论，不加标签。
 
@@ -22,6 +25,21 @@
   §4.3：A4 对 A3 单独一族（两列）跑落后检验；某列落后、或 A4 训练发散 = 该列“A4 被拖垮”：判据 A 不用，只出 σ_0 的结论。
   A4 另报：标定记录、训练中各一致性项的梯度占比和损失占比、验证曲线、是否发散（读已有的 report.json / calibration-*.json）。
 写法规则 §2.3 (i)(ii)：同向场景数和 DW 在不在里面、|合并 Δ| < 2.0 的标记，照出，不改判定。
+v1.1 §8.2（动作通路塌缩）。塌缩标记读 --r-col：tools/collapse_stage1.py 写的 r_col.json（{场景: {臂: {种子: r_col}}}，
+r_col = 验证段总体 relative_shift:swap），和考卷相对判分（PEXAM6）读的是同一个文件。r_col 是有限数且小于 0.01 记塌缩，有限数且
+不小于 0.01 记未塌缩，缺失或不是有限数记“未知”（补注二 (6)：既不算塌缩也不算未塌缩，要补算）。
+- §2–§4 的判定一字不改，始终用原始三个种子（主分析）。下面几样都是加出来的，放在输出的 collapse 里：
+- 8.2.2 标注：和有塌缩运行的臂做的比较，写明“[臂] 在 [场景] 的 k / n 条运行动作通路塌缩”。
+- 8.2.2 敏感性表：这样的比较另算一遍“去掉塌缩种子”的版本：去掉塌缩运行所在的种子位（两臂这个种子位在所有场景的运行一起去掉；
+  2×2 的估计量和功劳归属按四个臂一起去），同一组抽样；剩两个种子标“两个种子，探索性”，剩一个或不剩不判，只列数值。
+- 8.2.4 未塌缩条件版：每个（对照臂，场景）按 1703…1707 的顺序取最先未塌缩的三条，按种子编号从小到大排成第 1、2、3 位，
+  依次和我方臂的 1703、1704、1705 配对（按位，不同场景同一位的种子可以不同）；我方臂用原始三条。凑不满三条的比较不出。
+  一律标“验证集筛选的未塌缩种子条件分析”，不顶替原始版。
+- 8.2.3 前提（整帧这一半管两处）：A5 闸门的肯定结论要 A5 在双井的原始运行全部未塌缩，有塌缩时要原始版和条件版两份都按
+  同一规则成立，否则写“没能排除（A5 有塌缩运行）”；功劳归属那句“不能只用一致性损失解释”同样要求 A3、A4。
+- 补注二（15:55 UTC）的读法：标注和敏感性表按“进入这一项比较的运行”数塌缩（只在双井上做的比较不看别的场景）；这项比较里有
+  “未知”的运行时敏感性表不做；对照的原始运行有“未知”或凑不满三条时不出条件版；句子都要三条运行齐全，两个种子只报数、不写句子。
+- 塌缩检查不全（有运行是“未知”，或没给 --r-col）时照算，但输出标明不能用于正式报告（8.2.1：不许跳过任何一条运行）。
 §2.5 的另报（换步长、换网格、留出参数段的同抽样区间）没做，见 STAGE1.md §7。
 """
 import argparse
@@ -35,6 +53,7 @@ sys.path.insert(0, str(TOOLS))
 import summarize_ladder as sl  # noqa: E402
 import make_stage1_jobs as jobs  # noqa: E402
 import summarize_stage1 as ss  # noqa: E402
+import collapse_stage1 as cs  # noqa: E402
 
 DRAWS = 2000
 SEED = 20261215
@@ -52,6 +71,11 @@ FORMAL_SEEDS = tuple(jobs.SEEDS["full"])   # 预登记 §1：正式主张要这�
 A4_CONDITION = jobs.ARMS["A4"].condition
 NOT_RECORDED = "未记录"
 DIVERGED = ("nonfinite", "non-finite", "nan", "inf", "发散", "diverg")
+# 条件版按位配对时两边种子可以不同：预登记里只许这两项不同（种子同时平移模型初值和训练查询序列；验证、测试窗口固定不变）
+CROSS_SEED_KEYS = ("model_seed", "query_sequence_sha256")
+CONDITIONAL_LABEL = "验证集筛选的未塌缩种子条件分析"
+TWO_BY_TWO = ("A1", "A2", "A3", "A4")
+CONTRASTS = dict(sigma_L=("A1", "A4"), sigma_0=("A2", "A3"), lambda_LF=("A1", "A2"), lambda_TF=("A4", "A3"))
 
 
 def holm(pvalues, alpha=ALPHA):
@@ -126,14 +150,35 @@ def scores(job, identity, column, ids, weights):
 
 class Data:
     """准入后的格子：cells[(场景, 臂, 种子)] = 评测行，identity[(场景, 根)] = 评测行；
-    failed[(场景, 臂, 种子)] = 失败记录（FAILED.json 的 error_type、message）；a4_calibration[场景] = calibrate-addon 的记录。"""
-    def __init__(self, cells, identity, problems=None, failed=None, a4_calibration=None):
+    failed[(场景, 臂, 种子)] = 失败记录（FAILED.json 的 error_type、message）；a4_calibration[场景] = calibrate-addon 的记录；
+    collapse[(场景, 臂, 种子)] = dict(status=未塌缩 / 塌缩 / 未检查 / r_col 没有定义, r_col=…)，None = 没有读塌缩标记。"""
+    def __init__(self, cells, identity, problems=None, failed=None, a4_calibration=None, collapse=None):
         self.cells, self.identity, self.problems = cells, identity, list(problems or [])
         self.failed, self.a4_calibration = dict(failed or {}), dict(a4_calibration or {})
+        self.collapse = None if collapse is None else dict(collapse)
 
 
-def load(roots):
-    """用 summarize_stage1 / summarize_ladder 的准入读格子；滚动距离不全的格子只缺滚动列（记进 problems）。"""
+def read_r_col(path) -> dict:
+    """collapse_stage1.py 写的 r_col.json → {(场景键, 臂, 种子): dict(status, r_col)}。场景键是场景目录名或基本名（两种都认）。
+    r_col 是有限非负数：小于阈值记塌缩，否则未塌缩；null、缺失、不是有限数：未知（记“未检查”）。"""
+    table = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(table, dict) or not all(isinstance(v, dict) and all(isinstance(x, dict) for x in v.values()) for v in table.values()):
+        raise ValueError(f"{path} 不是 {{场景: {{臂: {{种子: r_col}}}}}}")
+    marks = {}
+    for scene, by_arm in table.items():
+        for arm, by_seed in by_arm.items():
+            if arm not in jobs.ARMS:
+                raise ValueError(f"{path}：不认识的臂 {arm}")
+            for seed, r in by_seed.items():
+                fine = type(r) in (int, float) and math.isfinite(r) and r >= 0
+                marks[(scene, arm, int(seed))] = dict(status=(cs.COLLAPSED if r < cs.THRESHOLD else cs.OK) if fine else cs.UNCHECKED,
+                                                      r_col=float(r) if fine else None)
+    return marks
+
+
+def load(roots, r_col=None):
+    """用 summarize_stage1 / summarize_ladder 的准入读格子；滚动距离不全的格子只缺滚动列（记进 problems）。
+    r_col：collapse_stage1.py 写的 r_col.json；不给就没有塌缩标记（判定照出，标明不能用于正式报告）。"""
     summary = ss.summarize(roots)          # 准入、根的种类、跨根 identity 核对都在这里
     problems = list(summary["problems"])
     by_label = {res["label"]: res for res in summary["results"]}
@@ -179,7 +224,7 @@ def load(roots):
                 calib[scene] = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
                 problems.append(f"{path}：读不了 A4 的标定记录（{error}）")
-    return Data(cells, identity, problems, failed, calib), summary
+    return Data(cells, identity, problems, failed, calib, None if r_col is None else read_r_col(r_col)), summary
 
 
 def _find(record, key):
@@ -260,29 +305,36 @@ def _writing(e, credit, a1_a3):
     return text if formal else "探索性（不是正式的三个种子）：" + text
 
 
-def restrict(data, version):
-    """按版本取格子：min 只留双井、单摆和 A1–A5；full 全留（第三场景在 delta 里核）。"""
-    if version == "full":
-        return data
+def restrict(data, version, reserve=False):
+    """按版本取格子：min 只留双井、单摆和最小版的臂（A1–A5，加只双井的 A6）；full 全留（第三场景在 delta 里核）。
+    替补种子（1706、1707，预登记 v1.1 §8.2.4）的运行不进原始版分析：原始三个种子始终是主分析，替补不顶替。
+    reserve=True 只给未塌缩条件版用：留下对照臂的替补运行。"""
     arms = set(jobs.VERSION_ARMS[version])
-    keep = lambda s: _base(s) in FIXED     # noqa: E731
-    return Data({k: v for k, v in data.cells.items() if keep(k[0]) and k[1] in arms},
+
+    def keep(scene, arm=None, seed=None):
+        if seed in jobs.RESERVE_SEEDS and not (reserve and arm in jobs.CONTROL_ARMS):
+            return False
+        if version == "full":
+            return True
+        if _base(scene) not in FIXED or (arm is not None and arm not in arms):
+            return False
+        mine = None if arm is None else jobs.arm_scenes_in(version, arm)
+        return mine is None or _base(scene) in mine
+    return Data({k: v for k, v in data.cells.items() if keep(*k)},
                 {k: v for k, v in data.identity.items() if keep(k[0])}, data.problems,
-                {k: v for k, v in data.failed.items() if keep(k[0]) and k[1] in arms},
-                {k: v for k, v in data.a4_calibration.items() if keep(k)})
+                {k: v for k, v in data.failed.items() if keep(*k)},
+                {k: v for k, v in data.a4_calibration.items() if keep(k)}, data.collapse)
 
 
 SUPPLEMENT = ("范围受限补充（仅双井、单摆）：完整版的三场景判定是主结论；三场景那份没过时，不能拿这份两场景的写不加限定的主张；"
               "两份不一致时都如实写（预登记 v1.0 补注 (4)）")
 
 
-def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False):
+def _core(data, credit, draws, seed, version, slot=None, drop=None):
+    """一遍完整的 §2–§4 计算（data 已按版本取过）。slot、drop 都不给 = 原始版，和 v1.0 逐位相同。
+    slot(臂, 场景, 位) → 这一位用哪个种子（未塌缩条件版，预登记 §8.2.4；位用 1703、1704、1705 作标签；None = 凑不满）。
+    drop(臂的元组, 场景列表) → 要去掉的种子位（敏感性表，§8.2.2）；剩不到两个种子位时不判，只列数值。"""
     import numpy as np
-    if version not in jobs.VERSION_ARMS:
-        raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
-    if supplement and version != "min":
-        raise ValueError("只有最小版那份能标为完整版的补充")
-    data = restrict(data, version)
     problems = data.problems
     scenes = sorted({s for s, _ in data.identity} | {s for s, _, _ in data.cells})
     # §2.2：每个场景取所有臂、种子和 identity 都有的轨迹（16×16 和 8×8 都要有）
@@ -320,30 +372,52 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
             return ""
         return "（训练发散）" if diverged(f.get("message")) or diverged(f.get("error_type")) else f"（失败：{f.get('error_type') or '原因没写'}）"
 
-    def designed(arm):
-        a = jobs.ARMS[arm]
-        return [s for s in scenes if a.scenes is None or _base(s) in a.scenes]
+    def arm_scenes(arm):          # 这个版本里这条臂设计在哪些系统上（最小版 A6 只双井）；None = 这个版本的全部场景
+        return jobs.arm_scenes_in(version, arm) if arm in jobs.VERSION_ARMS[version] else jobs.ARMS[arm].scenes
 
-    def delta(a, b, column, only=None):
-        """表分数差：全测试集逐种子 Δ、每次抽样的种子平均 Δ_b、逐场景（种子平均）Δ；缺东西返回 (None, 原因)。"""
-        shared = [s for s in designed(a) if s in designed(b) and (only is None or _base(s) == only)]
+    def designed(arm):
+        mine = arm_scenes(arm)
+        return [s for s in scenes if mine is None or _base(s) in mine]
+
+    def shared_scenes(a, b, only=None):
+        return [s for s in designed(a) if s in designed(b) and (only is None or _base(s) == only)]
+
+    def delta(a, b, column, only=None, group=None):
+        """表分数差：全测试集逐种子 Δ、每次抽样的种子平均 Δ_b、逐场景（种子平均）Δ；缺东西返回 (None, 原因)。
+        group：敏感性表里一起决定去掉哪些种子位的臂（默认就是这两臂；2×2 的估计量给四个臂）。"""
+        shared = shared_scenes(a, b, only)
         if not shared:
             return None, "没有两臂都设计在内的场景"
         if a not in jobs.VERSION_ARMS[version] or b not in jobs.VERSION_ARMS[version]:
             return None, f"{version} 版不含 {a if a not in jobs.VERSION_ARMS[version] else b}（预登记 §3：没跑的比较不出，不用别的顶替）"
         bases = {_base(s) for s in shared}
-        both = jobs.ARMS[a].scenes is None and jobs.ARMS[b].scenes is None
+        both = arm_scenes(a) is None and arm_scenes(b) is None
         want = ({only} if only else set(FIXED) if both
-                else set(jobs.ARMS[a].scenes or jobs.ARMS[b].scenes) & set(jobs.ARMS[b].scenes or jobs.ARMS[a].scenes))
+                else set(arm_scenes(a) or arm_scenes(b)) & set(arm_scenes(b) or arm_scenes(a)))
         third = bases & set(jobs.THIRD_SCENES)
         thirds = 1 if version == "full" else 0
         if not want <= bases or (not only and both and len(third) != thirds) or len(bases) != len(shared):
             return None, (f"场景不全或重复：有 {sorted(shared)}，{version} 版的表分数要 {sorted(want)}"
                           + ("加一个第三场景（三个场景等权）" if version == "full" else "（最小版两个场景等权）"))
-        seeds_a = {sd for (x, sd, s, c) in table if x == a and c == column and s in shared}
-        seeds_b = {sd for (x, sd, s, c) in table if x == b and c == column and s in shared}
-        seeds = sorted(seeds_a | seeds_b)
-        gone = [f"{x}/seed{sd}/{s}" + failure(s, x, sd) for x in (a, b) for sd in seeds for s in shared if (x, sd, s, column) not in table]
+        if slot is None:
+            seeds_a = {sd for (x, sd, s, c) in table if x == a and c == column and s in shared}
+            seeds_b = {sd for (x, sd, s, c) in table if x == b and c == column and s in shared}
+            seeds = sorted(seeds_a | seeds_b)
+            pick = lambda x, s, sd: sd                                 # noqa: E731
+        else:                     # 条件版：三个位都要有；每个（臂，场景）的第 i 位是它留下的第 i 小的种子
+            seeds, pick = list(FORMAL_SEEDS), slot
+            short = sorted({f"{x}/{s}" for x in (a, b) for s in shared for sd in seeds if slot(x, s, sd) is None})
+            if short:
+                return None, f"未塌缩条件版凑不满三条（{'、'.join(short)}）：不出（预登记 v1.1 §8.2.3、§8.2.4）"
+        if drop is not None:
+            dropped = drop(group or (a, b), shared)
+            if dropped is None:
+                return None, "这项比较里有运行的 r_col 未知：敏感性表不做，先补算（预登记 v1.1 补注二 (6)）"
+            seeds = [sd for sd in seeds if sd not in dropped]
+            if not seeds and dropped:
+                return None, "去掉塌缩运行所在的种子位后一个不剩：未塌缩的种子位不足两个，不判"
+        gone = [f"{x}/seed{pick(x, s, sd)}/{s}" + failure(s, x, pick(x, s, sd)) for x in (a, b) for sd in seeds for s in shared
+                if (x, pick(x, s, sd), s, column) not in table]
         if not seeds or gone:
             return None, f"缺分数：{'、'.join(gone) or '没有种子'}（先补跑；补不上这一对不出判定）"
         ka, kb = jobs.ARMS[a].root, jobs.ARMS[b].root
@@ -354,15 +428,25 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
         allowed = () if ka == kb else tuple(sorted(set(ss.ROOT_KEYS[ka]) | set(ss.ROOT_KEYS[kb])))
         for s in shared:          # 训练可比（同 summarize_stage1：split_pair_problems，不核初值）
             for sd in seeds:
-                key = (a, b, s, sd)
-                if key not in comparable:
-                    comparable[key] = sl.split_pair_problems(data.cells[(s, a, sd)], data.cells[(s, b, sd)],
-                                                             allowed_variant_keys=allowed, check_init=False)
+                sa, sb = pick(a, s, sd), pick(b, s, sd)
+                key = (a, sa, b, sb, s)
+                if key not in comparable:       # 按位配对、两边种子不同时，预登记里只许种子带来的两项不同
+                    comparable[key] = sl.split_pair_problems(data.cells[(s, a, sa)], data.cells[(s, b, sb)],
+                                                             allowed_variant_keys=allowed, check_init=False,
+                                                             **({} if sa == sb else dict(allowed_keys=CROSS_SEED_KEYS)))
                 if comparable[key]:
-                    return None, f"{s}/seed{sd} 训练不可比：{'；'.join(comparable[key])}"
-        per = np.array([np.mean([table[(a, sd, s, column)]-table[(b, sd, s, column)] for s in shared], axis=0) for sd in seeds])
-        by_scene = {s: np.mean([table[(a, sd, s, column)]-table[(b, sd, s, column)] for sd in seeds], axis=0) for s in shared}
-        return dict(seeds=seeds, scenes=shared, per_seed=per[:, 0], draws=per[:, 1:].mean(axis=0), by_scene=by_scene), None
+                    return None, f"{s}/seed{sa if sa == sb else f'{sa}↔{sb}'} 训练不可比：{'；'.join(comparable[key])}"
+
+        def diff(sd, s):
+            return table[(a, pick(a, s, sd), s, column)]-table[(b, pick(b, s, sd), s, column)]
+        per = np.array([np.mean([diff(sd, s) for s in shared], axis=0) for sd in seeds])
+        by_scene = {s: np.mean([diff(sd, s) for sd in seeds], axis=0) for s in shared}
+        d = dict(seeds=seeds, scenes=shared, per_seed=per[:, 0], draws=per[:, 1:].mean(axis=0), by_scene=by_scene)
+        if slot is not None:
+            d["pairing"] = {x: {s: [slot(x, s, sd) for sd in seeds] for s in shared} for x in (a, b)}
+        if drop is not None:
+            d["dropped"] = sorted(dropped)
+        return d, None
 
     def describe(d):
         lo, hi = np.quantile(d["draws"], [.025, .975])
@@ -371,7 +455,16 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
                    p_ahead=float(np.mean(d["draws"] <= 0)), p_behind=float(np.mean(d["draws"] >= 0)))
         out["by_scene"] = {s: dict(delta=float(v[0]), ci95=[float(x) for x in np.quantile(v[1:], [.025, .975])])
                            for s, v in d["by_scene"].items()}
+        if [_base(s) for s in d["scenes"]] == [DW]:
+            out["scope"] = "在双井上"          # 只在双井一个场景上判的比较（A5；最小版的 A6）：句子都带“在双井上”
+        if "pairing" in d:
+            out.update(pairing=d["pairing"], analysis=CONDITIONAL_LABEL)
+        if "dropped" in d:
+            out["dropped_seed_positions"] = d["dropped"]
         return out
+
+    def too_few(d):               # 敏感性表：剩一个种子位不判（一个不剩的在 delta 里已经不出）
+        return drop is not None and len(d["seeds"]) < 2
 
     def verdicts(a, b, columns, only=None):
         got, rows = {}, {}
@@ -379,6 +472,11 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
             d, why = delta(a, b, column, only)
             if d is None:
                 rows[column] = dict(verdict="不出", reason=why)
+            elif too_few(d):
+                r = describe(d)
+                rows[column] = dict(verdict="不判", reason="未塌缩的种子位不足两个：只列剩下运行的数值", seeds=r["seeds"], scenes=r["scenes"],
+                                    per_seed=r["per_seed"], dropped_seed_positions=r["dropped_seed_positions"],
+                                    by_scene={s: dict(delta=v["delta"]) for s, v in r["by_scene"].items()})
             else:
                 got[column], rows[column] = d, describe(d)
         ahead = holm({c: rows[c]["p_ahead"] for c in got}) if got else {}
@@ -412,19 +510,21 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
     for a, b in DESCRIBED:
         for column in FAMILY:
             d, why = delta(a, b, column)
-            described.setdefault(f"{a} − {b}", {})[column] = describe(d) if d else dict(reason=why)
+            described.setdefault(f"{a} − {b}", {})[column] = (dict(reason=why) if d is None else describe(d) if not too_few(d) else
+                                                              dict(reason="未塌缩的种子位不足两个：只列剩下运行的数值", seeds=d["seeds"],
+                                                                   per_seed=[float(x) for x in d["per_seed"]]))
 
     # A7 对 A1：dg 预登记（种子平均，不做检验）
     dg = {}
     for name, column, line in (("delta8", "direct8", DG_RULE["coarse"]), ("delta16", "direct", DG_RULE["fine"])):
         d, why = delta("A7", "A1", column)
-        dg[name] = dict(describe(d), threshold=line, meets=bool(d["per_seed"].mean() >= line)) if d else dict(reason=why)
+        dg[name] = (dict(reason=why) if d is None else dict(describe(d), threshold=line, meets=bool(d["per_seed"].mean() >= line))
+                    if not too_few(d) else dict(reason="未塌缩的种子位不足两个：不判", seeds=d["seeds"], per_seed=[float(x) for x in d["per_seed"]]))
     dg["formal"] = all(tuple(dg[k].get("seeds", ())) == FORMAL_SEEDS for k in ("delta8", "delta16"))
     dg["passes"] = all(dg[k].get("meets") for k in ("delta8", "delta16")) if all("meets" in dg[k] for k in ("delta8", "delta16")) else None
 
     # §4：2×2。四个对比各按 2.3 单独判（族 = 两列）；A4 对 A3 的落后检验就是 §4.3“A4 被拖垮”的预定义
-    contrasts = {name: verdicts(x, y, FAMILY) for name, (x, y) in dict(
-        sigma_L=("A1", "A4"), sigma_0=("A2", "A3"), lambda_LF=("A1", "A2"), lambda_TF=("A4", "A3")).items()}
+    contrasts = {name: verdicts(x, y, FAMILY) for name, (x, y) in CONTRASTS.items()}
     a4_failed = {k: v for k, v in data.failed.items() if k[1] == "A4"}
     a4_diverged = sorted(f"{s}/seed{sd}" for (s, _, sd), v in a4_failed.items()
                          if diverged(v.get("message")) or diverged(v.get("error_type")))
@@ -436,13 +536,15 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
         if a4_diverged:
             why.append(f"A4 训练发散（{'、'.join(a4_diverged)}）")
         two[column] = dict(contrasts={k: v[column] for k, v in contrasts.items()}, a4_dragged=bool(why), a4_dragged_reason="；".join(why) or None)
-        parts = {name: delta(a, b, column) for name, (a, b) in dict(sigma_L=("A1", "A4"), sigma_0=("A2", "A3"), lambda_LF=("A1", "A2"),
-                                                                       lambda_TF=("A4", "A3"), A2_vs_A4=("A2", "A4")).items()}
+        parts = {name: delta(a, b, column, group=TWO_BY_TWO) for name, (a, b) in dict(CONTRASTS, A2_vs_A4=("A2", "A4")).items()}
         missing = {k: why for k, (d, why) in parts.items() if d is None}
         if missing:
             two[column]["reason"] = "；".join(f"{k}：{v}" for k, v in missing.items())
             continue
         d = {k: v[0] for k, v in parts.items()}
+        if any(too_few(v) for v in d.values()):
+            two[column]["reason"] = "未塌缩的种子位不足两个（四个臂一起去掉塌缩运行所在的种子位）：估计量和功劳归属不判"
+            continue
         if not all(d[k]["seeds"] == d["sigma_L"]["seeds"] for k in d):
             two[column]["reason"] = "四个臂的种子不一致"
             continue
@@ -499,13 +601,264 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=F
               lambda_TF={column: contrasts["lambda_TF"][column] for column in FAMILY},
               calibration_combined_share={s: _find(c, "share_combined") for s, c in sorted(data.a4_calibration.items())} or NOT_RECORDED,
               combined_definition="share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖，a = λ·w(s)，和逐项 share 同一次求导、同一批、同一套参数")
+    return dict(trajectories=sizes, judged=judged, described=described, dg=dg, two_by_two=two, a4_report=a4, problems=problems,
+                _shared=shared_scenes, _designed=designed)
+
+
+def _collapse(data, primary, shared, designed, credit, draws, seed, version):
+    """预登记 v1.1 §8.2 在整帧这一半要出的东西：每条运行的标记、标注、敏感性表、未塌缩条件版、8.2.3 的前提。
+    primary 的判定不改；只往它的行里加 collapse_annotation，往功劳归属里加 precondition_8_2_3。"""
+    marks = data.collapse
+    if marks is None:
+        return dict(provided=False, complete=False, usable_for_formal_report=False,
+                    note="没有读塌缩标记：这份判定不带 8.2 的标注、敏感性表和条件版，不能用于正式报告（预登记 v1.1 §8.2.1）")
+    base = restrict(data, version)
+    OK, BAD = cs.OK, cs.COLLAPSED
+
+    def mark(scene, arm, sd):     # 场景键认目录名，也认基本名
+        return marks.get((scene, arm, sd)) or marks.get((_base(scene), arm, sd)) or {}
+
+    def status(scene, arm, sd):   # 没有记录 = 未知（记“未检查”）：既不算塌缩也不算未塌缩（补注二 (6)）
+        return mark(scene, arm, sd).get("status", cs.UNCHECKED)
+
+    def row(scene, arm, sd):
+        return dict(status=status(scene, arm, sd), r_col=mark(scene, arm, sd).get("r_col"))
+    used = sorted(set(base.cells) | set(base.failed), key=lambda k: (k[1], k[0], k[2]))
+    table = {f"{arm}/{scene}/seed{sd}": row(scene, arm, sd) for scene, arm, sd in used}
+    unjudged = [k for k, v in table.items() if v["status"] not in (OK, BAD)]
+    with_reserve = restrict(data, version, reserve=True)
+    reserve_table = {f"{arm}/{scene}/seed{sd}": row(scene, arm, sd)
+                     for scene, arm, sd in sorted(set(with_reserve.cells) | set(with_reserve.failed), key=lambda k: (k[1], k[0], k[2]))
+                     if sd in jobs.RESERVE_SEEDS}
+
+    def original(scene, arm):
+        return [sd for sd in FORMAL_SEEDS if (scene, arm, sd) in base.cells or (scene, arm, sd) in base.failed]
+
+    def note(arms, scenes):
+        out = []
+        for x in arms:
+            for s in scenes:
+                k = sum(status(s, x, sd) == BAD for sd in original(s, x))
+                if k:
+                    out.append(f"{x} 在 {s} 的 {k} / {len(original(s, x))} 条运行动作通路塌缩")
+        return out
+
+    def state(arm, scenes):       # 这条臂在这些场景的原始运行：clear（全部未塌缩）/ collapsed（有塌缩）/ unknown（没判全）
+        st = [status(s, arm, sd) for s in scenes for sd in original(s, arm)]      # 有训练记录的原始运行；一条都没有算没判全
+        if not st or any(v not in (OK, BAD) for v in st):
+            return "unknown"
+        return "collapsed" if BAD in st else "clear"
+
+    pairs = ([(f"{a} − {b}", a, b, DW if b == "A5" else None) for a, b, _ in JUDGED] + [(f"{a} − {b}", a, b, None) for a, b in DESCRIBED]
+             + [(name, a, b, None) for name, (a, b) in CONTRASTS.items()])
+    annotations = {name: note((a, b), shared(a, b, only)) for name, a, b, only in pairs}
+    annotations["2×2"] = note(TWO_BY_TWO, shared("A1", "A4"))
+    annotations = {k: v for k, v in annotations.items() if v}
+    for name, rows in list(primary["judged"].items())+list(primary["described"].items()):
+        for r in rows.values():
+            if name in annotations:
+                r["collapse_annotation"] = annotations[name]
+    for e in primary["two_by_two"].values():
+        for name, r in e["contrasts"].items():
+            if name in annotations:
+                r["collapse_annotation"] = annotations[name]
+    if "A7 − A1" in annotations:
+        primary["dg"]["collapse_annotation"] = annotations["A7 − A1"]
+
+    # 8.2.2 敏感性表：去掉塌缩运行所在的种子位，同一组抽样
+    sensitivity = None
+    if annotations:
+        def drop(arms, scenes):       # 只看进入这一项比较的运行（补注二 (5)）；有“未知”的运行时不做（补注二 (6)）
+            st = {(x, s, sd): status(s, x, sd) for x in arms for s in scenes for sd in original(s, x)}
+            if any(v not in (OK, BAD) for v in st.values()):
+                return None
+            return {sd for (_, _, sd), v in st.items() if v == BAD}
+        sens = _core(restrict(data, version), credit, draws, seed, version, drop=drop)
+        sensitivity = dict(rule="去掉塌缩运行所在的种子位（两臂这个种子位在所有场景的运行一起去掉；2×2 的估计量和功劳归属按四个臂一起去），"
+                                "同一组抽样；剩两个种子位标“两个种子，探索性”；剩一个或不剩不判，只列数值",
+                           judged={k: v for k, v in sens["judged"].items() if k in annotations},
+                           described={k: v for k, v in sens["described"].items() if k in annotations},
+                           dg=sens["dg"] if "A7 − A1" in annotations else None,
+                           two_by_two=({c: dict(e, contrasts={k: v for k, v in e["contrasts"].items() if k in annotations})
+                                        for c, e in sens["two_by_two"].items()} if "2×2" in annotations else None))
+
+    # 8.2.4 未塌缩条件版：对照臂按 1703…1707 取最先未塌缩的三条，按位和我方臂的 1703、1704、1705 配对
+    plans = {}
+    for arm in jobs.VERSION_ARMS[version]:
+        if arm in jobs.CONTROL_ARMS:
+            for scene in designed(arm):
+                st = {sd: status(scene, arm, sd) for sd in cs.ORDER
+                      if (scene, arm, sd) in with_reserve.cells or (scene, arm, sd) in with_reserve.failed or mark(scene, arm, sd)}
+                plans[(arm, scene)] = cs.plan(st, True)
+    conditional = None
+    if any(x["collapsed_original"] for x in plans.values()):
+        def slot(arm, scene, label):
+            if arm not in jobs.CONTROL_ARMS:
+                return label                                            # 我方臂（和消融臂）用原始三条
+            seeds = (plans.get((arm, scene)) or {}).get("conditional_seeds")
+            return None if not seeds else seeds[FORMAL_SEEDS.index(label)]
+        cond = _core(with_reserve, credit, draws, seed, version, slot=slot)
+        extra = [x for x in cond["problems"] if x not in primary["problems"]]
+        if cond["trajectories"] != primary["trajectories"]:
+            extra.append("条件版用的共同测试轨迹和原始版不同（替补运行的测试轨迹不全）：两份的抽样不是同一组")
+        conditional = dict(label=CONDITIONAL_LABEL, reading="原始版比的是“含塌缩在内的对照”，条件版比的是“动作通路没有塌缩的对照”；条件版不解释成对所有随机初始化的"
+                           "无条件结论，不顶替原始版（预登记 v1.1 §8.2.4）",
+                           pairing="每个（对照臂，场景）留下的三条按种子编号从小到大排成第 1、2、3 位，依次和我方臂的 1703、1704、1705 配对",
+                           seeds={f"{arm}/{scene}": dict(seeds=x["conditional_seeds"], collapsed_original=x["collapsed_original"],
+                                                         note=x["conditional_note"], why=x["why"]) for (arm, scene), x in sorted(plans.items())},
+                           judged=cond["judged"], described=cond["described"], dg=cond["dg"], two_by_two=cond["two_by_two"], problems=extra)
+
+    # 8.2.3 的前提（整帧一半：A5 闸门、功劳归属那句）
+    def cond_verdict(name, column):
+        return None if conditional is None else (conditional["judged"].get(name, {}).get(column) or {}).get("verdict")
+    both_hold = {}
+    for name, a, b, only in pairs[:len(JUDGED)]:
+        st = state(b, shared(a, b, only))
+        both_hold[name] = dict(control=b, control_state=st, columns={
+            column: (r.get("verdict") == "胜出" if st == "clear" else None if st == "unknown"
+                     else r.get("verdict") == "胜出" and cond_verdict(name, column) == "胜出")
+            for column, r in primary["judged"][name].items()})
+    r13, r15 = primary["judged"]["A1 − A3"].get("rollout", {}), primary["judged"]["A1 − A5"].get("rollout", {})
+    gate = dict(a1_a3_rollout=r13.get("verdict"), a1_a5_rollout=r15.get("verdict"), a5_state=state("A5", shared("A1", "A5", DW)),
+                formal=bool(r13.get("formal") and r15.get("formal")),
+                rule="A1 对 A3 在滚动一列胜出时，只有在 DW 上 A1 也胜出 A5 才写肯定结论（预登记 §3）；v1.1 §8.2.3：还要 A5 的原始运行"
+                     "全部未塌缩，有塌缩时要原始版和未塌缩条件版两份都成立（条件版里 A1 对 A3、A1 对 A5 都按同一规则重判）")
+    if r13.get("verdict") != "胜出":
+        gate["conclusion"] = "A1 对 A3 在滚动一列没有胜出：闸门不适用"
+    elif r15.get("verdict") == "不出":
+        gate["conclusion"] = f"A1 对 A5 没出判定（{r15.get('reason')}）：闸门的结论写不了"
+    elif r15.get("verdict") != "胜出":
+        gate["conclusion"] = "在 DW 上，加了 8×8 监督的 TF 在这一项追平（或领先）"
+    elif gate["a5_state"] == "clear":
+        gate["conclusion"] = "这个优势不是见过 8×8 带来的"
+    elif gate["a5_state"] == "unknown":
+        gate["conclusion"] = "没能排除（A5 的塌缩检查不全）"
+    else:
+        gate.update(conditional_a1_a3=cond_verdict("A1 − A3", "rollout"), conditional_a1_a5=cond_verdict("A1 − A5", "rollout"))
+        if gate["conditional_a1_a3"] == "胜出" and gate["conditional_a1_a5"] == "胜出":
+            gate["conclusion"] = (f"这个优势不是见过 8×8 带来的（{'；'.join(note(('A5',), shared('A1', 'A5', DW)))}；"
+                                  "原始版和未塌缩条件版两份分析都成立）")
+        else:
+            gate["conclusion"] = "没能排除（A5 有塌缩运行）"
+    if not gate["formal"] and gate["conclusion"].startswith("这个优势"):      # 补注二 (4)：句子要三条运行齐全
+        gate["conclusion"] = "两个种子，探索性：数值照报，闸门的肯定句不写（要正式的三个种子）"
+    scenes4 = shared("A1", "A4")
+    for column, e in primary["two_by_two"].items():
+        c = e.get("credit")
+        if not c:
+            continue
+        states = {x: state(x, scenes4) for x in ("A3", "A4")}
+        cc = None if conditional is None else (conditional["two_by_two"].get(column) or {}).get("credit")
+        if all(v == "clear" for v in states.values()):
+            pre = dict(states=states, sentence_allowed=bool(c["structure_credited"]))
+        elif "unknown" in states.values():
+            pre = dict(states=states, sentence_allowed=False, why="A3、A4 的塌缩检查不全")
+        else:
+            ok = bool(c["structure_credited"] and cc and cc["structure_credited"])
+            pre = dict(states=states, conditional_structure_credited=None if cc is None else bool(cc["structure_credited"]),
+                       sentence_allowed=ok, why=None if ok else "A3 或 A4 有塌缩运行，未塌缩条件版不成立或凑不满三条")
+        c["precondition_8_2_3"] = pre
+        if c["structure_credited"] and not pre["sentence_allowed"]:
+            e["writing_v10"] = e["writing"]
+            e["writing"] = (f"σ_L、σ_0 的分维度判定照写，带标注和敏感性表；但{pre['why']}：不写“不能只用一致性损失解释”这句"
+                            "（预登记 v1.1 §8.2.3）")
+        elif c["structure_credited"] and "2×2" in annotations:
+            e["writing"] += f"（{'；'.join(annotations['2×2'])}；原始版和未塌缩条件版两份分析都成立）"
+
+    def count(names):
+        mine = [v["status"] for k, v in table.items() if k.split("/")[0] in names and v["status"] in (OK, BAD)]
+        return dict(runs=len(mine), collapsed=sum(v == BAD for v in mine))
+    return dict(provided=True, prereg="预登记 v1.1 §8.2", quantity=f"validation overall {cs.KEY}", threshold=cs.THRESHOLD,
+                complete=bool(table) and not unjudged, unjudged=unjudged, usable_for_formal_report=bool(table) and not unjudged,
+                table=table, reserve_table=reserve_table, annotations=annotations, sensitivity=sensitivity, conditional=conditional,
+                both_hold=both_hold, a5_gate=gate,
+                observation_reserve=dict(runs=sum(v["status"] in (OK, BAD) for v in reserve_table.values()),
+                                         collapsed=sum(v["status"] == BAD for v in reserve_table.values())),
+                observation={k: count(v) for k, v in (("TF（A3、A4、A5）", ("A3", "A4", "A5")), ("LF（A1、A2）", ("A1", "A2")),
+                                                      ("JEPA-WM（A6）", ("A6",)), ("LF + dg（A7）", ("A7",)))},
+                caveat="未塌缩不等于用对了动作：r_col 只排除“几乎零响应”；用得对不对只看考卷的 e*_Δ")
+
+
+def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False):
+    if version not in jobs.VERSION_ARMS:
+        raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
+    if supplement and version != "min":
+        raise ValueError("只有最小版那份能标为完整版的补充")
+    reserve_runs = sorted(f"{arm}/{s}/seed{sd}" for (s, arm, sd) in data.cells if sd in jobs.RESERVE_SEEDS)
+    primary = _core(restrict(data, version), credit, draws, seed, version)
+    shared, designed = primary.pop("_shared"), primary.pop("_designed")
+    collapse = _collapse(data, primary, shared, designed, credit, draws, seed, version)
+    for block in (collapse.get("sensitivity"), collapse.get("conditional")):
+        for k in ("_shared", "_designed"):
+            (block or {}).pop(k, None)
+    problems = primary.pop("problems")
+    if not collapse["complete"]:
+        problems.append("塌缩检查不全：" + ("没有读塌缩标记" if not collapse["provided"] else "、".join(collapse["unjudged"]) or "一条运行都没有")
+                        + "。这份判定不能用于正式报告（预登记 v1.1 §8.2.1：每条运行都要有 r_col，不许跳过）")
     return dict(stage="stage1-judgement", prereg="unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md",
-                prereg_version="v1.0（含 12:23、12:30 UTC 补注）", version=version,
+                prereg_version="v1.1（15:26 UTC 冻结；§2–§4 同 v1.0，含 12:23、12:30 UTC 补注）", version=version,
                 role="supplement" if supplement else "primary", role_label=SUPPLEMENT if supplement else None,
+                analysis="原始三个种子（主分析，确认性）；替补种子的运行不进这份分析，只进 collapse.conditional（未塌缩条件版）",
+                reserve_runs_not_used=reserve_runs,
                 coverage=("双井、单摆两个场景（最小版）；推断不外推到碰撞、接触等非光滑动力学" if version == "min"
                           else "双井、单摆和一个第三场景（完整版）"), draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
                 decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
-                trajectories=sizes, judged=judged, described=described, dg=dg, two_by_two=two, a4_report=a4, problems=problems)
+                **primary, collapse=collapse, problems=problems)
+
+
+def _collapse_markdown(out) -> list:
+    f = sl._f
+    c = out["collapse"]
+    lines = ["", "## 动作通路塌缩（预登记 v1.1 §8.2）", ""]
+    if not c["provided"]:
+        return lines + [f"**{c['note']}**"]
+    lines += [f"判定量：验证段总体 `{cs.KEY}`，小于 {c['threshold']:g} 记塌缩。{c['caveat']}。", ""]
+    if not c["complete"]:
+        lines += [f"**塌缩检查不全，这份判定不能用于正式报告**：{'、'.join(c['unjudged']) or '一条运行都没有'}", ""]
+    bad = [f"{k}（r_col {v['r_col']:.3g}）" for k, v in c["table"].items() if v["status"] == cs.COLLAPSED]
+    lines += [f"- 塌缩的运行：{'、'.join(bad) if bad else '无'}"]
+    lines += ["- 观察句（描述，不检验；只数原始三个种子位）：" + "；".join(f"{k} {v['runs']} 条运行里塌缩 {v['collapsed']} 条"
+                                                                for k, v in c["observation"].items() if v["runs"])]
+    if c["observation_reserve"]["runs"]:
+        lines += [f"- 替补运行：{c['observation_reserve']['runs']} 条里塌缩 {c['observation_reserve']['collapsed']} 条"]
+    g = c["a5_gate"]
+    lines += [f"- A5 闸门（滚动一列）：{g['conclusion']}"]
+    if c["annotations"]:
+        lines += ["", "### 标注（这些比较的句子都要带上）", ""] + [f"- {k}：{'；'.join(v)}" for k, v in c["annotations"].items()]
+
+    def table(rows_by_name, head):
+        out_ = ["", head, "", "| 比较 | 列 | 判定 | 种子位 | 逐种子 Δ | 合并 Δ | p（领先） | p（落后） |", "|---|---|---|---|---|---|---|---|"]
+        for name, rows in rows_by_name.items():
+            for column, r in rows.items():
+                if "per_seed" not in r:
+                    out_.append(f"| {name} | {column} | {r.get('verdict', '不出')}（{r.get('reason', '')}） | | | | | |")
+                    continue
+                tag = f"（{r['reason']}）" if r.get("verdict") == "不判" else f"（{r['label']}）" if r.get("label") else ""
+                out_.append(f"| {name} | {column} | {r.get('verdict', '')}{tag} | {'、'.join(map(str, r['seeds']))} | "
+                            f"{', '.join(f(x) for x in r['per_seed'])} | {f(r['merged']) if 'merged' in r else ''} | "
+                            + (f"{r['p_ahead']:.4f} | {r['p_behind']:.4f} |" if "p_ahead" in r else " | |"))
+        return out_
+    if c["sensitivity"]:
+        sens = c["sensitivity"]
+        rows = dict(sens["judged"], **sens["described"])
+        for column, e in (sens["two_by_two"] or {}).items():
+            for k, r in e["contrasts"].items():
+                rows.setdefault(k, {})[column] = r
+        lines += table(rows, f"### 敏感性表：去掉塌缩种子（{sens['rule']}）")
+        for column, e in (sens["two_by_two"] or {}).items():
+            cr = e.get("credit")
+            lines.append(f"- 2×2 {column}（四个臂一起去掉塌缩种子位）：" + (f"功劳归属 {'归结构' if cr['structure_credited'] else '不归结构'}"
+                         f"（同号 {cr['sign_rule']}，p {cr['p']:.4f}，过 {cr['holm']}，正式种子 {cr['formal']}）" if cr else e.get("reason", "不出")))
+    if c["conditional"]:
+        cond = c["conditional"]
+        lines += table(cond["judged"], f"### 未塌缩条件版（{cond['label']}）")
+        lines += ["", f"{cond['reading']}。配对：{cond['pairing']}。", ""]
+        lines += [f"- {k}：{v['seeds'] or '凑不满'}（{v['note']}）" for k, v in cond["seeds"].items() if v["collapsed_original"]]
+        for column, e in cond["two_by_two"].items():
+            cr = e.get("credit")
+            lines.append(f"- 2×2 {column}：" + (f"功劳归属 {'归结构' if cr['structure_credited'] else '不归结构'}" if cr else e.get("reason", "不出")))
+        lines += [f"- 问题：{x}" for x in cond["problems"]]
+    return lines
 
 
 def markdown(out) -> str:
@@ -521,7 +874,8 @@ def markdown(out) -> str:
             if "merged" not in r:
                 lines.append(f"| {name} | {column} | {r['verdict']}（{r['reason']}） | | | | | | | |")
                 continue
-            tag = "".join(x for x in ("（< 2 点）" if r["below_ladder_resolution"] else "", f"（{r['label']}）" if r.get("label") else ""))
+            tag = "".join(x for x in ("（< 2 点）" if r["below_ladder_resolution"] else "", f"（{r['label']}）" if r.get("label") else "",
+                                      f"（{r['scope']}）" if r.get("scope") else ""))
             lines.append(f"| {name} | {column} | {r['verdict']}{tag} | "
                          f"{', '.join(f(x) for x in r['per_seed'])} | {f(r['merged'])} | [{f(r['ci95'][0])}, {f(r['ci95'][1])}] | "
                          f"{r['p_ahead']:.4f} | {r['p_behind']:.4f} | {r['holm_threshold']['ahead']:.4f} / {r['holm_threshold']['behind']:.4f} | "
@@ -557,6 +911,9 @@ def markdown(out) -> str:
         for column, r in rows.items():
             lines.append(f"- {name} {column}：" + (f"{f(r['merged'])} [{f(r['ci95'][0])}, {f(r['ci95'][1])}]，逐种子 {', '.join(f(x) for x in r['per_seed'])}"
                                                   if "merged" in r else r["reason"]))
+    lines += _collapse_markdown(out)
+    if out["reserve_runs_not_used"]:
+        lines += ["", "## 替补种子", "", f"这些替补运行不进原始版分析（{out['analysis']}）：{'、'.join(out['reserve_runs_not_used'])}。"]
     if out["problems"]:
         lines += ["", "## 问题", ""] + [f"- {x}" for x in out["problems"]]
     return "\n".join(lines)+"\n"
@@ -570,10 +927,12 @@ def main(argv=None):
     p.add_argument("--supplement", action="store_true",
                    help="跑了完整版时给最小版那份加：输出标“范围受限补充（仅双井、单摆）”，完整版那份是主结论（补注 (4)）")
     p.add_argument("--credit", choices=("A", "B", "C"), default="A", help="功劳归属写法（预登记 v1.0 定为 A；B、C 备查）")
+    p.add_argument("--r-col", type=Path, help="tools/collapse_stage1.py 写的 r_col.json（和考卷相对判分读同一个文件）；不给就没有塌缩标记，"
+                   "判定照出但标明不能用于正式报告")
     a = p.parse_args(argv)
     if len(set(map(str, a.results))) != len(a.results):
         p.error("--results 有重复")
-    data, _ = load(a.results)
+    data, _ = load(a.results, a.r_col)
     if a.supplement and a.version != "min":
         p.error("--supplement 只给 --version min")
     out = judge(data, a.credit, version=a.version, supplement=a.supplement)

@@ -21,7 +21,7 @@ from po_jepa.runtime import checks
 from test_inv_readout_inverse import ENVS
 
 ROOT = Path(__file__).resolve().parents[1]
-STAGES = ("encode", "train", "heldout", "space", "exam")
+STAGES = ("encode", "reference", "train", "collapse", "heldout", "space", "exam")
 
 
 def _tool(name):
@@ -150,23 +150,41 @@ def test_train_counts(version, seeds):
     assert len(outs) == len(set(outs))
 
 
-def test_min_version_is_two_scenes_a1_to_a5_three_seeds():
-    """最小版（12:20 UTC 暂定）：双井、单摆 × A1–A4 × 3 + A5（只双井）× 3 = 27 条训练；不收 --third。"""
+def test_min_version_is_two_scenes_a1_to_a6_three_seeds():
+    """最小版：双井、单摆 × A1–A4 × 3 + A5（只双井）× 3（12:20 UTC 暂定，27 条）+ A6（只双井）× 3
+    （Jerry 12-16 15:13 UTC 卡上定，新增算力已同意）= 30 条训练；不收 --third。"""
+    assert jobs.STAGES == STAGES
     lines = _commands(_draft("train", "--version", "min", third=None))
     runs = [c for c, _ in lines if c.startswith("python run.py run ")]
     trainings = [c for c in runs if "--condition identity" not in c]
-    assert len(trainings) == 27
+    assert len(trainings) == 30
     assert not any(s in c for c in runs for s in jobs.THIRD_SCENES)
     conditions = {shlex.split(c)[shlex.split(c).index("--condition")+1] for c in trainings}
-    assert conditions == {jobs.ARMS[x].condition for x in ("A1", "A2", "A3", "A4", "A5")}
+    assert conditions == {jobs.ARMS[x].condition for x in ("A1", "A2", "A3", "A4", "A5", "A6")}
+    a6 = [c for c in trainings if f"--condition {jobs.ARMS['A6'].condition} " in c]
+    assert len(a6) == 3 and all("--system double_well " in c for c in a6)                      # A6 在最小版只双井
+    for stage, per_run in (("heldout", len(jobs.HELDOUT)), ("space", len(jobs.NATIVE)), ("collapse", 1), ("exam", 1+len(jobs.HELDOUT))):
+        mine = [c for c, _ in _commands(_draft(stage, "--version", "min", third=None))
+                if f"/{jobs.ARMS['A6'].condition}" in c and "encode_v7" not in c]
+        assert len(mine) == 3*per_run and all("double_well~" in c and "pendulum" not in c for c in mine), stage
+    full = [c for c, _ in _commands(_draft("train")) if f"--condition {jobs.ARMS['A6'].condition} " in c]
+    assert len(full) == 9                                                                       # 完整版 A6 三个场景
     assert not any(jobs.root_dir("../results-stage1", "3m", "dg") in c for c, _ in lines)        # A7 的根不建
     assert {int(shlex.split(c)[shlex.split(c).index("--seed")+1]) for c in trainings} == {1703, 1704, 1705}
     assert len([c for c in runs if "--condition identity" in c]) == 2+1
-    judge = [c for c, _ in lines if "judge_stage1.py" in c]
+    assert not any("judge_stage1.py" in c for c, _ in lines)        # 判定要读塌缩标记：在 collapse 阶段（v1.1 §8.2）
+    judge = [c for c, _ in _commands(_draft("collapse", "--version", "min", third=None)) if "judge_stage1.py" in c]
     assert len(judge) == 1 and "--version min" in judge[0] and "--supplement" not in judge[0]     # 只跑最小版：正式结论
-    full = [c for c, _ in _commands(_draft("train")) if "judge_stage1.py" in c]
+    full = [c for c, _ in _commands(_draft("collapse")) if "judge_stage1.py" in c]
     assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]     # 补注 (4)：两份都报
     assert all(("--supplement" in c) == ("--version min" in c) for c in full)                 # 完整版里 min 那份是补充
+    tables = {_arg(c, "--version"): _arg(c, "--output") for c, _ in _commands(_draft("collapse"))
+              if c.startswith("python tools/collapse_stage1.py ")}
+    for c in full:                                           # 读的就是同版本塌缩表写的那个 r_col.json（考卷判分读同一个）
+        assert _arg(c, "--r-col") == f"{tables[_arg(c, '--version')]}/r_col.json"
+    for c in full+judge:                                     # 判分工具自己的参数解析器认这些参数
+        argv = shlex.split(c)[2:]
+        assert "--r-col" in argv and "--output" in argv and argv.count("--results") in (2, 3)
 
 
 def test_min_version_refuses_a_third_scene_and_full_needs_one():
@@ -177,7 +195,142 @@ def test_min_version_refuses_a_third_scene_and_full_needs_one():
 def test_min_version_builds_explicit_extra_arms():
     lines = _commands(_draft("train", "--version", "min", "--arms", "A1,A6,A7", third=None))
     trainings = [c for c, _ in lines if c.startswith("python run.py run ") and "--condition identity" not in c]
-    assert len(trainings) == 3*2*3
+    assert len(trainings) == (2+1+2)*3          # A1、A7 两个场景，A6 只双井
+
+
+# ---------- 动作通路塌缩检查和替补种子（预登记 v1.1 §8.2，12-16 15:26 UTC 冻结；Jerry 15:13 UTC） ----------
+
+def _arg(command, name):
+    argv = shlex.split(command)
+    return argv[argv.index(name)+1]
+
+
+def test_reference_stage_lines():
+    """编码之后、训练之前：每个场景一份验证段真值、一个训练段探针、参照预测器的拟合和动作检查、一张汇总表。
+    只等 2.1 特征（不等臂定稿）：不读任何 Stage 1 模型。"""
+    for version, third, scenes in (("min", None, 2), ("full", "push", 3)):
+        lines = _commands(_draft("reference", "--version", version, third=third))
+        truth = [c for c, _ in lines if c.startswith("python tools/action_check.py truth ")]
+        probe = [c for c, _ in lines if c.startswith("python tools/action_check.py probe ")]
+        fit = [c for c, _ in lines if c.startswith("python tools/reference_predictors.py fit ")]
+        check = [c for c, _ in lines if c.startswith("python tools/reference_predictors.py action-check ")]
+        table = [c for c, _ in lines if c.startswith("python tools/collapse_stage1.py --references ")]
+        assert [len(x) for x in (truth, probe, fit, check, table)] == [scenes]*4+[1] and len(lines) == 4*scenes+1
+        assert all(k == ({"ENC21"} & set(jobs.PENDING)) for _, k in lines)
+        assert all("--split validation" in c and "--split test" not in c and "--limit" not in c for c in truth+check)
+        assert not any("--job" in c or "/seed17" in c for c, _ in lines)                      # 不碰任何训练
+        for c in check:
+            scene = _arg(c, "--features").rsplit("/", 1)[1][:-len("-2000")]
+            assert _arg(c, "--truth") in [_arg(x, "--output") for x in truth] and _arg(c, "--truth").endswith(f"/truth/{scene}-validation.json")
+            assert _arg(c, "--probe") in [_arg(x, "--output") for x in probe] and _arg(c, "--probe").endswith(f"/probe/{scene}")
+            assert _arg(c, "--fit") in [_arg(x, "--output") for x in fit]
+            assert _arg(c, "--output-dir") == f"{_arg(table[0], '--references')}/{scene}-validation"      # 汇总工具读的位置
+            (made,) = [x for x in fit if _arg(x, "--output") == _arg(c, "--fit")]              # 数据集由拟合带过来
+            assert f"--system {scene.partition('~')[0]} --variant {scene.partition('~')[2]} --trajectories 2000" in made
+        for c in probe+fit:
+            assert "--split" not in c and "--trajectories 2000" in c                          # 探针和拟合用训练段（工具自己定）
+    assert "--reserve 不用于 reference" in _jobs("--stage", "reference", "--scale", "3m", "--version", "min", "--draft", "--reserve",
+                                              "A3:double_well:1706", ok=False)
+
+
+@pytest.mark.parametrize("stage", ["reference", "collapse"])
+def test_action_tool_lines_parse_with_the_tools_own_parsers(stage):
+    """任务表里动作检查、参照预测器的每条命令，用工具自己的参数解析器过一遍（多给、少给、给错参数都会在这里报出来）。"""
+    parsers = {"action_check.py": _tool("action_check")._parse, "reference_predictors.py": _tool("reference_predictors")._parse}
+    seen = set()
+    for c, _ in _commands(_draft(stage)):
+        argv = shlex.split(c)
+        name = argv[1].rsplit("/", 1)[1]
+        if name in parsers:
+            a = parsers[name](argv[2:])
+            seen.add((name, a.command))
+            if a.command in ("run", "truth", "action-check"):
+                assert a.split == "validation" and a.limit is None
+            if a.command in ("run", "action-check"):
+                assert a.probe is not None and a.truth is not None
+    assert seen == ({("action_check.py", "truth"), ("action_check.py", "probe"), ("reference_predictors.py", "fit"),
+                     ("reference_predictors.py", "action-check")} if stage == "reference" else {("action_check.py", "run")})
+def test_collapse_stage_lines():
+    lines = _commands(_draft("collapse", "--version", "min", third=None))
+    run = [c for c, _ in lines if c.startswith("python tools/action_check.py run ")]
+    table = [c for c, _ in lines if c.startswith("python tools/collapse_stage1.py ")]
+    assert len(run) == 30 and len(table) == 1 and "--version min" in table[0] and len(lines) == 32      # 加一条判定
+    assert all("--split validation" in c and "--split test" not in c for c in run)      # 只用验证段，测试段不碰
+    assert all("--limit" not in c for c in run)
+    outs = [_arg(c, "--output") for c in run]
+    assert len(outs) == len(set(outs))
+    # 真值和探针是 reference 阶段（训练之前）写的那两份
+    before = [c for c, _ in _commands(_draft("reference", "--version", "min", third=None))]
+    truths = {_arg(c, "--output") for c in before if c.startswith("python tools/action_check.py truth ")}
+    probes = {_arg(c, "--output") for c in before if c.startswith("python tools/action_check.py probe ")}
+    assert {_arg(c, "--truth") for c in run} == truths and {_arg(c, "--probe") for c in run} == probes
+    trained = {shlex.split(c)[shlex.split(c).index("--output")+1] for c, _ in _commands(_draft("train", "--version", "min", third=None))
+               if c.startswith("python run.py run ") and "--condition identity" not in c}
+    assert {shlex.split(c)[shlex.split(c).index("--job")+1] for c in run} == trained                # 每条训练都查，我方臂也查
+    for c in run:
+        argv = shlex.split(c)
+        job, out = argv[argv.index("--job")+1], argv[argv.index("--output")+1]
+        root, scene, seed, condition = job.rsplit("/", 3)
+        assert out == f"{root}/action-check/{scene}/{seed}/{condition}.json"                      # collapse_stage1.py 读的位置
+        assert argv[argv.index("--truth")+1].endswith(f"/truth/{scene}-validation.json")
+        assert argv[argv.index("--probe")+1].endswith(f"/probe/{scene}")
+        assert argv[argv.index("--features")+1].endswith(f"/{scene}-2000")
+    assert all(("ACTRUN" in k) == ("ACTRUN" in jobs.PENDING and c.startswith("python tools/action_check.py run ")) for c, k in lines)
+    assert "PREREG-V11" not in jobs.PENDING                  # v1.1 已冻结（15:26 UTC）
+    full = [c for c, _ in _commands(_draft("collapse")) if c.startswith("python tools/collapse_stage1.py ")]
+    assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]
+
+
+def test_collapse_tool_reads_where_the_table_writes(tmp_path):
+    """任务表写的动作检查输出路径，就是 collapse_stage1.py 读的路径（用合成报告走一遍）。"""
+    import json
+    cs = _tool("collapse_stage1")
+    lines = _commands(_jobs("--stage", "collapse", "--scale", "3m", "--version", "min", "--draft", "--results", str(tmp_path)))
+    roots = set()
+    for c, _ in lines:
+        if not c.startswith("python tools/action_check.py run "):
+            continue
+        argv = shlex.split(c)
+        job, out = Path(argv[argv.index("--job")+1]), Path(argv[argv.index("--output")+1])
+        job.mkdir(parents=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(dict(kind="action_check", split="validation", limit=None, condition=job.name, seed=int(job.parent.name[4:]),
+                                       dataset=f"{job.parent.parent.name}-2000", job_dir=str(job), overall={"relative_shift:swap": .3})), encoding="utf-8")
+        roots.add(job.parents[2])
+    got = cs.summarize(sorted(roots), "min")
+    assert len(got["runs"]) == 30 and not got["problems"] and all(r["status"] == cs.OK for r in got["runs"])
+
+
+def test_reserve_lines_follow_the_original_runs():
+    """替补运行：配置和原运行完全相同，只换种子；不重新标定、不重跑 identity、不重新编码。"""
+    def strip(c, seed):
+        return c.replace(f"--seed {seed} ", "--seed N ").replace(f"/seed{seed}/", "/seedN/")
+    reserve = "A3:double_well:1706,A6:double_well:1707,A5:double_well:1706"
+    for stage in ("train", "collapse", "heldout", "space", "exam"):
+        original = [c for c, _ in _commands(_draft(stage, "--version", "min", third=None))]
+        extra = [(c, k) for c, k in _commands(_draft(stage, "--version", "min", "--reserve", reserve, third=None))]
+        per_run = [c for c, _ in extra if "/seed170" in c]
+        assert per_run and all("/seed1706/" in c or "/seed1707/" in c for c in per_run), stage
+        assert not any(w in c for c, _ in extra for w in ("calibrate", "run.py check", "--condition identity", "/identity", "encode_v7",
+                                                           "action_check.py truth")), stage
+        base = {strip(c, 1703) for c in original if "/seed1703/" in c}
+        assert {strip(c, 1706 if "/seed1706/" in c else 1707) for c in per_run} <= base, stage
+    n = len([c for c, _ in _commands(_draft("train", "--version", "min", "--reserve", reserve, third=None)) if c.startswith("python run.py run ")])
+    assert n == 3
+    held = [c for c, _ in _commands(_draft("heldout", "--version", "min", "--reserve", reserve, third=None)) if "run.py transfer" in c]
+    assert len(held) == 2*len(jobs.HELDOUT) and not any("-mr1/" in c for c in held)           # A5 不进留出段
+
+
+@pytest.mark.parametrize("reserve, words", [
+    ("A1:double_well:1706", "只收对照臂"), ("A2:pendulum:1706", "只收对照臂"), ("A7:double_well:1706", "只收对照臂"),
+    ("A3:double_well:1708", "种子只能是"), ("A3:double_well:1703", "种子只能是"), ("A6:pendulum:1706", "不在 pendulum 上跑"),
+    ("A5:pendulum:1706", "不在 pendulum 上跑"), ("A3:bouncing_balls:1706", "不在 bouncing_balls 上跑"),
+    ("A3:double_well:1706,A3:double_well:1706", "重复"), ("A3:double_well", "读不了"), ("", "是空的"),
+])
+def test_reserve_refusals(reserve, words):
+    err = _jobs("--stage", "train", "--scale", "3m", "--version", "min", "--draft", "--reserve", reserve, ok=False)
+    assert words in err
+    assert "不用于 encode" in _jobs("--stage", "encode", "--scale", "3m", "--version", "min", "--draft", "--reserve", "A3:double_well:1706", ok=False)
 
 
 def test_calibration_check_and_addon_lines():
@@ -299,8 +452,8 @@ def test_without_draft_pending_lines_are_an_error(stage):
     commands = _commands(lines)
     keys = set().union(*(k for _, k in commands))
     assert keys <= set(jobs.PENDING)
-    def base(command):          # 编码行只等 2.1 编码段；其余每行还等臂定稿
-        return ({"ENC21"} if command.startswith("python tools/encode_v7.py ") else {"M1", "ENC21"}) & set(jobs.PENDING)
+    def base(command):          # 编码行和训练之前的参照行只等 2.1 编码段；其余每行还等臂定稿
+        return ({"ENC21"} if command.startswith("python tools/encode_v7.py ") or stage == "reference" else {"M1", "ENC21"}) & set(jobs.PENDING)
     assert all(base(c) <= k for c, k in commands)
     if not keys:
         assert _jobs("--stage", stage, "--scale", "3m", "--third", "bouncing_balls") == lines
@@ -314,9 +467,22 @@ def test_without_draft_pending_lines_are_an_error(stage):
 
 
 def test_exam_lines_wait_for_the_exam_code():
-    for command, pending in _commands(_draft("exam")):
+    commands = _commands(_draft("exam"))
+    for command, pending in commands[1:]:
         assert {"PEXAM", "PRAND-EXAM", "M1", "ENC21"} & set(jobs.PENDING) <= pending, command
         assert pending, command
+
+
+def test_exam_starts_with_the_collapse_gate():
+    """预登记 v1.1 §8.2.1 时点：每条运行的塌缩检查在它出任何考卷答卷之前算完。exam 阶段第一条命令是闸门。"""
+    for extra, version in ((("--version", "min"), "min"), ((), "full"), (("--version", "min", "--reserve", "A3:double_well:1706"), "min")):
+        commands = _commands(_draft("exam", *extra, third=None if version == "min" else "bouncing_balls"))
+        gate, _ = commands[0]
+        assert gate.startswith("python tools/collapse_stage1.py ") and gate.endswith(f"--version {version} --require-complete")
+        assert "--output" not in gate and not any("--require-complete" in c for c, _ in commands[1:])
+        table = next(c for c, _ in _commands(_draft("collapse", *extra, third=None if version == "min" else "bouncing_balls"))
+                     if c.startswith("python tools/collapse_stage1.py ") and f"--version {version} " in c)
+        assert gate.split(" --version")[0] == table.split(" --version")[0]                   # 同一组结果根
 
 
 def test_exam_heldout_sheets_follow_the_heldout_segment():
@@ -409,6 +575,18 @@ def test_summary_reports_one_sided_pairs_as_missing(monkeypatch):
     assert [(p["a"], p["b"], p["seed"]) for p in out["pairs"]] == [("A1", "A3", 1703)]
     assert any(m["seed"] == 1704 and m["pair"] == "A1 − A3" for m in out["missing"])
     assert out["pair_means"][0]["mean"] == 5.
+
+
+def test_summary_does_not_pair_reserve_seeds(monkeypatch):
+    """替补种子（1706、1707，只有塌缩过的对照臂才有）：单模型分数照出，配对差和分解只用原始种子，也不报成“缺一边”。"""
+    s = "double_well~x"
+    cells = {("method", s, 1703, "po_jepa_full"): 30., ("method", s, 1703, "matched_transformer"): 25.,
+             ("method", s, 1706, "matched_transformer"): 5., ("method", s, 1707, "matched_transformer"): 6.}
+    out = summ.summarize(_fake(monkeypatch, cells))
+    assert [(p["a"], p["b"], p["seed"]) for p in out["pairs"]] == [("A1", "A3", 1703)]
+    assert not any(m.get("seed") in jobs.RESERVE_SEEDS for m in out["missing"])
+    assert out["pair_means"][0]["mean"] == 5.
+    assert set(out["results"][0]["scenes"][s]["cells"]) == {"1703", "1706", "1707"}        # 单模型分数还在
 
 
 def test_root_kind():

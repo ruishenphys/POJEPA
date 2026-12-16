@@ -632,7 +632,7 @@ def test_v7_without_arms_has_no_new_key(tmp_path, monkeypatch):
     summary.main()
     s = json.loads((tmp_path/"out"/"summary.json").read_text())
     assert "multires_arm" not in s
-    assert summary.compatibility.__defaults__ == ((),)
+    assert summary.compatibility.__defaults__ == ((), ())      # 两个“允许不同的键”默认都是空（第二个是 STAGE1 按位配对用的）
 
 
 # ---------- 8. 入口、任务表 ----------

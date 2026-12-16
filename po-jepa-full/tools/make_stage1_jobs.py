@@ -49,12 +49,18 @@ PENDING = {
     "M1": "动作机制 Go/No-go 还没出（线程“验证动作引导机制能否用上动作”，预计 12-17 傍晚 UTC）；M1 进方法的话臂的定义要改，任务表等它定稿",
     "ENC21": "V-JEPA 2.1 的编码代码段没合入（线程“让正式管线支持 V-JEPA 2.1 编码”，调节项 encoder=vjepa21）：现在 encode_v7.py "
              "只建 V-JEPA 2，runtime/cache.py 等把编码器 sha 钉在 V-JEPA 2，2.1 的特征读不进来",
+    "ACTRUN": "动作检查 tools/action_check.py run 还没在 Stage 1 各臂的真实结构上实跑过（预登记 v1.1 §8.2.1：跑不了要补到能跑，"
+              "不许跳过任何一条运行）。CPU、随机初值的模型就能验；A3、A4、A6 在整体流档位下的模型要等 P4/P6 合入才建得出来",
     "P4P6": "TF、TF 加一致性损失、JEPA-WM 参数匹配版和 identity 在整体流结构（--structure lf / --space-structure）的档位下还没放行，"
             "A4 的补跑标定也没放行（线程“给 TF 和 JEPA-WM 对照接上规模档位”）",
     "PEXAM": "物理考卷代码（PEXAM3/PEXAM4）还在没推送的分支上，没有合入 full-model，答卷和判分命令写不出来",
     "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
 }
 DRAFT_PREFIX = "# PENDING"
+# reference：编码之后、训练之前（动作真值、读出探针、参照预测器的 relative_shift:swap，预登记 §7 的 15:35 UTC 补注）；
+# collapse：训练之后、考卷答卷之前（预登记 v1.1 §8.2.1）
+STAGES = ("encode", "reference", "train", "collapse", "heldout", "space", "exam")
+REFERENCE_FLOOR = 0.05      # 某个场景里看动作的线性参照（dmdS）的总体 relative_shift:swap 低于它：交“合并思考”线程另起一节处理
 
 # ---------- 规模、步数、种子 ----------
 TIERS = ("1m", "3m")                        # 阶梯 1m、3m 用 1e-3 没发散；10m、30m 的学习率口径没定
@@ -98,8 +104,21 @@ ARMS = {a.name: a for a in (
     Arm("A7", "dg", "po_jepa_full", "LF + inv + dg（消融表，dg 正式方法里关）"),
 )}
 # 结果根 → identity 行是否就绪（整体流结构的根里 identity 现在被 run.py 拒绝）
-# 版本的默认臂：最小版 A1–A5（12:20 UTC 暂定；A6、A7 用 --arms 显式加时照建），完整版全部
-VERSION_ARMS = dict(full=tuple(ARMS), min=("A1", "A2", "A3", "A4", "A5"))
+# 版本的默认臂：最小版 A1–A5（12:20 UTC 暂定）加 A6 只双井（Jerry 12-16 15:13 UTC 卡上定“三条都补”，新增算力已同意）；
+# A7 用 --arms 显式加时照建。完整版全部臂，A6 三个场景都跑。
+VERSION_ARMS = dict(full=tuple(ARMS), min=("A1", "A2", "A3", "A4", "A5", "A6"))
+VERSION_SCENES = dict(full={}, min={"A6": ("double_well",)})      # 版本里比臂自己的 scenes 更窄的场景限制
+
+
+def arm_scenes_in(version, name):
+    """这个版本里这条臂设计在哪些系统上；None = 这个版本的全部场景。"""
+    return VERSION_SCENES[version].get(name, ARMS[name].scenes)
+
+
+# 动作通路塌缩和替补种子（预登记 v1.1 §8.2，12-16 15:26 UTC 冻结；Jerry 15:13 UTC 定：对照的动作通路塌缩时补跑替补种子）
+CONTROL_ARMS = ("A3", "A4", "A5", "A6")     # 对照臂；我方臂 A1、A2（和消融 A7）不替补
+RESERVE_SEEDS = (1706, 1707)                # 固定顺序；每个（臂，场景）最多 2 条
+COLLAPSE_THRESHOLD = 0.01                   # r_col = 验证段总体 relative_shift:swap；小于它记“动作通路塌缩”
 ROOT_PENDING = dict(method=("P4P6",), dg=("P4P6",), mr1=())
 CALIBRATED_ROOTS = ("method", "dg")         # 自己重新标定（改前向和目标式）；mr1 读现结构的标定（另排一行现结构标定）
 
@@ -200,12 +219,15 @@ def ds(name, n):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", choices=("encode", "train", "heldout", "space", "exam"), required=True)
+    p.add_argument("--stage", choices=STAGES, required=True)
     p.add_argument("--scale", choices=TIERS, required=True, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
     p.add_argument("--third", choices=THIRD_SCENES, help="第三个场景（方案 §2：看哪个场景的考卷先过验）；完整版必填，最小版不收")
     p.add_argument("--version", choices=tuple(SEEDS), default="full",
                    help="full = 三个场景 × A1–A7 × 3 个种子；min = 双井、单摆 × A1–A5 × 3 个种子（12:20 UTC 暂定）")
     p.add_argument("--arms", help=f"逗号分隔；默认完整版 {','.join(VERSION_ARMS['full'])}，最小版 {','.join(VERSION_ARMS['min'])}")
+    p.add_argument("--reserve", help="替补种子的运行，逗号分隔的 臂:系统:种子（例 A3:double_well:1706）。只收对照臂 "
+                   f"{','.join(CONTROL_ARMS)} 和种子 {'、'.join(map(str, RESERVE_SEEDS))}；该补哪几条由 tools/collapse_stage1.py 按验证段的 "
+                   "r_col 给出（只看塌缩，不看任何分数）。给了它，各阶段只出这几条运行的行")
     p.add_argument("--draft", action="store_true", help="依赖没就绪前置的行写成 '# PENDING[...]' 注释，而不是报错")
     p.add_argument("--features", default="../features-vjepa21", help="V-JEPA 2.1 特征根（不和 V-JEPA 2 的特征混放）")
     p.add_argument("--results", default="../results-stage1")
@@ -235,7 +257,39 @@ def main(argv=None):
         return f"{a.features}/{name}-{n}"
 
     def arm_scenes(arm):
-        return [s for s in systems if arm.scenes is None or s in arm.scenes]
+        scenes = arm_scenes_in(a.version, arm.name)
+        return [s for s in systems if scenes is None or s in scenes]
+
+    # 要跑的（臂，系统，种子）：平时是全表；--reserve 时只有替补运行（配置和原运行完全相同，只换种子）
+    reserve = None
+    if a.reserve is not None:
+        if a.stage == "encode":
+            raise SystemExit("--reserve 不用于 encode（替补种子用同一份特征）")
+        reserve = []
+        for item in [x for x in a.reserve.split(",") if x]:
+            parts = item.split(":")
+            if len(parts) != 3 or not parts[2].isdigit():
+                raise SystemExit(f"--reserve 的每一项是 臂:系统:种子，读不了 {item!r}")
+            name, system, seed = parts[0], parts[1], int(parts[2])
+            if name not in CONTROL_ARMS:
+                raise SystemExit(f"--reserve 只收对照臂 {','.join(CONTROL_ARMS)}（我方臂不替补），不是 {name}")
+            if name not in [arm.name for arm in arms] or system not in arm_scenes(ARMS[name]):
+                raise SystemExit(f"--reserve {item}：这个版本和 --arms 里，{name} 不在 {system} 上跑")
+            if seed not in RESERVE_SEEDS:
+                raise SystemExit(f"--reserve 的种子只能是 {'、'.join(map(str, RESERVE_SEEDS))}（固定顺序，每个臂和场景最多 2 条），不是 {seed}")
+            if (ARMS[name], system, seed) in reserve:
+                raise SystemExit(f"--reserve 里 {item} 重复")
+            reserve.append((ARMS[name], system, seed))
+        if not reserve:
+            raise SystemExit("--reserve 是空的")
+        t.comment("RESERVE SEEDS (prereg v1.1 section 8.2.4): control-arm runs whose action path collapsed (validation r_col < "
+                  f"{COLLAPSE_THRESHOLD:g}) are supplemented in the fixed order {', '.join(map(str, RESERVE_SEEDS))}; same "
+                  "configuration, only the seed differs. Which runs: tools/collapse_stage1.py (validation only, no score). "
+                  "Budget: at most 10 reserve runs in the minimal version (Jerry's card); beyond that the tool lists them as "
+                  "over budget and they need his approval.")
+
+    def runs():
+        return list(reserve) if reserve is not None else [(arm, s, seed) for arm in arms for s in arm_scenes(arm) for seed in seeds]
 
     used_roots = [r for r in ("method", "dg", "mr1") if any(arm.root == r for arm in arms)]
 
@@ -258,27 +312,75 @@ def main(argv=None):
         print("\n".join(t.finish()))
         return
 
+    def truth(s):
+        return f"{a.results}/action-check-s{a.scale}/truth/{scene_name(s)}-validation.json"
+
+    def probe(s):
+        return f"{a.results}/action-check-s{a.scale}/probe/{scene_name(s)}"
+
+    if a.stage == "reference":
+        if reserve is not None:
+            raise SystemExit("--reserve 不用于 reference（真值、探针、参照预测器每个场景只做一次）")
+        t.comment("Before any training (after encoding): per scene, the commanded actions and simulator states of the validation "
+                  "windows (truth), the train-split state-readout probe (descriptive quantities only), and the reference "
+                  "predictors' relative_shift:swap on the same 400 validation windows the collapse check uses. No Stage 1 model "
+                  "is read: these are not Stage 1 results. If the action-aware linear reference (dmdS) is below "
+                  f"{REFERENCE_FLOOR:g} overall in a scene, the fixed collapse line 0.01 may be too high there: stop and hand "
+                  "the table to the prereg thread BEFORE any run's collapse mark is looked at (prereg section 7, note of 15:35 UTC).")
+        t.segment(f"S1-{a.scale}-AT", f"truth of the validation windows (CPU, {len(systems)} commands, once per scene)")
+        for s in systems:
+            name = scene_name(s)
+            t.add(f"python tools/action_check.py truth {ds(name, n)} --features {feats(name)} --split validation "
+                  f"--output {truth(s)}", ("ENC21",))
+        t.segment(f"S1-{a.scale}-AP", f"train-split state-readout probe (GPU, {len(systems)} commands, once per scene)")
+        for s in systems:
+            name = scene_name(s)
+            t.add(f"python tools/action_check.py probe {ds(name, n)} --features {feats(name)} --output {probe(s)} --device cuda:0",
+                  ("ENC21",))
+        t.segment(f"S1-{a.scale}-RF", f"reference predictors: fit on the train split (CPU, {len(systems)} commands, about 5 GB of "
+                  "memory and under an hour each)")
+        ref = f"{a.results}/action-check-s{a.scale}"
+        for s in systems:
+            name = scene_name(s)
+            t.add(f"python tools/reference_predictors.py fit {ds(name, n)} --features {feats(name)} --output {ref}/reference-fit/{name}",
+                  ("ENC21",))
+        t.segment(f"S1-{a.scale}-RA", f"reference predictors through the action check, validation split (GPU, {len(systems)} "
+                  "commands, after AT, AP and RF)")
+        for s in systems:
+            name = scene_name(s)
+            t.add(f"python tools/reference_predictors.py action-check --fit {ref}/reference-fit/{name} --features "
+                  f"{feats(name)} --split validation --truth {truth(s)} --probe {probe(s)} --output-dir {ref}/reference/"
+                  f"{name}-validation --device cuda:0", ("ENC21",))
+        t.segment(f"S1-{a.scale}-RS", "table of the references' relative_shift:swap per scene (CPU); send it to the prereg thread")
+        t.add(f"python tools/collapse_stage1.py --references {ref}/reference --output {a.results}/stage1-s{a.scale}-reference-shift",
+              ("ENC21",))
+        print("\n".join(t.finish()))
+        return
+
     needs = ("M1", "ENC21")    # 每条训练、评测行都要等臂定稿和 2.1 特征
     if a.stage == "train":
         if "dg" in used_roots and any(s in PAIR_SYSTEMS for s in systems):
             t.comment("A7 (dg) on tubelet=pair scenes: the dg gate was measured on single-frame-copy DW features only; re-run the "
                       "local probe (tools/dg_position_probe.py) on the pair features before these trainings (status 12-16 08:53).")
-        t.segment(f"S1-{a.scale}-C", "calibration (GPU): sigma_z and lambda_s (lambda_t = 0, time consistency by structure) for "
-                  "the method roots; the current-structure calibration the multi-resolution arm reads (sigma_z)")
-        for r in used_roots:
+        fresh_roots = used_roots if reserve is None else []       # 替补运行读原来的标定，不重新标定、不重跑 identity
+        if reserve is None:
+            t.segment(f"S1-{a.scale}-C", "calibration (GPU): sigma_z and lambda_s (lambda_t = 0, time consistency by structure) for "
+                      "the method roots; the current-structure calibration the multi-resolution arm reads (sigma_z)")
+        for r in fresh_roots:
             target = r if r in CALIBRATED_ROOTS else "be"
             for s in (systems if r in CALIBRATED_ROOTS else ARMS["A5"].scenes):
                 name = scene_name(s)
                 t.add(f"python run.py calibrate {ds(name, n)} --updates {updates} {root_flags(a.scale, target)} "
                       f"--features-root {feats(name)} --device cuda:0 --output {root_dir(a.results, a.scale, r)}/calibrate-{target}/{name}",
                       needs)
-        t.segment(f"S1-{a.scale}-C2", "check (GPU, one per calibrated root, on the first scene)")
-        for r in used_roots:
+        if reserve is None:
+            t.segment(f"S1-{a.scale}-C2", "check (GPU, one per calibrated root, on the first scene)")
+        for r in fresh_roots:
             target = r if r in CALIBRATED_ROOTS else "be"
             name = scene_name(systems[0] if r in CALIBRATED_ROOTS else ARMS["A5"].scenes[0])
             t.add(f"python run.py check {ds(name, n)} --updates {updates} {root_flags(a.scale, target)} "
                   f"--features-root {feats(name)} --device cuda:0 --output {root_dir(a.results, a.scale, r)}/check-{target}", needs)
-        if any(arm.name == "A4" for arm in arms):
+        if reserve is None and any(arm.name == "A4" for arm in arms):
             t.segment(f"S1-{a.scale}-CA", "add-on calibration of transformer_consistency (GPU, one per scene; after the method "
                       "calibration)")
             for s in systems:
@@ -286,8 +388,8 @@ def main(argv=None):
                 t.add(f"python run.py calibrate-addon {ds(name, n)} --updates {updates} {root_flags(a.scale, 'method')} "
                       f"--features-root {feats(name)} --base-calibration local --device cuda:0 "
                       f"--output {root_dir(a.results, a.scale, 'method')}/calibrate-addon/{name}", (*needs, *ARMS["A4"].pending))
-        jobs = [(arm, s, seed) for arm in arms for s in arm_scenes(arm) for seed in seeds]
-        refs = [(r, s) for r in used_roots for s in systems if r != "mr1" or s in ARMS["A5"].scenes]
+        jobs = runs()
+        refs = [(r, s) for r in fresh_roots for s in systems if r != "mr1" or s in ARMS["A5"].scenes]
         t.segment(f"S1-{a.scale}-D", f"training + evaluation (GPU, {len(jobs)} trainings and {len(refs)} identity evaluations, "
                   "independent; identity = prediction is the start frame, no training, the denominator of the main score)")
         for arm, s, seed in jobs:
@@ -307,12 +409,41 @@ def main(argv=None):
             t.add(f"python tools/summarize_v7.py --results {root} --output {root}/summary-stage1", needs)
         t.add("python tools/summarize_stage1.py " + " ".join(f"--results {root}" for root in roots)
               + f" --output {a.results}/stage1-s{a.scale}-summary", needs)
-        # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，功劳归属写法 A）。
-        # 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版也出一份最小版的判定（只用双井、单摆和 A1–A5）；
-        # 跑了完整版时三场景那份是主结论，最小版那份加 --supplement 标“范围受限补充”
+        t.comment("The relative judgement of the frame table (tools/judge_stage1.py) is in the 'collapse' stage: it reads every "
+                  "run's collapse mark (prereg v1.1 section 8.2).")
+        print("\n".join(t.finish()))
+        return
+
+    if a.stage == "collapse":
+        t.comment("Action-path collapse check (prereg v1.1 section 8.2.1), right after each training and before any exam answer "
+                  "sheet of that run: tools/action_check.py on the VALIDATION split only (the 400 windows that select the "
+                  "checkpoint; the test split is not touched), on the checkpoint the formal evaluation reads. r_col = overall "
+                  f"relative_shift:swap; r_col < {COLLAPSE_THRESHOLD:g} = 'action path collapsed'. Every arm is checked, ours "
+                  "included; no run may be skipped. Truth and probe files come from the 'reference' stage (before training). "
+                  "Not collapsed does not mean the action is used correctly: that is read from the exam only.")
+        jobs = runs()
+        t.segment(f"S1-{a.scale}-AC", f"action check of every run (GPU, {len(jobs)} independent; refuses to overwrite)")
+        for arm, s, seed in jobs:
+            name = scene_name(s)
+            t.add(f"python tools/action_check.py run --job {job(arm, s, seed)} --features {feats(name)} --split validation "
+                  f"--truth {truth(s)} --probe {probe(s)} --output {root_dir(a.results, a.scale, arm.root)}/action-check/{name}/"
+                  f"seed{seed}/{arm.condition}.json --device cuda:0", (*needs, *arm.pending, "ACTRUN"))
+        t.segment(f"S1-{a.scale}-AS", "collapse table and the reserve seeds it calls for (CPU): the '--reserve' list printed "
+                  "here (the one of this table's own version) goes back into this generator (stages train, collapse, heldout, "
+                  "space, exam), then this segment again")
+        roots = [root_dir(a.results, a.scale, r) for r in used_roots]
+        for version in (("min", "full") if a.version == "full" else ("min",)):
+            t.add("python tools/collapse_stage1.py " + " ".join(f"--results {root}" for root in roots)
+                  + f" --version {version} --output {a.results}/stage1-s{a.scale}-collapse-{version}", needs)
+        # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.1，功劳归属写法 A）。
+        # 读 AS 写的 r_col.json（考卷相对判分读的是同一个文件）。v1.0 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版
+        # 也出一份最小版的判定（只用双井、单摆和最小版的臂）；跑了完整版时三场景那份是主结论，最小版那份加 --supplement
+        t.segment(f"S1-{a.scale}-AJ", "relative judgement of the frame table (CPU, after AS and after the reserve runs it asked "
+                  "for; reads the same r_col.json as the exam judgement)")
         for version in (("min", "full") if a.version == "full" else ("min",)):
             t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
                   + f" --version {version}" + (" --supplement" if version == "min" and a.version == "full" else "")
+                  + f" --r-col {a.results}/stage1-s{a.scale}-collapse-{version}/r_col.json"
                   + f" --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
         print("\n".join(t.finish()))
         return
@@ -321,9 +452,9 @@ def main(argv=None):
         t.comment("Held-out parameter segment ('scenes not seen'): the trained models are evaluated without training on the test "
                   "split of the same scene with prand=extrap (one parameter in its extrapolation range) and prand=combo (a pair of "
                   "parameters in a held-out corner); trajectories are paired with the base test split by index.")
-        jobs = [(arm, s, seed, h) for arm in arms if arm.transfer for s in arm_scenes(arm) for seed in seeds for h in HELDOUT]
+        jobs = [(arm, s, seed, h) for arm, s, seed in runs() if arm.transfer for h in HELDOUT]
         roots = [r for r in used_roots if any(arm.transfer and arm.root == r for arm in arms)]
-        refs = [(r, s, h) for r in roots for s in systems for h in HELDOUT]
+        refs = [(r, s, h) for r in roots for s in systems for h in HELDOUT] if reserve is None else []
         t.segment(f"S1-{a.scale}-H", f"transfer evaluation (GPU, {len(jobs)} + {len(refs)} identity, independent)")
         for arm, s, seed, h in jobs:
             name = scene_name(s)
@@ -348,17 +479,20 @@ def main(argv=None):
     if a.stage == "space":
         t.comment("Native-resolution inputs (12x12 from 192 px, 20x20 from 320 px): encoded natively, evaluated without training "
                   "by tools/space_eval.py, paired with the base 16x16 test windows.")
-        sets = [scene_name(s, v) for s in systems for v in NATIVE]
-        t.segment("S1-SENC", f"encode the native-resolution test sets (GPU, {len(sets)*a.shards} commands, test split only)")
+        sets = [scene_name(s, v) for s in systems for v in NATIVE] if reserve is None else []
+        if sets:
+            t.segment("S1-SENC", f"encode the native-resolution test sets (GPU, {len(sets)*a.shards} commands, test split only)")
         for name in sets:
             for i in range(a.shards):
                 t.add(f"python tools/encode_v7.py encode {ds(name, n)} --splits test {enc} --output {feats(name)} --device cuda:0 "
                       f"--shard {i}/{a.shards}", ("ENC21",))
-        t.segment("S1-SENCF", f"finalize (CPU, {len(sets)} commands)")
+        if sets:
+            t.segment("S1-SENCF", f"finalize (CPU, {len(sets)} commands)")
         for name in sets:
             t.add(f"python tools/encode_v7.py finalize {ds(name, n)} --splits test --output {feats(name)}", ("ENC21",))
-        jobs = [(arm, s, seed, v) for arm in arms for s in arm_scenes(arm) for seed in seeds for v in NATIVE]
-        refs = [(r, s, v) for r in used_roots for s in systems if r != "mr1" or s in ARMS["A5"].scenes for v in NATIVE]
+        jobs = [(arm, s, seed, v) for arm, s, seed in runs() for v in NATIVE]
+        refs = [(r, s, v) for r in used_roots for s in systems if r != "mr1" or s in ARMS["A5"].scenes for v in NATIVE] \
+            if reserve is None else []
         t.segment(f"S1-{a.scale}-S", f"space evaluation (GPU, {len(jobs)} + {len(refs)} identity, independent)")
         for arm, s, seed, v in jobs:
             t.add(f"python tools/space_eval.py --job {job(arm, s, seed)} --test-variant {v} --features {feats(scene_name(s, v))} "
@@ -382,7 +516,11 @@ def main(argv=None):
               "stepwise T >= 2, coarse 8x8, native 12x12, Q-free), on the in-distribution test split and on the held-out "
               "prand=extrap / prand=combo test splits (arms outside the held-out segment, A5, answer the in-distribution split "
               "only); then the tier tables and the per-dimension relative comparison.")
-    jobs = [(arm, s, seed) for arm in arms for s in arm_scenes(arm) for seed in seeds]
+    jobs = runs()
+    t.segment(f"S1-{a.scale}-XG", "gate (CPU, FIRST): every trained run has its collapse mark (prereg v1.1 section 8.2.1). Exit "
+              "code 1 = do not produce any answer sheet below; run the 'collapse' stage for the listed runs first")
+    t.add("python tools/collapse_stage1.py " + " ".join(f"--results {root_dir(a.results, a.scale, r)}" for r in used_roots)
+          + f" --version {a.version} --require-complete", needs)
     sheets = sum(1+len(HELDOUT)*arm.transfer for arm, _, _ in jobs)
     t.segment(f"S1-{a.scale}-X", f"answer sheets (GPU, {sheets} independent)")
     for arm, s, seed in jobs:

@@ -302,7 +302,7 @@ def test_load_maps_roots_and_rollout(monkeypatch):
     assert set(data.cells) == {(DW, "A1", 1703), (DW, "A3", 1703), (DW, "A7", 1703), (DW, "A5", 1703)}
     assert set(data.identity) == {(DW, "method"), (DW, "dg"), (DW, "mr1")}
     assert data.cells[(DW, "A1", 1703)]["_rollout_ok"] and not data.cells[(DW, "A3", 1703)]["_rollout_ok"]
-    assert data.problems == ["p"]
+    assert data.problems == ["p"] and data.collapse is None      # 没给 --r-col：没有塌缩标记
 
 
 @pytest.mark.parametrize("gone", [BB, PEND])
@@ -457,13 +457,18 @@ def test_load_reads_failures_and_a4_calibration(tmp_path, monkeypatch):
 
 # ---- 最小版（12:20 UTC 暂定：双井、单摆 × A1–A5 × 三个种子；预登记 v1.0 补注 12:23 UTC） ----
 
-def test_min_version_uses_two_scenes_and_five_arms(out):
+def test_min_version_uses_two_scenes_and_its_arms(out):
     got = jd.judge(make_data(), draws=300, version="min")
     assert set(got["trajectories"]) == {DW, PEND} and got["version"] == "min" and "非光滑" in got["coverage"]
     r = got["judged"]["A1 − A3"]["direct"]
     assert r["verdict"] == "胜出" and r["formal"] and set(r["by_scene"]) == {DW, PEND} and r["same_direction_scenes"] == "2/2"
-    assert got["judged"]["A1 − A6"]["direct"]["verdict"] == "不出" and "min 版不含 A6" in got["judged"]["A1 − A6"]["direct"]["reason"]
-    assert "reason" in got["dg"]["delta8"]
+    a6 = got["judged"]["A1 − A6"]                 # Jerry 12-16 15:13 UTC：最小版加 A6（只双井）；v1.1 §6：只在双井一个场景上判
+    assert {a6[c]["verdict"] for c in ("direct", "rollout")} == {"胜出"} and a6["direct"]["scenes"] == [DW]
+    assert a6["direct"]["scope"] == "在双井上" and a6["direct"]["formal"] and "在双井上" in jd.markdown(got)
+    assert a6["direct"]["holm_threshold"]["ahead"] in (.025, .05)                  # 族 = 两列，照 v1.0 §2.3
+    assert "scope" not in r and "scope" not in out["judged"]["A1 − A6"]["direct"]   # 完整版 A6 三个场景，不带“在双井上”
+    assert set(out["judged"]["A1 − A6"]["direct"]["by_scene"]) == set(SCENES)
+    assert "reason" in got["dg"]["delta8"] and "min 版不含 A7" in got["dg"]["delta8"]["reason"]
     assert got["judged"]["A1 − A5"]["rollout"]["verdict"] == "胜出"
     assert got["two_by_two"]["direct"]["credit"]["structure_credited"]
     assert r["merged"] != out["judged"]["A1 − A3"]["direct"]["merged"]
@@ -484,7 +489,7 @@ def test_min_version_draws_follow_the_two_scene_set(monkeypatch):
 def test_min_judgement_same_with_or_without_the_third_scene():
     full_data = jd.judge(make_data(), draws=200, version="min")
     data = make_data()
-    data.cells = {k: v for k, v in data.cells.items() if k[0] != BB and k[1] in ("A1", "A2", "A3", "A4", "A5")}
+    data.cells = {k: v for k, v in data.cells.items() if k[0] != BB and (k[1] in ("A1", "A2", "A3", "A4", "A5") or (k[1], k[0]) == ("A6", DW))}
     data.identity = {k: v for k, v in data.identity.items() if k[0] != BB}
     only_min = jd.judge(data, draws=200, version="min")
     assert only_min["judged"] == full_data["judged"] and only_min["two_by_two"] == full_data["two_by_two"]
@@ -510,3 +515,395 @@ def test_min_as_supplement_of_the_full_version():
     assert jd.judge(make_data(), draws=20)["role"] == "primary"
     with pytest.raises(ValueError):
         jd.judge(make_data(), draws=10, version="full", supplement=True)
+
+
+
+# ---- 替补种子（预登记 v1.1 §8.2.4）：原始三个种子始终是主分析 ----
+
+def test_reserve_seed_runs_do_not_enter_the_primary_analysis():
+    base = jd.judge(make_data(), draws=200)
+    data = make_data()
+    for seed, factor in ((1706, .30), (1707, .99)):                # 替补运行的分数再好再差都不该动原始版
+        for scene in SCENES:
+            data.cells[(scene, "A3", seed)] = make_job(factor, seed)
+    data.failed[(DW, "A4", 1706)] = dict(error_type="ValueError", message="nonfinite JEPA loss")
+    got = jd.judge(data, draws=200)
+    assert got["judged"] == base["judged"] and got["two_by_two"] == base["two_by_two"] and got["described"] == base["described"]
+    assert got["reserve_runs_not_used"] == sorted(f"A3/{s}/seed{sd}" for s in SCENES for sd in (1706, 1707))
+    assert base["reserve_runs_not_used"] == [] and "主分析" in got["analysis"] and "替补" in jd.markdown(got)
+    assert not got["two_by_two"]["direct"]["a4_dragged"]           # 替补种子的发散也不进原始版
+    small = jd.judge(data, draws=200, version="min")
+    assert small["judged"] == jd.judge(make_data(), draws=200, version="min")["judged"]
+
+
+def test_min_ignores_a6_outside_double_well():
+    data = make_data()
+    for seed in SEEDS:
+        data.cells[(PEND, "A6", seed)] = make_job(.10, seed, tids=range(N-3))   # 最小版里 A6 只设计在双井；单摆上的格子不该进来
+    out = jd.judge(data, draws=100, version="min")
+    got = out["judged"]["A1 − A6"]["direct"]
+    assert got["scenes"] == [DW] and got["verdict"] == "胜出"
+    assert out["trajectories"][PEND] == N and not any("共同的" in p for p in out["problems"])    # 也不参与取共同轨迹
+
+
+# ---- 动作通路塌缩（预登记 v1.1 §8.2，15:26 UTC 冻结）：标注、敏感性表、未塌缩条件版、8.2.3 的前提 ----
+
+OKM, BADM = dict(status=jd.cs.OK, r_col=.3), dict(status=jd.cs.COLLAPSED, r_col=1e-6)
+NUMBERS = ("verdict", "seeds", "scenes", "per_seed", "merged", "ci95", "p_ahead", "p_behind", "holm_threshold", "formal", "reason")
+
+
+def marked(data, collapsed=(), reserve=(), unchecked=()):
+    """给每条运行写塌缩标记；collapsed 里的（场景，臂，种子）记塌缩；reserve = {(场景, 臂, 种子): (倍数, 标记)} 加替补运行。"""
+    for (scene, arm, sd), (factor, mark) in dict(reserve).items():
+        data.cells[(scene, arm, sd)] = make_job(factor, 100*SCENES.index(scene)+10*int(arm[1:])+sd % 10)
+    data.collapse = {k: dict(BADM if k in collapsed else OKM) for k in data.cells if k not in unchecked}
+    for k, (_, mark) in dict(reserve).items():
+        data.collapse[k] = dict(mark)
+    return data
+
+
+def numbers(rows):
+    return {column: {k: r[k] for k in NUMBERS if k in r} for column, r in rows.items()}
+
+
+EXTRA = ("pairing", "analysis", "dropped_seed_positions")
+
+
+def plain(estimates):
+    """估计量去掉条件版、敏感性表多带的说明键，剩下的数应当和手工版逐位相同。"""
+    return {k: {x: y for x, y in v.items() if x not in EXTRA} for k, v in estimates.items()}
+
+
+def test_no_collapse_adds_nothing_and_changes_nothing(out):
+    got = jd.judge(marked(make_data()))
+    c = got["collapse"]
+    assert c["provided"] and c["complete"] and c["usable_for_formal_report"] and not c["unjudged"]
+    assert c["annotations"] == {} and c["sensitivity"] is None and c["conditional"] is None and c["threshold"] == 0.01
+    assert len(c["table"]) == len(make_data().cells) and all(v == OKM for v in c["table"].values())
+    assert got["judged"] == out["judged"] and got["described"] == out["described"] and got["dg"] == out["dg"]
+    assert c["a5_gate"]["conclusion"] == "这个优势不是见过 8×8 带来的" and c["a5_gate"]["a5_state"] == "clear"
+    assert all(v["control_state"] == "clear" for v in c["both_hold"].values())
+    assert c["both_hold"]["A1 − A3"]["columns"] == dict(direct=True, rollout=True) and set(c["both_hold"]["A1 − A5"]["columns"]) == {"rollout"}
+    credit = got["two_by_two"]["direct"]["credit"]
+    assert credit["precondition_8_2_3"] == dict(states=dict(A3="clear", A4="clear"), sentence_allowed=credit["structure_credited"])
+    assert got["two_by_two"]["direct"]["writing"] == out["two_by_two"]["direct"]["writing"] and not got["problems"]
+    assert c["observation"]["TF（A3、A4、A5）"] == dict(runs=2*9+3, collapsed=0) and "v1.1" in got["prereg_version"]
+    # 没给标记：照算，但标明不能用于正式报告
+    assert not out["collapse"]["provided"] and not out["collapse"]["usable_for_formal_report"] and any("塌缩检查不全" in x for x in out["problems"])
+    assert "不能用于正式报告" in jd.markdown(out)
+
+
+def test_primary_analysis_is_untouched_by_collapse_and_reserve(out):
+    """§8 开头：原始三个种子的分析始终是主分析，照 v1.0 原样判。"""
+    got = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1704), (BB, "A4", 1703), (PEND, "A1", 1705), (DW, "A5", 1703)},
+                          reserve={(DW, "A3", 1706): (.05, OKM), (BB, "A4", 1706): (.99, OKM), (DW, "A5", 1706): (.01, OKM)}))
+    for name in out["judged"]:
+        assert numbers(got["judged"][name]) == numbers(out["judged"][name]), name
+    for column in ("direct", "rollout"):
+        a, b = got["two_by_two"][column], out["two_by_two"][column]
+        assert a["estimates"] == b["estimates"] and a["a4_dragged"] == b["a4_dragged"]
+        assert {k: v for k, v in a["credit"].items() if k != "precondition_8_2_3"} == b["credit"]
+    assert {k: got["dg"][k] for k in ("delta8", "delta16", "passes")} == {k: out["dg"][k] for k in ("delta8", "delta16", "passes")}
+    assert got["trajectories"] == out["trajectories"]
+
+
+def test_annotations_name_arm_scene_and_count():
+    got = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1704), (PEND, "A3", 1704), (PEND, "A3", 1705), (BB, "A4", 1703), (DW, "A5", 1703)}), draws=100)
+    c = got["collapse"]
+    a3 = [f"A3 在 {DW} 的 1 / 3 条运行动作通路塌缩", f"A3 在 {PEND} 的 2 / 3 条运行动作通路塌缩"]
+    a4 = [f"A4 在 {BB} 的 1 / 3 条运行动作通路塌缩"]
+    assert c["annotations"]["A1 − A3"] == a3 == c["annotations"]["sigma_0"] == c["annotations"]["A2 − A3"]
+    assert c["annotations"]["A4 − A3"] == a4+a3 == c["annotations"]["lambda_TF"] and c["annotations"]["A1 − A4"] == a4 == c["annotations"]["sigma_L"]
+    assert c["annotations"]["A1 − A5"] == [f"A5 在 {DW} 的 1 / 3 条运行动作通路塌缩"] and c["annotations"]["2×2"] == a3+a4
+    assert not {"A1 − A6", "A2 − A1", "lambda_LF", "A7 − A1"} & set(c["annotations"])
+    assert all(r["collapse_annotation"] == a3 for r in got["judged"]["A1 − A3"].values())
+    assert all("collapse_annotation" not in r for r in got["judged"]["A1 − A6"].values())
+    assert got["two_by_two"]["rollout"]["contrasts"]["sigma_L"]["collapse_annotation"] == a4
+    assert "collapse_annotation" not in got["two_by_two"]["rollout"]["contrasts"]["lambda_LF"]
+    assert c["observation"]["TF（A3、A4、A5）"] == dict(runs=21, collapsed=5) and c["observation"]["LF（A1、A2）"] == dict(runs=18, collapsed=0)
+    text = jd.markdown(got)
+    assert "标注" in text and a4[0] in text and "敏感性表" in text
+    # A5 只在双井比：别的场景的塌缩不进它的标注；我方臂塌缩也照标
+    other = jd.judge(marked(make_data(), collapsed={(PEND, "A1", 1703)}), draws=100)["collapse"]
+    assert other["annotations"]["A1 − A3"] == [f"A1 在 {PEND} 的 1 / 3 条运行动作通路塌缩"] and "A1 − A5" not in other["annotations"]
+    assert other["annotations"]["A7 − A1"] and other["conditional"] is None        # 我方臂不替补，也没有条件版
+
+
+def test_sensitivity_drops_the_seed_position_everywhere():
+    """去掉的是塌缩运行所在的种子位，两臂这个种子位在所有场景的运行一起去掉，同一组抽样：等于只有另两个种子时的原始算法。"""
+    got = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1704)}))
+    sens = got["collapse"]["sensitivity"]
+    want = jd.judge(make_data(seeds=(1703, 1705)))
+    for name in ("A1 − A3",):
+        for column in ("direct", "rollout"):
+            r, w = sens["judged"][name][column], want["judged"][name][column]
+            assert r["seeds"] == [1703, 1705] and r["dropped_seed_positions"] == [1704] and r["scenes"] == sorted(SCENES)
+            assert {k: r[k] for k in NUMBERS if k in r} == {k: w[k] for k in NUMBERS if k in w}
+            assert r["formal"] is False and "2 个种子，探索性" in r["label"]
+    assert set(sens["judged"]) == {"A1 − A3"} and set(sens["described"]) == {"A4 − A3", "A2 − A3"} and sens["dg"] is None
+    two, wtwo = sens["two_by_two"]["direct"], want["two_by_two"]["direct"]
+    assert set(two["contrasts"]) == {"sigma_0", "lambda_TF"}                       # 只列和塌缩臂有关的对比
+    assert plain(two["estimates"]) == wtwo["estimates"] and two["credit"] == wtwo["credit"] and two["credit"]["formal"] is False
+    assert all(v["dropped_seed_positions"] == [1704] for k, v in two["estimates"].items() if k in jd.CONTRASTS)       # 四个臂一起去
+    assert got["judged"]["A1 − A3"]["direct"]["seeds"] == list(SEEDS)              # 原始版不动
+
+
+def test_sensitivity_with_fewer_than_two_positions_only_lists_values():
+    got = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1703), (PEND, "A3", 1704)}), draws=100)
+    r = got["collapse"]["sensitivity"]["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不判" and "不足两个" in r["reason"] and r["seeds"] == [1705] and r["dropped_seed_positions"] == [1703, 1704]
+    assert len(r["per_seed"]) == 1 and not {"p_ahead", "p_behind", "ci95", "merged", "holm_threshold"} & set(r)
+    one = jd.judge(make_data(seeds=(1705,)), draws=100)["judged"]["A1 − A3"]["direct"]
+    assert r["per_seed"] == one["per_seed"]
+    two = got["collapse"]["sensitivity"]["two_by_two"]["direct"]
+    assert "credit" not in two and "estimates" not in two and "不足两个" in two["reason"]
+    assert "不足两个" in jd.markdown(got)
+    none = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1703), (PEND, "A3", 1704), (BB, "A3", 1705)}), draws=100)
+    r = none["collapse"]["sensitivity"]["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不出" and "一个不剩" in r["reason"]
+
+
+def test_sensitivity_two_by_two_drops_for_all_four_arms():
+    got = jd.judge(marked(make_data(), collapsed={(DW, "A3", 1704), (BB, "A4", 1705)}), draws=100)
+    two = got["collapse"]["sensitivity"]["two_by_two"]["direct"]
+    assert two["contrasts"]["sigma_L"]["seeds"] == [1703, 1704] and two["contrasts"]["sigma_0"]["seeds"] == [1703, 1705]   # 各自一对
+    assert two["contrasts"]["lambda_TF"]["verdict"] == "不判" and "不足两个" in two["reason"] and "credit" not in two  # 四个臂一起去：只剩 1703
+    assert "lambda_LF" not in two["contrasts"]
+
+
+def _relabel(data, arm, scene, seeds):
+    """把（臂，场景）的第 i 位换成 seeds[i] 那条运行（手工做按位配对）。"""
+    jobs_ = [data.cells[(scene, arm, sd)] for sd in seeds]
+    for k in [k for k in data.cells if k[0] == scene and k[1] == arm]:
+        del data.cells[k]
+    for label, job in zip(SEEDS, jobs_):
+        data.cells[(scene, arm, label)] = job
+    return data
+
+
+def test_conditional_version_takes_the_first_three_uncollapsed_and_pairs_by_position():
+    reserve = {(DW, "A3", 1706): (.9, OKM), (PEND, "A3", 1706): (.5, BADM), (PEND, "A3", 1707): (.7, OKM)}
+    collapsed = {(DW, "A3", 1704), (PEND, "A3", 1703)}
+    got = jd.judge(marked(make_data(), collapsed, reserve))
+    cond = got["collapse"]["conditional"]
+    assert cond["label"] == "验证集筛选的未塌缩种子条件分析" and "不顶替原始版" in cond["reading"]
+    assert cond["seeds"][f"A3/{DW}"]["seeds"] == [1703, 1705, 1706] and cond["seeds"][f"A3/{PEND}"]["seeds"] == [1704, 1705, 1707]
+    assert cond["seeds"][f"A3/{BB}"]["seeds"] == [1703, 1704, 1705] and cond["seeds"][f"A4/{DW}"]["seeds"] == [1703, 1704, 1705]
+    # 手工按位换好的数据，用原始算法算，应当逐位相同
+    hand = marked(make_data(), (), reserve)
+    _relabel(hand, "A3", DW, (1703, 1705, 1706)); _relabel(hand, "A3", PEND, (1704, 1705, 1707))
+    want = jd.judge(hand)
+    for name in ("A1 − A3", "A1 − A6", "A1 − A5"):
+        for column, r in cond["judged"][name].items():
+            assert {k: r[k] for k in NUMBERS if k in r} == {k: want["judged"][name][column][k] for k in NUMBERS if k in r}, (name, column)
+    r = cond["judged"]["A1 − A3"]["direct"]
+    assert r["analysis"] == cond["label"] and r["seeds"] == list(SEEDS) and r["formal"] is True
+    assert r["pairing"]["A3"] == {DW: [1703, 1705, 1706], PEND: [1704, 1705, 1707], BB: [1703, 1704, 1705]}      # 不同场景同一位的种子可以不同
+    assert r["pairing"]["A1"] == {s: list(SEEDS) for s in SCENES}                  # 我方臂用原始三条
+    assert plain(cond["two_by_two"]["direct"]["estimates"]) == want["two_by_two"]["direct"]["estimates"]
+    assert cond["two_by_two"]["direct"]["credit"] == {k: v for k, v in want["two_by_two"]["direct"]["credit"].items() if k != "precondition_8_2_3"}
+    assert numbers(cond["judged"]["A1 − A6"]) == numbers(got["judged"]["A1 − A6"]) and not cond["problems"]   # 没塌缩的对照：条件版 = 原始版
+    assert got["judged"]["A1 − A3"]["direct"]["per_seed"] != r["per_seed"]
+    assert "未塌缩条件版" in jd.markdown(got) and "[1704, 1705, 1707]" in jd.markdown(got)
+
+
+def test_conditional_version_refuses_when_three_cannot_be_filled():
+    collapsed = {(DW, "A3", 1704)}
+    waiting = jd.judge(marked(make_data(), collapsed), draws=100)["collapse"]["conditional"]      # 替补还没跑
+    assert waiting["seeds"][f"A3/{DW}"]["seeds"] is None
+    r = waiting["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不出" and "凑不满三条" in r["reason"] and f"A3/{DW}" in r["reason"]
+    assert waiting["judged"]["A1 − A6"]["direct"]["verdict"] == "胜出" and "credit" not in waiting["two_by_two"]["direct"]
+    both = {(DW, "A3", 1706): (.8, BADM), (DW, "A3", 1707): (.8, BADM)}
+    gone = jd.judge(marked(make_data(), collapsed, both), draws=100)["collapse"]
+    assert gone["conditional"]["judged"]["A1 − A3"]["rollout"]["verdict"] == "不出"
+    assert gone["both_hold"]["A1 − A3"] == dict(control="A3", control_state="collapsed", columns=dict(direct=False, rollout=False))
+    three = jd.judge(marked(make_data(), {(DW, "A3", sd) for sd in SEEDS}), draws=100)["collapse"]      # 三条全塌缩：不补，条件版不出
+    assert three["conditional"]["seeds"][f"A3/{DW}"]["seeds"] is None and three["sensitivity"]["judged"]["A1 − A3"]["direct"]["verdict"] == "不出"
+    # 替补的分数缺（训练了、判了未塌缩，但没有评测行）：条件版这一对不出
+    data = marked(make_data(), collapsed, {(DW, "A3", 1706): (.8, OKM)})
+    del data.cells[(DW, "A3", 1706)]
+    r = jd.judge(data, draws=100)["collapse"]["conditional"]["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不出" and "seed1706" in r["reason"]
+
+
+def test_cross_seed_pairs_allow_only_the_seed_keys(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sl, "split_pair_problems", lambda a, b, **kw: calls.append(kw) or [])
+    jd.judge(marked(make_data(), {(DW, "A3", 1704)}, {(DW, "A3", 1706): (.8, OKM)}), draws=50)
+    cross = [kw for kw in calls if "allowed_keys" in kw]
+    assert cross and all(kw["allowed_keys"] == ("model_seed", "query_sequence_sha256") == jd.CROSS_SEED_KEYS for kw in cross)
+    assert len(cross) < len(calls)                           # 同号配对不放宽
+    calls.clear()
+    jd.judge(marked(make_data()), draws=50)
+    assert calls and not any("allowed_keys" in kw for kw in calls)
+    # 不可比的跨种子配对：条件版这一对不出
+    monkeypatch.setattr(sl, "split_pair_problems", lambda a, b, **kw: ["预登记不同：updates"] if "allowed_keys" in kw else [])
+    got = jd.judge(marked(make_data(), {(DW, "A3", 1704)}, {(DW, "A3", 1706): (.8, OKM)}), draws=50)
+    r = got["collapse"]["conditional"]["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不出" and "训练不可比" in r["reason"] and "↔" in r["reason"]
+    assert got["judged"]["A1 − A3"]["direct"]["verdict"] == "胜出"
+
+
+def test_compatibility_allowed_keys(tmp_path):
+    """summarize_v7.compatibility 的 allowed_keys：预登记顶层只许这几项不同；默认空时和以前一样判不可比。"""
+    import json
+    import summarize_v7 as v7
+
+    def job(name, seed, updates=20000):
+        folder = tmp_path/name
+        (folder/"evaluation"/"c").mkdir(parents=True)
+        (folder/"preregistration.json").write_text(json.dumps(dict(model_seed=seed, query_sequence_sha256=f"q{seed}", updates=updates, dataset="d")))
+        (folder/"evaluation"/"c"/"registration.json").write_text(json.dumps(dict(queries=[1, 2], sources={})))
+        rows = {("point", 0): dict(source=dict(actual_manifest_sha256="m"), donor=dict(manifest_sha256="n"))}
+        return dict(folder=str(folder), job=dict(condition="c"), rows=rows,
+                    report=dict(registration_sha256=name, preflight=dict(cache_identity=dict(x=1))))
+    a, b, c = job("a", 1703), job("b", 1706), job("c", 1706, updates=10000)
+    assert v7.compatibility(a, b)["status"] == "incompatible" and "model_seed" in v7.compatibility(a, b)["reasons"][0]
+    assert v7.compatibility(a, b, (), jd.CROSS_SEED_KEYS)["status"] == "compatible"
+    assert v7.compatibility(a, b, (), ("model_seed",))["status"] == "incompatible"
+    bad = v7.compatibility(a, c, (), jd.CROSS_SEED_KEYS)
+    assert bad["status"] == "incompatible" and bad["reasons"] == ["预登记不同：updates"]
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sl_real", TOOLS/"summarize_ladder.py")       # 本文件的自动桩换掉了 sl 里的那个
+    real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real)
+    assert real.split_pair_problems(a, b, check_init=False, allowed_keys=jd.CROSS_SEED_KEYS) == []
+    assert real.split_pair_problems(a, b, check_init=False) and real.split_pair_problems(a, c, check_init=False, allowed_keys=jd.CROSS_SEED_KEYS)
+
+
+def test_a5_gate_follows_8_2_3():
+    gate = lambda data, **kw: jd.judge(data, draws=400, **kw)["collapse"]["a5_gate"]      # noqa: E731
+    one = {(DW, "A5", 1704)}
+    assert gate(marked(make_data(), one))["conclusion"] == "没能排除（A5 有塌缩运行）"          # 替补没跑：条件版凑不满
+    g = gate(marked(make_data(), one, {(DW, "A5", 1706): (.86, OKM)}))
+    assert g["conclusion"] == f"这个优势不是见过 8×8 带来的（A5 在 {DW} 的 1 / 3 条运行动作通路塌缩；原始版和未塌缩条件版两份分析都成立）"
+    assert g["conditional_a1_a5"] == "胜出" == g["conditional_a1_a3"] and g["a5_state"] == "collapsed" and g["formal"]
+    g = gate(marked(make_data(), one, {(DW, "A5", 1706): (.30, OKM)}))                    # 没塌缩的 A5 比 A1 好：条件版不成立
+    assert g["conclusion"] == "没能排除（A5 有塌缩运行）" and g["conditional_a1_a5"] != "胜出" and g["a1_a5_rollout"] == "胜出"
+    # 条件版里 A1 对 A3 也要按同一规则成立
+    g = gate(marked(make_data(), one | {(DW, "A3", 1703), (PEND, "A3", 1703), (BB, "A3", 1703)},
+                    {(DW, "A5", 1706): (.86, OKM), (DW, "A3", 1706): (.30, OKM), (PEND, "A3", 1706): (.30, OKM), (BB, "A3", 1706): (.30, OKM)}))
+    assert g["conditional_a1_a5"] == "胜出" and g["conditional_a1_a3"] != "胜出" and g["conclusion"] == "没能排除（A5 有塌缩运行）"
+    assert gate(marked(make_data(), unchecked={(DW, "A5", 1705)}))["conclusion"] == "没能排除（A5 的塌缩检查不全）"
+    tie = dict(FACTORS, A5={1703: .55, 1704: .56})
+    assert gate(marked(make_data(tie)))["conclusion"] == "在 DW 上，加了 8×8 监督的 TF 在这一项追平（或领先）"
+    lose = dict(FACTORS, A3={1703: .50, 1704: .52})
+    assert "闸门不适用" in gate(marked(make_data(lose), one))["conclusion"]
+    g = gate(marked(make_data(seeds=(1703, 1704))))                   # 补注二 (4)：两个种子只报数，句子不写
+    assert g["conclusion"].startswith("两个种子，探索性") and "不写" in g["conclusion"] and not g["formal"] and g["a1_a5_rollout"] == "胜出"
+    assert "写不了" in gate(marked(make_data(skip={(DW, "A5", 1703)})))["conclusion"]
+    # 别的场景上别的臂塌缩，不影响 A5 闸门
+    assert gate(marked(make_data(), {(BB, "A4", 1703)}))["conclusion"] == "这个优势不是见过 8×8 带来的"
+
+
+def test_credit_sentence_needs_both_analyses_when_a3_or_a4_collapsed(out):
+    assert out["two_by_two"]["direct"]["credit"]["structure_credited"] and "不能只用一致性损失解释" in out["two_by_two"]["direct"]["writing"]
+    one = {(BB, "A4", 1703)}
+    got = jd.judge(marked(make_data(), one))                                         # 替补没跑
+    e = got["two_by_two"]["direct"]
+    assert e["credit"]["structure_credited"] and e["credit"]["precondition_8_2_3"]["sentence_allowed"] is False     # 判定不变，句子不写
+    assert e["writing"].startswith("σ_L、σ_0 的分维度判定照写") and "不写“不能只用一致性损失解释”这句" in e["writing"]
+    assert e["writing_v10"] == out["two_by_two"]["direct"]["writing"]
+    assert e["credit"]["precondition_8_2_3"]["states"] == dict(A3="clear", A4="collapsed")
+    got = jd.judge(marked(make_data(), one, {(BB, "A4", 1706): (.66, OKM)}))          # 替补未塌缩，条件版也归结构
+    e = got["two_by_two"]["direct"]
+    assert e["credit"]["precondition_8_2_3"] == dict(states=dict(A3="clear", A4="collapsed"), conditional_structure_credited=True,
+                                                    sentence_allowed=True, why=None)
+    assert e["writing"].startswith(out["two_by_two"]["direct"]["writing"]) and "两份分析都成立" in e["writing"] and "writing_v10" not in e
+    got = jd.judge(marked(make_data(), one, {(BB, "A4", 1706): (.30, OKM)}))          # 没塌缩的 A4 比 A1 好：条件版不归结构
+    e = got["two_by_two"]["direct"]
+    assert e["credit"]["precondition_8_2_3"]["conditional_structure_credited"] is False and "不写" in e["writing"]
+    got = jd.judge(marked(make_data(), unchecked={(PEND, "A3", 1704)}))
+    e = got["two_by_two"]["direct"]
+    assert e["credit"]["precondition_8_2_3"]["why"] == "A3、A4 的塌缩检查不全" and "不写" in e["writing"]
+
+
+def test_incomplete_collapse_check_is_loud():
+    got = jd.judge(marked(make_data(), unchecked={(PEND, "A2", 1704)}), draws=100)
+    c = got["collapse"]
+    assert not c["complete"] and not c["usable_for_formal_report"] and c["unjudged"] == [f"A2/{PEND}/seed1704"]
+    assert c["table"][f"A2/{PEND}/seed1704"] == dict(status=jd.cs.UNCHECKED, r_col=None)
+    assert c["annotations"] == {} and c["sensitivity"] is None        # 没判不等于塌缩：不标、不去种子位
+    assert any("塌缩检查不全" in x and "seed1704" in x for x in got["problems"]) and "不能用于正式报告" in jd.markdown(got)
+    assert got["judged"]["A1 − A3"]["direct"]["verdict"] == "胜出"                   # 照算
+    data = marked(make_data())
+    data.collapse[(DW, "A6", 1703)] = dict(status=jd.cs.UNDEFINED, r_col=None)
+    assert jd.judge(data, draws=100)["collapse"]["both_hold"]["A1 − A6"] == dict(control="A6", control_state="unknown",
+                                                                                 columns=dict(direct=None, rollout=None))
+    # 失败（没有评测行）的运行也要有标记
+    data = marked(make_data(skip={(DW, "A4", 1704)}))
+    data.failed[(DW, "A4", 1704)] = dict(error_type="ValueError", message="nonfinite")
+    assert jd.judge(data, draws=100)["collapse"]["unjudged"] == [f"A4/{DW}/seed1704"]
+
+
+def test_collapse_in_the_min_version():
+    data = marked(make_data(), {(DW, "A6", 1704), (BB, "A3", 1703), (PEND, "A6", 1703)}, {(DW, "A6", 1706): (.75, OKM)})
+    got = jd.judge(data, version="min", draws=200)
+    c = got["collapse"]
+    assert set(c["annotations"]) == {"A1 − A6"} and c["annotations"]["A1 − A6"] == [f"A6 在 {DW} 的 1 / 3 条运行动作通路塌缩"]   # 弹球、单摆上的不进最小版
+    assert not any(BB in k or k.startswith("A7") or k.startswith(f"A6/{PEND}") for k in c["table"]) and len(c["table"]) == 4*2*3+3+3
+    assert c["reserve_table"] == {f"A6/{DW}/seed1706": OKM}
+    assert c["conditional"]["seeds"][f"A6/{DW}"]["seeds"] == [1703, 1705, 1706] and set(c["conditional"]["seeds"]) == {
+        f"A3/{DW}", f"A3/{PEND}", f"A4/{DW}", f"A4/{PEND}", f"A5/{DW}", f"A6/{DW}"}
+    r = c["conditional"]["judged"]["A1 − A6"]["direct"]
+    assert r["scope"] == "在双井上" and r["pairing"]["A6"] == {DW: [1703, 1705, 1706]} and r["verdict"] == "胜出"
+    assert c["both_hold"]["A1 − A6"]["columns"] == dict(direct=True, rollout=True) and c["both_hold"]["A1 − A6"]["control_state"] == "collapsed"
+    assert c["sensitivity"]["judged"]["A1 − A6"]["direct"]["seeds"] == [1703, 1705]
+    assert got["reserve_runs_not_used"] == [f"A6/{DW}/seed1706"]
+
+
+def test_load_reads_the_r_col_file_the_collapse_tool_writes(tmp_path, monkeypatch):
+    """两份判分工具读同一个文件：collapse_stage1.py 写的 r_col.json（考卷相对判分 PEXAM6 也读它）。"""
+    import json
+    import summarize_stage1 as ss
+    root = tmp_path/jd.jobs.root_dir("", "3m", "method").strip("/").rpartition("/")[2]
+    scene = "double_well~encoder=vjepa21,prand=train"
+    for seed, r in ((1703, .3), (1704, .001), (1705, None), (1706, .01)):
+        (root/scene/f"seed{seed}"/"matched_transformer").mkdir(parents=True)
+        if r is not None:
+            path = root/"action-check"/scene/f"seed{seed}"/"matched_transformer.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(dict(kind="action_check", dataset=f"{scene}-2000", split="validation", limit=None, seed=seed,
+                                            condition="matched_transformer", job_dir=str(root/scene/f"seed{seed}"/"matched_transformer"),
+                                            overall={"relative_shift:swap": r})))
+    assert jd.cs.main(["--results", str(root), "--version", "min", "--output", str(tmp_path/"collapse")]) == 0
+    monkeypatch.setattr(ss, "summarize", lambda roots: dict(results=[], problems=[]))
+    data, _ = jd.load([root], tmp_path/"collapse"/"r_col.json")
+    assert data.collapse == {(scene, "A3", 1703): dict(status=jd.cs.OK, r_col=.3), (scene, "A3", 1704): dict(status=jd.cs.COLLAPSED, r_col=.001),
+                             (scene, "A3", 1705): dict(status=jd.cs.UNCHECKED, r_col=None), (scene, "A3", 1706): dict(status=jd.cs.OK, r_col=.01)}
+
+
+def test_r_col_file_values_and_scene_keys(tmp_path):
+    import json
+    path = tmp_path/"r_col.json"
+    path.write_text(json.dumps({"double_well": {"A3": {"1703": 0.0099, "1704": 0.01, "1705": None, "1706": "x", "1707": -1.}},
+                                PEND: {"A1": {"1703": float("inf")}}}))
+    marks = jd.read_r_col(path)
+    assert [marks[("double_well", "A3", sd)]["status"] for sd in (1703, 1704, 1705, 1706, 1707)] == [
+        jd.cs.COLLAPSED, jd.cs.OK, jd.cs.UNCHECKED, jd.cs.UNCHECKED, jd.cs.UNCHECKED]          # 严格小于 0.01；不是有限非负数 = 未知
+    assert marks[(PEND, "A1", 1703)] == dict(status=jd.cs.UNCHECKED, r_col=None)
+    for bad in ({"double_well": {"B9": {"1703": .1}}}, {"double_well": [1]}, [1], {"double_well": {"A3": .2}}):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            jd.read_r_col(path)
+    # 场景键是基本名（double_well）时也对得上数据里的场景目录名
+    data = make_data()
+    data.collapse = {(jd._base(s), arm, sd): dict(BADM if (s, arm, sd) == (DW, "A3", 1704) else OKM) for (s, arm, sd) in data.cells}
+    c = jd.judge(data, draws=50)["collapse"]
+    assert c["complete"] and c["annotations"]["A1 − A3"] == [f"A3 在 {DW} 的 1 / 3 条运行动作通路塌缩"]
+
+
+def test_unknown_runs_block_sensitivity_and_conditional():
+    """补注二 (6)：r_col 未知既不算塌缩也不算未塌缩；这项比较里有未知的运行时敏感性表不做，对照的原始运行有未知时不出条件版。"""
+    data = marked(make_data(), {(DW, "A3", 1704), (DW, "A4", 1703)}, {(DW, "A3", 1706): (.8, OKM), (DW, "A4", 1706): (.66, OKM)},
+                  unchecked={(PEND, "A3", 1705)})
+    c = jd.judge(data, draws=100)["collapse"]
+    r = c["sensitivity"]["judged"]["A1 − A3"]["direct"]
+    assert r["verdict"] == "不出" and "未知" in r["reason"] and "补算" in r["reason"]
+    assert c["sensitivity"]["described"]["A1 − A4"]["direct"]["seeds"] == [1704, 1705]          # 不涉及未知运行的比较照做
+    assert c["conditional"]["seeds"][f"A3/{PEND}"]["seeds"] is None and c["conditional"]["seeds"][f"A3/{DW}"]["seeds"] == [1703, 1705, 1706]
+    assert c["conditional"]["judged"]["A1 − A3"]["direct"]["verdict"] == "不出"                 # 整臂不出条件版
+    assert c["both_hold"]["A1 − A3"]["control_state"] == "unknown" and c["both_hold"]["A1 − A3"]["columns"] == dict(direct=None, rollout=None)
+    assert c["observation_reserve"] == dict(runs=2, collapsed=0) and "替补运行：2 条里塌缩 0 条" in jd.markdown(jd.judge(data, draws=100))
+    # 只在双井上做的比较不看别的场景的运行（补注二 (5)）：单摆上 A5 没有运行，A3 在单摆的未知也不影响 A1 对 A5
+    assert c["a5_gate"]["a5_state"] == "clear" and "A1 − A5" not in c["annotations"]
