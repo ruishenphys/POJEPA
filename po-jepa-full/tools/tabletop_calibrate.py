@@ -230,7 +230,7 @@ def divergence(per_family: int = 10, families=tt.FAMILIES) -> dict:
                         p99=float(np.quantile(x, .99)), max=float(x.max())) if x.size else dict(count=0)
         out[fam] = {name: dict(all=q(r), contact_ticks=q(r[c]), free_ticks=q(r[~c]))
                     for name, r in (("planar_state", np.array(rates)), ("position", np.array(pos_rates)))}
-    return dict(units="log(expansion) per 0.25 s tick", delta_m=DIV_DELTA, directions=DIV_DIRECTIONS,
+    return dict(units=f"log(expansion) per {tt.PERIOD:g} s tick", delta_m=DIV_DELTA, directions=DIV_DIRECTIONS,
                 per_family=per_family,
                 note=("finite-size (2 mm) expansion of the objects' planar state over one tick. planar_state: "
                       "(position, PERIOD*velocity), free inertial drift alone gives 0.481; position: position "

@@ -1116,17 +1116,38 @@ class TabletopSystem(NewSystem):
     13/0/14 抽，场景族是调节项 family；下达动作见 tabletop_controls，执行动作经 applied_ticks（tabletop 只收 family、tubelet，
     所以执行动作就是下达动作）。隐藏状态是 tabletop.padded_hidden 的定宽 56 维（4 个物体槽，空槽 NaN；推杆在最后 4 列）。
     接触冲量、推杆做功、环境参数等完整真值不进特征缓存，用 tools/tabletop_generate.py 另导出。
-    续算接口（反事实探针、规划用的 variant_trajectory / draw / hidden）没接：调用直接报错。
+    TT3（排查 2026-12-16 E9）：续算接口和 SecondOrderSystem 相同。variant_trajectory 返回可续算的 MuJoCo 积分状态
+    （mjSTATE_INTEGRATION，长度 23 + 31n），从 tick 0 出发时与 frames() 用的仿真逐位相同；hidden() 把积分状态换成
+    padded_hidden 的 56 维（tabletop.hidden_from_states，逐位相同）；draw() 画积分状态（没有像素噪声，与 frames() 的同一帧
+    逐位相同）。读卷目标、起点重建见 tabletop.planar_target、tabletop.with_planar。
     """
 
-    def _env_and_actions(self, trajectory_id):
+    _SCENES = {}                      # (trajectory_id, family) -> tabletop.Scene：续算反复调用时不重复编译 MJCF
+    _SCENE_CACHE = 8
+
+    def _env_and_actions(self, trajectory_id, v=None, controls=None):
+        """→ (tabletop 模块, 环境, 执行动作 [32,2])。v：调用方以为的调节项，必须就是当前数据集的；controls：下达动作，
+        None = 这条轨迹自己的（反事实探针、规划换成别的动作）。"""
         spec = datasets.active()
         if spec.system != self.name:
             raise ValueError(f"{self.name} 需要当前数据集是 {self.name}，现在是 {spec.system}")
+        if v is not None and v != spec.knobs:
+            raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
         from . import tabletop
         v = spec.knobs
         env = tabletop.sample_env(trajectory_id, v.family or "train")
-        return tabletop, env, applied_ticks(trajectory_id, v, commanded_controls(trajectory_id))
+        c = commanded_controls(trajectory_id) if controls is None else controls
+        return tabletop, env, applied_ticks(trajectory_id, v, c)
+
+    def _scene(self, trajectory_id, env):
+        from . import tabletop
+        key = (int(trajectory_id), env.family)
+        scene = self._SCENES.get(key)
+        if scene is None:
+            if len(self._SCENES) >= self._SCENE_CACHE:
+                self._SCENES.pop(next(iter(self._SCENES)))
+            scene = self._SCENES[key] = tabletop.Scene(env)
+        return scene
 
     def frames_with_prev(self, trajectory_id):
         """→ (隐藏状态 [34, 56], 画面 [34,256,256,3] uint8)，下标 f 对应 tick f−1。"""
@@ -1152,13 +1173,37 @@ class TabletopSystem(NewSystem):
         return tabletop.padded_hidden(tabletop.trajectory(env, u)[2])[1:]
 
     def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
-        raise NotImplementedError("tabletop 的续算接口（反事实探针、规划）没接（TT2 范围外）；续算用 tabletop.advance")
+        """TT3：从 tick=start 的积分状态 state 出发，用下达动作 controls（经 applied_ticks）推进 ticks 个 tick，返回积分状态
+        [ticks+1, 23+31n]。state=None、start=0 时从这条轨迹 tick 0 的状态出发（初值 + 零动作预跑，tabletop.start_state），
+        与 frames() 用的仿真逐位相同。参数是这条轨迹自己的（真参数）。"""
+        tabletop, env, u = self._env_and_actions(trajectory_id, v, controls)
+        ticks = self._window(start, state, ticks, len(u))
+        scene = self._scene(trajectory_id, env)
+        if state is None:
+            state = tabletop.start_state(scene)
+        elif tabletop.n_objects(len(state)) != env.n:
+            raise ValueError("state 不是这条轨迹的积分状态（物体数不同）")
+        return tabletop.advance(scene, np.asarray(state, dtype=np.float64), u, start, ticks, record=False)[0]
 
     def draw(self, states, trajectory_id, v, ticks=None):
-        raise NotImplementedError("tabletop 的画面要用 frames() / frames_with_prev() 生成")
+        """TT3：积分状态 [F, S] → 画面 [F,256,256,3] uint8。ticks：每帧的 tick（tabletop 没有像素噪声，只核长度）；不给时
+        states 必须是整条 33 帧（tick 0…32）。"""
+        tabletop, env, _ = self._env_and_actions(trajectory_id, v)
+        if ticks is None:
+            if len(states) != TICKS+1:
+                raise ValueError("只画部分帧时要传 ticks")
+        elif len(ticks) != len(states):
+            raise ValueError("ticks 与 states 的帧数不同")
+        r = tabletop.Renderer(self._scene(trajectory_id, env))
+        try:
+            return r.frames(states)
+        finally:
+            r.close()
 
     def hidden(self, states):
-        raise NotImplementedError("tabletop 的隐藏状态由 frames() 给出（tabletop.padded_hidden）")
+        """TT3：积分状态 [F, S] → padded_hidden 的 56 维（与 frames() 的隐藏状态逐位相同）。"""
+        from . import tabletop
+        return tabletop.hidden_from_states(states)
 
     def policy_anchor(self, trajectory_id, v, g):
         raise ValueError("tabletop 的动作是生成器自己的“随机 + 找物体”，不接 policy（见 variants.TABLETOP_KNOBS）")

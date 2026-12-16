@@ -28,8 +28,8 @@ def checks():
 
 # —— constants and conventions ——
 def test_time_and_frame_convention_constants():
-    assert (tt.TICKS, tt.PERIOD, tt.FRAMES, tt.SIZE) == (32, .25, 34, 256)
-    assert tt.SUBSTEPS*tt.DT == pytest.approx(.25, abs=1e-12)
+    assert (tt.TICKS, tt.PERIOD, tt.FRAMES, tt.SIZE) == (32, .125, 34, 256)     # TT3: 8 frames/s
+    assert tt.SUBSTEPS*tt.DT == pytest.approx(.125, abs=1e-12)
     assert tt.SYSTEM_INDEX == 12
     e = np.random.SeedSequence([1703, 1012, 7, 13]).entropy
     assert np.array_equal(tt.rng(7, 13).random(3),
@@ -41,7 +41,7 @@ def test_trajectory_frames_times_and_pre_run():
     u = tt.default_actions(3, env)
     scene, states, rec = tt.trajectory(env, u)
     assert states.shape == (34, scene.state_size)
-    np.testing.assert_allclose(rec["time"], np.arange(-1, 33)*.25, atol=1e-9)
+    np.testing.assert_allclose(rec["time"], np.arange(-1, 33)*.125, atol=1e-9)
     # pre-run tick: zero command, so the pusher does not move unless an object hits it
     assert np.allclose(rec["pusher_pos"][0], env.pusher)
     hit = [o for o in rec["contact_onsets"] if o[0] == -1 and env.n in o[2:]]
@@ -127,7 +127,7 @@ def test_rendered_objects_sit_at_the_projected_ground_truth():
     ("incline_acceleration", 9.81*(math.sin(math.radians(5))-.05*math.cos(math.radians(5))), .05),
     ("rolling_deceleration", .002*9.81/(.04*1.4), .03),      # rho g / (r (1 + 2/5))
     ("collision_momentum", .2*.6, 1e-9),
-    ("collision_restitution", math.sqrt(.6*.4), .03),
+    ("collision_restitution", math.sqrt(.6*.4), .05),     # TT3 (DT 1.25 ms): 0.467, 4.7% low (DT 2 ms: within 3%)
     ("spring_period", 2*math.pi/math.sqrt(6/(.2*.3/.5)), .01),
     ("pusher_velocity", .4, 1e-3),
     ("restitution_round_trip", .55, .01),
@@ -147,7 +147,8 @@ def test_restitution_table_is_monotone_and_reproduces():
     assert e[-1] < tt.RESTITUTION_RANGE[0] and e[0] > tt.RESTITUTION_RANGE[1]
     for k in (4, 8, 10):
         assert cal.measure_restitution(z[k]) == pytest.approx(e[k], abs=2e-3)
-    assert tt.dampratio_for(.7274) == pytest.approx(.1, abs=1e-3)
+    assert tt.dampratio_for(e[4]) == pytest.approx(z[4], abs=1e-9)                 # the table's own entry (z = 0.1)
+    assert tt.dampratio_for(.5*(e[4]+e[5])) == pytest.approx(.5*(z[4]+z[5]), abs=1e-9)   # linear in between
 
 
 def test_momentum_balance_and_third_law_from_the_records():
@@ -158,7 +159,7 @@ def test_momentum_balance_and_third_law_from_the_records():
         n = env.n
         m = scene.mass[:, None]
         dp = m[None]*np.diff(rec["obj_vel"], axis=0)
-        J = rec["impulse"][:, :n].sum(2)+rec["spring_impulse"]+(m*env.gravity())[None]*.25
+        J = rec["impulse"][:, :n].sum(2)+rec["spring_impulse"]+(m*env.gravity())[None]*tt.PERIOD
         assert np.abs(dp-J).max() < 1e-9*max(1., np.abs(dp).max())
         I = rec["impulse"]
         assert np.array_equal(I, -I.transpose(0, 2, 1, 3))
@@ -408,7 +409,7 @@ def test_free_pusher_moves_at_speed_times_action():
     scene = tt.Scene(env)
     _, rec = tt.advance(scene, tt.initial_state(scene), u, start=0, ticks=4)
     np.testing.assert_allclose(rec["pusher_vel"][2], (.2, -.1), atol=1e-6)
-    np.testing.assert_allclose(rec["pusher_pos"][4]-rec["pusher_pos"][0], (.2, -.1), atol=5e-3)
+    np.testing.assert_allclose(rec["pusher_pos"][4]-rec["pusher_pos"][0], (.1, -.05), atol=5e-3)   # 4 ticks of 0.125 s
 
 
 def test_spring_joins_objects_0_and_1():

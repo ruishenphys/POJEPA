@@ -12,7 +12,9 @@
 # Smooth scenes keep central differences; the two agree there (pendulum +3.7%, cart_pole -0.2%; cart_pole's rail buffer is a soft spring).
 # Fixed before any model result is read; reads only the simulator.
 # MuJoCo tabletop (scene 13, train family only): finite-perturbation rate from the sandbox's own measurement (tabletop_flow_divergence.json,
-# key budget_rule; delta = 0.01 in its standardized object coordinates, 6 directions, 4 trajectories, recomputed after the Codex TT1 fixes);
+# key budget_rule; delta = 0.01 in its standardized object coordinates, 6 directions, 4 trajectories). 2026-12-16: TT3 physics (full-model
+# 61b6704: tick 0.125 s, force-limited pusher), copy of unified-plan/mujoco-tabletop/tt3/results/flow_divergence.json; the rate is per
+# tick and a tabletop tick is 0.125 s (2-D scenes keep 0.25 s). Before TT3: 0.927 per 0.25 s tick -> L = 1.12.
 # listed under external with its source, key and settings. Its held-out families (ood_*) are test sets, not training data, and have no entry.
 # 2026-12-16 (dataset and exam audit D1/E8): classical9 now uses the protocols scene strings (double well gain=4, push policy=goal,
 # spring chain drive=3); their rates are in classical9_audit_lyapunov.json (central differences) and contact_finite_audit_lyapunov.json
@@ -52,8 +54,9 @@ analytic:
 external:
   "tabletop~tubelet=pair":
     source: tabletop_flow_divergence.json
-    sha256: 0e062a7e04c1420cf2cc3ce7c59a65aa08c515a78fbad6b653a171ffbdba217d
-    key: [budget_rule, families, train, "delta_0.01", T8, max]
+    sha256: 4622d8c7e38f7272ee363bc11aba8139f22941de994ca1f9b866a9d598ecb372
+    key: [budget_rule, "train_max_T8_delta_0.01"]
+    tick_seconds: 0.125
     delta: 0.01
     directions: 6
     trajectories: 4
@@ -88,7 +91,7 @@ rates:
   "wave~damping=0.3,tubelet=pair": 0.005
   "gray_scott": 0.2262
   "advection_diffusion": 0.0
-  "tabletop~tubelet=pair": 0.9272
+  "tabletop~tubelet=pair": 0.8237
   "double_well~gain=4": 0.152
   "double_well~coupling=0.1,gain=4": 0.227
   "double_well~coupling=0.45,gain=4,tilt=0.15": 0.1484

@@ -68,9 +68,9 @@
     - 光滑场景两种量法一致：单摆差 +3.7%，小车摆差 −0.2%（小车摆的轨道缓冲是软弹簧，不算硬碰撞，照用中心差分）。
     - 弹球用有限扰动反而比中心差分大（0.48/0.31/0.29 → 0.53/0.62/0.57），因为 1e-6 的扰动跨不过碰撞。
 - **表**：`configs/expansion_budget/simulator_rates.yaml`，源数据是同目录的 json，表里记了它们的 SHA。13 个场景都有，测试核对表和 json 一致。
-  - 第 13 个场景 MuJoCo 桌面沙盒（`tabletop~tubelet=pair`，合入 full-model df15149 后登记）用沙盒自己量的有限扰动发散率：`tabletop_flow_divergence.json`（项目文件夹 `unified-plan/mujoco-tabletop/flow_divergence.json` 的拷贝）的 `budget_rule` 键，train 族 δ = 1e-2、6 个方向、4 条轨迹，8 tick 最大 0.927 → L = 1.12。Codex TT1 审后改了布局，原来是 0.877 → 1.06。
+  - 第 13 个场景 MuJoCo 桌面沙盒（`tabletop~tubelet=pair`，合入 full-model df15149 后登记）用沙盒自己量的有限扰动发散率：`tabletop_flow_divergence.json`（项目文件夹 `unified-plan/mujoco-tabletop/flow_divergence.json` 的拷贝）的 `budget_rule` 键，train 族 δ = 1e-2、6 个方向、4 条轨迹。现在按 TT3 的新物理（full-model 61b6704：每 tick 0.125 s、推杆有限力）：8 tick 最大 0.824 → L = 0.99（每 tick，沙盒的 tick 是 0.125 s）。以前 0.927 → 1.12（TT1-fix1，0.25 s tick），再以前 0.877 → 1.06。
   - 表里 `external` 段记源文件、SHA、读的键和设置，测试按键从源文件读值核对，不写死。留出族（ood_*）是测试集，不进表。
-- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 1.12，经典力学混合 0.78，其余场景 0.4。
+- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 0.99，经典力学混合 0.78，其余场景 0.4。
 - **放在哪里**：
   - 进变体键 `expansion_budget_rule`、标定文件名后缀 `~Lsim`（接在最后）和协议的 `model.dynamics.expansion_budget`。
   - 进预登记 `expansion_budget_rule`：规则、算出的 L、各训练数据集的发散率，以及表里每个场景单独训练时的 L。

@@ -1,5 +1,7 @@
 # TT1：MuJoCo 桌面经典力学沙盒（第一阶段：生成器）
 
+> **TT3 之后（`docs/segments/TT3.md`，2026-12-16）**：控制 tick 0.125 s（8 帧/秒，每条 4 s）、步长 1.25 ms、推杆 0.2 kg / kv 50 / 力上限 2 N，恢复系数表重标。下文的 0.25 s、2 ms、推杆 40 N 和据此量出的数是 TT1 时的；现在的数见 TT3.md §3 和项目文件夹 `unified-plan/mujoco-tabletop/tt3/results/`。
+
 来源：统一方案 `unified-plan/unified-physics-operator/2026-12-15_unified-physics-operator-plan.md` §4.3、§4.5（项目文件夹）。
 基于 full-model e5bd5cf。新增 `src/po_jepa/tabletop.py`、`tools/tabletop_calibrate.py`、`tools/tabletop_generate.py`、
 `tests/test_tabletop.py`；pyproject 加可选依赖 `tabletop = ["mujoco==4.1.0"]`。**不改任何已有文件的逻辑**，现有场景、

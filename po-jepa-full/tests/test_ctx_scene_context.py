@@ -1037,8 +1037,8 @@ def test_budget_rule_variant_protocol_and_preregistration(tree, monkeypatch, sce
         assert rule["per_dataset_budget"]["bouncing_balls~restitution=0.7,tubelet=pair"] == .75
         assert rule["finite_perturbation"]["delta"] == .01 and "push" in rule["finite_perturbation"]["scenes"]
         top = rule["external"]["tabletop~tubelet=pair"]                              # 桌面沙盒：L 按同一规则从它的发散率算
-        assert top["directions"] == 6 and rule["per_dataset_budget"]["tabletop~tubelet=pair"] == \
-            math.ceil(round(max(.4, 1.2*rule_table_rate("tabletop~tubelet=pair"))*100, 9))/100 > 1
+        assert top["directions"] == 6 and top["tick_seconds"] == .125 and rule["per_dataset_budget"]["tabletop~tubelet=pair"] == \
+            math.ceil(round(max(.4, 1.2*rule_table_rate("tabletop~tubelet=pair"))*100, 9))/100 == .99   # TT3：0.824 → 0.99
         protocol = checks.load_protocol()
         assert protocol["model"]["dynamics"]["expansion_budget"] == expected
         strip = lambda c: {**c, "model": {**c["model"], "dynamics": {k: v for k, v in c["model"]["dynamics"].items()
