@@ -183,6 +183,30 @@ def saturation(q, tag):
     return res
 
 
+def truestart(tag, q, E):
+    """诊断（不进准入）：参数错定律从仿真器真起点推演时的 e*。ē_ref = max(感知底, 真起点真定律)，ē_static 同主判分。
+    → {T: {theta_15, per_dose_median, per_law}}；答卷里没有真起点部分时 None。"""
+    d = np.load(ROOT / "answers" / f"{tag}.npz")
+    if "tlaws" not in d.files or len(d["tlaws"]) == 0:
+        return None
+    p = "" if q == "pos" else "v"
+    truth = d[f"{p}truth"]; names = [str(x) for x in d["tlaws"]]
+    Et = {n: np.linalg.norm(d[f"t{p}law_read"][:, i]-truth, axis=-1) for i, n in enumerate(names)}
+    P = params_of(names); out = {}
+    for ti, T in enumerate(TIMES):
+        m = {n: float(v[:, ti].mean()) for n, v in Et.items()}
+        ref = max(float(E["floor"][:, ti].mean()), m["true"]); den = float(E["static"][:, ti].mean())-ref
+        if not den > 0:
+            out[T] = None; continue
+        est = {n: (x-ref)/den for n, x in m.items()}
+        doses = sorted({x for v in P.values() for x in v})
+        out[T] = dict(true_err=m["true"], ref=ref,
+                      per_dose_median={f"{x:g}": float(np.median([est[n] for n in _dose_names(P, est, x)])) for x in doses},
+                      per_law=est)
+        out[T]["theta_15"] = out[T]["per_dose_median"].get(f"{pe.THRESHOLD_DOSE:g}")
+    return out
+
+
 def main():
     rep = dict(scene=NAME, enc=args.enc, main=args.main, reduced=args.reduced, ntest=args.ntest,
                fit_log=json.loads((ROOT / "probes" / "fit_log.json").read_text()))
@@ -245,6 +269,7 @@ def main():
                                                                 and a_[T]["V3_shortcuts_fail"] == b_[T]["V3_shortcuts_fail"])) for T in TIMES}
         R["V4"] = v4
         R["V7"] = {T: {k: float(NN[k][:, ti].mean()/NN["floor"][:, ti].mean()) for k in NN} for ti, T in enumerate(TIMES)}
+        R["truestart"] = truestart(tag, q, E)
         # 准入（PEXAM2-1 #6）：未测、缺失、近似的检验不能自动放行正式准入。
         #   in_main_score（正式）：V1 量程 + θ 有定义 + V2 测了且过 + V3 + V6 正式版整体过且这一格判定相同
         #   in_main_score_provisional（初步，缩减集用）：V2 未测可以，V6 近似版可以，但 V6 必须存在、整体过、这一格判定相同
@@ -289,6 +314,10 @@ def summary(rep):
         L.append(f"V6 {json.dumps({k: v for k, v in R['V6'].items() if k != 'knn_cells'}, default=float, ensure_ascii=False)}")
         for key, cells in R.get("V4", {}).items():
             L.append(f"V4 {key}: " + " ".join(f"T{T} floor×{c['floor_ratio']:.2f} same {c['verdicts_same']} θ {c['theta_base']:.3f}/{c['theta_app']:.3f}" for T, c in cells.items()))
+        if R.get("truestart"):
+            L.append("truestart (diagnostic) " + json.dumps({T: (None if c is None else dict(true_err=round(c["true_err"], 3),
+                                                                                           doses={k: round(v, 3) for k, v in c["per_dose_median"].items()}))
+                                                            for T, c in R["truestart"].items()}))
         L.append("V7 " + json.dumps({T: {k: round(x, 2) for k, x in d.items() if k in ('floor', 'static', 'mean', 'linex', 'true', 'action_blind')} for T, d in R["V7"].items()}))
     L.append("cell (scene, T) in main score: " + json.dumps(rep.get("cell_in_main_score", {}))
              + " provisional: " + json.dumps(rep.get("cell_in_main_score_provisional", {})))

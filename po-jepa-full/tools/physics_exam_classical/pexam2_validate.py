@@ -28,6 +28,7 @@ p = sub.add_parser("fit"); p.add_argument("--sizes", default="25,50,100"); p.add
 p.add_argument("--apps", default=""); p.add_argument("--napp", type=int, default=50); p.add_argument("--nbase", type=int, default=0)
 p = sub.add_parser("answers"); p.add_argument("--probe", required=True); p.add_argument("--reduced", action="store_true")
 p.add_argument("--ntest", type=int, default=30); p.add_argument("--also", default=""); p.add_argument("--chunk", type=int, default=16)
+p.add_argument("--truestart", action="store_true")      # 诊断（不进判分）：真定律和参数错定律另从真起点推演一遍
 args = ap.parse_args()
 
 _HERE_REPO = Path(__file__).resolve().parents[2]                     # 仓库里的 tools/physics_exam_classical → po-jepa-full
@@ -452,6 +453,10 @@ def cmd_answers():
                    vread={k: np.zeros((W, NT, dv)) for k in ("floor", "static", "mean", "linex")},
                    law=np.zeros((W, L, NT, dp)), vlaw=np.zeros((W, L, NT, dv))) for r in readers}
     nn = {k: np.zeros((W, NT)) for k in ("floor", "static", "mean", "linex")}; law_nn = np.zeros((W, L, NT))
+    # 诊断：从仿真器真起点出发的真定律和参数错定律（排查线程 12-16 的建议：比较“读出起点”和“真起点”两种 θ；不进主判分）
+    tlaws = [l for l in laws if l.kind == ""] if args.truestart else []          # 真定律 + 只改参数的定律
+    TL = len(tlaws)
+    tout = {r: dict(law=np.zeros((W, TL, NT, dp)), vlaw=np.zeros((W, TL, NT, dv))) for r in readers}
     clipped = 0; t0 = time.time()
     for w, (tid, s) in enumerate(wins):
         z, ticks, st = real[tid]
@@ -483,6 +488,16 @@ def cmd_answers():
         for r, R in readers.items():
             a, b = R(zz)
             out[r]["law"][w] = a.reshape(L, NT, dp); out[r]["vlaw"][w] = b.reshape(L, NT, dv)
+        if TL:
+            cur, prv = [], []
+            for law in tlaws:
+                traj = pc.simulate(NAME, V, st[s], u, law, max(TIMES))
+                img = pc.render(S, V, tid, traj[need], s+np.array(need))
+                cur += [img[b] for a, b in pairs]; prv += [img[a] for a, b in pairs]
+            zz = encode_pairs(np.stack(cur), np.stack(prv), args.chunk)
+            for r, R in readers.items():
+                a, b = R(zz)
+                tout[r]["law"][w] = a.reshape(TL, NT, dp); tout[r]["vlaw"][w] = b.reshape(TL, NT, dv)
         print(f"answers {args.probe} window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
     names = np.array([l.name for l in laws])
     for r in readers:
@@ -491,7 +506,8 @@ def cmd_answers():
         np.savez(ROOT / "answers" / f"{tag}.npz", truth=truth, vtruth=vtruth, law_read=o["law"], vlaw_read=o["vlaw"], law_nn=law_nn,
                  laws=names, wins=np.array(wins), clipped=clipped, start_reader=args.probe, reader=r,
                  **{f"read_{k}": x for k, x in o["read"].items()}, **{f"vread_{k}": x for k, x in o["vread"].items()},
-                 **{f"nn_{k}": x for k, x in nn.items()})
+                 **{f"nn_{k}": x for k, x in nn.items()},
+                 tlaws=np.array([l.name for l in tlaws]), tlaw_read=tout[r]["law"], tvlaw_read=tout[r]["vlaw"])
         print("saved", tag, "clipped", clipped, f"{time.time()-t0:.0f}s", flush=True)
 
 

@@ -64,7 +64,7 @@ for sc in a.scenes.split(","):
         run(sc, "encode", "--split", "test", "--n", "30", *C)
         run(sc, "encode", "--split", "lib", "--n", "100", *C)
         run(sc, "fit", "--sizes", "25,50,100")
-        run(sc, "answers", "--probe", "linear100", "--reduced", "--ntest", "30", "--also", "knn100,coarse8_linear100", *C,
+        run(sc, "answers", "--probe", "linear100", "--reduced", "--ntest", "30", "--also", "knn100,coarse8_linear100", "--truestart", *C,
             out="answers/linear100_from_linear100_reduced_n30.npz")
         run(sc, "--main", "linear100", "--knn", "knn100", "--coarse", "coarse8_linear100", "--sizes", "25,50,100", "--ntest", "30",
             "--reduced", script="pexam2_score.py")
@@ -75,7 +75,7 @@ for sc in a.scenes.split(","):
         run(sc, "--app", app, "encode", "--split", "lib", "--n", "50", *C)
         run(sc, "--app", app, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300")
-    run(sc, "answers", "--probe", "linear400", "--ntest", "50", "--also", "knn400,coarse8_linear400", *C,
+    run(sc, "answers", "--probe", "linear400", "--ntest", "50", "--also", "knn400,coarse8_linear400", "--truestart", *C,
         out="answers/linear400_from_linear400_n50.npz")
     run(sc, "answers", "--probe", "knn400", "--ntest", "50", *C, out="answers/knn400_from_knn400_n50.npz")
     run(sc, "answers", "--probe", "linear300app", "--ntest", "50", *C, out="answers/linear300app_from_linear300app_n50.npz")
