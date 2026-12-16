@@ -19,6 +19,7 @@ pos / vel（一阶场景只有一个量，记 "y"）。
 """
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -1133,13 +1134,70 @@ def finalize(name, t, orig, cond, status, absolute):
     return out
 
 
-def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, pending=None, range_ok=None):
+RUN_FIELDS = ("evaluation_source_sha256", "tool_sha256", "train_delivery_manifest_sha256", "eval_delivery_manifest_sha256", "train_consumer_sha256")
+REF_FIELDS = ("evaluation_source_sha256", "tool_sha256")
+
+
+def code_check(prov, runs, ref_scenes, law_scenes):
+    """预登记补注七第 30 条 (c)(d)：一个判定用到的考卷答卷和判分输入必须出自同一版评测代码，这版代码还要和训练时的相同。
+    prov = 判分输入阶段抄下来的出处（<表>/provenance.json）；runs = 这个判定用到的 (场景, 臂, 种子)；ref_scenes = 有全集参照的场景；
+    law_scenes = 全部场景（定律子集的场景文件）。机械判法（从严）：每条运行五个字段都要有；evaluation_source_sha256、tool_sha256、
+    train_consumer_sha256、train_delivery_manifest_sha256 在全部运行里相同；每条运行的 eval_delivery_manifest_sha256 等于它训练时的；
+    全集参照、定律子集两类场景文件各自的 evaluation_source_sha256、tool_sha256 相同；落盘工具的摘要要有。拿不到的按不同处理。
+    （第 30(b) 条允许“摘要不同但差异全在 R 之外”，那要逐文件的 MANIFEST，这里拿不到，按不同处理：只会少出判定。）
+    → dict(consistent, problems, digests)。"""
+    if not prov:
+        return dict(consistent=False, problems=["没有出处记录（provenance.json）：拿不到按不同处理"], digests={})
+    problems, seen = [], {f: {} for f in RUN_FIELDS}
+    canon = lambda v: json.dumps(v, sort_keys=True, ensure_ascii=False)        # noqa: E731
+    for (s, arm, sd) in sorted(runs):
+        name = f"{arm}/{s}/seed{sd}"
+        e = (prov.get("runs") or {}).get(name)
+        if e is None:
+            problems.append(f"{name}：没有出处记录")
+            continue
+        lack = [f for f in RUN_FIELDS if e.get(f) is None]
+        if lack:
+            problems.append(f"{name}：缺 {'、'.join(lack)}")
+        for f in RUN_FIELDS:
+            if e.get(f) is not None:
+                seen[f].setdefault(canon(e[f]), []).append(name)
+        if e.get("eval_delivery_manifest_sha256") is not None and e.get("train_delivery_manifest_sha256") is not None \
+                and canon(e["eval_delivery_manifest_sha256"]) != canon(e["train_delivery_manifest_sha256"]):
+            problems.append(f"{name}：交卷时的代码和训练时的代码不同（eval_delivery_manifest_sha256 ≠ train_delivery_manifest_sha256）")
+    for f in ("evaluation_source_sha256", "tool_sha256", "train_consumer_sha256", "train_delivery_manifest_sha256"):
+        if len(seen[f]) > 1:
+            groups = sorted(seen[f].values(), key=len)
+            problems.append(f"各运行的 {f} 不全相同，共 {len(groups)} 种；和多数不同的运行：{'、'.join(x for g in groups[:-1] for x in g)}")
+    for kind, scenes, zh_kind in (("reference", ref_scenes, "全集参照"), ("law_subset", law_scenes, "定律子集场景文件")):
+        vals = {f: {} for f in REF_FIELDS}
+        for s in sorted(scenes):
+            e = (prov.get(kind) or {}).get(s)
+            lack = list(REF_FIELDS) if e is None else [f for f in REF_FIELDS if e.get(f) is None]
+            if lack:
+                problems.append(f"{zh_kind} {zh(s)}：缺 {'、'.join(lack)}")
+            for f in REF_FIELDS:
+                if e is not None and e.get(f) is not None:
+                    vals[f].setdefault(canon(e[f]), []).append(s)
+        for f in REF_FIELDS:
+            if len(vals[f]) > 1:
+                problems.append(f"{zh_kind}各场景的 {f} 不全相同：" + "；".join("、".join(zh(x) for x in g) for g in vals[f].values()))
+    if ((prov.get("score_inputs") or {}).get("tool_sha256")) is None:
+        problems.append("判分输入落盘工具没有登记摘要（score_inputs.tool_sha256）")
+    return dict(consistent=not problems, problems=problems,
+                digests={f: (json.loads(next(iter(v))) if len(v) == 1 else None) for f, v in seen.items()})
+
+
+def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, pending=None, range_ok=None, provenance=None):
     """tables {表名: Table}（ID 必有；combo、extrap 可选，各自成表、各自 Holm，A5 不进留出段）。
     r_col {(场景, 臂, 种子): 数}；absolute {表名: Absolute 的 data}（每条运行每一项的原料，含替补）；admission {表名: {场景: {档: {维度: [格子]}}}}（给发散运行占位）；
     表的 diverged 可以是臂名，也可以是 (臂, 场景, 种子)；a6_dw_only = 最小版（A1 对 A6 只用双井，§8.4）。
     每张表：原始三个种子的分析（§2–§4 原样，键和 v1.0 相同）+ collapse（标注、敏感性表）+ conditional（有对照塌缩时的未塌缩条件版）
     + sentences（§8.1、§8.2.3、§8.3 之后能写的句子）。"""
     out = {}
+    # 各张表的落盘工具摘要要相同；某张表自己缺记录只挡它自己（code_check 里记），不连累别的表
+    score_tools = {json.dumps(v, sort_keys=True) for n in tables
+                   for v in [(((provenance or {}).get(n) or {}).get("score_inputs") or {}).get("tool_sha256")] if v is not None}
     for name, t in tables.items():
         # pending {表名: [场景]}：设计上有、但全集参照还没到的场景（预登记 §9.3）。这张表的相对比较、“显著好于‘不动’”和 8.3 都不出
         # （先补；逐场景的抽样子流按全部场景的次序派生，少一个场景别的场景也对不上），定律子集上的过档结论照出
@@ -1149,10 +1207,22 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, p
         scope = lambda arm, dws=dws, design=design: dws if (arm == "A5" or (arm == "A6" and a6_dw_only)) else design   # noqa: E731
         ab = (Absolute(absolute[name], scope, admission=(admission or {}).get(name), diverged=t.diverged, stopped=t.stopped)
               if (absolute or {}).get(name) is not None else None)
+        cond_runs = set()
+        if provenance is not None:                                         # 补注七第 30 条：代码不一致不出正式判定，也不降成探索性照出
+            status0 = run_status(t, r_col)
+            if any(v is True and k[1] in CONTROLS and k[2] in FORMAL_SEEDS for k, v in status0.items()) and not wait:
+                _, info0, _ = conditional_view(t, r_col)                   # 条件版用到的替补运行也在这个输出里，一并核
+                cond_runs = {(s, a, sd) for (a, s), v in info0.items() if v["complete"] for sd in v["selected"]}
+            code = code_check(provenance.get(name), set(t.original().answers) | cond_runs, t.scenes, design)
+            if len(score_tools) > 1:
+                code["problems"].append("各张表的判分输入落盘工具摘要不同（score_inputs.tool_sha256）"); code["consistent"] = False
+            if not code["consistent"]:
+                out[name] = dict(not_issued="代码不一致：这张表不出任何判定（预登记补注七第 30 条 (c)(d)）", code=code)
+                continue
         tiers = tiers_block(ab, sorted(absolute[name]), scope) if ab is not None else None
         if wait:
             out[name] = dict(not_issued=f"{zh_list(wait)}的全集参照还没有：这张表的相对比较、显著好于“不动”和 8.3 都不出，先补参照（预登记 §9.3）；过档结论照出",
-                             pending_scenes=wait, absolute_tiers=tiers)
+                             pending_scenes=wait, absolute_tiers=tiers, **(dict(code=code) if provenance is not None else {}))
             continue
         o = t.original()
         status = run_status(t, r_col)
@@ -1178,6 +1248,8 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, p
                     add_co_report(res[key], ab.select(chosen) if ab is not None else None, "A1", c, key="tiers_conditional")
         res["sentences"] = finalize(name, o, res, cond, status, ab)
         res["absolute_tiers"] = tiers
+        if provenance is not None:
+            res["code"] = code
         ok_cells = (range_ok or {}).get(name)
         if ok_cells and any(set(ok_cells[s]) != set(t.admitted[s]) for s in ok_cells):   # §9.2 (ii)：去掉全集量程低的格子另报一份
             d = judge_one(o.view(o.answers, admitted={s: set(ok_cells.get(s, t.admitted[s])) for s in t.admitted}), name, None, a6_dw_only)

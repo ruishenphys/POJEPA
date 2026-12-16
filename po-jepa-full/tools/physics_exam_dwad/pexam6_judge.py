@@ -30,6 +30,12 @@ v1.2 §9 (two sets of windows):
                                                         not empty an extra, descriptive-only result without those cells is written (§9.2 (ii))
   <root>/<table>/absolute_detail.json (optional)        {"runs": {"<arm>/<scene>/seed<seed>": {"estar_law_subset": {cell: e*}, "estar_full_set": {cell: e*},
                                                         "cells": {tier: {dim: [{"cell", "estar", "theta", ...}]}}}}}: listed side by side (§9.4)
+  <root>/<table>/provenance.json                        copied by the scoring-input stage: {"runs": {"<arm>/<scene>/seed<seed>": {evaluation_source_sha256,
+                                                        tool_sha256, train_delivery_manifest_sha256, eval_delivery_manifest_sha256, train_consumer_sha256}},
+                                                        "reference": {scene: {evaluation_source_sha256, tool_sha256}}, "law_subset": {scene: {...}},
+                                                        "score_inputs": {"tool_sha256"}}. Prereg note seven 30 (c)(d): every run used by a table's
+                                                        judgement must come from the same evaluation code, equal to its training code; a missing
+                                                        file or field counts as different and the table is not issued ("代码不一致").
   A scene whose full-set reference is not there yet has a folder with admission_tiers.json only (no reference.npz, admitted.json or
   answers): the relative comparisons, "beats static" and §8.3 of that TABLE are not issued until the reference is filled in (the
   per-scene substreams are spawned over all the table's scenes), its tier verdicts are still written (§9.3).
@@ -208,10 +214,12 @@ def main(argv=None):
     admission = {name: {s: json.loads(f.read_text(encoding="utf-8")) for s in t.design
                         for f in [a.root / name / s / "admission_tiers.json"] if f.exists()} for name, t in tables.items()}
     res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min", admission=admission,
-                  pending={name: t.pending for name, t in tables.items()}, range_ok={name: t.range_ok for name, t in tables.items()})
+                  pending={name: t.pending for name, t in tables.items()}, range_ok={name: t.range_ok for name, t in tables.items()},
+                  provenance={name: (json.loads(f.read_text(encoding="utf-8")) if f.exists() else None)
+                              for name in tables for f in [a.root / name / "provenance.json"]})
     for name in tables:
         f = a.root / name / "absolute_detail.json"
-        if f.exists():
+        if f.exists() and res[name].get("code", {}).get("consistent", True):
             res[name]["estar_side_by_side"] = side_by_side(f)
     if a.version == "min":
         # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence

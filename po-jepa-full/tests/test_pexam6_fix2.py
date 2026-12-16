@@ -158,9 +158,19 @@ def test_descriptive_result_without_low_range_cells():
 
 
 # —— 命令行 ——
+ONE = dict(evaluation_source_sha256="e", tool_sha256={"tool.py": "t"}, train_delivery_manifest_sha256="m", eval_delivery_manifest_sha256="m", train_consumer_sha256="c")
+
+
+def prov(t, skip_ref=()):
+    return dict(runs={f"{arm}/{s}/seed{sd}": dict(ONE) for (s, arm, sd) in t.answers}, score_inputs=dict(tool_sha256={"a.py": "x"}),
+                reference={s: dict(ONE) for s in t.scenes if s not in skip_ref}, law_subset={s: dict(ONE) for s in t.scenes})
+
+
 def write_root(root, t, tables=("ID",), skip_ref=()):
     data = ab(t)
     for name in tables:
+        (root / name).mkdir(parents=True)
+        (root / name / "provenance.json").write_text(json.dumps(prov(t, {s for (n, s) in skip_ref if n == name})))
         for s in t.scenes:
             d = root / name / s
             d.mkdir(parents=True)
@@ -221,7 +231,7 @@ def test_cli_pending_scene_folder(tmp_path):
     p, j = run(root, tmp_path / "o")
     assert p.returncode == 0, p.stderr
     e = j["tables"]["extrap"]
-    assert set(e) == {"not_issued", "pending_scenes", "absolute_tiers"} and e["pending_scenes"] == [PES]
+    assert set(e) == {"not_issued", "pending_scenes", "absolute_tiers", "code"} and e["pending_scenes"] == [PES] and e["code"]["consistent"]
     assert e["absolute_tiers"]["arms"]["A1"][PES]["causal"]["label"] == "过中档" and "A1-A3" in j["tables"]["ID"]
     (root / "extrap" / PES / "windows").mkdir()                              # 判分输入阶段放场景文件的子文件夹不碍事
     c = K(CELLS[0])
@@ -283,3 +293,55 @@ def test_cli_full_set_cells(tmp_path):
     (root / "ID" / DWS / "full_set_cells.json").write_text(json.dumps(x))
     p, _ = run(root, tmp_path / "o3")
     assert p.returncode != 0 and "differ from admitted.json" in p.stderr
+
+
+# —— 补注七第 30 条：同一个判定里的答卷和判分输入必须出自同一份代码 ——
+def test_code_check():
+    t = make(lambda s, a, sd, k: GOOD[a], seeds=(1703, 1704, 1705, 1706, 1707))
+    runs = set(t.original().answers)
+    ok = R.code_check(prov(t), runs, t.scenes, t.scenes)
+    assert ok["consistent"] and ok["problems"] == [] and ok["digests"]["tool_sha256"] == {"tool.py": "t"}
+    assert not R.code_check(None, runs, t.scenes, t.scenes)["consistent"] and not R.code_check({}, runs, t.scenes, t.scenes)["consistent"]
+
+    def broken(f):
+        p = prov(t); f(p)
+        return R.code_check(p, runs, t.scenes, t.scenes)
+    name = f"A3/{PES}/seed1704"
+    for field in R.RUN_FIELDS:
+        r = broken(lambda p: p["runs"][name].update({field: None}))               # 拿不到按不同处理
+        assert not r["consistent"] and name in r["problems"][0] and field in r["problems"][0]
+    for field in ("evaluation_source_sha256", "tool_sha256", "train_consumer_sha256"):
+        r = broken(lambda p: p["runs"][name].update({field: "other"}))
+        assert not r["consistent"] and any(field in x and name in x for x in r["problems"]) and r["digests"][field] is None
+    r = broken(lambda p: p["runs"][name].update(train_delivery_manifest_sha256="m2", eval_delivery_manifest_sha256="m2"))
+    assert not r["consistent"] and "train_delivery_manifest_sha256" in r["problems"][0]
+    # 全部运行交卷时的代码都和训练时不同
+    r = broken(lambda p: [e.update(eval_delivery_manifest_sha256="m2") for e in p["runs"].values()])
+    assert not r["consistent"] and len(r["problems"]) == len(runs) and "训练时的代码不同" in r["problems"][0]
+    assert not broken(lambda p: p["runs"].pop(name))["consistent"]
+    assert not broken(lambda p: p["reference"][PES].update(tool_sha256="z"))["consistent"]
+    assert not broken(lambda p: p["law_subset"].pop(DWS))["consistent"]
+    assert not broken(lambda p: p.pop("score_inputs"))["consistent"]
+    # 原始版没用到的替补运行出处不同：不碍事；被条件版选中就要核
+    assert broken(lambda p: p["runs"][f"A3/{DWS}/seed1706"].update(tool_sha256="other"))["consistent"]
+    p = prov(t); p["runs"][f"A3/{DWS}/seed1706"]["tool_sha256"] = "other"
+    kw = dict(admission={"ID": adm_of(ab(t))}, provenance={"ID": p})
+    assert "A1-A3" in R.judge({"ID": t}, rc(t), {"ID": ab(t)}, **kw)["ID"]
+    o = R.judge({"ID": t}, rc(t, {(DWS, "A3", 1703): 0.}), {"ID": ab(t)}, **kw)["ID"]
+    assert set(o) == {"not_issued", "code"} and "代码不一致" in o["not_issued"] and "seed1706" in o["code"]["problems"][0]
+    good = R.judge({"ID": t}, rc(t), {"ID": ab(t)}, admission={"ID": adm_of(ab(t))}, provenance={"ID": prov(t)})["ID"]
+    assert good["code"]["consistent"] and "A1-A3" in good and "absolute_tiers" in good
+    two_tables = R.judge({"ID": t, "combo": t}, rc(t), provenance={"ID": prov(t), "combo": dict(prov(t), score_inputs=dict(tool_sha256="y"))})
+    assert all(set(v) == {"not_issued", "code"} for v in two_tables.values())
+
+
+def test_cli_code_mismatch_is_not_issued(tmp_path):
+    t = two()
+    root = tmp_path / "in"
+    write_root(root, t, tables=("ID", "combo"))
+    (root / "combo" / "absolute_detail.json").write_text(json.dumps(dict(runs={})))
+    p, j = run(root, tmp_path / "o1")
+    assert p.returncode == 0 and j["tables"]["ID"]["code"]["consistent"] and "estar_side_by_side" in j["tables"]["combo"]
+    (root / "combo" / "provenance.json").unlink()
+    p, j = run(root, tmp_path / "o2")
+    assert p.returncode == 0 and set(j["tables"]["combo"]) == {"not_issued", "code"} and "A1-A3" in j["tables"]["ID"]

@@ -620,6 +620,10 @@ def test_cli_min_version_roundtrip(tmp_path):
     for (s, arm, sd) in t.answers:
         rcol.setdefault(R.base(s), {}).setdefault(arm, {})[str(sd)] = .5
     (tmp_path / "rc.json").write_text(json.dumps(rcol))
+    one = dict(evaluation_source_sha256="e", tool_sha256="t", train_delivery_manifest_sha256="m", eval_delivery_manifest_sha256="m", train_consumer_sha256="c")
+    (root / "ID" / "provenance.json").write_text(json.dumps(dict(
+        runs={f"{arm}/{s}/seed{sd}": one for (s, arm, sd) in t.answers}, score_inputs=dict(tool_sha256="x"),
+        reference={s: one for s in t.scenes}, law_subset={s: one for s in t.scenes})))
     (root / "ID" / "absolute.json").write_text(json.dumps({arm: {R.base(s): {str(sd): x for sd, x in v.items()} for s, v in d.items()} for arm, d in ab(t).items()}))
     out = tmp_path / "out"
     cmd = [sys.executable, str(ROOT / "tools/physics_exam_dwad/pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min", "--r-col", str(tmp_path / "rc.json")]
