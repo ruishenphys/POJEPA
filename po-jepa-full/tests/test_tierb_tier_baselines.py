@@ -148,10 +148,12 @@ def test_calibrated_conditions_per_variant(lf_cal, monkeypatch):
 
 
 def test_calibrate_addon_writes_the_tf_entry_in_the_formal_root(lf_cal, monkeypatch, tmp_path):
+    """TIERB-fix1：基础标定的核对（require_base_calibration("local")）用真的，不打桩：整体流结构的 run.py calibrate 写的
+    time_weight 就是 0.0，以前这里要求有限正数，正式根里 A4 的 calibrate-addon 一上来就被拒。"""
     formal(monkeypatch, "1m")
     path = tmp_path/"addon"/"cal.yaml"
     monkeypatch.setattr(calibration, "addon_calibration_path", lambda: path)
-    monkeypatch.setattr(calibrate, "require_base_calibration", lambda base: cache.file_sha(checks.v7_calibration_path()))
+    assert calibrate.require_base_calibration("local") == cache.file_sha(checks.v7_calibration_path())
     called = []
     monkeypatch.setattr(calibrate, "calibrate_condition", lambda c, f, d: called.append(c) or dict(
         rho=1.0, time_weight=LAMBDA_T, space_weight=LAMBDA_S))
@@ -162,6 +164,57 @@ def test_calibrate_addon_writes_the_tf_entry_in_the_formal_root(lf_cal, monkeypa
     written = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert written == payload and set(written) == {TC, "sigma_z_used", "v7_calibration_sha256"}
     assert calibration.load_addon_weights(TC) == dict(time_weight=LAMBDA_T, space_weight=LAMBDA_S)
+
+
+def test_local_base_calibration_time_weight_follows_the_structure(v20000, monkeypatch):
+    """整体流结构的根：基础标定 time_weight 必须恰好是 0；其余根照旧必须是有限正数。"""
+    from po_jepa.runtime import workflow
+    formal(monkeypatch, "1m")                                                       # v20000 写的是 λ_t = 0.03
+    with pytest.raises(ValueError, match="time_weight 必须是 0"):
+        calibrate.require_local_calibration()
+    checks.v7_calibration_path().unlink()
+    workflow.write_v7_calibration(dict(sigma_z=1.0, time_weight=0., space_weight=4.0, rho=1.0), "test")
+    assert calibrate.require_local_calibration() == cache.file_sha(checks.v7_calibration_path())
+    main_structure(monkeypatch, "1m")                                               # 现结构档位：0 照旧拒绝
+    with pytest.raises(ValueError, match="time_weight 必须是有限正数"):
+        calibrate.require_local_calibration()
+    formal(monkeypatch, "1m")
+    for bad in (None, -1., float("nan")):                                           # σ_z、λ_s 在 LF 根里照旧要有限正数
+        checks.v7_calibration_path().unlink()
+        workflow.write_v7_calibration(dict(sigma_z=1.0, time_weight=0., space_weight=bad, rho=1.0), "test")
+        with pytest.raises(ValueError, match="space_weight 必须是有限正数"):
+            calibrate.require_local_calibration()
+
+
+def test_calibrate_addon_end_to_end_in_the_formal_root(lf_cal, monkeypatch, tmp_path):
+    """TIERB-fix1：正式根 1m 档整条 calibrate-addon 走一遍，只把预训练步数、批数调小、训练批换成合成批；基础标定的核对、
+    只训 JEPA 的 TF、三项梯度范数、λ 的计算、写文件、读回都是真的。"""
+    formal(monkeypatch, "1m")
+    path = tmp_path/"addon"/"cal.yaml"
+    monkeypatch.setattr(calibration, "addon_calibration_path", lambda: path)
+    full = checks.load_protocol
+
+    def protocol():
+        value = copy.deepcopy(full())
+        value["calibration"].update(pretrain_updates=2, batches=2)
+        return value
+    monkeypatch.setattr(checks, "load_protocol", protocol)
+    batches = iter(_batch([1., 2.], seed=i) for i in range(100))
+    monkeypatch.setattr(calibrate.data, "load_training_batch", lambda features, queries, device: next(batches))
+    output = tmp_path/"out"
+    output.mkdir()
+    payload = calibrate.calibrate_addon(tmp_path, output, CPU, base="local")
+    assert set(payload) == {TC, "sigma_z_used", "v7_calibration_sha256"}
+    weights = calibration.load_addon_weights(TC)
+    assert weights == dict(time_weight=payload[TC]["time_weight"], space_weight=payload[TC]["space_weight"])
+    assert all(math.isfinite(v) and v > 0 for v in weights.values())
+    record = json.loads((output/f"calibration-{TC}.json").read_text(encoding="utf-8"))
+    median = record["median"]
+    assert weights["time_weight"] == pytest.approx(median["grad_jepa"]/median["grad_time"])       # ρ = 1
+    assert weights["space_weight"] == pytest.approx(median["grad_jepa"]/median["grad_space"])
+    assert 0 <= record["share_combined"] <= 2+1e-9                                                # 两项各按 ρ = 1 标：夹角决定
+    model, loss = comparison.build_condition(TC, CPU)                                              # 标完就能建
+    assert (loss.time_weight, loss.space_weight, loss.time_consistency) == (weights["time_weight"], weights["space_weight"], "loss")
 
 
 def test_calibrate_addon_refuses_an_empty_set(lf_cal, monkeypatch, tmp_path):
