@@ -66,10 +66,11 @@ class LawExamAdapter:
     """ExamAdapter for an implemented LawModel."""
 
     def __init__(self, system: str, mode: str = "train", shape: str | None = None, worlds: int | None = None,
-                 horizon: int = 32):
+                 horizon: int | None = None):
         self.model = core.model(system)
         self.name = system
-        self.mode, self.shape, self.worlds, self.horizon = mode, shape, worlds, horizon
+        self.mode, self.shape, self.worlds = mode, shape, worlds
+        self.horizon = core.horizon(system) if horizon is None else horizon     # the system's main trajectory length
         self.symmetry_manifest = self.model.SYMMETRY_MANIFEST
         self.action_manifest = self.model.ACTION_MANIFEST
         self.wrong_laws = self.model.WRONG_LAWS

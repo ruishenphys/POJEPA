@@ -122,13 +122,36 @@ class TimeIndex:
         return rows
 
 
-def registered_starts(trajectory_id: int) -> tuple[int, int]:
-    """The two registered starts of a law-system id: EXAM_STARTS[i % 5] and EXAM_STARTS[(i + 2) % 5], sorted (i = id; the test
-    block starts at 1800 = 0 mod 5, so this is datasets.test_start_ticks for test ids). The scanners use the same rotation for
-    every id, and M3 aims its first collision with it (physlaw.collisions.anchor_window)."""
+# Per-system protocol (spec v1.2, Jerry 2026-12-16: "the new dataset is watched for 8 seconds"): main trajectory length L,
+# registered context length K and the registered / scan starts of one system. Local shim of DSET2 (M3 only) with the names
+# agreed with the P1 thread; the shared change (M1, M2 and the per-entry TimeIndex) is a separate segment and must keep them.
+# A system that is not listed keeps the v1.0 protocol (L = 32, K = 8, starts 8 .. 24).
+# "spec" is the version a dataset string of the system must carry (core.spec_version): the cache checks knob strings, not
+# frame content, and the re-aimed M3 trajectories differ from the spec=1 ones from the first frame on.
+PROTOCOLS = {"unequal_collisions": {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2}}
+
+
+def horizon_of(system: str | None = None) -> int:
+    return PROTOCOLS[system]["horizon"] if system in PROTOCOLS else 32
+
+
+def context_length(system: str | None = None) -> int:
+    """Registered context length K of a system, in transitions (pair encoding: K + 2 raw frames)."""
+    return PROTOCOLS[system]["K"] if system in PROTOCOLS else K_CONTEXT
+
+
+def scan_starts(system: str | None = None) -> tuple[int, ...]:
+    """The five scan = registered starts of a system (all >= K, and t0 + 8 <= L)."""
+    return PROTOCOLS[system]["starts"] if system in PROTOCOLS else SCAN_STARTS
+
+
+def registered_starts(trajectory_id: int, system: str | None = None) -> tuple[int, int]:
+    """The two registered starts of a law-system id: S[i % 5] and S[(i + 2) % 5], sorted (i = id, S = scan_starts(system); the
+    test block starts at 1800 = 0 mod 5, so this is datasets.test_start_ticks for test ids). The scanners use the same rotation
+    for every id, and M3 aims its first collision with it (physlaw.collisions.anchor_window)."""
     if type(trajectory_id) is not int or trajectory_id < 0:
         raise ValueError("trajectory_id must be a non-negative int")
-    s = EXAM_STARTS
+    s = scan_starts(system)
     return tuple(sorted((s[trajectory_id % 5], s[(trajectory_id+2) % 5])))
 
 

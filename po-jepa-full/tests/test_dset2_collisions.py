@@ -19,8 +19,14 @@ import physlaw_scan as scan  # noqa: E402
 
 M = collisions.MODEL
 NAME = "unequal_collisions"
-KNOBS = "prand=train,spec=1,tubelet=pair"
-K = time_index.K_CONTEXT
+L = core.horizon(NAME)                                   # spec v1.2: 64 ticks, registered context 32, starts 32 .. 56
+K = time_index.context_length(NAME)
+KNOBS = f"horizon={L},prand=train,spec=2,tubelet=pair"
+PRED = collisions.PREDICTION_TICKS
+
+
+def reg(tid):
+    return time_index.registered_starts(tid, NAME)
 
 
 @pytest.fixture
@@ -35,7 +41,7 @@ def use():
         datasets._set_for_tests(o)
 
 
-def acts(tid, horizon=32):
+def acts(tid, horizon=L):
     return core.expand(*core.commanded(NAME, tid, horizon), horizon)
 
 
@@ -73,10 +79,13 @@ def test_registered_as_the_third_law_system(use):
     assert core.model(NAME) is M and M.encoding == "pair" and core.PHYSICAL_TICK_SECONDS[NAME] > 0
     reg = systems.REGISTRY[NAME]
     assert isinstance(reg, systems.LawSystem) and reg.state_dim == 6*M.NMAX == 30
-    spec = datasets.parse(f"{NAME}~prand=train,shape=many_disc,spec=1,tubelet=pair:2000")
-    assert spec.knobs.shape == "many_disc"
-    for bad in (f"{NAME}~prand=train,spec=1,shape=quad:2000", f"{NAME}~prand=train,spec=1:8000", f"{NAME}:2000",
-                f"{NAME}~prand=train,spec=1,gain=2:2000"):
+    # the dataset string carries the system's own spec version: the re-aimed 64-tick M3 is spec=2 (the cache checks strings)
+    assert core.spec_version(NAME) == 2 and core.spec_version("oscillator_net") == core.SPEC_VERSION == 1
+    spec = datasets.parse(f"{NAME}~horizon=64,prand=train,shape=many_disc,spec=2,tubelet=pair:2000")
+    assert spec.knobs.shape == "many_disc" and spec.knobs.horizon == 64 and spec.knobs.spec == 2
+    for bad in (f"{NAME}~prand=train,spec=2,shape=quad:2000", f"{NAME}~prand=train,spec=2:8000", f"{NAME}:2000",
+                f"{NAME}~prand=train,spec=2,gain=2:2000", f"{NAME}~horizon=64,prand=train,spec=1,tubelet=pair:2000",
+                "oscillator_net~prand=train,spec=2,tubelet=pair:2000"):
         with pytest.raises(ValueError):
             datasets.parse(bad)
     assert NAME in variants.PARAMS and NAME in variants.LAW_SYSTEMS
@@ -84,14 +93,15 @@ def test_registered_as_the_third_law_system(use):
 
 def test_pipeline_frames_hidden_layout_and_continuation(use):
     s = use(NAME)
+    assert L == 64 and K == 32 and datasets.active().knobs.horizon == L
     for tid in (0, 1, 2, 5, 1803):           # ids 0, 1, 2, 5 cover the four training scenes
         assert M.setup(tid).geometry["scene"] == {0: "two_disc", 1: "three_disc", 2: "spin_friction", 5: "wall_return"}.get(tid, "two_disc")
         setup = M.setup(tid)
         n = M.n_of(setup)
         hid, fr = s.frames(tid)
-        assert hid.shape == (33, 30) and fr.shape == (33, 256, 256, 3) and fr.dtype == np.uint8
+        assert hid.shape == (L+1, 30) and fr.shape == (L+1, 256, 256, 3) and fr.dtype == np.uint8
         hp, fp = s.frames_with_prev(tid)
-        assert hp.shape == (34, 30) and np.array_equal(hp[1:], hid, equal_nan=True) and np.array_equal(fp[1:], fr)
+        assert hp.shape == (L+2, 30) and np.array_equal(hp[1:], hid, equal_nan=True) and np.array_equal(fp[1:], fr)
         st = M.trajectory(setup, acts(tid))
         # layout: positions, velocities (2 NMAX each), orientations, spins (NMAX each); empty slots NaN
         assert np.array_equal(hid[:, :2*n], st[1:, :2*n]) and np.isnan(hid[:, 2*n:10]).all()
@@ -101,11 +111,19 @@ def test_pipeline_frames_hidden_layout_and_continuation(use):
         assert np.array_equal(s.hidden(st[1:]), hid, equal_nan=True)
         full = s.variant_trajectory(tid, datasets.active().knobs)
         assert np.array_equal(full, st[1:])
-        part = s.variant_trajectory(tid, datasets.active().knobs, start=11, state=full[11], ticks=15)
-        assert np.array_equal(part, full[11:27])                 # bit-identical continuation across collisions
+        k = int(setup.geometry["aims"][0]["t_c"])-2
+        part = s.variant_trajectory(tid, datasets.active().knobs, start=k, state=full[k], ticks=15)
+        assert np.array_equal(part, full[k:k+16])                # bit-identical continuation across the aimed collision
         assert np.array_equal(s.reference_trajectory(tid), hid, equal_nan=True)
     assert {M.setup(t).geometry["scene"] for t in range(12)} == set(collisions.TRAIN_SCENES)
-    use(NAME, "prand=train,shape=many_disc,spec=1,tubelet=pair")
+    # the registered starts of the test split follow the system's protocol, and a dataset too short for them is an error
+    assert datasets.test_start_ticks(1803) == reg(3) == (32, 50) and datasets.test_start_ticks(1802) == (44, 56)
+    # the actions of the 64-tick trajectory start with those of a 32-tick one (the aim uses the first t_c of them)
+    assert all(np.array_equal(acts(t)[:32], acts(t, 32)) for t in range(40))
+    use(NAME, "prand=train,spec=2,tubelet=pair")                  # horizon 32
+    with pytest.raises(ValueError, match="horizon"):
+        datasets.test_start_ticks(1803)
+    use(NAME, f"horizon={L},prand=train,shape=many_disc,spec=2,tubelet=pair")
     hid, fr = systems.get().frames(5)
     assert M.setup(5, shape="many_disc").geometry["n"] in (4, 5) and np.isfinite(hid[:, :8]).all()
 
@@ -128,9 +146,10 @@ def test_dataset_ids_stop_at_2000_and_certification_block_is_separate(use):
     with pytest.raises(AssertionError):
         core.assert_test_pieces([core.Piece(2000, "symmetry", "certification")])
     for name in core.IMPLEMENTED:                                # every law dataset has exactly ids 0..1999
+        knobs = f"prand=train,spec={core.spec_version(name)},tubelet=pair"
         with pytest.raises(ValueError):
-            datasets.parse(f"{name}~{KNOBS}:8000")
-        assert datasets.parse(f"{name}~{KNOBS}:2000").count == 2000
+            datasets.parse(f"{name}~{knobs}:8000")
+        assert datasets.parse(f"{name}~{knobs}:2000").count == 2000
     # the generator itself is defined on the block (same streams, keyed by the id)
     a, b = M.setup(2000), M.setup(0)
     assert a.trajectory_id == 2000 and not np.array_equal(a.geometry["x0"], b.geometry["x0"])
@@ -171,7 +190,7 @@ def test_scene_id_fields_on_every_law_system():
 
 # ———————————————————— streams and coefficients ————————————————————
 
-def test_geometry_uses_stream_0_only_and_no_coefficient():
+def test_geometry_uses_no_coefficient_and_the_actions_only_to_go_back_from_the_contact(monkeypatch):
     for tid in (0, 4, 77, 1803):
         a, b, c = M.setup(tid), M.setup(tid, "extrap"), M.setup(tid, params={"m0": 3., "loss": .5, "mu_t": .2})
         for k in ("x0", "v0", "radii", "theta0", "omega0"):
@@ -191,8 +210,8 @@ def test_geometry_uses_stream_0_only_and_no_coefficient():
     # worlds: ids of one world share the coefficients, not the initial values
     a, b = M.setup(3, worlds=16), M.setup(3+16, worlds=16)
     assert a.params == b.params and not np.array_equal(a.geometry["x0"], b.geometry["x0"])
-    # the many_disc scene of an id keeps the id's radii and contact time draws (fixed consumption order)
-    tid = next(t for t in range(8, 40) if M.setup(t).geometry["scene"] != "wall_return")
+    # the many_disc scene of an id keeps the id's radii and impact parameter draws (fixed consumption order)
+    tid = next(t for t in range(8, 40) if M.setup(t).geometry["scene"] in ("two_disc", "spin_friction"))
     a, b = M.setup(tid), M.setup(tid, shape="many_disc")
     assert np.array_equal(a.geometry["radii"], b.geometry["radii"][:a.geometry["n"]])
     assert a.geometry["aims"][0]["t_c"] == b.geometry["aims"][0]["t_c"]
@@ -201,6 +220,30 @@ def test_geometry_uses_stream_0_only_and_no_coefficient():
         M.setup(0, shape="quad")
     with pytest.raises(ValueError):
         M.setup(0, params={"k": 1.})
+    # geometry() is cached per (id, shape) and hands out copies
+    g1 = M.geometry(7, None); g1["x0"][:] = 0.; g1["aims"].clear()
+    g2 = M.geometry(7, None)
+    assert g2["x0"].any() and g2["aims"] and (7, None) in M._geometry_cache
+    # Jerry 2026-12-16: the configuration at the contact comes from stream 0 alone, the initial value at t = -1 from it and
+    # the id's own actions before the contact. With another action sequence the same stream-0 draws give the same contact
+    # time, impact parameter and radii, and (unless the layout was redrawn) the same contact point, but another start.
+    ref = {t: M.geometry(t, None) for t in range(30)}
+    real = core.commanded
+    monkeypatch.setattr(core, "commanded", lambda system, tid, horizon=32: real(system, tid+5, horizon))
+    M._geometry_cache.clear()
+    try:
+        moved = same_contact = 0
+        for t, g0 in ref.items():
+            g1 = M.geometry(t, None)
+            assert g1["scene"] == g0["scene"] and np.array_equal(g1["radii"], g0["radii"])
+            assert g1["aims"][0]["t_c"] == g0["aims"][0]["t_c"] and g1["aims"][0]["b_over_R"] == g0["aims"][0]["b_over_R"]
+            moved += not np.array_equal(g1["x0"], g0["x0"])
+            if g1["attempts"] == g0["attempts"] == 1:
+                same_contact += 1
+                assert np.array_equal(g1["aims"][0]["P"], g0["aims"][0]["P"])
+        assert moved >= 28 and same_contact >= 15
+    finally:
+        M._geometry_cache.clear()
 
 
 def test_coefficient_draws_follow_prand_on_identifiable_coordinates():
@@ -250,50 +293,137 @@ def test_coefficient_draws_follow_prand_on_identifiable_coordinates():
 # ———————————————————— aiming: the anchored first collision ————————————————————
 
 def test_anchor_window_matches_the_registered_starts():
-    assert [collisions.anchor_window(i) for i in range(5)] == [(9., 14.), (13., 18.), (17., 22.), (13., 14.), (17., 18.)]
-    assert collisions.CLEAR_FRAMES == 3
+    # the per-system protocol (spec v1.2): M3 runs 64 ticks, reads 32, starts at 32 .. 56; M1 / M2 keep the v1.0 protocol
+    assert time_index.PROTOCOLS == {NAME: {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2}}
+    assert (core.horizon(NAME), time_index.context_length(NAME), time_index.scan_starts(NAME)) == (64, 32, (32, 38, 44, 50, 56))
+    for other in ("oscillator_net", "forced_bodies", None):
+        assert (time_index.horizon_of(other), time_index.context_length(other)) == (32, 8)
+        assert time_index.scan_starts(other) == (8, 12, 16, 20, 24) and time_index.registered_starts(3, other) == (8, 20)
+    assert core.horizon("forced_bodies") == 32 and time_index.registered_starts(3) == (8, 20)
+    assert [reg(i) for i in range(5)] == [(32, 44), (38, 50), (44, 56), (32, 50), (38, 56)]
+    assert all(t0 >= K and t0+PRED <= L for t0 in time_index.scan_starts(NAME)) and PRED == scan.ROLLOUT == 8
+    assert [collisions.anchor_window(i) for i in range(5)] == [(13., 30.), (19., 36.), (25., 42.), (19., 30.), (25., 36.)]
+    for scene in ("wall_return", "three_disc"):
+        assert [collisions.anchor_window(i, scene) for i in range(5)] == [(25., 30.), (31., 36.), (37., 42.), (25., 30.), (31., 36.)]
+    assert collisions.CLEAR_FRAMES == 3 and collisions.LEAD_MAX == 7.
     for tid in (0, 1, 2, 3, 4, 1600, 1803, 1999, 2000, 2004):
-        a, b = time_index.registered_starts(tid)
-        lo, hi = collisions.anchor_window(tid)
-        assert a < b and lo < hi
-        # context of b = raw frames b-K-1 .. b: three frames strictly before and after any contact in the window
-        assert lo-(b-K-1) >= collisions.CLEAR_FRAMES-1 and b-hi >= collisions.CLEAR_FRAMES-1
-        # prediction of a = frames a+1 .. a+K: the contact after a, three frames after it
-        assert lo >= a+1 and (a+K)-hi >= collisions.CLEAR_FRAMES-1
+        a, b = reg(tid)
+        for scene in (None,)+collisions.TRAIN_SCENES:
+            lo, hi = collisions.anchor_window(tid, scene)
+            assert a < b and lo < hi < L
+            for t0 in (a, b):       # context of t0 = raw frames t0-K-1 .. t0: three frames strictly before and after the contact
+                assert lo-(t0-K-1) >= collisions.CLEAR_FRAMES-1 and t0-hi >= collisions.CLEAR_FRAMES-1
+            assert scene not in ("wall_return", "three_disc") or lo >= a-collisions.LEAD_MAX
     # the registered starts of the pipeline's test split use the same residue (split starts are multiples of 5)
     assert all(r.start % 5 == 0 for r in core.SPLITS.values()) and core.CERTIFICATION_IDS.start % 5 == 0
 
 
-def test_first_collision_happens_at_the_aimed_time_whatever_the_coefficients_and_actions():
-    scenes = {s: 0 for s in collisions.TRAIN_SCENES}
-    for tid in list(range(120))+list(range(1800, 1840))+list(range(2000, 2040)):
-        s, ev, events = first_collision(tid)
-        aim = s.geometry["aims"][0]
-        scenes[s.geometry["scene"]] += 1
-        if s.geometry["scene"] == "wall_return":            # its own aiming and window: test_wall_return_*
+def contact_state(tid, mode="train", shape=None):
+    """(setup, state just before the first disc-disc collision, its event, all events)."""
+    s = M.setup(tid, mode, shape)
+    rec = {"detail": True}
+    M.trajectory(s, acts(tid), record=rec)
+    k = next(i for i, e in enumerate(rec["event_states"]) if e[1] == "collision")
+    ev = next(e for e in rec["events"] if e[1] == "collision")
+    return s, rec["event_states"][k][3], ev, rec["events"]
+
+
+def test_back_integration_of_one_disc_is_exact():
+    """collisions._back: a disc alone under the actions and the walls, carried back from (x, v) at time t to t = -1, arrives
+    at (x, v) again when the production tick runs it forward."""
+    rng = np.random.default_rng(3)
+    walls = 0
+    for case in range(40):
+        u = acts(case)
+        r = float(rng.uniform(10., 14.)); t = float(rng.uniform(5., 42.))
+        x = rng.uniform(64., 192., 2); ang = rng.uniform(0., 2*math.pi); v = rng.uniform(3., 7.)*np.array([math.cos(ang), math.sin(ang)])
+        try:
+            x0, v0 = collisions._back(x, v, t, u, r)
+        except RuntimeError:
             continue
-        lo, hi = collisions.anchor_window(tid)
-        assert lo <= aim["t_c"] < hi and 0. <= aim["b_over_R"] <= collisions.B_MAX == aim["b_max"]
-        assert ev is not None and tuple(ev[2]) == (0, 1) and abs(ev[0]-aim["t_c"]) < 1e-9 and not ev[3]
-        a, b = time_index.registered_starts(tid)
-        assert b-K < ev[0] < b and a < ev[0] < a+K          # in the context of b and in the prediction of a
-        assert scan.context_ok(M, "e", {"events": events}, b) and scan.context_ok(M, "log_r1", {"events": events}, b)
-        # the geometry of the contact: impact parameter b = |d x w| / |w| at the start equals the aimed value
-        x0, v0, r = s.geometry["x0"], s.geometry["v0"], s.geometry["radii"]
-        d, w = x0[1]-x0[0], v0[1]-v0[0]
-        assert abs(abs(d[0]*w[1]-d[1]*w[0])/np.linalg.norm(w)-aim["b_over_R"]*(r[0]+r[1])) < 1e-9
-        assert collisions.SPEED[0] <= np.linalg.norm(v0[0]) <= collisions.SPEED[1]
-        assert collisions.SPEED[0] <= np.linalg.norm(v0[1]) <= collisions.SPEED[1] and v0[0]@v0[1] <= 1e-12
+        assert np.all(x0 >= r-1e-9) and np.all(x0 <= 256.-r+1e-9)
+        s = manual("two_disc", [x0], [v0], (r,))
+        rec = {}
+        y = M.initial(s)
+        for k in range(-1, int(math.floor(t))):
+            y = M.tick(y, np.zeros(2) if k < 0 else u[k], s, record=rec, tick_index=k)
+        k = int(math.floor(t))
+        xe, ve = collisions._fly(y[:2], y[2:4], collisions.G0*u[k], t-k, r)
+        walls += bool(rec.get("events"))
+        assert np.abs(xe-x).max() < 1e-8 and np.abs(ve-v).max() < 1e-9
+    assert walls >= 10                                            # many of these paths meet a wall on the way
+
+
+def test_first_collision_happens_at_the_aimed_time_whatever_the_coefficients():
+    scenes = {s: 0 for s in collisions.TRAIN_SCENES}
+    followers = 0
+    for tid in list(range(120))+list(range(1800, 1840))+list(range(2000, 2040)):
+        s, pre, ev, events = contact_state(tid)
+        g = s.geometry; aim = g["aims"][0]; scene = g["scene"]; r = g["radii"]
+        scenes[scene] += 1
+        a, b = reg(tid)
+        lo, hi = collisions.anchor_window(tid, scene)
+        scale = collisions.WALL_B_SCALE if scene == "wall_return" else 1.
+        assert lo <= aim["t_c"] < hi and 0. <= aim["b_over_R"] <= collisions.B_MAX*scale == aim["b_max"]
+        # the first disc-disc contact of the trajectory is the aimed pair at the drawn time
+        assert tuple(ev[2]) == (0, 1) and abs(ev[0]-aim["t_c"]) <= collisions.AIM_TOL and not ev[3]
+        assert g["aim_error"] <= collisions.AIM_TOL and g["attempts"] == 1+sum(g["rejected"].values())
+        # ... inside both registered contexts, with three raw frames strictly before and after it
+        for t0 in (a, b):
+            assert t0-K-2+collisions.CLEAR_FRAMES < ev[0] < t0+1-collisions.CLEAR_FRAMES
+            rr = {"events": events, "scene": s.meta["generator_scene_id"], "tid": tid}
+            assert scan.context_ok(M, "e", rr, t0) and scan.context_ok(M, "log_r1", rr, t0)
+        # the configuration just before the contact is the drawn one: touching, the aimed impact parameter, the speeds
+        x, v = M.unpack(pre, g["n"])[:2]
+        d, w = x[1]-x[0], v[1]-v[0]
+        assert abs(np.linalg.norm(d)-(r[0]+r[1])) < 1e-6
+        assert abs(abs(d[0]*w[1]-d[1]*w[0])/np.linalg.norm(w)-aim["b_over_R"]*(r[0]+r[1])) < 1e-5
+        if scene != "wall_return":
+            assert collisions.SPEED[0]-1e-6 <= np.linalg.norm(v[0]) <= collisions.SPEED[1]+1e-6
+            assert collisions.SPEED[0]-1e-6 <= np.linalg.norm(v[1]) <= collisions.SPEED[1]+1e-6 and v[0]@v[1] <= 1e-6
+            P = x[0]+d*r[0]/(r[0]+r[1])
+            assert np.all(P > 64.-14.) and np.all(P < 192.+14.) and np.allclose(x[0]+d*r[1]/(r[0]+r[1]), aim["P"], atol=1e-5)
+        # the start: inside the walls, 2 px clear of each other
+        x0 = g["x0"]
         assert np.all(x0 >= r[:, None]) and np.all(x0 <= 256.-r[:, None])
-        assert all(np.linalg.norm(x0[i]-x0[j]) > r[i]+r[j] for i in range(len(r)) for j in range(i))
-        # same contact time in the other coefficient modes (the aim uses no coefficient)
-        assert abs(first_collision(tid, "extrap")[1][0]-aim["t_c"]) < 1e-9
-    assert min(scenes.values()) >= 30
+        assert all(np.linalg.norm(x0[i]-x0[j]) >= r[i]+r[j]+2. for i in range(len(r)) for j in range(i))
+        # same start and same contact in the other coefficient modes (the aim uses no coefficient)
+        assert abs(contact_state(tid, "extrap")[2][0]-aim["t_c"]) <= collisions.AIM_TOL
+        # an action counterfactual from a registered start on keeps the contact (every start is after it)
+        u2 = acts(tid).copy(); u2[a:] = acts(tid+5)[a:]
+        rec = {}
+        M.trajectory(s, u2, record=rec)
+        assert next(e for e in rec["events"] if e[1] == "collision")[0] == ev[0]
+        if scene == "three_disc":
+            # disc 2: at the contact time it is on a straight relative course to the target's reference path (equal masses,
+            # e = 1: the normal components swap), touching it at the nominal time with the drawn impact parameter
+            followers += 1
+            f = g["aims"][1]; tg = f["pair"][0]; o = 1-tg
+            assert f["pair"] == (tg, 2) and a+1 <= f["t_c_nominal"] < a+PRED+1-collisions.CLEAR_FRAMES
+            nrm = (x[o]-x[tg])/np.linalg.norm(x[o]-x[tg])
+            v_ref = v[tg]+float((v[o]-v[tg])@nrm)*nrm
+            wf = v[2]-v_ref; df = x[2]-x[tg]+wf*(f["t_c_nominal"]-aim["t_c"])
+            R = r[tg]+r[2]
+            assert abs(np.linalg.norm(df)-R) < 1e-5 and df@wf < 0.
+            assert abs(abs(df[0]*wf[1]-df[1]*wf[0])/np.linalg.norm(wf)-f["b_over_R"]*R) < 1e-5
+            assert collisions.SPEED[0]-1e-6 <= np.linalg.norm(v[2]) <= collisions.SPEED[1]+1e-6
+    assert min(scenes.values()) >= 30 and followers >= 30
     for tid in range(20):                                           # held-out many_disc: both aimed pairs, 4 or 5 discs
-        s, ev, events = first_collision(tid, shape="many_disc")
+        s, pre, ev, events = contact_state(tid, shape="many_disc")
         aims = s.geometry["aims"]
         assert s.geometry["n"] in (4, 5) and [tuple(a["pair"]) for a in aims[:2]] == [(0, 1), (2, 3)]
-        assert ev is not None and abs(ev[0]-min(aims[0]["t_c"], aims[1]["t_c"])) < 1e-9
+        k = int(aims[1]["t_c"] < aims[0]["t_c"])
+        assert tuple(ev[2]) == aims[k]["pair"] and abs(ev[0]-aims[k]["t_c"]) <= collisions.AIM_TOL
+    # without the forward check a layout whose discs meet earlier would be accepted: the check is what guarantees the contact
+    assert M._first_contact_error(0, "two_disc", np.array([10., 10.]), np.array([[60., 128.], [200., 128.]]),
+                                  np.array([[5., 0.], [-5., 0.]]), acts(0), (0, 1), 30.) > 1.
+    assert M._first_contact_error(0, "two_disc", np.array([10., 10.]), np.array([[60., 60.], [200., 200.]]),
+                                  np.array([[0., 1.], [0., -1.]]), acts(0)*0, (0, 1), 6.) is None
+    # another pair first: discs 1 and 2 meet at t = -1 + 40/6 while the named pair (0, 1) never does → None, not a small error
+    three = (np.array([10., 10., 10.]), np.array([[60., 200.], [100., 128.], [160., 128.]]),
+             np.array([[0., 0.], [3., 0.], [-3., 0.]]), acts(0)*0)
+    assert M._first_contact_error(0, "three_disc", *three, (1, 2), -1+40/6) < 1e-9
+    assert M._first_contact_error(0, "three_disc", *three, (0, 1), -1+40/6) is None
 
 
 # ———————————————————— exact physics ————————————————————
@@ -442,13 +572,14 @@ def test_budget_conservation_and_reference_integrator_on_generated_trajectories(
 
 def test_events_are_recorded_and_applicability_follows_them():
     ad = adapter.LawExamAdapter(NAME)
+    assert ad.horizon == L
     for tid in (1800, 1801, 1802, 1803, 1804):
         tr = ad._truth(tid)
-        a, b = time_index.registered_starts(tid)
+        a = int(math.floor(M.setup(tid).geometry["aims"][0]["t_c"]))-3      # an 8-tick window around the aimed contact
         coll = [e for e in tr["events"] if e[1] == "collision"]
-        assert coll and all(len(e) == 4 for e in tr["events"])
+        assert coll and all(len(e) == 4 for e in tr["events"]) and a <= coll[0][0] < a+8
         assert sorted(e[0] for e in tr["events"]) == [e[0] for e in tr["events"]]
-        pred, ctx = ad.applicability_mask(adapter.Window(tid, a, 8)), ad.applicability_mask(adapter.Window(tid, b-8, 8))
+        pred, ctx = ad.applicability_mask(adapter.Window(tid, a, 8)), ad.applicability_mask(adapter.Window(tid, a-2, 8))
         assert pred["L3"] and pred["L5"] and ctx["L3"] and set(pred) == set(M.LAWS)
         lab = ad.event_labels(adapter.Window(tid, a, 8))
         assert lab["any"] and "collision" in lab["kinds"]
@@ -459,7 +590,8 @@ def test_events_are_recorded_and_applicability_follows_them():
         u = tr["u"][a:a+8]
         assert pred["L4"] == (not np.any(u) and not walls) and pred["L13"] == (bool(np.any(u)) and not walls)
         assert not pred["L1"] and pred["L11"] == (not walls)
-        assert ad.observability(adapter.Window(tid, a, 8))
+        for t0 in reg(tid):                                         # every registered window fits the 64-tick trajectory
+            assert ad.observability(adapter.Window(tid, t0, 8))
     # the frames show the orientation marker only in spin_friction; masses and e are never drawn
     spin_id = next(t for t in range(30) if M.setup(t).geometry["scene"] == "spin_friction")
     s = M.setup(spin_id)
@@ -510,37 +642,36 @@ def test_wall_return_closed_form_and_geometry():
         assert abs(co[0]-3.) < 1e-9
         return co[1] if len(co) > 1 else None
     assert tilted(.2) is not None and tilted(.2) != pytest.approx(3.+2*20./5., abs=.1) and tilted(.2) != tilted(.5)
-    assert [collisions.anchor_window(i, "wall_return") for i in range(5)] == [(1., 6.), (5., 10.), (9., 14.), (1., 6.), (5., 10.)]
     assert collisions.RETURN_LEAD == (2., 5.) and collisions.WALL_B_SCALE == 1/3 and collisions.TARGET_SPEED == 1.5
     seen = 0
     for tid in range(260):
-        s = M.setup(tid)
-        if s.geometry["scene"] != "wall_return":
+        if M.setup(tid).geometry["scene"] != "wall_return":
             continue
         seen += 1
+        s, pre, ev, events = contact_state(tid)
         g = s.geometry; aim = g["aims"][0]; r = g["radii"]
-        a, b = time_index.registered_starts(tid)
+        a, b = reg(tid)
         lo, hi = collisions.anchor_window(tid, "wall_return")
-        assert (lo, hi) == (a-K-2+3, a-2) and lo <= aim["t_c"] < hi          # context of a, three frames on each side
+        assert (lo, hi) == (a-7., a-2.) and lo <= aim["t_c"] < hi           # in both contexts, at most 7 ticks before a
         assert aim["b_max"] == pytest.approx(.3) and 0. <= aim["b_over_R"] <= .3
-        xc = g["x0"]+g["v0"]*(aim["t_c"]+1.)                                 # free paths up to the contact
+        xc, vc = M.unpack(pre, 2)[:2]                                         # the state just before the contact
         d = xc[1]-xc[0]
-        assert abs(np.linalg.norm(d)-(r[0]+r[1])) < 1e-9
+        assert abs(np.linalg.norm(d)-(r[0]+r[1])) < 1e-6
         side = aim["wall"]; axis = side//2
         to_wall = np.zeros(2); to_wall[axis] = -1. if side % 2 == 0 else 1.
-        assert d@to_wall/np.linalg.norm(d) >= math.cos(collisions.WALL_TILT)-1e-12   # struck disc between striker and wall
+        assert d@to_wall/np.linalg.norm(d) >= math.cos(collisions.WALL_TILT)-1e-9    # struck disc between striker and wall
         rim_gap = xc[1, axis]-r[1] if side % 2 == 0 else 256.-r[1]-xc[1, axis]
-        W = np.linalg.norm(g["v0"][1]-g["v0"][0])
-        assert abs(rim_gap-aim["gap"]) < 1e-9 and abs(aim["gap"]-.5*W*(aim["nominal_return_time"]-aim["t_c"])) < 1e-9
+        W = np.linalg.norm(vc[1]-vc[0])
+        assert abs(rim_gap-aim["gap"]) < 1e-6 and abs(aim["gap"]-.5*W*(aim["nominal_return_time"]-aim["t_c"])) < 1e-6
         assert 2.-1e-9 <= aim["nominal_return_time"]-a <= 5.+1e-9             # nominal (collinear reference case) only
-        assert collisions.SPEED[0] <= W <= collisions.SPEED[1] and np.linalg.norm(g["v0"][1]) <= 1.5
-        assert 64. <= xc[1, 1-axis] <= 192. and M.active_coords("wall_return", 2) == ["log_r1", "e"]
+        assert collisions.SPEED[0]-1e-6 <= W <= collisions.SPEED[1]+1e-6 and np.linalg.norm(vc[1]) <= 1.5+1e-6
+        assert 64.-1e-6 <= xc[1, 1-axis] <= 192.+1e-6 and M.active_coords("wall_return", 2) == ["log_r1", "e"]
         assert not g["omega0"].any() and math.isnan(M.coordinates(s)["mu_t"])
     assert seen >= 40
 
 
 def test_wall_return_second_collision_is_an_outcome_not_a_selection():
-    aimed = n = again = 0
+    n = again = 0
     light, heavy = [], []
     late_ctx = None
     for tid in range(700):
@@ -548,33 +679,33 @@ def test_wall_return_second_collision_is_an_outcome_not_a_selection():
         if s.geometry["scene"] != "wall_return":
             continue
         _, ev, events = first_collision(tid)
-        a, b = time_index.registered_starts(tid)
+        a, b = reg(tid)
         n += 1
-        ok = ev is not None and abs(ev[0]-s.geometry["aims"][0]["t_c"]) < 1e-9
-        aimed += ok
-        if not ok:
-            continue
+        assert abs(ev[0]-s.geometry["aims"][0]["t_c"]) <= collisions.AIM_TOL
         later = [x for x in events if x[1] == "collision" and not x[3]][1:]
-        hit = any(a < x[0] < a+K for x in later)
+        hit = any(a < x[0] < a+PRED for x in later)
         again += hit
         (light if s.params["m1"] < s.params["m0"] else heavy).append(hit)
-        r = {"events": events, "scene": s.meta["generator_scene_id"]}
+        r = {"events": events, "scene": s.meta["generator_scene_id"], "tid": tid}
         assert M.context_events(events, r["scene"]) == [ev]
-        assert scan.context_ok(M, "log_r1", r, a) and scan.context_ok(M, "e", r, a)
-        assert not scan.context_ok(M, "e", r, b)               # even when the second collision lies in the context of b
-        if late_ctx is None and any(b-K < x[0] < b for x in later):
+        for t0 in (a, b):
+            assert scan.context_ok(M, "log_r1", r, t0) and scan.context_ok(M, "e", r, t0)
+        # a context that holds only the later collisions does not count in wall_return (they are outcomes, not conditions)
+        t0 = L-1
+        if late_ctx is None and ev[0] < t0-K and any(t0-K+1 < x[0] < t0-2 for x in later):
             late_ctx = tid
-            assert scan.context_ok(M, "e", {"events": events, "scene": f"{NAME}/two_disc"}, b)   # other scenes count them
+            assert not scan.context_ok(M, "e", r, t0)
+            assert scan.context_ok(M, "e", {**r, "scene": f"{NAME}/two_disc"}, t0)       # other scenes count them
     assert late_ctx is not None and n >= 120
-    assert aimed/n >= .97                                      # the first contact happens as aimed unless a wall interferes
-    assert .25 <= again/aimed <= .6                            # the pair meets again inside the prediction of a
+    assert .35 <= again/n <= .65                               # the pair meets again inside the prediction of a
     assert np.mean(light) > np.mean(heavy)+.15                 # and whether it does depends on the mass ratio
     sims = [r for r in _sims(260)]
     wr = [r for r in sims if r["scene"].endswith("wall_return")]; two = [r for r in sims if r["scene"].endswith("two_disc")]
     i2 = scan.i2_events(NAME, wr)["registered"]
-    assert abs(i2["context_event_share"]-.5) < .02 and i2["context_and_prediction_event_share"] > .12
+    assert i2["context_event_share"] == 1. and i2["context_and_prediction_event_share"] > .15
+    assert i2["context_and_prediction_event_share"] == i2["prediction_event_share"] <= i2["context_and_prediction_T16_share"]
     use_wr, use_two = scan.param_use(NAME, wr, per=30), scan.param_use(NAME, two, per=30)
-    assert use_wr["log_r1"]["share_depending"] > .25 > use_two["log_r1"]["share_depending"]
+    assert use_wr["log_r1"]["share_depending"] > .15 and use_two["log_r1"]["share_depending"] < .1
     assert use_wr["log_r1"]["median_where_depending"] > scan.I1B_MEDIAN and use_wr["log_r1"]["line"] == scan.I1B_MEDIAN
     assert set(use_wr) == {"log_r1", "e"} and use_wr["e"]["T"] == 8
 
@@ -615,7 +746,7 @@ def test_violations_start_at_t_v_and_do_what_they_declare(op, dose):
             assert np.allclose(swapped[0], -swapped[1], atol=1e-12, rtol=0)        # conserved with the swapped masses
     # continuation from a tick after t_v reproduces the violated run bit for bit (V1's direction is keyed by the tick)
     k = t_v+3
-    assert np.array_equal(M.advance(b[k+1], u, s, k, 32-k), b[k+1:])
+    assert np.array_equal(M.advance(b[k+1], u, s, k, L-k), b[k+1:])
     for bad in (("V9", 1., 3), ("V1", 1., -1), ("V1", 1., 2.)):
         with pytest.raises(ValueError):
             M.with_violation(base, *bad)
@@ -656,6 +787,32 @@ def test_wall_recontact_under_tilt_is_found():
     s = manual("two_disc", [(9.9, 128.), (200., 60.)], [(.1, 0.), (0., 0.)], (10., 10.))
     with pytest.raises(RuntimeError, match="beyond a wall"):
         M.tick(M.initial(s), u, s, tick_index=0)
+    # generated trajectories: no disc is ever beyond a wall in continuous time. Between two knots (tick starts and events)
+    # every disc flies on a parabola; its extremum along each axis is checked too (suggested by the kinematics audit thread,
+    # which found the dropped root as 0.01 - 0.045 px of wall penetration in low-e extrap wall_return runs)
+    worst, low_e = 0., 0
+    for tid, mode in [(t, "extrap") for t in range(60)]+[(2217, "extrap"), (1299, "extrap"), (637, "extrap"), (5, "train")]:
+        s = M.setup(tid, mode); n = M.n_of(s); r = s.geometry["radii"]; uu = acts(tid)
+        low_e += s.params["loss"] > .8
+        rec = {"detail": True}
+        st = M.trajectory(s, uu, record=rec)
+        knots = [(float(k-1), st[k]) for k in range(len(st))]+[(e[0], e[4]) for e in rec.get("event_states", [])]
+        knots.sort(key=lambda kv: kv[0])
+        for (t0, y0), (t1, _) in zip(knots[:-1], knots[1:]):
+            x, v = M.unpack(y0, n)[:2]
+            worst = max(worst, float((r[:, None]-x).max()), float((x-(256.-r[:, None])).max()))
+            dt = t1-t0
+            if dt <= 0. or t0 < 0.:
+                continue
+            a = collisions.G0*uu[min(int(math.floor(t0+1e-12)), L-1)]
+            for k in range(2):
+                if a[k] != 0.:
+                    tau = -v[:, k]/a[k]
+                    inside = (tau > 0.) & (tau < dt)
+                    xe = x[:, k]+v[:, k]*tau+.5*a[k]*tau*tau
+                    if inside.any():
+                        worst = max(worst, float((r-xe)[inside].max()), float((xe-(256.-r))[inside].max()))
+    assert worst <= collisions.WALL_TOL and low_e >= 5
 
 
 def test_information_bound_marks_null_directions_unidentifiable():
@@ -677,18 +834,22 @@ def test_information_bound_marks_null_directions_unidentifiable():
         s = M.setup(tid)
         if s.geometry["scene"] == "spin_friction" and s.params["mu_t"] > .05:
             a = M.trajectory(s, acts(tid)); b = M.trajectory(M.setup(tid, params={"mu_t": s.params["mu_t"]*1.1}), acts(tid))
-            (stick if np.array_equal(a, b) else slide).append(tid)
+            lo, hi = reg(tid)                                # the frame of tick t sits at index t + 1
+            if np.array_equal(a[:hi+2], b[:hi+2]):
+                stick.append(tid)                            # nothing up to the later registered start moves with mu_t
+            elif not np.array_equal(a[:lo+2], b[:lo+2]):
+                slide.append(tid)                            # both registered contexts do
     assert len(stick) >= 2 and len(slide) >= 2
-    key = f"K={scan.K},f={scan.F_PX}"
+    key = f"K={K},f={scan.F_PX}"
     for ids, share in ((stick[:2], 1.), (slide[:2], 0.), (stick[:1]+slide[:1], .5)):
         sims = [scan.simulate((NAME, "train", t, None, None, None)) for t in ids]
-        out = scan.fisher_events(NAME, sims, readings=((scan.K, scan.F_PX),), min_n=1)
+        out = scan.fisher_events(NAME, sims, min_n=1)             # default reading: the registered context, both starts
         row = out[key][f"{NAME}/spin_friction"]["mu_t"]
         assert out["skipped_invalid_perturbation"] == {key: 0} and row["unidentifiable_share"] == share
         assert row["best_case_r2"] <= 1.-share+1e-12 and (share < 1. or row["best_case_r2"] == 0.)
         assert out[key][f"{NAME}/spin_friction"]["log_r1"]["unidentifiable_share"] == 0.       # the other coordinates keep theirs
     res = __import__("json").loads((ROOT/"reference/physlaw/unequal_collisions_scan.json").read_text())
-    row = res["I1a"]["fisher_with_unknown_state"][f"K={scan.K},f={scan.F_PX}"][f"{NAME}/spin_friction"]["mu_t"]
+    row = res["I1a"]["fisher_with_unknown_state"][key][f"{NAME}/spin_friction"]["mu_t"]
     assert row["unidentifiable_share"] > .1 and row["best_case_r2"] < 1.-row["unidentifiable_share"]
 
 
@@ -725,7 +886,7 @@ def test_a_world_has_one_coefficient_vector_whatever_the_scene():
 def test_i0_trajectory_checks_follow_the_id_block(monkeypatch):
     """P2: with --ids certification the I0 trajectory checks must use the certification block, and say which ids they used."""
     monkeypatch.setattr(scan, "analytic_collisions", lambda m: {"pass": True})
-    monkeypatch.setattr(scan, "collision_distributions", lambda m: {"pass": True})
+    monkeypatch.setattr(scan, "collision_distributions", lambda m, **kw: {"pass": True})
     for first in (0, 2000):
         out = scan.i0_collisions(NAME, 1, f"{NAME}/wall_return", n=3, first=first)
         ids = scan.scene_ids_for(NAME, f"{NAME}/wall_return", 3, first)
@@ -743,49 +904,84 @@ def _sims(n=60):
 def test_scanner_context_filter_and_i2_keep_the_spec_lines():
     sims = _sims()
     assert scan.coord_coef(M) == M.COORD_COEF and scan.coord_coef(core.model("forced_bodies"))["log_m0"] == "m0"
+    assert scan.K_of(NAME) == K == 32 and scan.K_of("forced_bodies") == 8 and scan.starts_of(NAME) == time_index.scan_starts(NAME)
+    assert all(len(r["u"]) == L and len(r["states"]) == L+2 for r in sims)
     for r in sims:
-        a, b = time_index.registered_starts(r["tid"])
+        a, b = reg(r["tid"])
         assert r["scene"] == M.setup(r["tid"]).meta["generator_scene_id"] and r["mechanism"] == r["scene"]
-        if r["scene"].endswith("wall_return"):               # the aimed contact is in the context of the earlier start
-            b = a
         first = min(e[0] for e in r["events"] if e[1] == "collision")
-        if abs(first-r["aims"][0]["t_c"]) > 1e-9:            # a wall got in the way first (about 1 % of wall_return)
-            continue
-        assert scan.context_ok(M, "e", r, b) and scan.context_ok(M, "log_r1", r, b)
-        assert scan.event_start(M, r) == b                    # the Fisher tables read the context that holds the contact
-        assert not scan.context_ok(M, "e", r, int(math.floor(first)))            # the collision is after this context
-        assert not scan.context_ok(M, "e", r, b, events=[e for e in r["events"] if e[1] == "wall"])
-        assert not scan.context_ok(M, "e", r, b, events=[(e[0], e[1], e[2], True) for e in r["events"]])   # degenerate
+        assert abs(first-r["aims"][0]["t_c"]) <= collisions.AIM_TOL
+        for t0 in (a, b):
+            assert scan.context_ok(M, "e", r, t0) and scan.context_ok(M, "log_r1", r, t0)
+            assert not scan.context_ok(M, "e", r, t0, events=[e for e in r["events"] if e[1] == "wall"])
+            assert not scan.context_ok(M, "e", r, t0, events=[(e[0], e[1], e[2], True) for e in r["events"]])   # degenerate
+            # I1b: the 8-tick matched rollout holds the collision with three raw frames on each side, inside the context
+            s0 = scan.rollout_start(M, "e", r, t0)
+            assert t0-K-1 <= s0 <= t0-scan.ROLLOUT and s0+1 <= first < s0+scan.ROLLOUT-2
+            assert scan.rollout_start(M, "e", r, t0, events=[]) is None
+        assert scan.event_start(M, r) == b                    # both contexts hold the contact: the later start comes first
+        assert not scan.context_ok(M, "e", r, int(math.floor(first)), k=8)       # the collision is after this window
+    # the id rotates the collision through the admissible positions of the rollout window
+    offs = {int(math.floor(r["aims"][0]["t_c"]))-scan.rollout_start(M, "e", r, reg(r["tid"])[1]) for r in sims}
+    assert offs == {1, 2, 3, 4, 5}
+    f = core.model("forced_bodies")                            # v1.0 systems: the rollout is the K = 8 context itself
+    assert scan.rollout_start(f, "mu", {"u": np.zeros((32, 2)), "tid": 0}, 16) == 8
+    assert scan.rollout_start(f, "log_m0", {"u": np.zeros((32, 2)), "tid": 0}, 16) is None
     # ln(m2 / m0) needs collisions that connect disc 0 and disc 2 inside the context
-    r = {"events": [(13.5, "collision", (0, 1), False)]}
-    assert scan.context_ok(M, "log_r1", r, 16) and not scan.context_ok(M, "log_r2", r, 16)
-    r = {"events": [(13.5, "collision", (0, 1), False), (14.5, "collision", (1, 2), False)]}
-    assert scan.context_ok(M, "log_r2", r, 16) and not scan.context_ok(M, "log_r2", r, 14) and not scan.context_ok(M, "log_r3", r, 16)
-    assert not scan.context_ok(M, "log_r1", {"events": [(8., "collision", (0, 1), False)]}, 16)       # strictly inside
+    r = {"events": [(13.5, "collision", (0, 1), False)], "tid": 0}
+    assert scan.context_ok(M, "log_r1", r, 16, k=8) and not scan.context_ok(M, "log_r2", r, 16, k=8)
+    r = {"events": [(13.5, "collision", (0, 1), False), (14.5, "collision", (1, 2), False)], "tid": 0}
+    assert scan.context_ok(M, "log_r2", r, 16, k=8) and not scan.context_ok(M, "log_r2", r, 14, k=8)
+    assert not scan.context_ok(M, "log_r3", r, 16, k=8) and scan.context_ok(M, "log_r2", r, 40)
+    assert [e[0] for e in scan.usable_events(M, "log_r2", r, 40)] == [14.5] and scan.usable_events(M, "log_r3", r, 40) == []
+    assert scan.rollout_start(M, "log_r2", r, 40) == 13 and scan.rollout_start(M, "e", r, 40) == 12
+    assert scan.rollout_start(M, "e", {**r, "tid": 4}, 40) == 8 and scan.rollout_start(M, "e", {**r, "tid": 4}, 20) == 8
+    assert not scan.context_ok(M, "log_r1", {"events": [(8., "collision", (0, 1), False)]}, 40)       # strictly inside
+    assert not scan.context_ok(M, "log_r1", {"events": [(8., "collision", (0, 1), False)]}, 16, k=8)
     # M1 / M2 keep their rule: a mass claim needs a non-zero action in the context
-    f = core.model("forced_bodies")
     assert not scan.context_ok(f, "log_m0", {"u": np.zeros((32, 2))}, 16) and scan.context_ok(f, "mu", {"u": np.zeros((32, 2))}, 16)
     out = scan.i2_events(NAME, sims)
-    reg = out["registered"]
-    assert abs(reg["context_event_share"]-.5) < .06 and abs(reg["prediction_event_share"]-.5) < .1
-    assert out["share_line"] == .7 and out["spread_line_pp"] == 10. and not out["share_met"] and out["pass"] is False
-    assert out["scope"] == "event-conditioned subset" and set(out["event_parameters"]) == set(M.EVENT_COORDS)
+    both = out["registered"]
+    assert both["context_event_share"] == both["context_plain_share"] == 1. and both["max_spread_pp"] == 0.
+    assert .05 < both["prediction_event_share"] < .4
+    assert both["context_and_prediction_event_share"] == both["prediction_event_share"]
+    assert out["all_starts"]["context_event_share"] < 1. and "three raw frames" not in out["context_rule"] and "3 raw frames" in out["context_rule"]
+    assert out["share_line"] == .7 and out["spread_line_pp"] == 10. and out["share_met"] and out["pass"] is True
+    assert out["scope"] == "all windows" and set(out["event_parameters"]) == set(M.EVENT_COORDS)
     assert scan.i2(NAME, sims)["share_met"] == out["share_met"]
-    # every trajectory has its aimed contact in exactly one of its two registered contexts, so the rate per coefficient fifth
-    # is 0.5 up to the one trajectory a fifth boundary may split. e has 30 % ties at 1: they are broken per trajectory
-    # (a per-window tie-break scatters the two windows and adds several points of sampling noise).
-    as_aimed = [r for r in _sims(260) if sum(scan.context_ok(M, "e", r, t) for t in time_index.registered_starts(r["tid"])) == 1]
-    assert len(as_aimed) >= .95*len(sims) and np.mean([r["coords"]["e"] == 1. for r in as_aimed]) > .2
-    q = scan.i2_events(NAME, as_aimed)["registered"]["rate_by_quintile"]["e"]
-    assert q["max_minus_min_pp"] <= 100*2/(2*len(as_aimed)//5)+1e-9
-    tied = [{**r, "coords": {**r["coords"], "e": 1.}} for r in as_aimed]               # the extreme case: every e tied
+    assert set(both["double_rate_by_quintile"]) >= {"log_r1", "e"}
+    # the qualified-collision rule: a collision in the last two frames of a context does not count
+    late = [{**r, "events": [(reg(r["tid"])[0]-1.5, "collision", (0, 1), False)]} for r in sims]
+    q = scan.i2_events(NAME, late)["registered"]
+    assert q["context_plain_share"] == 1. and q["context_event_share"] == .5       # qualified for the later start only
+    # double-event windows are split by "revealed": every disc of the prediction-window collisions has shown its mass ratio
+    # in the context (qualified collisions connected to disc 0). Three constructed trajectories with starts (32, 44):
+    def fake(events):
+        return {**sims[0], "tid": 0, "events": [(t, "collision", pair, False) for t, pair in events]}
+    cases = [fake([(20., (0, 1)), (35., (0, 1))]),                    # the pair meets again: revealed (earlier start)
+             fake([(20., (0, 1)), (35., (0, 2))]),                    # disc 2 first touched in the prediction: unrevealed
+             fake([(20., (0, 1)), (25., (1, 2)), (47., (0, 2))])]     # disc 2 connected through disc 1: revealed (later start)
+    d = scan.i2_events(NAME, cases)["registered"]["double_windows"]
+    assert d["T=8"]["earlier"] == {"n_windows": 3, "revealed_share": 1/3, "unrevealed_share": 1/3}
+    assert d["T=8"]["later"] == {"n_windows": 3, "revealed_share": 1/3, "unrevealed_share": 0.}
+    assert d["T=16"]["earlier"]["n_windows"] == 3 and d["T=16"]["later"]["n_windows"] == 3     # 44 + 16 <= 64
+    assert d["T=16"]["earlier"] == {"n_windows": 3, "revealed_share": 2/3, "unrevealed_share": 1/3}   # 47 < 32 + 16 as well
+    # quintile ties: e has 30 % ties at 1; they are broken per trajectory (a per-window tie-break scatters the two windows of
+    # a trajectory over the fifths and adds several points of sampling noise). Construction with a known rate: one collision
+    # per trajectory, inside the later registered context only -> 0.5 in every fifth, up to the one trajectory a boundary splits.
+    big = _sims(260)
+    half = [{**r, "events": [(reg(r["tid"])[0]+1.5, "collision", (0, 1), False)]} for r in big]
+    assert np.mean([r["coords"]["e"] == 1. for r in half]) > .2
+    q = scan.i2_events(NAME, half)["registered"]
+    assert q["context_event_share"] == .5 and q["rate_by_quintile"]["e"]["max_minus_min_pp"] <= 100*2/(2*len(half)//5)+1e-9
+    tied = [{**r, "coords": {**r["coords"], "e": 1.}} for r in half]               # the extreme case: every e tied
     q = scan.i2_events(NAME, tied)["registered"]["rate_by_quintile"]["e"]
     assert q["max_minus_min_pp"] <= 100*2/(2*len(tied)//5)+1e-9
 
 
 def test_collision_fit_reading_recovers_the_break_without_noise():
     # a noiseless two-segment track: the break time and both slopes are recovered
-    t = np.arange(K+1.)
+    t = np.arange(scan.ROLLOUT+1.)
     y = np.where(t < 4.3, 2.*t, 2.*4.3-1.5*(t-4.3))
     sse0, sse, ts, p, v_pre, v_post = scan._fit_break(y)                  # break between grid points: within half a grid step
     assert abs(ts-4.3) <= .0625+1e-12 and abs(v_pre-2.) < .05 and abs(v_post+1.5) < .05 and sse < .05 and sse0 > 10.
@@ -796,15 +992,22 @@ def test_collision_fit_reading_recovers_the_break_without_noise():
     assert scan._fit_break(y2)[2] == 4.25 and np.allclose(scan._fit_break(y2)[4], (2., -2.))
     sims = _sims(30)
     rng = np.random.default_rng(0)
+    found = 0
     for r in sims[:12]:
-        a, b = time_index.registered_starts(r["tid"])
-        b = a if r["scene"].endswith("wall_return") else b
-        f0 = scan.collision_features(M, r, b, 0., rng); f1 = scan.collision_features(M, r, b, 0., rng)
+        a, b = reg(r["tid"])
+        end = scan.rollout_start(M, "e", r, b)+scan.ROLLOUT              # the 8 ticks around the first collision of the context
+        f0 = scan.collision_features(M, r, end, 0., rng); f1 = scan.collision_features(M, r, end, 0., rng)
         assert np.array_equal(f0, f1) and np.isfinite(f0).all() and f0.ndim == 1
-        noisy = scan.collision_features(M, r, b, scan.F_PX, rng)
+        # the break found for disc 0 is the contact time (frame times count from the window's first raw frame, end - 9)
+        # (one break per disc: when a wall bounce of the same disc falls into the 8 ticks, the fit may take that one)
+        found += abs(f0[0]-(r["aims"][0]["t_c"]-(end-scan.ROLLOUT-1))) < .2
+        noisy = scan.collision_features(M, r, end, scan.F_PX, rng)
         assert noisy.shape == f0.shape and not np.array_equal(noisy, f0)
-    X, Y, fam, C = scan.build(M, sims, "obs", reading="collision_fit")[:4]
-    assert len(X) == len(fam) and len(X) > 0
+    assert found >= 8
+    X, Y, fam, C, names = scan.build(M, sims, "obs", reading="collision_fit")
+    assert len(X) == len(fam) == 2*len(sims) and C[:, names.index("e")].all() and C[:, names.index("log_r1")].all()
+    with pytest.raises(ValueError):
+        scan.build(M, sims, "obs", k=8, reading="collision_fit")
 
 
 def test_inelastic_collapse_is_regularised_and_flagged():
@@ -837,7 +1040,7 @@ def test_inelastic_collapse_is_regularised_and_flagged():
     st = run(s, 520, record=rec)
     assert [e[3] for e in rec["events"] if e[1] == "collision"] == [True] and st[-1, 9] == 0.
     # generated ids that used to pile up (combo / extrap / many_disc) run, with the budget closed, in both integrators
-    for tid, mode, shape in ((459, "combo", None), (1077, "extrap", None), (1238, "train", "many_disc"), (460, "combo", "many_disc")):
+    for tid, mode, shape in ((2217, "extrap", None), (1299, "extrap", None), (828, "extrap", "many_disc"), (1421, "combo", "many_disc")):
         s = M.setup(tid, mode, shape); n = M.n_of(s)
         rec = {}
         st = M.trajectory(s, acts(tid), record=rec)
@@ -847,8 +1050,10 @@ def test_inelastic_collapse_is_regularised_and_flagged():
         x = M.readout_target(st, s); r = s.geometry["radii"]
         assert all(np.linalg.norm(x[:, i]-x[:, j], axis=-1).min() > r[i]+r[j]-1e-6 for i in range(n) for j in range(i))
     # a tick is a function of the state at its start: continuation through a regularised cluster is bit-identical
-    s = M.setup(459, "combo"); u = acts(459); st = M.trajectory(s, u)
-    assert np.array_equal(M.advance(st[28], u, s, 27, 5), st[28:])
+    s = M.setup(2217, "extrap"); u = acts(2217); rec = {}
+    st = M.trajectory(s, u, record=rec)
+    k = int(math.floor(next(e[0] for e in rec["events"] if e[3])))            # the tick of the first regularised contact
+    assert np.array_equal(M.advance(st[k+1], u, s, k, L-k), st[k+1:]) and np.array_equal(M.advance(st[k+2], u, s, k+1, L-k-1), st[k+2:])
 
 
 def test_reference_scan_files_are_consistent_with_the_code():
@@ -857,18 +1062,27 @@ def test_reference_scan_files_are_consistent_with_the_code():
     import json
     res = json.loads((ROOT/"reference/physlaw/unequal_collisions_scan.json").read_text())
     cert = json.loads((ROOT/"reference/physlaw/unequal_collisions_certification.json").read_text())
-    assert res["n_train"] == 1600 and res["ids"] == "train" and cert["certification_version"] == core.CERTIFICATION_VERSION
+    # provisional scan of spec v1.2 (400 training ids): the formal 1600-id scan waits for the decision on the action schedule
+    assert res["n_train"] == 400 and res["ids"] == "train" and cert["certification_version"] == core.CERTIFICATION_VERSION
+    assert res["spec"] == "v1.2" and res["protocol"] == {"horizon": L, "K": K, "starts": list(time_index.scan_starts(NAME)),
+                                                         "matched_rollout_ticks": scan.ROLLOUT}
     assert scan.jsonable(scan.certification_records(NAME, res)) == cert["records"]
     scene_recs = [r for r in cert["records"] if "generator_scene_id" in r]
     assert {r["generator_scene_id"] for r in scene_recs} == {f"{NAME}/{s}" for s in collisions.TRAIN_SCENES} == set(res["by_scene"])
     assert scan.jsonable(scan.scene_records(NAME, res)) == scene_recs
     assert all(r["certification_level"] < 4 for r in cert["records"])            # I1a-vis / I8 are P7's: nothing is admitted yet
     for scene, blk in res["by_scene"].items():
-        assert blk["I0"]["pass"] is True and blk["I2"]["share_met"] is False and blk["I2"]["pass"] is False
+        assert blk["I0"]["pass"] is True and blk["I2"]["share_met"] is True and blk["I2"]["pass"] is True
+        assert blk["I2"]["registered"]["context_event_share"] == 1. and blk["I2"]["registered"]["max_spread_pp"] == 0.
         for c, v in blk["I1a-obs"].items():
             assert v["status"] in ("pass", "boundary", "fail", "pending", "not_applicable")
             if v["status"] == "pass":
                 assert v["r2"] >= scan.I1A_LINE and v["n"] >= 50
-    assert res["I0"]["pass"] is True and res["I2"]["pass"] is False
+    assert res["I0"]["pass"] is True and res["I2"]["pass"] is True
+    cr = res["I1a"]["I1a_CR"]["by_scene"]["all"]                                 # design check of spec v1.2 on the registered context
+    assert cr["log_r1"]["tier"] == cr["e"]["tier"] == "generate" and cr["mu_t"]["tier"] == "measure first"
+    assert "interim" in res["I1a"]["reading_note"] and res["identifiable"]["pass"] is False      # nothing claimed from the interim reading
+    body = lambda text: text.split("\n", 1)[1]                                   # the title line carries the date of the run
+    assert body(scan.md_report(NAME, res)) == body((ROOT/"reference/physlaw/unequal_collisions_scan.md").read_text())
     ad = adapter.LawExamAdapter(NAME)
     assert {c["coordinate"] for c in ad.param_table()} == set(M.COORDS) and not any(c["admitted"] for c in ad.param_table())

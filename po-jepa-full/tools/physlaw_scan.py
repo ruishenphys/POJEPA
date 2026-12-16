@@ -42,8 +42,9 @@ import numpy as np  # noqa: E402
 from po_jepa.physlaw import certify, core, leakage, mechanics, time_index  # noqa: E402
 
 F_PX = 2.3                  # provisional perception floor (pixels) until P7 measures f_{j,q,T}
-K = time_index.K_CONTEXT
+K = time_index.K_CONTEXT              # v1.0 protocol (M1, M2). Per system: K_of(), starts_of(), core.horizon()
 STARTS = time_index.SCAN_STARTS
+ROLLOUT = 8                           # ticks of the matched rollouts (I1b, I4): 8 under every protocol (spec v1.2)
 I1A_LINE = .6
 I1B_MEDIAN = 2.2*F_PX
 I4_MEDIAN = 3*F_PX
@@ -56,24 +57,58 @@ def coord_coef(m):
     return getattr(m, "COORD_COEF", COORD_COEF)
 
 
-def context_ok(m, coord, r, t0, k=K, events=None):
-    """May the context [t0 - k, t0] of trajectory r be used for this coordinate? Mass claims of M1/M2 need a non-zero action
-    in the context (system cards). M3's coordinates are event parameters (spec §3.2 I2): only contexts with a non-degenerate
-    disc-disc collision strictly inside, and for ln(m_j / m_0) one whose collisions connect disc 0 and disc j."""
+def K_of(system):
+    """Registered context length of a system in transitions (spec v1.2: per entry; time_index.PROTOCOLS)."""
+    return time_index.context_length(system)
+
+
+def starts_of(system):
+    return time_index.scan_starts(system)
+
+
+def tindex(m, k=None):
+    return time_index.TimeIndex(m.encoding, horizon=core.horizon(m.name), K=K_of(m.name) if k is None else k)
+
+
+def clear_frames(m, k):
+    """Raw frames a collision needs strictly before and after it inside a registered context of the v1.2 protocol to count
+    ('qualified collision', spec v1.2 I2; the system's CLEAR_FRAMES). None for the K = 8 contexts of v1.0 and for any other
+    window length: there a collision counts when it lies strictly inside."""
+    if k != K_of(m.name) or k == ROLLOUT:
+        return None
+    return getattr(sys.modules[type(m).__module__], "CLEAR_FRAMES", None)
+
+
+def usable_events(m, coord, r, t0, k=None, events=None):
+    """The collisions of the context (t0 - k, t0) that carry the event coordinate `coord` (M3; spec §3.2 I2), in time order:
+    non-degenerate disc-disc collisions strictly inside (v1.2 registered contexts: qualified ones, clear_frames), and for
+    ln(m_j / m_0) only if the context's collisions connect disc 0 and disc j (then: those of disc j). → [] when the context
+    may not be used for the coordinate."""
+    k = K_of(m.name) if k is None else k
+    ev = r["events"] if events is None else events
+    clear = clear_frames(m, k)
+    lo, hi = (t0-k, t0) if clear is None else (t0-k-2+clear, t0+1-clear)
+    inside = [e for e in m.context_events(ev, r.get("scene", "")) if lo < e[0] < hi]
+    if not inside or not coord.startswith("log_r"):
+        return inside
+    j = int(coord[-1]); seen = {0}; grew = True
+    while grew:
+        grew = False
+        for e in inside:
+            a, b = e[2]
+            if (a in seen) != (b in seen):
+                seen |= {a, b}; grew = True
+    return [e for e in inside if j in e[2]] if j in seen else []
+
+
+def context_ok(m, coord, r, t0, k=None, events=None):
+    """May the context [t0 - k, t0] of trajectory r be used for this coordinate (k = the system's registered context length
+    unless given)? Mass claims of M1/M2 need a non-zero action in the context (system cards). M3's coordinates are event
+    parameters (spec §3.2 I2): only contexts with a non-degenerate disc-disc collision strictly inside, and for ln(m_j / m_0)
+    one whose collisions connect disc 0 and disc j."""
+    k = K_of(m.name) if k is None else k
     if coord in getattr(m, "EVENT_COORDS", ()):
-        ev = r["events"] if events is None else events
-        pairs = [tuple(e[2]) for e in m.context_events(ev, r.get("scene", "")) if t0-k < e[0] < t0]
-        if not pairs:
-            return False
-        if not coord.startswith("log_r"):
-            return True
-        j = int(coord[-1]); seen = {0}; grew = True
-        while grew:
-            grew = False
-            for a, b in pairs:
-                if (a in seen) != (b in seen):
-                    seen |= {a, b}; grew = True
-        return j in seen
+        return bool(usable_events(m, coord, r, t0, k, events))
     if coord.startswith("log_m"):
         return bool(np.any(r["u"][t0-k:t0]))
     return True
@@ -83,7 +118,8 @@ GATES = ("I0", "I1a", "I1b", "I2", "I3", "I4", "I6", "I7")
 # ———————————————————— simulation helpers ————————————————————
 
 def actions(system, tid):
-    return core.expand(*core.commanded(system, tid, 32), 32)
+    H = core.horizon(system)
+    return core.expand(*core.commanded(system, tid, H), H)
 
 
 def simulate(job):
@@ -214,7 +250,7 @@ def i0_collisions(system, workers, scene=None, n=48, first=0):
             dE.append(abs(float(m.energy(post[None], st)[0]-m.energy(pre[None], st)[0]+(post[4*nb+1]-pre[4*nb+1])))/sc)
         # elastic frictionless twin, no action: energy constant through walls and collisions
         se = m.setup(tid, params={"loss": 0., "mu_t": 0.})
-        Ee = m.energy(m.trajectory(se, np.zeros((32, 2))), se)
+        Ee = m.energy(m.trajectory(se, np.zeros((core.horizon(system), 2))), se)
         elastic.append(float(np.abs(Ee-Ee[0]).max()/m.energy_scale(m.initial(se), se)))
     out["budget"] = {"max_residual": max(bud), "line": certify.BUDGET_CLOSURE, "pass": max(bud) <= certify.BUDGET_CLOSURE}
     out["conservation"] = {"collisions": len(dp), "momentum_change_max": max(dp, default=0.),
@@ -223,7 +259,7 @@ def i0_collisions(system, workers, scene=None, n=48, first=0):
                            "pass": max(dp+dL+dE+elastic, default=0.) <= certify.CONSERVATION_DRIFT,
                            "note": "per collision: |dP| / sqrt(2 E_scale M), |dL| / (that * 128 px) with L = orbital + spin; "
                                    "|dE + dD| / E_scale; energy drift on the elastic frictionless twin with u = 0"}
-    out["distributions"] = collision_distributions(m)
+    out["distributions"] = collision_distributions(m, workers=workers)
     out["pass"] = all(v.get("pass", True) for v in out.values() if isinstance(v, dict))
     return out
 
@@ -285,7 +321,7 @@ def analytic_collisions(m):
                    x0=np.array([[100.+2*tid, 150.-2*tid]]), v0=np.array([[.6-.05*tid, -.4+.03*tid]]))
         one = core.Setup(st.system, st.trajectory_id, st.params, st.meta, geo, core.appearance(m.name, tid, 1))
         # (3) flight under the trajectory's piecewise-constant tilt, kept away from the walls: x += v + a / 2, v += a per tick
-        u = actions(m.name, tid)
+        u = actions(m.name, tid)[:32]           # 32 ticks whatever the system's horizon (longer flights reach a wall)
         rec = {}
         x = m.readout_target(m.trajectory(one, u, record=rec), one)[:, 0]
         if not rec.get("events"):
@@ -311,20 +347,46 @@ def analytic_collisions(m):
     return res
 
 
-def collision_distributions(m, n=100_000):
-    """Samplers vs their declared laws (KS + DKW, n = 1e5 geometry draws, no simulation): radius of disc 0 ~ U[10, 14]; impact
-    parameter b / R ~ U[0, b_max] (0.9; 0.3 in wall_return), tested as b / b_max; the anchored contact time ~ U inside its window (as a fraction of the window)."""
+def _geometry_sample(job):
+    name, lo_id, hi_id = job
     from po_jepa.physlaw import collisions as col
-    rad, b, frac = [], [], []
-    for t in range(n):
+    m = core.model(name)
+    rows = []
+    for t in range(lo_id, hi_id):
         g = m.geometry(t, None)
-        lo, hi = col.anchor_window(t, g["scene"])          # wall_return has its own window
-        rad.append(g["radii"][0]); b.append(g["aims"][0]["b_over_R"]/g["aims"][0]["b_max"]); frac.append((g["aims"][0]["t_c"]-lo)/(hi-lo))
-    res = {"radius_uniform": certify.distribution_equivalence(np.array(rad), lambda x: np.clip((x-col.RADII[0])/(col.RADII[1]-col.RADII[0]), 0., 1.)),
-           "impact_parameter_uniform": certify.distribution_equivalence(np.array(b), lambda x: np.clip(x, 0., 1.)),
-           "contact_time_uniform_in_window": certify.distribution_equivalence(np.array(frac), lambda x: np.clip(x, 0., 1.))}
-    res["pass"] = all(v["pass"] for v in res.values())
-    return res
+        lo, hi = col.anchor_window(t, g["scene"])          # wall_return and three_disc have their own window
+        rows.append((g["radii"][0], g["aims"][0]["b_over_R"]/g["aims"][0]["b_max"], (g["aims"][0]["t_c"]-lo)/(hi-lo),
+                     g["attempts"]))
+    return rows
+
+
+_DISTRIBUTIONS = {}
+
+
+def collision_distributions(m, n=100_000, workers=4):
+    """Samplers vs their declared laws (KS + DKW, n = 1e5 geometry draws of ids 0 .. n - 1): radius of disc 0 ~ U[10, 14];
+    impact parameter b / R ~ U[0, b_max] (0.9; 0.3 in wall_return), tested as b / b_max; the anchored contact time ~ U inside
+    its window (as a fraction of the window). The three are drawn once per id and never redrawn by the rejection of the
+    aiming, so the accepted layouts must show them undistorted; the number of layouts drawn per id is reported.
+    Computed once per process and system (the by-scene I0 blocks repeat the same system-level numbers)."""
+    from po_jepa.physlaw import collisions as col
+    if (m.name, n) not in _DISTRIBUTIONS:
+        step = 500
+        jobs = [(m.name, a, min(a+step, n)) for a in range(0, n, step)]
+        if workers <= 1:
+            parts = [_geometry_sample(j) for j in jobs]
+        else:
+            with get_context("fork").Pool(workers) as pool:
+                parts = pool.map(_geometry_sample, jobs)
+        rad, b, frac, attempts = (np.array(x) for x in zip(*[row for part in parts for row in part]))
+        res = {"radius_uniform": certify.distribution_equivalence(rad, lambda x: np.clip((x-col.RADII[0])/(col.RADII[1]-col.RADII[0]), 0., 1.)),
+               "impact_parameter_uniform": certify.distribution_equivalence(b, lambda x: np.clip(x, 0., 1.)),
+               "contact_time_uniform_in_window": certify.distribution_equivalence(frac, lambda x: np.clip(x, 0., 1.)),
+               "layouts_drawn_per_id": {"mean": float(attempts.mean()), "p99": float(np.percentile(attempts, 99)),
+                                        "max": int(attempts.max()), "share_first_try": float(np.mean(attempts == 1))}}
+        res["pass"] = all(v["pass"] for v in res.values() if "pass" in v)
+        _DISTRIBUTIONS[(m.name, n)] = res
+    return _DISTRIBUTIONS[(m.name, n)]
 
 
 def i0(system, workers, n_conv=24, first=0):
@@ -455,7 +517,7 @@ def conservation_check(system, workers, n=24, first=0):
     for tid in range(first, first+n):
         s = m.setup(tid, params=override)
         rec = {}
-        st = m.trajectory(s, np.zeros((32, 2)), record=rec)
+        st = m.trajectory(s, np.zeros((core.horizon(system), 2)), record=rec)
         E = m.energy(st, s); sc = m.energy_scale(st[0], s)
         drifts.append(float(np.abs(E-E[0]).max()/sc))
         if not rec.get("events"):
@@ -563,7 +625,7 @@ def i4(system, sims, n=120, T=8):
         r = by_id[tid]
         s = m.setup(tid)
         donor = actions(system, (tid+5) % 1600)
-        for t0 in STARTS:
+        for t0 in starts_of(system):
             u2 = r["u"].copy(); u2[t0:t0+T] = donor[t0:t0+T]
             a = r["pos"][frame(m, t0):frame(m, t0)+T+1]
             b = rollout(system, s, r["states"][frame(m, t0)], u2, t0, T)
@@ -574,6 +636,30 @@ def i4(system, sims, n=120, T=8):
 
 # ———————————————————— I1b ————————————————————
 
+def rollout_start(m, coord, r, t0, events=None):
+    """Start tick of the 8-tick matched rollout of I1b for the context ending at t0, or None if the context may not be used
+    for the coordinate (context_ok). K = 8 (v1.0): the context itself, t0 - 8. Longer contexts (spec v1.2: the matched rollout
+    stays 8 ticks): an event coordinate uses 8 ticks that contain its first usable collision of the context, at time t_e,
+    placed like a collision aimed at a prediction window (collisions.geometry: start + 1 <= t_e < start + 6, so the rollout
+    shows the collision and at least three frames after it): start = floor(t_e) - 1 - id mod 5, i.e. the collision 1 to 6
+    ticks after the start, evenly over the ids, the same placement the K = 8 contexts of v1.0 had (anchor window of 243b572:
+    1 to 6 ticks after t0 - 8). The start is then moved into [t0 - K - 1, t0 - 8] (the context's raw frames; I1b is a
+    statement about the dynamics, so the first raw frame may start the rollout). Any other coordinate uses the last 8 ticks
+    of the context. The gap by collision position is reported next to the gate (i1b: by_event_offset)."""
+    k = K_of(m.name)
+    if not context_ok(m, coord, r, t0, k, events):
+        return None
+    if k == ROLLOUT:
+        return t0-k
+    if coord in getattr(m, "EVENT_COORDS", ()):
+        t_e = usable_events(m, coord, r, t0, k, events)[0][0]
+        return int(min(max(math.floor(t_e)-1-r["tid"] % 5, t0-k-1), t0-ROLLOUT))
+    return t0-ROLLOUT
+
+
+I1B_PER_EVENT = 400     # trajectories per coordinate for event systems with a long context (P1's 16 give ~50 windows: +-1 px)
+
+
 def i1b(system, sims, per=16):
     m = core.model(system)
     out = {}
@@ -581,31 +667,43 @@ def i1b(system, sims, per=16):
         if coord not in m.COORDS:
             continue
         c = m.COEFS[coef]
-        pool = [r for r in sims if np.isfinite(r["coords"][coord])][:per]
+        event_long = coord in getattr(m, "EVENT_COORDS", ()) and K_of(system) != ROLLOUT
+        pool = [r for r in sims if np.isfinite(r["coords"][coord])][:max(per, I1B_PER_EVENT) if event_long else per]
         if not pool:
             continue
         res = {}
         for label, (qa, qb) in (("ends", (0., 1.)), ("adjacent_fifth", (.4, .6))):
             A, B = c.value(qa), c.value(qb)
-            gaps = []
+            gaps, offsets = [], []
             for r in pool:
                 for va, vb in ((A, B), (B, A)):
                     sa = m.setup(r["tid"], params={coef: va}); sb = m.setup(r["tid"], params={coef: vb})
                     rec = {}
                     st = m.trajectory(sa, r["u"], record=rec)
-                    for t0 in STARTS:
-                        if not context_ok(m, coord, r, t0, events=rec.get("events", [])):
+                    seen = set()
+                    for t0 in starts_of(system):
+                        s0 = rollout_start(m, coord, r, t0, rec.get("events", []))
+                        if s0 is None or s0 in seen:
                             continue              # mass (M1/M2): non-zero action; event parameters (M3): a collision
-                        f0 = frame(m, t0-K)
-                        a = m.readout_target(st[f0:f0+K+1], sa)
-                        b = rollout(system, sb, st[f0], r["u"], t0-K, K)
+                        seen.add(s0)              # (two starts of one id can share the event window: counted once)
+                        f0 = frame(m, s0)
+                        a = m.readout_target(st[f0:f0+ROLLOUT+1], sa)
+                        b = rollout(system, sb, st[f0], r["u"], s0, ROLLOUT)
                         gaps.append(gap(a, b))
+                        if event_long:      # ticks from the rollout start to the collision (in A's world)
+                            t_e = usable_events(m, coord, r, t0, events=rec.get("events", []))[0][0]
+                            offsets.append(int(math.floor(t_e-s0)))
             if not gaps:
                 res[label] = {"median": None, "share_below_f": None, "n": 0, "pass": False}
                 continue
             res[label] = summary(gaps, I1B_MEDIAN) if label == "ends" else {
                 "median": float(np.median(gaps)), "share_below_f": float(np.mean(np.asarray(gaps) < F_PX))}
             res[label]["values"] = [A, B]
+            if event_long and label == "ends":
+                g, o = np.asarray(gaps), np.asarray(offsets)
+                res["by_event_offset"] = {str(k): {"n": int((o == k).sum()), "median": float(np.median(g[o == k])),
+                                                   "share_below_f": float(np.mean(g[o == k] < F_PX))}
+                                          for k in sorted(set(offsets))}
         res["pass"] = res["ends"]["pass"]
         out[coord] = res
     return out
@@ -631,7 +729,7 @@ def param_use(system, sims, per=60, T=8):
                 sa = m.setup(r["tid"], params={coef: va}); sb = m.setup(r["tid"], params={coef: vb})
                 rec = {}
                 st = m.trajectory(sa, r["u"], record=rec)
-                for t0 in time_index.registered_starts(r["tid"]):
+                for t0 in time_index.registered_starts(r["tid"], system):
                     if not context_ok(m, coord, r, t0, events=rec.get("events", [])):
                         continue
                     f0 = frame(m, t0)
@@ -653,11 +751,11 @@ def _pad(x, nmax):
     return out
 
 
-def window_features(m, r, t0, level, k=K, rng=None):
+def window_features(m, r, t0, level, k=None, rng=None):
     """M1/M2: positions (+ velocities at the full level), actions, body-count one-hot (unchanged from P1). M3 (DSET2): the
     observable slots are disc positions plus, in spin_friction, the marker ends; the visible radii and a scene one-hot are
     static inputs; the full level adds orientation (cos, sin) and spin."""
-    ti = time_index.TimeIndex(m.encoding, K=k)
+    ti = tindex(m, k)
     n = r["n"]; nmax = m.NMAX
     acts = r["u"][list(ti.context_actions(t0))].ravel()
     if "obs" in r:
@@ -696,7 +794,7 @@ def window_features(m, r, t0, level, k=K, rng=None):
 # of both velocity changes, the approach and separation speeds; in spin_friction also the marker angles' rate before / after.
 # The same gradient-boosted trees / MLP of spec §3.2 then regress the coordinate on these features (by-family 5-fold).
 # Inputs are only observable quantities with f-level noise, the actions given to the model, the visible radii and the scene.
-FIT_GRID = np.arange(1., K+.01, .125)
+FIT_GRID = np.arange(1., ROLLOUT+.01, .125)
 
 
 def _fit_break(y):
@@ -716,9 +814,10 @@ def _fit_break(y):
 
 
 def collision_features(m, r, t0, noise, rng):
-    """Features of the K = 8 context ending at t0 for M3 (see the block comment above). noise = observation noise in px
-    (F_PX at the observable level, 0 at the full level)."""
-    ti = time_index.TimeIndex(m.encoding)
+    """Features of the 8-tick window ending at t0 for M3 (see the block comment above): the K = 8 context of the v1.0
+    protocol, or the 8 ticks around the first collision inside a longer registered context (build). noise = observation
+    noise in px (F_PX at the observable level, 0 at the full level)."""
+    ti = tindex(m, ROLLOUT)
     n = r["n"]; nmax = m.NMAX
     frames = ti.context_raw_frames(t0)
     ti.assert_context_frames(t0, frames)
@@ -766,25 +865,37 @@ def collision_features(m, r, t0, noise, rng):
     return np.concatenate((F, np.eye(len(scenes))[scenes.index(r["scene"].split("/")[1])]))
 
 
-def build(m, sims, level, k=K, windows=2, seed=0, reading="raw"):
+def build(m, sims, level, k=None, windows=2, seed=0, reading="raw"):
     """→ X, Y, G (family), C [rows, coords] (context admissible for the coordinate, context_ok), names. The two windows of a
-    trajectory are its registered starts when k = K (time_index.registered_starts). reading: "raw" (P1: positions and their
-    differences) or "collision_fit" (M3, collision_features)."""
+    trajectory are its registered starts when k is the system's registered context length (time_index.registered_starts).
+    reading: "raw" (P1: positions and their differences) or "collision_fit" (M3, collision_features). With a registered
+    context longer than 8 ticks the collision-fit reading looks at the 8 ticks around the context's first collision
+    (rollout_start with the coordinate e: any collision), a sub-window of the context; a coordinate is then admissible only
+    if that sub-window alone is admissible for it (ln(m_2 / m_0) needs disc 2's collision inside those 8 ticks)."""
     rng = np.random.Generator(np.random.PCG64(seed))
     X, Y, G, C = [], [], [], []
     names = list(m.COORDS)
-    starts = [t for t in STARTS if t >= k]
+    kreg = K_of(m.name)
+    k = kreg if k is None else k
+    starts = [t for t in starts_of(m.name) if t >= k]
     for r in sims:
         for w in range(windows):
             t0 = starts[(r["tid"]+2*w) % len(starts)]
             if reading == "collision_fit":
-                if k != K:
-                    raise ValueError("the collision-fit reading is defined for the K = 8 context")
-                X.append(collision_features(m, r, t0, F_PX if level == "obs" else 0., rng))
+                if k != kreg:
+                    raise ValueError("the collision-fit reading is defined for the registered context")
+                if kreg == ROLLOUT:
+                    end, ok = t0, [context_ok(m, c, r, t0, k) for c in names]
+                else:
+                    s0 = rollout_start(m, "e", r, t0)
+                    end = t0 if s0 is None else s0+ROLLOUT
+                    ok = [s0 is not None and context_ok(m, c, r, end, ROLLOUT) for c in names]
+                X.append(collision_features(m, r, end, F_PX if level == "obs" else 0., rng))
             else:
                 X.append(window_features(m, r, t0, level, k, rng))
+                ok = [context_ok(m, c, r, t0, k) for c in names]
             Y.append([r["coords"][c] for c in names]); G.append(r["tid"])
-            C.append([context_ok(m, c, r, t0, k) for c in names])
+            C.append(ok)
     return np.array(X), np.array(Y, dtype=np.float64), np.array(G), np.array(C, dtype=bool), names
 
 
@@ -924,11 +1035,11 @@ def shrink_r2(sd, prior, N=1):
     return float(1.-loss.mean())
 
 
-def event_start(m, r, k=K):
+def event_start(m, r, k=None):
     """Event systems: the registered start whose context holds a usable collision, the later one first (two_disc, three_disc,
     spin_friction anchor the contact in the later start's context, wall_return in the earlier one's). → the later start if
     neither context holds one."""
-    starts = sorted(time_index.registered_starts(r["tid"]), reverse=True)
+    starts = sorted(time_index.registered_starts(r["tid"], m.name), reverse=True)
     for t0 in starts:
         if any(np.isfinite(r["coords"][c]) and context_ok(m, c, r, t0, k) for c in m.EVENT_COORDS):
             return t0
@@ -942,12 +1053,12 @@ def fisher(system, sims, n=20, h=1e-4):
     names = list(m.COORDS)
     conds, crb = [], {c: [] for c in names}
     prior_sd = {c: np.nanstd([r["coords"][c] for r in sims]) for c in names}
-    ti = time_index.TimeIndex(m.encoding)
+    ti = tindex(m)
     event_system = bool(getattr(m, "EVENT_COORDS", ()))
     for r in sims[:n]:
         live = [c for c in names if np.isfinite(r["coords"][c])]
         # event systems (M3): the registered window whose context holds the anchored collision
-        t0 = event_start(m, r) if event_system else STARTS[r["tid"] % len(STARTS)]
+        t0 = event_start(m, r) if event_system else starts_of(system)[r["tid"] % len(starts_of(system))]
         if event_system:
             live = [c for c in live if context_ok(m, c, r, t0)]
         if not live:
@@ -982,62 +1093,80 @@ def fisher(system, sims, n=20, h=1e-4):
             "crb_over_prior_sd_median": {c: float(np.median(v)) if v else None for c, v in crb.items()}, "n": n}
 
 
-def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), (8, 1.)), min_n=30):
+def fisher_events(system, sims, n=400, h=1e-5, readings=None, min_n=30):
     """M3 (DSET2): Cramér–Rao bound of each coordinate from one event context, with the full state at the first raw frame
-    as an unknown nuisance (positions, velocities, and in spin_friction angles and spins), observation noise f per coordinate
-    of the observable state. Unlike fisher() it does not assume the window's initial state is known. Reported per scene:
-    the median bound, and the R² an efficient estimator shrunk to the prior would reach, 1 - E[s² / (s² + p²)] (p = prior sd):
-    an upper reference for I1a-obs. `readings` = (context transitions K, noise px): K = 8 at f is the protocol; K = 16 and
-    f = 1 px are alternatives that would change the reading protocol (reported for the decision, not used by any gate).
-    Pooling N contexts of one world divides the bound by sqrt(N) (independent collisions add information)."""
+    as an unknown nuisance (positions, velocities, and in spin_friction angles and spins) and, when the first raw frame is not
+    the t = -1 frame, the action of the first interval (it is not given to the model, spec §3.8: 2 more nuisances);
+    observation noise f per coordinate of the observable state. Unlike fisher() it does not assume the window's initial
+    state is known. Reported per scene: the median bound, and the R² an efficient estimator shrunk to the prior would reach,
+    1 - E[s² / (s² + p²)] (p = prior sd): an upper reference for I1a-obs, and the design check I1a-CR of spec v1.2 when the
+    reading is the registered context. `readings` = (context transitions, noise px). Default with the v1.0 protocol
+    (K = 8): K = 8 at f on the registered start that holds the collision (event_start), and K = 16, f = 1 px as alternatives
+    (reported, not used by any gate). Default with a longer registered context (v1.2): that context at f, on both registered
+    starts of every id. Pooling N contexts of one world divides the bound by sqrt(N) (independent collisions add information)."""
     m = core.model(system)
+    kreg = K_of(system)
+    if readings is None:
+        readings = ((8, F_PX), (16, F_PX), (8, 1.)) if kreg == 8 else ((kreg, F_PX),)
     out = {}
     for kk, noise in readings:
-        ti = time_index.TimeIndex(m.encoding, K=kk)
+        ti = tindex(m, kk)
         acc = {}
         skipped = 0
         for r in sims[:n]:
-            t0 = event_start(m, r) if kk == K else max(max(time_index.registered_starts(r["tid"])), 20)
-            if t0 < kk:
-                continue
-            s0 = m.setup(r["tid"])
-            nb = r["n"]; scene = r["scene"]
-            coords = [c for c in m.COORDS if np.isfinite(r["coords"][c]) and context_ok(m, c, r, t0, kk)]
-            if not coords:
-                continue
-            frames = ti.context_raw_frames(t0)
-            y0 = r["states"][frame(m, frames[0])]
+            reg = time_index.registered_starts(r["tid"], system)
+            if kreg != 8:
+                t0s = list(reg)
+            else:
+                t0s = [event_start(m, r) if kk == kreg else max(max(reg), 20)]
+            for t0 in t0s:
+                if t0 < kk:
+                    continue
+                s0 = m.setup(r["tid"])
+                nb = r["n"]; scene = r["scene"]
+                coords = [c for c in m.COORDS if np.isfinite(r["coords"][c]) and context_ok(m, c, r, t0, kk)]
+                if not coords:
+                    continue
+                frames = ti.context_raw_frames(t0)
+                y0 = r["states"][frame(m, frames[0])]
 
-            def obs(y, params):
-                st = core.Setup(s0.system, s0.trajectory_id, params, s0.meta, s0.geometry, s0.appearance)
-                q, seq = y, [y]
-                for t in range(frames[0], t0):
-                    q = m.tick(q, r["u"][t] if t >= 0 else np.zeros(2), st, tick_index=t)
-                    seq.append(q)
-                return m.observable_state(np.stack(seq), st).ravel()
-            idx = list(range(4*nb))+(list(range(4*nb+2, 6*nb+2)) if scene.endswith("/spin_friction") else [])
-            cols = []
-            try:
-                for k in idx:
-                    yp, ym = y0.copy(), y0.copy(); yp[k] += h; ym[k] -= h
-                    cols.append((obs(yp, s0.params)-obs(ym, s0.params))/(2*h))
-            except RuntimeError:        # a disc within h of a wall at the window start: the perturbed state is invalid
-                skipped += 1
-                continue
-            for c in coords:
-                coef = coord_coef(m)[c]; val = s0.params[coef]
-                if c.startswith("log_"):
-                    a, b, step = val*math.exp(h), val*math.exp(-h), 2*h
-                elif c == "e":                                   # e = 1 - loss: d/de = -d/dloss; one-sided at loss = 0
-                    a, b = (val-h, val+h) if val >= h else (val, val+2*h)
-                    step = 2*h
-                else:
-                    a, b = (val+h, val-h) if val >= h else (val+2*h, val)
-                    step = 2*h
-                cols.append((obs(y0, {**s0.params, coef: a})-obs(y0, {**s0.params, coef: b}))/step)
-            sd = crb_sd(np.array(cols).T, noise, len(idx))
-            for c, v in zip(coords, sd):
-                acc.setdefault(scene, {}).setdefault(c, []).append((float(v), r["coords"][c]))
+                def obs(y, params, du=None):
+                    st = core.Setup(s0.system, s0.trajectory_id, params, s0.meta, s0.geometry, s0.appearance)
+                    q, seq = y, [y]
+                    for t in range(frames[0], t0):
+                        u = r["u"][t] if t >= 0 else np.zeros(2)
+                        q = m.tick(q, u+du if du is not None and t == frames[0] else u, st, tick_index=t)
+                        seq.append(q)
+                    return m.observable_state(np.stack(seq), st).ravel()
+                idx = list(range(4*nb))+(list(range(4*nb+2, 6*nb+2)) if scene.endswith("/spin_friction") else [])
+                cols = []
+                try:
+                    for k in idx:
+                        yp, ym = y0.copy(), y0.copy(); yp[k] += h; ym[k] -= h
+                        cols.append((obs(yp, s0.params)-obs(ym, s0.params))/(2*h))
+                    if frames[0] >= 0:          # the first interval's action is unknown to the reader (t = -1: zero by protocol)
+                        for k in range(2):
+                            du = np.zeros(2); du[k] = h
+                            cols.append((obs(y0, s0.params, du)-obs(y0, s0.params, -du))/(2*h))
+                except RuntimeError:        # a disc within h of a wall at the window start: the perturbed state is invalid
+                    skipped += 1
+                    continue
+                n_nuisance = len(cols)
+                for c in coords:
+                    coef = coord_coef(m)[c]; val = s0.params[coef]
+                    if c.startswith("log_"):
+                        a, b, step = val*math.exp(h), val*math.exp(-h), 2*h
+                    elif c == "e":                                   # e = 1 - loss: d/de = -d/dloss; one-sided at loss = 0
+                        a, b = (val-h, val+h) if val >= h else (val, val+2*h)
+                        step = 2*h
+                    else:
+                        a, b = (val+h, val-h) if val >= h else (val+2*h, val)
+                        step = 2*h
+                    cols.append((obs(y0, {**s0.params, coef: a})-obs(y0, {**s0.params, coef: b}))/step)
+                sd = crb_sd(np.array(cols).T, noise, n_nuisance)
+                for c, v in zip(coords, sd):
+                    acc.setdefault(scene, {}).setdefault(c, []).append((float(v), r["coords"][c]))
+                    acc.setdefault("all", {}).setdefault(c, []).append((float(v), r["coords"][c]))
         table = {}
         for scene, row in acc.items():
             table[scene] = {}
@@ -1067,13 +1196,19 @@ def i1a(system, train, ood):
     for level in ("full", "obs"):
         res, joint = i1a_level(m, train, ood if level == "obs" else None, level, reading)
         out[level] = {"coords": res, "joint": joint}
-    if event_system:
+    long_context = K_of(system) != ROLLOUT
+    if long_context:
+        out["reading_note"] = ("interim reading: collision_fit on the 8 ticks around the first collision of the registered "
+                               f"context (K = {K_of(system)}); the declared reading of spec v1.2, the simulator fit over the "
+                               "whole registered context (physlaw.fit_readout), is not in this scan; the generic raw-window "
+                               "regressors and the K = 4 / 16 variants are not run for long contexts")
+    if event_system and not long_context:
         res, joint = i1a_level(m, train, None, "obs", "raw")
         out["obs_raw_window"] = {"coords": res, "joint": joint,
                                  "note": "reported only: the generic regressors on raw positions and differences"}
     # K = 4 and 16 at the observable level (train only)
     out["obs_by_K"] = {}
-    for k in (4, 16):
+    for k in (() if long_context else (4, 16)):
         X, Y, G, C, names = build(m, train, "obs", k=k)
         row = {}
         for j, c in enumerate(names):
@@ -1086,7 +1221,15 @@ def i1a(system, train, ood):
         out["obs_by_K"][k] = row
     out["fisher_obs"] = fisher(system, train)
     if event_system:
-        out["fisher_with_unknown_state"] = fisher_events(system, train)
+        out["fisher_with_unknown_state"] = fe = fisher_events(system, train)
+        if long_context:
+            # spec v1.2 design check I1a-CR: best-case R² of the registered context (window state, the first action and all
+            # coefficients unknown). >= 0.8: generate; 0.6 - 0.8: measure the reading first; < 0.6: redesign or do not claim.
+            tier = lambda v: "generate" if v >= .8 else "measure first" if v >= .6 else "below 0.6"
+            key = f"K={K_of(system)},f={F_PX}"
+            out["I1a_CR"] = {"reading": key, "lines": [.6, .8], "by_scene": {
+                scene: {c: {"best_case_r2": v["best_case_r2"], "n": v["n"], "unidentifiable_share": v["unidentifiable_share"],
+                            "tier": tier(v["best_case_r2"])} for c, v in row.items()} for scene, row in fe[key].items()}}
     terms = {}
     for c, r in out["obs"]["coords"].items():
         if r["status"] == "pass":
@@ -1098,46 +1241,83 @@ def i1a(system, train, ood):
 # ———————————————————— I2, I3 ————————————————————
 
 def i2_events(system, sims):
-    """M3 (DSET2): event parameters exist (mass ratios, e, mu_t). Spec §3.2 I2: share of 8-tick contexts containing an event,
-    and the event rate by coefficient quintile (max spread <= 10 pp). Reported on the registered windows (the two starts of
-    every id, time_index.registered_starts) and on all five starts. One anchored collision per pair cannot sit in both disjoint
-    registered contexts, so the share line (70 %) is out of reach for one aimed collision per pair; the gate then fails as
-    written and the spec's remedy applies: every reading and certificate of an event parameter is computed on the
-    event-conditioned subset and the whole-window population is reported beside it (scope). The second part, rate
-    independence (no parameter shifts the event rate by more than 10 pp), keeps that subset free of a parameter-selection
-    bias. pass = both parts."""
+    """M3 (DSET2): event parameters exist (mass ratios, e, mu_t). Spec §3.2 I2: share of registered contexts containing an
+    event (line 70 %), and the event rate by coefficient quintile (max spread <= 10 pp). Reported on the registered windows
+    (the two starts of every id, time_index.registered_starts) and on all five starts.
+    v1.0 protocol (K = 8): a context contains the event when a context collision lies strictly inside it.
+    v1.2 protocol (longer context): the gate counts *qualified* collisions, at least CLEAR_FRAMES raw frames strictly before
+    and after inside the context (collisions.anchor_window); the plain share is reported beside it. Prediction windows are
+    the T = 8 ticks after the start (any non-degenerate disc-disc collision); `double` = context event and prediction event
+    in the same window, the only windows on which reading the context can change an M3 prediction (no line; reported by
+    coefficient quintile as well, where a dependence is physics: whether the pair meets again depends on mass ratio and e).
+    pass = share line and spread line. Every reading of an event parameter is computed on the event-conditioned subset."""
     m = core.model(system)
     names = [c for c in m.COORDS]
+    kreg = K_of(system)
+    clear = clear_frames(m, kreg)
     out = {}
-    for label, starts_of in (("registered", lambda tid: time_index.registered_starts(tid)), ("all_starts", lambda tid: STARTS)):
-        rows, world = [], []
-        for k, r in enumerate(sims):
-            for t0 in starts_of(r["tid"]):
-                ctx = any(t0-K < e[0] < t0 for e in m.context_events(r["events"], r["scene"]))
-                pred = any(e[1] == "collision" and not e[3] and t0 < e[0] < t0+8 for e in r["events"])
-                rows.append((r, ctx, pred)); world.append(k)
-        # ties in a coefficient (30 % of the worlds have e = 1 exactly, 35 % mu_t = 0) are broken per trajectory, so the windows
-        # of one trajectory stay in one fifth; a per-window tie-break splits them at random and adds sampling noise of several
-        # points to a rate that is 0.5 by construction (seen in the first four-scene scan: 13 pp in two scenes, opposite signs)
-        tie = np.random.Generator(np.random.PCG64(0)).random(len(sims))[np.array(world)]
-        share = float(np.mean([c for _, c, _ in rows])); pshare = float(np.mean([p for _, _, p in rows]))
-        both = float(np.mean([c and p for _, c, p in rows]))
-        either = float(np.mean([c or p for _, c, p in rows]))
-        spread = {}
+
+    def revealed(r, t0, T):
+        """Do the collisions of the prediction window (t0, t0 + T) only involve discs whose mass ratio the context has shown
+        (a qualified context collision connected to disc 0: the rule of context_ok for ln(m_j / m_0))? None: no collision."""
+        hits = [e for e in r["events"] if e[1] == "collision" and not e[3] and t0 < e[0] < t0+T]
+        if not hits:
+            return None
+        return all(j == 0 or bool(usable_events(m, f"log_r{j}", r, t0, kreg)) for e in hits for j in e[2])
+
+    def quintile_rates(rows, tie, flags):
+        table = {}
         for c in names:
-            vals = np.array([r["coords"][c] for r, _, _ in rows]); ok = np.isfinite(vals)
+            vals = np.array([r["coords"][c] for r, *_ in rows]); ok = np.isfinite(vals)
             if ok.sum() < 100:
                 continue
             order = np.lexsort((tie[ok], vals[ok]))
             bins = np.full(len(vals), -1)
             bins[np.flatnonzero(ok)[order]] = np.arange(int(ok.sum()))*5//int(ok.sum())
-            ev = np.array([cc for _, cc, _ in rows])
-            per = [float(np.mean(ev[ok & (bins == b)])) for b in range(5)]
-            spread[c] = {"context_rate_by_quintile": per, "max_minus_min_pp": 100*(max(per)-min(per))}
-        out[label] = {"context_event_share": share, "prediction_event_share": pshare, "window_with_event_share": either,
-                      "context_and_prediction_event_share": both,
+            per = [float(np.mean(flags[ok & (bins == b)])) for b in range(5)]
+            table[c] = {"rate_by_quintile": per, "max_minus_min_pp": 100*(max(per)-min(per))}
+        return table
+    for label, pick in (("registered", lambda tid: time_index.registered_starts(tid, system)),
+                        ("all_starts", lambda tid: starts_of(system))):
+        rows, world, double = [], [], {}
+        for k, r in enumerate(sims):
+            for t0 in pick(r["tid"]):
+                times = [e[0] for e in m.context_events(r["events"], r["scene"])]
+                plain = any(t0-kreg < t < t0 for t in times)
+                ctx = plain if clear is None else any(t0-kreg-2+clear < t < t0+1-clear for t in times)
+                later = [e[0] for e in r["events"] if e[1] == "collision" and not e[3]]
+                pred = any(t0 < t < t0+ROLLOUT for t in later)
+                pred16 = any(t0 < t < t0+16 for t in later) if t0+16 <= core.horizon(system) else None
+                rows.append((r, ctx, pred, plain, pred16)); world.append(k)
+                for T in (ROLLOUT, 16):
+                    if t0+T <= core.horizon(system):
+                        which = "earlier" if t0 == min(time_index.registered_starts(r["tid"], system)) else "later"
+                        cell = double.setdefault(f"T={T}", {}).setdefault(which if label == "registered" else "any", [0, 0, 0])
+                        rv = revealed(r, t0, T) if ctx else None
+                        cell[0] += 1; cell[1] += rv is True; cell[2] += rv is False
+        # ties in a coefficient (30 % of the worlds have e = 1 exactly, 35 % mu_t = 0) are broken per trajectory, so the windows
+        # of one trajectory stay in one fifth; a per-window tie-break splits them at random and adds sampling noise of several
+        # points to a rate that is 0.5 by construction (seen in the first four-scene scan: 13 pp in two scenes, opposite signs)
+        tie = np.random.Generator(np.random.PCG64(0)).random(len(sims))[np.array(world)]
+        ev = np.array([c for _, c, *_ in rows]); pr = np.array([p for _, _, p, *_ in rows])
+        spread = {c: {"context_rate_by_quintile": v["rate_by_quintile"], "max_minus_min_pp": v["max_minus_min_pp"]}
+                  for c, v in quintile_rates(rows, tie, ev).items()}
+        t16 = [(c, p16) for _, c, _, _, p16 in rows if p16 is not None]
+        out[label] = {"context_event_share": float(ev.mean()), "prediction_event_share": float(pr.mean()),
+                      "window_with_event_share": float(np.mean(ev | pr)),
+                      "context_and_prediction_event_share": float(np.mean(ev & pr)),
+                      "context_plain_share": float(np.mean([p for _, _, _, p, _ in rows])),
+                      "context_and_prediction_T16_share": float(np.mean([c and p for c, p in t16])) if t16 else None,
+                      "n_windows_T16": len(t16),
+                      "double_rate_by_quintile": quintile_rates(rows, tie, ev & pr),
+                      # double-event windows split by 'revealed' (every disc of the prediction-window collisions has shown
+                      # its mass ratio in the context) / 'unrevealed' (some disc has not: reading the context cannot give
+                      # its mass ratio); by horizon T and by which registered start of the id the window is
+                      "double_windows": {T: {w: {"n_windows": c[0], "revealed_share": c[1]/c[0], "unrevealed_share": c[2]/c[0]}
+                                             for w, c in cells.items()} for T, cells in double.items()},
                       "rate_by_quintile": spread, "max_spread_pp": max((v["max_minus_min_pp"] for v in spread.values()), default=0.)}
     reg = out["registered"]
+    out["context_rule"] = "strictly inside" if clear is None else f"at least {clear} raw frames before and after, inside the context"
     out["share_line"] = .7
     out["share_met"] = reg["context_event_share"] >= .7
     out["spread_line_pp"] = 10.
@@ -1156,8 +1336,8 @@ def i2(system, sims):
     rate = {}
     has = []
     for r in sims:
-        for t0 in STARTS:
-            ev = [e for e in r["events"] if t0-K <= e[0] < t0]
+        for t0 in starts_of(system):
+            ev = [e for e in r["events"] if t0-K_of(system) <= e[0] < t0]
             has.append((r, {e[1] for e in ev}))
     kinds = sorted({k for _, ks in has for k in ks})
     for c in names:
@@ -1237,8 +1417,8 @@ def i6(system, sims, n=None):
     # coordinates that exist in these rows (M3: mu_t only in spin_friction, ln(m_j / m_0) only with n > j)
     names = [c for c in m.COORDS if any(np.isfinite(r["coords"][c]) for r in rows)]
     f0, ctx, meta = [], [], []
-    ti = time_index.TimeIndex(m.encoding)
-    t0 = K
+    ti = tindex(m)
+    t0 = K_of(system)
     for r in rows:
         s = m.setup(r["tid"])
         idx = [frame(m, t) for t in ti.context_raw_frames(t0)]
@@ -1444,7 +1624,7 @@ def md_scene_report(system, res):
     fe = {k: v for k, v in fe.items() if k.startswith("K=")} if fe else fe
     if fe:
         L += ["", "## information bound per event context (Cramér–Rao, window state unknown): best-case R²", "",
-              "| scene | coordinate | " + " | ".join(fe) + " | K=8 pooled over 2 / 4 contexts of one world |", "|---|---|" + "---|"*(len(fe)+1)]
+              "| scene | coordinate | " + " | ".join(fe) + " | first column pooled over 2 / 4 contexts of one world |", "|---|---|" + "---|"*(len(fe)+1)]
         first = next(iter(fe))
         for scene, row in fe[first].items():
             for c, v in row.items():
@@ -1480,7 +1660,38 @@ def md_report(system, res):
                 continue
             L.append(f"| {c} | {full:.2f} | {r['r2']:.2f} ({r['ci'][0]:.2f}–{r['ci'][1]:.2f}) | {r['status']} | "
                      f"{fmt(r.get('combo'))} | {fmt(r.get('extrap'))} | {bs} | {adj} |")
+    L += md_long_context(res)
     return "\n".join(L)+"\n"+md_scene_report(system, res)
+
+
+def md_long_context(res):
+    """Extra blocks of a system with its own protocol (spec v1.2: K > 8): the protocol, the note on the I1a reading, the
+    I1a-CR design check and the double windows split by revealed / unrevealed. → [] for the other systems."""
+    if "protocol" not in res or res["protocol"].get("K", 8) == 8:
+        return []
+    pr = res["protocol"]
+    L = ["", f"Protocol (spec {res.get('spec', '')}): {pr['horizon']} ticks, registered context K = {pr['K']}, scan starts {pr['starts']}, "
+             f"matched rollouts of {pr['matched_rollout_ticks']} ticks; {res['n_train']} training ids."]
+    a = res.get("I1a", {})
+    if a.get("reading_note"):
+        L += ["", f"I1a-obs above is an {a['reading_note']}."]
+    if "I1a_CR" in a:
+        cr = a["I1a_CR"]
+        L += ["", f"I1a-CR design check ({cr['reading']}; best-case R² of the Cramér–Rao bound with unknown initial state; "
+                  f">= {cr['lines'][1]} generate, {cr['lines'][0]}–{cr['lines'][1]} measure first, below: redesign):", "",
+              "| scene | coordinate | best-case R² | unidentifiable share | n | tier |", "|---|---|---|---|---|---|"]
+        for scene, rows in cr["by_scene"].items():
+            for c, r in rows.items():
+                L.append(f"| {scene.split('/')[-1]} | {c} | {r['best_case_r2']:.2f} | {r['unidentifiable_share']:.0%} | {r['n']} | {r['tier']} |")
+    dw = res.get("I2", {}).get("registered", {}).get("double_windows")
+    if dw:
+        L += ["", "Registered windows with a qualified collision in the context and a collision in the prediction, by whether the "
+                  "coefficients of the predicted collision were already revealed by a collision of the context:", "",
+              "| T | window | n | revealed | unrevealed |", "|---|---|---|---|---|"]
+        for T, rows in dw.items():
+            for w, r in rows.items():
+                L.append(f"| {T[2:]} | {w} | {r['n_windows']} | {r['revealed_share']:.1%} | {r['unrevealed_share']:.1%} |")
+    return L
 
 
 def jsonable(x):
@@ -1529,7 +1740,10 @@ def main():
         return runs
     train = simulated("train", a.n_train)
     print(f"simulated {len(train)} train trajectories in {time.time()-t:.0f}s", flush=True)
-    res = {"system": a.system, "f_px": F_PX, "n_train": a.n_train, "spec": "v1.0", "version": core.CERTIFICATION_VERSION,
+    res = {"system": a.system, "f_px": F_PX, "n_train": a.n_train,
+           "spec": "v1.2" if a.system in time_index.PROTOCOLS else "v1.0", "version": core.CERTIFICATION_VERSION,
+           "protocol": {"horizon": core.horizon(a.system), "K": K_of(a.system), "starts": list(starts_of(a.system)),
+                        "matched_rollout_ticks": ROLLOUT},
            "ids": a.ids, "id_range": [first, first+a.n_train]}
     old = a.out/f"{a.system}_scan.json"
     if a.resume and old.exists():

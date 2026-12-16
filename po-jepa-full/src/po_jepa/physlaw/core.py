@@ -233,6 +233,19 @@ def commanded(system: str, trajectory_id: int, horizon: int = 32) -> tuple[np.nd
     return np.array(starts, dtype=np.int64), np.array(ends, dtype=np.int64), np.array(values, dtype=np.float64)
 
 
+def spec_version(system: str) -> int:
+    """The spec=… a dataset string of this system must carry: SPEC_VERSION unless the system's protocol names its own
+    (time_index.PROTOCOLS; M3 under spec v1.2: 2)."""
+    from . import time_index
+    return time_index.PROTOCOLS.get(system, {}).get("spec", SPEC_VERSION)
+
+
+def horizon(system: str) -> int:
+    """Main trajectory length L of a system in ticks (time_index.PROTOCOLS; 32 unless listed there)."""
+    from . import time_index
+    return time_index.horizon_of(system)
+
+
 def expand(starts, ends, values, horizon: int) -> np.ndarray:
     u = np.zeros((horizon, 2))
     for a, b, value in zip(starts, ends, values):

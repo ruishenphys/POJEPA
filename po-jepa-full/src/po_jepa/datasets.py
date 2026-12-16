@@ -206,10 +206,14 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         raise ValueError("test start ticks requested for a non-test trajectory")
     if spec.system in LAW_SYSTEMS:
         # DSET1：规律审计系统的登记起点取 t₀ ∈ {8, 12, 16, 20, 24}（≥ K = 8，规格书 §3.8），每条 2 个、按编号轮换（同上）
+        # DSET2（规格书 v1.2）：逐系统的口径见 time_index.PROTOCOLS（M3：64 tick、K = 32、起点 32…56）；数据集的 horizon 装不下
+        # 登记窗口（t₀ + 8 > horizon）时直接报错
         from .physlaw import time_index
-        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start)
+        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system)
+        ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system))
         for t0 in ticks:
-            time_index.TimeIndex("pair").assert_exam_start(t0)
+            ti.assert_exam_start(t0)
+            ti.check_window(t0, 8)
         return ticks
     if spec.test <= 20:
         return START_TICKS

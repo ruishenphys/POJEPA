@@ -374,7 +374,7 @@ def parse(system: str, text: str) -> Variant:
         raise ValueError(f"unknown system {system!r}")
     if not text:
         if system in LAW_SYSTEMS:
-            raise ValueError(f"{system} 要写 spec={_law.SPEC_VERSION},prand=train/combo/extrap")
+            raise ValueError(f"{system} 要写 spec={_law.spec_version(system)},prand=train/combo/extrap")
         if system == "landscape":
             raise ValueError("landscape 需要 shape=…（" + "/".join(SHAPES) + "）")
         return Variant()
@@ -420,8 +420,8 @@ def _convert(kw):
 
 def _validate_law(system: str, v: Variant) -> None:
     """DSET1：规律审计系统的调节项。spec 必须是当前规格版本，prand 必须写（每一项系数都逐轨迹抽），其余只接 LAW_KNOBS。"""
-    if v.spec != _law.SPEC_VERSION:
-        raise ValueError(f"{system} 要写 spec={_law.SPEC_VERSION}（数据集串带规格版本，规格书 §3.8）")
+    if v.spec != _law.spec_version(system):      # 逐系统：M3 按规格书 v1.2 重新瞄准后是 spec=2（time_index.PROTOCOLS）
+        raise ValueError(f"{system} 要写 spec={_law.spec_version(system)}（数据集串带规格版本，规格书 §3.8）")
     if v.prand not in PRAND_MODES:
         raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
     if v.tubelet not in TUBELETS:

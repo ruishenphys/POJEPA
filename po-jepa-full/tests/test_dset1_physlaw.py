@@ -20,11 +20,19 @@ LAW = core.IMPLEMENTED
 KNOBS = "prand=train,spec=1,tubelet=pair"
 
 
+def knobs_of(system, horizon=32):
+    """The dataset knobs of a system: law systems carry their own spec version (M3 under spec v1.2: spec=2)."""
+    if system not in LAW:
+        return KNOBS
+    return ("" if horizon == 32 else f"horizon={horizon},")+f"prand=train,spec={core.spec_version(system)},tubelet=pair"
+
+
 @pytest.fixture
 def use():
     olds = []
 
-    def f(system, knobs=KNOBS, count=2000):
+    def f(system, knobs=None, count=2000):
+        knobs = knobs_of(system) if knobs is None else knobs
         olds.append(datasets._set_for_tests(datasets.DatasetSpec(system, count, knobs)))
         return systems.get()
     yield f
@@ -128,7 +136,7 @@ def test_commanded_actions_match_the_pipeline(use):
             c = systems.commanded_controls(tid)
             assert np.array_equal(ref.values, c.values) and np.array_equal(ref.ends_ticks, c.ends_ticks)
             assert np.array_equal(systems.applied_ticks(tid, datasets.active().knobs, c), acts(name, tid))
-        use(name, KNOBS.replace("prand=train", "horizon=64,prand=train"))
+        use(name, knobs_of(name, 64))
         long = systems.commanded_controls(3)
         assert isinstance(long, systems.LongControls)
         assert np.array_equal(acts(name, 3, 64)[:32], acts(name, 3))
@@ -235,10 +243,11 @@ def test_time_index_protocol():
 
 def test_registered_test_starts_are_after_the_context(use):
     for name in LAW:
-        use(name)
+        use(name, knobs_of(name, core.horizon(name)))               # the system's own protocol (time_index.PROTOCOLS)
         for tid in range(1800, 2000):
             ticks = datasets.test_start_ticks(tid)
-            assert len(ticks) == 2 and min(ticks) >= time_index.K_CONTEXT and set(ticks) <= set(time_index.EXAM_STARTS)
+            assert len(ticks) == 2 and min(ticks) >= time_index.context_length(name)
+            assert set(ticks) <= set(time_index.scan_starts(name)) and max(ticks)+8 <= core.horizon(name)
             assert datasets.test_start_ticks(datasets.donor_id(tid)) == ticks
 
 
@@ -458,9 +467,9 @@ def test_exam_adapter(name):
         ad.theta_hat({}, "vis")
     ad.attach_estimator("obs", lambda ctx: {"log_m0": 0.})
     assert ad.theta_hat({}, "obs") == {"log_m0": 0.}
-    assert len(ad.time_index(tid)) == 33 and ad.render(tr["states"][:2], s).shape == (2, 256, 256, 3)
+    assert len(ad.time_index(tid)) == core.horizon(name)+1 and ad.render(tr["states"][:2], s).shape == (2, 256, 256, 3)
     lq = ad.law_quantities(m.readout_target(tr["states"], s), s.params)
-    assert lq["kinetic"].shape == (33,)
+    assert lq["kinetic"].shape == (core.horizon(name)+1,)
     assert {c["coordinate"] for c in ad.param_table()} == set(m.COORDS)
 
 

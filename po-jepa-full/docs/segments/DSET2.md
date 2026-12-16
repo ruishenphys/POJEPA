@@ -1,106 +1,155 @@
-# DSET2（P2 第一段）：M3 不等质量碰撞（含 M3b）、两个场景编号、认证专用编号段
+# DSET2 (P2, first segment): M3 unequal-mass collisions (with M3b), two scene ids, certification-only id block
 
-依据：项目文件夹 `unified-plan/physics-dataset/2026-12-16_physics-learning-dataset-spec.md`（v1.1，§3.1、§3.2、§3.8、§4.1 M3 卡片、§16）、`2026-12-16_stage1-subset-and-zero-defect-checklist.md` 和 `范围冻结-dset2.md`。
-建在 DSET1（PR #83）上。默认关：只有显式写 `unequal_collisions` 的数据集串才用到新代码；已有 13 个系统和 M1、M2 的帧、状态逐位不变（`tests/data/dset1_golden.json` 的 58 个 SHA 照过）。
-层级：实现完成、CPU 验证（云端容器）。目标设备、正式数据、任何模型结果都还没有。用词：物理学框架（经典力学）› 系统（不等质量碰撞）› 物理场景（两盘、三盘、带摩擦和转动的两盘、撞墙折返再碰、留出的 4–5 盘）。
+Basis: `unified-plan/physics-dataset/2026-12-16_physics-learning-dataset-spec.md` in the project folder (current version v1.2; §3.1, §3.2, §3.8, §4.1 M3 card, §16), `2026-12-16_stage1-subset-and-zero-defect-checklist.md` and the scope-freeze table for DSET2 (project folder).
+Built on DSET1 (PR #83). Off by default: only a dataset string that names `unequal_collisions` reaches the new code; the frames and states of the 13 earlier systems and of M1, M2 are bit-identical (the 58 SHAs of `tests/data/dset1_golden.json` hold).
+Level: implementation complete, CPU-verified (cloud container). No target device, no formal data, no model result yet. Terms: physics framework (classical mechanics) › system (unequal-mass collisions) › scene (two discs, three discs, two discs with friction and spin, wall return, held-out 4–5 discs).
 
-## 1. 加了什么
+**Current state (2026-12-16, evening).** M3 has been redone for spec v1.2 (trajectories of 64 ticks, registered context of 32 ticks) and the 7 findings of the first Codex review are fixed. The current protocol, the aiming and the numbers are in **§9–§11**. The aiming details in §2 items 1 and 7 and the numbers in §4–§6 belong to the K = 8, 32-tick period (commit 243b572); they are kept as history and are no longer the current conclusions. The numbers in §10 come from a **provisional** scan of 400 ids; the formal 1600-id scan waits for the decision on the action schedule (§11).
 
-| 位置 | 内容 |
+## 1. What was added
+
+| Where | What |
 |---|---|
-| `src/po_jepa/physlaw/collisions.py`（新） | 系统 M3 `unequal_collisions`（编号 15，pair 编码）。圆盘在倾斜桌面上自由飞行（动作 = 桌面倾斜，所有圆盘同一加速度 g₀u，g₀ = 0.7），瞬时冲量碰撞，墙弹性。**精确事件驱动**：两盘接触时刻和撞墙时刻都是闭式根，生产路径没有步长。训练场景 `two_disc`、`three_disc`、`spin_friction`（M3b：切向库仑摩擦 + 转动，I = ½mr²，盘上画朝向标记）、`wall_return`（撞墙折返再碰，§2 第 7 条）；留出场景 `many_disc`（4–5 盘，`shape=many_disc`）。真值：做功、耗散、动量、角动量（轨道 + 自旋）、事件表、适用掩码；违反算子 V1–V4；另有一套独立写的参照积分器（定步长 + 二分 + 另写的冲量公式），只给 I0 用 |
-| `physlaw/core.py` | `CERTIFICATION_IDS = range(2000, 4000)`：认证专用编号段，`split_of` 记 `certification`，`assert_certification_ids`；数据集只有 0–1999（计数固定 2000），训练清单断言拒收 ≥ 1600 的编号。`LawModel.scene_ids_of / scene_ids`：每条轨迹的 meta 和真值里多两个字段 `generator_scene_id`、`identifiable_mechanism_id`；认证记录多一个可选的 `generator_scene_id` |
-| `physlaw/mechanics.py` | M1 的场景 = 拓扑（`oscillator_net/dumbbell` 等），M2 的场景 = 推力类别（`forced_bodies/push0|uniform|gravity`）；M2 只有一个物体时类别从画面和动作分不出来，`identifiable_mechanism_id = forced_bodies/single_body` |
-| `physlaw/time_index.py` | `registered_starts(id)`：每个编号登记的两个起点（原来写在 `datasets.test_start_ticks` 里，行为不变） |
-| `tools/physlaw_scan.py` | `--by-scene`（每个场景各出一套 I0–I7 和认证记录）、`--ids certification`（用 2000 起的编号段）；事件参数的上下文筛选 `context_ok`；M3 的 I0（解析解、参照积分器、逐次碰撞守恒）；M3 的 I1a 读法和带初态未知的 Cramér–Rao 上限；I2 按登记窗口和全部起点各报一遍；`param_use`：“辨识后用上”的度量（§5） |
-| `datasets.py`、`systems.py` | 登记 `unequal_collisions`（隐藏状态 30 维：5 个盘槽 × 位置、速度、朝向、角速度，空槽 NaN） |
-| `reference/physlaw/unequal_collisions_*` | 1600 条的扫描报告（系统级 + 按场景）和认证记录 |
+| `src/po_jepa/physlaw/collisions.py` (new) | System M3 `unequal_collisions` (index 15, pair encoding). Discs fly freely on a tilted table (action = tilt, the same acceleration g₀u for every disc, g₀ = 0.7), collide by instantaneous impulses, walls are elastic. **Exact event-driven**: disc–disc contact times and wall times are closed-form roots, the production path has no step size. Training scenes `two_disc`, `three_disc`, `spin_friction` (M3b: tangential Coulomb friction + spin, I = ½mr², an orientation mark on the disc), `wall_return` (§2 item 7); held-out scene `many_disc` (4–5 discs, `shape=many_disc`). Truth: work, dissipation, momentum, angular momentum (orbital + spin), event table, applicability masks; violation operators V1–V4; an independently written reference integrator (fixed step + bisection + a separately written impulse formula) used by I0 only |
+| `physlaw/core.py` | `CERTIFICATION_IDS = range(2000, 4000)`: certification-only id block, `split_of` returns `certification`, `assert_certification_ids`; a dataset holds ids 0–1999 only (the count is fixed at 2000) and the training manifest rejects ids ≥ 1600. `LawModel.scene_ids_of / scene_ids`: two more fields in the meta and the truth of every trajectory, `generator_scene_id` and `identifiable_mechanism_id`; certification records get an optional `generator_scene_id`. `spec_version(system)`, `horizon(system)` (§10) |
+| `physlaw/mechanics.py` | M1: scene = topology (`oscillator_net/dumbbell`, …); M2: scene = force class (`forced_bodies/push0|uniform|gravity`); with one body the class cannot be told from frames and actions, so `identifiable_mechanism_id = forced_bodies/single_body` |
+| `physlaw/time_index.py` | `registered_starts(id, system)`: the two registered starts of an id; per-system protocol table `PROTOCOLS` (§10) |
+| `tools/physlaw_scan.py` | `--by-scene` (one set of I0–I7 and certification records per scene), `--ids certification` (the block from 2000); context filter for event parameters `context_ok`; I0 of M3 (closed forms, reference integrator, conservation per collision); the I1a reading of M3 and the Cramér–Rao bound with unknown initial state; I2 for the registered windows and for all starts; `param_use`, the "identified, then used" measure (§5) |
+| `datasets.py`, `systems.py`, `variants.py` | registration of `unequal_collisions` (hidden state of 30 numbers: 5 disc slots × position, velocity, angle, spin; empty slots are NaN); the dataset string of a system with its own protocol must carry `spec=` |
+| `reference/physlaw/unequal_collisions_*` | scan report (system level + by scene) and certification records. The files now hold the provisional 400-id scan of spec v1.2 (§10); the 1600-id K = 8 version is in commit 243b572 |
 
-## 2. 和规格书卡片不一样的地方（范围冻结，理由和数见 `范围冻结-dset2.md`）
+## 2. Where it departs from the spec card (scope freeze; reasons and numbers in the scope-freeze table)
 
-1. **接触时刻对准登记窗口**。卡片写 t_c ~ U[1, 10] 并称“I2 由构造满足”。实测只对起点 8、12 成立：五个起点的上下文含碰撞的比例是 0.77 / 0.63 / 0.23 / 0.01 / 0.02，预测窗含碰撞的只有 7%。现在每个编号的第一次碰撞落在“较晚登记起点的上下文”和“较早登记起点的预测窗”的交集里，前后各留至少 3 帧（`wall_return` 例外，见第 7 条）。
-2. **对向瞄准、初速 3–7**（卡片：方向任意、2–6）。碰撞的法向速度大，恢复系数才看得见。
-3. **恢复系数 e ∈ [0.2, 1]**（损失 1 − e ~ U[0, 0.8]，30% 恰为 0；外推 e ∈ [0.1, 0.2]）。卡片是 [0.6, 1] / [0.5, 0.6]，那个宽度在 2.3 像素噪声下 Cramér–Rao 上限只有 R² 0.1–0.2。
-4. **切向摩擦 μ_t ~ U[0, 0.25]**（35% 为 0，外推 [0.25, 0.35]），初始自旋 U[−0.3, 0.3] rad/tick，只在 `spin_friction` 起作用。
-5. **只有质量比可辨识**（碰撞只依赖比值，倾斜不依赖质量），坐标是 ln(m_j/m_0)；外推是 |ln 比值| ∈ [ln 16, ln 32]。
-6. **非弹性坍缩的处理**。e < 1 时，被墙和另一个盘（或两个盘）夹住的圆盘会在有限时间里碰无限次。按事件驱动仿真的标准做法（TC 模型 + 静止速度）：同一个盘 0.01 tick 内的第二次盘–盘碰撞、或接近速度低于 0.05 像素/tick 的碰撞按弹性算。这类碰撞在事件表里打了标记，不算事件、不进任何读法；动量、角动量、能量账照常闭合。训练 / 组合 / 外推 / 4–5 盘各 4000 个编号和 128 tick 长时程全部跑通（修之前组合、外推、4–5 盘有 44 条报错）；加了 `wall_return` 之后重跑一遍，仍无报错。
-7. **撞墙折返再碰场景 `wall_return`**（卡片没有；Jerry 12-16 15:13 UTC 在卡上选定加）。两个盘，被撞的盘夹在撞击盘和一面墙之间，被撞后撞墙折返，同一对盘再碰一次。训练编号按 1/4 概率抽到每个训练场景（原来三个场景各 1/3，所以所有编号的场景归属都变了）。取值：连心线与墙法向夹角 ±15°；碰撞参数缩到其他场景的 1/3（近正碰）；被撞盘初速 ≤ 1.5 像素/tick；被撞盘离墙的距离 gap = W·(lead + U[2, 5]) / 2（W 是接近速度，lead 是第一次碰撞到较早登记起点 a 的时间）：等质量时第二次碰撞恰好落在 a 之后 2–5 tick，与 e 无关；质量比不同则提前、推后或不再碰，这正是这个场景要考的。第一次碰撞对准**较早**登记起点 a 的上下文（前后各留 3 帧），第二次碰撞瞄准 a 的预测窗。几何仍只用随机流 0、不用任何系数。事件参数的上下文筛选（`context_events`）在这个场景只认瞄准的那一次碰撞：第二次碰不碰随质量比变，按它筛上下文会按参数挑人。
+1. **Contact time aimed at the registered windows.** The card says t_c ~ U[1, 10] and "I2 holds by construction". Measured, that holds for starts 8 and 12 only: the share of contexts with a collision at the five starts is 0.77 / 0.63 / 0.23 / 0.01 / 0.02, and 7 % of prediction windows contain one. (K = 8 period: the first collision of every id fell in the intersection of the context of the later registered start and the prediction window of the earlier one, with at least 3 frames on each side. Superseded by §10.)
+2. **Opposed aiming, initial speeds 3–7** (card: any direction, 2–6). The restitution coefficient is visible only when the normal speed of the collision is large.
+3. **Restitution e ∈ [0.2, 1]** (loss 1 − e ~ U[0, 0.8], exactly 0 in 30 %; extrapolation e ∈ [0.1, 0.2]). The card has [0.6, 1] / [0.5, 0.6]; at that width the Cramér–Rao bound under 2.3 px of noise gives R² 0.1–0.2 only.
+4. **Tangential friction μ_t ~ U[0, 0.25]** (0 in 35 %, extrapolation [0.25, 0.35]), initial spin U[−0.3, 0.3] rad/tick; active in `spin_friction` only.
+5. **Only mass ratios are identifiable** (a collision depends on ratios, the tilt does not depend on mass): the coordinates are ln(m_j/m_0); extrapolation is |ln ratio| ∈ [ln 16, ln 32].
+6. **Inelastic collapse.** With e < 1 a disc squeezed between a wall and another disc (or between two discs) collides infinitely often in finite time. Standard event-driven practice (TC model + rest speed): a second disc–disc collision of the same disc within 0.01 tick, or a collision with an approach speed below 0.05 px/tick, is treated as elastic. Such contacts are flagged in the event table, do not count as events and enter no reading; momentum, angular momentum and the energy budget close as usual.
+7. **Scene `wall_return`** (not on the card; chosen by Jerry on a decision card, 2026-12-16 15:13 UTC). Two discs; the struck disc sits between the striker and a wall, bounces off the wall and the same pair collides again. Training ids draw each training scene with probability 1/4. Values: line of centres within ±15° of the wall normal; impact parameter shrunk to 1/3 of the other scenes (near head-on); initial speed of the struck disc ≤ 1.5 px/tick; gap of the struck disc to the wall = W·(lead + U[2, 5]) / 2 (W the approach speed, lead the time from the first collision to the earlier registered start a): with equal masses the second collision falls 2–5 ticks after a whatever e is; with other mass ratios it comes earlier, later or not at all, which is what the scene examines. The return time is nominal (exact in the collinear reference case only). The context filter for event parameters accepts only the aimed collision in this scene: whether the second one happens depends on the mass ratio, and filtering on it would select on the parameter.
 
-## 3. I1a 的读法（先声明，后看结果；Jerry 12-16 11:50 允许按系统设专门读法）
+## 3. The I1a reading (declared before the results; Jerry allowed per-system readings, 2026-12-16 11:50)
 
-M3 的系数只通过碰撞可见（规格书 §3.2 I2 的“事件参数”），所以 I1a / I1b 只在**含非退化盘–盘碰撞的上下文**上算（事件条件子集；全体窗口的比例在 I2 里并列报）。ln(m_j/m_0) 还要求上下文里的碰撞把 0 号盘和 j 号盘连起来。
-读法 `collision_fit`：对每个盘去掉已知的倾斜位移后，用“两段直线、断点在网格上搜”的最小二乘拟合碰撞前后速度和断点时刻，再沿两盘连心线组成法向 / 切向速度变化等特征，交给规格书规定的 GBT / MLP（按族 5 折）。规格书原样的“原始窗口 + GBT/MLP”并列报（`obs_raw_window`）。这个读法在任何模型结果之前写定。
+The coefficients of M3 are visible through collisions only ("event parameters" of spec §3.2 I2), so I1a / I1b are computed on **contexts with a non-degenerate disc–disc collision** (event-conditional subset; the share over all windows is reported beside it in I2). ln(m_j/m_0) also needs a collision in the context that connects disc 0 and disc j.
+Reading `collision_fit`: after removing the known tilt displacement of each disc, a least-squares fit of "two straight segments, break searched on a grid" gives the velocities before and after the collision and the break time; features such as the normal / tangential velocity changes along the line of centres go to the GBT / MLP of the spec (5 folds by family). Spec v1.2 declares a different reading for the long context, the simulator fit over the whole registered context (§10).
 
-## 4. 量出来的（云端 CPU，训练 1600 条，四个场景，组合、外推各 300 条，f = 2.3 像素暂定值）
+## 4. Measured, K = 8 period (history; commit 243b572, 1600 training ids, four scenes, 300 combination and 300 extrapolation ids, provisional f = 2.3 px)
 
-数字全部取自 `reference/physlaw/unequal_collisions_scan.{json,md}`（四个场景各 380–425 条）。这份文件分三步生成：完整跑一遍；修了 I2 并列取值的拆法后用 `--resume` 重算 I2 和按场景一轮；信息上限两张表改成读“含碰撞的那个登记上下文”后单独重算（原来固定读较晚的起点，折返场景的行是空的；其他场景的数逐位不变）。各门槛的算法在这三步之间没有别的改动。
+**This section to §6 is the record of the K = 8 period.** All numbers are from `reference/physlaw/unequal_collisions_scan.{json,md}` of commit 243b572 (380–425 ids per scene).
 
-- **I0 过**（系统级和四个场景各自）：解析解（正碰、带摩擦斜碰、倾斜飞行、撞墙）最大误差 2.8e-13 像素（线 1e-6）；对参照积分器（256 子步）1.9e-9 像素；事件 129/129 检出，时刻差 2.6e-10 tick；收支残差 2.5e-15；逐次碰撞动量、角动量、能量账 ≤ 1.3e-15（线 1e-8）；半径、碰撞参数、接触时刻的 KS + DKW 上界 0.0070 / 0.0081 / 0.0072（线 0.01）。
-- **I3、I4、I6、I7 过**：I4 中位 7.7 像素（线 6.9），< f 的 8%（四个场景 7.4–7.6）；I7 每 tick 位移 p95 10.7 像素，最坏角超过 16 像素的 tick 3.5%（线 20%）；I6 四个坐标都过（log_r2 390 条、mu_t 405 条）。
-- **I2 不过（70% 这条线）**：登记上下文含碰撞 50%，登记预测窗含碰撞 47%（两盘 52%、三盘 58%、M3b 52%、折返 23%）；全部五个起点是 39% / 39%。瞄准的那次碰撞只落在两个登记上下文中的一个，所以 70% 在这个设计里够不到。线没有放宽：按规格书自己的退路，事件参数的读数和认证只在事件条件子集上算，并把全体窗口的比例并列报。碰撞率随系数五分位的差：登记窗口 0（按构造），全部起点 ≤ 2.8 个百分点（线 10），子集没有按参数挑人。
-  - 第一遍四场景扫描里，M3b 和折返两个场景的这个差是 13 个百分点。查下来是统计本身的毛病：e 有 30% 恰为 1，分五分位时并列的窗口按窗口随机拆开，同一条轨迹的两个窗口被分到不同的五分位，给一个按构造恒为 0.5 的比率加了抽样噪声。改成按轨迹拆并列（同一条轨迹的窗口留在同一个五分位），补了测试。线和数据都没动。
-- **I1a-obs（K = 8 上下文，collision_fit 读法）**：
+- **I0 passed** (system level and each scene): closed forms (head-on, oblique with friction, tilted flight, walls) max error 2.8e-13 px (line 1e-6); against the reference integrator (256 sub-steps) 1.9e-9 px; events 129/129 detected, time difference 2.6e-10 tick; budget residual 2.5e-15; momentum, angular momentum, energy bookkeeping per collision ≤ 1.3e-15 (line 1e-8); KS + DKW upper bounds for radius, impact parameter, contact time 0.0070 / 0.0081 / 0.0072 (line 0.01).
+- **I3, I4, I6, I7 passed**: I4 median 7.7 px (line 6.9), 8 % below f; I7 per-tick displacement p95 10.7 px, 3.5 % of ticks above 16 px in the worst corner (line 20 %); I6 passed for all four coordinates.
+- **I2 failed (the 70 % line)**: 50 % of registered contexts and 47 % of registered prediction windows contained a collision; over all five starts 39 % / 39 %. The aimed collision fell in one of the two registered contexts only, so 70 % was out of reach in that design. The line was not relaxed. The spread of the collision rate over coefficient quintiles: 0 for registered windows (by construction), ≤ 2.8 pp over all starts (line 10).
+  - A first four-scene scan showed 13 pp for M3b and `wall_return`. The cause was the statistic: e is exactly 1 in 30 %, ties were split at random per window, and the two windows of one trajectory landed in different quintiles. Ties are now split per trajectory; a test was added. Neither the line nor the data changed.
+- **I1a-obs (K = 8 context, `collision_fit`)**:
 
-| 坐标 | 物理项 | I1a-full | I1a-obs R²（95% 区间） | I1b 两端中位 / < f | 结论 |
+| coordinate | term | I1a-full | I1a-obs R² (95 % CI) | I1b ends median / < f | verdict |
 |---|---|---|---|---|---|
-| ln(m₁/m₀) | 惯性 | 0.93 | **0.72**（0.69–0.74） | 10.9 像素 / 3% | 过；两盘 0.81、三盘 0.70、M3b 0.81 过，**折返 0.53 不过**；外推 0.69 |
-| ln(m₂/m₀)（三盘） | 惯性 | 0.67 | 0.26（0.14–0.37） | 2.8 / 43% | 不过 |
-| e | 恢复 | 0.84 | 0.35（0.30–0.38） | 5.8 / 13%（线 5.06，过） | I1a 不过 |
-| μ_t（M3b） | 切向摩擦 | 0.66 | −0.03（−0.12–0.06） | 0.9 / 70% | 不过 |
+| ln(m₁/m₀) | inertia | 0.93 | **0.72** (0.69–0.74) | 10.9 px / 3 % | pass; two-disc 0.81, three-disc 0.70, M3b 0.81 pass, **wall_return 0.53 fails**; extrapolation 0.69 |
+| ln(m₂/m₀) (three discs) | inertia | 0.67 | 0.26 (0.14–0.37) | 2.8 / 43 % | fail |
+| e | restitution | 0.84 | 0.35 (0.30–0.38) | 5.8 / 13 % (line 5.06, pass) | I1a fails |
+| μ_t (M3b) | tangential friction | 0.66 | −0.03 (−0.12–0.06) | 0.9 / 70 % | fail |
 
-  折返场景在这个读法下更低：上下文里常有撞墙和第二次碰撞（26% 的上下文里已经有第二次碰撞），“每个盘两段直线”的拟合特征不够用。原始窗口读法更低（质量比 0.38，e 0.10）。组合段的 R² 为负是因为组合角里目标的方差本身很小，不是读反了。
-- **K = 8 口径下，可辨识的不同物理项只有 1 个（惯性），规格书 §3.1 要 2 个：不满足。** 折返场景自己一项都没有。认证记录里所有条目都低于 4 级（I1a-vis、I8 是 P7 的事）。
-- **信息上限（初态未知的 Cramér–Rao，最好情况 R²）**：
+- **Under K = 8 only one distinct physical term (inertia) was identifiable; spec §3.1 asks for 2: not met.** Every certification record stayed below level 4 (I1a-vis and I8 belong to P7).
+- **Information bound (Cramér–Rao with unknown initial state, best-case R²; lowest to highest scene)**:
 
-| 口径 | ln(m₁/m₀) | e | μ_t |
+| reading | ln(m₁/m₀) | e | μ_t |
 |---|---|---|---|
-| K = 8，f = 2.3（现行） | 0.81–0.92 | 0.53–0.73 | 0.65 |
-| K = 16，f = 2.3 | 0.93–0.98 | 0.79–0.90 | 0.86 |
-| K = 8，f = 1.0 | 0.95–0.98 | 0.83–0.92 | 0.88 |
+| K = 8, f = 2.3 | 0.81–0.92 | 0.53–0.73 | 0.65 |
+| K = 16, f = 2.3 | 0.93–0.98 | 0.79–0.90 | 0.86 |
+| K = 8, f = 1.0 | 0.95–0.98 | 0.83–0.92 | 0.88 |
 
-  每格是四个场景里的最低到最高；最低的都是折返场景（被撞的盘慢、离墙近，碰撞前后可用的帧少）。
+  These bounds were computed with a pseudo-inverse that gave zero variance to null directions (Codex finding, §9); the μ_t column is optimistic.
+  Even where μ_t can be read, its I1b is 0.9 px (the Coulomb impulse is capped by μ_t·J_n, a small correction to the paths), so μ_t structurally fails I1b in this design: M3b stays as the combined "collision + friction + spin" scene and as the test scene for L10, L12; μ_t is still randomised and is not claimed identifiable.
 
-  μ_t 即使读得出，I1b 也只有 0.9 像素（库仑冲量被 μ_t·J_n 封顶，对轨迹是小修正；把初始自旋加到 1.2、范围加到 0.4 也只到 1.8 像素），所以 μ_t 在这个设计里结构性地过不了 I1b：M3b 作为“碰撞 + 摩擦 + 转动”的组合场景和 L10、L12 的检验场景保留，μ_t 照常随机但不声称可辨识。
+## 5. "Identified, then used": what the wall-return scene adds (`param_use`; K = 8 period)
 
-## 5. “辨识后用上”：折返场景解决了什么（`param_use`）
+In the other three scenes a pair collides once: after a context with the collision the motion is free flight that does not depend on mass. `param_use`: on registered windows whose context holds the collision, start from the true state at t0, switch one coefficient between the ends of its range, roll both forward 8 ticks and compare the positions.
 
-原来三个场景一对盘只碰一次：含碰撞的上下文之后基本是和质量无关的自由飞行。度量 `param_use`：在上下文含碰撞（`context_ok`）的登记窗口上，从 t0 的真实状态出发，把一个系数换到范围两端，各自往后推 8 tick，比预测位置。
-
-| 场景 | 质量比：预测有差别的窗口 / 差到 5.06 像素以上 / 有差别时的中位 | e：同上 |
+| scene | mass ratio: windows where the prediction differs / by ≥ 5.06 px / median where it differs | e: same |
 |---|---|---|
-| 两盘 | 7% / 6% / 30.6 像素 | 5% / 2% / 3.0 |
-| 三盘 | 13% / 10% / 10.0 | 24% / 12% / 4.7 |
-| M3b | 5% / 5% / 23.3 | 4% / 3% / 9.4 |
-| **折返** | **39% / 31% / 12.0** | **45% / 28% / 6.5** |
+| two discs | 7 % / 6 % / 30.6 px | 5 % / 2 % / 3.0 |
+| three discs | 13 % / 10 % / 10.0 | 24 % / 12 % / 4.7 |
+| M3b | 5 % / 5 % / 23.3 | 4 % / 3 % / 9.4 |
+| **wall return** | **39 % / 31 % / 12.0** | **45 % / 28 % / 6.5** |
 
-折返场景里，第一次碰撞按瞄准时刻发生的占 99%，同一对盘在随后的预测窗里再碰的约 39%（按质量比五分位 52% / 61% / 45% / 31% / 9%）；登记窗口里“上下文和预测窗各有一次碰撞”的占 19%（其他场景 2%–8%）。这个场景给了“先从上下文辨识系数、再在预测里用上”的题目；其他场景的少量非零是碰巧的再碰。
-代价：折返场景的质量比在 K = 8 读法下 I1a 不过（0.53），e 的 I1b 也不过（3.8 像素）。
+The v1.2 values of this measure are in the per-scene blocks of the scan report.
 
-## 6. “读整条 32 tick 轨迹”读法下的评估（草稿级，没进仓库的扫描器）
+## 6. Assessment of the "read the whole 32-tick trajectory" reading (draft level, K = 8 period, scripts outside the repository)
 
-Jerry 12-16 15:40 UTC 把 M1、M2 的系数读法定为“读整条 32 tick 轨迹”（项目文件夹 `unified-plan/physics-dataset/2026-12-16_m1-m2-coefficient-readout-proposal.md` 方案 A）。协调者让本线程评估 M3 在同一读法下的恢复系数和摩擦。随后 Jerry 15:51 UTC 提出要加长模型看到的上下文，轨迹和上下文的新长度由线程“设计供世界模型学物理的仿真数据集”统一定，M3 跟着那个定。所以这一节只是评估，不改 §3、§4 的现行口径和认证记录；长度定了以后 M3 的登记起点、瞄准窗口和扫描都要按新长度重做（§8）。
-做法（脚本和结果在项目文件夹 `unified-plan/physics-dataset/scratch-dset2/`）：读 t = −1…32 共 34 帧的可观测状态（盘心位置，M3b 加朝向标记端点），每个坐标加 f = 2.3 像素噪声；未知量是在场的全部系数坐标和 t = −1 的初态；系数加训练分布的高斯先验。训练编号 0–1599，每条轨迹都至少有一次非退化的盘–盘碰撞，所以不需要事件条件子集。
+Jerry set the coefficient reading of M1, M2 to "read the whole 32-tick trajectory" (2026-12-16 15:40 UTC); the coordinator asked for the same assessment of M3. Method (scripts and results in the project folder, `scratch-dset2/`): the 34 frames t = −1…32 of the observable state with 2.3 px of noise per coordinate; unknowns are all present coefficient coordinates and the state at t = −1; Gaussian priors of the training distribution on the coefficients. Training ids 0–1599.
 
-| 坐标 | 理论上限（贝叶斯 Cramér–Rao） | 按仿真器拟合的实测 R²（95% 区间） | 按场景（两盘 / 三盘 / M3b / 折返） |
+| coordinate | bound (Bayesian Cramér–Rao) | measured R² of the simulator fit (95 % CI) | by scene (two / three / M3b / wall return) |
 |---|---|---|---|
-| ln(m₁/m₀) | 0.99 | 0.86（0.82–0.89）过 | 0.97 / 0.90 / 0.96 / 0.56（0.40–0.69，跨线） |
-| e | 0.97 | **0.86（0.83–0.89）过**（K = 8 口径是 0.35） | 0.94 / 0.81 / 0.89 / 0.79，都过 |
-| ln(m₂/m₀)（三盘） | 0.71；第三个盘被碰到的 73% 轨迹里 0.97 | 0.44；被碰到的轨迹 0.65（0.49–0.78）边界 | — |
-| μ_t（M3b） | 0.70 | 0.54（0.47–0.60）不过 | — |
+| ln(m₁/m₀) | 0.99 | 0.86 (0.82–0.89) pass | 0.97 / 0.90 / 0.96 / 0.56 (0.40–0.69, straddles the line) |
+| e | 0.97 | **0.86 (0.83–0.89) pass** (0.35 under K = 8) | 0.94 / 0.81 / 0.89 / 0.79, all pass |
+| ln(m₂/m₀) (three discs) | 0.71; 0.97 on the 73 % of trajectories where the third disc is hit | 0.44; 0.65 (0.49–0.78) where it is hit, boundary | — |
+| μ_t (M3b) | 0.70 | 0.54 (0.47–0.60) fail | — |
 
-- 上限随读的长度（同一算法，从轨迹头读起，现有 32 tick 轨迹）：读到 tick 16 时含碰撞的窗口里 e 0.71；读到 tick 24 时 e 0.92、质量比 0.98、μ_t 0.63、第二个质量比 0.61，且每条轨迹的窗口里都有碰撞；整条是上表。
-- 估计器（第一版）：初态先由每个盘碰撞前的弹道前缀定（去掉已知的倾斜位移后的直线拟合，前缀长度由残差检验定）；系数从先验均值和 ±1 个标准差三个起点出发；拟合区间分三段加长（12、20、34 帧）；取代价最小的解。
-- 事件驱动的代价函数有很多局部极小。12% 的拟合残差明显偏大（χ²/自由度 > 1.5，不看真值就能检出），集中在折返（20%）和三盘（20%）。折返场景质量比的 0.56 是优化器没找到最优（真值处的代价更低；上限 0.98），不是信息不够。
-- 按这个读法，e 的 I1a 过，e 的 I1b 系统级本来就过（5.8 像素、13%），所以 M3 系统级有惯性、恢复两项不同的物理项，规格书 §3.1 能满足。按场景：两盘、M3b 两项齐；三盘 e 的 I1b 差一点（5.6 像素，低于 f 的占 21%，线 20%）；折返场景质量比跨线、e 的 I1b 不过（3.8 像素）。
-- μ_t 仍不主张（上限 0.70，实测 0.54，I1b 0.9 像素）。
-- 和 M1、M2 方案 §3 相同的限制：这证明系数在数据里，不证明模型在 8 tick 上下文的预测里用上了；预测题的参照不能用整条轨迹估出的系数。
+- The event-driven cost has many local minima: 12 % of fits have a clearly large residual (χ²/dof > 1.5, detectable without the truth), concentrated in wall return (20 %) and three discs (20 %). The 0.56 of the wall-return mass ratio is the optimiser missing the optimum (the cost at the truth is lower; bound 0.98), not missing information.
+- Same limit as for M1, M2: this shows that the coefficients are in the data, not that a model uses them in its predictions.
 
-## 7. 测试
+## 7. Tests
 
-`tests/test_dset2_collisions.py`（23 项）：登记和数据集串、帧 / 隐藏状态布局 / 逐位续算（四个训练场景各一个编号）、认证编号段和划分断言、三个系统的场景编号、随机流（几何只用流 0、不用任何系数）、取参（组合角、外推、零比例、非活动坐标 NaN）、登记窗口和瞄准（第一次碰撞时刻 = 瞄准时刻）、正碰闭式解、带摩擦斜碰（滑动 / 粘住两种、冲量、转动、守恒、能量账）、倾斜和撞墙、收支和参照积分器、事件和适用掩码、折返场景的闭式几何（等质量静止靶的再碰时刻）和“第二次碰撞是结果不是筛选条件”、渲染（朝向标记只在 M3b，质量和 e 不上画面）、四个违反算子（只在 t_v 之后、续算逐位相同）、扫描器的事件筛选、I2 的线和并列取值的拆法、非弹性坍缩、仓库里的扫描文件能重新生成认证记录。
-故意改坏 19 处全部被抓到：第一轮 15 处（法向冲量、能量损失、库仑封顶、转动符号、转动惯量、倾斜增益、墙、V4 / 违反起始 tick、几何用错随机流、摩擦在别的场景生效、组合角不剔除、去掉 TC 规则、扫描器把退化碰撞当事件、I2 不看 70% 线）；折返场景 3 处（离墙距离公式、对准窗口不分场景、上下文筛选把第二次碰撞也算上）；I2 并列取值改回按窗口随机拆 1 处。
-M1、M2：`tests/test_dset1_physlaw.py` 照过（改了 2 处：`split_of(2000)` 现在是 `certification`；`test_params_draws` 只对 M1、M2 参数化）。新旧扫描器对 M1、M2 逐数字对比，1600 条规模下不变。
+`tests/test_dset2_collisions.py` (28 tests): registration and dataset strings (M3 needs `horizon=64…spec=2`; 32 raises), frames / hidden-state layout / bit-identical continuation, certification id block and split assertions, scene ids of three systems, random streams (the configuration at contact uses stream 0 only and no coefficient; the actions serve only to integrate back from the contact), exactness of the single-disc back integration, coefficient draws, registered windows and aiming (the first disc–disc contact is the aimed pair within 1e-6 tick whatever the coefficients; the forward check returns None when another pair touches first), head-on closed form, oblique collision with friction, tilt and walls, wall re-contact under tilt, no wall penetration in continuous time over whole trajectories, budgets and reference integrator, events and applicability masks, wall-return geometry and "the second collision is an outcome, not a filter", rendering, the four violation operators, null directions marked unidentifiable in the information bound, the scanner's event filter / I2 / rollout start / revealed split / tie-break, break fit, inelastic collapse, the stored scan regenerates the stored certification records.
+Deliberate breakages, three batches, all caught: 19 in the K = 8 period (normal impulse, energy loss, Coulomb cap, spin sign, moment of inertia, tilt gain, walls, violation start tick, wrong random stream for the geometry, friction active in other scenes, combination corner not excluded, TC rule removed, degenerate collisions counted as events, I2 ignoring the 70 % line, 3 in the wall-return scene, 1 in the I2 tie-break); 9 for the Codex findings (§9); 18 for the v1.2 rework (sign and tick order of the back integration, actions shifted by one tick, out-of-bounds check after contact, forward check ignoring which pair touched, rotation of registered starts, aiming window, frames kept around a qualified collision, rollout-start rule, revealed split, spec version in the dataset string, …). One of the 18 was missed at first (the forward check still returning a time difference when another pair touched first); an assertion was added and it is caught now.
+M1, M2: the affected tests of `tests/test_dset1_physlaw.py` take `horizon` and `spec` per system; the behaviour of M1, M2 and the golden SHAs are unchanged. Related test files (`tests/test_dset2_collisions.py`, `tests/test_dset1_physlaw.py`): 93 passed, 1 skipped. The full regression is run once by the integration thread before the merge.
 
-## 8. 没做
+## 8. Not done
 
-M4–M6（P2 其余）、I5 剂量、I1a-vis / I8（P7）、正式数据。“读整条轨迹”的估计器还没进仓库的扫描器（§6），等和线程“做整条轨迹系数估计器并正式扫描”共用一个入口。轨迹和上下文的新长度定下来后，`anchor_window`、折返场景的两个瞄准时刻、I2 和全部读数要按新长度重做。认证专用编号段上的正式认证跑（`--ids certification`）等口径定了再跑，现在的数是筛查用的训练编号 0–1599。全量回归留到合入前跑一次。
+M4–M6 (rest of P2), I5 dose, I1a-vis / I8 (P7), formal data. The I1a reading declared by v1.2 (simulator fit over the whole registered context, `physlaw.fit_readout`) is not in the repository yet; the `problem` of M3 will be attached when it lands, and the present I1a-obs is an interim reading (§10). The formal 1600-id scan, the formal certification run on the certification id block (`--ids certification`) and the final scope-freeze table wait for the decision on the action schedule (§11). The per-window event marks (collision in the context / in the prediction / revealed or not) exist in the scanner only, not yet as a truth field. The time index inside `LawExamAdapter` still uses the default K = 8 (per-system K there is left to the shared-code thread). The fixed code has not been through a second Codex review.
+
+## 9. First Codex review (tag DSET2, on 243b572): all 7 findings were correct, fixed in f5214b3
+
+| level | finding | fix | effect on earlier numbers |
+|---|---|---|---|
+| P1 | the root of a wall re-contact under tilt was dropped (`_wall_time` returned "no root" at c ≤ 0), so a disc could pass through a wall. An independent replay of 2400 trajectories by another thread found the same place | at c ≤ 0, v > 0, a < 0 the root −2v/a is returned; a disc at rest pressed on a wall, or beyond a wall by more than 1e-9 px at the start of a tick, raises | rerun on the initial values of 243b572: 0 of 1600 training, 0 of 300 combination, 1 of 300 extrapolation trajectories changed (max 0.03 px) |
+| P1 | the information bound used a pseudo-inverse: null directions got zero variance and looked perfectly identifiable | `crb_sd` marks null directions unidentifiable (infinite) and reports their share; `shrink_r2` follows | the best-case R² of μ_t in the K = 8 table was too high |
+| P1 | with worlds, the coefficient vector of a world depended on the scene of the id | the vector depends on the world only; inactive corners are recorded separately | default dataset strings carry no worlds: none |
+| P2 | the "return time" of the wall-return scene is exact in the collinear reference case only, yet was recorded as exact | renamed `nominal_return_time`, documented, test added | none |
+| P2 | `--ids certification` did not reach the per-trajectory checks of I0 | it does, and the ids used are recorded | reported numbers used training ids: none |
+| P3 | `assert_certification_ids` accepted non-integers | integers only | none |
+| P3 | the break-fit test was too loose | on-grid and off-grid breaks asserted separately | none |
+
+Each fix has its deliberate breakages (9 in total), all caught. The K = 8 reference tables were not regenerated in the repository because the protocol then changed to v1.2; a partial rescan (pooled I0–I7, I6 passing) is in the project folder, `scratch-dset2/fix1_k8_scan/`.
+
+## 10. Rework for spec v1.2 (lengths set by Jerry 2026-12-16 16:21 UTC, aiming by Jerry 17:03 UTC)
+
+**Protocol** (M3 only; M1, M2 stay on v1.0 with K = 8 and 32 ticks and are moved by another thread): 64 ticks, registered context K = 32, scan starts {32, 38, 44, 50, 56}, two registered per id by rotation with id mod 5: (32, 44), (38, 50), (44, 56), (32, 50), (38, 56). Predictions T ∈ {1, 2, 4, 8} at every start, T = 16 for t₀ ≤ 48 only, T = 32 for t₀ = 32 only; matched rollouts stay at 8 ticks. Violations start at t_v ∈ [36, 56]. `time_index.PROTOCOLS` is this segment's temporary registry (`context_length`, `scan_starts`, `registered_starts(id, system)`, `core.horizon(system)`, `core.spec_version(system)`), to be replaced when the shared code unifies it. The dataset string carries the version: `unequal_collisions~horizon=64,prand=train,spec=2,tubelet=pair:2000`; an M3 string with `horizon=32` or without `spec=2` raises, so old and new data cannot be mixed.
+
+**Aiming: the initial value is integrated back under the trajectory's own actions** (chosen by Jerry on a decision card, 17:03 UTC). Reason: over 64 ticks the tilt carries the discs away; aiming along straight, action-free paths left 69 % of registered contexts with a collision and 17 % with the aimed one. Now:
+1. The configuration at the contact time t_c (positions, velocities, impact parameter, contact point) is drawn from random stream 0 only; it uses no coefficient and no action.
+2. Each disc is integrated back exactly from t_c to t = −1 under the commanded actions of the id (stream 1) and the walls (one disc, constant acceleration, elastic walls, closed form).
+3. A forward run of the production tick from t = −1 (unit masses, e = 1; no coefficient acts before the first contact) checks that the first disc–disc contact is the aimed pair with |Δt| ≤ 1e-6; otherwise the layout is redrawn. The redraw is the one place where the actions influence which stream-0 layout is kept (86 % of ids keep the first one).
+Aiming window: the first contact lies in the intersection of the two registered contexts with 3 frames on each side, t_c ∈ (13, 30), (19, 36), (25, 42), (19, 30), (25, 36) by id mod 5. In the wall-return and three-disc scenes t_c is also within 7 ticks before the earlier start a, so that the second collision falls in the prediction window of a. The third disc of `three_disc` aims at where the struck disc would go with equal masses and e = 1, so whether and when it hits depends on the coefficients.
+
+**Event rule of I2**: a registered context "contains a qualified collision" when the collision lies inside the context with at least 3 raw frames before and after it. The 70 % line is now within reach.
+
+**Window rule of I1b** (event parameters): the 8-tick matched rollout starts at clip(floor(t_e) − 1 − id mod 5, t₀ − K − 1, t₀ − 8), so the collision falls 1–5 ticks after the start, the same placement a collision had inside the prediction window under v1.0. **For the record**: the first rule written was "collision centred, at least 3 frames on each side"; under it the median of e was 3.8 px (n ≈ 46), and the rule was changed after that number had been seen. The reason for the change: the old rule put the collision in the second half of the window with 2–5 ticks left after it, which is not what "roll 8 ticks forward from a start" measures. The spec thread has ruled on this (17:48 UTC): the new rule is the registered rule from now on and is not to change again; because the rule changed after a result was seen, the I1b of e is recorded as **boundary**, not as passed, until the formal scan reports it with a confidence interval and under uniform placement of the collision in the window. The result is also reported by the distance of the collision from the start (`by_event_offset`).
+
+**Measured** (provisional scan of 400 training ids, 120 combination and 120 extrapolation ids; `reference/physlaw/unequal_collisions_scan.{json,md}`):
+
+- **I0 passes**: closed forms max error 2.8e-13 px; against the reference integrator 2.6e-8 px (line 1e-6); events 260/260, time difference 4.4e-9 tick; budget 1.0e-14; momentum, angular momentum, energy bookkeeping per collision ≤ 4.5e-15; KS + DKW upper bounds for radius, impact parameter, contact time 0.0070 / 0.0081 / 0.0072 (line 0.01). 86 % of ids pass with the first layout drawn, mean 1.27, max 25.
+- **I2 passes**: 100 % of registered contexts contain a qualified collision, spread over coefficient quintiles 0. All five starts: 84 %, largest spread 8.1 pp (line 10).
+- **I3, I7 pass; I4 passes narrowly**: I4 median 7.1 px (line 6.9), 7 % below f, 7.1–7.4 px by scene; I7 per-tick displacement p95 10.5 px (line 16), 3.8 % of ticks above 16 px in the worst corner (line 20 %).
+- **I6**: ln(m₁/m₀) and e pass; ln(m₂/m₀) and μ_t have 95 and 99 trajectories, below the minimum of 200, and are "pending", so the gate as a whole shows as not passed. This is sample size, not leakage: the R² of all four probes is negative. At 1600 ids these two coordinates have about 400 each.
+- **I1a-CR (design check; K = 32, f = 2.3; best-case R² of the Cramér–Rao bound with unknown initial state)**:
+
+| coordinate | pooled | two / three / M3b / wall return | tier |
+|---|---|---|---|
+| ln(m₁/m₀) | 0.98 | 0.98 / 0.98 / 0.99 / 0.96 | generate |
+| e | 0.91 | 0.92 / 0.90 / 0.95 / 0.86 | generate |
+| ln(m₂/m₀) (the 55 registered three-disc contexts that connect discs 0 and 2) | 0.98 | — | generate |
+| μ_t (M3b) | 0.68; unidentifiable in 26 % of contexts | — | measure first |
+
+- **I1a-obs exists as an interim reading only, and under it §3.1 is not met**: the reading declared by v1.2 is the simulator fit over the whole registered context, and the estimator is not in the repository yet. What is reported is `collision_fit` on the 8 ticks around the first collision of the context: ln(m₁/m₀) 0.77 (0.73–0.81) passes (two-disc 0.85, three-disc 0.84, M3b 0.84; wall return 0.54 straddles the line), e 0.26 fails, μ_t fails; ln(m₂/m₀) has 8 samples in that 8-tick sub-window and is pending. Under this reading one distinct physical term (inertia) is identifiable; the scan report and the certification records say "not met" accordingly and every record is below level 4. Whether e passes has to be measured with the declared reading: the design check says the information is there (0.86–0.95), and the whole-trajectory fit of the K = 8 period measured 0.86 (§6), but that is not a number on this data.
+- **I1b (8-tick matched rollouts, coefficient at the ends of its range)**: ln(m₁/m₀) median 11.5 px, 0.4 % below f, pass; ln(m₂/m₀) 8.9 / 5.2 %, pass; e 5.54 / 8.2 % against the line 5.06 (boundary, see the window rule above); μ_t 1.3 / 77 %, fail. e by the distance of the collision from the start, 1…5 ticks: 10.4, 8.9, 6.0, 4.2, 2.9 px. e by scene: two-disc 6.7 / 3 %, three-disc 5.4 / 6 %, M3b 6.9 / 4 %; **wall return 3.3 / 22 % fails** (it failed in the K = 8 period too, 3.8).
+- **"Identified, then used" windows** (a collision in the context and another in the prediction): 17 % of registered windows at T = 8, 31 % at T = 16. Split by whether the coefficients of the predicted collision were already revealed by the context (separate count on 800 ids): in the earlier window of the three-disc scene at T = 8, 0.5 % revealed and 49 % unrevealed (the mass ratio of the third disc is visible only once it has been hit); later window 15.5 % / 4.3 %. Wall return, earlier window: 54 % revealed at T = 8, 64 % at T = 16. The scan report gives `double_windows` by T, earlier / later, revealed / unrevealed.
+- **Sweep**: ids 0–2399 × training / combination / extrapolation × default scenes / 4–5 discs, 14400 trajectories of 64 ticks: 0 errors, the first contact is the aimed pair in 100 %, largest time difference 4e-13, at most 116 layouts drawn; 118 trajectories contain contacts handled by the TC rule.
+
+**Side effect of the back integration (measured)**: the state before the contact predicts the actions that follow. On 1600 ids of the two-disc scenes, from the state within the 12 ticks before t_c: R² 0.07 for the action of the next tick, 0.14–0.19 for the mean action of the next 4 ticks, 0.17–0.23 for the mean of the next 8 (ridge to GBT). After the contact it is about 0. Cause: the speeds at contact are confined to [3, 7] px/tick, so the velocity before the contact carries information on the tilt to come. No registered window starts before the aimed contact (0 %); over the five scan starts 9.4 % of windows are affected. Longer action segments would enlarge the effect. The spec thread has ruled (spec §3.8, 17:48 UTC) that a window whose prediction start lies before the aimed first contact is used by no arm in training, validation or test, and added a gate I6e on the windows actually used; the per-trajectory "earliest usable start" field this needs is not in this commit.
+
+## 11. Waiting
+
+Jerry asked (2026-12-16 17:33 UTC) that every action be "carried through", so the shared action sampler will probably move to long segments; another thread is preparing the proposal. The initial values of M3 are integrated back under the actions, so a new schedule means new initial values and new scans throughout; the aiming code reads the whole commanded action sequence and does not depend on the segment length, so it needs a rerun, not a rewrite. Waiting for that decision: the formal 1600-id scan, the final scope-freeze table, and whether to re-aim the three-disc scene so that fewer earlier windows are "unrevealed".
+Merge procedure (coordinator, 17:31 UTC): this segment runs its related tests only and hands its branch head to the integration thread, which stacks the segments and runs the full regression once. A second Codex review waits for the review machine to be released.

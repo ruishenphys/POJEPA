@@ -50,6 +50,8 @@ from . import core, time_index
 from .core import Coef, LawModel, Setup
 from .render import MARKER_COLOR, Canvas
 
+NAME = "unequal_collisions"
+
 BOX = 256.
 G0 = .7                      # px / tick^2 per unit action (table tilt), spec §3.5 action manifest M3
 MAX_EVENTS_PER_TICK = 1024
@@ -69,47 +71,79 @@ WALL_B_SCALE = 1./3.         # impact parameter b / R ~ U[0, 0.3]: the struck di
 WALL_TILT = math.radians(15.)  # line of centres at contact within this angle of the wall normal
 TARGET_SPEED = 1.5           # px / tick: speed of the struck disc before the first contact ~ U[0, 1.5], any direction
 RETURN_LEAD = (2., 5.)       # ticks after the earlier registered start at which equal masses would meet again
+LEAD_MAX = 7.                # wall_return / three_disc: the first contact is at most this long before the earlier start
+PREDICTION_TICKS = 8         # length of the matched rollouts (I1b, I4): the second contact is aimed at this window after a
+GEOMETRY_CACHE = 8192        # (id, shape) entries kept by UnequalCollisions.geometry (a pure function of them)
+AIM_TOL = 1e-6               # ticks: the forward run must find the first disc-disc contact this close to the drawn t_c
 
 # aiming (stream 0), card M3 with the DSET2 range freeze (docs/segments/DSET2.md §2; the card's values are [提议]):
 # impact parameter b in [0, 0.9 (r_i + r_j)] (= [0, 1.8 r] for equal radii, card); speeds U[3, 7] px/tick (card: U[2, 6]); the
 # second disc of an aimed pair heads within +-90 degrees of opposite to the first (card: any direction), so the approach speed
 # is at least sqrt(v_i^2 + v_j^2): slow catch-up contacts carried almost no information on the mass ratio (I1a);
-# contact tick on the dataset clock (the initial value is drawn at t = -1, spec §3.8), anchored by anchor_window()
+# contact tick on the dataset clock, anchored by anchor_window(); the configuration at the contact is drawn and the initial
+# value at t = -1 follows from it by integrating backwards under the id's own actions (UnequalCollisions.geometry)
 SPEED = (3., 7.)
 B_MAX = .9
 RADII = (10., 14.)
 SPIN0 = .3                   # rad / tick: initial spins U[-SPIN0, SPIN0] (spin_friction): rim speed up to ~4 px/tick
 CENTER = (64., 192.)         # contact points of the aimed pairs: uniform in the admissible part of this square
 FOLLOW_DELAY = (1., 4.)      # three_disc / many_disc: the extra disc is aimed at a target's free path this long after t_c
-OUTER_TRIES, INNER_TRIES = 2000, 100   # rejection budget of the aiming (whole layout / one pair or follower)
+OUTER_TRIES = 2000           # rejection budget of the aiming (whole layouts)
 CLEAR_FRAMES = 3             # raw frames of the context strictly before and strictly after the anchored contact (>= 2: spec §3.2 I7)
 MARKER = (.25, .85)          # orientation marker: radial segment from 0.25 r to 0.85 r
 
 
 def anchor_window(trajectory_id, scene=None):
-    """(lo, hi) for the first contact time t_c of an id with registered starts a < b (time_index.registered_starts):
-    - context of b (pair encoding: raw frames b - K - 1 .. b): at least CLEAR_FRAMES frames strictly before and strictly after
-      the contact, i.e. b - K - 2 + CLEAR_FRAMES < t_c < b + 1 - CLEAR_FRAMES;
-    - prediction of a (frames a + 1 .. a + K): the contact at least one tick after a (the frames given to the model are all
-      before it) with at least CLEAR_FRAMES frames after it, i.e. a + 1 <= t_c < a + K + 1 - CLEAR_FRAMES.
-    wall_return: the first contact sits in the context of the *earlier* start a with the same clearances (the return and the
-    second contact are aimed at a's prediction), which also keeps the tilt drift before the contact small (median 0.5 - 8 px)."""
-    a, b = time_index.registered_starts(trajectory_id)
-    K = time_index.K_CONTEXT
-    if scene == "wall_return":
-        return float(a-K-2+CLEAR_FRAMES), float(a+1-CLEAR_FRAMES)
-    lo = max(b-K-2+CLEAR_FRAMES, a+1)
-    hi = min(b+1-CLEAR_FRAMES, a+K+1-CLEAR_FRAMES)
+    """(lo, hi) for the first contact time t_c of an id with registered starts a < b (time_index.registered_starts) and the
+    registered context length K (spec v1.2: K = 32, pair encoding, raw frames t0 - K - 1 .. t0): the contact lies in *both*
+    registered contexts with at least CLEAR_FRAMES frames strictly before and strictly after it, i.e.
+    b - K - 2 + CLEAR_FRAMES < t_c < a + 1 - CLEAR_FRAMES (starts 32 .. 56: between 13 and 42).
+    wall_return, three_disc: also t_c > a - LEAD_MAX, because their second contact is aimed at the prediction window of a and
+    the aim degrades with the time between the two contacts."""
+    a, b = time_index.registered_starts(trajectory_id, NAME)
+    K = time_index.context_length(NAME)
+    lo, hi = float(b-K-2+CLEAR_FRAMES), float(a+1-CLEAR_FRAMES)
+    if scene in ("wall_return", "three_disc"):
+        lo = max(lo, a-LEAD_MAX)
     if not lo < hi:
         raise AssertionError(f"empty anchor window for starts {(a, b)}")
-    return float(lo), float(hi)
+    return lo, hi
 
 
-def _clear_until(d, w, R, tau):
-    """True when two free straight paths (relative start d, relative velocity w) stay more than R apart on [0, tau]."""
-    A = float(w@w)
-    t = 0. if A == 0. else min(max(-float(d@w)/A, 0.), tau)
-    return math.hypot(*(d+w*t)) > R
+def _fly(x, v, a, tau, r):
+    """One disc of radius r alone: constant acceleration a and elastic walls for a time tau. → (x, v). The same wall rule as
+    the tick (_wall_time); a resting wall contact raises RuntimeError."""
+    x = np.array(x, dtype=np.float64); v = np.array(v, dtype=np.float64); rem = float(tau)
+    for _ in range(MAX_EVENTS_PER_TICK):
+        best, axis = None, None
+        for k in range(2):
+            for c, vv, aa in ((x[k]-r, v[k], a[k]), (BOX-r-x[k], -v[k], -a[k])):
+                t = _wall_time(c, vv, aa, rem)
+                if t is not None and (best is None or t < best):
+                    best, axis = t, k
+        if best is None:
+            return x+v*rem+.5*a*rem*rem, v+a*rem
+        x = x+v*best+.5*a*best*best; v = v+a*best
+        v[axis] = -v[axis]
+        rem -= best
+        if rem <= 0.:
+            return x, v
+    raise RuntimeError(f"{NAME}: more than {MAX_EVENTS_PER_TICK} wall events of one disc in one tick")
+
+
+def _back(x, v, t, u, r):
+    """State at t = -1 of a disc that alone (no other disc in its way) is at (x, v) at time t >= 0 under the actions u:
+    y(s) = x(t - s) obeys y'' = +a with y'(0) = -v, and an elastic wall reflects the same way in both time directions, so the
+    backward path is a forward flight with the velocity reversed and the action segments in reverse order: the part of tick
+    floor(t) before t, the ticks floor(t) - 1 .. 0, and the zero-action pre-run tick -1 (spec §3.8)."""
+    y, w = np.asarray(x, dtype=np.float64), -np.asarray(v, dtype=np.float64)
+    k = int(math.floor(t)); frac = t-k
+    if frac > 0.:
+        y, w = _fly(y, w, G0*u[k], frac, r)
+    for kk in range(k-1, -1, -1):
+        y, w = _fly(y, w, G0*u[kk], 1., r)
+    y, w = _fly(y, w, np.zeros(2), 1., r)
+    return y, -w
 
 
 def _log_ratio_cdf(d, w):
@@ -174,7 +208,7 @@ def _pair_time(d, w, R, rem):
 
 class UnequalCollisions(LawModel):
     """M3 unequal_collisions (system). See the module docstring for the physics, scenes and coefficients."""
-    name = "unequal_collisions"
+    name = NAME
     encoding = "pair"
     NMAX = 5
     G0 = G0
@@ -214,6 +248,9 @@ class UnequalCollisions(LawModel):
                   "no_action": "ignore the tilt (a = 0)"}
     LAWS = ("L1", "L3", "L4", "L5", "L5_conservation", "L10", "L11", "L12", "L13", "events")
 
+    def __init__(self):
+        self._geometry_cache = {}
+
     # ———————————————— geometry and initial values (stream 0) ————————————————
     def n_bodies(self, geometry):
         return geometry["n"]
@@ -222,34 +259,54 @@ class UnequalCollisions(LawModel):
         return setup.geometry["n"]
 
     def geometry(self, trajectory_id, shape):
-        """Stream 0, fixed consumption order (independent of shape and coefficients): scene coin, count coin, radii (5),
-        orientations (5), spins (5), the anchored contact times (2), the follower delay and target coin, the impact parameters
-        (3), then per aimed pair speeds, directions and contact point, redrawn until the discs fit and do not overlap at t = -1. Uses no coefficient.
+        """Initial values with the anchored collisions (stream 0 for every draw; the id's commanded actions, stream 1, only to
+        carry the drawn contact configuration back to t = -1; no coefficient). Cached per (id, shape).
 
-        Aiming (card M3, with the contact time anchored to the windows; DSET2): a pair (i, j) gets speeds U[SPEED], the first
-        heading U[0, 2pi) and the second within 90 degrees of the opposite heading, an impact parameter b = U[0, 0.9] (r_i + r_j) and a contact tick t_c; positions at t = -1 are put back along the
-        free straight paths, so without walls and with no other disc in the way the pair touches at t_c whatever the masses,
-        restitution and tilt (the common acceleration does not change relative motion). The contact point P is uniform in the
-        part of [64, 192]^2 that keeps both starts inside the walls. t_c ~ U(anchor_window(id)): the id's two registered starts
-        a < b (time_index.registered_starts) and t_c inside the context of b and the prediction of a, with at least three frames
-        on each side, so every registered window shows the collision (one in its context, the other in its prediction). The card's
-        U[1, 10] put it in the first contexts only (33 % of contexts, 7 % of prediction windows, DSET2 scan).
-        wall_return: pair (0, 1) aimed by _aim_wall_return (same anchored t_c; disc 1 between disc 0 and a wall).
-        two_disc / spin_friction: pair (0, 1). three_disc: pair (0, 1), and disc 2 aimed at the free (pre-collision) path of
-        disc 0 or 1 (coin) for t_c + delta, delta ~ U[1, 4], on a path that stays clear of discs 0 and 1 until t_c (so the
-        anchored contact happens first); whether disc 2 then meets anything is physics (the target has collided). many_disc:
-        pairs (0, 1) and (2, 3) with independent anchored contact times, the second pair on paths that stay clear of the first
-        until the earlier of the two contacts (so that one happens as aimed; the later one unless an outgoing disc interferes), and for n = 5 disc 4 aimed like disc 2 of three_disc."""
+        What is drawn (spec v1.2, DSET2): the configuration *at the contact*. A pair (i, j) gets a contact time
+        t_c ~ U(anchor_window(id, scene)), speeds U[SPEED], the first heading U[0, 2 pi) and the second within 90 degrees of the
+        opposite heading, an impact parameter b = U[0, 0.9] (r_i + r_j) and a contact point P uniform in CENTER^2; this fixes
+        both positions and velocities just before the contact, whatever the masses, restitution and tilt. Each disc is then
+        integrated backwards alone to t = -1 under the id's own actions and the walls (_back: exact, a single disc with elastic
+        walls is time-reversible), and a forward run of the production tick checks that the first disc-disc contact of the whole
+        layout is that pair at t_c (within AIM_TOL); otherwise the whole layout is redrawn. Before the first disc-disc contact no
+        coefficient acts (walls are elastic, the tilt accelerates every disc alike), so the check uses none.
+        Why the actions are needed: t_c lies 13 - 42 ticks after the start (both registered contexts of 32 ticks contain it),
+        a disc crosses the box in that time and the tilt decides when it meets which wall. Aiming on a level table leaves the
+        aimed contact in 17 % of the trajectories and a collision in 69 % of the registered contexts (prototype, 1600 ids);
+        with the actions both are 100 %. Consequences, recorded in docs/segments/DSET2.md: the state at t_c is independent of
+        the actions and coefficients; the state at t = -1 is a function of streams 0 and 1 (not of stream 0 alone); action
+        counterfactuals that replace the actions from a registered start on (all starts are after t_c) keep the contact.
+
+        Stream 0, fixed order: scene coin, count coin, radii (5), orientations (5), spins (5), contact-time uniforms (2), the
+        follower's nominal-contact uniform and target coin, the impact parameters (3; drawn once, never redrawn); then per
+        attempt a fixed number of uniforms: 6 per pair (7 in wall_return) and 2 for the follower.
+        wall_return: pair (0, 1) from _contact_wall_return (disc 1 between disc 0 and a wall; the return aimed at the
+        prediction window of the earlier start). two_disc / spin_friction: pair (0, 1). three_disc: pair (0, 1) and disc 2
+        aimed, at t_c, at the path one of them (coin) would take after the *reference* outcome of the first contact (equal
+        masses, e = 1: the normal velocity components swap), touching it at a nominal time in the prediction window of the
+        earlier start; relative motion is taken straight from t_c on (the tilt drops out, walls are ignored). Whether and
+        when disc 2 hits depends on the real mass ratio and e; that dependence is the point (as in wall_return), the share is
+        measured, and no coefficient of the id is used. many_disc: pairs (0, 1) and (2, 3) with independent contact times in
+        the same window (the earlier one is checked; the later one happens as aimed unless an outgoing disc interferes), and
+        for n = 5 disc 4 aimed like disc 2 of three_disc."""
+        key = (trajectory_id, shape)
+        if key not in self._geometry_cache:
+            if len(self._geometry_cache) >= GEOMETRY_CACHE:
+                self._geometry_cache.pop(next(iter(self._geometry_cache)))
+            self._geometry_cache[key] = self._draw_geometry(trajectory_id, shape)
+        geo = self._geometry_cache[key]
+        return {k: (v.copy() if isinstance(v, np.ndarray) else list(v) if isinstance(v, list) else v) for k, v in geo.items()}
+
+    def _draw_geometry(self, trajectory_id, shape):
         g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
+        horizon = core.horizon(self.name)
+        u = core.expand(*core.commanded(self.name, trajectory_id, horizon), horizon)
         scene_coin, count_coin = g.random(), g.random()
         radii = g.uniform(*RADII, 5)
         theta = g.uniform(0., 2*math.pi, 5)
         spin = g.uniform(-SPIN0, SPIN0, 5)
-        lo, hi = anchor_window(trajectory_id, None if shape is not None else
-                               TRAIN_SCENES[min(int(len(TRAIN_SCENES)*scene_coin), len(TRAIN_SCENES)-1)])
-        t_c = g.uniform(lo, hi, 2)
-        delta = g.uniform(*FOLLOW_DELAY); follow_coin = g.random()
-        b_frac = g.uniform(0., B_MAX, 3)          # pair (0, 1), pair (2, 3), follower: drawn once, never redrawn by the rejection
+        u_tc = g.random(2); u_follow = g.random(); follow_coin = g.random()
+        b_frac = g.uniform(0., B_MAX, 3)          # pair (0, 1), pair (2, 3), follower
         if shape is None:
             scene = TRAIN_SCENES[min(int(len(TRAIN_SCENES)*scene_coin), len(TRAIN_SCENES)-1)]
             n = SCENE_BODIES[scene]
@@ -257,95 +314,111 @@ class UnequalCollisions(LawModel):
             scene, n = shape, 4+min(int(2*count_coin), 1)
         else:
             raise ValueError(f"{self.name}: shape must be one of {self.SHAPES} or None")
+        a_start = time_index.registered_starts(trajectory_id, self.name)[0]
+        lo, hi = anchor_window(trajectory_id, scene)
+        t_c = lo+(hi-lo)*u_tc
+        t_follow = a_start+1.+(PREDICTION_TICKS-CLEAR_FRAMES)*u_follow        # a + 1 <= t < a + PREDICTION_TICKS + 1 - CLEAR_FRAMES
         r = radii[:n]
         pairs = [(0, 1)]+([(2, 3)] if scene == "many_disc" else [])
         follower = 2 if scene == "three_disc" else (4 if scene == "many_disc" and n == 5 else None)
-        attempts = 0
-        t_first = float(min(t_c[:len(pairs)]))      # all aimed discs are on their free paths until the earliest aimed contact
-        for _ in range(OUTER_TRIES):
-            x = np.zeros((n, 2)); v = np.zeros((n, 2)); aims = []
-            ok = True
-            for p_i, (i, j) in enumerate(pairs):
-                for _ in range(INNER_TRIES):
-                    attempts += 1
-                    if scene == "wall_return":
-                        aim = self._aim_wall_return(g, r[i], r[j], float(t_c[p_i]), float(b_frac[p_i])*WALL_B_SCALE,
-                                                    time_index.registered_starts(trajectory_id)[0]-float(t_c[p_i]))
-                    else:
-                        aim = self._aim_pair(g, r[i], r[j], float(t_c[p_i]), float(b_frac[p_i]))
-                    if aim is not None and self._fits(np.stack((aim["xi"], aim["xj"])), r[[i, j]], x[:i], r[:i]) and all(
-                            _clear_until(aim[xa]-x[k], aim[va]-v[k], r[b]+r[k]+1., t_first+1.)
-                            for xa, va, b in (("xi", "vi", i), ("xj", "vj", j)) for k in range(i)):
-                        break                   # many_disc: the second pair keeps clear of the first until the earlier contact
+        first = min(range(len(pairs)), key=lambda q: t_c[q])
+        scale = WALL_B_SCALE if scene == "wall_return" else 1.
+        rejected = {"outside": 0, "resting_wall": 0, "overlap": 0, "not_first": 0}
+        for attempt in range(1, OUTER_TRIES+1):
+            draws = [g.random(7 if scene == "wall_return" else 6) for _ in pairs]
+            follow_draw = g.random(2) if follower is not None else None
+            xc = np.zeros((n, 2)); vc = np.zeros((n, 2)); aims = []
+            reason = None
+            for q, (i, j) in enumerate(pairs):
+                tc = float(t_c[q])
+                if scene == "wall_return":
+                    con = self._contact_wall_return(draws[q], r[i], r[j], float(b_frac[q])*scale, a_start-tc)
                 else:
-                    ok = False
+                    con = self._contact_pair(draws[q], r[i], r[j], float(b_frac[q]))
+                if con is None:
+                    reason = "outside"
                     break
-                x[i], x[j], v[i], v[j] = aim["xi"], aim["xj"], aim["vi"], aim["vj"]
-                scale = WALL_B_SCALE if scene == "wall_return" else 1.
-                aims.append({"pair": (i, j), "t_c": float(t_c[p_i]), "b_over_R": float(b_frac[p_i])*scale, "b_max": B_MAX*scale,
-                             "P": aim["P"], **{k: aim[k] for k in ("wall", "gap", "nominal_return_time") if k in aim}})
-            if ok and follower is not None:
-                target, tf = int(follow_coin > .5), float(t_c[0]+delta)
-                for _ in range(INNER_TRIES):
-                    attempts += 1
-                    aim = self._aim_follower(g, x[target], v[target], r[target], r[follower], tf, float(b_frac[2]))
-                    if aim is not None and self._fits(aim["xj"][None], r[[follower]], x[:follower], r[:follower]) and all(
-                            _clear_until(aim["xj"]-x[k], aim["vj"]-v[k], r[follower]+r[k]+1., float(t_c[0])+1.)
-                            for k in range(follower)):
-                        break
+                xc[i], xc[j], vc[i], vc[j] = con["xi"], con["xj"], con["vi"], con["vj"]
+                aims.append({"pair": (i, j), "t_c": tc, "b_over_R": float(b_frac[q])*scale, "b_max": B_MAX*scale, "P": con["P"],
+                             **({"wall": con["wall"], "gap": con["gap"],
+                                 "nominal_return_time": tc+con["nominal_return"]} if scene == "wall_return" else {})})
+            if reason is None and follower is not None:
+                target = int(follow_coin > .5)
+                con = self._contact_follower(follow_draw, xc[target], vc[target], xc[1-target], vc[1-target], r[target],
+                                             r[follower], t_follow-float(t_c[0]), float(b_frac[2]))
+                if con is None or np.any(con["x"] < r[follower]+1.) or np.any(con["x"] > BOX-r[follower]-1.) or any(
+                        math.hypot(*(con["x"]-xc[k])) < r[follower]+r[k]+2. for k in (0, 1)):
+                    reason = "outside"
                 else:
-                    ok = False
-                if ok:
-                    x[follower], v[follower] = aim["xj"], aim["vj"]
-                    aims.append({"pair": (target, follower), "t_c_free_path": tf, "b_over_R": float(b_frac[2])})
-            if ok:
+                    xc[follower], vc[follower] = con["x"], con["v"]
+                    aims.append({"pair": (target, follower), "t_c_nominal": float(t_follow), "b_over_R": float(b_frac[2]),
+                                 "reference": "equal masses, e = 1"})
+            if reason is None:
+                x = np.zeros((n, 2)); v = np.zeros((n, 2))
+                try:
+                    for q, (i, j) in enumerate(pairs):
+                        for k in (i, j):
+                            x[k], v[k] = _back(xc[k], vc[k], float(t_c[q]), u, r[k])
+                    if follower is not None:          # its state was fixed at the first pair's contact time
+                        x[follower], v[follower] = _back(xc[follower], vc[follower], float(t_c[0]), u, r[follower])
+                except RuntimeError:
+                    reason = "resting_wall"
+            if reason is None and any(math.hypot(*(x[k]-x[i])) < r[i]+r[k]+2. for i in range(n) for k in range(i+1, n)):
+                reason = "overlap"                    # 2 px clear of each other at t = -1
+            if reason is None:
+                error = self._first_contact_error(trajectory_id, scene, r, x, v, u, pairs[first], float(t_c[first]))
+                if error is None or error > AIM_TOL:
+                    reason = "not_first"
+            if reason is None:
                 break
+            rejected[reason] += 1
         else:
-            raise RuntimeError(f"{self.name}: no admissible initial value for id {trajectory_id}")
+            raise RuntimeError(f"{self.name}: no admissible initial value for id {trajectory_id} ({rejected})")
         th = theta[:n].copy() if scene == "spin_friction" else np.zeros(n)
         om = spin[:n].copy() if scene == "spin_friction" else np.zeros(n)
         return {"scene": scene, "n": n, "radii": r.copy(), "x0": x, "v0": v, "theta0": th, "omega0": om, "aims": aims,
-                "attempts": attempts}
+                "attempts": attempt, "rejected": rejected, "aim_error": float(error)}
+
+    def _first_contact_error(self, trajectory_id, scene, r, x, v, u, pair, t_c):
+        """Forward run of the production tick from t = -1 with unit masses and e = 1 (no coefficient acts before the first
+        disc-disc contact). → |time of the first disc-disc contact - t_c| if that contact is `pair`, else None (another pair
+        first, no contact by floor(t_c) + 1, or an error of the tick)."""
+        n = len(r)
+        geo = {"scene": scene, "n": n, "radii": r, "x0": x, "v0": v, "theta0": np.zeros(n), "omega0": np.zeros(n)}
+        probe = Setup(self.name, trajectory_id, {**{f"m{i}": 1. for i in range(self.NMAX)}, "loss": 0., "mu_t": 0.}, {}, geo, None)
+        record = {}
+        y = self.initial(probe)
+        try:
+            for t in range(-1, int(math.floor(t_c))+1):
+                y = self.tick(y, np.zeros(2) if t < 0 else u[t], probe, record=record, tick_index=t)
+                hit = next((e for e in record["events"] if e[1] == "collision"), None)
+                if hit is not None:
+                    return abs(hit[0]-t_c) if hit[2] == pair else None
+        except RuntimeError:
+            return None
+        return None
 
     @staticmethod
-    def _fits(xs, rs, others, r_others):
-        """Starts inside the walls (1 px clear) and 2 px clear of each other and of the discs already placed."""
-        if np.any(xs < rs[:, None]+1.) or np.any(xs > BOX-rs[:, None]-1.):
-            return False
-        allx = np.concatenate((others, xs)); allr = np.concatenate((r_others, rs))
-        for a in range(len(allx)):
-            for b in range(max(a+1, len(others)), len(allx)):
-                if math.hypot(*(allx[b]-allx[a])) < allr[a]+allr[b]+2.:
-                    return False
-        return True
-
-    @staticmethod
-    def _aim_pair(g, ri, rj, t_c, b_frac):
-        """Fixed consumption per attempt: 2 speeds, 2 directions, 2 uniforms for P. → None if no contact point keeps both
-        starts inside the walls."""
-        sp = g.uniform(*SPEED, 2); ang = g.uniform(0., 2*math.pi, 2)
-        uP = g.random(2)
-        ang[1] = ang[0]+math.pi+(ang[1]/(2*math.pi)-.5)*math.pi          # heading of j within +-90 degrees of opposite to i
-        vi = sp[0]*np.array([math.cos(ang[0]), math.sin(ang[0])]); vj = sp[1]*np.array([math.cos(ang[1]), math.sin(ang[1])])
+    def _contact_pair(u, ri, rj, b_frac):
+        """Configuration of a pair just before its contact from 6 uniforms (2 speeds, 2 headings, contact point).
+        → None for a degenerate relative velocity."""
+        sp = SPEED[0]+(SPEED[1]-SPEED[0])*u[:2]
+        ang_i = 2*math.pi*u[2]
+        ang_j = ang_i+math.pi+(u[3]-.5)*math.pi                              # heading of j within +-90 degrees of opposite to i
+        vi = sp[0]*np.array([math.cos(ang_i), math.sin(ang_i)]); vj = sp[1]*np.array([math.cos(ang_j), math.sin(ang_j)])
         R = ri+rj
         w = vj-vi; wn = math.hypot(*w)
         if wn < 1e-6:
             return None
         e = w/wn; p = np.array([-e[1], e[0]])
         d_c = -e*math.sqrt(R*R-(b_frac*R)**2)+p*b_frac*R          # d = x_j - x_i at contact, approaching along e
-        tau = t_c+1.                                                # free flight from t = -1 to t_c
-        ci = -d_c*rj/R-vi*tau; cj = d_c*ri/R-vj*tau                # start = P + c
-        lo = np.maximum.reduce([np.full(2, CENTER[0]), ri+1.-ci, rj+1.-cj])
-        hi = np.minimum.reduce([np.full(2, CENTER[1]), BOX-ri-1.-ci, BOX-rj-1.-cj])
-        if np.any(lo >= hi):
-            return None
-        P = lo+(hi-lo)*uP
-        return {"xi": P+ci, "xj": P+cj, "vi": vi, "vj": vj, "P": P}
+        P = CENTER[0]+(CENTER[1]-CENTER[0])*u[4:6]
+        return {"xi": P-d_c*rj/R, "xj": P+d_c*ri/R, "vi": vi, "vj": vj, "P": P}
 
     @staticmethod
-    def _aim_wall_return(g, ri, rj, t_c, b_frac, lead):
-        """wall_return: striker i hits disc j, which sits between it and a wall. Fixed consumption per attempt: 7 uniforms
-        (wall, relative speed, tilt of the line of centres, speed and direction of j, position along the wall, return time).
+    def _contact_wall_return(u, ri, rj, b_frac, lead):
+        """wall_return: striker i hits disc j, which sits between it and a wall. 7 uniforms (wall, relative speed, tilt of the
+        line of centres, speed and direction of j, position along the wall, return time).
         At contact the line of centres n (from i to j) is within WALL_TILT of the direction to the wall and j's rim is `gap`
         from the wall. gap = W dt / 2 with W the approach speed and dt = lead + U[RETURN_LEAD]. dt is a *nominal* return time:
         it is exact, and independent of e, only in the collinear reference case (equal masses, j at rest, line of centres
@@ -354,8 +427,7 @@ class UnequalCollisions(LawModel):
         moving j and the tilt actions, so the actual second contact is later, earlier or absent, and depends on e and the
         mass ratio (light j: earlier; heavy j: later or never): that dependence is what the scene is for; how often the pair
         meets again inside the prediction window is measured (DSET2.md §5), not implied by this formula. No coefficient is used.
-        lead = earlier registered start - t_c. → None if a start falls outside the walls."""
-        u = g.random(7)
+        lead = earlier registered start - t_c. → None if the striker would be outside the walls at the contact."""
         side = min(int(4*u[0]), 3)                       # 0: x = 0, 1: x = BOX, 2: y = 0, 3: y = BOX
         W = SPEED[0]+(SPEED[1]-SPEED[0])*u[1]
         axis = side//2
@@ -367,31 +439,33 @@ class UnequalCollisions(LawModel):
         e = np.array([math.cos(th), math.sin(th)])
         sj = TARGET_SPEED*u[3]; aj = 2*math.pi*u[4]
         vj = sj*np.array([math.cos(aj), math.sin(aj)]); vi = vj-W*e
-        gap = .5*W*(lead+RETURN_LEAD[0]+(RETURN_LEAD[1]-RETURN_LEAD[0])*u[6])
+        dt = lead+RETURN_LEAD[0]+(RETURN_LEAD[1]-RETURN_LEAD[0])*u[6]
+        gap = .5*W*dt
         xj = np.zeros(2)
         xj[axis] = rj+gap if side % 2 == 0 else BOX-rj-gap
         xj[1-axis] = CENTER[0]+(CENTER[1]-CENTER[0])*u[5]
-        R = ri+rj
-        xi = xj-R*n
-        tau = t_c+1.
-        return {"xi": xi-vi*tau, "xj": xj-vj*tau, "vi": vi, "vj": vj, "P": xi+ri*n, "wall": side, "gap": float(gap),
-                "nominal_return_time": float(t_c+2.*gap/W)}
+        xi = xj-(ri+rj)*n
+        if np.any(xi < ri+1.) or np.any(xi > BOX-ri-1.):
+            return None
+        return {"xi": xi, "xj": xj, "vi": vi, "vj": vj, "P": xi+ri*n, "wall": side, "gap": float(gap), "nominal_return": float(dt)}
 
     @staticmethod
-    def _aim_follower(g, xt, vt, rt, rj, t_hit, b_frac):
-        """Disc j aimed at the target disc's free (pre-collision) straight path, touching it at t_hit with impact parameter b.
-        The target has collided by then, so whether and when they meet is physics (masses, restitution). Fixed consumption per
-        attempt: speed, direction. → None for a degenerate relative velocity."""
-        sp = g.uniform(*SPEED); ang = g.uniform(0., 2*math.pi)
-        vj = sp*np.array([math.cos(ang), math.sin(ang)])
-        R = rt+rj
-        w = vj-vt; wn = math.hypot(*w)
+    def _contact_follower(u, xt, vt, xo, vo, rt, rf, delay, b_frac):
+        """State at the first pair's contact time of a disc aimed at the target (xt, vt; its partner xo, vo). 2 uniforms
+        (speed, heading). The target's path after the contact is taken from the reference outcome (equal masses, e = 1, no
+        friction: the normal components of the two velocities swap) and relative motion is straight, so the disc would touch
+        the target `delay` ticks later with impact parameter b. → None for a degenerate relative velocity."""
+        sp = SPEED[0]+(SPEED[1]-SPEED[0])*u[0]; ang = 2*math.pi*u[1]
+        vf = sp*np.array([math.cos(ang), math.sin(ang)])
+        d = xo-xt; nrm = d/math.hypot(*d)
+        v_ref = vt+float((vo-vt)@nrm)*nrm
+        R = rt+rf
+        w = vf-v_ref; wn = math.hypot(*w)
         if wn < 1e-6:
             return None
         e = w/wn; p = np.array([-e[1], e[0]])
         d_c = -e*math.sqrt(R*R-(b_frac*R)**2)+p*b_frac*R
-        tau = t_hit+1.
-        return {"xj": xt+vt*tau+d_c-vj*tau, "vj": vj}
+        return {"x": xt+d_c-w*delay, "v": vf}
 
     # ———————————————— coefficients (stream 16) ————————————————
     def active_coords(self, scene, n):
