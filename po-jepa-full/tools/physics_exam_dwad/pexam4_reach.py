@@ -10,10 +10,12 @@ from pathlib import Path
 
 ap = argparse.ArgumentParser(); ap.add_argument("--scene", required=True, choices=("dw", "ad", "wave"))
 ap.add_argument("--work", default="/tmp/pexam4_reach"); ap.add_argument("--ntest", type=int, default=60)
+ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"), help="PEXAM5 (spec §13): the tier's data")
 a = ap.parse_args()
+PR = ["--prand", a.prand] if a.prand else []
 HERE = Path(__file__).resolve().parent
 work = Path(a.work)
-sys.argv = [str(HERE / "pexam3_validate.py"), "--scene", a.scene, "--work", str(work), "--enc", "dinov2s", "dphys", "--tag", "reach",
+sys.argv = [str(HERE / "pexam3_validate.py"), "--scene", a.scene, "--work", str(work), "--enc", "dinov2s", *PR, "dphys", "--tag", "reach",
             "--ntest", str(a.ntest)]
 sys.path.insert(0, str(HERE))
 import pexam3_validate as V  # noqa: E402
@@ -26,13 +28,13 @@ for tid, s in wins:
     st, full = V.states_only(tid)
     donor = V.datasets.donor_id(tid, V.SPEC)
     us = [V.systems.applied_ticks(i, V.V, V.systems.commanded_controls(i))[s:s+V.T8] for i in (tid, donor)]
-    truth.append([V.targets(V.hidden_of(V.simulate(full[s], u, [V.pe.TRUE_LAW])[0])) for u in us])
+    truth.append([V.targets(V.hidden_of(V.simulate(full[s], u, [V.pe.TRUE_LAW], tid)[0])) for u in us])
 truth = np.array(truth)
 out = V.ROOT / "answers"; out.mkdir(parents=True, exist_ok=True)
 np.savez(out / f"reach_base_n{a.ntest}.npz", truth=truth, laws=np.array([l.name for l in laws]), law_dose=np.array([l.dose for l in laws]),
          law_dir=np.array([l.direction for l in laws]), law_param=np.array([l.param for l in laws]),
-         law_kind=np.array([l.kind for l in laws]), wins=np.array(wins), directions=V.pe.random_directions(V.NAME))
-subprocess.run([sys.executable, "-I", str(HERE / "pexam3_validate.py"), "--scene", a.scene, "--work", str(work), "dphys", "--tag", "reach",
+         law_kind=np.array([l.kind for l in laws]), wins=np.array(wins), directions=V.pe.random_directions(V.NAME), **V.window_params(wins))
+subprocess.run([sys.executable, "-I", str(HERE / "pexam3_validate.py"), "--scene", a.scene, "--work", str(work), *PR, "dphys", "--tag", "reach",
                 "--ntest", str(a.ntest)], check=True, env=dict(os.environ))
 q = np.load(out / f"reach_base_n{a.ntest}.dphys.npz")
 law_y = q["law_y"]; tr = law_y[:, :, 0]

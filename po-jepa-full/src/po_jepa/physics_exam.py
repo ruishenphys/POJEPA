@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 
-from . import systems
+from . import systems, variants
 
 PERIOD = systems.PERIOD
 SUBSTEPS = 128
@@ -103,6 +103,20 @@ def corrected_law_set(system: str, doses=DOSES, single=True) -> list[Law]:
     return out
 
 
+# —— PEXAM5：逐轨迹参数（prand 数据，PRAND.md）——
+
+def window_variant(system: str, v, trajectory_id: int):
+    """这条轨迹实际用的调节项：prand 关时原样返回 v（同一个对象，逐位不变）；开时把这条轨迹抽到的参数写成固定参数
+    （variants.resolve）。考卷的定律推演一律用它：定律乘子乘在这条轨迹自己的参数上。"""
+    return variants.resolve(system, v, trajectory_id)
+
+
+def trajectory_params(system: str, v) -> dict:
+    """定律推演读的参数 dict。v 必须已按轨迹 resolve（prand 开着、没 resolve 时直接报错，免得静默用默认值）。"""
+    variants.require_dataset_params(v, f"physics_exam {system}：先用 window_variant 按轨迹取参数")
+    return dict(v.params)
+
+
 # —— 双井（规格 §5.5 第一行）——
 
 def _dw_field(q, u, a1, a3, c, ky, g, tilt, wall):
@@ -131,11 +145,15 @@ def simulate_double_well(v, q0, u, laws, ticks):
     N = len(laws)
     if q0.shape != (N, 2) or u.shape != (N, ticks, 2):
         raise ValueError("q0 [N,2]、u [N,ticks,2] 与 laws 的条数要相同")
+    # PEXAM5（prand）：方程的系数取这条轨迹的参数（v 由调用方按轨迹 variants.resolve 过；prand 没 resolve 时 v.param 直接报错），
+    # 定律乘子乘在它上面：a1、a3、ky（= 参数 k_y）、G（= 参数 drive，乘执行动作）。prand 关时这些参数都是 1.0，1.0·m = m 精确，
+    # 与 PEXAM3 逐位相同。
     c0, tilt = v.param("double_well", "coupling"), v.param("double_well", "tilt")
-    a1 = np.array([l.m("a1") for l in laws]); a3 = np.array([l.m("a3") for l in laws])
+    a10, a30, ky0, drive0 = (v.param("double_well", n) for n in ("a1", "a3", "k_y", "drive"))
+    a1 = np.array([a10*l.m("a1") for l in laws]); a3 = np.array([a30*l.m("a3") for l in laws])
     c = np.array([0. if l.kind == "no_interaction" else c0*l.m("coupling") for l in laws])
-    ky = np.array([l.m("ky") for l in laws])
-    g = np.array([0. if l.kind == "action_blind" else l.m("G") for l in laws])
+    ky = np.array([ky0*l.m("ky") for l in laws])
+    g = np.array([0. if l.kind == "action_blind" else drive0*l.m("G") for l in laws])
     kinds = np.array([l.kind for l in laws])
     lin = kinds == "linearized"; add = kinds == "additive_push"
     x0, y0 = q0[:, 0], q0[:, 1]
@@ -245,7 +263,8 @@ def wave_values(params, law):
     c, gamma, load = (second_order.param("wave", params, x)*law.m(x) for x in ("speed", "damping", "load"))
     if law.kind == "no_damping":
         gamma = 0.
-    speed = 0. if law.kind == "action_blind" else second_order.Wave.SPEED*law.m("G")
+    # PEXAM5（prand）：源速度系数 SPEED·drive 取这条轨迹的 drive（Wave.source_speed；drive 缺省 1 时 SPEED·1.0 = SPEED，逐位不变）
+    speed = 0. if law.kind == "action_blind" else second_order.SYSTEMS["wave"].source_speed(params)*law.m("G")
     return c, gamma, load, speed
 
 
@@ -274,7 +293,7 @@ def simulate_wave(v, q0, u, laws, times):
     if v.process_noise:
         raise ValueError("physics exam: process noise is not supported")
     q0 = np.asarray(q0, dtype=np.float64); u = np.asarray(u, dtype=np.float64)
-    params = dict(v.params)
+    params = trajectory_params("wave", v)
     out = np.zeros((len(laws), len(times), q0.shape[1]))
     for n, law in enumerate(laws):
         vals = wave_values(params, law)
@@ -295,7 +314,7 @@ def render(system, v, trajectory_id, states, ticks):
     ticks = np.asarray(ticks)
     if system.name == "wave":            # 直接调 second_order 的画法：换外观（V4）时 v 不是数据集的调节项，物理相同
         from . import second_order
-        return second_order.SYSTEMS["wave"].draw(states, trajectory_id, dict(v.params), v, ticks)
+        return second_order.SYSTEMS["wave"].draw(states, trajectory_id, variants.trajectory_params("wave", v, trajectory_id), v, ticks)
     if system.name == "advection_diffusion":
         if v.is_default:
             return system.render_fields(states)
