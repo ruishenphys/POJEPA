@@ -99,11 +99,14 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
     最小版替补上限 10 条，超了按 A3、A4、A5、A6 的优先顺序给，表里列出超出的部分，要 Jerry 定。
     原始运行里有训练发散的（对照臂，场景）不补替补、不出条件版。替补运行自己发散时也停，不再补下一条（本段的读法，已请预登记线程确认）。
   - AJ：§5.1 的判定。
+- 考卷清单（补注三第 19 条；PEXAM7 的必需输入）：train 阶段第一行 E0 `make_stage1_jobs.py --write-expected <results>/stage1-s<档>-exam --version … [--third …]`，
+  在任何训练之前写 `<考卷根>/<ID|combo|extrap>/expected.json`（`{臂: [场景基本名]}`）：这个版本每个臂在每张表要跑的全部场景，只由版本和第三个场景决定，和 `--arms`、替补、结果无关；
+  A5 只在 ID 表里。已有而内容不同就报错，不覆盖。测试核它和 exam 阶段要交的答卷是同一套。
 - exam 阶段第一行 XG：`--require-complete`，任一条训练过的运行还没有塌缩标记就以退出码 1 停下，不出任何答卷。替补运行的答卷名是 `<臂>_seed1706.npz` 这一类（PEXAM6 线程定）。
 
 ## 6. 验证
 
-- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 56 项通过、7 项跳过（ENC21 合入前 variants 不认 encoder）；`test_collapse_stage1.py` 68 项通过；`test_judge_stage1.py` 71 项通过。
+- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 61 项通过、7 项跳过（ENC21 合入前 variants 不认 encoder）；`test_collapse_stage1.py` 68 项通过；`test_judge_stage1.py` 71 项通过。
   共用可比性检查加了参数后，用到它的现有测试 71 项通过（`test_multires_arm.py` 里钉默认值的那一条随之改成 `((), ())`）。全量回归留到合入前跑一次。
 - 任务表生成的每条 `action_check.py`、`reference_predictors.py` 行都用工具自己的参数解析核过（首版把 `--system` 等参数错给了 `reference_predictors.py action-check`，这条测试就是为它加的）。
 - 故意改坏：任务表 14 处抓到 13 处（漏的是等价改动）；判定工具 v1.0 部分 29 处抓到 28 处（漏的是等价改动）；判定的塌缩部分 16 处，首轮漏一处（把没检查的运行也算进标注），补了断言后 16 处全抓到；训练发散的处理（塌缩表和判定两个工具）16 处全抓到。

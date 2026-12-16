@@ -616,3 +616,64 @@ def test_heldout_and_space_counts():
         assert argv[argv.index("--features-root")+1].endswith(f"{test}-2000") or f"{test}," in argv[argv.index("--features-root")+1]
     sp = [c for c, _ in _commands(_draft("space")) if c.startswith("python tools/space_eval.py ")]
     assert len(sp) == (6*3+1)*seeds*len(jobs.NATIVE) + (3+3+1)*len(jobs.NATIVE)
+
+
+# ---- 考卷每张表每个臂按任务清单要跑的场景（预登记 §7 补注三第 19 条；线程“补考卷答卷和绝对判档的判分输入”的必需输入） ----
+
+def test_expected_tables_follow_the_job_table():
+    assert jobs.EXAM_TABLES == ("ID", "combo", "extrap")
+    two = ["double_well", "pendulum"]
+    got = jobs.expected_tables("min")
+    assert got["ID"] == dict(A1=two, A2=two, A3=two, A4=two, A5=["double_well"], A6=["double_well"])
+    assert got["combo"] == got["extrap"] == dict(A1=two, A2=two, A3=two, A4=two, A6=["double_well"])      # A5 不进留出段
+    for third in jobs.THIRD_SCENES:
+        got = jobs.expected_tables("full", third)
+        three = [*two, third]
+        assert got["ID"] == dict({a: three for a in ("A1", "A2", "A3", "A4", "A6", "A7")}, A5=["double_well"])
+        assert list(got["ID"]) == list(jobs.ARMS) and got["combo"] == got["extrap"] == {a: three for a in ("A1", "A2", "A3", "A4", "A6", "A7")}
+    for bad in (("min", "push"), ("full", None), ("full", "double_well")):
+        with pytest.raises(ValueError):
+            jobs.expected_tables(*bad)
+
+
+@pytest.mark.parametrize("extra, third", [(("--version", "min"), None), ((), "bouncing_balls"), ((), "push")])
+def test_expected_tables_equal_the_answer_sheets_of_the_exam_stage(extra, third):
+    """清单和 exam 阶段实际要交的答卷是同一套（臂 × 场景），按表分。"""
+    version = "min" if extra else "full"
+    answers = [c for c, _ in _commands(_draft("exam", *extra, third=third)) if c.startswith("EXAM-ANSWER")]
+    seen = {table: {} for table in jobs.EXAM_TABLES}
+    for c in answers:
+        folder, dataset = Path(_arg(c, "--job")), _arg(c, "--dataset")
+        table = next((t for t in jobs.EXAM_TABLES[1:] if f"prand={t}" in dataset), "ID")
+        kind = summ.root_kind(folder.parts[-4])
+        arm = next(a.name for a in jobs.ARMS.values() if a.root == kind and a.condition == folder.name)
+        seen[table].setdefault(arm, set()).add(dataset.partition("~")[0])
+    want = jobs.expected_tables(version, third)
+    assert {t: {a: set(s) for a, s in v.items()} for t, v in want.items()} == seen
+    assert len(answers) == len(jobs.SEEDS[version])*sum(len(s) for v in want.values() for s in v.values())
+
+
+def test_expected_file_is_written_first_in_the_train_stage_and_never_overwritten(tmp_path):
+    for extra, third in ((("--version", "min"), None), ((), "push")):
+        commands = _commands(_draft("train", *extra, third=third))
+        line, pending = commands[0]
+        assert line.startswith("python tools/make_stage1_jobs.py --write-expected ../results-stage1/stage1-s3m-exam ") and "M1" in pending
+        assert sum("--write-expected" in c for c, _ in commands) == 1
+        root = tmp_path/("full" if third else "min")
+        argv = [x if x != "../results-stage1/stage1-s3m-exam" else str(root) for x in shlex.split(line)[2:]]
+        jobs.main(argv)                                           # 这一行用生成器自己的入口跑得通
+        import json
+        for table, by_arm in jobs.expected_tables("full" if third else "min", third).items():
+            assert json.loads((root/table/"expected.json").read_text(encoding="utf-8")) == by_arm
+        jobs.main(argv)                                           # 内容相同：再跑一次不报错
+    with pytest.raises(SystemExit):                               # 内容不同：不覆盖
+        jobs.main(["--write-expected", str(tmp_path/"min"), "--scale", "3m", "--third", "push"])
+    assert "A7" not in (tmp_path/"min"/"ID"/"expected.json").read_text(encoding="utf-8")
+    # 替补运行的表不重写清单；exam 阶段的判分行读同一个根
+    assert not any("--write-expected" in c for c, _ in _commands(_draft("train", "--version", "min", "--reserve", "A3:double_well:1706", third=None)))
+    assert any(c.startswith("EXAM-SCORE --root ../results-stage1/stage1-s3m-exam ") for c, _ in _commands(_draft("exam")))
+    for bad in (("--scale", "3m", "--version", "min"), ("--stage", "train", "--write-expected", "x", "--scale", "3m", "--version", "min"),
+                ("--write-expected", "x", "--scale", "3m", "--version", "min", "--arms", "A1"),
+                ("--write-expected", "x", "--scale", "3m", "--version", "min", "--reserve", "A3:double_well:1706"),
+                ("--write-expected", "x", "--scale", "3m", "--version", "min", "--draft")):
+        assert "--write-expected" in _jobs(*bad, ok=False)

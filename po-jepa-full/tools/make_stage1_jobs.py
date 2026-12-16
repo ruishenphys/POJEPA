@@ -31,6 +31,7 @@
 """
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 import shlex
 import sys
@@ -221,9 +222,52 @@ def ds(name, n):
     return f"--system {system}" + (f" --variant {k}" if k else "") + f" --trajectories {n}"
 
 
+EXAM_TABLES = ("ID", "combo", "extrap")       # 考卷判分根目录下的三张表（pexam6_judge.py / pexam7_inputs.py 的目录名）
+assert {f"prand={x}" for x in EXAM_TABLES[1:]} == set(HELDOUT)
+
+
+def exam_root(results, tier):
+    return f"{results}/stage1-s{tier}-exam"
+
+
+def expected_tables(version, third=None) -> dict:
+    """{表: {臂: [场景基本名]}}：这个版本的任务表里每个臂在每张考卷表要跑的全部场景（预登记 §7 补注三第 19 条：绝对档位结论的
+    Holm 族按任务清单定，不随答卷到没到缩小）。只由版本和第三个场景决定，和 --arms、--reserve、任何结果无关。
+    ID = 分布内测试段，全部臂；combo、extrap = 留出参数段，只有进留出段的臂（A5 不进，表里就没有它）。"""
+    if (version == "full") != (third is not None) or (third is not None and third not in THIRD_SCENES):
+        raise ValueError("完整版要第三个场景（bouncing_balls 或 push），最小版没有")
+    systems = (*FIXED_SCENES, *((third,) if third else ()))
+    out = {table: {} for table in EXAM_TABLES}
+    for name in VERSION_ARMS[version]:
+        limit = arm_scenes_in(version, name)
+        mine = [s for s in systems if limit is None or s in limit]
+        for table in EXAM_TABLES:
+            if mine and (table == "ID" or ARMS[name].transfer):
+                out[table][name] = mine
+    return out
+
+
+def write_expected(root, version, third=None) -> list:
+    """<root>/<表>/expected.json。已经有而内容不同就报错：这张清单在训练开跑前定死，要改先改方案和预登记。"""
+    written = []
+    for table, by_arm in expected_tables(version, third).items():
+        path = Path(root)/table/"expected.json"
+        text = json.dumps(by_arm, indent=1, ensure_ascii=False)
+        if path.exists():
+            if json.loads(path.read_text(encoding="utf-8")) != by_arm:
+                raise SystemExit(f"{path} 已经有，而且和这份任务表（版本 {version}，第三个场景 {third}）不一样：清单在训练开跑前定死，不覆盖")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        written.append(str(path))
+    return written
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", choices=STAGES, required=True)
+    p.add_argument("--stage", choices=STAGES)
+    p.add_argument("--write-expected", metavar="DIR", help="不出任务表，只写 <DIR>/<ID|combo|extrap>/expected.json：这个版本每个臂在每张考卷表"
+                   "要跑的全部场景（只看 --version 和 --third）。训练开跑前跑一次（train 阶段的第一行）；已有而内容不同就报错")
     p.add_argument("--scale", choices=TIERS, required=True, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
     p.add_argument("--third", choices=THIRD_SCENES, help="第三个场景（方案 §2：看哪个场景的考卷先过验）；完整版必填，最小版不收")
     p.add_argument("--version", choices=tuple(SEEDS), default="full",
@@ -243,6 +287,14 @@ def main(argv=None):
         p.error("完整版要 --third（bouncing_balls 或 push）")
     if a.version == "min" and a.third is not None:
         p.error("最小版只跑双井、单摆两个场景，不收 --third（免得以为跑了第三个场景）")
+    if (a.stage is None) == (a.write_expected is None):
+        p.error("--stage 和 --write-expected 给一个，且只给一个")
+    if a.write_expected is not None:
+        if a.arms is not None or a.reserve is not None or a.draft:
+            p.error("--write-expected 只看 --version 和 --third，不收 --arms、--reserve、--draft")
+        paths = write_expected(a.write_expected, a.version, a.third)
+        print(f"stage 1 expected scenes ({a.version}{', ' + a.third if a.third else ''}): " + ", ".join(paths))
+        return
     arms = [x for x in (a.arms if a.arms is not None else ",".join(VERSION_ARMS[a.version])).split(",") if x]
     if not arms or not set(arms) <= set(ARMS) or len(set(arms)) != len(arms):
         raise SystemExit(f"--arms 只能是不重复的 {','.join(ARMS)}")
@@ -372,6 +424,13 @@ def main(argv=None):
             t.comment("A7 (dg) on tubelet=pair scenes: the dg gate was measured on single-frame-copy DW features only; re-run the "
                       "local probe (tools/dg_position_probe.py) on the pair features before these trainings (status 12-16 08:53).")
         fresh_roots = used_roots if reserve is None else []       # 替补运行读原来的标定，不重新标定、不重跑 identity
+        if reserve is None:
+            t.segment(f"S1-{a.scale}-E0", "planned scenes of every arm in every exam table (CPU, FIRST, before any training): "
+                      "<exam root>/<ID|combo|extrap>/expected.json. The Holm families of the exam's absolute verdicts are formed over "
+                      "this list, not over the answer sheets that happen to arrive (prereg section 7, note three, item 19). "
+                      "Depends on the version and the third scene only; refuses to overwrite a different list")
+            t.add(f"python tools/make_stage1_jobs.py --write-expected {exam_root(a.results, a.scale)} --scale {a.scale} "
+                  f"--version {a.version}" + (f" --third {a.third}" if a.third else ""), needs)
         if reserve is None:
             t.segment(f"S1-{a.scale}-C", "calibration (GPU): sigma_z and lambda_s (lambda_t = 0, time consistency by structure) for "
                       "the method roots; the current-structure calibration the multi-resolution arm reads (sigma_z)")
@@ -552,7 +611,7 @@ def main(argv=None):
             t.add(f"EXAM-ANSWER --job {job(arm, s, seed)} --dataset {scene_name(s, split or None)}", (*needs, *arm.pending, "PEXAM",
                   "PRAND-EXAM"))
     t.segment(f"S1-{a.scale}-XE", "scoring (CPU)")
-    t.add(f"EXAM-SCORE --results {a.results} --tier {a.scale}", (*needs, "PEXAM", "PRAND-EXAM"))
+    t.add(f"EXAM-SCORE --root {exam_root(a.results, a.scale)} --tier {a.scale} --version {a.version}", (*needs, "PEXAM", "PRAND-EXAM"))
     print("\n".join(t.finish()))
 
 
