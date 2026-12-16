@@ -25,7 +25,7 @@ from po_jepa import physics_exam_tiers as pt  # noqa: E402
 laws = V.law_list(False); wins = V.windows(a.ntest); NT = len(V.TIMES)
 truth = []
 for tid, s in wins:
-    st, full = V.full_states(tid)
+    st, full = V.states_only(tid)
     donor = V.datasets.donor_id(tid, V.SPEC)
     us = [V.systems.applied_ticks(i, V.V, V.systems.commanded_controls(i))[s:s+V.T8] for i in (tid, donor)]
     truth.append([V.targets(V.hidden_of(V.simulate(full[s], u, [V.pe.TRUE_LAW], tid)[0])) for u in us])

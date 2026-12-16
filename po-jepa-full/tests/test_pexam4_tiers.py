@@ -140,3 +140,69 @@ def test_seeds_dimension_score_contrast():
     c = pt.contrast({"accuracy": [-.1, -.2, -.1], "causal": [-.1, .1, -.1]},
                     {"accuracy": np.full(100, -.1), "causal": np.full(100, -.1)})
     assert c["accuracy"]["win"] and not c["causal"]["win"] and c["causal"]["holm"]
+
+
+# —— Codex PEXAM4 的反例（2026-12-16）——
+
+def _adm(res, v3):
+    return dict(resolved=res, V3_pass=v3)
+
+
+def test_v6_counts_resolved_and_v3_separately():
+    """#1：完整格子每个 T 8 项（V1、V2 + 3 档 × 2 项）。T=1 三档只有 V3 不一致 → 29/32 = 90.6%，整体通过。"""
+    full = {k: _adm(True, True) for k in ("light", "medium", "heavy")}
+    base = {"V1_power": True, "V2_pass": True}
+    per = {T: (base, full, full) for T in (1, 2, 4, 8)}
+    per[1] = (base, full, {k: _adm(True, False) for k in full})
+    r = pt.v6_tier_agreement(per, True)
+    assert math.isclose(r["agree_frac"], 29/32) and r["pass_"]
+    assert r["cells"][4]["cell_pass"]["medium"] and not r["cells"][1]["cell_pass"]["medium"]
+    # T=1、2 重档两项都不一致 → 28/32 = 87.5% → 整体不过
+    sec = dict(full, heavy=_adm(False, False))
+    per2 = {T: (base, full, sec if T in (1, 2) else full) for T in (1, 2, 4, 8)}
+    r2 = pt.v6_tier_agreement(per2, True)
+    assert math.isclose(r2["agree_frac"], 28/32) and not r2["pass_"] and not r2["cells"][4]["cell_pass"]["medium"]
+
+
+def test_nan_never_passes():
+    """#2：模型的点估计或重采样有 nan → 不过、p = 1；相对比较的重采样有 nan → 不能判、不胜出。"""
+    r = pt.cell_pass(math.nan, np.full(2000, -.1), 0., np.zeros(2000))
+    assert not r["pass_"] and r["p"] == 1.
+    eb = np.full(2000, -.1); eb[3] = np.nan
+    assert not pt.cell_pass(-.1, eb, 0., np.zeros(2000))["pass_"]
+    assert pt.main_table({("accuracy", "dw"): [r]})[("accuracy", "dw")]["verdict"] == "fail"
+    tb = np.zeros(2000); tb[:200] = np.nan                  # θ 无定义 10% > 5% → 不判过
+    assert not pt.cell_pass(-.1, np.full(2000, -.1), 0., tb)["pass_"]
+    c = pt.contrast({"accuracy": [-.1]*3}, {"accuracy": np.full(2000, np.nan)})
+    assert not c["accuracy"]["win"] and c["accuracy"]["p"] == 1. and not c["accuracy"]["judgeable"]
+    b = np.full(2000, np.nan); b[:50] = .1
+    assert not pt.contrast({"accuracy": [-.1]*3}, {"accuracy": b})["accuracy"]["win"]
+
+
+def test_exactly_three_seeds():
+    """#3：缺种子不能写“三个都过”或“三种子都胜出”。"""
+    assert pt.seeds_verdict(["pass"]) == "not_judgeable" and pt.seeds_verdict([]) == "not_judgeable"
+    assert pt.seeds_verdict(["pass"]*4) == "not_judgeable"
+    for sd in ([-.1], [-.1, -.1], []):
+        assert not pt.contrast({"accuracy": sd}, {"accuracy": np.full(2000, -.1)})["accuracy"]["win"]
+
+
+def test_contrast_family_is_the_five_dimensions():
+    """#4：只给一个维度也按五维族做 Holm：p = 0.02 > 0.05/5 → 不胜出。"""
+    b = np.full(2000, -.1); b[:40] = .1
+    c = pt.contrast({"accuracy": [-.1]*3}, {"accuracy": b})
+    assert set(c) == set(pt.DIMENSIONS) and math.isclose(c["accuracy"]["p"], .02) and not c["accuracy"]["win"]
+    assert all(c[k]["p"] == 1. and not c[k]["judgeable"] for k in pt.DIMENSIONS if k != "accuracy")
+
+
+def test_v9_sees_unstable_tiers():
+    """#5：点估计有定义但重采样不稳定的档位也参与 V9 次序检查。"""
+    t = {"light": dict(theta=.66, point_defined=True, defined=True, ci=[.6, .7], theta_b=np.full(10, .66)),
+         "medium": dict(theta=.15, point_defined=True, defined=False, ci=[.1, .2], theta_b=np.full(10, .15)),
+         "heavy": dict(theta=.30, point_defined=True, defined=False, ci=[.2, .4], theta_b=np.full(10, .30))}
+    sc = {"static": np.ones(10)}
+    a = pt.tier_admission(t, {"static": 1.}, sc)
+    assert not a["light"]["V9"] and not a["light"]["admitted_tier"]
+    E, Eb, D, Db = _cell()
+    tt = pt.cell_tiers(E, Eb, D, Db)
+    assert all(tt[k]["point_defined"] and tt[k]["stable"] for k in tt)

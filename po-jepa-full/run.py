@@ -186,14 +186,17 @@ def main(argv=None):
     # SPLIT（2026-12-13）：另收两个单项消融 po_jepa_time_only、po_jepa_space_only（同档 full 的模型和标定，另一项 λ 置 0；checks.SCALE_SPLIT_CONDITIONS）
     # MS：另收有真值滚动对照 po_jepa_rollout_sup（同档 full 的模型、同档的补跑标定 λ_r；checks.SCALE_ADDON_CONDITIONS），
     # 补跑标定和 check-addon 在档位下只标、只查当前变体能建的条件（addon.calibration.calibrated_conditions、checks.condition_allowed）
-    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup') and not scaled_reference:
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup（另外 run、transfer 收 identity）')
+    # TIERB（2026-12-16）：另收 TF 加一致性 transformer_consistency（同档 TF 的模型、同档的补跑标定 λ_t、λ_s）和按档放大的 JEPA-WM
+    # jepa_wm_small（checks.SCALE_BASELINE_CONDITIONS）
+    tier_baseline=scaled_model and args.condition in ('matched_transformer','transformer_consistency','jepa_wm_small')   # checks.TIER_ROOT_BASELINE_CONDITIONS
+    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup','transformer_consistency','jepa_wm_small') and not scaled_reference:
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup、transformer_consistency、jepa_wm_small（另外 run、transfer 收 identity）')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
     # MS（2026-12-13）：补跑标定、check-addon 在限放大结构下只标 po_jepa_rollout_sup、只查能建的补跑条件，不建 TF，所以不再拒绝；
     # 条件另收 po_jepa_rollout_sup（checks.BOUNDED_EXPANSION_ADDON_CONDITIONS）
-    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition in ('matched_transformer','painter_only') or scaled_reference)):
+    if env.get('PO_JEPA_BOUNDED_EXPANSION','off')!='off' and not (scaled_model and (args.condition=='painter_only' or tier_baseline or scaled_reference)):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup'):
             parser.error('限放大结构只用于 po_jepa_full、po_jepa_no_consistency、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup；检查 --bounded-expansion 和 PO_JEPA_BOUNDED_EXPANSION')
     # METHOD：按最终传给子进程的环境判断（参数或继承的环境变量都算），子进程里建模型、标定时还会再拦一次（checks.require_method_allowed）
@@ -256,19 +259,26 @@ def main(argv=None):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
             parser.error(f'--complement-eigenvalue 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     # LF：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_structure_allowed、v7_variant）
+    # TIERB：规模档位下另收同一个根里的对照（matched_transformer、transformer_consistency、jepa_wm_small）和 identity（run、transfer），
+    # calibrate-addon、check-addon 也收（只标、只查当前变体能建的 transformer_consistency；checks.tier_root_baselines）；equal-step 照旧不收
+    tier_root_commands=('calibrate-addon','check-addon') if scaled_model else ()
     if env.get('PO_JEPA_STRUCTURE','be')!='be':
-        if args.command in ('calibrate-addon','check-addon','equal-step'):
-            parser.error(f'{args.command} 不收 --structure（或 PO_JEPA_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
-            parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
+        if args.command in ('calibrate-addon','check-addon','equal-step') and args.command not in tier_root_commands:
+            parser.error(f'{args.command} 不收 --structure（或 PO_JEPA_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记'
+                         '（规模档位下收 calibrate-addon、check-addon）')
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency') and not (tier_baseline or scaled_reference):
+            parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；基础规模下同规模 TF 用同档阶梯的那条；'
+                         '规模档位下另收 matched_transformer、transformer_consistency、jepa_wm_small，run、transfer 另收 identity）')
     # SSTR：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_space_structure_allowed、v7_variant）
     if env.get('PO_JEPA_SPACE_STRUCTURE','off')!='off':
-        if args.command in ('calibrate-addon','check-addon','equal-step'):
-            parser.error(f'{args.command} 不收 --space-structure（或 PO_JEPA_SPACE_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记')
+        if args.command in ('calibrate-addon','check-addon','equal-step') and args.command not in tier_root_commands:
+            parser.error(f'{args.command} 不收 --space-structure（或 PO_JEPA_SPACE_STRUCTURE）：这几个命令要建 TF 等不受这个开关影响的条件，或两边用同一份预登记'
+                         '（规模档位下收 calibrate-addon、check-addon）')
         arm = env['PO_JEPA_SPACE_STRUCTURE']=='dg' and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0'   # SSTR2：多分辨率对照臂的 TF 也带矩
-        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency')+(('matched_transformer','identity') if arm else ()):
+        if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency')+(('matched_transformer','identity') if arm else ()) and not (tier_baseline or scaled_reference):
             parser.error(f'--space-structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条；'
-                         '单开 dg 加 --multires-jepa 时另收 matched_transformer、identity）')
+                         '单开 dg 加 --multires-jepa 时另收 matched_transformer、identity；规模档位下另收 matched_transformer、transformer_consistency、'
+                         'jepa_wm_small，run、transfer 另收 identity）')
     # TRN：只接整体流结构（条件、命令的限制跟 --structure 走，上面已拦）；子进程里 checks.v7_variant 还会再拦一次
     if env.get('PO_JEPA_ACTION_TRANSPORT','off')!='off' and env.get('PO_JEPA_STRUCTURE','be')=='be':
         parser.error('--action-transport 只接整体流结构：命令里要写 --structure lf 或 lf-drive')

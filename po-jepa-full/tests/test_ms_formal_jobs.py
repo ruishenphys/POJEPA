@@ -77,8 +77,11 @@ def test_scale_is_required_and_only_takes_ladder_tiers():
 def test_schedulable_conditions_are_exactly_the_buildable_ones(v20000, monkeypatch, tier):
     jobs = _tool("make_v8_jobs")
     main_structure(monkeypatch, tier)
+    # TIERB（2026-12-16）：档位下 checks 另放行 TF 加一致性和 JEPA-WM（Stage 1 的 A4、A6），make_v8_jobs 还不排它们
+    # （Stage 1 正式任务表另写），所以这里是“能排的 ⊆ 能建的，差集恰好是这两个”。
+    tierb = ("transformer_consistency", "jepa_wm_small")
     for condition in (*jobs.CONDITIONS, *jobs.ADDON_CONDITIONS):
-        assert checks.condition_allowed(condition) == (condition in (*MAIN, *ADDON)), condition
+        assert checks.condition_allowed(condition) == (condition in (*MAIN, *ADDON, *tierb)), condition
     assert set(jobs.ADDON_CONDITIONS) == set(addon_conditions.ADDON_CONDITIONS)
 
 

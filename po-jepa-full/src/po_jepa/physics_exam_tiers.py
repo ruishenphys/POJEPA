@@ -22,6 +22,7 @@ MAIN_TIER = "medium"
 MIN_REACH = 8              # 规格 §12.2：16 个方向里至少 8 个够得着
 MAX_UNDEFINED = .05        # 规格 §12.2：重采样里 θ_k 无定义的比例上限
 ALPHA = .05
+SEEDS = 3                  # 规格 §6.1、§12.5：三个种子分别判
 DIMENSIONS = ("accuracy", "causal", "temporal", "spatial", "mechanism")   # 规格 §12.5 的五个维度
 DIMENSION_NAMES = {"accuracy": "物理准确性", "causal": "因果响应", "temporal": "时间泛化", "spatial": "空间泛化",
                    "mechanism": "机制检验"}
@@ -95,9 +96,11 @@ def cell_tiers(est_dir, B_dir, D_dir, Db_dir, tiers=TIERS):
         th, n = tier_theta(D_dir, est_dir, r)
         thb, _ = tier_theta(Db_dir, B_dir, r)
         und = float(np.mean(~np.isfinite(thb))) if thb.size else 1.
-        ok = bool(np.isfinite(th) and und <= MAX_UNDEFINED)
+        point = bool(np.isfinite(th)); stable = bool(und <= MAX_UNDEFINED)
+        ok = point and stable
         ci = [float(np.nanpercentile(thb, 2.5)), float(np.nanpercentile(thb, 97.5))] if np.isfinite(thb).any() else [math.nan]*2
-        out[name] = dict(r=r, theta=float(th), theta_b=thb, ci=ci, reach=int(n), undefined_frac=und, defined=ok)
+        out[name] = dict(r=r, theta=float(th), theta_b=thb, ci=ci, reach=int(n), undefined_frac=und, point_defined=point,
+                         stable=stable, defined=ok)
     return out
 
 
@@ -105,7 +108,8 @@ def tier_admission(tiers, sc_est, sc_B):
     """规格 §12.4 的逐档检验。tiers：cell_tiers 的结果；sc_est {捷径: e*}，sc_B {捷径: [R]}（四种捷径）。
     返回 {tier: dict(resolved（V1 第二条）, V3 {捷径: (lo, fails)}, V3_pass, V9, admitted_tier)}；admitted_tier 只含本模块的
     逐档条件，V1 第一条、V2、V6、V8 由调用方合上。"""
-    th = {k: v["theta"] for k, v in tiers.items() if v["defined"]}
+    # V9 checks every tier whose POINT estimate is defined, stable in the resamples or not (Codex PEXAM4 #5)
+    th = {k: v["theta"] for k, v in tiers.items() if v.get("point_defined", math.isfinite(v["theta"]))}
     order = [k for k, _ in TIERS if k in th]
     v9 = all(th[a] <= th[b] for a, b in zip(order, order[1:]))
     out = {}
@@ -121,17 +125,39 @@ def tier_admission(tiers, sc_est, sc_B):
     return out
 
 
+def v6_tier_agreement(per_T, tau_ok):
+    """规格 §12.4 V6（逐档）。per_T {T: (base_same {项: bool}, main_adm, second_adm)}：base_same 是 V1 第一条、V2 两读卷器
+    是否一致（None 的项不计）；main_adm / second_adm 是 tier_admission 的结果。一致率的分母里每档的“可判”和“V3”是两项
+    （Codex PEXAM4 #1）；某档的格子 V6 通过要：整体一致率 ≥ 90% 且 τ_d 通过、这一格 base 一致、该档两项都一致。"""
+    agree = []; per = {}
+    for T, (base, m, sec) in per_T.items():
+        tiers = {}
+        for k, x in m.items():
+            y = sec.get(k) if sec else None
+            rs = y is not None and x["resolved"] == y["resolved"]; vs = y is not None and x["V3_pass"] == y["V3_pass"]
+            tiers[k] = bool(rs and vs); agree += [bool(rs), bool(vs)]
+        agree += [bool(v) for v in base.values()]
+        per[T] = dict(base_same=all(base.values()), tier_same=tiers)
+    frac = float(np.mean(agree)) if agree else math.nan
+    overall = bool(agree and frac >= .9 and tau_ok)
+    for T in per:
+        per[T]["cell_pass"] = {k: bool(overall and per[T]["base_same"] and s_) for k, s_ in per[T]["tier_same"].items()}
+    return dict(agree_frac=frac, tau_pass=bool(tau_ok), pass_=overall, cells=per)
+
+
 # —— §12.5 过档检验、Holm、分项主表 ——
 
 def cell_pass(e_est, e_B, theta, theta_b):
     """模型一格过第 k 档：e* − θ_k 的单侧 95% 上界 ≤ 0（θ_k 在每次重采样里一起重算）。返回 dict(diff, upper, p, pass_)。"""
-    dd = np.asarray(e_B, np.float64)-np.asarray(theta_b, np.float64)
-    ok = np.isfinite(dd)
-    if not ok.any() or not math.isfinite(theta):
-        return dict(diff=math.nan, upper=math.nan, p=1., pass_=False)
-    dd = dd[ok]
+    eB = np.asarray(e_B, np.float64); tB = np.asarray(theta_b, np.float64)
+    # the model's own errors must be finite and paired with the theta draws (Codex PEXAM4 #2); only theta may be undefined in
+    # a few resamples (spec §12.2, at most MAX_UNDEFINED), and those draws are dropped
+    if (eB.shape != tB.shape or eB.size == 0 or not math.isfinite(e_est) or not np.isfinite(eB).all()
+            or not math.isfinite(theta) or np.mean(~np.isfinite(tB)) > MAX_UNDEFINED):
+        return dict(diff=math.nan, upper=math.nan, p=1., pass_=False, valid=False)
+    dd = (eB-tB)[np.isfinite(tB)]
     up = float(np.percentile(dd, 95))
-    return dict(diff=float(e_est-theta), upper=up, p=float(np.mean(dd >= 0)), pass_=bool(up <= 0))
+    return dict(diff=float(e_est-theta), upper=up, p=float(np.mean(dd >= 0)), pass_=bool(up <= 0), valid=True)
 
 
 def holm(pvals, alpha=ALPHA):
@@ -151,7 +177,10 @@ def entry_test(cells):
     返回 dict(n_cells, p, all_cells_pass)；没有准入格子 → n_cells = 0、p = nan（不能判）。"""
     if not cells:
         return dict(n_cells=0, p=math.nan, all_cells_pass=None)
-    return dict(n_cells=len(cells), p=max(c["p"] for c in cells), all_cells_pass=all(c["pass_"] for c in cells))
+    p = max(float(c["p"]) for c in cells)
+    if not math.isfinite(p) or any(c.get("valid") is False for c in cells):
+        return dict(n_cells=len(cells), p=1., all_cells_pass=False)
+    return dict(n_cells=len(cells), p=p, all_cells_pass=all(c["pass_"] for c in cells))
 
 
 def main_table(entries, alpha=ALPHA):
@@ -174,7 +203,9 @@ def main_table(entries, alpha=ALPHA):
 def seeds_verdict(per_seed):
     """三个种子分别判，三个都“pass”才写“pass”；有任一“not_judgeable”且没有“fail” → “not_judgeable”。"""
     v = list(per_seed)
-    if v and all(x == "pass" for x in v):
+    if len(v) != SEEDS:                    # exactly the three registered seeds (Codex PEXAM4 #3)
+        return "not_judgeable"
+    if all(x == "pass" for x in v):
         return "pass"
     if any(x == "fail" for x in v):
         return "fail"
@@ -189,11 +220,18 @@ def dimension_score(cell_estars, cap=CAP):
 
 def contrast(delta_seed, delta_pooled_b, alpha=ALPHA):
     """相对比较（规格 §12.5）：delta_seed {维度: [三个种子的 Δ 点估计]}，delta_pooled_b {维度: [R] 合并三种子的重采样 Δ}。
-    维度胜出 ⇔ 三个种子 Δ 都 < 0，且 p = mean(Δ_b ≥ 0) 在全部维度一起 Holm 后通过。"""
-    p = {k: float(np.mean(np.asarray(b) >= 0)) for k, b in delta_pooled_b.items()}
+    Holm 的族固定为 DIMENSIONS 五维（Codex PEXAM4 #4）：缺的、未验卷的或数值无效的维度记 p = 1、不能判，占着族里的位置。
+    维度胜出 ⇔ 正好三个种子、Δ 都有限且 < 0，重采样全部有限，且 p = mean(Δ_b ≥ 0) 经五维 Holm 通过。"""
+    p = {}; valid = {}
+    for k in DIMENSIONS:
+        b = np.asarray(delta_pooled_b.get(k, []), np.float64); sd = [float(x) for x in delta_seed.get(k, [])]
+        ok = b.size > 0 and bool(np.isfinite(b).all()) and len(sd) == SEEDS and all(math.isfinite(x) for x in sd)
+        valid[k] = ok
+        p[k] = float(np.mean(b >= 0)) if ok else 1.
     h = holm(p, alpha)
-    return {k: dict(p=p[k], holm=h[k], seeds_negative=bool(all(x < 0 for x in delta_seed[k])),
-                    win=bool(h[k] and all(x < 0 for x in delta_seed[k]))) for k in delta_pooled_b}
+    return {k: dict(p=p[k], holm=h[k], judgeable=valid[k],
+                    seeds_negative=bool(valid[k] and all(x < 0 for x in delta_seed[k])),
+                    win=bool(valid[k] and h[k] and all(x < 0 for x in delta_seed[k]))) for k in DIMENSIONS}
 
 
 # —— 规格 §13（PEXAM5）：泛化档（组合留出、分布外）的描述性比较和分层 ——
