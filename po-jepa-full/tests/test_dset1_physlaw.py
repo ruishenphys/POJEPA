@@ -847,6 +847,60 @@ def test_pair_certificate_uses_the_bounds_of_both_bodies():
     assert events and events[0][1] == "collision" and abs(events[0][0]-math.sqrt(2*g0/(1.5*F))) < 1e-9
 
 
+def test_zero_length_spring_at_an_rk4_stage_is_not_accepted():
+    """Codex fix4 P1: the true distance stays > 2e-4 px but the first RK4 stage puts both discs on one point; the step
+    must be redone on halves, not returned as NaN (closed form of the two-body spring along x)."""
+    m = core.model("oscillator_net")
+    b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
+    k = mechanics.K_A/2
+    s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 1., "m1": 1., "k": k, "gamma": 0.}, b.meta,
+                   {**b.geometry, "lengths": np.array([50.])}, b.appearance)
+    d0, v0, h = 1/2048, 1/32, 1/64
+    y = m.pack(np.array([[100., 100.], [100.+d0, 100.]]), np.array([[v0, 0.], [-v0, 0.]]), 0., 0.)
+    assert not np.isfinite(m.rk4(y, np.zeros(2), h, s, False)).all()          # the raw step is the failing one
+    events = []
+    out = m.substep(y, np.zeros(2), h, s, False, 0., events)
+    w = math.sqrt(2*k)
+    d = 50.+(d0-50.)*math.cos(w*h)-2*v0/w*math.sin(w*h)
+    dv = -(d0-50.)*w*math.sin(w*h)-2*v0*math.cos(w*h)
+    x, v, _, _ = m.unpack(out, 2)
+    assert np.isfinite(out).all() and not events
+    assert abs(x[1, 0]-x[0, 0]-d) < 1e-9 and abs(x[0, 0]+x[1, 0]-200.-d0) < 1e-12 and abs(v[1, 0]-v[0, 0]-dv) < 1e-8
+
+
+@pytest.mark.parametrize("speed,substeps,delta,frac", [(128., 64, 2e-9, .5), (4., 1, 8e-9, .5), (128., 64, 2e-10, .3)])
+def test_force_free_graze_between_clear_end_points(speed, substeps, delta, frac):
+    """Codex fix4 P2: no force at all (A = 0), two discs pass each other and overlap by delta at the fraction frac of one
+    finest step; both ends of that step are clear. The collision is an event (reference of the review for the first case:
+    8.024956153485086e-7 tick)."""
+    m, s = _m2_custom(2, mode="gravity", m0=1., m1=1.)
+    h = 1/substeps; leaf = h/2**mechanics.EVENT_REFINE_DEPTH; w = 2*speed
+    y = m.pack(np.array([[100., 100.], [100.+w*leaf*frac, 120.-delta]]), np.array([[speed, 0.], [-speed, 0.]]), 0., 0.)
+    events = []
+    out = m.substep(y, np.zeros(2), h, s, False, 0., events)
+    tau = leaf*frac-math.sqrt(delta*(40.-delta))/w
+    # the gap closes at 0.001-0.004 px/tick here, so position round-off (1e-14 px) is 1e-12 to 1e-11 tick
+    tol = 5e-12*64/substeps*(10. if delta < 1e-9 else 1.)
+    assert [e[1] for e in events] == ["collision"] and abs(events[0][0]-tau) < tol
+    assert abs(m.unpack(out, 2)[1][:, 1]).min() > 0.          # the glancing impulse has a component across the motion
+    if substeps == 64 and frac == .5:
+        assert abs(events[0][0]-8.024956153485086e-7) < tol
+
+
+def test_unresolvable_step_is_an_error_not_a_guess():
+    """At the finest step an uncertified surface is accepted only if the possible dip is below PEN_TOL."""
+    m, s = _m2_custom(1, mode="gravity")
+    y = m.pack(np.array([[10.+1e-12, 128.]]), np.array([[1e-3, 0.]]), 0., 0.)
+    old = m.accel_bound
+    try:
+        m.accel_bound = lambda *a: np.full(1, 1e9)
+        with pytest.raises(RuntimeError, match="cannot be resolved"):
+            m.substep(y, np.zeros(2), 1/64, s, False, 0., [], edepth=mechanics.EVENT_REFINE_DEPTH)
+    finally:
+        del m.accel_bound
+    assert m.accel_bound.__func__ is type(m).accel_bound
+
+
 def test_glancing_pair_contact_is_not_a_resting_contact():
     """Codex fix3 P2: two discs touching with a tiny normal approach, fast tangential motion and a weak push together:
     a regular glancing contact (bounce at 0, then the tangential motion separates them), not a resting contact."""

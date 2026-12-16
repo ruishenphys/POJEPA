@@ -59,11 +59,12 @@ class DiscSystem(LawModel):
 
     def rk4(self, y, u, h, setup, violated, stages=False):
         """One RK4 step of length h; with stages=True also the three intermediate stage states (for the friction-stop test)."""
-        k1 = self.deriv(y, u, setup, violated); y2 = y+h/2*k1
-        k2 = self.deriv(y2, u, setup, violated); y3 = y+h/2*k2
-        k3 = self.deriv(y3, u, setup, violated); y4 = y+h*k3
-        k4 = self.deriv(y4, u, setup, violated)
-        out = y+h*(k1+2*k2+2*k3+k4)/6
+        with np.errstate(invalid="ignore", divide="ignore"):     # a non-finite result is handled by the caller (_finite)
+            k1 = self.deriv(y, u, setup, violated); y2 = y+h/2*k1
+            k2 = self.deriv(y2, u, setup, violated); y3 = y+h/2*k2
+            k3 = self.deriv(y3, u, setup, violated); y4 = y+h*k3
+            k4 = self.deriv(y4, u, setup, violated)
+            out = y+h*(k1+2*k2+2*k3+k4)/6
         return (out, (y2, y3, y4, out)) if stages else out
 
     # —— events ——
@@ -128,7 +129,7 @@ class DiscSystem(LawModel):
         raise NotImplementedError
 
     def _uncertified(self, y, h, n, u, setup, violated, start, rate):
-        """Surfaces that cannot be proven contact-free on a step of length h from y → [(key, offset)].
+        """Surfaces that cannot be proven contact-free on a step of length h from y → [(key, offset, A)].
         Certificate: between events g'' >= -A with A = the sum of accel_bound over the bodies of the surface (the curvature
         term of a pair only raises g), so g(tau) - offset >= f(tau) = (g0 - offset) + rate tau - A tau²/2, a concave bound.
         f(0) >= 0 and f concave, so f(h) > CERT_MARGIN proves g > offset on (0, h].
@@ -140,8 +141,8 @@ class DiscSystem(LawModel):
             off = min(g0, 0.)
             bodies = key[1][:1] if key[0] == "wall" else key[1]
             f_end = (g0-off)+rate[key]*h-.5*float(sum(A[i] for i in bodies))*h*h
-            if f_end <= CERT_MARGIN:           # a contact start that is not separating has f_end <= 0 and stays open
-                out.append((key, off))
+            if not f_end > CERT_MARGIN:        # a contact start that is not separating has f_end <= 0 and stays open
+                out.append((key, off, float(sum(A[i] for i in bodies))))
         return out
 
     def _crossed(self, key, state, n, off=0.):
@@ -178,6 +179,21 @@ class DiscSystem(LawModel):
             kind = "stick" if math.hypot(*a_ext[i]) <= self.mu_s(setup)[i] else "reverse"
         return self.pack(x, v, W, D), speed, kind
 
+    def _finite(self, state, what):
+        if not np.isfinite(state).all():
+            raise RuntimeError(f"{self.name}: non-finite RK4 state ({what}); a singular force direction is outside the model")
+        return state
+
+    def _closest(self, key, y, n, h):
+        """Time in [0, h] at which the straight-line motion from y (start velocities) brings the surface closest."""
+        x, v, _, _ = self.unpack(y, n)
+        if key[0] == "wall":
+            return h
+        i, j = key[1]
+        r, w = x[j]-x[i], v[j]-v[i]
+        ww = float(w@w)
+        return h if ww == 0. else min(max(-float(r@w)/ww, 0.), h)
+
     def _count(self, budget):
         budget[0] += 1
         if budget[0] > MAX_EVENTS_PER_SUBSTEP:
@@ -191,10 +207,16 @@ class DiscSystem(LawModel):
         its event map now. (2) Every other surface must be certified contact-free for the step (_uncertified: a bound from
         the force law, no interpolation). (3) If one cannot, the step is halved, up to EVENT_REFINE_DEPTH; RK4 then runs
         on the halves, so the neighbourhood of an event is also integrated more finely. (4) At that resolution
-        (h / 4096) an uncertified surface whose gap is <= 0 at the RK4 end state is located by bisection on RK4 partial
-        steps; a dip that enters and leaves within such a step is at most A h² / 8 ~ 1e-11 px deep and is not an event.
+        (h / 4096) an uncertified surface is probed at the RK4 end state and, for a disc pair, at the closest approach of
+        the straight-line motion (a pair can graze between two clear end points without any force); where the gap is
+        <= 0 the contact is located by bisection on RK4 partial steps. What such a probe can still miss is bounded:
+        a wall gap has |g''| <= A, so it stays within A h² / 8 of its chord; a pair's relative position stays within
+        A h² / 2 of the straight line, so its distance is within A h² of the probed minimum (A = the sum of the
+        acceleration bounds of the bodies of the surface). The step is accepted only if that bound is <= PEN_TOL.
+        (5) An RK4 result that is not finite (a stage with a zero-length spring) is never accepted: the step is halved.
         Outside the model, raised as RuntimeError: a start deeper than PEN_TOL inside a surface; a contact that does not
-        separate (resting contact); more than MAX_EVENTS_PER_SUBSTEP events in one top-level substep.
+        separate (resting contact); more than MAX_EVENTS_PER_SUBSTEP events in one top-level substep; an unresolved
+        dip bound above PEN_TOL or a non-finite state at the finest step.
 
         Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at most REFINE_DEPTH times
         (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a stoppable body still at risk
@@ -218,6 +240,12 @@ class DiscSystem(LawModel):
                             events.append((t, kind, key[1], speed < .05))
                 continue
             trial = self.rk4(y, u, remaining, setup, violated)
+            if not np.isfinite(trial).all():
+                if edepth < EVENT_REFINE_DEPTH:
+                    half = .5*remaining
+                    y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
+                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
+                self._finite(trial, "at the finest step")
             risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
             if risky:
                 if depth < REFINE_DEPTH:
@@ -240,19 +268,31 @@ class DiscSystem(LawModel):
                 y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
                 return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
             end = self._surfaces(trial, n)
-            crossed = [(key, off) for key, off in open_ if end[key]-off <= 0.]
+            crossed = []
+            for key, off, A in open_:
+                if end[key]-off <= 0.:
+                    crossed.append((key, off, remaining))
+                    continue
+                tau = self._closest(key, y, n, remaining)
+                if 0. < tau < remaining and self._crossed(key, self._finite(self.rk4(y, u, tau, setup, violated), "probe"), n, off):
+                    crossed.append((key, off, tau))
+                    continue
+                slack = A*remaining*remaining*(.125 if key[0] == "wall" else 1.)
+                if not slack <= PEN_TOL:
+                    raise RuntimeError(f"{self.name}: {key} cannot be resolved at the finest step "
+                                       f"(possible dip {slack:.1e} px > {PEN_TOL:.0e})")
             if not crossed:
                 return trial
             best_tau, best = None, []
-            for key, off in crossed:
+            for key, off, hi in crossed:
                 if not (start[key] > 0. or rate[key] > 0.):
                     raise RuntimeError(f"{self.name}: {key} resting contact (in contact and not separating) is not modelled")
-                lo, hi = 0., remaining
+                lo = 0.
                 for _ in range(BISECTION):
                     mid = .5*(lo+hi)
                     if mid == lo or mid == hi:
                         break
-                    if self._crossed(key, self.rk4(y, u, mid, setup, violated), n, off):
+                    if self._crossed(key, self._finite(self.rk4(y, u, mid, setup, violated), "bisection"), n, off):
                         hi = mid
                     else:
                         lo = mid
@@ -260,7 +300,7 @@ class DiscSystem(LawModel):
                     best_tau, best = lo, [key]
                 elif abs(lo-best_tau) <= 1e-15:
                     best.append(key)
-            y = self.rk4(y, u, best_tau, setup, violated) if best_tau > 0 else y
+            y = self._finite(self.rk4(y, u, best_tau, setup, violated), "event state") if best_tau > 0 else y
             for key in best:
                 self._count(budget)
                 y, speed, kind = self._apply(key, y, n, setup, u)
