@@ -657,7 +657,7 @@ def test_expected_file_is_written_first_in_the_train_stage_and_never_overwritten
     for extra, third in ((("--version", "min"), None), ((), "push")):
         commands = _commands(_draft("train", *extra, third=third))
         line, pending = commands[0]
-        assert line.startswith("python tools/make_stage1_jobs.py --write-expected ../results-stage1/stage1-s3m-exam ") and "M1" in pending
+        assert line.startswith("python tools/make_stage1_jobs.py --write-expected ../results-stage1/stage1-s3m-exam ") and "ENC21" in pending
         assert sum("--write-expected" in c for c, _ in commands) == 1
         root = tmp_path/("full" if third else "min")
         argv = [x if x != "../results-stage1/stage1-s3m-exam" else str(root) for x in shlex.split(line)[2:]]

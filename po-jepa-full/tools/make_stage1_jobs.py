@@ -52,13 +52,14 @@ msv = _tool("make_small_validation_jobs")   # 阶梯的开关、方法臂、多�
 
 # ---------- 还没就绪的前置 ----------
 PENDING = {
-    "M1": "动作机制 Go/No-go 还没出（线程“验证动作引导机制能否用上动作”，预计 12-17 傍晚 UTC）；M1 进方法的话臂的定义要改，任务表等它定稿",
     "ENC21": "V-JEPA 2.1 的编码代码段没合入（线程“让正式管线支持 V-JEPA 2.1 编码”，调节项 encoder=vjepa21）：现在 encode_v7.py "
              "只建 V-JEPA 2，runtime/cache.py 等把编码器 sha 钉在 V-JEPA 2，2.1 的特征读不进来",
     "ACTRUN": "动作检查 tools/action_check.py run 还没在 Stage 1 各臂的真实结构上实跑过（预登记 v1.1 §8.2.1：跑不了要补到能跑，"
               "不许跳过任何一条运行）。适配和测试归线程“适配 Stage 1 动作检查工具”，它的测试过了再去掉这一项；"
               "本段只做过一次 CPU 试跑（随机初值，A4 没跑成，见 docs/segments/STAGE1.md §6）",
-    "PEXAM": "物理考卷代码（PEXAM3/PEXAM4）还在没推送的分支上，没有合入 full-model，答卷和判分命令写不出来",
+    "PEXAM": "物理考卷的验卷代码已合入（PEXAM 到 PEXAM4，PR #86，full-model d8621b2），但 Stage 1 模型交卷和判分要用的几段还没合入："
+             "模型交卷这一步（线程“写 Stage 1 模型交卷这一步”）、判分输入 PEXAM7、相对判分 PEXAM6、双井等在 V-JEPA 2.1 上的验卷 PEXAM8，"
+             "答卷和判分命令写不出来",
     "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
 }
 DRAFT_PREFIX = "# PENDING"
@@ -420,7 +421,10 @@ def main(argv=None):
         print("\n".join(t.finish()))
         return
 
-    needs = ("M1", "ENC21")    # 每条训练、评测行都要等臂定稿和 2.1 特征
+    # 每条训练、评测行都要等 2.1 特征。M1 一项已去掉（12-16 17:05 UTC）：动作机制的教师闸门四个 T 都没过（预注册 v3 §3，
+    # unified-plan/action-use/stage2/2026-12-16_stage2-teacher-gate-result.md），M1 不进方法，臂的定义不变，run.py 不加 M1 开关。
+    # Jerry 如果在那条线程的卡上选另起预注册 v4，要把这一项加回来。
+    needs = ("ENC21",)
     if a.stage == "train":
         if "dg" in used_roots and any(s in PAIR_SYSTEMS for s in systems):
             t.comment("A7 (dg) on tubelet=pair scenes: the dg gate was measured on single-frame-copy DW features only; re-run the "
