@@ -1,13 +1,25 @@
 """PEXAM6: Stage 1 relative judgement of the physics exam (spec §14; prereg
-unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0 §2.2-§4). Evaluation only; numpy, no torch.
+unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0 §2.2-§4, v1.1 §8). Evaluation only; numpy, no torch.
 
 Input layout (written by the model-answer scoring stage; one folder per table ID / combo / extrap):
   <root>/<table>/<scene dataset string>/reference.npz   ids [n]; for each cell "dim|readout|T|q": <cell>.floor, <cell>.static, <cell>.cnt [n]
   <root>/<table>/<scene>/<arm>_seed<seed>.npz           ids [n]; <cell>.err, <cell>.cnt [n]   (per-trajectory sums over windows)
   <root>/<table>/<scene>/admitted.json                  ["dim|readout|T|q", ...]  medium-tier admitted cells (spec §12.4)
   <root>/<table>/diverged.json (optional)               ["A4", ...]  arms whose training diverged
+v1.1 §8 inputs:
+  <root>/r_col.json                                     {scene: {arm: {seed: r_col}}}  per-run collapse marker = overall relative_shift:swap of
+                                                        tools/action_check.py run --split validation (every run, replacements 1706/1707 too)
+  <root>/<table>/absolute.json                          {arm: {scene: {dim: {"light"|"medium"|"heavy": "pass"|"fail"|"not_judgeable"}}}}
+                                                        the three-seed verdicts of the spec §12.5 main table (physics_exam_tiers)
+  amplitude-bin sums of the fine-grid Q-cf (prereg §8.3), in the same npz files, key "trend|<stratum>|<T>|<q>":
+    reference.npz  <key>.floor, <key>.static, <key>.cnt  [n, 8]   (static = the action-blind error sum)
+    <arm>_seed<seed>.npz  <key>.err, <key>.cnt  [n, 8]
+    stratum "all" = every window; any other stratum name is a stratified diagnostic (description only).
+  Scene keys in r_col.json / absolute.json are the scene folder names (or their base names, e.g. "double_well").
+  Replacement runs are just <arm>_seed1706.npz / <arm>_seed1707.npz next to the original three.
   python -I pexam6_judge.py --root DIR --output DIR --version min|full [--frame-judgement stage1_judgement.json]
---version min: only the double well and pendulum scenes enter (Stage 1 minimum version, prereg v1.0 note (3)); the per-scene
+--version min: only the double well and pendulum scenes enter (Stage 1 minimum version, prereg v1.0 note (3)); A1 vs A6 is judged
+on the double well only (prereg §8.4); the per-scene
 substreams are spawned over those scenes only, exactly as judge_stage1.py --version min does, so a scene can get a different
 substream in the two versions. --version full: every scene folder.
 --frame-judgement: the whole-frame half's output (tools/judge_stage1.py); the ID table's scene names and trajectory counts must
@@ -29,6 +41,25 @@ def key(s):
 MIN_SCENES = ("double_well", "pendulum")
 
 
+def tkey(s):
+    _, stratum, T, q = s.split("|")
+    return (stratum, int(T), q)
+
+
+def by_scene(d, scenes):
+    """{scene name or base name: v} -> {table scene name: v}"""
+    return {s: d[k] for s in scenes for k in (s, R.base(s)) if k in d}
+
+
+def load_r_col(path, scenes):
+    """-> (r_col of the runs in this version's scenes keyed by table scene name, every run in the file for the report)"""
+    if not path.exists():
+        return None, None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    flat = lambda d: {(s, arm, int(sd)): (None if r is None else float(r)) for s, arms in d.items() for arm, sds in arms.items() for sd, r in sds.items()}  # noqa: E731
+    return flat(by_scene(raw, scenes)), flat(raw)
+
+
 def load_table(folder, version="full"):
     answers, refs, admitted = {}, {}, {}
     for sd in sorted(p for p in folder.iterdir() if p.is_dir()):
@@ -36,15 +67,17 @@ def load_table(folder, version="full"):
         if version == "min" and R.base(s) not in MIN_SCENES:
             continue
         r = np.load(sd / "reference.npz")
-        cells = {key(c[:-6]) for c in r.files if c.endswith(".floor")}
-        refs[s] = dict(ids=r["ids"], cells={k: dict(floor=r[f"{'|'.join(map(str, k))}.floor"], static=r[f"{'|'.join(map(str, k))}.static"],
+        cells = {key(c[:-6]) for c in r.files if c.endswith(".floor") and not c.startswith("trend|")}
+        tr = {c[:-6] for c in r.files if c.endswith(".floor") and c.startswith("trend|")}
+        refs[s] = dict(ids=r["ids"], trend={tkey(c): dict(floor=r[c+".floor"], static=r[c+".static"], cnt=r[c+".cnt"]) for c in tr}, cells={k: dict(floor=r[f"{'|'.join(map(str, k))}.floor"], static=r[f"{'|'.join(map(str, k))}.static"],
                                                     cnt=r[f"{'|'.join(map(str, k))}.cnt"]) for k in cells})
         admitted[s] = {key(x) for x in json.loads((sd / "admitted.json").read_text())}
         for f in sorted(sd.glob("A*_seed*.npz")):
             arm, seed = f.stem.split("_seed")
             a = np.load(f)
-            ks = {key(c[:-4]) for c in a.files if c.endswith(".err")}
-            answers[(s, arm, int(seed))] = dict(ids=a["ids"], cells={k: (a[f"{'|'.join(map(str, k))}.err"], a[f"{'|'.join(map(str, k))}.cnt"]) for k in ks})
+            ks = {key(c[:-4]) for c in a.files if c.endswith(".err") and not c.startswith("trend|")}
+            tr = {c[:-4] for c in a.files if c.endswith(".err") and c.startswith("trend|")}
+            answers[(s, arm, int(seed))] = dict(ids=a["ids"], trend={tkey(c): (a[c+".err"], a[c+".cnt"]) for c in tr}, cells={k: (a[f"{'|'.join(map(str, k))}.err"], a[f"{'|'.join(map(str, k))}.cnt"]) for k in ks})
     dv = folder / "diverged.json"
     return R.Table(folder.name, answers, refs, admitted, json.loads(dv.read_text()) if dv.exists() else ())
 
@@ -67,20 +100,26 @@ def main(argv=None):
         mine = {s: len(v) for s, v in tables["ID"].ids.items()}
         if {s: n for s, n in fj.items() if n} != {s: n for s, n in mine.items() if n}:
             sys.exit(f"ID table scenes/trajectories {mine} != whole-frame judgement {fj}: the two halves would not share the draws")
-    res = R.judge(tables)
+    scenes = tables["ID"].scenes
+    r_col, every_run = load_r_col(a.root / "r_col.json", sorted({s for t in tables.values() for s in t.scenes}))
+    absolute = {}
+    for name, t in tables.items():
+        f = a.root / name / "absolute.json"
+        if f.exists():
+            absolute[name] = {arm: by_scene(v, t.scenes) for arm, v in json.loads(f.read_text(encoding="utf-8")).items()}
+    res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min")
     if a.version == "min":
-        # prereg v1.0 note: in the minimum version A6 (and A7) comparisons are not issued; writing rule (i) reads "n/2" and is not
-        # extrapolated to non-smooth dynamics
+        # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence
+        # says so; writing rule (i) reads "n/2" and is not extrapolated to non-smooth dynamics
         for t in res.values():
-            t["A1-A6"] = dict(reason="最小版不出 A6 的比较（预登记 v1.0 补注）")
-            t["paper_level"]["A1-A6"] = dict(better_dynamics=False, reason=t["A1-A6"]["reason"])
-            for rows in (t["A1-A3"],):
+            for k, note in (("A1-A3", "仅双井、单摆两个场景，不外推到非光滑动力学"), ("A1-A6", "在双井上（最小版的 A6 只在双井上跑）")):
+                rows = t[k]
                 for r in (rows.values() if "reason" not in rows else ()):
-                    if "same_direction_scenes" in r:
-                        r["scope_note"] = "仅双井、单摆两个场景，不外推到非光滑动力学"
+                    r["scope_note"] = note
     role = ("主结论（三场景）" if a.version == "full" else
             "范围受限补充（仅双井、单摆）" if a.full_run else "正式结论（最小版，仅双井、单摆）")
-    out = dict(version=a.version, role=role, tables=res)
+    out = dict(version=a.version, role=role, bound_scenes=scenes, collapse=R.collapse_report(every_run),
+               inputs=dict(r_col=r_col is not None, absolute=sorted(absolute)), tables=res)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "exam_relative_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print("saved", a.output / "exam_relative_judgement.json")
