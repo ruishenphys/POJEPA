@@ -68,7 +68,7 @@ python tools/encode_v7.py encode --system pendulum --variant encoder=vjepa21,tub
 
 - `../vjepa2` 是 facebookresearch/vjepa2 在提交 204698b45b3712590f06245fbfba32d3be539812（含 `app/vjepa_2_1`）；依赖和 V-JEPA 2 相同（timm、einops）。
 - 权重 `https://dl.fbaipublicfiles.com/vjepa2/vjepa2_1_vitg_384.pt`（16,878,318,788 字节，SHA256 `b417628f1618c8bd52c0f419800b802f65794288c6ef2ff85c1341a1ae587cba`）。
-  直接用发布的整份文件，不要用研究脚本 `extract_encoder.py` 抽出来的小文件（那份的 SHA 对不上，会被拒）。只读 `target_encoder`，内存只需要模型本身约 4.5 GB 加一份最大的单个张量。
+  直接用发布的整份文件，不要用研究脚本 `extract_encoder.py` 抽出来的小文件（那份的 SHA 对不上，会被拒）。只读 `target_encoder`；加载时模型参数和读出的整份 `target_encoder` 状态字典同时在内存里（各约 4.05 GB，FP32），云端 CPU 实测加载峰值 8.1 GB（ENC21-fix1，Codex ENC21-1b P3 更正；首版写的“约 4.5 GB”偏低），加载完回落到一份。
 - 训练、评测命令不变，只是 `--system/--variant` 带上 `encoder=vjepa21`；测试集编码的 `--variant` 也要带（例如 `encoder=vjepa21,horizon=128`）。
 
 ## 5. 验证
@@ -86,4 +86,9 @@ python tools/encode_v7.py encode --system pendulum --variant encoder=vjepa21,tub
 成对和单帧复制对调、编码改 bf16 自动混合精度、`is_default` 看 encoder、SHA 总按 vjepa2、`cache`/`long_cache`/`timing_cache`/
 `space_cache` 各自写死 V-JEPA 2 的 SHA、`finalize` 不核权重、官方 AC 不拦 2.1、`--test-variant` 能改 encoder、2.1 不记额外生成源码。
 
-Codex 审核编号 ENC21-1。
+**Codex 审核 ENC21-1b（2026-12-16，报告 `codex-review/2026-12-16_ENC21-1b.md`）：需修改，无 P1，1 条 P2、2 条 P3，都属实，已改（ENC21-fix1，未复审）**：
+- P2：`tools/ac_context_check.py floor` 的报告把编码器权重 SHA 写死成 V-JEPA 2 的，2.1 数据集上实际用 2.1 编码、报告却记 67129f…。
+  改为 `encoders.checkpoint_sha256(spec)`；测试 `test_floor_report_names_the_dataset_encoder`（改回旧写法会失败）和默认数据集的断言。
+- P3：`read_entry` 不是 `torch.load` 的通用替代。文档收窄为“小端、普通稠密、带类型存储、无共轭/取负标记的张量，元素值相同，
+  不保留共享存储关系”，共轭、取负、稀疏、量化的张量显式报错（测试已加）。发布的 2.1 权重在范围内，修改后重新严格加载过。
+- P3：加载峰值内存写低了，实测 8.1 GB，§4 已更正。

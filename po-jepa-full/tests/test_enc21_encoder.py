@@ -325,6 +325,16 @@ def test_read_entry_equals_torch_load(tmp_path):
         assert torch.equal(got[name], want[name]), name
     with pytest.raises((KeyError, ValueError)):
         vjepa21.read_entry(path, "predictor")
+    # ENC21-fix1 (Codex ENC21-1b P3): outside the stated scope the reader refuses instead of returning the storage values
+    z = torch.complex(torch.randn(3, generator=g), torch.randn(3, generator=g))
+    for bad_name, bad in (("conj", z.conj()), ("neg", z.conj().imag)):
+        assert bad.is_conj() or bad.is_neg()
+        bad_path = tmp_path/f"{bad_name}.pt"
+        torch.save({"target_encoder": {"x": bad}}, bad_path)
+        again = torch.load(bad_path, weights_only=True)["target_encoder"]["x"]
+        assert (again.is_conj(), again.is_neg()) == (bad.is_conj(), bad.is_neg())     # torch.load keeps the flag
+        with pytest.raises(ValueError, match="plain dense"):
+            vjepa21.read_entry(bad_path, "target_encoder")
 
 
 def test_frozen_encoder_picks_the_tubelet_wrapper(monkeypatch):

@@ -235,7 +235,7 @@ def cmd_floor(a):
     import numpy as np
     import torch
     from dataclasses import fields
-    from po_jepa import datasets, simulation, systems, variants
+    from po_jepa import datasets, encoders, simulation, systems, variants
     from po_jepa.runtime import cache, checks, comparison, data
     import encode_v7
     import state_readout as sr
@@ -305,7 +305,9 @@ def cmd_floor(a):
     report = dict(kind="feature_noise_floor", dataset=spec.tag, metric="future_jepa_distance", trajectories=ids,
                   encode_batch_unverified_trajectories=assumed, encode_batch_note=batch_note,
                   cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]), summary=summary, rows=rows,
-                  encoder=dict(checkpoint_sha256=cache.CHECKPOINT_SHA, device=str(device),
+                  # ENC21-fix1（Codex ENC21-1b P2）：记这个数据集登记的编码器权重（_real_encoder 按 encoder 调节项加载并核过 SHA），
+                  # 不能写死 V-JEPA 2 的；默认数据集仍是 cache.CHECKPOINT_SHA
+                  encoder=dict(checkpoint_sha256=encoders.checkpoint_sha256(spec), device=str(device),
                                device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu"),
                   seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False,
                   **({"tubelet": "pair"} if paired else {}))

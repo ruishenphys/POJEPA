@@ -162,7 +162,10 @@ def read_entry(path: Path, key: str) -> dict:
     结构用 torch 的 weights_only 反序列化器（torch._weights_only_unpickler，和 torch.load(weights_only=True) 同一个，
     只允许张量、存储和基本容器）读出；每个存储先给一个同 dtype、同字节数的 meta 存储（不占内存），记下它对应的数据记录名。
     然后只对 checkpoint[key] 里的张量，按记录名读出那份存储的原字节，按存储偏移、形状、步长取出并复制成普通 CPU 张量。
-    和 torch.load 的区别只在“什么时候读字节”，取值规则相同（逐位相同由 ENC21 交接的真权重核对核过）。
+    适用范围（ENC21-fix1，Codex ENC21-1b P3；不是 torch.load 的通用替代）：小端主机、小端保存（没有 byteorder 记录的旧文件
+    按小端读）的检查点里，普通稠密（strided）、带类型存储、无共轭/取负标记的张量。在这个范围内每个张量的元素值、dtype、
+    形状和 torch.load 相同（发布的 2.1 权重 494 个张量逐位核过，见 docs/segments/ENC21.md §5）；每个张量各自复制，
+    不保留张量之间共享存储的关系。范围之外（稀疏、量化、共轭或取负视图、无类型存储上另指定 dtype 的张量、大端）一律报错，不猜。
     """
     from torch import _weights_only_unpickler
     if sys.byteorder != "little":
@@ -200,6 +203,8 @@ def read_entry(path: Path, key: str) -> dict:
     for name, meta in content[key].items():
         if not isinstance(meta, torch.Tensor) or meta.device.type != "meta":
             raise ValueError(f"{key}.{name} is not a stored tensor")
+        if meta.layout != torch.strided or meta.is_quantized or meta.is_conj() or meta.is_neg():
+            raise ValueError(f"{key}.{name}: only plain dense tensors are supported (no sparse, quantized, conj or neg views)")
         record, dtype, numel = origin[meta.untyped_storage()._cdata]
         if meta.dtype != dtype:
             raise ValueError(f"{key}.{name}: tensor dtype {meta.dtype} differs from its storage dtype {dtype}")
