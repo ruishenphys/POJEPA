@@ -1,0 +1,511 @@
+"""DSET1 (physics-learning dataset P1): common framework of the law-audit systems and the M1 / M2 reference implementations.
+
+Spec v1.0 (project folder unified-plan/physics-dataset/2026-12-16_physics-learning-dataset-spec.md) §3.1, §3.3, §3.4, §3.6, §3.8,
+§4.1, §8.1, §10; segment notes docs/segments/DSET1.md.
+"""
+from dataclasses import fields
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from po_jepa import datasets, simulation, systems, variants
+from po_jepa.physlaw import adapter, certify, core, leakage, mechanics, render, time_index
+
+ROOT = Path(__file__).resolve().parents[1]
+LAW = core.IMPLEMENTED
+KNOBS = "prand=train,spec=1,tubelet=pair"
+
+
+@pytest.fixture
+def use():
+    olds = []
+
+    def f(system, knobs=KNOBS, count=2000):
+        olds.append(datasets._set_for_tests(datasets.DatasetSpec(system, count, knobs)))
+        return systems.get()
+    yield f
+    for o in reversed(olds):
+        datasets._set_for_tests(o)
+
+
+def acts(system, tid, horizon=32):
+    return core.expand(*core.commanded(system, tid, horizon), horizon)
+
+
+# ———————————————————— registration and knobs ————————————————————
+
+def test_registered_in_order_after_tabletop():
+    assert datasets.SYSTEMS[12] == "tabletop"
+    assert datasets.SYSTEMS[13:] == LAW == core.ORDER[:len(LAW)] == datasets.LAW_SYSTEMS
+    for name in LAW:
+        assert datasets.SYSTEMS.index(name) == core.SYSTEM_INDEX[name]
+        assert isinstance(systems.REGISTRY[name], systems.LawSystem)
+    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["dye_flow"] == 32 and len(core.ORDER) == 20
+    assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
+
+
+def test_dataset_strings_require_spec_and_prand_and_2000():
+    spec = datasets.parse("oscillator_net~tubelet=pair,spec=1,prand=combo:2000")
+    assert spec.variant == "prand=combo,spec=1,tubelet=pair" and spec.knobs.spec == 1
+    assert datasets.parse(f"forced_bodies~{spec.variant}:2000").knobs == spec.knobs
+    for bad in ("oscillator_net:2000", "oscillator_net~prand=train:2000", "oscillator_net~spec=1:2000",
+                "oscillator_net~spec=2,prand=train:2000", "oscillator_net~spec=1,prand=train,gain=2:2000",
+                "oscillator_net~spec=1,prand=train,fps=8:2000", "oscillator_net~spec=1,prand=train:500",
+                "oscillator_net~spec=1,prand=train,shape=n4:2000", "forced_bodies~spec=1,prand=train,shape=quad:2000",
+                "oscillator_net~spec=1,prand=train,worlds=7:2000", "double_well~spec=1:200", "double_well~worlds=16:200"):
+        with pytest.raises(ValueError):
+            datasets.parse(bad)
+    assert datasets.parse("oscillator_net~prand=extrap,shape=pentagon,spec=1,worlds=16:2000").knobs.worlds == 16
+
+
+def test_new_variant_fields_do_not_change_old_hashes():
+    """Error list 2026-12-16 CTX2: fields added to a registered frozen dataclass must not change old objects' hashes."""
+    old = [f.name for f in fields(variants.Variant) if f.name not in ("spec", "worlds")]
+    for v in (variants.Variant(), variants.parse("double_well", "gain=2,prand=train"), variants.parse("pendulum", "tubelet=pair")):
+        assert hash(v) == hash(tuple(getattr(v, n) for n in old))
+        assert variants.format("double_well" if v.prand else "pendulum", v).find("spec") < 0
+
+
+def test_existing_systems_bit_identical():
+    """Golden SHA-256 of the 13 pre-DSET1 systems (29 dataset strings x ids 0 and 1803), captured on 67ebdaa before any change."""
+    golden = json.loads((ROOT/"tests/data/dset1_golden.json").read_text())["entries"]
+    checked = 0
+    for key, want in sorted(golden.items()):
+        tag, tid = key.rsplit("#", 1)
+        scene, count = tag.rsplit("-", 1)
+        spec = datasets.parse(f"{scene}:{count}")
+        if spec.system == "tabletop":
+            pytest.importorskip("mujoco")
+        old = datasets._set_for_tests(spec)
+        try:
+            s = systems.get()
+            if spec.system == "tabletop":
+                st, fr = s.reference_trajectory(int(tid)), np.zeros(1)
+            else:
+                st, fr = s.frames(int(tid))
+            c = systems.commanded_controls(int(tid))
+        finally:
+            datasets._set_for_tests(old)
+        assert hashlib.sha256(np.ascontiguousarray(np.asarray(st, dtype=np.float64)).tobytes()).hexdigest() == want["states"], key
+        assert hashlib.sha256(np.ascontiguousarray(fr).tobytes()).hexdigest() == want["frames"], key
+        assert hashlib.sha256(np.ascontiguousarray(c.values).tobytes()+np.ascontiguousarray(
+            getattr(c, "starts_ticks", np.zeros(1))).tobytes()).hexdigest() == want["controls"], key
+        checked += 1
+    assert checked == 58
+
+
+# ———————————————————— streams ————————————————————
+
+def test_entropy_layout_and_reserved_streams(use):
+    for name in LAW:
+        i = core.SYSTEM_INDEX[name]
+        assert core.entropy(name, 7, 0) == [1703, 1000+i, 7, 0]
+        assert core.entropy(name, 7, 17, 3) == [1703, 1000+i, 7, 17, 3]
+        assert core.entropy(name, 7, 20, 0) == [1703, 1000+i, 7, 20, 0]
+        for bad in [s for s in range(2, 14) if s != core.STREAM_POLICY]:     # 9 is the shared policy stream
+            with pytest.raises(ValueError):
+                core.entropy(name, 7, bad)
+        with pytest.raises(ValueError):
+            core.entropy(name, 7, 17)
+        with pytest.raises(ValueError):
+            core.entropy(name, 7, 18, 1)
+        use(name)
+        assert simulation.seed_entropy(7, 1) == core.entropy(name, 7, 1)      # same as the registered pipeline's entropy
+    # never routed through the active dataset (error list 2026-12-15)
+    use("double_well", "", 200)
+    assert core.entropy("forced_bodies", 7, 16) == [1703, 1014, 7, 16]
+
+
+def test_commanded_actions_match_the_pipeline(use):
+    for name in LAW:
+        use(name)
+        for tid in (0, 5, 1999):
+            ref = simulation.sample_controls(tid)
+            c = systems.commanded_controls(tid)
+            assert np.array_equal(ref.values, c.values) and np.array_equal(ref.ends_ticks, c.ends_ticks)
+            assert np.array_equal(systems.applied_ticks(tid, datasets.active().knobs, c), acts(name, tid))
+        use(name, KNOBS.replace("prand=train", "horizon=64,prand=train"))
+        long = systems.commanded_controls(3)
+        assert isinstance(long, systems.LongControls)
+        assert np.array_equal(acts(name, 3, 64)[:32], acts(name, 3))
+
+
+# ———————————————————— coefficients ————————————————————
+
+@pytest.mark.parametrize("name", LAW)
+def test_params_draws(name):
+    m = core.model(name)
+    combos = {tuple(n for n, _ in c): c for c in m.COMBOS}
+    zero_count = {n: 0 for n, c in m.COEFS.items() if isinstance(c, core.Coef) and c.p_zero}
+    N = 600
+    for tid in range(N):
+        tr, meta = core.draw_params(name, m.COEFS, m.COMBOS, "train", tid)
+        for c in m.COMBOS:          # train never lands in a combo corner
+            assert not all(tr[n] != 0. and (lambda q: q >= .75 if s == "hi" else q < .25)(
+                _quantile(m.COEFS[n], tr[n])) for n, s in c)
+        for n in zero_count:
+            zero_count[n] += tr[n] == 0.
+        for n, c in m.COEFS.items():
+            if isinstance(c, core.Coef) and tr[n] != 0.:
+                assert c.lo <= tr[n] <= c.hi
+        co, cm = core.draw_params(name, m.COEFS, m.COMBOS, "combo", tid)
+        for n, s in combos[cm["combo"]]:
+            q = _quantile(m.COEFS[n], co[n])
+            assert (q >= .75 if s == "hi" else q < .25) and co[n] != 0.
+        assert {k: v for k, v in co.items() if k not in cm["combo"]} == {k: v for k, v in tr.items() if k not in cm["combo"]}
+        ex, em = core.draw_params(name, m.COEFS, m.COMBOS, "extrap", tid)
+        c = m.COEFS[em["extrap"]]
+        assert c.ext_lo <= ex[em["extrap"]] <= c.ext_hi
+        assert {k: v for k, v in ex.items() if k != em["extrap"]} == {k: v for k, v in tr.items() if k != em["extrap"]}
+    for n, k in zero_count.items():                  # exact zeros at the declared rate (minus the rejected corners)
+        assert abs(k/N-m.COEFS[n].p_zero) < .07, (n, k/N)
+
+
+def _quantile(c, x):
+    return (math.log(x)-math.log(c.lo))/(math.log(c.hi)-math.log(c.lo)) if c.log else (x-c.lo)/(c.hi-c.lo)
+
+
+def test_worlds_share_parameters_not_initial_values():
+    m = core.model("oscillator_net")
+    a, b = m.setup(3, worlds=16), m.setup(19, worlds=16)
+    assert a.params == b.params and a.meta["param_id"] == 3
+    assert not np.array_equal(a.geometry["x0"][:2], b.geometry["x0"][:2])
+    assert m.setup(3, worlds=1).params == m.setup(1500, worlds=1).params
+    assert m.setup(19).params != a.params
+
+
+def test_initial_values_and_actions_independent_of_coefficients_and_modes():
+    for name in LAW:
+        m = core.model(name)
+        for tid in (0, 11):
+            base = m.setup(tid)
+            for mode in ("combo", "extrap"):
+                s = m.setup(tid, mode)
+                assert np.array_equal(s.geometry["x0"], base.geometry["x0"]) and s.appearance["color_index"] == base.appearance["color_index"]
+            over = m.setup(tid, params={"m0": 1.9})
+            assert np.array_equal(over.geometry["x0"], base.geometry["x0"])
+
+
+# ———————————————————— family split ————————————————————
+
+def test_family_split_assertions():
+    assert core.split_of(0) == "train" and core.split_of(1600) == "validation" and core.split_of(1999) == "test"
+    p = core.derive(1812, "violation", "V1", 2.)
+    assert p.split == "test"
+    with pytest.raises(AssertionError):
+        core.Piece(1812, "symmetry", "train")
+    core.assert_test_pieces([p, core.derive(1999, "action_cf")])
+    with pytest.raises(AssertionError):
+        core.assert_test_pieces([core.derive(1700, "action_cf")])
+    core.assert_training_mix(range(1600))
+    with pytest.raises(AssertionError):
+        core.assert_training_mix([3, 1600])
+    with pytest.raises(ValueError):
+        core.split_of(2000)
+
+
+# ———————————————————— time index ————————————————————
+
+def test_time_index_protocol():
+    pair, dup = time_index.TimeIndex("pair"), time_index.TimeIndex("dup")
+    assert pair.context_raw_frames(8) == tuple(range(-1, 9)) and len(pair.context_raw_frames(20)) == 10
+    assert dup.context_raw_frames(8) == tuple(range(0, 9)) and len(dup.context_raw_frames(20)) == 9
+    assert pair.context_feature_steps(12) == tuple(range(4, 13))
+    assert pair.context_actions(12) == tuple(range(4, 12))
+    assert pair.target_steps(12, 8) == tuple(range(13, 21)) and pair.target_actions(12, 8) == tuple(range(12, 20))
+    assert pair.feature_frames(0) == (-1, 0) and dup.feature_frames(5) == (5, 5)
+    pair.assert_context_frames(16, range(7, 17))
+    for bad in (range(8, 17), range(6, 17), range(7, 16)):
+        with pytest.raises(AssertionError):
+            pair.assert_context_frames(16, bad)
+    for t0, T in ((7, 1), (25, 8), (8, 25)):
+        with pytest.raises(ValueError):
+            pair.check_window(t0, T)
+    fps8 = time_index.TimeIndex("pair", fps=8)
+    assert fps8.step == .5 and fps8.context_raw_frames(8)[0] == -1 and len(fps8.context_raw_frames(8)) == 18
+    assert fps8.action_of_step(17) == 8 and fps8.target_steps(8, 2) == (17, 18, 19, 20)
+    rows = pair.table()
+    assert len(rows) == 33 and rows[0]["frames"] == (-1, 0) and rows[32]["action_tick"] is None
+
+
+def test_registered_test_starts_are_after_the_context(use):
+    for name in LAW:
+        use(name)
+        for tid in range(1800, 2000):
+            ticks = datasets.test_start_ticks(tid)
+            assert len(ticks) == 2 and min(ticks) >= time_index.K_CONTEXT and set(ticks) <= set(time_index.EXAM_STARTS)
+            assert datasets.test_start_ticks(datasets.donor_id(tid)) == ticks
+
+
+# ———————————————————— prehistory, continuation ————————————————————
+
+@pytest.mark.parametrize("name", LAW)
+def test_prehistory_and_bitwise_continuation(name, use):
+    m = core.model(name)
+    for tid in (2, 5):
+        s = m.setup(tid)
+        u = acts(name, tid)
+        st = m.trajectory(s, u)
+        assert st.shape[0] == 34
+        assert np.array_equal(st[0], m.initial(s))                                    # tick -1 is the drawn initial value
+        assert np.array_equal(st[1], m.tick(st[0], np.zeros(2), s, tick_index=-1))      # zero-action pre-run tick
+        for start in (0, 9, 23):
+            assert np.array_equal(m.advance(st[start+1], u, s, start, 32-start), st[start+1:])
+    sy = use(name)
+    v = datasets.active().knobs
+    full = sy.variant_trajectory(5, v)
+    hid, frames = sy.frames(5)
+    assert np.array_equal(sy.hidden(full), hid, equal_nan=True) and frames.shape == (33, 256, 256, 3)
+    assert np.array_equal(sy.variant_trajectory(5, v, start=17, state=full[17]), full[17:])
+    hp, fp = sy.frames_with_prev(5)
+    assert np.array_equal(fp[1:], frames) and hp.shape[0] == 34
+    assert np.array_equal(sy.draw(full[3:4], 5, v, ticks=[3]), frames[3:4])
+
+
+def test_continuation_through_friction_events():
+    m = core.model("forced_bodies")
+    for tid in range(40):
+        s = m.setup(tid)
+        rec = {}
+        st = m.trajectory(s, acts("forced_bodies", tid), record=rec)
+        kinds = {e[1] for e in rec["events"]}
+        if {"stick", "slip"} <= kinds:
+            t = int(next(e[0] for e in rec["events"] if e[1] == "slip"))
+            assert np.array_equal(m.advance(st[t+1], acts("forced_bodies", tid), s, t, 32-t), st[t+1:])
+            return
+    pytest.fail("no stick-slip trajectory among the first 40 ids")
+
+
+# ———————————————————— physics ————————————————————
+
+@pytest.mark.parametrize("name", LAW)
+def test_energy_budget_closes(name):
+    m = core.model(name)
+    for tid in range(8):
+        tr = m.truth(m.setup(tid), acts(name, tid))
+        r = certify.energy_budget(tr["energy"], tr["work"], tr["dissipation"], tr["E_scale"])
+        assert r["budget_residual"] < 1e-6
+
+
+def test_m1_dumbbell_is_a_harmonic_oscillator():
+    m = core.model("oscillator_net")
+    s = next(m.setup(t, params={"gamma0": 0., "gamma1": 0.}) for t in range(20) if m.setup(t).geometry["topology"] == "dumbbell")
+    geo = dict(s.geometry); rest = geo["rest"]; e = (rest[1]-rest[0])/np.hypot(*(rest[1]-rest[0]))
+    geo["x0"] = rest+np.stack((5*e, -2*e)); geo["v0"] = np.zeros((2, 2))
+    s = core.Setup(s.system, s.trajectory_id, s.params, s.meta, geo, s.appearance)
+    x = m.readout_target(m.trajectory(s, np.zeros((32, 2))), s)
+    m0, m1, k = s.params["m0"], s.params["m1"], s.params["k0"]
+    w = math.sqrt(k*(m0+m1)/(m0*m1))
+    L = np.hypot(*(x[:, 1]-x[:, 0]).T)
+    assert np.abs(L-(geo["lengths"][0]-7*np.cos(w*np.arange(34)))).max() < 1e-5
+
+
+def test_m1_free_motion_conserves_momentum_and_angular_momentum():
+    m = core.model("oscillator_net")
+    s = m.setup(4, params={f"gamma{i}": 0. for i in range(5)})
+    rec = {}
+    st = m.trajectory(s, np.zeros((32, 2)), record=rec)
+    assert not rec["events"]
+    P, L, E = m.momentum(st, s), m.angular_momentum(st, s), m.energy(st, s)
+    assert np.abs(P-P[0]).max() < 1e-10 and np.abs(L-L[0]).max() < 1e-6 and np.abs(E-E[0]).max() < 1e-8*m.energy_scale(st[0], s)
+
+
+def test_m1_response_to_force_scales_with_inverse_mass():
+    """L2 on body 0: the initial acceleration from a known force is F0 u / m0."""
+    m = core.model("oscillator_net")
+    s = m.setup(8)
+    x, v, _, _ = m.unpack(m.initial(s), m.n_of(s))
+    a0, *_ = m.accel(x, v, np.zeros(2), s)
+    a1, *_ = m.accel(x, v, np.array([.5, -.25]), s)
+    assert np.allclose(a1[0]-a0[0], m.F0*np.array([.5, -.25])/s.params["m0"], atol=1e-14)
+    assert np.allclose(a1[1:], a0[1:], atol=0)
+
+
+def test_m2_friction_stop_time_and_static_friction():
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 1)
+    p = {**s.params, "gamma0": 0., "mu0": .25, "ratio0": 1.4, "mode": "push0"}
+    geo = {**s.geometry, "v0": np.array([[1.2, .5]])}
+    s = core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
+    rec = {}
+    u = np.zeros((32, 2)); u[10:] = [.15, 0.]               # |F0 u / m0| below mu_s ⇒ stays stuck
+    if m.F0*.15/p["m0"] > .25*1.4:
+        u[10:] = [.05, 0.]
+    st = m.trajectory(s, u, record=rec)
+    speed = np.hypot(1.2, .5)
+    stick = [e for e in rec["events"] if e[1] == "stick"]
+    assert stick and abs(stick[0][0]-(speed/.25-1.)) < 1e-9
+    x = m.readout_target(st, s)[:, 0]
+    assert np.array_equal(x[12], x[-1])                     # static friction holds against the small push
+    u2 = np.zeros((32, 2)); u2[10:] = [.5, 0.]
+    if m.F0*.5/p["m0"] <= .25*1.4:
+        pytest.skip("this body is too heavy to break static friction at |u| = 0.5")
+    rec2 = {}
+    st2 = m.trajectory(s, u2, record=rec2)
+    assert any(e[1] == "slip" and e[0] == 10. for e in rec2["events"])
+    assert m.readout_target(st2, s)[-1, 0, 0] > x[-1, 0]
+
+
+def test_m2_collision_conserves_momentum_and_energy():
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 2)
+    p = {**s.params, "gamma0": 0., "gamma1": 0., "mu0": 0., "mu1": 0., "m0": .7, "m1": 1.6}
+    geo = {**s.geometry, "x0": np.array([[100., 128.], [160., 131.]]), "v0": np.array([[3., 0.], [-1., 0.]])}
+    s = core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
+    rec = {}
+    st = m.trajectory(s, np.zeros((32, 2)), record=rec)
+    assert [e[1] for e in rec["events"]][:1] == ["collision"]
+    t_hit = rec["events"][0][0]
+    before = int(math.floor(t_hit))+1 - 1      # frame index of the tick before the hit
+    after = before+2
+    P, E = m.momentum(st, s), m.energy(st, s)
+    assert np.abs(P[after]-P[before]).max() < 1e-10 and abs(E[after]-E[before]) < 1e-10
+
+
+def test_m2_modes():
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(80) if m.setup(t).geometry["n"] == 3)
+    x, v, _, _ = m.unpack(m.initial(s), 3)
+    u = np.array([.4, -.2])
+    ext = {mode: m.external(x, v, u, core.Setup(s.system, 0, {**s.params, "mode": mode}, s.meta, s.geometry, s.appearance))
+           for mode in mechanics.MODES_M2}
+    ms = np.array([s.params[f"m{i}"] for i in range(3)])
+    assert np.allclose(ext["push0"][0], m.F0*u/ms[0]) and not ext["push0"][1:].any()
+    assert np.allclose(ext["uniform"], m.F0*u[None]/ms[:, None])
+    assert np.allclose(ext["gravity"], m.G0*u[None].repeat(3, 0))
+    assert np.isnan(m.coordinates(core.Setup(s.system, 0, {**s.params, "mode": "gravity"}, s.meta, s.geometry, s.appearance))["log_m0"])
+
+
+@pytest.mark.parametrize("name,op", [("oscillator_net", "V1"), ("oscillator_net", "V2"), ("oscillator_net", "V3"),
+                                     ("forced_bodies", "V1"), ("forced_bodies", "V3")])
+def test_violation_only_after_t_v(name, op):
+    m = core.model(name)
+    s = m.setup(6)
+    if name == "forced_bodies":
+        s = core.Setup(s.system, 6, {**s.params, "mu0": .2, "gamma0": 0.}, s.meta, s.geometry, s.appearance)
+    u = acts(name, 6)
+    clean = m.trajectory(s, u)
+    dose = .02 if (name, op) == ("oscillator_net", "V1") else 1.      # gamma -> -1 would blow the net up within the horizon
+    bad = m.trajectory(m.with_violation(s, op, dose, 14), u)
+    assert np.array_equal(clean[:16], bad[:16]) and not np.array_equal(clean[16:], bad[16:])
+
+
+# ———————————————————— rendering ————————————————————
+
+@pytest.mark.parametrize("name", LAW)
+def test_rendering_is_resolution_independent_and_hides_coefficients(name):
+    m = core.model(name)
+    s = m.setup(9)
+    st = m.trajectory(s, acts(name, 9))
+    x = m.readout_target(st, s)
+    for R in render.RESOLUTIONS:
+        img = m.draw(st[10:11], s, R)
+        assert img.shape == (1, R, R, 3) and img.dtype == np.uint8
+        # the driven body's colour blob is centred on its position at every resolution (within half an output pixel + AA)
+        col = s.appearance["colors"][0]
+        mask = (np.abs(img[0].astype(float)-col).sum(-1) < 30)
+        ii, jj = np.nonzero(mask)
+        cx, cy = (jj.mean()+.5)*256/R, 256-(ii.mean()+.5)*256/R
+        assert abs(cx-x[10, 0, 0]) < 1. and abs(cy-x[10, 0, 1]) < 1.
+    other = core.Setup(s.system, 9, {**s.params, "m0": s.params["m0"]*1.7}, s.meta, s.geometry, s.appearance)
+    assert np.array_equal(m.draw(st[:3], s), m.draw(st[:3], other))       # the same states draw the same frames
+    assert render.Canvas(1, 256).finish().shape == (1, 256, 256, 3)
+    grid = render.Canvas(1, 256).image[0]
+    assert np.array_equal(np.rint(grid).astype(np.uint8), systems._background().astype(np.uint8))
+
+
+def test_appearance_independent_and_distinct():
+    for name in LAW:
+        m = core.model(name)
+        for tid in range(30):
+            a = m.setup(tid).appearance
+            assert np.array_equal(a["colors"], m.setup(tid, "extrap").appearance["colors"])     # stream 14 only, not the mode
+            c = a["colors"]
+            d = np.linalg.norm(c[:, None]-c[None], axis=-1)+np.eye(len(c))*1e9
+            assert d.min() >= core.MIN_COLOR_DISTANCE
+
+
+# ———————————————————— exam adapter, certification, leakage utilities ————————————————————
+
+@pytest.mark.parametrize("name", LAW)
+def test_exam_adapter(name):
+    ad = adapter.LawExamAdapter(name)
+    assert isinstance(ad, adapter.ExamAdapter)
+    tid = 1803
+    tr = ad._truth(tid)
+    st = ad.true_state(tid, 12)
+    same = ad.simulate(st, None, ad.actions(tid)[12:20], 8)
+    assert np.array_equal(same, tr["states"][13:22])
+    m = core.model(name)
+    s = ad.setup(tid)
+    # with friction / damping on the moving body the response is mass dependent; compare the wrong-mass rollout
+    diff = ad.simulate(st, {"m0": s.params["m0"]*2.5 if s.params["m0"] < 1.2 else s.params["m0"]/2.5},
+                       ad.actions(tid)[12:20], 8)
+    assert not np.array_equal(diff, same) or not ad.actions(tid)[12:20].any()
+    h = m.hidden(tr["states"], s)
+    v = ad.velocity_target(h[:-1], h[1:])
+    assert np.allclose(v[:, :m.n_of(s)], np.diff(m.readout_target(tr["states"], s), axis=0), equal_nan=True)
+    w = adapter.Window(tid, 12, 8)
+    assert set(ad.applicability_mask(w)) == set(m.LAWS) and ad.observability(w)
+    with pytest.raises(ValueError):
+        ad.applicability_mask(adapter.Window(tid, 4, 8))
+    with pytest.raises(NotImplementedError):
+        ad.theta_hat({}, "vis")
+    ad.attach_estimator("obs", lambda ctx: {"log_m0": 0.})
+    assert ad.theta_hat({}, "obs") == {"log_m0": 0.}
+    assert len(ad.time_index(tid)) == 33 and ad.render(tr["states"][:2], s).shape == (2, 256, 256, 3)
+    lq = ad.law_quantities(m.readout_target(tr["states"], s), s.params)
+    assert lq["kinetic"].shape == (33,)
+    assert {c["coordinate"] for c in ad.param_table()} == set(m.COORDS)
+
+
+def test_certification_ladder():
+    c = core.Certification("oscillator_net", "log_m0", "param")
+    assert c.level == 0 and c.failure_reason == "simulation: I0 pending"
+    c.set("I0", "pass")
+    assert c.level == 1 and c.failure_reason.startswith("observation: I3")
+    for g in ("I3", "I6", "I7"):
+        c.set(g, "pass")
+    c.set("I8", "boundary")
+    assert c.level == 1 and c.failure_reason == "observation: I8 boundary"
+    c.set("I8", "pass")
+    for g in ("I1a-obs", "I1b", "I2", "I1a-vis"):
+        c.set(g, "pass")
+    assert c.level == 3
+    rec = c.record()
+    assert rec["certification_level"] == 3 and rec["certification_version"] == core.CERTIFICATION_VERSION
+    with pytest.raises(ValueError):
+        c.set("I4", "ok")
+
+
+def test_statistics_helpers():
+    assert certify.dkw_halfwidth(100_000) == pytest.approx(.0043, abs=1e-4)
+    assert certify.dkw_halfwidth(10_000) == pytest.approx(.0136, abs=1e-4)
+    g = np.random.Generator(np.random.PCG64(0))
+    assert certify.distribution_equivalence(g.random(100_000), lambda x: x)["pass"]
+    assert not certify.distribution_equivalence(g.random(100_000)**1.1, lambda x: x)["pass"]
+    assert certify.judge(.7, (.65, .75), .6) == "pass" and certify.judge(.62, (.55, .7), .6) == "boundary"
+    assert certify.judge(.5, (.4, .55), .6) == "fail"
+    groups = np.repeat(np.arange(50), 3)
+    for tr, te in leakage.family_folds(groups):
+        assert not set(groups[tr]) & set(groups[te])
+    img = np.zeros((2, 256, 256, 3), np.uint8); img[:, :8, :8] = 255
+    small = leakage.downsample(img)
+    assert small.shape == (2, 32, 32, 3) and small[0, 0, 0, 0] == 1. and small[0, 0, 1, 0] == 0.
+    e = [(1.5, "wall", (0, 1), False), (3.0, "wall", (1, 2), True)]
+    assert certify.match_events([(1.503, "wall", (0, 1), False)], e)["rate"] == 1.
+    assert certify.match_events([(1.52, "wall", (0, 1), False)], e)["rate"] == 0.
+
+
+def test_earliest_window_check_uses_the_prehistory_frame():
+    m = core.model("forced_bodies")
+    pos = []
+    for tid in range(30):
+        s = m.setup(tid)
+        pos.append(m.readout_target(m.trajectory(s, acts("forced_bodies", tid)), s)[:, 0])
+    r = time_index.earliest_window_velocity_check(np.array(pos))
+    assert r["n_first"] == 30 and r["n_later"] == 240 and 0. <= r["ks_distance"] <= 1.

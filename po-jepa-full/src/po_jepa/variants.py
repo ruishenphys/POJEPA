@@ -44,6 +44,8 @@ import math
 
 import numpy as np
 
+from .physlaw import core as _law
+
 # 每个场景可调的物理参数：名字 → (默认值, 允许范围)
 PARAMS = {
     # PRAND（2026-12-16）：双井方程 ẋ = a1·x − a3·x³ − coupling·y + tilt + drive·u_x，ẏ = −k_y·y − coupling·x + drive·u_y
@@ -75,6 +77,9 @@ PARAMS = {
     # TT2：MuJoCo 桌面沙盒（物理与渲染在 po_jepa.tabletop）。物理参数每条轨迹自己抽（质量、摩擦、恢复系数……），不是数据集级的
     # 调节项；数据集级只有场景族 family 和编码 tubelet（见 TABLETOP_KNOBS）
     "tabletop": {},
+    # DSET1：规律审计系统（po_jepa.physlaw）。每一项系数都逐轨迹随机抽（physlaw.core.draw_params，流 16），没有数据集级的
+    # 物理参数调节项；数据集级只有 LAW_KNOBS
+    **{name: {} for name in _law.IMPLEMENTED},
 }
 SHAPES = ("multi_well", "ring", "periodic", "obstacles")
 COLORS = {"orange": (230., 150., 50.), "white": (235., 235., 235.), "green": (80., 200., 90.), "blue": (70., 120., 235.)}
@@ -105,6 +110,11 @@ TABLETOP = "tabletop"
 TABLETOP_FAMILIES = ("ood_pair", "ood_count", "ood_mass", "ood_friction")
 TABLETOP_KNOBS = ("family", "tubelet")          # tabletop 只接这两项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
 PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
+# DSET1：规律审计系统只接这几项调节项。spec=1（规格版本，必写）、prand=train/combo/extrap（逐轨迹系数的抽样模式，必写）、
+# tubelet（编码方式）、horizon（长时程）、worlds（世界数 K，只用于 L 档的数据量实验）、shape（几何 / 个数留出，见各系统 SHAPES）。
+# 与 PAIR_SYSTEMS 分开：PAIR_SYSTEMS 是 S23b/TT2 场景的名单，读出口径、探针、规划按它分支，规律审计系统都还没接
+LAW_SYSTEMS = _law.IMPLEMENTED
+LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape")
 
 
 @dataclass(frozen=True)
@@ -150,6 +160,10 @@ class Variant:
     # train = 训练分布（各参数在训练区间内独立抽，避开 PRAND_COMBOS 的组合角）；combo = 组合留出（某一对参数落在组合角）；
     # extrap = 区间外推（某一个参数落在外推区间，其余同 train）
     prand: str | None = None
+    # DSET1（规律审计系统）：规格版本和世界数。hash=False：给已登记的 frozen dataclass 加字段时不改旧对象的 hash
+    # （错误清单 2026-12-16 CTX2）；默认 None 时 format 不写，旧场景串逐位不变
+    spec: int | None = field(default=None, hash=False)
+    worlds: int | None = field(default=None, hash=False)
 
     def param(self, system: str, name: str):
         """数据集级的物理参数。PRAND 开着时逐轨迹抽的参数没有数据集级的值，直接报错（要用 trajectory_params）。"""
@@ -359,6 +373,8 @@ def parse(system: str, text: str) -> Variant:
     if system not in PARAMS:
         raise ValueError(f"unknown system {system!r}")
     if not text:
+        if system in LAW_SYSTEMS:
+            raise ValueError(f"{system} 要写 spec={_law.SPEC_VERSION},prand=train/combo/extrap")
         if system == "landscape":
             raise ValueError("landscape 需要 shape=…（" + "/".join(SHAPES) + "）")
         return Variant()
@@ -369,6 +385,8 @@ def parse(system: str, text: str) -> Variant:
             raise ValueError(f"调节项格式是 name=value，收到 {item!r}")
         if name in kw or name in params:
             raise ValueError(f"调节项 {name} 重复")
+        if system in LAW_SYSTEMS and name not in LAW_KNOBS:
+            raise ValueError(f"{system} 是规律审计系统，只接调节项 {LAW_KNOBS}；{name} 不适用")
         if system == TABLETOP and name not in TABLETOP_KNOBS:
             # Codex TT3 #6：validate 只看与默认值不同的字段，fps=4、gain=1 这样显式写默认值会漏过；按名字在这里拒绝
             raise ValueError(f"tabletop 只接调节项 {TABLETOP_KNOBS}；{name} 在 MuJoCo 桌面沙盒上没有实现")
@@ -393,14 +411,37 @@ def _convert(kw):
         if name in ("gain", "zero", "noise", "sigma", "pixel_noise", "process_noise", "saturation", "jitter", "exposure",
                     "switch_offset", "zoom", "pan", "drift"):
             out[name] = float(value)
-        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution"):
+        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution", "spec", "worlds"):
             out[name] = int(value)
         else:
             out[name] = value
     return out
 
 
+def _validate_law(system: str, v: Variant) -> None:
+    """DSET1：规律审计系统的调节项。spec 必须是当前规格版本，prand 必须写（每一项系数都逐轨迹抽），其余只接 LAW_KNOBS。"""
+    if v.spec != _law.SPEC_VERSION:
+        raise ValueError(f"{system} 要写 spec={_law.SPEC_VERSION}（数据集串带规格版本，规格书 §3.8）")
+    if v.prand not in PRAND_MODES:
+        raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
+    if v.tubelet not in TUBELETS:
+        raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
+    if type(v.horizon) is not int or v.horizon not in HORIZONS:
+        raise ValueError(f"调节项越界：horizon ∈ {HORIZONS}")
+    if v.worlds is not None and (type(v.worlds) is not int or v.worlds not in _law.WORLDS):
+        raise ValueError(f"调节项越界：worlds ∈ {_law.WORLDS}")
+    if v.shape is not None and v.shape not in _law.model(system).SHAPES:
+        raise ValueError(f"{system} 的 shape ∈ {_law.model(system).SHAPES}（不写 = 训练分布）")
+    extra = sorted(f.name for f in fields(Variant) if f.name not in LAW_KNOBS and getattr(v, f.name) != getattr(Variant(), f.name))
+    if extra:
+        raise ValueError(f"{system} 是规律审计系统，只接调节项 {LAW_KNOBS}；{extra} 不适用")
+
+
 def validate(system: str, v: Variant) -> None:
+    if system in LAW_SYSTEMS:
+        return _validate_law(system, v)
+    if v.spec is not None or v.worlds is not None:
+        raise ValueError("spec、worlds 只用于规律审计系统 " + "/".join(LAW_SYSTEMS))
     if system == "landscape":
         if v.shape not in SHAPES:
             raise ValueError("landscape 的 shape 必须是 " + "/".join(SHAPES))
@@ -565,7 +606,7 @@ def check_tubelet_record(manifest: dict, v: Variant) -> None:
 
 def tubelet_label(system: str, v: Variant):
     """报告里的 tubelet 字段：二阶场景写 dup / pair（特征里有没有速度），一阶场景写 None（一帧就能看全状态）。"""
-    return v.tubelet if system in PAIR_SYSTEMS else None
+    return v.tubelet if system in PAIR_SYSTEMS or system in LAW_SYSTEMS else None
 
 
 def coverage() -> dict:

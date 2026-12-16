@@ -68,10 +68,10 @@ def test_parse_format_and_validate():
 
 
 def test_coverage_lists_horizon_for_every_scene():
-    assert variants.coverage()["horizon"] == tuple(s for s in datasets.SYSTEMS if s != "tabletop")  # TT2：tabletop 只接 family、tubelet，通用调节项不适用
+    assert variants.coverage()["horizon"] == tuple(s for s in datasets.SYSTEMS if s != "tabletop" and s not in datasets.LAW_SYSTEMS)  # TT2：tabletop 只接 family、tubelet；DSET1：规律审计系统只接 LAW_KNOBS
     assert variants.KNOB_GROUPS["时间"][0] == "horizon"       # S24b 在后面追加了 fps、jitter、exposure、switch_offset
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
-    assert "| 时间 | `horizon` | " + " | ".join(["✓"]*12) + " | — | 12 |" in text
+    assert "| 时间 | `horizon` | " + " | ".join(["✓"]*12) + " | — | — | — | 12 |" in text   # DSET1：后两列是规律审计系统
 
 
 # —— 下达动作 ——
