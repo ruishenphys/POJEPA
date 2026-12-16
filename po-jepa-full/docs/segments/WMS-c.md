@@ -26,10 +26,11 @@
 - 模型只调本仓库统一的接口 `model(raw [B,256,1408], controls, duration, grid)`，和 DROID 规划、其余评测轴相同。一个候选 [H, 10] 就是 5H 段控制，每段 1/5 个周期，duration = H，一次前向得到第 H 步的预测。三臂（A1 LF、A3 TF、A6 JEPA-WM）用同一个 60 维搜索空间、同一串噪声。JEPA-WM 臂由 WMS-b 包装：同一周期的 5 段按 [a0x, a0y, …, a4x, a4y] 拼成 10 维，内部自回归 H 步，不取平均。加载用 WMS-b 的 `po_jepa.wms.training.load_for_planning(arm, run_dir, device)`。
 - 观测编码复用 WMS-a 的 `RowEncoder`：224 放大到 256，Push-T 和 PointMaze 用两帧（pair），Wall 用单帧复制。
 - 结果文件：`<out>/<env>/<臂>/seed<k>/<代价>/episodes/epNNN.json`，参照行写在 `<out>/<env>/<random|zero|blind>/`；动作置零干预（`--actions zero`）写在 `<臂>/seed<k>/<代价>-actzero/`，汇总时和主表分开读，`run.json` 里记的 actions 和目录名对不上就拒收。每个回合一个文件，可以断点续跑，也可以按 `--episodes lo:hi` 分片。
-- 运行指纹（Codex WMS-c1 F1、F2 后加）：`run.json` 里决定结果的字段全部进一个 sha256，包括环境、行、代价、动作模式、LN 的 eps、CEM 配置、模型和编码器身份、任务数据身份（Push-T 是 val.npz 的 SHA、形状表来源和内容摘要、96 个回合抽样的摘要）、标准回合表的摘要、上游提交号、源文件 SHA。每个回合文件都带着这个指纹。分块大小、设备、库版本记在 `trace` 里只作追溯，不进指纹。
+- 运行指纹（Codex WMS-c1 F1、F2 后加）：`run.json` 里决定结果的字段全部进一个 sha256，包括环境、行、代价、动作模式、LN 的 eps、CEM 配置、模型和编码器身份、任务数据身份（Push-T 是 val.npz 的 SHA、形状表来源和内容摘要、96 个回合抽样的摘要）、标准回合表的摘要、上游提交号、源文件 SHA。源文件清单（`planning.SOURCES`）对 planning.py、encode.py 的直接 import 封闭，再往下到编码器实现（vjepa、tubelet_probe、systems、ENC21 的 encoders、假编码器用的 tools/encode_v7），不存在的文件记 null；预测器源码不在这里，由 WMS-b 的训练登记管（Codex WMS-c1-fix1 R1）。每个回合文件都带着这个指纹。分块大小、设备、库版本记在 `trace` 里只作追溯，不进指纹。
   - 续跑：已有的 `run.json` 或回合文件指纹不同就拒绝。
   - 读取（`read_run`）：核 schema、指纹，逐回合核它是不是标准回合表的那一行（编号、rank、local_seed、ep_seed），以及环境、行、代价、动作模式和 `run.json` 一致。
-  - 汇总（`check_protocol`）：目录里的环境、臂、训练种子、代价、动作模式要和 `run.json` 一致；所有运行的 CEM 配置、上游提交、源文件、任务数据相同；训练臂的编码器、模型规模档、训练步数、eps 相同，训练源码和标定相同（WMS-b 身份里的 `sources_sha256`、`calibration_sha256`：三臂同一份训练代码、同一份标定；缺了也拒收），检查点不重复；干预运行和主运行是同一个检查点；每个回合的起点和目标状态在所有运行里相同（容差 1e-6）。任何一条不满足就不汇总。
+  - 命令行：规划前核对新建的编码器身份和检查点训练时登记的 `encoder_identity`（特征文件里的身份）完全相同，不同或没有登记就退出（R2）。
+  - 汇总（`check_protocol`）：先核字段齐全（训练臂的 eps、模型的编码器、规模档、训练步数、规划编码器身份必须有值；参照行的 cost、actions、eps 必须是 null；任务身份要和环境的目标来源一致，Push-T 必须有 val 数据、形状表和抽样的 SHA），再核目录里的环境、臂（`run.json` 和身份里的 row 都要等于目录名）、训练种子、代价、动作模式要和 `run.json` 一致；规划编码器和训练登记的编码器相同；所有运行的 CEM 配置、上游提交、源文件、任务数据相同；训练臂的编码器、模型规模档、训练步数、eps 相同，训练源码和标定相同（WMS-b 身份里的 `sources_sha256`、`calibration_sha256`：三臂同一份训练代码、同一份标定；缺了也拒收），检查点不重复；干预运行必须有对应的主运行，并且是同一个检查点（R4）；每个回合的起点和目标状态在所有运行里相同（容差 1e-6）。次要对比的 per_seed 和主对比一样按种子编号对齐，并列出对齐用的编号（R5）。汇总写 JSON 时无界的区间端点写成字符串 "+inf"，不可估计仍是 null，整份是严格 JSON（R6）。任何一条不满足就不汇总。
 - 和训练登记的关系（WMS-b d6ac960 起，27af564 清单补全）：`load_for_planning` 加载前比较训练时登记的源码 SHA 和当前源码，不同就抛 `training.RegistrationMismatch`，命令行不吞这个异常。登记的清单是模型、损失、AC 基线等共用文件加 `src/po_jepa/wms/` 下全部 `*.py`，只按名字排除 `planning.py` 和 `planning_report.py`（`batches.PLANNING_ONLY`）。所以训练之后这两个文件可以改，别的 wms 文件一改检查点就读不回；规划专用代码只放在这两个文件里，要加第三个文件先和 WMS-b 说。规划自己的留痕：`run.json` 的 `sources` 记 envs、data、encode、planning 四个文件的 SHA，汇总结果记 `planning_report.py` 的 SHA（`report_source_sha256`）。
 - 训练臂结果目录里的 `seed<k>`，k 是检查点登记的训练种子（WMS-b 默认 1703、1704、1705），由 `load_for_planning` 的身份给出，不由命令行另外指定。
 
@@ -141,6 +142,14 @@
   - F5（P3）无偏 std 的测试只跑一轮、分块测试的模型在 LN 下等于不看动作 → 加了第二轮手算断言，换了随特征维变化的模型并先断言换动作确实改变代价。
   - F6（P3）终点位置差和角差的配对比较、A3 对 A6、各臂对 zero 没有输出 → `secondary` 块。
   - 修完后测试 30 项全过（没有上游时 23 过 7 跳过）；故意改坏的可重放脚本放在 `交接/bundles/WMS-c-codex/mutate.py`。复审编号 WMS-c1-fix1。
+- **Codex 复审 WMS-c1-fix1**（0baa387，9 分 22 秒，报告在电脑上 `codex-review\2026-12-16_WMS-c1-fix1.md`，摘要在 `交接/bundles/WMS-c-codex/2026-12-16_WMS-c1-fix1-review.md`）：结论“需修改”。F3、F4、F5 改到位，F1、F2、F6 部分到位；预登记第四版没有改变 §4.3–§4.5 的判法，也没有对 A1 放松。新提六条（2 P1、2 P2、2 P3），逐条核实都成立，都改了：
+  - R1（P1）指纹的源码清单漏了编码时真正执行的实现（vjepa、tubelet_probe、tools/encode_v7）→ 清单按直接 import 封闭补全，测试核封闭性，改其中任一文件指纹就变。
+  - R2（P1）规划没有核对检查点训练时的编码器 → 命令行和汇总都核 `encoder_identity`，缺失也拒绝。
+  - R3（P2）缺字段、错标行、参照行带代价都能当成“一致”放行 → 先核字段齐全和取值，再比较。
+  - R4（P2）没有主运行的干预运行能进汇总 → 拒收。
+  - R5（P3）次要对比的 per_seed 按位置对齐 → 按种子编号对齐，附编号。
+  - R6（P3）+∞ 写成非标准 JSON 的 Infinity → 写成 "+inf"，用 allow_nan=False 输出。
+  - 修完后规划测试 35 项全过（没有上游时 28 过 7 跳过）；按约定修 Codex 意见不做新的故意改坏，35 处旧改坏的目标串都还在，第二版 6 处重放全抓到。
 - 没验证：PointMaze（要 mujoco-py、d4rl、MuJoCo 2.1，这台机器装不上）；真 V-JEPA 2.1 编码；正式训练出来的三臂（要 GPU 训练）。
 
 ## 6. 预登记改动记录
@@ -162,3 +171,6 @@
   3. §4.2：训练种子的编号改用 WMS-b 任务表的种子（1703 起），只是叫法对齐，个数和规则不变。
   4. §2：结果文件加运行指纹和读取、汇总两道验收；§4.6 第 1、7 条的次要统计在汇总里补齐。
   5. （16:55 UTC 补，仍在任何规划结果之前）§2：汇总验收加一条，同一环境下所有训练臂、所有种子的训练源码和标定必须相同；并写明和 WMS-b 训练登记的关系。只是拒收条件，判法没动。
+- 2026-12-16 第五版（18:07 UTC，任何规划结果之前；Codex 复审 WMS-c1-fix1 的意见）。只加拒收条件和输出格式，§4.3–§4.5 的判法没动：
+  1. §2：运行指纹的源码清单补全；规划编码器必须和训练登记的编码器相同；汇总先核字段齐全，干预运行必须有主运行。
+  2. §4.6 第 1、7 条：次要对比的 per_seed 按种子编号对齐（池化估计和区间不变）；报告里无界端点写成 "+inf"。

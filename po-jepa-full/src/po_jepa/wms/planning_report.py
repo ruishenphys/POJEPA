@@ -168,6 +168,17 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
                 model = ident.get("model") or {}
                 if head.get("actions") != actions or head.get("cost") != cost:
                     raise ValueError(f"{env}/{name}: run.json 记的 actions、cost 和目录名对不上")
+                if head.get("row") != arm or ident.get("row") != arm:                    # Codex WMS-c1-fix1 R3
+                    raise ValueError(f"{env}/{name}: run.json 记的行和目录名对不上")
+                if not (isinstance(head.get("eps"), float) and math.isfinite(head["eps"]) and head["eps"] > 0):
+                    raise ValueError(f"{env}/{name}: run.json 没有记有效的 LN eps")
+                if not all(isinstance(model.get(k), int) and not isinstance(model.get(k), bool) for k in ("seed", "updates")) \
+                        or not all(isinstance(model.get(k), str) and model.get(k) for k in ("encoder", "scale")):
+                    raise ValueError(f"{env}/{name}: run.json 的模型身份缺编码器、规模档或训练步数")
+                if not (isinstance(ident.get("encoder"), dict) and ident["encoder"]):
+                    raise ValueError(f"{env}/{name}: run.json 没有记规划用的编码器身份")
+                if not pl.same_encoder(ident["encoder"], model.get("encoder_identity")):  # Codex WMS-c1-fix1 R2
+                    raise ValueError(f"{env}/{name}: 规划用的编码器和检查点训练时的编码器不同（或没有登记）")
                 if ident.get("train_seed") != seed or model.get("seed") != seed or model.get("arm") != arm or model.get("env") != env:
                     raise ValueError(f"{env}/{name}: run.json 记的臂、训练种子或训练环境和目录名对不上")
                 if not model.get("checkpoint_sha256") or not ident.get("encoder"):
@@ -176,8 +187,17 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
                     raise ValueError(f"{env}/{name}: run.json 没有记训练源码或标定的 SHA")
                 runs[name] = trained[name] = run
     for row, run in refs.items():
-        if run["head"].get("row") != row:
+        head = run["head"]
+        if head.get("row") != row or (head.get("identity") or {}).get("row") != row:
             raise ValueError(f"{env}/{row}: run.json 记的行和目录名对不上")
+        if any(k not in head or head[k] is not None for k in ("cost", "actions", "eps")):   # 参照行不看模型，这三项必须是空
+            raise ValueError(f"{env}/{row}: 参照行的 cost、actions、eps 必须是 null")
+    for name, run in runs.items():
+        task = run["head"].get("task")
+        if not (isinstance(task, dict) and task.get("goal_source") == pl.ev.get(env).goal_source):
+            raise ValueError(f"{env}/{name}: run.json 没有记有效的任务身份")
+        if task["goal_source"] == "dset" and not all(task.get(k) for k in ("val_npz_sha256", "shapes_sha256", "draws_sha256")):
+            raise ValueError(f"{env}/{name}: Push-T 运行没有记 val 数据、形状表和抽样的身份")
     for name, run in runs.items():
         if run["head"].get("env") != env:
             raise ValueError(f"{env}/{name}: run.json 记的环境是 {run['head'].get('env')}")
@@ -192,7 +212,9 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
         raise ValueError(f"{env}: two (arm, seed) directories hold the same checkpoint")
     for arm, by in disabled.items():
         for seed, run in by.items():
-            if (arm, seed) in main and run["head"]["identity"]["model"]["checkpoint_sha256"] != main[(arm, seed)]:
+            if (arm, seed) not in main:                                                # Codex WMS-c1-fix1 R4
+                raise ValueError(f"{env}/{arm}/seed{seed}: an action-disabled run without its main run")
+            if run["head"]["identity"]["model"]["checkpoint_sha256"] != main[(arm, seed)]:
                 raise ValueError(f"{env}/{arm}/seed{seed}: the action-disabled run used a different checkpoint than the main run")
     names = sorted(runs)
     for key in ("init_state", "goal_state"):
@@ -230,12 +252,19 @@ def secondary(found: dict, arms: dict, **kw) -> dict:
     out = {"success": {}, "cem": {}}
     keys = ["position_diff"] + (["angle_diff"] if all("angle_diff" in r for runs in found["arms"].values()
                                                        for run in runs.values() for r in run["episodes"]) and found["arms"] else [])
+    def contrast(found_a: dict, found_b: dict, key: str = "success") -> dict:
+        """两个训练臂的配对比较，和主对比同一规则：池化估计按各臂自己的种子平均，per_seed 按种子编号对齐（R5）。"""
+        a = {s: outcomes(run, key) for s, run in found_a.items()}
+        b = {s: outcomes(run, key) for s, run in found_b.items()}
+        stat = paired_bootstrap(np.stack([a[s] for s in sorted(a)]), np.stack([b[s] for s in sorted(b)]), **kw)
+        return {**stat, "per_seed": per_seed_diffs(a, b), "per_seed_ids": sorted(set(a).intersection(b))}
     for key in keys:
         vals = {arm: np.stack([outcomes(runs[s], key) for s in sorted(runs)]) for arm, runs in found["arms"].items()}
         out[key] = {**{arm: float(v.mean()) for arm, v in vals.items()},
-                    **{f"{a}-{b}": paired_bootstrap(vals[a], vals[b], **kw) for a, b in CONTRASTS if a in vals and b in vals}}
+                    **{f"{a}-{b}": contrast(found["arms"][a], found["arms"][b], key) for a, b in CONTRASTS
+                       if a in vals and b in vals}}
     if "tf" in arms and "jepa_wm" in arms:
-        out["success"]["tf-jepa_wm"] = paired_bootstrap(arms["tf"], arms["jepa_wm"], **kw)
+        out["success"]["tf-jepa_wm"] = contrast(found["arms"]["tf"], found["arms"]["jepa_wm"])
     if "zero" in found["refs"]:
         zero = outcomes(found["refs"]["zero"])[None]
         out["success"].update({f"{arm}-zero": paired_bootstrap(x, zero, **kw) for arm, x in arms.items()})
@@ -327,6 +356,20 @@ def summarize(root: Path, envs=tuple(sorted(pl.ev.ENVS)), cost: str = PRIMARY_CO
             "report_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}      # 汇总代码自己的留痕
 
 
+def json_safe(x):
+    """写 JSON 前把无界的区间端点写成字符串 "+inf"、"-inf"（严格 JSON 没有 Infinity）；不可估计仍是 null，两者分开。
+    NaN 不应出现，出现就报错。Codex WMS-c1-fix1 R6。"""
+    if isinstance(x, dict):
+        return {k: json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [json_safe(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        if math.isnan(x):
+            raise ValueError("NaN in the planning report")
+        return "+inf" if x == math.inf else "-inf" if x == -math.inf else float(x)
+    return x
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m po_jepa.wms.planning_report")
     p.add_argument("--root", required=True, type=Path)
@@ -334,7 +377,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
     report = summarize(a.root, cost=a.cost)
-    text = json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True)
+    text = json.dumps(json_safe(report), ensure_ascii=False, indent=1, sort_keys=True, allow_nan=False)
     if a.out:
         a.out.write_text(text, encoding="utf-8")
     print(text)

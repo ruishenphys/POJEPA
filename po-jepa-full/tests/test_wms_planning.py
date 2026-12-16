@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
+import math
 import os
 import sys
 import types
@@ -571,7 +572,8 @@ def test_verdict_table():
 
 
 def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2", cem=None, encoder="enc", scale="base",
-               checkpoint=None, task=None, train_sources="src", calibration="cal"):
+               checkpoint=None, task=None, train_sources="src", calibration="cal", trained_encoder=None, eps=pl.LN_EPS,
+               head_row=None):
     """按真实格式写一次运行（run.json + 96 个回合文件，指纹用 planning.run_fingerprint 算）。records(e) → 回合的结果字段。"""
     arm = row in pl.ARMS
     identity = {"row": row}
@@ -579,17 +581,22 @@ def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2
         identity.update(train_seed=seed, encoder={"name": encoder},
                         model={"arm": row, "env": env, "seed": seed, "encoder": encoder, "scale": scale, "updates": 2000,
                                "checkpoint_sha256": checkpoint or f"{row}-{seed}", "sources_sha256": train_sources,
-                               "calibration_sha256": calibration})
-    head = {"schema": pl.RUN_SCHEMA, "env": env, "row": row, "cost": cost if arm else None, "actions": actions if arm else None,
-            "eps": pl.LN_EPS if arm else None, "cem": cem or dataclasses.asdict(pl.UPSTREAM_CEM), "identity": identity,
-            "task": task or {"goal_source": "random_state"}, "episode_table_sha256": pl.table_sha256(),
+                               "calibration_sha256": calibration,
+                               "encoder_identity": {"name": encoder} if trained_encoder is None else trained_encoder})
+    if task is None:
+        task = ({**pl.pusht_task("a"*64, ["T"], "all-T"), "draws_sha256": "d"*64} if env == "pusht"
+                else {"goal_source": "random_state"})
+    head = {"schema": pl.RUN_SCHEMA, "env": env, "row": head_row or row, "cost": cost if arm else None,
+            "actions": actions if arm else None, "eps": eps if arm else None,
+            "cem": cem or dataclasses.asdict(pl.UPSTREAM_CEM), "identity": identity,
+            "task": task, "episode_table_sha256": pl.table_sha256(),
             "upstream_commit": ev.UPSTREAM_COMMIT, "sources": {"x": "y"}}
     mark = pl.run_fingerprint(head)
     (path/"episodes").mkdir(parents=True)
     (path/"run.json").write_text(json.dumps(head))
     for e in pl.episode_table():
         (path/"episodes"/f"ep{e.index:03d}.json").write_text(json.dumps(
-            {"schema": pl.SCHEMA, "run_sha256": mark, "env": env, "row": row, "cost": head["cost"], "actions": head["actions"],
+            {"schema": pl.SCHEMA, "run_sha256": mark, "env": env, "row": head["row"], "cost": head["cost"], "actions": head["actions"],
              "episode": e.index, "rank": e.rank, "local_seed": e.local_seed, "ep_seed": e.seed,
              "init_state": [float(e.index), 1.0], "goal_state": [2.0, float(e.index)], **records(e)}))
     return head
@@ -664,6 +671,78 @@ def test_summarize_pusht_reports_angle_difference(tmp_path):
     _summary_root(tmp_path, "pusht")
     sec = pr.summarize(tmp_path, envs=("pusht",))["envs"]["pusht"]["secondary"]
     assert sec["angle_diff"]["lf-tf"]["ci95"][1] < 0 and sec["angle_diff"]["lf"] < sec["angle_diff"]["tf"]
+    # Codex WMS-c1-fix1 R5：次要对比的 per_seed 按种子编号对齐（tf 缺 1704），和主对比相同
+    stat = sec["position_diff"]["lf-tf"]
+    assert stat["per_seed_ids"] == [1703, 1705] and len(stat["per_seed"]) == 2
+
+
+def test_secondary_per_seed_pairs_by_seed_id():
+    """R5：位置对齐和编号对齐给出不同答案的构造（lf 有 1703、1705，tf 有 1704、1705）。"""
+    def run(vals):
+        return {"episodes": [{"success": True, "position_diff": v} for v in vals]}
+    found = {"arms": {"lf": {1703: run([0.2]*96), 1705: run([0.5]*96)},
+                      "tf": {1704: run([0.1]*96), 1705: run([0.4]*96)}}, "refs": {}}
+    arms = {a: np.stack([pr.outcomes(r) for r in runs.values()]) for a, runs in found["arms"].items()}
+    for a in found["arms"]:
+        for r in found["arms"][a].values():
+            for e in r["episodes"]:
+                e["cem_rounds"], e["clipped_values"] = [{"min_cost": 0.0}], 0
+    sec = pr.secondary(found, arms, resamples=200)
+    assert sec["position_diff"]["lf-tf"]["per_seed_ids"] == [1705]
+    assert sec["position_diff"]["lf-tf"]["per_seed"] == pytest.approx([0.1])
+
+
+def test_report_json_is_strict(tmp_path, capsys):
+    """R6：无界区间端点写成 "+inf"，不可估计仍是 null；整份报告能被严格 JSON 读回。"""
+    assert pr.json_safe({"ci95": [0.31, math.inf], "none": None, "x": np.float64(0.5)}) == \
+        {"ci95": [0.31, "+inf"], "none": None, "x": 0.5}
+    with pytest.raises(ValueError):
+        pr.json_safe([math.nan])
+    _summary_root(tmp_path)
+    out = tmp_path/"report.json"
+    assert pr.main(["--root", str(tmp_path), "--out", str(out)]) == 0
+    capsys.readouterr()
+    json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+
+
+def test_planning_sources_cover_the_encoding_path():
+    """R1：运行指纹的源码清单对 planning.py、encode.py 的直接 import 封闭（训练登记管的 wms/training.py 除外），
+    并包括编码器实现；改其中任何一个文件，指纹都变。"""
+    import ast
+    root = pl.ROOT
+    def direct(rel):
+        """rel 里 from-import 的 po_jepa 模块（含相对导入；导入的名字是子模块时取子模块，包括还不存在的 encoders）。"""
+        package = ".".join(Path(rel).parts[1:-1])
+        mods = set()
+        for n in ast.walk(ast.parse((root/rel).read_text(encoding="utf-8"))):
+            if not isinstance(n, ast.ImportFrom):
+                continue
+            base = package.split(".")[:len(package.split(".")) - n.level + 1] if n.level else []
+            module = ".".join(base + ([n.module] if n.module else []))
+            if not module.startswith("po_jepa"):
+                continue
+            is_package = (root/"src"/module.replace(".", "/")).is_dir()
+            for a in n.names:
+                mods.add(f"{module}.{a.name}" if is_package else module)
+        return {"src/" + m.replace(".", "/") + ".py" for m in mods} - {"src/po_jepa/wms/training.py"}
+    need = direct("src/po_jepa/wms/planning.py") | direct("src/po_jepa/wms/encode.py") | direct("src/po_jepa/tubelet_probe.py")
+    assert need <= set(pl.SOURCES), need - set(pl.SOURCES)
+    for f in ("src/po_jepa/vjepa.py", "src/po_jepa/tubelet_probe.py", "tools/encode_v7.py", "src/po_jepa/encoders.py"):
+        assert f in pl.SOURCES
+    hashes = pl.source_hashes()
+    assert all(hashes[f] for f in pl.SOURCES if (root/f).is_file())
+    head = {k: None for k in pl.FINGERPRINT_KEYS}
+    a = pl.run_fingerprint({**head, "sources": hashes})
+    b = pl.run_fingerprint({**head, "sources": {**hashes, "src/po_jepa/vjepa.py": "0"*64}})
+    assert a != b
+
+
+def test_same_encoder_requires_registered_identity():
+    """R2：规划时建的编码器必须和检查点训练时登记的编码器相同；没有登记也不行。"""
+    built = {"name": "vjepa21", "checkpoint_sha256": "a", "preprocess_sha256": "p"}
+    assert pl.same_encoder(built, dict(reversed(list(built.items()))))
+    assert not pl.same_encoder(built, {**built, "name": "vjepa2"})
+    assert not pl.same_encoder(built, None) and not pl.same_encoder(built, {})
 
 
 def test_collect_rejects_mixed_protocols(tmp_path):
@@ -695,12 +774,38 @@ def test_collect_rejects_mixed_protocols(tmp_path):
         pr.collect(tmp_path, "wall")
     redo(records=lambda e: {**ok(e), "goal_state": [2.0 + 1e-9, float(e.index)]})            # 浮点末位差放行
     pr.collect(tmp_path, "wall")
-    # 干预运行必须和主运行是同一个检查点
+    # Codex WMS-c1-fix1 R2、R3：缺字段、错标行、编码器和训练时不同，都不能当成“各运行一致”放行
+    r3 = {"eps missing": (dict(eps=None), "LN eps"), "scale missing": (dict(scale=None), "规模档"),
+          "row mislabelled": (dict(head_row="lf", checkpoint="tf-x"), "行和目录名"),
+          "encoder not registered": (dict(trained_encoder={}), "编码器"),
+          "encoder differs from training": (dict(trained_encoder={"name": "vjepa2"}), "编码器")}
+    for name, (kw, msg) in r3.items():
+        redo(**kw)
+        with pytest.raises(ValueError, match=msg):
+            pr.collect(tmp_path, "wall")
+    redo()
+    pr.collect(tmp_path, "wall")
     import shutil
+    zero_ref = base/"zero"
+    shutil.rmtree(zero_ref)
+    _write_run(zero_ref, "wall", "zero", ok)
+    head = json.loads((zero_ref/"run.json").read_text())
+    (zero_ref/"run.json").write_text(json.dumps({**head, "cost": "ln_l1"}))
+    with pytest.raises(ValueError):                                       # 参照行带了代价：read_run 或 check_protocol 拒收
+        pr.collect(tmp_path, "wall")
+    shutil.rmtree(zero_ref)
+    _write_run(zero_ref, "wall", "zero", ok)
+    pr.collect(tmp_path, "wall")
+    # 干预运行必须和主运行是同一个检查点
     off = base/"lf"/"seed1703"/"ln_l2-actzero"
     shutil.rmtree(off)
     _write_run(off, "wall", "lf", ok, seed=1703, actions="zero", checkpoint="someone-else")
     with pytest.raises(ValueError, match="different checkpoint"):
+        pr.collect(tmp_path, "wall")
+    # R4：没有对应主运行的干预运行不收
+    shutil.rmtree(off)
+    _write_run(base/"lf"/"seed1709"/"ln_l2-actzero", "wall", "lf", ok, seed=1709, actions="zero")
+    with pytest.raises(ValueError, match="without its main run"):
         pr.collect(tmp_path, "wall")
 
 
@@ -737,3 +842,28 @@ def test_swap_report_survives_no_real_difference(tmp_path):
     w = pr.summarize(tmp_path, envs=("wall",))["envs"]["wall"]
     assert w["actions"]["swap"]["ln_l2/lf"]["relative_error"]["estimable"] is False
     assert all(c["outcome"] == "win" for c in w["contrasts"].values())
+
+
+def test_cli_refuses_encoder_different_from_training(tmp_path, monkeypatch):
+    """R2：命令行在规划前核对编码器身份和检查点登记的 encoder_identity，不同或缺失就退出，不写结果；相同才往下跑。"""
+    from po_jepa.wms import encode as we
+    from po_jepa.wms import training
+    built = {"name": "vjepa21", "checkpoint_sha256": "a"}
+    registered = {}
+    monkeypatch.setattr(pl, "import_upstream", lambda root: None)
+    monkeypatch.setattr(pl, "make_env", lambda env: None)
+    monkeypatch.setattr(training, "load_for_planning", lambda arm, d, dev: (object(), {
+        "arm": arm, "env": "wall", "seed": 1703, "encoder_identity": registered.get("x")}))
+    monkeypatch.setattr(we, "build_row_encoder", lambda *a, **k: we.RowEncoder("vjepa21", False, dict(built), None))
+    ran = []
+    monkeypatch.setattr(pl, "run", lambda *a, **k: ran.append(k["identity"]))
+    argv = ["--env", "wall", "--row", "lf", "--out", str(tmp_path), "--jepa-wms-root", str(tmp_path),
+            "--run-dir", str(tmp_path), "--device", "cpu"]
+    for reg in (None, {}, {**built, "name": "vjepa2"}):
+        registered["x"] = reg
+        with pytest.raises(SystemExit):
+            pl.main(argv)
+    assert ran == []
+    registered["x"] = dict(built)
+    assert pl.main(argv) == 0
+    assert ran[0]["encoder"] == built and ran[0]["train_seed"] == 1703

@@ -67,8 +67,14 @@ COSTS = ("ln_l2", "ln_l1")                  # 主代价、次代价（WMS-c.md �
 LN_EPS = 1e-5                               # = LossConfig.layer_norm_epsilon（项目固定值，jepa_distance 同一个）
 CLIP_MARGIN = 1e-3                          # 归一化动作截到 ±(ACTION_BOUND_SIGMA − CLIP_MARGIN)，避免 float32 舍入碰界
 NOISE_SALT = "wms-cem-noise-v1"
+# 规划时真正执行的源码（进运行指纹）。规则：对 planning.py、encode.py 的直接 import 封闭，再往下到编码器实现
+# （vjepa、tubelet_probe 及其 systems、ENC21 的 encoders、假编码器的 tools/encode_v7）。预测器本身不在这里：它的源码由
+# WMS-b 的训练登记管（身份里的 sources_sha256，load_for_planning 加载时核），wms/training.py 同理。
+# 某个文件在当前分支上不存在（ENC21 合入前的 encoders.py）时记 None，合入后指纹随之变。Codex WMS-c1-fix1 R1。
 SOURCES = ("src/po_jepa/wms/envs.py", "src/po_jepa/wms/data.py", "src/po_jepa/wms/encode.py",
-           "src/po_jepa/wms/planning.py")
+           "src/po_jepa/wms/planning.py", "src/po_jepa/actions.py", "src/po_jepa/geometry.py",
+           "src/po_jepa/runtime/cache.py", "src/po_jepa/droid/features.py", "src/po_jepa/vjepa.py",
+           "src/po_jepa/tubelet_probe.py", "src/po_jepa/systems.py", "src/po_jepa/encoders.py", "tools/encode_v7.py")
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -573,6 +579,16 @@ FINGERPRINT_KEYS = ("schema", "env", "row", "cost", "actions", "eps", "cem", "id
                     "upstream_commit", "sources")
 
 
+def source_hashes() -> dict:
+    return {s: (cache.file_sha(ROOT/s) if (ROOT/s).is_file() else None) for s in SOURCES}
+
+
+def same_encoder(built: dict, registered) -> bool:
+    """规划时建的编码器身份和检查点训练时登记的编码器身份（特征文件里的身份）是否相同，按 JSON 表示比。Codex WMS-c1-fix1 R2。"""
+    norm = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)        # noqa: E731
+    return isinstance(registered, dict) and bool(registered) and norm(built) == norm(registered)
+
+
 def run_fingerprint(head: dict) -> str:
     """run.json 里决定结果的全部字段（FINGERPRINT_KEYS）的 sha256；每个回合文件都带着它。trace（分块、设备、库版本）
     只作追溯，不进指纹：换分块、换机器续跑是允许的。"""
@@ -598,7 +614,7 @@ def run(env: ev.EnvSpec, *, row: str, episodes: tuple[Episode, ...], env_handle,
             "actions": actions if arm else None, "eps": float(eps) if arm else None,
             "cem": dataclasses.asdict(config), "identity": identity,
             "task": task or {"goal_source": env.goal_source}, "episode_table_sha256": table_sha256(),
-            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": {s: cache.file_sha(ROOT/s) for s in SOURCES}}
+            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": source_hashes()}
     head = json.loads(json.dumps(head))                       # 和读回来的 JSON 同一种表示再比
     mark = run_fingerprint(head)
     head_file = out_dir/"run.json"
@@ -716,6 +732,9 @@ def main(argv=None) -> int:
         from po_jepa.wms import encode as we
         encoder = we.build_row_encoder(a.encoder, pair=env.tubelet == "pair", fake=a.fake_encoder,
                                        upstream_root=a.encoder_upstream_root, checkpoint=a.encoder_checkpoint, device=a.device)
+        if not same_encoder(encoder.identity, ident.get("encoder_identity")):     # 预测器只能在它训练时的表征上规划
+            raise SystemExit(f"{a.run_dir} was trained on features from encoder {ident.get('encoder_identity')}, "
+                             f"but planning built {encoder.identity}")
         identity.update(model=ident, train_seed=a.seed, encoder=encoder.identity)
         out = a.out/env.name/a.row/f"seed{a.seed}"/(a.cost if a.actions == "own" else f"{a.cost}-act{a.actions}")
     else:
