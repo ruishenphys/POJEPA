@@ -51,11 +51,13 @@ encode 支持断点续跑：已经写完并且校验通过的行会跳过。每�
 
 ## 5. 依赖 ENC21
 
-`encode._load_frozen` 会先尝试 `from po_jepa import encoders`。函数名和签名照 ENC21 线程给的接口写：`load_frozen`、`frozen_encoder(pair=…)`、`identity`。ENC21 合入以前只能用 vjepa2；选 vjepa21 会报错并说明原因。ENC21 合入后要核对一件事：`encoders.identity` 返回的字段名要和这里写进记录的字段名一致。
+`encode._load_frozen` 会先尝试 `from po_jepa import encoders`。函数名和签名照 ENC21 的接口写：`load_frozen(name, upstream_root=, checkpoint=)`、`frozen_encoder(loaded, device=, pair=)`、`identity(name)`、`load_report_record(loaded)`。ENC21 合入以前只能用 vjepa2；选 vjepa21 会报错并说明原因。
+
+2026-12-16 已经对着 ENC21 的本地分支 `seg/ENC21-vjepa21-encoder` 6c12fe4 核过：签名和 `EncoderIdentity` 的字段名（name、checkpoint_sha256、publication、description）都对得上。把本段的文件放到那个分支上，`tests/test_wms_data.py` 和 `tests/test_enc21_encoder.py` 一起跑，55 项通过、1 项跳过。加载后还会核对权重 SHA 等于登记的那一份，和 `encode_v7` 是同一条核对。
 
 ## 6. 验证（只在 CPU 上做）
 
-- `pytest tests/test_wms_data.py`：15 项全部通过。用三种原生格式的合成数据，覆盖注册表、上游划分的金标准、ControlSpec 和上游归一化是否一致、安全解压、受限 pickle、prepare、pair/dup 编码、断点续跑、manifest、篡改检测。
+- `pytest tests/test_wms_data.py`：16 项全部通过。用三种原生格式的合成数据，覆盖注册表、上游划分的金标准、ControlSpec 和上游归一化是否一致、安全解压、受限 pickle、prepare、pair/dup 编码、断点续跑、manifest、篡改检测、ENC21 接口的调用。
 - 真数据：三个环境都把元数据通过 HTTP range 读出来跑了 prepare，表 §3 就是它的输出。每个环境的第 0 条轨迹都通过了 `read_frames` 和 fake 编码。Wall 的第 0 帧和 state[0] 对得上：按质心核对，obs[t] 对 state[t] 比对 state[t+1] 更吻合。
 - 故意改坏 15 处，15 处都被测试抓到：前一帧偏移、dup 回退、归一化、/100、划分 k 和种子、区间动作下标、行帧范围、BGR→RGB、取整、插值方式、Push-T 均值、ControlSpec 偏移、pair 用前一帧、选择集排除。
 - 没做的：真 V-JEPA 2.1 的 GPU 编码，以及全量 zip 的下载和解压。全部 zip 约 5.2 GB，留到有 GPU 的机器上做。

@@ -163,8 +163,10 @@ def _load_frozen(name: str, *, upstream_root: Path, checkpoint: Path, device: to
         encoders = None
     if encoders is not None:
         loaded = encoders.load_frozen(name, upstream_root=upstream_root, checkpoint=checkpoint)
-        frozen = encoders.frozen_encoder(loaded, device=device, pair=pair)
         ident = encoders.identity(name)
+        if loaded.report.sha256 != ident.checkpoint_sha256:          # 和 encode_v7 同一条核对：权重必须是登记的那一份
+            raise SystemExit(f"{name} 权重 SHA {loaded.report.sha256} 和登记的 {ident.checkpoint_sha256} 对不上")
+        frozen = encoders.frozen_encoder(loaded, device=device, pair=pair)
         identity = dict(name=name, checkpoint_sha256=ident.checkpoint_sha256, publication=ident.publication,
                         description=ident.description, upstream_commit=vjepa.UPSTREAM_COMMIT,
                         preprocess_sha256=cache.v7_preprocess_sha256(), load_report=encoders.load_report_record(loaded))

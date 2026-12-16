@@ -336,3 +336,42 @@ def test_vjepa21_requires_enc21(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_encoders)
     with pytest.raises(SystemExit, match="ENC21"):
         we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/nope"), checkpoint=Path("/nope"), device="cpu")
+
+
+def test_enc21_path_uses_encoders_api(monkeypatch):
+    """有 po_jepa.encoders 时走它的接口（签名照 ENC21 6c12fe4）：按名字加载、pair 透传、身份字段和权重 SHA 核对。"""
+    import sys, types
+    from types import SimpleNamespace as NS
+    calls = {}
+    fake = types.ModuleType("po_jepa.encoders")
+    ident = NS(name="vjepa21", checkpoint_sha256="b4"*32, publication="pub", description="desc")
+    fake.identity = lambda name: ident
+
+    def load_frozen(name, *, upstream_root, checkpoint):
+        calls["load"] = (name, upstream_root, checkpoint)
+        return NS(report=NS(sha256=calls.get("sha", "b4"*32)))
+
+    class Clip:
+        def encode_clip(self, prev, cur):
+            return torch.zeros(cur.shape[0], 256, 1408) + prev.mean() - cur.mean()
+
+    def frozen_encoder(loaded, *, device, pair, resolution=None):
+        calls["frozen"] = (str(device), pair, resolution)
+        return Clip()
+    fake.load_frozen, fake.frozen_encoder = load_frozen, frozen_encoder
+    fake.load_report_record = lambda loaded: {"sha256": loaded.report.sha256}
+    monkeypatch.setitem(sys.modules, "po_jepa.encoders", fake)
+    import po_jepa
+    monkeypatch.setattr(po_jepa, "encoders", fake, raising=False)
+    enc = we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/up"), checkpoint=Path("/ckpt"), device="cpu")
+    assert calls["load"] == ("vjepa21", Path("/up"), Path("/ckpt")) and calls["frozen"] == ("cpu", True, None)
+    assert enc.identity["checkpoint_sha256"] == "b4"*32 and enc.identity["publication"] == "pub"
+    assert enc.identity["load_report"] == {"sha256": "b4"*32} and enc.pair and enc.name == "vjepa21"
+    from po_jepa import vjepa                                      # 预处理要先绑定上游源码（真加载时由构建做），这里换成等价的占位
+    monkeypatch.setattr(vjepa, "preprocess_rgb", lambda x, *, spec, generator: x.permute(0, 3, 1, 2).float()/255)
+    prev, cur = np.full((3, 256, 256, 3), 255, np.uint8), np.zeros((3, 256, 256, 3), np.uint8)
+    z = enc.encode(prev, cur)
+    assert z.shape == (3, 256, 1408) and np.allclose(z, 1.0)        # encode_clip(前一帧, 当前帧) 的顺序
+    calls["sha"] = "00"*32                                         # 权重不是登记的那一份 → 拒绝
+    with pytest.raises(SystemExit, match="SHA"):
+        we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/up"), checkpoint=Path("/ckpt"), device="cpu")
