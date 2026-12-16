@@ -150,7 +150,7 @@
   - R5（P3）次要对比的 per_seed 按位置对齐 → 按种子编号对齐，附编号。
   - R6（P3）+∞ 写成非标准 JSON 的 Infinity → 写成 "+inf"，用 allow_nan=False 输出。
   - 修完后规划测试 35 项全过（没有上游时 28 过 7 跳过）；按约定修 Codex 意见不做新的故意改坏，35 处旧改坏的目标串都还在，第二版 6 处重放全抓到。
-- **Codex 复审 WMS-c1-fix2**（a550446，7 分 17 秒，报告在电脑上 `codex-review\2026-12-16_WMS-c1-fix2.md`，原文另存在 `交接/bundles/WMS-c-codex/2026-12-16_WMS-c1-fix2-codex-report.md`）：结论“需修改”，但没有新的 P1。R1、R2、R4、R6 改到位，R5 在 `secondary` 里到位；§4.3–§4.5 和上一版逐字节相同。新提四条，逐条核实都成立，都改了：
+- **Codex 复审 WMS-c1-fix2**（a550446，7 分 17 秒，报告在电脑上 `codex-review\2026-12-16_WMS-c1-fix2.md`，摘要在 `交接/bundles/WMS-c-codex/2026-12-16_WMS-c1-fix2-review.md`）：结论“需修改”，但没有新的 P1。R1、R2、R4、R6 改到位，R5 在 `secondary` 里到位；§4.3–§4.5 和上一版逐字节相同。新提四条，逐条核实都成立，都改了：
   - F1（P2）所有运行带同一个坏值（CEM、上游提交、源码清单为 null，摘要字段是 true、1、列表）能当成“一致”放行 → 每次运行先过 `check_head`，摘要必须是 SHA。
   - F2（P2）`success = 0.75` 能进比较，合成数据下能造出 Holm 确认的“赢” → `read_run` 要求 success 是布尔值，位置差、角差是有限非负数。
   - F3（P3）机制读数和换动作误差的臂间对比 per_seed 还按位置对齐 → 统一用 `seed_contrast`。
