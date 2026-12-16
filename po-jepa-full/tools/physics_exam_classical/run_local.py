@@ -35,7 +35,7 @@ ap.add_argument("--scenes", default=",".join(SCENES))
 ap.add_argument("--work", required=True); ap.add_argument("--repo", required=True)
 ap.add_argument("--ext", required=True); ap.add_argument("--weights", required=True)
 ap.add_argument("--device", default="cuda"); ap.add_argument("--chunk", type=int, default=8); ap.add_argument("--threads", type=int, default=4)
-ap.add_argument("--enc", default="vjepa2")
+ap.add_argument("--enc", default="vjepa21", choices=("vjepa21", "vjepa2", "dinov2s"))   # 正式编码器 V-JEPA 2.1（12-16）
 ap.add_argument("--lib-cap", type=int, default=400)   # E6：拟合库最多翻到这么大（磁盘：V-JEPA 2 每条拟合库轨迹约 24 MB，加同样大小的行缓存）
 a = ap.parse_args()
 for k in ("work", "repo", "ext", "weights"):          # 子进程的工作目录是本脚本目录，相对路径要先解析成绝对路径

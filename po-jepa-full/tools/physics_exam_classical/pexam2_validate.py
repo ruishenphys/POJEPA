@@ -21,7 +21,7 @@ from pathlib import Path
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--scene", required=True)
-ap.add_argument("--enc", required=True, choices=("dinov2s", "vjepa2"))
+ap.add_argument("--enc", required=True, choices=("dinov2s", "vjepa2", "vjepa21"))
 ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--app", default="base", choices=("base", "blue", "checker"))     # 规格 §8.2 V4：换颜色、换背景
 sub = ap.add_subparsers(dest="cmd", required=True)
@@ -71,7 +71,7 @@ SPEC = datasets.active()
 V = SPEC.knobs
 PARAMS = dict(V.params)
 SECOND = NAME in pc.SECOND_ORDER
-PAIR = SECOND and args.enc == "vjepa2"            # DINOv2 is single-frame: second-order scenes then have no velocity in the features
+PAIR = SECOND and args.enc in ("vjepa2", "vjepa21")            # DINOv2 is single-frame: second-order scenes then have no velocity in the features
 ROOT = Path(os.environ.get("PEXAM_WORK", "/home/user/work/classical")) / NAME / args.enc
 SUFFIX = "" if args.app == "base" else f"_{args.app}"
 LIB_IDS = list(SPEC.split_range("validation"))+list(SPEC.split_range("train"))

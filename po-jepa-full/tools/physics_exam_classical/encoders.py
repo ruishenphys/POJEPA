@@ -1,6 +1,8 @@
 """Encoders for the physics-exam validation (prototype; same construction as unified-plan/physics-exam/scripts/encoders.py,
 which follows unified-plan/encoder-v21/scripts/enc_encode.py).
 dinov2s: DINOv2 ViT-S/14, 256->224 bilinear antialias, ImageNet norm, x_norm_patchtokens -> [L,256,384] (single frame only)
+vjepa21: V-JEPA 2.1 ViT-g (target_encoder extracted from vjepa2_1_vitg_384.pt, app/vjepa_2_1 build) -- the formal encoder
+         (encoder confirmation 2026-12-16); same tubelet conventions as vjepa2.
 vjepa2 : V-JEPA 2 ViT-g 256 (target_encoder extracted from vitg.pt). enc(frames) duplicates each frame into one tubelet
          (tubelet=dup); enc(frames, prev) puts (prev, frame) in time order into one tubelet (tubelet=pair, repository
          po_jepa.tubelet_probe.FrozenClipEncoder) -> [L,256,1408]
@@ -52,6 +54,28 @@ def load(name, threads=4):
         vt = importlib.import_module("src.models.vision_transformer")
         model = vt.vit_giant_xformers(img_size=256, patch_size=16, tubelet_size=2, num_frames=512, use_rope=True, use_sdpa=True,
                                       use_silu=False, wide_silu=True, uniform_power=True, use_activation_checkpointing=False)
+        model.load_state_dict(sd, strict=True); del ck, sd
+        model.eval().requires_grad_(False).to(dev)
+        mean = torch.tensor([.485, .456, .406], device=dev).view(1, 3, 1, 1)*255; std = torch.tensor([.229, .224, .225], device=dev).view(1, 3, 1, 1)*255
+        norm = lambda a: (torch.from_numpy(np.ascontiguousarray(a)).to(dev).permute(0, 3, 1, 2).float()-mean)/std
+
+        @torch.no_grad()
+        def enc(fr, prev=None):
+            x = norm(fr)
+            clip = x.unsqueeze(2).repeat(1, 1, 2, 1, 1) if prev is None else torch.stack((norm(prev), x), 2)
+            return model(clip).float().cpu().numpy()
+        return enc, 1408
+    if name == "vjepa21":           # 正式编码器（编码器确认 12-16 08:16 UTC，预登记 §5e）：V-JEPA 2.1 ViT-g，视频路径，
+        # 构建与 unified-plan/encoder-v21/scripts/enc_encode.py --enc B、pend_encode.py --enc Bpair 相同；权重 B_target_encoder.pt
+        # （extract_encoder.py 从 vjepa2_1_vitg_384.pt 抽出的 target_encoder）；256×256 输入 → 16×16 token（插值 RoPE）
+        sys.path.insert(0, f"{EXT}/vjepa2")
+        assert _head(f"{EXT}/vjepa2") == "204698b45b3712590f06245fbfba32d3be539812"
+        ck = torch.load(f"{W}/B_target_encoder.pt", map_location="cpu", weights_only=True, mmap=True)
+        assert ck.get("source") in (None, "vjepa2_1_vitg_384.pt"), ck.get("source")
+        sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in ck["target_encoder"].items()}
+        vt = importlib.import_module("app.vjepa_2_1.models.vision_transformer")
+        model = vt.vit_giant_xformers(patch_size=16, img_size=(384, 384), num_frames=64, tubelet_size=2, use_sdpa=True, use_SiLU=False,
+                                      wide_SiLU=True, uniform_power=False, use_rope=True, img_temporal_dim_size=1, interpolate_rope=True)
         model.load_state_dict(sd, strict=True); del ck, sd
         model.eval().requires_grad_(False).to(dev)
         mean = torch.tensor([.485, .456, .406], device=dev).view(1, 3, 1, 1)*255; std = torch.tensor([.229, .224, .225], device=dev).view(1, 3, 1, 1)*255
