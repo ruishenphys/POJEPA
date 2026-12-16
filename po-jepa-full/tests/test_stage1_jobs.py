@@ -137,9 +137,10 @@ def test_min_version_is_two_scenes_a1_to_a5_three_seeds():
     assert {int(shlex.split(c)[shlex.split(c).index("--seed")+1]) for c in trainings} == {1703, 1704, 1705}
     assert len([c for c in runs if "--condition identity" in c]) == 2+1
     judge = [c for c, _ in lines if "judge_stage1.py" in c]
-    assert len(judge) == 1 and "--version min" in judge[0]
+    assert len(judge) == 1 and "--version min" in judge[0] and "--supplement" not in judge[0]     # 只跑最小版：正式结论
     full = [c for c, _ in _commands(_draft("train")) if "judge_stage1.py" in c]
     assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]     # 补注 (4)：两份都报
+    assert all(("--supplement" in c) == ("--version min" in c) for c in full)                 # 完整版里 min 那份是补充
 
 
 def test_min_version_refuses_a_third_scene_and_full_needs_one():

@@ -4,7 +4,8 @@
   python tools/judge_stage1.py --results <正式方法的根> --results <带 dg 的根> --results <-mr1 根> --version full|min --output <目录>
 
 版本（预登记 v1.0 补注，12:23 UTC）：full = 双井、单摆加一个第三场景，A1–A7；min = 只用双井、单摆和 A1–A5（12:20 UTC 暂定的最小版），
-推断只覆盖这两个场景。完整版的结果根里也能出最小版的判定（只取那两个场景、五个臂），两份都报。
+推断只覆盖这两个场景。完整版的结果根里也能出最小版的判定（只取那两个场景、五个臂），两份都报（补注 (4)，12:30 UTC 补主次）：
+跑了完整版时 full 是主结论，min 那份加 --supplement，输出标“范围受限补充（仅双井、单摆）”；只跑了最小版时 min 就是正式结论，不加标签。
 
 准入和分数口径照 tools/summarize_ladder.py（root_summary 准入的格子；LSCORE 主分数 = 列 direct，LROLL 滚动分数 = 列 rollout；
 测试段、单点、16×16、T = 1/2/4/8，分母是同根 identity 的直接距离窗口平均）。本工具按预登记：
@@ -271,10 +272,16 @@ def restrict(data, version):
                 {k: v for k, v in data.a4_calibration.items() if keep(k)})
 
 
-def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full"):
+SUPPLEMENT = ("范围受限补充（仅双井、单摆）：完整版的三场景判定是主结论；三场景那份没过时，不能拿这份两场景的写不加限定的主张；"
+              "两份不一致时都如实写（预登记 v1.0 补注 (4)）")
+
+
+def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False):
     import numpy as np
     if version not in jobs.VERSION_ARMS:
         raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
+    if supplement and version != "min":
+        raise ValueError("只有最小版那份能标为完整版的补充")
     data = restrict(data, version)
     problems = data.problems
     scenes = sorted({s for s, _ in data.identity} | {s for s, _, _ in data.cells})
@@ -493,7 +500,8 @@ def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full"):
               calibration_combined_share={s: _find(c, "share_combined") for s, c in sorted(data.a4_calibration.items())} or NOT_RECORDED,
               combined_definition="share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖，a = λ·w(s)，和逐项 share 同一次求导、同一批、同一套参数")
     return dict(stage="stage1-judgement", prereg="unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md",
-                prereg_version="v1.0（含 12:23 UTC 补注）", version=version,
+                prereg_version="v1.0（含 12:23、12:30 UTC 补注）", version=version,
+                role="supplement" if supplement else "primary", role_label=SUPPLEMENT if supplement else None,
                 coverage=("双井、单摆两个场景（最小版）；推断不外推到碰撞、接触等非光滑动力学" if version == "min"
                           else "双井、单摆和一个第三场景（完整版）"), draws=draws, seed=seed, alpha=ALPHA, credit_rule=credit, formal_seeds=list(FORMAL_SEEDS),
                 decision_bound="判定只用单侧界（p 和 Holm 阈值比）；双侧 95% 区间（2.5、97.5 分位）只作描述",
@@ -505,6 +513,7 @@ def markdown(out) -> str:
     lines = ["# Stage 1 整帧表相对判定", "", f"预登记 `{out['prereg']}`（{out['prereg_version']}）；抽样 {out['draws']} 次，种子 {out['seed']}；"
              f"功劳归属写法 {out['credit_rule']}；正式主张要种子 {'、'.join(map(str, out['formal_seeds']))}。", "",
              f"版本 {out['version']}：{out['coverage']}。", "",
+             *([f"**{out['role_label']}**", ""] if out["role"] == "supplement" else []),
              f"{out['decision_bound']}。", "",
              "| 比较 | 列 | 判定 | 逐种子 Δ | 合并 Δ | 95% 区间（描述） | p（领先） | p（落后） | Holm 阈值 | 同向场景 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for name, rows in out["judged"].items():
@@ -558,12 +567,16 @@ def main(argv=None):
     p.add_argument("--results", type=Path, action="append", required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--version", choices=tuple(jobs.VERSION_ARMS), required=True, help="full 或 min（预登记 v1.0 补注）")
+    p.add_argument("--supplement", action="store_true",
+                   help="跑了完整版时给最小版那份加：输出标“范围受限补充（仅双井、单摆）”，完整版那份是主结论（补注 (4)）")
     p.add_argument("--credit", choices=("A", "B", "C"), default="A", help="功劳归属写法（预登记 v1.0 定为 A；B、C 备查）")
     a = p.parse_args(argv)
     if len(set(map(str, a.results))) != len(a.results):
         p.error("--results 有重复")
     data, _ = load(a.results)
-    out = judge(data, a.credit, version=a.version)
+    if a.supplement and a.version != "min":
+        p.error("--supplement 只给 --version min")
+    out = judge(data, a.credit, version=a.version, supplement=a.supplement)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output/"stage1_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     (a.output/"STAGE1_JUDGEMENT.md").write_text(markdown(out), encoding="utf-8")

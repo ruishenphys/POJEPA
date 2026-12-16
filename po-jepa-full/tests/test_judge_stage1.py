@@ -498,3 +498,15 @@ def test_full_version_still_needs_the_third_scene():
     assert jd.judge(data, draws=50, version="min")["judged"]["A1 − A3"]["direct"]["verdict"] == "胜出"
     with pytest.raises(ValueError):
         jd.judge(data, draws=10, version="tiny")
+
+
+
+def test_min_as_supplement_of_the_full_version():
+    primary = jd.judge(make_data(), draws=100, version="min")
+    extra = jd.judge(make_data(), draws=100, version="min", supplement=True)
+    assert primary["role"] == "primary" and primary["role_label"] is None and "范围受限" not in jd.markdown(primary)
+    assert extra["role"] == "supplement" and "范围受限补充（仅双井、单摆）" in extra["role_label"] and "范围受限补充" in jd.markdown(extra)
+    assert extra["judged"] == primary["judged"]                    # 标签只管怎么写，不改判定
+    assert jd.judge(make_data(), draws=20)["role"] == "primary"
+    with pytest.raises(ValueError):
+        jd.judge(make_data(), draws=10, version="full", supplement=True)

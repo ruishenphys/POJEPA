@@ -308,10 +308,12 @@ def main(argv=None):
         t.add("python tools/summarize_stage1.py " + " ".join(f"--results {root}" for root in roots)
               + f" --output {a.results}/stage1-s{a.scale}-summary", needs)
         # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0，功劳归属写法 A）。
-        # 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版也出一份最小版的判定（只用双井、单摆和 A1–A5）
+        # 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版也出一份最小版的判定（只用双井、单摆和 A1–A5）；
+        # 跑了完整版时三场景那份是主结论，最小版那份加 --supplement 标“范围受限补充”
         for version in (("min", "full") if a.version == "full" else ("min",)):
             t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
-                  + f" --version {version} --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
+                  + f" --version {version}" + (" --supplement" if version == "min" and a.version == "full" else "")
+                  + f" --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
         print("\n".join(t.finish()))
         return
 
