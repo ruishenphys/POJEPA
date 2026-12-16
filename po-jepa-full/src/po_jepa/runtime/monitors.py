@@ -134,6 +134,30 @@ def _ratio(numerator, denominator):
     return numerator/denominator if denominator > 0 else None
 
 
+def combined_consistency(gradients: dict, a_time: float, a_space: float, grad_jepa: float) -> dict:
+    """TIERB（Stage 1 相对判法预登记 v1.0 §4.3“A4 另报”，只记录、不进判定、不改训练）：两项一致性合起来相对 JEPA 的梯度比
+    share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖（a_t = λ_t·w(s)，a_s = λ_s·w(s)，和 share 同一次求导、同一批、同一套参数、
+    同一个预热系数），另记 cosine_time_space = <g_t, g_s>/(‖g_t‖‖g_s‖)（有一项梯度为 0 时 None）。
+    gradients["time"]、gradients["space"] 是同序的逐参数梯度元组（None 视为零）；逐参数在 float64 里先合成再求范数（同
+    gradient_groups 的 combined，不用 Gram 展开）。只有一项系数非零时 share_combined 就是那一项的 share（只差求和舍入）。
+    grad_jepa 为 0 时 share_combined 为 None（和 share 相同）。"""
+    energy = dot = time_square = space_square = 0.
+    for g_time, g_space in zip(gradients["time"], gradients["space"], strict=True):
+        g_time = None if g_time is None else g_time.double()
+        g_space = None if g_space is None else g_space.double()
+        if g_time is not None:
+            time_square += float(g_time.square().sum())
+        if g_space is not None:
+            space_square += float(g_space.square().sum())
+        if g_time is not None and g_space is not None:
+            dot += float((g_time*g_space).sum())
+        parts = [a*g for a, g in ((a_time, g_time), (a_space, g_space)) if g is not None and a != 0]
+        if parts:
+            energy += float(sum(parts).square().sum())
+    return dict(share_combined=_ratio(math.sqrt(energy), grad_jepa),
+                cosine_time_space=_ratio(dot, math.sqrt(time_square)*math.sqrt(space_square)))
+
+
 def gradient_groups(names, gradients, coefficients) -> dict:
     """按组（及 all）算三项梯度的范数、两两余弦、加权一致性占比、对合成梯度 e 的贡献和 e 的能量占比。
 
@@ -212,6 +236,8 @@ def consistency_record(condition, model, batch, loss_config, completed, *, inter
     record = share_record(norms, loss_config, completed)
     scale = record["warmup_scale"]
     coefficients = dict(jepa=1., time=float(loss_config.time_weight)*scale, space=float(loss_config.space_weight)*scale)
+    # TIERB：两项合起来的占比，按原始目标梯度（和上面的 share 同口径；painter stop 时也不套路由）
+    record.update(combined_consistency(gradients, coefficients["time"], coefficients["space"], norms["grad_jepa"]))
     if getattr(loss_config, "painter_consistency", "pass") == "stop":
         # METHOD 开关二（Codex METHOD1b P2）：实际训练里画图部分不拿两项一致性的梯度。groups 记应用这条路由后的有效梯度
         # （画图部分参数的 time、space 梯度置零），groups_objective 另记三项目标的原始梯度；上面的 share 仍是原始目标梯度的范数
@@ -254,6 +280,7 @@ def monitor_curves(output, condition, loss_config, rho, terms) -> dict:
         if record:
             groups = record.get("groups") or {}
             gradient.append(dict(step=step, warmup_scale=record.get("warmup_scale"), share=record.get("share"),
+                share_combined=record.get("share_combined"),   # TIERB：没记这个键的条件（算不出）为 None
                 groups={g: dict(energy_share=v["energy_share"], share=v["share"], cosine=v["cosine"],
                                 contribution=v["contribution"]) for g, v in groups.items()}))
         cutoff = row.get("spectral_cutoff")
@@ -270,6 +297,7 @@ def monitor_curves(output, condition, loss_config, rho, terms) -> dict:
         terms = [k for k in terms if k != "time"]
     median_share = {k: _median(r["share"][k] for r in warm if r["share"]) for k in terms}
     consistency = dict(measurements=len(warm), rho=rho, too_strong_factor=TOO_STRONG_FACTOR, median_share=median_share,
+        median_share_combined=_median(r["share_combined"] for r in warm),   # TIERB：同一批测量点；全是 None 时 None
         too_strong={k: (v > TOO_STRONG_FACTOR*rho if v is not None and rho is not None else None)
                     for k, v in median_share.items()},
         median_loss_share={k: _median(r[k] for r in loss_share if r["step"] >= loss_config.consistency_warmup_updates)
