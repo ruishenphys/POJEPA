@@ -240,7 +240,8 @@ def main():
                             cells[T]["V2_pass"], cells[T]["V3_shortcuts_fail"], r6["cells"][T]["cell_pass"], cells[T]["in_main_score"])
                         for T in TIMES}, "V6 agree", round(r6["agree_frac"], 3), flush=True)
     # coarse/fine descriptive ratios
-    rep["coarse_over_fine"] = {T: dict(floor=rep["coarse_main"]["cells"][T]["mean_err"]["floor"]/rep["fine_main"]["cells"][T]["mean_err"]["floor"])
+    ratio = lambda a, b: a/b if b > 0 else float("nan")
+    rep["coarse_over_fine"] = {T: dict(floor=ratio(rep["coarse_main"]["cells"][T]["mean_err"]["floor"], rep["fine_main"]["cells"][T]["mean_err"]["floor"]))
                                for T in TIMES}
     # V4 appearance (fine and coarse Q-main, linear reader)
     v4 = {}

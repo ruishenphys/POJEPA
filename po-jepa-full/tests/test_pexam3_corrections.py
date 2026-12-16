@@ -73,6 +73,7 @@ def test_wave_laws(scene):
         assert np.abs(out[i][:, :n]-out[0][:, :n]).max() > 1e-4                   # other laws change the field
     # helpers do not mutate the shared simulator
     assert second_order.SYSTEMS["wave"].SPEED == second_order.Wave.SPEED
+    assert pe.wave_params(dict(v.params), pe.Law("no_damping", (), "no_damping"))["damping"] == 0.
     assert pe.wave_params(dict(v.params), pe.param_law("damping", .3))["damping"] == pytest.approx(1.3*second_order.param("wave", {}, "damping"))
 
 
