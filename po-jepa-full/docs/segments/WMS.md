@@ -157,7 +157,7 @@ A3、A6 的一致性权重都为 0（和 comparison.build_condition 同一规则
 
 ### 8.9 验证（只在 CPU 上做）
 
-- `pytest tests/test_wms_train.py tests/test_wms_jobs.py tests/test_wms_data.py`：30 + 3 + 19 项全过（共 52 项，约 85 秒；WMS-a 的 Codex 修改并入后它的测试是 19 项）。合成 PointMaze + 会随 token 变化的假编码器，覆盖开关和 Stage 1 逐字相同、协议只换三个数、PO 权重哈希和 build_full_model 相同、10 维拼接顺序、窗口和片段的动作下标、精确段边界、选择集和规划划分隔离、标定公式、三臂训练加选点加规划加载、单线程续跑逐位相同、登记对不上时拒绝、任务表每条命令都能被入口原样解析。
+- `pytest tests/test_wms_train.py tests/test_wms_jobs.py tests/test_wms_data.py`：31 + 3 + 19 项全过（共 53 项，约 85 秒；WMS-a 的 Codex 修改并入后它的测试是 19 项）。合成 PointMaze + 会随 token 变化的假编码器，覆盖开关和 Stage 1 逐字相同、协议只换三个数、PO 权重哈希和 build_full_model 相同、10 维拼接顺序、窗口和片段的动作下标、精确段边界、选择集和规划划分隔离、标定公式、三臂训练加选点加规划加载、单线程续跑逐位相同、登记对不上时拒绝、任务表每条命令都能被入口原样解析。
 - 故意改坏 14 处，只跑 `tests/test_wms_train.py`：第一轮抓到 9 处（动作下标、目标行、τ、片段和规划两处 10 维拼接顺序、合法窗口计数、λ_s 公式、BE 界、对照臂的 λ_s）。漏掉 5 处：文件动作不除 action_scale（合成 PointMaze 的 action_scale 是 1）、训练窗口不随步号变、选择集少最后一个起点、σ_z 少一行、选点指标换成最大值。各补了一项测试（`test_action_scale_divides_file_actions`、`test_sigma_z_rows_and_value` 和三处断言）以后，这 5 处也都抓到，14 处全抓到。A6 分档重选另改坏 4 处（选最大差、按 2 维模型数参数、不拦 1%、并列取大的），前 3 处直接抓到，第 4 处补了一个并列的断言后抓到。
 - 没做的：真特征、GPU、正式步数的试跑。
 
@@ -171,7 +171,12 @@ A3、A6 的一致性权重都为 0（和 comparison.build_condition 同一规则
 - P3 见 §8.8 第 8 条，只改文档。
 - BE 动作界：Codex 建议保留 ±12σ 作主口径，按分位数收紧只作为单独预登记的敏感性实验（要同时约束 CEM 采样、只用训练集定界）。照这个建议，不改。
 
-新增 4 项回归测试（`test_calibration_provenance_is_checked`、`test_completed_job_is_reverified`、`test_load_for_planning_checks_sources`、`test_wms_sources_exclude_only_planning_files`），WMS 三个测试文件共 52 项通过（并入 WMS-a 的修改后）。按约定，修 Codex 意见不做故意改坏。
+两轮一共新增 5 项回归测试（`test_calibration_provenance_is_checked`、`test_completed_job_is_reverified`、`test_load_for_planning_checks_sources`、`test_wms_sources_exclude_only_planning_files`、`test_source_list_is_closed_under_direct_imports`），WMS 三个测试文件共 53 项通过（并入 WMS-a 的修改后）。按约定，修 Codex 意见不做故意改坏。
+
+**复审 WMS-b-fix1（审到 1ca70dc）**：上一轮三项的主要路径都已修好，没有新的 P1；剩 1 项 P2、1 项 P3，核实属实，已改：
+
+- P2 源码清单漏了 `spectral_backends.py`（`eigh` 失败时的后备求解器，会进标定和预测）。已加进清单，并把规则改成“清单对直接 import 封闭”：清单里每个文件直接 import 的 po_jepa 模块，要么在清单里，要么在 `batches.SOURCES_NOT_ON_PATH` 里写明为什么不在三臂的训练和前向路径上（`test_source_list_is_closed_under_direct_imports` 按 AST 核）。照这条规则一并补了 `coarse_code.py`、`generic_consistency.py`、`rollout_supervision.py`、`runtime/cache.py`、`runtime/learning.py`，清单现在 31 个文件。仿真自己的 `data.consumer_sources()` 也没有 `spectral_backends.py`，那是共享文件，不在本段改，已告诉协调者。
+- P3 截断的 `registration.json` 抛 JSONDecodeError、不走退出码 2。已改：运行目录里的 JSON 记录读不了、不是合法 JSON、顶层不是对象，一律报 `RegistrationMismatch`。
 
 ### 8.11 审核要点（给 Codex）
 

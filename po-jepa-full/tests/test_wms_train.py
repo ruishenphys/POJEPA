@@ -327,6 +327,42 @@ def test_provenance_fake_is_development_only(maze):
     assert set(bt.wms_sources()) <= set(p["source_files_sha256"])
 
 
+def _direct_imports(path: Path) -> set[str]:
+    """一个源码文件直接 import 的 po_jepa 模块文件（相对仓库根；包的 __init__ 不算）。按 AST，含函数里的 import。"""
+    import ast
+    src = ROOT/"src"
+    package = path.relative_to(src).with_suffix("").parts[:-1]
+
+    def module_file(module):
+        base = src/Path(*module.split("."))
+        return base.with_suffix(".py") if base.with_suffix(".py").is_file() else None
+
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = list(package)[:len(package) - (node.level - 1)]
+                base = ".".join([*parts, base]) if base else ".".join(parts)
+            found |= {base, *(f"{base}.{a.name}" for a in node.names)}
+    files = {module_file(m) for m in found if m.startswith("po_jepa")} - {None}
+    return {f.relative_to(ROOT).as_posix() for f in files}
+
+
+def test_source_list_is_closed_under_direct_imports():
+    """Codex WMS-b-fix1 P2（漏了 spectral_backends.py）：登记的源码清单对直接 import 封闭，
+    不在清单里的直接依赖必须在 SOURCES_NOT_ON_PATH 里写明理由。"""
+    listed = set(bt.source_hashes())
+    assert {"src/po_jepa/spectral_backends.py", "src/po_jepa/spectral.py", "src/po_jepa/wms/arms.py"} <= listed
+    assert not listed & set(bt.SOURCES_NOT_ON_PATH)
+    assert all((ROOT/name).is_file() and reason for name, reason in bt.SOURCES_NOT_ON_PATH.items())
+    assert _direct_imports(ROOT/"src/po_jepa/spectral.py") >= {"src/po_jepa/spectral_backends.py"}   # 探针本身看得见这条依赖
+    open_ends = {name: sorted(_direct_imports(ROOT/name) - listed - set(bt.SOURCES_NOT_ON_PATH)) for name in sorted(listed)}
+    assert {k: v for k, v in open_ends.items() if v} == {}
+
+
 def test_wms_sources_exclude_only_planning_files(tmp_path, monkeypatch):
     """训练登记的源码 = wms 目录下全部 *.py，只排除点名的两个规划专用文件；别的新文件默认算进来。"""
     names = [Path(n).name for n in bt.wms_sources()]
@@ -485,7 +521,8 @@ def test_calibration_provenance_is_checked(maze, trained, tmp_path, monkeypatch)
             _train(runs, maze, job, schedule=SCHED)
         assert not tr.job_dir(runs, job).exists()                            # 拒绝时不留登记
     _edit_calibration(runs, **original)
-    monkeypatch.setattr(bt, "source_hashes", lambda: {**original["sources"], "src/po_jepa/model.py": "1"*64})
+    assert "src/po_jepa/spectral_backends.py" in original["sources"]
+    monkeypatch.setattr(bt, "source_hashes", lambda: {**original["sources"], "src/po_jepa/spectral_backends.py": "1"*64})
     with pytest.raises(tr.RegistrationMismatch, match="sources"):
         _train(runs, maze, tr.Job("pointmaze", we.FAKE, "base", 2000, 1705, "tf"), schedule=SCHED)
     monkeypatch.undo()
@@ -525,6 +562,13 @@ def test_completed_job_is_reverified(maze, trained, tmp_path, monkeypatch):
     with pytest.raises(tr.RegistrationMismatch):                             # 完成以后源码变了
         _train(runs, maze, tr.Job("pointmaze", we.FAKE, "base", 2000, 1703, "lf"), schedule=SCHED)
     monkeypatch.undo()
+    reg_bytes = (d/"registration.json").read_bytes()                         # 截断的登记（Codex WMS-b-fix1 P3）
+    for broken in (b"{", b"[1, 2]", b""):
+        (d/"registration.json").write_bytes(broken)
+        with pytest.raises(tr.RegistrationMismatch, match="registration.json"):
+            _train(runs, maze, job, schedule=SCHED)
+    (d/"registration.json").write_bytes(reg_bytes)
+    assert _train(runs, maze, job, schedule=SCHED) == 0
     empty = tr.Job("pointmaze", we.FAKE, "base", 2000, 1705, "tf")           # 只有一个空的完成标记
     tr.job_dir(runs, empty).mkdir(parents=True)
     (tr.job_dir(runs, empty)/"COMPLETE.json").write_text("{}")
@@ -544,9 +588,11 @@ def test_load_for_planning_checks_sources(trained, monkeypatch):
     reg = json.loads((d/"registration.json").read_text())
     _, ident = tr.load_for_planning("jepa_wm", d, "cpu")
     assert len(ident["sources_sha256"]) == 64 and ident["calibration_sha256"] == reg["calibration_sha256"]
-    monkeypatch.setattr(bt, "source_hashes", lambda: {**reg["sources"], "src/po_jepa/wms/arms.py": "1"*64})
-    with pytest.raises(tr.RegistrationMismatch, match="arms.py"):
-        tr.load_for_planning("jepa_wm", d, "cpu")
+    assert "src/po_jepa/spectral_backends.py" in reg["sources"]
+    for name in ("src/po_jepa/wms/arms.py", "src/po_jepa/spectral_backends.py"):
+        monkeypatch.setattr(bt, "source_hashes", lambda name=name: {**reg["sources"], name: "1"*64})
+        with pytest.raises(tr.RegistrationMismatch, match=Path(name).name):
+            tr.load_for_planning("jepa_wm", d, "cpu")
     with pytest.raises(tr.RegistrationMismatch):
         tr.load_for_planning("jepa_wm", d.parent/"seed9999", "cpu")
 
