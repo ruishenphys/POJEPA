@@ -121,7 +121,7 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
 - 定稿：ENC21 合入、M1 结论出来、适配线程的测试通过后，去掉对应的 PENDING，变基，重做 ENC21 合并后的测试。
 - 发散运行的状态文件格式等适配线程确认；显存不够这类不是发散的失败记录怎么记，等预登记线程和适配线程定。
 - 考卷的测试轨迹条数（30 条还是全部 200 条，补注四第 25 条）等 Jerry 定，定了之后考卷阶段的答卷行跟着改。
-- 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。PEXAM6（头 b2fe178）判分入口还读可选的 `<root>/<表>/<场景>/admission_tiers.json`、`<root>/<表>/absolute.json`、`<root>/<表>/diverged.json`，r_col 用 `--r-col` 传。
+- 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。PEXAM6（头 c800215）判分入口：`--r-col`、`--diverged` 直接读塌缩表目录里的两份文件，`--frame-judgement` 读整帧判定，完整版必须给 `--scenes`（绑定场景基本名）；占位行已按这些参数写。PEXAM7（头 4890bcd0）落盘读训练前写的 `expected.json`，清单里的场景在那张表下要先有场景文件夹（含 windows/scene.npz）。
 - 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做。
 - `judge_stage1.py` 的命令行入口带 `--r-col` 没有单独的测试（函数层面测了）。
 - MANIFEST.json、SOURCE_MAP.json 没重算，合入时在原 Python 版本上重算。

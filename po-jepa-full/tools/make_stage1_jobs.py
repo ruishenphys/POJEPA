@@ -613,7 +613,12 @@ def main(argv=None):
             t.add(f"EXAM-ANSWER --job {job(arm, s, seed)} --dataset {scene_name(s, split or None)}", (*needs, *arm.pending, "PEXAM",
                   "PRAND-EXAM"))
     t.segment(f"S1-{a.scale}-XE", "scoring (CPU)")
-    t.add(f"EXAM-SCORE --root {exam_root(a.results, a.scale)} --tier {a.scale} --version {a.version}", (*needs, "PEXAM", "PRAND-EXAM"))
+    # 占位：等 PEXAM 合入后换成 pexam7_inputs.py（落盘）和 pexam6_judge.py（判分）的真实命令。参数照 PEXAM6 c800215 的入口：
+    # --r-col、--diverged 读塌缩表目录里的两份文件，--frame-judgement 读整帧判定，完整版要 --scenes（绑定场景的基本名）
+    collapse = f"{a.results}/stage1-s{a.scale}-collapse-{a.version}"
+    t.add(f"EXAM-SCORE --root {exam_root(a.results, a.scale)} --tier {a.scale} --version {a.version} --r-col {collapse}/r_col.json "
+          f"--diverged {collapse}/diverged.json --frame-judgement {a.results}/stage1-s{a.scale}-judgement-{a.version}/stage1_judgement.json"
+          + (f" --scenes {' '.join(systems)}" if a.version == "full" else ""), (*needs, "PEXAM", "PRAND-EXAM"))
     print("\n".join(t.finish()))
 
 
