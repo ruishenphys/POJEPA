@@ -4,8 +4,8 @@
 For one scene and one tier (prand = train | combo | extrap), over the test windows (first --ntest test trajectories x their
 registered starts):
 1. the true law from the simulator's true start, run on this trajectory's own parameters (physics_exam.window_variant),
-   reproduces the dataset's states bit for bit (all windows) and its frames (first --frames windows) — the exam's reference
-   laws act on the same physics as the data;
+   reproduces the dataset's states (all windows; max abs difference reported, pass <= 1e-9 as pexam3_validate's assert —
+   double well differs by 1 ulp in some windows, the vectorised x**3) and its frames bit for bit (first --frames windows);
 2. spec §12.1 relative consequence D of every direction law (16 x 4 doses) and every qualitative law, per readout
    (Q-main position; second-order scenes also the secant velocity; Q-cf position) and T, and how many of the 16 directions
    reach each tier (spec §12.2) — the "can the tiers be reached" table of each tier's own data (spec §13.2);
@@ -108,7 +108,7 @@ def window(job):
     u = systems.applied_ticks(tid, V, systems.commanded_controls(tid))[s:s+H]
     ucf = counterfactual(tid, s)
     true = sim(vr, full[s], u, pe.TRUE_LAW)
-    same = bool(np.array_equal(true, full[s:s+H+1]))
+    same = float(np.abs(true-full[s:s+H+1]).max())       # 0 = bit for bit; double well can differ by 1 ulp (vectorised x**3)
     frames_same = None
     if check_frames:
         ticks = np.arange(s, s+H+1)
@@ -144,7 +144,8 @@ def main():
         strata.append("combo:"+"+".join(m["combo"]) if "combo" in m else "extrap:"+m["extrap"] if "extrap" in m else "all")
     strata = np.array(strata)
     rep = dict(scene=NAME, dataset=DS, prand=args.prand, ntest=args.ntest, windows=len(wins), laws=names,
-               true_law_bitwise=all(r[1] for r in res), frames_bitwise=all(r[2] for r in res if r[2] is not None),
+               true_law_bitwise=all(r[1] == 0 for r in res), true_law_maxabs=max(r[1] for r in res),
+               true_law_pass=all(r[1] <= 1e-9 for r in res), frames_bitwise=all(r[2] for r in res if r[2] is not None),
                frames_checked=sum(r[2] is not None for r in res), tiers=dict(pt.TIERS), readouts={})
     dir_idx = {(l.direction, l.dose): i for i, l in enumerate(LAWS) if l.direction >= 0} if not CLASSICAL else \
         {(int(n[3:5]), l.dose): i for i, (n, l) in enumerate(zip(names, LAWS)) if n.startswith("dir")}
@@ -180,7 +181,7 @@ def main():
     rep["seconds"] = time.time()-t0
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     (out / f"{NAME}_{args.prand}.json").write_text(json.dumps(rep, indent=1, default=float))
-    print("saved", out / f"{NAME}_{args.prand}.json", "bitwise", rep["true_law_bitwise"], rep["frames_bitwise"], f"{rep['seconds']:.0f}s", flush=True)
+    print("saved", out / f"{NAME}_{args.prand}.json", "true law maxabs", rep["true_law_maxabs"], "frames bitwise", rep["frames_bitwise"], f"{rep['seconds']:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

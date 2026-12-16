@@ -171,3 +171,20 @@ def test_additive_push_uses_trajectory_drive(use, name):
         assert np.abs(b-a).max() > 1e-9, name
         return
     assert np.allclose(b, .97*a, rtol=1e-7, atol=1e-10), name
+
+
+def test_tier_contrast_and_strata():
+    from po_jepa import physics_exam_tiers as pt
+    rng = np.random.default_rng(0)
+    g = np.repeat(np.arange(30), 2)
+    base = dict(floor=np.full(60, 1.), static=np.full(60, 3.))
+    e_id = dict(base, model=1.+.2*2+rng.normal(0, .01, 60))          # e* ≈ 0.2
+    e_ood = dict(base, model=1.+.3*2+rng.normal(0, .01, 60))         # e* ≈ 0.3
+    r = pt.tier_contrast(e_id, e_ood, g, g, reps=200)
+    assert r["estar_id"] == pytest.approx(.2, abs=.01) and r["estar_ood"] == pytest.approx(.3, abs=.01)
+    assert r["ratio"] == pytest.approx(1.5, abs=.1) and r["diff_ci"][0] < r["diff"] < r["diff_ci"][1]
+    with pytest.raises(ValueError):
+        pt.tier_contrast(e_id, e_ood, g, g+1, reps=10)
+    d = np.array([[1., 2.], [3., 4.], [5., 6.]]); m = np.array([10., 10., 20.])
+    out = pt.strata_consequence(d, m, ["a", "b", "a"])
+    assert out["a"]["windows"] == 2 and np.allclose(out["a"]["D"], [6/30, 8/30]) and np.allclose(out["b"]["D"], [.3, .4])
