@@ -1,0 +1,438 @@
+"""PEXAM7：把窗口级的考卷答卷落成 Stage 1 判分工具（PEXAM6，tools/physics_exam_dwad/pexam6_judge.py）的输入。只评测，纯数值，不导入 torch。
+
+依据：考卷规格 unified-plan/physics-exam/2026-12-15_physics-exam-spec.md §12（三档及格线、过档检验、分项主表）；预登记
+unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.1 §8.0、§8.3、§8.5 和 §7“v1.1 补注二”第 1、12 条。
+
+输入（每张表、每个场景）：
+- 场景文件 ScenePack（与模型无关，从验卷答卷、dphys 重放和分档报告导出）：登记窗口；每个参照读数 (读数, 量) 的感知底误差、
+  “不动 / 不看动作”误差、16 方向定律的误差和物理后果 d、运动幅度 m、三档准入、验卷报告的 θ_k；真值；两段动作第一次不同的 tick。
+- 模型答卷 ModelAnswers（每条运行一份）：主读卷器读模型预测特征的输出 pred。窗口误差在这里算，和验卷同一条公式（规格 §4.1、§4.3）：
+  Q-main e_w = ‖R(ẑ(u)) − y(u)‖；Q-cf e_w = ‖(R(ẑ(u′)) − R(ẑ(u))) − (y(u′) − y(u))‖。
+
+输出：
+1. 每条轨迹的误差和、窗口数（reference.npz、<臂>_seed<种子>.npz 的格子）；admitted.json（中档准入的格子）。
+2. absolute：每条运行（含替补种子）、每个维度、三档的过档原料和结论（规格 §12.5）。一格过第 k 档 ⇔ e* − θ_k 的单侧 95% 上界 ≤ 0，
+   θ_k 在每次重采样里和 e* 一起重算；一项的 p = 该档准入格子 p 的最大值；Holm 的族见 absolute_table（补注三第 17–19 条）。
+   重采样 = PEXAM4 验卷的写法（按轨迹整群，default_rng(20261215).integers，2000 次），不是预登记 §2.2 的相对比较子流。
+3. 幅度箱（预登记 §8.3）：细网格 Q-cf 每个量、每个准入时长，按运动幅度 m_w = ‖y_w(u′) − y_w(u)‖ 的八分位分 8 箱的逐轨迹误差和。
+   时长集合 = 每个量都中档准入的 T；箱边界每个量在这些时长的全部登记窗口上定一次；各层沿用 all 的边界。
+   层：all；from_start（两段动作从窗口起点就不同的窗口，只在不全是这种窗口时出）；nat1/nat2/nat3（自然运动幅度
+   ‖y_w(u) − y_s‖ 在每个时长内的三分位，本模块自定的读法，只作描述）。
+4. 分层诊断第 (1) 项：两段动作第一次不同的时刻在各时长上的分布。
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from . import physics_exam_tiers as pt
+from .physics_exam_relative import FINE_CF, FORMAL_SEEDS, MIN_T
+
+SEED = 20261215            # 规格 §12.2
+DRAWS = 2000
+BINS = 8                   # 预登记 §8.3：八分位
+TIER_NAMES = tuple(k for k, _ in pt.TIERS)                     # light, medium, heavy
+MEDIUM = TIER_NAMES.index(pt.MAIN_TIER)
+# 规格 §12.5：维度 → (模型读数, 参照读数（感知底、不动、θ_k、准入用它的）, 最小 T)
+DIMENSION_READOUTS = {
+    "accuracy": (("fine_main", "fine_main", 1),),
+    "causal": ((FINE_CF, FINE_CF, 1),),
+    "temporal": (("stepwise", "fine_main", 2),),
+    "spatial": (("coarse_main", "coarse_main", 1), ("native12_main", "native12_main", 1)),
+}
+# 模型读数 → (答卷里的网格, 读数类型)
+MODEL_READOUTS = {"fine_main": ("fine", "main"), FINE_CF: ("fine", "cf"), "coarse_main": ("coarse", "main"),
+                  "native12_main": ("native12", "main"), "stepwise": ("stepwise", "step")}
+
+
+def cell_name(dim, readout, T, q):
+    return f"{dim}|{readout}|{int(T)}|{q}"
+
+
+# —— 窗口误差（规格 §4.1、§4.3；和 tools/physics_exam_dwad/pexam3_score.Answers 同一条公式）——
+
+def window_errors(pred, truth, kind):
+    """pred：模型读数。kind="main"、"cf"：pred [W, 2, NT, y]（轴 1：0 = u，1 = u′）；kind="step"：pred [W, NT, y]（动作 u）。
+    truth [W, 2, NT, y] → e [W, NT]。"""
+    pred = np.asarray(pred, np.float64); truth = np.asarray(truth, np.float64)
+    if kind == "step":
+        if pred.shape != truth[:, 0].shape:
+            raise ValueError(f"stepwise pred {pred.shape} != truth {truth[:, 0].shape}")
+        return np.linalg.norm(pred-truth[:, 0], axis=-1)
+    if pred.shape != truth.shape:
+        raise ValueError(f"pred {pred.shape} != truth {truth.shape}")
+    if kind == "main":
+        return np.linalg.norm(pred[:, 0]-truth[:, 0], axis=-1)
+    if kind == "cf":
+        return np.linalg.norm((pred[:, 1]-pred[:, 0])-(truth[:, 1]-truth[:, 0]), axis=-1)
+    raise ValueError(kind)
+
+
+# —— 数据 ——
+
+class ScenePack:
+    """一个场景在一张表上与模型无关的窗口级数据。
+    wins [W, 2]（轨迹号，起点 tick）；times [NT]；doses [P]（升序）；
+    ref[(读数, 量)] = dict(floor [W, NT], static [W, NT], dir [J, P, W, NT], d [J, P, W, NT], m [W, NT],
+                          adm [NT, 3] bool（轻、中、重）, theta [NT, 3]（验卷报告的 θ_k，无定义为 nan）)；
+    truth[量] [W, 2, NT, y]；first_diff [W]（u′ 和 u 第一次不同的 tick，相对窗口起点；< 0 = 最长时长内没有不同）；
+    meta：原样抄进输出说明的字符串（答卷和读卷器的 sha256 等）。"""
+
+    def __init__(self, wins, times, doses, ref, truth, first_diff=None, meta=None):
+        self.wins = np.asarray(wins, np.int64)
+        self.times = [int(t) for t in times]
+        self.doses = [float(p) for p in doses]
+        self.ref, self.truth, self.meta = ref, truth, dict(meta or {})
+        self.first_diff = None if first_diff is None else np.asarray(first_diff, np.int64)
+        W, NT = len(self.wins), len(self.times)
+        if self.wins.ndim != 2 or self.wins.shape[1] != 2 or len(np.unique(self.wins, axis=0)) != W or W == 0:
+            raise ValueError("wins 要是 [W, 2] 且没有重复的窗口")
+        if sorted(self.doses) != self.doses or len(set(self.doses)) != len(self.doses) or not self.doses or self.doses[0] <= 0:
+            raise ValueError("doses 要是升序的正数")
+        if sorted(set(self.times)) != self.times:
+            raise ValueError("times 要升序且不重复")
+        for k, r in ref.items():
+            J = np.asarray(r["dir"]).shape[0]
+            want = dict(floor=(W, NT), static=(W, NT), m=(W, NT), dir=(J, len(self.doses), W, NT), d=(J, len(self.doses), W, NT),
+                        adm=(NT, len(TIER_NAMES)), theta=(NT, len(TIER_NAMES)))
+            for n, shp in want.items():
+                a = np.asarray(r[n])
+                if a.shape != shp:
+                    raise ValueError(f"{k}.{n}：形状 {a.shape}，要 {shp}")
+                if n not in ("adm", "theta") and not np.isfinite(a).all():
+                    raise ValueError(f"{k}.{n} 有无效值")
+            r["adm"] = np.asarray(r["adm"], bool)
+        for q, t in truth.items():
+            t = np.asarray(t)
+            if t.ndim != 4 or t.shape[:3] != (W, 2, NT) or not np.isfinite(t).all():
+                raise ValueError(f"truth|{q}：形状 {t.shape}，要 [W, 2, NT, y] 且有限")
+        if self.first_diff is not None and self.first_diff.shape != (W,):
+            raise ValueError("first_diff 要是 [W]")
+        self.ids, self.inv = np.unique(self.wins[:, 0], return_inverse=True)       # 轨迹编号升序
+
+    @property
+    def n(self):
+        return len(self.ids)
+
+    def tsum(self, x):
+        """x [W, ...] → 每条轨迹的窗口和 [n, ...]。"""
+        x = np.asarray(x, np.float64)
+        out = np.zeros((self.n,)+x.shape[1:])
+        np.add.at(out, self.inv, x)
+        return out
+
+    def quantities(self, readout):
+        return sorted(q for (ro, q) in self.ref if ro == readout)
+
+    def cells(self):
+        """[(维度, 模型读数, 参照读数, t 下标, T, 量)]：参照里有的全部格子（规格 §12.5 的分组）。"""
+        out = []
+        for dim, readouts in DIMENSION_READOUTS.items():
+            for mro, rro, tmin in readouts:
+                for q in self.quantities(rro):
+                    out += [(dim, mro, rro, t, T, q) for t, T in enumerate(self.times) if T >= tmin]
+        return out
+
+    def admitted(self, tier=MEDIUM):
+        return [c for c in self.cells() if self.ref[(c[2], c[5])]["adm"][c[3], tier]]
+
+
+class ModelAnswers:
+    """一条运行的答卷，已经对齐到 pack 的窗口顺序并算成窗口误差：e[(模型读数, 量)] [W, NT]。
+    pred {(网格, 量): 读数}：网格 fine / coarse / native12 是 [W, 2, NT, y]（一份同时出 Q-main 和 Q-cf），stepwise 是 [W, NT, y]。"""
+
+    def __init__(self, pack, wins, times, pred, meta=None, real=None):
+        wins = np.asarray(wins, np.int64)
+        if [int(t) for t in times] != pack.times:
+            raise ValueError(f"答卷的 times {list(times)} != 场景文件 {pack.times}")
+        if wins.ndim != 2 or wins.shape != pack.wins.shape:
+            raise ValueError(f"答卷窗口数 {wins.shape} != 场景文件 {pack.wins.shape}")
+        pos = {(int(a), int(b)): i for i, (a, b) in enumerate(wins)}
+        if len(pos) != len(wins) or set(pos) != {(int(a), int(b)) for a, b in pack.wins}:
+            raise ValueError("答卷的窗口集合和场景文件不同（缺、多或重复）")
+        order = np.array([pos[(int(a), int(b))] for a, b in pack.wins])
+        self.meta = dict(meta or {})
+        self.e = {}
+        # 同一个读卷器读“模型输入所在的特征缓存”里真实未来特征的读数 real[(网格, 量)] [W, NT, y]：它的误差应当等于场景文件的感知底
+        # （差别只有特征的舍入）。real_gap[(网格, 量)] = 各时长 mean|e_real − e_floor| / mean e_floor 的最大值；容差由调用方定。
+        self.real_gap = {}
+        for (grid, q), x in (real or {}).items():
+            ro = f"{grid}_main"
+            if (ro, q) not in pack.ref or q not in pack.truth:
+                raise ValueError(f"{grid}|{q}.real：场景文件里没有 {ro}|{q}")
+            x = np.asarray(x, np.float64)[order]
+            if x.shape != pack.truth[q][:, 0].shape or not np.isfinite(x).all():
+                raise ValueError(f"{grid}|{q}.real：形状 {x.shape} 或数值无效")
+            fl = pack.ref[(ro, q)]["floor"]
+            self.real_gap[(grid, q)] = float(np.max(np.abs(np.linalg.norm(x-pack.truth[q][:, 0], axis=-1)-fl).mean(0)/fl.mean(0)))
+        for (grid, q), p in pred.items():
+            p = np.asarray(p, np.float64)[order]
+            if not np.isfinite(p).all():
+                raise ValueError(f"{grid}|{q}.pred 有 NaN 或 inf（发散的运行不交答卷，写进 diverged.json）")
+            if q not in pack.truth:
+                raise ValueError(f"{grid}|{q}.pred：场景文件里没有量 {q} 的真值")
+            for mro, (g, kind) in MODEL_READOUTS.items():
+                if g == grid:
+                    self.e[(mro, q)] = window_errors(p, pack.truth[q], kind)
+
+
+# —— 重采样（和 tools/physics_exam_dwad/pexam3_score.boots、po_jepa.physics_exam.cluster_indices 同一抽样顺序）——
+
+def cluster_counts(n, draws=DRAWS, seed=SEED):
+    """[1 + draws, n]：第 0 行全 1（全测试集），其后每行是一次“有放回抽 n 条轨迹”里各轨迹被抽中的次数。
+    轨迹按编号升序；第 r 次抽样 = default_rng(seed) 的第 r 次 integers(0, n, n)，与 boots 逐次相同。"""
+    rng = np.random.default_rng(seed)
+    rows = [np.ones(n)]+[np.bincount(rng.integers(0, n, n), minlength=n).astype(np.float64) for _ in range(draws)]
+    return np.stack(rows)
+
+
+# —— 规格 §12.2、§12.5：一格的 e*、θ_k、过档 ——
+
+def cell_statistics(w, pack, readout, q, t, err=None):
+    """一格在每次抽样里的量。w [R, n]。→ dict(theta {档: [R]}, reach {档: [R]}, estar [R]（给了模型窗口误差 err [W] 时）)。
+    e* = (ē − ē_f)/(ē_static − ē_f) 不截断；D = Σ d / Σ m；分母 ≤ 0 的抽样为 nan。"""
+    r = pack.ref[(readout, q)]
+    F = w@pack.tsum(r["floor"][:, t]); S = w@pack.tsum(r["static"][:, t]); M = w@pack.tsum(r["m"][:, t])
+    den = np.where(S-F > 0, S-F, np.nan); M = np.where(M > 0, M, np.nan)
+    E = np.tensordot(w, pack.tsum(np.moveaxis(r["dir"][:, :, :, t], 2, 0)), 1)       # [R, J, P]
+    D = np.tensordot(w, pack.tsum(np.moveaxis(r["d"][:, :, :, t], 2, 0)), 1)/M[:, None, None]
+    Es = (E-F[:, None, None])/den[:, None, None]
+    out = dict(theta={}, reach={})
+    for name, rk in pt.TIERS:
+        out["theta"][name], out["reach"][name] = pt.tier_theta(D, Es, rk)
+    if err is not None:
+        out["estar"] = (w@pack.tsum(np.asarray(err, np.float64))-F)/den
+    return out
+
+
+def check_theta(pack, w0=None, rtol=1e-6, atol=1e-9):
+    """导出的场景文件和验卷报告对得上：每个有任一档准入的参照格子，本模块在全测试集上重算的 θ_k 要等于报告里的 θ_k。"""
+    w0 = np.ones((1, pack.n)) if w0 is None else w0
+    for (ro, q), r in pack.ref.items():
+        for t, T in enumerate(pack.times):
+            if not r["adm"][t].any():
+                continue
+            st = cell_statistics(w0, pack, ro, q, t)
+            for k, name in enumerate(TIER_NAMES):
+                if r["adm"][t, k]:
+                    mine, theirs = float(st["theta"][name][0]), float(r["theta"][t, k])
+                    if not (math.isfinite(mine) and math.isfinite(theirs) and math.isclose(mine, theirs, rel_tol=rtol, abs_tol=atol)):
+                        raise ValueError(f"{ro}|{q} T={T} {name}：重算的 θ = {mine}，验卷报告 = {theirs}，场景文件和报告对不上")
+
+
+def run_cells(pack, model, w):
+    """一条运行的过档检验。→ {档: {维度: [dict(cell, estar, theta, diff, upper, p, pass_, valid)]}}（只含该档准入的格子）。
+    某档准入的格子缺模型读数就报错（先补答卷，规格 §12.5、预登记 §2.1）。"""
+    out = {name: {dim: [] for dim in DIMENSION_READOUTS} for name in TIER_NAMES}
+    for dim, mro, rro, t, T, q in pack.cells():
+        adm = pack.ref[(rro, q)]["adm"][t]
+        if not adm.any():
+            continue
+        if (mro, q) not in model.e:
+            raise ValueError(f"答卷缺读数 {mro}|{q}，而 {cell_name(dim, mro, T, q)} 有准入的档")
+        st = cell_statistics(w, pack, rro, q, t, model.e[(mro, q)][:, t])
+        for k, name in enumerate(TIER_NAMES):
+            if adm[k]:
+                c = pt.cell_pass(float(st["estar"][0]), st["estar"][1:], float(st["theta"][name][0]), st["theta"][name][1:])
+                out[name][dim].append(dict(cell=cell_name(dim, mro, T, q), estar=float(st["estar"][0]),
+                                           theta=float(st["theta"][name][0]), **c))
+    return out
+
+
+def absolute_table(runs):
+    """规格 §12.5 的分项主表，逐运行（预登记 §7 补注二第 12 条、补注三第 17–19 条）。runs {(臂, 场景, 种子): run_cells 的结果} →
+    {臂: {场景: {种子: {维度: {档: dict(p, n_cells, all_cells_pass, verdict, holm, family)}}}}}。
+    原料（每条运行、五个维度、三档都有条目，与族无关）：n_cells = 这一项该档准入的格子数（0 = 不能判，p = None）；
+    p = 这些格子单侧 p 的最大值（交并）；all_cells_pass = 每个格子的单侧上界都 ≤ 0。
+    verdict 只给原始种子（1703–1705）：一张主表 =（臂，种子），列是这个臂在这张表跑的全部场景，族 = 这张表在这一档有准入格子的
+    全部（维度，场景）项（“原始版的族”）。这个（臂，种子）在臂跑过的某个场景缺答卷时不出 verdict（族不随答卷缩小）。
+    替补种子（1706、1707）的 verdict 一律是 None：它们按版本、按位组族，Holm 由判分工具（PEXAM6）做。"""
+    arm_scenes = {}
+    for (arm, scene, seed) in runs:
+        arm_scenes.setdefault(arm, set()).add(scene)
+    tables = {}
+    for (arm, scene, seed) in runs:
+        tables.setdefault((arm, seed), []).append((arm, scene, seed))
+    out = {}
+    for (arm, seed), members in tables.items():
+        complete = {m[1] for m in members} == arm_scenes[arm]
+        original = seed in FORMAL_SEEDS
+        why = (None if original and complete else "替补种子：按版本、按位组族，由判分工具做 Holm" if not original
+               else "这个（臂，种子）缺场景 " + "、".join(sorted(arm_scenes[arm]-{m[1] for m in members})) + " 的答卷，不组小族出结论")
+        for name in TIER_NAMES:
+            entries = {(dim, run): [dict(p=c["p"], pass_=c["pass_"], valid=c["valid"]) for c in runs[run][name].get(dim, [])]
+                       for run in members for dim in pt.DIMENSIONS}
+            tests = {k: pt.entry_test(v) for k, v in entries.items()}
+            table = pt.main_table(entries)
+            for (dim, (_, scene, _)), t in tests.items():
+                r = table[(dim, (arm, scene, seed))]
+                e = dict(p=None if t["n_cells"] == 0 else float(t["p"]), n_cells=int(t["n_cells"]),
+                         all_cells_pass=None if t["all_cells_pass"] is None else bool(t["all_cells_pass"]),
+                         verdict=r["verdict"] if why is None else None, holm=r["holm"] if why is None else None,
+                         family="原始版的族：同一（臂，种子）在本表全部场景、这一档有准入格子的（维度，场景）项" if why is None else why)
+                out.setdefault(arm, {}).setdefault(scene, {}).setdefault(str(seed), {}).setdefault(dim, {})[name] = e
+    return out
+
+
+def admission_by_tier(pack):
+    """与模型无关：{档: {维度: [这一档准入的格子名]}}，五个维度都列（机制检验未验卷，恒为空）。判分工具给缺答卷、发散的运行占位用。"""
+    out = {name: {dim: [] for dim in pt.DIMENSIONS} for name in TIER_NAMES}
+    for k, name in enumerate(TIER_NAMES):
+        for dim, mro, rro, t, T, q in pack.admitted(k):
+            out[name][dim].append(cell_name(dim, mro, T, q))
+    return out
+
+
+def dimension_scores(pack, model):
+    """描述：规格 §12.5 的维度分数（中档准入格子的 e* 截到 2 后等权平均，全测试集）。{维度: 分数或 None}。"""
+    w0 = np.ones((1, pack.n)); by = {dim: [] for dim in DIMENSION_READOUTS}
+    for dim, mro, rro, t, T, q in pack.admitted():
+        if (mro, q) in model.e:
+            by[dim].append(float(cell_statistics(w0, pack, rro, q, t, model.e[(mro, q)][:, t])["estar"][0]))
+    out = {}
+    for dim, v in by.items():
+        s = pt.dimension_score(v)
+        out[dim] = s if math.isfinite(s) else None
+    return out
+
+
+# —— 判分工具的格子：逐轨迹的误差和 ——
+
+def reference_cells(pack):
+    """{格子名.floor / .static / .cnt: [n]}：参照里有的全部格子（准入与否都交）。"""
+    out = {}
+    cnt = pack.tsum(np.ones(len(pack.wins)))
+    for dim, mro, rro, t, T, q in pack.cells():
+        r = pack.ref[(rro, q)]; k = cell_name(dim, mro, T, q)
+        out[f"{k}.floor"] = pack.tsum(r["floor"][:, t]); out[f"{k}.static"] = pack.tsum(r["static"][:, t]); out[f"{k}.cnt"] = cnt
+    return out
+
+
+def answer_cells(pack, model):
+    """{格子名.err / .cnt: [n]}：答卷里有的格子。"""
+    out = {}
+    cnt = pack.tsum(np.ones(len(pack.wins)))
+    for dim, mro, rro, t, T, q in pack.cells():
+        if (mro, q) in model.e:
+            k = cell_name(dim, mro, T, q)
+            out[f"{k}.err"] = pack.tsum(model.e[(mro, q)][:, t]); out[f"{k}.cnt"] = cnt
+    return out
+
+
+def admitted_cells(pack):
+    """admitted.json：中档准入的格子名（规格 §12.4，与模型无关）。"""
+    return sorted(cell_name(dim, mro, T, q) for dim, mro, rro, t, T, q in pack.admitted())
+
+
+# —— 预登记 §8.3：幅度箱 ——
+
+def upper_bin(values, edges):
+    """箱号 = 不超过该值的边界个数：恰在边界上的归上一箱。"""
+    return np.searchsorted(np.asarray(edges, np.float64), values, side="right")
+
+
+class TrendPlan:
+    """一个场景的幅度箱方案，只看场景文件，不看任何模型。
+    Ts = 细网格 Q-cf 每个量都中档准入的时长；少于 MIN_T 个时 written = False，不出任何 trend 键。
+    edges[量] [7]：这些时长的全部登记窗口的 m_w 合在一起的八分位边界（numpy.quantile 线性插值）；
+    bins[量] [W, len(Ts)]；strata {层名: {量: [W, len(Ts)] bool}}。"""
+
+    def __init__(self, pack):
+        self.pack = pack
+        self.qs = pack.quantities(FINE_CF)
+        self.Ts = [T for t, T in enumerate(pack.times)
+                   if self.qs and all(pack.ref[(FINE_CF, q)]["adm"][t, MEDIUM] for q in self.qs)]
+        self.tidx = [pack.times.index(T) for T in self.Ts]
+        self.written = len(self.Ts) >= MIN_T
+        self.edges, self.bins, self.strata, self.notes = {}, {}, {}, []
+        if not self.written:
+            self.notes.append(f"细网格 Q-cf 每个量都中档准入的时长只有 {len(self.Ts)} 个（要至少 {MIN_T} 个），不出幅度箱")
+            return
+        W = len(pack.wins)
+        for q in self.qs:
+            m = pack.ref[(FINE_CF, q)]["m"][:, self.tidx]                       # [W, nT]
+            self.edges[q] = np.quantile(m.ravel(), np.arange(1, BINS)/BINS)
+            self.bins[q] = upper_bin(m, self.edges[q])
+        self.strata["all"] = {q: np.ones((W, len(self.Ts)), bool) for q in self.qs}
+        fd = pack.first_diff
+        if fd is None:
+            self.notes.append("场景文件没有 first_diff，不出 from_start 层")
+        elif (fd == 0).all():
+            self.notes.append("全部窗口的两段动作都从起点就不同，from_start 层和 all 相同，不另出")
+        else:
+            self.strata["from_start"] = {q: np.repeat((fd == 0)[:, None], len(self.Ts), 1) for q in self.qs}
+        if all(("fine_main", q) in pack.ref for q in self.qs):
+            nat = {q: np.stack([upper_bin(mm, np.quantile(mm, [1/3, 2/3])) for mm in pack.ref[("fine_main", q)]["m"][:, self.tidx].T], 1)
+                   for q in self.qs}
+            for i in range(3):
+                self.strata[f"nat{i+1}"] = {q: nat[q] == i for q in self.qs}
+        else:
+            self.notes.append("场景文件没有 fine_main 的运动幅度，不出 nat 层")
+
+    def sums(self, x, stratum, q):
+        """x [W, NT]（窗口量）→ {T: [n, BINS]}：层内每条轨迹、每个箱的和。"""
+        out = {}
+        for j, (t, T) in enumerate(zip(self.tidx, self.Ts)):
+            sel = self.strata[stratum][q][:, j]
+            a = np.zeros((self.pack.n, BINS))
+            np.add.at(a, (self.pack.inv[sel], self.bins[q][sel, j]), np.asarray(x, np.float64)[sel, t])
+            out[T] = a
+        return out
+
+    def keys(self):
+        return [(st, q) for st in self.strata for q in self.qs] if self.written else []
+
+    def reference(self):
+        """{trend|层|T|量.floor / .static / .cnt: [n, 8]}（static = “不看动作”的误差和）。"""
+        out = {}
+        for st, q in self.keys():
+            r = self.pack.ref[(FINE_CF, q)]
+            for n, x in (("floor", r["floor"]), ("static", r["static"]), ("cnt", np.ones_like(r["floor"]))):
+                for T, a in self.sums(x, st, q).items():
+                    out[f"trend|{st}|{T}|{q}.{n}"] = a
+        return out
+
+    def answer(self, model):
+        """{trend|层|T|量.err / .cnt: [n, 8]}。"""
+        out = {}
+        for st, q in self.keys():
+            if (FINE_CF, q) not in model.e:
+                raise ValueError(f"答卷缺读数 {FINE_CF}|{q}，出不了幅度箱")
+            e = model.e[(FINE_CF, q)]
+            for n, x in (("err", e), ("cnt", np.ones_like(e))):
+                for T, a in self.sums(x, st, q).items():
+                    out[f"trend|{st}|{T}|{q}.{n}"] = a
+        return out
+
+    def report(self):
+        """写进 trend_bins.json 的说明：时长、边界、各层各箱的窗口数、第一次不同时刻的分布。"""
+        rep = dict(written=self.written, Ts=self.Ts, quantities=self.qs, notes=self.notes, bins=BINS,
+                   tie_rule="值恰在边界上归上一箱；各层沿用 all 的箱边界；nat 层是每个时长内自然运动幅度的三分位",
+                   edges={q: [float(v) for v in e] for q, e in self.edges.items()},
+                   windows={st: {q: {str(T): [int(v) for v in a.sum(0)] for T, a in self.sums(np.ones((len(self.pack.wins), len(self.pack.times))), st, q).items()}
+                                 for q in self.qs} for st in self.strata},
+                   first_difference=first_difference(self.pack))
+        return rep
+
+
+def first_difference_tick(u, u2):
+    """u、u2 [T, ...]：同一窗口的两段逐 tick 执行动作。→ 第一次不同的 tick（从 0 起）；全程相同 → −1。"""
+    u = np.asarray(u); u2 = np.asarray(u2)
+    if u.shape != u2.shape:
+        raise ValueError(f"两段动作形状不同：{u.shape}、{u2.shape}")
+    differ = np.flatnonzero((u.reshape(len(u), -1) != u2.reshape(len(u2), -1)).any(axis=1))
+    return int(differ[0]) if len(differ) else -1
+
+
+def first_difference(pack):
+    """预登记 §8.3 分层诊断第 (1) 项：各时长的登记窗口里，两段动作（u、u′）第一次不同的 tick 的分布。
+    → {T: dict(windows, counts {tick: 窗口数}（tick 从 0 起，0 = 从窗口起点就不同）, never（窗口内没有不同）, from_start_fraction)}。"""
+    if pack.first_diff is None:
+        return None
+    fd = pack.first_diff; out = {}
+    for T in pack.times:
+        inside = (fd >= 0) & (fd < T)
+        counts = {str(k): int(np.sum(fd == k)) for k in range(T)}
+        out[str(T)] = dict(windows=int(len(fd)), counts=counts, never=int(np.sum(~inside)), from_start_fraction=float(np.mean(fd == 0)))
+    return out
