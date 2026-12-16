@@ -34,11 +34,33 @@ SYNTHETIC_ROLE = "synthetic_development_only"
 SYNTHETIC_SPLIT = "development_smoke"
 TRAINING_ROLE = "wms_training"
 PAPER_SHA256 = "d851778ecf4a1f160da9c681a831b3bc9333dae2b60eaeefa6090c0af44aaff1"
+# 训练登记、标定复用、规划加载都按这份源码清单核（training.registration_for / check_calibration / load_for_planning）。
+# 规则（Codex WMS-b-fix1 P2 之后）：清单对“直接 import”封闭——清单里每个文件直接 import 的 po_jepa 模块，要么也在清单里，
+# 要么在 SOURCES_NOT_ON_PATH 里写明为什么不在 WMS 三臂的训练和前向路径上（tests/test_wms_train.py 按 AST 核）。
 V7_SOURCES = tuple(f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geometry", "losses", "model", "spectral",
-                                                    "update_cache")) + ("src/po_jepa/runtime/training.py",)
+                                                    "spectral_backends", "update_cache", "coarse_code", "generic_consistency",
+                                                    "rollout_supervision")) + ("src/po_jepa/runtime/training.py",)
 SHARED_SOURCES = ("src/po_jepa/ac_baseline.py", "src/po_jepa/runtime/ac_training.py", "src/po_jepa/wm_baselines.py",
                   "src/po_jepa/third_party/jepa_wms.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/baselines.py",
-                  "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/checks.py", "src/po_jepa/painter_only.py")
+                  "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/checks.py", "src/po_jepa/painter_only.py",
+                  "src/po_jepa/runtime/cache.py", "src/po_jepa/runtime/learning.py")
+SOURCES_NOT_ON_PATH = {
+    "src/po_jepa/droid/poses.py": "本体状态（prop）输入的换算；WMS 三臂都是 no-prop",
+    "src/po_jepa/droid/features.py": "编码侧的存储格式；每条特征的记录自带 wms 源码 SHA 和编码器身份（encode.expected_record）",
+    "src/po_jepa/tubelet_probe.py": "编码侧（两帧编码的探针）；同上，由特征记录和 manifest 管",
+    "src/po_jepa/vjepa.py": "编码器加载；特征已经冻结在清单里，训练只读它的 UPSTREAM_COMMIT 常量（写进来源）",
+    "src/po_jepa/datasets.py": "仿真数据集登记；WMS 不读仿真数据，它给协议的数由 protocol_sha256 管",
+    "src/po_jepa/metrics.py": "仿真评测指标（TCD/SCD）；WMS 的训练、验证、选点不用",
+    "src/po_jepa/koopman.py": "别的对照条件（Koopman），不是 WMS 的三臂",
+    "src/po_jepa/runtime/addon/conditions.py": "补跑条件的构造，不是 WMS 的三臂",
+    "src/po_jepa/runtime/painter_only.py": "只有画图部分的训练臂，不是 WMS 的三臂",
+    "src/po_jepa/runtime/data.py": "仿真缓存的读取和窗口；WMS 用 wms/batches.py、wms/windows.py",
+    "src/po_jepa/runtime/environment.py": "依赖版本准入，不参与计算",
+    "src/po_jepa/runtime/monitors.py": "仿真训练循环里只记录、不改训练的监测；WMS 训练循环不调用",
+    "src/po_jepa/runtime/resume.py": "仿真的显式续训；WMS 续跑在 wms/training.py",
+    "src/po_jepa/simulation.py": "仿真数据生成（runtime/cache.py 生成缓存时用）；WMS 不生成仿真数据",
+    "src/po_jepa/systems.py": "仿真场景登记；同上",
+}
 SPLITS = ("train", "selection")      # 训练只读这两个划分；planning（上游 val）不读
 OPEN_ARRAYS = 256                    # 同时开着的特征文件（mmap 各占一个文件描述符；Push-T 训练集有 1.8 万个文件）
 

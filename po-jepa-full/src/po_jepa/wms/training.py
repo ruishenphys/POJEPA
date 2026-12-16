@@ -126,7 +126,15 @@ def _json(path: Path, value: dict) -> None:
 
 
 def _read(path: Path) -> dict:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    """读运行目录里的一份 JSON 记录。读不了、不是合法 JSON、顶层不是对象都报 RegistrationMismatch（命令行退出码 2；
+    Codex WMS-b-fix1 P3：截断的 registration.json 以前是 JSONDecodeError，不走约定的退出码）。"""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RegistrationMismatch(f"{path} 读不出来：{error}") from error
+    if type(value) is not dict:
+        raise RegistrationMismatch(f"{path} 的顶层不是 JSON 对象")
+    return value
 
 
 # ---------------------------------------------------------------- 数据
@@ -481,12 +489,9 @@ def verify_complete(run_dir: Path) -> tuple[dict, dict, str, Path]:
     missing = [n for n in names if not (run_dir/n).is_file()]
     if missing:
         raise RegistrationMismatch(f"{run_dir} 缺 {', '.join(missing)}" + ("（还没训练完）" if "COMPLETE.json" in missing else ""))
-    try:
-        complete, registration, selection = (_read(run_dir/n) for n in names)
-    except ValueError as error:
-        raise RegistrationMismatch(f"{run_dir} 的记录读不出来：{error}") from error
+    complete, registration, selection = (_read(run_dir/n) for n in names)
     reg_sha = cache.file_sha(run_dir/"registration.json")
-    if (type(complete) is not dict or complete.get("registration_sha256") != reg_sha
+    if (complete.get("registration_sha256") != reg_sha
             or complete.get("selection_sha256") != cache.file_sha(run_dir/"selection.json")):
         raise RegistrationMismatch(f"{run_dir}：COMPLETE.json 和登记、选点文件的 SHA 对不上")
     if selection.get("schema") != SELECTION_SCHEMA or selection.get("registration_sha256") != reg_sha:
