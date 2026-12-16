@@ -16,7 +16,7 @@ usage (one scene at a time; outputs under $PEXAM_WORK/<scene>/dinov2s):
   python -I pexam3_validate.py --scene ... fitsecond --grid fine|coarse --extra 100 --apps blue,checker --napp 50
   python -I pexam3_validate.py --scene ... answers [--app base|blue|checker] [--ntest 60] [--reduced]
 """
-import argparse, json, os, sys, time
+import argparse, hashlib, json, os, sys, time
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
@@ -36,11 +36,13 @@ for name in ("fitlinear", "fitsecond"):
     p.add_argument("--wd", type=float, default=None, help="MLP: run the 5-fold CV of one weight decay only (parallel jobs)")
     p.add_argument("--final", action="store_true", help="MLP: pick the weight decay from the saved CV results and fit on the library")
 p = sub.add_parser("v8"); p.add_argument("--grid", choices=("fine", "coarse"), required=True); p.add_argument("--probe", required=True)
-p.add_argument("--ntest", type=int, default=60); p.add_argument("--covn", type=int, default=50)
+p.add_argument("--ntest", type=int, default=60)
+p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=100)
+p.add_argument("--apps", default="blue,checker"); p.add_argument("--napp", type=int, default=50)
 p = sub.add_parser("fitnz"); p.add_argument("--grid", choices=("fine", "coarse"), required=True)
 p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=100)
 p.add_argument("--apps", default="blue,checker"); p.add_argument("--napp", type=int, default=50)
-p.add_argument("--force", action="store_true", help="fit even if V8 passed (smoke tests)")
+p.add_argument("--force", action="store_true", help="fit even if V8 passed (smoke tests)"); p.add_argument("--ntest", type=int, default=60)
 p = sub.add_parser("floors"); p.add_argument("--probes", required=True); p.add_argument("--ntest", type=int, default=60)
 for name in ("answers", "readsecond"):
     p = sub.add_parser(name); p.add_argument("--app", default="base"); p.add_argument("--ntest", type=int, default=60)
@@ -285,24 +287,30 @@ def cmd_fitlinear():
 V8_FRACTIONS = (.3, .6, 1.)       # noise size = fraction x the same window's static-shortcut LN-L1 (per T)
 V8_PRIMARY = .6
 V8_LIMIT = .10                    # floor rise < 10 % of the cell's range (e_static - e_floor)
-V8_COVN = 50                      # token covariance from the first 50 validation trajectories (default look)
 
 
-def token_factor(g, covn=V8_COVN):
-    """L with C = L L^T, C the covariance of the grid's LN tokens over the first V8_COVN validation trajectories, normalised to
-    tr C = E (mean per-component variance 1). Cached."""
-    f = ROOT / "probes" / f"tokcov_{g}_{covn}.npz"
+def token_factor(g, ids=None):
+    """L with C = L L^T, C the covariance of the grid's LN tokens over the fitting library (spec §11.9: "拟合库 token 特征协方差";
+    Codex PEXAM3-fix1 #5: the whole library — validation, extra training ids and appearance copies — not a subset), normalised to
+    tr C = E (mean per-component variance 1). Cached per library."""
+    ids = library(200, 100, "blue,checker", 50) if ids is None else ids
+    tag = f"{len(ids)}_{hashlib.sha256(repr(ids).encode()).hexdigest()[:12]}"
+    f = ROOT / "probes" / f"tokcov_{g}_{tag}.npz"
     if f.exists():
         return np.load(f)["L"]
     acc = None; m = None; cnt = 0
-    for t in LIB_IDS[:covn]:
-        x = grid_tokens(np.load(feat_dir("lib", "base") / f"{t:04d}.npy"), g).reshape(-1, 384).double()
+    for sp, a, t in ids:
+        x = grid_tokens(np.load(feat_dir(sp, a) / f"{t:04d}.npy"), g).reshape(-1, 384).double()
         acc = x.T@x if acc is None else acc+x.T@x; m = x.sum(0) if m is None else m+x.sum(0); cnt += len(x)
     m = m/cnt; C = (acc/cnt-torch.outer(m, m)).numpy(); C *= C.shape[0]/np.trace(C)
     ev, U = np.linalg.eigh(C)
     L = (U*np.sqrt(np.clip(ev, 0., None))).astype(np.float32)
-    np.savez(f, L=L, eigvals=ev)
+    np.savez(f, L=L, eigvals=ev, ids=np.array([f"{sp}/{a}/{t}" for sp, a, t in ids]))
     return L
+
+
+def file_sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def ln_mae(a, b):
@@ -324,16 +332,18 @@ def cmd_v8():
         tk = [s+T for T in TIMES]
         fut.append(grid_tokens(z[tk], g)); sta.append(grid_tokens(np.repeat(z[s:s+1], NT, 0), g)); tru.append(y[tk])
     fut = torch.stack(fut); sta = torch.stack(sta); tru = np.stack(tru)          # [W, NT, gg, gg, E]
-    L = torch.from_numpy(token_factor(g, args.covn))
+    L = torch.from_numpy(token_factor(g, library(args.nlib, args.extra, args.apps, args.napp)))
 
     def read(tok):                       # grid LN tokens [W, gg, gg, E] -> reading (reader re-applies LN, as on real tokens)
         x = ln(tok).reshape(tok.shape[0], -1).double()
         return ((x-R.mx)@R.w).numpy()+R.my
     err = lambda r, i: float(np.linalg.norm(r-tru[:, i], axis=-1).mean())
+    wmae = lambda a, b: (ln(a)-ln(b)).abs().reshape(a.shape[0], -1).mean(1)        # LN-L1 per window [W]
     floor = [err(read(fut[:, i]), i) for i in range(NT)]; static = [err(read(sta[:, i]), i) for i in range(NT)]
-    smae = [ln_mae(fut[:, i], sta[:, i]) for i in range(NT)]
-    rep = dict(probe=name, grid=g, windows=W, covn=args.covn, fractions=list(V8_FRACTIONS), primary=V8_PRIMARY, limit=V8_LIMIT, floor=floor,
-               static=static, static_ln_mae=smae, noise={})
+    smae = [wmae(fut[:, i], sta[:, i]) for i in range(NT)]
+    rep = dict(probe=name, probe_sha256=file_sha(ROOT / "probes" / f"{name}.npz"), grid=g, windows=[list(map(int, w)) for w in wins],
+               fractions=list(V8_FRACTIONS), primary=V8_PRIMARY, limit=V8_LIMIT, floor=floor, static=static,
+               static_ln_mae_mean=[float(x.mean()) for x in smae], noise={})
     for kind in ("iso", "pca"):
         for fr in V8_FRACTIONS:
             rows = []
@@ -342,24 +352,34 @@ def cmd_v8():
                 noise = torch.randn(fut[:, i].shape, generator=gen)
                 if kind == "pca":
                     noise = noise@L.T
-                target = fr*smae[i]; sigma = target/.798; ok = False
+                # spec §11.9: size = the SAME window's static LN-L1 x fraction (Codex PEXAM3-fix1 #2): sigma per window, each window
+                # calibrated to within 1 % in at most 50 iterations; a zero or non-finite target cannot be calibrated (#6)
+                target = fr*smae[i]
+                valid = torch.isfinite(target) & (target > 0)
+                sigma = torch.where(valid, target/.798, torch.zeros_like(target)); done = torch.zeros_like(valid)
+                bshape = (-1,)+(1,)*(fut[:, i].dim()-1)
                 for it in range(50):
-                    got = ln_mae(fut[:, i]+sigma*noise, fut[:, i])
-                    if abs(got/target-1) < .01:
-                        ok = True; break
-                    sigma *= target/max(got, 1e-12)
-                e = err(read(fut[:, i]+sigma*noise), i)
+                    got = wmae(fut[:, i]+sigma.view(bshape)*noise, fut[:, i])
+                    done = valid & ((got/torch.where(valid, target, torch.ones_like(target))-1).abs() < .01)
+                    if bool(done[valid].all()):
+                        break
+                    sigma = torch.where(valid & ~done, sigma*target/got.clamp_min(1e-12), sigma)
+                ok = bool(valid.all() and done.all())
+                e = err(read(fut[:, i]+sigma.view(bshape)*noise), i)
                 rng_ = static[i]-floor[i]
-                rows.append(dict(sigma=sigma, ln_mae=got, calibrated=ok, iterations=it+1, err=e,
-                                 rise=(e-floor[i])/rng_ if rng_ > 0 else float("nan")))
+                rows.append(dict(sigma_mean=float(sigma.mean()), sigma2_mean=float((sigma**2).mean()), windows_calibrated=int(done.sum()),
+                                 windows_invalid_target=int((~valid).sum()), calibrated=ok, iterations=it+1,
+                                 ln_mae_ratio_max_dev=float(((got/target)-1).abs()[valid].max()) if bool(valid.any()) else float("nan"),
+                                 err=e, rise=(e-floor[i])/rng_ if rng_ > 0 else float("nan")))
             rep["noise"][f"{kind}_{fr}"] = rows
             print("V8", name, kind, fr, [round(r["rise"], 4) for r in rows], flush=True)
     rep["pass_by_T"] = {T: bool(all(rep["noise"][f"{k}_{V8_PRIMARY}"][i]["calibrated"] and rep["noise"][f"{k}_{V8_PRIMARY}"][i]["rise"] < V8_LIMIT
                                     for k in ("iso", "pca"))) for i, T in enumerate(TIMES)}
     rep["fail_kinds"] = [k for k in ("iso", "pca") if not all(r["calibrated"] and r["rise"] < V8_LIMIT for r in rep["noise"][f"{k}_{V8_PRIMARY}"])]
-    rep["sigma2_primary"] = {k: float(np.mean([r["sigma"]**2 for r in rep["noise"][f"{k}_{V8_PRIMARY}"]])) for k in ("iso", "pca")}
+    rep["sigma2_primary"] = {k: float(np.mean([r["sigma2_mean"] for r in rep["noise"][f"{k}_{V8_PRIMARY}"]])) for k in ("iso", "pca")}
+    rep["library"] = [args.nlib, args.extra, args.apps, args.napp]
     (ROOT / "report").mkdir(exist_ok=True)
-    (ROOT / "report" / f"v8_{name}.json").write_text(json.dumps(rep, indent=1, default=float))
+    (ROOT / "report" / f"v8_{name}_n{args.ntest}.json").write_text(json.dumps(rep, indent=1, default=float))
     print("V8", name, rep["pass_by_T"], "fail kinds", rep["fail_kinds"], flush=True)
 
 
@@ -368,7 +388,7 @@ def cmd_fitnz():
     select_lambda_ext) with the failing kinds at the V8 0.6 size (sigma^2 averaged over T); same library, kernel and folds.
     Writes linear_<grid>_<tag>nz; V8 is then re-run on it and decides."""
     g = args.grid; base = probe_name("linear", g, args.nlib, args.extra, args.apps)
-    v8 = json.loads((ROOT / "report" / f"v8_{base}.json").read_text())
+    v8 = json.loads((ROOT / "report" / f"v8_{base}_n{args.ntest}.json").read_text())
     if not v8["fail_kinds"] and not args.force:
         print("fitnz: V8 passed, no nz reader needed", flush=True); return
     kinds = v8["fail_kinds"] or ["iso", "pca"]
@@ -379,18 +399,21 @@ def cmd_fitnz():
     if "iso" in kinds:
         noise.append((k, v8["sigma2_primary"]["iso"]))
     if "pca" in kinds:                      # X C X^T with C = L L^T acting on every token's E-vector
-        L = token_factor(g, v8["covn"]).astype(np.float64); kc = np.zeros_like(k)
+        L = token_factor(g, ids).astype(np.float64); kc = np.zeros_like(k)
         for c0, c1 in lib.blocks():
             xc = lib.rows(c0, c1)-mean[c0:c1]
             xl = (xc.reshape(lib.n, -1, 384)@L).reshape(lib.n, -1); kc += xl@xl.T
         noise.append((kc, v8["sigma2_primary"]["pca"]))
     t0 = time.time()
     choice = select_lambda_ext(k, y, grp, noise)
-    res, mean_y = solve(k, y, [LAMBDA_EXPONENTS[choice["best"]]]); a, r2 = res[0]
+    E = LAMBDA_EXPONENTS
+    res, mean_y = solve(k, y, [E[choice["best"]], E[choice["lo"]], E[choice["hi"]]]); a, r2 = res[0]
     del k, noise
-    write_probes(lib, mean, [a], [f"{base}nz"], mean_y)
+    # Codex PEXAM3-fix1 #4: the nz reader's own CV-indistinguishable range ends (descriptive, compared against the nz reader)
+    write_probes(lib, mean, [x for x, _ in res], [f"{base}nz", f"{base}nz_lamlo", f"{base}nz_lamhi"], mean_y)
     log_fit(f"{base}nz", dict(noise_kinds=kinds, sigma2={k_: v8["sigma2_primary"][k_] for k_ in kinds}, lambda_exponent=choice["lambda_exponent"],
-                              lambda_at_grid_edge=choice["at_grid_edge"], cv_r2_noisy=choice["cv_r2"][choice["best"]], fit_r2=r2))
+                              lambda_at_grid_edge=choice["at_grid_edge"], lambda_range=[choice["lambda_lo"], choice["lambda_hi"]],
+                              cv_r2_noisy=choice["cv_r2"][choice["best"]], fit_r2=r2, from_v8_sha256=file_sha(ROOT / "report" / f"v8_{base}_n{args.ntest}.json")))
     print("fitnz", base, kinds, choice["lambda_exponent"], f"{time.time()-t0:.0f}s", flush=True)
 
 
@@ -523,7 +546,7 @@ def readers(tag):
     out = {}
     for g in ("fine", "coarse"):
         out[f"linear_{g}"] = Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g)
-        for suf in ("nz", "_lamlo", "_lamhi"):          # spec §11.9: nz reader (if V8 needed it), lambda-range ends (descriptive)
+        for suf in ("nz", "_lamlo", "_lamhi", "nz_lamlo", "nz_lamhi"):          # spec §11.9: nz reader (if V8 needed it), lambda-range ends (descriptive)
             f = ROOT / "probes" / f"linear_{g}_{tag}{suf}.npz"
             if f.exists():
                 out[f"linear_{g}{suf.replace('_', '')}"] = Linear(f, g)

@@ -11,7 +11,7 @@ Per (scene, grid, readout, T) — grid in {fine, coarse}, readout in {main (Q-ma
   (|de*| > 2 SE, spec §11.3); the second reader must itself have power (spec §11.7).
 usage: python -I pexam3_score.py --scene dw|ad|wave [--work DIR] [--tag 300app] [--ntest 60] [--napp 50]
 """
-import argparse, json, math, os, sys
+import argparse, hashlib, json, math, os, sys
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
@@ -229,15 +229,25 @@ def main():
         # spec §11.9: V8 on the formal linear reader; if it fails, the nz reader (lambda chosen on noisy validation features) is the
         # main reader and its own V8 run decides; V8 gates each (grid, T) cell of this grid (missing V8 = not admitted)
         base = f"linear_{grid}_{args.tag}"
-        v8b = ROOT / "report" / f"v8_{base}.json"
-        v8base = json.loads(v8b.read_text()) if v8b.exists() else None
+
+        def load_v8(probe):
+            """the V8 report of this probe on exactly these answer windows and these weights (Codex PEXAM3-fix1 #3); else None."""
+            f = ROOT / "report" / f"v8_{probe}_n{args.ntest}.json"
+            pf = ROOT / "probes" / f"{probe}.npz"
+            if not (f.exists() and pf.exists()):
+                return None
+            r = json.loads(f.read_text())
+            same_w = [list(map(int, w)) for w in d["wins"]] == r.get("windows")
+            same_p = r.get("probe") == probe and r.get("grid") == grid and r.get("probe_sha256") == hashlib.sha256(pf.read_bytes()).hexdigest()
+            return r if (same_w and same_p) else None
+        v8base = load_v8(base)
         use_nz = bool(v8base and v8base["fail_kinds"] and f"law_linear_{grid}nz" in d)
         main_reader = f"linear_{grid}nz" if use_nz else f"linear_{grid}"
-        v8f = ROOT / "report" / f"v8_{base}{'nz' if use_nz else ''}.json"
-        v8 = json.loads(v8f.read_text()) if v8f.exists() else None
+        v8 = load_v8(f"{base}nz") if use_nz else v8base
         v8_ok = {T: bool(v8 and v8["pass_by_T"].get(str(T), v8["pass_by_T"].get(T, False))) for T in TIMES}
         rep["V8"][grid] = dict(main_reader=main_reader, base_fail_kinds=None if v8base is None else v8base["fail_kinds"],
-                               pass_by_T=v8_ok, report=None if v8 is None else v8f.name)
+                               pass_by_T=v8_ok, matched_report=v8 is not None,
+                               rise_primary=None if v8 is None else {k: [r_["rise"] for r_ in v8["noise"][f"{k}_0.6"]] for k in ("iso", "pca")})
         for readout in ("main", "cf"):
             A1 = Answers(d, main_reader, readout); A2 = Answers(d, f"{SECOND}_{grid}", readout)
             c1 = analyse(A1); c2 = analyse(A2)
@@ -252,9 +262,9 @@ def main():
             key = f"{grid}_{readout}"
             # spec §11.9 ②: the two ends of the CV-indistinguishable lambda range read the same answers (descriptive only)
             lam = {}
-            for end in ("lamlo", "lamhi"):
-                if f"law_linear_{grid}{end}" in d:
-                    ce = analyse(Answers(d, f"linear_{grid}{end}", readout))
+            for end in ("lamlo", "lamhi"):                      # the main reader's own range (nz ends when nz is main)
+                if f"law_{main_reader}{end}" in d:
+                    ce = analyse(Answers(d, f"{main_reader}{end}", readout))
                     lam[end] = {T: dict(theta_used=ce[T]["theta_used"], power=ce[T]["power"],
                                         verdicts_same=all(ce[T][k_] == c1[T][k_] for k_ in ("V1_power", "V1_theta_resolved", "V2_pass", "V3_shortcuts_fail")))
                                 for T in TIMES}
