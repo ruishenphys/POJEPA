@@ -6,7 +6,8 @@ Inputs (same flags as pexam3_score.py / pexam4_tiers.py, which this script impor
   predates PEXAM7), report/report4_<tag>.json (pexam4_tiers.py: main reader per grid, theta_k and admission per tier).
 Output (--out): wins, times, doses, first_diff, "truth|y", and for fine_main, fine_cf, coarse_main: ".floor", ".static" [W, NT],
 ".dir" [J, P, W, NT] (direction-law window errors under the grid's main reader), ".d" [J, P, W, NT], ".m" [W, NT] (spec §12.1),
-".adm" [NT, 3] and ".theta" [NT, 3] (light, medium, heavy; from report4), answers_sha256, "reader_sha256|<grid>|y".
+".adm" [NT, 3], ".theta" [NT, 3] and ".theta_ci" [NT, 3, 2] (light, medium, heavy; from report4), reps, answers_sha256,
+"reader_sha256|<grid>|y". report4 must carry the sha256 of exactly these answers and dphys files.
 Window errors are pexam3_score.Answers' (the code that validated the exam); coarse Q-cf is descriptive (spec §12.5) and not exported.
 usage: python -I pexam7_export_dwad.py --scene dw|ad|wave [--work DIR] [--tag 300app] [--ntest 60] [--prand train|combo|extrap] --out FILE
 """
@@ -48,6 +49,9 @@ def main():
     d = np.load(fa); q = np.load(P.ROOT / "answers" / f"{tag}.dphys.npz")
     rep = json.loads((P.ROOT / "report" / f"report4_{args.tag}.json").read_text())
     assert rep["answers"] == tag, "report4 is not of these answers"
+    fq = P.ROOT / "answers" / f"{tag}.dphys.npz"
+    assert rep.get("answers_sha256") == sha(fa) and rep.get("dphys_sha256") == sha(fq), \
+        "report4 was not computed from these answers / dphys files (rerun pexam4_tiers.py)"
     assert [str(x) for x in q["laws"]] == [str(x) for x in d["laws"]] and np.array_equal(q["wins"], d["wins"]), "dphys file is not of these answers"
     assert not bool(q["reduced"]), "Q-cf needs the full (u and u') dphys replay"
     assert "first_diff" in q.files, "dphys file has no first_diff: rerun pexam3_validate.py dphys (PEXAM7)"
@@ -55,7 +59,8 @@ def main():
     assert np.allclose(q["law_y"][:, :, ti], d["truth"], rtol=0, atol=1e-9), "dphys true law != answers truth (u or u')"
     law_y = q["law_y"]; truth = law_y[:, :, ti]
     cons = {"main": pt.consequences(law_y[:, 0], truth[:, 0], q["start_y"], "main"), "cf": pt.consequences(law_y, truth, None, "cf")}
-    out = dict(wins=d["wins"], times=np.array(TIMES), first_diff=q["first_diff"], **{"truth|y": d["truth"]}, answers_sha256=sha(fa))
+    out = dict(wins=d["wins"], times=np.array(TIMES), first_diff=q["first_diff"], **{"truth|y": d["truth"]}, answers_sha256=sha(fa),
+               reps=int(rep["reps"]))
     doses_seen = None
     for grid, readout in (("fine", "main"), ("fine", "cf"), ("coarse", "main")):
         key = f"{grid}_{readout}"
@@ -71,6 +76,8 @@ def main():
         out[f"{key}|y.d"] = np.array([[dd[:, li[n]] for n in row] for row in names])
         out[f"{key}|y.adm"] = np.array([[bool(cells[str(T)]["admitted"].get(k, False)) for k in TIER_NAMES] for T in TIMES])
         out[f"{key}|y.theta"] = np.array([[theta_of(cells[str(T)], k) for k in TIER_NAMES] for T in TIMES], np.float64)
+        out[f"{key}|y.theta_ci"] = np.array([[(cells[str(T)].get("tiers", {}).get(k, {}).get("ci") or [np.nan, np.nan]) for k in TIER_NAMES]
+                                              for T in TIMES], np.float64)
         probe = getattr(P, "LIB_ROOT", P.ROOT) / "probes" / f"linear_{grid}_{args.tag}{'nz' if mr.endswith('nz') else ''}.npz"
         assert probe.exists() or NO_READER, f"reader weights {probe} not found"
         out[f"reader_sha256|{grid}|y"] = sha(probe) if probe.exists() else "no-reader-file"

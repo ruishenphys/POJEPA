@@ -1,4 +1,4 @@
-"""Deliberate-break check for PEXAM7 (20 mutations of src/po_jepa/physics_exam_inputs.py): each must make tests/test_pexam7_inputs.py fail."""
+"""Deliberate-break check for PEXAM7 (28 mutations of src/po_jepa/physics_exam_inputs.py): each must make tests/test_pexam7_inputs.py fail."""
 import subprocess, sys
 from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
@@ -25,8 +25,16 @@ M = [
     ("            self.strata[\"from_start\"] = {q: np.repeat((fd == 0)[:, None], len(self.Ts), 1) for q in self.qs}", "            self.strata[\"from_start\"] = {q: np.repeat((fd >= 0)[:, None], len(self.Ts), 1) for q in self.qs}"),
     ("        inside = (fd >= 0) & (fd < T)", "        inside = (fd >= 0) & (fd <= T)"),
     ("        complete = {m[1] for m in members} == arm_scenes[arm]", "        complete = True"),
-    ("            self.real_gap[(grid, q)] = float(np.max(np.abs(np.linalg.norm(x-pack.truth[q][:, 0], axis=-1)-fl).mean(0)/fl.mean(0)))",
-     "            self.real_gap[(grid, q)] = float(np.mean(np.abs(np.linalg.norm(x-pack.truth[q][:, 0], axis=-1)-fl).mean(0)/fl.mean(0)))"),
+    ("self.real_gap[(grid, q)] = float(np.max(np.where(den > 0,", "self.real_gap[(grid, q)] = float(np.mean(np.where(den > 0,"),
+    ("np.where(num == 0, 0., np.inf))))", "np.where(num == 0, 0., 0.))))"),
+    ("            if adm.dtype != bool and not (np.isfinite(adm.astype(np.float64)).all() and np.isin(adm, (0, 1)).all()):", "            if False:"),
+    ("                if len(w) > 1 and \"theta_ci\" in r:", "                if False:"),
+    ("        if scene not in arm_scenes.get(arm, ()):", "        if False:"),
+    ("                self.nat_edges[q] = np.quantile(mm.ravel(), [1/3, 2/3])\n                nat[q] = upper_bin(mm, self.nat_edges[q])",
+     "                self.nat_edges[q] = np.quantile(mm.ravel(), [1/3, 2/3])\n                nat[q] = np.stack([upper_bin(c, np.quantile(c, [1/3, 2/3])) for c in mm.T], 1)"),
+    ("trajectories=[int(v) for v in (cnt[T] > 0).sum(0)])", "trajectories=[int(v) for v in cnt[T].sum(0)])"),
+    ("                    sup = ((c >= MIN_WINDOWS) & ((s-f)/s >= MIN_RANGE)).all(axis=0)", "                    sup = ((c >= MIN_WINDOWS) & ((s-f)/s >= MIN_RANGE)).any(axis=0)"),
+    ("                    stable = [int(i) for i in np.flatnonzero(sup & ok)]", "                    stable = [int(i) for i in np.flatnonzero(sup)]"),
 ]
 def check():
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(REPO/"tests/test_pexam7_inputs.py")], cwd=REPO, capture_output=True)

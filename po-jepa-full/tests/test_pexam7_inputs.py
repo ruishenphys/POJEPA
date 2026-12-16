@@ -242,13 +242,21 @@ def run(acc, cau, tier_same=True):
     return {k: dict(accuracy=cells(*acc), causal=cells(*cau), temporal=[], spatial=[]) for k in X.TIER_NAMES}
 
 
+def exp(runs):
+    """任务清单：每个臂在这张表要跑的场景（这里取各种子出现过的场景的并集）。"""
+    out = {}
+    for arm, scene, _ in runs:
+        out.setdefault(arm, set()).add(scene)
+    return out
+
+
 FAM = "原始版的族：同一（臂，种子）在本表全部场景、这一档有准入格子的（维度，场景）项"
 
 
 def test_absolute_table_family_and_ingredients():
     runs = {("A1", DWS, 1703): run([.001, .012], [.02]), ("A1", PES, 1703): run([.001], [.04]),
             ("A1", DWS, 1704): run([.03], [.04]), ("A1", PES, 1704): run([.001], [.001])}
-    a = X.absolute_table(runs)
+    a = X.absolute_table(runs, exp(runs))
     e = a["A1"][DWS]["1703"]
     assert e["accuracy"]["medium"] == dict(p=.012, n_cells=2, all_cells_pass=True, verdict="pass", holm=True, family=FAM)        # p = 最大值
     # 族 = (A1, 1703) 的四项：.001、.012、.02、.04 → .04 ≤ .05/1、.02 ≤ .05/2、.012 ≤ .05/3 = .0167，都过
@@ -261,14 +269,14 @@ def test_absolute_table_family_and_ingredients():
     assert [a["A1"][DWS]["1704"][d]["medium"]["verdict"] for d in ("accuracy", "causal")] == ["fail", "fail"]
     assert a["A1"][DWS]["1704"]["accuracy"]["medium"]["all_cells_pass"] is True and a["A1"][DWS]["1704"]["accuracy"]["medium"]["holm"] is False
     runs2 = {("A1", DWS, 1703): run([.02], [.001]), ("A1", PES, 1703): run([.02], [.02])}
-    a2 = X.absolute_table(runs2)
+    a2 = X.absolute_table(runs2, exp(runs2))
     assert a2["A1"][DWS]["1703"]["accuracy"]["medium"]["verdict"] == "fail"        # 四项里 .02 排第 2：.02 > .05/3（只看本场景两项就会过）
     assert a2["A1"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass"
     # 一格没过，整项不过，哪怕 p 最大值经得起 Holm
     bad = run([.001], [.001]); bad["medium"]["accuracy"][0]["pass_"] = False
-    assert X.absolute_table({("A3", DWS, 1703): bad})["A3"][DWS]["1703"]["accuracy"]["medium"]["verdict"] == "fail"
+    assert X.absolute_table({("A3", DWS, 1703): bad}, {"A3": [DWS]})["A3"][DWS]["1703"]["accuracy"]["medium"]["verdict"] == "fail"
     inv = run([.001], [.001]); inv["medium"]["causal"][0].update(valid=False)
-    r = X.absolute_table({("A3", DWS, 1703): inv})["A3"][DWS]["1703"]["causal"]["medium"]
+    r = X.absolute_table({("A3", DWS, 1703): inv}, {"A3": [DWS]})["A3"][DWS]["1703"]["causal"]["medium"]
     assert r["verdict"] == "fail" and r["p"] == 1.
 
 
@@ -278,15 +286,23 @@ def test_absolute_table_withholds_verdicts():
             ("A3", DWS, 1704): run([.001], [.001]),                                  # 1704 缺单摆
             ("A3", DWS, 1706): run([.001], [.001]),                                  # 替补只在双井
             ("A5", DWS, 1703): run([.001], [.03]), ("A5", DWS, 1704): run([.03], [.04])}   # A5 只跑双井
-    a = X.absolute_table(runs)
+    a = X.absolute_table(runs, exp(runs))
     assert a["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass"
-    for sd, word in (("1704", "缺场景"), ("1706", "替补种子")):
+    for sd, word in (("1704", "没有答卷"), ("1706", "替补种子")):
         e = a["A3"][DWS][sd]["causal"]["medium"]
         assert (e["verdict"], e["holm"], e["p"], e["n_cells"], e["all_cells_pass"]) == (None, None, .001, 1, True) and word in e["family"]
         assert a["A3"][DWS][sd]["mechanism"]["heavy"]["verdict"] is None and a["A3"][DWS][sd]["mechanism"]["heavy"]["n_cells"] == 0
     assert PES in a["A3"][DWS]["1704"]["accuracy"]["light"]["family"]
     assert [a["A5"][DWS]["1703"][d]["medium"]["verdict"] for d in ("accuracy", "causal")] == ["pass", "pass"]      # 族两项：.001 ≤ .025、.03 ≤ .05
     assert [a["A5"][DWS]["1704"][d]["medium"]["verdict"] for d in ("accuracy", "causal")] == ["fail", "fail"]      # .03 > .05/2
+    # 清单里的场景一份答卷都没到（任何种子都没有）：也不组小族；清单不是从答卷反推的
+    one = {("A3", DWS, 1703): run([.001], [.001])}
+    assert X.absolute_table(one, {"A3": [DWS]})["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass"
+    e = X.absolute_table(one, {"A3": [DWS, PES]})["A3"][DWS]["1703"]["causal"]["medium"]
+    assert (e["verdict"], e["holm"], e["p"], e["all_cells_pass"]) == (None, None, .001, True) and PES in e["family"]
+    for bad in ({"A3": [PES]}, {"A1": [DWS]}, {}):                                   # 答卷不在清单里
+        with pytest.raises(ValueError, match="任务清单"):
+            X.absolute_table(one, bad)
 
 
 # —— 判分工具的格子 ——
@@ -404,11 +420,19 @@ def test_trend_strata():
     for i in range(20):                                                                           # from_start 只含每条轨迹的第一个窗口，箱号沿用 all 的
         assert ref["trend|from_start|4|y.cnt"][i, b[2*i, 2]] == 1 and math.isclose(ref["trend|from_start|4|y.floor"][i].sum(), r["floor"][2*i, 2])
     nat = pack.ref[("fine_main", "y")]["m"]
-    for j, T in enumerate(TIMES):                                                                 # 自然运动幅度：每个时长内三分位，合起来 = all
+    lo_e, hi_e = np.quantile(nat.ravel(), [1/3, 2/3])                                             # 补注四第 22 条：全部时长的窗口合在一起定一次
+    assert plan.nat_edges["y"].tolist() == [lo_e, hi_e] and plan.report()["nat_edges"] == {"y": [lo_e, hi_e]}
+    per_T = []
+    for j, T in enumerate(TIMES):                                                                 # 三层合起来 = all
         tot = sum(ref[f"trend|nat{i}|{T}|y.cnt"] for i in (1, 2, 3))
         assert np.array_equal(tot, ref[f"trend|all|{T}|y.cnt"])
         n1 = ref[f"trend|nat1|{T}|y.cnt"].sum(); n3 = ref[f"trend|nat3|{T}|y.cnt"].sum()
-        assert n1 == np.sum(nat[:, j] < np.quantile(nat[:, j], 1/3)) and n3 == np.sum(nat[:, j] >= np.quantile(nat[:, j], 2/3)) and 12 <= n1 <= 14
+        assert n1 == np.sum(nat[:, j] < lo_e) and n3 == np.sum(nat[:, j] >= hi_e)
+        per_T.append(n1 == np.sum(nat[:, j] < np.quantile(nat[:, j], 1/3)))
+    assert sum(int(ref[f"trend|nat1|{T}|y.cnt"].sum()) for T in TIMES) in (53, 54) and not all(per_T)     # 160 个 (窗口, 时长) 的三分之一；不是逐时长分
+    edge = pack.ref[("fine_main", "y")]["m"]; edge[:] = np.tile([1., 2., 3., 4.], (40, 1))        # 边界恰是数据值：归上一层
+    p3 = X.TrendPlan(pack)
+    assert p3.nat_edges["y"].tolist() == [2., 3.] and [int(p3.strata[f"nat{i}"]["y"].sum()) for i in (1, 2, 3)] == [40, 40, 80]
     lo = plan.strata["nat1"]["y"][:, 3]
     assert math.isclose(ref["trend|nat1|8|y.static"].sum(), r["static"][lo, 3].sum())
     assert list(X.TrendPlan(synth_pack(n=20)).strata) == ["all", "nat1", "nat2", "nat3"]          # 全部从起点就不同：不另出 from_start
@@ -454,6 +478,10 @@ def test_real_feature_check():
     assert X.ModelAnswers(pack, pack.wins, pack.times, pred).real_gap == {}
     with pytest.raises(ValueError, match="real"):
         X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("native12", "y"): tr})
+    fl[:, 1] = 0.                                                                 # 某个时长的感知底恰为 0：误差也为 0 记 0，否则 inf（不出 nan）
+    assert X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+fl[..., None]*unit}).real_gap[("fine", "y")] == pytest.approx(0., abs=1e-12)
+    bump = fl.copy(); bump[0, 1] = 1e-3
+    assert X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+bump[..., None]*unit}).real_gap[("fine", "y")] == math.inf
     with pytest.raises(ValueError, match="real"):
         X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr[:, :2]})
 
@@ -471,6 +499,95 @@ def test_scene_pack_validation():
     r = {k: dict(v) for k, v in p.ref.items()}; r[("fine_cf", "y")]["m"] = r[("fine_cf", "y")]["m"].copy(); r[("fine_cf", "y")]["m"][0, 0] = np.inf
     with pytest.raises(ValueError, match="无效"):
         X.ScenePack(**{**kw, "ref": r})
+    for bad in (np.nan, 2., -1):                                                  # 准入不能是 NaN（astype(bool) 会当成 True）或 0/1 以外的数
+        r = {k: dict(v) for k, v in p.ref.items()}; a = r[("fine_cf", "y")]["adm"].astype(np.float64); a[1, 1] = bad; r[("fine_cf", "y")]["adm"] = a
+        with pytest.raises(ValueError, match="adm"):
+            X.ScenePack(**{**kw, "ref": r})
+    r = {k: dict(v) for k, v in p.ref.items()}; a = np.ones((4, 3)); a[1, 1] = 0; r[("fine_cf", "y")]["adm"] = a
+    got = X.ScenePack(**{**kw, "ref": r}).ref[("fine_cf", "y")]["adm"]
+    assert got.dtype == bool and not got[1, 1] and got.sum() == 11
+    r = {k: dict(v) for k, v in p.ref.items()}; r[("fine_cf", "y")]["theta_ci"] = np.zeros((4, 3))
+    with pytest.raises(ValueError, match="theta_ci"):
+        X.ScenePack(**{**kw, "ref": r})
+
+
+def with_ci(pack, w):
+    """照验卷报告的写法补上 θ_k 的全集值和重采样的 2.5、97.5 分位。"""
+    for (ro, q), r in pack.ref.items():
+        ci = np.full((len(pack.times), 3, 2), np.nan); r["theta"] = r["theta"].copy()
+        for t in range(len(pack.times)):
+            st = X.cell_statistics(w, pack, ro, q, t)
+            for k, name in enumerate(X.TIER_NAMES):
+                ci[t, k] = np.nanpercentile(st["theta"][name][1:], [2.5, 97.5]); r["theta"][t, k] = st["theta"][name][0]
+        r["theta_ci"] = ci
+    return pack
+
+
+def test_check_theta_point_and_interval():
+    """全集的 θ_k 只看总和；窗口错位但总和不变时要靠重采样区间发现（Codex PEXAM7 P2-3）。"""
+    pack = synth_pack(n=30, noise=.3, seed=5)
+    w = X.cluster_counts(pack.n, 200)
+    assert X.check_theta(with_ci(pack, w)) == 0                                   # 不给抽样计数：只核全集
+    n_adm = sum(int(r["adm"].sum()) for r in pack.ref.values())
+    assert X.check_theta(pack, w) == n_adm == 36
+    r = pack.ref[("fine_cf", "y")]
+    keep = {n: r[n].copy() for n in ("dir", "d")}
+    perm = np.random.default_rng(0).permutation(len(pack.wins))
+    r["dir"] = r["dir"][:, :, perm]                                               # 定律误差在窗口间错位：每格的总和不变
+    X.check_theta(pack)
+    with pytest.raises(ValueError, match="重采样区间"):
+        X.check_theta(pack, w)
+    r["dir"] = keep["dir"]
+    with pytest.raises(ValueError, match="重采样区间"):                             # 抽样次数和报告不同
+        X.check_theta(pack, X.cluster_counts(pack.n, 150))
+    r["theta"] = r["theta"]*1.01
+    with pytest.raises(ValueError, match="重算的 θ ="):
+        X.check_theta(pack)
+    r["theta"] = r["theta"]/1.01
+    r["adm"][2, 0] = False; r["theta_ci"][2, 0] = np.nan                          # 不准入的档不核
+    assert X.check_theta(pack, w) == 35
+
+
+def test_trend_counts_table():
+    """补注四第 24 条：与模型无关的计数表。"""
+    fd = np.array([0, 3]*40)
+    pack = synth_pack(n=40, first_diff=fd, starts=2, seed=4)
+    plan = X.TrendPlan(pack)
+    w = R.scene_draws({"s": pack.n})["s"]
+    c = plan.counts(w)["y"]
+    assert set(c) == {"strata", "support", "amplitude", "natural"} and set(c["strata"]) == {"all", "from_start", "nat1", "nat2", "nat3"}
+    r = pack.ref[("fine_cf", "y")]; b = plan.bins["y"]
+    for j, T in enumerate(TIMES):
+        e = c["strata"]["all"][str(T)]
+        assert e["windows"] == np.bincount(b[:, j], minlength=8).tolist() and sum(e["windows"]) == 80
+        assert e["trajectories"] == [len(set(pack.wins[b[:, j] == i, 0].tolist())) for i in range(8)]
+        assert c["strata"]["from_start"][str(T)]["windows"] == np.bincount(b[::2, j], minlength=8).tolist()
+        assert c["strata"]["from_start"][str(T)]["trajectories"] == c["strata"]["from_start"][str(T)]["windows"]      # 每条轨迹一个窗口
+        assert c["amplitude"][str(T)] == {str(p): float(np.percentile(r["m"][:, j], p)) for p in (10, 25, 50, 75, 90)}
+        assert c["natural"][str(T)]["50"] == float(np.median(pack.ref[("fine_main", "y")]["m"][:, j]))
+    assert any(t < n for T in TIMES for t, n in zip(c["strata"]["all"][str(T)]["trajectories"], c["strata"]["all"][str(T)]["windows"]))
+    # 支撑箱：80 个窗口分 8 箱，每箱每个时长约 10 个 < 20 → 没有；量程 (s − f)/s 都 ≥ 0.5
+    assert c["support"]["all"] == dict(full_set=[], stable=[], judgeable=False)
+    big = synth_pack(n=400, first_diff=np.array([0, 3]*400), seed=6)
+    pb = X.TrendPlan(big); wb = R.scene_draws({"s": big.n})["s"]
+    cb = pb.counts(wb)["y"]
+    cnt = np.array([np.bincount(pb.bins["y"][:, j], minlength=8) for j in range(4)])
+    want = np.flatnonzero((cnt >= 20).all(0)).tolist()
+    assert cb["support"]["all"]["full_set"] == want and len(want) >= 6 and cb["support"]["all"]["stable"] == want and cb["support"]["all"]["judgeable"] is True
+    assert pb.counts()["y"]["support"]["all"] == dict(full_set=want, stable=None, judgeable=None)
+    # 量程不够的箱不算：把最低一箱的“不看动作”压到感知底的 1.5 倍（量程 1/3）
+    rb = big.ref[("fine_cf", "y")]
+    low = pb.bins["y"] == want[0]
+    rb["static"][:, :][low] = 1.5*rb["floor"][low]
+    assert X.TrendPlan(big).counts(wb)["y"]["support"]["all"]["full_set"] == want[1:]
+    # 稳定性条件（补注二第 2 条）：最高一箱每个时长 60 个窗口，但只落在 3 条轨迹上，登记的抽样里有抽不到这 3 条的 → 全集够数，稳定性不过
+    few = synth_pack(n=24, starts=20, seed=7)
+    m = few.ref[("fine_cf", "y")]["m"]; m[:] = np.random.default_rng(1).uniform(.2, 1., m.shape); m[few.inv < 3] = 50.
+    pf = X.TrendPlan(few); wf = R.scene_draws({"s": 24})["s"]
+    sf = pf.counts(wf)["y"]["support"]["all"]
+    assert pf.counts(wf)["y"]["strata"]["all"]["4"]["windows"][7] == 60 and pf.counts(wf)["y"]["strata"]["all"]["4"]["trajectories"][7] == 3
+    assert 7 in sf["full_set"] and sf["stable"] == [i for i in sf["full_set"] if i != 7] and len(sf["stable"]) >= 5
+    assert X.TrendPlan(synth_pack(readouts=("fine_main", "coarse_main"))).counts() == {}
 
 
 # —— 命令行：落盘后判分工具能原样读 ——
@@ -508,6 +625,7 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
                 continue
             for seed in (1703, 1704, 1705)+((1706,) if (arm, s) == ("A3", DWS) else ()):
                 write_run(root / "ID" / s, pack, arm, seed, estar(arm, s), perm=np.random.default_rng(seed).permutation(200), checkpoint=f"ckpt/{arm}/{seed}")
+    (root / "ID" / "expected.json").write_text(json.dumps({arm: ["double_well"]+([] if arm in ("A5", "A6") else [PES]) for arm in LEVEL}))
     tool = lambda name: str(ROOT / "tools/physics_exam_dwad" / name)        # noqa: E731
     subprocess.run([sys.executable, "-I", tool("pexam7_inputs.py"), "--root", str(root), "--draws", "200"], check=True, capture_output=True)
     ab = json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))
@@ -529,6 +647,10 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
     tb = json.loads((root / "ID" / PES / "trend_bins.json").read_text(encoding="utf-8"))
     assert tb["Ts"] == [1, 2, 4, 8] and tb["first_difference"]["4"]["counts"] == {"0": 100, "1": 0, "2": 100, "3": 0} and "from_start" in tb["windows"]
     assert json.loads((root / "ID" / DWS / "admitted.json").read_text()) == X.admitted_cells(packs[DWS])
+    tc = json.loads((root / "ID" / PES / "trend_counts.json").read_text(encoding="utf-8"))
+    jw = R.scene_draws({s: 100 for s in packs})[PES]
+    assert tc["quantities"] == json.loads(json.dumps(X.TrendPlan(packs[PES]).counts(jw))) and tc["Ts"] == [1, 2, 4, 8] and tc["windows"] == 200
+    assert tc["thresholds"] == dict(min_windows=20, min_range=.5, min_bins=2, min_horizons=3)
     (root / "r_col.json").write_text(json.dumps({s: {arm: {str(sd): .5 for sd in v} for arm, v in ab.items() if s in v for v in [ab[arm][s]]} for s in packs}))
     out = tmp_path / "out"
     subprocess.run([sys.executable, "-I", tool("pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min"], check=True, capture_output=True)
@@ -542,15 +664,69 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
     f = t["trend"]["family"]["A1-A3"]
     assert f["judgeable"] and f["scenes"] == [DWS, PES] and f["verdict_tau_m"] == "widen" and f["tau_m"]["merged"] == pytest.approx(.02, rel=1e-6)
     assert set(f["per_scene"][PES]["support"]) == {"pos", "vel"} and all(len(v) >= 2 for v in f["per_scene"][PES]["support"].values())
+    assert f["per_scene"][PES]["support"] == {q: v["support"]["all"]["stable"] for q, v in tc["quantities"].items()}      # 计数表的支撑箱 = 判分工具用的
     assert set(t["trend"]["strata"]) == {"from_start", "nat1", "nat2", "nat3"}
     # 三分位层每个时长约 67 个窗口，分到 8 箱后不到每箱 20 个：判分工具照规则记不能判（正式 400 个窗口时每层每箱约 17 个，同样不够）
     assert t["trend"]["strata"]["nat2"]["A1-A3"]["judgeable"] is False
+
+
+def test_cli_expected_scenes_and_stale_outputs(tmp_path):
+    """Codex PEXAM7 P1-2、P1-3：族按任务清单，不从答卷反推；源答卷没了的旧输出不留给判分工具。"""
+    root = tmp_path / "exam"
+    packs = {DWS: synth_pack(n=8, seed=1), PES: synth_pack(n=8, seed=2)}
+    for s, pack in packs.items():
+        write_scene(root / "ID" / s, pack)
+    write_run(root / "ID" / DWS, packs[DWS], "A3", 1703, lambda ro, q, T: .05)
+    write_run(root / "ID" / DWS, packs[DWS], "A5", 1703, lambda ro, q, T: .05)
+    cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root), "--draws", "50"]
+    r = subprocess.run(cmd, capture_output=True)
+    assert r.returncode != 0 and b"expected.json is missing" in r.stderr
+    ex = root / "ID" / "expected.json"
+    ex.write_text(json.dumps({"A3": ["double_well", "pendulum"], "A5": [DWS]}))
+    subprocess.run(cmd, check=True, capture_output=True)
+    ab = json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))
+    e = ab["A3"][DWS]["1703"]["causal"]["medium"]                              # 单摆整场景没到：不出结论，原料照给
+    assert e["verdict"] is None and e["p"] == 0. and e["n_cells"] == 4 and PES in e["family"]
+    assert ab["A5"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass" and (root / "ID" / PES / "reference.npz").exists()
+    write_run(root / "ID" / PES, packs[PES], "A3", 1703, lambda ro, q, T: .05)
+    subprocess.run(cmd, check=True, capture_output=True)
+    assert json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass"
+    for bad in ({"A3": ["double_well"], "A5": [DWS]}, {"A3": ["double_well", "pendulum"]}, {"A3": ["double_well", "cartpole"], "A5": [DWS]}):
+        ex.write_text(json.dumps(bad))                                         # 答卷不在清单里；清单里的场景没有场景文件
+        assert subprocess.run(cmd, capture_output=True).returncode != 0
+    ex.write_text(json.dumps({"A3": ["double_well", "pendulum"], "A5": [DWS]}))
+    (root / "ID" / PES / "windows" / "A3_seed1703.npz").unlink()               # 撤回一份答卷：旧输出还在
+    r = subprocess.run(cmd, capture_output=True)
+    assert r.returncode != 0 and b"stale outputs" in r.stderr and (root / "ID" / PES / "A3_seed1703.npz").exists()
+    subprocess.run(cmd+["--prune"], check=True, capture_output=True)
+    assert not (root / "ID" / PES / "A3_seed1703.npz").exists() and (root / "ID" / DWS / "A3_seed1703.npz").exists()
+    assert json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] is None
+
+
+def test_cli_cross_checks_theta_intervals(tmp_path):
+    root = tmp_path / "exam"
+    pack = with_ci(synth_pack(n=30, noise=.3, seed=5), X.cluster_counts(30, 60))
+    write_scene(root / "ID" / DWS, pack)
+    with np.load(root / "ID" / DWS / "windows" / "scene.npz") as z:
+        d = {k: z[k] for k in z.files}
+    np.savez(root / "ID" / DWS / "windows" / "scene.npz", reps=60, **d)
+    (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
+    cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root)]
+    r = subprocess.run(cmd+["--draws", "60"], check=True, capture_output=True, text=True)
+    assert "theta_k intervals cross-checked 36" in r.stdout
+    r = subprocess.run(cmd+["--draws", "50"], check=True, capture_output=True, text=True)
+    assert "cross-checked 0" in r.stdout and "not cross-checked" in r.stdout
+    d["fine_cf|y.dir"] = d["fine_cf|y.dir"][:, :, np.random.default_rng(0).permutation(60)]
+    np.savez(root / "ID" / DWS / "windows" / "scene.npz", reps=60, **d)
+    r = subprocess.run(cmd+["--draws", "60"], capture_output=True)
+    assert r.returncode != 0 and "重采样区间".encode() in r.stderr
 
 
 def test_cli_refuses_other_reader_or_answers(tmp_path):
     root = tmp_path / "exam"
     pack = synth_pack(n=6)
     write_scene(root / "ID" / DWS, pack)
+    (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
     cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root), "--draws", "10"]
     for bad in ({"reader_sha256|fine|y": "zz"}, {"answers_sha256": "zz"}, {"reader_sha256|coarse|y": "zz"}):
         write_run(root / "ID" / DWS, pack, "A1", 1703, lambda ro, q, T: .1, **bad)

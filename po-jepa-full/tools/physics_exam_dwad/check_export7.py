@@ -55,7 +55,10 @@ for arm, e in (("A1", th["medium"]-1e-3), ("A3", th["medium"]+1e-3)):
     u = dc/np.linalg.norm(dc, axis=-1, keepdims=True)
     pred[:, 1] = pred[:, 0]+dc+ecf[..., None]*u
     np.savez(scene+f"/windows/{arm}_seed1703.npz", wins=d["wins"], times=np.array([1, 2, 4, 8]), **{"fine|y.pred": pred, "coarse|y.pred": pred, "stepwise|y.pred": pred[:, 0]}, **meta)
-run("-I", HERE+"/pexam7_inputs.py", "--root", root, "--draws", "100")
+json.dump({"A1": ["double_well"], "A3": ["double_well"]}, open(root+"/ID/expected.json", "w"))
+out = subprocess.run([sys.executable, "-I", HERE+"/pexam7_inputs.py", "--root", root, "--draws", "100"], check=True, capture_output=True, text=True).stdout
+n_adm = sum(int(r["adm"].sum()) for r in pack.ref.values())
+ok &= pack.meta_reps == 100 and n_adm > 0 and f"theta_k intervals cross-checked {n_adm}\n" in out     # report4's resampled theta_k intervals reproduced
 ab = json.load(open(root+"/ID/absolute.json"))
 s = "double_well~gain=4:2000"
 for arm, want in (("A1", "pass"), ("A3", "fail")):
@@ -66,4 +69,11 @@ ok &= json.load(open(scene+"/trend_bins.json"))["first_difference"]["2"]["counts
 ref = np.load(scene+"/reference.npz"); a1 = np.load(scene+"/A1_seed1703.npz")
 ok &= ref["ids"].tolist() == sorted(set(d["wins"][:, 0].tolist())) and np.allclose(ref["accuracy|fine_main|1|y.floor"], 4.) and np.allclose(ref["accuracy|fine_main|1|y.static"], 80.)
 ok &= np.allclose(a1["accuracy|fine_main|4|y.err"], 2*(2+38*(th["medium"]-1e-3))) and "trend|all|4|y.err" in a1.files
+# the exporter refuses a tier report that is not of exactly these answers / dphys files
+r4 = base+"/report/report4_300app.json"; keep = open(r4).read()
+for field in ("answers_sha256", "dphys_sha256"):
+    json.dump({**rep, field: "0"*64}, open(r4, "w"))
+    bad = subprocess.run([sys.executable, HERE+"/pexam7_export_dwad.py", "--scene", "dw", "--work", "/tmp/synth2", "--out", root+"/x.npz", "--no-reader-file"], capture_output=True)
+    ok &= bad.returncode != 0 and not __import__("os").path.exists(root+"/x.npz")
+open(r4, "w").write(keep)
 print("check_export7", "OK" if bool(ok) else "MISMATCH"); sys.exit(0 if ok else 1)
