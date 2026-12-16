@@ -16,6 +16,9 @@ MS（2026-12-13，正式任务表接主结构）：主结构变体（限放大�
 po_jepa_rollout_sup 一项（calibrated_conditions）：transformer_consistency、fixed_fourier 在这些变体下建不出来（checks 的放行规则），
 文件顶层键是 po_jepa_rollout_sup、sigma_z_used、v7_calibration_sha256（file_keys）。λ_r 的标定方法、读取时的核对都和以前相同。
 默认变体（以及 S28b/C3/STAB/INV 等不带 BE 的变体）仍是三项，文件格式逐键不变。
+TIERB（2026-12-16）：规模档位下 transformer_consistency 也能建，主结构变体的补跑标定改为标当前变体能建的那几项（calibrated_conditions）：
+只有 BE 没有档位时仍只有 po_jepa_rollout_sup；现结构的档位是 transformer_consistency、po_jepa_rollout_sup 两项；整体流结构或空间一致性
+结构的档位根只有 transformer_consistency。文件顶层键跟着变（file_keys），同一个文件名永远对应同一组条件（这几个开关都进文件名）。
 """
 
 import math
@@ -34,8 +37,9 @@ from po_jepa import losses as po_losses
 from po_jepa.rollout_supervision import rollout_predictions, rollout_supervision_loss
 
 CALIBRATED_CONDITIONS = ("fixed_fourier", "transformer_consistency", "po_jepa_rollout_sup")
-# MS：主结构变体（BE 或规模档位）下只标这一项（见文件头）
-MAIN_STRUCTURE_CALIBRATED_CONDITIONS = ("po_jepa_rollout_sup",)
+# MS：主结构变体（BE 或规模档位）下只标这一项（见文件头）。TIERB：主结构变体下的候选加上 transformer_consistency（档位下能建），
+# 实际标哪几项按标定身份从候选里挑（checks.calibration_identity_allows，TIERB-fix2）（calibrated_conditions），顺序同 CALIBRATED_CONDITIONS
+MAIN_STRUCTURE_CALIBRATED_CONDITIONS = ("transformer_consistency", "po_jepa_rollout_sup")
 ENTRY_KEYS = frozenset({"rho", "space_weight", "time_weight", "source"})
 # S28d：多段切分变体下 po_jepa_rollout_sup 这一项多一个键，值是标定时用的切分（只能是 dyadic）
 ROLLOUT_PARTITION_KEY = "rollout_partition"
@@ -57,8 +61,16 @@ def main_structure_variant() -> bool:
 
 
 def calibrated_conditions() -> tuple:
-    """MS：当前变体的补跑标定标哪几个条件：主结构变体只有 po_jepa_rollout_sup，其余变体是 CALIBRATED_CONDITIONS（和以前相同）。"""
-    return MAIN_STRUCTURE_CALIBRATED_CONDITIONS if main_structure_variant() else CALIBRATED_CONDITIONS
+    """MS：当前变体的补跑标定标哪几个条件：主结构变体只有 po_jepa_rollout_sup，其余变体是 CALIBRATED_CONDITIONS（和以前相同）。
+    TIERB：主结构变体下是 MAIN_STRUCTURE_CALIBRATED_CONDITIONS 里当前变体能建的：只有 BE 没有档位时仍只有
+    rollout_sup（TF 在 BE 下建不出来）；现结构的规模档位是 transformer_consistency、po_jepa_rollout_sup 两项；整体流结构、空间一致性结构的
+    档位根只有 transformer_consistency（rollout_sup 绑着现结构的时间支路，那里建不出来）。
+    TIERB-fix2（Codex TIERB1-r2 P1）：“能建”按标定身份判断（checks.calibration_identity_allows，只看进标定文件名的开关），不按完整变体：
+    SEG 不进文件名、又拒绝 rollout_sup，按完整变体挑的话，不开 SEG 标出的两项文件在 transformer_consistency 开 SEG 训练时会被要求只有
+    一项而拒读（SEG 下又不许重标）。现在同一个文件名对应同一组条件；这个条件在当前完整变体下能不能建，由各入口的 require_variant_allowed 管。"""
+    if not main_structure_variant():
+        return CALIBRATED_CONDITIONS
+    return tuple(c for c in MAIN_STRUCTURE_CALIBRATED_CONDITIONS if check.calibration_identity_allows(c))
 
 
 def file_keys() -> frozenset:
@@ -88,7 +100,10 @@ def load_addon_weights(condition: str) -> dict:
         raise ValueError(f"补跑标定文件不存在：{path}；请先运行 python run.py calibrate-addon")
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
     if type(value) is not dict or set(value) != keys:
-        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(keys))}")
+        hint = ("；主结构变体下条件集合按标定身份定（TIERB 起现结构的规模档位是 transformer_consistency、po_jepa_rollout_sup 两项，"
+                f"整体流、空间一致性结构的档位根只有 transformer_consistency）：以前版本标的 {path.name} 请改名留作记录，"
+                "再用当前代码、不开 SEG 等沿用标定的开关重跑 run.py calibrate-addon") if main_structure_variant() else ""
+        raise ValueError(f"add-on calibration must contain exactly {', '.join(sorted(keys))}{hint}")
     entry = value[condition]
     protocol = check.load_protocol()
     partition = protocol["loss"].get("temporal_partition", "bisection")
@@ -127,7 +142,14 @@ def require_addon_calibration() -> None:
 
 
 def generic_gradient_norms(model, batch, *, loss_config, step=None) -> dict:
-    """08 §3、16 §3.2：transformer_consistency 的三项梯度范数，键和 training.consistency_gradient_norms 相同。
+    """08 §3、16 §3.2：transformer_consistency 的三项梯度范数，键和 training.consistency_gradient_norms 相同（generic_gradients 的范数部分）。"""
+    return generic_gradients(model, batch, loss_config=loss_config, step=step)[0]
+
+
+def generic_gradients(model, batch, *, loss_config, step=None) -> tuple[dict, dict]:
+    """generic_gradient_norms 的本体，另把三项各自的逐参数梯度（与 comparison._tf_parameters 同序、已脱离计算图）交回：
+    TIERB 的 share_combined 要时间、空间两项梯度合成后的范数（monitors.combined_consistency），同一次求导，不多做前向或反向。
+    范数字典和以前逐位相同（同一段代码）。
 
     同一批、和 addon.conditions.transformer_consistency_step 相同的 6 次前向（JEPA 1 次、时间 3 次、空间 2 次），
     三项分别用 torch.autograd.grad 对全部 Transformer 参数求导；不写 .grad、不改参数和优化器、不用随机数。
@@ -141,13 +163,18 @@ def generic_gradient_norms(model, batch, *, loss_config, step=None) -> dict:
     _, time = po_losses.time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
                                          config=loss_config, step=step, sample_ids=batch.sample_ids, generic=True)
     time = time.mean
-    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+    # TIERB：尺度不变空间项要 raw_target（和 addon.conditions.transformer_consistency_step 同一个 training._spatial_reference）
+    from .. import training
+    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                  **training._spatial_reference(batch, loss_config))
     space = spatial_consistency_loss(spatial, config=loss_config).mean
     result = dict(jepa=jepa.item(), time=time.item(), space=space.item())
+    gradients = {}
     for name, loss in (("jepa", jepa), ("time", time), ("space", space)):
         grads = torch.autograd.grad(loss, parameters, retain_graph=name != "space", allow_unused=True)
         result["grad_"+name] = math.sqrt(sum(float(g.double().square().sum()) for g in grads if g is not None))
-    return result
+        gradients[name] = grads
+    return result, gradients
 
 
 def rollout_gradient_norms(model, batch, *, loss_config, step=None) -> dict:

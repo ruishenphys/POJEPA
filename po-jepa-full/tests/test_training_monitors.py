@@ -172,7 +172,9 @@ def test_po_record_keeps_the_v6_share_and_adds_groups(monkeypatch, single_thread
                                          fallback=comparison.consistency_share)
     monkeypatch.setattr(comparison.check, "load_protocol", lambda: dict(monitoring=dict(consistency_interval=3)))
     reference = comparison.consistency_share("po_jepa_full", model, batch, loss, 6)
-    assert {k: v for k, v in record.items() if k != "groups"} == reference
+    # TIERB：另有 share_combined、cosine_time_space 两个只记录的键（comparison.consistency_share 不记）
+    assert {k: v for k, v in record.items() if k not in ("groups", "share_combined", "cosine_time_space")} == reference
+    assert record["cosine_time_space"] == pytest.approx(record["groups"]["all"]["cosine"]["time_space"], rel=1e-12)
     assert record["warmup_scale"] == 1. and set(record["groups"]) == {"dynamics", "read_in", "painter", "readout", "all"}
     assert monitors.consistency_record("po_jepa_full", model, batch, loss, 7, interval=3, fallback=None) is None
     # 预热中（第 2 步、预热 4 步，w = 0.5）：分组里 all 的加权占比和 v6 的 share 是同一个量
