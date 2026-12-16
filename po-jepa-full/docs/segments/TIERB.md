@@ -71,6 +71,7 @@ WM 形状（宽×层，头）：1m 120×4（4），3m 192×6（6），10m 384×5
 | M15 | run.py 档位基线不收 jepa_wm_small | 抓到 | `test_run_py_takes_the_tier_baselines` |
 | M16 | 补跑标定 TC 的只训 JEPA 模型不改时间一致性 | 抓到 | `test_jepa_only_model_for_the_tf_calibration` |
 
+- 全量回归（合入前一次，153 个测试文件分 4 批、每批 4 个进程）：5351 通过，5 个失败都和本段无关且是已知的：`test_delivery` 4 个要 CUDA 13.0（云端没有 GPU），`test_leval_ladder_eval::test_cross_version_reads_a_ladder_painter_job` 并行时内存被杀，单独复跑通过（874 秒）。
 - 没上 GPU，没有试跑。
 
 ## 已知没做的（不用报）
