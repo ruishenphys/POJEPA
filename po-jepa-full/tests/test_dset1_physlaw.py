@@ -600,7 +600,8 @@ def test_collision_detection_is_stable_under_substep_halving():
     rng = np.random.default_rng(3)
     for _ in range(12):
         dy = rng.uniform(19.995, 19.99999)
-        m, s = _m2_setup(2, [[100., 100.], [100.+rng.uniform(0., .25), 100.+dy]], [[8., 0.], [-8., 0.]])
+        dx = math.sqrt(400.-dy**2)+rng.uniform(.01, .25)       # starts outside contact, grazes within the first substeps
+        m, s = _m2_setup(2, [[100., 100.], [100.+dx, 100.+dy]], [[8., 0.], [-8., 0.]])
         first = []
         for sub in (64, 128):
             rec = {}
@@ -655,3 +656,138 @@ def test_wall_enter_and_leave_inside_a_substep():
     tau = (vx-math.sqrt(vx**2-2*a*eps))/a
     assert walls and abs(walls[0][0]-tau) < 1e-9
     assert m.unpack(out, 1)[0][0, 0] >= m.RADIUS
+
+
+# ———————————————————— Codex DSET1-fix1 review: curved grazes, contact at the step start, return after a bounce ————————————————————
+
+def _m2_custom(n, **params):
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(200) if m.setup(t).geometry["n"] == n)
+    return m, core.Setup(s.system, s.trajectory_id, {**s.params, "gamma": 0., "mu": 0., **params}, s.meta, s.geometry, s.appearance)
+
+
+def test_curved_graze_between_any_fixed_samples():
+    """Relative acceleration (0, 1): closest approach at h/16 with depth 1e-6 px, both ends clear (Codex fix1 repro 1)."""
+    m, s = _m2_custom(2, mode="uniform", m0=1., m1=.5)
+    h = 1/64; tc = h/16; dy = 20.-1e-6
+    u = np.array([0., 1./m.F0])
+    x = np.array([[100., 100.], [100.-6*tc, 100.+dy+.5*tc**2]]); v = np.array([[-3., 0.], [3., -tc]])
+    first = []
+    for parts in (1, 2, 4):                                    # 64, 128, 256 substeps per tick over the same 1/64 tick
+        y, events = m.pack(x, v, 0., 0.), []
+        for k in range(parts):
+            y = m.substep(y, u, h/parts, s, False, k*h/parts, events)
+        hit = [e[0] for e in events if e[1] == "collision"]
+        assert hit
+        first.append(hit[0])
+    assert max(first)-min(first) < 1e-9 and abs(first[0]-1.314082488e-4) < 1e-9
+
+
+def test_wall_graze_off_the_sample_grid():
+    """a = 0.75 away from the wall, vx = -a h/16, start gap 0.25 vx²/a: the dip is 1.8e-7 px deep at h/16."""
+    m, s = _m2_custom(1, mode="gravity")
+    h = 1/64; a = .75
+    u = np.array([a/m.G0, 0.])
+    vx = -a*h/16; eps = .25*vx**2/a
+    events = []
+    out = m.substep(m.pack(np.array([[m.RADIUS+eps, 128.]]), np.array([[vx, 0.]]), 0., 0.), u, h, s, False, 0., events)
+    tau = (-vx-math.sqrt(vx**2-2*a*eps))/a
+    assert [e[1] for e in events] == ["wall"] and abs(events[0][0]-tau) < 1e-10
+    assert m.unpack(out, 1)[0][0, 0] > m.RADIUS
+
+
+def test_contact_at_step_start_is_a_zero_time_event():
+    """At the wall moving in, pushed out (Codex fix1 repro 2): reflect at t = 0, not at the step end."""
+    m, s = _m2_custom(1, mode="gravity")
+    h = 1/64
+    events = []
+    out = m.substep(m.pack(np.array([[10., 128.]]), np.array([[-.001, 0.]]), 0., 0.), np.array([.75/m.G0, 0.]), h, s, False, 0., events)
+    assert [(e[0], e[1]) for e in events] == [(0., "wall")]
+    x, v, _, _ = m.unpack(out, 1)
+    assert abs(v[0, 0]-(.001+.75*h)) < 1e-12 and abs(x[0, 0]-(10.+.001*h+.375*h*h)) < 1e-12
+
+
+def test_return_to_the_wall_after_a_bounce_in_the_same_substep():
+    """At the wall moving in, pushed in (Codex fix1 repro 3): bounces every 2 v / a = 0.002667 tick, never passes through."""
+    m, s = _m2_custom(1, mode="gravity")
+    h = 1/64
+    events = []
+    out = m.substep(m.pack(np.array([[10., 128.]]), np.array([[-.001, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., events)
+    times = [e[0] for e in events if e[1] == "wall"]
+    assert len(times) == 6 and times[0] == 0. and np.allclose(np.diff(times), 2*.001/.75, atol=1e-9)
+    assert m.unpack(out, 1)[0][0, 0] >= m.RADIUS
+
+
+def test_start_inside_a_wall_is_rejected_or_treated_as_contact():
+    m, s = _m2_custom(1, mode="gravity")
+    events = []
+    out = m.substep(m.pack(np.array([[10.-1e-12, 128.]]), np.array([[-1., 0.]]), 0., 0.), np.zeros(2), 1/64, s, False, 0., events)
+    assert [(e[0], e[1]) for e in events] == [(0., "wall")] and m.unpack(out, 1)[1][0, 0] == 1.
+    with pytest.raises(RuntimeError, match="penetrates"):
+        m.substep(m.pack(np.array([[10.-1e-3, 128.]]), np.array([[-1., 0.]]), 0., 0.), np.zeros(2), 1/64, s, False, 0., [])
+
+
+def test_curved_graze_with_relative_motion_along_y():
+    """The same curved graze with the axes swapped (the pair polynomial needs both components)."""
+    m, s = _m2_custom(2, mode="uniform", m0=1., m1=.5)
+    h = 1/64; tc = h/16; dx = 20.-1e-6
+    u = np.array([1./m.F0, 0.])
+    x = np.array([[100., 100.], [100.+dx+.5*tc**2, 100.-6*tc]]); v = np.array([[0., -3.], [-tc, 3.]])
+    events = []
+    m.substep(m.pack(x, v, 0., 0.), u, h, s, False, 0., events)
+    hit = [e[0] for e in events if e[1] == "collision"]
+    assert hit and abs(hit[0]-1.314082488e-4) < 1e-9
+
+
+def test_hits_bracket_and_refine_requests():
+    m, s = _m2_custom(1, mode="gravity")
+    h = 1/64; a = .75
+    key = ("wall", (0, 0))
+    # leaving a contact, pushed back in: the bracket starts at the turning point, not at 0
+    y = m.pack(np.array([[10., 128.]]), np.array([[.005, 0.]]), 0., 0.)
+    u = np.array([-a/m.G0, 0.])
+    hits, refine = m._hits(y, m.rk4(y, u, h, s, False), h, 1, u, s, False, 0)
+    assert not refine and abs(hits[key][0]-.005/a) < 1e-9 and hits[key][1] == h
+    # a near miss by 1e-8 px is inside the graze band: halve the step instead of deciding on the interpolant
+    u = np.array([a/m.G0, 0.])
+    vx = -a*h/4; eps = .5*vx**2/a+1e-8
+    y = m.pack(np.array([[10.+eps, 128.]]), np.array([[vx, 0.]]), 0., 0.)
+    hits, refine = m._hits(y, m.rk4(y, u, h, s, False), h, 1, u, s, False, 0)
+    assert refine and not hits
+    hits, refine = m._hits(y, m.rk4(y, u, h, s, False), h, 1, u, s, False, mechanics.EVENT_REFINE_DEPTH)
+    assert not refine and not hits
+
+
+def test_resting_contact_is_an_explicit_error():
+    """In contact with zero normal velocity and pushed in: not modelled, must not be silently integrated through."""
+    m, s = _m2_custom(1, mode="gravity")
+    y = m.pack(np.array([[10., 128.]]), np.array([[0., 0.]]), 0., 0.)
+    with pytest.raises(RuntimeError, match="resting contact"):
+        m.substep(y, np.array([-.75/m.G0, 0.]), 1/64, s, False, 0., [])
+
+
+def test_wall_dip_late_in_the_substep():
+    """Dip of 2e-6 px at 3/4 of the step: only the control point x1 - h v1 / 3 of the Hermite polygon reaches the wall."""
+    m, s = _m2_custom(1, mode="gravity")
+    h = 1/64; a = .75
+    u = np.array([a/m.G0, 0.])
+    V = .75*a*h; G = .5*V*V/a-2e-6
+    events = []
+    out = m.substep(m.pack(np.array([[m.RADIUS+G, 128.]]), np.array([[-V, 0.]]), 0., 0.), u, h, s, False, 0., events)
+    tau = (V-math.sqrt(V*V-2*a*G))/a
+    assert [e[1] for e in events] == ["wall"] and abs(events[0][0]-tau) < 1e-9
+    assert m.unpack(out, 1)[0][0, 0] > m.RADIUS
+
+
+def test_oblique_graze_needs_both_components():
+    """Straight relative motion along the diagonal, closest approach at h/16 with depth 2e-6 px."""
+    m, s = _m2_custom(2, mode="push0")
+    h = 1/64; ts = h/16; c = 20.-2e-6
+    w = np.array([-8., -8.])                                   # relative velocity of disc 1
+    d0 = c*np.array([1., -1.])/math.sqrt(2.)-w*ts
+    y = m.pack(np.array([[100., 100.], [100.+d0[0], 100.+d0[1]]]), np.array([[4., 4.], [-4., -4.]]), 0., 0.)
+    events = []
+    m.substep(y, np.zeros(2), h, s, False, 0., events)
+    hit = [e[0] for e in events if e[1] == "collision"]
+    tau = ts-math.sqrt(400.-c*c)/math.hypot(*w)
+    assert hit and abs(hit[0]-tau) < 1e-10
