@@ -185,6 +185,9 @@ def parse(system: str, text: str) -> Variant:
             raise ValueError(f"调节项格式是 name=value，收到 {item!r}")
         if name in kw or name in params:
             raise ValueError(f"调节项 {name} 重复")
+        if system == TABLETOP and name not in TABLETOP_KNOBS:
+            # Codex TT3 #6：validate 只看与默认值不同的字段，fps=4、gain=1 这样显式写默认值会漏过；按名字在这里拒绝
+            raise ValueError(f"tabletop 只接调节项 {TABLETOP_KNOBS}；{name} 在 MuJoCo 桌面沙盒上没有实现")
         if name in PARAMS[system]:
             default, (lo, hi) = PARAMS[system][name]
             v = int(value) if isinstance(default, int) else float(value)
