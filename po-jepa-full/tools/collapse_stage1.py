@@ -2,9 +2,11 @@
 2026-12-16 15:26 UTC 冻结，§8.2.1、§8.2.2、§8.2.4；Jerry 15:13 UTC 定：对照的动作通路塌缩时补跑替补种子）。
 只读 JSON，不需要 GPU，不导入 torch。
 
-  python tools/collapse_stage1.py --results <正式方法的根> [--results <带 dg 的根>] [--results <-mr1 根>] --version full|min --output <目录>
-  python tools/collapse_stage1.py --results ... --version full|min --require-complete      # 考卷答卷之前的闸门：有运行没判就退出码 1
   python tools/collapse_stage1.py --references <…/action-check-s<档>/reference> --output <目录>      # 训练之前：参照预测器的同一个量
+  python tools/collapse_stage1.py --references <…> --require-clear --scene <场景目录名> [--scene …]   # collapse 阶段开头的闸门
+  python tools/collapse_stage1.py --results <正式方法的根> [--results <带 dg 的根>] [--results <-mr1 根>] --version full|min \
+      --references <…/action-check-s<档>/reference> --output <目录>                              # 塌缩表（先过参照表的闸门）
+  python tools/collapse_stage1.py --results ... --version full|min --require-complete      # 考卷答卷之前的闸门：有运行没判就退出码 1
 
 读的是任务表 collapse 阶段写的动作检查结果：<根>/action-check/<场景>/seed<种子>/<条件>.json（tools/action_check.py run
 --split validation，只用验证段那 400 个选检查点的窗口，测试段不碰）。
@@ -28,6 +30,11 @@
   <目录>/<场景>-validation/<行>.json，列出看动作的线性参照（dmdS_r256、dmdS_r64）和不看动作的参照的总体值、逐时长值。
   某个场景里看动作的线性参照的总体值低于 0.05：固定的 0.01 在那个场景可能偏高，要在看到任何一条 Stage 1 运行的 r_col 之前
   交“合并思考”线程另起一节处理（交 Jerry 定）；本工具只列出来并打印提醒，不改阈值。参照不读任何 Stage 1 模型。
+- 硬闸门（预登记 §7 补注三第 16、18(c) 条）：参照表确认之前，任何一条 Stage 1 运行的 r_col 都不能看（看过之后塌缩线就不能
+  再改）。所以出塌缩表的那个模式必须带 --references：有运行的每个场景都要有参照表、两档 dmdS 都不低于 0.05、不看动作的
+  参照是 0、参照表本身没有问题，有一项不满足就退出码 1，不写任何文件，也不打印任何 r_col。更正走完之后才可以改用
+  --reference-correction-done "<更正写在预登记哪一节>"（显式开关，原话记进输出）。--require-clear 是同一个检查，单独一行，
+  排在 collapse 阶段的开头。
 原始三个种子始终是主分析；替补不顶替。
 """
 import argparse
@@ -152,6 +159,26 @@ def reference_table(folder):
                 action=("有场景的线性参照低于 0.05：在看到任何一条 Stage 1 运行的塌缩标记之前，把这张表交“合并思考”线程另起一节处理（交 Jerry 定）"
                         if low else "各场景的线性参照都不低于 0.05：塌缩线 0.01 不动" if scenes and not problems
                         else "表不全，先补齐再看"), problems=problems)
+
+
+def reference_gate(folder, scenes) -> list:
+    """参照表的闸门：scenes 里的每个场景都有参照表、两档看动作的线性参照都不低于 0.05、不看动作的参照是 0、参照表没有问题。
+    返回不满足的理由（空 = 放行）。不读任何 Stage 1 运行。"""
+    table = reference_table(folder)
+    reasons = list(table["problems"])
+    for scene in sorted(set(scenes)):
+        rows = table["scenes"].get(scene)
+        if rows is None:
+            reasons.append(f"{scene}：没有参照表（先跑 reference 阶段）")
+            continue
+        for row in REFERENCE_LINEAR:
+            if row not in rows:
+                reasons.append(f"{scene}：参照表里没有 {row}")
+            elif rows[row]["overall"] < REFERENCE_FLOOR:
+                reasons.append(f"{scene}：看动作的线性参照 {row} 的总体值 {rows[row]['overall']:.3g} 低于 {REFERENCE_FLOOR:g}：先交“合并思考”线程处理")
+    if not scenes:
+        reasons.append("没有要核的场景")
+    return list(dict.fromkeys(reasons))
 
 
 def reference_markdown(out) -> str:
@@ -358,14 +385,31 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", type=Path, action="append")
     p.add_argument("--version", choices=tuple(jobs.VERSION_ARMS))
-    p.add_argument("--references", type=Path, help="训练之前：reference_predictors.py action-check 的输出根（<场景>-validation/<行>.json）")
+    p.add_argument("--references", type=Path, help="reference_predictors.py action-check 的输出根（<场景>-validation/<行>.json）。"
+                   "单独用：训练之前出参照表；和 --results 一起用：出塌缩表之前先过参照表的闸门")
+    p.add_argument("--require-clear", action="store_true", help="参照表的闸门（和 --references、--scene 一起用）：不满足就退出码 1")
+    p.add_argument("--scene", action="append", help="--require-clear 要核的场景目录名（可以给多个）")
+    p.add_argument("--reference-correction-done", metavar="NOTE",
+                   help="参照表没过、但更正已经按预登记走完时才用：写明更正记在预登记哪一节；代替 --references 放行出塌缩表")
     p.add_argument("--output", type=Path)
     p.add_argument("--require-complete", action="store_true",
                    help="考卷答卷之前的闸门（预登记 §8.2.1 时点）：有训练目录的运行只要有一条没有塌缩判定，退出码 1；不写文件")
     a = p.parse_args(argv)
-    if a.references is not None:
-        if a.results or a.version or a.require_complete or a.output is None:
-            p.error("--references 只和 --output 一起用")
+    if a.require_clear:
+        if a.references is None or not a.scene or a.results or a.version or a.output or a.require_complete or a.reference_correction_done:
+            p.error("--require-clear 只和 --references、--scene 一起用")
+        reasons = reference_gate(a.references, a.scene)
+        if reasons:
+            print("stage 1 reference gate FAILED: no run's r_col may be looked at before the reference table is confirmed "
+                  "(prereg section 7, notes of 15:35 and 16:03 UTC): " + "; ".join(reasons), file=sys.stderr)
+            return 1
+        print(f"stage 1 reference gate: {len(set(a.scene))} scenes clear (dmdS >= {REFERENCE_FLOOR:g}, action-blind references 0)")
+        return 0
+    if a.scene:
+        p.error("--scene 只和 --require-clear 一起用")
+    if a.references is not None and not a.results:
+        if a.version or a.require_complete or a.output is None or a.reference_correction_done:
+            p.error("--references 单独用时只和 --output 一起（出参照表）")
         out = reference_table(a.references)
         a.output.mkdir(parents=True, exist_ok=True)
         (a.output/"stage1_reference_shift.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -382,7 +426,24 @@ def main(argv=None):
         p.error("--results 有重复")
     if a.require_complete == (a.output is not None):
         p.error("--output 和 --require-complete 给一个，且只给一个")
+    gate = None
+    if not a.require_complete:      # 出塌缩表（会写出 r_col）：先过参照表的闸门
+        if (a.references is None) == (a.reference_correction_done is None):
+            p.error("出塌缩表要 --references（参照表的闸门），或者更正走完后用 --reference-correction-done，二选一")
+        if a.references is not None:
+            scenes = sorted({r["scene"] for r in collect(a.results, a.version)[0]})
+            reasons = reference_gate(a.references, scenes)
+            if reasons:
+                print("stage 1 collapse table NOT written: the reference table is not clear, so no run's r_col may be looked at "
+                      "(prereg section 7, notes of 15:35 and 16:03 UTC): " + "; ".join(reasons), file=sys.stderr)
+                return 1
+            gate = dict(references=str(a.references), scenes=scenes, clear=True)
+        else:
+            gate = dict(overridden=True, note=a.reference_correction_done)
+    elif a.references is not None or a.reference_correction_done is not None:
+        p.error("--require-complete 不带参照表的参数")
     out = summarize(a.results, a.version)
+    out["reference_gate"] = gate
     if a.require_complete:
         if out["complete"] and not out["problems"]:
             print(f"stage 1 collapse gate: all {len(out['runs'])} trained runs have a collapse mark")

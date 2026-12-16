@@ -866,7 +866,7 @@ def test_load_reads_the_r_col_file_the_collapse_tool_writes(tmp_path, monkeypatc
             path.write_text(json.dumps(dict(kind="action_check", dataset=f"{scene}-2000", split="validation", limit=None, seed=seed,
                                             condition="matched_transformer", job_dir=str(root/scene/f"seed{seed}"/"matched_transformer"),
                                             overall={"relative_shift:swap": r})))
-    assert jd.cs.main(["--results", str(root), "--version", "min", "--output", str(tmp_path/"collapse")]) == 0
+    assert jd.cs.main(["--results", str(root), "--version", "min", "--reference-correction-done", "测试", "--output", str(tmp_path/"collapse")]) == 0
     monkeypatch.setattr(ss, "summarize", lambda roots: dict(results=[], problems=[]))
     data, _ = jd.load([root], tmp_path/"collapse"/"r_col.json")
     assert data.collapse == {(scene, "A3", 1703): dict(status=jd.cs.OK, r_col=.3), (scene, "A3", 1704): dict(status=jd.cs.COLLAPSED, r_col=.001),

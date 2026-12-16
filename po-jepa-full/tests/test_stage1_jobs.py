@@ -2,7 +2,7 @@
 
 核：① 场景口径（逐轨迹参数、2.1、按系统分 pair / 单帧复制、留出参数段只换 prand）；② 臂、种子、场景的条数和结果目录不撞；
 ③ 每条 run.py 命令带它那个根的开关（和阶梯方法臂、多分辨率臂逐字相同），根目录名就是 run.py 给的变体标签；
-④ 依赖已就绪前置的行能过 run.py 的参数解析和放行检查，依赖 P4P6 的行现在确实被拒（P4/P6 合入后这条测试会失败，提醒去掉 PENDING）；
+④ 每条 run.py 行都能过 run.py 的参数解析和放行检查（P4/P6 即 TIERB 已合入：A3、A4、A6、identity 在整体流档位根里放行）；
 ⑤ 不写 --draft 时有未就绪的行就报错；⑥ 汇总的配对、2×2 分解和准入。
 """
 import importlib.util
@@ -179,7 +179,7 @@ def test_min_version_is_two_scenes_a1_to_a6_three_seeds():
     assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]     # 补注 (4)：两份都报
     assert all(("--supplement" in c) == ("--version min" in c) for c in full)                 # 完整版里 min 那份是补充
     tables = {_arg(c, "--version"): _arg(c, "--output") for c, _ in _commands(_draft("collapse"))
-              if c.startswith("python tools/collapse_stage1.py ")}
+              if c.startswith("python tools/collapse_stage1.py ") and "--version" in c}
     for c in full:                                           # 读的就是同版本塌缩表写的那个 r_col.json（考卷判分读同一个）
         assert _arg(c, "--r-col") == f"{tables[_arg(c, '--version')]}/r_col.json"
     for c in full+judge:                                     # 判分工具自己的参数解析器认这些参数
@@ -253,8 +253,16 @@ def test_action_tool_lines_parse_with_the_tools_own_parsers(stage):
 def test_collapse_stage_lines():
     lines = _commands(_draft("collapse", "--version", "min", third=None))
     run = [c for c, _ in lines if c.startswith("python tools/action_check.py run ")]
-    table = [c for c, _ in lines if c.startswith("python tools/collapse_stage1.py ")]
-    assert len(run) == 30 and len(table) == 1 and "--version min" in table[0] and len(lines) == 32      # 加一条判定
+    table = [c for c, _ in lines if c.startswith("python tools/collapse_stage1.py ") and "--version" in c]
+    assert len(run) == 30 and len(table) == 1 and "--version min" in table[0] and len(lines) == 33      # 加闸门和判定
+    # 硬闸门（预登记 §7 补注三）：第一条命令核参照表；出塌缩表的那条也带参照表（工具里再核一遍，不过就不写、不打印 r_col）
+    gate, _ = lines[0]
+    reference = next(c for c, _ in _commands(_draft("reference", "--version", "min", third=None)) if "--references" in c)
+    assert gate.startswith("python tools/collapse_stage1.py --references ") and "--require-clear" in gate
+    assert _arg(gate, "--references") == _arg(reference, "--references") == _arg(table[0], "--references")
+    scenes = [x for i, x in enumerate(shlex.split(gate)) if shlex.split(gate)[i-1] == "--scene"]
+    assert scenes == sorted({_arg(c, "--features").rsplit("/", 1)[1][:-len("-2000")] for c in run}) and len(scenes) == 2
+    assert "--reference-correction-done" not in " ".join(c for c, _ in lines)                # 开关只能人手加
     assert all("--split validation" in c and "--split test" not in c for c in run)      # 只用验证段，测试段不碰
     assert all("--limit" not in c for c in run)
     outs = [_arg(c, "--output") for c in run]
@@ -277,7 +285,7 @@ def test_collapse_stage_lines():
         assert argv[argv.index("--features")+1].endswith(f"/{scene}-2000")
     assert all(("ACTRUN" in k) == ("ACTRUN" in jobs.PENDING and c.startswith("python tools/action_check.py run ")) for c, k in lines)
     assert "PREREG-V11" not in jobs.PENDING                  # v1.1 已冻结（15:26 UTC）
-    full = [c for c, _ in _commands(_draft("collapse")) if c.startswith("python tools/collapse_stage1.py ")]
+    full = [c for c, _ in _commands(_draft("collapse")) if c.startswith("python tools/collapse_stage1.py ") and "--version" in c]
     assert sorted(c.split("--version ")[1].split()[0] for c in full) == ["full", "min"]
 
 
@@ -340,8 +348,12 @@ def test_calibration_check_and_addon_lines():
     check = [c for c, _ in lines if c.startswith("python run.py check ")]
     assert len(check) == 3
     addon = [(c, k) for c, k in lines if c.startswith("python run.py calibrate-addon ")]
-    assert len(addon) == 3 and all("P4P6" in k for _, k in addon)
+    assert len(addon) == 3 and "P4P6" not in jobs.PENDING     # TIERB（PR #84）已合入：A4 的补跑标定在档位根里放行
     assert all(" --structure lf --space-structure inv-nyq " in c for c, _ in addon)
+    check_addon = [c for c, _ in lines if c.startswith("python run.py check-addon ")]
+    assert len(check_addon) == 1 and "--system double_well " in check_addon[0] and "--base-calibration local" in check_addon[0]
+    assert _arg(check_addon[0], "--output").endswith("/check-addon") and " --structure lf --space-structure inv-nyq " in check_addon[0]
+    assert not any("check-addon" in c or "calibrate-addon" in c for c, _ in _commands(_draft("train", "--arms", "A1,A2,A3")))    # 只有 A4 要
 
 
 def test_arms_subset_and_refusals():
@@ -404,7 +416,7 @@ def _argv(command):
 
 
 @pytest.mark.parametrize("stage", ("train", "heldout"))
-def test_ready_lines_pass_run_py_and_p4p6_lines_are_refused(stage, tmp_path, monkeypatch):
+def test_every_run_py_line_passes_run_py(stage, tmp_path, monkeypatch):
     for name in ENVS:
         monkeypatch.delenv(name, raising=False)
     sv = _tool("summarize_small_validation")
@@ -413,7 +425,7 @@ def test_ready_lines_pass_run_py_and_p4p6_lines_are_refused(stage, tmp_path, mon
     seen = []
     monkeypatch.setattr(run.subprocess, "run", lambda command, **kw: seen.append(kw["env"]) or Namespace(returncode=0))
     monkeypatch.chdir(tmp_path)
-    passed = refused = 0
+    passed = 0
     for command, pending in lines:
         if not command.startswith("python run.py "):
             continue
@@ -421,11 +433,6 @@ def test_ready_lines_pass_run_py_and_p4p6_lines_are_refused(stage, tmp_path, mon
         Path(argv[argv.index("--features-root")+1]).mkdir(parents=True, exist_ok=True)
         if "--training-run" in argv:
             Path(argv[argv.index("--training-run")+1]).mkdir(parents=True, exist_ok=True)
-        if "P4P6" in pending:
-            with pytest.raises(SystemExit):
-                run.main(argv[2:])
-            refused += 1
-            continue
         assert pending <= {"M1", "ENC21"}, command
         assert run.main(argv[2:]) == 0, command
         env = seen[-1]
@@ -440,7 +447,7 @@ def test_ready_lines_pass_run_py_and_p4p6_lines_are_refused(stage, tmp_path, mon
             root = root.removesuffix("-mr1")
         assert root == label, (label, command)          # summarize_ladder 核“变体和结果根目录名一致”
         passed += 1
-    assert passed and refused
+    assert passed
 
 
 # ---------- 5. 未就绪的前置 ----------

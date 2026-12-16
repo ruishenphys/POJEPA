@@ -22,7 +22,7 @@
 
 还没就绪的前置（PENDING）：生成器知道哪些行依赖哪一项。不写 --draft 时，只要选中的行依赖没就绪的项就报错并列出原因，不悄悄漏排；
 写 --draft 时这些行以 “# PENDING[...]” 开头写出来（run_jobs.py 当注释跳过），用来提前核对任务表的样子。就绪一项就从 PENDING 删掉
-（tests/test_stage1_jobs.py 核对：标为就绪的行都能过 run.py 的参数解析和放行检查，标为 P4P6 未就绪的行现在确实被 run.py 拒绝）。
+（tests/test_stage1_jobs.py 核对：每条 run.py 行都能过 run.py 的参数解析和放行检查；P4/P6 即 TIERB，PR #84，已合入）。
 """
 import argparse
 import importlib.util
@@ -51,8 +51,6 @@ PENDING = {
              "只建 V-JEPA 2，runtime/cache.py 等把编码器 sha 钉在 V-JEPA 2，2.1 的特征读不进来",
     "ACTRUN": "动作检查 tools/action_check.py run 还没在 Stage 1 各臂的真实结构上实跑过（预登记 v1.1 §8.2.1：跑不了要补到能跑，"
               "不许跳过任何一条运行）。CPU、随机初值的模型就能验；A3、A4、A6 在整体流档位下的模型要等 P4/P6 合入才建得出来",
-    "P4P6": "TF、TF 加一致性损失、JEPA-WM 参数匹配版和 identity 在整体流结构（--structure lf / --space-structure）的档位下还没放行，"
-            "A4 的补跑标定也没放行（线程“给 TF 和 JEPA-WM 对照接上规模档位”）",
     "PEXAM": "物理考卷代码（PEXAM3/PEXAM4）还在没推送的分支上，没有合入 full-model，答卷和判分命令写不出来",
     "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
 }
@@ -96,11 +94,11 @@ class Arm:
 ARMS = {a.name: a for a in (
     Arm("A1", "method", "po_jepa_full", "LF + inv + nyq（正式方法）"),
     Arm("A2", "method", "po_jepa_no_consistency", "A1 去掉一致性损失"),
-    Arm("A3", "method", "matched_transformer", "同预算 TF", pending=("P4P6",)),
-    Arm("A4", "method", "transformer_consistency", "TF 加同样的一致性损失（2×2 第四格）", pending=("P4P6",)),
+    Arm("A3", "method", "matched_transformer", "同预算 TF"),
+    Arm("A4", "method", "transformer_consistency", "TF 加同样的一致性损失（2×2 第四格）"),
     # A5 不进留出参数段：MRES 的开关只收 run、resume、evaluate（run.py 拒绝 transfer），这条臂要回答的是 12×12 和滚动，不是参数外推
     Arm("A5", "mr1", "matched_transformer", "TF 多分辨率臂（排除“见过 8×8”）", scenes=("double_well",), transfer=False),
-    Arm("A6", "method", "jepa_wm_small", "JEPA-WM 配方的参数匹配版（按档放大）", pending=("P4P6",)),
+    Arm("A6", "method", "jepa_wm_small", "JEPA-WM 配方的参数匹配版（按档放大）"),
     Arm("A7", "dg", "po_jepa_full", "LF + inv + dg（消融表，dg 正式方法里关）"),
 )}
 # 结果根 → identity 行是否就绪（整体流结构的根里 identity 现在被 run.py 拒绝）
@@ -119,7 +117,7 @@ def arm_scenes_in(version, name):
 CONTROL_ARMS = ("A3", "A4", "A5", "A6")     # 对照臂；我方臂 A1、A2（和消融 A7）不替补
 RESERVE_SEEDS = (1706, 1707)                # 固定顺序；每个（臂，场景）最多 2 条
 COLLAPSE_THRESHOLD = 0.01                   # r_col = 验证段总体 relative_shift:swap；小于它记“动作通路塌缩”
-ROOT_PENDING = dict(method=("P4P6",), dg=("P4P6",), mr1=())
+ROOT_PENDING = dict(method=(), dg=(), mr1=())      # P4/P6（TIERB，PR #84，full-model 8f5004d）合入后各根的 identity 都已放行
 CALIBRATED_ROOTS = ("method", "dg")         # 自己重新标定（改前向和目标式）；mr1 读现结构的标定（另排一行现结构标定）
 
 
@@ -327,6 +325,11 @@ def main(argv=None):
                   "is read: these are not Stage 1 results. If the action-aware linear reference (dmdS) is below "
                   f"{REFERENCE_FLOOR:g} overall in a scene, the fixed collapse line 0.01 may be too high there: stop and hand "
                   "the table to the prereg thread BEFORE any run's collapse mark is looked at (prereg section 7, note of 15:35 UTC).")
+        t.comment("HOW TO RETURN IT: put the whole directory "
+                  f"{a.results}/stage1-s{a.scale}-reference-shift/ into the return pack as soon as segment RS has run, ahead of "
+                  "any training result. No Stage 1 run's r_col may be looked at until the prereg thread has confirmed this "
+                  "table (once one is seen the collapse line can no longer be changed). The 'collapse' stage enforces it: its "
+                  "gate and its table refuse to run unless every scene's reference table is there and clear.")
         t.segment(f"S1-{a.scale}-AT", f"truth of the validation windows (CPU, {len(systems)} commands, once per scene)")
         for s in systems:
             name = scene_name(s)
@@ -388,6 +391,11 @@ def main(argv=None):
                 t.add(f"python run.py calibrate-addon {ds(name, n)} --updates {updates} {root_flags(a.scale, 'method')} "
                       f"--features-root {feats(name)} --base-calibration local --device cuda:0 "
                       f"--output {root_dir(a.results, a.scale, 'method')}/calibrate-addon/{name}", (*needs, *ARMS["A4"].pending))
+            name = scene_name(systems[0])        # TIERB（PR #84）：补跑标定之后可以排一行 check-addon；和 check 一样只在第一个场景上做
+            t.segment(f"S1-{a.scale}-CA2", "check of the add-on calibration (GPU, on the first scene; after CA)")
+            t.add(f"python run.py check-addon {ds(name, n)} --updates {updates} {root_flags(a.scale, 'method')} "
+                  f"--features-root {feats(name)} --base-calibration local --device cuda:0 "
+                  f"--output {root_dir(a.results, a.scale, 'method')}/check-addon", (*needs, *ARMS["A4"].pending))
         jobs = runs()
         refs = [(r, s) for r in fresh_roots for s in systems if r != "mr1" or s in ARMS["A5"].scenes]
         t.segment(f"S1-{a.scale}-D", f"training + evaluation (GPU, {len(jobs)} trainings and {len(refs)} identity evaluations, "
@@ -422,6 +430,12 @@ def main(argv=None):
                   "included; no run may be skipped. Truth and probe files come from the 'reference' stage (before training). "
                   "Not collapsed does not mean the action is used correctly: that is read from the exam only.")
         jobs = runs()
+        refs = f"{a.results}/action-check-s{a.scale}/reference"
+        scenes = [scene_name(s) for s in systems if any(x == s for _, x, _ in jobs)]
+        t.segment(f"S1-{a.scale}-AG", "gate (CPU, FIRST): the reference table of every scene is there and clear (dmdS >= "
+                  f"{REFERENCE_FLOOR:g} at both ranks, action-blind references 0). Exit code 1 = STOP: run nothing below and look "
+                  "at no run's r_col; hand the reference table to the prereg thread (prereg section 7, notes of 15:35 and 16:03 UTC)")
+        t.add(f"python tools/collapse_stage1.py --references {refs} --require-clear " + " ".join(f"--scene {x}" for x in scenes), needs)
         t.segment(f"S1-{a.scale}-AC", f"action check of every run (GPU, {len(jobs)} independent; refuses to overwrite)")
         for arm, s, seed in jobs:
             name = scene_name(s)
@@ -434,7 +448,7 @@ def main(argv=None):
         roots = [root_dir(a.results, a.scale, r) for r in used_roots]
         for version in (("min", "full") if a.version == "full" else ("min",)):
             t.add("python tools/collapse_stage1.py " + " ".join(f"--results {root}" for root in roots)
-                  + f" --version {version} --output {a.results}/stage1-s{a.scale}-collapse-{version}", needs)
+                  + f" --version {version} --references {refs} --output {a.results}/stage1-s{a.scale}-collapse-{version}", needs)
         # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.1，功劳归属写法 A）。
         # 读 AS 写的 r_col.json（考卷相对判分读的是同一个文件）。v1.0 补注 (4)：先跑最小版、后补完整版时两份结论都报，所以完整版
         # 也出一份最小版的判定（只用双井、单摆和最小版的臂）；跑了完整版时三场景那份是主结论，最小版那份加 --supplement

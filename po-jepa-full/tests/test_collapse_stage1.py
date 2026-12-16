@@ -342,9 +342,50 @@ def test_reference_table_missing_rows_and_cli_modes(tmp_path):
             cs.main(bad)
 
 
+def test_collapse_table_is_gated_by_the_reference_table(tmp_path, capsys):
+    """预登记 §7 补注三：参照表确认之前任何一条运行的 r_col 都不能看。出塌缩表必须先过参照表的闸门，不过就不写文件、不打印 r_col。"""
+    roots = full_min(tmp_path, {("A3", DW, 1704)})
+    args = [x for r in roots for x in ("--results", str(r))]
+    out = tmp_path/"out"
+    with pytest.raises(SystemExit):                          # 两个都不给不行
+        cs.main([*args, "--version", "min", "--output", str(out)])
+    folder = references(tmp_path, {DW: (.3, .3)})            # 单摆没有参照表
+    assert cs.main([*args, "--version", "min", "--references", str(folder), "--output", str(out)]) == 1
+    err = capsys.readouterr()
+    assert PEND in err.err and "没有参照表" in err.err and not out.exists() and "1e-06" not in err.out+err.err and "collapsed" not in err.out
+    assert cs.main(["--references", str(folder), "--require-clear", "--scene", DW, "--scene", PEND]) == 1
+    assert cs.main(["--references", str(folder), "--require-clear", "--scene", DW]) == 0
+    for low in ((.049, .3), (.3, .049)):                     # 两档 dmdS 任一档低于 0.05 都不放行
+        references(tmp_path, {DW: (.3, .3), PEND: low})
+        assert cs.reference_gate(folder, [DW, PEND]) and cs.main([*args, "--version", "min", "--references", str(folder), "--output", str(out)]) == 1
+    references(tmp_path, {DW: (.3, .3), PEND: (.05, .05)})
+    ref(tmp_path, PEND, "dmd_noact_r64", .002)               # 不看动作的参照不是 0：工具自检没过
+    assert any("应当恰为 0" in x for x in cs.reference_gate(folder, [DW, PEND]))
+    assert cs.main([*args, "--version", "min", "--references", str(folder), "--output", str(out)]) == 1 and not out.exists()
+    (folder/f"{PEND}-validation"/"dmdS_r64.json").unlink()
+    ref(tmp_path, PEND, "dmd_noact_r64", 0.)
+    assert any("dmdS_r64" in x for x in cs.reference_gate(folder, [PEND]))
+    capsys.readouterr()
+    # 显式的“更正已走完”开关：原话记进输出
+    assert cs.main([*args, "--version", "min", "--reference-correction-done", "预登记 §9", "--output", str(out)]) == 0
+    assert json.loads((out/"stage1_collapse.json").read_text(encoding="utf-8"))["reference_gate"] == dict(overridden=True, note="预登记 §9")
+    references(tmp_path, {DW: (.3, .3), PEND: (.05, .05)})
+    assert cs.reference_gate(folder, [DW, PEND]) == [] and cs.reference_gate(folder, []) == ["没有要核的场景"]
+    assert cs.main([*args, "--version", "min", "--references", str(folder), "--output", str(out)]) == 0
+    assert json.loads((out/"stage1_collapse.json").read_text(encoding="utf-8"))["reference_gate"] == dict(
+        references=str(folder), scenes=[DW, PEND], clear=True)
+    for bad in ([*args, "--version", "min", "--references", str(folder), "--reference-correction-done", "x", "--output", str(out)],
+                [*args, "--version", "min", "--require-complete", "--references", str(folder)],
+                ["--references", str(folder), "--require-clear"], ["--references", str(folder), "--scene", DW, "--output", str(out)],
+                [*args, "--version", "min", "--references", str(folder), "--require-clear", "--scene", DW]):
+        with pytest.raises(SystemExit):
+            cs.main(bad)
+
+
 def test_cli_and_markdown(tmp_path, capsys):
     roots = full_min(tmp_path, {("A3", DW, 1704)})
     args = [x for r in roots for x in ("--results", str(r))]
+    args += ["--references", str(references(tmp_path, {DW: (.3, .3), PEND: (.2, .2)}))]
     assert cs.main([*args, "--version", "min", "--output", str(tmp_path/"out")]) == 0
     text = (tmp_path/"out"/"STAGE1_COLLAPSE.md").read_text(encoding="utf-8")
     assert "--reserve A3:double_well:1706" in text and "1 / 3 条运行动作通路塌缩" in text and "只用验证段" in text
@@ -357,7 +398,8 @@ def test_cli_and_markdown(tmp_path, capsys):
     assert set(table) == {DW, PEND} and set(table[DW]) == {"A1", "A2", "A3", "A4", "A5", "A6"} and set(table[PEND]) == {"A1", "A2", "A3", "A4"}
     assert table[DW]["A3"] == {"1703": OK, "1704": BAD, "1705": OK, "1706": .5} and table[PEND]["A4"]["1705"] is None
     with pytest.raises(SystemExit):
-        cs.main(["--results", str(roots[0]), "--results", str(roots[0]), "--version", "min", "--output", str(tmp_path/"o2")])
+        cs.main(["--results", str(roots[0]), "--results", str(roots[0]), "--version", "min", "--reference-correction-done", "x",
+                 "--output", str(tmp_path/"o2")])
 
 
 @pytest.mark.parametrize("statuses, control, want", [
