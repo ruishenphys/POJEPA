@@ -222,7 +222,8 @@ class Pendulum(SecondOrder):
     θ = 0 竖直向下，θ 增大时摆锤往画面右边走；摆锤的世界位置 L·(sin θ, −cos θ)，切向单位向量 (cos θ, sin θ)。
     动作是作用在摆锤上的二维力，只有切向分量起作用（力矩 = L·F·t̂，θ̈ 的贡献 = F·t̂/(mL)），K = 4 rad/s² 每单位动作
     （u = (0.5, 0) 在 θ = 0 时给 2 rad/s²，与 S22 探针单摆的标量力矩相同）。
-    物理参数：g_over_l（默认 9.81 s⁻²，小角周期 2.006 s，每周期约 8 帧）、damping γ（默认 0.2 s⁻¹）。
+    物理参数：g_over_l（默认 9.81 s⁻²，小角周期 2.006 s，每周期约 8 帧）、damping γ（默认 0.2 s⁻¹）、drive（PRAND：动作系数
+    K·drive，默认 1）。
     初值（t = −1，流 0）：θ ∈ U(−π, π)、θ̇ ∈ U(−3, 3) rad/s。每 tick RK4 50 步。
     相邻两帧转角不保证 < π（S23a-fix1，Codex 补审）：动作能往摆里持续做功，g/l = 16、无阻尼时专门构造的动作序列能到 1.43π。
     v6 规则的随机动作下实测（每组 2000 条）：默认参数增益 1/2/4 最大 0.53π/0.58π/0.67π；最极端的角（g/l = 16、无阻尼）
@@ -239,14 +240,21 @@ class Pendulum(SecondOrder):
         g = rng(self.name, trajectory_id, 0)
         return np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
 
-    def field(self, q, u, gl, gamma):
+    def field(self, q, u, gl, gamma, k=None):
+        """k：动作系数（rad/s² 每单位动作）= K·drive（PRAND）；None = 原常数 K。"""
         th, om = q
-        return np.array([om, -gl*math.sin(th)-gamma*om+self.K*(u[0]*math.cos(th)+u[1]*math.sin(th))])
+        k = self.K if k is None else k
+        return np.array([om, -gl*math.sin(th)-gamma*om+k*(u[0]*math.cos(th)+u[1]*math.sin(th))])
+
+    def coeffs(self, params):
+        """→ (g/l, γ, K·drive)：tick 和 timing（tick 内部时刻）共用。drive = 1 时 K·1.0 = K，与加 drive 之前逐位相同。"""
+        return (param(self.name, params, "g_over_l"), param(self.name, params, "damping"),
+                self.K*param(self.name, params, "drive"))
 
     def tick(self, q, u, params, substeps=None):
-        gl, gamma = param(self.name, params, "g_over_l"), param(self.name, params, "damping")
+        gl, gamma, k = self.coeffs(params)
         n = self.SUBSTEPS if substeps is None else substeps
-        return _rk4(lambda x: self.field(x, u, gl, gamma), q, PERIOD/n, n)
+        return _rk4(lambda x: self.field(x, u, gl, gamma, k), q, PERIOD/n, n)
 
     def bob_rc(self, theta):
         theta = np.asarray(theta, dtype=np.float64)
@@ -274,7 +282,8 @@ class CartPole(SecondOrder):
       m·l·cos θ·ẍ + m·l²·θ̈ = m·g·l·sin θ − c·θ̇，c = m·l²·POLE_DAMPING
     解 2×2 线性方程（行列式 m·l²·(M + m·sin²θ) > 0）。g = 9.81，K = 1.5 N 每单位动作，POLE_DAMPING = 0.1 s⁻¹。
     轨道两端有缓冲：|x| > 1.6 后 F_wall = −400·(|x| − 1.6)·sgn x − 20·ẋ（默认参数下约 40% 的轨迹碰到缓冲，约 2% 的帧在缓冲里）。
-    物理参数：length l（默认 1，[0.6, 1.4]）、mass_ratio m/M（默认 0.3）、friction b（小车粘滞摩擦，默认 0.5）。
+    物理参数：length l（默认 1，[0.6, 1.4]）、mass_ratio m/M（默认 0.3）、friction b（小车粘滞摩擦，默认 0.5）；PRAND 加
+    gravity g（默认 9.81）、pole_damping（默认 0.1 s⁻¹）、drive（推力 K·drive，默认 1），默认值就是原来的类常数。
     初值（t = −1，流 0）：x ∈ U(−1, 1)、ẋ ∈ U(−0.5, 0.5)、θ ∈ U(−π, π)、θ̇ ∈ U(−2, 2)。每 tick RK4 100 步。
     画面（每单位 36 像素）：灰色轨道和两端缓冲块，小车浅灰矩形（0.5 × 0.25），灰色摆杆，摆锤是调节项颜色的光点。
     状态 (x, ẋ, θ, θ̇)，θ 不回绕。
@@ -295,21 +304,34 @@ class CartPole(SecondOrder):
         g = rng(self.name, trajectory_id, 0)
         return np.array([g.uniform(-1., 1.), g.uniform(-.5, .5), g.uniform(-math.pi, math.pi), g.uniform(-2., 2.)])
 
-    def field(self, q, u, l, m, b):
+    def field(self, q, u, l, m, b, g=None, c=None, k=None):
+        """g、c、k：重力加速度、摆杆阻尼率、动作系数（PRAND 的 gravity、pole_damping、K·drive）；None = 原常数 G、POLE_DAMPING、K。"""
+        g = self.G if g is None else g
+        c_pole = self.POLE_DAMPING if c is None else c
+        k = self.K if k is None else k
         x, xd, th, om = q
         s, c = math.sin(th), math.cos(th)
         wall = 0.
         if abs(x) > self.TRACK:
             wall = -self.WALL_K*(abs(x)-self.TRACK)*math.copysign(1., x)-self.WALL_C*xd
-        r1 = self.K*u[0]+m*l*om*om*s-b*xd+wall
-        r2 = m*self.G*l*s-m*l*l*self.POLE_DAMPING*om
+        r1 = k*u[0]+m*l*om*om*s-b*xd+wall
+        r2 = m*g*l*s-m*l*l*c_pole*om
         det = m*l*l*(self.M+m*s*s)
         return np.array([xd, (m*l*l*r1-m*l*c*r2)/det, om, ((self.M+m)*r2-m*l*c*r1)/det])
 
-    def tick(self, q, u, params, substeps=None):
+    def coeffs(self, params):
+        """→ (l, m, b, g, c, k)：tick、energy 和 timing 共用。gravity、pole_damping、drive 不在 params 里时取类常数
+        （G、POLE_DAMPING、K；测试会临时改类常数），在时取参数；默认值与类常数相同，所以基础场景逐位不变。"""
         l, ratio, b = (param(self.name, params, n) for n in ("length", "mass_ratio", "friction"))
+        g = param(self.name, params, "gravity") if "gravity" in params else self.G
+        c = param(self.name, params, "pole_damping") if "pole_damping" in params else self.POLE_DAMPING
+        k = self.K*param(self.name, params, "drive") if "drive" in params else self.K
+        return l, ratio*self.M, b, g, c, k
+
+    def tick(self, q, u, params, substeps=None):
+        l, m, b, g, c, k = self.coeffs(params)
         n = self.SUBSTEPS if substeps is None else substeps
-        return _rk4(lambda z: self.field(z, u, l, ratio*self.M, b), q, PERIOD/n, n)
+        return _rk4(lambda z: self.field(z, u, l, m, b, g, c, k), q, PERIOD/n, n)
 
     def check(self, q, params):
         if not np.isfinite(q).all() or abs(q[0]) > self.BOUND:
@@ -317,9 +339,9 @@ class CartPole(SecondOrder):
 
     def energy(self, q, params):
         """无摩擦、无推力、不碰缓冲时守恒的机械能（测试用）。"""
-        l, m = param(self.name, params, "length"), param(self.name, params, "mass_ratio")*self.M
+        l, m, _, g, _, _ = self.coeffs(params)
         x, xd, th, om = q
-        return .5*(self.M+m)*xd**2+m*l*xd*om*math.cos(th)+.5*m*l*l*om**2+m*self.G*l*math.cos(th)
+        return .5*(self.M+m)*xd**2+m*l*xd*om*math.cos(th)+.5*m*l*l*om**2+m*g*l*math.cos(th)
 
     def to_rc(self, x, y):
         return np.array([SIZE/2-self.SCALE*y, SIZE/2+self.SCALE*x])
@@ -351,7 +373,8 @@ class SpringChain(SecondOrder):
     （drive=1 时动作对受控质点只改 0.7–1.6 像素，见 unified-plan/scenes/2026-12-05_scene-fixes-spec.md）。第 0 个质点在每个模态里都有分量（sin(jπ/(n+1)) ≠ 0），所以每个模态都能被激发。
     模态频率（无阻尼）ω_j = 2√k·sin(jπ/(2(n+1)))，j = 1…n；有阻尼时 ω_j,d = √(ω_j² − γ²/4)，衰减率 γ/2。
     分段常数动作下按矩阵指数精确推进（scipy.linalg.expm，[d, ḋ, 1] 的增广系统），没有时间离散误差。
-    物理参数：n（默认 4，2…6）、stiffness k（默认 16 s⁻²，[9, 25]）、damping γ（默认 0.1 s⁻¹，[0, 0.5]）、drive（默认 1，[0.25, 4]）。
+    物理参数：n（默认 4，2…6）、stiffness k（默认 16 s⁻²，[9, 25]）、damping γ（默认 0.1 s⁻¹，[0, 1]）、drive（默认 1，[0.25, 6]）
+    （PRAND 2026-12-16 放宽 damping、drive 的上限，默认值不变）。
     初值（t = −1，流 0）：d ∈ U(−0.15, 0.15)²、ḋ ∈ U(−0.5, 0.5)²。
     画面（每单位 48 像素）：两端浅灰墙条，灰色弹簧细线，质点是光点（第 0 个调节项颜色，其余青、品红、黄、绿、紫）。
     状态：质点世界位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
@@ -442,7 +465,8 @@ class BouncingBalls(SecondOrder):
     碰撞（芝诺现象）。这是近似，只在球被慢慢顶住时出现；其余约束照常找事件、按 e 反弹（S23a-fix1：原来一出现静止接触就整段
     自由推进再全局投影，别的球的碰撞被吞掉）。没有往里顶的加速度时，再慢的碰撞也照常按 e 反弹（所以 e = 1、无动作、无阻力时
     动能精确守恒）。每个子步最多 MAX_EVENTS 次碰撞，超过时剩下的时间不再找事件，末尾投影（实测扫描里没有触发）。
-    物理参数：n（默认 3，1…5）、restitution e（默认 0.9，[0.5, 1]）、drag β（默认 0.2 s⁻¹，[0, 1]）。
+    物理参数：n（默认 3，1…5）、restitution e（默认 0.9，[0.5, 1]）、drag β（默认 0.2 s⁻¹，[0, 1]）、drive（PRAND：动作系数
+    K·drive，默认 1）。
     初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²。
     画面（每单位 48 像素）：浅灰方框墙（内沿就是 W），球是抗锯齿实心圆盘（半径 9.6 像素；第 0 个调节项颜色，其余青、品红、黄、绿）。
     状态：位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
@@ -675,11 +699,15 @@ class BouncingBalls(SecondOrder):
     def tick(self, q, u, params, substeps=None):
         n, e, beta = (param(self.name, params, x) for x in ("n", "restitution", "drag"))
         pos = q[:2*n].reshape(n, 2).copy(); vel = q[2*n:].reshape(n, 2).copy()
-        acc = np.zeros((n, 2)); acc[0] = self.K*u
+        acc = np.zeros((n, 2)); acc[0] = self.gain(params)*u
         m = self.SUBSTEPS if substeps is None else substeps
         for _ in range(m):
             self.substep(pos, vel, acc, beta, e, PERIOD/m)
         return np.concatenate((pos.ravel(), vel.ravel()))
+
+    def gain(self, params):
+        """动作系数 K·drive（PRAND）；tick 和 timing 共用。drive = 1 时 K·1.0 = K，逐位不变。"""
+        return self.K*param(self.name, params, "drive")
 
     def check(self, q, params):
         n = param(self.name, params, "n")
@@ -716,7 +744,8 @@ class Wave(SecondOrder):
     子步内源取子步中点的位置（相移 e^{−ik·p}，亚像素平移，二阶精度），对常数 f_k 用阻尼振子的精确传播子推进（k = 0 单独处理）。
     所有非零模都是欠阻尼（γ/2 < c·2π，由参数范围保证）。每个 tick 从实空间的场重新做 FFT，所以续算与整条轨迹逐位相同。
     格点 N = 128（每格 2 像素），空间离散是谱方法（拉普拉斯 = −|k|²）。
-    物理参数：speed c（默认 0.15 域长/秒，[0.08, 0.3]）、damping γ（默认 0.1 s⁻¹）、load（默认 0.25，[0, 0.4]）。
+    物理参数：speed c（默认 0.15 域长/秒，[0.08, 0.3]）、damping γ（默认 0.1 s⁻¹）、load（默认 0.25，[0, 0.4]）、drive（PRAND：
+    激振源速度 SPEED·drive，默认 1）。
     c 大时高波数模每帧转过的相位超过 π（ω·0.25 s > π ⇔ 每域长超过 2/c 个波长），两帧之间会混叠，这是有意测时间离散的设置。
     初值（t = −1，流 0）：3 个高斯团（中心均匀、σ ∈ U(0.04, 0.08)、幅值 ∈ ±U(0.2, 0.4)，符号随机）减去空间平均，
     再叠加激振源在 p0 的稳态凹陷 −load·(B − B̄)；u_t = 0；p0 均匀。
@@ -743,6 +772,10 @@ class Wave(SecondOrder):
         c = (np.arange(n)+.5)/n
         d = (c-c[0]+.5) % 1.-.5                                 # 以第 0 格中心为原点的周期最小像距
         self.B0 = np.fft.rfft2(np.exp(-(d[:, None]**2+d[None, :]**2)/(2*self.SOURCE_SIGMA**2)))
+
+    def source_speed(self, params):
+        """激振源速度系数 SPEED·drive（域长/秒每单位动作，PRAND）；tick 和 timing 共用。drive = 1 时逐位不变。"""
+        return self.SPEED*param(self.name, params, "drive")
 
     def source_hat(self, p):
         """B(x − p) 的 rfft2：B0 平移到 p 的格点坐标（列 = p_x·N − 0.5，行 = (1 − p_y)·N − 0.5）。"""
@@ -797,7 +830,7 @@ class Wave(SecondOrder):
             raise ValueError("wave 的最低非零模必须欠阻尼（γ/2 < 2πc）")
         u, w, p = self.unpack(q)
         m = self.SUBSTEPS if substeps is None else substeps
-        dt = PERIOD/m; vel = self.SPEED*np.asarray(u_act, dtype=np.float64)
+        dt = PERIOD/m; vel = self.source_speed(params)*np.asarray(u_act, dtype=np.float64)
         xh, vh = np.fft.rfft2(u), np.fft.rfft2(w)
         for k in range(m):
             mid = p+vel*(k+.5)*dt

@@ -31,7 +31,7 @@ import math
 import numpy as np
 import torch
 
-from po_jepa import second_order
+from po_jepa import second_order, variants
 
 PERIOD = .25
 NYQUIST = math.pi/PERIOD
@@ -51,6 +51,7 @@ def _param(knobs, system, name):
 def true_modes(system, knobs) -> list:
     """→ [dict(decay s⁻¹, frequency rad/s, multiplicity, label)]，按 (frequency, decay) 排序；只含带内（≤ 4π）的。"""
     out = []
+    variants.require_dataset_params(knobs, "modal_spectrum.true_modes")    # PRAND：模态逐轨迹不同，没有数据集级的谱
     if system == "spring_chain":
         params = dict(knobs.params)
         _, wd, decay = second_order.SYSTEMS["spring_chain"].modes(params)

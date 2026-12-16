@@ -142,8 +142,10 @@ def test_landscape_and_push_levels_are_rebased():
     assert protocols.BY_ID["P7"].levels["landscape"] == {"轻": "policy=mixed", "标准": "policy=goal"}
     assert protocols.BY_ID["P13"].levels["landscape"]["标准"] == "depth=0.5,gain=2,background=checker,color=white"
     assert variants.PARAMS["landscape"] == {"depth": (1., (.05, 3.)), "drive": (1., (.25, 4.))}
-    assert variants.PARAMS["spring_chain"]["drive"] == (1., (.25, 4.))
-    assert sum(len(p) for p in variants.PARAMS.values()) == 33
+    assert variants.PARAMS["spring_chain"]["drive"] == (1., (.25, 6.))     # PRAND（2026-12-16）放宽上限 4 → 6
+    # PRAND（2026-12-16）加了 13 个方程系数参数（双井 a1、a3、k_y、drive；多粒子、单摆、弹球、波动的 drive；小车摆 gravity、
+    # pole_damping、drive；推方块 stiffness、drive），见 tests/test_prand.py
+    assert sum(len(p) for p in variants.PARAMS.values()) == 46
 
 
 # —— 6. goal 策略按 drive 推算 ——

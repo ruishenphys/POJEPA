@@ -123,13 +123,14 @@ class _Ode(_Scene):
     def __init__(self, system, trajectory_id, v, T):
         self.sys, self.tid, self.v = system, trajectory_id, v
         self.h = PERIOD/128
-        self.f = lambda x, ut: system.vfield(x, ut, v)+system.wall(x)
+        vr = self.vr = variants.resolve(system.name, v, trajectory_id)     # PRAND：这条轨迹的参数（prand 关时就是 v）
+        self.f = lambda x, ut: system.vfield(x, ut, vr)+system.wall(x)
         if v.process_noise:
-            self.xi = simulation._rng(trajectory_id, 6).standard_normal((T, 128, len(system.vinitial(trajectory_id, v))))
+            self.xi = simulation._rng(trajectory_id, 6).standard_normal((T, 128, len(system.vinitial(trajectory_id, vr))))
             self.scale = v.process_noise*math.sqrt(self.h)
 
     def start(self):
-        return self.sys.vinitial(self.tid, self.v).copy()
+        return self.sys.vinitial(self.tid, self.vr).copy()
 
     def tick(self, q, u, k):
         h, f = self.h, self.f
@@ -259,7 +260,7 @@ class _Push(_Scene):
     def __init__(self, system, trajectory_id, v, T):
         from . import new_systems
         self.impl = new_systems.SYSTEMS["push"]
-        self.tid, self.v, self.params = trajectory_id, v, dict(v.params)
+        self.tid, self.v, self.params = trajectory_id, v, variants.trajectory_params("push", v, trajectory_id)
         self.S = self.impl.STEPS_PER_TICK
         self.h = PERIOD/self.S
 
@@ -303,16 +304,16 @@ class _SecondOrder(_Scene):
         from . import second_order
         self.mod = second_order
         self.impl = second_order.SYSTEMS[system.name]
-        self.tid, self.v, self.params = trajectory_id, v, dict(v.params)
+        self.tid, self.v, self.params = trajectory_id, v, variants.trajectory_params(system.name, v, trajectory_id)
         name = system.name
         if name in ("pendulum", "cart_pole", "bouncing_balls", "wave"):
             self.S = self.impl.SUBSTEPS
         if name == "pendulum":
-            gl, gamma = (second_order.param(name, self.params, n) for n in ("g_over_l", "damping"))
-            self.field = lambda u: (lambda x: self.impl.field(x, u, gl, gamma))
+            gl, gamma, kk = self.impl.coeffs(self.params)          # 与 Pendulum.tick 同一份系数（含 PRAND 的 drive）
+            self.field = lambda u: (lambda x: self.impl.field(x, u, gl, gamma, kk))
         elif name == "cart_pole":
-            l, ratio, b = (second_order.param(name, self.params, n) for n in ("length", "mass_ratio", "friction"))
-            self.field = lambda u: (lambda z: self.impl.field(z, u, l, ratio*self.impl.M, b))
+            l, m, b, g, cp, kk = self.impl.coeffs(self.params)    # 与 CartPole.tick 同一份系数（含 gravity、pole_damping、drive）
+            self.field = lambda u: (lambda z: self.impl.field(z, u, l, m, b, g, cp, kk))
 
     def start(self):
         """→ (t = −1 的状态, t = 0 的状态)。"""
@@ -340,13 +341,13 @@ class _SecondOrder(_Scene):
         if name == "bouncing_balls":
             n, e, beta = (self.mod.param(name, self.params, x) for x in ("n", "restitution", "drag"))
             pos = c[:2*n].reshape(n, 2).copy(); vel = c[2*n:].reshape(n, 2).copy()
-            acc = np.zeros((n, 2)); acc[0] = self.impl.K*u
+            acc = np.zeros((n, 2)); acc[0] = self.impl.gain(self.params)*u
             self.impl.substep(pos, vel, acc, beta, e, h if full else h*(x1-x0))
             return np.concatenate((pos.ravel(), vel.ravel()))
         # wave：谱空间游标 (x̂, v̂, 起点的源位置 p_a, 起点位置 x_a, 当前位置)；子步中点的源位置相对起点算（同 Wave.tick）
         c_, gamma, load = (self.mod.param(name, self.params, x) for x in ("speed", "damping", "load"))
         xh, vh, pa, xa, _ = c
-        vel = self.impl.SPEED*np.asarray(u, dtype=np.float64)
+        vel = self.impl.source_speed(self.params)*np.asarray(u, dtype=np.float64)
         dt = h if full else h*(x1-x0)
         mid = pa+vel*((x0+x1)/2-xa)*h
         fh = -load*c_*c_*self.impl.k2*self.impl.source_hat(mid)
@@ -393,7 +394,7 @@ def _wave_walk(sc, q, u, k, x0, targets):
     """wave 的 _walk：游标在谱空间，取状态时做 irfft2，源位置 p = (p_a + vel·(x − x_a)·h) mod 1（同 Wave.tick 末尾）。"""
     c = sc.begin(q, u, k, x0); x = x0; res = []
     impl = sc.impl; h = PERIOD/sc.S
-    vel = impl.SPEED*np.asarray(u, dtype=np.float64)
+    vel = impl.source_speed(sc.params)*np.asarray(u, dtype=np.float64)
     shape = (impl.N, impl.N)
 
     def out(c, x):

@@ -39,28 +39,39 @@ S24c 新增流 12 = 相机（pan 的方向角）。
   S25b3：pair 可以和时间采样、空间采样一起用，前一帧始终是 0.25 s（1 tick）前的画面（不是视频流里的上一帧）；
   时间采样下前一帧另画（po_jepa.timing.pair_frames），新增流 13 = 前一帧落在既不是整 tick、也不是任何一帧时刻上时的像素噪声。
 """
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 import math
+
+import numpy as np
 
 # 每个场景可调的物理参数：名字 → (默认值, 允许范围)
 PARAMS = {
-    "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3))},
+    # PRAND（2026-12-16）：双井方程 ẋ = a1·x − a3·x³ − coupling·y + tilt + drive·u_x，ẏ = −k_y·y − coupling·x + drive·u_y
+    # 每一项的系数都成了参数（默认 1 = 原式，乘 1.0 逐位不变）；drive 是动作驱动强度（场景物理常数，同 landscape），不是执行增益 gain
+    "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3)), "a1": (1., (.25, 3.)), "a3": (1., (.25, 3.)),
+                    "k_y": (1., (.25, 3.)), "drive": (1., (.25, 4.))},
     "van_der_pol": {"mu": (.5, (.1, 1.5))},
-    "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.))},
+    "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.)), "drive": (1., (.25, 4.))},
     "advection_diffusion": {"diffusion": (2e-4, (0., 2e-3)), "flow": (.4, (.1, 1.)), "blobs": (3, (1, 5))},
     # 2026-12-05 场景修正：depth 下限 0.25 → 0.05（基础场景改成 depth=0.25，P2 要到 0.0625）；drive 是动作驱动强度
     # （dq/dt 里 u 的系数，场景自己的物理常数，和 advection_diffusion 的 flow 同一类；不是 P4 的执行增益 gain），默认 1 = 原式
     "landscape": {"depth": (1., (.05, 3.)), "drive": (1., (.25, 4.))},
     # S20b：v8 新场景（物理与渲染在 po_jepa.new_systems，那里的 PARAMS 就是这两项；范围的依据见 docs/segments/S20a.md §2）
     "gray_scott": {"feed": (.04, (.035, .05)), "kill": (.06, (.0595, .063)), "inject": (.05, (0., .2))},
-    "push": {"mu_s": (.3, (0., 1.)), "slope": (0., (0., .6)), "slope_dir": (0., (-180., 180.)), "size": (.8, (.4, 1.2))},
+    # PRAND：push 加 stiffness（接触刚度，原常数 Push.STIFF = 150）和 drive（推杆速度系数，乘原常数 Push.SPEED = 2）
+    "push": {"mu_s": (.3, (0., 1.)), "slope": (0., (0., .6)), "slope_dir": (0., (-180., 180.)), "size": (.8, (.4, 1.2)),
+             "stiffness": (150., (50., 600.)), "drive": (1., (.25, 4.))},
     # S23b：二阶场景（物理与渲染在 po_jepa.second_order，那里的 PARAMS 就是这五项；范围的依据见 docs/segments/S23a.md §3）
-    "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.))},
-    "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.))},
-    "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4))},
-    "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.))},
+    # PRAND：二阶场景的 drive 乘各自的动作常数 K（单摆 4、小车摆 1.5、弹球 1.5；波动是激振源速度 SPEED = 0.4），默认 1 = 原式；
+    # 小车摆另加 gravity（原常数 G = 9.81）和 pole_damping（原常数 POLE_DAMPING = 0.1 s⁻¹）
+    "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
+    "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
+    "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4)), "drive": (1., (.25, 2.5))},
+    "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.)), "gravity": (9.81, (2., 20.)),
+                  "pole_damping": (.1, (0., 1.)), "drive": (1., (.25, 4.))},
     # 2026-12-05：spring_chain 加 drive（第 0 个质点加速度里动作项 K·drive·u），默认 1 = 原式
-    "spring_chain": {"n": (4, (2, 6)), "stiffness": (16., (9., 25.)), "damping": (.1, (0., .5)), "drive": (1., (.25, 4.))},
+    # PRAND：damping 上限 0.5 → 1、drive 上限 4 → 6（逐轨迹范围要更宽才看得出；只放宽允许范围，默认值和已有数据集不变）
+    "spring_chain": {"n": (4, (2, 6)), "stiffness": (16., (9., 25.)), "damping": (.1, (0., 1.)), "drive": (1., (.25, 6.))},
     # TT2：MuJoCo 桌面沙盒（物理与渲染在 po_jepa.tabletop）。物理参数每条轨迹自己抽（质量、摩擦、恢复系数……），不是数据集级的
     # 调节项；数据集级只有场景族 family 和编码 tubelet（见 TABLETOP_KNOBS）
     "tabletop": {},
@@ -135,8 +146,16 @@ class Variant:
     drift: float = 0.                 # 相机中心绕画布中心逆时针转的角速度（rad/s），半径就是 pan 给的偏移；要 pan > 0
     # S25b 编码（默认值 = v7 的单帧复制）。只改编码时送进 tubelet 的两帧，不改物理、动作、画面和随机流
     tubelet: str = "dup"              # dup / pair：pair = 第 t−1、t 帧（相隔 1 tick = 0.25 s）组成 tubelet，只用于二阶场景
+    # PRAND（2026-12-16）：物理参数逐轨迹随机抽（见 PRAND 表和 trajectory_params）。None = 关（数据集级参数，与以前逐位相同）；
+    # train = 训练分布（各参数在训练区间内独立抽，避开 PRAND_COMBOS 的组合角）；combo = 组合留出（某一对参数落在组合角）；
+    # extrap = 区间外推（某一个参数落在外推区间，其余同 train）
+    prand: str | None = None
 
     def param(self, system: str, name: str):
+        """数据集级的物理参数。PRAND 开着时逐轨迹抽的参数没有数据集级的值，直接报错（要用 trajectory_params）。"""
+        if self.prand is not None and name in PRAND.get(system, {}):
+            raise ValueError(f"{system} 的 {name} 是逐轨迹随机参数（prand={self.prand}）：没有数据集级的值，用 "
+                             "variants.trajectory_params(system, v, trajectory_id)")
         default = PARAMS[system][name][0]
         return dict(self.params).get(name, default)
 
@@ -165,6 +184,171 @@ class Variant:
     def changes_observation(self) -> bool:
         return ((self.sigma, self.color, self.background, self.distractors, self.pixel_noise, self.occluders, self.movers)
                 != (None, "orange", "grid", 0, 0., 0, 0))
+
+
+# ———————————————————— PRAND：物理参数逐轨迹随机抽（2026-12-16，排查报告 D2/D3） ————————————————————
+# 每个场景方程里每一项的系数（几何量和物体个数除外：小车摆摆长、方块边长、弹球半径和个数 n 固定，Jerry 2026-12-15 定
+# 几何量不进考卷参数表）在每条轨迹上从连续区间独立抽。随机流 16（熵 [1703, 1000+场景序号, 轨迹编号, 16]，不经过
+# simulation.seed_entropy，所以和“当前数据集”无关），不碰初值（流 0）和动作（流 1、9）：同一编号在 prand 开、关和
+# 三种模式下的初值、下达动作逐位相同，可以配对比较。
+# 区间由 tools/prand_identifiability.py 的仿真器扫描定（docs/segments/PRAND.md §2）：每个参数在训练区间两端之间，
+# 4 帧上下文里的位置差远大于感知底（约 2.3 像素），事件参数（恢复系数、静摩擦）除外，见 PRAND.md §4。
+PRAND_MODES = ("train", "combo", "extrap")
+PRAND_STREAM = 16
+COMBO_QUANTILE = .25      # 组合角：两个参数都落在各自训练区间（按抽样刻度）靠指定一侧的 1/4
+
+
+@dataclass(frozen=True)
+class PrandRange:
+    """一个参数的逐轨迹分布。训练区间 [lo, hi]；外推区间 [ext_lo, ext_hi] 与训练区间相接、在它的一侧（不重叠）。
+    log = True 时按对数均匀抽（正的尺度系数），否则均匀抽（可以取 0 的项：阻尼、倾斜、耦合）。"""
+    lo: float
+    hi: float
+    ext_lo: float | None      # None = 这个参数不做区间外推（例如方向角 slope_dir）
+    ext_hi: float | None
+    log: bool = True
+
+    def value(self, u: float, extrap: bool = False) -> float:
+        a, b = (self.ext_lo, self.ext_hi) if extrap else (self.lo, self.hi)
+        if self.log:
+            return float(math.exp(math.log(a)+(math.log(b)-math.log(a))*u))
+        return float(a+(b-a)*u)
+
+
+def _R(lo, hi, ext_lo, ext_hi, log=True):
+    f = lambda x: None if x is None else float(x)
+    return PrandRange(float(lo), float(hi), f(ext_lo), f(ext_hi), log)
+
+
+# 场景 → {参数: 分布}。数值见 PRAND.md §2 的扫描表（脚本输出原样贴入）；改这里要重跑扫描。
+PRAND = {
+    "double_well": {"a1": _R(.6, 1.6, 1.6, 2.), "a3": _R(.6, 1.6, 1.6, 2.), "k_y": _R(.4, 2.5, 2.5, 3.),
+                    "coupling": _R(0., .4, .4, .5, False), "tilt": _R(-.2, .2, .2, .28, False), "drive": _R(1., 4., .7, 1.)},
+    "multi_particle": {"trap": _R(.3, .8, .8, 1.), "repulsion": _R(.5, 2.5, 2.5, 3.), "drive": _R(.7, 2.5, 2.5, 3.2)},
+    "landscape": {"depth": _R(.15, .6, .6, .8), "drive": _R(1., 3., 3., 3.8)},
+    "push": {"mu_s": _R(.1, .5, .5, .65, False), "slope": _R(0., .3, .3, .4, False), "slope_dir": _R(-180., 180., None, None, False),
+             "drive": _R(.6, 1.6, 1.6, 2.)},
+    "pendulum": {"g_over_l": _R(5., 13., 13., 16.), "damping": _R(0., .6, .6, .8, False), "drive": _R(.5, 2., 2., 2.6)},
+    "cart_pole": {"mass_ratio": _R(.15, .6, .6, .8), "friction": _R(0., .8, .8, 1., False), "gravity": _R(5., 14., 14., 18.),
+                  "pole_damping": _R(0., .6, .6, .8, False), "drive": _R(.5, 3., 3., 4.)},
+    "bouncing_balls": {"restitution": _R(.6, .95, .5, .6, False), "drag": _R(0., .6, .6, .8, False), "drive": _R(.4, 2.5, 2.5, 3.2)},
+    "spring_chain": {"stiffness": _R(9., 20., 20., 25.), "damping": _R(0., .5, .5, .8, False), "drive": _R(2., 5., 5., 6.)},
+    "wave": {"speed": _R(.1, .22, .22, .28), "damping": _R(0., .3, .3, .45, False), "load": _R(.1, .3, .3, .38, False),
+             "drive": _R(.6, 1.6, 1.6, 2.)},
+}
+# 组合留出：((参数 a, 一侧), (参数 b, 一侧))，一侧 = "hi" / "lo"（训练区间按抽样刻度的上 / 下 1/4）。train 模式拒绝落进任何组合角的
+# 抽样（两个参数的联合分布挖掉一个角，边缘分布在角所在那 1/4 里少了 1/4 的密度；其余参数之间完全独立）
+PRAND_COMBOS = {
+    "double_well": ((("a1", "hi"), ("a3", "lo")), (("coupling", "hi"), ("tilt", "hi"))),
+    "multi_particle": ((("trap", "lo"), ("repulsion", "hi")),),
+    "landscape": ((("depth", "hi"), ("drive", "lo")),),
+    "push": ((("mu_s", "lo"), ("slope", "hi")),),
+    "pendulum": ((("g_over_l", "hi"), ("damping", "lo")),),
+    "cart_pole": ((("gravity", "hi"), ("mass_ratio", "hi")), (("friction", "lo"), ("drive", "hi"))),
+    "bouncing_balls": ((("restitution", "hi"), ("drag", "lo")),),
+    "spring_chain": ((("stiffness", "hi"), ("damping", "lo")),),
+    "wave": ((("speed", "hi"), ("damping", "lo")),),
+}
+
+
+def _check_prand_table() -> None:
+    """导入时核 PRAND 表：参数是该场景 PARAMS 里的非整数参数；训练区间、外推区间都在 PARAMS 的允许范围内、lo < hi；
+    外推区间与训练区间相接（ext_lo = hi 或 ext_hi = lo）、不重叠；对数刻度的区间端点为正；组合里的参数在表里、一侧是 hi/lo。"""
+    for system, table in PRAND.items():
+        for name, r in table.items():
+            default, (lo, hi) = PARAMS[system][name]
+            assert not isinstance(default, int), (system, name)
+            assert lo <= r.lo < r.hi <= hi, (system, name)
+            if r.ext_lo is not None:
+                assert lo <= r.ext_lo < r.ext_hi <= hi and (r.ext_lo == r.hi or r.ext_hi == r.lo), (system, name)
+            else:
+                assert r.ext_hi is None
+            assert not r.log or r.lo > 0. and (r.ext_lo is None or r.ext_lo > 0.), (system, name)
+        assert any(r.ext_lo is not None for r in table.values()), system
+        assert set(PRAND_COMBOS) == set(PRAND) and PRAND_COMBOS[system], system
+        for combo in PRAND_COMBOS[system]:
+            assert len(combo) == 2 and combo[0][0] != combo[1][0], (system, combo)
+            assert all(n in table and side in ("hi", "lo") for n, side in combo), (system, combo)
+
+
+def _prand_rng(system: str, trajectory_id: int) -> np.random.Generator:
+    from . import datasets
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(
+        [1703, 1000+datasets.SYSTEMS.index(system), int(trajectory_id), PRAND_STREAM])))
+
+
+def _in_corner(names: tuple, u: np.ndarray, combo) -> bool:
+    """u（按抽样刻度的分位）是否落在组合角里：hi 一侧 u ≥ 1 − q，lo 一侧 u < q。"""
+    return all((u[names.index(n)] >= 1.-COMBO_QUANTILE) if side == "hi" else (u[names.index(n)] < COMBO_QUANTILE)
+               for n, side in combo)
+
+
+def _prand(system: str, mode: str, trajectory_id: int) -> tuple[dict, dict]:
+    """→ ({参数: 值}, 分层标记)。参数按 PRAND[system] 的顺序；分层标记 train 是 {}，combo 是 {"combo": (a, b)}，
+    extrap 是 {"extrap": p}。
+
+    抽法（流 16，按顺序消耗，三种模式的前半段完全相同，所以同一编号的 train 抽样就是 combo、extrap 的“底”）：
+    1. 训练抽样：每次抽 P 个 U(0,1)，落进任何组合角就整组重抽（拒绝抽样），直到不在任何角里；
+    2. combo：再抽一个整数选组合 j，再抽两个 U(0,1) 把这对参数换成组合角里的值（角内均匀，按抽样刻度）；
+       extrap：再抽一个整数选参数 p，再抽一个 U(0,1) 把 p 换成外推区间里的值（其余参数保持训练抽样）。"""
+    if system not in PRAND:
+        raise ValueError(f"{system} 没有逐轨迹参数表（prand 只用于 {tuple(PRAND)}）")
+    if mode not in PRAND_MODES:
+        raise ValueError(f"prand 必须是 {PRAND_MODES}")
+    if type(trajectory_id) is not int or trajectory_id < 0:
+        raise ValueError("trajectory_id 必须是非负整数")
+    table, combos = PRAND[system], PRAND_COMBOS[system]
+    names = tuple(table)
+    g = _prand_rng(system, trajectory_id)
+    while True:
+        u = g.random(len(names))
+        if not any(_in_corner(names, u, c) for c in combos):
+            break
+    ext, meta = None, {}
+    if mode == "combo":
+        j = int(g.integers(len(combos))); w = g.random(2)
+        for (name, side), x in zip(combos[j], w):
+            u[names.index(name)] = 1.-COMBO_QUANTILE*x if side == "hi" else COMBO_QUANTILE*x
+        meta = {"combo": tuple(n for n, _ in combos[j])}
+    elif mode == "extrap":
+        candidates = tuple(n for n in names if table[n].ext_lo is not None)
+        ext = candidates[int(g.integers(len(candidates)))]
+        u[names.index(ext)] = g.random()
+        meta = {"extrap": ext}
+    return {n: table[n].value(float(x), n == ext) for n, x in zip(names, u)}, meta
+
+
+def prand_draw(system: str, mode: str, trajectory_id: int) -> dict:
+    """这条轨迹抽到的逐轨迹参数 {参数: 值}（抽法见 _prand）。"""
+    return _prand(system, mode, trajectory_id)[0]
+
+
+def prand_meta(system: str, mode: str, trajectory_id: int) -> dict:
+    """评测分层用：combo / extrap 模式下这条轨迹换了哪一对 / 哪个参数（train 模式是 {}）。"""
+    return _prand(system, mode, trajectory_id)[1]
+
+
+def trajectory_params(system: str, v: "Variant", trajectory_id: int) -> dict:
+    """这条轨迹实际用的物理参数 dict（交给物理和画面）。prand 关时就是 dict(v.params)（与以前逐位相同）；
+    开时是数据集级的固定覆盖（不能和逐轨迹参数重名，validate 核）加上 prand_draw 的抽样。"""
+    if v.prand is None:
+        return dict(v.params)
+    return {**dict(v.params), **prand_draw(system, v.prand, trajectory_id)}
+
+
+def resolve(system: str, v: "Variant", trajectory_id: int) -> "Variant":
+    """→ 这条轨迹的“已定参数”调节项：prand 关时原样返回 v（同一个对象）；开时把抽到的参数写进 params、prand 置 None。
+    只给物理和画面内部用（vfield、vinitial、spots、policy_anchor）；和当前数据集的调节项比相等、写缓存键时仍用原来的 v。"""
+    if v.prand is None:
+        return v
+    return replace(v, params=tuple(sorted(trajectory_params(system, v, trajectory_id).items())), prand=None)
+
+
+def require_dataset_params(v: "Variant", where: str) -> None:
+    """按数据集级参数读物理参数（dict(v.params)）的工具在 prand 开着时直接报错，免得静默用默认值。"""
+    if v.prand is not None:
+        raise ValueError(f"{where}：数据集的物理参数逐轨迹随机（prand={v.prand}），这里按数据集级参数读，还没接逐轨迹参数"
+                         "（variants.trajectory_params）")
 
 
 _ALIASES = {f.name for f in fields(Variant)} - {"params"}
@@ -271,6 +455,14 @@ def validate(system: str, v: Variant) -> None:
         # S21a 的 goal 策略按“下达动作 ∝ 受控点速度”做开环推算（System.policy_anchor 的 K）；二阶场景的动作是力，
         # 这个推算不成立（wave 的激振源是速度控制，但它和 gray_scott 的注入点一样没有要推到目标的受控点）
         raise ValueError(f"{system} 是二阶场景，动作是力：S21a 的开环朝目标推算不适用，policy 只能是 random")
+    if v.prand is not None:
+        if v.prand not in PRAND_MODES:
+            raise ValueError(f"调节项越界：prand ∈ {PRAND_MODES}")
+        if system not in PRAND:
+            raise ValueError(f"{system} 没有逐轨迹参数表：prand 只用于 {tuple(PRAND)}")
+        fixed = sorted(set(dict(v.params)) & set(PRAND[system]))
+        if fixed:
+            raise ValueError(f"{system} 的 {fixed} 在 prand 下逐轨迹随机，不能同时写成数据集级的固定值")
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
     if v.tubelet == "pair":
@@ -290,9 +482,9 @@ GENERAL_SAMPLES = {"gain": "2", "axes": "x", "segments": "2", "zero": "0.5", "no
                    "background": "checker", "distractors": "2", "movers": "2", "occluders": "2", "pixel_noise": "10",
                    "horizon": "128", "fps": "8", "jitter": "0.2", "exposure": "0.5", "switch_offset": "0.5",
                    "resolution": "384", "zoom": "0.75", "pan": "zoom=0.75,pan=0.5", "drift": "zoom=0.75,pan=0.5,drift=0.25",
-                   "tubelet": "pair"}
+                   "tubelet": "pair", "prand": "train"}
 KNOB_GROUPS = {"控制": ("gain", "axes", "segments", "zero", "noise", "delay", "saturation"), "数据采集": ("policy",),
-               "物理": ("process_noise",),
+               "物理": ("process_noise", "prand"),
                "观察": ("sigma", "color", "background", "distractors", "movers", "occluders", "pixel_noise"),
                "时间": ("horizon", "fps", "jitter", "exposure", "switch_offset"),
                "空间": ("resolution", "zoom", "pan", "drift"), "编码": ("tubelet",)}
@@ -408,3 +600,6 @@ def format(system: str, v: Variant) -> str:
             return repr(x).rstrip("0").rstrip(".") if "e" not in repr(x) else repr(x)
         return str(x)
     return ",".join(f"{k}={show(items[k])}" for k in sorted(items))
+
+
+_check_prand_table()
