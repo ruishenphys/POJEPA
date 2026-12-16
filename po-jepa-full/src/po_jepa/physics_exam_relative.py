@@ -120,8 +120,11 @@ class Table:
     admitted[场景] = 中档准入的格子集合；
     diverged = {臂, …}（训练发散，预登记 §4.3）。"""
 
-    def __init__(self, name, answers, refs, admitted, diverged=()):
-        self.name, self.answers, self.refs, self.admitted, self.diverged = name, answers, refs, admitted, set(diverged)
+    def __init__(self, name, answers, refs, admitted, diverged=(), stopped=()):
+        # stopped：提前检查停止（ConsistencyTooWeak，补注五第 27(b) 条）的运行。各处照发散的运行办（所以也在 diverged 里），
+        # 但标签另写，不算第 21 条的“A4 训练发散”
+        self.stopped = set(stopped)
+        self.name, self.answers, self.refs, self.admitted, self.diverged = name, answers, refs, admitted, set(diverged) | self.stopped
         self.problems = []
         self.scenes = sorted(refs)
         # §2.2：每个场景取所有臂、种子和参照都有的轨迹（升序）。只看原始种子的答卷：替补运行不许改动确认性分析的轨迹集合和
@@ -136,11 +139,14 @@ class Table:
             self.ids[s] = sorted(common)
         self.weights = scene_draws({s: len(v) for s, v in self.ids.items()})
 
-    def view(self, answers, name=None, diverged=None):
-        """同一张表换一组答卷（去掉某些种子位、或 §8.2.4 的条件版）：轨迹、抽样计数、参照、准入都不变（“用同一组抽样”）。"""
+    def view(self, answers, name=None, diverged=None, admitted=None):
+        """同一张表换一组答卷（去掉某些种子位、或 §8.2.4 的条件版）：轨迹、抽样计数、参照、准入都不变（“用同一组抽样”）。
+        admitted 只给 §9.2 (ii) 的描述性另报用（去掉全集量程低的格子）。"""
         v = object.__new__(Table)
         v.__dict__.update(self.__dict__)
         v.answers, v.name = answers, name or self.name
+        if admitted is not None:
+            v.admitted = admitted
         if diverged is not None:
             v.diverged = set(diverged)
         return v
@@ -314,7 +320,7 @@ def two_by_two(table, dims=DIMENSIONS):
     # σ_L、σ_0 各自（写法表 §4.3）、λ_LF（A1 胜 A2）、λ_TF 落后（A4 被拖垮）：都按 §2.3，族 = 本表全部维度
     single = {name: verdicts({k: parts[name][k] for k in dims_ok}) for name in ("sigma_L", "sigma_0", "lambda_LF", "lambda_TF")}
     for k in dims_ok:
-        a4_div = any(d == "A4" or (isinstance(d, tuple) and d[0] == "A4") for d in table.diverged)   # 臂名，或 (臂, 场景, 种子)
+        a4_div = any(d == "A4" or (isinstance(d, tuple) and d[0] == "A4") for d in table.diverged-table.stopped)   # 臂名，或 (臂, 场景, 种子)；提前检查停止不算
         sign = all(x > 0 for x in parts["sigma_L"][k]["per_seed"]) and all(x > 0 for x in parts["sigma_0"][k]["per_seed"])
         dragged = single["lambda_TF"][k]["verdict"] == "lose" or a4_div
         passed = bool(sign and ha[k])
@@ -510,14 +516,16 @@ def sensitivity(table, status, a, b, dims=DIMENSIONS, only=None, cell_arms=None,
     return out
 
 
-def collapse_report(r_col, diverged=()):
+def collapse_report(r_col, diverged=(), stopped=()):
     """§8.2.2：每条运行的 r_col 和“塌缩 / 未塌缩”（列全部运行），以及观察句（描述，不检验）。
     补注二第 5 条：观察句只数原始三个种子位的运行，替补运行的塌缩情况另起一句。"""
     rows = [dict(scene=s, arm=a, seed=sd, r_col=r, collapsed=(None if r is None or not math.isfinite(r) else bool(r < R_COL)))
             for (s, a, sd), r in sorted((r_col or {}).items())]
     for x in rows:                                                    # 补注四第 20 条：发散的运行 r_col 记“无”、状态“不适用”，各处照未知办
         gone = x["arm"] in diverged or (x["arm"], x["scene"], x["seed"]) in diverged
-        x["state"] = ("塌缩" if x["collapsed"] else "未塌缩") if x["collapsed"] is not None else ("发散（不适用）" if gone else "未知（要补算）")
+        early = x["arm"] in stopped or (x["arm"], x["scene"], x["seed"]) in stopped
+        x["state"] = (("塌缩" if x["collapsed"] else "未塌缩") if x["collapsed"] is not None else
+                      "提前检查停止（一致性项太弱；不适用）" if early else "发散（不适用）" if gone else "未知（要补算）")
 
     def count(arms, seeds):
         mine = [x for x in rows if x["arm"] in arms and x["seed"] in seeds and x["collapsed"] is not None]
@@ -535,6 +543,9 @@ def collapse_report(r_col, diverged=()):
 # —— §8.0 过线、显著好于“不动”、达标 ——
 
 TIER_NAMES = ("light", "medium", "heavy")
+_DIVERGED = object()                 # 发散运行的占位标记：只由这里按权威的发散记录产生，输入里的字符串冒充不了（Codex PEXAM6-fix1 F4）
+VERDICTS = ("pass", "fail", "not_judgeable")
+SUBSET_NOTE = "档位在 30 条测试轨迹的定律子集上判"
 
 
 class Absolute:
@@ -547,8 +558,9 @@ class Absolute:
     原始版里种子位就是种子编号；条件版里 selection {(臂, 场景): [三条运行的种子]} 给出每个位上的运行。
     一项的结论 = all_cells_pass 且过 Holm；三位合成 = seeds_verdict。任何一个场景缺条目 → 这张表“缺”，结论一律 None。"""
 
-    def __init__(self, data, arm_scenes, selection=None, check=True, admission=None, diverged=(), require_verdict=True):
+    def __init__(self, data, arm_scenes, selection=None, check=True, admission=None, diverged=(), require_verdict=True, stopped=()):
         self.data, self.arm_scenes, self.selection = data or {}, arm_scenes, dict(selection or {})
+        self.stopped_runs = set(stopped)
         self.admission, self.diverged_runs, self.require_verdict = admission or {}, set(diverged), require_verdict
         self._tables = {}
         if check:                                                   # 补注三第 18(b) 条：原始种子位上自己组族的结论要和上游逐项相同
@@ -558,7 +570,7 @@ class Absolute:
                         self.table(arm, i, k)
 
     def select(self, selection):
-        return Absolute(self.data, self.arm_scenes, selection, False, self.admission, self.diverged_runs, self.require_verdict)
+        return Absolute(self.data, self.arm_scenes, selection, False, self.admission, self.diverged_runs, self.require_verdict, self.stopped_runs)
 
     def is_diverged(self, arm, scene, sd):
         return arm in self.diverged_runs or (arm, scene, sd) in self.diverged_runs
@@ -579,12 +591,14 @@ class Absolute:
                 for dim in DIMENSIONS:
                     n_adm = len(self.admission[s][k][dim])                 # 族由与模型无关的准入表锁定；没有准入表 → 表“缺”
                     if self.is_diverged(arm, s, sd):                       # 发散优先：占着族里的位置，p = 1，按不过计，不看有没有条目
-                        items[(dim, s)] = (n_adm, 1., False, "diverged", sd)
+                        items[(dim, s)] = (n_adm, 1., False, _DIVERGED, sd)
                         continue
                     it = run[dim][k]
                     if int(it["n_cells"]) != n_adm:
                         raise ValueError(f"绝对档位 {arm} {s} seed{sd} {dim} {k} 档：n_cells = {it['n_cells']}，准入表是 {n_adm}")
                     given = it.get("verdict")
+                    if given is not None and given not in VERDICTS:
+                        raise ValueError(f"绝对档位 {arm} {s} seed{sd} {dim} {k} 档：verdict = {given!r} 不是 {VERDICTS} 之一")
                     if given is None and sd in FORMAL_SEEDS and self.require_verdict:
                         raise KeyError("原始种子的运行没有给 verdict，自查做不了")   # → 这张表记“缺”
                     items[(dim, s)] = (n_adm, it["p"], it["all_cells_pass"], given, sd)
@@ -596,7 +610,7 @@ class Absolute:
             out = {e: ("not_judgeable" if n == 0 else "pass" if (ok is True and h[e]) else "fail") for e, (n, _, ok, _, _) in items.items()}
             for e, (_, _, _, given, sd) in items.items():
                 same = {self.run(arm, x, i) for x in self.arm_scenes(arm)}   # 这张表正好是某个原始种子的表时才和上游对
-                if given not in (None, "diverged") and len(same) == 1 and sd in FORMAL_SEEDS and given != out[e]:
+                if given is not None and given is not _DIVERGED and len(same) == 1 and sd in FORMAL_SEEDS and given != out[e]:
                     raise ValueError(f"绝对档位自查不过：{arm} seed{sd} {e} {k} 档，上游给 {given}，这里组族得到 {out[e]}")
         self._tables[key] = out
         return out
@@ -631,7 +645,40 @@ def tier_label(absolute, arm, scene, dim):
     if m == "not_judgeable":
         return "不能判"
     lab = "只过重档" if tier(absolute, arm, scene, dim, "heavy") == "pass" else "一档都没过"
-    return lab + ("（有运行发散，按不过计）" if absolute.diverged(arm, scene) else "")
+    gone = absolute.diverged(arm, scene)
+    if not gone:
+        return lab
+    early = [sd for sd in gone if arm in absolute.stopped_runs or (arm, scene, sd) in absolute.stopped_runs]
+    return lab + ("（有运行提前检查停止（一致性项太弱），按不过计）" if len(early) == len(gone) else "（有运行发散，按不过计）")
+
+
+def tiers_block(absolute, arms, arm_scenes):
+    """过档结论单列（预登记 §9.3：全集参照没到时过档照出；§9.4：写明在定律子集上判）。"""
+    return dict(basis=SUBSET_NOTE, arms={arm: {s: {dim: dict(label=tier_label(absolute, arm, s, dim), **{k: tier(absolute, arm, s, dim, k) for k in TIER_NAMES})
+                                                      for dim in DIMENSIONS} for s in arm_scenes(arm)} for arm in arms})
+
+
+def add_co_report(rows, absolute, a, b, key="tiers"):
+    """补注六第 28 条（考卷一侧写法规则 (ii) 换成同报）：某个维度胜出或落后时，给合并差和双侧 95% 区间，以及两臂在这个维度各场景的
+    档位（写法同 8.1 的同报）；两臂在每个场景的档位都相同、且都判得出时写“两者满足的绝对标准相同”；档位缺照实写。只是写法，不改判定。"""
+    if not isinstance(rows, dict) or "reason" in rows:
+        return
+    for dim, r in rows.items():
+        if not isinstance(r, dict) or r.get("verdict") not in ("win", "lose"):
+            continue
+        tiers = {arm: {s: tier_label(absolute, arm, s, dim) for s in r["scenes"]} for arm in (a, b)}
+        known = all(v not in ("缺绝对表", "不能判") for t in tiers.values() for v in t.values())
+        same = bool(known and tiers[a] == tiers[b])
+        co = r.setdefault("co_report", dict(merged=r["merged"], ci95=r["ci95"], basis=SUBSET_NOTE))
+        co[key], co["same_standard" if key == "tiers" else "same_standard_"+key] = tiers, same
+        lo, hi = r["ci95"]
+        txt = f"合并差 {r['merged']:.3f}（双侧 95% 区间 [{lo:.3f}, {hi:.3f}]）"
+        for k2, lab in (("tiers", ""), ("tiers_conditional", "（未塌缩三条）")):
+            if k2 in co:
+                txt += "；" + "；".join(f"{arm}{lab} 这一项各场景的档位：" + "，".join(f"{zh(s)}{v}" for s, v in t.items()) for arm, t in co[k2].items())
+                if co.get("same_standard" if k2 == "tiers" else "same_standard_"+k2):
+                    txt += "；两者满足的绝对标准相同" + lab
+        co["text"] = txt + f"（{SUBSET_NOTE}）"
 
 
 def beats_static(table, arm, scene, dim):
@@ -789,29 +836,24 @@ def _binned_estar(w, err, cnt, floor, static, sup):
 def trend_scene(table, scene, x, c, stratum="all"):
     """一个场景里 X 对 C 的趋势。→ dict(judgeable, Ts, tau [S, 1 + R], raw [S, 1 + R]（只有 "all" 层）, shortest [S, 1 + R], diag)。
     时长 = 细网格 Q-cf 每个量都中档准入、两臂都有答卷的 T；每个量各自定支撑箱、各算 e*_m，再等权平均；τ = 好处对 log₂T 的斜率。"""
-    seeds = table.seeds(x)
-    if not seeds or seeds != table.seeds(c) or any((scene, a, sd) not in table.answers for a in (x, c) for sd in seeds):
-        return dict(judgeable=False, reason="两臂的种子不一致或缺答卷")
+    # 先只凭参照和准入（都和模型无关）定这个场景进不进趋势分析：时长、幅度箱数据、支撑箱。进的场景缺模型材料 →
+    # incomplete：整项趋势比较记不完整，不许把这个场景拿掉接着判（Codex PEXAM6-fix1 F1）
     ref = table.refs[scene]
     fine = [k for k in ref["cells"] if k[0] == "causal" and k[1] == FINE_CF]
     qs = sorted({k[3] for k in fine})
-    try:
-        common = table.common_cells(scene, (x, c))
-    except Incomplete as e:
-        return dict(judgeable=False, reason=f"答卷不齐：{e}")
+    common = set(table.admitted.get(scene, ()))
     Ts = [T for T in sorted({k[2] for k in fine}) if all(("causal", FINE_CF, T, q) in common for q in qs)]
     if len(Ts) < MIN_T:
         return dict(judgeable=False, reason=f"中档准入的时长只有 {len(Ts)} 个（要至少 {MIN_T} 个）", Ts=Ts)
     w, R_ = table.weights[scene], table.weights[scene].shape[0]
     pick = lambda who, arr: table._pick(scene, who["ids"], arr)          # noqa: E731
-    b, short, support, left, used = [], [], {}, [], []
+    support, design = {}, {}
     for q in qs:
         try:
             rt = {T: {n: pick(ref, ref["trend"][(stratum, T, q)][n]) for n in ("floor", "static", "cnt")} for T in Ts}
-            at = {(a, sd, T): tuple(pick(table.answers[(scene, a, sd)], v) for v in table.answers[(scene, a, sd)]["trend"][(stratum, T, q)])
-                  for a in (x, c) for sd in seeds for T in Ts}
         except KeyError:
-            return dict(judgeable=False, reason=f"缺幅度箱数据（层 {stratum}，量 {q}）", Ts=Ts)
+            # 主分析（"all" 层）的参照缺幅度箱数据是材料没交齐；分层诊断的层参照里可以没有
+            return dict(judgeable=False, incomplete=stratum == "all", reason=f"参照缺幅度箱数据（层 {stratum}，量 {q}）", Ts=Ts)
         cnt = np.array([rt[T]["cnt"].sum(axis=0) for T in Ts])
         st = np.array([rt[T]["static"].sum(axis=0) for T in Ts]); fl = np.array([rt[T]["floor"].sum(axis=0) for T in Ts])
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -823,6 +865,22 @@ def trend_scene(table, scene, x, c, stratum="all"):
         support[q] = [int(i) for i in np.flatnonzero(sup)]
         if sup.sum() < MIN_BINS:
             return dict(judgeable=False, reason=f"支撑箱只有 {int(sup.sum())} 个（量 {q}，要至少 {MIN_BINS} 个）", Ts=Ts, support=support)
+        design[q] = (rt, cnt, st, fl, sup)
+    seeds = table.seeds(x)
+    if not seeds or seeds != table.seeds(c) or any((scene, a, sd) not in table.answers for a in (x, c) for sd in seeds):
+        return dict(judgeable=False, incomplete=True, reason="两臂的种子不一致或缺答卷", Ts=Ts, support=support)
+    try:
+        table.common_cells(scene, (x, c))
+    except Incomplete as e:
+        return dict(judgeable=False, incomplete=True, reason=f"答卷不齐：{e}", Ts=Ts, support=support)
+    b, short, left, used = [], [], [], []
+    for q in qs:
+        rt, cnt, st, fl, sup = design[q]
+        try:
+            at = {(a, sd, T): tuple(pick(table.answers[(scene, a, sd)], v) for v in table.answers[(scene, a, sd)]["trend"][(stratum, T, q)])
+                  for a in (x, c) for sd in seeds for T in Ts}
+        except KeyError:
+            return dict(judgeable=False, incomplete=True, reason=f"答卷缺幅度箱数据（层 {stratum}，量 {q}）", Ts=Ts, support=support)
         e = {a: np.empty((len(seeds), R_, len(Ts))) for a in (x, c)}
         for (a, sd, T), (err, n) in at.items():
             if not np.array_equal(n, rt[T]["cnt"]):
@@ -831,7 +889,7 @@ def trend_scene(table, scene, x, c, stratum="all"):
         if not all(np.isfinite(v).all() for v in e.values()):               # 稳定性条件之后不该再出现
             raise AssertionError(f"{scene} {x}−{c} 量 {q}：支撑箱上的配平误差有无效值")
         b.append(e[c]-e[x]); short.append(e[c][:, :, 0])
-        sb, fb = (st/cnt)[:, sup], (fl/cnt)[:, sup]                        # 先取箱内窗口平均，再跨箱求和（Codex PEXAM6 #9）
+        sb, fb = st[:, sup]/cnt[:, sup], fl[:, sup]/cnt[:, sup]                        # 先取箱内窗口平均，再跨箱求和（Codex PEXAM6 #9）
         left.append((sb-fb).sum(axis=1)/sb.sum(axis=1)); used.append(cnt[:, sup].sum(axis=1)/cnt.sum(axis=1))
     lt = np.log2(np.asarray(Ts, np.float64)); lt = lt-lt.mean()
     out = dict(judgeable=True, Ts=Ts, support=support, tau=np.mean(b, axis=0)@lt/(lt@lt), shortest=np.mean(short, axis=0),
@@ -857,11 +915,15 @@ def _trend_describe(rows):
 
 
 def trend_pair(table, x, c, scenes, stratum="all"):
-    """先场景内算 τ，再对能判的场景等权平均（§8.3）。"""
+    """先场景内算 τ，再对能判的场景等权平均（§8.3）。进入分析的场景集合只由参照和准入定；其中任何一个场景缺模型材料 →
+    整项不能判（在固定的两项 Holm 族里占位 p = 1），不缩小场景集合。"""
     per = {s: trend_scene(table, s, x, c, stratum) for s in scenes}
     ok = [s for s in scenes if per[s]["judgeable"]]
+    lacking = [s for s in scenes if per[s].get("incomplete")]
     out = dict(pair=f"{x}-{c}", seeds=table.seeds(x), scenes=ok,
                per_scene={s: {k: v for k, v in r.items() if k not in ("tau", "raw", "shortest")} for s, r in per.items()})
+    if lacking:
+        return dict(out, judgeable=False, scenes=[], reason=f"材料不齐，整项趋势不能判（先补）：{zh_list(lacking)}")
     if not ok:
         return dict(out, judgeable=False)
     out.update(judgeable=True, tau_m=_trend_describe(np.mean([per[s]["tau"] for s in ok], axis=0)))
@@ -920,7 +982,7 @@ def trend_text(pair, r, mech_ok, why, both_widen=None):
     """§8.3 的写法表。mech_ok = 机制句的三条前提在进入合并检验的每个场景都成立。"""
     m, raw = r.get("verdict_tau_m"), r.get("verdict_tau_raw")
     if m == "not_judgeable":
-        return "不能判（没有能判的场景）"
+        return "不能判（" + (r.get("reason") or "没有能判的场景") + "）"
     if m == "widen":
         t = "按动作效应幅度配平后，LF 对 TF 的因果响应优势随预测时长扩大"
         if not mech_ok:
@@ -951,10 +1013,12 @@ def judge_one(t, name, absolute=None, a6_dw_only=False):
         res[key] = dict(reason=why) if why else verdicts(ds)
         sc = [s for s in t.scenes if only is None or base(s) == only]
         res["summary"][c] = summary(t, absolute, c, sc, len(sc) != len(t.scenes), ds, res[key])
+        add_co_report(res[key], absolute, "A1", c)
     main = res["A1-A3"]
     if name == "ID":
         a5 = compare(t, "A1", "A5", dims=A5_FAMILY, only=DW)
         res["A1-A5"] = a5
+        add_co_report(a5, absolute, "A1", "A5")
         res["A5_gate"] = a5_gate(main, a5)
         res["trend"] = trend(t, [s for s in t.scenes if base(s) == DW] if a6_dw_only else None)
     res["two_by_two"] = two_by_two(t)
@@ -1069,7 +1133,7 @@ def finalize(name, t, orig, cond, status, absolute):
     return out
 
 
-def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None):
+def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None, pending=None, range_ok=None):
     """tables {表名: Table}（ID 必有；combo、extrap 可选，各自成表、各自 Holm，A5 不进留出段）。
     r_col {(场景, 臂, 种子): 数}；absolute {表名: Absolute 的 data}（每条运行每一项的原料，含替补）；admission {表名: {场景: {档: {维度: [格子]}}}}（给发散运行占位）；
     表的 diverged 可以是臂名，也可以是 (臂, 场景, 种子)；a6_dw_only = 最小版（A1 对 A6 只用双井，§8.4）。
@@ -1077,10 +1141,19 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None):
     + sentences（§8.1、§8.2.3、§8.3 之后能写的句子）。"""
     out = {}
     for name, t in tables.items():
-        dws = [s for s in t.scenes if base(s) == DW]
-        scope = lambda arm, t=t, dws=dws: dws if (arm == "A5" or (arm == "A6" and a6_dw_only)) else t.scenes   # noqa: E731
-        ab = (Absolute(absolute[name], scope, admission=(admission or {}).get(name), diverged=t.diverged)
+        # pending {表名: [场景]}：设计上有、但全集参照还没到的场景（预登记 §9.3）。这张表的相对比较、“显著好于‘不动’”和 8.3 都不出
+        # （先补；逐场景的抽样子流按全部场景的次序派生，少一个场景别的场景也对不上），定律子集上的过档结论照出
+        wait = sorted((pending or {}).get(name, ()))
+        design = sorted(set(t.scenes) | set(wait))
+        dws = [s for s in design if base(s) == DW]
+        scope = lambda arm, dws=dws, design=design: dws if (arm == "A5" or (arm == "A6" and a6_dw_only)) else design   # noqa: E731
+        ab = (Absolute(absolute[name], scope, admission=(admission or {}).get(name), diverged=t.diverged, stopped=t.stopped)
               if (absolute or {}).get(name) is not None else None)
+        tiers = tiers_block(ab, sorted(absolute[name]), scope) if ab is not None else None
+        if wait:
+            out[name] = dict(not_issued=f"{zh_list(wait)}的全集参照还没有：这张表的相对比较、显著好于“不动”和 8.3 都不出，先补参照（预登记 §9.3）；过档结论照出",
+                             pending_scenes=wait, absolute_tiers=tiers)
+            continue
         o = t.original()
         status = run_status(t, r_col)
         res = judge_one(o, name, ab, a6_dw_only)
@@ -1100,7 +1173,22 @@ def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None):
             cond = judge_one(cv, name, ab.select(chosen) if ab is not None else None, a6_dw_only)
             res["conditional"] = dict(cond, label="验证集筛选的未塌缩种子条件分析（不是对所有随机初始化的无条件结论；原始版照常报告，不被它顶替）",
                                       selection={f"{a}/{s}": v for (a, s), v in info.items()}, arms_not_in=sorted(dropped))
+            for key, c in (("A1-A3", "A3"), ("A1-A6", "A6"), ("A1-A5", "A5")):   # 补注六第 28 条：有条件版时两份档位各报
+                if c not in dropped and key in res:
+                    add_co_report(res[key], ab.select(chosen) if ab is not None else None, "A1", c, key="tiers_conditional")
         res["sentences"] = finalize(name, o, res, cond, status, ab)
+        res["absolute_tiers"] = tiers
+        ok_cells = (range_ok or {}).get(name)
+        if ok_cells and any(set(ok_cells[s]) != set(t.admitted[s]) for s in ok_cells):   # §9.2 (ii)：去掉全集量程低的格子另报一份
+            d = judge_one(o.view(o.answers, admitted={s: set(ok_cells.get(s, t.admitted[s])) for s in t.admitted}), name, None, a6_dw_only)
+            res["descriptive_range_ok"] = dict(
+                label="去掉全集量程低于 0.5 的准入格子后的同一套比较：只作描述，不作任何正式判定（预登记 §9.2 (ii)）",
+                removed={s: sorted("|".join(map(str, k)) for k in set(t.admitted[s])-set(ok_cells[s])) for s in ok_cells},
+                **{k: d[k] for k in ("A1-A3", "A1-A6", "A1-A5", "two_by_two") if k in d})
+            for k in ("A1-A3", "A1-A6", "A1-A5"):
+                for r in (res["descriptive_range_ok"].get(k) or {}).values():
+                    if isinstance(r, dict):
+                        r.pop("co_report", None)
         if a6_dw_only:
             for b in (res["sentences"]["better_dynamics"].get("A6", {}),):
                 b["scope_note"] = "A6 只在双井上跑：结论一律带“在双井上”；最小版在单摆上没有更强动作注入方式的对照（§8.4）"

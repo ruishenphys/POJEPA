@@ -20,6 +20,18 @@ v1.1 §8 inputs:
   <root>/<table>/<scene>/admission_tiers.json           {tier: {dim: [admitted cell names]}}  model-independent; used to give a diverged run (which
                                                         has no absolute.json entry) its place in the family: p = 1, counted as not passed
   <root>/<table>/diverged.json and/or --diverged PATH   entries are an arm name ("A4": every run of the arm) or [arm, scene, seed]
+  <root>/<table>/stopped_early.json and/or --stopped-early PATH   same format; runs stopped by the training protocol's early check
+                                                        (ConsistencyTooWeak, prereg note five 27(b)): treated like diverged runs, labelled
+                                                        separately, not counted as "A4 diverged". A path given on the command line must exist.
+v1.2 §9 (two sets of windows):
+  reference.npz, <arm>_seed<seed>.npz, admitted.json and the trend keys are on the full test set (200 trajectories); absolute.json and
+  admission_tiers.json are judged on the 30-trajectory law subset (n_cells is checked against admission_tiers.json).
+  <root>/<table>/<scene>/full_set_cells.json (optional) {"cells" (= admitted.json), "excluded", "low_range", "cells_range_ok"}: when low_range is
+                                                        not empty an extra, descriptive-only result without those cells is written (§9.2 (ii))
+  A scene whose full-set reference is not there yet has a folder with admission_tiers.json only (no reference.npz, admitted.json or
+  answers): the relative comparisons, "beats static" and §8.3 of that TABLE are not issued until the reference is filled in (the
+  per-scene substreams are spawned over all the table's scenes), its tier verdicts are still written (§9.3).
+  Every table that is handed in must have a folder for every bound scene.
   amplitude-bin sums of the fine-grid Q-cf (prereg §8.3), in the same npz files, key "trend|<stratum>|<T>|<q>":
     reference.npz  <key>.floor, <key>.static, <key>.cnt  [n, 8]   (static = the action-blind error sum)
     <arm>_seed<seed>.npz  <key>.err, <key>.cnt  [n, 8]
@@ -61,19 +73,36 @@ def by_scene(d, scenes):
 
 
 def load_r_col(path, scenes):
-    """-> (r_col of the runs in this version's scenes keyed by table scene name, every run in the file for the report)"""
+    """-> (r_col of the runs in this version's scenes keyed by table scene name, every run in the file for the report).
+    The report rows use the table scene name too when the file gives a base name, so that they match the divergence records
+    (Codex PEXAM6-fix1 F6)."""
     if not path.exists():
         return None, None
     raw = json.loads(path.read_text(encoding="utf-8"))
     flat = lambda d: {(s, arm, int(sd)): (None if r is None else float(r)) for s, arms in d.items() for arm, sds in arms.items() for sd, r in sds.items()}  # noqa: E731
-    return flat(by_scene(raw, scenes)), flat(raw)
+    full = {R.base(s): s for s in scenes}
+    return flat(by_scene(raw, scenes)), flat({full.get(R.base(k), k): v for k, v in raw.items()})
 
 
-def load_table(folder, version="full", diverged_file=None):
-    answers, refs, admitted = {}, {}, {}
+def read_runs(path):
+    """diverged.json / stopped_early.json: [[arm, scene, seed], ...] or arm names"""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_table(folder, version="full", diverged_file=None, stopped_file=None):
+    """-> Table, with .design = every scene folder of this table, .pending = the scene folders without the full-set reference
+    (prereg §9.3: only admission_tiers.json and the absolute entries exist; relative comparisons wait for the reference) and
+    .range_ok = {scene: cells_range_ok} when full_set_cells.json lists low-range cells (prereg §9.2 (ii))."""
+    answers, refs, admitted, design, pending, range_ok = {}, {}, {}, [], [], {}
     for sd in sorted(p for p in folder.iterdir() if p.is_dir()):
         s = sd.name
         if version == "min" and R.base(s) not in MIN_SCENES:
+            continue
+        design.append(s)
+        if not (sd / "reference.npz").exists():
+            if (sd / "admitted.json").exists() or list(sd.glob("A*_seed*.npz")):
+                sys.exit(f"{sd}: answers or admitted.json without reference.npz")
+            pending.append(s)
             continue
         r = np.load(sd / "reference.npz")
         cells = {key(c[:-6]) for c in r.files if c.endswith(".floor") and not c.startswith("trend|")}
@@ -81,21 +110,35 @@ def load_table(folder, version="full", diverged_file=None):
         refs[s] = dict(ids=r["ids"], trend={tkey(c): dict(floor=r[c+".floor"], static=r[c+".static"], cnt=r[c+".cnt"]) for c in tr}, cells={k: dict(floor=r[f"{'|'.join(map(str, k))}.floor"], static=r[f"{'|'.join(map(str, k))}.static"],
                                                     cnt=r[f"{'|'.join(map(str, k))}.cnt"]) for k in cells})
         admitted[s] = {key(x) for x in json.loads((sd / "admitted.json").read_text())}
+        fsc = sd / "full_set_cells.json"
+        if fsc.exists():
+            fs = json.loads(fsc.read_text(encoding="utf-8"))
+            if {key(x) for x in fs["cells"]} != admitted[s]:
+                sys.exit(f"{fsc}: cells differ from admitted.json")
+            ok, low = {key(x) for x in fs["cells_range_ok"]}, {key(x) for x in fs["low_range"]}
+            if ok != admitted[s]-low:
+                sys.exit(f"{fsc}: cells_range_ok is not cells minus low_range")
+            if low:
+                range_ok[s] = ok
         for f in sorted(sd.glob("A*_seed*.npz")):
             arm, seed = f.stem.split("_seed")
             a = np.load(f)
             ks = {key(c[:-4]) for c in a.files if c.endswith(".err") and not c.startswith("trend|")}
             tr = {c[:-4] for c in a.files if c.endswith(".err") and c.startswith("trend|")}
             answers[(s, arm, int(seed))] = dict(ids=a["ids"], trend={tkey(c): (a[c+".err"], a[c+".cnt"]) for c in tr}, cells={k: (a[f"{'|'.join(map(str, k))}.err"], a[f"{'|'.join(map(str, k))}.cnt"]) for k in ks})
-    dv = folder / "diverged.json"
-    div = []
-    listed = [x for f in (dv, diverged_file) if f is not None and f.exists() for x in json.loads(f.read_text(encoding="utf-8"))]
-    for d in listed:
-        if isinstance(d, str):
-            div.append(d)
-        else:
-            div += [(d[0], s, int(d[2])) for s in refs if d[1] in (s, R.base(s))]
-    return R.Table(folder.name, answers, refs, admitted, div)
+    def runs(local, given):
+        # the per-table file is optional; a path given on the command line must exist (checked in main, Codex PEXAM6-fix1 F5)
+        listed = [x for f in (folder / local, given) if f is not None and (f is given or f.exists()) for x in read_runs(f)]
+        out = []
+        for d in listed:
+            if isinstance(d, str):
+                out.append(d)
+            else:
+                out += [(d[0], s, int(d[2])) for s in design if d[1] in (s, R.base(s))]
+        return out
+    t = R.Table(folder.name, answers, refs, admitted, runs("diverged.json", diverged_file), runs("stopped_early.json", stopped_file))
+    t.design, t.pending, t.range_ok = design, pending, range_ok
+    return t
 
 
 def main(argv=None):
@@ -105,20 +148,29 @@ def main(argv=None):
     p.add_argument("--r-col", type=Path, help="r_col.json written by collapse_stage1.py (default: <root>/r_col.json)")
     p.add_argument("--version", choices=("min", "full"), required=True)
     p.add_argument("--diverged", type=Path, help="diverged.json written by collapse_stage1.py: [[arm, scene, seed], ...]; applies to every table")
+    p.add_argument("--stopped-early", type=Path, help="stopped_early.json: runs stopped by the training protocol's early check "
+                   "(ConsistencyTooWeak, prereg note five 27(b)); same format as --diverged; treated like diverged runs but labelled "
+                   "separately and not counted as 'A4 diverged'")
     p.add_argument("--scenes", nargs="+", help="full version: the bound scenes of the job table (base names), fixed before training")
     p.add_argument("--full-run", action="store_true", help="the full version was also run (then a min judgement is only a supplement)")
     a = p.parse_args(argv)
-    tables = {f.name: load_table(f, a.version, a.diverged) for f in sorted(a.root.iterdir()) if f.is_dir()}
+    for f in (a.diverged, a.stopped_early, a.r_col, a.frame_judgement):
+        if f is not None and not f.exists():
+            sys.exit(f"{f} was given on the command line but does not exist")
+    tables = {f.name: load_table(f, a.version, a.diverged, a.stopped_early) for f in sorted(a.root.iterdir()) if f.is_dir()}
     if "ID" not in tables:
         p.error("no ID table")
     # the bound scenes S come from the job table, not from which folders happen to exist (prereg §7 note two, 9; Codex PEXAM6 #1)
     if a.version == "full" and not a.scenes:
         p.error("--version full needs --scenes (the bound scenes of the job table)")
     bound = sorted(MIN_SCENES if a.version == "min" else a.scenes)
-    have = sorted(R.base(s) for s in tables["ID"].scenes)
-    if have != bound:
-        sys.exit(f"ID table scenes {have} != bound scenes {bound}: a missing scene must be filled in, it cannot redefine the scope")
-    if a.frame_judgement:
+    # every table that is handed in must have a folder for every bound scene (combo and extrap too, Codex PEXAM6-fix1 F2); a scene
+    # whose full-set reference is not there yet has a folder with admission_tiers.json only (prereg §9.3)
+    for name, t in tables.items():
+        have = sorted(R.base(s) for s in t.design)
+        if have != bound:
+            sys.exit(f"{name} table scenes {have} != bound scenes {bound}: a missing scene must be filled in, it cannot redefine the scope")
+    if a.frame_judgement and not tables["ID"].pending:
         fjall = json.loads(a.frame_judgement.read_text(encoding="utf-8"))
         if fjall.get("version") != a.version:
             sys.exit(f"whole-frame judgement version {fjall.get('version')!r} != --version {a.version}")
@@ -126,28 +178,32 @@ def main(argv=None):
         mine = {s: len(v) for s, v in tables["ID"].ids.items()}
         if {s: n for s, n in fj.items() if n} != {s: n for s, n in mine.items() if n}:
             sys.exit(f"ID table scenes/trajectories {mine} != whole-frame judgement {fj}: the two halves would not share the draws")
-    scenes = tables["ID"].scenes
-    r_col, every_run = load_r_col(a.r_col or a.root / "r_col.json", sorted({s for t in tables.values() for s in t.scenes}))
+    scenes = tables["ID"].design
+    r_col, every_run = load_r_col(a.r_col or a.root / "r_col.json", sorted({s for t in tables.values() for s in t.design}))
     absolute = {}
     for name, t in tables.items():
         f = a.root / name / "absolute.json"
         if f.exists():
-            absolute[name] = {arm: {s: {int(sd): x for sd, x in runs.items()} for s, runs in by_scene(v, t.scenes).items()}
+            absolute[name] = {arm: {s: {int(sd): x for sd, x in runs.items()} for s, runs in by_scene(v, t.design).items()}
                               for arm, v in json.loads(f.read_text(encoding="utf-8")).items()}
-    admission = {name: {s: json.loads(f.read_text(encoding="utf-8")) for s in t.scenes
+    admission = {name: {s: json.loads(f.read_text(encoding="utf-8")) for s in t.design
                         for f in [a.root / name / s / "admission_tiers.json"] if f.exists()} for name, t in tables.items()}
-    res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min", admission=admission)
+    res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min", admission=admission,
+                  pending={name: t.pending for name, t in tables.items()}, range_ok={name: t.range_ok for name, t in tables.items()})
     if a.version == "min":
         # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence
         # says so; writing rule (i) reads "n/2" and is not extrapolated to non-smooth dynamics
         for t in res.values():
             for k, note in (("A1-A3", "仅双井、单摆两个场景，不外推到非光滑动力学"), ("A1-A6", "在双井上（最小版的 A6 只在双井上跑）")):
-                rows = t[k]
+                rows = t.get(k, {"reason": "not issued"})
                 for r in (rows.values() if "reason" not in rows else ()):
                     r["scope_note"] = note
     role = ("主结论（三场景）" if a.version == "full" else
             "范围受限补充（仅双井、单摆）" if a.full_run else "正式结论（最小版，仅双井、单摆）")
-    out = dict(version=a.version, role=role, bound_scenes=scenes, collapse=R.collapse_report(every_run, tables["ID"].diverged),
+    windows = dict(relative="相对比较、显著好于“不动”和 8.3：测试段全集的登记窗口（每个场景的轨迹条数见各表的 trajectories）",
+                   tiers="过档、过线和同报的档位：在 30 条测试轨迹的定律子集上判（预登记 §9）")
+    out = dict(version=a.version, role=role, bound_scenes=scenes, windows=windows,
+               collapse=R.collapse_report(every_run, tables["ID"].diverged, tables["ID"].stopped),
                inputs=dict(r_col=r_col is not None, absolute=sorted(absolute)), tables=res)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "exam_relative_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
