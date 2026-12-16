@@ -89,6 +89,15 @@ def main():
     cons = {"main": pt.consequences(law_y[:, 0], truth[:, 0], start_y, "main"), "cf": pt.consequences(law_y, truth, None, "cf")}
     rep = dict(scene=args.scene, enc=args.enc, answers=tag, spec="§12", tiers=dict(pt.TIERS), main_tier=pt.MAIN_TIER,
                min_reach=pt.MIN_REACH, max_undefined=pt.MAX_UNDEFINED)
+    # Codex PEXAM5-fix1 #1: which reader (name, weights) this report rests on travels with it; a held-out tier's report3 that
+    # predates a changed ID choice is refused here instead of flowing into the generalization summary
+    rep["readers"] = P.prand_paths.reader_fingerprint(rep3)
+    if args.prand in ("combo", "extrap"):
+        id3 = json.loads((P.LIB_ROOT / "report" / f"report3_{args.tag}.json").read_text())
+        try:
+            P.prand_paths.check_same_readers({"train": P.prand_paths.reader_fingerprint(id3), args.prand: rep["readers"]})
+        except ValueError as e:
+            raise SystemExit(str(e))
     for grid in ("fine", "coarse"):
         mr = rep3["V8"][grid]["main_reader"]
         v8 = {T: bool(rep3["V8"][grid]["pass_by_T"].get(str(T), False)) for T in TIMES}

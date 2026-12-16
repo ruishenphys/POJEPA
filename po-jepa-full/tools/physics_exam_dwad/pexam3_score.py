@@ -20,6 +20,9 @@ ap.add_argument("--work", default=os.environ.get("PEXAM_WORK", "/home/user/work3
 ap.add_argument("--tag", default="300app"); ap.add_argument("--ntest", type=int, default=60); ap.add_argument("--napp", type=int, default=50)
 ap.add_argument("--apps", default="blue,checker"); ap.add_argument("--reps", type=int, default=2000)
 ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"), help="PEXAM5 (spec §13): the tier's answers")
+ap.add_argument("--allow-unbound-answers", action="store_true",
+                help="prand only: accept an answers file made before answers recorded their reader weights; reports then carry "
+                     "answers_weights_bound = false")
 args = ap.parse_args()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prand_paths  # noqa: E402
@@ -254,18 +257,24 @@ def main():
             # that same reader; only its V8 is redone on this tier's windows (missing or failing V8 = not admitted, no fallback)
             f3 = LIB_ROOT / "report" / f"report3_{args.tag}.json"
             if not f3.exists():
-                raise SystemExit(f"规格 §13.2：prand={args.prand} 的主读卷器取 ID 档的选择，先在 --prand train 上判分（缺 {f3}）")
+                raise SystemExit(f"spec §13.2: the main reader of prand={args.prand} is the ID tier's choice; score --prand train first ({f3} is missing)")
             id_v8 = json.loads(f3.read_text())["V8"][grid]
             frozen = id_v8["main_reader"]
             if id_v8.get("main_reader_sha256") is None or id_v8["main_reader_sha256"] != weights_sha(frozen):
-                raise SystemExit(f"规格 §13.2：ID 档选 {frozen} 时的权重和现在的读卷器文件不一致，先重跑 --prand train 的判分")
+                raise SystemExit(f"spec §13.2: the weights the ID tier chose {frozen} with are not the reader file on disk now; redo the answers and the score of --prand train")
         main_reader = prand_paths.main_reader(grid, args.prand, bool(v8base and v8base["fail_kinds"]), f"law_linear_{grid}nz" in d, frozen)
         use_nz = main_reader.endswith("nz")
         if f"law_{main_reader}" not in d:
-            raise SystemExit(f"答卷里没有 {main_reader} 的读数（ID 档选定的主读卷器），先用它重做这一档的答卷")
+            raise SystemExit(f"the answers hold no reading of {main_reader} (the main reader chosen on the ID tier); redo this tier's answers with it")
+        try:                                              # Codex PEXAM5-fix1 #2: answers, weights on disk, V8 and the ID choice are one chain
+            bound = prand_paths.check_answers_weights(json.loads(str(d["reader_sha256"])) if "reader_sha256" in d.files else None,
+                                                      main_reader, weights_sha(main_reader), args.prand, args.allow_unbound_answers)
+        except ValueError as e:
+            raise SystemExit(str(e))
         v8 = load_v8(f"{base}nz") if use_nz else v8base
         v8_ok = {T: bool(v8 and v8["pass_by_T"].get(str(T), v8["pass_by_T"].get(T, False))) for T in TIMES}
         rep["V8"][grid] = dict(main_reader=main_reader, main_reader_sha256=weights_sha(main_reader), chosen_on="prand=train" if frozen else "this tier",
+                               answers_weights_bound=bound,
                                base_fail_kinds=None if v8base is None else v8base["fail_kinds"],
                                pass_by_T=v8_ok, matched_report=v8 is not None,
                                rise_primary=None if v8 is None else {k: [r_["rise"] for r_ in v8["noise"][f"{k}_0.6"]] for k in ("iso", "pca")})

@@ -34,6 +34,9 @@ def load(m):
     if not f.exists():
         return None
     rep = json.loads(f.read_text())
+    rep3 = json.loads((root / "report" / f"report3_{args.tag}.json").read_text())
+    if rep.get("readers") != prand_paths.reader_fingerprint(rep3):      # Codex PEXAM5-fix1 #1: report4 must be of the current report3
+        raise SystemExit(f"prand={m}: report4 does not rest on the current report3 (reader fingerprint differs); redo pexam4_tiers.py --prand {m}")
     tag = f"{args.tag}_base_n{args.ntest}"
     d = np.load(root / "answers" / f"{tag}.npz"); q = np.load(root / "answers" / f"{tag}.dphys.npz")
     assert rep["answers"] == tag and np.array_equal(q["wins"], d["wins"]), "report4 / dphys are not of these answers"
@@ -65,8 +68,14 @@ def main():
     have = [m for m, x in data.items() if x is not None]
     if "train" not in have:
         raise SystemExit("the prand=train (ID) tier is missing")
+    readers = {m: data[m][0]["readers"] for m in have}
+    try:                                                   # spec §13.2: one reader, one set of weights for the three tiers
+        prand_paths.check_same_readers(readers)
+    except ValueError as e:
+        raise SystemExit(str(e))
     rep = dict(scene=args.scene, enc=args.enc, tag=args.tag, ntest=args.ntest, spec="§13", tiers_present=have, cells={}, dimensions={},
-               strata={})
+               strata={}, readers=readers,
+               answers_weights_bound={m: all(readers[m][g]["answers_weights_bound"] for g in ("fine", "coarse")) for m in have})
     for key in KEYS:
         rep["cells"][key] = {}
         for T in TIMES:

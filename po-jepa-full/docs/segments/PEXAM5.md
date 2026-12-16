@@ -1,52 +1,47 @@
-# PEXAM5：物理考卷在逐轨迹参数（prand）数据上考（只评测）
+# PEXAM5: the physics exam on per-trajectory-parameter (prand) data (evaluation only)
 
-2026-12-16 · 规格书 §13（项目文件夹 `unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`，Jerry 11:41 UTC 卡上定“每档自己按 §12 判档，1.5 倍只描述”）· PRAND 见 `docs/segments/PRAND.md` · 底座：full-model 4686718 + PEXAM2 54a408f（含 §12 经典场景三档、V-JEPA 2.1、Codex PEXAM2-3 修正）+ PEXAM3/PEXAM4 7218162 · 分支 `seg/PEXAM5-prand-exam`
+2026-12-16 · Spec: project folder `unified-plan/physics-exam/2026-12-15_physics-exam-spec.md` §13 (decided by Jerry on 2026-12-16 11:41 UTC: each held-out tier is judged by itself under §12; the 1.5x ratio of §7 is descriptive only) · PRAND: `docs/segments/PRAND.md` · Branch `seg/PEXAM5-prand-exam`, on top of full-model 4d6b1e0 (PEXAM to PEXAM4 merged as PR #86/#89).
 
-不改训练、数据、主评测。prand 关的数据集逐位不变（已有 PEXAM、PEXAM2、PEXAM3、PEXAM4 测试照过）。
+No change to training, data generation or the main evaluation. Datasets without `prand` are bitwise unchanged (the existing PEXAM, PEXAM2, PEXAM3, PEXAM4 tests still pass).
 
-## 1. 改了什么
+## 1. What changed
 
-1. **定律乘在每条轨迹自己的参数上**（规格 §13.1）。`physics_exam.window_variant(system, v, tid)` = `variants.resolve`（prand 关时原样返回 v）；
-   `physics_exam.trajectory_params(system, v)` 在 prand 开着、没 resolve 时报错。定律推演一律传 window_variant，渲染仍传数据集的调节项。
-2. **PRAND 新加的系数接进考卷的仿真**（以前写死成类常数，prand 数据上真定律会和数据对不上）：
+1. **Laws act on each trajectory's own parameters** (spec §13.1). `physics_exam.window_variant(system, v, tid)` = `variants.resolve` (returns `v` unchanged when prand is off); `physics_exam.trajectory_params(system, v)` refuses an unresolved prand variant. Law roll-outs always take the resolved variant; rendering still takes the dataset's own knobs.
+2. **PRAND's new coefficients are wired into the exam's simulators** (they were class constants before, so on prand data the true law would not have reproduced the data):
 
-| 场景 | 定律参数 → 数据参数 | 位置 |
+| scene | law parameter -> data parameter | where |
 |---|---|---|
-| double_well | a1、a3、ky → k_y、G → drive（乘执行动作）、coupling | `simulate_double_well` |
-| wave | speed、damping、load、G → 源速度 SPEED·drive | `wave_values` |
-| multi_particle | trap、repulsion、G → drive | `physics_exam_classical._v7_field` |
-| push | G → SPEED·drive（`Push.speed`）、stiff → stiffness（`Push.stiffness`） | `_Push`，可加推力那一支 |
-| pendulum、bouncing_balls | G → K·drive（`coeffs` / `gain`） | `_so_impl(name, law, params)`，弹球可加推力那一支 |
-| cart_pole | gravity、pole_damping、G → K·drive（`coeffs`） | `_so_impl` |
-| landscape、spring_chain | 原来就读参数（depth、drive；stiffness、damping、drive） | — |
+| double_well | a1, a3, ky -> k_y, G -> drive (times the executed action), coupling | `simulate_double_well` |
+| wave | speed, damping, load, G -> source speed SPEED*drive | `wave_values` |
+| multi_particle | trap, repulsion, G -> drive | `physics_exam_classical._v7_field` |
+| push | G -> SPEED*drive (`Push.speed`), stiff -> stiffness (`Push.stiffness`) | `_Push`, the additive-push branch |
+| pendulum, bouncing_balls | G -> K*drive (`coeffs` / `gain`) | `_so_impl(name, law, params)`, bouncing balls' additive-push branch |
+| cart_pole | gravity, pole_damping, G -> K*drive (`coeffs`) | `_so_impl` |
+| landscape, spring_chain | already read their parameters (depth, drive; stiffness, damping, drive) | - |
 
-   参数表的名字、个数、顺序不变，16 个方向不变（§13.1）。
-3. **验卷脚本加 `--prand train|combo|extrap`**（§13.2）：
-   - `tools/physics_exam_dwad/`（double_well、wave）：`pexam3_validate.py`、`pexam3_score.py`、`pexam4_tiers.py`、`pexam4_reach.py`；目录约定在 `prand_paths.py`：
-     每档的测试特征、答卷、报告在 `<work>/<scene>-prand-<模式>/`，读卷器和拟合库只在 `-prand-train/`；combo、extrap 拒绝拟合读卷器、拒绝编拟合库。
-     答卷里加 `prand`、`win_param_names`、`win_params`（每个窗口的轨迹参数）、`win_stratum`（prand_meta 分层：combo:a+b / extrap:a）。
-     双井 prand 数据串是 `double_well~prand=<模式>:2000`（drive [1, 4] 覆盖 gain=4，PRAND.md §3）。
-   - `tools/physics_exam_classical/`：`pexam2_validate.py`（answers、dphys 都按窗口 `window_variant`）、`pexam2_score.py`（库冻结、读卷器选择读 ID 档；V5 只在 ID 档）同样加 `--prand`；
-     数据串 `physics_exam_classical.PRAND_SCENES`（`scene_string`）。`pexam2_tiers.py` 经 `pexam2_score` 自动接收 `--prand`。
-   - 设备端一条命令 `run_local.py --prand`：每个场景依次 train（库、读卷器、V5、V8、答卷、判分、dphys、§12 三档，和不加 --prand 时一样）
-     → combo → extrap（冻结的库和读卷器；只编自己的测试段，重做主读卷器和粗网格读卷器的 V8、答卷、判分、dphys、§12 三档）。van_der_pol 跳过。
-     dphys 自带核对：真定律重放必须与答卷真值一致到 1e−9，若重放没按轨迹取参数会当场报错。
-4. **泛化档**（§13.3）：`physics_exam_tiers.tier_contrast`（e*_OOD/e*_ID 和差值，同编号配对重采样，只作描述）、`strata_consequence`（按 prand_meta 分层的 D）；
-   `tools/physics_exam_dwad/pexam5_generalization.py` 把三档的 §12 准入并排、按层报 D。
-5. **仿真器层验卷** `tools/physics_exam_prand/pexam5_simcheck.py`：9 个 prand 场景 × 三档，真定律从真起点复现数据（状态、画面）、§12 的 D 够不够得着、按层的 D。
+   The law parameter tables (names, count, order) and the 16 random directions are unchanged (§13.1).
+3. **Validation scripts take `--prand train|combo|extrap`** (§13.2):
+   - `tools/physics_exam_dwad/` (double_well, wave): `pexam3_validate.py`, `pexam3_score.py`, `pexam4_tiers.py`, `pexam4_reach.py`; folder layout in `prand_paths.py`: each tier's test features, answers and reports live in `<work>/<scene>-prand-<mode>/`, the readers and the fitting library only in `-prand-train/`; combo and extrap refuse to fit readers or encode the library. Answers also store `prand`, `win_param_names`, `win_params` (each window's trajectory parameters), `win_stratum` (prand_meta stratum: combo:a+b / extrap:a) and `reader_sha256` (the weights each reader had when it read the answers). The double-well prand dataset string is `double_well~prand=<mode>:2000` (drive [1, 4] covers gain=4, PRAND.md §3).
+   - `tools/physics_exam_classical/`: `pexam2_validate.py` (answers and dphys roll out on `window_variant`), `pexam2_score.py` (library freeze and reader choice read from the ID tier; V5 only on the ID tier) take `--prand` too; dataset strings in `physics_exam_classical.PRAND_SCENES` (`scene_string`). `pexam2_tiers.py` receives `--prand` through `pexam2_score`.
+   - One device command `run_local.py --prand`: per scene, train (library, readers, V5, V8, answers, score, dphys, §12 tiers, exactly as without --prand) -> combo -> extrap (frozen library and readers; only their own test windows are encoded; V8 of the main and coarse readers, answers, score, dphys and §12 tiers are redone). van_der_pol is skipped. dphys checks itself: the true-law replay must equal the answers' truth to 1e-9, so a replay that did not resolve the trajectory's parameters fails on the spot.
+4. **Generalization tiers** (§13.3): `physics_exam_tiers.tier_contrast` (e*_OOD / e*_ID and the difference, paired resampling over the same trajectory ids, descriptive only), `strata_consequence` (D per prand_meta stratum); `tools/physics_exam_dwad/pexam5_generalization.py` puts the three tiers' §12 admissions side by side and reports D per stratum.
+5. **Simulator-level check** `tools/physics_exam_prand/pexam5_simcheck.py` (tables: `pexam5_simcheck_table.py`): 9 prand scenes x three tiers; the true law reproduces the data (states, frames) from the true start; whether §12's D reaches each tier; D per stratum.
 
-## 2. 验证
+## 2. Verification
 
-- `tests/test_pexam5_prand.py`（60 项）：9 场景 × 三档真定律逐位复现状态和画面；没 resolve 时报错；乘子 0.97 的单参数定律 = 把这条轨迹的那个参数乘 0.97 的真定律（每个逐轨迹参数都核，且确实改变结果）；可加推力对 drive 线性；tier_contrast、strata_consequence；数据串和目录约定。
-- 故意改坏 `tools/physics_exam_prand/mutate_pexam5.py` 13 处（各场景的参数接线、守卫、resolve），13/13 抓到。
-- 已有测试（PEXAM、PEXAM2、PEXAM3、PEXAM4、PRAND）照过。
+- `tests/test_pexam5_prand.py` (65 tests): 9 scenes x three tiers, the true law reproduces states and frames bitwise; unresolved variants are refused; a single-parameter law with multiplier 0.97 equals the true law with that trajectory's parameter times 0.97 (every per-trajectory parameter, and it does change the result); the additive push is linear in drive; tier_contrast, strata_consequence; dataset strings and folder layout; the reader-choice and reader-fingerprint rules and the `run_local.py --prand` schedule (Codex PEXAM5, PEXAM5-fix1).
+- Deliberate breaks `tools/physics_exam_prand/mutate_pexam5.py`: 13 (each scene's parameter wiring, the guard, resolve), 13/13 caught.
+- Existing tests (PEXAM, PEXAM2, PEXAM3, PEXAM4, PRAND) still pass.
 
-## 3. Codex PEXAM5（2026-12-16，需修改：2 项 P1，无 P0）
+## 3. Codex PEXAM5 (2026-12-16, needs changes: 2 P1, no P0)
 
-1. **[P1] 双井、波动的主读卷器按各档自己的 V8 重选**（`pexam3_score.py`）：属实。改为 `prand_paths.main_reader`：ID 档（和固定参数数据）照旧按本档 V8 选 clean / nz；
-   combo、extrap 强制用 ID 档 `report3_<tag>.json` 里 `V8[grid].main_reader`，并核对 ID 档选它时的权重 sha256 和现在的读卷器文件一致；缺 ID 档报告、权重变了、答卷里没有这个读卷器的读数都直接退出，不回退到另一个读卷器。本档只重做所选读卷器的 V8（缺或没过 = 这一格不准入）。经典场景原来就从 ID 档的 `reader_choice.json` 取（`run_local.held_out`）。
-2. **[P1] `run_local --tier full --prand` 没写库冻结记录，combo 一进来就退出**：属实。完整集的 ID 档（只在 --prand 时）写 `library_frozen.json`（n=400、tier=full）；`held_out` 核对 ID 档记录的 tier、λ 网格、库大小和 `reader_choice.json` 一致；缩减集的 `library()` 不认 tier=full 的记录。
-3. 新增测试（`tests/test_pexam5_prand.py`）：`main_reader` 的四种情形（ID 选 nz 而本档 clean 过、反过来、非法选择）；`run_local --prand` 在全新目录下 reduced、full 两种的三档调度（子进程换成桩）：三档依次、留出档不拟合不编库、步骤顺序、库冻结记录；ID 档 clean 没过时留出档沿用 nz。
-4. Codex 在 Windows 上跑 `tests/test_prand.py` 有 10 项历史字节哈希对不上：不是本段引入（相关文件本段没动；Linux 云端 95 项全过）。写死的轨迹哈希随平台数学库差最后一位，错误清单 2026-12-05 SCN1 已记。
-5. 已按修正后的判分器重跑双井 DINOv2 ID 档的 report3 / report4：除 V8 段多出 `main_reader_sha256`、`chosen_on` 两个字段外逐项相同。
+1. **[P1] Double well / wave re-chose the main reader from each tier's own V8** (`pexam3_score.py`): confirmed. Now `prand_paths.main_reader`: the ID tier (and fixed-parameter data) chooses clean / nz from its own V8 as before; combo and extrap must use the ID tier's `report3_<tag>.json` `V8[grid].main_reader`, and the weight sha256 recorded with that choice must equal the reader file on disk; a missing ID report, changed weights or answers without that reader's readings stop the score, with no fallback to the other reader. Only the chosen reader's V8 is redone on the tier (missing or failing V8 = cell not admitted). The classical scenes already took the ID tier's `reader_choice.json` (`run_local.held_out`).
+2. **[P1] `run_local --tier full --prand` wrote no library freeze record, so combo stopped at once**: confirmed. The full tier's ID run (only with --prand) writes `library_frozen.json` (n=400, tier=full); `held_out` checks that the ID record's tier, lambda grid and library size agree with `reader_choice.json`; the reduced tier's `library()` ignores a tier=full record.
+3. Codex's Windows run had 10 historical byte-hash failures in `tests/test_prand.py`: not from this segment (no related file changed; all 95 pass on Linux). Hard-coded trajectory hashes differ in the last bit across platform math libraries (error list 2026-12-05 SCN1).
 
+## 4. Codex PEXAM5-fix1 (2026-12-16, needs changes: 2 P1, 1 P2, no P0)
+
+1. **[P1] A stale held-out report could still enter the generalization summary after the ID choice changed**: confirmed. `prand_paths.reader_fingerprint(report3)` (per grid: main reader, weight sha256, whether the answers recorded their weights) is written into report4 (`readers`); `pexam4_tiers.py` on combo/extrap refuses a report3 whose fingerprint differs from the current ID report3; `pexam5_generalization.py` refuses a report4 whose fingerprint differs from its own report3 and requires the three tiers' fingerprints to be equal (`check_same_readers`); report5 records them.
+2. **[P1] The sha256 check did not bind the answers to the weights they were read with**: confirmed. `pexam3_validate.py answers` now stores `reader_sha256` (sha256 of every reader's weight file as loaded). `pexam3_score.py` checks it against the weights on disk (`check_answers_weights`) and records `answers_weights_bound` in report3. Prand answers made before this change have no fingerprint: they are refused unless `--allow-unbound-answers` is passed, and the reports then say `answers_weights_bound: false`. Fixed-parameter answers without the fingerprint are scored as before.
+3. **[P2] `run_local.py`'s reader choice was not bound to the test size** (reduced 30 and full 50 can both reach n=400): confirmed. `reader_choice.json` records `ntest`; a cached choice is reused only for the same ntest (an old file without ntest counts as matching, so running device folders are not refitted), and the cached branch also redoes the main reader's own V8 (skipped when a report of this ntest exists); `held_out` checks the ntest too.
+4. The double-well DINOv2 ID tier was re-scored with the new scorer (`--allow-unbound-answers`, its answers predate the fingerprint): admissions and dimensions are identical; report4 gains `readers` and the `stable` / `point_defined` fields from the PEXAM4 fixes in full-model.

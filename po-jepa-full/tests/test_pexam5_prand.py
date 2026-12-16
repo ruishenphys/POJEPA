@@ -214,7 +214,7 @@ def test_main_reader_is_chosen_on_id_tier_only():
                 pp.main_reader("fine", prand, True, True, frozen=bad)
 
 
-def _run_local_dry(tmp_path, monkeypatch, tier, train_clean_v8_pass=True):
+def _run_local_dry(tmp_path, monkeypatch, tier, train_clean_v8_pass=True, pre=None):
     """run_local.py --prand 的调度（子进程换成记录命令的桩，桩只写驱动要读的报告）。→ [(脚本, 模式, 参数表)]"""
     import json, runpy, subprocess
     calls = []
@@ -240,6 +240,8 @@ def _run_local_dry(tmp_path, monkeypatch, tier, train_clean_v8_pass=True):
             returncode = 0
         return Done()
     monkeypatch.setattr(subprocess, "run", fake)
+    for rel, obj in (pre or {}).items():                # files left by an earlier run in the same work folder
+        f = tmp_path / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(json.dumps(obj))
     monkeypatch.setattr("sys.argv", [str(rl), "--tier", tier, "--scenes", "pendulum,van_der_pol", "--work", str(tmp_path), "--repo", ".",
                                      "--ext", ".", "--weights", ".", "--prand", "--enc", "dinov2s"])
     runpy.run_path(str(rl), run_name="__main__")        # 全新目录；调度出错会 SystemExit
@@ -278,3 +280,64 @@ def test_run_local_prand_held_out_tiers_keep_the_id_reader(tmp_path, monkeypatch
         assert sc[sc.index("--main")+1] == "linear100nz"
     for m in ("combo", "extrap"):
         assert [a[a.index("--probe")+1] for _, mm, a in calls if mm == m and "v8" in a] == ["linear100nz", "coarse8_linear100"]
+
+
+
+# ------------------------------------------------------------------ Codex PEXAM5-fix1：读卷器证据链、答卷绑定权重、选择绑定测试规模
+def test_reader_fingerprints_must_match_across_tiers():
+    pp = _prand_paths()
+    fp = lambda r, sha: {g: dict(main_reader=f"linear_{g}{r}", sha256=sha+g, answers_weights_bound=True) for g in ("fine", "coarse")}
+    pp.check_same_readers({"train": fp("nz", "a"), "combo": fp("nz", "a"), "extrap": fp("nz", "a")})
+    with pytest.raises(ValueError, match="prand=combo"):                     # ID 改选 nz 后，留出档的旧报告还是 clean
+        pp.check_same_readers({"train": fp("nz", "a"), "combo": fp("", "a"), "extrap": fp("nz", "a")})
+    with pytest.raises(ValueError, match="prand=extrap"):                    # 同名读卷器重拟合过（权重不同）
+        pp.check_same_readers({"train": fp("nz", "a"), "combo": fp("nz", "a"), "extrap": fp("nz", "b")})
+    with pytest.raises(ValueError, match="fingerprint"):                     # 旧报告没有指纹
+        pp.check_same_readers({"train": fp("nz", "a"), "combo": {g: dict(main_reader=f"linear_{g}nz", sha256=None) for g in ("fine", "coarse")}})
+    with pytest.raises(ValueError, match="ID"):
+        pp.check_same_readers({"combo": fp("nz", "a")})
+    rep3 = {"V8": {g: dict(main_reader=f"linear_{g}nz", main_reader_sha256="s"+g, answers_weights_bound=True) for g in ("fine", "coarse")}}
+    assert pp.reader_fingerprint(rep3)["coarse"] == dict(main_reader="linear_coarsenz", sha256="scoarse", answers_weights_bound=True)
+
+
+def test_answers_must_be_read_with_the_weights_on_disk():
+    pp = _prand_paths()
+    assert pp.check_answers_weights({"linear_fine": "B"}, "linear_fine", "B", "combo", False) is True
+    with pytest.raises(ValueError, match="other weights"):                  # 旧权重 A 读的答卷，盘上现在是 B
+        pp.check_answers_weights({"linear_fine": "A"}, "linear_fine", "B", "train", False)
+    with pytest.raises(ValueError, match="other weights"):                  # 答卷没读过这个读卷器
+        pp.check_answers_weights({"linear_coarse": "B"}, "linear_fine", "B", None, False)
+    with pytest.raises(ValueError, match="regenerate"):                     # prand 答卷没有指纹：要重做
+        pp.check_answers_weights(None, "linear_fine", "B", "extrap", False)
+    assert pp.check_answers_weights(None, "linear_fine", "B", "extrap", True) is False   # 显式放行，报告记“未绑定”
+    assert pp.check_answers_weights(None, "linear_fine", "B", None, False) is False      # 固定参数的旧答卷照旧能判
+
+
+def _choice(n, ntest, main):
+    c = dict(version=3, lambda_grid="exam_v2", n=n, main=main, clean=f"linear{n}")
+    if ntest is not None:
+        c["ntest"] = ntest
+    return {"pendulum-prand-train/dinov2s/report/reader_choice.json": c}
+
+
+def test_run_local_reader_choice_is_bound_to_test_size(tmp_path, monkeypatch):
+    """缩减集（ntest 30）留下的 n=400 选择，完整集（ntest 50）不能直接复用：要重新做 clean 的 V8、重新选（桩里 clean 会过）。"""
+    calls = _run_local_dry(tmp_path, monkeypatch, "full", pre=_choice(400, 30, "linear400nz"))
+    tr = [a for _, m, a in calls if m == "train"]
+    assert any("v8" in a and a[a.index("--probe")+1] == "linear400" and a[a.index("--ntest")+1] == "50" for a in tr)
+    ans = next(a for a in tr if "answers" in a)
+    assert ans[ans.index("--probe")+1] == "linear400"
+    import json
+    assert json.loads((tmp_path / "pendulum-prand-train/dinov2s/report/reader_choice.json").read_text())["ntest"] == 50
+
+
+@pytest.mark.parametrize("ntest", [50, None])
+def test_run_local_resumed_choice_revalidates_its_main_reader(tmp_path, monkeypatch, ntest):
+    """同一测试规模（或没有 ntest 的旧文件）续跑：沿用选择，但主读卷器自己的 V8 也要在这一规模上有（桩里没有 → 会跑）。"""
+    calls = _run_local_dry(tmp_path, monkeypatch, "full", pre=_choice(400, ntest, "linear400nz"))
+    tr = [a for _, m, a in calls if m == "train"]
+    assert not any("fitnz" in a for a in tr)
+    assert ["linear400nz", "coarse8_linear400", "linear400lo", "linear400hi"] == [a[a.index("--probe")+1] for a in tr if "v8" in a]
+    for m in ("train", "combo", "extrap"):
+        ans = next(a for _, mm, a in calls if mm == m and "answers" in a)
+        assert ans[ans.index("--probe")+1] == "linear400nz"

@@ -566,18 +566,25 @@ class MLPReader:
 
 
 SECOND = "mlp" if FIELD else "knn"
+READER_SHA = {}            # reader name -> sha256 of its weight file as loaded by readers()
 
 
 def readers(tag):
     """the linear readers of the answers pass (spec §3.1, §11.8): fine and coarse. The second readers (k-NN / MLP, spec §3.4,
     §11.7) read the saved 4x4-pooled features afterwards (cmd readsecond), so the answers do not wait for the MLP fits."""
     out = {}
+    READER_SHA.clear()
     for g in ("fine", "coarse"):
-        out[f"linear_{g}"] = Linear(PROBES / f"linear_{g}_{tag}.npz", g)
+        files = {f"linear_{g}": PROBES / f"linear_{g}_{tag}.npz"}
         for suf in ("nz", "_lamlo", "_lamhi", "nz_lamlo", "nz_lamhi"):          # spec §11.9: nz reader (if V8 needed it), lambda-range ends (descriptive)
             f = PROBES / f"linear_{g}_{tag}{suf}.npz"
             if f.exists():
-                out[f"linear_{g}{suf.replace('_', '')}"] = Linear(f, g)
+                files[f"linear_{g}{suf.replace('_', '')}"] = f
+        for k, f in files.items():
+            READER_SHA[k] = file_sha(f)                 # Codex PEXAM5-fix1 #2: the weights these answers are read with, saved with the answers
+            out[k] = Linear(f, g)
+            if file_sha(f) != READER_SHA[k]:
+                raise SystemExit(f"{f} changed while it was being loaded")
     return out
 
 
@@ -757,6 +764,7 @@ def cmd_answers():
              law_kind=np.array([l.kind for l in laws]), wins=np.array(wins), shortcuts=np.array(SC), readers=np.array(R),
              clipped=clipped, law_nn=law_nn, sc_nn=sc_nn, orc_nn=orc_nn, oracle_built=(NAME != "wave"),
              directions=pe.random_directions(NAME), law_params=np.array(pe.LAW_PARAMS[NAME]), **window_params(wins),
+             reader_sha256=json.dumps(READER_SHA, sort_keys=True),
              **{f"law_{k}": x for k, x in law_read.items()}, **{f"sc_{k}": x for k, x in sc_read.items()},
              **{f"orc_{k}": x for k, x in orc_read.items()})
     np.savez(out / f"{name}.pool4.npz", **{f"law_{g}": x for g, x in law_q.items()}, **{f"sc_{g}": x for g, x in sc_q.items()},

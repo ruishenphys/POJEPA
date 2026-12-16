@@ -189,13 +189,15 @@ def reader(sc, n, ntest):
     import json
     ch = rep_json(sc, "reader_choice.json")
     sens = [f"linear{n}lo", f"linear{n}hi"]
-    if ch is not None and ch.get("version") == 3 and ch.get("n") == n and ch.get("lambda_grid") == GRID:
+    # Codex PEXAM5-fix1 #3: the choice is bound to the test size it was made on (reduced 30 / full 50 can share n = 400);
+    # an old file without ntest counts as matching (it was always made by the tier now resuming it)
+    if ch is not None and ch.get("version") == 3 and ch.get("n") == n and ch.get("lambda_grid") == GRID and ch.get("ntest", ntest) == ntest:
         print(f"[skip] {sc} reader choice {ch['main']}", flush=True)
-        for r in [f"coarse8_linear{n}"]+sens:
+        for r in [ch["main"], f"coarse8_linear{n}"]+sens:     # the main reader's own V8 too (skipped when it is already of this ntest)
             v8(sc, r, ntest)
         return ch["main"]
     main = f"linear{n}"
-    choice = dict(version=3, lambda_grid=GRID, n=n, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
+    choice = dict(version=3, lambda_grid=GRID, n=n, ntest=ntest, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
     if not choice["v8_clean"]:
         run(sc, "fitnz", "--n", str(n), "--tokens", str(a.fit_tokens), "--from-v8", str(R(sc) / "report" / f"v8_{main}.json"))
         main = f"linear{n}nz"
@@ -219,7 +221,8 @@ def held_out(sc):
     fr, ch = rep_json(sc, "library_frozen.json", lib=True), rep_json(sc, "reader_choice.json", lib=True)
     if fr is None or ch is None:
         sys.exit(f"{sc}: prand={MODE} needs the frozen library and reader choice of prand=train first")
-    if fr.get("tier", "reduced") != a.tier or fr.get("lambda_grid") != GRID or ch.get("lambda_grid") != GRID or ch.get("n") != fr["n"]:
+    if fr.get("tier", "reduced") != a.tier or fr.get("lambda_grid") != GRID or ch.get("lambda_grid") != GRID or ch.get("n") != fr["n"] \
+            or ch.get("ntest", 30 if a.tier == "reduced" else 50) != (30 if a.tier == "reduced" else 50):
         sys.exit(f"{sc}: prand={MODE}: the ID tier's library_frozen.json / reader_choice.json are not of this run "
                  f"(tier {fr.get('tier', 'reduced')} vs {a.tier}, library {fr.get('n')} vs reader {ch.get('n')}); redo prand=train first")
     n, main = fr["n"], ch["main"]

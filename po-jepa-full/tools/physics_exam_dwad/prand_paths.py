@@ -39,3 +39,42 @@ def main_reader(grid, prand, base_v8_failed, has_nz, frozen=None):
     if frozen is not None:
         raise ValueError("a frozen reader choice is only for prand=combo / extrap")
     return names[1] if (base_v8_failed and has_nz) else names[0]
+
+
+def reader_fingerprint(rep3):
+    """The reader evidence of a score report (report3): per grid, which reader read the answers, with which weights, and
+    whether the answers file itself recorded those weights (Codex PEXAM5-fix1 #1, #2). Carried into report4 and report5."""
+    return {g: dict(main_reader=rep3["V8"][g]["main_reader"], sha256=rep3["V8"][g].get("main_reader_sha256"),
+                    answers_weights_bound=bool(rep3["V8"][g].get("answers_weights_bound", False))) for g in ("fine", "coarse")}
+
+
+def check_same_readers(fingerprints):
+    """fingerprints: {tier: reader_fingerprint}. Spec §13.2: the three tiers are read by the same reader with the same weights.
+    Raises ValueError naming the first mismatch (a stale report of one tier after the ID choice changed, refitted weights)."""
+    if "train" not in fingerprints:
+        raise ValueError("the prand=train (ID) tier is missing")
+    ref = fingerprints["train"]
+    for m, fp in fingerprints.items():
+        for g in ("fine", "coarse"):
+            a, b = ref[g], fp[g]
+            if a["sha256"] is None or b["sha256"] is None:
+                raise ValueError(f"prand={m}, grid {g}: the report has no reader weight fingerprint; redo the score of this tier")
+            if (a["main_reader"], a["sha256"]) != (b["main_reader"], b["sha256"]):
+                raise ValueError(f"prand={m}, grid {g}: read by {b['main_reader']} ({b['sha256'][:12]}), but the ID tier uses "
+                                 f"{a['main_reader']} ({a['sha256'][:12]}); redo the score and tiers of prand={m}")
+
+
+def check_answers_weights(recorded, reader, current_sha, prand, allow_unbound):
+    """Were these answers read with the reader weights that are on disk now (Codex PEXAM5-fix1 #2)?
+    recorded: the answers file's {reader: sha256} written when the answers were generated, or None for answers made before the
+    fingerprint existed. -> True (bound and equal) / False (no fingerprint, accepted). Raises ValueError when the fingerprints
+    differ, or when a prand answers file has none and allow_unbound is not set (regenerate the answers)."""
+    if recorded is None:
+        if prand is not None and not allow_unbound:
+            raise ValueError(f"the answers file does not record the reader weights it was read with ({reader}); regenerate the "
+                             f"answers (or pass --allow-unbound-answers: the report then says the weights are not bound)")
+        return False
+    if recorded.get(reader) is None or recorded[reader] != current_sha:
+        raise ValueError(f"the answers were read with other weights of {reader} than the file on disk now "
+                         f"({str(recorded.get(reader))[:12]} vs {str(current_sha)[:12]}); regenerate the answers")
+    return True
