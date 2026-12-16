@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -154,7 +155,8 @@ def _same(values: dict, what: str, env: str) -> None:
 
 def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) -> None:
     """汇总前的验收（read_run 已经核过每次运行内部的一致性和标准回合表）：目录位置和 run.json 一致；所有运行用同一个
-    CEM 配置、上游提交、源文件、任务数据；训练臂用同一个编码器、同一档模型规模和训练步数、同一个 LN eps，检查点不重复；
+    CEM 配置、上游提交、源文件、任务数据；训练臂用同一个编码器、同一档模型规模和训练步数、同一份训练源码和标定（WMS-b 身份里的 sources_sha256、
+    calibration_sha256）、同一个 LN eps，检查点不重复；
     干预运行和主运行是同一个检查点；每个回合的起点和目标在所有运行里相同。任何一条不满足都不汇总。"""
     runs = {f"{row}": run for row, run in refs.items()}
     trained = {}
@@ -181,7 +183,7 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
         _same({n: r["head"].get(key) for n, r in runs.items()}, key, env)
     _same({n: r["head"].get("eps") for n, r in trained.items()}, "eps", env)
     _same({n: r["head"]["identity"]["encoder"] for n, r in trained.items()}, "encoder identity", env)
-    for key in ("encoder", "scale", "updates"):
+    for key in ("encoder", "scale", "updates", "sources_sha256", "calibration_sha256"):      # 三臂同一份训练代码、同一份标定
         _same({n: r["head"]["identity"]["model"].get(key) for n, r in trained.items()}, f"model {key}", env)
     main = {(arm, seed): run["head"]["identity"]["model"]["checkpoint_sha256"] for arm, by in arms.items() for seed, run in by.items()}
     if len(set(main.values())) != len(main):
@@ -319,7 +321,8 @@ def summarize(root: Path, envs=tuple(sorted(pl.ev.ENVS)), cost: str = PRIMARY_CO
         stat["outcome"] = contrast_outcome(stat, rej)
     judged = {env: {"informative": r["informative"],
                     "outcomes": {c: s["outcome"] for c, s in r["contrasts"].items()}} for env, r in reports.items()}
-    return {"cost": cost, "family_size": len(family), "envs": reports, "verdict": verdict(judged)}
+    return {"cost": cost, "family_size": len(family), "envs": reports, "verdict": verdict(judged),
+            "report_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}      # 汇总代码自己的留痕
 
 
 def main(argv=None) -> int:

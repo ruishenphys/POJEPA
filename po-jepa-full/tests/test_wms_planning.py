@@ -571,14 +571,15 @@ def test_verdict_table():
 
 
 def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2", cem=None, encoder="enc", scale="base",
-               checkpoint=None, task=None):
+               checkpoint=None, task=None, train_sources="src", calibration="cal"):
     """按真实格式写一次运行（run.json + 96 个回合文件，指纹用 planning.run_fingerprint 算）。records(e) → 回合的结果字段。"""
     arm = row in pl.ARMS
     identity = {"row": row}
     if arm:
         identity.update(train_seed=seed, encoder={"name": encoder},
                         model={"arm": row, "env": env, "seed": seed, "encoder": encoder, "scale": scale, "updates": 2000,
-                               "checkpoint_sha256": checkpoint or f"{row}-{seed}"})
+                               "checkpoint_sha256": checkpoint or f"{row}-{seed}", "sources_sha256": train_sources,
+                               "calibration_sha256": calibration})
     head = {"schema": pl.RUN_SCHEMA, "env": env, "row": row, "cost": cost if arm else None, "actions": actions if arm else None,
             "eps": pl.LN_EPS if arm else None, "cem": cem or dataclasses.asdict(pl.UPSTREAM_CEM), "identity": identity,
             "task": task or {"goal_source": "random_state"}, "episode_table_sha256": pl.table_sha256(),
@@ -632,7 +633,7 @@ def test_summarize_end_to_end(tmp_path):
     _summary_root(tmp_path)
     rep = pr.summarize(tmp_path, envs=("wall",))
     w = rep["envs"]["wall"]
-    assert rep["family_size"] == 2 and w["informative"]
+    assert rep["family_size"] == 2 and w["informative"] and len(rep["report_source_sha256"]) == 64
     assert len(w["contrasts"]["lf-tf"]["per_seed"]) == 2 and len(w["contrasts"]["lf-jepa_wm"]["per_seed"]) == 3
     assert all(c["outcome"] == "win" for c in w["contrasts"].values())
     assert rep["verdict"] == "undetermined"                                  # 只有一个有信息的环境
@@ -679,6 +680,7 @@ def test_collect_rejects_mixed_protocols(tmp_path):
     cases = {"cem": dict(cem={**dataclasses.asdict(pl.UPSTREAM_CEM), "iterations": 1, "samples": 2, "elites": 2}),
              "encoder": dict(encoder="other"), "scale": dict(scale="1m"), "train seed": dict(seed=99),
              "duplicate checkpoint": dict(checkpoint="lf-1703"), "task": dict(task={"goal_source": "dset"}),
+             "training code": dict(train_sources="later commit"), "calibration": dict(calibration="another"),
              "actions": dict(actions="zero"), "cost": dict(cost="ln_l1"), "row": dict(row="jepa_wm"), "env": dict(env="pusht")}
     for name, kw in cases.items():
         redo(**kw)
