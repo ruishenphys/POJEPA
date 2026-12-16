@@ -290,3 +290,47 @@ def test_stored_check_needs_every_window():
     assert tool.stored_check(rows, {**full, (1, 0, 2., 16): dict(future_jepa_distance=.61)})["agrees"] is False
     grid12 = {(1, 0, 1., 12): dict(future_jepa_distance=.5), (1, 0, 2., 12): dict(future_jepa_distance=.6)}
     assert tool.stored_check(rows, grid12)["compared"] == 0
+
+
+def test_run_cross_version_reads_with_v7load(vdp_cache, real, env, tmp_path, monkeypatch):
+    """T1-fix2: --cross-version reads the job with addon.v7load (jobs from machines with another Python patch
+    version); without it the registered loader is used. The stored check applies either way."""
+    tool = _t1()
+    ce = tool._claim_eval()
+    from po_jepa.runtime import action_check
+    from po_jepa.runtime.addon import v7load
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(tool, "_claim_eval", lambda: ce)
+    loss = comparison.build_condition("identity", "cpu")[1]
+    model = ReadsActions(.5)
+    seen = []
+    monkeypatch.setattr(comparison, "build_condition", lambda condition, device: (model, loss))
+    def cross(job_dir, condition, m, *, loss_config, features, device):
+        assert m is model and loss_config is loss and condition == "po_jepa_full"
+        seen.append((str(job_dir), str(features)))
+        return dict(best=dict(step=9, checkpoint_sha256="cd"*32), source_files_sha256={})
+    monkeypatch.setattr(v7load, "load_v7_selected", cross)
+    def registered(condition, training_run, device):
+        raise AssertionError("the registered loader must not be used with --cross-version")
+    monkeypatch.setattr(v7jobs, "load_for_evaluation", registered)
+    job = _job(tmp_path/"x")
+    keys = [k for k in _tool("action_check").limited_keys("test", 2) if float(k[2]) in tool.DURATIONS]
+    stored = []
+    for k in keys:
+        w = action_check.load_window(vdp_cache, "test", k, "cpu")
+        x = w.inputs
+        p = model(x.raw_z, action_check.direct_controls(x.controls, x.duration), x.duration, x.grid)
+        stored.append((k, 16, dict(future_jepa_distance=_d(p[0].numpy(), w.target.raw_z[0].numpy()))))
+    _stored(job, "po_jepa_full", stored)
+    out = tmp_path/"x.json"
+    tool.main(["run", "--job", str(job), "--features", str(vdp_cache), "--device", "cpu", "--limit", "2",
+               "--cross-version", "--output", str(out)])
+    r = json.loads(out.read_text())
+    assert len(seen) == 1 and seen[0][1] == str(vdp_cache)
+    assert r["loaded_cross_version"] is True and r["registration_sha256"] is None and "cross_version" in r
+    assert r["best"] == dict(step=9, checkpoint_sha256="cd"*32) and r["stored_check"]["agrees"]
+    # without the flag the registered loader is used (and here refuses)
+    with pytest.raises(AssertionError, match="registered loader"):
+        tool.main(["run", "--job", str(job), "--features", str(vdp_cache), "--device", "cpu", "--limit", "2",
+                   "--output", str(tmp_path/"y.json")])
+    assert len(seen) == 1
