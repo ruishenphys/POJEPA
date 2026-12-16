@@ -362,8 +362,9 @@ def law_list(reduced):
     laws = pe.corrected_law_set(NAME)
     if not reduced:
         return laws
-    # V4 reduced set: true law, the 16 directions at 15 % and 50 %, qualitative errors (no per-parameter laws)
-    return [l for l in laws if l.kind or l.name == "true" or (l.direction >= 0 and l.dose in (pe.THRESHOLD_DOSE, .5))]
+    # V4 set (Codex PEXAM3 #2): true law, all 16 directions at all four doses (so V2 can be compared), qualitative errors;
+    # only the descriptive per-parameter laws are left out
+    return [l for l in laws if l.kind or l.name == "true" or l.direction >= 0]
 
 
 def simulate(q0, u, laws):

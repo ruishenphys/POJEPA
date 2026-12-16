@@ -17,15 +17,25 @@ M = [
     (SC, 'E["oracle_readstart"] = nrm(OR[:, 0]-y)', 'E["oracle_readstart"] = nrm(OR[:, 1]-y)'),
     (SC, 'power = float((m[ix["static"]]-m[ix["floor"]])/m[ix["static"]])', 'power = float((m[ix["static"]]-m[ix["floor"]])/m[ix["floor"]].clip(1e-9))'),
 ]
+def checks():
+    t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(REPO/"tests/test_pexam3_corrections.py")], cwd=REPO, capture_output=True)
+    c = subprocess.run([sys.executable, str(REPO/"tools/physics_exam_dwad/check_score3.py")], capture_output=True)
+    return t, c
+
+
+t, c = checks()                       # baseline: the unmodified code must pass both checks (Codex PEXAM3 #4)
+if t.returncode != 0 or c.returncode != 0:
+    sys.exit(f"baseline fails: pytest {t.returncode}, check_score3 {c.returncode}")
 caught = 0
 for i, (f, a, b) in enumerate(M):
     src = f.read_text(); assert src.count(a) == 1, (i, a)
     f.write_text(src.replace(a, b))
     try:
-        t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(REPO/"tests/test_pexam3_corrections.py")], cwd=REPO, capture_output=True)
-        c = subprocess.run([sys.executable, str(REPO/"tools/physics_exam_dwad/check_score3.py")], capture_output=True)
-        hit = t.returncode != 0 or c.returncode != 0
+        t, c = checks()
+        # a mutation counts only when a check FAILS (pytest exit 1, check_score3 exit 1), not when it cannot start
+        hit = t.returncode == 1 or c.returncode == 1
     finally:
         f.write_text(src)
     caught += hit; print(i, "caught" if hit else "MISSED", a[:60], flush=True)
 print(f"{caught}/{len(M)} caught")
+sys.exit(0 if caught == len(M) else 1)

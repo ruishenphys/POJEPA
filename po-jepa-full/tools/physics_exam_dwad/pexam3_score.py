@@ -254,23 +254,26 @@ def main():
         da = np.load(f)
         for grid in ("fine", "coarse"):
             Ab = Answers(d, f"linear_{grid}", "main"); Aa = Answers(da, f"linear_{grid}", "main")
-            cb = analyse(Ab, sub, 500); ca = analyse(Aa, None, 500)
+            cb = analyse(Ab, sub); ca = analyse(Aa, None)
             rows = {}
             for T in TIMES:
                 a, b = cb[T], ca[T]
                 rows[T] = dict(floor_ratio=b["mean_err"]["floor"]/a["mean_err"]["floor"], power_base=a["power"], power_app=b["power"],
                                theta_base=a["theta"], theta_app=b["theta"], theta_resolved_base=a["V1_theta_resolved"],
                                theta_resolved_app=b["V1_theta_resolved"],
+                               V2_base=a["V2_pass"], V2_app=b["V2_pass"],
                                verdicts_same=bool(a["V1_power"] == b["V1_power"] and a["V1_theta_resolved"] == b["V1_theta_resolved"]
-                                                  and a["V3_shortcuts_fail"] == b["V3_shortcuts_fail"]))
-            v4[f"{app}_{grid}"] = dict(cells=rows, pass_=bool(all(r["floor_ratio"] <= 1.5 and r["verdicts_same"] for r in rows.values())))
+                                                  and a["V2_pass"] == b["V2_pass"] and a["V3_shortcuts_fail"] == b["V3_shortcuts_fail"]))
+            v4[f"{app}_{grid}"] = dict(cells=rows, V2_tested=all(r["V2_app"] is not None for r in rows.values()),
+                                       pass_=bool(all(r["floor_ratio"] <= 1.5 and r["verdicts_same"] and r["V2_app"] is not None
+                                                      for r in rows.values())))
             print("V4", app, grid, {T: (round(r["floor_ratio"], 2), r["verdicts_same"]) for T, r in rows.items()}, flush=True)
     rep["V4"] = v4
     # V7: nearest-neighbour distance ratio to the real futures (fine pool4, spec §3.5)
     laws = [str(x) for x in d["laws"]]; sc = [str(x) for x in d["shortcuts"]]
     real = d["sc_nn"][:, sc.index("real")].mean(0)
     v7 = {n: (d["sc_nn"][:, i].mean(0)/real).tolist() for i, n in enumerate(sc)}
-    for n in ["true"]+[x for x in laws if x.startswith("dir") and x.endswith("@50%")][:1]+list(QUAL):
+    for n in ["true"]+[x for x in laws if x.startswith("dir")]+list(QUAL):
         v7[n] = (d["law_nn"][:, 0, laws.index(n)].mean(0)/real).tolist()
     if bool(d["oracle_built"]):
         v7["oracle_readstart"] = (d["orc_nn"][:, 0].mean(0)/real).tolist()
