@@ -17,7 +17,7 @@ M = [
     ("num = ((w@err[:, sup]-w@floor[:, sup])/c).sum(axis=1)", "num = (w@err[:, sup]-w@floor[:, sup]).sum(axis=1)/c.sum(axis=1)*sup.sum()"),
     ("sup = ((cnt >= MIN_WINDOWS) & (rng >= MIN_RANGE)).all(axis=0)", "sup = ((cnt > MIN_WINDOWS) & (rng >= MIN_RANGE)).all(axis=0)"),
     ("lt = np.log2(np.asarray(Ts, np.float64)); lt = lt-lt.mean()", "lt = np.asarray(Ts, np.float64); lt = lt-lt.mean()"),
-    ("ok = r[\"gate_passed\"] and (g5[\"state\"] == \"clean\" or (", "ok = r[\"gate_passed\"] and (g5[\"state\"] != \"blocked\" or ("),
+    ("        sup = sup & stable", "        sup = sup"),
     ("pairs = {\"A1-A3\": (\"A3\", None), \"A1-A6\": (\"A6\", a6_only)}", "pairs = {\"A1-A3\": (\"A3\", None), \"A1-A6\": (\"A6\", None)}"),
 ]
 def check():

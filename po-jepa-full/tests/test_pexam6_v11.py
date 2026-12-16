@@ -24,13 +24,16 @@ def rc(t, over=None, default=.5):
 
 
 def ab(t, f=lambda arm, s, dim: "pass"):
-    """f → 中档结论，或 dict(light, medium, heavy)。"""
+    """每条运行的结论（含替补）。f(arm, s, dim) 或 f(arm, s, dim, seed) → 中档结论，或 dict(light, medium, heavy)。"""
+    import inspect
+    per_seed = len(inspect.signature(f).parameters) == 4
     out = {}
     for arm in ("A1", "A2", "A3", "A4", "A5", "A6"):
         for s in t.scenes:
-            for dim in R.CORE:
-                v = f(arm, s, dim)
-                out.setdefault(arm, {}).setdefault(s, {})[dim] = v if isinstance(v, dict) else dict(light="fail", medium=v, heavy="pass")
+            for sd in ALL5:
+                for dim in R.CORE:
+                    v = f(arm, s, dim, sd) if per_seed else f(arm, s, dim)
+                    out.setdefault(arm, {}).setdefault(s, {}).setdefault(sd, {})[dim] = v if isinstance(v, dict) else dict(light="fail", medium=v, heavy="pass")
     return out
 
 
@@ -69,7 +72,11 @@ def test_collapse_threshold_and_annotation():
     assert R.gate(st, {"A4": [PES]})["state"] == "blocked"                 # 缺 r_col → 不写
     assert R.gate(R.run_status(t, None), {"A3": [DWS]})["state"] == "blocked"
     rep = R.collapse_report(rc(t, {(DWS, "A3", 1703): 0., (DWS, "A1", 1703): 0., (DWS, "A1", 1704): 0.}))
-    assert "TF（A3、A4、A5）的动作通路在 21 条运行里塌缩 1 条，LF（A1、A2）在 18 条里塌缩 2 条" in rep["observation"]
+    assert "TF（A3、A4、A5）的动作通路在 21 条原始运行里塌缩 1 条，LF（A1、A2）在 18 条里塌缩 2 条" in rep["observation"]
+    t5 = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)                      # 观察句只数原始种子位，替补另起一句
+    rep5 = R.collapse_report(rc(t5, {(DWS, "A3", 1703): 0., (DWS, "A3", 1706): 0., (DWS, "A1", 1707): 0.}))
+    assert "在 21 条原始运行里塌缩 1 条，LF（A1、A2）在 18 条里塌缩 0 条" in rep5["observation"] and rep5["replacements"] == "替补运行 20 条，其中塌缩 1 条。"
+    assert len(rep5["runs"]) == len(t5.answers)
 
 
 def test_conditional_view_selection_and_pairing():
@@ -198,12 +205,14 @@ def test_case_b_scene_test_and_fallback_to_c():
     assert out["A1-A3"]["causal"]["verdict"] == "win"
     su = out["summary"]["A3"]
     assert su["case"] == "b" and su["named"] == [DWS] and not su["scene_tests"][PES]["causal"]["win"] and su["scene_tests"][PES]["accuracy"]["win"]
-    assert "在单摆上A1 达标，但逐场景检验没有通过" in out["sentences"]["better_dynamics"]["A3"]["sentence"]
+    assert "在单摆上A1 达标，但逐场景检验没有通过（因果响应）" in out["sentences"]["better_dynamics"]["A3"]["sentence"]
     g = lambda arm, s, dim: "pass" if (arm, s) == ("A1", PES) or arm != "A1" else "not_judgeable"   # noqa: E731
     out2 = _sent(t, ab(t, g))
     b2 = out2["sentences"]["better_dynamics"]["A3"]
-    assert out2["summary"]["A3"]["case"] == "b" and out2["summary"]["A3"]["named"] == [] and b2["case"] == "c"
-    assert "A1 的因果响应不能判" in b2["sentence"] and not out2["sentences"]["not_only_consistency_loss"]["sentence"]
+    assert out2["summary"]["A3"]["case"] == "b" and out2["summary"]["A3"]["named"] == [] and b2["case"] == "b"
+    # 补注二第 8 条：没有能点名的场景 → 不写概括句（也不借用情形 c 的“都没有达标”），逐场景照实写原因
+    assert b2["sentence"] is None and "A1 的因果响应不能判" in b2["per_scene_text"] and "在单摆上A1 达标，但逐场景检验没有通过（因果响应）" in b2["per_scene_text"]
+    assert not out2["sentences"]["not_only_consistency_loss"]["sentence"]
 
 
 def test_scene_tests_family():
@@ -253,6 +262,26 @@ def test_credit_sentence_needs_A2():
     assert c2["sentence"].startswith("在双井、单摆上，这份优势不能只用一致性损失解释")
 
 
+def test_absolute_per_run_and_conditional_co_report():
+    """补注二第 12 条：三条合成按版本取。A3 的 1703 塌缩且没过中档，替补 1706 过了 → 原始三条“没过”，未塌缩三条“过”，各报一份。"""
+    t = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)
+    f = lambda arm, s, dim, sd: "fail" if (arm, s, dim, sd) == ("A3", DWS, "causal", 1703) else "pass"   # noqa: E731
+    A = R.Absolute(ab(t, f))
+    assert R.tier(A, "A3", DWS, "causal") == "fail" and R.tier(A.select({("A3", DWS): [1704, 1705, 1706]}), "A3", DWS, "causal") == "pass"
+    assert R.tier(R.Absolute({"A1": {DWS: {sd: {"causal": {"medium": dict(verdict="pass" if sd != 1705 else "fail", p=.01)}} for sd in ALL5}}}), "A1", DWS, "causal") == "fail"
+    assert R.tier(A, "A3", PES, "causal") == "pass" and R.tier(A, "A7", DWS, "causal") is None and R.tier(None, "A3", DWS, "causal") is None
+    g = lambda arm, s, dim, sd: "not_judgeable" if sd == 1704 else "pass"   # noqa: E731
+    assert R.tier(R.Absolute(ab(t, g)), "A1", DWS, "causal") == "not_judgeable"
+    out = _sent(t, ab(t, f), rc(t, {(DWS, "A3", 1703): 0.}))
+    b = out["sentences"]["better_dynamics"]["A3"]
+    assert "A3 因果响应过中档 2/3（双井只过重档）" in b["sentence"] and "A3（未塌缩三条） 因果响应过中档 3/3" in b["sentence"]
+    assert b["co_report_conditional"]["causal"]["passed_medium"] == "3/3"
+    data = ab(t)
+    del data["A1"][DWS][1705]                                               # 三条不齐 → 缺绝对表 → 不达标
+    assert R.tier(R.Absolute(data), "A1", DWS, "causal") is None
+    assert DWS not in _sent(t, data)["sentences"]["better_dynamics"]["A3"]["named"]
+
+
 # —— §8.2.3 ——
 
 def test_gate_requires_both_versions():
@@ -275,7 +304,7 @@ def test_gate_requires_both_versions():
     assert out2["conditional"]["A1-A3"]["accuracy"]["verdict"] == "tie"
     assert out2["A1-A3"]["accuracy"]["verdict"] == "win" and out2["paper_level"]["A1-A3"]["better_dynamics"]   # 原始版照 v1.0
     b2 = out2["sentences"]["better_dynamics"]["A3"]
-    assert b2["sentence"] is None and "§8.2.3" in b2["reason"] and out2["sentences"]["not_only_consistency_loss"]["sentence"] is None
+    assert b2["sentence"] is None and "未塌缩条件版里不成立" in b2["per_scene_text"] and out2["sentences"]["not_only_consistency_loss"]["sentence"] is None
     # 没有替补 → 凑不满 → 不写
     t3 = make(e)
     out3 = _sent(t3, ab(t3), rc(t3, {(DWS, "A3", 1703): 0.}))
@@ -295,6 +324,8 @@ def test_a5_gate_with_collapse():
     out2 = _sent(t, ab(t), rc(t, {(DWS, "A5", 1704): 0.}))
     g = out2["sentences"]["A5_gate"]["spatial"]
     assert out2["A5_gate"]["spatial"]["gate_passed"] and not g["gate_passed"] and g["text"] == "没能排除（A5 有塌缩运行）"
+    g0 = R.judge({"ID": t}, None, {"ID": ab(t)})["ID"]["sentences"]["A5_gate"]["spatial"]      # 缺 r_col 照实写
+    assert not g0["gate_passed"] and g0["text"] == "没能排除（A5 的原始运行不齐或缺 r_col）"
     t3 = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)
     out3 = _sent(t3, ab(t3), rc(t3, {(DWS, "A5", 1704): 0.}))
     assert out3["sentences"]["A5_gate"]["spatial"]["gate_passed"] and "A5 的 3 条原始运行里 1 条" in out3["sentences"]["A5_gate"]["spatial"]["note"]
@@ -359,6 +390,12 @@ def test_trend_support_bins():
     def ref1(s, T):
         cnt = np.full((N, 8), 2.); cnt[:, 1:] = 0
         return dict(cnt=cnt)
+    def ref_unstable(s, T):                                             # 箱 0 的 40 个窗口全在一条轨迹上：有的抽样里是空箱 → 不算支撑箱
+        cnt = np.full((N, 8), 2.); cnt[:, 0] = 0; cnt[3, 0] = 40
+        return dict(cnt=cnt)
+    e2 = lambda s, a, sd, T, b: (5.*T if b == 0 and a == "A3" else lin({"A3": .1})(s, a, sd, T, b))   # noqa: E731
+    fu = R.trend(tt(e2, ref=ref_unstable))["family"]["A1-A3"]
+    assert fu["per_scene"][DWS]["support"] == {"y": [1, 2, 3, 4, 5, 6, 7]} and np.allclose(fu["tau_m"]["per_seed"], .1) and fu["judgeable"]
     f1 = R.trend(tt(lin({"A3": .1}), ref=ref1))["family"]["A1-A3"]
     assert not f1["judgeable"] and "支撑箱只有 1 个" in f1["per_scene"][DWS]["reason"] and f1["verdict_tau_m"] == "not_judgeable"
 
@@ -401,7 +438,7 @@ def test_trend_sentences_and_mechanism_preconditions():
     # 只有 A1 对 A3 扩大
     t5 = tt(lambda sc, a, sd, T, b: (.1 if a == "A1" else .1+(.1+.02*(sd-1704))*math.log2(T) if a == "A2" else .3+.1*math.log2(T)))
     s5 = _sent(t5, ab(t5))["sentences"]["trend"]
-    assert "趋势在不加损失时分不出" in s5["A1-A3"]["text"] and s5["A2-A3"]["text"] == "没有看到优势随时长变化的证据"
+    assert "趋势在不加损失时分不出" in s5["A1-A3"]["text"] and s5["A2-A3"]["text"] == "进入检验的场景：advection_diffusion、双井、单摆（全部）。没有看到优势随时长变化的证据"
     assert R.trend_text(("A1", "A3"), dict(verdict_tau_m="unclear", verdict_tau_raw="widen"), True, "").startswith("原始分数上优势随时长扩大，配平后分不出")
     assert R.trend_text(("A1", "A3"), dict(verdict_tau_m="narrow", verdict_tau_raw="widen"), True, "").startswith("LF 的优势随时长缩小")
 
@@ -441,10 +478,10 @@ def test_cli_min_version_roundtrip(tmp_path):
     rcol = {}
     for (s, arm, sd) in t.answers:
         rcol.setdefault(R.base(s), {}).setdefault(arm, {})[str(sd)] = .5
-    (root / "r_col.json").write_text(json.dumps(rcol))
-    (root / "ID" / "absolute.json").write_text(json.dumps({arm: {R.base(s): v for s, v in d.items()} for arm, d in ab(t).items()}))
+    (tmp_path / "rc.json").write_text(json.dumps(rcol))
+    (root / "ID" / "absolute.json").write_text(json.dumps({arm: {R.base(s): {str(sd): x for sd, x in v.items()} for s, v in d.items()} for arm, d in ab(t).items()}))
     out = tmp_path / "out"
-    cmd = [sys.executable, str(ROOT / "tools/physics_exam_dwad/pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min"]
+    cmd = [sys.executable, str(ROOT / "tools/physics_exam_dwad/pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min", "--r-col", str(tmp_path / "rc.json")]
     subprocess.run(cmd, check=True, capture_output=True)
     j = json.loads((out / "exam_relative_judgement.json").read_text(encoding="utf-8"))
     r = j["tables"]["ID"]

@@ -7,10 +7,11 @@ Input layout (written by the model-answer scoring stage; one folder per table ID
   <root>/<table>/<scene>/admitted.json                  ["dim|readout|T|q", ...]  medium-tier admitted cells (spec §12.4)
   <root>/<table>/diverged.json (optional)               ["A4", ...]  arms whose training diverged
 v1.1 §8 inputs:
-  <root>/r_col.json                                     {scene: {arm: {seed: r_col}}}  per-run collapse marker = overall relative_shift:swap of
+  <root>/r_col.json (or --r-col PATH)                   {scene: {arm: {seed: r_col or null}}}  per-run collapse marker = overall relative_shift:swap of
                                                         tools/action_check.py run --split validation (every run, replacements 1706/1707 too)
-  <root>/<table>/absolute.json                          {arm: {scene: {dim: {"light"|"medium"|"heavy": "pass"|"fail"|"not_judgeable"}}}}
-                                                        the three-seed verdicts of the spec §12.5 main table (physics_exam_tiers)
+  <root>/<table>/absolute.json                          {arm: {scene: {seed: {dim: {"light"|"medium"|"heavy": V}}}}}  V = "pass"|"fail"|"not_judgeable" or {"verdict": ..., ...}
+                                                        per-run verdicts of the spec §12.5 main table (physics_exam_tiers.main_table), replacement
+                                                        runs included; the three-run verdict is combined here per version (prereg §7 note two, 12)
   amplitude-bin sums of the fine-grid Q-cf (prereg §8.3), in the same npz files, key "trend|<stratum>|<T>|<q>":
     reference.npz  <key>.floor, <key>.static, <key>.cnt  [n, 8]   (static = the action-blind error sum)
     <arm>_seed<seed>.npz  <key>.err, <key>.cnt  [n, 8]
@@ -86,6 +87,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, required=True); p.add_argument("--output", type=Path, required=True)
     p.add_argument("--frame-judgement", type=Path)
+    p.add_argument("--r-col", type=Path, help="r_col.json written by collapse_stage1.py (default: <root>/r_col.json)")
     p.add_argument("--version", choices=("min", "full"), required=True)
     p.add_argument("--full-run", action="store_true", help="the full version was also run (then a min judgement is only a supplement)")
     a = p.parse_args(argv)
@@ -101,12 +103,13 @@ def main(argv=None):
         if {s: n for s, n in fj.items() if n} != {s: n for s, n in mine.items() if n}:
             sys.exit(f"ID table scenes/trajectories {mine} != whole-frame judgement {fj}: the two halves would not share the draws")
     scenes = tables["ID"].scenes
-    r_col, every_run = load_r_col(a.root / "r_col.json", sorted({s for t in tables.values() for s in t.scenes}))
+    r_col, every_run = load_r_col(a.r_col or a.root / "r_col.json", sorted({s for t in tables.values() for s in t.scenes}))
     absolute = {}
     for name, t in tables.items():
         f = a.root / name / "absolute.json"
         if f.exists():
-            absolute[name] = {arm: by_scene(v, t.scenes) for arm, v in json.loads(f.read_text(encoding="utf-8")).items()}
+            absolute[name] = {arm: {s: {int(sd): x for sd, x in runs.items()} for s, runs in by_scene(v, t.scenes).items()}
+                              for arm, v in json.loads(f.read_text(encoding="utf-8")).items()}
     res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min")
     if a.version == "min":
         # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence
