@@ -43,6 +43,15 @@ TT2 MuJoCo 桌面沙盒（--system tabletop，docs/segments/TT2.md）：画面�
 MUJOCO_GL 和 OpenGL 渲染器（像素随渲染后端差末位：同一数据集的分片要在同一台机器、同一环境上编），generator_source_sha256
 多记 src/po_jepa/tabletop.py。命令由 tools/make_tabletop_jobs.py 生成。
 
+ENC21 编码器（--variant 带 encoder=vjepa21，docs/segments/ENC21.md）：冻结编码器跟数据集的 encoder 调节项走（po_jepa.encoders）。
+默认 vjepa2 = 上面的 V-JEPA 2 ViT-g（构建、加载、manifest 逐字和以前相同）；encoder=vjepa21 = V-JEPA 2.1 ViT-g（同一上游提交
+204698b 的 app/vjepa_2_1、官方 hub 构建参数，--checkpoint 给发布的 vjepa2_1_vitg_384.pt，整份 SHA 核
+encoders.REGISTRY）。预处理、帧到 tubelet 的规则（一阶单帧复制、二阶 tubelet=pair 两帧、时间和空间采样）、分批、缓存格式都不变，
+只换编码器；manifest 的 encoder_checkpoint_sha256 和加载报告记 2.1 的权重，generator_source_sha256 多记 encoders.py、vjepa21.py，
+finalize 逐条核权重 SHA 等于这个数据集登记的编码器，report.json 多一项 encoder。
+  python tools/encode_v7.py encode --system pendulum --variant encoder=vjepa21,tubelet=pair --trajectories 2000 \
+      --upstream-root ../vjepa2 --checkpoint ../checkpoints/vjepa2_1_vitg_384.pt --output ../features-v7/pendulum~encoder=vjepa21,tubelet=pair-2000 ...
+
 中途断了直接重跑同一条命令：已完成（有 COMPLETE.json）的轨迹会跳过，未完成的残留会被清掉重做。
 
 DATA8K 扩训练集（2026-12-04，--trajectories 8000；划分见 po_jepa/datasets.py：编号 0…1999 就是 2000 条的数据集，验证段、测试段
@@ -106,7 +115,7 @@ def main():
     sys.path.insert(0, str(ROOT/"src"))
     import numpy as np
     import torch
-    from po_jepa import datasets, simulation, systems, timing, variants, vjepa
+    from po_jepa import datasets, encoders, simulation, systems, timing, variants, vjepa
     from po_jepa.runtime import cache, space_cache
 
     spec = datasets.active()
@@ -175,28 +184,15 @@ def main():
                                    missing_keys=[], unexpected_keys=[]), "synthetic_development_only"
     else:
         if args.upstream_root is None or args.checkpoint is None:
-            raise SystemExit("encode 需要 --upstream-root（vjepa2 仓库，提交 %s）和 --checkpoint" % vjepa.UPSTREAM_COMMIT)
-        arch = vjepa.EncoderArchitectureSpec(vjepa.UPSTREAM_COMMIT, "configs/train/vitg16/droid-256px-8f.yaml",
-            "vit_giant_xformers", 256, 16, 2, 512, True, True, False, True, True, True)
-        build = vjepa.build_encoder_architecture(upstream_root=args.upstream_root, architecture=arch, initialization_seed=0)
-        loaded = vjepa.load_local_encoder(build, checkpoint=vjepa.LocalCheckpointSpec(
-            args.checkpoint, cache.CHECKPOINT_SHA, cache.PUBLICATION, "target_encoder",
-            ("module.", "backbone."), True, (), ()))
-        if spaced:     # S25e：同一个冻结编码器按原生分辨率编码（[B,3,R,R] → [B,(R/16)²,1408]）；S25b3：两帧时是两帧 tubelet 版
-            from po_jepa import native_encoder
-            frozen = (native_encoder.NativeClipEncoder if paired else native_encoder.NativeFrameEncoder)(loaded, preprocess=cache.preprocess_spec(), encoder_device=device,
-                                                       autocast_dtype=None, resolution=resolution)
-        elif paired:   # S25b：同一个冻结编码器，输入换成两张预处理图组成的 tubelet（S22 探针用的、测过的那个类）
-            frozen = tubelet_probe.FrozenClipEncoder(loaded, preprocess=cache.preprocess_spec(), encoder_device=device,
-                                                     autocast_dtype=None)
-        else:
-            frozen = vjepa.FrozenFrameEncoder(loaded, preprocess=cache.preprocess_spec(), encoder_device=device,
-                                              autocast_dtype=None)
-        encoder = frozen
-        r = loaded.report
-        load_report = dict(path=str(r.path), sha256=r.sha256, encoder_key=r.encoder_key, strict=r.strict,
-                           missing_keys=list(r.missing_keys), unexpected_keys=list(r.unexpected_keys),
-                           architecture=dict(vars(r.architecture)))
+            raise SystemExit("encode 需要 --upstream-root（vjepa2 仓库，提交 %s）和 --checkpoint（%s 的权重，%s）"
+                             % (vjepa.UPSTREAM_COMMIT, spec.knobs.encoder, encoders.identity(spec.knobs.encoder).publication))
+        # ENC21：编码器跟数据集的 encoder 调节项走（默认 vjepa2，构建加载和以前逐字相同；vjepa21 见 po_jepa/vjepa21.py）
+        loaded = encoders.load_frozen(spec.knobs.encoder, upstream_root=args.upstream_root, checkpoint=args.checkpoint)
+        if loaded.report.sha256 != encoders.checkpoint_sha256(spec):
+            raise ValueError(f"loaded encoder SHA {loaded.report.sha256} is not the {spec.knobs.encoder} checkpoint")
+        # S25e：原生分辨率（[B,3,R,R] → [B,(R/16)²,1408]）；S25b：两帧 tubelet（S22 探针用的、测过的那个类）；S25b3：两者一起
+        encoder = encoders.frozen_encoder(loaded, device=device, pair=paired, resolution=resolution if spaced else None)
+        load_report = encoders.load_report_record(loaded)
         role = "real_frozen_encoder"
 
     generator_sources = {name: cache.file_sha(ROOT/name) for name in
@@ -204,6 +200,7 @@ def main():
                           "src/po_jepa/datasets.py", "tools/encode_v7.py")+(("src/po_jepa/timing.py",) if timed else ())
                          +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
                          +(("src/po_jepa/tubelet_probe.py",) if paired else ())
+                         +encoders.generator_sources(spec.knobs.encoder)
                          +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
@@ -293,7 +290,7 @@ def main():
                {"tubelet": variants.tubelet_record(hashlib.sha256(clip_frames[0].tobytes()).hexdigest())} if paired else {}),
             feature_stats=dict(max_abs=float(np.abs(raw).max()), relative_rounding_error=rounding),
             rng=dict(seed_entropy=simulation.seed_entropy(tid, 0), preprocess_seed=simulation.preprocess_seed(tid)),
-            generation=dict(evidence_role=role, encoder_checkpoint_sha256=None if args.fake_encoder else cache.CHECKPOINT_SHA,
+            generation=dict(evidence_role=role, encoder_checkpoint_sha256=None if args.fake_encoder else encoders.checkpoint_sha256(spec),
                             encoder_load_report=load_report, upstream_commit=vjepa.UPSTREAM_COMMIT,
                             preprocess=space_cache.preprocess_record(resolution) if spaced else cache._v7_preprocess_record(),
                             generator_source_sha256=generator_sources,
@@ -451,11 +448,13 @@ def _check_encoder(m, cache, vjepa, tid, base):
     """源 manifest 的编码器、预处理身份（checkpoint、upstream、预处理、加载报告、形状、网格、观测变体）和 cache._read_v7_cache
     对这些字段的要求相同（Codex DATA8K1 第 4 点：不只看 role 字符串）。dtype、token_order 和数组本身的形状、有限性不在这里核：
     特征文件的 SHA 等于源 manifest 登记的，训练读缓存时 cache._read_v7_cache 照常全核。"""
+    from po_jepa import encoders
     g = m.get("generation", {})
     r = g.get("encoder_load_report") or {}
-    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != cache.CHECKPOINT_SHA
+    expected = encoders.checkpoint_sha256(base)       # ENC21：base 和扩训练集同一个调节项串，编码器相同
+    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != expected
             or g.get("upstream_commit") != vjepa.UPSTREAM_COMMIT or g.get("preprocess") != cache._v7_preprocess_record()
-            or m.get("preprocess_sha256") != cache.v7_preprocess_sha256() or r.get("sha256") != cache.CHECKPOINT_SHA
+            or m.get("preprocess_sha256") != cache.v7_preprocess_sha256() or r.get("sha256") != expected
             or r.get("encoder_key") != "target_encoder" or r.get("strict") is not True or r.get("missing_keys") or r.get("unexpected_keys")
             or m.get("shape") != [33, 256, 1408] or m.get("grid") != [16, 16] or m.get("observation_variant") != "canonical"):
         raise ValueError(f"trajectory {tid}: source manifest is not a {base.tag} trajectory of the real frozen encoder "
@@ -657,7 +656,7 @@ def _splits(text):
 def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=None):
     if variants is None:
         from po_jepa import variants
-    from po_jepa import systems
+    from po_jepa import encoders, systems
     records, missing, generators = [], [], set()
     for tid in (t for t in range(spec.count) if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
@@ -674,6 +673,13 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
             variants.check_tubelet_record(m, spec.knobs)
         except ValueError as error:
             raise ValueError(f"trajectory {tid}: tubelet 记录与数据集 {spec.tag} 不一致：{error}") from None
+        g = m["generation"]
+        if g["evidence_role"] == "real_frozen_encoder" and (
+                g.get("encoder_checkpoint_sha256") != encoders.checkpoint_sha256(spec)
+                or (g.get("encoder_load_report") or {}).get("sha256") != encoders.checkpoint_sha256(spec)):
+            # ENC21：真实编码的轨迹必须是这个数据集 encoder 调节项登记的编码器编的（2.1 和 V-JEPA 2 不能混在一个数据集里）
+            raise ValueError(f"trajectory {tid}: encoded with weights {str(g.get('encoder_checkpoint_sha256'))[:12]}, "
+                             f"not the {spec.knobs.encoder} checkpoint of {spec.tag}")
         if spec.knobs.changes_timing():
             # S25b3-fix1（Codex 审核 F1）：时间采样的缓存逐帧核实际时刻（= timing.frame_times）和帧数（= 特征的第一维），
             # 这样 tubelet 记录里“前一帧 = 这一帧 − 1 tick”的相对检查落在真实时间轴上
@@ -726,6 +732,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                   evidence_roles=sorted(roles), **batch_record,
                   **({"tabletop_generator_sha256": next(iter(generators)),
                       "physical_tick_seconds": systems.control_period(spec.system)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
+                  **({"encoder": spec.knobs.encoder} if spec.knobs.encoder != encoders.DEFAULT else {}),
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),
                   max_relative_rounding_error=max(r["relative_rounding_error"] for r in records))

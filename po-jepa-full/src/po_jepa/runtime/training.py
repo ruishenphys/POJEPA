@@ -134,7 +134,9 @@ def _provenance(value: dict) -> dict:
         raise ValueError("real prepared features require explicit train split and artifact hashes")
     sources = value["source_files_sha256"]
     # SPEED（Codex SPEED1 P2）：update_cache 参与训练前向（一次更新内复用分解），也必须登记
-    names = {f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geometry", "losses", "model", "spectral", "update_cache")}
+    # SRCLIST（2026-12-16）：spectral_backends 是 spectral.py 求谱失败时的后备，数值会进训练，同样必须登记
+    names = {f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geometry", "losses", "model", "spectral", "update_cache",
+                                              "spectral_backends")}
     names.add("src/po_jepa/runtime/training.py")
     if type(sources) is not dict or not names <= sources.keys():
         raise ValueError("source_files_sha256 must record all participating own sources")
