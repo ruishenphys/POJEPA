@@ -38,7 +38,7 @@
 | `spring_chain` | 两端固定的线性弹簧链，d̈_i = −k(2d_i − d_{i−1} − d_{i+1}) − γḋ_i + [i = 0]·1.5·drive·u（矩阵指数精确推进） | 墙、弹簧线和 n 个彩色光点 | 4n（位置、速度；n = 4） |
 | `tabletop` | MuJoCo 桌面经典力学沙盒（TT1 生成器，TT2 登记）：速度伺服推杆 v_cmd = 0.8 m/s·u 推 2～3 个刚体（方块、圆柱、球），重力、库仑摩擦、滚动阻力、碰撞（恢复系数），可选弹簧、桌面倾斜、堆叠、围边；质量、摩擦、恢复系数等每条轨迹自己抽 | 固定斜俯视相机的 MuJoCo 渲染（桌面纹理和物体颜色每条轨迹抽，和物理参数独立） | 56（4 个物体槽 × 位置 3、四元数 4、速度 3、角速度 3，空槽 NaN；推杆位置、速度 4） |
 
-`tabletop`（第 13 个场景，序号 12，`docs/segments/TT1.md`、`TT2.md`）也是二阶的，正式写法是 `tabletop~tubelet=pair`。它的数据集级调节项只有两个：`tubelet`，和场景族 `family`（`ood_pair` 留出部件组合 {弹簧, 倾斜}、{堆叠, 围边}，`ood_count` 4 个物体，`ood_mass` 一个物体质量比 4，`ood_friction` 摩擦系数 0.02～0.06；不写就是 train 族）。其余通用调节项在 MuJoCo 画面和动作上没有实现，写了直接报错。下达动作是生成器的开环“随机 + 找物体”分段（`tabletop.default_segments`，随机流 1），不是 `simulation.sample_controls`。完整真值（接触冲量、推杆做功、环境参数、MuJoCo 积分状态）不进特征缓存，用 `tools/tabletop_generate.py --no-frames` 另导出。
+`tabletop`（第 13 个场景，序号 12，`docs/segments/TT1.md`、`TT2.md`、`TT3.md`）也是二阶的，正式写法是 `tabletop~tubelet=pair`。它的控制 tick 是 0.125 s（8 帧/秒，每条 4 s，TT3），不是其他场景的 0.25 s；帧数、动作个数和其他场景一样（33 帧、32 个 tick）。它的数据集级调节项只有两个：`tubelet`，和场景族 `family`（`ood_pair` 留出部件组合 {弹簧, 倾斜}、{堆叠, 围边}，`ood_count` 4 个物体，`ood_mass` 一个物体质量比 4，`ood_friction` 摩擦系数 0.02～0.06；不写就是 train 族）。其余通用调节项在 MuJoCo 画面和动作上没有实现，写了直接报错。下达动作是生成器的开环“随机 + 找物体”分段（`tabletop.default_segments`，随机流 1），不是 `simulation.sample_controls`。完整真值（接触冲量、推杆做功、环境参数、MuJoCo 积分状态）不进特征缓存，用 `tools/tabletop_generate.py --no-frames` 另导出。
 
 `landscape` 的 4 种地形：
 
@@ -243,7 +243,7 @@ P1、P2 各场景的档位（P13 用 P1 的同一档）：
 - 只画部分帧时（动作探针、规划），像素噪声按 tick 取整条轨迹同一份噪声（S21b 起）；以前单帧重画用的是第 0 帧的噪声。
 - `push` 在 v6 的随机动作下，大约三分之一的轨迹真正推动了方块，动作的作用偏弱。
 - 动作统一是二维，范围 [−0.5, 0.5]²。
-- `tabletop` 的探针、规划、读出口径（`configuration.PX`）、时间和空间采样都没接，续算接口调用直接报错；渲染像素随 MuJoCo 版本和 OpenGL 后端差末位，同一数据集的分片要在同一台机器上编。
+- `tabletop` 的探针、规划、读出口径（`configuration.PX`）、时间和空间采样都没接；续算接口（`variant_trajectory`、`draw`、`hidden`）和读卷目标（`tabletop.planar_target`，物体平面位置和速度，空槽和掉桌的物体排除）TT3 接上了，考卷怎么用由考卷线程定；渲染像素随 MuJoCo 版本和 OpenGL 后端差末位，同一数据集的分片要在同一台机器上编。
 - 长时程（`horizon` 64、128）只接了编码和滚动评测（S25c），动作探针和规划没接；时间采样（`fps`、`jitter`、`exposure`、`switch_offset`）只接了测试段的编码和按帧评测（S25d），不进训练、探针和规划，也不和长时程组合。控制周期仍是 0.25 s（`switch_offset` 只挪切换时刻）。空间采样（`resolution`、`zoom`、`pan`、`drift`）只接了测试段的编码和评测（S25e），同样不进训练、探针和规划，也不和长时程、时间采样组合；不同分辨率下 V-JEPA 2 的特征本身不同（不是同一组 token 的重采样），所以空间采样的误差差量的是“冻结编码器 + 模型”整条链的退化。
 - 空间采样只缩小、不放大（放大会把画面边缘的物体切掉，违反“画面能看全状态”）；相机只平移、不旋转。光点和细线是点采样（光点 σ ≥ 3 画布像素，最大输出像素 2.7 画布像素）；场是格点之间的双线性插值，所以 `gray_scott`、`wave` 在相机里即使是 256、zoom 1 的视野也不是原来的 2×2 块复制（默认值不经过相机，逐位不变）。
 - 曝光是窗口内有限个时刻的平均（间隔 ≤ 1/8 tick），快速运动时能看到分立的残影，不是连续积分；窗口早于轨迹起点的部分取起点。

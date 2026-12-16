@@ -190,13 +190,10 @@ def test_wrong_dataset_is_rejected(restore):
         systems.REGISTRY["tabletop"].frames(0)
 
 
-def test_continuation_interfaces_are_not_wired(restore):
+def test_policy_anchor_and_steps_per_tick_are_refused(restore):
+    """TT3 wired the continuation interfaces (tests/test_tt3_tabletop_physics_exam.py); policy and substeps stay refused."""
     _use()
     s = systems.REGISTRY["tabletop"]
-    for call in (lambda: s.variant_trajectory(0, variants.Variant()), lambda: s.draw(None, 0, variants.Variant()),
-                 lambda: s.hidden(None)):
-        with pytest.raises(NotImplementedError):
-            call()
     with pytest.raises(ValueError):
         s.policy_anchor(0, variants.Variant(), None)
     with pytest.raises(ValueError, match="steps_per_tick"):
