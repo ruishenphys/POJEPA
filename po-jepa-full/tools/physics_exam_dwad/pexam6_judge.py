@@ -28,6 +28,8 @@ v1.2 §9 (two sets of windows):
   admission_tiers.json are judged on the 30-trajectory law subset (n_cells is checked against admission_tiers.json).
   <root>/<table>/<scene>/full_set_cells.json (optional) {"cells" (= admitted.json), "excluded", "low_range", "cells_range_ok"}: when low_range is
                                                         not empty an extra, descriptive-only result without those cells is written (§9.2 (ii))
+  <root>/<table>/absolute_detail.json (optional)        {"runs": {"<arm>/<scene>/seed<seed>": {"estar_law_subset": {cell: e*}, "estar_full_set": {cell: e*},
+                                                        "cells": {tier: {dim: [{"cell", "estar", "theta", ...}]}}}}}: listed side by side (§9.4)
   A scene whose full-set reference is not there yet has a folder with admission_tiers.json only (no reference.npz, admitted.json or
   answers): the relative comparisons, "beats static" and §8.3 of that TABLE are not issued until the reference is filled in (the
   per-scene substreams are spawned over all the table's scenes), its tier verdicts are still written (§9.3).
@@ -141,6 +143,23 @@ def load_table(folder, version="full", diverged_file=None, stopped_file=None):
     return t
 
 
+def side_by_side(path):
+    """prereg §9.4: per run, the e* of the two core dimensions' medium-admitted cells on the full set and on the law subset next to
+    each other, with the law-subset theta point estimate (medium tier). Description only: the full-set e* is never compared with theta.
+    Reads <table>/absolute_detail.json written by the scoring-input stage; a run or field that is not there is listed as null."""
+    runs = json.loads(path.read_text(encoding="utf-8")).get("runs", {})
+    out = {}
+    for name, r in sorted(runs.items()):
+        law, full = r.get("estar_law_subset") or {}, r.get("estar_full_set")
+        theta = {x["cell"]: x.get("theta") for dim in R.CORE for x in ((r.get("cells") or {}).get("medium") or {}).get(dim, [])}
+        out[name] = {c: dict(estar_full_set=(full or {}).get(c), estar_law_subset=law.get(c), theta_medium_law_subset=theta.get(c))
+                     for c in sorted(set(law) | set(full or {}))}
+        if full is None:
+            out[name]["note"] = "没有全集场景文件：只有定律子集上的 e*"
+    return dict(note="两项核心指标中档准入格子的 e*：全集和 30 条定律子集并排，旁边是定律子集上中档 θ 的点估计。只作描述，全集的 e* 不和 θ 比（预登记 §9.4）",
+                runs=out)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, required=True); p.add_argument("--output", type=Path, required=True)
@@ -190,6 +209,10 @@ def main(argv=None):
                         for f in [a.root / name / s / "admission_tiers.json"] if f.exists()} for name, t in tables.items()}
     res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min", admission=admission,
                   pending={name: t.pending for name, t in tables.items()}, range_ok={name: t.range_ok for name, t in tables.items()})
+    for name in tables:
+        f = a.root / name / "absolute_detail.json"
+        if f.exists():
+            res[name]["estar_side_by_side"] = side_by_side(f)
     if a.version == "min":
         # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence
         # says so; writing rule (i) reads "n/2" and is not extrapolated to non-smooth dynamics

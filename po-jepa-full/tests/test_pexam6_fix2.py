@@ -223,6 +223,16 @@ def test_cli_pending_scene_folder(tmp_path):
     e = j["tables"]["extrap"]
     assert set(e) == {"not_issued", "pending_scenes", "absolute_tiers"} and e["pending_scenes"] == [PES]
     assert e["absolute_tiers"]["arms"]["A1"][PES]["causal"]["label"] == "过中档" and "A1-A3" in j["tables"]["ID"]
+    (root / "extrap" / PES / "windows").mkdir()                              # 判分输入阶段放场景文件的子文件夹不碍事
+    c = K(CELLS[0])
+    det = dict(runs={f"A1/{DWS}/seed1703": dict(estar_law_subset={c: .12}, estar_full_set={c: .1}, cells=dict(medium={CELLS[0][0]: [dict(cell=c, estar=.12, theta=.3)]})),
+                     f"A1/{PES}/seed1703": dict(estar_law_subset={c: .2}, cells={})})
+    (root / "extrap" / "absolute_detail.json").write_text(json.dumps(det))
+    p, j = run(root, tmp_path / "o1")
+    sb = j["tables"]["extrap"]["estar_side_by_side"]
+    assert p.returncode == 0 and "只作描述" in sb["note"] and "estar_side_by_side" not in j["tables"]["ID"]
+    assert sb["runs"][f"A1/{DWS}/seed1703"][c] == dict(estar_full_set=.1, estar_law_subset=.12, theta_medium_law_subset=.3 if CELLS[0][0] in R.CORE else None)
+    assert sb["runs"][f"A1/{PES}/seed1703"][c]["estar_full_set"] is None and "note" in sb["runs"][f"A1/{PES}/seed1703"]
     (root / "extrap" / PES / "admitted.json").write_text("[]")                # 有准入表却没参照：不是“还没到”，是坏了
     p, _ = run(root, tmp_path / "o2")
     assert p.returncode != 0 and "without reference.npz" in p.stderr
