@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 import sys
@@ -159,14 +160,19 @@ def test_cost_fn_chunking_invariant():
     torch.manual_seed(0)
     spec = ev.control_spec(ev.get("pointmaze"))
 
+    w = torch.randn(60, 8)/5                                               # 方向随特征维变：整体常数偏移会被 LN 去掉
+
     def model(raw, controls, duration, grid):
         s = controls.u_values.reshape(raw.shape[0], -1)
-        return raw + torch.tanh(s @ torch.ones(s.shape[1], raw.shape[-1])/10)[:, None]
+        return raw + torch.tanh(s @ w)[:, None]
     z0, zg = torch.randn(256, 8), torch.randn(256, 8)
     u = torch.randn(17, 6, 10)
     a = pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=4, tag="t")(u)
     b = pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=100, tag="t")(u)
     assert a.shape == (17,) and torch.allclose(a, b)
+    assert a.std() > 1e-3 and float((a - a[0]).abs().max()) > 1e-3        # 换动作确实改变代价，分块不变才有内容
+    one = pl.make_cost_fn(model, z0, zg, spec, kind="ln_l2", chunk=1, tag="t")(u)
+    assert torch.allclose(a, one)
 
 
 def test_action_disabled_equals_blind_row():
@@ -243,6 +249,18 @@ def test_cem_mean_inclusion_elites_and_unbiased_std():
     noise = torch.randn(2, 8, 10, generator=g)
     noise[:, 0] = 0
     assert torch.allclose(u.permute(1, 0, 2), noise)
+    # 第二轮：样本 = 第一轮精英的均值 + 无偏 std × 同一生成器接下来的噪声（std 写成有偏的就对不上）
+    seen.clear()
+    pl.cem(cost, pl.CEMConfig(iterations=2, samples=8, elites=3, horizon=2, executed=2), seed=5)
+    first, second = seen
+    elite = first[torch.argsort(first[:, 0, 0])[:3]]                       # [K, H, A]
+    mean, std = elite.mean(0), elite.std(0, unbiased=True)
+    noise2 = torch.randn(2, 8, 10, generator=g)                            # g 已经走过第一轮的 2×8×10 个数
+    want = mean[:, None] + std[:, None]*noise2
+    want[:, 0] = mean
+    assert torch.allclose(second.permute(1, 0, 2), want, atol=1e-6)
+    biased = mean[:, None] + elite.std(0, unbiased=False)[:, None]*noise2
+    assert not torch.allclose(second.permute(1, 0, 2)[:, 1:], biased[:, 1:], atol=1e-4)
 
 
 def test_cem_converges_and_is_deterministic():
@@ -394,27 +412,116 @@ def test_pusht_expert_plan_reaches_goal(upstream, monkeypatch):
 
 # ---------------------------------------------------------------- 结果文件
 
-def test_run_resume_and_identity_guard(tmp_path):
-    env = ev.get("wall")
+def _fake_runner(calls):
+    def fake(h, e, ep, s, *, row, cost="ln_l2", actions="own", **k):
+        calls.append(ep.index)
+        arm = row in pl.ARMS
+        return {"schema": pl.SCHEMA, "env": e.name, "row": row, "episode": ep.index, "ep_seed": ep.seed, "rank": ep.rank,
+                "local_seed": ep.local_seed, "cost": cost if arm else None, "actions": actions if arm else None,
+                "success": True, "position_diff": 0.0, "eps_used": k.get("eps")}
+    return fake
 
-    class FakeEnv:
-        def __init__(self): self.calls = 0
+
+def test_run_resume_and_identity_guard(tmp_path, monkeypatch):
+    env = ev.get("wall")
     calls = []
-    orig_setup, orig_run = pl.setup_episode, pl.run_episode
-    try:
-        pl.setup_episode = lambda h, e, ep, **k: ep
-        pl.run_episode = lambda h, e, ep, s, **k: calls.append(ep.index) or {"schema": pl.SCHEMA, "env": "wall", "row": "zero",
-                                                                          "episode": ep.index, "ep_seed": ep.seed, "success": True,
-                                                                          "position_diff": 0.0}
-        table = pl.episode_table()
-        pl.run(env, row="zero", episodes=table[:50], env_handle=FakeEnv(), out_dir=tmp_path, identity={"row": "zero"})
-        pl.run(env, row="zero", episodes=table, env_handle=FakeEnv(), out_dir=tmp_path, identity={"row": "zero"})
-        assert calls == list(range(96))
-        assert len(pl.read_run(tmp_path)["episodes"]) == 96
+    monkeypatch.setattr(pl, "setup_episode", lambda h, e, ep, **k: ep)
+    monkeypatch.setattr(pl, "run_episode", _fake_runner(calls))
+    table = pl.episode_table()
+    pl.run(env, row="zero", episodes=table[:50], env_handle=None, out_dir=tmp_path, identity={"row": "zero"})
+    pl.run(env, row="zero", episodes=table, env_handle=None, out_dir=tmp_path, identity={"row": "zero"}, chunk=7)   # 换分块可续
+    assert calls == list(range(96))
+    got = pl.read_run(tmp_path)
+    assert len(got["episodes"]) == 96 and all(r["run_sha256"] == got["run_sha256"] for r in got["episodes"])
+    with pytest.raises(SystemExit):
+        pl.run(env, row="zero", episodes=table, env_handle=None, out_dir=tmp_path, identity={"row": "other"})
+    with pytest.raises(SystemExit):                                         # CEM 配置变了
+        pl.run(env, row="zero", episodes=table, env_handle=None, out_dir=tmp_path, identity={"row": "zero"},
+               config=pl.CEMConfig(iterations=1))
+    with pytest.raises(ValueError):                                         # 不是标准回合表里的回合
+        pl.run(env, row="zero", episodes=(pl.Episode(0, 0, 1, 12345),), env_handle=None, out_dir=tmp_path/"x", identity={})
+
+
+def test_run_fingerprint_binds_eps_and_task_data(tmp_path, monkeypatch):
+    """Codex WMS-c1 F1：同一目录不能混进不同 eps、不同任务数据的回合。"""
+    calls = []
+    monkeypatch.setattr(pl, "setup_episode", lambda h, e, ep, **k: ep)
+    monkeypatch.setattr(pl, "run_episode", _fake_runner(calls))
+    table = pl.episode_table()
+    wall, pusht = ev.get("wall"), ev.get("pusht")
+    kw = dict(row="lf", env_handle=None, identity={"row": "lf"}, model=object(), encoder=object())
+    pl.run(wall, episodes=table[:1], out_dir=tmp_path/"a", **kw)
+    with pytest.raises(SystemExit):
+        pl.run(wall, episodes=table[1:2], out_dir=tmp_path/"a", eps=0.1, **kw)
+    with pytest.raises(SystemExit):
+        pl.run(wall, episodes=table[1:2], out_dir=tmp_path/"a", actions="zero", **kw)
+    with pytest.raises(SystemExit):
+        pl.run(wall, episodes=table[1:2], out_dir=tmp_path/"a", cost="ln_l1", **kw)
+    assert calls == [0]
+    head = json.loads((tmp_path/"a"/"run.json").read_text())
+    assert head["eps"] == pl.LN_EPS and head["trace"]["chunk"] == 100 and head["episode_table_sha256"] == pl.table_sha256()
+    # Push-T：必须登记 val 划分的身份；换了数据或形状表就不是同一次运行
+    with pytest.raises(ValueError):
+        pl.run(pusht, episodes=table[:1], out_dir=tmp_path/"p", **kw)
+    task = pl.pusht_task("a"*64, ["T", "T"], "all-T")
+    pl.run(pusht, episodes=table[:1], out_dir=tmp_path/"p", task=task, **kw)
+    for other in (pl.pusht_task("b"*64, ["T", "T"], "all-T"), pl.pusht_task("a"*64, ["T", "L"], "c"*64)):
         with pytest.raises(SystemExit):
-            pl.run(env, row="zero", episodes=table, env_handle=FakeEnv(), out_dir=tmp_path, identity={"row": "other"})
-    finally:
-        pl.setup_episode, pl.run_episode = orig_setup, orig_run
+            pl.run(pusht, episodes=table[1:2], out_dir=tmp_path/"p", task=other, **kw)
+    # 回合文件来自另一次运行（run.json 被换过）：续跑拒绝
+    rec = tmp_path/"a"/"episodes"/"ep000.json"
+    rec.write_text(json.dumps({**json.loads(rec.read_text()), "run_sha256": "0"*64}))
+    with pytest.raises(SystemExit):
+        pl.run(wall, episodes=table[:2], out_dir=tmp_path/"a", **kw)
+
+
+def test_load_pusht_val_reports_task_identity(tmp_path):
+    """Push-T 的回合来自 WMS-a 的 val.npz 和形状表：读出来的 task 身份随数据、形状表变化。"""
+    import pickle
+    import test_wms_data as wa
+    from po_jepa.wms import encode as we
+    env = ev.get("pusht")
+    wa.make_pusht(tmp_path)
+    index = we.prepare(env, tmp_path, tmp_path/"out")
+    val, lengths, task = pl.load_pusht_val(tmp_path/"out", tmp_path)
+    assert lengths == [14, 21, 19] and val[3] == ["T"]*3 and val[0].shape[0] == 3
+    assert task == pl.pusht_task(index["npz_sha256"]["val"], ["T"]*3, "all-T") and task["goal_source"] == "dset"
+    shapes_file = tmp_path/env.root/"val"/"shapes.pkl"
+    shapes_file.write_bytes(pickle.dumps(["T", "L", "T"]))
+    val2, _, task2 = pl.load_pusht_val(tmp_path/"out", tmp_path)
+    assert val2[3] == ["T", "L", "T"] and task2["shapes_sha256"] != task["shapes_sha256"]
+    assert task2["shapes_source"] != "all-T" and task2["val_npz_sha256"] == task["val_npz_sha256"]
+    assert pl.load_pusht_val(tmp_path/"out", None)[2] == task               # 不给 data-root：全按 T
+
+
+def test_read_run_rejects_foreign_or_nonstandard_episodes(tmp_path, monkeypatch):
+    """Codex WMS-c1 F2：回合的 schema、动作模式、代价、种子和运行或标准回合表不符，读取时拒绝。"""
+    monkeypatch.setattr(pl, "setup_episode", lambda h, e, ep, **k: ep)
+    monkeypatch.setattr(pl, "run_episode", _fake_runner([]))
+    table = pl.episode_table()
+    pl.run(ev.get("wall"), row="lf", episodes=table, env_handle=None, out_dir=tmp_path, identity={"row": "lf"},
+           model=object(), encoder=object())
+    assert len(pl.read_run(tmp_path)["episodes"]) == 96
+    path = tmp_path/"episodes"/"ep007.json"
+    good = json.loads(path.read_text())
+    for key, value in (("schema", "wrong"), ("actions", "zero"), ("cost", "ln_l1"), ("ep_seed", -999), ("rank", 5),
+                       ("local_seed", 6001), ("row", "tf"), ("env", "pusht"), ("run_sha256", "0"*64)):
+        path.write_text(json.dumps({**good, key: value}))
+        with pytest.raises(ValueError):
+            pl.read_run(tmp_path)
+    path.write_text(json.dumps(good))
+    head_file = tmp_path/"run.json"
+    head = json.loads(head_file.read_text())
+    for key, value in (("schema", "wrong"), ("eps", 0.1), ("cem", {**head["cem"], "iterations": 1}),
+                       ("episode_table_sha256", "0"*64)):
+        head_file.write_text(json.dumps({**head, key: value}))             # 改了 run.json：指纹和回合文件对不上
+        with pytest.raises(ValueError):
+            pl.read_run(tmp_path)
+    head_file.write_text(json.dumps({k: v for k, v in head.items() if k != "task"}))
+    with pytest.raises(ValueError):
+        pl.read_run(tmp_path)
+    head_file.write_text(json.dumps({**head, "trace": {"chunk": 3}}))      # trace 不进指纹
+    assert pl.read_run(tmp_path)["run_sha256"] == pl.run_fingerprint(head)
 
 
 # ---------------------------------------------------------------- 汇总和判定
@@ -463,39 +570,66 @@ def test_verdict_table():
     assert pr.verdict({"x": one(True, W), "y": one(True, W)}) == "partial"   # 缺一个基线不能判“支持”
 
 
-def test_summarize_end_to_end(tmp_path):
-    rng = np.random.default_rng(1)
-    table = pl.episode_table()
-    blind_plans = {e.index: [[float(e.index), 0.5]] for e in table}
+def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2", cem=None, encoder="enc", scale="base",
+               checkpoint=None, task=None):
+    """按真实格式写一次运行（run.json + 96 个回合文件，指纹用 planning.run_fingerprint 算）。records(e) → 回合的结果字段。"""
+    arm = row in pl.ARMS
+    identity = {"row": row}
+    if arm:
+        identity.update(train_seed=seed, encoder={"name": encoder},
+                        model={"arm": row, "env": env, "seed": seed, "encoder": encoder, "scale": scale, "updates": 2000,
+                               "checkpoint_sha256": checkpoint or f"{row}-{seed}"})
+    head = {"schema": pl.RUN_SCHEMA, "env": env, "row": row, "cost": cost if arm else None, "actions": actions if arm else None,
+            "eps": pl.LN_EPS if arm else None, "cem": cem or dataclasses.asdict(pl.UPSTREAM_CEM), "identity": identity,
+            "task": task or {"goal_source": "random_state"}, "episode_table_sha256": pl.table_sha256(),
+            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": {"x": "y"}}
+    mark = pl.run_fingerprint(head)
+    (path/"episodes").mkdir(parents=True)
+    (path/"run.json").write_text(json.dumps(head))
+    for e in pl.episode_table():
+        (path/"episodes"/f"ep{e.index:03d}.json").write_text(json.dumps(
+            {"schema": pl.SCHEMA, "run_sha256": mark, "env": env, "row": row, "cost": head["cost"], "actions": head["actions"],
+             "episode": e.index, "rank": e.rank, "local_seed": e.local_seed, "ep_seed": e.seed,
+             "init_state": [float(e.index), 1.0], "goal_state": [2.0, float(e.index)], **records(e)}))
+    return head
 
-    def write(path, row, p, actions="own", plans=None):
-        arm = row in pl.ARMS
-        path.mkdir(parents=True)
-        (path/"episodes").mkdir()
-        (path/"run.json").write_text(json.dumps({"env": "wall", "row": row, "cost": "ln_l2" if arm else None,
-                                                 "actions": actions if arm else None}))
-        for e in table:
+
+def _summary_root(tmp_path, env="wall"):
+    """三臂 × 3 个种子（tf 缺种子 1704）+ random、zero、blind + lf 的动作置零干预。"""
+    rng = np.random.default_rng(1)
+    blind_plans = {e.index: [[float(e.index), 0.5]] for e in pl.episode_table()}
+
+    def rec(p, *, arm=False, err=0.0, share=1.0, plans=None):
+        def make(e):
             real = 1.0 + rng.random()
-            (path/"episodes"/f"ep{e.index:03d}.json").write_text(json.dumps(
-                {"env": "wall", "row": row, "episode": e.index, "ep_seed": e.seed, "success": bool(rng.random() < p),
-                 "position_diff": 1.0, "plan_model_units": (plans or {}).get(e.index, [[rng.random()]]),
-                 **({} if not arm else
-                    {**{blk: {k: {"predicted_to_reached": err + rng.random()} for k in pl.COSTS}
-                        for blk in ("mechanism", "common_action")},
-                     "action_swap": {k: {"error": real*share, "real_diff": real, "pred_diff": real*(1 - share)}
-                                     for k in pl.COSTS}})}))
-    err = share = 0.0
-    for s in range(3):
-        err, share = 0.0, 0.25                                               # lf：换动作相对误差 0.25
-        write(tmp_path/"wall"/"lf"/f"seed{s}"/"ln_l2", "lf", .9)
-        write(tmp_path/"wall"/"lf"/f"seed{s}"/"ln_l2-actzero", "lf", .05, "zero",
-              blind_plans if s != 2 else None)                               # 种子 2 的干预计划和 blind 对不上
-        err, share = 1.0, 1.0                                                # 基线：不看动作，相对误差 1
-        if s != 1:                                                            # tf 的种子 1 训练失败：按编号配对用 0、2
-            write(tmp_path/"wall"/"tf"/f"seed{s}"/"ln_l2", "tf", .3)
-        write(tmp_path/"wall"/"jepa_wm"/f"seed{s}"/"ln_l2", "jepa_wm", .3)
-    write(tmp_path/"wall"/"random", "random", .05)
-    write(tmp_path/"wall"/"blind", "blind", .4, plans=blind_plans)
+            out = {"success": bool(rng.random() < p), "position_diff": 1.0 + err + rng.random(),
+                   "plan_model_units": (plans or {}).get(e.index, [[rng.random()]])}
+            if env == "pusht":
+                out["angle_diff"] = 0.1 + err + rng.random()
+            if arm:
+                out.update({blk: {k: {"predicted_to_reached": err + rng.random()} for k in pl.COSTS}
+                            for blk in ("mechanism", "common_action")})
+                out["action_swap"] = {k: {"error": real*share, "real_diff": real, "pred_diff": real*(1 - share)} for k in pl.COSTS}
+                out["cem_rounds"] = [{"min_cost": 2.0 - i + err} for i in range(2)]
+                out["clipped_values"] = 1
+            return out
+        return make
+    base = tmp_path/env
+    for seed in (1703, 1704, 1705):
+        _write_run(base/"lf"/f"seed{seed}"/"ln_l2", env, "lf", rec(.9, arm=True, share=.25), seed=seed)   # 换动作相对误差 0.25
+        _write_run(base/"lf"/f"seed{seed}"/"ln_l2-actzero", env, "lf",
+                   rec(.05, arm=True, plans=blind_plans if seed != 1705 else None), seed=seed, actions="zero")
+        if seed != 1704:                                                    # tf 的种子 1704 训练失败：按编号配对用 1703、1705
+            _write_run(base/"tf"/f"seed{seed}"/"ln_l2", env, "tf", rec(.3, arm=True, err=1.0), seed=seed)
+        _write_run(base/"jepa_wm"/f"seed{seed}"/"ln_l2", env, "jepa_wm", rec(.3, arm=True, err=1.0), seed=seed)
+    _write_run(base/"random", env, "random", rec(.05))
+    _write_run(base/"zero", env, "zero", rec(.02))
+    _write_run(base/"blind", env, "blind", rec(.4, plans=blind_plans))
+    return base
+
+
+def test_summarize_end_to_end(tmp_path):
+    _summary_root(tmp_path)
     rep = pr.summarize(tmp_path, envs=("wall",))
     w = rep["envs"]["wall"]
     assert rep["family_size"] == 2 and w["informative"]
@@ -508,27 +642,92 @@ def test_summarize_end_to_end(tmp_path):
     lf_rate, blind_rate = w["table"]["lf"]["success"], w["table"]["blind"]["success"]
     assert act["vs_blind"]["lf"]["D"] == pytest.approx(lf_rate - blind_rate) and act["vs_blind"]["lf"]["ci95"][0] > 0
     assert act["blind_vs_random"]["D"] == pytest.approx(blind_rate - w["table"]["random"]["success"]) and blind_rate > 0.25
-    assert act["disabled_equals_blind"] == {"lf": {0: True, 1: True, 2: False}}
+    assert act["disabled_equals_blind"] == {"lf": {1703: True, 1704: True, 1705: False}}
     assert act["swap"]["ln_l2/lf"]["relative_error"]["R"] == pytest.approx(0.25)
+    assert act["swap"]["ln_l2/lf"]["relative_error"]["estimable"] and act["swap"]["ln_l2/lf"]["relative_error"]["ci95"][1] < 1
     assert act["swap"]["ln_l2/lf"]["response_ratio"]["R"] == pytest.approx(0.75)
     assert act["swap"]["ln_l1/tf"]["relative_error"]["R"] == pytest.approx(1.0)
     assert act["swap"]["ln_l2/lf-tf"]["ci95"][1] < 0 and act["swap"]["ln_l2/lf-jepa_wm"]["D"] < 0
     assert w["table"]["blind"]["seeds"] == 1
-    # 目录名和 run.json 记的 actions 对不上就拒收（干预结果不能混进主表）
-    bad = tmp_path/"wall"/"tf"/"seed0"/"ln_l2"/"run.json"
-    bad.write_text(json.dumps({"env": "wall", "row": "tf", "cost": "ln_l2", "actions": "zero"}))
-    with pytest.raises(ValueError):
-        pr.summarize(tmp_path, envs=("wall",))
+    # 次要统计（Codex WMS-c1 F6）：终点位置差的配对比较、A3 对 A6、各臂对 zero、CEM 曲线和截断计数
+    sec = w["secondary"]
+    assert sec["position_diff"]["lf-tf"]["ci95"][1] < 0 and sec["position_diff"]["lf-jepa_wm"]["D"] == pytest.approx(
+        sec["position_diff"]["lf"] - sec["position_diff"]["jepa_wm"])
+    assert "angle_diff" not in sec and abs(sec["success"]["tf-jepa_wm"]["D"]) < 0.2
+    assert sec["success"]["lf-zero"]["D"] == pytest.approx(lf_rate - w["table"]["zero"]["success"])
+    assert sec["cem"]["lf"] == {"min_cost_by_round": [2.0, 1.0], "clipped_values": 3*96}
+    assert sec["cem"]["tf"]["min_cost_by_round"] == [3.0, 2.0] and sec["cem"]["tf"]["clipped_values"] == 2*96
+
+
+def test_summarize_pusht_reports_angle_difference(tmp_path):
+    _summary_root(tmp_path, "pusht")
+    sec = pr.summarize(tmp_path, envs=("pusht",))["envs"]["pusht"]["secondary"]
+    assert sec["angle_diff"]["lf-tf"]["ci95"][1] < 0 and sec["angle_diff"]["lf"] < sec["angle_diff"]["tf"]
+
+
+def test_collect_rejects_mixed_protocols(tmp_path):
+    """Codex WMS-c1 F2：不同配置、错标身份、不同任务的运行不能进同一张表。每种情况单独改一个运行再读。"""
+    base = _summary_root(tmp_path)
+    pr.collect(tmp_path, "wall")
+    target = base/"tf"/"seed1703"/"ln_l2"
+    ok = lambda e: {"success": True, "position_diff": 1.0, "plan_model_units": [[0.0]]}     # noqa: E731
+
+    def redo(**kw):
+        import shutil
+        shutil.rmtree(target)
+        return _write_run(target, kw.pop("env", "wall"), kw.pop("row", "tf"), kw.pop("records", ok), **{"seed": 1703, **kw})
+    cases = {"cem": dict(cem={**dataclasses.asdict(pl.UPSTREAM_CEM), "iterations": 1, "samples": 2, "elites": 2}),
+             "encoder": dict(encoder="other"), "scale": dict(scale="1m"), "train seed": dict(seed=99),
+             "duplicate checkpoint": dict(checkpoint="lf-1703"), "task": dict(task={"goal_source": "dset"}),
+             "actions": dict(actions="zero"), "cost": dict(cost="ln_l1"), "row": dict(row="jepa_wm"), "env": dict(env="pusht")}
+    for name, kw in cases.items():
+        redo(**kw)
+        with pytest.raises(ValueError):
+            pr.collect(tmp_path, "wall")
+    redo(records=lambda e: {**ok(e), "init_state": [float(e.index) + (e.index == 40), 1.0]})   # 某个回合的起点不同
+    with pytest.raises(ValueError, match="init_state at episode 40"):
+        pr.collect(tmp_path, "wall")
+    redo(records=lambda e: {**ok(e), "goal_state": [2.0 + 1e-9, float(e.index)]})            # 浮点末位差放行
+    pr.collect(tmp_path, "wall")
+    # 干预运行必须和主运行是同一个检查点
+    import shutil
+    off = base/"lf"/"seed1703"/"ln_l2-actzero"
+    shutil.rmtree(off)
+    _write_run(off, "wall", "lf", ok, seed=1703, actions="zero", checkpoint="someone-else")
+    with pytest.raises(ValueError, match="different checkpoint"):
+        pr.collect(tmp_path, "wall")
 
 
 def test_ratio_bootstrap():
     r = pr.ratio_bootstrap(np.array([[1., 2., 3.], [3., 2., 1.]]), np.array([4., 4., 4.]))
-    assert r["R"] == pytest.approx(0.5) and r["ci95"] == pytest.approx([0.5, 0.5])
+    assert r["R"] == pytest.approx(0.5) and r["ci95"] == pytest.approx([0.5, 0.5]) and r["zero_denominator_fraction"] == 0
     g = np.random.default_rng(0)
     den = g.random(96) + 0.5
-    r = pr.ratio_bootstrap(den*0.3 + g.normal(0, .02, 96), den)
+    r = pr.ratio_bootstrap(den*0.3 + g.normal(0, .02, 96).clip(-.1, .1), den)
     assert r["ci95"][0] < 0.3 < r["ci95"][1] and r["ci95"][1] - r["ci95"][0] < 0.05
     # 总量之比，不是逐回合比值的平均：分母接近 0 的回合不能主导
     assert pr.ratio_bootstrap(np.array([1., 1., 1e-6]), np.array([2., 2., 1e-9]))["R"] == pytest.approx(0.5, rel=1e-5)
+    # Codex WMS-c1 F3：重抽到分母总量为 0 的样本记成 +∞，不丢掉。这个例子里有三成多的重抽分母为 0，上界必须是 +∞
+    den = np.zeros(96); den[0] = 1.0
+    num = np.full(96, 0.01); num[0] = 0.0
+    r = pr.ratio_bootstrap(num, den)
+    assert r["R"] == pytest.approx(0.95) and r["estimable"] and r["ci95"][1] == np.inf
+    assert r["zero_denominator_fraction"] == pytest.approx((95/96)**96, abs=0.02)
+    # 总分母为 0：不可估计，不抛异常
+    assert pr.ratio_bootstrap(np.ones(5), np.zeros(5)) == {"R": None, "ci95": None, "estimable": False,
+                                                           "zero_denominator_fraction": 1.0}
     with pytest.raises(ValueError):
-        pr.ratio_bootstrap(np.ones(5), np.zeros(5))
+        pr.ratio_bootstrap(np.array([1., -1.]), np.array([1., 1.]))
+
+
+def test_swap_report_survives_no_real_difference(tmp_path):
+    """两串动作在所有回合都到同一个终点（真实差分全为 0）：相对误差不可估计，主判定照常输出。"""
+    base = _summary_root(tmp_path)
+    for run in base.glob("*/seed*/ln_l2"):
+        for f in (run/"episodes").glob("ep*.json"):
+            rec = json.loads(f.read_text())
+            rec["action_swap"] = {k: {"error": 0.0, "real_diff": 0.0, "pred_diff": 0.0} for k in pl.COSTS}
+            f.write_text(json.dumps(rec))
+    w = pr.summarize(tmp_path, envs=("wall",))["envs"]["wall"]
+    assert w["actions"]["swap"]["ln_l2/lf"]["relative_error"]["estimable"] is False
+    assert all(c["outcome"] == "win" for c in w["contrasts"].values())

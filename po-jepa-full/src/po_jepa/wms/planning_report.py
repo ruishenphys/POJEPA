@@ -53,17 +53,24 @@ def per_seed_diffs(a: dict, b: dict) -> list:
 
 
 def ratio_bootstrap(num: np.ndarray, den: np.ndarray, *, resamples: int = BOOTSTRAP, seed: int = BOOTSTRAP_SEED) -> dict:
-    """num、den [S, E]（或 [E]）：R = Σ_e mean_s num / Σ_e mean_s den，按回合重抽（分子分母同一组下标）给 95% 百分位区间。
-    用在换动作相对误差上：分母是真实差分的大小，逐回合可能接近 0（两串动作到了同一个终点），所以比的是总量之比。"""
+    """num、den [S, E]（或 [E]），都非负：R = Σ_e mean_s num / Σ_e mean_s den，按回合重抽（分子分母同一组下标）给 95% 区间。
+    用在换动作相对误差上：分母是真实差分的大小，逐回合可能是 0（两串动作到了同一个终点），所以比的是总量之比。
+    重抽到分母总量为 0 时这次的比值记成 +∞，不丢掉（丢掉会让区间偏窄）；区间端点取“下端向下、上端向上”的次序统计量，
+    不做插值。zero_denominator_fraction 是这类重抽的比例，超过 2.5% 上界就是 +∞。总分母为 0 时不可估计：
+    estimable = False，R 和区间都是 None，不抛异常（同一份报告里的主判定照常输出）。"""
     n = np.atleast_2d(np.asarray(num, dtype=np.float64)).mean(0)
     d = np.atleast_2d(np.asarray(den, dtype=np.float64)).mean(0)
-    if n.shape != d.shape or n.shape[0] < 2 or not (np.isfinite(n).all() and np.isfinite(d).all()) or d.sum() <= 0:
-        raise ValueError("need finite per-episode numerators and denominators with a positive total")
+    if n.shape != d.shape or n.shape[0] < 2 or not (np.isfinite(n).all() and np.isfinite(d).all()) or (n < 0).any() or (d < 0).any():
+        raise ValueError("need finite, non-negative per-episode numerators and denominators over the same episodes")
+    if d.sum() <= 0:
+        return {"R": None, "ci95": None, "estimable": False, "zero_denominator_fraction": 1.0}
     idx = np.random.default_rng(seed).integers(0, n.shape[0], size=(resamples, n.shape[0]))
-    den_b = d[idx].sum(1)
-    boot = n[idx].sum(1)/np.where(den_b > 0, den_b, np.nan)
-    lo, hi = np.nanpercentile(boot, [2.5, 97.5])
-    return {"R": float(n.sum()/d.sum()), "ci95": [float(lo), float(hi)]}
+    num_b, den_b = n[idx].sum(1), d[idx].sum(1)
+    zero = den_b <= 0
+    boot = np.where(zero, np.inf, num_b/np.where(zero, 1.0, den_b))
+    lo = float(np.percentile(boot, 2.5, method="lower"))
+    hi = float(np.percentile(boot, 97.5, method="higher"))
+    return {"R": float(n.sum()/d.sum()), "ci95": [lo, hi], "estimable": True, "zero_denominator_fraction": float(zero.mean())}
 
 
 def holm(pvalues: dict, alpha: float = ALPHA) -> dict:
@@ -132,30 +139,107 @@ def outcomes(run: dict, key: str = "success") -> np.ndarray:
     return np.array([float(r[key]) for r in run["episodes"]])
 
 
+STATE_TOLERANCE = 1e-6      # 不同运行在同一回合上的起点、目标状态必须相同（容许跨机器的浮点末位差）
+
+
+def _same(values: dict, what: str, env: str) -> None:
+    """values：运行名 → 值；必须全部相同。"""
+    kinds = {}
+    for name, v in values.items():
+        kinds.setdefault(json.dumps(v, sort_keys=True, ensure_ascii=False), []).append(name)
+    if len(kinds) > 1:
+        groups = " | ".join(", ".join(sorted(names)) for names in kinds.values())
+        raise ValueError(f"{env}: runs disagree on {what}: {groups}")
+
+
+def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) -> None:
+    """汇总前的验收（read_run 已经核过每次运行内部的一致性和标准回合表）：目录位置和 run.json 一致；所有运行用同一个
+    CEM 配置、上游提交、源文件、任务数据；训练臂用同一个编码器、同一档模型规模和训练步数、同一个 LN eps，检查点不重复；
+    干预运行和主运行是同一个检查点；每个回合的起点和目标在所有运行里相同。任何一条不满足都不汇总。"""
+    runs = {f"{row}": run for row, run in refs.items()}
+    trained = {}
+    for group, leaf, actions in ((arms, cost, "own"), (disabled, f"{cost}-actzero", "zero")):
+        for arm, by in group.items():
+            for seed, run in by.items():
+                name = f"{arm}/seed{seed}/{leaf}"
+                head, ident = run["head"], run["head"].get("identity") or {}
+                model = ident.get("model") or {}
+                if head.get("actions") != actions or head.get("cost") != cost:
+                    raise ValueError(f"{env}/{name}: run.json 记的 actions、cost 和目录名对不上")
+                if ident.get("train_seed") != seed or model.get("seed") != seed or model.get("arm") != arm or model.get("env") != env:
+                    raise ValueError(f"{env}/{name}: run.json 记的臂、训练种子或训练环境和目录名对不上")
+                if not model.get("checkpoint_sha256") or not ident.get("encoder"):
+                    raise ValueError(f"{env}/{name}: run.json 没有记检查点或编码器身份")
+                runs[name] = trained[name] = run
+    for row, run in refs.items():
+        if run["head"].get("row") != row:
+            raise ValueError(f"{env}/{row}: run.json 记的行和目录名对不上")
+    for name, run in runs.items():
+        if run["head"].get("env") != env:
+            raise ValueError(f"{env}/{name}: run.json 记的环境是 {run['head'].get('env')}")
+    for key in ("cem", "upstream_commit", "sources", "task", "episode_table_sha256"):
+        _same({n: r["head"].get(key) for n, r in runs.items()}, key, env)
+    _same({n: r["head"].get("eps") for n, r in trained.items()}, "eps", env)
+    _same({n: r["head"]["identity"]["encoder"] for n, r in trained.items()}, "encoder identity", env)
+    for key in ("encoder", "scale", "updates"):
+        _same({n: r["head"]["identity"]["model"].get(key) for n, r in trained.items()}, f"model {key}", env)
+    main = {(arm, seed): run["head"]["identity"]["model"]["checkpoint_sha256"] for arm, by in arms.items() for seed, run in by.items()}
+    if len(set(main.values())) != len(main):
+        raise ValueError(f"{env}: two (arm, seed) directories hold the same checkpoint")
+    for arm, by in disabled.items():
+        for seed, run in by.items():
+            if (arm, seed) in main and run["head"]["identity"]["model"]["checkpoint_sha256"] != main[(arm, seed)]:
+                raise ValueError(f"{env}/{arm}/seed{seed}: the action-disabled run used a different checkpoint than the main run")
+    names = sorted(runs)
+    for key in ("init_state", "goal_state"):
+        ref = [np.asarray(r[key], dtype=np.float64) for r in runs[names[0]]["episodes"]]
+        for name in names[1:]:
+            for i, r in enumerate(runs[name]["episodes"]):
+                x = np.asarray(r[key], dtype=np.float64)
+                if x.shape != ref[i].shape or not np.allclose(x, ref[i], rtol=0, atol=STATE_TOLERANCE):
+                    raise ValueError(f"{env}: {name} and {names[0]} differ in {key} at episode {i}")
+
+
 def collect(root: Path, env: str, cost: str = PRIMARY_COST) -> dict:
     """<root>/<env>/<arm>/seed<k>/<cost>、<root>/<env>/<random|zero|blind>，以及动作失效干预 <arm>/seed<k>/<cost>-actzero。
-    缺的臂不收；所有运行的回合表必须一致。"""
+    缺的臂不收。每次运行先过 read_run 的验收，再过 check_protocol 的跨运行验收。"""
     base = Path(root)/env
 
-    def by_seed(arm: str, leaf: str, actions: str) -> dict:
+    def by_seed(arm: str, leaf: str) -> dict:
         found = sorted((base/arm).glob(f"seed*/{leaf}"), key=lambda p: int(p.parent.name[4:])) if (base/arm).exists() else []
-        runs = {int(p.parent.name[4:]): pl.read_run(p) for p in found}
-        for seed, run in runs.items():
-            if run["head"].get("actions") != actions or run["head"].get("cost") != cost:
-                raise ValueError(f"{env}/{arm}/seed{seed}/{leaf}: run.json 记的 actions、cost 和目录名对不上")
-        return runs
-    arms = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, cost, "own"))}
-    disabled = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, f"{cost}-actzero", "zero"))}
+        return {int(p.parent.name[4:]): pl.read_run(p) for p in found}
+    arms = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, cost))}
+    disabled = {arm: runs for arm in pl.ARMS if (runs := by_seed(arm, f"{cost}-actzero"))}
     refs = {row: pl.read_run(base/row) for row in pl.REFERENCE_ROWS if (base/row/"run.json").exists()}
-    every = [run for group in (arms, disabled) for runs in group.values() for run in runs.values()] + list(refs.values())
-    if len({tuple(r["ep_seed"] for r in run["episodes"]) for run in every}) > 1:
-        raise ValueError(f"{env}: runs use different episode tables")
+    check_protocol(env, cost, arms, disabled, refs)
     return {"arms": arms, "refs": refs, "disabled": disabled}
 
 
 def _mechanism(runs: dict, block: str, kind: str, key: str) -> dict:
     """种子编号 → [E]：每个回合记录里 record[block][kind][key]。"""
     return {s: np.array([r[block][kind][key] for r in run["episodes"]]) for s, run in runs.items()}
+
+
+def secondary(found: dict, arms: dict, **kw) -> dict:
+    """§4.6 第 1、7 条（不进判定、不做多重校正）：终点位置差（Push-T 另有角差）的臂间配对比较，越小越好；
+    A3 对 A6、各臂对 zero 行的成功率差；CEM 每轮最小代价的平均曲线和截断计数。"""
+    out = {"success": {}, "cem": {}}
+    keys = ["position_diff"] + (["angle_diff"] if all("angle_diff" in r for runs in found["arms"].values()
+                                                       for run in runs.values() for r in run["episodes"]) and found["arms"] else [])
+    for key in keys:
+        vals = {arm: np.stack([outcomes(runs[s], key) for s in sorted(runs)]) for arm, runs in found["arms"].items()}
+        out[key] = {**{arm: float(v.mean()) for arm, v in vals.items()},
+                    **{f"{a}-{b}": paired_bootstrap(vals[a], vals[b], **kw) for a, b in CONTRASTS if a in vals and b in vals}}
+    if "tf" in arms and "jepa_wm" in arms:
+        out["success"]["tf-jepa_wm"] = paired_bootstrap(arms["tf"], arms["jepa_wm"], **kw)
+    if "zero" in found["refs"]:
+        zero = outcomes(found["refs"]["zero"])[None]
+        out["success"].update({f"{arm}-zero": paired_bootstrap(x, zero, **kw) for arm, x in arms.items()})
+    for arm, runs in found["arms"].items():
+        curves = np.array([[rd["min_cost"] for rd in r["cem_rounds"]] for run in runs.values() for r in run["episodes"]])
+        out["cem"][arm] = {"min_cost_by_round": curves.mean(0).tolist(),
+                           "clipped_values": int(sum(r["clipped_values"] for run in runs.values() for r in run["episodes"]))}
+    return out
 
 
 def env_report(found: dict, **kw) -> dict:
@@ -193,6 +277,7 @@ def env_report(found: dict, **kw) -> dict:
             for arm, v in vals.items():
                 mech[f"{block}/{kind}/{arm}/mean"] = float(np.mean([v[s].mean() for s in v]))
     report["mechanism"] = mech
+    report["secondary"] = secondary(found, arms, **kw)
     # 动作对照（§4.6 第 3、4 条，不进判定、不做多重校正）
     actions = {"vs_blind": None, "blind_vs_random": None, "disabled_equals_blind": {}, "swap": {}}
     if "blind" in found["refs"]:

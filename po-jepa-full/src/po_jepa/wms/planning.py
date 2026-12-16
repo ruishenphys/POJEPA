@@ -541,14 +541,21 @@ def load_pusht_val(out_root: Path, data_root: Path | None):
         raise ValueError(f"{path}: SHA does not match the prepared index")
     z = np.load(path)
     n = int(z["states"].shape[0])
-    shapes = ["T"]*n
+    shapes, shapes_source = ["T"]*n, "all-T"
     shapes_file = None if data_root is None else Path(data_root)/env.root/"val"/"shapes.pkl"
     if shapes_file is not None and shapes_file.exists():
         loaded = _NoGlobals(shapes_file.open("rb")).load()
         if not isinstance(loaded, list) or len(loaded) < n or not all(isinstance(s, str) for s in loaded):
             raise ValueError(f"{shapes_file}: expected a list of shape names")
-        shapes = loaded[:n]
-    return (z["states"], z["actions_file"], z["lengths"], shapes), [int(x) for x in z["lengths"]]
+        shapes, shapes_source = loaded[:n], cache.file_sha(shapes_file)
+    lengths = [int(x) for x in z["lengths"]]
+    return (z["states"], z["actions_file"], z["lengths"], shapes), lengths, pusht_task(index["npz_sha256"]["val"], shapes, shapes_source)
+
+
+def pusht_task(val_npz_sha256: str, shapes: list, shapes_source: str) -> dict:
+    """Push-T 回合的数据身份：起点、目标、重放的专家动作都从 val.npz 和形状表来，写进 run.json 的 task。"""
+    return {"goal_source": "dset", "val_npz_sha256": val_npz_sha256, "shapes_source": shapes_source,
+            "shapes_sha256": hashlib.sha256(json.dumps(list(shapes)).encode()).hexdigest()}
 
 
 class _NoGlobals(pickle.Unpickler):
@@ -556,29 +563,65 @@ class _NoGlobals(pickle.Unpickler):
         raise pickle.UnpicklingError(f"refusing global {module}.{name}")
 
 
+def table_sha256(table: tuple[Episode, ...] | None = None) -> str:
+    """标准回合表（编号、rank、local_seed、ep_seed）的摘要。"""
+    rows = [[e.index, e.rank, e.local_seed, e.seed] for e in (table or episode_table())]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+FINGERPRINT_KEYS = ("schema", "env", "row", "cost", "actions", "eps", "cem", "identity", "task", "episode_table_sha256",
+                    "upstream_commit", "sources")
+
+
+def run_fingerprint(head: dict) -> str:
+    """run.json 里决定结果的全部字段（FINGERPRINT_KEYS）的 sha256；每个回合文件都带着它。trace（分块、设备、库版本）
+    只作追溯，不进指纹：换分块、换机器续跑是允许的。"""
+    missing = [k for k in FINGERPRINT_KEYS if k not in head]
+    if missing:
+        raise ValueError(f"run.json is missing {missing}")
+    body = json.dumps({k: head[k] for k in FINGERPRINT_KEYS}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def run(env: ev.EnvSpec, *, row: str, episodes: tuple[Episode, ...], env_handle, out_dir: Path, identity: dict,
         model: Predictor | None = None, encoder=None, config: CEMConfig = UPSTREAM_CEM, cost: str = "ln_l2",
-        eps: float = LN_EPS, chunk: int = 100, device="cpu", pusht_val=None, draws=None, actions: str = "own") -> Path:
-    """逐回合写 <out_dir>/episodes/ep<编号3位>.json（已有且身份一致就跳过，可断点续跑），最后写 run.json。"""
+        eps: float = LN_EPS, chunk: int = 100, device="cpu", pusht_val=None, draws=None, actions: str = "own",
+        task: dict | None = None) -> Path:
+    """逐回合写 <out_dir>/episodes/ep<编号3位>.json（可断点续跑），并写 run.json。run.json 里决定结果的字段算成一个指纹，
+    每个回合文件都带着；已有的 run.json 或回合文件指纹不同就拒绝续写。"""
     out_dir = Path(out_dir)
     (out_dir/"episodes").mkdir(parents=True, exist_ok=True)
-    head = {"schema": RUN_SCHEMA, "env": env.name, "row": row, "cost": cost if row in ARMS else None,
-            "actions": actions if row in ARMS else None, "cem": dataclasses.asdict(config), "identity": identity, "upstream_commit": ev.UPSTREAM_COMMIT,
-            "sources": {s: cache.file_sha(ROOT/s) for s in SOURCES}}
+    arm = row in ARMS
+    if env.goal_source == "dset" and not (task and task.get("val_npz_sha256")):
+        raise ValueError("Push-T runs must record the identity of the val split they draw episodes from (task)")
+    head = {"schema": RUN_SCHEMA, "env": env.name, "row": row, "cost": cost if arm else None,
+            "actions": actions if arm else None, "eps": float(eps) if arm else None,
+            "cem": dataclasses.asdict(config), "identity": identity,
+            "task": task or {"goal_source": env.goal_source}, "episode_table_sha256": table_sha256(),
+            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": {s: cache.file_sha(ROOT/s) for s in SOURCES}}
+    head = json.loads(json.dumps(head))                       # 和读回来的 JSON 同一种表示再比
+    mark = run_fingerprint(head)
     head_file = out_dir/"run.json"
     if head_file.exists():
         old = json.loads(head_file.read_text(encoding="utf-8"))
-        if {k: old.get(k) for k in head} != head:
-            raise SystemExit(f"{out_dir} holds a different run (identity, config or sources changed)")
+        if any(k not in old for k in FINGERPRINT_KEYS) or run_fingerprint(old) != mark:
+            raise SystemExit(f"{out_dir} holds a different run (identity, config, task data or sources changed)")
     else:
-        _write(head_file, head)
+        _write(head_file, {**head, "trace": {"chunk": chunk, "device": str(device), "torch": torch.__version__,
+                                             "numpy": np.__version__}})
+    table = {e.index: e for e in episode_table()}
     for ep in episodes:
+        if table.get(ep.index) != ep:
+            raise ValueError(f"episode {ep.index} is not a row of the standard episode table")
         path = out_dir/"episodes"/f"ep{ep.index:03d}.json"
         if path.exists():
+            if json.loads(path.read_text(encoding="utf-8")).get("run_sha256") != mark:
+                raise SystemExit(f"{path} was written by a different run")
             continue
         setup = setup_episode(env_handle, env, ep, pusht_val=pusht_val, draws=draws)
-        _write(path, run_episode(env_handle, env, ep, setup, row=row, model=model, encoder=encoder, config=config,
-                                 cost=cost, eps=eps, chunk=chunk, device=device, actions=actions))
+        record = run_episode(env_handle, env, ep, setup, row=row, model=model, encoder=encoder, config=config,
+                             cost=cost, eps=eps, chunk=chunk, device=device, actions=actions)
+        _write(path, {**record, "run_sha256": mark})
     return out_dir
 
 
@@ -589,19 +632,32 @@ def _write(path: Path, value: dict) -> None:
 
 
 def read_run(out_dir: Path, episodes: int = EPISODES) -> dict:
-    """读一次运行：run.json + 全部回合；回合不全报错（汇总只收完整的 96 回合）。"""
+    """读一次运行并验收：run.json 的 schema 和指纹；每个回合文件属于这次运行（指纹、环境、行、代价、动作模式），
+    并且就是标准回合表的那一行（编号、rank、local_seed、ep_seed）。回合不全报错（汇总只收完整的 96 回合）。"""
     out_dir = Path(out_dir)
     head = json.loads((out_dir/"run.json").read_text(encoding="utf-8"))
+    if head.get("schema") != RUN_SCHEMA:
+        raise ValueError(f"{out_dir}: run.json schema is {head.get('schema')!r}, expected {RUN_SCHEMA!r}")
+    mark = run_fingerprint(head)
+    if head["episode_table_sha256"] != table_sha256():
+        raise ValueError(f"{out_dir}: written against a different episode table")
+    table = episode_table()
+    if not 0 < episodes <= len(table):
+        raise ValueError("episodes must be within the standard table")
     eps = []
     for i in range(episodes):
         path = out_dir/"episodes"/f"ep{i:03d}.json"
         if not path.exists():
             raise ValueError(f"{out_dir}: episode {i} missing")
         rec = json.loads(path.read_text(encoding="utf-8"))
-        if rec["env"] != head["env"] or rec["row"] != head["row"] or rec["episode"] != i:
-            raise ValueError(f"{path}: does not belong to this run")
+        e = table[i]
+        want = {"schema": SCHEMA, "run_sha256": mark, "env": head["env"], "row": head["row"], "cost": head["cost"],
+                "actions": head["actions"], "episode": e.index, "rank": e.rank, "local_seed": e.local_seed, "ep_seed": e.seed}
+        wrong = [k for k, v in want.items() if rec.get(k) != v]
+        if wrong:
+            raise ValueError(f"{path}: does not belong to this run or to the standard episode table ({', '.join(wrong)})")
         eps.append(rec)
-    return {"head": head, "episodes": eps}
+    return {"head": head, "episodes": eps, "run_sha256": mark}
 
 
 # ---------------------------------------------------------------- 命令行
@@ -623,7 +679,7 @@ def main(argv=None) -> int:
     p.add_argument("--prepared-root", type=Path, help="WMS-a prepare 的 --out-root（Push-T 规划目标要读 val.npz）")
     p.add_argument("--data-root", type=Path, help="WMS-a 的 --data-root（Push-T 读 shapes.pkl，没有就全是 T）")
     p.add_argument("--run-dir", type=Path, help="训练臂：WMS-b 的训练目录（load_for_planning）")
-    p.add_argument("--seed", type=int, help="训练臂的训练种子编号（写进结果路径和身份）")
+    p.add_argument("--seed", type=int, help="训练臂的训练种子（可不给；给了就必须等于检查点登记的种子，结果路径用登记的那个）")
     p.add_argument("--cost", default="ln_l2", choices=COSTS)
     p.add_argument("--actions", default="own", choices=ACTION_MODES,
                    help="zero = 动作失效干预：规划时模型看到的动作全置零，结果写到 <cost>-actzero")
@@ -638,21 +694,25 @@ def main(argv=None) -> int:
     env = ev.get(a.env)
     import_upstream(a.jepa_wms_root)
     table = episode_table()
-    pusht_val = draws = None
+    pusht_val = draws = task = None
     if env.goal_source == "dset":
         if a.prepared_root is None:
             raise SystemExit("--prepared-root is required for Push-T")
-        pusht_val, lengths = load_pusht_val(a.prepared_root, a.data_root)
+        pusht_val, lengths, task = load_pusht_val(a.prepared_root, a.data_root)
         draws = pusht_dset_draws(table, lengths)
+        task["draws_sha256"] = hashlib.sha256(json.dumps([list(draws[e.index]) for e in table]).encode()).hexdigest()
     model = encoder = None
     identity = {"row": a.row}
     if a.row in ARMS:
-        if a.run_dir is None or a.seed is None:
-            raise SystemExit("trained arms need --run-dir and --seed")
+        if a.run_dir is None:
+            raise SystemExit("trained arms need --run-dir")
         from po_jepa.wms import training          # WMS-b
         model, ident = training.load_for_planning(a.row, a.run_dir, torch.device(a.device))
-        if ident.get("env") not in (None, env.name):
-            raise SystemExit(f"{a.run_dir} was trained on {ident.get('env')}, not {env.name}")
+        if ident.get("env") != env.name or ident.get("arm") != a.row:
+            raise SystemExit(f"{a.run_dir} is {ident.get('arm')} trained on {ident.get('env')}, not {a.row} on {env.name}")
+        if not isinstance(ident.get("seed"), int) or (a.seed is not None and a.seed != ident["seed"]):
+            raise SystemExit(f"{a.run_dir} was trained with seed {ident.get('seed')}, --seed says {a.seed}")
+        a.seed = ident["seed"]
         from po_jepa.wms import encode as we
         encoder = we.build_row_encoder(a.encoder, pair=env.tubelet == "pair", fake=a.fake_encoder,
                                        upstream_root=a.encoder_upstream_root, checkpoint=a.encoder_checkpoint, device=a.device)
@@ -664,7 +724,7 @@ def main(argv=None) -> int:
         out = a.out/env.name/a.row
     run(env, row=a.row, episodes=table[a.episodes[0]:a.episodes[1]], env_handle=make_env(env), out_dir=out,
         identity=identity, model=model, encoder=encoder, cost=a.cost, chunk=a.chunk, device=a.device,
-        pusht_val=pusht_val, draws=draws, actions=a.actions)
+        pusht_val=pusht_val, draws=draws, actions=a.actions, task=task)
     print(out)
     return 0
 
