@@ -232,6 +232,8 @@ class Push:
       ρ = 0.383·size（均匀压力正方形的摩擦力矩/摩擦力之比）。s = max(0, 1 − μ_s·N/‖w‖)，
       db/dt = s·F/ETA_B，dθ/dt = s·τ/(ρ²·ETA_B)。‖w‖ ≤ μ_s·N 时方块不动（静摩擦），坡度 > μ_s 时自己滑。
     积分：分段常数动作下 RK4，每 tick 256 步（刚度 × 迁移率 × 步长 < 1，见测试）。
+    PRAND（2026-12-16）：参数 stiffness（默认 = STIFF）、drive（推杆速度 SPEED·drive，默认 1）；stiffness 允许到 600 时
+    刚度 × 迁移率 × 步长 = 0.59，仍 < 1。stiffness 不进逐轨迹随机表（准静态下看不出，docs/segments/PRAND.md §2）。
     画面：方块浅灰实心（抗锯齿），方块体坐标 (+0.25·size, 0) 处一个深色标记点（区分朝向），推杆是调节项颜色的光点。
     软墙：推杆 |c| > 2.2、方块 |b| > 1.6 后受 20·(|q|−阈值) 的回推。
     """
@@ -256,8 +258,8 @@ class Push:
         c = b+r*np.array([math.cos(psi), math.sin(psi)])
         return np.array([c[0], c[1], b[0], b[1], theta])
 
-    def contact(self, q, size):
-        """→ (作用在方块上的力 f [2], 力矩 τ, 穿透深度 δ)。"""
+    def contact(self, q, size, stiff=None):
+        """→ (作用在方块上的力 f [2], 力矩 τ, 穿透深度 δ)。stiff：接触刚度（PRAND 的 stiffness），None = 原常数 STIFF。"""
         c, b, th = q[:2], q[2:4], q[4]
         co, si = math.cos(th), math.sin(th)
         d = np.array([co*(c[0]-b[0])+si*(c[1]-b[1]), -si*(c[0]-b[0])+co*(c[1]-b[1])])   # 体坐标
@@ -270,7 +272,7 @@ class Push:
         else:                            # 推杆中心已进到方块里（只在极端增益下出现）
             i = int(np.argmax(np.abs(d))); n_out = np.zeros(2); n_out[i] = 1. if d[i] >= 0 else -1.
             closest = d.copy(); closest[i] = h*n_out[i]; delta = self.RP+h-abs(d[i])
-        f_body = -self.STIFF*delta*n_out
+        f_body = -(self.STIFF if stiff is None else stiff)*delta*n_out
         tau = closest[0]*f_body[1]-closest[1]*f_body[0]
         f = np.array([co*f_body[0]-si*f_body[1], si*f_body[0]+co*f_body[1]])
         return f, tau, delta
@@ -279,11 +281,19 @@ class Push:
     def _wall(x, limit):
         return -20.*np.sign(x)*np.maximum(np.abs(x)-limit, 0.)
 
+    def stiffness(self, params):
+        """接触刚度（PRAND）：params 里有 stiffness 时取它，否则取类常数 STIFF（测试会读类常数）；默认值相同，逐位不变。"""
+        return param(self.name, params, "stiffness") if "stiffness" in params else self.STIFF
+
+    def speed(self, params):
+        """推杆速度系数 SPEED·drive（PRAND）；drive 不在 params 里时就是 SPEED。field 和 systems.PushSystem.policy_anchor 共用。"""
+        return self.SPEED*param(self.name, params, "drive") if "drive" in params else self.SPEED
+
     def field(self, q, u, params):
         size, mu, slope = (param(self.name, params, n) for n in ("size", "mu_s", "slope"))
         phi = math.radians(param(self.name, params, "slope_dir"))
-        f, tau, _ = self.contact(q, size)
-        dc = self.SPEED*u-f/self.ETA_P+self._wall(q[:2], self.WALL_P)
+        f, tau, _ = self.contact(q, size, self.stiffness(params))
+        dc = self.speed(params)*u-f/self.ETA_P+self._wall(q[:2], self.WALL_P)
         F = f+self.W*slope*np.array([math.cos(phi), math.sin(phi)])+self._wall(q[2:4], self.WALL_B)
         rho = .383*size
         norm = math.sqrt(F[0]**2+F[1]**2+(tau/rho)**2)
