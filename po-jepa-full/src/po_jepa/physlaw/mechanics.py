@@ -19,6 +19,8 @@ from .render import MARKER_COLOR, SPRING_COLOR, Canvas, zigzag
 SUBSTEPS = 64               # production RK4 substeps per tick (I0 halving: 128, 256)
 BISECTION = 60              # event-time bisection iterations (substep / 2^60)
 MAX_EVENTS_PER_SUBSTEP = 32
+SAFETY = 2.                    # RK4 trusted only if every moving friction body has |v| > SAFETY h max|dv/dt|
+REFINE_DEPTH = 24              # friction near pass: halve a substep at most this often (64 * 2^24 per tick)
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 
 
@@ -78,25 +80,31 @@ class DiscSystem(LawModel):
                     out[("collision", (i, j))] = float(np.hypot(*(x[j]-x[i])))-2*r
         return out
 
-    def _turned(self, i, y0, stage_states, n) -> bool:
-        """Friction-stop test of body i over one (partial) RK4 step: some stage velocity, or the result, has turned against the
-        velocity at the step start (v . v0 <= 0). The RK4 field -mu v_hat is singular at v = 0, so a step through the stop is
-        recognised from its stages, not only from the result."""
-        v0 = y0[2*n+2*i:2*n+2*i+2]
-        return any(float(v0@s[2*n+2*i:2*n+2*i+2]) <= 0. for s in stage_states)
-
-    def _stops(self, y0, stage_states, n, setup):
-        """Bodies moving at the step start, with kinetic friction, whose velocity turns within the step."""
+    def _friction_risk(self, y0, h, n, setup, u, violated):
+        """Friction near v = 0 (spec §3.2 I0 ④). -mu v_hat is singular at v = 0, so RK4 is only trusted on a step in which no
+        moving body can reach zero speed: |v| > SAFETY h (bound on |dv/dt|). → (risky bodies, stoppable flags).
+        A risky body is stoppable iff |a_ext| < mu_eff: near v = 0, v' = a_ext - mu_eff v_hat, which reaches zero in finite
+        time iff |a_ext| < mu_eff; otherwise the velocity swings past the origin (generic in 2-D) and the body keeps moving.
+        a_ext is constant within a tick. mu_eff = mu_k minus the V1 dose; V3 (friction along v) never stops a body."""
         if not self.FRICTION:
-            return []
-        mu = self.mu_k(setup)
-        return [("stop", (i,)) for i in range(n)
-                if mu[i] > 0 and y0[2*n+2*i:2*n+2*i+2].any() and self._turned(i, y0, stage_states, n)]
+            return [], None
+        mu = self.mu_k(setup).copy()
+        viol = self.violation(setup) if violated else None
+        bound = mu.copy()
+        if viol is not None and viol["op"] == "V3":
+            bound = mu*max(1., abs(viol["dose"])); mu[:] = 0.
+        elif viol is not None and viol["op"] == "V1":
+            bound = mu+abs(viol["dose"]); mu = mu-viol["dose"]
+        x, v, _, _ = self.unpack(y0, n)
+        speed = np.hypot(*v.T)
+        ae = np.hypot(*self.external(x, v, u, setup, violated).T)
+        gamma = abs(float(setup.params.get("gamma", 0.)))
+        rate = bound+ae+gamma*speed
+        risky = [i for i in range(n) if speed[i] > 0. and bound[i] > 0. and speed[i] <= SAFETY*h*rate[i]]
+        return risky, (mu > 0.) & (ae < mu)
 
     def _crossed(self, key, y0, step, n):
-        """step = (result, stage states) of a partial RK4 step from y0."""
-        if key[0] == "stop":
-            return self._turned(key[1][0], y0, step[1], n)
+        """step = (result, stage states) of a partial RK4 step from y0 (walls and disc pairs)."""
         return self._surfaces(step[0], n)[key] <= 0.
 
     def _apply(self, key, y, n, setup, u):
@@ -129,15 +137,30 @@ class DiscSystem(LawModel):
             kind = "stick" if math.hypot(*a_ext[i]) <= self.mu_s(setup)[i] else "reverse"
         return self.pack(x, v, W, D), speed, kind
 
-    def substep(self, y, u, h, setup, violated, t0, events):
-        """Advance one substep of length h from absolute time t0 (ticks), handling every event inside."""
+    def substep(self, y, u, h, setup, violated, t0, events, depth=0):
+        """Advance one substep of length h from absolute time t0 (ticks), handling every event inside. Walls and disc pairs:
+        bisection to the earliest crossing. Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at
+        most REFINE_DEPTH times (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a
+        stoppable body still at risk at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step."""
         n = self.n_of(setup)
         remaining, t = h, t0
         for _ in range(MAX_EVENTS_PER_SUBSTEP):
             trial, stages = self.rk4(y, u, remaining, setup, violated, stages=True)
             before = self._surfaces(y, n)
             hits = [k for k, g in self._surfaces(trial, n).items() if g <= 0. and before[k] > 0.]
-            hits += self._stops(y, stages, n, setup)
+            risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
+            if risky:
+                if depth < REFINE_DEPTH:
+                    half = .5*remaining
+                    y = self.substep(y, u, half, setup, violated, t, events, depth+1)
+                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1)
+                stops = [i for i in risky if stoppable[i]]
+                if stops:          # speed <= SAFETY h_min (...) ~ 1e-8 px/tick: the body stops at the start of this step
+                    for i in stops:
+                        y, speed, kind = self._apply(("stop", (i,)), y, n, setup, u)
+                        if events is not None:
+                            events.append((t, kind, (i,), False))
+                    continue       # same remaining interval, from the stopped state
             if not hits:
                 return trial
             best_tau, best = None, []
@@ -308,8 +331,11 @@ TOPOLOGIES = {
 
 class OscillatorNet(DiscSystem):
     """m_i x_i'' = sum_j k_ij (|x_j - x_i| - l_ij) e_ij - c_i x_i' + delta_{i0} F0 u   (free-floating, visible springs).
-    Coefficients per trajectory: m_i (log U[0.5, 2], extrap [2, 3]); k_e (log U[k_a, 4 k_a], extrap [4 k_a, 5 k_a]);
-    gamma_i = c_i / m_i (35 % exactly 0, else U[0, 0.25] / tick). Rest lengths l_e in [36, 60] px are geometry (stream 0).
+    Coefficients per trajectory (DSET1 range freeze, spec §3.2 I1b fix): m_i per body (log U[0.5, 2], extrap [2, 3]); one
+    stiffness k shared by every spring (log U[k_a/2, 4 k_a], extrap [4 k_a, 5 k_a]); one damping rate gamma = c_i / m_i shared
+    by every body (35 % exactly 0, else U[0, 0.4] / tick). Per-spring / per-body k and gamma failed I1b: changing one of them
+    moves one body or one spring, and the body-normalised RMS dilutes it below 2.2 f. Rest lengths l_e in [36, 60] px are
+    geometry (stream 0); initial offsets <= 16 px.
     Identifiable: free oscillation fixes only M^-1 K; the known force on body 0 fixes m0 and with it everything, so mass claims
     are judged only on windows whose context contains a non-zero action."""
     name = "oscillator_net"
@@ -317,14 +343,14 @@ class OscillatorNet(DiscSystem):
     RADIUS = 9.
     NMAX = 5
     F0 = 2.
-    DISPLACEMENT = 10.          # px: initial offset of each body from its template position (uniform in a disc)
+    DISPLACEMENT = 16.          # px: initial offset of each body from its template position (uniform in a disc)
     SHAPES = ("quad", "pentagon")
     COEFS = {**{f"m{i}": Coef(.5, 2., 2., 3., term="inertia", unit="mass") for i in range(5)},
-             **{f"k{e}": Coef(K_A, 4*K_A, 4*K_A, 5*K_A, term="spring", unit="mass/tick^2") for e in range(5)},
-             **{f"gamma{i}": Coef(0., .25, log=False, p_zero=.35, term="damping", unit="1/tick") for i in range(5)}}
-    COMBOS = ((("m0", "hi"), ("k0", "hi")), (("k0", "lo"), ("gamma0", "hi")))
+             "k": Coef(K_A/2, 4*K_A, 4*K_A, 5*K_A, term="spring", unit="mass/tick^2"),
+             "gamma": Coef(0., .4, log=False, p_zero=.35, term="damping", unit="1/tick")}
+    COMBOS = ((("m0", "hi"), ("k", "hi")), (("k", "lo"), ("gamma", "hi")))
     COORDS = {"log_m0": "ln m0 (absolute via the known force F0 u on body 0; needs a non-zero action in the context)",
-              "log_m1": "ln m1", "log_k0": "ln k of the 0–1 spring", "gamma0": "c0 / m0", "gamma1": "c1 / m1"}
+              "log_m1": "ln m1", "log_k": "ln k (shared by every spring)", "gamma": "c_i / m_i (shared by every body)"}
     OBSERVABLE = ("disc positions", "spring polylines (lengths)")
     HIDDEN_DOF = ()
     VIOLATIONS = {"V1": "negative damping injects energy: gamma_i -> -dose for every body",
@@ -393,7 +419,7 @@ class OscillatorNet(DiscSystem):
     def accel(self, x, v, u, setup, violated=False):
         p = setup.params; n = len(x)
         m = self.masses(setup).copy()
-        gamma = np.array([p[f"gamma{i}"] for i in range(n)])
+        gamma = np.full(n, p["gamma"])
         viol = self.violation(setup) if violated else None
         if viol is not None and viol["op"] == "V1":
             gamma = np.full(n, -viol["dose"])
@@ -403,7 +429,7 @@ class OscillatorNet(DiscSystem):
         F = np.zeros((n, 2)); springs = {}
         for e, (i, j) in enumerate(setup.geometry["edges"]):
             d = x[j]-x[i]; L = math.hypot(d[0], d[1])
-            f = p[f"k{e}"]*(L-setup.geometry["lengths"][e])*d/L
+            f = p["k"]*(L-setup.geometry["lengths"][e])*d/L
             F[i] += f; F[j] -= alpha*f
             springs[f"spring_{i}{j}"] = f
         drag = -(gamma*m)[:, None]*v
@@ -419,7 +445,7 @@ class OscillatorNet(DiscSystem):
         out = np.zeros(len(s))
         for e, (i, j) in enumerate(setup.geometry["edges"]):
             L = np.hypot(*(x[:, j]-x[:, i]).T)
-            out += .5*setup.params[f"k{e}"]*(L-setup.geometry["lengths"][e])**2
+            out += .5*setup.params["k"]*(L-setup.geometry["lengths"][e])**2
         return out
 
     def energy(self, states, setup):
@@ -431,8 +457,7 @@ class OscillatorNet(DiscSystem):
 
     def coordinates(self, setup) -> dict:
         p = setup.params
-        return {"log_m0": math.log(p["m0"]), "log_m1": math.log(p["m1"]), "log_k0": math.log(p["k0"]),
-                "gamma0": p["gamma0"], "gamma1": p["gamma1"]}
+        return {"log_m0": math.log(p["m0"]), "log_m1": math.log(p["m1"]), "log_k": math.log(p["k"]), "gamma": p["gamma"]}
 
     def applicability(self, truth, t0, T) -> dict:
         """Per-law applicability of the window [t0, t0+T] (spec §3.6 item 7). Walls break L3/L4/L10; L1/L4/L8/L10 need u = 0;
@@ -440,8 +465,7 @@ class OscillatorNet(DiscSystem):
         u = truth["u"][t0:t0+T]
         walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
         free = not np.any(u)
-        n = len(truth["states"][0][:-2])//4
-        undamped = all(truth["params"][f"gamma{i}"] == 0. for i in range(n))
+        undamped = truth["params"]["gamma"] == 0.
         return {"L1": free and not walls, "L2": bool(np.any(u)) and not walls, "L3": not walls, "L4": free and not walls,
                 "L5": undamped and not walls, "L8": free and not walls, "L10": free and not walls, "L11": not walls}
 
@@ -454,28 +478,29 @@ class ForcedBodies(DiscSystem):
     """m_i x_i'' = F_i^act - b_i x_i' - mu_k,i g_f m_i v_hat_i (kinetic friction); at rest and |F_i| <= mu_s,i g_f m_i: stuck.
     The way the action acts is a hidden category: push0 (F0 u on body 0), uniform (F0 u on every body: a ∝ 1/m),
     gravity (m_i g0 u: equal accelerations, the equivalence principle; masses are then physically unidentifiable).
-    Coefficients per body: m (log U[0.5, 2], extrap [2, 3]); gamma = b/m (30 % zero, else U[0, 0.15] / tick);
-    mu = mu_k g_f (40 % zero, else U[0, 0.4] px/tick^2, extrap [0.4, 0.55]); mu_s / mu_k in U[1, 1.5]. Elastic walls and
-    elastic disc-disc collisions (rare; flagged and excluded from the L2 readings)."""
+    Coefficients (DSET1 range freeze, spec §3.2 I1b fix): m_i per body (log U[0.5, 2], extrap [2, 3]); one drag rate gamma = b_i/m_i
+    (30 % zero, else U[0, 0.4] / tick), one kinetic friction mu = mu_k g_f (40 % zero, else U[0, 0.6] px/tick^2, extrap
+    [0.6, 0.8]) and one mu_s / mu_k in U[1, 1.5], all three shared by every body (one surface; per-body values failed I1b).
+    F0 = 1.75, initial speeds U[0, 4]. Elastic walls and elastic disc-disc collisions (rare; flagged, excluded from L2)."""
     name = "forced_bodies"
     encoding = "pair"
     RADIUS = 10.
     NMAX = 4
     COLLIDE = True
     FRICTION = True
-    F0 = 1.5
-    SPEED_MAX = 2.              # px/tick: initial speeds U[0, SPEED_MAX], random directions
+    F0 = 1.75
+    SPEED_MAX = 4.              # px/tick: initial speeds U[0, SPEED_MAX], random directions
     G0 = 1.5
     SHAPES = ("n4",)
     COEFS = {**{f"m{i}": Coef(.5, 2., 2., 3., term="inertia", unit="mass") for i in range(4)},
-             **{f"gamma{i}": Coef(0., .15, log=False, p_zero=.3, term="linear drag", unit="1/tick") for i in range(4)},
-             **{f"mu{i}": Coef(0., .4, .4, .55, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2") for i in range(4)},
-             **{f"ratio{i}": Coef(1., 1.5, log=False, term="static friction", unit="mu_s/mu_k") for i in range(4)},
+             "gamma": Coef(0., .4, log=False, p_zero=.3, term="linear drag", unit="1/tick"),
+             "mu": Coef(0., .6, .6, .8, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2"),
+             "ratio": Coef(1., 1.5, log=False, term="static friction", unit="mu_s/mu_k"),
              "mode": Choice(MODES_M2, term="action coupling")}
-    COMBOS = ((("m0", "hi"), ("mu0", "hi")), (("gamma0", "hi"), ("mu0", "lo")))
+    COMBOS = ((("m0", "hi"), ("mu", "hi")), (("gamma", "hi"), ("mu", "lo")))
     COORDS = {"log_m0": "ln m0 (identifiable under push0 / uniform; NaN under gravity, where it is physically unidentifiable)",
-              "log_m1": "ln m1 (uniform mode only; NaN otherwise)", "gamma0": "b0 / m0", "mu0": "mu_k g_f of body 0",
-              "gamma1": "b1 / m1", "mu1": "mu_k g_f of body 1"}
+              "log_m1": "ln m1 (uniform mode only; NaN otherwise)", "gamma": "b_i / m_i (shared)",
+              "mu": "mu_k g_f (shared)"}
     OBSERVABLE = ("disc positions",)
     HIDDEN_DOF = ()
     VIOLATIONS = {"V1": "self-acceleration along the velocity: + dose * v_hat with no force",
@@ -515,10 +540,10 @@ class ForcedBodies(DiscSystem):
         return self.pack(setup.geometry["x0"], setup.geometry["v0"], 0., 0.)
 
     def mu_k(self, setup):
-        return np.array([setup.params[f"mu{i}"] for i in range(self.n_of(setup))])
+        return np.full(self.n_of(setup), setup.params["mu"])
 
     def mu_s(self, setup):
-        return np.array([setup.params[f"mu{i}"]*setup.params[f"ratio{i}"] for i in range(self.n_of(setup))])
+        return np.full(self.n_of(setup), setup.params["mu"]*setup.params["ratio"])
 
     def external(self, x, v, u, setup, violated=False):
         """Acceleration from the action, [n, 2]."""
@@ -537,7 +562,7 @@ class ForcedBodies(DiscSystem):
 
     def accel(self, x, v, u, setup, violated=False):
         n = len(x); m = self.masses(setup)
-        gamma = np.array([setup.params[f"gamma{i}"] for i in range(n)])
+        gamma = np.full(n, setup.params["gamma"])
         mu_k, mu_s = self.mu_k(setup), self.mu_s(setup)
         a_ext = self.external(x, v, u, setup, violated)
         viol = self.violation(setup) if violated else None
@@ -571,17 +596,16 @@ class ForcedBodies(DiscSystem):
         nan = float("nan")
         return {"log_m0": math.log(p["m0"]) if mode != "gravity" else nan,
                 "log_m1": math.log(p["m1"]) if mode == "uniform" and n > 1 else nan,
-                "gamma0": p["gamma0"], "mu0": p["mu0"],
-                "gamma1": p["gamma1"] if n > 1 else nan, "mu1": p["mu1"] if n > 1 else nan}
+                "gamma": p["gamma"], "mu": p["mu"]}
 
     def applicability(self, truth, t0, T) -> dict:
         u = truth["u"][t0:t0+T]
         contacts = any(t0 <= e[0] < t0+T and e[1] in ("wall", "collision") for e in truth["events"])
         p = truth["params"]
-        return {"L1": not np.any(u) and p["mu0"] == 0. and p["gamma0"] == 0. and not contacts,
+        return {"L1": not np.any(u) and p["mu"] == 0. and p["gamma"] == 0. and not contacts,
                 "L2": bool(np.any(u)) and not contacts, "L13": p["mode"] == "gravity" and not contacts,
-                "friction": p["mu0"] > 0. and not contacts, "impulse": not contacts,
-                "superposition": p["mu0"] == 0. and not contacts}
+                "friction": p["mu"] > 0. and not contacts, "impulse": not contacts,
+                "superposition": p["mu"] == 0. and not contacts}
 
 
 MODELS = {m.name: m for m in (OscillatorNet(), ForcedBodies())}

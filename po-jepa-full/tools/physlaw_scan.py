@@ -48,8 +48,7 @@ I1A_LINE = .6
 I1B_MEDIAN = 2.2*F_PX
 I4_MEDIAN = 3*F_PX
 BAD_SHARE = .2
-COORD_COEF = {"log_m0": "m0", "log_m1": "m1", "log_k0": "k0", "gamma0": "gamma0", "gamma1": "gamma1", "mu0": "mu0",
-              "mu1": "mu1"}
+COORD_COEF = {"log_m0": "m0", "log_m1": "m1", "log_k": "k", "gamma": "gamma", "mu": "mu"}
 GATES = ("I0", "I1a", "I1b", "I2", "I3", "I4", "I6", "I7")
 
 
@@ -161,7 +160,7 @@ def analytic_checks(system):
         # dumbbell, no spin, displacements along the axis, undamped, no action: 1-D harmonic oscillator of the reduced mass
         errs = []
         for tid in range(40):
-            s = m.setup(tid, params={"gamma0": 0., "gamma1": 0.}, shape=None)
+            s = m.setup(tid, params={"gamma": 0.}, shape=None)
             if s.geometry["topology"] != "dumbbell":
                 continue
             geo = dict(s.geometry)
@@ -172,7 +171,7 @@ def analytic_checks(system):
             u = np.zeros((32, 2))
             st = m.trajectory(s, u)
             x = m.readout_target(st, s)
-            m0, m1, k = s.params["m0"], s.params["m1"], s.params["k0"]
+            m0, m1, k = s.params["m0"], s.params["m1"], s.params["k"]
             mu = m0*m1/(m0+m1); w = math.sqrt(k/mu)
             ext0 = float((d1-d0)@e)                      # extension of the 0–1 spring at t = -1
             tt = np.arange(-1, 33)+1.
@@ -190,14 +189,14 @@ def analytic_checks(system):
             s = m.setup(tid)
             if s.geometry["n"] != 1:
                 continue
-            p = {**s.params, "mu0": 0., "mode": "push0", "gamma0": max(s.params["gamma0"], .05)}
+            p = {**s.params, "mu": 0., "mode": "push0", "gamma": max(s.params["gamma"], .05)}
             s = core.Setup(s.system, tid, p, s.meta, s.geometry, s.appearance)
             u = actions(system, tid)
             rec = {}
             st = m.trajectory(s, u, record=rec)
             if rec.get("events"):
                 continue
-            g = p["gamma0"]; x = s.geometry["x0"][0].copy(); v = s.geometry["v0"][0].copy()
+            g = p["gamma"]; x = s.geometry["x0"][0].copy(); v = s.geometry["v0"][0].copy()
             ref = [x.copy()]
             for t in range(-1, 32):
                 a = m.F0*(u[t] if t >= 0 else np.zeros(2))/p["m0"]
@@ -212,7 +211,7 @@ def analytic_checks(system):
             s = m.setup(tid)
             if s.geometry["n"] != 1:
                 continue
-            p = {**s.params, "gamma0": 0., "mu0": .2, "ratio0": 1.2}
+            p = {**s.params, "gamma": 0., "mu": .2, "ratio": 1.2}
             geo = {**s.geometry, "v0": np.array([[1.7, -.9]])}
             s = core.Setup(s.system, tid, p, s.meta, geo, s.appearance)
             rec = {}
@@ -233,9 +232,9 @@ def conservation_check(system, workers, n=24):
     """Conservative subset (undamped, frictionless, no action): energy drift / E_scale; momentum and angular momentum drift on
     wall- and contact-free trajectories (M1: momentum and angular momentum; M2: energy only, walls reflect)."""
     m = core.model(system)
-    override = {f"gamma{i}": 0. for i in range(m.NMAX)}
+    override = {"gamma": 0.}
     if system == "forced_bodies":
-        override.update({f"mu{i}": 0. for i in range(m.NMAX)})
+        override.update({"mu": 0.})
     drifts, mom, ang = [], [], []
     for tid in range(n):
         s = m.setup(tid, params=override)
@@ -278,9 +277,8 @@ def distribution_checks(system, n=100_000):
 def corner_params(system):
     m = core.model(system)
     if system == "oscillator_net":
-        return {**{f"m{i}": .5 for i in range(5)}, **{f"k{e}": 4*mechanics.K_A for e in range(5)},
-                **{f"gamma{i}": 0. for i in range(5)}}
-    return {**{f"m{i}": .5 for i in range(4)}, **{f"gamma{i}": 0. for i in range(4)}, **{f"mu{i}": 0. for i in range(4)},
+        return {**{f"m{i}": .5 for i in range(5)}, "k": m.COEFS["k"].hi, "gamma": 0.}
+    return {**{f"m{i}": .5 for i in range(4)}, "gamma": 0., "mu": 0.,
             "mode": "push0"}
 
 
@@ -309,7 +307,7 @@ def periods(system, sims):
             n = m.n_of(s); rest = s.geometry["rest"]
             Kmat = np.zeros((2*n, 2*n))
             for e, (i, j) in enumerate(s.geometry["edges"]):
-                d = rest[j]-rest[i]; ee = d/np.hypot(*d); blk = s.params[f"k{e}"]*np.outer(ee, ee)
+                d = rest[j]-rest[i]; ee = d/np.hypot(*d); blk = s.params["k"]*np.outer(ee, ee)
                 for a, b, sg in ((i, i, 1), (j, j, 1), (i, j, -1), (j, i, -1)):
                     Kmat[2*a:2*a+2, 2*b:2*b+2] += sg*blk
             Minv = np.repeat(1./m.masses(s), 2)
@@ -318,8 +316,8 @@ def periods(system, sims):
             P += list(2*np.pi/np.sqrt(w2))
         return {"normal_mode_period_p01": float(np.percentile(P, 1)), "normal_mode_period_p99": float(np.percentile(P, 99)),
                 "min": float(min(P)), "max": float(max(P)), "line": [4, 32]}
-    tau = [1./r["params"]["gamma0"] for r in sims if r["params"]["gamma0"] > 0]
-    stop = [np.hypot(*r["states"][0][2:4])/r["params"]["mu0"] for r in sims if r["params"]["mu0"] > 0]
+    tau = [1./r["params"]["gamma"] for r in sims if r["params"]["gamma"] > 0]
+    stop = [np.hypot(*r["states"][0][2:4])/r["params"]["mu"] for r in sims if r["params"]["mu"] > 0]
     return {"drag_time_p05": float(np.percentile(tau, 5)), "drag_time_p95": float(np.percentile(tau, 95)),
             "coast_stop_time_median": float(np.median(stop)), "note": "first-order relaxations; I4 judged at T = 8"}
 
@@ -363,6 +361,8 @@ def i1b(system, sims, per=16):
                     sa = m.setup(r["tid"], params={coef: va}); sb = m.setup(r["tid"], params={coef: vb})
                     st = m.trajectory(sa, r["u"])
                     for t0 in STARTS:
+                        if coord.startswith("log_m") and not np.any(r["u"][t0-K:t0]):
+                            continue              # mass: contexts with a non-zero action only (as in I1a)
                         f0 = frame(m, t0-K)
                         a = m.readout_target(st[f0:f0+K+1], sa)
                         b = rollout(system, sb, st[f0], r["u"], t0-K, K)
@@ -522,8 +522,10 @@ def fisher(system, sims, n=20, h=1e-4):
 def i1a(system, train, ood):
     m = core.model(system)
     subsets = {}
-    if system == "oscillator_net":
-        subsets["log_m0"] = lambda ctx: ctx          # mass claims only on contexts with a non-zero action (system card)
+    for c in m.COORDS:
+        if c.startswith("log_m"):
+            subsets[c] = lambda ctx: ctx             # mass claims only on contexts with a non-zero action (system card M1;
+                                                     # M2 likewise: with u = 0 nothing in the window depends on m)
     out = {}
     for level in ("full", "obs"):
         res, joint = i1a_level(m, train, ood if level == "obs" else None, level, subsets)
@@ -577,7 +579,7 @@ def i2(system, sims):
         rate[c] = row
     any_event = float(np.mean([bool(ks) for _, ks in has]))
     contact_spread = max((row[k]["max_minus_min_pp"] for row in rate.values() for k in row), default=0.)
-    event_params = {"forced_bodies": {"ratio0": "mu_s / mu_k: visible only at stick / slip transitions (censored otherwise); "
+    event_params = {"forced_bodies": {"ratio": "mu_s / mu_k: visible only at stick / slip transitions (censored otherwise); "
                                                 "not in the coordinate table, no claim"},
                     "oscillator_net": {}}[system]
     return {"event_parameters": event_params, "context_event_share": any_event, "event_kinds": kinds,

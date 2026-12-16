@@ -293,12 +293,12 @@ def test_energy_budget_closes(name):
 
 def test_m1_dumbbell_is_a_harmonic_oscillator():
     m = core.model("oscillator_net")
-    s = next(m.setup(t, params={"gamma0": 0., "gamma1": 0.}) for t in range(20) if m.setup(t).geometry["topology"] == "dumbbell")
+    s = next(m.setup(t, params={"gamma": 0.}) for t in range(20) if m.setup(t).geometry["topology"] == "dumbbell")
     geo = dict(s.geometry); rest = geo["rest"]; e = (rest[1]-rest[0])/np.hypot(*(rest[1]-rest[0]))
     geo["x0"] = rest+np.stack((5*e, -2*e)); geo["v0"] = np.zeros((2, 2))
     s = core.Setup(s.system, s.trajectory_id, s.params, s.meta, geo, s.appearance)
     x = m.readout_target(m.trajectory(s, np.zeros((32, 2))), s)
-    m0, m1, k = s.params["m0"], s.params["m1"], s.params["k0"]
+    m0, m1, k = s.params["m0"], s.params["m1"], s.params["k"]
     w = math.sqrt(k*(m0+m1)/(m0*m1))
     L = np.hypot(*(x[:, 1]-x[:, 0]).T)
     assert np.abs(L-(geo["lengths"][0]-7*np.cos(w*np.arange(34)))).max() < 1e-5
@@ -306,7 +306,7 @@ def test_m1_dumbbell_is_a_harmonic_oscillator():
 
 def test_m1_free_motion_conserves_momentum_and_angular_momentum():
     m = core.model("oscillator_net")
-    s = m.setup(4, params={f"gamma{i}": 0. for i in range(5)})
+    s = m.setup(4, params={"gamma": 0.})
     rec = {}
     st = m.trajectory(s, np.zeros((32, 2)), record=rec)
     assert not rec["events"]
@@ -328,7 +328,7 @@ def test_m1_response_to_force_scales_with_inverse_mass():
 def test_m2_friction_stop_time_and_static_friction():
     m = core.model("forced_bodies")
     s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 1)
-    p = {**s.params, "gamma0": 0., "mu0": .25, "ratio0": 1.4, "mode": "push0"}
+    p = {**s.params, "gamma": 0., "mu": .25, "ratio": 1.4, "mode": "push0"}
     geo = {**s.geometry, "v0": np.array([[1.2, .5]])}
     s = core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
     rec = {}
@@ -338,7 +338,7 @@ def test_m2_friction_stop_time_and_static_friction():
     st = m.trajectory(s, u, record=rec)
     speed = np.hypot(1.2, .5)
     stick = [e for e in rec["events"] if e[1] == "stick"]
-    assert stick and abs(stick[0][0]-(speed/.25-1.)) < 1e-9
+    assert stick and abs(stick[0][0]-(speed/.25-1.)) < 1e-8      # h_min refinement: ~2e-9 tick
     x = m.readout_target(st, s)[:, 0]
     assert np.array_equal(x[12], x[-1])                     # static friction holds against the small push
     u2 = np.zeros((32, 2)); u2[10:] = [.5, 0.]
@@ -353,7 +353,7 @@ def test_m2_friction_stop_time_and_static_friction():
 def test_m2_collision_conserves_momentum_and_energy():
     m = core.model("forced_bodies")
     s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 2)
-    p = {**s.params, "gamma0": 0., "gamma1": 0., "mu0": 0., "mu1": 0., "m0": .7, "m1": 1.6}
+    p = {**s.params, "gamma": 0., "mu": 0., "m0": .7, "m1": 1.6}
     geo = {**s.geometry, "x0": np.array([[100., 128.], [160., 131.]]), "v0": np.array([[3., 0.], [-1., 0.]])}
     s = core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
     rec = {}
@@ -386,7 +386,7 @@ def test_violation_only_after_t_v(name, op):
     m = core.model(name)
     s = m.setup(6)
     if name == "forced_bodies":
-        s = core.Setup(s.system, 6, {**s.params, "mu0": .2, "gamma0": 0.}, s.meta, s.geometry, s.appearance)
+        s = core.Setup(s.system, 6, {**s.params, "mu": .2, "gamma": 0.}, s.meta, s.geometry, s.appearance)
     u = acts(name, 6)
     clean = m.trajectory(s, u)
     dose = .02 if (name, op) == ("oscillator_net", "V1") else 1.      # gamma -> -1 would blow the net up within the horizon
@@ -509,3 +509,19 @@ def test_earliest_window_check_uses_the_prehistory_frame():
         pos.append(m.readout_target(m.trajectory(s, acts("forced_bodies", tid)), s)[:, 0])
     r = time_index.earliest_window_velocity_check(np.array(pos))
     assert r["n_first"] == 30 and r["n_later"] == 240 and 0. <= r["ks_distance"] <= 1.
+
+
+def test_friction_stops_converge_and_only_when_friction_wins():
+    """2-D friction (error list 2026-12-16 DSET1): a body stops only if |a_ext| < mu_k (else its velocity swings past 0);
+    stop times agree between 64 and 256 substeps to 1e-5 tick and the energy budget closes."""
+    m = core.model("forced_bodies")
+    for tid in range(6):
+        s = m.setup(tid); u = acts("forced_bodies", tid)
+        ev = {}
+        for sub in (64, 256):
+            rec = {}
+            m.trajectory(s, u, substeps=sub, record=rec)
+            ev[sub] = [e for e in rec["events"] if e[1] in ("stick", "reverse")]
+            assert not any(e[1] == "reverse" for e in ev[sub])
+        assert [e[2] for e in ev[64]] == [e[2] for e in ev[256]]
+        assert all(abs(a[0]-b[0]) < 1e-5 for a, b in zip(ev[64], ev[256]))
