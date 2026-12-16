@@ -431,9 +431,10 @@ def test_v6_refuses_the_switch(monkeypatch):
 def test_conditions_and_calibration_write(tree, monkeypatch):
     monkeypatch.setenv(checks.SCALE_ENV, "1m")
     monkeypatch.setenv(checks.SPACE_STRUCTURE_ENV, "inv")
-    for condition in ("po_jepa_full", "po_jepa_no_consistency", None):                      # None = 标定类命令：要重新标定，放行
+    # None = 标定类命令：要重新标定，放行；TIERB（2026-12-16）：档位根另收 TF、identity（同根的对照和参照）
+    for condition in ("po_jepa_full", "po_jepa_no_consistency", None, "matched_transformer", "identity"):
         checks.require_variant_allowed(condition)
-    for condition in ("matched_transformer", "painter_only", "identity", "po_jepa_rollout_sup", "po_jepa_space_only"):
+    for condition in ("painter_only", "po_jepa_rollout_sup", "po_jepa_space_only"):
         with pytest.raises(ValueError, match="空间一致性结构开关"):
             checks.require_variant_allowed(condition)
     path = workflow.write_v7_calibration(dict(sigma_z=.7, time_weight=None, space_weight=None), "test")
@@ -455,12 +456,18 @@ def test_run_py_passes_the_flag(monkeypatch, tmp_path):
     assert code == 0 and (seen[-1]["PO_JEPA_STRUCTURE"], seen[-1]["PO_JEPA_SPACE_STRUCTURE"]) == ("lf", "inv-nyq")
 
 
+def test_run_py_takes_the_tier_root_baselines(monkeypatch, tmp_path):
+    """TIERB（2026-12-16）：档位根下 TF、identity 能跑，补跑标定、check-addon 能用（以前这四条在下面的拒绝表里）。"""
+    for extra in (("run", "--condition", "matched_transformer", "--seed", "1703", "--space-structure", "inv"),
+                  ("run", "--condition", "identity", "--seed", "1703", "--space-structure", "nyq"),
+                  ("calibrate-addon", "--base-calibration", "local", "--space-structure", "inv"),
+                  ("check-addon", "--base-calibration", "local", "--space-structure", "inv")):
+        code, seen = _run_py(monkeypatch, tmp_path, *extra, *MAIN, "--scale", "1m")
+        assert code == 0 and seen[-1]["PO_JEPA_SPACE_STRUCTURE"] == extra[-1]
+
+
 @pytest.mark.parametrize("extra", [
-    ("run", "--condition", "matched_transformer", "--space-structure", "inv"),
-    ("run", "--condition", "identity", "--space-structure", "nyq"),
     ("run", "--condition", "painter_only", "--space-structure", "inv"),
-    ("calibrate-addon", "--space-structure", "inv"),
-    ("check-addon", "--space-structure", "inv"),
     ("equal-step", "--space-structure", "inv-nyq"),
     ("run", "--condition", "po_jepa_no_consistency", "--multires-jepa", "1", "--space-structure", "nyq"),
 ])

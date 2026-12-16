@@ -878,6 +878,41 @@ def test_zero_length_spring_at_an_rk4_stage_is_not_accepted():
     assert abs(x[1, 0]-x[0, 0]-d) < 1e-9 and abs(x[0, 0]+x[1, 0]-200.-d0) < 1e-12 and abs(v[1, 0]-v[0, 0]-dv) < 1e-8
 
 
+@pytest.mark.parametrize("shift", [-1e-4, -1e-9, -1e-12, 0., 1e-9])
+def test_spring_shorter_than_its_motion_per_step_is_refined(shift):
+    """Codex fix5 review (independent check): next to the zero-length-stage state the raw RK4 step is finite but the
+    discs pass through each other (relative velocity -0.0625 instead of +0.0446). The step must be refined."""
+    m = core.model("oscillator_net")
+    b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
+    k = mechanics.K_A/2
+    s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 1., "m1": 1., "k": k, "gamma": 0.}, b.meta,
+                   {**b.geometry, "lengths": np.array([50.])}, b.appearance)
+    d0, v0, h = 1/2048+shift, 1/32, 1/64
+    y = m.pack(np.array([[100., 100.], [100.+d0, 100.]]), np.array([[v0, 0.], [-v0, 0.]]), 0., 0.)
+    out = m.substep(y, np.zeros(2), h, s, False, 0., [])
+    w = math.sqrt(2*k)
+    d = 50.+(d0-50.)*math.cos(w*h)-2*v0/w*math.sin(w*h)
+    dv = -(d0-50.)*w*math.sin(w*h)-2*v0*math.cos(w*h)
+    x, v, _, _ = m.unpack(out, 2)
+    assert d > 0. and abs(x[1, 0]-x[0, 0]-d) < 1e-9 and abs(v[1, 0]-v[0, 0]-dv) < 1e-7
+    assert abs(m.energy(out[None], s)[0]-m.energy(y[None], s)[0]) < 1e-9
+
+
+def test_step_resolved_threshold_and_error_at_the_finest_step():
+    m = core.model("oscillator_net")
+    b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
+    s = core.Setup(b.system, b.trajectory_id, {**b.params, "gamma": 0.}, b.meta, b.geometry, b.appearance)
+    x = np.array([[100., 100.], [104., 100.]]); A = np.zeros(2); h = 1/64
+    assert m.step_resolved(x, np.array([[0., 0.], [0., 63.9]]), A, h, s)           # 63.9 h < 0.25 * 4
+    assert not m.step_resolved(x, np.array([[0., 0.], [0., 64.1]]), A, h, s)
+    assert not m.step_resolved(x, np.zeros((2, 2)), np.full(2, 8200.), h, s)        # (A_i + A_j) h² / 2 > 1
+    assert core.model("forced_bodies").step_resolved(x, np.zeros((2, 2)), A, h, None)
+    y = m.pack(x, np.array([[0., 0.], [0., 64.1]]), 0., 0.)
+    with pytest.raises(RuntimeError, match="turns too fast"):
+        m.substep(y, np.zeros(2), h, s, False, 0., [], edepth=mechanics.EVENT_REFINE_DEPTH)
+    m.substep(y, np.zeros(2), h, s, False, 0., [])                                  # refined from the top: fine
+
+
 @pytest.mark.parametrize("speed,substeps,delta,frac", [(128., 64, 2e-9, .5), (4., 1, 8e-9, .5), (128., 64, 2e-10, .3)])
 def test_force_free_graze_between_clear_end_points(speed, substeps, delta, frac):
     """Codex fix4 P2: no force at all (A = 0), two discs pass each other and overlap by delta at the fraction frac of one

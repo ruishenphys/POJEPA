@@ -8,7 +8,7 @@
 - I4: pass
 - I6: FAIL
 - I7: pass
-- identifiable coordinates (I1a-obs and I1b both pass): log_r1; distinct terms ['inertia'] -> spec §3.1 needs >= 2: NOT met
+- identifiable coordinates (I1a-obs by collision_fit and I1b both pass): log_r1; distinct terms ['inertia'] -> spec §3.1 needs >= 2: NOT met
 - I6 per coordinate: log_r1 pass (n=400), log_r2 pending (n=95), e pass (n=400), mu_t pending (n=99)
 
 | coordinate | I1a-full R² | I1a-obs R² (95 % CI) | status | combo R² | extrap R² | I1b ends median / <f share | adjacent fifth |

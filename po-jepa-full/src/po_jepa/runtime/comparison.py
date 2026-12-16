@@ -82,9 +82,11 @@ def consumer_sources():
     """当前消费者的.py摘要，与冻结编码生成来源及独立YAML摘要分开。"""
     sources = data.consumer_sources()
     names = ["src/po_jepa/runtime/learning.py", "src/po_jepa/baselines.py", "src/po_jepa/runtime/comparison.py",
-             "src/po_jepa/runtime/monitors.py"]   # MON：训练监测
+             "src/po_jepa/runtime/monitors.py",   # MON：训练监测
+             "src/po_jepa/runtime/resume.py"]     # SRCLIST（2026-12-16）：续训时接着哪一步、读哪份检查点由它定
     if check.is_v7():   # v7：AC 基线、独立任务入口也进预登记，同一 (数据集, 种子) 的各任务必须用同一份代码
-        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
+        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/droid/poses.py",   # SRCLIST：AC 基线的状态积分用 poses.compute_new_pose
+                  "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
                   "src/po_jepa/wm_baselines.py", "src/po_jepa/third_party/jepa_wms.py",   # 2026-11-25：DINO-WM、JEPA-WM
                   "src/po_jepa/runtime/v7jobs.py", "src/po_jepa/runtime/plots.py", "src/po_jepa/systems.py",
                   "src/po_jepa/datasets.py"]
@@ -179,6 +181,58 @@ def choose_architecture() -> dict:
         po_modules=po_counts["modules"], transformer_modules=winner["counts"]["modules"],
         selected=winner["spec"], candidates=rows, selection=load_comparison_config()["selection"])
 
+SCALE_BASELINES_CONFIG = "configs/train/scale_baselines.yaml"
+
+
+def _scale_baselines_tier(tier: str) -> dict:
+    """TIERB：configs/train/scale_baselines.yaml 里本档 jepa_wm_small 的配法（只在档位下读）。"""
+    config = yaml.safe_load((ROOT/SCALE_BASELINES_CONFIG).read_text(encoding="utf-8"))
+    if (type(config) is not dict or config.get("schema_version") != 1 or set(config) != {"schema_version", "jepa_wm_small"}
+            or set(config["jepa_wm_small"]) != set(check.SCALES[1:])):
+        raise ValueError(f"{SCALE_BASELINES_CONFIG} must give jepa_wm_small for exactly the tiers {', '.join(check.SCALES[1:])}")
+    entry = config["jepa_wm_small"][tier]
+    candidates = entry.get("mlp_hidden_candidates") if type(entry) is dict else None
+    if (set(entry) != {"mlp_hidden_candidates"} or type(candidates) is not list or len(candidates) != 3
+            or any(type(c) is not int or c <= 0 for c in candidates) or len(set(candidates)) != 3):
+        raise ValueError(f"{SCALE_BASELINES_CONFIG} tier {tier}: mlp_hidden_candidates must be three distinct positive integers")
+    return entry
+
+
+def choose_jepa_wm() -> dict | None:
+    """TIERB（Stage 1 的 A6）：规模档位下 jepa_wm_small 的规格。宽、头、层取同档 TF（scale.yaml 的 transformer 块），前馈隐层宽在
+    scale_baselines.yaml 的三个候选里按“和本档 PO 参数差最小（同差取规格字典序小的）”选，差必须 ≤ 1%（和 choose_architecture
+    同一条规则、同一个分母：本变体完整 PO 预测器的可训练参数）。不读任何数据或效果指标。基础规模返回 None（用 ac_baseline.JEPA_WM_SMALL）。"""
+    tier = check.scale_tier()
+    if tier is None:
+        return None
+    from po_jepa import ac_baseline
+    shape = tier["transformer"]
+    po_total = parameter_counts(check.build_full_model(check.load_protocol(), torch.device("cpu")))["total"]
+    rows = []
+    for hidden in _scale_baselines_tier(tier["name"])["mlp_hidden_candidates"]:
+        spec = ac_baseline.adaln_spec(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
+        with torch.random.fork_rng(devices=[]):   # 只为计数构造，不碰全局随机状态
+            count = ac_baseline.parameter_count(ac_baseline.ACPredictor(spec))
+        rows.append(dict(mlp_hidden=hidden, spec=ac_baseline.spec_snapshot(spec), parameters=count,
+                         **parameter_match(po_total, count)))
+    winner = min(rows, key=lambda r: (r["absolute_difference"], r["mlp_hidden"]))
+    if not winner["matched"]:
+        raise ValueError(f"jepa_wm_small 在 {tier['name']} 档配不上 PO（{po_total}）：三个候选里最近的差 {winner['relative_difference']:.2%}，"
+                         "超过 1%；不放宽，改 configs/train/scale_baselines.yaml 的候选")
+    return dict(**parameter_match(po_total, winner["parameters"]), tier=tier["name"], mlp_hidden=winner["mlp_hidden"],
+                selected=winner["spec"], candidates=rows, selection="minimum_absolute_parameter_difference_then_smaller_hidden",
+                scale_baselines_config_sha256=data.cache.file_sha(ROOT/SCALE_BASELINES_CONFIG))
+
+
+def ac_spec(condition: str):
+    """TIERB：当前变体下 AC 类条件的规格。规模档位下 jepa_wm_small 是 choose_jepa_wm 选出的按档放大版，其余（以及基础规模）都是
+    ac_baseline.spec_for（以前的写法）。建模型（ac_training.build）、预登记、跨版本读检查点（addon.v7load）都经这里，保证同一个规格。"""
+    from po_jepa import ac_baseline
+    if condition == "jepa_wm_small" and check.is_v7() and check.scale_tier() is not None:
+        return ac_baseline.ACSpec(**choose_jepa_wm()["selected"])
+    return ac_baseline.spec_for(condition)
+
+
 @functools.lru_cache(maxsize=1)
 def _ac_parameter_counts():
     """AC 参数量：CPU 上构造一次再计数（官方代码的 drop-path 初始化不支持 meta 设备）；不扰动全局随机状态。"""
@@ -195,9 +249,14 @@ def preregister():
     if check.is_v7():
         from po_jepa import ac_baseline, datasets
         counts = _ac_parameter_counts()
+        jepa_wm = choose_jepa_wm()   # TIERB：档位下 jepa_wm_small 按档放大（基础规模 None，预登记逐键不变）
+        specs = {c: None for c in AC_CONDITIONS}
+        if jepa_wm is not None:
+            counts = dict(counts, jepa_wm_small=jepa_wm["transformer_parameters"])
+            specs["jepa_wm_small"] = ac_baseline.ACSpec(**jepa_wm["selected"])
         extra = dict(protocol="v7", dataset=datasets.active().tag, updates=check.v7_updates(),
                      early_stopping=early_stopping_config(), checkpoint_retention=checkpoint_retention_config(),
-                     ac_parameters=counts, ac_baselines={c: ac_baseline.describe(c) for c in AC_CONDITIONS},
+                     ac_parameters=counts, ac_baselines={c: ac_baseline.describe(c, specs[c]) for c in AC_CONDITIONS},
                      ac_small_parameter_match=parameter_match(matching["po_parameters"], counts["vjepa2_ac_small"]),
                      wm_parameter_match={c: parameter_match(matching["po_parameters"], counts[c]) for c in ac_baseline.WM_CONDITIONS})
         if check.v7_variant() != check.V7_VARIANT_DEFAULT:   # S28b：非默认变体写进预登记（默认变体的预登记逐键不变）
@@ -207,6 +266,7 @@ def preregister():
             extra["consistency_weights_source"] = source
         if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
             extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
+            extra["jepa_wm_scale"] = jepa_wm   # TIERB：按档放大的 JEPA-WM 的选法、候选和配置文件摘要（base 时没有这个键）
     return dict(**extra, schema="F05_code_preregistration_v1", conditions=list(CONDITIONS), identity_trained=False,
         model_seed=check.model_seed(),
         parameter_match=matching, query_sequence_sha256=sequence_sha(sequence),

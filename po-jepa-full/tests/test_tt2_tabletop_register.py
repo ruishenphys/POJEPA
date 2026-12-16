@@ -108,7 +108,8 @@ def test_family_only_on_tabletop(system, text):
 
 def test_coverage_lists_tabletop_only_for_tubelet():
     cov = variants.coverage()
-    assert [k for k, v in cov.items() if "tabletop" in v] == ["tubelet"]
+    # ENC21：编码器调节项 encoder 和 tubelet 一样只改编码，tabletop 也接（所有场景都接）
+    assert [k for k, v in cov.items() if "tabletop" in v] == ["tubelet", "encoder"]
     assert cov["tubelet"] == variants.PAIR_SYSTEMS
 
 
@@ -307,10 +308,28 @@ def test_job_lines_cover_main_and_held_out_families():
     assert len(sections) == 3
 
 
-@pytest.mark.parametrize("encoder", ["vjepa21", "dinov2", "clip"])
+@pytest.mark.parametrize("encoder", ["dinov2", "clip"])
 def test_unwired_encoders_are_refused(encoder):
     with pytest.raises(SystemExit):
         jobs.lines(encoder)
+
+
+def test_vjepa21_jobs_carry_the_encoder_knob():
+    """ENC21：vjepa21 的每个数据集都多一项 encoder=vjepa21（规范写法），特征在 <features>/vjepa21/ 下，默认权重是 2.1 的文件。"""
+    table = jobs.datasets_table(encoder="vjepa21")
+    assert [k for k, _, _ in table] == ["encoder=vjepa21,tubelet=pair"]+[
+        f"encoder=vjepa21,family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
+    assert all(spec.knobs.encoder == "vjepa21" and spec.knobs.tubelet == "pair" for _, _, spec in table)
+    lines = jobs.lines("vjepa21", "../f", 2)
+    enc = [x for x in lines if " encode " in x]
+    assert len(enc) == 10 and all("--checkpoint ../checkpoints/vjepa2_1_vitg_384.pt" in x and "--output ../f/vjepa21/tabletop~encoder=vjepa21," in x
+                                  for x in enc)
+    for x in [y for y in lines if "encode_v7.py" in y]:
+        knobs = x.split("--variant ")[1].split()[0]
+        assert "encoder=vjepa21" in knobs and variants.format("tabletop", variants.parse("tabletop", knobs)) == knobs
+    # V-JEPA 2 的任务行和以前逐字相同（不带 encoder，默认权重文件不变）
+    assert all("encoder=" not in x for x in jobs.lines("vjepa2", "../f", 2))
+    assert all("--checkpoint ../checkpoints/vjepa2-vitg-fpc64-256.pth" in x for x in jobs.lines("vjepa2", "../f", 2) if " encode " in x)
 
 
 def test_job_script_runs():

@@ -1626,7 +1626,9 @@
   "terms": [
    "inertia"
   ],
-  "pass": false
+  "pass": false,
+  "readout": "collision_fit",
+  "scanned": true
  },
  "by_scene": {
   "unequal_collisions/spin_friction": {

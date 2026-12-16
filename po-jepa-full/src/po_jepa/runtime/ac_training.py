@@ -72,13 +72,19 @@ def _official_state(path: Path) -> tuple[dict, str]:
 
 def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
     """模型初始化 RNG 局部隔离（种子同 PO-JEPA）；官方规模从 PO_JEPA_AC_CHECKPOINT 指向的官方权重载入。"""
-    from . import checks
-    spec = ac_baseline.spec_for(condition)
+    from . import checks, comparison
+    spec = comparison.ac_spec(condition)   # TIERB：档位下 jepa_wm_small 按档放大（comparison.choose_jepa_wm），其余同 spec_for
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(checks.model_seed())
         model = ac_baseline.ACPredictor(spec)
-    info = ac_baseline.describe(condition)
+    info = ac_baseline.describe(condition, spec)
     if condition == "vjepa2_ac":
+        from po_jepa import datasets, encoders
+        if datasets.active().knobs.encoder != encoders.DEFAULT:
+            # ENC21：官方 V-JEPA 2-AC 的预测器是在 V-JEPA 2 特征上预训练的，喂 2.1 特征没有意义（评估报告 §3 第 2 条）；
+            # 参数匹配的小号 AC（vjepa2_ac_small 等，从头训）照常
+            raise ValueError(f"vjepa2_ac（官方预训练 AC）只用于 V-JEPA 2 特征；{datasets.active().tag} 是 "
+                             f"encoder={datasets.active().knobs.encoder}")
         path = os.environ.get(CHECKPOINT_ENV)
         if not path or not Path(path).is_file():
             raise ValueError("vjepa2_ac 需要官方权重：run.py 加 --ac-checkpoint <vjepa2-ac-vitg.pt>（下载地址 "

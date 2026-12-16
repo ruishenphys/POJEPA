@@ -404,6 +404,8 @@ class LawModel:
     WRONG_LAWS: dict = {}
     OBSERVABLE: tuple = ()      # quantities visible in the frames (I1a-obs input), spec §3.2
     HIDDEN_DOF: tuple = ()      # state degrees of freedom the frames do not show (I3), spec §3.2
+    I1A_READOUT: str | None = None      # None: I1a-obs from the 8-tick context probes; else a simulator-fit window of the
+                                        # scanner (physlaw.fit_readout; "ctx32" = the 32-tick context)
 
     def setup(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
               palette: str = "main", params: dict | None = None) -> Setup:
