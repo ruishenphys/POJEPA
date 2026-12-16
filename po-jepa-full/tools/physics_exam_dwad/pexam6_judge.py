@@ -54,6 +54,7 @@ def main(argv=None):
     p.add_argument("--root", type=Path, required=True); p.add_argument("--output", type=Path, required=True)
     p.add_argument("--frame-judgement", type=Path)
     p.add_argument("--version", choices=("min", "full"), required=True)
+    p.add_argument("--full-run", action="store_true", help="the full version was also run (then a min judgement is only a supplement)")
     a = p.parse_args(argv)
     tables = {f.name: load_table(f, a.version) for f in sorted(a.root.iterdir()) if f.is_dir()}
     if "ID" not in tables:
@@ -66,7 +67,20 @@ def main(argv=None):
         mine = {s: len(v) for s, v in tables["ID"].ids.items()}
         if {s: n for s, n in fj.items() if n} != {s: n for s, n in mine.items() if n}:
             sys.exit(f"ID table scenes/trajectories {mine} != whole-frame judgement {fj}: the two halves would not share the draws")
-    out = dict(version=a.version, tables=R.judge(tables))
+    res = R.judge(tables)
+    if a.version == "min":
+        # prereg v1.0 note: in the minimum version A6 (and A7) comparisons are not issued; writing rule (i) reads "n/2" and is not
+        # extrapolated to non-smooth dynamics
+        for t in res.values():
+            t["A1-A6"] = dict(reason="最小版不出 A6 的比较（预登记 v1.0 补注）")
+            t["paper_level"]["A1-A6"] = dict(better_dynamics=False, reason=t["A1-A6"]["reason"])
+            for rows in (t["A1-A3"],):
+                for r in (rows.values() if "reason" not in rows else ()):
+                    if "same_direction_scenes" in r:
+                        r["scope_note"] = "仅双井、单摆两个场景，不外推到非光滑动力学"
+    role = ("主结论（三场景）" if a.version == "full" else
+            "范围受限补充（仅双井、单摆）" if a.full_run else "正式结论（最小版，仅双井、单摆）")
+    out = dict(version=a.version, role=role, tables=res)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "exam_relative_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print("saved", a.output / "exam_relative_judgement.json")
