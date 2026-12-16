@@ -23,13 +23,14 @@
 # 2026-12-16 later (Jerry 02:23): classical9 is now 9 datasets x 2000 with per-trajectory parameters (PRAND, prand=train). Each trajectory
 # has its own parameters, so these nine use 32 training trajectories each (sampling estimate over the draws): classical9_prand_lyapunov.json
 # (central differences; wave by block power iteration) and contact_finite_prand_lyapunov.json (push, bouncing balls; delta = 0.01).
-# Largest: bouncing_balls 0.7119 -> the mixture's L = 0.86.
+# Largest then: bouncing_balls 0.7119 -> the mixture's L = 0.86 (superseded below).
 # 2026-12-16 (Codex CTX3 P2-1): block power iteration gave wave~prand only a lower bound (0.017). Replaced by the exact sigma_max:
 # with the source position p fixed the wave step is linear in the field, so J_T restricted to the field is a per-Fourier-mode 2x2
 # propagator (from Wave.propagate) with an exact transpose; scipy svds on that operator (wave_prand_exact_lyapunov.json, 32 trajectories).
-# Perturbed coordinates = the field only (std_field_only, 0.4224): p is a slow forcing parameter, not part of the observed field state.
-# With p perturbed as well the rate is 1.0546 (std in the same file). Listed under exact_sigma_max; the power-iteration wave row in
-# classical9_prand_lyapunov.json is superseded and no longer read. The mixture's L stays 0.86 (bouncing_balls).
+# Perturbed coordinates = the full state, field and source position p (std, 1.0546): p moves with the action and is drawn in the
+# frames as a ring, so it is part of the observed state (Codex CTX4 P2-1). Field only, p trajectory held fixed: 0.4224 (std_field_only,
+# same file; a conditional rate, kept as a side result). Listed under exact_sigma_max; the power-iteration wave row in
+# classical9_prand_lyapunov.json is superseded and no longer read. The mixture's L becomes 1.27 (wave; was 0.86 from bouncing_balls).
 # The fixed-parameter wave strings and gray_scott above are still power-iteration lower bounds (not in classical9).
 schema_version: 1
 window_ticks: 8
@@ -53,7 +54,7 @@ power_iterations:
 exact_sigma_max:
   source: wave_prand_exact_lyapunov.json
   scenes:
-    "wave~prand=train,tubelet=pair": std_field_only
+    "wave~prand=train,tubelet=pair": std
 finite_perturbation:
   delta: 0.01
   directions: 8
@@ -127,6 +128,6 @@ rates:
   "push~policy=goal,prand=train": 0.6636
   "pendulum~prand=train,tubelet=pair": 0.5325
   "bouncing_balls~prand=train,tubelet=pair": 0.7119
-  "wave~prand=train,tubelet=pair": 0.4224
+  "wave~prand=train,tubelet=pair": 1.0546
   "cart_pole~prand=train,tubelet=pair": 0.6438
   "spring_chain~prand=train,tubelet=pair": 0.0993

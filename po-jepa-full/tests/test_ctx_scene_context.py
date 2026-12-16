@@ -999,8 +999,8 @@ def test_rate_table_matches_the_simulator_measurements():
     table = yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))
     measured, finite = {}, set(table["finite_perturbation"]["scenes"])
     exact = table["exact_sigma_max"]["scenes"]
-    assert exact == {"wave~prand=train,tubelet=pair": "std_field_only"}       # 口径：源位置不算扰动坐标（推荐项，待 Jerry 卡片确认）
-    assert table["rates"]["wave~prand=train,tubelet=pair"] == .4224 and "wave~prand=train,tubelet=pair" not in table["power_iterations"]
+    assert exact == {"wave~prand=train,tubelet=pair": "std"}       # 口径：完整状态（源位置随动作移动、画在帧上，Codex CTX4 P2-1）
+    assert table["rates"]["wave~prand=train,tubelet=pair"] == 1.0546 and "wave~prand=train,tubelet=pair" not in table["power_iterations"]
     assert table["finite_perturbation"]["delta"] == .01 and finite == {s for s in table["rates"] if s.startswith(("bouncing_balls", "push"))}
     for name, digest in table["sources"].items():
         path = checks.EXPANSION_BUDGET_RATES.parent/name
@@ -1079,7 +1079,7 @@ def test_budget_rule_over_the_mixture_and_gates(tree, mixture, monkeypatch):
     rule = checks.simulator_expansion_budget()
     assert set(rule["rates"]) == {"double_well", "pendulum~tubelet=pair"} and rule["expansion_budget"] == .77
     datasets._set_mixture_for_tests(datasets.load_mixture("classical9"))
-    assert checks.simulator_expansion_budget()["expansion_budget"] == .86      # PRAND 后由弹球 0.7119 决定（以前 0.78）
+    assert checks.simulator_expansion_budget()["expansion_budget"] == 1.27     # PRAND 后由波动精确 σ_max 1.0546 决定（以前 0.78；幂迭代下界时 0.86）
     datasets._set_mixture_for_tests(datasets.Mixture("x", (datasets.parse("double_well:500"), datasets.parse("double_well~tilt=0.3:500"))))
     with pytest.raises(ValueError, match="no simulator divergence rate"):
         checks.simulator_expansion_budget()

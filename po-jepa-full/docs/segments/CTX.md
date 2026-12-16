@@ -63,8 +63,8 @@
     - 这只是 σ_max 的下界，而且可能差得很远（CTX1 Codex 附注）：有限差分的仿真器给不出 Jᵀ 乘积，只能迭代 M 本身，收敛到的是主特征值的模，不是最大奇异值。非正规的 M 可以差很多，例如 M = I + 100·e₁e₂ᵀ 迭代得 1，真值 100。
     - Gray–Scott 迭代收敛到 0.226，低于让 L 离开 0.4 的 0.333。但因为是下界，单独训练这些场的 L = 0.4 只是暂定值。要得到真值得写伴随（或把仿真器搬到 torch 上求 vjp）。
     - 波动在 classical9 里，改用精确 σ_max（Codex CTX3 P2-1：幂迭代的 0.017 低估了 25 倍以上）。源位置 p 固定时一步传播对场是线性的，J_T 限在场上就是逐 Fourier 模的 2×2 传播子（取自 `Wave.propagate`），转置也逐模精确；源位置那两列用中心差分。在这个线性算子上用 scipy `svds` 求 σ_max（`tools/lyapunov_budget.py` 的 `wave_rates`，32 条轨迹，`wave_prand_exact_lyapunov.json`）。
-      - 口径（推荐项，待 Jerry 卡片确认）：源位置是慢变的强迫参数，不算观测场的扰动坐标，取只看场的 0.4224。混合的 L 仍是 0.86（弹球 0.712 决定）。
-      - 连源位置一起扰动是 1.0546，那样混合的 L 会变成 1.27。两个数都记在源文件里（`std_field_only`、`std`），表里 `exact_sigma_max` 登记读哪个键。
+      - 口径（Codex CTX4 P2-1，按登记的“完整状态、逐坐标标准化”不变；待 Jerry 卡片确认）：源位置 p 随动作移动、每个子步参与强迫，帧上画成品红圆环，是观测状态的一部分，所以连 p 一起扰动，取 1.0546，混合的 L 变成 **1.27**（由波动决定，不再是弹球）。
+      - 固定 p 的轨迹、只扰动场是 0.4224（条件发散率，L 会是 0.86），作为附带结果保留。两个数都记在源文件里（`std_field_only`、`std`），表里 `exact_sigma_max` 登记读哪个键。
       - 固定参数的波动字符串和 Gray–Scott 仍是幂迭代的下界（不在 classical9 里）。
   - advection_diffusion 是线性的傅里叶乘子，|·| ≤ 1，按解析值记 0。
   - 有碰撞、摩擦的场景（弹球、推方块）在接触处流不连续，无穷小意义下的发散率不存在（扰动越小越大）。按全项目口径（2026-12-15 11:56），这些场景改用 δ = 1e-2（标准化单位）的有限扰动发散率。δ 是固定尺度：在 DW 上约半个像素，远小于考卷要分辨的定律误差，又高于仿真器接触处的数值底（不是感知底：干净合成场景的感知底随拟合库变大一直下降，2026-12-15 13:38 改的理由）：每个 8 tick 窗口取 8 个随机方向，取最大放大。
@@ -73,7 +73,7 @@
 - **表**：`configs/expansion_budget/simulator_rates.yaml`，源数据是同目录的 json，表里记了它们的 SHA。13 个场景都有，测试核对表和 json 一致。
   - 第 13 个场景 MuJoCo 桌面沙盒（`tabletop~tubelet=pair`，合入 full-model df15149 后登记）用沙盒自己量的有限扰动发散率：`tabletop_flow_divergence.json`（项目文件夹 `unified-plan/mujoco-tabletop/flow_divergence.json` 的拷贝）的 `budget_rule` 键，train 族 δ = 1e-2、6 个方向、4 条轨迹。现在按 TT3 的新物理（full-model 61b6704：每 tick 0.125 s、推杆有限力）：8 tick 最大 0.824 → L = 0.99（每 tick，沙盒的 tick 是 0.125 s）。以前 0.927 → 1.12（TT1-fix1，0.25 s tick），再以前 0.877 → 1.06。
   - 表里 `external` 段记源文件、SHA、读的键和设置，测试按键从源文件读值核对，不写死。留出族（ood_*）是测试集，不进表。
-- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 0.99，经典力学混合 0.86（PRAND 版，第 7 节；以前固定参数版是 0.78），其余场景 0.4。
+- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 0.99，经典力学混合 1.27（PRAND 版，波动决定，第 7 节；以前固定参数版是 0.78），其余场景 0.4。
 - **放在哪里**：
   - 进变体键 `expansion_budget_rule`、标定文件名后缀 `~Lsim`（接在最后）和协议的 `model.dynamics.expansion_budget`。
   - 进预登记 `expansion_budget_rule`：规则、算出的 L、各训练数据集的发散率，以及表里每个场景单独训练时的 L。
@@ -124,7 +124,7 @@
 ## 7. classical9 换成参数逐轨迹随机（2026-12-16，Jerry 02:23 卡上定 9 × 2000 条）
 - **清单**：每个场景一个数据集，`prand=train`（PRAND 段，`variants.PRAND`：方程每一项的系数逐轨迹从训练区间抽），每个 2000 条。非物理调节项照 protocols（推方块 `policy=goal`，二阶场景 `tubelet=pair`）。2000 条的测试段是 1800–1999，D5 直接满足。双井的 drive 训练区间 [1, 4] 覆盖考卷验过的 gain=4 跨阱（E8），弹簧链的 drive [2, 5] 覆盖 drive=3（D1）。考卷用同名的 `prand=extrap` / `prand=combo`，只取测试段，按 `variants.prand_meta` 分层（考卷线程做）。
 - **合并 full-model 67ebdaa**：双井的右端同时有 PRAND 的方程系数和 CTX 的 `tilt_drift`。`vfield`、`vfield_at` 共用 `_field`；`variant_trajectory` 用这条轨迹解析后的调节项判断是否随时间变。`tilt_drift` 放在 PARAMS 最后，prand 的抽样顺序按 PRAND 表，不受影响。
-- **发散率**：参数每条不同，所以每个数据集沿训练段等距取 32 条轨迹（以前 4 条），最大值是对参数抽样的估计。8 tick 最大：弹球 0.712、推方块 0.664（两者有限扰动 δ = 1e-2）、小车摆 0.644、单摆 0.533、多粒子 0.312、双井 0.274、地形 0.255、弹簧链 0.099、波动 0.422（精确 σ_max，只看场；第 4 节）。混合的 L = max(0.4, 1.2 × 0.712) → **0.86**（以前 0.78）。源文件 `classical9_prand_lyapunov.json`、`contact_finite_prand_lyapunov.json`、`wave_prand_exact_lyapunov.json`（波动那行以它为准）。
+- **发散率**：参数每条不同，所以每个数据集沿训练段等距取 32 条轨迹（以前 4 条），最大值是对参数抽样的估计。8 tick 最大：弹球 0.712、推方块 0.664（两者有限扰动 δ = 1e-2）、小车摆 0.644、单摆 0.533、多粒子 0.312、双井 0.274、地形 0.255、弹簧链 0.099、波动 1.055（精确 σ_max，完整状态；只看场是 0.422；第 4 节）。混合的 L = max(0.4, 1.2 × 1.0546) → **1.27**（以前 0.78；波动按幂迭代下界时是 0.86）。源文件 `classical9_prand_lyapunov.json`、`contact_finite_prand_lyapunov.json`、`wave_prand_exact_lyapunov.json`（波动那行以它为准）。
 - **“假阻尼”预登记读数**：低阻尼的不再是单独的数据集，改成 PRAND 数据集里逐轨迹阻尼不超过基础场景默认值的测试轨迹（弹簧链 0.1、波动 0.1、单摆 0.2），写在 `FALSE_DAMPING_READOUT.selection`。旧的固定参数数据集标签留着。
 - **给任务行那一段**：弹球恢复系数、推方块静摩擦只在发生事件时看得出（PRAND.md §4：8 帧上下文 81% 的窗口有事件，4 帧只有 53–65%），这两个场景宜用 `--scene-context 8`，评测按 `po_jepa.context_events.context_has_event` 分开报。prand 下按数据集级读参数的接口（`Variant.param`）会报错，要改用 `variants.trajectory_params`。
 
