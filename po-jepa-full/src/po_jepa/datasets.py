@@ -7,7 +7,7 @@ run.py 用 --system / --trajectories 设置环境变量 PO_JEPA_DATASET="<system
 子进程启动时读取一次；同一进程内不允许中途切换，避免一半代码用旧划分。
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 
@@ -57,8 +57,9 @@ class DatasetSpec:
     count: int
     # v7 可调数据集：规范化的调节项字符串（见 po_jepa.variants），空 = 基础场景
     variant: str = ""
-    # D5：子集的编号空间（SUBSETS）；None = 普通数据集，编号 0…count−1
-    id_space: int | None = None
+    # D5：子集的编号空间（SUBSETS）；None = 普通数据集，编号 0…count−1。参与相等比较、不参与 hash（Codex CTX2 P2-1）：普通数据集的
+    # hash 和加这一项以前相同（仍是 (system, count, variant) 的 hash）；子集和同条数的普通数据集 hash 相同但不相等
+    id_space: int | None = field(default=None, hash=False)
 
     def __post_init__(self):
         if self.system not in SYSTEMS:

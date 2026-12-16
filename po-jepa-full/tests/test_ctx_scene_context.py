@@ -612,8 +612,17 @@ def test_subset_ids_sit_in_the_2000_splits():
     assert all(datasets.test_start_ticks(t, sub) == datasets.test_start_ticks(t, full) for t in sub.split_range("test"))
     assert all(datasets.donor_id(t, sub) in sub.split_range("test") for t in sub.split_range("test"))
     assert all(datasets.donor_id(t, sub) == datasets.donor_id(t, full) for t in range(1800, 1845))
+    # 例外（Codex CTX2 P2-2）：最后 5 条在子集里回绕到段首（2000 条版是 1850–1854，不在子集里），起点仍相同
+    assert [datasets.donor_id(t, sub) for t in range(1845, 1850)] == list(range(1800, 1805))
+    assert [datasets.donor_id(t, full) for t in range(1845, 1850)] == list(range(1850, 1855))
+    assert all(datasets.test_start_ticks(datasets.donor_id(t, sub), sub) == datasets.test_start_ticks(t, sub) for t in range(1845, 1850))
     assert datasets.validation_ids(sub) == [1600+int(i*2.5) for i in range(20)]
     assert datasets.parse(f"{sub.scene}:{sub.size}") == sub and datasets.parse("pendulum~tubelet=pair:500").id_space is None
+    # 普通数据集的 hash 和加 id_space 以前相同（(system, count, variant) 三元组的 hash，Codex CTX2 P2-1）
+    for count in datasets.COUNTS:
+        spec = datasets.DatasetSpec("pendulum", count, "tubelet=pair")
+        assert hash(spec) == hash(("pendulum", count, "tubelet=pair")) and spec == datasets.DatasetSpec("pendulum", count, "tubelet=pair", None)
+    assert hash(sub) == hash(plain) and sub != plain and len({sub, plain}) == 2
     for text in ("pendulum:200of2000", "pendulum:500of8000", "pendulum:500of", "pendulum:2000of2000"):
         with pytest.raises(ValueError):
             datasets.parse(text)

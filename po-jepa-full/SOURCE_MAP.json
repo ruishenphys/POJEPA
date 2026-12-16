@@ -247,9 +247,9 @@
         "write_collections"
       ],
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "b10f418f680cbb643ddb5e874d7c6bf82beb4b3552e5a63c9186e453de3a9632",
+      "candidate_sha256": "3efbd42bfef1b0ec2e59fff7a3fc7eae0e6b8fb368b320311ab4aa3da0c67330",
       "comment_cleanup_baseline_sha256": "8e2faf147defcc9bd20b7ff1b44eba71a407c07dd3a38d8d2bb8e62d614510c2",
-      "executable_ast_sha256": "91e867e98f640e7a877e27d8764f5c226eca46cd972796dfecbd61e059795c55",
+      "executable_ast_sha256": "b329a473d61c56e6bf2f3f1b0b40b9ac3233aeae4f4bf49de4438b34c7624ca6",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v7_previous_candidate_sha256": "428ab318d77c251d315f71a50ee9f7ce41893c1c3159625b096a49f7bd6eae71"
     },
