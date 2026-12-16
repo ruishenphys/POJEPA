@@ -1,5 +1,5 @@
-"""故意改坏（协作约定 §4，排查 12-16 的 E7、D5 两段和规格 §11 的随机方向定律、Q-cf 动作）：每处单独改 po_jepa/physics_exam_classical.py，跑
-tests/test_pexam_classical.py 里的 audit 测试，应当失败。usage: python mutate_audit.py /path/to/po-jepa-full"""
+"""故意改坏（协作约定 §4，排查 12-16 的 E7、D5 两段、规格 §11 的随机方向定律、Q-cf 动作和 Codex PEXAM2-2 #3 的多起点打靶）：每处单独改 po_jepa/physics_exam_classical.py，跑
+tests/test_pexam_classical.py 里的 audit 测试，应当失败。usage: python mutate_audit.py /path/to/po-jepa-full [名字关键词,…]"""
 import subprocess, sys
 from pathlib import Path
 root = Path(sys.argv[1]); f = root / "src/po_jepa/physics_exam_classical.py"; src = f.read_text()
@@ -10,7 +10,11 @@ M = [
     ("打靶残差对错时刻", "r = np.concatenate((target(q)-prev_pos, target(q1)-pos))", "r = np.concatenate((target(q)-prev_pos, target(q1)-prev_pos))"),
     ("打靶只约束一端", "r = np.concatenate((target(q)-prev_pos, target(q1)-pos))", "r = np.concatenate((target(q)-prev_pos, 0*target(q1)))"),
     ("打靶不用执行动作", "q1 = tick(np.asarray(q, dtype=np.float64), u1[0])", "q1 = tick(np.asarray(q, dtype=np.float64), 0*u1[0])"),
-    ("返回差商当瞬时速度的旧起点", "    return q1, bad, False", "    return q_naive, bad, False"),
+    ("返回差商当瞬时速度的旧起点", "    return q1, bad, False, bool(ambiguous)", "    return q_naive, bad, False, bool(ambiguous)"),
+    # Codex PEXAM2-2 #3：多起点打靶、多解标记
+    ("多解不标记", "ambiguous = any(gap(x[1], q1) > SHOOT_DIFF for x in tied)", "ambiguous = False"),
+    ("只用主起点", "for _ in range(SHOOT_STARTS-1)]", "for _ in range(0)]"),
+    ("平局不优先主起点", "pick = next((x for x in tied if x[2]), tied[0])", "pick = tied[-1]"),
     ("返回 t−1 而不是 t 的状态", "        q1 = tick(sol.x, u1[0])\n", "        q1 = sol.x\n"),
     ("小车不截回轨道", "b = second_order.CartPole.BOUND; q[0] = np.clip(q[0], -b, b)", "b = second_order.CartPole.BOUND"),
     ("D5 验证段不算见过", 'spec.split_for(t) in ("train", "validation")', 'spec.split_for(t) in ("train",)'),
@@ -28,6 +32,8 @@ M = [
     ("§11 Q-cf 用自己的动作", "systems.commanded_controls(donor), start, ticks)", "systems.commanded_controls(tid), start, ticks)"),
     ("§11 Q-cf 窗口少一 tick", "systems.commanded_controls(donor), start, ticks)", "systems.commanded_controls(donor), start, ticks-1)"),
 ]
+if len(sys.argv) > 2:                     # 只跑名字里含这些词的（逗号分隔），针对一次修改用
+    M = [m for m in M if any(k in m[0] for k in sys.argv[2].split(","))]
 caught = 0
 try:
     for name, a, b in M:

@@ -15,7 +15,7 @@ both pass (strict reading). Reduced set (spec §8.3): directions at 15 % and 50 
 provisional admission is reported. Push orientation is not scored (PEXAM2-1 #8).
 usage: python pexam2_score.py --scene S --enc vjepa2 --main linear100 --knn knn100 --coarse coarse8_linear100 --sizes 25,50,100 --ntest 30 --reduced
 """
-import argparse, json, os, sys
+import argparse, json, os, re, sys
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
@@ -39,7 +39,7 @@ QUAL = pc.QUALITATIVE[NAME]
 B = pe.BOOT_REPS
 RED = "_reduced" if args.reduced else ""
 VEL_TARGET = "secant_v1"          # E7：与 pexam2_validate.VEL_TARGET 相同
-PROTOCOL = "spec11_v1"            # 答卷按 §11 生成（pexam2_validate.cmd_answers）
+PROTOCOL = "spec11_v2"            # 答卷按 §11 生成（pexam2_validate.cmd_answers；v2：新 λ 网格、λ 灵敏度读卷器、打靶多解计数）
 CLIP = 2.                         # §11.4：每个 e* 进总分前截到 2
 MIN_PAIRS = 10                    # §11.3：可分辨的对少于 10 对时 τ 不判
 
@@ -250,6 +250,32 @@ def v4(q):
 VERDICTS = ("V1_power", "V1_theta_resolved", "V2_pass", "V3_shortcuts_fail")
 
 
+V8_VERSION = 4                    # 与 pexam2_validate.V8_VERSION 相同；旧版 V8 报告（校准不到位也判过、旧 λ 网格、整体校准）不认
+
+
+def v8_cells(reader, q, tag=None):
+    """E5 / V8（Codex PEXAM2-2 #1）：读卷器 reader 在量 q 上逐 T 的判定 {T: True/False}；没有 V8 报告、版本不对、读卷器权重
+    指纹和现在的文件不一致，或 V8 的窗口与答卷 tag 的窗口不一致时 None（按缺失处理）。"""
+    import hashlib
+    f = ROOT / "report" / f"v8_{reader}.json"
+    if not f.exists():
+        return None
+    d = json.loads(f.read_text())
+    if d.get("version") != V8_VERSION or q not in d.get("pass_by_T", {}):
+        return None
+    for name, h in d.get("reader_sha256", {}).items():
+        p = ROOT / "probes" / name
+        if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != h:
+            return None
+    if not d.get("reader_sha256"):
+        return None
+    if tag is not None:
+        wins = np.load(ROOT / "answers" / f"{tag}.npz")["wins"]
+        if [list(map(int, w)) for w in wins] != d.get("window_list"):
+            return None
+    return {T: bool(x) for T, x in zip(TIMES, d["pass_by_T"][q])}
+
+
 def readout_report(tag, q, readout, second):
     """readout：main（细网格 Q-main）、cf（Q-cf）、coarse8（粗网格 8×8 的 Q-main，§11.8）。tag：主读卷器的答卷文件；second：
     同一批答卷上第二读卷器的文件（V6）。"""
@@ -259,6 +285,9 @@ def readout_report(tag, q, readout, second):
         return None
     E, groups, names, meta, clipped = got
     R = dict(clipped_starts=clipped, cells=analyse(E, groups, names, meta))
+    d = np.load(ROOT / "answers" / f"{tag}.npz")
+    for k in ("shoot_fallback", "shoot_ambiguous"):       # E7 打靶：退回初值 / 多解的起点数（描述，不判卷；Codex PEXAM2-2 #3）
+        R[k] = int(d[k]) if k in d.files else None
     try:                                     # V6：第二读卷器读同一批答卷（§11 下答卷与读卷器无关，只有 oracle 各读各的起点）
         gk = load(second, q, mode)
         ck = analyse(gk[0], gk[1], gk[2], gk[3])
@@ -291,16 +320,53 @@ def readout_report(tag, q, readout, second):
     # 准入（PEXAM2-1 #6）：未测、缺失的检验不能自动放行正式准入。
     #   in_main_score（正式）：V1 量程 + θ 有定义 + V2 测了且过 + V3 + V6 整体过且这一格判定相同
     #   in_main_score_provisional（初步，缩减集用）：V2 未测可以，V6 必须存在、整体过、这一格判定相同
+    #   V8（E5，Codex PEXAM2-2 #1）：这个读数所用读卷器在这一格（量、T）上的 V8 必须有且通过，两种准入都要
     v6 = R["V6"]; has6 = "pass_" in v6
+    v8 = v8_cells(tag.split("_from_")[0], q, tag)
+    R["V8_by_T"] = v8
     for T in TIMES:
         c = R["cells"][T]
         core = bool(c["V1_power"] and c["theta_used"] is not None and c["V3_shortcuts_fail"])
         v6_cell = bool(has6 and v6["pass_"] and v6["cell_verdicts_same"][T])
-        c["in_main_score"] = bool(core and c["V2_pass"] is True and v6_cell)
-        c["in_main_score_provisional"] = bool(core and c["V2_pass"] is not False and v6_cell)
-        c["not_verified"] = [k for k, miss in (("V2", c["V2_pass"] is None), ("V6", not has6)) if miss]
+        v8_cell = bool(v8 is not None and v8[T])
+        c["V8_pass"] = None if v8 is None else v8[T]
+        c["in_main_score"] = bool(core and c["V2_pass"] is True and v6_cell and v8_cell)
+        c["in_main_score_provisional"] = bool(core and c["V2_pass"] is not False and v6_cell and v8_cell)
+        c["not_verified"] = [k for k, miss in (("V2", c["V2_pass"] is None), ("V6", not has6), ("V8", v8 is None)) if miss]
         c.pop("boot", None)
     return R
+
+
+def lambda_sensitivity(src, qs):
+    """λ 灵敏度（描述，ChatGPT 评审第 8 条）：同一批答卷上交叉验证分不出来的 λ 范围两端的岭读卷器（<读卷器>lo / hi，见
+    pexam2_validate.SENS_TOL）
+    重算每格的量程、θ、θ_used、V3 和核心判定（V1 量程 + θ_used 有定义 + V3），与主读卷器比。主读卷器是 nz 时，比的是同库
+    无噪选 λ 的 linear<n> 的范围两端。"""
+    out = {}
+    for ro, (tag, _) in src.items():
+        if ro == "cf":
+            continue
+        base_r = tag.split("_from_")[0]; rest = tag[len(base_r):]
+        clean = re.sub(r"nz$", "", base_r)
+        out[ro] = {}
+        for q in qs:
+            got = load(tag, q, "main")
+            if got is None:
+                continue
+            base = analyse(*got[:4])
+            cur = {}
+            for t in ("lo", "hi"):
+                try:
+                    g = load(f"{clean}{t}{rest}", q, "main")
+                except FileNotFoundError:
+                    continue
+                c2 = analyse(*g[:4])
+                core = lambda c: bool(c["V1_power"] and c.get("theta_used") is not None and c.get("V3_shortcuts_fail"))
+                cur[t] = {T: dict(power=c2[T]["power"], theta=c2[T].get("theta"), theta_used=c2[T].get("theta_used"),
+                                  theta_used_base=base[T].get("theta_used"), core=core(c2[T]), core_base=core(base[T]),
+                                  same_core=core(c2[T]) == core(base[T])) for T in TIMES}
+            out[ro][q] = cur
+    return out
 
 
 def main():
@@ -322,13 +388,16 @@ def main():
         per = {ro: {T: bool(all(rep["Q"][ro][q]["cells"][T][kind] for q in rep["Q"][ro])) for T in TIMES} for ro in rep["readouts"]}
         rep[f"readout_{kind}"] = per
         rep[f"cell_{kind}"] = {T: [ro for ro in rep["readouts"] if per[ro][T]] for T in TIMES}
-    for key, f in (("V8", ROOT / "report" / f"v8_{args.main}.json"), ("library", ROOT / "report" / "library_frozen.json"),
+    rep["lambda_sensitivity"] = lambda_sensitivity(src, qs)
+    for key, f in (("V8", ROOT / "report" / f"v8_{args.main}.json"), ("V8_coarse8", ROOT / "report" / f"v8_{args.coarse}.json"), ("library", ROOT / "report" / "library_frozen.json"),
                    ("reader_choice", ROOT / "report" / "reader_choice.json")):
         if f.exists():
             d = json.loads(f.read_text())
-            if key == "V8":
-                d = dict(pass_=d["pass"], fail_by_noise=d["fail_by_noise"], primary=d["primary"], limit=d["limit"],
-                         rise_primary={k: v["rise"] for k, v in d["noise"].items() if k.endswith(f"_{d['primary']}")})
+            if key.startswith("V8"):
+                d = dict(pass_=d["pass"], fail_by_noise=d["fail_by_noise"], primary=d["primary"], limit=d["limit"], version=d.get("version"),
+                         rise_primary={k: v["rise"] for k, v in d["noise"].items() if k.endswith(f"_{d['primary']}")},
+                         structured_rise_primary={k: v[str(d["primary"])]["rise"] for k, v in d.get("structured", {}).items()},
+                         structured_gain_vs_iso={k: v["gain_vs_iso_primary"] for k, v in d.get("structured", {}).items()})
             rep[key] = d
     (ROOT / "report").mkdir(exist_ok=True)
     (ROOT / "report" / f"report_{args.main}{RED}.json").write_text(json.dumps(rep, indent=1, default=float))
@@ -339,7 +408,7 @@ def summary(rep):
     L = [f"== {rep['scene']} / {rep['enc']} / {rep['main']}{' (reduced)' if rep['reduced'] else ''} / {rep['protocol']}"]
     for ro in rep["readouts"]:
         for q, R in rep["Q"][ro].items():
-            L.append(f"-- Q-{ro} {q} (clipped oracle starts {R['clipped_starts']})")
+            L.append(f"-- Q-{ro} {q} (clipped oracle starts {R['clipped_starts']}, shooting fallback {R.get('shoot_fallback')}, ambiguous {R.get('shoot_ambiguous')})")
             for T, c in R["cells"].items():
                 head = f"T={T}: floor {c['mean_err']['floor']:.3g} static {c['mean_err']['static']:.3g} power {c['power']:.2f}"
                 if c.get("unscorable"):
@@ -348,7 +417,7 @@ def summary(rep):
                          f"theta_used {'-' if c['theta_used'] is None else format(c['theta_used'], '.3f')} oracle e* {c['estar']['oracle']:.3f}"
                          f"{' (read start fails line)' if c['oracle_fails_line'] else ''} | V2 {c['V2_pass']} med {[round(x, 3) for x in c['V2_median_curve']]} | V3 "
                          + " ".join(f"{k}:{v['estar']:.2f}{'' if v['fails_as_required'] else '(!)'}" for k, v in c["V3"].items())
-                         + f" | main {c['in_main_score']} provisional {c['in_main_score_provisional']} not verified {c['not_verified']}")
+                         + f" | V8 {c['V8_pass']} | main {c['in_main_score']} provisional {c['in_main_score_provisional']} not verified {c['not_verified']}")
                 L.append("   single-param (descriptive) " + " ".join(f"{k}:" + ",".join(f"{d}={x:.3f}" for d, x in v["estar"].items()) + f"/det {v['detected_at']}" for k, v in c["single_param"].items()))
             L.append(f"   V6 {json.dumps({k: v for k, v in R['V6'].items() if k != 'knn_cells'}, default=float, ensure_ascii=False)}")
             if "floor_ratio_coarse_over_fine" in R:
@@ -360,7 +429,13 @@ def summary(rep):
                     L.append(f"   V4 {key}: " + " ".join(f"T{T} floor×{c['floor_ratio']:.2f} same {c['verdicts_same']}" for T, c in cells.items()))
                 L.append("   V7 " + json.dumps({T: {k: round(x, 2) for k, x in d.items() if k in ('static', 'mean', 'linex', 'oracle', 'action_blind')}
                                                  for T, d in R["V7"].items()}))
-    for key in ("V8", "library", "reader_choice"):
+    for ro, qd in rep.get("lambda_sensitivity", {}).items():
+        for q, vd in qd.items():
+            for t, cells in vd.items():
+                L.append(f"lambda {t} {ro} {q}: " + " ".join(
+                    f"T{T} θu {'-' if c['theta_used'] is None else round(c['theta_used'], 3)}/{'-' if c['theta_used_base'] is None else round(c['theta_used_base'], 3)}"
+                    f"{'' if c['same_core'] else ' (verdict changes)'}" for T, c in cells.items()))
+    for key in ("V8", "V8_coarse8", "library", "reader_choice"):
         if key in rep:
             L.append(f"{key} " + json.dumps(rep[key], default=lambda x: round(float(x), 3)))
     L.append("readouts in main score (formal): " + json.dumps(rep["cell_in_main_score"])

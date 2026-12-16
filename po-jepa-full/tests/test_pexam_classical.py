@@ -343,7 +343,7 @@ def test_audit_e7_secant_velocity_and_shooting_start(scene):
         u = systems.applied_ticks(tid, v, systems.commanded_controls(tid))
         for s in (0, 5, 15):
             pos = state_readout.target(name, st[s], P)
-            q, bad, fb = pc.start_state_secant(name, v, pos, sec[s], u[s-1] if s > 0 else np.zeros(2))
+            q, bad, fb, amb = pc.start_state_secant(name, v, pos, sec[s], u[s-1] if s > 0 else np.zeros(2))
             d = q-st[s]
             if name == "cart_pole":
                 d[2] = (d[2]+math.pi) % (2*math.pi)-math.pi
@@ -352,6 +352,25 @@ def test_audit_e7_secant_velocity_and_shooting_start(scene):
             if name == "pendulum":
                 naive, _ = pc.start_state(name, v, pos, sec[s])
                 assert abs(naive[1]-st[s][1]) > 1e-2
+
+
+def test_audit_e7_shooting_flags_wall_bounce_ambiguity():
+    """Codex PEXAM2-2 #3：弹球在最后一 tick 撞墙时 t 时刻速度两帧不可辨识（位置照样精确找回），多起点把它标成 ambiguous。"""
+    old = datasets.active()
+    try:
+        datasets._set_for_tests(datasets.parse(pc.SCENES["bouncing_balls"]))
+        v = datasets.active().knobs; S = systems.get("bouncing_balls"); P = dict(v.params)
+        full, _ = S.frames_with_prev(1803); prev, st = full[0], full[1:]
+        sec = pc.secant_velocity("bouncing_balls", v, st, prev)
+        u = systems.applied_ticks(1803, v, systems.commanded_controls(1803))
+        s = 1
+        pos = state_readout.target("bouncing_balls", st[s], P)
+        q, bad, fb, amb = pc.start_state_secant("bouncing_balls", v, pos, sec[s], u[s-1])
+        n = len(q)//2
+        assert not fb and np.abs(q[:n]-st[s][:n]).max() < 1e-9
+        assert amb and np.abs(q-st[s]).max() > .1
+    finally:
+        datasets._set_for_tests(old)
 
 
 def test_audit_e7_shooting_uses_previous_tick_action():
@@ -397,7 +416,7 @@ def test_audit_e7_shooting_start_clipped_to_domain():
         b = second_order.CartPole.BOUND
         pos[:2] += 36.*3*b                                  # 小车和摆锤一起平移到轨道外很远
         u = systems.applied_ticks(452, v, systems.commanded_controls(452))
-        q, bad, fb = pc.start_state_secant("cart_pole", v, pos, sec[5], u[4])
+        q, bad, fb, _ = pc.start_state_secant("cart_pole", v, pos, sec[5], u[4])
         assert bad == 1 and abs(q[0]) <= b+1e-12
     finally:
         datasets._set_for_tests(old)

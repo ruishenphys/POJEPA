@@ -567,12 +567,24 @@ def _clip_domain(name, q):
     return q
 
 
+SHOOT_STARTS = 4           # 打靶的起点数：主起点 + 3 个固定扰动（Codex PEXAM2-2 #3：碰撞时解可能不唯一）
+SHOOT_SEED = 20261216
+SHOOT_TIE = 1e-8           # 两个解的残差平方和相差在 SHOOT_TIE + 1% 以内算“一样好”
+SHOOT_DIFF = 1e-3          # 一样好的解里，t 时刻完整状态相差超过它（最大分量差）就记为多解
+
+
 def start_state_secant(name, v, pos, vbar, u_prev):
     """E7：二阶场景的起点重建，速度读出是差商 vbar（secant_velocity 的单位）。读出只给出 t−1、t 两个时刻的构形
     （pos − Δt·vbar 和 pos），瞬时速度由真定律的一 tick 打靶补出：找 t−1 的完整状态 q₋ 使它的构形 ≈ pos − Δt·vbar、
     按真定律和执行动作 u_prev（数据集里 tick t−1 → t 的动作；t = 0 时是零动作预跑）推一 tick 后的构形 ≈ pos（像素平方
-    误差最小，scipy least_squares），起点 = 推一 tick 后的状态。读出与真值一致时逐个回到真状态（测试核）。
-    → (完整状态, 被截到域内的分量数（按 start_state 的规则数 t 时刻的读出）, 打靶是否失败而退回初值)。"""
+    误差最小，scipy least_squares），起点 = 推一 tick 后的状态。
+    解不保证唯一：光滑场景里一 tick 很短，局部唯一，读出与真值一致时回到真状态（测试核）；有碰撞（弹球撞墙/互撞）时
+    不同的 q₋ 可以给出同样的两帧构形。弹球实测（12-16，真读出，5 条测试轨迹 × 32 个起点）：最后一 tick 里撞墙的球，
+    t 时刻的位置被墙定住，入射速度不同、反弹后速度也不同的 q₋ 都给出同样两帧，t 时刻速度两帧不可辨识（约 4 成窗口；
+    别的二阶场景没有这个问题）。所以从 SHOOT_STARTS 个起点各解一次：取残差最小的解，和主起点的解一样好时优先主起点；
+    一样好的解之间 t 时刻状态差超过 SHOOT_DIFF 就标记 ambiguous。多起点只能找到一部分多解（标记数是下界）。起点 oracle
+    在 §11.1 下只作描述，答卷里记 ambiguous 的个数，不改判卷。
+    → (完整状态, 被截到域内的分量数（按 start_state 的规则数 t 时刻的读出）, 打靶是否失败而退回初值, 是否多解)。"""
     from scipy.optimize import least_squares
     from .runtime import state_readout
     params = dict(v.params)
@@ -583,26 +595,45 @@ def start_state_secant(name, v, pos, vbar, u_prev):
     prev_pos = pos-PERIOD*vbar
     q_naive, bad = start_state(name, v, pos, vbar)
     guess, _ = start_state(name, v, prev_pos, vbar)
+    guess = np.asarray(guess, dtype=np.float64)
 
     def resid(q):
         q1 = tick(np.asarray(q, dtype=np.float64), u1[0])
         r = np.concatenate((target(q)-prev_pos, target(q1)-pos))
         return r if np.isfinite(r).all() else np.full(len(r), 1e6)
 
-    try:
-        sol = least_squares(resid, guess, method="lm", xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=200*(len(guess)+1))
-        q1 = tick(sol.x, u1[0])
-        ok = bool(np.isfinite(q1).all() and float((resid(sol.x)**2).sum()) <= float((resid(guess)**2).sum()))
-    except (ValueError, FloatingPointError):
-        ok = False
-    if not ok:
-        return q_naive, bad, True
+    rng = np.random.default_rng(SHOOT_SEED)
+    starts = [guess]+[guess+.3*(np.abs(guess)+1.)*rng.standard_normal(len(guess)) for _ in range(SHOOT_STARTS-1)]
+    sols = []                                  # (残差平方和, t 时刻状态, 是否主起点)
+    for k, x0 in enumerate(starts):
+        try:
+            sol = least_squares(resid, x0, method="lm", xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=200*(len(guess)+1))
+            q1 = tick(sol.x, u1[0])
+            c = float((resid(sol.x)**2).sum())
+        except (ValueError, FloatingPointError):
+            continue
+        if np.isfinite(q1).all() and np.isfinite(c):
+            sols.append((c, q1, k == 0))
+    c0 = float((resid(guess)**2).sum())
+    sols = [x for x in sols if x[0] <= c0]
+    if not sols:
+        return q_naive, bad, True, False
+    best = min(x[0] for x in sols)
+    tied = [x for x in sols if x[0] <= best*1.01+SHOOT_TIE]
+    pick = next((x for x in tied if x[2]), tied[0])
+    q1 = pick[1]
+    def gap(a, b):
+        d = np.asarray(a-b, dtype=np.float64)
+        if name == "cart_pole":
+            d[2] = (d[2]+np.pi) % (2*np.pi)-np.pi            # 摆角差 2π 是同一个状态
+        return float(np.max(np.abs(d)))
+    ambiguous = any(gap(x[1], q1) > SHOOT_DIFF for x in tied)
     q1 = _clip_domain(name, q1)
     if name == "bouncing_balls":
         imp = second_order.SYSTEMS[name]; n = len(q1)//4
         p, w = q1[:2*n].reshape(n, 2).copy(), q1[2*n:].reshape(n, 2).copy()
         imp._project(p, w); q1 = np.concatenate((p.ravel(), w.ravel()))
-    return q1, bad, False
+    return q1, bad, False, bool(ambiguous)
 
 
 def orientation_target(states):

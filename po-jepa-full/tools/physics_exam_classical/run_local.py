@@ -65,6 +65,21 @@ def run(scene, *cmd, script="pexam2_validate.py", out=None):
 
 
 C = ["--chunk", str(a.chunk)]
+GRID = "exam_v2"           # pexam2_validate.LAMBDA_GRID：λ 搜索 10^−12…10^4；旧网格的库冻结、读卷器选择、答卷一律重做
+PROTOCOL = "spec11_v2"     # pexam2_validate.cmd_answers 的答卷版本（v2：新 λ 网格的读卷器、λ 灵敏度读卷器、打靶多解计数）
+V8V = 4                    # pexam2_validate.V8_VERSION
+
+
+def answers(sc, out, *cmd, pre=()):
+    """答卷：已有且版本对就跳过；旧版答卷（我们自己生成的）改名成 *.old.npz 留底，再重做。"""
+    import numpy as np
+    f = Path(a.work) / sc / a.enc / out
+    if f.exists():
+        with np.load(f) as d:
+            ok = "protocol" in d.files and str(d["protocol"]) == PROTOCOL
+        if not ok:
+            f.replace(f.with_name(f.stem+".old.npz")); print(f"[stale] {sc} {out} -> .old.npz", flush=True)
+    run(sc, *pre, "answers", *cmd, out=out)
 
 
 def rep_json(scene, name):
@@ -80,55 +95,92 @@ def drop_row_caches(scene, keep=None):
             f.unlink(); f.with_suffix(".ok").unlink(missing_ok=True)
 
 
-def library(sc):
-    """E6：库从 100 起，V5 没饱和就翻倍，到 --lib-cap 为止；达到的大小写死在 report/library_frozen.json。"""
+def v8(sc, probe, ntest):
+    """V8；已有的报告只在版本对（pexam2_validate.V8_VERSION）时复用，旧版重跑。"""
+    d = rep_json(sc, f"v8_{probe}.json")
+    if d is not None and d.get("version") == V8V and d.get("ntest") == ntest:
+        print(f"[skip] {sc} v8 {probe}", flush=True)
+    else:
+        run(sc, "v8", "--probe", probe, "--ntest", str(ntest))
+    return rep_json(sc, f"v8_{probe}.json")
+
+
+def library(sc, ntest):
+    """E6：库从 100 起，V5 没饱和就翻倍，到 --lib-cap 为止；达到的大小写死在 report/library_frozen.json。
+    断点续跑（Codex PEXAM2-2 #2）：从 v5_lib.json 里已经测过的最大库接着走，饱和判定用的两档（compared）必须以冻结的 n 结尾。"""
     import json
     fr = rep_json(sc, "library_frozen.json")
-    if fr is not None:
+    if fr is not None and fr.get("lambda_grid") == GRID:
         return fr["n"]
-    n = 100
-    run(sc, "encode", "--split", "lib", "--n", str(n), *C)
-    run(sc, "fit", "--sizes", "25,50,100")
-    run(sc, "v5lib", "--sizes", "25,50,100", "--ntest", "30")
-    while not rep_json(sc, "v5_lib.json")["saturated"] and n < a.lib_cap:
+    v5 = rep_json(sc, "v5_lib.json")
+    done = sorted(int(k) for k in v5["pos"]["curve"]) if v5 is not None and v5.get("ntest") == ntest and v5.get("lambda_grid") == GRID \
+        and "pos" in v5 else []
+    if not done or max(done) < 100:
+        n = 100
+        run(sc, "encode", "--split", "lib", "--n", str(n), *C)
+        run(sc, "fit", "--sizes", "25,50,100")             # 旧 λ 网格的探针在 fit 里按 lambda_grid 标记判旧、重拟合
+        run(sc, "v5lib", "--sizes", "25,50,100", "--ntest", str(ntest))
+    else:
+        n = max(done)
+        print(f"[resume] {sc} library measured up to {n}", flush=True)
+    while not rep_json(sc, "v5_lib.json")["saturated"] and 2*n <= a.lib_cap:
         n *= 2
         run(sc, "encode", "--split", "lib", "--n", str(n), *C)
         run(sc, "fit", "--sizes", str(n))
         drop_row_caches(sc, keep=str(n))
-        run(sc, "v5lib", "--sizes", str(n), "--ntest", "30")
+        run(sc, "v5lib", "--sizes", str(n), "--ntest", str(ntest))
     v5 = rep_json(sc, "v5_lib.json")
+    for q in ("pos", "vel"):
+        if q in v5 and v5[q].get("compared"):
+            assert v5[q]["compared"][-1] == n, (sc, q, v5[q]["compared"], n)
     rec = dict(n=n, saturated=bool(v5["saturated"]), cap=a.lib_cap, reason="saturated" if v5["saturated"] else "cap reached",
+               compared={q: v5[q].get("compared") for q in ("pos", "vel") if q in v5},
                ratio_last_doubling_by_T={q: v5[q].get("ratio_last_doubling_by_T") for q in ("pos", "vel") if q in v5},
-               written=time.strftime("%Y-%m-%d %H:%M:%S"))
+               ntest=ntest, lambda_grid=GRID, written=time.strftime("%Y-%m-%d %H:%M:%S"))
     (Path(a.work) / sc / a.enc / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
     return n
 
 
-def reader(sc, n):
-    """E5：V8 过了就用 linear<n>；没过就拟合 linear<n>nz（λ 在加噪验证特征上选），再跑一次 V8，用它当主读卷器。"""
+def reader(sc, n, ntest):
+    """E5：V8 过了就用 linear<n>；没过就拟合 linear<n>nz（λ 在加噪验证特征的期望 SSE 上选，见 pexam2_validate.select_lambda_multi
+    的说明：这是代理目标），再跑一次 V8，用它当主读卷器。V8 仍不过的格子由判分器挡在准入之外（Codex PEXAM2-2 #1）。
+    已有的选择（reader_choice.json，版本 2）直接复用，不重拟合（Codex PEXAM2-2 #6）。粗网格读卷器另跑一次 V8（§11.8 的粗网格主读数用）。"""
     import json
+    ch = rep_json(sc, "reader_choice.json")
+    sens = [f"linear{n}lo", f"linear{n}hi"]
+    if ch is not None and ch.get("version") == 3 and ch.get("n") == n and ch.get("lambda_grid") == GRID:
+        print(f"[skip] {sc} reader choice {ch['main']}", flush=True)
+        for r in [f"coarse8_linear{n}"]+sens:
+            v8(sc, r, ntest)
+        return ch["main"]
     main = f"linear{n}"
-    run(sc, "v8", "--probe", main, "--ntest", "30", out=f"report/v8_{main}.json")
-    choice = dict(clean=main, v8_clean=rep_json(sc, f"v8_{main}.json")["pass"])
+    choice = dict(version=3, lambda_grid=GRID, n=n, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
     if not choice["v8_clean"]:
         run(sc, "fitnz", "--n", str(n), "--from-v8", str(Path(a.work) / sc / a.enc / "report" / f"v8_{main}.json"))
         main = f"linear{n}nz"
-        run(sc, "v8", "--probe", main, "--ntest", "30", out=f"report/v8_{main}.json")
+        run(sc, "v8", "--probe", main, "--ntest", str(ntest))
         choice.update(noisy=main, v8_noisy=rep_json(sc, f"v8_{main}.json")["pass"])
     choice["main"] = main
+    choice["v8_coarse8"] = v8(sc, f"coarse8_linear{n}", ntest)["pass"]
+    choice["v8_lambda_sensitivity"] = {r: v8(sc, r, ntest)["pass"] for r in sens}       # 描述
+    choice["fit_log"] = {k: v for k, v in json.loads((Path(a.work) / sc / a.enc / "probes" / "fit_log.json").read_text()).items()
+                         if k in (main, f"linear{n}", *sens, f"coarse8_linear{n}")}
     (Path(a.work) / sc / a.enc / "report" / "reader_choice.json").write_text(json.dumps(choice, indent=1))
     return main
 
 
+if a.lib_cap not in (100, 200, 400, 800):                 # 只支持 100 的翻倍档（Codex PEXAM2-2 #7）
+    sys.exit(f"--lib-cap must be one of 100, 200, 400, 800 (got {a.lib_cap})")
+
 for sc in a.scenes.split(","):
     if a.tier == "reduced":
         run(sc, "encode", "--split", "test", "--n", "30", *C)
-        n = library(sc)
-        main = reader(sc, n)
+        n = library(sc, 30)
+        main = reader(sc, n, 30)
         drop_row_caches(sc)
         sizes = ",".join(str(x) for x in (25, 50, 100, 200, 400, 800) if x <= n)
-        run(sc, "answers", "--probe", main, "--reduced", "--ntest", "30", "--also", f"knn{n},coarse8_linear{n},knnc8_{n}", *C,
-            out=f"answers/{main}_from_{main}_reduced_n30.npz")
+        also = f"knn{n},coarse8_linear{n},knnc8_{n},linear{n}lo,linear{n}hi,coarse8_linear{n}lo,coarse8_linear{n}hi"
+        answers(sc, f"answers/{main}_from_{main}_reduced_n30.npz", "--probe", main, "--reduced", "--ntest", "30", "--also", also, *C)
         run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--sizes", sizes, "--ntest", "30",
             "--reduced", script="pexam2_score.py")
         continue
@@ -138,14 +190,14 @@ for sc in a.scenes.split(","):
         run(sc, "--app", app, "encode", "--split", "lib", "--n", "50", *C)
         run(sc, "--app", app, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300")
-    run(sc, "v8", "--probe", "linear400", "--ntest", "50", out="report/v8_linear400.json")      # E5：完整集只报告
-    run(sc, "answers", "--probe", "linear400", "--ntest", "50", "--also", "knn400,coarse8_linear400,knnc8_400", *C,
-        out="answers/linear400_from_linear400_n50.npz")
-    run(sc, "answers", "--probe", "linear300app", "--ntest", "50", *C, out="answers/linear300app_from_linear300app_n50.npz")
-    for app in ("blue", "checker"):
-        run(sc, "--app", app, "answers", "--probe", "linear300app", "--ntest", "50", *C,          # 完整定律：V4 要重算 V1–V3（PEXAM2-1 #13）
-            out=f"answers/linear300app_from_linear300app_{app}_n50.npz")
-    run(sc, "--main", "linear400", "--knn", "knn400", "--coarse", "coarse8_linear400", "--sizes", "25,50,100,200,400", "--ntest", "50",
+    main = reader(sc, 400, 50)                                   # E5：完整集同样走 V8 → 加噪选 λ 的分支（Codex PEXAM2-2 #1）
+    answers(sc, f"answers/{main}_from_{main}_n50.npz", "--probe", main, "--ntest", "50", "--also",
+            "knn400,coarse8_linear400,knnc8_400,linear400lo,linear400hi,coarse8_linear400lo,coarse8_linear400hi", *C)
+    answers(sc, "answers/linear300app_from_linear300app_n50.npz", "--probe", "linear300app", "--ntest", "50", *C)
+    for app in ("blue", "checker"):                     # 完整定律：V4 要重算 V1–V3（PEXAM2-1 #13）
+        answers(sc, f"answers/linear300app_from_linear300app_{app}_n50.npz", "--probe", "linear300app", "--ntest", "50", *C,
+                pre=("--app", app))
+    run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
     run(sc, "--main", "linear300app", "--knn", "knn300app", "--coarse", "none", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
