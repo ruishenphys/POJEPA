@@ -11,8 +11,8 @@ as corrected by §11 (2026-12-16, Jerry 01:14 UTC):
   V1-V3, V6; native 12x12 is not available for these scenes; the step-wise readout reuses the fine Q-main references (no own
   validation). A cell's score (models only) is the equal-weight mean of the e* of every powered main readout, each clipped at 2.
 Second-order scenes score position and velocity (secant velocity, audit E7) inside each readout; a readout enters a cell only if
-both pass (strict reading). Reduced set (spec §8.3): directions at 15 % and 50 % only, so V2 is "not tested" and only the
-provisional admission is reported. Push orientation is not scored (PEXAM2-1 #8).
+both pass (strict reading). Reduced set: 30 test trajectories, directions at all four doses (so V2 is tested), no single-parameter
+laws, qualitative = action-blind only; both admissions are reported. Push orientation is not scored (PEXAM2-1 #8).
 usage: python pexam2_score.py --scene S --enc vjepa2 --main linear100 --knn knn100 --coarse coarse8_linear100 --sizes 25,50,100 --ntest 30 --reduced
 """
 import argparse, json, os, re, sys
@@ -43,7 +43,7 @@ QUAL = pc.QUALITATIVE[NAME]
 B = pe.BOOT_REPS
 RED = "_reduced" if args.reduced else ""
 VEL_TARGET = "secant_v1"          # E7：与 pexam2_validate.VEL_TARGET 相同
-PROTOCOL = "spec11_v2"            # 答卷按 §11 生成（pexam2_validate.cmd_answers；v2：新 λ 网格、λ 灵敏度读卷器、打靶多解计数）
+PROTOCOL = "spec11_v3"            # 答卷按 §11 生成（pexam2_validate.cmd_answers；v2：新 λ 网格、λ 灵敏度读卷器、打靶多解计数）
 CLIP = 2.                         # §11.4：每个 e* 进总分前截到 2
 MIN_PAIRS = 10                    # §11.3：可分辨的对少于 10 对时 τ 不判
 
@@ -200,7 +200,9 @@ def tau_distinguishable(a, b, keys):
 
 def saturation(q, tag):
     """V5（§3.3）：各库大小的线性探针在同一批测试真实未来特征上的感知底，逐 T 报。饱和 = 最后一次翻倍每个 T 的比值都 ≥ 0.95。"""
-    sys.argv = [sys.argv[0], "--scene", NAME, "--enc", args.enc, "fit"]
+    if args.prand in ("combo", "extrap"):
+        return dict(saturated=None, note="规格 §13.2：V5 只在 ID 档（prand=train）上做")
+    sys.argv = [sys.argv[0], "--scene", NAME, "--enc", args.enc, *(["--prand", args.prand] if args.prand else []), "fit"]   # PEXAM5：同一档的数据和特征
     import importlib.util
     spec = importlib.util.spec_from_file_location("pv", str(Path(__file__).parent / "pexam2_validate.py"))
     pv = importlib.util.module_from_spec(spec); spec.loader.exec_module(pv)
@@ -274,8 +276,11 @@ def v8_cells(reader, q, tag=None):
     if not d.get("reader_sha256"):
         return None
     if tag is not None:
-        wins = np.load(ROOT / "answers" / f"{tag}.npz")["wins"]
-        if [list(map(int, w)) for w in wins] != d.get("window_list"):
+        a = np.load(ROOT / "answers" / f"{tag}.npz")
+        if [list(map(int, w)) for w in a["wins"]] != d.get("window_list"):
+            return None
+        # Codex PEXAM2-3 #3：答卷生成时的读卷器权重 = V8 测的权重（同名读卷器重拟合后，旧答卷不能借新 V8 放行）
+        if "reader_sha256" not in a.files or str(a["reader"]) != reader or json.loads(str(a["reader_sha256"])) != d["reader_sha256"]:
             return None
     return {T: bool(x) for T, x in zip(TIMES, d["pass_by_T"][q])}
 
@@ -393,8 +398,8 @@ def main():
         rep[f"readout_{kind}"] = per
         rep[f"cell_{kind}"] = {T: [ro for ro in rep["readouts"] if per[ro][T]] for T in TIMES}
     rep["lambda_sensitivity"] = lambda_sensitivity(src, qs)
-    for key, f in (("V8", ROOT / "report" / f"v8_{args.main}.json"), ("V8_coarse8", ROOT / "report" / f"v8_{args.coarse}.json"), ("library", ROOT / "report" / "library_frozen.json"),
-                   ("reader_choice", ROOT / "report" / "reader_choice.json")):
+    for key, f in (("V8", ROOT / "report" / f"v8_{args.main}.json"), ("V8_coarse8", ROOT / "report" / f"v8_{args.coarse}.json"), ("library", LIB_ROOT / "report" / "library_frozen.json"),
+                   ("reader_choice", LIB_ROOT / "report" / "reader_choice.json")):     # PEXAM5（§13.2）：库和读卷器选择只在 ID 档定，三档共用
         if f.exists():
             d = json.loads(f.read_text())
             if key.startswith("V8"):
