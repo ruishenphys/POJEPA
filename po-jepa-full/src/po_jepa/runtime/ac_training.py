@@ -72,12 +72,12 @@ def _official_state(path: Path) -> tuple[dict, str]:
 
 def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
     """模型初始化 RNG 局部隔离（种子同 PO-JEPA）；官方规模从 PO_JEPA_AC_CHECKPOINT 指向的官方权重载入。"""
-    from . import checks
-    spec = ac_baseline.spec_for(condition)
+    from . import checks, comparison
+    spec = comparison.ac_spec(condition)   # TIERB：档位下 jepa_wm_small 按档放大（comparison.choose_jepa_wm），其余同 spec_for
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(checks.model_seed())
         model = ac_baseline.ACPredictor(spec)
-    info = ac_baseline.describe(condition)
+    info = ac_baseline.describe(condition, spec)
     if condition == "vjepa2_ac":
         from po_jepa import datasets, encoders
         if datasets.active().knobs.encoder != encoders.DEFAULT:
