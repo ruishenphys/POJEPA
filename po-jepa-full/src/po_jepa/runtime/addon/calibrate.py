@@ -101,7 +101,10 @@ def _jepa_only(condition, device):
         loss = loss_config_from_protocol(config["loss"])
         return build_fixed_fourier(config["model"], check.model_seed(), device), replace(loss, time_weight=0., space_weight=0.)
     if condition == "transformer_consistency":
-        return comparison.build_condition("matched_transformer", device)
+        # TIERB：时间一致性走损失（整体流结构的协议写 structure，TF 没有这个结构；conditions.tf_consistency_loss），λ 仍都是 0
+        from .conditions import tf_consistency_loss
+        model, loss = comparison.build_condition("matched_transformer", device)
+        return model, tf_consistency_loss(loss)
     if condition == "po_jepa_rollout_sup":   # 08 §6：和 v7 的 workflow.calibrate_weights 相同的模型和零权重
         # S28d：切分跟变体走（S28b 固定二等分已撤），和同一变体的基础标定、rollout_sup 训练同一种切分
         return comparison.build_condition("po_jepa_no_consistency", device)
@@ -112,10 +115,24 @@ def _gradient_norms(condition, model, batch, loss, step) -> dict:
     """三项梯度范数，键 jepa、time、space、grad_jepa、grad_time、grad_space（16 §3.2 第 5 步）。
     S28b：step 是这批在查询序列里的序号，多段切分按它抽 k。"""
     if condition == "transformer_consistency":
-        return calibration.generic_gradient_norms(model, batch, loss_config=loss, step=step)
+        # TIERB：另记两项梯度的内积 grad_time_space_dot（同一次求导），供标定后算 share_combined；λ 的计算不读它
+        norms, gradients = calibration.generic_gradients(model, batch, loss_config=loss, step=step)
+        return dict(norms, grad_time_space_dot=_dot(gradients["time"], gradients["space"]))
     if condition == "po_jepa_rollout_sup":   # time 一格是 L_roll（08 §6）；S28d：多段切分按批序号抽 k
         return calibration.rollout_gradient_norms(model, batch, loss_config=loss, step=step)
     return training.consistency_gradient_norms(model, batch, loss_config=loss, step=step)
+
+
+def _dot(first, second) -> float:
+    """两组同序逐参数梯度的内积（float64；None 视为零）。"""
+    return sum(float((a.double()*b.double()).sum()) for a, b in zip(first, second, strict=True) if a is not None and b is not None)
+
+
+def combined_share(row: dict, time_weight: float, space_weight: float):
+    """TIERB（A4 另报，只记录）：一批上 ‖λ_t g_t + λ_s g_s‖/‖g_jepa‖（w = 1），由这批的 |g_t|、|g_s|、<g_t, g_s> 按
+    Gram 展开算（标定时 λ 要等全部批量完才知道，逐参数梯度不留）；强抵消时有舍入，负值截到 0。g_jepa 为 0 时 None。"""
+    square = (time_weight*row["grad_time"])**2+(space_weight*row["grad_space"])**2+2*time_weight*space_weight*row["grad_time_space_dot"]
+    return math.sqrt(max(square, 0.))/row["grad_jepa"] if row["grad_jepa"] > 0 else None
 
 
 def _pretrain_step(condition, model, optimizer, batch, loss, completed):
@@ -179,6 +196,12 @@ def calibrate_condition(condition, features, device) -> dict:
         # 初始状态只记录：transformer_consistency 的 p_out 零初始化，一致性梯度恰为 0，记 None（S10b §9 第 13 条）
         initial_weights[name] = rho*before["median"]["grad_jepa"]/before["median"][key] if before["median"][key] > 0 else None
     graph = config["model"]["graph"]
+    extra = {}
+    if condition == "transformer_consistency":   # TIERB：标定出的 λ_t、λ_s 下、标定那几批、w = 1 的两项合起来占比，取中位数（同 λ 的统计量）
+        values = [combined_share(r, weights["time_weight"], weights["space_weight"]) for r in measured]
+        values = [v for v in values if v is not None]
+        extra = dict(share_combined=statistics.median(values) if values else None,
+                     share_combined_definition="median over calibration batches of |λ_t g_t + λ_s g_s| / |g_jepa| at w = 1")
     return dict(condition=condition, rho=rho, batches=len(measured), statistic="median", method="v6_after_jepa_pretraining",
                 pretrain_updates=pre, pretrain_history=history, per_batch=measured, median=median, mean=after["mean"],
                 initial_state=dict(per_batch=initial, **before, **initial_weights), **weights,
@@ -186,7 +209,7 @@ def calibrate_condition(condition, features, device) -> dict:
                 v4_overlay_sha256_before=cache.file_sha(OVERLAY),
                 space_weight_source="base_calibration" if condition == "po_jepa_rollout_sup" else "calibrated",
                 note="仿真补跑标定；λ 写进 configs/calibration/addon/，三个种子共用"
-                     + ("；po_jepa_rollout_sup 的 time 一格是 L_roll，time_weight 即 λ_r" if condition == "po_jepa_rollout_sup" else ""))
+                     + ("；po_jepa_rollout_sup 的 time 一格是 L_roll，time_weight 即 λ_r" if condition == "po_jepa_rollout_sup" else ""), **extra)
 
 
 def _relative(path: Path) -> str:
@@ -211,7 +234,7 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
     """16 §3.2：output 是已建好的空目录。依次标定 calibration.calibrated_conditions()（默认变体是 CALIBRATED_CONDITIONS，主结构只有 rollout_sup），全部完成后写记录和补跑标定文件，返回写入的内容。
     base（S26a）是基础标定的来源（BASE_CALIBRATIONS）；记录里的 v7_calibration_* 指的就是这份基础标定，另记 base_calibration。"""
     check.require_variant_allowed(None, "补跑标定")   # G14-fix1（Codex G14 P1）：直接调用也拦住
-    check.require_consistency_switches_allowed(None, "补跑标定", builds_other_conditions=True)   # CNORM1 Codex P2
+    check.require_consistency_switches_allowed(None, "补跑标定", builds_other_conditions=True, addon_command=True)   # CNORM1 Codex P2
     path = calibration.addon_calibration_path()
     if path.exists():
         raise ValueError(f"补跑标定文件已存在：{path}。它可能已被训练任务用过，不覆盖；确实要重标定请先告诉 Jerry")
@@ -219,6 +242,8 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
     v7_sha = require_base_calibration(base)
     # MS：主结构变体（BE 或档位）下只标 po_jepa_rollout_sup（calibration.calibrated_conditions），不建 TF、fixed_fourier
     calibrated = calibration.calibrated_conditions()
+    if not calibrated:   # TIERB：当前变体一个补跑条件都建不出来（run.py 和 checks 已经拦了，这里防直接调用）
+        raise ValueError("当前变体没有能标定的补跑条件")
     results = {c: calibrate_condition(c, Path(features), device) for c in calibrated}
     if require_base_calibration(base) != v7_sha:
         raise ValueError("v7 calibration file changed during calibrate-addon")
@@ -228,7 +253,7 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
     payload = {c: dict(rho=r["rho"], time_weight=r["time_weight"], space_weight=r["space_weight"], source=source)
                for c, r in results.items()}
     partition = protocol["loss"].get("temporal_partition", "bisection")
-    if partition != "bisection":   # S28d：λ_r 是对 2^k 段滚动标的（calibration.entry_keys）
+    if partition != "bisection" and "po_jepa_rollout_sup" in payload:   # S28d：λ_r 是对 2^k 段滚动标的（calibration.entry_keys）；TIERB：正式方法档位根不标它
         payload["po_jepa_rollout_sup"][calibration.ROLLOUT_PARTITION_KEY] = partition
     payload.update(sigma_z_used=protocol["model"]["graph"]["sigma_z"], v7_calibration_sha256=v7_sha)
     header = f"# 仿真补跑标定（run.py calibrate-addon 自动写入，勿手改）：{data.datasets.active().tag}，{check.v7_updates()} 步\n"

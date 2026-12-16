@@ -750,19 +750,24 @@ def spatial_predictions(model: POJEPA, raw_z: Tensor, controls: ActionSegments,
     difference = restricted_prediction-coarse_prediction
     if not torch.isfinite(difference).all():
         raise ValueError("spatial raw float32 difference must remain finite")
-    extra = {}
-    if raw_target is not None:
-        if not isinstance(raw_target, Tensor) or raw_target.shape != raw_z.shape or raw_target.device != raw_z.device:
-            raise ValueError("raw_target must match raw_z in shape and device")
-        _temporal_raw_contract(raw_target, "raw_target")
-        with torch.no_grad():
-            change = apply_spatial_transfer(raw_target.detach(), transfer).to(torch.float64)-coarse_z.detach().to(torch.float64)
-            energy = change.square().mean(dim=(1, 2))
-        if not torch.isfinite(energy).all():
-            raise ValueError("spatial reference change energy must be finite")
-        extra = dict(coarse_start=coarse_z, reference_energy=energy)
+    extra = {} if raw_target is None else dict(coarse_start=coarse_z,
+                                               reference_energy=spatial_reference_energy(raw_z, raw_target, coarse_z, transfer))
     return SpatialPredictions(restricted_prediction, coarse_prediction, difference,
                               duration.clone(), transfer.target, input_scale(raw_z), **extra)
+
+
+def spatial_reference_energy(raw_z: Tensor, raw_target: Tensor, coarse_z: Tensor, transfer: SpatialTransfer) -> Tensor:
+    """SSTR：reference_energy = mean_(N,E)((RZ* − RZ)²)，float64 [B]，停梯度（真实未来经同一个 R 粗化，定 ε_inv 的尺度）。
+    TIERB：从 spatial_predictions 里原样提出来，generic_consistency.spatial_predictions（TF 加一致性）用同一个函数。"""
+    if not isinstance(raw_target, Tensor) or raw_target.shape != raw_z.shape or raw_target.device != raw_z.device:
+        raise ValueError("raw_target must match raw_z in shape and device")
+    _temporal_raw_contract(raw_target, "raw_target")
+    with torch.no_grad():
+        change = apply_spatial_transfer(raw_target.detach(), transfer).to(torch.float64)-coarse_z.detach().to(torch.float64)
+        energy = change.square().mean(dim=(1, 2))
+    if not torch.isfinite(energy).all():
+        raise ValueError("spatial reference change energy must be finite")
+    return energy
 
 
 def spatial_invariant_epsilon(reference_energy: Tensor) -> Tensor:

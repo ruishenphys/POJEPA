@@ -154,6 +154,21 @@ SCALE_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # LSCORE（2026-12-05，Jerry 卡上定阶梯主统计量，AUDIT1 #14）：档位下另放行 identity（“不动”：预测 = 起点帧）。它没有参数、输出和变体无关，
 # 只用来给阶梯主分数当分母（tools/summarize_ladder.py）；不建任何带档位宽度的模型，所以不进 SCALE_CONDITIONS。
 SCALE_REFERENCE_CONDITIONS = ("identity",)
+# TIERB（2026-12-16，Stage 1 方案 §4 P4、P6；docs/segments/TIERB.md）：两个对照也在档位下配好。
+#   transformer_consistency（A4，TF 加一致性；Jerry 12-16 11:36 UTC 卡上定“时间加空间两项”）：模型就是同档 matched_transformer
+#     （同一个登记规格、同一个 model_seed，初始权重逐位相同），λ_t、λ_s 由同档同变体的补跑标定在 TF 上按 ρ = 1 标；
+#     空间项的形式跟协议（--space-structure 带 inv 时是尺度不变形式，和 LF 同一项）；时间项一律走损失（TF 没有结构上的时间一致性，
+#     整体流结构协议里的 time_consistency=structure 对它改回 loss）。
+#   jepa_wm_small（A6，JEPA-WM 配方的参数匹配版）：宽、头、层取同档 TF（scale.yaml），前馈隐层宽从 configs/train/scale_baselines.yaml
+#     的三个预登记候选里按“和本档 PO 参数差最小、差 ≤ 1%”选（comparison.choose_jepa_wm），训练配方（4 帧片段、teacher forcing + 2 步
+#     滚动、学习率、权重衰减）和基础档相同。
+# 两者和 SCALE_CONDITIONS 分开列，阶梯的条件集合和以前的测试、任务表不变。DINO-WM、AC-small、官方 AC 在档位下仍没有配法，照旧拒绝。
+SCALE_BASELINE_CONDITIONS = ("transformer_consistency", "jepa_wm_small")
+# TIERB：正式方法（整体流结构 --structure lf/lf-drive、空间一致性结构 --space-structure）的档位根里也放行这几个对照和 identity，
+# Stage 1 的 2×2（LF、TF × 加不加一致性）和 JEPA-WM 臂因此在同一个结果根、同一份标定（σ_z）、同一份预登记里。TF、JEPA-WM 的结构不读
+# 这两个开关（TF 只在 dg 打开时多块内一阶矩读入，和 SSTR2 的写法相同），所以和放在现结构根里是同一个模型。只在档位下放行：基础规模的
+# LF/SSTR 根照旧只收 PO 两个条件（比较用同档阶梯的那条 TF）。
+TIER_ROOT_BASELINE_CONDITIONS = ("matched_transformer", *SCALE_BASELINE_CONDITIONS)
 # METHOD（2026-12-05，进步空间分析 §4 第 7 项；Jerry 18:59 UTC 定：数据、步数、参数档位、评测都和对比模型一致时，方法自己加的
 # 损失或改动属于方法本身）：阶梯诊断出病因后能直接打开的四个方法开关，默认都关，关时变体 dict 里没有这些键，job.json、预登记、
 # 标定文件名、检查点、数值都和以前逐位相同。都只接主结构（BE 带画图部分）；docs/segments/METHOD.md 有推导和用法。
@@ -515,19 +530,29 @@ def space_structure_suffix(variant: dict) -> str:
         raise ValueError(f"unknown space structure {value}")
     return "" if value == "off" else "~s"+value.replace("-", "")
 
-def require_space_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+def tier_root_baselines() -> bool:
+    """TIERB：当前变体是不是档位根（变体 dict 里有 scale）。是的话整体流结构、空间一致性结构开关下另放行 TIER_ROOT_BASELINE_CONDITIONS 和
+    identity；补跑标定、check-addon 也不再因为“要建别的条件、共用预登记”被这两个开关拒绝（它们只标、只查 condition_allowed 放行的条件，
+    同一个根本来就共用一份预登记；只认 addon_command=True 的调用，equal-step 照旧拒绝）。"""
+    return "scale" in v7_variant()
+
+def require_space_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False,
+        addon_command: bool = False) -> None:
     """SSTR：空间一致性结构开关开着时只有 SPACE_STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改了空间项的梯度，
-    要按新形式重新标定），但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    要按新形式重新标定），但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。
+    TIERB：规模档位下另放行 TIER_ROOT_BASELINE_CONDITIONS 和 identity，补跑标定、check-addon（addon_command=True）也放行（tier_root_baselines）；equal-step 照旧拒绝。"""
     space = v7_variant().get("space_structure")
     if space is None:
         return
-    if condition is None and builds_other_conditions:
+    if condition is None and builds_other_conditions and not (addon_command and tier_root_baselines()):
         raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
                          "或和别的任务共用同一份预登记")
     if condition is not None and condition not in SPACE_STRUCTURE_CONDITIONS and not (
-            space == "dg" and "multires_jepa" in v7_variant() and condition in SPACE_MOMENT_ARM_CONDITIONS):
+            space == "dg" and "multires_jepa" in v7_variant() and condition in SPACE_MOMENT_ARM_CONDITIONS) and not (
+            tier_root_baselines() and condition in (*TIER_ROOT_BASELINE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS)):
         raise ValueError(f"空间一致性结构开关（{SPACE_STRUCTURE_ENV}={space}）下不能建条件 {condition}：只用于 "
-                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF；单开 dg 加多分辨率对照臂时另收臂上的 TF）")
+                         f"{', '.join(SPACE_STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF；单开 dg 加多分辨率对照臂时另收臂上的 TF；"
+                         f"规模档位下另收 {', '.join((*TIER_ROOT_BASELINE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS))}）")
 
 def structure_suffix(variant: dict) -> str:
     """LF：结构开关的后缀（标定文件名、汇总分组、结果目录同一写法）：lf → ~lf，lf-drive → ~lfd，默认 be 为空。放在最后。"""
@@ -537,18 +562,22 @@ def action_transport_suffix(variant: dict) -> str:
     """TRN：动作搬运的后缀（标定文件名、汇总分组、结果目录同一写法）：periodic → ~trp，zero → ~trz，默认 off 为空。放在最后（结构后缀、空间一致性后缀之后）。"""
     return {"off": "", "periodic": "~trp", "zero": "~trz"}[variant.get("action_transport", "off")]
 
-def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+def require_structure_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False,
+        addon_command: bool = False) -> None:
     """LF：整体流结构下只有 STRUCTURE_CONDITIONS 能建模型；标定类命令（condition=None）放行（改前向和目标式，要按新结构重新标定），
-    但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。"""
+    但自己建别的条件或和别的任务共用预登记的命令（补跑标定、check-addon、equal-step）拒绝。
+    TIERB：规模档位下另放行 TIER_ROOT_BASELINE_CONDITIONS 和 identity，补跑标定、check-addon（addon_command=True）也放行（tier_root_baselines）；equal-step 照旧拒绝。"""
     structure = v7_variant().get("structure")
     if structure is None:
         return
-    if condition is None and builds_other_conditions:
+    if condition is None and builds_other_conditions and not (addon_command and tier_root_baselines()):
         raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能用于{what or '这个命令'}：它要建不受这个开关影响的条件，"
                          "或和别的任务共用同一份预登记")
-    if condition is not None and condition not in STRUCTURE_CONDITIONS:
+    if condition is not None and condition not in STRUCTURE_CONDITIONS and not (
+            tier_root_baselines() and condition in (*TIER_ROOT_BASELINE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS)):
         raise ValueError(f"整体流结构（{STRUCTURE_ENV}={structure}）下不能建条件 {condition}：只用于 "
-                         f"{', '.join(STRUCTURE_CONDITIONS)}（比较用同档阶梯里的那条 TF）")
+                         f"{', '.join(STRUCTURE_CONDITIONS)}（基础规模下比较用同档阶梯里的那条 TF；规模档位下另收 "
+                         f"{', '.join((*TIER_ROOT_BASELINE_CONDITIONS, *SCALE_REFERENCE_CONDITIONS))}）")
 
 def consistency_normalization_suffix(variant: dict) -> str:
     """CNORM 开关二：均衡分母的后缀（标定文件名、汇总分组、结果目录同一写法）：balanced → ~cnbal，默认 lemma 为空。"""
@@ -563,16 +592,18 @@ def consistency_weights_suffix(variant: dict) -> str:
     source = variant.get("consistency_weights_from", "own")
     return f"~lw{source}" if source != "own" else ""
 
-def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False) -> None:
+def require_consistency_switches_allowed(condition: str | None, what: str = "", *, builds_other_conditions: bool = False,
+        addon_command: bool = False) -> None:
     """CNORM：λ 取另一档只给 CONSISTENCY_WEIGHTS_FROM_CONDITIONS，标定类命令（condition=None）拒绝（它不改模型和目标式，λ 不是本档标定的）；
     均衡分母只给 CONSISTENCY_NORMALIZATION_CONDITIONS，标定类命令放行（改了损失的量级，要按新分母重新标定）；
     补空间特征值取 1 只给 COMPLEMENT_EIGENVALUE_CONDITIONS，标定类命令放行（改了前向，要按新结构重新标定）。
     builds_other_conditions=True：命令自己建别的条件或和别的任务共用预登记（补跑标定、check-addon、equal-step），
     condition=None 时均衡分母和补空间特征值取 1 也拒绝（CNORM1 Codex P2：这些拒绝原来只在 run.py 外层）。
-    LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。"""
-    require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
+    LF：结构开关的同类拒绝也在这里（require_structure_allowed，同一组参数）。
+    TIERB：addon_command=True 只由补跑标定、check-addon 传；规模档位下这两个命令不因 LF、SSTR 开关被拒（equal-step 不传，照旧拒绝）。"""
+    require_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions, addon_command=addon_command)
     # SSTR：空间一致性结构开关的同类拒绝也在这里（同一组参数）
-    require_space_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions)
+    require_space_structure_allowed(condition, what, builds_other_conditions=builds_other_conditions, addon_command=addon_command)
     variant = v7_variant()
     source = variant.get("consistency_weights_from")
     if source is not None and condition not in CONSISTENCY_WEIGHTS_FROM_CONDITIONS:
@@ -699,8 +730,8 @@ def scale_tier() -> dict | None:
 def require_scale_allowed(condition: str | None) -> None:
     """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
     LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。
-    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。"""
-    configured = (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS, *SCALE_ADDON_CONDITIONS)
+    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。TIERB：另放行 SCALE_BASELINE_CONDITIONS（TF 加一致性、JEPA-WM 按档放大）。"""
+    configured = (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS, *SCALE_ADDON_CONDITIONS, *SCALE_BASELINE_CONDITIONS)
     if condition is not None and "scale" in v7_variant() and condition not in (*configured, *SCALE_REFERENCE_CONDITIONS):
         raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(configured)} "
                          f"配了规模（另有不建模型的参照 {', '.join(SCALE_REFERENCE_CONDITIONS)}）")
@@ -744,8 +775,9 @@ def require_bounded_expansion_allowed(condition: str | None) -> None:
     自己决定（run.py calibrate 要按新结构重新标定，所以放行；MS 起补跑标定、check-addon 只建 condition_allowed 放行的条件，
     BE 下就是 po_jepa_rollout_sup 和两个单项消融，不再建 TF）。"""
     variant = v7_variant()
-    if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS) and "scale" in variant:
+    if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS, *SCALE_BASELINE_CONDITIONS) and "scale" in variant:
         return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
+                 # TIERB：TF 加一致性（同档 TF 的模型）、按档放大的 JEPA-WM 同理
     allowed = (*BOUNDED_EXPANSION_CONDITIONS, *BOUNDED_EXPANSION_ADDON_CONDITIONS)
     if condition is not None and "bounded_expansion" in variant and condition not in allowed:
         raise ValueError(f"限放大结构（{BOUNDED_EXPANSION_ENV}）下不能建条件 {condition}：它不受这个开关影响，结果会写进名不副实的 "

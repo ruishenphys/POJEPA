@@ -33,7 +33,7 @@ DINO-WM、JEPA-WM 参数匹配版（Jerry 2026-11-25 定两个都加；报告 ba
 - 上下文窗口 context_frames = 3（两者上游 num_hist = 3）：滚动时每一步只把最近 3 帧（和它们的动作）送进预测器，
   AC 的 context_frames = 0 表示看全部历史帧（原样不变）。
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace as dataclass_replace
 from functools import partial
 import math
 
@@ -115,6 +115,18 @@ SMALL = ACSpec(width=64, depth=1, heads=4, mlp_ratio=3.5)   # 2026-11-08：MLP 2
 DINO_WM_SMALL = ACSpec(width=64, depth=1, heads=4, mlp_ratio=4.0, conditioning="feature", action_embed_dim=10, head_dim=16,
                        mlp_hidden=176, context_frames=3)
 JEPA_WM_SMALL = ACSpec(width=64, depth=1, heads=4, mlp_ratio=0.5, conditioning="adaln", context_frames=3)
+
+
+def adaln_spec(*, width: int, heads: int, depth: int, mlp_hidden: int) -> ACSpec:
+    """TIERB：JEPA-WM（AdaLN 配方）按档放大的规格。除宽、头、层和前馈隐层宽外都和 JEPA_WM_SMALL 相同（context_frames 3、no-prop）。
+    上游 FWAdaLNBlock 的前馈隐层宽是 int(宽 × mlp_ratio)，这里 mlp_ratio = mlp_hidden / 宽，并核 int(宽 × mlp_ratio) 恰好等于 mlp_hidden
+    （浮点舍入要是让它少 1 就报错，不悄悄少一列）。"""
+    if any(type(v) is not int or v <= 0 for v in (width, heads, depth, mlp_hidden)):
+        raise ValueError("width, heads, depth and mlp_hidden must be positive integers")
+    ratio = mlp_hidden/width
+    if int(width*ratio) != mlp_hidden:
+        raise ValueError(f"mlp_hidden {mlp_hidden} is not reproduced by int(width × mlp_ratio) at width {width}")
+    return dataclass_replace(JEPA_WM_SMALL, width=width, heads=heads, depth=depth, mlp_ratio=ratio)
 
 
 def spec_for(condition: str) -> ACSpec:
@@ -356,8 +368,9 @@ def parameter_count(model: nn.Module) -> int:
     return sum(p.numel() for p in model.parameters())
 
 
-def describe(condition: str) -> dict:
-    spec = spec_for(condition)
+def describe(condition: str, spec: ACSpec | None = None) -> dict:
+    """spec 不给时是 spec_for(condition)（以前的写法）；TIERB：规模档位下 jepa_wm_small 给按档放大的规格（comparison.ac_spec）。"""
+    spec = spec_for(condition) if spec is None else spec
     out = dict(condition=condition, spec=spec_snapshot(spec), init="official_checkpoint" if condition == "vjepa2_ac" else "scratch",
                checkpoint_url=OFFICIAL_CHECKPOINT_URL if condition == "vjepa2_ac" else None)
     if condition in WM_CONDITIONS:   # AC 两个条件的描述逐键不变

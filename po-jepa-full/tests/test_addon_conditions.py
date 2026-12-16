@@ -338,7 +338,9 @@ def test_consistency_share_dispatch(monkeypatch, condition):
     seen = []
     fake = dict(jepa=1., time=2., space=3., grad_jepa=4., grad_time=8., grad_space=2.)
     monkeypatch.setattr(training, "consistency_gradient_norms", lambda *a, **k: seen.append("po") or fake)
-    monkeypatch.setattr(calibration, "generic_gradient_norms", lambda *a, **k: seen.append("generic") or fake)
+    # TIERB：TC 的测量改走 generic_gradients（同一次求导另交回两项梯度，算只记录的 share_combined）
+    pair = dict(time=(torch.tensor([3., 4.]),), space=(torch.tensor([0., 2.]),))
+    monkeypatch.setattr(calibration, "generic_gradients", lambda *a, **k: seen.append("generic") or (fake, pair))
     monkeypatch.setattr(calibration, "rollout_gradient_norms", lambda *a, **k: seen.append("rollout") or fake)
     assert comparison.consistency_share(condition, model, batch, config, 3) is None
     result = comparison.consistency_share(condition, model, batch, config, 2)
@@ -346,8 +348,15 @@ def test_consistency_share_dispatch(monkeypatch, condition):
         assert result is None and seen == []
         return
     assert seen == [dict(transformer_consistency="generic", po_jepa_rollout_sup="rollout").get(condition, "po")]
+    extra = {}
+    if condition == "transformer_consistency":
+        a_t, a_s = config.time_weight, config.space_weight
+        extra = dict(share_combined=math.hypot(3*a_t, 4*a_t+2*a_s)/4., cosine_time_space=8./(5.*2.))
+        assert result["share_combined"] == pytest.approx(extra["share_combined"], rel=1e-12)
+        assert result["cosine_time_space"] == pytest.approx(.8, rel=1e-12)
+        result = dict(result, **extra)
     assert result == dict(**fake, warmup_scale=1.,
-                          share=dict(time=config.time_weight*8./4., space=config.space_weight*2./4.))
+                          share=dict(time=config.time_weight*8./4., space=config.space_weight*2./4.), **extra)
 
 
 @pytest.mark.parametrize("condition", ADDON)
@@ -929,6 +938,8 @@ def test_consistency_share_applies_warmup_scale(monkeypatch, condition):
     norms = dict(jepa=1., time=2., space=3., grad_jepa=4., grad_time=2., grad_space=1.)
     monkeypatch.setattr(training, "consistency_gradient_norms", lambda model, batch, loss_config, step=None: dict(norms))
     monkeypatch.setattr(calibration, "generic_gradient_norms", lambda model, batch, loss_config, step=None: dict(norms))
+    pair = dict(time=(torch.tensor([1.]),), space=(torch.tensor([1.]),))   # TIERB：TC 走 generic_gradients
+    monkeypatch.setattr(calibration, "generic_gradients", lambda model, batch, loss_config, step=None: (dict(norms), pair))
     monkeypatch.setattr(training, "consistency_warmup_scale", lambda loss_config, completed: .25)
     interval = checks.load_protocol()["monitoring"]["consistency_interval"]
     loss_config = Namespace(time_weight=.5, space_weight=8.)
