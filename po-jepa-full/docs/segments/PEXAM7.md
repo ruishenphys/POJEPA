@@ -17,7 +17,7 @@ v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17�
 | `tools/physics_exam_dwad/pexam7_inputs.py` | 命令行；两种输入文件的键、形状写在文件头 |
 | `tools/physics_exam_dwad/pexam7_export_dwad.py` | 双井、平流扩散、波动：从验卷答卷、dphys、report4 导出场景文件 |
 | `tools/physics_exam_dwad/check_export7.py` | 合成端到端核对：验卷答卷 → 场景文件 → 落盘，和手算一致 |
-| `tests/test_pexam7_inputs.py`、`tools/physics_exam_dwad/mutate_pexam7.py` | 测试 29 项；故意改坏 28 处 |
+| `tests/test_pexam7_inputs.py`、`tools/physics_exam_dwad/mutate_pexam7.py` | 测试 28 项；故意改坏 28 处 |
 
 ## 2. 算什么（公式和出处）
 
