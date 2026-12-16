@@ -165,13 +165,45 @@ def test_jepa_wm_is_10d_and_matched_at_base():
         arms.WMSACSpec(**{**arms.asdict(model.spec), "conditioning": "token", "context_frames": 0})
 
 
-def test_jepa_wm_at_tier_needs_tierb(monkeypatch):
-    if hasattr(arms.comparison, "ac_spec"):
-        pytest.skip("TIERB merged: tiered spec available")
-    arms.apply_env("1m", 10000, 1703)
+@pytest.mark.parametrize("scale", ["1m", "3m", "10m", "30m"])
+def test_jepa_wm_tier_is_reselected_for_10d(scale):
+    """档位下 A6：TIERB 的候选和规则，按 10 维模型的参数数重选；选中的是差最小的候选，差 ≤ 1%，构造出的模型就是它。"""
+    arms.apply_env(scale, 10000, 1703)
     cfg = arms.protocol(ev.get("wall"), dict(sigma_z=2., time_weight=0., space_weight=0.3))
-    with pytest.raises(ValueError, match="TIERB"):
-        arms.build("jepa_wm", cfg, "cpu")
+    po = arms.comparison.parameter_counts(arms.build_po(cfg, torch.device("cpu")))["total"]
+    chosen = arms.choose_jepa_wm(po)
+    tier = checks.scale_tier()
+    hidden = arms.comparison._scale_baselines_tier(scale)["mlp_hidden_candidates"]
+    assert [r["mlp_hidden"] for r in chosen["candidates"]] == hidden and chosen["tier"] == scale
+    for r in chosen["candidates"]:                                           # 候选的参数数按 10 维模型独立数一遍
+        spec = arms.WMSACSpec(**r["spec"])
+        assert (spec.action_dim, spec.width, spec.depth, spec.heads) == (10, tier["transformer"]["width"],
+                                                                         tier["transformer"]["layers"], tier["transformer"]["heads"])
+        assert int(spec.width*spec.mlp_ratio) == r["mlp_hidden"]
+        assert r["parameters"] == arms.ac_baseline.parameter_count(arms.ac_baseline.ACPredictor(spec))
+        assert r["absolute_difference"] == abs(r["parameters"] - po)
+    best = min(chosen["candidates"], key=lambda r: (abs(r["parameters"] - po), r["mlp_hidden"]))
+    assert chosen["mlp_hidden"] == best["mlp_hidden"] and chosen["parameters"] == best["parameters"]
+    assert chosen["parameter_match"]["matched"] and abs(chosen["parameters"] - po) <= 0.01*po
+    two = arms.comparison.choose_jepa_wm()                                   # 仿真的 2 维版本：只差动作嵌入的 8·宽 个参数
+    same = next(r for r in chosen["candidates"] if r["mlp_hidden"] == two["mlp_hidden"])
+    assert same["parameters"] - two["transformer_parameters"] == 8*tier["transformer"]["width"]
+    lo, hi = chosen["candidates"][0], chosen["candidates"][1]               # 同差取隐层宽小的
+    if (lo["parameters"] + hi["parameters"]) % 2 == 0:
+        assert arms.choose_jepa_wm((lo["parameters"] + hi["parameters"])//2)["mlp_hidden"] == lo["mlp_hidden"]
+    else:
+        assert scale != "1m"                                                 # 至少 1m 档要真的测到并列
+    if scale == "1m":
+        model, info = arms.build("jepa_wm", cfg, "cpu")
+        assert info["parameters"] == chosen["parameters"] and info["mlp_hidden"] == chosen["mlp_hidden"]
+        assert model.ac.core.action_encoder.in_features == 10 and info["spec"]["action_dim"] == 10
+        assert info["scale_baselines_config_sha256"] == chosen["scale_baselines_config_sha256"]
+
+
+def test_jepa_wm_refuses_unmatched(monkeypatch):
+    arms.apply_env("1m", 10000, 1703)
+    with pytest.raises(ValueError, match="1%"):
+        arms.build_jepa_wm("cpu", 2_000_000)
 
 
 # ---------------------------------------------------------------- 窗口和批

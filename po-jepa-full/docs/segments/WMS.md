@@ -70,7 +70,7 @@ encode 支持断点续跑：已经写完并且校验通过的行会跳过。每�
 
 ## 8. WMS-b：训练接入（2026-12-16）
 
-在 WMS-a 分支上接着做，只新增文件：`src/po_jepa/wms/{arms,windows,batches,training}.py`、`tools/make_wms_jobs.py`、`tests/test_wms_{train,jobs}.py`。共享文件（模型、runtime、ac_baseline、consumer_sources 列的文件）一个没改。
+在 WMS-a 分支上接着做（67f8d7e）；TIERB 合入后把 full-model 8f5004d 并了进来，A6 接上了规模档位（§8.3）。只新增文件：`src/po_jepa/wms/{arms,windows,batches,training}.py`、`tools/make_wms_jobs.py`、`tests/test_wms_{train,jobs}.py`。共享文件（模型、runtime、ac_baseline、consumer_sources 列的文件）一个没改。
 
 ### 8.1 入口
 
@@ -94,7 +94,7 @@ python -m po_jepa.wms.training train     --env wall --out-root D:/wms/out --run-
 |---|---|---|
 | lf（A1） | po_jepa_full | 开关和 Stage 1 正式方法的根逐字相同（MAIN_STRUCTURE_FLAGS + --scale + --structure lf --space-structure inv-nyq），照 checks.build_full_model 的顺序建（测试核对权重哈希相同） |
 | tf（A3） | matched_transformer | comparison.choose_architecture 按同档 PO 参数数选，1% 以内 |
-| jepa_wm（A6） | jepa_wm_small | AdaLN 核，动作按上游 "t (f d)" 拼成 10 维（`WMSACSpec`），4 行片段（3 帧上下文 + 1 帧，和仿真 AC 配方相同）、滚动 2 步，参数和同档 PO 差 1% 以内才放行 |
+| jepa_wm（A6） | jepa_wm_small | AdaLN 核，动作按上游 "t (f d)" 拼成 10 维（`WMSACSpec`），4 行片段（3 帧上下文 + 1 帧，和仿真 AC 配方相同）、滚动 2 步。规模档位下用 TIERB 的规则和候选（`configs/train/scale_baselines.yaml` 的三个前馈隐层宽，宽、头、层取同档 TF），按 10 维模型的参数数重选（`arms.choose_jepa_wm`），参数和同档 PO 差 1% 以内才放行 |
 
 协议里只换三个数，其余键和仿真同档 A1 逐键相同（测试核对）：
 
@@ -125,22 +125,22 @@ A3、A6 的一致性权重都为 0（和 comparison.build_condition 同一规则
 1. 训练少 5%（选择集从上游 train 里拿出），Push-T 只用相位 0（WMS-a）。报告里写明。
 2. 窗口按长度加权抽（照上游），和仿真的先抽轨迹不同。
 3. **限放大结构的动作界偏宽**：BE 里 c_B = 预算/|a|_max。|a|_max 取 ±12σ 是为了让 CEM 的样本不越界，但真数据的 |u| 典型值约 1.4，比值约 0.08，仿真里约 0.5，所以状态相关的动作通道相对更弱。没有改，因为改界会改 BE 的口径；CEM 样本超出 ±12σ 时 from_physical_segments 会直接报错。WMS-c 要知道这一点；要不要收紧到真数据的分位数，留给 Codex 和 Jerry。
-4. A6 的档位：TIERB 合入前只有 base 档能建（ac_baseline.spec_for），1m 以上会报错并提示等 TIERB。`arms.jepa_wm_spec` 已经先找 `comparison.ac_spec`，TIERB 合入后自动用分档配法；10 维动作会改变参数数，仍要 1% 以内。
+4. A6 的档位（TIERB 已合入，8f5004d）：10 维动作让动作嵌入多 8·宽 个参数，所以不直接拿仿真（2 维）选出的规格，而是用同一份候选按 10 维模型重选。实际结果是四档选中的隐层宽都和仿真相同（1m 120、3m 160、10m 400、30m 688），和同档 PO 的参数差是 0.25%、0.002%、0.04%、0.04%，base 档 0.15%。选法、候选和配置文件 SHA 写进训练登记。
 5. 数据加载是单进程 mmap（最多同时开 256 个文件），GPU 上可能是瓶颈，到 WMS-d 实测再说。
 6. CPU 多线程下结果不逐位确定（差约 1e-10）；单线程逐位确定，续跑测试用单线程。
 7. 没有做“训练前期一致性太弱”的早期检查。
 
 ### 8.9 验证（只在 CPU 上做）
 
-- `pytest tests/test_wms_train.py tests/test_wms_jobs.py tests/test_wms_data.py`：22 + 3 + 15 项全过（共 40 项，约 65 秒）。合成 PointMaze + 会随 token 变化的假编码器，覆盖开关和 Stage 1 逐字相同、协议只换三个数、PO 权重哈希和 build_full_model 相同、10 维拼接顺序、窗口和片段的动作下标、精确段边界、选择集和规划划分隔离、标定公式、三臂训练加选点加规划加载、单线程续跑逐位相同、登记对不上时拒绝、任务表每条命令都能被入口原样解析。
-- 故意改坏 14 处，只跑 `tests/test_wms_train.py`：第一轮抓到 9 处（动作下标、目标行、τ、片段和规划两处 10 维拼接顺序、合法窗口计数、λ_s 公式、BE 界、对照臂的 λ_s）。漏掉 5 处：文件动作不除 action_scale（合成 PointMaze 的 action_scale 是 1）、训练窗口不随步号变、选择集少最后一个起点、σ_z 少一行、选点指标换成最大值。各补了一项测试（`test_action_scale_divides_file_actions`、`test_sigma_z_rows_and_value` 和三处断言）以后，这 5 处也都抓到，14 处全抓到。
+- `pytest tests/test_wms_train.py tests/test_wms_jobs.py tests/test_wms_data.py`：26 + 3 + 15 项全过（共 44 项，约 95 秒）。合成 PointMaze + 会随 token 变化的假编码器，覆盖开关和 Stage 1 逐字相同、协议只换三个数、PO 权重哈希和 build_full_model 相同、10 维拼接顺序、窗口和片段的动作下标、精确段边界、选择集和规划划分隔离、标定公式、三臂训练加选点加规划加载、单线程续跑逐位相同、登记对不上时拒绝、任务表每条命令都能被入口原样解析。
+- 故意改坏 14 处，只跑 `tests/test_wms_train.py`：第一轮抓到 9 处（动作下标、目标行、τ、片段和规划两处 10 维拼接顺序、合法窗口计数、λ_s 公式、BE 界、对照臂的 λ_s）。漏掉 5 处：文件动作不除 action_scale（合成 PointMaze 的 action_scale 是 1）、训练窗口不随步号变、选择集少最后一个起点、σ_z 少一行、选点指标换成最大值。各补了一项测试（`test_action_scale_divides_file_actions`、`test_sigma_z_rows_and_value` 和三处断言）以后，这 5 处也都抓到，14 处全抓到。A6 分档重选另改坏 4 处（选最大差、按 2 维模型数参数、不拦 1%、并列取大的），前 3 处直接抓到，第 4 处补了一个并列的断言后抓到。
 - 没做的：真特征、GPU、正式步数的试跑。
 
 ### 8.10 审核要点（给 Codex）
 
 1. `batches.window_controls`：段边界直接写 i/5、(i+1)/5，动作值仍走 from_physical_segments 换算；终点秒 = 起点秒 + d·周期。
 2. `PreparedActions.env_steps`：第 s 行起的动作是环境第 p + 5s 步起的 5d 个，和 WMS-a 的 interval_actions 一致吗。
-3. `arms.frameskip_actions` 和 `batches.load_clips`：10 维拼接是 [a0x, a0y, …, a4x, a4y]，和上游 "t (f d)" 一致吗。
+3. `arms.choose_jepa_wm`：档位下按 10 维模型重选前馈隐层宽，规则和 TIERB 的 `comparison.choose_jepa_wm` 是否一致。`arms.frameskip_actions` 和 `batches.load_clips`：10 维拼接是 [a0x, a0y, …, a4x, a4y]，和上游 "t (f d)" 一致吗。
 4. 标定 σ_z 选行、λ_s 的批和种子，和仿真 workflow.calibrate_weights 是否同一口径。
 5. §8.8 第 3 条的 BE 动作界。
 6. 三臂绕开 build_condition 是否漏掉了它做的别的检查。

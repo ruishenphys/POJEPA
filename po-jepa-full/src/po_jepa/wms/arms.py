@@ -6,7 +6,8 @@
   - tf      = A3：matched_transformer，comparison.choose_architecture() 按同档 PO 的参数数选（只按参数数、1% 以内），
               comparison._make_transformer 构造；
   - jepa_wm = A6：jepa_wm_small，AdaLN 核（ac_baseline.ACPredictor），动作照上游 frameskip 把一个模型步里 5 个环境步的
-              2 维动作按 "t (f d)" 拼成 10 维（WMSACSpec），参数数和同档 PO 差 1% 以内才放行。
+              2 维动作按 "t (f d)" 拼成 10 维（WMSACSpec）；规模档位下按 TIERB 的规则和候选（scale_baselines.yaml）用
+              10 维模型的参数数重选前馈隐层宽（choose_jepa_wm），参数数和同档 PO 差 1% 以内才放行。
 数据相关的三个数（WMS.md §8.3）：σ_z、λ_s（LF 下 λ_t 由结构给、记 0）由 wms.training 的 calibrate 在本环境训练集上标；
 限放大结构的 |a|_max 由本环境的 ControlSpec（envs.control_spec，±ACTION_BOUND_SIGMA σ）按 actions.model_action_norm_bound 算。
 其余协议键（日程、微批、损失、积分器、图）都来自 checks.load_protocol()，和仿真里同档 A1 逐键相同（测试核对）。
@@ -36,7 +37,7 @@ from po_jepa.dynamics import DynamicsConfig, ModalDynamics
 from po_jepa.geometry import GridSpec
 from po_jepa.losses import LossConfig, loss_config_from_protocol
 from po_jepa.model import POJEPA, IntegratorConfig, ProjectionConfig
-from po_jepa.runtime import checks, comparison, training
+from po_jepa.runtime import cache, checks, comparison, training
 from po_jepa.spectral import GraphConfig, GraphSpectrum
 from po_jepa.wms import envs as ev
 
@@ -205,16 +206,36 @@ class WMSACSpec(ac_baseline.ACSpec):
         ac_baseline.ACSpec.__post_init__(self)
 
 
-def jepa_wm_spec() -> tuple[WMSACSpec, bool]:
-    """A6 的规格：本档的 jepa_wm_small，动作维换成 10。
+def choose_jepa_wm(po_parameters: int) -> dict:
+    """A6 的规格：本档的 jepa_wm_small，动作维换成 10，按实际的 10 维模型重选前馈隐层宽。
 
-    按档放大由 TIERB（线程“给 TF 和 JEPA-WM 对照接上规模档位”，分支 seg/TIERB-tier-baselines）提供：
-    comparison.ac_spec('jepa_wm_small') 在档位下返回按档选出的规格、基础档返回 ac_baseline.spec_for。TIERB 合入前没有这个函数，
-    只能用 spec_for（基础档规格）；第二项为真表示“在档位下却只有基础档规格”，build_jepa_wm 的参数匹配会拦下并提示。
-    宽、头、层、前馈照搬 2 维版本选出的值，只换动作维（多 8·宽 个参数），参数匹配在 build_jepa_wm 里按实际模型重核（≤1%）。"""
-    tiered = getattr(comparison, "ac_spec", None)
-    base = tiered("jepa_wm_small") if tiered is not None else ac_baseline.spec_for("jepa_wm_small")
-    return WMSACSpec(**{**asdict(base), "action_dim": WM_ACTION_DIM}), (tiered is None and checks.scale_tier() is not None)
+    基础档：ac_baseline.JEPA_WM_SMALL 只换动作维（没有候选可选）。规模档位：和 TIERB 的 comparison.choose_jepa_wm 同一条规则、
+    同一份候选（configs/train/scale_baselines.yaml 的三个前馈隐层宽；宽、头、层取同档 TF），只是参数数按 10 维动作的模型数
+    （动作嵌入多 8·宽 个参数），所以选出的隐层宽可能和仿真（2 维）差一个候选：取和同档 PO 参数差最小的（同差取小的），差必须
+    ≤ 1%，不读任何数据或效果指标。返回 {spec, parameters, parameter_match, tier, 以及档位下的 mlp_hidden、candidates、配置文件 SHA}。"""
+    tier = checks.scale_tier()
+
+    def count(spec):
+        with torch.random.fork_rng(devices=[]):                             # 只为计数构造，不碰全局随机状态
+            return ac_baseline.parameter_count(ac_baseline.ACPredictor(spec))
+
+    if tier is None:
+        spec = WMSACSpec(**{**asdict(ac_baseline.spec_for("jepa_wm_small")), "action_dim": WM_ACTION_DIM})
+        n = count(spec)
+        return dict(spec=spec, parameters=n, parameter_match=comparison.parameter_match(po_parameters, n), tier=None)
+    shape = tier["transformer"]
+    rows = []
+    for hidden in comparison._scale_baselines_tier(tier["name"])["mlp_hidden_candidates"]:
+        base = ac_baseline.adaln_spec(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
+        spec = WMSACSpec(**{**asdict(base), "action_dim": WM_ACTION_DIM})
+        n = count(spec)
+        rows.append(dict(mlp_hidden=hidden, spec=spec, parameters=n, **comparison.parameter_match(po_parameters, n)))
+    winner = min(rows, key=lambda r: (r["absolute_difference"], r["mlp_hidden"]))
+    return dict(spec=winner["spec"], parameters=winner["parameters"],
+                parameter_match=comparison.parameter_match(po_parameters, winner["parameters"]), tier=tier["name"],
+                mlp_hidden=winner["mlp_hidden"], selection="minimum_absolute_parameter_difference_then_smaller_hidden",
+                candidates=[{**{k: v for k, v in r.items() if k != "spec"}, "spec": ac_baseline.spec_snapshot(r["spec"])} for r in rows],
+                scale_baselines_config_sha256=cache.file_sha(comparison.ROOT/comparison.SCALE_BASELINES_CONFIG))
 
 
 class WMSJepaWM(nn.Module):
@@ -270,17 +291,21 @@ def frameskip_actions(controls: ActionSegments, duration: Tensor) -> tuple[Tenso
 
 
 def build_jepa_wm(device, po_parameters: int):
-    """A6：WMSACSpec 构造 ACPredictor（fork_rng 里 manual_seed(model_seed)，和 ac_training.build 相同），包成 WMSJepaWM。
-    参数数必须和同档 PO 差 1% 以内（comparison.parameter_match）。"""
-    spec, untiered = jepa_wm_spec()
+    """A6：choose_jepa_wm 选出的 WMSACSpec 构造 ACPredictor（fork_rng 里 manual_seed(model_seed)，和 ac_training.build 相同），
+    包成 WMSJepaWM。参数数必须和同档 PO 差 1% 以内（comparison.parameter_match），不放宽。"""
+    chosen = choose_jepa_wm(po_parameters)
+    match = chosen["parameter_match"]
+    if not match["matched"]:
+        raise ValueError(f"jepa_wm_small（10 维动作）和同档 PO 的参数差 {match['relative_difference']:.2%} > 1%："
+                         f"不放宽，改 {comparison.SCALE_BASELINES_CONFIG} 的候选")
+    spec = chosen["spec"]
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(checks.model_seed())
         ac = ac_baseline.ACPredictor(spec)
-    match = comparison.parameter_match(po_parameters, ac_baseline.parameter_count(ac))
-    if not match["matched"]:
-        hint = "（这一档的 jepa_wm_small 还没有按档放大的规格，要等 TIERB 合入）" if untiered else ""
-        raise ValueError(f"jepa_wm_small 和同档 PO 的参数差 {match['relative_difference']:.2%} > 1%{hint}")
-    return WMSJepaWM(ac).to(device), dict(spec=ac_baseline.spec_snapshot(spec), parameter_match=match)
+    if ac_baseline.parameter_count(ac) != chosen["parameters"]:
+        raise ValueError("JEPA-WM parameter count changed between selection and construction")
+    info = {k: v for k, v in chosen.items() if k not in ("spec", "parameters")}
+    return WMSJepaWM(ac).to(device), dict(spec=ac_baseline.spec_snapshot(spec), **info)
 
 
 def build(arm: str, cfg: dict, device):
