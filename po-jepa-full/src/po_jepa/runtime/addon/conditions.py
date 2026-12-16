@@ -110,6 +110,8 @@ def build(condition, device):
     if condition == "koopman":
         return build_koopman(koopman_config(config), check.model_seed(), device), replace(loss, time_weight=0., space_weight=0.)
     weights = calibration.load_addon_weights(condition)
+    if condition == "transformer_consistency":
+        loss = tf_consistency_loss(loss)
     if condition == "fixed_fourier":
         model = build_fixed_fourier(config["model"], check.model_seed(), device)
     elif condition == "po_jepa_rollout_sup":   # 08 §6：只换 λ_r，λ_s 留协议（基础标定）的值，和 po_jepa_full 相同
@@ -118,6 +120,14 @@ def build(condition, device):
     else:
         model = _registered_transformer(device)
     return model, replace(loss, time_weight=weights["time_weight"], space_weight=weights["space_weight"])
+
+
+def tf_consistency_loss(loss: LossConfig) -> LossConfig:
+    """TIERB（Jerry 2026-12-16 11:36 UTC 卡上定 A4“时间加空间两项”）：TF 加一致性的损失配置取协议的，只有一处不同：时间一致性一律走损失。
+    整体流结构的协议写 time_consistency=structure（PO 的时间一致性由结构保证、λ_t = 0，不进目标），TF 没有这个结构，所以改回 loss，
+    λ_t 由补跑标定给；其余（切分、距离、空间项形式、预热）照协议，空间项在带 inv 的根里就是和 LF 同一个尺度不变形式。
+    协议本来就是 loss 时原样返回（以前的变体逐位不变）。"""
+    return loss if loss.time_consistency == "loss" else replace(loss, time_consistency="loss")
 
 
 def _koopman_parameters(model) -> list:
@@ -182,7 +192,9 @@ def transformer_consistency_step(model, optimizer, batch, loss_config, completed
     # S28b：和 PO-JEPA 同一个时间一致性开关、同一串 k（多段切分时 direct 不进 JEPA 项，JEPA 仍是上面那次原动作前向）
     temporal, time = time_consistency(model, batch.raw_z, batch.controls, batch.tau, batch.sigma, batch.transfer.source,
                                       config=loss_config, step=completed_steps, sample_ids=batch.sample_ids, generic=True)
-    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer)
+    # TIERB：尺度不变空间项（协议带 inv 时）要真实未来定 ε_inv 的尺度，和 PO-JEPA 同一个 training._spatial_reference；默认时为空、调用不变
+    spatial = spatial_predictions(model, batch.raw_z, batch.controls, batch.duration, batch.transfer,
+                                  **training._spatial_reference(batch, loss_config))
     space = spatial_consistency_loss(spatial, config=loss_config)
     scale = training.consistency_warmup_scale(loss_config, completed_steps)
     total = weighted_total_loss(jepa, time, space, config=loss_config, consistency_scale=scale)
@@ -314,16 +326,22 @@ def consistency_share(condition, model, batch, loss_config, completed):
     interval = check.load_protocol()["monitoring"]["consistency_interval"]
     if condition == "koopman" or completed % interval:
         return None
+    gradients = None
     if condition == "transformer_consistency":
-        norms = calibration.generic_gradient_norms(model, batch, loss_config=loss_config, step=max(completed-1, 0))
+        norms, gradients = calibration.generic_gradients(model, batch, loss_config=loss_config, step=max(completed-1, 0))
     elif condition == "po_jepa_rollout_sup":   # S28d：同一步序号抽 k
         norms = calibration.rollout_gradient_norms(model, batch, loss_config=loss_config, step=max(completed-1, 0))
     else:   # S28b：这批是第 completed-1 次更新用的，多段切分按同一步序号抽 k（和训练那一步的 k 相同）
         norms = training.consistency_gradient_norms(model, batch, loss_config=loss_config, step=max(completed-1, 0))
     scale = training.consistency_warmup_scale(loss_config, completed)
     weights = dict(time=loss_config.time_weight, space=loss_config.space_weight)
-    return dict(**norms, warmup_scale=scale,
+    record = dict(**norms, warmup_scale=scale,
         share={k: w*scale*norms["grad_"+k]/norms["grad_jepa"] if norms["grad_jepa"] > 0 else None for k, w in weights.items()})
+    if gradients is not None:   # TIERB：A4 另报的 share_combined（只记录）；其余补跑条件不记这个键，汇总时为 None
+        from .. import monitors
+        record.update(monitors.combined_consistency(gradients, float(weights["time"])*scale, float(weights["space"])*scale,
+                                                    norms["grad_jepa"]))
+    return record
 
 
 def validate_registration(condition, model, sequence, registration):

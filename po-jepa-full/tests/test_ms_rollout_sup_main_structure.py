@@ -35,7 +35,10 @@ BASE = dict(sigma_z=1.0, time_weight=.03, space_weight=4.0)
 
 @pytest.fixture
 def addon_file(v20000, monkeypatch, tmp_path):
-    """补跑标定写在临时目录（不碰仓库的 configs/calibration/addon/）；write(**entries) 写一份文件，默认只有 rollout_sup 一项。"""
+    """补跑标定写在临时目录（不碰仓库的 configs/calibration/addon/）；write(**entries) 写一份文件，默认只有 rollout_sup 一项。
+
+    TIERB：当前变体也标 transformer_consistency（规模档位）时默认另写一项 TC；传 transformer_consistency=None 去掉它。
+    """
     path = tmp_path/"addon.yaml"
     monkeypatch.setattr(calibration, "addon_calibration_path", lambda: path)
 
@@ -43,7 +46,10 @@ def addon_file(v20000, monkeypatch, tmp_path):
         value = {RS: dict(rho=1.0, space_weight=BASE["space_weight"], time_weight=LAMBDA_R, source="fictional",
                           rollout_partition="dyadic"),
                  "sigma_z_used": BASE["sigma_z"], "v7_calibration_sha256": cache.file_sha(checks.v7_calibration_path())}
+        if "transformer_consistency" in calibration.calibrated_conditions():
+            value["transformer_consistency"] = dict(rho=1.0, space_weight=2., time_weight=1e-3, source="fictional")
         value.update(extra)
+        value = {k: v for k, v in value.items() if v is not None}
         path.write_text(yaml.safe_dump(value), encoding="utf-8")
         return path
     return write
@@ -57,10 +63,12 @@ def _state(model):
 
 @pytest.mark.parametrize("scale", (None, "1m"))
 def test_main_structure_calibrates_only_the_rollout_condition(v20000, monkeypatch, scale):
+    """基础规模只标 rollout_sup；TIERB（2026-12-16）起档位下 TF 加一致性（A4）也能建，档位多标 transformer_consistency。"""
     main_structure(monkeypatch, scale)
     assert calibration.main_structure_variant()
-    assert calibration.calibrated_conditions() == (RS,)
-    assert calibration.file_keys() == {RS, "sigma_z_used", "v7_calibration_sha256"}
+    expected = (RS,) if scale is None else ("transformer_consistency", RS)
+    assert calibration.calibrated_conditions() == expected
+    assert calibration.file_keys() == {*expected, "sigma_z_used", "v7_calibration_sha256"}
 
 
 def test_default_and_older_variants_keep_three_conditions(v20000, monkeypatch):
@@ -80,18 +88,26 @@ def test_default_and_older_variants_keep_three_conditions(v20000, monkeypatch):
 
 @pytest.mark.parametrize("scale", (None, "1m"))
 def test_reading_the_main_structure_file(addon_file, monkeypatch, scale):
+    """基础规模文件只有 rollout_sup；TIERB 起档位文件另有 transformer_consistency 一项（A4，补跑标定的 λ_t、λ_s）。"""
     main_structure(monkeypatch, scale)
     addon_file()
     assert calibration.load_addon_weights(RS) == dict(time_weight=LAMBDA_R, space_weight=BASE["space_weight"])
+    if scale is not None:
+        assert calibration.load_addon_weights("transformer_consistency") == dict(time_weight=1e-3, space_weight=2.)
     calibration.require_addon_calibration()
-    for other in ("fixed_fourier", "transformer_consistency"):
+    for other in ("fixed_fourier",) if scale else ("fixed_fourier", "transformer_consistency"):
         with pytest.raises(ValueError, match="main-structure variant"):
             calibration.load_addon_weights(other)
     # 旧格式（三项）放在主结构的文件名下：拒绝，不悄悄只读其中一项
     addon_file(fixed_fourier=dict(rho=1.0, space_weight=.5, time_weight=.25, source="x"),
                transformer_consistency=dict(rho=1.0, space_weight=2., time_weight=1e-3, source="x"))
-    with pytest.raises(ValueError, match="must contain exactly po_jepa_rollout_sup, sigma_z_used, v7_calibration_sha256"):
+    keys = "po_jepa_rollout_sup, sigma_z_used" if scale is None else "po_jepa_rollout_sup, sigma_z_used, transformer_consistency"
+    with pytest.raises(ValueError, match=f"must contain exactly {keys}, v7_calibration_sha256"):
         calibration.load_addon_weights(RS)
+    if scale is not None:                                                          # 档位文件少了 TC 一项也拒绝
+        addon_file(transformer_consistency=None)
+        with pytest.raises(ValueError, match="must contain exactly"):
+            calibration.load_addon_weights(RS)
     # λ_s 必须是基础标定的、切分标记必须是 dyadic（和以前同样的核对）
     addon_file(**{RS: dict(rho=1.0, space_weight=3.0, time_weight=LAMBDA_R, source="x", rollout_partition="dyadic")})
     with pytest.raises(ValueError, match="space_weight differs"):
@@ -113,12 +129,13 @@ def test_calibrate_addon_writes_one_entry_under_the_main_structure(v20000, monke
     output = tmp_path/"out"
     output.mkdir()
     payload = calibrate.calibrate_addon(tmp_path, output, CPU, base="local")
-    assert called == [RS]
+    assert called == ["transformer_consistency", RS]                               # TIERB：档位下另标 TF 加一致性（A4）
     written = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert written == payload and set(written) == calibration.file_keys()
     assert written[RS] == dict(rho=1.0, time_weight=LAMBDA_R, space_weight=BASE["space_weight"], rollout_partition="dyadic",
                                source=written[RS]["source"])
-    assert sorted(p.name for p in output.iterdir()) == [f"calibration-{RS}.json"]
+    assert "rollout_partition" not in written["transformer_consistency"]
+    assert sorted(p.name for p in output.iterdir()) == [f"calibration-{c}.json" for c in ("po_jepa_rollout_sup", "transformer_consistency")]
 
 
 @pytest.mark.parametrize("scale", (None, "1m"))
@@ -171,7 +188,8 @@ def test_lr_divisor_at_a_tier_still_refuses_rollout_sup(v20000, monkeypatch):
 def test_other_addon_conditions_still_refused(v20000, monkeypatch):
     for scale in (None, "1m"):
         main_structure(monkeypatch, scale)
-        for condition in ("transformer_consistency", "fixed_fourier", "koopman"):
+        refused = ("fixed_fourier", "koopman") + (("transformer_consistency",) if scale is None else ())   # TIERB：档位下 TC 放行
+        for condition in refused:
             assert not checks.condition_allowed(condition)
             with pytest.raises(ValueError, match="限放大结构|规模档位"):
                 checks.require_variant_allowed(condition)
@@ -296,10 +314,10 @@ def test_check_addon_only_checks_buildable_conditions(v20000, monkeypatch, tmp_p
     report, built = _run_check_addon(monkeypatch, tmp_path)
     assert list(report["conditions"]) == ["po_jepa_time_only", "po_jepa_space_only", RS]
     assert built == ["po_jepa_full"] and set(report["reference_initial_model_sha256"]) == {"po_jepa_full"}
-    main_structure(monkeypatch, "1m")                                                 # 档位：两个单项消融（SPLIT）和 rollout_sup
+    main_structure(monkeypatch, "1m")                                                 # 档位：两个单项消融（SPLIT）、TC（TIERB）和 rollout_sup
     report, built = _run_check_addon(monkeypatch, tmp_path)
-    assert list(report["conditions"]) == ["po_jepa_time_only", "po_jepa_space_only", RS]
-    assert built == ["po_jepa_full"]
+    assert list(report["conditions"]) == ["po_jepa_time_only", "po_jepa_space_only", "transformer_consistency", RS]
+    assert built == ["po_jepa_full", "matched_transformer"]
 
 
 def test_initial_relations_on_a_subset():

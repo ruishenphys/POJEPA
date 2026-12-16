@@ -91,7 +91,11 @@ def test_calibrate_addon_writes_yaml_and_records(small, tmp_path, one_thread):
         assert set(entry_value) == calibration.ENTRY_KEYS and entry_value["rho"] == 1.0
         assert entry_value["source"] == "calibrate-addon：JEPA 预训练 3 步后，2 批梯度范数的中位数；calibrate-van_der_pol"
         record = json.loads((output/f"calibration-{condition}.json").read_text(encoding="utf-8"))
-        assert set(record) == V7_KEYS|{"condition", "v7_calibration_sha256", "addon_calibration_file", "base_calibration"}
+        tc = {"share_combined", "share_combined_definition"} if condition == "transformer_consistency" else set()   # TIERB：只记录
+        assert set(record) == V7_KEYS|{"condition", "v7_calibration_sha256", "addon_calibration_file", "base_calibration"}|tc
+        if tc:
+            assert record["share_combined"] == pytest.approx(statistics.median(
+                calibrate.combined_share(r, record["time_weight"], record["space_weight"]) for r in record["per_batch"]))
         assert record["base_calibration"] == "v7-import"
         assert record["condition"] == condition and len(record["per_batch"]) == 2 and len(record["pretrain_history"]) == 3
         assert [r["step"] for r in record["pretrain_history"]] == [1, 2, 3] and len(record["initial_state"]["per_batch"]) == 2
@@ -134,6 +138,8 @@ def scripted(monkeypatch, measured, count=2):
         norms.calls[condition] = norms.calls.get(condition, 0)+1
         index = norms.calls[condition]-1
         row = dict(jepa=1., time=1., space=1., grad_jepa=1., grad_time=1., grad_space=1.)
+        if condition == "transformer_consistency":   # TIERB：TC 那一行另有两项梯度的内积（share_combined 用）
+            row["grad_time_space_dot"] = 0.
         return dict(row, **measured[condition][index-count]) if index >= count else row
     norms.calls = {}
     monkeypatch.setattr(calibrate, "_gradient_norms", norms)
