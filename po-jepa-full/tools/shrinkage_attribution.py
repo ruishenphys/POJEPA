@@ -94,7 +94,8 @@ def _parse(argv=None):
                    help="the job was trained on another machine whose native provenance (e.g. the Python patch version) "
                         "differs: read the selected checkpoint with addon.v7load as tools/action_check.py --cross-version "
                         "does (checkpoint SHA, selection, budget, model and loss snapshot, data provenance are still "
-                        "checked; the pre-registration SHA is not recorded). The per-window stored check still applies.")
+                        "checked; the pre-registration SHA is not recorded, and the source SHAs are recorded but not compared with the current source: confirm the --code clone's source identity separately). The per-window stored check still "
+                        "applies; it ties the distance, not the prediction tensor, to the job's own evaluation.")
     c = sub.add_parser("compare")
     c.add_argument("--runs", nargs="+", required=True, help="name=path of `run` outputs; roles: lf_nospace, lf, current, "
                                                              "current_nocons (other names are reported, not judged)")

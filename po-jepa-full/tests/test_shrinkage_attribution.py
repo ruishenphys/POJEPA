@@ -329,6 +329,15 @@ def test_run_cross_version_reads_with_v7load(vdp_cache, real, env, tmp_path, mon
     assert len(seen) == 1 and seen[0][1] == str(vdp_cache)
     assert r["loaded_cross_version"] is True and r["registration_sha256"] is None and "cross_version" in r
     assert r["best"] == dict(step=9, checkpoint_sha256="cd"*32) and r["stored_check"]["agrees"]
+    # a stored mismatch on the cross path is flagged as on the registered path (Codex T1-fix2 P3-2)
+    bad = _job(tmp_path/"z")
+    _stored(bad, "po_jepa_full", [(k, g, dict(future_jepa_distance=v["future_jepa_distance"]+1e-3)) for k, g, v in stored])
+    tool.main(["run", "--job", str(bad), "--features", str(vdp_cache), "--device", "cpu", "--limit", "2",
+               "--cross-version", "--output", str(tmp_path/"z.json")])
+    rz = json.loads((tmp_path/"z.json").read_text())
+    assert rz["loaded_cross_version"] is True and rz["stored_check"]["agrees"] is False
+    assert rz["stored_check"]["max_abs_difference"] == pytest.approx(1e-3, rel=1e-3)
+    seen.pop()
     # without the flag the registered loader is used (and here refuses)
     with pytest.raises(AssertionError, match="registered loader"):
         tool.main(["run", "--job", str(job), "--features", str(vdp_cache), "--device", "cpu", "--limit", "2",
