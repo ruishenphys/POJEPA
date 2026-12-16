@@ -1286,7 +1286,7 @@ def make_query_sequence() -> list:
             while True:
                 # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
                 tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
-                first, last = datasets.start_tick_bounds()   # CTX32：登记上下文数据集 [32, 56]，其余 [0, 20]（randint(21) 加 0，逐位相同）
+                first, last = datasets.usable_start_bounds(tid)   # CTX32：登记上下文数据集 [最早可用起点, 56]，其余 [0, 20]（randint(21) 加 0，逐位相同）
                 start = first+int(torch.randint(last-first+1, (), generator=generator))
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
                 # TT8：成对样本分支只取 t0 + min(T, 3) > d 的窗口，否则整行重抽（同 learning.make_query_sequence）

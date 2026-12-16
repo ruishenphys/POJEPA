@@ -452,6 +452,39 @@ def start_tick_bounds(spec: "DatasetSpec | None" = None) -> tuple[int, int]:
     return (REGISTERED_START_TICKS[0], REGISTERED_START_TICKS[-1]) if registered_context(spec) else (START_TICKS[0], START_TICKS[-1])
 
 
+# CTX32 × DSET2（规格书 v1.2 §3.8、§3.2 I6e，2026-12-16）：M3 的初值是用这条轨迹自己的动作倒推的，瞄准的第一次接触之前的状态能预测
+# 之后要下达的动作；预测起点早于这个时刻的窗口所有臂都不用（训练、验证、测试）。M1、M2 不筛。
+EARLIEST_START_SYSTEMS = ("unequal_collisions",)
+_EARLIEST = {}
+
+
+def earliest_start(trajectory_id: int, spec: "DatasetSpec | None" = None) -> int:
+    """登记上下文数据集里编号 trajectory_id 最早可用的预测起点：M3 是 physlaw 的 earliest_usable_start（只由编号、形状和流 0
+    决定，不读系数；不早于 32），M1、M2 是 32。每个 (数据集, 编号) 只算一次。可用起点一个都没有时报错。"""
+    spec = active() if spec is None else spec
+    if not registered_context(spec):
+        raise ValueError(f"{spec.tag} is not a registered-context dataset")
+    if type(trajectory_id) is not int or trajectory_id < 0:
+        raise ValueError("trajectory_id must be a non-negative int")
+    first, last = start_tick_bounds(spec)
+    if spec.system not in EARLIEST_START_SYSTEMS:
+        return first
+    key = (spec.tag, trajectory_id)
+    if key not in _EARLIEST:
+        from .physlaw import core
+        value = max(first, int(core.model(spec.system).earliest_usable_start(trajectory_id, spec.knobs.shape)))
+        if value > last:
+            raise ValueError(f"{spec.tag} id {trajectory_id}: no usable prediction start (earliest {value} > {last})")
+        _EARLIEST[key] = value
+    return _EARLIEST[key]
+
+
+def usable_start_bounds(trajectory_id: int, spec: "DatasetSpec | None" = None) -> tuple[int, int]:
+    """这条轨迹上预测起点的闭区间：登记上下文数据集 [earliest_start, 56]，其余 start_tick_bounds（[0, 20]，和以前相同）。"""
+    first, last = start_tick_bounds(spec)
+    return (earliest_start(trajectory_id, spec), last) if registered_context(spec) else (first, last)
+
+
 def start_ticks(spec: "DatasetSpec | None" = None) -> tuple[int, ...]:
     """验证窗口的五个起点（也是测试登记起点的全集）：登记上下文数据集 REGISTERED_START_TICKS，其余 START_TICKS。"""
     return REGISTERED_START_TICKS if registered_context(spec) else START_TICKS
@@ -499,7 +532,10 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
             # （M3 的 time_index.PROTOCOLS 同一张表，测试核对）
             if spec.split_range("test").start % 5:
                 raise ValueError("the registered-start rotation assumes the test block starts at a multiple of 5")
-            return registered_start_ticks(trajectory_id, spec)
+            ticks = registered_start_ticks(trajectory_id, spec)
+            if ticks[0] < earliest_start(trajectory_id, spec):   # M3 的瞄准保证登记起点都在最早可用起点之后；不成立就报错
+                raise ValueError(f"{spec.tag} id {trajectory_id}: registered start {ticks[0]} precedes the earliest usable start")
+            return ticks
         law_spec = spec.knobs.spec        # V14-integ：spec=4（v1.4）用 v1.4 的窗口结构（time_index.V14_PROTOCOL），M1 也是
         ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system, law_spec)
         ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system, law_spec))

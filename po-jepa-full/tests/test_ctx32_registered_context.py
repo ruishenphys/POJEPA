@@ -84,11 +84,12 @@ def _raw(features, tid):
 
 @pytest.mark.parametrize("system", datasets.LAW_SYSTEMS)
 def test_registered_context_is_the_law_systems_at_horizon_64(system):
-    long = datasets.parse(f"{system}~horizon=64,prand=train,spec=1,tubelet=pair:2000")
-    short = datasets.parse(f"{system}~prand=train,spec=1,tubelet=pair:2000")
+    version = 2 if system == "unequal_collisions" else 1         # M3 重瞄后是 spec=2（DSET2-fix1）
+    long = datasets.parse(f"{system}~horizon=64,prand=train,spec={version},tubelet=pair:2000")
+    short = datasets.parse(f"{system}~prand=train,spec={version},tubelet=pair:2000")
     assert datasets.registered_context(long) and not datasets.registered_context(short)
     # 只认 horizon = 64：128 tick 的长测试集照旧是只测试的长窗口数据集（起点 0…20），不是登记上下文
-    assert not datasets.registered_context(datasets.parse(f"{system}~horizon=128,prand=train,spec=1,tubelet=pair:2000"))
+    assert not datasets.registered_context(datasets.parse(f"{system}~horizon=128,prand=train,spec={version},tubelet=pair:2000"))
     assert datasets.start_tick_bounds(long) == (32, 56) and datasets.start_tick_bounds(short) == (0, 20)
     assert datasets.start_ticks(long) == (32, 38, 44, 50, 56) == datasets.REGISTERED_START_TICKS
     assert len(datasets.validation_ids(long)) == 50 and len(datasets.validation_ids(short)) == 20
@@ -108,7 +109,8 @@ def test_registered_context_is_the_law_systems_at_horizon_64(system):
     with pytest.raises(ValueError, match="not a registered-context"):
         datasets.registered_start_ticks(0, short)
     # 8 tick 上下文的旧登记起点（DSET1）不变
-    assert all(t in (8, 12, 16, 20, 24) for tid in (1800, 1801, 1999) for t in datasets.test_start_ticks(tid, short))
+    if system != "unequal_collisions":   # M3（DSET2-fix1）只有 64 tick 的口径（time_index.PROTOCOLS：K = 32），32 tick 的串没有登记窗口
+        assert all(t in (8, 12, 16, 20, 24) for tid in (1800, 1801, 1999) for t in datasets.test_start_ticks(tid, short))
 
 
 def test_other_datasets_keep_their_starts_and_validation_set():
@@ -147,6 +149,54 @@ def test_training_sequence_offsets_the_same_draws(tree, monkeypatch, active):   
     starts = {q.start_tick for rows in long for q in rows}
     assert min(starts) == 32 and max(starts) == 56 and len(starts) == 25
     assert all(q.start_tick+q.duration_cycles <= 64 for rows in long for q in rows)
+
+
+M3 = datasets.parse("unequal_collisions~horizon=64,prand=train,spec=2,tubelet=pair:2000")
+
+
+def test_m3_drops_windows_before_the_earliest_usable_start(tree, monkeypatch, active):   # noqa: F811
+    """规格书 v1.2 §3.8 / I6e：M3 上预测起点早于这条轨迹最早可用起点（physlaw 的 earliest_usable_start）的窗口所有臂都不用；
+    M1、M2 不筛。训练抽样在 [最早可用起点, 56] 上均匀（同样三次 randint），登记起点都在它之后，早于它的查询直接报错。"""
+    from po_jepa.physlaw import core, time_index
+    model = core.model("unequal_collisions")
+    assert time_index.scan_starts("unequal_collisions") == datasets.REGISTERED_START_TICKS     # 一张起点表
+    for tid in (0, 1, 2, 7, 1800, 1803):
+        assert datasets.registered_start_ticks(tid, M3) == time_index.registered_starts(tid, "unequal_collisions")
+    earliest = {tid: datasets.earliest_start(tid, M3) for tid in range(0, 2000, 7)}
+    assert all(e == max(32, model.earliest_usable_start(tid, None)) for tid, e in earliest.items())
+    assert max(earliest.values()) > 32                                   # 真的有被筛的编号
+    assert all(datasets.registered_start_ticks(tid, M3)[0] >= e for tid, e in earliest.items())
+    assert all(datasets.earliest_start(tid, M1) == 32 for tid in (0, 2, 1801))
+    assert datasets.usable_start_bounds(5, M1) == (32, 56) and datasets.usable_start_bounds(5, datasets.parse("double_well:2000")) == (0, 20)
+    with pytest.raises(ValueError, match="not a registered-context"):
+        datasets.earliest_start(0, datasets.parse("unequal_collisions~prand=train,spec=2,tubelet=pair:2000"))
+    monkeypatch.setenv(checks.UPDATES_ENV, "2000")
+    config = checks.load_protocol()
+    monkeypatch.setattr(checks, "load_protocol", lambda: config)
+    active(M3)
+    sequence, _ = learning.make_query_sequence(config)
+    generator = torch.Generator(device="cpu").manual_seed(config["randomness"]["window_seed"])
+    durations = config["queries"]["jepa_duration_cycles"]
+    for row in sequence[0][:4]+sequence[1][:4]:
+        tid = int(torch.randint(M3.train, (), generator=generator))
+        lo = datasets.earliest_start(tid, M3)
+        start = lo+int(torch.randint(56-lo+1, (), generator=generator))
+        duration = durations[int(torch.randint(len(durations), (), generator=generator))]
+        assert (row.trajectory_id, row.start_tick, row.duration_cycles) == (tid, start, duration)
+    rows = [q for r in sequence[:300] for q in r]
+    assert all(q.start_tick >= datasets.earliest_start(q.trajectory_id, M3) for q in rows)
+    late = next(tid for tid in range(M3.train) if datasets.earliest_start(tid, M3) > 32)
+    with pytest.raises(ValueError, match="earliest usable start"):
+        data.WindowQuery(late, 32, 1.)
+    data.WindowQuery(late, datasets.earliest_start(late, M3), 1.)
+    assert all(q.start_tick >= datasets.earliest_start(q.trajectory_id, M3) for q in data.validation_queries())
+    # 100 步检查的抽样同一规则（checks.make_query_sequence）
+    check_rows = [q for r in checks.make_query_sequence() for q in r]
+    assert all(datasets.earliest_start(q.trajectory_id, M3) <= q.start_tick <= 56 for q in check_rows)
+    assert any(q.start_tick > 32 and datasets.earliest_start(q.trajectory_id, M3) > 32 for q in check_rows)
+    # M1 不筛：32 照收
+    active(M1)
+    data.WindowQuery(late, 32, 1.)
 
 
 def test_validation_queries(active):

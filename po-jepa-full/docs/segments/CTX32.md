@@ -20,6 +20,13 @@ scenes) is unchanged. `cache.py` is not touched (its source is pinned).
 - Registered starts `S = (32, 38, 44, 50, 56)`. Trajectory `id` uses `sorted((S[id % 5], S[(id+2) % 5]))` for validation and test.
 - Horizons T in {1, 2, 4, 8} everywhere; `t0 + T <= 64`. The diagnostic durations 3 and 12 keep working where they fit
   (T = 12 is dropped at start 56 by `evaluation.build_index`, the only window that would leave the trajectory).
+- **M3 earliest usable start** (spec v1.2 §3.8, I6e): M3's initial values are integrated back under the trajectory's own actions,
+  so the state before the aimed first contact predicts the actions that follow. Windows whose start precedes the trajectory's
+  `earliest_usable_start` (physlaw, from the id, shape and stream 0; no coefficient) are used by no arm.
+  `datasets.earliest_start(id)` (cached, 2 ms per id), `datasets.usable_start_bounds(id)` = `[earliest, 56]` on registered-context
+  datasets. The training draw becomes `lo + randint(56 - lo + 1)` with `lo = earliest_start(id)` (M1, M2: lo = 32, identical
+  sequence), `WindowQuery` refuses an earlier start, and `test_start_ticks` checks that both registered starts are not earlier
+  (the aiming guarantees it). sigma_z calibration frames are not prediction windows and are not filtered. M1, M2: no filter.
 - Validation: 50 validation trajectories x 2 registered starts x T in {1, 2, 4, 8} = 400 windows (`data.validation_queries`).
 - sigma_z calibration ticks are shifted by +32 on registered-context datasets (recorded as `sigma_z_ticks`).
 - Join key for truth event flags (e.g. "a disc-disc collision inside the prediction window" on M3): `(trajectory_id, start_tick, T)`,
@@ -71,21 +78,40 @@ Rule to state in the paper and to apply when such a baseline is added:
   is reported as such (a property of that method, not a handicap we imposed).
 - Same registered starts, same T, same test trajectories as the internal arms.
 
+## Read throughput (cloud CPU, 4 cores, local disk, fake-encoded M1, one process, no prefetch; not the target machine)
+
+| read | MB per window | windows/s (cold page cache) | windows/s (warm) |
+|---|---|---|---|
+| start + target frame only (no context) | 2.8 | 43 | 180 |
+| plus the 32-tick context | 46.8 | 6.3 | 7.3 |
+
+About 135 ms per context window on one core: the float16 -> float32 copy of 32 x 256 x 1408 values, a defensive clone and the
+`isfinite` check of `SceneObservation`. A batch of 32 is about 1.4 GB of float32 context and about 4.4 s of reading on this CPU;
+one validation pass (400 windows) about 55 s. On the target machine this should be measured first; if reading dominates the step
+time, a prefetch worker or a float16 transfer to the GPU before the conversion (bit-identical) are the two cheap fixes. Neither is
+done here.
+
 ## Checks run (CPU, relevant files only; the single full regression is run by the integration thread)
 
-- `python -m pytest tests/test_ctx32_registered_context.py tests/test_ctx_scene_context.py tests/test_tierb_tier_baselines.py tests/test_wm_baselines.py -q`
+- `python -m pytest tests/test_ctx32_registered_context.py tests/test_ctx_scene_context.py tests/test_tierb_tier_baselines.py tests/test_wm_baselines.py tests/test_dset1_physlaw.py tests/test_dset2_collisions.py tests/test_enc21_encoder.py tests/test_s28c_small_validation.py tests/test_s28d_dyadic_rollout_sup.py -q -n 4`
+- Deliberate mutations: 15 (start table, rotation, horizon key, start/target frame, horizon guard, control shift, context shift,
+  training offset, validation starts, evaluation index, switch gate, JEPA-WM ignoring xi, JEPA-WM xi frame, JEPA-WM parameter
+  count); 13 caught at first, the two survivors (horizon-128 key, horizon guard at end = 65) are caught after two added assertions.
 - Fake-encoded M1 at `horizon=64` (`tools/encode_v7.py --fake-encoder --shard 0/200`) is used for the read tests.
 - Not run: any end-to-end `run.py` training on a law dataset (a fake cache of 2000 x 65 steps is about 94 GB), any GPU run.
 
 ## Known limits and notes for the integration
 
+- This branch sits on a local stack: full-model 4d6b1e0 <- DSET1 41e79df <- DSET2-fix1 fedfee8 <- ENC21 6d8a498 (stack commits
+  571c6ea, 940c407), then the CTX merge and the CTX32 commits. The integration thread stacks the dependencies itself; the commits
+  that belong to this segment are the CTX merge and everything after it.
 - Stacking ENC21 and DSET1 needs `"encoder"` in `variants.LAW_KNOBS` (ENC21 adds the knob, DSET1 lists the law-system knobs), and
   `tests/test_enc21_encoder.py::test_knob_parses_on_every_scene_and_default_is_not_written` needs `spec=1` for the three law systems.
   Neither is fixed in this segment's own commits.
 - `tests/test_ctx_scene_context.py::test_rate_table_matches_the_simulator_measurements` now excludes law systems (they have no
   divergence-rate rows; `--expansion-budget-rule sim` raises on them).
-- The registered starts are defined in `datasets.py`; `physlaw.time_index` (DSET1) defines the 32-tick ones. A single source for both
-  is left to a later cleanup.
+- The registered starts are defined in `datasets.REGISTERED_START_TICKS` and, for M3 only, in `physlaw.time_index.PROTOCOLS` (DSET2);
+  a test checks they agree. M1, M2 at horizon 64 are registered here only (time_index still lists K = 8 for them).
 - M3 at `horizon=64` is re-aimed data (not a prefix of its 32-tick data); the dataset string must distinguish it. This segment keys
   only on `system in LAW_SYSTEMS and horizon == 64`.
 - Memory: one K = 32 context is 32 x 256 x 1408 float32 = 46 MB per window, about 1.5 GB for a batch of 32, on top of the model.

@@ -131,6 +131,9 @@ class WindowQuery:
         first, last = datasets.start_tick_bounds()   # CTX32：登记上下文数据集 [32, 56]，其余 [0, 20]
         if type(self.start_tick) is not int or not first <= self.start_tick <= last:
             raise ValueError("start tick must be a native integer in [0,20]")
+        if datasets.registered_context() and self.start_tick < datasets.earliest_start(self.trajectory_id):
+            # CTX32 × DSET2：M3 上早于这条轨迹最早可用起点的窗口所有臂都不用（规格书 v1.2 §3.8）
+            raise ValueError("start tick precedes the earliest usable start of this trajectory")
         if type(self.duration_cycles) not in (int, float) or self.duration_cycles not in (1., 2., 4., 8.):
             raise ValueError("F03 query duration must be 1/2/4/8 control cycles")
 
