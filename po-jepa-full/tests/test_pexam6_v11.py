@@ -23,18 +23,27 @@ def rc(t, over=None, default=.5):
     return out
 
 
+ITEM = {"pass": dict(p=0., n_cells=1, all_cells_pass=True), "fail": dict(p=1., n_cells=1, all_cells_pass=False),
+        "not_judgeable": dict(p=None, n_cells=0, all_cells_pass=None)}
+
+
 def ab(t, f=lambda arm, s, dim: "pass"):
-    """每条运行的结论（含替补）。f(arm, s, dim) 或 f(arm, s, dim, seed) → 中档结论，或 dict(light, medium, heavy)。"""
+    """每条运行每一项的原料（含替补，五个维度、三档）。f(arm, s, dim) 或 f(arm, s, dim, seed) → 中档结论，或 dict(light, medium, heavy)。"""
     import inspect
     per_seed = len(inspect.signature(f).parameters) == 4
     out = {}
     for arm in ("A1", "A2", "A3", "A4", "A5", "A6"):
         for s in t.scenes:
             for sd in ALL5:
-                for dim in R.CORE:
+                for dim in R.DIMENSIONS:
                     v = f(arm, s, dim, sd) if per_seed else f(arm, s, dim)
-                    out.setdefault(arm, {}).setdefault(s, {}).setdefault(sd, {})[dim] = v if isinstance(v, dict) else dict(light="fail", medium=v, heavy="pass")
+                    v = v if isinstance(v, dict) else dict(light="fail", medium=v, heavy="pass")
+                    out.setdefault(arm, {}).setdefault(s, {}).setdefault(sd, {})[dim] = {k: dict(ITEM[x]) for k, x in v.items()}
     return out
+
+
+def A_(t, data, **kw):
+    return R.Absolute(data, lambda arm: [DWS] if arm == "A5" else t.scenes, **kw)
 
 
 def add_trend(t, e, strata=("all",), bins=8, per=2., ref=None):
@@ -266,20 +275,101 @@ def test_absolute_per_run_and_conditional_co_report():
     """补注二第 12 条：三条合成按版本取。A3 的 1703 塌缩且没过中档，替补 1706 过了 → 原始三条“没过”，未塌缩三条“过”，各报一份。"""
     t = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)
     f = lambda arm, s, dim, sd: "fail" if (arm, s, dim, sd) == ("A3", DWS, "causal", 1703) else "pass"   # noqa: E731
-    A = R.Absolute(ab(t, f))
+    A = A_(t, ab(t, f))
     assert R.tier(A, "A3", DWS, "causal") == "fail" and R.tier(A.select({("A3", DWS): [1704, 1705, 1706]}), "A3", DWS, "causal") == "pass"
-    assert R.tier(R.Absolute({"A1": {DWS: {sd: {"causal": {"medium": dict(verdict="pass" if sd != 1705 else "fail", p=.01)}} for sd in ALL5}}}), "A1", DWS, "causal") == "fail"
     assert R.tier(A, "A3", PES, "causal") == "pass" and R.tier(A, "A7", DWS, "causal") is None and R.tier(None, "A3", DWS, "causal") is None
     g = lambda arm, s, dim, sd: "not_judgeable" if sd == 1704 else "pass"   # noqa: E731
-    assert R.tier(R.Absolute(ab(t, g)), "A1", DWS, "causal") == "not_judgeable"
+    assert R.tier(A_(t, ab(t, g)), "A1", DWS, "causal") == "not_judgeable"
     out = _sent(t, ab(t, f), rc(t, {(DWS, "A3", 1703): 0.}))
     b = out["sentences"]["better_dynamics"]["A3"]
     assert "A3 因果响应过中档 2/3（双井只过重档）" in b["sentence"] and "A3（未塌缩三条） 因果响应过中档 3/3" in b["sentence"]
     assert b["co_report_conditional"]["causal"]["passed_medium"] == "3/3"
     data = ab(t)
-    del data["A1"][DWS][1705]                                               # 三条不齐 → 缺绝对表 → 不达标
-    assert R.tier(R.Absolute(data), "A1", DWS, "causal") is None
-    assert DWS not in _sent(t, data)["sentences"]["better_dynamics"]["A3"]["named"]
+    del data["A1"][DWS][1705]                                               # 一个场景缺条目 → 这个种子位的整张表“缺” → 各场景都没有结论
+    assert R.tier(A_(t, data), "A1", DWS, "causal") is None and R.tier(A_(t, data), "A1", PES, "causal") is None
+    assert _sent(t, data)["sentences"]["better_dynamics"]["A3"]["named"] == []
+    d2 = ab(t)
+    del d2["A1"][PES][1703]["mechanism"]                                    # 五个维度都要有
+    assert R.tier(A_(t, d2), "A1", DWS, "causal") is None
+
+
+def test_absolute_holm_family_per_seed_position():
+    """补注三第 17–19 条：族 =（臂，种子位）这张表在这一档有准入格子的全部（维度，场景）项，五个维度都算；Holm 在判分工具里做。"""
+    t = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)
+    data = ab(t)
+    for s in t.scenes:
+        for dim in R.DIMENSIONS:
+            data["A1"][s][1703][dim]["medium"]["p"] = .02                   # 15 项都是 0.02 > 0.05/15 → 一项都不过
+    assert R.tier(A_(t, data), "A1", DWS, "causal") == "fail"
+    d2 = ab(t)
+    d2["A1"][DWS][1703]["causal"]["medium"]["p"] = .003                     # 其余 14 项 p = 0：0.003 ≤ 0.05/1 → 过
+    assert R.tier(A_(t, d2), "A1", DWS, "causal") == "pass"
+    d2["A1"][DWS][1703]["causal"]["medium"]["all_cells_pass"] = False       # 过 Holm 但有格子上界 > 0 → 不过
+    assert R.tier(A_(t, d2), "A1", DWS, "causal") == "fail"
+    d3 = ab(t)                                                              # 没有准入格子的项不进族
+    for s in t.scenes:
+        for dim in ("temporal", "spatial", "mechanism"):
+            d3["A5"][s][1703][dim]["medium"] = dict(ITEM["not_judgeable"])
+    for dim in R.CORE:
+        d3["A5"][DWS][1703][dim]["medium"]["p"] = .02                      # A5 只双井：族 = 2 项，0.02 ≤ 0.025 → 过
+        d3["A1"][DWS][1703][dim]["medium"]["p"] = .02
+    assert R.tier(A_(t, d3), "A5", DWS, "causal") == "pass" and R.tier(A_(t, d3), "A5", DWS, "spatial") == "not_judgeable"
+    assert R.tier(A_(t, d3), "A1", DWS, "causal") == "pass"                 # A1：15 项里 13 项 p = 0，剩两项 0.02 ≤ 0.05/2
+    # 条件版按位组表：第 1 位 = 双井的 1704 + 其余场景的 1703
+    d4 = ab(t)
+    d4["A3"][DWS][1704]["causal"]["medium"].update(p=.004)
+    for dim in R.DIMENSIONS:
+        d4["A3"][PES][1703][dim]["medium"].update(p=.004)                   # 第 1 位的表里 6 项 0.004：0.004 ≤ 0.05/6 → 都过
+        d4["A3"][PES][1704][dim]["medium"].update(p=.012)                   # 原始第 2 位的表：双井因果 0.004 过，单摆 5 项 0.012 > 0.01 → 不过
+    A4 = A_(t, d4)
+    assert R.tier(A4, "A3", PES, "causal") == "fail" and A4.table("A3", 1, "medium")[("causal", DWS)] == "pass"
+    C4 = A4.select({("A3", DWS): [1704, 1705, 1706]})
+    assert C4.table("A3", 0, "medium")[("causal", DWS)] == "pass" and C4.table("A3", 0, "medium")[("causal", PES)] == "pass"
+    # 自查：上游给的 verdict 和这里组族的结论对不上 → 报错
+    d5 = ab(t)
+    d5["A1"][DWS][1703]["causal"]["medium"]["verdict"] = "pass"
+    A_(t, d5)
+    d5["A1"][DWS][1703]["causal"]["medium"]["verdict"] = "fail"
+    with pytest.raises(ValueError):
+        A_(t, d5)
+    # 发散（补注三第 19(a) 条）：上游不出条目，按与模型无关的准入表占位，p = 1，按不过计，标出来；没发散又缺条目 → 表“缺”
+    d6 = ab(t)
+    del d6["A3"][DWS][1705]
+    adm = {s: {k: {dim: (["c"] if dim != "mechanism" else []) for dim in R.DIMENSIONS} for k in R.TIER_NAMES} for s in t.scenes}
+    assert R.tier(A_(t, d6, admission=adm), "A3", DWS, "causal") is None and R.tier(A_(t, d6, admission=adm), "A3", PES, "causal") is None
+    A6 = A_(t, d6, admission=adm, diverged={("A3", DWS, 1705)})
+    assert R.tier(A6, "A3", DWS, "causal") == "fail" and R.tier(A6, "A3", DWS, "mechanism") == "not_judgeable"
+    assert R.tier(A6, "A3", PES, "causal") == "pass" and R.tier_label(A6, "A3", DWS, "causal") == "一档都没过（有运行发散，按不过计）"
+    assert R.tier(A_(t, d6, admission=adm, diverged={"A3"}), "A3", DWS, "causal") == "fail"
+    tb = R.two_by_two(make(lambda s, a, sd, k: GOOD[a], diverged={("A4", DWS, 1703)}))                # 任一条 A4 运行发散 → A4 被拖垮
+    assert tb["dragged"]["accuracy"]["A4_diverged"] and not tb["credit"]["accuracy"]["usable"]
+
+
+def test_attribution_sentence_gated():
+    """补注三第 14、18(a) 条：写法表第一行那句也过 8.2.3，按 A3、A4 进入这一项比较的运行看。"""
+    t = make(lambda s, a, sd, k: GOOD[a], seeds=ALL5)
+    first = "这一项上 LF 的优势在有、无一致性损失时都存在"
+    o = _sent(t, ab(t))
+    assert o["sentences"]["attribution"]["accuracy"]["sentence"].startswith(first) and o["two_by_two"]["writing"]["accuracy"]["first_row"]
+    o2 = _sent(t, ab(t), rc(t, {(PES, "A4", 1704): 0.}))                    # 有塌缩、条件版也在第一行 → 写，带说明
+    a2 = o2["sentences"]["attribution"]["accuracy"]
+    assert a2["sentence"].startswith(first) and "A4 的 9 条原始运行里 1 条动作通路塌缩；原始版和未塌缩条件版都成立" in a2["sentence"]
+    assert a2["first_row_conditional"] is True
+    t3 = make(lambda s, a, sd, k: GOOD[a])                                  # 没有替补 → 条件版出不了 → 不写，判定照出
+    o3 = _sent(t3, ab(t3), rc(t3, {(PES, "A4", 1704): 0.}))
+    a3 = o3["sentences"]["attribution"]["accuracy"]
+    assert a3["sentence"].startswith("不写（§8.2.3 的前提不满足") and "条件版出不了" in a3["sentence"] and a3["first_row_original"]
+    assert o3["two_by_two"]["writing"]["accuracy"]["text"] == a3["sentence"] and o3["two_by_two"]["credit"]["accuracy"]["usable"]
+    e4 = lambda s, a, sd, k: GOOD[a]-(.25 if (a, sd) == ("A4", 1706) else 0)   # 条件版里替补的 A4 比 A1 好 → σ_L 不同号 → 不在第一行  # noqa: E731
+    t4 = make(e4, seeds=ALL5)
+    a4 = _sent(t4, ab(t4), rc(t4, {(sc, "A4", 1704): 0. for sc in t4.scenes}))["sentences"]["attribution"]["accuracy"]
+    assert a4["first_row_original"] and a4["first_row_conditional"] is False and "条件版里这一项不在第一行" in a4["sentence"]
+    a5 = R.judge({"ID": t3}, None, {"ID": ab(t3)})["ID"]["sentences"]["attribution"]["accuracy"]      # 缺 r_col → 不写
+    assert a5["sentence"].startswith("不写") and "缺 r_col" in a5["sentence"]
+    g = dict(GOOD, A2=.45)                                                  # 不在第一行的其余三行照 v1.0 写，不受前提影响
+    t6 = make(lambda s, a, sd, k: g[a])
+    a6 = _sent(t6, ab(t6), rc(t6, {(PES, "A4", 1704): 0.}))["sentences"]["attribution"]["accuracy"]
+    assert "交互" in a6["sentence"] and "gate" not in a6
 
 
 # —— §8.2.3 ——

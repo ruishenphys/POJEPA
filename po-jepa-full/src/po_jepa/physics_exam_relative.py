@@ -1,5 +1,5 @@
 """PEXAM6：物理考卷的 Stage 1 相对比较（规格 §12.5、§13、§14；预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md
-v1.0 §2.2、§2.3、§3、§3.1、§4；v1.1 §8 和 §7“v1.1 补注二”的 12 条读法：过绝对线的写法规则、动作通路塌缩检查、结构 × 时长次要分析、最小版的 A6）。只评测，纯数值，不导入 torch。
+v1.0 §2.2、§2.3、§3、§3.1、§4；v1.1 §8 和 §7“v1.1 补注二、补注三”的读法（第 1–19 条）：过绝对线的写法规则、动作通路塌缩检查、结构 × 时长次要分析、最小版的 A6）。只评测，纯数值，不导入 torch。
 
 输入是“已读成窗口误差”的考卷答卷（读卷器读、和真值比之后的东西），按轨迹汇总：
 - 每个（表，场景，臂，种子，格子）：每条测试轨迹的误差和 err[n]、窗口数 cnt[n]；
@@ -23,7 +23,8 @@ import math
 
 import numpy as np
 
-from .physics_exam_tiers import CAP, DIMENSIONS, seeds_verdict
+from .physics_exam_tiers import CAP, DIMENSIONS, TIERS, seeds_verdict
+from .physics_exam_tiers import holm as tier_holm
 
 DRAWS = 2000
 SEED = 20261215
@@ -279,11 +280,12 @@ def two_by_two(table, dims=DIMENSIONS):
     # σ_L、σ_0 各自（写法表 §4.3）、λ_LF（A1 胜 A2）、λ_TF 落后（A4 被拖垮）：都按 §2.3，族 = 本表全部维度
     single = {name: verdicts({k: parts[name][k] for k in dims_ok}) for name in ("sigma_L", "sigma_0", "lambda_LF", "lambda_TF")}
     for k in dims_ok:
+        a4_div = any(d == "A4" or (isinstance(d, tuple) and d[0] == "A4") for d in table.diverged)   # 臂名，或 (臂, 场景, 种子)
         sign = all(x > 0 for x in parts["sigma_L"][k]["per_seed"]) and all(x > 0 for x in parts["sigma_0"][k]["per_seed"])
-        dragged = single["lambda_TF"][k]["verdict"] == "lose" or "A4" in table.diverged
+        dragged = single["lambda_TF"][k]["verdict"] == "lose" or a4_div
         passed = bool(sign and ha[k])
         out["dragged"][k] = dict(dragged=bool(dragged), lambda_TF_lose=single["lambda_TF"][k]["verdict"] == "lose",
-                                 A4_diverged="A4" in table.diverged)
+                                 A4_diverged=a4_div)
         out["credit"][k] = dict(rule="A", p=pa[k], sign_rule=bool(sign), holm=bool(ha[k]), passed=passed,
                                 usable=bool(passed and not dragged), formal=formal(parts["sigma_L"][k]["seeds"]))
         sl, s0 = single["sigma_L"][k]["verdict"] == "win", single["sigma_0"][k]["verdict"] == "win"
@@ -298,7 +300,7 @@ def two_by_two(table, dims=DIMENSIONS):
                  (True, False): "优势要 LF 和一致性损失一起才出现（交互），不单归结构",
                  (False, True): "不加损失时 LF 胜，但给 TF 加上一致性损失后追平：结构的好处可以被损失替代，不归结构",
                  (False, False): "这一项没有能归给结构的优势"}[(sl, s0)]
-        out["writing"][k] = dict(sigma_L=single["sigma_L"][k]["verdict"], sigma_0=single["sigma_0"][k]["verdict"],
+        out["writing"][k] = dict(first_row=bool(passed and not dragged), scenes=parts["sigma_L"][k]["scenes"], sigma_L=single["sigma_L"][k]["verdict"], sigma_0=single["sigma_0"][k]["verdict"],
                                  lambda_LF=single["lambda_LF"][k]["verdict"], text=w)
     return out
 
@@ -494,24 +496,80 @@ def collapse_report(r_col):
 
 # —— §8.0 过线、显著好于“不动”、达标 ——
 
-class Absolute:
-    """绝对判分阶段给的每条运行的结论（补注二第 12 条）：data {臂: {场景: {种子: {维度: {档: "pass" / "fail" / "not_judgeable"}}}}}，
-    含替补运行。三条合成由这里按版本取：selection {(臂, 场景): [三条运行的种子]}（条件版换过的对照），缺省 = 原始三个种子；
-    合成规则 = physics_exam_tiers.seeds_verdict（三条都过才过；有一条没过就没过；其余不能判）。"""
+TIER_NAMES = ("light", "medium", "heavy")
 
-    def __init__(self, data, selection=None):
-        self.data, self.selection = data or {}, dict(selection or {})
+
+class Absolute:
+    """绝对档位结论（补注二第 12 条，补注三第 17–19 条）。绝对判分阶段只给原料，Holm 在这里按版本、按位组族：
+    data {臂: {场景: {种子: {维度: {档: dict(p, n_cells, all_cells_pass[, verdict])}}}}}，五个维度、三档、每条运行（含替补）都要有；
+      p = 这一项各准入格子单侧 p 的最大值；n_cells = 0 表示没有准入格子（不能判）；原始种子的运行另带 verdict 供自查。
+      verdict 是 None（替补运行）时不自查。发散的运行（diverged：臂名，或 (臂, 场景, 种子)）上游不出条目，这里按与模型无关的
+      admission {场景: {档: {维度: [准入格子]}}} 给它占位：p = 1、不过、n_cells 照实（补注三第 19(a) 条）。没发散又缺条目 → 表“缺”。
+    一张主表 =（臂，种子位），列是这个臂跑的全部场景 arm_scenes[臂]；族 = 这张表在这一档 n_cells > 0 的全部（维度，场景）项。
+    原始版里种子位就是种子编号；条件版里 selection {(臂, 场景): [三条运行的种子]} 给出每个位上的运行。
+    一项的结论 = all_cells_pass 且过 Holm；三位合成 = seeds_verdict。任何一个场景缺条目 → 这张表“缺”，结论一律 None。"""
+
+    def __init__(self, data, arm_scenes, selection=None, check=True, admission=None, diverged=()):
+        self.data, self.arm_scenes, self.selection = data or {}, arm_scenes, dict(selection or {})
+        self.admission, self.diverged_runs = admission or {}, set(diverged)
+        self._tables = {}
+        if check:                                                   # 补注三第 18(b) 条：原始种子位上自己组族的结论要和上游逐项相同
+            for arm in self.data:
+                for i in range(len(FORMAL_SEEDS)):
+                    for k in TIER_NAMES:
+                        self.table(arm, i, k)
 
     def select(self, selection):
-        return Absolute(self.data, selection)
+        return Absolute(self.data, self.arm_scenes, selection, False, self.admission, self.diverged_runs)
+
+    def is_diverged(self, arm, scene, sd):
+        return arm in self.diverged_runs or (arm, scene, sd) in self.diverged_runs
+
+    def run(self, arm, scene, i):
+        return self.selection.get((arm, scene), FORMAL_SEEDS)[i]
+
+    def table(self, arm, i, k):
+        """（臂，第 i 个种子位）在第 k 档的主表：{(维度, 场景): 结论}；不完整 → None。"""
+        key = (arm, i, k)
+        if key in self._tables:
+            return self._tables[key]
+        items, out = {}, None
+        try:
+            for s in self.arm_scenes(arm):
+                sd = self.run(arm, s, i)
+                run = self.data.get(arm, {}).get(s, {}).get(sd)
+                for dim in DIMENSIONS:
+                    if run is None and self.is_diverged(arm, s, sd):       # 发散：占着族里的位置，p = 1，按不过计
+                        items[(dim, s)] = (len(self.admission[s][k][dim]), 1., False, None, sd)
+                        continue
+                    it = run[dim][k]
+                    items[(dim, s)] = (int(it["n_cells"]), it["p"], it["all_cells_pass"], it.get("verdict"), sd)
+        except (KeyError, TypeError, IndexError):
+            items = None
+        if items:
+            fam = {e: (float(p) if p is not None and math.isfinite(p) else 1.) for e, (n, p, _, _, _) in items.items() if n > 0}
+            h = tier_holm(fam)
+            out = {e: ("not_judgeable" if n == 0 else "pass" if (ok is True and h[e]) else "fail") for e, (n, _, ok, _, _) in items.items()}
+            for e, (_, _, _, given, sd) in items.items():
+                if given is not None and sd in FORMAL_SEEDS and not self.selection and given != out[e]:
+                    raise ValueError(f"绝对档位自查不过：{arm} seed{sd} {e} {k} 档，上游给 {given}，这里组族得到 {out[e]}")
+        self._tables[key] = out
+        return out
 
     def verdict(self, arm, scene, dim, k):
+        per = []
+        for i in range(len(FORMAL_SEEDS)):
+            t = self.table(arm, i, k)
+            if t is None or (dim, scene) not in t:
+                return None
+            per.append(t[(dim, scene)])
+        return seeds_verdict(per)
+
+    def diverged(self, arm, scene):
         try:
-            runs = self.data[arm][scene]
-            per = [runs[sd][dim][k] for sd in self.selection.get((arm, scene), FORMAL_SEEDS)]
-            return seeds_verdict([v["verdict"] if isinstance(v, dict) else v for v in per])   # 一档可以是结论字符串，或带 verdict 的 dict
-        except (KeyError, TypeError):
-            return None
+            return [self.run(arm, scene, i) for i in range(len(FORMAL_SEEDS)) if self.is_diverged(arm, scene, self.run(arm, scene, i))]
+        except IndexError:
+            return []
 
 
 def tier(absolute, arm, scene, dim, k="medium"):
@@ -527,7 +585,8 @@ def tier_label(absolute, arm, scene, dim):
         return "过中档"
     if m == "not_judgeable":
         return "不能判"
-    return "只过重档" if tier(absolute, arm, scene, dim, "heavy") == "pass" else "一档都没过"
+    lab = "只过重档" if tier(absolute, arm, scene, dim, "heavy") == "pass" else "一档都没过"
+    return lab + ("（有运行发散，按不过计）" if absolute.diverged(arm, scene) else "")
 
 
 def beats_static(table, arm, scene, dim):
@@ -894,6 +953,22 @@ def finalize(name, t, orig, cond, status, absolute):
         tail = f"（{g['note']}；原始版和未塌缩条件版都成立）" if g["state"] == "both" else ""
         cr["sentence"] = f"{head}这份优势不能只用一致性损失解释{tail}。"
     out["not_only_consistency_loss"] = cr
+    # 补注三第 14、18(a) 条：§4.3 写法表第一行那句逐项的归因句也过 8.2.3，按 A3、A4 进入这一项比较的运行看
+    out["attribution"] = {}
+    tb, ctb = orig["two_by_two"], (cond or {}).get("two_by_two", {})
+    for k, wr in (tb.get("writing") or {}).items():
+        cw = (ctb.get("writing") or {}).get(k)
+        row = dict(first_row_original=wr["first_row"], first_row_conditional=None if cw is None else cw["first_row"], sentence=wr["text"])
+        if wr["first_row"]:
+            gk = gate(status, {c: wr["scenes"] for c in ("A3", "A4")})
+            row["gate"] = gk
+            if gk["state"] == "both" and cw is not None and cw["first_row"]:
+                row["sentence"] = wr["text"] + f"（{gk['note']}；原始版和未塌缩条件版都成立）"
+            elif gk["state"] != "clean":
+                why_ = gk["note"] if gk["state"] == "blocked" else gk["note"] + "；未塌缩条件版" + ("出不了" if cw is None else "里这一项不在第一行")
+                row["sentence"] = f"不写（§8.2.3 的前提不满足：{why_}）；判定和数值照出"
+            wr["text"] = row["sentence"]                               # 输出里不留没过前提的那句
+        out["attribution"][k] = row
     if name != "ID":
         return out
     # A5 闸门的肯定结论
@@ -936,14 +1011,18 @@ def finalize(name, t, orig, cond, status, absolute):
     return out
 
 
-def judge(tables, r_col=None, absolute=None, a6_dw_only=False):
+def judge(tables, r_col=None, absolute=None, a6_dw_only=False, admission=None):
     """tables {表名: Table}（ID 必有；combo、extrap 可选，各自成表、各自 Holm，A5 不进留出段）。
-    r_col {(场景, 臂, 种子): 数}；absolute {表名: {臂: {场景: {种子: {维度: {档: 结论}}}}}}（每条运行，含替补）；a6_dw_only = 最小版（A1 对 A6 只用双井，§8.4）。
+    r_col {(场景, 臂, 种子): 数}；absolute {表名: Absolute 的 data}（每条运行每一项的原料，含替补）；admission {表名: {场景: {档: {维度: [格子]}}}}（给发散运行占位）；
+    表的 diverged 可以是臂名，也可以是 (臂, 场景, 种子)；a6_dw_only = 最小版（A1 对 A6 只用双井，§8.4）。
     每张表：原始三个种子的分析（§2–§4 原样，键和 v1.0 相同）+ collapse（标注、敏感性表）+ conditional（有对照塌缩时的未塌缩条件版）
     + sentences（§8.1、§8.2.3、§8.3 之后能写的句子）。"""
     out = {}
     for name, t in tables.items():
-        ab = Absolute((absolute or {}).get(name)) if (absolute or {}).get(name) is not None else None
+        dws = [s for s in t.scenes if base(s) == DW]
+        scope = lambda arm, t=t, dws=dws: dws if (arm == "A5" or (arm == "A6" and a6_dw_only)) else t.scenes   # noqa: E731
+        ab = (Absolute(absolute[name], scope, admission=(admission or {}).get(name), diverged=t.diverged)
+              if (absolute or {}).get(name) is not None else None)
         o = t.original()
         status = run_status(t, r_col)
         res = judge_one(o, name, ab, a6_dw_only)

@@ -15,7 +15,7 @@ M = [
     ("going = going and pvalues[k] <= alpha/(m-i)", "going = going and pvalues[k] <= alpha"),
     ("cells &= set(a[\"cells\"]) if a else set()", "cells |= set(a[\"cells\"]) if a else set()"),
     ("pa = {k: max(p(parts[\"sigma_L\"][k]), p(parts[\"sigma_0\"][k])) for k in dims_ok}", "pa = {k: p(parts[\"sigma_L\"][k]) for k in dims_ok}"),
-    ("dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\" or \"A4\" in table.diverged", "dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\""),
+    ("dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\" or a4_div", "dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\""),
     ("ok = bool(g and g.get(\"verdict\") == \"win\")", "ok = bool(g and g.get(\"verdict\") != \"lose\")"),
     ("win = all(r is not None and r[\"verdict\"] == \"win\" for r in core)", "win = any(r is not None and r[\"verdict\"] == \"win\" for r in core)"),
     ("return tuple(sorted(seeds)) == FORMAL_SEEDS", "return len(seeds) >= 2"),

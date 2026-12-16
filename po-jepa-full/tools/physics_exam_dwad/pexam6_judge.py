@@ -9,9 +9,15 @@ Input layout (written by the model-answer scoring stage; one folder per table ID
 v1.1 §8 inputs:
   <root>/r_col.json (or --r-col PATH)                   {scene: {arm: {seed: r_col or null}}}  per-run collapse marker = overall relative_shift:swap of
                                                         tools/action_check.py run --split validation (every run, replacements 1706/1707 too)
-  <root>/<table>/absolute.json                          {arm: {scene: {seed: {dim: {"light"|"medium"|"heavy": V}}}}}  V = "pass"|"fail"|"not_judgeable" or {"verdict": ..., ...}
-                                                        per-run verdicts of the spec §12.5 main table (physics_exam_tiers.main_table), replacement
-                                                        runs included; the three-run verdict is combined here per version (prereg §7 note two, 12)
+  <root>/<table>/absolute.json                          {arm: {scene: {seed: {dim: {"light"|"medium"|"heavy": {"p", "n_cells", "all_cells_pass"[, "verdict"]}}}}}}
+                                                        raw material of the spec §12.5 main table for every run (replacements too), all five
+                                                        dimensions, all three tiers: p = largest one-sided cell p of the entry, n_cells = number of
+                                                        admitted cells (0 = not judgeable), all_cells_pass = every cell's upper bound <= 0. Holm is
+                                                        done here per (arm, seed position) over all the arm's scenes (prereg §7 note three, 17-19);
+                                                        a non-null "verdict" on original-seed runs is cross-checked and a mismatch is an error.
+  <root>/<table>/<scene>/admission_tiers.json           {tier: {dim: [admitted cell names]}}  model-independent; used to give a diverged run (which
+                                                        has no absolute.json entry) its place in the family: p = 1, counted as not passed
+  <root>/<table>/diverged.json                          entries are an arm name ("A4": every run of the arm) or [arm, scene, seed]
   amplitude-bin sums of the fine-grid Q-cf (prereg §8.3), in the same npz files, key "trend|<stratum>|<T>|<q>":
     reference.npz  <key>.floor, <key>.static, <key>.cnt  [n, 8]   (static = the action-blind error sum)
     <arm>_seed<seed>.npz  <key>.err, <key>.cnt  [n, 8]
@@ -80,7 +86,13 @@ def load_table(folder, version="full"):
             tr = {c[:-4] for c in a.files if c.endswith(".err") and c.startswith("trend|")}
             answers[(s, arm, int(seed))] = dict(ids=a["ids"], trend={tkey(c): (a[c+".err"], a[c+".cnt"]) for c in tr}, cells={k: (a[f"{'|'.join(map(str, k))}.err"], a[f"{'|'.join(map(str, k))}.cnt"]) for k in ks})
     dv = folder / "diverged.json"
-    return R.Table(folder.name, answers, refs, admitted, json.loads(dv.read_text()) if dv.exists() else ())
+    div = []
+    for d in (json.loads(dv.read_text(encoding="utf-8")) if dv.exists() else ()):
+        if isinstance(d, str):
+            div.append(d)
+        else:
+            div += [(d[0], s, int(d[2])) for s in refs if d[1] in (s, R.base(s))]
+    return R.Table(folder.name, answers, refs, admitted, div)
 
 
 def main(argv=None):
@@ -110,7 +122,9 @@ def main(argv=None):
         if f.exists():
             absolute[name] = {arm: {s: {int(sd): x for sd, x in runs.items()} for s, runs in by_scene(v, t.scenes).items()}
                               for arm, v in json.loads(f.read_text(encoding="utf-8")).items()}
-    res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min")
+    admission = {name: {s: json.loads(f.read_text(encoding="utf-8")) for s in t.scenes
+                        for f in [a.root / name / s / "admission_tiers.json"] if f.exists()} for name, t in tables.items()}
+    res = R.judge(tables, r_col, absolute, a6_dw_only=a.version == "min", admission=admission)
     if a.version == "min":
         # prereg v1.0 note + v1.1 §8.4: A7 comparisons are not issued; A1 vs A6 is judged on the double well only and every sentence
         # says so; writing rule (i) reads "n/2" and is not extrapolated to non-smooth dynamics
