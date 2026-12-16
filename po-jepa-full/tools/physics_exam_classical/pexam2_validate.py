@@ -670,7 +670,7 @@ def cmd_answers():
                  cf_laws=np.array([l.name for l in cf_laws]), cf_law_read=o["cf_law"], cf_vlaw_read=o["cf_vlaw"],
                  cf_floor=o["cf_floor"], cf_vfloor=o["cf_vfloor"], oracle_read=o["oracle"], voracle_read=o["voracle"],
                  cf_oracle=o["cf_oracle"], cf_voracle=o["cf_voracle"], directions=pc.directions(NAME),
-                 wins=np.array(wins), donors=donors, clipped=clipped[r], shoot_fallback=fallback[r], shoot_ambiguous=ambiguous[r], start_reader=r, reader=r,
+                 wins=np.array(wins), donors=donors, reader_sha256=json.dumps(reader_fingerprint(r), sort_keys=True), clipped=clipped[r], shoot_fallback=fallback[r], shoot_ambiguous=ambiguous[r], start_reader=r, reader=r,
                  main_reader=args.probe, vel_target=VEL_TARGET if SECOND else "",
                  **{f"read_{k}": x for k, x in o["read"].items()}, **{f"vread_{k}": x for k, x in o["vread"].items()},
                  **{f"nn_{k}": x for k, x in nn.items()})
@@ -726,8 +726,11 @@ def cmd_dphys():
         if w % 20 == 0:
             print(f"{NAME} dphys window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
     out = f.with_suffix(".dphys.npz")
+    import hashlib                                      # Codex PEXAM2-3 #2：重放结果绑定来源答卷（逐字节）、方向表和每条定律的乘子
     np.savez(out.with_suffix(".tmp.npz"), law_y=law_y, vlaw_y=vlaw_y, start_y=start_y, vstart_y=vstart_y, laws=d["laws"],
-             wins=d["wins"], donors=d["donors"], reduced=bool(args.reduced), answers=ftag)
+             wins=d["wins"], donors=d["donors"], reduced=bool(args.reduced), answers=ftag,
+             answers_sha256=hashlib.sha256(f.read_bytes()).hexdigest(), directions=pc.directions(NAME),
+             law_factors=np.array([json.dumps([l.kind, [[n_, float(x)] for n_, x in l.scale]]) for l in laws]))
     os.replace(out.with_suffix(".tmp.npz"), out)
     print("saved", out, f"{time.time()-t0:.0f}s", flush=True)
 

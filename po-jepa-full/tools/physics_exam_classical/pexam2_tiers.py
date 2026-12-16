@@ -21,7 +21,7 @@ Dimension table (spec §12.5): accuracy = fine Q-main, causal = Q-cf, spatial = 
 Q-main admission at T >= 2), mechanism = not validated.
 usage: python pexam2_tiers.py --scene S --enc vjepa21 --main linear400 --knn knn400 --coarse coarse8_linear400 --ntest 30 --reduced
 """
-import json, math, sys
+import hashlib, json, math, os, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -111,7 +111,19 @@ def main():
                coarse8=(f"{args.coarse}_from_{args.main}{red}_n{args.ntest}", f"{knnc}_from_{args.main}{red}_n{args.ntest}"))
     if args.coarse == "none":
         src.pop("coarse8")
-    a0 = np.load(P.ROOT / "answers" / f"{tag}.npz")              # the replayed true law must be the answers' simulator truth
+    out_f = P.ROOT / "report" / f"report_s12_{args.main}{red}.json"
+    if out_f.exists():                         # Codex PEXAM2-3 #7: a failed rerun must not leave the previous report as current
+        os.replace(out_f, out_f.with_suffix(".prev.json"))
+    a0 = np.load(P.ROOT / "answers" / f"{tag}.npz")
+    # Codex PEXAM2-3 #2: the replay is bound to these answers byte for byte, to the direction table and to every law's factors
+    assert "answers_sha256" in q_.files and str(q_["answers_sha256"]) == hashlib.sha256((P.ROOT / "answers" / f"{tag}.npz").read_bytes()).hexdigest(), \
+        "dphys was replayed from another answers file (rerun dphys)"
+    assert np.array_equal(q_["directions"], a0["directions"]) and np.array_equal(q_["directions"], pc.directions(NAME)), "direction table differs"
+    assert np.array_equal(q_["donors"], a0["donors"]), "donors differ"
+    cur = pc.exam_laws(NAME, doses=pe.DOSES, single_doses=(), qualitative=("action_blind",)) if args.reduced else pc.exam_laws(NAME)
+    assert [str(x) for x in q_["law_factors"]] == [json.dumps([l.kind, [[n_, float(x)] for n_, x in l.scale]]) for l in cur], \
+        "law definitions differ from the current law table"
+    # the replayed true law must be the answers' simulator truth
     for q, v in (("pos", ""), ("vel", "v")):
         if q in qs:
             ly = q_["law_y" if q == "pos" else "vlaw_y"]
@@ -133,7 +145,8 @@ def main():
                 assert np.array_equal(a["wins"], q_["wins"]) and [str(x) for x in a["laws"]] == laws, f"{f_}: not the dphys answers"
                 assert str(a["main_reader"]) == args.main, f"{f_}: answers of another main reader"
             g1 = P.load(t1_, q, mode); g2 = P.load(t2_, q, mode)
-            if g1 is None:
+            if g1 is None or g2 is None:                  # a scored quantity without targets: recorded, never admitted (Codex PEXAM2-3 #5)
+                rep["Q"][readout][q] = dict(missing=True)
                 continue
             c1 = P.analyse(*g1[:4]); c2 = P.analyse(*g2[:4])
             boots = list(pe.cluster_indices(g1[1], P.B, pe.BOOT_SEED))                   # the resamples P.analyse used
@@ -156,8 +169,8 @@ def main():
             print(f"{readout} {q}", {T: {k: (round(x["theta"], 3) if math.isfinite(x["theta"]) else None, cells[T]["admitted"].get(k))
                                          for k, x in cells[T].get("tiers", {}).items()} for T in TIMES}, flush=True)
     # a readout is admitted at (T, tier) iff every quantity is (strict reading, as pexam2_score)
-    adm = {ro: {T: {k: bool(qd and all(qd[q]["cells"][T]["admitted"].get(k, False) for q in qd)) for k, _ in pt.TIERS}
-                for T in TIMES} for ro, qd in rep["Q"].items()}
+    adm = {ro: {T: {k: bool(all(q in qd and "cells" in qd[q] and qd[q]["cells"][T]["admitted"].get(k, False) for q in qs))
+                    for k, _ in pt.TIERS} for T in TIMES} for ro, qd in rep["Q"].items()}
     rep["readout_admitted"] = adm
 
     def dim(ro, Ts=TIMES):
@@ -168,11 +181,11 @@ def main():
         "temporal": dict(readouts=["stepwise (fine Q-main theta and admission, T>=2)"], admitted=dim("main", [T for T in TIMES if T >= 2])),
         "spatial": dict(readouts=["coarse8"], admitted=dim("coarse8")),
         "mechanism": dict(readouts=[], admitted=None, note="Q-free not validated yet (spec §12.5)")}
-    out = P.ROOT / "report"; out.mkdir(exist_ok=True)
-    f = out / f"report_s12_{args.main}{red}.json"
-    f.write_text(json.dumps(rep, indent=1, default=float))
+    rep["inputs"] = dict(answers_sha256=str(q_["answers_sha256"]))
+    out_f.parent.mkdir(exist_ok=True)
+    out_f.write_text(json.dumps(rep, indent=1, default=float))
     print("dimensions", json.dumps({k: v["admitted"] for k, v in rep["dimensions"].items()}))
-    print("saved", f)
+    print("saved", out_f)
 
 
 if __name__ == "__main__":

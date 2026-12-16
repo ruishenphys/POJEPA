@@ -1,4 +1,4 @@
-"""Deliberate-break check for the classical spec §12 scoring (pexam2_tiers.py, 12 mutations): each must make check_tiers2.py fail.
+"""Deliberate-break check for the classical spec §12 scoring (pexam2_tiers.py and the V8 binding in pexam2_score.py, 16 mutations): each must make check_tiers2.py fail.
 The tier core (physics_exam_tiers.py) has its own 13 mutations in tools/physics_exam_dwad/mutate_pexam4.py."""
 import subprocess, sys
 from pathlib import Path
@@ -22,7 +22,13 @@ M = [
     ('sc = [n for n in P.SHORTCUTS if n in c["estar"]]', 'sc = [n for n in P.SHORTCUTS[:3] if n in c["estar"]]'),
     ('grid = [[f"dir{j:02d}@{p*100:g}%" for p in doses] for j in range(pc.DIRECTIONS)]',
      'grid = [[f"dir{(j+p*100%2):02.0f}@{p*100:g}%" for p in doses] for j in range(pc.DIRECTIONS)]'),
+    ('Db = np.stack([pt.relative_consequence(d[:, :, t], m[:, t], b) for b in boots])  # [R, L]',
+     'Db = np.stack([pt.relative_consequence(d[:, :, t], m[:, t], b) for b in boots[::-1]])  # [R, L]'),
+    ('assert "answers_sha256" in q_.files and str(q_["answers_sha256"]) == hashlib', 'assert "answers_sha256" in q_.files or str(q_["answers_sha256"]) == hashlib'),
+    ('os.replace(out_f, out_f.with_suffix(".prev.json"))', 'pass'),
 ]
+SC2 = HERE / "pexam2_score.py"
+M2 = [('or json.loads(str(a["reader_sha256"])) != d["reader_sha256"]:', ':')]
 
 
 def check():
@@ -32,13 +38,14 @@ def check():
 if check().returncode != 0:
     sys.exit("baseline fails")
 caught = 0
-for i, (a, b) in enumerate(M):
-    src = SC.read_text(); assert src.count(a) == 1, (i, a)
-    SC.write_text(src.replace(a, b))
+ALL = [(SC, a, b) for a, b in M]+[(SC2, a, b) for a, b in M2]
+for i, (f, a, b) in enumerate(ALL):
+    src = f.read_text(); assert src.count(a) == 1, (i, a)
+    f.write_text(src.replace(a, b))
     try:
         r = check(); hit = r.returncode != 0
     finally:
-        SC.write_text(src)
+        f.write_text(src)
     caught += hit; print(i, "caught" if hit else "MISSED", a[:80], flush=True)
-print(f"{caught}/{len(M)} caught")
-sys.exit(0 if caught == len(M) else 1)
+print(f"{caught}/{len(ALL)} caught")
+sys.exit(0 if caught == len(ALL) else 1)

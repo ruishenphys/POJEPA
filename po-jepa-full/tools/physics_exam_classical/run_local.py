@@ -47,6 +47,9 @@ env = dict(os.environ, PEXAM_WORK=a.work, PEXAM_REPO=a.repo, PEXAM_EXT=a.ext, PE
 logs = Path(a.work) / "logs"; logs.mkdir(parents=True, exist_ok=True)
 
 
+FAILED = []                # fatal=False 步骤的失败（§12 后处理），结束时列出（Codex PEXAM2-3 #7）
+
+
 def run(scene, *cmd, script="pexam2_validate.py", out=None, fatal=True):
     """Run one step; skip when `out` (a path relative to work/<scene>/<enc>) already exists. fatal=False: a failure is logged
     and the run goes on (the §12 post-processing steps, which can be redone cheaply, must not stop the exam of later scenes)."""
@@ -63,6 +66,7 @@ def run(scene, *cmd, script="pexam2_validate.py", out=None, fatal=True):
         r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.STDOUT, cwd=str(HERE))
     if r.returncode != 0:
         if not fatal:
+            FAILED.append(f"{scene}: {' '.join(cmd)}")
             print(f"[FAIL] {scene} {' '.join(cmd)} (not fatal, see {log})", flush=True); return
         sys.exit(f"step failed ({scene}: {' '.join(cmd)}), see {log}")
     print(f"[done] {scene} {' '.join(cmd)} {time.time()-t0:.0f}s", flush=True)
@@ -191,7 +195,7 @@ for sc in a.scenes.split(","):
         run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--sizes", sizes, "--ntest", "30",
             "--reduced", script="pexam2_score.py")
         # 规格 §12：仿真器重放每条定律的物理后果，再按轻/中/重三档判准入、出分项主表（θ15 只作诊断）
-        run(sc, "dphys", "--probe", main, "--reduced", "--ntest", "30", out=f"answers/{main}_from_{main}_reduced_n30.dphys.npz", fatal=False)
+        run(sc, "dphys", "--probe", main, "--reduced", "--ntest", "30", fatal=False)     # 每次重放（几分钟），不按文件跳过：缓存可能属于旧答卷
         run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--ntest", "30", "--reduced", script="pexam2_tiers.py",
             fatal=False)
         continue
@@ -210,8 +214,10 @@ for sc in a.scenes.split(","):
                 pre=("--app", app))
     run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
-    run(sc, "dphys", "--probe", main, "--ntest", "50", out=f"answers/{main}_from_{main}_n50.dphys.npz", fatal=False)
+    run(sc, "dphys", "--probe", main, "--ntest", "50", fatal=False)
     run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--ntest", "50", script="pexam2_tiers.py", fatal=False)
     run(sc, "--main", "linear300app", "--knn", "knn300app", "--coarse", "none", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
-print("ALL DONE", flush=True)
+if FAILED:
+    print("§12 post-processing NOT done (rerun these steps):\n  "+"\n  ".join(FAILED), flush=True)
+print("ALL DONE" if not FAILED else "ALL DONE (with failed §12 post-processing, see above)", flush=True)

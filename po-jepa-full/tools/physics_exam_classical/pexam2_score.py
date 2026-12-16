@@ -270,8 +270,11 @@ def v8_cells(reader, q, tag=None):
     if not d.get("reader_sha256"):
         return None
     if tag is not None:
-        wins = np.load(ROOT / "answers" / f"{tag}.npz")["wins"]
-        if [list(map(int, w)) for w in wins] != d.get("window_list"):
+        a = np.load(ROOT / "answers" / f"{tag}.npz")
+        if [list(map(int, w)) for w in a["wins"]] != d.get("window_list"):
+            return None
+        # Codex PEXAM2-3 #3：答卷生成时的读卷器权重 = V8 测的权重（同名读卷器重拟合后，旧答卷不能借新 V8 放行）
+        if "reader_sha256" not in a.files or str(a["reader"]) != reader or json.loads(str(a["reader_sha256"])) != d["reader_sha256"]:
             return None
     return {T: bool(x) for T, x in zip(TIMES, d["pass_by_T"][q])}
 
