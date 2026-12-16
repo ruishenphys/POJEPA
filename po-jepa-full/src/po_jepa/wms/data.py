@@ -78,11 +78,21 @@ def _member_target(root: str, name: str) -> PurePosixPath | None:
     if "\\" in name:
         raise ValueError(f"zip member {name!r} uses backslashes")
     p = PurePosixPath(name)
-    if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
+    # 冒号在任何一级都拒绝：Windows 上 "C:" 或 "C:x" 这样的分量会被当成盘符，把路径带出解压目录
+    if p.is_absolute() or ".." in p.parts or any(":" in part for part in p.parts):
         raise ValueError(f"unsafe zip member {name!r}")
     if not p.parts or p.parts[0] != root or ".huggingface" in p.parts:
         return None
     return p
+
+
+def _checked_output(data_root: Path, root: str, rel: PurePosixPath) -> Path:
+    """成员的落盘路径；解析掉已有的符号链接和 junction 后必须还在 data_root/<root>/ 里面，否则报错。"""
+    out = Path(data_root).joinpath(*rel.parts)
+    base, real = (Path(data_root)/root).resolve(), out.resolve()
+    if real != base and base not in real.parents:
+        raise ValueError(f"zip member {rel.as_posix()!r} would be written outside {base}")
+    return out
 
 
 def extract(env: ev.EnvSpec, archive: Path, data_root: Path) -> Path:
@@ -101,7 +111,7 @@ def extract(env: ev.EnvSpec, archive: Path, data_root: Path) -> Path:
             mode = (info.external_attr >> 16) & 0o170000
             if mode == stat.S_IFLNK:
                 raise ValueError(f"zip member {info.filename!r} is a symlink")
-            out = data_root/Path(*rel.parts)
+            out = _checked_output(data_root, env.root, rel)
             if info.is_dir():
                 out.mkdir(parents=True, exist_ok=True)
                 continue

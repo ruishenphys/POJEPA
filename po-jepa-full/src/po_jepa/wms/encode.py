@@ -164,12 +164,14 @@ def _load_frozen(name: str, *, upstream_root: Path, checkpoint: Path, device: to
     if encoders is not None:
         loaded = encoders.load_frozen(name, upstream_root=upstream_root, checkpoint=checkpoint)
         ident = encoders.identity(name)
+        # 身份里不放权重文件的本机路径：同一份权重放在不同机器、不同目录，分片的身份必须相同（续跑和 manifest 都按身份核）
+        report = {k: v for k, v in encoders.load_report_record(loaded).items() if k != "path"}
         if loaded.report.sha256 != ident.checkpoint_sha256:          # 和 encode_v7 同一条核对：权重必须是登记的那一份
             raise SystemExit(f"{name} 权重 SHA {loaded.report.sha256} 和登记的 {ident.checkpoint_sha256} 对不上")
         frozen = encoders.frozen_encoder(loaded, device=device, pair=pair)
         identity = dict(name=name, checkpoint_sha256=ident.checkpoint_sha256, publication=ident.publication,
                         description=ident.description, upstream_commit=vjepa.UPSTREAM_COMMIT,
-                        preprocess_sha256=cache.v7_preprocess_sha256(), load_report=encoders.load_report_record(loaded))
+                        preprocess_sha256=cache.v7_preprocess_sha256(), load_report=report)
         return frozen, identity
     if name != "vjepa2":
         raise SystemExit(f"--encoder {name} 要等 ENC21 的 po_jepa/encoders.py 合入；现在只有 vjepa2 和 --fake-encoder")
@@ -249,9 +251,63 @@ def encode_trajectory(env: ev.EnvSpec, encoder: RowEncoder, frames256: np.ndarra
     return z, {"frames": [int(f) for f in rows], "prev_frames": [int(f) for f in prev]}
 
 
+RESIZE_NOTE = "bilinear align_corners=False antialias, 224→256, round to uint8"
+
+
+def expected_record(env: ev.EnvSpec, *, split: str, part: str, idx: int, phase: int, length: int,
+                    encoder_identity: dict) -> dict:
+    """一条特征的记录里由“当前任务”决定的字段：轨迹身份、长度、帧号、形状、压缩包、编码器、生成源码。
+    写记录、续跑时认旧记录、合成 manifest 都用这一份，所以旧产物只有和当前任务逐项相同才会被接受。"""
+    rows = wd.row_frames(length, phase)
+    prev = wd.previous_frames(rows) if env.tubelet == "pair" else rows
+    return dict(schema=FEATURE_SCHEMA, env=env.name, part=part, index=int(idx), phase=int(phase), split=split,
+                length=int(length), tubelet=env.tubelet, frameskip=ev.FRAMESKIP, rows=int(rows.size),
+                shape=[int(rows.size), dfeat.TOKENS, dfeat.WIDTH], dtype=dfeat.STORAGE_DTYPE,
+                frames=[int(f) for f in rows], prev_frames=[int(f) for f in prev],
+                archive_sha256=env.archive_sha256, encoder=encoder_identity, resize=RESIZE_NOTE,
+                wms_sources=source_hashes())
+
+
+def record_problem(record: dict, expected: dict, npy: Path, *, obs_sha: str | None = None) -> str | None:
+    """已有的一条特征（记录 + npy）和当前任务对不上的第一处；都对上返回 None。
+    核：expected 的每个字段、逐行 SHA 的条数、原图文件 SHA（给了才核）、npy 在不在、头里的 dtype 和形状、整份文件的 SHA。"""
+    expected = json.loads(cache._json_bytes(expected))          # 和落盘的记录同一种表示（元组变列表、Path 变字符串）
+    for key, want in expected.items():
+        if record.get(key) != want:
+            return f"{key} 是 {record.get(key)!r}，当前任务应为 {want!r}"
+    row_sha = record.get("row_sha256")
+    if not isinstance(row_sha, list) or len(row_sha) != expected["rows"]:
+        return f"row_sha256 应有 {expected['rows']} 条"
+    if obs_sha is not None and record.get("obs_file_sha256") != obs_sha:
+        return "原图文件的 SHA 和记录不同"
+    if not npy.exists():
+        return f"缺 {npy.name}"
+    try:
+        arr = np.load(npy, mmap_mode="r", allow_pickle=False)
+    except (OSError, ValueError) as error:
+        return f"{npy.name} 读不了：{error}"
+    if str(arr.dtype) != expected["dtype"] or list(arr.shape) != expected["shape"]:
+        return f"{npy.name} 是 {arr.dtype} {list(arr.shape)}，应为 {expected['dtype']} {expected['shape']}"
+    del arr
+    if cache.file_sha(npy) != record.get("file_sha256"):
+        return f"{npy.name} 的文件 SHA 和记录不同"
+    return None
+
+
+def _read_record(js: Path) -> dict | None:
+    """读一条记录；没有或不是合法 JSON 对象返回 None（JSON 最后才写，所以这等于“没做完”）。"""
+    try:
+        record = json.loads(js.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def encode_split(env: ev.EnvSpec, *, data_root: Path, out_root: Path, split: str, encoder: RowEncoder,
-                 shard: tuple[int, int] = (0, 1), limit: int | None = None) -> dict:
-    """编码一个划分（按 (part, 编号) 排好后取第 i::n 条）的所有相位；已有且记录完整的跳过（可续跑）。"""
+                 shard: tuple[int, int] = (0, 1), limit: int | None = None, replace_stale: bool = False) -> dict:
+    """编码一个划分（按 (part, 编号) 排好后取第 i::n 条）的所有相位，可续跑。
+    已有的一条只有和当前任务逐项相同（record_problem 返回 None，含原图文件 SHA）才跳过；没记录的照常编；
+    有记录但对不上的（别的轨迹、旧长度或旧帧号、旧源码、npy 丢了或被改过）默认报错停下，replace_stale=True 时重编覆盖。"""
     if split not in SPLITS:
         raise ValueError(f"split must be one of {SPLITS}")
     index = read_index(out_root, env)
@@ -268,12 +324,26 @@ def encode_split(env: ev.EnvSpec, *, data_root: Path, out_root: Path, split: str
     for part, idx in mine:
         length = int(index["lengths"][part][idx])
         obs = dirs[part]/"obses"/f"episode_{idx:03d}.{'mp4' if env.frames == 'mp4' else 'pth'}"
-        todo = [p for p in range(env.phases)
-                if not _complete_record(fdir, feature_stem(part, idx, p), encoder)]
+        obs_sha = wd.file_sha256(obs)
+        expected = {p: expected_record(env, split=split, part=part, idx=idx, phase=p, length=length,
+                                       encoder_identity=encoder.identity) for p in range(env.phases)}
+        todo = []
+        for p in range(env.phases):
+            stem = feature_stem(part, idx, p)
+            record = _read_record(fdir/f"{stem}.json")
+            if record is None:
+                todo.append(p)
+                continue
+            problem = record_problem(record, expected[p], fdir/f"{stem}.npy", obs_sha=obs_sha)
+            if problem is None:
+                continue
+            if not replace_stale:
+                raise SystemExit(f"{stem}：已有的特征和当前任务对不上（{problem}）。不会把它登记到当前 index 下；"
+                                 f"确认要重编并覆盖就加 --replace-stale")
+            todo.append(p)
         if todo:
             raw = wd.read_frames(env, dirs[part], idx, length)
             big = wd.resize_to_encoder(raw)
-            obs_sha = wd.file_sha256(obs)
         for p in range(env.phases):
             stem = feature_stem(part, idx, p)
             npy, js = fdir/f"{stem}.npy", fdir/f"{stem}.json"
@@ -283,16 +353,12 @@ def encode_split(env: ev.EnvSpec, *, data_root: Path, out_root: Path, split: str
             z, rows = encode_trajectory(env, encoder, big, p)
             stored, stats = dfeat.to_storage(z)
             used = sorted(set(rows["frames"]) | set(rows["prev_frames"]))
+            if rows != {k: expected[p][k] for k in ("frames", "prev_frames")} or list(stored.shape) != expected[p]["shape"]:
+                raise RuntimeError(f"{stem}: encoded rows do not match the expected record")
 
-            def record_for(file_sha, stored=stored, rows=rows, stats=stats, used=used):
-                return dict(schema=FEATURE_SCHEMA, env=env.name, part=part, index=int(idx), phase=p, split=split,
-                            length=length, tubelet=env.tubelet, frameskip=ev.FRAMESKIP, rows=int(stored.shape[0]),
-                            shape=list(stored.shape), dtype=dfeat.STORAGE_DTYPE, file_sha256=file_sha,
-                            row_sha256=dfeat.row_sha256(stored), **rows,
-                            frames256_sha256=frames_sha256(big[used]), obs_file_sha256=obs_sha,
-                            archive_sha256=env.archive_sha256, encoder=encoder.identity, storage=stats,
-                            resize="bilinear align_corners=False antialias, 224→256, round to uint8",
-                            wms_sources=source_hashes())
+            def record_for(file_sha, stored=stored, stats=stats, used=used, want=expected[p]):
+                return dict(**want, file_sha256=file_sha, row_sha256=dfeat.row_sha256(stored),
+                            frames256_sha256=frames_sha256(big[used]), obs_file_sha256=obs_sha, storage=stats)
             _, written[stem] = dfeat.write_features(npy, js, stored, record_for)
     complete = dict(schema=COMPLETE_SCHEMA, env=env.name, split=split, encoder=encoder.name, shard=[i, n],
                     count=len(written), records=written, index_sha256=cache.file_sha(prepared_dir(out_root, env)/"index.json"),
@@ -302,19 +368,6 @@ def encode_split(env: ev.EnvSpec, *, data_root: Path, out_root: Path, split: str
         cdir.mkdir(parents=True, exist_ok=True)
         write_json_replace(cdir/f"{split}-shard{i}of{n}.json", complete)
     return complete
-
-
-def _complete_record(fdir: Path, stem: str, encoder: RowEncoder) -> bool:
-    """这条已经编完：JSON 在、schema 和编码器身份对、npy 的文件 SHA 等于记录（续跑时跳过）。"""
-    js, npy = fdir/f"{stem}.json", fdir/f"{stem}.npy"
-    if not (js.exists() and npy.exists()):
-        return False
-    try:
-        record = json.loads(js.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return (record.get("schema") == FEATURE_SCHEMA and record.get("encoder") == encoder.identity
-            and record.get("file_sha256") == cache.file_sha(npy))
 
 
 def read_features(out_root: Path, env: ev.EnvSpec, encoder: str, part: str, index: int, phase: int,
@@ -339,7 +392,9 @@ def read_features(out_root: Path, env: ev.EnvSpec, encoder: str, part: str, inde
 
 
 def write_manifest(out_root: Path, env: ev.EnvSpec, *, split: str, encoder: str, shards: int) -> dict:
-    """全部片做完后合成 MANIFEST.<划分>.json：每条 (part, 编号, 相位) 的 JSON SHA；缺片或条数不对报错。"""
+    """全部片做完后合成 MANIFEST.<划分>.json：每条 (part, 编号, 相位) 的 JSON SHA；缺片或条数不对报错。
+    合成前逐条验收：记录和当前 index 下的任务逐项相同、整个划分同一个编码器身份、npy 在、头里的 dtype 和形状对、
+    整份文件的 SHA 等于记录（record_problem）。有一条不过就不写 manifest。"""
     root = features_root(out_root, env, encoder)
     index = read_index(out_root, env)
     records = {}
@@ -351,14 +406,30 @@ def write_manifest(out_root: Path, env: ev.EnvSpec, *, split: str, encoder: str,
         if doc.get("schema") != COMPLETE_SCHEMA or doc.get("index_sha256") != cache.file_sha(prepared_dir(out_root, env)/"index.json"):
             raise SystemExit(f"{path}：不是这份 index.json 下的完成记录")
         records.update(doc["records"])
-    expected = {feature_stem(part, idx, p) for part, idx in index["splits"][split] for p in range(env.phases)}
-    if set(records) != expected:
-        raise SystemExit(f"{split}：完成记录 {len(records)} 条，应有 {len(expected)} 条")
-    for stem, sha in records.items():
-        if cache.file_sha(root/"features"/f"{stem}.json") != sha:
+    tasks = {feature_stem(part, idx, p): (part, idx, p) for part, idx in index["splits"][split] for p in range(env.phases)}
+    if set(records) != set(tasks):
+        raise SystemExit(f"{split}：完成记录 {len(records)} 条，应有 {len(tasks)} 条")
+    identity = None
+    for stem, sha in sorted(records.items()):
+        js = root/"features"/f"{stem}.json"
+        if not js.exists() or cache.file_sha(js) != sha:
             raise SystemExit(f"{stem}.json 和完成记录里的 SHA 对不上")
-    manifest = dict(schema=MANIFEST_SCHEMA, env=env.name, split=split, encoder=encoder, count=len(records),
-                    records=dict(sorted(records.items())), index_sha256=cache.file_sha(prepared_dir(out_root, env)/"index.json"))
+        record = _read_record(js)
+        if record is None:
+            raise SystemExit(f"{stem}.json 读不了")
+        if identity is None:                      # 整个划分只能有一个编码器身份，名字要等于命令行给的
+            identity = record.get("encoder")
+            if not isinstance(identity, dict) or identity.get("name") != encoder:
+                raise SystemExit(f"{stem}：记录里的编码器是 {identity!r}，不是 {encoder}")
+        part, idx, p = tasks[stem]
+        want = expected_record(env, split=split, part=part, idx=idx, phase=p, length=int(index["lengths"][part][idx]),
+                               encoder_identity=identity)
+        problem = record_problem(record, want, root/"features"/f"{stem}.npy")
+        if problem is not None:
+            raise SystemExit(f"{stem}：特征和当前 index 对不上（{problem}）")
+    manifest = dict(schema=MANIFEST_SCHEMA, env=env.name, split=split, encoder=encoder, encoder_identity=identity,
+                    count=len(records), records=dict(sorted(records.items())), wms_sources=source_hashes(),
+                    index_sha256=cache.file_sha(prepared_dir(out_root, env)/"index.json"))
     write_json_replace(root/f"MANIFEST.{split}.json", manifest)
     return manifest
 
@@ -387,6 +458,8 @@ def main(argv=None) -> int:
     p.add_argument("--shard", type=_shard, default=(0, 1))
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--limit", type=int, help="只编前几条（试跑；不写完成记录）")
+    p.add_argument("--replace-stale", action="store_true",
+                   help="encode：已有特征和当前任务对不上时重编覆盖（默认报错停下）")
     a = p.parse_args(argv)
     env = ev.get(a.env)
     if a.command == "download":
@@ -406,7 +479,7 @@ def main(argv=None) -> int:
         enc = build_row_encoder(name, pair=env.tubelet == "pair", fake=a.fake_encoder, upstream_root=a.upstream_root,
                                 checkpoint=a.checkpoint, device=a.device, batch=a.batch)
         done = encode_split(env, data_root=a.data_root, out_root=a.out_root, split=a.split, encoder=enc,
-                            shard=a.shard, limit=a.limit)
+                            shard=a.shard, limit=a.limit, replace_stale=a.replace_stale)
         print(f"{env.name} {a.split} shard {a.shard[0]}/{a.shard[1]}: {done['count']} files")
     else:
         if a.split is None or (a.encoder is None and not a.fake_encoder):
