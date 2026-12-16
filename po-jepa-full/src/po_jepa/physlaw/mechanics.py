@@ -19,11 +19,13 @@ from .render import MARKER_COLOR, SPRING_COLOR, Canvas, zigzag
 
 SUBSTEPS = 64               # production RK4 substeps per tick (I0 halving: 128, 256)
 BISECTION = 60              # event-time bisection iterations (substep / 2^60)
-MAX_EVENTS_PER_SUBSTEP = 32
+MAX_EVENTS_PER_SUBSTEP = 64
 SAFETY = 2.                    # RK4 trusted only if every moving friction body has |v| > SAFETY h max|dv/dt|
 REFINE_DEPTH = 24              # friction near pass: halve a substep at most this often (64 * 2^24 per tick)
-GRAZE_TOL = 1e-6            # px: an interpolated gap extremum this close to contact asks for a halved step (16x less per depth)
-EVENT_REFINE_DEPTH = 6      # halvings for an ambiguous graze (band 1e-6 / 16^6 ~ 6e-14 px, the position round-off)
+ACC_SAFETY = 2.             # the no-contact certificate bounds |a| on a step by this times its value at the step ends
+INTERP_SAFETY = 4.          # ambiguity band = this times the measured Hermite-vs-RK4 distance at the step middle
+EVENT_REFINE_DEPTH = 8      # halvings for an ambiguous graze (the band falls ~16x each time); then the RK4 state decides
+REST_TIME = 1/2048          # ticks: a bounce that returns sooner than this is a resting contact (not modelled: error)
 PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; below it the state is invalid (error)
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 
@@ -65,7 +67,7 @@ class DiscSystem(LawModel):
         k3 = self.deriv(y3, u, setup, violated); y4 = y+h*k3
         k4 = self.deriv(y4, u, setup, violated)
         out = y+h*(k1+2*k2+2*k3+k4)/6
-        return (out, (y2, y3, y4, out)) if stages else out
+        return (out, (y2, y3, y4, out), k1) if stages else out
 
     # —— events ——
     def _surfaces(self, y, n):
@@ -134,55 +136,76 @@ class DiscSystem(LawModel):
         i, j = b
         return float(np.hypot(*(x[j]-x[i])))-2*r
 
-    def _hits(self, y, trial, h, n, u, setup, violated, depth):
-        """Event surfaces reached within a step of length h from y (RK4 end state trial).
-        → (hits {key: (lo, hi)}, refine): g > 0 on the RK4 state at lo and g <= 0 at hi; refine = the step must be halved.
+    def _gap_accel(self, key, y, u, setup, violated):
+        """d²g/dt² of one event surface at state y (walls: normal acceleration; pairs: a_rel.n plus the curvature term)."""
+        n = self.n_of(setup)
+        x, v, _, _ = self.unpack(y, n)
+        a = self.accel(x, v, u, setup, violated)[0]
+        kind, b = key
+        if kind == "wall":
+            i, side = b
+            return float(a[i, 0 if side < 2 else 1])*(1. if side % 2 == 0 else -1.)
+        i, j = b
+        d, w = x[j]-x[i], v[j]-v[i]
+        dist = float(np.hypot(*d)); nrm = d/dist
+        return float((a[j]-a[i])@nrm)+float(w@w-(w@nrm)**2)/dist
 
-        The positions on the step are the cubic Hermite interpolant through (x, v) at both ends (the Bezier curve with control
-        points x0, x0 + h v0/3, x1 - h v1/3, x1; error O(h^4 |x^(4)|)). On it a wall gap is a cubic in s = tau/h and a squared
-        pair distance a sextic, so the extrema of every gap are the real roots of a polynomial derivative: no fixed sampling.
-        Walking the extrema in time order, a surface is armed once its gap has been positive (at the start, or after leaving a
-        contact it started in), and the first extremum (or the step end) with gap <= 0 after that ends the bracket
-        (previous extremum, this one], on which the interpolated gap is monotone. Conservative part: an extremum whose
-        |gap| <= GRAZE_TOL 16^-depth (the interpolation error falls 16x per halving), or a bracket end where the RK4 state
-        disagrees with the interpolant, asks for the step to be halved (until EVENT_REFINE_DEPTH; there the RK4 sign decides).
-        Surfaces whose control polygon stays clear of contact are skipped without root finding."""
+    def _hits(self, y, trial, h, n, u, setup, violated, depth, a0):
+        """Event surfaces reached within a step of length h from y (RK4 end state trial; a0 = accelerations at y).
+        → (hits {key: (lo, hi, offset)}, refine): g - offset > 0 on the RK4 state at lo and <= 0 at hi; refine = halve the step.
+
+        1. Certificate. With A >= |relative normal acceleration| on the step, g(tau) >= g0 + rate tau - A tau²/2, a concave
+           bound whose minimum on [0, h] is at an end. A = ACC_SAFETY max(|a| at both ends) per body (summed for a pair; the
+           curvature term of a pair only raises g). A surface with g0 > 0 and that bound > 0 cannot be reached: skipped.
+        2. Candidates. Positions on the step are the cubic Hermite interpolant through (x, v) at both ends, so a wall gap is
+           a cubic in s = tau/h and a squared pair distance a sextic: the gap extrema are the real roots of a polynomial
+           derivative (no fixed sampling). The interpolation error is measured, not assumed: E = INTERP_SAFETY times the
+           distance between the interpolant and the RK4 half step at s = 1/2 (where the cubic Hermite error peaks).
+        3. Walk the extrema and the step end in time order. A gap within E of contact there is ambiguous: the step
+           is halved (E falls ~16x per halving) until EVENT_REFINE_DEPTH, where the RK4 state at that point decides. A
+           surface is armed once its gap was positive; the first non-positive point after that ends the bracket
+           (previous positive point, this point], confirmed on RK4 states at both ends (a disagreement also halves).
+        A surface that starts in contact within round-off (-PEN_TOL <= g0 <= 0, separating) is measured from g0 (offset)."""
         x0, v0, _, _ = self.unpack(y, n)
         x1, v1, _, _ = self.unpack(trial, n)
+        a1 = self.accel(x1, v1, u, setup, violated)[0]
+        A = ACC_SAFETY*np.maximum(np.hypot(*a0.T), np.hypot(*a1.T))
         d = x1-x0
         c = (x0, h*v0, 3*d-h*(2*v0+v1), -2*d+h*(v0+v1))           # ascending powers of s
-        ctrl = (x0, x0+h*v0/3, x1-h*v1/3, x1)
-        band = GRAZE_TOL*16.**(-depth)
         can_refine = depth < EVENT_REFINE_DEPTH
         r = self.RADIUS
         hits, refine = {}, False
-        g_start = self._surfaces(y, n)
-        cache = {}
+        g_start, rate = self._surfaces(y, n), self._rates(y, n)
+        cache, err = {}, []
 
         def g_rk(s):
             if s not in cache:
                 cache[s] = self._surfaces(y if s == 0. else trial if s == 1. else self.rk4(y, u, s*h, setup, violated), n)
             return cache[s]
+
+        def interp_error():
+            if not err:
+                xm = self.unpack(self.rk4(y, u, .5*h, setup, violated), n)[0]
+                err.append(INTERP_SAFETY*float(np.abs(c[0]+.5*(c[1]+.5*(c[2]+.5*c[3]))-xm).max())+1e-13)
+            return err[0]
         for key, g0 in g_start.items():
             kind, b = key
+            bodies = b[:1] if kind == "wall" else b
+            bound = g0+rate[key]*h-.5*float(sum(A[i] for i in bodies))*h*h
+            if g0 > 0. and min(g0, bound) > 0.:
+                continue
             if kind == "wall":
                 i, side = b
                 ax = 0 if side < 2 else 1
                 sgn = 1. if side % 2 == 0 else -1.
-                off = -r if side % 2 == 0 else BOX-r
-                if min(sgn*p[i, ax]+off for p in ctrl) > band:
-                    continue
-                poly = np.array([sgn*ck[i, ax] for ck in c]); poly[0] += off
+                poly = np.array([sgn*ck[i, ax] for ck in c]); poly[0] += -r if side % 2 == 0 else BOX-r
+                E = interp_error()
             else:
                 i, j = b
-                D = [p[j]-p[i] for p in ctrl]
-                if math.hypot(*D[0])-max(math.hypot(*(Dk-D[0])) for Dk in D[1:]) > 2*r+band:
-                    continue
                 dx = np.array([ck[j, 0]-ck[i, 0] for ck in c]); dy = np.array([ck[j, 1]-ck[i, 1] for ck in c])
                 poly = npoly.polyadd(npoly.polymul(dx, dx), npoly.polymul(dy, dy)); poly[0] -= 4*r*r
-
-            def gap(s):
-                return self._surface_gap(key, c[0]+s*(c[1]+s*(c[2]+s*c[3])))
+                E = 2*interp_error()
+            off = min(g0, 0.)
             der = npoly.polyder(poly)
             crit = []
             if np.any(der[1:] != 0.):
@@ -190,31 +213,43 @@ class DiscSystem(LawModel):
                 crit = sorted({float(z.real) for z in roots if abs(z.imag) <= 1e-9*(1.+abs(z.real)) and 0. < z.real < 1.})
             armed, prev = g0 > 0., 0.
             for s in crit+[1.]:
-                val = gap(s)
-                if s < 1. and abs(val) <= band and can_refine:
-                    refine = True; break
+                val = g_rk(1.)[key]-off if s == 1. else self._surface_gap(key, c[0]+s*(c[1]+s*(c[2]+s*c[3])))-off
+                if abs(val) <= E:           # within the interpolation error of contact (at the step end the value is exact,
+                    if can_refine:          # but the path just before it is not): halve, or let the RK4 state decide
+                        refine = True; break
+                    val = g_rk(s)[key]-off
                 if val > 0.:
                     armed, prev = True, s
                     continue
-                if not armed:
-                    if val < -PEN_TOL:
-                        raise RuntimeError(f"{self.name}: {key} stays in contact without separating (resting contact is not modelled)")
+                if not armed:                                 # a start in contact that has not separated yet
                     continue
-                ok_hi, ok_lo = g_rk(s)[key] <= 0., g_rk(prev)[key] > 0. or (prev == 0. and g0 > -PEN_TOL)
+                ok_hi = g_rk(s)[key]-off <= 0.
+                ok_lo = g_rk(prev)[key]-off > 0. if prev > 0. else g0 > 0.
                 if ok_hi and ok_lo:
-                    hits[key] = (prev*h, s*h)
-                elif can_refine:
-                    refine = True
-                elif ok_hi:
-                    hits[key] = (0., s*h)
-                break
+                    hits[key] = (prev*h, s*h, off)
+                    break
+                if can_refine:
+                    refine = True; break
+                if ok_hi:                                     # at the depth limit: the RK4 state is in contact here
+                    hits[key] = (0., s*h, off)
+                    break
+                armed, prev = True, s                         # RK4 says still clear at this point
             if refine:
                 break
         return hits, refine
 
-    def _crossed(self, key, y0, step, n):
-        """step = (result, stage states) of a partial RK4 step from y0 (walls and disc pairs)."""
-        return self._surfaces(step[0], n)[key] <= 0.
+    def _event(self, key, y, n, setup, u, violated):
+        """Apply a wall / collision map and check that the bounce is resolved: a body pressed into the surface it just left
+        returns after 2 v_n / a_in; below REST_TIME this is a resting contact, which the model does not treat (error)."""
+        y, speed, kind = self._apply(key, y, n, setup, u)
+        a_in = -self._gap_accel(key, y, u, setup, violated)
+        if a_in > 0. and 2.*abs(self._rates(y, n)[key]) < REST_TIME*a_in:
+            raise RuntimeError(f"{self.name}: {key} resting contact (bounce period below {REST_TIME:.2e} tick) is not modelled")
+        return y, speed, kind
+
+    def _crossed(self, key, state, n, off=0.):
+        """Is the surface reached (gap minus the start offset <= 0) at this RK4 state?"""
+        return self._surfaces(state, n)[key]-off <= 0.
 
     def _apply(self, key, y, n, setup, u):
         """Event map at contact. → (new state, normal approach speed (for the non-degenerate test))."""
@@ -255,21 +290,25 @@ class DiscSystem(LawModel):
         n = self.n_of(setup)
         remaining, t = h, t0
         for _ in range(MAX_EVENTS_PER_SUBSTEP):
-            # contact at the step start: the event map applies now if the bodies approach (no bisection); a start inside
-            # the wall or another disc beyond round-off is an invalid state
+            # contact at the step start (gap within round-off of 0): approaching -> the event map applies now, without
+            # bisection; at rest and pressed in -> resting contact (error); a deeper start is an invalid state (error)
             start, rate = self._surfaces(y, n), self._rates(y, n)
             deep = [k for k, g in start.items() if g < -PEN_TOL]
             if deep:
                 raise RuntimeError(f"{self.name}: state penetrates {deep[0]} by {-start[deep[0]]:.3e} px")
-            now = [k for k, g in start.items() if g <= 0. and rate[k] < 0.]
+            touching = [k for k, g in start.items() if g <= 0.]
+            now = [k for k in touching if rate[k] < 0.]
             if now:
                 for key in now:
                     if self._rates(y, n)[key] < 0.:           # an earlier map in this list may already have separated it
-                        y, speed, kind = self._apply(key, y, n, setup, u)
+                        y, speed, kind = self._event(key, y, n, setup, u, violated)
                         if events is not None:
                             events.append((t, kind, key[1], speed < .05))
                 continue
-            trial, stages = self.rk4(y, u, remaining, setup, violated, stages=True)
+            for key in touching:
+                if rate[key] == 0. and self._gap_accel(key, y, u, setup, violated) < 0.:
+                    raise RuntimeError(f"{self.name}: {key} resting contact (at rest and pressed in) is not modelled")
+            trial, stages, k1 = self.rk4(y, u, remaining, setup, violated, stages=True)
             risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
             if risky:
                 if depth < REFINE_DEPTH:
@@ -283,18 +322,18 @@ class DiscSystem(LawModel):
                         if events is not None:
                             events.append((t, kind, (i,), False))
                     continue       # same remaining interval, from the stopped state
-            hits, refine = self._hits(y, trial, remaining, n, u, setup, violated, depth)
-            if refine:             # an ambiguous graze: halve (the interpolation error falls 16x)
+            hits, refine = self._hits(y, trial, remaining, n, u, setup, violated, depth, k1[2*n:4*n].reshape(n, 2))
+            if refine:             # an ambiguous graze: halve (the interpolation error falls ~16x)
                 half = .5*remaining
                 y = self.substep(y, u, half, setup, violated, t, events, depth+1)
                 return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1)
             if not hits:
                 return trial
             best_tau, best = None, []
-            for key, (lo, hi) in hits.items():
+            for key, (lo, hi, off) in hits.items():
                 for _ in range(BISECTION):
                     mid = .5*(lo+hi)
-                    if self._crossed(key, y, self.rk4(y, u, mid, setup, violated, stages=True), n):
+                    if self._crossed(key, self.rk4(y, u, mid, setup, violated), n, off):
                         hi = mid
                     else:
                         lo = mid
@@ -304,9 +343,9 @@ class DiscSystem(LawModel):
                     best.append(key)
             y = self.rk4(y, u, best_tau, setup, violated) if best_tau > 0 else y
             for key in best:
-                y, speed, kind = self._apply(key, y, n, setup, u)
+                y, speed, kind = self._event(key, y, n, setup, u, violated)
                 if events is not None:
-                    events.append((t+best_tau, kind, key[1], kind in ("wall", "collision") and speed < .05))
+                    events.append((t+best_tau, kind, key[1], speed < .05))
             remaining -= best_tau; t += best_tau
             if remaining <= 0.:
                 return y
