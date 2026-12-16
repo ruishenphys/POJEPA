@@ -120,9 +120,9 @@
         "verify_fixed_protocol"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "f5b1a72162d65c58d5fea8c36bfd71d500d13d9aabf3de1ced403ec889670791",
+      "candidate_sha256": "3cc53a9e1826074e7255ad334179cf94233e581e35b9d6ec5c01493285c1c03c",
       "comment_cleanup_baseline_sha256": "ed4d4830dc6fcd73181e07fc7e380a0b19cac8fec729ec8e54d6bd033660fcc8",
-      "executable_ast_sha256": "572e893e6a65bf1e5548e4976142869e8907b1a19de7375a3c97e07dbb4d734c",
+      "executable_ast_sha256": "05814f7a2e47e86e00fe0823b5bf4fb390dad5da561d3ff306e22e4b2ff6b285",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "cleanup_history": [
         {

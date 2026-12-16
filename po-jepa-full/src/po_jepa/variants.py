@@ -303,12 +303,11 @@ PAIR_CLIP = "(tick t-1, tick t) in time order; tick -1 = initial state before th
 PAIR_PREPROCESS = "each of the two frames preprocessed alone after resetting the same trajectory generator (same crop)"
 
 
-def tubelet_record(first_prev_image_sha256: str, period: float = .25) -> dict:
+def tubelet_record(first_prev_image_sha256: str) -> dict:
     """frames[t].image_sha256 是第 t 帧（tubelet 的后一帧）；tick t ≥ 1 的前一帧就是 frames[t−1]，
-    tick 0 的前一帧（t = −1）不在 frames 里，它的画面 SHA 记在 first_prev。period：一个 tick 的秒数
-    （systems.control_period；tabletop 0.125 s，其余 0.25 s，Codex TT3 #1）。"""
-    return dict(mode="pair", clip=PAIR_CLIP, prev_offset_ticks=-1, prev_offset_seconds=-float(period), preprocess=PAIR_PREPROCESS,
-                first_prev=dict(tick=-1, time_seconds=-float(period), image_sha256=first_prev_image_sha256))
+    tick 0 的前一帧（t = −1）不在 frames 里，它的画面 SHA 记在 first_prev。"""
+    return dict(mode="pair", clip=PAIR_CLIP, prev_offset_ticks=-1, prev_offset_seconds=-.25, preprocess=PAIR_PREPROCESS,
+                first_prev=dict(tick=-1, time_seconds=-.25, image_sha256=first_prev_image_sha256))
 
 
 # S25b3：时间采样（fps/jitter/exposure/switch_offset）下第 k 帧在 t_k（timing.frame_times），前一帧在 t_k − 1 tick，
@@ -351,7 +350,7 @@ def _check_timed_record(manifest: dict, v: Variant) -> None:
             raise bad
 
 
-def check_tubelet_record(manifest: dict, v: Variant, period: float = .25) -> None:
+def check_tubelet_record(manifest: dict, v: Variant) -> None:
     """manifest 的 tubelet 记录要和调节项一致：tubelet=pair ⇔ 有记录，且记录逐项等于 tubelet_record（时间顺序、
     −1 tick / −0.25 s、预处理规则、first_prev 的 tick 和时刻），first_prev 的画面 SHA 是 64 位小写十六进制。
     S25b 修改（Codex 审核 F3）：原来只核有没有记录和 mode。
@@ -366,7 +365,7 @@ def check_tubelet_record(manifest: dict, v: Variant, period: float = .25) -> Non
     record = manifest.get("tubelet")
     sha = record.get("first_prev", {}).get("image_sha256") if isinstance(record, dict) and isinstance(record.get("first_prev"), dict) else None
     if (type(sha) is not str or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha)
-            or record != tubelet_record(sha, period)
+            or record != tubelet_record(sha)
             or any(type(record[k]) is not t for k, t in (("prev_offset_ticks", int), ("prev_offset_seconds", float)))
             or type(record["first_prev"]["tick"]) is not int or type(record["first_prev"]["time_seconds"]) is not float):
         raise ValueError("manifest 的 tubelet 记录与 tubelet=pair 的编码定义不一致（variants.tubelet_record）")

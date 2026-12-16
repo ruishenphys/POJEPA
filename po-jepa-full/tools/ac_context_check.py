@@ -272,7 +272,7 @@ def cmd_floor(a):
         if m.get("schema_version") != cache.V7_SCHEMA:
             raise SystemExit(f"轨迹 {tid}：不是 encode_v7.py 写的缓存（v6 缓存的编码流程不同，floor 不接）")
         try:        # tubelet=pair ⇔ manifest 有逐项正确的 tubelet 记录（缓存确实是按数据集的那种编码写的）
-            variants.check_tubelet_record(m, spec.knobs, systems.control_period(spec.system))
+            variants.check_tubelet_record(m, spec.knobs)
         except ValueError as error:
             raise SystemExit(f"轨迹 {tid}：缓存的 tubelet 记录和数据集不一致：{error}") from None
         if paired:

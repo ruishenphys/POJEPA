@@ -256,15 +256,16 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
     assert m["shape"] == [33, 256, 1408] and m["split"] == "test"
     assert np.array_equal(np.load(out/"0037/states.npy"), hidden[1:], equal_nan=True)
     assert [f["image_sha256"] for f in m["frames"]] == [hashlib.sha256(frames[t].tobytes()).hexdigest() for t in range(1, 34)]
-    # TT3-fix1（Codex TT3 #1）：时刻用独立写死的数核（tick 0.125 s：末帧 4 s、两帧编码的前一帧在 −0.125 s），不拿 tubelet_record 当参照
-    assert [f["tick"] for f in m["frames"]] == list(range(33)) and m["frames"][1]["time_seconds"] == .125
-    assert m["frames"][32]["time_seconds"] == 4.
+    # TT3-fix2（Codex TT3 #1 的改法）：time_seconds 是共用的模型时钟（被锁定的 cache.py 要求 tick × 0.25），物理 tick 另记 0.125 s；
+    # 用独立写死的数核，不拿 tubelet_record 当参照
+    assert [f["tick"] for f in m["frames"]] == list(range(33))
+    assert [f["time_seconds"] for f in m["frames"]] == [t*.25 for t in range(33)] and m["frames"][32]["time_seconds"] == 8.
+    assert m["physical_tick_seconds"] == .125 and report["physical_tick_seconds"] == .125
+    assert "model clock" in m["clock_note"] and "physical_tick_seconds" in m["clock_note"]
     t = m["tubelet"]
-    assert t["prev_offset_ticks"] == -1 and t["prev_offset_seconds"] == -.125
-    assert t["first_prev"] == dict(tick=-1, time_seconds=-.125, image_sha256=hashlib.sha256(frames[0].tobytes()).hexdigest())
-    variants.check_tubelet_record(m, datasets.active().knobs, .125)
-    with pytest.raises(ValueError):
-        variants.check_tubelet_record(m, datasets.active().knobs)          # 0.25 s 的记录定义不接受它
+    assert t["prev_offset_ticks"] == -1 and t["prev_offset_seconds"] == -.25
+    assert t["first_prev"] == dict(tick=-1, time_seconds=-.25, image_sha256=hashlib.sha256(frames[0].tobytes()).hexdigest())
+    variants.check_tubelet_record(m, datasets.active().knobs)
     assert report["tabletop_generator_sha256"] == m["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"]
     c = systems.commanded_controls(37)
     assert m["controls"]["values"] == c.values.tolist() and m["controls"]["starts_ticks"] == c.starts_ticks.tolist()

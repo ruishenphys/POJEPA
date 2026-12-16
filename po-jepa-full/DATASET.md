@@ -38,7 +38,7 @@
 | `spring_chain` | 两端固定的线性弹簧链，d̈_i = −k(2d_i − d_{i−1} − d_{i+1}) − γḋ_i + [i = 0]·1.5·drive·u（矩阵指数精确推进） | 墙、弹簧线和 n 个彩色光点 | 4n（位置、速度；n = 4） |
 | `tabletop` | MuJoCo 桌面经典力学沙盒（TT1 生成器，TT2 登记）：速度伺服推杆 v_cmd = 0.8 m/s·u 推 2～3 个刚体（方块、圆柱、球），重力、库仑摩擦、滚动阻力、碰撞（恢复系数），可选弹簧、桌面倾斜、堆叠、围边；质量、摩擦、恢复系数等每条轨迹自己抽 | 固定斜俯视相机的 MuJoCo 渲染（桌面纹理和物体颜色每条轨迹抽，和物理参数独立） | 56（4 个物体槽 × 位置 3、四元数 4、速度 3、角速度 3，空槽 NaN；推杆位置、速度 4） |
 
-`tabletop`（第 13 个场景，序号 12，`docs/segments/TT1.md`、`TT2.md`、`TT3.md`）也是二阶的，正式写法是 `tabletop~tubelet=pair`。它的控制 tick 是 0.125 s（8 帧/秒，每条 4 s，TT3），不是其他场景的 0.25 s；帧数、动作个数和其他场景一样（33 帧、32 个 tick）。它的数据集级调节项只有两个：`tubelet`，和场景族 `family`（`ood_pair` 留出部件组合 {弹簧, 倾斜}、{堆叠, 围边}，`ood_count` 4 个物体，`ood_mass` 一个物体质量比 4，`ood_friction` 摩擦系数 0.02～0.06；不写就是 train 族）。其余通用调节项在 MuJoCo 画面和动作上没有实现，写了直接报错。下达动作是生成器的开环“随机 + 找物体”分段（`tabletop.default_segments`，随机流 1），不是 `simulation.sample_controls`。完整真值（接触冲量、推杆做功、环境参数、MuJoCo 积分状态）不进特征缓存，用 `tools/tabletop_generate.py --no-frames` 另导出。
+`tabletop`（第 13 个场景，序号 12，`docs/segments/TT1.md`、`TT2.md`、`TT3.md`）也是二阶的，正式写法是 `tabletop~tubelet=pair`。它的控制 tick 是 0.125 s（8 帧/秒，每条 4 s，TT3），不是其他场景的 0.25 s；帧数、动作个数和其他场景一样（33 帧、32 个 tick）。manifest 和缓存里的 `time_seconds` 是所有场景共用的模型时钟（一个 tick 记 0.25 s），沙盒的物理秒数 = tick × `physical_tick_seconds`（0.125，记在 manifest 和编码报告里）。它的数据集级调节项只有两个：`tubelet`，和场景族 `family`（`ood_pair` 留出部件组合 {弹簧, 倾斜}、{堆叠, 围边}，`ood_count` 4 个物体，`ood_mass` 一个物体质量比 4，`ood_friction` 摩擦系数 0.02～0.06；不写就是 train 族）。其余通用调节项在 MuJoCo 画面和动作上没有实现，写了直接报错。下达动作是生成器的开环“随机 + 找物体”分段（`tabletop.default_segments`，随机流 1），不是 `simulation.sample_controls`。完整真值（接触冲量、推杆做功、环境参数、MuJoCo 积分状态）不进特征缓存，用 `tools/tabletop_generate.py --no-frames` 另导出。
 
 `landscape` 的 4 种地形：
 

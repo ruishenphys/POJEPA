@@ -224,33 +224,14 @@ def test_with_planar_replaces_only_the_planar_state():
 
 # —— TT3-fix1（Codex TT3 审核）——
 def test_control_period_per_system():
-    """#1：一个 tick 的秒数，tabletop 0.125 s，其余场景 0.25 s；缓存读出按 manifest 的 system 取（v6 缓存没有 system）。"""
-    from po_jepa.runtime import cache
+    """#1：一个 tick 的物理秒数，tabletop 0.125 s，其余场景 0.25 s。TT3-fix2：manifest 和缓存里的 time_seconds 仍是共用的
+    模型时钟（0.25 s/tick），被锁定的 cache.py 不变；两帧编码的记录对所有场景逐字节相同。"""
     for name in datasets.SYSTEMS:
         assert systems.control_period(name) == (.125 if name == "tabletop" else .25)
-    assert cache._period(dict(system="tabletop")) == .125 and cache._period({}) == .25
-    assert cache._period(dict(system="pendulum")) == .25
     good = "a"*64
     assert variants.tubelet_record(good) == dict(
         mode="pair", clip=variants.PAIR_CLIP, prev_offset_ticks=-1, prev_offset_seconds=-.25, preprocess=variants.PAIR_PREPROCESS,
-        first_prev=dict(tick=-1, time_seconds=-.25, image_sha256=good))                # 其余场景逐字节不变
-    r = variants.tubelet_record(good, .125)
-    assert r["prev_offset_seconds"] == -.125 and r["first_prev"]["time_seconds"] == -.125
-
-
-def test_cache_window_times_follow_the_period():
-    """#1：读缓存窗口时，动作段换成内部周期后与 tick 编号相同（0.125 s 与 0.25 s 两种周期给出同一个控制表示）。"""
-    from po_jepa.runtime import cache
-    _use()
-    ctl = systems.commanded_controls(1801)
-    m = dict(trajectory_id=1801, system="tabletop", controls=dict(
-        starts_ticks=ctl.starts_ticks.tolist(), ends_ticks=ctl.ends_ticks.tolist(), values=ctl.values.tolist(),
-        units="simulation_position_per_second"))
-    a = cache._window_controls(m, 4, 8., "cpu")
-    b = cache._window_controls(dict(m, system="double_well"), 4, 8., "cpu")
-    assert a.control_spec.control_period_seconds == .125 and b.control_spec.control_period_seconds == .25
-    for name in ("starts", "ends", "duration"):
-        assert np.array_equal(getattr(a, name).numpy(), getattr(b, name).numpy())
+        first_prev=dict(tick=-1, time_seconds=-.25, image_sha256=good))
 
 
 def test_gravity_is_restored_when_settling_fails(monkeypatch):

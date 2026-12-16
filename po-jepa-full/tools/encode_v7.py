@@ -110,7 +110,6 @@ def main():
     from po_jepa.runtime import cache, space_cache
 
     spec = datasets.active()
-    period = systems.control_period(spec.system)     # TT3-fix1：一个 tick 的秒数（tabletop 0.125 s，其余 0.25 s）
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
     if spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",):
@@ -278,8 +277,12 @@ def main():
             frames=([dict(frame=k, time_ticks=float(ticks[k]), time_seconds=float(ticks[k])*.25,
                           image_sha256=hashlib.sha256(frames[k].tobytes()).hexdigest()) for k in range(frames_per_trajectory)]
                     if timed else
-                    [dict(tick=t, time_seconds=t*period, image_sha256=hashlib.sha256(frames[t].tobytes()).hexdigest())
+                    [dict(tick=t, time_seconds=t*.25, image_sha256=hashlib.sha256(frames[t].tobytes()).hexdigest())
                      for t in range(frames_per_trajectory)]),
+            # TT3-fix2（Codex TT3 #1 的改法）：上面的 time_seconds（含 tubelet 记录里的）是所有 v7 场景共用的模型时钟，一个 tick
+            # 记 0.25 s，被锁定的 runtime/cache.py 按它核帧、换算动作段；tabletop 的真实物理时长另记在这里（0.125 s/tick，4 s/条）
+            **({"physical_tick_seconds": systems.control_period(spec.system), "clock_note": TABLETOP_CLOCK_NOTE}
+               if spec.system == variants.TABLETOP else {}),
             **({"timing": dict(fps=spec.knobs.fps, jitter=spec.knobs.jitter, exposure=spec.knobs.exposure,
                                switch_offset=spec.knobs.switch_offset)} if timed else {}),
             **({"space": space_cache.space_record(spec)} if spaced else {}),
@@ -287,7 +290,7 @@ def main():
                     [dict(frame=k, time_ticks=float(ticks[k])-1., time_seconds=(float(ticks[k])-1.)*.25,
                           image_sha256=hashlib.sha256(prev_frames[k].tobytes()).hexdigest()) for k in range(frames_per_trajectory)])}
                if paired and timed else
-               {"tubelet": variants.tubelet_record(hashlib.sha256(clip_frames[0].tobytes()).hexdigest(), period)} if paired else {}),
+               {"tubelet": variants.tubelet_record(hashlib.sha256(clip_frames[0].tobytes()).hexdigest())} if paired else {}),
             feature_stats=dict(max_abs=float(np.abs(raw).max()), relative_rounding_error=rounding),
             rng=dict(seed_entropy=simulation.seed_entropy(tid, 0), preprocess_seed=simulation.preprocess_seed(tid)),
             generation=dict(evidence_role=role, encoder_checkpoint_sha256=None if args.fake_encoder else cache.CHECKPOINT_SHA,
@@ -641,6 +644,8 @@ def _fake_encoder(torch):
 
 
 TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成器版本 = 这个文件的 SHA
+TABLETOP_CLOCK_NOTE = ("time_seconds fields are the model clock shared by all v7 systems (tick x 0.25 s, checked by the locked "
+                       "runtime/cache.py); physical time = tick x physical_tick_seconds")
 
 def _splits(text):
     names = tuple(s for s in ("train", "validation", "test") if s in text.split(","))
@@ -666,7 +671,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
             raise ValueError(f"trajectory {tid}: encoded for {m['system']}-{m['dataset_count']}")
         # S25b：manifest 的 tubelet 记录要和数据集的调节项一致（tubelet=pair ⇔ 有记录，且记录逐项等于编码定义）
         try:
-            variants.check_tubelet_record(m, spec.knobs, systems.control_period(spec.system))
+            variants.check_tubelet_record(m, spec.knobs)
         except ValueError as error:
             raise ValueError(f"trajectory {tid}: tubelet 记录与数据集 {spec.tag} 不一致：{error}") from None
         if spec.knobs.changes_timing():
@@ -685,6 +690,10 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         if spec.system == variants.TABLETOP:
             # TT3-fix1（Codex TT3 #2）：同一数据集的轨迹必须是同一版 tabletop.py 生成的
             generators.add(m["generation"]["generator_source_sha256"].get(TABLETOP_SOURCE))
+            if (m.get("physical_tick_seconds") != systems.control_period(spec.system)
+                    or m.get("clock_note") != TABLETOP_CLOCK_NOTE):
+                raise ValueError(f"trajectory {tid}: 没有记 tabletop 的物理 tick 时长（physical_tick_seconds = "
+                                 f"{systems.control_period(spec.system)}），或记的不对")
         records.append(dict(trajectory_id=tid, split=m["split"], manifest_sha256=complete["manifest_sha256"],
                             evidence_role=m["generation"]["evidence_role"],
                             max_abs=m["feature_stats"]["max_abs"],
@@ -715,7 +724,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                   splits=dict(train=spec.train, validation=spec.validation, test=spec.test),
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
                   evidence_roles=sorted(roles), **batch_record,
-                  **({"tabletop_generator_sha256": next(iter(generators))} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
+                  **({"tabletop_generator_sha256": next(iter(generators)),
+                      "physical_tick_seconds": systems.control_period(spec.system)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),
                   max_relative_rounding_error=max(r["relative_rounding_error"] for r in records))

@@ -211,7 +211,7 @@ def _read_v7_cache(path: Path,m: dict,manifest_sha: str) -> tuple[np.ndarray,dic
         raise ValueError("v7 cache controls differ from the registered random stream of this system")
     if len(m["frames"])!=33:raise ValueError("incomplete endpoint provenance")
     for tick,f in enumerate(m["frames"]):
-        if (f.get("tick")!=tick or f.get("time_seconds")!=tick*systems.control_period(m["system"]) or type(f.get("image_sha256")) is not str
+        if (f.get("tick")!=tick or f.get("time_seconds")!=tick*.25 or type(f.get("image_sha256")) is not str
             or len(f["image_sha256"])!=64):raise ValueError("endpoint source mismatch")
     return raw,m,manifest_sha
 
@@ -226,23 +226,17 @@ def _v7_preprocess_record() -> dict:
     return dict(input_dtype=str(p.input_dtype),input_range=list(p.input_range),crop_size=p.crop_size,
         crop_scale=list(p.crop_scale),crop_ratio=list(p.crop_ratio),mean=list(p.mean),std=list(p.std),source=p.source)
 
-def _period(m: dict) -> float:
-    """TT3-fix1（Codex TT3 #1）：缓存所属场景一个 tick 的秒数（v6 缓存没有 system 字段，都是 0.25 s）。"""
-    from po_jepa import systems
-    return systems.control_period(m.get("system"))
-
 def _window_controls(m: dict,start_tick: int,total: float,device: str):
     """物理控制转换后裁剪，局部周期从0开始，保留起点物理秒原点。"""
     data=m["controls"];c=TrajectoryControls(m["trajectory_id"],np.array(data["starts_ticks"],dtype=np.int64),
         np.array(data["ends_ticks"],dtype=np.int64),np.array(data["values"],dtype=np.float64))
     c.__post_init__()
     if data["units"]!="simulation_position_per_second":raise ValueError("unknown control units")
-    period=_period(m)       # TT3-fix1：tabletop 0.125 s，其余 0.25 s；秒 ÷ 周期后内部周期与 tick 相同
-    spec=ControlSpec(2,period,("u_x","u_y"),("simulation_position_per_second",)*2,
+    spec=ControlSpec(2,.25,("u_x","u_y"),("simulation_position_per_second",)*2,
         (-.5,-.5),(.5,.5),(1.,1.),(0.,0.),"reference/protocol.md")
     n=len(c.starts_ticks)
-    full=from_physical_segments(starts_seconds=torch.tensor(c.starts_ticks[None]*period,dtype=torch.float64,device="cpu"),
-        ends_seconds=torch.tensor(c.ends_ticks[None]*period,dtype=torch.float64,device="cpu"),u_values=torch.tensor(c.values[None],dtype=torch.float32,device=device),
+    full=from_physical_segments(starts_seconds=torch.tensor(c.starts_ticks[None]*.25,dtype=torch.float64,device="cpu"),
+        ends_seconds=torch.tensor(c.ends_ticks[None]*.25,dtype=torch.float64,device="cpu"),u_values=torch.tensor(c.values[None],dtype=torch.float32,device=device),
         n_segments=torch.tensor([n],dtype=torch.int64,device="cpu"),segment_valid=torch.ones((1,n),dtype=torch.bool,device="cpu"),
         origin_seconds=torch.zeros(1,dtype=torch.float64,device="cpu"),control_spec=spec,source_ids=(f"trajectory-{m['trajectory_id']:04d}",))
     return clip_action_segments(full,start=torch.tensor([float(start_tick)],dtype=torch.float64,device="cpu"),
@@ -262,11 +256,11 @@ def read_window(path: Path,*,start_tick: int,duration_cycles: float,expected_spl
         z=torch.from_numpy(np.array(raw[start_tick:start_tick+1],dtype=np.float32,copy=True)).to(device).clone()
         target=torch.from_numpy(np.array(raw[end:end+1],dtype=np.float32,copy=True)).to(device).clone()
         duration=torch.tensor([float(duration_cycles)],dtype=torch.float64,device="cpu")
-        observed=torch.tensor([start_tick*_period(m)],dtype=torch.float64,device="cpu")
+        observed=torch.tensor([start_tick*.25],dtype=torch.float64,device="cpu")
         controls=_window_controls(m,start_tick,float(duration_cycles),device)
         inputs=WindowInput(z,controls,duration,regular_grid(16,16),observed,
             m["frames"][start_tick]["image_sha256"],m["trajectory_id"],m["split"])
-        label=WindowTarget(target,torch.tensor([end*_period(m)],dtype=torch.float64,device="cpu"),m["frames"][end]["image_sha256"])
+        label=WindowTarget(target,torch.tensor([end*.25],dtype=torch.float64,device="cpu"),m["frames"][end]["image_sha256"])
     provenance=dict(actual_manifest_sha256=manifest_sha,generation=m["generation"],preprocess_sha256=m["preprocess_sha256"],
         observation_variant=m["observation_variant"])
     return CacheWindow(inputs,label,provenance)

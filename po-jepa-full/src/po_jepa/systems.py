@@ -157,9 +157,10 @@ POLICY_EXPLORE = .1      # goal 策略的探索噪声标准差（动作单位，
 
 
 def control_period(system) -> float:
-    """TT3-fix1（Codex TT3 #1）：一个控制 tick 的秒数。tabletop 是 tabletop.PERIOD = 0.125 s（TT3：8 帧/秒），其余场景都是
-    PERIOD = 0.25 s。编码 manifest 的帧时刻、两帧编码的前一帧偏移、缓存读出的窗口时刻和动作段都按它换算成秒；
-    换回内部周期（秒 ÷ 周期）后与 tick 编号相同，所以模型看到的控制和时长不受它影响。"""
+    """TT3-fix1（Codex TT3 #1）：一个控制 tick 的物理秒数。tabletop 是 tabletop.PERIOD = 0.125 s（TT3：8 帧/秒），其余场景都是
+    PERIOD = 0.25 s。TT3-fix2：编码 manifest、缓存读出里的 time_seconds 仍是所有 v7 场景共用的模型时钟（一个 tick 记 0.25 s，
+    runtime/cache.py 被 S18a 钉了 SHA，不能改），模型看到的控制和时长都以 tick 计、与它无关；tabletop 的物理时长按这里的值
+    另记在 manifest 的 physical_tick_seconds 和编码报告里。"""
     if system == variants.TABLETOP:
         from . import tabletop
         return tabletop.PERIOD

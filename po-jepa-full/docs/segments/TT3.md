@@ -51,7 +51,7 @@ Codex 审 TT2 + TT3（61b6704）：需修改，P1 2、P2 3、P3 2，都核实属
 
 | # | 问题 | 改法 |
 |---|---|---|
-| P1-1 | 编码 manifest 的帧时刻、两帧编码的前一帧偏移、缓存读出的窗口时刻和动作段都写死 0.25 s，沙盒的 4 s 轨迹被记成 8 s | `systems.control_period(system)`（tabletop 0.125 s，其余 0.25 s）；`encode_v7` 写帧时刻、`variants.tubelet_record / check_tubelet_record(…, period)`、`runtime/cache` 的帧时刻核对、`_window_controls`、窗口时刻都按它换算。秒 ÷ 周期后内部周期仍等于 tick 编号，模型看到的控制和时长不变（测试核两种周期给出同一个控制表示）；其余场景的记录逐字节不变 |
+| P1-1 | 编码 manifest 的帧时刻、两帧编码的前一帧偏移、缓存读出的窗口时刻和动作段都写死 0.25 s，沙盒的 4 s 轨迹被记成 8 s | 见下面 TT3-fix2：`time_seconds` 明确定义为所有 v7 场景共用的模型时钟（一个 tick 记 0.25 s），沙盒的物理时长另记 `physical_tick_seconds = 0.125`（manifest、编码报告；`systems.control_period(system)`），finalize 核它 |
 | P1-2 | 同一输出目录里旧版生成器编的轨迹会被跳过、汇总照样通过，新旧物理会混进一个数据集 | tabletop：encode 遇到已完成的轨迹先比 `tabletop.py` 的 SHA，不同就报错退出；finalize 要求所有轨迹同一版 `tabletop.py`，报告记 `tabletop_generator_sha256` |
 | P2-3 | 新测试无条件设 `MUJOCO_GL=egl`，Windows 上 MuJoCo 不支持 | 只在无 DISPLAY 的 Linux 上默认 EGL（同 `test_tabletop.py`）；`equal_nan` 只对 tabletop 放开 |
 | P2-4 | 接上续算后，规划和动作探针没拒绝 tabletop，会把积分状态的前两列（时间、推杆 x）当状态摘要 | `plan_v7`、`probe_actions` 在建模型、读特征之前拒绝 tabletop |
@@ -60,3 +60,6 @@ Codex 审 TT2 + TT3（61b6704）：需修改，P1 2、P2 3、P3 2，都核实属
 | P3-7 | TT2.md 的 ood_count 配对、systems 里的步长说明、DATASET.md 开头的“4 fps”过时 | 改正 |
 
 Codex 另提、记下不改的：推杆力上限是每轴 2 N，合力最大 2√2 N；kv·DT/m < 1 只对没有接触的单轴情形充分，有接触时不抖没有证明（测试只核了空推杆）；`with_planar` 之后 `_check_sane` 通过不等于穿插已消除，考卷要记录重建是否有效；z ≤ 0 的掉桌判据下，越过桌边但中心还在桌面以上的物体还没被掩掉；两物体相碰恢复系数容差 3% → 5% 是放宽验收，不是精度没变。
+
+TT3-fix2（同日，合入前全量回归发现）：fix1 第一版把 `runtime/cache.py` 的帧时刻核对、`_window_controls` 的 ControlSpec 周期和窗口时刻改成按场景取周期，全量回归里 `test_cache_py_unchanged`（S18a 钉的 SHA）和 `test_simulation_control_spec_is_the_one_cache_uses` 失败。cache.py 在训练的源码身份里、被锁定，评测（`evaluation.py`）也要求 ControlSpec 周期 = 0.25 s，所以那一版会让沙盒缓存进不了评测。改成：cache.py、`ac_context_check.py`、`variants.tubelet_record / check_tubelet_record` 回到 61b6704 原样；manifest 和缓存里的 `time_seconds`（含两帧编码记录里的）是模型时钟，模型看到的控制和时长以 tick 计，与 TT3 前相同；沙盒的物理时长只在 `physical_tick_seconds`（0.125）和 `clock_note` 里。读沙盒数据时，物理秒数 = tick × 0.125，不能直接用 `time_seconds`。
+
