@@ -571,17 +571,26 @@ def test_verdict_table():
     assert pr.verdict({"x": one(True, W), "y": one(True, W)}) == "partial"   # 缺一个基线不能判“支持”
 
 
+def _h(label):
+    """测试里的“SHA”：标签的 sha256（缺失用 None 表示，保持 None）。"""
+    import hashlib
+    return None if label is None else hashlib.sha256(str(label).encode()).hexdigest()
+
+
+SOURCE_HASHES = {s: (None if s in pr.OPTIONAL_SOURCES else _h(s)) for s in pl.SOURCES}
+
+
 def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2", cem=None, encoder="enc", scale="base",
                checkpoint=None, task=None, train_sources="src", calibration="cal", trained_encoder=None, eps=pl.LN_EPS,
-               head_row=None):
+               head_row=None, head_overrides=None):
     """按真实格式写一次运行（run.json + 96 个回合文件，指纹用 planning.run_fingerprint 算）。records(e) → 回合的结果字段。"""
     arm = row in pl.ARMS
     identity = {"row": row}
     if arm:
         identity.update(train_seed=seed, encoder={"name": encoder},
                         model={"arm": row, "env": env, "seed": seed, "encoder": encoder, "scale": scale, "updates": 2000,
-                               "checkpoint_sha256": checkpoint or f"{row}-{seed}", "sources_sha256": train_sources,
-                               "calibration_sha256": calibration,
+                               "checkpoint_sha256": _h(checkpoint or f"{row}-{seed}"), "sources_sha256": _h(train_sources),
+                               "calibration_sha256": _h(calibration),
                                "encoder_identity": {"name": encoder} if trained_encoder is None else trained_encoder})
     if task is None:
         task = ({**pl.pusht_task("a"*64, ["T"], "all-T"), "draws_sha256": "d"*64} if env == "pusht"
@@ -590,7 +599,8 @@ def _write_run(path, env, row, records, *, seed=None, actions="own", cost="ln_l2
             "actions": actions if arm else None, "eps": eps if arm else None,
             "cem": cem or dataclasses.asdict(pl.UPSTREAM_CEM), "identity": identity,
             "task": task, "episode_table_sha256": pl.table_sha256(),
-            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": {"x": "y"}}
+            "upstream_commit": ev.UPSTREAM_COMMIT, "sources": dict(SOURCE_HASHES)}
+    head.update(head_overrides or {})
     mark = pl.run_fingerprint(head)
     (path/"episodes").mkdir(parents=True)
     (path/"run.json").write_text(json.dumps(head))
@@ -767,7 +777,7 @@ def test_collect_rejects_mixed_protocols(tmp_path):
             pr.collect(tmp_path, "wall")
     for kw in (dict(train_sources=None), dict(calibration=None)):                            # 缺了不能当成“相同”
         redo(**kw)
-        with pytest.raises(ValueError, match="没有记训练源码或标定"):
+        with pytest.raises(ValueError, match="没有记训练源码、标定或检查点的 SHA"):
             pr.collect(tmp_path, "wall")
     redo(records=lambda e: {**ok(e), "init_state": [float(e.index) + (e.index == 40), 1.0]})   # 某个回合的起点不同
     with pytest.raises(ValueError, match="init_state at episode 40"):
@@ -787,12 +797,12 @@ def test_collect_rejects_mixed_protocols(tmp_path):
     pr.collect(tmp_path, "wall")
     import shutil
     zero_ref = base/"zero"
-    shutil.rmtree(zero_ref)
-    _write_run(zero_ref, "wall", "zero", ok)
-    head = json.loads((zero_ref/"run.json").read_text())
-    (zero_ref/"run.json").write_text(json.dumps({**head, "cost": "ln_l1"}))
-    with pytest.raises(ValueError):                                       # 参照行带了代价：read_run 或 check_protocol 拒收
-        pr.collect(tmp_path, "wall")
+    for bad in ({"cost": "ln_l1"}, {"actions": "zero"}, {"eps": pl.LN_EPS}):   # 指纹、回合文件都一致，只有参照行的守卫能拦
+        shutil.rmtree(zero_ref)
+        _write_run(zero_ref, "wall", "zero", ok, head_overrides=bad)
+        pl.read_run(zero_ref)
+        with pytest.raises(ValueError, match="参照行的 cost、actions、eps 必须是 null"):
+            pr.collect(tmp_path, "wall")
     shutil.rmtree(zero_ref)
     _write_run(zero_ref, "wall", "zero", ok)
     pr.collect(tmp_path, "wall")
@@ -802,8 +812,41 @@ def test_collect_rejects_mixed_protocols(tmp_path):
     _write_run(off, "wall", "lf", ok, seed=1703, actions="zero", checkpoint="someone-else")
     with pytest.raises(ValueError, match="different checkpoint"):
         pr.collect(tmp_path, "wall")
+    shutil.rmtree(off)                                                    # 换回正确的干预运行
+    _write_run(off, "wall", "lf", ok, seed=1703, actions="zero")
+    pr.collect(tmp_path, "wall")
+    # Codex WMS-c1-fix2 F1：所有运行带同一个坏值也不能当成“一致”。每次把全部运行改成同一个坏值再读。
+    import itertools
+    def all_runs():
+        return [p.parent for p in base.glob("**/run.json")]
+    originals = {p: (p/"run.json").read_text() for p in all_runs()}
+    def rewrite_all(**changes):
+        for p, text in originals.items():
+            head = {**json.loads(text), **changes}
+            (p/"run.json").write_text(json.dumps(head))
+            mark = pl.run_fingerprint(head)
+            for f in (p/"episodes").glob("*.json"):
+                (f.write_text(json.dumps({**json.loads(f.read_text()), "run_sha256": mark})))
+    for bad in (dict(cem=None), dict(upstream_commit=None), dict(sources=None), dict(sources={"x": "y"}),
+                dict(sources={**SOURCE_HASHES, "src/po_jepa/vjepa.py": True})):
+        rewrite_all(**bad)
+        with pytest.raises(ValueError):
+            pr.collect(tmp_path, "wall")
+    rewrite_all()
+    pr.collect(tmp_path, "wall")
+    for k, bad in itertools.product(("sources_sha256", "calibration_sha256"), (True, 1, "src")):
+        redo(**{"train_sources" if k == "sources_sha256" else "calibration": "x"})
+        head = json.loads((target/"run.json").read_text())
+        head["identity"]["model"][k] = bad
+        (target/"run.json").write_text(json.dumps(head))
+        mark = pl.run_fingerprint(head)
+        for f in (target/"episodes").glob("*.json"):
+            f.write_text(json.dumps({**json.loads(f.read_text()), "run_sha256": mark}))
+        with pytest.raises(ValueError, match="SHA"):
+            pr.collect(tmp_path, "wall")
+    redo()
+    pr.collect(tmp_path, "wall")
     # R4：没有对应主运行的干预运行不收
-    shutil.rmtree(off)
     _write_run(base/"lf"/"seed1709"/"ln_l2-actzero", "wall", "lf", ok, seed=1709, actions="zero")
     with pytest.raises(ValueError, match="without its main run"):
         pr.collect(tmp_path, "wall")
@@ -867,3 +910,40 @@ def test_cli_refuses_encoder_different_from_training(tmp_path, monkeypatch):
     registered["x"] = dict(built)
     assert pl.main(argv) == 0
     assert ran[0]["encoder"] == built and ran[0]["train_seed"] == 1703
+
+
+def test_pusht_task_digests_must_be_sha(tmp_path):
+    """Codex WMS-c1-fix2 F1：Push-T 任务身份里的摘要是 true、1、列表都不收，哪怕所有运行都一样。"""
+    for bad in (True, 1, ["bad"]):
+        root = tmp_path/str(bad)
+        task = {**pl.pusht_task("a"*64, ["T"], "all-T"), "draws_sha256": bad}
+        ok = lambda e: {"success": True, "position_diff": 1.0, "angle_diff": 0.1, "plan_model_units": [[0.0]]}  # noqa: E731
+        _write_run(root/"pusht"/"random", "pusht", "random", ok, task=task)
+        _write_run(root/"pusht"/"lf"/"seed1703"/"ln_l2", "pusht", "lf", ok, seed=1703, task=task)
+        with pytest.raises(ValueError, match="Push-T"):
+            pr.collect(root, "pusht")
+
+
+def test_read_run_requires_binary_success(tmp_path):
+    """Codex WMS-c1-fix2 F2：success 必须是 true/false；0.75 这类分数不能当成二值观测进比较。位置差必须是有限非负数。"""
+    for bad in ({"success": 0.75}, {"success": 1}, {"success": None}, {"position_diff": math.nan},
+                {"position_diff": -1.0}, {"position_diff": True}):
+        d = tmp_path/str(len(list(tmp_path.iterdir())))
+        _write_run(d, "wall", "random", lambda e: {"success": True, "position_diff": 1.0, **bad})
+        with pytest.raises(ValueError):
+            pl.read_run(d)
+    d = tmp_path/"pusht"
+    _write_run(d, "pusht", "random", lambda e: {"success": False, "position_diff": 1.0})
+    with pytest.raises(ValueError, match="angle_diff"):
+        pl.read_run(d)
+
+
+def test_mechanism_and_swap_contrasts_pair_by_seed_id():
+    """Codex WMS-c1-fix2 F3：机制读数和换动作误差的臂间对比也按种子编号对齐。"""
+    a = {1703: np.full(96, 0.2), 1705: np.full(96, 0.5)}
+    b = {1704: np.full(96, 0.1), 1705: np.full(96, 0.4)}
+    stat = pr.seed_contrast(a, b, resamples=200)
+    assert stat["per_seed_ids"] == [1705] and stat["per_seed"] == pytest.approx([0.1])
+    import inspect
+    src = inspect.getsource(pr.env_report)
+    assert src.count("seed_contrast(") == 2 and "paired_bootstrap(stack(vals" not in src

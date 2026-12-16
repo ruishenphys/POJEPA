@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +47,14 @@ def paired_bootstrap(a: np.ndarray, b: np.ndarray, *, resamples: int = BOOTSTRAP
     p = min(1.0, 2*min(float(np.mean(boot <= 0)), float(np.mean(boot >= 0))))
     per_seed = (a - b).mean(1).tolist() if a.shape[0] == b.shape[0] else None
     return {"D": float(per_episode.mean()), "ci95": [float(lo), float(hi)], "p": p, "per_seed": per_seed}
+
+
+def seed_contrast(a: dict, b: dict, **kw) -> dict:
+    """两个训练臂的配对比较。a、b：种子编号 → [E]。池化估计和区间按各臂自己的种子平均（paired_bootstrap），
+    per_seed 按种子编号对齐（per_seed_diffs），并列出对齐用的编号。主对比之外的所有臂间对比都用它（Codex WMS-c1-fix1 R5、
+    WMS-c1-fix2 F3）。"""
+    stat = paired_bootstrap(np.stack([a[s] for s in sorted(a)]), np.stack([b[s] for s in sorted(b)]), **kw)
+    return {**stat, "per_seed": per_seed_diffs(a, b), "per_seed_ids": sorted(set(a).intersection(b))}
 
 
 def per_seed_diffs(a: dict, b: dict) -> list:
@@ -140,6 +150,34 @@ def outcomes(run: dict, key: str = "success") -> np.ndarray:
     return np.array([float(r[key]) for r in run["episodes"]])
 
 
+SHA256 = re.compile(r"[0-9a-f]{64}")
+OPTIONAL_SOURCES = ("src/po_jepa/encoders.py",)   # ENC21 合入前不存在，记 null
+
+
+def _sha(x) -> bool:
+    return isinstance(x, str) and SHA256.fullmatch(x) is not None
+
+
+def check_head(env: str, name: str, head: dict) -> None:
+    """每次运行自己的元数据先过格式验收，再做跨运行比较（相同的坏值不能当成“一致”放行）。Codex WMS-c1-fix2 F1。
+    CEM 必须是预登记的上游配置；上游提交必须是 13cf1d9；源码清单必须正好是 planning.SOURCES，值是 SHA（只有
+    OPTIONAL_SOURCES 可以是 null）；任务身份里的摘要必须是 SHA。"""
+    if head.get("cem") != dataclasses.asdict(pl.UPSTREAM_CEM):
+        raise ValueError(f"{env}/{name}: CEM 配置不是预登记的上游配置")
+    if head.get("upstream_commit") != pl.ev.UPSTREAM_COMMIT:
+        raise ValueError(f"{env}/{name}: 上游提交不是 {pl.ev.UPSTREAM_COMMIT}")
+    sources = head.get("sources")
+    if not isinstance(sources, dict) or set(sources) != set(pl.SOURCES) or not all(
+            _sha(v) or (v is None and k in OPTIONAL_SOURCES) for k, v in sources.items()):
+        raise ValueError(f"{env}/{name}: 源码清单不完整或 SHA 格式不对")
+    task = head.get("task")
+    if not (isinstance(task, dict) and task.get("goal_source") == pl.ev.get(env).goal_source):
+        raise ValueError(f"{env}/{name}: run.json 没有记有效的任务身份")
+    if task["goal_source"] == "dset" and not (all(_sha(task.get(k)) for k in ("val_npz_sha256", "shapes_sha256", "draws_sha256"))
+                                              and (task.get("shapes_source") == "all-T" or _sha(task.get("shapes_source")))):
+        raise ValueError(f"{env}/{name}: Push-T 运行没有记 val 数据、形状表和抽样的身份（SHA）")
+
+
 STATE_TOLERANCE = 1e-6      # 不同运行在同一回合上的起点、目标状态必须相同（容许跨机器的浮点末位差）
 
 
@@ -183,8 +221,8 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
                     raise ValueError(f"{env}/{name}: run.json 记的臂、训练种子或训练环境和目录名对不上")
                 if not model.get("checkpoint_sha256") or not ident.get("encoder"):
                     raise ValueError(f"{env}/{name}: run.json 没有记检查点或编码器身份")
-                if not model.get("sources_sha256") or not model.get("calibration_sha256"):     # 缺了不能当成“相同”放行
-                    raise ValueError(f"{env}/{name}: run.json 没有记训练源码或标定的 SHA")
+                if not all(_sha(model.get(k)) for k in ("sources_sha256", "calibration_sha256", "checkpoint_sha256")):
+                    raise ValueError(f"{env}/{name}: run.json 没有记训练源码、标定或检查点的 SHA")     # 缺了或格式不对都不放行
                 runs[name] = trained[name] = run
     for row, run in refs.items():
         head = run["head"]
@@ -193,11 +231,7 @@ def check_protocol(env: str, cost: str, arms: dict, disabled: dict, refs: dict) 
         if any(k not in head or head[k] is not None for k in ("cost", "actions", "eps")):   # 参照行不看模型，这三项必须是空
             raise ValueError(f"{env}/{row}: 参照行的 cost、actions、eps 必须是 null")
     for name, run in runs.items():
-        task = run["head"].get("task")
-        if not (isinstance(task, dict) and task.get("goal_source") == pl.ev.get(env).goal_source):
-            raise ValueError(f"{env}/{name}: run.json 没有记有效的任务身份")
-        if task["goal_source"] == "dset" and not all(task.get(k) for k in ("val_npz_sha256", "shapes_sha256", "draws_sha256")):
-            raise ValueError(f"{env}/{name}: Push-T 运行没有记 val 数据、形状表和抽样的身份")
+        check_head(env, name, run["head"])
     for name, run in runs.items():
         if run["head"].get("env") != env:
             raise ValueError(f"{env}/{name}: run.json 记的环境是 {run['head'].get('env')}")
@@ -253,11 +287,8 @@ def secondary(found: dict, arms: dict, **kw) -> dict:
     keys = ["position_diff"] + (["angle_diff"] if all("angle_diff" in r for runs in found["arms"].values()
                                                        for run in runs.values() for r in run["episodes"]) and found["arms"] else [])
     def contrast(found_a: dict, found_b: dict, key: str = "success") -> dict:
-        """两个训练臂的配对比较，和主对比同一规则：池化估计按各臂自己的种子平均，per_seed 按种子编号对齐（R5）。"""
-        a = {s: outcomes(run, key) for s, run in found_a.items()}
-        b = {s: outcomes(run, key) for s, run in found_b.items()}
-        stat = paired_bootstrap(np.stack([a[s] for s in sorted(a)]), np.stack([b[s] for s in sorted(b)]), **kw)
-        return {**stat, "per_seed": per_seed_diffs(a, b), "per_seed_ids": sorted(set(a).intersection(b))}
+        return seed_contrast({s: outcomes(r, key) for s, r in found_a.items()},
+                             {s: outcomes(r, key) for s, r in found_b.items()}, **kw)
     for key in keys:
         vals = {arm: np.stack([outcomes(runs[s], key) for s in sorted(runs)]) for arm, runs in found["arms"].items()}
         out[key] = {**{arm: float(v.mean()) for arm, v in vals.items()},
@@ -304,9 +335,7 @@ def env_report(found: dict, **kw) -> dict:
             vals = {arm: _mechanism(runs, block, kind, key) for arm, runs in found["arms"].items()}
             for a, b in CONTRASTS:
                 if a in vals and b in vals:
-                    sa, sb = vals[a], vals[b]
-                    mech[f"{block}/{kind}/{a}-{b}"] = paired_bootstrap(np.stack([sa[s] for s in sorted(sa)]),
-                                                                        np.stack([sb[s] for s in sorted(sb)]), **kw)
+                    mech[f"{block}/{kind}/{a}-{b}"] = seed_contrast(vals[a], vals[b], **kw)
             for arm, v in vals.items():
                 mech[f"{block}/{kind}/{arm}/mean"] = float(np.mean([v[s].mean() for s in v]))
     report["mechanism"] = mech
@@ -334,7 +363,7 @@ def env_report(found: dict, **kw) -> dict:
                                                 "error_mean": float(stack(v["error"]).mean())}
         for a, b in CONTRASTS:
             if a in vals and b in vals:
-                actions["swap"][f"{kind}/{a}-{b}"] = paired_bootstrap(stack(vals[a]["error"]), stack(vals[b]["error"]), **kw)
+                actions["swap"][f"{kind}/{a}-{b}"] = seed_contrast(vals[a]["error"], vals[b]["error"], **kw)
     report["actions"] = actions
     return report
 

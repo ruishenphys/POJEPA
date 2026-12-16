@@ -672,6 +672,13 @@ def read_run(out_dir: Path, episodes: int = EPISODES) -> dict:
         wrong = [k for k, v in want.items() if rec.get(k) != v]
         if wrong:
             raise ValueError(f"{path}: does not belong to this run or to the standard episode table ({', '.join(wrong)})")
+        # 结果字段的类型：成功率的定义是二值的成功判定，位置差、角差是有限的非负数（Codex WMS-c1-fix2 F2）
+        if type(rec.get("success")) is not bool:
+            raise ValueError(f"{path}: success must be true or false, got {rec.get('success')!r}")
+        for key in ("position_diff",) + (("angle_diff",) if head["env"] == "pusht" else ()):
+            v = rec.get(key)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise ValueError(f"{path}: {key} must be a finite non-negative number, got {v!r}")
         eps.append(rec)
     return {"head": head, "episodes": eps, "run_sha256": mark}
 
