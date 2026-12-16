@@ -781,6 +781,9 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
     root = tmp_path / "exam"
     worlds = {DWS: synth_pack(n=100, seed=1, start=True), PES: synth_pack(n=100, qs=("pos", "vel"), seed=2, first_diff=np.array([0, 2]*100), start=True)}
     packs = {}
+    for world in worlds.values():                              # 补注七第 30 条 (c)：出处齐全、各方相同，判分才出判定
+        world.meta.update(evaluation_source_sha256=json.dumps({"tools/x.py": "e1"}), tool_sha256="v1")
+    code = dict(train_delivery_manifest_sha256="m1", eval_delivery_manifest_sha256="m1", train_consumer_sha256=json.dumps({"src/a.py": "c1"}))
 
     def estar(arm, s):                                         # 对照的 Q-cf 优势差距随时长扩大；A3 在单摆的 Q-cf 过不了中档
         return lambda ro, q, T: (LEVEL[arm]+(.02*math.log2(T) if arm != "A1" and ro == "fine_cf" else 0)
@@ -791,7 +794,7 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
             if arm in ("A5", "A6") and s != DWS:
                 continue
             for seed in (1703, 1704, 1705)+((1706,) if (arm, s) == ("A3", DWS) else ()):
-                write_run(root / "ID" / s, world, arm, seed, estar(arm, s), perm=np.random.default_rng(seed).permutation(200), checkpoint=f"ckpt/{arm}/{seed}")
+                write_run(root / "ID" / s, world, arm, seed, estar(arm, s), perm=np.random.default_rng(seed).permutation(200), checkpoint=f"ckpt/{arm}/{seed}", **code)
     (root / "ID" / "expected.json").write_text(json.dumps({arm: ["double_well"]+([] if arm in ("A5", "A6") else [PES]) for arm in LEVEL}))
     tool = lambda name: str(ROOT / "tools/physics_exam_dwad" / name)        # noqa: E731
     subprocess.run([sys.executable, "-I", TOOL, "--root", str(root), "--draws", "200"], check=True, capture_output=True)
