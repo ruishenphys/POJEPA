@@ -188,3 +188,93 @@ def test_tier_contrast_and_strata():
     d = np.array([[1., 2.], [3., 4.], [5., 6.]]); m = np.array([10., 10., 20.])
     out = pt.strata_consequence(d, m, ["a", "b", "a"])
     assert out["a"]["windows"] == 2 and np.allclose(out["a"]["D"], [6/30, 8/30]) and np.allclose(out["b"]["D"], [.3, .4])
+
+
+# ------------------------------------------------------------------ Codex PEXAM5 #1, #2：读卷器选择在 ID 档冻结；run_local 三档调度
+def _prand_paths():
+    spec = importlib.util.spec_from_file_location("prand_paths", Path(__file__).resolve().parents[1] / "tools/physics_exam_dwad/prand_paths.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def test_main_reader_is_chosen_on_id_tier_only():
+    pp = _prand_paths()
+    for prand in (None, "train"):                       # ID 档 / 固定参数：V8 没过且有 nz 答卷才换 nz
+        assert pp.main_reader("fine", prand, False, True) == "linear_fine"
+        assert pp.main_reader("fine", prand, True, True) == "linear_finenz"
+        assert pp.main_reader("coarse", prand, True, False) == "linear_coarse"
+        with pytest.raises(ValueError):
+            pp.main_reader("fine", prand, True, True, frozen="linear_fine")
+    for prand in ("combo", "extrap"):                   # 留出档：只认 ID 档的选择，本档 V8 过不过都不改
+        for base_failed in (False, True):
+            assert pp.main_reader("fine", prand, base_failed, True, frozen="linear_finenz") == "linear_finenz"   # ID 选 nz、本档 clean 过
+            assert pp.main_reader("fine", prand, base_failed, True, frozen="linear_fine") == "linear_fine"       # ID 选 clean、本档 clean 没过
+        for bad in (None, "linear_coarse", "knn_fine"):
+            with pytest.raises(ValueError):
+                pp.main_reader("fine", prand, True, True, frozen=bad)
+
+
+def _run_local_dry(tmp_path, monkeypatch, tier, train_clean_v8_pass=True):
+    """run_local.py --prand 的调度（子进程换成记录命令的桩，桩只写驱动要读的报告）。→ [(脚本, 模式, 参数表)]"""
+    import json, runpy, subprocess
+    calls = []
+    rl = Path(__file__).resolve().parents[1] / "tools/physics_exam_classical/run_local.py"
+
+    def fake(argv, env=None, stdout=None, stderr=None, cwd=None):
+        a = list(argv[4:]); sc = a[a.index("--scene")+1]; enc = a[a.index("--enc")+1]
+        m = a[a.index("--prand")+1] if "--prand" in a else None
+        root = tmp_path / (sc if m is None else f"{sc}-prand-{m}") / enc
+        (root / "report").mkdir(parents=True, exist_ok=True)
+        calls.append((Path(argv[3]).name, m, a))
+        if "v8" in a:
+            p = a[a.index("--probe")+1]; n = int(a[a.index("--ntest")+1])
+            ok = not (m == "train" and not train_clean_v8_pass and p in ("linear100", "linear400"))
+            (root / "report" / f"v8_{p}.json").write_text(json.dumps({"pass": ok, "version": 4, "ntest": n}))
+        if "v5lib" in a:
+            (root / "report" / "v5_lib.json").write_text(json.dumps({"saturated": True, "ntest": 30, "lambda_grid": "exam_v2",
+                                                                     "pos": {"curve": {"25": 1, "50": 1, "100": 1}, "compared": [50, 100]}}))
+        if "fit" in a:
+            (root / "probes").mkdir(exist_ok=True); (root / "probes" / "fit_log.json").write_text("{}")
+
+        class Done:
+            returncode = 0
+        return Done()
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr("sys.argv", [str(rl), "--tier", tier, "--scenes", "pendulum,van_der_pol", "--work", str(tmp_path), "--repo", ".",
+                                     "--ext", ".", "--weights", ".", "--prand", "--enc", "dinov2s"])
+    runpy.run_path(str(rl), run_name="__main__")        # 全新目录；调度出错会 SystemExit
+    return calls
+
+
+@pytest.mark.parametrize("tier,n,ntest", [("reduced", 100, 30), ("full", 400, 50)])
+def test_run_local_prand_schedule_from_a_fresh_folder(tmp_path, monkeypatch, tier, n, ntest):
+    import json
+    calls = _run_local_dry(tmp_path, monkeypatch, tier)
+    modes = [m for _, m, _ in calls]
+    assert set(modes) == {"train", "combo", "extrap"} and modes == sorted(modes, key=("train", "combo", "extrap").index)   # 三档依次、van_der_pol 跳过
+    fr = json.loads((tmp_path / "pendulum-prand-train" / "dinov2s" / "report" / "library_frozen.json").read_text())
+    assert fr["n"] == n and fr["tier"] == tier                                   # Codex PEXAM5 #2：完整集也有库冻结记录
+    for m in ("combo", "extrap"):
+        mine = [(s, a) for s, mm, a in calls if mm == m]
+        assert not any(x in a for _, a in mine for x in ("fit", "fitnz", "v5lib"))                      # 留出档不拟合
+        assert not any("encode" in a and a[a.index("--split")+1] == "lib" for _, a in mine)             # 不编拟合库
+        assert not any("--app" in a for _, a in mine)                                                   # V4 只在 ID 档
+        steps = [("encode" if "encode" in a else "v8" if "v8" in a else "answers" if "answers" in a else "dphys" if "dphys" in a else s) for s, a in mine]
+        assert steps == ["encode", "v8", "v8", "answers", "pexam2_score.py", "dphys", "pexam2_tiers.py"]
+        ans = next(a for _, a in mine if "answers" in a)
+        assert ans[ans.index("--probe")+1] == f"linear{n}" and ans[ans.index("--ntest")+1] == str(ntest)
+        assert [a[a.index("--probe")+1] for _, a in mine if "v8" in a] == [f"linear{n}", f"coarse8_linear{n}"]
+        assert not (tmp_path / f"pendulum-prand-{m}" / "dinov2s" / "report" / "library_frozen.json").exists()
+
+
+def test_run_local_prand_held_out_tiers_keep_the_id_reader(tmp_path, monkeypatch):
+    """ID 档 clean 读卷器 V8 没过 → 主读卷器换 nz；留出档的桩里 clean 的 V8 会过，但仍用 ID 档选的 nz（规格 §13.2）。"""
+    calls = _run_local_dry(tmp_path, monkeypatch, "reduced", train_clean_v8_pass=False)
+    assert any("fitnz" in a for _, m, a in calls if m == "train")
+    for m in ("train", "combo", "extrap"):
+        ans = next(a for _, mm, a in calls if mm == m and "answers" in a)
+        assert ans[ans.index("--probe")+1] == "linear100nz"
+        sc = next(a for s, mm, a in calls if mm == m and s == "pexam2_score.py")
+        assert sc[sc.index("--main")+1] == "linear100nz"
+    for m in ("combo", "extrap"):
+        assert [a[a.index("--probe")+1] for _, mm, a in calls if mm == m and "v8" in a] == ["linear100nz", "coarse8_linear100"]

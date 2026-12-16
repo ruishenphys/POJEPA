@@ -244,11 +244,29 @@ def main():
             same_p = r.get("probe") == probe and r.get("grid") == grid and r.get("probe_sha256") == hashlib.sha256(pf.read_bytes()).hexdigest()
             return r if (same_w and same_p) else None
         v8base = load_v8(base)
-        use_nz = bool(v8base and v8base["fail_kinds"] and f"law_linear_{grid}nz" in d)
-        main_reader = f"linear_{grid}nz" if use_nz else f"linear_{grid}"
+
+        def weights_sha(reader):
+            pf = LIB_ROOT / "probes" / f"{base}{'nz' if reader.endswith('nz') else ''}.npz"
+            return hashlib.sha256(pf.read_bytes()).hexdigest() if pf.exists() else None
+        frozen = None
+        if args.prand in ("combo", "extrap"):
+            # spec §13.2 (Codex PEXAM5 #1): the main reader is chosen once, on the ID tier, and the held-out tiers are read by
+            # that same reader; only its V8 is redone on this tier's windows (missing or failing V8 = not admitted, no fallback)
+            f3 = LIB_ROOT / "report" / f"report3_{args.tag}.json"
+            if not f3.exists():
+                raise SystemExit(f"规格 §13.2：prand={args.prand} 的主读卷器取 ID 档的选择，先在 --prand train 上判分（缺 {f3}）")
+            id_v8 = json.loads(f3.read_text())["V8"][grid]
+            frozen = id_v8["main_reader"]
+            if id_v8.get("main_reader_sha256") is None or id_v8["main_reader_sha256"] != weights_sha(frozen):
+                raise SystemExit(f"规格 §13.2：ID 档选 {frozen} 时的权重和现在的读卷器文件不一致，先重跑 --prand train 的判分")
+        main_reader = prand_paths.main_reader(grid, args.prand, bool(v8base and v8base["fail_kinds"]), f"law_linear_{grid}nz" in d, frozen)
+        use_nz = main_reader.endswith("nz")
+        if f"law_{main_reader}" not in d:
+            raise SystemExit(f"答卷里没有 {main_reader} 的读数（ID 档选定的主读卷器），先用它重做这一档的答卷")
         v8 = load_v8(f"{base}nz") if use_nz else v8base
         v8_ok = {T: bool(v8 and v8["pass_by_T"].get(str(T), v8["pass_by_T"].get(T, False))) for T in TIMES}
-        rep["V8"][grid] = dict(main_reader=main_reader, base_fail_kinds=None if v8base is None else v8base["fail_kinds"],
+        rep["V8"][grid] = dict(main_reader=main_reader, main_reader_sha256=weights_sha(main_reader), chosen_on="prand=train" if frozen else "this tier",
+                               base_fail_kinds=None if v8base is None else v8base["fail_kinds"],
                                pass_by_T=v8_ok, matched_report=v8 is not None,
                                rise_primary=None if v8 is None else {k: [r_["rise"] for r_ in v8["noise"][f"{k}_0.6"]] for k in ("iso", "pca")})
         for readout in ("main", "cf"):

@@ -37,6 +37,16 @@
 
 ## 2. 验证
 
-- `tests/test_pexam5_prand.py`：9 场景 × 三档真定律逐位复现状态和画面；没 resolve 时报错；乘子 0.97 的单参数定律 = 把这条轨迹的那个参数乘 0.97 的真定律（每个逐轨迹参数都核，且确实改变结果）；可加推力对 drive 线性；tier_contrast、strata_consequence；数据串和目录约定。
+- `tests/test_pexam5_prand.py`（60 项）：9 场景 × 三档真定律逐位复现状态和画面；没 resolve 时报错；乘子 0.97 的单参数定律 = 把这条轨迹的那个参数乘 0.97 的真定律（每个逐轨迹参数都核，且确实改变结果）；可加推力对 drive 线性；tier_contrast、strata_consequence；数据串和目录约定。
 - 故意改坏 `tools/physics_exam_prand/mutate_pexam5.py` 13 处（各场景的参数接线、守卫、resolve），13/13 抓到。
 - 已有测试（PEXAM、PEXAM2、PEXAM3、PEXAM4、PRAND）照过。
+
+## 3. Codex PEXAM5（2026-12-16，需修改：2 项 P1，无 P0）
+
+1. **[P1] 双井、波动的主读卷器按各档自己的 V8 重选**（`pexam3_score.py`）：属实。改为 `prand_paths.main_reader`：ID 档（和固定参数数据）照旧按本档 V8 选 clean / nz；
+   combo、extrap 强制用 ID 档 `report3_<tag>.json` 里 `V8[grid].main_reader`，并核对 ID 档选它时的权重 sha256 和现在的读卷器文件一致；缺 ID 档报告、权重变了、答卷里没有这个读卷器的读数都直接退出，不回退到另一个读卷器。本档只重做所选读卷器的 V8（缺或没过 = 这一格不准入）。经典场景原来就从 ID 档的 `reader_choice.json` 取（`run_local.held_out`）。
+2. **[P1] `run_local --tier full --prand` 没写库冻结记录，combo 一进来就退出**：属实。完整集的 ID 档（只在 --prand 时）写 `library_frozen.json`（n=400、tier=full）；`held_out` 核对 ID 档记录的 tier、λ 网格、库大小和 `reader_choice.json` 一致；缩减集的 `library()` 不认 tier=full 的记录。
+3. 新增测试（`tests/test_pexam5_prand.py`）：`main_reader` 的四种情形（ID 选 nz 而本档 clean 过、反过来、非法选择）；`run_local --prand` 在全新目录下 reduced、full 两种的三档调度（子进程换成桩）：三档依次、留出档不拟合不编库、步骤顺序、库冻结记录；ID 档 clean 没过时留出档沿用 nz。
+4. Codex 在 Windows 上跑 `tests/test_prand.py` 有 10 项历史字节哈希对不上：不是本段引入（相关文件本段没动；Linux 云端 95 项全过）。写死的轨迹哈希随平台数学库差最后一位，错误清单 2026-12-05 SCN1 已记。
+5. 已按修正后的判分器重跑双井 DINOv2 ID 档的 report3 / report4：除 V8 段多出 `main_reader_sha256`、`chosen_on` 两个字段外逐项相同。
+

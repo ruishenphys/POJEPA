@@ -141,7 +141,7 @@ def library(sc, ntest):
     断点续跑（Codex PEXAM2-2 #2）：从 v5_lib.json 里已经测过的最大库接着走，饱和判定用的两档（compared）必须以冻结的 n 结尾。"""
     import json
     fr = rep_json(sc, "library_frozen.json")
-    if fr is not None and fr.get("lambda_grid") == GRID:
+    if fr is not None and fr.get("lambda_grid") == GRID and fr.get("tier", "reduced") == "reduced":
         return fr["n"]
     v5 = rep_json(sc, "v5_lib.json")
     done = sorted(int(k) for k in v5["pos"]["curve"]) if v5 is not None and v5.get("ntest") == ntest and v5.get("lambda_grid") == GRID \
@@ -167,9 +167,19 @@ def library(sc, ntest):
     rec = dict(n=n, saturated=bool(v5["saturated"]), cap=a.lib_cap, reason="saturated" if v5["saturated"] else "cap reached",
                compared={q: v5[q].get("compared") for q in ("pos", "vel") if q in v5},
                ratio_last_doubling_by_T={q: v5[q].get("ratio_last_doubling_by_T") for q in ("pos", "vel") if q in v5},
-               ntest=ntest, lambda_grid=GRID, written=time.strftime("%Y-%m-%d %H:%M:%S"))
+               ntest=ntest, lambda_grid=GRID, tier="reduced", written=time.strftime("%Y-%m-%d %H:%M:%S"))
     (R(sc) / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
     return n
+
+
+def freeze_full_library(sc, n, ntest):
+    """PEXAM5（Codex PEXAM5 #2）：完整集的库固定 n 条（规格 §8.1），prand 的 ID 档也要留一份库冻结记录，combo、extrap 从它取库大小。
+    只在 --prand 时写（不加 --prand 的完整集和以前一样不写这个文件）。"""
+    import json
+    (R(sc) / "report").mkdir(parents=True, exist_ok=True)
+    rec = dict(n=n, saturated=None, cap=n, reason="full tier: fixed library (spec §8.1)", ntest=ntest, lambda_grid=GRID, tier="full",
+               written=time.strftime("%Y-%m-%d %H:%M:%S"))
+    (R(sc) / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
 
 
 def reader(sc, n, ntest):
@@ -209,6 +219,9 @@ def held_out(sc):
     fr, ch = rep_json(sc, "library_frozen.json", lib=True), rep_json(sc, "reader_choice.json", lib=True)
     if fr is None or ch is None:
         sys.exit(f"{sc}: prand={MODE} needs the frozen library and reader choice of prand=train first")
+    if fr.get("tier", "reduced") != a.tier or fr.get("lambda_grid") != GRID or ch.get("lambda_grid") != GRID or ch.get("n") != fr["n"]:
+        sys.exit(f"{sc}: prand={MODE}: the ID tier's library_frozen.json / reader_choice.json are not of this run "
+                 f"(tier {fr.get('tier', 'reduced')} vs {a.tier}, library {fr.get('n')} vs reader {ch.get('n')}); redo prand=train first")
     n, main = fr["n"], ch["main"]
     ntest = 30 if a.tier == "reduced" else 50
     red = ["--reduced"] if a.tier == "reduced" else []
@@ -250,6 +263,8 @@ def exam(sc):
         run(sc, "--app", app, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300", "--tokens", str(a.fit_tokens))
     main = reader(sc, 400, 50)                                   # E5：完整集同样走 V8 → 加噪选 λ 的分支（Codex PEXAM2-2 #1）
+    if MODE == "train":
+        freeze_full_library(sc, 400, 50)
     answers(sc, f"answers/{main}_from_{main}_n50.npz", "--probe", main, "--ntest", "50", "--also",
             "knn400,coarse8_linear400,knnc8_400,linear400lo,linear400hi,coarse8_linear400lo,coarse8_linear400hi", *C)
     answers(sc, "answers/linear300app_from_linear300app_n50.npz", "--probe", "linear300app", "--ntest", "50", *C)
