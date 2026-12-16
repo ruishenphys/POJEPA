@@ -90,6 +90,12 @@ def _parse(argv=None):
     r.add_argument("--device", default="cuda:0")
     r.add_argument("--limit", type=int, default=None, help="only the first N test trajectories (quick look, no checks)")
     r.add_argument("--code", type=Path, default=ROOT, help="po-jepa-full of the clone that trained the job")
+    r.add_argument("--cross-version", action="store_true",
+                   help="the job was trained on another machine whose native provenance (e.g. the Python patch version) "
+                        "differs: read the selected checkpoint with addon.v7load as tools/action_check.py --cross-version "
+                        "does (checkpoint SHA, selection, budget, model and loss snapshot, data provenance are still "
+                        "checked; the pre-registration SHA is not recorded, and the source SHAs are recorded but not compared with the current source: confirm the --code clone's source identity separately). The per-window stored check still "
+                        "applies; it ties the distance, not the prediction tensor, to the job's own evaluation.")
     c = sub.add_parser("compare")
     c.add_argument("--runs", nargs="+", required=True, help="name=path of `run` outputs; roles: lf_nospace, lf, current, "
                                                              "current_nocons (other names are reported, not judged)")
@@ -264,7 +270,7 @@ def cmd_run(a, job_dir, job, ce):
         raise SystemExit(f"{spec.system}: the ball position is defined only for {ce.SYSTEMS}")
     started = time.perf_counter()
     device = torch.device(a.device)
-    a.cross_version = False
+    a.cross_version = bool(a.cross_version)    # T1-fix2: jobs from the 3070/4060 (another Python patch version)
     model, loss, selected, registration = tool._load_job(a, job_dir, job, device)
     approved = data.approved_cache_metadata(a.features, splits=("test",))
     keys = [k for k in tool.limited_keys("test", a.limit) if float(k[2]) in DURATIONS]
@@ -306,7 +312,7 @@ def cmd_run(a, job_dir, job, ce):
                   probe=None if meta is None else tool.probe_record(a.probe, meta),
                   bins=dict(edges_tokens=list(ce.EDGES), regions=list(REGIONS),
                             displacement_edges_tokens=list(DISPLACEMENT_EDGES), classes=list(CLASSES)),
-                  stored_check=check, registered=registered, **summarize(rows), rows=rows,
+                  loaded_cross_version=a.cross_version, stored_check=check, registered=registered, **summarize(rows), rows=rows,
                   device=str(device), seconds=round(time.perf_counter()-started, 1), scientific_conclusions_verified=False)
     _write(a.output, report)
     o = report["overall"]
