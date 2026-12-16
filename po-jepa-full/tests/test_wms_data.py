@@ -214,6 +214,23 @@ def test_extract_safe_and_verified(tmp_path):
         wd.extract(bad, z, tmp_path/"data3")
 
 
+def test_extract_rejects_drive_letters_and_redirects(tmp_path):
+    """Codex WMS-a 第 3 条：Windows 盘符藏在后面的分量里；已有的符号链接把落盘路径带出解压目录。"""
+    for name in ("wall_single/C:/escape.pth", "wall_single/C:escape.pth", "wall_single/obses/D:x.pth", "C:/wall_single/a"):
+        with pytest.raises(ValueError, match="unsafe"):
+            wd._member_target("wall_single", name)
+    assert wd._member_target("wall_single", "wall_single/obses/episode_000.pth").parts[-1] == "episode_000.pth"
+    env, z = _zip_env(tmp_path, [("wall_single/obses/episode_000.pth", b"x")], name="c.zip")
+    outside = tmp_path/"outside"
+    outside.mkdir()
+    (tmp_path/"data"/"wall_single").mkdir(parents=True)
+    (tmp_path/"data"/"wall_single"/"obses").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside"):
+        wd.extract(env, z, tmp_path/"data")
+    assert not list(outside.iterdir())
+    assert not (tmp_path/"data"/"wall_single"/".extracted.sha256").exists()
+
+
 def test_download_verifies_and_removes_bad_part(tmp_path):
     payload = b"hello archive"
     env = ev.EnvSpec(**{**ev.ENVS["wall"].__dict__, "archive_size": len(payload),
@@ -311,6 +328,92 @@ def test_encode_dup_resume_and_manifest(tmp_path):
         we.read_features(tmp_path/"out", env, "fake", part, idx, 0)
     with pytest.raises(SystemExit):
         we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=3)
+    # Codex WMS-a 第 2 条：完成之后 npy 被改过或丢了，manifest 必须拒绝（分片数是对的）
+    (tmp_path/"out"/"wall"/"fake"/"MANIFEST.planning.json").unlink()
+    with pytest.raises(SystemExit, match="SHA"):
+        we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=2)
+    npy.unlink()
+    with pytest.raises(SystemExit, match="缺"):
+        we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=2)
+    assert not (tmp_path/"out"/"wall"/"fake"/"MANIFEST.planning.json").exists()
+    # 续跑也不认这条（npy 丢了）；加 replace_stale 重编后 manifest 才过
+    with pytest.raises(SystemExit, match="replace-stale"):
+        we.encode_split(env, data_root=tmp_path, out_root=tmp_path/"out", split="planning", encoder=enc, shard=(0, 2))
+    we.encode_split(env, data_root=tmp_path, out_root=tmp_path/"out", split="planning", encoder=enc, shard=(0, 2), replace_stale=True)
+    assert we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=2)["count"] == n_plan*5
+    assert np.allclose(we.read_features(tmp_path/"out", env, "fake", part, idx, 0), z)
+
+
+def _encoded_wall(tmp_path):
+    make_wall(tmp_path)
+    env = ev.ENVS["wall"]
+    we.prepare(env, tmp_path, tmp_path/"out")
+    enc = we.build_row_encoder("fake", pair=False, fake=True)
+    kw = dict(data_root=tmp_path, out_root=tmp_path/"out", split="planning", encoder=enc)
+    first = we.encode_split(env, **kw)
+    return env, enc, kw, first, tmp_path/"out"/"wall"/"fake"/"features"
+
+
+def test_resume_rejects_features_of_another_task(tmp_path, monkeypatch):
+    """Codex WMS-a 第 1 条：续跑只认和当前任务逐项相同的旧特征，否则报错停下，不登记到当前 index 下。"""
+    env, enc, kw, first, fdir = _encoded_wall(tmp_path)
+    (a, ia), (b, ib) = we.read_index(tmp_path/"out", env)["splits"]["planning"][:2]
+    sa, sb = we.feature_stem(a, ia, 0), we.feature_stem(b, ib, 0)
+    keep = {ext: (fdir/f"{sb}.{ext}").read_bytes() for ext in ("json", "npy")}
+    # 1) 别的轨迹的特征换个文件名放进来：编码器身份相同、npy 的 SHA 也和记录相符，以前会被当成做完了
+    for ext in ("json", "npy"):
+        (fdir/f"{sb}.{ext}").write_bytes((fdir/f"{sa}.{ext}").read_bytes())
+    with pytest.raises(SystemExit, match="index"):
+        we.encode_split(env, **kw)
+    for ext, data in keep.items():
+        (fdir/f"{sb}.{ext}").write_bytes(data)
+    assert we.encode_split(env, **kw)["records"] == first["records"]
+    # 2) 生成源码变了（比如修过帧选择）：旧特征不再被接受
+    real = we.source_hashes()
+    monkeypatch.setattr(we, "source_hashes", lambda: {**real, "src/po_jepa/wms/data.py": "0"*64})
+    with pytest.raises(SystemExit, match="wms_sources"):
+        we.encode_split(env, **kw)
+    monkeypatch.undo()
+    # 3) 原图文件换了内容
+    obs = tmp_path/"wall_single"/"obses"/f"episode_{ia:03d}.pth"
+    frames = torch.load(obs, weights_only=True)
+    torch.save(frames.flip(0).contiguous(), obs)
+    with pytest.raises(SystemExit, match="原图"):
+        we.encode_split(env, **kw)
+    done = we.encode_split(env, **kw, replace_stale=True)
+    assert done["records"][sa] != first["records"][sa] and done["records"][sb] == first["records"][sb]
+    assert we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=1)["count"] == done["count"]
+
+
+def test_resume_rejects_old_length_and_frames(tmp_path):
+    """Codex 的反例：index 里这条轨迹的长度变了，旧记录的帧号是按旧长度选的。续跑要拒绝；重编后行数按新长度。"""
+    env, enc, kw, first, fdir = _encoded_wall(tmp_path)
+    index_path = we.prepared_dir(tmp_path/"out", env)/"index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    part, idx = index["splits"]["planning"][0]
+    assert index["lengths"][part][idx] == 12
+    old = json.loads((fdir/f"{we.feature_stem(part, idx, 1)}.json").read_text(encoding="utf-8"))
+    assert old["frames"] == [1, 6, 11]
+    index["lengths"][part][idx] = 11
+    we.write_json_replace(index_path, index)
+    with pytest.raises(SystemExit, match="length"):
+        we.encode_split(env, **kw)
+    with pytest.raises(SystemExit):                              # 旧的完成记录是另一份 index 下的
+        we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=1)
+    we.encode_split(env, **kw, replace_stale=True)
+    new = json.loads((fdir/f"{we.feature_stem(part, idx, 1)}.json").read_text(encoding="utf-8"))
+    assert new["frames"] == [1, 6] and new["length"] == 11 and new["shape"] == [2, 256, 1408]
+    assert we.read_features(tmp_path/"out", env, "fake", part, idx, 1).shape == (2, 256, 1408)
+    we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=1)
+    # manifest 自己也核帧号：把一条记录改回旧帧号（连同完成记录里的 JSON SHA 一起改），照样被拒
+    js = fdir/f"{we.feature_stem(part, idx, 1)}.json"
+    we.write_json_replace(js, {**new, "frames": [1, 6, 11]})
+    cpath = tmp_path/"out"/"wall"/"fake"/"_complete"/"planning-shard0of1.json"
+    doc = json.loads(cpath.read_text(encoding="utf-8"))
+    doc["records"][js.stem] = we.cache.file_sha(js)
+    we.write_json_replace(cpath, doc)
+    with pytest.raises(SystemExit, match="frames"):
+        we.write_manifest(tmp_path/"out", env, split="planning", encoder="fake", shards=1)
 
 
 def test_encode_pusht_mp4_phase0_only(tmp_path):
@@ -336,3 +439,42 @@ def test_vjepa21_requires_enc21(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_encoders)
     with pytest.raises(SystemExit, match="ENC21"):
         we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/nope"), checkpoint=Path("/nope"), device="cpu")
+
+
+def test_enc21_path_uses_encoders_api(monkeypatch):
+    """有 po_jepa.encoders 时走它的接口（签名照 ENC21 6c12fe4）：按名字加载、pair 透传、身份字段和权重 SHA 核对。"""
+    import sys, types
+    from types import SimpleNamespace as NS
+    calls = {}
+    fake = types.ModuleType("po_jepa.encoders")
+    ident = NS(name="vjepa21", checkpoint_sha256="b4"*32, publication="pub", description="desc")
+    fake.identity = lambda name: ident
+
+    def load_frozen(name, *, upstream_root, checkpoint):
+        calls["load"] = (name, upstream_root, checkpoint)
+        return NS(report=NS(sha256=calls.get("sha", "b4"*32)))
+
+    class Clip:
+        def encode_clip(self, prev, cur):
+            return torch.zeros(cur.shape[0], 256, 1408) + prev.mean() - cur.mean()
+
+    def frozen_encoder(loaded, *, device, pair, resolution=None):
+        calls["frozen"] = (str(device), pair, resolution)
+        return Clip()
+    fake.load_frozen, fake.frozen_encoder = load_frozen, frozen_encoder
+    fake.load_report_record = lambda loaded: {"sha256": loaded.report.sha256}
+    monkeypatch.setitem(sys.modules, "po_jepa.encoders", fake)
+    import po_jepa
+    monkeypatch.setattr(po_jepa, "encoders", fake, raising=False)
+    enc = we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/up"), checkpoint=Path("/ckpt"), device="cpu")
+    assert calls["load"] == ("vjepa21", Path("/up"), Path("/ckpt")) and calls["frozen"] == ("cpu", True, None)
+    assert enc.identity["checkpoint_sha256"] == "b4"*32 and enc.identity["publication"] == "pub"
+    assert enc.identity["load_report"] == {"sha256": "b4"*32} and enc.pair and enc.name == "vjepa21"
+    from po_jepa import vjepa                                      # 预处理要先绑定上游源码（真加载时由构建做），这里换成等价的占位
+    monkeypatch.setattr(vjepa, "preprocess_rgb", lambda x, *, spec, generator: x.permute(0, 3, 1, 2).float()/255)
+    prev, cur = np.full((3, 256, 256, 3), 255, np.uint8), np.zeros((3, 256, 256, 3), np.uint8)
+    z = enc.encode(prev, cur)
+    assert z.shape == (3, 256, 1408) and np.allclose(z, 1.0)        # encode_clip(前一帧, 当前帧) 的顺序
+    calls["sha"] = "00"*32                                         # 权重不是登记的那一份 → 拒绝
+    with pytest.raises(SystemExit, match="SHA"):
+        we.build_row_encoder("vjepa21", pair=True, upstream_root=Path("/up"), checkpoint=Path("/ckpt"), device="cpu")
