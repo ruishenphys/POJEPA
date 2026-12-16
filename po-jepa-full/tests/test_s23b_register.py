@@ -77,7 +77,7 @@ def test_state_dim_is_the_default_hidden_dim(use):
 def test_params_have_one_source_and_parse():
     for name in NAMES:
         assert second_order.PARAMS[name] is variants.PARAMS[name]
-    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.))}
+    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))}   # PRAND 加 drive
     assert variants.PARAMS["spring_chain"]["n"] == (4, (2, 6)) and variants.PARAMS["bouncing_balls"]["n"] == (3, (1, 5))
     v = variants.parse("spring_chain", "n=6,stiffness=9,gain=2")
     assert v.param("spring_chain", "n") == 6 and type(v.param("spring_chain", "n")) is int

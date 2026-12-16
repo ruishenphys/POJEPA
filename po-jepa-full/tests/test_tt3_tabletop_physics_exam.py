@@ -12,7 +12,8 @@ import sys
 import numpy as np
 import pytest
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows uses its default backend (Codex TT3 #3)
 pytest.importorskip("mujoco")
 
 from po_jepa import datasets, systems, variants  # noqa: E402
@@ -219,3 +220,48 @@ def test_with_planar_replaces_only_the_planar_state():
             tt.with_planar(sc, s, bad)
     with pytest.raises(ValueError):
         tt.with_planar(sc, s, truth, pusher=(0., 0.))
+
+
+# —— TT3-fix1（Codex TT3 审核）——
+def test_control_period_per_system():
+    """#1：一个 tick 的物理秒数，tabletop 0.125 s，其余场景 0.25 s。TT3-fix2：manifest 和缓存里的 time_seconds 仍是共用的
+    模型时钟（0.25 s/tick），被锁定的 cache.py 不变；两帧编码的记录对所有场景逐字节相同。"""
+    for name in datasets.SYSTEMS:
+        assert systems.control_period(name) == (.125 if name == "tabletop" else .25)
+    good = "a"*64
+    assert variants.tubelet_record(good) == dict(
+        mode="pair", clip=variants.PAIR_CLIP, prev_offset_ticks=-1, prev_offset_seconds=-.25, preprocess=variants.PAIR_PREPROCESS,
+        first_prev=dict(tick=-1, time_seconds=-.25, image_sha256=good))
+
+
+def test_gravity_is_restored_when_settling_fails(monkeypatch):
+    """#5：沉降时出错也要恢复倾斜后的重力，缓存里的 Scene 不能留着竖直重力。"""
+    tid = next(i for i in range(300) if "tilt" in tt.sample_env(i).switches)
+    sc = tt.Scene(tt.sample_env(tid))
+    g = sc.model.opt.gravity.copy()
+    assert abs(g[0])+abs(g[1]) > 0
+
+    def boom(*a, **k):
+        raise FloatingPointError("injected")
+    monkeypatch.setattr(tt, "_check_sane", boom)
+    with pytest.raises(FloatingPointError):
+        tt.initial_state(sc)
+    assert np.array_equal(sc.model.opt.gravity, g)
+
+
+def test_only_family_and_tubelet_parse_for_tabletop():
+    """#6：显式写默认值（fps=4、gain=1）也按名字拒绝。"""
+    for text in ("fps=4", "gain=1", "horizon=32", "tubelet=pair,gain=1"):
+        with pytest.raises(ValueError, match="tabletop 只接调节项"):
+            variants.parse("tabletop", text)
+    assert variants.parse("tabletop", "family=ood_mass,tubelet=pair").family == "ood_mass"
+    assert variants.parse("double_well", "gain=1") == variants.Variant()        # 其他场景照旧
+
+
+def test_probe_tool_refuses_tabletop(tmp_path):
+    """#4：动作探针在读特征、建模型之前拒绝 tabletop。"""
+    import subprocess
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/probe_actions.py"), "--system", "tabletop", "--trajectories",
+                        "2000", "--output", str(tmp_path/"o"), "--fake-encoder", "--device", "cpu"],
+                       capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode != 0 and "tabletop 的动作探针没接" in r.stderr

@@ -63,7 +63,7 @@ def test_params_have_one_source_and_parse():
     for name in ("gray_scott", "push"):
         assert new_systems.PARAMS[name] is variants.PARAMS[name]
     assert set(variants.PARAMS["gray_scott"]) == {"feed", "kill", "inject"}
-    assert set(variants.PARAMS["push"]) == {"mu_s", "slope", "slope_dir", "size"}
+    assert set(variants.PARAMS["push"]) == {"mu_s", "slope", "slope_dir", "size", "stiffness", "drive"}   # PRAND 加后两项
     v = variants.parse("gray_scott", "feed=0.045,kill=0.062,color=white,gain=2")
     assert v.param("gray_scott", "feed") == .045 and v.param("gray_scott", "inject") == .05
     assert variants.format("gray_scott", v) == "color=white,feed=0.045,gain=2,kill=0.062"

@@ -300,6 +300,10 @@ def main():
     device = torch.device(a.device)
     condition = job["condition"]
     base = datasets.active()
+    if base.system == variants.TABLETOP:
+        # Codex TT3 #4：tabletop 的续算状态是 MuJoCo 积分状态（前两列是时间、推杆 x），规划的状态摘要、目标、掩码和单位都没接；
+        # 在建模型、读 checkpoint 之前拒绝
+        raise SystemExit("tabletop 的规划没接（状态摘要、目标、掩码、单位都没定义），见 docs/segments/TT3.md")
     # 训练数据集和 --test-variant 给出的测试数据集都在建模型、读 checkpoint 之前核（Codex 复审 S24a–c：原来测试变体在模型载入后才拒绝）
     test_spec = base if a.test_variant is None else datasets.DatasetSpec(
         base.system, base.count, variants.format(base.system, variants.parse(base.system, a.test_variant)), base.id_space)

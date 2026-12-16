@@ -603,11 +603,13 @@ def initial_state(scene: Scene) -> np.ndarray:
     g_tilted = m.opt.gravity.copy()
     m.opt.gravity[:] = (0., 0., -GRAVITY)
     settle = int(round(SETTLE_SECONDS/DT))
-    for _ in range(settle):
-        d.ctrl[:] = 0.
-        mj.mj_step(m, d)
-    _check_sane(scene, d, settle*DT, "while settling")
-    m.opt.gravity[:] = g_tilted
+    try:
+        for _ in range(settle):
+            d.ctrl[:] = 0.
+            mj.mj_step(m, d)
+        _check_sane(scene, d, settle*DT, "while settling")
+    finally:
+        m.opt.gravity[:] = g_tilted          # Codex TT3 #5: restore the (tilted) gravity even when settling fails
     d.qvel[:] = 0.
     d.qacc_warmstart[:] = 0.
     d.act[:] = 0.

@@ -12,7 +12,8 @@ import sys
 import numpy as np
 import pytest
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows uses its default backend (Codex TT3 #3)
 
 from po_jepa import datasets, simulation, systems, variants  # noqa: E402
 from po_jepa import tabletop as tt  # noqa: E402
@@ -238,7 +239,9 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
     base = [sys.executable, "-B", str(ROOT/"tools/encode_v7.py")]
     args = ["--system", "tabletop", "--variant", "family=ood_mass,tubelet=pair", "--trajectories", "40", "--splits", "test",
             "--output", str(out)]
-    env = _clean_env(); env["MUJOCO_GL"] = os.environ.get("MUJOCO_GL", "egl")
+    env = _clean_env()
+    if os.environ.get("MUJOCO_GL"):
+        env["MUJOCO_GL"] = os.environ["MUJOCO_GL"]
     subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "1/2"], env=env, check=True,
                    capture_output=True)
     subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "0/2"], env=env, check=True,
@@ -253,13 +256,33 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
     assert m["shape"] == [33, 256, 1408] and m["split"] == "test"
     assert np.array_equal(np.load(out/"0037/states.npy"), hidden[1:], equal_nan=True)
     assert [f["image_sha256"] for f in m["frames"]] == [hashlib.sha256(frames[t].tobytes()).hexdigest() for t in range(1, 34)]
-    assert m["tubelet"] == variants.tubelet_record(hashlib.sha256(frames[0].tobytes()).hexdigest())
+    # TT3-fix2（Codex TT3 #1 的改法）：time_seconds 是共用的模型时钟（被锁定的 cache.py 要求 tick × 0.25），物理 tick 另记 0.125 s；
+    # 用独立写死的数核，不拿 tubelet_record 当参照
+    assert [f["tick"] for f in m["frames"]] == list(range(33))
+    assert [f["time_seconds"] for f in m["frames"]] == [t*.25 for t in range(33)] and m["frames"][32]["time_seconds"] == 8.
+    assert m["physical_tick_seconds"] == .125 and report["physical_tick_seconds"] == .125
+    assert "model clock" in m["clock_note"] and "physical_tick_seconds" in m["clock_note"]
+    t = m["tubelet"]
+    assert t["prev_offset_ticks"] == -1 and t["prev_offset_seconds"] == -.25
+    assert t["first_prev"] == dict(tick=-1, time_seconds=-.25, image_sha256=hashlib.sha256(frames[0].tobytes()).hexdigest())
+    variants.check_tubelet_record(m, datasets.active().knobs)
+    assert report["tabletop_generator_sha256"] == m["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"]
     c = systems.commanded_controls(37)
     assert m["controls"]["values"] == c.values.tolist() and m["controls"]["starts_ticks"] == c.starts_ticks.tolist()
     g = m["generation"]
     assert "src/po_jepa/tabletop.py" in g["generator_source_sha256"]
     assert g["environment"]["mujoco"] == "4.1.0" and "gl_renderer" in g["environment"] and "mujoco_gl" in g["environment"]
     assert m["rng"]["seed_entropy"] == [1703, 1012, 37, 0]
+    # TT3-fix1（Codex TT3 #2）：同一目录里有另一版 tabletop.py 编的轨迹时，encode 不跳过、finalize 不汇总
+    m["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"] = "0"*64
+    (out/"0037/manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    sha = hashlib.sha256((out/"0037/manifest.json").read_bytes()).hexdigest()
+    (out/"0037/COMPLETE.json").write_text(json.dumps(dict(manifest_sha256=sha)), encoding="utf-8")
+    r = subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "1/2"], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "另一版 tabletop.py" in r.stderr
+    r = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "2 版不同的 tabletop.py" in r.stderr
 
 
 # —— 命令生成（编码器可切换）——
