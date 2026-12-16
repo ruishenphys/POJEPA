@@ -1,38 +1,53 @@
-# DSET1b：M1、M2 的系数读法（按仿真器拟合，读登记上下文）
+# DSET1b: coefficient readout of M1 and M2 (simulator fit over the registered context)
 
-依据：规格书 v1.2 的 M1、M2 卡“上下文和轨迹加长”条和 §3.8（Jerry 2026-12-16 16:21 UTC 定：M1、M2、M3 上所有模型先看 32 tick 再预测）；此前 15:40 定的“读整条 32 tick 轨迹”被它取代。接在 DSET1（PR #83，4d51caf）上，分支 `dset1b-fit-readout`。
+Basis: spec v1.2, cards M1 and M2 ("longer context and trajectory") and §3.8 (decided 2026-12-16 16:21 UTC: on M1, M2 and M3 every model sees 32 ticks before it predicts). This replaces the 15:40 UTC rule "read the whole 32-tick trajectory". Built on DSET1 (PR #83), branch `dset1b-fit-readout`.
 
-层级：实现完成、CPU 验证（云端容器）。试扫的数字是试扫，不是正式扫描，没有写认证记录。
+Level: implemented, CPU-verified (cloud container). The numbers of the trial scan are a trial, not the formal scan; no certification record was written.
 
-## 1. 读法
+## 1. The readout
 
-- 读什么：登记上下文，K = 32 个转移。pair 编码的原始帧 I_{t₀−33} … I_{t₀}（34 帧），动作给 u_{t₀−32} … u_{t₀−1}，不给 u_{t₀−33}。主轨迹 64 tick，登记起点 {32, 38, 44, 50, 56}，每个编号读两个起点。
-- 估计器拿到的只有三样：加了 f = 2.3 像素噪声的位置、给出的动作、场景标签（拓扑、物体个数、M2 的作用方式）。
-- 未知量：在场物体的全部质量 ln m_i；M1 的 ln k、γ；M2 的 γ、μ、μ_s/μ_k；窗口第一帧的位置和速度；M1 每根弹簧的静长；没给的那个动作。
-- 代价：½ Σ((x_sim − x_obs)/f)² + ½ Σ_c((θ_c − 均值_c)/标准差_c)² + ½ |u_未给|²/σ_u²。系数的均值和标准差取训练分布（对数均匀的取 ln；γ、μ 含零点的那部分）。σ_u = sqrt(0.8/12)（动作 20% 为 0，其余 U[−0.5, 0.5]）。位置、速度、静长不加先验。
-- 界：γ ≥ 0、μ ≥ 0、μ_s/μ_k ≥ 1、静长 ≥ 1 像素、未给的动作在 [−0.5, 0.5]。
-- 起点：系数取先验均值、均值 − 1 个标准差、均值 + 1 个标准差三个，取代价最小的解。状态的初值只来自观测（第一帧、前两帧之差、边长的时间平均）。
-- 每个起点由短到长分段拟合：先前 8 个转移，再 16、32，最后整窗，后一段从前一段的解出发。直接拟合整窗会卡在错解上（撞墙前后、停住前后、几个振动周期）。
-- 判据不变：R² ≥ 0.6，按族 bootstrap 的 95% 区间不跨线，跨线记“边界”；质量只在给出的动作里有非零动作的窗口上判；真值为 NaN 的坐标（M2 类重力下的质量等）不判。
+- What is read: the registered context, K = 32 transitions. Raw frames I_{t0-33} .. I_{t0} of a pair-encoded system (34 frames); actions u_{t0-32} .. u_{t0-1} are given, u_{t0-33} is not. Main trajectories have 64 ticks, registered starts {32, 38, 44, 50, 56}, every id is read at two of them.
+- The estimator gets three things only: positions with f = 2.3 px noise per coordinate, the given actions, and the scene label (topology, body count, M2 action coupling).
+- Unknowns: ln m_i of every body on stage; M1: ln k, gamma; M2: gamma, mu, mu_s/mu_k; positions and velocities at the first frame of the window; M1: the rest length of every spring; the action that is not given.
+- Cost: 1/2 sum ((x_sim - x_obs)/f)^2 + 1/2 sum_c ((theta_c - mean_c)/sd_c)^2 + 1/2 |u_hidden|^2 / sd_u^2. Mean and sd of a coefficient are those of its training distribution (ln for log-uniform coefficients; the zero atom of gamma and mu is part of the distribution). sd_u = sqrt(0.8/12) (actions are zero 20 % of the time, else U[-0.5, 0.5]). No prior on positions, velocities or rest lengths.
+- Bounds: gamma >= 0, mu >= 0, mu_s/mu_k >= 1, rest length >= 1 px, hidden action in [-0.5, 0.5].
+- Starts: coefficients at the prior mean, mean - 1 sd and mean + 1 sd; the solution of least cost is returned. The start of the state comes from the observations only (first frame, first frame difference, time-averaged edge length).
+- Each start is fitted on growing prefixes: the first 8 transitions, then 16, 32, then the whole window, each from the previous solution. Fitting the whole window at once gets trapped in wrong basins (before/after a wall bounce or a friction stop, several oscillation periods).
+- Criterion unchanged: R² >= 0.6, the 95 % family-bootstrap interval must not straddle the line (straddling = "boundary"). Masses are judged only on windows whose given actions are not all zero; coordinates whose truth is NaN (e.g. masses under the M2 gravity coupling) are never judged.
 
-## 2. 代码
+## 2. Code
 
-| 位置 | 内容 |
+| Where | What |
 |---|---|
-| `src/po_jepa/physlaw/fit_readout.py` | `Scene`（场景标签）、`layout`（未知量、界、先验）、`window_actions`（窗口的动作，未给的记 NaN）、`FitModel`（成批前向模型）、`Problem`（残差、数值雅可比、初值）、`fit`（各系统共用的入口：起点表、分段表，返回代价、χ²、自由度）、`estimate`（M1、M2） |
-| `tools/physlaw_scan.py` | 门槛 `I1a-fit`（不在默认门槛里）：窗口 `ctx8/16/24/32`、`traj`；`--horizon 64` 生成 64 tick 主轨迹；按场景和 M2 摩擦分箱报；组合、外推各自判；系统声明的读法（`LawModel.I1A_READOUT`，M1、M2 为 `ctx32`）写进认证记录的 I1a-obs，8 tick 探针的结果留在 `context8_probe` 里；声明的读法没扫时记 pending |
-| `tests/test_dset1b_fit_readout.py` | 28 项 |
+| `src/po_jepa/physlaw/fit_readout.py` | `Scene` (scene label), `layout` (unknowns, bounds, prior), `window_actions` (actions of a window, NaN rows for actions not given), `FitModel` (batched forward model), `Problem` (residuals, numerical Jacobian, starts), `fit` (entry shared by all systems: start list, stage list; returns cost, chi2, dof), `estimate` (M1, M2) |
+| `tools/physlaw_scan.py` | gate `I1a-fit` (not in the default gate list): windows `ctx8/16/24/32`, `traj`; `--horizon 64` simulates 64-tick main trajectories; per-scene and (M2) per-friction-bin report; combo / extrap judged separately; the readout a system declares (`LawModel.I1A_READOUT`, `ctx32` for M1 and M2) is written to the certification record as I1a-obs, the 8-tick probe result is kept under `context8_probe`; a declared readout that has not been scanned is recorded as pending |
+| `tests/test_dset1b_fit_readout.py` | 28 tests |
 
-`FitModel` 不调参考仿真器（纯 Python，拟合一条要几分钟）。它成批积分同一组方程和事件规则：每 tick 8 步 RK4，墙和圆盘相碰的时刻用步内三次 Hermite 插值定位，摩擦在速度接近 0 时逐级细分到 1/512 tick 并用参考仿真器的停住规则。它与参考仿真器在真参数下的位置差：测试里要求 < 0.01 像素，试扫里逐条报（最大 0.0095 像素），远小于 f。
+`FitModel` does not call the reference simulator (pure Python; one fit would take minutes). It integrates the same equations and event maps in batch: RK4 with 8 steps per tick, wall and disc contact times from the cubic Hermite interpolant of the step, friction near v = 0 on recursively refined steps down to 1/512 tick with the reference stop rule. Its distance from the reference simulator at the true parameters is required to be < 0.01 px in the tests and is reported per window by the scanner (maximum 0.0095 px in the trial scan), far below f.
 
-防泄漏：估计器的签名里没有 setup、真参数和真状态；测试把记录里的隐藏真值全部改掉、观测不变，估计逐位不变，并且拟合过程中一旦调用 setup、参数抽样、几何或参考仿真器就报错。用到真值的只有事后的两个诊断量（与参考仿真器的差、真参数的代价）和分箱统计。
+No leak: the estimator's signature has no setup, no true parameter and no true state. A test changes every hidden truth of a record with the observation unchanged and requires bit-identical estimates, and makes any call to setup, the parameter draw, the geometry or the reference simulator during the fit raise. Truth is used only by the two after-the-fact diagnostics (distance from the reference simulator, cost of the true parameters) and by the statistics and report strata.
 
-## 3. 验证
+One dependence on the action schedule: the prior of the action that is not given (`U_ZERO`, `U_PRIOR_SD`). It must follow any change of the commanded-action distribution.
 
-- `tests/test_dset1b_fit_readout.py` 28 项过；`tests/test_dset1_physlaw.py` 56 过 1 跳过（改动前后相同）。
-- 故意改坏 15 处：首轮抓到 13 处，漏的两处（M1 阻尼符号、静摩擦阈值用成 μ_k）各补一个测试后全部抓到。
-- 全量回归归合入批次。
+## 3. Verification
 
-## 4. 试扫（不是正式扫描）
+- `tests/test_dset1b_fit_readout.py`: 28 passed; `tests/test_dset1_physlaw.py`: 56 passed, 1 skipped (same as before the change).
+- Deliberate breaks: 15. The first round caught 13; the two misses (M1 drag sign, static-friction threshold using mu_k) each got a new test, after which all 15 are caught.
+- The full regression is left to the integration batch.
 
-见项目文件夹 `unified-plan/physics-dataset/results/dset1b/`。正式扫描和认证记录等公共代码里有 64 tick 的数据和逐条目的 K 之后再跑。
+## 4. Trial scan (not the formal scan)
+
+64-tick trajectories, ids 0-299, two registered contexts each (600 windows), every coefficient and the start state unknown:
+
+| System | Coordinate | R² (95 % CI) | Status |
+|---|---|---|---|
+| M1 | ln m0 | 0.85 (0.79-0.90) | pass |
+| M1 | ln m1 | 0.70 (0.62-0.77) | pass |
+| M1 | ln k | 0.75 (0.67-0.81) | pass |
+| M1 | gamma | 0.95 (0.94-0.96) | pass |
+| M2 | ln m0 | 0.71 (0.59-0.81) | boundary |
+| M2 | ln m1 | 0.84 (0.76-0.89) | pass (136 windows only) |
+| M2 | gamma | 0.70 (0.65-0.75) | pass |
+| M2 | mu | 0.72 (0.65-0.77) | pass overall; within the friction bins R² is negative ((0, 0.2]: -0.04, > 0.2: -0.16): the overall value mostly separates "friction or none" |
+
+3-4 % of the fits cost more than the true parameters (the optimiser missed). The formal scan and the certification records wait for 64-tick data, the registered starts and the final action schedule in the shared code.
