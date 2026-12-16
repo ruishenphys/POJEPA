@@ -55,6 +55,7 @@ G0 = .7                      # px / tick^2 per unit action (table tilt), spec §
 MAX_EVENTS_PER_TICK = 1024
 NONDEGENERATE_SPEED = .05    # px / tick normal approach speed (certify.NONDEGENERATE_SPEED)
 REST_SPEED = NONDEGENERATE_SPEED   # disc-disc contacts slower than this are elastic (inelastic collapse)
+WALL_TOL = 1e-9              # px: a disc further than this beyond a wall at the start of a tick is an invalid state (error)
 T_CONTACT = .01              # ticks: a disc-disc collision this soon after another one of the same disc (same tick) is elastic
 BISECTION = 64               # reference integrator: event-time bisection iterations
 
@@ -123,9 +124,20 @@ def _log_ratio_ppf(q, w):
 
 def _wall_time(c, v, a, rem):
     """Earliest tau in [0, rem] at which a gap c + v tau + a tau^2 / 2 (c >= ~0) reaches 0 while closing; None if none.
-    The closing root of a quadratic is tau_- = (-v - s) / a (s = sqrt(v^2 - 2 a c)); computed without cancellation."""
+    The closing root of a quadratic is tau_- = (-v - s) / a (s = sqrt(v^2 - 2 a c)); computed without cancellation.
+    c <= 0 is a disc on the wall (the caller rejects a gap below -WALL_TOL; a contact just resolved leaves c = 0 up to
+    rounding, of either sign): closing (v < 0) is a contact now; leaving (v > 0) against a tilt that pushes back (a < 0) returns
+    at tau = -2 v / a (DSET2-fix1, Codex P1: this root used to be dropped and the disc went through the wall); v = 0 with
+    a < 0 is a disc pressed onto the wall at rest, which this model (instantaneous elastic wall contacts) does not define."""
     if c <= 0.:
-        return 0. if v < 0. else None
+        if v < 0.:
+            return 0.
+        if a < 0.:
+            if v == 0.:
+                raise RuntimeError("unequal_collisions: resting wall contact (a disc at rest pressed onto a wall by the tilt)")
+            tau = -2.*v/a
+            return tau if tau <= rem else None
+        return None
     if a == 0.:
         if v >= 0.:
             return None
@@ -271,7 +283,7 @@ class UnequalCollisions(LawModel):
                 x[i], x[j], v[i], v[j] = aim["xi"], aim["xj"], aim["vi"], aim["vj"]
                 scale = WALL_B_SCALE if scene == "wall_return" else 1.
                 aims.append({"pair": (i, j), "t_c": float(t_c[p_i]), "b_over_R": float(b_frac[p_i])*scale, "b_max": B_MAX*scale,
-                             "P": aim["P"], **{k: aim[k] for k in ("wall", "gap", "return_time") if k in aim}})
+                             "P": aim["P"], **{k: aim[k] for k in ("wall", "gap", "nominal_return_time") if k in aim}})
             if ok and follower is not None:
                 target, tf = int(follow_coin > .5), float(t_c[0]+delta)
                 for _ in range(INNER_TRIES):
@@ -335,10 +347,13 @@ class UnequalCollisions(LawModel):
         """wall_return: striker i hits disc j, which sits between it and a wall. Fixed consumption per attempt: 7 uniforms
         (wall, relative speed, tilt of the line of centres, speed and direction of j, position along the wall, return time).
         At contact the line of centres n (from i to j) is within WALL_TILT of the direction to the wall and j's rim is `gap`
-        from the wall. gap = W dt / 2 with W the approach speed and dt = lead + U[RETURN_LEAD]: for equal masses and a
-        resting j the pair meets again dt after the first contact whatever e is (j covers gap out and back at (1 + e) W / 2
-        while i follows at (1 - e) W / 2), i.e. U[RETURN_LEAD] ticks after the earlier registered start. Other mass ratios
-        return earlier (light j), later or never (heavy j): that dependence is what the scene is for. No coefficient is used.
+        from the wall. gap = W dt / 2 with W the approach speed and dt = lead + U[RETURN_LEAD]. dt is a *nominal* return time:
+        it is exact, and independent of e, only in the collinear reference case (equal masses, j at rest, line of centres
+        along the wall normal, head-on, no tilt: j covers gap out and back at (1 + e) W / 2 while i follows at
+        (1 - e) W / 2). The generator tilts the line of centres by up to WALL_TILT, uses a non-zero impact parameter, a
+        moving j and the tilt actions, so the actual second contact is later, earlier or absent, and depends on e and the
+        mass ratio (light j: earlier; heavy j: later or never): that dependence is what the scene is for; how often the pair
+        meets again inside the prediction window is measured (DSET2.md §5), not implied by this formula. No coefficient is used.
         lead = earlier registered start - t_c. → None if a start falls outside the walls."""
         u = g.random(7)
         side = min(int(4*u[0]), 3)                       # 0: x = 0, 1: x = BOX, 2: y = 0, 3: y = BOX
@@ -360,7 +375,7 @@ class UnequalCollisions(LawModel):
         xi = xj-R*n
         tau = t_c+1.
         return {"xi": xi-vi*tau, "xj": xj-vj*tau, "vi": vi, "vj": vj, "P": xi+ri*n, "wall": side, "gap": float(gap),
-                "return_time": float(t_c+2.*gap/W)}
+                "nominal_return_time": float(t_c+2.*gap/W)}
 
     @staticmethod
     def _aim_follower(g, xt, vt, rt, rj, t_hit, b_frac):
@@ -416,13 +431,19 @@ class UnequalCollisions(LawModel):
            extrap: one integer picks an active coordinate; log_r_j: |ln(m_j / m_0)| ~ U[ln 16, ln 32] with a random sign
            (m_j = m_0 e^rho; absolute masses may leave [0.25, 4], a gauge, ratios are what is extrapolated); loss: [0.8, 0.9]
            (e in [0.1, 0.2]); mu_t: [0.25, 0.35].
-        Coefficients a scene does not use are still drawn (fixed consumption) and recorded; their coordinates are NaN."""
+        Coefficients a scene does not use are still drawn (fixed consumption) and recorded; their coordinates are NaN.
+        worlds = K (DSET2-fix1, Codex P1): a world is the whole coefficient vector and must not depend on the scene its
+        trajectories happen to get (core.param_id: K worlds, each with many initial values). So with worlds every corner
+        and every coordinate counts as active in steps 1 and 2 (the draw is a function of id mod K and the mode only); a
+        combo corner or extrapolated coordinate that the trajectory's scene does not have is recorded as combo_world /
+        extrap_world and meta["combo"] / meta["extrap"] stay empty (the trajectory is then not a held-out item of its scene)."""
         if mode not in core.MODES:
             raise ValueError(f"mode must be one of {core.MODES}")
         names = list(self.COEFS)
         pid = core.param_id(trajectory_id, worlds)
         g = core.rng(self.name, pid, core.STREAM_PARAM)
-        active = set(self.active_coords(scene, n))
+        in_scene = set(self.active_coords(scene, n))
+        active = in_scene if worlds is None else set(self.COORDS)
         combos = [c for c in self.COMBOS if all(k in active or k == "loss" for k, _ in c)]
         while True:
             block = g.random((len(names), 2))
@@ -443,7 +464,11 @@ class UnequalCollisions(LawModel):
                     params["m1"] = params["m0"]*math.exp(_log_ratio_ppf(qq, self.MASS_LOG_WIDTH))
                 else:
                     params[k] = self.COEFS[k].value(qq)
-            meta["combo"] = tuple(k for k, _ in combos[j])
+            corner = tuple(k for k, _ in combos[j])
+            if worlds is None or all(k in in_scene or k == "loss" for k in corner):
+                meta["combo"] = corner
+            else:
+                meta["combo"], meta["combo_world"] = (), corner
         elif mode == "extrap":
             cands = [c for c in self.COORDS if c in active]
             c = cands[int(g.integers(len(cands)))]
@@ -454,7 +479,10 @@ class UnequalCollisions(LawModel):
             else:
                 k = self.COORD_COEF[c]
                 params[k] = self.COEFS[k].value(x, extrap=True)
-            meta["extrap"] = c
+            if worlds is None or c in in_scene:
+                meta["extrap"] = c
+            else:
+                meta["extrap"], meta["extrap_world"] = None, c
         meta["zero"] = tuple(k for i, k in enumerate(names) if zero[i] and params[k] == 0.)
         return params, meta
 
@@ -476,8 +504,10 @@ class UnequalCollisions(LawModel):
     def context_events(self, events, scene):
         """The collisions that can put a context into the event-conditioned subset (spec §3.2 I2: events placed by aiming with
         initial values and geometry only, so their rate must not depend on a coefficient). Non-degenerate disc-disc collisions;
-        in wall_return only the first one (the aimed contact): whether and when the pair meets again depends on the mass ratio
-        and e by design, it is an outcome to predict, not a condition to select contexts on."""
+        in wall_return only the first one in time: whether and when the pair meets again depends on the mass ratio and e by
+        design, it is an outcome to predict, not a condition to select contexts on. "First in time" is the aimed contact in
+        about 99 % of the wall_return trajectories (it is not matched against the aim record; in the rest a wall bounce came
+        first and the first collision, whenever it happens, still is the only one that can condition a context)."""
         co = [e for e in events if e[1] == "collision" and not e[3]]
         return co[:1] if str(scene).endswith("wall_return") else co
 
@@ -583,6 +613,9 @@ class UnequalCollisions(LawModel):
         events = None if record is None else record.setdefault("events", [])
         detail = record is not None and record.get("detail", False)
         y = np.asarray(state, dtype=np.float64).copy()
+        x0 = y[:2*n].reshape(n, 2)
+        if np.any(x0 < r[:, None]-WALL_TOL) or np.any(x0 > BOX-r[:, None]+WALL_TOL):
+            raise RuntimeError(f"{self.name}: a disc is beyond a wall at the start of tick {tick_index}")
         rem, t = 1., float(tick_index)
         count = 0                      # collisions so far in this tick (keys the V1 direction)
         last = [-math.inf]*n           # time of each disc's latest disc-disc collision in this tick (no memory across ticks)

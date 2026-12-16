@@ -117,7 +117,7 @@ def test_dataset_ids_stop_at_2000_and_certification_block_is_separate(use):
         with pytest.raises(ValueError):
             core.split_of(bad)
     core.assert_certification_ids(range(2000, 2400))
-    for bad in ([1999], [0, 2000], [4000]):
+    for bad in ([1999], [0, 2000], [4000], [2000.5], ["2000"], [2000.], [True]):     # strict integers, like split_of
         with pytest.raises(AssertionError):
             core.assert_certification_ids(bad)
     with pytest.raises(AssertionError):
@@ -497,6 +497,19 @@ def test_wall_return_closed_form_and_geometry():
         co = [x[0] for x in rec["events"] if x[1] == "collision"]
         return co[1] if len(co) > 1 else None
     assert second(4.) is None and second(.25) < second(1.) == pytest.approx(3.+8.)
+    # the 2 G / W rule is exact only in that collinear case: with the line of centres 15 degrees off the wall normal the
+    # second contact depends on e (so the generator's field is called nominal_return_time)
+    def tilted(e):
+        G, W, R, phi = 20., 5., 22., math.radians(180.-15.)
+        n = np.array([math.cos(phi), math.sin(phi)])
+        xj = np.array([10.+G, 128.]); xi = xj-R*n
+        s = manual("wall_return", [tuple(xi-3.*W*n), tuple(xj)], [tuple(W*n), (0., 0.)], (12., 10.), loss=1.-e)
+        rec = {}
+        run(s, 31, record=rec)
+        co = [x[0] for x in rec["events"] if x[1] == "collision"]
+        assert abs(co[0]-3.) < 1e-9
+        return co[1] if len(co) > 1 else None
+    assert tilted(.2) is not None and tilted(.2) != pytest.approx(3.+2*20./5., abs=.1) and tilted(.2) != tilted(.5)
     assert [collisions.anchor_window(i, "wall_return") for i in range(5)] == [(1., 6.), (5., 10.), (9., 14.), (1., 6.), (5., 10.)]
     assert collisions.RETURN_LEAD == (2., 5.) and collisions.WALL_B_SCALE == 1/3 and collisions.TARGET_SPEED == 1.5
     seen = 0
@@ -518,8 +531,8 @@ def test_wall_return_closed_form_and_geometry():
         assert d@to_wall/np.linalg.norm(d) >= math.cos(collisions.WALL_TILT)-1e-12   # struck disc between striker and wall
         rim_gap = xc[1, axis]-r[1] if side % 2 == 0 else 256.-r[1]-xc[1, axis]
         W = np.linalg.norm(g["v0"][1]-g["v0"][0])
-        assert abs(rim_gap-aim["gap"]) < 1e-9 and abs(aim["gap"]-.5*W*(aim["return_time"]-aim["t_c"])) < 1e-9
-        assert 2.-1e-9 <= aim["return_time"]-a <= 5.+1e-9                     # equal masses: back 2..5 ticks after a
+        assert abs(rim_gap-aim["gap"]) < 1e-9 and abs(aim["gap"]-.5*W*(aim["nominal_return_time"]-aim["t_c"])) < 1e-9
+        assert 2.-1e-9 <= aim["nominal_return_time"]-a <= 5.+1e-9             # nominal (collinear reference case) only
         assert collisions.SPEED[0] <= W <= collisions.SPEED[1] and np.linalg.norm(g["v0"][1]) <= 1.5
         assert 64. <= xc[1, 1-axis] <= 192. and M.active_coords("wall_return", 2) == ["log_r1", "e"]
         assert not g["omega0"].any() and math.isnan(M.coordinates(s)["mu_t"])
@@ -608,6 +621,119 @@ def test_violations_start_at_t_v_and_do_what_they_declare(op, dose):
             M.with_violation(base, *bad)
 
 
+# ———————————————————— DSET2-fix1 (Codex review of 243b572) ————————————————————
+
+def test_wall_recontact_under_tilt_is_found():
+    """P1: a disc leaving a wall against a tilt that pushes it back returns at tau = -2 v / a; that root used to be dropped
+    whenever rounding left the gap at or below zero, and the disc went through the wall."""
+    wt = collisions._wall_time
+    for c in (0., -1e-13, -collisions.WALL_TOL):
+        assert wt(c, .1, -.35, 1.) == pytest.approx(2*.1/.35, abs=1e-15) and wt(c, .1, -.35, .5) is None
+        assert wt(c, -.1, -.35, 1.) == 0. and wt(c, .1, .35, 1.) is None and wt(c, .1, 0., 1.) is None and wt(c, 0., .35, 1.) is None
+        with pytest.raises(RuntimeError, match="resting wall contact"):
+            wt(c, 0., -.35, 1.)
+    assert wt(1e-13, .1, -.35, 1.) == pytest.approx(2*.1/.35, abs=1e-10)        # the same root from just inside
+    u = np.array([-.5, 0.])                                                     # a = (-0.35, 0)
+    for v0, hits in ((.1, 1), (.05, 3)):
+        s = manual("two_disc", [(10., 128.), (200., 60.)], [(v0, 0.), (0., 0.)], (10., 10.))
+        rec = {}
+        y = M.tick(M.initial(s), u, s, record=rec, tick_index=0)
+        tau = 2*v0/.35
+        walls = [e for e in rec["events"] if e[1] == "wall" and tuple(e[2]) == (0, 0)]
+        assert len(walls) == hits and np.allclose([e[0] for e in walls], tau*np.arange(1, hits+1), atol=1e-12)
+        rest = 1.-hits*tau
+        assert y[0] == pytest.approx(10.+v0*rest-.5*.35*rest**2, abs=1e-12) and y[4] == pytest.approx(v0-.35*rest, abs=1e-12)
+        assert y[0] >= 10.                                                      # never beyond the wall
+        ref = M.tick(M.initial(s), u, s, substeps=256, tick_index=0)
+        assert np.abs(ref[:8]-y[:8]).max() < 1e-9
+    # wall on the other side, other axis; and the same disc bouncing in consecutive ticks stays inside
+    s = manual("two_disc", [(128., 246.), (60., 60.)], [(0., -.1), (0., 0.)], (10., 10.))
+    y = M.initial(s)
+    for t in range(6):
+        y = M.tick(y, np.array([0., .5]), s, tick_index=t)
+        assert y[1] <= 246.+1e-12
+    # an invalid state (a disc beyond a wall at the start of a tick) is an error, not a silent free flight
+    s = manual("two_disc", [(9.9, 128.), (200., 60.)], [(.1, 0.), (0., 0.)], (10., 10.))
+    with pytest.raises(RuntimeError, match="beyond a wall"):
+        M.tick(M.initial(s), u, s, tick_index=0)
+
+
+def test_information_bound_marks_null_directions_unidentifiable():
+    """P1: the diagonal of pinv(J'J) is 0 for a direction without information, which read as 'known exactly'."""
+    sd = scan.crb_sd(np.array([[1., 0., 0.], [0., 2., 0.], [1., 1., 0.]]), 1., 0)
+    assert np.isinf(sd[2]) and np.allclose(sd[:2], np.sqrt(np.diag(np.linalg.inv(np.array([[2., 1.], [1., 5.]])))))
+    # a parameter confounded with a free nuisance direction is not identifiable either; an independent one is
+    J = np.array([[1., 2., 2., 0.], [0., 1., 1., 0.], [3., 1., 1., 1.], [1., 0., 0., 2.]])
+    sd = scan.crb_sd(J, 1., 2)
+    assert np.isinf(sd[0]) and np.isfinite(sd[1])
+    rng = np.random.default_rng(0)
+    J = rng.normal(size=(20, 5))*np.array([1e3, 1., 1e-3, 5., 2.])              # badly scaled but full rank: the plain inverse
+    assert np.allclose(scan.crb_sd(J, 2.3, 2), np.sqrt(np.diag(np.linalg.inv(J.T@J/2.3**2)))[2:], rtol=1e-8)
+    assert scan.shrink_r2([np.inf, 0., 1.], 1.) == pytest.approx(.5) and scan.shrink_r2([np.inf], 1., N=4) == 0.
+    assert scan.shrink_r2([2.], 1., N=4) == pytest.approx(.5)
+    # a sticking contact carries no information on mu_t: the trajectory does not move with it at all
+    stick, slide = [], []
+    for tid in range(200):
+        s = M.setup(tid)
+        if s.geometry["scene"] == "spin_friction" and s.params["mu_t"] > .05:
+            a = M.trajectory(s, acts(tid)); b = M.trajectory(M.setup(tid, params={"mu_t": s.params["mu_t"]*1.1}), acts(tid))
+            (stick if np.array_equal(a, b) else slide).append(tid)
+    assert len(stick) >= 2 and len(slide) >= 2
+    key = f"K={scan.K},f={scan.F_PX}"
+    for ids, share in ((stick[:2], 1.), (slide[:2], 0.), (stick[:1]+slide[:1], .5)):
+        sims = [scan.simulate((NAME, "train", t, None, None, None)) for t in ids]
+        out = scan.fisher_events(NAME, sims, readings=((scan.K, scan.F_PX),), min_n=1)
+        row = out[key][f"{NAME}/spin_friction"]["mu_t"]
+        assert out["skipped_invalid_perturbation"] == {key: 0} and row["unidentifiable_share"] == share
+        assert row["best_case_r2"] <= 1.-share+1e-12 and (share < 1. or row["best_case_r2"] == 0.)
+        assert out[key][f"{NAME}/spin_friction"]["log_r1"]["unidentifiable_share"] == 0.       # the other coordinates keep theirs
+    res = __import__("json").loads((ROOT/"reference/physlaw/unequal_collisions_scan.json").read_text())
+    row = res["I1a"]["fisher_with_unknown_state"][f"K={scan.K},f={scan.F_PX}"][f"{NAME}/spin_friction"]["mu_t"]
+    assert row["unidentifiable_share"] > .1 and row["best_case_r2"] < 1.-row["unidentifiable_share"]
+
+
+def test_a_world_has_one_coefficient_vector_whatever_the_scene():
+    """P1: with worlds = K the coefficients are a function of id mod K (and the mode) only; the scene-dependent corner set
+    used to make worlds differ between scenes."""
+    assert M.setup(22, worlds=128).geometry["scene"] != M.setup(406, worlds=128).geometry["scene"]
+    for mode in core.MODES:
+        for w in (16, 128):
+            seen, scenes, inactive = {}, {}, 0
+            for tid in range(520):
+                s = M.setup(tid, mode, worlds=w)
+                pid = s.meta["param_id"]
+                assert pid == tid % w and seen.setdefault(pid, s.params) == s.params
+                scenes.setdefault(pid, set()).add(s.geometry["scene"])
+                act = set(M.active_coords(s.geometry["scene"], s.geometry["n"]))
+                if mode == "combo":
+                    corner = s.meta["combo"] or s.meta["combo_world"]
+                    assert (s.meta["combo"] == ()) == (not all(k in act or k == "loss" for k in corner))
+                    inactive += s.meta["combo"] == ()
+                if mode == "extrap":
+                    c = s.meta["extrap"] or s.meta["extrap_world"]
+                    assert (s.meta["extrap"] is None) == (c not in act)
+                    inactive += s.meta["extrap"] is None
+            assert max(len(v) for v in scenes.values()) >= 3                    # the worlds do span scenes
+            assert mode == "train" or inactive > 0
+    # without worlds nothing changes: the scene's own corners, and no *_world keys
+    for tid in range(60):
+        for mode in ("combo", "extrap"):
+            meta = M.setup(tid, mode).meta
+            assert "combo_world" not in meta and "extrap_world" not in meta and (meta.get("combo") or meta.get("extrap"))
+
+
+def test_i0_trajectory_checks_follow_the_id_block(monkeypatch):
+    """P2: with --ids certification the I0 trajectory checks must use the certification block, and say which ids they used."""
+    monkeypatch.setattr(scan, "analytic_collisions", lambda m: {"pass": True})
+    monkeypatch.setattr(scan, "collision_distributions", lambda m: {"pass": True})
+    for first in (0, 2000):
+        out = scan.i0_collisions(NAME, 1, f"{NAME}/wall_return", n=3, first=first)
+        ids = scan.scene_ids_for(NAME, f"{NAME}/wall_return", 3, first)
+        assert out["ids"]["first"] == first and out["ids"]["trajectory_checks"] == [ids[0], ids[-1]] and ids[0] >= first
+        assert all(M.setup(t).geometry["scene"] == "wall_return" for t in ids)
+    assert "first" in __import__("inspect").signature(scan.i0).parameters and "first" in __import__("inspect").signature(scan.by_scene).parameters
+
+
 # ———————————————————— scanner: event-conditioned readings ————————————————————
 
 def _sims(n=60):
@@ -661,8 +787,13 @@ def test_collision_fit_reading_recovers_the_break_without_noise():
     # a noiseless two-segment track: the break time and both slopes are recovered
     t = np.arange(K+1.)
     y = np.where(t < 4.3, 2.*t, 2.*4.3-1.5*(t-4.3))
-    fit = scan._fit_break(y)
-    assert isinstance(fit, (tuple, list, np.ndarray, dict))
+    sse0, sse, ts, p, v_pre, v_post = scan._fit_break(y)                  # break between grid points: within half a grid step
+    assert abs(ts-4.3) <= .0625+1e-12 and abs(v_pre-2.) < .05 and abs(v_post+1.5) < .05 and sse < .05 and sse0 > 10.
+    y = np.where(t < 4.25, 2.*t, 2.*4.25-1.5*(t-4.25))
+    sse0, sse, ts, p, v_pre, v_post = scan._fit_break(y)                  # break on the grid: exact
+    assert ts == 4.25 and abs(v_pre-2.) < 1e-12 and abs(v_post+1.5) < 1e-12 and abs(p-8.5) < 1e-12 and sse < 1e-20 and sse0 > 1.
+    y2 = np.stack((y, -y), 1)                                             # the [F, 2] form collision_features uses
+    assert scan._fit_break(y2)[2] == 4.25 and np.allclose(scan._fit_break(y2)[4], (2., -2.))
     sims = _sims(30)
     rng = np.random.default_rng(0)
     for r in sims[:12]:

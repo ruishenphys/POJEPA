@@ -295,9 +295,9 @@ def assert_training_mix(ids) -> None:
 
 def assert_certification_ids(ids) -> None:
     """Certification runs only use the reserved block (never a dataset id, so never a train / validation / test family)."""
-    bad = [int(i) for i in ids if int(i) not in CERTIFICATION_IDS]
+    bad = [i for i in ids if type(i) is not int or i not in CERTIFICATION_IDS]     # strict, like split_of: no 2000.5, no "2000"
     if bad:
-        raise AssertionError(f"certification ids outside {CERTIFICATION_IDS}: {bad[:5]}…")
+        raise AssertionError(f"certification ids must be integers in {CERTIFICATION_IDS}: {bad[:5]}…")
 
 
 def assert_test_pieces(pieces) -> None:

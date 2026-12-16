@@ -157,7 +157,7 @@ def scene_ids_for(system, scene, n, start=0):
     return out
 
 
-def i0_collisions(system, workers, scene=None, n=48):
+def i0_collisions(system, workers, scene=None, n=48, first=0):
     """I0 for M3 (event-driven, no step size in the production path; spec §3.2 I0):
     ① references: closed-form collisions (analytic_collisions) and an independently written fixed-step integrator with
       bisection (collisions.UnequalCollisions._reference_tick) at 64 and 256 sub-steps;
@@ -167,8 +167,12 @@ def i0_collisions(system, workers, scene=None, n=48):
     ④ events: every non-degenerate event of the reference found in production within 0.01 tick; degenerate share;
     ⑤ sampler distributions (KS + DKW): radii, impact parameter, the anchored contact time inside its window."""
     m = core.model(system)
-    ids = scene_ids_for(system, scene, n)
-    out = {"analytic": analytic_collisions(m)}
+    ids = scene_ids_for(system, scene, n, first)
+    # which ids each part used (DSET2-fix1, Codex P2: with --ids certification the trajectory checks must come from that block)
+    out = {"ids": {"trajectory_checks": [int(ids[0]), int(ids[-1])], "n": len(ids), "first": int(first),
+                   "note": "references, budget, conservation and events use these ids; the closed-form cases and the sampler "
+                           "distributions use fixed constructions (ids from 0, overridden coefficients / geometry draws only)"},
+           "analytic": analytic_collisions(m)}
     prod = pmap([(system, "train", t, None, None, None) for t in ids], workers)
     ref = {k: pmap([(system, "train", t, None, None, k) for t in ids], workers) for k in (64, 256)}
     worst = max(float(np.abs(a["states"][:, :4*a["n"]]-b["states"][:, :4*b["n"]]).max()) for a, b in zip(prod, ref[256]))
@@ -323,16 +327,16 @@ def collision_distributions(m, n=100_000):
     return res
 
 
-def i0(system, workers, n_conv=24):
+def i0(system, workers, n_conv=24, first=0):
     m = core.model(system)
     if getattr(m, "EVENT_COORDS", ()):
-        return i0_collisions(system, workers)
-    out = {}
+        return i0_collisions(system, workers, first=first)
+    out = {"ids": {"trajectory_checks": [int(first), int(first+n_conv-1)], "n": n_conv, "first": int(first)}}
     # (a) analytic references
     out["analytic"] = analytic_checks(system)
     # (b) step-halving convergence (production SUBSTEPS vs 2x, 4x)
     n0 = mechanics.SUBSTEPS
-    ids = list(range(n_conv))
+    ids = list(range(first, first+n_conv))
     runs = {n: pmap([(system, "train", t, None, None, n) for t in ids], workers) for n in (n0, 2*n0, 4*n0)}
     conv, conv_free, ev = [], [], []
     for k, t in enumerate(ids):
@@ -358,7 +362,7 @@ def i0(system, workers, n_conv=24):
     out["budget"] = {"max_residual": float(max(bud)), "line": certify.BUDGET_CLOSURE, "pass": max(bud) <= certify.BUDGET_CLOSURE,
                      "note": "friction-stop maps book the removed residual kinetic energy as dissipation (M2); the stop timing "
                              "error is bounded by the step-halving gate"}
-    out["conservation"] = conservation_check(system, workers)
+    out["conservation"] = conservation_check(system, workers, first=first)
     # (d) initial-value distributions (samplers) against their declared laws
     out["distributions"] = distribution_checks(system)
     out["pass"] = all(v.get("pass", True) for v in out.values() if isinstance(v, dict))
@@ -440,7 +444,7 @@ def analytic_checks(system):
     return res
 
 
-def conservation_check(system, workers, n=24):
+def conservation_check(system, workers, n=24, first=0):
     """Conservative subset (undamped, frictionless, no action): energy drift / E_scale; momentum and angular momentum drift on
     wall- and contact-free trajectories (M1: momentum and angular momentum; M2: energy only, walls reflect)."""
     m = core.model(system)
@@ -448,7 +452,7 @@ def conservation_check(system, workers, n=24):
     if system == "forced_bodies":
         override.update({"mu": 0.})
     drifts, mom, ang = [], [], []
-    for tid in range(n):
+    for tid in range(first, first+n):
         s = m.setup(tid, params=override)
         rec = {}
         st = m.trajectory(s, np.zeros((32, 2)), record=rec)
@@ -889,6 +893,37 @@ def i1a_level(m, train, ood, level, reading="raw"):
     return out, joint
 
 
+def crb_sd(J, noise, n_nuisance, rcond=1e-7):
+    """Cramér–Rao standard deviations of the parameters in the last columns of the Jacobian J [observations, unknowns]
+    (the first n_nuisance columns are nuisance unknowns, profiled out), observation noise sd `noise`. A parameter whose
+    direction carries no information (a zero column, e.g. mu_t in a sticking contact, or a direction in the null space of J
+    once the nuisances are free) gets inf: it is not identifiable from this window. (DSET2-fix1, Codex P1: the diagonal of
+    pinv(J'J) is 0 for such a direction, which read as 'known exactly'.) Columns are scaled to unit norm before the SVD, so
+    the null-space test does not depend on units."""
+    J = np.asarray(J, dtype=np.float64)
+    norms = np.linalg.norm(J, axis=0)
+    out = np.full(J.shape[1], np.inf)
+    live = np.flatnonzero(norms > 0.)
+    if len(live):
+        _, sv, Vt = np.linalg.svd(J[:, live]/norms[live], full_matrices=False)
+        small = sv <= rcond*sv[0]
+        inv2 = np.where(small, 0., 1./np.where(small, 1., sv)**2)
+        var = (Vt**2*inv2[:, None]).sum(0)*noise**2/norms[live]**2
+        in_null = (Vt[small]**2).sum(0) > 1e-8 if small.any() else np.zeros(len(live), bool)
+        out[live] = np.where(in_null, np.inf, np.sqrt(var))
+    return out[n_nuisance:]
+
+
+def shrink_r2(sd, prior, N=1):
+    """R² of an efficient estimator shrunk to the prior, 1 - E[s² / (s² + p²)] with s² = sd² / N; an unidentifiable
+    window (sd = inf) contributes 0."""
+    sd = np.asarray(sd, dtype=np.float64)
+    fin = np.isfinite(sd)
+    loss = np.ones_like(sd)
+    loss[fin] = (sd[fin]**2/N)/(sd[fin]**2/N+prior**2)
+    return float(1.-loss.mean())
+
+
 def event_start(m, r, k=K):
     """Event systems: the registered start whose context holds a usable collision, the later one first (two_disc, three_disc,
     spin_friction anchor the contact in the later start's context, wall_return in the earlier one's). → the later start if
@@ -933,6 +968,10 @@ def fisher(system, sims, n=20, h=1e-4):
         J = np.array(J).T
         I = J.T@J/F_PX**2
         conds.append(float(np.linalg.cond(I)))
+        if event_system:                # a coordinate without information in this window (zero column) counts as inf
+            for c, v in zip(live, crb_sd(J, F_PX, 0)):
+                crb[c].append(float(v/prior_sd[c]))
+            continue
         try:
             inv = np.linalg.inv(I)
             for k, c in enumerate(live):
@@ -943,7 +982,7 @@ def fisher(system, sims, n=20, h=1e-4):
             "crb_over_prior_sd_median": {c: float(np.median(v)) if v else None for c, v in crb.items()}, "n": n}
 
 
-def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), (8, 1.))):
+def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), (8, 1.)), min_n=30):
     """M3 (DSET2): Cramér–Rao bound of each coordinate from one event context, with the full state at the first raw frame
     as an unknown nuisance (positions, velocities, and in spin_friction angles and spins), observation noise f per coordinate
     of the observable state. Unlike fisher() it does not assume the window's initial state is known. Reported per scene:
@@ -956,6 +995,7 @@ def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), 
     for kk, noise in readings:
         ti = time_index.TimeIndex(m.encoding, K=kk)
         acc = {}
+        skipped = 0
         for r in sims[:n]:
             t0 = event_start(m, r) if kk == K else max(max(time_index.registered_starts(r["tid"])), 20)
             if t0 < kk:
@@ -977,9 +1017,13 @@ def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), 
                 return m.observable_state(np.stack(seq), st).ravel()
             idx = list(range(4*nb))+(list(range(4*nb+2, 6*nb+2)) if scene.endswith("/spin_friction") else [])
             cols = []
-            for k in idx:
-                yp, ym = y0.copy(), y0.copy(); yp[k] += h; ym[k] -= h
-                cols.append((obs(yp, s0.params)-obs(ym, s0.params))/(2*h))
+            try:
+                for k in idx:
+                    yp, ym = y0.copy(), y0.copy(); yp[k] += h; ym[k] -= h
+                    cols.append((obs(yp, s0.params)-obs(ym, s0.params))/(2*h))
+            except RuntimeError:        # a disc within h of a wall at the window start: the perturbed state is invalid
+                skipped += 1
+                continue
             for c in coords:
                 coef = coord_coef(m)[c]; val = s0.params[coef]
                 if c.startswith("log_"):
@@ -991,9 +1035,7 @@ def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), 
                     a, b = (val+h, val-h) if val >= h else (val+2*h, val)
                     step = 2*h
                 cols.append((obs(y0, {**s0.params, coef: a})-obs(y0, {**s0.params, coef: b}))/step)
-            J = np.array(cols).T
-            cov = np.linalg.pinv(J.T@J/noise**2, hermitian=True)
-            sd = np.sqrt(np.clip(np.diag(cov)[len(idx):], 0., None))
+            sd = crb_sd(np.array(cols).T, noise, len(idx))
             for c, v in zip(coords, sd):
                 acc.setdefault(scene, {}).setdefault(c, []).append((float(v), r["coords"][c]))
         table = {}
@@ -1001,12 +1043,14 @@ def fisher_events(system, sims, n=400, h=1e-5, readings=((8, F_PX), (16, F_PX), 
             table[scene] = {}
             for c, pairs in row.items():
                 sd = np.array([a for a, _ in pairs]); prior = float(np.std([b for _, b in pairs]))
-                if len(sd) < 30 or prior == 0.:
+                if len(sd) < min_n or prior == 0.:
                     continue
                 table[scene][c] = {"n": int(len(sd)), "prior_sd": prior, "crb_median": float(np.median(sd)),
-                                   "best_case_r2": float(1.-np.mean(sd**2/(sd**2+prior**2))),
-                                   "best_case_r2_pooled": {str(N): float(1.-np.mean((sd**2/N)/(sd**2/N+prior**2))) for N in (2, 4)}}
+                                   "unidentifiable_share": float(np.mean(~np.isfinite(sd))),
+                                   "best_case_r2": shrink_r2(sd, prior),
+                                   "best_case_r2_pooled": {str(N): shrink_r2(sd, prior, N) for N in (2, 4)}}
         out[f"K={kk},f={noise}"] = table
+        out.setdefault("skipped_invalid_perturbation", {})[f"K={kk},f={noise}"] = skipped
     return out
 
 
@@ -1224,7 +1268,7 @@ def i6(system, sims, n=None):
 SCENE_GATES = ("I1b", "I2", "I3", "I4", "I6", "I7")      # recomputed on each scene's rows; I0 and I1a carry their own by-scene
 
 
-def by_scene(system, train, res, workers, gates):
+def by_scene(system, train, res, workers, gates, first=0):
     """Per-scene results (spec §16.3 eligibility 6; zero-defect checklist: every scene is judged on its own). I1a comes from
     the pooled fit's by_scene blocks; the other gates are recomputed on the scene's trajectories; I0 is rerun on ids of the
     scene for event systems (the P1 systems' I0 is system-level)."""
@@ -1237,7 +1281,7 @@ def by_scene(system, train, res, workers, gates):
                "identifiable_mechanism_ids": sorted({r["mechanism"] for r in rows})}
         for g in gates:
             if g == "I0" and event_system:
-                blk["I0"] = i0_collisions(system, workers, scene)
+                blk["I0"] = i0_collisions(system, workers, scene, first=first)
             elif g == "I1b":
                 blk["I1b"] = i1b(system, rows)
                 blk["I1b"]["pass"] = all(v["pass"] for v in blk["I1b"].values() if isinstance(v, dict))
@@ -1397,6 +1441,7 @@ def md_scene_report(system, res):
                 L.append(f"| {c} | {fmt(v)} | {v['status']} | {fmt(blk.get('I1a-obs-combo', {}).get(c))} | "
                          f"{fmt(blk.get('I1a-obs-extrap', {}).get(c))} | {bs} | {blk.get('I6', {}).get('status', {}).get(c, '—')} |")
     fe = res.get("I1a", {}).get("fisher_with_unknown_state")
+    fe = {k: v for k, v in fe.items() if k.startswith("K=")} if fe else fe
     if fe:
         L += ["", "## information bound per event context (Cramér–Rao, window state unknown): best-case R²", "",
               "| scene | coordinate | " + " | ".join(fe) + " | K=8 pooled over 2 / 4 contexts of one world |", "|---|---|" + "---|"*(len(fe)+1)]
@@ -1499,7 +1544,7 @@ def main():
             continue
         t = time.time()
         if g == "I0":
-            res["I0"] = i0(a.system, a.workers)
+            res["I0"] = i0(a.system, a.workers, first=first)
         elif g == "I7":
             res["I7"] = i7(a.system, train, a.workers)
         elif g == "I4":
@@ -1531,7 +1576,7 @@ def main():
                                   if r["status"] == "pass"}) >= 2
     if a.by_scene and "by_scene" not in res:
         t = time.time()
-        res["by_scene"] = by_scene(a.system, train, res, a.workers, [g for g in gates if g in ("I0",)+SCENE_GATES])
+        res["by_scene"] = by_scene(a.system, train, res, a.workers, [g for g in gates if g in ("I0",)+SCENE_GATES], first=first)
         print(f"by-scene done in {time.time()-t:.0f}s", flush=True)
     (a.out/f"{a.system}_scan.json").write_text(json.dumps(jsonable(res), indent=1, ensure_ascii=False))
     (a.out/f"{a.system}_scan.md").write_text(md_report(a.system, res), encoding="utf-8")
