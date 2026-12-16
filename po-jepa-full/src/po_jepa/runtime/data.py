@@ -31,7 +31,10 @@ def consumer_sources() -> dict:
     names = tuple("src/po_jepa/"+name+".py" for name in
                   ("actions", "dynamics", "geometry", "losses", "model", "spectral", "vjepa", "simulation", "metrics",
                    "update_cache",    # SPEED（Codex SPEED1 P2）：一次更新内复用分解的模块也参与训练前向
-                   "encoders"))       # ENC21：cache.py 按它核特征是哪套编码器权重编的（读哪份缓存由它定）
+                   "encoders",        # ENC21：cache.py 按它核特征是哪套编码器权重编的（读哪份缓存由它定）
+                   # SRCLIST（2026-12-16，清单缺口评估）：会进数值、被清单里的文件直接 import 却没登记的两个
+                   "spectral_backends",   # spectral.py 求谱失败时的后备求解器
+                   "coarse_code"))        # training.py、checks.py 的粗尺度状态损失（--coarse-state > 0 时）
     names += tuple("src/po_jepa/runtime/"+name for name in
                    ("training.py", "cache.py", "data.py", "checks.py"))
     return cache._source_hashes(names)

@@ -92,3 +92,18 @@ python tools/encode_v7.py encode --system pendulum --variant encoder=vjepa21,tub
 - P3：`read_entry` 不是 `torch.load` 的通用替代。文档收窄为“小端、普通稠密、带类型存储、无共轭/取负标记的张量，元素值相同，
   不保留共享存储关系”，共轭、取负、稀疏、量化的张量显式报错（测试已加）。发布的 2.1 权重在范围内，修改后重新严格加载过。
 - P3：加载峰值内存写低了，实测 8.1 GB，§4 已更正。
+
+## 6. 训练来源清单补缺（SRCLIST，2026-12-16，随 ENC21 一起合入）
+
+依据任务表线程的评估（项目文件夹 `unified-plan/stage-plan/2026-12-16_source-list-gap-evaluation.md`）：ENC21 本来就改训练来源清单，
+Stage 1 正式训练要等 ENC21，所以趁这次把清单对“直接 import”补齐，Stage 1 开跑后不再动。
+
+- 进清单的 4 个（改了会进数值）：`spectral_backends.py`（求谱失败的后备，同时进 `training._provenance` 的必需名单）、
+  `coarse_code.py`（粗尺度状态损失）进 `runtime/data.consumer_sources`；`runtime/resume.py`（续训）、`droid/poses.py`
+  （AC 基线的状态积分，只在 v7）进 `runtime/comparison.consumer_sources`。
+- 豁免的 16 个，理由写在 `tests/test_source_list_closed.py` 的 `EXEMPT`：数据生成 6 个（由特征 manifest 钉住）、只在编码时用的 3 个
+  （`native_encoder`、`tubelet_probe`、`vjepa21`，由 manifest 的生成源码和权重 SHA 钉住）、`runtime/evaluation.py`（另有
+  `evaluation_source_sha256`）、编排 3 个、`long_cache`（只读长时程测试特征）、两个 `__init__.py`。
+- 测试 `tests/test_source_list_closed.py`：清单里每个文件直接 import 的 po_jepa 文件，不在清单里的必须正好等于豁免表；
+  新增 import 没登记也没写理由就失败。
+- 影响：`consumer_sha256` 又变一次（和 ENC21 是同一次），之前开跑的训练和评测留在原提交；特征缓存不受影响。

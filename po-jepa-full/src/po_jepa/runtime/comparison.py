@@ -82,9 +82,11 @@ def consumer_sources():
     """当前消费者的.py摘要，与冻结编码生成来源及独立YAML摘要分开。"""
     sources = data.consumer_sources()
     names = ["src/po_jepa/runtime/learning.py", "src/po_jepa/baselines.py", "src/po_jepa/runtime/comparison.py",
-             "src/po_jepa/runtime/monitors.py"]   # MON：训练监测
+             "src/po_jepa/runtime/monitors.py",   # MON：训练监测
+             "src/po_jepa/runtime/resume.py"]     # SRCLIST（2026-12-16）：续训时接着哪一步、读哪份检查点由它定
     if check.is_v7():   # v7：AC 基线、独立任务入口也进预登记，同一 (数据集, 种子) 的各任务必须用同一份代码
-        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
+        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/droid/poses.py",   # SRCLIST：AC 基线的状态积分用 poses.compute_new_pose
+                  "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
                   "src/po_jepa/wm_baselines.py", "src/po_jepa/third_party/jepa_wms.py",   # 2026-11-25：DINO-WM、JEPA-WM
                   "src/po_jepa/runtime/v7jobs.py", "src/po_jepa/runtime/plots.py", "src/po_jepa/systems.py",
                   "src/po_jepa/datasets.py"]
