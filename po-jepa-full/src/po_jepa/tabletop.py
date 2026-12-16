@@ -6,9 +6,12 @@ optional stacking, optional rim (low walls); without a rim objects can fall off 
 Pure functions: environment sampling, MJCF construction, simulation with ground truth, rendering, continuation.
 Registered in datasets/systems/variants by TT2 (docs/segments/TT2.md): datasets.SYSTEMS[12] = "tabletop",
 systems.TabletopSystem, variants family / tubelet. Full spec and acceptance list of the generator: docs/segments/TT1.md.
+TT3 (docs/segments/TT3.md, audit 2026-12-16 D7-D9, E9): 0.125 s tick, force-limited pusher, readout target,
+start reconstruction and the registered scene's continuation interface.
 
 Conventions (same as second_order.py):
-- control period 0.25 s, 32 control ticks; input u is the executed action [T,2] float64 (stage 2: systems.applied_ticks);
+- control period 0.125 s (8 frames per second; TT3, audit D7: at 0.25 s a slide or a collision ended inside one
+  frame; the 2-D scenes keep 0.25 s), 32 control ticks (4 s); input u is the executed action [T,2] float64 (stage 2: systems.applied_ticks);
   the action is the pusher's commanded planar velocity, v_cmd = SPEED * u (m/s).
 - 34 frames per trajectory, frame f <-> tick f-1: the state is drawn at t = -1 (after a settle phase), one zero-action
   pre-run tick takes it to t = 0, then tick t applies u[t]. Frames 1..33 are the dataset's 33 frames, frame 0 is the
@@ -38,10 +41,10 @@ if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
 SYSTEM = "tabletop"
 SYSTEM_INDEX = 12
 TICKS = 32
-PERIOD = .25
+PERIOD = .125                        # TT3 (audit D7): 8 frames/s; was 0.25 s (4 frames/s, 8 s trajectories)
 FRAMES = TICKS+2                     # frames 0..33 = tick -1..32
-DT = .002                            # physics step (s)
-SUBSTEPS = 125                       # PERIOD / DT
+DT = .00125                          # physics step (s); TT3: was 2 ms, which does not divide 0.125 s
+SUBSTEPS = 100                       # PERIOD / DT
 SIZE = 256
 GRAVITY = 9.81
 
@@ -55,9 +58,14 @@ PUSHER_RADIUS = .025
 PUSHER_HALF_HEIGHT = .06
 PUSHER_GAP = .004                    # pusher bottom above the table top (the pusher never touches the table)
 PUSHER_RANGE = .45                   # pusher centre stays in [-0.45, 0.45]^2 (slide-joint limits)
-PUSHER_MASS = 1.
-PUSHER_KV = 200.                     # velocity servo gain (N s/m): force = kv (v_cmd - v), clipped to +-PUSHER_FORCE
-PUSHER_FORCE = 40.
+PUSHER_MASS = .2                     # TT3 (audit D8): light pusher (was 1 kg), the pushed object's mass dominates the inertia
+PUSHER_KV = 50.                      # velocity servo gain (N s/m): force = kv (v_cmd - v), clipped to +-PUSHER_FORCE (was 200).
+                                     # kv DT / PUSHER_MASS = 0.31 < 1: one saturated step changes the speed by less than the
+                                     # linear band F/kv, so the clipped servo settles instead of chattering (at 0.1 kg and
+                                     # kv 200 it oscillates by +-0.02 m/s)
+PUSHER_FORCE = 2.                    # TT3 (audit D8): about the largest sliding friction of a training object
+                                     # (0.4 kg x mu 0.5 x g = 1.96 N), so pushing is force limited and mass shows; was 40 N
+                                     # (a kinematic push). Sweep: unified-plan/mujoco-tabletop/tt3/pusher_mass_sweep.py
 SEEK_PROB = .5                       # share of non-zero action segments that seek an object (default_actions)
 PUSH_THROUGH = .1                    # m, seek goal lies this far beyond the object's initial centre
 PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
@@ -65,7 +73,7 @@ CONTACT_OMEGA = 250.                 # rad/s, contact spring: solref = (-OMEGA^2
 TORSION_MU = .001                    # torsional friction (m) of object-support contacts
 SPRING_DAMPING = 0.                  # N s/m; none: implicitfast integrates tendon damping implicitly, which the explicit impulse record would miss
 SETTLE_SECONDS = .5
-DEBOUNCE = 10                        # substeps (20 ms): a pair must be apart this long before a new contact onset counts
+DEBOUNCE = 16                        # substeps (20 ms): a pair must be apart this long before a new contact onset counts
 SUPPORT_LAYOUT = .28                 # free objects start inside [-0.28, 0.28]^2
 LAYOUT_TRIES = 5000
 PUSHER_LAYOUT = .4                   # pusher start inside [-0.4, 0.4]^2 ...
@@ -133,21 +141,21 @@ def rng(trajectory_id: int, stream: int) -> np.random.Generator:
 # Impact-speed dependence (0.3-2 m/s) is reported by the same tool (about +-5% at z = 0.3).
 # <restitution-table:begin>
 RESTITUTION_TABLE = (
-    (0.02, 0.940916),
-    (0.04, 0.86824),
-    (0.06, 0.820364),
-    (0.08, 0.77338),
-    (0.1, 0.727466),
-    (0.125, 0.671811),
-    (0.15, 0.618319),
-    (0.175, 0.567189),
-    (0.2, 0.518572),
-    (0.25, 0.429276),
-    (0.3, 0.374622),
-    (0.35, 0.322112),
-    (0.4, 0.272871),
-    (0.45, 0.227508),
-    (0.5, 0.189145),
+    (0.02, 0.940344),
+    (0.04, 0.882186),
+    (0.06, 0.826803),
+    (0.08, 0.77469),
+    (0.1, 0.735308),
+    (0.125, 0.687752),
+    (0.15, 0.642178),
+    (0.175, 0.598681),
+    (0.2, 0.557323),
+    (0.25, 0.487632),
+    (0.3, 0.432654),
+    (0.35, 0.381804),
+    (0.4, 0.335402),
+    (0.45, 0.302032),
+    (0.5, 0.270916),
 )
 # <restitution-table:end>
 
@@ -808,6 +816,116 @@ def padded_hidden(rec: dict) -> np.ndarray:
     out[:, :13*n] = h[:, :13*n]
     out[:, 13*N_OOD:] = h[:, 13*n:]
     return out
+
+
+# —— TT3: continuation, state decoding and the exam's readout target (audit 2026-12-16 E9, D9) ——
+STATE_BASE = 23                      # integration-state size = STATE_BASE + STATE_PER_OBJECT * n (tested for every family)
+STATE_PER_OBJECT = 31
+ON_TABLE_Z = 0.                      # an object is on the table while its centre is above the table top (z > 0)
+
+
+def start_state(scene: Scene) -> np.ndarray:
+    """integration state at tick 0: initial_state (t = -1) and the zero-action pre-run tick, exactly as trajectory()
+    reaches tick 0 (the pre-run ignores u, so a zero array is passed)."""
+    return advance(scene, initial_state(scene), np.zeros((TICKS, 2)), start=-1, ticks=1, record=False)[0][1]
+
+
+def n_objects(state_size: int) -> int:
+    """number of objects of an integration state of this size (mjSTATE_INTEGRATION, see STATE_BASE)."""
+    n, r = divmod(int(state_size)-STATE_BASE, STATE_PER_OBJECT)
+    if r or not 1 <= n <= N_OOD:
+        raise ValueError(f"{state_size} is not the integration-state size of a tabletop scene")
+    return n
+
+
+def hidden_from_states(states) -> np.ndarray:
+    """integration states [F, S] -> padded hidden state [F, HIDDEN_DIM], the same layout as padded_hidden(rec) and the
+    same numbers as the forward pass in _frame_record: position = qpos, quaternion and rotation from the normalized qpos
+    quaternion (mju_normalize4, mju_quat2Mat as in mj_kinematics), world angular velocity = R @ body-frame qvel.
+    Layout of mjSTATE_INTEGRATION: time, qpos [nq = 2+7n: pusher x, y, then per object pos 3, quat 4], qvel [nv = 2+6n:
+    pusher, then per object linear 3, angular (body frame) 3], ... (Scene.qadr / vadr, tested)."""
+    import mujoco
+    states = np.asarray(states, dtype=np.float64)
+    if states.ndim != 2:
+        raise ValueError("states must be [F, S]")
+    n = n_objects(states.shape[1])
+    nq = 2+7*n
+    out = np.full((len(states), HIDDEN_DIM), np.nan)
+    q4 = np.empty(4); R = np.empty((n, 9))
+    for f, s in enumerate(states):
+        qpos, qvel = s[1:1+nq], s[1+nq:1+nq+2+6*n]
+        for i in range(n):
+            q4[:] = qpos[5+7*i:9+7*i]
+            mujoco.mju_normalize4(q4)
+            mujoco.mju_quat2Mat(R[i], q4)
+            out[f, 13*i:13*i+3] = qpos[2+7*i:5+7*i]
+            out[f, 13*i+3:13*i+7] = q4
+            out[f, 13*i+7:13*i+10] = qvel[2+6*i:5+6*i]
+        ang_local = np.stack([qvel[5+6*i:8+6*i] for i in range(n)])
+        ang = np.einsum("nij,nj->ni", R.reshape(n, 3, 3), ang_local)     # the same expression as _frame_record
+        for i in range(n):
+            out[f, 13*i+10:13*i+13] = ang[i]
+        out[f, 13*N_OOD:13*N_OOD+2] = qpos[:2]
+        out[f, 13*N_OOD+2:] = qvel[:2]
+    return out
+
+
+def planar_target(hidden_states):
+    """the exam's readout target (audit E9): per object slot the planar state (x, y, vx, vy), world frame, metres and
+    m/s -> (target [F, N_OOD, 4], mask [F, N_OOD] bool). mask is False for empty slots (NaN) and for objects that are
+    off the table (centre at or below the table top, z <= ON_TABLE_Z, audit D9); the target of a masked slot is NaN.
+    Height, orientation and angular velocity are not part of the target."""
+    h = np.asarray(hidden_states, dtype=np.float64)
+    if h.ndim != 2 or h.shape[1] != HIDDEN_DIM:
+        raise ValueError(f"hidden states must be [F, {HIDDEN_DIM}]")
+    slots = h[:, :13*N_OOD].reshape(len(h), N_OOD, 13)
+    z = slots[:, :, 2]
+    mask = np.isfinite(z) & (z > ON_TABLE_Z)
+    target = np.concatenate([slots[:, :, 0:2], slots[:, :, 7:9]], axis=2)
+    target[~mask] = np.nan
+    return target, mask
+
+
+def paired_mask(hidden_a, hidden_b, m: int) -> np.ndarray:
+    """audit D9: frames x slots where object k < m is on the table in both of two paired trajectories (e.g. ood_friction
+    and train of the same id, whose objects 0..m-1 correspond) -> bool [F, N_OOD]; slots >= m are False. Comparisons
+    between paired families use this mask, so an object that falls off in either one does not count."""
+    if not 0 < m <= N_OOD:
+        raise ValueError(f"m must be in 1..{N_OOD}")
+    mask = planar_target(hidden_a)[1] & planar_target(hidden_b)[1]
+    mask[:, m:] = False
+    return mask
+
+
+def with_planar(scene: Scene, state, planar, pusher=None) -> np.ndarray:
+    """start reconstruction for the exam (audit E9): a copy of the integration state `state` whose objects get the planar
+    position and velocity `planar` [n, 4] = (x, y, vx, vy); height, orientation, vertical and angular velocity stay
+    those of `state` (the truth), and so do the pusher unless `pusher` = (x, y, vx, vy) is given. The parameters are the
+    scene's own (true) ones. Rows of planar that are NaN keep the true values (objects the readout does not cover, e.g.
+    off the table). A reconstructed state may interpenetrate; advance then either resolves the overlap or raises
+    FloatingPointError (_check_sane)."""
+    s = np.array(state, dtype=np.float64)
+    n = scene.env.n
+    if n_objects(len(s)) != n:
+        raise ValueError("state does not belong to this scene")
+    planar = np.asarray(planar, dtype=np.float64)
+    if planar.shape != (n, 4):
+        raise ValueError(f"planar must be [{n}, 4]")
+    nq = scene.model.nq
+    for i in range(n):
+        if np.isnan(planar[i]).all():
+            continue
+        if not np.isfinite(planar[i]).all():
+            raise ValueError("a planar row must be all finite or all NaN")
+        s[1+scene.qadr[i]:1+scene.qadr[i]+2] = planar[i, :2]
+        s[1+nq+scene.vadr[i]:1+nq+scene.vadr[i]+2] = planar[i, 2:]
+    if pusher is not None:
+        pusher = np.asarray(pusher, dtype=np.float64)
+        if pusher.shape != (4,) or not np.isfinite(pusher).all():
+            raise ValueError("pusher must be 4 finite numbers")
+        s[1+scene.pusher_q] = pusher[:2]
+        s[1+nq+scene.pusher_v] = pusher[2:]
+    return s
 
 
 class Renderer:
