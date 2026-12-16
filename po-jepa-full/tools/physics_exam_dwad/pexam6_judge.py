@@ -4,7 +4,9 @@ unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.0 §2.
 Input layout (written by the model-answer scoring stage; one folder per table ID / combo / extrap):
   <root>/<table>/<scene dataset string>/reference.npz   ids [n]; for each cell "dim|readout|T|q": <cell>.floor, <cell>.static, <cell>.cnt [n]
   <root>/<table>/<scene>/<arm>_seed<seed>.npz           ids [n]; <cell>.err, <cell>.cnt [n]   (per-trajectory sums over windows)
-  <root>/<table>/<scene>/admitted.json                  ["dim|readout|T|q", ...]  medium-tier admitted cells (spec §12.4)
+  <root>/<table>/<scene>/admitted.json                  ["dim|readout|T|q", ...]  medium-tier admitted cells (spec §12.4), model-independent;
+                                                        every arm and seed in a comparison must hand in every one of them, else the
+                                                        comparison is not judged (no silent intersection over what happened to arrive)
   <root>/<table>/diverged.json (optional)               ["A4", ...]  arms whose training diverged
 v1.1 §8 inputs:
   <root>/r_col.json (or --r-col PATH)                   {scene: {arm: {seed: r_col or null}}}  per-run collapse marker = overall relative_shift:swap of
@@ -17,7 +19,7 @@ v1.1 §8 inputs:
                                                         a non-null "verdict" on original-seed runs is cross-checked and a mismatch is an error.
   <root>/<table>/<scene>/admission_tiers.json           {tier: {dim: [admitted cell names]}}  model-independent; used to give a diverged run (which
                                                         has no absolute.json entry) its place in the family: p = 1, counted as not passed
-  <root>/<table>/diverged.json                          entries are an arm name ("A4": every run of the arm) or [arm, scene, seed]
+  <root>/<table>/diverged.json and/or --diverged PATH   entries are an arm name ("A4": every run of the arm) or [arm, scene, seed]
   amplitude-bin sums of the fine-grid Q-cf (prereg §8.3), in the same npz files, key "trend|<stratum>|<T>|<q>":
     reference.npz  <key>.floor, <key>.static, <key>.cnt  [n, 8]   (static = the action-blind error sum)
     <arm>_seed<seed>.npz  <key>.err, <key>.cnt  [n, 8]
@@ -67,7 +69,7 @@ def load_r_col(path, scenes):
     return flat(by_scene(raw, scenes)), flat(raw)
 
 
-def load_table(folder, version="full"):
+def load_table(folder, version="full", diverged_file=None):
     answers, refs, admitted = {}, {}, {}
     for sd in sorted(p for p in folder.iterdir() if p.is_dir()):
         s = sd.name
@@ -87,7 +89,8 @@ def load_table(folder, version="full"):
             answers[(s, arm, int(seed))] = dict(ids=a["ids"], trend={tkey(c): (a[c+".err"], a[c+".cnt"]) for c in tr}, cells={k: (a[f"{'|'.join(map(str, k))}.err"], a[f"{'|'.join(map(str, k))}.cnt"]) for k in ks})
     dv = folder / "diverged.json"
     div = []
-    for d in (json.loads(dv.read_text(encoding="utf-8")) if dv.exists() else ()):
+    listed = [x for f in (dv, diverged_file) if f is not None and f.exists() for x in json.loads(f.read_text(encoding="utf-8"))]
+    for d in listed:
         if isinstance(d, str):
             div.append(d)
         else:
@@ -101,11 +104,20 @@ def main(argv=None):
     p.add_argument("--frame-judgement", type=Path)
     p.add_argument("--r-col", type=Path, help="r_col.json written by collapse_stage1.py (default: <root>/r_col.json)")
     p.add_argument("--version", choices=("min", "full"), required=True)
+    p.add_argument("--diverged", type=Path, help="diverged.json written by collapse_stage1.py: [[arm, scene, seed], ...]; applies to every table")
+    p.add_argument("--scenes", nargs="+", help="full version: the bound scenes of the job table (base names), fixed before training")
     p.add_argument("--full-run", action="store_true", help="the full version was also run (then a min judgement is only a supplement)")
     a = p.parse_args(argv)
-    tables = {f.name: load_table(f, a.version) for f in sorted(a.root.iterdir()) if f.is_dir()}
+    tables = {f.name: load_table(f, a.version, a.diverged) for f in sorted(a.root.iterdir()) if f.is_dir()}
     if "ID" not in tables:
         p.error("no ID table")
+    # the bound scenes S come from the job table, not from which folders happen to exist (prereg §7 note two, 9; Codex PEXAM6 #1)
+    if a.version == "full" and not a.scenes:
+        p.error("--version full needs --scenes (the bound scenes of the job table)")
+    bound = sorted(MIN_SCENES if a.version == "min" else a.scenes)
+    have = sorted(R.base(s) for s in tables["ID"].scenes)
+    if have != bound:
+        sys.exit(f"ID table scenes {have} != bound scenes {bound}: a missing scene must be filled in, it cannot redefine the scope")
     if a.frame_judgement:
         fjall = json.loads(a.frame_judgement.read_text(encoding="utf-8"))
         if fjall.get("version") != a.version:
@@ -135,7 +147,7 @@ def main(argv=None):
                     r["scope_note"] = note
     role = ("主结论（三场景）" if a.version == "full" else
             "范围受限补充（仅双井、单摆）" if a.full_run else "正式结论（最小版，仅双井、单摆）")
-    out = dict(version=a.version, role=role, bound_scenes=scenes, collapse=R.collapse_report(every_run),
+    out = dict(version=a.version, role=role, bound_scenes=scenes, collapse=R.collapse_report(every_run, tables["ID"].diverged),
                inputs=dict(r_col=r_col is not None, absolute=sorted(absolute)), tables=res)
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "exam_relative_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str), encoding="utf-8")

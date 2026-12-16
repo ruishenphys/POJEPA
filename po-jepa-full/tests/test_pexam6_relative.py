@@ -100,12 +100,16 @@ def test_two_seeds_are_exploratory():
     assert r["accuracy"]["verdict"] == "win" and not r["accuracy"]["formal"]
 
 
-def test_four_arm_intersection():
-    """§14：2×2 取四臂都有答卷的交集；两臂比较只取两臂交集。"""
+def test_cells_are_the_admitted_set_for_every_arm():
+    """§14：比较格子 = 各臂共同的中档准入集合（与模型无关）；两臂比较和 2×2 用同一组。应交没交的 → 那项比较不能判（Codex PEXAM6 #2）。"""
+    cell = ("temporal", "stepwise", 2, "y")
     t = make(lambda s, a, sd, k: GOOD[a]+(1. if a == "A1" and k[0] == "temporal" else 0),
-             missing={(s, "A4", ("temporal", "stepwise", 2, "y")) for s in (DWS, ADS, PES)})
-    assert R.compare(t, "A1", "A3")["temporal"]["verdict"] == "lose"
-    tb = R.two_by_two(t)
+             missing={(s, "A4", cell) for s in (DWS, ADS, PES)})
+    assert R.compare(t, "A1", "A3")["temporal"]["verdict"] == "lose"   # A1、A3 都交齐
+    assert "reason" in R.two_by_two(t) and "reason" in R.compare(t, "A1", "A4")
+    t2 = make(lambda s, a, sd, k: GOOD[a], admitted={s: set(CELLS)-{cell} for s in (DWS, ADS, PES)},
+              missing={(s, "A4", cell) for s in (DWS, ADS, PES)})
+    tb = R.two_by_two(t2)                                               # 这个格子没准入 → 谁也不用交，temporal 不进族
     assert "temporal" not in tb["credit"] and "accuracy" in tb["credit"]
 
 

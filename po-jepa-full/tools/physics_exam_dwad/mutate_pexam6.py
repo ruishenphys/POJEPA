@@ -13,7 +13,7 @@ M = [
     ("rows.append(xb-xa)", "rows.append(xa-xb)"),
     ("if all(x > 0 for x in ps) and ahead[k]:", "if all(x >= 0 for x in ps) and ahead[k]:"),
     ("going = going and pvalues[k] <= alpha/(m-i)", "going = going and pvalues[k] <= alpha"),
-    ("cells &= set(a[\"cells\"]) if a else set()", "cells |= set(a[\"cells\"]) if a else set()"),
+    ("lack = cells-set(a[\"cells\"])", "lack = set()"),
     ("pa = {k: max(p(parts[\"sigma_L\"][k]), p(parts[\"sigma_0\"][k])) for k in dims_ok}", "pa = {k: p(parts[\"sigma_L\"][k]) for k in dims_ok}"),
     ("dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\" or a4_div", "dragged = single[\"lambda_TF\"][k][\"verdict\"] == \"lose\""),
     ("ok = bool(g and g.get(\"verdict\") == \"win\")", "ok = bool(g and g.get(\"verdict\") != \"lose\")"),
