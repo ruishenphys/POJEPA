@@ -69,6 +69,8 @@ V7_CONDITIONS = (*CONDITIONS, *AC_CONDITIONS)
 # 07 §1 第 3、4 条：补跑的 6 个条件定义在 addon.conditions，共享函数开头按名字分发；ALL_CONDITIONS 不含 identity
 from .addon import conditions as addon_conditions
 ADDON_CONDITIONS = addon_conditions.ADDON_CONDITIONS
+# Prereg item 31(a)(i): key in each condition's registration.json (written when training starts) holding {calibration file: sha256}
+CALIBRATION_RECORD = "calibration_files_sha256"
 ALL_CONDITIONS = (*V7_CONDITIONS, *ADDON_CONDITIONS)
 # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下能建；共享函数开头按名字交给 runtime.painter_only（同补跑条件的写法）
 from . import painter_only as painter_only_condition
@@ -1475,6 +1477,12 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             from .resume import prepare_condition
             completed,validations,best,role=prepare_condition(resume_from,output,condition,model,optimizer,
                 sequence,generator_state,registration,features,device,loss_config,validation_interval)
+            # Prereg item 31(a)(iv): a calibration file a formal run has read must not change under it; the record copied
+            # from the interrupted run is checked against the files read now (records written before this key existed are not checked)
+            recorded = json.loads((output/"registration.json").read_text(encoding="utf-8")).get(CALIBRATION_RECORD)
+            if recorded is not None and recorded != check.calibration_inputs(condition):
+                raise ValueError("calibration files differ from the ones this run read when it started (prereg item 31(a)): "
+                                 f"recorded {recorded}, now {check.calibration_inputs(condition)}")
         rule, retention = early_stopping_config(), checkpoint_retention_config()
         if check.is_v7() and (registration.get("early_stopping") != rule or registration.get("checkpoint_retention") != retention):
             raise ValueError("early-stopping/checkpoint rules differ from preregistration")
@@ -1493,7 +1501,8 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             if index == 0 and resume_from is None:
                 role = provenance["evidence_role"]
                 data.cache._write_json(output/"registration.json",dict(condition=condition,evidence_role=role,
-                    preregistration=registration, provenance=provenance, actual_predictor_parameters=parameter_counts(model)))
+                    preregistration=registration, provenance=provenance, actual_predictor_parameters=parameter_counts(model),
+                    **{CALIBRATION_RECORD: check.calibration_inputs(condition)}))
                 row,best = _selection(condition,model,optimizer,features,output,device,loss_config,0,generator_state,provenance,best)
                 validations.append(row)
                 prune_checkpoints(output, validations, retention, condition)

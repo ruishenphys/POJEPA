@@ -107,6 +107,4 @@ Stage 1 正式训练要等 ENC21，所以趁这次把清单对“直接 import�
 - 测试 `tests/test_source_list_closed.py`：清单里每个文件直接 import 的 po_jepa 文件，不在清单里的必须正好等于豁免表；
   新增 import 没登记也没写理由就失败。
 - 影响：`consumer_sha256` 又变一次（和 ENC21 是同一次），之前开跑的训练和评测留在原提交；特征缓存不受影响。
-- `configs/train/v4.yaml` 不进 MANIFEST（评估过，维持原样）：它是 v4–v6 下 `run.py calibrate` / `sweep` 会改写的配置
-  （`tools/refresh_manifests.py` 的 `MUTABLE`），进了 MANIFEST 则 v6 一标定完 `verify_bundle` 就报源码被改。它的内容另有约束：
-  check 报告记 `v4_overlay_sha256`，`checks.load_protocol` 合并出的模型和损失配置进登记和检查点比对。v7 的标定写 `v7_calibration.yaml`。
+- `configs/train/v4.yaml`：本段原先评估为不进 MANIFEST（v4–v6 的 `run.py calibrate` / `sweep` 会改写它）。2026-12-16 Stage 1 预登记补注八第 31 条 (b)、补注十第 35 条改定为进 MANIFEST、不设例外（集成线程在 A 类集成里改了 `tools/refresh_manifests.py` 的 `MUTABLE`）：v7 流程没有命令写它，v6 标定或 sweep 改写它时 `verify_bundle` 拒绝正是要的。

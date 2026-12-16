@@ -316,3 +316,67 @@ def test_condition_loop_residual_readout_counts_two_readouts_per_phi(api, loop_c
     api.run_prepared_condition(condition, model, optimizer, **kwargs)
     row=json.loads((kwargs["output"]/"updates/0001.json").read_bytes())
     assert row["phi_calls"] == 5 and len(row["raw_predictions"]) == 10
+
+
+# Prereg item 31(a): each formal run records, when training starts, the sha256 of every calibration file it reads.
+
+@pytest.mark.parametrize("condition", ["matched_transformer", "po_jepa_full"])
+def test_registration_records_the_calibration_files_read(api, loop_case, monkeypatch, tmp_path, condition):
+    model, optimizer, kwargs, calls = loop_case
+    record = {"configs/calibration/x-u5.yaml": "a"*64}
+    monkeypatch.setattr(api.check, "calibration_inputs", lambda c: dict(record, condition=c))
+    api.run_prepared_condition(condition, model, optimizer, **kwargs)
+    saved = json.loads((kwargs["output"]/"registration.json").read_bytes())
+    assert saved[api.CALIBRATION_RECORD] == dict(record, condition=condition)
+
+
+def test_calibration_inputs_selects_what_the_readers_read(api, monkeypatch, tmp_path):
+    check = api.check
+    from po_jepa.runtime.addon import calibration as addon_calibration
+    files = {name: tmp_path/f"{name}.yaml" for name in ("v7", "source", "coarse", "addon")}
+    for name, path in files.items():
+        path.write_text(name)
+    sha = {name: __import__("hashlib").sha256(name.encode()).hexdigest() for name in files}
+    monkeypatch.setattr(check, "is_v7", lambda: True)
+    monkeypatch.setattr(check, "v7_calibration_path", lambda variant=None: files["v7"])
+    monkeypatch.setattr(check, "consistency_weights_path", lambda: files["source"])
+    monkeypatch.setattr(check, "coarse_code_path", lambda: files["coarse"])
+    monkeypatch.setattr(check, "v7_variant", lambda: {"coarse_state": "1"})
+    monkeypatch.setattr(addon_calibration, "calibrated_conditions", lambda: ("fixed_fourier",))
+    monkeypatch.setattr(addon_calibration, "addon_calibration_path", lambda: files["addon"])
+    got = check.calibration_inputs("fixed_fourier")
+    assert got == {str(files[n]): sha[n] for n in ("v7", "source", "coarse", "addon")}
+    # a condition outside the add-on calibration does not read it
+    assert str(files["addon"]) not in check.calibration_inputs("po_jepa_full")
+    # no coarse_state, no other-tier weights, no v7 file yet: nothing of those is recorded
+    monkeypatch.setattr(check, "v7_variant", lambda: {})
+    monkeypatch.setattr(check, "consistency_weights_path", lambda: None)
+    files["v7"].unlink()
+    assert check.calibration_inputs("po_jepa_full") == {}
+    # a reader that needs the coarse code fails loudly when it is missing, and so does the record
+    monkeypatch.setattr(check, "v7_variant", lambda: {"coarse_state": "1"})
+    files["coarse"].unlink()
+    with pytest.raises(FileNotFoundError):
+        check.calibration_inputs("po_jepa_full")
+    # protocols other than v7 read no calibration file
+    monkeypatch.setattr(check, "is_v7", lambda: False)
+    assert check.calibration_inputs("po_jepa_full") == {}
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_resume_refuses_a_calibration_file_changed_since_the_run_started(api, loop_case, monkeypatch, changed):
+    model, optimizer, kwargs, calls = loop_case
+    started = {"configs/calibration/x-u5.yaml": "a"*64}
+    now = {"configs/calibration/x-u5.yaml": ("b" if changed else "a")*64}
+    from po_jepa.runtime import resume
+    def prepare(source, output, *args):
+        api.data.cache._write_json(Path(output)/"registration.json", {api.CALIBRATION_RECORD: started})
+        return 0, [], None, "synthetic_development_only"
+    monkeypatch.setattr(resume, "prepare_condition", prepare)
+    monkeypatch.setattr(api.check, "calibration_inputs", lambda c: now)
+    if changed:
+        with pytest.raises(ValueError, match="31"):
+            api.run_prepared_condition("po_jepa_full", model, optimizer, resume_from=kwargs["output"].parent/"old", **kwargs)
+    else:
+        api.run_prepared_condition("po_jepa_full", model, optimizer, resume_from=kwargs["output"].parent/"old", **kwargs)
+        assert json.loads((kwargs["output"]/"registration.json").read_bytes())[api.CALIBRATION_RECORD] == started

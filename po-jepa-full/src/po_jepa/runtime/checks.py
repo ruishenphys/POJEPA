@@ -1073,6 +1073,26 @@ def coarse_code_path() -> Path:
     """METHOD 开关一：本数据集的粗码文件（configs/coarse/<标定标签>.json，和 σ_z 一样每个数据集一份，和步数、种子、变体无关）。"""
     return ROOT/"configs/coarse"/f"{datasets.active().calibration_tag}.json"
 
+def calibration_inputs(condition: str) -> dict:
+    """Prereg item 31(a)(i): the calibration files (configs/calibration/, its addon/, configs/coarse/) this condition reads in this run,
+    as {root-relative path: sha256}. They are outside MANIFEST by design, so a formal run records them itself when training starts.
+    Same selection as the readers: the v7 calibration that load_protocol reads (when present), the other tier's file under
+    consistency_weights_from, the coarse code under coarse_state, and the add-on calibration for the conditions that load it."""
+    paths = []
+    if is_v7():
+        path = v7_calibration_path()
+        if path.exists():
+            paths.append(path)
+        source = consistency_weights_path()
+        if source is not None and source.exists():
+            paths.append(source)
+        if "coarse_state" in v7_variant():
+            paths.append(coarse_code_path())
+        from .addon import calibration as addon_calibration
+        if condition in addon_calibration.calibrated_conditions():
+            paths.append(addon_calibration.addon_calibration_path())
+    return {_root_relative(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+
 def wide_dynamics_tier(scale: str) -> dict:
     """METHOD 开关三之二：configs/train/scale_wide_dynamics.yaml 里本档的五个动力学宽度和画图部分前馈宽度。"""
     from po_jepa.dynamics import WIDTH_FIELDS
