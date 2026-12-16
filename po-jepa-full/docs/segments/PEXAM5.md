@@ -1,6 +1,6 @@
 # PEXAM5：物理考卷在逐轨迹参数（prand）数据上考（只评测）
 
-2026-12-16 · 规格书 §13（项目文件夹 `unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`，Jerry 11:41 UTC 卡上定“每档自己按 §12 判档，1.5 倍只描述”）· PRAND 见 `docs/segments/PRAND.md` · 底座：full-model 4686718 + PEXAM2 dfaf5b5 + PEXAM3/PEXAM4 7218162 · 分支 `seg/PEXAM5-prand-exam`
+2026-12-16 · 规格书 §13（项目文件夹 `unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`，Jerry 11:41 UTC 卡上定“每档自己按 §12 判档，1.5 倍只描述”）· PRAND 见 `docs/segments/PRAND.md` · 底座：full-model 4686718 + PEXAM2 54a408f（含 §12 经典场景三档、V-JEPA 2.1、Codex PEXAM2-3 修正）+ PEXAM3/PEXAM4 7218162 · 分支 `seg/PEXAM5-prand-exam`
 
 不改训练、数据、主评测。prand 关的数据集逐位不变（已有 PEXAM、PEXAM2、PEXAM3、PEXAM4 测试照过）。
 
@@ -26,7 +26,11 @@
      每档的测试特征、答卷、报告在 `<work>/<scene>-prand-<模式>/`，读卷器和拟合库只在 `-prand-train/`；combo、extrap 拒绝拟合读卷器、拒绝编拟合库。
      答卷里加 `prand`、`win_param_names`、`win_params`（每个窗口的轨迹参数）、`win_stratum`（prand_meta 分层：combo:a+b / extrap:a）。
      双井 prand 数据串是 `double_well~prand=<模式>:2000`（drive [1, 4] 覆盖 gain=4，PRAND.md §3）。
-   - `tools/physics_exam_classical/`：`pexam2_validate.py`、`pexam2_score.py` 同样加 `--prand`；数据串 `physics_exam_classical.PRAND_SCENES`（`scene_string`）。
+   - `tools/physics_exam_classical/`：`pexam2_validate.py`（answers、dphys 都按窗口 `window_variant`）、`pexam2_score.py`（库冻结、读卷器选择读 ID 档；V5 只在 ID 档）同样加 `--prand`；
+     数据串 `physics_exam_classical.PRAND_SCENES`（`scene_string`）。`pexam2_tiers.py` 经 `pexam2_score` 自动接收 `--prand`。
+   - 设备端一条命令 `run_local.py --prand`：每个场景依次 train（库、读卷器、V5、V8、答卷、判分、dphys、§12 三档，和不加 --prand 时一样）
+     → combo → extrap（冻结的库和读卷器；只编自己的测试段，重做主读卷器和粗网格读卷器的 V8、答卷、判分、dphys、§12 三档）。van_der_pol 跳过。
+     dphys 自带核对：真定律重放必须与答卷真值一致到 1e−9，若重放没按轨迹取参数会当场报错。
 4. **泛化档**（§13.3）：`physics_exam_tiers.tier_contrast`（e*_OOD/e*_ID 和差值，同编号配对重采样，只作描述）、`strata_consequence`（按 prand_meta 分层的 D）；
    `tools/physics_exam_dwad/pexam5_generalization.py` 把三档的 §12 准入并排、按层报 D。
 5. **仿真器层验卷** `tools/physics_exam_prand/pexam5_simcheck.py`：9 个 prand 场景 × 三档，真定律从真起点复现数据（状态、画面）、§12 的 D 够不够得着、按层的 D。
