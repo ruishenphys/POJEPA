@@ -312,9 +312,11 @@ def select_lambda_multi(k, ys, groups, folds=state_readout.FOLDS, noise=None):
     for f in range(folds):
         test = np.flatnonzero(fold == f); train = np.flatnonzero(fold != f)
         kcs = [(tubelet_probe.centered(kc, train, train, train), s2) for kc, s2 in (noise or [])]
+        kt = tubelet_probe.centered(k, test, train, train)       # 每折只算一次（逐式同 tubelet_probe._ridge_predict，只是提到 λ 循环外）
         for j, (y, model) in enumerate(zip(ys, _ridge_fit_multi(k, ys, train))):
             for i, e in enumerate(E):
-                pred = tubelet_probe._ridge_predict(k, train, test, model, model[4]*10.**e)
+                vecs_, evals_, proj_, mean_ = model[:4]
+                pred = kt@(vecs_@(proj_/(evals_+model[4]*10.**e)[:, None]))+mean_
                 sse[j][i] += float(((y[test]-pred)**2).sum())
                 if kcs:
                     vecs, evals, proj = model[:3]
@@ -388,9 +390,15 @@ def stream_fit(lib, kind, jobs, tokens, noise=None, sens=()):
     for a in range(0, U, tokens):
         b = min(U, a+tokens)
         x = lib.block(kind, a, b)
+        cache = {}                                       # 同一批行的读卷器（位置、速度、λ 灵敏度）共用中心化后的块
         for name, rows, alpha, _, _ in sols:
-            xr = x[torch.from_numpy(rows)]; m = xr.mean(0)
-            out[name][0][a*lib.E:b*lib.E] = (xr-m).T@alpha; out[name][1][a*lib.E:b*lib.E] = m
+            key = rows.tobytes()
+            if key not in cache:
+                cache.clear()
+                xr = x[torch.from_numpy(rows)]; m = xr.mean(0)
+                cache[key] = (xr-m, m)
+            xc, m = cache[key]
+            out[name][0][a*lib.E:b*lib.E] = xc.T@alpha; out[name][1][a*lib.E:b*lib.E] = m
     torch.set_float32_matmul_precision(before)
     return [(name, out[name][0].float().numpy(), out[name][1].float().numpy(), mean_y, rec) for name, _, _, mean_y, rec in sols]
 
