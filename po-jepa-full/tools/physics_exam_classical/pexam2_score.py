@@ -24,6 +24,7 @@ ap.add_argument("--main", default="linear100"); ap.add_argument("--knn", default
 ap.add_argument("--knnc", default="")             # §11.8：粗网格的第二读卷器；空 = 从 --knn 推（knn100 → knnc8_100）
 ap.add_argument("--sizes", default="25,50,100"); ap.add_argument("--ntest", type=int, default=30); ap.add_argument("--reduced", action="store_true")
 ap.add_argument("--apps", default="blue,checker"); ap.add_argument("--napp", type=int, default=50)
+ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"), help="PEXAM5（规格 §13）：这一档的答卷")
 args = ap.parse_args()
 _HERE_REPO = Path(__file__).resolve().parents[2]                     # 仓库里的 tools/physics_exam_classical → po-jepa-full
 REPO = os.environ.get("PEXAM_REPO", str(_HERE_REPO) if (_HERE_REPO / "src" / "po_jepa").is_dir() else "/home/user/pojepa/po-jepa-full")
@@ -31,7 +32,10 @@ sys.path.insert(0, f"{REPO}/src")
 import numpy as np  # noqa: E402
 from po_jepa import physics_exam as pe, physics_exam_classical as pc  # noqa: E402
 
-ROOT = Path(os.environ.get("PEXAM_WORK", "/home/user/work/classical")) / args.scene / args.enc
+_WORK = Path(os.environ.get("PEXAM_WORK", "/home/user/work/classical"))
+# PEXAM5（规格 §13.2）：每档的答卷、报告在 <场景>-prand-<模式>/，读卷器（probes/）只在 prand=train 那一档
+ROOT = _WORK / (args.scene if args.prand is None else f"{args.scene}-prand-{args.prand}") / args.enc
+LIB_ROOT = _WORK / (args.scene if args.prand is None else f"{args.scene}-prand-train") / args.enc
 NAME = args.scene
 TIMES = pe.TIMES
 SHORTCUTS = ("static", "mean", "linex", "action_blind")
@@ -205,7 +209,7 @@ def saturation(q, tag):
     real = {t: pv.load_feat("test", t)[0] for t in ids}
     out, missing = {}, []
     for n in [int(s_) for s_ in args.sizes.split(",")]:
-        f = ROOT / "probes" / (f"linear{n}.npz" if q == "pos" else f"linear{n}_vel.npz")
+        f = LIB_ROOT / "probes" / (f"linear{n}.npz" if q == "pos" else f"linear{n}_vel.npz")
         if not f.exists():
             missing.append(n); continue
         if q == "vel":
@@ -264,7 +268,7 @@ def v8_cells(reader, q, tag=None):
     if d.get("version") != V8_VERSION or q not in d.get("pass_by_T", {}):
         return None
     for name, h in d.get("reader_sha256", {}).items():
-        p = ROOT / "probes" / name
+        p = LIB_ROOT / "probes" / name
         if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != h:
             return None
     if not d.get("reader_sha256"):
@@ -372,7 +376,7 @@ def lambda_sensitivity(src, qs):
 def main():
     rep = dict(scene=NAME, enc=args.enc, main=args.main, reduced=args.reduced, ntest=args.ntest, protocol="spec §11 (2026-12-16)",
                directions=pc.directions(NAME).tolist(), law_params=list(pc.LAW_PARAMS[NAME]),
-               fit_log=json.loads((ROOT / "probes" / "fit_log.json").read_text()))
+               fit_log=json.loads((LIB_ROOT / "probes" / "fit_log.json").read_text()))
     tag = f"{args.main}_from_{args.main}{RED}_n{args.ntest}"
     qs = ("pos", "vel") if NAME in pc.SECOND_ORDER else ("pos",)     # push 的朝向不判分（PEXAM2-1 #8）
     knnc = args.knnc or args.knn.replace("knn", "knnc8_")

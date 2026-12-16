@@ -19,11 +19,14 @@ ap.add_argument("--scene", required=True, choices=("dw", "ad", "wave")); ap.add_
 ap.add_argument("--work", default=os.environ.get("PEXAM_WORK", "/home/user/work3"))
 ap.add_argument("--tag", default="300app"); ap.add_argument("--ntest", type=int, default=60); ap.add_argument("--napp", type=int, default=50)
 ap.add_argument("--apps", default="blue,checker"); ap.add_argument("--reps", type=int, default=2000)
+ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"), help="PEXAM5 (spec §13): the tier's answers")
 args = ap.parse_args()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prand_paths  # noqa: E402
 
 import numpy as np  # noqa: E402
 
-ROOT = Path(args.work) / args.scene / args.enc
+ROOT, LIB_ROOT = prand_paths.roots(args.work, args.scene, args.enc, args.prand)     # readers live in LIB_ROOT/probes (spec §13.2)
 TIMES = (1, 2, 4, 8)
 DOSES = (.05, .15, .30, .50)
 THRESHOLD = .15
@@ -233,7 +236,7 @@ def main():
         def load_v8(probe):
             """the V8 report of this probe on exactly these answer windows and these weights (Codex PEXAM3-fix1 #3); else None."""
             f = ROOT / "report" / f"v8_{probe}_n{args.ntest}.json"
-            pf = ROOT / "probes" / f"{probe}.npz"
+            pf = LIB_ROOT / "probes" / f"{probe}.npz"
             if not (f.exists() and pf.exists()):
                 return None
             r = json.loads(f.read_text())

@@ -24,6 +24,8 @@ ap.add_argument("--scene", required=True)
 ap.add_argument("--enc", required=True, choices=("dinov2s", "vjepa2"))
 ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--app", default="base", choices=("base", "blue", "checker"))     # 规格 §8.2 V4：换颜色、换背景
+ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"),
+                help="PEXAM5（规格 §13）：在 <场景>~prand=<模式> 上考；读卷器只在 prand=train 的拟合库上拟合，三档共用")
 sub = ap.add_subparsers(dest="cmd", required=True)
 p = sub.add_parser("encode"); p.add_argument("--split", choices=("lib", "test"), required=True); p.add_argument("--n", type=int, required=True)
 p.add_argument("--chunk", type=int, default=16)
@@ -49,7 +51,7 @@ APPS = {"base": "", "blue": "color=blue", "checker": "background=checker"}
 def dataset_string(scene, app):
     """验卷数据集（classical9 的基础数据集）加上换外观的调节项（不改物理、动作和随机流）。"""
     from po_jepa import variants
-    head, count = pc.SCENES[scene].rsplit(":", 1)
+    head, count = pc.scene_string(scene, args.prand).rsplit(":", 1)
     system, _, knobs = head.partition("~")
     knobs = ",".join(x for x in (knobs, APPS[app]) if x)
     v = variants.format(system, variants.parse(system, knobs))
@@ -60,7 +62,7 @@ os.environ["PO_JEPA_DATASET"] = dataset_string(args.scene, args.app)
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.nn import functional as F  # noqa: E402
-from po_jepa import datasets, physics_exam as pe, systems, tubelet_probe  # noqa: E402
+from po_jepa import datasets, physics_exam as pe, systems, tubelet_probe, variants  # noqa: E402
 from po_jepa.runtime import state_readout  # noqa: E402
 
 datasets._set_for_tests(datasets.parse(dataset_string(args.scene, args.app)))     # po_jepa was imported before the env var was set
@@ -72,13 +74,26 @@ V = SPEC.knobs
 PARAMS = dict(V.params)
 SECOND = NAME in pc.SECOND_ORDER
 PAIR = SECOND and args.enc == "vjepa2"            # DINOv2 is single-frame: second-order scenes then have no velocity in the features
-ROOT = Path(os.environ.get("PEXAM_WORK", "/home/user/work/classical")) / NAME / args.enc
+_WORK = Path(os.environ.get("PEXAM_WORK", "/home/user/work/classical"))
+# PEXAM5（规格 §13.2）：prand 时每档自己的测试特征、答卷、报告在 <场景>-prand-<模式>/，读卷器和拟合库只在 prand=train 那一档
+ROOT = _WORK / (NAME if args.prand is None else f"{NAME}-prand-{args.prand}") / args.enc
+LIB_ROOT = _WORK / (NAME if args.prand is None else f"{NAME}-prand-train") / args.enc
+PROBES = LIB_ROOT / "probes"
+if args.prand in ("combo", "extrap") and (args.cmd in ("fit", "fitnz", "v5lib") or (args.cmd == "encode" and args.split == "lib")):
+    raise SystemExit("规格 §13.2：读卷器只在 prand=train 的拟合库上拟合（用 --prand train）；combo、extrap 只编测试段")
 SUFFIX = "" if args.app == "base" else f"_{args.app}"
 LIB_IDS = list(SPEC.split_range("validation"))+list(SPEC.split_range("train"))
 TEST_IDS = list(SPEC.split_range("test"))
 TIMES = pe.TIMES
-for d in (f"feat/lib{SUFFIX}", f"feat/test{SUFFIX}", "probes", "answers", "report"):
+for d in (f"feat/test{SUFFIX}", "answers", "report"):
     (ROOT / d).mkdir(parents=True, exist_ok=True)
+for d in (f"feat/lib{SUFFIX}", "probes"):
+    (LIB_ROOT / d).mkdir(parents=True, exist_ok=True)
+
+
+def feat_root(split):
+    """拟合库（lib*）的特征在 LIB_ROOT，测试段（test*）的在本档的 ROOT（PEXAM5）。"""
+    return ROOT if split.startswith("test") else LIB_ROOT
 
 
 VEL_TARGET = "secant_v1"          # E7：速度探针目标 = 位置目标的差商（两帧编码看到的），不是瞬时导数；旧探针、旧答卷没有这个标记
@@ -107,7 +122,7 @@ def prev_state(tid):
     """二阶场景 tick −1 的状态（数据集的零动作预跑之前那一刻；等于 frames_with_prev 的第 0 个状态，不渲染）。"""
     assert not SPEC.knobs.resampled()
     impl, _, v = S._impl(tid)
-    return impl.start(tid, dict(v.params))[0]
+    return impl.start(tid, variants.trajectory_params(NAME, v, tid))[0]       # PEXAM5：这条轨迹的参数
 
 
 ENC = None
@@ -150,6 +165,17 @@ def vtargets(states, prev=None):
     return None
 
 
+def window_params(wins):
+    """PEXAM5：每个窗口这条轨迹的参数（PRAND 表的顺序）和 prand_meta 分层标记（combo:a+b / extrap:a / 空）。"""
+    names = tuple(variants.PRAND[NAME]) if V.prand else ()
+    vals = np.array([[variants.trajectory_params(NAME, V, t)[n] for n in names] for t, _ in wins], dtype=np.float64).reshape(len(wins), len(names))
+    meta = []
+    for t, _ in wins:
+        m = variants.prand_meta(NAME, V.prand, t) if V.prand else {}
+        meta.append("combo:"+"+".join(m["combo"]) if "combo" in m else "extrap:"+m["extrap"] if "extrap" in m else "")
+    return dict(prand=str(V.prand or ""), win_param_names=np.array(names), win_params=vals, win_stratum=np.array(meta))
+
+
 # ------------------------------------------------------------------ encode
 def needed_test_ticks(tid):
     out = set()
@@ -160,7 +186,7 @@ def needed_test_ticks(tid):
 
 def cmd_encode():
     ids = (LIB_IDS if args.split == "lib" else TEST_IDS)[:args.n]
-    d = ROOT / "feat" / f"{args.split}{SUFFIX}"
+    d = feat_root(args.split) / "feat" / f"{args.split}{SUFFIX}"
     t0 = time.time()
     for i, tid in enumerate(ids):
         f = d / f"{tid:04d}.npz"
@@ -178,7 +204,7 @@ def cmd_encode():
 def load_feat(split, tid):
     """split：lib、test、lib_blue、test_checker……（换外观的目录名带后缀）。→ (特征 [33,…], 编过的 tick, 状态 [33,D],
     tick −1 的状态（二阶场景；旧文件没存就现算）)。"""
-    d = np.load(ROOT / "feat" / split / f"{tid:04d}.npz")
+    d = np.load(feat_root(split) / "feat" / split / f"{tid:04d}.npz")
     z = np.zeros((33,)+d["z"].shape[1:], np.float16); z[d["ticks"]] = d["z"]
     pv = (d["prev"] if "prev" in d.files else prev_state(tid)) if SECOND else None
     return z, d["ticks"], d["states"], pv
@@ -232,7 +258,7 @@ class KNN:
 class Reader:
     """位置读出 + （二阶场景）速度读出 / （push）朝向读出。"""
     def __init__(self, name):
-        P = ROOT / "probes"
+        P = PROBES
         if name.startswith("linear"):
             self.pos = Linear(P / f"{name}.npz"); vp = P / f"{name}_vel.npz"
             self.vel = Linear(vp) if vp.exists() else None
@@ -260,7 +286,7 @@ class LibRows:
         first = load_feat(*entries[0])[0]
         self.T, self.E = first.shape[1:]
         self.n = 33*len(entries)
-        path = ROOT / "probes" / f"_rows_{tag}.f16"
+        path = PROBES / f"_rows_{tag}.f16"
         ok = path.with_suffix(".ok")
         self.z = np.lib.format.open_memmap(path, mode="r" if ok.exists() else "w+", dtype=np.float16, shape=(self.n, self.T, self.E))
         if not ok.exists():
@@ -397,17 +423,17 @@ def stream_fit(lib, kind, jobs, tokens, noise=None, sens=()):
 
 def cmd_fit():
     sizes = [int(s) for s in args.sizes.split(",")]
-    P = ROOT / "probes"; logf = P / "fit_log.json"
+    P = PROBES; logf = P / "fit_log.json"
     log = json.loads(logf.read_text()) if logf.exists() else {}
     nmax = max(sizes)
     apps = [a for a in args.apps.split(",") if a]
     base = [("lib", t) for t in LIB_IDS[:nmax]]
     extra = [(f"lib_{a}", t) for a in apps for t in LIB_IDS[:args.napp]]     # 规格 §8.2 V4 的补救：同一批状态换外观的真实帧
     entries = base+extra
-    states = {t: np.load(ROOT / "feat" / "lib" / f"{t:04d}.npz")["states"] for t in LIB_IDS[:nmax]}
+    states = {t: np.load(LIB_ROOT / "feat" / "lib" / f"{t:04d}.npz")["states"] for t in LIB_IDS[:nmax]}
     prevs = {t: (prev_state(t) if SECOND else None) for t in LIB_IDS[:nmax]}
     for sp, t in extra:                                  # 换外观不改物理：状态必须逐位相同
-        assert np.array_equal(np.load(ROOT / "feat" / sp / f"{t:04d}.npz")["states"], states[t]), (sp, t)
+        assert np.array_equal(np.load(feat_root(sp) / "feat" / sp / f"{t:04d}.npz")["states"], states[t]), (sp, t)
     y = np.concatenate([targets(states[t]) for _, t in entries])
     vy = None if vtargets(states[LIB_IDS[0]], prevs[LIB_IDS[0]]) is None else \
         np.concatenate([vtargets(states[t], prevs[t]) for _, t in entries])
@@ -511,10 +537,10 @@ def library_tag(probe):
 def check_vel_target(names):
     """E7：二阶场景的速度探针和 kNN 读卷器必须是按差商目标拟合的（旧的瞬时速度探针不能混进来）。
     岭读卷器还必须是在 EXAM_LAMBDA_EXPONENTS 上选的 λ（lambda_grid 标记）。"""
-    log = json.loads((ROOT / "probes" / "fit_log.json").read_text())
+    log = json.loads((PROBES / "fit_log.json").read_text())
     for r in names:
         if not r.startswith("knn"):
-            for key in [r]+([f"{r}_vel"] if (ROOT / "probes" / f"{r}_vel.npz").exists() else []):
+            for key in [r]+([f"{r}_vel"] if (PROBES / f"{r}_vel.npz").exists() else []):
                 if log.get(key, {}).get("lambda_grid") != LAMBDA_GRID:
                     raise SystemExit(f"{key}: lambda grid {log.get(key, {}).get('lambda_grid')!r}, expected {LAMBDA_GRID!r} (refit: fit)")
     if not SECOND:
@@ -548,8 +574,8 @@ def cmd_answers():
     enc_main = [l for l in laws if l.name != "true"]                        # 真定律 = 真实未来帧
     cf_laws = [l for l in laws if l.name != "true" and not l.param]         # 方向定律 + 定性错误
     tag = library_tag(args.probe)
-    lib = torch.from_numpy(np.load(ROOT / "probes" / f"lib_{tag}_pool4.npz")["x"])
-    zmean = np.load(ROOT / "probes" / f"lib_{tag}_mean_z.npy")[None]
+    lib = torch.from_numpy(np.load(PROBES / f"lib_{tag}_pool4.npz")["x"])
+    zmean = np.load(PROBES / f"lib_{tag}_mean_z.npy")[None]
     nn_dist = lambda z: torch.cdist(feats(z, "pool4"), lib).min(1).values.numpy()
     need, pairs = pc.pair_ticks(TIMES)
     W = len(wins)
@@ -582,11 +608,12 @@ def cmd_answers():
         assert all(t in set(ticks.tolist()) for t in [s]+[s+T for T in TIMES])
         ua = systems.applied_ticks(tid, V, systems.commanded_controls(tid))
         ucf_all, donors[w] = pc.counterfactual_controls(tid, V, s, H)
+        VR = pe.window_variant(NAME, V, tid)          # PEXAM5（§13.1）：定律乘在这条轨迹自己的参数上（prand 关时就是 V）
         u, ucf = ua[s:s+H], ucf_all[s:s+H]
         truth[w] = targets(st)[[s+T for T in TIMES]]
         if dv:
             vtruth[w] = vtargets(st, pv)[[s+T for T in TIMES]]
-        cf_true = pc.simulate(NAME, V, st[s], ucf, pe.TRUE_LAW, H)
+        cf_true = pc.simulate(NAME, VR, st[s], ucf, pe.TRUE_LAW, H)
         yc, vc = ylab(cf_true)
         cf_truth[w], cf_vtruth[w] = yc-truth[w], vc-vtruth[w]
         fut = z[[s+T for T in TIMES]]
@@ -600,23 +627,23 @@ def cmd_answers():
         # 要渲染编码的推演：(键, 轨迹)；键 = ("main", 定律) / ("cf", 定律) / ("cf_floor",) / ("oracle", 读卷器) / ("oracle_cf", 读卷器)
         jobs = []
         for l in enc_main:
-            jobs.append((("main", l.name), pc.simulate(NAME, V, st[s], u, l, H)))
+            jobs.append((("main", l.name), pc.simulate(NAME, VR, st[s], u, l, H)))
         for l in cf_laws:
             if l.kind != "action_blind":
-                jobs.append((("cf", l.name), pc.simulate(NAME, V, st[s], ucf, l, H)))
+                jobs.append((("cf", l.name), pc.simulate(NAME, VR, st[s], ucf, l, H)))
         jobs.append((("cf_floor",), cf_true))
         for r, R in readers.items():
             if r in sens_readers:                                # λ 灵敏度读卷器不读起点（oracle 只作描述，省编码），记 nan
                 continue
             p0, v0 = R(z[s:s+1])
             if SECOND and dv:
-                q0, bad, fb, amb = pc.start_state_secant(NAME, V, p0[0], v0[0], ua[s-1] if s > 0 else np.zeros(2))
+                q0, bad, fb, amb = pc.start_state_secant(NAME, VR, p0[0], v0[0], ua[s-1] if s > 0 else np.zeros(2))
                 fallback[r] += fb; ambiguous[r] += amb
             else:
-                q0, bad = pc.start_state(NAME, V, p0[0], np.zeros(dp) if SECOND else None, v0[0] if NAME == "push" else None)
+                q0, bad = pc.start_state(NAME, VR, p0[0], np.zeros(dp) if SECOND else None, v0[0] if NAME == "push" else None)
             clipped[r] += bad
-            jobs.append((("oracle", r), pc.simulate(NAME, V, q0, u, pe.TRUE_LAW, H)))
-            jobs.append((("oracle_cf", r), pc.simulate(NAME, V, q0, ucf, pe.TRUE_LAW, H)))
+            jobs.append((("oracle", r), pc.simulate(NAME, VR, q0, u, pe.TRUE_LAW, H)))
+            jobs.append((("oracle_cf", r), pc.simulate(NAME, VR, q0, ucf, pe.TRUE_LAW, H)))
         cur, prv = [], []
         for _, traj in jobs:
             img = pc.render(S, V, tid, traj[need], s+np.array(need))
@@ -660,7 +687,7 @@ def cmd_answers():
                  cf_floor=o["cf_floor"], cf_vfloor=o["cf_vfloor"], oracle_read=o["oracle"], voracle_read=o["voracle"],
                  cf_oracle=o["cf_oracle"], cf_voracle=o["cf_voracle"], directions=pc.directions(NAME),
                  wins=np.array(wins), donors=donors, clipped=clipped[r], shoot_fallback=fallback[r], shoot_ambiguous=ambiguous[r], start_reader=r, reader=r,
-                 main_reader=args.probe, vel_target=VEL_TARGET if SECOND else "",
+                 main_reader=args.probe, vel_target=VEL_TARGET if SECOND else "", **window_params(wins),
                  **{f"read_{k}": x for k, x in o["read"].items()}, **{f"vread_{k}": x for k, x in o["vread"].items()},
                  **{f"nn_{k}": x for k, x in nn.items()})
         print("saved", ftag, "clipped", clipped[r], "shoot_fallback", fallback[r], "shoot_ambiguous", ambiguous[r], f"{time.time()-t0:.0f}s", flush=True)
@@ -692,7 +719,7 @@ def token_factor(tag, covn=0):
     """读卷器整个拟合库（含换外观帧；PEXAM3 Codex 复审的对齐）所有 tick、所有 token 的 LN 特征的协方差 C（按 tr C = E 归一，
     即每个分量平均方差 1），返回 L（C = L Lᵀ）；按真实特征主成分方向加噪时 n = g Lᵀ，g ~ N(0, I)。
     缓存在 probes/lib_tokcov_{tag}_{covn}.npz（covn = 0：整库）。"""
-    f = ROOT / "probes" / f"lib_tokcov_{tag}_{covn}.npz"
+    f = PROBES / f"lib_tokcov_{tag}_{covn}.npz"
     entries = library_entries(tag, covn)
     if f.exists():
         d = np.load(f)
@@ -756,7 +783,7 @@ def reader_fingerprint(probe):
     import hashlib
     out = {}
     for suf in ("", "_vel"):
-        f = ROOT / "probes" / f"{probe}{suf}.npz"
+        f = PROBES / f"{probe}{suf}.npz"
         if f.exists():
             out[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()
     return out
@@ -842,7 +869,7 @@ def cmd_v8():
     # 结构化扰动（描述，不进判定）：方向 = 同一窗口捷径答卷的 LN 残差 r = LN(z_捷径) − LN(z_真)，保留方向、改幅度，幅度与上面
     # 相同（f × 同窗口“不动”的 LN-L1）。读卷器线性时沿“不动”方向走 f 倍，涨幅 ≈ f，这是该有的反应，不是不鲁棒；看的是同样大小的
     # 扰动换个方向，涨幅比各向同性噪声大多少（gain_vs_iso），以及涨幅随幅度是否单调。
-    zmean = np.load(ROOT / "probes" / f"lib_{tag}_mean_z.npy")
+    zmean = np.load(PROBES / f"lib_{tag}_mean_z.npy")
     sc_feat = {"static": sta, "mean": np.broadcast_to(zmean, fut.shape), "linex": lxs}
     rep["structured"] = {}
     for d in V8_DIRECTIONS:
@@ -874,7 +901,7 @@ def cmd_fitnz():
     if "pca" in kinds:
         noise["L"] = token_factor(v8["library"], v8["covn"])
     n = args.n
-    P = ROOT / "probes"; logf = P / "fit_log.json"
+    P = PROBES; logf = P / "fit_log.json"
     log = json.loads(logf.read_text()) if logf.exists() else {}
     entries = [("lib", t) for t in LIB_IDS[:n]]
     states = {t: load_feat("lib", t)[2] for t in LIB_IDS[:n]}
@@ -913,7 +940,7 @@ def cmd_v5lib():
         for n in sizes:
             name = f"linear{n}"+("" if q == "pos" else "_vel")
             check_vel_target([f"linear{n}"])
-            pr = Linear(ROOT / "probes" / f"{name}.npz")
+            pr = Linear(PROBES / f"{name}.npz")
             e = []
             for tid, s_ in wins:
                 z, _, st, pv = real[tid]
