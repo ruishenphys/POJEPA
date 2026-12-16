@@ -119,13 +119,17 @@ def analyse(E, groups, names, meta):
         c.update(theta=theta, theta_ci=[float(np.nanpercentile(th_b, 2.5)), float(np.nanpercentile(th_b, 97.5))])
         c["V1_theta_resolved"] = bool(c["theta_ci"][0] > 0)
         # §11.2：区间下界不 > 0 时，分辨率 = 方向中位数区间下界 > 0 的最小 p，θ 换成该 p 的中位数（V3 和过线都用它）
+        # （15% 本身可分辨时 θ 就是 15% 的中位数，不往更小的剂量换——DW/AD 重验线程 12-16 指出）
         res, th_used_b = None, None
-        for p in doses:
-            nm = dir_names(names, p); bb = med_b(nm)
-            if np.nanpercentile(bb, 2.5) > 0:
-                res, th_used_b = p, bb
-                c["theta_used"] = float(np.median([est[n] for n in nm]))
-                break
+        if c["V1_theta_resolved"]:
+            res, th_used_b, c["theta_used"] = pe.THRESHOLD_DOSE, th_b, theta
+        else:
+            for p in doses:
+                nm = dir_names(names, p); bb = med_b(nm)
+                if np.nanpercentile(bb, 2.5) > 0:
+                    res, th_used_b = p, bb
+                    c["theta_used"] = float(np.median([est[n] for n in nm]))
+                    break
         if res is None:
             c["theta_used"] = None
         c["resolution_dose"] = res
@@ -310,12 +314,12 @@ def main():
                coarse8=(f"{args.coarse}_from_{args.main}{RED}_n{args.ntest}", f"{knnc}_from_{args.main}{RED}_n{args.ntest}"))
     if args.coarse == "none":
         src.pop("coarse8")
-    rep["readouts"] = list(src)
+    rep["readouts"] = list(src); rep["Q"] = {}
     for readout, (t_, sec) in src.items():
-        rep[readout] = {q: r for q in qs if (r := readout_report(t_, q, readout, sec)) is not None}
+        rep["Q"][readout] = {q: r for q in qs if (r := readout_report(t_, q, readout, sec)) is not None}
     # 一个读数在（场景，T）上进主分数 ⇔ 它的每个量（二阶：位置和速度）都进（从严）；一格进主分数 ⇔ 至少一个主读数进（§11.4）
     for kind in ("in_main_score", "in_main_score_provisional"):
-        per = {ro: {T: bool(all(rep[ro][q]["cells"][T][kind] for q in rep[ro])) for T in TIMES} for ro in rep["readouts"]}
+        per = {ro: {T: bool(all(rep["Q"][ro][q]["cells"][T][kind] for q in rep["Q"][ro])) for T in TIMES} for ro in rep["readouts"]}
         rep[f"readout_{kind}"] = per
         rep[f"cell_{kind}"] = {T: [ro for ro in rep["readouts"] if per[ro][T]] for T in TIMES}
     for key, f in (("V8", ROOT / "report" / f"v8_{args.main}.json"), ("library", ROOT / "report" / "library_frozen.json"),
@@ -334,7 +338,7 @@ def main():
 def summary(rep):
     L = [f"== {rep['scene']} / {rep['enc']} / {rep['main']}{' (reduced)' if rep['reduced'] else ''} / {rep['protocol']}"]
     for ro in rep["readouts"]:
-        for q, R in rep[ro].items():
+        for q, R in rep["Q"][ro].items():
             L.append(f"-- Q-{ro} {q} (clipped oracle starts {R['clipped_starts']})")
             for T, c in R["cells"].items():
                 head = f"T={T}: floor {c['mean_err']['floor']:.3g} static {c['mean_err']['static']:.3g} power {c['power']:.2f}"
@@ -345,7 +349,7 @@ def summary(rep):
                          f"{' (read start fails line)' if c['oracle_fails_line'] else ''} | V2 {c['V2_pass']} med {[round(x, 3) for x in c['V2_median_curve']]} | V3 "
                          + " ".join(f"{k}:{v['estar']:.2f}{'' if v['fails_as_required'] else '(!)'}" for k, v in c["V3"].items())
                          + f" | main {c['in_main_score']} provisional {c['in_main_score_provisional']} not verified {c['not_verified']}")
-                L.append("   single-param (descriptive) " + " ".join(f"{k}:{v['estar']}/det {v['detected_at']}" for k, v in c["single_param"].items()))
+                L.append("   single-param (descriptive) " + " ".join(f"{k}:" + ",".join(f"{d}={x:.3f}" for d, x in v["estar"].items()) + f"/det {v['detected_at']}" for k, v in c["single_param"].items()))
             L.append(f"   V6 {json.dumps({k: v for k, v in R['V6'].items() if k != 'knn_cells'}, default=float, ensure_ascii=False)}")
             if "floor_ratio_coarse_over_fine" in R:
                 L.append("   floor coarse/fine " + json.dumps({T: round(x, 2) for T, x in R["floor_ratio_coarse_over_fine"].items()}))
