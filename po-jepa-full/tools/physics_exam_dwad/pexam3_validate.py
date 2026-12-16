@@ -66,7 +66,7 @@ os.environ["PO_JEPA_DATASET"] = SCENE[args.scene][0]
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.nn import functional as F  # noqa: E402
-from po_jepa import datasets, physics_exam as pe, systems, variants  # noqa: E402
+from po_jepa import datasets, physics_exam as pe, physics_exam_inputs, systems, variants  # noqa: E402
 from po_jepa.runtime import state_readout  # noqa: E402
 
 torch.set_num_threads(args.threads)
@@ -804,11 +804,13 @@ def cmd_dphys():
     assert [list(map(int, w)) for w in d["wins"]] == [list(w) for w in wins], "windows differ from the answers file"
     L = len(laws); NT = len(TIMES); W = len(wins); ydim = d["truth"].shape[-1]
     law_y = np.zeros((W, 2, L, NT, ydim)); start_y = np.zeros((W, ydim)); t0 = time.time()
+    first_diff = np.full(W, -1, np.int64)      # PEXAM7 (prereg §8.3 diagnostic (1)): first tick of the window at which u' != u; -1 = never within T8
     for w, (tid, s) in enumerate(wins):
         st, full = states_only(tid)
         start_y[w] = targets(st)[s]
         donor = datasets.donor_id(tid, SPEC)
         us = [systems.applied_ticks(i, V, systems.commanded_controls(i))[s:s+T8] for i in (tid, donor)]
+        first_diff[w] = physics_exam_inputs.first_difference_tick(us[0], us[1])
         for a, u in enumerate(us):
             if a == 1 and args.reduced:
                 break
@@ -818,7 +820,8 @@ def cmd_dphys():
             assert np.allclose(law_y[w, a, 0], d["truth"][w, a], rtol=0, atol=1e-9), "replayed true law != truth in the answers file"
         if w % 20 == 0:
             print(f"{args.scene} dphys window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
-    np.savez(f.with_suffix(".dphys.npz"), law_y=law_y, start_y=start_y, laws=d["laws"], wins=d["wins"], reduced=bool(args.reduced))
+    np.savez(f.with_suffix(".dphys.npz"), law_y=law_y, start_y=start_y, laws=d["laws"], wins=d["wins"], reduced=bool(args.reduced),
+             first_diff=first_diff)
     print("saved", f.with_suffix(".dphys.npz"), f"{time.time()-t0:.0f}s", flush=True)
 
 

@@ -87,7 +87,9 @@ def main():
     assert rep3["answers"] == tag, "report3 is not of these answers"
     law_y = q["law_y"]; truth = law_y[:, :, ti]; start_y = q["start_y"]
     cons = {"main": pt.consequences(law_y[:, 0], truth[:, 0], start_y, "main"), "cf": pt.consequences(law_y, truth, None, "cf")}
-    rep = dict(scene=args.scene, enc=args.enc, answers=tag, spec="§12", tiers=dict(pt.TIERS), main_tier=pt.MAIN_TIER,
+    sha = lambda f: __import__("hashlib").sha256(f.read_bytes()).hexdigest()          # noqa: E731
+    rep = dict(scene=args.scene, enc=args.enc, answers=tag, spec="§12", reps=args.reps,
+               answers_sha256=sha(P.ROOT / "answers" / f"{tag}.npz"), dphys_sha256=sha(P.ROOT / "answers" / f"{tag}.dphys.npz"), tiers=dict(pt.TIERS), main_tier=pt.MAIN_TIER,
                min_reach=pt.MIN_REACH, max_undefined=pt.MAX_UNDEFINED)
     # Codex PEXAM5-fix1 #1: which reader (name, weights) this report rests on travels with it; a held-out tier's report3 that
     # predates a changed ID choice is refused here instead of flowing into the generalization summary
