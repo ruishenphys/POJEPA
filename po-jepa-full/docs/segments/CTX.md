@@ -20,7 +20,7 @@
 - **携带**：ξ 推断一次，和图谱一起挂在 `CarriedOperator.scene` 上（`SceneSchedule`），预测上挂的时间原点挪到 t0 + τ。接着预测时用同一个 ξ 和正确的绝对时间，所以在 0.25 周期网格上“分段 = 直接”照旧按构造成立。
 - **观测怎样带上下文**：数据读入时（`runtime/scene_data.py`，另读同一份已核验的缓存，`cache.py` 源码锁定不改）把 `SceneObservation` 挂在起点帧张量上（属性 `_po_jepa_scene_observation`）。`cat_observations`、`select_rows`、`geometry.apply_spatial_transfer` 一并拼接、取行、池化。开关开着而观测没带上下文时直接报错。
 - **TF**：同规格的 SceneEncoder，加两个无偏置线性层，把 ξ 和 φ(t0) 加到空间 token 上；预测上挂 (ξ, t0 + τ)，接着预测时沿用。原有参数的初值不变。参数配平：lf-drive 228,096 对 228,064；ctx4 252,890 对 252,504；ctx8+tin 253,754 对 253,080（都在 1% 内）。
-- **混合数据**：`configs/mixture/classical9.yaml` 有 27 个数据集（9 个经典力学场景，每个是基础参数加两个参数变体），每个 500 条，都是 500of2000 子集（第 6 节）。第一个数据集是锚，`--system/--variant/--trajectories/--id-space` 要写它（`--system double_well --variant gain=4 --trajectories 500 --id-space 2000`）。特征放在 `<features-root>/<数据集标签>/`。
+- **混合数据**：`configs/mixture/classical9.yaml` 有 9 个数据集（9 个经典力学场景各一个，物理参数逐轨迹随机 `prand=train`），每个 2000 条，测试段 1800–1999（第 6、7 节）。第一个数据集是锚，`--system/--variant/--trajectories` 要写它（`--system double_well --variant prand=train --trajectories 2000`）。特征放在 `<features-root>/<数据集标签>/`。
   - 训练序列每行先均匀抽数据集，再照旧抽编号、起点和时长（`MixtureWindowQuery`）。
   - 验证集每个数据集取 max(1, 20 // 数据集数) 条，起点和时长照旧。
   - σ_z 在各数据集上合在一起取中位数。
@@ -49,7 +49,7 @@
 - 混合数据下的正式测试评测已按数据集分派（第 5 节）：每个数据集用它自己的完整测试索引，结果按数据集分开。逐场景的物理检验交给物理考卷线程。
   - 还没做：真实混合缓存的贯通验收（现有测试替换了窗口读取和指标计算）；评测范围要不要抽样（口径，要 Jerry 定）。
   - 其余直接调 `approved_cache_metadata` 或构造普通 `EvaluationQuery` 的工具（action_check、long_rollout、space_eval、timing_eval、d4、spectral_gap、state_readout 等）在混合数据下会明确报错，还不支持混合数据。
-- 27×500 的编码约 320 GB（fp16），等编码器定下来再做。
+- 9×2000 的编码约 430 GB（fp16），等编码器定下来再做。
 - t0 < K 的起点上下文不全，结果要按起点分开报。
 - 混合数据下，BE 的 L 要不小于全族的最大发散率，见第 4 节。
 
@@ -62,7 +62,7 @@
   - 可续算状态是高维场的（wave、gray_scott，32770 维）不建整个雅可比，在 8 tick 上做块幂迭代，迭代到相邻两轮的估计变化 < 1%（最多 11 轮），轮数记在表里，也写进预登记。
     - 这只是 σ_max 的下界，而且可能差得很远（CTX1 Codex 附注）：有限差分的仿真器给不出 Jᵀ 乘积，只能迭代 M 本身，收敛到的是主特征值的模，不是最大奇异值。非正规的 M 可以差很多，例如 M = I + 100·e₁e₂ᵀ 迭代得 1，真值 100。
     - Gray–Scott 迭代收敛到 0.226，低于让 L 离开 0.4 的 0.333。但因为是下界，单独训练这些场的 L = 0.4 只是暂定值。要得到真值得写伴随（或把仿真器搬到 torch 上求 vjp）。
-    - 这三个场景都不在 classical9 混合里，混合的 L = 0.78 不受影响：它由单摆决定，低维场景的雅可比是整个建出来的，σ_max 是准的。
+    - 波动在 classical9 里（PRAND 版 0.017，也是幂迭代的下界）。混合的 L = 0.86 由弹球决定（0.712，有限扰动，低维）。只有当波动真实的 σ_max 超过 0.71 时才会改变 L，按 0.017 看可能性很小，但没有证明。
   - advection_diffusion 是线性的傅里叶乘子，|·| ≤ 1，按解析值记 0。
   - 有碰撞、摩擦的场景（弹球、推方块）在接触处流不连续，无穷小意义下的发散率不存在（扰动越小越大）。按全项目口径（2026-12-15 11:56），这些场景改用 δ = 1e-2（标准化单位）的有限扰动发散率。δ 是固定尺度：在 DW 上约半个像素，远小于考卷要分辨的定律误差，又高于仿真器接触处的数值底（不是感知底：干净合成场景的感知底随拟合库变大一直下降，2026-12-15 13:38 改的理由）：每个 8 tick 窗口取 8 个随机方向，取最大放大。
     - 光滑场景两种量法一致：单摆差 +3.7%，小车摆差 −0.2%（小车摆的轨道缓冲是软弹簧，不算硬碰撞，照用中心差分）。
@@ -70,7 +70,7 @@
 - **表**：`configs/expansion_budget/simulator_rates.yaml`，源数据是同目录的 json，表里记了它们的 SHA。13 个场景都有，测试核对表和 json 一致。
   - 第 13 个场景 MuJoCo 桌面沙盒（`tabletop~tubelet=pair`，合入 full-model df15149 后登记）用沙盒自己量的有限扰动发散率：`tabletop_flow_divergence.json`（项目文件夹 `unified-plan/mujoco-tabletop/flow_divergence.json` 的拷贝）的 `budget_rule` 键，train 族 δ = 1e-2、6 个方向、4 条轨迹。现在按 TT3 的新物理（full-model 61b6704：每 tick 0.125 s、推杆有限力）：8 tick 最大 0.824 → L = 0.99（每 tick，沙盒的 tick 是 0.125 s）。以前 0.927 → 1.12（TT1-fix1，0.25 s tick），再以前 0.877 → 1.06。
   - 表里 `external` 段记源文件、SHA、读的键和设置，测试按键从源文件读值核对，不写死。留出族（ood_*）是测试集，不进表。
-- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 0.99，经典力学混合 0.78，其余场景 0.4。
+- **结果**：单摆 0.77～0.78，小车摆 0.51～0.58，弹球 0.65～0.75，桌面沙盒 0.99，经典力学混合 0.86（PRAND 版，第 7 节；以前固定参数版是 0.78），其余场景 0.4。
 - **放在哪里**：
   - 进变体键 `expansion_budget_rule`、标定文件名后缀 `~Lsim`（接在最后）和协议的 `model.dynamics.expansion_budget`。
   - 进预登记 `expansion_budget_rule`：规则、算出的 L、各训练数据集的发散率，以及表里每个场景单独训练时的 L。
@@ -86,7 +86,7 @@
   - 窗口在 `scoped` 里从 `<root>/<tag>` 读；donor 在同一个数据集里配。
   - 结果键、分组都带数据集，不同数据集的距离不混池；逐轨迹文件写在 `trajectories/<tag>/`。
   - 普通查询在混合数据下直接拒绝；分布外评测（transfer）在混合数据下还没定义，也拒绝。
-  - **成本**：完整评测是单数据集的 27 倍（每个数据集约 2800 个查询）。另外 `EvaluationQuery.key` 每次都重读协议（约 0.1 s），27 倍之后光核键就要一两个小时。这两件留给任务行生成那一段：评测范围是否抽样属于口径，要 Jerry 定。
+  - **成本**：完整评测是单数据集的 9 倍（2000 条的数据集每个约 11000 个查询，按测试段 200 条 × 2 起点 × 时长算）。另外 `EvaluationQuery.key` 每次都重读协议（约 0.1 s），光核键就要几个小时。这两件留给任务行生成那一段：评测范围是否抽样属于口径，要 Jerry 定。
 - **任务行**：`job.json` 写 `mixture` 键（dataset 仍是锚数据集），`plan_v7._job_env` 读回 `PO_JEPA_MIXTURE`。
 - **稳定性观测里的“只来自图谱”**（CTX1-fix1 复审 P2）：开上下文时 `graph_response` 固定 ξ 和起点时间（`_fixed_scene`，用 z 上推断的那份日程），只让图谱重建；ξ 随扰动重新推断的同一量另记 `scene_graph_response`（d 读入看不见，但会经 SceneEncoder 改 ξ）。`latent_fd_gain` 是完整映射，含 ξ 的重新推断，记在 `latent_fd_scene`。关时没有这些键。
 - **稳定性观测**：BE 快照的潜在映射带主预测同一份调制日程（ξ 从 raw 推断一次，和图谱一样固定）。以前漏传，latent 一项整段报错。
@@ -113,7 +113,16 @@
   - `run.py --id-space 2000` 只接 `--trajectories 500`。
   - 从训练集派生测试集的地方（transfer、plan_v7 的 --test-variant、long_rollout、segment_restart_check、space_eval、timing_eval、state_readout）沿用训练集的 `id_space`，子集训练的模型不会被派生成普通 500 条、考到 450–499。
 - **还没做**：
-  - D2 参数逐轨迹随机化另开数据段，做完后这份清单要再改，classical9 的编码等它。
+  - D2 参数逐轨迹随机化已合入（第 7 节），清单已改；500of2000 这个写法留着，给以后 500 条的数据集用。
   - 按 job 的 dataset 标签取条数的工具（plan_v7、summarize_ladder、action_check 等，`rpartition("-")` 后转 int）遇到 `500of2000` 会报错，不会算错。CTX 正式任务行那一段要处理。
 - **故意改坏**：15 处抓到 13 处（其中 1 处改在 cache.py，后来按源码锁定撤回了这处改动）。漏掉的 2 处是等价改动：一处是 split_for 的段顺序和右端（check_id 先拦），一处是报告的 id_space 核对（编号清单核对已经拦住）。
 - **Codex CTX2**（2026-12-16，审 336cb26，结论“需修改”，2 个 P2，没发现测试编号落回训练段）：P2-1 普通数据集的 hash 变了 → `id_space` 改成 `hash=False`，测试核对 hash 等于三元组的 hash；P2-2 最后 5 条 donor 不同 → 文档写明例外，测试逐条核对。Codex 的环境没有 pytest，测试在云端 Python 3.12 上跑。
+
+## 7. classical9 换成参数逐轨迹随机（2026-12-16，Jerry 02:23 卡上定 9 × 2000 条）
+- **清单**：每个场景一个数据集，`prand=train`（PRAND 段，`variants.PRAND`：方程每一项的系数逐轨迹从训练区间抽），每个 2000 条。非物理调节项照 protocols（推方块 `policy=goal`，二阶场景 `tubelet=pair`）。2000 条的测试段是 1800–1999，D5 直接满足。双井的 drive 训练区间 [1, 4] 覆盖考卷验过的 gain=4 跨阱（E8），弹簧链的 drive [2, 5] 覆盖 drive=3（D1）。考卷用同名的 `prand=extrap` / `prand=combo`，只取测试段，按 `variants.prand_meta` 分层（考卷线程做）。
+- **合并 full-model 67ebdaa**：双井的右端同时有 PRAND 的方程系数和 CTX 的 `tilt_drift`。`vfield`、`vfield_at` 共用 `_field`；`variant_trajectory` 用这条轨迹解析后的调节项判断是否随时间变。`tilt_drift` 放在 PARAMS 最后，prand 的抽样顺序按 PRAND 表，不受影响。
+- **发散率**：参数每条不同，所以每个数据集沿训练段等距取 32 条轨迹（以前 4 条），最大值是对参数抽样的估计。8 tick 最大：弹球 0.712、推方块 0.664（两者有限扰动 δ = 1e-2）、小车摆 0.644、单摆 0.533、多粒子 0.312、双井 0.274、地形 0.255、弹簧链 0.099、波动 0.017（幂迭代，下界）。混合的 L = max(0.4, 1.2 × 0.712) → **0.86**（以前 0.78）。源文件 `classical9_prand_lyapunov.json`、`contact_finite_prand_lyapunov.json`。
+- **“假阻尼”预登记读数**：低阻尼的不再是单独的数据集，改成 PRAND 数据集里逐轨迹阻尼不超过基础场景默认值的测试轨迹（弹簧链 0.1、波动 0.1、单摆 0.2），写在 `FALSE_DAMPING_READOUT.selection`。旧的固定参数数据集标签留着。
+- **给任务行那一段**：弹球恢复系数、推方块静摩擦只在发生事件时看得出（PRAND.md §4：8 帧上下文 81% 的窗口有事件，4 帧只有 53–65%），这两个场景宜用 `--scene-context 8`，评测按 `po_jepa.context_events.context_has_event` 分开报。prand 下按数据集级读参数的接口（`Variant.param`）会报错，要改用 `variants.trajectory_params`。
+
+- **故意改坏**：双井合并处 8 处，先抓到 6 处；补了“prand 和 tilt_drift 一起开”和“小幅漂移也算随时间变”两条测试后 8/8。

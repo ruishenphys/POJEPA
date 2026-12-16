@@ -19,7 +19,11 @@
 # 2026-12-16 (dataset and exam audit D1/E8): classical9 now uses the protocols scene strings (double well gain=4, push policy=goal,
 # spring chain drive=3); their rates are in classical9_audit_lyapunov.json (central differences) and contact_finite_audit_lyapunov.json
 # (push, finite perturbation), same settings. The earlier strings stay in the table (single-scene runs still name them).
-# The mixture's L is unchanged at 0.78 (set by pendulum g_over_l=6); the new strings' largest rate is push mu_s=0.6,policy=goal 0.3162.
+# The mixture's L was unchanged at 0.78 (set by pendulum g_over_l=6); the new strings' largest rate is push mu_s=0.6,policy=goal 0.3162.
+# 2026-12-16 later (Jerry 02:23): classical9 is now 9 datasets x 2000 with per-trajectory parameters (PRAND, prand=train). Each trajectory
+# has its own parameters, so these nine use 32 training trajectories each (sampling estimate over the draws): classical9_prand_lyapunov.json
+# (central differences; wave by block power iteration) and contact_finite_prand_lyapunov.json (push, bouncing balls; delta = 0.01).
+# Largest: bouncing_balls 0.7119 -> the mixture's L = 0.86.
 schema_version: 1
 window_ticks: 8
 coordinates: std
@@ -31,11 +35,14 @@ sources:
   contact_finite_lyapunov.json: 5c346502b6f427690459f699922134fca4140c87ba9d61edc35d87ab4d14d103
   classical9_audit_lyapunov.json: 5a72a2230a35c4f041a81f158cffdb03e5a95564fe82235df9cbca1b3236d983
   contact_finite_audit_lyapunov.json: c3bbab303f15acd7b628e67d26e5232f8e6161afbeb8338d0276aef53a2f15b6
+  classical9_prand_lyapunov.json: 1e569ddfe71e77921f1c3fe3d4e7438abdb195eeccef7da49e314e867caa6b24
+  contact_finite_prand_lyapunov.json: 8ebe6db2f67bc7c5ebdd0dafef7562700d28e8a38af6a461bfe1a81678ca85a1
 power_iterations:
   "wave~tubelet=pair": 8
   "wave~speed=0.22,tubelet=pair": 11
   "wave~damping=0.3,tubelet=pair": 10
   "gray_scott": 11
+  "wave~prand=train,tubelet=pair": 10
 finite_perturbation:
   delta: 0.01
   directions: 8
@@ -49,6 +56,8 @@ finite_perturbation:
     - "push~policy=goal"
     - "push~mu_s=0.6,policy=goal"
     - "push~policy=goal,slope=0.3"
+    - "push~policy=goal,prand=train"
+    - "bouncing_balls~prand=train,tubelet=pair"
 analytic:
   - advection_diffusion
 external:
@@ -101,3 +110,12 @@ rates:
   "spring_chain~drive=3,tubelet=pair": 0.0518
   "spring_chain~drive=3,stiffness=12,tubelet=pair": 0.0612
   "spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair": 0.048
+  "double_well~prand=train": 0.2744
+  "landscape~prand=train,shape=multi_well": 0.2547
+  "multi_particle~prand=train": 0.3119
+  "push~policy=goal,prand=train": 0.6636
+  "pendulum~prand=train,tubelet=pair": 0.5325
+  "bouncing_balls~prand=train,tubelet=pair": 0.7119
+  "wave~prand=train,tubelet=pair": 0.017
+  "cart_pole~prand=train,tubelet=pair": 0.6438
+  "spring_chain~prand=train,tubelet=pair": 0.0993

@@ -200,7 +200,11 @@ FALSE_DAMPING_READOUT = dict(
     arms=["scene_context=0 (no xi)", "scene_context=4 or 8 (xi)"],
     prediction="the no-xi arm decays clearly faster than the simulator truth; the xi arm is close to the truth",
     datasets=["spring_chain~tubelet=pair-500", "spring_chain~stiffness=12,tubelet=pair-500", "wave~tubelet=pair-500",
-              "wave~speed=0.22,tubelet=pair-500", "pendulum~tubelet=pair-500"])
+              "wave~speed=0.22,tubelet=pair-500", "pendulum~tubelet=pair-500",
+              # 2026-12-16 classical9 换成参数逐轨迹随机（PRAND）：低阻尼的是数据集里的一部分轨迹，按下面的 selection 取
+              "spring_chain~prand=train,tubelet=pair-2000", "wave~prand=train,tubelet=pair-2000", "pendulum~prand=train,tubelet=pair-2000"],
+    selection=("prand datasets: test trajectories whose per-trajectory damping (variants.trajectory_params) is at most the base "
+               "scene's default (spring_chain 0.1, wave 0.1, pendulum 0.2, variants.PARAMS); fixed-parameter datasets: all test trajectories"))
 
 
 # CTX1-fix1（Codex 附注）：场景上下文两臂的初值不对称，训练前写明。PO 的 ξ 进 g 的列和增益输出层零初始化，初值时 ξ 不起作用

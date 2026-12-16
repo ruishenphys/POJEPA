@@ -511,6 +511,23 @@ def test_tilt_drift_positive_control():
     expected = system.vfield(q, u, variants.parse("double_well", f"tilt={.1+.2*math.sin(2*math.pi*t/system.DRIFT_PERIOD)!r}"))
     assert np.allclose(system.vfield_at(q, u, drift, t), expected, rtol=0, atol=1e-12)
     assert system.DRIFT_PERIOD == pytest.approx(8.)
+    assert system.time_dependent(variants.parse("double_well", "tilt_drift=0.01"))        # 任何非零幅度都随时间变
+
+
+def test_tilt_drift_with_per_trajectory_parameters():
+    """合并 PRAND 后：prand 和 tilt_drift 一起开时，轨迹用这条轨迹抽到的方程系数（variants.resolve），倾斜照样随时间变。"""
+    system = systems.get("double_well")
+    v = variants.parse("double_well", "prand=train,tilt_drift=0.2")
+    old = datasets._set_for_tests(datasets.parse("double_well~prand=train,tilt_drift=0.2:2000"))
+    try:
+        got = system.variant_trajectory(7, v, ticks=3)
+        resolved = variants.resolve("double_well", v, 7)
+        assert resolved.prand is None and dict(resolved.params)["tilt_drift"] == .2 and dict(resolved.params)["a1"] != 1.
+        assert np.array_equal(got, system.variant_trajectory(7, resolved, ticks=3))
+        no_drift = variants.replace(resolved, params=tuple((k, 0. if k == "tilt_drift" else x) for k, x in resolved.params))
+        assert not np.array_equal(got, system.variant_trajectory(7, no_drift, ticks=3))
+    finally:
+        datasets._set_for_tests(old)
 
 
 def test_tilt_drift_trajectory_uses_the_stage_times():
@@ -552,8 +569,8 @@ def mixture(monkeypatch):
 
 def test_mixture_config_and_scoped(mixture):
     whole = datasets.load_mixture("classical9")
-    assert whole.tag == "mix-classical9" and len(whole.components) == 27 and whole.components[0].tag == "double_well~gain=4-500of2000"
-    assert len({c.system for c in whole.components}) == 9 and all((c.count, c.id_space) == (500, 2000) for c in whole.components)
+    assert whole.tag == "mix-classical9" and len(whole.components) == 9 and whole.components[0].tag == "double_well~prand=train-2000"
+    assert len({c.system for c in whole.components}) == 9 and all((c.count, c.id_space) == (2000, None) for c in whole.components)
     assert mixture.component("pendulum~tubelet=pair-500") is mixture.components[1]
     with datasets.scoped(mixture.components[1]):
         assert datasets.active() is mixture.components[1]
@@ -570,20 +587,22 @@ def test_mixture_config_and_scoped(mixture):
 
 
 def test_classical9_uses_the_protocol_scene_strings():
-    """排查报告 D1、E8（2026-12-16）：每个场景的基础版就是 protocols 的正式写法（推方块 policy=goal、弹簧链 drive=3），
-    双井是考卷验过的 gain=4；两个变体在基础版上只改物理参数，正式写法的调节项（policy、drive、gain）原样保留。"""
+    """排查报告 D1、D2、D5、E8，Jerry 2026-12-16 02:23 定 9 × 2000 条：每个场景一个数据集，物理参数逐轨迹随机（prand=train），
+    非物理调节项是 protocols 的正式写法（推方块 policy=goal、二阶场景 tubelet=pair），2000 条的测试段 1800–1999。"""
     official = {datasets.parse(s+":500").system: datasets.parse(s+":500").knobs for s in protocols.DEFAULT_SCENES}
-    official["double_well"] = variants.parse("double_well", "gain=4")
     whole = datasets.load_mixture("classical9")
-    for system in {c.system for c in whole.components}:
-        group = [c for c in whole.components if c.system == system]
-        assert len(group) == 3 and group[0].knobs == official[system], system
-        # 执行、策略、编码这些非物理调节项（gain、policy、tubelet……）三个都和正式写法相同
-        assert all(dataclasses.replace(c.knobs, params=()) == dataclasses.replace(official[system], params=()) for c in group), system
-    assert all(dict(c.knobs.params)["drive"] == 3. for c in whole.components if c.system == "spring_chain")
-    scenes = [c.scene for c in whole.components]
-    assert "push~policy=goal" in scenes and "spring_chain~drive=3,tubelet=pair" in scenes and "double_well~gain=4" in scenes
-    assert not {"push", "spring_chain~tubelet=pair", "double_well"} & set(scenes)
+    assert sorted(c.system for c in whole.components) == sorted(variants.PRAND) and len(whole.components) == 9
+    for c in whole.components:
+        assert c.count == 2000 and c.id_space is None and c.knobs.prand == "train" and c.knobs.params == (), c.tag
+        assert dataclasses.replace(c.knobs, prand=None) == dataclasses.replace(official[c.system], params=()), c.tag
+        assert c.split_range("test") == range(1800, 2000) and c.split_range("train") == range(0, 1600)
+    # 双井的 drive 训练区间覆盖考卷验过的 gain=4 跨阱（E8），弹簧链的 drive 覆盖 drive=3（D1）
+    assert variants.PRAND["double_well"]["drive"].hi >= 4. and variants.PRAND["spring_chain"]["drive"].lo <= 3. <= variants.PRAND["spring_chain"]["drive"].hi
+    readout = comparison.FALSE_DAMPING_READOUT
+    low = [t for t in readout["datasets"] if t in {c.tag for c in whole.components}]
+    assert low == ["spring_chain~prand=train,tubelet=pair-2000", "wave~prand=train,tubelet=pair-2000", "pendulum~prand=train,tubelet=pair-2000"]
+    for system in ("spring_chain", "wave", "pendulum"):
+        assert f"{system} {variants.PARAMS[system]['damping'][0]:g}" in readout["selection"]
 
 
 SUBSET = "pendulum~tubelet=pair:500of2000"
@@ -922,7 +941,7 @@ def test_run_py_passes_and_refuses(monkeypatch, tmp_path):
     assert code == 0 and not {"PO_JEPA_SCENE_CONTEXT", "PO_JEPA_TIME_INPUT", "PO_JEPA_MIXTURE"} & set(seen[-1])
     assert seen[-1]["PO_JEPA_DATASET"] == "double_well:2000"
     code, seen = _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--structure", "lf", "--mixture", "classical9",
-                         "--variant", "gain=4", "--trajectories", "500", "--id-space", "2000")     # D5：锚数据集是子集
+                         "--variant", "gain=4", "--trajectories", "500", "--id-space", "2000")     # D5：子集写法
     assert code == 0 and seen[-1]["PO_JEPA_DATASET"] == "double_well~gain=4:500of2000"
     with pytest.raises(SystemExit):
         _run_py(monkeypatch, tmp_path, "calibrate", *MAIN, "--id-space", "2000")                    # 2000 条不能再取子集
@@ -1055,7 +1074,7 @@ def test_budget_rule_over_the_mixture_and_gates(tree, mixture, monkeypatch):
     rule = checks.simulator_expansion_budget()
     assert set(rule["rates"]) == {"double_well", "pendulum~tubelet=pair"} and rule["expansion_budget"] == .77
     datasets._set_mixture_for_tests(datasets.load_mixture("classical9"))
-    assert checks.simulator_expansion_budget()["expansion_budget"] == .78
+    assert checks.simulator_expansion_budget()["expansion_budget"] == .86      # PRAND 后由弹球 0.7119 决定（以前 0.78）
     datasets._set_mixture_for_tests(datasets.Mixture("x", (datasets.parse("double_well:500"), datasets.parse("double_well~tilt=0.3:500"))))
     with pytest.raises(ValueError, match="no simulator divergence rate"):
         checks.simulator_expansion_budget()
