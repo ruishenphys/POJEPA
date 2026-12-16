@@ -907,3 +907,91 @@ def test_unknown_runs_block_sensitivity_and_conditional():
     assert c["observation_reserve"] == dict(runs=2, collapsed=0) and "替补运行：2 条里塌缩 0 条" in jd.markdown(jd.judge(data, draws=100))
     # 只在双井上做的比较不看别的场景的运行（补注二 (5)）：单摆上 A5 没有运行，A3 在单摆的未知也不影响 A1 对 A5
     assert c["a5_gate"]["a5_state"] == "clear" and "A1 − A5" not in c["annotations"]
+
+
+# ---- 训练发散、没有选中检查点的运行（预登记 §7 补注四第 20、21 条，16:31 UTC）：塌缩状态“不适用”，照“未知”办，只是没有可补算的 ----
+
+LOST = dict(status=jd.cs.DIVERGED, r_col=None)
+
+
+def lost_run(data, key, message="updated parameter is nonfinite"):
+    data.cells.pop(key, None)
+    data.failed[key] = dict(error_type="ValueError", message=message)
+    data.collapse[key] = dict(LOST)
+    return data
+
+
+def test_diverged_file_next_to_r_col(tmp_path):
+    import json
+    path = tmp_path/"r_col.json"
+    path.write_text(json.dumps({DW: {"A3": {"1703": .2, "1704": None, "1705": None}}}))
+    (tmp_path/"diverged.json").write_text(json.dumps([["A3", DW, 1704]]))
+    marks = jd.read_r_col(path)
+    assert marks[(DW, "A3", 1704)] == LOST and marks[(DW, "A3", 1705)] == dict(status=jd.cs.UNCHECKED, r_col=None)   # null 且不在表里 = 未知
+    assert marks[(DW, "A3", 1703)]["status"] == jd.cs.OK
+    for bad in ([["A3", DW, 1703]], [["A3", DW, 1707]], [["A3", DW]], {"A3": 1}, ["A3"]):       # 有 r_col 却记发散；不在 r_col.json 里；格式不对
+        (tmp_path/"diverged.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            jd.read_r_col(path)
+    (tmp_path/"diverged.json").write_text("[]")
+    assert jd.read_r_col(path)[(DW, "A3", 1704)]["status"] == jd.cs.UNCHECKED
+
+
+def test_diverged_run_is_settled_but_read_like_unknown():
+    data = lost_run(marked(make_data(), {(DW, "A4", 1703)}, {(DW, "A4", 1706): (.66, OKM), (PEND, "A3", 1706): (.8, OKM)}), (PEND, "A3", 1705))
+    got = jd.judge(data, draws=100)
+    c = got["collapse"]
+    assert c["complete"] and c["usable_for_formal_report"] and c["unjudged"] == []          # 没有可补算的：不算检查不全
+    assert not any("塌缩检查不全" in x for x in got["problems"])
+    assert c["table"][f"A3/{PEND}/seed1705"] == LOST
+    assert "A1 − A3" not in c["annotations"]                                                 # 不适用不算塌缩：不标
+    assert c["both_hold"]["A1 − A3"]["control_state"] == "unknown" and c["both_hold"]["A1 − A3"]["columns"] == dict(direct=None, rollout=None)
+    r = c["sensitivity"]["two_by_two"]["direct"]["contrasts"]["lambda_TF"]                   # A4 − A3：A3 有发散的运行，敏感性表不做
+    assert r["verdict"] == "不出" and "补注四 (20)" in r["reason"]
+    assert c["sensitivity"]["described"]["A1 − A4"]["direct"]["seeds"] == [1704, 1705]      # 不涉及发散运行的比较照做
+    assert got["judged"]["A1 − A3"]["direct"]["verdict"] == "不出" and "训练发散" in got["judged"]["A1 − A3"]["direct"]["reason"]   # v1.0：缺一条不出
+    seeds = c["conditional"]["seeds"]
+    assert seeds[f"A3/{PEND}"]["seeds"] is None and "不出条件版" in seeds[f"A3/{PEND}"]["note"]   # 有替补 1706 也不用：这个对照不出条件版
+    assert seeds[f"A4/{DW}"]["seeds"] == [1704, 1705, 1706]
+    assert c["conditional"]["judged"]["A1 − A3"]["direct"]["verdict"] == "不出"
+    assert "credit" not in got["two_by_two"]["direct"] and "不出功劳归属" in got["two_by_two"]["direct"]["writing"]
+    assert c["observation"]["TF（A3、A4、A5）"]["runs"] == 9+9+3-1                              # 观察句只数判过的
+    text = jd.markdown(got)
+    assert f"发散的运行（训练发散、没有选中的检查点：r_col 记无，塌缩状态不适用；补注四 (20)）：A3/{PEND}/seed1705" in text
+    assert "不能用于正式报告" not in text
+
+
+def test_diverged_and_unchecked_together_is_still_incomplete():
+    data = lost_run(marked(make_data(), unchecked={(DW, "A3", 1703)}), (PEND, "A3", 1705))
+    c = jd.judge(data, draws=50)["collapse"]
+    assert not c["complete"] and c["unjudged"] == [f"A3/{DW}/seed1703"]
+
+
+def test_a5_gate_and_credit_wording_with_a_diverged_run():
+    def gate(data):
+        return jd.judge(data, draws=300)["collapse"]["a5_gate"]
+    g = gate(lost_run(marked(make_data()), (DW, "A5", 1705)))                                # A5 缺一条：A1 对 A5 照 v1.0 不出，肯定句写不了
+    assert g["a5_state"] == "unknown" and "写不了" in g["conclusion"] and "训练发散" in g["conclusion"] and g["a1_a5_rollout"] == "不出"
+    data = marked(make_data())                                                              # 标记说发散、可分数还在（不该出现）：也不写肯定句
+    data.collapse[(DW, "A5", 1705)] = dict(LOST)
+    assert gate(data)["conclusion"] == "没能排除（A5 有训练发散的运行，塌缩状态不适用）"
+    data.collapse[(DW, "A5", 1704)] = dict(status=jd.cs.UNCHECKED, r_col=None)              # 还有没判的：是检查不全
+    assert gate(data)["conclusion"] == "没能排除（A5 的塌缩检查不全）"
+    data = marked(make_data())
+    data.collapse[(PEND, "A4", 1703)] = dict(LOST)
+    pre = jd.judge(data, draws=300)["two_by_two"]["direct"]["credit"]["precondition_8_2_3"]
+    assert pre["sentence_allowed"] is False and pre["why"] == "A3、A4 有训练发散的运行，塌缩状态不适用"
+
+
+def test_a4_marked_diverged_counts_even_when_the_message_is_not_recognised():
+    """补注四 (21)：任一条 A4 运行训练发散都按 §4.3 办；塌缩表记了“训练发散”的 A4 运行也算（和考卷判分读同一份 diverged.json）。"""
+    data = lost_run(marked(make_data()), (PEND, "A4", 1704), message="training stopped")
+    got = jd.judge(data, draws=100)["two_by_two"]
+    assert all(got[c]["a4_dragged"] and f"{PEND}/seed1704" in got[c]["a4_dragged_reason"] for c in ("direct", "rollout"))
+    data = marked(make_data())                                                              # 没有这个标记、失败原因也认不出：不算
+    del data.cells[(PEND, "A4", 1704)]
+    data.failed[(PEND, "A4", 1704)] = dict(error_type="ValueError", message="training stopped")
+    assert not jd.judge(data, draws=100)["two_by_two"]["direct"]["a4_dragged"]
+    data = lost_run(marked(make_data()), (PEND, "A4", 1704), message="training stopped")     # 场景键是基本名也认
+    data.collapse = {(jd._base(s), a, sd): v for (s, a, sd), v in data.collapse.items()}
+    assert jd.judge(data, draws=100)["two_by_two"]["direct"]["a4_dragged"]

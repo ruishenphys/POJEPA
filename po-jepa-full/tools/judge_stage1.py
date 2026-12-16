@@ -160,7 +160,9 @@ class Data:
 
 def read_r_col(path) -> dict:
     """collapse_stage1.py 写的 r_col.json → {(场景键, 臂, 种子): dict(status, r_col)}。场景键是场景目录名或基本名（两种都认）。
-    r_col 是有限非负数：小于阈值记塌缩，否则未塌缩；null、缺失、不是有限数：未知（记“未检查”）。"""
+    r_col 是有限非负数：小于阈值记塌缩，否则未塌缩；null、缺失、不是有限数：未知（记“未检查”）。
+    同一目录里的 diverged.json（[[臂, 场景, 种子], …]，预登记 §7 补注四第 20 条）：r_col 是 null 且列在里面 = 训练发散、
+    塌缩状态不适用；列在里面却有 r_col，或者不在 r_col.json 里，报错。"""
     table = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(table, dict) or not all(isinstance(v, dict) and all(isinstance(x, dict) for x in v.values()) for v in table.values()):
         raise ValueError(f"{path} 不是 {{场景: {{臂: {{种子: r_col}}}}}}")
@@ -173,6 +175,18 @@ def read_r_col(path) -> dict:
                 fine = type(r) in (int, float) and math.isfinite(r) and r >= 0
                 marks[(scene, arm, int(seed))] = dict(status=(cs.COLLAPSED if r < cs.THRESHOLD else cs.OK) if fine else cs.UNCHECKED,
                                                       r_col=float(r) if fine else None)
+    lost = Path(path).with_name("diverged.json")
+    if lost.exists():
+        entries = json.loads(lost.read_text(encoding="utf-8"))
+        if not isinstance(entries, list) or not all(isinstance(x, list) and len(x) == 3 for x in entries):
+            raise ValueError(f"{lost} 不是 [[臂, 场景, 种子], …]")
+        for arm, scene, seed in entries:
+            key = (scene, arm, int(seed))
+            if key not in marks:
+                raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 不在 {path} 里")
+            if marks[key]["r_col"] is not None:
+                raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 记了训练发散，可是 {path} 里有它的 r_col")
+            marks[key] = dict(status=cs.DIVERGED, r_col=None)
     return marks
 
 
@@ -412,7 +426,7 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
         if drop is not None:
             dropped = drop(group or (a, b), shared)
             if dropped is None:
-                return None, "这项比较里有运行的 r_col 未知：敏感性表不做，先补算（预登记 v1.1 补注二 (6)）"
+                return None, "这项比较里有运行的 r_col 未知：敏感性表不做，先补算（预登记 v1.1 补注二 (6)）；训练发散、不适用的运行同样处理，只是没有可补算的（补注四 (20)）"
             seeds = [sd for sd in seeds if sd not in dropped]
             if not seeds and dropped:
                 return None, "去掉塌缩运行所在的种子位后一个不剩：未塌缩的种子位不足两个，不判"
@@ -526,8 +540,11 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
     # §4：2×2。四个对比各按 2.3 单独判（族 = 两列）；A4 对 A3 的落后检验就是 §4.3“A4 被拖垮”的预定义
     contrasts = {name: verdicts(x, y, FAMILY) for name, (x, y) in CONTRASTS.items()}
     a4_failed = {k: v for k, v in data.failed.items() if k[1] == "A4"}
-    a4_diverged = sorted(f"{s}/seed{sd}" for (s, _, sd), v in a4_failed.items()
-                         if diverged(v.get("message")) or diverged(v.get("error_type")))
+    a4_diverged = sorted({f"{s}/seed{sd}" for (s, _, sd), v in a4_failed.items()
+                          if diverged(v.get("message")) or diverged(v.get("error_type"))}
+                         # 补注四 (21)：任一条 A4 运行发散都算。塌缩表记了“训练发散”的 A4 运行也算（和考卷判分读同一份 diverged.json）
+                         | {f"{s}/seed{sd}" for (s, x, sd) in a4_failed
+                            if ((data.collapse or {}).get((s, x, sd)) or (data.collapse or {}).get((_base(s), x, sd)) or {}).get("status") == cs.DIVERGED})
     two = {}
     for column in FAMILY:
         why = []
@@ -625,7 +642,7 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
         return dict(status=status(scene, arm, sd), r_col=mark(scene, arm, sd).get("r_col"))
     used = sorted(set(base.cells) | set(base.failed), key=lambda k: (k[1], k[0], k[2]))
     table = {f"{arm}/{scene}/seed{sd}": row(scene, arm, sd) for scene, arm, sd in used}
-    unjudged = [k for k, v in table.items() if v["status"] not in (OK, BAD)]
+    unjudged = [k for k, v in table.items() if v["status"] not in cs.SETTLED]      # 训练发散（不适用）没有可补算的，不算没判
     with_reserve = restrict(data, version, reserve=True)
     reserve_table = {f"{arm}/{scene}/seed{sd}": row(scene, arm, sd)
                      for scene, arm, sd in sorted(set(with_reserve.cells) | set(with_reserve.failed), key=lambda k: (k[1], k[0], k[2]))
@@ -645,9 +662,15 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
 
     def state(arm, scenes):       # 这条臂在这些场景的原始运行：clear（全部未塌缩）/ collapsed（有塌缩）/ unknown（没判全）
         st = [status(s, arm, sd) for s in scenes for sd in original(s, arm)]      # 有训练记录的原始运行；一条都没有算没判全
-        if not st or any(v not in (OK, BAD) for v in st):
+        if not st or any(v not in (OK, BAD) for v in st):       # 训练发散（不适用）照“未知”办（补注四第 20 条）
             return "unknown"
         return "collapsed" if BAD in st else "clear"
+
+    def unknown_why(arms, scenes):       # “未知”的原因：有没判的就是检查不全；只剩训练发散的话没有可补算的
+        st = [status(s, x, sd) for x in arms for s in scenes for sd in original(s, x)]
+        name = "、".join(arms)
+        return (f"{name} 有训练发散的运行，塌缩状态不适用" if st and cs.DIVERGED in st and all(v in cs.SETTLED for v in st)
+                else f"{name} 的塌缩检查不全")
 
     pairs = ([(f"{a} − {b}", a, b, DW if b == "A5" else None) for a, b, _ in JUDGED] + [(f"{a} − {b}", a, b, None) for a, b in DESCRIBED]
              + [(name, a, b, None) for name, (a, b) in CONTRASTS.items()])
@@ -732,7 +755,7 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
     elif gate["a5_state"] == "clear":
         gate["conclusion"] = "这个优势不是见过 8×8 带来的"
     elif gate["a5_state"] == "unknown":
-        gate["conclusion"] = "没能排除（A5 的塌缩检查不全）"
+        gate["conclusion"] = f"没能排除（{unknown_why(('A5',), shared('A1', 'A5', DW))}）"
     else:
         gate.update(conditional_a1_a3=cond_verdict("A1 − A3", "rollout"), conditional_a1_a5=cond_verdict("A1 − A5", "rollout"))
         if gate["conditional_a1_a3"] == "胜出" and gate["conditional_a1_a5"] == "胜出":
@@ -752,7 +775,7 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
         if all(v == "clear" for v in states.values()):
             pre = dict(states=states, sentence_allowed=bool(c["structure_credited"]))
         elif "unknown" in states.values():
-            pre = dict(states=states, sentence_allowed=False, why="A3、A4 的塌缩检查不全")
+            pre = dict(states=states, sentence_allowed=False, why=unknown_why(("A3", "A4"), scenes4))
         else:
             ok = bool(c["structure_credited"] and cc and cc["structure_credited"])
             pre = dict(states=states, conditional_structure_credited=None if cc is None else bool(cc["structure_credited"]),
@@ -817,6 +840,9 @@ def _collapse_markdown(out) -> list:
         lines += [f"**塌缩检查不全，这份判定不能用于正式报告**：{'、'.join(c['unjudged']) or '一条运行都没有'}", ""]
     bad = [f"{k}（r_col {v['r_col']:.3g}）" for k, v in c["table"].items() if v["status"] == cs.COLLAPSED]
     lines += [f"- 塌缩的运行：{'、'.join(bad) if bad else '无'}"]
+    lost = [k for k, v in {**c["table"], **c["reserve_table"]}.items() if v["status"] == cs.DIVERGED]
+    if lost:
+        lines += [f"- 发散的运行（训练发散、没有选中的检查点：r_col 记无，塌缩状态不适用；补注四 (20)）：{'、'.join(lost)}"]
     lines += ["- 观察句（描述，不检验；只数原始三个种子位）：" + "；".join(f"{k} {v['runs']} 条运行里塌缩 {v['collapsed']} 条"
                                                                 for k, v in c["observation"].items() if v["runs"])]
     if c["observation_reserve"]["runs"]:

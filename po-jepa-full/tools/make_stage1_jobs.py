@@ -123,7 +123,7 @@ def arm_scenes_in(version, name):
 CONTROL_ARMS = ("A3", "A4", "A5", "A6")     # 对照臂；我方臂 A1、A2（和消融 A7）不替补
 RESERVE_SEEDS = (1706, 1707)                # 固定顺序；每个（臂，场景）最多 2 条
 COLLAPSE_THRESHOLD = 0.01                   # r_col = 验证段总体 relative_shift:swap；小于它记“动作通路塌缩”
-ROOT_PENDING = dict(method=(), dg=(), mr1=())      # P4/P6（TIERB，PR #84，full-model 8f5004d）合入后各根的 identity 都已放行
+ROOT_PENDING = dict(method=(), dg=(), mr1=())      # P4/P6（TIERB，PR #84；A4 标定的修复 PR #87，full-model 8289121）合入后各根的 identity 都已放行
 CALIBRATED_ROOTS = ("method", "dg")         # 自己重新标定（改前向和目标式）；mr1 读现结构的标定（另排一行现结构标定）
 
 
@@ -442,7 +442,10 @@ def main(argv=None):
                   f"{REFERENCE_FLOOR:g} at both ranks, action-blind references 0). Exit code 1 = STOP: run nothing below and look "
                   "at no run's r_col; hand the reference table to the prereg thread (prereg section 7, notes of 15:35 and 16:03 UTC)")
         t.add(f"python tools/collapse_stage1.py --references {refs} --require-clear " + " ".join(f"--scene {x}" for x in scenes), needs)
-        t.segment(f"S1-{a.scale}-AC", f"action check of every run (GPU, {len(jobs)} independent; refuses to overwrite)")
+        t.segment(f"S1-{a.scale}-AC", f"action check of every run (GPU, {len(jobs)} independent; refuses to overwrite). Run "
+                  "the line of a run whose training diverged too: the tool then writes a status file (no selected checkpoint: r_col "
+                  "'none', collapse status 'not applicable', prereg section 7 note of 16:31 UTC item 20) which the table below "
+                  "counts as settled; a run that merely did not finish is resumed first")
         for arm, s, seed in jobs:
             name = scene_name(s)
             t.add(f"python tools/action_check.py run --job {job(arm, s, seed)} --features {feats(name)} --split validation "
@@ -450,7 +453,8 @@ def main(argv=None):
                   f"seed{seed}/{arm.condition}.json --device cuda:0", (*needs, *arm.pending, "ACTRUN"))
         t.segment(f"S1-{a.scale}-AS", "collapse table and the reserve seeds it calls for (CPU): the '--reserve' list printed "
                   "here (the one of this table's own version) goes back into this generator (stages train, collapse, heldout, "
-                  "space, exam), then this segment again")
+                  "space, exam), then this segment again. Writes r_col.json and diverged.json (runs whose training diverged: null "
+                  "in r_col.json and listed here; they call for no reserve seed) for both judgement tools")
         roots = [root_dir(a.results, a.scale, r) for r in used_roots]
         for version in (("min", "full") if a.version == "full" else ("min",)):
             t.add("python tools/collapse_stage1.py " + " ".join(f"--results {root}" for root in roots)

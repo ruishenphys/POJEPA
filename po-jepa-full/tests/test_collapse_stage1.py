@@ -414,7 +414,124 @@ def test_cli_and_markdown(tmp_path, capsys):
     ({1703: cs.COLLAPSED, 1704: cs.OK, 1705: cs.OK, 1706: cs.OK, 1707: cs.OK}, True, (None, [1704, 1705, 1706])),   # 最先的三条
     ({1703: cs.COLLAPSED, 1704: cs.OK, 1705: cs.OK}, False, (None, None)),
     ({1703: cs.OK, 1704: cs.OK}, True, (None, None)),
+    # 补注四第 20 条：训练发散（不适用）不触发替补；原始运行里有发散的不补、不出条件版；替补自己发散也停
+    ({1703: cs.DIVERGED, 1704: cs.OK, 1705: cs.OK}, True, (None, None)),
+    ({1703: cs.DIVERGED, 1704: cs.COLLAPSED, 1705: cs.OK}, True, (None, None)),
+    ({1703: cs.DIVERGED, 1704: cs.COLLAPSED, 1705: cs.OK, 1706: cs.OK, 1707: cs.OK}, True, (None, None)),
+    ({1703: cs.DIVERGED, 1704: cs.OK, 1705: cs.OK}, False, (None, None)),
+    ({1703: cs.COLLAPSED, 1704: cs.OK, 1705: cs.OK, 1706: cs.DIVERGED}, True, (None, None)),
+    ({1703: cs.COLLAPSED, 1704: cs.OK, 1705: cs.OK, 1706: cs.DIVERGED, 1707: cs.OK}, True, (None, None)),
+    ({1703: cs.COLLAPSED, 1704: cs.COLLAPSED, 1705: cs.OK, 1706: cs.OK, 1707: cs.DIVERGED}, True, (None, None)),
+    ({1703: cs.COLLAPSED, 1704: cs.OK, 1705: cs.OK, 1706: cs.OK, 1707: cs.DIVERGED}, True, (None, [1704, 1705, 1706])),   # 已经凑满，没用到的那条不管
 ])
 def test_plan_table(statuses, control, want):
     got = cs.plan(statuses, control)
     assert (got["next_reserve"], got["conditional_seeds"]) == want
+
+
+# ---- 训练发散、没有选中检查点的运行（预登记 §7 补注四第 20 条，16:31 UTC） ----
+
+def diverge(tmp, arm, scene, seed, failed=True, over=None):
+    """一条训练发散的运行：训练目录里的 FAILED.json（failed）和动作检查工具写的状态文件。"""
+    a = jobs.ARMS[arm]
+    base = root(tmp, a.root)
+    run = base/scene/f"seed{seed}"/a.condition
+    (run/"job"/"training").mkdir(parents=True, exist_ok=True)
+    if failed:
+        (run/"job"/"training"/"FAILED.json").write_text(json.dumps(dict(condition=a.condition, completed_updates=4200, best=None,
+                                                                        error_type="ValueError", error="updated parameter is nonfinite")), encoding="utf-8")
+    report = dict(kind="action_check", status=cs.DIVERGED_STATUS, dataset=f"{scene}-2000", split="validation", limit=None,
+                  condition=a.condition, seed=seed, job_dir=str(run), overall=None,
+                  failure=dict(error_type="ValueError", error="updated parameter is nonfinite", completed_updates=4200))
+    report.update(over or {})
+    path = base/"action-check"/scene/f"seed{seed}"/f"{a.condition}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def test_diverged_run_is_settled_not_applicable(tmp_path, capsys):
+    """(a) 算已判，闸门不因它退出；(b) r_col.json 写 null 并进 diverged.json；(c) 不触发替补，这个对照不出条件版。"""
+    roots = full_min(tmp_path, {("A3", DW, 1704)})
+    diverge(tmp_path, "A3", DW, 1705)
+    diverge(tmp_path, "A1", PEND, 1703)
+    out = cs.summarize(roots, "min")
+    run = next(r for r in out["runs"] if (r["arm"], r["scene"], r["seed"]) == ("A3", DW, 1705))
+    assert run["status"] == cs.DIVERGED and run["r_col"] is None and run["failure"]["completed_updates"] == 4200
+    assert out["complete"] is True and out["unjudged"] == [] and not out["problems"]
+    assert out["diverged"] == [["A1", PEND, 1703], ["A3", DW, 1705]]
+    c = cell(out, "A3", DW)                                  # 一条塌缩、一条发散：不补替补，不出条件版；标注只数判过的
+    assert c["next_reserve"] is None and c["conditional_seeds"] is None and "不补替补" in c["why"] and "补注四" in c["why"]
+    assert c["annotation"] == f"A3 在 {DW} 的 1 / 2 条运行动作通路塌缩" and out["reserve_argument"] is None
+    assert cell(out, "A1", PEND)["annotation"] is None and "不替补" in cell(out, "A1", PEND)["why"]
+    assert out["observation"]["TF（A3、A4、A5）"] == dict(runs=14, collapsed=1) and out["observation"]["LF（A1、A2）"] == dict(runs=11, collapsed=0)
+    assert cs.r_col_file(out)[DW]["A3"] == {"1703": OK, "1704": BAD, "1705": None}
+    assert cs.diverged_file(out) == [["A1", PEND, 1703], ["A3", DW, 1705]]
+    text = cs.markdown(out)
+    assert "训练发散、没有选中检查点的运行" in text and "updated parameter is nonfinite" in text and "不许出考卷答卷" not in text
+    args = [x for r in roots for x in ("--results", str(r))]
+    assert cs.main([*args, "--version", "min", "--require-complete"]) == 0
+    assert "2 of them diverged" in capsys.readouterr().out
+    refs = str(references(tmp_path, {DW: (.3, .3), PEND: (.2, .2)}))
+    assert cs.main([*args, "--version", "min", "--references", refs, "--output", str(tmp_path/"out")]) == 0
+    assert json.loads((tmp_path/"out"/"diverged.json").read_text(encoding="utf-8")) == [["A1", PEND, 1703], ["A3", DW, 1705]]
+    assert json.loads((tmp_path/"out"/"r_col.json").read_text(encoding="utf-8"))[PEND]["A1"]["1703"] is None
+
+
+def test_no_diverged_run_writes_an_empty_list(tmp_path):
+    roots = full_min(tmp_path)
+    args = [x for r in roots for x in ("--results", str(r))]
+    refs = str(references(tmp_path, {DW: (.3, .3), PEND: (.2, .2)}))
+    assert cs.main([*args, "--version", "min", "--references", refs, "--output", str(tmp_path/"out")]) == 0
+    assert json.loads((tmp_path/"out"/"diverged.json").read_text(encoding="utf-8")) == []      # null 且不在这张表里 = 未知，要补算
+
+
+@pytest.mark.parametrize("failed, over, words", [
+    (False, {}, "没有 FAILED.json"),                                         # 发散只认训练留下的失败记录
+    (True, dict(overall={cs.KEY: .3}), "却带了 overall"),
+    (True, dict(failure=None), "没有失败记录的摘要"),
+    (True, dict(failure=dict(error="x")), "没有失败记录的摘要"),
+    (True, dict(split="test"), "塌缩只用验证段判"),
+    (True, dict(seed=1704), "种子 1704 不是 1705"),
+    (True, dict(status="training_incomplete"), "只认没有 status"),            # 别的状态不认：不当成发散，也不当成未塌缩
+])
+def test_wrong_diverged_files_are_undefined_and_block_the_gate(tmp_path, capsys, failed, over, words):
+    roots = full_min(tmp_path)
+    diverge(tmp_path, "A3", DW, 1705, failed=failed, over=over)
+    out = cs.summarize(roots, "min")
+    run = next(r for r in out["runs"] if (r["arm"], r["scene"], r["seed"]) == ("A3", DW, 1705))
+    assert run["status"] == cs.UNDEFINED and run["r_col"] is None and any(words in p for p in out["problems"]), out["problems"]
+    assert out["diverged"] == [] and out["complete"] is False
+    assert cs.main([*[x for r in roots for x in ("--results", str(r))], "--version", "min", "--require-complete"]) == 1
+    capsys.readouterr()
+
+
+def test_failure_record_without_the_status_file_is_still_unchecked(tmp_path):
+    """(d) 没跑完、或有失败记录但动作检查那一行还没跑：照旧“未检查”，不自己认成发散。"""
+    roots = full_min(tmp_path)
+    path = diverge(tmp_path, "A4", PEND, 1704)
+    path.unlink()
+    out = cs.summarize(roots, "min")
+    assert out["unjudged"] == [f"A4/{PEND}/seed1704（{cs.UNCHECKED}）"] and out["diverged"] == [] and out["complete"] is False
+    assert "先补齐" in cell(out, "A4", PEND)["why"]
+
+
+def test_status_ok_is_read_like_a_plain_report(tmp_path):
+    roots = full_min(tmp_path)
+    put(tmp_path, "A3", DW, 1703, BAD, status="ok")
+    out = cs.summarize(roots, "min")
+    assert next(r for r in out["runs"] if (r["arm"], r["scene"], r["seed"]) == ("A3", DW, 1703))["status"] == cs.COLLAPSED
+
+
+def test_diverged_original_with_unjudged_others_and_diverged_reserve(tmp_path):
+    roots = full_min(tmp_path, {("A3", DW, 1703), ("A6", DW, 1703)})
+    diverge(tmp_path, "A3", DW, 1704)
+    (root(tmp_path, "method")/"action-check"/DW/"seed1705"/"matched_transformer.json").unlink()
+    diverge(tmp_path, "A6", DW, 1706)                        # 替补自己发散：停，不再补 1707
+    out = cs.summarize(roots, "min")
+    c = cell(out, "A3", DW)
+    assert c["next_reserve"] is None and "[1705] 还没有塌缩判定" in c["why"] and out["complete"] is False
+    c = cell(out, "A6", DW)
+    assert c["next_reserve"] is None and c["conditional_seeds"] is None and "替补 1706 训练发散" in c["why"]
+    assert out["reserve_argument"] is None and ["A6", DW, 1706] in out["diverged"]
+    assert out["observation_reserve"] == dict(runs=0, collapsed=0)

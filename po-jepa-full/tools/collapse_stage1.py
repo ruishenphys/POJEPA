@@ -35,6 +35,11 @@
   参照是 0、参照表本身没有问题，有一项不满足就退出码 1，不写任何文件，也不打印任何 r_col。更正走完之后才可以改用
   --reference-correction-done "<更正写在预登记哪一节>"（显式开关，原话记进输出）。--require-clear 是同一个检查，单独一行，
   排在 collapse 阶段的开头。
+- 训练发散、没有选中检查点的运行（预登记 §7 补注四第 20 条，16:31 UTC）：r_col 没有所指，记“无”，塌缩状态“不适用”，不另选
+  检查点来算。认的是动作检查工具在同一个输出路径写的状态文件（status = "training_diverged"，附失败记录摘要），并且训练目录里
+  确实有 FAILED.json；只是没跑完的（没有状态文件）照旧是“未检查”，要续跑。“不适用”算已判：--require-complete 不因它退出；
+  r_col.json 里写 null，另写 diverged.json（[[臂, 场景目录名, 种子], …]；null 且在 diverged.json 里 = 发散，null 且不在 = 未知、
+  要补算）。它不触发替补；原始运行里有发散的（对照臂，场景）不补替补、不出条件版；替补运行自己发散时也停（发散不是再补的理由）。
 原始三个种子始终是主分析；替补不顶替。
 """
 import argparse
@@ -55,6 +60,10 @@ RESERVE = tuple(jobs.RESERVE_SEEDS)
 ORDER = (*ORIGINAL, *RESERVE)
 KEY = "relative_shift:swap"
 OK, COLLAPSED, UNCHECKED, UNDEFINED = "未塌缩", "塌缩", "未检查", "r_col 没有定义"
+DIVERGED = "发散（塌缩状态不适用）"       # 预登记 §7 补注四第 20 条：训练发散、没有选中的检查点；r_col 记无，不另选检查点
+DIVERGED_STATUS = "training_diverged"    # 动作检查工具对这种运行写的状态文件里的 status（和线程“适配 Stage 1 动作检查工具”约定）
+JUDGED = (OK, COLLAPSED)                 # 有 r_col 的
+SETTLED = (*JUDGED, DIVERGED)            # 不用再补算的（考卷前的闸门放行）
 RESUME = re.compile(r"-resume\d+$")
 SEED_DIR = re.compile(r"seed(\d+)")
 # 替补额度（§8.2.4）：最小版 Jerry 卡上批的是最多 10 条；完整版随完整版的算力申请另定（None = 本工具不封顶）
@@ -68,7 +77,8 @@ def _base(scene):
 
 
 def read_report(path, arm, scene, seed):
-    """一份动作检查报告 → (r_col 或 None, 描述量, 问题)。问题非空时这条运行记“没有定义”，不当成未塌缩。"""
+    """一份动作检查报告 → (r_col 或 None, 描述量, 问题)。问题非空时这条运行记“没有定义”，不当成未塌缩。
+    训练发散的状态文件：r_col 是 None，描述量里 diverged=True 和失败记录摘要。"""
     try:
         report = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -91,6 +101,17 @@ def read_report(path, arm, scene, seed):
     if not any(parts[i:i+3] == want for i in range(max(len(parts)-5, 0), len(parts))):      # 末尾最多多出 run/job 两层
         bad.append(f"job_dir {report.get('job_dir')} 不是 {'/'.join(want)}")
     overall = report.get("overall") or {}
+    status = report.get("status")
+    if status == DIVERGED_STATUS:          # 训练发散、没有选中的检查点：没有 r_col，只有失败记录的摘要
+        failure = report.get("failure")
+        if overall.get(KEY) is not None:
+            bad.append(f"status 是 {DIVERGED_STATUS} 却带了 overall[{KEY!r}]")
+        if not isinstance(failure, dict) or not failure.get("error_type"):
+            bad.append(f"status 是 {DIVERGED_STATUS} 但没有失败记录的摘要（failure.error_type）")
+            failure = None
+        return None, dict(diverged=True, failure=failure), bad
+    if status not in (None, "ok"):
+        bad.append(f"status 是 {status!r}：只认没有 status、\"ok\" 或 {DIVERGED_STATUS!r}")
     r = overall.get(KEY)
     if type(r) not in (int, float) or not math.isfinite(r) or r < 0:
         bad.append(f"overall[{KEY!r}] = {r!r} 不是有限非负数")
@@ -204,6 +225,14 @@ def plan(statuses, control):
     c = sum(x == COLLAPSED for x in original)
     kept = lambda: [s for s in ORDER if statuses.get(s) == OK][:3]     # noqa: E731
     out = dict(collapsed_original=c, next_reserve=None, conditional_seeds=None)
+    if DIVERGED in original:        # 补注四第 20 条：不适用不触发替补；原始运行里有发散的（对照臂，场景）不补替补、不出条件版
+        lost = [s for s, x in zip(ORIGINAL, original) if x == DIVERGED]
+        gone = [s for s, x in zip(ORIGINAL, original) if x not in SETTLED]
+        out.update(why=f"原始种子 {lost} 训练发散、没有选中的检查点（塌缩状态不适用）："
+                   + ("不补替补，这个对照不出条件版" if control else "我方臂（或消融臂）不替补，照标") + "（预登记 §7 补注四第 20 条）"
+                   + (f"；原始种子 {gone} 还没有塌缩判定：先补齐" if gone else ""),
+                   conditional_note="原始运行有训练发散的：不出条件版，涉及这个对照的 8.2.3 句子不写")
+        return out
     if any(x not in (OK, COLLAPSED) for x in original):
         gone = [s for s, x in zip(ORIGINAL, original) if x not in (OK, COLLAPSED)]
         out.update(why=f"原始种子 {gone} 还没有塌缩判定（没跑完、没检查或 r_col 没有定义）：先补齐，现在不定替补",
@@ -224,6 +253,10 @@ def plan(statuses, control):
         if n >= 3 or n+remaining < 3:
             break
         status = statuses.get(seed)
+        if status == DIVERGED:      # 替补自己发散：不算未塌缩，也不是再补下一条的理由（替补只由塌缩触发）；照“未知”办但没有可补算的
+            out.update(why=f"原始 {c} 条塌缩，替补 {seed} 训练发散（塌缩状态不适用）：停，凑不满三条未塌缩的",
+                       conditional_note="替补运行训练发散：不出条件版，8.2.3 的句子不写，观察句照写")
+            return out
         if status not in (OK, COLLAPSED):
             out.update(next_reserve=seed, why=f"原始 {c} 条塌缩，未塌缩的现有 {n} 条：补 {seed}"
                        + ("（已有运行但还没有塌缩判定：先跑它的动作检查）" if status in (UNCHECKED, UNDEFINED) else ""),
@@ -278,9 +311,14 @@ def collect(roots, version):
                         run.update(r_col=None, status=UNCHECKED)
                     else:
                         r, extra, bad = read_report(path, arm, scene, seed)
+                        if extra.get("diverged") and not bad and not any(
+                                q.is_file() for d in seed_dir.iterdir() if d.is_dir() and RESUME.sub("", d.name) == arm.condition
+                                for q in d.rglob("FAILED.json")):
+                            bad.append(f"状态文件写的是训练发散，但 {seed_dir}/{arm.condition}* 下面没有 FAILED.json（发散只认训练留下的失败记录）")
                         if bad:
                             problems.append(f"{path}：{'；'.join(bad)}")
-                        run.update(extra, r_col=r, status=UNDEFINED if r is None else COLLAPSED if r < THRESHOLD else OK)
+                        run.update(extra, r_col=r, status=(UNDEFINED if bad else DIVERGED) if extra.get("diverged")
+                                   else UNDEFINED if r is None else COLLAPSED if r < THRESHOLD else OK)
                     runs.append(run)
     return runs, problems
 
@@ -319,7 +357,8 @@ def summarize(roots, version):
     budget = dict(limit=limit, already_run=len(exists), granted_now=used-len(exists), over_budget=over,
                   note=("最小版最多 10 条（Jerry 12-16 15:13 UTC 的卡；那个数没算 A6）；超出要另批，先保 A3、A4，再 A5，最后 A6"
                         if limit is not None else "完整版的替补额度随完整版的算力申请另定：补跑之前先确认额度"))
-    unjudged = [f"{r['arm']}/{r['scene']}/seed{r['seed']}（{r['status']}）" for r in runs if r["status"] not in (OK, COLLAPSED)]
+    unjudged = [f"{r['arm']}/{r['scene']}/seed{r['seed']}（{r['status']}）" for r in runs if r["status"] not in SETTLED]
+    lost = sorted([r["arm"], r["scene"], r["seed"]] for r in runs if r["status"] == DIVERGED)
 
     def count(names):
         mine = [r for r in runs if r["arm"] in names and not r["reserve"] and r["status"] in (OK, COLLAPSED)]
@@ -329,7 +368,7 @@ def summarize(roots, version):
     return dict(stage="stage1-collapse", prereg="unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md §8.2（v1.1）",
                 version=version, threshold=THRESHOLD, quantity=f"validation overall {KEY}", original_seeds=list(ORIGINAL),
                 reserve_seeds=list(RESERVE), runs=runs, cells=cells, reserve_argument=",".join(reserve) or None,
-                reserve_budget=budget, complete=bool(runs) and not unjudged, unjudged=unjudged,
+                reserve_budget=budget, complete=bool(runs) and not unjudged, unjudged=unjudged, diverged=lost,
                 observation=groups, observation_reserve=dict(runs=sum(r["reserve"] and r["status"] in (OK, COLLAPSED) for r in runs),
                                                              collapsed=sum(r["reserve"] and r["status"] == COLLAPSED for r in runs)),
                 problems=problems)
@@ -344,12 +383,18 @@ def r_col_file(out) -> dict:
     return table
 
 
+def diverged_file(out) -> list:
+    """训练发散、塌缩状态不适用的运行：[[臂, 场景目录名, 种子], …]（考卷判分 PEXAM6 的 diverged.json 认这种写法；
+    整帧判分读 r_col.json 旁边的这一份）。r_col.json 里是 null 而又不在这张表里的运行 = 未知，要补算。"""
+    return [list(x) for x in out["diverged"]]
+
+
 def markdown(out) -> str:
     f = lambda x: "" if x is None else f"{x:.3g}"     # noqa: E731
     lines = ["# Stage 1 动作通路塌缩表", "", f"预登记 `{out['prereg']}`；版本 {out['version']}；判定量：验证段总体 `{KEY}`，小于 {out['threshold']:g} 记塌缩。"
              "只用验证段；每条运行在出任何考卷答卷之前判完。原始三个种子始终是主分析，替补不顶替。"
              "未塌缩不等于用对了动作：r_col 只排除“几乎零响应”。", "",
-             ("每条有训练目录的运行都有塌缩判定。" if out["complete"] else
+             ("每条有训练目录的运行都有塌缩判定" + ("，或者训练发散、记为不适用。" if out["diverged"] else "。") if out["complete"] else
               "**塌缩检查不全，不许出考卷答卷**：" + ("、".join(out["unjudged"]) or "一条运行都没有")), "",
              "| 臂 | 场景 | 种子 | r_col | 判定 | 逐时长（1/2/4/8） | 筛子 | 置零 | 取反 | 幅度比（探针） | 解释比（探针） |",
              "|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -362,6 +407,14 @@ def markdown(out) -> str:
     for c in out["cells"]:
         lines.append(f"- {c['arm']} / {c['scene']}：{c['why']}。条件版种子：{c['conditional_seeds'] or '无'}（{c['conditional_note']}）")
     notes = [c["annotation"] for c in out["cells"] if c["annotation"]]
+    if out["diverged"]:
+        lines += ["", "## 训练发散、没有选中检查点的运行（r_col 记无，塌缩状态不适用；不另选检查点，不触发替补）", ""]
+        for r in out["runs"]:
+            if r["status"] == DIVERGED:
+                f_ = r.get("failure") or {}
+                lines.append(f"- {r['arm']} / {r['scene']} / seed{r['seed']}：{f_.get('error_type')}"
+                             + (f"，{str(f_.get('error'))[:200]}" if f_.get("error") else "")
+                             + (f"（完成 {f_.get('completed_updates')} 步）" if f_.get("completed_updates") is not None else ""))
     lines += ["", "## 标注（和这些臂做的比较都要带上）", ""] + ([f"- {x}" for x in notes] or ["- 没有塌缩运行"])
     lines += ["", "## 观察句（描述，不检验；只数原始种子）", ""] + [f"- {k}：{v['runs']} 条运行里塌缩 {v['collapsed']} 条" for k, v in out["observation"].items() if v["runs"]]
     if out["observation_reserve"]["runs"]:
@@ -446,7 +499,8 @@ def main(argv=None):
     out["reference_gate"] = gate
     if a.require_complete:
         if out["complete"] and not out["problems"]:
-            print(f"stage 1 collapse gate: all {len(out['runs'])} trained runs have a collapse mark")
+            print(f"stage 1 collapse gate: all {len(out['runs'])} trained runs have a collapse mark"
+                  + (f" ({len(out['diverged'])} of them diverged in training: not applicable)" if out["diverged"] else ""))
             return 0
         print("stage 1 collapse gate FAILED: no exam answer sheet before every run has its collapse mark (prereg 8.2.1): "
               + ("; ".join([*out["unjudged"], *out["problems"]]) or "no trained run found"), file=sys.stderr)
@@ -455,7 +509,9 @@ def main(argv=None):
     (a.output/"stage1_collapse.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     (a.output/"STAGE1_COLLAPSE.md").write_text(markdown(out), encoding="utf-8")
     (a.output/"r_col.json").write_text(json.dumps(r_col_file(out), indent=1, ensure_ascii=False), encoding="utf-8")
-    print(f"stage 1 collapse: {sum(r['status'] == COLLAPSED for r in out['runs'])} of {len(out['runs'])} runs collapsed; "
+    (a.output/"diverged.json").write_text(json.dumps(diverged_file(out), indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"stage 1 collapse: {sum(r['status'] == COLLAPSED for r in out['runs'])} of {len(out['runs'])} runs collapsed, "
+          f"{len(out['diverged'])} diverged (not applicable); "
           f"reserve: {out['reserve_argument'] or 'none'}; {len(out['problems'])} problems -> {a.output/'STAGE1_COLLAPSE.md'}")
     return 0
 
