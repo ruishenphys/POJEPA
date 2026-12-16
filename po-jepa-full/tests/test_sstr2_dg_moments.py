@@ -305,8 +305,9 @@ def test_multires_arm_takes_dg_alone(tree, monkeypatch):
             checks.v7_variant()
     monkeypatch.delenv(checks.MULTIRES_ENV)
     monkeypatch.setenv(checks.SPACE_STRUCTURE_ENV, "dg")
+    checks.require_variant_allowed("matched_transformer")                                    # TIERB：档位根下不带臂也收 TF
     with pytest.raises(ValueError, match="空间一致性结构开关"):
-        checks.require_variant_allowed("matched_transformer")                               # 不带臂时 TF 仍拒绝
+        checks.require_variant_allowed("po_jepa_rollout_sup")                               # 不带臂时其余条件仍拒绝
 
 
 def test_off_builds_no_moments(tree, monkeypatch):
@@ -376,9 +377,14 @@ def test_run_py_passes_dg_and_the_arm(monkeypatch, tmp_path):
         assert code == 0 and seen[-1]["PO_JEPA_SPACE_STRUCTURE"] == "dg" and seen[-1]["PO_JEPA_MULTIRES_JEPA"] == "1"
 
 
+    # TIERB（2026-12-16）：档位根下不带臂也收 TF、identity（同根对照和参照；以前在下面的拒绝表里）
+    for condition in ("matched_transformer", "identity"):
+        code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", condition, "--seed", "1703", *MAIN, "--scale", "1m",
+                             "--space-structure", "dg")
+        assert code == 0 and seen[-1]["PO_JEPA_SPACE_STRUCTURE"] == "dg" and seen[-1].get("PO_JEPA_MULTIRES_JEPA", "0") == "0"
+
+
 @pytest.mark.parametrize("extra", [
-    ("run", "--condition", "matched_transformer", "--space-structure", "dg"),                      # 不带臂
-    ("run", "--condition", "identity", "--space-structure", "dg"),
     ("run", "--condition", "matched_transformer", "--multires-jepa", "1", "--space-structure", "inv-dg"),
     ("run", "--condition", "painter_only", "--multires-jepa", "1", "--space-structure", "dg"),
 ])
