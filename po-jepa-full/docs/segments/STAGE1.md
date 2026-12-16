@@ -50,9 +50,10 @@
 
 不写 `--draft` 时，选中的行只要依赖下面任何一项就报错并列出原因；写 `--draft` 时这些行以 `# PENDING[...]` 开头（run_jobs.py 当注释）。
 
+ENC21 一项已去掉（12-16 17:55 UTC）：任务表叠在集成分支 4059405 上（ENC21 6d8a498、EXAMANS f879db7 之后），原来跳过的 8 项测试全部通过。encode、reference、train、heldout、space 五个阶段不写 `--draft` 已能出正式任务表；collapse 等 ACTRUN，exam 等 PEXAM、PEXAM8、PRAND-EXAM。
+
 | 键 | 等什么 | 影响的行 |
 |---|---|---|
-| ENC21 | 线程“让正式管线支持 V-JEPA 2.1 编码”合入 | 全部 |
 | ACTRUN | `action_check.py run` 在七条臂真实结构上的适配和测试（线程“适配 Stage 1 动作检查工具”） | collapse 阶段每条运行的检查行 |
 | MANIFEST | MANIFEST.json 覆盖全部结果相关源码（出任务表时按当前目录现查，不用手动去掉；4d6b1e0 上已满足） | 每个阶段第一行（钉源码） |
 | PEXAM、PRAND-EXAM | 模型交卷（EXAMANS）、判分输入（PEXAM7）、相对判分（PEXAM6）合入；prand 数据上的验卷（答卷行读它的工作目录） | exam 阶段的答卷和判分行 |
@@ -140,7 +141,7 @@ P4P6 一项已去掉：测试 `test_every_run_py_line_passes_run_py` 核每一�
 
 ## 6. 验证
 
-- 云端 CPU，Python 3.13、torch CPU。三个测试文件：`test_stage1_jobs.py` 70 项通过、8 项跳过（7 项等 ENC21 让 variants 认 encoder，1 项等 EXAMANS 的 `tools/exam_answer.py`）；`test_collapse_stage1.py` 77 项通过；`test_judge_stage1.py` 87 项通过。
+- 云端 CPU，Python 3.13、torch CPU。三个测试文件：在集成分支 4059405 上：`test_stage1_jobs.py` 78 项通过（原来跳过的 8 项都跑了）；`test_collapse_stage1.py` 77 项通过；`test_judge_stage1.py` 87 项通过。
   共用可比性检查加了参数后，用到它的现有测试 71 项通过（`test_multires_arm.py` 里钉默认值的那一条随之改成 `((), ())`）。全量回归留到合入前跑一次。
 - 任务表生成的每条 `action_check.py`、`reference_predictors.py` 行都用工具自己的参数解析核过（首版把 `--system` 等参数错给了 `reference_predictors.py action-check`，这条测试就是为它加的）。
 - 故意改坏：任务表 14 处抓到 13 处（漏的是等价改动）；判定工具 v1.0 部分 29 处抓到 28 处（漏的是等价改动）；判定的塌缩部分 16 处，首轮漏一处（把没检查的运行也算进标注），补了断言后 16 处全抓到；训练发散的处理（塌缩表和判定两个工具）16 处全抓到；补注五、六的改动 16 处抓到 15 处，漏的一处是等价改动（identity 轨迹不全时即使不提前跳过，算分也会因窗口数不同而拒绝，结果相同）。；第 30 条的检查（判定 12 处、任务表 4 处）16 处，首轮漏一处（不核 MANIFEST 副本的内容和文件名是否对得上），补了断言后全抓到

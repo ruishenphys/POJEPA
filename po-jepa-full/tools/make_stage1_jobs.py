@@ -54,15 +54,13 @@ msv = _tool("make_small_validation_jobs")   # 阶梯的开关、方法臂、多�
 # ---------- 还没就绪的前置 ----------
 # The texts below are printed at the head of draft job tables, which go to external machines: English only.
 PENDING = {
-    "ENC21": "the V-JEPA 2.1 encoding segment (ENC21, dataset key encoder=vjepa21) is not merged yet: encode_v7.py only builds "
-             "V-JEPA 2 and runtime/cache.py pins the V-JEPA 2 encoder sha, so V-JEPA 2.1 features cannot be written or read",
     "ACTRUN": "tools/action_check.py run has not been run on the real structure of every Stage 1 arm yet (prereg v1.1 section "
               "8.2.1: it must be made to work on every run, no run may be skipped). The adaptation and its tests belong to the "
               "action-check adaptation thread; remove this key when its tests pass. This segment only did one CPU smoke with "
               "random initial weights (A4 not reached, docs/segments/STAGE1.md section 6)",
-    "PEXAM": "the exam validation code is merged (PEXAM to PEXAM4, PR #86), but the pieces Stage 1 needs are not: the model "
-             "answer step (EXAMANS, tools/exam_answer.py, written, waiting for integration), the scoring inputs (PEXAM7) and the "
-             "relative scoring (PEXAM6). The answer lines below already use the EXAMANS command line; the scoring line is a placeholder",
+    "PEXAM": "the exam validation code (PEXAM to PEXAM4, PR #86) and the model answer step (EXAMANS, tools/exam_answer.py) "
+             "are in, but the scoring inputs (PEXAM7) and the relative scoring (PEXAM6) are not: the scoring line is a placeholder, "
+             "and the answer lines wait with it so that no sheet is produced before it can be scored",
     "PEXAM8": "the double-well exam on V-JEPA 2.1 (PEXAM8) is not merged. Its reader layout is not the classical work-directory "
               "layout, so tools/exam_answer.py needs explicit --answers and --reader arguments there (main reader name: "
               "report3_300app.json, V8.<grid>.main_reader). The double-well answer lines carry the token DW-EXAM-INPUTS[<mode>] "
