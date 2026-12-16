@@ -30,7 +30,7 @@
   - 续跑：已有的 `run.json` 或回合文件指纹不同就拒绝。
   - 读取（`read_run`）：核 schema、指纹，逐回合核它是不是标准回合表的那一行（编号、rank、local_seed、ep_seed），以及环境、行、代价、动作模式和 `run.json` 一致。
   - 汇总（`check_protocol`）：目录里的环境、臂、训练种子、代价、动作模式要和 `run.json` 一致；所有运行的 CEM 配置、上游提交、源文件、任务数据相同；训练臂的编码器、模型规模档、训练步数、eps 相同，训练源码和标定相同（WMS-b 身份里的 `sources_sha256`、`calibration_sha256`：三臂同一份训练代码、同一份标定；缺了也拒收），检查点不重复；干预运行和主运行是同一个检查点；每个回合的起点和目标状态在所有运行里相同（容差 1e-6）。任何一条不满足就不汇总。
-- 和训练登记的关系（WMS-b d6ac960 起）：`load_for_planning` 加载前比较训练时登记的源码 SHA 和当前源码，不同就抛 `training.RegistrationMismatch`，命令行不吞这个异常。登记的清单是模型、损失、AC 基线等共用文件加 `src/po_jepa/wms/` 下全部 `*.py`，只按名字排除 `planning.py` 和 `planning_report.py`（`batches.PLANNING_ONLY`）。所以训练之后这两个文件可以改，别的 wms 文件一改检查点就读不回；规划专用代码只放在这两个文件里，要加第三个文件先和 WMS-b 说。规划自己的留痕：`run.json` 的 `sources` 记 envs、data、encode、planning 四个文件的 SHA，汇总结果记 `planning_report.py` 的 SHA（`report_source_sha256`）。
+- 和训练登记的关系（WMS-b d6ac960 起，27af564 清单补全）：`load_for_planning` 加载前比较训练时登记的源码 SHA 和当前源码，不同就抛 `training.RegistrationMismatch`，命令行不吞这个异常。登记的清单是模型、损失、AC 基线等共用文件加 `src/po_jepa/wms/` 下全部 `*.py`，只按名字排除 `planning.py` 和 `planning_report.py`（`batches.PLANNING_ONLY`）。所以训练之后这两个文件可以改，别的 wms 文件一改检查点就读不回；规划专用代码只放在这两个文件里，要加第三个文件先和 WMS-b 说。规划自己的留痕：`run.json` 的 `sources` 记 envs、data、encode、planning 四个文件的 SHA，汇总结果记 `planning_report.py` 的 SHA（`report_source_sha256`）。
 - 训练臂结果目录里的 `seed<k>`，k 是检查点登记的训练种子（WMS-b 默认 1703、1704、1705），由 `load_for_planning` 的身份给出，不由命令行另外指定。
 
 ## 3. 和上游的差别
@@ -129,6 +129,7 @@
 - 第三版和 WMS-b 67f8d7e 再联调一次：三臂的玩具检查点在真 Wall、Push-T 上，动作置零后的计划都和 `blind` 行逐位相同；训练 6 步的模型换动作相对误差约等于 1（其中 TF 选中的是第 0 步，输出完全不随动作变，自己规划出来的计划也和 `blind` 相同），读数能认出不看动作的模型。
 - WMS-b 更新到 4603e7a（并入 full-model 8f5004d 的 TIERB，A6 接上规模档位）后又联调一次：和本分支合并没有冲突，三臂读回、真 Wall 和 Push-T 上的规划、置零干预等于 `blind` 都照旧通过。接真模型时并入 4603e7a，不再用 67f8d7e。
 - WMS-b 更新到 d6ac960（并入 WMS-a cb4fbe4 和 full-model 8289121；Codex WMS-b-r1 之后加了源码登记核对）后，正式并入本分支（之前都是临时合并）：没有冲突，WMS 四个测试文件（规划、数据、训练、任务表）全过；用 Wall 合成数据把三臂各训 6 步，`load_for_planning` 读回，在真 Wall 上各跑一条回合，三臂动作置零后的计划仍和 `blind` 行逐位相同，换动作相对误差约等于 1。这次没重跑 Push-T。
+- WMS-b 复审 WMS-b-fix1 之后更新到 27af564（训练登记的源码清单对直接 import 封闭，规划两个文件仍然排除；`load_for_planning` 的签名和身份字典的键没变），又并了一次：WMS 四个测试文件 83 项全过，真 Wall 上的接入检查照旧通过。
 - 测试里的玩具模型原来给整张特征加同一个常数，LN 会把它去掉，等于不看动作；第三版改成随特征维变化的方向。
 - 共同动作读数在真 Wall、Push-T 上核过：回到起点后状态逐位相同，真跑的终点和 random 行自己跑出来的终点逐位相同，预测误差和独立重算一致。
 - 和 WMS-b 联调（67f8d7e，临时合并，不进本分支）：用 WMS-b 测试里的 PointMaze 合成数据把三臂各训 6 步，`load_for_planning` 读回，在真 Wall、Push-T 上各跑一条回合（CEM 缩到 2 轮 16 样本），三臂都走通：编码、CEM、执行、成功判定、两种机制读数都有值，截断 0 次。三臂训练损失都在 LN 空间（WMS-b 确认：lf、tf 用 jepa_distance，jepa_wm 输出本身是 LN 后的），§3 第 1 条的前提成立。
