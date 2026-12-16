@@ -318,6 +318,7 @@ class EpisodeSetup:
     init_state: np.ndarray
     goal_state: np.ndarray
     source: dict
+    restart: tuple = None          # (送给 prepare 的起点状态, env_info 或 None)：reset_to_init 用它回到同一起点
 
 
 def pusht_expert_actions(actions_file: np.ndarray) -> torch.Tensor:
@@ -338,7 +339,7 @@ def setup_episode(env_handle, env: ev.EnvSpec, ep: Episode, *, pusht_val=None, d
         g, i = _frame(g_obs), _frame(i_obs)
         return EpisodeSetup((i, i), (g, g), _state(i_info["state"]), _state(g_info["state"]),
                             {"goal_source": "random_state", "sampled_init": _state(init).tolist(),
-                             "sampled_goal": _state(goal).tolist()})
+                             "sampled_goal": _state(goal).tolist()}, restart=(init, None))
     if env.goal_source != "dset" or pusht_val is None or draws is None:
         raise ValueError("Push-T episodes need the prepared val split and the upstream draws")
     traj, offset = draws[ep.index]
@@ -358,7 +359,27 @@ def setup_episode(env_handle, env: ev.EnvSpec, ep: Episode, *, pusht_val=None, d
     frames = [_frame(obs[k]) for k in range(steps + 1)]
     return EpisodeSetup((frames[0], frames[0]), (frames[-1 - ev.FRAMESKIP], frames[-1]), _state(infos[0]["state"]),
                         _state(infos[-1]["state"]),
-                        {"goal_source": "dset", "val_trajectory": int(traj), "offset": int(offset), "shape": str(shapes[traj])})
+                        {"goal_source": "dset", "val_trajectory": int(traj), "offset": int(offset), "shape": str(shapes[traj])},
+                        restart=(init_state, {"shape": shapes[traj]}))
+
+
+def reset_to_init(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup) -> None:
+    """把环境放回 setup 的起点（和 setup_episode 最后一步同一个调用），并核对状态逐位相同。"""
+    state, info = setup.restart
+    if info is None:
+        _, got = env_handle.prepare(ep.seed, state)
+    else:
+        _, got = env_handle.prepare(ep.seed, state, env_info=info)
+        env_handle.set_max_steps(ev.FRAMESKIP*GOAL_H)
+    if not np.array_equal(_state(got["state"]), setup.init_state):
+        raise ValueError(f"{env.name}/ep{ep.index}: reset did not return to the episode's start state")
+
+
+def random_plan(env: ev.EnvSpec, ep: Episode, config: CEMConfig) -> torch.Tensor:
+    """random 参照行的动作（归一化单位，[executed, action_dim]）；臂的共同动作读数用同一串。和 CEM 噪声种子错开。"""
+    g = torch.Generator().manual_seed(noise_seed(env.name, ep.index) ^ 0x5A5A)
+    bound = ev.ACTION_BOUND_SIGMA - CLIP_MARGIN
+    return torch.randn(config.executed, config.action_dim, generator=g).clamp(-bound, bound)
 
 
 def success_details(env: ev.EnvSpec, goal: np.ndarray, final: np.ndarray, verdict: dict) -> dict:
@@ -409,9 +430,7 @@ def run_episode(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup, *
         plan = found["plan"]
         record.update(cem_rounds=found["rounds"], clipped_values=found["clipped_values"], noise_seed=noise_seed(env.name, ep.index))
     elif row == "random":
-        g = torch.Generator().manual_seed(noise_seed(env.name, ep.index) ^ 0x5A5A)
-        plan = torch.randn(config.executed, config.action_dim, generator=g).clamp(-(ev.ACTION_BOUND_SIGMA - CLIP_MARGIN),
-                                                                                  ev.ACTION_BOUND_SIGMA - CLIP_MARGIN)
+        plan = random_plan(env, ep, config)
     elif row == "zero":
         plan = zero_plan(env, config.executed)
     else:
@@ -437,6 +456,24 @@ def run_episode(env_handle, env: ev.EnvSpec, ep: Episode, setup: EpisodeSetup, *
                                    "reached_to_goal": float(planning_cost(z_final[None], zg, k, eps=eps)[0]),
                                    "predicted_to_reached": float(planning_cost(pred, z_final, k, eps=eps)[0])}
                                for k in COSTS}
+        # 共同动作读数：所有臂、所有种子都用 random 行的同一串动作，从同一起点真跑一遍，比预测终点和真到的终点。
+        # 动作不由模型挑，所以不含“规划器专挑模型出错的动作”这一项，是各臂可直接比的动力学误差。主回合已结束，不影响上面的结果。
+        common = random_plan(env, ep, config)
+        reset_to_init(env_handle, env, ep, setup)
+        c_obs, _, c_dones, c_infos = env_handle.step_multiple(to_physical(common, env))
+        if len(c_obs) != common.shape[0]*ev.FRAMESKIP or not c_dones[-1]:
+            raise ValueError("the common-action rollout must run the whole episode")
+        c_last = _frame(c_obs[-1])
+        c_prev = _frame(c_obs[-1 - ev.FRAMESKIP]) if len(c_obs) > ev.FRAMESKIP else c_last
+        z_common = encode_pair(encoder, env, (c_prev, c_last), device)
+        with torch.no_grad():
+            c_controls = candidate_controls(common[None].contiguous(), spec, device, (f"{env.name}/ep{ep.index}/common",))
+            c_pred = model(z0[None], c_controls, torch.tensor([float(common.shape[0])], dtype=torch.float64),
+                           regular_grid(GRID, GRID)).float()
+        record["common_action"] = {"final_state": _state(c_infos[-1]["state"]).tolist(),
+                                   **{k: {"predicted_to_reached": float(planning_cost(c_pred, z_common, k, eps=eps)[0]),
+                                          "start_to_reached": float(planning_cost(z0[None], z_common, k, eps=eps)[0])}
+                                      for k in COSTS}}
     record["seconds"] = time.time() - started
     return record
 

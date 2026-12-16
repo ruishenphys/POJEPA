@@ -117,6 +117,13 @@ def test_to_physical_and_zero_plan():
     assert a.shape == (30, 2) and a.dtype == torch.float32
     assert torch.allclose(a[7], u[1, 4:6]*torch.tensor(env.action_std) + torch.tensor(env.action_mean))
     assert torch.allclose(pl.to_physical(pl.zero_plan(env, 6), env), torch.zeros(30, 2), atol=1e-7)
+    # random 行（也是共同动作）的噪声和 CEM 第一轮的噪声不能是同一串
+    ep, cfg = pl.episode_table()[0], pl.UPSTREAM_CEM
+    r = pl.random_plan(env, ep, cfg)
+    cem_first = torch.randn(cfg.horizon, cfg.samples, cfg.action_dim,
+                            generator=torch.Generator().manual_seed(pl.noise_seed(env.name, ep.index)))
+    assert r.shape == (6, 10) and not torch.allclose(r.flatten()[:16], cem_first.flatten()[:16])   # 前 16 个数和张量形状无关
+    assert torch.equal(r, pl.random_plan(env, ep, cfg))
 
 
 # ---------------------------------------------------------------- 代价
@@ -261,6 +268,23 @@ def test_wall_arm_episode_record(upstream):
     assert len(rec["cem_rounds"]) == 2 and len(rec["executed_physical"]) == 30 and rec["clipped_values"] == 0
     assert set(rec["mechanism"]) == set(pl.COSTS)
     assert isinstance(rec["success"], bool)
+    # 共同动作读数：回到同一起点、用 random 行的同一串动作真跑，终点必须和 random 行自己跑出来的逐位相同
+    assert set(rec["common_action"]) == set(pl.COSTS) | {"final_state"}
+    setup = pl.setup_episode(h, env, ep)
+    ref = pl.run_episode(h, env, ep, setup, row="random")
+    assert rec["common_action"]["final_state"] == ref["final_state"]
+    assert ref["plan_model_units"] == pl.random_plan(env, ep, pl.UPSTREAM_CEM).tolist()
+    # 独立重算共同动作读数：同一起点真跑 random 行的动作，编码终点对，和模型预测比
+    enc = _encoder(False)
+    setup = pl.setup_episode(h, env, ep)
+    common = pl.random_plan(env, ep, pl.UPSTREAM_CEM)
+    obs, _, _, _ = h.step_multiple(pl.to_physical(common, env))
+    z_end = pl.encode_pair(enc, env, (pl._frame(obs[-6]), pl._frame(obs[-1])), "cpu")
+    z0 = pl.encode_pair(enc, env, setup.init_pair, "cpu")
+    ctl = pl.candidate_controls(common[None].contiguous(), ev.control_spec(env), "cpu", ("t",))
+    pred = _Toy()(z0[None], ctl, torch.tensor([6.0], dtype=torch.float64), pl.regular_grid(16, 16))
+    for k in pl.COSTS:
+        assert rec["common_action"][k]["predicted_to_reached"] == pytest.approx(float(pl.planning_cost(pred, z_end, k)[0]), rel=1e-6)
 
 
 def test_pusht_expert_plan_reaches_goal(upstream, monkeypatch):
@@ -283,6 +307,9 @@ def test_pusht_expert_plan_reaches_goal(upstream, monkeypatch):
     monkeypatch.setattr(pl, "cem", lambda fn, cfg, seed: {"plan": plan, "rounds": [], "clipped_values": 0})
     rec = pl.run_episode(h, env, ep, setup, row="lf", model=_Toy(), encoder=_encoder(True))
     assert rec["success"] and rec["state_dist"] < 1e-3
+    setup = pl.setup_episode(h, env, ep, pusht_val=val, draws=draws)
+    ref = pl.run_episode(h, env, ep, setup, row="random")
+    assert rec["common_action"]["final_state"] == ref["final_state"]   # Push-T 回起点（含形状、步数上限）也对
     assert np.allclose(setup.init_state[:5], states[traj, off, :5])
 
 
@@ -347,6 +374,8 @@ def test_verdict_table():
     assert pr.verdict({"x": env(True, W, W), "y": env(True, W, W), "z": env(False, I, I)}) == "supported"
     assert pr.verdict({"x": env(True, W, W), "y": env(True, W, I)}) == "partial"
     assert pr.verdict({"x": env(True, W, W), "y": env(False, W, W)}) == "undetermined"
+    assert pr.verdict({"x": env(True, I, L), "y": env(False, I, I)}) == "reversed"   # 输不被“无法判定”盖住
+    assert pr.verdict({"x": env(True, W, I), "y": env(False, L, I)}) == "mixed"
     assert pr.verdict({"x": env(True, I, I), "y": env(True, I, I)}) == "not_supported"
     assert pr.verdict({"x": env(True, I, L), "y": env(True, I, I)}) == "reversed"
     assert pr.verdict({"x": env(True, W, W), "y": env(True, W, W), "z": env(False, L, I)}) == "mixed"
@@ -366,14 +395,24 @@ def test_summarize_end_to_end(tmp_path):
         for e in table:
             (path/"episodes"/f"ep{e.index:03d}.json").write_text(json.dumps(
                 {"env": "wall", "row": row, "episode": e.index, "ep_seed": e.seed, "success": bool(rng.random() < p),
-                 "position_diff": 1.0}))
+                 "position_diff": 1.0,
+                 **({} if row in pl.REFERENCE_ROWS else
+                    {blk: {k: {"predicted_to_reached": err + rng.random()} for k in pl.COSTS}
+                     for blk in ("mechanism", "common_action")})}))
+    err = 0.0
     for s in range(3):
+        err = 0.0
         write(tmp_path/"wall"/"lf"/f"seed{s}"/"ln_l2", "lf", .9)
-        write(tmp_path/"wall"/"tf"/f"seed{s}"/"ln_l2", "tf", .3)
+        err = 1.0
+        if s != 1:                                                            # tf 的种子 1 训练失败：按编号配对用 0、2
+            write(tmp_path/"wall"/"tf"/f"seed{s}"/"ln_l2", "tf", .3)
         write(tmp_path/"wall"/"jepa_wm"/f"seed{s}"/"ln_l2", "jepa_wm", .3)
     write(tmp_path/"wall"/"random", "random", .05)
     rep = pr.summarize(tmp_path, envs=("wall",))
     w = rep["envs"]["wall"]
     assert rep["family_size"] == 2 and w["informative"]
+    assert len(w["contrasts"]["lf-tf"]["per_seed"]) == 2 and len(w["contrasts"]["lf-jepa_wm"]["per_seed"]) == 3
     assert all(c["outcome"] == "win" for c in w["contrasts"].values())
     assert rep["verdict"] == "undetermined"                                  # 只有一个有信息的环境
+    m = w["mechanism"]
+    assert m["common_action/ln_l2/lf-tf"]["ci95"][1] < 0 and m["mechanism/ln_l1/lf-jepa_wm"]["ci95"][1] < 0
