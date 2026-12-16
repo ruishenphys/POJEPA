@@ -9,7 +9,15 @@ Output (--out): wins, times, doses, first_diff, "truth|y", and for fine_main, fi
 ".adm" [NT, 3], ".theta" [NT, 3] and ".theta_ci" [NT, 3, 2] (light, medium, heavy; from report4), reps, answers_sha256,
 "reader_sha256|<grid>|y". report4 must carry the sha256 of exactly these answers and dphys files.
 Window errors are pexam3_score.Answers' (the code that validated the exam); coarse Q-cf is descriptive (spec §12.5) and not exported.
+
+Full set (prereg v1.2 §9.3): --full-ntest N --full-out FILE also exports windows/scene_full.npz from the validation chain's
+true-law-only pass answers/<tag>_base_true_n<N>.npz and its .dphys.npz (same keys as the answers above, laws = ["true"]): wins, times,
+first_diff, donors, "truth|y", ".floor" / ".static" / ".m" of the same readouts under the SAME main readers as the law subset
+(report4's), answers_sha256 of the true-law file, "reader_sha256|<grid>|y", win_param_names / win_params when the answers carry them.
+first_diff: the answers' cf_first_diff when present (a value >= the longest horizon means "never" and is written as -1), else the dphys
+file's first_diff.
 usage: python -I pexam7_export_dwad.py --scene dw|ad|wave [--work DIR] [--tag 300app] [--ntest 60] [--prand train|combo|extrap] --out FILE
+       [--full-ntest N --full-out FILE]
 """
 import hashlib, json, sys
 from pathlib import Path
@@ -18,6 +26,12 @@ if "--out" not in sys.argv:
     sys.exit("pexam7_export_dwad.py: --out FILE is required")
 _i = sys.argv.index("--out")
 OUT = Path(sys.argv[_i+1]); del sys.argv[_i:_i+2]
+FULL = {}
+for _k in ("--full-ntest", "--full-out"):
+    if _k in sys.argv:
+        _i = sys.argv.index(_k); FULL[_k] = sys.argv[_i+1]; del sys.argv[_i:_i+2]
+if len(FULL) == 1:
+    sys.exit("pexam7_export_dwad.py: --full-ntest and --full-out go together")
 NO_READER = "--no-reader-file" in sys.argv          # synthetic checks only: the answers were not made with a reader file
 if NO_READER:
     sys.argv.remove("--no-reader-file")
@@ -43,6 +57,46 @@ def theta_of(cell, k):
     return np.nan if v is None else float(v)
 
 
+def first_diff_of(d, q):
+    """-> [W]: first tick at which u' != u, -1 = never within the longest horizon."""
+    if "cf_first_diff" in d.files:
+        fd = np.asarray(d["cf_first_diff"], np.int64)
+        return np.where(fd >= max(TIMES), -1, fd)
+    assert "first_diff" in q.files, "neither the answers (cf_first_diff) nor the dphys file (first_diff) hold the first differing tick"
+    return np.asarray(q["first_diff"], np.int64)
+
+
+def extras(d):
+    out = {}
+    if "donors" in d.files:
+        out["donors"] = d["donors"]
+    if "win_params" in d.files:
+        out["win_param_names"] = d["win_param_names"]; out["win_params"] = d["win_params"]
+    return out
+
+
+def export_full(rep, readers):
+    """the true-law-only pass over all test trajectories -> scene_full.npz (reference only)."""
+    tag = f"{args.tag}_base_true_n{int(FULL['--full-ntest'])}"
+    fa = P.ROOT / "answers" / f"{tag}.npz"; fq = P.ROOT / "answers" / f"{tag}.dphys.npz"
+    d = np.load(fa); q = np.load(fq)
+    assert [str(x) for x in d["laws"]] == ["true"] == [str(x) for x in q["laws"]], "the full-set pass must answer the true law only"
+    assert np.array_equal(q["wins"], d["wins"]), "dphys file is not of the true-law answers"
+    assert "reduced" not in q.files or not bool(q["reduced"]), "Q-cf needs the u and u' replay"
+    assert np.allclose(q["law_y"][:, :, 0], d["truth"], rtol=0, atol=1e-9), "dphys true law != answers truth (u or u')"
+    truth = q["law_y"][:, :, 0]
+    m = {"main": pt.consequences(q["law_y"][:, 0], truth[:, 0], q["start_y"], "main")[1], "cf": pt.consequences(q["law_y"], truth, None, "cf")[1]}
+    out = dict(wins=d["wins"], times=np.array(TIMES), first_diff=first_diff_of(d, q), **{"truth|y": d["truth"]}, answers_sha256=sha(fa), **extras(d))
+    for grid, readout in (("fine", "main"), ("fine", "cf"), ("coarse", "main")):
+        key = f"{grid}_{readout}"
+        A = P.Answers(d, rep[key]["main_reader"], readout)                    # the law subset's main reader of this grid
+        out[f"{key}|y.floor"] = A.E["floor"]; out[f"{key}|y.static"] = A.E["static"]; out[f"{key}|y.m"] = m[readout]
+        out[f"reader_sha256|{grid}|y"] = readers[grid]
+    dst = Path(FULL["--full-out"]); dst.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(dst, **out)
+    print("saved", dst, "windows", len(d["wins"]), "trajectories", len(set(d["wins"][:, 0].tolist())))
+
+
 def main():
     tag = f"{args.tag}_base_n{args.ntest}"
     fa = P.ROOT / "answers" / f"{tag}.npz"
@@ -54,13 +108,13 @@ def main():
         "report4 was not computed from these answers / dphys files (rerun pexam4_tiers.py)"
     assert [str(x) for x in q["laws"]] == [str(x) for x in d["laws"]] and np.array_equal(q["wins"], d["wins"]), "dphys file is not of these answers"
     assert not bool(q["reduced"]), "Q-cf needs the full (u and u') dphys replay"
-    assert "first_diff" in q.files, "dphys file has no first_diff: rerun pexam3_validate.py dphys (PEXAM7)"
     ti = [str(x) for x in d["laws"]].index("true")
     assert np.allclose(q["law_y"][:, :, ti], d["truth"], rtol=0, atol=1e-9), "dphys true law != answers truth (u or u')"
     law_y = q["law_y"]; truth = law_y[:, :, ti]
     cons = {"main": pt.consequences(law_y[:, 0], truth[:, 0], q["start_y"], "main"), "cf": pt.consequences(law_y, truth, None, "cf")}
-    out = dict(wins=d["wins"], times=np.array(TIMES), first_diff=q["first_diff"], **{"truth|y": d["truth"]}, answers_sha256=sha(fa),
-               reps=int(rep["reps"]))
+    out = dict(wins=d["wins"], times=np.array(TIMES), first_diff=first_diff_of(d, q), **{"truth|y": d["truth"]}, answers_sha256=sha(fa),
+               reps=int(rep["reps"]), **extras(d))
+    readers = {}
     doses_seen = None
     for grid, readout in (("fine", "main"), ("fine", "cf"), ("coarse", "main")):
         key = f"{grid}_{readout}"
@@ -80,11 +134,13 @@ def main():
                                               for T in TIMES], np.float64)
         probe = getattr(P, "LIB_ROOT", P.ROOT) / "probes" / f"linear_{grid}_{args.tag}{'nz' if mr.endswith('nz') else ''}.npz"
         assert probe.exists() or NO_READER, f"reader weights {probe} not found"
-        out[f"reader_sha256|{grid}|y"] = sha(probe) if probe.exists() else "no-reader-file"
+        out[f"reader_sha256|{grid}|y"] = readers[grid] = sha(probe) if probe.exists() else "no-reader-file"
     out["doses"] = np.array(doses_seen)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     np.savez(OUT, **out)
     print("saved", OUT, "windows", len(d["wins"]), "admitted (medium)", {k: [T for i, T in enumerate(TIMES) if out[f"{k}|y.adm"][i, 1]] for k in ("fine_main", "fine_cf", "coarse_main")})
+    if FULL:
+        export_full(rep, readers)
 
 
 if __name__ == "__main__":

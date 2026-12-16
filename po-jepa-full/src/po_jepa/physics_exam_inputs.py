@@ -3,6 +3,11 @@
 依据：考卷规格 unified-plan/physics-exam/2026-12-15_physics-exam-spec.md §12（三档及格线、过档检验、分项主表）；预登记
 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md v1.1 §8.0、§8.3、§8.5 和 §7“v1.1 补注二”第 1、12 条。
 
+两批窗口（预登记 v1.2 §9，Jerry 2026-12-16 16:34 UTC 定）：**定律子集**（测试段编号最小的 30 条轨迹，验卷的全部参照答卷只在这里有）
+和**全集**（测试段全部 200 条，只有真定律的参照）。θ_k、准入、过档和逐运行的绝对结论（下面第 2 项）只在定律子集上算；逐轨迹误差和、
+相对比较的参照、幅度箱、分层、计数表（第 1、3、4、5 项）在全集上出，格子取定律子集判为中档准入的（§9.2）。全集上的 e* 不和 θ_k 比。
+两份场景文件各是一个 ScenePack：定律子集那份带方向定律和 θ_k；全集那份只有感知底、“不动”、运动幅度和真值，准入抄定律子集的。
+
 输入（每张表、每个场景）：
 - 场景文件 ScenePack（与模型无关，从验卷答卷、dphys 重放和分档报告导出）：登记窗口；每个参照读数 (读数, 量) 的感知底误差、
   “不动 / 不看动作”误差、16 方向定律的误差和物理后果 d、运动幅度 m、三档准入、验卷报告的 θ_k；真值；两段动作第一次不同的 tick。
@@ -33,6 +38,7 @@ from .physics_exam_relative import FINE_CF, FORMAL_SEEDS, MIN_BINS, MIN_RANGE, M
 SEED = 20261215            # 规格 §12.2
 DRAWS = 2000
 BINS = 8                   # 预登记 §8.3：八分位
+ZERO_ATOL = 1e-9           # 归一化分母 ≤ 0 的格子上“两个平均相同”的绝对容差（同仿真器真值的容差）
 TIER_NAMES = tuple(k for k, _ in pt.TIERS)                     # light, medium, heavy
 MEDIUM = TIER_NAMES.index(pt.MAIN_TIER)
 # 规格 §12.5：维度 → (模型读数, 参照读数（感知底、不动、θ_k、准入用它的）, 最小 T)
@@ -81,7 +87,9 @@ class ScenePack:
     truth[量] [W, 2, NT, y]；first_diff [W]（u′ 和 u 第一次不同的 tick，相对窗口起点；< 0 = 最长时长内没有不同）；
     meta：原样抄进输出说明的字符串（答卷和读卷器的 sha256 等）。"""
 
-    def __init__(self, wins, times, doses, ref, truth, first_diff=None, meta=None):
+    def __init__(self, wins, times, doses, ref, truth, first_diff=None, meta=None, donors=None, params=None):
+        """全集的场景文件没有错误定律：每个参照读数都不带 dir、d、theta（doses 给空），self.laws = False，只能出逐轨迹和、幅度箱。
+        donors [W]（动作反事实对的 donor 轨迹号）、params (参数名, [W, P] 每个窗口这条轨迹的参数)：可选，重合窗口核对和代表性表用。"""
         self.wins = np.asarray(wins, np.int64)
         self.times = [int(t) for t in times]
         self.doses = [float(p) for p in doses]
@@ -90,14 +98,21 @@ class ScenePack:
         W, NT = len(self.wins), len(self.times)
         if self.wins.ndim != 2 or self.wins.shape[1] != 2 or len(np.unique(self.wins, axis=0)) != W or W == 0:
             raise ValueError("wins 要是 [W, 2] 且没有重复的窗口")
-        if sorted(self.doses) != self.doses or len(set(self.doses)) != len(self.doses) or not self.doses or self.doses[0] <= 0:
+        has = {all(n in r for n in ("dir", "d", "theta")) for r in ref.values()}
+        if len(has) != 1 or any(("dir" in r) != ("theta" in r) or ("dir" in r) != ("d" in r) for r in ref.values()):
+            raise ValueError("各参照读数要么都带方向定律（dir、d、theta），要么都不带")
+        self.laws = has.pop()
+        if sorted(self.doses) != self.doses or len(set(self.doses)) != len(self.doses) or (self.laws and not self.doses) or (self.doses and self.doses[0] <= 0):
             raise ValueError("doses 要是升序的正数")
+        self.donors = None if donors is None else np.asarray(donors, np.int64)
+        self.params = None if params is None else (tuple(str(x) for x in params[0]), np.asarray(params[1], np.float64))
         if sorted(set(self.times)) != self.times:
             raise ValueError("times 要升序且不重复")
         for k, r in ref.items():
-            J = np.asarray(r["dir"]).shape[0]
-            want = dict(floor=(W, NT), static=(W, NT), m=(W, NT), dir=(J, len(self.doses), W, NT), d=(J, len(self.doses), W, NT),
-                        adm=(NT, len(TIER_NAMES)), theta=(NT, len(TIER_NAMES)))
+            want = dict(floor=(W, NT), static=(W, NT), m=(W, NT), adm=(NT, len(TIER_NAMES)))
+            if self.laws:
+                J = np.asarray(r["dir"]).shape[0]
+                want.update(dir=(J, len(self.doses), W, NT), d=(J, len(self.doses), W, NT), theta=(NT, len(TIER_NAMES)))
             for n, shp in want.items():
                 a = np.asarray(r[n])
                 if a.shape != shp:
@@ -116,6 +131,10 @@ class ScenePack:
                 raise ValueError(f"truth|{q}：形状 {t.shape}，要 [W, 2, NT, y] 且有限")
         if self.first_diff is not None and self.first_diff.shape != (W,):
             raise ValueError("first_diff 要是 [W]")
+        if self.donors is not None and self.donors.shape != (W,):
+            raise ValueError("donors 要是 [W]")
+        if self.params is not None and (self.params[1].ndim != 2 or self.params[1].shape != (W, len(self.params[0]))):
+            raise ValueError("params 要是 (参数名, [W, P])")
         self.ids, self.inv = np.unique(self.wins[:, 0], return_inverse=True)       # 轨迹编号升序
 
     @property
@@ -149,32 +168,39 @@ class ModelAnswers:
     """一条运行的答卷，已经对齐到 pack 的窗口顺序并算成窗口误差：e[(模型读数, 量)] [W, NT]。
     pred {(网格, 量): 读数}：网格 fine / coarse / native12 是 [W, 2, NT, y]（一份同时出 Q-main 和 Q-cf），stepwise 是 [W, NT, y]。"""
 
-    def __init__(self, pack, wins, times, pred, meta=None, real=None):
+    def __init__(self, pack, wins, times, pred, meta=None, real=None, start=None, superset=False):
+        """superset=True：答卷的窗口可以比 pack 多（模型对全集作答，pack 是定律子集），只取 pack 里的窗口；pack 的每个窗口都要有。
+        real {(网格, 量): [W, NT, y]}、start {(网格, 量): [W, y]}：见下面的特征核对。"""
         wins = np.asarray(wins, np.int64)
         if [int(t) for t in times] != pack.times:
             raise ValueError(f"答卷的 times {list(times)} != 场景文件 {pack.times}")
-        if wins.ndim != 2 or wins.shape != pack.wins.shape:
+        if wins.ndim != 2 or wins.shape[1:] != (2,) or (not superset and wins.shape != pack.wins.shape):
             raise ValueError(f"答卷窗口数 {wins.shape} != 场景文件 {pack.wins.shape}")
         pos = {(int(a), int(b)): i for i, (a, b) in enumerate(wins)}
-        if len(pos) != len(wins) or set(pos) != {(int(a), int(b)) for a, b in pack.wins}:
+        mine = {(int(a), int(b)) for a, b in pack.wins}
+        if len(pos) != len(wins) or not (mine <= set(pos) if superset else mine == set(pos)):
             raise ValueError("答卷的窗口集合和场景文件不同（缺、多或重复）")
         order = np.array([pos[(int(a), int(b))] for a, b in pack.wins])
         self.meta = dict(meta or {})
         self.e = {}
-        # 同一个读卷器读“模型输入所在的特征缓存”里真实未来特征的读数 real[(网格, 量)] [W, NT, y]：它的误差应当等于场景文件的感知底
-        # （差别只有特征的舍入）。real_gap[(网格, 量)] = 各时长 mean|e_real − e_floor| / mean e_floor 的最大值；容差由调用方定。
-        self.real_gap = {}
-        for (grid, q), x in (real or {}).items():
-            ro = f"{grid}_main"
-            if (ro, q) not in pack.ref or q not in pack.truth:
-                raise ValueError(f"{grid}|{q}.real：场景文件里没有 {ro}|{q}")
-            x = np.asarray(x, np.float64)[order]
-            if x.shape != pack.truth[q][:, 0].shape or not np.isfinite(x).all():
-                raise ValueError(f"{grid}|{q}.real：形状 {x.shape} 或数值无效")
-            fl = pack.ref[(ro, q)]["floor"]
-            num = np.abs(np.linalg.norm(x-pack.truth[q][:, 0], axis=-1)-fl).mean(0); den = fl.mean(0)
-            # 某个时长的感知底恰为 0：误差也恰为 0 记 0，否则记 inf（没有可比的尺度，不引入额外的小量）
-            self.real_gap[(grid, q)] = float(np.max(np.where(den > 0, num/np.where(den > 0, den, 1.), np.where(num == 0, 0., np.inf))))
+        # 特征核对（预登记 §9.3 末条）：训练机上的特征和验卷用的特征是不是同一把尺子。同一个读卷器读模型所用缓存里的
+        # 真实未来特征 real[(网格, 量)] [W, NT, y] 和起点特征 start[(网格, 量)] [W, y]，读数误差 ‖·− y(u)‖ 应当等于场景文件的
+        # 感知底、“不动”。real_gap / start_gap[(网格, 量)] = 各时长 |窗口平均误差 − 场景文件的窗口平均| / (s̄ − f̄) 的最大值
+        # （s̄ − f̄：这个 Q-main 格子的归一化分母，折成 e* 的差）；容差（§9.3：0.01）由调用方定。分母 ≤ 0 的时长：差不超过 ZERO_ATOL 记 0，否则 inf。
+        self.real_gap, self.start_gap = {}, {}
+        for name, given, gap in (("real", real, self.real_gap), ("start", start, self.start_gap)):
+            for (grid, q), x in (given or {}).items():
+                ro = f"{grid}_main"
+                if (ro, q) not in pack.ref or q not in pack.truth:
+                    raise ValueError(f"{grid}|{q}.{name}：场景文件里没有 {ro}|{q}")
+                x = np.asarray(x, np.float64)[order]
+                y = pack.truth[q][:, 0]
+                if x.shape != (y.shape if name == "real" else (y.shape[0], y.shape[2])) or not np.isfinite(x).all():
+                    raise ValueError(f"{grid}|{q}.{name}：形状 {x.shape} 或数值无效")
+                r = pack.ref[(ro, q)]
+                e = np.linalg.norm((x if name == "real" else x[:, None])-y, axis=-1).mean(0)
+                num = np.abs(e-r["floor" if name == "real" else "static"].mean(0)); den = r["static"].mean(0)-r["floor"].mean(0)
+                gap[(grid, q)] = float(np.max(np.where(den > 0, num/np.where(den > 0, den, 1.), np.where(num <= ZERO_ATOL, 0., np.inf))))
         for (grid, q), p in pred.items():
             p = np.asarray(p, np.float64)[order]
             if not np.isfinite(p).all():
@@ -198,12 +224,108 @@ def cluster_counts(n, draws=DRAWS, seed=SEED):
 
 # —— 规格 §12.2、§12.5：一格的 e*、θ_k、过档 ——
 
+def reference_only(sub, wins, ref, truth, first_diff=None, meta=None, donors=None, params=None):
+    """全集的 ScenePack：ref[(读数, 量)] = dict(floor, static, m)（都是 [W, NT]），准入抄定律子集 sub 的（§9.2：准入由验卷定，
+    不在全集上重判）。参照读数、量、时长必须和定律子集的一样。"""
+    if set(ref) != set(sub.ref) or set(truth) != set(sub.truth):
+        raise ValueError(f"全集和定律子集的参照读数或量不同：{sorted(set(ref) ^ set(sub.ref))} {sorted(set(truth) ^ set(sub.truth))}")
+    ref = {k: dict(floor=r["floor"], static=r["static"], m=r["m"], adm=sub.ref[k]["adm"].copy()) for k, r in ref.items()}
+    return ScenePack(wins, sub.times, (), ref, truth, first_diff, meta, donors, params)
+
+
+def check_overlap(sub, full, tol=.01, atol=1e-9):
+    """预登记 §9.3 的重合窗口核对，过了才出场景文件。定律子集 sub 的每个窗口都在全集 full 里，而且：
+    (a) 窗口定义相同：时长表、donor、两段动作第一次不同的 tick（两份都有的才比；动作本身不在文件里，靠 donor、first_diff 和 (b)）；
+    (b) 仿真器真值相同到 atol（u 和 u′ 下每个量每个时长）；运动幅度 m_w 相同到 atol（它只是真值的函数）；
+    (c) 感知底、“不动”：每个格子（参照读数，量，时长）在定律子集窗口上的平均，两份相差不超过这个格子归一化分母 s̄ − f̄
+        （定律子集那份的）的 tol。分母 ≤ 0 的格子：差为 0 才算过。
+    → (rows [W_sub]：定律子集窗口在全集里的行号, report dict(windows, truth_max, cells {读数|量|T: dict(floor, static)}，都是差/分母))。"""
+    if sub.times != full.times:
+        raise ValueError(f"重合窗口核对：时长表不同 {sub.times}、{full.times}")
+    pos = {(int(a), int(b)): i for i, (a, b) in enumerate(full.wins)}
+    miss = [(int(a), int(b)) for a, b in sub.wins if (int(a), int(b)) not in pos]
+    if miss:
+        raise ValueError(f"重合窗口核对：定律子集的窗口不在全集里：{miss[:5]}（共 {len(miss)} 个）")
+    rows = np.array([pos[(int(a), int(b))] for a, b in sub.wins])
+    for name in ("donors", "first_diff"):
+        a, b = getattr(sub, name), getattr(full, name)
+        if a is not None and b is not None and not np.array_equal(a, b[rows]):
+            raise ValueError(f"重合窗口核对：{name} 在两份文件里不同（{int(np.sum(a != b[rows]))} 个窗口）")
+    if set(sub.truth) != set(full.truth) or set(sub.ref) != set(full.ref):
+        raise ValueError("重合窗口核对：两份文件的量或参照读数不同")
+    worst = 0.
+    for q in sub.truth:
+        if sub.truth[q].shape != full.truth[q][rows].shape:
+            raise ValueError(f"重合窗口核对：真值 {q} 的形状不同")
+        d = float(np.abs(np.asarray(sub.truth[q], np.float64)-np.asarray(full.truth[q], np.float64)[rows]).max()); worst = max(worst, d)
+        if not d <= atol:
+            raise ValueError(f"重合窗口核对：仿真器真值 {q} 相差 {d:.3g}（容差 {atol}）")
+    cells = {}
+    for (ro, q), r in sub.ref.items():
+        f = full.ref[(ro, q)]
+        dm = float(np.abs(r["m"]-f["m"][rows]).max()); worst = max(worst, dm)
+        if not dm <= atol:
+            raise ValueError(f"重合窗口核对：{ro}|{q} 的运动幅度相差 {dm:.3g}（容差 {atol}）")
+        den = r["static"].mean(0)-r["floor"].mean(0)
+        for t, T in enumerate(sub.times):
+            c = {}
+            for n in ("floor", "static"):
+                num = abs(float(r[n][:, t].mean()-f[n][rows, t].mean()))
+                c[n] = num/den[t] if den[t] > 0 else (0. if num <= ZERO_ATOL else math.inf)
+                if not c[n] <= tol:
+                    raise ValueError(f"重合窗口核对：{ro}|{q} T={T} 的{'感知底' if n == 'floor' else '“不动”'}在两份文件里相差分母的 {c[n]:.3g}（容差 {tol}）")
+            cells[f"{ro}|{q}|{T}"] = c
+    return rows, dict(windows=int(len(rows)), truth_max=worst, tol=tol, atol=atol, cells=cells)
+
+
+def full_set_cells(full, w):
+    """§9.2 的两条和模型无关的补充，对定律子集判为中档准入的每个格子，在全集上看（w [1 + R, n]：判分工具登记的抽样计数，第 0 行全 1）：
+    (i) 归一化分母 Σs − Σf 在全测试集或任何一次抽样里不是正数 → 不进全集上的任何分析；(ii) 量程 (s̄ − f̄)/s̄ < 0.5 → 照用、照列。
+    → dict(cells [进全集分析的格子名], excluded [(i) 的], low_range [(ii) 的，不含 (i)], cells_range_ok [cells 去掉 (ii)])，都排好序。"""
+    cells, excluded, low = [], [], []
+    for dim, mro, rro, t, T, q in full.admitted():
+        r = full.ref[(rro, q)]; name = cell_name(dim, mro, T, q)
+        F = w@full.tsum(r["floor"][:, t]); S = w@full.tsum(r["static"][:, t])
+        if not (S-F > 0).all():
+            excluded.append(name); continue
+        cells.append(name)
+        if (S[0]-F[0])/S[0] < MIN_RANGE:
+            low.append(name)
+    return dict(cells=sorted(cells), excluded=sorted(excluded), low_range=sorted(low), cells_range_ok=sorted(set(cells)-set(low)))
+
+
+def representativeness(sub, full, rows):
+    """§9.4 的“子集代表性”表（与模型无关，只作描述）：每个中档准入的参照格子（读数|量|T），f̄、s̄、量程在全集和定律子集上各是多少；
+    Q-cf 的 m_w 在两批窗口上的中位数；逐轨迹参数在两批轨迹上的均值（场景文件带 params 时）。"""
+    out = dict(trajectories=dict(full=full.n, subset=sub.n), windows=dict(full=int(len(full.wins)), subset=int(len(sub.wins))), cells={}, m_cf={}, params=None)
+    for (ro, q), r in sorted(sub.ref.items()):
+        f = full.ref[(ro, q)]
+        for t, T in enumerate(sub.times):
+            if not r["adm"][t, MEDIUM]:
+                continue
+            e = {}
+            for name, x in (("full", f), ("subset", r)):
+                fl, st = float(x["floor"][:, t].mean()), float(x["static"][:, t].mean())
+                e[name] = dict(floor=fl, static=st, range=(st-fl)/st if st > 0 else None)
+            out["cells"][f"{ro}|{q}|{T}"] = e
+            if ro == FINE_CF:
+                out["m_cf"][f"{q}|{T}"] = dict(full=float(np.median(f["m"][:, t])), subset=float(np.median(r["m"][:, t])))
+    if full.params is not None:
+        names, vals = full.params
+        per = np.zeros((full.n, len(names))); per[full.inv] = vals                  # 每条轨迹一行（同一轨迹的窗口参数相同）
+        ids_sub = np.isin(full.ids, sub.ids)
+        out["params"] = {n: dict(full=float(per[:, i].mean()), subset=float(per[ids_sub, i].mean())) for i, n in enumerate(names)}
+    return out
+
+
 def cell_statistics(w, pack, readout, q, t, err=None):
     """一格在每次抽样里的量。w [R, n]。→ dict(theta {档: [R]}, reach {档: [R]}, estar [R]（给了模型窗口误差 err [W] 时）)。
     e* = (ē − ē_f)/(ē_static − ē_f) 不截断；D = Σ d / Σ m；分母 ≤ 0 的抽样为 nan。"""
     r = pack.ref[(readout, q)]
     F = w@pack.tsum(r["floor"][:, t]); S = w@pack.tsum(r["static"][:, t]); M = w@pack.tsum(r["m"][:, t])
     den = np.where(S-F > 0, S-F, np.nan); M = np.where(M > 0, M, np.nan)
+    if not pack.laws:                                                               # 全集：没有错误定律，只有 e*（不和 θ_k 比，§9.2）
+        return dict(theta={}, reach={}, **({} if err is None else dict(estar=(w@pack.tsum(np.asarray(err, np.float64))-F)/den)))
     E = np.tensordot(w, pack.tsum(np.moveaxis(r["dir"][:, :, :, t], 2, 0)), 1)       # [R, J, P]
     D = np.tensordot(w, pack.tsum(np.moveaxis(r["d"][:, :, :, t], 2, 0)), 1)/M[:, None, None]
     Es = (E-F[:, None, None])/den[:, None, None]
@@ -221,6 +343,8 @@ def check_theta(pack, w=None, rtol=1e-6, atol=1e-9):
     (2) 给了抽样计数 w（[1 + R, n]，和报告同样的抽样次数）且场景文件带 theta_ci 时，重算的 θ_k 重采样 2.5、97.5 分位等于报告里的。
         (1) 只看全集的和，窗口错位但总和不变时发现不了；(2) 看逐轨迹的配对，能发现。
     → 核过 (2) 的格子档数。"""
+    if not pack.laws:
+        raise ValueError("check_theta 要定律子集的场景文件（带方向定律和 θ_k）")
     w = np.ones((1, pack.n)) if w is None else w
     n_ci = 0
     for (ro, q), r in pack.ref.items():
@@ -248,6 +372,8 @@ def check_theta(pack, w=None, rtol=1e-6, atol=1e-9):
 def run_cells(pack, model, w):
     """一条运行的过档检验。→ {档: {维度: [dict(cell, estar, theta, diff, upper, p, pass_, valid)]}}（只含该档准入的格子）。
     某档准入的格子缺模型读数就报错（先补答卷，规格 §12.5、预登记 §2.1）。"""
+    if not pack.laws:
+        raise ValueError("过档只在定律子集上判（预登记 §9.2）：run_cells 要带方向定律和 θ_k 的场景文件")
     out = {name: {dim: [] for dim in DIMENSION_READOUTS} for name in TIER_NAMES}
     for dim, mro, rro, t, T, q in pack.cells():
         adm = pack.ref[(rro, q)]["adm"][t]
@@ -312,10 +438,23 @@ def admission_by_tier(pack):
     return out
 
 
-def dimension_scores(pack, model):
-    """描述：规格 §12.5 的维度分数（中档准入格子的 e* 截到 2 后等权平均，全测试集）。{维度: 分数或 None}。"""
+def cell_estars(pack, model, dims=("accuracy", "causal")):
+    """描述（§9.4 的并排报告）：{格子名: 这批窗口上的 e*（不截断；分母 ≤ 0 为 None）}，中档准入的格子。"""
+    w0 = np.ones((1, pack.n)); out = {}
+    for dim, mro, rro, t, T, q in pack.admitted():
+        if dim in dims and (mro, q) in model.e:
+            v = float(cell_statistics(w0, pack, rro, q, t, model.e[(mro, q)][:, t])["estar"][0])
+            out[cell_name(dim, mro, T, q)] = v if math.isfinite(v) else None
+    return out
+
+
+def dimension_scores(pack, model, only=None):
+    """描述：规格 §12.5 的维度分数（中档准入格子的 e* 截到 2 后等权平均，这批窗口的全部轨迹）。{维度: 分数或 None}。
+    only：只用这些格子名（全集上是 full_set_cells 的 cells）。"""
     w0 = np.ones((1, pack.n)); by = {dim: [] for dim in DIMENSION_READOUTS}
     for dim, mro, rro, t, T, q in pack.admitted():
+        if only is not None and cell_name(dim, mro, T, q) not in only:
+            continue
         if (mro, q) in model.e:
             by[dim].append(float(cell_statistics(w0, pack, rro, q, t, model.e[(mro, q)][:, t])["estar"][0]))
     out = {}
@@ -367,11 +506,13 @@ class TrendPlan:
     bins[量] [W, len(Ts)]；strata {层名: {量: [W, len(Ts)] bool}}；
     nat_edges[量] [2]：这些时长的全部登记窗口的自然运动幅度合在一起的三分位边界（全测试集定一次，恰在边界上归上一层）。"""
 
-    def __init__(self, pack):
+    def __init__(self, pack, cells=None):
+        """cells：进这批窗口分析的格子名（全集上是 full_set_cells 的 cells，§9.2 (i)）；给了的话时长还要每个量的因果响应格子都在里面。"""
         self.pack = pack
         self.qs = pack.quantities(FINE_CF)
         self.Ts = [T for t, T in enumerate(pack.times)
-                   if self.qs and all(pack.ref[(FINE_CF, q)]["adm"][t, MEDIUM] for q in self.qs)]
+                   if self.qs and all(pack.ref[(FINE_CF, q)]["adm"][t, MEDIUM] for q in self.qs)
+                   and (cells is None or all(cell_name("causal", FINE_CF, T, q) in cells for q in self.qs))]
         self.tidx = [pack.times.index(T) for T in self.Ts]
         self.written = len(self.Ts) >= MIN_T
         self.edges, self.bins, self.strata, self.notes, self.nat_edges = {}, {}, {}, [], {}

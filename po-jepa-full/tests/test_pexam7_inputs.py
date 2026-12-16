@@ -27,7 +27,8 @@ def theta_exact(r):
 TH = {k: theta_exact(r) for k, r in pt.TIERS}
 
 
-def synth_pack(n=12, qs=("y",), seed=0, adm=None, noise=0., readouts=("fine_main", "fine_cf", "coarse_main"), first_diff=None, starts=2):
+def synth_pack(n=12, qs=("y",), seed=0, adm=None, noise=0., readouts=("fine_main", "fine_cf", "coarse_main"), first_diff=None, starts=2,
+               start=False):
     """每条轨迹 starts 个窗口。floor f_w、static s_w、幅度 m_w 随机；方向定律误差 = f + e*_jp (s − f)，d = D_jp m：任何抽样里
     e*、D 都精确（noise > 0 时再乘随机因子，用来对照独立实现）。adm(ro, q) → [NT, 3] bool，缺省全准入。"""
     rng = np.random.default_rng(seed)
@@ -38,16 +39,31 @@ def synth_pack(n=12, qs=("y",), seed=0, adm=None, noise=0., readouts=("fine_main
     ref, truth = {}, {}
     for q in qs:
         truth[q] = rng.normal(size=(W, 2, NT, 2))*5
+    ystart = {q: truth[q][:, 0].mean(1)+rng.normal(size=(W, 2))+np.array([30., 0.]) for q in qs}     # start=True：起点读数（“不动”）
     for ro in readouts:
         for q in qs:
             f = rng.uniform(.5, 1.5, (W, NT)); s = f+rng.uniform(2, 6, (W, NT)); m = rng.uniform(.2, 3., (W, NT))
+            if start and ro.endswith("_main"):
+                s = np.linalg.norm(ystart[q][:, None]-truth[q][:, 0], axis=-1)
             jit = (1+noise*rng.uniform(-1, 1, (J, P, W, NT)))
             ref[(ro, q)] = dict(floor=f, static=s, m=m, dir=(f+es[:, :, None, None]*(s-f))*jit, d=Dk[:, :, None, None]*m*jit,
                                 adm=np.ones((NT, 3), bool) if adm is None else np.asarray(adm(ro, q), bool),
                                 theta=np.tile([TH[k] for k in X.TIER_NAMES], (NT, 1)))
     fd = np.zeros(W, int) if first_diff is None else np.asarray(first_diff)
     meta = dict(answers_sha256="aa", **{f"reader_sha256|{g}|{q}": f"b{g}{q}" for g in ("fine", "coarse", "native12") for q in qs})
-    return X.ScenePack(wins, TIMES, DOSES, ref, truth, fd, meta)
+    pack = X.ScenePack(wins, TIMES, DOSES, ref, truth, fd, meta, donors=wins[:, 0]+5, params=(("drive", "k"), np.repeat(rng.uniform(1, 2, (n, 2)), starts, 0)))
+    pack.ystart = ystart
+    return pack
+
+
+def split(pack, k):
+    """一个带定律的“全世界” pack → (定律子集：前 k 条轨迹, 全集：全部轨迹、只有真定律参照, 子集窗口在全集里的行号)。"""
+    rows = np.flatnonzero(pack.inv < k)
+    ref = {key: {n: (v[..., rows, :] if n in ("dir", "d") else v[rows] if n in ("floor", "static", "m") else v) for n, v in r.items()} for key, r in pack.ref.items()}
+    sub = X.ScenePack(pack.wins[rows], pack.times, pack.doses, ref, {q: v[rows] for q, v in pack.truth.items()}, pack.first_diff[rows], pack.meta,
+                      donors=pack.donors[rows], params=(pack.params[0], pack.params[1][rows]))
+    full = X.reference_only(sub, pack.wins, pack.ref, pack.truth, pack.first_diff, dict(pack.meta, answers_sha256="ff"), pack.donors, pack.params)
+    return sub, full, rows
 
 
 def synth_pred(pack, estar, seed=1, grids=("fine", "coarse"), stepwise=True):
@@ -463,27 +479,153 @@ def test_first_difference_tick():
         X.first_difference_tick(u, u[:3])
 
 
-def test_real_feature_check():
-    """同一个读卷器读模型所用缓存里的真实未来特征：窗口误差应当等于场景文件的感知底。"""
-    pack = synth_pack(n=6)
+def test_feature_check_against_floor_and_static():
+    """预登记 §9.3 末条：同一个读卷器读模型所用缓存里的真实未来特征、起点特征，窗口平均误差和场景文件的感知底、“不动”
+    相差多少个归一化分母 s̄ − f̄（每个时长取最大）。"""
+    pack = synth_pack(n=6, start=True)
     pred = synth_pred(pack, lambda ro, q, T: .2)
-    fl = pack.ref[("fine_main", "y")]["floor"]; tr = pack.truth["y"][:, 0]
-    unit = np.zeros(tr.shape); unit[..., 0] = 1.
+    r = pack.ref[("fine_main", "y")]; fl = r["floor"]; tr = pack.truth["y"][:, 0]
+    den = r["static"].mean(0)-fl.mean(0)
+    unit = np.zeros(tr.shape); unit[..., 1] = 1.
     perm = np.random.default_rng(3).permutation(len(pack.wins))
-    ok = X.ModelAnswers(pack, pack.wins[perm], pack.times, {k: v[perm] for k, v in pred.items()}, real={("fine", "y"): (tr+fl[..., None]*unit)[perm]})
-    assert ok.real_gap == {("fine", "y"): pytest.approx(0., abs=1e-12)}
-    off = fl.copy(); off[:, 2] *= 1.1                                             # 一个时长上偏 10%：取各时长的最大值
+    ok = X.ModelAnswers(pack, pack.wins[perm], pack.times, {k: v[perm] for k, v in pred.items()}, real={("fine", "y"): (tr+fl[..., None]*unit)[perm]},
+                        start={("fine", "y"): pack.ystart["y"][perm]})
+    assert ok.real_gap == {("fine", "y"): pytest.approx(0., abs=1e-12)} and ok.start_gap == {("fine", "y"): pytest.approx(0., abs=1e-12)}
+    off = fl.copy(); off[:, 2] *= 1.1                                             # 一个时长上感知底偏 10%：差 = 0.1 f̄ / (s̄ − f̄)，取各时长的最大值
     m = X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+off[..., None]*unit})
-    assert m.real_gap[("fine", "y")] == pytest.approx(.1)
+    assert m.real_gap[("fine", "y")] == pytest.approx(.1*fl[:, 2].mean()/den[2]) and m.start_gap == {}
+    # 平均相同、逐窗口不同也算过（§9.3 (c) 比的是格子平均）
+    sw = fl[::-1].copy()
+    assert X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+sw[..., None]*unit}).real_gap[("fine", "y")] == pytest.approx(0., abs=1e-12)
+    far = pack.ystart["y"]+np.array([1., 0.])                                      # 起点读数偏 1：约 1/(s̄ − f̄)
+    g = X.ModelAnswers(pack, pack.wins, pack.times, pred, start={("fine", "y"): far}).start_gap[("fine", "y")]
+    want = max(abs(np.linalg.norm(far[:, None]-tr, axis=-1).mean(0)-r["static"].mean(0))/den)
+    assert g == pytest.approx(want) and .01 < g < .1
     assert X.ModelAnswers(pack, pack.wins, pack.times, pred).real_gap == {}
-    with pytest.raises(ValueError, match="real"):
-        X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("native12", "y"): tr})
-    fl[:, 1] = 0.                                                                 # 某个时长的感知底恰为 0：误差也为 0 记 0，否则 inf（不出 nan）
+    for bad in (dict(real={("native12", "y"): tr}), dict(real={("fine", "y"): tr[:, :2]}), dict(start={("fine", "y"): tr}), dict(start={("fine", "z"): far})):
+        with pytest.raises(ValueError, match="real|start"):
+            X.ModelAnswers(pack, pack.wins, pack.times, pred, **bad)
+    r["static"][:, 1] = fl[:, 1]                                                  # 某个时长分母为 0：差也为 0 记 0，否则 inf（不出 nan）
     assert X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+fl[..., None]*unit}).real_gap[("fine", "y")] == pytest.approx(0., abs=1e-12)
-    bump = fl.copy(); bump[0, 1] = 1e-3
+    bump = fl.copy(); bump[0, 1] += 1e-3
     assert X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr+bump[..., None]*unit}).real_gap[("fine", "y")] == math.inf
-    with pytest.raises(ValueError, match="real"):
-        X.ModelAnswers(pack, pack.wins, pack.times, pred, real={("fine", "y"): tr[:, :2]})
+
+
+# —— 两批窗口（预登记 v1.2 §9）——
+
+def test_reference_only_pack_and_superset_answers():
+    world = synth_pack(n=20, qs=("pos", "vel"), seed=3)
+    sub, full, rows = split(world, 6)
+    assert sub.laws and not full.laws and sub.n == 6 and full.n == 20 and rows.tolist() == list(range(12))
+    assert all(np.array_equal(full.ref[k]["adm"], sub.ref[k]["adm"]) for k in sub.ref)
+    for fn in (lambda: X.run_cells(full, None, None), lambda: X.check_theta(full)):         # 过档、θ_k 只在定律子集上
+        with pytest.raises(ValueError, match="定律子集"):
+            fn()
+    pred = synth_pred(world, lambda ro, q, T: .3)
+    perm = np.random.default_rng(0).permutation(len(world.wins))
+    shuffled = {k: v[perm] for k, v in pred.items()}
+    with pytest.raises(ValueError, match="窗口"):
+        X.ModelAnswers(sub, world.wins[perm], world.times, shuffled)                              # 不说 superset 就要求窗口集合相同
+    m_sub = X.ModelAnswers(sub, world.wins[perm], world.times, shuffled, superset=True)
+    m_full = X.ModelAnswers(full, world.wins[perm], world.times, shuffled)
+    for k in m_full.e:
+        assert np.array_equal(m_sub.e[k], m_full.e[k][rows])
+    with pytest.raises(ValueError, match="窗口"):
+        X.ModelAnswers(sub, world.wins[2:], world.times, {k: v[2:] for k, v in pred.items()}, superset=True)     # 定律子集的窗口缺了
+    # 全集的格子和、幅度箱照出；e* 有，θ_k 没有
+    st = X.cell_statistics(np.ones((1, 20)), full, "fine_cf", "pos", 1, m_full.e[("fine_cf", "pos")][:, 1])
+    assert st["theta"] == {} and st["estar"][0] == pytest.approx(.3)
+    assert X.reference_cells(full)["causal|fine_cf|2|pos.floor"].shape == (20,) and X.TrendPlan(full).written
+    assert X.cell_estars(full, m_full)["causal|fine_cf|8|vel"] == pytest.approx(.3) and set(X.dimension_scores(full, m_full)) == set(X.DIMENSION_READOUTS)
+    r = {k: dict(v) for k, v in world.ref.items()}; del r[("fine_cf", "pos")]
+    with pytest.raises(ValueError, match="参照读数或量不同"):
+        X.reference_only(sub, world.wins, r, world.truth)
+    mixed = {k: dict(v) for k, v in sub.ref.items()}; del mixed[("fine_cf", "pos")]["dir"]
+    with pytest.raises(ValueError, match="方向定律"):
+        X.ScenePack(sub.wins, sub.times, sub.doses, mixed, sub.truth)
+
+
+def test_check_overlap():
+    """§9.3：定律子集的窗口在两份文件里，定义、真值、感知底和“不动”的格子平均要对得上。"""
+    world = synth_pack(n=20, seed=3)
+    sub, full, rows = split(world, 6)
+    got, rep = X.check_overlap(sub, full)
+    assert got.tolist() == rows.tolist() and rep["windows"] == 12 and rep["truth_max"] == 0. and len(rep["cells"]) == 12
+    assert all(v == dict(floor=0., static=0.) for v in rep["cells"].values())
+    perm = np.random.default_rng(1).permutation(40)                                       # 全集的行序任意
+
+    def shuffled(**change):
+        base = dict(wins=world.wins[perm], ref={k: {n: v[perm] for n, v in r.items() if n in ("floor", "static", "m")} for k, r in world.ref.items()},
+                    truth={q: v[perm] for q, v in world.truth.items()}, first_diff=world.first_diff[perm], donors=world.donors[perm])
+        base.update(change)
+        return X.reference_only(sub, **base)
+    assert np.array_equal(world.wins[perm][X.check_overlap(sub, shuffled())[0]], sub.wins)
+    den = sub.ref[("fine_cf", "y")]["static"].mean(0)-sub.ref[("fine_cf", "y")]["floor"].mean(0)
+
+    def bumped(name, t, frac):                                                              # 全集那份的某个格子在子集窗口上平均偏 frac·(s̄ − f̄)
+        ref = {k: {n: v.copy() for n, v in r.items() if n in ("floor", "static", "m")} for k, r in world.ref.items()}
+        ref[("fine_cf", "y")][name][rows, t] += frac*den[t]
+        return X.reference_only(sub, world.wins, ref, world.truth, world.first_diff, donors=world.donors)
+    assert X.check_overlap(sub, bumped("floor", 2, .009))[1]["cells"]["fine_cf|y|4"]["floor"] == pytest.approx(.009)
+    for name, word in (("floor", "感知底"), ("static", "不动")):
+        with pytest.raises(ValueError, match=word):
+            X.check_overlap(sub, bumped(name, 2, .011))
+    X.check_overlap(sub, bumped("static", 0, .04), tol=.05)
+    t2 = {q: v.copy() for q, v in world.truth.items()}; t2["y"][3, 1, 2, 0] += 1e-8
+    with pytest.raises(ValueError, match="真值"):
+        X.check_overlap(sub, shuffled(wins=world.wins, ref=world.ref, truth=t2, first_diff=world.first_diff, donors=world.donors))
+    t2["y"][3, 1, 2, 0] -= 1e-8; t2["y"][3, 1, 2, 0] += 5e-10
+    X.check_overlap(sub, X.reference_only(sub, world.wins, world.ref, t2, world.first_diff, donors=world.donors))
+    m2 = {k: {n: v.copy() for n, v in r.items()} for k, r in world.ref.items()}; m2[("fine_cf", "y")]["m"][0, 0] += 1e-6
+    with pytest.raises(ValueError, match="运动幅度"):
+        X.check_overlap(sub, X.reference_only(sub, world.wins, m2, world.truth))
+    d2 = world.donors.copy(); d2[5] += 1
+    with pytest.raises(ValueError, match="donors"):
+        X.check_overlap(sub, X.reference_only(sub, world.wins, world.ref, world.truth, world.first_diff, donors=d2))
+    f2 = world.first_diff.copy(); f2[5] = 3
+    with pytest.raises(ValueError, match="first_diff"):
+        X.check_overlap(sub, X.reference_only(sub, world.wins, world.ref, world.truth, f2))
+    X.check_overlap(sub, X.reference_only(sub, world.wins, world.ref, world.truth))        # 全集没带 donor、first_diff：不比
+    keep = np.arange(40) != 4                                                               # 全集少一个子集的窗口
+    with pytest.raises(ValueError, match="不在全集里"):
+        X.check_overlap(sub, X.reference_only(sub, world.wins[keep], {k: {n: v[keep] for n, v in r.items() if n in ("floor", "static", "m")} for k, r in world.ref.items()},
+                                              {q: v[keep] for q, v in world.truth.items()}))
+    zero = synth_pack(n=20, seed=3); zr = zero.ref[("fine_cf", "y")]; zr["static"][:, 1] = zr["floor"][:, 1]      # 分母为 0 的格子：平均相同才过
+    zs, zf, _ = split(zero, 6)
+    X.check_overlap(zs, zf)
+    zf.ref[("fine_cf", "y")]["floor"][0, 1] += 1e-6
+    with pytest.raises(ValueError, match="感知底"):
+        X.check_overlap(zs, zf)
+
+
+def test_full_set_cells_and_representativeness():
+    """§9.2 (i)(ii)、§9.4：准入由定律子集定；全集上分母不是正数的格子不进分析，量程低的照用照列。"""
+    adm = lambda ro, q: np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1], [1, 1, 1]], bool)     # noqa: E731  T=2 中档不准入
+    world = synth_pack(n=40, seed=8, adm=adm)
+    sub, full, rows = split(world, 10)
+    w = R.scene_draws({"s": 40})["s"]
+    fs = X.full_set_cells(full, w)
+    names = sorted(X.cell_name(d, m, T, q) for d, m, r, t, T, q in full.admitted())
+    assert fs == dict(cells=names, excluded=[], low_range=[], cells_range_ok=names) and len(names) == 3*3+2 and "accuracy|fine_main|2|y" not in names
+    r = full.ref[("fine_cf", "y")]
+    r["static"][:, 3] = 1.5*r["floor"][:, 3]                                               # 量程 1/3：(ii)
+    one = full.inv == 7                                                                    # 一条轨迹上 s < f，其余 s = f：只抽到它时分母才 < 0…
+    r["static"][:, 0] = r["floor"][:, 0]; r["static"][one, 0] += .5                        # …全集上分母 > 0，但抽不到第 7 条的抽样里分母 = 0：(i)
+    fs = X.full_set_cells(full, w)
+    assert fs["excluded"] == ["causal|fine_cf|1|y"] and fs["low_range"] == ["causal|fine_cf|8|y"]
+    assert fs["cells"] == [c for c in names if c != "causal|fine_cf|1|y"] and fs["cells_range_ok"] == [c for c in fs["cells"] if c != "causal|fine_cf|8|y"]
+    assert X.full_set_cells(full, np.ones((1, 40)))["excluded"] == []                      # 只看全集时它没问题：必须看登记的每一次抽样
+    plan = X.TrendPlan(full, set(fs["cells"]))
+    assert plan.Ts == [4, 8] and not plan.written and X.TrendPlan(full).Ts == [1, 4, 8]    # (i) 的时长不进 8.3
+    rep = X.representativeness(sub, full, rows)
+    assert rep["trajectories"] == dict(full=40, subset=10) and rep["windows"] == dict(full=80, subset=20) and len(rep["cells"]) == 9
+    c = rep["cells"]["fine_cf|y|8"]
+    assert c["full"]["range"] == pytest.approx(1/3) and c["subset"]["range"] > .5           # 定律子集那份没动
+    assert c["subset"]["floor"] == pytest.approx(sub.ref[("fine_cf", "y")]["floor"][:, 3].mean()) and "fine_main|y|2" not in rep["cells"]
+    assert rep["m_cf"]["y|4"] == dict(full=float(np.median(r["m"][:, 2])), subset=float(np.median(sub.ref[("fine_cf", "y")]["m"][:, 2])))
+    per = world.params[1][::2]
+    assert rep["params"] == {"drive": dict(full=pytest.approx(per[:, 0].mean()), subset=pytest.approx(per[:10, 0].mean())),
+                             "k": dict(full=pytest.approx(per[:, 1].mean()), subset=pytest.approx(per[:10, 1].mean()))}
 
 
 def test_scene_pack_validation():
@@ -592,42 +734,68 @@ def test_trend_counts_table():
 
 # —— 命令行：落盘后判分工具能原样读 ——
 
-def write_scene(folder, pack):
-    d = folder / "windows"; d.mkdir(parents=True)
-    z = dict(wins=pack.wins, times=pack.times, doses=pack.doses, first_diff=pack.first_diff, **pack.meta)
+SUB = 30                                                           # 定律子集：前 30 条轨迹
+
+
+def _save_scene(path, pack):
+    z = dict(wins=pack.wins, times=pack.times, first_diff=pack.first_diff, donors=pack.donors, win_param_names=np.array(pack.params[0]),
+             win_params=pack.params[1], **pack.meta)
+    if pack.laws:
+        z["doses"] = pack.doses
     for (ro, q), r in pack.ref.items():
-        z.update({f"{ro}|{q}.{n}": v for n, v in r.items()})
+        z.update({f"{ro}|{q}.{n}": v for n, v in r.items() if pack.laws or n in ("floor", "static", "m")})
     z.update({f"truth|{q}": v for q, v in pack.truth.items()})
-    np.savez(d / "scene.npz", **z)
+    np.savez(path, **z)
 
 
-def write_run(folder, pack, arm, seed, estar, perm=None, **meta):
-    pred = synth_pred(pack, estar, seed=seed)
-    perm = np.arange(len(pack.wins)) if perm is None else perm
-    np.savez(folder / "windows" / f"{arm}_seed{seed}.npz", wins=pack.wins[perm], times=pack.times,
-             **{f"{g}|{q}.pred": v[perm] for (g, q), v in pred.items()}, **{**pack.meta, **meta})
+def write_scene(folder, world, k=SUB, full=True):
+    """world：带定律的“全世界”。写定律子集 scene.npz（前 k 条轨迹）和全集 scene_full.npz。→ (sub, full, rows)。"""
+    d = folder / "windows"; d.mkdir(parents=True, exist_ok=True)
+    sub, fl, rows = split(world, k)
+    _save_scene(d / "scene.npz", sub)
+    if full:
+        _save_scene(d / "scene_full.npz", fl)
+    return sub, fl, rows
+
+
+def write_run(folder, world, arm, seed, estar, perm=None, real=1., start=0., drop=(), **meta):
+    """对全集的全部窗口作答；.real = 真值 + real × 感知底，.start = 起点读数 + start。"""
+    pred = synth_pred(world, estar, seed=seed)
+    perm = np.arange(len(world.wins)) if perm is None else perm
+    z = {f"{g}|{q}.pred": v[perm] for (g, q), v in pred.items()}
+    for (g, q) in pred:
+        if g != "stepwise":
+            tr = world.truth[q][:, 0]; unit = np.zeros(tr.shape); unit[..., 1] = 1.
+            z[f"{g}|{q}.real"] = (tr+real*world.ref[(f"{g}_main", q)]["floor"][..., None]*unit)[perm]
+            z[f"{g}|{q}.start"] = (world.ystart[q]+start)[perm]
+    for k in drop:
+        del z[k]
+    np.savez(folder / "windows" / f"{arm}_seed{seed}.npz", wins=world.wins[perm], times=world.times, **z, **{**world.meta, "answers_sha256": "ff", **meta})
 
 
 LEVEL = {"A1": .05, "A2": .15, "A3": .5, "A4": .4, "A5": .5, "A6": .6}
+TOOL = str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py")
 
 
 def test_cli_writes_what_the_judge_reads(tmp_path):
     root = tmp_path / "exam"
-    packs = {DWS: synth_pack(n=100, seed=1), PES: synth_pack(n=100, qs=("pos", "vel"), seed=2, first_diff=np.array([0, 2]*100))}
+    worlds = {DWS: synth_pack(n=100, seed=1, start=True), PES: synth_pack(n=100, qs=("pos", "vel"), seed=2, first_diff=np.array([0, 2]*100), start=True)}
+    packs = {}
 
     def estar(arm, s):                                         # 对照的 Q-cf 优势差距随时长扩大；A3 在单摆的 Q-cf 过不了中档
         return lambda ro, q, T: (LEVEL[arm]+(.02*math.log2(T) if arm != "A1" and ro == "fine_cf" else 0)
                                  + (.3 if (arm, s, ro) == ("A3", PES, "fine_cf") else 0))
-    for s, pack in packs.items():
-        write_scene(root / "ID" / s, pack)
+    for s, world in worlds.items():
+        packs[s] = write_scene(root / "ID" / s, world)
         for arm in LEVEL:
             if arm in ("A5", "A6") and s != DWS:
                 continue
             for seed in (1703, 1704, 1705)+((1706,) if (arm, s) == ("A3", DWS) else ()):
-                write_run(root / "ID" / s, pack, arm, seed, estar(arm, s), perm=np.random.default_rng(seed).permutation(200), checkpoint=f"ckpt/{arm}/{seed}")
+                write_run(root / "ID" / s, world, arm, seed, estar(arm, s), perm=np.random.default_rng(seed).permutation(200), checkpoint=f"ckpt/{arm}/{seed}")
     (root / "ID" / "expected.json").write_text(json.dumps({arm: ["double_well"]+([] if arm in ("A5", "A6") else [PES]) for arm in LEVEL}))
     tool = lambda name: str(ROOT / "tools/physics_exam_dwad" / name)        # noqa: E731
-    subprocess.run([sys.executable, "-I", tool("pexam7_inputs.py"), "--root", str(root), "--draws", "200"], check=True, capture_output=True)
+    subprocess.run([sys.executable, "-I", TOOL, "--root", str(root), "--draws", "200"], check=True, capture_output=True)
+    # —— 定律子集（30 条）：绝对档位 ——
     ab = json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))
     assert set(ab) == set(LEVEL) and set(ab["A3"][DWS]) == {"1703", "1704", "1705", "1706"} and set(ab["A5"]) == {DWS}
     assert .05 < TH["light"] < .15 < TH["medium"] < .5 < .56 < TH["heavy"] < .8
@@ -638,25 +806,44 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
     assert [(ab["A3"][DWS]["1706"]["causal"][k]["verdict"], ab["A3"][DWS]["1706"]["causal"][k]["p"]) for k in X.TIER_NAMES] == [(None, 1.), (None, 1.), (None, 0.)]
     assert ab["A1"][PES]["1704"]["mechanism"]["medium"]["n_cells"] == 0 and set(ab["A1"][PES]["1704"]) == set(pt.DIMENSIONS)
     at = json.loads((root / "ID" / PES / "admission_tiers.json").read_text())
-    assert at == X.admission_by_tier(packs[PES]) and len(at["light"]["causal"]) == 8 and at["heavy"]["mechanism"] == []
+    assert at == X.admission_by_tier(packs[PES][0]) and len(at["light"]["causal"]) == 8 and at["heavy"]["mechanism"] == []
     assert [ab["A3"][PES]["1703"]["causal"][k]["verdict"] for k in X.TIER_NAMES] == ["fail", "fail", "fail"]
     det = json.loads((root / "ID" / "absolute_detail.json").read_text(encoding="utf-8"))
-    assert det["resampling"] == dict(kind="trajectory-cluster bootstrap as pexam3_score.boots", seed=20261215, draws=200)
+    assert det["resampling"] == dict(kind="trajectory-cluster bootstrap as pexam3_score.boots", seed=20261215, draws=200) and "law subset" in det["windows"]
     run = det["runs"][f"A1/{DWS}/seed1704"]
-    assert run["notes"]["checkpoint"] == "ckpt/A1/1704" and run["dimension_scores"]["accuracy"] == pytest.approx(.05) and run["trajectories"] == 100
+    assert run["notes"]["checkpoint"] == "ckpt/A1/1704" and run["trajectories"] == 30 and run["windows"] == 60 and run["judged_on"].startswith("law subset: 30 test")
+    assert run["full_set"] == dict(trajectories=100, windows=200) and run["dimension_scores_full_set"]["accuracy"] == pytest.approx(.05)
+    assert run["estar_full_set"].keys() == run["estar_law_subset"].keys() and len(run["estar_full_set"]) == 8        # 两项核心指标并排报（§9.4）
+    assert run["estar_full_set"]["causal|fine_cf|4|y"] == pytest.approx(.05) == run["estar_law_subset"]["causal|fine_cf|4|y"]
+    assert run["feature_check"]["on"] == "full set" and max(list(run["feature_check"]["real"].values())+list(run["feature_check"]["start"].values())) < 1e-9
+    assert run["cells"]["medium"]["causal"][0]["theta"] == pytest.approx(TH["medium"])
+    # —— 全集（100 条）：逐轨迹和、幅度箱、计数表 ——
+    sub, full, rows = packs[PES]
+    ref = np.load(root / "ID" / PES / "reference.npz"); a1 = np.load(root / "ID" / PES / "A1_seed1703.npz")
+    assert ref["ids"].tolist() == full.ids.tolist() and len(ref["ids"]) == 100 and a1["ids"].tolist() == full.ids.tolist()
+    assert np.allclose(ref["causal|fine_cf|4|pos.floor"], full.tsum(full.ref[("fine_cf", "pos")]["floor"][:, 2])) and a1["trend|all|4|pos.err"].shape == (100, 8)
     tb = json.loads((root / "ID" / PES / "trend_bins.json").read_text(encoding="utf-8"))
     assert tb["Ts"] == [1, 2, 4, 8] and tb["first_difference"]["4"]["counts"] == {"0": 100, "1": 0, "2": 100, "3": 0} and "from_start" in tb["windows"]
-    assert json.loads((root / "ID" / DWS / "admitted.json").read_text()) == X.admitted_cells(packs[DWS])
+    assert tb["windows_set"] == "full" and tb["edges"]["pos"] == np.quantile(worlds[PES].ref[("fine_cf", "pos")]["m"].ravel(), np.arange(1, 8)/8).tolist()
+    assert json.loads((root / "ID" / DWS / "admitted.json").read_text()) == X.admitted_cells(packs[DWS][1])
+    fs = json.loads((root / "ID" / DWS / "full_set_cells.json").read_text())
+    assert fs["cells"] == fs["cells_range_ok"] == X.admitted_cells(packs[DWS][1]) and fs["excluded"] == fs["low_range"] == [] and fs["law_subset_trajectories"] == 30
     tc = json.loads((root / "ID" / PES / "trend_counts.json").read_text(encoding="utf-8"))
     jw = R.scene_draws({s: 100 for s in packs})[PES]
-    assert tc["quantities"] == json.loads(json.dumps(X.TrendPlan(packs[PES]).counts(jw))) and tc["Ts"] == [1, 2, 4, 8] and tc["windows"] == 200
+    assert tc["quantities"] == json.loads(json.dumps(X.TrendPlan(full).counts(jw))) and tc["Ts"] == [1, 2, 4, 8] and tc["windows"] == 200
     assert tc["thresholds"] == dict(min_windows=20, min_range=.5, min_bins=2, min_horizons=3)
+    ov = json.loads((root / "ID" / PES / "overlap_check.json").read_text())
+    assert ov["windows"] == 60 and ov["truth_max"] == 0. and len(ov["cells"]) == 6*4
+    sr = json.loads((root / "ID" / PES / "subset_representativeness.json").read_text())
+    assert sr == json.loads(json.dumps(dict(scene=PES, table="ID", **X.representativeness(sub, full, rows)))) and sr["trajectories"] == dict(full=100, subset=30)
+    # —— 判分工具原样读 ——
     (root / "r_col.json").write_text(json.dumps({s: {arm: {str(sd): .5 for sd in v} for arm, v in ab.items() if s in v for v in [ab[arm][s]]} for s in packs}))
     out = tmp_path / "out"
-    subprocess.run([sys.executable, "-I", tool("pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min"], check=True, capture_output=True)
+    r = subprocess.run([sys.executable, "-I", tool("pexam6_judge.py"), "--root", str(root), "--output", str(out), "--version", "min"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
     j = json.loads((out / "exam_relative_judgement.json").read_text(encoding="utf-8"))
     t = j["tables"]["ID"]
-    assert j["inputs"] == dict(r_col=True, absolute=["ID"]) and t["problems"] == [] and t["trajectories"] == {DWS: 100, PES: 100}
+    assert j["inputs"]["r_col"] is True and j["inputs"]["absolute"] == ["ID"] and t["problems"] == [] and t["trajectories"] == {DWS: 100, PES: 100}
     assert t["A1-A3"]["accuracy"]["verdict"] == "win" and t["A1-A3"]["causal"]["verdict"] == "win"
     assert t["A1-A3"]["accuracy"]["merged"] == pytest.approx(.45)                                       # 判分工具从落盘的和里读回目标 e*
     su = t["summary"]["A3"]
@@ -670,15 +857,75 @@ def test_cli_writes_what_the_judge_reads(tmp_path):
     assert t["trend"]["strata"]["nat2"]["A1-A3"]["judgeable"] is False
 
 
+def test_cli_two_window_sets(tmp_path):
+    """预登记 §9：没有全集参照时只出定律子集的结论；重合窗口对不上、读卷器不同不出任何东西；全集撤掉后旧的全集输出不留。"""
+    root = tmp_path / "exam"; sd = root / "ID" / DWS
+    world = synth_pack(n=40, seed=1, start=True)
+    cmd = [sys.executable, "-I", TOOL, "--root", str(root), "--draws", "50"]
+    write_scene(sd, world, k=10, full=False)
+    (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
+    write_run(sd, world, "A1", 1703, lambda ro, q, T: .05, answers_sha256="aa")            # 没有全集时答卷绑定定律子集那份
+    r = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    assert "no scene_full.npz" in r.stdout and not (sd / "reference.npz").exists() and not (sd / "A1_seed1703.npz").exists()
+    ab = json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))
+    assert ab["A1"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass" and (sd / "admission_tiers.json").exists()
+    det = json.loads((root / "ID" / "absolute_detail.json").read_text(encoding="utf-8"))["runs"][f"A1/{DWS}/seed1703"]
+    assert det["feature_check"]["on"] == "law subset" and "estar_full_set" not in det and det["trajectories"] == 10
+    sub, full, rows = write_scene(sd, world, k=10)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "answers_sha256" in r.stderr                                  # 有全集时答卷要绑定全集那份
+    write_run(sd, world, "A1", 1703, lambda ro, q, T: .05)
+    subprocess.run(cmd, check=True, capture_output=True)
+    assert np.load(sd / "reference.npz")["ids"].tolist() == full.ids.tolist() and np.load(sd / "A1_seed1703.npz")["accuracy|fine_main|1|y.err"].shape == (40,)
+    for f in (sd / "reference.npz", sd / "A1_seed1703.npz", sd / "admitted.json"):
+        f.unlink()
+    # 重合窗口核对不过：什么都不写
+    bad = synth_pack(n=40, seed=1, start=True); bad.ref[("fine_cf", "y")]["floor"][rows, 1] *= 1.2
+    _save_scene(sd / "windows" / "scene_full.npz", split(bad, 10)[1]); _save_scene(sd / "windows" / "scene.npz", sub)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "重合窗口核对" in r.stderr and not (sd / "reference.npz").exists()
+    assert subprocess.run(cmd+["--tol", "0.5"], capture_output=True).returncode == 0
+    full.meta["reader_sha256|fine|y"] = "other"
+    _save_scene(sd / "windows" / "scene_full.npz", full)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "other readers" in r.stderr
+    (sd / "windows" / "scene_full.npz").unlink()                                              # 全集撤掉：旧的全集输出要清
+    write_run(sd, world, "A1", 1703, lambda ro, q, T: .05, answers_sha256="aa")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "stale outputs" in r.stderr and "reference.npz" in r.stderr
+    subprocess.run(cmd+["--prune"], check=True, capture_output=True)
+    assert not (sd / "reference.npz").exists() and not (sd / "A1_seed1703.npz").exists() and not (sd / "trend_counts.json").exists() and (sd / "admission_tiers.json").exists()
+
+
+def test_cli_full_set_cells_exclusion(tmp_path):
+    """§9.2 (i)：全集上分母在某次登记抽样里不是正数的准入格子不进 admitted.json、不进 8.3 的时长；(ii) 的格子照用、另列。绝对档位不受影响。"""
+    root = tmp_path / "exam"; sd = root / "ID" / DWS
+    world = synth_pack(n=40, seed=8, start=True)
+    r = world.ref[("fine_cf", "y")]; out = world.inv >= 2      # 只动定律子集（这里 2 条）以外的窗口，重合核对照过；抽不到这 2 条的抽样里分母 = 0
+    r["static"][out, 0] = r["floor"][out, 0]
+    r["static"][out, 3] = 1.2*r["floor"][out, 3]
+    sub, full, _ = write_scene(sd, world, k=2)
+    (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
+    write_run(sd, world, "A1", 1703, lambda ro, q, T: .05)
+    subprocess.run([sys.executable, "-I", TOOL, "--root", str(root), "--draws", "50"], check=True, capture_output=True)
+    fs = json.loads((sd / "full_set_cells.json").read_text())
+    assert fs["excluded"] == ["causal|fine_cf|1|y"] and fs["low_range"] == ["causal|fine_cf|8|y"] and len(fs["cells"]) == 14 and len(fs["cells_range_ok"]) == 13
+    assert json.loads((sd / "admitted.json").read_text()) == fs["cells"]
+    tb = json.loads((sd / "trend_bins.json").read_text(encoding="utf-8"))
+    assert tb["Ts"] == [2, 4, 8] and "trend|all|1|y.floor" not in np.load(sd / "reference.npz").files
+    ab = json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))
+    assert ab["A1"][DWS]["1703"]["causal"]["medium"]["n_cells"] == 4 and len(json.loads((sd / "admission_tiers.json").read_text())["medium"]["causal"]) == 4
+
+
 def test_cli_expected_scenes_and_stale_outputs(tmp_path):
     """Codex PEXAM7 P1-2、P1-3：族按任务清单，不从答卷反推；源答卷没了的旧输出不留给判分工具。"""
     root = tmp_path / "exam"
-    packs = {DWS: synth_pack(n=8, seed=1), PES: synth_pack(n=8, seed=2)}
-    for s, pack in packs.items():
-        write_scene(root / "ID" / s, pack)
-    write_run(root / "ID" / DWS, packs[DWS], "A3", 1703, lambda ro, q, T: .05)
-    write_run(root / "ID" / DWS, packs[DWS], "A5", 1703, lambda ro, q, T: .05)
-    cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root), "--draws", "50"]
+    worlds = {DWS: synth_pack(n=16, seed=1, start=True), PES: synth_pack(n=16, seed=2, start=True)}
+    for s, world in worlds.items():
+        write_scene(root / "ID" / s, world, k=8)
+    write_run(root / "ID" / DWS, worlds[DWS], "A3", 1703, lambda ro, q, T: .05)
+    write_run(root / "ID" / DWS, worlds[DWS], "A5", 1703, lambda ro, q, T: .05)
+    cmd = [sys.executable, "-I", TOOL, "--root", str(root), "--draws", "50"]
     r = subprocess.run(cmd, capture_output=True)
     assert r.returncode != 0 and b"expected.json is missing" in r.stderr
     ex = root / "ID" / "expected.json"
@@ -688,7 +935,7 @@ def test_cli_expected_scenes_and_stale_outputs(tmp_path):
     e = ab["A3"][DWS]["1703"]["causal"]["medium"]                              # 单摆整场景没到：不出结论，原料照给
     assert e["verdict"] is None and e["p"] == 0. and e["n_cells"] == 4 and PES in e["family"]
     assert ab["A5"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass" and (root / "ID" / PES / "reference.npz").exists()
-    write_run(root / "ID" / PES, packs[PES], "A3", 1703, lambda ro, q, T: .05)
+    write_run(root / "ID" / PES, worlds[PES], "A3", 1703, lambda ro, q, T: .05)
     subprocess.run(cmd, check=True, capture_output=True)
     assert json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] == "pass"
     for bad in ({"A3": ["double_well"], "A5": [DWS]}, {"A3": ["double_well", "pendulum"]}, {"A3": ["double_well", "cartpole"], "A5": [DWS]}):
@@ -700,48 +947,57 @@ def test_cli_expected_scenes_and_stale_outputs(tmp_path):
     assert r.returncode != 0 and b"stale outputs" in r.stderr and (root / "ID" / PES / "A3_seed1703.npz").exists()
     subprocess.run(cmd+["--prune"], check=True, capture_output=True)
     assert not (root / "ID" / PES / "A3_seed1703.npz").exists() and (root / "ID" / DWS / "A3_seed1703.npz").exists()
+    assert (root / "ID" / PES / "reference.npz").exists()                      # 全集参照还在：与模型无关的输出照留
     assert json.loads((root / "ID" / "absolute.json").read_text(encoding="utf-8"))["A3"][DWS]["1703"]["causal"]["medium"]["verdict"] is None
 
 
 def test_cli_cross_checks_theta_intervals(tmp_path):
     root = tmp_path / "exam"
-    pack = with_ci(synth_pack(n=30, noise=.3, seed=5), X.cluster_counts(30, 60))
-    write_scene(root / "ID" / DWS, pack)
-    with np.load(root / "ID" / DWS / "windows" / "scene.npz") as z:
-        d = {k: z[k] for k in z.files}
-    np.savez(root / "ID" / DWS / "windows" / "scene.npz", reps=60, **d)
+    world = synth_pack(n=40, noise=.3, seed=5, start=True)
+    sub, full, _ = split(world, 30)
+    with_ci(sub, X.cluster_counts(30, 60))
+    d = root / "ID" / DWS / "windows"; d.mkdir(parents=True)
+    _save_scene(d / "scene.npz", sub); _save_scene(d / "scene_full.npz", full)
+    with np.load(d / "scene.npz") as z:
+        dd = {k: z[k] for k in z.files}
+    np.savez(d / "scene.npz", reps=60, **dd)
     (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
-    cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root)]
+    cmd = [sys.executable, "-I", TOOL, "--root", str(root)]
     r = subprocess.run(cmd+["--draws", "60"], check=True, capture_output=True, text=True)
     assert "theta_k intervals cross-checked 36" in r.stdout
     r = subprocess.run(cmd+["--draws", "50"], check=True, capture_output=True, text=True)
     assert "cross-checked 0" in r.stdout and "not cross-checked" in r.stdout
-    d["fine_cf|y.dir"] = d["fine_cf|y.dir"][:, :, np.random.default_rng(0).permutation(60)]
-    np.savez(root / "ID" / DWS / "windows" / "scene.npz", reps=60, **d)
+    dd["fine_cf|y.dir"] = dd["fine_cf|y.dir"][:, :, np.random.default_rng(0).permutation(60)]
+    np.savez(d / "scene.npz", reps=60, **dd)
     r = subprocess.run(cmd+["--draws", "60"], capture_output=True)
     assert r.returncode != 0 and "重采样区间".encode() in r.stderr
 
 
 def test_cli_refuses_other_reader_or_answers(tmp_path):
-    root = tmp_path / "exam"
-    pack = synth_pack(n=6)
-    write_scene(root / "ID" / DWS, pack)
+    root = tmp_path / "exam"; sd = root / "ID" / DWS
+    world = synth_pack(n=12, start=True)
+    write_scene(sd, world, k=6)
     (root / "ID" / "expected.json").write_text(json.dumps({"A1": [DWS]}))
-    cmd = [sys.executable, "-I", str(ROOT / "tools/physics_exam_dwad/pexam7_inputs.py"), "--root", str(root), "--draws", "10"]
-    for bad in ({"reader_sha256|fine|y": "zz"}, {"answers_sha256": "zz"}, {"reader_sha256|coarse|y": "zz"}):
-        write_run(root / "ID" / DWS, pack, "A1", 1703, lambda ro, q, T: .1, **bad)
+    cmd = [sys.executable, "-I", TOOL, "--root", str(root), "--draws", "10"]
+    for bad in ({"reader_sha256|fine|y": "zz"}, {"answers_sha256": "zz"}, {"answers_sha256": "aa"}, {"reader_sha256|coarse|y": "zz"}):
+        write_run(sd, world, "A1", 1703, lambda ro, q, T: .1, **bad)
         r = subprocess.run(cmd, capture_output=True)
         assert r.returncode != 0 and b"another reader" in r.stderr
-    fl = pack.ref[("fine_main", "y")]["floor"]; unit = np.zeros(pack.truth["y"][:, 0].shape); unit[..., 1] = 1.
-    real = lambda k: {"fine|y.real": pack.truth["y"][:, 0]+k*fl[..., None]*unit}          # noqa: E731
-    write_run(root / "ID" / DWS, pack, "A1", 1703, lambda ro, q, T: .1, **real(1.05))
-    r = subprocess.run(cmd, capture_output=True)
-    assert r.returncode != 0 and b"perception floor" in r.stderr                            # 默认容差 0.02
-    subprocess.run(cmd+["--real-tol", "0.06"], check=True, capture_output=True)
-    write_run(root / "ID" / DWS, pack, "A1", 1703, lambda ro, q, T: .1, **real(1.))
+    # 特征核对（§9.3）：.real、.start 必须交，而且和场景文件的感知底、“不动”对得上（默认容差：分母的 1%）
+    for drop in (("fine|y.real",), ("coarse|y.start",)):
+        write_run(sd, world, "A1", 1703, lambda ro, q, T: .1, drop=drop)
+        r = subprocess.run(cmd, capture_output=True)
+        assert r.returncode != 0 and b"feature check" in r.stderr
+    for kw in (dict(real=1.3), dict(start=1.)):
+        write_run(sd, world, "A1", 1703, lambda ro, q, T: .1, **kw)
+        r = subprocess.run(cmd, capture_output=True)
+        assert r.returncode != 0 and b"perception floor / static" in r.stderr
+        subprocess.run(cmd+["--tol", "0.2"], check=True, capture_output=True)
+    write_run(sd, world, "A1", 1703, lambda ro, q, T: .1)
     subprocess.run(cmd, check=True, capture_output=True)
     det = json.loads((root / "ID" / "absolute_detail.json").read_text(encoding="utf-8"))
-    assert det["runs"][f"A1/{DWS}/seed1703"]["real_gap"] == {"fine|y": pytest.approx(0., abs=1e-9)}
+    fc = det["runs"][f"A1/{DWS}/seed1703"]["feature_check"]
+    assert fc["real"] == {"fine|y": pytest.approx(0., abs=1e-9), "coarse|y": pytest.approx(0., abs=1e-9)} and set(fc["start"]) == {"fine|y", "coarse|y"}
     assert subprocess.run(cmd[:3]+["--root", str(tmp_path)], capture_output=True).returncode != 0      # 没有场景文件
 
 

@@ -1,9 +1,29 @@
 # PEXAM7：把窗口级的考卷答卷落成 Stage 1 判分工具的输入（只评测）
 
 2026-12-16 · 考卷规格 §12（`unified-plan/physics-exam/2026-12-15_physics-exam-spec.md`）· 预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`
-v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17–19 条、补注四第 22–24 条 · 底座 PEXAM6 b2fe178 · 分支 `seg/PEXAM7-score-inputs`
+v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17–19 条、补注四第 22–24 条，v1.2 §9（两批窗口）· 底座 PEXAM6 c800215 · 分支 `seg/PEXAM7-score-inputs`
 
 不改训练、数据、模型，不改 PEXAM4、PEXAM6 的任何判定。`pexam3_validate.py dphys` 多存一个键 `first_diff`；`pexam4_tiers.py` 的报告多三个字段（`reps`、`answers_sha256`、`dphys_sha256`）。其余输出不变。
+
+## 0. 两批窗口（预登记 v1.2 §9，Jerry 2026-12-16 16:34 UTC 定“比较用 200 条，及格线用 30 条”）
+
+| | 定律子集（测试段编号最小的 30 条） | 全集（测试段全部 200 条） |
+|---|---|---|
+| 场景文件 | `windows/scene.npz`：真定律 + 方向定律、θ_k、准入 | `windows/scene_full.npz`：只有真定律的参照（感知底、“不动”、m_w、真值） |
+| 来源 | 验卷答卷、dphys、report4 | 验卷链加跑的“只答真定律”一遍（`..._true_n200.npz` 和它的 dphys） |
+| 在这里算什么 | θ_k、准入、过档、`absolute.json`、`admission_tiers.json`（抽样照验卷，n = 30） | 逐轨迹误差和、`admitted.json`、幅度箱、分层、计数表（PEXAM6 按 §2.2 抽样，n = 200） |
+
+- 模型只交一次卷，对全集的全部窗口作答；定律子集上用的是其中那 30 条的部分（`ModelAnswers(..., superset=True)`）。全集上的 e* 不和 θ_k 比。
+- 全集分析用的格子 = 定律子集判为中档准入的格子，去掉 §9.2 (i)：全集上归一化分母 Σs − Σf 在全测试集或登记的任何一次抽样里不是正数的格子
+  （`full_set_cells`，抽样流同 PEXAM6 的 `scene_draws`）。(ii) 量程 < 0.5 的照用，另列在 `full_set_cells.json` 的 `low_range`，`cells_range_ok` 是去掉它们的集合。
+  8.3 的时长也要每个量的因果响应格子都在这个集合里。
+- **重合窗口核对**（§9.3，`check_overlap`，不过就什么都不写）：定律子集的窗口都在全集里；donor、首次分叉 tick 相同；仿真器真值、m_w 相同到 1e−9；
+  每个格子感知底、“不动”的窗口平均相差不超过分母 s̄ − f̄ 的 1%（`--tol`）。结果写 `overlap_check.json`。
+- **特征核对**（§9.3 末条）：每份模型答卷必须带 `.real`、`.start`（同一读卷器读训练机缓存里的真实未来特征、起点特征），它们的格子平均误差和场景文件的
+  感知底、“不动”相差不超过分母的 1%（全集上），否则拒收。
+- **子集代表性表**（§9.4）`subset_representativeness.json`：每个中档准入格子的 f̄、s̄、量程在两批窗口上各是多少，Q-cf 的 m_w 中位数，逐轨迹参数的均值。
+- 没有 `scene_full.npz` 的场景：只出定律子集的结论，不出逐轨迹和（§9.3：不退回 30 条去做相对比较）。
+- `absolute_detail.json`：过档明细写明“在定律子集上判”；两项核心指标的 e* 在两批窗口上并排报（描述）；维度分数在全集上。
 
 ## 1. 位置
 
@@ -17,7 +37,7 @@ v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17�
 | `tools/physics_exam_dwad/pexam7_inputs.py` | 命令行；两种输入文件的键、形状写在文件头 |
 | `tools/physics_exam_dwad/pexam7_export_dwad.py` | 双井、平流扩散、波动：从验卷答卷、dphys、report4 导出场景文件 |
 | `tools/physics_exam_dwad/check_export7.py` | 合成端到端核对：验卷答卷 → 场景文件 → 落盘，和手算一致 |
-| `tests/test_pexam7_inputs.py`、`tools/physics_exam_dwad/mutate_pexam7.py` | 测试 28 项；故意改坏 28 处 |
+| `tests/test_pexam7_inputs.py`、`tools/physics_exam_dwad/mutate_pexam7.py` | 测试 33 项；故意改坏 38 处 |
 
 ## 2. 算什么（公式和出处）
 
@@ -55,8 +75,7 @@ v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17�
 
 - 场景文件重算的 θ_k 必须等于验卷报告里的 θ_k（每个有准入的档，`check_theta`），否则拒绝。
 - 模型答卷的 `answers_sha256`、`reader_sha256|<网格>|<量>` 必须等于场景文件的；窗口集合必须相同；有 NaN、inf 拒绝。
-- `.real`（同一读卷器读模型所用缓存里的真实未来特征）的窗口误差要等于感知底：各时长 mean|e_real − e_floor| / mean e_floor 的最大值 ≤ `--real-tol`
-  （默认 0.02，本段定的护栏值，不进任何判定）。某个时长感知底恰为 0：误差也为 0 记 0，否则记 inf。
+- `.real`、`.start` 的特征核对见 §0（容差 `--tol`，预登记 §9.3 定的 1%）。分母 ≤ 0 的时长：平均相差不超过 1e−9 记 0，否则记 inf。
 - 某档准入的格子缺模型读数：报错，不记成“不能判”。
 
 ## 4. Codex 审核（PEXAM7，2026-12-16，结论“需修改”）和处理
@@ -71,11 +90,12 @@ v1.1 §8.0、§8.3、§8.5，§7 补注二第 1、2、12 条、补注三第 17�
 | P2 report4 没绑定答卷文件；θ_k 只核全集 | sha256 绑定；θ_k 重采样区间交叉核对 |
 | P2 nat 三分位逐时长分，各时长的层不是同一批窗口 | 补注四第 22 条：合起来分 |
 
-修改后未复审。
+修改后未复审。之后又按预登记 v1.2 §9 改成两批窗口（§0），这部分 Codex 没看过。
 
 ## 5. 没做
 
-- 补注四第 25 条（“全部窗口 + 有定律答卷的子集”两套窗口）：等 Jerry 在卡上定，现在场景文件只有一套窗口。
+- 双井链的全集导出已写（`pexam7_export_dwad.py --full-ntest N --full-out FILE`，读 `<tag>_base_true_n<N>.npz`）；它和验卷链 2.1 分支（PEXAM5/PEXAM8）的实际文件只在合成数据上对过键名。
+- 另有分支 `seg/PEXAM7-truth-replay`（基于 PEXAM5 2104bfe）：`pexam7_truth.py` 只重放真定律、出全集的仿真器真值（CPU），用来交叉核对验卷链那份的真值，不当参照。
 
 - 经典场景（单摆等）的场景文件导出：`pexam2_*` 不在这个底座上，PEXAM 链合并后照 `pexam7_export_dwad.py` 写一份（位置、速度两个量）。
 - 双井的验卷脚本目前只收 DINOv2，V-JEPA 2.1 和逐轨迹参数数据上的验卷答卷还没有，所以没有真实数据走过这条链。
