@@ -51,8 +51,11 @@ def _draft(stage, *extra, scale="3m", third="bouncing_balls"):
     return _jobs("--stage", stage, "--scale", scale, *(("--third", third) if third else ()), "--draft", *extra)
 
 
-def _commands(lines):
-    """草稿里的命令（去掉 PENDING 前缀）和它依赖的未就绪项。"""
+PIN = "python tools/make_stage1_jobs.py --pin-sources "
+
+
+def _commands(lines, pin=False):
+    """草稿里的命令（去掉 PENDING 前缀）和它依赖的未就绪项。每个阶段开头钉训练源码的那一行默认不算（另有测试），pin=True 时留着。"""
     out = []
     for line in lines:
         if line.startswith(jobs.DRAFT_PREFIX+"["):
@@ -60,7 +63,7 @@ def _commands(lines):
             out.append((command, set(keys.split(","))))
         elif line and not line.startswith("#"):
             out.append((line, set()))
-    return out
+    return out if pin else [(c, k) for c, k in out if not c.startswith(PIN)]
 
 
 def _encoder_known():
@@ -467,7 +470,7 @@ def test_without_draft_pending_lines_are_an_error(stage):
         return
     err = _jobs("--stage", stage, "--scale", "3m", "--third", "bouncing_balls", ok=False)
     assert all(k in err for k in keys)
-    waiting = [l for l in lines if l.startswith(jobs.DRAFT_PREFIX+"[")]
+    waiting = [l for l in lines if l.startswith(jobs.DRAFT_PREFIX+"[") and PIN not in l]
     assert len(waiting) == sum(bool(k) for _, k in commands) and waiting
     if all(base(c) for c, _ in commands):
         assert all(k for _, k in commands) and all(l.startswith("#") for l in lines if l)    # run_jobs.py 全当注释
@@ -688,3 +691,119 @@ def test_judge_line_names_the_third_scene_for_the_full_version():
         assert f"--version full --third {third} --r-col" in full and "--third" not in low and "--supplement" in low
     only = [c for c, _ in _commands(_draft("collapse", "--version", "min", third=None)) if c.startswith("python tools/judge_stage1.py ")]
     assert len(only) == 1 and "--third" not in only[0]
+
+
+# ---------- 钉结果相关源码（预登记 v1.2 补注七第 30 条） ----------
+
+def _tree(root, files):
+    """一棵假的交付目录：files = {相对路径: 内容}，MANIFEST.json 记其中 manifest=True 的。"""
+    import hashlib
+    listed = {}
+    for name, (text, in_manifest) in files.items():
+        path = root/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if in_manifest:
+            listed[name] = hashlib.sha256(text.encode()).hexdigest()
+    (root/"MANIFEST.json").write_text(jobs.json.dumps(dict(files_sha256=listed)), encoding="utf-8")
+    return root
+
+
+TREE = {"run.py": ("run", True), "src/po_jepa/model.py": ("model", True), "src/po_jepa/runtime/data.py": ("data", True),
+        "configs/train/v7.yaml": ("v7", True), "configs/calibration/double_well-2000-u20000.yaml": ("sigma", False),
+        "configs/calibration/addon/x.yaml": ("lambda", False), "configs/coarse/x.json": ("coarse", False),
+        "tools/judge.py": ("judge", True), "docs/a.md": ("doc", True), "tests/test_a.py": ("test", True)}
+R_OF_TREE = ["configs/train/v7.yaml", "run.py", "src/po_jepa/model.py", "src/po_jepa/runtime/data.py"]
+
+
+def test_every_stage_after_encode_starts_by_pinning_the_sources():
+    """encode 之外每个阶段（替补运行的任务表也是）第一条命令核源码和开跑时钉下的相同；同一个档位全程一个目录。"""
+    for extra, third in ((("--version", "min"), None), ((), "push"), (("--version", "min", "--reserve", "A3:double_well:1706"), None)):
+        for stage in STAGES:
+            if stage in ("encode", "reference") and "--reserve" in extra:
+                continue
+            commands = _commands(_draft(stage, *extra, third=third), pin=True)
+            pins = [(c, k) for c, k in commands if c.startswith(PIN)]
+            if stage == "encode":
+                assert not pins
+                continue
+            waits = {"ENC21"} & set(jobs.PENDING) | ({"MANIFEST"} if any(jobs.manifest_gaps()) else set())   # MANIFEST 没覆盖 R 时这一行也等它
+            assert pins == [commands[0]] and pins[0] == (PIN+"../results-stage1/stage1-s3m-code", waits)
+    line, _ = _commands(_draft("train", "--results", "../r", scale="1m"), pin=True)[0]
+    assert line == PIN+"../r/stage1-s1m-code"
+
+
+def test_result_relevant_sources_are_src_configs_and_run_py_without_calibration_outputs(tmp_path):
+    """R（第 30 条 (a)）：src/po_jepa、configs、run.py；docs、tests、tools 不算；标定命令写出的文件不算；.pyc 不算。"""
+    root = _tree(tmp_path/"pkg", TREE)
+    (root/"src/po_jepa/__pycache__").mkdir()
+    (root/"src/po_jepa/__pycache__/model.cpython-313.pyc").write_bytes(b"x")
+    assert list(jobs.result_sources(root)) == R_OF_TREE
+    assert all(jobs.in_r(n) for n in R_OF_TREE) and not any(jobs.in_r(n) for n in set(TREE) - set(R_OF_TREE))
+    assert not jobs.in_r("src/po_jepa_other/a.py") and not jobs.in_r("runx.py") and jobs.in_r("src/po_jepa/droid/poses.py")
+    real = jobs.result_sources()                      # 真目录：清单漏的 4 个会进数值的文件都在 R 里
+    assert {"run.py", "src/po_jepa/spectral_backends.py", "src/po_jepa/coarse_code.py", "src/po_jepa/runtime/resume.py",
+            "src/po_jepa/droid/poses.py", "configs/train/comparison.yaml"} <= set(real)
+    assert not any(n.startswith(("configs/calibration/", "tools/", "tests/", "docs/")) for n in real)
+
+
+def test_pin_sources_writes_once_then_refuses_any_difference(tmp_path):
+    import hashlib
+    root, pin = _tree(tmp_path/"pkg", TREE), tmp_path/"results"/"code"
+    assert jobs.pin_sources(pin, root) == "written"
+    saved = (pin/"sources.json").read_bytes()
+    assert list(jobs.json.loads(saved)["files_sha256"]) == R_OF_TREE
+    first = hashlib.sha256((root/"MANIFEST.json").read_bytes()).hexdigest()
+    assert (pin/"manifests"/f"{first}.json").read_bytes() == (root/"MANIFEST.json").read_bytes()
+    assert jobs.pin_sources(pin, root) == "same" and (pin/"sources.json").read_bytes() == saved
+    # R 之外的改动（工具、文档、测试、标定写出的文件）不拦；MANIFEST 变了就再存一份副本
+    outside = dict(TREE, **{"tools/judge.py": ("judge2", True), "tools/new.py": ("new", True),
+                            "configs/calibration/pendulum-2000-u20000.yaml": ("sigma2", False)})
+    assert jobs.pin_sources(pin, _tree(root, outside)) == "same"
+    assert len(list((pin/"manifests").iterdir())) == 2 and (pin/"sources.json").read_bytes() == saved
+    for change, named in (({"src/po_jepa/model.py": ("model2", True)}, "src/po_jepa/model.py"),        # 内容变了
+                          ({"src/po_jepa/spectral_backends.py": ("new", True)}, "src/po_jepa/spectral_backends.py"),   # 多了文件
+                          ({"configs/train/v7.yaml": ("v7b", True)}, "configs/train/v7.yaml"),
+                          ({"run.py": ("run2", True)}, "run.py")):
+        other = _tree(tmp_path/("pkg-"+named.replace("/", "_")), dict(TREE, **change))
+        with pytest.raises(SystemExit) as error:
+            jobs.pin_sources(pin, other)
+        assert "不同的文件：" + named + "。" in str(error.value) and "第 30 条" in str(error.value)
+    less = _tree(tmp_path/"pkg-less", {k: v for k, v in TREE.items() if k != "src/po_jepa/runtime/data.py"})   # 少了文件
+    with pytest.raises(SystemExit, match="src/po_jepa/runtime/data.py"):
+        jobs.pin_sources(pin, less)
+    assert (pin/"sources.json").read_bytes() == saved and len(list((pin/"manifests").iterdir())) == 2
+
+
+def test_pin_sources_refuses_a_manifest_that_does_not_cover_the_sources(tmp_path):
+    """第 30 条按 MANIFEST 逐文件比：R 里有文件不在 MANIFEST、和 MANIFEST 不一样、或 MANIFEST 里有而目录里没有，都不钉。"""
+    pin = tmp_path/"code"
+    unlisted = _tree(tmp_path/"a", dict(TREE, **{"src/po_jepa/physics_exam.py": ("exam", False)}))
+    with pytest.raises(SystemExit, match="不在 MANIFEST 或摘要不同：src/po_jepa/physics_exam.py。"):
+        jobs.pin_sources(pin, unlisted)
+    edited = _tree(tmp_path/"b", TREE)
+    (edited/"src/po_jepa/model.py").write_text("edited", encoding="utf-8")
+    with pytest.raises(SystemExit, match="不在 MANIFEST 或摘要不同：src/po_jepa/model.py。"):
+        jobs.pin_sources(pin, edited)
+    missing = _tree(tmp_path/"c", TREE)
+    (missing/"configs/train/v7.yaml").unlink()
+    with pytest.raises(SystemExit, match="MANIFEST 里有而目录里没有：configs/train/v7.yaml。"):
+        jobs.pin_sources(pin, missing)
+    assert not pin.exists()
+    assert jobs.manifest_gaps(unlisted) == (["src/po_jepa/physics_exam.py"], []) and jobs.manifest_gaps(edited) == (["src/po_jepa/model.py"], [])
+    assert jobs.manifest_gaps(missing) == ([], ["configs/train/v7.yaml"]) and jobs.manifest_gaps(_tree(tmp_path/"ok", TREE)) == ([], [])
+    with pytest.raises(SystemExit):                    # 空目录
+        jobs.pin_sources(pin, _tree(tmp_path/"d", {"docs/a.md": ("doc", True)}))
+    good = _tree(tmp_path/"e", TREE)                   # 不是这个工具写的 sources.json：不覆盖，也不当成相同
+    pin.mkdir()
+    (pin/"sources.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="读不出"):
+        jobs.pin_sources(pin, good)
+    assert (pin/"sources.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_pin_sources_takes_nothing_else():
+    for extra in (("--scale", "3m"), ("--third", "push"), ("--arms", "A1"), ("--draft",), ("--stage", "train"),
+                  ("--write-expected", "x")):
+        assert "--pin-sources" in _jobs("--pin-sources", "x", *extra, ok=False)
+    assert "--scale 必填" in _jobs("--stage", "train", "--version", "min", "--draft", ok=False)

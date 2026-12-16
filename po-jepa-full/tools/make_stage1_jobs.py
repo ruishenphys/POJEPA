@@ -31,6 +31,7 @@
 """
 import argparse
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -60,6 +61,8 @@ PENDING = {
     "PEXAM": "物理考卷的验卷代码已合入（PEXAM 到 PEXAM4，PR #86，full-model d8621b2），但 Stage 1 模型交卷和判分要用的几段还没合入："
              "模型交卷这一步（线程“写 Stage 1 模型交卷这一步”）、判分输入 PEXAM7、相对判分 PEXAM6、双井等在 V-JEPA 2.1 上的验卷 PEXAM8，"
              "答卷和判分命令写不出来",
+    "MANIFEST": "MANIFEST.json 没有覆盖全部结果相关源码（src/po_jepa、configs、run.py；预登记 v1.2 补注七第 30 条按 MANIFEST 逐文件比）："
+                "开跑的提交要先补全、重算 MANIFEST。这一项不用手动去掉，出任务表时按当前目录现查（现在缺哪些见 --pin-sources 的报错）",
     "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
 }
 DRAFT_PREFIX = "# PENDING"
@@ -264,12 +267,94 @@ def write_expected(root, version, third=None) -> list:
     return written
 
 
+# ---------- 结果相关源码 R（预登记 v1.2 补注七第 30 条） ----------
+R_TOPS = ("src/po_jepa", "configs")           # 这两个目录下的全部文件，加 run.py
+R_FILES = ("run.py",)
+# 不算进 R：Stage 1 自己的标定命令写出来的文件（run.py calibrate / calibrate-addon，粗码拟合），不在 MANIFEST 里；
+# 标定归第 30 条 (b) 的“A4 的标定”那一类。17:40 UTC 已请预登记线程确认这个读法。
+R_GENERATED = ("configs/calibration/", "configs/coarse/")
+
+
+def in_r(name) -> bool:
+    return ((name in R_FILES or any(name.startswith(top+"/") for top in R_TOPS))
+            and not any(name.startswith(g) for g in R_GENERATED))
+
+
+def sources_pin(results, tier):
+    return f"{results}/stage1-s{tier}-code"
+
+
+def result_sources(root=None) -> dict:
+    """工作目录里 R 的每个文件的 sha256（不读 MANIFEST；__pycache__ 和 .pyc 不算）。"""
+    root = TOOLS.parent if root is None else Path(root)
+    names = [x for x in R_FILES if (root/x).is_file()]
+    for top in R_TOPS:
+        names += [q.relative_to(root).as_posix() for q in (root/top).rglob("*")
+                  if q.is_file() and "__pycache__" not in q.parts and q.suffix != ".pyc"]
+    return {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in sorted(names) if in_r(name)}
+
+
+def manifest_gaps(root=None) -> tuple:
+    """(R 里不在 MANIFEST 或摘要不同的文件, MANIFEST 里有而目录里没有的 R 文件)。两个都空 = MANIFEST 覆盖了 R。"""
+    root = TOOLS.parent if root is None else Path(root)
+    sources = result_sources(root)
+    listed = json.loads((root/"MANIFEST.json").read_bytes())["files_sha256"]
+    return (sorted(k for k, v in sources.items() if listed.get(k) != v),
+            sorted(k for k in listed if in_r(k) and k not in sources))
+
+
+def pin_sources(directory, root=None) -> str:
+    """Stage 1 的全部正式运行（含替补种子、identity、标定）和评测用同一份结果相关源码（第 30 条 (b)(c)(f)）。
+    第一次调用把当前 R 的逐文件摘要写进 <directory>/sources.json；之后每次拿当前的 R 和它比，不同就报错并列出文件。
+    每次都把当时的 MANIFEST.json 存一份到 <directory>/manifests/<它的 sha256>.json：运行只登记 delivery_manifest_sha256，
+    判分要逐文件比时从这里取（取不到按“代码不一致”处理）。
+    R 里有文件不在 MANIFEST，或和 MANIFEST 记的不一样，也报错：第 30 条按 MANIFEST 逐文件比，MANIFEST 不全就比不到。
+    只比 R，不比 MANIFEST 摘要本身；但注意 run.py 的续训和 transfer 比整份预登记（含 MANIFEST 摘要），MANIFEST 变了它自己会拒。"""
+    root = TOOLS.parent if root is None else Path(root)
+    sources = result_sources(root)
+    if not sources:
+        raise SystemExit(f"{root} 下没有找到结果相关源码（src/po_jepa、configs、run.py），不钉")
+    manifest_bytes = (root/"MANIFEST.json").read_bytes()
+    loose, gone = manifest_gaps(root)
+    if loose or gone:
+        raise SystemExit("MANIFEST.json 和工作目录里的结果相关源码对不上，不钉。"
+                         + (f"不在 MANIFEST 或摘要不同：{'、'.join(loose)}。" if loose else "")
+                         + (f"MANIFEST 里有而目录里没有：{'、'.join(gone)}。" if gone else "")
+                         + "先把 MANIFEST 补全、重算（预登记 v1.2 补注七第 30 条按 MANIFEST 逐文件比）")
+    directory = Path(directory)
+    pin = directory/"sources.json"
+    state = "written"
+    if pin.exists():
+        pinned = json.loads(pin.read_text(encoding="utf-8")).get("files_sha256")
+        if type(pinned) is not dict or not pinned:
+            raise SystemExit(f"{pin} 读不出 files_sha256：不是这个工具写的文件，先查清楚再跑")
+        differ = sorted(k for k in set(pinned) | set(sources) if pinned.get(k) != sources.get(k))
+        if differ:
+            raise SystemExit(f"结果相关源码和 Stage 1 开跑时钉下的不一样（{pin}），不同的文件：{'、'.join(differ)}。"
+                             "同一个判定里的运行必须出自同一份代码（预登记 v1.2 补注七第 30 条）：换回开跑时的提交再跑。"
+                             "确实要修代码，只有第 30 条 (e) 的两条路，先报“合并思考”线程和 Jerry，不要自己删这个文件")
+        state = "same"
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+        pin.write_text(json.dumps(dict(files_sha256=sources), indent=1, sort_keys=True), encoding="utf-8")
+    copy = directory/"manifests"/f"{hashlib.sha256(manifest_bytes).hexdigest()}.json"
+    if not copy.exists():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(manifest_bytes)
+    elif copy.read_bytes() != manifest_bytes:
+        raise SystemExit(f"{copy} 的内容和它的文件名（sha256）对不上，先查清楚再跑")
+    return state
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stage", choices=STAGES)
+    p.add_argument("--pin-sources", metavar="DIR", help="不出任务表：第一次把当前结果相关源码（src/po_jepa、configs、run.py，不含标定"
+                   "写出的文件）的逐文件摘要写进 DIR/sources.json，之后每次核当前的和它相同，不同就报错；每次存一份 MANIFEST.json 的"
+                   "副本到 DIR/manifests/。encode 之外每个阶段的第一行（预登记 v1.2 补注七第 30 条）")
     p.add_argument("--write-expected", metavar="DIR", help="不出任务表，只写 <DIR>/<ID|combo|extrap>/expected.json：这个版本每个臂在每张考卷表"
                    "要跑的全部场景（只看 --version 和 --third）。训练开跑前跑一次（train 阶段的第一行）；已有而内容不同就报错")
-    p.add_argument("--scale", choices=TIERS, required=True, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
+    p.add_argument("--scale", choices=TIERS, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
     p.add_argument("--third", choices=THIRD_SCENES, help="第三个场景（方案 §2：看哪个场景的考卷先过验）；完整版必填，最小版不收")
     p.add_argument("--version", choices=tuple(SEEDS), default="full",
                    help="full = 三个场景 × A1–A7 × 3 个种子；min = 双井、单摆 × A1–A5 × 3 个种子，加双井上的 A6（12:20 UTC 暂定，15:13 UTC 加 A6）")
@@ -284,12 +369,20 @@ def main(argv=None):
     p.add_argument("--upstream-root", default="../vjepa2", help="vjepa2 仓库（ENC21：提交 204698b）")
     p.add_argument("--encoder", default="../checkpoints/vjepa2_1_vitg_384.pt", help="V-JEPA 2.1 ViT-g 检查点（ENC21 核 sha256）")
     a = p.parse_args(argv)
+    if sum(x is not None for x in (a.stage, a.write_expected, a.pin_sources)) != 1:
+        p.error("--stage、--write-expected、--pin-sources 给一个，且只给一个")
+    if a.pin_sources is not None:      # 只看当前源码，和档位、版本、场景都无关
+        if a.arms is not None or a.reserve is not None or a.draft or a.third is not None or a.scale is not None:
+            p.error("--pin-sources 只收目录，不收 --scale、--third、--arms、--reserve、--draft")
+        state = pin_sources(a.pin_sources)
+        print(f"stage 1 result-relevant sources: {state} ({a.pin_sources})")
+        return
+    if a.scale is None:
+        p.error("--scale 必填")
     if a.version == "full" and a.third is None:
         p.error("完整版要 --third（bouncing_balls 或 push）")
     if a.version == "min" and a.third is not None:
         p.error("最小版只跑双井、单摆两个场景，不收 --third（免得以为跑了第三个场景）")
-    if (a.stage is None) == (a.write_expected is None):
-        p.error("--stage 和 --write-expected 给一个，且只给一个")
     if a.write_expected is not None:
         if a.arms is not None or a.reserve is not None or a.draft:
             p.error("--write-expected 只看 --version 和 --third，不收 --arms、--reserve、--draft")
@@ -309,6 +402,17 @@ def main(argv=None):
     t.comment(f"Stage 1 formal runs (P5; plan unified-plan/stage-plan/2026-12-15_stage1-2-plan-and-compute-request.md section 2; "
               f"docs/segments/STAGE1.md): tier {a.scale}, scenes {', '.join(scene_name(s) for s in systems)}, seeds "
               f"{', '.join(map(str, seeds))}, {n} trajectories x {updates} updates, encoder V-JEPA 2.1.")
+
+    if a.stage != "encode":       # 替补运行的任务表也有这一行：替补种子和原运行用同一份训练源码
+        t.segment(f"S1-{a.scale}-P0", "one code version for all of Stage 1 (CPU, FIRST line of every stage after encode; prereg "
+                  "v1.2 note seven, item 30): the first call writes the sha256 of every result-relevant source file (src/po_jepa, "
+                  "configs, run.py; not the calibration files the calibration commands write) to <dir>/sources.json, every "
+                  "later call compares the working tree with it and fails on any difference, naming the files; each call also "
+                  "keeps a copy of MANIFEST.json under <dir>/manifests/ for the judgement. Runs trained or evaluated with "
+                  "different code get no formal judgement. If it fails: go back to the commit Stage 1 started on; do not "
+                  "delete the file. Return <dir> with the results")
+        t.add(f"python tools/make_stage1_jobs.py --pin-sources {sources_pin(a.results, a.scale)}",
+              ("ENC21", *(("MANIFEST",) if any(manifest_gaps()) else ())))
 
     def feats(name):
         return f"{a.features}/{name}-{n}"
