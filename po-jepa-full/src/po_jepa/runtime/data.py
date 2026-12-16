@@ -30,7 +30,8 @@ def consumer_sources() -> dict:
     """当前消费者身份，与 generation 内的历史生成源码分别保存。"""
     names = tuple("src/po_jepa/"+name+".py" for name in
                   ("actions", "dynamics", "geometry", "losses", "model", "spectral", "vjepa", "simulation", "metrics",
-                   "update_cache"))   # SPEED（Codex SPEED1 P2）：一次更新内复用分解的模块也参与训练前向
+                   "update_cache",    # SPEED（Codex SPEED1 P2）：一次更新内复用分解的模块也参与训练前向
+                   "encoders"))       # ENC21：cache.py 按它核特征是哪套编码器权重编的（读哪份缓存由它定）
     names += tuple("src/po_jepa/runtime/"+name for name in
                    ("training.py", "cache.py", "data.py", "checks.py"))
     return cache._source_hashes(names)

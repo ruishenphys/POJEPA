@@ -38,6 +38,11 @@ S24c 新增流 12 = 相机（pan 的方向角）。
   核缓存：写成调节项后 pair 与 dup 的特征目录、结果目录自动分开，互相读不到（docs/segments/S25b.md §2）。
   S25b3：pair 可以和时间采样、空间采样一起用，前一帧始终是 0.25 s（1 tick）前的画面（不是视频流里的上一帧）；
   时间采样下前一帧另画（po_jepa.timing.pair_frames），新增流 13 = 前一帧落在既不是整 tick、也不是任何一帧时刻上时的像素噪声。
+- 编码器（ENC21，2026-12-16，docs/segments/ENC21.md）：encoder = vjepa2（默认，冻结 V-JEPA 2 ViT-g，runtime/cache.CHECKPOINT_SHA）
+  或 vjepa21（冻结 V-JEPA 2.1 ViT-g，po_jepa.encoders）。和 tubelet 一样只改 tools/encode_v7.py 用哪个冻结编码器，不改物理、
+  动作、画面和任何随机流；写成调节项是同一个理由：缓存读取按调节项字符串核缓存，2.1 与 V-JEPA 2 的特征目录、结果目录、
+  标定自动分开，互相读不到。默认值不写进规范字符串，所以 V-JEPA 2 的数据集串、目录和缓存逐位不变。is_default 不看 encoder
+  （它只决定画面走原实现还是可调实现，和编码器无关）。tubelet 规则不变：一阶场景单帧复制，二阶场景写 tubelet=pair。
 """
 from dataclasses import dataclass, field, fields, replace
 import math
@@ -103,7 +108,9 @@ TUBELETS = ("dup", "pair")
 TABLETOP = "tabletop"
 # 场景族（po_jepa.tabletop.FAMILIES 去掉 train；train 就是基础场景，不写 family）。各族只换一个因素，同一轨迹号其余抽样不变
 TABLETOP_FAMILIES = ("ood_pair", "ood_count", "ood_mass", "ood_friction")
-TABLETOP_KNOBS = ("family", "tubelet")          # tabletop 只接这两项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
+TABLETOP_KNOBS = ("family", "tubelet", "encoder")   # tabletop 只接这三项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
+# ENC21：冻结编码器（po_jepa.encoders.REGISTRY 的键）；vjepa2 是默认（不写进规范字符串）
+ENCODERS = ("vjepa2", "vjepa21")
 PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
 
 
@@ -150,6 +157,8 @@ class Variant:
     # train = 训练分布（各参数在训练区间内独立抽，避开 PRAND_COMBOS 的组合角）；combo = 组合留出（某一对参数落在组合角）；
     # extrap = 区间外推（某一个参数落在外推区间，其余同 train）
     prand: str | None = None
+    # ENC21 编码器（默认值 = V-JEPA 2）。只改 encode_v7 用哪个冻结编码器，不改物理、动作、画面和随机流
+    encoder: str = "vjepa2"
 
     def param(self, system: str, name: str):
         """数据集级的物理参数。PRAND 开着时逐轨迹抽的参数没有数据集级的值，直接报错（要用 trajectory_params）。"""
@@ -161,7 +170,8 @@ class Variant:
 
     @property
     def is_default(self) -> bool:
-        return self == Variant()
+        """画面和物理是不是基础场景（走各场景原来的实现）。ENC21：不看 encoder，编码器不改画面和物理。"""
+        return replace(self, encoder=Variant.encoder) == Variant()
 
     def changes_controls(self) -> bool:
         return (self.axes, self.segments, self.zero, self.policy) != ("xy", "148", .2, "random")
@@ -463,6 +473,8 @@ def validate(system: str, v: Variant) -> None:
         fixed = sorted(set(dict(v.params)) & set(PRAND[system]))
         if fixed:
             raise ValueError(f"{system} 的 {fixed} 在 prand 下逐轨迹随机，不能同时写成数据集级的固定值")
+    if v.encoder not in ENCODERS:
+        raise ValueError(f"调节项越界：encoder ∈ {ENCODERS}")
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
     if v.tubelet == "pair":
@@ -482,12 +494,12 @@ GENERAL_SAMPLES = {"gain": "2", "axes": "x", "segments": "2", "zero": "0.5", "no
                    "background": "checker", "distractors": "2", "movers": "2", "occluders": "2", "pixel_noise": "10",
                    "horizon": "128", "fps": "8", "jitter": "0.2", "exposure": "0.5", "switch_offset": "0.5",
                    "resolution": "384", "zoom": "0.75", "pan": "zoom=0.75,pan=0.5", "drift": "zoom=0.75,pan=0.5,drift=0.25",
-                   "tubelet": "pair", "prand": "train"}
+                   "tubelet": "pair", "prand": "train", "encoder": "vjepa21"}
 KNOB_GROUPS = {"控制": ("gain", "axes", "segments", "zero", "noise", "delay", "saturation"), "数据采集": ("policy",),
                "物理": ("process_noise", "prand"),
                "观察": ("sigma", "color", "background", "distractors", "movers", "occluders", "pixel_noise"),
                "时间": ("horizon", "fps", "jitter", "exposure", "switch_offset"),
-               "空间": ("resolution", "zoom", "pan", "drift"), "编码": ("tubelet",)}
+               "空间": ("resolution", "zoom", "pan", "drift"), "编码": ("tubelet", "encoder")}
 
 
 # S25b：两帧编码写进缓存 manifest 的 tubelet 记录（tools/encode_v7.py 写，finalize 和 runtime/long_cache 核）。

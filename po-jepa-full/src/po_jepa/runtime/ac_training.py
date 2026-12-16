@@ -79,6 +79,12 @@ def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
         model = ac_baseline.ACPredictor(spec)
     info = ac_baseline.describe(condition)
     if condition == "vjepa2_ac":
+        from po_jepa import datasets, encoders
+        if datasets.active().knobs.encoder != encoders.DEFAULT:
+            # ENC21：官方 V-JEPA 2-AC 的预测器是在 V-JEPA 2 特征上预训练的，喂 2.1 特征没有意义（评估报告 §3 第 2 条）；
+            # 参数匹配的小号 AC（vjepa2_ac_small 等，从头训）照常
+            raise ValueError(f"vjepa2_ac（官方预训练 AC）只用于 V-JEPA 2 特征；{datasets.active().tag} 是 "
+                             f"encoder={datasets.active().knobs.encoder}")
         path = os.environ.get(CHECKPOINT_ENV)
         if not path or not Path(path).is_file():
             raise ValueError("vjepa2_ac 需要官方权重：run.py 加 --ac-checkpoint <vjepa2-ac-vitg.pt>（下载地址 "

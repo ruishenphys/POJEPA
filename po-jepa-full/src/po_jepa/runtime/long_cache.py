@@ -1,6 +1,7 @@
 """S25c：长时程测试集（horizon = 64、128，tools/encode_v7.py --splits test 写出的 65、129 帧缓存）的读取。
 
-cache.py 一个字节不改（S18a 钉了它的 SHA：33 帧缓存的读法和 v7 逐字相同，D4 的等价核对靠它）。cache._read_v7_cache
+cache.py 的读法一个字不改（S18a 钉了它的 SHA：33 帧缓存的读法和 v7 逐字相同，D4 的等价核对靠它；ENC21 只把核的权重 SHA 换成
+当前数据集 encoder 调节项登记的那个，钉的 SHA 随之更新）。cache._read_v7_cache
 写死 33 帧、cache._window_controls 写死 TrajectoryControls（覆盖 [0, 32)），所以这里是两者的长时程版：
 
 - read_complete(path)：核法逐条照抄 cache._read_complete_cache_uncached 和 cache._read_v7_cache，只有帧数换成
@@ -20,7 +21,7 @@ import numpy as np
 
 import torch
 
-from po_jepa import datasets, vjepa
+from po_jepa import datasets, encoders, vjepa
 from po_jepa.actions import ControlSpec, from_physical_segments, clip_action_segments
 from . import cache
 
@@ -41,7 +42,7 @@ def read_complete(path):
     path = Path(path).resolve(strict=True)
     if (path/"failure.json").exists():
         raise ValueError("cache has retained failure marker")
-    key = (str(path), spec.tag, cache.PAPER_SHA, cache.PROTOCOL_SHA, cache.CONFIG_SHA, cache.CHECKPOINT_SHA,
+    key = (str(path), spec.tag, cache.PAPER_SHA, cache.PROTOCOL_SHA, cache.CONFIG_SHA, encoders.checkpoint_sha256(spec),
            *((s.st_mtime_ns, s.st_size) for s in ((path/n).stat() for n in ("COMPLETE.json", "manifest.json", "raw_z.npy"))))
     if key not in _VERIFIED:
         _VERIFIED[key] = _read_uncached(path, spec)
@@ -82,11 +83,11 @@ def check_manifest(path, m, manifest_sha, spec):
     except ValueError as error:
         raise ValueError(f"long-horizon cache tubelet record does not match the active dataset's tubelet knob: {error}") from None
     g = m["generation"]
-    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != cache.CHECKPOINT_SHA
+    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != encoders.checkpoint_sha256(spec)
             or g.get("upstream_commit") != vjepa.UPSTREAM_COMMIT or g.get("preprocess") != cache._v7_preprocess_record()):
         raise ValueError("long-horizon cache encoder/preprocess provenance mismatch")
     report = g["encoder_load_report"]
-    if (report["sha256"] != cache.CHECKPOINT_SHA or report["encoder_key"] != "target_encoder" or report["strict"] is not True
+    if (report["sha256"] != encoders.checkpoint_sha256(spec) or report["encoder_key"] != "target_encoder" or report["strict"] is not True
             or report["missing_keys"] or report["unexpected_keys"]):
         raise ValueError("invalid real encoder provenance")
     if cache.file_sha(path/"raw_z.npy") != m["feature_sha256"]:
