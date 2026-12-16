@@ -608,6 +608,8 @@ def simulator_expansion_budget() -> dict:
                 table_sha256=data.cache.file_sha(path),
                 # 高维场（块幂迭代、迭代到相邻两轮变化 < 1%）用的轮数，和发散率一起进预登记
                 power_iterations=dict(table.get("power_iterations", {})),
+                # 精确 σ_max（波动：源位置固定时场的逐 Fourier 模线性传播子 + svds；Codex CTX3 P2-1）：源文件和每个场景读的键
+                exact_sigma_max=dict(table.get("exact_sigma_max", {})),
                 # 有碰撞、摩擦的场景用 δ = 1e-2 的有限扰动发散率（全项目口径，2026-12-15 11:56）：δ、方向数和用到的场景
                 finite_perturbation=dict(table.get("finite_perturbation", {})),
                 # 别处量的场景（MuJoCo 桌面沙盒）：源文件、SHA、读的键、δ、方向数、轨迹数

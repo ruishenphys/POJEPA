@@ -998,6 +998,9 @@ def test_rate_table_matches_the_simulator_measurements():
     import yaml
     table = yaml.safe_load(checks.EXPANSION_BUDGET_RATES.read_text(encoding="utf-8"))
     measured, finite = {}, set(table["finite_perturbation"]["scenes"])
+    exact = table["exact_sigma_max"]["scenes"]
+    assert exact == {"wave~prand=train,tubelet=pair": "std_field_only"}       # 口径：源位置不算扰动坐标（推荐项，待 Jerry 卡片确认）
+    assert table["rates"]["wave~prand=train,tubelet=pair"] == .4224 and "wave~prand=train,tubelet=pair" not in table["power_iterations"]
     assert table["finite_perturbation"]["delta"] == .01 and finite == {s for s in table["rates"] if s.startswith(("bouncing_balls", "push"))}
     for name, digest in table["sources"].items():
         path = checks.EXPANSION_BUDGET_RATES.parent/name
@@ -1008,13 +1011,15 @@ def test_rate_table_matches_the_simulator_measurements():
             # 高维场第一轮跳过（在 other_scenes 里用块幂迭代量了）；接触场景只取有限扰动那份（中心差分那份不算）
             if "skipped" in row or (scene in finite) != ("delta" in record):
                 continue
+            # 精确 σ_max 的场景只取那份源文件、按登记的键读（只看场）；别的源文件里同场景的幂迭代下界不算（Codex CTX3 P2-1）
+            if (scene in exact) != (name == table["exact_sigma_max"]["source"]):
+                continue
             assert "delta" not in record or row["delta"] == .01
-            measured[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
-                round(row["std"]["T8"]["max"], 4)
+            measured[scene] = round(row[exact.get(scene, "std")]["T8"]["max"], 4)
     iterations = {}
     for name in table["sources"]:
         for row in json.loads((checks.EXPANSION_BUDGET_RATES.parent/name).read_text(encoding="utf-8"))["rows"]:
-            if "iterations" in row:
+            if "iterations" in row and datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene not in exact:
                 iterations[datasets.parse(row["dataset"].rsplit("-", 1)[0]+":"+row["dataset"].rsplit("-", 1)[1]).scene] = \
                     row["iterations"]["max"]
     assert table["power_iterations"] == iterations and {"gray_scott", "wave~tubelet=pair"} <= set(iterations)

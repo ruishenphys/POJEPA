@@ -24,6 +24,13 @@
 # has its own parameters, so these nine use 32 training trajectories each (sampling estimate over the draws): classical9_prand_lyapunov.json
 # (central differences; wave by block power iteration) and contact_finite_prand_lyapunov.json (push, bouncing balls; delta = 0.01).
 # Largest: bouncing_balls 0.7119 -> the mixture's L = 0.86.
+# 2026-12-16 (Codex CTX3 P2-1): block power iteration gave wave~prand only a lower bound (0.017). Replaced by the exact sigma_max:
+# with the source position p fixed the wave step is linear in the field, so J_T restricted to the field is a per-Fourier-mode 2x2
+# propagator (from Wave.propagate) with an exact transpose; scipy svds on that operator (wave_prand_exact_lyapunov.json, 32 trajectories).
+# Perturbed coordinates = the field only (std_field_only, 0.4224): p is a slow forcing parameter, not part of the observed field state.
+# With p perturbed as well the rate is 1.0546 (std in the same file). Listed under exact_sigma_max; the power-iteration wave row in
+# classical9_prand_lyapunov.json is superseded and no longer read. The mixture's L stays 0.86 (bouncing_balls).
+# The fixed-parameter wave strings and gray_scott above are still power-iteration lower bounds (not in classical9).
 schema_version: 1
 window_ticks: 8
 coordinates: std
@@ -37,12 +44,16 @@ sources:
   contact_finite_audit_lyapunov.json: c3bbab303f15acd7b628e67d26e5232f8e6161afbeb8338d0276aef53a2f15b6
   classical9_prand_lyapunov.json: 1e569ddfe71e77921f1c3fe3d4e7438abdb195eeccef7da49e314e867caa6b24
   contact_finite_prand_lyapunov.json: 8ebe6db2f67bc7c5ebdd0dafef7562700d28e8a38af6a461bfe1a81678ca85a1
+  wave_prand_exact_lyapunov.json: 9c6daedfe9cfc61d01c126e7e57ce34f5f71f75fc07b4e912b3f7052d5ebc19c
 power_iterations:
   "wave~tubelet=pair": 8
   "wave~speed=0.22,tubelet=pair": 11
   "wave~damping=0.3,tubelet=pair": 10
   "gray_scott": 11
-  "wave~prand=train,tubelet=pair": 10
+exact_sigma_max:
+  source: wave_prand_exact_lyapunov.json
+  scenes:
+    "wave~prand=train,tubelet=pair": std_field_only
 finite_perturbation:
   delta: 0.01
   directions: 8
@@ -116,6 +127,6 @@ rates:
   "push~policy=goal,prand=train": 0.6636
   "pendulum~prand=train,tubelet=pair": 0.5325
   "bouncing_balls~prand=train,tubelet=pair": 0.7119
-  "wave~prand=train,tubelet=pair": 0.017
+  "wave~prand=train,tubelet=pair": 0.4224
   "cart_pole~prand=train,tubelet=pair": 0.6438
   "spring_chain~prand=train,tubelet=pair": 0.0993
