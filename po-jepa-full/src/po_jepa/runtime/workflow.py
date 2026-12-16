@@ -28,9 +28,12 @@ def read(path):
 
 
 def refuse_tubelet_test_variant(test_variant: str) -> None:
-    """S25b：transfer 的 --test-variant 不能写 tubelet（写 dup、pair 都不行），测试集沿用训练数据集的。"""
+    """S25b：transfer 的 --test-variant 不能写 tubelet（写 dup、pair 都不行），测试集沿用训练数据集的。
+    ENC21：encoder 同理（写 vjepa2、vjepa21 都不行），测试集的特征必须是训练数据集那个编码器编的。"""
     if any(item.split('=',1)[0].strip()=='tubelet' for item in test_variant.split(',')):
         raise ValueError('--test-variant 不能写 tubelet：测试集沿用训练数据集的 tubelet（两帧和单帧复制的特征不能跨着评测）')
+    if any(item.split('=',1)[0].strip()=='encoder' for item in test_variant.split(',')):
+        raise ValueError('--test-variant 不能写 encoder：测试集沿用训练数据集的编码器（V-JEPA 2 和 2.1 的特征不能跨着评测）')
 
 def verify_bundle():
     """核本包源码/配置/公式清单，不依赖开发仓库或旧验收记录。"""

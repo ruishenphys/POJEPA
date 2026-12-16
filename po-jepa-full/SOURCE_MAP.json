@@ -120,9 +120,9 @@
         "verify_fixed_protocol"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "3cc53a9e1826074e7255ad334179cf94233e581e35b9d6ec5c01493285c1c03c",
+      "candidate_sha256": "8eaa6f6ed240455be8b436da3894d7c71a7ae6c44b5e5d2f4731ec7890c9037e",
       "comment_cleanup_baseline_sha256": "ed4d4830dc6fcd73181e07fc7e380a0b19cac8fec729ec8e54d6bd033660fcc8",
-      "executable_ast_sha256": "05814f7a2e47e86e00fe0823b5bf4fb390dad5da561d3ff306e22e4b2ff6b285",
+      "executable_ast_sha256": "92680f2b9f5105a1b9dd8ba2884893768463c4a1311bd28f65fd718646d0d011",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "cleanup_history": [
         {
@@ -247,9 +247,9 @@
         "write_collections"
       ],
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "5950c5fb7f548268c687a5ac46fce54ed4086afe723f7631066996a521e470db",
+      "candidate_sha256": "904b5c6a879a2af67b8f1f7c0b0d3702ea30f6068dc806afdfbbf9811ef1794a",
       "comment_cleanup_baseline_sha256": "8e2faf147defcc9bd20b7ff1b44eba71a407c07dd3a38d8d2bb8e62d614510c2",
-      "executable_ast_sha256": "42f46e64a2775907b93d8016ccea264d6708708e296bc2ff6b9730550ad52e85",
+      "executable_ast_sha256": "5d047c8cfaf37873290d68af591f3d0f6ee691fb3f09073bd8cdbefcf64273aa",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v7_previous_candidate_sha256": "428ab318d77c251d315f71a50ee9f7ce41893c1c3159625b096a49f7bd6eae71"
     },
@@ -389,9 +389,9 @@
       "sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "01718f4beb3296f8e13875ae9e8b290dddec655e48fee5b4be82f785adf2b234",
+      "candidate_sha256": "5b875c2cd50d866794da3af9bacfd2b2ced586f5ac983374ba82fa9b652b82fd",
       "comment_cleanup_baseline_sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
-      "executable_ast_sha256": "81f062756d83b9bab36a0320bcb36fb396d634292adea24d085a0db74202044b",
+      "executable_ast_sha256": "809caddb1917161218f3b829a8a2bc84f323faf222870f7d2c81cf9226434be6",
       "prior_operation": "existing_v3_runtime",
       "v4_previous_candidate_sha256": "4ebdda70a82b8a8bf63d6a7d0d1d1c8165040f89ec5a4e11516b63a059783418",
       "v7_previous_candidate_sha256": "0f28f0bd0fb535dc8231e8ae5ac0c12fd9bf8500f4c31d27f4e6659ab1b059df"

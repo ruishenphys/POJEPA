@@ -183,15 +183,11 @@ def main():
     else:
         if a.upstream_root is None or a.checkpoint is None:
             raise SystemExit("需要 --upstream-root 和 --checkpoint（与 encode_v7.py 相同）")
-        from po_jepa import vjepa
-        arch = vjepa.EncoderArchitectureSpec(vjepa.UPSTREAM_COMMIT, "configs/train/vitg16/droid-256px-8f.yaml",
-            "vit_giant_xformers", 256, 16, 2, 512, True, True, False, True, True, True)
-        build = vjepa.build_encoder_architecture(upstream_root=a.upstream_root, architecture=arch, initialization_seed=0)
-        loaded = vjepa.load_local_encoder(build, checkpoint=vjepa.LocalCheckpointSpec(
-            a.checkpoint, cache.CHECKPOINT_SHA, cache.PUBLICATION, "target_encoder", ("module.", "backbone."), True, (), ()))
+        from po_jepa import encoders
+        # ENC21：编码器跟数据集的 encoder 调节项走（和 encode_v7 同一个函数；默认 V-JEPA 2 的构建加载逐字不变）
+        loaded = encoders.load_frozen(spec.knobs.encoder, upstream_root=a.upstream_root, checkpoint=a.checkpoint)
         # 两帧数据集用 encode_v7 写缓存时的同一个类（tubelet_probe.FrozenClipEncoder）
-        encoder = (tubelet_probe.FrozenClipEncoder if paired else vjepa.FrozenFrameEncoder)(
-            loaded, preprocess=cache.preprocess_spec(), encoder_device=device, autocast_dtype=None)
+        encoder = encoders.frozen_encoder(loaded, device=device, pair=paired)
 
     def encode(frames, tid):
         """dup：frames [L] → [L,256,1408]。pair：frames 是按时间顺序、相隔 1 tick 的 L+1 帧（前一帧在最前）→ [L,256,1408]，

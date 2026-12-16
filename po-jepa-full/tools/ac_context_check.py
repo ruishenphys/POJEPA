@@ -223,18 +223,11 @@ def floor_values(first, again, single, stored, stored_dtype, loss):
 
 def _real_encoder(upstream_root, checkpoint, device, paired=False):
     """和 tools/encode_v7.py encode（不带空间采样）完全相同的冻结编码器。paired（S25b，tubelet=pair 的数据集）：
-    同一份权重，类换成 encode_v7 写两帧缓存用的 tubelet_probe.FrozenClipEncoder。"""
-    from po_jepa import vjepa
-    from po_jepa.runtime import cache
-    arch = vjepa.EncoderArchitectureSpec(vjepa.UPSTREAM_COMMIT, "configs/train/vitg16/droid-256px-8f.yaml",
-        "vit_giant_xformers", 256, 16, 2, 512, True, True, False, True, True, True)
-    build = vjepa.build_encoder_architecture(upstream_root=upstream_root, architecture=arch, initialization_seed=0)
-    loaded = vjepa.load_local_encoder(build, checkpoint=vjepa.LocalCheckpointSpec(
-        checkpoint, cache.CHECKPOINT_SHA, cache.PUBLICATION, "target_encoder", ("module.", "backbone."), True, (), ()))
-    if paired:
-        from po_jepa import tubelet_probe
-        return tubelet_probe.FrozenClipEncoder(loaded, preprocess=cache.preprocess_spec(), encoder_device=device, autocast_dtype=None)
-    return vjepa.FrozenFrameEncoder(loaded, preprocess=cache.preprocess_spec(), encoder_device=device, autocast_dtype=None)
+    同一份权重，类换成 encode_v7 写两帧缓存用的 tubelet_probe.FrozenClipEncoder。
+    ENC21：编码器跟当前数据集的 encoder 调节项走（po_jepa.encoders，和 encode_v7 同一个函数；默认 V-JEPA 2 逐字不变）。"""
+    from po_jepa import datasets, encoders
+    loaded = encoders.load_frozen(datasets.active().knobs.encoder, upstream_root=upstream_root, checkpoint=checkpoint)
+    return encoders.frozen_encoder(loaded, device=device, pair=paired)
 
 
 def cmd_floor(a):
