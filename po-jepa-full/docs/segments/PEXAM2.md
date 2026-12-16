@@ -6,7 +6,7 @@
 
 ## 1. 做什么
 
-8 个场景（单摆、弹球、小车摆、推方块、Van der Pol、多粒子、地形、弹簧链）各用 classical9 基础数据集（Van der Pol 不在 classical9 里，用 `van_der_pol:500`），二阶场景 `tubelet=pair`。
+8 个场景（单摆、弹球、小车摆、推方块、Van der Pol、多粒子、地形、弹簧链）各用 `protocols` 里的正式场景写法、500 条（推方块 `push~policy=goal`、弹簧链 `spring_chain~drive=3,tubelet=pair`，即 12-05 场景修正后的写法；classical9 当时还是旧写法，排查线程 12-16 发现），二阶场景 `tubelet=pair`。
 
 | 名字 | 内容 | 规格 |
 |---|---|---|

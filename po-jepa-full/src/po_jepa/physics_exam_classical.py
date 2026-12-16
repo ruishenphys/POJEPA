@@ -40,11 +40,11 @@ SCENES = {
     "van_der_pol": "van_der_pol:500",
     "multi_particle": "multi_particle:500",
     "landscape": "landscape~depth=0.25,drive=2,shape=multi_well:500",
-    "push": "push:500",
+    "push": "push~policy=goal:500",                       # protocols.SCENES（12-05 场景修正：朝目标推）
     "pendulum": "pendulum~tubelet=pair:500",
     "bouncing_balls": "bouncing_balls~tubelet=pair:500",
     "cart_pole": "cart_pole~tubelet=pair:500",
-    "spring_chain": "spring_chain~tubelet=pair:500",
+    "spring_chain": "spring_chain~drive=3,tubelet=pair:500",   # protocols.PAIR_SCENES（12-05：drive=3）
 }
 SECOND_ORDER = ("pendulum", "bouncing_balls", "cart_pole", "spring_chain")
 FIRST_ORDER_V7 = ("van_der_pol", "multi_particle", "landscape")      # 仿真在 systems.py（每 tick 128 个 RK4 子步）
