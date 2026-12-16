@@ -299,6 +299,9 @@ def main(argv=None):
             t.add(f"python tools/summarize_v7.py --results {root} --output {root}/summary-stage1", needs)
         t.add("python tools/summarize_stage1.py " + " ".join(f"--results {root}" for root in roots)
               + f" --output {a.results}/stage1-s{a.scale}-summary", needs)
+        # 相对判定（预登记 unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md）；--credit 按 Jerry 选的功劳归属写法
+        t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
+              + f" --output {a.results}/stage1-s{a.scale}-judgement --credit A", needs)
         print("\n".join(t.finish()))
         return
 
@@ -365,11 +368,13 @@ def main(argv=None):
     t.comment("Physics exam (spec unified-plan/physics-exam/2026-12-15_physics-exam-spec.md sections 2, 11.8, 12): one answer "
               "sheet per (arm, scene, seed) with the readings of section 12.5 (fine 16x16 direct Q-main T = 1/2/4/8, Q-cf, "
               "stepwise T >= 2, coarse 8x8, native 12x12, Q-free), on the in-distribution test split and on the held-out "
-              "prand=extrap / prand=combo test splits; then the tier tables and the per-dimension relative comparison.")
+              "prand=extrap / prand=combo test splits (arms outside the held-out segment, A5, answer the in-distribution split "
+              "only); then the tier tables and the per-dimension relative comparison.")
     jobs = [(arm, s, seed) for arm in arms for s in arm_scenes(arm) for seed in seeds]
-    t.segment(f"S1-{a.scale}-X", f"answer sheets (GPU, {len(jobs)} x {1+len(HELDOUT)} independent)")
+    sheets = sum(1+len(HELDOUT)*arm.transfer for arm, _, _ in jobs)
+    t.segment(f"S1-{a.scale}-X", f"answer sheets (GPU, {sheets} independent)")
     for arm, s, seed in jobs:
-        for split in ("", *HELDOUT):
+        for split in ("", *(HELDOUT if arm.transfer else ())):       # 预登记 §3：A5 不进留出段
             t.add(f"EXAM-ANSWER --job {job(arm, s, seed)} --dataset {scene_name(s, split or None)}", (*needs, *arm.pending, "PEXAM",
                   "PRAND-EXAM"))
     t.segment(f"S1-{a.scale}-XE", "scoring (CPU)")

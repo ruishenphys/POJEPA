@@ -252,6 +252,16 @@ def test_exam_lines_wait_for_the_exam_code():
         assert {"PEXAM", "PRAND-EXAM", "M1", "ENC21"} <= pending, command
 
 
+def test_exam_heldout_sheets_follow_the_heldout_segment():
+    answers = [c for c, _ in _commands(_draft("exam")) if c.startswith("EXAM-ANSWER")]
+    seeds = len(jobs.SEEDS["full"])
+    held = [c for c in answers if any(f"{h}" in c.rpartition("--dataset ")[2] for h in jobs.HELDOUT)]
+    assert any("-mr1/" in c for c in answers) and not any("-mr1/" in c for c in held)      # 预登记 §3：A5 不进留出段
+    transfer = [arm for arm in jobs.ARMS.values() if arm.transfer]
+    assert len(held) == len(transfer)*3*seeds*len(jobs.HELDOUT)
+    assert len(answers) == (len(transfer)*3+1)*seeds+len(held)
+
+
 def test_encode_lines():
     lines = [c for c, _ in _commands(_draft("encode"))]
     enc = [c for c in lines if " encode " in c]

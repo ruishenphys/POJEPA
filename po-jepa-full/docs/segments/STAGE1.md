@@ -8,7 +8,8 @@
 - `tools/make_stage1_jobs.py`：五个阶段 `encode`、`train`、`heldout`、`space`、`exam`。必填 `--scale 1m|3m`、`--third bouncing_balls|push`；
   `--version full|min`（3 / 2 个种子）、`--arms` 选子集、`--draft`。
 - `tools/summarize_stage1.py`：各结果根的主分数和滚动分数照 `summarize_ladder.root_summary`（同一套准入），再出 Stage 1 的配对差和 2×2 效应分解，只作描述。
-- `tests/test_stage1_jobs.py`。
+- `tools/judge_stage1.py`：Stage 1 的相对判定，照预登记 `unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md`（项目文件夹，12-16 约 12:05 UTC 写定，在任何 Stage 1 结果之前）。
+- `tests/test_stage1_jobs.py`、`tests/test_judge_stage1.py`。
 
 ## 2. 口径（任务表写死，改要先改方案）
 
@@ -59,17 +60,34 @@
 - 配对（同一场景、同一种子，主分数和滚动分数）：A1 − A3、A2 − A1、A4 − A3、A1 − A4、A1 − A5、A1 − A6、A7 − A1。
 - 2×2：结构效应 = ((A1 − A4) + (A2 − A3)) / 2，损失效应 = ((A1 − A2) + (A4 − A3)) / 2，交互 = (A1 − A2) − (A4 − A3)。
 - 跨根的一对要两个根的 identity 主分数窗口逐窗口相等，并过 `split_pair_problems`（预登记兼容，只许两根按设计不同的变体键不同；不同条件不核初值）。一边有、一边没有的配对写进 missing。
-- 不判胜负、不套阶梯的 2 点线。正式判定是考卷 §12.5 分项主表和预登记的相对判法；Stage 1 的相对判法（方案 §2“配对 bootstrap，两种子同号”）还没有落成可计算的预登记，见 §7。
+- 不判胜负、不套阶梯的 2 点线。判定在 `judge_stage1.py`（下面 §5.1），考卷 §12.5 分项主表另出。
+
+### 5.1 判定（`judge_stage1.py`，预登记 §2–§4）
+
+    python tools/judge_stage1.py --results <正式方法根> --results <dg 根> --results <-mr1 根> --output <目录> [--credit A|B|C]
+
+- 准入同 `summarize_stage1`（再加两臂训练可比 `split_pair_problems`；三个场景缺一个就不出，不悄悄缩成两场景的表）；分数口径同 LSCORE / LROLL，另有 8×8 直接一列只给 dg 用。
+- 重采样：每个场景取所有臂、种子、identity 都有的测试轨迹，`SeedSequence(20261215).spawn(场景数)`、场景按数据集名排序取子流，
+  `rng.multinomial(n, 均匀, size=2000)`；同场景所有臂、种子、identity、列、比较共用一组计数。分数按窗口平均之比重算（= 把轨迹按计数复制后的 LSCORE，测试核过）。
+- 胜出 ⇔ 每个种子全测试集 Δ > 0 且 p = #{Δ_b ≤ 0}/2000 过 Holm（α = 0.05，族 = 直接、滚动两列）；落后是镜像；其余分不出。
+  判 A1 − A3、A1 − A6（两列），A1 − A5（只 DW、只滚动）；A7 − A1 按 dg 预登记（Δ8 ≥ +2.0 且 Δ16 ≥ −1.0，种子平均）；其余配对只描述。
+- 2×2：σ_L、σ_0、λ_LF、λ_TF、结构 / 损失主效应、交互，每次抽样核两条恒等式；功劳归属默认写法 A（σ_L、σ_0 都过，p 取大），B、C 可选（卡回来后按 Jerry 选的跑）。
+- 写法规则：同向场景数、DW 在不在、是不是一个场景带动，|合并 Δ| < 2 点标出；只标不改判定。
+- 输出 `stage1_judgement.json`、`STAGE1_JUDGEMENT.md`。
 
 ## 6. 验证
 
-- `tests/test_stage1_jobs.py`：30 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
+- `tests/test_stage1_jobs.py`：31 项通过，4 项跳过（ENC21 合入前 variants 不认 encoder，规范顺序对照跳过）。云端 CPU，Python 3.13、torch CPU。
 - 故意改坏 14 处，13 处被抓到；漏的一处（`root_kind` 的认后缀顺序）是等价改动（两种后缀互不为结尾），不是漏洞。
+- `tests/test_judge_stage1.py`：27 项通过（合成评测行：抽样流、共享计数、加权分数 = 复制轨迹后的 LSCORE / LROLL、Holm、同号、落后镜像、
+  A5 只 DW 只滚动、2×2 恒等式、交并检验、写法 C 等价、dg 两条线含等号、缺格子 / 缺整个场景 / 训练不可比 / identity 不等不出判定）。
+- 判定工具故意改坏 17 处，16 处被抓到；漏的一处（A1 − A5 去掉“只 DW”）是等价改动：A5 只设计在 DW，共同场景本来就只有 DW。
+- 考卷段：A5 只答分布内测试段，不答 extrap / combo（预登记 §3“A5 不进留出段”；原先误列，预登记线程指出后改正）。
 - 没有 GPU、没有试跑。验证级别：实现完成 + CPU 验证。
 
 ## 7. 遗留
 
 - 定稿：P4P6、ENC21 合入、M1 结论出来后去掉对应的 PENDING，补“规范顺序和 variants.format 相同”的测试（现在跳过）。
 - 考卷阶段只列出要交的答卷，命令等 PEXAM、PRAND-EXAM。
-- Stage 1 的相对判法（配对 bootstrap、两种子同号、哪些配对进主张）要在结果之前写成预登记；本段只出描述性的差。
+- 预登记 §2.5 的另报（换步长、换网格、留出参数段用同一组抽样的区间）还没做；功劳归属写法等 Jerry 的卡，未回之前按 A。
 - MANIFEST.json、SOURCE_MAP.json 没重算，合入时在原 Python 版本上重算（同 PRAND、TRN）。
