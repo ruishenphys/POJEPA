@@ -1094,3 +1094,38 @@ def test_run_py_budget_rule(monkeypatch, tmp_path):
         _run_py(monkeypatch, tmp_path, "equal-step", *MAIN, "--expansion-budget-rule", "sim")
     with pytest.raises(SystemExit):
         _run_py(monkeypatch, tmp_path, "calibrate", "--temporal-partition", "dyadic", "--expansion-budget-rule", "sim")
+
+
+def test_wave_field_operator_matches_the_simulator_and_its_transpose():
+    """CTX3（Codex P2-1）：波动 σ_max 的精确算法。场的 8 tick 线性流映射 A（按傅里叶模的 2×2）和模拟器的差分逐位一致（线性，
+    相对误差 < 1e-10），Aᵀ 满足 ⟨Ax, y⟩ = ⟨x, Aᵀy⟩；源位置不受场扰动影响。"""
+    from po_jepa import second_order
+    budget = load_module(TOOLS/"lyapunov_budget.py", "lyapunov_budget_ctx")
+    spec = datasets.parse("wave~prand=train,tubelet=pair:2000")
+    old = datasets._set_for_tests(spec)
+    try:
+        system, v, wave = systems.get("wave"), spec.knobs, second_order.SYSTEMS["wave"]
+        n2 = wave.N**2
+        tid = 50
+        path = np.asarray(system.variant_trajectory(tid, v, ticks=10), dtype=np.float64)
+        A, At = budget.wave_field_operator(wave, variants.trajectory_params("wave", v, tid))
+        rng = np.random.default_rng(0)
+        x, y = rng.standard_normal(2*n2), rng.standard_normal(2*n2)
+        e = np.concatenate((x, np.zeros(2))); h = 1e-4
+        fd = (system.variant_trajectory(tid, v, start=2, state=path[2]+h*e, ticks=8)[-1]
+              - system.variant_trajectory(tid, v, start=2, state=path[2]-h*e, ticks=8)[-1])/(2*h)
+        assert np.linalg.norm(fd[:2*n2]-A(x)) < 1e-10*np.linalg.norm(fd[:2*n2]) and np.abs(fd[2*n2:]).max() == 0.
+        assert abs(A(x)@y-x@At(y)) < 1e-12*abs(A(x)@y)
+    finally:
+        datasets._set_for_tests(old)
+
+
+def test_wave_rate_is_not_the_power_iteration_lower_bound():
+    """回归：两条轨迹上精确 σ_max 远高于旧幂迭代的下界（0.017）：只看场约 0.46，连源位置约 0.92（Codex CTX3 P2-1 的反例量级）。"""
+    budget = load_module(TOOLS/"lyapunov_budget.py", "lyapunov_budget_ctx2")
+    row = budget.measure(datasets.parse("wave~prand=train,tubelet=pair:2000"), 2, 64)
+    assert row["std"]["T8"]["max"] > .85 and .4 < row["std_field_only"]["T8"]["max"] < row["std"]["T8"]["max"]
+    # 数值钉住（轨迹 0、800；标准化尺度来自这两条）：改尺度、改窗口、丢源位置列都会动这两个数
+    assert row["std"]["T8"]["max"] == pytest.approx(.9173468, abs=1e-5)
+    assert row["std_field_only"]["T8"]["max"] == pytest.approx(.4640541, abs=1e-5)
+    assert row["std"]["T8"]["windows"] == row["std_field_only"]["T8"]["windows"] == 50

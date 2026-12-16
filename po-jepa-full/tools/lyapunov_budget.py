@@ -84,6 +84,74 @@ def power_rates(system, v, spec, paths, scale, vectors=4, window=8, tolerance=.0
                 iterations=dict(max=max(used), per_window=used), std={f"T{window}": summary})
 
 
+def wave_rates(system, v, spec, paths, scale, window=8):
+    """波动（CTX3，Codex P2-1）：块幂迭代只迭代 M 本身，收敛到主特征值的模，漏掉了瞬态放大（激振源位置 → 场的耦合：轨迹 0、
+    tick 8→16 只扰动源位置，8 tick 发散率约 0.97–1.0，幂迭代报 0.005）。这里求 σ_max 的真值，不用下界：
+    - 状态 = (场 u、场速度 w，各 N×N；激振源位置 p，2 维)。p 固定时场的 8 tick 流映射是线性的 A（与状态、强迫无关，只看这条轨迹的
+      c、γ）：傅里叶空间每个模一个 2×2 矩阵，用 Wave.propagate 本身（f = 0）对单位输入推 8 tick 得到。A 的每一块是实偶符号的
+      卷积，所以 Aᵀ 就是每个模的 2×2 转置。p 的 8 tick 映射是恒等（dp/dt 只由动作给）。
+    - 场对 p 的响应 b（N²·2 × 2）用中心差分（两列）。完整雅可比 J = [[A, b], [0, I]]，标准化 D⁻¹JD。
+    - σ_max 用 scipy svds（Lanczos，带 Jᵀ），不是幂迭代。另报只扰动场（不含 p）的 σ_max：A 的标准化版本。
+    - A 和模拟器差分的一致性另在测试里核。"""
+    from scipy.sparse.linalg import LinearOperator, svds
+    from po_jepa import second_order, variants
+    wave = second_order.SYSTEMS["wave"]
+    n = wave.N; n2 = n*n
+    s_f, s_p = scale[:2*n2], scale[2*n2:]
+    full, field_only = [], []
+    for tid, path in paths.items():
+        A, At = wave_field_operator(wave, variants.trajectory_params("wave", v, tid), window)
+        As = lambda x: A(np.ravel(x)*s_f)/s_f            # svds 也会传 [n, 1]：先摊平，免得和 [n] 的尺度广播成 n×n
+        Ast = lambda y: At(np.ravel(y)/s_f)*s_f
+        op = LinearOperator((2*n2, 2*n2), matvec=As, rmatvec=Ast, dtype=np.float64)
+        sigma_field = float(svds(op, k=1, return_singular_vectors=False, random_state=1703)[0])
+        field_only += [math.log(sigma_field)/window]*(min(TICKS, len(path)-1)-window+1)
+        for k in range(min(TICKS, len(path)-1)-window+1):
+            q = path[k]; cols = []
+            for i in (2*n2, 2*n2+1):
+                h = 1e-6; e = np.zeros_like(q); e[i] = h*scale[i]
+                plus = system.variant_trajectory(tid, v, start=k, state=q+e, ticks=window)[-1]
+                minus = system.variant_trajectory(tid, v, start=k, state=q-e, ticks=window)[-1]
+                cols.append(((np.asarray(plus)-np.asarray(minus))/(2*h))[:2*n2]/s_f)
+            b = np.stack(cols, 1)
+            J = LinearOperator((2*n2+2, 2*n2+2), dtype=np.float64,
+                               matvec=lambda x: np.concatenate((As(np.ravel(x)[:2*n2])+b@np.ravel(x)[2*n2:], np.ravel(x)[2*n2:])),
+                               rmatvec=lambda y: np.concatenate((Ast(np.ravel(y)[:2*n2]), b.T@np.ravel(y)[:2*n2]+np.ravel(y)[2*n2:])))
+            sigma = float(svds(J, k=1, return_singular_vectors=False, random_state=1703)[0])
+            full.append(math.log(sigma)/window)
+    summary = lambda a: dict(windows=len(a), max=float(np.max(a)), p95=float(np.quantile(a, .95)), median=float(np.median(a)),
+                             fraction_over_budget=float((np.asarray(a) > BUDGET).mean()))
+    return dict(dataset=spec.tag, state_dim=next(iter(paths.values())).shape[1], trajectories=list(paths),
+                method=(f"exact sigma_max of D^-1 J_T D (T = {window} ticks): linear field propagator per Fourier mode from "
+                        "Wave.propagate, its transpose per mode, central-difference columns for the source position, scipy svds (Lanczos)"),
+                std={f"T{window}": summary(full)}, std_field_only={f"T{window}": summary(field_only)})
+
+
+def wave_field_operator(wave, params, window=8):
+    """波动场 (u, w) 的 window tick 线性流映射 A 和它的转置 Aᵀ（p 固定、无强迫的部分），作用在拼起来的 [u.ravel, w.ravel] 上。"""
+    from po_jepa import second_order
+    n = wave.N; n2 = n*n
+    c, gamma = (second_order.param("wave", params, x) for x in ("speed", "damping"))
+    dt = second_order.PERIOD/wave.SUBSTEPS
+    one, zero = np.ones(wave.k2.shape, dtype=complex), np.zeros(wave.k2.shape, dtype=complex)
+
+    def homogeneous(x, y):
+        for _ in range(wave.SUBSTEPS*window):
+            x, y = wave.propagate(x, y, zero, dt, c, gamma)
+        return x, y
+    uu, wu = homogeneous(one, zero)          # 输入 u 的模 → (u, w)
+    uw, ww = homogeneous(zero, one)          # 输入 w 的模 → (u, w)
+    if max(np.abs(m.imag).max() for m in (uu, wu, uw, ww)) > 1e-12:
+        raise RuntimeError("wave propagator symbol is not real")
+    uu, wu, uw, ww = (m.real for m in (uu, wu, uw, ww))
+    shape = (n, n)
+
+    def apply(x, a, b, c_, d):
+        U, W = np.fft.rfft2(x[:n2].reshape(shape)), np.fft.rfft2(x[n2:].reshape(shape))
+        return np.concatenate((np.fft.irfft2(a*U+b*W, s=shape).ravel(), np.fft.irfft2(c_*U+d*W, s=shape).ravel()))
+    return (lambda x: apply(x, uu, uw, wu, ww)), (lambda y: apply(y, uu, wu, uw, ww))
+
+
 def finite_rates(system, v, spec, paths, scale, delta=1e-2, directions=8, window=8, seed=1703):
     """有碰撞、摩擦的场景（接触处流不连续，无穷小意义下的发散率不存在）：δ = 1e-2（标准化单位）的有限扰动发散率，即固定尺度上的
     有限尺度 Lyapunov 指数（合并线程 2026-12-15 11:56 定的全项目口径，和 MuJoCo 沙盒同一做法；13:38 改理由：δ 在 DW 上约半个像素，
@@ -124,6 +192,8 @@ def measure(spec, trajectories, max_dim, finite=None):
         scale = np.where(stacked.std(0) > 1e-9, stacked.std(0), 1.)
         if finite is not None:
             return finite_rates(system, v, spec, paths, scale, delta=finite)
+        if spec.system == "wave":          # CTX3（Codex P2-1）：σ_max 的真值，不用幂迭代的下界
+            return wave_rates(system, v, spec, paths, scale)
         if d > max_dim:
             return power_rates(system, v, spec, paths, scale)
         jac = {}                                                       # (tid, k) → (J, D⁻¹JD)
