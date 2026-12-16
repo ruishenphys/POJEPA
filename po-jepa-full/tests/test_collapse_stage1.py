@@ -493,7 +493,16 @@ def test_no_diverged_run_writes_an_empty_list(tmp_path):
     (True, dict(failure=dict(error="x")), "没有失败记录的摘要"),
     (True, dict(split="test"), "塌缩只用验证段判"),
     (True, dict(seed=1704), "种子 1704 不是 1705"),
-    (True, dict(status="training_incomplete"), "只认没有 status"),            # 别的状态不认：不当成发散，也不当成未塌缩
+    (True, dict(status="training_incomplete"), "只认没有 status"),
+    (True, dict(status="training_stopped_early"), "只认没有 status"),            # 别的状态不认：不当成发散，也不当成未塌缩
+    # 预登记 v1.2 补注五第 27 条 (a)：三条同时成立才是发散；别的失败是没跑完，要重跑
+    (True, dict(failure=dict(error_type="RuntimeError", error="CUDA out of memory; nonfinite", completed_updates=4200)), "不是发散"),
+    (True, dict(failure=dict(error_type="ValueError", error="training report changed", completed_updates=4200)), "不是发散"),
+    (True, dict(failure=dict(error_type="ValueError", error="nonfinite JEPA loss", completed_updates=0)), "不是发散"),
+    (True, dict(failure=dict(error_type="ValueError", error="nonfinite JEPA loss")), "不是发散"),
+    (True, dict(failure=dict(error_type="ValueError", error="nonfinite JEPA loss", completed_updates=True)), "不是发散"),
+    (True, dict(failure=dict(error_type="ConsistencyTooWeak", error="一致性太弱", completed_updates=1000)), "不是发散"),
+    (True, dict(status=cs.STOPPED_STATUS), "不是 ConsistencyTooWeak"),  # (b) 只认 ConsistencyTooWeak
 ])
 def test_wrong_diverged_files_are_undefined_and_block_the_gate(tmp_path, capsys, failed, over, words):
     roots = full_min(tmp_path)
@@ -535,3 +544,35 @@ def test_diverged_original_with_unjudged_others_and_diverged_reserve(tmp_path):
     assert c["next_reserve"] is None and c["conditional_seeds"] is None and "替补 1706 训练发散" in c["why"]
     assert out["reserve_argument"] is None and ["A6", DW, 1706] in out["diverged"]
     assert out["observation_reserve"] == dict(runs=0, collapsed=0)
+
+
+def test_early_check_stop_is_settled_with_its_own_label(tmp_path, capsys):
+    """补注五第 27 条 (b)：ConsistencyTooWeak 不重跑，各处照发散的运行办，标签单列，单写一份 stopped_early.json，并提醒要上报。"""
+    roots = full_min(tmp_path, {("A4", DW, 1704)})
+    stop = dict(status=cs.STOPPED_STATUS, failure=dict(error_type="ConsistencyTooWeak", error="一致性太弱：第 1000 步", completed_updates=1000))
+    diverge(tmp_path, "A4", DW, 1705, over=stop)
+    diverge(tmp_path, "A3", PEND, 1703)
+    out = cs.summarize(roots, "min")
+    run = next(r for r in out["runs"] if (r["arm"], r["scene"], r["seed"]) == ("A4", DW, 1705))
+    assert run["status"] == cs.STOPPED and run["r_col"] is None and out["complete"] is True and not out["problems"]
+    assert out["stopped_early"] == [["A4", DW, 1705]] and out["diverged"] == [["A3", PEND, 1703]]
+    c = cell(out, "A4", DW)
+    assert c["next_reserve"] is None and c["conditional_seeds"] is None and "提前检查停止" in c["why"] and "不补替补" in c["why"]
+    assert cs.stopped_file(out) == [["A4", DW, 1705]] and cs.diverged_file(out) == [["A3", PEND, 1703]]
+    text = cs.markdown(out)
+    assert "报“合并思考”线程和 Jerry" in text and "提前检查停止，ConsistencyTooWeak" in text and "训练发散，ValueError" in text
+    args = [x for r in roots for x in ("--results", str(r))]
+    assert cs.main([*args, "--version", "min", "--require-complete"]) == 0
+    capsys.readouterr()
+    refs = str(references(tmp_path, {DW: (.3, .3), PEND: (.2, .2)}))
+    assert cs.main([*args, "--version", "min", "--references", refs, "--output", str(tmp_path/"out")]) == 0
+    io = capsys.readouterr()
+    assert "ATTENTION" in io.err and f"A4/{DW}/seed1705" in io.err and "1 diverged, 1 stopped early" in io.out
+    assert json.loads((tmp_path/"out"/"stopped_early.json").read_text(encoding="utf-8")) == [["A4", DW, 1705]]
+    assert json.loads((tmp_path/"out"/"diverged.json").read_text(encoding="utf-8")) == [["A3", PEND, 1703]]
+    # 替补运行提前检查停止：同样停，而且算进额度
+    put(tmp_path, "A3", DW, 1703, BAD)
+    diverge(tmp_path, "A3", DW, 1706, over=stop)
+    out = cs.summarize(roots, "min")
+    assert cell(out, "A3", DW)["next_reserve"] is None and "替补 1706 提前检查停止" in cell(out, "A3", DW)["why"]
+    assert out["reserve_budget"]["already_run"] == 1

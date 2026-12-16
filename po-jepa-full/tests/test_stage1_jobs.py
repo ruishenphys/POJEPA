@@ -677,3 +677,14 @@ def test_expected_file_is_written_first_in_the_train_stage_and_never_overwritten
                 ("--write-expected", "x", "--scale", "3m", "--version", "min", "--reserve", "A3:double_well:1706"),
                 ("--write-expected", "x", "--scale", "3m", "--version", "min", "--draft")):
         assert "--write-expected" in _jobs(*bad, ok=False)
+
+
+def test_judge_line_names_the_third_scene_for_the_full_version():
+    """预登记补注六第 29 条 (2)：完整版的整帧判定必须显式给绑定场景；最小版（含完整版里那份补充）不给。"""
+    for third in jobs.THIRD_SCENES:
+        lines = [c for c, _ in _commands(_draft("collapse", third=third)) if c.startswith("python tools/judge_stage1.py ")]
+        full = next(c for c in lines if "--version full" in c)
+        low = next(c for c in lines if "--version min" in c)
+        assert f"--version full --third {third} --r-col" in full and "--third" not in low and "--supplement" in low
+    only = [c for c, _ in _commands(_draft("collapse", "--version", "min", third=None)) if c.startswith("python tools/judge_stage1.py ")]
+    assert len(only) == 1 and "--third" not in only[0]

@@ -23,6 +23,11 @@
 - §4：2×2 估计量（σ_L = A1 对 A4，σ_0 = A2 对 A3，λ_LF = A1 对 A2，λ_TF = A4 对 A3，结构主效应、损失主效应、交互，恒等式
   结构主效应 − 损失主效应 = A2 对 A4 每次抽样都核）；功劳归属 v1.0 定为 A（默认），B、C 留作备查（--credit）。
   §4.3：A4 对 A3 单独一族（两列）跑落后检验；某列落后、或 A4 训练发散 = 该列“A4 被拖垮”：判据 A 不用，只出 σ_0 的结论。
+  A4 训练发散只认塌缩表目录里的 diverged.json（--r-col 旁边；预登记 v1.2 补注五第 27 条：发散 = ValueError、报错含 finite、
+  失败前至少成功更新过一步，由动作检查工具机械判定），这份分析用到的 A4 运行里任一场景、任一种子都算；原始版只看原始三个
+  种子，替补运行的发散不进原始版（补注四 (21)、补注五 (26) 16:59 UTC 更正）。
+  不再按失败信息里的字样猜。提前检查停止（ConsistencyTooWeak，stopped_early.json）不算 A4 训练发散。没给 --r-col 时认不出，
+  有失败的 A4 运行就在 problems 里说明。
   A4 另报：标定记录、训练中各一致性项的梯度占比和损失占比、验证曲线、是否发散（读已有的 report.json / calibration-*.json）。
 写法规则 §2.3 (i)(ii)：同向场景数和 DW 在不在里面、|合并 Δ| < 2.0 的标记，照出，不改判定。
 v1.1 §8.2（动作通路塌缩）。塌缩标记读 --r-col：tools/collapse_stage1.py 写的 r_col.json（{场景: {臂: {种子: r_col}}}，
@@ -70,7 +75,6 @@ FIXED = jobs.FIXED_SCENES
 FORMAL_SEEDS = tuple(jobs.SEEDS["full"])   # 预登记 §1：正式主张要这三个种子
 A4_CONDITION = jobs.ARMS["A4"].condition
 NOT_RECORDED = "未记录"
-DIVERGED = ("nonfinite", "non-finite", "nan", "inf", "发散", "diverg")
 # 条件版按位配对时两边种子可以不同：预登记里只许这两项不同（种子同时平移模型初值和训练查询序列；验证、测试窗口固定不变）
 CROSS_SEED_KEYS = ("model_seed", "query_sequence_sha256")
 CONDITIONAL_LABEL = "验证集筛选的未塌缩种子条件分析"
@@ -94,9 +98,11 @@ def holm_thresholds(pvalues, alpha=ALPHA):
     return {k: alpha/(len(order)-i) for i, k in enumerate(order)}
 
 
-def diverged(message) -> bool:
-    text = str(message or "").lower()
-    return any(w in text for w in DIVERGED)
+def lost_status(marks, scene, arm, seed):
+    """塌缩表给这条运行记的“没有选中的检查点”状态：cs.DIVERGED（训练发散）、cs.STOPPED（提前检查停止），或 None。
+    场景键认目录名，也认基本名。只读 diverged.json / stopped_early.json 的记录，不看失败信息的字样（补注五第 27 条）。"""
+    mark = (marks or {}).get((scene, arm, seed)) or (marks or {}).get((_base(scene), arm, seed)) or {}
+    return mark.get("status") if mark.get("status") in cs.LOST else None
 
 
 def scene_draws(scenes, sizes, draws=DRAWS, seed=SEED):
@@ -161,8 +167,8 @@ class Data:
 def read_r_col(path) -> dict:
     """collapse_stage1.py 写的 r_col.json → {(场景键, 臂, 种子): dict(status, r_col)}。场景键是场景目录名或基本名（两种都认）。
     r_col 是有限非负数：小于阈值记塌缩，否则未塌缩；null、缺失、不是有限数：未知（记“未检查”）。
-    同一目录里的 diverged.json（[[臂, 场景, 种子], …]，预登记 §7 补注四第 20 条）：r_col 是 null 且列在里面 = 训练发散、
-    塌缩状态不适用；列在里面却有 r_col，或者不在 r_col.json 里，报错。"""
+    同一目录里的 diverged.json、stopped_early.json（[[臂, 场景, 种子], …]，预登记 §7 补注四第 20 条、补注五第 27 条）：r_col 是 null
+    且列在里面 = 训练发散 / 提前检查停止，塌缩状态不适用；列在里面却有 r_col，或者不在 r_col.json 里，或者两份都列了，报错。"""
     table = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(table, dict) or not all(isinstance(v, dict) and all(isinstance(x, dict) for x in v.values()) for v in table.values()):
         raise ValueError(f"{path} 不是 {{场景: {{臂: {{种子: r_col}}}}}}")
@@ -175,8 +181,10 @@ def read_r_col(path) -> dict:
                 fine = type(r) in (int, float) and math.isfinite(r) and r >= 0
                 marks[(scene, arm, int(seed))] = dict(status=(cs.COLLAPSED if r < cs.THRESHOLD else cs.OK) if fine else cs.UNCHECKED,
                                                       r_col=float(r) if fine else None)
-    lost = Path(path).with_name("diverged.json")
-    if lost.exists():
+    for name, status in (("diverged.json", cs.DIVERGED), ("stopped_early.json", cs.STOPPED)):
+        lost = Path(path).with_name(name)
+        if not lost.exists():
+            continue
         entries = json.loads(lost.read_text(encoding="utf-8"))
         if not isinstance(entries, list) or not all(isinstance(x, list) and len(x) == 3 for x in entries):
             raise ValueError(f"{lost} 不是 [[臂, 场景, 种子], …]")
@@ -185,8 +193,10 @@ def read_r_col(path) -> dict:
             if key not in marks:
                 raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 不在 {path} 里")
             if marks[key]["r_col"] is not None:
-                raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 记了训练发散，可是 {path} 里有它的 r_col")
-            marks[key] = dict(status=cs.DIVERGED, r_col=None)
+                raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 记了没有选中的检查点，可是 {path} 里有它的 r_col")
+            if marks[key]["status"] in cs.LOST:
+                raise ValueError(f"{lost}：{arm}/{scene}/seed{seed} 同时记了训练发散和提前检查停止")
+            marks[key] = dict(status=status, r_col=None)
     return marks
 
 
@@ -352,14 +362,20 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
     problems = data.problems
     scenes = sorted({s for s, _ in data.identity} | {s for s, _, _ in data.cells})
     # §2.2：每个场景取所有臂、种子和 identity 都有的轨迹（16×16 和 8×8 都要有）
-    ids, sizes = {}, {}
+    # 补注六第 29 条 (1)：不拿交上来的取交集。场景的测试轨迹集合 = 这份分析里各成员（各臂、各种子、identity）轨迹的并集；
+    # 谁的轨迹不全（16×16 或 8×8 少了），谁就不进表，涉及它的比较照 §2.1 记缺分数、先补。
+    ids, sizes, short = {}, {}, {}
     for scene in scenes:
-        members = [j for (s, _, _), j in data.cells.items() if s == scene]+[j for (s, _), j in data.identity.items() if s == scene]
-        sets = [trajectories(j, g) for j in members for g in (16, 8)]
-        common = set.intersection(*sets) if sets else set()
-        if any(x != common for x in sets):
-            problems.append(f"{scene}：各臂、种子、identity 的测试轨迹不完全相同，只用共同的 {len(common)} 条")
-        ids[scene], sizes[scene] = sorted(common), len(common)
+        members = ({("cell", arm, sd): j for (s, arm, sd), j in data.cells.items() if s == scene}
+                   | {("identity", root, None): j for (s, root), j in data.identity.items() if s == scene})
+        sets = {k: [trajectories(j, g) for g in (16, 8)] for k, j in members.items()}
+        whole = set().union(*(x for v in sets.values() for x in v)) if sets else set()
+        for k, v in sets.items():
+            if any(x != whole for x in v):
+                short[(scene, *k[1:])] = f"测试轨迹不全：{min(len(x) for x in v)} / {len(whole)} 条"
+                problems.append(f"{scene}/{k[1]}" + (f"/seed{k[2]}" if k[2] is not None else " 根的 identity")
+                                + f"：{short[(scene, *k[1:])]}，不进表（预登记补注六第 29 条：不取交集，先补齐）")
+        ids[scene], sizes[scene] = sorted(whole), len(whole)
     counts = scene_draws([s for s in scenes if sizes[s]], sizes, draws, seed)
     weights = {s: np.vstack([np.ones((1, sizes[s])), counts[s]]) for s in counts}
     table = {}       # (臂, 种子, 场景, 列) → [1 + draws]
@@ -369,6 +385,8 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
         ref = data.identity.get((scene, jobs.ARMS[arm].root))
         if ref is None:
             problems.append(f"{scene}/seed{sd}/{arm}：{jobs.ARMS[arm].root} 根这个场景没有准入的 identity，不出分数")
+            continue
+        if (scene, arm, sd) in short or (scene, jobs.ARMS[arm].root, None) in short:
             continue
         for column in COLUMNS:
             if column == "rollout" and not j.get("_rollout_ok", True):
@@ -381,10 +399,15 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
     comparable = {}
 
     def failure(scene, arm, sd):
+        if (scene, arm, sd) in short:
+            return f"（{short[(scene, arm, sd)]}）"
+        if (scene, jobs.ARMS[arm].root, None) in short:
+            return f"（{jobs.ARMS[arm].root} 根的 identity {short[(scene, jobs.ARMS[arm].root, None)]}）"
         f = data.failed.get((scene, arm, sd))
         if not f:
             return ""
-        return "（训练发散）" if diverged(f.get("message")) or diverged(f.get("error_type")) else f"（失败：{f.get('error_type') or '原因没写'}）"
+        lost = lost_status(data.collapse, scene, arm, sd)
+        return f"（{cs.LOST_WORD[lost]}）" if lost else f"（失败：{f.get('error_type') or '原因没写'}；没跑完或还没判）"
 
     def arm_scenes(arm):          # 这个版本里这条臂设计在哪些系统上（最小版 A6 只双井）；None = 这个版本的全部场景
         return jobs.arm_scenes_in(version, arm) if arm in jobs.VERSION_ARMS[version] else jobs.ARMS[arm].scenes
@@ -540,11 +563,21 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
     # §4：2×2。四个对比各按 2.3 单独判（族 = 两列）；A4 对 A3 的落后检验就是 §4.3“A4 被拖垮”的预定义
     contrasts = {name: verdicts(x, y, FAMILY) for name, (x, y) in CONTRASTS.items()}
     a4_failed = {k: v for k, v in data.failed.items() if k[1] == "A4"}
-    a4_diverged = sorted({f"{s}/seed{sd}" for (s, _, sd), v in a4_failed.items()
-                          if diverged(v.get("message")) or diverged(v.get("error_type"))}
-                         # 补注四 (21)：任一条 A4 运行发散都算。塌缩表记了“训练发散”的 A4 运行也算（和考卷判分读同一份 diverged.json）
-                         | {f"{s}/seed{sd}" for (s, x, sd) in a4_failed
-                            if ((data.collapse or {}).get((s, x, sd)) or (data.collapse or {}).get((_base(s), x, sd)) or {}).get("status") == cs.DIVERGED})
+    # 补注四 (21)、补注五 (26)（16:59 UTC 更正）(27)：这份分析实际用到的 A4 运行里任一条训练发散都算（任一场景、任一种子）；
+    # 原始版只看原始三个种子，替补运行的发散不进原始版。只认塌缩表记的“训练发散”（和考卷判分读同一份 diverged.json），
+    # 不按失败信息的字样猜；提前检查停止不算。范围是这个版本的场景。
+    mine = {k[0] for k in (*data.cells, *data.failed, *data.identity)}
+    used = {(s, sd) for (s, x, sd) in (*data.cells, *data.failed) if x == "A4"}
+
+    def a4_run(s, sd):            # 塌缩表的场景键（目录名或基本名）→ 这份分析里的场景目录名；不在这份分析里 = None
+        scene = next((m for m in sorted(mine) if s in (m, _base(m))), None)
+        return scene if scene is not None and (sd in FORMAL_SEEDS or (scene, sd) in used) else None
+    a4_diverged = sorted(f"{a4_run(s, sd)}/seed{sd}" for (s, x, sd), v in (data.collapse or {}).items()
+                         if x == "A4" and v.get("status") == cs.DIVERGED and a4_run(s, sd))
+    a4_unread = sorted(f"{s}/seed{sd}" for (s, _, sd) in a4_failed) if data.collapse is None else []
+    note = f"A4 有失败的运行（{'、'.join(a4_unread)}），但没有读塌缩表（--r-col）：认不出是不是训练发散，§4.3 的“A4 训练发散”没有套用"
+    if a4_unread and note not in problems:
+        problems.append(note)
     two = {}
     for column in FAMILY:
         why = []
@@ -613,8 +646,10 @@ def _core(data, credit, draws, seed, version, slot=None, drop=None):
         e["writing"] = _writing(e, credit, judged["A1 − A3"].get(column, {}))
     a4 = dict(calibration=data.a4_calibration or None,
               training={f"{s}/seed{sd}": a4_training(j) for (s, arm, sd), j in sorted(data.cells.items()) if arm == "A4"},
-              failed={f"{s}/seed{sd}": dict(v, diverged=diverged(v.get("message")) or diverged(v.get("error_type")))
+              failed={f"{s}/seed{sd}": dict(v, diverged=None if data.collapse is None else lost_status(data.collapse, s, "A4", sd) == cs.DIVERGED,
+                                            stopped_early=None if data.collapse is None else lost_status(data.collapse, s, "A4", sd) == cs.STOPPED)
                       for (s, _, sd), v in sorted(a4_failed.items())},
+              diverged_runs=a4_diverged,
               lambda_TF={column: contrasts["lambda_TF"][column] for column in FAMILY},
               calibration_combined_share={s: _find(c, "share_combined") for s, c in sorted(data.a4_calibration.items())} or NOT_RECORDED,
               combined_definition="share_combined = ‖a_t·g_t + a_s·g_s‖ / ‖g_jepa‖，a = λ·w(s)，和逐项 share 同一次求导、同一批、同一套参数")
@@ -669,8 +704,9 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
     def unknown_why(arms, scenes):       # “未知”的原因：有没判的就是检查不全；只剩训练发散的话没有可补算的
         st = [status(s, x, sd) for x in arms for s in scenes for sd in original(s, x)]
         name = "、".join(arms)
-        return (f"{name} 有训练发散的运行，塌缩状态不适用" if st and cs.DIVERGED in st and all(v in cs.SETTLED for v in st)
-                else f"{name} 的塌缩检查不全")
+        if st and any(v in cs.LOST for v in st) and all(v in cs.SETTLED for v in st):
+            return f"{name} 有{'、'.join(cs.LOST_WORD[v] for v in cs.LOST if v in st)}的运行，塌缩状态不适用"
+        return f"{name} 的塌缩检查不全"
 
     pairs = ([(f"{a} − {b}", a, b, DW if b == "A5" else None) for a, b, _ in JUDGED] + [(f"{a} − {b}", a, b, None) for a, b in DESCRIBED]
              + [(name, a, b, None) for name, (a, b) in CONTRASTS.items()])
@@ -780,6 +816,11 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
             ok = bool(c["structure_credited"] and cc and cc["structure_credited"])
             pre = dict(states=states, conditional_structure_credited=None if cc is None else bool(cc["structure_credited"]),
                        sentence_allowed=ok, why=None if ok else "A3 或 A4 有塌缩运行，未塌缩条件版不成立或凑不满三条")
+        # 补注六第 29 条 (6)：逐项归因句另要 A1 对 A3 在这一项正式胜出（§4.3 末条）；A3 有塌缩运行时条件版里也要胜出
+        a13 = bool(both_hold["A1 − A3"]["columns"].get(column)) and bool(primary["judged"]["A1 − A3"].get(column, {}).get("formal"))
+        pre["a1_a3_holds"] = a13
+        if pre["sentence_allowed"] and not a13:
+            pre.update(sentence_allowed=False, why="A1 对 A3 在这一列没有正式胜出（A3 有塌缩运行时未塌缩条件版里也要胜出；§4.3 末条、补注六第 29 条）")
         c["precondition_8_2_3"] = pre
         if c["structure_credited"] and not pre["sentence_allowed"]:
             e["writing_v10"] = e["writing"]
@@ -802,11 +843,24 @@ def _collapse(data, primary, shared, designed, credit, draws, seed, version):
                 caveat="未塌缩不等于用对了动作：r_col 只排除“几乎零响应”；用得对不对只看考卷的 e*_Δ")
 
 
-def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False):
+def check_scenes(data, version, third=None):
+    """补注六第 29 条 (2)：完整版必须显式给出任务表的绑定场景（第三个场景），和读到的不一致就报错；最小版必须双井、单摆齐全。"""
+    if (version == "full") != (third is not None) or (third is not None and third not in jobs.THIRD_SCENES):
+        raise ValueError(f"完整版要给第三个场景（{'、'.join(jobs.THIRD_SCENES)}），最小版不给")
+    want = sorted({*FIXED, *((third,) if third else ())})
+    have = sorted({_base(k[0]) for k in (*data.cells, *data.identity)} if version == "full"
+                  else {_base(k[0]) for k in (*data.cells, *data.identity)} & set(FIXED))
+    if have != want:
+        raise ValueError(f"{version} 版任务表的绑定场景是 {want}，结果根里读到的是 {have}：不一致，不出判定（先补齐，或核对 --third）")
+
+
+def judge(data, credit="A", draws=DRAWS, seed=SEED, version="full", supplement=False, third=None, check=False):
     if version not in jobs.VERSION_ARMS:
         raise ValueError(f"版本只能是 {tuple(jobs.VERSION_ARMS)}")
     if supplement and version != "min":
         raise ValueError("只有最小版那份能标为完整版的补充")
+    if check or third is not None:
+        check_scenes(data, version, third)
     reserve_runs = sorted(f"{arm}/{s}/seed{sd}" for (s, arm, sd) in data.cells if sd in jobs.RESERVE_SEEDS)
     primary = _core(restrict(data, version), credit, draws, seed, version)
     shared, designed = primary.pop("_shared"), primary.pop("_designed")
@@ -843,6 +897,10 @@ def _collapse_markdown(out) -> list:
     lost = [k for k, v in {**c["table"], **c["reserve_table"]}.items() if v["status"] == cs.DIVERGED]
     if lost:
         lines += [f"- 发散的运行（训练发散、没有选中的检查点：r_col 记无，塌缩状态不适用；补注四 (20)）：{'、'.join(lost)}"]
+    lost = [k for k, v in {**c["table"], **c["reserve_table"]}.items() if v["status"] == cs.STOPPED]
+    if lost:
+        lines += [f"- 提前检查停止的运行（一致性项太弱，ConsistencyTooWeak：不重跑，照发散的运行办，但不算 A4 训练发散；补注五 (27)(b)；"
+                  f"要报“合并思考”线程和 Jerry）：{'、'.join(lost)}"]
     lines += ["- 观察句（描述，不检验；只数原始三个种子位）：" + "；".join(f"{k} {v['runs']} 条运行里塌缩 {v['collapsed']} 条"
                                                                 for k, v in c["observation"].items() if v["runs"])]
     if c["observation_reserve"]["runs"]:
@@ -953,6 +1011,8 @@ def main(argv=None):
     p.add_argument("--supplement", action="store_true",
                    help="跑了完整版时给最小版那份加：输出标“范围受限补充（仅双井、单摆）”，完整版那份是主结论（补注 (4)）")
     p.add_argument("--credit", choices=("A", "B", "C"), default="A", help="功劳归属写法（预登记 v1.0 定为 A；B、C 备查）")
+    p.add_argument("--third", choices=tuple(jobs.THIRD_SCENES), help="完整版必填：任务表的第三个场景（绑定场景要显式给，和结果根里读到的"
+                   "不一致就退出；预登记补注六第 29 条）。最小版不收")
     p.add_argument("--r-col", type=Path, help="tools/collapse_stage1.py 写的 r_col.json（和考卷相对判分读同一个文件）；不给就没有塌缩标记，"
                    "判定照出但标明不能用于正式报告")
     a = p.parse_args(argv)
@@ -961,7 +1021,13 @@ def main(argv=None):
     data, _ = load(a.results, a.r_col)
     if a.supplement and a.version != "min":
         p.error("--supplement 只给 --version min")
-    out = judge(data, a.credit, version=a.version, supplement=a.supplement)
+    if (a.version == "full") != (a.third is not None):
+        p.error("--version full 必须给 --third，--version min 不收 --third")
+    try:
+        out = judge(data, a.credit, version=a.version, supplement=a.supplement, third=a.third, check=True)
+    except ValueError as error:
+        print(f"stage 1 judgement NOT written: {error}", file=sys.stderr)
+        return 1
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output/"stage1_judgement.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     (a.output/"STAGE1_JUDGEMENT.md").write_text(markdown(out), encoding="utf-8")

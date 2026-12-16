@@ -528,6 +528,7 @@ def main(argv=None):
         for version in (("min", "full") if a.version == "full" else ("min",)):
             t.add("python tools/judge_stage1.py " + " ".join(f"--results {root}" for root in roots)
                   + f" --version {version}" + (" --supplement" if version == "min" and a.version == "full" else "")
+                  + (f" --third {a.third}" if version == "full" else "")      # 补注六第 29 条 (2)：完整版显式给绑定场景
                   + f" --r-col {a.results}/stage1-s{a.scale}-collapse-{version}/r_col.json"
                   + f" --output {a.results}/stage1-s{a.scale}-judgement-{version}", needs)
         print("\n".join(t.finish()))

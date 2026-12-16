@@ -260,12 +260,23 @@ def test_identity_disagreement_across_roots_refuses():
     assert got["judged"]["A1 − A5"]["rollout"]["verdict"] == "不出"
 
 
-def test_common_trajectories_only():
+def test_a_run_with_missing_trajectories_is_left_out_not_intersected(out):
+    """预登记补注六第 29 条 (1)：不拿交上来的取交集。轨迹不全的运行不进表，涉及它的比较缺分数、不出；别的比较的数不动。"""
     data = make_data()
     data.cells[(BB, "A2", 1703)] = make_job(.7, 9, tids=range(N-2))
-    got = jd.judge(data, draws=20)
-    assert got["trajectories"][BB] == N-2 and got["trajectories"][DW] == N
-    assert any("共同的 10 条" in p for p in got["problems"])
+    got = jd.judge(data)
+    assert got["trajectories"] == out["trajectories"] and got["trajectories"][BB] == N         # 轨迹集合不缩
+    assert any(f"{BB}/A2/seed1703：测试轨迹不全：{N-2} / {N} 条" in p and "不取交集" in p for p in got["problems"])
+    assert got["judged"] == out["judged"]                                                   # A1 对 A3 等比较逐位不变
+    r = got["described"]["A2 − A1"]["direct"]
+    assert "per_seed" not in r and f"A2/seed1703/{BB}（测试轨迹不全：{N-2} / {N} 条）" in r["reason"]
+    assert "credit" not in got["two_by_two"]["direct"] and "sigma_0" in got["two_by_two"]["direct"]["reason"]
+    # identity 的轨迹不全：这个根在这个场景的各臂都不进表
+    data = make_data()
+    data.identity[(PEND, "dg")] = make_job(1, 0, tids=range(N-1), identity=True)
+    got = jd.judge(data)
+    assert got["judged"] == out["judged"] and any(f"{PEND}/dg 根的 identity：测试轨迹不全" in p for p in got["problems"])
+    assert "identity 测试轨迹不全" in got["dg"]["delta16"]["reason"]
 
 
 def test_rollout_missing_only_drops_rollout():
@@ -361,16 +372,30 @@ def test_a4_dragged_when_it_loses_to_a3():
 
 
 def test_a4_divergence_drags_every_column():
-    data = make_data()
-    del data.cells[(DW, "A4", 1704)]
-    data.failed[(DW, "A4", 1704)] = dict(error_type="ValueError", message="nonfinite JEPA loss")
+    """A4 训练发散只认塌缩表记的“训练发散”（diverged.json；预登记 v1.2 补注五第 27 条），不按失败信息的字样猜。"""
+    data = lost_run(marked(make_data()), (DW, "A4", 1704), message="nonfinite JEPA loss")
     got = jd.judge(data, draws=200)
+    assert got["a4_report"]["diverged_runs"] == [f"{DW}/seed1704"] and got["a4_report"]["failed"][f"{DW}/seed1704"]["stopped_early"] is False
     for column in ("direct", "rollout"):
         e = got["two_by_two"][column]
         assert e["a4_dragged"] and "发散" in e["a4_dragged_reason"] and "estimates" not in e
         assert e["contrasts"]["sigma_0"]["verdict"] == "胜出" and "只写 σ_0：不加损失时 LF 胜" in e["writing"]
     assert "训练发散" in got["described"]["A1 − A4"]["direct"]["reason"]
     assert got["a4_report"]["failed"][f"{DW}/seed1704"]["diverged"]
+    # 没读塌缩表：字样再像也不认，§4.3 不套用，并且说出来
+    data = make_data()
+    del data.cells[(DW, "A4", 1704)]
+    data.failed[(DW, "A4", 1704)] = dict(error_type="ValueError", message="nonfinite JEPA loss")
+    got = jd.judge(data, draws=100)
+    assert not got["two_by_two"]["direct"]["a4_dragged"] and got["a4_report"]["failed"][f"{DW}/seed1704"]["diverged"] is None
+    assert sum("认不出是不是训练发散" in x and f"{DW}/seed1704" in x for x in got["problems"]) == 1
+    # 读了塌缩表、这条运行没记发散（没跑完，或还没判）：不算
+    data = marked(make_data())
+    del data.cells[(DW, "A4", 1704)]
+    data.failed[(DW, "A4", 1704)] = dict(error_type="ValueError", message="nonfinite JEPA loss; path /data/inf/nan")
+    got = jd.judge(data, draws=100)
+    assert not got["two_by_two"]["direct"]["a4_dragged"] and got["a4_report"]["failed"][f"{DW}/seed1704"]["diverged"] is False
+    assert "没跑完或还没判" in got["described"]["A1 − A4"]["direct"]["reason"] and not any("认不出" in x for x in got["problems"])
 
 
 def test_other_failures_are_not_divergence():
@@ -531,7 +556,14 @@ def test_reserve_seed_runs_do_not_enter_the_primary_analysis():
     assert got["judged"] == base["judged"] and got["two_by_two"] == base["two_by_two"] and got["described"] == base["described"]
     assert got["reserve_runs_not_used"] == sorted(f"A3/{s}/seed{sd}" for s in SCENES for sd in (1706, 1707))
     assert base["reserve_runs_not_used"] == [] and "主分析" in got["analysis"] and "替补" in jd.markdown(got)
-    assert not got["two_by_two"]["direct"]["a4_dragged"]           # 替补种子的发散也不进原始版
+    assert not got["two_by_two"]["direct"]["a4_dragged"]           # 没读塌缩表：认不出发散
+    # 补注五第 26 条（16:59 UTC 更正）：原始版只看原始三个种子。塌缩表记了 A4 的替补运行训练发散，不进原始版的“A4 训练发散”
+    marked(data)
+    data.collapse[(DW, "A4", 1706)] = dict(status=jd.cs.DIVERGED, r_col=None)
+    got = jd.judge(data, draws=200)
+    assert not got["two_by_two"]["direct"]["a4_dragged"] and got["a4_report"]["diverged_runs"] == []
+    assert got["judged"] == base["judged"] and got["two_by_two"]["direct"]["contrasts"] == base["two_by_two"]["direct"]["contrasts"]
+    assert got["collapse"]["reserve_table"][f"A4/{DW}/seed1706"]["status"] == jd.cs.DIVERGED      # 只进逐运行的表
     small = jd.judge(data, draws=200, version="min")
     assert small["judged"] == jd.judge(make_data(), draws=200, version="min")["judged"]
 
@@ -585,7 +617,7 @@ def test_no_collapse_adds_nothing_and_changes_nothing(out):
     assert all(v["control_state"] == "clear" for v in c["both_hold"].values())
     assert c["both_hold"]["A1 − A3"]["columns"] == dict(direct=True, rollout=True) and set(c["both_hold"]["A1 − A5"]["columns"]) == {"rollout"}
     credit = got["two_by_two"]["direct"]["credit"]
-    assert credit["precondition_8_2_3"] == dict(states=dict(A3="clear", A4="clear"), sentence_allowed=credit["structure_credited"])
+    assert credit["precondition_8_2_3"] == dict(states=dict(A3="clear", A4="clear"), sentence_allowed=credit["structure_credited"], a1_a3_holds=True)
     assert got["two_by_two"]["direct"]["writing"] == out["two_by_two"]["direct"]["writing"] and not got["problems"]
     assert c["observation"]["TF（A3、A4、A5）"] == dict(runs=2*9+3, collapsed=0) and "v1.1" in got["prereg_version"]
     # 没给标记：照算，但标明不能用于正式报告
@@ -808,7 +840,7 @@ def test_credit_sentence_needs_both_analyses_when_a3_or_a4_collapsed(out):
     got = jd.judge(marked(make_data(), one, {(BB, "A4", 1706): (.66, OKM)}))          # 替补未塌缩，条件版也归结构
     e = got["two_by_two"]["direct"]
     assert e["credit"]["precondition_8_2_3"] == dict(states=dict(A3="clear", A4="collapsed"), conditional_structure_credited=True,
-                                                    sentence_allowed=True, why=None)
+                                                    sentence_allowed=True, why=None, a1_a3_holds=True)
     assert e["writing"].startswith(out["two_by_two"]["direct"]["writing"]) and "两份分析都成立" in e["writing"] and "writing_v10" not in e
     got = jd.judge(marked(make_data(), one, {(BB, "A4", 1706): (.30, OKM)}))          # 没塌缩的 A4 比 A1 好：条件版不归结构
     e = got["two_by_two"]["direct"]
@@ -929,10 +961,20 @@ def test_diverged_file_next_to_r_col(tmp_path):
     marks = jd.read_r_col(path)
     assert marks[(DW, "A3", 1704)] == LOST and marks[(DW, "A3", 1705)] == dict(status=jd.cs.UNCHECKED, r_col=None)   # null 且不在表里 = 未知
     assert marks[(DW, "A3", 1703)]["status"] == jd.cs.OK
-    for bad in ([["A3", DW, 1703]], [["A3", DW, 1707]], [["A3", DW]], {"A3": 1}, ["A3"]):       # 有 r_col 却记发散；不在 r_col.json 里；格式不对
-        (tmp_path/"diverged.json").write_text(json.dumps(bad))
-        with pytest.raises(ValueError):
-            jd.read_r_col(path)
+    (tmp_path/"stopped_early.json").write_text(json.dumps([["A3", DW, 1705]]))                # 提前检查停止：另一份文件，标签单列
+    marks = jd.read_r_col(path)
+    assert marks[(DW, "A3", 1705)] == dict(status=jd.cs.STOPPED, r_col=None) and marks[(DW, "A3", 1704)] == LOST
+    for name in ("diverged.json", "stopped_early.json"):
+        keep = (tmp_path/name).read_text()
+        for bad in ([["A3", DW, 1703]], [["A3", DW, 1707]], [["A3", DW]], {"A3": 1}, ["A3"]):   # 有 r_col 却记发散；不在 r_col.json 里；格式不对
+            (tmp_path/name).write_text(json.dumps(bad))
+            with pytest.raises(ValueError):
+                jd.read_r_col(path)
+        (tmp_path/name).write_text(keep)
+    (tmp_path/"stopped_early.json").write_text(json.dumps([["A3", DW, 1704]]))                # 两份都列了同一条
+    with pytest.raises(ValueError):
+        jd.read_r_col(path)
+    (tmp_path/"stopped_early.json").unlink()
     (tmp_path/"diverged.json").write_text("[]")
     assert jd.read_r_col(path)[(DW, "A3", 1704)]["status"] == jd.cs.UNCHECKED
 
@@ -994,4 +1036,77 @@ def test_a4_marked_diverged_counts_even_when_the_message_is_not_recognised():
     assert not jd.judge(data, draws=100)["two_by_two"]["direct"]["a4_dragged"]
     data = lost_run(marked(make_data()), (PEND, "A4", 1704), message="training stopped")     # 场景键是基本名也认
     data.collapse = {(jd._base(s), a, sd): v for (s, a, sd), v in data.collapse.items()}
-    assert jd.judge(data, draws=100)["two_by_two"]["direct"]["a4_dragged"]
+    got = jd.judge(data, draws=100)
+    assert got["two_by_two"]["direct"]["a4_dragged"] and got["a4_report"]["diverged_runs"] == [f"{PEND}/seed1704"]
+    got = jd.judge(lost_run(marked(make_data()), (BB, "A4", 1704)), version="min", draws=100)   # 最小版不看第三个场景的运行
+    assert not got["two_by_two"]["direct"]["a4_dragged"]
+
+
+def test_early_check_stop_is_treated_like_a_diverged_run_but_is_not_a4_divergence():
+    """补注五第 27 条 (b)：ConsistencyTooWeak 的运行各处照发散的运行办（不适用、算已判、所在的对不出判定），标签单列，不算 A4 训练发散。"""
+    data = lost_run(marked(make_data()), (PEND, "A4", 1704), message="一致性太弱")
+    data.collapse[(PEND, "A4", 1704)] = dict(status=jd.cs.STOPPED, r_col=None)
+    got = jd.judge(data, draws=100)
+    c = got["collapse"]
+    assert c["complete"] and c["unjudged"] == [] and c["table"][f"A4/{PEND}/seed1704"]["status"] == jd.cs.STOPPED
+    assert not got["two_by_two"]["direct"]["a4_dragged"] and got["a4_report"]["diverged_runs"] == []
+    assert got["a4_report"]["failed"][f"{PEND}/seed1704"] == dict(error_type="ValueError", message="一致性太弱", diverged=False, stopped_early=True)
+    assert "提前检查停止" in got["described"]["A1 − A4"]["direct"]["reason"] and "per_seed" not in got["described"]["A1 − A4"]["direct"]
+    assert c["both_hold"]["A1 − A3"]["control_state"] == "clear"
+    text = jd.markdown(got)
+    assert f"提前检查停止的运行（一致性项太弱" in text and f"A4/{PEND}/seed1704" in text and "要报“合并思考”线程和 Jerry" in text
+    data = marked(make_data())                                                              # 措辞：两种都有时都写出来
+    data.collapse[(PEND, "A4", 1703)] = dict(status=jd.cs.STOPPED, r_col=None)
+    data.collapse[(DW, "A3", 1703)] = dict(LOST)
+    pre = jd.judge(data, draws=100)["two_by_two"]["direct"]["credit"]["precondition_8_2_3"]
+    assert pre["why"] == "A3、A4 有训练发散、提前检查停止的运行，塌缩状态不适用" and pre["sentence_allowed"] is False
+
+
+# ---- 预登记补注六第 29 条（16:59 UTC）：整帧一半照考卷判分的从严读法 ----
+
+def test_full_version_needs_the_bound_scenes_given_explicitly():
+    data = make_data()                                             # 双井、单摆、弹球
+    jd.check_scenes(data, "full", "bouncing_balls")
+    jd.check_scenes(data, "min")                                   # 最小版只看双井、单摆在不在
+    for version, third in (("full", "push"), ("full", None), ("min", "bouncing_balls"), ("full", "double_well")):
+        with pytest.raises(ValueError):
+            jd.check_scenes(data, version, third)
+    with pytest.raises(ValueError):
+        jd.judge(data, draws=20, version="full", third="push")
+    with pytest.raises(ValueError):
+        jd.judge(data, draws=20, version="full", check=True)       # 命令行入口：完整版不给第三个场景不出
+    assert jd.judge(data, draws=20, version="full", third="bouncing_balls", check=True)["version"] == "full"
+    gone = jd.Data({k: v for k, v in data.cells.items() if k[0] != PEND}, {k: v for k, v in data.identity.items() if k[0] != PEND})
+    for version, third in (("min", None), ("full", "bouncing_balls")):
+        with pytest.raises(ValueError):
+            jd.check_scenes(gone, version, third)
+
+
+def test_cli_refuses_a_wrong_third_scene_flag():
+    for argv in (["--results", "x", "--output", "o", "--version", "full"], ["--results", "x", "--output", "o", "--version", "min", "--third", "push"]):
+        with pytest.raises(SystemExit):
+            jd.main(argv)
+
+
+def test_credit_sentence_also_needs_a1_to_beat_a3_in_that_column():
+    """(6)：§4.3 第一行的归因句另要 A1 对 A3 在这一项正式胜出；A3 有塌缩运行时未塌缩条件版里也要胜出。"""
+    # 一个种子上 A3 比 A1、A4 都好，另两个种子反过来：σ_L、σ_0 都过，A4 对 A3 不落后，但 A1 对 A3 三个种子不同号
+    odd = dict(FACTORS, A1={1703: .74, 1704: .70, 1705: .70}, A2={1703: .60, 1704: .61}, A3={1703: .70, 1704: .80, 1705: .80},
+               A4={1703: .80, 1704: .78, 1705: .78})
+    got = jd.judge(marked(make_data(odd)), draws=300)
+    e = got["two_by_two"]["direct"]
+    assert e["credit"]["structure_credited"] and got["judged"]["A1 − A3"]["direct"]["verdict"] != "胜出"    # 判据 A 过，可 A1 没胜 A3
+    pre = e["credit"]["precondition_8_2_3"]
+    assert pre["a1_a3_holds"] is False and pre["sentence_allowed"] is False and "A1 对 A3 在这一列没有正式胜出" in pre["why"]
+    assert "不写“不能只用一致性损失解释”这句" in e["writing"] and "不能只用一致性损失解释" in e["writing_v10"]
+    got = jd.judge(marked(make_data(seeds=(1703, 1704))), draws=300)                       # 两个种子：不是正式胜出
+    cr = got["two_by_two"]["direct"].get("credit")
+    assert cr is None or cr["precondition_8_2_3"]["a1_a3_holds"] is False
+    # A3 有塌缩运行，替补比 A1 还好：条件版里 A1 对 A3 不胜
+    hit = {(s, "A3", 1703) for s in SCENES}
+    got = jd.judge(marked(make_data(), hit, {(s, "A3", 1706): (.30, OKM) for s in SCENES}), draws=300)
+    pre = got["two_by_two"]["direct"]["credit"]["precondition_8_2_3"]
+    assert pre["a1_a3_holds"] is False and pre["sentence_allowed"] is False
+    got = jd.judge(marked(make_data(), hit, {(s, "A3", 1706): (.80, OKM) for s in SCENES}), draws=300)   # 替补和原来差不多：两份都成立
+    pre = got["two_by_two"]["direct"]["credit"]["precondition_8_2_3"]
+    assert pre["a1_a3_holds"] is True and pre["sentence_allowed"] is True
