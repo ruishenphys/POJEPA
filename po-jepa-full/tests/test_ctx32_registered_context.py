@@ -87,6 +87,8 @@ def test_registered_context_is_the_law_systems_at_horizon_64(system):
     long = datasets.parse(f"{system}~horizon=64,prand=train,spec=1,tubelet=pair:2000")
     short = datasets.parse(f"{system}~prand=train,spec=1,tubelet=pair:2000")
     assert datasets.registered_context(long) and not datasets.registered_context(short)
+    # 只认 horizon = 64：128 tick 的长测试集照旧是只测试的长窗口数据集（起点 0…20），不是登记上下文
+    assert not datasets.registered_context(datasets.parse(f"{system}~horizon=128,prand=train,spec=1,tubelet=pair:2000"))
     assert datasets.start_tick_bounds(long) == (32, 56) and datasets.start_tick_bounds(short) == (0, 20)
     assert datasets.start_ticks(long) == (32, 38, 44, 50, 56) == datasets.REGISTERED_START_TICKS
     assert len(datasets.validation_ids(long)) == 50 and len(datasets.validation_ids(short)) == 20
@@ -198,11 +200,14 @@ def test_read_window_matches_the_cache(features, real, active):
         context_cache.window(features/"0000", start_tick=32, duration_cycles=1., expected_split="test", device="cpu")
 
 
-@pytest.mark.parametrize("start,duration", [(31, 1.), (57, 1.), (0, 8.), (56, 12.), (32, 5.), (32.0, 1.)])
+@pytest.mark.parametrize("start,duration", [(31, 1.), (57, 1.), (0, 8.), (56, 12.), (53, 12.), (32, 5.), (32.0, 1.)])   # 53 + 12 = 65：终点刚好出界
 def test_read_window_refuses_windows_outside_the_registered_range(features, real, active, start, duration):
     active(M1)
     with pytest.raises(ValueError):
         context_cache.read_window(features/"0000", start_tick=start, duration_cycles=duration, expected_split="train", device="cpu")
+    if start+duration > 64 and start in range(32, 57):    # 终点出界由窗口检查本身拒绝（不靠后面读帧时碰巧出错）
+        with pytest.raises(ValueError, match="runs past the horizon"):
+            context_cache.check_window(start, duration)
 
 
 def test_dispatch_keeps_other_datasets_on_cache_read_window(monkeypatch, active):
