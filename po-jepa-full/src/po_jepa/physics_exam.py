@@ -9,6 +9,7 @@
 编码和读出不在这里（编码器是外部的，读出用 runtime/state_readout 的共享探针）。
 """
 from dataclasses import dataclass, field
+import copy
 import math
 
 import numpy as np
@@ -25,11 +26,13 @@ TIMES = (1, 2, 4, 8)                # 规格 §2：主读数的 T（tick）
 LAW_PARAMS = {
     "double_well": ("a1", "a3", "coupling", "ky", "G"),
     "advection_diffusion": ("diffusion", "flow"),
+    "wave": ("speed", "damping", "load", "G"),       # PEXAM3（E8）：c、γ、load、源速度 SPEED（动作系数）
 }
 # 规格 §5.4：各场景适用的定性错误定律
 QUALITATIVE = {
     "double_well": ("action_blind", "linearized", "additive_push", "no_interaction"),
     "advection_diffusion": ("action_blind", "no_diffusion"),
+    "wave": ("action_blind", "no_damping"),          # PEXAM3：波动是线性的，线性化、可加推力都是精确的，不列
 }
 
 
@@ -40,7 +43,8 @@ class Law:
     scale: tuple = ()          # ((参数名, 乘子), ...)
     kind: str = ""
     param: str = ""            # 只改一个参数时：参数名
-    dose: float = 0.           # 只改一个参数时：带符号的 p（+0.15 = 乘 1.15）
+    dose: float = 0.           # 只改一个参数时：带符号的 p（+0.15 = 乘 1.15）；随机方向定律：p（总相对误差的 L2）
+    direction: int = -1        # 规格 §11.2 的随机方向定律：方向编号 0…15（−1 = 不是）
 
     def m(self, name: str) -> float:
         return dict(self.scale).get(name, 1.)
@@ -59,6 +63,42 @@ def law_set(system: str, doses=DOSES) -> list[Law]:
     for name in LAW_PARAMS[system]:
         for p in doses:
             out += [param_law(name, p), param_law(name, -p)]
+    out += [Law(k, (), k) for k in QUALITATIVE[system]]
+    return out
+
+
+# —— 规格 §11.2（2026-12-16 更正）：全部参数同时按随机方向错 p ——
+
+DIRECTIONS = 16
+DIRECTION_SEED = 20261216
+
+
+def random_directions(system: str, count: int = DIRECTIONS, seed: int = DIRECTION_SEED) -> np.ndarray:
+    """规格 §11.2：default_rng(20261216) 抽 count × K 个标准正态数（K = 规律参数表的参数个数，顺序同 LAW_PARAMS），
+    逐行除以 L2 范数 → [count, K] 的单位方向。每个场景各抽一次，所有模型、窗口、T 共用。"""
+    k = len(LAW_PARAMS[system])
+    g = np.random.default_rng(seed).standard_normal((count, k))
+    return g/np.linalg.norm(g, axis=1, keepdims=True)
+
+
+def direction_law(system: str, j: int, p: float, directions=None) -> Law:
+    """第 j 个方向错 p 的定律：第 k 个参数乘 (1 + p·u_jk)，相对误差向量的 L2 范数正好是 p。"""
+    u = random_directions(system) if directions is None else directions
+    names = LAW_PARAMS[system]
+    return Law(f"dir{j:02d}@{p*100:g}%", tuple((n, 1.+p*float(u[j, k])) for k, n in enumerate(names)), "", "", p, j)
+
+
+def corrected_law_set(system: str, doses=DOSES, single=True) -> list[Law]:
+    """规格 §11（更正后）的定律集：真定律、16 个随机方向 × p（进 θ、V2），每个参数 × 方向 × p（single=True 时，
+    只作描述性读数），定性错误。顺序固定：真定律、方向定律（按 p 再按方向）、单参数定律、定性错误。"""
+    u = random_directions(system)
+    out = [TRUE_LAW]
+    for p in doses:
+        out += [direction_law(system, j, p, u) for j in range(len(u))]
+    if single:
+        for name in LAW_PARAMS[system]:
+            for p in doses:
+                out += [param_law(name, p), param_law(name, -p)]
     out += [Law(k, (), k) for k in QUALITATIVE[system]]
     return out
 
@@ -196,11 +236,56 @@ def simulate_advection_diffusion(v, c0, u, laws, times):
     return out
 
 
+# —— 波动（PEXAM3，排查报告 E8：用 AD 同一套场读卷器补的考卷）——
+
+def _wave_impl(law):
+    """second_order.Wave 的实例，源速度 SPEED 乘 law 的 G（action_blind 时为 0）。乘子 1.0 时与仓库实例逐位相同。"""
+    from . import second_order
+    base = second_order.SYSTEMS["wave"]
+    imp = copy.copy(base)
+    imp.SPEED = 0. if law.kind == "action_blind" else base.SPEED*law.m("G")
+    return imp
+
+
+def wave_params(params, law):
+    """数据集的物理参数 dict → 定律的参数 dict（speed、damping、load 乘子；no_damping 时 γ = 0）。"""
+    from . import second_order
+    out = dict(params)
+    for name in ("speed", "damping", "load"):
+        out[name] = second_order.param("wave", params, name)*law.m(name)
+    if law.kind == "no_damping":
+        out["damping"] = 0.
+    return out
+
+
+def simulate_wave(v, q0, u, laws, times):
+    """从完整状态 q0 [N, 2·128²+2]（u、u_t、源位置）按执行动作 u [N,ticks,2]、各自的定律推进，返回 times 各 tick 的完整状态
+    [N,len(times),D]。逐 tick 调 second_order.Wave.tick（和 frames() 的仿真同一个函数，名义参数时逐位相同）。"""
+    if v.process_noise:
+        raise ValueError("physics exam: process noise is not supported")
+    q0 = np.asarray(q0, dtype=np.float64); u = np.asarray(u, dtype=np.float64)
+    params = dict(v.params)
+    out = np.zeros((len(laws), len(times), q0.shape[1]))
+    for n, law in enumerate(laws):
+        imp = _wave_impl(law); pr = wave_params(params, law)
+        q = q0[n].copy()
+        for t in range(max(times)):
+            q = imp.tick(q, u[n, t], pr)
+            if t+1 in times:
+                out[n, times.index(t+1)] = q
+    if not np.isfinite(out).all():
+        raise ValueError("wave 推演发散")
+    return out
+
+
 # —— 渲染：和 frames() 同一条路 ——
 
 def render(system, v, trajectory_id, states, ticks):
     """states：粒子类 [L,D]；AD 是整场 [L,256,256]。ticks：这几帧对应的 tick（像素噪声等按 tick 取同一份）。"""
     ticks = np.asarray(ticks)
+    if system.name == "wave":            # 直接调 second_order 的画法：换外观（V4）时 v 不是数据集的调节项，物理相同
+        from . import second_order
+        return second_order.SYSTEMS["wave"].draw(states, trajectory_id, dict(v.params), v, ticks)
     if system.name == "advection_diffusion":
         if v.is_default:
             return system.render_fields(states)
@@ -219,6 +304,20 @@ def normalized(e, floor, oracle, static):
     if not static > ref:
         return math.nan
     return (e-ref)/(static-ref)
+
+
+def normalized_floor(e, floor, static):
+    """规格 §11.1（更正后）：e* = (ē − ē_f)/(ē_static − ē_f)，参照只用感知底。"""
+    e, floor, static = (float(np.mean(x)) for x in (e, floor, static))
+    if not static > floor:
+        return math.nan
+    return (e-floor)/(static-floor)
+
+
+def power_floor(floor, static) -> float:
+    """规格 §11.1：量程 (ē_static − ē_f)/ē_static。"""
+    floor, static = float(np.mean(floor)), float(np.mean(static))
+    return (static-floor)/static
 
 
 def power(floor, oracle, static) -> float:
