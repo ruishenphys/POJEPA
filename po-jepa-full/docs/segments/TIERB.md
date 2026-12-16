@@ -78,3 +78,11 @@ WM 形状（宽×层，头）：1m 120×4（4），3m 192×6（6），10m 384×5
 
 - `tools/make_v8_jobs.py` 还不排 TC、WM（Stage 1 正式任务表另写）。
 - jepa-wms 三个环境的动作维度改动（action_dim=10）会改变 WM 参数，届时 `choose_jepa_wm` 按新规格重选，仍要 ≤ 1%。
+
+## TIERB-fix1（2026-12-16，合入后当天）：正式根里 A4 的 calibrate-addon 被基础标定核对拒绝
+
+线程“适配 Stage 1 动作检查工具”在 full-model 8f5004d 上复现：正式根（`--structure lf --space-structure inv-nyq`）里 `run.py calibrate` 写的基础标定 `time_weight = 0.0`（时间一致性由结构保证），而 `calibrate-addon --base-calibration local` 的 `addon/calibrate.require_local_calibration` 要求三个数都是有限正数，报“time_weight 必须是有限正数，现在是 0.0”，A4 的标定行一上来就失败。TIERB 的测试把 `require_base_calibration` 整个打桩了，所以没测到。
+
+- 修：整体流结构的根（变体里有 `structure`）要求 `time_weight` 恰好是 0（和 `checks.load_protocol` 的要求一致，读到正数说明文件不是按这个结构标的）；σ_z、λ_s 照旧要有限正数；其余变体不变。
+- 测试：`test_calibrate_addon_writes_the_tf_entry_in_the_formal_root` 改用真的核对；新增 `test_local_base_calibration_time_weight_follows_the_structure`、`test_calibrate_addon_end_to_end_in_the_formal_root`（正式根 1m 档整条 calibrate-addon：真的基础标定核对、只训 JEPA 的 TF、三项梯度范数、λ、写文件、读回、建 TC；只把预训练步数和批数调小、训练批换成合成批）。三项在没修的代码上都失败，修后通过。
+- 请 Codex 一并看：LF 根里还有没有别处假定基础标定的 λ_t 是正数（check-addon、TC 的 run/resume、汇总）。

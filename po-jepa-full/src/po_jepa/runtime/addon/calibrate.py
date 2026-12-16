@@ -62,7 +62,7 @@ LOCAL_HEADER = "# v7 标定（run.py calibrate 自动写入，勿手改）："  
 
 def require_local_calibration() -> str:
     """S26a：local 模式的基础标定是本目录 run.py calibrate 写的那份：首行是 workflow.write_v7_calibration 的表头
-    （数据集 tag 和步数都对得上），sigma_z、time_weight、space_weight 是有限正数，且不是导入的 v7 标定
+    （数据集 tag 和步数都对得上），sigma_z、time_weight、space_weight 是有限正数（整体流结构的根里 time_weight 必须是 0），且不是导入的 v7 标定
     （IMPORTED.json 里有这个文件名的记录就拒绝：同一个文件不能两种来源混用）。返回这个文件的 SHA。"""
     path = check.v7_calibration_path()
     if not path.exists():
@@ -78,8 +78,15 @@ def require_local_calibration() -> str:
     value = yaml.safe_load(text)
     if type(value) is not dict:
         raise ValueError(f"{path.name} 不是 YAML 映射")
+    # TIERB-fix1：整体流结构的 run.py calibrate 只标 λ_s，time_weight 写 0.0（时间一致性由结构保证，checks.load_protocol 也要求它是 0）；
+    # 这种根里 time_weight 必须恰好是 0，其余变体照旧要有限正数
+    structural = "structure" in check.v7_variant()
     for name in ("sigma_z", "time_weight", "space_weight"):
         number = value.get(name)
+        if name == "time_weight" and structural:
+            if type(number) not in (int, float) or number != 0:
+                raise ValueError(f"{path.name} 的 time_weight 必须是 0（整体流结构的标定只标 λ_s），现在是 {number!r}")
+            continue
         if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
             raise ValueError(f"{path.name} 的 {name} 必须是有限正数，现在是 {number!r}（run.py calibrate 没跑完？）")
     return cache.file_sha(path)
