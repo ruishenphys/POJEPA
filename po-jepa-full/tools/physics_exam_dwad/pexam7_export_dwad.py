@@ -91,6 +91,8 @@ def export_full(rep, readers):
         key = f"{grid}_{readout}"
         A = P.Answers(d, rep[key]["main_reader"], readout)                    # the law subset's main reader of this grid
         out[f"{key}|y.floor"] = A.E["floor"]; out[f"{key}|y.static"] = A.E["static"]; out[f"{key}|y.m"] = m[readout]
+        if "reader_files_sha256" in d.files:
+            assert json.loads(str(d["reader_files_sha256"]))[rep[key]["main_reader"]] == readers[grid], f"the true-law pass read {grid} with another reader file"
         out[f"reader_sha256|{grid}|y"] = readers[grid]
     dst = Path(FULL["--full-out"]); dst.parent.mkdir(parents=True, exist_ok=True)
     np.savez(dst, **out)
@@ -132,9 +134,13 @@ def main():
         out[f"{key}|y.theta"] = np.array([[theta_of(cells[str(T)], k) for k in TIER_NAMES] for T in TIMES], np.float64)
         out[f"{key}|y.theta_ci"] = np.array([[(cells[str(T)].get("tiers", {}).get(k, {}).get("ci") or [np.nan, np.nan]) for k in TIER_NAMES]
                                               for T in TIMES], np.float64)
-        probe = getattr(P, "LIB_ROOT", P.ROOT) / "probes" / f"linear_{grid}_{args.tag}{'nz' if mr.endswith('nz') else ''}.npz"
-        assert probe.exists() or NO_READER, f"reader weights {probe} not found"
-        out[f"reader_sha256|{grid}|y"] = readers[grid] = sha(probe) if probe.exists() else "no-reader-file"
+        if "reader_files_sha256" in d.files:                                 # the 2.1 chain's answers record the reader files they were read with
+            readers[grid] = json.loads(str(d["reader_files_sha256"]))[mr]
+        else:
+            probe = getattr(P, "LIB_ROOT", P.ROOT) / "probes" / f"linear_{grid}_{args.tag}{'nz' if mr.endswith('nz') else ''}.npz"
+            assert probe.exists() or NO_READER, f"reader weights {probe} not found"
+            readers[grid] = sha(probe) if probe.exists() else "no-reader-file"
+        out[f"reader_sha256|{grid}|y"] = readers[grid]
     out["doses"] = np.array(doses_seen)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     np.savez(OUT, **out)
