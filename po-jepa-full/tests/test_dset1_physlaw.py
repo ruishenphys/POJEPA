@@ -739,22 +739,6 @@ def test_curved_graze_with_relative_motion_along_y():
     assert hit and abs(hit[0]-1.314082488e-4) < 1e-9
 
 
-def _hits_of(m, s, y, u, h, depth=0):
-    n = m.n_of(s)
-    trial, _, k1 = m.rk4(y, u, h, s, False, stages=True)
-    return m._hits(y, trial, h, n, u, s, False, depth, k1[2*n:4*n].reshape(n, 2))
-
-
-def test_hits_bracket_starts_at_the_turning_point():
-    """Leaving a contact, pushed back in: the bracket starts at the turning point, not at 0."""
-    m, s = _m2_custom(1, mode="gravity")
-    h = 1/64; a = .75
-    y = m.pack(np.array([[10., 128.]]), np.array([[.005, 0.]]), 0., 0.)
-    hits, refine = _hits_of(m, s, y, np.array([-a/m.G0, 0.]), h)
-    lo, hi, off = hits[("wall", (0, 0))]
-    assert not refine and abs(lo-.005/a) < 1e-9 and hi == h and off == 0.
-
-
 def _short_spring_state():
     """Codex fix2 repro: a triangle whose discs 0 and 1 are 0.04 px apart (fast rotating short spring) next to the wall."""
     m = core.model("oscillator_net")
@@ -767,37 +751,112 @@ def _short_spring_state():
     return m, s, m.pack(x, v, 0., 0.)
 
 
-def test_wall_hit_hidden_by_the_interpolation_error():
-    """The Hermite control polygon stays 1e-5 px clear of the wall but the trajectory enters it (independent DOP853
-    reference of the review: first contact at 0.0143227620562 tick). The measured interpolation error must trigger it."""
+def _first_wall(m, s, y, u, h, parts):
+    yy, events = y.copy(), []
+    for k in range(parts):
+        yy = m.substep(yy, u, h/parts, s, False, k*h/parts, events)
+    return [e[0] for e in events if e[1] == "wall" and e[2] == (0, 0)], yy
+
+
+def test_wall_hit_of_a_fast_short_spring():
+    """Codex fix2 repro: an interpolant of the step stays 1e-5 px clear of the wall but the trajectory enters it
+    (independent DOP853 reference of the review: first contact at 0.0143227620562 tick)."""
     m, s, y = _short_spring_state()
     h = 1/64
-    hits, refine = _hits_of(m, s, y, np.zeros(2), h)
-    assert refine and not hits
     first = []
-    for parts in (1, 4, 16):
-        yy, events = y.copy(), []
-        for k in range(parts):
-            yy = m.substep(yy, np.zeros(2), h/parts, s, False, k*h/parts, events)
-        wall = [e[0] for e in events if e[1] == "wall" and e[2] == (0, 0)]
+    for parts in (1, 16, 64):
+        wall, _ = _first_wall(m, s, y, np.zeros(2), h, parts)
         assert wall
         first.append(wall[0])
-    # the event exists at every partition; its time converges to the reference (the coarse steps carry the RK4 error of this
-    # stiff state, 6e-4 tick at 1/64, which is integration accuracy and not detection)
+    # the event exists at every partition and its time converges to the reference; what is left at 1/64 is the RK4 error
+    # of this stiff state (the short spring turns by 2.4 rad per substep) on the steps before the certificate refines
     err = [abs(t-0.0143227620562) for t in first]
-    assert err[0] < 1e-3 and err[1] < 2e-5 and err[2] < 5e-8
+    assert err[0] < 5e-7 and err[1] < 5e-8 and err[2] < 1e-9
 
 
-def test_no_contact_certificate_is_not_fooled_by_a_clear_polygon():
-    """The same state: the certificate (gap + rate h - A h²/2 with A from the end accelerations) must not skip the wall."""
+def _a_max_on_step(m, s, y, u, h, parts=4096):
+    """Largest |a_i| on [0, h] by fine RK4 (no events assumed)."""
+    n = m.n_of(s); out = np.zeros(n); yy = y.copy()
+    for k in range(parts+1):
+        x, v, _, _ = m.unpack(yy, n)
+        out = np.maximum(out, np.hypot(*m.accel(x, v, u, s, False)[0].T))
+        yy = m.rk4(yy, u, h/parts, s, False)
+    return out
+
+
+def _near_wall_triangle():
+    """Codex fix3 repro: masses 2, k = K_A / 2, discs 1 and 2 about 0.015 px from disc 0, disc 0 6e-5 px above the wall; the
+    acceleration peaks inside the step at 1.9x the larger end value (reference: wall contact at 0.0133018858 tick)."""
+    m = core.model("oscillator_net")
+    b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "triangle")
+    s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 2., "m1": 2., "m2": 2., "k": mechanics.K_A/2, "gamma": 0.},
+                   b.meta, {**b.geometry, "lengths": np.full(3, 50.)}, b.appearance)
+    return m, s
+
+
+def test_acceleration_bound_covers_the_whole_step():
+    """accel_bound is an upper bound of every body's |a| on the step, also when the peak is inside it."""
+    h = 1/64
     m, s, y = _short_spring_state()
-    h = 1/64; n = 3
-    trial, _, k1 = m.rk4(y, np.zeros(2), h, s, False, stages=True)
-    x, v, _, _ = m.unpack(y, n)
-    a0 = k1[2*n:4*n].reshape(n, 2); a1 = m.accel(*m.unpack(trial, n)[:2], np.zeros(2), s, False)[0]
-    A = mechanics.ACC_SAFETY*max(np.hypot(*a0[0]), np.hypot(*a1[0]))
-    g0 = x[0, 0]-m.RADIUS
-    assert g0+v[0, 0]*h-.5*A*h*h < 0. < g0
+    x, v, _, _ = m.unpack(y, 3)
+    assert np.all(m.accel_bound(x, v, np.zeros(2), s, False, h) >= _a_max_on_step(m, s, y, np.zeros(2), h))
+    g = np.random.default_rng(5)
+    for name in ("oscillator_net", "forced_bodies"):
+        m = core.model(name)
+        for t in range(12):
+            s = m.setup(t); n = m.n_of(s)
+            y = m.initial(s); u = g.uniform(-1., 1., 2)
+            for op in (None,)+tuple(m.VIOLATIONS):
+                sv = s if op is None else m.with_violation(s, op, .5, 0)
+                x, v, _, _ = m.unpack(y, n)
+                yy, peak = y.copy(), np.zeros(n)
+                for k in range(257):
+                    xx, vv, _, _ = m.unpack(yy, n)
+                    peak = np.maximum(peak, np.hypot(*m.accel(xx, vv, u, sv, op is not None)[0].T))
+                    yy = m.rk4(yy, u, h/256, sv, op is not None)
+                # equality up to round-off when the bound is attained (constant forces)
+                assert np.all(m.accel_bound(x, v, u, sv, op is not None, h)*(1+1e-12) >= peak), (name, t, op)
+
+
+def test_base_class_has_no_default_acceleration_bound():
+    with pytest.raises(NotImplementedError):
+        mechanics.DiscSystem.accel_bound(core.model("forced_bodies"), None, None, None, None, False, 1/64)
+
+
+def test_pushed_into_the_wall_from_a_degenerate_contact():
+    """Codex fix3 P2: g = g' = g'' = 0 at the wall, then the springs push disc 0 in. Never a silent penetration."""
+    m, s = _near_wall_triangle()
+    y = m.pack(np.array([[128., 9.], [108., 9.], [148., 9.]]), np.array([[0., 0.], [0., 1.], [0., 1.]]), 0., 0.)
+    events = []
+    try:
+        out = m.substep(y, np.zeros(2), 1/64, s, False, 0., events)
+    except RuntimeError as e:
+        assert "resting contact" in str(e) or "events in one substep" in str(e)
+    else:
+        assert m.unpack(out, 3)[0][0, 1] >= m.RADIUS-mechanics.PEN_TOL and any(e[1] == "wall" for e in events)
+
+
+def test_pair_certificate_uses_the_bounds_of_both_bodies():
+    """Disc 1 (light) is pushed towards disc 0 (heavy) from rest: the gap closes with a1 - a0 = 1.5 F, more than the
+    bound of either body alone would allow for; the collision inside the substep must be found."""
+    m, s = _m2_custom(2, mode="uniform", m0=2., m1=.5)
+    h = 1/64; F = m.F0; g0 = .5*F*h*h
+    y = m.pack(np.array([[120.+g0, 100.], [100., 100.]]), np.zeros((2, 2)), 0., 0.)
+    events = []
+    m.substep(y, np.array([1., 0.]), h, s, False, 0., events)
+    assert events and events[0][1] == "collision" and abs(events[0][0]-math.sqrt(2*g0/(1.5*F))) < 1e-9
+
+
+def test_glancing_pair_contact_is_not_a_resting_contact():
+    """Codex fix3 P2: two discs touching with a tiny normal approach, fast tangential motion and a weak push together:
+    a regular glancing contact (bounce at 0, then the tangential motion separates them), not a resting contact."""
+    m, s = _m2_custom(2, mode="uniform", m0=1., m1=.5)
+    for eps in (1e-6, 1e-9):
+        y = m.pack(np.array([[100., 100.], [120., 100.]]), np.array([[0., 0.], [-eps, 4.]]), 0., 0.)
+        events = []
+        out = m.substep(y, np.array([-.8001, 1.])/m.F0, 1/64, s, False, 0., events)
+        x = m.unpack(out, 2)[0]
+        assert events and events[0][:2] == (0., "collision") and math.hypot(*(x[1]-x[0])) > 20.
 
 
 def test_resting_contact_is_an_explicit_error():
@@ -836,17 +895,15 @@ def test_oblique_graze_needs_both_components():
 
 
 def test_resting_contact_regimes_are_explicit_errors():
-    """Codex fix2 P2: pressed in from rest at any push strength; a bounce returning below REST_TIME; a start within
-    round-off inside the wall that is leaving is not an error by itself, its unresolved return is."""
+    """Codex fix2 P2: pressed in from rest at any push strength is a resting contact; a bounce cascade that does not end
+    within the event budget of a substep is reported as such; leaving a round-off contact is not an error."""
     m, s = _m2_custom(1, mode="gravity")
     h = 1/64
     with pytest.raises(RuntimeError, match="resting contact"):       # weak push: no step-size dependent pseudo bounces
         m.substep(m.pack(np.array([[10., 128.]]), np.zeros((1, 2)), 0., 0.), np.array([-1e-6/m.G0, 0.]), h, s, False, 0., [])
-    with pytest.raises(RuntimeError, match="resting contact"):       # 2 v / a = 2.7e-5 tick
+    with pytest.raises(RuntimeError, match="events in one substep"):   # 2 v / a = 2.7e-5 tick: 580 bounces per substep
         m.substep(m.pack(np.array([[10., 128.]]), np.array([[-1e-5, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., [])
     events = []
-    with pytest.raises(RuntimeError, match="bounce period"):
-        m.substep(m.pack(np.array([[10.-5e-10, 128.]]), np.array([[1e-5, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., events)
     # leaving with the push outward is fine: no event, no error
     out = m.substep(m.pack(np.array([[10.-5e-10, 128.]]), np.array([[1e-5, 0.]]), 0., 0.), np.array([.75/m.G0, 0.]), h, s, False, 0., events)
     assert not events and m.unpack(out, 1)[1][0, 0] > 0.
@@ -863,10 +920,11 @@ def test_resting_contact_on_the_far_side_of_the_box():
 
 
 def test_return_to_a_contact_started_within_round_off_side_of_zero():
-    """Start 5e-10 px inside (round-off contact), leaving at 0.005 and pushed back: the return is located on the start
-    level (2 v / a), i.e. the same offset is used by the bracket and by the bisection."""
+    """Start 5e-10 px inside (round-off contact), leaving at 0.005 and pushed back: once it has left, the wall is the
+    surface g = 0 again, so the return is at (v + sqrt(v² - 2 a g0)) / a, 1e-7 tick before 2 v / a."""
     m, s = _m2_custom(1, mode="gravity")
     h = 1/64; a = .75; v = .005
     events = []
     m.substep(m.pack(np.array([[10.-5e-10, 128.]]), np.array([[v, 0.]]), 0., 0.), np.array([-a/m.G0, 0.]), h, s, False, 0., events)
-    assert [e[1] for e in events] == ["wall"] and abs(events[0][0]-2*v/a) < 1e-9
+    tau = (v+math.sqrt(v*v-2*a*5e-10))/a
+    assert [e[1] for e in events] == ["wall"] and abs(events[0][0]-tau) < 1e-10 and abs(tau-2*v/a) > 5e-8

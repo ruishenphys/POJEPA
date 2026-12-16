@@ -11,7 +11,6 @@ Units: pixels and ticks; masses dimensionless; forces mass * px / tick^2. World 
 import math
 
 import numpy as np
-from numpy.polynomial import polynomial as npoly
 
 from . import core
 from .core import Choice, Coef, LawModel, Setup
@@ -22,10 +21,8 @@ BISECTION = 60              # event-time bisection iterations (substep / 2^60)
 MAX_EVENTS_PER_SUBSTEP = 64
 SAFETY = 2.                    # RK4 trusted only if every moving friction body has |v| > SAFETY h max|dv/dt|
 REFINE_DEPTH = 24              # friction near pass: halve a substep at most this often (64 * 2^24 per tick)
-ACC_SAFETY = 2.             # the no-contact certificate bounds |a| on a step by this times its value at the step ends
-INTERP_SAFETY = 4.          # ambiguity band = this times the measured Hermite-vs-RK4 distance at the step middle
-EVENT_REFINE_DEPTH = 8      # halvings for an ambiguous graze (the band falls ~16x each time); then the RK4 state decides
-REST_TIME = 1/2048          # ticks: a bounce that returns sooner than this is a resting contact (not modelled: error)
+EVENT_REFINE_DEPTH = 12     # a substep that cannot be certified contact-free is halved this often (1/64 -> 3.8e-6 tick)
+CERT_MARGIN = 1e-9          # px: the no-contact certificate must clear contact by this much
 PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; below it the state is invalid (error)
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 
@@ -67,7 +64,7 @@ class DiscSystem(LawModel):
         k3 = self.deriv(y3, u, setup, violated); y4 = y+h*k3
         k4 = self.deriv(y4, u, setup, violated)
         out = y+h*(k1+2*k2+2*k3+k4)/6
-        return (out, (y2, y3, y4, out), k1) if stages else out
+        return (out, (y2, y3, y4, out)) if stages else out
 
     # —— events ——
     def _surfaces(self, y, n):
@@ -125,127 +122,27 @@ class DiscSystem(LawModel):
                     out[("collision", (i, j))] = float(d@(v[j]-v[i]))/max(float(np.hypot(*d)), 1e-300)
         return out
 
-    def _surface_gap(self, key, x):
-        """Gap g (px) of one event surface for positions x [n, 2]."""
-        kind, b = key
-        r = self.RADIUS
-        if kind == "wall":
-            i, side = b
-            c = x[i, 0 if side < 2 else 1]
-            return c-r if side % 2 == 0 else BOX-r-c
-        i, j = b
-        return float(np.hypot(*(x[j]-x[i])))-2*r
+    def accel_bound(self, x, v, u, setup, violated, h):
+        """→ [n] upper bounds of |a_i| valid on the whole step of length h from (x, v), as long as no event map acts
+        (subclasses: derived from the force law, with the speeds bounded by |v| + A h)."""
+        raise NotImplementedError
 
-    def _gap_accel(self, key, y, u, setup, violated):
-        """d²g/dt² of one event surface at state y (walls: normal acceleration; pairs: a_rel.n plus the curvature term)."""
-        n = self.n_of(setup)
+    def _uncertified(self, y, h, n, u, setup, violated, start, rate):
+        """Surfaces that cannot be proven contact-free on a step of length h from y → [(key, offset)].
+        Certificate: between events g'' >= -A with A = the sum of accel_bound over the bodies of the surface (the curvature
+        term of a pair only raises g), so g(tau) - offset >= f(tau) = (g0 - offset) + rate tau - A tau²/2, a concave bound.
+        f(0) >= 0 and f concave, so f(h) > CERT_MARGIN proves g > offset on (0, h].
+        offset = min(g0, 0): a start in contact within round-off is measured from its own level."""
         x, v, _, _ = self.unpack(y, n)
-        a = self.accel(x, v, u, setup, violated)[0]
-        kind, b = key
-        if kind == "wall":
-            i, side = b
-            return float(a[i, 0 if side < 2 else 1])*(1. if side % 2 == 0 else -1.)
-        i, j = b
-        d, w = x[j]-x[i], v[j]-v[i]
-        dist = float(np.hypot(*d)); nrm = d/dist
-        return float((a[j]-a[i])@nrm)+float(w@w-(w@nrm)**2)/dist
-
-    def _hits(self, y, trial, h, n, u, setup, violated, depth, a0):
-        """Event surfaces reached within a step of length h from y (RK4 end state trial; a0 = accelerations at y).
-        → (hits {key: (lo, hi, offset)}, refine): g - offset > 0 on the RK4 state at lo and <= 0 at hi; refine = halve the step.
-
-        1. Certificate. With A >= |relative normal acceleration| on the step, g(tau) >= g0 + rate tau - A tau²/2, a concave
-           bound whose minimum on [0, h] is at an end. A = ACC_SAFETY max(|a| at both ends) per body (summed for a pair; the
-           curvature term of a pair only raises g). A surface with g0 > 0 and that bound > 0 cannot be reached: skipped.
-        2. Candidates. Positions on the step are the cubic Hermite interpolant through (x, v) at both ends, so a wall gap is
-           a cubic in s = tau/h and a squared pair distance a sextic: the gap extrema are the real roots of a polynomial
-           derivative (no fixed sampling). The interpolation error is measured, not assumed: E = INTERP_SAFETY times the
-           distance between the interpolant and the RK4 half step at s = 1/2 (where the cubic Hermite error peaks).
-        3. Walk the extrema and the step end in time order. A gap within E of contact there is ambiguous: the step
-           is halved (E falls ~16x per halving) until EVENT_REFINE_DEPTH, where the RK4 state at that point decides. A
-           surface is armed once its gap was positive; the first non-positive point after that ends the bracket
-           (previous positive point, this point], confirmed on RK4 states at both ends (a disagreement also halves).
-        A surface that starts in contact within round-off (-PEN_TOL <= g0 <= 0, separating) is measured from g0 (offset)."""
-        x0, v0, _, _ = self.unpack(y, n)
-        x1, v1, _, _ = self.unpack(trial, n)
-        a1 = self.accel(x1, v1, u, setup, violated)[0]
-        A = ACC_SAFETY*np.maximum(np.hypot(*a0.T), np.hypot(*a1.T))
-        d = x1-x0
-        c = (x0, h*v0, 3*d-h*(2*v0+v1), -2*d+h*(v0+v1))           # ascending powers of s
-        can_refine = depth < EVENT_REFINE_DEPTH
-        r = self.RADIUS
-        hits, refine = {}, False
-        g_start, rate = self._surfaces(y, n), self._rates(y, n)
-        cache, err = {}, []
-
-        def g_rk(s):
-            if s not in cache:
-                cache[s] = self._surfaces(y if s == 0. else trial if s == 1. else self.rk4(y, u, s*h, setup, violated), n)
-            return cache[s]
-
-        def interp_error():
-            if not err:
-                xm = self.unpack(self.rk4(y, u, .5*h, setup, violated), n)[0]
-                err.append(INTERP_SAFETY*float(np.abs(c[0]+.5*(c[1]+.5*(c[2]+.5*c[3]))-xm).max())+1e-13)
-            return err[0]
-        for key, g0 in g_start.items():
-            kind, b = key
-            bodies = b[:1] if kind == "wall" else b
-            bound = g0+rate[key]*h-.5*float(sum(A[i] for i in bodies))*h*h
-            if g0 > 0. and min(g0, bound) > 0.:
-                continue
-            if kind == "wall":
-                i, side = b
-                ax = 0 if side < 2 else 1
-                sgn = 1. if side % 2 == 0 else -1.
-                poly = np.array([sgn*ck[i, ax] for ck in c]); poly[0] += -r if side % 2 == 0 else BOX-r
-                E = interp_error()
-            else:
-                i, j = b
-                dx = np.array([ck[j, 0]-ck[i, 0] for ck in c]); dy = np.array([ck[j, 1]-ck[i, 1] for ck in c])
-                poly = npoly.polyadd(npoly.polymul(dx, dx), npoly.polymul(dy, dy)); poly[0] -= 4*r*r
-                E = 2*interp_error()
+        A = self.accel_bound(x, v, u, setup, violated, h)
+        out = []
+        for key, g0 in start.items():
             off = min(g0, 0.)
-            der = npoly.polyder(poly)
-            crit = []
-            if np.any(der[1:] != 0.):
-                roots = npoly.polyroots(npoly.polytrim(der, tol=1e-10*float(np.abs(der).max())))   # drop round-off leading terms (they spoil the small roots)
-                crit = sorted({float(z.real) for z in roots if abs(z.imag) <= 1e-9*(1.+abs(z.real)) and 0. < z.real < 1.})
-            armed, prev = g0 > 0., 0.
-            for s in crit+[1.]:
-                val = g_rk(1.)[key]-off if s == 1. else self._surface_gap(key, c[0]+s*(c[1]+s*(c[2]+s*c[3])))-off
-                if abs(val) <= E:           # within the interpolation error of contact (at the step end the value is exact,
-                    if can_refine:          # but the path just before it is not): halve, or let the RK4 state decide
-                        refine = True; break
-                    val = g_rk(s)[key]-off
-                if val > 0.:
-                    armed, prev = True, s
-                    continue
-                if not armed:                                 # a start in contact that has not separated yet
-                    continue
-                ok_hi = g_rk(s)[key]-off <= 0.
-                ok_lo = g_rk(prev)[key]-off > 0. if prev > 0. else g0 > 0.
-                if ok_hi and ok_lo:
-                    hits[key] = (prev*h, s*h, off)
-                    break
-                if can_refine:
-                    refine = True; break
-                if ok_hi:                                     # at the depth limit: the RK4 state is in contact here
-                    hits[key] = (0., s*h, off)
-                    break
-                armed, prev = True, s                         # RK4 says still clear at this point
-            if refine:
-                break
-        return hits, refine
-
-    def _event(self, key, y, n, setup, u, violated):
-        """Apply a wall / collision map and check that the bounce is resolved: a body pressed into the surface it just left
-        returns after 2 v_n / a_in; below REST_TIME this is a resting contact, which the model does not treat (error)."""
-        y, speed, kind = self._apply(key, y, n, setup, u)
-        a_in = -self._gap_accel(key, y, u, setup, violated)
-        if a_in > 0. and 2.*abs(self._rates(y, n)[key]) < REST_TIME*a_in:
-            raise RuntimeError(f"{self.name}: {key} resting contact (bounce period below {REST_TIME:.2e} tick) is not modelled")
-        return y, speed, kind
+            bodies = key[1][:1] if key[0] == "wall" else key[1]
+            f_end = (g0-off)+rate[key]*h-.5*float(sum(A[i] for i in bodies))*h*h
+            if f_end <= CERT_MARGIN:           # a contact start that is not separating has f_end <= 0 and stays open
+                out.append((key, off))
+        return out
 
     def _crossed(self, key, state, n, off=0.):
         """Is the surface reached (gap minus the start offset <= 0) at this RK4 state?"""
@@ -281,17 +178,31 @@ class DiscSystem(LawModel):
             kind = "stick" if math.hypot(*a_ext[i]) <= self.mu_s(setup)[i] else "reverse"
         return self.pack(x, v, W, D), speed, kind
 
-    def substep(self, y, u, h, setup, violated, t0, events, depth=0):
-        """Advance one substep of length h from absolute time t0 (ticks), handling every event inside. Walls and disc pairs:
-        contact at the step start, then continuous detection on the Hermite interpolant (_hits) and bisection on RK4 partial
-        steps inside the bracket of the earliest crossing. Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at
-        most REFINE_DEPTH times (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a
-        stoppable body still at risk at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step."""
+    def _count(self, budget):
+        budget[0] += 1
+        if budget[0] > MAX_EVENTS_PER_SUBSTEP:
+            raise RuntimeError(f"{self.name}: more than {MAX_EVENTS_PER_SUBSTEP} events in one substep "
+                               "(a resting contact or a bounce cascade is outside the model)")
+
+    def substep(self, y, u, h, setup, violated, t0, events, depth=0, edepth=0, budget=None):
+        """Advance one substep of length h from absolute time t0 (ticks), handling every event inside.
+
+        Walls and disc pairs. (1) A surface in contact at the step start (gap within round-off of 0) and approaching gets
+        its event map now. (2) Every other surface must be certified contact-free for the step (_uncertified: a bound from
+        the force law, no interpolation). (3) If one cannot, the step is halved, up to EVENT_REFINE_DEPTH; RK4 then runs
+        on the halves, so the neighbourhood of an event is also integrated more finely. (4) At that resolution
+        (h / 4096) an uncertified surface whose gap is <= 0 at the RK4 end state is located by bisection on RK4 partial
+        steps; a dip that enters and leaves within such a step is at most A h² / 8 ~ 1e-11 px deep and is not an event.
+        Outside the model, raised as RuntimeError: a start deeper than PEN_TOL inside a surface; a contact that does not
+        separate (resting contact); more than MAX_EVENTS_PER_SUBSTEP events in one top-level substep.
+
+        Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at most REFINE_DEPTH times
+        (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a stoppable body still at risk
+        at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step."""
         n = self.n_of(setup)
+        budget = [0] if budget is None else budget
         remaining, t = h, t0
-        for _ in range(MAX_EVENTS_PER_SUBSTEP):
-            # contact at the step start (gap within round-off of 0): approaching -> the event map applies now, without
-            # bisection; at rest and pressed in -> resting contact (error); a deeper start is an invalid state (error)
+        while True:
             start, rate = self._surfaces(y, n), self._rates(y, n)
             deep = [k for k, g in start.items() if g < -PEN_TOL]
             if deep:
@@ -301,38 +212,46 @@ class DiscSystem(LawModel):
             if now:
                 for key in now:
                     if self._rates(y, n)[key] < 0.:           # an earlier map in this list may already have separated it
-                        y, speed, kind = self._event(key, y, n, setup, u, violated)
+                        self._count(budget)
+                        y, speed, kind = self._apply(key, y, n, setup, u)
                         if events is not None:
                             events.append((t, kind, key[1], speed < .05))
                 continue
-            for key in touching:
-                if rate[key] == 0. and self._gap_accel(key, y, u, setup, violated) < 0.:
-                    raise RuntimeError(f"{self.name}: {key} resting contact (at rest and pressed in) is not modelled")
-            trial, stages, k1 = self.rk4(y, u, remaining, setup, violated, stages=True)
+            trial = self.rk4(y, u, remaining, setup, violated)
             risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
             if risky:
                 if depth < REFINE_DEPTH:
                     half = .5*remaining
-                    y = self.substep(y, u, half, setup, violated, t, events, depth+1)
-                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1)
+                    y = self.substep(y, u, half, setup, violated, t, events, depth+1, edepth, budget)
+                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1, edepth, budget)
                 stops = [i for i in risky if stoppable[i]]
                 if stops:          # speed <= SAFETY h_min (...) ~ 1e-8 px/tick: the body stops at the start of this step
                     for i in stops:
+                        self._count(budget)
                         y, speed, kind = self._apply(("stop", (i,)), y, n, setup, u)
                         if events is not None:
                             events.append((t, kind, (i,), False))
                     continue       # same remaining interval, from the stopped state
-            hits, refine = self._hits(y, trial, remaining, n, u, setup, violated, depth, k1[2*n:4*n].reshape(n, 2))
-            if refine:             # an ambiguous graze: halve (the interpolation error falls ~16x)
+            open_ = self._uncertified(y, remaining, n, u, setup, violated, start, rate)
+            if not open_:
+                return trial
+            if edepth < EVENT_REFINE_DEPTH:
                 half = .5*remaining
-                y = self.substep(y, u, half, setup, violated, t, events, depth+1)
-                return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1)
-            if not hits:
+                y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
+                return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
+            end = self._surfaces(trial, n)
+            crossed = [(key, off) for key, off in open_ if end[key]-off <= 0.]
+            if not crossed:
                 return trial
             best_tau, best = None, []
-            for key, (lo, hi, off) in hits.items():
+            for key, off in crossed:
+                if not (start[key] > 0. or rate[key] > 0.):
+                    raise RuntimeError(f"{self.name}: {key} resting contact (in contact and not separating) is not modelled")
+                lo, hi = 0., remaining
                 for _ in range(BISECTION):
                     mid = .5*(lo+hi)
+                    if mid == lo or mid == hi:
+                        break
                     if self._crossed(key, self.rk4(y, u, mid, setup, violated), n, off):
                         hi = mid
                     else:
@@ -343,13 +262,13 @@ class DiscSystem(LawModel):
                     best.append(key)
             y = self.rk4(y, u, best_tau, setup, violated) if best_tau > 0 else y
             for key in best:
-                y, speed, kind = self._event(key, y, n, setup, u, violated)
+                self._count(budget)
+                y, speed, kind = self._apply(key, y, n, setup, u)
                 if events is not None:
                     events.append((t+best_tau, kind, key[1], speed < .05))
             remaining -= best_tau; t += best_tau
             if remaining <= 0.:
                 return y
-        raise RuntimeError(f"{self.name}: more than {MAX_EVENTS_PER_SUBSTEP} events in one substep")
 
     def tick(self, state, u, setup, substeps=None, record=None, tick_index=0):
         n_sub = SUBSTEPS if substeps is None else substeps
@@ -604,6 +523,31 @@ class OscillatorNet(DiscSystem):
         p_diss = float(np.sum(gamma*m*(v**2).sum(-1)))
         return a, p_act, p_diss, {**springs, **{f"drag_{i}": drag[i] for i in range(n)}, "action_0": act[0]}
 
+    def accel_bound(self, x, v, u, setup, violated, h):
+        """|a_i| <= sum over its springs of k' (| |d0| - L | + 2 V h) / m_i + |gamma'| V + F0 |u| / m_0, with every speed
+        below V = max|v0| + A h on the step (a distance changes by at most 2 V h). Solving the linear inequality for the
+        common bound A: A = (P + Q max|v0|) / (1 - Q h). k', gamma', m as under the active violation operator."""
+        p = setup.params; n = len(x)
+        m = self.masses(setup).copy()
+        gamma = abs(p["gamma"]); kk = p["k"]
+        viol = self.violation(setup) if violated else None
+        if viol is not None and viol["op"] == "V1":
+            gamma = abs(viol["dose"])
+        if viol is not None and viol["op"] == "V3":
+            m[0] = m[0]*(1.+viol["dose"])
+        if viol is not None and viol["op"] == "V2":
+            kk = kk*max(1., abs(1.+viol["dose"]))
+        P = np.zeros(n); Q = np.full(n, gamma)
+        for e, (i, j) in enumerate(setup.geometry["edges"]):
+            stretch = abs(math.hypot(*(x[j]-x[i]))-setup.geometry["lengths"][e])
+            for b in (i, j):
+                P[b] += kk*stretch/m[b]; Q[b] += 2.*kk*h/m[b]
+        P[0] += self.F0*math.hypot(*np.asarray(u, dtype=np.float64))/m[0]
+        q = float(Q.max())
+        if q*h >= .5:
+            return np.full(n, np.inf)
+        return np.full(n, (float(P.max())+q*float(np.hypot(*v.T).max()))/(1.-q*h))
+
     def potential(self, states, setup):
         n = self.n_of(setup); s = np.asarray(states)
         x = s[:, :2*n].reshape(len(s), n, 2)
@@ -724,6 +668,23 @@ class ForcedBodies(DiscSystem):
         else:
             a[:] = self.G0*u
         return a
+
+    def accel_bound(self, x, v, u, setup, violated, h):
+        """|a_i| <= |a_ext,i| + gamma V_i + friction_i + |V1 dose|, with V_i <= |v0_i| + A_i h; a_ext is constant on the
+        step; friction <= mu_k (times max(1, |dose|) under V3; static friction only cancels a_ext)."""
+        n = len(x)
+        gamma = abs(setup.params["gamma"])
+        fr = self.mu_k(setup).copy()
+        viol = self.violation(setup) if violated else None
+        extra = 0.
+        if viol is not None and viol["op"] == "V3":
+            fr = fr*max(1., abs(viol["dose"]))
+        if viol is not None and viol["op"] == "V1":
+            extra = abs(viol["dose"])
+        a_ext = np.hypot(*self.external(x, v, u, setup, violated).T)
+        if gamma*h >= .5:
+            return np.full(n, np.inf)
+        return (a_ext+gamma*np.hypot(*v.T)+fr+extra)/(1.-gamma*h)
 
     def accel(self, x, v, u, setup, violated=False):
         n = len(x); m = self.masses(setup)
