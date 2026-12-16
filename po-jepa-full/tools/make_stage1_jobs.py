@@ -1,15 +1,20 @@
 """Stage 1 正式任务表（P5，2026-12-16；方案 `unified-plan/stage-plan/2026-12-15_stage1-2-plan-and-compute-request.md` §2、§4，
 段文档 docs/segments/STAGE1.md）。只生成命令，不改训练、评测代码。
 
-  python tools/make_stage1_jobs.py --stage train   --scale 3m --third bouncing_balls --draft > jobs-stage1-train.txt
-  python tools/make_stage1_jobs.py --stage encode  --scale 3m --third bouncing_balls --draft > jobs-stage1-encode.txt
-  python tools/make_stage1_jobs.py --stage heldout --scale 3m --third bouncing_balls --draft > jobs-stage1-heldout.txt
-  python tools/make_stage1_jobs.py --stage space   --scale 3m --third bouncing_balls --draft > jobs-stage1-space.txt
-  python tools/make_stage1_jobs.py --stage exam    --scale 3m --third bouncing_balls --draft > jobs-stage1-exam.txt
+  python tools/make_stage1_jobs.py --stage encode    --scale 3m --third bouncing_balls --draft > jobs-stage1-encode.txt
+  python tools/make_stage1_jobs.py --stage reference --scale 3m --third bouncing_balls --draft > jobs-stage1-reference.txt
+  python tools/make_stage1_jobs.py --stage train     --scale 3m --third bouncing_balls --draft > jobs-stage1-train.txt
+  python tools/make_stage1_jobs.py --stage collapse  --scale 3m --third bouncing_balls --draft > jobs-stage1-collapse.txt
+  python tools/make_stage1_jobs.py --stage heldout   --scale 3m --third bouncing_balls --draft > jobs-stage1-heldout.txt
+  python tools/make_stage1_jobs.py --stage space     --scale 3m --third bouncing_balls --draft > jobs-stage1-space.txt
+  python tools/make_stage1_jobs.py --stage exam      --scale 3m --third bouncing_balls --draft > jobs-stage1-exam.txt
+
+顺序（预登记 v1.1 §8.2 和 §7 补注）：encode → reference（参照表先于任何训练结果回传）→ train → collapse（每条运行的动作通路检查
+落盘、判分）→ heldout、space → exam（考卷前有闸门：有运行没判过塌缩就不出答卷）。
 
 口径（都从方案和状态总览来，改动要先改方案）：
 - 场景：双井、单摆，加弹球或推方块之一（--third，方案 §2：“看哪个场景的考卷先过验”）。最小版（--version min，12:20 UTC 暂定）
-  只跑双井、单摆，不收 --third，默认臂 A1–A5，三个种子：A1–A4 × 2 场景 × 3 + A5 × 3 = 27 条训练。每个场景 2000 条，物理参数逐轨迹抽
+  只跑双井、单摆，不收 --third，默认臂 A1–A5 加只在双井上的 A6，三个种子：A1–A4 × 2 场景 × 3 + A5 × 3 + A6 × 3 = 30 条训练。每个场景 2000 条，物理参数逐轨迹抽
   （PRAND 的 prand=train；双井的 drive [1, 4] 取代 gain=4，见 docs/segments/PRAND.md §3）。
 - 编码器 V-JEPA 2.1；按系统分：一帧看不出速度的系统（单摆、弹球）两帧成对 tubelet=pair，一阶系统（双井、推方块）单帧复制
   （状态总览 12-16 10:55 条）。
@@ -50,7 +55,8 @@ PENDING = {
     "ENC21": "V-JEPA 2.1 的编码代码段没合入（线程“让正式管线支持 V-JEPA 2.1 编码”，调节项 encoder=vjepa21）：现在 encode_v7.py "
              "只建 V-JEPA 2，runtime/cache.py 等把编码器 sha 钉在 V-JEPA 2，2.1 的特征读不进来",
     "ACTRUN": "动作检查 tools/action_check.py run 还没在 Stage 1 各臂的真实结构上实跑过（预登记 v1.1 §8.2.1：跑不了要补到能跑，"
-              "不许跳过任何一条运行）。CPU、随机初值的模型就能验；A3、A4、A6 在整体流档位下的模型要等 P4/P6 合入才建得出来",
+              "不许跳过任何一条运行）。适配和测试归线程“适配 Stage 1 动作检查工具”，它的测试过了再去掉这一项；"
+              "本段只做过一次 CPU 试跑（随机初值，A4 没跑成，见 docs/segments/STAGE1.md §6）",
     "PEXAM": "物理考卷代码（PEXAM3/PEXAM4）还在没推送的分支上，没有合入 full-model，答卷和判分命令写不出来",
     "PRAND-EXAM": "考卷只在固定参数的 double_well~gain=4 等数据上验过卷，逐轨迹参数（prand）数据上的验卷和读逐轨迹参数的代码都还没有",
 }
@@ -221,7 +227,7 @@ def main(argv=None):
     p.add_argument("--scale", choices=TIERS, required=True, help="规模档位（方案推荐 3m；10m、30m 的学习率口径没定，不收）")
     p.add_argument("--third", choices=THIRD_SCENES, help="第三个场景（方案 §2：看哪个场景的考卷先过验）；完整版必填，最小版不收")
     p.add_argument("--version", choices=tuple(SEEDS), default="full",
-                   help="full = 三个场景 × A1–A7 × 3 个种子；min = 双井、单摆 × A1–A5 × 3 个种子（12:20 UTC 暂定）")
+                   help="full = 三个场景 × A1–A7 × 3 个种子；min = 双井、单摆 × A1–A5 × 3 个种子，加双井上的 A6（12:20 UTC 暂定，15:13 UTC 加 A6）")
     p.add_argument("--arms", help=f"逗号分隔；默认完整版 {','.join(VERSION_ARMS['full'])}，最小版 {','.join(VERSION_ARMS['min'])}")
     p.add_argument("--reserve", help="替补种子的运行，逗号分隔的 臂:系统:种子（例 A3:double_well:1706）。只收对照臂 "
                    f"{','.join(CONTROL_ARMS)} 和种子 {'、'.join(map(str, RESERVE_SEEDS))}；该补哪几条由 tools/collapse_stage1.py 按验证段的 "
