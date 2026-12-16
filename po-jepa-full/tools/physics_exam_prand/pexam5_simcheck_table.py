@@ -2,9 +2,9 @@
 
   python -I pexam5_simcheck_table.py <dir with <scene>_<mode>.json> > table.md
 
-Table 1: true law reproduces the data (max abs difference, frames bitwise). Table 2: per readout and horizon T, how many of the
-16 directions reach each consequence tier r_k (spec §12.2 needs >= 8), per tier of the data (train / combo / extrap).
-Table 3: per prand_meta stratum (combo:a+b / extrap:a), the median direction D at dose 15 % on Q-main position, T = max.
+Table 1: true law reproduces the data (max abs difference, frames bitwise). Table 2: number of (readout, T) cells where at least
+8 of the 16 directions reach each consequence tier. Table 3: per readout and horizon T, how many of the 16 directions reach each
+consequence tier r_k (spec §12.2 needs >= 8), per tier of the data (train / combo / extrap). Table 4: per prand_meta stratum (combo:a+b / extrap:a), the median direction D at dose 15 % on Q-main position, T = max.
 """
 import json
 import sys
@@ -30,7 +30,21 @@ for s in scenes:
         cells.append(f"{law} / {'✓' if j['frames_bitwise'] else '✗'}({j['frames_checked']})")
     print(f"| {s} | " + " | ".join(cells) + " |")
 
-print("\n## 2. 16 个方向里够得着各档的方向数（轻/中/重；§12.2 要 ≥ 8）\n")
+print("\n## 2. 够得着的格子数（读数 × T 里，16 个方向至少 8 个够得着这一档的格子 / 全部格子）\n")
+print("| 场景 | 档位 | " + " | ".join(MODES) + " |")
+print("|---|---|" + "---|"*len(MODES))
+for s in scenes:
+    for k, nm in (("light", "轻 5%"), ("medium", "中 15%"), ("heavy", "重 30%")):
+        cells = []
+        for m in MODES:
+            j = d.get((s, m))
+            if j is None:
+                cells.append("—"); continue
+            c = [x["reach"][k] >= 8 for byT in j["readouts"].values() for x in byT.values()]
+            cells.append(f"{sum(c)}/{len(c)}")
+        print(f"| {s} | {nm} | " + " | ".join(cells) + " |")
+
+print("\n## 3. 16 个方向里够得着各档的方向数（轻/中/重；§12.2 要 ≥ 8）\n")
 print("| 场景 | 读数 | T | " + " | ".join(MODES) + " |")
 print("|---|---|---|" + "---|"*len(MODES))
 for s in scenes:
@@ -44,7 +58,7 @@ for s in scenes:
                 cells.append("—" if c is None else "/".join(str(c["reach"][k]) for k in ("light", "medium", "heavy")))
             print(f"| {s} | {ro} | {T} | " + " | ".join(cells) + " |")
 
-print("\n## 3. 分层：Q-main 位置、最长 T、剂量 15% 的方向 D 中位数\n")
+print("\n## 4. 分层：Q-main 位置、最长 T、剂量 15% 的方向 D 中位数\n")
 print("| 场景 | 档 | 层（窗口数）: D |")
 print("|---|---|---|")
 for s in scenes:
