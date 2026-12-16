@@ -9,7 +9,7 @@ M = [
     ('and v6["cells"][T]["cell_pass"].get(k, False))', ')'),
     ('same = y is not None and x["resolved"] == y["resolved"] and x["V3_pass"] == y["V3_pass"]', 'same = y is not None and x["resolved"] == y["resolved"]'),
     ('overall = bool(agree and frac >= .9 and tau_ok)', 'overall = bool(agree and frac >= .99 and tau_ok)'),
-    ('adm = {ro: {T: {k: bool(qd and all(', 'adm = {ro: {T: {k: bool(qd and any('),
+    ('adm = {ro: {T: {k: bool(all(q in qd', 'adm = {ro: {T: {k: bool(any(q in qd'),
     ('"temporal": dict(readouts=["stepwise (fine Q-main theta and admission, T>=2)"], admitted=dim("main", [T for T in TIMES if T >= 2])),',
      '"temporal": dict(readouts=["stepwise (fine Q-main theta and admission, T>=2)"], admitted=dim("main", [T for T in TIMES if T >= 1])),'),
     ('"causal": dict(readouts=["cf"], admitted=dim("cf")),', '"causal": dict(readouts=["cf"], admitted=dim("main")),'),
