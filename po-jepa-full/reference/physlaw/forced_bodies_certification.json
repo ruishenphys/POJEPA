@@ -40,7 +40,8 @@
      "status": "pass"
     },
     "I6": {
-     "status": "pass"
+     "status": "pass",
+     "n": 1077
     },
     "I7": {
      "status": "pass"
@@ -51,10 +52,10 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.008340164014226992,
+     "value": -0.011248224434662779,
      "ci": [
-      -0.04111778637035245,
-      0.06357275920318227
+      -0.05257597293162516,
+      0.02360240467818869
      ],
      "threshold": 0.6
     },
@@ -63,6 +64,10 @@
      "value": 6.053495555159766,
      "share_below_f": 0.13157894736842105,
      "threshold": 5.06
+    },
+    "I2": {
+     "status": "not_applicable",
+     "note": "reported only for M1/M2; no event-driven coefficient"
     },
     "I1a-vis": {
      "status": "pending",
@@ -84,7 +89,7 @@
    "kind": "param",
    "certification_level": 1,
    "certification_version": "dset1-p1-provisional",
-   "failure_reason": "observation: I6 boundary",
+   "failure_reason": "observation: I8 pending",
    "gates": {
     "I0": {
      "status": "pass"
@@ -93,7 +98,8 @@
      "status": "pass"
     },
     "I6": {
-     "status": "boundary"
+     "status": "pass",
+     "n": 355
     },
     "I7": {
      "status": "pass"
@@ -104,10 +110,10 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": -0.044774907439258715,
+     "value": -0.04672496806988424,
      "ci": [
-      -0.14915537281777005,
-      0.05877205685752569
+      -0.10714956041180602,
+      0.006958791924221025
      ],
      "threshold": 0.6
     },
@@ -116,6 +122,10 @@
      "value": 4.104773257226307,
      "share_below_f": 0.2866666666666667,
      "threshold": 5.06
+    },
+    "I2": {
+     "status": "not_applicable",
+     "note": "reported only for M1/M2; no event-driven coefficient"
     },
     "I1a-vis": {
      "status": "pending",
@@ -146,7 +156,8 @@
      "status": "pass"
     },
     "I6": {
-     "status": "pass"
+     "status": "pass",
+     "n": 1600
     },
     "I7": {
      "status": "pass"
@@ -157,10 +168,10 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.14704700232448897,
+     "value": 0.14486221628863238,
      "ci": [
-      0.10688764181599153,
-      0.18560733373456334
+      0.11607323942015614,
+      0.16886756318961543
      ],
      "threshold": 0.6
     },
@@ -169,6 +180,10 @@
      "value": 5.572615618923979,
      "share_below_f": 0.28125,
      "threshold": 5.06
+    },
+    "I2": {
+     "status": "not_applicable",
+     "note": "reported only for M1/M2; no event-driven coefficient"
     },
     "I1a-vis": {
      "status": "pending",
@@ -199,7 +214,8 @@
      "status": "pass"
     },
     "I6": {
-     "status": "pass"
+     "status": "pass",
+     "n": 1600
     },
     "I7": {
      "status": "pass"
@@ -210,10 +226,10 @@
     },
     "I1a-obs": {
      "status": "fail",
-     "value": 0.011698512526209792,
+     "value": 0.06210717041775615,
      "ci": [
-      -0.027923810168273694,
-      0.051119453053153574
+      0.03751582414826922,
+      0.09130341766715777
      ],
      "threshold": 0.6
     },
@@ -222,6 +238,10 @@
      "value": 5.391248358505495,
      "share_below_f": 0.175,
      "threshold": 5.06
+    },
+    "I2": {
+     "status": "not_applicable",
+     "note": "reported only for M1/M2; no event-driven coefficient"
     },
     "I1a-vis": {
      "status": "pending",
