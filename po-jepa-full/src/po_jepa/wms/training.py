@@ -7,7 +7,8 @@
       checkpoints/step-<6 位>.pt   每个验证点一份（模型、优化器、到这一步为止的全部验证记录）
       checkpoints/resume.pt        收到 SIGTERM/SIGUSR1 或到时长上限时存的续跑点
       train-log.jsonl     每 100 步一行；selection.json、report.json、COMPLETE.json
-退出码：0 完成；2 登记对不上；75 存了续跑点后退出（再跑同一命令接着跑）。
+退出码：0 完成；2 登记对不上（含标定不是在当前数据、编码器、源码、协议上标的，完成的任务的文件链对不上）；
+        75 存了续跑点后退出（再跑同一命令接着跑）。已完成的任务再跑同一命令也重算登记、核 COMPLETE → selection → 检查点。
 
 标定（和仿真 runtime.workflow.calibrate_weights 同一规则，种子 1703）：
   σ_z = sqrt(Q·Z 的帧内 token 两两平方距离的中位数)，Q 是固定随机正交 16×1408（种子 q_seed），在训练集按划分顺序等距 8 条
@@ -234,7 +235,8 @@ def calibrate(run_root: Path, out_root: Path, *, env: str, encoder: str, scale: 
     space = rho*median["grad_jepa"]/median["grad_space"]
     if not (space > 0 and math.isfinite(space)):
         raise ValueError("calibrated λ_s must be finite and positive")
-    result = dict(schema=CALIBRATION_SCHEMA, env=env, encoder=encoder, scale=scale, updates=updates,
+    result = dict(schema=CALIBRATION_SCHEMA, env=env, encoder=encoder, scale=scale, updates=updates, seed=CALIBRATION_SEED,
+                  protocol_sha256=arms.protocol_sha256(cfg),
                   variant=arms.variant_tag(scale, updates), env_flags=arms.flag_env(scale, updates, CALIBRATION_SEED),
                   sigma_z=sig["sigma_z"], time_weight=0., space_weight=space, rho=rho, time_consistency="structure",
                   sigma=sig, pretrain_updates=pre, batches=count, schedule=asdict(schedule), median=median, per_batch=rows, pretrain_history=history,
@@ -246,7 +248,9 @@ def calibrate(run_root: Path, out_root: Path, *, env: str, encoder: str, scale: 
     return result
 
 
-def read_calibration(run_root: Path, env: str, encoder: str, scale: str, updates: int) -> tuple[dict, str]:
+def read_calibration(run_root: Path, env: str, encoder: str, scale: str, updates: int) -> tuple[dict, dict, str]:
+    """→ (三个标定值, 完整标定记录, calibration.json 的 SHA)。这里只核文件本身和作业键；记录里的数据、编码器、源码、协议
+    来源由 check_calibration 在数据读进来以后核（Codex WMS-b-r1 P1-1）。"""
     out = variant_root(run_root, env, encoder, scale, updates)/"calibration"
     if not (out/"COMPLETE.json").exists():
         raise SystemExit(f"{out} 还没标定完：先跑 calibrate（同一 --env --encoder --scale --updates）")
@@ -254,9 +258,35 @@ def read_calibration(run_root: Path, env: str, encoder: str, scale: str, updates
     if _read(out/"COMPLETE.json").get("calibration_sha256") != sha:
         raise ValueError(f"{out}/calibration.json 和 COMPLETE.json 记的 SHA 不同")
     cal = _read(out/"calibration.json")
-    if cal.get("schema") != CALIBRATION_SCHEMA or cal.get("env") != env or cal.get("encoder") != encoder:
-        raise ValueError(f"{out}/calibration.json 不是这个环境、编码器的标定")
-    return dict(sigma_z=cal["sigma_z"], time_weight=cal["time_weight"], space_weight=cal["space_weight"]), sha
+    wanted = dict(schema=CALIBRATION_SCHEMA, env=env, encoder=encoder, scale=scale, updates=updates, seed=CALIBRATION_SEED,
+                  variant=arms.variant_tag(scale, updates), time_consistency="structure")
+    bad = [k for k, v in wanted.items() if cal.get(k) != v]
+    if bad:
+        raise RegistrationMismatch(f"{out}/calibration.json 不是这个环境、编码器、档位、步数的标定（不同的键：{', '.join(bad)}）")
+    return dict(sigma_z=cal["sigma_z"], time_weight=cal["time_weight"], space_weight=cal["space_weight"]), cal, sha
+
+
+def check_calibration(record: dict, *, env: ev.EnvSpec, scale: str, updates: int, data: Data, schedule: Schedule,
+                      formal: bool) -> None:
+    """标定记录必须是在“现在这份训练数据、编码器、源码、协议”上标的，否则 σ_z、λ_s 不适用，拒绝训练（Codex WMS-b-r1 P1-1）。
+
+    训练种子 1704、1705 共用种子 1703 的标定，所以协议按标定种子的环境重算（种子进协议）。formal（没有测试用的 schedule
+    覆盖）时还要求预训练步数、批数、ρ 就是协议里的值。不一致时要在新的 --run-root 里重新 calibrate。"""
+    flags = arms.flag_env(scale, updates, CALIBRATION_SEED)
+    with scoped_env(flags):
+        cfg = arms.protocol(env, dict(sigma_z=record["sigma_z"]))
+    wanted = dict(env_flags=flags, protocol_sha256=arms.protocol_sha256(cfg), index_sha256=data.store.index_sha256,
+                  train_manifest_sha256=data.store.manifest_sha256["train"], encoder_identity=data.store.encoder_identity,
+                  sources=bt.source_hashes(), schedule=asdict(schedule),
+                  be_action_norm_bound=cfg["model"]["dynamics"].get("action_norm_bound"))
+    if formal:
+        cal = cfg["calibration"]
+        wanted.update(pretrain_updates=int(cal["pretrain_updates"]), batches=int(cal["batches"]), rho=float(cal["rho"]))
+    wanted = json.loads(json.dumps(wanted))
+    bad = [k for k, v in wanted.items() if record.get(k) != v]
+    if bad:
+        raise RegistrationMismatch("标定记录和当前的数据、编码器、源码或协议不同（不同的键：" + ", ".join(bad) +
+                                   "）：σ_z、λ_s 不能沿用，换 --run-root 重新 calibrate")
 
 
 # ---------------------------------------------------------------- 验证
@@ -359,12 +389,12 @@ def train(run_root: Path, out_root: Path, job: Job, *, device="cpu", time_limit_
     arms.apply_env(job.scale, job.updates, job.seed)
     device = torch.device(device)
     out = job_dir(run_root, job)
-    if (out/"COMPLETE.json").exists():
-        return EXIT_DONE
-    cal, cal_sha = read_calibration(run_root, job.env, job.encoder, job.scale, job.updates)
+    formal = schedule is None
+    cal, cal_record, cal_sha = read_calibration(run_root, job.env, job.encoder, job.scale, job.updates)
     cfg = arms.protocol(spec, cal)
     schedule = schedule or schedule_from_protocol(cfg)
     data = load_data(out_root, spec, job.encoder, schedule.durations)
+    check_calibration(cal_record, env=spec, scale=job.scale, updates=job.updates, data=data, schedule=schedule, formal=formal)
     model, info = arms.build(job.arm, cfg, device)
     initial_hash = arms.model_hash(model)
     loss = arms.loss_config(cfg, arms.CONDITION[job.arm])
@@ -375,9 +405,14 @@ def train(run_root: Path, out_root: Path, job: Job, *, device="cpu", time_limit_
     if reg_path.exists():
         if _read(reg_path) != json.loads(json.dumps(registration)):
             raise RegistrationMismatch(f"{reg_path} 和按当前代码、配置、数据重算的登记不同")
+    elif (out/"COMPLETE.json").exists():
+        raise RegistrationMismatch(f"{out} 有 COMPLETE.json 却没有 registration.json")
     else:
         out.mkdir(parents=True, exist_ok=True)
         _json(reg_path, registration)
+    if (out/"COMPLETE.json").exists():           # 已完成：登记重算过了，再核 COMPLETE → selection → 检查点（Codex WMS-b-r1 P2）
+        verify_complete(out)
+        return EXIT_DONE
     reg_sha = cache.file_sha(reg_path)
     ckdir = out/"checkpoints"
     ckdir.mkdir(exist_ok=True)
@@ -438,23 +473,42 @@ def train(run_root: Path, out_root: Path, job: Job, *, device="cpu", time_limit_
 
 # ---------------------------------------------------------------- 规划加载（WMS-c 调用）
 
+def verify_complete(run_dir: Path) -> tuple[dict, dict, str, Path]:
+    """完成的任务目录的摘要链：COMPLETE.json → registration.json、selection.json → 选中的检查点。缺文件或对不上都拒绝。
+    → (登记, 选点记录, 登记 SHA, 检查点路径)。"""
+    run_dir = Path(run_dir)
+    names = ("COMPLETE.json", "registration.json", "selection.json")
+    missing = [n for n in names if not (run_dir/n).is_file()]
+    if missing:
+        raise RegistrationMismatch(f"{run_dir} 缺 {', '.join(missing)}" + ("（还没训练完）" if "COMPLETE.json" in missing else ""))
+    try:
+        complete, registration, selection = (_read(run_dir/n) for n in names)
+    except ValueError as error:
+        raise RegistrationMismatch(f"{run_dir} 的记录读不出来：{error}") from error
+    reg_sha = cache.file_sha(run_dir/"registration.json")
+    if (type(complete) is not dict or complete.get("registration_sha256") != reg_sha
+            or complete.get("selection_sha256") != cache.file_sha(run_dir/"selection.json")):
+        raise RegistrationMismatch(f"{run_dir}：COMPLETE.json 和登记、选点文件的 SHA 对不上")
+    if selection.get("schema") != SELECTION_SCHEMA or selection.get("registration_sha256") != reg_sha:
+        raise RegistrationMismatch(f"{run_dir}/selection.json 不是这份登记下的选点记录")
+    path = run_dir/"checkpoints"/str(selection.get("checkpoint"))
+    if not path.is_file() or cache.file_sha(path) != selection.get("checkpoint_sha256"):
+        raise RegistrationMismatch(f"{path} 不存在，或和 selection.json 记的 SHA 不同")
+    return registration, selection, reg_sha, path
+
+
 def load_for_planning(arm: str, run_dir: Path, device) -> tuple[torch.nn.Module, dict]:
     """读一个完成的训练任务目录的选中检查点 → (eval、不求梯度的模型, 身份)。arm ∈ {"lf", "tf", "jepa_wm"}。
     模型前向统一是 model(raw [B,256,1408], controls, duration [B], grid) → [B,256,1408]。"""
     run_dir = Path(run_dir)
-    if not (run_dir/"COMPLETE.json").exists():
-        raise ValueError(f"{run_dir} 还没训练完")
-    reg_sha = cache.file_sha(run_dir/"registration.json")
-    complete, registration = _read(run_dir/"COMPLETE.json"), _read(run_dir/"registration.json")
-    selection = _read(run_dir/"selection.json")
-    if complete.get("registration_sha256") != reg_sha or complete.get("selection_sha256") != cache.file_sha(run_dir/"selection.json"):
-        raise ValueError(f"{run_dir}：COMPLETE.json 和登记、选点文件的 SHA 对不上")
+    registration, selection, reg_sha, path = verify_complete(run_dir)
     job = Job(**registration["job"])
     if job.arm != arm:
         raise ValueError(f"{run_dir} 是 {job.arm} 臂，不是 {arm}")
-    path = run_dir/"checkpoints"/selection["checkpoint"]
-    if cache.file_sha(path) != selection["checkpoint_sha256"]:
-        raise ValueError(f"{path} 和 selection.json 记的 SHA 不同")
+    if registration.get("sources") != bt.source_hashes():     # 初始权重哈希管不到前向、动作处理的改动（Codex WMS-b-r1 P1-2）
+        changed = sorted(k for k in {*registration.get("sources", {}), *bt.source_hashes()}
+                         if registration.get("sources", {}).get(k) != bt.source_hashes().get(k))
+        raise RegistrationMismatch("训练时登记的源码和当前源码不同（" + ", ".join(changed) + "）：在训练时的提交上做规划")
     with scoped_env(arms.flag_env(job.scale, job.updates, job.seed)):
         cfg = arms.protocol(ev.get(job.env), registration["calibration"])
         if arms.protocol_sha256(cfg) != registration["protocol_sha256"]:
@@ -470,6 +524,8 @@ def load_for_planning(arm: str, run_dir: Path, device) -> tuple[torch.nn.Module,
                     updates=job.updates, seed=job.seed, action_mechanism=job.action_mechanism,
                     selected_step=selection["selected_step"], checkpoint_sha256=selection["checkpoint_sha256"],
                     registration_sha256=reg_sha, protocol_sha256=registration["protocol_sha256"],
+                    calibration_sha256=registration["calibration_sha256"],
+                    sources_sha256=hashlib.sha256(json.dumps(registration["sources"], sort_keys=True).encode()).hexdigest(),
                     encoder_identity=registration["encoder_identity"])
     return model, identity
 

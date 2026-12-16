@@ -428,6 +428,116 @@ def test_registration_mismatch(maze, trained, tmp_path):
         tr.train(other, maze/"out", job, schedule=SCHED)
 
 
+def _clear_env():
+    for name in [n for n in os.environ if n.startswith("PO_JEPA_")]:
+        del os.environ[name]
+
+
+def _train(runs, maze, job, **kw):
+    """一个进程里连着跑不同种子的任务：每次先清掉上一个任务设的开关环境（正式运行是一条命令一个进程）。"""
+    _clear_env()
+    return tr.train(runs, maze/"out", job, **kw)
+
+
+def _copy_runs(trained, tmp_path):
+    import shutil
+    other = tmp_path/"runs"
+    shutil.copytree(trained[0], other)
+    return other
+
+
+def _edit_calibration(runs, **changes):
+    """改标定记录并把 COMPLETE.json 的 SHA 配好（模拟“文件自洽、但不是在当前输入上标的”）。"""
+    d = tr.variant_root(runs, "pointmaze", we.FAKE, "base", 2000)/"calibration"
+    doc = json.loads((d/"calibration.json").read_text())
+    doc.update(changes)
+    (d/"calibration.json").write_text(json.dumps(doc))
+    (d/"COMPLETE.json").write_text(json.dumps(dict(calibration_sha256=tr.cache.file_sha(d/"calibration.json"))))
+    return doc
+
+
+def test_calibration_provenance_is_checked(maze, trained, tmp_path, monkeypatch):
+    """Codex WMS-b-r1 P1-1：标定必须是在当前的档位、步数、数据、编码器、源码、协议上标的；别的种子可以共用。"""
+    runs = _copy_runs(trained, tmp_path)
+    fresh = tr.Job("pointmaze", we.FAKE, "base", 2000, 1704, "tf")
+    assert _train(runs, maze, fresh, schedule=SCHED) == 0            # 种子 1704 共用种子 1703 的标定
+    original = _edit_calibration(runs)
+    for key, value in (("scale", "30m"), ("updates", 20000), ("seed", 1704), ("train_manifest_sha256", "0"*64),
+                       ("index_sha256", "0"*64), ("encoder_identity", {"name": "fake", "note": "other weights"}),
+                       ("sources", {**original["sources"], "src/po_jepa/model.py": "0"*64}), ("protocol_sha256", "0"*64),
+                       ("be_action_norm_bound", 1.0), ("schedule", {**original["schedule"], "microbatch": 5})):
+        _edit_calibration(runs, **{**original, key: value})
+        job = tr.Job("pointmaze", we.FAKE, "base", 2000, 1705, "tf")
+        with pytest.raises(tr.RegistrationMismatch, match=key):
+            _train(runs, maze, job, schedule=SCHED)
+        assert not tr.job_dir(runs, job).exists()                            # 拒绝时不留登记
+    _edit_calibration(runs, **original)
+    monkeypatch.setattr(bt, "source_hashes", lambda: {**original["sources"], "src/po_jepa/model.py": "1"*64})
+    with pytest.raises(tr.RegistrationMismatch, match="sources"):
+        _train(runs, maze, tr.Job("pointmaze", we.FAKE, "base", 2000, 1705, "tf"), schedule=SCHED)
+    monkeypatch.undo()
+    _clear_env()
+    data = data_for(maze)
+    args = dict(env=ev.get("pointmaze"), scale="base", updates=2000, data=data, schedule=SCHED)
+    tr.check_calibration(original, formal=False, **args)
+    with pytest.raises(tr.RegistrationMismatch, match="pretrain_updates"):   # 正式运行不收测试用的预训练步数、批数
+        tr.check_calibration(original, formal=True, **args)
+
+
+def test_completed_job_is_reverified(maze, trained, tmp_path, monkeypatch):
+    """Codex WMS-b-r1 P2：已完成的任务再跑同一条命令，也要重算登记并核 COMPLETE → selection → 检查点。"""
+    runs = _copy_runs(trained, tmp_path)
+    job = tr.Job("pointmaze", we.FAKE, "base", 2000, 1703, "tf")
+    d = tr.job_dir(runs, job)
+    assert _train(runs, maze, job, schedule=SCHED) == 0
+    sel = json.loads((d/"selection.json").read_text())
+    ck = d/"checkpoints"/sel["checkpoint"]
+    saved = ck.read_bytes()
+    ck.unlink()
+    with pytest.raises(tr.RegistrationMismatch):
+        _train(runs, maze, job, schedule=SCHED)
+    ck.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+    with pytest.raises(tr.RegistrationMismatch):
+        _train(runs, maze, job, schedule=SCHED)
+    ck.write_bytes(saved)
+    assert _train(runs, maze, job, schedule=SCHED) == 0
+    sel_bytes = (d/"selection.json").read_bytes()
+    (d/"selection.json").write_text(json.dumps({**sel, "selected_step": 3}))
+    with pytest.raises(tr.RegistrationMismatch):
+        _train(runs, maze, job, schedule=SCHED)
+    (d/"selection.json").write_bytes(sel_bytes)
+    assert _train(runs, maze, job, schedule=SCHED) == 0
+    reg = json.loads((d/"registration.json").read_text())
+    monkeypatch.setattr(bt, "source_hashes", lambda: {**reg["sources"], "src/po_jepa/model.py": "1"*64})
+    with pytest.raises(tr.RegistrationMismatch):                             # 完成以后源码变了
+        _train(runs, maze, tr.Job("pointmaze", we.FAKE, "base", 2000, 1703, "lf"), schedule=SCHED)
+    monkeypatch.undo()
+    empty = tr.Job("pointmaze", we.FAKE, "base", 2000, 1705, "tf")           # 只有一个空的完成标记
+    tr.job_dir(runs, empty).mkdir(parents=True)
+    (tr.job_dir(runs, empty)/"COMPLETE.json").write_text("{}")
+    with pytest.raises(tr.RegistrationMismatch):
+        _train(runs, maze, empty, schedule=SCHED)
+    def refuse(*args, **kw):
+        raise tr.RegistrationMismatch("x")
+    monkeypatch.setattr(tr, "train", refuse)                                 # 命令行把登记对不上报成退出码 2
+    assert tr.main(["train", "--env", "pointmaze", "--out-root", "o", "--run-root", "r", "--encoder", we.FAKE,
+                    "--scale", "base", "--updates", "2000", "--arm", "tf", "--seed", "1705", "--device", "cpu"]) == tr.EXIT_REGISTRATION
+
+
+def test_load_for_planning_checks_sources(trained, monkeypatch):
+    """Codex WMS-b-r1 P1-2：训练时登记的源码 SHA 和当前不同就不加载（初始权重哈希管不到前向的改动）。"""
+    runs, _, _ = trained
+    d = tr.job_dir(runs, tr.Job("pointmaze", we.FAKE, "base", 2000, 1703, "jepa_wm"))
+    reg = json.loads((d/"registration.json").read_text())
+    _, ident = tr.load_for_planning("jepa_wm", d, "cpu")
+    assert len(ident["sources_sha256"]) == 64 and ident["calibration_sha256"] == reg["calibration_sha256"]
+    monkeypatch.setattr(bt, "source_hashes", lambda: {**reg["sources"], "src/po_jepa/wms/arms.py": "1"*64})
+    with pytest.raises(tr.RegistrationMismatch, match="arms.py"):
+        tr.load_for_planning("jepa_wm", d, "cpu")
+    with pytest.raises(tr.RegistrationMismatch):
+        tr.load_for_planning("jepa_wm", d.parent/"seed9999", "cpu")
+
+
 def test_cli_refuses_unknown_mechanism():
     with pytest.raises(SystemExit):
         tr.main(["train", "--env", "wall", "--out-root", "o", "--run-root", "r", "--encoder", "fake", "--scale", "base",
