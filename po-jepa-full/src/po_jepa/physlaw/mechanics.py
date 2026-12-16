@@ -32,6 +32,7 @@ class DiscSystem(LawModel):
     """Shared integrator for planar disc systems. Subclasses: accel(), geometry(), initial(), draw()."""
     RADIUS = 10.
     NMAX = 4
+    I1A_READOUT = "ctx32"       # M1, M2: coefficients are read from the registered 32-tick context (spec v1.2, 2026-12-16)
     COLLIDE = False             # elastic disc-disc impulses
     FRICTION = False            # Coulomb friction with stick / slip (stop events)
 
