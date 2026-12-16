@@ -220,6 +220,17 @@ def test_geometry_uses_no_coefficient_and_the_actions_only_to_go_back_from_the_c
         M.setup(0, shape="quad")
     with pytest.raises(ValueError):
         M.setup(0, params={"k": 1.})
+    # earliest usable prediction start (spec v1.2 §3.8): ceil of the last back-integrated contact, the same for every
+    # coefficient draw, carried in meta and truth, and never later than either registered start
+    for tid in range(40):
+        for shape in (None, "many_disc"):
+            g = M.geometry(tid, shape)
+            back = [a["t_c"] for a in g["aims"] if "t_c" in a]
+            assert g["earliest_usable_start"] == math.ceil(max(back)) and len(back) == (2 if shape else 1)
+            assert g["earliest_usable_start"] < min(reg(tid))
+            s0, s1 = M.setup(tid, shape=shape), M.setup(tid, "extrap", shape=shape, params={"loss": .7})
+            assert s0.meta["earliest_usable_start"] == s1.meta["earliest_usable_start"] == M.earliest_usable_start(tid, shape)
+    assert M.truth(M.setup(3), acts(3))["earliest_usable_start"] == M.earliest_usable_start(3)
     # geometry() is cached per (id, shape) and hands out copies
     g1 = M.geometry(7, None); g1["x0"][:] = 0.; g1["aims"].clear()
     g2 = M.geometry(7, None)
@@ -237,6 +248,7 @@ def test_geometry_uses_no_coefficient_and_the_actions_only_to_go_back_from_the_c
             g1 = M.geometry(t, None)
             assert g1["scene"] == g0["scene"] and np.array_equal(g1["radii"], g0["radii"])
             assert g1["aims"][0]["t_c"] == g0["aims"][0]["t_c"] and g1["aims"][0]["b_over_R"] == g0["aims"][0]["b_over_R"]
+            assert g1["earliest_usable_start"] == g0["earliest_usable_start"]          # stream 0 only, not the actions
             moved += not np.array_equal(g1["x0"], g0["x0"])
             if g1["attempts"] == g0["attempts"] == 1:
                 same_contact += 1

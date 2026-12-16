@@ -376,8 +376,11 @@ class UnequalCollisions(LawModel):
             raise RuntimeError(f"{self.name}: no admissible initial value for id {trajectory_id} ({rejected})")
         th = theta[:n].copy() if scene == "spin_friction" else np.zeros(n)
         om = spin[:n].copy() if scene == "spin_friction" else np.zeros(n)
+        # spec v1.2 §3.8: before the last back-integrated contact the state carries the actions that follow it, so no window
+        # may start its prediction earlier. Depends on stream 0 and the id only (t_c is drawn before the layout loop).
+        earliest = int(math.ceil(max(float(t_c[q]) for q in range(len(pairs)))))
         return {"scene": scene, "n": n, "radii": r.copy(), "x0": x, "v0": v, "theta0": th, "omega0": om, "aims": aims,
-                "attempts": attempt, "rejected": rejected, "aim_error": float(error)}
+                "attempts": attempt, "rejected": rejected, "aim_error": float(error), "earliest_usable_start": earliest}
 
     def _first_contact_error(self, trajectory_id, scene, r, x, v, u, pair, t_c):
         """Forward run of the production tick from t = -1 with unit masses and e = 1 (no coefficient acts before the first
@@ -484,9 +487,15 @@ class UnequalCollisions(LawModel):
                 raise ValueError(f"{self.name}: unknown coefficients {sorted(unknown)}")
             drawn = {**drawn, **params}
             meta = {**meta, "override": tuple(sorted(params))}
-        meta = {**meta, **self.scene_ids_of(geometry, drawn)}
+        meta = {**meta, **self.scene_ids_of(geometry, drawn), "earliest_usable_start": geometry["earliest_usable_start"]}
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      core.appearance(self.name, trajectory_id, geometry["n"], palette))
+
+    def earliest_usable_start(self, trajectory_id: int, shape: str | None = None) -> int:
+        """First prediction start t0 that windows of this id may use (spec v1.2 §3.8): ceil of the last aimed contact time
+        that was integrated back under the actions. Windows with t0 below it are used by no arm (training, validation, test).
+        Depends on stream 0 and the id only, never on a coefficient or an action."""
+        return self.geometry(trajectory_id, shape)["earliest_usable_start"]
 
     def _quantiles(self, q, zero):
         """Training-prior quantiles of the combo coordinates (log_r1 from the triangular law of a log-mass difference)."""
@@ -917,7 +926,8 @@ class UnequalCollisions(LawModel):
                 "energy": self.energy(states, setup), "work": states[:, 4*n], "dissipation": states[:, 4*n+1],
                 "momentum": self.momentum(states, setup), "angular_momentum": self.angular_momentum(states, setup),
                 "events": rec.get("events", []), "params": dict(setup.params), "meta": dict(setup.meta),
-                "E_scale": self.energy_scale(states[0], setup), **self.scene_ids(setup)}
+                "E_scale": self.energy_scale(states[0], setup), **self.scene_ids(setup),
+                "earliest_usable_start": setup.geometry["earliest_usable_start"]}
 
     def applicability(self, truth, t0, T) -> dict:
         """Per-law applicability of the window [t0, t0 + T] (spec §3.6 item 7). Walls break L4 / L10 / L11; L1, L4, L10 need
