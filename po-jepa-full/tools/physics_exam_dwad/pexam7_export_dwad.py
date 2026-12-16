@@ -73,10 +73,13 @@ def extras(d):
     if "win_params" in d.files:
         out["win_param_names"] = d["win_param_names"]; out["win_params"] = d["win_params"]
     # prereg §7 note seven item 30 (c): what the answers registered about the code that produced them goes through unchanged;
-    # tool_sha256 = this exporter's digest together with the producing tool's own
+    # tool_sha256 = the exporters' digests together with the producing tool's own
     if "evaluation_source_sha256" in d.files:
         out["evaluation_source_sha256"] = str(d["evaluation_source_sha256"])
-    tool = {"tools/physics_exam_dwad/pexam7_export_dwad.py": sha(__file__)}
+    # every scene-file exporter (this one and the classical scenes') registers the same object, so that scenes exported by
+    # different scripts of one code version carry one digest (the judgement requires it equal across the scenes of a table)
+    here = Path(__file__).resolve().parent
+    tool = {f"tools/physics_exam_dwad/{f.name}": sha(f) for f in sorted(here.glob("pexam7_export*.py"))}
     if "tool_sha256" in d.files:
         tool["answers"] = str(d["tool_sha256"])
     out["tool_sha256"] = json.dumps(tool, sort_keys=True)
