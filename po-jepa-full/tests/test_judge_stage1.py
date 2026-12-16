@@ -276,7 +276,12 @@ def test_a_run_with_missing_trajectories_is_left_out_not_intersected(out):
     data.identity[(PEND, "dg")] = make_job(1, 0, tids=range(N-1), identity=True)
     got = jd.judge(data)
     assert got["judged"] == out["judged"] and any(f"{PEND}/dg 根的 identity：测试轨迹不全" in p for p in got["problems"])
-    assert "identity 测试轨迹不全" in got["dg"]["delta16"]["reason"]
+    assert "identity 测试轨迹不全" in got["dg"]["delta16"]["reason"] and "meets" not in got["dg"]["delta16"]
+    assert "meets" in out["dg"]["delta16"]                                                  # 对照：identity 齐全时 dg 这一项是出的
+    data = make_data()                                                                      # 正式方法根的 identity 不全：这个场景的 A1–A4、A6 都不进表
+    data.identity[(PEND, "method")] = make_job(1, 0, tids=range(N-1), identity=True)
+    got = jd.judge(data)
+    assert got["judged"]["A1 − A3"]["direct"]["verdict"] == "不出" and "method 根的 identity 测试轨迹不全" in got["judged"]["A1 − A3"]["direct"]["reason"]
 
 
 def test_rollout_missing_only_drops_rollout():
