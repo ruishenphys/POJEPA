@@ -111,7 +111,8 @@ def analyse(A, sub=None, reps=None):
         mean_err = {k: float(m[ix[k]]) for k in ("floor", "static")}
         power = float((m[ix["static"]]-m[ix["floor"]])/m[ix["static"]])
         med = {}
-        for p in DOSES:
+        doses = [p for p in DOSES if A.dir_names(p)]            # V4 reduced answers: 15 % and 50 % only
+        for p in doses:
             di = [ix[n] for n in A.dir_names(p)]
             med[p] = (float(np.median(est[di])), np.median(B[:, di], 1))
         theta, th_b = med[THRESHOLD]
@@ -124,7 +125,7 @@ def analyse(A, sub=None, reps=None):
             cells[T] = c
             continue
         c["unscorable"] = False
-        res = next((p for p in DOSES if np.percentile(med[p][1], 2.5) > 0), None)
+        res = next((p for p in doses if np.percentile(med[p][1], 2.5) > 0), None)
         c["resolution_dose"] = res
         # spec §11.2: theta stays the 15 % median when its CI is above 0; otherwise the resolution dose's median; no dose resolved
         # -> theta undefined (the readout does not enter this cell)
@@ -135,10 +136,10 @@ def analyse(A, sub=None, reps=None):
         else:
             theta_used, th_used_b, c["theta_used_dose"] = None, th_b, None
         c["theta_used"] = None if theta_used is None else float(theta_used)
-        c["median_dir_estar"] = {f"{p:g}": med[p][0] for p in DOSES}
-        # V2: 16 direction curves e*(p), p = 0 (true law), 5, 15, 30, 50 %
+        c["median_dir_estar"] = {f"{p:g}": med[p][0] for p in doses}
+        # V2: 16 direction curves e*(p), p = 0 (true law), 5, 15, 30, 50 %; not tested without the full dose grid
         ok = 0; curves = []
-        for j in range(16):
+        for j in (range(16) if len(doses) == len(DOSES) else ()):
             seq = ["true"]+[next(n for n in A.dir_names(p) if A.dir[n] == j) for p in DOSES]
             good = True
             for a, b in zip(seq, seq[1:]):
@@ -146,9 +147,9 @@ def analyse(A, sub=None, reps=None):
                 if diff < -2*se:
                     good = False
             curves.append([float(est[ix[n]]) for n in seq]); ok += good
-        medc = [0.]+[med[p][0] for p in DOSES]
+        medc = [0.]+[med[p][0] for p in doses]
         c["V2_frac_monotone"] = ok/16; c["V2_median_curve"] = medc; c["V2_curves"] = curves
-        c["V2_pass"] = bool(ok/16 >= .8 and all(b > a for a, b in zip(medc, medc[1:])))
+        c["V2_pass"] = bool(ok/16 >= .8 and all(b > a for a, b in zip(medc, medc[1:]))) if len(doses) == len(DOSES) else None
         # V3: shortcuts must be clearly worse than theta (95 % lower bound of e* - theta > 0); qualitative errors reported
         v3 = {}
         for n in [k for k in SHORTCUTS if k in ix]+[k for k in QUAL if k in ix and k not in SHORTCUTS]:
@@ -159,7 +160,7 @@ def analyse(A, sub=None, reps=None):
         c["V3_shortcuts_fail"] = bool(all(v3[n]["fails_as_required"] for n in SHORTCUTS if n in v3))
         # descriptive: per-parameter +-p (spec §11.2), read-start oracle (spec §11.1)
         single = {}
-        for prm in sorted({A.param[n] for n in A.laws if A.param[n]}):
+        for prm in sorted({A.param[n] for n in A.laws if A.param[n]}) if len(doses) == len(DOSES) else ():
             for sign, sym in ((1, "+"), (-1, "-")):
                 nm = sorted(A.single_names(prm, sign), key=lambda n: abs(A.dose[n]))
                 lows = [float(np.percentile(B[:, ix[n]], 2.5)) for n in nm]

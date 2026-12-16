@@ -32,9 +32,13 @@ for name in ("fitlinear", "fitsecond"):
     p = sub.add_parser(name); p.add_argument("--grid", choices=("fine", "coarse"), default="fine")
     p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=0)
     p.add_argument("--apps", default=""); p.add_argument("--napp", type=int, default=50); p.add_argument("--chunk", type=int, default=8192)
+    p.add_argument("--wd", type=float, default=None, help="MLP: run the 5-fold CV of one weight decay only (parallel jobs)")
+    p.add_argument("--final", action="store_true", help="MLP: pick the weight decay from the saved CV results and fit on the library")
 p = sub.add_parser("floors"); p.add_argument("--probes", required=True); p.add_argument("--ntest", type=int, default=60)
-p = sub.add_parser("answers"); p.add_argument("--app", default="base"); p.add_argument("--ntest", type=int, default=60)
-p.add_argument("--reduced", action="store_true"); p.add_argument("--tag", default="300app")
+for name in ("answers", "readsecond"):
+    p = sub.add_parser(name); p.add_argument("--app", default="base"); p.add_argument("--ntest", type=int, default=60)
+    p.add_argument("--reduced", action="store_true"); p.add_argument("--tag", default="300app")
+    p.add_argument("--nlib", type=int, default=200); p.add_argument("--extra", type=int, default=100)
 args = ap.parse_args()
 
 SCENE = {"dw": ("double_well~gain=4:2000", "double_well", "gain=4"), "ad": ("advection_diffusion:2000", "advection_diffusion", ""),
@@ -251,19 +255,26 @@ def cmd_fitsecond():
         name = probe_name("knn", g, args.nlib, args.extra, args.apps)
         np.savez(ROOT / "probes" / f"{name}.npz", x=x.numpy(), y=y, k=best)
     else:                    # MLP, weight decay by the same 5-fold
-        for wd in MLP_WD:
+        name = probe_name("mlp", g, args.nlib, args.extra, args.apps)
+        cvf = lambda wd: ROOT / "probes" / f"{name}.cv_{wd:g}.json"
+        for wd in (MLP_WD if args.wd is None else (args.wd,)):
+            if args.final and cvf(wd).exists():
+                continue
             sse = 0.
             for f in range(5):
                 te = np.flatnonzero(fold == f); tr = np.flatnonzero(fold != f)
                 m = train_mlp(x[tr], y[tr], wd)
                 with torch.no_grad():
                     sse += float(((m(x[te]).numpy()-y[te])**2).sum())
-            cv[wd] = 1-sse/sst
-            print("mlp cv", g, wd, cv[wd], f"{time.time()-t0:.0f}s", flush=True)
+            cvf(wd).write_text(json.dumps(dict(wd=wd, cv_r2=1-sse/sst)))
+            print("mlp cv", g, wd, 1-sse/sst, f"{time.time()-t0:.0f}s", flush=True)
+        if args.wd is not None and not args.final:
+            return
+        for wd in MLP_WD:
+            cv[wd] = json.loads(cvf(wd).read_text())["cv_r2"]
             if best is None or cv[wd] > cv[best]:
                 best = wd
         m = train_mlp(x, y, best)
-        name = probe_name("mlp", g, args.nlib, args.extra, args.apps)
         torch.save(dict(state=m.state_dict(), d=x.shape[1], out=y.shape[1], wd=best), ROOT / "probes" / f"{name}.pt")
     if g == "fine":          # spec §3.5 nearest-neighbour distance library: the fine pool4 features of the default-look library
         base = [i for i, (sp, a, t) in enumerate(ids) if a == "base"]
@@ -288,9 +299,12 @@ class KNN:
         d = np.load(path); self.x = torch.from_numpy(d["x"]); self.y = d["y"]; self.k = int(d["k"]); self.grid = grid
 
     def __call__(self, z):
+        return self.pooled(torch.cat([feats_pool4(z[i:i+256], self.grid) for i in range(0, len(z), 256)]))
+
+    def pooled(self, q):
         out = []
-        for i in range(0, len(z), 256):
-            idx = torch.cdist(feats_pool4(z[i:i+256], self.grid), self.x).topk(self.k, largest=False).indices.numpy()
+        for i in range(0, len(q), 256):
+            idx = torch.cdist(torch.as_tensor(q[i:i+256]).float(), self.x).topk(self.k, largest=False).indices.numpy()
             out.append(self.y[idx].mean(1))
         return np.concatenate(out)
 
@@ -300,20 +314,25 @@ class MLPReader:
         d = torch.load(path, weights_only=True); self.m = MLP(d["d"], d["out"]); self.m.load_state_dict(d["state"]); self.m.eval()
         self.grid = grid
 
-    @torch.no_grad()
     def __call__(self, z):
-        return np.concatenate([self.m(feats_pool4(z[i:i+256], self.grid)).double().numpy() for i in range(0, len(z), 256)])
+        return self.pooled(torch.cat([feats_pool4(z[i:i+256], self.grid) for i in range(0, len(z), 256)]))
+
+    @torch.no_grad()
+    def pooled(self, q):
+        return np.concatenate([self.m(torch.as_tensor(q[i:i+4096]).float()).double().numpy() for i in range(0, len(q), 4096)])
+
+
+SECOND = "mlp" if FIELD else "knn"
 
 
 def readers(tag):
-    """the four readers of an answer (spec §11.7, §11.8): fine linear (main), fine second, coarse linear, coarse second."""
-    sec = "mlp" if FIELD else "knn"
-    out = {}
-    for g in ("fine", "coarse"):
-        out[f"linear_{g}"] = Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g)
-        out[f"{sec}_{g}"] = (MLPReader(ROOT / "probes" / f"mlp_{g}_{tag}.pt", g) if FIELD
-                             else KNN(ROOT / "probes" / f"knn_{g}_{tag}.npz", g))
-    return out
+    """the linear readers of the answers pass (spec §3.1, §11.8): fine and coarse. The second readers (k-NN / MLP, spec §3.4,
+    §11.7) read the saved 4x4-pooled features afterwards (cmd readsecond), so the answers do not wait for the MLP fits."""
+    return {f"linear_{g}": Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g) for g in ("fine", "coarse")}
+
+
+def second_reader(tag, g):
+    return MLPReader(ROOT / "probes" / f"mlp_{g}_{tag}.pt", g) if FIELD else KNN(ROOT / "probes" / f"knn_{g}_{tag}.npz", g)
 
 
 def cmd_floors():
@@ -382,11 +401,15 @@ def cmd_answers():
     rd = readers(tag)
     wins = windows(args.ntest)
     laws = law_list(args.reduced); L = len(laws); NT = len(TIMES); W = len(wins)
-    lib = torch.from_numpy(np.load(ROOT / "probes" / f"lib_pool4_{300 if tag.startswith('300') else 200}.npy"))
+    lf = ROOT / "probes" / "lib_pool4_nn.npy"          # spec §3.5: nearest-neighbour library = fine pool4 of the default-look library
+    if not lf.exists():
+        ids = library(args.nlib, args.extra, "", 0)
+        np.save(lf, torch.cat([feats_pool4(np.load(feat_dir(sp, a) / f"{t:04d}.npy"), "fine") for sp, a, t in ids]).numpy())
+    lib = torch.from_numpy(np.load(lf))
     mz = ROOT / "probes" / "lib_mean_z.npy"
     if not mz.exists():
         acc = None; n = 0
-        for t in LIB_IDS[:200]:
+        for t in LIB_IDS[:args.nlib]:          # spec §5.6 mean-feature shortcut: mean of the validation library's real frames
             z = np.load(feat_dir("lib", "base") / f"{t:04d}.npy").astype(np.float64); acc = z.sum(0) if acc is None else acc+z.sum(0); n += len(z)
         np.save(mz, (acc/n).astype(np.float32))
     zmean = np.load(mz)[None]
@@ -396,6 +419,9 @@ def cmd_answers():
 
     def read_all(z):
         return {k: r(z) for k, r in rd.items()}
+
+    def pooled(z):
+        return {g: feats_pool4(z, g).numpy().astype(np.float16) for g in ("fine", "coarse")}
     ydim = targets(np.load(feat_dir("test", "base") / f"{wins[0][0]:04d}.states.npy")[:1]).shape[1]
     R = list(rd)
     # law answers: [reader][W, action(0=u,1=u'), L, NT, ydim]; shortcut answers: [reader][W, kind, NT, ydim]
@@ -406,8 +432,12 @@ def cmd_answers():
     sc_nn = np.zeros((W, len(SC), NT), np.float32)
     orc_read = {k: np.zeros((W, 2, NT, ydim), np.float32) for k in R}; orc_nn = np.zeros((W, 2, NT), np.float32)
     truth = np.zeros((W, 2, NT, ydim))                # simulator truth under u and u'
+    PD = feats_pool4(np.load(feat_dir("lib", "base") / f"{LIB_IDS[0]:04d}.npy")[:1], "fine").shape[1]
+    law_q = {g: np.zeros((W, 2, L, NT, PD), np.float16) for g in ("fine", "coarse")}
+    sc_q = {g: np.zeros((W, len(SC), NT, PD), np.float16) for g in ("fine", "coarse")}
+    orc_q = {g: np.zeros((W, 2, NT, PD), np.float16) for g in ("fine", "coarse")}
     clipped = 0; t0 = time.time()
-    r_mean = read_all(zmean); d_mean = nn_dist(zmean)[0]
+    r_mean = read_all(zmean); d_mean = nn_dist(zmean)[0]; q_mean = pooled(zmean)
     cache = {}
     for w, (tid, s) in enumerate(wins):
         if tid not in cache:
@@ -424,6 +454,8 @@ def cmd_answers():
         for i, zz in enumerate(sc_z):
             for k, r in rd.items():
                 sc_read[k][w, i] = r_mean[k][0] if i == 1 else r(zz)
+            for g, q in (q_mean if i == 1 else pooled(zz)).items():
+                sc_q[g][w, i] = q[0] if i == 1 else q
             sc_nn[w, i] = d_mean if i == 1 else nn_dist(zz)
         # laws from the TRUE start (spec §11.1), under u and u' (spec §11.4)
         for a, u in enumerate(us):
@@ -439,6 +471,8 @@ def cmd_answers():
             zz = encode(frames)
             for k, r in rd.items():
                 law_read[k][w, a] = r(zz).reshape(L, NT, ydim)
+            for g, q in pooled(zz).items():
+                law_q[g][w, a] = q.reshape(L, NT, -1)
             law_nn[w, a] = nn_dist(zz).reshape(L, NT)
             # descriptive read-start oracle (fine linear reading of the real start frame)
             q0, bad = read_start(rd["linear_fine"](z[s:s+1])[0])
@@ -448,6 +482,8 @@ def cmd_answers():
                 zo = encode(pe.render(S, v_app, tid, so, ticks))
                 for k, r in rd.items():
                     orc_read[k][w, a] = r(zo)
+                for g, q in pooled(zo).items():
+                    orc_q[g][w, a] = q
                 orc_nn[w, a] = nn_dist(zo)
         if w % 10 == 0:
             print(f"{args.scene} answers {app} window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
@@ -460,9 +496,29 @@ def cmd_answers():
              directions=pe.random_directions(NAME), law_params=np.array(pe.LAW_PARAMS[NAME]),
              **{f"law_{k}": x for k, x in law_read.items()}, **{f"sc_{k}": x for k, x in sc_read.items()},
              **{f"orc_{k}": x for k, x in orc_read.items()})
+    np.savez(out / f"{name}.pool4.npz", **{f"law_{g}": x for g, x in law_q.items()}, **{f"sc_{g}": x for g, x in sc_q.items()},
+             **{f"orc_{g}": x for g, x in orc_q.items()}, mean_fine=q_mean["fine"], mean_coarse=q_mean["coarse"])
     print("saved", name, "clipped", clipped, f"{time.time()-t0:.0f}s", flush=True)
+
+
+def cmd_readsecond():
+    """apply the second readers (k-NN for double well, MLP for the field scenes) to the saved pooled answer features and add
+    law_/sc_/orc_<second>_<grid> to the answers file (spec §3.4, §11.7, §11.8)."""
+    name = f"{args.tag}_{args.app}{'_reduced' if args.reduced else ''}_n{args.ntest}"
+    f = ROOT / "answers" / f"{name}.npz"
+    d = dict(np.load(f)); q = np.load(ROOT / "answers" / f"{name}.pool4.npz")
+    ydim = d["truth"].shape[-1]
+    for g in ("fine", "coarse"):
+        r = second_reader(args.tag, g)
+        for part in ("law", "sc", "orc"):
+            x = q[f"{part}_{g}"]
+            d[f"{part}_{SECOND}_{g}"] = r.pooled(x.reshape(-1, x.shape[-1])).reshape(x.shape[:-1]+(ydim,)).astype(np.float32)
+        # the mean-feature shortcut is pooled from the raw mean tokens (same as its linear reading)
+        d[f"sc_{SECOND}_{g}"][:, 1] = r.pooled(q[f"mean_{g}"])[0]
+        print("readsecond", name, g, flush=True)
+    np.savez(f.with_suffix(".tmp.npz"), **d); os.replace(f.with_suffix(".tmp.npz"), f)
 
 
 if __name__ == "__main__":
     {"encode": cmd_encode, "fitlinear": cmd_fitlinear, "fitsecond": cmd_fitsecond, "floors": cmd_floors,
-     "answers": cmd_answers}[args.cmd]()
+     "answers": cmd_answers, "readsecond": cmd_readsecond}[args.cmd]()

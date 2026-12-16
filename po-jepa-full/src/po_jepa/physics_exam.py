@@ -238,39 +238,49 @@ def simulate_advection_diffusion(v, c0, u, laws, times):
 
 # —— 波动（PEXAM3，排查报告 E8：用 AD 同一套场读卷器补的考卷）——
 
-def _wave_impl(law):
-    """second_order.Wave 的实例，源速度 SPEED 乘 law 的 G（action_blind 时为 0）。乘子 1.0 时与仓库实例逐位相同。"""
+def wave_values(params, law):
+    """数据集的物理参数 → 定律的 (c, γ, load, 源速度 SPEED)。乘子 1.0 时与仓库的值逐位相同；no_damping 时 γ = 0，
+    action_blind 时源不动。和 PEXAM2 一样绕开 second_order.param 的范围检查（例如 c = 0.15 × 0.5 低于数据集下限 0.08 也照推）。"""
     from . import second_order
-    base = second_order.SYSTEMS["wave"]
-    imp = copy.copy(base)
-    imp.SPEED = 0. if law.kind == "action_blind" else base.SPEED*law.m("G")
-    return imp
-
-
-def wave_params(params, law):
-    """数据集的物理参数 dict → 定律的参数 dict（speed、damping、load 乘子；no_damping 时 γ = 0）。"""
-    from . import second_order
-    out = dict(params)
-    for name in ("speed", "damping", "load"):
-        out[name] = second_order.param("wave", params, name)*law.m(name)
+    c, gamma, load = (second_order.param("wave", params, x)*law.m(x) for x in ("speed", "damping", "load"))
     if law.kind == "no_damping":
-        out["damping"] = 0.
-    return out
+        gamma = 0.
+    speed = 0. if law.kind == "action_blind" else second_order.Wave.SPEED*law.m("G")
+    return c, gamma, load, speed
+
+
+def wave_tick(q, u_act, c, gamma, load, speed):
+    """second_order.Wave.tick 的逐式副本，常数由参数给出（不经范围检查）。名义值时与原式逐位相同（测试核）。"""
+    from . import second_order
+    imp = second_order.SYSTEMS["wave"]
+    if gamma/2 >= c*2*np.pi:
+        raise ValueError("wave 的最低非零模必须欠阻尼（γ/2 < 2πc）")
+    u, w, p = imp.unpack(q)
+    m = imp.SUBSTEPS
+    dt = PERIOD/m; vel = speed*np.asarray(u_act, dtype=np.float64)
+    xh, vh = np.fft.rfft2(u), np.fft.rfft2(w)
+    for k in range(m):
+        mid = p+vel*(k+.5)*dt
+        fh = -load*c*c*imp.k2*imp.source_hat(mid)
+        xh, vh = imp.propagate(xh, vh, fh, dt, c, gamma)
+    p = (p+vel*PERIOD) % 1.
+    shape = (imp.N, imp.N)
+    return imp.pack(np.fft.irfft2(xh, s=shape), np.fft.irfft2(vh, s=shape), p)
 
 
 def simulate_wave(v, q0, u, laws, times):
     """从完整状态 q0 [N, 2·128²+2]（u、u_t、源位置）按执行动作 u [N,ticks,2]、各自的定律推进，返回 times 各 tick 的完整状态
-    [N,len(times),D]。逐 tick 调 second_order.Wave.tick（和 frames() 的仿真同一个函数，名义参数时逐位相同）。"""
+    [N,len(times),D]。逐 tick 用 wave_tick（second_order.Wave.tick 的逐式副本，名义参数时逐位相同）。"""
     if v.process_noise:
         raise ValueError("physics exam: process noise is not supported")
     q0 = np.asarray(q0, dtype=np.float64); u = np.asarray(u, dtype=np.float64)
     params = dict(v.params)
     out = np.zeros((len(laws), len(times), q0.shape[1]))
     for n, law in enumerate(laws):
-        imp = _wave_impl(law); pr = wave_params(params, law)
+        vals = wave_values(params, law)
         q = q0[n].copy()
         for t in range(max(times)):
-            q = imp.tick(q, u[n, t], pr)
+            q = wave_tick(q, u[n, t], *vals)
             if t+1 in times:
                 out[n, times.index(t+1)] = q
     if not np.isfinite(out).all():

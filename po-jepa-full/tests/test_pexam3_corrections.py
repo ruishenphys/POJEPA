@@ -71,10 +71,12 @@ def test_wave_laws(scene):
     assert np.allclose((out[3][:, 2*n:]-p0+.5) % 1-.5, 1.5*((out[0][:, 2*n:]-p0+.5) % 1-.5))   # G +50 %: source moves 1.5x
     for i in (2, 4, 5):
         assert np.abs(out[i][:, :n]-out[0][:, :n]).max() > 1e-4                   # other laws change the field
-    # helpers do not mutate the shared simulator
-    assert second_order.SYSTEMS["wave"].SPEED == second_order.Wave.SPEED
-    assert pe.wave_params(dict(v.params), pe.Law("no_damping", (), "no_damping"))["damping"] == 0.
-    assert pe.wave_params(dict(v.params), pe.param_law("damping", .3))["damping"] == pytest.approx(1.3*second_order.param("wave", {}, "damping"))
+    assert pe.wave_values(dict(v.params), pe.Law("no_damping", (), "no_damping"))[1] == 0.
+    assert pe.wave_values(dict(v.params), pe.param_law("damping", .3))[1] == pytest.approx(1.3*second_order.param("wave", {}, "damping"))
+    assert pe.wave_values(dict(v.params), pe.Law("action_blind", (), "action_blind"))[3] == 0.
+    # out of the dataset's range (c = 0.075 < 0.08) still simulates (range checks are bypassed, as PEXAM2)
+    low = pe.simulate_wave(v, full[s][None], u[None], [pe.param_law("speed", -.5)], pe.TIMES)
+    assert np.isfinite(low).all()
 
 
 @pytest.mark.parametrize("scene", ["advection_diffusion:2000"], indirect=True)
