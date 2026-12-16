@@ -1,4 +1,4 @@
-# WMS-a：jepa-wms 三个环境的数据接入和编码入口
+# WMS：jepa-wms 三个环境（WMS-a 数据接入和编码入口；WMS-b 训练接入，§8）
 
 2026-12-16。分支是 `seg/WMS-a-data-encode`，开在 `full-model` 头 `4686718` 上。这一段只新增文件：`src/po_jepa/wms/{__init__,envs,data,encode}.py` 和 `tests/test_wms_data.py`。它不改模型、训练、主评测，`runtime/data.py::consumer_sources()` 里列的文件一个没动。P9 的总方案在项目文件 `unified-plan/stage2-planning/2026-12-16_p9-jepa-wms-plan.md`，一共四段：WMS-a 是这一段；WMS-b 做训练接入，包括窗口、批次、三个对比方法、校准和任务表；WMS-c 做 CEM 规划，接到我们的预测器上；WMS-d 是 Codex 审核和 GPU 清单。
 
@@ -67,3 +67,80 @@ encode 支持断点续跑：已经写完并且校验通过的行会跳过。每�
 3. Push-T 的 `rel_actions/100` 再做归一化，和上游 `DATA_STATS` 的口径是否一致。
 4. Wall 的 obses 有 51 帧，只用前 50 帧，是否会错开一位。
 5. 选择集从上游 train 里拿出来以后，训练集变成 95%，这和上游 baseline 是否还能比。WMS-b 的报告里要写清楚。
+
+## 8. WMS-b：训练接入（2026-12-16）
+
+在 WMS-a 分支上接着做，只新增文件：`src/po_jepa/wms/{arms,windows,batches,training}.py`、`tools/make_wms_jobs.py`、`tests/test_wms_{train,jobs}.py`。共享文件（模型、runtime、ac_baseline、consumer_sources 列的文件）一个没改。
+
+### 8.1 入口
+
+```
+python -m po_jepa.wms.training calibrate --env wall --out-root D:/wms/out --run-root D:/wms/runs --encoder vjepa21 --scale 3m --updates 10000
+python -m po_jepa.wms.training train     --env wall --out-root D:/wms/out --run-root D:/wms/runs --encoder vjepa21 --scale 3m --updates 10000 --arm lf --seed 1703
+```
+
+目录 `<run-root>/<env>/<编码器>/u<步数>-s<档位>-lf-sinvnyq/{calibration, train/<臂>/seed<种子>}`。退出码 0 完成、2 登记对不上、75 已存续跑点（原样重排）。`train` 第一次运行写 `registration.json`（作业、开关环境、协议 SHA、标定 SHA、特征清单 SHA、选择集窗口 SHA、来源文件 SHA、初始权重哈希），之后每次运行按当前代码和数据重算，不同就拒绝续跑。
+
+### 8.2 窗口
+
+- 一个项是一份特征文件（轨迹 × 相位），K 行，第 k 行是环境第 p + 5k 帧。窗口 (项, s, d)：起点第 s 行，目标第 s + d 行，中间 5d 个环境步，控制是这 5d 步的文件动作 /action_scale，第 i 段覆盖 [i/5, (i+1)/5) 个周期，用上游均值方差（ControlSpec）归一化。
+- 训练窗口：每行先在协议的时长 {1, 2, 4, 8} 里均匀抽 d，再在全部合法 (项, s) 里均匀抽，等于上游“在全部合法切片里均匀抽”（长轨迹按长度加权）。仿真是先抽轨迹再抽起点；这里轨迹长度不一（Push-T 49–246 步），所以照上游。
+- 随机数只由（种子、步号、流）决定，续跑和不中断逐位相同。
+- 选择集窗口（选检查点）：只从 WMS-a 的 5% 选择集划分取，每个时长按 sha256 排序取前 100 个，共 400 个，和仿真验证集同数。规划划分（上游 val）训练和选点都不碰，`FeatureStore` 会拒绝打开。
+
+### 8.3 三条臂和数据相关的三个数
+
+| 臂 | 条件 | 构造 |
+|---|---|---|
+| lf（A1） | po_jepa_full | 开关和 Stage 1 正式方法的根逐字相同（MAIN_STRUCTURE_FLAGS + --scale + --structure lf --space-structure inv-nyq），照 checks.build_full_model 的顺序建（测试核对权重哈希相同） |
+| tf（A3） | matched_transformer | comparison.choose_architecture 按同档 PO 参数数选，1% 以内 |
+| jepa_wm（A6） | jepa_wm_small | AdaLN 核，动作按上游 "t (f d)" 拼成 10 维（`WMSACSpec`），4 行片段（3 帧上下文 + 1 帧，和仿真 AC 配方相同）、滚动 2 步，参数和同档 PO 差 1% 以内才放行 |
+
+协议里只换三个数，其余键和仿真同档 A1 逐键相同（测试核对）：
+
+1. σ_z：训练集按顺序等距 8 条、相位 0 的第 0、⌊K/3⌋、⌊2K/3⌋ 行（仿真是 33 帧的 0、10、20），Q·Z 的 token 两两平方距离中位数开根。
+2. λ_s：po_jepa_no_consistency 在本环境训练批上只用 JEPA 训 300 步，再量 32 批，ρ·median|∇JEPA|/median|∇space|。整体流结构 λ_t = 0。种子 1703，三臂共用一份。
+3. 限放大结构的 |a|_max：`model_action_norm_bound(envs.control_spec(env))`，即 ±12σ 的 2 维模长 12√2 ≈ 16.97（仿真是 √0.5）。
+
+A3、A6 的一致性权重都为 0（和 comparison.build_condition 同一规则）。三臂不走 comparison.build_condition：它的 require_variant_allowed 在 LF、BE 根下拦 matched_transformer、jepa_wm_small，这里按上表直接构造。
+
+### 8.4 训练、验证、选点
+
+日程从协议读（10000 步：微批 4、每 500 步验证、早停最少 5000 步、耐心 4；20000 步：微批 32、每 1000 步、最少 10000 步）。第 0 步也验证。指标是选择集窗口上的 future_jepa_distance（双侧 LN 的 MAE）均值，三臂同一指标、同一窗口；选点和早停用 comparison.best_validation / early_stop_decision，和仿真同一规则（最小值，并列取早的步）。每个验证点存一份检查点，`selection.json` 记选中的步和 SHA。
+
+### 8.5 给 WMS-c 的接口
+
+`po_jepa.wms.training.load_for_planning(arm, run_dir, device)` → (eval 模型、身份字典)。三臂前向统一是 `model(raw [B,256,1408], controls, duration [B], grid) → [B,256,1408]`，controls 是 5 段/步的 ActionSegments（模型单位），JEPA-WM 臂在内部按 frameskip 拼成 10 维再滚动。加载时核对 COMPLETE、registration、selection 的 SHA，按当前代码重算协议 SHA 和初始权重哈希，对不上就拒绝。
+
+### 8.6 动作机制开关（M1 留位）
+
+`arms.ACTION_MECHANISMS` 现在只有 "off"。作业、登记、检查点、规划加载、任务表都已经带着这个键；动作验证线程有结论后在这里加选项，训练步在 `training._step` 里分支。
+
+### 8.7 任务表
+
+`tools/make_wms_jobs.py --stage encode|train`（用法见文件头）。train 段：每个环境标定一次，然后环境 × 三臂 × 三种子（1703–1705）。档位和步数必填，不设默认，等规模阶梯定档。
+
+### 8.8 和上游、和仿真不同的地方，以及没解决的问题
+
+1. 训练少 5%（选择集从上游 train 里拿出），Push-T 只用相位 0（WMS-a）。报告里写明。
+2. 窗口按长度加权抽（照上游），和仿真的先抽轨迹不同。
+3. **限放大结构的动作界偏宽**：BE 里 c_B = 预算/|a|_max。|a|_max 取 ±12σ 是为了让 CEM 的样本不越界，但真数据的 |u| 典型值约 1.4，比值约 0.08，仿真里约 0.5，所以状态相关的动作通道相对更弱。没有改，因为改界会改 BE 的口径；CEM 样本超出 ±12σ 时 from_physical_segments 会直接报错。WMS-c 要知道这一点；要不要收紧到真数据的分位数，留给 Codex 和 Jerry。
+4. A6 的档位：TIERB 合入前只有 base 档能建（ac_baseline.spec_for），1m 以上会报错并提示等 TIERB。`arms.jepa_wm_spec` 已经先找 `comparison.ac_spec`，TIERB 合入后自动用分档配法；10 维动作会改变参数数，仍要 1% 以内。
+5. 数据加载是单进程 mmap（最多同时开 256 个文件），GPU 上可能是瓶颈，到 WMS-d 实测再说。
+6. CPU 多线程下结果不逐位确定（差约 1e-10）；单线程逐位确定，续跑测试用单线程。
+7. 没有做“训练前期一致性太弱”的早期检查。
+
+### 8.9 验证（只在 CPU 上做）
+
+- `pytest tests/test_wms_train.py tests/test_wms_jobs.py tests/test_wms_data.py`：22 + 3 + 15 项全过（共 40 项，约 65 秒）。合成 PointMaze + 会随 token 变化的假编码器，覆盖开关和 Stage 1 逐字相同、协议只换三个数、PO 权重哈希和 build_full_model 相同、10 维拼接顺序、窗口和片段的动作下标、精确段边界、选择集和规划划分隔离、标定公式、三臂训练加选点加规划加载、单线程续跑逐位相同、登记对不上时拒绝、任务表每条命令都能被入口原样解析。
+- 故意改坏 14 处，只跑 `tests/test_wms_train.py`：第一轮抓到 9 处（动作下标、目标行、τ、片段和规划两处 10 维拼接顺序、合法窗口计数、λ_s 公式、BE 界、对照臂的 λ_s）。漏掉 5 处：文件动作不除 action_scale（合成 PointMaze 的 action_scale 是 1）、训练窗口不随步号变、选择集少最后一个起点、σ_z 少一行、选点指标换成最大值。各补了一项测试（`test_action_scale_divides_file_actions`、`test_sigma_z_rows_and_value` 和三处断言）以后，这 5 处也都抓到，14 处全抓到。
+- 没做的：真特征、GPU、正式步数的试跑。
+
+### 8.10 审核要点（给 Codex）
+
+1. `batches.window_controls`：段边界直接写 i/5、(i+1)/5，动作值仍走 from_physical_segments 换算；终点秒 = 起点秒 + d·周期。
+2. `PreparedActions.env_steps`：第 s 行起的动作是环境第 p + 5s 步起的 5d 个，和 WMS-a 的 interval_actions 一致吗。
+3. `arms.frameskip_actions` 和 `batches.load_clips`：10 维拼接是 [a0x, a0y, …, a4x, a4y]，和上游 "t (f d)" 一致吗。
+4. 标定 σ_z 选行、λ_s 的批和种子，和仿真 workflow.calibrate_weights 是否同一口径。
+5. §8.8 第 3 条的 BE 动作界。
+6. 三臂绕开 build_condition 是否漏掉了它做的别的检查。
