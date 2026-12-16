@@ -559,3 +559,99 @@ def test_friction_stop_only_when_friction_wins_unit():
     for a, want in ((.2, True), (.4, False)):
         risky, can = m._friction_risk(y, 1/64, 1, s, np.array([0., a/m.G0]), False)
         assert risky == [0] and bool(can[0]) is want
+
+
+# ———————————————————— continuous event detection (Codex DSET1 review, P1) ————————————————————
+
+def _m2_setup(n, x0, v0):
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == n)
+    p = {**s.params, "gamma": 0., "mu": 0.}
+    geo = {**s.geometry, "x0": np.array(x0, dtype=float), "v0": np.array(v0, dtype=float)}
+    return m, core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
+
+
+def test_grazing_collision_inside_one_substep_is_detected():
+    """Both substep endpoints are outside contact but the discs overlap by 2.5e-4 px mid-step (Codex repro)."""
+    m, s = _m2_setup(2, [[100., 100.], [100.125, 100.+math.sqrt(399.99)]], [[8., 0.], [-8., 0.]])
+    rec = {}
+    st = m.trajectory(s, np.zeros((32, 2)), record=rec)
+    hits = [e for e in rec["events"] if e[1] == "collision"]
+    assert hits and abs(hits[0][0]-(-1.+.025/16)) < 1e-9     # contact at dx = 0.1 (dy² = 399.99): 0.025 px at 16 px/tick
+    wall = next(e[0] for e in rec["events"] if e[1] == "wall")
+    P = m.momentum(st, s)[:int(math.floor(wall))+1]           # frames before the first wall contact
+    assert np.abs(P-P[0]).max() < 1e-9
+    x = m.readout_target(st, s)
+    d = np.hypot(*(x[:, 1]-x[:, 0]).T)
+    assert d.min() >= 2*m.RADIUS-1e-6
+
+
+def test_contact_at_step_start_reflects_instead_of_passing_through():
+    m, s = _m2_setup(1, [[10., 128.]], [[-1., 0.]])
+    rec = {}
+    st = m.trajectory(s, np.zeros((32, 2)), record=rec)
+    assert rec["events"][0][1] == "wall" and rec["events"][0][0] == -1.
+    x = m.readout_target(st, s)[:, 0, 0]
+    assert x.min() >= m.RADIUS and np.allclose(np.diff(x), 1.)
+
+
+def test_collision_detection_is_stable_under_substep_halving():
+    """First collision times agree between 64 and 128 substeps for near-grazing pairs (no endpoint-only misses)."""
+    rng = np.random.default_rng(3)
+    for _ in range(12):
+        dy = rng.uniform(19.995, 19.99999)
+        m, s = _m2_setup(2, [[100., 100.], [100.+rng.uniform(0., .25), 100.+dy]], [[8., 0.], [-8., 0.]])
+        first = []
+        for sub in (64, 128):
+            rec = {}
+            m.trajectory(s, np.zeros((32, 2)), substeps=sub, record=rec)
+            first.append(next((e[0] for e in rec["events"] if e[1] == "collision"), None))
+        assert first[0] is not None and first[1] is not None and abs(first[0]-first[1]) < 1e-6
+
+
+def test_i6_status_needs_evidence():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("physlaw_scan", ROOT/"tools"/"physlaw_scan.py")
+    scan = importlib.util.module_from_spec(spec); spec.loader.exec_module(scan)
+    ok = {"r2": -.01, "upper": .02}
+    I = lambda a, g, c, d: {"I6a": {"results": {"x": a}}, "I6b": {"gbt": {"x": g}, "cnn": {"x": c}}, "I6d": {"results": {"x": d}}}
+    assert scan.i6_status(I(ok, ok, ok, {"r2": 0.}), "x", 400) == "pass"
+    nan = {"r2": float("nan"), "upper": float("nan")}
+    assert scan.i6_status(I(nan, nan, nan, nan), "x", 400) == "pending"
+    assert scan.i6_status(I(ok, ok, ok, {"r2": 0.}), "x", 100) == "pending"
+    assert scan.i6_status(I(ok, ok, {"r2": -.01, "upper": .1}, {"r2": 0.}), "x", 400) == "boundary"
+    assert scan.i6_status(I(ok, ok, {"r2": .03, "upper": .1}, {"r2": 0.}), "x", 400) == "fail"
+    assert scan.i6_status(I(ok, ok, ok, {"r2": .02}), "x", 400) == "fail"
+
+
+def test_shallow_graze_off_centre_in_a_substep():
+    """Closest approach at 1/16 of the substep, depth 2e-6 px: the interior Hermite samples see no overlap; the pair's
+    closest-approach time must catch it and the event time must be the entry inside [0, s h], not near the step end."""
+    m, s = _m2_setup(2, [[100., 100.], [101., 120.]], [[0., 0.], [0., 0.]])
+    h = 1/64
+    dy = 20.-2e-6
+    y = m.pack(np.array([[100., 100.], [100.+.015625, 100.+dy]]), np.array([[8., 0.], [-8., 0.]]), 0., 0.)
+    events = []
+    m.substep(y, np.zeros(2), h, s, False, 0., events)
+    hits = [e for e in events if e[1] == "collision"]
+    tau = (.015625-math.sqrt(400.-dy**2))/16.
+    assert hits and abs(hits[0][0]-tau) < 1e-12
+
+
+def test_wall_enter_and_leave_inside_a_substep():
+    """Moving slowly into the wall while pushed away: the disc dips below contact and returns within one substep (endpoints
+    both outside); the cubic Hermite interpolant through (x, v) must see the dip and the event lands at the entry time."""
+    m, s = _m2_setup(1, [[100., 128.]], [[0., 0.]])
+    h = 1/64
+    u = np.array([.5, 0.])
+    a = m.accel(np.array([[50., 128.]]), np.array([[1e-3, 0.]]), u, s)[0][0, 0]
+    assert a > 0.
+    vx = .3*h*a
+    eps = .5*vx**2/(2*a)
+    y = m.pack(np.array([[m.RADIUS+eps, 128.]]), np.array([[-vx, 0.]]), 0., 0.)
+    events = []
+    out = m.substep(y, u, h, s, False, 0., events)
+    walls = [e for e in events if e[1] == "wall"]
+    tau = (vx-math.sqrt(vx**2-2*a*eps))/a
+    assert walls and abs(walls[0][0]-tau) < 1e-9
+    assert m.unpack(out, 1)[0][0, 0] >= m.RADIUS

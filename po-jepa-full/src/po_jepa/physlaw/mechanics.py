@@ -21,6 +21,7 @@ BISECTION = 60              # event-time bisection iterations (substep / 2^60)
 MAX_EVENTS_PER_SUBSTEP = 32
 SAFETY = 2.                    # RK4 trusted only if every moving friction body has |v| > SAFETY h max|dv/dt|
 REFINE_DEPTH = 24              # friction near pass: halve a substep at most this often (64 * 2^24 per tick)
+HERMITE_SAMPLES = 7         # interior samples of the per-step Hermite interpolant for enter-and-leave crossings
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 
 
@@ -103,6 +104,58 @@ class DiscSystem(LawModel):
         risky = [i for i in range(n) if speed[i] > 0. and bound[i] > 0. and speed[i] <= SAFETY*h*rate[i]]
         return risky, (mu > 0.) & (ae < mu)
 
+    def _rates(self, y, n):
+        """d g / dt of every event surface at state y (walls: normal velocity; disc pairs: rate of the centre distance)."""
+        x, v, _, _ = self.unpack(y, n)
+        out = {}
+        for i in range(n):
+            out[("wall", (i, 0))] = v[i, 0]
+            out[("wall", (i, 1))] = -v[i, 0]
+            out[("wall", (i, 2))] = v[i, 1]
+            out[("wall", (i, 3))] = -v[i, 1]
+        if self.COLLIDE:
+            for i in range(n):
+                for j in range(i+1, n):
+                    d = x[j]-x[i]
+                    out[("collision", (i, j))] = float(d@(v[j]-v[i]))/max(float(np.hypot(*d)), 1e-300)
+        return out
+
+    def _hits(self, y, trial, h, n, u, setup, violated):
+        """Event surfaces crossed within a step of length h from y (RK4 end state trial) → {key: bracket end tau} with
+        g > 0 at tau = 0 (or g = 0 and approaching) and g <= 0 on the RK4 state at tau. Continuous detection (Codex DSET1 P1):
+        (1) endpoint sign change; (2) contact at the step start with dg/dt < 0 (bracket [0, h]; the bisection then puts the
+        event at tau = 0); (3) a crossing that enters and leaves inside the step: positions are interpolated by the cubic
+        Hermite through (x, v) at both ends (error O(h^4 |x^(4)|), ~1e-9 px), sampled at HERMITE_SAMPLES interior points plus
+        the closest-approach time of each disc pair's mean relative motion; a penetrating sample is confirmed on the RK4
+        state at that tau (a graze shallower than the interpolation error is not an event)."""
+        before, after, rate = self._surfaces(y, n), self._surfaces(trial, n), self._rates(y, n)
+        hits = {}
+        for k, g0 in before.items():
+            if (g0 > 0. and after[k] <= 0.) or (g0 == 0. and rate[k] < 0.):
+                hits[k] = h
+        x0, v0, _, _ = self.unpack(y, n)
+        x1, v1, _, _ = self.unpack(trial, n)
+        taus = set((np.arange(1, HERMITE_SAMPLES+1)/(HERMITE_SAMPLES+1)).tolist())
+        if self.COLLIDE:
+            for i in range(n):
+                for j in range(i+1, n):
+                    d0, dd = x0[j]-x0[i], (x1[j]-x1[i])-(x0[j]-x0[i])
+                    if dd@dd > 0.:
+                        s = -float(d0@dd)/float(dd@dd)
+                        if 0. < s < 1.:
+                            taus.add(s)
+        for s in sorted(taus):
+            h00, h10, h01, h11 = 2*s**3-3*s**2+1, s**3-2*s**2+s, -2*s**3+3*s**2, s**3-s**2
+            xs = h00*x0+h10*h*v0+h01*x1+h11*h*v1
+            g = self._surfaces(self.pack(xs, v0, 0., 0.), n)
+            cand = [k for k, gk in g.items() if gk <= 0. and k not in hits and before[k] > 0.]
+            if cand:
+                gr = self._surfaces(self.rk4(y, u, s*h, setup, violated), n)
+                for k in cand:
+                    if gr[k] <= 0.:
+                        hits[k] = s*h
+        return hits
+
     def _crossed(self, key, y0, step, n):
         """step = (result, stage states) of a partial RK4 step from y0 (walls and disc pairs)."""
         return self._surfaces(step[0], n)[key] <= 0.
@@ -139,15 +192,14 @@ class DiscSystem(LawModel):
 
     def substep(self, y, u, h, setup, violated, t0, events, depth=0):
         """Advance one substep of length h from absolute time t0 (ticks), handling every event inside. Walls and disc pairs:
-        bisection to the earliest crossing. Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at
+        continuous detection (_hits) and bisection to the earliest crossing. Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at
         most REFINE_DEPTH times (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a
         stoppable body still at risk at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step."""
         n = self.n_of(setup)
         remaining, t = h, t0
         for _ in range(MAX_EVENTS_PER_SUBSTEP):
             trial, stages = self.rk4(y, u, remaining, setup, violated, stages=True)
-            before = self._surfaces(y, n)
-            hits = [k for k, g in self._surfaces(trial, n).items() if g <= 0. and before[k] > 0.]
+            hits = self._hits(y, trial, remaining, n, u, setup, violated)
             risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
             if risky:
                 if depth < REFINE_DEPTH:
@@ -164,8 +216,8 @@ class DiscSystem(LawModel):
             if not hits:
                 return trial
             best_tau, best = None, []
-            for key in hits:
-                lo, hi = 0., remaining
+            for key, hi in hits.items():
+                lo = 0.
                 for _ in range(BISECTION):
                     mid = .5*(lo+hi)
                     if self._crossed(key, y, self.rk4(y, u, mid, setup, violated, stages=True), n):

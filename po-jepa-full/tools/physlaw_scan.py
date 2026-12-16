@@ -608,10 +608,30 @@ def i3(system, sims):
 
 # ———————————————————— I6 ————————————————————
 
-def i6(system, sims, n=500):
+I6_MIN_N = 200      # fewer finite rows for a coordinate = not enough evidence: 'pending', never 'pass' (Codex DSET1 P2)
+
+
+def i6_status(I, c, n_c):
+    """Per coordinate (spec §3.2): I6a and I6b (GBT and CNN) R² 95 % upper <= 0.05 and I6d R² <= 0.01 → 'pass'. Missing or
+    non-finite statistics, or n_c < I6_MIN_N → 'pending'. Point R² <= 0 everywhere but an upper bound over the line →
+    'boundary' (inconclusive; not a pass). Otherwise 'fail'."""
+    ups = [I["I6a"]["results"][c], I["I6b"]["gbt"][c], I["I6b"]["cnn"][c]]
+    d = I["I6d"]["results"][c]
+    stats = [u["upper"] for u in ups]+[u["r2"] for u in ups]+[d["r2"]]
+    if n_c < I6_MIN_N or not all(v is not None and np.isfinite(v) for v in stats):
+        return "pending"
+    if d["r2"] > .01:
+        return "fail"
+    bad = [u for u in ups if u["upper"] > .05]
+    if not bad:
+        return "pass"
+    return "boundary" if all(u["r2"] <= 0. for u in bad) else "fail"
+
+def i6(system, sims, n=None):
+    """All train rows by default (n_train = 1600 gives every coordinate >= I6_MIN_N rows, incl. M2 log_m1)."""
     m = core.model(system)
     names = list(m.COORDS)
-    rows = sims[:n]
+    rows = sims if n is None else sims[:n]
     f0, ctx, meta = [], [], []
     ti = time_index.TimeIndex(m.encoding)
     t0 = K
@@ -631,8 +651,12 @@ def i6(system, sims, n=500):
     b = leakage.i6b(f0, Y, G, names)
     c = leakage.i6c(f0, ctx, Y, G, names)
     d = leakage.i6d(meta, Y, G, names)
-    return {"I6a": a, "I6b": b, "I6c": c, "I6d": d, "pass": a["pass"] and b["pass"] and d["pass"], "n": len(rows),
-            "note": "per-coordinate status (incl. 'boundary' = point R² <= 0 but a wide small-n upper bound) in the records"}
+    out = {"I6a": a, "I6b": b, "I6c": c, "I6d": d, "n": len(rows)}
+    out["n_coord"] = {k: int(np.isfinite(Y[:, j]).sum()) for j, k in enumerate(names)}
+    out["status"] = {k: i6_status(out, k, out["n_coord"][k]) for k in names}
+    out["pass"] = all(v == "pass" for v in out["status"].values())    # the system passes only if every coordinate passes
+    out["note"] = "per-coordinate status: pass / fail / boundary (point R² <= 0, upper bound over the line) / pending (n < 200 or non-finite)"
+    return out
 
 
 # ———————————————————— driver ————————————————————
@@ -647,23 +671,11 @@ def certification_records(system, res):
     sim.set("I4", "pass" if res["I4"]["pass"] else "fail", value=res["I4"]["median"])
     recs.append(sim)
 
-    def i6_status(c):
-        """Per coordinate: I6a and I6b (GBT and CNN) R² 95 % upper <= 0.05, I6d R² <= 0.01 (spec §3.2). A small-n coordinate
-        whose point R² is <= 0 but whose upper bound exceeds the line is 'boundary' (inconclusive; rerun on 1600 ids)."""
-        I = res["I6"]
-        ups = [I["I6a"]["results"][c], I["I6b"]["gbt"][c], I["I6b"]["cnn"][c]]
-        bad = [u for u in ups if np.isfinite(u["upper"]) and u["upper"] > .05]
-        d = I["I6d"]["results"][c]
-        if np.isfinite(d["r2"]) and d["r2"] > .01:
-            return "fail"
-        if not bad:
-            return "pass"
-        return "boundary" if all(u["r2"] <= 0. for u in bad) else "fail"
     for c in m.COORDS:
         rec = core.Certification(system, c, "param")
         rec.set("I0", "pass" if res["I0"]["pass"] else "fail")
         rec.set("I3", "pass" if res["I3"]["pass"] else "fail")
-        rec.set("I6", i6_status(c))
+        rec.set("I6", res["I6"]["status"][c], n=res["I6"]["n_coord"][c])
         rec.set("I7", "pass" if res["I7"]["pass"] else "fail")
         rec.set("I8", "pending", note="P7: encoder perception floor and physical-quantity pair test")
         i1a_obs = res["I1a"]["obs"]["coords"][c]
@@ -672,7 +684,9 @@ def certification_records(system, res):
             e = res["I1b"][c]["ends"]
             rec.set("I1b", "pass" if e["pass"] else "fail", value=e["median"], share_below_f=e["share_below_f"],
                     threshold=I1B_MEDIAN)
-        if res["I2"]["pass"] is not None:
+        if res["I2"]["pass"] is None:      # M1, M2: event labels are reported only (spec §3.2 I2 applies to event systems)
+            rec.set("I2", "not_applicable", note="reported only for M1/M2; no event-driven coefficient")
+        else:
             rec.set("I2", "pass" if res["I2"]["pass"] else "fail")
         rec.set("I1a-vis", "pending", note="P7 pre-check, P9 formal")
         rec.set("I4", "pass" if res["I4"]["pass"] else "fail", value=res["I4"]["median"])
@@ -691,6 +705,8 @@ def md_report(system, res):
         idf = res["identifiable"]
         L.append(f"- identifiable coordinates (I1a-obs and I1b both pass): {', '.join(idf['coords']) or 'none'}; "
                  f"distinct terms {sorted(idf['terms'])} -> spec §3.1 needs >= 2: {'met' if idf['pass'] else 'NOT met'}")
+    if "I6" in res and "status" in res["I6"]:
+        L.append("- I6 per coordinate: "+", ".join(f"{c} {st} (n={res['I6']['n_coord'][c]})" for c, st in res["I6"]["status"].items()))
     L.append("")
     if "I1a" in res:
         L.append("| coordinate | I1a-full R² | I1a-obs R² (95 % CI) | status | combo R² | extrap R² | I1b ends median / <f share | adjacent fifth |")
