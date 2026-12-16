@@ -31,6 +31,8 @@ p = sub.add_parser("fit"); p.add_argument("--sizes", default="25,50,100"); p.add
 p.add_argument("--apps", default=""); p.add_argument("--napp", type=int, default=50); p.add_argument("--nbase", type=int, default=0)
 p = sub.add_parser("answers"); p.add_argument("--probe", required=True); p.add_argument("--reduced", action="store_true")
 p.add_argument("--ntest", type=int, default=30); p.add_argument("--also", default=""); p.add_argument("--chunk", type=int, default=16)
+p = sub.add_parser("dphys"); p.add_argument("--probe", required=True); p.add_argument("--reduced", action="store_true")
+p.add_argument("--ntest", type=int, default=30)
 p = sub.add_parser("v8"); p.add_argument("--probe", required=True); p.add_argument("--ntest", type=int, default=30)
 p.add_argument("--covn", type=int, default=0)            # E5：估计 token 协方差用的默认外观条数；0 = 读卷器的整个拟合库
 p = sub.add_parser("v5lib"); p.add_argument("--sizes", required=True); p.add_argument("--ntest", type=int, default=30)
@@ -675,6 +677,61 @@ def cmd_answers():
         print("saved", ftag, "clipped", clipped[r], "shoot_fallback", fallback[r], "shoot_ambiguous", ambiguous[r], f"{time.time()-t0:.0f}s", flush=True)
 
 
+# ------------------------------------------------------------------ §12.1 物理后果（PEXAM4 口径）：仿真器重放
+def cmd_dphys():
+    """规格 §12.1：答卷 <probe>_from_<probe><外观><_reduced>_n<ntest>.npz 的每条定律从真起点 st[s] 在执行动作 u 和 donor 动作 u′
+    下重放，只算读数目标（不渲染、不编码、不读卷）：位置目标 law_y [W, 2, L, NT, dp]、起点 start_y [W, dp]；二阶场景另存
+    差商速度（E7）vlaw_y [W, 2, L, NT, dv]、vstart_y [W, dv]（起点速度 = tick s−1→s 的差商；push 的朝向存但不判分）。
+    定律表、方向表、窗口、donor 都和答卷逐项核对；真定律的重放必须与答卷的 truth / cf_truth 一致到 1e−9。
+    写 answers/<同名>.dphys.npz。"""
+    ftag = f"{args.probe}_from_{args.probe}{SUFFIX}{'_reduced' if args.reduced else ''}_n{args.ntest}"
+    f = ROOT / "answers" / f"{ftag}.npz"
+    d = np.load(f)
+    if str(d["protocol"]) != "spec11_v3":
+        raise SystemExit(f"{ftag}: answers protocol {str(d['protocol'])!r}, expected 'spec11_v3'")
+    laws = law_list(args.reduced)
+    assert [l.name for l in laws] == [str(x) for x in d["laws"]], "law list differs from the answers file"
+    assert np.allclose(pc.directions(NAME), d["directions"], rtol=0, atol=0), "direction table differs from the answers file"
+    wins = windows(args.ntest)
+    assert [list(map(int, w)) for w in d["wins"]] == [list(w) for w in wins], "windows differ from the answers file"
+    L, NT, H, W = len(laws), len(TIMES), max(TIMES), len(wins)
+    dp = d["truth"].shape[-1]; dv = d["vtruth"].shape[-1]
+    law_y = np.zeros((W, 2, L, NT, dp)); vlaw_y = np.zeros((W, 2, L, NT, dv))
+    start_y = np.zeros((W, dp)); vstart_y = np.zeros((W, dv))
+    cache = {}; t0 = time.time()
+    for w, (tid, s) in enumerate(wins):
+        if tid not in cache:
+            cache.clear(); _, _, st, pv = load_feat(f"test{SUFFIX}", tid); cache[tid] = (st, pv)
+        st, pv = cache[tid]
+        start_y[w] = targets(st[s:s+1])[0]
+        if dv:
+            vstart_y[w] = vtargets(st, pv)[s]
+        ua = systems.applied_ticks(tid, V, systems.commanded_controls(tid))
+        ucf, donor = pc.counterfactual_controls(tid, V, s, H)
+        assert int(donor) == int(d["donors"][w]), "donor differs from the answers file"
+        for a, u in enumerate((ua[s:s+H], ucf[s:s+H])):
+            for i, l in enumerate(laws):
+                traj = pc.simulate(NAME, V, st[s], u, l, H)                 # tick s…s+H
+                law_y[w, a, i] = targets(traj)[list(TIMES)]
+                if dv:
+                    vlaw_y[w, a, i] = (pc.secant_velocity(NAME, V, traj[1:], traj[0])[[T-1 for T in TIMES]] if SECOND
+                                       else vtargets(traj)[list(TIMES)])
+        # 真定律重放 = 答卷的仿真真值（同一起点、同一动作；cf_truth 存的是 Δ = y(u′) − y(u)）
+        ti = [l.name for l in laws].index("true")
+        assert np.allclose(law_y[w, 0, ti], d["truth"][w], rtol=0, atol=1e-9), "replayed true law != truth"
+        assert np.allclose(law_y[w, 1, ti]-law_y[w, 0, ti], d["cf_truth"][w], rtol=0, atol=1e-9), "replayed true law != cf_truth"
+        if dv:
+            assert np.allclose(vlaw_y[w, 0, ti], d["vtruth"][w], rtol=0, atol=1e-9), "replayed true law != vtruth"
+            assert np.allclose(vlaw_y[w, 1, ti]-vlaw_y[w, 0, ti], d["cf_vtruth"][w], rtol=0, atol=1e-9), "replayed true law != cf_vtruth"
+        if w % 20 == 0:
+            print(f"{NAME} dphys window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
+    out = f.with_suffix(".dphys.npz")
+    np.savez(out.with_suffix(".tmp.npz"), law_y=law_y, vlaw_y=vlaw_y, start_y=start_y, vstart_y=vstart_y, laws=d["laws"],
+             wins=d["wins"], donors=d["donors"], reduced=bool(args.reduced), answers=ftag)
+    os.replace(out.with_suffix(".tmp.npz"), out)
+    print("saved", out, f"{time.time()-t0:.0f}s", flush=True)
+
+
 # ------------------------------------------------------------------ V8（E5）：读卷器对“模型那么大的特征误差”的鲁棒性
 V8_FRACTIONS = (.3, .6, 1.)       # 噪声量级 = 这个比例 × 同一窗口“不动”捷径的 LN-L1（逐 T 平均）
 V8_PRIMARY = .6                   # 判定用的量级：第一关 VdP 训练出的模型比“不动”好 22–48%，即误差约为“不动”的 0.5–0.8 倍，取中间
@@ -944,4 +1001,4 @@ def cmd_v5lib():
 
 
 if __name__ == "__main__":
-    {"encode": cmd_encode, "fit": cmd_fit, "answers": cmd_answers, "v8": cmd_v8, "fitnz": cmd_fitnz, "v5lib": cmd_v5lib}[args.cmd]()
+    {"encode": cmd_encode, "fit": cmd_fit, "answers": cmd_answers, "dphys": cmd_dphys, "v8": cmd_v8, "fitnz": cmd_fitnz, "v5lib": cmd_v5lib}[args.cmd]()

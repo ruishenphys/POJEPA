@@ -46,12 +46,13 @@ env = dict(os.environ, PEXAM_WORK=a.work, PEXAM_REPO=a.repo, PEXAM_EXT=a.ext, PE
 logs = Path(a.work) / "logs"; logs.mkdir(parents=True, exist_ok=True)
 
 
-def run(scene, *cmd, script="pexam2_validate.py", out=None):
-    """Run one step; skip when `out` (a path relative to work/<scene>/<enc>) already exists."""
+def run(scene, *cmd, script="pexam2_validate.py", out=None, fatal=True):
+    """Run one step; skip when `out` (a path relative to work/<scene>/<enc>) already exists. fatal=False: a failure is logged
+    and the run goes on (the §12 post-processing steps, which can be redone cheaply, must not stop the exam of later scenes)."""
     root = Path(a.work) / scene / a.enc
     if out is not None and (root / out).exists():
         print(f"[skip] {scene} {' '.join(cmd)}", flush=True); return
-    pre = [] if script == "pexam2_score.py" else ["--threads", str(a.threads)]
+    pre = [] if script in ("pexam2_score.py", "pexam2_tiers.py") else ["--threads", str(a.threads)]
     argv = [sys.executable, "-W", "ignore", str(HERE / script), "--scene", scene, "--enc", a.enc, *pre, *cmd]
     log = logs / f"{scene}.log"
     t0 = time.time()
@@ -60,6 +61,8 @@ def run(scene, *cmd, script="pexam2_validate.py", out=None):
         f.write(f"\n### {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(argv)}\n"); f.flush()
         r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.STDOUT, cwd=str(HERE))
     if r.returncode != 0:
+        if not fatal:
+            print(f"[FAIL] {scene} {' '.join(cmd)} (not fatal, see {log})", flush=True); return
         sys.exit(f"step failed ({scene}: {' '.join(cmd)}), see {log}")
     print(f"[done] {scene} {' '.join(cmd)} {time.time()-t0:.0f}s", flush=True)
 
@@ -79,6 +82,9 @@ def answers(sc, out, *cmd, pre=()):
             ok = "protocol" in d.files and str(d["protocol"]) == PROTOCOL
         if not ok:
             f.replace(f.with_name(f.stem+".old.npz")); print(f"[stale] {sc} {out} -> .old.npz", flush=True)
+            dp = f.with_name(f.stem+".dphys.npz")              # 物理后果重放跟着答卷走
+            if dp.exists():
+                dp.replace(f.with_name(f.stem+".old.dphys.npz"))
     run(sc, *pre, "answers", *cmd, out=out)
 
 
@@ -183,6 +189,10 @@ for sc in a.scenes.split(","):
         answers(sc, f"answers/{main}_from_{main}_reduced_n30.npz", "--probe", main, "--reduced", "--ntest", "30", "--also", also, *C)
         run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--sizes", sizes, "--ntest", "30",
             "--reduced", script="pexam2_score.py")
+        # 规格 §12：仿真器重放每条定律的物理后果，再按轻/中/重三档判准入、出分项主表（θ15 只作诊断）
+        run(sc, "dphys", "--probe", main, "--reduced", "--ntest", "30", out=f"answers/{main}_from_{main}_reduced_n30.dphys.npz", fatal=False)
+        run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--ntest", "30", "--reduced", script="pexam2_tiers.py",
+            fatal=False)
         continue
     run(sc, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "encode", "--split", "lib", "--n", "400", *C)
@@ -199,6 +209,8 @@ for sc in a.scenes.split(","):
                 pre=("--app", app))
     run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
+    run(sc, "dphys", "--probe", main, "--ntest", "50", out=f"answers/{main}_from_{main}_n50.dphys.npz", fatal=False)
+    run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--ntest", "50", script="pexam2_tiers.py", fatal=False)
     run(sc, "--main", "linear300app", "--knn", "knn300app", "--coarse", "none", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
 print("ALL DONE", flush=True)
