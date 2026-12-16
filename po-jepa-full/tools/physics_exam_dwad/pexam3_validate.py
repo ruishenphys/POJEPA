@@ -93,6 +93,21 @@ def full_states(tid):
     return st, st
 
 
+def states_only(tid):
+    """same (hidden, simulator) states as full_states, WITHOUT rendering (spec §12.1, §12.6; Codex PEXAM4 #7): the branches of
+    System.frames / AdvectionDiffusion.frames / SecondOrderSystem.frames up to the draw call."""
+    if V.resampled():
+        raise ValueError("time-resampled datasets are not supported by the simulator-only replay")
+    if NAME == "advection_diffusion":
+        f = S.fields(tid) if V.is_default else S.variant_fields(tid, V)
+        return f.reshape(f.shape[0], 16, 16, 16, 16).mean((2, 4)).reshape(f.shape[0], -1), f
+    if NAME == "wave":
+        full = S.variant_trajectory(tid, V)
+        return S.hidden(full), full
+    st = S.reference_trajectory(tid) if V.is_default else S.variant_trajectory(tid, V)
+    return st, st
+
+
 def feat_dir(split, app):
     return ROOT / "feat" / f"{split}_{app}"
 
@@ -757,7 +772,7 @@ def cmd_dphys():
     L = len(laws); NT = len(TIMES); W = len(wins); ydim = d["truth"].shape[-1]
     law_y = np.zeros((W, 2, L, NT, ydim)); start_y = np.zeros((W, ydim)); t0 = time.time()
     for w, (tid, s) in enumerate(wins):
-        st, full = full_states(tid)
+        st, full = states_only(tid)
         start_y[w] = targets(st)[s]
         donor = datasets.donor_id(tid, SPEC)
         us = [systems.applied_ticks(i, V, systems.commanded_controls(i))[s:s+T8] for i in (tid, donor)]

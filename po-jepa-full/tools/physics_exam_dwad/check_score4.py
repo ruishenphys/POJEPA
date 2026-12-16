@@ -46,4 +46,9 @@ ok &= abs(c["D_named"]["a1+15%"]-.15) < 1e-9 and c["D_named_tier"]["a1+15%"] == 
 ok &= abs(c["D_named"]["a1-5%"]-.05) < 1e-9 and c["D_named_tier"]["a1-5%"] == "light"
 ok &= rep["dimensions"]["accuracy"]["admitted"]["medium"] == [1, 4, 8] and rep["dimensions"]["temporal"]["admitted"]["medium"] == [4, 8]
 ok &= rep["dimensions"]["mechanism"]["admitted"] is None and rep["dimensions"]["temporal"]["readouts"][0].startswith("stepwise")
+# Codex PEXAM4 #6: a dphys file whose u' replay does not match the answers must be refused
+bad = law_y.copy(); bad[:, 1, 0] += 3.
+np.savez(base+"/answers/300app_base_n60.dphys.npz", law_y=bad, start_y=start, laws=d["laws"], wins=d["wins"], reduced=False)
+r = subprocess.run([sys.executable, HERE+"/pexam4_tiers.py", "--scene", "dw", "--work", "/tmp/synth2", "--reps", "20"], capture_output=True)
+ok &= r.returncode != 0 and b"u or u'" in r.stderr
 print("check_score4", "OK" if ok else "MISMATCH", exp); sys.exit(0 if ok else 1)

@@ -1,4 +1,4 @@
-"""Deliberate-break check for PEXAM4 (spec §12, 13 mutations): each must make tests/test_pexam4_tiers.py or check_score4.py fail."""
+"""Deliberate-break check for PEXAM4 (spec §12, 18 mutations): each must make tests/test_pexam4_tiers.py or check_score4.py fail."""
 import subprocess, sys
 from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
@@ -12,7 +12,12 @@ M = [
     (PT, "i = np.argmax(cross, -1)", "i = cross.shape[-1]-1-np.argmax(cross[..., ::-1], -1)"),
     (PT, "out = Ea+(r-Da)/(Db-Da)*(Eb-Ea)", "out = Eb+0*(r-Da)/(Db-Da)"),
     (PT, "return np.where(n >= min_reach, med, np.nan), n", "return np.where(n >= 1, med, np.nan), n"),
-    (PT, "ok = bool(np.isfinite(th) and und <= MAX_UNDEFINED)", "ok = bool(np.isfinite(th))"),
+    (PT, "point = bool(np.isfinite(th)); stable = bool(und <= MAX_UNDEFINED)", "point = bool(np.isfinite(th)); stable = True"),
+    (PT, "tiers[k] = bool(rs and vs); agree += [bool(rs), bool(vs)]", "tiers[k] = bool(rs and vs); agree += [bool(rs and vs)]"),
+    (PT, "if len(v) != SEEDS:", "if not v:"),
+    (PT, "for k in DIMENSIONS:\n        b = np.asarray", "for k in delta_pooled_b:\n        b = np.asarray"),
+    (PT, "or not math.isfinite(theta) or np.mean(~np.isfinite(tB)) > MAX_UNDEFINED):", "or not math.isfinite(theta)):"),
+    (SC, "assert np.allclose(q[\"law_y\"][:, :, ti], d[\"truth\"], rtol=0, atol=1e-9)", "assert np.allclose(q[\"law_y\"][:, 0, ti], d[\"truth\"][:, 0], rtol=0, atol=1e-9)"),
     (PT, "res = bool(t[\"defined\"] and t[\"ci\"][0] > 0)", "res = bool(t[\"defined\"] and t[\"theta\"] > 0)"),
     (PT, "v9 = all(th[a] <= th[b] for a, b in zip(order, order[1:]))", "v9 = True"),
     (PT, "if pvals[k] <= alpha/(m-i):", "if pvals[k] <= alpha:"),

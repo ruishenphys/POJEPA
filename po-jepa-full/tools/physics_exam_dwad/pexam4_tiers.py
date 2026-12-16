@@ -67,26 +67,10 @@ def tiers_for(A, cells, d, m, groups):
 
 
 def v6_tiers(c1, t1, c2, t2, r6):
-    """spec §12.4 V6: verdict agreement over V1 power, V2 and per tier resolved + V3; tau_d as pexam3 (unchanged)."""
-    agree = []; per = {}
-    for T in TIMES:
-        a, b = c1[T], c2[T]
-        base = {k: a[k] == b[k] for k in ("V1_power", "V2_pass") if a[k] is not None}
-        tiers = {}
-        for k, _ in pt.TIERS:
-            x = t1[T]["admission"].get(k); y = t2[T]["admission"].get(k)
-            if x is None:
-                continue
-            same = y is not None and x["resolved"] == y["resolved"] and x["V3_pass"] == y["V3_pass"]
-            tiers[k] = bool(same); agree.append(same)
-        agree += list(base.values())
-        per[T] = dict(base_same=all(base.values()), tier_same=tiers)
-    frac = float(np.mean(agree)) if agree else math.nan
-    tau_ok = all(r6["cells"][T]["tau_pass"] is not False for T in TIMES)
-    overall = bool(agree and frac >= .9 and tau_ok)
-    for T in TIMES:
-        per[T]["cell_pass"] = {k: bool(overall and per[T]["base_same"] and s) for k, s in per[T]["tier_same"].items()}
-    return dict(agree_frac=frac, tau_pass=tau_ok, pass_=overall, cells=per)
+    """spec §12.4 V6: po_jepa.physics_exam_tiers.v6_tier_agreement on V1 power, V2 and per tier resolved + V3; tau_d as pexam3."""
+    per = {T: ({k: c1[T][k] == c2[T][k] for k in ("V1_power", "V2_pass") if c1[T][k] is not None},
+               t1[T]["admission"], t2[T]["admission"]) for T in TIMES}
+    return pt.v6_tier_agreement(per, all(r6["cells"][T]["tau_pass"] is not False for T in TIMES))
 
 
 def main():
@@ -94,10 +78,14 @@ def main():
     d = np.load(P.ROOT / "answers" / f"{tag}.npz")
     q = np.load(P.ROOT / "answers" / f"{tag}.dphys.npz")
     assert [str(x) for x in q["laws"]] == [str(x) for x in d["laws"]] and np.array_equal(q["wins"], d["wins"]), "dphys file is not of these answers"
-    assert np.allclose(q["law_y"][:, 0, 0], d["truth"][:, 0], rtol=0, atol=1e-9), "dphys true law != answers truth"
+    ti = [str(x) for x in d["laws"]].index("true")
+    assert not bool(q["reduced"]), "Q-cf needs the full (u and u') dphys replay"
+    assert q["law_y"].shape[:2] == (len(d["wins"]), 2) and q["law_y"].shape[3:] == d["truth"].shape[2:], "dphys shape != answers"
+    # both actions: a mismatched or stale u' replay would silently change Q-cf's D (Codex PEXAM4 #6)
+    assert np.allclose(q["law_y"][:, :, ti], d["truth"], rtol=0, atol=1e-9), "dphys true law != answers truth (u or u')"
     rep3 = json.loads((P.ROOT / "report" / f"report3_{args.tag}.json").read_text())
     assert rep3["answers"] == tag, "report3 is not of these answers"
-    law_y = q["law_y"]; truth = law_y[:, :, 0]; start_y = q["start_y"]
+    law_y = q["law_y"]; truth = law_y[:, :, ti]; start_y = q["start_y"]
     cons = {"main": pt.consequences(law_y[:, 0], truth[:, 0], start_y, "main"), "cf": pt.consequences(law_y, truth, None, "cf")}
     rep = dict(scene=args.scene, enc=args.enc, answers=tag, spec="§12", tiers=dict(pt.TIERS), main_tier=pt.MAIN_TIER,
                min_reach=pt.MIN_REACH, max_undefined=pt.MAX_UNDEFINED)
