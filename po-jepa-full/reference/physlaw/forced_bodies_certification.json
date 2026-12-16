@@ -1,0 +1,241 @@
+{
+ "system": "forced_bodies",
+ "certification_version": "dset1-p1-provisional",
+ "records": [
+  {
+   "system": "forced_bodies",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 9.117261050884295
+    }
+   }
+  },
+  {
+   "system": "forced_bodies",
+   "item": "log_m0",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.008340164014226992,
+     "ci": [
+      -0.04111778637035245,
+      0.06357275920318227
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 6.053495555159766,
+     "share_below_f": 0.13157894736842105,
+     "threshold": 5.06
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 9.117261050884295
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "forced_bodies",
+   "item": "log_m1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 boundary",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "boundary"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": -0.044774907439258715,
+     "ci": [
+      -0.14915537281777005,
+      0.05877205685752569
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 4.104773257226307,
+     "share_below_f": 0.2866666666666667,
+     "threshold": 5.06
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 9.117261050884295
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "forced_bodies",
+   "item": "gamma",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.14704700232448897,
+     "ci": [
+      0.10688764181599153,
+      0.18560733373456334
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 5.572615618923979,
+     "share_below_f": 0.28125,
+     "threshold": 5.06
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 9.117261050884295
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "forced_bodies",
+   "item": "mu",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.011698512526209792,
+     "ci": [
+      -0.027923810168273694,
+      0.051119453053153574
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 5.391248358505495,
+     "share_below_f": 0.175,
+     "threshold": 5.06
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 9.117261050884295
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  }
+ ]
+}

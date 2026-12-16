@@ -525,3 +525,37 @@ def test_friction_stops_converge_and_only_when_friction_wins():
             assert not any(e[1] == "reverse" for e in ev[sub])
         assert [e[2] for e in ev[64]] == [e[2] for e in ev[256]]
         assert all(abs(a[0]-b[0]) < 1e-5 for a, b in zip(ev[64], ev[256]))
+
+
+def test_static_friction_holds_between_mu_k_and_mu_s():
+    """A resting body with mu_k < |a_ext| <= mu_s stays stuck (static, not kinetic, threshold)."""
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 1)
+    p = {**s.params, "gamma": 0., "mu": .3, "ratio": 1.5, "mode": "gravity"}       # a_ext = G0 u, independent of m
+    geo = {**s.geometry, "v0": np.zeros((1, 2))}
+    s = core.Setup(s.system, s.trajectory_id, p, s.meta, geo, s.appearance)
+    u = np.zeros((32, 2)); u[4:] = [.4/m.G0, 0.]                                  # |a_ext| = 0.4 in (0.3, 0.45]
+    x = m.readout_target(m.trajectory(s, u), s)[:, 0]
+    assert np.array_equal(x[0], x[-1])
+
+
+def test_appearance_uses_stream_14_only():
+    for name in LAW:
+        m = core.model(name)
+        for tid in range(10):
+            a = m.setup(tid).appearance
+            n = len(a["color_index"])
+            want = core.rng(name, tid, core.STREAM_APPEARANCE).permutation(len(core.PALETTES["main"]))[:n]
+            assert a["color_index"] == tuple(int(i) for i in want)
+
+
+def test_friction_stop_only_when_friction_wins_unit():
+    """_friction_risk: a slow body is stoppable iff |a_ext| < mu_k."""
+    m = core.model("forced_bodies")
+    s0 = next(m.setup(t) for t in range(60) if m.setup(t).geometry["n"] == 1)
+    s = core.Setup(s0.system, 0, {**s0.params, "gamma": 0., "mu": .3, "ratio": 1.2, "mode": "gravity"}, s0.meta,
+                   s0.geometry, s0.appearance)
+    y = m.initial(s).copy(); y[2:4] = [1e-4, 0.]
+    for a, want in ((.2, True), (.4, False)):
+        risky, can = m._friction_risk(y, 1/64, 1, s, np.array([0., a/m.G0]), False)
+        assert risky == [0] and bool(can[0]) is want

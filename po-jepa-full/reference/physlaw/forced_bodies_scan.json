@@ -1,0 +1,690 @@
+{
+ "system": "forced_bodies",
+ "f_px": 2.3,
+ "n_train": 800,
+ "spec": "v1.0",
+ "version": "dset1-p1-provisional",
+ "I0": {
+  "analytic": {
+   "drag_relaxation": {
+    "max_error_px": 2.4925839170464315e-11,
+    "n": 16,
+    "line": 1e-06,
+    "pass": true
+   },
+   "friction_stop": {
+    "max_stop_time_error_ticks": 1.7320349599003748e-09,
+    "max_rest_position_error_px": 1.9895196601282805e-13,
+    "n": 20,
+    "pass": true
+   },
+   "pass": true
+  },
+  "halving": {
+   "max_position_change_px": 6.545868984630943e-07,
+   "line": 0.05,
+   "pass": true,
+   "order_event_free_median": 3.522483478377194,
+   "n_event_free": 2,
+   "n": 24
+  },
+  "events": {
+   "nondegenerate": 50,
+   "detected": 50,
+   "rate": 1.0,
+   "worst_time_error": 8.575152605772018e-07,
+   "pass": true,
+   "kinds": [
+    "slip",
+    "stick",
+    "wall"
+   ]
+  },
+  "budget": {
+   "max_residual": 3.588149556919555e-08,
+   "line": 1e-06,
+   "pass": true,
+   "note": "friction-stop maps book the removed residual kinetic energy as dissipation (M2); the stop timing error is bounded by the step-halving gate"
+  },
+  "conservation": {
+   "energy_drift_max": 0.0,
+   "line": 1e-08,
+   "n": 24,
+   "momentum_drift_max": 0.0,
+   "angular_momentum_drift_max": 1.095290007556781e-13,
+   "n_contact_free": 11,
+   "pass": true
+  },
+  "distributions": {
+   "initial_speed_uniform": {
+    "ks": 0.0048859403536612445,
+    "dkw_halfwidth": 0.004294694083467375,
+    "upper": 0.00918063443712862,
+    "delta": 0.01,
+    "pass": true,
+    "n": 100000
+   },
+   "pass": true
+  },
+  "pass": true
+ },
+ "I1a": {
+  "full": {
+   "coords": {
+    "log_m0": {
+     "model": "gbt",
+     "r2": 0.22717258884945257,
+     "ci": [
+      0.1607842492888878,
+      0.2899948700318659
+     ],
+     "n": 1017,
+     "status": "fail"
+    },
+    "log_m1": {
+     "model": "gbt",
+     "r2": 0.11601082755922076,
+     "ci": [
+      0.0019778848504956384,
+      0.21600254702474717
+     ],
+     "n": 352,
+     "status": "fail"
+    },
+    "gamma": {
+     "model": "gbt",
+     "r2": 0.35525171830177704,
+     "ci": [
+      0.29575876320272776,
+      0.40377200379441436
+     ],
+     "n": 1600,
+     "status": "fail"
+    },
+    "mu": {
+     "model": "gbt",
+     "r2": 0.4557146547112738,
+     "ci": [
+      0.41643904738587045,
+      0.500058292410257
+     ],
+     "n": 1600,
+     "status": "fail"
+    }
+   },
+   "joint": {
+    "coords": [
+     "log_m0",
+     "log_m1",
+     "gamma",
+     "mu"
+    ],
+    "worst_direction_r2": -0.04467820342220419,
+    "n": 352
+   }
+  },
+  "obs": {
+   "coords": {
+    "log_m0": {
+     "model": "gbt",
+     "r2": 0.008340164014226992,
+     "ci": [
+      -0.04111778637035245,
+      0.06357275920318227
+     ],
+     "n": 1017,
+     "status": "fail",
+     "combo": {
+      "n": 223,
+      "r2": -24.49158883751401,
+      "ci": [
+       -30.293725679294724,
+       -20.498781952737346
+      ],
+      "status": "fail"
+     },
+     "extrap": {
+      "n": 92,
+      "r2": -52.709070100398684,
+      "ci": [
+       -70.11335290470814,
+       -42.702746988956406
+      ],
+      "status": "fail"
+     }
+    },
+    "log_m1": {
+     "model": "gbt",
+     "r2": -0.044774907439258715,
+     "ci": [
+      -0.14915537281777005,
+      0.05877205685752569
+     ],
+     "n": 352,
+     "status": "fail",
+     "combo": {
+      "n": 0,
+      "r2": null
+     },
+     "extrap": {
+      "n": 38,
+      "r2": -54.108784693738556,
+      "ci": [
+       -98.88019713944976,
+       -40.76710002907431
+      ],
+      "status": "fail"
+     }
+    },
+    "gamma": {
+     "model": "gbt",
+     "r2": 0.14704700232448897,
+     "ci": [
+      0.10688764181599153,
+      0.18560733373456334
+     ],
+     "n": 1600,
+     "status": "fail",
+     "combo": {
+      "n": 278,
+      "r2": -43.69343526501649,
+      "ci": [
+       -53.04301737486728,
+       -37.331536370788854
+      ],
+      "status": "fail"
+     },
+     "extrap": {
+      "n": 0,
+      "r2": null
+     }
+    },
+    "mu": {
+     "model": "gbt",
+     "r2": 0.011698512526209792,
+     "ci": [
+      -0.027923810168273694,
+      0.051119453053153574
+     ],
+     "n": 1600,
+     "status": "fail",
+     "combo": {
+      "n": 600,
+      "r2": -0.26065280582456163,
+      "ci": [
+       -0.4093746219276123,
+       -0.14682114635491875
+      ],
+      "status": "fail"
+     },
+     "extrap": {
+      "n": 116,
+      "r2": -74.64622977372714,
+      "ci": [
+       -98.35518084948475,
+       -60.75013787816059
+      ],
+      "status": "fail"
+     }
+    }
+   },
+   "joint": {
+    "coords": [
+     "log_m0",
+     "log_m1",
+     "gamma",
+     "mu"
+    ],
+    "worst_direction_r2": -0.06503464260321157,
+    "n": 352
+   }
+  },
+  "obs_by_K": {
+   "4": {
+    "log_m0": -0.026875822673383842,
+    "log_m1": -0.07155253200291001,
+    "gamma": 0.13997736883727963,
+    "mu": -0.001721473170991139
+   },
+   "16": {
+    "log_m0": -0.01212365330007259,
+    "log_m1": -0.08977106869925588,
+    "gamma": 0.215065887365258,
+    "mu": 0.03288717913157946
+   }
+  },
+  "fisher_obs": {
+   "condition_number_median": 1039.3823718713675,
+   "condition_number_max": Infinity,
+   "crb_over_prior_sd_median": {
+    "log_m0": 0.5039531488991746,
+    "log_m1": 0.4256257588685911,
+    "gamma": 0.5393616974256367,
+    "mu": 0.5698344563740853
+   },
+   "n": 20
+  },
+  "distinct_terms_passing_obs": {},
+  "pass": false
+ },
+ "I1b": {
+  "log_m0": {
+   "ends": {
+    "median": 6.053495555159766,
+    "share_below_f": 0.13157894736842105,
+    "n": 152,
+    "line": 5.06,
+    "pass": true,
+    "values": [
+     0.5,
+     2.0
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 1.1246670631156859,
+    "share_below_f": 0.9078947368421053,
+    "values": [
+     0.8705505632961241,
+     1.148698354997035
+    ]
+   },
+   "pass": true
+  },
+  "log_m1": {
+   "ends": {
+    "median": 4.104773257226307,
+    "share_below_f": 0.2866666666666667,
+    "n": 150,
+    "line": 5.06,
+    "pass": false,
+    "values": [
+     0.5,
+     2.0
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 0.7444675930823326,
+    "share_below_f": 0.9466666666666667,
+    "values": [
+     0.8705505632961241,
+     1.148698354997035
+    ]
+   },
+   "pass": false
+  },
+  "gamma": {
+   "ends": {
+    "median": 5.572615618923979,
+    "share_below_f": 0.28125,
+    "n": 160,
+    "line": 5.06,
+    "pass": false,
+    "values": [
+     0.0,
+     0.4
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 0.8507403664383606,
+    "share_below_f": 0.9,
+    "values": [
+     0.16000000000000003,
+     0.24
+    ]
+   },
+   "pass": false
+  },
+  "mu": {
+   "ends": {
+    "median": 5.391248358505495,
+    "share_below_f": 0.175,
+    "n": 160,
+    "line": 5.06,
+    "pass": true,
+    "values": [
+     0.0,
+     0.6
+    ]
+   },
+   "adjacent_fifth": {
+    "median": 1.0384583302067618,
+    "share_below_f": 1.0,
+    "values": [
+     0.24,
+     0.36
+    ]
+   },
+   "pass": true
+  },
+  "pass": false
+ },
+ "I2": {
+  "event_parameters": {
+   "ratio": "mu_s / mu_k: visible only at stick / slip transitions (censored otherwise); not in the coordinate table, no claim"
+  },
+  "context_event_share": 0.30275,
+  "event_kinds": [
+   "collision",
+   "slip",
+   "stick",
+   "wall"
+  ],
+  "contact_rate_by_quintile": {
+   "log_m0": {
+    "wall": {
+     "by_quintile": [
+      0.1150278293135436,
+      0.10204081632653061,
+      0.09276437847866419,
+      0.029684601113172542,
+      0.09276437847866419
+     ],
+     "max_minus_min_pp": 8.534322820037106
+    },
+    "collision": {
+     "by_quintile": [
+      0.01855287569573284,
+      0.00927643784786642,
+      0.011131725417439703,
+      0.0055658627087198514,
+      0.016697588126159554
+     ],
+     "max_minus_min_pp": 1.2987012987012987
+    }
+   },
+   "log_m1": {
+    "wall": {
+     "by_quintile": [
+      0.15217391304347827,
+      0.10326086956521739,
+      0.14130434782608695,
+      0.16304347826086957,
+      0.125
+     ],
+     "max_minus_min_pp": 5.978260869565218
+    },
+    "collision": {
+     "by_quintile": [
+      0.04891304347826087,
+      0.010869565217391304,
+      0.021739130434782608,
+      0.016304347826086956,
+      0.02717391304347826
+     ],
+     "max_minus_min_pp": 3.804347826086957
+    }
+   },
+   "gamma": {
+    "wall": {
+     "by_quintile": [
+      0.19375,
+      0.16625,
+      0.035,
+      0.0125,
+      0.0025
+     ],
+     "max_minus_min_pp": 19.125
+    },
+    "collision": {
+     "by_quintile": [
+      0.0275,
+      0.0225,
+      0.00375,
+      0.0,
+      0.0
+     ],
+     "max_minus_min_pp": 2.75
+    }
+   },
+   "mu": {
+    "wall": {
+     "by_quintile": [
+      0.12375,
+      0.11375,
+      0.10125,
+      0.05125,
+      0.02
+     ],
+     "max_minus_min_pp": 10.375
+    },
+    "collision": {
+     "by_quintile": [
+      0.01625,
+      0.0125,
+      0.015,
+      0.0075,
+      0.0025
+     ],
+     "max_minus_min_pp": 1.375
+    }
+   }
+  },
+  "max_contact_spread_pp": 19.125,
+  "pass": null,
+  "note": "I2 gates event parameters only (spec §3.2). M1/M2 claim none (mu_s / mu_k is unclaimed), so it is reported, not judged: contacts are not aimed, walls and collisions are flagged and excluded from the law readings, and their rate falls with drag / friction for a physical reason (slower bodies reach the walls less), not through sampling (initial values are drawn independently of the coefficients)"
+ },
+ "I3": {
+  "hidden_dof": [],
+  "overlap_frame_share": 0.0,
+  "line": 0.05,
+  "pass": true,
+  "note": "no state degree of freedom is hidden (positions drawn, velocities from two frames, colours distinct); overlapping discs are the only identity ambiguity"
+ },
+ "I4": {
+  "T": 8,
+  "median": 9.117261050884295,
+  "share_below_f": 0.155,
+  "n": 600,
+  "line": 6.8999999999999995,
+  "pass": true,
+  "note": "donor = actions of id + 5 (the datasets.donor_id spacing); RMS over bodies of the position difference at t0 + T (spec §4.6, scripts/derived_scales.py)"
+ },
+ "I6": {
+  "I6a": {
+   "check": "I6a",
+   "gate": 0.05,
+   "results": {
+    "log_m0": {
+     "r2": -0.0367177632769875,
+     "upper": 0.005173598146193602,
+     "n": 345
+    },
+    "log_m1": {
+     "r2": -0.10300711880615299,
+     "upper": -0.03138821924329255,
+     "n": 116
+    },
+    "gamma": {
+     "r2": -0.0836307979360782,
+     "upper": -0.021095343026145234,
+     "n": 500
+    },
+    "mu": {
+     "r2": -1.467062447377014,
+     "upper": -0.15420948061007386,
+     "n": 500
+    }
+   },
+   "pass": true
+  },
+  "I6b": {
+   "check": "I6b",
+   "gate": 0.05,
+   "gbt": {
+    "log_m0": {
+     "r2": -0.009558136825037922,
+     "upper": 0.017622035473185804,
+     "n": 345
+    },
+    "log_m1": {
+     "r2": -0.004289951653787094,
+     "upper": -0.0001780868991552025,
+     "n": 116
+    },
+    "gamma": {
+     "r2": -0.1481954742736813,
+     "upper": -0.10642719953822224,
+     "n": 500
+    },
+    "mu": {
+     "r2": -0.022635930418619443,
+     "upper": 0.02262047722954061,
+     "n": 500
+    }
+   },
+   "cnn": {
+    "log_m0": {
+     "r2": -0.034289099814493795,
+     "upper": 0.0017550117964633552,
+     "n": 345
+    },
+    "log_m1": {
+     "r2": -0.006895981284657404,
+     "upper": 0.10567282985978087,
+     "n": 116
+    },
+    "gamma": {
+     "r2": -0.013769450963005081,
+     "upper": 0.011439329672230356,
+     "n": 500
+    },
+    "mu": {
+     "r2": -0.05922469361410765,
+     "upper": -0.03805287752804186,
+     "n": 500
+    }
+   },
+   "pass": false
+  },
+  "I6c": {
+   "check": "I6c",
+   "gate": null,
+   "results": {
+    "frame0": {
+     "log_m0": {
+      "r2": -0.0367177632769875,
+      "upper": 0.005173598146193602,
+      "n": 345
+     },
+     "log_m1": {
+      "r2": -0.10300711880615299,
+      "upper": -0.03138821924329255,
+      "n": 116
+     },
+     "gamma": {
+      "r2": -0.0836307979360782,
+      "upper": -0.021095343026145234,
+      "n": 500
+     },
+     "mu": {
+      "r2": -1.467062447377014,
+      "upper": -0.15420948061007386,
+      "n": 500
+     }
+    },
+    "shuffled_context": {
+     "log_m0": {
+      "r2": -0.5089722696922365,
+      "upper": -0.26105737905688814,
+      "n": 345
+     },
+     "log_m1": {
+      "r2": -5.248314210135335,
+      "upper": -2.7221843211529566,
+      "n": 116
+     },
+     "gamma": {
+      "r2": -9.711934308996359,
+      "upper": -2.322215888389985,
+      "n": 500
+     },
+     "mu": {
+      "r2": -21.304976446798626,
+      "upper": -5.121598812231887,
+      "n": 500
+     }
+    },
+    "ordered_context": {
+     "log_m0": {
+      "r2": -0.9373271256765112,
+      "upper": -0.30259696234390726,
+      "n": 345
+     },
+     "log_m1": {
+      "r2": -6.88384709434241,
+      "upper": -1.015248740471561,
+      "n": 116
+     },
+     "gamma": {
+      "r2": -3.404371098070855,
+      "upper": -1.649328813866647,
+      "n": 500
+     },
+     "mu": {
+      "r2": -2.638159680733266,
+      "upper": -1.0753855716845477,
+      "n": 500
+     }
+    }
+   }
+  },
+  "I6d": {
+   "check": "I6d",
+   "gate": 0.01,
+   "results": {
+    "log_m0": {
+     "r2": 0.0035927195014496816,
+     "upper": 0.015985373618457612,
+     "n": 345
+    },
+    "log_m1": {
+     "r2": -0.014536888591510921,
+     "upper": 0.004572211505184504,
+     "n": 116
+    },
+    "gamma": {
+     "r2": -0.006517470984768847,
+     "upper": 0.006538051445504865,
+     "n": 500
+    },
+    "mu": {
+     "r2": -0.009922571888985487,
+     "upper": -0.006326046820287891,
+     "n": 500
+    }
+   },
+   "pass": true
+  },
+  "pass": false,
+  "n": 500
+ },
+ "earliest_window": {
+  "prehistory_speed_median": 1.749256059228225,
+  "later_speed_median": 1.4098103322363307,
+  "ks_distance": 0.12015625000000002,
+  "n_first": 800,
+  "n_later": 6400
+ },
+ "I7": {
+  "p95_displacement": 8.684068136998992,
+  "line_p95": 16.0,
+  "corner_share_above_16": 0.1722943722943723,
+  "corner_p95": 20.692453217058702,
+  "line_corner": 0.2,
+  "n_corner_trajectories": 70,
+  "four_tick_displacement_median": 7.016996014698248,
+  "four_tick_share_below_f": 0.22004166666666666,
+  "periods": {
+   "drag_time_p05": 2.648528077283867,
+   "drag_time_p95": 60.98582372253904,
+   "coast_stop_time_median": 6.963168230834717,
+   "note": "first-order relaxations; I4 judged at T = 8"
+  },
+  "pass": true
+ },
+ "identifiable": {
+  "coords": [],
+  "terms": [],
+  "pass": false
+ }
+}

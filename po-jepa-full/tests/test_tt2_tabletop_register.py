@@ -67,7 +67,7 @@ def test_registered_as_system_12_with_the_generator_stream(restore):
 
 def test_run_py_accepts_tabletop():
     text = (ROOT/"run.py").read_text(encoding="utf-8")
-    assert "'spring_chain','tabletop')" in text
+    assert "'spring_chain','tabletop'" in text      # DSET1 appends the law systems after it
 
 
 # —— 调节项：family、tubelet，其余拒绝 ——

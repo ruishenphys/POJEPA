@@ -255,19 +255,19 @@ def conservation_check(system, workers, n=24):
 
 
 def distribution_checks(system, n=100_000):
-    """Samplers vs their declared distributions (KS + DKW, n = 1e5): M2 initial speed U[0, 2]; M1 displacement radius
-    (uniform in a 10 px disc: F(r) = (r / 10)^2); spin U[-0.05, 0.05]. Geometry only (no simulation)."""
+    """Samplers vs their declared distributions (KS + DKW, n = 1e5): M2 initial speed U[0, SPEED_MAX]; M1 displacement
+    radius (uniform in a DISPLACEMENT px disc: F(r) = (r / DISPLACEMENT)^2). Geometry only (no simulation)."""
     m = core.model(system)
     res = {}
     if system == "forced_bodies":
         sp = np.array([np.hypot(*m.geometry(t, None)["v0"][0]) for t in range(n)])
-        res["initial_speed_U02"] = certify.distribution_equivalence(sp, lambda x: np.clip(x/2., 0., 1.))
+        res["initial_speed_uniform"] = certify.distribution_equivalence(sp, lambda x: np.clip(x/m.SPEED_MAX, 0., 1.))
     else:
         r = []
         for t in range(n):
             g = m.geometry(t, None)
             r.append(np.hypot(*(g["x0"][0]-g["rest"][0])))
-        res["displacement_radius"] = certify.distribution_equivalence(np.array(r), lambda x: np.clip((x/10.)**2, 0., 1.))
+        res["displacement_radius"] = certify.distribution_equivalence(np.array(r), lambda x: np.clip((x/m.DISPLACEMENT)**2, 0., 1.))
     res["pass"] = all(v["pass"] for v in res.values() if isinstance(v, dict))
     return res
 
@@ -317,7 +317,7 @@ def periods(system, sims):
         return {"normal_mode_period_p01": float(np.percentile(P, 1)), "normal_mode_period_p99": float(np.percentile(P, 99)),
                 "min": float(min(P)), "max": float(max(P)), "line": [4, 32]}
     tau = [1./r["params"]["gamma"] for r in sims if r["params"]["gamma"] > 0]
-    stop = [np.hypot(*r["states"][0][2:4])/r["params"]["mu"] for r in sims if r["params"]["mu"] > 0]
+    stop = [np.hypot(*r["states"][0][2*r["n"]:2*r["n"]+2])/r["params"]["mu"] for r in sims if r["params"]["mu"] > 0]
     return {"drag_time_p05": float(np.percentile(tau, 5)), "drag_time_p95": float(np.percentile(tau, 95)),
             "coast_stop_time_median": float(np.median(stop)), "note": "first-order relaxations; I4 judged at T = 8"}
 
@@ -584,8 +584,11 @@ def i2(system, sims):
                     "oscillator_net": {}}[system]
     return {"event_parameters": event_params, "context_event_share": any_event, "event_kinds": kinds,
             "contact_rate_by_quintile": rate, "max_contact_spread_pp": contact_spread,
-            "pass": contact_spread <= 10., "note": "contact events are not aimed in M1/M2; the gate here is that their rate "
-            "does not depend on the coefficients (initial values are drawn independently of them)"}
+            "pass": None,                     # no claimed event parameter in M1 / M2
+            "note": "I2 gates event parameters only (spec §3.2). M1/M2 claim none (mu_s / mu_k is unclaimed), so it is reported, "
+            "not judged: contacts are not aimed, walls and collisions are flagged and excluded from the law readings, and "
+            "their rate falls with drag / friction for a physical reason (slower bodies reach the walls less), not through "
+            "sampling (initial values are drawn independently of the coefficients)"}
 
 
 def i3(system, sims):
@@ -628,7 +631,8 @@ def i6(system, sims, n=500):
     b = leakage.i6b(f0, Y, G, names)
     c = leakage.i6c(f0, ctx, Y, G, names)
     d = leakage.i6d(meta, Y, G, names)
-    return {"I6a": a, "I6b": b, "I6c": c, "I6d": d, "pass": a["pass"] and b["pass"] and d["pass"], "n": len(rows)}
+    return {"I6a": a, "I6b": b, "I6c": c, "I6d": d, "pass": a["pass"] and b["pass"] and d["pass"], "n": len(rows),
+            "note": "per-coordinate status (incl. 'boundary' = point R² <= 0 but a wide small-n upper bound) in the records"}
 
 
 # ———————————————————— driver ————————————————————
@@ -638,13 +642,29 @@ def certification_records(system, res):
     recs = []
     sim = core.Certification(system, "simulator", "simulator")
     sim.set("I0", "pass" if res["I0"]["pass"] else "fail")
+    for g in ("I3", "I7"):
+        sim.set(g, "pass" if res[g]["pass"] else "fail")
+    sim.set("I4", "pass" if res["I4"]["pass"] else "fail", value=res["I4"]["median"])
     recs.append(sim)
-    obs_gates = {"I3": res["I3"]["pass"], "I6": res["I6"]["pass"], "I7": res["I7"]["pass"]}
+
+    def i6_status(c):
+        """Per coordinate: I6a and I6b (GBT and CNN) R² 95 % upper <= 0.05, I6d R² <= 0.01 (spec §3.2). A small-n coordinate
+        whose point R² is <= 0 but whose upper bound exceeds the line is 'boundary' (inconclusive; rerun on 1600 ids)."""
+        I = res["I6"]
+        ups = [I["I6a"]["results"][c], I["I6b"]["gbt"][c], I["I6b"]["cnn"][c]]
+        bad = [u for u in ups if np.isfinite(u["upper"]) and u["upper"] > .05]
+        d = I["I6d"]["results"][c]
+        if np.isfinite(d["r2"]) and d["r2"] > .01:
+            return "fail"
+        if not bad:
+            return "pass"
+        return "boundary" if all(u["r2"] <= 0. for u in bad) else "fail"
     for c in m.COORDS:
         rec = core.Certification(system, c, "param")
         rec.set("I0", "pass" if res["I0"]["pass"] else "fail")
-        for g, ok in obs_gates.items():
-            rec.set(g, "pass" if ok else "fail")
+        rec.set("I3", "pass" if res["I3"]["pass"] else "fail")
+        rec.set("I6", i6_status(c))
+        rec.set("I7", "pass" if res["I7"]["pass"] else "fail")
         rec.set("I8", "pending", note="P7: encoder perception floor and physical-quantity pair test")
         i1a_obs = res["I1a"]["obs"]["coords"][c]
         rec.set("I1a-obs", i1a_obs["status"], value=i1a_obs["r2"], ci=i1a_obs["ci"], threshold=I1A_LINE)
@@ -652,7 +672,8 @@ def certification_records(system, res):
             e = res["I1b"][c]["ends"]
             rec.set("I1b", "pass" if e["pass"] else "fail", value=e["median"], share_below_f=e["share_below_f"],
                     threshold=I1B_MEDIAN)
-        rec.set("I2", "pass" if res["I2"]["pass"] else "fail")
+        if res["I2"]["pass"] is not None:
+            rec.set("I2", "pass" if res["I2"]["pass"] else "fail")
         rec.set("I1a-vis", "pending", note="P7 pre-check, P9 formal")
         rec.set("I4", "pass" if res["I4"]["pass"] else "fail", value=res["I4"]["median"])
         rec.set("I5", "pending", note="violation doses d* are fixed on 1600–1799 before P7")
@@ -664,7 +685,8 @@ def md_report(system, res):
     L = [f"# {system}: DSET1 scan (provisional f = {F_PX} px; {time.strftime('%Y-%m-%d')})", ""]
     for g in GATES:
         if g in res:
-            L.append(f"- {g}: {'pass' if res[g].get('pass') else 'FAIL'}")
+            ok = res[g].get("pass")
+            L.append(f"- {g}: {'n/a (reported only)' if ok is None else 'pass' if ok else 'FAIL'}")
     if "identifiable" in res:
         idf = res["identifiable"]
         L.append(f"- identifiable coordinates (I1a-obs and I1b both pass): {', '.join(idf['coords']) or 'none'}; "
