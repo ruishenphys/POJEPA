@@ -128,7 +128,7 @@ def long_dataset(base, horizon, long_variant=""):
     scene = base.system if not base.variant else f"{base.system}~{base.variant}"
     extra = f"horizon={horizon}"+(f",{long_variant}" if long_variant else "")
     try:
-        spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, extra), base.id_space)
+        spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, extra), **base.subset_kwargs)
     except ValueError as error:
         raise SystemExit(f"--long-variant {long_variant!r}：{error}")
     if long_variant:

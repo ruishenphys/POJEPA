@@ -73,6 +73,11 @@ class DatasetSpec:
             raise ValueError(f"子集只登记了 {', '.join(f'{c}of{n}' for c, n in SUBSETS.items())}")
 
     @property
+    def subset_kwargs(self) -> dict:
+        """派生同编号空间的数据集时传给 DatasetSpec 的关键字：普通数据集是空字典（调用形式和 D5 以前一样），子集是 {"id_space": …}。"""
+        return {} if self.id_space is None else {"id_space": self.id_space}
+
+    @property
     def knobs(self):
         """解析后的调节项（po_jepa.variants.Variant）。"""
         from . import variants

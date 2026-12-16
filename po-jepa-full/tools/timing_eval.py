@@ -58,7 +58,7 @@ def main(argv=None):
     if not items or any(i.partition("=")[0] not in timing_eval.TIMING_KNOBS for i in items):
         raise SystemExit(f"--test-variant 只能是时间采样调节项 {timing_eval.TIMING_KNOBS}（其他调节项用 run.py transfer）：{a.test_variant}")
     scene = base.system if not base.variant else f"{base.system}~{base.variant}"
-    test_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, a.test_variant), base.id_space)
+    test_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene, a.test_variant), **base.subset_kwargs)
     if not test_spec.knobs.changes_timing():
         raise SystemExit(f"--test-variant {a.test_variant} 是默认时间采样（fps=4、无抖动、无曝光、不挪切换）：这就是基础测试集")
     condition = job["condition"]

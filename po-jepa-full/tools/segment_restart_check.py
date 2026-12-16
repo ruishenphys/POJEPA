@@ -492,7 +492,7 @@ def main(argv=None):
         # the spectrum at every restart, which the lifted-flow structure does not do
         raise SystemExit(f"{condition}: lifted-flow structure (~lf); restart consistency is checked by the validation self-check")
     scene_name = base.system if not base.variant else f"{base.system}~{base.variant}"
-    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene_name, f"horizon={a.horizon}"), base.id_space)
+    long_spec = datasets.DatasetSpec(base.system, base.count, protocols.merged(scene_name, f"horizon={a.horizon}"), **base.subset_kwargs)
     old = datasets._set_for_tests(long_spec)
     try:
         identity = data.approved_cache_metadata(a.features, splits=("test",))
