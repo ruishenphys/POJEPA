@@ -102,12 +102,10 @@ done here.
 
 ## Known limits and notes for the integration
 
-- This branch sits on a local stack: full-model 4d6b1e0 <- DSET1 41e79df <- DSET2-fix1 fedfee8 <- ENC21 6d8a498 (stack commits
-  571c6ea, 940c407), then the CTX merge and the CTX32 commits. The integration thread stacks the dependencies itself; the commits
-  that belong to this segment are the CTX merge and everything after it.
-- Stacking ENC21 and DSET1 needs `"encoder"` in `variants.LAW_KNOBS` (ENC21 adds the knob, DSET1 lists the law-system knobs), and
-  `tests/test_enc21_encoder.py::test_knob_parses_on_every_scene_and_default_is_not_written` needs `spec=1` for the three law systems.
-  Neither is fixed in this segment's own commits.
+- This branch is based on the Stage 1 integration head `integ/STAGE1-integration` efde773 (full-model 4d6b1e0 plus PEXAM5/8/6/7,
+  ENC21, EXAMANS, the job table, DSET1 41e79df, DSET1b, DSET2 4552276). The commits of this segment are the CTX merge and everything
+  after it. `variants.LAW_KNOBS` does not take `encoder` (law systems join `encode_v7` with the V-JEPA 2.1 encoder after the new
+  action schedule; decided by DSET1 and the integration thread).
 - `tests/test_ctx_scene_context.py::test_rate_table_matches_the_simulator_measurements` now excludes law systems (they have no
   divergence-rate rows; `--expansion-budget-rule sim` raises on them).
 - The registered starts are defined in `datasets.REGISTERED_START_TICKS` and, for M3 only, in `physlaw.time_index.PROTOCOLS` (DSET2);
