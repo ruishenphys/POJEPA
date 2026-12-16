@@ -35,6 +35,7 @@ from po_jepa.geometry import GridSpec,regular_grid,build_spatial_transfer
 
 from po_jepa.simulation import TrajectoryControls,sample_controls,split_for
 from po_jepa import datasets
+from po_jepa import encoders
 
 PAPER_SHA="d851778ecf4a1f160da9c681a831b3bc9333dae2b60eaeefa6090c0af44aaff1"
 
@@ -118,7 +119,8 @@ def _read_complete_cache(path: Path) -> tuple[np.ndarray,dict,str]:
     """
     path=Path(path).resolve(strict=True)
     if (path/"failure.json").exists():raise ValueError("cache has retained failure marker")
-    key=(str(path),PAPER_SHA,PROTOCOL_SHA,CONFIG_SHA,CHECKPOINT_SHA,
+    # ENC21：键里的权重 SHA 是当前数据集 encoder 调节项登记的那个（默认 V-JEPA 2，就是 CHECKPOINT_SHA）
+    key=(str(path),PAPER_SHA,PROTOCOL_SHA,CONFIG_SHA,encoders.checkpoint_sha256(),
          *((s.st_mtime_ns,s.st_size) for s in ((path/n).stat() for n in ("COMPLETE.json","manifest.json","raw_z.npy"))))
     if key not in _VERIFIED_CACHE:
         _VERIFIED_CACHE[key]=_read_complete_cache_uncached(path)
@@ -184,8 +186,10 @@ def _read_v7_cache(path: Path,m: dict,manifest_sha: str) -> tuple[np.ndarray,dic
 
     与 v6 相同的冻结编码器（同一权重 SHA、同一上游提交、同一预处理）；区别是物理系统、
     轨迹条数可变，特征可存 float16（读取窗口时转回 float32）。
+    ENC21：权重 SHA 按当前数据集的 encoder 调节项核（encoders.checkpoint_sha256；默认 vjepa2 = CHECKPOINT_SHA，
+    逐字同以前；encoder=vjepa21 是 V-JEPA 2.1 的发布权重）。上游提交、预处理两种编码器相同。
     """
-    spec=datasets.active()
+    spec=datasets.active();expected_sha=encoders.checkpoint_sha256(spec)
     if (m.get("status")!="complete" or m.get("feature_file")!="raw_z.npy"
         or m.get("system")!=spec.system or m.get("dataset_count")!=spec.count or m.get("variant","")!=spec.variant
         or m.get("shape")!=[33,256,1408] or m.get("dtype") not in V7_DTYPES
@@ -194,11 +198,11 @@ def _read_v7_cache(path: Path,m: dict,manifest_sha: str) -> tuple[np.ndarray,dic
         or m.get("preprocess_sha256")!=v7_preprocess_sha256()):
         raise ValueError("v7 cache schema/system/variant/count/split mismatch (check --system/--variant/--trajectories)")
     g=m["generation"]
-    if (g.get("evidence_role")!="real_frozen_encoder" or g.get("encoder_checkpoint_sha256")!=CHECKPOINT_SHA
+    if (g.get("evidence_role")!="real_frozen_encoder" or g.get("encoder_checkpoint_sha256")!=expected_sha
         or g.get("upstream_commit")!=vjepa.UPSTREAM_COMMIT or g.get("preprocess")!=_v7_preprocess_record()):
         raise ValueError("v7 cache encoder/preprocess provenance mismatch")
     report=g["encoder_load_report"]
-    if (report["sha256"]!=CHECKPOINT_SHA or report["encoder_key"]!="target_encoder" or report["strict"] is not True
+    if (report["sha256"]!=expected_sha or report["encoder_key"]!="target_encoder" or report["strict"] is not True
         or report["missing_keys"] or report["unexpected_keys"]):raise ValueError("invalid real encoder provenance")
     if file_sha(path/"raw_z.npy")!=m["feature_sha256"]:raise ValueError("feature SHA mismatch")
     raw=np.load(path/"raw_z.npy",allow_pickle=False,mmap_mode="r")
@@ -277,7 +281,8 @@ def training_batch_fields(window: CacheWindow) -> dict:
     sources=_source_hashes(names+("src/po_jepa/runtime/training.py","src/po_jepa/runtime/cache.py"))
     provenance=dict(evidence_role="real_frozen_features" if real else "synthetic_development_only",
         split="train" if real else "development_smoke",paper_sha256=PAPER_SHA,upstream_commit=vjepa.UPSTREAM_COMMIT,
-        source_files_sha256=sources,encoder_checkpoint_sha256=CHECKPOINT_SHA if real else None,
+        # ENC21：读缓存时核过的、这份特征实际的编码器权重 SHA（V-JEPA 2 的缓存就是 CHECKPOINT_SHA，和以前相同）
+        source_files_sha256=sources,encoder_checkpoint_sha256=window.provenance["generation"]["encoder_checkpoint_sha256"] if real else None,
         preprocess_sha256=window.provenance["preprocess_sha256"] if real else None,
         feature_manifest_sha256=window.provenance["actual_manifest_sha256"] if real else None,
         protocol_sha256=PROTOCOL_SHA if real else None)

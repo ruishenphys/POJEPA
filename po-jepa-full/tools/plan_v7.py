@@ -153,6 +153,10 @@ def check_same_tubelet(base, test_spec):
     if base.knobs.tubelet != test_spec.knobs.tubelet:
         raise SystemExit(f"训练数据集 {base.scene} 是 tubelet={base.knobs.tubelet}，测试数据集 {test_spec.scene} 是 "
                          f"tubelet={test_spec.knobs.tubelet}：两帧和单帧复制的特征不能跨着规划，--test-variant 里要写相同的 tubelet")
+    # ENC21：编码器同理（--test-variant 整个替换调节项，不写 encoder 就成了默认的 V-JEPA 2）
+    if base.knobs.encoder != test_spec.knobs.encoder:
+        raise SystemExit(f"训练数据集 {base.scene} 是 encoder={base.knobs.encoder}，测试数据集 {test_spec.scene} 是 "
+                         f"encoder={test_spec.knobs.encoder}：两种编码器的特征不能跨着规划，--test-variant 里要写相同的 encoder")
 
 
 GOAL_GAP = {"spring_chain": .03}        # S25a：非场场景的绝对门槛，默认 0.15（见文件头）
@@ -326,15 +330,11 @@ def main():
     if a.fake_encoder:
         encoder = tubelet_probe.fake_tubelet_encoder() if paired else encode_v7._fake_encoder(torch)
     else:
-        from po_jepa import vjepa
-        arch = vjepa.EncoderArchitectureSpec(vjepa.UPSTREAM_COMMIT, "configs/train/vitg16/droid-256px-8f.yaml",
-            "vit_giant_xformers", 256, 16, 2, 512, True, True, False, True, True, True)
-        build = vjepa.build_encoder_architecture(upstream_root=a.upstream_root, architecture=arch, initialization_seed=0)
-        loaded = vjepa.load_local_encoder(build, checkpoint=vjepa.LocalCheckpointSpec(
-            a.checkpoint, cache.CHECKPOINT_SHA, cache.PUBLICATION, "target_encoder", ("module.", "backbone."), True, (), ()))
+        from po_jepa import encoders
+        # ENC21：编码器跟数据集的 encoder 调节项走（和 encode_v7 同一个函数；默认 V-JEPA 2 的构建加载逐字不变）
+        loaded = encoders.load_frozen(spec.knobs.encoder, upstream_root=a.upstream_root, checkpoint=a.checkpoint)
         # 两帧数据集用 encode_v7 写缓存时的同一个类（tubelet_probe.FrozenClipEncoder）
-        encoder = (tubelet_probe.FrozenClipEncoder if paired else vjepa.FrozenFrameEncoder)(
-            loaded, preprocess=cache.preprocess_spec(), encoder_device=device, autocast_dtype=None)
+        encoder = encoders.frozen_encoder(loaded, device=device, pair=paired)
 
     def encode(frame, tid):
         """dup：frame 是一帧 [256,256,3]。pair：frame 是 [2,256,256,3]，按时间顺序（前一帧 = 1 tick 前，这一帧）。"""

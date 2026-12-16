@@ -31,7 +31,7 @@ import numpy as np
 
 import torch
 
-from po_jepa import datasets, vjepa
+from po_jepa import datasets, encoders, vjepa
 from po_jepa.actions import ControlSpec, from_physical_segments, clip_action_segments
 from . import cache
 
@@ -60,7 +60,7 @@ def read_complete(path):
     path = Path(path).resolve(strict=True)
     if (path/"failure.json").exists():
         raise ValueError("cache has retained failure marker")
-    key = (str(path), spec.tag, cache.PAPER_SHA, cache.PROTOCOL_SHA, cache.CONFIG_SHA, cache.CHECKPOINT_SHA,
+    key = (str(path), spec.tag, cache.PAPER_SHA, cache.PROTOCOL_SHA, cache.CONFIG_SHA, encoders.checkpoint_sha256(spec),
            *((s.st_mtime_ns, s.st_size) for s in ((path/n).stat() for n in ("COMPLETE.json", "manifest.json", "raw_z.npy"))))
     if key not in _VERIFIED:
         _VERIFIED[key] = _read_uncached(path, spec)
@@ -119,11 +119,11 @@ def check_manifest(path, m, manifest_sha, spec):
     if m.get("timing") != dict(fps=v.fps, jitter=v.jitter, exposure=v.exposure, switch_offset=v.switch_offset):
         raise ValueError("time-sampling cache timing record differs from the active dataset's knobs")
     g = m["generation"]
-    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != cache.CHECKPOINT_SHA
+    if (g.get("evidence_role") != "real_frozen_encoder" or g.get("encoder_checkpoint_sha256") != encoders.checkpoint_sha256(spec)
             or g.get("upstream_commit") != vjepa.UPSTREAM_COMMIT or g.get("preprocess") != cache._v7_preprocess_record()):
         raise ValueError("time-sampling cache encoder/preprocess provenance mismatch")
     report = g["encoder_load_report"]
-    if (report["sha256"] != cache.CHECKPOINT_SHA or report["encoder_key"] != "target_encoder" or report["strict"] is not True
+    if (report["sha256"] != encoders.checkpoint_sha256(spec) or report["encoder_key"] != "target_encoder" or report["strict"] is not True
             or report["missing_keys"] or report["unexpected_keys"]):
         raise ValueError("invalid real encoder provenance")
     if cache.file_sha(path/"raw_z.npy") != m["feature_sha256"]:

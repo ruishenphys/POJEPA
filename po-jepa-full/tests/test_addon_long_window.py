@@ -13,7 +13,8 @@ from po_jepa.runtime import cache, comparison, data
 from po_jepa.runtime.addon import d4, long_window
 
 FRAMES = 33
-CACHE_SHA = "3cc53a9e1826074e7255ad334179cf94233e581e35b9d6ec5c01493285c1c03c"
+# ENC21（2026-12-16）：cache.py 只改了核的编码器权重 SHA（按数据集 encoder 调节项，默认仍是 CHECKPOINT_SHA），read_window 读法不变
+CACHE_SHA = "8eaa6f6ed240455be8b436da3894d7c71a7ae6c44b5e5d2f4731ec7890c9037e"
 
 
 def metadata(tid=36, split="test", role="real_frozen_encoder", variant="canonical"):
