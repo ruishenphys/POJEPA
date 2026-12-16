@@ -22,6 +22,7 @@ MAX_EVENTS_PER_SUBSTEP = 64
 SAFETY = 2.                    # RK4 trusted only if every moving friction body has |v| > SAFETY h max|dv/dt|
 REFINE_DEPTH = 24              # friction near pass: halve a substep at most this often (64 * 2^24 per tick)
 EVENT_REFINE_DEPTH = 12     # a substep that cannot be certified contact-free is halved this often (1/64 -> 3.8e-6 tick)
+TURN_LIMIT = .25            # a force direction (spring axis) may move by at most this fraction of its length in one RK4 step
 CERT_MARGIN = 1e-9          # px: the no-contact certificate must clear contact by this much
 PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; below it the state is invalid (error)
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
@@ -179,6 +180,11 @@ class DiscSystem(LawModel):
             kind = "stick" if math.hypot(*a_ext[i]) <= self.mu_s(setup)[i] else "reverse"
         return self.pack(x, v, W, D), speed, kind
 
+    def step_resolved(self, x, v, A, h, setup):
+        """Can RK4 resolve the force directions on a step of length h from (x, v)? A = accel_bound. Systems whose force
+        direction depends on a relative position (springs) override this; the default has nothing to check."""
+        return True
+
     def _finite(self, state, what):
         if not np.isfinite(state).all():
             raise RuntimeError(f"{self.name}: non-finite RK4 state ({what}); a singular force direction is outside the model")
@@ -213,10 +219,12 @@ class DiscSystem(LawModel):
         a wall gap has |g''| <= A, so it stays within A h² / 8 of its chord; a pair's relative position stays within
         A h² / 2 of the straight line, so its distance is within A h² of the probed minimum (A = the sum of the
         acceleration bounds of the bodies of the surface). The step is accepted only if that bound is <= PEN_TOL.
-        (5) An RK4 result that is not finite (a stage with a zero-length spring) is never accepted: the step is halved.
+        (5) An RK4 result that is not finite (a stage with a zero-length spring) is never accepted, and neither is a step
+        on which a force direction can turn too far (step_resolved: a spring whose ends can move by more than TURN_LIMIT
+        of its length; RK4 stages on the far side of the zero length give finite but wrong results): the step is halved.
         Outside the model, raised as RuntimeError: a start deeper than PEN_TOL inside a surface; a contact that does not
         separate (resting contact); more than MAX_EVENTS_PER_SUBSTEP events in one top-level substep; an unresolved
-        dip bound above PEN_TOL or a non-finite state at the finest step.
+        dip bound above PEN_TOL, a non-finite state or an unresolved force direction at the finest step.
 
         Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at most REFINE_DEPTH times
         (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a stoppable body still at risk
@@ -240,12 +248,16 @@ class DiscSystem(LawModel):
                             events.append((t, kind, key[1], speed < .05))
                 continue
             trial = self.rk4(y, u, remaining, setup, violated)
-            if not np.isfinite(trial).all():
+            x0, v0, _, _ = self.unpack(y, n)
+            if not (np.isfinite(trial).all()
+                    and self.step_resolved(x0, v0, self.accel_bound(x0, v0, u, setup, violated, remaining), remaining, setup)):
                 if edepth < EVENT_REFINE_DEPTH:
                     half = .5*remaining
                     y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
                     return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
                 self._finite(trial, "at the finest step")
+                raise RuntimeError(f"{self.name}: a force direction turns too fast to be resolved at the finest step "
+                                   "(a spring much shorter than its motion per step is outside the model)")
             risky, stoppable = self._friction_risk(y, remaining, n, setup, u, violated)
             if risky:
                 if depth < REFINE_DEPTH:
@@ -587,6 +599,15 @@ class OscillatorNet(DiscSystem):
         if q*h >= .5:
             return np.full(n, np.inf)
         return np.full(n, (float(P.max())+q*float(np.hypot(*v.T).max()))/(1.-q*h))
+
+    def step_resolved(self, x, v, A, h, setup):
+        """Every spring: the relative displacement of its ends on the step, at most |w| h + (A_i + A_j) h² / 2, stays below
+        TURN_LIMIT of its length, so the spring axis turns by less than asin(TURN_LIMIT) and no RK4 stage crosses zero length."""
+        for i, j in setup.geometry["edges"]:
+            move = math.hypot(*(v[j]-v[i]))*h+.5*(A[i]+A[j])*h*h
+            if not move <= TURN_LIMIT*math.hypot(*(x[j]-x[i])):
+                return False
+        return True
 
     def potential(self, states, setup):
         n = self.n_of(setup); s = np.asarray(states)
