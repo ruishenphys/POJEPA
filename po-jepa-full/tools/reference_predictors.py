@@ -468,6 +468,7 @@ def cmd_action_check(a):
     if a.probe is not None:
         probe, probe_meta = tool._load_probe(a.probe, a.split, keys, truth["cache_identity"]["encode_report_sha256"])
         probe = probe.to(device)
+    manifest = tool.delivery_manifest()
     fits16 = {16: fits[16]}
     models = build_rows(fits16, config.layer_norm_epsilon, a.features, meta, device=device)
     tmp = a.output_dir.with_name(a.output_dir.name+".partial")
@@ -480,8 +481,9 @@ def cmd_action_check(a):
         model = models[row]
         rows = tool.evaluate(model, config, a.features, a.split, truth, probe, device)
         groups = action_check.report_groups(rows)
-        report = dict(kind="action_check", dataset=spec.tag, split=a.split, limit=a.limit, units=truth["units"],
-                      job_dir=None, condition=f"reference:{row}", seed=None, updates=None, variant={}, best=None,
+        report = dict(kind="action_check", status=tool.STATUS_OK, dataset=spec.tag, split=a.split, limit=a.limit,
+                      units=truth["units"], job_dir=None, condition=f"reference:{row}", seed=None, updates=None, variant={},
+                      delivery_manifest_sha256=manifest, best=None,
                       registration_sha256=None, reference=dict(_fit_record(a.fit, meta), row=row, grid_note=rp.GRID_NOTE,
                                                                 action_note=rp.ACTION_NOTE,
                                                                 **(dict(nn_note=rp.NN_NOTE) if row in rp.NN_ROWS else {})),

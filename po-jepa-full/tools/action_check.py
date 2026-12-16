@@ -40,6 +40,27 @@ Jobs trained by another commit need --cross-version (read as state_readout.py do
 state_baseline.py is stricter). Second-order scenes: positions only (no velocity probe).
 The checks on --probe and --truth catch mix-ups (wrong dataset, split, cache, overlapping trajectories as recorded);
 they do not prove the origin of a file that was edited by hand.
+
+Stage 1 (ACTS1, 2026-12-16; docs/segments/ACTS1.md). `run --split validation` is the collapse check of the Stage 1
+preregistration (8.2.1): r_col = overall["relative_shift:swap"] of the report. Nothing in the quantity was changed for
+it. Every run report now carries `status` and `delivery_manifest_sha256` (the sha256 of MANIFEST.json after
+workflow.verify_bundle has checked every listed source file, before anything is read; a changed source file stops the
+run with nothing written), so a judgement can take the report as a formal input (preregistration item 30 (c)(d)):
+  "ok"                  the check ran; all other keys are what they were before ACTS1
+  "training_diverged"   (preregistration section 7, note 4 item 20 and note 5 item 27) the job's training stopped on
+                        a non-finite value after at least one completed update and left no selected checkpoint
+  "training_stopped_consistency_too_weak"
+                        (note 5 item 27) the training was stopped by its early consistency-share check
+                        (comparison.ConsistencyTooWeak; the same configuration stops the same way again)
+In both cases overall = None (r_col is not defined, the run counts as "not applicable"), `failure` = the training's own
+FAILED.json record, the report is written to --output and the exit code is 0. Which of the two (or neither) a failure
+record is, is read from the record alone (`failure_status`), never judged by hand.
+Nothing is written, and the exit code says why, when the training is neither complete nor stopped in one of these ways:
+  EXIT_UNFINISHED (3)   no COMPLETE.json and no FAILED.json (interrupted, timed out): resume it, then run this again
+  EXIT_FAILED_OTHER (4) any other FAILED.json (out of memory, a failure before the first completed update, ...): find
+                        the cause and rerun the training
+Any other non-zero exit is an error of this tool or of its inputs (a completed training whose selected checkpoint cannot
+be read is such an error).
 """
 import argparse
 from contextlib import contextmanager
@@ -56,6 +77,9 @@ TRUTH_KIND = "action_check_truth"
 ACTION_TOLERANCE = 1e-6          # float32 window actions against the float64 commanded actions (absolute)
 REPLAY_TOLERANCE = 1e-6          # replayed end state against the trajectory's own state (absolute, hidden-state units)
 FUTURE_TOLERANCE = 1e-5          # error:main against the job's stored future_jepa_distance (absolute)
+STATUS_OK, STATUS_DIVERGED, STATUS_TOO_WEAK = "ok", "training_diverged", "training_stopped_consistency_too_weak"
+EXIT_UNFINISHED, EXIT_FAILED_OTHER = 3, 4
+DIVERGENCE_ERROR_TYPE, DIVERGENCE_WORD, TOO_WEAK_ERROR_TYPE = "ValueError", "finite", "ConsistencyTooWeak"
 
 
 def _parse(argv=None):
@@ -442,6 +466,93 @@ def _load_probe(path, split, keys, encode_report_sha256):
     return probe, meta
 
 
+def training_state(job_dir, job, condition):
+    """("complete" | "failed" | "unfinished", training root) of the training a job's checkpoint comes from. Walks
+    job.json's training_run / resume_from links exactly as v7jobs._linked_training_root does (at most 8), stopping at
+    the first root that holds COMPLETE.json or FAILED.json; a root with both is refused. identity has no training."""
+    from po_jepa.runtime import v7jobs
+    if condition == "identity":
+        return "complete", None
+    folder, record = Path(job_dir), job
+    for _ in range(9):
+        root = folder/"training"/condition
+        complete, failed = (root/"COMPLETE.json").exists(), (root/"FAILED.json").exists()
+        if complete and failed:
+            raise SystemExit(f"{root} holds both COMPLETE.json and FAILED.json: not a state training leaves")
+        if complete or failed:
+            return ("complete" if complete else "failed"), root
+        link = record.get("training_run") or record.get("resume_from")
+        if not link:
+            return "unfinished", root
+        try:
+            folder = v7jobs._job_dir(link)
+        except ValueError as error:
+            raise SystemExit(f"{folder}: its training_run / resume_from link cannot be followed ({error})")
+        record = json.loads((folder/"job.json").read_text())
+        if record.get("condition") != condition:
+            raise SystemExit(f"{folder} is a job of another condition")
+    raise SystemExit(f"{job_dir}: training_run / resume_from chain longer than 8")
+
+
+def diverged(failure) -> bool:
+    """Is a training FAILED.json record (comparison.run_prepared_condition) a divergence, i.e. a stop on a non-finite
+    value inside training? Read from the record alone (Stage 1 preregistration, note 5 item 27): error_type is
+    ValueError, at least one update had completed (completed_updates >= 1: a failure in the first update is a set-up,
+    data or initialisation problem and goes back to a person) and the message names finiteness: every finiteness stop
+    of the training step, the losses, the model's forward and the validation says "nonfinite", "must be finite" or
+    "must remain finite" (tests/test_acts1_stage1_action_check.py pins the list). Anything else (out of memory, a
+    missing file, an interrupted process) is not a divergence."""
+    return (isinstance(failure, dict) and failure.get("error_type") == DIVERGENCE_ERROR_TYPE
+            and type(failure.get("completed_updates")) is int and failure["completed_updates"] >= 1
+            and isinstance(failure.get("error"), str) and DIVERGENCE_WORD in failure["error"].lower())
+
+
+def failure_status(failure):
+    """STATUS_TOO_WEAK, STATUS_DIVERGED or None (any other failure) for a training FAILED.json record."""
+    if isinstance(failure, dict) and failure.get("error_type") == TOO_WEAK_ERROR_TYPE:
+        return STATUS_TOO_WEAK
+    return STATUS_DIVERGED if diverged(failure) else None
+
+
+NOTES = {STATUS_DIVERGED: "the training stopped on a non-finite value and has no selected checkpoint",
+         STATUS_TOO_WEAK: "the training was stopped by its early consistency-share check and has no selected checkpoint"}
+
+
+def delivery_manifest():
+    """sha256 of the verified MANIFEST.json (workflow.verify_bundle: every listed source file checked first). Recorded in
+    every report run writes, so a judgement can take the report as a formal input (Stage 1 preregistration item 30 (c)(d))."""
+    from po_jepa.runtime import workflow
+    try:
+        return workflow.verify_bundle()
+    except ValueError as error:
+        raise SystemExit(f"delivery check failed ({error}); nothing written")
+
+
+def stopped_report(a, job_dir, job, root, manifest):
+    """The status report of a training that diverged or was stopped by the consistency-share check (module docstring):
+    no checkpoint is read, no window evaluated. Any other failure record: nothing written, exit EXIT_FAILED_OTHER."""
+    path = root/"FAILED.json"
+    failure = json.loads(path.read_text())
+    if not isinstance(failure, dict) or failure.get("condition") != job["condition"]:
+        raise SystemExit(f"{path} is not the failure record of a {job['condition']} training")
+    status = failure_status(failure)
+    if status is None:
+        print(f"{path}: the training failed ({failure.get('error_type')}: {failure.get('error')}; "
+              f"{failure.get('completed_updates')} completed updates), neither a divergence nor the consistency-share "
+              "stop. Find the cause and rerun the training; nothing written.", file=sys.stderr)
+        raise SystemExit(EXIT_FAILED_OTHER)
+    return dict(kind="action_check", status=status, dataset=job["dataset"], split=a.split, limit=a.limit,
+                job_dir=str(job_dir), condition=job["condition"], seed=job["seed"], updates=job["updates"],
+                variant=job.get("variant") or {}, delivery_manifest_sha256=manifest, best=None, overall=None, by_duration=None, screen=None,
+                screen_by_duration=None, rows=[],
+                failure=dict(error_type=failure["error_type"], error=failure.get("error"),
+                             completed_updates=failure.get("completed_updates"), attempted_update=failure.get("attempted_update"),
+                             file=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest()),
+                note=f"{NOTES[status]}: relative_shift:swap (r_col) is not defined for this run and no other checkpoint "
+                     "is read (Stage 1 preregistration section 7, note 4 item 20, note 5 item 27)",
+                scientific_conclusions_verified=False)
+
+
 def _load_job(a, job_dir, job, device):
     """(model, loss, selected, registration fields) as tools/truncation_check.py reads a job."""
     from po_jepa import datasets
@@ -597,6 +708,21 @@ def cmd_run(a, job_dir, job):
         raise SystemExit(f"{a.output} exists, not overwriting")
     device = torch.device(a.device)
     started = time.perf_counter()
+    if job.get("kind"):
+        raise SystemExit(f"{job_dir} is a {job['kind']} job; a run.py run directory is needed")
+    manifest = delivery_manifest()
+    state, root = training_state(job_dir, job, job["condition"])
+    if state == "unfinished":
+        print(f"{root}: the training is not finished (no COMPLETE.json, no FAILED.json): resume it, then run this again. "
+              "Nothing written.", file=sys.stderr)
+        raise SystemExit(EXIT_UNFINISHED)
+    if state == "failed":
+        report = stopped_report(a, job_dir, job, root, manifest)
+        _write(a.output, report)
+        print(f"{job['dataset']} {a.split} {job['condition']}: status {report['status']} ({report['failure']['error']!r} after "
+              f"{report['failure']['completed_updates']} completed updates); no checkpoint, relative_shift:swap not defined "
+              f"-> {a.output}")
+        return report
     model, loss, selected, registration = _load_job(a, job_dir, job, device)
     base = datasets.active()
     truth = load_truth(a.truth, a.split, a.features, a.limit)
@@ -607,9 +733,9 @@ def cmd_run(a, job_dir, job):
         probe = probe.to(device)
     rows = evaluate(model, loss, a.features, a.split, truth, probe, device)
     groups = action_check.report_groups(rows)
-    report = dict(kind="action_check", dataset=base.tag, split=a.split, limit=a.limit, units=truth["units"],
+    report = dict(kind="action_check", status=STATUS_OK, dataset=base.tag, split=a.split, limit=a.limit, units=truth["units"],
                   job_dir=str(job_dir), condition=job["condition"], seed=job["seed"], updates=job["updates"],
-                  variant=job.get("variant") or {},
+                  variant=job.get("variant") or {}, delivery_manifest_sha256=manifest,
                   best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
                   **registration,
                   truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),

@@ -781,6 +781,8 @@ def test_probe_tool(vdp_cache, real, env, active, tmp_path, monkeypatch, capsys)
 def _job(root, condition="po_jepa_full"):
     job = root/"job"/"run"/"job"; job.mkdir(parents=True)
     (job/"job.json").write_text(json.dumps(dict(seed=1703, updates=10000, dataset=VDP.tag, condition=condition)))
+    if condition != "identity":                    # ACTS1: run reads the training state before it loads the checkpoint
+        (job/"training"/condition).mkdir(parents=True); (job/"training"/condition/"COMPLETE.json").write_text("{}")
     return root/"job"
 
 
