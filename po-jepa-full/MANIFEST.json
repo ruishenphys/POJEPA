@@ -292,7 +292,7 @@
     "tests/test_training_monitors.py": "3704628430040cd675e00c03d0ad51c212d42f9123bd2e0d43ecb708eb9575a3",
     "tests/test_trn_action_transport.py": "77645fad5ce7b48ffdb952778312a58470e5439914dafeb4f2259b31f73ff701",
     "tests/test_truncation_check.py": "0b7f1d6ddd0740197cf7db51293678eb2f0a5c3c5f8f17d440bd2588baea126a",
-    "tests/test_tt2_tabletop_register.py": "bc94de10b24a564440a4b534c4bf8dbb69066f7590858ca67f1c5252361460e9",
+    "tests/test_tt2_tabletop_register.py": "6d251dce6e843b6a846ba01af21d15fd42d501978d64285a7c96a8d4fbe3c6bf",
     "tests/test_tt3_tabletop_physics_exam.py": "1f46a96b127ab6b6d8545efa99d2e619f4cc97c4621b7fea42ab11c8c03791f1",
     "tests/test_v4.py": "8af1d1cca47b15e3c49f8444ce2ad043c9e701ff0a1c2071dde60b2009fe6c91",
     "tests/test_v7_ac.py": "531d02a580f29d56ef7584e77c7879443b229d1327da4dbc64534a82112c2355",
