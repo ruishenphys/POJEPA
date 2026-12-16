@@ -327,6 +327,19 @@ def test_provenance_fake_is_development_only(maze):
     assert set(bt.wms_sources()) <= set(p["source_files_sha256"])
 
 
+def test_wms_sources_exclude_only_planning_files(tmp_path, monkeypatch):
+    """训练登记的源码 = wms 目录下全部 *.py，只排除点名的两个规划专用文件；别的新文件默认算进来。"""
+    names = [Path(n).name for n in bt.wms_sources()]
+    assert {"arms.py", "batches.py", "windows.py", "training.py", "envs.py", "data.py", "encode.py"} <= set(names)
+    assert not set(names) & set(bt.PLANNING_ONLY) and bt.PLANNING_ONLY == ("planning.py", "planning_report.py")
+    wms = tmp_path/"src"/"po_jepa"/"wms"
+    wms.mkdir(parents=True)
+    for name in ("arms.py", "planning.py", "planning_report.py", "planning_extra.py"):
+        (wms/name).write_text("x")
+    monkeypatch.setattr(bt.cache, "ROOT", tmp_path)
+    assert bt.wms_sources() == ["src/po_jepa/wms/arms.py", "src/po_jepa/wms/planning_extra.py"]
+
+
 # ---------------------------------------------------------------- 标定、训练、选点、规划加载
 
 def test_calibration_values(trained):

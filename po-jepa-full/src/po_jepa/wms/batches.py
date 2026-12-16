@@ -47,9 +47,14 @@ def spatial_transfer():
     return build_spatial_transfer(regular_grid(GRID, GRID), target_height=CONSISTENCY_GRID, target_width=CONSISTENCY_GRID)
 
 
+PLANNING_ONLY = ("planning.py", "planning_report.py")     # WMS-c 的规划和汇总：不参与训练和模型前向，训练后还会改
+
+
 def wms_sources() -> list[str]:
+    """训练登记的 wms 源码：目录下全部 *.py（新加的文件默认算进来），只排除点名的规划专用文件 PLANNING_ONLY——它们在训练
+    之后改动不该让检查点被 load_for_planning 拒绝；规划自己在 run.json 里记这两个文件的 SHA（WMS-c）。"""
     base = cache.ROOT/"src"/"po_jepa"/"wms"
-    return [f"src/po_jepa/wms/{p.name}" for p in sorted(base.glob("*.py"))]
+    return [f"src/po_jepa/wms/{p.name}" for p in sorted(base.glob("*.py")) if p.name not in PLANNING_ONLY]
 
 
 def source_hashes() -> dict:
