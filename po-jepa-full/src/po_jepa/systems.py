@@ -477,6 +477,14 @@ def _rk4_trajectory(field, q0: np.ndarray, controls, steps_per_tick: int, check)
     return np.stack(out)
 
 
+def _no_prand_reference(name):
+    """双井、多粒子的 reference_trajectory 是 v6 原式（不读调节项）。当前数据集是这个场景且 prand 开着时直接报错，
+    免得静默返回基础物理（Codex PRAND1 F1）；逐轨迹参数的轨迹走 frames() / variant_trajectory。"""
+    spec = datasets.active()
+    if spec.system == name:
+        variants.require_dataset_params(spec.knobs, f"{name}.reference_trajectory")
+
+
 @dataclass(frozen=True)
 class System:
     name: str
@@ -559,6 +567,7 @@ class DoubleWell(System):
     """v6 原系统，直接调用 simulation.py。"""
     def initial_state(self, trajectory_id): return simulation.initial_state(trajectory_id)
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=128):
+        _no_prand_reference(self.name)
         return simulation.reference_trajectory(trajectory_id, steps_per_tick=steps_per_tick)
     def render(self, states): return simulation.render_positions(states)
 
@@ -656,6 +665,7 @@ class MultiParticle(System):
             raise ValueError("multi_particle state left the rendered domain")
 
     def reference_trajectory(self, trajectory_id, *, steps_per_tick=128):
+        _no_prand_reference(self.name)
         c = simulation.sample_controls(trajectory_id)
         return _rk4_trajectory(self.field, self.initial_state(trajectory_id), c, steps_per_tick, self._check)
 

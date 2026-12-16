@@ -310,3 +310,99 @@ def test_push_events_and_context_flag(use):
     use("pendulum")
     with pytest.raises(ValueError):
         context_events.event_ticks(0)
+
+
+# —— 7. Codex PRAND1 的修改 ——
+
+def test_reference_trajectory_refuses_prand(use):
+    """F1：双井、多粒子的 reference_trajectory 是 v6 原式，prand 开着时报错，不静默返回基础物理。"""
+    for system in ("double_well", "multi_particle"):
+        use(f"{system}~prand=train")
+        with pytest.raises(ValueError, match="prand"):
+            systems.get().reference_trajectory(0)
+        use(system)
+        systems.get().reference_trajectory(0)      # prand 关：照旧
+
+
+@pytest.mark.parametrize("system,policy", [("landscape", "goal"), ("landscape", "mixed"), ("push", "mixed"), ("push", "goal")])
+def test_policy_datasets_keep_segments_and_zero_actions(use, system, policy):
+    """F2：goal / mixed 策略按参数推算“朝目标”的值，所以 prand 开、关的非零动作值可以不同；段边界和零动作段必须相同。"""
+    extra = "shape=multi_well," if system == "landscape" else ""
+    use(f"{system}~{extra}policy={policy},prand=train")
+    on = systems.commanded_controls(5)
+    use(f"{system}~{extra}policy={policy}")
+    off = systems.commanded_controls(5)
+    assert np.array_equal(on.starts_ticks, off.starts_ticks) and np.array_equal(on.ends_ticks, off.ends_ticks)
+    zero_on, zero_off = ~on.values.any(1), ~off.values.any(1)
+    assert np.array_equal(zero_on, zero_off) and zero_on.any() and (~zero_on).any()
+
+
+@pytest.mark.parametrize("system", ("pendulum", "cart_pole", "bouncing_balls", "wave"))
+def test_half_tick_frames_equal_fixed_dataset(use, system):
+    """F7：fps=8 的全部帧（含 tick 中间的奇数帧）= 把抽到的参数写成固定值的 fps=8 数据集（逐位）。"""
+    i = 2
+    use(f"{system}~{_knobs(system, 'fps=8,prand=train')}")
+    a = systems.get().frames(i)[0]
+    fixed = ",".join(f"{k}={v!r}" for k, v in sorted(variants.prand_draw(system, "train", i).items()))
+    use(f"{system}~{_knobs(system, 'fps=8,' + fixed)}")
+    b = systems.get().frames(i)[0]
+    assert np.array_equal(a, b) and len(a) > 33
+
+
+def test_pendulum_half_tick_against_independent_ode(use):
+    """F7：单摆 fps=8 的奇数帧（半 tick）与独立积分（scipy，方程照文档手写，tick = 0.25 s）比：θ̈ = −(g/l)·sin θ − γ·θ̇ + 4·drive·(u_x cos θ + u_y sin θ)。"""
+    from scipy.integrate import solve_ivp
+    i = 2
+    use("pendulum~fps=8,prand=train")
+    h = systems.get().frames(i)[0]
+    u = systems.command_ticks(systems.commanded_controls(i))
+    p = variants.prand_draw("pendulum", "train", i)
+    gl, gamma, k = p["g_over_l"], p["damping"], 4.*p["drive"]
+    for tick in (3, 10, 20):
+        ux, uy = u[tick]
+        f = lambda t, q: [q[1], -gl*math.sin(q[0])-gamma*q[1]+k*(ux*math.cos(q[0])+uy*math.sin(q[0]))]
+        sol = solve_ivp(f, (0., .125), h[2*tick], rtol=1e-11, atol=1e-11)
+        assert np.allclose(sol.y[:, -1], h[2*tick+1], atol=1e-6)
+        assert not np.allclose(h[2*tick+1], h[2*tick], atol=1e-3)
+
+
+def _scan_tool():
+    import importlib.util, pathlib
+    path = pathlib.Path(__file__).resolve().parents[1]/"tools"/"prand_identifiability.py"
+    spec = importlib.util.spec_from_file_location("prand_identifiability", path)
+    tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+    return tool
+
+
+def test_scan_gap_is_per_body():
+    """F5：扫描的差距按物体个数归一。小车摆只把小车平移 Δ（摆角不变）→ 小车、摆锤各移 Δ → 差距 = Δ 像素。"""
+    tool = _scan_tool()
+    a = np.array([.1, 0., .3, 0.]); b = a.copy(); b[0] += .05          # (x, ẋ, θ, θ̇)
+    assert math.isclose(tool.rms_gap("cart_pole", [a], [b]), .05*36., rel_tol=1e-12)
+    p = np.array([.4, 0.]); q = np.array([.4+.01, 0.])                # 单摆：一个物体，弦长 ≈ 弧长
+    assert math.isclose(tool.rms_gap("pendulum", [p], [q]), 80.*2*math.sin(.005), rel_tol=1e-12)
+
+
+def test_scan_continuation_uses_the_same_actions(use, monkeypatch):
+    """F4：扫描脚本里 B 的续算用 A 的下达动作（push 的 goal 策略按 drive 推算动作，不传的话混进策略效应）。"""
+    tool = _scan_tool()
+    base = variants.prand_draw("push", "train", 0)
+    pa, pb = {**base, "drive": .6}, {**base, "drive": 1.6}
+    datasets._set_for_tests(tool.spec_for("push", pa)); ca = systems.commanded_controls(0)
+    datasets._set_for_tests(tool.spec_for("push", pb)); cb = systems.commanded_controls(0)
+    assert not np.array_equal(ca.values, cb.values)          # 两边自己的动作确实不同
+    seen = []
+    S = systems.get(); cls = type(S); orig = cls.variant_trajectory
+
+    def spy(self, trajectory_id, v, *, controls=None, **kw):
+        seen.append((dict(v.params)["drive"], None if controls is None else controls.values.copy()))
+        return orig(self, trajectory_id, v, controls=controls, **kw)
+    monkeypatch.setattr(cls, "variant_trajectory", spy)
+    tool.pair_gaps("push", pa, pb, [0])
+    assert all(c is not None for _, c in seen) and len(seen) > 2
+    # 方向 A→B：A 的整条和 B 的续算都用 drive=0.6 时的动作；方向 B→A 反过来
+    # 方向 A→B（先跑）全部用 drive=0.6 自己的动作，方向 B→A 全部用 drive=1.6 自己的动作
+    n = len(seen)//2
+    for half, own in ((seen[:n], ca.values), (seen[n:], cb.values)):
+        assert all(np.array_equal(c, own) for _, c in half)
+        assert {d for d, _ in half} == {.6, 1.6}

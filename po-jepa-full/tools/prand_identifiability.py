@@ -39,7 +39,10 @@ def positions(system, h):
     if system in variants.SECOND_ORDER:
         if system == "wave":
             return np.asarray(h)                           # 整场 u（128×128，场幅）
-        return configuration.configuration(system, h, {})*configuration.PX[system]
+        c = configuration.configuration(system, h, {})*configuration.PX[system]
+        if system == "cart_pole":                          # 构形 (x, bob_x, bob_y) 是两个物体：补上小车的 y = 0，按 2 个物体归一（Codex PRAND1 F5）
+            c = np.insert(c, 1, 0.)
+        return c
     if system == "push":
         return np.asarray(h[:4])*48.
     return np.asarray(h)*48.
@@ -54,15 +57,18 @@ def rms_gap(system, ha, hb):
 
 
 def pair_gaps(system, pa, pb, ids):
-    """→ {K: [每个窗口的差距]}，A → B、B → A 两个方向。"""
+    """→ {K: [每个窗口的差距]}，A → B、B → A 两个方向。
+    B 的续算用 A 的下达动作（controls=）：goal / mixed 策略按参数推算动作（push 的 kin = 2·drive），不传的话差距里混进了
+    策略效应，不是纯物理差别（Codex PRAND1 F4）。"""
     res = {K: [] for K in KS}
     for (p1, p2) in ((pa, pb), (pb, pa)):
         sa, sb = spec_for(system, p1), spec_for(system, p2)
         for i in ids:
             datasets._set_for_tests(sa)
             S = systems.get()
+            ca = systems.commanded_controls(i)
             try:
-                full = S.variant_trajectory(i, sa.knobs)
+                full = S.variant_trajectory(i, sa.knobs, controls=ca)
             except ValueError:
                 continue
             view = (lambda st: st[:128*128]) if system == "wave" else (lambda st: S.hidden(st[None])[0])   # wave：整场 u（128×128）
@@ -72,7 +78,7 @@ def pair_gaps(system, pa, pb, ids):
                     s = t0-K
                     datasets._set_for_tests(sb)
                     try:
-                        sim = S.variant_trajectory(i, sb.knobs, start=s, state=full[s], ticks=K)
+                        sim = S.variant_trajectory(i, sb.knobs, controls=ca, start=s, state=full[s], ticks=K)
                     except ValueError:
                         continue
                     hb = [view(sim[k]) for k in range(1, K+1)]
@@ -144,10 +150,15 @@ def table(path):
     meta = res.pop("_meta")
     print(f"扫描：每个参数 {meta['ids']} 条轨迹 × 起点 {tuple(meta['t0'])} × 两个方向；感知底 {meta['floor_px']} 像素"
           f"（wave 是 128×128 整场 u 的均方根，单位场幅，没有感知底对照）。\n")
+    n = {c[K]["n"] for r in res.values() for o in r["params"].values() for c in o.values() for K in ("K4", "K8") if c and c.get(K)}
+    print(f"每格的窗口数：{'、'.join(map(str, sorted(n)))}（{meta['ids']} 条 × {len(meta['t0'])} 个起点 × 2 个方向，出界的窗口不计）。"
+          "括号里是低于感知底的窗口比例（wave 不适用）。\n")
     print("| 场景 | 参数 | 训练区间 | 外推区间 | 两端（K=4 / K=8） | 相邻 1/5（K=4 / K=8） | 外推（K=4 / K=8） |")
     print("|---|---|---|---|---|---|---|")
-    f = lambda c: "—" if c is None else f"{c['K4']['median']:.2g}（{c['K4']['below_floor']:.0%}） / {c['K8']['median']:.2g}（{c['K8']['below_floor']:.0%}）"
     for s, r in res.items():
+        # wave 的差距单位是场幅，与像素感知底不可比：不报低于感知底的比例（Codex PRAND1 F6）
+        f = lambda c: "—" if c is None else " / ".join(
+            f"{c[K]['median']:.2g}" + ("" if s == "wave" else f"（{c[K]['below_floor']:.0%}）") for K in ("K4", "K8"))
         for n, o in r["params"].items():
             lo, hi, elo, ehi, log = meta["prand_table"][s][n]
             ext = "—" if elo is None else f"[{elo:g}, {ehi:g}]"
