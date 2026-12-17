@@ -1,6 +1,6 @@
 # V14-m1-reverse-pair: M1 option B, reverse-impulse pairing of pushes
 
-Branch `seg/V14-m1-reverse-pair`, on top of `seg/V14-m1-visibility` (c4cb2ad). Status: implemented while the choice
+Branch `seg/V14-m1-reverse-pair`, on top of `seg/V14-m1-visibility` review fix 1 (1751d71; first written on c4cb2ad). Status: implemented while the choice
 between options A / B / C is with Jerry (decision card 2026-12-17); option B is the recommended one. If Jerry keeps
 A (v1.4 as is), this branch is dropped; if he picks C, it is replaced.
 
@@ -41,8 +41,9 @@ A0 keeps most of its walls: its 24-48 tick opening push cannot be cancelled by a
 |---|---|---|---|---|---|
 | corner, training topologies | 395 | 0 | 2.27 | 1.3 % (1.7 %) | 13.2 px |
 | corner, quad | 395 | 0 | 1.61 | 0 % (0 %) | 14.6 px |
-| corner, pentagon | 395 | 0 | 1.25 | 0.3 % (0.3 %) | 16.7 px |
+| corner, pentagon | 395 | 0 | 1.25 | 0 % (0 %) | 16.7 px |
 | training box | 395 | 0 | 5.16 | 34.3 % (57.7 %) | 32.9 px |
+Rerun with the fixed tool (A0 at rest, failed runs counted): identical pass results, 0 segment errors.
 Every full-window push segment still moves a body >= 3 sigma on the corner; no step above the 48 px cap.
 
 ## Tests and mutations
