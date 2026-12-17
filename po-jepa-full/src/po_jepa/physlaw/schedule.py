@@ -13,7 +13,10 @@ Protocol classes (§3.1):
   D   periodic drive (M1 only): u_t = A cos(2 pi (t - t0 + 1/2) / P + phi) e, P from one fixed system-wide grid with
       P >= 4 ticks (half the 4 fps Nyquist frequency), never chosen from the trajectory's own normal modes (ChatGPT r1 P0-12);
       the drive runs from t0 to past the horizon (>= 2 periods inside 64 ticks)
-  E   random exploration: piecewise constant, segments 1–16 ticks, 30 % zero (r10: 20 %; raised in the dry run for S2)
+  E   random exploration: piecewise constant, segments 1–16 ticks, 30 % zero (r10: 20 %; raised in the dry run for S2).
+      With a system's `settle` set (REST_RULE, Jerry 2026-12-17 11:01 UTC: a new push must not arrive before the response to
+      the last one has unfolded): a random-length rest first (0..settle_hi), then alternating one non-zero push of 1–16 ticks
+      (value drawn as everywhere) and a rest of settle_lo..settle_hi ticks
 
 Amplitudes (§3.1, r4): direction uniform on the circle, |u| in three tiers, 72 % [0.15, 0.5], 18 % [0.03, 0.15),
 10 % (0.5, sqrt(0.5)] ("corner" tier: only the directions that stay in the square [-0.5, 0.5]^2). Systems with a threshold
@@ -53,6 +56,8 @@ class SystemSchedule:
     a0_push: tuple
     threshold_grid: bool = False
     a0_rest_start: bool = False         # A0 releases the bodies at rest (M1, M2: initial velocity 0, set by the caller)
+    settle: tuple | None = None         # (lo, hi) ticks: E rests after every push (None: the r10 E protocol)
+    gap: tuple = (4, 12)                # B gaps between pulses (PULSE_GAP)
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -60,7 +65,7 @@ class SystemSchedule:
         kind, values = self.push
         if kind not in ("choice", "range") or (kind == "range" and not values[0] <= values[1]):
             raise ValueError("push must be ('choice', values) or ('range', (lo, hi))")
-        for lo, hi in (self.rest, self.a0_push):
+        for lo, hi in (self.rest, self.a0_push, self.gap) + ((self.settle,) if self.settle else ()):
             if not 1 <= lo <= hi:
                 raise ValueError("ranges must satisfy 1 <= lo <= hi")
 
@@ -68,18 +73,42 @@ class SystemSchedule:
         return self.weights[CLASSES.index(cls)]
 
 
-# §3.2 tables. Order of weights: A, A0, B, C, D, E.
-SYSTEMS = {
+# Rest rule of the main scenes (Jerry 2026-12-17 11:01 UTC, via the coordinator: a random push must be followed by enough
+# no-push time for its response to unfold). Response times measured 2026-12-17 on 2000 trajectories each
+# (redesign/dryrun/2026-12-17_rest-after-push.md): double well [1, 3.5] settles within f in 8 / 13 / 20 ticks (median / p75 /
+# p90) after a push; the slow small pendulum peaks 4 / 5 / 7 ticks after the push and rings for ~40 ticks (light damping).
+# Settle ranges (self-chosen): double well 13–20 (p75–p90 settle), pendulum 8–16 (past the p90 peak, up to about half a period).
+#   "none": r10 protocols; "E": the E class rests settle ticks after every push; "EAB": also the A rests and B gaps use the
+#   settle range. Only the double well and the pendulum have a settle range; M1–M3 and the classical9 scenes are unchanged.
+REST_RULE = "E"
+SETTLE = {"double_well": (13, 20), "pendulum": (8, 16)}
+
+
+def _main(system: str, weights, push, rest, a0_push, rule: str, **kw) -> "SystemSchedule":
+    assert rule in ("none", "E", "EAB")
+    st = SETTLE[system] if rule != "none" else None
+    if rule == "EAB":
+        rest, kw["gap"] = st, st
+    return SystemSchedule(weights, push, rest, a0_push, settle=st, **kw)
+
+
+def _systems(rule: str = REST_RULE) -> dict:
+    """§3.2 tables. Order of weights: A, A0, B, C, D, E."""
+    return {
     "oscillator_net": SystemSchedule((.35, .10, .15, .15, .10, .15), ("choice", (8, 12, 16, 24)), (8, 16), (24, 48),
                                      a0_rest_start=True),
     "forced_bodies": SystemSchedule((.30, .20, .25, .10, 0., .15), ("range", (8, 16)), (6, 12), (16, 32),
                                     threshold_grid=True, a0_rest_start=True),
     # M3: the push length is to be set from the measured first-collision time and collision spacing (§3.2); dry-run start 8–16
     "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32)),
-    "double_well": SystemSchedule((.35, .10, .15, .10, 0., .30), ("range", (8, 16)), (4, 8), (16, 32), threshold_grid=True),
+    "double_well": _main("double_well", (.35, .10, .15, .10, 0., .30), ("range", (8, 16)), (4, 8), (16, 32), rule,
+                         threshold_grid=True),
     # pendulum push lengths: dry run 2026-12-17 dropped 4 (shorter than half the small-angle period: S1 pass 11 %, L >= 8: 84–90 %)
-    "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), (4, 12), (16, 32)),
-}
+    "pendulum": _main("pendulum", (.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), (4, 12), (16, 32), rule),
+    }
+
+
+SYSTEMS = _systems()
 # Other classical9 scenes (§8.1: time scales measured per scene before generation): pendulum-like starting point, dry run only.
 GENERIC = SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), (4, 12), (16, 32))
 
@@ -163,7 +192,12 @@ def _length(g, spec) -> int:
 
 FIRST_PHASE = {"A": "release_start", "A0": "a0_push", "B": "gap_start", "E": "explore"}
 NEXT_PHASE = {"release_start": "push", "push": "release", "release": "push", "a0_push": "release",
-              "gap_start": "pulse", "pulse": "gap", "gap": "pulse", "explore": "explore"}
+              "gap_start": "pulse", "pulse": "gap", "gap": "pulse", "explore": "explore",
+              "settle_start": "explore_push", "explore_push": "settle", "settle": "explore_push"}
+
+
+def _first(cls: str, sched: "SystemSchedule") -> str:
+    return "settle_start" if cls == "E" and sched.settle else FIRST_PHASE[cls]
 
 
 def _draw_phase(g, phase: str, sched: SystemSchedule):
@@ -180,9 +214,15 @@ def _draw_phase(g, phase: str, sched: SystemSchedule):
     if phase == "pulse":
         L = _int(g, *PULSE); u, tier = draw_value(g, sched.threshold_grid); return L, u, tier
     if phase == "gap":
-        return _int(g, *PULSE_GAP), zero, None
+        return _int(g, *sched.gap), zero, None
     if phase == "gap_start":
-        return _int(g, 0, PULSE_GAP[1]), zero, None
+        return _int(g, 0, sched.gap[1]), zero, None
+    if phase == "explore_push":                                # E under a rest rule: every push non-zero
+        L = _int(g, *EXPLORE); u, tier = draw_value(g, sched.threshold_grid); return L, u, tier
+    if phase == "settle":
+        return _int(g, *sched.settle), zero, None
+    if phase == "settle_start":
+        return _int(g, 0, sched.settle[1]), zero, None         # may be 0: the trajectory starts with a push
     if phase == "explore":
         L = _int(g, *EXPLORE)
         if g.random() < EXPLORE_ZERO:
@@ -194,13 +234,13 @@ def _draw_phase(g, phase: str, sched: SystemSchedule):
     raise ValueError(phase)
 
 
-_NAMES = {"release_start": "release", "gap_start": "gap"}
+_NAMES = {"release_start": "release", "gap_start": "gap", "settle_start": "settle"}
 
 
 def _periodic(g, cls, sched, horizon, start=0, first=None):
     """Segments of A / A0 / B / E from tick `start` until past the horizon. first = phase to begin with (None: the class's own
     first phase); after that the phases alternate by NEXT_PHASE."""
-    phase = FIRST_PHASE[cls] if first is None else first
+    phase = _first(cls, sched) if first is None else first
     segs, t = [], start
     while t < horizon:
         L, u, tier = _draw_phase(g, phase, sched)

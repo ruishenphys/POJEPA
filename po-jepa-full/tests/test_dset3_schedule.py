@@ -70,8 +70,20 @@ def test_class_protocol_shapes():
                 assert 1 <= s.natural_end - s.start <= 4
             if s.phase == "gap" and s.start > 0:
                 assert 4 <= s.natural_end - s.start <= 12
-        e = S.generate("double_well", _g(5, i), cls="E")
+        e = S.generate("unequal_collisions", _g(5, i), cls="E")              # r10 E (no rest rule outside the main scenes)
         assert all(1 <= s.natural_end - s.start <= 16 for s in e.segments)
+        for system in ("double_well", "pendulum"):                           # rest rule (Jerry 2026-12-17 11:01 UTC)
+            e = S.generate(system, _g(5, i), cls="E")
+            lo, hi = S.SETTLE[system]
+            for k, s in enumerate(e.segments):
+                n = s.natural_end - s.start
+                if s.phase == "explore_push":
+                    assert 1 <= n <= 16 and any(s.value)
+                    if k+1 < len(e.segments):
+                        assert e.segments[k+1].phase == "settle"
+                else:
+                    assert s.phase == "settle" and not any(s.value)
+                    assert (0 <= n <= hi) if k == 0 else (lo <= n <= hi)
         d = S.generate("oscillator_net", _g(5, i), cls="D")
         assert d.drive["period"] in S.D_PERIODS and 64 - d.drive["t0"] >= 2*d.drive["period"]
 
@@ -302,11 +314,11 @@ def test_long_controls_lengths_relaxed_only_under_protocol(active_dataset):
 
 
 def test_s8_switch_defaults_are_jerrys_decisions():
-    """Jerry 2026-12-17 10:20-10:21 UTC: decision 1 = C, decision 3 = A (decision 2 = A lives in tools/dset_v13_gates.py)."""
+    """Jerry 2026-12-17: decision 3 = A (10:20 UTC); decision 1 back to A at 11:25 UTC (learnability first); decision 2 = A
+    lives in tools/dset_v13_gates.py."""
     from po_jepa import variants
-    assert variants.V13_CHOICES == {"D1": "C", "D3": "A"}
-    assert variants.PRAND_V13 is variants._PRAND_V13_OPTIONS["C"]
-    assert variants.V13_FIXED == variants._V13_FIXED_OPTIONS["C"] == {"pendulum": {"init_angle": .6, "init_rate": .5}}
+    assert variants.V13_CHOICES == {"D1": "A", "D3": "A"}
+    assert variants.PRAND_V13 is variants._PRAND_V13_OPTIONS["A"] and variants.V13_FIXED == {}
     assert "push" in variants.SCHEDULE_SYSTEMS
     assert "push" not in variants._schedule_systems("B") and len(variants._schedule_systems("B")) == len(variants.SCHEDULE_SYSTEMS)-1
 
@@ -549,3 +561,19 @@ def test_slow_pendulum_rule_switch_changes_only_the_option_c_pendulum_rows():
     assert G.main_rows(e, "double_well", "C", True, "A")["S1"]["verdict"] == "FAIL"
     no = {**e, "S1": {k: v for k, v in e["S1"].items() if k != "pass_rate_in_denominator_end_3f"}}
     assert G.main_rows(no, "pendulum", "C", True, "A")["S1"]["verdict"] == "MISSING"
+
+
+def test_rest_rule_options_and_continuation():
+    """REST_RULE: "none" keeps the r10 tables, "EAB" also lengthens the A rests and B gaps of the main scenes; M1–M3 never change.
+    The M3-style continuation after an E push goes on with a rest."""
+    none, e, eab = S._systems("none"), S._systems("E"), S._systems("EAB")
+    for system in ("oscillator_net", "forced_bodies", "unequal_collisions"):
+        assert none[system] == e[system] == eab[system] and e[system].settle is None
+    for system in ("double_well", "pendulum"):
+        assert none[system].settle is None and e[system].settle == eab[system].settle == S.SETTLE[system]
+        assert e[system].rest == none[system].rest and eab[system].rest == S.SETTLE[system] == eab[system].gap
+        assert e[system].gap == none[system].gap == S.PULSE_GAP
+    sc = S.generate("double_well", _g(9, 1), cls="E")
+    push = next(s for s in sc.segments if s.phase == "explore_push")
+    nxt = S.continue_protocol("double_well", "E", push, _g(9, 2))
+    assert nxt and nxt[0].phase == "settle" and S.SETTLE["double_well"][0] <= nxt[0].natural_end-nxt[0].start

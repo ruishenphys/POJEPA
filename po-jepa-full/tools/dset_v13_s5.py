@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dset_v13_mainscenes as M  # noqa: E402
 
 S = M.S
-PHASES = ("push", "release", "pulse", "gap", "explore", "a0_push")
+PHASES = ("push", "release", "pulse", "gap", "explore", "a0_push", "explore_push", "settle")   # last two: E under a rest rule
 
 
 def windows(R, scene, seed=1703, all_starts=False):

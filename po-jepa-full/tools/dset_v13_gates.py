@@ -16,13 +16,13 @@ import math
 import sys
 from pathlib import Path
 
-D1_CHOICE = "C"     # Jerry 2026-12-17 10:21 UTC (card 1): S6 stays hard, both main scenes change parameters
+D1_CHOICE = "A"     # Jerry 2026-12-17 11:25 UTC: back to A (learnability first; S6 reported, readable cap to be measured)
 D2_CHOICE = "A"     # Jerry 2026-12-17 10:20 UTC (card 2): adopt all revised gate definitions
 # Slow small pendulum (D1 = C) S1 / S4 rule, card asked 2026-12-17 ~10:50 UTC (redesign/dryrun/2026-12-17_pendulum-C-S1-S4.md):
 #   A = S1 by the counterfactual angle difference at the push end >= 0.086 rad (3f), no half-period requirement; S4 at T = 16,
 #       every class hard (class C included); B = S1 as A; S4 at T = 8 with classes B and C reported only; r10 = the r10 rules
 #       (with decision 2's "class C reported only"). Applies to the pendulum under D1 = C and D2 = A only.
-PEND_RULE = "A"     # pending Jerry (pendulum card); A = recommended on the card
+PEND_RULE = "A"     # card withdrawn 2026-12-17 11:26 UTC (moot after D1 went back to A); only used under D1 = C
 F3 = 6.9            # 3f in px
 
 # r10 §6 lines
