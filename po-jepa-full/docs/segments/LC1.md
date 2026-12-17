@@ -27,14 +27,14 @@ Validation and test ids are never in a subset. Only the sizes 200, 400, 800, 160
 ## 2. Evaluation record (`<run dir>/lc_eval.json`, written by the future `lc_train_eval.py`)
 
 ```json
-{"schema": "lc-eval/1", "system": "kinematics", "seed": 1703, "role": "curve",
+{"schema": "lc-eval/1", "system": "kinematics", "seed": 2703, "role": "curve",
  "scene_train_counts": {"<scene>": 800, ...},
  "scenes": {"<scene>": {"D_pos_T8":  {"trajectory_ids": [1600, ..., 1799], "numerator": [...], "denominator": [...]},
                         "D_pos_T16": {...}, "D_resp_T8": {...}, "D_resp_T16": {...}}}}
 ```
 
-- role `curve`: all scenes at one fraction, seed 1703; seed 1704 only at 100 %. role `add`: seed 1703, added scenes
-  at 3200 or 6400, every other scene at 1600. role `confirm`: seed 1703, counts must equal the decided counts.
+- role `curve`: all scenes at one fraction, seed 2703; seed 2704 only at 100 %. role `add`: seed 2703, added scenes
+  at 3200 or 6400, every other scene at 1600. role `confirm`: seed 2703, counts must equal the decided counts.
 - Per trajectory, numerator and denominator are the sums over that trajectory's windows; D = sum(num) / sum(den)
   (ratio of sums, as the supplementary preregistration). D_pos covers all 200 validation trajectories; D_resp is
   optional per scene (both horizons or neither) and covers the eligible trajectories. Every run must use the same
@@ -42,8 +42,8 @@ Validation and test ids are never in a subset. Only the sizes 200, 400, 800, 160
 
 ## 3. Rule as implemented (per scene s, metric m)
 
-- delta = max(0.05 * D_100, 0.005, 2 * SE_boot(D_50 - D_100), |D_100(1703) - D_100(1704)|); the seed term is omitted
-  and reported when there is no seed-1704 run. SE_boot: paired trajectory-cluster bootstrap, B = 2000, generator
+- delta = max(0.05 * D_100, 0.005, 2 * SE_boot(D_50 - D_100), |D_100(2703) - D_100(2704)|); the seed term is omitted
+  and reported when there is no seed-2704 run. SE_boot: paired trajectory-cluster bootstrap, B = 2000, generator
   seeded from (system, scene, metric, pair), SD with ddof 1.
 - add if any metric has D_50 - D_100 > delta (strict). Then one add run with the scene at 3200; double again to 6400
   if D_1600 - D_3200 > delta_step for any metric; never beyond 6400; still improving at 6400 is flagged.

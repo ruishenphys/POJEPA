@@ -1,13 +1,14 @@
 """LC1: training-set size per scene for the learning-curve pre-run (nested subsets and the frozen decision rule).
 
 Source of the rule: task sheet `task-sheets/2026-12-17_learning-curve-prerun/2026-12-17_learning-curve-prerun_for-vastai.md`
+(frozen copy at the design lock 2026-12-17T12:15Z: `unified-plan/stage-plan/design-lock/2026-12-17_learning-curve-task-sheet-frozen.md`)
 section 5, frozen before any result. This module implements it literally; the constants below are that section's numbers
 and are not configuration. Only the dataset layout (scene keys of each system, id ranges) is read from a layout file,
 because dataset v1.4 has not frozen its scene identifiers yet.
 
 Notation (per scene s and metric m, metrics are ratio-of-sums errors, lower is better):
-  D_f        value at training fraction f (of the base training count, 1600), seed 1703
-  delta      max(0.05 * D_100, 0.005, 2 * SE_boot(D_50 - D_100), |D_100(seed 1703) - D_100(seed 1704)|)
+  D_f        value at training fraction f (of the base training count, 1600), seed 2703
+  delta      max(0.05 * D_100, 0.005, 2 * SE_boot(D_50 - D_100), |D_100(seed 2703) - D_100(seed 2704)|)
   add        some metric has D_50 - D_100 > delta
   reduce     smallest tested f with D_f' - D_100 <= delta / 2 for every metric and every tested f' >= f
   keep       otherwise (the 50 -> 100 gain lies in (delta/2, delta])
@@ -40,8 +41,8 @@ import numpy as np
 # ---- frozen constants of task sheet section 5 (do not change after results exist) ----
 FRACTIONS = (0.125, 0.25, 0.5, 1.0)          # nested curve fractions of the base training count
 ADD_MULTIPLIERS = (2, 4)                      # 200 % and 400 %; never beyond 400 %
-CURVE_SEED = 1703
-SEED_REFERENCE = 1704                         # second 100 % run, seed-noise term only
+CURVE_SEED = 2703
+SEED_REFERENCE = 2704                         # second 100 % run, seed-noise term only
 RELATIVE_TOLERANCE = 0.05
 ABSOLUTE_TOLERANCE = 0.005                    # one tenth of the strictest exam tier r = 0.05
 SE_MULTIPLIER = 2.0
@@ -280,7 +281,7 @@ def bootstrap_se(a: MetricData, b: MetricData, *, key: tuple, replicates: int = 
 
 
 def tolerance(d_reference: float, se: float, seed_gap: float | None) -> tuple:
-    """delta and its four terms; the seed term is omitted (None) when the seed-1704 run is missing."""
+    """delta and its four terms; the seed term is omitted (None) when the seed-2704 run is missing."""
     terms = dict(relative=RELATIVE_TOLERANCE*d_reference, absolute=ABSOLUTE_TOLERANCE, bootstrap=SE_MULTIPLIER*se,
                  seed_gap=seed_gap)
     return max(v for v in terms.values() if v is not None), terms
@@ -351,7 +352,7 @@ def decide(runs, system: str, layout: Layout) -> dict:
                 for f2 in FRACTIONS[i+1:]:
                     if d[f2]-d[f] > delta:
                         violations.append(dict(metric=m, smaller=f, larger=f2, worsening=d[f2]-d[f], delta=delta))
-            rows[m] = dict(D={str(f): d[f] for f in FRACTIONS}, D100_seed1704=None if reference is None else
+            rows[m] = dict(D={str(f): d[f] for f in FRACTIONS}, D100_seed2704=None if reference is None else
                            reference.metrics[scene][m].value, gain_50_100=gain, se_boot_50_100=se, delta=delta,
                            delta_terms=terms, reduce_limit=REDUCE_SHARE*delta)
         # rule 2: smallest f such that every tested f' >= f is within delta/2 of D_100 on every metric
@@ -402,7 +403,7 @@ def decide(runs, system: str, layout: Layout) -> dict:
                 if not improved:
                     break
                 if size == float(ADD_MULTIPLIERS[-1]):
-                    flags.append("still_improving_at_cap")
+                    flags.append("not_saturated_at_cap")
                     break
                 prev_size, prev_run, size = size, run, size*2
         final = count_for(size, layout)

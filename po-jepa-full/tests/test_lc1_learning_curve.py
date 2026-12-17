@@ -48,15 +48,15 @@ def write_run(root, name, *, role, seed, counts, values, system="toy", resp=None
     return d/"lc_eval.json"
 
 
-def curve(root, curves, *, seed1704=None, resp=None):
+def curve(root, curves, *, seed2704=None, resp=None):
     """curves: scene -> (D_12.5, D_25, D_50, D_100) for D_pos_T8 (T16 is 1.5x)."""
     for k, f in enumerate(lc.FRACTIONS):
         c = int(f*1600)
-        write_run(root, f"f{f}-s1703", role="curve", seed=1703, counts={"a": c, "b": c},
+        write_run(root, f"f{f}-s2703", role="curve", seed=2703, counts={"a": c, "b": c},
                   values={s: v[k] for s, v in curves.items()},
                   resp=None if resp is None else {s: v[k] for s, v in resp.items()})
-    if seed1704 is not None:
-        write_run(root, "f1.0-s1704", role="curve", seed=1704, counts={"a": 1600, "b": 1600}, values=seed1704,
+    if seed2704 is not None:
+        write_run(root, "f1.0-s2704", role="curve", seed=2704, counts={"a": 1600, "b": 1600}, values=seed2704,
                   resp=None if resp is None else {s: v[3] for s, v in resp.items()})
 
 
@@ -151,7 +151,7 @@ def test_flat_scene_reduces_to_floor_and_improving_scene_adds(tmp_path):
     assert a["curve_verdict"] == "reduce" and a["reduce_fraction"] == 0.125 and a["decided_count"] == 200
     assert b["curve_verdict"] == "add" and b["add_metrics"] == ["D_pos_T8", "D_pos_T16"]
     assert b["status"] == "pending_add_run" and out["next_runs"] == [
-        dict(role="add", seed=1703, scene_train_counts={"a": 1600, "b": 3200})]
+        dict(role="add", seed=2703, scene_train_counts={"a": 1600, "b": 3200})]
     assert out["complete"] is False and out["seed_gap_term"] is False and "omitted" in out["seed_gap_note"]
     row = b["metrics"]["D_pos_T8"]
     assert row["delta"] == pytest.approx(0.01) and row["gain_50_100"] == pytest.approx(0.1)
@@ -197,12 +197,12 @@ def test_worse_with_more_data_blocks_reduction(tmp_path):
 
 
 def test_seed_gap_widens_delta(tmp_path):
-    curve(tmp_path, {"a": (0.5, 0.4, 0.3, 0.2), "b": FLAT}, seed1704={"a": 0.35, "b": 0.1})
+    curve(tmp_path, {"a": (0.5, 0.4, 0.3, 0.2), "b": FLAT}, seed2704={"a": 0.35, "b": 0.1})
     out = decide(tmp_path)
     a = out["scenes"]["a"]
     assert out["seed_gap_term"] is True and out["seed_gap_note"] is None
     assert a["metrics"]["D_pos_T8"]["delta_terms"]["seed_gap"] == pytest.approx(0.15)
-    assert a["metrics"]["D_pos_T8"]["D100_seed1704"] == pytest.approx(0.35)
+    assert a["metrics"]["D_pos_T8"]["D100_seed2704"] == pytest.approx(0.35)
     # gain 0.1 <= delta 0.15 on T8; T16: gap 0.225, gain 0.15 -> no add; 50 % is 0.1 above (> 0.075): keep
     assert a["curve_verdict"] == "keep"
 
@@ -210,7 +210,7 @@ def test_seed_gap_widens_delta(tmp_path):
 def test_bootstrap_noise_widens_delta(tmp_path):
     curve(tmp_path, {"a": (2.0, 1.5, 1.04, 1.0), "b": FLAT})
     noisy = np.random.default_rng(3).uniform(-0.9, 0.9, 200)      # sd about 0.52; numerators stay positive
-    path = tmp_path/"f0.5-s1703"/"lc_eval.json"
+    path = tmp_path/"f0.5-s2703"/"lc_eval.json"
     raw = json.loads(path.read_text())
     raw["scenes"]["a"]["D_pos_T8"] = metric(1.04, noise=noisy-noisy.mean())
     path.write_text(json.dumps(raw))
@@ -229,21 +229,21 @@ def test_resp_metrics_where_eligible(tmp_path):
 # ---------------------------------------------------------------- add steps and confirmation ----
 def test_add_steps_double_until_no_gain_or_cap(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": (0.5, 0.4, 0.3, 0.2)})
-    write_run(tmp_path, "add-3200", role="add", seed=1703, counts={"a": 1600, "b": 3200}, values={"a": 0.1, "b": 0.15})
+    write_run(tmp_path, "add-3200", role="add", seed=2703, counts={"a": 1600, "b": 3200}, values={"a": 0.1, "b": 0.15})
     out = decide(tmp_path)
     assert out["next_runs"][0]["scene_train_counts"] == {"a": 1600, "b": 6400}
-    write_run(tmp_path, "add-6400", role="add", seed=1703, counts={"a": 1600, "b": 6400}, values={"a": 0.1, "b": 0.1})
+    write_run(tmp_path, "add-6400", role="add", seed=2703, counts={"a": 1600, "b": 6400}, values={"a": 0.1, "b": 0.1})
     out = decide(tmp_path)
     b = out["scenes"]["b"]
-    assert b["decided_count"] == 6400 and "still_improving_at_cap" in b["flags"]
+    assert b["decided_count"] == 6400 and "not_saturated_at_cap" in b["flags"]
     step = b["add_steps"][1]["metrics"]["D_pos_T8"]
     assert step["D_previous"] == pytest.approx(0.15) and step["delta"] == pytest.approx(0.005)
-    assert out["next_runs"] == [dict(role="confirm", seed=1703, scene_train_counts={"a": 200, "b": 6400})]
+    assert out["next_runs"] == [dict(role="confirm", seed=2703, scene_train_counts={"a": 200, "b": 6400})]
 
 
 def test_add_step_without_gain_stays_at_3200(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": (0.5, 0.4, 0.3, 0.2)})
-    write_run(tmp_path, "add-3200", role="add", seed=1703, counts={"a": 1600, "b": 3200},
+    write_run(tmp_path, "add-3200", role="add", seed=2703, counts={"a": 1600, "b": 3200},
               values={"a": 0.1, "b": 0.195})
     b = decide(tmp_path)["scenes"]["b"]
     assert b["decided_count"] == 3200 and b["add_steps"][0]["improved_metrics"] == [] and not b["flags"]
@@ -252,7 +252,7 @@ def test_add_step_without_gain_stays_at_3200(tmp_path):
 def test_confirmation_pass_fail_and_count_check(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": (0.3, 0.2045, 0.204, 0.2)})
     assert decide(tmp_path)["next_runs"][0]["scene_train_counts"] == {"a": 200, "b": 400}
-    write_run(tmp_path, "confirm", role="confirm", seed=1703, counts={"a": 200, "b": 400},
+    write_run(tmp_path, "confirm", role="confirm", seed=2703, counts={"a": 200, "b": 400},
               values={"a": 0.104, "b": 0.215})
     out = decide(tmp_path)
     assert out["complete"] is True and out["next_runs"] == []
@@ -263,14 +263,14 @@ def test_confirmation_pass_fail_and_count_check(tmp_path):
     assert b["decided_count"] == 400 and b["status"] == "final"
     bad = tmp_path/"bad"
     curve(bad, {"a": FLAT, "b": FLAT})
-    write_run(bad, "confirm", role="confirm", seed=1703, counts={"a": 200, "b": 400}, values={"a": 0.1, "b": 0.1})
+    write_run(bad, "confirm", role="confirm", seed=2703, counts={"a": 200, "b": 400}, values={"a": 0.1, "b": 0.1})
     with pytest.raises(ValueError, match="differ from the decided counts"):
         decide(bad)
 
 
 def test_confirmation_refused_while_add_pending(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": (0.5, 0.4, 0.3, 0.2)})
-    write_run(tmp_path, "confirm", role="confirm", seed=1703, counts={"a": 200, "b": 3200}, values={"a": .1, "b": .1})
+    write_run(tmp_path, "confirm", role="confirm", seed=2703, counts={"a": 200, "b": 3200}, values={"a": .1, "b": .1})
     with pytest.raises(ValueError, match="pending"):
         decide(tmp_path)
 
@@ -283,14 +283,15 @@ def test_confirmation_refused_while_add_pending(tmp_path):
     (lambda r: r["scenes"]["a"]["D_pos_T8"]["denominator"].__setitem__(0, -1.), "non-negative"),
     (lambda r: r["scenes"]["a"].pop("D_pos_T16"), "needs"),
     (lambda r: r["scenes"]["a"].update(D_resp_T8=metric(0.1)), "both horizons"),
-    (lambda r: r.update(seed=1704), "seed"),
+    (lambda r: r.update(seed=2704), "seed"),
+    (lambda r: r.update(seed=1703), "seed"),          # formal seeds 1703-1705 are never pre-run seeds
     (lambda r: r.update(scene_train_counts={"a": 800, "b": 400}), "same curve fraction"),
     (lambda r: r.update(scene_train_counts={"a": 1000, "b": 1000}), "tested sizes"),
     (lambda r: r.update(schema="lc-eval/0"), "schema"),
 ])
 def test_invalid_eval_records_are_rejected(tmp_path, edit, match):
     curve(tmp_path, {"a": FLAT, "b": FLAT})
-    path = tmp_path/"f0.5-s1703"/"lc_eval.json"
+    path = tmp_path/"f0.5-s2703"/"lc_eval.json"
     raw = json.loads(path.read_text())
     edit(raw)
     path.write_text(json.dumps(raw))
@@ -300,17 +301,17 @@ def test_invalid_eval_records_are_rejected(tmp_path, edit, match):
 
 def test_incomplete_or_duplicate_or_mismatched_runs_are_rejected(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": FLAT})
-    (tmp_path/"f0.25-s1703"/"lc_eval.json").unlink()
+    (tmp_path/"f0.25-s2703"/"lc_eval.json").unlink()
     with pytest.raises(ValueError, match="curve incomplete"):
         decide(tmp_path)
     dup = tmp_path/"dup"
     curve(dup, {"a": FLAT, "b": FLAT})
-    write_run(dup, "again", role="curve", seed=1703, counts={"a": 800, "b": 800}, values={"a": .1, "b": .1})
+    write_run(dup, "again", role="curve", seed=2703, counts={"a": 800, "b": 800}, values={"a": .1, "b": .1})
     with pytest.raises(ValueError, match="two curve runs"):
         decide(dup)
     mis = tmp_path/"mis"
     curve(mis, {"a": FLAT, "b": FLAT}, resp={"b": FLAT})
-    path = mis/"f0.5-s1703"/"lc_eval.json"
+    path = mis/"f0.5-s2703"/"lc_eval.json"
     raw = json.loads(path.read_text())
     for m in ("D_resp_T8", "D_resp_T16"):
         raw["scenes"]["b"][m] = metric(0.1, ids=VAL[:121])
@@ -330,11 +331,11 @@ def test_command_line_tools(tmp_path):
     layout = tmp_path/"layout.json"
     layout.write_text(json.dumps(TOY.as_dict()))
     runs = tmp_path/"runs"
-    curve(runs, {"a": FLAT, "b": (0.3, 0.2045, 0.204, 0.2)}, seed1704={"a": 0.1, "b": 0.2})
+    curve(runs, {"a": FLAT, "b": (0.3, 0.2045, 0.204, 0.2)}, seed2704={"a": 0.1, "b": 0.2})
     res = _tool("lc_decide.py", "--system", "toy", "--runs", runs, "--layout", layout, "--out", tmp_path/"d.json")
     assert res.returncode == 3, res.stderr
     assert "next run: confirm" in res.stdout
-    write_run(runs, "confirm", role="confirm", seed=1703, counts={"a": 200, "b": 400}, values={"a": 0.1, "b": 0.2})
+    write_run(runs, "confirm", role="confirm", seed=2703, counts={"a": 200, "b": 400}, values={"a": 0.1, "b": 0.2})
     res = _tool("lc_decide.py", "--system", "toy", "--runs", runs, "--layout", layout, "--out", tmp_path/"d.json")
     assert res.returncode == 0, res.stderr
     assert json.loads((tmp_path/"d.json").read_text())["final_counts"] == {"a": 200, "b": 400}

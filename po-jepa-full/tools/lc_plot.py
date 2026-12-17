@@ -2,7 +2,7 @@
 
   python tools/lc_plot.py --system kinematics --runs /runs/kinematics --out /return/kinematics-curves.png
 
-One row per scene, one column per metric reported by some scene. Points: seed-1703 curve (o), seed-1704 at 100 % (x), add runs (s),
+One row per scene, one column per metric reported by some scene. Points: seed-2703 curve (o), seed-2704 at 100 % (x), add runs (s),
 confirmation run (*). Lines: D_100 + delta (add threshold for the 50 % point, dashed) and D_100 + delta/2 (reduce
 limit, dotted). The title states the verdict and the final count. The plot recomputes the decision with the same
 library as lc_decide.py, so the two cannot disagree.
@@ -37,9 +37,9 @@ def plot(decision: dict, runs: list, out: str) -> None:
             r = row["metrics"][m]
             xs = [f*base for f in lc.FRACTIONS]
             ys = [r["D"][str(f)] for f in lc.FRACTIONS]
-            ax.plot(xs, ys, "o-", color="#1f5fa8", label="seed 1703")
-            if r["D100_seed1704"] is not None:
-                ax.plot([base], [r["D100_seed1704"]], "x", color="#c0392b", ms=8, label="seed 1704")
+            ax.plot(xs, ys, "o-", color="#1f5fa8", label="seed 2703")
+            if r["D100_seed2704"] is not None:
+                ax.plot([base], [r["D100_seed2704"]], "x", color="#c0392b", ms=8, label="seed 2704")
             for st in row["add_steps"]:
                 ax.plot([st["count"]], [st["metrics"][m]["D"]], "s", color="#2e8b57", label="add run")
             if confirm is not None:
