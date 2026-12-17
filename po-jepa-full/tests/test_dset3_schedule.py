@@ -261,6 +261,8 @@ def test_v13_controls_equal_schedule_generate_and_carry_the_record(active_datase
 
 def test_v13_dw_drive_is_three_times_the_old_draw():
     from po_jepa import variants
+    if variants.V13_CHOICES["D1"] != "A":
+        pytest.skip("S8 decision 1 switched away from option A")
     for tid in range(200):
         for mode in variants.PRAND_MODES:
             old = variants.prand_draw("double_well", mode, tid)
@@ -282,3 +284,45 @@ def test_long_controls_lengths_relaxed_only_under_protocol(active_dataset):
     active_dataset("double_well~horizon=64:2000")
     with pytest.raises(ValueError, match="1/2/4/8"):
         systems.LongControls(0, starts, ends, values)
+
+
+def test_s8_switch_defaults_are_the_recommended_options():
+    from po_jepa import variants
+    assert variants.V13_CHOICES == {"D1": "A", "D3": "A"}
+    assert variants.PRAND_V13 is variants._PRAND_V13_OPTIONS["A"] and variants.V13_FIXED == {}
+    assert "push" in variants.SCHEDULE_SYSTEMS
+    assert "push" not in variants._schedule_systems("B") and len(variants._schedule_systems("B")) == len(variants.SCHEDULE_SYSTEMS)-1
+
+
+@pytest.mark.parametrize("option", ["A", "B", "C"])
+def test_s8_d1_options_switch_the_ranges(monkeypatch, option):
+    from po_jepa import variants
+    monkeypatch.setattr(variants, "PRAND_V13", variants._PRAND_V13_OPTIONS[option])
+    monkeypatch.setattr(variants, "V13_FIXED", variants._V13_FIXED_OPTIONS[option])
+    lo, hi = {"A": (3., 12.), "B": (1., 4.), "C": (1., 3.5)}[option]
+    for tid in range(100):
+        dw = variants.prand_draw("double_well", "train", tid, "v13")
+        assert lo <= dw["drive"] <= hi
+        old = variants.prand_draw("double_well", "train", tid)
+        assert {k: v for k, v in dw.items() if k != "drive"} == {k: v for k, v in old.items() if k != "drive"}
+        p = variants.prand_draw("pendulum", "train", tid, "v13")
+        if option == "C":
+            assert .5 <= p["g_over_l"] <= 1.3 and .1 <= p["drive"] <= .4
+        else:
+            assert p == variants.prand_draw("pendulum", "train", tid)
+    v = variants.parse("pendulum", "horizon=64,prand=train,schedule=v13,tubelet=pair")
+    tp = variants.trajectory_params("pendulum", v, 3)
+    assert ({"init_angle": .6, "init_rate": .5}.items() <= tp.items()) == (option == "C")
+    v6 = variants.parse("pendulum", "horizon=64,prand=train,tubelet=pair")
+    assert "init_angle" not in variants.trajectory_params("pendulum", v6, 3)
+
+
+def test_s8_pendulum_initial_default_is_bitwise_the_old_draw():
+    from po_jepa import second_order
+    P = second_order.SYSTEMS["pendulum"]
+    for tid in range(50):
+        g = second_order.rng("pendulum", tid, 0)
+        old = np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
+        assert np.array_equal(P.initial(tid, {}), old)
+        q = P.initial(tid, {"init_angle": .6, "init_rate": .5})
+        assert abs(q[0]) <= .6 and abs(q[1]) <= .5

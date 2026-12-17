@@ -118,6 +118,38 @@ def one(args):
     return out
 
 
+def expected_dx(x):
+    """Expected counterfactual displacement of a damped push from rest relative to the no-push branch:
+    ref (L - (1 - exp(-gamma L)) / gamma), ref = steady velocity difference; undamped rows have no reference (None)."""
+    g, L, ref = x["gamma"], x["L"], x["ref"]
+    if not g > 0. or not math.isfinite(ref):
+        return None
+    return ref*(L-(1.-math.exp(-g*L))/g)
+
+
+def s1_variants(rows):
+    """S1 under the three readings of the S8 report (decision 2, item b): r10 text, refinement 1 (gamma L < ln 5 judged by
+    displacement), refinement 2 = the revised definition (also 'weak' only when the expected displacement < 3f). Truncated
+    segments are outside every denominator; shares are of all push rows."""
+    n = len(rows)
+    r10 = [x for x in rows if x["cat"] in ("saturating", "non_saturating") and not x["trunc"]]
+    ref1 = [x for x in rows if x["cat2"] in ("saturating", "non_saturating", "slow_saturating") and not x["trunc"]]
+    den, ok = [], []
+    for x in rows:
+        if x["trunc"] or x["cat2"] in ("static", "error"):
+            continue
+        if x["cat2"] in ("weak", "slow_saturating"):
+            e = expected_dx(x)
+            if e is None or e < 3*F_PX:
+                continue
+            den.append(x); ok.append(x["dx"] >= 3*F_PX if x["cat2"] == "weak" else x["ok2"])
+        else:
+            den.append(x); ok.append(x["ok2"])
+    return {"r10": {"denominator_share": len(r10)/n, "pass_rate": float(np.mean([x["ok"] for x in r10]))},
+            "refined1": {"denominator_share": len(ref1)/n, "pass_rate": float(np.mean([x["ok2"] for x in ref1]))},
+            "displacement": {"denominator_share": len(den)/n, "pass_rate": float(np.mean(ok))}}
+
+
 def summarize(res):
     ok = [r for r in res if "error" not in r]
     step = np.concatenate([r["step"] for r in ok])

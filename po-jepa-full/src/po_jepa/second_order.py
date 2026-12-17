@@ -238,7 +238,9 @@ class Pendulum(SecondOrder):
 
     def initial(self, trajectory_id, params):
         g = rng(self.name, trajectory_id, 0)
-        return np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
+        # DSET3 S8 决定 1 选项 C：schedule=v13 时 variants.V13_FIXED 可把初值范围收窄（init_angle、init_rate）；缺省 = 原分布
+        a, w = float(params.get("init_angle", math.pi)), float(params.get("init_rate", 3.))
+        return np.array([g.uniform(-a, a), g.uniform(-w, w)])
 
     def field(self, q, u, gl, gamma, k=None):
         """k：动作系数（rad/s² 每单位动作）= K·drive（PRAND）；None = 原常数 K。"""

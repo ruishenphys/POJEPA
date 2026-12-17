@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.model_selection import KFold
+from sklearn.model_selection import GroupKFold, KFold
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dset_v13_mainscenes as M  # noqa: E402
@@ -63,9 +63,12 @@ def targets(rows):
     return np.array([[new.value[0], new.value[1], new.natural_end-new.start] for _, _, new, _ in rows])
 
 
-def oof(Xf, y, seed=0):
+def oof(Xf, y, groups=None, seed=0):
+    """5-fold out-of-fold predictions; with groups (trajectory ids) the folds never split a trajectory (GroupKFold), so windows of
+    the same trajectory are never on both sides (needed with all_starts)."""
     pred = np.zeros_like(y)
-    for tr, te in KFold(5, shuffle=True, random_state=seed).split(Xf):
+    folds = (GroupKFold(5).split(Xf, y, groups) if groups is not None else KFold(5, shuffle=True, random_state=seed).split(Xf))
+    for tr, te in folds:
         m = HistGradientBoostingRegressor(max_iter=100, max_depth=3, learning_rate=.1, random_state=0).fit(Xf[tr], y[tr])
         pred[te] = m.predict(Xf[te])
     return pred
@@ -75,8 +78,8 @@ def r2(y, p):
     return 1.-np.sum((y-p)**2)/max(np.sum((y-y.mean())**2), 1e-300)
 
 
-def gain(B, Xs, y):
-    pb, ps = oof(B, y), oof(np.hstack((B, Xs)), y)
+def gain(B, Xs, y, groups=None):
+    pb, ps = oof(B, y, groups), oof(np.hstack((B, Xs)), y, groups)
     return r2(y, ps)-r2(y, pb), pb, ps
 
 
@@ -113,12 +116,12 @@ def run(scene, R, reps=100, all_starts=False, null_upper=20):
     res = {"n_windows": len(rows), "n_trajectories": int(len(np.unique(groups))), "all_starts": all_starts}
     for k, name in enumerate(("u_x", "u_y", "length")):
         y = Y[:, k]
-        g0, pb, ps = gain(B, Xs, y)
+        g0, pb, ps = gain(B, Xs, y, groups)
         up = boot_upper(y, pb, ps, groups)
         null, null_up = [], []
         for r in range(reps):
             yr = redraw(rows, scene, r)[:, k]
-            gr, pbr, psr = gain(B, Xs, yr)
+            gr, pbr, psr = gain(B, Xs, yr, groups)
             null.append(gr)
             if r < null_upper:
                 null_up.append(boot_upper(yr, pbr, psr, groups, reps=200))
@@ -129,12 +132,38 @@ def run(scene, R, reps=100, all_starts=False, null_upper=20):
     return res
 
 
+def positive_control(scene, R, strengths=(.01, .02, .05), reps=10, all_starts=True):
+    """Known-strength leak: y' = y + a std(y) z, z = the standardised first state feature (plus a fresh N(0,1) mix per rep so the
+    reps differ), a = sqrt(r/(1-r)) so the state explains a share r of the variance of y'. Detection = share of reps where the
+    gate fails (upper95 >= 0.02). The gate should catch r = 0.05 and mostly r = 0.02."""
+    rows = windows(R, scene, all_starts=all_starts)
+    B, Xs = features(R, rows, scene)
+    Y = targets(rows)
+    groups = np.array([i for i, *_ in rows])
+    out = {}
+    for r in strengths:
+        a = (r/(1.-r))**.5; det = []; gains = []
+        for rep in range(reps):
+            g = np.random.default_rng([rep, int(r*1000)])
+            w = g.normal(size=Xs.shape[1]); z = (Xs-Xs.mean(0))/Xs.std(0)@w
+            z = (z-z.mean())/z.std()
+            y = Y[:, 0]+a*Y[:, 0].std()*z
+            g0, pb, ps = gain(B, Xs, y, groups)
+            up = boot_upper(y, pb, ps, groups, reps=200)
+            det.append(up >= .02); gains.append(g0)
+        out[str(r)] = {"detected_share": float(np.mean(det)), "gain_median": float(np.median(gains))}
+    return out
+
+
 if __name__ == "__main__":
     out = {}
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 100
     all_starts = len(sys.argv) > 3 and sys.argv[3] == "all"
+    positive = len(sys.argv) > 4 and sys.argv[4] == "positive"
     for scene, drive in (("double_well", (3., 12.)), ("pendulum", None)):
         R = M.build(scene, range(2000), drive=drive)
         out[scene] = run(scene, R, reps, all_starts)
+        if positive:
+            out[scene]["positive_control"] = positive_control(scene, R, all_starts=all_starts)
         print(scene, json.dumps(out[scene]), flush=True)
     Path(sys.argv[1]).write_text(json.dumps(out, indent=1))

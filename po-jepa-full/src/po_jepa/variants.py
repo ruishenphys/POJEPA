@@ -71,7 +71,8 @@ PARAMS = {
     # S23b：二阶场景（物理与渲染在 po_jepa.second_order，那里的 PARAMS 就是这五项；范围的依据见 docs/segments/S23a.md §3）
     # PRAND：二阶场景的 drive 乘各自的动作常数 K（单摆 4、小车摆 1.5、弹球 1.5；波动是激振源速度 SPEED = 0.4），默认 1 = 原式；
     # 小车摆另加 gravity（原常数 G = 9.81）和 pole_damping（原常数 POLE_DAMPING = 0.1 s⁻¹）
-    "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
+    # DSET3：g/l 下限 4 → 0.4、drive 下限 0.25 → 0.08，给 S8 决定 1 的选项 C（慢的小摆）留出区间；只放宽允许范围，默认值不变
+    "pendulum": {"g_over_l": (9.81, (.4, 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.08, 4.))},
     "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
     "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4)), "drive": (1., (.25, 2.5))},
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.)), "gravity": (9.81, (2., 20.)),
@@ -95,8 +96,21 @@ SCHEDULES = ("v13",)           # DSET3：动作协议版本（schedule=v13）
 SCHEDULE_HORIZON = 64           # schedule=v13 的轨迹长度（r10 §2：64 tick，上下文 32）
 # schedule=v13 可用的主场景：双井、摆和经典九场景（physics_exam_classical.SCENES）。规律审计系统 M1–M3 不走这个调节项，
 # 走 spec=3（physlaw.core.commanded 按规格版本切到 physlaw.schedule）
-SCHEDULE_SYSTEMS = ("double_well", "pendulum", "van_der_pol", "multi_particle", "landscape", "push", "bouncing_balls",
-                    "cart_pole", "spring_chain")
+# DSET3 S8：三张待 Jerry 拍板的卡片（2026-12-17 预演后）各对应一个开关，默认值是卡片上的推荐项（A）。改一个字母就切换，
+# 说明见 redesign/dryrun/2026-12-17_S8-decisions.md。
+#   D1（双井 drive 与 S6 16 像素线）：A = 双井 [3,12]（Jerry 01:03 定的），S6 降为诊断；B = 双井回 [1,4]；
+#       C = S6 保持硬门槛：双井 [1,3.5]，单摆改成慢的小摆（g/l [0.5,1.3]、drive [0.1,0.4]、初角 ±0.6 rad、初角速度 ±0.5 rad/s）
+#   D3（push 的朝目标推）：A = push 也用 v1.3 开环协议；B = push 不进 v1.3（保持旧版）
+#   D2（判法修订）不改数据，开关在 tools/dset_v13_gates.py
+V13_CHOICES = {"D1": "A", "D3": "A"}
+_SCHEDULE_SYSTEMS_ALL = ("double_well", "pendulum", "van_der_pol", "multi_particle", "landscape", "push", "bouncing_balls",
+                         "cart_pole", "spring_chain")
+def _schedule_systems(d3: str) -> tuple:
+    assert d3 in ("A", "B")
+    return tuple(s for s in _SCHEDULE_SYSTEMS_ALL if not (s == "push" and d3 == "B"))
+
+
+SCHEDULE_SYSTEMS = _schedule_systems(V13_CHOICES["D3"])
 HORIZONS = (32, 64, 128)       # S24a：轨迹的控制 tick 数（帧数 = horizon+1；二阶场景另多 t = −1 一帧）
 # S24b 时间采样（docs/segments/S24b.md）
 FPS = (2, 4, 8, 16)             # 帧率；4 = 原来的每 tick 一帧。帧数 = horizon·fps/4 + 1
@@ -271,7 +285,19 @@ PRAND = {
 }
 # DSET3：schedule=v13 下替换的逐轨迹参数区间（同一位置、同一个均匀数，只换区间）。双井 drive 整体乘 3：训练 [3,12]、外推 [2.1,3]
 # （Jerry 2026-12-17 卡片“整体乘 3，范围 [3, 12]”；外推区间跟着乘 3 是本线程的读法）。对数刻度下同一编号的 drive 正好是旧值的 3 倍
-PRAND_V13 = {"double_well": {"drive": _R(3., 12., 2.1, 3.)}}
+# D1 的三个选项（V13_CHOICES["D1"]）。C 的区间来自 2026-12-17 可行区间扫描（每档 1000 条，S6 0/90、0/45 格超线），见
+# redesign/dryrun/2026-12-17_D1C-feasibility.md；外推区间按各自训练区间往外接一段（本线程自定）
+_PRAND_V13_OPTIONS = {
+    "A": {"double_well": {"drive": _R(3., 12., 2.1, 3.)}},
+    "B": {},                                                    # 双井 drive 用 PRAND 原表 [1,4]
+    "C": {"double_well": {"drive": _R(1., 3.5, .7, 1.)},
+          "pendulum": {"g_over_l": _R(.5, 1.3, 1.3, 1.6), "drive": _R(.1, .4, .4, .52)}},
+}
+PRAND_V13 = _PRAND_V13_OPTIONS[V13_CHOICES["D1"]]
+# schedule=v13 下数据集级固定的初值范围（只有 D1 = C 时有）：单摆初角 θ ~ U(±init_angle)、初角速度 ~ U(±init_rate)。
+# 写进逐轨迹参数 dict（second_order.Pendulum.initial 读，缺省 π、3 = 原分布，逐位相同）
+_V13_FIXED_OPTIONS = {"A": {}, "B": {}, "C": {"pendulum": {"init_angle": .6, "init_rate": .5}}}
+V13_FIXED = _V13_FIXED_OPTIONS[V13_CHOICES["D1"]]
 # 组合留出：((参数 a, 一侧), (参数 b, 一侧))，一侧 = "hi" / "lo"（训练区间按抽样刻度的上 / 下 1/4）。train 模式拒绝落进任何组合角的
 # 抽样（两个参数的联合分布挖掉一个角，边缘分布在角所在那 1/4 里少了 1/4 的密度；其余参数之间完全独立）
 PRAND_COMBOS = {
@@ -301,8 +327,12 @@ def _check_prand_table() -> None:
     """导入时核 PRAND 表：参数是该场景 PARAMS 里的非整数参数；训练区间、外推区间都在 PARAMS 的允许范围内、lo < hi；
     外推区间与训练区间相接（ext_lo = hi 或 ext_hi = lo）、不重叠；对数刻度的区间端点为正；组合里的参数在表里、一侧是 hi/lo。
     DSET3：PRAND_V13 换过区间的表同样要过这些检查。"""
-    assert set(PRAND_V13) <= set(PRAND)
-    for system, table in [*PRAND.items(), *((s, _prand_table(s, "v13")) for s in PRAND_V13)]:
+    assert V13_CHOICES["D1"] in _PRAND_V13_OPTIONS and set(_PRAND_V13_OPTIONS) == set(_V13_FIXED_OPTIONS)
+    tables = list(PRAND.items())
+    for option in _PRAND_V13_OPTIONS.values():            # 三个选项的表都核（不只是当前选中的）
+        assert set(option) <= set(PRAND)
+        tables += [(s, {**PRAND[s], **option[s]}) for s in option]
+    for system, table in tables:
         for name, r in table.items():
             default, (lo, hi) = PARAMS[system][name]
             assert not isinstance(default, int), (system, name)
@@ -379,9 +409,10 @@ def prand_meta(system: str, mode: str, trajectory_id: int, schedule: str | None 
 def trajectory_params(system: str, v: "Variant", trajectory_id: int) -> dict:
     """这条轨迹实际用的物理参数 dict（交给物理和画面）。prand 关时就是 dict(v.params)（与以前逐位相同）；
     开时是数据集级的固定覆盖（不能和逐轨迹参数重名，validate 核）加上 prand_draw 的抽样。"""
+    fixed = V13_FIXED.get(system, {}) if v.schedule == "v13" else {}
     if v.prand is None:
-        return dict(v.params)
-    return {**dict(v.params), **prand_draw(system, v.prand, trajectory_id, v.schedule)}
+        return {**dict(v.params), **fixed}
+    return {**dict(v.params), **fixed, **prand_draw(system, v.prand, trajectory_id, v.schedule)}
 
 
 def resolve(system: str, v: "Variant", trajectory_id: int) -> "Variant":

@@ -109,7 +109,11 @@ def one(i):
             d = extensions(st, Ya)[lo:]-extensions(st, Yb)[lo:]
             rms = float(np.sqrt(np.mean(np.square(d))))
             cat = "weak" if ref < 3*F_PX else ("short" if L < half else "oscillatory")
-            rows.append({"cat": cat, "ok": bool(rms >= 3*F_PX), "L": L, "half_period": half, "ref": ref, "rms": rms})
+            m = M.masses(st); xa = Ya[-1, :2*n].reshape(n, 2); xb = Yb[-1, :2*n].reshape(n, 2)
+            cm = float(np.linalg.norm(m@(xa-xb))/m.sum())          # measured centre-of-mass displacement (walls included)
+            cm_ref = .5*M.F0*float(np.linalg.norm(seg.value))*L*L/m.sum()   # no-wall reference 1/2 F0 |u| L^2 / M
+            rows.append({"cat": cat, "ok": bool(rms >= 3*F_PX), "L": L, "half_period": half, "ref": ref, "rms": rms,
+                         "cm": cm, "cm_ref": cm_ref})
     out["s1"] = rows
     g = np.random.Generator(np.random.PCG64([1703, 405, BASE+i]))
     s4 = {}
@@ -124,6 +128,18 @@ def one(i):
             s4[s] = None; continue
         s4[s] = float(np.linalg.norm(Ya[-1, :2*n].reshape(n, 2)-Yd[-1, :2*n].reshape(n, 2), axis=-1).max())
     out["s4"] = s4
+    s16 = {}                                   # T = 16 (starts 32 / 38 / 44 only: s + 16 <= 64), same donor rule
+    for s in S.STARTS[:3]:
+        donor = S.generate(NAME, core.rng(NAME, BLOCKS["action_bank"][0]+int(g.integers(1000)), core.STREAM_ACTION)).u
+        ud = u.copy(); ud[s:s+16] = donor[s:s+16]
+        if np.array_equal(ud[s:s+16], u[s:s+16]):
+            s16[s] = None; continue
+        try:
+            Ya = M.advance(X[s+1], u, st, s, 16); Yd = M.advance(X[s+1], ud, st, s, 16)
+        except Exception:  # noqa: BLE001
+            s16[s] = None; continue
+        s16[s] = float(np.linalg.norm(Ya[-1, :2*n].reshape(n, 2)-Yd[-1, :2*n].reshape(n, 2), axis=-1).max())
+    out["s16"] = s16
     return out
 
 
@@ -155,6 +171,23 @@ def summarize(res):
                 eff.setdefault(r["cls"], []).append(v)
     out["S4_T8"] = {"share_ge_3f": float(np.mean([v >= 3*F_PX for vs in eff.values() for v in vs])),
                     "by_class": {c: float(np.mean(np.array(v) >= 3*F_PX)) for c, v in sorted(eff.items())}}
+    eff = {}
+    for r in ok:
+        for v in r.get("s16", {}).values():
+            if v is not None:
+                eff.setdefault(r["cls"], []).append(v)
+    if eff:
+        out["S4_T16"] = {"share_ge_3f": float(np.mean([v >= 3*F_PX for vs in eff.values() for v in vs])),
+                         "by_class": {c: float(np.mean(np.array(v) >= 3*F_PX)) for c, v in sorted(eff.items())}}
+    pushes = [x for x in rows if "cm" in x]
+    if pushes:                                  # D2 revision (a): judge the push by the centre-of-mass displacement
+        out["S1_cm"] = {"n_rows": len(pushes), "measured_ge_3f": float(np.mean([x["cm"] >= 3*F_PX for x in pushes])),
+                        "reference_ge_3f": float(np.mean([x["cm_ref"] >= 3*F_PX for x in pushes])),
+                        "measured_median_px": float(np.median([x["cm"] for x in pushes])),
+                        "reference_median_px": float(np.median([x["cm_ref"] for x in pushes])),
+                        "pass_in_denominator": float(np.mean([x["cm"] >= 3*F_PX for x in pushes if x["cm_ref"] >= 3*F_PX]))
+                        if any(x["cm_ref"] >= 3*F_PX for x in pushes) else None,
+                        "denominator_share": float(np.mean([x["cm_ref"] >= 3*F_PX for x in pushes]))}
     out["class_share"] = {c: sum(r["cls"] == c for r in ok)/len(ok) for c in S.CLASSES}
     return out
 
