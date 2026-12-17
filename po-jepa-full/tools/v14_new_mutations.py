@@ -34,13 +34,22 @@ SC, NLF = "src/po_jepa/physlaw/schedule.py", "tools/v14_new_learnability.py"
 M += [
     (SC, '"projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12))',
          '"projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 13))'),
-    (SC, '"spring_oscillator": _floors(((2, .50),', '"spring_oscillator": _floors(((2, .45),'),
+    (SC, '"spring_oscillator": _floors(((2, .33),', '"spring_oscillator": _floors(((2, .30),'),
     (SC, '"open_chain": (4, 5)}', '"open_chain": (4, 6)}'),
     (NLF, 'a = -P["gamma"][:, None, None]*v+m.G0*u[:, None, :]', 'a = P["gamma"][:, None, None]*v+m.G0*u[:, None, :]'),
     (NLF, 'a = -P["gamma"][:, None, None]*v+m.G0*u[:, None, :]', 'a = -P["gamma"][:, None, None]*v+.5*m.G0*u[:, None, :]'),
     (NLF, 'return (-P["k"][:, None, None]*(x-peg)+', 'return (-P["k"][:, None, None]*(x+peg)+'),
     (NLF, 'F[:, 0] += m.F0*u', 'F[:, 1] += m.F0*u'),
     (NLF, 'v = np.where(below | above, -v, v)', 'v = np.where(below, -v, v)'),
+]
+# Third batch (indices 23-28): visibility-audit registration (gain card option A, 100 % end-point floors x 1.2, settle).
+M += [
+    (F, "    G0 = 3.  ", "    G0 = 2.5 "),
+    (SC, '"open_chain": SystemSchedule((.30+.15, .10, 0., .20, 0., .25)', '"open_chain": SystemSchedule((.30, .10, .15, .20, 0., .25)'),
+    (SC, "(4, .18), (5, .29), (6, .20)", "(4, .18), (5, .19), (6, .20)"),
+    (NLF, "MARGIN = 1.2 ", "MARGIN = 1.1 "),
+    (NLF, "fin[L] = math.ceil(v*margin*100-1e-9)/100", "fin[L] = round(v*margin, 2)"),
+    (SC, '"projectile": (1, 4), "spring_oscillator"', '"projectile": (1, 5), "spring_oscillator"'),
 ]
 
 if __name__ == "__main__":

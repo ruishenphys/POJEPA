@@ -72,7 +72,7 @@ def test_coefficient_tables(name):
 
 
 def test_declared_ranges_and_gains():
-    assert (P.G0, P.COEFS["g"].lo, P.COEFS["g"].hi, P.COEFS["gamma"].hi) == (1.5, .12, .36, .05)
+    assert (P.G0, P.COEFS["g"].lo, P.COEFS["g"].hi, P.COEFS["gamma"].hi) == (3., .12, .36, .05)
     assert (S.F0, S.COEFS["m0"].lo, S.COEFS["m0"].hi, S.COEFS["k"].lo, S.COEFS["k"].hi, S.COEFS["gamma"].hi, S.OFFSET, S.SPEED) == (3., .5, 2., .015, .06, .06, 50., 2.)
     assert C.F0 == 3. and (C.L_LO, C.L_HI) == (54., 90.) and C.NMAX == 3
     assert (C.COEFS["k"].lo, C.COEFS["k"].hi, C.COEFS["gamma"].hi) == (2*(2*math.pi/24)**2/4, 2*(2*math.pi/24)**2, .1)
@@ -102,9 +102,9 @@ def test_projectile_free_flight_is_a_parabola():
 def test_projectile_action_is_an_acceleration_with_drag():
     s = P.setup(4, params={"g": .3, "gamma": .04})
     s = with_geometry(P, s, x0=np.array([[100., 80.]]), v0=np.array([[-1., 3.]]))
-    u = np.zeros((32, 2)); u[:] = [.25, .4]
+    u = np.zeros((32, 2)); u[:] = [.125, .2]     # G0 u = (0.375, 0.6): the ball stays clear of the walls for 32 ticks
     x = P.readout_target(P.trajectory(s, u), s)[:, 0]
-    a = np.array([P.G0*.25, P.G0*.4-.3])
+    a = np.array([P.G0*.125, P.G0*.2-.3])
     # tick -1 has u = 0 (prehistory), so start the closed form at tick 0 from the simulated state
     st0 = P.trajectory(s, u)[1]
     ref = flight(st0[:2], st0[2:4], a, .04, np.arange(0, 33))
@@ -314,17 +314,19 @@ def test_spring_initial_offsets_cover_every_direction():
 # ———————————————————— v1.4 rows (calibrated with tools/v14_new_learnability.py on V14-core's learnability) ————————————————————
 from po_jepa.physlaw import schedule as SCH  # noqa: E402 (S is the spring model above)
 
-V14_ROWS = {"projectile": (("range", (4, 12)), (8, 16), (7, 15), 2),           # push spec, A0 lengths, settle, shortest length
-            "spring_oscillator": (("range", (8, 16)), (16, 32), (8, 10), 2),
-            "open_chain": (("range", (8, 16)), (16, 32), (4, 5), 3)}
+GENERIC_W = (.30, .10, .15, .20, 0., .25)
+# push spec, A0 lengths, settle, shortest length, weights (open chain: no B pulses, floors start at 6, B's 0.15 goes to A)
+V14_ROWS = {"projectile": (("range", (4, 12)), (8, 16), (1, 4), 1, GENERIC_W),
+            "spring_oscillator": (("range", (8, 16)), (16, 32), (8, 10), 2, GENERIC_W),
+            "open_chain": (("range", (8, 16)), (16, 32), (4, 5), 6, (.30+.15, .10, 0., .20, 0., .25))}
 
 
 @pytest.mark.parametrize("name", sorted(V14_ROWS))
 def test_v14_rows_registered_and_respected(name):
-    push, a0, settle, shortest = V14_ROWS[name]
+    push, a0, settle, shortest, weights = V14_ROWS[name]
     row = SCH.schedule_of(name, "v14")
     assert row.push == push and row.a0_push == a0 and row.settle == row.gap == row.rest == settle
-    assert row.weights == (.30, .10, .15, .20, 0., .25)
+    assert row.weights == weights
     assert min(row.amp.lengths) == shortest and max(row.amp.lengths) == 32
     assert set(row.amp.lengths) == set(range(shortest, 33))
     assert all(0. < f <= .5 for _, f in row.amp.u_min)
@@ -336,7 +338,7 @@ def test_v14_rows_registered_and_respected(name):
                 L = s.natural_end-s.start
                 assert L >= shortest and math.hypot(*s.value) >= row.amp.floor(L)-1e-12
                 seen.add(L)
-    assert shortest in seen
+    assert min(seen) >= shortest and (shortest in seen or row.weights[2] == 0.)   # B pulses (1-4) reach the shortest length
 
 
 def test_v14_new_batched_integrators_match_the_repository():
@@ -356,8 +358,9 @@ def test_v14_new_batched_integrators_match_the_repository():
 
 
 def test_v14_new_rows_equal_the_recorded_calibration():
-    """The registered rows are the calibration at sigma = V14_SIGMA (reference/physlaw/v14_new_calibration.json, written by
-    tools/v14_new_learnability.py calibrate_key / merge_calibration): floors per length, settle = p75-p90 of the scene's statistic."""
+    """The registered rows are the recorded calibration (reference/physlaw/v14_new_calibration.json, tools/v14_new_learnability.py
+    calibrate100 / final_row): raw 100 % end-point-corner floors at sigma = V14_SIGMA x 1.2, rounded up to 0.01, lengths over
+    0.5 dropped; settle = p75-p90 of the scene's statistic; the recorded gain is the registered one."""
     import json
     import pathlib
     import sys
@@ -367,8 +370,13 @@ def test_v14_new_rows_equal_the_recorded_calibration():
     cal = json.loads((root/"reference/physlaw/v14_new_calibration.json").read_text())
     sg = str(SCH.V14_SIGMA)
     for name in core.V14_NEW:
-        row = NL.build_row(name, NL.floors(cal[name]["floors"][sg]), NL.settle_range(cal[name]["settle"][sg], NL.SETTLE_KEY[name]))
+        c = cal[name]
+        assert c["sigma"] == SCH.V14_SIGMA and c["margin"] == NL.MARGIN
+        m = core.model(name)
+        assert c["gain"] == (m.G0 if name == "projectile" else m.F0), name
+        row = NL.final_row(name, {"cal": {sg: {"raw": c["raw_floors"]}}, "settle_range": c["settle_range"]})
         assert SCH._systems_v14()[name] == row, name
+        assert tuple(c["settle_range"]) == NL.settle_range(c["settle"], NL.SETTLE_KEY[name])
 
 
 def test_v14_projectile_pushes_only_sideways_or_up():

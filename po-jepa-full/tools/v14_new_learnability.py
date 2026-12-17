@@ -559,3 +559,38 @@ def final_row(name: str, sweep_entry: dict, sigma: float = 1.21, margin: float =
     fin.update(bumped or {})
     fl = floors({str(L): fin.get(L) for L in LENGTHS})
     return build_row(name, fl, tuple(sweep_entry["settle_range"]))
+
+
+# ———————————————————— post-generation acceptance (Jerry 2026-12-17 16:03 UTC; learnability.generate_accepted) ————————————
+def wall_reason(name: str):
+    """exempt callable for LN.AcceptRule: labels a failing segment "wall" when a body is within WALL_NEAR px of a wall at the
+    push start (the label is reported only; exempt_rejects stays True, so wall-blocked trajectories are rejected too)."""
+    rad = core.model(name).RADIUS
+
+    def why(model, P_i, X_i, U_i, start, end):
+        pos = np.asarray(model.positions(np.asarray(X_i)[start]))
+        return "wall" if ((pos < rad+WALL_NEAR) | (pos > BOX-rad-WALL_NEAR)).any() else None
+    return why
+
+
+def accept_rates(name: str, out_path, n: int = 2000, seed: int = 9100) -> dict:
+    """Reject share of learnability.generate_accepted for the registered v1.4 row, training box and end-point corner
+    (EDGE = 0), batched model, sigma = LN.SIGMA_PX. Written after each box."""
+    global EDGE
+    model = scene_model(name)
+    out_path = Path(out_path); res = json.loads(out_path.read_text()) if out_path.exists() else {}
+    rule = LN.AcceptRule(exempt=wall_reason(name))
+    old = EDGE
+    try:
+        for box, corner in (("train", None), ("end_point_corner", model.corner)):
+            EDGE = 0. if corner is not None else old
+            t = time.time()
+            R = LN.generate_accepted(model, n, rule, seed=seed, corner=corner, schedule_system=name)
+            a = R["acceptance"]
+            res[box] = a
+            out_path.write_text(json.dumps(res, indent=1, default=str))
+            print(name, box, a["rejected"], "/", a["generated"], round(a["reject_share"], 4), "alarm" if a["alarm"] else "",
+                  round(time.time()-t), "s", flush=True)
+    finally:
+        EDGE = old
+    return res

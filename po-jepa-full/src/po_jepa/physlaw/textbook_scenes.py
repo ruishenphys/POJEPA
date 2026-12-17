@@ -64,7 +64,8 @@ class Projectile(_Catalogued, DiscSystem):
     RADIUS = 10.
     NMAX = 1
     COLLIDE = False
-    G0 = 1.5                      # px/tick^2 per unit u: the action is an acceleration (kinematics system)
+    G0 = 3.                       # px/tick^2 per unit u: the action is an acceleration (kinematics system). 1.5 before the
+                                  # 2026-12-17 visibility audit; 3 keeps every push length visible (gain card option A, Jerry 16:39 UTC)
     G_LO, G_HI, G_EXT = .12, .36, .48
     GAMMA_HI = .05
     X_LO, X_HI, Y_LO, Y_HI = 40., 216., 24., 120.
