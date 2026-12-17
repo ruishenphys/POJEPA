@@ -96,3 +96,14 @@ data trajectory hits it. The mutation list is `docs/segments/DSET3_F1_mutations.
 | P1 held-out window gate | Unchanged; pending the project owner's decision. | — |
 
 The 1200-trajectory audit is unchanged after fix3 (0 errors, identical contact tick lists, projection displacement 0).
+
+## 8. Review fix4 (DSET3-F1-fix3 re-review: 1 P1, 1 P2)
+
+| finding | change | regression test (fails on cdd43c0, passes now) |
+|---|---|---|
+| P2 a pair separating slowly from contact and pulled back: the end state is below the level, but the bisection took the round-off plateau near tau = 0 as a crossing; zero-impulse events at tau = 0 until the budget raised (two-disc form failing since 60c92b3) | `_crossed(..., strict)`: the strict test of fix3 (a surface at its own level and separating crosses only strictly below it) is now used at the end state, the closest-approach probe and in the bisection. Guard: an event at tau = 0 that leaves the state bit-identical raises "no progress" at once instead of being retried. | `test_separation_pulled_back_is_located_after_the_plateau` (the reviewer's three-disc state: one contact_start at tau ~1e-7), `test_two_discs_separating_and_pulled_back` |
+| (found by the implementer while fixing the above) inelastic collapse: in a touching three-disc cluster pulled together by springs, each plastic impulse left another touching pair separating at 1e-8..1e-6 px/tick; the springs pulled it back and the events accumulated geometrically until "more than 64 events" (27 of 60 random three-disc stress runs) | `_impulses` includes touching pairs separating slower than V_REST = 1e-6 px/tick in the joint impulse; after an impulse with a plastic pair, touching pairs left separating slower than V_REST are brought to rest with it (mass-weighted projection onto J_S v = 0, the limit of the collapse sequence; the kinetic energy can only drop and the loss is booked into D). V_REST is an implementer's choice (5e4 times below V_CONTACT). 0 of 60 after the change. | `test_pressed_triangle_does_not_collapse_in_infinitely_many_events` |
+| P1 held-out window gate | Unchanged; pending the project owner's decision. | — |
+
+The 1200-trajectory audit is unchanged after fix4 (0 errors, identical contact tick lists, projection displacement 0). The
+4-disc chain stress search still raises "cannot be resolved at the finest step" in about a third of runs (section 5).
