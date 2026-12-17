@@ -60,3 +60,11 @@
 - P3：`--summary` 在 Windows 上会放过 `C:escape.json`、`a.json:stream.json`。改为只收字母数字开头、只含 `. _ -` 的 `.json` 文件名，测试覆盖这两个例子和路径写法。
 - 复审附注“最短未来只比常数”：编码测试加了经 `ac_training.load_clips` 实际读出的 WM 片段（4 帧）和 AC 片段（9 帧）检查。
 - 改动小、按约定不再送审（复审已确认原五条修好）。
+
+## 8. 并进 ENC21 集成分支（2026-12-17，分支 `integ/TT-ENC21`）
+
+- TT4…TT8-fix2（f7b0903）合到 full-model 4e4b4f6（含 ENC21）；冲突：`variants.TABLETOP_KNOBS` 合成 (family, pairs, tubelet, encoder)，`encode_v7.finalize` 同时按 `trajectory_ids()` 列轨迹并保留 encoder 记录；MANIFEST/SOURCE_MAP 用 `tools/refresh_manifests.py` 重算。
+- 按 Jerry 待定卡的推荐项 A 并入 TT6-fix1（feadf84，相机投影读推杆）。在集成树上重跑 `tabletop_accept.py --write`（与 feadf84 的表逐位相同）和 `tabletop_pairs.py --write`（PAIR_COVERAGE、BRANCH_RETRIES 不变）。
+- 训练第 509、629 条（底层 508、628）的母轨迹 attempt 在 A/B 间不同，所以它们的分支也不同（d：508 为 20→11，628 为 15→14）。窗口统计重算：抽样网格可用分支窗口 T=1/2/4/8 为 9022 / 10341 / 11745 / 11745（B：9012/10331/11735/11735）；登记网格 14766 / 16185 / 17479 / 17479；正式序列分支行仍 2025/8000，覆盖 937 条；用不上的分支仍 196 条。
+- 新测试 `tests/test_integ_tabletop_vjepa21.py`：vjepa21 任务行（20/5/6 行、主数据串 `encoder=vjepa21,pairs=1,tubelet=pair`）、假编码器编母 5 和分支 1000005（manifest 同时有 ENC21 源码和 readout `pusher_camera`、branch 记录）、finalize 列出分支。
+- 如果 Jerry 选 B（保留 220 px/m）：`git revert -m 1 <TT6-fix1 合并提交>`，重跑两个 `--write`，把本节数字换回 §6 的值，并把上述测试里的 `pusher_camera` 改回 `pusher`。
