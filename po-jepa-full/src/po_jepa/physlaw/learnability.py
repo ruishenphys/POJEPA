@@ -41,7 +41,7 @@ SHARE = .9            # required share (segments per class x length; exam window
 AFTER = 16            # ticks after the segment end inside the segment window
 CORNER_EDGE = .1      # weakest corner: the worst 10 % of a coefficient's sampling scale
 EXAM_CELLS = ((8, S.STARTS), (16, (32, 38, 44)))
-DONOR_MIN = .10       # §12.2: mean per-tick ||u' - u|| >= 0.10 over the predicted ticks
+DONOR_MIN = .40       # §12.2: mean per-tick ||u' - u|| >= 0.40 over the predicted ticks (0.10 before Jerry 2026-12-17 13:29 UTC, prereg §14.8)
 ELIG_TICKS, ELIG_SUM = 8, 1.2   # §12.2: context non-zero ticks >= 8 and sum of context action norms >= 1.2
 
 
@@ -171,13 +171,16 @@ def _len_bin(L) -> str:
 
 
 def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SHARE) -> dict:
-    """Pass shares of the segment line peak >= k sigma: over full-window segments (primary), per class, per class x length bin;
-    cells with < 30 segments are reported but not judged. Cut / short-window segments reported apart."""
+    """Pass shares of the segment line peak >= k sigma: over full-window segments (primary), per class, per class x exact length
+    (by_class_length, "B/3") and per class x length bin (by_class_length_bin, "B/3-4"); a cell with >= 30 segments is judged
+    (exact lengths too, so one failing length cannot hide inside its bin: Codex V14-core P2), smaller cells are reported but not
+    judged. Cut / short-window segments reported apart."""
     ok = eff["peak"] >= k*sigma
     full = eff["full"]
     out = {"sigma": sigma, "line_px": k*sigma, "n_full": int(full.sum()), "n_cut": int((~full).sum()),
            "pass_full": float(ok[full].mean()) if full.any() else float("nan"),
            "pass_cut": float(ok[~full].mean()) if (~full).any() else float("nan"), "by_class": {}, "by_class_length": {},
+           "by_class_length_bin": {},
            "peak_p10_px": float(np.percentile(eff["peak"][full], 10)) if full.any() else float("nan")}
     worst = (1., None)
     bins = np.array([_len_bin(x) for x in eff["L"]])
@@ -185,11 +188,12 @@ def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SHAR
         m = full & (eff["cls"] == c)
         if m.any():
             out["by_class"][c] = {"n": int(m.sum()), "pass": float(ok[m].mean())}
-        for lb in ("1", "2", "3-4", "5-8", "9-16", "17+"):
-            mm = m & (bins == lb)
+        cells = [("by_class_length", str(L), m & (eff["L"] == L)) for L in sorted(set(eff["L"][m].tolist()))]
+        cells += [("by_class_length_bin", lb, m & (bins == lb)) for lb in ("1", "2", "3-4", "5-8", "9-16", "17+")]
+        for key, lb, mm in cells:
             if mm.sum():
                 r = float(ok[mm].mean())
-                out["by_class_length"][f"{c}/{lb}"] = {"n": int(mm.sum()), "pass": r}
+                out[key][f"{c}/{lb}"] = {"n": int(mm.sum()), "pass": r}
                 if mm.sum() >= 30 and r < worst[0]:
                     worst = (r, f"{c}/{lb}")
     out["worst_cell"] = {"cell": worst[1], "pass": worst[0]}
@@ -200,14 +204,17 @@ def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SHAR
 # ———————————————————— floor calibration ————————————————————
 def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target: float = .95, n: int = 1000,
                     after: int = AFTER, u_hi: float = .5, seed: int = 77, corner: dict | None = "weakest",
-                    version: str = "v13", schedule_system: str | None = None, iters: int = 11) -> dict:
+                    version: str = "v13", schedule_system: str | None = None, iters: int = 11, checks: int = 4) -> dict:
     """Amplitude floor per push length. Draws n (state, coefficients, direction) triples: coefficients on the weakest corner
     (model.corner; corner=None: training box), states = a random tick 8..56 of a corner trajectory under the `version`
     schedule (realistic states), direction uniform. For each L: isolated push of magnitude r for L ticks, then zero for
     `after` ticks, against zero throughout; peak readout difference; bisection on r for the smallest r with
     share(peak >= k sigma) >= target. sigma: one value or a sequence (bisected together).
-    -> {L: floor rounded up to 0.01, or None if u_hi does not reach the target, "_share_at_u_hi": {L: share}}; for a sequence
-    of sigmas, {sigma: that dict}."""
+    -> {L: floor rounded up to 0.01, or None if u_hi does not reach the target, "_share_at_u_hi": {L: share},
+    "_nonmonotone": {L: [failing magnitudes]}}; for a sequence of sigmas, {sigma: that dict}.
+    The bisection assumes the share rises with the magnitude; this is checked afterwards (Codex V14-core P2) at the floor and
+    `checks` evenly spaced magnitudes up to u_hi: if any of them misses the target, the floor moves up to the next checked
+    magnitude above the highest failing one, and the failing magnitudes are listed under "_nonmonotone"."""
     sigmas = [float(sigma)] if np.isscalar(sigma) else [float(x) for x in sigma]
     corner = model.corner if corner == "weakest" else corner
     R = trajectories(model, n, version=version, corner=corner, seed=seed, schedule_system=schedule_system)
@@ -243,12 +250,23 @@ def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target:
         mid = (lo+hi)/2
         ok = share(mid) >= target
         hi = np.where(ok, mid, hi); lo = np.where(ok, lo, mid)
+    floor = np.minimum(u_hi, np.ceil(hi*100-1e-9)/100)
+    grid = [floor+(u_hi-floor)*c/checks for c in range(checks+1)]           # floor .. u_hi; u_hi itself checked above
+    fails = np.stack([share(r) < target for r in grid[:-1]]+[at_hi < target], -1)      # [ns, nl, checks+1]
     res = {}
     for a, sg in enumerate(sigmas):
-        out = {}
+        out, bad = {}, {}
         for j, L in enumerate(lengths):
-            out[L] = None if at_hi[a, j] < target else float(min(u_hi, math.ceil(hi[a, j]*100-1e-9)/100))
+            if at_hi[a, j] < target:
+                out[L] = None
+                continue
+            f = np.flatnonzero(fails[a, j])
+            out[L] = float(floor[a, j])
+            if f.size:
+                bad[L] = [float(grid[c][a, j]) for c in f]
+                out[L] = float(min(u_hi, math.ceil(grid[f[-1]+1][a, j]*100-1e-9)/100))
         out["_share_at_u_hi"] = {L: float(at_hi[a, j]) for j, L in enumerate(lengths)}
+        out["_nonmonotone"] = bad
         res[sg] = out
     return res[sigmas[0]] if np.isscalar(sigma) else res
 
@@ -274,7 +292,7 @@ def eligible(u: np.ndarray, s: int) -> bool:
 
 def donor(u: np.ndarray, bank: np.ndarray, traj: int, s: int, H: int, seed: int = 20261217) -> int | None:
     """§12.2 allocation: a fixed-seed order of the bank per (trajectory, start, H); the first whose mean per-tick ||u' - u|| over
-    the H predicted ticks is >= 0.10. None if no bank sequence qualifies."""
+    the H predicted ticks is >= DONOR_MIN (0.40). None if no bank sequence qualifies."""
     order = rng(seed, traj, s, H).permutation(len(bank))
     d = np.linalg.norm(bank[order, s:s+H]-u[None, s:s+H], axis=-1).mean(1)
     hit = np.flatnonzero(d >= DONOR_MIN)

@@ -12,17 +12,24 @@ def _g(*e):
     return np.random.Generator(np.random.PCG64(np.random.SeedSequence(list(e))))
 
 
-# v1.3 schedules must stay bit-identical (registered random sequences; hashes taken at f07149d, before V14-core)
-V13_GOLDEN = {"double_well": "201c8c4158056acb", "pendulum": "4158b3b3cea74696", "oscillator_net": "92b5790a5901c748",
-              "forced_bodies": "6bee6a7cbc4a8361", "unequal_collisions": "ce28234363d0a809", "van_der_pol": "db4c44bd0b68e147"}
+# v1.3 schedules must stay unchanged (registered random sequences). Hashes of the actions rounded to 1e-9 (raw float bytes
+# differ across machines in the last bit of libm cos/sin: Codex V14-core P2), taken at f07149d, before V14-core. On a machine
+# where these constants do not match, compare `python tools/v13_schedule_hash.py` at f07149d and at this head instead.
+V13_GOLDEN = {"double_well": "3a6491dcbb63bd9e", "pendulum": "42ff5dc56473c2a1", "oscillator_net": "3ce7ecdd98e289aa",
+              "forced_bodies": "9a87afae8d97c29f", "unequal_collisions": "c508f9aaee388779", "van_der_pol": "bfd2ec4629f83c54"}
+
+
+def v13_hash(system: str, n: int = 300) -> str:
+    h = hashlib.sha256()
+    for i in range(n):
+        sc = S.generate(system, _g(41, i))
+        h.update(np.ascontiguousarray(np.round(sc.u, 9)+0.).tobytes()); h.update(sc.cls.encode())
+    return h.hexdigest()[:16]
 
 
 @pytest.mark.parametrize("system", sorted(V13_GOLDEN))
 def test_v13_sequences_unchanged(system):
-    h = hashlib.sha256()
-    for i in range(300):
-        sc = S.generate(system, _g(41, i)); h.update(np.ascontiguousarray(sc.u).tobytes()); h.update(sc.cls.encode())
-    assert h.hexdigest()[:16] == V13_GOLDEN[system]
+    assert v13_hash(system) == V13_GOLDEN[system]
     assert S.record(S.generate(system, _g(41, 0)))["version"] == "v13"
 
 
@@ -51,7 +58,7 @@ def test_v14_floors_lengths_and_tiers(rows):
         assert sc.meta == {"version": "v14"} and S.record(sc)["version"] == "v14"
         assert sc.u.shape == (64, 2) and np.abs(sc.u).max() <= .5+1e-12
         for s in _nonzero(sc):
-            L = s.natural_end-s.start
+            L = s.end-s.start                       # the length inside the trajectory (a push cut at the horizon: Codex P1)
             assert L != 3, "dropped length drawn"
             r = math.hypot(*s.value)
             assert r >= ROW.amp.floor(L)-1e-12 and r <= math.sqrt(.5)+1e-12
@@ -59,6 +66,34 @@ def test_v14_floors_lengths_and_tiers(rows):
             tiers.append(s.tier); n += 1
     share = np.mean(np.array(tiers) == 2)
     assert abs(share-.1) < .02 and n > 5000                          # corner tier kept at 10 % (v1.3)
+
+
+@pytest.mark.parametrize("system", sorted(S.SYSTEMS_V14))
+def test_v14_registered_rows_cut_pushes_obey_floor(system):
+    # Codex V14-core P1 reproductions (pendulum: a 1-tick tail although L=1 is dropped; double_well: 1 tick at 0.25 < 0.29)
+    rule, cut = S.SYSTEMS_V14[system].amp, 0
+    for i in range(3000):
+        sc = S.generate(system, _g(41, i), version="v14")
+        for s in sc.segments:
+            if any(s.value):
+                assert s.end-s.start in rule.lengths and math.hypot(*s.value) >= rule.floor(s.end-s.start)-1e-12
+            if s.end < s.natural_end:
+                cut += 1
+                if not any(s.value):
+                    assert s.tier is None and s.phase in ("release", "gap", "settle")
+    assert cut > 500
+
+
+def test_v14_cut_push_rule(rows):
+    # dropped tail length -> zero phase; allowed tail length with |u| below its floor -> raised to it, direction kept
+    u, tier, name = S._fit_tail(np.array([.2, 0.]), 0, "pulse", 3, ROW)
+    assert not u.any() and tier is None and name == "gap"
+    u, tier, name = S._fit_tail(np.array([0., .2]), 0, "push", 1, ROW)
+    assert u == pytest.approx([0., .3]) and tier == 0 and name == "push"
+    u, tier, name = S._fit_tail(np.array([.4, 0.]), 0, "push", 1, ROW)
+    assert u == pytest.approx([.4, 0.])
+    u, _, _ = S._fit_tail(np.array([.2, 0.]), 0, "push", 2, ROW_GRID)
+    assert u == pytest.approx([.3, 0.])                                # smallest grid value >= 0.27
 
 
 def test_v14_grid_magnitudes(rows):
@@ -77,6 +112,9 @@ def test_v14_explore_rests_after_every_push(rows):
         sc = S.generate("toy", _g(7, i), cls="E", version="v14")
         segs = sc.segments
         for a, b in zip(segs, segs[1:]):
+            if b.end < b.natural_end and not any(b.value) and a.phase == "settle":   # push cut at the horizon to a dropped
+                assert b.phase == "settle" and b.tier is None                         # length: zero tail after the rest
+                continue
             assert (a.phase == "explore_push") != (b.phase == "explore_push")
         for k, s in enumerate(segs):
             if s.phase == "settle" and k > 0 and s.natural_end <= 64:
@@ -142,6 +180,21 @@ def test_calibrated_floor_matches_closed_form(rows):
             assert res[L] is not None and r_lo-.011 <= res[L] <= r_hi+.011, (L, res[L], r_lo, r_hi)
 
 
+def test_calibration_flags_nonmonotone_response(rows):
+    # Codex V14-core P2: a response that rises, collapses on (0.3, 0.4) and rises again; the bisection alone lands near 0.1
+    def step(q, u, P):
+        r = np.linalg.norm(u, axis=-1, keepdims=True)
+        dead = (r > .3) & (r < .4)
+        return A_*q+(1-A_)*np.where(dead, 0., u)
+    bumpy = LN.SceneModel("toy", step, TOY.positions, lambda g, corner=None: {"b": 1.}, TOY.initial, {})
+    sigma = PX*(1-A_)*.1/3                                     # one tick at 0.1 is exactly on the line
+    res = LN.calibrate_u_min(bumpy, [1], sigma, n=50, version="v14", schedule_system="toy", corner=None, checks=8)
+    assert res["_nonmonotone"][1] and all(.3 < r < .4 for r in res["_nonmonotone"][1])
+    assert .4 <= res[1] <= .5
+    plain = LN.calibrate_u_min(TOY, [1], .3, n=50, version="v14", schedule_system="toy", corner=None)
+    assert plain["_nonmonotone"] == {}
+
+
 def test_calibrated_floor_exact_on_fixed_coefficient(rows):
     fixed = LN.SceneModel("toy", _step, TOY.positions, lambda g, corner=None: {"b": 2.}, TOY.initial, {})
     sigma = .3
@@ -164,18 +217,50 @@ def test_segment_effects_superposition(rows):
     assert 0 <= chk["pass_full"] <= 1 and chk["n_full"]+chk["n_cut"] == len(rows_)
 
 
+def test_segment_check_exact_length_not_hidden_by_bin():
+    # Codex V14-core P2: 30 segments of L=3 all fail, 300 of L=4 pass; the 3-4 bin alone passes at 0.909
+    L = np.array([3]*30+[4]*300)
+    eff = {"peak": np.where(L == 3, 0., 10.), "full": np.ones(len(L), bool), "L": L, "cls": np.array(["B"]*len(L))}
+    chk = LN.segment_check(eff, 1.)
+    assert chk["by_class_length_bin"]["B/3-4"]["pass"] == pytest.approx(300/330)
+    assert chk["by_class_length"]["B/3"] == {"n": 30, "pass": 0.}
+    assert chk["worst_cell"] == {"cell": "B/3", "pass": 0.} and not chk["verdict"]
+
+
 def test_exam_windows_definitions(rows):
     R = LN.trajectories(TOY, 40, schedule_system="toy", seed=4)
     bank = LN.action_bank("toy", n=50, version="v14")
     out = LN.exam_windows(TOY, R, bank, sigma=.5)
     m = [np.linalg.norm(PX*(R["X"][i, s+8]-R["X"][i, s])) for i in range(40) for s in S.STARTS]
     assert out["QA1/H8"]["pass"] == pytest.approx(np.mean(np.array(m) >= 5.))
-    # donor rule: mean per-tick action difference >= 0.10 over the predicted ticks
+    # QA2 (Codex V14-core P2): linear model, the end-point response difference is PX |sum_k A^(H-1-k)(1-A)(b/K)(u'_k-u_k)|
+    for H in (8, 16):
+        starts = S.STARTS if H == 8 else (32, 38, 44)
+        resp = []
+        for i in range(40):
+            for s in starts:
+                if not LN.eligible(R["U"][i], s):
+                    continue
+                k = LN.donor(R["U"][i], bank, i, s, H)
+                if k is None:
+                    continue
+                w = A_**np.arange(H-1, -1, -1)[:, None]*(1-A_)*(R["P"]["b"][i]/K_)
+                resp.append(PX*np.linalg.norm((w*(bank[k, s:s+H]-R["U"][i, s:s+H])).sum(0)))
+        assert out[f"QA2/H{H}"]["n"] == len(resp) > 20
+        assert out[f"QA2/H{H}"]["pass"] == pytest.approx(np.mean(np.array(resp) >= 5.))
+        assert out[f"QA2/H{H}"]["m_px_p10_p50_p90"][1] == pytest.approx(np.median(resp))
+    # donor rule: the first sequence of the fixed order whose mean per-tick action difference is >= 0.40 (prereg 12.2 since
+    # 2026-12-17 13:29 UTC; 0.10 before)
+    assert LN.DONOR_MIN == .40
     for i in range(10):
         for s in (32, 44):
             k = LN.donor(R["U"][i], bank, i, s, 8)
+            order = LN.rng(20261217, i, s, 8).permutation(len(bank))
+            d = np.linalg.norm(bank[order, s:s+8]-R["U"][i, s:s+8], axis=-1).mean(1)
+            first = np.flatnonzero(d >= .4)
+            assert (k is None) == (first.size == 0)
             if k is not None:
-                assert np.linalg.norm(bank[k, s:s+8]-R["U"][i, s:s+8], axis=-1).mean() >= .1
+                assert k == order[first[0]]
 
 
 def test_eligibility_rule():
