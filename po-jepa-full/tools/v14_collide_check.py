@@ -150,7 +150,7 @@ def _donor(bank, u, s, Hw, key):
     perm = np.random.Generator(np.random.PCG64([1703, 404, tag, key[1], s, Hw])).permutation(1000)
     for k in perm:
         d = bank(int(k))
-        if np.linalg.norm(d[s:s+Hw]-u[s:s+Hw], axis=-1).mean() >= DONOR_MIN:
+        if np.linalg.norm(d[s:s+Hw]-u[s:s+Hw], axis=-1).mean() >= CFG.get("donor_min", DONOR_MIN):
             return d
     return None
 
@@ -158,6 +158,7 @@ def _donor(bank, u, s, Hw, key):
 # ———————————————————— M3 ————————————————————
 def _init_m3(pv):
     CFG["pv"] = pv
+    CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))   # exam-side option (not registered): stricter donor
     g0 = (pv or {}).get("g0")
     if g0:
         C.G0 = float(g0)
@@ -261,6 +262,7 @@ def _bb_params(g, corner, ranges):
 def _init_bb(pv):
     from po_jepa import datasets, second_order
     CFG["pv"] = pv
+    CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))
     CFG["B"] = second_order.BouncingBalls()
     CFG["sys_index"] = datasets.SYSTEMS.index("bouncing_balls")
     ranges = dict(BB_RANGES)
