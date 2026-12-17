@@ -55,26 +55,35 @@ class _Limit:
 
 
 def _slow_spy(mechanics, slow):
-    """Wrap DiscSystem._apply and (if present) DiscSystem._impulses to record slow disc-disc impacts."""
+    """Wrap the integrator's per-event entry point to record slow disc-disc impacts: DiscSystem._event where it exists (WALLC2
+    fix1 and later: the plastic entry goes through it to _impact, not _apply), else DiscSystem._apply (older code).
+    "pressed" (informative only) is d'' < 0 of the centre distance, n . (a_j - a_i) + |w_t|^2 / d, under the accelerations of
+    the code being scanned (_solve with its persistent contacts where it exists, else accel)."""
     import numpy as np
-    orig_apply = mechanics.DiscSystem._apply
-    orig_imp = getattr(mechanics.DiscSystem, "_impulses", None)
+    name = "_event" if hasattr(mechanics.DiscSystem, "_event") else "_apply"
+    orig = getattr(mechanics.DiscSystem, name)
 
     def note(self, pair, y, n, setup, u, violated):
         x, v, _, _ = self.unpack(y, n)
         i, j = pair
-        nrm = (x[j]-x[i])/np.hypot(*(x[j]-x[i]))
+        dx = x[j]-x[i]; d = float(np.hypot(*dx)); nrm = dx/d
         approach = float((v[i]-v[j])@nrm)
         if 0. < approach < mechanics.V_CONTACT:
-            a = self.accel(x, v, u, setup, violated)[0]
-            slow.append({"speed": approach, "pressed": bool(float((a[j]-a[i])@nrm) < 0.), "pair": list(pair)})
+            if hasattr(self, "_solve"):
+                start, rate = self._surfaces(y, n), self._rates(y, n)
+                active = tuple(p for p in self._active(y, n) if p != tuple(pair))
+                a = self._solve(x, v, u, setup, violated, active, self._walls_of(start, rate))[0]
+            else:
+                a = self.accel(x, v, u, setup, violated)[0]
+            w = v[j]-v[i]; wt2 = float(w@w)-float(w@nrm)**2
+            slow.append({"speed": approach, "pressed": bool(float((a[j]-a[i])@nrm)+wt2/d < 0.), "pair": list(pair)})
 
-    def apply(self, key, y, n, setup, u, violated=False):
+    def wrapped(self, key, y, n, setup, u, violated=False, *rest, **kw):
         if key[0] == "collision":
             note(self, key[1], y, n, setup, u, violated)
-        return orig_apply(self, key, y, n, setup, u, violated)
-    mechanics.DiscSystem._apply = apply
-    return lambda: setattr(mechanics.DiscSystem, "_apply", orig_apply)
+        return orig(self, key, y, n, setup, u, violated, *rest, **kw)
+    setattr(mechanics.DiscSystem, name, wrapped)
+    return lambda: setattr(mechanics.DiscSystem, name, orig)
 
 
 def _job(args):

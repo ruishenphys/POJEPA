@@ -255,3 +255,170 @@ def test_old_trajectories_bit_identical():
         st = FB.setup(row["id"], row["prand"], row["shape"])
         u = core.expand(*core.commanded("forced_bodies", row["id"], row["horizon"]), row["horizon"])
         assert _sha(FB.trajectory(st, u)) == row["sha"], row
+
+
+# —— WALLC2 fix1 (Codex review of 397dd53) ——
+
+def test_stop_map_leaves_a_real_impact_to_its_collision_event():
+    """Codex P1-1: disc 1 arrives at 0.995 px/tick and touches disc 0 exactly when disc 0 is stopped by friction (held). The stop
+    map must not resolve that impact against the held disc as a fixed body (it reflected disc 1 at -0.995 and the event list had
+    only 'stick'): disc 1 keeps its velocity through the stop map, and the substep then records the elastic collision, which
+    passes the momentum on as in the pre-WALLC2 code (equal masses: v0 = 0.995, v1 = 0)."""
+    st = fb_setup([[120., 128.], [100., 128.]], [[1e-9, 0.], [.995, 0.]], mode="uniform", m0=1., m1=1.)
+    y = FB.initial(st)
+    out, _, kind = FB._apply(("stop", (0,)), y, 2, st, np.array([.1, 0.]), False)
+    v = FB.unpack(out, 2)[1]
+    assert kind == "stick" and not v[0].any() and v[1, 0] == .995
+    events = []
+    end = FB.substep(out, np.array([.1, 0.]), 1/64, st, False, 0., events)
+    assert events[0][1:3] == ("collision", (0, 1))
+    v = FB.unpack(end, 2)[1]
+    assert v[0, 0] > .99 and abs(v[1, 0]) < 1e-2
+
+
+def test_unpressed_touch_keeps_the_pre_wallc2_path_bit_for_bit():
+    """Codex P1-2: a touching pair with a round-off approach (1e-9 <= ACTIVE_RATE) and fast tangential motion that is not pressed
+    (d'' = +0.1) must take the old elastic event path: same events and a bit-identical state as with DISC_CONTACT off (the
+    pre-WALLC2 operations)."""
+    class Off(M.ForcedBodies):
+        DISC_CONTACT = False
+    off = Off()
+    st = fb_setup([[100., 100.], [120., 100.]], [[0., 0.], [-1e-9, 4.]], mu=0., mode="uniform", m0=1., m1=.5)
+    outs = []
+    for model in (FB, off):
+        y = model.pack(np.array([[100., 100.], [120., 100.]]), np.array([[0., 0.], [-1e-9, 4.]]), 0., 0.)
+        events = []
+        outs.append((model.substep(y, np.array([-.7, 1.])/model.F0, 1/64, st, False, 0., events), events))
+    (a, ea), (b, eb) = outs
+    assert ea == eb and ea[0][1] == "collision" and np.array_equal(a, b)
+
+
+def test_resting_touching_pucks_without_a_push_stay_put():
+    """The contact set keeps a touching pair with d'' = 0 (resting pucks, no push): zero action between pushes must not turn it into
+    an unmodelled resting contact."""
+    st = fb_setup([[100., 128.], [120., 128.]], [[0., 0.], [0., 0.]], m0=1., m1=1.)
+    u = np.concatenate((np.tile([.3, 0.], (8, 1)), np.zeros((8, 2)), np.tile([.3, 0.], (16, 1))))
+    states, rec = run(st, u)
+    assert np.abs(gap(states)).max() <= 1e-9 and not states[:, 4:8].any()
+
+
+def test_snap_never_opens_a_contact_row():
+    """Codex P2-1: after the stick snap (a body with |c_b| <= mu_b (1 + STICK_TOL) is set to rest) the contact rows must still hold,
+    J a + kappa >= -tol; otherwise the snapped bodies are held and the rest re-solved. The first case opened its row by 4.7e-10
+    (4700 tol) before the fix. Then a sweep of random problems: before fix1 about 0.4 % opened a row and 0.16 % did not converge
+    (Armijo with an absolute round-off allowance cycled; the plain Newton step stalled on rows of stuck bodies)."""
+    nrm = np.array([0.629653680876821, 0.7768759503024085])
+    J = np.array([[nrm, -nrm]])
+    a_free = np.array([[0.3868003756272893, 0.30312156373938953], [0.17334569236780265, 0.352236241162913]])
+    m = np.array([1.1280700320022379, 1.3008453320407036])
+    mu = np.array([0.4914236591000499, 0.3925800531387922])
+    cases = [(J, np.zeros(1), a_free, m, mu)]
+    # a four-disc problem on which the minimum-norm Newton step crept (rows of stuck bodies: H = 0, psi linear in kappa)
+    J4 = np.zeros((4, 4, 2))
+    for c, (i, j, e) in enumerate(((2, 3, (0.3536319768404435, 0.935384640111179)),
+                                   (1, 3, (0.9502311306981769, -0.3115458204695807)),
+                                   (0, 2, (0.9800398231590166, -0.19880127017311375)),
+                                   (0, 3, (0.7891392093555579, -0.6142143829785207)))):
+        J4[c, i], J4[c, j] = e, -np.asarray(e)
+    cases.append((J4, np.array([0., 0.12131607004841855, 0.4476228494850531, 0.]),
+                   np.array([[-0.07875139754899754, 0.05865339308594307], [-0.14965851975409344, 0.10062852618307092],
+                             [-0.16759962265950665, 0.14426671546702635], [0.5127490715141338, -0.0917766044711162]]),
+                   np.array([1.2185614559828684, 0.8370233445532478, 0.9039592515203785, 2.098912168391998]),
+                   np.array([0.14276419806223847, 0.26060293180350863, 0.3369212132583028, 0.31279936569621686])))
+    rng = np.random.default_rng(3)
+    for _ in range(4000):              # 2-4 discs, 1-4 contact rows, 30 % of the bodies moving (mu = 0), 40 % at the stick threshold
+        n = int(rng.integers(2, 5)); allp = [(i, j) for i in range(n) for j in range(i+1, n)]
+        k = int(rng.integers(1, min(len(allp), 4)+1)); pairs = [allp[q] for q in rng.choice(len(allp), k, replace=False)]
+        J = np.zeros((k, n, 2))
+        for c, (i, j) in enumerate(pairs):
+            t = rng.uniform(0, 2*np.pi); e = np.array([np.cos(t), np.sin(t)]); J[c, i], J[c, j] = -e, e
+        m = rng.uniform(.3, 3., n); mu = np.where(rng.random(n) < .7, rng.uniform(.05, .5, n), 0.)
+        d = rng.normal(size=(n, 2)); d /= np.hypot(d[:, 0], d[:, 1])[:, None]
+        sc = mu*(1+rng.uniform(-2e-9, 2e-9, n)) if rng.random() < .4 else rng.uniform(0, 2, n)*np.maximum(mu, .2)
+        kap = np.where(rng.random(k) < .5, rng.uniform(0, .5, k), 0.)
+        cases.append((J, kap, d*sc[:, None], m, mu))
+    for J, kap, a_free, m, mu in cases:
+        lam, a = M.DiscSystem._friction_lcp(J, kap, a_free, m, mu)
+        tol = 1e-13*(1.+np.abs(a_free).max()+np.abs(kap).max())
+        w = np.einsum("cbd,bd->c", J, a)+kap
+        assert (w >= -tol).all() and (lam >= 0.).all() and float(np.abs(lam*np.maximum(w, 0.)).max()) <= 1e-9
+
+
+def test_plastic_entry_records_every_pair_of_the_joint_impulse():
+    """Codex P2-2: a slow pressed impact of disc 0 on disc 1, which touches disc 2 (resting in a row): the joint plastic impulse
+    acts on both pairs; the event list records both, (0, 1) contact_start and (1, 2) contact_impulse, and the loss is in D."""
+    st = fb_setup([[100., 128.], [120.001, 128.], [140.001, 128.]], [[0., 0.]]*3, mu=.05, m0=1., m1=1., m2=1.)
+    y = FB.initial(st)
+    x, v, W, D = FB.unpack(y, 3)
+    v = np.array([[.02, 0.], [0., 0.], [0., 0.]]); x = x.copy(); x[0, 0] = 100.001
+    y = FB.pack(x, v, W, D)
+    events = []
+    out = FB.substep(y, np.array([.5, 0.]), 1/64, st, False, 0., events)
+    kinds = [(e[1], e[2]) for e in events]
+    assert ("contact_start", (0, 1)) in kinds and ("contact_impulse", (1, 2)) in kinds
+    assert FB.unpack(out, 3)[3] > 0.
+
+
+class _Off(M.ForcedBodies):
+    """forced_bodies with the WALLC2 disc contact off: the pre-WALLC2 (WALLC1) operations."""
+    DISC_CONTACT = False
+
+
+def _codex_setup(**params):
+    m = core.model("forced_bodies")
+    s = next(m.setup(t) for t in range(200) if m.setup(t).geometry["n"] == 2)
+    return Setup(s.system, s.trajectory_id, {**s.params, **params}, s.meta, s.geometry, s.appearance)
+
+
+def test_codex_p1_1_stop_map_input_matches_the_baseline():
+    """Codex P1-1 input (disc 0 stopped by friction 1e-10 px from disc 1, which arrives at 1 px/tick; no action): events and state
+    bit-identical to the pre-WALLC2 operations (stick, then the elastic collision: v0 = 0.9953125..., v1 = 0)."""
+    st = _codex_setup(gamma=0., mu=.3, ratio=1.5, mode="uniform", m0=1., m1=1.)
+    outs = []
+    for model in (FB, _Off()):
+        y = model.pack(np.array([[120+1e-10, 128.], [100., 128.]]), np.array([[1e-10, 0.], [1., 0.]]), 0., 0.)
+        events = []
+        outs.append((model.substep(y, np.zeros(2), 1/64, st, False, 0., events), events))
+    (a, ea), (b, eb) = outs
+    assert [e[1:3] for e in ea] == [("stick", (0,)), ("collision", (0, 1))] and ea == eb and np.array_equal(a, b)
+
+
+def test_codex_p1_2_glancing_input_matches_the_baseline():
+    """Codex P1-2 input (unpressed glancing touch, d'' = +0.1, u = (-0.4, 0.4)): events and state bit-identical to the pre-WALLC2
+    operations (the old elastic collision; before fix1 a plastic contact_start, state off by 6.7e-10)."""
+    st = _codex_setup(gamma=0., mu=0., ratio=1.5, mode="uniform", m0=1., m1=.5)
+    outs = []
+    for model in (FB, _Off()):
+        y = model.pack(np.array([[100., 100.], [120., 100.]]), np.array([[0., 0.], [-1e-9, 4.]]), 0., 0.)
+        events = []
+        outs.append((model.substep(y, np.array([-.4, .4]), 1/64, st, False, 0., events), events))
+    (a, ea), (b, eb) = outs
+    assert ea[0][1] == "collision" and ea == eb and np.array_equal(a, b)
+
+
+def test_stop_map_rows_are_the_persistent_contacts_only():
+    """fix1 (P1-1): disc 0 is pressed into disc 2 (push0) and stops there by friction while disc 1 touches it from behind at
+    1 px/tick. The stop map's closing impulse runs over the persistent contact (0, 2) only: disc 1 keeps its velocity (its real
+    impact follows as a collision event), it is not reflected off the held disc 0."""
+    st = fb_setup([[120., 128.], [100., 128.], [140., 128.]], [[1e-9, 0.], [1., 0.], [0., 0.]], m0=1., m1=1., m2=3.)
+    y = FB.initial(st)
+    u = np.array([.3, 0.])
+    assert FB._active(y, 3, u, st, False) == ((0, 2),)
+    out, _, kind = FB._apply(("stop", (0,)), y, 3, st, u, False)
+    v = FB.unpack(out, 3)[1]
+    assert kind == "stick" and not v[0].any() and v[1, 0] == 1.
+
+
+def test_closing_impulse_with_a_held_body_skips_a_real_impact():
+    """fix1 (P1-1, the contact-set closing impulse): disc 0 closes on disc 2 at 1e-10 px/tick (a round-off approach inside the
+    contact set) while disc 2 is held by static friction and disc 1 touches disc 2 from the other side at 1 px/tick. The closing
+    impulse (disc 2 fixed) must not include the pair (1, 2): disc 1 is not reflected off the held disc; its impact is the elastic
+    collision event."""
+    st = fb_setup([[120., 128.], [160., 128.], [140., 128.]], [[1e-10, 0.], [-1., 0.], [0., 0.]], m0=1., m1=1., m2=3.)
+    y = FB.initial(st)
+    u = np.array([.3, 0.])
+    assert FB._active(y, 3, u, st, False) == ((0, 2),) and FB._stuck(y, u, st, False, ((0, 2),), ()) == (2,)
+    events = []
+    out = FB.substep(y, u, 1/64, st, False, 0., events)
+    assert ("collision", (1, 2)) in [e[1:3] for e in events]
+    assert FB.unpack(out, 3)[1][1, 0] < .5
