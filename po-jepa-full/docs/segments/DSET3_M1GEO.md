@@ -19,12 +19,12 @@ Diagnosis on v1.3 (fast contact-free simulator, cross-checked against the real a
 
 | item | v1.3 | v1.3b | status |
 |---|---|---|---|
-| rest lengths (5 draws) | U[36, 60] px | `REST_LENGTH` = U[54, 90] px (x1.5) | self-chosen (x1.25 leaves quad 2.3 %, worst bin 6.4 %; x1.5 reaches ~0; larger hits walls more) |
+| template lengths (5 draws; pentagon sides and diagonals follow from its jittered vertices) | U[36, 60] px | `REST_LENGTH` = U[54, 90] px (x1.5) | self-chosen (x1.25 leaves quad 2.3 %, worst bin 6.4 %; x1.5 reaches ~0; larger hits walls more) |
 | pentagon jitter | +-3 px | `JITTER` = +-4.5 px | self-chosen (same relative irregularity) |
 | template centre | U[96, 160]^2 | `CENTER` = U[112, 144]^2 | self-chosen (largest braced pentagon starts inside the walls; [96, 160] put 3 of 5000 starts into a wall) |
 | pentagon springs | 5 (ring) | 10 (5 sides + 5 diagonals; every pair springed) | Jerry's decision 2026-12-17 12:20 UTC (option A of four; the others in the Chinese note `unified-plan/physics-dataset/redesign/2026-12-17_m1-geometry-enlarge.md` §5: fan 7 / ring / drop) |
 | topology table | module `TOPOLOGIES` | class attribute `OscillatorNet.TOPOLOGIES` (same dict) | lets tests rebuild the v1.3 five-ring |
-| radius 9, offsets 16, F0 = 2, coefficient ranges, schedule | unchanged | unchanged | the responses to the action and to the offsets are unchanged in pixels; the initial spin keeps its angular velocity, so its linear velocities grow 1.5x |
+| radius 9, offsets 16, F0 = 2, coefficient ranges, schedule | unchanged | unchanged | force gain and offset sampling range unchanged, and the linearised stiffness of the training topologies; finite offsets stretch longer springs differently, so extensions, forces and nonlinear trajectories are not invariant (fix2); the initial spin keeps its angular velocity, so its linear velocities grow 1.5x |
 
 Stream-0 draws (count and order) are unchanged, so every v1.3b template is exactly the v1.3 template scaled by 1.5 about its centre,
 with the centre mapped [96, 160] -> [112, 144] (tested). The training topologies are enlarged with the held-out ones (otherwise
@@ -112,3 +112,13 @@ geometry with `FiveRing`, which inherits the same draw code, so a reordered draw
 
 Re-run of the 11 mutations with the strict verdicts on the fix1 tree: 11 caught, 0 errors (G10 by `test_v13b_geometry_pinned`).
 F1 test file: 71 passed.
+
+## 7. Review fix2 (Codex DSET3-M1GEO-fix1 on c48c20e: 0 P1, 1 P2, 2 P3)
+
+| finding | fix |
+|---|---|
+| P2 mutation script reads the source with the locale codec (cp1252 on the Windows reviewer: UnicodeDecodeError) and restores it as text (LF -> CRLF) | the script keeps the original bytes, decodes them as UTF-8, writes mutants as UTF-8 bytes and restores the saved bytes |
+| P3 docstring called [54, 90] every spring's rest length | it is the template length sampling range; pentagon sides and diagonals are vertex distances (74-130 px on pentagon id 5) |
+| P3 "responses to the offsets unchanged in pixels" | replaced: offset sampling range, force gain and the linearised stiffness are unchanged; finite-offset extensions are not (36 px spring: 12.2 px, 54 px spring: 8.8 px for a +-16 px perpendicular offset) |
+
+No code path changed: comments, docstrings and the mutation script only (no mutation re-run, per the project's verification rules).
