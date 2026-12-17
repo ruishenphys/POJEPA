@@ -5,6 +5,7 @@
 """
 from dataclasses import fields
 import hashlib
+import json
 from pathlib import Path
 
 import torch
@@ -167,14 +168,33 @@ def _linked_training_root(job, job0, condition, registration, read):
     raise ValueError(f"{job} 的 training_run / resume_from 链超过 8 层")
 
 
-_EVALUATION_SOURCES = []   # (training root, condition) loaded by load_for_evaluation in this process (prereg item 31(a))
+_EVALUATION_SOURCES = []   # (training root, its calibration record) loaded for evaluation in this process (prereg item 31(a))
+
+
+def register_evaluation_source(root, condition, *, allow_unrecorded=False):
+    """Prereg item 31(a): a training loaded for evaluation must have read the calibration bytes this process read for the
+    condition now (checked in the current dataset/variant context); its record is kept for verify_evaluation_sources.
+    allow_unrecorded: only for the cross-version loader, whose old v7 runs predate the record; a run that has the
+    record key is always compared."""
+    path = Path(root)/"registration.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() or not allow_unrecorded else {}
+    if comparison.CALIBRATION_RECORD not in saved and allow_unrecorded:
+        return
+    comparison.verify_calibration_record(root, condition)
+    _EVALUATION_SOURCES.append((Path(root), dict(saved[comparison.CALIBRATION_RECORD])))
 
 
 def verify_evaluation_sources():
-    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every training it loaded through
-    load_for_evaluation still matches the calibration files this process has read (also those read after loading)."""
-    for root, condition in _EVALUATION_SOURCES:
-        comparison.verify_calibration_record(root, condition)
+    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every calibration file a loaded
+    training recorded has been read in this process with exactly the recorded bytes and no others (also reads after
+    loading). It compares against the frozen records, so loading another dataset's training in the same process does
+    not change what an earlier one is held to."""
+    reads = checks.calibration_reads()
+    for root, record in _EVALUATION_SOURCES:
+        for path, digest in record.items():
+            if reads.get(path) != [digest]:
+                raise ValueError(f"calibration file {path} was read with {reads.get(path)} in this process, but training {root} "
+                                 f"recorded {digest} (prereg item 31(a))")
 
 
 def load_for_evaluation(condition, training_run, device):
@@ -203,8 +223,7 @@ def load_for_evaluation(condition, training_run, device):
                                             expected_provenance=selected["checkpoint_provenance"], root=root)
         del optimizer
         # prereg item 31(a): the training was run on the calibration files this model was just built from
-        comparison.verify_calibration_record(root, condition)
-        _EVALUATION_SOURCES.append((root, condition))
+        register_evaluation_source(root, condition)
     return model, loss, selected, registration
 
 
