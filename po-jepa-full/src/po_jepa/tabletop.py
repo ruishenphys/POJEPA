@@ -8,6 +8,8 @@ Registered in datasets/systems/variants by TT2 (docs/segments/TT2.md): datasets.
 systems.TabletopSystem, variants family / tubelet. Full spec and acceptance list of the generator: docs/segments/TT1.md.
 TT3 (docs/segments/TT3.md, audit 2026-12-16 D7-D9, E9): 0.125 s tick, force-limited pusher, readout target,
 start reconstruction and the registered scene's continuation interface.
+TT4 (docs/segments/TT4.md, Jerry 2026-12-17 12:20 UTC, option A): SEEK_PROB 0.5 -> 0.9, and the ood_mass heavy object's
+mu in [0.1, 0.25] so the force-limited pusher can move it.
 
 Conventions (same as second_order.py):
 - control period 0.125 s (8 frames per second; TT3, audit D7: at 0.25 s a slide or a collision ended inside one
@@ -66,7 +68,11 @@ PUSHER_KV = 50.                      # velocity servo gain (N s/m): force = kv (
 PUSHER_FORCE = 2.                    # TT3 (audit D8): about the largest sliding friction of a training object
                                      # (0.4 kg x mu 0.5 x g = 1.96 N), so pushing is force limited and mass shows; was 40 N
                                      # (a kinematic push). Sweep: unified-plan/mujoco-tabletop/tt3/pusher_mass_sweep.py
-SEEK_PROB = .5                       # share of non-zero action segments that seek an object (default_actions)
+SEEK_PROB = .9                       # share of non-zero action segments that seek an object (default_actions).
+                                     # TT4 (Jerry 2026-12-17 12:20 UTC, option A): was 0.5; at 0.5 the heavy-and-rough
+                                     # corner of the training family (m >= 0.32 kg, mu >= 0.37) reached a 3f (6.9 px)
+                                     # 8-tick effect in 63% of touched objects, at 0.9 in 82% (2 N force kept).
+                                     # Sweep: unified-plan/mujoco-tabletop/acceptance/ttsweep.py
 PUSH_THROUGH = .1                    # m, seek goal lies this far beyond the object's initial centre
 PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
 CONTACT_OMEGA = 250.                 # rad/s, contact spring: solref = (-OMEGA^2, -2 z OMEGA) (direct stiffness/damping)
@@ -90,6 +96,11 @@ MASS_RATIO_TRAIN = (1., 2.)          # r_i log-uniform in [1, 2]
 MASS_RATIO_OOD = 4.                  # ood_mass: one object has r = 4
 MU_TRAIN = (.1, .5)
 MU_OOD = (.02, .06)                  # ood_friction: all objects (below the training range)
+MU_OOD_MASS_HEAVY = (.1, .25)        # ood_mass: the r = 4 object's mu (TT4, Jerry 2026-12-17 12:20 UTC); the other
+                                     # objects keep MU_TRAIN. mu m g <= 0.25 x 0.8 kg x 9.81 = 1.96 N <= PUSHER_FORCE, so
+                                     # the pusher can slide it along one axis (at mu 0.5 it needed 3.9 N, above the
+                                     # 2.83 N two-axis maximum). The value is the train draw mapped affinely onto
+                                     # this range (no extra draw: every other stream-13 value stays the train one)
 ROLL_RANGE = (.0005, .002)           # rolling-resistance length (m)
 RESTITUTION_RANGE = (.3, .8)         # effective restitution e_i (normal impact on the table at 1 m/s)
 SPRING_K_RANGE = (3., 12.)           # N/m
@@ -290,10 +301,19 @@ def _pusher_clear(p, pos, foot) -> bool:
                 all(math.hypot(p[0]-q[0], p[1]-q[1]) > foot[i]+PUSHER_RADIUS+.02 for i, q in enumerate(pos)))
 
 
+def _heavy_mu(mu_train: float) -> float:
+    """ood_mass (TT4): the r = 4 object's mu, the affine image of its training draw on MU_TRAIN in MU_OOD_MASS_HEAVY
+    (uniform on MU_TRAIN -> uniform on MU_OOD_MASS_HEAVY; monotone, so the paired train scene's order is kept)."""
+    (a, b), (c, d) = MU_TRAIN, MU_OOD_MASS_HEAVY
+    return float(c+(mu_train-a)*(d-c)/(b-a))
+
+
 def sample_env(trajectory_id: int, family: str = "train") -> Env:
     """the environment of one trajectory. Stream 13: switches, n, shapes, sizes, masses, friction, rolling, restitution,
     spring stiffness, tilt. Stream 0: layout and initial velocities. Stream 14: appearance. The draw order inside each
     stream is fixed and does not depend on the family except where the family sets the value (n, mass, mu, combo).
+    ood_mass (TT4): one object gets r = 4 and its mu mapped into MU_OOD_MASS_HEAVY (_heavy_mu); everything else is the
+    train scene of the same id.
     ood_count (Codex TT1 F1): objects 0..m-1 (m = the train n of this id), their layout, the pusher, the initial
     velocities and the actions are those of the train scene of the same id; the added objects m..3 are drawn from the
     same per-object arrays and placed on stream 15 clear of everything else."""
@@ -318,6 +338,9 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     mu_train = g.uniform(*MU_TRAIN, N_OOD)[:n]
     mu_ood = g.uniform(*MU_OOD, N_OOD)[:n]
     mu = mu_ood if family == "ood_friction" else mu_train
+    if family == "ood_mass":                           # TT4: the heavy object's mu is the same uniform draw mapped
+        mu = mu.copy()                                 # from MU_TRAIN onto MU_OOD_MASS_HEAVY (uniform there too)
+        mu[heavy] = _heavy_mu(mu[heavy])
     roll = g.uniform(*ROLL_RANGE, N_OOD)[:n]
     rest = g.uniform(*RESTITUTION_RANGE, N_OOD)[:n]
     spring_k = float(g.uniform(*SPRING_K_RANGE))

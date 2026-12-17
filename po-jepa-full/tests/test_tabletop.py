@@ -218,6 +218,9 @@ def test_family_factors(envs):
                 assert np.all((ratios >= 1) & (ratios <= 2))
             mus = np.array([o.mu for o in e.objects])
             lo, hi = (.02, .06) if f == "ood_friction" else (.1, .5)
+            if f == "ood_mass":                              # TT4: the r = 4 object's mu lies in [0.1, 0.25]
+                h = int(np.argmax(ratios))
+                assert .1 <= mus[h] <= .25
             assert np.all((mus >= lo) & (mus <= hi))
             assert all(.3 <= o.restitution <= .8 for o in e.objects)
             if "tilt" in e.switches:
@@ -237,14 +240,19 @@ def test_family_factors(envs):
 
 
 def test_single_factor_shift_keeps_the_rest_of_the_environment(envs):
-    """ood_mass and ood_friction change only masses / friction of the same trajectory id: every other field of the
-    environment and the actions are equal (Codex TT1: compare whole environments, not a few fields)."""
+    """ood_mass changes one object's mass and (TT4) that object's mu, ood_friction only the friction of the same trajectory
+    id: every other field of the environment and the actions are equal (Codex TT1: compare whole environments, not a
+    few fields)."""
     for i in range(60):
         a, b, c = envs["train"][i], envs["ood_mass"][i], envs["ood_friction"][i]
-        massless = lambda e: dataclasses.replace(e, family="", objects=tuple(dataclasses.replace(o, mass=0.) for o in e.objects))
         frictionless = lambda e: dataclasses.replace(e, family="", objects=tuple(dataclasses.replace(o, mu=0.) for o in e.objects))
-        assert massless(b) == massless(a) and frictionless(c) == frictionless(a)
+        h = int(np.argmax([o.mass for o in b.objects]))
+        heavy_free = lambda e: dataclasses.replace(e, family="", objects=tuple(
+            dataclasses.replace(o, mass=0., mu=0.) if k == h else o for k, o in enumerate(e.objects)))
+        assert heavy_free(b) == heavy_free(a) and frictionless(c) == frictionless(a)
         assert sum(x.mass != y.mass for x, y in zip(a.objects, b.objects)) == 1
+        assert sum(x.mu != y.mu for x, y in zip(a.objects, b.objects)) <= 1
+        assert b.objects[h].mu == pytest.approx(.1+(a.objects[h].mu-.1)*.15/.4, abs=1e-15)
         assert max(o.mass for o in b.objects) == pytest.approx(4*.2)
         assert all(.02 <= o.mu <= .06 for o in c.objects)
         for x in (b, c):
