@@ -170,12 +170,18 @@ def test_exam_windows_definitions(rows):
     out = LN.exam_windows(TOY, R, bank, sigma=.5)
     m = [np.linalg.norm(PX*(R["X"][i, s+8]-R["X"][i, s])) for i in range(40) for s in S.STARTS]
     assert out["QA1/H8"]["pass"] == pytest.approx(np.mean(np.array(m) >= 5.))
-    # donor rule: mean per-tick action difference >= 0.10 over the predicted ticks
+    # donor rule: the first sequence of the fixed order whose mean per-tick action difference is >= 0.40 (prereg 12.2 since
+    # 2026-12-17 13:29 UTC; 0.10 before)
+    assert LN.DONOR_MIN == .40
     for i in range(10):
         for s in (32, 44):
             k = LN.donor(R["U"][i], bank, i, s, 8)
+            order = LN.rng(20261217, i, s, 8).permutation(len(bank))
+            d = np.linalg.norm(bank[order, s:s+8]-R["U"][i, s:s+8], axis=-1).mean(1)
+            first = np.flatnonzero(d >= .4)
+            assert (k is None) == (first.size == 0)
             if k is not None:
-                assert np.linalg.norm(bank[k, s:s+8]-R["U"][i, s:s+8], axis=-1).mean() >= .1
+                assert k == order[first[0]]
 
 
 def test_eligibility_rule():

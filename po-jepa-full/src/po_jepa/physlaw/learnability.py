@@ -41,7 +41,7 @@ SHARE = .9            # required share (segments per class x length; exam window
 AFTER = 16            # ticks after the segment end inside the segment window
 CORNER_EDGE = .1      # weakest corner: the worst 10 % of a coefficient's sampling scale
 EXAM_CELLS = ((8, S.STARTS), (16, (32, 38, 44)))
-DONOR_MIN = .10       # §12.2: mean per-tick ||u' - u|| >= 0.10 over the predicted ticks
+DONOR_MIN = .40       # §12.2: mean per-tick ||u' - u|| >= 0.40 over the predicted ticks (0.10 before Jerry 2026-12-17 13:29 UTC, prereg §14.8)
 ELIG_TICKS, ELIG_SUM = 8, 1.2   # §12.2: context non-zero ticks >= 8 and sum of context action norms >= 1.2
 
 
@@ -274,7 +274,7 @@ def eligible(u: np.ndarray, s: int) -> bool:
 
 def donor(u: np.ndarray, bank: np.ndarray, traj: int, s: int, H: int, seed: int = 20261217) -> int | None:
     """§12.2 allocation: a fixed-seed order of the bank per (trajectory, start, H); the first whose mean per-tick ||u' - u|| over
-    the H predicted ticks is >= 0.10. None if no bank sequence qualifies."""
+    the H predicted ticks is >= DONOR_MIN (0.40). None if no bank sequence qualifies."""
     order = rng(seed, traj, s, H).permutation(len(bank))
     d = np.linalg.norm(bank[order, s:s+H]-u[None, s:s+H], axis=-1).mean(1)
     hit = np.flatnonzero(d >= DONOR_MIN)
