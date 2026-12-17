@@ -69,6 +69,6 @@
 
 | # | 问题 | 改法 |
 |---|---|---|
-| P1 | `tools/fit_coarse_code.py` 直接调 `cache.read_window`，绕过根目录的生成器版本检查，旧版沙盒缓存能拿去拟合粗码（例：ood_mass 10 号动作逐位相同，只有重物 μ 0.348 → 0.193） | 拟合前先调 `data.approved_cache_metadata(features_root, splits=("train",))`，每个窗口的 manifest SHA 再和已核的整套缓存逐个比；被锁定的 `runtime/cache.py` 不动 |
+| P1 | `tools/fit_coarse_code.py` 直接调 `cache.read_window`，绕过根目录的生成器版本检查，旧版沙盒缓存能拿去拟合粗码（例：ood_mass 训练第 11 条（底层 10）动作逐位相同，只有重物 μ 0.348 → 0.193） | 拟合前先调 `data.approved_cache_metadata(features_root, splits=("train",))`，每个窗口的 manifest SHA 再和已核的整套缓存逐个比；被锁定的 `runtime/cache.py` 不动 |
 | P2 | 加载测试只改 report、保留当前版 manifest；“拿 report 和 manifest 比”的错误防护也能过 | `test_tt4_tabletop_generator.py` 新增合成元数据测试：report、逐轨迹 manifest、各级 COMPLETE 全部一致地记旧 SHA 或都不记时，加载器和 `approved_cache_metadata` 都拒绝，期望值是独立算的当前文件 SHA；粗码拟合入口同样拒绝且一个窗口也不读，manifest 不符的单个窗口也拒绝。核过 Codex 说的两种错误防护（拿 manifest 比、拟合入口只核 manifest）都会被抓到 |
 | P2 | “同 μ 下质量效应没变”证据不够 | §2 收窄成“按各版实际 μ 筛的低摩擦子集，中位数都约 0.75；新映射下推不动的占比下降”；`mass_contrast.py` 的路程改成先差分、两端都在桌上才计，重跑后只有 seek 组 0.49 → 0.48、16% → 15% |
