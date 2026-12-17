@@ -1,7 +1,7 @@
 # ACTS1 — action check on the Stage 1 arms and data settings
 
 Date: 2026-12-16. Base: full-model 4d6b1e0 with ENC21 (6c12fe4, V-JEPA 2.1 encoder) merged locally.
-Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; Codex ACTS1-fix2 (1 P1) fixed in ACTS1-fix3; Codex ACTS1-fix3 (1 P2) fixed in ACTS1-fix4; re-review pending.
+Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; Codex ACTS1-fix2 (1 P1) fixed in ACTS1-fix3; Codex ACTS1-fix3 (1 P2) fixed in ACTS1-fix4; Codex ACTS1-fix4 (1 P2, 2 P3) fixed in ACTS1-fix5; re-review pending.
 
 ## Why
 
@@ -107,7 +107,7 @@ module list left out modules a Stage 1 update calls (baselines, ac_baseline, geo
   consistency_scale, the RGB range checks in vjepa and native_encoder, simulation/systems command, q, u and RK4
   step bounds, theory_bounds partition, coarse_code file values, add-on calibration weights, and the add-on and
   resource acceptance timings. The remaining sites are listed in `FINITE_WORDED_EXEMPT` with a reason each
-  (config validation before the first update; DROID-only code, not a Stage 1 arm).
+  (config validation when the model is built; DROID-only code, not a Stage 1 arm; see ACTS1-fix5 for Painter).
 - `baselines.validate_inputs` ("raw must be finite model-device float32 ...") is not flagged: its only bound,
   `min(raw.shape) <= 0`, is structural. Its message is pinned by beyond_horizon and run_jobs tests and is unchanged.
 
@@ -115,6 +115,23 @@ What this does and does not show: the scan is syntactic. It finds the guard shap
 other code path builds a "finite" message for a finite value (for example a message passed through a helper or
 built from a variable). Structural guards that say "finite" are still treated as safe on the assumption that a
 job's inputs keep one dtype/shape/device for the whole run, so such a guard fails at the first update.
+
+## Codex ACTS1-fix4 re-review (2026-12-17) and fixes (ACTS1-fix5)
+
+Verdict: 0 P1, 1 P2, 2 P3. Fixes:
+
+- P2, scanner exempted too much. (a) A comparison is structural only if every operand is built from `.shape`,
+  `.ndim`, numpy `.size`, `len()`, `type()`, `isinstance()`, `.dim()/.numel()/.size()`, `min/max` of those, and
+  constants; `x <= len(xs)`, `x.sum()/x.numel() <= 0` and a field of a local dict that also holds a length are value
+  bounds now. (b) Only `any(...)` of a non-finite predicate counts as evidence of a non-finite value; `all(...)` does
+  not (`all([])` is True). `not all(isfinite(...))` still counts. Six calibration cases added (17 in all). The
+  stricter scan found two more sites, both split: `runtime/workflow.py` calibrated weight (calibration path) and
+  `simulation._positions` (`q.size == 0` had hidden the value bound; it now counts as structural, and the range
+  check was already separate).
+- P3, `theory_bounds.partition_times`: checks run element by element again (type, nonfinite, positive), so a zero
+  before a huge int raises ValueError as before, not OverflowError; pinned in the test.
+- P3, exemption reasons: `ACSpec` (not ACBaselineSpec); PainterOnlySpec is re-checked when a checkpoint is saved,
+  so its reason now says: frozen config the optimizer never changes, and painter-only is not a Stage 1 arm.
 
 ## Verification
 

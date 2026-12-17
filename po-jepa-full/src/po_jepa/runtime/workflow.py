@@ -1,6 +1,7 @@
 """交付工作流：复用原计算，只集中管理真实输入、运行阶段与回传结果。"""
 from dataclasses import asdict, fields
 import hashlib
+import math
 import os
 import statistics
 import json
@@ -444,7 +445,8 @@ def _calibrate_weights(features,output,device,delivery_manifest_sha256=None):
         v4_overlay_sha256_before=cache.file_sha(OVERLAY),
         note='time_weight/space_weight 已自动写入 configs/train/v4.yaml；三个种子共用这一组 λ')
     for key in (('space_weight',) if structural else ('time_weight','space_weight')):
-        if not (result[key]>0 and result[key]<float('inf')):raise ValueError('calibrated weight must be finite and positive: '+key)
+        if not math.isfinite(result[key]):raise ValueError('calibrated weight is nonfinite: '+key)
+        if not result[key]>0:raise ValueError('calibrated weight must be positive: '+key)
     # Prereg item 31(a)(iii): the calibration run records its code identity (same MANIFEST hash formal runs record),
     # checked unchanged before the calibration is written
     if delivery_manifest_sha256 is not None:
