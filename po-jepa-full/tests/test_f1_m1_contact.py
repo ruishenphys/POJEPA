@@ -476,3 +476,28 @@ def test_pressed_pair_resting_inside_tolerance_is_not_refined():
         del M.rk4
     assert calls[0] <= 4
     assert abs(gaps([out], 2)[0, 0]) <= 1e-12                      # pressed: projected onto g = 0
+
+
+# ———————————————————— review fix3 (DSET3-F1-fix2 re-review findings) ————————————————————
+def test_lcp_zero_shortcut_uses_row_wise_tolerance():
+    """fix2 review P2-1: the z = 0 shortcut used the global tolerance 1e-10 (1 + max|q|), so A = 2 I, q = (-5e-10, 5) returned 0
+    (w_0 = -5e-10). Now the row-wise test also guards the shortcut: z = (2.5e-10, 0)."""
+    z = M.lcp(np.diag([2., 2.]), np.array([-5e-10, 5.]))
+    np.testing.assert_allclose(z, [2.5e-10, 0.], rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("k", [0., mechanics.K_A])
+@pytest.mark.parametrize("speed", [1e-12, 1e-9, 1.01e-9, 1.5e-9, 2e-9, 1e-8, 1e-6])
+def test_slow_separation_is_not_a_collision(speed, k):
+    """fix2 review P2-2 (present since 60c92b3): two touching discs separating at 2e-9 px/tick (just outside the contact set)
+    could not be certified (margin 1e-9 px) and at the finest step their centres moved by less than one ulp, so the unchanged end
+    gap counted as a crossing; zero-impulse events repeated until 'more than 64 events'. Now a separating pair at its own level
+    crosses only strictly below it, and is certified with the gap round-off margin. 32 ticks: no error, no event at the start;
+    without a spring the gap grows like speed * t."""
+    s = make([[119., 128.], [137., 128.]], [[-speed/2, 0.], [speed/2, 0.]], [(0, 1)], [60.], [1., 1.], k, 0.)
+    tr = M.truth(s, np.zeros((32, 2)))
+    g = gaps(tr["states"], 2)[:, 0]
+    assert g.min() >= -mechanics.PEN_TOL
+    assert all(t > 1. for t, *_ in tr["events"])                 # no event at the start (k > 0: the spring brings them back later)
+    if k == 0.:
+        assert tr["events"] == [] and g[-1] >= .5*32*speed                                  # free separation: gap ~ speed * t (round-off at 1e-12)

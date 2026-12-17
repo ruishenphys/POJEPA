@@ -86,3 +86,13 @@ data trajectory hits it. The mutation list is `docs/segments/DSET3_F1_mutations.
 |---|---|---|
 | A touching pair approaching at 2e-13..1e-10 px/tick spun until the event budget raised: the impulse LCP returned 0 because every q was inside its absolute tolerance, so the state never changed | `_impulses`: if the LCP returns no impulse while some pair approaches, the (homogeneous) impulse LCP is solved at unit scale and rescaled. The 1200-trajectory audit is unchanged after fix2 (0 errors, identical contact tick lists, projection displacement 0). | `test_tiny_approach_speeds_do_not_spin` (1e-14 .. 1e-9 px/tick) |
 | Gap tolerances inconsistent: `_active` accepts \|g\| <= 1e-9 px, the fix1 release test used an absolute end gap > 1e-11 px, so a pressed pair resting at 5e-10 px was "separating" on every halving (8191 RK4 calls per substep) | `_separates` measures the growth of the gap from its start level max(g0, 0); `_pressed`/`_settle` get the step-start gaps g0. | `test_pressed_pair_resting_inside_tolerance_is_not_refined` (at most 4 RK4 calls; projected onto g = 0) |
+
+## 7. Review fix3 (DSET3-F1-fix2 re-review: 1 P1, 2 P2)
+
+| finding | change | regression test (fails on 11c5279, passes now) |
+|---|---|---|
+| P2-1 the z = 0 shortcut of `lcp` used the global tolerance (A = 2 I, q = (-5e-10, 5) returned 0) | The shortcut uses the same row-wise test (q_c >= -1e-10 (1 + \|q_c\|)). | `test_lcp_zero_shortcut_uses_row_wise_tolerance` |
+| P2-2 (present since 60c92b3) two touching discs separating at 1.01e-9..~5e-9 px/tick: uncertifiable with the 1e-9 px margin; at the finest step the centres move by less than one ulp, the unchanged end gap counted as a crossing, zero-impulse events repeated until "more than 64 events" | (a) A surface that starts at its own level and separates crosses only strictly below that level. (b) `_uncertified`: for a disc pair of a CONTACT system at its own level and separating, the certificate margin is CONTACT_GATE = 1e-11 px (gap round-off) instead of CERT_MARGIN = 1e-9 px. Without (b) the pair stays uncertified for half a tick of finest steps. M2/M3 and walls keep CERT_MARGIN. | `test_slow_separation_is_not_a_collision` (1e-12 .. 1e-6 px/tick, k = 0 and K_A) |
+| P1 held-out window gate | Unchanged; pending the project owner's decision. | — |
+
+The 1200-trajectory audit is unchanged after fix3 (0 errors, identical contact tick lists, projection displacement 0).
