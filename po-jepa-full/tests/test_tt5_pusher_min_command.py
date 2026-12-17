@@ -39,7 +39,7 @@ def test_at_least_scales_up_and_keeps_direction():
 @pytest.mark.parametrize("family", tt.FAMILIES)
 def test_every_non_zero_segment_meets_the_minimum(family):
     lengths, scaled, n = [], 0, 0
-    for tid in list(range(0, 60)) + list(range(1800, 1860)):
+    for tid in list(range(0, 100)) + list(range(1800, 1900)):     # includes cut segments that need the minimum (e.g. 1864)
         env = tt.sample_env(tid, family)
         starts, ends, values = tt.default_segments(tid, env)
         for a, b, v in zip(starts, ends, values):
@@ -50,7 +50,23 @@ def test_every_non_zero_segment_meets_the_minimum(family):
             assert r*(b-a) >= .2-1e-12 and np.all(np.abs(v) <= .5)
             scaled += abs(r*(b-a)-.2) < 1e-12
             lengths.append(int(b-a))
-    assert n > 500 and 0 < scaled < n and {1, 4, 8} <= set(lengths)
+    assert n > 900 and 0 < scaled < n and {1, 4, 8} <= set(lengths)
+
+
+def test_cut_segment_uses_its_own_length():
+    """train 1864 ends with a segment cut at tick 32 to 3 ticks whose random command is below 0.2 / 3: it is scaled to
+    |u| x 3 = 0.2 (not to 0.2 / drawn length and not to the 1-tick minimum)."""
+    env = tt.sample_env(1864)
+    starts, ends, values = tt.default_segments(1864, env)
+    a, b, v = starts[-1], ends[-1], values[-1]
+    assert (a, b) == (29, 32) and np.linalg.norm(v)*3 == pytest.approx(.2, abs=1e-12)
+
+
+def test_seek_commands_never_need_the_minimum():
+    """a seek goal lies PUSH_THROUGH = 0.1 m beyond the target, so |goal - p| >= 0.1 m and the seek command before the
+    clip is >= 0.1 / (0.8 x 0.125 L) = 1 / L >= 0.2 / L (per-axis clipping to 0.5 keeps the norm >= min(0.5, that)): the
+    minimum only ever rescales random segments (so a mutant that applies it to random segments only is equivalent)."""
+    assert tt.PUSH_THROUGH/(tt.SPEED*tt.PERIOD) >= tt.MIN_COMMAND_TICKS
 
 
 def test_zero_segments_stay_zero_and_draw_order_is_unchanged():
