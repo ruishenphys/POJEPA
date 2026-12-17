@@ -178,6 +178,7 @@ if __name__ == "__main__":
             continue
         R = M.build(scene, range(2000), drive=drive)
         out[scene] = run(scene, R, reps, all_starts)
+        out[scene]["config"] = M.config(scene, drive)          # DSET3-fix3: evidence bound to its parameter configuration
         if positive:
             out[scene]["positive_control"] = positive_control(scene, R, all_starts=all_starts)
         print(scene, json.dumps(out[scene]), flush=True)

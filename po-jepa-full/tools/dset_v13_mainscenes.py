@@ -93,6 +93,17 @@ def pend_initial(g):
     return np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
 
 
+def config(scene, drive=None):
+    """The parameter / initial-value configuration a dry-run result was made with (DSET3-fix3, Codex DSET3-fix2 P2): the
+    gate tool only accepts evidence whose configuration matches the S8 decision-1 option it is asked about."""
+    if scene == "double_well":
+        lo, hi, _ = DW_RANGES["drive"]
+        return {"drive": [float(x) for x in (drive if drive is not None else (lo, hi))]}
+    g, d = PEND_RANGES["g_over_l"], PEND_RANGES["drive"]
+    return {"g_over_l": [g[0], g[1]], "drive": [float(x) for x in (drive if drive is not None else d[:2])],
+            "init_angle": math.pi, "init_rate": 3.}
+
+
 SCENES = {
     "double_well": {"tick": dw_tick, "initial": dw_initial, "ranges": DW_RANGES, "combos": DW_COMBOS, "pair": False},
     "pendulum": {"tick": pend_tick, "initial": pend_initial, "ranges": PEND_RANGES, "combos": PEND_COMBOS, "pair": True},

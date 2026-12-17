@@ -12,6 +12,7 @@ Usage: python tools/dset_v13_gates.py DATA_DIR [D1] [D2]  → a markdown verdict
 JSON files in DATA_DIR (redesign/dryrun/data). Every number is read from a file; nothing is typed in here.
 """
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -32,6 +33,36 @@ REVISED = {
     ("pendulum", "S4"): "class C reported only (all other classes stay hard at T = 8)",
     ("all", "S5"): "all five registered starts, folds and bootstrap grouped by trajectory, plus positive controls",
 }
+
+
+# DSET3-fix3 (Codex DSET3-fix2 P2): the main-scene configuration each decision-1 option asks for (variants._PRAND_V13_OPTIONS
+# and V13_FIXED); evidence made with another configuration is MISSING for that option
+EXPECTED = {
+    "A": {"double_well": {"drive": [3., 12.]},
+          "pendulum": {"g_over_l": [5., 13.], "drive": [.5, 2.], "init_angle": math.pi, "init_rate": 3.}},
+    "B": {"double_well": {"drive": [1., 4.]},
+          "pendulum": {"g_over_l": [5., 13.], "drive": [.5, 2.], "init_angle": math.pi, "init_rate": 3.}},
+    "C": {"double_well": {"drive": [1., 3.5]},
+          "pendulum": {"g_over_l": [.5, 1.3], "drive": [.1, .4], "init_angle": .6, "init_rate": .5}},
+}
+
+
+def s5_verdict(r, scene, d1, rev):
+    """S5 for one main scene from one result entry r (or None)."""
+    if r is None:
+        return missing("no S5 result file for this definition")
+    if r.get("config") != EXPECTED[d1][scene]:
+        return missing(f"S5 evidence made with {r.get('config')}, option {d1} needs {EXPECTED[d1][scene]}")
+    ok = all(r[k]["gain_upper95"] < S5_UP and r[k]["crt_p"] >= S5_P for k in ("u_x", "u_y", "length"))
+    worst = max(r[k]["gain_upper95"] for k in ("u_x", "u_y", "length"))
+    note = "all starts, grouped folds" if rev else "one start per trajectory"
+    if rev:
+        if not r.get("all_starts") or "0.05" not in r.get("positive_control", {}):
+            return missing("revised S5 needs the all-starts run with a positive control")
+        pc = r["positive_control"]
+        note += "; positive control detected " + ", ".join(f"r={k}: {v['detected_share']:.0%}" for k, v in pc.items())
+        ok = ok and pc["0.05"]["detected_share"] >= PC_LINE
+    return gate(ok, f"worst upper95 {worst:.3f}", note)
 
 
 def load(d, name):
@@ -60,6 +91,9 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     out = {}
     # ---- double well
     dw = main["double_well_drive_3_12" if d1 == "A" else "double_well_drive_1_4"] if d1 in ("A", "B") else None
+    if dw is not None and [float(x) for x in dw["drive_range"]] != EXPECTED[d1]["double_well"]["drive"]:
+        raise ValueError(f"main_scenes_dryrun.json entry has drive {dw['drive_range']}, option {d1} needs "
+                         f"{EXPECTED[d1]['double_well']['drive']}")
     if dw is not None:
         s1 = dw["S1"]
         out[("double_well", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
@@ -102,19 +136,7 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     # ---- S5 main scenes
     for scene in ("double_well", "pendulum"):
         src = s5a if rev else s5one
-        if src is None or scene not in src:
-            out[(scene, "S5")] = missing("no S5 result file for this definition"); continue
-        r = src[scene]
-        ok = all(r[k]["gain_upper95"] < S5_UP and r[k]["crt_p"] >= S5_P for k in ("u_x", "u_y", "length"))
-        worst = max(r[k]["gain_upper95"] for k in ("u_x", "u_y", "length"))
-        note = "all starts, grouped folds" if rev else "one start per trajectory"
-        if rev:
-            if not r.get("all_starts") or "positive_control" not in r or "0.05" not in r["positive_control"]:
-                out[(scene, "S5")] = missing("revised S5 needs the all-starts run with a positive control"); continue
-            pc = r["positive_control"]
-            note += "; positive control detected " + ", ".join(f"r={k}: {v['detected_share']:.0%}" for k, v in pc.items())
-            ok = ok and pc["0.05"]["detected_share"] >= PC_LINE
-        out[(scene, "S5")] = gate(ok, f"worst upper95 {worst:.3f}", note)
+        out[(scene, "S5")] = s5_verdict((src or {}).get(scene), scene, d1, rev)
     # ---- M1
     if rev:
         c = (m1x or {}).get("S1_cm")

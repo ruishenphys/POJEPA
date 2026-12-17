@@ -399,3 +399,27 @@ def test_dry_run_drift_reference_is_stable_and_damped():
         assert all(mod.drift(g, 16) > mod.drift(2*g, 16) for g in (1e-9, 1e-5, 1e-3, .1))
     assert abs(T2.expected_dx({"gamma": 1e-9, "L": 16, "ref": 1e9})-128.) < 1e-3
     assert T2.expected_dx({"gamma": 0., "L": 16, "ref": float("nan")}) is None
+
+
+def test_gate_tool_binds_s5_evidence_to_the_decision_1_option():
+    """Codex DSET3-fix2 P2: S5 evidence made with one parameter configuration must not pass the gate for another option."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_gates as G
+    import dset_v13_mainscenes as MS
+
+    def entry(cfg, detected=1.):
+        r = {k: {"gain_upper95": .001, "crt_p": .5} for k in ("u_x", "u_y", "length")}
+        return {**r, "all_starts": True, "positive_control": {"0.05": {"detected_share": detected}}, "config": cfg}
+    dw_a, pe_a = MS.config("double_well", (3., 12.)), MS.config("pendulum")
+    assert dw_a == G.EXPECTED["A"]["double_well"] and pe_a == G.EXPECTED["A"]["pendulum"]
+    assert G.s5_verdict(entry(dw_a), "double_well", "A", True)["verdict"] == "pass"
+    assert G.s5_verdict(entry(dw_a), "double_well", "B", True)["verdict"] == "MISSING"
+    assert G.s5_verdict(entry(dw_a), "double_well", "C", True)["verdict"] == "MISSING"
+    assert G.s5_verdict(entry(pe_a), "pendulum", "B", True)["verdict"] == "pass"       # option B leaves the pendulum as is
+    assert G.s5_verdict(entry(pe_a), "pendulum", "C", True)["verdict"] == "MISSING"
+    assert G.s5_verdict(entry(MS.config("double_well", (1., 4.))), "double_well", "B", True)["verdict"] == "pass"
+    assert G.s5_verdict({k: v for k, v in entry(dw_a).items() if k != "config"}, "double_well", "A", True)["verdict"] == "MISSING"
+    assert G.s5_verdict(entry(dw_a, detected=.5), "double_well", "A", True)["verdict"] == "FAIL"
+    assert G.s5_verdict(None, "pendulum", "A", False)["verdict"] == "MISSING"
