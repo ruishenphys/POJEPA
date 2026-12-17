@@ -217,7 +217,7 @@ def _floors(pairs, upto: int = 32) -> dict:
 # at their weakest 10 % (drive [3, 12], decision 1 = A); lengths 17-32 measured at 24 and 32, equal to L = 16.
 V14_FLOORS = {
     "double_well": _floors(((1, .29), (2, .20), (3, .18), (4, .17), (7, .16))),
-    # pendulum (slow, larger drive: PENDING Jerry's card; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
+    # pendulum (slow, larger drive: Jerry 2026-12-17 12:42 UTC card, option A; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
     # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
     "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
 }
