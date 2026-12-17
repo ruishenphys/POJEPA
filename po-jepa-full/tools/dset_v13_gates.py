@@ -16,7 +16,7 @@ import math
 import sys
 from pathlib import Path
 
-D1_CHOICE = "A"     # pending Jerry (card 1); A = recommended on the card
+D1_CHOICE = "C"     # Jerry 2026-12-17 10:21 UTC (card 1): S6 stays hard, both main scenes change parameters
 D2_CHOICE = "A"     # Jerry 2026-12-17 10:20 UTC (card 2): adopt all revised gate definitions
 F3 = 6.9            # 3f in px
 

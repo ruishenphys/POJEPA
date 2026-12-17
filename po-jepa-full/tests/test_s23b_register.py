@@ -79,7 +79,9 @@ def test_state_dim_is_the_default_hidden_dim(use):
 def test_params_have_one_source_and_parse():
     for name in NAMES:
         assert second_order.PARAMS[name] is variants.PARAMS[name]
-    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))}   # PRAND 加 drive
+    # PRAND 加 drive；DSET3 S8 决定 1 = C（Jerry 2026-12-17）放宽 g/l、drive 的下限，给慢小摆留区间，默认值不变
+    lo_g, lo_d = (.4, .08) if variants.V13_CHOICES["D1"] == "C" else (4., .25)
+    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (lo_g, 16.)), "damping": (.2, (0., 1.)), "drive": (1., (lo_d, 4.))}
     assert variants.PARAMS["spring_chain"]["n"] == (4, (2, 6)) and variants.PARAMS["bouncing_balls"]["n"] == (3, (1, 5))
     v = variants.parse("spring_chain", "n=6,stiffness=9,gain=2")
     assert v.param("spring_chain", "n") == 6 and type(v.param("spring_chain", "n")) is int
@@ -87,7 +89,7 @@ def test_params_have_one_source_and_parse():
     assert variants.format("spring_chain", v) == "gain=2,n=6,stiffness=9"
     assert variants.parse("spring_chain", variants.format("spring_chain", v)) == v
     assert datasets.parse("wave~load=0.4,speed=0.3:2000").tag == "wave~load=0.4,speed=0.3-2000"
-    for system, bad in (("pendulum", "g_over_l=3"), ("pendulum", "damping=nan"), ("bouncing_balls", "n=6"),
+    for system, bad in (("pendulum", "g_over_l=0.3"), ("pendulum", "damping=nan"), ("bouncing_balls", "n=6"),
                         ("bouncing_balls", "restitution=0.4"), ("wave", "speed=0.35"), ("wave", "load=0.5"),
                         ("cart_pole", "length=1.5"), ("cart_pole", "mu=1"), ("spring_chain", "stiffness=8"),
                         ("spring_chain", "n=7"), ("pendulum", "shape=ring")):

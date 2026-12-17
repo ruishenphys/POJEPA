@@ -95,13 +95,13 @@ SCHEDULES = ("v13",)           # DSET3：动作协议版本（schedule=v13）
 SCHEDULE_HORIZON = 64           # schedule=v13 的轨迹长度（r10 §2：64 tick，上下文 32）
 # schedule=v13 可用的主场景：双井、摆和经典九场景（physics_exam_classical.SCENES）。规律审计系统 M1–M3 不走这个调节项，
 # 走 spec=3（physlaw.core.commanded 按规格版本切到 physlaw.schedule）
-# DSET3 S8：三张待 Jerry 拍板的卡片（2026-12-17 预演后）各对应一个开关，默认值是卡片上的推荐项（A）。改一个字母就切换，
+# DSET3 S8：三张卡片（2026-12-17 预演后）各对应一个开关。Jerry 2026-12-17 10:20 UTC 定：D1 = C、D2 = A、D3 = A。改一个字母就切换，
 # 说明见 redesign/dryrun/2026-12-17_S8-decisions.md。
 #   D1（双井 drive 与 S6 16 像素线）：A = 双井 [3,12]（Jerry 01:03 定的），S6 降为诊断；B = 双井回 [1,4]；
 #       C = S6 保持硬门槛：双井 [1,3.5]，单摆改成慢的小摆（g/l [0.5,1.3]、drive [0.1,0.4]、初角 ±0.6 rad、初角速度 ±0.5 rad/s）
 #   D3（push 的朝目标推）：A = push 也用 v1.3 开环协议；B = push 不进 v1.3（保持旧版）
 #   D2（判法修订）不改数据，开关在 tools/dset_v13_gates.py
-V13_CHOICES = {"D1": "A", "D3": "A"}
+V13_CHOICES = {"D1": "C", "D3": "A"}
 _SCHEDULE_SYSTEMS_ALL = ("double_well", "pendulum", "van_der_pol", "multi_particle", "landscape", "push", "bouncing_balls",
                          "cart_pole", "spring_chain")
 def _schedule_systems(d3: str) -> tuple:

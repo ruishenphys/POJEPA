@@ -274,10 +274,10 @@ def test_v13_controls_equal_schedule_generate_and_carry_the_record(active_datase
         assert classes >= {"A", "B", "C", "E"}
 
 
-def test_v13_dw_drive_is_three_times_the_old_draw():
+def test_v13_dw_drive_is_three_times_the_old_draw(monkeypatch):
     from po_jepa import variants
-    if variants.V13_CHOICES["D1"] != "A":
-        pytest.skip("S8 decision 1 switched away from option A")
+    monkeypatch.setattr(variants, "PRAND_V13", variants._PRAND_V13_OPTIONS["A"])      # option A of S8 decision 1
+    monkeypatch.setattr(variants, "V13_FIXED", variants._V13_FIXED_OPTIONS["A"])
     for tid in range(200):
         for mode in variants.PRAND_MODES:
             old = variants.prand_draw("double_well", mode, tid)
@@ -301,10 +301,12 @@ def test_long_controls_lengths_relaxed_only_under_protocol(active_dataset):
         systems.LongControls(0, starts, ends, values)
 
 
-def test_s8_switch_defaults_are_the_recommended_options():
+def test_s8_switch_defaults_are_jerrys_decisions():
+    """Jerry 2026-12-17 10:20-10:21 UTC: decision 1 = C, decision 3 = A (decision 2 = A lives in tools/dset_v13_gates.py)."""
     from po_jepa import variants
-    assert variants.V13_CHOICES == {"D1": "A", "D3": "A"}
-    assert variants.PRAND_V13 is variants._PRAND_V13_OPTIONS["A"] and variants.V13_FIXED == {}
+    assert variants.V13_CHOICES == {"D1": "C", "D3": "A"}
+    assert variants.PRAND_V13 is variants._PRAND_V13_OPTIONS["C"]
+    assert variants.V13_FIXED == variants._V13_FIXED_OPTIONS["C"] == {"pendulum": {"init_angle": .6, "init_rate": .5}}
     assert "push" in variants.SCHEDULE_SYSTEMS
     assert "push" not in variants._schedule_systems("B") and len(variants._schedule_systems("B")) == len(variants.SCHEDULE_SYSTEMS)-1
 
@@ -376,7 +378,8 @@ def test_encode_guards_schedule_version_and_s8_choices(tmp_path):
         r2 = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
         return r1, r2
 
-    r1, r2 = tamper(lambda gen: gen.update(v13_choices={"D1": "C", "D3": "A"}))
+    other = {**variants.V13_CHOICES, "D1": "B"}                  # any option other than the current one
+    r1, r2 = tamper(lambda gen: gen.update(v13_choices=other))
     assert r1.returncode != 0 and "S8 决定选项" in r1.stderr and r2.returncode != 0 and "S8 决定选项" in r2.stderr
     r1, r2 = tamper(lambda gen: gen["generator_source_sha256"].update({"src/po_jepa/physlaw/schedule.py": "0"*64}))
     assert r1.returncode != 0 and "physlaw/schedule.py" in r1.stderr and r2.returncode != 0
