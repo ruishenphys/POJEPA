@@ -148,3 +148,26 @@ releases is not held.
 REST_HORIZON = 16 is an implementer's choice: with 4 and 8, 1 of 60 / 1 of 60 pressed-triangle stress runs still cascaded (a
 candidate that returns after more than 4 or 8 estimated return times); with 16, 0 of 240 (2 of 240 raise the known finest-step
 limitation of section 5). The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).
+
+## 12. Review fix8 (DSET3-F1-fix7 re-review: 2 P1, 1 P2, all in the collapse rest)
+
+fix4..fix7 tried to stop inelastic collapse (a Zeno sequence of plastic impacts in a pressed disc cluster) by resting slowly
+separating touching pairs with a tensile projection, justified by a predicted or verified return to contact. Each review found a
+state where the justification failed (fix4: pairs pushed apart; fix5: neighbour forces; fix6: mode switches and changing forces;
+fix7: step resolution of the verification, a control-tick boundary inside the verification horizon, and a returning pair
+penetrating because it was not solved jointly with the held contacts). A rigorous version needs a full event simulation of
+the future with the future actions, which `_impulses` does not have.
+
+fix8 removes the rest projection (`_returning`, `_rest`, REST_HORIZON, V_REST and the `u` argument of `_impulses`/`_impact`;
+the joint impulse is back to the touching pairs that approach or are in the contact set, as up to fix3). Every impulse is
+unilateral. Inelastic collapse is outside the model: it raises through the event budget ("more than 64 events in one substep"),
+like the other out-of-model states, and never yields a silently wrong state. Kept from fix4: the strict at-level crossing test
+at the end state, probe and bisection, and the no-progress guard.
+
+Reach: in synthetic three-disc clusters held together by springs whose rest lengths (2..15 px) are shorter than a disc
+diameter (18 px), about half of 240 runs raise. Data springs have rest lengths 36..60 px (`geometry`), so a pressed cluster needs
+actions or dynamics to form; the 1200-trajectory audit has 0 errors and contact tick lists identical to all earlier audits.
+
+Tests: `test_inelastic_collapse_raises_instead_of_resting` (the collapse state raises), and
+`test_plastic_impulse_is_unilateral_in_the_reviewers_clusters` (the fix4, fix5 and both fix6 review states: every impulse
+>= 0, (0, 2) and (1, 2) keep separating). The fix5..fix7 rest tests are removed with the mechanism.
