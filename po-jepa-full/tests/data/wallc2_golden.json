@@ -1,0 +1,117 @@
+{
+ "tree": "5b45348 (pre-WALLC2)",
+ "rows": [
+  {
+   "id": 48,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "0c1684876845665134f721f6ce5b1397a43654ae357af73ee951df106422c3ee"
+  },
+  {
+   "id": 114,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "a4e1298591c81f69761d31ec87bf74ae0918a1c82cfafa7d304edb7e518ecb6d"
+  },
+  {
+   "id": 130,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 2,
+   "sha": "5aa26ccd3f1d09893419c467d20e30f07a0fe090b034e20aac54fd9e6b7314ad"
+  },
+  {
+   "id": 164,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "621b7a1db1062decfe5060bcf52fa7f4409b4ed45bac715eeccf5ab8429c35cf"
+  },
+  {
+   "id": 235,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "662a59db0fbdbb65510f99a1d8602af9e130757f16fa80d9c5a21d766491aa74"
+  },
+  {
+   "id": 631,
+   "prand": "combo",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "f787c3fc0825e7a3134d4badd437c96f081bbd0b3b6f24f9db8a2535cf81572e"
+  },
+  {
+   "id": 1095,
+   "prand": "combo",
+   "shape": null,
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "d15b53e1268c0b9adf75b6468c64e2d092b8cfb7af507b05254bb818a8aba6e2"
+  },
+  {
+   "id": 10,
+   "prand": "train",
+   "shape": "n4",
+   "horizon": 32,
+   "collisions": 2,
+   "sha": "6896faba5373efbc8637521d2cd978238f936b66a86672c427252dc5382f9a34"
+  },
+  {
+   "id": 13,
+   "prand": "train",
+   "shape": "n4",
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "04f9d6e02ddead94a563996d86cc1273b70a021eef58d219c21b6f1c17bcd37d"
+  },
+  {
+   "id": 17,
+   "prand": "train",
+   "shape": "n4",
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "d54076a912109739387470611f4499a5610832b7e92338ade4c03257a5533bb2"
+  },
+  {
+   "id": 34,
+   "prand": "train",
+   "shape": "n4",
+   "horizon": 32,
+   "collisions": 1,
+   "sha": "eb61de312312f0005aa7fcd3deadf4c7fd5ba8309a4c5a6cce872f0c845d6bc5"
+  },
+  {
+   "id": 48,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "collisions": 2,
+   "sha": "019bf96f93e7fddf8242ea0b82d4facd4921480841e73f4eb8baae245f118ceb"
+  },
+  {
+   "id": 58,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "collisions": 1,
+   "sha": "b63fd78bb793f38db12be4a5ace5ef6a3f7612a1a84946eabec00dc40a80fabd"
+  },
+  {
+   "id": 79,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "collisions": 3,
+   "sha": "6fb36f3618761080ca2362469e3fe8628ffd3348927cb2dcda86a40dfc4b854d"
+  }
+ ]
+}

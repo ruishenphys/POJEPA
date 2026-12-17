@@ -1,0 +1,67 @@
+"""Deliberate breakages for WALLC2 (persistent disc-pair contact with table friction in physlaw.mechanics). Caught = pytest exit 1
+with FAILED lines. Run from po-jepa-full: python tools/wallc2_mutations.py (about 15-25 minutes: the stall mutations run into the
+test time limits)."""
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MECH = ROOT/"src/po_jepa/physlaw/mechanics.py"
+TESTS = ["tests/test_wallc2_disc_contact.py"]
+M = [
+ ("plastic pair entry without the pressed test", MECH,
+  "if self.DISC_CONTACT and approach < V_CONTACT and self._pair_pressed(key, y, n, setup, u, violated):",
+  "if self.DISC_CONTACT and approach < V_CONTACT:"),
+ ("pair pressed sign flipped", MECH, "        return float(np.einsum(\"bd,bd->\", J[0], a))+float(kap[0]) < 0.\n",
+  "        return float(np.einsum(\"bd,bd->\", J[0], a))+float(kap[0]) > 0.\n"),
+ ("plastic pair threshold far above V_CONTACT", MECH, "if self.DISC_CONTACT and approach < V_CONTACT and",
+  "if self.DISC_CONTACT and approach < 100*V_CONTACT and"),
+ ("M2 without disc contact", MECH, "    DISC_CONTACT = True         # WALLC2", "    DISC_CONTACT = False        # WALLC2"),
+ ("resting bodies keep the pre-solved static friction", MECH, "        a_free[rest] = a_ext[rest]\n", ""),
+ ("stick test with mu_k", MECH, "        mu[rest] = mu_s[rest]\n        for b in kinetic:", "        mu[rest] = mu_k[rest]\n        for b in kinetic:"),
+ ("soft threshold sign", MECH, "            f = np.where(mu > 0., np.where(s > mu, 1.-mu/s, 0.), 1.)",
+  "            f = np.where(mu > 0., np.where(s > mu, 1.+mu/s, 0.), 1.)"),
+ ("truth friction of resting bodies not from the solve", MECH,
+  "        for b in rest:\n            terms[f\"friction_{b}\"] = m[b]*(a[b]-a_ext[b]-contact[b])\n", ""),
+ ("stuck bodies not fixed in the projection", MECH,
+  "        if not (active and self.FRICTION):\n            return ()\n        n = self.n_of(setup)",
+  "        if True:\n            return ()\n        n = self.n_of(setup)"),
+ ("disc contact ticks not recorded", MECH, "            record.setdefault(\"disc_contact_ticks\", []).append(tick_index)\n",
+  "            pass\n"),
+ ("applicability ignores disc contact", MECH,
+  "            or self.wall_in_window(truth, t0, T) or any(t0 <= t < t0+T for t in truth.get(\"disc_contact_ticks\", ()))",
+  "            or self.wall_in_window(truth, t0, T)"),
+ ("solver drops the wall rows", MECH,
+  "        if walls:\n            return np.concatenate((Jp, self._wall_rows(x, walls)[0])), np.concatenate((kap, np.zeros(len(walls))))\n",
+  ""),
+ ("solver drops the curvature term", MECH, "            return c, s, a, np.einsum(\"cbd,bd->c\", J, a)+kap\n",
+  "            return c, s, a, np.einsum(\"cbd,bd->c\", J, a)\n"),
+ ("stop map: partners keep their approach to a stuck body", MECH,
+  "                    return self._impulses(ys, [], n, setup, violated, fixed)[0], speed, \"stick\"",
+  "                    return ys, speed, \"stick\""),
+]
+
+
+def run():
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest", *TESTS], cwd=ROOT,
+                       capture_output=True, text=True, timeout=3600, env={**__import__("os").environ, "PYTHONPATH": str(ROOT/"src")})
+    return p.returncode, p.stdout
+
+
+if __name__ == "__main__":
+    rc, out = run()
+    assert rc == 0, out[-2000:]
+    caught = 0
+    for name, path, old, new in M:
+        src = path.read_text(encoding="utf-8")
+        assert src.count(old) == 1, (name, src.count(old))
+        path.write_text(src.replace(old, new), encoding="utf-8")
+        try:
+            rc, out = run()
+        finally:
+            path.write_text(src, encoding="utf-8")
+        ok = rc == 1 and "FAILED" in out
+        caught += ok
+        line = next((ln for ln in out.splitlines() if ln.startswith("FAILED")), out.strip().splitlines()[-1] if out.strip() else "")
+        print(f"{'caught' if ok else 'MISSED'}: {name} | {line[:160]}", flush=True)
+    print(f"{caught}/{len(M)} caught")
