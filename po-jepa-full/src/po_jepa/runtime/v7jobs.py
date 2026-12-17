@@ -168,7 +168,7 @@ def _linked_training_root(job, job0, condition, registration, read):
     raise ValueError(f"{job} 的 training_run / resume_from 链超过 8 层")
 
 
-_EVALUATION_SOURCES = []   # (training root, its calibration record) loaded for evaluation in this process (prereg item 31(a))
+_EVALUATION_SOURCES = []   # (training root, frozen {candidate path: recorded sha256 or None}) loaded for evaluation (prereg item 31(a))
 
 
 def register_evaluation_source(root, condition, *, allow_unrecorded=False):
@@ -181,18 +181,22 @@ def register_evaluation_source(root, condition, *, allow_unrecorded=False):
     if comparison.CALIBRATION_RECORD not in saved and allow_unrecorded:
         return
     comparison.verify_calibration_record(root, condition)
-    _EVALUATION_SOURCES.append((Path(root), dict(saved[comparison.CALIBRATION_RECORD])))
+    record = saved[comparison.CALIBRATION_RECORD]
+    # every calibration file this condition can read in this context, also optional ones absent now (None = must stay unread)
+    candidates = {checks._root_relative(path): None for path in checks._calibration_candidates(condition)}
+    _EVALUATION_SOURCES.append((Path(root), {**candidates, **record}))
 
 
 def verify_evaluation_sources():
-    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every calibration file a loaded
-    training recorded has been read in this process with exactly the recorded bytes and no others (also reads after
-    loading). It compares against the frozen records, so loading another dataset's training in the same process does
-    not change what an earlier one is held to."""
+    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every candidate calibration file of a
+    loaded training (frozen when it was loaded) has been read in this process exactly with the recorded bytes and no
+    others, and a candidate the training did not record (e.g. an IMPORTED.json that appeared later) has not been read.
+    The frozen candidates keep another dataset's evaluation in the same process from changing what an earlier one is
+    held to."""
     reads = checks.calibration_reads()
     for root, record in _EVALUATION_SOURCES:
         for path, digest in record.items():
-            if reads.get(path) != [digest]:
+            if reads.get(path) != (None if digest is None else [digest]):
                 raise ValueError(f"calibration file {path} was read with {reads.get(path)} in this process, but training {root} "
                                  f"recorded {digest} (prereg item 31(a))")
 

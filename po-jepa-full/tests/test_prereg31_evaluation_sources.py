@@ -49,7 +49,7 @@ def test_load_for_evaluation_checks_the_training_record(loader, tmp_path, case):
         assert v7jobs._EVALUATION_SOURCES == []
         return
     v7jobs.load_for_evaluation("po_jepa_full", job, "cpu")
-    assert v7jobs._EVALUATION_SOURCES == [(root, {FILE: "a"*64})]
+    assert v7jobs._EVALUATION_SOURCES == [(root, {FILE: "a"*64})]   # outside v7 no other candidates
     v7jobs.verify_evaluation_sources()
     checks._CALIBRATION_READS[FILE].append("b"*64)      # a calibration read after loading, with other bytes
     with pytest.raises(ValueError, match="31"):
@@ -107,3 +107,18 @@ def test_checks_come_after_the_last_read_and_before_the_writes():
     assert ev.index("paired_comparisons(") < ev.index("verify_calibration_record(") < ev.index("output/'report.json'")
     tr = _source_of("src/po_jepa/runtime/workflow.py", "def train_conditions(", "def verify_selection(")
     assert tr.index("comparison_table(") < tr.rindex("verify_calibration_record(") < tr.index("output/'report.json'")
+
+
+def test_a_candidate_read_after_loading_without_a_record_is_refused(loader, tmp_path, monkeypatch):
+    """Codex fix5 P1: an optional candidate (IMPORTED.json) absent when the training was loaded and read later is refused."""
+    imported = "configs/calibration/IMPORTED.json"
+    monkeypatch.setattr(checks, "_calibration_candidates", lambda c: [Path(FILE), Path(imported)])
+    monkeypatch.setattr(checks, "_root_relative", lambda p: str(p))
+    job, root = _training(tmp_path, {comparison.CALIBRATION_RECORD: {FILE: "a"*64}, comparison.CALIBRATION_REQUIRED: [FILE]})
+    checks._CALIBRATION_READS[FILE] = ["a"*64]
+    v7jobs.load_for_evaluation("po_jepa_full", job, "cpu")
+    assert v7jobs._EVALUATION_SOURCES == [(root, {FILE: "a"*64, imported: None})]
+    v7jobs.verify_evaluation_sources()
+    checks._CALIBRATION_READS[imported] = ["d"*64]
+    with pytest.raises(ValueError, match="31"):
+        v7jobs.verify_evaluation_sources()
