@@ -27,7 +27,8 @@ MUT = [
   "        theta = g.uniform(0., 2*math.pi)\n        jitter = g.uniform(-self.JITTER, self.JITTER, (5, 2))\n"),
  ("G11 rest lengths scaled 1.5 but the centre range left wide (starts may touch a wall)", "CENTER = (112., 144.)", "CENTER = (90., 166.)"),
 ]
-orig = SRC.read_text()
+orig_bytes = SRC.read_bytes()          # restored byte for byte (Codex DSET3-M1GEO-fix1 P2: no locale decode, no newline change)
+orig = orig_bytes.decode("utf-8")
 
 
 def run_tests():
@@ -56,11 +57,11 @@ assert base[0] is False, f"the unmutated selection must pass first: {base}"
 try:
     for name, old, new in MUT:
         assert orig.count(old) == 1, name
-        SRC.write_text(orig.replace(old, new))
+        SRC.write_bytes(orig.replace(old, new).encode("utf-8"))
         caught, detail = verdict(run_tests())
         results.append({"mutation": name, "caught": caught, "detail": detail})
         print(results[-1], flush=True)
 finally:
-    SRC.write_text(orig)
+    SRC.write_bytes(orig_bytes)
 print(json.dumps({"caught": sum(x["caught"] is True for x in results), "errors": sum(x["caught"] is None for x in results),
                   "of": len(results)}))

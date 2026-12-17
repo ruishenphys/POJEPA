@@ -748,8 +748,10 @@ class OscillatorNet(DiscSystem):
     Coefficients per trajectory (DSET1 range freeze, spec §3.2 I1b fix): m_i per body (log U[0.5, 2], extrap [2, 3]); one
     stiffness k shared by every spring (log U[k_a/2, 4 k_a], extrap [4 k_a, 5 k_a]); one damping rate gamma = c_i / m_i shared
     by every body (35 % exactly 0, else U[0, 0.4] / tick). Per-spring / per-body k and gamma failed I1b: changing one of them
-    moves one body or one spring, and the body-normalised RMS dilutes it below 2.2 f. Rest lengths l_e in [54, 90] px (v1.3b;
-    v1.3: [36, 60]) are geometry (stream 0); initial offsets <= 16 px.
+    moves one body or one spring, and the body-normalised RMS dilutes it below 2.2 f. Template lengths are drawn from
+    U[54, 90] px (v1.3b; v1.3: U[36, 60]) and are geometry (stream 0); every spring's rest length is the distance of its two
+    template vertices: dumbbell, triangle and quad sides are the drawn lengths, the jittered pentagon's sides and diagonals are
+    computed from its vertices (diagonals above 90 px, e.g. 74-130 px over pentagon id 5). Initial offsets <= 16 px.
     Identifiable: free oscillation fixes only M^-1 K; the known force on body 0 fixes m0 and with it everything, so mass claims
     are judged only on windows whose context contains a non-zero action."""
     name = "oscillator_net"
@@ -761,12 +763,14 @@ class OscillatorNet(DiscSystem):
     F0 = 2.
     DISPLACEMENT = 16.          # px: initial offset of each body from its template position (uniform in a disc)
     # v1.3b geometry (2026-12-17, Jerry: M1 learns springs, so discs should not meet): every rest length and the pentagon jitter
-    # are 1.5 times the v1.3 values (lengths U[36, 60] -> U[54, 90], jitter +-3 -> +-4.5 px); disc radius, offsets, force gain
-    # and coefficients unchanged, so the pixel-level responses to the action and to the offsets (centre-of-mass push, spring
-    # extension) are unchanged; the initial spin keeps its angular velocity U[-0.05, 0.05], so its linear velocities grow 1.5x
+    # are 1.5 times the v1.3 values (template lengths U[36, 60] -> U[54, 90], jitter +-3 -> +-4.5 px); disc radius, the offset
+    # sampling range, force gain and coefficients are unchanged, and so is the linearised stiffness of the training topologies
+    # (small-amplitude modes); finite offsets stretch the longer springs differently (a +-16 px perpendicular offset stretches a
+    # 36 px spring by 12.2 px, a 54 px one by 8.8 px), so extensions, forces and nonlinear trajectories are not invariant; the
+    # initial spin keeps its angular velocity U[-0.05, 0.05], so its linear velocities grow 1.5x
     # with the size (S6 step p95 8.27 -> 8.32 px on the training dry run); the centre
     # range shrinks from [96, 160] to [112, 144] so that the largest braced pentagon starts inside the walls
-    REST_LENGTH = (54., 90.)    # px, each spring's template length (five draws; the pentagon uses the first as its side)
+    REST_LENGTH = (54., 90.)    # px, template length sampling range (five draws; the pentagon uses the first as its side)
     JITTER = 4.5                # px, pentagon vertex jitter (uniform per coordinate)
     CENTER = (112., 144.)       # px, template centre (uniform per coordinate)
     TOPOLOGIES = TOPOLOGIES     # topology -> springs (class attribute so a test can rebuild the v1.3 five-ring)
