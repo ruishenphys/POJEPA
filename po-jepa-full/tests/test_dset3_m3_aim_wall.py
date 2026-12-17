@@ -365,6 +365,20 @@ def test_consecutive_collisions_between_a_wall_and_a_disc(loss):
         assert wall_gap >= -TOL and pair_gap >= -TOL
 
 
+def test_cradle_of_touching_discs_resolves_every_contact():
+    """Consecutive disc-disc collisions at zero distance: three equal discs exactly touching (gap 0, every contact due at the
+    same instant). Elastic: Newton's cradle, the last disc leaves at the striker's speed and the others stop; never a crossing."""
+    M = collisions.MODEL
+    for start in ((100., 128.), (11., 128.)):              # free, and with the struck chain starting at a wall
+        x0 = [(start[0], 128.), (start[0]+20., 128.), (start[0]+40., 128.)]
+        s = manual("three_disc", x0, [(3., 0.), (0., 0.), (0., 0.)], (10., 10., 10.))
+        st = run(M, s, 5, record=(rec := {"detail": True}))
+        assert np.allclose(st[1][6:12], (0., 0., 0., 0., 3., 0.), atol=1e-12)
+        wall_gap, pair_gap = check.continuous_gaps(st, rec, np.zeros((5, 2)), s.geometry["radii"], 3, t_first=0)
+        assert pair_gap >= -TOL and wall_gap >= -TOL
+        assert [e[2] for e in rec["events"] if e[1] == "collision"][:2] == [(0, 1), (1, 2)]
+
+
 def test_random_layouts_near_walls_and_corners_keep_gaps():
     """Property check: random hand-built layouts packed near walls and corners, random tilts, three ticks: every gap stays
     above -WALL_TOL over continuous time, or the tick stops with a declared error (never a silent crossing)."""
