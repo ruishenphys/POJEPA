@@ -440,3 +440,39 @@ def test_time_reversal_manifest_excludes_plastic_contact():
     s = make([[119., 128.], [137., 128.]], [[.01, 0.], [-.01, 0.]], [(0, 1)], [60.], [1., 1.], 0., 0.)
     tr = M.truth(s, np.zeros((32, 2)))
     assert tr["contact_losses"] and tr["dissipation"][-1] > 0
+
+
+# ———————————————————— review fix2 (findings of the interrupted DSET3-F1-fix1 re-review) ————————————————————
+@pytest.mark.parametrize("speed", [1e-14, 1e-13, 2e-13, 5e-12, 5e-11, 1e-10, 2e-10, 5e-10, 1e-9])
+def test_tiny_approach_speeds_do_not_spin(speed):
+    """A touching pair approaching at any speed up to the contact-set rate tolerance. fix1 stopped approaches faster than
+    1e-13 px/tick by an impulse, but for |dg/dt| below the LCP's absolute tolerance (~1e-10) the impulse LCP returned 0, the state
+    did not change and the substep retried until the event budget raised (seen at 2e-13 .. 1e-10). The impulse is now solved at
+    unit scale; the step ends with the approach stopped and no penetration."""
+    s = make([[119., 128.], [137., 128.]], [[speed/2, 0.], [-speed/2, 0.]], [(0, 1)], [60.], [1., 1.], 0., 0.)
+    y = M.pack(s.geometry["x0"], s.geometry["v0"], 0., 0.)
+    out = M.substep(y, np.zeros(2), 1/64, s, False, 0., [])
+    assert gaps([out], 2)[0, 0] >= -mechanics.PEN_TOL
+    assert M._rates(out, 2)[("collision", (0, 1))] >= -mechanics.APPROACH_EPS
+
+
+def test_pressed_pair_resting_inside_tolerance_is_not_refined():
+    """A pressed pair at rest with gap 5e-10 px (inside the contact-set tolerance 1e-9, above the release gate 1e-11). fix1 judged
+    separation by the absolute end gap > 1e-11, so this pair counted as separating on every halving (8191 RK4 calls for one
+    1/64-tick substep). Separation is now judged by the growth of the gap from its start level: one RK4 step suffices."""
+    s = make([[119., 128.], [137.+5e-10, 128.]], [[0., 0.], [0., 0.]], [(0, 1)], [10.], [1., 1.], mechanics.K_A, 0.)
+    y = M.pack(s.geometry["x0"], s.geometry["v0"], 0., 0.)
+    assert M._active(y, 2) == ((0, 1),)
+    calls = [0]
+    orig = M.rk4
+
+    def counting(*a, **k):
+        calls[0] += 1
+        return orig(*a, **k)
+    M.rk4 = counting
+    try:
+        out = M.substep(y, np.zeros(2), 1/64, s, False, 0., [])
+    finally:
+        del M.rk4
+    assert calls[0] <= 4
+    assert abs(gaps([out], 2)[0, 0]) <= 1e-12                      # pressed: projected onto g = 0
