@@ -46,6 +46,85 @@ EXPLORE = (1, 16)
 EXPLORE_ZERO = .3          # r10 §3.1 wrote 20 %; dry run 2026-12-17: S2 (E contexts with push + zero >= 70 %) gave 63 % at 0.2, 79 % at 0.3
 
 
+# ———————————————————— v1.4 amplitude rule (data spec v1.4 §1) ————————————————————
+# Jerry 2026-12-17: every action segment must be learnable, the weakest included (11:10 UTC); no fixed minimum push length,
+# the consequence is judged, not the duration (11:26 UTC). Actions stay open loop (DG5), so learnability is built in by design:
+# a floor u_min(L) per push length L, measured on the weakest parameter corner (physlaw.learnability.calibrate_u_min); a length
+# whose floor exceeds the largest amplitude is dropped. The weak tier (|u| 0.03-0.15) is gone.
+V14_CORNER_SHARE = .1          # share of the corner tier (0.5, sqrt(0.5)] (v1.3: 10 %, kept)
+V14_GRID_STEP = .05            # threshold systems: magnitudes on the fixed grid k * 0.05 (v1.3 main-tier grid spacing)
+
+
+@dataclass(frozen=True)
+class AmplitudeRule:
+    """Per-length amplitude floor of one system (v1.4). u_min: ((L, floor), ...) for every allowed push length L (ticks);
+    lengths not listed are never drawn. Magnitude |u| ~ U[floor(L), u_hi] (main tier) or (max(0.5, floor), sqrt(0.5)] (corner
+    tier, V14_CORNER_SHARE, directions inside the square as in v1.3); threshold systems draw from the fixed grid instead.
+    The floor depends only on L and the system (never on a trajectory's coefficients or state)."""
+    u_min: tuple
+    u_hi: float = .5
+
+    def __post_init__(self):
+        if isinstance(self.u_min, dict):
+            object.__setattr__(self, "u_min", tuple(sorted((int(k), float(v)) for k, v in self.u_min.items())))
+        for L, f in self.u_min:
+            if not (L >= 1 and 0. < f <= self.u_hi):
+                raise ValueError(f"floor of L={L} must be in (0, u_hi={self.u_hi}]; drop the length instead")
+
+    @property
+    def lengths(self) -> tuple:
+        return tuple(L for L, _ in self.u_min)
+
+    def floor(self, L: int) -> float:
+        for k, f in self.u_min:
+            if k == L:
+                return f
+        raise KeyError(f"push length {L} is not allowed under this amplitude rule")
+
+    def allowed(self, lengths) -> tuple:
+        ok = set(self.lengths)
+        return tuple(L for L in lengths if L in ok)
+
+
+def _spec_lengths(spec) -> tuple:
+    kind, values = spec
+    return tuple(values) if kind == "choice" else tuple(range(values[0], values[1]+1))
+
+
+_CLASS_OF = {"push": "A", "a0_push": "A0", "pulse": "B", "explore": "E"}
+
+
+def draw_value_v14(g: np.random.Generator, L: int, rule: AmplitudeRule, grid: bool = False) -> tuple[np.ndarray, int]:
+    """One non-zero action value of a push of length L under a v1.4 amplitude rule. Consumption fixed per value: 3 uniforms
+    (tier, magnitude, direction) + 1 integer for the corner tier's quadrant (as draw_value). → (u [2], tier); tier 0 = main,
+    2 = corner (tier 1, the v1.3 weak tier, no longer exists)."""
+    a, b, c = g.random(3)
+    lo = rule.floor(L)
+    corner = a < V14_CORNER_SHARE
+    if grid:
+        if corner:
+            values = [v for v in TIER_GRIDS[2] if v >= lo]
+        else:
+            values = [round(k*V14_GRID_STEP, 10) for k in range(1, int(round(rule.u_hi/V14_GRID_STEP))+1)]
+            values = [v for v in values if v >= lo-1e-12]
+        if not values:                                       # floor above every main-grid value cannot happen (floor <= u_hi)
+            raise ValueError(f"no grid magnitude at or above the floor {lo}")
+        r = values[min(int(b*len(values)), len(values)-1)]
+    elif corner:
+        r0 = max(.5, lo)
+        r = r0+(math.sqrt(.5)-r0)*b
+    else:
+        r = lo+(rule.u_hi-lo)*b
+    if corner:
+        quadrant = int(g.integers(4))
+        delta = math.pi/4-math.acos(min(.5/r, 1.))
+        theta = math.pi/4+quadrant*math.pi/2+(2*c-1.)*delta
+    else:
+        theta = 2*math.pi*c
+    u = np.clip(r*np.array([math.cos(theta), math.sin(theta)]), -.5, .5)
+    return u, (2 if corner else 0)
+
+
 @dataclass(frozen=True)
 class SystemSchedule:
     """Per-system protocol parameters (§3.2, dry-run starting point; frozen after the S0–S8 dry run).
@@ -58,6 +137,7 @@ class SystemSchedule:
     a0_rest_start: bool = False         # A0 releases the bodies at rest (M1, M2: initial velocity 0, set by the caller)
     settle: tuple | None = None         # (lo, hi) ticks: E rests after every push (None: the r10 E protocol)
     gap: tuple = (4, 12)                # B gaps between pulses (PULSE_GAP)
+    amp: "AmplitudeRule | None" = None  # v1.4: per-length amplitude floor (None: the v1.3 tiers, bit-identical)
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -68,6 +148,13 @@ class SystemSchedule:
         for lo, hi in (self.rest, self.a0_push, self.gap) + ((self.settle,) if self.settle else ()):
             if not 1 <= lo <= hi:
                 raise ValueError("ranges must satisfy 1 <= lo <= hi")
+        if self.amp is not None:
+            if self.settle is None:
+                raise ValueError("v1.4 schedules rest after every random push: settle must be set")
+            for name, lengths in (("push", _spec_lengths(self.push)), ("a0_push", range(self.a0_push[0], self.a0_push[1]+1)),
+                                  ("pulse", range(PULSE[0], PULSE[1]+1)), ("explore", range(EXPLORE[0], EXPLORE[1]+1))):
+                if self.weight(_CLASS_OF[name]) > 0. and not self.amp.allowed(lengths):
+                    raise ValueError(f"v1.4: no {name} length of this system has an amplitude floor (all dropped)")
 
     def weight(self, cls: str) -> float:
         return self.weights[CLASSES.index(cls)]
@@ -109,12 +196,70 @@ def _systems(rule: str = REST_RULE) -> dict:
 
 
 SYSTEMS = _systems()
+
+# v1.4 tables (data spec v1.4 §1–2). Floors u_min(L) come from physlaw.learnability.calibrate_u_min on each system's weakest
+# parameter corner (tools/dset_v14_core.py calibrate); they depend on the readout error sigma, which is still provisional
+# (V14_SIGMA, the r10 development value) until the encoder measurement thread reports it. Other v1.4 systems add their rows
+# to _systems_v14 (never to _systems: the v1.3 table is a registered random sequence).
+V14_SIGMA = 2.3
+
+
+def _floors(pairs, upto: int = 32) -> dict:
+    """{L: floor} from ((L_from, floor), ...): each floor holds from its L_from to the next entry's L_from - 1 (last: to upto)."""
+    out = {}
+    for (a, f), nxt in zip(pairs, list(pairs[1:])+[(upto+1, None)]):
+        out.update({L: f for L in range(a, nxt[0])})
+    return out
+
+
+# u_min(L) at sigma = V14_SIGMA on each weakest corner (tools/dset_v14_core.py calibrate: 400 draws, 95 % of draws >= 3 sigma,
+# rounded up to 0.01; reference/physlaw/v14_floors.json holds the 1.0 / 2.3 / 4.0 tables). Double well corner: drive, a1, k_y
+# at their weakest 10 % (drive [3, 12], decision 1 = A); lengths 17-32 measured at 24 and 32, equal to L = 16.
+V14_FLOORS = {
+    "double_well": _floors(((1, .29), (2, .20), (3, .18), (4, .17), (7, .16))),
+    # pendulum (slow, larger drive: PENDING Jerry's card; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
+    # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
+    "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
+}
+# rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
+# counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
+# Double well: 7-10 (the response peaks at the push end, t_peak = 0; the old "back within f" time is undefined when a push
+# moves the state to the other well, which is the common case at drive [3, 12]). A rests and B gaps use the same range ("EAB").
+# Pendulum: 10-14 = p75-p90 of the first peak of the counterfactual difference after the push end (the response has unfolded
+# once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
+V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
+
+
+def _systems_v14() -> dict:
+    """v1.4 rows. Order of weights: A, A0, B, C, D, E.
+    Double well: class C dropped (a free double well sits at a well bottom before tick 32: 0 % of its exam windows move
+    10 sigma at any sigma); its 0.10 goes to A. Push lengths, A0 lengths as v1.3; weak tier gone; floors above."""
+    st = V14_SETTLE
+    return {
+        "double_well": SystemSchedule((.45, .10, .15, 0., 0., .30), ("range", (8, 16)), st["double_well"], (16, 32),
+                                      threshold_grid=True, settle=st["double_well"], gap=st["double_well"],
+                                      amp=AmplitudeRule(V14_FLOORS["double_well"])),
+        # pendulum: v1.3 weights and push lengths; B pulses keep only 3-4 ticks (1-2 dropped by the floors)
+        "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), st["pendulum"], (16, 32),
+                                   settle=st["pendulum"], gap=st["pendulum"], amp=AmplitudeRule(V14_FLOORS["pendulum"])),
+    }
+
+
+SYSTEMS_V14 = _systems_v14()
 # Other classical9 scenes (§8.1: time scales measured per scene before generation): pendulum-like starting point, dry run only.
 GENERIC = SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), (4, 12), (16, 32))
 
 
-def schedule_of(system: str) -> SystemSchedule:
-    return SYSTEMS.get(system, GENERIC)
+def schedule_of(system: str, version: str = "v13") -> SystemSchedule:
+    """The registered protocol table of a system. version "v13": SYSTEMS (GENERIC for unlisted classical9 scenes, bit-identical
+    to DSET3); "v14": SYSTEMS_V14 (data spec v1.4; a system without a v1.4 row raises, there is no generic v1.4 row)."""
+    if version == "v13":
+        return SYSTEMS.get(system, GENERIC)
+    if version == "v14":
+        if system not in SYSTEMS_V14:
+            raise KeyError(f"{system} has no v1.4 schedule yet (add its row to _systems_v14 with a calibrated AmplitudeRule)")
+        return SYSTEMS_V14[system]
+    raise ValueError(f"unknown schedule version {version!r}")
 
 
 @dataclass(frozen=True)
@@ -202,6 +347,8 @@ def _first(cls: str, sched: "SystemSchedule") -> str:
 
 def _draw_phase(g, phase: str, sched: SystemSchedule):
     """→ (length, value, tier) of one segment of the given phase."""
+    if sched.amp is not None:
+        return _draw_phase_v14(g, phase, sched)
     zero = np.zeros(2)
     if phase == "push":
         L = _length(g, sched.push); u, tier = draw_value(g, sched.threshold_grid); return L, u, tier
@@ -234,6 +381,34 @@ def _draw_phase(g, phase: str, sched: SystemSchedule):
     raise ValueError(phase)
 
 
+_PUSH_LENGTHS = {"push": lambda sc: _spec_lengths(sc.push), "a0_push": lambda sc: range(sc.a0_push[0], sc.a0_push[1]+1),
+                 "pulse": lambda sc: range(PULSE[0], PULSE[1]+1), "explore_push": lambda sc: range(EXPLORE[0], EXPLORE[1]+1)}
+
+
+def _draw_phase_v14(g, phase: str, sched: SystemSchedule):
+    """v1.4 (sched.amp set): push lengths only from the lengths that have a floor (uniform over them; one integer), then the
+    value from draw_value_v14 (floor of that length). Zero phases as in v1.3; E always rests settle ticks after a push."""
+    zero = np.zeros(2)
+    if phase in _PUSH_LENGTHS:
+        lengths = sched.amp.allowed(_PUSH_LENGTHS[phase](sched))
+        L = int(lengths[int(g.integers(len(lengths)))])
+        u, tier = draw_value_v14(g, L, sched.amp, sched.threshold_grid)
+        return L, u, tier
+    if phase == "release":
+        return _int(g, *sched.rest), zero, None
+    if phase == "release_start":
+        return _int(g, 0, sched.rest[1]), zero, None
+    if phase == "gap":
+        return _int(g, *sched.gap), zero, None
+    if phase == "gap_start":
+        return _int(g, 0, sched.gap[1]), zero, None
+    if phase == "settle":
+        return _int(g, *sched.settle), zero, None
+    if phase == "settle_start":
+        return _int(g, 0, sched.settle[1]), zero, None
+    raise ValueError(f"v1.4 schedule has no phase {phase}")
+
+
 _NAMES = {"release_start": "release", "gap_start": "gap", "settle_start": "settle"}
 
 
@@ -251,10 +426,12 @@ def _periodic(g, cls, sched, horizon, start=0, first=None):
     return segs
 
 
-def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None) -> Schedule:
+def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None,
+             version: str = "v13") -> Schedule:
     """One trajectory's schedule from the action stream g: first the class (one uniform), then the class protocol.
-    cls forces the class (experiment groups, the action bank's stratified draw); the class uniform is still consumed."""
-    sched = schedule_of(system)
+    cls forces the class (experiment groups, the action bank's stratified draw); the class uniform is still consumed.
+    version: "v13" (default, the registered DSET3 sequence) or "v14" (SYSTEMS_V14, data spec v1.4)."""
+    sched = schedule_of(system, version)
     c = g.random()
     if cls is None:
         cum = np.cumsum(sched.weights)
@@ -263,8 +440,11 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
         raise ValueError(f"class must be one of {CLASSES}")
     if sched.weight(cls) == 0. and cls == "D":
         raise ValueError(f"{system}: class D is not used")
+    if cls == "D" and sched.amp is not None:
+        raise ValueError("class D (periodic drive, M1) has no v1.4 amplitude rule yet")
+    meta = {"version": version} if version != "v13" else {}
     if cls == "C":
-        return Schedule(cls, horizon, [Segment(0, horizon, horizon, "free", (0., 0.))])
+        return Schedule(cls, horizon, [Segment(0, horizon, horizon, "free", (0., 0.))], meta=meta)
     if cls == "D":
         t0 = _int(g, *D_START)
         P = D_PERIODS[int(g.integers(len(D_PERIODS)))]
@@ -277,7 +457,7 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
             segs.append(Segment(t, t+1, t+1, "drive", tuple(float(x) for x in val)))
         return Schedule(cls, horizon, segs, {"t0": t0, "period": P, "phase": float(phi), "amplitude": amp,
                                               "direction": tuple(float(x) for x in e), "tier": tier})
-    return Schedule(cls, horizon, _periodic(g, cls, sched, horizon))
+    return Schedule(cls, horizon, _periodic(g, cls, sched, horizon), meta=meta)
 
 
 def arrays(schedule: Schedule) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -297,7 +477,8 @@ def record(schedule: Schedule) -> dict:
             "truncated": [bool(s.truncated) for s in segs], "drive": schedule.drive, **schedule.meta}
 
 
-def continue_protocol(system: str, cls: str, previous: Segment, g: np.random.Generator, horizon: int = HORIZON) -> list:
+def continue_protocol(system: str, cls: str, previous: Segment, g: np.random.Generator, horizon: int = HORIZON,
+                      version: str = "v13") -> list:
     """Segments that continue a periodic protocol after `previous` (whose natural end is the start), drawn from an independent
     stream g (M3 suffix, §3.4 item 3: same class, same protocol, new stream). The phase that follows `previous` is the class's
     own next phase (push after release, gap after pulse, …)."""
@@ -306,7 +487,7 @@ def continue_protocol(system: str, cls: str, previous: Segment, g: np.random.Gen
     if cls == "D":
         raise ValueError("class D has no suffix protocol (M1 only; M3 does not use D)")
     after = NEXT_PHASE[previous.phase]
-    return _periodic(g, cls, schedule_of(system), horizon, previous.natural_end, after)
+    return _periodic(g, cls, schedule_of(system, version), horizon, previous.natural_end, after)
 
 
 def prefix_split(schedule: Schedule, lo: int = 16, hi: int = 32) -> tuple[int, str]:
