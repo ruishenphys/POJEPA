@@ -153,9 +153,10 @@ def models() -> dict:
     return {name: scene_model(name) for name in core.V14_NEW}
 
 
-def check_against_repository(n: int = 24, ticks: int = 24, seed: int = 5) -> dict:
+def check_against_repository(n: int = 24, ticks: int = 24, seed: int = 5, walls: bool = False) -> dict:
     """Largest position gap (px) between the batched step and the repository's tick over `ticks` ticks, on trajectories that hit
-    no wall in the repository run (random actions in [-0.5, 0.5]); the count of skipped (walled) trajectories is reported."""
+    no wall in the repository run (random actions in [-0.5, 0.5]); the count of skipped (walled) trajectories is reported.
+    walls=True checks only the trajectories with a wall impact instead (gap bounded by the one-substep impact timing)."""
     out = {}
     for name, model in models().items():
         m = core.model(name)
@@ -167,7 +168,8 @@ def check_against_repository(n: int = 24, ticks: int = 24, seed: int = 5) -> dic
             st = m.setup(int(p["tid"]), params={c: p[c] for c in m.COEFS})
             rec = {}
             ref = m.advance(q0, U, st, 0, ticks, record=rec)
-            if any(e[1] == "wall" for e in rec.get("events", [])) or rec.get("contact_ticks"):
+            hit = any(e[1] == "wall" for e in rec.get("events", []))
+            if hit != walls or rec.get("contact_ticks"):
                 skipped += 1
                 continue
             P = {k: np.array([v]) for k, v in p.items()}

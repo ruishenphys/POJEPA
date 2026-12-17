@@ -349,6 +349,10 @@ def test_v14_new_batched_integrators_match_the_repository():
     res = NL.check_against_repository(n=6, ticks=16)
     for name, r in res.items():
         assert r["checked"] >= 3 and r["max_gap_px"] < 1e-5, (name, r)
+    walled = NL.check_against_repository(n=40, ticks=24, walls=True)
+    for name in ("projectile", "open_chain"):          # the spring scene does not reach a wall from these draws
+        r = walled[name]
+        assert r["checked"] >= 3 and r["max_gap_px"] < 2., (name, r)
 
 
 def test_v14_new_rows_equal_the_recorded_calibration():

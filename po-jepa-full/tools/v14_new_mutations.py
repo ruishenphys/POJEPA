@@ -29,6 +29,19 @@ M = [
     (F, '    "open_chain": {"physics_system": "vibration", "system_order": 7, "scene_order": 4},',
         '    "open_chain": {"physics_system": "vibration", "system_order": 7, "scene_order": 3},'),
 ]
+# Second batch (indices 15-22): the registered v1.4 rows and the batched integrators of tools/v14_new_learnability.py.
+SC, NLF = "src/po_jepa/physlaw/schedule.py", "tools/v14_new_learnability.py"
+M += [
+    (SC, '"projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12))',
+         '"projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 13))'),
+    (SC, '"spring_oscillator": _floors(((2, .50),', '"spring_oscillator": _floors(((2, .45),'),
+    (SC, '"open_chain": (4, 5)}', '"open_chain": (4, 6)}'),
+    (NLF, 'a = -P["gamma"][:, None, None]*v+m.G0*u[:, None, :]', 'a = P["gamma"][:, None, None]*v+m.G0*u[:, None, :]'),
+    (NLF, 'a = -P["gamma"][:, None, None]*v+m.G0*u[:, None, :]', 'a = -P["gamma"][:, None, None]*v+.5*m.G0*u[:, None, :]'),
+    (NLF, 'return (-P["k"][:, None, None]*(x-peg)+', 'return (-P["k"][:, None, None]*(x+peg)+'),
+    (NLF, 'F[:, 0] += m.F0*u', 'F[:, 1] += m.F0*u'),
+    (NLF, 'v = np.where(below | above, -v, v)', 'v = np.where(below, -v, v)'),
+]
 
 if __name__ == "__main__":
     env = {**os.environ, "PYTHONPATH": "src", "OMP_NUM_THREADS": "1"}
