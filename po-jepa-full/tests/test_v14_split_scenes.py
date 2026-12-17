@@ -1,6 +1,8 @@
 """V14-split: the former M2 forced_bodies split into the kinematics and newton systems of the textbook catalog
 (physlaw.textbook, physlaw.textbook_m2; spec v1.4 draft §4, §7; Jerry 2026-12-17 11:32 UTC option 甲)."""
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -120,8 +122,7 @@ def test_a0_starts_at_rest_and_actions_are_open_loop(name):
             assert not st.geometry["v0"].any()
         # the coefficients never change the actions
         assert np.array_equal(m.setup(i, params={"gamma": .1, "mu": .2}).geometry["x0"], st.geometry["x0"])
-    want = {"A", "A0", "B", "C", "E"} if name.startswith("tilt") else {"A", "A0", "C", "E"}
-    assert seen == want
+    assert seen == {"A", "A0", "B", "C", "E"}          # at C4 every class keeps a push length (newton B: 4-tick pulses)
     st = m.setup(5, at_rest=True)
     assert not st.geometry["v0"].any() and st.meta["at_rest"]
 
@@ -148,7 +149,7 @@ def test_explore_class_rests_after_every_push(name):
 def test_v14_floors_and_dropped_lengths(name):
     """Every non-zero segment: its length has a floor and |u| >= floor (open loop: the floor depends on L only)."""
     rule = S.schedule_of(name, "v14").amp
-    shortest = 3 if name.startswith("tilt") else 5
+    shortest = 2 if name.startswith("tilt") else 4
     assert min(rule.lengths) == shortest and rule.floor(shortest) > rule.floor(16)
     n_seg = 0
     for i in range(300):
@@ -221,3 +222,18 @@ def test_forced_bodies_itself_unchanged():
     assert fb.COEFS["mu"] == core.Coef(0., .6, .6, .8, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
     assert "mode" in fb.COEFS and fb.name not in TB.SCENE_OF
     assert S.schedule_of("forced_bodies").settle is None
+
+
+def test_rows_equal_the_recorded_calibration():
+    """The registered floors are the sigma = 2.3 calibration of the active config (reference/physlaw/v14_split_calibration.json):
+    a measured length uses its own floor, an unmeasured one the floor of the largest measured length below it, and a length
+    with no floor is dropped. The active gains and ranges are the calibrated ones."""
+    ref = json.loads((Path(__file__).resolve().parents[1]/"reference/physlaw/v14_split_calibration.json").read_text())
+    assert ref["config"] == T.ACTIVE and ref["registered_sigma"] == S.V14_SIGMA
+    assert {k: ref[k] for k in ("G0", "F0", "mu_hi", "gamma_hi")} == {k: T.CONFIGS[T.ACTIVE][k] for k in ("G0", "F0", "mu_hi", "gamma_hi")}
+    assert T.TiltSinglePuck.G0 == ref["G0"] and T.PushSinglePuck.F0 == ref["F0"]
+    for fam, key in (("tilt", "tilt_pucks"), ("push", "push_pucks")):
+        cal = {int(k): v for k, v in ref["floors"][fam][str(S.V14_SIGMA)].items()}
+        for L in range(1, 33):
+            f = cal[max(k for k in cal if k <= L)]
+            assert S.V14_FLOORS[key].get(L) == f, (fam, L)

@@ -26,7 +26,7 @@ M = [
     ("extension ids count as test", TB, '    if trajectory_id in TRAIN or trajectory_id in EXTENSION:\n        return "train"',
      '    if trajectory_id in TRAIN:\n        return "train"\n    if trajectory_id in EXTENSION:\n        return "test"'),
     ("rest shorter than settle", SCH, 'PUCK_SETTLE = (6, 12)', 'PUCK_SETTLE = (2, 12)'),
-    ("push floors taken from the tilt table", SCH, 'fl = V14_FLOORS["tilt_pucks" if tilt else "push_pucks"]', 'fl = V14_FLOORS["tilt_pucks"]'),
+    ("push floors taken from the tilt table", SCH, 'fl = V14_FLOORS["tilt_pucks" if name.startswith("tilt") else "push_pucks"]', 'fl = V14_FLOORS["tilt_pucks"]'),
     ("schedule still v1.3", SC, 'HORIZON, version="v14")', 'HORIZON, version="v13")'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]

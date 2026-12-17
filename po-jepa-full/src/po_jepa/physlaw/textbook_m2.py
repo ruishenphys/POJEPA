@@ -52,7 +52,7 @@ CONFIGS = {
     # free-evolution class (its weight goes to A)
     "C5": {"G0": 3.0, "F0": 3.5, "mu_hi": .05, "gamma_hi": .1, "no_C": True},
 }
-ACTIVE = "C3"   # V14-split recommendation (gain x1.5, dissipation ranges halved), pending Jerry
+ACTIVE = "C4"   # V14-split recommendation after the QA2 donor threshold 0.40 (gain x2, dissipation ranges halved), pending Jerry
 _C = CONFIGS[ACTIVE]
 MU = Coef(0., _C["mu_hi"], _C["mu_hi"], 2*_C["mu_hi"], log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
 GAMMA = Coef(0., _C["gamma_hi"], log=False, p_zero=.3, term="linear drag", unit="1/tick")

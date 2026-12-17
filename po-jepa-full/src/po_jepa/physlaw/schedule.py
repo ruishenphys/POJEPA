@@ -229,30 +229,35 @@ V14_FLOORS = {
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
 V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
 
-# V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C3").
+# V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C4").
 # Floors: tools/v14_split_calibrate.py on the weakest corner (gamma, mu, mu_s/mu_k and, newton, m0 in their worst 10 % at once,
 # without the combination rejection), 1000 draws, 95 % >= 3 sigma, sigma = V14_SIGMA; tilt scenes share one table (a = G0 u),
-# push scenes another (a = F0 u / m0; the pushed puck decides). Pushes of 1-2 ticks (tilt) and 1-4 ticks (push) never reach
-# 3 sigma at the corner and are dropped, so the newton B class (1-4 tick pulses) has no length left and its weight goes to A.
+# push scenes another (a = F0 u / m0; the pushed puck decides). Measured at L = 1-16, 24, 32; L = 17-23 use the L = 16 floor,
+# 25-31 the L = 24 floor. Recorded in reference/physlaw/v14_split_calibration.json (test: rows == calibration).
+# Pushes of 1 tick (tilt) and 1-3 ticks (push) never reach 3 sigma at the corner and are dropped; a class with no length left
+# would give its weight to A (dset_v14_core.build_row rule; at C4 every class keeps a length, newton B keeps 4-tick pulses).
 # Settle 6-12 (self-decided, provisional): a puck without dissipation never "settles" (its displacement difference keeps
-# growing: t_unfold censored for ~19 %), so the rest is the forced_bodies A release range, long enough for every allowed push to
-# show >= 3 sigma (the floors include 16 ticks after the push).
+# growing: t_unfold censored for ~22 %), so the rest is the forced_bodies A release range, long enough for every allowed push to
+# show >= 3 sigma (the floors include 16 ticks after the push). A rests and B gaps use the same range.
 PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 PUCK_SETTLE = (6, 12)
-V14_FLOORS["tilt_pucks"] = _floors(((3, .43), (4, .33), (5, .27), (6, .23), (7, .20), (8, .18), (9, .17), (10, .16),
-                                    (11, .15), (12, .14), (13, .13), (15, .12), (24, .10)))
-V14_FLOORS["push_pucks"] = _floors(((5, .44), (6, .37), (7, .33), (8, .30), (9, .28), (10, .26), (11, .24), (12, .23),
-                                    (13, .22), (14, .21), (15, .20), (16, .19), (17, .19), (24, .17)))
+V14_FLOORS["tilt_pucks"] = _floors(((2, .47), (3, .32), (4, .25), (5, .20), (6, .17), (7, .15), (8, .14), (9, .13), (10, .12),
+                                    (11, .11), (13, .10), (15, .09), (24, .08)))
+V14_FLOORS["push_pucks"] = _floors(((4, .40), (5, .33), (6, .28), (7, .25), (8, .23), (9, .21), (10, .19), (11, .18), (12, .17),
+                                    (13, .16), (15, .15), (24, .13), (32, .12)))
 
 
 def _puck_row(name: str) -> "SystemSchedule":
     """forced_bodies' v1.3 shape (A 8-16 with 6-12 rests, A0 16-32 from rest, B pulses, C, E with rests; static-friction grid)
-    under the v1.4 floors of the scene's coupling."""
-    tilt = name.startswith("tilt")
-    fl = V14_FLOORS["tilt_pucks" if tilt else "push_pucks"]
-    weights = (.30, .20, .25, .10, 0., .15) if tilt else (.55, .20, 0., .10, 0., .15)
-    return SystemSchedule(weights, ("range", (8, 16)), (6, 12), (16, 32), threshold_grid=True, a0_rest_start=True,
-                          settle=PUCK_SETTLE, amp=AmplitudeRule(fl))
+    under the v1.4 floors of the scene's coupling. A class whose every push length is dropped gives its weight to A."""
+    fl = V14_FLOORS["tilt_pucks" if name.startswith("tilt") else "push_pucks"]
+    w = [.30, .20, .25, .10, 0., .15]
+    for c, Ls in (("A", range(8, 17)), ("A0", range(16, 33)), ("B", range(PULSE[0], PULSE[1]+1)),
+                  ("E", range(EXPLORE[0], EXPLORE[1]+1))):
+        if not any(L in fl for L in Ls):
+            w[0] += w[CLASSES.index(c)]; w[CLASSES.index(c)] = 0.
+    return SystemSchedule(tuple(w), ("range", (8, 16)), PUCK_SETTLE, (16, 32), threshold_grid=True, a0_rest_start=True,
+                          settle=PUCK_SETTLE, gap=PUCK_SETTLE, amp=AmplitudeRule(fl))
 
 
 def _systems_v14() -> dict:
