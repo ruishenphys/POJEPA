@@ -1,6 +1,6 @@
 """TT5: minimum pusher command per segment (coordinator 2026-12-17 15:09 / 15:36 UTC; visibility audit section 2 item 9;
 docs/segments/TT5.md). Every non-zero action segment of L ticks has |u| L >= 0.3, so a pusher at rest travels >= 0.03 m =
-6.6 px at 220 px/m, and a moving pusher (force-capped speed changes before and after) still >= 4.5 px, above 3 sigma =
+6.6 px at 220 px/m, and a moving pusher (force-capped speed changes before and after) still >= 4.21 px (worst found), above 3 sigma =
 3.63 px (sigma = 1.21 px). Sampling tests need only numpy; the simulation tests need mujoco and are skipped without it."""
 import dataclasses
 import os
@@ -22,7 +22,7 @@ SIGMA_PX, PX_PER_M = 1.21, 220.
 def test_constant_gives_three_sigma_with_margin():
     assert tt.MIN_COMMAND_TICKS == .3
     travel_px = tt.SPEED*tt.MIN_COMMAND_TICKS*tt.PERIOD*PX_PER_M           # pusher at rest, any segment length
-    assert travel_px == pytest.approx(6.6) and .68*travel_px >= 1.2*3*SIGMA_PX   # moving: keeps >= 0.68 of it (worst case)
+    assert travel_px == pytest.approx(6.6) and .63*travel_px >= 1.1*3*SIGMA_PX   # moving: worst found 4.21 px = 0.638 of it
     assert tt.MIN_COMMAND_TICKS <= .5                                        # the 1-tick minimum fits the per-axis bound
 
 
@@ -98,9 +98,11 @@ def test_free_pusher_moves_three_sigma_at_the_minimum(ticks, angle):
 
 
 @pytest.mark.parametrize("prev, nxt, angle", [((-.5, .5), (-.5, 0.), 1.5*np.pi), ((-.5, -.5), (-.5, 0.), .5*np.pi),
-                                              ((.5, .5), (0., 0.), 1.25*np.pi), ((.5, 0.), (-.5, .5), np.pi)])
+                                              ((.5, .5), (0., 0.), 1.25*np.pi), ((.5, 0.), (-.5, .5), np.pi),
+                                              ((-.5, -.5), (.15885943985140255, .15510697826841396), 1.5727768322304168)])
 def test_moving_pusher_one_tick_minimum_three_sigma(prev, nxt, angle):
-    """the worst cases found over previous / next commands in {-0.5, 0, 0.5}^2 and 8 directions (TT5.md): a 1-tick
+    """the worst cases found over previous / next commands in {-0.5, 0, 0.5}^2 and 8 directions, and the worst of a
+    continuous search (4.21 px; tt5/scripts/worst_case_continuous.py, Codex TT5 P2-1) (TT5.md): a 1-tick
     segment at the minimum between full-speed commands, vs the same run with that tick zeroed, still moves the pusher
     by >= 3 sigma (at the earlier minimum 0.2 the worst case was 3.0 px < 3.63 px)."""
     pytest.importorskip("mujoco")

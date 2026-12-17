@@ -218,3 +218,39 @@ def test_fit_coarse_code_refuses_old_cache(tmp_path, tabletop200, monkeypatch):
     seen.clear()
     assert tool.main(argv(tmp_path/"cur2")) == 0         # current generator, matching manifests: fitted
     assert sorted(set(seen)) == list(range(160)) and (tmp_path/"c.json").exists()
+
+
+def test_sigma_z_calibration_refuses_old_cache(tmp_path, tabletop200, monkeypatch):
+    """TT5-fix1 (Codex TT5 P1): run.py calibrate reads windows for sigma_z directly; a consistent old-generator root is
+    refused before the output folder is made or any window read, and a window whose manifest is not the approved one is
+    refused inside calibrate_sigma_z."""
+    from types import SimpleNamespace
+    import torch
+    from po_jepa.runtime import cache, workflow
+    monkeypatch.setenv("PO_JEPA_PROTOCOL", "v7")
+    seen = []
+    monkeypatch.setattr(cache, "read_window", lambda *a, **k: seen.append(a) or pytest.fail("no window may be read"))
+    for i, gen in enumerate(("1"*64, None)):
+        root = tmp_path/f"old{i}"
+        _synthetic_root(root, gen, ("train", "validation", "test"))
+        with pytest.raises(ValueError, match="不是当前 tabletop.py"):
+            workflow.calibrate_weights(root, tmp_path/f"out{i}", torch.device("cpu"))
+        assert seen == [] and not (tmp_path/f"out{i}").exists()
+    root = tmp_path/"cur"
+    manifests = _synthetic_root(root, _current_sha(), ("train", "validation", "test"))
+    approved = workflow.data.approved_cache_metadata(root, splits=("train",))
+    assert approved["manifest_sha256_by_id"] == manifests
+
+    def fake(path, **kw):
+        tid = int(path.name)
+        return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.zeros(1, 256, 1408)),
+                               provenance=dict(actual_manifest_sha256="f"*64 if tid == 40 else manifests[tid]))
+    monkeypatch.setattr(cache, "read_window", fake)
+    config = dict(calibration=dict(sigma_z_ids=8, sigma_z_ticks=[0, 10, 20]), model=dict(graph=dict(q_seed=1703, q_dim=16)))
+    with pytest.raises(ValueError, match="manifest"):
+        workflow.calibrate_sigma_z(root, config, approved=approved)            # ids 0, 20, 40, ...: 40 mismatches
+    manifests_ok = dict(manifests)
+    monkeypatch.setattr(cache, "read_window", lambda path, **kw: SimpleNamespace(
+        inputs=SimpleNamespace(raw_z=torch.zeros(1, 256, 1408)),
+        provenance=dict(actual_manifest_sha256=manifests_ok[int(path.name)])))
+    assert workflow.calibrate_sigma_z(root, config, approved=approved)["sigma_z_ids"] == [i*20 for i in range(8)]

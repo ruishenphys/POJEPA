@@ -10,7 +10,8 @@ TT3 (docs/segments/TT3.md, audit 2026-12-16 D7-D9, E9): 0.125 s tick, force-limi
 start reconstruction and the registered scene's continuation interface.
 TT4 (docs/segments/TT4.md, Jerry 2026-12-17 12:20 UTC, option A): SEEK_PROB 0.5 -> 0.9, and the ood_mass heavy object's
 mu in [0.1, 0.25] so the force-limited pusher can move it.
-TT5 (docs/segments/TT5.md, coordinator 2026-12-17 15:09/15:36 UTC): a minimum command |u| L >= 0.3 per non-zero segment.
+TT5 (docs/segments/TT5.md, coordinator 2026-12-17 15:09/15:36 UTC): a minimum command |u| L >= MIN_COMMAND_TICKS = 0.3
+per non-zero segment.
 TT6 (docs/segments/TT6.md, Jerry 2026-12-17 16:03 UTC): post-generation acceptance. A trajectory with a full-window segment
 whose pusher effect is below 3 sigma is redrawn as a whole (retry_entropy: an attempt dimension on every stream);
 the dataset's trajectory is dataset_env / generate (accepted attempt, table ACCEPT_RETRIES); sample_env is the raw draw.
@@ -83,9 +84,10 @@ MIN_COMMAND_TICKS = .3              # TT5: every non-zero segment commands |u| x
                                      # moves visibly in every segment: a pusher at rest travels SPEED |u| L PERIOD = 0.1 |u| L m,
                                      # 22 |u| L px at 220 px/m, = 6.6 px at the minimum. A moving pusher loses up to about a
                                      # third of a 1-tick step to the force-capped speed changes before and after it (worst
-                                     # case over previous/next commands in [-0.5, 0.5]^2: 3.0 px at 0.2, 4.5 px at 0.3), so
-                                     # 0.3 keeps >= 1.2 x 3 sigma = 4.36 px (sigma = 1.21 px, coordinator 2026-12-17 15:36
-                                     # UTC; visibility audit 2026-12-17 section 2 item 9). A smaller seek or random command
+                                     # case on a grid of previous/next commands in {-0.5, 0, 0.5}^2 and 8 directions: 3.0 px
+                                     # at 0.2, 4.51 px at 0.3; continuous searches found 4.24 px (Codex TT5) and 4.21 px), so 0.3
+                                     # stays above 3 sigma = 3.63 px by about 1.16x, not 1.2x (sigma = 1.21 px, coordinator
+                                     # 2026-12-17 15:36 UTC; visibility audit 2026-12-17 section 2 item 9). A smaller seek or random command
                                      # is scaled up to it, direction kept (a seek then overshoots a little, like
                                      # PUSH_THROUGH); no extra random draw
 PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
@@ -803,7 +805,7 @@ def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *,
 
 
 def _at_least(value: np.ndarray, norm_min: float) -> np.ndarray:
-    """TT5: a non-zero command scaled up (direction kept) to Euclidean norm norm_min if it is smaller; norm_min <= 0.2 <
+    """TT5: a non-zero command scaled up (direction kept) to Euclidean norm norm_min if it is smaller; norm_min <= 0.3 <
     0.5, so the per-axis bound [-0.5, 0.5] still holds. An exactly zero command (measure zero) is left as it is."""
     norm = float(np.linalg.norm(value))
     return value*(norm_min/norm) if 0. < norm < norm_min else value
