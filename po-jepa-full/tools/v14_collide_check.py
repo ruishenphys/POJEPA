@@ -10,7 +10,8 @@ Criteria (sigma = readout error per coordinate in px, a parameter; the 3060 meas
             start to 16 ticks after its end, and over the bodies, of the position difference (px). Learnable: >= 3 sigma.
             Only runs whose window fits in the 64-tick horizon count ("full"); the others are reported apart.
   exam      QA1 (position): ||y(s+H) - y(s)||, QA2 (response): ||y_u'(s+H) - y_u(s+H)||, y = all body positions flattened (px),
-            u' = u with [s, s+H) taken from an action-bank donor (a different window; non-zero when the own window is zero).
+            u' = u with [s, s+H) taken from an action-bank donor (registered rule: first in a fixed permutation with mean
+            per-tick action difference >= 0.10).
             H = 8 at starts 32..56, H = 16 at 32, 38, 44. Resolvable: >= 10 sigma. Same reading as the exam filter
             (preregistration addendum §14): the window's own denominator term, endpoint, no sqrt(2).
 Weakest corner: M3 has no coefficient in the tilt response (a = g0 u on every disc, relative motion unchanged, so collisions are
@@ -19,7 +20,7 @@ to show it. bouncing_balls: drive in the lowest 10 % (log scale), drag in the hi
 
 v1.4 preview (--preview): the amplitude rule announced by V14-core (|u| ~ U[u_min(L), 0.5] with 10 % in the corner tier up to
 sqrt(0.5); lengths without a u_min are not drawn; the weak tier is gone) and an E-class settle range, patched into
-physlaw.schedule at run time (no repository default changes), plus an optional tilt gain g0 (M3) or drive range (bouncing balls).
+physlaw.schedule at run time (no repository default changes), plus an optional tilt gain g0 and contact speed range (M3) or drive range (bouncing balls).
 
 Usage: python tools/v14_collide_check.py OUT_JSON --system m3|bb [--n N] [--workers W] [--preview CONFIG_JSON]
 """
@@ -139,6 +140,21 @@ def _reach(d, b0, sig):
     return out
 
 
+DONOR_MIN = .10   # preregistration 12.2 / Stage 1 prereg: mean per-tick ||u'_t - u_t|| >= 0.10 over the window
+
+
+def _donor(bank, u, s, Hw, key):
+    """Registered assignment: a fixed permutation of the 1000 bank sequences seeded by (scene, id, start, horizon); the donor
+    is the first whose window differs from the own one by a mean per-tick action difference >= DONOR_MIN. None: no QA2."""
+    tag = {"m3": 3, "bb": 2}[key[0]]
+    perm = np.random.Generator(np.random.PCG64([1703, 404, tag, key[1], s, Hw])).permutation(1000)
+    for k in perm:
+        d = bank(int(k))
+        if np.linalg.norm(d[s:s+Hw]-u[s:s+Hw], axis=-1).mean() >= DONOR_MIN:
+            return d
+    return None
+
+
 # ———————————————————— M3 ————————————————————
 def _init_m3(pv):
     CFG["pv"] = pv
@@ -146,6 +162,8 @@ def _init_m3(pv):
     if g0:
         C.G0 = float(g0)
         C.UnequalCollisions.G0 = float(g0)
+    if (pv or {}).get("speed"):                 # aimed contact speeds U[lo, hi] px/tick (collisions.SPEED)
+        C.SPEED = tuple(float(x) for x in pv["speed"])
     _apply_preview("unequal_collisions", pv)
     CFG["M"] = C.UnequalCollisions(protocol="v1.3")
 
@@ -197,18 +215,13 @@ def m3_one(i):
                      "t_reach": _reach(d, b-a, None), "peak_t": int(np.argmax(d))+1-(b-a)})
     out["segs"] = rows
     # exam windows
-    g = np.random.Generator(np.random.PCG64([1703, 404, tid]))
     ex = []
     for Hw, starts in H_STARTS.items():
         for s in starts:
             qa1 = float(np.linalg.norm(pos[s+Hw+1]-pos[s+1]))
-            k = int(g.integers(1000))
-            own_zero = not u[s:s+Hw].any()
-            for _ in range(1000):
-                donor = M.plan(BANK+k)["u"]
-                if not np.array_equal(donor[s:s+Hw], u[s:s+Hw]) and not (own_zero and not donor[s:s+Hw].any()):
-                    break
-                k = (k+1) % 1000
+            donor = _donor(lambda k: M.plan(BANK+k)["u"], u, s, Hw, ("m3", tid))
+            if donor is None:
+                ex.append({"H": Hw, "s": s, "qa1": qa1, "err": "no_donor"}); continue
             ud = u.copy(); ud[s:s+Hw] = donor[s:s+Hw]
             try:
                 Yd = M.advance(X[s+1], ud, st, s, Hw)
@@ -218,6 +231,8 @@ def m3_one(i):
             du = ud[s:s+Hw]-u[s:s+Hw]
             ex.append({"H": Hw, "s": s, "qa1": qa1, "qa2": float(np.linalg.norm(dd)), "qa2_body": float(np.linalg.norm(dd, axis=-1).max()),
                        "du_free": float(np.linalg.norm(C.G0*(du*(Hw-np.arange(Hw)-.5)[:, None]).sum(0))*math.sqrt(n)),
+                       "du_mean": float(np.linalg.norm(du, axis=-1).mean()),
+                       "du_first_half": float(np.linalg.norm(du[:Hw//2], axis=-1).mean()),
                        "elig": bool(S.response_window_eligible(u, s, plan["cls"])), "usable": bool(s >= out["eus"]),
                        "coll": any(s <= t < s+Hw for t in out["collisions"])})
     out["exam"] = ex
@@ -251,6 +266,8 @@ def _init_bb(pv):
     ranges = dict(BB_RANGES)
     if pv and pv.get("drive"):
         ranges["drive"] = (float(pv["drive"][0]), float(pv["drive"][1]), True)
+    if pv and pv.get("drag"):
+        ranges["drag"] = (float(pv["drag"][0]), float(pv["drag"][1]), False)
     CFG["ranges"] = ranges
     _apply_preview("bouncing_balls", pv)
     CFG["bank"] = {}
@@ -301,18 +318,13 @@ def bb_one(i, corner_mode):
     out["segs"] = rows
     if corner_mode == "corner":
         return out
-    g = np.random.Generator(np.random.PCG64([1703, 404, tid]))
     ex = []
     for Hw, starts in H_STARTS.items():
         for s in starts:
             qa1 = float(np.linalg.norm(pos[s+Hw+1]-pos[s+1]))
-            k = int(g.integers(1000))
-            own_zero = not u[s:s+Hw].any()
-            for _ in range(1000):
-                donor = _bb_bank(k)
-                if not np.array_equal(donor[s:s+Hw], u[s:s+Hw]) and not (own_zero and not donor[s:s+Hw].any()):
-                    break
-                k = (k+1) % 1000
+            donor = _donor(_bb_bank, u, s, Hw, ("bb", tid))
+            if donor is None:
+                ex.append({"H": Hw, "s": s, "qa1": qa1, "err": "no_donor"}); continue
             ud = u.copy(); ud[s:s+Hw] = donor[s:s+Hw]
             try:
                 Yd = B.advance(X[s+1], ud, P, s, Hw)
