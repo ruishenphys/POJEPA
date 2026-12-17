@@ -423,3 +423,68 @@ def test_gate_tool_binds_s5_evidence_to_the_decision_1_option():
     assert G.s5_verdict({k: v for k, v in entry(dw_a).items() if k != "config"}, "double_well", "A", True)["verdict"] == "MISSING"
     assert G.s5_verdict(entry(dw_a, detected=.5), "double_well", "A", True)["verdict"] == "FAIL"
     assert G.s5_verdict(None, "pendulum", "A", False)["verdict"] == "MISSING"
+
+
+def test_gate_verdicts_use_only_main_scene_entries_whose_config_matches(tmp_path):
+    """Codex DSET3-fix3 P2: every main-scene gate row (S1 / S4 / S6, and S5) is read from an entry whose recorded config is the
+    one the decision-1 option asks for; an entry under the usual key name but made with another config, or made under the
+    old schedule, is never used, and missing files give MISSING rows instead of a crash."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_gates as G
+    import dset_v13_mainscenes as MS
+
+    for d1, dw, pend in (("A", (3., 12.), None), ("B", (1., 4.), None), ("C", (1., 3.5), MS.PEND_C)):
+        assert MS.config("double_well", dw) == G.EXPECTED[d1]["double_well"]
+        assert MS.config("pendulum", None, pend) == G.EXPECTED[d1]["pendulum"]
+
+    def main_entry(scene, cfg, schedule="v13", den=.6, s4=.7, over=0, c=.7):
+        return {"scene": scene, "schedule": schedule, "config": cfg,
+                "S1": {"denominator_share": den, "pass_rate_in_denominator": .9},
+                "S4_T8": {"by_class": {"A": s4, "B": s4, "C": c}},
+                "S6_by_param_bin": {"cells": 90, "cells_over_16px": over, "worst_p95": 20. if over else 10.}}
+
+    def s5_entry(cfg):
+        r = {k: {"gain_upper95": .001, "crt_p": .5} for k in ("u_x", "u_y", "length")}
+        return {**r, "all_starts": True, "positive_control": {"0.05": {"detected_share": 1.}}, "config": cfg}
+    dw_b = MS.config("double_well", (1., 4.))
+    pe_c = MS.config("pendulum", None, MS.PEND_C)
+    main = {
+        # the option-A key name, but made with the option-B range: must count for B only
+        "double_well_drive_3_12": main_entry("double_well", dw_b, over=1),
+        # option-A config under the old schedule: never used
+        "double_well_drive_3_12_v6": main_entry("double_well", G.EXPECTED["A"]["double_well"], schedule="v6"),
+        # the option-A pendulum key name, made with the option-C configuration
+        "pendulum": main_entry("pendulum", pe_c, den=.4, c=.1),
+    }
+    (tmp_path/"main_scenes_dryrun.json").write_text(json.dumps(main))
+    (tmp_path/"s5_main_all_grouped.json").write_text(json.dumps({"double_well": s5_entry(dw_b)}))
+    (tmp_path/"s5_main_all_grouped_C.json").write_text(json.dumps({"pendulum": s5_entry(pe_c)}))
+
+    va = G.verdicts(tmp_path, "A", "A")
+    for scene in ("double_well", "pendulum"):
+        for g in ("S1", "S4", "S5", "S6"):
+            assert va[(scene, g)]["verdict"] == "MISSING", (scene, g, va[(scene, g)])
+    for sys_ in ("M1", "M2", "M3"):
+        assert all(r["verdict"] == "MISSING" for (s, _), r in va.items() if s == sys_)
+
+    vb = G.verdicts(tmp_path, "B", "A")
+    assert vb[("double_well", "S1")]["verdict"] == "pass" and vb[("double_well", "S4")]["verdict"] == "pass"
+    assert vb[("double_well", "S6")]["verdict"] == "FAIL"           # hard under B, one cell over
+    assert vb[("double_well", "S5")]["verdict"] == "pass"
+    assert vb[("pendulum", "S1")]["verdict"] == "MISSING"           # option B keeps the option-A pendulum, which is absent
+
+    vc = G.verdicts(tmp_path, "C", "A")
+    assert vc[("double_well", "S1")]["verdict"] == "MISSING"
+    assert vc[("pendulum", "S1")]["verdict"] == "FAIL"              # den 0.4 < 0.5, read from the config-matching entry
+    assert vc[("pendulum", "S4")]["verdict"] == "pass"              # class C reported only under D2 = A
+    assert vc[("pendulum", "S6")]["verdict"] == "pass" and vc[("pendulum", "S6")]["note"] == "hard"
+    assert vc[("pendulum", "S5")]["verdict"] == "pass"
+    assert G.verdicts(tmp_path, "C", "C")[("pendulum", "S4")]["verdict"] == "FAIL"   # r10 text keeps class C hard
+
+    main["double_well_copy"] = main_entry("double_well", dw_b)
+    (tmp_path/"main_scenes_dryrun.json").write_text(json.dumps(main))
+    with pytest.raises(ValueError):
+        G.verdicts(tmp_path, "B", "A")

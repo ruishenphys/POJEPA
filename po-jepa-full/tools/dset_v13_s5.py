@@ -172,13 +172,19 @@ if __name__ == "__main__":
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 100
     all_starts = len(sys.argv) > 3 and sys.argv[3] == "all"
     positive = len(sys.argv) > 4 and sys.argv[4] == "positive"
-    only = sys.argv[5] if len(sys.argv) > 5 else None
-    for scene, drive in (("double_well", (3., 12.)), ("pendulum", None)):
+    only = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] != "both" else None
+    # DSET3-fix4: argv[6] = S8 decision-1 option whose main-scene configuration to test (A default; B: double well [1, 4];
+    # C: double well [1, 3.5] and the slow small pendulum M.PEND_C). Each entry records its config; the gate tool matches it.
+    option = sys.argv[6] if len(sys.argv) > 6 else "A"
+    setups = {"A": (("double_well", (3., 12.), None), ("pendulum", None, None)),
+              "B": (("double_well", (1., 4.), None), ("pendulum", None, None)),
+              "C": (("double_well", (1., 3.5), None), ("pendulum", None, M.PEND_C))}[option]
+    for scene, drive, pend in setups:
         if only and scene != only:
             continue
-        R = M.build(scene, range(2000), drive=drive)
+        R = M.build(scene, range(2000), drive=drive, pend=pend)
         out[scene] = run(scene, R, reps, all_starts)
-        out[scene]["config"] = M.config(scene, drive)          # DSET3-fix3: evidence bound to its parameter configuration
+        out[scene]["config"] = M.config(scene, drive, pend)    # DSET3-fix3: evidence bound to its parameter configuration
         if positive:
             out[scene]["positive_control"] = positive_control(scene, R, all_starts=all_starts)
         print(scene, json.dumps(out[scene]), flush=True)

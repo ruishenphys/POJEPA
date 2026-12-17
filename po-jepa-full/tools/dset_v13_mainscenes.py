@@ -93,15 +93,21 @@ def pend_initial(g):
     return np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
 
 
-def config(scene, drive=None):
-    """The parameter / initial-value configuration a dry-run result was made with (DSET3-fix3, Codex DSET3-fix2 P2): the
-    gate tool only accepts evidence whose configuration matches the S8 decision-1 option it is asked about."""
+# S8 decision 1 option C for the pendulum (variants._PRAND_V13_OPTIONS["C"], V13_FIXED): pass as build(..., pend=PEND_C)
+PEND_C = {"g_over_l": (.5, 1.3), "drive": (.1, .4), "init_angle": .6, "init_rate": .5}
+
+
+def config(scene, drive=None, pend=None):
+    """The parameter / initial-value configuration a dry-run result was made with (DSET3-fix3/4, Codex DSET3-fix2 P2 and
+    DSET3-fix3 P2): the gate tool only accepts evidence whose configuration matches the S8 decision-1 option it is asked about."""
     if scene == "double_well":
         lo, hi, _ = DW_RANGES["drive"]
         return {"drive": [float(x) for x in (drive if drive is not None else (lo, hi))]}
-    g, d = PEND_RANGES["g_over_l"], PEND_RANGES["drive"]
-    return {"g_over_l": [g[0], g[1]], "drive": [float(x) for x in (drive if drive is not None else d[:2])],
-            "init_angle": math.pi, "init_rate": 3.}
+    pend = pend or {}
+    g = pend.get("g_over_l", PEND_RANGES["g_over_l"][:2])
+    d = drive if drive is not None else pend.get("drive", PEND_RANGES["drive"][:2])
+    return {"g_over_l": [float(g[0]), float(g[1])], "drive": [float(d[0]), float(d[1])],
+            "init_angle": float(pend.get("init_angle", math.pi)), "init_rate": float(pend.get("init_rate", 3.))}
 
 
 SCENES = {
@@ -143,15 +149,22 @@ def v6_schedule(g, horizon=64):
     return S.Schedule("v6", horizon, segs)
 
 
-def build(scene, ids, drive=None, base=30000, old=False):
+def build(scene, ids, drive=None, base=30000, old=False, pend=None):
     """Dry-run trajectories (ids are offsets into the dry-run block; entropy [7, 1013, scene, id, stream]). old=True: the v6
-    schedule on the same initial values and coefficients (side-by-side comparison)."""
+    schedule on the same initial values and coefficients (side-by-side comparison). pend: pendulum overrides (g_over_l and
+    drive ranges, init_angle / init_rate bounds), e.g. PEND_C; same draws, only the ranges change."""
     sid = {"double_well": 0, "pendulum": 7}[scene]
     spec = SCENES[scene]
+    ranges, initial = spec["ranges"], spec["initial"]
+    if pend:
+        assert scene == "pendulum"
+        ranges = {**ranges, **{k: (*pend[k], ranges[k][2]) for k in ("g_over_l", "drive") if k in pend}}
+        a, w = pend.get("init_angle", math.pi), pend.get("init_rate", 3.)
+        initial = lambda g: np.array([g.uniform(-a, a), g.uniform(-w, w)])   # noqa: E731
     plist, q0, sched = [], [], []
     for i in ids:
-        plist.append(draw_params(spec["ranges"], spec["combos"], _rng(7, 1013, sid, base+i, 16), drive))
-        q0.append(spec["initial"](_rng(7, 1013, sid, base+i, 0)))
+        plist.append(draw_params(ranges, spec["combos"], _rng(7, 1013, sid, base+i, 16), drive))
+        q0.append(initial(_rng(7, 1013, sid, base+i, 0)))
         g1 = _rng(7, 1013, sid, base+i, 1)
         sched.append(v6_schedule(g1) if old else S.generate(scene, g1))
     P = stack_params(plist)

@@ -47,10 +47,22 @@ EXPECTED = {
 }
 
 
+def s5_pick(files, scene, d1):
+    """DSET3-fix4: among the S5 result files (each {scene: entry}), the entry for scene whose config is the one option d1 asks
+    for; a list of the configs seen when none matches (so the MISSING note says what was there)."""
+    seen = [f[scene] for f in files if f and scene in f]
+    hits = [r for r in seen if r.get("config") == EXPECTED[d1][scene]]
+    if len(hits) > 1:
+        raise ValueError(f"{len(hits)} S5 entries match {scene} option {d1}; keep one")
+    return hits[0] if hits else [r.get("config") for r in seen]
+
+
 def s5_verdict(r, scene, d1, rev):
-    """S5 for one main scene from one result entry r (or None)."""
-    if r is None:
-        return missing("no S5 result file for this definition")
+    """S5 for one main scene from s5_pick's answer r (an entry, or the list of configs seen)."""
+    if not isinstance(r, dict):
+        if not r:
+            return missing("no S5 result file for this definition")
+        return missing(f"S5 evidence made with {r}, option {d1} needs {EXPECTED[d1][scene]}")
     if r.get("config") != EXPECTED[d1][scene]:
         return missing(f"S5 evidence made with {r.get('config')}, option {d1} needs {EXPECTED[d1][scene]}")
     ok = all(r[k]["gain_upper95"] < S5_UP and r[k]["crt_p"] >= S5_P for k in ("u_x", "u_y", "length"))
@@ -82,61 +94,52 @@ def missing(what):
 PC_LINE = .8        # S5 under D2 = A: the positive control at r = 0.05 must be caught in >= 80 % of its reps
 
 
+def main_entry(main, scene, d1):
+    """DSET3-fix4 (Codex DSET3-fix3 P2): the v13 main-scene dry-run entry whose recorded configuration is the one decision-1
+    option d1 asks for (EXPECTED), or None. Entries are never picked by key name alone."""
+    hits = [e for e in (main or {}).values() if isinstance(e, dict) and e.get("scene") == scene
+            and e.get("schedule") == "v13" and e.get("config") == EXPECTED[d1][scene]]
+    if len(hits) > 1:
+        raise ValueError(f"{len(hits)} main-scene entries match {scene} option {d1}; keep one")
+    return hits[0] if hits else None
+
+
+def main_rows(e, scene, d1, rev):
+    """S1 / S4 (T = 8, donors as in the dry run) / S6 for one main scene from its config-checked entry e."""
+    if e is None:
+        why = f"no v13 main-scene entry with config {EXPECTED[d1][scene]} (option {d1})"
+        return {g: missing(why) for g in ("S1", "S4", "S6")}
+    out = {}
+    s1 = e["S1"]
+    out["S1"] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
+                     f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
+    s4 = dict(e["S4_T8"]["by_class"]); note = ""
+    if rev and scene == "pendulum":
+        s4.pop("C", None); note = "class C reported only"
+    out["S4"] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}", note)
+    b = e["S6_by_param_bin"]
+    hard = d1 == "C" or (d1 == "B" and scene == "double_well")
+    out["S6"] = gate(b["cells_over_16px"] == 0 or not hard,
+                     f"{b['cells_over_16px']}/{b['cells']} cells over, worst {b['worst_p95']:.1f}",
+                     "hard" if hard else "diagnostic (S7 carries readability)")
+    return out
+
+
 def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     main = load(d, "main_scenes_dryrun.json"); m1 = load(d, "m1_v13_summary.json"); m1x = load(d, "m1_v13_t16_cm.json")
-    m2 = load(d, "m2_s1_variants.json"); m3 = load(d, "m3_v13_summary.json"); s5a = load(d, "s5_main_all_grouped.json")
-    s5one = load(d, "s5_main.json"); t16 = load(d, "main_t16.json"); scan = load(d, "d1c_feasibility_scan.json")
-    zd = load(d, "main_s4_zero_donor.json")   # DSET3-fix1 (Codex P2-3): S4 with zero donors allowed (1000 ids); preferred
+    m2 = load(d, "m2_s1_variants.json"); m3 = load(d, "m3_v13_summary.json")
+    s5a = [load(d, f"s5_main_all_grouped{x}.json") for x in ("", "_B", "_C")]
+    s5one = [load(d, f"s5_main{x}.json") for x in ("", "_B", "_C")]
     rev = d2 == "A"
     out = {}
-    # ---- double well
-    dw = main["double_well_drive_3_12" if d1 == "A" else "double_well_drive_1_4"] if d1 in ("A", "B") else None
-    if dw is not None and [float(x) for x in dw["drive_range"]] != EXPECTED[d1]["double_well"]["drive"]:
-        raise ValueError(f"main_scenes_dryrun.json entry has drive {dw['drive_range']}, option {d1} needs "
-                         f"{EXPECTED[d1]['double_well']['drive']}")
-    if dw is not None:
-        s1 = dw["S1"]
-        out[("double_well", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
-                                         f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
-        key = f"double_well_{(3.0, 12.0) if d1 == 'A' else (1.0, 4.0)}_T8"
-        s4 = zd[key]["by_class"] if zd else dw["S4_T8"]["by_class"]
-        out[("double_well", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}",
-                                         "zero donors allowed" if zd else "")
-        b = dw["S6_by_param_bin"]
-        hard = d1 in ("B", "C")
-        out[("double_well", "S6")] = gate(b["cells_over_16px"] == 0 or not hard,
-                                         f"{b['cells_over_16px']}/{b['cells']} cells over, worst {b['worst_p95']:.1f}",
-                                         "hard" if hard else "diagnostic (S7 carries readability)")
-    else:
-        row = next(r for r in scan["double_well"] if r["drive"] == [1., 3.5])
-        out[("double_well", "S6")] = gate(row["over"] == 0, f"{row['over']}/{row['cells']} cells over, worst {row['worst']:.1f}",
-                                         "hard; S1 / S2 / S4 to re-run on this range (scan only measured S6 and S4)")
-        out[("double_well", "S4")] = gate(min(row["S4"]["by_class"].values()) >= S4_LINE,
-                                         f"min class {min(row['S4']['by_class'].values()):.0%}")
-    # ---- pendulum
-    if d1 in ("A", "B"):
-        pe = main["pendulum"]
-        s1 = pe["S1"]
-        out[("pendulum", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
-                                      f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
-        s4 = dict(zd["pendulum_None_T8"]["by_class"] if zd else pe["S4_T8"]["by_class"])
-        note = "zero donors allowed" if zd else ""
-        if rev:
-            s4.pop("C"); note += "; class C reported only"
-        out[("pendulum", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}", note)
-        b = pe["S6_by_param_bin"]
-        out[("pendulum", "S6")] = gate(True, f"{b['cells_over_16px']}/{b['cells']} cells over", "diagnostic (S7 carries readability)")
-    else:
-        row = next(r for r in scan["pendulum_small_swing"] if r["g_scale"] == .1 and r["drive_scale"] == .2)
-        out[("pendulum", "S6")] = gate(row["over"] == 0, f"{row['over']}/{row['cells']} cells over, worst {row['worst']:.1f}", "hard")
-        s4 = dict(row["S4_by_class"]); note = ""
-        if rev:
-            s4.pop("C"); note = "class C reported only"
-        out[("pendulum", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.0%}", note)
+    # ---- double well and pendulum: S1 / S4 / S6 only from the entry whose config matches the option
+    for scene in ("double_well", "pendulum"):
+        for g, r in main_rows(main_entry(main, scene, d1), scene, d1, rev).items():
+            out[(scene, g)] = r
     # ---- S5 main scenes
     for scene in ("double_well", "pendulum"):
         src = s5a if rev else s5one
-        out[(scene, "S5")] = s5_verdict((src or {}).get(scene), scene, d1, rev)
+        out[(scene, "S5")] = s5_verdict(s5_pick(src, scene, d1), scene, d1, rev)
     # ---- M1
     if rev:
         c = (m1x or {}).get("S1_cm")
@@ -144,18 +147,19 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
                                   f"den {c['denominator_share']:.1%}, pass {c['pass_in_denominator']:.1%}",
                                   "centre of mass, measured; damped reference")
                              if c else missing("revised M1 S1 needs m1_v13_t16_cm.json (S1_cm)"))
-    else:
-        s1 = m1["S1"]
-        out[("M1", "S1")] = gate(s1["denominator_share"] >= S1_DEN and (s1["pass_rate"] or 0) >= S1_PASS,
-                                 f"den {s1['denominator_share']:.1%}", "spring extensions (r10)")
-    if rev:
         t = (m1x or {}).get("S4_T16")
         out[("M1", "S4")] = (gate(min(t["by_class"].values()) >= S4_LINE, f"T=16 min class {min(t['by_class'].values()):.0%}")
                              if t else missing("revised M1 S4 needs m1_v13_t16_cm.json (S4_T16)"))
-    else:
+    elif m1:
+        s1 = m1["S1"]
+        out[("M1", "S1")] = gate(s1["denominator_share"] >= S1_DEN and (s1["pass_rate"] or 0) >= S1_PASS,
+                                 f"den {s1['denominator_share']:.1%}", "spring extensions (r10)")
         s4 = m1["S4_T8"]["by_class"]
         out[("M1", "S4")] = gate(min(s4.values()) >= S4_LINE, f"T=8 min class {min(s4.values()):.0%}")
-    out[("M1", "S6")] = gate(not m1["S6"]["cells_over_16"], f"p95 {m1['S6']['p95_px']:.1f}")
+    else:
+        out[("M1", "S1")] = out[("M1", "S4")] = missing("no m1_v13_summary.json")
+    out[("M1", "S6")] = (gate(not m1["S6"]["cells_over_16"], f"p95 {m1['S6']['p95_px']:.1f}") if m1
+                         else missing("no m1_v13_summary.json"))
     # ---- M2 (new friction)
     if not m2:
         out[("M2", "S1")] = missing("no m2_s1_variants.json")
@@ -165,6 +169,10 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
         out[("M2", "S1")] = gate(r["denominator_share"] >= S1_DEN and r["pass_rate"] >= S1_PASS,
                                  f"den {r['denominator_share']:.1%}, pass {r['pass_rate']:.1%}", k)
     # ---- M3
+    if not m3:
+        for g in ("S1", "S4", "S6"):
+            out[("M3", g)] = missing("no m3_v13_summary.json")
+        return out
     s1 = m3["S1"]
     if rev:
         den = 1.-s1["category_share"]["weak"]
