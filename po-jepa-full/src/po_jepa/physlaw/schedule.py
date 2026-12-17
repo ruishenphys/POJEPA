@@ -198,11 +198,11 @@ def _systems(rule: str = REST_RULE) -> dict:
 
 SYSTEMS = _systems()
 
-# v1.4 tables (data spec v1.4 §1–2). Floors u_min(L) come from physlaw.learnability.calibrate_u_min on each system's weakest
-# parameter corner (tools/dset_v14_core.py calibrate); they depend on the readout error sigma, which is still provisional
-# (V14_SIGMA, the r10 development value) until the encoder measurement thread reports it. Other v1.4 systems add their rows
-# to _systems_v14 (never to _systems: the v1.3 table is a registered random sequence).
-V14_SIGMA = 2.3
+# v1.4 tables (data spec v1.4 §1–2). Floors u_min(L) come from physlaw.learnability.calibrate_u_min on each system's end-point
+# corner; they depend on the readout error sigma: V14_SIGMA = learnability.SIGMA_PX = 1.21 px (encoder measurement 2026-12-17;
+# 2.3 provisional before). Other v1.4 systems add their rows to _systems_v14 (never to _systems: the v1.3 table is a
+# registered random sequence).
+V14_SIGMA = 1.21
 
 
 def _floors(pairs, upto: int = 32) -> dict:
@@ -213,11 +213,17 @@ def _floors(pairs, upto: int = 32) -> dict:
     return out
 
 
-# u_min(L) at sigma = V14_SIGMA on each weakest corner (tools/dset_v14_core.py calibrate: 400 draws, 95 % of draws >= 3 sigma,
-# rounded up to 0.01; V14-new tables: reference/physlaw/v14_new_calibration.json; V14-core: reference/physlaw/v14_floors.json holds the 1.0 / 2.3 / 4.0 tables). Double well corner: drive, a1, k_y
-# at their weakest 10 % (drive [3, 12], decision 1 = A); lengths 17-32 measured at 24 and 32, equal to L = 16.
+# Double well: hard rule "every action segment visible" (Jerry 2026-12-17 14:18 UTC): tools/dset_v14_visible.py calibrate at
+# sigma = V14_SIGMA, production vector field, end-point corner (drive 3, a1 1.6, k_y 2.5), 100 % of 400 draws >= 3 sigma, x 1.2,
+# rounded up to 0.01; then rechecked segment by segment on fresh seeds (0 of 16768 full-window segments below 3 sigma).
+# reference/physlaw/v14_floors.json holds this table, the 1.2 / 1.6 / 2.3 tables and the rechecks. Lengths 17-32 measured at 24
+# and 32, equal to L = 16. (Before: 95 % on the worst-10 % corner at sigma 2.3: 0.29 / 0.20 / 0.18 / 0.17 / 0.16.)
+# V14-new scenes: tables and rechecks in reference/physlaw/v14_new_calibration.json (tools/v14_new_learnability.py).
 V14_FLOORS = {
-    "double_well": _floors(((1, .29), (2, .20), (3, .18), (4, .17), (7, .16))),
+    "double_well": _floors(((1, .22), (2, .16), (3, .14))),
+    # PENDULUM: OLD RULE, NOT YET RE-CALIBRATED (95 %, worst-10 % corner, sigma 2.3; reference/physlaw/v14_floors.json
+    # "pendulum_old_rule"). Jerry 2026-12-17 15:22 UTC: the pendulum action becomes a one-dimensional torque; that stage
+    # replaces this row and its floors.
     # pendulum (slow, larger drive: Jerry 2026-12-17 12:42 UTC card, option A; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
     # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
     "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
@@ -234,11 +240,12 @@ V14_FLOORS = {
 }
 # rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
 # counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
-# Double well: 7-10 (the response peaks at the push end, t_peak = 0; the old "back within f" time is undefined when a push
+# Double well: 10-14 at sigma 1.21 (7-10 at the provisional 2.3; a smaller sigma waits longer for the last sigma of change)
+# (the response peaks at the push end, t_peak = 0; the old "back within f" time is undefined when a push
 # moves the state to the other well, which is the common case at drive [3, 12]). A rests and B gaps use the same range ("EAB").
 # Pendulum: 10-14 = p75-p90 of the first peak of the counterfactual difference after the push end (the response has unfolded
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
-V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14),
+V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14),
               # V14-new (p75-p90 at sigma = V14_SIGMA, tools/v14_new_learnability.py): projectile = ticks after the push end until
               # the difference reaches 3 sigma (a push leaves a lasting velocity difference, so it never "unfolds"); spring
               # oscillator = first peak; open chain = first peak of the spring-length difference (a push also moves and spins the
