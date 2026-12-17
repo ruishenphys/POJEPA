@@ -1,0 +1,12 @@
+WALLC1 fix2 (head 0ece0ef) vs pre-WALLC1 d14f3de: bit-identity rescan of the registered v1.2 / v1.3 disc trajectories.
+Tool: tools/wall_contact_scan.py (scan on each tree, then compare). Linux, Python 3.13.18, numpy 2.5.3.
+Scan log (new tree): 3850 trajectories in 1049 s; errors 0; with slow wall impacts 0 (pressed: 0)
+Compare output (exit code 0):
+{
+ "identical": 3850,
+ "different": 0,
+ "changed": []
+}
+sha256 of the scan files (copies in the review folder segments/WALLC1-fix2/ as old_d14f3de.json, new_fix2.json):
+6c08380563d46484bf9fd2825f2e074d8f7c43f9cb2da6ce5100100f291e881c  old.json
+3c0b8c6aeae52d86d3e07bc425e9be215a1f19d76f3de9fb14b65fda2fa63ac0  new_fix2.json
