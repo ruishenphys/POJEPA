@@ -24,6 +24,7 @@ Interface for every system (shared by the V14 threads). A system plugs in throug
   draw_params(g, corner) -> {name: float}              corner = None (training distribution) or {name: "lo"/"hi"}
   initial(g, params) -> q0 [d]                         state at tick 0 (pair systems: the caller's pre-run already applied)
   corner: {name: "lo"/"hi"}                            the weakest parameter corner of the system (set by the system's thread)
+  action_dims: 2 (default, planar action) or 1         1 = one-dimensional action on u_x (pendulum torque, u_y = 0)
 Trajectories are passed as P (stacked dict), X [N, H+1, d] (states at ticks 0..H) and U [N, H, 2]. Nothing here generates data
 for the dataset; it only measures. Every function is deterministic given its generator.
 """
@@ -61,6 +62,15 @@ class SceneModel:
     draw_params: Callable
     initial: Callable
     corner: dict
+    action_dims: int = 2      # 1: one-dimensional action u = (+-|u|, 0) (pendulum torque); calibration and settle draws follow it
+
+
+def directions(model: SceneModel, th: np.ndarray) -> np.ndarray:
+    """Unit action directions [n, 2] from angles th [n] (uniform on the circle): (cos th, sin th); for a one-dimensional action
+    (model.action_dims = 1) the sign of cos th on u_x, i.e. +-1 with probability 1/2 each, u_y = 0 (same random consumption)."""
+    if model.action_dims == 1:
+        return np.stack((np.where(np.cos(th) >= 0., 1., -1.), np.zeros_like(th)), -1)
+    return np.stack((np.cos(th), np.sin(th)), -1)
 
 
 def rng(*entropy) -> np.random.Generator:
@@ -263,7 +273,7 @@ def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target:
     t0 = g.integers(8, 57, n)
     q0 = R["X"][np.arange(n), t0]
     th = g.uniform(0., 2*math.pi, n)
-    e = np.stack((np.cos(th), np.sin(th)), -1)
+    e = directions(model, th)
     lengths = sorted(set(int(L) for L in lengths))
     nl, ns = len(lengths), len(sigmas)
     reps = ns*nl
@@ -539,7 +549,7 @@ def settle_times(model: SceneModel, R: dict, sigma: float, lengths=(1, 2, 4, 8, 
     N = len(R["X"])
     i = g.integers(0, N, n); t0 = g.integers(8, 41, n)
     th = g.uniform(0, 2*math.pi, n); L = np.array(lengths)[g.integers(0, len(lengths), n)]
-    u0 = magnitude*np.stack((np.cos(th), np.sin(th)), -1)
+    u0 = magnitude*directions(model, th)
     P = sub(R["P"], i)
     qa, qb = R["X"][i, t0].copy(), R["X"][i, t0].copy()
     d = []
