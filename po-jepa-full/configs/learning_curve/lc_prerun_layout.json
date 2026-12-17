@@ -1,0 +1,14 @@
+{
+  "schema": "lc-layout/1",
+  "status": "PROVISIONAL until dataset v1.4 freezes: scene keys follow the task sheet's scene list; replace them with the v1.4 scene identifiers (and update the id layout if v1.4 changes it) before pinning the pre-run commit.",
+  "base_train": 1600,
+  "validation": [1600, 1800],
+  "test": [1800, 2000],
+  "extension_start": 2000,
+  "systems": {
+    "kinematics": ["tilted_table_one_puck", "projectile_side_view", "tilted_table_multi_puck"],
+    "newton": ["push_one_puck", "same_force_multi_puck", "push_one_of_several"],
+    "collisions": ["two_discs", "wall_return", "three_discs", "pinball", "m3b_friction_spin"],
+    "oscillations": ["spring_oscillator", "pendulum_small_angle", "dumbbell", "open_chain", "spring_triangle"]
+  }
+}
