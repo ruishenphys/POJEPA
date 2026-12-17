@@ -107,15 +107,20 @@ def fig7(out, scene="tilt_single_puck", tid=30053, limit=20):
 
     def alarm(*_):
         raise TimeoutError
-    signal.signal(signal.SIGALRM, alarm)
+    guard = hasattr(signal, "SIGALRM")      # POSIX only (Codex V14-split-fix1 P3): Windows runs without the per-tick limit
+    if guard:
+        signal.signal(signal.SIGALRM, alarm)
     for t in range(S.HORIZON):
-        t0 = time.time(); signal.alarm(limit)
+        t0 = time.time()
+        if guard:
+            signal.alarm(limit)
         try:
             x = m.advance(x, u, st, t, 1)[-1]
         except TimeoutError:
             stuck = t+1; secs.append(float(limit)); break
         finally:
-            signal.alarm(0)
+            if guard:
+                signal.alarm(0)
         secs.append(time.time()-t0); path.append(x[:2].copy())
     path = np.array(path)
     W_, H_ = 256, 256

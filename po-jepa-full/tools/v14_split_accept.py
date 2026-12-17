@@ -3,6 +3,8 @@ TextbookPucks.generate_accepted per id, reject share = rejected attempts / gener
 distribution (training ids 0..n-1) and on the end-point corner (every coefficient at its training maximum; fresh dry-run ids
 30700..). Each id has a 120 s guard (a timeout is written as a row). Per scene and box also the selection-bias cells
 (textbook_m2.acceptance_cells: worst_cell, cell_alarm above 5 % in a cell of >= 50 members).
+A failed id (timeout, retries exhausted) counts as one rejected generation: its true count is unknown, so the reject share
+is a lower bound whenever failed_ids > 0 (the alarm is raised then anyway).
 
 Usage: PYTHONPATH=src python tools/v14_split_accept.py OUT.json [n] [workers]
 """
