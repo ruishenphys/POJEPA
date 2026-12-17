@@ -72,10 +72,11 @@ def test_dataset_strings_require_spec_and_prand_and_2000():
 
 def test_new_variant_fields_do_not_change_old_hashes():
     """Error list 2026-12-16 CTX2: fields added to a registered frozen dataclass must not change old objects' hashes."""
-    old = [f.name for f in fields(variants.Variant) if f.name not in ("spec", "worlds")]
+    old = [f.name for f in fields(variants.Variant) if f.name not in ("spec", "worlds", "schedule")]      # DSET3: schedule (hash=False)
     for v in (variants.Variant(), variants.parse("double_well", "gain=2,prand=train"), variants.parse("pendulum", "tubelet=pair")):
         assert hash(v) == hash(tuple(getattr(v, n) for n in old))
         assert variants.format("double_well" if v.prand else "pendulum", v).find("spec") < 0
+        assert "schedule" not in variants.format("double_well" if v.prand else "pendulum", v)
 
 
 def test_existing_systems_bit_identical():
