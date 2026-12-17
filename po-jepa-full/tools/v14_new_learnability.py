@@ -372,11 +372,12 @@ if __name__ == "__main__":
 
 
 # ———————————————————— 100 % calibration on the endpoint corner (visibility audit, Jerry 2026-12-17 15:22-15:23 UTC) ————————————
-MARGIN = 1.15           # self-chosen inside the 1.1-1.2 margin of the audit
+MARGIN = 1.2            # V14-core final rule (CAL_MARGIN)
+WALL_NEAR = 3.          # px: a body this close to a wall at the push start counts as wall-blocked if no |u| <= 0.5 shows the push
 
 
 def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: int = 77, iters: int = 11, after: int = LN.AFTER,
-                 u_hi: float = .5) -> dict:
+                 u_hi: float = .5, exclude_unreachable: bool = False) -> dict:
     """Floor per push length: smallest |u| with 100 % of n endpoint-corner draws >= 3 sigma (bisection, then a monotonicity
     check at 4 magnitudes up to u_hi), times `margin`, rounded up to 0.01; a length whose margin floor exceeds u_hi is
     dropped. States: a random tick 8..56 of endpoint-corner trajectories under the scene's v1.4 row. Directions uniform;
@@ -404,9 +405,29 @@ def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: 
             u = np.where((t < Lrep)[:, None], rr, 0.)
             qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
             best = np.where(t < Lrep+after, np.maximum(best, LN._diff_px(model, qa, qb)), best)
-        return (best >= line).reshape(ns, nl, n).mean(-1)
+        hit = (best >= line).reshape(ns, nl, n)
+        return (hit & keep).sum(-1)/np.maximum(keep.sum(-1), 1)
 
+    keep = np.ones((ns, nl, n), bool)
     at_hi = share(np.full((ns, nl), u_hi))
+    excluded = {}
+    if exclude_unreachable:
+        # Jerry 2026-12-17 16:03 UTC: a trajectory with an invisible segment (a wall-blocked push included) is dropped by the
+        # acceptance step and regenerated, so draws that no |u| <= u_hi makes visible leave the calibration (counted here)
+        rr = np.full((ns, nl), u_hi)
+        r2 = np.repeat(rr.ravel(), n)[:, None]*E
+        qa, qb = Q0.copy(), Q0.copy(); best = np.zeros(len(Q0)); zero = np.zeros_like(r2)
+        for t in range(T):
+            u = np.where((t < Lrep)[:, None], r2, 0.)
+            qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
+            best = np.where(t < Lrep+after, np.maximum(best, LN._diff_px(model, qa, qb)), best)
+        reach = (best >= line).reshape(ns, nl, n)
+        rad = core.model(name).RADIUS
+        pos0 = model.positions(q0)                                    # [n, bodies, 2]
+        near = ((pos0 < rad+WALL_NEAR) | (pos0 > BOX-rad-WALL_NEAR)).any(-1).any(-1)
+        keep = reach | ~near[None, None, :]                            # only wall-blocked draws leave; weak ones still count
+        excluded = {(a, j): (int((~reach[a, j]).sum()), int((~keep[a, j]).sum())) for a in range(ns) for j in range(nl)}
+        at_hi = share(np.full((ns, nl), u_hi))
     lo, hi = np.zeros((ns, nl)), np.full((ns, nl), u_hi)
     for _ in range(iters):
         mid = (lo+hi)/2; ok = share(mid) >= 1.
@@ -420,7 +441,8 @@ def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: 
     for a, s in enumerate(sg):
         raw = {int(L): (None if at_hi[a, j] < 1. else float(floor[a, j])) for j, L in enumerate(Ls)}
         fin = {L: math.ceil(v*margin*100-1e-9)/100 for L, v in raw.items() if v is not None and v*margin <= u_hi+1e-12}
-        out[float(s)] = {"raw": raw, "final": fin, "share_at_u_hi": {int(L): float(at_hi[a, j]) for j, L in enumerate(Ls)}}
+        out[float(s)] = {"raw": raw, "final": fin, "share_at_u_hi": {int(L): float(at_hi[a, j]) for j, L in enumerate(Ls)},
+                         "excluded": {int(L): excluded.get((a, j), (0, 0)) for j, L in enumerate(Ls)}}
     return out
 
 
@@ -448,7 +470,7 @@ def verify(name: str, row: S.SystemSchedule, sigma: float, n_corner: int = 1000,
         S.SYSTEMS_V14.clear(); S.SYSTEMS_V14.update(S._systems_v14())
 
 
-def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row_sigma=1.21):
+def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row_sigma=1.21, exclude_unreachable=False):
     """Gain multiplier sweep for the visibility-audit recalibration: per multiplier, 100 % floors at each sigma, settle at
     row_sigma, the row at row_sigma and its verification. Written after every multiplier."""
     attr = "G0" if name == "projectile" else "F0"
@@ -458,7 +480,7 @@ def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row
         for mult in mults:
             setattr(cls, attr, base*mult)
             t = time.time()
-            cal = calibrate100(name, sigmas)
+            cal = calibrate100(name, sigmas, exclude_unreachable=exclude_unreachable)
             model = scene_model(name)
             R = LN.trajectories(model, 600, version="v13", seed=9, schedule_system=name)
             st = settle(model, R, row_sigma, n=800)
@@ -474,3 +496,66 @@ def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row
     finally:
         setattr(cls, attr, base)
     return res
+
+
+# ———————————————————— production verification (repository integrator, visibility audit rule) ————————————————————
+def _prod_one(args):
+    """One endpoint-corner trajectory with the repository integrator: every non-zero segment whose window
+    [start+1, end+16] lies inside the horizon is removed in turn; peak per-body readout difference over the window."""
+    name, row, i, seed, horizon, mult = args
+    global EDGE
+    cls = type(core.model(name)); attr = "G0" if name == "projectile" else "F0"
+    if not hasattr(cls, "_base_gain"):
+        cls._base_gain = getattr(cls, attr)
+    setattr(cls, attr, cls._base_gain*mult)
+    m = core.model(name); model = scene_model(name)
+    S.SYSTEMS_V14[name] = row
+    EDGE = 0.
+    p = model.draw_params(LN.rng(seed, i, 16), model.corner)
+    st = m.setup(int(p["tid"]), params={c: p[c] for c in m.COEFS})
+    q0 = m.start(st)[1]
+    sc = S.generate(name, LN.rng(seed, i, 1), horizon, version="v14")
+    U = sc.u
+    X = np.asarray(m.advance(q0, U, st, 0, horizon))
+    n = m.n_of(st)
+    pos = lambda Y: Y[:, :2*n].reshape(len(Y), n, 2)          # noqa: E731
+    out = []
+    for s in sc.segments:
+        if not any(s.value) or s.end+LN.AFTER > horizon:
+            continue
+        U2 = U.copy(); U2[s.start:s.end] = 0.
+        X2 = np.asarray(m.advance(q0, U2, st, 0, horizon))
+        d = np.linalg.norm(pos(X)[s.start+1:s.end+LN.AFTER+1]-pos(X2)[s.start+1:s.end+LN.AFTER+1], axis=-1).max()
+        out.append((int(s.end-s.start), float(np.hypot(*s.value)), float(d)))
+    return out
+
+
+def verify_production(name: str, row: S.SystemSchedule, sigma: float, n: int = 300, seed: int = 5200, procs: int = 2,
+                      horizon: int = S.HORIZON, mult: float = 1.) -> dict:
+    """Fresh-seed endpoint-corner check with the production model; -> per length: count, failures (< 3 sigma), worst."""
+    from multiprocessing import Pool
+    with Pool(procs) as pool:
+        rows = pool.map(_prod_one, [(name, row, i, seed, horizon, mult) for i in range(n)])
+    segs = [r for rr in rows for r in rr]
+    by = {}
+    for L, a, d in segs:
+        b = by.setdefault(L, {"n": 0, "fail": 0, "min_px": 1e9})
+        b["n"] += 1; b["fail"] += int(d < LN.SEG_K*sigma); b["min_px"] = min(b["min_px"], d)
+    tf = sum(any(d < LN.SEG_K*sigma for _, _, d in rr) for rr in rows)
+    return {"n_segments": len(segs), "fail": sum(b["fail"] for b in by.values()), "by_length": dict(sorted(by.items())),
+            "n_traj": n, "traj_with_fail": int(tf)}
+
+
+def final_row(name: str, sweep_entry: dict, sigma: float = 1.21, margin: float = 1.2, u_hi: float = .5,
+              bumped: dict | None = None) -> S.SystemSchedule:
+    """The row from a sweep entry under the final V14-core rule: raw 100 % floor x margin, rounded up to 0.01, lengths over
+    u_hi dropped; `bumped` {L: floor} overrides lengths raised after a failed production check."""
+    raw = sweep_entry["cal"][str(sigma)]["raw"]
+    fin = {}
+    for L in LENGTHS:
+        v = raw.get(str(L))
+        if v is not None and v*margin <= u_hi+1e-12:
+            fin[L] = math.ceil(v*margin*100-1e-9)/100
+    fin.update(bumped or {})
+    fl = floors({str(L): fin.get(L) for L in LENGTHS})
+    return build_row(name, fl, tuple(sweep_entry["settle_range"]))
