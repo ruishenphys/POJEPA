@@ -39,9 +39,10 @@ STREAM_NOISE = 17           # stochastic dynamics noise, with replica r
 STREAM_VIOLATION = 18       # violation operators (t_v, operator internals)
 STREAM_SYMMETRY = 19        # symmetry transforms (angles, shifts)
 STREAM_SHOTS = 20           # quantum single shots and detector hits, with replica r
+STREAM_ACTION_SUFFIX = 21   # M3 under dataset v1.3: actions after the aiming prefix (r10 §3.4 item 3), independent of stream 1
 RESERVED_STREAMS = tuple(range(2, 14))      # taken by variants.py / timing.py / camera.py knobs; never reused here
 ALLOWED_STREAMS = (STREAM_INIT, STREAM_ACTION, STREAM_POLICY, STREAM_APPEARANCE, STREAM_COUNT, STREAM_PARAM,
-                   STREAM_NOISE, STREAM_VIOLATION, STREAM_SYMMETRY, STREAM_SHOTS)
+                   STREAM_NOISE, STREAM_VIOLATION, STREAM_SYMMETRY, STREAM_SHOTS, STREAM_ACTION_SUFFIX)
 REPLICA_STREAMS = (STREAM_NOISE, STREAM_SHOTS)
 
 

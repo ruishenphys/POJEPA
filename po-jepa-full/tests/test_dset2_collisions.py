@@ -231,10 +231,10 @@ def test_geometry_uses_no_coefficient_and_the_actions_only_to_go_back_from_the_c
             s0, s1 = M.setup(tid, shape=shape), M.setup(tid, "extrap", shape=shape, params={"loss": .7})
             assert s0.meta["earliest_usable_start"] == s1.meta["earliest_usable_start"] == M.earliest_usable_start(tid, shape)
     assert M.truth(M.setup(3), acts(3))["earliest_usable_start"] == M.earliest_usable_start(3)
-    # geometry() is cached per (id, shape) and hands out copies
+    # geometry() is cached per (id, shape, aim) and hands out copies
     g1 = M.geometry(7, None); g1["x0"][:] = 0.; g1["aims"].clear()
     g2 = M.geometry(7, None)
-    assert g2["x0"].any() and g2["aims"] and (7, None) in M._geometry_cache
+    assert g2["x0"].any() and g2["aims"] and (7, None, True) in M._geometry_cache
     # Jerry 2026-12-16: the configuration at the contact comes from stream 0 alone, the initial value at t = -1 from it and
     # the id's own actions before the contact. With another action sequence the same stream-0 draws give the same contact
     # time, impact parameter and radii, and (unless the layout was redrawn) the same contact point, but another start.

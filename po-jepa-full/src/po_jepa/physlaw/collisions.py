@@ -42,11 +42,12 @@ extrapolation [0.25, 0.35], 35 % exactly 0). Only mass ratios are identifiable (
 none), so the coordinates are ln(m_j / m_0); absolute masses are a gauge.
 Units: pixels and ticks; masses dimensionless; impulses mass * px / tick. World y is up (render row = 256 - y).
 """
+import dataclasses
 import math
 
 import numpy as np
 
-from . import core, time_index
+from . import core, schedule, time_index
 from .core import Coef, LawModel, Setup
 from .render import MARKER_COLOR, Canvas
 
@@ -92,6 +93,14 @@ OUTER_TRIES = 2000           # rejection budget of the aiming (whole layouts)
 CLEAR_FRAMES = 3             # raw frames of the context strictly before and strictly after the anchored contact (>= 2: spec §3.2 I7)
 MARKER = (.25, .85)          # orientation marker: radial segment from 0.25 r to 0.85 r
 
+# ———— dataset v1.3 (r10 §3.4, Jerry 2026-12-17 01:03 UTC): aim with the action prefix u[0:t_aim] only ————
+PROTOCOLS = ("v1.2", "v1.3")
+V13_FIRST_START = 32         # the start common to every horizon (§3.3); wall_return / three_disc aim their second contact after it
+V13_TC_SPAN = 8.             # ticks: the aimed contact t_c ~ U[max(V13_TC_MIN, t_aim - 1 - V13_TC_SPAN), t_aim - 1] (自定)
+V13_TC_MIN = float(CLEAR_FRAMES-1)  # frames -1, 0, 1 strictly before the earliest contact
+V13_AIM_TRIES = 500          # layout draws before the aim counts as failed and the unaimed initial value is kept (自定)
+UNAIMED_TRIES = 64           # candidate unaimed layouts drawn at once (fixed consumption); the first non-overlapping one is used
+
 
 def anchor_window(trajectory_id, scene=None):
     """(lo, hi) for the first contact time t_c of an id with registered starts a < b (time_index.registered_starts) and the
@@ -110,6 +119,34 @@ def anchor_window(trajectory_id, scene=None):
     return lo, hi
 
 
+def v13_plan(trajectory_id):
+    """Actions of one M3 id under dataset v1.3 (r10 §3.4 items 1, 3, 6). → dict
+      schedule   the protocol drawn from stream 1 (schedule.generate: class first, then the protocol, past the horizon);
+      t_aim, splice  schedule.prefix_split: the first segment boundary in [16, 32] (boundary), else the last in [8, 16)
+                 (fallback_early), else 16 with the straddling segment cut (split); class C: 16 (free);
+      prefix     the segments of that protocol before t_aim (a segment straddling t_aim is cut there: end = t_aim, its
+                 natural_end kept, so Segment.truncated flags it);
+      suffix     schedule.continue_protocol from t_aim on, same class and protocol, drawn from stream 21 (independent of
+                 stream 1, of the aim and of every coefficient; no trajectory is ever filtered on what follows);
+      cut        True when the splice cut a non-zero protocol segment (splice == split; counted apart, §3.4 item 6);
+      u          float64[64, 2], prefix then suffix. The aim reads u[:t_aim] only (UnequalCollisions._draw_geometry_v13)."""
+    H = core.horizon(NAME)
+    sch = schedule.generate(NAME, core.rng(NAME, trajectory_id, core.STREAM_ACTION), H)
+    t_aim, splice = schedule.prefix_split(sch)
+    prefix = []
+    for seg in sch.segments:
+        if seg.start >= t_aim:
+            break
+        prefix.append(dataclasses.replace(seg, end=t_aim) if seg.end > t_aim else seg)
+    previous = dataclasses.replace(prefix[-1], end=t_aim, natural_end=t_aim)
+    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H)
+    if not suffix or suffix[0].start != t_aim:
+        raise AssertionError("the suffix must start at t_aim")
+    u = schedule.Schedule(sch.cls, H, prefix+suffix).u
+    return {"cls": sch.cls, "schedule": sch, "t_aim": int(t_aim), "splice": splice, "prefix": prefix, "suffix": suffix,
+            "cut": splice == "split", "u": u}
+
+
 def _fly(x, v, a, tau, r):
     """One disc of radius r alone: constant acceleration a and elastic walls for a time tau. → (x, v). The same wall rule as
     the tick (_wall_time); a resting wall contact raises RuntimeError."""
@@ -125,9 +162,7 @@ def _fly(x, v, a, tau, r):
             return x+v*rem+.5*a*rem*rem, v+a*rem
         x = x+v*best+.5*a*best*best; v = v+a*best
         v[axis] = -v[axis]
-        rem -= best
-        if rem <= 0.:
-            return x, v
+        rem = max(rem-best, 0.)           # as the tick: a second wall due at the same instant (corner) is resolved too
     raise RuntimeError(f"{NAME}: more than {MAX_EVENTS_PER_TICK} wall events of one disc in one tick")
 
 
@@ -157,18 +192,36 @@ def _log_ratio_ppf(q, w):
 
 
 def _wall_time(c, v, a, rem):
-    """Earliest tau in [0, rem] at which a gap c + v tau + a tau^2 / 2 (c >= ~0) reaches 0 while closing; None if none.
-    The closing root of a quadratic is tau_- = (-v - s) / a (s = sqrt(v^2 - 2 a c)); computed without cancellation.
-    c <= 0 is a disc on the wall (the caller rejects a gap below -WALL_TOL; a contact just resolved leaves c = 0 up to
-    rounding, of either sign): closing (v < 0) is a contact now; leaving (v > 0) against a tilt that pushes back (a < 0) returns
-    at tau = -2 v / a (DSET2-fix1, Codex P1: this root used to be dropped and the disc went through the wall); v = 0 with
-    a < 0 is a disc pressed onto the wall at rest, which this model (instantaneous elastic wall contacts) does not define."""
+    """Earliest tau in [0, rem] at which the gap g(tau) = c + v tau + a tau^2 / 2 between a disc's rim and one wall reaches 0
+    while closing; None if it does not within [0, rem]. Three cases (r10 §5 F4), one tolerance WALL_TOL = 1e-9 px:
+      initial penetration  c < -WALL_TOL: an invalid state (an event was missed upstream): RuntimeError, never a silent flight.
+      on the wall          -WALL_TOL <= c <= 0: a contact just resolved leaves the gap at 0 up to rounding, of either sign.
+                           approaching (v < 0): contact now, tau = 0;
+                           separating (v > 0) against a tilt that pushes back (a < 0): the disc returns to the same gap level
+                             at tau = -2 v / a (g(tau) - c = v tau + a tau^2 / 2 = 0; DSET2-fix1, Codex P1: this root used to
+                             be dropped and the disc went 0.01 - 0.045 px through the wall);
+                           separating with a >= 0: never returns (None);
+                           at rest (v = 0) and pressed (a < 0): a resting wall contact, which instantaneous elastic contacts do
+                             not define: RuntimeError (the caller decides; the aim rejects the layout); v = 0, a >= 0: None.
+      inside               c > 0: the closing root without cancellation, s = sqrt(v^2 - 2 a c):
+                           v < 0: tau = 2 c / (s - v) (the smaller root; a > 0 with v^2 < 2 a c turns back before the wall: None);
+                           v >= 0, a < 0: tau = (v + s) / (-a) (s >= v > 0, no cancellation); v >= 0, a >= 0: None.
+                           Grazing (v^2 = 2 a c, a > 0): touches at the vertex tau = -v / a with zero normal speed (the reflection
+                           changes nothing). A rounding error in v^2 - 2 a c can turn a touch into a miss; since c <= 256 px the
+                           missed depth is below 4 eps (v^2 + 2|a| c) / (2 a) <= 4 eps 512 < 1e-12 px (v^2 = 2 a c <= 512 a),
+                           far inside WALL_TOL.
+    Event times beyond rem return None; an event just past the tick end is then found at the start of the next tick in the
+    on-the-wall band (the tick-start check allows the same WALL_TOL)."""
+    if c < -WALL_TOL:
+        raise RuntimeError(f"{NAME}: a disc is {-c:.3g} px beyond a wall (initial penetration; tolerance {WALL_TOL} px)")
     if c <= 0.:
         if v < 0.:
             return 0.
-        if a < 0.:
-            if v == 0.:
+        if v == 0.:
+            if a < 0.:
                 raise RuntimeError("unequal_collisions: resting wall contact (a disc at rest pressed onto a wall by the tilt)")
+            return None
+        if a < 0.:
             tau = -2.*v/a
             return tau if tau <= rem else None
         return None
@@ -248,8 +301,33 @@ class UnequalCollisions(LawModel):
                   "no_action": "ignore the tilt (a = 0)"}
     LAWS = ("L1", "L3", "L4", "L5", "L5_conservation", "L10", "L11", "L12", "L13", "events")
 
-    def __init__(self):
+    def __init__(self, protocol: str = "v1.2"):
+        """protocol v1.2: the DSET2 aim (the whole action sequence carries the drawn contact back to t = -1; spec=2 data).
+        protocol v1.3: r10 §3.4, the aim reads only the action prefix u[0:t_aim] and the suffix comes from stream 21
+        (v13_plan, _draw_geometry_v13); its actions are self.actions(id), not core.commanded."""
+        if protocol not in PROTOCOLS:
+            raise ValueError(f"protocol must be one of {PROTOCOLS}")
+        self.protocol = protocol
         self._geometry_cache = {}
+        self._plan_cache = {}
+
+    def plan(self, trajectory_id):
+        """v1.3 only: v13_plan(trajectory_id), cached (a pure function of the id). Arrays are copied on the way out."""
+        if self.protocol != "v1.3":
+            raise ValueError("plan() exists under protocol v1.3 only")
+        if trajectory_id not in self._plan_cache:
+            if len(self._plan_cache) >= GEOMETRY_CACHE:
+                self._plan_cache.pop(next(iter(self._plan_cache)))
+            self._plan_cache[trajectory_id] = v13_plan(trajectory_id)
+        return {**self._plan_cache[trajectory_id], "u": self._plan_cache[trajectory_id]["u"].copy()}
+
+    def actions(self, trajectory_id, shape=None):
+        """Commanded actions float64[H, 2] of an id: v1.2 core.commanded (stream 1); v1.3 the prefix + suffix of v13_plan.
+        The shape does not enter (the actions are the same for every scene and for the unaimed test piece)."""
+        if self.protocol == "v1.3":
+            return self.plan(trajectory_id)["u"]
+        H = core.horizon(self.name)
+        return core.expand(*core.commanded(self.name, trajectory_id, H), H)
 
     # ———————————————— geometry and initial values (stream 0) ————————————————
     def n_bodies(self, geometry):
@@ -258,7 +336,7 @@ class UnequalCollisions(LawModel):
     def n_of(self, setup):
         return setup.geometry["n"]
 
-    def geometry(self, trajectory_id, shape):
+    def geometry(self, trajectory_id, shape, aim=True):
         """Initial values with the anchored collisions (stream 0 for every draw; the id's commanded actions, stream 1, only to
         carry the drawn contact configuration back to t = -1; no coefficient). Cached per (id, shape).
 
@@ -289,11 +367,14 @@ class UnequalCollisions(LawModel):
         measured, and no coefficient of the id is used. many_disc: pairs (0, 1) and (2, 3) with independent contact times in
         the same window (the earlier one is checked; the later one happens as aimed unless an outgoing disc interferes), and
         for n = 5 disc 4 aimed like disc 2 of three_disc."""
-        key = (trajectory_id, shape)
+        if self.protocol == "v1.2" and not aim:
+            raise ValueError("the unaimed test piece exists under protocol v1.3 only")
+        key = (trajectory_id, shape, bool(aim))
         if key not in self._geometry_cache:
             if len(self._geometry_cache) >= GEOMETRY_CACHE:
                 self._geometry_cache.pop(next(iter(self._geometry_cache)))
-            self._geometry_cache[key] = self._draw_geometry(trajectory_id, shape)
+            self._geometry_cache[key] = (self._draw_geometry(trajectory_id, shape) if self.protocol == "v1.2"
+                                         else self._draw_geometry_v13(trajectory_id, shape, bool(aim)))
         geo = self._geometry_cache[key]
         return {k: (v.copy() if isinstance(v, np.ndarray) else list(v) if isinstance(v, list) else v) for k, v in geo.items()}
 
@@ -320,11 +401,30 @@ class UnequalCollisions(LawModel):
         t_follow = a_start+1.+(PREDICTION_TICKS-CLEAR_FRAMES)*u_follow        # a + 1 <= t < a + PREDICTION_TICKS + 1 - CLEAR_FRAMES
         r = radii[:n]
         pairs = [(0, 1)]+([(2, 3)] if scene == "many_disc" else [])
+        found = self._aim_layout(g, trajectory_id, scene, n, r, t_c, t_follow, b_frac, follow_coin, a_start, u, OUTER_TRIES)
+        if found["x"] is None:
+            raise RuntimeError(f"{self.name}: no admissible initial value for id {trajectory_id} ({found['rejected']})")
+        x, v, aims, attempt, rejected, error = (found[k] for k in ("x", "v", "aims", "attempts", "rejected", "error"))
+        th = theta[:n].copy() if scene == "spin_friction" else np.zeros(n)
+        om = spin[:n].copy() if scene == "spin_friction" else np.zeros(n)
+        # spec v1.2 §3.8: before the last back-integrated contact the state carries the actions that follow it, so no window
+        # may start its prediction earlier. Depends on stream 0 and the id only (t_c is drawn before the layout loop).
+        earliest = int(math.ceil(max(float(t_c[q]) for q in range(len(pairs)))))
+        return {"scene": scene, "n": n, "radii": r.copy(), "x0": x, "v0": v, "theta0": th, "omega0": om, "aims": aims,
+                "attempts": attempt, "rejected": rejected, "aim_error": float(error), "earliest_usable_start": earliest}
+
+    def _aim_layout(self, g, trajectory_id, scene, n, r, t_c, t_follow, b_frac, follow_coin, a_start, u, tries):
+        """The layout loop of the aim (shared by v1.2 and v1.3; identical stream-0 consumption per attempt: 6 uniforms per pair,
+        7 in wall_return, 2 for the follower). u: the actions the discs are carried back under; under v1.3 only the prefix
+        u[:t_aim] is passed (a shorter array: reading past it is an IndexError, never a silent use of the suffix).
+        → {"x", "v", "aims", "attempts", "rejected", "error"}; x = v = None when `tries` layouts were all rejected."""
+        pairs = [(0, 1)]+([(2, 3)] if scene == "many_disc" else [])
         follower = 2 if scene == "three_disc" else (4 if scene == "many_disc" and n == 5 else None)
         first = min(range(len(pairs)), key=lambda q: t_c[q])
         scale = WALL_B_SCALE if scene == "wall_return" else 1.
         rejected = {"outside": 0, "resting_wall": 0, "overlap": 0, "not_first": 0}
-        for attempt in range(1, OUTER_TRIES+1):
+        error = None
+        for attempt in range(1, tries+1):
             draws = [g.random(7 if scene == "wall_return" else 6) for _ in pairs]
             follow_draw = g.random(2) if follower is not None else None
             xc = np.zeros((n, 2)); vc = np.zeros((n, 2)); aims = []
@@ -370,17 +470,75 @@ class UnequalCollisions(LawModel):
                 if error is None or error > AIM_TOL:
                     reason = "not_first"
             if reason is None:
-                break
+                return {"x": x, "v": v, "aims": aims, "attempts": attempt, "rejected": rejected, "error": float(error)}
             rejected[reason] += 1
+        return {"x": None, "v": None, "aims": [], "attempts": tries, "rejected": rejected, "error": None}
+
+    @staticmethod
+    def _unaimed(block, r, n):
+        """The unaimed initial value of v1.3 (r10 §3.4 items 5, 8) from a fixed block of uniforms [UNAIMED_TRIES, 5, 4]
+        (x, y, speed, heading per disc): positions uniform in [r + 1, BOX - r - 1]^2, speeds U[SPEED], headings uniform; the
+        first candidate whose first n discs are 2 px clear of each other. Uses no action and no coefficient."""
+        for cand in block:
+            x = r[:n, None]+1.+(BOX-2.*r[:n, None]-2.)*cand[:n, :2]
+            sp = SPEED[0]+(SPEED[1]-SPEED[0])*cand[:n, 2]; ang = 2*math.pi*cand[:n, 3]
+            v = sp[:, None]*np.stack((np.cos(ang), np.sin(ang)), -1)
+            if all(math.hypot(*(x[k]-x[i])) >= r[i]+r[k]+2. for i in range(n) for k in range(i+1, n)):
+                return x, v
+        raise RuntimeError(f"{NAME}: no unaimed layout among {len(block)} candidates")
+
+    def _draw_geometry_v13(self, trajectory_id, shape, aim):
+        """Initial values under dataset v1.3 (r10 §3.4). Stream 0, fixed order: the v1.2 head (scene coin, count coin, radii,
+        orientations, spins, contact-time uniforms, follower uniforms, impact parameters), then the unaimed block
+        [UNAIMED_TRIES, 5, 4], then the layout attempts of the aim.
+        1. The unaimed initial value is drawn first (_unaimed), before any aiming (item 8).
+        2. The aim is the v1.2 contact-configuration solver (_aim_layout) with two changes: the contact times lie inside the
+           prefix, t_c ~ U[max(V13_TC_MIN, t_aim - 1 - V13_TC_SPAN), t_aim - 1], and the discs are carried back under the prefix
+           u[:t_aim] only (items 1, 2, 4: every registered start >= 32 >= t_aim). wall_return and three_disc aim their second
+           contact after V13_FIRST_START with straight relative motion (no action), as in v1.2.
+           It reads no mass, no restitution and no friction (item 7): before the first disc-disc contact no coefficient acts.
+        3. If V13_AIM_TRIES layouts are rejected, the unaimed initial value is kept (item 8): the coefficients (stream 16) and
+           the actions (streams 1, 21) are never redrawn and the trajectory is kept; aim_status = failed.
+        aim=False is the unaimed test piece (item 5): the unaimed initial value, no aim at all (aim_status = unaimed).
+        earliest_usable_start = t_aim (the initial value is a function of streams 0 and 1 up to t_aim)."""
+        g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
+        plan = self.plan(trajectory_id)
+        t_aim = plan["t_aim"]
+        u_prefix = plan["u"][:t_aim].copy()       # the only actions the aim may read
+        scene_coin, count_coin = g.random(), g.random()
+        radii = g.uniform(*RADII, 5)
+        theta = g.uniform(0., 2*math.pi, 5)
+        spin = g.uniform(-SPIN0, SPIN0, 5)
+        u_tc = g.random(2); u_follow = g.random(); follow_coin = g.random()
+        b_frac = g.uniform(0., B_MAX, 3)
+        unaimed_block = g.random((UNAIMED_TRIES, 5, 4))
+        if shape is None:
+            scene = TRAIN_SCENES[min(int(len(TRAIN_SCENES)*scene_coin), len(TRAIN_SCENES)-1)]
+            n = SCENE_BODIES[scene]
+        elif shape == "many_disc":
+            scene, n = shape, 4+min(int(2*count_coin), 1)
         else:
-            raise RuntimeError(f"{self.name}: no admissible initial value for id {trajectory_id} ({rejected})")
+            raise ValueError(f"{self.name}: shape must be one of {self.SHAPES} or None")
+        r = radii[:n]
+        x_un, v_un = self._unaimed(unaimed_block, radii, n)
+        lo = max(V13_TC_MIN, t_aim-1.-V13_TC_SPAN); hi = t_aim-1.
+        t_c = lo+(hi-lo)*u_tc
+        t_follow = V13_FIRST_START+1.+(PREDICTION_TICKS-CLEAR_FRAMES)*u_follow
+        found = {"x": None, "aims": [], "attempts": 0, "rejected": {}, "error": None}
+        if aim:
+            found = self._aim_layout(g, trajectory_id, scene, n, r, t_c, t_follow, b_frac, follow_coin, V13_FIRST_START,
+                                     u_prefix, V13_AIM_TRIES)
+        if found["x"] is None:
+            x, v, aims, status = x_un, v_un, [], ("failed" if aim else "unaimed")
+        else:
+            x, v, aims, status = found["x"], found["v"], found["aims"], "aimed"
         th = theta[:n].copy() if scene == "spin_friction" else np.zeros(n)
         om = spin[:n].copy() if scene == "spin_friction" else np.zeros(n)
-        # spec v1.2 §3.8: before the last back-integrated contact the state carries the actions that follow it, so no window
-        # may start its prediction earlier. Depends on stream 0 and the id only (t_c is drawn before the layout loop).
-        earliest = int(math.ceil(max(float(t_c[q]) for q in range(len(pairs)))))
         return {"scene": scene, "n": n, "radii": r.copy(), "x0": x, "v0": v, "theta0": th, "omega0": om, "aims": aims,
-                "attempts": attempt, "rejected": rejected, "aim_error": float(error), "earliest_usable_start": earliest}
+                "attempts": found["attempts"], "rejected": found["rejected"], "aim_error": found["error"],
+                "earliest_usable_start": t_aim, "protocol": "v1.3", "aim_status": status, "t_aim": t_aim,
+                "splice": plan["splice"], "cls": plan["cls"], "cut_at_splice": plan["cut"],
+                "contact_window": (lo, hi)}
 
     def _first_contact_error(self, trajectory_id, scene, r, x, v, u, pair, t_c):
         """Forward run of the production tick from t = -1 with unit masses and e = 1 (no coefficient acts before the first
@@ -476,10 +634,11 @@ class UnequalCollisions(LawModel):
         return out+(["mu_t"] if scene == "spin_friction" else [])
 
     def setup(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
-              palette: str = "main", params: dict | None = None) -> Setup:
+              palette: str = "main", params: dict | None = None, aim: bool = True) -> Setup:
+        """aim=False: the unaimed test piece of v1.3 (r10 §3.4 item 5); same id, coefficients and actions, no aim."""
         if shape is not None and shape not in self.SHAPES:
             raise ValueError(f"{self.name}: shape must be one of {self.SHAPES} or None")
-        geometry = self.geometry(trajectory_id, shape)
+        geometry = self.geometry(trajectory_id, shape, aim)
         drawn, meta = self.draw_coefficients(trajectory_id, mode, geometry["scene"], geometry["n"], worlds)
         if params is not None:
             unknown = set(params)-set(self.COEFS)
@@ -488,14 +647,16 @@ class UnequalCollisions(LawModel):
             drawn = {**drawn, **params}
             meta = {**meta, "override": tuple(sorted(params))}
         meta = {**meta, **self.scene_ids_of(geometry, drawn), "earliest_usable_start": geometry["earliest_usable_start"]}
+        if self.protocol == "v1.3":
+            meta = {**meta, "protocol": "v1.3", **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")}}
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      core.appearance(self.name, trajectory_id, geometry["n"], palette))
 
-    def earliest_usable_start(self, trajectory_id: int, shape: str | None = None) -> int:
+    def earliest_usable_start(self, trajectory_id: int, shape: str | None = None, aim: bool = True) -> int:
         """First prediction start t0 that windows of this id may use (spec v1.2 §3.8): ceil of the last aimed contact time
         that was integrated back under the actions. Windows with t0 below it are used by no arm (training, validation, test).
         Depends on stream 0 and the id only, never on a coefficient or an action."""
-        return self.geometry(trajectory_id, shape)["earliest_usable_start"]
+        return self.geometry(trajectory_id, shape, aim)["earliest_usable_start"]
 
     def _quantiles(self, q, zero):
         """Training-prior quantiles of the combo coordinates (log_r1 from the triangular law of a log-mass difference)."""
@@ -740,7 +901,10 @@ class UnequalCollisions(LawModel):
                 record.setdefault("event_states", []).append((t+best, kind, bodies, pre, y.copy(), m.copy()))
             rem -= best; t += best
             if rem <= 0.:
-                return y
+                # F4 (corner, chains of touching discs): events due at this same instant (a corner reached exactly at the
+                # tick end, a disc pushed onto a wall by the last impulse) are resolved now, so no tick-end state is left
+                # half-resolved; with rem = 0 only zero-time events can be found, and the final zero-length flight is exact.
+                rem = 0.
         raise RuntimeError(f"{self.name}: more than {MAX_EVENTS_PER_TICK} events in one tick")
 
     # ———————————————— independent reference integrator (I0 only) ————————————————
@@ -965,5 +1129,6 @@ class UnequalCollisions(LawModel):
         return canvas.finish()
 
 
-MODEL = UnequalCollisions()
+MODEL = UnequalCollisions()                       # spec=2 data (DSET2); the registry entry until the v1.3 switch
+MODEL_V13 = UnequalCollisions(protocol="v1.3")    # dataset v1.3 (r10): prefix aim; actions from MODEL_V13.actions(id)
 core.check_table({k: v for k, v in MODEL.COEFS.items()}, ())
