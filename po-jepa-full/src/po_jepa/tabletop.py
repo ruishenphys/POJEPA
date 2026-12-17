@@ -352,8 +352,10 @@ def sample_env(trajectory_id: int, family: str = "train", attempt: int = 0) -> E
     same per-object arrays and placed on stream 15 clear of everything else.
     TT6: attempt = the acceptance retry (retry_entropy; 0 = the first draw). This is the raw draw; the dataset's
     trajectory is dataset_env (the accepted attempt). ood_count / ood_mass / ood_friction share the draws of the train
-    scene of the same id and the same attempt."""
+    scene of the same id and the same attempt. TT7: branch ids (>= BRANCH_ID_BASE) have no draw of their own (dataset_env)."""
     retry_entropy(trajectory_id, 0, attempt)                # validates attempt
+    if is_branch_id(trajectory_id):
+        raise ValueError(f"{trajectory_id} is a branch id: use dataset_env / dataset_segments")
     combos = allowed_combos(family)
     g = rng(trajectory_id, STREAM_PHYSICS, attempt)
     combo = combos[int(g.integers(len(combos)))]
@@ -820,9 +822,15 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
     TT2: this is the registered scene's commanded control (systems.commanded_controls wraps it in a TrajectoryControls);
     the segments are kept so the cache records the same piecewise-constant control as every other scene."""
     g = rng(trajectory_id, STREAM_ACTIONS, env.attempt)
+    return _draw_segments(g, env, 0, np.array(env.pusher, dtype=np.float64))
+
+
+def _draw_segments(g: np.random.Generator, env: Env, tick: int, p: np.ndarray):
+    """the segment loop of default_segments from tick `tick` to TICKS, with the open-loop pusher position p at `tick`
+    (TT7: also the suffix of a paired branch, branch_segments). Draw order per segment: length, zero, seek, object j,
+    random value (five draws, whatever is used), so default_segments is bit-identical to TT5/TT6."""
     starts, ends, values = [], [], []
-    tick = 0
-    p = np.array(env.pusher, dtype=np.float64)
+    p = np.array(p, dtype=np.float64)
     targets = np.array([o.pos[:2] for o in env.objects])
     while tick < TICKS:
         length = int(g.choice([1, 4, 8]))
@@ -846,6 +854,17 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
         tick = end
     return (np.array(starts, dtype=np.int64), np.array(ends, dtype=np.int64),
             np.array(values, dtype=np.float64).reshape(-1, 2))
+
+
+def open_loop_pusher(env: Env, segments, tick: int) -> np.ndarray:
+    """TT7: the open-loop pusher position default_segments carries at the start of `tick` (a segment boundary): initial
+    position + SPEED * integrated commands, clipped to the pusher range after every segment (no simulated state)."""
+    p = np.array(env.pusher, dtype=np.float64)
+    for a, b, value in zip(*segments):
+        if a >= tick:
+            break
+        p = np.clip(p+SPEED*np.asarray(value)*(b-a)*PERIOD, -PUSHER_RANGE, PUSHER_RANGE)
+    return p
 
 
 def default_actions(trajectory_id: int, env: Env) -> np.ndarray:
@@ -1075,6 +1094,7 @@ def accept(trajectory_id: int, family: str = "train", *, reasons: bool = True) -
     attempt) and checked by segment_visibility until one has no failing full-window segment; more than
     ACCEPT_MAX_ATTEMPTS rejections raise. -> {"trajectory_id", "family", "attempt", "rejected": [per rejected attempt:
     {"attempt", "failing": [segment dict + "reason"]}], "n_full", "n_cut", "n_cut_fail" (of the accepted attempt),
+    TT7: branch ids are accepted by accept_branch (their parent's id),
     "min_full_peak_px" (accepted attempt, None without full-window segments)}."""
     rejected = []
     for attempt in range(ACCEPT_MAX_ATTEMPTS+1):
@@ -1121,6 +1141,8 @@ def accepted_attempt(trajectory_id: int, family: str = "train") -> int:
     """TT6: the attempt the dataset uses for this trajectory: the table for covered ids, accept() otherwise (memoized)."""
     if family not in FAMILIES:
         raise ValueError(f"unknown family {family!r}")
+    if is_branch_id(trajectory_id):                  # TT7: a branch uses its parent's environment
+        return accepted_attempt(_check_branch(trajectory_id, family), family)
     tid = int(trajectory_id)
     lo, hi = ACCEPT_COVERAGE.get(family, (0, 0))
     if lo <= tid < hi:
@@ -1133,8 +1155,234 @@ def accepted_attempt(trajectory_id: int, family: str = "train") -> int:
 
 def dataset_env(trajectory_id: int, family: str = "train") -> Env:
     """TT6: the environment of the dataset's trajectory = sample_env at the accepted attempt (its actions:
-    default_segments / default_actions of this env, which carry the attempt)."""
+    default_segments / default_actions of this env, which carry the attempt). TT7: a branch id gets its parent's
+    environment (its actions: dataset_segments)."""
+    if is_branch_id(trajectory_id):
+        return dataset_env(_check_branch(trajectory_id, family), "train")
     return sample_env(trajectory_id, family, accepted_attempt(trajectory_id, family))
+
+
+# —— TT7: paired samples, "same start, only the actions change" (Jerry 2026-12-17 14:25 UTC) ——
+# A paired train trajectory ("parent", an accepted dataset trajectory, unchanged) gets one branch: the same environment
+# (layout, physics, appearance, every stream at the parent's accepted attempt), the parent's action segments up to a
+# fork tick f, and from f on a fresh open-loop draw of the generator's own segment loop (_draw_segments, same lengths,
+# zero share, seek share, minimum command; the open-loop pusher position at f is carried over). The simulation is
+# deterministic, so the branch's states and frames are bit-identical to the parent's up to the start of tick f (tested);
+# the windows whose context ends at or before f and whose future crosses the first differing action tick are true
+# counterfactual pairs (paired_window_starts).
+# - fork tick: a segment boundary of the parent in [PAIR_FORK_MIN, PAIR_FORK_MAX] = [K, L - 8] = [8, 24] (registered
+#   context K = 8 transitions, clip L = 32 ticks, longest registered horizon T = 8), chosen uniformly among those
+#   boundaries by the plan stream. A fork at tick 0 would leave no window with a shared context under K = 8.
+# - which parents: plan stream draw u_select < PAIR_SHARE (nested: a parent paired at a smaller share is paired at every
+#   larger one). Only the train family; held-out families and validation / test use is the dataset's business (TT7.md).
+# - acceptance: the branch is a trajectory of its own and passes the same post-generation acceptance (segment_visibility,
+#   all of its non-zero segments, including the prefix ones, whose windows reach into the new suffix). PAIR_REJECT =
+#   "actions": a rejected branch redraws only its suffix actions (branch attempt + 1 on the branch stream; parent, fork
+#   tick and environment kept); "drop": the parent stays unpaired. A branch whose actions equal the parent's on every tick
+#   (both suffixes all zero, about 0.4 %) is no pair and is treated like a rejection. Pending Jerry's decision (TT7.md section 4).
+# - streams: plan = rng(parent, STREAM_PAIR_PLAN) at attempt 0 (independent of the parent's acceptance); branch actions =
+#   retry_entropy(parent, STREAM_BRANCH, parent attempt) + [BRANCH_TAG, branch attempt]. Streams 16 and 17 are unused by
+#   the sandbox otherwise (0, 1, 13, 14, 15).
+# - ids: branch of parent p = BRANCH_ID_BASE + p (registered scene and feature cache address the branch by this id).
+PAIR_SHARE = 1.                      # share of train parents with a branch (self-chosen default, pending Jerry)
+PAIR_FORK_MIN = 8                    # = registered context K (dataset spec v1.2 section 3.8: sandbox K = 8, L = 32)
+PAIR_FORK_MAX = TICKS-8              # = L - T_max: the window starting at the fork still has an 8-tick future
+PAIR_FAMILIES = ("train",)
+PAIR_REJECT = "actions"              # "actions" (redraw only the branch suffix) | "drop" (parent stays unpaired)
+BRANCH_ID_BASE = 1_000_000           # above every registered id range (train 0-7999, extensions from 100000)
+STREAM_PAIR_PLAN = 16
+STREAM_BRANCH = 17
+BRANCH_TAG = 7927                    # entropy marker of a branch's action stream
+
+
+def is_branch_id(trajectory_id: int) -> bool:
+    return int(trajectory_id) >= BRANCH_ID_BASE
+
+
+def branch_id(parent_id: int) -> int:
+    if type(parent_id) is not int and not isinstance(parent_id, np.integer) or not 0 <= int(parent_id) < BRANCH_ID_BASE:
+        raise ValueError(f"parent id must be an int in [0, {BRANCH_ID_BASE}), got {parent_id!r}")
+    return BRANCH_ID_BASE+int(parent_id)
+
+
+def parent_of(trajectory_id: int) -> int:
+    if not is_branch_id(trajectory_id) or int(trajectory_id) >= 2*BRANCH_ID_BASE:
+        raise ValueError(f"{trajectory_id} is not a branch id")
+    return int(trajectory_id)-BRANCH_ID_BASE
+
+
+def pair_plan(parent_id: int, share: float | None = None) -> dict:
+    """TT7: the plan of a parent from its own stream (attempt 0 whatever the parent's acceptance): u_select (paired iff
+    u_select < share) and u_fork (index into the parent's fork candidates)."""
+    share = PAIR_SHARE if share is None else float(share)
+    if not 0. <= share <= 1.:
+        raise ValueError(f"share must lie in [0, 1], got {share}")
+    g = rng(int(parent_id), STREAM_PAIR_PLAN)
+    u_select, u_fork = float(g.random()), float(g.random())
+    return dict(selected=u_select < share, u_select=u_select, u_fork=u_fork, share=share)
+
+
+def fork_candidates(segments) -> list:
+    """the parent's segment starts in [PAIR_FORK_MIN, PAIR_FORK_MAX] (segments are at most 8 ticks long, so there is at
+    least one)."""
+    out = [int(a) for a in segments[0] if PAIR_FORK_MIN <= a <= PAIR_FORK_MAX]
+    if not out:
+        raise RuntimeError("no segment boundary in the fork range")
+    return out
+
+
+def fork_tick(parent_id: int, env: Env) -> int:
+    cand = fork_candidates(default_segments(parent_id, env))
+    return cand[min(int(pair_plan(parent_id)["u_fork"]*len(cand)), len(cand)-1)]
+
+
+def branch_entropy(parent_id: int, parent_attempt: int, branch_attempt: int) -> list:
+    if type(branch_attempt) is not int or branch_attempt < 0:
+        raise ValueError(f"branch attempt must be a non-negative int, got {branch_attempt!r}")
+    return retry_entropy(parent_id, STREAM_BRANCH, parent_attempt)+[BRANCH_TAG, branch_attempt]
+
+
+def branch_segments(parent_id: int, env: Env, branch_attempt: int = 0):
+    """TT7: the branch's commanded segments: the parent's segments that start before the fork tick (they end at or before
+    it, since the fork is a segment boundary), then _draw_segments from the fork on the branch stream. env must be the
+    parent's dataset environment (dataset_env(parent_id))."""
+    parent = default_segments(parent_id, env)
+    f = fork_tick(parent_id, env)
+    keep = parent[0] < f
+    g = np.random.Generator(np.random.PCG64(np.random.SeedSequence(branch_entropy(parent_id, env.attempt, branch_attempt))))
+    suffix = _draw_segments(g, env, f, open_loop_pusher(env, parent, f))
+    return (np.concatenate([parent[0][keep], suffix[0]]), np.concatenate([parent[1][keep], suffix[1]]),
+            np.concatenate([parent[2][keep], suffix[2]]).reshape(-1, 2))
+
+
+def segments_to_actions(segments) -> np.ndarray:
+    u = np.zeros((TICKS, 2))
+    for a, b, value in zip(*segments):
+        u[a:b] = value
+    return u
+
+
+def first_diff_tick(u_a, u_b):
+    """first tick whose executed actions differ (None if none)."""
+    diff = np.flatnonzero(np.any(np.asarray(u_a) != np.asarray(u_b), axis=1))
+    return int(diff[0]) if diff.size else None
+
+
+def paired_window_starts(fork: int, first_diff, horizon: int, context: int = PAIR_FORK_MIN) -> list:
+    """TT7: window starts t0 at which parent and branch have the same input and a different future: context states
+    s_{t0-K} .. s_{t0} and history actions u_{t0-K} .. u_{t0-1} identical (t0 <= fork), some action in [t0, t0+T)
+    different (first_diff < t0 + T), and the window inside the clip (K <= t0, t0 + T <= TICKS)."""
+    if first_diff is None:
+        return []
+    lo = max(context, first_diff-horizon+1)
+    hi = min(fork, TICKS-horizon)
+    return list(range(lo, hi+1))
+
+
+def accept_branch(parent_id: int, *, reasons: bool = True, mode: str | None = None) -> dict:
+    """TT7: the branch of a paired train parent through the post-generation acceptance. mode "actions": branch attempts
+    0, 1, ... until no failing full-window segment (more than ACCEPT_MAX_ATTEMPTS rejections raise); mode "drop": one
+    attempt, a rejection leaves the parent unpaired (branch_attempt None). A draw whose actions equal the parent's on every
+    tick (the suffix repeats them, e.g. both all zero) is no pair and counts as a rejection ("identical": True) before the
+    visibility check. -> {"parent_id", "parent_attempt", "fork",
+    "branch_attempt", "first_diff", "rejected": [...], "n_full", "n_cut", "n_cut_fail", "min_full_peak_px"}."""
+    mode = PAIR_REJECT if mode is None else mode
+    if mode not in ("actions", "drop"):
+        raise ValueError(f"unknown pair reject mode {mode!r}")
+    env = dataset_env(parent_id, "train")
+    u_parent = default_actions(parent_id, env)
+    f = fork_tick(parent_id, env)
+    rejected = []
+    for b in range(ACCEPT_MAX_ATTEMPTS+1):
+        segs = branch_segments(parent_id, env, b)
+        u = segments_to_actions(segs)
+        first = first_diff_tick(u_parent, u)
+        if first is None:                            # the suffix repeats the parent's actions (e.g. both all zero):
+            rejected.append({"branch_attempt": b, "identical": True, "failing": [], "n_cut_fail": None})   # no pair
+            if mode == "drop":
+                break
+            continue
+        chk = segment_visibility(env, segs)
+        if not chk["failing"]:
+            full = [r["peak_px"] for r in chk["segments"] if r["full"]]
+            return dict(parent_id=int(parent_id), parent_attempt=env.attempt, fork=f, branch_attempt=b,
+                        first_diff=first, rejected=rejected, n_full=chk["n_full"],
+                        n_cut=chk["n_cut"], n_cut_fail=chk["n_cut_fail"], min_full_peak_px=min(full) if full else None)
+        fails = [dict(r, reason=failure_reason(env, u, r) if reasons else None,
+                      prefix=bool(r["start"] < f)) for r in chk["failing"]]
+        rejected.append({"branch_attempt": b, "identical": False, "failing": fails, "n_cut_fail": chk["n_cut_fail"]})
+        if mode == "drop":
+            break
+    else:
+        raise RuntimeError(f"tabletop branch of train trajectory {parent_id} was rejected {ACCEPT_MAX_ATTEMPTS+1} times")
+    return dict(parent_id=int(parent_id), parent_attempt=env.attempt, fork=f, branch_attempt=None, first_diff=None,
+                rejected=rejected, n_full=None, n_cut=None, n_cut_fail=None, min_full_peak_px=None)
+
+
+# The accepted branch attempts, precomputed by tools/tabletop_pairs.py --write (do not edit by hand): PAIR_COVERAGE is the
+# parent id range that was checked, BRANCH_RETRIES = {parent: branch attempt} for branches whose first draw was rejected,
+# BRANCH_DROPPED the parents left unpaired ("drop" mode only). Inside this file, so the generator SHA keys the cache.
+# <pair-table:begin>
+PAIR_COVERAGE = (0, 8000)
+BRANCH_RETRIES = {272: 2, 398: 2, 416: 2, 439: 1, 725: 1, 1196: 1, 1286: 1, 1464: 1, 1477: 1, 1779: 1, 2088: 1, 2710: 1, 2715: 1, 2905: 1, 3104: 1, 3342: 1, 3399: 1, 3447: 1, 4027: 1, 4120: 1, 4171: 2, 4280: 1, 4715: 1, 4719: 1, 4945: 1, 4975: 1, 5319: 2, 5432: 1, 5553: 1, 5880: 1, 5981: 1, 6363: 1, 6505: 1, 6664: 1, 6972: 1, 7055: 1, 7110: 1, 7991: 1}
+BRANCH_DROPPED = ()
+# <pair-table:end>
+_BRANCHES = {}
+
+
+def _branch_record(parent_id: int):
+    """(branch attempt or None if dropped) for a selected parent: the table inside the coverage, accept_branch outside."""
+    lo, hi = PAIR_COVERAGE
+    if lo <= parent_id < hi:
+        return None if parent_id in BRANCH_DROPPED else int(BRANCH_RETRIES.get(parent_id, 0))
+    if parent_id not in _BRANCHES:
+        _BRANCHES[parent_id] = accept_branch(parent_id, reasons=False)["branch_attempt"]
+    return _BRANCHES[parent_id]
+
+
+def is_paired(parent_id: int, family: str = "train") -> bool:
+    """TT7: does this dataset trajectory have a branch (train family, selected by the plan, not dropped)?"""
+    if family not in FAMILIES:
+        raise ValueError(f"unknown family {family!r}")
+    if family not in PAIR_FAMILIES or is_branch_id(parent_id) or not pair_plan(int(parent_id))["selected"]:
+        return False
+    return _branch_record(int(parent_id)) is not None
+
+
+def accepted_branch_attempt(parent_id: int) -> int:
+    if not is_paired(parent_id):
+        raise ValueError(f"train trajectory {parent_id} has no branch (share {PAIR_SHARE}, reject mode {PAIR_REJECT})")
+    return _branch_record(int(parent_id))
+
+
+def _check_branch(trajectory_id: int, family: str) -> int:
+    if family != "train":
+        raise ValueError(f"branch ids exist only in the train family, got {family!r}")
+    p = parent_of(trajectory_id)
+    if not is_paired(p):
+        raise ValueError(f"branch id {trajectory_id}: train trajectory {p} is not paired")
+    return p
+
+
+def dataset_segments(trajectory_id: int, family: str = "train"):
+    """TT7: the commanded segments of a dataset trajectory: default_segments of dataset_env for a parent / ordinary id,
+    branch_segments at the accepted branch attempt for a branch id."""
+    if is_branch_id(trajectory_id):
+        p = _check_branch(trajectory_id, family)
+        return branch_segments(p, dataset_env(p, "train"), accepted_branch_attempt(p))
+    return default_segments(trajectory_id, dataset_env(trajectory_id, family))
+
+
+def pair_record(parent_id: int) -> dict:
+    """TT7: what a paired parent's branch is (for manifests and reports)."""
+    env = dataset_env(parent_id, "train")
+    b = accepted_branch_attempt(parent_id)
+    f = fork_tick(parent_id, env)
+    u_p = default_actions(parent_id, env)
+    u_b = segments_to_actions(branch_segments(parent_id, env, b))
+    return dict(parent_id=int(parent_id), branch_id=branch_id(parent_id), parent_attempt=env.attempt, fork=f,
+                branch_attempt=b, first_diff=first_diff_tick(u_p, u_b), plan_entropy=retry_entropy(parent_id, STREAM_PAIR_PLAN),
+                branch_entropy=branch_entropy(parent_id, env.attempt, b), share=PAIR_SHARE, reject_mode=PAIR_REJECT)
 
 
 class Renderer:
@@ -1160,9 +1408,14 @@ class Renderer:
 
 def generate(trajectory_id: int, family: str = "train", u=None, *, render: bool = True, attempt: int | None = None):
     """one trajectory: (env, u, states [34,S], records, frames [34,256,256,3] uint8 or None). TT6: attempt None = the
-    dataset's trajectory (accepted_attempt); an int draws that attempt as it is (no acceptance)."""
-    env = dataset_env(trajectory_id, family) if attempt is None else sample_env(trajectory_id, family, attempt)
-    u = default_actions(trajectory_id, env) if u is None else np.asarray(u, dtype=np.float64)
+    dataset's trajectory (accepted_attempt); an int draws that attempt as it is (no acceptance). TT7: a branch id
+    (BRANCH_ID_BASE + parent) generates the branch (attempt must be None)."""
+    if attempt is None:
+        env = dataset_env(trajectory_id, family)
+        u = segments_to_actions(dataset_segments(trajectory_id, family)) if u is None else np.asarray(u, dtype=np.float64)
+    else:
+        env = sample_env(trajectory_id, family, attempt)
+        u = default_actions(trajectory_id, env) if u is None else np.asarray(u, dtype=np.float64)
     scene, states, rec = trajectory(env, u)
     frames = None
     if render:

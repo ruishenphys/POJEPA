@@ -317,15 +317,24 @@ def main():
 
 def _tabletop_acceptance_record(tid: int, family: str) -> dict:
     """TT6：生成后验收的逐条记录。attempt 是 tabletop.accepted_attempt（tabletop.py 里的表，表外现算）；各随机流的 entropy
-    按 tabletop.retry_entropy；判据常数照抄 tabletop 的 ACCEPT_*。缓存键就是 tabletop.py 的 SHA（表在文件里）。"""
+    按 tabletop.retry_entropy；判据常数照抄 tabletop 的 ACCEPT_*。缓存键就是 tabletop.py 的 SHA（表在文件里）。
+    TT7：分支编号（成对样本）的环境是母轨迹的，流熵按母轨迹号记，另加 branch（tabletop.pair_record：分叉 tick、分支 attempt、
+    计划流和分支动作流的熵、占比、被丢处理）；母轨迹记 paired（有没有分支）。"""
     from po_jepa import tabletop
     attempt = tabletop.accepted_attempt(tid, family)
-    return dict(family=family, attempt=attempt, retry_tag=tabletop.RETRY_TAG,
-                stream_entropy={str(k): tabletop.retry_entropy(tid, k, attempt) for k in
-                                (tabletop.STREAM_LAYOUT, tabletop.STREAM_ACTIONS, tabletop.STREAM_PHYSICS,
-                                 tabletop.STREAM_APPEARANCE, tabletop.STREAM_EXTRA)},
-                line_px=tabletop.accept_line_px(), after_ticks=tabletop.ACCEPT_AFTER, readout="pusher",
-                from_table=tabletop.ACCEPT_COVERAGE.get(family, (0, 0))[0] <= tid < tabletop.ACCEPT_COVERAGE.get(family, (0, 0))[1])
+    source = tabletop.parent_of(tid) if tabletop.is_branch_id(tid) else tid
+    lo, hi = tabletop.ACCEPT_COVERAGE.get(family, (0, 0))
+    record = dict(family=family, attempt=attempt, retry_tag=tabletop.RETRY_TAG,
+                  stream_entropy={str(k): tabletop.retry_entropy(source, k, attempt) for k in
+                                  (tabletop.STREAM_LAYOUT, tabletop.STREAM_ACTIONS, tabletop.STREAM_PHYSICS,
+                                   tabletop.STREAM_APPEARANCE, tabletop.STREAM_EXTRA)},
+                  line_px=tabletop.accept_line_px(), after_ticks=tabletop.ACCEPT_AFTER, readout="pusher",
+                  from_table=lo <= source < hi)
+    if tabletop.is_branch_id(tid):
+        record["branch"] = tabletop.pair_record(source)
+    else:
+        record["paired"] = tabletop.is_paired(tid, family)
+    return record
 
 
 def _mujoco_record():
