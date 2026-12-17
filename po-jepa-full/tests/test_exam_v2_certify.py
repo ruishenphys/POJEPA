@@ -259,6 +259,7 @@ def test_borderline_annotation():
     out = C.annotate_borderline(rec, iv, {"outer": 1})
     assert out["slots"][0]["borderline"] == ["oracle_pass_prob", "sar_pass_prob"]
     assert out["slots"][1]["borderline"] == ["sar_pass_prob"]
+    assert all(e["borderline_basis"] == "selected_admissible_set" for e in out["slots"])
     assert [e["certified"] for e in out["slots"]] == [e["certified"] for e in rec["slots"]]
     assert C.certified_slots(out, allow_development=True)
 

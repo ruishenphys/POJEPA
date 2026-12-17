@@ -220,15 +220,31 @@ def test_known_D_coverage_and_size():
     assert rej_pass/reps < .10 and rej_fail/reps < .10
 
 
-def test_nan_replicate_statistic_counts_in_both_tails():
-    # a replicate whose statistic is NaN (overflow) must not be silently dropped: it counts in both tails
+def test_nan_replicate_statistic_raises():
+    # a NaN statistic on a positive-denominator replicate must never be silently left out of both tails
     nb = 99
     d_star = np.full((nb, 1), .05)
     se_star = np.full((nb, 1), .01)
-    d_star[:9, 0] = np.nan                        # NaN statistic on a non-zero-denominator replicate
+    d_star[:9, 0] = np.nan
     boot = stats.Boot(np.array([.05]), np.array([.01]), d_star, se_star, np.zeros((nb, 1), bool), np.array([True]), 200)
-    p_lo, p_hi, info = stats.tail_pvalues(boot, .15, .15)
-    assert info["n_nan_stat"][0] == 9
-    # t_obs = -10; the 90 finite replicates have t* = 0 > t_obs, so only the 9 NaN replicates count in the lower tail
-    assert p_lo[0] == pytest.approx((1 + 9)/(nb + 1))
-    assert p_hi[0] == pytest.approx((1 + 90 + 9)/(nb + 1))
+    with pytest.raises(FloatingPointError):
+        stats.tail_pvalues(boot, .15, .15)
+
+
+def test_counts_validated_and_scale_invariant():
+    rng = np.random.default_rng(5)
+    n = 200
+    M = rng.uniform(.5, 2, n)
+    E = M*rng.uniform(.05, .2, n)
+    counts = stats.scene_draws({"s": n}, draws=500)["s"]
+    for bad in (counts.astype(float)*np.where(np.arange(n) == 0, np.nan, 1.), counts - 1, counts*1.5,
+                np.c_[counts[:, :-1], counts[:, -1:] + 1]):
+        with pytest.raises(ValueError):
+            stats.boot_ratio(E, M, bad)
+    a = stats.boot_ratio(E, M, counts)
+    b = stats.boot_ratio(E*1e155, M*1e155, counts)          # squares would overflow without rescaling
+    np.testing.assert_allclose(b.d_hat, a.d_hat, rtol=1e-12)
+    np.testing.assert_allclose(b.se_star, a.se_star, rtol=1e-9)
+    pa = stats.absolute_pvalues(a, .15)[:2]
+    pb = stats.absolute_pvalues(b, .15)[:2]
+    np.testing.assert_array_equal(pa, pb)

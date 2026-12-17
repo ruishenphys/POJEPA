@@ -133,6 +133,14 @@ def boot_ratio(num, den, counts):
     n, k = num.shape
     if counts.ndim != 2 or counts.shape[1] != n:
         raise ValueError(f"counts {counts.shape} do not match {n} clusters")
+    if not np.isfinite(counts).all() or (counts < 0).any() or (counts != np.round(counts)).any() \
+            or (counts.sum(1) != n).any():
+        raise ValueError("counts must be non-negative integers and every row must sum to n")
+    # every statistic is invariant to a common rescaling of a column's numerators and denominators: rescale each
+    # column to max 1 so that the squared terms can neither overflow nor underflow
+    c = np.maximum(np.abs(num).max(0), den.max(0))
+    c = np.where(c > 0, c, 1.)
+    num, den = num/c, den/c
     w = counts.astype(np.float64)
     f = n/(n-1.)
     s_den = den.sum(0)
@@ -164,8 +172,8 @@ def tail_pvalues(boot, null, scale):
     null [k] (or scalar): boundary value; scale [k] (or scalar): the T2 tolerance scale.
     Returns (p_lower, p_upper, info): p_lower supports 'value < null', p_upper supports 'value > null'.
     info: dict with arrays t_obs, zero_se (observed se negligible), n_zero_den, n_zero_se, n_nan_stat (replicate counts).
-    A replicate whose statistic is not a number (only possible through floating-point overflow) is counted in both
-    tails, like a zero-denominator replicate, so it can never make a p-value smaller."""
+    A replicate with a positive denominator whose statistic is not a number cannot arise from boot_ratio (validated
+    counts, rescaled columns); if it does, this raises instead of silently leaving it out of both tails."""
     k = boot.d_hat.shape[0]
     null = np.broadcast_to(np.asarray(null, np.float64), (k,))
     tol = TOL*np.broadcast_to(np.asarray(scale, np.float64), (k,))
@@ -193,11 +201,11 @@ def tail_pvalues(boot, null, scale):
             t = np.where(small, np.where(np.abs(diff) <= tol[j], 0., np.sign(diff)*np.inf), diff/ses)
         bad = np.isnan(t)
         n_nan[j] = int(bad.sum())
-        if not np.isfinite(t_obs[j]):
-            continue                      # observed statistic undefined (overflow): no rejection in either direction
-        z = int(n_zero_den[j]) + int(n_nan[j])
-        p_lo[j] = (1 + int((t[~bad] <= t_obs[j]).sum()) + z)/(nb + 1)
-        p_hi[j] = (1 + int((t[~bad] >= t_obs[j]).sum()) + z)/(nb + 1)
+        if n_nan[j] or not np.isfinite(t_obs[j]):
+            raise FloatingPointError(f"column {j}: {int(n_nan[j])} bootstrap statistics are not a number")
+        z = int(n_zero_den[j])
+        p_lo[j] = (1 + int((t <= t_obs[j]).sum()) + z)/(nb + 1)
+        p_hi[j] = (1 + int((t >= t_obs[j]).sum()) + z)/(nb + 1)
     return p_lo, p_hi, dict(t_obs=t_obs, zero_se=zero_se, n_zero_den=n_zero_den, n_zero_se=n_zero_se, n_nan_stat=n_nan)
 
 

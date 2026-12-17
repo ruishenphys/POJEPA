@@ -12,8 +12,8 @@ PKG = REPO/"src/po_jepa/physics_exam_v2"
 TESTS = [str(REPO/f"tests/test_exam_v2_{n}.py") for n in ("stats", "judge", "certify")]
 M = [
     ("stats.py", "f = n/(n-1.)", "f = 1."),                                                     # se small-sample factor
-    ("stats.py", "p_lo[j] = (1 + int((t[~bad] <= t_obs[j]).sum()) + z)/(nb + 1)",
-     "p_lo[j] = (1 + int((t[~bad] <= t_obs[j]).sum()))/(nb + 1)"),                                    # zero-denominator replicates
+    ("stats.py", "p_lo[j] = (1 + int((t <= t_obs[j]).sum()) + z)/(nb + 1)",
+     "p_lo[j] = (1 + int((t <= t_obs[j]).sum()))/(nb + 1)"),                                    # zero-denominator replicates
     ("stats.py", "        if boot.se_hat[j] <= tol[j]:\n            zero_se[j] = True",
      "        if boot.se_hat[j] < 0:\n            zero_se[j] = True"),                           # empirical zero se
     ("stats.py", "            t = np.where(small, np.where(np.abs(diff) <= tol[j], 0., np.sign(diff)*np.inf), diff/ses)\n        bad = np.isnan(t)",

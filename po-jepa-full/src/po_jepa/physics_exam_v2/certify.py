@@ -614,6 +614,10 @@ def annotate_borderline(record, intervals, meta):
                 flags.append(f"null_fail_prob_{n}")
         e["borderline"] = flags
         e["borderline_interval80"] = iv
+        # a certified slot: probabilities under the selected tau and admissible set (the prescribed annotation); an
+        # excluded slot: under the set of the round in which it left (its recorded conditions), a diagnostic of why
+        # it left, never a slot re-enabled in the selected family
+        e["borderline_basis"] = "selected_admissible_set" if e["certified"] else "exit_round_admissible_set"
     rec["borderline_meta"] = meta
     rec["sha256"] = record_sha256(rec)
     return rec
