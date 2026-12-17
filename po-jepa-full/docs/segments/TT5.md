@@ -36,10 +36,9 @@
 
 ## 3. 验收
 
-- `tests/test_tt5_pusher_min_command.py`（26 项）：常数（静止 6.6 px，最坏按 0.68 折算仍 ≥ 1.2 × 3σ）；`_at_least` 放大、保方向、不动零和大命令；五个族训练第 1–100 条、测试第 1–100 条所有非零段都 ≥ 下限且按轴 ≤ 0.5；测试第 65 条（底层 1864，train 族）片尾截断成 3 tick 的段按 3 tick 放到 0.3；seek 段不需要下限；置零模式和抽样顺序不变；静止推杆 1/4/8 tick × 4 个方向都 ≥ 3σ；推杆在动时的 4 个最坏组合都 ≥ 3σ（0.2 时最坏只有 3.0 px，这条测试在 0.2 下会失败）。
+- `tests/test_tt5_pusher_min_command.py`（27 项）：常数（静止 6.6 px，最坏按 0.63 折算仍 ≥ 1.1 × 3σ；实测最坏 4.21 px 约 1.16 × 3σ）；`_at_least` 放大、保方向、不动零和大命令；五个族训练第 1–100 条、测试第 1–100 条所有非零段都 ≥ 下限且按轴 ≤ 0.5；测试第 65 条（底层 1864，train 族）片尾截断成 3 tick 的段按 3 tick 放到 0.3；seek 段不需要下限；置零模式和抽样顺序不变；静止推杆 1/4/8 tick × 4 个方向都 ≥ 3σ；推杆在动时的 5 个最坏组合（网格 4 个 + 连续搜索 1 个）都 ≥ 3σ（0.2 时最坏只有 3.0 px，这条测试在 0.2 下会失败）。
 - 改了的旧测试：`test_tt4_tabletop_generator.py` 的 seek 重算（独立实现加了下限）、`test_tt2_tabletop_register.py` 的旧动作转写（同上）。
 - 故意改坏 11 处抓到 10 处（`tt5/scripts/mutate5.py`、`tt5/results/mutations_tt5.json`，只认测试失败）。漏的一处是“只给随机段加下限”，按上面 seek 段的下界证明它是等价改动，不是测试漏洞。
-- TT5-fix1 后 `test_tt5_pusher_min_command.py` 是 27 项（推杆在动的最坏情况加了连续搜索找到的那一组）。
 - 相关测试文件全过：`test_tt5_pusher_min_command.py`、`test_tt4_tabletop_generator.py`、`test_tabletop.py`、`test_tt2_tabletop_register.py`、`test_method_switches.py`。
 
 ## 4. 没做 / 待定
@@ -58,3 +57,5 @@
 | P2-1 | “0.3 保留 ≥ 1.2 × 3σ 裕量”不成立：连续搜索有 4.24 px < 4.36 px | 见 §1：自己连续搜索最坏 4.21 px，注释和测试改成“高于 3σ 约 1.16 倍”；把 4.21 px 那组加进推杆在动的测试 |
 | P2-2 | `mass_contrast.py` 的三个历史组在当前代码上跑会继承 0.3 下限（TT3 组 59/200 条动作不同） | 三组都显式设 `MIN_COMMAND_TICKS = 0`（TT4 的值也写成字面量）；在当前代码上重跑，600 条结果与在 TT4 代码上跑的逐位相同，TT4.md 的数字不变 |
 | P3 | `tabletop.py` 模块说明和 `_at_least` 说明还写 0.2 | 改成 0.3 |
+
+Codex 复审 TT5-fix1（@ 9e9f89b）：可合入，原 P1、两项 P2、P3 都关闭；只剩本节第 3 部分测试说明的数字没同步（P3），已改。
