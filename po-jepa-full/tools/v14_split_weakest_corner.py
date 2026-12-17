@@ -178,19 +178,20 @@ def main():
     workers = int(sys.argv[4]) if len(sys.argv) > 4 else 4
     names = tuple(T.MODELS)
     with Pool(workers) as pool:
-        seg = [r for rows in pool.imap_unordered(_seg, [(n, i) for n in names for i in range(n_traj)], chunksize=4)
-               for r in rows]
-        (out/"segments.json").write_text(json.dumps(seg))
+        seg = [] if "--dg6-only" in flags else \
+            [r for rows in pool.imap_unordered(_seg, [(n, i) for n in names for i in range(n_traj)], chunksize=4) for r in rows]
+        if seg:
+            (out/"segments.json").write_text(json.dumps(seg))
         um = [] if n_states == 0 else \
             [r for rows in pool.imap_unordered(_um, [(n, k) for n in ("tilt_single_puck", "push_single_puck")
                                                      for k in range(n_states)], chunksize=2) for r in rows]
         if n_states:
             (out/"u_min.json").write_text(json.dumps(um))
-        ex = [] if "--no-exam" in flags else \
+        ex = [] if ("--no-exam" in flags or "--dg6-only" in flags) else \
             [r for rows in pool.imap_unordered(_ex, [(n, i) for n in names for i in range(n_traj)], chunksize=4) for r in rows]
         if ex:
             (out/"exam_windows.json").write_text(json.dumps(ex))
-        if "--dg6" in flags:
+        if "--dg6" in flags or "--dg6-only" in flags:
             stp = [r for rows in pool.imap_unordered(_st, [(n, i) for n in names for i in range(n_traj)], chunksize=4)
                    for r in rows]
             (out/"step_displacement.json").write_text(json.dumps(stp))
