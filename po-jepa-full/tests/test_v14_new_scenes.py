@@ -369,3 +369,26 @@ def test_v14_new_rows_equal_the_recorded_calibration():
     for name in core.V14_NEW:
         row = NL.build_row(name, NL.floors(cal[name]["floors"][sg]), NL.settle_range(cal[name]["settle"][sg], NL.SETTLE_KEY[name]))
         assert SCH._systems_v14()[name] == row, name
+
+
+def test_v14_projectile_pushes_only_sideways_or_up():
+    """Jerry 2026-12-17 15:23 UTC (visibility audit card 3): projectile actions have u_y >= 0, open loop; the other rows keep
+    full-circle directions and the rule draws no extra random numbers (same segments, same |u|)."""
+    assert SCH.schedule_of("projectile", "v14").upward
+    assert not SCH.schedule_of("spring_oscillator", "v14").upward and not SCH.schedule_of("open_chain", "v14").upward
+    import dataclasses
+    free = dataclasses.replace(SCH.schedule_of("projectile", "v14"), upward=False)
+    neg = 0
+    for i in range(300):
+        a = SCH.generate("projectile", np.random.Generator(np.random.PCG64(np.random.SeedSequence([44, i]))), version="v14")
+        assert (a.u[:, 1] >= 0.).all()
+        SCH.SYSTEMS_V14["projectile"] = free
+        try:
+            b = SCH.generate("projectile", np.random.Generator(np.random.PCG64(np.random.SeedSequence([44, i]))), version="v14")
+        finally:
+            SCH.SYSTEMS_V14["projectile"] = SCH._systems_v14()["projectile"]
+        assert [(s.start, s.end, s.cls if hasattr(s, "cls") else None) for s in a.segments] == \
+            [(s.start, s.end, s.cls if hasattr(s, "cls") else None) for s in b.segments]
+        assert np.allclose(np.abs(a.u), np.abs(b.u)) and np.allclose(a.u[:, 0], b.u[:, 0])
+        neg += int((b.u[:, 1] < 0).any())
+    assert neg > 30

@@ -27,7 +27,7 @@ Truncation (§3.1): every protocol is generated past the horizon and then cut; a
 
 Index convention (§3.3, r4 P0-03): frames x_0 .. x_H, actions u_0 .. u_{H-1}; u_t acts on [t, t+1) and moves x_t to x_{t+1}.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 
 import numpy as np
@@ -138,6 +138,7 @@ class SystemSchedule:
     settle: tuple | None = None         # (lo, hi) ticks: E rests after every push (None: the r10 E protocol)
     gap: tuple = (4, 12)                # B gaps between pulses (PULSE_GAP)
     amp: "AmplitudeRule | None" = None  # v1.4: per-length amplitude floor (None: the v1.3 tiers, bit-identical)
+    upward: bool = False                # v1.4 projectile: every push has u_y >= 0 (u_y -> |u_y|; open loop, no extra draws)
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -261,7 +262,8 @@ def _systems_v14() -> dict:
         # A0 pushes 8-16 (a long constant acceleration throws the ball into the walls); B pulses keep 2-4 (1 dropped by the
         # floors) for the projectile and the spring, 3-4 for the open chain
         "projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12)), st["projectile"], (8, 16),
-                                     settle=st["projectile"], gap=st["projectile"], amp=AmplitudeRule(V14_FLOORS["projectile"])),
+                                     settle=st["projectile"], gap=st["projectile"], amp=AmplitudeRule(V14_FLOORS["projectile"]),
+                                     upward=True),
         "spring_oscillator": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["spring_oscillator"], (16, 32),
                                             settle=st["spring_oscillator"], gap=st["spring_oscillator"],
                                             amp=AmplitudeRule(V14_FLOORS["spring_oscillator"])),
@@ -502,7 +504,10 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
             segs.append(Segment(t, t+1, t+1, "drive", tuple(float(x) for x in val)))
         return Schedule(cls, horizon, segs, {"t0": t0, "period": P, "phase": float(phi), "amplitude": amp,
                                               "direction": tuple(float(x) for x in e), "tier": tier})
-    return Schedule(cls, horizon, _periodic(g, cls, sched, horizon), meta=meta)
+    segs = _periodic(g, cls, sched, horizon)
+    if sched.upward:          # Jerry 2026-12-17 15:23 UTC (visibility audit card 3): projectile pushes only sideways or up
+        segs = [replace(s, value=(s.value[0], abs(s.value[1]))) for s in segs]
+    return Schedule(cls, horizon, segs, meta=meta)
 
 
 def arrays(schedule: Schedule) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

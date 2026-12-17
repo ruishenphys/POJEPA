@@ -36,13 +36,15 @@ SIGMAS = (1.0, 2.3, 4.0)
 READ_CAP_HINT = 64.     # px per tick (V14-core: the encoder measurement thread saw the readout error grow above this; provisional)
 SUB = 16                # RK4 substeps per tick in the batched integrators
 LENGTHS = list(range(1, 17))+[24, 32]
+EDGE = .1               # corner tail width (0.1: the V14-core 10 % tail; 0.0: endpoint corner of the 2026-12-17 visibility audit)
 CORNER = {"projectile": {"g": "hi", "gamma": "hi"},
           "spring_oscillator": {"m0": "hi", "k": "hi", "gamma": "hi"},
           "open_chain": {"m0": "hi", "m1": "hi", "m2": "hi", "k": "hi", "gamma": "hi"}}
 # v1.4 row shapes (weights A, A0, B, C, D, E; push spec; A0 lengths). Self-chosen: the GENERIC / pendulum weights for all three;
 # the projectile's pushes and A0 lengths are shorter (a long constant acceleration throws the ball into the walls).
 ROW_SHAPE = {
-    "projectile": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (4, 12)), a0_push=(8, 16), threshold_grid=False),
+    "projectile": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (4, 12)), a0_push=(8, 16), threshold_grid=False,
+                       upward=True),
     "spring_oscillator": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (8, 16)), a0_push=(16, 32),
                               threshold_grid=False),
     "open_chain": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (8, 16)), a0_push=(16, 32), threshold_grid=False),
@@ -131,12 +133,13 @@ def scene_model(name: str) -> LN.SceneModel:
 
     def draw_params(g, corner=None):
         """A geometry id (the repository's stream-0 geometry of that id) and coefficients: the repository's training draw of that
-        id; corner coefficients replaced by a value in their weakest 10 % tail (one uniform each, in the corner's order)."""
+        id; corner coefficients replaced by a value in their weakest EDGE tail (one uniform each, in the corner's order;
+        EDGE = 0: the endpoint itself, the visibility-audit corner)."""
         tid = int(g.integers(0, 2**31-1))
         params = dict(m.setup(tid).params)
         for c, side in (corner or {}).items():
             q = float(g.random())
-            params[c] = 0. if (side == "lo" and m.COEFS[c].p_zero > 0.) else m.COEFS[c].value(.1*q if side == "lo" else 1.-.1*q)
+            params[c] = 0. if (side == "lo" and m.COEFS[c].p_zero > 0.) else m.COEFS[c].value(EDGE*q if side == "lo" else 1.-EDGE*q)
         st = m.setup(tid, params=params)
         return {"tid": float(tid), **{c: float(st.params[c]) for c in coefs}, **_geometry_params(name, st)}
 
@@ -251,7 +254,7 @@ def build_row(system: str, fl: dict, settle_ticks: tuple) -> S.SystemSchedule:
             i = S.CLASSES.index(c)
             w[S.CLASSES.index("A")] += w[i]; w[i] = 0.
     return S.SystemSchedule(tuple(w), sh["push"], settle_ticks, sh["a0_push"], threshold_grid=sh["threshold_grid"],
-                            settle=settle_ticks, gap=settle_ticks, amp=S.AmplitudeRule(fl))
+                            settle=settle_ticks, gap=settle_ticks, amp=S.AmplitudeRule(fl), upward=sh.get("upward", False))
 
 
 def calibrate(out_dir, sigmas=SIGMAS, n=400, keys=None, tag=""):
@@ -366,3 +369,108 @@ if __name__ == "__main__":
     else:
         sig = tuple(float(x) for x in sys.argv[3:]) or SIGMAS
         {"calibrate": calibrate, "check": check}[cmd](sys.argv[2], sig)
+
+
+# ———————————————————— 100 % calibration on the endpoint corner (visibility audit, Jerry 2026-12-17 15:22-15:23 UTC) ————————————
+MARGIN = 1.15           # self-chosen inside the 1.1-1.2 margin of the audit
+
+
+def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: int = 77, iters: int = 11, after: int = LN.AFTER,
+                 u_hi: float = .5) -> dict:
+    """Floor per push length: smallest |u| with 100 % of n endpoint-corner draws >= 3 sigma (bisection, then a monotonicity
+    check at 4 magnitudes up to u_hi), times `margin`, rounded up to 0.01; a length whose margin floor exceeds u_hi is
+    dropped. States: a random tick 8..56 of endpoint-corner trajectories under the scene's v1.4 row. Directions uniform;
+    projectile: u_y >= 0 (upward rule). -> {sigma: {"raw": {L: floor or None}, "final": {L: floor}}}"""
+    global EDGE
+    model = scene_model(name); old = EDGE; EDGE = 0.
+    try:
+        R = LN.trajectories(model, n, version="v14", corner=model.corner, seed=seed, schedule_system=name)
+    finally:
+        EDGE = old
+    g = LN.rng(seed, 99)
+    t0 = g.integers(8, 57, n); q0 = R["X"][np.arange(n), t0]
+    th = g.uniform(0., math.pi if name == "projectile" else 2*math.pi, n)
+    e = np.stack((np.cos(th), np.sin(th)), -1)
+    sg = np.array(sigmas, float); Ls = np.array(LENGTHS); ns, nl = len(sg), len(Ls)
+    reps = ns*nl
+    Lrep = np.tile(np.repeat(Ls, n), ns); line = np.repeat(LN.SEG_K*sg, nl*n)
+    P = {k: np.tile(v, reps) for k, v in R["P"].items()}
+    Q0 = np.tile(q0, (reps, 1)); E = np.tile(e, (reps, 1)); T = int(Ls.max())+after
+
+    def share(r):
+        rr = np.repeat(r.ravel(), n)[:, None]*E
+        qa, qb = Q0.copy(), Q0.copy(); best = np.zeros(len(Q0)); zero = np.zeros_like(rr)
+        for t in range(T):
+            u = np.where((t < Lrep)[:, None], rr, 0.)
+            qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
+            best = np.where(t < Lrep+after, np.maximum(best, LN._diff_px(model, qa, qb)), best)
+        return (best >= line).reshape(ns, nl, n).mean(-1)
+
+    at_hi = share(np.full((ns, nl), u_hi))
+    lo, hi = np.zeros((ns, nl)), np.full((ns, nl), u_hi)
+    for _ in range(iters):
+        mid = (lo+hi)/2; ok = share(mid) >= 1.
+        hi = np.where(ok, mid, hi); lo = np.where(ok, lo, mid)
+    floor = np.minimum(u_hi, np.ceil(hi*100-1e-9)/100)
+    for c in range(4):                                   # monotonicity: raise the floor past any failing magnitude
+        r = floor+(u_hi-floor)*c/4
+        bad = share(r) < 1.
+        floor = np.where(bad, np.minimum(u_hi, np.ceil((floor+(u_hi-floor)*(c+1)/4)*100-1e-9)/100), floor)
+    out = {}
+    for a, s in enumerate(sg):
+        raw = {int(L): (None if at_hi[a, j] < 1. else float(floor[a, j])) for j, L in enumerate(Ls)}
+        fin = {L: math.ceil(v*margin*100-1e-9)/100 for L, v in raw.items() if v is not None and v*margin <= u_hi+1e-12}
+        out[float(s)] = {"raw": raw, "final": fin, "share_at_u_hi": {int(L): float(at_hi[a, j]) for j, L in enumerate(Ls)}}
+    return out
+
+
+def verify(name: str, row: S.SystemSchedule, sigma: float, n_corner: int = 1000, n_train: int = 1000, seed: int = 4100) -> dict:
+    """Production-style check of one row with fresh seeds: every full segment on the endpoint corner >= 3 sigma (count of
+    failures), exam windows on the training box (donor threshold LN.DONOR_MIN), step displacement and walls."""
+    global EDGE
+    model = scene_model(name)
+    S.SYSTEMS_V14[name] = row
+    try:
+        old = EDGE; EDGE = 0.
+        try:
+            C = LN.trajectories(model, n_corner, corner=model.corner, seed=seed, schedule_system=name)
+        finally:
+            EDGE = old
+        Tr = LN.trajectories(model, n_train, seed=seed+1, schedule_system=name)
+        eff = LN.segment_effects(model, C["P"], C["X"], C["U"], LN.segments_of(C["sched"], C["U"]))
+        seg = LN.segment_check(eff, sigma)
+        ex = LN.exam_windows(model, Tr, LN.action_bank(name), sigma)
+        return {"segments_corner": seg, "fail_full": int(round((1-seg["pass_full"])*seg["n_full"])),
+                "exam_train": {k: ex[k]["pass"] for k in ("QA1/H8", "QA1/H16", "QA2/H8", "QA2/H16")},
+                "dg6_train": LN.step_displacement(model, Tr, READ_CAP_HINT), "walls_train": wall_share(model, Tr),
+                "uy_min": float(Tr["U"][..., 1].min())}
+    finally:
+        S.SYSTEMS_V14.clear(); S.SYSTEMS_V14.update(S._systems_v14())
+
+
+def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row_sigma=1.21):
+    """Gain multiplier sweep for the visibility-audit recalibration: per multiplier, 100 % floors at each sigma, settle at
+    row_sigma, the row at row_sigma and its verification. Written after every multiplier."""
+    attr = "G0" if name == "projectile" else "F0"
+    cls = type(core.model(name)); base = getattr(cls, attr)
+    out_path = Path(out_path); res = json.loads(out_path.read_text()) if out_path.exists() else {}
+    try:
+        for mult in mults:
+            setattr(cls, attr, base*mult)
+            t = time.time()
+            cal = calibrate100(name, sigmas)
+            model = scene_model(name)
+            R = LN.trajectories(model, 600, version="v13", seed=9, schedule_system=name)
+            st = settle(model, R, row_sigma, n=800)
+            st_range = settle_range(st, SETTLE_KEY[name])
+            fl = floors({str(L): cal[row_sigma]["final"].get(int(L)) for L in LENGTHS})
+            row = build_row(name, fl, st_range)
+            res[str(mult)] = {"gain": base*mult, "cal": {str(s): {kk: {str(L): x for L, x in vv.items()} for kk, vv in c.items()}
+                                                         for s, c in cal.items()},
+                              "settle": st, "settle_range": st_range, "floors_row": fl,
+                              "weights": row.weights, "verify": verify(name, row, row_sigma)}
+            out_path.write_text(json.dumps(res, indent=1, default=str))
+            print(name, mult, "done", round(time.time()-t), "s", flush=True)
+    finally:
+        setattr(cls, attr, base)
+    return res
