@@ -410,3 +410,36 @@ def test_acceptance_cut_segments_and_exemptions(rows):
     assert still["rejected"].tolist() == has_full.tolist() and want.sum() < has_full.sum()
     with pytest.raises(RuntimeError):
         LN.generate_accepted(TOY, 5, LN.AcceptRule(sigma=1e6, max_attempts=2), seed=1, schedule_system="toy")
+
+
+def test_acceptance_max_attempts_counts_generations(rows, monkeypatch):
+    # Codex V14-core 23c996f P3: max_attempts = generations of one trajectory, first attempt included
+    calls = []
+    real = LN.trajectories
+    monkeypatch.setattr(LN, "trajectories", lambda *a, **k: calls.append(1) or real(*a, **k))
+    with pytest.raises(RuntimeError):
+        LN.generate_accepted(TOY, 5, LN.AcceptRule(sigma=1e6, max_attempts=2), seed=1, schedule_system="toy")
+    assert len(calls) == 2
+
+
+def test_acceptance_cell_bias_diagnostic(rows):
+    # Codex V14-core 23c996f P2: rejections concentrate on weak coefficients x small pushes; the overall reject share
+    # understates it, the cell diagnostic shows it
+    R = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.3, max_reject=1.), seed=31, schedule_system="toy")
+    acc = R["acceptance"]
+    cells, tq = acc["cells_coef_quartile_x_u_third"], acc["traj_reject_by_coef_quartile"]
+    assert acc["worst_cell"]["cell"] == "traj:b/q1" and acc["worst_cell"]["share"] > 3*acc["reject_share"]
+    assert acc["cell_alarm"] and tq["b/q1"]["share"] > tq["b/q4"]["share"] == 0.
+    assert all(k.startswith("b/q1/") for k, v in cells.items() if v["failing"])      # failures only under the weakest b
+    # just under the overall line (0.99 % < 1 %): no overall alarm, yet the weakest quartile loses 4 % of its trajectories
+    edge = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.25), seed=31, schedule_system="toy")["acceptance"]
+    assert not edge["alarm"] and edge["traj_reject_by_coef_quartile"]["b/q1"]["share"] > 3*edge["reject_share"]
+    # cell counts: failing / segments as recomputed from the first attempt alone are a lower / exact part of them
+    first = LN.trajectories(TOY, 400, seed=31, schedule_system="toy")
+    chk = LN.failing_segments(TOY, first, LN.AcceptRule(sigma=.3))
+    q1 = first["P"]["b"] < np.quantile(first["P"]["b"], .25)
+    mid = (chk["seg"]["u"] >= 1/6) & (chk["seg"]["u"] < 2/6)
+    m = q1[chk["seg"]["traj"]] & mid
+    assert cells["b/q1/u2"]["segments"] >= m.sum() and cells["b/q1/u2"]["failing"] >= (m & ~chk["seg"]["ok"]).sum() > 0
+    quiet = LN.generate_accepted(TOY, 100, LN.AcceptRule(sigma=.05), seed=31, schedule_system="toy")["acceptance"]
+    assert quiet["rejected"] == 0 and not quiet["cell_alarm"] and quiet["worst_cell"]["share"] == 0.
