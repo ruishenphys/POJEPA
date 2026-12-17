@@ -20,7 +20,7 @@
 自定（Jerry 没定过的）：
 - 每个（族, 编号）各自验收、各自重抽。ood 族与同号 train 的配对在“同号、同 attempt”下成立；attempt 不同的配对见 §2 列表，做配对比较时要剔除。另一种做法是同号所有族共用一个 attempt（任一族不过就一起换），会让 train 的测试轨迹受 ood 变体的筛选影响，没采用。
 - 表的覆盖：train 族 0–7999（含 DATA8K 的全部训练号），四个留出族 0–1999（基础条数 40–2000 的全部编号）；表外编号现算并缓存在进程里。
-- 投影点取推杆中心（圆柱几何中心），不是画面里推杆露出部分的质心（待 Jerry 在卡上定，先按推荐的 A 做，见 §6）。
+- 投影点取推杆中心（圆柱几何中心），不是画面里推杆露出部分的质心（Jerry 2026-12-17 23:18 UTC 卡上选 A，见 §6）。
 
 ## 2. 实测剔除率（TT6-fix1，相机投影读数；云端 CPU，Python 3.12、MuJoCo 4.1.0、numpy 2.4.3；`tools/tabletop_accept.py`，结果在项目文件夹 `unified-plan/mujoco-tabletop/tt6/`）
 
@@ -57,6 +57,6 @@ SIM2（`seg/SIM2-tabletop-sandbox-package` dc2485f）的 `tabletop-sandbox/src/t
 
 ## 6. TT6-fix1：Codex TT6 审核（1 P1、1 P2）
 
-- P1（改判据，待 Jerry 在卡上定；先按推荐的选项 A“按相机投影”做，选 B 就回退到首版提交）：固定 220 px/m 与画面实际像素的比值在 0.69–1.30 之间（44865 个整窗段，`tt6/scripts/projection_check.py`、图 `tt6/fig_tt6_scale_vs_projection.png`）；Codex 反例 ood_mass 测试第 133 条（1932）第 3–10 tick：220 px/m 下 4.20 px，画面上 3.40 px。改为 `pusher_pixels` 相机投影，重建验收表，数见 §2；首版的图和数移到 `tt6/v1_220px/`、`tt6/results/acc_full_220px/`。
+- P1（改判据；Jerry 2026-12-17 23:18 UTC 卡上选 A“按相机投影推杆中心算”）：固定 220 px/m 与画面实际像素的比值在 0.69–1.30 之间（44865 个整窗段，`tt6/scripts/projection_check.py`、图 `tt6/fig_tt6_scale_vs_projection.png`）；Codex 反例 ood_mass 测试第 133 条（1932）第 3–10 tick：220 px/m 下 4.20 px，画面上 3.40 px。改为 `pusher_pixels` 相机投影，重建验收表，数见 §2；首版的图和数移到 `tt6/v1_220px/`、`tt6/results/acc_full_220px/`。
 - P2：`tools/tabletop_accept.py` 读写文件指定 UTF-8（CP936 的 Windows 上 `--write` 会失败）。
 - Codex 在 Windows 上重算时 train 7740、ood_count 628 的重抽决定与云端不同：两条都压在线附近，不同平台 MuJoCo 浮点末位不同。数据集以写进 tabletop.py 的表为准，各机器生成同一套编号与 attempt；表外现算的编号才可能因平台不同而不同。
