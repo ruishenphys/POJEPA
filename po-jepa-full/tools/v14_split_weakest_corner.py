@@ -127,6 +127,17 @@ def exam_rows(args):
     return rows
 
 
+def step_rows(args):
+    """DG6 on the training box: per-tick displacement of the fastest puck, every tick of the id's own trajectory."""
+    name, i = args
+    m = T.MODELS[name]
+    tid = BASE+i
+    st = m.setup(tid)
+    P = positions(m, st, m.trajectory(st, m.actions(tid)))
+    d = np.linalg.norm(np.diff(P, axis=0), axis=-1).max(-1)
+    return [{"scene": name, "id": tid, "step_px": d.tolist()}]
+
+
 TIME_LIMIT = 60          # seconds per task; a task over it is written as a "timeout" row (a generator-speed finding)
 
 
@@ -140,6 +151,8 @@ def _guard(fn):
             return fn(args)
         except TimeoutError:
             return [{"timeout": True, "fn": fn.__name__, "args": list(args), "seconds": time.time()-t}]
+        except RuntimeError as e:          # an integrator refusal is a finding too (written as a row, the run goes on)
+            return [{"timeout": True, "error": str(e)[:200], "fn": fn.__name__, "args": list(args), "seconds": time.time()-t}]
         finally:
             signal.alarm(0)
     run.__name__ = fn.__name__
@@ -149,9 +162,16 @@ def _guard(fn):
 def _seg(a): return _guard(segment_effects)(a)
 def _um(a): return _guard(u_min_rows)(a)
 def _ex(a): return _guard(exam_rows)(a)
+def _st(a): return _guard(step_rows)(a)
 
 
 def main():
+    global BASE
+    flags = [a for a in sys.argv[1:] if a.startswith("--")]
+    sys.argv = [sys.argv[0]]+[a for a in sys.argv[1:] if not a.startswith("--")]
+    for f in flags:                                   # --offset=N: fresh ids BASE+N.. (new seeds); --no-exam: segments only
+        if f.startswith("--offset="):
+            BASE += int(f.split("=")[1])
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
     n_traj = int(sys.argv[2]) if len(sys.argv) > 2 else 200
     n_states = int(sys.argv[3]) if len(sys.argv) > 3 else 60
@@ -166,8 +186,14 @@ def main():
                                                      for k in range(n_states)], chunksize=2) for r in rows]
         if n_states:
             (out/"u_min.json").write_text(json.dumps(um))
-        ex = [r for rows in pool.imap_unordered(_ex, [(n, i) for n in names for i in range(n_traj)], chunksize=4) for r in rows]
-        (out/"exam_windows.json").write_text(json.dumps(ex))
+        ex = [] if "--no-exam" in flags else \
+            [r for rows in pool.imap_unordered(_ex, [(n, i) for n in names for i in range(n_traj)], chunksize=4) for r in rows]
+        if ex:
+            (out/"exam_windows.json").write_text(json.dumps(ex))
+        if "--dg6" in flags:
+            stp = [r for rows in pool.imap_unordered(_st, [(n, i) for n in names for i in range(n_traj)], chunksize=4)
+                   for r in rows]
+            (out/"step_displacement.json").write_text(json.dumps(stp))
     print(len(seg), len(um), len(ex))
 
 

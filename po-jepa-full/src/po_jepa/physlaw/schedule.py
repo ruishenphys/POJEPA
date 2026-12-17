@@ -230,25 +230,27 @@ V14_FLOORS = {
 V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
 
 # V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C4").
-# Floors: tools/v14_split_calibrate.py on the weakest corner (gamma, mu, mu_s/mu_k and, newton, m0 in their worst 10 % at once,
-# without the combination rejection), 1000 draws, 95 % >= 3 sigma, sigma = V14_SIGMA; tilt scenes share one table (a = G0 u),
+# Floors (Jerry 2026-12-17 15:22 UTC rule, visibility audit section 2 item 1): tools/v14_split_calibrate.py --endpoint on the
+# endpoint corner (gamma, mu, mu_s/mu_k and, newton, m0 exactly at their training maxima), 1000 draws, 100 % >= 3 sigma, times a
+# 1.2 margin (self-decided within 1.1-1.2), rounded up to 0.01, at sigma = PUCK_SIGMA. Tilt scenes share one table (a = G0 u),
 # push scenes another (a = F0 u / m0; the pushed puck decides). Measured at L = 1-16, 24, 32; L = 17-23 use the L = 16 floor,
 # 25-31 the L = 24 floor. Recorded in reference/physlaw/v14_split_calibration.json (test: rows == calibration).
-# Pushes of 1 tick (tilt) and 1-3 ticks (push) never reach 3 sigma at the corner and are dropped; a class with no length left
-# would give its weight to A (dset_v14_core.build_row rule; at C4 every class keeps a length, newton B keeps 4-tick pulses).
+# Pushes of 1 tick (tilt) and 1-2 ticks (push) never reach 3 sigma for every draw and are dropped; a class with no length left
+# would give its weight to A (dset_v14_core.build_row rule; every class keeps a length, newton B keeps 3-4 tick pulses).
 # Settle 6-12 (self-decided, provisional): a puck without dissipation never "settles" (its displacement difference keeps
-# growing: t_unfold censored for ~22 %), so the rest is the forced_bodies A release range, long enough for every allowed push to
-# show >= 3 sigma (the floors include 16 ticks after the push). A rests and B gaps use the same range.
+# growing), so the rest is the forced_bodies A release range, long enough for every allowed push to show >= 3 sigma (the floors
+# include 16 ticks after the push). A rests and B gaps use the same range.
+# PUCK_SIGMA: measured readout error 2026-12-17 15:23 UTC (slow pendulum 1.21 px, double well 1.08 px); the larger one until
+# V14-core writes the formal V14_SIGMA into the spec (the 1.08 and 2.3 tables are in the reference file).
+PUCK_SIGMA = 1.21
 PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 PUCK_SETTLE = (6, 12)
 # Every push must move the puck (Jerry 2026-12-17 14:18 UTC): |u| >= the static floor of the coupling, 1.2 x the largest static
 # friction over the training corner and the extrapolation draws (textbook_m2.static_floor_of; tests check these values).
 # Row floors = max(calibrated 3-sigma floor, static floor).
 PUCK_STATIC_FLOOR = {"tilt_pucks": .18, "push_pucks": .31}
-V14_FLOORS["tilt_pucks"] = _floors(((2, .47), (3, .32), (4, .25), (5, .20), (6, .17), (7, .15), (8, .14), (9, .13), (10, .12),
-                                    (11, .11), (13, .10), (15, .09), (24, .08)))
-V14_FLOORS["push_pucks"] = _floors(((4, .40), (5, .33), (6, .28), (7, .25), (8, .23), (9, .21), (10, .19), (11, .18), (12, .17),
-                                    (13, .16), (15, .15), (24, .13), (32, .12)))
+V14_FLOORS["tilt_pucks"] = _floors(((2, .41), (3, .28), (4, .22), (5, .18), (6, .16), (7, .15), (8, .14), (9, .12), (10, .11), (13, .10)))
+V14_FLOORS["push_pucks"] = _floors(((3, .48), (4, .38), (5, .32), (6, .27), (7, .24), (8, .22), (9, .21), (10, .20), (11, .18), (12, .17), (14, .16)))
 
 
 def _puck_row(name: str) -> "SystemSchedule":

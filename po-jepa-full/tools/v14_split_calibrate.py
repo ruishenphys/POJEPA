@@ -53,7 +53,7 @@ def _step(q, u, P, gain_of):
     return np.concatenate((x, v), 1)
 
 
-def scene_model(family: str, cfg: dict) -> LN.SceneModel:
+def scene_model(family: str, cfg: dict, endpoint: bool = False) -> LN.SceneModel:
     G0, F0 = cfg["G0"], cfg["F0"]
     if family == "tilt":
         gain_of = lambda P: np.full(len(P["mu"]), G0)          # noqa: E731
@@ -61,14 +61,14 @@ def scene_model(family: str, cfg: dict) -> LN.SceneModel:
     else:
         gain_of = lambda P: F0/P["m0"]                         # noqa: E731
         name = "push_single_puck"
-    box = {"gamma": (0., cfg["gamma_hi"], .3), "mu": (0., cfg["mu_hi"], .4), "ratio": (1., 1.5, 0.), "m0": (.5, 2., 0.)}
+    box = {"gamma": (0., cfg["gamma_hi"], .3), "mu": (0., cfg["mu_hi"], .4), "ratio": (1., 1.5, 0.), "m0": (MASS_LO, 2., 0.)}
 
     def draw_params(g, corner=None):
         q = g.random(len(box)); z = g.random(len(box))
         out = {}
         for j, (k, (lo, hi, pz)) in enumerate(box.items()):
             if corner and k in corner:
-                qq = 1.-.1*q[j] if corner[k] == "hi" else .1*q[j]
+                qq = {"end": 1., "hi": 1.-.1*q[j], "lo": .1*q[j]}[corner[k]]
                 zero = False
             else:
                 qq, zero = q[j], z[j] < pz
@@ -82,12 +82,16 @@ def scene_model(family: str, cfg: dict) -> LN.SceneModel:
         sp = g.uniform(0., T.ForcedBodies.SPEED_MAX); an = g.uniform(0., 2*math.pi)
         return np.array([128., 128., sp*math.cos(an), sp*math.sin(an)])
 
-    corner = {"gamma": "hi", "mu": "hi", "ratio": "hi"} | ({"m0": "hi"} if family == "push" else {})
+    # endpoint (Jerry 2026-12-17 15:22 UTC, visibility audit section 2 item 1): every coefficient exactly at its training maximum
+    side = "end" if endpoint else "hi"
+    corner = {"gamma": side, "mu": side, "ratio": side} | ({"m0": side} if family == "push" else {})
     return LN.SceneModel(name, lambda q, u, P: _step(q, u, P, gain_of), lambda q: q[..., None, :2], draw_params, initial,
                          corner)
 
 
+MASS_LO = .5          # training mass range [MASS_LO, 2] (log-uniform); a DG6 probe may lower the spread
 SETTLE = (6, 12)
+MARGIN = 1.2          # self-decided within the 1.1-1.2 range of the rule (C4 push B 4-tick pulses sat 0.04 px under 3 sigma before)
 WEIGHTS = (.30, .20, .25, .10, 0., .15)
 
 
@@ -115,13 +119,13 @@ def static_floor(fam: str, cfg: dict, margin: float = 1.2) -> float:
     return math.ceil(round(margin*need*100, 9))/100
 
 
-def check(out, cfg_name, sigmas, n=1500, n_corner=1000, static=False):
+def check(out, cfg_name, sigmas, n=1500, n_corner=1000, static=False, endpoint=False):
     import dset_v14_core as V
     cfg = T.CONFIGS[cfg_name]
     cal = json.loads((out/f"calibration_{cfg_name}.json").read_text())
     res = {"config": cfg_name, **cfg}
     for fam in ("tilt", "push"):
-        m = scene_model(fam, cfg)
+        m = scene_model(fam, cfg, endpoint)
         res[fam] = {}
         for sg in sigmas:
             fl = V.floors(cal[fam]["floors"][str(sg)])
@@ -151,18 +155,31 @@ def check(out, cfg_name, sigmas, n=1500, n_corner=1000, static=False):
 def main():
     if sys.argv[1] == "check":
         out = Path(sys.argv[2])
-        args = [a for a in sys.argv[4:] if a != "--static"]
-        check(out, sys.argv[3], [float(s) for s in args] or [1., 2.3, 4.], static="--static" in sys.argv)
+        args = [a for a in sys.argv[4:] if not a.startswith("--")]
+        check(out, sys.argv[3], [float(s) for s in args] or [1., 2.3, 4.], static="--static" in sys.argv,
+              endpoint="--endpoint" in sys.argv)
         return
-    out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
-    cfg_name = sys.argv[2]
-    sigmas = [float(s) for s in sys.argv[3:]] or [1., 2.3, 4.]
+    flags = [a for a in sys.argv[1:] if a.startswith("--")]
+    pos = [a for a in sys.argv[1:] if not a.startswith("--")]
+    out = Path(pos[0]); out.mkdir(parents=True, exist_ok=True)
+    cfg_name = pos[1]
+    sigmas = [float(s) for s in pos[2:]] or [1., 2.3, 4.]
+    # --endpoint: Jerry 2026-12-17 15:22 UTC rule (visibility audit section 2 item 1): endpoint corner, 100 % of the draws >= 3 sigma,
+    # floor x MARGIN (rounded up to 0.01; a length whose floor x MARGIN exceeds u_hi 0.5 is dropped, listed under "capped")
+    endpoint = "--endpoint" in flags
+    target, margin = (1., MARGIN) if endpoint else (.95, 1.)
     cfg = T.CONFIGS[cfg_name]
-    res = {"config": cfg_name, **cfg, "sigmas": sigmas}
+    res = {"config": cfg_name, **cfg, "sigmas": sigmas, "endpoint": endpoint, "target": target, "margin": margin}
     for fam in ("tilt", "push"):
-        m = scene_model(fam, cfg)
-        cal = LN.calibrate_u_min(m, LENGTHS, sigmas, n=1000, version="v13", schedule_system=m.name)
-        res[fam] = {"floors": {str(s): {str(L): v for L, v in cal[s].items() if not str(L).startswith("_")} for s in sigmas},
+        m = scene_model(fam, cfg, endpoint)
+        cal = LN.calibrate_u_min(m, LENGTHS, sigmas, n=1000, target=target, version="v13", schedule_system=m.name)
+        raw = {s: {L: v for L, v in cal[s].items() if not str(L).startswith("_")} for s in sigmas}
+        withm = {s: {L: (None if v is None or margin*v > .5 else math.ceil(round(margin*v*100, 9))/100) for L, v in raw[s].items()}
+                 for s in sigmas}
+        res[fam] = {"floors": {str(s): {str(L): v for L, v in withm[s].items()} for s in sigmas},
+                    "floors_before_margin": {str(s): {str(L): v for L, v in raw[s].items()} for s in sigmas},
+                    "capped": {str(s): [L for L, v in raw[s].items() if v is not None and margin*v > .5] for s in sigmas},
+                    "nonmonotone": {str(s): {str(L): v for L, v in cal[s].get("_nonmonotone", {}).items()} for s in sigmas},
                     "share_at_u_hi": {str(s): {str(L): v for L, v in cal[s]["_share_at_u_hi"].items()} for s in sigmas}}
         R = LN.trajectories(m, 600, version="v13", corner=None, seed=5, schedule_system=m.name)
         res[fam]["settle"] = {str(s): LN.settle_times(m, R, s) for s in sigmas}

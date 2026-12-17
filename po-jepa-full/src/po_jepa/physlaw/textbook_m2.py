@@ -47,7 +47,9 @@ CONFIGS = {
     "C0": {"G0": 1.5, "F0": 1.75, "mu_hi": .3, "gamma_hi": .4},
     "C1": {"G0": 3.0, "F0": 3.5, "mu_hi": .3, "gamma_hi": .4},
     "C3": {"G0": 2.25, "F0": 2.625, "mu_hi": .15, "gamma_hi": .2},
-    "C4": {"G0": 3.0, "F0": 3.5, "mu_hi": .15, "gamma_hi": .2},
+    # C4: m_lo .75 (was .5) keeps the per-tick displacement under the DG6 cap of 48 px (V14-core 2026-12-17 15:36 UTC): light
+    # pucks under the strongest push were the fastest; pending Jerry
+    "C4": {"G0": 3.0, "F0": 3.5, "mu_hi": .15, "gamma_hi": .2, "m_lo": .75},
     # C5: "keep the pucks moving" (dry run only): gain x2, friction and drag ranges a sixth / a quarter of C0, no
     # free-evolution class (its weight goes to A)
     "C5": {"G0": 3.0, "F0": 3.5, "mu_hi": .05, "gamma_hi": .1, "no_C": True},
@@ -59,8 +61,11 @@ GAMMA = Coef(0., _C["gamma_hi"], log=False, p_zero=.3, term="linear drag", unit=
 RATIO = Coef(1., 1.5, log=False, term="static friction", unit="mu_s/mu_k")
 
 
+M_LO = _C.get("m_lo", .5)       # training mass range [M_LO, 2], extrapolation (2, 3]
+
+
 def _mass(extrap: bool) -> Coef:
-    return Coef(.5, 2., 2., 3., term="inertia", unit="mass") if extrap else Coef(.5, 2., term="inertia", unit="mass")
+    return Coef(M_LO, 2., 2., 3., term="inertia", unit="mass") if extrap else Coef(M_LO, 2., term="inertia", unit="mass")
 
 
 # Every push must move the puck (Jerry 2026-12-17 14:18 UTC): the applied acceleration must beat the largest static friction
