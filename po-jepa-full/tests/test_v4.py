@@ -238,6 +238,39 @@ def test_calibration_pretrains_with_jepa_then_uses_median_of_per_batch_gradient_
     assert "time_consistency" not in result                                     # LF：默认时 calibration.json 逐键不变
 
 
+@pytest.mark.parametrize("bundle_after", ["same", "changed"])
+def test_calibration_records_its_code_identity(monkeypatch, tmp_path, bundle_after):
+    """Prereg item 31(a)(iii): run.py calibrate records the MANIFEST hash (delivery_manifest_sha256) in calibration.json,
+    and refuses to write the calibration if the source bundle changed during the run."""
+    from types import SimpleNamespace
+    from po_jepa.runtime import workflow as w
+    rows = [dict(jepa=1., time=1., space=1., grad_jepa=10., grad_time=2., grad_space=4.)]*6
+    feed = iter(rows)
+    monkeypatch.setattr(w.comparison, "build_condition", lambda c, d: (torch.nn.Linear(1, 1), None))
+    monkeypatch.setattr(w.comparison, "make_optimizer", lambda m: None)
+    monkeypatch.setattr(w.comparison.learning, "make_query_sequence", lambda c: ([[i] for i in range(10)], None))
+    monkeypatch.setattr(w.data, "load_training_batch", lambda f, q, **k: q)
+    monkeypatch.setattr(w.training, "consistency_gradient_norms", lambda *a, **k: next(feed))
+    monkeypatch.setattr(w.training, "train_step", lambda model, optimizer, batch, *, loss_config, completed_steps, condition:
+                        SimpleNamespace(completed_steps=completed_steps+1, grad_norm=1., loss_values=dict(jepa=.5)))
+    real = w.checks.load_protocol
+    monkeypatch.setattr(w.checks, "load_protocol", lambda: {**real(), "calibration": dict(rho=.05, batches=3, pretrain_updates=2)})
+    original = w.OVERLAY.read_bytes(); overlay = tmp_path/"v4.yaml"; overlay.write_bytes(original)
+    monkeypatch.setattr(w, "OVERLAY", overlay)
+    monkeypatch.setattr(w, "verify_bundle", lambda: "a"*64 if bundle_after == "same" else "b"*64)
+    if bundle_after == "changed":
+        with pytest.raises(ValueError, match="source bundle changed during calibrate"):
+            w.calibrate_weights(None, tmp_path/"cal", torch.device("cpu"), delivery_manifest_sha256="a"*64)
+        assert not (tmp_path/"cal"/"calibration.json").exists() and not (tmp_path/"cal"/"COMPLETE.json").exists() and overlay.read_bytes() == original
+        return
+    result = w.calibrate_weights(None, tmp_path/"cal", torch.device("cpu"), delivery_manifest_sha256="a"*64)
+    assert result["delivery_manifest_sha256"] == "a"*64
+    assert json.loads((tmp_path/"cal"/"calibration.json").read_text(encoding="utf-8"))["delivery_manifest_sha256"] == "a"*64
+    complete = json.loads((tmp_path/"cal"/"COMPLETE.json").read_text(encoding="utf-8"))
+    assert complete["command"] == "calibrate" and complete["manifest_sha256"] == "a"*64
+    assert complete["report_sha256"] == w.cache.file_sha(tmp_path/"cal"/"calibration.json")
+
+
 def test_old_v5_calibration_is_rejected(monkeypatch, tmp_path):
     """v6：v5 在初始化状态下标定的旧 λ（注释不带 v6 标记）不能直接用于 v6 训练。"""
     from po_jepa.runtime import workflow as w
@@ -493,7 +526,7 @@ def test_uncalibrated_overlay_blocks_check_and_run(monkeypatch, tmp_path):
     calibrate 写入后其余配置行原样保留。"""
     from argparse import Namespace
     from po_jepa.runtime import workflow as w
-    overlay = tmp_path/"v4.yaml"; overlay.write_bytes(w.OVERLAY.read_bytes())
+    original = w.OVERLAY.read_bytes(); overlay = tmp_path/"v4.yaml"; overlay.write_bytes(original)
     monkeypatch.setattr(w, "OVERLAY", overlay)
     monkeypatch.setattr(w, "verify_bundle", lambda: "fictional")
     monkeypatch.setattr(w.environment, "verify_versions", lambda: {})

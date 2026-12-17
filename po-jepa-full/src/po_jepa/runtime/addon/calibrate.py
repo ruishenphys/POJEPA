@@ -271,6 +271,7 @@ def calibrate_addon(features, output, device, base="v7-import") -> dict:
         cache._write_json(output/f"calibration-{c}.json", dict(r, v7_calibration_file=_relative(v7_file),
             v7_calibration_sha256=v7_sha, base_calibration=base, addon_calibration_file=_relative(path), v4_overlay_sha256_after=cache.file_sha(OVERLAY)))
     _publish(path, text)
+    check.forget_calibration_read(path)   # prereg item 31(a): the file this process just wrote is read fresh by the check below
     try:
         for c in calibrated:      # 训练任务读这个文件时的核对（S10b §4.2）必须通过
             if calibration.load_addon_weights(c) != dict(time_weight=results[c]["time_weight"], space_weight=results[c]["space_weight"]):
