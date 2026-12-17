@@ -220,17 +220,33 @@ def action_bank(system: str, rng_of) -> tuple[np.ndarray, list, str]:
     return U, classes, hashlib.sha256(np.ascontiguousarray(U).tobytes()).hexdigest()
 
 
-def dw_crossing_flags(x_own: np.ndarray, x_int: np.ndarray, well: float) -> dict:
+def dw_well_labels(x: np.ndarray, well: float, start_label: int = 0) -> np.ndarray:
+    """Hysteresis well labels of an x sequence: +1 / -1 once x passes +-well / 2, else the previous label. start_label is the
+    label carried in from the history before x[0] (0 = not known: stays 0 until x leaves the central band)."""
+    cur = int(start_label); out = []
+    for v in np.asarray(x):
+        cur = 1 if v > .5*well else -1 if v < -.5*well else cur
+        out.append(cur)
+    return np.array(out)
+
+
+def dw_crossing_flags(x_own: np.ndarray, x_int: np.ndarray, well: float, start_label: int | None = None,
+                      x_history: np.ndarray | None = None) -> dict:
     """§4b item 4: the four booleans of a double-well evaluation window from the x coordinates of the own branch and the
     intervention branch (ticks s .. s + T, hysteresis at +-well / 2): own branch crosses, intervention branch crosses, either
-    crosses, the intervention changes the final well."""
-    def labels(x):
-        cur = 1 if x[0] >= 0 else -1; out = []
-        for v in x:
-            cur = 1 if v > .5*well else -1 if v < -.5*well else cur
-            out.append(cur)
-        return np.array(out)
-    a, b = labels(np.asarray(x_own)), labels(np.asarray(x_int))
-    own, inter = bool((np.diff(a) != 0).any()), bool((np.diff(b) != 0).any())
+    crosses, the intervention changes the final well.
+    DSET3-fix1 (Codex DSET3 P2-2): the label at the window start is inherited from the history (x_history = x at ticks
+    0 .. s, or start_label directly), never re-derived from the sign of x[s]: a start inside the central band would otherwise
+    count a return to the original well as a crossing. With neither given the start label is 'unknown' (0) and only a
+    change between the two wells counts; final_well_changed needs both final labels known."""
+    if start_label is None:
+        start_label = int(dw_well_labels(x_history, well)[-1]) if x_history is not None else 0
+    if start_label not in (-1, 0, 1):
+        raise ValueError("start_label must be -1, 0 or +1")
+    a, b = dw_well_labels(x_own, well, start_label), dw_well_labels(x_int, well, start_label)
+    def crosses(lab):                                   # a switch between the two wells (0 -> +-1 is not a crossing)
+        k = lab[lab != 0]
+        return bool((np.diff(k) != 0).any())
+    own, inter = crosses(a), crosses(b)
     return {"own_crosses": own, "intervention_crosses": inter, "any_crosses": own or inter,
-            "final_well_changed": bool(a[-1] != b[-1])}
+            "final_well_changed": bool(a[-1] != 0 and b[-1] != 0 and a[-1] != b[-1])}

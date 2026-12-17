@@ -201,7 +201,9 @@ def main():
                          +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
                          +(("src/po_jepa/tubelet_probe.py",) if paired else ())
                          +encoders.generator_sources(spec.knobs.encoder)
-                         +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())}
+                         +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
+                         # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
+                         +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
                        device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -223,6 +225,13 @@ def main():
                 if old.get(TABLETOP_SOURCE) != generator_sources[TABLETOP_SOURCE]:
                     raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 tabletop.py 生成的（SHA "
                                      f"{str(old.get(TABLETOP_SOURCE))[:12]}，现在 {generator_sources[TABLETOP_SOURCE][:12]}）；"
+                                     "换一个输出目录，或者先移走旧特征")
+            if SCHEDULE_SOURCE in generator_sources:
+                # DSET3-fix1（Codex DSET3 P2-1）：动作生成器改过的旧轨迹不能跳过，否则新旧动作日程混在一个数据集里
+                old = json.loads((folder/"manifest.json").read_bytes())["generation"]["generator_source_sha256"]
+                if old.get(SCHEDULE_SOURCE) != generator_sources[SCHEDULE_SOURCE]:
+                    raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 physlaw/schedule.py 生成的（SHA "
+                                     f"{str(old.get(SCHEDULE_SOURCE))[:12]}，现在 {generator_sources[SCHEDULE_SOURCE][:12]}）；"
                                      "换一个输出目录，或者先移走旧特征")
             continue
         if folder.exists():
@@ -646,6 +655,7 @@ def _fake_encoder(torch):
 
 
 TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成器版本 = 这个文件的 SHA
+SCHEDULE_SOURCE = "src/po_jepa/physlaw/schedule.py"   # DSET3-fix1：schedule=v13 的动作生成器版本 = 这个文件的 SHA
 TABLETOP_CLOCK_NOTE = ("time_seconds fields are the model clock shared by all v7 systems (tick x 0.25 s, checked by the locked "
                        "runtime/cache.py); physical time = tick x physical_tick_seconds")
 
@@ -660,7 +670,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if variants is None:
         from po_jepa import variants
     from po_jepa import encoders, systems
-    records, missing, generators = [], [], set()
+    records, missing, generators, schedulers = [], [], set(), set()
     for tid in (t for t in range(spec.count) if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
@@ -703,6 +713,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                     or m.get("clock_note") != TABLETOP_CLOCK_NOTE):
                 raise ValueError(f"trajectory {tid}: 没有记 tabletop 的物理 tick 时长（physical_tick_seconds = "
                                  f"{systems.control_period(spec.system)}），或记的不对")
+        if getattr(spec.knobs, "schedule", None) == "v13":
+            # DSET3-fix1（Codex DSET3 P2-1）：同一数据集的轨迹必须是同一版 physlaw/schedule.py 生成的
+            schedulers.add(m["generation"]["generator_source_sha256"].get(SCHEDULE_SOURCE))
         records.append(dict(trajectory_id=tid, split=m["split"], manifest_sha256=complete["manifest_sha256"],
                             evidence_role=m["generation"]["evidence_role"],
                             max_abs=m["feature_stats"]["max_abs"],
@@ -711,6 +724,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if missing:
         raise SystemExit(f"还有 {len(missing)} 条没编码完（例如 {missing[:5]}），先把所有分片跑完"
                          + ("（前 2000 条用 reuse，其余用 encode）" if spec.base is not None else ""))
+    if len(schedulers) > 1 or None in schedulers:
+        raise ValueError(f"{spec.tag} 的轨迹来自 {len(schedulers)} 版不同的 physlaw/schedule.py（或没有记），新旧动作日程不能混在"
+                         "一个数据集里")
     if len(generators) > 1:
         raise ValueError(f"{spec.tag} 的轨迹来自 {len(generators)} 版不同的 tabletop.py（SHA "
                          f"{sorted(str(g)[:12] for g in generators)}），新旧物理不能混在一个数据集里")

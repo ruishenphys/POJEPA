@@ -71,8 +71,7 @@ PARAMS = {
     # S23b：二阶场景（物理与渲染在 po_jepa.second_order，那里的 PARAMS 就是这五项；范围的依据见 docs/segments/S23a.md §3）
     # PRAND：二阶场景的 drive 乘各自的动作常数 K（单摆 4、小车摆 1.5、弹球 1.5；波动是激振源速度 SPEED = 0.4），默认 1 = 原式；
     # 小车摆另加 gravity（原常数 G = 9.81）和 pole_damping（原常数 POLE_DAMPING = 0.1 s⁻¹）
-    # DSET3：g/l 下限 4 → 0.4、drive 下限 0.25 → 0.08，给 S8 决定 1 的选项 C（慢的小摆）留出区间；只放宽允许范围，默认值不变
-    "pendulum": {"g_over_l": (9.81, (.4, 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.08, 4.))},
+    "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
     "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
     "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4)), "drive": (1., (.25, 2.5))},
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.)), "gravity": (9.81, (2., 20.)),
@@ -111,6 +110,11 @@ def _schedule_systems(d3: str) -> tuple:
 
 
 SCHEDULE_SYSTEMS = _schedule_systems(V13_CHOICES["D3"])
+# D1 = C 的慢小摆超出单摆现有的允许范围（g/l ≥ 4、drive ≥ 0.25）；只有选 C 时才就地放宽（g/l 下限 0.4、drive 下限 0.08，默认值不变；
+# 就地改内层 dict，second_order.PARAMS 是同一个对象）。选 A、B 时 PARAMS 与原来逐项相同
+_PARAMS_V13_WIDEN = {"A": {}, "B": {}, "C": {"pendulum": {"g_over_l": (9.81, (.4, 16.)), "drive": (1., (.08, 4.))}}}
+for _system, _ranges in _PARAMS_V13_WIDEN[V13_CHOICES["D1"]].items():
+    PARAMS[_system].update(_ranges)
 HORIZONS = (32, 64, 128)       # S24a：轨迹的控制 tick 数（帧数 = horizon+1；二阶场景另多 t = −1 一帧）
 # S24b 时间采样（docs/segments/S24b.md）
 FPS = (2, 4, 8, 16)             # 帧率；4 = 原来的每 tick 一帧。帧数 = horizon·fps/4 + 1
@@ -328,13 +332,13 @@ def _check_prand_table() -> None:
     外推区间与训练区间相接（ext_lo = hi 或 ext_hi = lo）、不重叠；对数刻度的区间端点为正；组合里的参数在表里、一侧是 hi/lo。
     DSET3：PRAND_V13 换过区间的表同样要过这些检查。"""
     assert V13_CHOICES["D1"] in _PRAND_V13_OPTIONS and set(_PRAND_V13_OPTIONS) == set(_V13_FIXED_OPTIONS)
-    tables = list(PRAND.items())
-    for option in _PRAND_V13_OPTIONS.values():            # 三个选项的表都核（不只是当前选中的）
+    tables = [(s, t, {}) for s, t in PRAND.items()]
+    for key, option in _PRAND_V13_OPTIONS.items():        # 三个选项的表都核（不只是当前选中的），按该选项放宽后的允许范围
         assert set(option) <= set(PRAND)
-        tables += [(s, {**PRAND[s], **option[s]}) for s in option]
-    for system, table in tables:
+        tables += [(s, {**PRAND[s], **option[s]}, _PARAMS_V13_WIDEN[key]) for s in option]
+    for system, table, widen in tables:
         for name, r in table.items():
-            default, (lo, hi) = PARAMS[system][name]
+            default, (lo, hi) = widen.get(system, {}).get(name, PARAMS[system][name])
             assert not isinstance(default, int), (system, name)
             assert lo <= r.lo < r.hi <= hi, (system, name)
             if r.ext_lo is not None:

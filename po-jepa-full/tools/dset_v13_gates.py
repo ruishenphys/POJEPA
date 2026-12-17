@@ -47,6 +47,7 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     main = load(d, "main_scenes_dryrun.json"); m1 = load(d, "m1_v13_summary.json"); m1x = load(d, "m1_v13_t16_cm.json")
     m2 = load(d, "m2_s1_variants.json"); m3 = load(d, "m3_v13_summary.json"); s5a = load(d, "s5_main_all_grouped.json")
     s5one = load(d, "s5_main.json"); t16 = load(d, "main_t16.json"); scan = load(d, "d1c_feasibility_scan.json")
+    zd = load(d, "main_s4_zero_donor.json")   # DSET3-fix1 (Codex P2-3): S4 with zero donors allowed (1000 ids); preferred
     rev = d2 == "A"
     out = {}
     # ---- double well
@@ -55,8 +56,10 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
         s1 = dw["S1"]
         out[("double_well", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
                                          f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
-        s4 = dw["S4_T8"]["by_class"]
-        out[("double_well", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.0%}")
+        key = f"double_well_{(3.0, 12.0) if d1 == 'A' else (1.0, 4.0)}_T8"
+        s4 = zd[key]["by_class"] if zd else dw["S4_T8"]["by_class"]
+        out[("double_well", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}",
+                                         "zero donors allowed" if zd else "")
         b = dw["S6_by_param_bin"]
         hard = d1 in ("B", "C")
         out[("double_well", "S6")] = gate(b["cells_over_16px"] == 0 or not hard,
@@ -74,11 +77,11 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
         s1 = pe["S1"]
         out[("pendulum", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
                                       f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
-        s4 = dict(pe["S4_T8"]["by_class"])
-        note = ""
+        s4 = dict(zd["pendulum_None_T8"]["by_class"] if zd else pe["S4_T8"]["by_class"])
+        note = "zero donors allowed" if zd else ""
         if rev:
-            s4.pop("C"); note = "class C reported only"
-        out[("pendulum", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.0%}", note)
+            s4.pop("C"); note += "; class C reported only"
+        out[("pendulum", "S4")] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}", note)
         b = pe["S6_by_param_bin"]
         out[("pendulum", "S6")] = gate(True, f"{b['cells_over_16px']}/{b['cells']} cells over", "diagnostic (S7 carries readability)")
     else:

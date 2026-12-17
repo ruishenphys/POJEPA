@@ -214,6 +214,21 @@ def test_residual_subsets_and_bank():
 def test_dw_crossing_flags():
     f = E.dw_crossing_flags([1., .8, -.9, -1.], [1., 1., 1., 1.], 1.)
     assert f == {"own_crosses": True, "intervention_crosses": False, "any_crosses": True, "final_well_changed": True}
+    # Codex DSET3 P2-2: a window that starts inside the central band inherits the well from the history
+    hist = [-1., .1]
+    win = [.1, -.1, -.6]
+    assert not E.dw_crossing_flags(win, win, 1., x_history=hist)["own_crosses"]
+    assert not E.dw_crossing_flags(win, win, 1., start_label=-1)["own_crosses"]
+    assert not E.dw_crossing_flags(win, win, 1.)["own_crosses"]          # unknown start: 0 -> -1 is not a crossing
+    back = [.1, .3, -.2, -.7]                                            # into the band and back to the original well
+    over = [.1, .3, .6, .9]                                              # through the band into the other well
+    assert not E.dw_crossing_flags(back, back, 1., x_history=hist)["own_crosses"]
+    f = E.dw_crossing_flags(over, back, 1., x_history=hist)
+    assert f["own_crosses"] and not f["intervention_crosses"] and f["final_well_changed"]
+    f = E.dw_crossing_flags([.1, .2], [.1, -.7], 1.)                     # own final unknown (never left the band)
+    assert not f["final_well_changed"] and f["intervention_crosses"] is False
+    with pytest.raises(ValueError):
+        E.dw_crossing_flags(win, win, 1., start_label=2)
 
 
 # ———————————————————— schedule=v13 knob (main scenes) ————————————————————

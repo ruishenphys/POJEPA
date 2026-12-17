@@ -311,7 +311,11 @@ def s4(scene, R, T=8):
             if s+T > 64:
                 continue
             k = (i*7+s) % len(Ub)
-            while np.array_equal(Ub[k, s:s+T], R["U"][i, s:s+T]) or not Ub[k, s:s+T].any():
+            # DSET3-fix1 (Codex DSET3 P2-3): the donor is any bank window that differs from the own one (zero windows
+            # included, as in the registered bank); r10 §6 S4 asks for a non-zero counterfactual branch only when the own
+            # window is all zero (class C and release phases)
+            own_zero = not R["U"][i, s:s+T].any()
+            while np.array_equal(Ub[k, s:s+T], R["U"][i, s:s+T]) or (own_zero and not Ub[k, s:s+T].any()):
                 k = (k+1) % len(Ub)
             rows.append((i, s, k))
     idx = np.array([r[0] for r in rows]); st = np.array([r[1] for r in rows]); dk = np.array([r[2] for r in rows])

@@ -186,7 +186,9 @@ def _draw_phase(g, phase: str, sched: SystemSchedule):
     if phase == "explore":
         L = _int(g, *EXPLORE)
         if g.random() < EXPLORE_ZERO:
-            g.random(3)                                        # keep the consumption fixed per segment
+            g.random(3)                                        # same 3 uniforms as draw_value (a corner-tier value draws
+                                                               # one more integer, so the consumption is not fixed per segment;
+                                                               # the registered sequence is kept as is: Codex DSET3 P3)
             return L, zero, None
         u, tier = draw_value(g, sched.threshold_grid); return L, u, tier
     raise ValueError(phase)
