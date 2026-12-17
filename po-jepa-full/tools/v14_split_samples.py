@@ -88,7 +88,9 @@ def main():
                 g.paste(strip[f], (c*(256+4), 20))
         gif[0].save(out/f"{TB.SCENE_OF[name].system}_{TB.SCENE_OF[name].scene_order}_{name}.gif", save_all=True,
                     append_images=gif[1:], duration=250, loop=0)
-    fig.suptitle("原 M2 拆出的 5 个场景：每行左两条是普通轨迹，右一条是最弱参数角（γ=0.4、μ=0.3、μs/μk=1.5、质量 2）\n"
+    c = T.CONFIGS[T.ACTIVE]
+    fig.suptitle(f"原 M2 拆出的 5 个场景（参数组 {T.ACTIVE}：g0={c['G0']}, F0={c['F0']}）：每行左两条普通轨迹，右一条最弱参数角"
+                 f"（γ={c['gamma_hi']}、μ={c['mu_hi']}、μs/μk=1.5、质量 2）\n"
                  "线 = 64 tick 的轨迹（每点 1 tick），黑圈 = tick 0 的位置，底图 = 最后一帧", fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, .97))
     fig.savefig(out/"fig1_scene_examples.png", dpi=110)

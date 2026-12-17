@@ -13,7 +13,8 @@ calibrate_u_min / exam_windows replace the three parts below). Criteria (spec v1
 sigma is a parameter (2.3 px temporary, r10; the 3060 measurement replaces it): the raw pixel numbers are stored, every
 threshold is applied afterwards.
 
-Usage: python tools/v14_split_weakest_corner.py OUT_DIR [N_TRAJ] [N_STATES] [WORKERS]
+Usage: python tools/v14_split_weakest_corner.py OUT_DIR [N_TRAJ] [N_STATES] [WORKERS]   (N_STATES = 0: skip part 2)
+The scenes run with their current textbook_m2.ACTIVE configuration and v1.4 schedule rows.
 """
 import json
 import math
@@ -72,6 +73,7 @@ def segment_effects(args):
         driven = a_ext > 0
         static = bool(np.all(np.hypot(*v0.T)[driven] == 0.) and np.all(a_ext[driven] <= m.mu_s(st)[driven]))
         out.append({"scene": name, "id": tid, "cls": sch.cls, "phase": seg.phase, "L": seg.end-seg.start,
+                    "start": seg.start, "natural_end": seg.natural_end, "full": seg.natural_end+AFTER <= S.HORIZON,
                     "tier": seg.tier, "amp": float(math.hypot(*seg.value)), "static": static, "effect": eff})
     return out
 
@@ -159,9 +161,11 @@ def main():
         seg = [r for rows in pool.imap_unordered(_seg, [(n, i) for n in names for i in range(n_traj)], chunksize=4)
                for r in rows]
         (out/"segments.json").write_text(json.dumps(seg))
-        um = [r for rows in pool.imap_unordered(_um, [(n, k) for n in ("tilt_single_puck", "push_single_puck")
-                                                   for k in range(n_states)], chunksize=2) for r in rows]
-        (out/"u_min.json").write_text(json.dumps(um))
+        um = [] if n_states == 0 else \
+            [r for rows in pool.imap_unordered(_um, [(n, k) for n in ("tilt_single_puck", "push_single_puck")
+                                                     for k in range(n_states)], chunksize=2) for r in rows]
+        if n_states:
+            (out/"u_min.json").write_text(json.dumps(um))
         ex = [r for rows in pool.imap_unordered(_ex, [(n, i) for n in names for i in range(n_traj)], chunksize=4) for r in rows]
         (out/"exam_windows.json").write_text(json.dumps(ex))
     print(len(seg), len(um), len(ex))

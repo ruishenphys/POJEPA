@@ -93,7 +93,7 @@ def test_modes_of_the_two_systems():
 def test_friction_range_and_extrapolation_candidates(name):
     m = T.MODELS[name]
     mus = np.array([m.setup(i).params["mu"] for i in range(400)])
-    assert mus.min() >= 0. and mus.max() <= .3
+    assert mus.min() >= 0. and mus.max() <= T.MU.hi == T.CONFIGS[T.ACTIVE]["mu_hi"]
     assert abs((mus == 0.).mean()-.4) < .08
     ext = [m.setup(i, mode="extrap") for i in range(120)]
     chosen = {st.meta["extrap"] for st in ext}
@@ -102,7 +102,7 @@ def test_friction_range_and_extrapolation_candidates(name):
     assert chosen == expected
     for st in ext:
         k = st.meta["extrap"]
-        lo, hi = (.3, .6) if k == "mu" else (2., 3.)
+        lo, hi = (T.MU.ext_lo, T.MU.ext_hi) if k == "mu" else (2., 3.)
         assert lo <= st.params[k] <= hi
 
 
@@ -120,14 +120,16 @@ def test_a0_starts_at_rest_and_actions_are_open_loop(name):
             assert not st.geometry["v0"].any()
         # the coefficients never change the actions
         assert np.array_equal(m.setup(i, params={"gamma": .1, "mu": .2}).geometry["x0"], st.geometry["x0"])
-    assert {"A", "A0", "B", "C", "E"} <= seen and "D" not in seen
+    want = {"A", "A0", "B", "C", "E"} if name.startswith("tilt") else {"A", "A0", "C", "E"}
+    assert seen == want
     st = m.setup(5, at_rest=True)
     assert not st.geometry["v0"].any() and st.meta["at_rest"]
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_explore_class_rests_after_every_push(name):
-    lo, hi = S.PUCK_SETTLE
+    lo, hi = 6, 12                       # the provisional settle of the puck scenes (schedule.PUCK_SETTLE)
+    assert S.PUCK_SETTLE == (lo, hi)
     g = T.MODELS[name]
     n_e = 0
     for i in range(600):
@@ -140,6 +142,24 @@ def test_explore_class_rests_after_every_push(name):
             if any(a.value):
                 assert not any(b.value) and (lo <= b.natural_end-b.start <= hi)
     assert n_e > 40
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_v14_floors_and_dropped_lengths(name):
+    """Every non-zero segment: its length has a floor and |u| >= floor (open loop: the floor depends on L only)."""
+    rule = S.schedule_of(name, "v14").amp
+    shortest = 3 if name.startswith("tilt") else 5
+    assert min(rule.lengths) == shortest and rule.floor(shortest) > rule.floor(16)
+    n_seg = 0
+    for i in range(300):
+        sch = T.MODELS[name].plan(i)
+        assert sch.meta.get("version") == "v14"
+        for seg in sch.segments:
+            if any(seg.value):
+                n_seg += 1
+                L = seg.natural_end-seg.start
+                assert L in rule.lengths and math.hypot(*seg.value) >= rule.floor(L)-1e-12, (i, seg)
+    assert n_seg > 600
 
 
 def _no_friction(m, n, masses):

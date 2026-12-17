@@ -41,8 +41,21 @@ from .mechanics import BOX, ForcedBodies
 from .render import MARKER_COLOR, Canvas
 
 HORIZON = 64
-MU = Coef(0., .3, .3, .6, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
-GAMMA = Coef(0., .4, log=False, p_zero=.3, term="linear drag", unit="1/tick")
+# Gains and dissipation ranges (spec v1.4 §1: the weakest corner must stay learnable; tools/v14_split_design_scan.py and
+# tools/v14_split_calibrate.py). C0 = forced_bodies' gains with the v1.3 friction range; the others are the candidates scanned.
+CONFIGS = {
+    "C0": {"G0": 1.5, "F0": 1.75, "mu_hi": .3, "gamma_hi": .4},
+    "C1": {"G0": 3.0, "F0": 3.5, "mu_hi": .3, "gamma_hi": .4},
+    "C3": {"G0": 2.25, "F0": 2.625, "mu_hi": .15, "gamma_hi": .2},
+    "C4": {"G0": 3.0, "F0": 3.5, "mu_hi": .15, "gamma_hi": .2},
+    # C5: "keep the pucks moving" (dry run only): gain x2, friction and drag ranges a sixth / a quarter of C0, no
+    # free-evolution class (its weight goes to A)
+    "C5": {"G0": 3.0, "F0": 3.5, "mu_hi": .05, "gamma_hi": .1, "no_C": True},
+}
+ACTIVE = "C3"   # V14-split recommendation (gain x1.5, dissipation ranges halved), pending Jerry
+_C = CONFIGS[ACTIVE]
+MU = Coef(0., _C["mu_hi"], _C["mu_hi"], 2*_C["mu_hi"], log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
+GAMMA = Coef(0., _C["gamma_hi"], log=False, p_zero=.3, term="linear drag", unit="1/tick")
 RATIO = Coef(1., 1.5, log=False, term="static friction", unit="mu_s/mu_k")
 
 
@@ -53,6 +66,8 @@ def _mass(extrap: bool) -> Coef:
 class TextbookPucks(ForcedBodies):
     """One scene of the kinematics or newton system: forced_bodies with a fixed coupling (MODE) and body count (COUNTS)."""
     MODE = ""
+    G0 = _C["G0"]                 # kinematics: tilt acceleration per unit action (px/tick^2)
+    F0 = _C["F0"]                 # newton: force per unit action (mass px/tick^2)
     COUNTS = (1,)                 # training body counts (equal shares); the shape "n4" holds out 4 bodies
     MARKER = False
     I1A_READOUT = "ctx32"
@@ -87,7 +102,7 @@ class TextbookPucks(ForcedBodies):
     # —— actions (v1.3 schedule, stream 1) ——
     def plan(self, trajectory_id) -> schedule.Schedule:
         """The schedule of an id (open loop: drawn from the action stream only, never from a state or a coefficient)."""
-        return schedule.generate(self.name, core.rng(self.name, trajectory_id, core.STREAM_ACTION), HORIZON)
+        return schedule.generate(self.name, core.rng(self.name, trajectory_id, core.STREAM_ACTION), HORIZON, version="v14")
 
     def actions(self, trajectory_id) -> np.ndarray:
         return self.plan(trajectory_id).u
@@ -102,7 +117,7 @@ class TextbookPucks(ForcedBodies):
         st = super().setup(trajectory_id, mode, shape, worlds, palette, params)
         geo = dict(st.geometry)
         if at_rest is None:
-            at_rest = schedule.schedule_of(self.name).a0_rest_start and self.plan(trajectory_id).cls == "A0"
+            at_rest = schedule.schedule_of(self.name, "v14").a0_rest_start and self.plan(trajectory_id).cls == "A0"
         if at_rest:
             geo["v0"] = np.zeros_like(geo["v0"])
         return Setup(st.system, st.trajectory_id, {**st.params, "mode": self.MODE},
@@ -133,7 +148,7 @@ class TiltSinglePuck(TextbookPucks):
     COEFS = {"m0": _mass(False), "gamma": GAMMA, "mu": MU, "ratio": RATIO}
     COMBOS = ((("gamma", "hi"), ("mu", "hi")), (("gamma", "hi"), ("mu", "lo")))
     COORDS = {"gamma": "linear drag rate b / m", "mu": "kinetic friction mu_k g_f (px/tick^2)"}
-    ACTION_MANIFEST = {"quantity": "table tilt: the same acceleration g0 u on every puck", "gain": {"g0": ForcedBodies.G0},
+    ACTION_MANIFEST = {"quantity": "table tilt: the same acceleration g0 u on every puck", "gain": {"g0": _C["G0"]},
                        "unit": "px/tick^2", "zero_action": "level table, friction and drag still act"}
     LAWS = ("L1", "L2", "L13", "friction")
 
@@ -162,7 +177,7 @@ class PushSinglePuck(TextbookPucks):
     COEFS = {"m0": _mass(True), "gamma": GAMMA, "mu": MU, "ratio": RATIO}
     COMBOS = ((("m0", "hi"), ("mu", "hi")), (("gamma", "hi"), ("mu", "lo")))     # forced_bodies' two corners
     COORDS = {"log_m0": "ln m0", "gamma": "linear drag rate b / m", "mu": "kinetic friction mu_k g_f (px/tick^2)"}
-    ACTION_MANIFEST = {"quantity": "force on the puck", "gain": {"F0": ForcedBodies.F0}, "unit": "mass*px/tick^2",
+    ACTION_MANIFEST = {"quantity": "force on the puck", "gain": {"F0": _C["F0"]}, "unit": "mass*px/tick^2",
                        "zero_action": "no external force, friction and drag still act"}
     LAWS = ("L1", "L2", "friction", "impulse", "superposition")
 
@@ -182,7 +197,7 @@ class PushAllPucks(PushSinglePuck):
     COEFS = {"m0": _mass(True), "m1": _mass(True), "m2": _mass(False), "m3": _mass(False),
              "gamma": GAMMA, "mu": MU, "ratio": RATIO}
     COORDS = {"log_m0": "ln m0", "log_m1": "ln m1", "gamma": "linear drag rate b / m", "mu": "kinetic friction (px/tick^2)"}
-    ACTION_MANIFEST = {"quantity": "the same force on every puck", "gain": {"F0": ForcedBodies.F0}, "unit": "mass*px/tick^2",
+    ACTION_MANIFEST = {"quantity": "the same force on every puck", "gain": {"F0": _C["F0"]}, "unit": "mass*px/tick^2",
                        "zero_action": "no external force, friction and drag still act"}
 
     def coordinates(self, setup) -> dict:
