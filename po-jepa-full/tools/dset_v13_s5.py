@@ -175,9 +175,14 @@ if __name__ == "__main__":
     only = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] != "both" else None
     # DSET3-fix4: argv[6] = S8 decision-1 option whose main-scene configuration to test (A default; B: double well [1, 4];
     # C: double well [1, 3.5] and the slow small pendulum M.PEND_C). Each entry records its config; the gate tool matches it.
+    # Option B only changes the double well, so it builds the double well only: its pendulum evidence is the option-A file's
+    # (same config), and a second copy would make the gate tool refuse the duplicate (Codex DSET3-fix4 P3). Files, from one dir:
+    #   python tools/dset_v13_s5.py DATA/s5_main_all_grouped.json   100 all positive both A
+    #   python tools/dset_v13_s5.py DATA/s5_main_all_grouped_B.json 100 all positive both B   (double well only)
+    #   python tools/dset_v13_s5.py DATA/s5_main_all_grouped_C.json 100 all positive both C
     option = sys.argv[6] if len(sys.argv) > 6 else "A"
     setups = {"A": (("double_well", (3., 12.), None), ("pendulum", None, None)),
-              "B": (("double_well", (1., 4.), None), ("pendulum", None, None)),
+              "B": (("double_well", (1., 4.), None),),
               "C": (("double_well", (1., 3.5), None), ("pendulum", None, M.PEND_C))}[option]
     for scene, drive, pend in setups:
         if only and scene != only:

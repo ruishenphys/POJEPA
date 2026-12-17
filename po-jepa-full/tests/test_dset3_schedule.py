@@ -488,3 +488,34 @@ def test_gate_verdicts_use_only_main_scene_entries_whose_config_matches(tmp_path
     (tmp_path/"main_scenes_dryrun.json").write_text(json.dumps(main))
     with pytest.raises(ValueError):
         G.verdicts(tmp_path, "B", "A")
+
+
+def test_gate_reads_s5_files_of_all_options_together(tmp_path):
+    """Codex DSET3-fix4 P3: A, B and C S5 files sit in one directory. Option B's file holds the double well only, its pendulum
+    comes from the A file (same config); a duplicate pendulum entry with the A config is refused, never double counted."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_gates as G
+    import dset_v13_mainscenes as MS
+    import dset_v13_s5 as S5
+
+    src = Path(S5.__file__).read_text()
+    assert '"B": (("double_well", (1., 4.), None),),' in src      # the B setup builds the double well only
+
+    def s5_entry(cfg):
+        r = {k: {"gain_upper95": .001, "crt_p": .5} for k in ("u_x", "u_y", "length")}
+        return {**r, "all_starts": True, "positive_control": {"0.05": {"detected_share": 1.}}, "config": cfg}
+    a = {"double_well": s5_entry(MS.config("double_well", (3., 12.))), "pendulum": s5_entry(MS.config("pendulum"))}
+    b = {"double_well": s5_entry(MS.config("double_well", (1., 4.)))}
+    c = {"double_well": s5_entry(MS.config("double_well", (1., 3.5))),
+         "pendulum": s5_entry(MS.config("pendulum", None, MS.PEND_C))}
+    for name, f in (("", a), ("_B", b), ("_C", c)):
+        (tmp_path/f"s5_main_all_grouped{name}.json").write_text(json.dumps(f))
+    for d1 in "ABC":
+        v = G.verdicts(tmp_path, d1, "A")
+        assert v[("double_well", "S5")]["verdict"] == "pass" and v[("pendulum", "S5")]["verdict"] == "pass", d1
+    (tmp_path/"s5_main_all_grouped_B.json").write_text(json.dumps({**b, "pendulum": a["pendulum"]}))
+    with pytest.raises(ValueError):
+        G.verdicts(tmp_path, "B", "A")
