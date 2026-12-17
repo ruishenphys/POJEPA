@@ -136,11 +136,53 @@ def fig7(out, scene="tilt_single_puck", tid=30053, limit=20):
 
 
 def main():
+    if "--static" in sys.argv:
+        out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True); fig8(out); return
     out, cal23, cal12, run0, run3, run4 = map(Path, sys.argv[1:7])
     out.mkdir(parents=True, exist_ok=True)
     fig5(out, [(2.3, cal23, ("C1", "C3", "C4", "C5")), (1.2, cal12, ("C0", "C3", "C4"))]); fig6(out, run0, run3, run4)
     if "--hang" in sys.argv:      # needs textbook_m2.ACTIVE = "C3" (the C3 corner reproduces the hang; C4's corner run had none)
         print(json.dumps(fig7(out), indent=1)[:600])
+
+
+
+def fig8(out):
+    """Every push must move the puck (Jerry 2026-12-17 14:18 UTC): the amplitude band left per config, and the production model's
+    8-tick displacement of a puck at rest at the worst static friction against |u| (active config)."""
+    import math as _m
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import v14_split_calibrate as C
+    fig, axes = plt.subplots(1, 2, figsize=(15, 4.8))
+    cfgs = ("C0", "C3", "C4")
+    for k, c in enumerate(cfgs):
+        for j, fam in enumerate(("tilt", "push")):
+            lo = C.static_floor(fam, T.CONFIGS[c])
+            y = k*3+j
+            if lo <= .5:
+                axes[0].barh(y, .5-lo, left=lo, color=f"C{j}", alpha=.8)
+                axes[0].text(lo-.01, y, f"{lo:.2f}", ha="right", va="center", fontsize=8)
+            else:
+                axes[0].text(.02, y, f"需要 ≥ {lo:.2f}，超过动作上限 0.5：推不动", va="center", color="r", fontsize=9)
+    axes[0].set_yticks([k*3+j for k in range(3) for j in range(2)])
+    axes[0].set_yticklabels([f"{c} {f}" for c in cfgs for f in ("倾斜", "推力")])
+    axes[0].set_xlim(0, .55); axes[0].axvline(.5, color="k", ls="--", lw=1)
+    axes[0].set_title("加“推得动”下限后剩下的推力幅值区间 |u|（含外推，余量 1.2 倍）")
+    m = T.MODELS["push_single_puck"]
+    for lab, p in (("摩擦外推上限 μ=0.3、质量 2", {"mu": T.MU.ext_hi, "m0": 2.}), ("质量外推上限 3、μ=0.15", {"mu": T.MU.hi, "m0": 3.}),
+                   ("训练最弱角 μ=0.15、质量 2", {"mu": T.MU.hi, "m0": 2.})):
+        st = m.setup(7, params={"gamma": T.GAMMA.hi, "ratio": T.RATIO.hi, **p}, at_rest=True)
+        _, x = m.start(st); x0 = x[:2].copy()
+        d = np.array([128., 128.])-x0; d /= np.linalg.norm(d)
+        amps = np.linspace(.05, .5, 46); disp = []
+        for a in amps:
+            u = np.zeros((64, 2)); u[:8] = a*d
+            disp.append(float(np.linalg.norm(m.advance(x, u, st, 0, 8)[-1][:2]-x0)))
+        axes[1].plot(amps, disp, ".-", label=lab)
+    axes[1].axvline(S.PUCK_STATIC_FLOOR["push_pucks"], color="r", ls="--", lw=1)
+    axes[1].text(S.PUCK_STATIC_FLOOR["push_pucks"]+.005, 1, f"推力下限 {S.PUCK_STATIC_FLOOR['push_pucks']}", color="r")
+    axes[1].set_xlabel("|u|"); axes[1].set_ylabel("推 8 tick 后的位移（像素）")
+    axes[1].set_title(f"生产模型：静止的盘被推 8 tick 的位移（推·单盘，{T.ACTIVE}）；0 = 推不动"); axes[1].legend(fontsize=8)
+    fig.tight_layout(); fig.savefig(out/"fig8_every_push_moves.png", dpi=110); plt.close(fig)
 
 
 if __name__ == "__main__":
