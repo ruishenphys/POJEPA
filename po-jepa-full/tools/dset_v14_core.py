@@ -28,7 +28,7 @@ import dset_v13_mainscenes as M  # noqa: E402
 from po_jepa.physlaw import learnability as LN, schedule as S  # noqa: E402
 
 SIGMAS = (1.0, 2.3, 4.0)
-READ_CAP_HINT = 64.    # px per tick: the encoder measurement thread saw the readout error grow above this (2026-12-17, provisional)
+READ_CAP_HINT = LN.READ_CAP_PX    # px per tick, DG6 (48 since the encoder measurement, 2026-12-17; 64 was the first hint)
 
 DW_V14 = dict(M.DW_RANGES)                                             # drive [3, 12] (decision 1 = A)
 PEND_FAST = {"g_over_l": (5., 13., True), "damping": (0., .2, False), "drive": (2., 5., True)}
