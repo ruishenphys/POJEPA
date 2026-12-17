@@ -104,16 +104,18 @@ def pushes_into_wall(x: np.ndarray, u, radius: float) -> bool:
     return bool((lo | hi).any())
 
 
-U_CELL_EDGES = (1/6, 2/6)        # |u| thirds of [0, 0.5], the cells of learnability.generate_accepted (shared convention;
-                                 # puck floors are >= 0.16, so u1 stays nearly empty and u2 holds the small pushes)
+U_CELL_EDGES = (1/6, 2/6, .5+1e-9)   # |u| bins of learnability.generate_accepted (shared convention): thirds of [0, 0.5]
+                                     # (u1-u3) and the corner tier above 0.5 (u4); puck floors are >= 0.16, so u1 stays
+                                     # nearly empty and u2 holds the small pushes
 
 
 def acceptance_cells(reports: list, rule: "learnability.AcceptRule" = None) -> dict:
     """Selection-bias diagnostic over one scene's generate_accepted reports (Codex V14-core 23c996f P2, learnability's
     cells): coefficient quartiles from the first generations; "seg:<c>/q<i>/u<j>" = failing share of the full-window
-    segments (all generations) per coefficient quartile x |u| third, "traj:<c>/q<i>" = rejected share of the generated
-    trajectories per quartile; cells with >= rule.min_cell members are judged, worst share > rule.max_cell_reject ->
-    cell_alarm. No alarm does not prove the absence of leakage: run DG5 on the accepted data."""
+    segments (all generations) per coefficient quartile x |u| bin (Codex V14-core cd93838 P3: plus "discarded", the
+    segments thrown away with their rejected generation), "traj:<c>/q<i>" = rejected share of the generated trajectories
+    per quartile; cells with >= rule.min_cell members are judged, worst share > rule.max_cell_reject -> cell_alarm (an
+    engineering threshold, not a bound on bias or leakage). No alarm does not prove the absence of leakage: run DG5 on the accepted data."""
     rule = rule or learnability.AcceptRule()
     gens = [g for r in reports for g in r["attempts"]]
     names = sorted(set.intersection(*(set(g["params"]) for g in gens)))
@@ -125,13 +127,15 @@ def acceptance_cells(reports: list, rule: "learnability.AcceptRule" = None) -> d
             q = int(np.digitize(g["params"][c], edges[c]))+1
             t = traj.setdefault(f"{c}/q{q}", [0, 0]); t[0] += 1; t[1] += g["rejected"]
             for u, ok in g["seg"]:
-                s = seg.setdefault(f"{c}/q{q}/u{int(np.digitize(u, U_CELL_EDGES))+1}", [0, 0]); s[0] += 1; s[1] += not ok
-    cells = {k: {"segments": n, "failing": f, "share": f/n} for k, (n, f) in sorted(seg.items())}
+                s = seg.setdefault(f"{c}/q{q}/u{int(np.digitize(u, U_CELL_EDGES))+1}", [0, 0, 0]); s[0] += 1; s[1] += not ok
+                s[2] += g["rejected"]                                  # discarded with its generation
+    cells = {k: {"segments": n, "failing": f, "share": f/n, "discarded": d, "discard_share": d/n}
+             for k, (n, f, d) in sorted(seg.items())}
     tcells = {k: {"generated": n, "rejected": f, "share": f/n} for k, (n, f) in sorted(traj.items())}
     judged = {**{"seg:"+k: v["share"] for k, v in cells.items() if v["segments"] >= rule.min_cell},
               **{"traj:"+k: v["share"] for k, v in tcells.items() if v["generated"] >= rule.min_cell}}
     worst = max(judged.items(), key=lambda kv: kv[1]) if judged else (None, 0.)
-    return {"cells_coef_quartile_x_u_third": cells, "traj_reject_by_coef_quartile": tcells,
+    return {"cells_coef_quartile_x_u_bin": cells, "u_bin_edges": [0., 1/6, 2/6, .5, math.sqrt(.5)], "traj_reject_by_coef_quartile": tcells,
             "worst_cell": {"cell": worst[0], "share": worst[1]}, "max_cell_reject": rule.max_cell_reject,
             "cell_alarm": bool(worst[1] > rule.max_cell_reject),
             "note": "no alarm does not prove the absence of leakage: run DG5 on the accepted data"}

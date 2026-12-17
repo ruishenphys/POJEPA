@@ -347,8 +347,16 @@ def test_acceptance_cells_find_a_concentrated_rejection():
     rej = sum(v["rejected"] for k, v in tq.items() if k.startswith("mu/"))
     assert 0 < rej/sum(v["generated"] for k, v in tq.items() if k.startswith("mu/")) < .05
     assert c["cell_alarm"] and c["worst_cell"]["cell"] in ("traj:mu/q4", "seg:mu/q4/u2") and c["worst_cell"]["share"] > .05
-    assert tq["mu/q1"]["rejected"] == 0 and c["cells_coef_quartile_x_u_third"]["mu/q4/u2"]["failing"] == rej
-    assert all(v["failing"] == 0 for k, v in c["cells_coef_quartile_x_u_third"].items() if "/u3" in k)
+    assert tq["mu/q1"]["rejected"] == 0 and c["cells_coef_quartile_x_u_bin"]["mu/q4/u2"]["failing"] == rej
+    assert all(v["failing"] == 0 for k, v in c["cells_coef_quartile_x_u_bin"].items() if "/u3" in k)
+    # Codex V14-core cd93838 P3: segments discarded with their trajectory (the passing segment of each rejected generation
+    # too), the corner tier |u| > 0.5 in its own bin u4, bin edges recorded
+    cq = c["cells_coef_quartile_x_u_bin"]
+    assert cq["mu/q4/u2"]["discarded"] == rej and cq["mu/q4/u2"]["discard_share"] == cq["mu/q4/u2"]["share"]
+    assert sum(v["discarded"] for k, v in cq.items() if k.startswith("mu/") and "/u3" in k) == rej
+    assert c["u_bin_edges"] == pytest.approx([0., 1/6, 1/3, .5, math.sqrt(.5)])
+    corner = T.acceptance_cells([{"attempts": [{"params": {"mu": .1}, "rejected": False, "seg": [(.5, True), (.6, True)]}]}])
+    assert {k.split("/")[-1] for k in corner["cells_coef_quartile_x_u_bin"]} == {"u3", "u4"}
     few = T.acceptance_cells(reps, learnability.AcceptRule(min_cell=10**6))
     assert few["worst_cell"] == {"cell": None, "share": 0.} and not few["cell_alarm"]
     clean = [{"attempts": [{**r["attempts"][-1], "rejected": False, "seg": [(.45, True)]}]} for r in reps]

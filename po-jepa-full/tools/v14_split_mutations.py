@@ -49,6 +49,8 @@ M = [
     ("calibration rows with the v1.3 B gaps", CAL, 'settle=SETTLE, gap=SETTLE, amp=S.AmplitudeRule(fl))', 'settle=SETTLE, amp=S.AmplitudeRule(fl))'),
     ("accept summary drops failed ids", ACC, 'rej = sum(len(r["rejected"]) for r in rr)+failed', 'rej = sum(len(r["rejected"]) for r in rr)'),
     ("integrator check never stops", CAL, '    if worst > INTEGRATOR_TOL:', '    if worst > 1e9:'),
+    ("cells: discarded segments not counted", SC, '                s[2] += g["rejected"]', '                s[2] += 0'),
+    ("cells: corner tier merged into u3", SC, 'U_CELL_EDGES = (1/6, 2/6, .5+1e-9)', 'U_CELL_EDGES = (1/6, 2/6)'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]
 
