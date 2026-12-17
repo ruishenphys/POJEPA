@@ -224,14 +224,30 @@ def test_table_shape_and_coverage():
 
 
 def test_table_recheck_sample():
-    """a sample of the table against accept(): up to 2 regenerated ids and 3 fixed first-attempt ids per family."""
+    """a sample of the table (up to 2 regenerated ids and 3 fixed first-attempt ids per family), on any platform:
+    accepted_attempt returns the table's attempt and that attempt meets the rule here. Contact-rich trajectories differ
+    between platforms (MuJoCo floating point; Codex TT6-fix1 on Windows: ood_pair 162 attempt 0 is 3.629 px here and
+    5.753 px there), so whether an earlier attempt would also pass is checked only on the reference platform."""
+    _mujoco()
+    for fam in FAMILIES:
+        retries = sorted(tt.ACCEPT_RETRIES[fam].items())[:2]
+        zeros = [t for t in (7, 1200, 1999) if t not in tt.ACCEPT_RETRIES[fam]]
+        for t, a in retries+[(t, 0) for t in zeros]:
+            assert tt.accepted_attempt(t, fam) == a
+            env = tt.sample_env(t, fam, a)
+            assert not tt.segment_visibility(env, tt.default_segments(t, env))["failing"], (fam, t, a)
+
+
+@pytest.mark.skipif(not (sys.platform.startswith("linux") and sys.version_info[:2] == (3, 12)),
+                    reason="the table was built on Linux, Python 3.12, MuJoCo 4.1.0; first-pass attempts are platform dependent")
+def test_table_first_pass_on_the_reference_platform():
+    """on the platform that built the table, accept() reproduces it (regenerated ids and first-attempt ids)."""
     _mujoco()
     for fam in FAMILIES:
         retries = sorted(tt.ACCEPT_RETRIES[fam].items())[:2]
         zeros = [t for t in (7, 1200, 1999) if t not in tt.ACCEPT_RETRIES[fam]]
         for t, a in retries+[(t, 0) for t in zeros]:
             assert tt.accept(t, fam, reasons=False)["attempt"] == a, (fam, t)
-            assert tt.accepted_attempt(t, fam) == a
 
 
 def test_outside_the_table_is_checked_on_the_fly(monkeypatch):

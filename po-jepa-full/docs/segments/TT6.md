@@ -59,4 +59,8 @@ SIM2（`seg/SIM2-tabletop-sandbox-package` dc2485f）的 `tabletop-sandbox/src/t
 
 - P1（改判据；Jerry 2026-12-17 23:18 UTC 卡上选 A“按相机投影推杆中心算”）：固定 220 px/m 与画面实际像素的比值在 0.69–1.30 之间（44865 个整窗段，`tt6/scripts/projection_check.py`、图 `tt6/fig_tt6_scale_vs_projection.png`）；Codex 反例 ood_mass 测试第 133 条（1932）第 3–10 tick：220 px/m 下 4.20 px，画面上 3.40 px。改为 `pusher_pixels` 相机投影，重建验收表，数见 §2；首版的图和数移到 `tt6/v1_220px/`、`tt6/results/acc_full_220px/`。
 - P2：`tools/tabletop_accept.py` 读写文件指定 UTF-8（CP936 的 Windows 上 `--write` 会失败）。
-- Codex 在 Windows 上重算时 train 7740、ood_count 628 的重抽决定与云端不同：两条都压在线附近，不同平台 MuJoCo 浮点末位不同。数据集以写进 tabletop.py 的表为准，各机器生成同一套编号与 attempt；表外现算的编号才可能因平台不同而不同。
+- Codex 在 Windows 上重算时 train 7740、ood_count 628（首版）以及 ood_pair 162（fix1）的重抽决定与云端不同：都是推杆碰物体的段，云端压线（162 第 1 tick：云端 3.629 px，Windows 5.753 px），接触多的轨迹在不同平台上 MuJoCo 浮点结果会分叉。数据集以写进 tabletop.py 的表为准，各机器用同一套编号与 attempt；表外现算的编号才可能因平台不同而不同。根因（哪一步浮点先分叉）没有查。
+
+## 7. TT6-fix2：Codex TT6-fix1 复审（1 P2）
+
+- P2：`test_table_recheck_sample` 要求本机重算的“第一次通过的 attempt”等于表，在 Windows 上 ood_pair 162 失败（见上）。改为任何平台都只核两件事：`accepted_attempt` 按表返回、表里那个 attempt 在本机满足判据；“第一次通过的 attempt 相同”拆成 `test_table_first_pass_on_the_reference_platform`，只在建表平台（Linux、Python 3.12）跑。3.63 px 线不变。

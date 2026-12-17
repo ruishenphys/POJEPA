@@ -293,7 +293,7 @@
     "tests/test_tt3_tabletop_physics_exam.py": "1f46a96b127ab6b6d8545efa99d2e619f4cc97c4621b7fea42ab11c8c03791f1",
     "tests/test_tt4_tabletop_generator.py": "38d055aaff44e129630b4453e565d2fdabea9a48e80fab34351f2324c1f664f5",
     "tests/test_tt5_pusher_min_command.py": "d44accaed92525fa762a6b402dc43d8d8219345073426c6f2e7e549fc09ad86b",
-    "tests/test_tt6_tabletop_acceptance.py": "ef13ee42c7c81991788953cbe4cf62f7067ac68bc9ff0bb2bda6bf6b8127fa79",
+    "tests/test_tt6_tabletop_acceptance.py": "47b5ee5794cd2f7e5ef2fdf73731b0f8ff513df8819c2870945b8f5f6d6ea7bb",
     "tests/test_v4.py": "8af1d1cca47b15e3c49f8444ce2ad043c9e701ff0a1c2071dde60b2009fe6c91",
     "tests/test_v7_ac.py": "531d02a580f29d56ef7584e77c7879443b229d1327da4dbc64534a82112c2355",
     "tests/test_v7_datasets.py": "8e414ee8a6994282fe8a1a43695cec2a12f95401dfea0277e95986d65b898c32",
