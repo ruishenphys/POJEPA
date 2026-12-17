@@ -217,8 +217,13 @@ def read_frames(env: ev.EnvSpec, directory: Path, index: int, length: int) -> np
         out = np.stack(frames)
     elif env.frames == "pth_tchw_float":
         t = load_tensor(path)
-        if t.ndim != 4 or t.shape[1] != 3 or not torch.isfinite(t).all() or t.min() < 0 or t.max() > 255:
-            raise ValueError(f"{path}: expected finite float [T,3,H,W] in [0,255]")
+        # same rejections as before, reported separately: only a non-finite value says "finite" (ACTS1 message rule)
+        if t.ndim != 4 or t.shape[1] != 3:
+            raise ValueError(f"{path}: expected float [T,3,H,W]")
+        if not torch.isfinite(t).all():
+            raise ValueError(f"{path}: frames contain non-finite values")
+        if t.min() < 0 or t.max() > 255:
+            raise ValueError(f"{path}: expected frame values in [0,255]")
         out = t.round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).contiguous().numpy()
     elif env.frames == "pth_thwc_uint8":
         t = load_tensor(path)
