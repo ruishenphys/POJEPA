@@ -13,7 +13,7 @@ Protocol classes (§3.1):
   D   periodic drive (M1 only): u_t = A cos(2 pi (t - t0 + 1/2) / P + phi) e, P from one fixed system-wide grid with
       P >= 4 ticks (half the 4 fps Nyquist frequency), never chosen from the trajectory's own normal modes (ChatGPT r1 P0-12);
       the drive runs from t0 to past the horizon (>= 2 periods inside 64 ticks)
-  E   random exploration: piecewise constant, segments 1–16 ticks, 20 % zero
+  E   random exploration: piecewise constant, segments 1–16 ticks, 30 % zero (r10: 20 %; raised in the dry run for S2)
 
 Amplitudes (§3.1, r4): direction uniform on the circle, |u| in three tiers, 72 % [0.15, 0.5], 18 % [0.03, 0.15),
 10 % (0.5, sqrt(0.5)] ("corner" tier: only the directions that stay in the square [-0.5, 0.5]^2). Systems with a threshold
@@ -40,7 +40,7 @@ D_START = (0, 8)                                              # drive onset tick
 PULSE = (1, 4)
 PULSE_GAP = (4, 12)
 EXPLORE = (1, 16)
-EXPLORE_ZERO = .2
+EXPLORE_ZERO = .3          # r10 §3.1 wrote 20 %; dry run 2026-12-17: S2 (E contexts with push + zero >= 70 %) gave 63 % at 0.2, 79 % at 0.3
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,8 @@ SYSTEMS = {
     # M3: the push length is to be set from the measured first-collision time and collision spacing (§3.2); dry-run start 8–16
     "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32)),
     "double_well": SystemSchedule((.35, .10, .15, .10, 0., .30), ("range", (8, 16)), (4, 8), (16, 32), threshold_grid=True),
-    "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (4, 8, 12, 16)), (4, 12), (16, 32)),
+    # pendulum push lengths: dry run 2026-12-17 dropped 4 (shorter than half the small-angle period: S1 pass 11 %, L >= 8: 84–90 %)
+    "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), (4, 12), (16, 32)),
 }
 # Other classical9 scenes (§8.1: time scales measured per scene before generation): pendulum-like starting point, dry run only.
 GENERIC = SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), (4, 12), (16, 32))
