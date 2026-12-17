@@ -1,7 +1,9 @@
 """Deliberate-breakage check for the one-dimensional pendulum torque (V14-pend-torque): each mutation edits one source line,
 runs tests/test_v14_pend_torque.py (and tests/test_v14_core.py), expects a failure, restores the file.
 
-Usage: python tools/mutate_pend_torque.py [python executable]
+Usage: python tools/mutate_pend_torque.py [python executable] [extra pytest args, e.g. --basetemp DIR]
+A mutation counts as caught only when pytest exits 1 with a failed test (exit 2-5: the tests did not run -> MISSED); the
+unmutated tree must pass first. Files are read and written as UTF-8 (they hold non-ASCII comments).
 """
 import subprocess
 import sys
@@ -29,22 +31,34 @@ MUTATIONS = [
 ]
 
 
-def main(py=sys.executable):
+def _pytest(py, extra):
+    """pytest exit code and output. Exit 1 = tests ran and at least one failed; 0 = all passed; anything else (2 interrupted
+    or collection error, 3 internal error, 4 usage error, 5 no tests) means the tests did not run (Codex V14-pend-torque P2)."""
+    r = subprocess.run([py, "-m", "pytest", "-q", "-x", "--noconftest", "-p", "no:cacheprovider", *extra,
+                        "tests/test_v14_pend_torque.py", "tests/test_v14_core.py"], cwd=ROOT, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=900)
+    return r.returncode, r.stdout+r.stderr
+
+
+def main(py=sys.executable, *extra):
+    code, out = _pytest(py, extra)                             # the unmutated tree must pass first
+    if code != 0:
+        print(out[-3000:]); raise SystemExit(f"baseline run did not pass (exit {code}): no mutation is judged")
     caught = 0
     for name, rel, old, new in MUTATIONS:
         path = ROOT/rel
-        src = path.read_text()
+        src = path.read_text(encoding="utf-8")
         assert src.count(old) == 1, f"{name}: pattern not unique in {rel}"
-        path.write_text(src.replace(old, new))
+        path.write_text(src.replace(old, new), encoding="utf-8")
         try:
-            r = subprocess.run([py, "-m", "pytest", "-q", "-x", "--noconftest", "-p", "no:cacheprovider",
-                                "tests/test_v14_pend_torque.py", "tests/test_v14_core.py"], cwd=ROOT, capture_output=True,
-                               text=True, timeout=900)
+            code, out = _pytest(py, extra)
         finally:
-            path.write_text(src)
-        ok = r.returncode != 0
+            path.write_text(src, encoding="utf-8")
+        ok = code == 1 and " failed" in out                   # a real test failure, not a crash or a collection error
         caught += ok
-        print(f"{'caught' if ok else 'MISSED'}: {name}", flush=True)
+        print(f"{'caught' if ok else 'MISSED'}: {name} (exit {code})", flush=True)
+        if code not in (0, 1):
+            print(out[-1500:], flush=True)
     print(f"{caught}/{len(MUTATIONS)} caught")
     return caught == len(MUTATIONS)
 
