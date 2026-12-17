@@ -79,3 +79,10 @@ actions (`search_snap`-style stress, 60 runs) raise "cannot be resolved at the f
 fix1): a pair just separated (gap ~0, rate ~1e-5 px/tick) next to a contact cluster cannot be certified, and the Gauss-inflated
 bound (A ~ 200-370) makes the finest-step dip bound A h_min^2 exceed PEN_TOL. The integrator raises instead of accepting; no
 data trajectory hits it. The mutation list is `docs/segments/DSET3_F1_mutations.py`.
+
+## 6. Review fix2 (interim findings of the interrupted fix1 re-review)
+
+| finding | change | regression test (fails on 9f488b4, passes now) |
+|---|---|---|
+| A touching pair approaching at 2e-13..1e-10 px/tick spun until the event budget raised: the impulse LCP returned 0 because every q was inside its absolute tolerance, so the state never changed | `_impulses`: if the LCP returns no impulse while some pair approaches, the (homogeneous) impulse LCP is solved at unit scale and rescaled. The 1200-trajectory audit is unchanged after fix2 (0 errors, identical contact tick lists, projection displacement 0). | `test_tiny_approach_speeds_do_not_spin` (1e-14 .. 1e-9 px/tick) |
+| Gap tolerances inconsistent: `_active` accepts \|g\| <= 1e-9 px, the fix1 release test used an absolute end gap > 1e-11 px, so a pressed pair resting at 5e-10 px was "separating" on every halving (8191 RK4 calls per substep) | `_separates` measures the growth of the gap from its start level max(g0, 0); `_pressed`/`_settle` get the step-start gaps g0. | `test_pressed_pair_resting_inside_tolerance_is_not_refined` (at most 4 RK4 calls; projected onto g = 0) |

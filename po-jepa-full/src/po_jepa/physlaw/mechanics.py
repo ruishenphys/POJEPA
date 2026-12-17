@@ -159,29 +159,32 @@ class DiscSystem(LawModel):
         return tuple(sorted(k[1] for k, val in g.items()
                             if k[0] == "collision" and abs(val) <= PEN_TOL and abs(rate[k]) <= ACTIVE_RATE))
 
-    def _separates(self, y_end, n, active):
-        """Pairs of the contact set whose gap at the END of an RK4 step exceeds CONTACT_GATE: they separated inside the step
-        (fix1, P1-1). A held pair ends a step within ~1e-13 px of g = 0 (the RK4 end state keeps g'' = 0 to truncation error;
-        only the stage states are off the manifold), so the gate is not hit by holding alone."""
+    def _separates(self, y_end, n, active, g0):
+        """Pairs of the contact set whose gap grew by more than CONTACT_GATE over an RK4 step, measured from its start level
+        max(g0, 0) (g0: gaps at the step start; a contact-set pair may start anywhere in [-PEN_TOL, PEN_TOL]): they separated
+        inside the step (fix1, P1-1; fix2: relative to the start, so a pair resting at a gap of a few 1e-10 px is not taken as
+        separating on every halving). A held pair ends a step within ~1e-13 px of its start level (the RK4 end state keeps
+        g'' = 0 to truncation error; only the stage states are off the manifold)."""
         x = self.unpack(y_end, n)[0]
-        return [p for p in active if math.hypot(*(x[p[1]]-x[p[0]]))-2*self.RADIUS > CONTACT_GATE]
+        return [p for p in active if math.hypot(*(x[p[1]]-x[p[0]]))-2*self.RADIUS-max(g0[p], 0.) > CONTACT_GATE]
 
-    def _pressed(self, y, u, setup, violated, active):
-        """Pairs of the contact set that carry a positive normal force at state y."""
+    def _pressed(self, y, u, setup, violated, active, g0=None):
+        """Pairs of the contact set that carry a positive normal force at state y; with g0 (gaps at the start of the step that
+        ended in y) pairs that separated on that step (_separates) are left out."""
         if not active:
             return ()
         n = self.n_of(setup)
         x, v, _, _ = self.unpack(y, n)
         a = self.accel(x, v, u, setup, violated)[0]
         lam = self.constrain(x, v, a, setup, violated, active)[1]
-        apart = set(self._separates(y, n, active))       # fix1, P1-1: a pair beyond the gate has separated; never pull it back
+        apart = set(self._separates(y, n, active, g0)) if g0 is not None else set()   # fix1, P1-1: never pull a separated pair back
         return tuple(p for p, l in zip(active, lam) if l > 0. and p not in apart)
 
-    def _settle(self, y, u, setup, violated, active, log=None):
+    def _settle(self, y, u, setup, violated, active, log=None, g0=None):
         """Project the pressed pairs back onto g = 0 and dg/dt = 0 after an accepted step (RK4 keeps g'' = 0 only to its
         truncation error). Mass-weighted (Delta x = M^-1 J^T mu): momentum is unchanged. The energy change is not booked into D;
         it is logged (log["projection"]) and belongs to the budget residual."""
-        pressed = self._pressed(y, u, setup, violated, active)
+        pressed = self._pressed(y, u, setup, violated, active, g0)
         if not pressed:
             return y
         n = self.n_of(setup)
@@ -228,7 +231,14 @@ class DiscSystem(LawModel):
         approach = np.maximum(-vm, 0.)
         e = np.where(approach >= V_CONTACT, self.RESTITUTION, 0.)
         A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
-        P = self.lcp(A, vm+e*np.minimum(vm, 0.))
+        qv = vm+e*np.minimum(vm, 0.)
+        P = self.lcp(A, qv)
+        if not P.any() and (qv < 0.).any():
+            # fix2: every approach is inside the LCP's absolute round-off tolerance (|dg/dt| <~ 1e-10 px/tick); the impulse
+            # LCP is homogeneous in q, so solve it at unit scale. Otherwise the zero impulse leaves the state unchanged and the
+            # caller retries until the event budget is spent.
+            sc = float(np.abs(qv).max())
+            P = self.lcp(A, qv/sc)*sc
         v_new = v+Minv[:, None]*np.einsum("cbd,c->bd", J, P)
         ke0 = .5*float(np.sum(m*(v**2).sum(-1))); ke1 = .5*float(np.sum(m*(v_new**2).sum(-1)))
         loss = ke0-ke1
@@ -425,6 +435,7 @@ class DiscSystem(LawModel):
             if deep:
                 raise RuntimeError(f"{self.name}: state penetrates {deep[0]} by {-start[deep[0]]:.3e} px")
             active = self._active(y, n)
+            g0 = {p: start[("collision", p)] for p in active}
             closing = [("collision", p) for p in active if rate[("collision", p)] < -APPROACH_EPS]
             if closing:              # fix1, P2-1: a slow approach inside the contact set is stopped by a plastic impulse first
                 y = self._impact(y, closing, n, setup, violated, t, events, budget, log)
@@ -447,7 +458,7 @@ class DiscSystem(LawModel):
                             events.append((t, kind, key[1], speed < .05))
                 continue
             trial = self.rk4(y, u, remaining, setup, violated, active=active)
-            if active and edepth < EVENT_REFINE_DEPTH and self._separates(trial, n, active):
+            if active and edepth < EVENT_REFINE_DEPTH and self._separates(trial, n, active, g0):
                 half = .5*remaining          # fix1, P1-1: a contact-set pair leaves the gate inside the step: locate it finer
                 y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget, log)
                 return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget, log)
@@ -477,7 +488,7 @@ class DiscSystem(LawModel):
                     continue       # same remaining interval, from the stopped state
             open_ = self._uncertified(y, remaining, n, u, setup, violated, start, rate, active)
             if not open_:
-                return self._settle(trial, u, setup, violated, active, log) if active else trial
+                return self._settle(trial, u, setup, violated, active, log, g0) if active else trial
             if edepth < EVENT_REFINE_DEPTH:
                 half = .5*remaining
                 y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget, log)
@@ -498,7 +509,7 @@ class DiscSystem(LawModel):
                     raise RuntimeError(f"{self.name}: {key} cannot be resolved at the finest step "
                                        f"(possible dip {slack:.1e} px > {PEN_TOL:.0e})")
             if not crossed:
-                return self._settle(trial, u, setup, violated, active, log) if active else trial
+                return self._settle(trial, u, setup, violated, active, log, g0) if active else trial
             best_tau, best = None, []
             for key, off, hi in crossed:
                 if not (start[key] > 0. or rate[key] > 0.):
@@ -518,7 +529,7 @@ class DiscSystem(LawModel):
                     best.append(key)
             y = self._finite(self.rk4(y, u, best_tau, setup, violated, active=active), "event state") if best_tau > 0 else y
             if active:
-                y = self._settle(y, u, setup, violated, active, log)
+                y = self._settle(y, u, setup, violated, active, log, g0)
             pair_keys = [k for k in best if k[0] == "collision"] if self.CONTACT else []
             for key in best:
                 if key in pair_keys:
