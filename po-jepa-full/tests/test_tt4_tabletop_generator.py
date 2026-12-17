@@ -78,14 +78,15 @@ def _classify(tid, env):
         length = int(g.choice([1, 4, 8])); zero = g.random() < .2; g.random(); j = int(g.integers(env.m))
         rand = g.uniform(-.5, .5, 2)
         assert min(a+length, 32) == b
+        floor = lambda w: w*(.2/(b-a)/np.linalg.norm(w)) if 0 < np.linalg.norm(w) < .2/(b-a) else w   # TT5 minimum
         if zero:
             kinds.append("zero"); assert np.array_equal(v, [0., 0.])
-        elif np.array_equal(v, rand):
+        elif np.array_equal(v, floor(rand)):
             kinds.append("random")
         else:
             c = np.array(env.objects[j].pos[:2]); d = c-p
             goal = c+.1*d/max(np.linalg.norm(d), 1e-9)
-            np.testing.assert_allclose(v, np.clip((goal-p)/(.8*(b-a)*.125), -.5, .5), rtol=0, atol=1e-12)
+            np.testing.assert_allclose(v, floor(np.clip((goal-p)/(.8*(b-a)*.125), -.5, .5)), rtol=0, atol=1e-12)
             kinds.append("seek")
         p = np.clip(p+.8*v*(b-a)*.125, -.45, .45)
     return kinds

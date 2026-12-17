@@ -1,0 +1,81 @@
+"""TT5: minimum pusher command per segment (coordinator 2026-12-17 15:09 / 15:36 UTC; visibility audit section 2 item 9;
+docs/segments/TT5.md). Every non-zero action segment of L ticks has |u| L >= 0.2, so a free pusher travels >= 0.02 m =
+4.4 px at 220 px/m, above 3 sigma = 3.63 px (sigma = 1.21 px). Sampling tests need only numpy; the simulation test needs
+mujoco and is skipped without it."""
+import dataclasses
+import os
+import pathlib
+import sys
+
+import numpy as np
+import pytest
+
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")
+
+from po_jepa import tabletop as tt  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SIGMA_PX, PX_PER_M = 1.21, 220.
+
+
+def test_constant_gives_three_sigma_with_margin():
+    assert tt.MIN_COMMAND_TICKS == .2
+    travel_px = tt.SPEED*tt.MIN_COMMAND_TICKS*tt.PERIOD*PX_PER_M           # free pusher, any segment length
+    assert travel_px == pytest.approx(4.4) and travel_px >= 1.2*3*SIGMA_PX
+    assert tt.MIN_COMMAND_TICKS <= .5                                        # the 1-tick minimum fits the per-axis bound
+
+
+def test_at_least_scales_up_and_keeps_direction():
+    v = np.array([.03, -.04])                                                # norm 0.05
+    w = tt._at_least(v, .2)
+    assert np.linalg.norm(w) == pytest.approx(.2, abs=1e-15) and np.allclose(w/np.linalg.norm(w), v/.05)
+    big = np.array([.3, .1])
+    assert tt._at_least(big, .2) is big
+    zero = np.zeros(2)
+    assert np.array_equal(tt._at_least(zero, .2), zero)
+
+
+@pytest.mark.parametrize("family", tt.FAMILIES)
+def test_every_non_zero_segment_meets_the_minimum(family):
+    lengths, scaled, n = [], 0, 0
+    for tid in list(range(0, 60)) + list(range(1800, 1860)):
+        env = tt.sample_env(tid, family)
+        starts, ends, values = tt.default_segments(tid, env)
+        for a, b, v in zip(starts, ends, values):
+            r = float(np.linalg.norm(v))
+            if r == 0.:
+                continue
+            n += 1
+            assert r*(b-a) >= .2-1e-12 and np.all(np.abs(v) <= .5)
+            scaled += abs(r*(b-a)-.2) < 1e-12
+            lengths.append(int(b-a))
+    assert n > 500 and 0 < scaled < n and {1, 4, 8} <= set(lengths)
+
+
+def test_zero_segments_stay_zero_and_draw_order_is_unchanged():
+    """the minimum only rescales values: starts, ends, the zero pattern and every random draw are those of TT4."""
+    for tid in range(40):
+        env = tt.sample_env(tid)
+        starts, ends, values = tt.default_segments(tid, env)
+        g = tt.rng(tid, tt.STREAM_ACTIONS)
+        for a, b, v in zip(starts, ends, values):
+            length = int(g.choice([1, 4, 8])); zero = g.random() < .2; g.random(); g.integers(env.m); g.uniform(-.5, .5, 2)
+            assert b == min(a+length, 32) and (np.linalg.norm(v) == 0.) == zero
+
+
+@pytest.mark.parametrize("ticks", [1, 4, 8])
+@pytest.mark.parametrize("angle", [0., .7, 2.3, 4.])
+def test_free_pusher_moves_three_sigma_at_the_minimum(ticks, angle):
+    """a pusher away from every object, segment at the minimum command vs the same run without it: the pusher position
+    differs by >= 3 sigma within the segment plus 16 ticks."""
+    pytest.importorskip("mujoco")
+    sys.path.insert(0, str(ROOT/"tools"))
+    import tabletop_calibrate as cal
+    env = dataclasses.replace(cal.env_of(cal.obj(pos=(.3, .3, .04))), pusher=(-.2, -.2))
+    v = tt.MIN_COMMAND_TICKS/ticks*np.array([np.cos(angle), np.sin(angle)])
+    u = np.zeros((32, 2)); u[2:2+ticks] = v
+    _, _, rec = tt.trajectory(env, u)
+    _, _, rec0 = tt.trajectory(env, np.zeros((32, 2)))
+    d = np.linalg.norm(rec["pusher_pos"][:, :2]-rec0["pusher_pos"][:, :2], axis=1)*PX_PER_M
+    assert d[2+2:2+ticks+16+2].max() >= 3*SIGMA_PX

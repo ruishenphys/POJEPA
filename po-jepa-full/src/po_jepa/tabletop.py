@@ -10,6 +10,7 @@ TT3 (docs/segments/TT3.md, audit 2026-12-16 D7-D9, E9): 0.125 s tick, force-limi
 start reconstruction and the registered scene's continuation interface.
 TT4 (docs/segments/TT4.md, Jerry 2026-12-17 12:20 UTC, option A): SEEK_PROB 0.5 -> 0.9, and the ood_mass heavy object's
 mu in [0.1, 0.25] so the force-limited pusher can move it.
+TT5 (docs/segments/TT5.md, coordinator 2026-12-17 15:09/15:36 UTC): a minimum command |u| L >= 0.2 per non-zero segment.
 
 Conventions (same as second_order.py):
 - control period 0.125 s (8 frames per second; TT3, audit D7: at 0.25 s a slide or a collision ended inside one
@@ -74,6 +75,13 @@ SEEK_PROB = .9                       # share of non-zero action segments that se
                                      # 8-tick effect in 63% of touched objects, at 0.9 in 82% (2 N force kept).
                                      # Sweep: unified-plan/mujoco-tabletop/acceptance/ttsweep.py
 PUSH_THROUGH = .1                    # m, seek goal lies this far beyond the object's initial centre
+MIN_COMMAND_TICKS = .2              # TT5: every non-zero segment commands |u| x ticks >= this (|u| = Euclidean norm of the
+                                     # action, ticks = the segment's length after the cut at tick 32), so the pusher itself
+                                     # moves visibly in every segment: a free pusher travels SPEED |u| L PERIOD = 0.1 |u| L m,
+                                     # 22 |u| L px at 220 px/m, >= 4.4 px = 1.21 x 3 sigma (sigma = 1.21 px, coordinator
+                                     # 2026-12-17 15:36 UTC; visibility audit 2026-12-17 section 2 item 9). A smaller seek or
+                                     # random command is scaled up to it, direction kept (a seek then overshoots a little,
+                                     # like PUSH_THROUGH); no extra random draw
 PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
 CONTACT_OMEGA = 250.                 # rad/s, contact spring: solref = (-OMEGA^2, -2 z OMEGA) (direct stiffness/damping)
 TORSION_MU = .001                    # torsional friction (m) of object-support contacts
@@ -766,6 +774,13 @@ def advance(scene: Scene, state, u, start: int = 0, ticks: int | None = None, *,
     return np.stack(states), rec
 
 
+def _at_least(value: np.ndarray, norm_min: float) -> np.ndarray:
+    """TT5: a non-zero command scaled up (direction kept) to Euclidean norm norm_min if it is smaller; norm_min <= 0.2 <
+    0.5, so the per-axis bound [-0.5, 0.5] still holds. An exactly zero command (measure zero) is left as it is."""
+    norm = float(np.linalg.norm(value))
+    return value*(norm_min/norm) if 0. < norm < norm_min else value
+
+
 def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """the commanded actions as segments (starts int64 [S], ends int64 [S], values float64 [S,2]), half-open tick
     intervals covering [0, 32), on this scene's stream 1. Segments as in simulation.sample_controls (lengths {1,4,8},
@@ -774,6 +789,8 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
     (initial position + SPEED * integrated commands, clipped to the pusher range), at a random object's *initial*
     position pushed through by PUSH_THROUGH, at the speed that reaches it at the segment end, clipped to [-0.5,0.5] per
     axis. Open loop: no simulated state is read, so the actions are a fixed input as in every other scene.
+    TT5: every non-zero segment (seek or random) of length L ticks has |u| >= MIN_COMMAND_TICKS / L (_at_least), so the
+    pusher itself moves visibly; the open-loop position uses the scaled command.
     TT2: this is the registered scene's commanded control (systems.commanded_controls wraps it in a TrajectoryControls);
     the segments are kept so the cache records the same piecewise-constant control as every other scene."""
     g = rng(trajectory_id, STREAM_ACTIONS)
@@ -796,6 +813,8 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
             value = np.clip((goal-p)/(SPEED*(end-tick)*PERIOD), -.5, .5)
         else:
             value = rand
+        if not zero:
+            value = _at_least(value, MIN_COMMAND_TICKS/(end-tick))
         starts.append(tick); ends.append(end); values.append(value)
         p = np.clip(p+SPEED*value*(end-tick)*PERIOD, -PUSHER_RANGE, PUSHER_RANGE)
         tick = end
