@@ -72,8 +72,11 @@ def test_layout_matches_dataset_split_and_extension_numbering():
     spec = datasets.DatasetSpec("double_well", 2000)
     assert spec.split_range("train") == range(0, LAYOUT.base_train)
     assert spec.split_range("validation") == LAYOUT.validation and spec.split_range("test") == LAYOUT.test
-    big = datasets.DatasetSpec("double_well", 8000)      # DATA8K: extensions numbered from 2000
-    assert tuple(big.split_range("train"))[:3200] == lc.train_ids(3200, LAYOUT)
+    # v1.4 (physlaw/textbook.py train_ids): added training ids from 100000; 2000-3999 and 10000-40199 are reserved
+    assert LAYOUT.extension_start == 100000
+    assert lc.train_ids(3200, LAYOUT) == tuple(range(1600))+tuple(range(100000, 101600))
+    toy = datasets.DatasetSpec("double_well", 8000)      # the same rule with extensions from 2000 (DATA8K numbering)
+    assert tuple(toy.split_range("train"))[:3200] == lc.train_ids(3200, TOY)
     assert set(LAYOUT.scenes("oscillations")) >= {"pendulum_small_angle", "dumbbell"}
     assert sum(len(v) for v in LAYOUT.systems.values()) == 16
 
@@ -87,7 +90,7 @@ def test_subsets_are_nested_prefixes_and_never_touch_validation_or_test():
     for small, large in zip(sets, sets[1:]):
         assert large[:len(small)] == small
     assert lc.train_ids(400, LAYOUT) == tuple(range(400))
-    assert lc.train_id_ranges(6400, LAYOUT) == [[0, 1600], [2000, 6800]]
+    assert lc.train_id_ranges(6400, LAYOUT) == [[0, 1600], [100000, 104800]]
     assert lc.count_for(0.125, LAYOUT) == 200 and lc.count_for(4.0, LAYOUT) == 6400
     for bad in (100, 1000, 1601, 8000, 800.0):
         with pytest.raises(ValueError):
@@ -97,9 +100,9 @@ def test_subsets_are_nested_prefixes_and_never_touch_validation_or_test():
 def test_subset_manifest_and_curve_counts():
     m = lc.subset_manifest("kinematics", lc.curve_counts("kinematics", 0.25, LAYOUT), LAYOUT)
     assert {r["count"] for r in m["scenes"].values()} == {400}
-    assert m["scenes"]["projectile_side_view"]["ids_sha256"] == lc.ids_sha256(range(400))
+    assert m["scenes"]["projectile"]["ids_sha256"] == lc.ids_sha256(range(400))
     with pytest.raises(ValueError):
-        lc.subset_manifest("kinematics", {"tilted_table_one_puck": 400}, LAYOUT)
+        lc.subset_manifest("kinematics", {"tilt_single_puck": 400}, LAYOUT)
     with pytest.raises(ValueError):
         lc.curve_counts("kinematics", 0.3, LAYOUT)
 
@@ -341,7 +344,7 @@ def test_command_line_tools(tmp_path):
     res = _tool("lc_subset.py", "--system", "newton", "--fraction", 0.125, "--out", tmp_path/"s.json")
     assert res.returncode == 0, res.stderr
     m = json.loads((tmp_path/"s.json").read_text())
-    assert m["scenes"]["push_one_puck"]["id_ranges"] == [[0, 200]]
+    assert m["scenes"]["push_single_puck"]["id_ranges"] == [[0, 200]]
     res = _tool("lc_subset.py", "--system", "toy", "--layout", layout, "--counts", "a=200,b=6400",
                 "--out", tmp_path/"s2.json")
     assert res.returncode == 0, res.stderr

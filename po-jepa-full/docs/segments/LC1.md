@@ -17,9 +17,11 @@ result. Its constants are module constants in `learning_curve.py`, not configura
 ## 1. Subsets
 
 Every scene has its own id space: train 0-1599, validation 1600-1799, test 1800-1999, added training trajectories
-from 2000 (the same numbering as `datasets.DatasetSpec` for 2000 and the DATA8K extension). A run at fraction f uses
+from 100000 (dataset v1.4, `physlaw/textbook.py` `train_ids`: 2000-3999 are certification ids and 10000-40199 the
+v1.3 experiment blocks). The start is the layout's `extension_start`; with 2000 the rule reproduces the DATA8K
+numbering of `datasets.DatasetSpec`. A run at fraction f uses
 ids 0 .. f*1600-1 of every scene (12.5 / 25 / 50 / 100 % = 200 / 400 / 800 / 1600). Ids are i.i.d. draws, so the
-prefix is a random subset and the subsets are nested. 200 % and 400 % are 0-1599 plus 2000-3599 / 2000-6799.
+prefix is a random subset and the subsets are nested. 200 % and 400 % are 0-1599 plus 100000-101599 / 100000-104799.
 Validation and test ids are never in a subset. Only the sizes 200, 400, 800, 1600, 3200, 6400 are accepted.
 
 ## 2. Evaluation record (`<run dir>/lc_eval.json`, written by the future `lc_train_eval.py`)
@@ -64,8 +66,8 @@ invalid input.
 
 ## 4. Not in this segment
 
-- The scene keys in the layout file are placeholders from the task sheet's scene list: dataset v1.4 has not frozen
-  its scene identifiers. Replace them (and the id layout if v1.4 changes it) before the pre-run commit is pinned.
+- Kinematics and Newton scene keys are the v1.4 generator names; collision and oscillation keys other than
+  projectile, spring_oscillator, open_chain are still placeholders. Replace them (and the id layout if v1.4 changes it) before the pre-run commit is pinned.
 - `lc_generate_encode.py`, `lc_check_hashes.py`, `lc_train_eval.py` (training on a subset, per-scene validation
   readout) depend on the v1.4 dataset code and come later.
 

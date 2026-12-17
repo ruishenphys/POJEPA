@@ -3,7 +3,7 @@
 Curve run (every scene of the system at one fraction):
   python tools/lc_subset.py --system kinematics --fraction 0.5 --out subset.json
 Add or confirmation run (explicit per-scene counts, every scene named):
-  python tools/lc_subset.py --system kinematics --counts tilted_table_one_puck=200,projectile_side_view=3200,... --out s.json
+  python tools/lc_subset.py --system kinematics --counts tilt_single_puck=200,projectile=3200,tilt_many_pucks=1600 --out s.json
 The layout (scene keys, id ranges) comes from --layout (default configs/learning_curve/lc_prerun_layout.json).
 """
 import argparse
