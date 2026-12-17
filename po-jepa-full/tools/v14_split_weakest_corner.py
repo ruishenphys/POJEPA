@@ -145,7 +145,9 @@ def _guard(fn):
     def run(args):
         def alarm(*_):
             raise TimeoutError
-        signal.signal(signal.SIGALRM, alarm); signal.alarm(TIME_LIMIT)
+        guard = hasattr(signal, "SIGALRM")         # POSIX only (Codex V14-split P2): no time limit on Windows
+        if guard:
+            signal.signal(signal.SIGALRM, alarm); signal.alarm(TIME_LIMIT)
         t = time.time()
         try:
             return fn(args)
@@ -154,7 +156,8 @@ def _guard(fn):
         except RuntimeError as e:          # an integrator refusal is a finding too (written as a row, the run goes on)
             return [{"timeout": True, "error": str(e)[:200], "fn": fn.__name__, "args": list(args), "seconds": time.time()-t}]
         finally:
-            signal.alarm(0)
+            if guard:
+                signal.alarm(0)
     run.__name__ = fn.__name__
     return run
 

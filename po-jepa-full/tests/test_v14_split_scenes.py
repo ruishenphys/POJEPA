@@ -379,3 +379,72 @@ def test_wall_reason_both_sides_and_both_axes():
                        (((100., r+2.9),), (.1, -.2), True), (((100., r+3.1),), (.1, -.2), False),
                        (((256.-r-2.9, 100.),), (.2, 0.), True), (((128., 128.), (r+1., 50.)), (-.1, 0.), True)):
         assert T.pushes_into_wall(np.array(x), u, r) is want, (x, u)
+
+
+def _tools():
+    import sys
+    p = str(Path(__file__).resolve().parents[1]/"tools")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+
+def test_acceptance_rejects_a_counterfactual_refusal(monkeypatch):
+    """Codex V14-split P2: the integrator refusing one of the counterfactuals rejects the generation (visibility cannot be
+    judged), counted with its message, and the trajectory is regenerated."""
+    m = T.MODELS["push_single_puck"]
+    plain = type(m).advance
+    seen = []
+
+    def flaky(self, x, u, st, start, ticks, *a, **k):
+        if ticks < len(u):                                            # a counterfactual (the trajectory runs all ticks)
+            seen.append(st.meta["accept_attempt"])
+            if st.meta["accept_attempt"] == 0:
+                raise RuntimeError("more than 64 events in one substep")
+        return plain(self, x, u, st, start, ticks, *a, **k)
+    monkeypatch.setattr(type(m), "advance", flaky)
+    i = next(i for i in range(20) if m.plan(i).cls == "A")
+    _, _, _, rep = m.generate_accepted(i)
+    assert rep["attempt"] == 1 and rep["rejected"][0]["error"].startswith("counterfactual: more than 64")
+    assert [g["rejected"] for g in rep["attempts"]] == [True, False] and set(seen) == {0, 1}
+
+
+def test_calibration_rows_are_the_production_rows():
+    """Codex V14-split P2: the check rows of tools/v14_split_calibrate.py (B gaps, rests, settle, weights) are the production
+    rows schedule._puck_row when given the production floors."""
+    _tools()
+    import v14_split_calibrate as C
+    for name in T.MODELS:
+        key = "tilt_pucks" if name.startswith("tilt") else "push_pucks"
+        fl = {L: max(f, S.PUCK_STATIC_FLOOR[key]) for L, f in S.V14_FLOORS[key].items()}
+        assert C.build_row(fl) == S._puck_row(name) == S.schedule_of(name, "v14")
+
+
+def test_calibration_integrator_matches_production_off_the_walls():
+    _tools()
+    import v14_split_calibrate as C
+    r = C.integrator_check(n=4)
+    assert r["checked"] >= 3 and r["max_abs_px"] < C.INTEGRATOR_TOL
+
+
+def test_calibration_integrator_check_stops_a_wrong_model(monkeypatch):
+    _tools()
+    import v14_split_calibrate as C
+    plain = C._step
+    monkeypatch.setattr(C, "_step", lambda q, u, P, g: plain(q, 1.05*u, P, g))      # a 5 % gain error
+    with pytest.raises(RuntimeError, match="differs from production"):
+        C.integrator_check(n=4)
+
+
+def test_accept_summary_counts_failed_ids():
+    """Codex V14-split P2: an id whose generation failed (timeout, retries exhausted) counts as a rejected generation and
+    raises the alarm."""
+    _tools()
+    import v14_split_accept as A
+    ok = {"scene": "push_single_puck", "box": "train", "cls": "A", "attempt": 0, "rejected": [], "cut_fail": 0, "n_full": 1,
+          "n_cut": 0, "attempts": [{"params": {"mu": .1}, "rejected": False, "seg": [(.4, True)]}]}
+    rows = [dict(ok, id=i) for i in range(199)]+[{"scene": "push_single_puck", "box": "train", "id": 199,
+                                                  "error": "TimeoutError: "}]
+    s = A.summary(rows)["push_single_puck/train"]
+    assert s["failed_ids"] == 1 and s["rejected"] == 1 and s["generated"] == 200 and s["alarm"]
+    s = A.summary(rows[:199])["push_single_puck/train"]
+    assert s["rejected"] == 0 and not s["alarm"]

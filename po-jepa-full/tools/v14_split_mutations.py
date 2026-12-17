@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SC = ROOT/"src/po_jepa/physlaw/textbook_m2.py"
 TB = ROOT/"src/po_jepa/physlaw/textbook.py"
 SCH = ROOT/"src/po_jepa/physlaw/schedule.py"
+CAL = ROOT/"tools/v14_split_calibrate.py"
+ACC = ROOT/"tools/v14_split_accept.py"
 TESTS = ["tests/test_v14_split_scenes.py"]
 M = [
     ("kinematics coupling becomes a force", SC, '    name = "tilt_single_puck"\n    MODE = "gravity"', '    name = "tilt_single_puck"\n    MODE = "push0"'),
@@ -43,6 +45,10 @@ M = [
     ("cells: alarm on the overall line", SC, '"cell_alarm": bool(worst[1] > rule.max_cell_reject)', '"cell_alarm": bool(worst[1] > .2)'),
     ("cells: min_cell ignored", SC, 'if v["generated"] >= rule.min_cell}', 'if v["generated"] >= 0}'),
     ("cells: rejected generations dropped", SC, '            attempts.append({"params": coef, "rejected": bool(rep["fail"]), "seg": rep["seg"]})', '            attempts.append({"params": coef, "rejected": False, "seg": rep["seg"]})'),
+    ("counterfactual refusal not caught", SC, '            except RuntimeError as e:          # the integrator refuses a counterfactual', '            except ZeroDivisionError as e:          # the integrator refuses a counterfactual'),
+    ("calibration rows with the v1.3 B gaps", CAL, 'settle=SETTLE, gap=SETTLE, amp=S.AmplitudeRule(fl))', 'settle=SETTLE, amp=S.AmplitudeRule(fl))'),
+    ("accept summary drops failed ids", ACC, 'rej = sum(len(r["rejected"]) for r in rr)+failed', 'rej = sum(len(r["rejected"]) for r in rr)'),
+    ("integrator check never stops", CAL, '    if worst > INTEGRATOR_TOL:', '    if worst > 1e9:'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]
 

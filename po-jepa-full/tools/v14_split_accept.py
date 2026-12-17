@@ -28,7 +28,9 @@ def one(args):
 
     def alarm(*_):
         raise TimeoutError
-    signal.signal(signal.SIGALRM, alarm); signal.alarm(120)
+    guard = hasattr(signal, "SIGALRM")             # POSIX only (Codex V14-split P2): no per-id time limit on Windows
+    if guard:
+        signal.signal(signal.SIGALRM, alarm); signal.alarm(120)
     t = time.time()
     try:
         _, sch, _, rep = m.generate_accepted(tid, params=None if box == "train" else W.corner(m))
@@ -36,7 +38,8 @@ def one(args):
     except (TimeoutError, RuntimeError) as e:
         return {"scene": name, "box": box, "id": tid, "error": type(e).__name__+": "+str(e)[:120], "seconds": time.time()-t}
     finally:
-        signal.alarm(0)
+        if guard:
+            signal.alarm(0)
 
 
 def summary(rows):
@@ -44,17 +47,18 @@ def summary(rows):
     for name in T.MODELS:
         for box in ("train", "corner"):
             rr = [r for r in rows if r["scene"] == name and r["box"] == box and "error" not in r]
-            if not rr:
+            if not any(r["scene"] == name and r["box"] == box for r in rows):
                 continue
-            rej = sum(len(r["rejected"]) for r in rr)
-            gen = len(rr)+rej
+            failed = sum(1 for r in rows if r["scene"] == name and r["box"] == box and "error" in r)
+            rej = sum(len(r["rejected"]) for r in rr)+failed       # an id that failed (timeout, retries exhausted) counts as
+            gen = len(rr)+rej                                      # one rejected generation at least (Codex V14-split P2)
             out[f"{name}/{box}"] = {"n": len(rr), "generated": gen, "rejected": rej, "reject_share": rej/gen,
-                                    "alarm": rej/gen > LN.AcceptRule().max_reject,
+                                    "alarm": rej/gen > LN.AcceptRule().max_reject or failed > 0, "failed_ids": failed,
                                     "wall": sum(f[3] == "wall" for r in rr for x in r["rejected"] for f in x["fail"]),
                                     "integrator": sum("error" in x for r in rr for x in r["rejected"]),
                                     "cut_fail": sum(r["cut_fail"] for r in rr),
                                     "errors": sum(1 for r in rows if r["scene"] == name and r["box"] == box and "error" in r)}
-            cells = T.acceptance_cells(rr)
+            cells = T.acceptance_cells(rr) if rr else {"worst_cell": None, "cell_alarm": True}
             out[f"{name}/{box}"].update({"worst_cell": cells["worst_cell"], "cell_alarm": cells["cell_alarm"], "cells": cells})
     return out
 

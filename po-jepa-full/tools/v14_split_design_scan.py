@@ -4,7 +4,8 @@ single-puck scenes, and what that costs in speed (the readable per-tick displace
 A vectorised one-puck integrator (no walls, no other pucks) of the scenes' law: x'' = a_ext - gamma x' - mu v_hat while moving,
 stuck while v = 0 and |a_ext| <= mu_s = ratio mu (kinematics a_ext = G0 u; newton a_ext = F0 u / m). Explicit steps of
 1/STEPS tick with the friction stop resolved inside the step (speed clipped at 0, then the static test). It is checked against
-the production model (physlaw.textbook_m2, event-driven RK4) on random cases before any number is used (check()).
+the production model (physlaw.textbook_m2, event-driven RK4) on random wall-free cases before any number is used (check(),
+stops above CHECK_TOL). Gain multipliers are relative to the C0 gains.
 
 Per configuration:
   corner response R(L, |u|): puck states at the weakest corner (gamma_hi, mu_hi, ratio_hi, m_hi): the scene's own initial
@@ -30,6 +31,8 @@ AFTER = 16
 LENGTHS = (1, 2, 3, 4, 6, 8, 12, 16)
 AMPS = np.round(np.concatenate((np.arange(.05, .71, .05), [math.sqrt(.5)])), 4)
 SIGMAS = (1., 2.3, 4.)
+C0 = T.CONFIGS["C0"]   # gain multipliers are relative to the C0 gains (G0 1.5, F0 1.75), not to the active config
+CHECK_TOL = .5         # px: STEPS = 16 explicit steps per tick (the calibration uses 64; see v14_split_calibrate.integrator_check)
 CONFIGS = {   # label: (gain multiplier, mu_hi, gamma_hi, ratio_hi)
     "C0 now": (1., .3, .4, 1.5),
     "C1 gain x2": (2., .3, .4, 1.5),
@@ -66,8 +69,7 @@ def simulate(v0, acc, gamma, mu, mu_s, ticks):
 
 def corner_response(gain, mu_hi, gamma_hi, ratio_hi, mode, n_states=200, seed=0):
     g = np.random.default_rng([1703, 4115, seed])
-    base = T.MODELS["tilt_single_puck" if mode == "gravity" else "push_single_puck"]
-    G = base.G0*gain if mode == "gravity" else base.F0*gain/2.     # newton corner mass m = 2
+    G = C0["G0"]*gain if mode == "gravity" else C0["F0"]*gain/2.   # newton corner mass m = 2; gains relative to C0
     N = n_states
     sp = g.uniform(0., 4., N); an = g.uniform(0., 2*math.pi, N)
     v0 = np.stack((sp*np.cos(an), sp*np.sin(an)), -1)
@@ -129,7 +131,12 @@ def check(n=12):
             acc = np.zeros((24, 1, 2)); acc[:, 0] = gain*u[:24]
             xs = simulate(vq[None], acc, np.array([p["gamma"]]), np.array([p["mu"]]), np.array([p["mu"]*p["ratio"]]), 24)
             ref = X[:, :2]-X[0, :2]
+            path = np.concatenate((X[:, :2], X[0, :2]+xs[:, 0]))
+            if (np.minimum(path, T.BOX-path) < m.RADIUS+3.).any():
+                continue                                       # either path near a wall: the vectorised model has none
             worst = max(worst, float(np.abs(xs[:, 0]-ref).max()))
+    if worst > CHECK_TOL:
+        raise RuntimeError(f"vectorised integrator differs from production by {worst:.3f} px (> {CHECK_TOL})")
     return worst
 
 
@@ -140,10 +147,10 @@ def speeds(gain, mu_hi, gamma_hi, n=400):
         for i in range(n):
             tid = 31000+i
             st = m.setup(tid)
-            p = {"mu": st.params["mu"]*mu_hi/.3, "gamma": st.params["gamma"]*gamma_hi/.4}
+            p = {"mu": st.params["mu"]*mu_hi/T.MU.hi, "gamma": st.params["gamma"]*gamma_hi/T.GAMMA.hi}   # same quantile
             st = m.setup(tid, params=p)
             cls = type(m)
-            mm = type("Scaled", (cls,), {"G0": cls.G0*gain, "F0": cls.F0*gain, "name": cls.name})()
+            mm = type("Scaled", (cls,), {"G0": C0["G0"]*gain, "F0": C0["F0"]*gain, "name": cls.name})()
             X = mm.trajectory(st, m.actions(tid))[1:]
             n_b = m.n_of(st)
             P = X[:, :2*n_b].reshape(len(X), n_b, 2)

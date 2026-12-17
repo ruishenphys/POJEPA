@@ -253,7 +253,8 @@ class TextbookPucks(ForcedBodies):
                           palette: str = "main", params: dict | None = None,
                           rule: "learnability.AcceptRule" = None) -> tuple[Setup, schedule.Schedule, np.ndarray, dict]:
         """setup + plan + trajectory under the acceptance rule: attempt 0, 1, ... until no full-window segment stays under
-        k sigma (a push into a wall included) or the integrator refuses the trajectory (reported under "error"); every random
+        k sigma (a push into a wall included) or the integrator refuses the trajectory or one of its counterfactuals (reported
+        under "error"); every random
         stream changes with the attempt, the protocol class does not. At most rule.max_attempts generations, the first one
         included (learnability.AcceptRule), then raises. -> (setup, schedule, states, report with "attempt", the failures of
         every rejected attempt, and "attempts": per generation {"params" (numeric coefficients), "rejected", "seg" [(|u|,
@@ -271,7 +272,13 @@ class TextbookPucks(ForcedBodies):
                 rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": str(e)[:200]})   # counted, regenerated
                 attempts.append({"params": coef, "rejected": True, "seg": []})
                 continue
-            rep = self.segment_report(st, sch, X, rule)
+            try:
+                rep = self.segment_report(st, sch, X, rule)
+            except RuntimeError as e:          # the integrator refuses a counterfactual (Codex V14-split P2): visibility
+                rejected.append({"attempt": a, "cls": sch.cls, "fail": [],          # cannot be judged -> rejected, counted
+                                 "error": "counterfactual: "+str(e)[:200]})
+                attempts.append({"params": coef, "rejected": True, "seg": []})
+                continue
             attempts.append({"params": coef, "rejected": bool(rep["fail"]), "seg": rep["seg"]})
             if not rep["fail"]:
                 return st, sch, X, {"attempt": a, "rejected": rejected, "cut_fail": rep["cut_fail"], "n_full": rep["n_full"],

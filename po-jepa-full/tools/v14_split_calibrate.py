@@ -2,7 +2,8 @@
 physlaw.learnability (calibrate_u_min / settle_times / segment_check / exam_windows / step_displacement). Simulation only.
 
 Scene models for learnability: the vectorised one-puck integrator of tools/v14_split_design_scan.py (checked against the
-production event-driven model, max position difference 0.04 px over 24 ticks at 64 steps per tick), the pushed puck alone
+production event-driven model by integrator_check(): pushes that keep the puck off the walls, max position difference
+INTEGRATOR_TOL px over 24 ticks at 64 steps per tick; a run stops if it is exceeded), the pushed puck alone
 (no walls, no other pucks: in the multi-puck scenes the floors and responses are those of one puck; collisions are rare and
 flagged). Two families: "tilt" (kinematics, a = G0 u) and "push" (newton, a = F0 u / m0).
 
@@ -51,6 +52,39 @@ def _step(q, u, P, gain_of):
         v_new[moving & ((v_new*v).sum(-1) <= 0.)] = 0.
         x = x+h*.5*(v+v_new); v = v_new
     return np.concatenate((x, v), 1)
+
+
+INTEGRATOR_TOL = .1   # px
+
+
+def integrator_check(n: int = 24, seed: int = 4117) -> dict:
+    """_step against the production model (textbook_m2, event-driven RK4), single puck, random coefficients, initial speed and a
+    push of 1-16 ticks at tick 3, ticks 0..24. Cases where either path comes within RADIUS + 3 px of a wall are skipped
+    (the vectorised model has no walls; Codex V14-split P2). -> {"max_abs_px", "checked", "skipped_wall"}; raises above
+    INTEGRATOR_TOL."""
+    worst, done, skip = 0., 0, 0
+    g = np.random.default_rng([1703, seed])
+    for k in range(n):
+        for name, fam in (("tilt_single_puck", "tilt"), ("push_single_puck", "push")):
+            m = T.MODELS[name]
+            p = {"gamma": float(g.uniform(0, .2)), "mu": float(g.uniform(0, .15)), "ratio": float(g.uniform(1, 1.5)),
+                 "m0": float(g.uniform(.5, 2))}
+            st = m.setup(30500+k, params=p, at_rest=False)
+            u = np.zeros((64, 2)); L = int(g.integers(1, 17)); u[3:3+L] = g.uniform(-.5, .5, 2)
+            X = m.trajectory(st, u)[1:26]                     # ticks 0..24
+            gain = (lambda P: np.full(1, m.G0)) if fam == "tilt" else (lambda P: m.F0/P["m0"])
+            P = {c: np.array([v]) for c, v in p.items()}
+            q = X[:1, :4].copy(); xs = [q[0, :2]]
+            for t in range(24):
+                q = _step(q, u[t][None], P, gain); xs.append(q[0, :2])
+            xs = np.array(xs)
+            if (np.minimum(np.concatenate((X[:, :2], xs)), T.BOX-np.concatenate((X[:, :2], xs))) < m.RADIUS+3.).any():
+                skip += 1                                     # either path near a wall (a bounce falls between ticks)
+                continue
+            worst = max(worst, float(np.abs(xs-X[:, :2]).max())); done += 1
+    if worst > INTEGRATOR_TOL:
+        raise RuntimeError(f"vectorised integrator differs from production by {worst:.3f} px (> {INTEGRATOR_TOL})")
+    return {"max_abs_px": worst, "checked": done, "skipped_wall": skip}
 
 
 def scene_model(family: str, cfg: dict, endpoint: bool = False) -> LN.SceneModel:
@@ -105,8 +139,8 @@ def build_row(fl: dict, no_c: bool = False) -> S.SystemSchedule:
         if not any(L in fl for L in Ls):
             i = S.CLASSES.index(c)
             w[S.CLASSES.index("A")] += w[i]; w[i] = 0.
-    return S.SystemSchedule(tuple(w), ("range", (8, 16)), (6, 12), (16, 32), threshold_grid=True, a0_rest_start=True,
-                            settle=SETTLE, amp=S.AmplitudeRule(fl))
+    return S.SystemSchedule(tuple(w), ("range", (8, 16)), SETTLE, (16, 32), threshold_grid=True, a0_rest_start=True,
+                            settle=SETTLE, gap=SETTLE, amp=S.AmplitudeRule(fl))   # = schedule._puck_row (B gaps 6-12)
 
 
 def static_floor(fam: str, cfg: dict, margin: float = 1.2) -> float:
@@ -169,10 +203,12 @@ def main():
     endpoint = "--endpoint" in flags
     target, margin = (1., MARGIN) if endpoint else (.95, 1.)
     cfg = T.CONFIGS[cfg_name]
-    res = {"config": cfg_name, **cfg, "sigmas": sigmas, "endpoint": endpoint, "target": target, "margin": margin}
+    res = {"config": cfg_name, **cfg, "sigmas": sigmas, "endpoint": endpoint, "target": target, "margin": margin,
+           "integrator_check": integrator_check()}
     for fam in ("tilt", "push"):
         m = scene_model(fam, cfg, endpoint)
-        cal = LN.calibrate_u_min(m, LENGTHS, sigmas, n=1000, target=target, version="v13", schedule_system=m.name)
+        cal = LN.calibrate_u_min(m, LENGTHS, sigmas, n=1000, target=target, version="v13", schedule_system=m.name,
+                                 margin=1.)          # raw floors; the margin is applied once, below (Codex V14-split P2)
         raw = {s: {L: v for L, v in cal[s].items() if not str(L).startswith("_")} for s in sigmas}
         withm = {s: {L: (None if v is None or margin*v > .5 else math.ceil(round(margin*v*100, 9))/100) for L, v in raw[s].items()}
                  for s in sigmas}
