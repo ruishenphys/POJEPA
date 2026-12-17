@@ -434,17 +434,43 @@ START_TICKS = (0, 5, 10, 15, 20)
 # CTX32（2026-12-16，Jerry 16:21 UTC 卡“新数据集看 8 秒，主场景不动”；规格书 v1.2 §17；docs/segments/CTX32.md）：登记上下文数据集。
 #   规律审计系统（LAW_SYSTEMS）的 horizon=64 数据集：轨迹 64 tick（65 个特征步，tick 0…64），每个窗口的起点 t0 前有完整的
 #   32 tick 上下文（特征步 z_{t0−32}…z_{t0} 共 33 步，下达动作 u_{t0−32}…u_{t0−1}），预测 T ∈ {1,2,4,8}，t0 + T ≤ 64。
-#   起点：训练在 [32, 56] 的整数上均匀抽；验证、测试每条轨迹用它自己的两个登记起点（REGISTERED_START_TICKS 里按编号轮换）。
+#   起点：训练在 [32, 56] 的整数上均匀抽；验证每条轨迹用它自己的两个登记起点（REGISTERED_START_TICKS 里按编号轮换）；
+#   测试见下面第二阶段的说明（全部合法起点）。
 #   起点范围由数据集决定，不看模型开关：读不读上下文的臂用同一批窗口。别的数据集（含 horizon=64 的长时程测试集）照旧 0…20。
+#   CTX32 第二阶段（2026-12-17，预登记 v2.0 §12.2、合并方案 §5/§7、数据集 v1.3 §3.3）：v1.3 的双井、单摆（调节项 schedule=v13、
+#   horizon=64）也是登记上下文数据集。测试窗口改成“每条测试轨迹在每个时长的全部合法起点上都出题”：T ≤ 8 用全部五个起点，
+#   T = 16 用 {32, 38, 44}，T = 32 只用 32（= 起点 + T ≤ 64，legal_starts）。验证仍是每条两个登记起点（registered_start_ticks）。
+#   和 physlaw.schedule 的 STARTS、CONTEXT、HORIZON、LEGAL_STARTS 是同一张表（测试核）。
 REGISTERED_CONTEXT_TICKS = 32
 REGISTERED_CONTEXT_HORIZON = 64
 REGISTERED_START_TICKS = (32, 38, 44, 50, 56)
+REGISTERED_DURATIONS = (1, 2, 4, 8, 16, 32)          # 登记上下文数据集上出题的时长（主格子 8、16；32 只描述）
+REGISTERED_LEGAL_STARTS = {t: tuple(s for s in REGISTERED_START_TICKS if s+t <= REGISTERED_CONTEXT_HORIZON)
+                           for t in REGISTERED_DURATIONS}
+SCHEDULE_KNOB = "schedule"                            # 数据集线程 DSET3 加在 variants 里的调节项名；缺省 = v6 日程，不写进串
+REGISTERED_SCHEDULE = "v13"
+REGISTERED_MAIN_SYSTEMS = ("double_well", "pendulum")
 
 
 def registered_context(spec: "DatasetSpec | None" = None) -> bool:
-    """CTX32：spec（默认当前数据集）是不是登记上下文数据集（上面的说明）。"""
+    """CTX32：spec（默认当前数据集）是不是登记上下文数据集：规律审计系统的 horizon=64 数据集，或 v1.3 日程
+    （schedule=v13）的 horizon=64 双井、单摆。旧日程的 horizon=64 主场景（长时程测试集）不是。"""
     spec = active() if spec is None else spec
-    return spec.system in LAW_SYSTEMS and spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
+    if spec.knobs.horizon != REGISTERED_CONTEXT_HORIZON:
+        return False
+    if spec.system in LAW_SYSTEMS:
+        return True
+    return spec.system in REGISTERED_MAIN_SYSTEMS and getattr(spec.knobs, SCHEDULE_KNOB, None) == REGISTERED_SCHEDULE
+
+
+def legal_starts(duration_cycles, spec: "DatasetSpec | None" = None) -> tuple[int, ...]:
+    """登记上下文数据集上时长 T 的合法起点（REGISTERED_LEGAL_STARTS）；T 不在 REGISTERED_DURATIONS 里报错。"""
+    spec = active() if spec is None else spec
+    if not registered_context(spec):
+        raise ValueError(f"{spec.tag} is not a registered-context dataset")
+    if type(duration_cycles) not in (int, float) or duration_cycles not in REGISTERED_DURATIONS:
+        raise ValueError(f"duration must be one of {REGISTERED_DURATIONS} ticks")
+    return REGISTERED_LEGAL_STARTS[int(duration_cycles)]
 
 
 def start_tick_bounds(spec: "DatasetSpec | None" = None) -> tuple[int, int]:
@@ -492,8 +518,8 @@ def start_ticks(spec: "DatasetSpec | None" = None) -> tuple[int, ...]:
 
 def registered_start_ticks(trajectory_id: int, spec: "DatasetSpec | None" = None) -> tuple[int, int]:
     """CTX32：登记上下文数据集里一条轨迹的两个登记起点：REGISTERED_START_TICKS[i % 5] 和 [(i + 2) % 5]（i = 编号），排好序。
-    和 physlaw.time_index.registered_starts 同一个轮换（那边是 8 tick 上下文的起点表），训练、验证、测试编号都按它；
-    测试段从 1800 ≡ 0 (mod 5) 起，所以对测试编号它就是 test_start_ticks。M3 的碰撞对着这两个起点瞄。"""
+    和 physlaw.time_index.registered_starts 同一个轮换（那边是 8 tick 上下文的起点表）。现在只给验证窗口用；测试窗口从第二阶段起
+    用全部合法起点（test_start_ticks、exam_windows）。"""
     spec = active() if spec is None else spec
     if not registered_context(spec):
         raise ValueError(f"{spec.tag} is not a registered-context dataset")
@@ -522,20 +548,16 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
     spec = active() if spec is None else spec
     if spec.split_for(trajectory_id) != "test":
         raise ValueError("test start ticks requested for a non-test trajectory")
+    if registered_context(spec):
+        # CTX32 第二阶段（预登记 v2.0 §12.2）：每条测试轨迹用全部五个登记起点（T ≤ 8 的合法起点；T = 16、32 的窗口由调用方用
+        # legal_starts / exam_windows 再按终点筛）。M3 去掉早于最早可用起点的（规格书 v1.2 §3.8 I6e，所有臂一样）。
+        first = earliest_start(trajectory_id, spec)
+        return tuple(s for s in REGISTERED_START_TICKS if s >= first)
     if spec.system in LAW_SYSTEMS:
         # DSET1：规律审计系统的登记起点取 t₀ ∈ {8, 12, 16, 20, 24}（≥ K = 8，规格书 §3.8），每条 2 个、按编号轮换（同上）
         # DSET2（规格书 v1.2）：逐系统的口径见 time_index.PROTOCOLS（M3：64 tick、K = 32、起点 32…56）；数据集的 horizon 装不下
         # 登记窗口（t₀ + 8 > horizon）时直接报错
         from .physlaw import time_index
-        if registered_context(spec):
-            # CTX32：horizon=64 的登记起点 {32, 38, 44, 50, 56}（≥ 32 tick 上下文），轮换写法和 time_index.registered_starts 相同
-            # （M3 的 time_index.PROTOCOLS 同一张表，测试核对）
-            if spec.split_range("test").start % 5:
-                raise ValueError("the registered-start rotation assumes the test block starts at a multiple of 5")
-            ticks = registered_start_ticks(trajectory_id, spec)
-            if ticks[0] < earliest_start(trajectory_id, spec):   # M3 的瞄准保证登记起点都在最早可用起点之后；不成立就报错
-                raise ValueError(f"{spec.tag} id {trajectory_id}: registered start {ticks[0]} precedes the earliest usable start")
-            return ticks
         law_spec = spec.knobs.spec        # V14-integ：spec=4（v1.4）用 v1.4 的窗口结构（time_index.V14_PROTOCOL），M1 也是
         ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system, law_spec)
         ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system, law_spec))
@@ -547,6 +569,19 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         return START_TICKS
     i = trajectory_id-spec.split_range("test").start
     return tuple(sorted((START_TICKS[i % 5], START_TICKS[(i+2) % 5])))
+
+
+def exam_windows(spec: "DatasetSpec | None" = None, durations=REGISTERED_DURATIONS) -> list[tuple[int, int, int]]:
+    """登记上下文数据集的测试题目清单 [(轨迹号, 起点 s, 时长 T)]（预登记 v2.0 §12.2）：测试段每条轨迹 × 每个时长 T × 它在
+    test_start_ticks 里、且在 legal_starts(T) 里的每个起点；按轨迹号、时长、起点升序。不读数据。"""
+    spec = active() if spec is None else spec
+    rows = []
+    for tid in spec.split_range("test"):
+        ticks = test_start_ticks(tid, spec)
+        for t in durations:
+            legal = legal_starts(t, spec)
+            rows += [(tid, s, int(t)) for s in ticks if s in legal]
+    return rows
 
 
 def donor_id(trajectory_id: int, spec: DatasetSpec | None = None) -> int:

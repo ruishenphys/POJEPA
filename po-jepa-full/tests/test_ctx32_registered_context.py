@@ -94,15 +94,15 @@ def test_registered_context_is_the_law_systems_at_horizon_64(system):
     assert datasets.start_ticks(long) == (32, 38, 44, 50, 56) == datasets.REGISTERED_START_TICKS
     assert len(datasets.validation_ids(long)) == 50 and len(datasets.validation_ids(short)) == 20
     assert set(datasets.validation_ids(long)) <= set(long.split_range("validation"))
-    seen = {}
+    s = datasets.REGISTERED_START_TICKS
     for tid in long.split_range("test"):
+        # 第二阶段（预登记 v2.0 §12.2）：测试用全部合法起点（M3 去掉早于最早可用起点的）；验证仍是两个登记起点的轮换
         ticks = datasets.test_start_ticks(tid, long)
-        s = datasets.REGISTERED_START_TICKS
-        assert ticks == tuple(sorted((s[tid % 5], s[(tid+2) % 5]))) == datasets.registered_start_ticks(tid, long)
-        assert all(t >= datasets.REGISTERED_CONTEXT_TICKS and t+8 <= 64 for t in ticks)
-        for t in ticks:
-            seen[t] = seen.get(t, 0)+1
-    assert set(seen) == set(datasets.REGISTERED_START_TICKS) and len(set(seen.values())) == 1     # 五个起点出现次数相同
+        assert ticks == tuple(t for t in s if t >= datasets.earliest_start(tid, long))
+        assert set(datasets.registered_start_ticks(tid, long)) <= set(ticks)
+        assert datasets.registered_start_ticks(tid, long) == tuple(sorted((s[tid % 5], s[(tid+2) % 5])))
+    if system != "unequal_collisions":
+        assert all(datasets.test_start_ticks(tid, long) == s for tid in long.split_range("test"))
     # 轮换对所有编号都一样（训练、验证编号也按它），donor 仍能配上
     assert datasets.registered_start_ticks(7, long) == datasets.registered_start_ticks(1802, long)
     assert datasets.test_start_ticks(datasets.donor_id(1803, long), long) == datasets.test_start_ticks(1803, long)
@@ -111,6 +111,88 @@ def test_registered_context_is_the_law_systems_at_horizon_64(system):
     # 8 tick 上下文的旧登记起点（DSET1）不变
     if system != "unequal_collisions":   # M3（DSET2-fix1）只有 64 tick 的口径（time_index.PROTOCOLS：K = 32），32 tick 的串没有登记窗口
         assert all(t in (8, 12, 16, 20, 24) for tid in (1800, 1801, 1999) for t in datasets.test_start_ticks(tid, short))
+
+
+# ---------- 1b. 第二阶段：v1.3 的双井、单摆登记上下文；T = 16、32 的合法起点；考题清单 ----------
+
+class _ScheduleKnobs:
+    """variants 还没有 schedule 调节项时（数据集线程 DSET3 加），测试里给一个 horizon=64 主场景挂上 schedule=v13。"""
+    def __init__(self, knobs):
+        self._knobs = knobs
+    schedule = "v13"
+
+    def __getattr__(self, name):
+        return getattr(self._knobs, name)
+
+
+@pytest.fixture
+def v13(monkeypatch):
+    """v1.3 主场景的 DatasetSpec。variants 认 schedule 时用真串；不认时（DSET3 合入前）把一个 horizon=64 的串标成 v13。"""
+    marked = []
+    original = datasets.DatasetSpec.knobs
+
+    def make(system, extra=""):
+        knobs = ",".join(k for k in ("horizon=64", "prand=train", extra) if k)
+        try:
+            return datasets.parse(f"{system}~{knobs.replace('prand=train', 'prand=train,schedule=v13')}:2000")
+        except ValueError:
+            spec = datasets.parse(f"{system}~{knobs}:2000")
+            marked.append(spec)
+            return spec
+    monkeypatch.setattr(datasets.DatasetSpec, "knobs", property(
+        lambda self: _ScheduleKnobs(original.fget(self)) if any(self is m for m in marked) else original.fget(self)))
+    return make
+
+
+@pytest.mark.parametrize("system,extra", [("double_well", ""), ("pendulum", "tubelet=pair")])
+def test_v13_main_scenes_are_registered_context_datasets(v13, system, extra):
+    spec = v13(system, extra)
+    assert datasets.registered_context(spec)
+    assert datasets.start_tick_bounds(spec) == (32, 56) and datasets.usable_start_bounds(1801, spec) == (32, 56)
+    assert len(datasets.validation_ids(spec)) == 50
+    assert all(datasets.test_start_ticks(tid, spec) == (32, 38, 44, 50, 56) for tid in spec.split_range("test"))
+    # 旧日程的 horizon=64 主场景（长时程测试集）、32 tick 的 v1.3 串、别的主场景都不是
+    assert not datasets.registered_context(datasets.parse(f"{system}~horizon=64,prand=train:2000"))
+    assert not datasets.registered_context(datasets.parse(f"{system}~prand=train:2000"))
+    assert not datasets.registered_context(datasets.parse("bouncing_balls~horizon=64:2000"))
+
+
+def test_legal_starts_per_duration(v13):
+    spec = v13("double_well")
+    assert {t: datasets.legal_starts(t, spec) for t in (1, 2, 4, 8, 16, 32)} == {
+        1: (32, 38, 44, 50, 56), 2: (32, 38, 44, 50, 56), 4: (32, 38, 44, 50, 56), 8: (32, 38, 44, 50, 56),
+        16: (32, 38, 44), 32: (32,)}
+    assert datasets.legal_starts(16., spec) == (32, 38, 44) and datasets.legal_starts(16, M1) == (32, 38, 44)
+    for bad in (3, 12, 64, "8", True):
+        with pytest.raises(ValueError, match="duration"):
+            datasets.legal_starts(bad, spec)
+    with pytest.raises(ValueError, match="not a registered-context"):
+        datasets.legal_starts(8, datasets.parse("double_well:2000"))
+
+
+def test_registry_matches_the_dataset_schedule():
+    """读取链的起点表和数据集线程的 physlaw.schedule 是同一张（v1.3 §3.3）；schedule 模块还没合入时跳过。"""
+    schedule = pytest.importorskip("po_jepa.physlaw.schedule")
+    assert schedule.STARTS == datasets.REGISTERED_START_TICKS and schedule.CONTEXT == datasets.REGISTERED_CONTEXT_TICKS
+    assert schedule.HORIZON == datasets.REGISTERED_CONTEXT_HORIZON
+    assert {t: tuple(v) for t, v in schedule.LEGAL_STARTS.items()} == datasets.REGISTERED_LEGAL_STARTS
+
+
+def test_exam_windows_cover_every_legal_start(v13):
+    spec = v13("pendulum", "tubelet=pair")
+    rows = datasets.exam_windows(spec)
+    per = 4*5+3+1                                                       # T ≤ 8 五个起点，T = 16 三个，T = 32 一个
+    assert len(rows) == 200*per == len(set(rows))
+    assert rows[:per] == [(1800, s, t) for t in (1, 2, 4, 8) for s in (32, 38, 44, 50, 56)] + \
+        [(1800, s, 16) for s in (32, 38, 44)] + [(1800, 32, 32)]
+    assert all(s+t <= 64 and s >= 32 for _, s, t in rows)
+    assert datasets.exam_windows(spec, durations=(8, 16)) == [r for r in rows if r[2] in (8, 16)]
+    # M3：早于最早可用起点的不出题，其余照样全部
+    m3 = datasets.exam_windows(M3, durations=(8,))
+    assert all(s >= datasets.earliest_start(tid, M3) for tid, s, _ in m3)
+    assert len(m3) == sum(len(datasets.test_start_ticks(tid, M3)) for tid in M3.split_range("test")) < 200*5
+    with pytest.raises(ValueError, match="not a registered-context"):
+        datasets.exam_windows(datasets.parse("double_well:2000"))
 
 
 def test_other_datasets_keep_their_starts_and_validation_set():
@@ -229,7 +311,7 @@ def test_read_window_matches_the_cache(features, real, active):
         _, manifest, _ = context_cache.complete(features/f"{tid:04d}")
         actions = scene_data.tick_actions(manifest)
         assert actions.shape == (64, 2)
-        for start, duration in ((32, 1.), (41, 4.), (56, 8.), (50, 12.)):
+        for start, duration in ((32, 1.), (41, 4.), (56, 8.), (50, 12.), (44, 16.), (32, 32.), (40, 16.)):   # 16、32：考试时长
             w = context_cache.window(features/f"{tid:04d}", start_tick=start, duration_cycles=duration, expected_split=split, device="cpu")
             end = int(start+duration)
             assert torch.equal(w.inputs.raw_z[0], torch.from_numpy(np.array(raw[start], dtype=np.float32)))
@@ -250,12 +332,12 @@ def test_read_window_matches_the_cache(features, real, active):
         context_cache.window(features/"0000", start_tick=32, duration_cycles=1., expected_split="test", device="cpu")
 
 
-@pytest.mark.parametrize("start,duration", [(31, 1.), (57, 1.), (0, 8.), (56, 12.), (53, 12.), (32, 5.), (32.0, 1.)])   # 53 + 12 = 65：终点刚好出界
+@pytest.mark.parametrize("start,duration", [(31, 1.), (57, 1.), (0, 8.), (56, 12.), (53, 12.), (32, 5.), (32.0, 1.), (49, 16.), (33, 32.), (32, 64.), (32, 24.)])   # 53 + 12 = 65、49 + 16、33 + 32：终点刚好出界
 def test_read_window_refuses_windows_outside_the_registered_range(features, real, active, start, duration):
     active(M1)
     with pytest.raises(ValueError):
         context_cache.read_window(features/"0000", start_tick=start, duration_cycles=duration, expected_split="train", device="cpu")
-    if start+duration > 64 and start in range(32, 57):    # 终点出界由窗口检查本身拒绝（不靠后面读帧时碰巧出错）
+    if start+duration > 64 and start in range(32, 57) and duration in context_cache.DURATIONS:    # 终点出界由窗口检查本身拒绝（不靠后面读帧时碰巧出错）
         with pytest.raises(ValueError, match="runs past the horizon"):
             context_cache.check_window(start, duration)
 

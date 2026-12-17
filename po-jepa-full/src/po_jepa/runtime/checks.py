@@ -485,7 +485,7 @@ def v7_variant() -> dict:
                              f"({STRUCTURE_ENV}=lf or lf-drive): the scene vector and the time origin travel with the carried operator")
         if int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is None and not datasets.registered_context():
             # CTX32：32 tick 上下文只给每个窗口起点前都有完整 32 tick 的数据集；33 步的数据集起点 ≤ 20，上下文必然不全
-            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 needs a registered-context dataset (law-audit system with horizon=64); "
+            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 needs a registered-context dataset (law-audit system with horizon=64, or double_well/pendulum with horizon=64,schedule=v13); "
                              f"{datasets.active().tag} is not one")
         if int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is not None:
             raise ValueError(f"{SCENE_CONTEXT_ENV}=32 is not configured for mixed data")

@@ -1,11 +1,12 @@
-"""CTX32：登记上下文数据集（datasets.registered_context：规律审计系统的 horizon=64 数据集，65 个特征步）的训练、验证、测试窗口读取。
+"""CTX32：登记上下文数据集（datasets.registered_context：规律审计系统的 horizon=64 数据集和 v1.3 日程的 horizon=64 双井、单摆，
+65 个特征步）的训练、验证、测试窗口读取。
 
 cache.py 的读法一个字不改（S18a 钉了它的 SHA）：它写死 33 帧、起点 0…20。长时程缓存的核验已有 long_cache.read_complete
 （核法逐条照抄 cache，只有帧数换成 horizon + 1）和 long_cache.window_controls（下达动作按 systems.LongControls 核）。这里只是
 cache.read_window 的登记上下文版，组装同一个 cache.CacheWindow：
 
 - read_window(path, start_tick=t0, duration_cycles=T, expected_split, device)：t0 是 [32, 56] 的整数（datasets.start_tick_bounds），
-  T ∈ {1, 2, 3, 4, 8, 12}（和 cache.read_window 相同的集合），t0 + T ≤ 64。起点帧是特征步 t0，目标是特征步 t0 + T，
+  T ∈ {1, 2, 3, 4, 8, 12, 16, 32}（前六个和 cache.read_window 相同，16、32 是考试时长），t0 + T ≤ 64。起点帧是特征步 t0，目标是特征步 t0 + T，
   动作裁到 [t0, t0 + T)。只读这两步，不读上下文帧（上下文由 scene_data.attach_window 另挂，模型开关关着时不读）。
 - complete(path)：当前数据集的整条已核验缓存 (raw [H+1,N,E] memmap, manifest, manifest_sha)——登记上下文数据集走
   long_cache.read_complete，其余走 cache._read_complete_cache（和以前相同）。
@@ -26,7 +27,9 @@ from po_jepa.geometry import regular_grid
 
 from . import cache, long_cache
 
-DURATIONS = (1., 2., 3., 4., 8., 12.)   # 和 cache.read_window 相同
+DURATIONS = (1., 2., 3., 4., 8., 12., 16., 32.)
+# 1…12 和 cache.read_window 相同；16、32 是第二阶段（预登记 v2.0 §12.2）的考试时长，只在登记上下文数据集上有（终点 ≤ 64，
+# 所以 T = 16 的起点是 32、38、44，T = 32 的起点只有 32；datasets.legal_starts）
 
 
 def complete(path: Path):
