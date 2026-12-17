@@ -117,7 +117,7 @@ def test_coverage_lists_tabletop_only_for_tubelet():
 def _old_default_actions(trajectory_id, env):
     """TT1（b102508）的 default_actions 原样抄写：TT2 把它拆成 default_segments + 展开，结果必须逐位相同。
     TT1-fix1（Codex TT1 F1）只改一处：seek 目标在与 train 配对的物体里抽（env.m；ood_count 以外 m = n，不变）。
-    TT5：非零段的指令幅值放大到 |u| × 段长 ≥ 0.2（方向不变）。"""
+    TT5：非零段的指令幅值放大到 |u| × 段长 ≥ 0.3（方向不变）。"""
     g = tt.rng(trajectory_id, tt.STREAM_ACTIONS)
     u = np.zeros((tt.TICKS, 2)); tick = 0
     p = np.array(env.pusher, dtype=np.float64)
@@ -137,8 +137,8 @@ def _old_default_actions(trajectory_id, env):
             value = np.clip((goal-p)/(tt.SPEED*(end-tick)*tt.PERIOD), -.5, .5)
         else:
             value = rand
-        if not zero and 0 < np.linalg.norm(value) < .2/(end-tick):
-            value = value*(.2/(end-tick)/np.linalg.norm(value))     # TT5：|u| × 段长 ≥ 0.2，方向不变
+        if not zero and 0 < np.linalg.norm(value) < .3/(end-tick):
+            value = value*(.3/(end-tick)/np.linalg.norm(value))     # TT5：|u| × 段长 ≥ 0.3，方向不变
         u[tick:end] = value
         p = np.clip(p+tt.SPEED*value*(end-tick)*tt.PERIOD, -tt.PUSHER_RANGE, tt.PUSHER_RANGE)
         tick = end

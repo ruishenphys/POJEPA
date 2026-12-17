@@ -1,7 +1,7 @@
 """TT5: minimum pusher command per segment (coordinator 2026-12-17 15:09 / 15:36 UTC; visibility audit section 2 item 9;
-docs/segments/TT5.md). Every non-zero action segment of L ticks has |u| L >= 0.2, so a free pusher travels >= 0.02 m =
-4.4 px at 220 px/m, above 3 sigma = 3.63 px (sigma = 1.21 px). Sampling tests need only numpy; the simulation test needs
-mujoco and is skipped without it."""
+docs/segments/TT5.md). Every non-zero action segment of L ticks has |u| L >= 0.3, so a pusher at rest travels >= 0.03 m =
+6.6 px at 220 px/m, and a moving pusher (force-capped speed changes before and after) still >= 4.5 px, above 3 sigma =
+3.63 px (sigma = 1.21 px). Sampling tests need only numpy; the simulation tests need mujoco and are skipped without it."""
 import dataclasses
 import os
 import pathlib
@@ -20,9 +20,9 @@ SIGMA_PX, PX_PER_M = 1.21, 220.
 
 
 def test_constant_gives_three_sigma_with_margin():
-    assert tt.MIN_COMMAND_TICKS == .2
-    travel_px = tt.SPEED*tt.MIN_COMMAND_TICKS*tt.PERIOD*PX_PER_M           # free pusher, any segment length
-    assert travel_px == pytest.approx(4.4) and travel_px >= 1.2*3*SIGMA_PX
+    assert tt.MIN_COMMAND_TICKS == .3
+    travel_px = tt.SPEED*tt.MIN_COMMAND_TICKS*tt.PERIOD*PX_PER_M           # pusher at rest, any segment length
+    assert travel_px == pytest.approx(6.6) and .68*travel_px >= 1.2*3*SIGMA_PX   # moving: keeps >= 0.68 of it (worst case)
     assert tt.MIN_COMMAND_TICKS <= .5                                        # the 1-tick minimum fits the per-axis bound
 
 
@@ -47,19 +47,19 @@ def test_every_non_zero_segment_meets_the_minimum(family):
             if r == 0.:
                 continue
             n += 1
-            assert r*(b-a) >= .2-1e-12 and np.all(np.abs(v) <= .5)
-            scaled += abs(r*(b-a)-.2) < 1e-12
+            assert r*(b-a) >= .3-1e-12 and np.all(np.abs(v) <= .5)
+            scaled += abs(r*(b-a)-.3) < 1e-12
             lengths.append(int(b-a))
     assert n > 900 and 0 < scaled < n and {1, 4, 8} <= set(lengths)
 
 
 def test_cut_segment_uses_its_own_length():
-    """train 1864 ends with a segment cut at tick 32 to 3 ticks whose random command is below 0.2 / 3: it is scaled to
-    |u| x 3 = 0.2 (not to 0.2 / drawn length and not to the 1-tick minimum)."""
+    """train 1864 ends with a segment cut at tick 32 to 3 ticks whose random command is below 0.3 / 3: it is scaled to
+    |u| x 3 = 0.3 (not to 0.3 / drawn length and not to the 1-tick minimum)."""
     env = tt.sample_env(1864)
     starts, ends, values = tt.default_segments(1864, env)
     a, b, v = starts[-1], ends[-1], values[-1]
-    assert (a, b) == (29, 32) and np.linalg.norm(v)*3 == pytest.approx(.2, abs=1e-12)
+    assert (a, b) == (29, 32) and np.linalg.norm(v)*3 == pytest.approx(.3, abs=1e-12)
 
 
 def test_seek_commands_never_need_the_minimum():
@@ -95,3 +95,19 @@ def test_free_pusher_moves_three_sigma_at_the_minimum(ticks, angle):
     _, _, rec0 = tt.trajectory(env, np.zeros((32, 2)))
     d = np.linalg.norm(rec["pusher_pos"][:, :2]-rec0["pusher_pos"][:, :2], axis=1)*PX_PER_M
     assert d[2+2:2+ticks+16+2].max() >= 3*SIGMA_PX
+
+
+@pytest.mark.parametrize("prev, nxt, angle", [((-.5, .5), (-.5, 0.), 1.5*np.pi), ((-.5, -.5), (-.5, 0.), .5*np.pi),
+                                              ((.5, .5), (0., 0.), 1.25*np.pi), ((.5, 0.), (-.5, .5), np.pi)])
+def test_moving_pusher_one_tick_minimum_three_sigma(prev, nxt, angle):
+    """the worst cases found over previous / next commands in {-0.5, 0, 0.5}^2 and 8 directions (TT5.md): a 1-tick
+    segment at the minimum between full-speed commands, vs the same run with that tick zeroed, still moves the pusher
+    by >= 3 sigma (at the earlier minimum 0.2 the worst case was 3.0 px < 3.63 px)."""
+    pytest.importorskip("mujoco")
+    sys.path.insert(0, str(ROOT/"tools"))
+    import tabletop_calibrate as cal
+    env = dataclasses.replace(cal.env_of(cal.obj(pos=(.3, .3, .04))), pusher=(-.05, -.05))
+    u = np.zeros((32, 2)); u[0:3] = prev; u[3] = tt.MIN_COMMAND_TICKS*np.array([np.cos(angle), np.sin(angle)]); u[4:8] = nxt
+    u0 = u.copy(); u0[3] = 0.
+    d = np.linalg.norm(tt.trajectory(env, u)[2]["pusher_pos"][:, :2]-tt.trajectory(env, u0)[2]["pusher_pos"][:, :2], axis=1)
+    assert d[3+2:3+1+16+2].max()*PX_PER_M >= 3*SIGMA_PX

@@ -78,7 +78,7 @@ def _classify(tid, env):
         length = int(g.choice([1, 4, 8])); zero = g.random() < .2; g.random(); j = int(g.integers(env.m))
         rand = g.uniform(-.5, .5, 2)
         assert min(a+length, 32) == b
-        floor = lambda w: w*(.2/(b-a)/np.linalg.norm(w)) if 0 < np.linalg.norm(w) < .2/(b-a) else w   # TT5 minimum
+        floor = lambda w: w*(.3/(b-a)/np.linalg.norm(w)) if 0 < np.linalg.norm(w) < .3/(b-a) else w   # TT5 minimum
         if zero:
             kinds.append("zero"); assert np.array_equal(v, [0., 0.])
         elif np.array_equal(v, floor(rand)):

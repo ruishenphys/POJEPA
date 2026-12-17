@@ -75,13 +75,16 @@ SEEK_PROB = .9                       # share of non-zero action segments that se
                                      # 8-tick effect in 63% of touched objects, at 0.9 in 82% (2 N force kept).
                                      # Sweep: unified-plan/mujoco-tabletop/acceptance/ttsweep.py
 PUSH_THROUGH = .1                    # m, seek goal lies this far beyond the object's initial centre
-MIN_COMMAND_TICKS = .2              # TT5: every non-zero segment commands |u| x ticks >= this (|u| = Euclidean norm of the
+MIN_COMMAND_TICKS = .3              # TT5: every non-zero segment commands |u| x ticks >= this (|u| = Euclidean norm of the
                                      # action, ticks = the segment's length after the cut at tick 32), so the pusher itself
-                                     # moves visibly in every segment: a free pusher travels SPEED |u| L PERIOD = 0.1 |u| L m,
-                                     # 22 |u| L px at 220 px/m, >= 4.4 px = 1.21 x 3 sigma (sigma = 1.21 px, coordinator
-                                     # 2026-12-17 15:36 UTC; visibility audit 2026-12-17 section 2 item 9). A smaller seek or
-                                     # random command is scaled up to it, direction kept (a seek then overshoots a little,
-                                     # like PUSH_THROUGH); no extra random draw
+                                     # moves visibly in every segment: a pusher at rest travels SPEED |u| L PERIOD = 0.1 |u| L m,
+                                     # 22 |u| L px at 220 px/m, = 6.6 px at the minimum. A moving pusher loses up to about a
+                                     # third of a 1-tick step to the force-capped speed changes before and after it (worst
+                                     # case over previous/next commands in [-0.5, 0.5]^2: 3.0 px at 0.2, 4.5 px at 0.3), so
+                                     # 0.3 keeps >= 1.2 x 3 sigma = 4.36 px (sigma = 1.21 px, coordinator 2026-12-17 15:36
+                                     # UTC; visibility audit 2026-12-17 section 2 item 9). A smaller seek or random command
+                                     # is scaled up to it, direction kept (a seek then overshoots a little, like
+                                     # PUSH_THROUGH); no extra random draw
 PUSHER_MU = .2                       # pusher-object friction (smooth pusher)
 CONTACT_OMEGA = 250.                 # rad/s, contact spring: solref = (-OMEGA^2, -2 z OMEGA) (direct stiffness/damping)
 TORSION_MU = .001                    # torsional friction (m) of object-support contacts
