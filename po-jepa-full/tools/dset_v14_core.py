@@ -4,7 +4,7 @@ settle measurement and the v1.4 checks per readout error sigma. Simulation only:
 The batched integrators are the ones of tools/dset_v13_mainscenes.py (checked against the repository code by its
 check_against_repository). Pixels: double well 48 px per unit; pendulum bob = 80 px * (sin th, -cos th).
 
-Pendulum boxes: PEND_SLOW is the candidate put to Jerry (slow pendulum, larger drive, light damping); PEND_FAST is the
+Pendulum boxes: PEND_SLOW is the registered pendulum (slow, larger drive, light damping; Jerry 2026-12-17 12:42 UTC card, option A); PEND_FAST is the
 fast pendulum of v1.3 decision 1 = A with a larger drive (his 11:25 UTC reading "fast pendulum, stronger drive"). Both are
 run; the registered row follows his card.
 
