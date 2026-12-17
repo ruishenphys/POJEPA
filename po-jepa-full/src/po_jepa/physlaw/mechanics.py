@@ -313,8 +313,7 @@ class DiscSystem(LawModel):
             if k > MAX_JOINT_ROWS:
                 raise RuntimeError(f"more than {MAX_JOINT_ROWS} simultaneous contact rows")
             z = DiscSystem._lemke(A, q)
-            w = A@z+q
-            if z is None or not (w >= -1e-10*(1.+np.abs(q)+np.abs(A)@z)).all():
+            if z is None or not (A@z+q >= -1e-10*(1.+np.abs(q)+np.abs(A)@z)).all():     # fix2 (P3): None first
                 raise RuntimeError("the contact LCP has no solution (degenerate contact configuration)")
             return z
         import itertools
@@ -646,11 +645,13 @@ class DiscSystem(LawModel):
         if fixed:
             Minv = Minv.copy(); Minv[list(fixed)] = 0.
         J, _ = self._pair_rows(x, pairs)
-        # WALLC1 fix1 (Codex P2-1): walls touched and not separating (the wall contact set, or a slow approach) join the impulse
+        # WALLC1 fix1 (Codex P2-1): walls of the wall contact set (|g| <= PEN_TOL, |dg/dt| <= ACTIVE_RATE) join the impulse
         # LCP as plastic rows (e = 0), so a pair impulse can never drive a disc into a wall it rests on (the separate pair /
         # wall maps alternated at one instant until the event budget ran out). Without such walls: the pre-WALLC1 operation.
-        walls = tuple(sorted(k[1] for k, val in g.items() if k[0] == "wall" and val <= PEN_TOL and rate[k] <= ACTIVE_RATE)) \
-            if self.WALL_CONTACT else ()
+        # fix2 (Codex WALLC1-fix1 P2): a wall that is touched while approaching (fast or slow) is not a row here; it keeps its
+        # own event map (mirror, or the pressed plastic entry). fix1 also took approaching walls as plastic rows, which made a
+        # fast pair impact next to a wall lossy (approach 1: loss 2.0 instead of the elastic 0).
+        walls = self._walls_of(g, rate)
         if walls:
             J = np.concatenate((J, self._wall_rows(x, walls)[0]))
         vm = np.einsum("cbd,bd->c", J, v)                     # dg/dt before (negative: approaching)
