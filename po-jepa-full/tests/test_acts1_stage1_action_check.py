@@ -691,7 +691,6 @@ def test_the_producers_say_what_failed():
 
 
 _NONFINITE_CALLS = ("isnan", "isinf", "_nonfinite_real")
-_STRUCTURAL = ("shape", "ndim", "dim", "numel", "size", "len", "type", "isinstance")
 
 
 def _finite_worded_range_guards(source):
@@ -738,16 +737,33 @@ def _finite_worded_range_guards(source):
         return Inline().visit(copy.deepcopy(test))
 
     def structural(node):
-        for n in ast.walk(node):
-            if isinstance(n, ast.Attribute) and n.attr in _STRUCTURAL:
+        """an operand built only from shapes, ranks, lengths, types and constants (Codex ACTS1-fix4 P2: a value compared
+        with a length, or a value divided by numel(), is a value bound)"""
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Attribute):
+            return node.attr in ("shape", "ndim", "size")     # numpy .size is an element count
+        if isinstance(node, ast.Subscript):
+            return structural(node.value) and structural(node.slice)
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return all(structural(e) for e in node.elts)
+        if isinstance(node, ast.BinOp):
+            return structural(node.left) and structural(node.right)
+        if isinstance(node, ast.UnaryOp):
+            return structural(node.operand)
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", "")
+            if name in ("len", "type", "isinstance"):
                 return True
-            if isinstance(n, ast.Call) and getattr(n.func, "id", "") in _STRUCTURAL:
+            if name in ("min", "max") and len(node.args) == 1 and not node.keywords:
+                return structural(node.args[0])
+            if isinstance(node.func, ast.Attribute) and node.func.attr in ("dim", "numel", "size") and not node.args:
                 return True
         return False
 
     def ranged(test):
         for n in ast.walk(test):
-            if isinstance(n, ast.Compare) and not structural(n):
+            if isinstance(n, ast.Compare) and not all(structural(c) for c in [n.left, *n.comparators]):
                 if any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in n.ops):
                     return True
                 if (any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops)
@@ -784,9 +800,9 @@ def _finite_worded_range_guards(source):
             name = call_name(test)
             if name in _NONFINITE_CALLS:
                 return True
-            if name in ("any", "all") and test.args:
+            if name == "any" and test.args:          # all(...) is no evidence: all([]) is True (Codex ACTS1-fix4 P2)
                 return implies_nonfinite(test.args[0])
-            if isinstance(test.func, ast.Attribute) and name in ("any", "all") and isinstance(test.func.value, ast.Call):
+            if isinstance(test.func, ast.Attribute) and name == "any" and isinstance(test.func.value, ast.Call):
                 return implies_nonfinite(test.func.value)
         if isinstance(test, (ast.GeneratorExp, ast.ListComp)):
             return implies_nonfinite(test.elt)
@@ -837,12 +853,20 @@ _SCANNER_CALIBRATION = {
     "valid": ('def g(x):\n    valid = math.isfinite(x) and x > 0\n    if not valid:\n        raise ValueError("x must be finite and positive")\n', 1),
     "else": ('def g(x):\n    if math.isfinite(x) and x > 0:\n        pass\n    else:\n        raise ValueError("x must be finite and positive")\n', 1),
     "positive_isfinite": ('def g(x):\n    if x > 0 or math.isfinite(x):\n        raise ValueError("x must be finite")\n', 1),
+    # Codex ACTS1-fix4 P2: a value bound that mentions a length, a numel() ratio, a field of a local dict that also
+    # holds a length, and all() over a possibly empty collection
+    "len_bound": ('def g(x, xs):\n    if not math.isfinite(x) or x <= len(xs):\n        raise ValueError("x must be finite and above length")\n', 1),
+    "numel_ratio": ('def g(x):\n    if not torch.isfinite(x).all() or x.sum()/x.numel() <= 0:\n        raise ValueError("x must be finite with positive mean")\n', 1),
+    "dict_field": ('def g(x, xs):\n    result = dict(value=x, count=len(xs))\n    if result["value"] <= 0:\n        raise ValueError("value must be finite and positive")\n', 1),
+    "empty_all": ('def g(x, xs):\n    if all(math.isnan(t) for t in xs):\n        if x <= 0:\n            raise ValueError("x must be finite and positive")\n', 1),
     # not flagged
     "split": ('def g(x):\n    if not math.isfinite(x):\n        raise ValueError("x is nonfinite")\n    if x <= 0:\n        raise ValueError("x must be positive")\n', 0),
     "ok_ifexp": ('def g(x):\n    valid = math.isfinite(x) and x > 0\n    if not valid:\n        raise ValueError("x is nonfinite" if _nonfinite_real(x) else "x must be positive")\n', 0),
     "outer_nonfinite": ('def g(x):\n    if not torch.isfinite(x).all():\n        if x.sum() > 0:\n            raise ValueError("x must be finite")\n', 0),
     "any_gen": ('def g(a, c):\n    if any(not torch.isfinite(t).all() for t in a) or (c is not None and not torch.isfinite(c).all()):\n        if k < n:\n            raise ValueError("values must be finite")\n', 0),
     "struct": ('def g(x):\n    if x.dtype != f32 or min(x.shape) <= 0 or not torch.isfinite(x).all():\n        raise ValueError("x must be finite float32")\n', 0),
+    "any_isnan": ('def g(x, xs):\n    if any(math.isnan(t) for t in xs):\n        if x <= 0:\n            raise ValueError("xs must be finite")\n', 0),
+    "shape_bound": ('def g(x, n):\n    if x.shape[1] < n.shape[0]*2 or not torch.isfinite(x).all():\n        raise ValueError("x must be finite with enough columns")\n', 0),
 }
 
 
@@ -850,9 +874,9 @@ _SCANNER_CALIBRATION = {
 # cannot be raised inside a Stage 1 training update; each one is listed here with the reason.
 FINITE_WORDED_EXEMPT = {   # (module or package directory/, message prefix or "" for any) -> reason
     ("ac_baseline.py", "DINO-WM / JEPA-WM take no state token"):
-        "ACBaselineSpec.__post_init__, config validation before the first update; 'finite' means a bounded context window",
+        "ACSpec.__post_init__, config validation when the model is built, before the first update; 'finite' means a bounded context window",
     ("painter_only.py", "{} must be a finite positive float"):
-        "PainterOnlySpec.__post_init__ (paint/erase rate init), config validation before the first update",
+        "PainterOnlySpec.__post_init__ (paint/erase rate init): a frozen config the optimizer never changes, re-checked when a checkpoint is saved; painter-only is not one of the Stage 1 arms A1-A7",
     ("plugin_kernel.py", "sigma_z must be a finite positive number"): "plugin config __post_init__, before the first update",
     ("plugin_kernel.py", "action_norm_bound must be a finite positive float"): "plugin config __post_init__, before the first update",
     ("droid/", ""): "DROID pipeline: not a Stage 1 arm (Stage 1 runs the v7 tasks); its checks are config/calibration/DROID-only",
@@ -883,6 +907,10 @@ def test_split_checks_outside_the_update_modules():
     nonfinite = [message(lambda: theory_bounds.partition_times((1., float("inf")))),
                  message(lambda: simulation.rk4_step(np.zeros(2), np.zeros(2), float("nan"))),
                  message(lambda: simulation.vector_field(np.full(2, float("nan")), np.zeros(2)))]
+    with pytest.raises(ValueError, match="^partition durations must be positive$"):   # element order kept (Codex ACTS1-fix4 P3)
+        theory_bounds.partition_times((0., 10**1000))
+    with pytest.raises(OverflowError):
+        theory_bounds.partition_times((10**1000, 0.))
     for text in finite_bad:
         assert "finite" not in text.lower(), text
         assert tool.failure_status(_record(ValueError(text))) is None, text

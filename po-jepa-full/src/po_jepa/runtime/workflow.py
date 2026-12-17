@@ -1,6 +1,7 @@
 """交付工作流：复用原计算，只集中管理真实输入、运行阶段与回传结果。"""
 from dataclasses import asdict, fields
 import hashlib
+import math
 import statistics
 import json
 from pathlib import Path
@@ -409,7 +410,8 @@ def calibrate_weights(features,output,device):
         v4_overlay_sha256_before=cache.file_sha(OVERLAY),
         note='time_weight/space_weight 已自动写入 configs/train/v4.yaml；三个种子共用这一组 λ')
     for key in (('space_weight',) if structural else ('time_weight','space_weight')):
-        if not (result[key]>0 and result[key]<float('inf')):raise ValueError('calibrated weight must be finite and positive: '+key)
+        if not math.isfinite(result[key]):raise ValueError('calibrated weight is nonfinite: '+key)
+        if not result[key]>0:raise ValueError('calibrated weight must be positive: '+key)
     if checks.is_v7():
         path=write_v7_calibration(dict(time_weight=result['time_weight'],space_weight=result['space_weight'],rho=rho),
                                   f'JEPA 预训练 {pre} 步后标定；{output.name}')
