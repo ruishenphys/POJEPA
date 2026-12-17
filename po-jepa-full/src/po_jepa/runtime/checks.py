@@ -1099,14 +1099,10 @@ def coarse_code_path() -> Path:
     """METHOD 开关一：本数据集的粗码文件（configs/coarse/<标定标签>.json，和 σ_z 一样每个数据集一份，和步数、种子、变体无关）。"""
     return ROOT/"configs/coarse"/f"{datasets.active().calibration_tag}.json"
 
-def calibration_inputs(condition: str) -> dict:
-    """Prereg item 31(a)(i): the calibration files this condition has read in this process, {root-relative path: sha256}, with
-    the digests taken from the bytes that were parsed (read_calibration_bytes). Candidates are the files its readers can open:
-    the v7 calibration and its IMPORTED.json, the other tier's file under consistency_weights_from, the coarse code under
-    coarse_state, and the add-on calibration for the conditions that load it; a candidate is recorded only if it was read.
-    Call it after the condition's model and loss are built (they read the files)."""
+def _calibration_candidates(condition: str) -> list:
+    """The calibration files this condition's readers can open (see calibration_inputs); [] outside v7."""
     if not is_v7():
-        return {}
+        return []
     candidates = [v7_calibration_path()]
     candidates.append(candidates[0].parent/IMPORT_RECORD)
     source = consistency_weights_path()
@@ -1117,8 +1113,22 @@ def calibration_inputs(condition: str) -> dict:
     from .addon import calibration as addon_calibration
     if condition in addon_calibration.calibrated_conditions():
         candidates.append(addon_calibration.addon_calibration_path())
+    return candidates
+
+def calibration_required(condition: str) -> list:
+    """Prereg item 31(a)(i): the calibration files this condition must have read, as sorted root-relative paths: its candidates
+    that exist on disk. The record (calibration_inputs) must have exactly these keys, so an incomplete record is refused
+    by training and can be checked by the Stage 1 judge (registration key calibration_inputs_required)."""
+    return sorted(dict.fromkeys(_root_relative(path) for path in _calibration_candidates(condition) if Path(path).is_file()))
+
+def calibration_inputs(condition: str) -> dict:
+    """Prereg item 31(a)(i): the calibration files this condition has read in this process, {root-relative path: sha256}, with
+    the digests taken from the bytes that were parsed (read_calibration_bytes). Candidates are the files its readers can open:
+    the v7 calibration and its IMPORTED.json, the other tier's file under consistency_weights_from, the coarse code under
+    coarse_state, and the add-on calibration for the conditions that load it; a candidate is recorded only if it was read.
+    Call it after the condition's model and loss are built (they read the files)."""
     reads, record = calibration_reads(), {}
-    for key in dict.fromkeys(_root_relative(path) for path in candidates):
+    for key in dict.fromkeys(_root_relative(path) for path in _calibration_candidates(condition)):
         if key in reads:
             if len(reads[key]) != 1:
                 raise ValueError(f"calibration file {key} was read with {len(reads[key])} different contents in this process "

@@ -325,9 +325,25 @@ def test_registration_records_the_calibration_files_read(api, loop_case, monkeyp
     model, optimizer, kwargs, calls = loop_case
     record = {"configs/calibration/x-u5.yaml": "a"*64}
     monkeypatch.setattr(api.check, "calibration_inputs", lambda c: dict(record, condition=c))
+    monkeypatch.setattr(api.check, "calibration_required", lambda c: sorted(dict(record, condition=c)))
     api.run_prepared_condition(condition, model, optimizer, **kwargs)
     saved = json.loads((kwargs["output"]/"registration.json").read_bytes())
     assert saved[api.CALIBRATION_RECORD] == dict(record, condition=condition)
+    assert saved[api.CALIBRATION_REQUIRED] == sorted(dict(record, condition=condition))
+
+
+@pytest.mark.parametrize("missing", ["read", "extra"])
+def test_training_refuses_an_incomplete_calibration_record(api, loop_case, monkeypatch, missing):
+    """A calibration file the condition must have read but did not (or one it read outside the required list) stops training
+    before registration.json is written."""
+    model, optimizer, kwargs, calls = loop_case
+    read = {"configs/calibration/x-u5.yaml": "a"*64}
+    required = ["configs/calibration/addon/x.json", "configs/calibration/x-u5.yaml"] if missing == "read" else []
+    monkeypatch.setattr(api.check, "calibration_inputs", lambda c: read)
+    monkeypatch.setattr(api.check, "calibration_required", lambda c: required)
+    with pytest.raises(ValueError, match="incomplete"):
+        api.run_prepared_condition("po_jepa_full", model, optimizer, **kwargs)
+    assert not (kwargs["output"]/"registration.json").exists()
 
 
 def test_calibration_inputs_records_the_bytes_that_were_read(api, monkeypatch, tmp_path):
@@ -346,14 +362,17 @@ def test_calibration_inputs_records_the_bytes_that_were_read(api, monkeypatch, t
     monkeypatch.setattr(check, "v7_variant", lambda: {"coarse_state": "1"})
     monkeypatch.setattr(addon_calibration, "calibrated_conditions", lambda: ("fixed_fourier",))
     monkeypatch.setattr(addon_calibration, "addon_calibration_path", lambda: files["addon"])
-    # nothing read yet: nothing recorded, even though the files exist
+    # nothing read yet: nothing recorded, even though the files exist; every existing candidate is required
     assert check.calibration_inputs("fixed_fourier") == {}
+    assert check.calibration_required("fixed_fourier") == sorted(str(files[n]) for n in files)
+    assert str(files["addon"]) not in check.calibration_required("po_jepa_full")
     for name in files:
         check.read_calibration_bytes(files[name])
     # what was read is recorded with the digest of the bytes read, even if a file is replaced or removed afterwards
     files["v7"].write_text("replaced"); files["source"].unlink()
     got = check.calibration_inputs("fixed_fourier")
     assert got == {str(files[n]): sha(n) for n in ("v7", "imported", "source", "coarse", "addon")}
+    assert str(files["source"]) not in check.calibration_required("fixed_fourier")   # required = candidates on disk now
     # a condition outside the add-on calibration does not record it; without coarse_state the coarse code is not recorded
     assert str(files["addon"]) not in check.calibration_inputs("po_jepa_full")
     monkeypatch.setattr(check, "v7_variant", lambda: {})
@@ -367,7 +386,7 @@ def test_calibration_inputs_records_the_bytes_that_were_read(api, monkeypatch, t
     check.read_calibration_bytes(files["v7"])
     assert check.calibration_inputs("po_jepa_full")[str(files["v7"])] == sha("replaced")
     monkeypatch.setattr(check, "is_v7", lambda: False)
-    assert check.calibration_inputs("po_jepa_full") == {}
+    assert check.calibration_inputs("po_jepa_full") == {} and check.calibration_required("po_jepa_full") == []
 
 
 @pytest.mark.parametrize("entry", ["matching", "other_file", "no_record"])
@@ -395,11 +414,13 @@ def test_resume_refuses_a_calibration_file_changed_since_the_run_started(api, lo
     now = {"configs/calibration/x-u5.yaml": ("b" if changed is True else "a")*64}
     from po_jepa.runtime import resume
     def prepare(source, output, *args):
-        record = {} if changed == "missing" else {api.CALIBRATION_RECORD: None if changed == "null" else started}
+        record = {} if changed == "missing" else {api.CALIBRATION_RECORD: None if changed == "null" else started,
+                                                  api.CALIBRATION_REQUIRED: sorted(started)}
         api.data.cache._write_json(Path(output)/"registration.json", record)
         return 0, [], None, "synthetic_development_only"
     monkeypatch.setattr(resume, "prepare_condition", prepare)
     monkeypatch.setattr(api.check, "calibration_inputs", lambda c: now)
+    monkeypatch.setattr(api.check, "calibration_required", lambda c: sorted(now))
     if changed is not False:
         with pytest.raises(ValueError, match="31"):
             api.run_prepared_condition("po_jepa_full", model, optimizer, resume_from=kwargs["output"].parent/"old", **kwargs)
@@ -412,6 +433,7 @@ def test_completion_refuses_calibration_read_with_other_contents_during_training
     model, optimizer, kwargs, calls = loop_case
     seen = iter([{"configs/calibration/x-u5.yaml": "a"*64}, {"configs/calibration/x-u5.yaml": "b"*64}])
     monkeypatch.setattr(api.check, "calibration_inputs", lambda c: next(seen))
+    monkeypatch.setattr(api.check, "calibration_required", lambda c: ["configs/calibration/x-u5.yaml"])
     with pytest.raises(ValueError, match="31"):
         api.run_prepared_condition("po_jepa_full", model, optimizer, **kwargs)
     assert not (kwargs["output"]/"COMPLETE.json").exists()

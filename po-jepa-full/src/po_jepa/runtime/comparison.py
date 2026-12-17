@@ -71,6 +71,17 @@ from .addon import conditions as addon_conditions
 ADDON_CONDITIONS = addon_conditions.ADDON_CONDITIONS
 # Prereg item 31(a)(i): key in each condition's registration.json (written when training starts) holding {calibration file: sha256}
 CALIBRATION_RECORD = "calibration_files_sha256"
+CALIBRATION_REQUIRED = "calibration_inputs_required"
+
+
+def calibration_record(condition):
+    """Prereg item 31(a)(i): {calibration_files_sha256, calibration_inputs_required} for registration.json. Refuses a record that
+    misses a calibration file the condition must have read (or lists one it should not have)."""
+    record, required = check.calibration_inputs(condition), check.calibration_required(condition)
+    if sorted(record) != required:
+        raise ValueError(f"calibration record of {condition} is incomplete (prereg item 31(a)): read {sorted(record)}, "
+                         f"required {required}")
+    return {CALIBRATION_RECORD: record, CALIBRATION_REQUIRED: required}
 ALL_CONDITIONS = (*V7_CONDITIONS, *ADDON_CONDITIONS)
 # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下能建；共享函数开头按名字交给 runtime.painter_only（同补跑条件的写法）
 from . import painter_only as painter_only_condition
@@ -1479,13 +1490,15 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                 sequence,generator_state,registration,features,device,loss_config,validation_interval)
             # Prereg item 31(a)(iv): a calibration file a formal run has read must not change under it; the record copied
             # from the interrupted run is checked against the files read now; a run without a record is not resumed
-            recorded = json.loads((output/"registration.json").read_text(encoding="utf-8")).get(CALIBRATION_RECORD)
-            if type(recorded) is not dict:
+            saved = json.loads((output/"registration.json").read_text(encoding="utf-8"))
+            recorded = saved.get(CALIBRATION_RECORD)
+            if type(recorded) is not dict or type(saved.get(CALIBRATION_REQUIRED)) is not list:
                 raise ValueError("the interrupted run has no calibration record (prereg item 31(a)): it predates the record or the "
                                  "record was removed; such a run cannot be resumed into a formal run")
-            if recorded != check.calibration_inputs(condition):
+            now = calibration_record(condition)
+            if {key: saved[key] for key in now} != now:
                 raise ValueError("calibration files differ from the ones this run read when it started (prereg item 31(a)): "
-                                 f"recorded {recorded}, now {check.calibration_inputs(condition)}")
+                                 f"recorded {recorded}, now {now[CALIBRATION_RECORD]}")
         rule, retention = early_stopping_config(), checkpoint_retention_config()
         if check.is_v7() and (registration.get("early_stopping") != rule or registration.get("checkpoint_retention") != retention):
             raise ValueError("early-stopping/checkpoint rules differ from preregistration")
@@ -1505,7 +1518,7 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                 role = provenance["evidence_role"]
                 data.cache._write_json(output/"registration.json",dict(condition=condition,evidence_role=role,
                     preregistration=registration, provenance=provenance, actual_predictor_parameters=parameter_counts(model),
-                    **{CALIBRATION_RECORD: check.calibration_inputs(condition)}))
+                    **calibration_record(condition)))
                 row,best = _selection(condition,model,optimizer,features,output,device,loss_config,0,generator_state,provenance,best)
                 validations.append(row)
                 prune_checkpoints(output, validations, retention, condition)
@@ -1570,7 +1583,8 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             scientific_reproduction_completed=False)
         # Prereg item 31(a): the calibration files read while training (validation and resume rebuild from them) are the ones
         # recorded when training started
-        if json.loads((output/"registration.json").read_text(encoding="utf-8")).get(CALIBRATION_RECORD) != check.calibration_inputs(condition):
+        saved = json.loads((output/"registration.json").read_text(encoding="utf-8"))
+        if {key: saved.get(key) for key in (CALIBRATION_RECORD, CALIBRATION_REQUIRED)} != calibration_record(condition):
             raise ValueError("calibration files read during training differ from the record written when it started (prereg item 31(a))")
         data.cache._write_json(output/"report.json",report)
         data.cache._write_json(output/"COMPLETE.json",dict(report_sha256=data.cache.file_sha(output/"report.json")))
