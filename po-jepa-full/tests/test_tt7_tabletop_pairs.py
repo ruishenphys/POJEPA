@@ -313,7 +313,7 @@ def test_outside_the_table_is_checked_on_the_fly(monkeypatch):
     calls = []
     real = tt.accept_branch
     monkeypatch.setattr(tt, "accept_branch", lambda *a, **k: calls.append(a) or real(*a, **k))
-    tt._BRANCHES.pop((8005, "actions"), None)
+    tt._BRANCHES.pop((8005, tt.pair_table_token()), None)
     a = tt.accepted_branch_attempt(8005)
     assert tt.accepted_branch_attempt(8005) == a and len(calls) == 1
     assert tt.accepted_branch_attempt(3) == 0 and len(calls) == 1
@@ -364,4 +364,8 @@ def test_mode_switch_outside_the_table(monkeypatch):
     monkeypatch.setattr(tt, "PAIR_REJECT", "drop")
     assert not tt.is_paired(REDRAWN)
     monkeypatch.setattr(tt, "PAIR_REJECT", "actions")
-    assert tt.accepted_branch_attempt(REDRAWN) == 2 and set(tt._BRANCHES) == {(REDRAWN, "actions"), (REDRAWN, "drop")}
+    assert tt.accepted_branch_attempt(REDRAWN) == 2 and {k[1][1] for k in tt._BRANCHES} == {"actions", "drop"}
+    # TT8-fix2 (Codex TT8-fix1 P2): outside the table, same mode, another fork range: the memo must miss (with
+    # PAIR_FORK_MIN 16 the fork moves and attempt 0 is accepted)
+    monkeypatch.setattr(tt, "PAIR_FORK_MIN", 16)
+    assert tt.accepted_branch_attempt(REDRAWN) == tt.accept_branch(REDRAWN, reasons=False)["branch_attempt"] == 0

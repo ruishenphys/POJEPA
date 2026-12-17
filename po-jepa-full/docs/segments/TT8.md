@@ -53,3 +53,10 @@
 - **P1-2**：主数据两段编号的真值导出写同一目录、同一个 summary.json，后写覆盖前写。`tabletop_generate.py` 加 `--summary`，任务单在多段时每段写 `summary_<起>-<止>.json`。
 - **P2**：`DatasetSpec` 的分支缓存键加上 `tabletop.pair_table_token()`（占比、被丢处理、配对表、train 验收表），同一进程换表能看到。TT7 的 P1 一并修（见 TT7.md §7）。
 - 测试：TT8 新增 3 项（臂的最短未来、换表后缓存、两段汇总不覆盖），编码测试加 WM 片段的检查；TT7 测试按新表和新窗口上界改。修 Codex 意见不做故意改坏（约定）；mutate8.py 的字符串已跟着改，另加一处“规则不看最短未来”。
+
+## 7. TT8-fix2（2026-12-17，Codex TT8-fix1 复审：0 P1、1 P2、1 P3，属实已改）
+
+- P2：表外现算的分支结果缓存键原来只有 (母轨迹, 被丢处理)，改分叉范围等生成条件后仍返回旧结果。键改为 (母轨迹, `pair_table_token()`)；测试：表外、同一模式、PAIR_FORK_MIN 改 16，训练第 273 条（底层 272）应从 attempt 2 变为 0。
+- P3：`--summary` 在 Windows 上会放过 `C:escape.json`、`a.json:stream.json`。改为只收字母数字开头、只含 `. _ -` 的 `.json` 文件名，测试覆盖这两个例子和路径写法。
+- 复审附注“最短未来只比常数”：编码测试加了经 `ac_training.load_clips` 实际读出的 WM 片段（4 帧）和 AC 片段（9 帧）检查。
+- 改动小、按约定不再送审（复审已确认原五条修好）。

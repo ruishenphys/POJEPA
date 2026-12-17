@@ -1335,14 +1335,14 @@ _BRANCHES = {}
 
 def _branch_record(parent_id: int):
     """(branch attempt or None if dropped) for a selected parent under the current PAIR_REJECT: the table inside the
-    coverage, accept_branch outside (memoized per mode)."""
+    coverage, accept_branch outside (memoized per parent and pair_table_token, which includes the mode)."""
     if PAIR_REJECT not in ("actions", "drop"):
         raise ValueError(f"unknown pair reject mode {PAIR_REJECT!r}")
     lo, hi = PAIR_COVERAGE
     if lo <= parent_id < hi:
         a = int(BRANCH_RETRIES.get(parent_id, 0))
         return a if PAIR_REJECT == "actions" else (0 if a == 0 else None)
-    key = (parent_id, PAIR_REJECT)
+    key = (parent_id, pair_table_token())          # TT8-fix2 (Codex TT8-fix1 P2): any change of the pairing rules misses
     if key not in _BRANCHES:
         _BRANCHES[key] = accept_branch(parent_id, reasons=False, mode=PAIR_REJECT)["branch_attempt"]
     return _BRANCHES[key]

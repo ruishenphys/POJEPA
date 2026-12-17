@@ -22,6 +22,10 @@ from concurrent.futures import ProcessPoolExecutor
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows and macOS use the default backend (Codex TT1 F4)
+import ntpath  # noqa: E402
+import posixpath  # noqa: E402
+import re  # noqa: E402
+
 import numpy as np  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -64,8 +68,10 @@ def main():
     # TT8-fix1（Codex TT8 P1-2）：同一输出目录分几段编号导出时（带 pairs 的主数据：0…1999 和分支 1000000…），每段写自己的汇总
     ap.add_argument("--summary", default="summary.json", help="summary file name inside --out")
     a = ap.parse_args()
-    if "/" in a.summary or "\\" in a.summary or not a.summary.endswith(".json"):
-        raise SystemExit("--summary is a plain .json file name inside --out")
+    # TT8-fix2 (Codex TT8-fix1 P3): a plain base name on every OS (no separators, no drive letter, no NTFS stream ":")
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", a.summary) or ntpath.basename(a.summary) != a.summary
+            or posixpath.basename(a.summary) != a.summary):
+        raise SystemExit("--summary is a plain .json file name inside --out (letters, digits, . _ -)")
     lo, hi = (int(x) for x in a.ids.split(":"))
     out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
     jobs = [(tid, a.family, out, not a.no_frames, k < a.preview) for k, tid in enumerate(range(lo, hi))]

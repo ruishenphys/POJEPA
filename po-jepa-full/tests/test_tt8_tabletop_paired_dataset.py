@@ -280,6 +280,21 @@ def test_encode_parent_and_branch(tmp_path, restore):
     # the DINO-WM / JEPA-WM clip of a row (4 frames from t0, 3 actions; runtime/ac_training.load_clips): with t0 + 3 <= d
     # it is a copy even when the row's T = 8 crosses d, so such a row is refused (TT8-fix1, Codex TT8 P1-1)
     assert np.array_equal(z_p[t0:t0+4], z_b[t0:t0+4]) and not s.window_allowed(BASE+5, t0, 8)
+    # the same through the real clip loader of the baselines (runtime/ac_training.load_clips; its cache reader refuses
+    # synthetic features, so it is pointed at the encoded files here)
+    from po_jepa.runtime import ac_training
+
+    def fake_read(folder):
+        folder = pathlib.Path(folder)
+        return np.load(folder/"raw_z.npy"), json.loads((folder/"manifest.json").read_text(encoding="utf-8")), None
+    import unittest.mock
+    with unittest.mock.patch.object(cache, "_read_complete_cache", fake_read):
+        rows = [data.WindowQuery(5, t0, 8.), data.WindowQuery(BASE+5, t0, 8.)]
+        for frames in (ac_training.WM_CLIP_FRAMES, ac_training.CLIP_FRAMES):
+            clips, acts = ac_training.load_clips(out, rows, "cpu", frames)
+            copy = torch.equal(clips[0], clips[1]) and torch.equal(acts[0], acts[1])
+            assert copy == (t0+frames-1 <= d)          # the WM clip (4 frames) of this row is a copy, the AC clip is not
+        assert not s.window_allowed(BASE+5, t0, 8)
     t1 = min(d-2, 20)
     cross = equal(read(5, t1, 8), read(BASE+5, t1, 8))
     assert cross[0] and not cross[1] and s.window_allowed(BASE+5, t1, 8)
@@ -338,6 +353,7 @@ def test_truth_export_runs_do_not_overwrite_their_summaries(tmp_path):
                        capture_output=True)
     assert json.loads((tmp_path/"summary_0-1.json").read_text())["ids"] == [0, 1]
     assert json.loads((tmp_path/f"summary_{BASE}-{BASE+1}.json").read_text())["ids"] == [BASE, BASE+1]
-    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/tabletop_generate.py"), "--ids", "0:1", "--out", str(tmp_path),
-                        "--summary", "../x.json"], env=env, capture_output=True, text=True)
-    assert r.returncode != 0
+    for bad in ("../x.json", "C:escape.json", "a.json:stream.json", "x\\y.json", "/x.json", "x.txt", ".json"):
+        r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/tabletop_generate.py"), "--ids", "0:1", "--out", str(tmp_path),
+                            "--summary", bad], env=env, capture_output=True, text=True)
+        assert r.returncode != 0 and "--summary" in r.stderr, bad
