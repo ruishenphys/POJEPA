@@ -68,6 +68,8 @@ def training_dir(job_dir, job, condition):
         candidate = folder/"training"/condition
         if (candidate/"COMPLETE.json").exists():
             return candidate
+        if (candidate/"FAILED.json").exists():       # ACTS1-fix2（Codex ACTS1-fix1 P2）：和 v7jobs.linked_training_state 相同
+            raise ValueError(f"{candidate} holds FAILED.json: this training stopped; no older checkpoint on the chain is read")
         link = record.get("training_run") or record.get("resume_from")
         if not link:
             break

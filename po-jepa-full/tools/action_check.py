@@ -44,8 +44,11 @@ they do not prove the origin of a file that was edited by hand.
 Stage 1 (ACTS1, 2026-12-16; docs/segments/ACTS1.md). `run --split validation` is the collapse check of the Stage 1
 preregistration (8.2.1): r_col = overall["relative_shift:swap"] of the report. Nothing in the quantity was changed for
 it. Every run report now carries `status` and `delivery_manifest_sha256` (the sha256 of MANIFEST.json after
-workflow.verify_bundle has checked every listed source file, before anything is read; a changed source file stops the
-run with nothing written), so a judgement can take the report as a formal input (preregistration item 30 (c)(d)):
+workflow.verify_bundle has checked every listed source file; a plain-Python precheck runs before job.json is read; a
+changed source file stops the run with nothing read or written), so a judgement can take the report as a formal input
+(preregistration item 30 (c)(d)). The training state comes from v7jobs.linked_training_state, the resolver the
+checkpoint loader uses too (a FAILED.json on the chain stops both; a stopped report is written only after the job and
+every linked job matched condition, dataset, seed and preregistration, as load_for_evaluation checks):
   "ok"                  the check ran; all other keys are what they were before ACTS1
   "training_diverged"   (preregistration section 7, note 4 item 20 and note 5 item 27) the job's training stopped on
                         a non-finite value after at least one completed update and left no selected checkpoint
@@ -466,32 +469,22 @@ def _load_probe(path, split, keys, encode_report_sha256):
     return probe, meta
 
 
-def training_state(job_dir, job, condition):
-    """("complete" | "failed" | "unfinished", training root) of the training a job's checkpoint comes from. Walks
-    job.json's training_run / resume_from links exactly as v7jobs._linked_training_root does (at most 8), stopping at
-    the first root that holds COMPLETE.json or FAILED.json; a root with both is refused. identity has no training."""
-    from po_jepa.runtime import v7jobs
+def training_state(job_dir, job, condition, registration=None):
+    """("complete" | "failed" | "unfinished", training root) of the training a job's checkpoint comes from:
+    v7jobs.linked_training_state, the same resolver load_for_evaluation uses (Codex ACTS1 P1), so this tool and the
+    checkpoint loader never disagree on where a training ends; the linked jobs' condition and preregistration are
+    checked on the way (the preregistration only when a link is followed). identity has no training.
+    registration: the preregistration the links must match, a dict or a zero-argument function; default the current
+    code's (v7jobs.evaluation_registration). A --cross-version read passes the job's own preregistration.json instead:
+    an older version's chain is consistent with itself, not with the current code (Codex ACTS1-fix1 P2)."""
+    from po_jepa.runtime import v7jobs, workflow
     if condition == "identity":
         return "complete", None
-    folder, record = Path(job_dir), job
-    for _ in range(9):
-        root = folder/"training"/condition
-        complete, failed = (root/"COMPLETE.json").exists(), (root/"FAILED.json").exists()
-        if complete and failed:
-            raise SystemExit(f"{root} holds both COMPLETE.json and FAILED.json: not a state training leaves")
-        if complete or failed:
-            return ("complete" if complete else "failed"), root
-        link = record.get("training_run") or record.get("resume_from")
-        if not link:
-            return "unfinished", root
-        try:
-            folder = v7jobs._job_dir(link)
-        except ValueError as error:
-            raise SystemExit(f"{folder}: its training_run / resume_from link cannot be followed ({error})")
-        record = json.loads((folder/"job.json").read_text())
-        if record.get("condition") != condition:
-            raise SystemExit(f"{folder} is a job of another condition")
-    raise SystemExit(f"{job_dir}: training_run / resume_from chain longer than 8")
+    try:
+        return v7jobs.linked_training_state(Path(job_dir), job, condition,
+                                            v7jobs.evaluation_registration if registration is None else registration, workflow.read)
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"{job_dir}: {error}")
 
 
 def diverged(failure) -> bool:
@@ -518,14 +511,38 @@ NOTES = {STATUS_DIVERGED: "the training stopped on a non-finite value and has no
          STATUS_TOO_WEAK: "the training was stopped by its early consistency-share check and has no selected checkpoint"}
 
 
-def delivery_manifest():
+def manifest_precheck(root=ROOT):
+    """sha256 of MANIFEST.json after every listed file was hashed against it, in plain Python (no po_jepa import), so
+    that it can run before job.json, a fit or a truth file is read (Codex ACTS1 P2). workflow.verify_bundle repeats the
+    check after the import (delivery_manifest) and must give the same digest."""
+    manifest = json.loads((Path(root)/"MANIFEST.json").read_text())
+    for name, digest in manifest["files_sha256"].items():
+        path = (Path(root)/name).resolve()
+        if not path.is_relative_to(Path(root).resolve()) or not path.is_file() or _file_sha(path) != digest:
+            raise SystemExit(f"delivery check failed (delivery source changed: {name}); nothing read, nothing written")
+    return _file_sha(Path(root)/"MANIFEST.json")
+
+
+def _file_sha(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as file:
+        for block in iter(lambda: file.read(1024*1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def delivery_manifest(precheck=None):
     """sha256 of the verified MANIFEST.json (workflow.verify_bundle: every listed source file checked first). Recorded in
-    every report run writes, so a judgement can take the report as a formal input (Stage 1 preregistration item 30 (c)(d))."""
+    every report run writes, so a judgement can take the report as a formal input (Stage 1 preregistration item 30 (c)(d)).
+    precheck: manifest_precheck()'s digest, taken before job.json was read; the two must agree."""
     from po_jepa.runtime import workflow
     try:
-        return workflow.verify_bundle()
+        digest = workflow.verify_bundle()
     except ValueError as error:
         raise SystemExit(f"delivery check failed ({error}); nothing written")
+    if precheck is not None and digest != precheck:
+        raise SystemExit("delivery check failed (MANIFEST.json changed during the run); nothing written")
+    return digest
 
 
 def stopped_report(a, job_dir, job, root, manifest):
@@ -698,7 +715,7 @@ def probe_record(path, meta):
                 cache_identity=meta["cache_identity"])
 
 
-def cmd_run(a, job_dir, job):
+def cmd_run(a, job_dir, job, precheck=None):
     import torch
     from po_jepa import datasets
     from po_jepa.runtime import action_check, v7jobs
@@ -710,13 +727,26 @@ def cmd_run(a, job_dir, job):
     started = time.perf_counter()
     if job.get("kind"):
         raise SystemExit(f"{job_dir} is a {job['kind']} job; a run.py run directory is needed")
-    manifest = delivery_manifest()
-    state, root = training_state(job_dir, job, job["condition"])
+    manifest = delivery_manifest(precheck)
+    own = None
+    if a.cross_version:                    # an older version's chain: its links must match the job's own preregistration
+        from po_jepa.runtime import workflow
+        own = lambda: workflow.read(Path(job_dir)/"preregistration.json")
+    state, root = training_state(job_dir, job, job["condition"], own)
     if state == "unfinished":
         print(f"{root}: the training is not finished (no COMPLETE.json, no FAILED.json): resume it, then run this again. "
               "Nothing written.", file=sys.stderr)
         raise SystemExit(EXIT_UNFINISHED)
     if state == "failed":
+        # the job and every linked job must be the training this call describes (condition, dataset, seed,
+        # preregistration), as load_for_evaluation checks before it reads a checkpoint (Codex ACTS1 P1)
+        from po_jepa.runtime import v7jobs
+        try:
+            checked = v7jobs.stopped_training(job["condition"], job_dir, None if own is None else own())
+        except (ValueError, OSError) as error:
+            raise SystemExit(f"{job_dir}: {error}; nothing written")
+        if checked[0] != state or Path(checked[1]).resolve() != Path(root).resolve():
+            raise SystemExit(f"{job_dir}: training state changed during the run ({checked}); nothing written")
         report = stopped_report(a, job_dir, job, root, manifest)
         _write(a.output, report)
         print(f"{job['dataset']} {a.split} {job['condition']}: status {report['status']} ({report['failure']['error']!r} after "
@@ -759,7 +789,9 @@ def main(argv=None):
     a = _parse(argv)
     sys.path.insert(0, str(ROOT/"src")); sys.path.insert(0, str(ROOT/"tools"))
     # the dataset environment must be set before po_jepa is imported for the first time (datasets reads it once)
-    job_dir = job = None
+    job_dir = job = precheck = None
+    if a.command == "run":
+        precheck = manifest_precheck()               # before job.json is read (Codex ACTS1 P2)
     if a.command in ("truth", "probe"):
         os.environ["PO_JEPA_DATASET"] = f"{a.system}{'~'+a.variant if a.variant else ''}:{a.trajectories}"
     else:
@@ -774,7 +806,7 @@ def main(argv=None):
     elif a.command == "probe":
         cmd_probe(a)
     else:
-        cmd_run(a, job_dir, job)
+        cmd_run(a, job_dir, job, precheck)
     return 0
 
 

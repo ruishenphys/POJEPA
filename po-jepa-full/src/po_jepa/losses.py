@@ -234,8 +234,10 @@ def jepa_distance(raw_prediction: Tensor, raw_target: Tensor, *, config: LossCon
 def input_scale(raw_z: Tensor) -> Tensor:
     """v5：逐样本输入尺度 s^2=mean_(N,E)(Z-mean(Z))^2，float64 [B]，停梯度；一致性缺陷与 TCD/SCD 的归一化分母。"""
     scale = raw_z.detach().to(dtype=torch.float64).var(dim=(1, 2), unbiased=False)
-    if not torch.isfinite(scale).all() or torch.any(scale <= 0):
-        raise ValueError("input scale must be finite and strictly positive")
+    if not torch.isfinite(scale).all():                          # ACTS1-fix3: non-finite and degenerate apart
+        raise ValueError("input scale is nonfinite")
+    if torch.any(scale <= 0):
+        raise ValueError("input scale must be strictly positive (a constant input sample)")
     return scale
 
 
@@ -312,21 +314,27 @@ def weighted_total_loss(jepa: ReducedLoss, time: ReducedLoss, space: ReducedLoss
                 device = value.device
             if value.device != device:
                 raise ValueError("all loss fields must share actual device")
-            if not torch.isfinite(value).all() or torch.any(value < 0):
-                raise ValueError("loss fields must be finite and nonnegative")
+            if not torch.isfinite(value).all():                  # ACTS1-fix3
+                raise ValueError("loss fields are nonfinite")
+            if torch.any(value < 0):
+                raise ValueError("loss fields must be nonnegative")
         if loss.per_sample.ndim != 1 or loss.per_sample.numel() == 0 or loss.mean.ndim != 0:
             raise ValueError("per_sample must be nonempty 1D and mean scalar")
     scale = float(consistency_scale)
-    if isinstance(consistency_scale, bool) or not math.isfinite(scale) or not 0 <= scale <= 1:
-        raise ValueError("consistency_scale must be a finite number in [0,1]")
+    if not isinstance(consistency_scale, bool) and not math.isfinite(scale):   # ACTS1-fix3
+        raise ValueError("consistency_scale is nonfinite")
+    if isinstance(consistency_scale, bool) or not 0 <= scale <= 1:
+        raise ValueError("consistency_scale must be a number in [0,1]")
     weighted = []
     for weight, mean in ((config.time_weight, time.mean), (config.space_weight, space.mean)):
         scalar = float(weight)*scale
         if not math.isfinite(scalar) or (weight > 0 and scale > 0 and scalar == 0):
             raise ValueError("positive loss weight is not representable in float64")
         value = scalar*mean
-        if not torch.isfinite(value) or (scalar > 0 and mean > 0 and value == 0):
-            raise ValueError("weighted positive loss is not representable in float64")
+        if not torch.isfinite(value):                            # ACTS1: an overflow is a non-finite loss
+            raise ValueError("weighted positive loss is nonfinite in float64 (overflow)")
+        if scalar > 0 and mean > 0 and value == 0:
+            raise ValueError("weighted positive loss is not representable in float64 (underflow)")
         weighted.append(value)
     total = jepa.mean.to(dtype=torch.float64)+weighted[0]+weighted[1]
     if not torch.isfinite(total):
@@ -379,8 +387,10 @@ def _temporal_time_contract(value: Tensor, name: str, batch: int) -> None:
     if (value.is_nested or value.layout != torch.strided or value.device.type != "cpu"
         or value.dtype != torch.float64 or value.shape != (batch,) or value.requires_grad):
         raise ValueError(f"{name} must be CPU float64 [B] without gradient")
-    if not torch.isfinite(value).all() or torch.any(value <= 0):
-        raise ValueError(f"{name} must be finite and strictly positive")
+    if not torch.isfinite(value).all():                          # ACTS1-fix3
+        raise ValueError(f"{name} is nonfinite")
+    if torch.any(value <= 0):
+        raise ValueError(f"{name} must be strictly positive")
 
 
 def _direct_prediction(model, raw_z: Tensor, controls: ActionSegments, duration: Tensor, grid: GridSpec, keep_latent: bool):
@@ -449,8 +459,10 @@ def temporal_consistency_loss(predictions: TemporalPredictions, *, config: LossC
     _temporal_time_contract(predictions.tau, "tau", difference.shape[0])
     _temporal_time_contract(predictions.sigma, "sigma", difference.shape[0])
     epsilon = float(config.time_epsilon)
-    if not math.isfinite(epsilon) or epsilon <= 0:
-        raise ValueError("time_epsilon precision must remain finite and strictly positive in float64")
+    if not math.isfinite(epsilon):                                # ACTS1-fix3
+        raise ValueError("time_epsilon is nonfinite in float64")
+    if epsilon <= 0:
+        raise ValueError("time_epsilon precision must remain strictly positive in float64")
     d64 = _consistency_difference(predictions.direct, predictions.composed, difference, config, predictions.input_scale)
     tau64 = predictions.tau.to(device=d64.device, dtype=torch.float64)
     sigma64 = predictions.sigma.to(device=d64.device, dtype=torch.float64)
@@ -458,8 +470,10 @@ def temporal_consistency_loss(predictions: TemporalPredictions, *, config: LossC
     # CNORM 开关二：balanced 时 c₁ = min(τ, σ)（两段的一阶局部缺陷），lemma 时 τσ
     coefficient = torch.minimum(tau64, sigma64) if config.consistency_normalization == "balanced" else tau64*sigma64
     denominator = coefficient.square()+epsilon
-    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
-        raise ValueError("temporal numerator and positive denominator must remain finite float64")
+    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all():   # ACTS1-fix3
+        raise ValueError("temporal numerator or denominator is nonfinite in float64")
+    if torch.any(denominator <= 0):
+        raise ValueError("temporal denominator must remain strictly positive in float64")
     per_sample = numerator/denominator
     mean = per_sample.mean()
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
@@ -472,8 +486,10 @@ def dyadic_level_options(duration_cycles: float) -> tuple[int, ...]:
     if isinstance(duration_cycles, bool) or not isinstance(duration_cycles, Real):
         raise TypeError("duration_cycles must be a real scalar")
     value = float(duration_cycles)
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("duration_cycles must be finite and strictly positive")
+    if not math.isfinite(value):                                  # ACTS1-fix3
+        raise ValueError("duration_cycles is nonfinite")
+    if value <= 0:
+        raise ValueError("duration_cycles must be strictly positive")
     return tuple(k for k in DYADIC_LEVELS if value/2**k >= DYADIC_MIN_SEGMENT_CYCLES)
 
 
@@ -621,16 +637,20 @@ def partition_consistency_loss(predictions: PartitionPredictions, *, config: Los
     _temporal_time_contract(predictions.duration, "duration", difference.shape[0])
     _levels_contract(predictions.levels, predictions.duration)
     epsilon = float(config.time_epsilon)
-    if not math.isfinite(epsilon) or epsilon <= 0:
-        raise ValueError("time_epsilon precision must remain finite and strictly positive in float64")
+    if not math.isfinite(epsilon):                                # ACTS1-fix3
+        raise ValueError("time_epsilon is nonfinite in float64")
+    if epsilon <= 0:
+        raise ValueError("time_epsilon precision must remain strictly positive in float64")
     d64 = _consistency_difference(predictions.direct, predictions.composed, difference, config, predictions.input_scale)
     numerator = _consistency_reduce(d64, config)
     # CNORM 开关二：balanced 时换成一阶系数 c₁(Π_k) = T(1 − 2^{−k})
     coefficient = (dyadic_first_order_coefficient if config.consistency_normalization == "balanced"
                    else dyadic_coefficient)(predictions.duration, predictions.levels).to(device=d64.device)
     denominator = coefficient.square()+epsilon
-    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
-        raise ValueError("partition numerator and positive denominator must remain finite float64")
+    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all():   # ACTS1-fix3
+        raise ValueError("partition numerator or denominator is nonfinite in float64")
+    if torch.any(denominator <= 0):
+        raise ValueError("partition denominator must remain strictly positive in float64")
     per_sample = numerator/denominator
     mean = per_sample.mean()
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
@@ -778,9 +798,11 @@ def spatial_invariant_epsilon(reference_energy: Tensor) -> Tensor:
             or reference_energy.numel() == 0 or reference_energy.requires_grad):
         raise ValueError("reference_energy must be a nonempty float64 [B] without gradient")
     epsilon = SPACE_INVARIANT_EPSILON_FRACTION*torch.quantile(reference_energy, 0.5)
-    if not torch.isfinite(epsilon) or not epsilon > 0:
+    if not torch.isfinite(epsilon):                               # ACTS1-fix3: non-finite and degenerate apart
+        raise ValueError("the scale-invariant spatial epsilon is nonfinite")
+    if not epsilon > 0:
         raise ValueError("the scale-invariant spatial term needs a positive batch median of the coarse true-change energy "
-                         "(epsilon must be finite and positive)")
+                         "(epsilon must be positive)")
     return epsilon
 
 
@@ -814,16 +836,20 @@ def spatial_consistency_loss(predictions: SpatialPredictions, *, config: LossCon
     if config.space_consistency_form == "invariant":
         return _spatial_invariant_loss(predictions)
     epsilon = float(config.space_epsilon)
-    if not math.isfinite(epsilon) or epsilon <= 0:
-        raise ValueError("space_epsilon precision must remain finite and strictly positive in float64")
+    if not math.isfinite(epsilon):                                # ACTS1-fix3
+        raise ValueError("space_epsilon is nonfinite in float64")
+    if epsilon <= 0:
+        raise ValueError("space_epsilon precision must remain strictly positive in float64")
     d64 = _consistency_difference(predictions.restricted_prediction, predictions.coarse_prediction, difference, config,
                                   predictions.input_scale)
     t64 = predictions.duration.to(device=d64.device, dtype=torch.float64)
     numerator = _consistency_reduce(d64, config)
     # CNORM 开关二：balanced 时分母恒为 1（空间缺陷不按时长缩放）；lemma 时 τ² + ε
     denominator = torch.ones_like(t64) if config.consistency_normalization == "balanced" else t64.square()+epsilon
-    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
-        raise ValueError("spatial numerator and positive denominator must remain finite float64")
+    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all():   # ACTS1-fix3
+        raise ValueError("spatial numerator or denominator is nonfinite in float64")
+    if torch.any(denominator <= 0):
+        raise ValueError("spatial denominator must remain strictly positive in float64")
     per_sample = numerator/denominator
     mean = per_sample.mean()
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
@@ -852,8 +878,10 @@ def _spatial_invariant_loss(predictions: SpatialPredictions) -> ReducedLoss:
     coarse_change = predictions.coarse_prediction.to(dtype=torch.float64)-start64
     numerator = d64.square().mean(dim=(1, 2))
     denominator = fine_change.square().mean(dim=(1, 2))+coarse_change.square().mean(dim=(1, 2))+epsilon
-    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
-        raise ValueError("scale-invariant spatial numerator and positive denominator must remain finite float64")
+    if not torch.isfinite(numerator).all() or not torch.isfinite(denominator).all():   # ACTS1-fix3
+        raise ValueError("scale-invariant spatial numerator or denominator is nonfinite in float64")
+    if torch.any(denominator <= 0):
+        raise ValueError("scale-invariant spatial denominator must remain strictly positive in float64")
     per_sample = numerator/denominator
     mean = per_sample.mean()
     if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):

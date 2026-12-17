@@ -175,7 +175,7 @@ def test_selection_rule_failure_propagates(po_job, monkeypatch):
 @pytest.mark.parametrize("case,message", [
     ("steps", "completed_steps differs"), ("label", "condition/model_config/loss_config"),
     ("model_config", "condition/model_config/loss_config"), ("loss_config", "condition/model_config/loss_config"),
-    ("state_key", "model state keys mismatch"), ("state_shape", "shape/dtype/finite"), ("state_buffer", "fixed buffer mismatch"),
+    ("state_key", "model state keys mismatch"), ("state_shape", "shape/dtype mismatch"), ("state_buffer", "fixed buffer mismatch"),
     ("provenance", "provenance differs from the selection record"), ("data_field", "data provenance differs"),
 ])
 def test_payload_refusals(tmp_path, stubs, case, message):

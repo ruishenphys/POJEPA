@@ -259,7 +259,7 @@ def test_observed_update_rejects_wrong_readout_count(monkeypatch):
     optimizer = comparison.make_optimizer(model)
     model.train()
     monkeypatch.setattr(conditions, "expected_readouts", lambda condition, model, **_: 3)   # S28b：多了 loss_config/batch/step
-    with pytest.raises(ValueError, match="^condition update count/readouts/finite diagnostics mismatch$"):
+    with pytest.raises(ValueError, match="^condition update count/readouts/loss names mismatch$"):
         comparison._observed_update("koopman", model, optimizer, batch, config, 0)
 
 
@@ -407,11 +407,11 @@ def test_new_step_errors(monkeypatch):
     model, batch, config = case("koopman")
     optimizer = comparison.make_optimizer(model)
     parameters = list(model.named_parameters())
-    with pytest.raises(ValueError, match="^required Koopman gradient missing or nonfinite$"):
+    with pytest.raises(ValueError, match="^required Koopman gradient missing$"):
         conditions._finish(parameters, optimizer, config, 0, {}, "Koopman")
     for p in model.parameters():
         p.grad = torch.full_like(p, float("nan")) if p is model.omega else torch.zeros_like(p)
-    with pytest.raises(ValueError, match="^required Koopman gradient missing or nonfinite$"):
+    with pytest.raises(ValueError, match="^required Koopman gradient nonfinite$"):
         conditions._finish(parameters, optimizer, config, 0, {}, "Koopman")
     for p in model.parameters():
         p.grad = torch.zeros_like(p)

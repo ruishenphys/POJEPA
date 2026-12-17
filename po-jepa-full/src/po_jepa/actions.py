@@ -164,8 +164,10 @@ def _canonical(controls: ActionSegments, query: Tensor | None = None, *, check_v
         if not n:
             continue
         s, e = controls.starts[b, :n], controls.ends[b, :n]
-        if not torch.isfinite(s).all() or not torch.isfinite(e).all() or torch.any(e <= s):
-            raise ValueError("effective segments must have finite strictly positive lengths")
+        if not torch.isfinite(s).all() or not torch.isfinite(e).all():   # ACTS1-fix3: non-finite and degenerate apart
+            raise ValueError("effective segment ends are nonfinite")
+        if torch.any(e <= s):
+            raise ValueError("effective segments must have strictly positive lengths")
         if not _near(float(s[0]), 0., q) or not _near(float(e[-1]), duration, q):
             raise ValueError("effective path must cover [0,duration)")
         for j in range(1, n):
@@ -181,8 +183,10 @@ def _canonical(controls: ActionSegments, query: Tensor | None = None, *, check_v
         scale, offset = values.new_tensor(spec.scale), values.new_tensor(spec.offset)
         lower = (values.new_tensor(spec.lower_bounds)-offset)/scale
         upper = (values.new_tensor(spec.upper_bounds)-offset)/scale
-        if not torch.isfinite(valid).all() or torch.any((valid < lower) | (valid > upper)):
-            raise ValueError("effective model controls must be finite and within transformed bounds")
+        if not torch.isfinite(valid).all():                         # ACTS1-fix3
+            raise ValueError("effective model controls are nonfinite")
+        if torch.any((valid < lower) | (valid > upper)):
+            raise ValueError("effective model controls must be within transformed bounds")
     return starts, ends
 
 
@@ -210,8 +214,10 @@ def from_physical_segments(*, starts_seconds: Tensor, ends_seconds: Tensor,
         raise ValueError("invalid counts or padding mask")
     mask = segment_valid.to(u_values.device)
     valid = u_values[mask]
-    if not torch.isfinite(valid).all() or torch.any((valid < u_values.new_tensor(control_spec.lower_bounds)) | (valid > u_values.new_tensor(control_spec.upper_bounds))):
-        raise ValueError("effective physical commands violate finite physical bounds")
+    if not torch.isfinite(valid).all():                             # ACTS1-fix3
+        raise ValueError("effective physical commands are nonfinite")
+    if torch.any((valid < u_values.new_tensor(control_spec.lower_bounds)) | (valid > u_values.new_tensor(control_spec.upper_bounds))):
+        raise ValueError("effective physical commands violate the physical bounds")
     scaled = (valid-u_values.new_tensor(control_spec.offset))/u_values.new_tensor(control_spec.scale)
     converted = torch.zeros_like(u_values).masked_scatter(mask[..., None].expand_as(u_values), scaled.flatten())
     origin = origin_seconds[:, None].expand(batch, width)
@@ -437,8 +443,10 @@ def next_step_schedule(controls: ActionSegments, *, time: Tensor,
     时间为 CPU float64 [B] 内部周期，仅调度元数据，不积分或重置状态。
     结束样本 delta=0/index=-1，其余样本独立推进，包括仍可表示的正短步。
     """
-    if type(max_step) not in (int, float) or not math.isfinite(max_step) or max_step <= 0:
-        raise ValueError("max_step must be finite and positive")
+    if type(max_step) in (int, float) and not math.isfinite(max_step):   # ACTS1-fix3
+        raise ValueError("max_step is nonfinite")
+    if type(max_step) not in (int, float) or max_step <= 0:
+        raise ValueError("max_step must be positive")
     starts, ends = _canonical(controls, query_duration, check_values=False)
     _cpu(time, controls.duration.shape, torch.float64, "time")
     query = torch.tensor([_bounded(float(q), float(d)) for q, d in zip(query_duration, controls.duration)], dtype=torch.float64)

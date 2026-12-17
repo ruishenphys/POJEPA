@@ -114,7 +114,9 @@ JOB_PLACES = ("", "run", "run/job", "job")      # 任务目录相对 --output �
 # 损失量的检查（must remain finite、must produce finite）。不匹配泛泛的 "finite"：输入校验的报错也有这个词。
 # tools/run_status.py 的 DIVERGED_MARKS 必须和这里的前五项相同（tests/test_run_status.py 核对）。
 DIVERGED_MARKS = ("non-finite", "nonfinite", "must be finite before backward", "must remain finite", "must produce finite")
-DETERMINISTIC_MARKS = DIVERGED_MARKS + ("一致性太弱",      # ConsistencyTooWeak 的报错文本
+DETERMINISTIC_MARKS = DIVERGED_MARKS + ("gradient missing", "negative validation future distance",   # ACTS1-fix2：从“missing or
+                                        # nonfinite”“nonfinite/negative”拆出来的结构性失败，照旧不自动续训
+                                        "一致性太弱",      # ConsistencyTooWeak 的报错文本
                                         "读入读出互逆精度失效")   # INV-fix1：comparison.INVERSE_LOST_MARK（同一组参数续训会在同一点再失败）
 
 

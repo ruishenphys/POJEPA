@@ -269,9 +269,9 @@ def test_forward_does_not_consume_rng():
     (dict(basis_grid=(8, 8)), "^basis_grid must be the tuple \\(16, 16\\)$"),
     (dict(basis_init="random"), "^Koopman uses the dct2 basis initialization and the residual readout$"),
     (dict(readout="direct"), "^Koopman uses the dct2 basis initialization and the residual readout$"),
-    (dict(gamma_init=0.), "^gamma_init must be a finite positive float$"),
-    (dict(gamma_init=1), "^gamma_init must be a finite positive float$"),
-    (dict(action_gain_std=float("inf")), "^action_gain_std must be a finite positive float$"),
+    (dict(gamma_init=0.), "^gamma_init must be a positive float$"),
+    (dict(gamma_init=1), "^gamma_init must be a positive float$"),
+    (dict(action_gain_std=float("inf")), "^action_gain_std is nonfinite$"),
     (dict(phi1_series_threshold=1e-5), "^phi1_series_threshold must be 1e-4$"),
 ])
 def test_config_errors(change, message):
@@ -301,8 +301,8 @@ def test_input_errors(monkeypatch):
     object.__setattr__(three, "u_values", torch.zeros(2, 1, 3))
     object.__setattr__(three, "control_spec", ControlSpec(3, .25, ("a", "b", "c"), ("u", "u", "u"), (-1.,)*3, (1.,)*3, (1.,)*3, (0.,)*3, "test"))
     cases = [
-        (ValueError, "^raw must be finite model-device float32 \\[B,N,encoder_dim\\]$", (raw[..., :2], controls, duration, grid)),
-        (ValueError, "^raw must be finite model-device float32 \\[B,N,encoder_dim\\]$", (raw.double(), controls, duration, grid)),
+        (ValueError, "^raw must be model-device float32 \\[B,N,encoder_dim\\]$", (raw[..., :2], controls, duration, grid)),
+        (ValueError, "^raw must be model-device float32 \\[B,N,encoder_dim\\]$", (raw.double(), controls, duration, grid)),
         (TypeError, "^grid must be GridSpec$", (raw, controls, duration, "16x16")),
         (ValueError, "^raw N must match actual grid$", (raw[:, :64], controls, duration, grid)),
         (ValueError, "^control B/device must match raw$", (raw[:1], controls, duration, grid)),

@@ -500,8 +500,10 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
     unused_moment_gradient(model, moment_calls)
     grad_max_abs = 0.
     for name, parameter in parameters:
-        if parameter.grad is None or not torch.isfinite(parameter.grad).all():
-            raise ValueError(f"required predictor gradient missing or nonfinite: {name}")
+        if parameter.grad is None:                               # ACTS1-fix2: a missing gradient is no divergence
+            raise ValueError(f"required predictor gradient missing: {name}")
+        if not torch.isfinite(parameter.grad).all():
+            raise ValueError(f"required predictor gradient nonfinite: {name}")
         grad_max_abs = max(grad_max_abs, parameter.grad.detach().abs().max().item())
     grad_norm = clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     scheduled_step(optimizer, loss_config, completed_steps)
@@ -856,8 +858,10 @@ def _check_model_state(state: dict, model: POJEPA) -> None:
         expected = current[name]
         if (not isinstance(value, Tensor) or value.is_nested or value.layout != torch.strided
             or value.device.type != "cpu" or value.requires_grad or torch.is_inference(value)
-            or value.shape != expected.shape or value.dtype != expected.dtype or not torch.isfinite(value).all()):
-            raise ValueError(f"model state shape/dtype/finite mismatch: {name}")
+            or value.shape != expected.shape or value.dtype != expected.dtype):
+            raise ValueError(f"model state shape/dtype mismatch: {name}")
+        if not torch.isfinite(value).all():                      # ACTS1-fix3: a checkpoint holding a non-finite value
+            raise ValueError(f"model state is nonfinite: {name}")
         if name in buffers and not torch.equal(value, buffers[name].detach().cpu()):
             raise ValueError(f"fixed buffer mismatch: {name}")
 
@@ -880,12 +884,13 @@ def _check_optimizer_state(state: dict, optimizer: torch.optim.AdamW, parameters
             raise ValueError("AdamW state fields mismatch")
         for name, value in item.items():
             if (not isinstance(value, Tensor) or value.is_nested or value.layout != torch.strided
-                or value.device.type != "cpu" or value.requires_grad or torch.is_inference(value)
-                or not torch.isfinite(value).all()):
-                raise ValueError("AdamW state must be finite ordinary CPU tensors in checkpoint")
+                or value.device.type != "cpu" or value.requires_grad or torch.is_inference(value)):
+                raise ValueError("AdamW state must be ordinary CPU tensors in checkpoint")
+            if not torch.isfinite(value).all():                  # ACTS1-fix3
+                raise ValueError("AdamW state in checkpoint is nonfinite")
             if name == "step":
                 if value.shape != () or value.dtype not in (torch.float32, torch.float64) or value.item() < 0 or not value.item().is_integer():
-                    raise ValueError("AdamW step must be a finite nonnegative integer-valued scalar")
+                    raise ValueError("AdamW step must be a nonnegative integer-valued scalar")   # ACTS1-fix3: finite checked above
             elif value.shape != parameter.shape or value.dtype != parameter.dtype:
                 raise ValueError("AdamW moment shape/dtype mismatch")
             if name == "exp_avg_sq" and torch.any(value < 0):
