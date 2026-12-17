@@ -243,8 +243,8 @@ def choose_jepa_wm() -> dict | None:
     rows = []
     for hidden in _scale_baselines_tier(tier["name"])["mlp_hidden_candidates"]:
         spec = ac_baseline.adaln_spec(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
-        scene = ac_scene("jepa_wm_small")   # CTX32：场景上下文打开时计数含上下文编码器和 ξ 嵌入（PO 那边也含），关时 None
-        with torch.random.fork_rng(devices=[]):   # 只为计数构造，不碰全局随机状态
+        scene = ac_scene("jepa_wm_small")   # CTX32：建上下文编码器时计数含它和 ξ 嵌入（PO 那边也含）；关时、接法 history 时 None
+        with torch.random.fork_rng(devices=[]):   # 只为计数构造，不碰全局随机状态（history 不加参数）
             count = ac_baseline.parameter_count(ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene))))
         rows.append(dict(mlp_hidden=hidden, spec=ac_baseline.spec_snapshot(spec), parameters=count,
                          **parameter_match(po_total, count)))
@@ -257,15 +257,44 @@ def choose_jepa_wm() -> dict | None:
                 scale_baselines_config_sha256=data.cache.file_sha(ROOT/SCALE_BASELINES_CONFIG))
 
 
-def ac_scene(condition: str) -> dict | None:
-    """CTX32（Stage 1 的 A6）：AC 类条件读不读场景上下文。只有 jepa_wm_small 在场景上下文打开（frames > 0）时读，返回协议的 model.scene；
-    别的条件、关着时 None。开了显式时间输入时 jepa_wm_small 建不出来（JEPA-WM 没有时间条件，不悄悄忽略）。"""
-    if condition != "jepa_wm_small" or not check.is_v7() or not check.scene_on():
+# CTX32 第二阶段：A6（jepa_wm_small）读上下文的三种接法，等 Jerry 的卡定（2026-12-16 卡：0 = 和 TF 一样加 ξ（推荐），1 = ξ 加原生
+# 3 帧真实历史，2 = 只给原生 3 帧历史）。run.py --wm-context / 环境变量 PO_JEPA_WM_CONTEXT；不写 = xi。只在场景上下文打开时有意义。
+#   xi          上下文编码器推断 ξ，经无偏置线性层加到每个 patch 嵌入上（和 TF 同一接法）
+#   xi-history  同上，另外推断从起点前 2 帧真实历史 + 起点帧开始滚（ac_baseline.ACPredictor history=True）
+#   history     不建上下文编码器（参数和不读上下文的 A6 相同），只从起点前 2 帧真实历史 + 起点帧开始滚
+WM_CONTEXT_ENV = "PO_JEPA_WM_CONTEXT"
+WM_CONTEXTS = ("xi", "xi-history", "history")
+
+
+def wm_context(condition: str) -> str | None:
+    """CTX32：A6 的接法（上面的说明）；不是 jepa_wm_small 或场景上下文关着时 None。环境变量写了非默认值却用不上时报错。"""
+    value = os.environ.get(WM_CONTEXT_ENV, "xi")
+    if value not in WM_CONTEXTS:
+        raise ValueError(f"{WM_CONTEXT_ENV} must be one of {WM_CONTEXTS}")
+    on = condition == "jepa_wm_small" and check.is_v7() and check.scene_on()
+    if not on:
+        if value != "xi":
+            raise ValueError(f"{WM_CONTEXT_ENV}={value} is only for jepa_wm_small with the scene context (--scene-context)")
         return None
     scene = check.load_protocol()["model"].get("scene")
     if scene is None or scene["time"] != "off" or not scene["frames"]:
         raise ValueError("jepa_wm_small 只接场景上下文（--scene-context 4/8/32），不接显式时间输入（--time-input）")
-    return dict(scene)
+    return value
+
+
+def ac_scene(condition: str) -> dict | None:
+    """CTX32（Stage 1 的 A6）：AC 类条件建不建场景上下文编码器。只有 jepa_wm_small 在场景上下文打开（frames > 0）、接法是 xi 或
+    xi-history 时建，返回协议的 model.scene；别的条件、关着时、接法 history 时 None。开了显式时间输入时 jepa_wm_small 建不出来
+    （JEPA-WM 没有时间条件，不悄悄忽略）。"""
+    mode = wm_context(condition)
+    if mode is None or mode == "history":
+        return None
+    return dict(check.load_protocol()["model"]["scene"])
+
+
+def ac_history(condition: str) -> bool:
+    """CTX32 第二阶段：jepa_wm_small 推断时从原生 3 帧真实历史开始滚（接法 xi-history、history）。"""
+    return wm_context(condition) in ("xi-history", "history")
 
 
 def ac_spec(condition: str):

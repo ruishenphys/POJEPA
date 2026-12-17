@@ -96,6 +96,7 @@ def main(argv=None):
     parser.add_argument('--multires-jepa',choices=('0','1'),help='MRES：TF 和无一致性对照多一项 μ·L_JEPA(Φ(RZ), RZ*)（R = 训练批里 16→8 的平均池化，起点和真值都粗化，池化真值监督；1 = μ 取 1，默认 0 = 不加）；只接 --scale 档位的主结构，只用于 matched_transformer、po_jepa_no_consistency（run 另收不训练的 identity），只用于 run、resume、evaluate，不另标定（读同档阶梯的标定）；设 PO_JEPA_MULTIRES_JEPA')
     # CTX（2026-12-15，统一方案 §4.4、§4.6；docs/segments/CTX.md）：场景上下文、显式时间输入、混合数据，默认都关；写法同上
     parser.add_argument('--scene-context',choices=('0','4','8','32'),help='CTX：从起点前 K 帧（和动作）读出场景量 ξ，只调 ω、γ、动作增益和 B 的幅度（默认 0 = 不读；4 或 8 = K）；只接 --structure lf / lf-drive，只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer（TF 拿同样的上下文帧）和 calibrate；改前向，要重新 calibrate；设 PO_JEPA_SCENE_CONTEXT')
+    parser.add_argument('--wm-context',choices=('xi','xi-history','history'),help='CTX32：jepa_wm_small（A6）读上下文的接法，等 Jerry 的卡定（默认 xi = 和 TF 一样把 ξ 加到每个 patch 嵌入；xi-history = 另外从起点前 2 帧真实历史开始滚；history = 不建上下文编码器、只从 2 帧真实历史开始滚）；只接 jepa_wm_small 加 --scene-context；设 PO_JEPA_WM_CONTEXT')
     parser.add_argument('--time-input',choices=('off','on'),help='CTX：显式时间输入 φ(t)（默认 off；on = 动力学的调制项和 TF 的 token 多读绝对时间特征，初始化中性）；条件和命令同 --scene-context；设 PO_JEPA_TIME_INPUT')
     parser.add_argument('--expansion-budget-rule',choices=('fixed','sim'),help='CTX：BE 预算 L（默认 fixed = 协议里的 0.4；sim = max(0.4, 1.2 × 训练数据各数据集的仿真器发散率)，表在 configs/expansion_budget/simulator_rates.yaml，Jerry 2026-12-15 定）；只接 --bounded-expansion be；改前向，要重新 calibrate（标定文件名加 ~Lsim）；设 PO_JEPA_EXPANSION_BUDGET_RULE')
     parser.add_argument('--mixture',help='CTX：混合数据清单 configs/mixture/<名字>.yaml（例如 classical9）；--system/--variant/--trajectories 要写清单里第一个数据集（锚）；--features-root 下每个数据集一个子目录 <数据集标签>；只接 --structure lf / lf-drive；标定整份混合数据一次；设 PO_JEPA_MIXTURE')
@@ -169,6 +170,7 @@ def main(argv=None):
                             ('--space-structure','PO_JEPA_SPACE_STRUCTURE',args.space_structure),
                             ('--scene-context','PO_JEPA_SCENE_CONTEXT',args.scene_context),
                             ('--time-input','PO_JEPA_TIME_INPUT',args.time_input),
+                            ('--wm-context','PO_JEPA_WM_CONTEXT',args.wm_context),
                             ('--mixture','PO_JEPA_MIXTURE',args.mixture),
                             ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE',args.expansion_budget_rule)):
         if value is None:continue
@@ -257,6 +259,7 @@ def main(argv=None):
                                     ('--space-structure','PO_JEPA_SPACE_STRUCTURE','off',args.space_structure),   # SSTR：同理
                                     ('--scene-context','PO_JEPA_SCENE_CONTEXT','0',args.scene_context),   # CTX：同理
                                     ('--time-input','PO_JEPA_TIME_INPUT','off',args.time_input),
+                                    ('--wm-context','PO_JEPA_WM_CONTEXT','xi',args.wm_context),   # CTX32：同理
                                     ('--mixture','PO_JEPA_MIXTURE','',args.mixture),
                                     ('--expansion-budget-rule','PO_JEPA_EXPANSION_BUDGET_RULE','fixed',args.expansion_budget_rule)):
         if value is None and env.get(name,default)!=default:
@@ -322,6 +325,9 @@ def main(argv=None):
         if args.command in ctx_refused:
             parser.error(f'{args.command} 不收 --scene-context、--time-input、--mixture（或同名环境变量；只开场景上下文或时间输入时收 transfer，'
                          '规模档位下另收 calibrate-addon、check-addon）')
+    # CTX32 第二阶段：A6 的接法只接 jepa_wm_small，且要开场景上下文（子进程里 comparison.wm_context 还会再拦一次）
+    if env.get('PO_JEPA_WM_CONTEXT','xi')!='xi' and (args.condition!='jepa_wm_small' or env.get('PO_JEPA_SCENE_CONTEXT','0')=='0'):
+        parser.error('--wm-context xi-history/history 只接 --condition jepa_wm_small 加 --scene-context')
     # MRES：以前的任务行都不写 --multires-jepa；机器上残留的 PO_JEPA_MULTIRES_JEPA 会把它们悄悄跑成多分辨率对照臂，所以没写时不收继承的值
     if args.multires_jepa is None and env.get('PO_JEPA_MULTIRES_JEPA','0')!='0':
         parser.error(f"环境变量 PO_JEPA_MULTIRES_JEPA={env['PO_JEPA_MULTIRES_JEPA']} 只能和 --multires-jepa 一起用（这条命令没写）：unset 它或在命令里写明 --multires-jepa")

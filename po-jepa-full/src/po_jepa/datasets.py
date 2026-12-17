@@ -456,11 +456,10 @@ def registered_context(spec: "DatasetSpec | None" = None) -> bool:
     """CTX32：spec（默认当前数据集）是不是登记上下文数据集：规律审计系统的 horizon=64 数据集，或 v1.3 日程
     （schedule=v13）的 horizon=64 双井、单摆。旧日程的 horizon=64 主场景（长时程测试集）不是。"""
     spec = active() if spec is None else spec
-    if spec.knobs.horizon != REGISTERED_CONTEXT_HORIZON:
-        return False
     if spec.system in LAW_SYSTEMS:
-        return True
-    return spec.system in REGISTERED_MAIN_SYSTEMS and getattr(spec.knobs, SCHEDULE_KNOB, None) == REGISTERED_SCHEDULE
+        return spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
+    return (spec.system in REGISTERED_MAIN_SYSTEMS and spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
+            and getattr(spec.knobs, SCHEDULE_KNOB, None) == REGISTERED_SCHEDULE)
 
 
 def legal_starts(duration_cycles, spec: "DatasetSpec | None" = None) -> tuple[int, ...]:

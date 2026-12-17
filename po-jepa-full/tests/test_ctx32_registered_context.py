@@ -376,6 +376,34 @@ def ctx32(tree, monkeypatch, active):   # noqa: F811
     return tree
 
 
+def test_action_check_validation_reads_the_registered_windows(features, real, ctx32, monkeypatch):
+    """action_check（ACT）的验证窗口：登记上下文数据集按每条的两个登记起点（和 data.validation_queries 同一批），经 context_cache
+    读 65 步缓存，开关开着时挂同一段上下文；普通数据集仍是 START_TICKS。"""
+    from po_jepa.runtime import action_check
+    keys = action_check.window_keys("validation", M1)
+    assert keys == [(q.trajectory_id, q.start_tick, q.duration_cycles) for q in data.validation_queries()]
+    assert len(keys) == 400 and all(s in datasets.registered_start_ticks(tid, M1) for tid, s, _ in keys)
+    assert {s for _, s, _ in action_check.window_keys("validation", datasets.parse("double_well:2000"))} == set(datasets.START_TICKS)
+    assert all(s in datasets.test_start_ticks(tid, M1) for tid, s, _ in action_check.window_keys("test", M1))
+    tid = 1600
+    start = datasets.registered_start_ticks(tid)[1]
+    sha = context_cache.complete(features/f"{tid:04d}")[2]       # 分片编码没有整份报告：登记的 manifest SHA 直接取这一条的
+    monkeypatch.setattr(data, "approved_cache_metadata", lambda root, splits: dict(manifest_sha256_by_id={tid: sha}))
+    original = context_cache.read_window
+
+    def as_real(*args, **kwargs):                                # 假编码器缓存当真实编码器（同 real 夹具）
+        w = original(*args, **kwargs)
+        w.provenance["generation"] = dict(w.provenance["generation"], evidence_role="real_frozen_encoder")
+        return w
+    monkeypatch.setattr(context_cache, "read_window", as_real)
+    w = action_check.load_window(features, "validation", (tid, start, 8.), "cpu")
+    raw = _raw(features, tid)
+    assert torch.equal(w.inputs.raw_z[0], torch.from_numpy(np.array(raw[start], dtype=np.float32)))
+    assert torch.equal(w.target.raw_z[0], torch.from_numpy(np.array(raw[start+8], dtype=np.float32)))
+    value = sc.observation(w.inputs.raw_z)
+    assert value is not None and torch.equal(value.frames[0], torch.from_numpy(np.array(raw[start-32:start], dtype=np.float32)))
+
+
 def test_context_observation_matches_the_cache(features, real, ctx32):
     assert scene_data.scene_settings() == (32, False)
     for tid, start in ((0, 32), (200, 47), (1800, 56)):
@@ -726,3 +754,193 @@ def test_jepa_wm_parameter_match_counts_the_scene_modules(lf_cal, monkeypatch, a
     monkeypatch.setenv(checks.TIME_INPUT_ENV, "on")
     with pytest.raises(ValueError, match="不接显式时间输入"):
         comparison.ac_scene("jepa_wm_small")
+
+
+# ---------- 9. 第二阶段：A6 的三种接法（xi / xi-history / history，等 Jerry 的卡定） ----------
+
+def _wm_hist(scene=None, seed=1703):
+    torch.manual_seed(seed)
+    return ac_baseline.ACPredictor(_replace(ac_baseline.JEPA_WM_SMALL, encoder_dim=WM_E), history=True,
+                                   **({} if scene is None else dict(scene=scene)))
+
+
+def _manual_history(model, raw, value, controls, steps, xi=None):
+    ln = lambda x: torch.nn.functional.layer_norm(x, (WM_E,))   # noqa: E731
+    actions = ac_baseline.tick_actions(controls, steps).to(raw)
+    frames = [ln(value.frames[:, -2]), ln(value.frames[:, -1]), ln(raw)]
+    acts = torch.cat([value.actions[:, -2:], actions], 1)
+    for k in range(2, 2+steps):                                   # 每步只看最近 3 帧和它们的动作（W = 3）
+        out = model.predict_frames(torch.stack(frames[k-2:k+1], 1), acts[:, k-2:k+1], 16, 16, scene=xi)
+        frames.append(out[:, -1])
+    return torch.stack(frames[3:], 1)
+
+
+def test_jepa_wm_history_start_reads_the_last_two_context_frames():
+    model = _wm_hist().eval()
+    plain = _wm().eval()
+    assert model.history and model.scene_spec is None
+    assert all(torch.equal(v, plain.state_dict()[k]) for k, v in model.state_dict().items())   # 不加参数、初值相同
+    assert set(model.state_dict()) == set(plain.state_dict())
+    g = torch.Generator().manual_seed(4)
+    raw = torch.randn(2, 256, WM_E, generator=g)
+    controls = make_controls([4., 4.])
+    value = _wm_obs(2)
+    with torch.no_grad():
+        out = model(sc.attach(raw.clone(), value), controls, times(4., 4.), WM_GRID)
+        manual = _manual_history(model, raw, value, controls, 4)[:, 3]
+        base = plain(raw.clone(), controls, times(4., 4.), WM_GRID)
+        # 只读最后 2 帧：改更早的帧不变，改最后一帧、或最后一个动作就变
+        early = copy.deepcopy(value); early.frames[:, :-2] += 1.; early.actions[:, :-2] += .1
+        late = copy.deepcopy(value); late.frames[:, -1] += 1.
+        act = copy.deepcopy(value); act.actions[:, -1] += .1
+        same = model(sc.attach(raw.clone(), early), controls, times(4., 4.), WM_GRID)
+        moved = model(sc.attach(raw.clone(), late), controls, times(4., 4.), WM_GRID)
+        acted = model(sc.attach(raw.clone(), act), controls, times(4., 4.), WM_GRID)
+    assert torch.equal(out, manual) and torch.equal(out, same)
+    assert not torch.allclose(out, base) and not torch.allclose(out, moved) and not torch.allclose(out, acted)
+    with pytest.raises(ValueError, match="needs the scene context"):
+        model(raw.clone(), controls, times(4., 4.), WM_GRID)
+    holes = copy.deepcopy(value); holes.valid[:, -2] = False
+    with pytest.raises(ValueError, match="real frames"):
+        model(sc.attach(raw.clone(), holes), controls, times(4., 4.), WM_GRID)
+    with pytest.raises(ValueError, match="at least 2"):
+        model(sc.attach(raw.clone(), _wm_obs(2, frames=1)), controls, times(4., 4.), WM_GRID)
+    for bad in (dict(history=1), dict(history="yes")):
+        with pytest.raises(ValueError, match="native history"):
+            ac_baseline.ACPredictor(_replace(ac_baseline.JEPA_WM_SMALL, encoder_dim=WM_E), **bad)
+    with pytest.raises(ValueError, match="native history"):
+        ac_baseline.ACPredictor(ac_baseline.DINO_WM_SMALL, history=True)
+    with pytest.raises(ValueError, match="native history"):
+        ac_baseline.ACPredictor(ac_baseline.SMALL, history=True)
+
+
+def test_jepa_wm_history_continues_from_its_own_rollout():
+    model = _wm_hist().eval()
+    g = torch.Generator().manual_seed(5)
+    raw = torch.randn(2, 256, WM_E, generator=g)
+    value = _wm_obs(2)
+    with torch.no_grad():
+        whole = model(sc.attach(raw.clone(), value), make_controls([3., 3.]), times(3., 3.), WM_GRID)
+        first = model(sc.attach(raw.clone(), value), make_controls([3., 3.]), times(1., 2.), WM_GRID)
+        tail = getattr(first, ac_baseline.AC_HISTORY_ATTRIBUTE)
+        seq = _manual_history(model, raw, value, make_controls([3., 3.]), 3)
+        ln = torch.nn.functional.layer_norm(raw, (WM_E,))
+    # 第 k 步输出前面的 2 帧：k = 1 是（历史最后一帧、起点帧），k = 2 是（起点帧、第 1 步预测）
+    assert tail[2] is model
+    assert torch.equal(tail[0][0], torch.stack([torch.nn.functional.layer_norm(value.frames[0, -1], (WM_E,)), ln[0]]))
+    assert torch.equal(tail[0][1], torch.stack([ln[1], seq[1, 0]]))
+    assert torch.equal(tail[1][0, 1], ac_baseline.tick_actions(make_controls([3., 3.]), 3)[0, 0].to(raw)) \
+        and torch.equal(tail[1][0, 0], value.actions[0, -1])
+    # 接着滚（第 0 行再 2 步、第 1 行再 1 步）和一次滚到底 3 步一致（起点帧多做一次 LN，和 history 关时的接着滚同一口径）
+    from po_jepa.actions import clip_action_segments
+    rest = clip_action_segments(make_controls([3., 3.]), start=times(1., 2.), end=times(3., 3.))   # 同一段动作的后半
+    with torch.no_grad():
+        again = model(first, rest, times(2., 1.), WM_GRID)
+        other = model(first, make_controls([2., 1.], seed=7), times(2., 1.), WM_GRID)
+    assert torch.allclose(again, whole, atol=1e-5) and not torch.allclose(other, whole, atol=1e-3)
+    with torch.no_grad():
+        half = model(sc.attach(raw.clone(), value), make_controls([3., 3.]), times(1.5, 2.), WM_GRID)
+    assert getattr(half, ac_baseline.AC_HISTORY_ATTRIBUTE)[0] is None
+    with pytest.raises(ValueError, match="half-integer"):
+        model(half, make_controls([1., 1.]), times(1., 1.), WM_GRID)
+    with pytest.raises(ValueError, match="needs the scene context"):                  # 别的模型的预测不认
+        _wm_hist()(first, make_controls([1., 1.]), times(1., 1.), WM_GRID)
+
+
+def test_jepa_wm_xi_history_uses_both():
+    model = _wm_hist(WM_SCENE).eval()
+    assert model.history and model.scene_spec == WM_SCENE
+    g = torch.Generator().manual_seed(6)
+    raw = torch.randn(2, 256, WM_E, generator=g)
+    value = _wm_obs(2)
+    controls = make_controls([2., 2.])
+    with torch.no_grad():
+        out = model(sc.attach(raw.clone(), value), controls, times(2., 2.), WM_GRID)
+        xi = model.scene_vector(sc.attach(raw.clone(), value))
+        manual = _manual_history(model, raw, value, controls, 2, xi=xi)[:, 1]
+    assert torch.equal(out, manual)
+    assert torch.equal(getattr(out, ac_baseline.AC_SCENE_ATTRIBUTE)[0], xi)
+
+
+def test_jepa_wm_history_leaves_training_unchanged(monkeypatch):
+    g = torch.Generator().manual_seed(1)
+    clips, actions = torch.randn(2, 4, 256, WM_E, generator=g), torch.rand(2, 3, 2, generator=g)-.5
+    monkeypatch.setattr(checks, "model_seed", lambda: 1703)
+    a, pa = ac_training._wm_losses("jepa_wm_small", _wm_hist(), clips, actions, 0)
+    b, pb = ac_training._wm_losses("jepa_wm_small", _wm(), clips, actions, 0)
+    assert torch.equal(a, b) and pa == pb
+    with pytest.raises(ValueError, match="exactly when"):
+        ac_training._wm_losses("jepa_wm_small", _wm_hist(), clips, actions, 0, _wm_obs(2))
+
+
+@pytest.mark.parametrize("scale", ("1m", "3m"))
+def test_wm_context_switch_and_parameter_counts(lf_cal, monkeypatch, active, scale):   # noqa: F811
+    """--wm-context：xi（默认）建编码器；xi-history 也建、另开历史；history 不建（参数和不读上下文的 A6 相同）。参数匹配照报。"""
+    from po_jepa.runtime import comparison, workflow
+    monkeypatch.delenv(comparison.WM_CONTEXT_ENV, raising=False)
+    formal(monkeypatch, scale)
+    plain = comparison.choose_jepa_wm()
+    monkeypatch.setenv(comparison.WM_CONTEXT_ENV, "history")
+    with pytest.raises(ValueError, match="only for jepa_wm_small with the scene context"):     # 场景上下文关着
+        comparison.wm_context("jepa_wm_small")
+    active(M1)
+    monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "32")
+    if not checks.v7_calibration_path().exists():
+        workflow.write_v7_calibration(dict(sigma_z=BASE["sigma_z"], time_weight=0., space_weight=BASE["space_weight"], rho=1.0), "test")
+    with pytest.raises(ValueError, match="only for jepa_wm_small"):
+        comparison.wm_context("dino_wm_small")
+    monkeypatch.setenv(comparison.WM_CONTEXT_ENV, "bogus")
+    with pytest.raises(ValueError, match="must be one of"):
+        comparison.wm_context("jepa_wm_small")
+    seen = {}
+    for mode in comparison.WM_CONTEXTS:
+        monkeypatch.setenv(comparison.WM_CONTEXT_ENV, mode)
+        assert comparison.wm_context("jepa_wm_small") == mode
+        assert (comparison.ac_scene("jepa_wm_small") is None) == (mode == "history")
+        assert comparison.ac_history("jepa_wm_small") == (mode != "xi")
+        try:
+            chosen = comparison.choose_jepa_wm()
+        except ValueError as error:
+            assert mode == "history" and "配不上" in str(error)
+            seen[mode] = None
+            continue
+        model, info = ac_training.build("jepa_wm_small", torch.device("cpu"))
+        assert info["wm_context"] == mode and model.history == (mode != "xi")
+        assert info["parameters"] == chosen["transformer_parameters"]
+        seen[mode] = chosen
+    # history 的候选参数和不读上下文的 A6 逐个相同（不加模块）；PO 那边带上下文编码器，差多少照报
+    # 实测（2026-12-17）：3m 档 history 差 0.25%，配得上；1m 档差 1.46%，按规则不放宽、直接报错（正式根是 3m）
+    assert (seen["history"] is None) == (scale == "1m")
+    if seen["history"] is not None:
+        assert [r["parameters"] for r in seen["history"]["candidates"]] == [r["parameters"] for r in plain["candidates"]]
+    assert seen["xi"]["transformer_parameters"] == seen["xi-history"]["transformer_parameters"]
+
+
+def test_wm_context_checkpoints_do_not_cross(tmp_path):
+    model, other = _wm_hist(), _wm()
+    payload = dict(history=True)
+    assert payload.get("history", False) != getattr(other, "history", False)
+    # 检查点只在原生历史接法时写 history 键（以前的检查点键不变）
+    import inspect
+    src = inspect.getsource(ac_training.save_checkpoint)+inspect.getsource(ac_training.load_checkpoint)
+    assert 'dict(history=True) if getattr(model, "history", False)' in src
+    assert 'payload.get("history", False) != getattr(model, "history", False)' in src
+    assert model.history and not other.history
+
+
+def test_run_py_wm_context_gate(monkeypatch, tmp_path):
+    monkeypatch.delenv("PO_JEPA_WM_CONTEXT", raising=False)
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "jepa_wm_small", *FORMAL, "--scene-context", "32",
+                         "--wm-context", "history")
+    assert code == 0 and seen[-1]["PO_JEPA_WM_CONTEXT"] == "history"
+    code, seen = _run_py(monkeypatch, tmp_path, "run", "--condition", "jepa_wm_small", *FORMAL, "--scene-context", "32",
+                         "--wm-context", "xi")
+    assert code == 0
+    for extra in (("run", "--condition", "matched_transformer", *FORMAL, "--scene-context", "32", "--wm-context", "xi-history"),
+                  ("run", "--condition", "jepa_wm_small", *FORMAL, "--wm-context", "history")):
+        with pytest.raises(SystemExit):
+            _run_py(monkeypatch, tmp_path, *extra)
+    with pytest.raises(SystemExit):                                     # 继承的环境变量不写开关不收
+        _run_py(monkeypatch, tmp_path, "run", "--condition", "jepa_wm_small", *FORMAL, "--scene-context", "32",
+                env={"PO_JEPA_WM_CONTEXT": "history"})
+    monkeypatch.delenv("PO_JEPA_WM_CONTEXT", raising=False)

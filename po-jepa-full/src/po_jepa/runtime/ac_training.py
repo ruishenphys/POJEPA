@@ -75,12 +75,16 @@ def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
     from . import checks, comparison
     spec = comparison.ac_spec(condition)   # TIERB：档位下 jepa_wm_small 按档放大（comparison.choose_jepa_wm），其余同 spec_for
     scene = comparison.ac_scene(condition)   # CTX32：jepa_wm_small 在场景上下文打开时读同样的上下文（关时 None，逐位不变）
+    mode = comparison.wm_context(condition)   # CTX32 第二阶段：A6 的接法（xi / xi-history / history）；关时 None
+    history = mode in ("xi-history", "history")
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(checks.model_seed())
-        model = ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene)))
+        model = ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene)), **(dict(history=True) if history else {}))
     info = ac_baseline.describe(condition, spec)
     if scene is not None:
         info["scene"] = dict(scene)
+    if mode is not None:
+        info["wm_context"] = mode
     if condition == "vjepa2_ac":
         from po_jepa import datasets, encoders
         if datasets.active().knobs.encoder != encoders.DEFAULT:
@@ -276,6 +280,7 @@ def save_checkpoint(condition, path, model, optimizer, completed, sampling, prov
     scene = getattr(model, "scene_spec", None)   # CTX32：场景规格只在打开时写（以前的检查点键不变）
     payload = dict(schema=SCHEMA, condition=condition, spec=ac_baseline.spec_snapshot(model.spec), info=info,
                    **({} if scene is None else dict(scene=dict(scene))),
+                   **(dict(history=True) if getattr(model, "history", False) else {}),   # CTX32 第二阶段：只在原生历史接法时写
                    model_state=training._cpu_tree(dict(model.state_dict())),
                    optimizer_state=training._cpu_tree(optimizer.state_dict()), provenance=provenance,
                    completed_steps=completed, sampling_state=training._sampling(sampling), model_training=model.training,
@@ -297,6 +302,7 @@ def load_checkpoint(condition, path, expected_sha, model, optimizer, expected_pr
     payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     if (payload["schema"] != SCHEMA or payload["condition"] != condition or payload["spec"] != ac_baseline.spec_snapshot(model.spec)
             or payload.get("scene") != getattr(model, "scene_spec", None)   # CTX32：场景规格不同的检查点互相读不进来
+            or payload.get("history", False) != getattr(model, "history", False)   # CTX32 第二阶段：接法不同的也读不进来
             or not training._same_native(payload["provenance"], expected_provenance)):
         raise ValueError("AC checkpoint condition/spec/provenance mismatch")
     device = next(model.parameters()).device
