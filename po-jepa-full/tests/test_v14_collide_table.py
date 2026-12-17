@@ -43,45 +43,46 @@ def test_v13_and_v12_unchanged():
 
 # ———————————————— floors ————————————————
 def _m3_ref(sigma, g0, L):
-    """Independent transcription of the re-check formula (unified-plan/physics-dataset/v14-collide §2)."""
-    kappa = 1. if L <= 4 else (.988 if L <= 8 else (.853 if L <= 16 else .6))
-    raw = max(.03, 3*sigma/(kappa*g0*L*(L/2+16)))
+    """Independent transcription of the calibration rule (2026-12-17 15:22 UTC: 100 % on the end corner, x 1.2, ceil 0.01)."""
+    kappa = .6 if L <= 4 else (.5 if L <= 8 else (.25 if L <= 16 else .15))
+    raw = max(.03, 1.2*3*sigma/(kappa*g0*L*(L/2+16)))
     return math.ceil(round(raw*100, 9))/100
 
 
 def test_m3_floors_values():
-    assert S.V14_PHYSICS["unequal_collisions"] == {"g0": 2.8, "speed": (6., 10.)}
+    assert S.V14_COLLIDE_SIGMA == 1.21
+    assert S.V14_PHYSICS["unequal_collisions"] == {"g0": 1.4, "speed": (3., 7.)}
     f = S.V14_FLOORS["unequal_collisions"]
-    # re-check table at sigma 2.3, g0 2.8: 0.149 / 0.072 / 0.047 / 0.034 / 0.03 (here rounded up to 0.01, as V14_FLOORS)
-    assert f == {1: .15, 2: .08, 3: .05, 4: .04, **{L: .03 for L in range(5, 33)}}
-    assert f == S.m3_floors(2.3, 2.8)
-    for sigma, g0 in ((1., 2.8), (2.3, 2.1), (4., 2.8), (4., .7), (2.3, .7), (8., 1.)):
+    assert f == {1: .32, 2: .16, 3: .10, 4: .08, 5: .07, 6: .06, 7: .05, 8: .04, 9: .07, 10: .06, 11: .06, 12: .05, 13: .05,
+                 14: .04, 15: .04, 16: .04, 17: .05, 18: .05, 19: .05, **{L: .04 for L in range(20, 25)},
+                 **{L: .03 for L in range(25, 33)}}
+    assert f == S.m3_floors(1.21, 1.4)
+    for sigma, g0 in ((1., 2.8), (2.3, 2.1), (4., 2.8), (4., .7), (2.3, .7), (8., 1.), (1.21, 1.4)):
         got = S.m3_floors(sigma, g0)
         ref = {L: _m3_ref(sigma, g0, L) for L in range(1, 33)}
         assert got == {L: v for L, v in ref.items() if v <= .5}, (sigma, g0)
-    assert min(S.m3_floors(4., .7)) == 3          # L = 2: 3*4/(0.7*2*17) = 0.504 > 0.5, dropped; L = 3: 0.33
+    assert min(S.m3_floors(2.3, .7)) == 3         # L = 1, 2 above 0.5 (1.37, 0.70): dropped
 
 
 def test_floors_follow_the_config(monkeypatch):
-    monkeypatch.setitem(S.V14_PHYSICS, "unequal_collisions", {"g0": 1.4, "speed": (6., 10.)})
-    assert S.m3_floors() == S.m3_floors(S.V14_SIGMA, 1.4) and S.m3_floors()[1] == .30
-    monkeypatch.setitem(S.V14_PHYSICS, "bouncing_balls", {"drive": (1., 5.), "drag": (0., .08), "v0_scale": 1.5})
-    assert S.bb_floors()[1] == .32                                          # 0.1565 x 2: ceil 0.313 -> 0.32
-    monkeypatch.setattr(S, "V14_SIGMA", 4.6)
-    assert 1 not in S.m3_floors() and S.m3_floors()[2] == .29          # L = 1: 0.597 > 0.5 dropped; L = 2: 13.8 / 47.6
+    monkeypatch.setitem(S.V14_PHYSICS, "unequal_collisions", {"g0": 2.8, "speed": (3., 7.)})
+    assert S.m3_floors() == S.m3_floors(1.21, 2.8) and S.m3_floors()[1] == .16
+    monkeypatch.setitem(S.V14_PHYSICS, "bouncing_balls", {"drive": (2., 2.5), "drag": (0., .15), "v0_scale": 1.})
+    assert S.bb_floors()[1] == .18                                          # half of 0.341 (drive low end 1 -> 2)
+    monkeypatch.setattr(S, "V14_COLLIDE_SIGMA", 2.42)
+    assert S.m3_floors()[1] == .32 and S.bb_floors()[1] == .35
 
 
 def test_bb_floors_values():
-    assert S.V14_PHYSICS["bouncing_balls"] == {"drive": (2., 5.), "drag": (0., .08), "v0_scale": 1.5}
+    assert S.V14_PHYSICS["bouncing_balls"] == {"drive": (1., 2.5), "drag": (0., .15), "v0_scale": 1.}
     f = S.V14_FLOORS["bouncing_balls"]
-    assert f == {1: .16, 2: .09, 3: .06, 4: .05, 5: .04, 6: .04, 7: .04, **{L: .03 for L in range(8, 33)}}
-    assert f == S.bb_floors(2.3, 2.)
-    hi = S.bb_floors(4.6, 2.)                                              # twice sigma: raw x 2, lengths >= 8 from 0.03 x 2
-    assert hi[1] == .32 and hi[3] == .12 and hi[8] == .06 and hi[32] == .06
-    lo = S.bb_floors(1., 2.)
-    assert lo[1] == .07 and all(v >= .03 for v in lo.values()) and lo[8] == .03
-    assert all(S.bb_floors(s)[L] <= S.bb_floors(s+.5)[L] for s in (1., 2.3, 4.) for L in range(1, 33))
-    assert 1 not in S.bb_floors(8., 2.)                                     # 0.1565 x 8/2.3 = 0.54 > 0.5: dropped
+    for L in range(1, 33):
+        raw = S.BB_FLOOR_RAW[min(L, 16)]
+        want = math.ceil(round(max(.03, 1.2*3*1.21/raw*1.1**S.BB_FLOOR_RAISE.get(L, 0))*100, 9))/100
+        assert f[L] == want, L
+    assert f[1] == .35 and f[17] == f[32] == f[16]
+    assert all(S.bb_floors(s)[L] <= S.bb_floors(s+.5)[L] for s in (1., 1.1, 1.21) for L in range(1, 33))
+    assert 1 not in S.bb_floors(1.21, .5)                                   # 0.68 > 0.5: dropped
 
 
 # ———————————————— the two schedule rows ————————————————
@@ -116,7 +117,7 @@ def m14():
 
 
 def test_m3_v14_knobs(m14):
-    assert m14.G0 == 2.8 and m14.speed == (6., 10.) and m14.ACTION_MANIFEST["gain"] == 2.8
+    assert m14.G0 == 1.4 and m14.speed == (3., 7.) and m14.ACTION_MANIFEST["gain"] == 1.4
     assert C.UnequalCollisions.G0 == .7 and C.MODEL_V13.speed == (3., 7.)
     p = m14.plan(5)
     assert p["schedule"].meta == {"version": "v14"}
@@ -125,8 +126,6 @@ def test_m3_v14_knobs(m14):
     st = m14.setup(5)
     assert st.meta["protocol"] == "v1.4" and st.geometry["protocol"] == "v1.4"
     # the action enters the tick with the v1.4 gain: one tick from rest, no wall, no contact
-    tick_a = m14.G0*np.array([.3, -.2])
-    assert np.allclose(tick_a, [.84, -.56])
 
 
 def test_m3_v14_actions_use_the_v14_row(m14):
@@ -182,15 +181,18 @@ def test_m3_v14_aim_contact_point(m14):
         # the ratio r_j : r_i); _contact_wall_return puts P on the striker's rim (x_i at r_i, x_j at r_j)
         want = {i: ri, j: rj} if geo["scene"] == "wall_return" else {i: rj, j: ri}
         for k in (i, j):
-            xk, _ = _fly_to(geo["x0"][k], geo["v0"][k], aim["t_c"], u, geo["radii"][k], 2.8)
+            xk, _ = _fly_to(geo["x0"][k], geo["v0"][k], aim["t_c"], u, geo["radii"][k], 1.4)
             assert abs(math.hypot(*(xk-aim["P"]))-want[k]) < 1e-6, (tid, k)
         checked += 1
     assert checked >= 35
 
 
-def test_m3_v14_speeds(m14, monkeypatch):
+def test_m3_v14_speeds(monkeypatch):
+    """The registered speeds equal the v1.3 ones (3-7), so the plumbing is checked with another range."""
+    monkeypatch.setitem(S.V14_PHYSICS, "unequal_collisions", {"g0": 1.4, "speed": (6., 10.)})
+    m6 = C.UnequalCollisions(protocol="v1.4")
     for tid in range(20):                                   # unaimed test piece: speeds U[speed] at t = -1
-        sp = np.hypot(*m14.setup(tid, aim=False).geometry["v0"].T)
+        sp = np.hypot(*m6.setup(tid, aim=False).geometry["v0"].T)
         assert np.all((sp >= 6.-1e-9) & (sp <= 10.+1e-9))
         sp13 = np.hypot(*C.MODEL_V13.setup(tid, aim=False).geometry["v0"].T)
         assert np.all((sp13 >= 3.-1e-9) & (sp13 <= 7.+1e-9))
@@ -226,7 +228,7 @@ def test_m3_v14_free_flight_gain(m14):
     y1 = m14.tick(y, u, st, record={}, tick_index=0)
     n = st.geometry["n"]
     dx = np.asarray(y1)[:2*n].reshape(n, 2)-np.asarray(y)[:2*n].reshape(n, 2)
-    np.testing.assert_allclose(dx, np.tile(.5*2.8*u, (n, 1)), atol=1e-9)
+    np.testing.assert_allclose(dx, np.tile(.5*1.4*u, (n, 1)), atol=1e-9)
 
 
 def test_v14_bad_config(monkeypatch):
@@ -237,8 +239,8 @@ def test_v14_bad_config(monkeypatch):
 
 # ———————————————— bouncing balls ————————————————
 def test_bb_v14_initial():
-    b0, b14 = SO.BouncingBalls(), SO.BouncingBalls.v14()
-    assert b14.v0_scale == 1.5 and b0.v0_scale == 1.
+    b0, b14 = SO.BouncingBalls(), SO.BouncingBalls(v0_scale=1.5)
+    assert SO.BouncingBalls.v14().v0_scale == S.V14_PHYSICS["bouncing_balls"]["v0_scale"] == 1. and b0.v0_scale == 1.
     hi = 0.
     for tid in range(200):
         q0, q1 = np.asarray(b0.initial(tid, {"n": 3})), np.asarray(b14.initial(tid, {"n": 3}))

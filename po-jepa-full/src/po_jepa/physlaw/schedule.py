@@ -230,24 +230,34 @@ V14_FLOORS = {
 V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
 
 # ———— collision system (segment V14-collide-table; re-check: project folder unified-plan/physics-dataset/v14-collide/) ————
-# Physics knobs of the v1.4 collision rows. Provisional: chosen at sigma = V14_SIGMA (Jerry 2026-12-17 13:29 UTC card, option
-# "tilt x4 + donor threshold 0.4"); recompute with tools/v14_collide_check.py once sigma and the readable step limit are measured.
-# Only this dict changes then: the M3 floors below follow g0 and V14_SIGMA, physlaw.collisions protocol "v1.4" reads g0 and speed,
-# second_order.BouncingBalls.v14() reads v0_scale. drive / drag are the training ranges of the v1.4 bouncing balls (their
-# extrapolation ranges and the PRAND wiring are left to the v1.4 dataset-string integration, as for the pendulum).
+# Physics knobs of the v1.4 collision rows (Jerry 2026-12-17 13:29 UTC card, option "tilt up + donor threshold 0.4": the smallest
+# multipliers with which every exam category of M3 passes 90 % at the readout error). Recomputed 2026-12-17 ~16:00 UTC at the
+# measured sigma = V14_COLLIDE_SIGMA with tools/v14_collide_check.py (the first values, g0 2.8 and speeds U[6, 10], were set at
+# the provisional 2.3). Only this block changes when sigma moves: the floors below follow sigma and g0 / drive, collisions
+# protocol "v1.4" reads g0 and speed, second_order.BouncingBalls.v14() reads v0_scale. drive / drag are the training ranges of
+# the v1.4 bouncing balls (their extrapolation ranges and the PRAND wiring are left to the v1.4 dataset-string integration).
+V14_COLLIDE_SIGMA = 1.21     # px, measured (V14-core spec §1, 2026-12-17 15:36 UTC); replace by V14_SIGMA once that carries it
 V14_PHYSICS = {
-    # M3: table tilt g0 0.7 -> 2.8 px/tick^2 (x4); aimed contact speeds U[3, 7] -> U[6, 10] px/tick (collisions.SPEED stays)
-    "unequal_collisions": {"g0": 2.8, "speed": (6., 10.)},
-    # bouncing balls: drive [0.4, 2.5] -> [2, 5] (log scale), drag [0, 0.6] -> [0, 0.08], initial velocity U(-1.5, 1.5) x 1.5
-    "bouncing_balls": {"drive": (2., 5.), "drag": (0., .08), "v0_scale": 1.5},
+    # M3: table tilt g0 0.7 -> 1.4 px/tick^2 (x2; x1.5 gives response H8 0.82); aimed contact speeds kept at U[3, 7] px/tick
+    "unequal_collisions": {"g0": 1.4, "speed": (3., 7.)},
+    # bouncing balls: drive [0.4, 2.5] -> [1, 2.5] (log scale), drag [0, 0.6] -> [0, 0.15], initial velocity unchanged (x1)
+    "bouncing_balls": {"drive": (1., 2.5), "drag": (0., .15), "v0_scale": 1.},
 }
-V14_FLOOR_MIN = .03          # smallest floor of the collision rows (re-check, self-chosen)
-# M3 wall-loss factor kappa_L (p10 of the measured response / free-flight response, re-check §2): (up to L, kappa)
-M3_KAPPA = ((4, 1.), (8, .988), (16, .853), (32, .6))
-# bouncing balls: floors measured at sigma = BB_FLOOR_SIGMA on the weakest corner with drive low end BB_FLOOR_DRIVE (re-check:
-# p10 envelope of response / (amplitude x drive), floor = 3 sigma / (drive_lo x envelope)); lengths >= 8 sat at V14_FLOOR_MIN
-BB_FLOOR_SIGMA, BB_FLOOR_DRIVE = 2.3, 2.
-BB_FLOOR_RAW = {1: .1565, 2: .089, 3: .0597, 4: .045, 5: .0396, 6: .0376, 7: .036}
+V14_FLOOR_MIN = .03          # smallest floor of the collision rows (self-chosen)
+V14_FLOOR_MARGIN = 1.2       # calibration rule of 2026-12-17 15:22 UTC: 100 % of end-corner segments >= 3 sigma, times 1.2
+# M3 wall-loss factor kappa_L: lower envelope (rounded down) of response / free-flight response over 4000 trajectories at g0 1.4
+# (every full segment, two seeds blocks); M3 has no coefficient corner (the tilt acts alike on every disc): (up to L, kappa)
+M3_KAPPA = ((4, .6), (8, .5), (16, .25), (32, .15))
+# bouncing balls: smallest response / (amplitude x drive) per push length on the end corner (drive at its low end, drag at its
+# high end, restitution at its low end), measured with BB_FLOOR_DRIVE and the drag range above; floor = margin x 3 sigma /
+# (drive_lo x BB_FLOOR_RAW[L]); lengths not listed use the smallest listed envelope
+# (end corner, ids 30000-30399 with floors 0.01 and the fresh-seed check ids 30400-30999 with the registered floors, pooled
+# minimum per length). Response is not linear in the amplitude near walls. One segment is left out of the envelope: id 30878,
+# L = 6, |u| 0.49, response 2.5 px (ball 0 pushed into a wall: no amplitude <= 0.5 reaches 3 sigma, so raising the floor cannot
+# fix it); such wall-pinned pushes are counted apart by the check. Lengths 17-32 (A0 pushes, few samples) use L = 16 (self-chosen).
+BB_FLOOR_RAW = {1: 12.78, 2: 25.73, 3: 26.03, 4: 22.97, 5: 66.60, 6: 57.83, 7: 62.19, 8: 33.94, 9: 26.01, 10: 60.88,
+                11: 19.51, 12: 37.81, 13: 34.75, 14: 26.04, 15: 75.53, 16: 48.17}
+BB_FLOOR_RAISE = {}          # {L: k}: floor x 1.1^k after the fresh-seed check (filled by the check, below)
 
 
 def _ceil01(x: float) -> float:
@@ -257,30 +267,30 @@ def _ceil01(x: float) -> float:
 
 def m3_floors(sigma: float | None = None, g0: float | None = None, upto: int = 32) -> dict:
     """u_min(L) of M3 (every scene): a tilt g0 |u| held L ticks moves every disc by g0 |u| L (L/2 + 16) px by 16 ticks after
-    the push (free flight); walls cut that by kappa_L. Floor = 3 sigma / (kappa_L g0 L (L/2 + 16)), at least V14_FLOOR_MIN,
-    rounded up to 0.01; a length whose floor exceeds 0.5 is dropped. Defaults: V14_SIGMA and V14_PHYSICS g0."""
-    sigma = V14_SIGMA if sigma is None else float(sigma)
+    the push (free flight); walls cut that by kappa_L. Floor = margin x 3 sigma / (kappa_L g0 L (L/2 + 16)), at least
+    V14_FLOOR_MIN, rounded up to 0.01; a length whose floor exceeds 0.5 is dropped. Defaults: V14_COLLIDE_SIGMA, V14_PHYSICS g0."""
+    sigma = V14_COLLIDE_SIGMA if sigma is None else float(sigma)
     g0 = V14_PHYSICS["unequal_collisions"]["g0"] if g0 is None else float(g0)
     out = {}
     for L in range(1, upto+1):
         kappa = next(k for top, k in M3_KAPPA if L <= top)
-        f = _ceil01(max(V14_FLOOR_MIN, 3.*sigma/(kappa*g0*L*(L/2.+16.))))
+        f = _ceil01(max(V14_FLOOR_MIN, V14_FLOOR_MARGIN*3.*sigma/(kappa*g0*L*(L/2.+16.))))
         if f <= .5:
             out[L] = f
     return out
 
 
 def bb_floors(sigma: float | None = None, drive_lo: float | None = None, upto: int = 32) -> dict:
-    """u_min(L) of the bouncing balls: the measured table scaled by (sigma / BB_FLOOR_SIGMA) (BB_FLOOR_DRIVE / drive_lo) (the
-    response is proportional to amplitude x drive on the corner); lengths >= 8 use V14_FLOOR_MIN as their raw value (an upper
-    bound of what was measured there, so a larger sigma never lowers them). At least V14_FLOOR_MIN, rounded up to 0.01; a floor
-    above 0.5 drops the length. A sigma far from 2.3 should be re-measured with the tool rather than scaled."""
-    sigma = V14_SIGMA if sigma is None else float(sigma)
+    """u_min(L) of the bouncing balls: margin x 3 sigma / (drive_lo x BB_FLOOR_RAW[L]) x 1.1^BB_FLOOR_RAISE[L], at least
+    V14_FLOOR_MIN, rounded up to 0.01; lengths above 16 use L = 16; a floor above 0.5 drops the length. Defaults:
+    V14_COLLIDE_SIGMA and the V14_PHYSICS drive low end. The envelope was measured at drag <= 0.15 and restitution 0.6: a
+    different drag range needs a new calibration, not this scaling."""
+    sigma = V14_COLLIDE_SIGMA if sigma is None else float(sigma)
     drive_lo = V14_PHYSICS["bouncing_balls"]["drive"][0] if drive_lo is None else float(drive_lo)
-    scale = sigma/BB_FLOOR_SIGMA*BB_FLOOR_DRIVE/drive_lo
     out = {}
     for L in range(1, upto+1):
-        f = _ceil01(max(V14_FLOOR_MIN, BB_FLOOR_RAW.get(L, V14_FLOOR_MIN)*scale))
+        raw = BB_FLOOR_RAW[min(L, 16)]
+        f = _ceil01(max(V14_FLOOR_MIN, V14_FLOOR_MARGIN*3.*sigma/(drive_lo*raw)*1.1**BB_FLOOR_RAISE.get(L, 0)))
         if f <= .5:
             out[L] = f
     return out

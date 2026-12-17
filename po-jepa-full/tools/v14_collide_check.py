@@ -25,7 +25,7 @@ physlaw.schedule at run time (no repository default changes), plus an optional t
 Registered rows (--registered, segment V14-collide-table): no patching; M3 runs UnequalCollisions(protocol="v1.4") (schedule
 row SYSTEMS_V14["unequal_collisions"], g0 and contact speeds from schedule.V14_PHYSICS), the bouncing balls run
 schedule version "v14", BouncingBalls.v14() and the V14_PHYSICS drive / drag ranges; the action bank comes from the same tables.
---donor-min sets the exam-side donor threshold (registered 0.10; the PI's option A uses 0.40, owned by the exam-filter thread).
+--donor-min sets the exam-side donor threshold (default DONOR_MIN = 0.40, preregistration 12.2 as amended 2026-12-17).
 
 Summary (--summary IN_JSON [IN_JSON ...]): the re-check reading (per-body rms for the exam windows, response windows only where
 learnability.eligible holds (prereg §12.2: >= 8 non-zero context ticks and summed action norm >= 1.2), worst scene for M3,
@@ -150,7 +150,7 @@ def _reach(d, b0, sig):
     return out
 
 
-DONOR_MIN = .10   # preregistration 12.2 / Stage 1 prereg: mean per-tick ||u'_t - u_t|| >= 0.10 over the window
+DONOR_MIN = .40   # preregistration 12.2 as amended 2026-12-17 (section 14.8): mean per-tick ||u'_t - u_t|| >= 0.40
 
 
 def _elig14(u, s):
@@ -271,11 +271,13 @@ BB_RANGES = {"restitution": (.6, .95, False), "drag": (0., .6, False), "drive": 
 BB_CORNER = {"drive": "lo", "drag": "hi", "restitution": "lo"}
 
 
-def _bb_params(g, corner, ranges):
+def _bb_params(g, corner, ranges, tail=.1):
+    """tail: width of the corner tail (0.1: the lowest / highest 10 %; 0: the end points themselves, the v1.4 calibration
+    rule of 2026-12-17 15:22 UTC)."""
     while True:
         q = g.random(3)
         if corner:
-            q = np.array([.1*x if corner.get(k) == "lo" else (1-.1*x if corner.get(k) == "hi" else x)
+            q = np.array([tail*x if corner.get(k) == "lo" else (1-tail*x if corner.get(k) == "hi" else x)
                           for k, x in zip(BB_RANGES, q)])
         if corner or not (q[0] >= .75 and q[1] < .25):          # combo hold-out (restitution hi, drag lo)
             break
@@ -289,6 +291,7 @@ def _init_bb(pv):
     from po_jepa import datasets, second_order
     CFG["pv"] = pv
     CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))
+    CFG["corner_tail"] = float((pv or {}).get("corner_tail", .1))
     CFG["B"] = second_order.BouncingBalls()
     if (pv or {}).get("registered"):            # the registered v1.4 row and V14_PHYSICS knobs: nothing patched
         CFG["B"] = second_order.BouncingBalls.v14()
@@ -334,7 +337,8 @@ def bb_one(i, corner_mode):
     B = CFG["B"]
     tid = BASE+i
     corner = BB_CORNER if corner_mode == "corner" else None
-    P = _bb_params(np.random.Generator(np.random.PCG64([1703, 405, tid, int(bool(corner))])), corner, CFG["ranges"])
+    P = _bb_params(np.random.Generator(np.random.PCG64([1703, 405, tid, int(bool(corner))])), corner, CFG["ranges"],
+                   CFG.get("corner_tail", .1))
     sch = S.generate("bouncing_balls", np.random.Generator(np.random.PCG64(np.random.SeedSequence(
         [1703, 1000+CFG["sys_index"], tid, 1]))), 64, version=CFG.get("version", "v13"))   # seed_entropy, stream 1
     u = sch.u
@@ -455,12 +459,15 @@ if __name__ == "__main__":
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--registered", action="store_true")
     ap.add_argument("--donor-min", type=float, default=None)
+    ap.add_argument("--corner-tail", type=float, default=None, help="bouncing balls: corner tail width (0: end points)")
     a = ap.parse_args()
     if a.registered and a.preview:
         ap.error("--registered and --preview exclude each other")
     pv = json.loads(Path(a.preview).read_text()) if a.preview else ({"registered": True} if a.registered else None)
     if a.donor_min is not None:
         pv = {**(pv or {}), "donor_min": a.donor_min}
+    if a.corner_tail is not None:
+        pv = {**(pv or {}), "corner_tail": a.corner_tail}
     t = time.time()
     ids = range(a.offset, a.offset+a.n)
     if a.system == "m3":

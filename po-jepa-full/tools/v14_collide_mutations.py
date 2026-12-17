@@ -10,14 +10,15 @@ import sys
 SC, COL, SO = "src/po_jepa/physlaw/schedule.py", "src/po_jepa/physlaw/collisions.py", "src/po_jepa/second_order.py"
 M = [
     # schedule: config, floor formulas, rows
-    (SC, '"unequal_collisions": {"g0": 2.8, "speed": (6., 10.)},', '"unequal_collisions": {"g0": 2.8, "speed": (5., 9.)},'),
-    (SC, "M3_KAPPA = ((4, 1.), (8, .988), (16, .853), (32, .6))", "M3_KAPPA = ((4, 1.), (8, .988), (16, .853), (32, .853))"),
-    (SC, "f = _ceil01(max(V14_FLOOR_MIN, 3.*sigma/(kappa*g0*L*(L/2.+16.))))",
-         "f = _ceil01(max(V14_FLOOR_MIN, 3.*sigma/(kappa*g0*L*(L/2.+8.))))"),
+    (SC, '"unequal_collisions": {"g0": 1.4, "speed": (3., 7.)},', '"unequal_collisions": {"g0": 1.4, "speed": (3., 8.)},'),
+    (SC, "M3_KAPPA = ((4, .6), (8, .5), (16, .25), (32, .15))", "M3_KAPPA = ((4, .6), (8, .5), (16, .25), (32, .25))"),
+    (SC, "f = _ceil01(max(V14_FLOOR_MIN, V14_FLOOR_MARGIN*3.*sigma/(kappa*g0*L*(L/2.+16.))))",
+         "f = _ceil01(max(V14_FLOOR_MIN, 3.*sigma/(kappa*g0*L*(L/2.+16.))))"),
     (SC, "        if f <= .5:\n            out[L] = f\n    return out\n\n\ndef bb_floors",
          "        out[L] = min(f, .5)\n    return out\n\n\ndef bb_floors"),
-    (SC, "    scale = sigma/BB_FLOOR_SIGMA*BB_FLOOR_DRIVE/drive_lo", "    scale = sigma/BB_FLOOR_SIGMA"),
-    (SC, "BB_FLOOR_RAW.get(L, V14_FLOOR_MIN)*scale", "BB_FLOOR_RAW.get(L, V14_FLOOR_MIN/scale)*scale"),
+    (SC, "V14_FLOOR_MARGIN*3.*sigma/(drive_lo*raw)*1.1**", "V14_FLOOR_MARGIN*3.*sigma/raw*1.1**"),
+    (SC, "        raw = BB_FLOOR_RAW[min(L, 16)]", "        raw = BB_FLOOR_RAW[min(L, 15)]"),
+    (SC, "V14_COLLIDE_SIGMA = 1.21 ", "V14_COLLIDE_SIGMA = 1.2 "),
     (SC, 'V14_SETTLE["unequal_collisions"] = (12, 16)', 'V14_SETTLE["unequal_collisions"] = (12, 18)'),
     (SC, '        "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32),\n'
          '                                             settle=st["unequal_collisions"], gap=st["unequal_collisions"],',
@@ -40,7 +41,6 @@ M = [
           "    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H)"),
     # bouncing balls
     (SO, "        v0 = self.V0*self.v0_scale\n", "        v0 = self.V0*self.v0_scale**.5\n"),
-    ("src/po_jepa/variants.py", '"drag": (.2, (0., 1.)), "drive": (1., (.25, 6.4))},', '"drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},'),
 ]
 
 if __name__ == "__main__":

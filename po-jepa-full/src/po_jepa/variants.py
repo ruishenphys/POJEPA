@@ -72,9 +72,7 @@ PARAMS = {
     # PRAND：二阶场景的 drive 乘各自的动作常数 K（单摆 4、小车摆 1.5、弹球 1.5；波动是激振源速度 SPEED = 0.4），默认 1 = 原式；
     # 小车摆另加 gravity（原常数 G = 9.81）和 pole_damping（原常数 POLE_DAMPING = 0.1 s⁻¹）
     "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
-    # V14-collide-table：数据规格 v1.4 的弹球 drive 训练区间是 [2, 5]（schedule.V14_PHYSICS），允许范围上限 4 → 6.4（= 5 × 1.28，
-    # 给外推区间留位置，比例同 v1.3 的 2.5 → 3.2；自定）。只放宽允许范围，默认值、PRAND 表和已有数据集不变
-    "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 6.4))},
+    "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
     "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4)), "drive": (1., (.25, 2.5))},
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.)), "gravity": (9.81, (2., 20.)),
                   "pole_damping": (.1, (0., 1.)), "drive": (1., (.25, 4.))},
