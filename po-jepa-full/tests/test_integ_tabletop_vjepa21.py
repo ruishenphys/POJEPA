@@ -88,6 +88,9 @@ def test_encode_paired_vjepa21_parent_and_branch(tmp_path, restore):
         assert {"src/po_jepa/encoders.py", "src/po_jepa/vjepa21.py"} <= set(m["generation"]["generator_source_sha256"])
         assert m["tabletop_acceptance"]["readout"] == "pusher_camera"
     assert m_p["tabletop_acceptance"]["paired"] is True
+    # a branch lives in its parent's environment: its stream seeds are the parent's (TT7), not drawn from the branch id
+    assert m_b["tabletop_acceptance"]["stream_entropy"] == m_p["tabletop_acceptance"]["stream_entropy"]
+    assert m_b["tabletop_acceptance"]["attempt"] == m_p["tabletop_acceptance"]["attempt"]
     assert m_b["tabletop_acceptance"]["branch"]["parent_id"] == 5 and m_b["tabletop_acceptance"]["branch"]["first_diff"] == d
     assert encoders.REGISTRY["vjepa21"].checkpoint_sha256
     # finalize lists the whole paired training split (32 parents + 32 branches), 2 encoded
