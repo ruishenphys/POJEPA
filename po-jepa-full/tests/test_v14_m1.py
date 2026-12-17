@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from po_jepa.physlaw import core, schedule as S
+from po_jepa.physlaw import core, learnability as LN, schedule as S
 from po_jepa.physlaw.mechanics import MODELS, K_A, OscillatorNet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
@@ -39,6 +39,8 @@ def test_v14_model_only_changes_gamma():
 
 
 def test_m1_floors_formula_and_registered_values():
+    assert S.M1_MARGIN == LN.CAL_MARGIN and S.V14_SIGMA == LN.SIGMA_PX == SIG     # the shared V14-core line
+    assert S.SYSTEMS_V14["oscillator_net"] == S.m1_row(SIG)
     f = S.m1_floors(SIG)
     need = S.M1_MARGIN*3*SIG
     for L, r in S.M1_RESPONSE.items():

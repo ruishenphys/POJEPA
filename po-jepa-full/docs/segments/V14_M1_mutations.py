@@ -1,7 +1,10 @@
 """Deliberate-breakage run for V14-m1-visibility (M1 under data spec v1.4: gamma upper end 0.1, per-length floors, class D
 drive rule, calibration tool). Each mutation applied alone to one file; only tests/test_v14_m1.py and tests/test_v14_core.py.
 Usage: python V14_M1_mutations.py <path to po-jepa-full>. Verdicts as DSET3_M1GEO_mutations.py (a real FAILED line, the
-unmutated selection passing first); files are read and restored as bytes."""
+unmutated selection passing first); files are read and restored as bytes.
+First run: 11 of 13 caught, 2 import errors (floors above 0.5 kept and class B kept both stop at import, by the AmplitudeRule
+and SystemSchedule guards; strict verdicts do not count those). They were replaced by V04 / V06 below and V14 added.
+Second run: see docs/segments/V14_M1.md."""
 import json
 import pathlib
 import subprocess
@@ -15,10 +18,13 @@ MUT = [
  ("V01 gamma upper end left at 0.4", MECH, "    V14_GAMMA_HI = .1\n", "    V14_GAMMA_HI = .4\n"),
  ("V02 v1.4 gamma loses its zero subset", MECH, "log=g.log, p_zero=g.p_zero,", "log=g.log, p_zero=0.,"),
  ("V03 no margin on the floors", SCHED, "M1_MARGIN = 1.2 ", "M1_MARGIN = 1.0 "),
- ("V04 floors above 0.5 kept", SCHED, "        if f <= .5:\n            out[L] = f\n", "        if f <= .6:\n            out[L] = f\n"),
+ ("V04 drop line set too low (6-7 tick pushes dropped)", SCHED, "        if f <= .5:\n            out[L] = f\n",
+  "        if f <= .4:\n            out[L] = f\n"),
  ("V05 registered 6-tick response inflated", SCHED, "6: 10.25,", "6: 12.25,"),
- ("V06 class B kept in the M1 row", SCHED, "w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)",
-  "w = (.35, .10, .15, .15, .10, .15) if drive else (.45, .10, .15, .15, 0., .15)"),
+ ("V06 class B's share given to C instead of E", SCHED,
+  "w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)",
+  "w = (.35, .10, 0., .30, .10, .15) if drive else (.45, .10, 0., .30, 0., .15)"),
+ ("V14 E rests not the settle range", SCHED, "a0_rest_start=True, settle=st, gap=st,", "a0_rest_start=True, settle=(1, 2), gap=st,"),
  ("V07 class D weight not restored when a period passes", SCHED,
   "w = (.35, .10, 0., .15, .10, .30) if drive else", "w = (.45, .10, 0., .15, 0., .30) if drive else"),
  ("V08 v1.4 drive amplitude ignores its floor", SCHED, "u, tier = draw_value_floor(g, lo, sched.amp.u_hi)",

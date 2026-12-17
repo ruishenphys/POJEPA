@@ -261,7 +261,7 @@ V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14)}
 # masses [2, 3] are not in the calibration (self-chosen; they need about one length step more).
 # M1_DRIVE_RESPONSE[P]: the same for removing a whole class-D drive of period P started at the latest onset (tick 8), worst
 # of 72 directions x 24 phases; window: onset .. horizon (self-chosen: the drive is one action, not one segment per tick).
-M1_MARGIN = 1.2            # V14-core (2026-12-17 15:36 UTC): floors x 1.2, rounded up to 0.01, 100 % on the endpoint corner
+M1_MARGIN = 1.2            # = learnability.CAL_MARGIN (V14-core 187a1c9): floors x 1.2, rounded up to 0.01, 100 % on the corner
 # px per unit |u|, rounded down to 0.01 (tools/v14_m1_check.py calibrate, 40 corner geometries per topology; the pentagon is the
 # smallest at every length; superposition error at floor-level magnitudes in the tool's `superposition` output)
 M1_RESPONSE = {1: 1.85, 2: 3.81, 3: 5.51, 4: 7.2, 5: 8.7, 6: 10.25, 7: 12.05, 8: 14.02, 9: 16.0, 10: 17.92, 11: 19.69,
