@@ -98,8 +98,13 @@ def draw_value_v14(g: np.random.Generator, L: int, rule: AmplitudeRule, grid: bo
     """One non-zero action value of a push of length L under a v1.4 amplitude rule. Consumption fixed per value: 3 uniforms
     (tier, magnitude, direction) + 1 integer for the corner tier's quadrant (as draw_value). → (u [2], tier); tier 0 = main,
     2 = corner (tier 1, the v1.3 weak tier, no longer exists)."""
+    return draw_value_floor(g, rule.floor(L), rule.u_hi, grid)
+
+
+def draw_value_floor(g: np.random.Generator, lo: float, u_hi: float = .5, grid: bool = False) -> tuple[np.ndarray, int]:
+    """draw_value_v14 for a given floor lo (also the M1 drive amplitude of class D under v1.4). Same consumption."""
+    rule = AmplitudeRule(((1, lo),), u_hi)
     a, b, c = g.random(3)
-    lo = rule.floor(L)
     corner = a < V14_CORNER_SHARE
     if grid:
         if corner:
@@ -138,6 +143,8 @@ class SystemSchedule:
     settle: tuple | None = None         # (lo, hi) ticks: E rests after every push (None: the r10 E protocol)
     gap: tuple = (4, 12)                # B gaps between pulses (PULSE_GAP)
     amp: "AmplitudeRule | None" = None  # v1.4: per-length amplitude floor (None: the v1.3 tiers, bit-identical)
+    drive_amp: tuple | None = None      # v1.4 class D (M1): ((period, floor), ...) allowed drive periods of D_PERIODS and their
+                                        # amplitude floors (periods not listed are never drawn)
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -155,6 +162,14 @@ class SystemSchedule:
                                   ("pulse", range(PULSE[0], PULSE[1]+1)), ("explore", range(EXPLORE[0], EXPLORE[1]+1))):
                 if self.weight(_CLASS_OF[name]) > 0. and not self.amp.allowed(lengths):
                     raise ValueError(f"v1.4: no {name} length of this system has an amplitude floor (all dropped)")
+            if self.weight("D") > 0.:
+                if not self.drive_amp:
+                    raise ValueError("v1.4: class D needs drive_amp (allowed periods and their amplitude floors)")
+                for P, f in self.drive_amp:
+                    if P not in D_PERIODS or not 0. < f <= self.amp.u_hi:
+                        raise ValueError(f"v1.4 drive: period {P} must be on D_PERIODS and its floor in (0, u_hi]")
+        elif self.drive_amp is not None:
+            raise ValueError("drive_amp is a v1.4 rule: set amp too")
 
     def weight(self, cls: str) -> float:
         return self.weights[CLASSES.index(cls)]
@@ -230,12 +245,76 @@ V14_FLOORS = {
 V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
 
 
+# ———— M1 oscillator network (segment V14-m1-visibility; project folder unified-plan/physics-dataset/v14-m1/) ————
+# Jerry 2026-12-17 14:18 UTC: every push must visibly change the motion; 15:23 UTC card, option B: gamma upper end 0.4 -> 0.1
+# (mechanics.OscillatorNet.v14()). Line: removing one push moves some body by >= 3 sigma within the push and 16 ticks after,
+# for 100 % of pushes on the endpoint corner (all masses 2, k = 4 k_a, gamma 0.1), floors with a margin M1_MARGIN.
+# M1_RESPONSE[L]: smallest peak (px per unit |u|) of a push of length L over 160 corner geometries (40 per topology, the
+# held-out quad and braced pentagon included: one table for every topology, self-chosen) x 72 directions, by superposition of
+# the real model's impulse responses (tools/v14_m1_check.py calibrate; superposition error measured there). The extrapolation
+# masses [2, 3] are not in the calibration (self-chosen; they need about one length step more).
+# M1_DRIVE_RESPONSE[P]: the same for removing a whole class-D drive of period P started at the latest onset (tick 8), worst
+# of 72 directions x 24 phases; window: onset .. horizon (self-chosen: the drive is one action, not one segment per tick).
+M1_MARGIN = 1.2            # V14-core (2026-12-17 15:36 UTC): floors x 1.2, rounded up to 0.01, 100 % on the endpoint corner
+# px per unit |u|, rounded down to 0.01 (tools/v14_m1_check.py calibrate, 40 corner geometries per topology; the pentagon is the
+# smallest at every length; superposition error at floor-level magnitudes in the tool's `superposition` output)
+M1_RESPONSE = {1: 1.85, 2: 3.81, 3: 5.51, 4: 7.2, 5: 8.7, 6: 10.25, 7: 12.05, 8: 14.02, 9: 16.0, 10: 17.92, 11: 19.69,
+               12: 21.49, 13: 23.27, 14: 25.12, 15: 27.05, 16: 29.04, 17: 31.09, 18: 33.07, 19: 34.95, 20: 36.77,
+               21: 38.63, 22: 40.59, 23: 42.62, 24: 44.68, 25: 46.68, 26: 48.6, 27: 50.5, 28: 52.44, 29: 54.45, 30: 56.43,
+               31: 58.43, 32: 60.43, 33: 62.42, 34: 64.39, 35: 66.39, 36: 68.39, 37: 70.35, 38: 72.34, 39: 74.37,
+               40: 76.38, 41: 78.38, 42: 80.38, 43: 82.34, 44: 84.31, 45: 86.31, 46: 88.32, 47: 90.33, 48: 92.34}
+# whole drive removed, px per unit amplitude, rounded down to 0.001 (worst topology; dumbbell 8.86 at the longest period)
+M1_DRIVE_RESPONSE = {4.: 0.523, 4.*2**.5: 1.085, 8.: 1.99, 8.*2**.5: 1.695, 16.: 2.532, 16.*2**.5: 3.612}
+
+# E rests after a push (self-chosen): the v1.3 A release range 8-16. tools/v14_m1_check.py settle (training box, pushes of
+# 6-16 ticks): the rigid response (drift and turn of the free-floating net) never settles at gamma = 0 and is visible from the
+# first tick; the spring deformation (rigid motion removed) peaks 0 / 2 ticks after the push end at p50 / p75 (18 % show no
+# peak within 48 ticks); 8-16 ticks also spans a third to two thirds of the slowest internal period (24 ticks, k_a/2 at m 2).
+V14_SETTLE["oscillator_net"] = (8, 16)
+
+
+def m1_floors(sigma: float | None = None) -> dict:
+    """u_min(L) of M1: M1_MARGIN 3 sigma / M1_RESPONSE[L], rounded up to 0.01; a length whose floor exceeds 0.5 is dropped."""
+    sigma = V14_SIGMA if sigma is None else float(sigma)
+    out = {}
+    for L, r in sorted(M1_RESPONSE.items()):
+        f = math.ceil(M1_MARGIN*3.*sigma/r*100.-1e-9)/100.
+        if f <= .5:
+            out[L] = f
+    return out
+
+
+def m1_drive_floors(sigma: float | None = None) -> tuple:
+    """((period, floor), ...) of the M1 drive (class D), periods in D_PERIODS order; a period whose floor exceeds 0.5 is dropped."""
+    sigma = V14_SIGMA if sigma is None else float(sigma)
+    out = []
+    for P in D_PERIODS:
+        f = math.ceil(M1_MARGIN*3.*sigma/M1_DRIVE_RESPONSE[P]*100.-1e-9)/100.
+        if f <= .5:
+            out.append((P, f))
+    return tuple(out)
+
+
+def m1_row(sigma: float | None = None) -> "SystemSchedule":
+    """The v1.4 M1 row at a readout error sigma (default V14_SIGMA). v1.3 weights except B and D: B's 1-4 tick pulses cannot
+    reach 3 sigma on the corner at any |u| <= 0.5, so its 0.15 goes to E; class D keeps the periods that have a drive floor,
+    and with none (sigma 1.21: the best is the longest period at 1.45 > 0.5) its 0.10 goes to A (both self-chosen; dropping D
+    is put to Jerry). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes 24-48 keep the lengths that have a floor at
+    this sigma; A releases 8-16 as v1.3; E rests settle."""
+    st = V14_SETTLE["oscillator_net"]
+    drive = m1_drive_floors(sigma)
+    w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)
+    return SystemSchedule(w, ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True, settle=st, gap=st,
+                          amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None)
+
+
 def _systems_v14() -> dict:
     """v1.4 rows. Order of weights: A, A0, B, C, D, E.
     Double well: class C dropped (a free double well sits at a well bottom before tick 32: 0 % of its exam windows move
     10 sigma at any sigma); its 0.10 goes to A. Push lengths, A0 lengths as v1.3; weak tier gone; floors above."""
     st = V14_SETTLE
     return {
+        "oscillator_net": m1_row(),
         "double_well": SystemSchedule((.45, .10, .15, 0., 0., .30), ("range", (8, 16)), st["double_well"], (16, 32),
                                       threshold_grid=True, settle=st["double_well"], gap=st["double_well"],
                                       amp=AmplitudeRule(V14_FLOORS["double_well"])),
@@ -460,23 +539,28 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
         raise ValueError(f"class must be one of {CLASSES}")
     if sched.weight(cls) == 0. and cls == "D":
         raise ValueError(f"{system}: class D is not used")
-    if cls == "D" and sched.amp is not None:
-        raise ValueError("class D (periodic drive, M1) has no v1.4 amplitude rule yet")
+    if cls == "D" and sched.amp is not None and not sched.drive_amp:
+        raise ValueError("class D (periodic drive, M1) has no v1.4 amplitude rule in this row")
     meta = {"version": version} if version != "v13" else {}
     if cls == "C":
         return Schedule(cls, horizon, [Segment(0, horizon, horizon, "free", (0., 0.))], meta=meta)
     if cls == "D":
         t0 = _int(g, *D_START)
-        P = D_PERIODS[int(g.integers(len(D_PERIODS)))]
-        phi = g.uniform(0., 2*math.pi)
-        u, tier = draw_value(g, False)
+        if sched.amp is not None:                  # v1.4 (M1): period uniform over the allowed ones, amplitude above its floor
+            P, lo = sched.drive_amp[int(g.integers(len(sched.drive_amp)))]
+            phi = g.uniform(0., 2*math.pi)
+            u, tier = draw_value_floor(g, lo, sched.amp.u_hi)
+        else:
+            P = D_PERIODS[int(g.integers(len(D_PERIODS)))]
+            phi = g.uniform(0., 2*math.pi)
+            u, tier = draw_value(g, False)
         amp = float(np.hypot(*u)); e = u/amp
         segs = [Segment(0, t0, t0, "release", (0., 0.))] if t0 > 0 else []
         for t in range(t0, horizon):
             val = np.clip(amp*math.cos(2*math.pi*(t-t0+.5)/P+phi)*e, -.5, .5)
             segs.append(Segment(t, t+1, t+1, "drive", tuple(float(x) for x in val)))
         return Schedule(cls, horizon, segs, {"t0": t0, "period": P, "phase": float(phi), "amplitude": amp,
-                                              "direction": tuple(float(x) for x in e), "tier": tier})
+                                              "direction": tuple(float(x) for x in e), "tier": tier}, meta=meta)
     return Schedule(cls, horizon, _periodic(g, cls, sched, horizon), meta=meta)
 
 

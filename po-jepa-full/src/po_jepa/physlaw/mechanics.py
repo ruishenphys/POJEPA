@@ -798,6 +798,24 @@ class OscillatorNet(DiscSystem):
                                     "truth()['contact_losses'] has an entry are outside)", "action": "u -> u (zero)"}}
     WRONG_LAWS = {"massless": "ignore the mass: a = F0 u on body 0", "uncoupled": "k_ij = 0", "undamped": "c_i = 0"}
     LAWS = ("L1", "L2", "L3", "L4", "L5", "L8", "L10", "L11")
+    # Data spec v1.4 (Jerry 2026-12-17 15:23 UTC card, option B "damping upper end 0.4 -> 0.1"): every push must move the scene
+    # by 3 sigma on the endpoint corner (all masses 2, k = 4 k_a, gamma at its upper end). At gamma = 0.4 a pushed disc stops
+    # within 2.5 ticks and moves only ~ impulse / (m gamma); with gamma <= 0.1 pushes of 6 ticks and more pass at sigma 1.2.
+    # Only the training range of gamma changes (same uniforms: gamma_v14 = gamma_v13 / 4, the 35 % zero subset unchanged);
+    # masses, k, F0, geometry as v1.3b. v1.3 (the class default) stays bit-identical.
+    V14_GAMMA_HI = .1
+
+    @classmethod
+    def v14(cls) -> "OscillatorNet":
+        """The data spec v1.4 M1 model: gamma ~ 35 % exactly 0, else U[0, V14_GAMMA_HI]; everything else as the class."""
+        m = cls()
+        g = cls.COEFS["gamma"]
+        m.COEFS = {**cls.COEFS, "gamma": Coef(g.lo, cls.V14_GAMMA_HI, g.ext_lo, g.ext_hi, log=g.log, p_zero=g.p_zero,
+                                               term=g.term, unit=g.unit)}
+        m.protocol = "v1.4"
+        return m
+
+    protocol = "v1.3"
 
     def n_bodies(self, geometry):
         return len(geometry["rest"])
