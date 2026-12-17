@@ -117,3 +117,15 @@ The 1200-trajectory audit is unchanged after fix4 (0 errors, identical contact t
 
 Collapse handling still works: random three-disc stress 0 of 60 / 0 of 40 / 1 of 40 (the known finest-step limitation),
 two-disc pulled-back sweep 0 of 81. The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).
+
+## 10. Review fix6 (DSET3-F1-fix5 re-review: 2 P1, 1 P2)
+
+| finding | change | regression test (fails on 6bc26a7) |
+|---|---|---|
+| P1-1 the rest test (ii) used the free g'' only; a pressed neighbour can push the candidate apart (reviewer's four-disc state: free g'' = -0.112, with the force of pressed (0, 1) +0.982 px/tick^2; fix5 rested it with a -2.2e-7 tensile impulse) | g'' of a candidate is computed with `constrain` over the contact set of the post-impulse state minus the candidates, i.e. including the normal forces of the contacts that stay pressed. | `test_rest_projection_counts_forces_of_pressed_neighbours` |
+| P1-2 held-out window gate | Unchanged; pending the project owner's decision. | — |
+| P2 finest-step certification failures in synthetic three-disc states | Known limitation (section 5), unchanged: raises, never accepts a dip above PEN_TOL; no data trajectory hits it. | — |
+
+The rest test remains instantaneous: over tau = 2 w / |g''| (here <= 2e-5 tick for w < V_REST and |g''| >= 0.1) forces change
+by O(tau), far below what could flip the sign except at |g''| ~ 0, where (iii) already excludes the pair (w^2 / (2 |g''|)
+grows without bound). The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).

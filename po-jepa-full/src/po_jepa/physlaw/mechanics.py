@@ -245,20 +245,27 @@ class DiscSystem(LawModel):
             # fix4/fix5, inelastic collapse: a plastic impulse in a cluster can leave another touching pair separating very
             # slowly while the forces pull it back; it re-closes, the next plastic impulse opens another pair, and the events
             # accumulate geometrically (Zeno) until the event budget raises. Such a pair is brought to rest with the plastic
-            # pairs only if (i) it separates slower than V_REST, (ii) its free relative normal acceleration g'' = J a + kappa
-            # (forces at this state, no contact forces) pulls it back, g'' < 0, and (iii) its free excursion w^2 / (2 |g''|)
-            # stays below PEN_TOL / 2: it would return to contact (at speed w, plastically) without ever leaving the contact
+            # pairs only if (i) it separates slower than V_REST, (ii) its relative normal acceleration g'' = J a + kappa
+            # (forces at this state plus the normal forces of the contacts that stay pressed; fix6) pulls it back, g'' < 0,
+            # and (iii) its excursion w^2 / (2 |g''|) stays below PEN_TOL / 2: it would return to contact (at speed w, plastically) without ever leaving the contact
             # tolerance band, within tau = 2 w / |g''|, so resting it now differs from the event sequence by less than PEN_TOL
             # in position. The rest is a mass-weighted projection onto J_S v = 0 (S = plastic pairs + these pairs); its impulse
             # on such a pair is tensile and stands for the force impulse that would pull it back within tau (fix5: a pair whose
             # forces push it apart, or that would leave the band, is never rested; it separates freely). Kinetic energy can
             # only drop; the loss is booked into D with the impulse loss.
             wn = np.einsum("cbd,bd->c", J, v_new)
+            cand = (P == 0.) & (wn > 0.) & (wn < V_REST)
             a_free = self.accel(x, v_new, u, setup, violated)[0]
+            # fix6: g'' of a candidate includes the normal forces of the contacts that stay pressed (the contact set of the
+            # post-impulse state without the candidates, via constrain), not only the free forces: a pressed neighbour can push
+            # a pair apart that the springs alone would pull back.
+            held = tuple(p for p in self._active(self.pack(x, v_new, W, D), n) if p not in {pairs[c] for c in np.flatnonzero(cand)})
+            if held:
+                a_free = self.constrain(x, v_new, a_free, setup, violated, held)[0]
             _, d = self._pair_rows(x, pairs)
             vv = np.array([float((v_new[j]-v_new[i])@(v_new[j]-v_new[i])) for i, j in pairs])
             g2 = np.einsum("cbd,bd->c", J, a_free)+(vv-wn*wn)/d
-            back = (P == 0.) & (wn > 0.) & (wn < V_REST) & (g2 < 0.) & (wn*wn <= PEN_TOL*np.abs(g2))
+            back = cand & (g2 < 0.) & (wn*wn <= PEN_TOL*np.abs(g2))
             if back.any():
                 S = np.flatnonzero(((P > 0.) & (e == 0.)) | back)
                 nu = np.linalg.lstsq(A[np.ix_(S, S)], -wn[S], rcond=None)[0]
