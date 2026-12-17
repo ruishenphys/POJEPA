@@ -3,6 +3,7 @@
   python tools/wallc1_figs.py trace SRC_DIR OUT_JSON      run the fig7-type case tick by tick on the tree at SRC_DIR (stops at
                                                            the first tick slower than TICK_LIMIT_S or an integrator error)
   python tools/wallc1_figs.py plot OLD_TRACE NEW_TRACE OLD_SCAN NEW_SCAN OUT_DIR
+  python tools/wallc1_figs.py gif SRC_DIR OUT_GIF                 the case rendered by the dataset renderer (WALLC1 tree)
 
 Case (as the V14-split fig7 example, M2 tilt at the C3 weakest corner): forced_bodies gravity mode, one disc of mass 1 at
 (128, 240) moving up at 0.3 px/tick, gamma 0.2, mu_k 0.15, mu_s / mu_k 1.5, u = (0.04, 0.5) for 64 ticks (tilt 0.75 px/tick^2
@@ -73,10 +74,15 @@ def plot(old_trace, new_trace, old_scan, new_scan, out_dir):
     for x_, txt in ((ent, "plastic entry"), (stk, "stick")):
         for v in x_:
             ax[0, 0].axvline(v, ls=":", color="k", lw=.8); ax[0, 0].text(v+.5, 5.6 if txt == "stick" else 6.1, txt, fontsize=8)
-    ax[0, 0].text(len(O["rows"]), 1.2, "before: " + O["stop"], color="#c0392b", fontsize=8, ha="right")
-    ax[0, 0].legend(fontsize=8, loc="center right")
-    ax[0, 1].set(xlabel="tick", ylabel="cumulative elastic wall impacts", title="Bounce count (Zeno: grows geometrically)")
+    ax[0, 0].text(.98, .40, "before: " + O["stop"], color="#c0392b", fontsize=8, ha="right", transform=ax[0, 0].transAxes)
+    ax[0, 0].legend(fontsize=8, loc="upper right")
+    ax[0, 1].set(xlabel="tick", ylabel="cumulative elastic wall impacts", title="Bounce count (Zeno: grows geometrically; 0 drawn at 0.8)")
     ax[0, 1].legend(fontsize=8)
+    if O["stop"] != "completed":
+        ax[1, 0].plot([len(O["rows"])+1], [TICK_LIMIT_S], "x", ms=9, mew=2, color="#c0392b")
+        ax[1, 0].annotate(O["stop"], (len(O["rows"])+1, TICK_LIMIT_S), (len(O["rows"])+4, TICK_LIMIT_S/3), fontsize=8,
+                          color="#c0392b", arrowprops={"arrowstyle": "->", "color": "#c0392b"})
+    ax[1, 0].set_yscale("log")
     ax[1, 0].set(xlabel="tick", ylabel="wall-clock seconds for the tick", title="Cost per tick"); ax[1, 0].legend(fontsize=8)
     # bit-identity summary
     A = {(r["block"], r["id"]): r for r in json.load(open(old_scan))["rows"]}
@@ -113,8 +119,27 @@ def plot(old_trace, new_trace, old_scan, new_scan, out_dir):
     print("written", out)
 
 
+def gif(src, out):
+    """python tools/wallc1_figs.py gif SRC_DIR OUT_GIF: render the CASE trajectory (WALLC1 tree) at 4 frames per tick-pair."""
+    sys.path.insert(0, src)
+    import numpy as np
+    from PIL import Image
+    from po_jepa.physlaw import mechanics as M
+    from po_jepa.physlaw.core import Setup
+    fb = M.ForcedBodies()
+    s = fb.setup(1, params={"gamma": CASE["gamma"], "mu": CASE["mu"], "ratio": CASE["ratio"], "mode": "gravity", "m0": 1.})
+    s = Setup(s.system, 1, s.params, s.meta, {"n": 1, "x0": np.array([CASE["x0"]]), "v0": np.array([CASE["v0"]])}, s.appearance)
+    states = fb.trajectory(s, np.tile(CASE["u"], (CASE["ticks"], 1)))
+    frames = fb.draw(states, s)
+    ims = [Image.fromarray(f).resize((384, 384), Image.NEAREST) for f in frames]
+    ims[0].save(out, save_all=True, append_images=ims[1:], duration=120, loop=0)
+    print("written", out, len(ims))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "trace":
         trace(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "gif":
+        gif(sys.argv[2], sys.argv[3])
     else:
         plot(*sys.argv[2:7])
