@@ -104,6 +104,39 @@ def pushes_into_wall(x: np.ndarray, u, radius: float) -> bool:
     return bool((lo | hi).any())
 
 
+U_CELL_EDGES = (1/6, 2/6)        # |u| thirds of [0, 0.5], the cells of learnability.generate_accepted (shared convention;
+                                 # puck floors are >= 0.16, so u1 stays nearly empty and u2 holds the small pushes)
+
+
+def acceptance_cells(reports: list, rule: "learnability.AcceptRule" = None) -> dict:
+    """Selection-bias diagnostic over one scene's generate_accepted reports (Codex V14-core 23c996f P2, learnability's
+    cells): coefficient quartiles from the first generations; "seg:<c>/q<i>/u<j>" = failing share of the full-window
+    segments (all generations) per coefficient quartile x |u| third, "traj:<c>/q<i>" = rejected share of the generated
+    trajectories per quartile; cells with >= rule.min_cell members are judged, worst share > rule.max_cell_reject ->
+    cell_alarm. No alarm does not prove the absence of leakage: run DG5 on the accepted data."""
+    rule = rule or learnability.AcceptRule()
+    gens = [g for r in reports for g in r["attempts"]]
+    names = sorted(set.intersection(*(set(g["params"]) for g in gens)))
+    first = [r["attempts"][0]["params"] for r in reports]
+    edges = {c: np.quantile([p[c] for p in first], (.25, .5, .75)) for c in names}
+    seg, traj = {}, {}
+    for g in gens:
+        for c in names:
+            q = int(np.digitize(g["params"][c], edges[c]))+1
+            t = traj.setdefault(f"{c}/q{q}", [0, 0]); t[0] += 1; t[1] += g["rejected"]
+            for u, ok in g["seg"]:
+                s = seg.setdefault(f"{c}/q{q}/u{int(np.digitize(u, U_CELL_EDGES))+1}", [0, 0]); s[0] += 1; s[1] += not ok
+    cells = {k: {"segments": n, "failing": f, "share": f/n} for k, (n, f) in sorted(seg.items())}
+    tcells = {k: {"generated": n, "rejected": f, "share": f/n} for k, (n, f) in sorted(traj.items())}
+    judged = {**{"seg:"+k: v["share"] for k, v in cells.items() if v["segments"] >= rule.min_cell},
+              **{"traj:"+k: v["share"] for k, v in tcells.items() if v["generated"] >= rule.min_cell}}
+    worst = max(judged.items(), key=lambda kv: kv[1]) if judged else (None, 0.)
+    return {"cells_coef_quartile_x_u_third": cells, "traj_reject_by_coef_quartile": tcells,
+            "worst_cell": {"cell": worst[0], "share": worst[1]}, "max_cell_reject": rule.max_cell_reject,
+            "cell_alarm": bool(worst[1] > rule.max_cell_reject),
+            "note": "no alarm does not prove the absence of leakage: run DG5 on the accepted data"}
+
+
 @contextmanager
 def _attempt(a: int):
     """Inside: every core.rng draw (coefficients 16, initial state 0, appearance 14, actions 1) uses the entropy of acceptance
@@ -189,12 +222,13 @@ class TextbookPucks(ForcedBodies):
     def segment_report(self, st: Setup, sch: schedule.Schedule, X: np.ndarray, rule: "learnability.AcceptRule" = None) -> dict:
         """Production counterfactual of every non-zero segment (zero on [start, end), the rest as recorded), peak largest-body
         position difference over ticks start .. min(end + after, H) (learnability.segment_effects' window). -> {"fail": [(start,
-        end, peak px, "wall" or None)], "cut_fail": n, "n_full": n, "n_cut": n}; "wall": the pushed puck touches a wall
+        end, peak px, "wall" or None)], "cut_fail": n, "n_full": n, "n_cut": n, "seg": [(|u|, passes)] of the full-window
+        segments}; "wall": the pushed puck touches a wall
         (centre within radius + 3 px) and the push has a component into it (reported; it still rejects, Jerry 16:03)."""
         rule = rule or learnability.AcceptRule()
         n = self.n_of(st)
         P = X[:, :2*n].reshape(len(X), n, 2)                    # index f = tick f - 1
-        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0}
+        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0, "seg": []}
         for seg in sch.segments:
             if seg.end <= seg.start or not any(seg.value):
                 continue
@@ -205,6 +239,8 @@ class TextbookPucks(ForcedBodies):
             Q = Y[:, :2*n].reshape(len(Y), n, 2)
             peak = float(np.linalg.norm(Q-P[a+1:b+2], axis=-1).max())
             out["n_full" if full else "n_cut"] += 1
+            if full:                                            # for the selection-bias cells (acceptance_cells)
+                out["seg"].append((float(np.hypot(*seg.value)), bool(peak >= rule.k*rule.sigma)))
             if peak >= rule.k*rule.sigma:
                 continue
             if not full:
@@ -218,26 +254,30 @@ class TextbookPucks(ForcedBodies):
                           rule: "learnability.AcceptRule" = None) -> tuple[Setup, schedule.Schedule, np.ndarray, dict]:
         """setup + plan + trajectory under the acceptance rule: attempt 0, 1, ... until no full-window segment stays under
         k sigma (a push into a wall included) or the integrator refuses the trajectory (reported under "error"); every random
-        stream changes with the attempt, the protocol class does not.
-        More than rule.max_attempts attempts raises. -> (setup, schedule, states, report with "attempt" and the failures of
-        every rejected attempt)."""
+        stream changes with the attempt, the protocol class does not. At most rule.max_attempts generations, the first one
+        included (learnability.AcceptRule), then raises. -> (setup, schedule, states, report with "attempt", the failures of
+        every rejected attempt, and "attempts": per generation {"params" (numeric coefficients), "rejected", "seg" [(|u|,
+        passes)]} for the selection-bias cells, acceptance_cells)."""
         rule = rule or learnability.AcceptRule()
-        rejected = []
-        for a in range(rule.max_attempts+1):
+        rejected, attempts = [], []
+        for a in range(rule.max_attempts):
             sch = self.plan(trajectory_id, a)
             st = self.setup(trajectory_id, mode, shape, worlds, palette, params, at_rest=(
                 schedule.schedule_of(self.name, "v14").a0_rest_start and sch.cls == "A0"), attempt=a)
+            coef = {k: float(v) for k, v in st.params.items() if isinstance(v, (int, float))}
             try:
                 X = self.trajectory(st, sch.u)
             except RuntimeError as e:          # integrator refusal (e.g. a disc pressed into a disc pressed into a wall):
                 rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": str(e)[:200]})   # counted, regenerated
+                attempts.append({"params": coef, "rejected": True, "seg": []})
                 continue
             rep = self.segment_report(st, sch, X, rule)
+            attempts.append({"params": coef, "rejected": bool(rep["fail"]), "seg": rep["seg"]})
             if not rep["fail"]:
                 return st, sch, X, {"attempt": a, "rejected": rejected, "cut_fail": rep["cut_fail"], "n_full": rep["n_full"],
-                                    "n_cut": rep["n_cut"]}
+                                    "n_cut": rep["n_cut"], "attempts": attempts}
             rejected.append({"attempt": a, "cls": sch.cls, "fail": rep["fail"]})
-        raise RuntimeError(f"{self.name} {trajectory_id}: rejected {rule.max_attempts+1} times; the parameters need revisiting")
+        raise RuntimeError(f"{self.name} {trajectory_id}: rejected {rule.max_attempts} times; the parameters need revisiting")
 
     def draw(self, states, setup: Setup, resolution: int = 256, background: str = "grid") -> np.ndarray:
         states = np.asarray(states, dtype=np.float64)

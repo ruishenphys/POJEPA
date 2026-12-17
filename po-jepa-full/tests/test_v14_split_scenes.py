@@ -301,8 +301,58 @@ def test_acceptance_counts_cut_segments_only_and_caps_retries():
     never = learnability.AcceptRule(k=1e9, after=64)           # every window runs past the clip: cut, counted only
     _, _, _, rep = m.generate_accepted(3, rule=never)
     assert rep["attempt"] == 0 and rep["n_full"] == 0 and rep["cut_fail"] == rep["n_cut"] > 0
-    with pytest.raises(RuntimeError, match="rejected 3 times"):
-        m.generate_accepted(3, rule=learnability.AcceptRule(k=1e9, max_attempts=2))
+    calls = []
+    plain = m.plan
+    m.plan = lambda tid, a=0: calls.append(a) or plain(tid, a)       # instance attribute, dropped below
+    try:
+        with pytest.raises(RuntimeError, match="rejected 2 times"):   # max_attempts = generations, first one included
+            m.generate_accepted(3, rule=learnability.AcceptRule(k=1e9, max_attempts=2))
+    finally:
+        del m.plan
+    assert sorted(set(calls)) == [0, 1]                               # (a retry plan also reads attempt 0 for its class)
+
+
+def test_acceptance_reports_every_generation_for_the_cells():
+    """report["attempts"]: one entry per generation (rejected ones first), numeric coefficients of that generation, the
+    full-window segments with their |u| and verdict."""
+    m = T.MODELS["tilt_single_puck"]
+    corner = {"gamma": T.GAMMA.hi, "mu": T.MU.hi, "ratio": T.RATIO.hi}
+    st, sch, _, rep = m.generate_accepted(30508, params=corner)
+    att = rep["attempts"]
+    assert len(att) == rep["attempt"]+1 == 2 and [g["rejected"] for g in att] == [True, False]
+    assert att[1]["params"] == {k: v for k, v in st.params.items() if k != "mode"} and att[0]["params"]["mu"] == T.MU.hi
+    assert len(att[1]["seg"]) == rep["n_full"] and all(ok for _, ok in att[1]["seg"])
+    assert sum(not ok for _, ok in att[0]["seg"]) == 1
+    full = [g for g in sch.segments if any(g.value) and g.end+16 <= 64]
+    assert sorted(u for u, _ in att[1]["seg"]) == pytest.approx(sorted(float(np.hypot(*g.value)) for g in full))
+
+
+def test_acceptance_cells_find_a_concentrated_rejection():
+    """Codex V14-core 23c996f P2 (selection bias): 400 trajectories, rejections only where mu is in its top quartile and the
+    push is small (|u| in [1/6, 1/3)); overall share 2.4 % (< 5 %), the cells show 10 % in traj:mu/q4 -> cell_alarm. Cells
+    under min_cell members are not judged; no failure -> no alarm."""
+    g = np.random.default_rng(5)
+    reps = []
+    for i in range(400):
+        mu, gam = float(g.uniform(0, .15)), float(g.uniform(0, .2))
+        small = i % 4 == 0
+        bad = mu > .1125 and small and i % 8 == 0 and len(reps) < 400
+        segs = [(.25 if small else .45, not bad), (.45, True)]
+        att = [{"params": {"mu": mu, "gamma": gam}, "rejected": bad, "seg": segs}]
+        if bad:
+            att.append({"params": {"mu": float(g.uniform(0, .15)), "gamma": gam}, "rejected": False, "seg": [(.45, True)]})
+        reps.append({"attempts": att})
+    c = T.acceptance_cells(reps)
+    tq = c["traj_reject_by_coef_quartile"]
+    rej = sum(v["rejected"] for k, v in tq.items() if k.startswith("mu/"))
+    assert 0 < rej/sum(v["generated"] for k, v in tq.items() if k.startswith("mu/")) < .05
+    assert c["cell_alarm"] and c["worst_cell"]["cell"] in ("traj:mu/q4", "seg:mu/q4/u2") and c["worst_cell"]["share"] > .05
+    assert tq["mu/q1"]["rejected"] == 0 and c["cells_coef_quartile_x_u_third"]["mu/q4/u2"]["failing"] == rej
+    assert all(v["failing"] == 0 for k, v in c["cells_coef_quartile_x_u_third"].items() if "/u3" in k)
+    few = T.acceptance_cells(reps, learnability.AcceptRule(min_cell=10**6))
+    assert few["worst_cell"] == {"cell": None, "share": 0.} and not few["cell_alarm"]
+    clean = [{"attempts": [{**r["attempts"][-1], "rejected": False, "seg": [(.45, True)]}]} for r in reps]
+    assert not T.acceptance_cells(clean)["cell_alarm"]
 
 
 def test_acceptance_regenerates_after_an_integrator_refusal(monkeypatch):

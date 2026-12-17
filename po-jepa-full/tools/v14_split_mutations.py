@@ -37,6 +37,12 @@ M = [
     ('acceptance never rejects', SC, '            if not rep["fail"]:', '            if True:'),
     ('wall reason too narrow', SC, '    lo = (x <= radius+WALL_SLACK) & (d < 0)', '    lo = (x <= radius-WALL_SLACK) & (d < 0)'),
     ("wall reason one axis only", SC, '    return bool((lo | hi).any())', '    return bool((lo | hi)[..., 0].any())'),
+    ("retry cap one generation too many", SC, '        for a in range(rule.max_attempts):', '        for a in range(rule.max_attempts+1):'),
+    ("cells: failing segments counted as passing", SC, 's[0] += 1; s[1] += not ok', 's[0] += 1; s[1] += 0'),
+    ("cells: |u| thirds ignored", SC, 'f"{c}/q{q}/u{int(np.digitize(u, U_CELL_EDGES))+1}"', 'f"{c}/q{q}/u1"'),
+    ("cells: alarm on the overall line", SC, '"cell_alarm": bool(worst[1] > rule.max_cell_reject)', '"cell_alarm": bool(worst[1] > .2)'),
+    ("cells: min_cell ignored", SC, 'if v["generated"] >= rule.min_cell}', 'if v["generated"] >= 0}'),
+    ("cells: rejected generations dropped", SC, '            attempts.append({"params": coef, "rejected": bool(rep["fail"]), "seg": rep["seg"]})', '            attempts.append({"params": coef, "rejected": False, "seg": rep["seg"]})'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]
 

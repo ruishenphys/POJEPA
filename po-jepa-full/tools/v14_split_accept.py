@@ -1,7 +1,8 @@
 """V14-split: post-generation acceptance (Jerry 2026-12-17 16:03 UTC) of the five puck scenes on the production model:
 TextbookPucks.generate_accepted per id, reject share = rejected attempts / generated attempts, per scene, on the training
 distribution (training ids 0..n-1) and on the end-point corner (every coefficient at its training maximum; fresh dry-run ids
-30700..). Each id has a 120 s guard (a timeout is written as a row).
+30700..). Each id has a 120 s guard (a timeout is written as a row). Per scene and box also the selection-bias cells
+(textbook_m2.acceptance_cells: worst_cell, cell_alarm above 5 % in a cell of >= 50 members).
 
 Usage: PYTHONPATH=src python tools/v14_split_accept.py OUT.json [n] [workers]
 """
@@ -53,6 +54,8 @@ def summary(rows):
                                     "integrator": sum("error" in x for r in rr for x in r["rejected"]),
                                     "cut_fail": sum(r["cut_fail"] for r in rr),
                                     "errors": sum(1 for r in rows if r["scene"] == name and r["box"] == box and "error" in r)}
+            cells = T.acceptance_cells(rr)
+            out[f"{name}/{box}"].update({"worst_cell": cells["worst_cell"], "cell_alarm": cells["cell_alarm"], "cells": cells})
     return out
 
 
@@ -63,7 +66,7 @@ def main(out, n=300, workers=4):
     res = {"rows": rows, "summary": summary(rows)}
     Path(out).write_text(json.dumps(res, indent=1))
     for k, v in res["summary"].items():
-        print(k, v, flush=True)
+        print(k, {a: b for a, b in v.items() if a != "cells"}, flush=True)
 
 
 if __name__ == "__main__":
