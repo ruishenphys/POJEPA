@@ -221,7 +221,7 @@
     "tests/test_exam_v2_stats.py": "89c15970247f553e074f7c237f2031b5bca3bbf1b1f436ada42daad899450d77",
     "tests/test_g14_weight_scale.py": "c3e0e0936c2e9b2fe3fb4dd658c3a6a989767e7a58d8bf7fcf994bd1f0eaaf5d",
     "tests/test_geometry.py": "3c28b11262ce03804678e5822113365bd3aa83db12f54eea8077af1cd2369897",
-    "tests/test_integ_tabletop_vjepa21.py": "cd17ea51ffd23ce1309fc59b63fa3b307bae508c1f15197c891844baf8e7186d",
+    "tests/test_integ_tabletop_vjepa21.py": "6b6ddfd95ab56ae9119a57f24eddd96f59a5b1f51230c44dc946886700d78a2b",
     "tests/test_inv_readout_inverse.py": "9f82f25dbf3c63e9a70bd052d10152d54e2d95820c1fc7f5c525b0c5c6842f30",
     "tests/test_ladder_score.py": "f853bdd5d3c7a91796211c0aa90955e9ec64d134affd8b794c3e76edb8ddc249",
     "tests/test_lc1_learning_curve.py": "b318b5138f96a80f8830d203a7da22df28134aa8875cfb28788a91d4d1d707ad",

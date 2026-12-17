@@ -93,3 +93,39 @@ def test_encode_paired_vjepa21_parent_and_branch(tmp_path, restore):
     # finalize lists the whole paired training split (32 parents + 32 branches), 2 encoded
     r = subprocess.run(base+["finalize"]+args, env=_env(), capture_output=True, text=True)
     assert r.returncode != 0 and "还有 62 条没编码完" in r.stderr
+
+
+def _as_real(folder, sha):
+    """a fake-encoder trajectory turned into one that claims real weights `sha` (as test_enc21_encoder._as_real)."""
+    from po_jepa.runtime import cache
+    m = json.loads((folder/"manifest.json").read_bytes())
+    m["generation"].update(evidence_role="real_frozen_encoder", encoder_checkpoint_sha256=sha,
+                           encoder_load_report=dict(sha256=sha, encoder_key="target_encoder", strict=True,
+                                                    missing_keys=[], unexpected_keys=[]))
+    for name in ("manifest.json", "COMPLETE.json"):
+        (folder/name).unlink()
+    cache._write_json(folder/"manifest.json", m)
+    cache._write_json(folder/"COMPLETE.json", dict(manifest_sha256=cache.file_sha(folder/"manifest.json")))
+
+
+def test_cache_reader_takes_a_vjepa21_branch_only_with_21_weights(tmp_path, restore):
+    pytest.importorskip("mujoco")
+    import shutil
+    from po_jepa.runtime import cache
+    out = tmp_path/f"tabletop~{MAIN21}-40"
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/encode_v7.py"), "encode", "--system", "tabletop", "--variant", MAIN21,
+                        "--trajectories", "40", "--splits", "train", "--output", str(out), "--fake-encoder", "--device", "cpu",
+                        "--shard", f"5/{BASE}"], env=_env(), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    good, bad = tmp_path/"good"/f"{BASE+5}", tmp_path/"bad"/f"{BASE+5}"
+    shutil.copytree(out/f"{BASE+5}", good); shutil.copytree(out/f"{BASE+5}", bad)
+    _as_real(good, encoders.REGISTRY["vjepa21"].checkpoint_sha256); _as_real(bad, cache.CHECKPOINT_SHA)
+    datasets._set_for_tests(datasets.DatasetSpec("tabletop", 40, MAIN21))
+    s = datasets.active()
+    d = s.branch_first_diff(BASE+5)
+    t0 = min(d, 20)
+    assert s.window_allowed(BASE+5, t0, 4)
+    w = cache.read_window(good, start_tick=t0, duration_cycles=4., expected_split="train", device="cpu")
+    assert w.provenance["generation"]["encoder_checkpoint_sha256"] == encoders.REGISTRY["vjepa21"].checkpoint_sha256
+    with pytest.raises(ValueError):
+        cache.read_window(bad, start_tick=t0, duration_cycles=4., expected_split="train", device="cpu")
