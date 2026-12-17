@@ -145,6 +145,8 @@ class SystemSchedule:
     amp: "AmplitudeRule | None" = None  # v1.4: per-length amplitude floor (None: the v1.3 tiers, bit-identical)
     drive_amp: tuple | None = None      # v1.4 class D (M1): ((period, floor), ...) allowed drive periods of D_PERIODS and their
                                         # amplitude floors (periods not listed are never drawn)
+    reverse_pair: bool = False          # v1.4 (M1): every second non-zero push is the reverse impulse of the push before it
+                                        # (see _reverse_pairs); no extra draws
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -170,6 +172,8 @@ class SystemSchedule:
                         raise ValueError(f"v1.4 drive: period {P} must be on D_PERIODS and its floor in (0, u_hi]")
         elif self.drive_amp is not None:
             raise ValueError("drive_amp is a v1.4 rule: set amp too")
+        if self.reverse_pair and (self.amp is None or self.threshold_grid):
+            raise ValueError("reverse_pair is a v1.4 rule of continuous-magnitude systems: set amp, no threshold grid")
 
     def weight(self, cls: str) -> float:
         return self.weights[CLASSES.index(cls)]
@@ -304,14 +308,17 @@ def m1_drive_floors(sigma: float | None = None) -> tuple:
 def m1_row(sigma: float | None = None) -> "SystemSchedule":
     """The v1.4 M1 row at a readout error sigma (default V14_SIGMA). v1.3 weights except B and D: B's 1-4 tick pulses cannot
     reach 3 sigma on the corner at any |u| <= 0.5, so its 0.15 goes to E; class D keeps the periods that have a drive floor,
-    and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen; dropping D
-    decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes 24-48 keep the lengths that have a floor at
-    this sigma; A releases 8-16 as v1.3; E rests settle."""
+    and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen;
+    dropping D decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes
+    24-48 keep the lengths that have a floor at this sigma; A releases 8-16 as v1.3; E rests settle.
+    reverse_pair (option B, put to Jerry 2026-12-17): every second push cancels the impulse of the one before it, so the net is
+    not driven into the walls (training-box wall share 52 % -> 28 % on the same 300 ids); floors and coefficient ranges as
+    without it."""
     st = V14_SETTLE["oscillator_net"]
     drive = m1_drive_floors(sigma)
     w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)
     return SystemSchedule(w, ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True, settle=st, gap=st,
-                          amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None)
+                          amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None, reverse_pair=True)
 
 
 def _systems_v14() -> dict:
@@ -531,6 +538,28 @@ def _fit_tail(u, tier, name, a, sched):
     return np.asarray(u)*(lo/r), tier, name
 
 
+def _reverse_pairs(segs: list, sched: "SystemSchedule") -> tuple[list, list]:
+    """Reverse pairing (M1 v1.4, option B of 2026-12-17): the non-zero pushes of a trajectory are taken in order and paired
+    (1st, 2nd), (3rd, 4th), ...; the second of each pair gets the reverse impulse of the first, -u1 * L1 / L2 (L = ticks inside
+    the trajectory), its magnitude clipped to [floor(L2), sqrt(0.5)] and its components to [-0.5, 0.5] (so a clipped pair
+    leaves a residual impulse; an odd last push has no partner). Length, start and phase of every segment are kept, so the
+    floors and the visibility calibration are those of the independent draw. No draws: the random consumption is unchanged.
+    The tier of a replaced value is 2 (corner) when its magnitude exceeds 0.5, else 0. -> (segments, replaced indices)."""
+    pushes = [i for i, s in enumerate(segs) if any(s.value)]
+    out, replaced = list(segs), []
+    for k in range(1, len(pushes), 2):
+        a, b = out[pushes[k-1]], out[pushes[k]]
+        La, Lb = a.end-a.start, b.end-b.start
+        v = -np.asarray(a.value)*La/Lb
+        r = float(np.hypot(*v))
+        r2 = min(max(r, sched.amp.floor(Lb)), math.sqrt(.5))
+        v = np.clip(v*(r2/r), -.5, .5)
+        tier = 2 if r2 > .5 else 0
+        out[pushes[k]] = Segment(b.start, b.end, b.natural_end, b.phase, tuple(float(x) for x in v), tier)
+        replaced.append(pushes[k])
+    return out, replaced
+
+
 def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None,
              version: str = "v13") -> Schedule:
     """One trajectory's schedule from the action stream g: first the class (one uniform), then the class protocol.
@@ -567,7 +596,11 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
             segs.append(Segment(t, t+1, t+1, "drive", tuple(float(x) for x in val)))
         return Schedule(cls, horizon, segs, {"t0": t0, "period": P, "phase": float(phi), "amplitude": amp,
                                               "direction": tuple(float(x) for x in e), "tier": tier}, meta=meta)
-    return Schedule(cls, horizon, _periodic(g, cls, sched, horizon), meta=meta)
+    segs = _periodic(g, cls, sched, horizon)
+    if sched.reverse_pair:
+        segs, replaced = _reverse_pairs(segs, sched)
+        meta = {**meta, "reverse_pair": replaced}
+    return Schedule(cls, horizon, segs, meta=meta)
 
 
 def arrays(schedule: Schedule) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
