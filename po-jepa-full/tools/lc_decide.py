@@ -26,7 +26,7 @@ def main(argv=None) -> int:
     try:
         layout = lc.load_layout(args.layout)
         decision = lc.decide(lc.load_runs(args.runs, layout), args.system, layout)
-    except (ValueError, KeyError) as exc:
+    except (ValueError, KeyError, TypeError) as exc:
         print(f"lc_decide: invalid input: {exc}", file=sys.stderr)
         return 2
     Path(args.out).write_text(lc.finite_json(decision)+"\n", encoding="utf-8")

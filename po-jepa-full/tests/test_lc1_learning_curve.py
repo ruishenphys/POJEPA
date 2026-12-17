@@ -130,16 +130,38 @@ def test_bootstrap_se_matches_mean_standard_error_and_pairing():
     x = rng.normal(1., .2, 200)
     a = lc.MetricData(tuple(VAL), x, np.ones(200))
     b = lc.MetricData(tuple(VAL), np.zeros(200), np.ones(200))
-    se = lc.bootstrap_se(a, b, key=("t",))
+    se = lc.bootstrap_se(a, b, population=VAL, key=("t",))
     assert se == pytest.approx(x.std(ddof=0)/np.sqrt(200), rel=0.08)
-    assert lc.bootstrap_se(a, b, key=("t",)) == se                  # reproducible
+    assert lc.bootstrap_se(a, b, population=VAL, key=("t",)) == se                  # reproducible
     shifted = lc.MetricData(tuple(VAL), x+.3, np.ones(200))
-    assert lc.bootstrap_se(shifted, a, key=("t",)) == pytest.approx(0., abs=1e-12)   # paired: constant difference
+    assert lc.bootstrap_se(shifted, a, population=VAL, key=("t",)) == pytest.approx(0., abs=1e-12)   # paired
     # ratio of sums, not mean of ratios: denominators weight the trajectories
     w = lc.MetricData(tuple(VAL[:2]), np.array([1., 1.]), np.array([1., 3.]))
     assert w.value == 0.5                         # mean of ratios would be 2/3
     with pytest.raises(ValueError):
-        lc.bootstrap_se(a, lc.MetricData(tuple(VAL[1:]+[1600]), x, np.ones(200)), key=("t",))
+        lc.bootstrap_se(a, lc.MetricData(tuple(VAL[1:]+[1600]), x, np.ones(200)), population=VAL, key=("t",))
+
+
+def test_resp_bootstrap_resamples_all_validation_trajectories():
+    """D_resp: only 50 of the 200 validation trajectories are eligible; the clusters are still the 200 trajectories
+    (ineligible ones count 0/0), written out here as an explicit loop with the same generator."""
+    rng = np.random.default_rng(9)
+    ids = tuple(VAL[::4])
+    na, nb, den = rng.uniform(.5, 1.5, 50), rng.uniform(.2, 1., 50), rng.uniform(.5, 2., 50)
+    a, b = lc.MetricData(ids, na, den), lc.MetricData(ids, nb, den)
+    se = lc.bootstrap_se(a, b, population=VAL, key=("r",), replicates=400)
+    draws = np.random.default_rng(lc._rng_seed("r")).integers(0, 200, size=(400, 200))
+    diffs = []
+    for row in draws:
+        sa = sb = sd = 0.
+        for j in row:
+            if j % 4 == 0:
+                k = j//4
+                sa, sb, sd = sa+na[k], sb+nb[k], sd+den[k]
+        diffs.append(sa/sd-sb/sd)
+    assert se == pytest.approx(np.std(diffs, ddof=1), rel=1e-12)
+    eligible_only = lc.bootstrap_se(a, b, population=ids, key=("r",), replicates=400)
+    assert abs(eligible_only-se) > 1e-4                     # resampling only the eligible ones is a different SE
 
 
 def test_tolerance_terms():
@@ -249,6 +271,31 @@ def test_add_steps_double_until_no_gain_or_cap(tmp_path):
     assert out["next_runs"] == [dict(role="confirm", seed=2703, scene_train_counts={"a": 200, "b": 6400})]
 
 
+def test_each_added_scene_gets_its_own_run(tmp_path):
+    curve(tmp_path, {"a": (0.5, 0.4, 0.3, 0.2), "b": (0.5, 0.4, 0.3, 0.2)})
+    assert decide(tmp_path)["next_runs"] == [
+        dict(role="add", seed=2703, scene_train_counts={"a": 3200, "b": 1600}),
+        dict(role="add", seed=2703, scene_train_counts={"a": 1600, "b": 3200})]
+    write_run(tmp_path, "add-both", role="add", seed=2703, counts={"a": 3200, "b": 3200}, values={"a": .1, "b": .1})
+    with pytest.raises(ValueError, match="exactly one scene"):
+        decide(tmp_path)
+
+
+def test_malformed_top_level_records_are_rejected(tmp_path):
+    curve(tmp_path, {"a": FLAT, "b": FLAT})
+    path = tmp_path/"f0.5-s2703"/"lc_eval.json"
+    good = json.loads(path.read_text())
+    for bad in ([], None, dict(good, system=[]), dict(good, system=None)):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            decide(tmp_path)
+    layout = tmp_path/"layout.json"
+    for bad in ([], None, dict(TOY.as_dict(), systems=[]), dict(TOY.as_dict(), validation=None)):
+        layout.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            lc.load_layout(layout)
+
+
 def test_add_step_without_gain_stays_at_3200(tmp_path):
     curve(tmp_path, {"a": FLAT, "b": (0.5, 0.4, 0.3, 0.2)})
     write_run(tmp_path, "add-3200", role="add", seed=2703, counts={"a": 1600, "b": 3200},
@@ -348,6 +395,11 @@ def test_command_line_tools(tmp_path):
     assert res.returncode == 0, res.stderr
     assert json.loads((tmp_path/"d.json").read_text())["final_counts"] == {"a": 200, "b": 400}
     bad = _tool("lc_decide.py", "--system", "toy", "--runs", tmp_path/"empty", "--layout", layout,
+                "--out", tmp_path/"x.json")
+    assert bad.returncode == 2 and "invalid input" in bad.stderr
+    (tmp_path/"nullrun"/"r").mkdir(parents=True)
+    (tmp_path/"nullrun"/"r"/"lc_eval.json").write_text("null")
+    bad = _tool("lc_decide.py", "--system", "toy", "--runs", tmp_path/"nullrun", "--layout", layout,
                 "--out", tmp_path/"x.json")
     assert bad.returncode == 2 and "invalid input" in bad.stderr
     res = _tool("lc_subset.py", "--system", "newton", "--fraction", 0.125, "--out", tmp_path/"s.json")

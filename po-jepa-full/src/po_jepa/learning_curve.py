@@ -94,7 +94,7 @@ class Layout:
             seen |= set(scenes)
 
     def scenes(self, system: str) -> tuple:
-        if system not in self.systems:
+        if not isinstance(system, str) or system not in self.systems:
             raise ValueError(f"unknown system {system!r}; layout has {sorted(self.systems)}")
         return tuple(self.systems[system])
 
@@ -113,11 +113,17 @@ class Layout:
 
 def load_layout(path) -> Layout:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    if raw.get("schema") != LAYOUT_SCHEMA:
-        raise ValueError(f"layout schema must be {LAYOUT_SCHEMA!r}")
-    return Layout(base_train=raw["base_train"], validation=range(*raw["validation"]), test=range(*raw["test"]),
-                  extension_start=raw["extension_start"], systems={k: tuple(v) for k, v in raw["systems"].items()},
-                  source=str(raw.get("status", "")))
+    if not isinstance(raw, dict) or raw.get("schema") != LAYOUT_SCHEMA:
+        raise ValueError(f"layout must be a JSON object with schema {LAYOUT_SCHEMA!r}")
+    try:
+        if not isinstance(raw["systems"], dict) or any(not isinstance(v, list) or not all(isinstance(x, str) for x in v)
+                                                       for v in raw["systems"].values()):
+            raise ValueError("layout systems must map system names to lists of scene keys")
+        return Layout(base_train=raw["base_train"], validation=range(*raw["validation"]), test=range(*raw["test"]),
+                      extension_start=raw["extension_start"], systems={k: tuple(v) for k, v in raw["systems"].items()},
+                      source=str(raw.get("status", "")))
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"malformed layout: {exc!r}") from exc
 
 
 # ---------------------------------------------------------------- nested subsets ----
@@ -233,6 +239,8 @@ def _metric(raw, where, layout, metric) -> MetricData:
 def load_run(path, layout: Layout) -> Run:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     where = str(path)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: an evaluation record must be a JSON object")
     if raw.get("schema") != EVAL_SCHEMA:
         raise ValueError(f"{where}: schema must be {EVAL_SCHEMA!r}")
     system, seed, role, counts = raw.get("system"), raw.get("seed"), raw.get("role"), raw.get("scene_train_counts")
@@ -253,8 +261,10 @@ def load_run(path, layout: Layout) -> Run:
         if seed != CURVE_SEED and not (seed == SEED_REFERENCE and sizes == {1.0}):
             raise ValueError(f"{where}: curve runs use seed {CURVE_SEED}; seed {SEED_REFERENCE} only at 100 %")
     elif role == "add":
-        if seed != CURVE_SEED or not sizes <= {1.0, *map(float, ADD_MULTIPLIERS)} or sizes == {1.0}:
-            raise ValueError(f"{where}: an add run (seed {CURVE_SEED}) has the added scenes at 200 % or 400 % "
+        # rule 1: one system run per added scene, "with that scene at 200 % (others at their 100 %)"
+        raised = [s for s in scenes if counts[s] != layout.base_train]
+        if seed != CURVE_SEED or len(raised) != 1 or allowed[counts[raised[0]]] not in map(float, ADD_MULTIPLIERS):
+            raise ValueError(f"{where}: an add run (seed {CURVE_SEED}) has exactly one scene at 200 % or 400 % "
                              "and every other scene at 100 %")
     elif seed != CURVE_SEED:
         raise ValueError(f"{where}: the confirmation run uses seed {CURVE_SEED}")
@@ -278,18 +288,30 @@ def _rng_seed(*parts) -> int:
     return int.from_bytes(hashlib.sha256("|".join(map(str, ("lc1",)+parts)).encode()).digest()[:8], "little")
 
 
-def bootstrap_se(a: MetricData, b: MetricData, *, key: tuple, replicates: int = BOOTSTRAP_B) -> float:
-    """Paired trajectory-cluster bootstrap SE of D(a) - D(b): resample trajectories with replacement, the same
-    resampled ids in both runs, recompute both ratios of sums; SE is the standard deviation (ddof 1) of the
-    replicate differences. The generator is seeded from `key`, so the result is reproducible."""
+def bootstrap_se(a: MetricData, b: MetricData, *, population, key: tuple, replicates: int = BOOTSTRAP_B) -> float:
+    """Paired trajectory-cluster bootstrap SE of D(a) - D(b) over `population`, the validation trajectories (sheet:
+    "on the 200 validation trajectories"): resample all of them with replacement, the same resampled ids in both
+    runs, recompute both ratios of sums; a trajectory without eligible windows (D_resp) enters with numerator and
+    denominator 0, so the number of eligible trajectories varies between replicates as it does between samples.
+    SE is the standard deviation (ddof 1) of the replicate differences. The generator is seeded from `key`."""
     if a.ids != b.ids:
         raise ValueError(f"paired bootstrap needs the same trajectories in both runs ({key})")
-    n = len(a.ids)
+    population = tuple(population)
+    pos = {t: i for i, t in enumerate(population)}
+    if len(pos) != len(population) or any(t not in pos for t in a.ids):
+        raise ValueError(f"bootstrap population must be distinct and contain every trajectory ({key})")
+    where = np.array([pos[t] for t in a.ids])
+    full = []
+    for run in (a, b):
+        num, den = np.zeros(len(population)), np.zeros(len(population))
+        num[where], den[where] = run.numerator, run.denominator
+        full.append((num, den))
+    n = len(population)
     idx = np.random.default_rng(_rng_seed(*key)).integers(0, n, size=(replicates, n))
-    den_a, den_b = a.denominator[idx].sum(axis=1), b.denominator[idx].sum(axis=1)
+    den_a, den_b = full[0][1][idx].sum(axis=1), full[1][1][idx].sum(axis=1)
     if (den_a <= 0).any() or (den_b <= 0).any():
         raise ValueError(f"a bootstrap replicate has a zero denominator ({key}); the ratio is undefined")
-    diff = a.numerator[idx].sum(axis=1)/den_a-b.numerator[idx].sum(axis=1)/den_b
+    diff = full[0][0][idx].sum(axis=1)/den_a-full[1][0][idx].sum(axis=1)/den_b
     return float(diff.std(ddof=1))
 
 
@@ -356,7 +378,7 @@ def decide(runs, system: str, layout: Layout) -> dict:
             d = {f: curve[(f, CURVE_SEED)].metrics[scene][m].value for f in FRACTIONS}
             gap = None if reference is None else abs(d[1.0]-reference.metrics[scene][m].value)
             se = bootstrap_se(curve[(0.5, CURVE_SEED)].metrics[scene][m], base100.metrics[scene][m],
-                              key=(system, scene, m, "curve0.5", "curve1.0"))
+                              population=layout.validation, key=(system, scene, m, "curve0.5", "curve1.0"))
             delta, terms = tolerance(d[1.0], se, gap)
             gain = d[0.5]-d[1.0]
             if gain > delta:
@@ -404,7 +426,8 @@ def decide(runs, system: str, layout: Layout) -> dict:
                 improved = []
                 for m in names:
                     a, b = prev_run.metrics[scene][m], run.metrics[scene][m]
-                    se = bootstrap_se(a, b, key=(system, scene, m, f"size{prev_size}", f"size{size}"))
+                    se = bootstrap_se(a, b, population=layout.validation,
+                                     key=(system, scene, m, f"size{prev_size}", f"size{size}"))
                     delta, terms = tolerance(b.value, se, rows[m]["delta_terms"]["seed_gap"])
                     gain = a.value-b.value
                     step["metrics"][m] = dict(D_previous=a.value, D=b.value, gain=gain, se_boot=se, delta=delta,
@@ -429,8 +452,9 @@ def decide(runs, system: str, layout: Layout) -> dict:
                                  confirmation=None)
     next_runs, complete = [], False
     if pending_add:
-        counts = {s: pending_add.get(s, layout.base_train) for s in layout.scenes(system)}
-        next_runs.append(dict(role="add", seed=CURVE_SEED, scene_train_counts=counts))
+        for scene, count in pending_add.items():      # rule 1: one run per added scene, the others at 100 %
+            counts = {s: (count if s == scene else layout.base_train) for s in layout.scenes(system)}
+            next_runs.append(dict(role="add", seed=CURVE_SEED, scene_train_counts=counts))
         if confirm is not None:
             raise ValueError(f"{confirm.path}: confirmation run present while add runs are still pending")
     elif confirm is None:
