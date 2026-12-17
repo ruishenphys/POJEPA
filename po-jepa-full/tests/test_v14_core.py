@@ -168,16 +168,21 @@ def _push_peak(r, L, b):
 
 
 def test_calibrated_floor_matches_closed_form(rows):
+    # hard rule (Jerry 14:18 UTC): every draw reaches 3 sigma on the end-point corner (b = 1 exactly), then x 1.2
+    assert LN.CAL_TARGET == 1. and LN.CAL_MARGIN == 1.2 and LN.CORNER_EDGE == 0.
     sigma = .3
-    res = LN.calibrate_u_min(TOY, [1, 2, 8], sigma, n=200, version="v14", schedule_system="toy", target=.9)
+    res = LN.calibrate_u_min(TOY, [1, 2, 8], sigma, n=200, version="v14", schedule_system="toy")
     for L in (1, 2, 8):
-        # weakest corner: b in the lowest 10 % of [1, 3] -> worst b about 1.0, the 90 % quantile at b <= 1.2
-        r_lo = 3*sigma/_push_peak(1., L, 1.2)
-        r_hi = 3*sigma/_push_peak(1., L, 1.0)
-        if r_lo > .5:
-            assert res[L] is None
-        else:
-            assert res[L] is not None and r_lo-.011 <= res[L] <= r_hi+.011, (L, res[L], r_lo, r_hi)
+        r_star = 3*sigma/_push_peak(1., L, 1.)
+        assert r_star-1e-9 <= res["_raw"][L] <= r_star+.011, (L, res["_raw"][L], r_star)
+        f = math.ceil(res["_raw"][L]*1.2*100-1e-9)/100
+        assert res[L] == (None if f > .5 else pytest.approx(f)), (L, res[L], f)
+    assert res[1] is None and res[8] is not None                       # 1 tick: 0.40 x 1.2 > 0.5 -> dropped
+    # training box (b in [1, 3]): 100 % means the weakest draw of the sample sets the floor (95 % would sit lower)
+    box = LN.calibrate_u_min(TOY, [8], sigma, n=200, version="v14", schedule_system="toy", corner=None, seed=5)
+    b_min = LN.trajectories(TOY, 200, version="v14", corner=None, seed=5, schedule_system="toy")["P"]["b"].min()
+    r_star = 3*sigma/_push_peak(1., 8, b_min)
+    assert r_star-1e-9 <= box["_raw"][8] <= r_star+.011, (box["_raw"][8], r_star)
 
 
 def test_calibration_flags_nonmonotone_response(rows):
@@ -191,14 +196,27 @@ def test_calibration_flags_nonmonotone_response(rows):
     res = LN.calibrate_u_min(bumpy, [1], sigma, n=50, version="v14", schedule_system="toy", corner=None, checks=8)
     assert res["_nonmonotone"][1] and all(.3 < r < .4 for r in res["_nonmonotone"][1])
     assert .4 <= res[1] <= .5
+    # Codex V14-core 4c9d71b P2: a second dead zone (0.405, 0.415) catches the rounded floor 0.41; the returned floor itself
+    # must pass (here it steps up to 0.42), with margin 1 so the dead zones are hit as constructed
+    def step2(q, u, P):
+        r = np.linalg.norm(u, axis=-1, keepdims=True)
+        dead = ((r > .3) & (r < .4)) | ((r > .405) & (r < .415))
+        return A_*q+(1-A_)*np.where(dead, 0., u)
+    two = LN.SceneModel("toy", step2, TOY.positions, lambda g, corner=None: {"b": 1.}, TOY.initial, {})
+    res2 = LN.calibrate_u_min(two, [1], sigma, n=50, version="v14", schedule_system="toy", corner=None, margin=1.)
+    r = res2[1]
+    assert r is not None and not (.3 < r < .4 or .405 < r < .415) and res2["_stepped_up"] == {1: 1} and r == pytest.approx(.42)
+    peak = PX*(1-A_)*r
+    assert peak >= 3*sigma
     plain = LN.calibrate_u_min(TOY, [1], .3, n=50, version="v14", schedule_system="toy", corner=None)
-    assert plain["_nonmonotone"] == {}
+    assert plain["_nonmonotone"] == {} and plain["_stepped_up"] == {}
 
 
 def test_calibrated_floor_exact_on_fixed_coefficient(rows):
     fixed = LN.SceneModel("toy", _step, TOY.positions, lambda g, corner=None: {"b": 2.}, TOY.initial, {})
     sigma = .3
-    res = LN.calibrate_u_min(fixed, [1, 2, 8], sigma, n=100, version="v14", schedule_system="toy", corner=None)
+    res = LN.calibrate_u_min(fixed, [1, 2, 8], sigma, n=100, version="v14", schedule_system="toy", corner=None, margin=1.,
+                             target=.95)
     for L in (1, 2, 8):
         r_star = 3*sigma/_push_peak(1., L, 2.)
         assert r_star-1e-9 <= res[L] <= r_star+.011, (L, res[L], r_star)
@@ -225,6 +243,20 @@ def test_segment_check_exact_length_not_hidden_by_bin():
     assert chk["by_class_length_bin"]["B/3-4"]["pass"] == pytest.approx(300/330)
     assert chk["by_class_length"]["B/3"] == {"n": 30, "pass": 0.}
     assert chk["worst_cell"] == {"cell": "B/3", "pass": 0.} and not chk["verdict"]
+
+
+def test_segment_check_hard_rule_every_segment():
+    # one failing full-window segment in a 5-segment cell: no 30-segment cell is below 1, yet the verdict fails (share 1)
+    L = np.array([3]*5+[4]*300+[5]*3)
+    peak = np.full(len(L), 10.); peak[2] = 0.; peak[-1] = 0.
+    full = np.ones(len(L), bool); full[-1] = False                     # a cut failing segment is only counted
+    eff = {"peak": peak, "full": full, "L": L, "cls": np.array(["E"]*len(L))}
+    chk = LN.segment_check(eff, 1.)
+    assert LN.SEG_SHARE == 1. and not chk["verdict"]
+    assert chk["failing"] == [2] and chk["n_full_fail"] == 1 and chk["n_cut_fail"] == 1
+    assert chk["failing_by_class_length"] == {"E/3": 1}
+    peak[2] = 10.
+    assert LN.segment_check(eff, 1.)["verdict"] and LN.segment_check(eff, 1.)["n_full_fail"] == 0
 
 
 def test_exam_windows_definitions(rows):
@@ -301,3 +333,80 @@ def test_step_displacement_cap():
     out = LN.step_displacement(TOY, R, cap_px=10.)
     assert out["max"] == pytest.approx(PX*math.sqrt(2)) and out["share_over_cap"] == 1. and out["verdict"] is False
     assert "verdict" not in LN.step_displacement(TOY, R)
+
+
+def test_registered_double_well_row_matches_reference():
+    # the registered v1.4 double-well row = the hard-rule calibration at sigma 1.21 (reference/physlaw/v14_floors.json)
+    import json
+    from pathlib import Path
+    ref = json.loads((Path(__file__).resolve().parents[1]/"reference/physlaw/v14_floors.json").read_text())["double_well"]
+    assert S.V14_SIGMA == LN.SIGMA_PX == 1.21 and LN.READ_CAP_PX == 48.
+    f = ref["floors"]["1.21"]
+    row = S.SYSTEMS_V14["double_well"]
+    for L in range(1, 17):
+        assert row.amp.floor(L) == f[str(L)]
+    assert row.amp.floor(24) == f["24"] and row.amp.floor(32) == f["32"]
+    assert all(row.amp.floor(L) == max(f["16"], f["24"]) for L in range(17, 24))
+    st = ref["settle_t_unfold"]["1.21"]
+    assert row.settle == (math.ceil(st["75"]), math.ceil(st["90"])) == row.gap == row.rest
+    assert ref["recheck"]["1.21"]["passed"] and ref["recheck"]["1.21"]["final_floors"] == {k: v for k, v in f.items()
+                                                                                           if not k.startswith("_")} | {
+        str(L): max(f["16"], f["24"]) for L in range(17, 24)} | {str(L): max(f["24"], f["32"]) for L in range(25, 32)}
+
+
+
+# ———————————————— post-generation acceptance (Jerry 2026-12-17 16:03 UTC) ————————————————
+def test_retry_entropy_convention():
+    assert LN.retry_entropy([3, 7, 1], 0) == [3, 7, 1]
+    assert LN.retry_entropy([3, 7, 1], 2) == [3, 7, 1, LN.RETRY_TAG, 2]
+    a = LN.rng_retry(0, 3, 7, 1).random(4); b = LN.rng(3, 7, 1).random(4)
+    assert np.array_equal(a, b) and not np.array_equal(a, LN.rng_retry(1, 3, 7, 1).random(4))
+
+
+def test_generate_accepted_rejects_whole_trajectories(rows):
+    # line set so that some segments fail: every accepted trajectory has no failing full-window segment, rejected ones are
+    # regenerated as a whole (new coefficients, initial state, actions; same class), attempt-0 trajectories are unchanged
+    sigma = .4                                                          # about 15 % of first attempts rejected
+    rule = LN.AcceptRule(sigma=sigma, max_reject=.01)
+    R = LN.generate_accepted(TOY, 60, rule, seed=21, schedule_system="toy")
+    base = LN.trajectories(TOY, 60, seed=21, schedule_system="toy")
+    acc = R["acceptance"]
+    assert acc["rejected"] > 0 and acc["generated"] == 60+acc["rejected"] and acc["alarm"] == (acc["reject_share"] > .01)
+    assert acc["reject_share"] == pytest.approx(acc["rejected"]/acc["generated"])
+    assert sorted(acc["first_attempt_rejected_ids"]) == sorted(np.flatnonzero(R["attempt"] > 0).tolist())
+    chk = LN.failing_segments(TOY, R, rule)
+    assert not chk["rejected"].any()
+    for i in range(60):
+        assert R["sched"][i].cls == base["sched"][i].cls
+        same = np.array_equal(R["U"][i], base["U"][i]) and R["P"]["b"][i] == base["P"]["b"][i]
+        assert same == (R["attempt"][i] == 0)
+        if R["attempt"][i]:                                            # regenerated from the retry entropy of its attempt
+            redo = LN.trajectories(TOY, 1, seed=21, schedule_system="toy", classes=[base["sched"][i].cls],
+                                   attempts=[R["attempt"][i]], ids=[i])
+            assert np.array_equal(redo["U"][0], R["U"][i]) and np.allclose(redo["X"][0], R["X"][i])
+    # every rejection is explained by a failing full-window segment of the first attempt
+    first = LN.failing_segments(TOY, base, rule)
+    assert first["rejected"].tolist() == (R["attempt"] > 0).tolist()
+
+
+def test_acceptance_cut_segments_and_exemptions(rows):
+    R = LN.trajectories(TOY, 80, seed=22, schedule_system="toy")
+    rows_ = LN.segments_of(R["sched"], R["U"])
+    eff = LN.segment_effects(TOY, R["P"], R["X"], R["U"], rows_)
+    sigma = .5
+    ok = eff["peak"] >= 3*sigma
+    chk = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma))
+    want = np.zeros(80, bool); np.logical_or.at(want, eff["traj"], eff["full"] & ~ok)
+    assert chk["rejected"].tolist() == want.tolist()                 # cut segments never reject
+    cut = np.zeros(80, int); np.add.at(cut, eff["traj"], ~eff["full"] & ~ok)
+    assert chk["n_cut_fail"].tolist() == cut.tolist() and cut.sum() > 0
+    tag = lambda m, P, X, U, a, b: "wall"
+    assert LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, exempt=tag))["rejected"].tolist() == want.tolist()
+    lax = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, exempt=tag, exempt_rejects=False))
+    assert not lax["rejected"].any() and all(w == "wall" for f in lax["fail"] for *_, w in f)
+    # readout override (sandbox: judge the pusher): a readout that never moves makes every full-window segment fail
+    still = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, positions=lambda q: 0*TOY.positions(q)))
+    has_full = np.zeros(80, bool); np.logical_or.at(has_full, eff["traj"], eff["full"])
+    assert still["rejected"].tolist() == has_full.tolist() and want.sum() < has_full.sum()
+    with pytest.raises(RuntimeError):
+        LN.generate_accepted(TOY, 5, LN.AcceptRule(sigma=1e6, max_attempts=2), seed=1, schedule_system="toy")
