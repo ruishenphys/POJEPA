@@ -143,6 +143,18 @@ def _reach(d, b0, sig):
 DONOR_MIN = .10   # preregistration 12.2 / Stage 1 prereg: mean per-tick ||u'_t - u_t|| >= 0.10 over the window
 
 
+def _elig14(u, s):
+    """V14-core learnability.eligible (prereg §12.2): the 32-tick context u[s-32:s] holds >= 8 non-zero ticks and the sum of
+    its action norms is >= 1.2. Recorded beside the v1.3 dataset-side tally `elig`."""
+    nrm = np.linalg.norm(u[s-32:s], axis=-1)
+    return bool((nrm > 0).sum() >= 8 and nrm.sum() >= 1.2)
+
+
+def _body_max(d, n):
+    """Largest per-body norm of a stacked [2n] (or [n, 2]) difference."""
+    return float(np.linalg.norm(np.asarray(d).reshape(n, 2), axis=-1).max())
+
+
 def _donor(bank, u, s, Hw, key):
     """Registered assignment: a fixed permutation of the 1000 bank sequences seeded by (scene, id, start, horizon); the donor
     is the first whose window differs from the own one by a mean per-tick action difference >= DONOR_MIN. None: no QA2."""
@@ -231,6 +243,7 @@ def m3_one(i):
             dd = Yd[-1, :2*n].reshape(n, 2)-X[s+Hw+1, :2*n].reshape(n, 2)
             du = ud[s:s+Hw]-u[s:s+Hw]
             ex.append({"H": Hw, "s": s, "qa1": qa1, "qa2": float(np.linalg.norm(dd)), "qa2_body": float(np.linalg.norm(dd, axis=-1).max()),
+                       "n": n, "qa1_body": _body_max(pos[s+Hw+1]-pos[s+1], n), "elig14": _elig14(u, s),
                        "du_free": float(np.linalg.norm(C.G0*(du*(Hw-np.arange(Hw)-.5)[:, None]).sum(0))*math.sqrt(n)),
                        "du_mean": float(np.linalg.norm(du, axis=-1).mean()),
                        "du_first_half": float(np.linalg.norm(du[:Hw//2], axis=-1).mean()),
@@ -334,7 +347,8 @@ def bb_one(i, corner_mode):
                 ex.append({"H": Hw, "s": s, "qa1": qa1, "err": type(e).__name__}); continue
             dd = BB_PX*(Yd[-1, :2*n].reshape(n, 2)-X[s+Hw+1, :2*n].reshape(n, 2))
             ex.append({"H": Hw, "s": s, "qa1": qa1, "qa2": float(np.linalg.norm(dd)), "qa2_body": float(np.linalg.norm(dd, axis=-1).max()),
-                       "elig": bool(S.response_window_eligible(u, s, sch.cls))})
+                       "elig": bool(S.response_window_eligible(u, s, sch.cls)), "n": n,
+                       "qa1_body": _body_max(pos[s+Hw+1]-pos[s+1], n), "elig14": _elig14(u, s)})
     out["exam"] = ex
     return out
 
