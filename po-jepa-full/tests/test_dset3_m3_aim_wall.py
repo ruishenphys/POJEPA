@@ -324,6 +324,16 @@ def test_no_resting_error_from_the_zero_time_search_at_a_tick_end():
         assert wt(c, 0., -.3, 0.) is None and wt(c, -.1, -.3, 0.) == 0.
         with pytest.raises(RuntimeError, match="resting wall contact"):
             wt(c, 0., -.3, 1e-9)
+    # Codex DSET3-M3 counter-example: a wall contact and a disc-disc impulse at exactly t = 1 leave disc 0 at rest on the
+    # wall while the ending tick's tilt pressed it there; the next tick tilts the other way and it leaves the wall
+    for M in (collisions.MODEL, V13):
+        s = manual("two_disc", [(10.875, 128.), (31.375, 128.)], [(-.75, 0.), (-1.25, 0.)], (10., 10.), m0=4., m1=1.)
+        rec = {}
+        y = M.tick(M.initial(s), np.array([-5./14., 0.]), s, record=rec, tick_index=0)
+        assert [(e[0], e[1]) for e in rec["events"]][:2] == [(1., "wall"), (1., "collision")]
+        assert np.allclose(y[:4], (10., 128., 30., 128.)) and np.allclose(y[4:8], (0., 0., 2.5, 0.))
+        y = M.tick(y, np.array([5./14., 0.]), s, tick_index=1)
+        assert np.allclose(y[:4], (10.125, 128., 32.625, 128.)) and np.allclose(y[4:8], (.25, 0., 2.75, 0.))
     M = collisions.MODEL
     s = manual("two_disc", [(10., 128.), (200., 60.)], [(0., 1.), (0., 0.)], (10., 10.))      # at rest on the left wall
     y = M.tick(M.initial(s), np.array([.5, 0.]), s, tick_index=0)                            # tilt away: leaves the wall
