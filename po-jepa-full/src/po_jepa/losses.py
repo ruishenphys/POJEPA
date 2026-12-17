@@ -325,8 +325,10 @@ def weighted_total_loss(jepa: ReducedLoss, time: ReducedLoss, space: ReducedLoss
         if not math.isfinite(scalar) or (weight > 0 and scale > 0 and scalar == 0):
             raise ValueError("positive loss weight is not representable in float64")
         value = scalar*mean
-        if not torch.isfinite(value) or (scalar > 0 and mean > 0 and value == 0):
-            raise ValueError("weighted positive loss is not representable in float64")
+        if not torch.isfinite(value):                            # ACTS1: an overflow is a non-finite loss
+            raise ValueError("weighted positive loss is nonfinite in float64 (overflow)")
+        if scalar > 0 and mean > 0 and value == 0:
+            raise ValueError("weighted positive loss is not representable in float64 (underflow)")
         weighted.append(value)
     total = jepa.mean.to(dtype=torch.float64)+weighted[0]+weighted[1]
     if not torch.isfinite(total):

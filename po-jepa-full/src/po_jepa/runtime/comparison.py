@@ -1424,8 +1424,10 @@ def _observed_update_ac(condition, model, optimizer, features, rows, device, con
         result, lr = ac_training.train_step(condition, model, optimizer, clips, actions, config, completed)
     finally:
         handle.remove()
-    if result.completed_steps != completed+1 or not math.isfinite(result.grad_max_abs):
-        raise ValueError("AC update count/finite diagnostics mismatch")
+    if not math.isfinite(result.grad_max_abs):                  # ACTS1: non-finite and count mismatch apart
+        raise ValueError("nonfinite AC update diagnostics (gradient maximum)")
+    if result.completed_steps != completed+1:
+        raise ValueError("AC update count mismatch")
     return result, scales, lr
 
 def _observed_update(condition, model, optimizer, batch, config, completed):
@@ -1443,11 +1445,14 @@ def _observed_update(condition, model, optimizer, batch, config, completed):
     # MRES：多分辨率对照臂 TF 多 1 次读出（粗网格上的直接预测），主结构由 phi_calls_per_update 算进去
     expected = (2 if config.multires_weight > 0 else 1) if condition == "matched_transformer" else (
         training.phi_calls_per_update(config, batch.duration, batch.sample_ids, completed)*check.readouts_per_phi(model))
+    # ACTS1 (Codex ACTS1 P1): a non-finite value and a structural mismatch are reported apart, so that the training
+    # FAILED.json record says which (tools/action_check.py reads a divergence from "finite" in the message)
+    if (not math.isfinite(result.grad_max_abs)
+            or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
+        raise ValueError("nonfinite condition update diagnostics (gradient maximum or loss value)")
     if (result.completed_steps != completed+1 or len(scales) != expected
-        or set(result.loss_values) != learning.loss_names(config)
-        or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
-        or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
-        raise ValueError("condition update count/readouts/finite diagnostics mismatch")
+        or set(result.loss_values) != learning.loss_names(config) or result.grad_max_abs < 0):
+        raise ValueError("condition update count/readouts/loss names mismatch")
     return result, scales
 
 def run_prepared_condition(condition, model, optimizer, *, sequence, generator_state, registration,

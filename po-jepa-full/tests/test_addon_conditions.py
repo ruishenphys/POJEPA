@@ -259,7 +259,7 @@ def test_observed_update_rejects_wrong_readout_count(monkeypatch):
     optimizer = comparison.make_optimizer(model)
     model.train()
     monkeypatch.setattr(conditions, "expected_readouts", lambda condition, model, **_: 3)   # S28b：多了 loss_config/batch/step
-    with pytest.raises(ValueError, match="^condition update count/readouts/finite diagnostics mismatch$"):
+    with pytest.raises(ValueError, match="^condition update count/readouts/loss names mismatch$"):
         comparison._observed_update("koopman", model, optimizer, batch, config, 0)
 
 

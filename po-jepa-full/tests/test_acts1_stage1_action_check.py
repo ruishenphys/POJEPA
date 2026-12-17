@@ -479,7 +479,21 @@ FINITENESS_STOPS = (("runtime/comparison.py", "nonfinite JEPA loss"), ("runtime/
                     ("generic_consistency.py", "spatial raw float32 difference must remain finite"),
                     ("dynamics.py", "propagated coefficients must be finite"), ("dynamics.py", "bounded maps must be finite"),
                     ("dynamics.py", "float64 damping and angle products must be finite"),
-                    ("model.py", "painter readout must be finite"))
+                    ("model.py", "painter readout must be finite"),
+                    # ACTS1 (Codex ACTS1 P1): the producers now say "nonfinite" where a value is non-finite
+                    ("runtime/comparison.py", "nonfinite condition update diagnostics (gradient maximum or loss value)"),
+                    ("runtime/comparison.py", "nonfinite AC update diagnostics (gradient maximum)"),
+                    ("runtime/addon/conditions.py", "nonfinite condition update diagnostics (gradient maximum or loss value)"),
+                    ("runtime/painter_only.py", "nonfinite condition update diagnostics (gradient maximum or loss value)"),
+                    ("losses.py", "weighted positive loss is nonfinite in float64 (overflow)"),
+                    ("model.py", "is nonfinite ("), ("model.py", "readout inverse basis QR is nonfinite"))
+# finite-but-structural failures of the same steps: never a divergence (Codex ACTS1 P1)
+STRUCTURAL_STOPS = (("runtime/comparison.py", "condition update count/readouts/loss names mismatch"),
+                    ("runtime/comparison.py", "AC update count mismatch"),
+                    ("runtime/addon/conditions.py", "condition update count/readouts/loss names mismatch"),
+                    ("runtime/painter_only.py", "condition update count/readouts/loss names mismatch"),
+                    ("losses.py", "weighted positive loss is not representable in float64 (underflow)"),
+                    ("model.py", "readout inverse basis must have full column rank"))
 
 
 def test_diverged_reads_the_failure_record_alone():
@@ -488,6 +502,11 @@ def test_diverged_reads_the_failure_record_alone():
     for path, message in FINITENESS_STOPS:
         assert message in (ROOT/"src/po_jepa"/path).read_text(), message           # the sources still say it this way
         assert tool.diverged(dict(NONFINITE, error=message)), message
+    for path, message in STRUCTURAL_STOPS:
+        assert message in (ROOT/"src/po_jepa"/path).read_text(), message
+        assert not tool.diverged(dict(NONFINITE, error=message)) and tool.failure_status(dict(NONFINITE, error=message)) is None
+    for path in ("runtime/comparison.py", "runtime/addon/conditions.py", "runtime/painter_only.py"):
+        assert "finite diagnostics mismatch" not in (ROOT/"src/po_jepa"/path).read_text(), path
     for other in (dict(NONFINITE, error_type="OutOfMemoryError", error="CUDA out of memory. Tried to allocate 2.00 GiB"),
                   dict(NONFINITE, error_type="RuntimeError", error="nonfinite JEPA loss"),
                   dict(NONFINITE, error_type="FileNotFoundError", error="checkpoint missing"),
@@ -508,6 +527,11 @@ def _status_args(job_root, stage1_data, out, scene="double_well"):
             "--truth", str(stage1_data[scene]["truth"]), "--output", str(out), "--device", "cpu"]
 
 
+def _registered(job):
+    """the preregistration.json a training job holds (run_job writes it before training starts)"""
+    (job/"preregistration.json").write_text(json.dumps(v7jobs.evaluation_registration()))
+
+
 def _no_loader(monkeypatch):
     def refuse(*a, **k):
         raise AssertionError("no checkpoint may be read")
@@ -522,6 +546,7 @@ def test_a_stopped_training_gets_a_status_report(arm, record, status, stage1_dat
     job_root, job = _job(tmp_path, "double_well", condition, variant)
     root = job.resolve()/"training"/condition; root.mkdir(parents=True)
     (root/"FAILED.json").write_text(json.dumps(record))
+    _registered(job)
     _no_loader(monkeypatch)
     tool = _tool("action_check")
     out = tmp_path/"report.json"
@@ -549,6 +574,7 @@ def test_other_training_states_write_nothing(record, code, word, stage1_data, st
     root = job/"training"/condition; root.mkdir(parents=True)
     if record is not None:
         (root/"FAILED.json").write_text(json.dumps(record))
+        _registered(job)
     _no_loader(monkeypatch)
     tool = _tool("action_check")
     out = tmp_path/"report.json"
@@ -581,34 +607,175 @@ def test_a_changed_source_writes_nothing(state, stage1_data, stage1, real21, tmp
     assert not out.exists()
 
 
-def test_training_state_follows_the_links(tmp_path):
+def _record(error):
+    """the FAILED.json record run_prepared_condition writes for this error after 412 completed updates"""
+    return dict(NONFINITE, error_type=type(error).__name__, error=str(error))
+
+
+def test_the_producers_say_what_failed():
+    """real errors, raised by the real code (Codex ACTS1 P1): a float64 overflow of a weighted loss and a NaN in the
+    read-in/read-out pair are divergences; a finite readout-count mismatch of a training update is not"""
+    from po_jepa import losses
+    from test_inv_readout_inverse import make_model
+    from test_addon_conditions import case
+    from po_jepa.runtime.addon import conditions
+    import po_jepa.model as model_module
+    tool = _tool("action_check")
+    config = losses.LossConfig(jepa_exponent=1., layer_norm_epsilon=1e-5, time_epsilon=1e-8, space_epsilon=1e-8, time_weight=10.,
+                               space_weight=.25, consistency_metric="input_scale", temporal_partition="dyadic")
+    def reduced(value, dtype):
+        return losses.ReducedLoss(torch.full((2,), value, dtype=dtype), torch.tensor(value, dtype=dtype))
+    with pytest.raises(ValueError) as overflow:
+        losses.weighted_total_loss(reduced(1., torch.float32), reduced(1e308, torch.float64), reduced(1., torch.float64), config=config)
+    assert "nonfinite" in str(overflow.value) and tool.failure_status(_record(overflow.value)) == "training_diverged"
+    with pytest.raises(ValueError) as underflow:
+        losses.weighted_total_loss(reduced(1., torch.float32), reduced(1e-320, torch.float64), reduced(1., torch.float64),
+                                   config=config, consistency_scale=1e-10)
+    assert "underflow" in str(underflow.value) and tool.failure_status(_record(underflow.value)) is None
+    model = make_model("b")
+    with torch.no_grad():
+        model.p_in.basis.fill_(float("nan"))
+    with pytest.raises(ValueError) as nan:
+        model_module.require_readout_inverse(model)
+    assert "nonfinite" in str(nan.value) and tool.failure_status(_record(nan.value)) == "training_diverged"
+    model = make_model("b")
+    original = model_module.readout_identity_defect
+    try:                                                       # a NaN defect of finite parameters (float32 composition)
+        model_module.readout_identity_defect = lambda model: float("nan")
+        with pytest.raises(ValueError) as nan:
+            model_module.require_readout_inverse(model)
+        model_module.readout_identity_defect = lambda model: 1.
+        with pytest.raises(ValueError) as lost:
+            model_module.require_readout_inverse(model)
+    finally:
+        model_module.readout_identity_defect = original
+    assert model_module.INVERSE_LOST_MARK in str(nan.value) and tool.failure_status(_record(nan.value)) == "training_diverged"
+    assert model_module.INVERSE_LOST_MARK in str(lost.value) and tool.failure_status(_record(lost.value)) is None
+    with torch.no_grad():
+        model.p_in.basis.zero_()
+    with pytest.raises(ValueError, match="full column rank") as rank:
+        model_module.require_readout_inverse(model)
+    assert tool.failure_status(_record(rank.value)) is None
+    model, batch, loss_config = case("koopman")
+    optimizer = comparison.make_optimizer(model)
+    model.train()
+    original = conditions.expected_readouts
+    try:
+        conditions.expected_readouts = lambda condition, model, **_: 3
+        with pytest.raises(ValueError) as structural:
+            comparison._observed_update("koopman", model, optimizer, batch, loss_config, 0)
+    finally:
+        conditions.expected_readouts = original
+    assert str(structural.value) == "condition update count/readouts/loss names mismatch"
+    assert tool.failure_status(_record(structural.value)) is None
+
+
+def test_one_resolver_for_the_tool_and_the_loader(tmp_path, monkeypatch):
+    """tools/action_check.py and load_for_evaluation (v7jobs._linked_training_root) stop at the same training directory
+    and refuse the same links (Codex ACTS1 P1): a FAILED.json stops both, even with a complete training further up."""
+    from po_jepa.runtime import workflow
     tool = _tool("action_check")
     condition = "matched_transformer"
-    def job(name, **extra):
+    registration = dict(fake="registration")
+    monkeypatch.setattr(v7jobs, "evaluation_registration", lambda: dict(registration))
+    def job(name, prereg=registration, **extra):
         folder = tmp_path/name; (folder/"training"/condition).mkdir(parents=True)
         record = dict(condition=condition, **extra)
-        (folder/"job.json").write_text(json.dumps(record))
+        (folder/"job.json").write_text(json.dumps(record)); (folder/"preregistration.json").write_text(json.dumps(prereg))
         return folder, record
+    def loader(folder, record):
+        return v7jobs._linked_training_root(folder, record, condition, registration, workflow.read)
+    def mark(folder, *names, remove=()):
+        for name in names:
+            (folder/"training"/condition/name).write_text("{}")
+        for name in remove:
+            (folder/"training"/condition/name).unlink()
     old, old_record = job("old")
     new, new_record = job("new", resume_from=str(old))
     eva, eva_record = job("eva", training_run=str(new))
-    assert tool.training_state(eva, eva_record, condition) == ("unfinished", old/"training"/condition)
-    (old/"training"/condition/"FAILED.json").write_text("{}")
+    assert tool.training_state(eva, eva_record, condition) == ("unfinished", old/"training"/condition) and \
+        loader(eva, eva_record) == old/"training"/condition                           # unfinished: as before
+    mark(old, "FAILED.json")
     assert tool.training_state(eva, eva_record, condition) == ("failed", old/"training"/condition)
-    (new/"training"/condition/"COMPLETE.json").write_text("{}")                  # the resumed job finished: that is the training
-    assert tool.training_state(eva, eva_record, condition) == ("complete", new/"training"/condition)
-    assert tool.training_state(old, old_record, condition) == ("failed", old/"training"/condition)
+    with pytest.raises(ValueError, match="FAILED.json"):
+        loader(eva, eva_record)
+    mark(new, "COMPLETE.json")                                                       # the resumed job finished
+    assert tool.training_state(eva, eva_record, condition) == ("complete", new/"training"/condition) == ("complete", loader(eva, eva_record))
+    mark(new, "FAILED.json", remove=["COMPLETE.json"]); mark(old, "COMPLETE.json", remove=["FAILED.json"])
+    assert tool.training_state(eva, eva_record, condition) == ("failed", new/"training"/condition)   # this level failed,
+    with pytest.raises(ValueError, match="FAILED.json"):                                         # its ancestor complete
+        loader(eva, eva_record)
     assert tool.training_state(old, old_record, "identity") == ("complete", None)
-    (old/"training"/condition/"COMPLETE.json").write_text("{}")
-    with pytest.raises(SystemExit, match="both COMPLETE.json and FAILED.json"):
+    mark(old, "FAILED.json")
+    with pytest.raises(SystemExit, match="COMPLETE.json 和 FAILED.json"):
         tool.training_state(old, old_record, condition)
-    other, other_record = job("other", training_run=str(tmp_path/"missing"))
-    with pytest.raises(SystemExit, match="cannot be followed"):
-        tool.training_state(other, other_record, condition)
-    wrong, _ = job("wrong"); (wrong/"job.json").write_text(json.dumps(dict(condition="po_jepa_full")))
-    link, link_record = job("link", training_run=str(wrong))
-    with pytest.raises(SystemExit, match="another condition"):
-        tool.training_state(link, link_record, condition)
+    with pytest.raises(ValueError, match="COMPLETE.json 和 FAILED.json"):
+        loader(old, old_record)
+    stale, _ = job("stale", prereg=dict(fake="another registration"))                # same condition, other preregistration
+    other, _ = job("other"); (other/"job.json").write_text(json.dumps(dict(condition="po_jepa_full")))
+    for target, word in ((tmp_path/"missing", "缺 job.json"), (stale, "预登记"), (other, "另一个条件")):
+        link, link_record = job(f"link-{target.name}", training_run=str(target))
+        with pytest.raises(SystemExit, match=word):
+            tool.training_state(link, link_record, condition)
+        with pytest.raises(ValueError, match=word):
+            loader(link, link_record)
+
+
+def test_a_stopped_training_of_another_preregistration_writes_nothing(stage1_data, stage1, real21, tmp_path, monkeypatch):
+    """the stopped report is written only for the training this call describes (Codex ACTS1 P1)"""
+    condition = stage1("double_well", "A3")
+    job_root, job = _job(tmp_path, "double_well", condition, dict(checks.v7_variant()))
+    root = job/"training"/condition; root.mkdir(parents=True)
+    (root/"FAILED.json").write_text(json.dumps(NONFINITE))
+    (job/"preregistration.json").write_text(json.dumps(dict(v7jobs.evaluation_registration(), updates=1)))
+    _no_loader(monkeypatch)
+    out = tmp_path/"report.json"
+    with pytest.raises(SystemExit, match="预登记.*nothing written"):
+        _tool("action_check").main(_status_args(job_root, stage1_data, out))
+    (job/"preregistration.json").unlink()
+    with pytest.raises(SystemExit, match="preregistration.json.*nothing written"):
+        _tool("action_check").main(_status_args(job_root, stage1_data, out))
+    assert not out.exists()
+
+
+def test_the_code_is_checked_before_anything_is_read(tmp_path, monkeypatch):
+    """manifest_precheck runs before job.json / fit.json is opened, delivery_manifest before the fit or the truth
+    (Codex ACTS1 P2); the plain-Python precheck agrees with workflow.verify_bundle"""
+    import plan_v7
+    from po_jepa.runtime import workflow
+    tool, ref = _tool("action_check"), _tool("reference_predictors")
+    assert tool.manifest_precheck() == workflow.verify_bundle() == MANIFEST_SHA()
+    copy = tmp_path/"copy"; (copy/"tools").mkdir(parents=True)
+    (copy/"MANIFEST.json").write_text(json.dumps(dict(files_sha256={"tools/a.py": hashlib.sha256(b"a").hexdigest()})))
+    (copy/"tools"/"a.py").write_bytes(b"a")
+    assert tool.manifest_precheck(copy) == hashlib.sha256((copy/"MANIFEST.json").read_bytes()).hexdigest()
+    (copy/"tools"/"a.py").write_bytes(b"b")
+    with pytest.raises(SystemExit, match="tools/a.py.*nothing read"):
+        tool.manifest_precheck(copy)
+    (copy/"tools"/"a.py").unlink()
+    with pytest.raises(SystemExit, match="tools/a.py"):
+        tool.manifest_precheck(copy)
+    def changed(root=None):
+        raise SystemExit("delivery check failed (sentinel)")
+    def opened(*a, **k):
+        raise AssertionError("read before the delivery check")
+    import action_check as shared                  # the module reference_predictors imports
+    for module in (tool, shared):
+        monkeypatch.setattr(module, "manifest_precheck", changed)
+    monkeypatch.setattr(plan_v7, "_job_env", opened)
+    with pytest.raises(SystemExit, match="sentinel"):
+        tool.main(["run", "--job", str(tmp_path/"no-job"), "--features", str(tmp_path), "--device", "cpu", "--split", "validation",
+                   "--truth", str(tmp_path/"no-truth"), "--output", str(tmp_path/"r.json")])
+    with pytest.raises(SystemExit, match="sentinel"):           # fit.json does not exist: never opened
+        ref.main(["action-check", "--fit", str(tmp_path/"no-fit"), "--features", str(tmp_path), "--split", "validation",
+                  "--truth", str(tmp_path/"no-truth"), "--output-dir", str(tmp_path/"ac")])
+    monkeypatch.setattr(shared, "delivery_manifest", lambda precheck=None: changed())
+    monkeypatch.setattr(ref, "load_fit", opened)
+    monkeypatch.setattr(shared, "load_truth", opened)
+    import argparse
+    with pytest.raises(SystemExit, match="sentinel"):
+        ref.cmd_action_check(argparse.Namespace(output_dir=tmp_path/"ac2", device="cpu", fit=tmp_path, features=tmp_path,
+                                                split="validation", truth=tmp_path, limit=None, probe=None), "x")
 
 
 def test_a_failure_record_of_another_condition_is_refused(stage1_data, stage1, real21, tmp_path, monkeypatch):
@@ -616,6 +783,7 @@ def test_a_failure_record_of_another_condition_is_refused(stage1_data, stage1, r
     job_root, job = _job(tmp_path, "double_well", condition, dict(checks.v7_variant()))
     root = job/"training"/condition; root.mkdir(parents=True)
     (root/"FAILED.json").write_text(json.dumps(dict(NONFINITE, condition="po_jepa_full")))
+    _registered(job)
     _no_loader(monkeypatch)
     with pytest.raises(SystemExit, match="not the failure record of a matched_transformer training"):
         _tool("action_check").main(_status_args(job_root, stage1_data, tmp_path/"report.json"))

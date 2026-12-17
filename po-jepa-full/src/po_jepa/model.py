@@ -177,7 +177,9 @@ def _signed_basis(basis: Tensor) -> Tensor:
     a = basis.double()
     q, r = torch.linalg.qr(a, mode="reduced")
     diagonal = torch.diagonal(r).detach()
-    if not torch.isfinite(diagonal).all() or bool((diagonal == 0).any()):
+    if not torch.isfinite(diagonal).all():                      # ACTS1: a non-finite basis says so in the message
+        raise ValueError("readout inverse basis QR is nonfinite")
+    if bool((diagonal == 0).any()):
         raise ValueError("readout inverse basis must have full column rank")
     return q*torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
 
@@ -217,7 +219,9 @@ def require_readout_inverse(model) -> float:
     if getattr(model, "readout_inverse", "off") == "off":
         return None
     defect = readout_identity_defect(model)
-    if not math.isfinite(defect) or defect > INVERSE_IDENTITY_TOLERANCE:
+    if not math.isfinite(defect):                               # ACTS1: a non-finite defect says so in the message
+        raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ is nonfinite ({defect})")
+    if defect > INVERSE_IDENTITY_TOLERANCE:
         scale = getattr(model.p_in, "log_scale", None)
         spread = "" if scale is None else f"；log S 的范围 [{scale.min().item():.3g}, {scale.max().item():.3g}]"
         raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ = {defect:.3e}，超过门槛 "

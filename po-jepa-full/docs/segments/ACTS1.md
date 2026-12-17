@@ -1,7 +1,7 @@
 # ACTS1 — action check on the Stage 1 arms and data settings
 
 Date: 2026-12-16. Base: full-model 4d6b1e0 with ENC21 (6c12fe4, V-JEPA 2.1 encoder) merged locally.
-Status: Codex review not yet done.
+Status: Codex ACTS1 reviewed (needs changes, 2 P1, 1 P2), fixed in ACTS1-fix1; re-review pending.
 
 ## Why
 
@@ -32,6 +32,30 @@ are what they were. Changes are in `tools/action_check.py` (and one line in `too
    to the code that produced them).
 3. All other report keys are unchanged. Toy reports before and after the change are bit-identical apart from
    the added keys and the wall-clock `seconds`.
+
+## Codex ACTS1 review (2026-12-17) and fixes (ACTS1-fix1)
+
+Verdict needs changes, 2 P1 and 1 P2; all three fixed:
+
+- P1, divergence wording at the producers. The rule (ValueError, `completed_updates >= 1`, "finite" in the error)
+  is the preregistered one and is unchanged; the producers now say what failed. The combined check
+  "condition update count/readouts/finite diagnostics mismatch" (runtime/comparison.py main and AC step,
+  runtime/addon/conditions.py, runtime/painter_only.py) is split into "nonfinite ... update diagnostics" and a
+  finite "count/readouts/loss names mismatch"; a float64 overflow of a weighted loss says "nonfinite ... (overflow)"
+  (an underflow stays "not representable ... (underflow)"); a non-finite read-in/read-out defect and a non-finite QR
+  of the read-in basis say "nonfinite". Messages only: no number, no training path changed.
+- P1, one resolver. `v7jobs.linked_training_state` is used by `_linked_training_root` (so by load_for_evaluation)
+  and by this tool. A FAILED.json on the chain stops both; the loader no longer falls back to an older COMPLETE
+  behind a failed level. Before a stopped report is written, `v7jobs.stopped_training` checks the job and every
+  linked job (condition, dataset, seed, preregistration) as load_for_evaluation does; otherwise nothing is written.
+- P2, code check first. `manifest_precheck` (plain Python) runs before job.json (run) or fit.json (reference
+  action-check) is read; `delivery_manifest` (workflow.verify_bundle) runs before any checkpoint, fit or truth and
+  must give the same digest.
+
+Fixes to Codex comments get no deliberate-breakage round (project rule); new tests: the producers raise the
+classified messages from real code (overflow, NaN basis, NaN defect, readout-count mismatch), the tool and the
+loader resolve the same root on every chain (incl. "this level failed, ancestor complete" and "linked job of another
+preregistration"), a stopped training of another preregistration writes nothing, and read sentinels for P2.
 
 ## Verification
 

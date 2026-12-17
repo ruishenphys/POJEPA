@@ -309,12 +309,12 @@ def observed_update(condition, model, optimizer, batch, config, completed):
         result = comparison.condition_step(condition, model, optimizer, batch, config, completed)
     finally:
         handle.remove()
-    if (result.completed_steps != completed+1
-        or len(scales) != expected_readouts(condition, model, loss_config=config, batch=batch, step=completed)
-        or set(result.loss_values) != learning.loss_names(config)
-        or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
-        or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
-        raise ValueError("condition update count/readouts/finite diagnostics mismatch")
+    if (not math.isfinite(result.grad_max_abs)                      # ACTS1: non-finite and structural apart
+            or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
+        raise ValueError("nonfinite condition update diagnostics (gradient maximum or loss value)")
+    if (result.completed_steps != completed+1 or len(scales) != expected_readouts(condition, model, loss_config=config, batch=batch, step=completed)
+            or set(result.loss_values) != learning.loss_names(config) or result.grad_max_abs < 0):
+        raise ValueError("condition update count/readouts/loss names mismatch")
     return result, scales
 
 
