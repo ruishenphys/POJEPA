@@ -49,7 +49,9 @@ The two wall changes also act under v1.2; all DSET2 tests (28, including the ref
 - r10 §3.4 item 8 says the aim "adjusts near" the unaimed value. Implemented literally as: the unaimed value is drawn first and
   is the fallback; the aim itself is the v1.2 solver (a separate stream-0 draw of the contact configuration), not a local
   perturbation of the unaimed value. A local perturbation would be a root-finding problem under walls and tilt with a much
-  higher failure rate; the properties r10 asks for (prefix only, no coefficient, no redraw, no filtering) hold either way.
+  higher failure rate; the properties r10 asks for (prefix only, no coefficient, no redraw, no filtering) hold either way
+  (Codex DSET3-M3-fix1 agrees). Consequence: an aimed initial value is NOT a small adjustment of the unaimed one, so no
+  claim of "small intervention on the same base state" may be made unless a position / velocity distance bound is set first.
 - The unaimed test piece uses the same actions as the aimed id (so the only difference is the aim).
 - wall_return keeps `RETURN_LEAD = (2, 5)` after the start 32 (a sweep (4, 10), (8, 16) changed the share of second contacts at
   t >= 32 only from 24 % to 24-27 %).
@@ -66,6 +68,11 @@ The two wall changes also act under v1.2; all DSET2 tests (28, including the ref
 - Cost of r10 §3.4 for wall_return: the struck pair meets again in 52 % of the ids, first second contact in [32, 40) 11 %,
   before 32 34 %, at >= 32 18 %. The first contact must now lie before t_aim (median 19), so the nominal return is 10-30 ticks
   after it and depends on the mass ratio, e and the suffix tilt. three_disc follower contact: 68 % at all, 28 % in [32, 40).
+
+- Conditional independence (r10 §3.4 item 8), 2000 training ids, gradient boosting (depth 2), 5-fold CV, 97.5 % bootstrap
+  upper bound of the R² gain: prefix features (class, t_aim, mean |u|, mean u_x, mean u_y, active share, max |u|) ->
+  ln(m1/m0), loss, mu_t: upper bounds -0.030, -0.020, -0.023; coefficients -> t_aim, mean |u|, mean u_x, mean u_y: -0.012,
+  -0.012, -0.018, -0.033. All below the 0.02 line (structurally: streams 1 / 21 and 16 are independent).
 
 ## 4. Tests
 

@@ -32,13 +32,13 @@ rc, out = run()
 assert rc == 0, out[-2000:]
 caught = 0
 for name, path, old, new in M:
-    src = path.read_text()
+    src = path.read_text(encoding="utf-8")
     assert src.count(old) == 1, (name, src.count(old))
-    path.write_text(src.replace(old, new))
+    path.write_text(src.replace(old, new), encoding="utf-8")
     try:
         rc, out = run()
     finally:
-        path.write_text(src)
+        path.write_text(src, encoding="utf-8")
     ok = rc == 1 and "FAILED" in out
     if rc not in (0, 1):
         print("ABORT", name, rc, out[-1500:]); sys.exit(2)
