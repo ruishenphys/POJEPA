@@ -177,6 +177,17 @@ def test_development_record_refused_unless_allowed():
     with pytest.raises(ValueError):
         C.certified_slots(broken)
     assert C.certified_slots(good)
+    # exactly the eight slots, once each, whatever the mode
+    for edit in (lambda r: r.__setitem__("slots", [e for e in r["slots"] if not e["slot"].startswith("pendulum")]),
+                 lambda r: r["slots"].append(r["slots"][0]),
+                 lambda r: r["slots"][0].__setitem__("slot", "pendulum/QA3/T8")):
+        b = json.loads(json.dumps(good))
+        edit(b)
+        b["sha256"] = C.record_sha256(b)
+        assert C.formal_record_problems(b)
+        for dev in (False, True):
+            with pytest.raises(ValueError):
+                C.certified_slots(b, allow_development=dev)
     with pytest.raises(ValueError):
         C.annotate_coverage(rec, {SLOTS[0].key: (True, [])})
 
@@ -279,14 +290,14 @@ def test_borderline_annotation():
 def test_proxy_full_rule_rates_reported(small_sim):
     _, sim = small_sim
     rec = C.assign_tiers(sim)
-    assert "R2" in rec["rules"]["proxy_family_rule"]
+    assert "R2" in rec["rules"]["proxy_rule"]
     for e in rec["slots"]:
         for px in C.PROXIES:
             cal = e["conditions"]["calibration"][px]
-            assert 0 <= cal["family_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
-            assert 0 <= cal["family_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
+            assert 0 <= cal["full_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
+            assert 0 <= cal["full_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
             if not e["certified"]:          # an uncertified slot is a placeholder in the selected family
-                assert cal["family_rule_reject_pass_rate"] == cal["family_rule_reject_fail_rate"] == 0.
+                assert cal["full_rule_reject_pass_rate"] == cal["full_rule_reject_fail_rate"] == 0.
 
 
 def test_proxy_family_rule_uses_selected_family():
@@ -301,6 +312,34 @@ def test_proxy_family_rule_uses_selected_family():
     assert not rec["slots"][7]["certified"]
     assert rec["slots"][7]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 0.
     assert rec["slots"][0]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 1.
+    # with proxy R2 values the full rule applies the R2 condition: R2 above the tier blocks every pass
+    sim.proxy_d2 = {k: np.full(K, .5) for k in PX}
+    rec = C.assign_tiers(sim)
+    cal = rec["slots"][0]["conditions"]["calibration"]["P1"]
+    assert "family_rule_reject_pass_rate" not in cal and cal["full_rule_reject_pass_rate"] == 0.
+    sim.proxy_d2 = {k: np.full(K, .01) for k in PX}
+    assert C.assign_tiers(sim)["slots"][0]["conditions"]["calibration"]["P1"]["full_rule_reject_pass_rate"] == 1.
+
+
+def test_proxy_r2_numerators_and_validation():
+    inp = synthetic.certification_inputs(seed=2)
+    x = inp[SLOTS[0]]
+    w = x.sar_windows
+    r2 = C.proxy_numerators_r2(x)
+    np.testing.assert_allclose(r2["P1"], x.sar.E2)
+    np.testing.assert_allclose(r2["P3"], x.nulls["N4"].E2)
+    k = int(np.ceil(.05*w.err.size))
+    top = np.argsort(-w.err, kind="stable")[:k]             # the windows chosen by their R1 errors
+    assert r2["P2"].sum() == pytest.approx(w.err2.sum() + 2*w.err2[top].sum())
+    bad = dict(inp)
+    bad[SLOTS[0]] = C.SlotInput(x.M, x.oracle, x.sar, x.nulls, C.WindowErrors(w.err, w.den, w.cluster), x.n4_windows,
+                                True, True, True, x.trajectory_ids)
+    with pytest.raises(ValueError):                       # second reader certified, R2 windows missing
+        C.simulate(bad, 1, draws=2, boot=10)
+    bad[SLOTS[0]] = C.SlotInput(x.M, x.oracle, x.sar, x.nulls, C.WindowErrors(w.err, w.den, w.cluster, w.err2*1.1),
+                                x.n4_windows, True, True, True, x.trajectory_ids)
+    with pytest.raises(ValueError):                       # R2 windows do not sum to the R2 numerators
+        C.simulate(bad, 1, draws=2, boot=10)
 
 
 def test_borderline_uses_exit_round_family(small_sim, monkeypatch):

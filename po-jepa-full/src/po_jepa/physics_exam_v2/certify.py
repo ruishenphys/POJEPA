@@ -62,18 +62,25 @@ class Predictor:
 
 @dataclass
 class WindowErrors:
-    """Per-window R1 errors, denominators and cluster (trajectory position) indices."""
+    """Per-window R1 errors, denominators, cluster (trajectory position) indices and, when the second reader is
+    certified, the R2 errors of the same windows (for the proxies' R2 condition, prereg 12.11)."""
     err: np.ndarray
     den: np.ndarray
     cluster: np.ndarray
+    err2: np.ndarray | None = None
 
     def __post_init__(self):
         self.err = np.asarray(self.err, np.float64)
         self.den = np.asarray(self.den, np.float64)
         self.cluster = np.asarray(self.cluster, np.int64)
+        if self.err2 is not None:
+            self.err2 = np.asarray(self.err2, np.float64)
         if not (self.err.shape == self.den.shape == self.cluster.shape and self.err.ndim == 1):
             raise ValueError("window arrays must be [W] and equal")
-        for name, a in (("errors", self.err), ("denominators", self.den)):
+        if self.err2 is not None and self.err2.shape != self.err.shape:
+            raise ValueError("R2 window errors must match the R1 window errors")
+        for name, a in (("errors", self.err), ("denominators", self.den)) + \
+                ((("R2 errors", self.err2),) if self.err2 is not None else ()):
             if not np.isfinite(a).all() or (a < 0).any():
                 raise ValueError(f"window {name} must be finite and non-negative")
 
@@ -122,19 +129,39 @@ def _validate(slot, x, proxies=True):
             raise ValueError(f"{slot.key}: {name} window errors do not sum to its per-trajectory numerators")
         if not np.allclose(stats.cluster_sums(w.den, w.cluster, n), x.M, rtol=1e-9, atol=1e-12):
             raise ValueError(f"{slot.key}: {name} window denominators do not sum to M")
+        if x.second_reader_ok and w.err2 is None:
+            raise ValueError(f"{slot.key}: {name} R2 window errors are needed for the proxies' R2 condition")
+        if w.err2 is not None and not np.allclose(stats.cluster_sums(w.err2, w.cluster, n), p.E2, rtol=1e-9,
+                                                  atol=1e-12):
+            raise ValueError(f"{slot.key}: {name} R2 window errors do not sum to its R2 numerators")
+
+
+def _tail_factor(w):
+    """P2 window multipliers: the largest 5% of the R1 window errors x 3 (the same windows for R2)."""
+    f = np.ones(w.err.size)
+    k = int(np.ceil(TAIL_FRACTION*w.err.size))
+    if k:
+        f[np.argsort(-w.err, kind="stable")[:k]] = TAIL_FACTOR
+    return f
 
 
 def proxy_numerators(x):
-    """Unscaled per-trajectory numerators of P1, P2, P3 (addendum T3)."""
+    """Unscaled per-trajectory R1 numerators of P1, P2, P3 (addendum T3)."""
     n = x.M.shape[0]
     w = x.sar_windows
-    p2 = w.err.copy()
-    k = int(np.ceil(TAIL_FRACTION*p2.size))
-    if k:
-        top = np.argsort(-p2, kind="stable")[:k]
-        p2[top] *= TAIL_FACTOR
-    return {"P1": stats.cluster_sums(w.err, w.cluster, n), "P2": stats.cluster_sums(p2, w.cluster, n),
+    return {"P1": stats.cluster_sums(w.err, w.cluster, n), "P2": stats.cluster_sums(w.err*_tail_factor(w), w.cluster, n),
             "P3": stats.cluster_sums(x.n4_windows.err, x.n4_windows.cluster, n)}
+
+
+def proxy_numerators_r2(x):
+    """Unscaled per-trajectory R2 numerators of the proxies (prereg 12.11): the base predictor's R2 errors of the same
+    windows with the same transformation (P2: the windows selected by their R1 errors, x 3); they are later multiplied
+    by the same constant c as the R1 proxy (one prediction, read by two readers). None where R2 windows are missing."""
+    n = x.M.shape[0]
+    w, w4 = x.sar_windows, x.n4_windows
+    return {"P1": None if w.err2 is None else stats.cluster_sums(w.err2, w.cluster, n),
+            "P2": None if w.err2 is None else stats.cluster_sums(w.err2*_tail_factor(w), w.cluster, n),
+            "P3": None if w4.err2 is None else stats.cluster_sums(w4.err2, w4.cluster, n)}
 
 
 @dataclass
@@ -153,6 +180,7 @@ class Simulation:
     meta: dict
     proxy_p: dict = field(default_factory=dict)
     proxy_d: dict = field(default_factory=dict)
+    proxy_d2: dict = field(default_factory=dict)
 
 
 def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_method="bootstrap", proxies=True):
@@ -184,13 +212,13 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
         a, b = child.spawn(2)
         outer[sc] = np.random.default_rng(a).integers(0, ncert[sc], size=(draws, n_test))
         inner[sc] = b.spawn(draws)
-    p, d1, d2, prox, prox_p, prox_d = {}, {}, {}, {}, {}, {}
+    p, d1, d2, prox, prox_p, prox_d, prox_d2 = {}, {}, {}, {}, {}, {}, {}
     scale_c = {}
     cols = {}
     for si, s in enumerate(slots):
         x = inputs[s]
         preds = {"oracle": x.oracle, "SAR": x.sar, **x.nulls}
-        cols[si] = (preds, proxy_numerators(x) if proxies else {})
+        cols[si] = (preds, proxy_numerators(x) if proxies else {}, proxy_numerators_r2(x) if proxies else {})
         for name, pr in preds.items():
             for ti in range(len(ALL_TIERS)):
                 p[(si, name, ti)] = (np.ones(draws), np.ones(draws))
@@ -203,6 +231,8 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
                 prox[(si, pn, ti)] = (np.zeros(draws, bool), np.zeros(draws, bool))
                 prox_p[(si, pn, ti)] = (np.ones(draws), np.ones(draws))
                 prox_d[(si, pn, ti)] = np.full(draws, np.nan)
+                if cols[si][2].get(pn) is not None:
+                    prox_d2[(si, pn, ti)] = np.full(draws, np.nan)
     for k in range(draws):
         for sc in scenes:
             idx = outer[sc][k]
@@ -213,7 +243,7 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
                     continue
                 x = inputs[s]
                 m = x.M[idx]
-                preds, pnums = cols[si]
+                preds, pnums, pnums2 = cols[si]
                 boot_names = [nm for nm, pr in preds.items() if not pr.window_equal_denominator]
                 names = list(pnums)
                 nums = [preds[nm].E1[idx] for nm in boot_names] + [pnums[pn][idx] for pn in names]
@@ -242,12 +272,14 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
                         prox[(si, pn, ti)][1][k] = stats.rejected(b)
                         prox_p[(si, pn, ti)][0][k], prox_p[(si, pn, ti)][1][k] = a, b
                         prox_d[(si, pn, ti)][k] = c*stats.ratio(pnums[pn][idx], m)
+                        if (si, pn, ti) in prox_d2:
+                            prox_d2[(si, pn, ti)][k] = c*stats.ratio(pnums2[pn][idx], m)
     tier_ok = {si: {"min_signal": bool(inputs[s].min_signal_ok), "robustness": bool(inputs[s].robustness_ok),
                     "second_reader": bool(inputs[s].second_reader_ok)} for si, s in enumerate(slots)}
     meta = {"mc_seed": int(mc_seed), "draws": int(draws), "n_test": int(n_test), "boot": int(boot),
             "p_method": p_method, "proxies": bool(proxies),
             "n_certification": {sc: int(v) for sc, v in ncert.items()}}
-    return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta, prox_p, prox_d)
+    return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta, prox_p, prox_d, prox_d2)
 
 
 def _observed(num, den):
@@ -309,19 +341,20 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
 PROXY_BASE = {"P1": "SAR", "P2": "SAR", "P3": "N4"}
 
 
-PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition': the proxy takes the slot's "
-                   "place in the selected 8-slot family of its base predictor (SAR for P1, P2; N4 for P3); other "
-                   "certified slots carry that predictor's p-values and uncertified slots, the slot itself included, "
-                   "are p = 1 placeholders; Holm; then the single realisation's point estimate condition. The R2 "
-                   "condition is not part of these rates: the proxies are rescaled primary-reader error distributions "
-                   "with no registered second-reader counterpart, so the rates are named family_rule_* (full rule "
-                   "except R2). Reported only; admissibility uses the marginal rates.")
+PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition' (full_rule_*): the proxy "
+                   "takes the slot's place in the selected 8-slot family of its base predictor (SAR for P1, P2; N4 "
+                   "for P3); other certified slots carry that predictor's p-values and uncertified slots, the slot "
+                   "itself included, are p = 1 placeholders; Holm; then the single realisation's R1 point estimate "
+                   "condition and R2 point estimate condition (pass: both <= r; fail: R2 > r). The proxy's R2 is the "
+                   "base predictor's R2 window errors with the same transformation (P2: the same windows x 3) times "
+                   "the same constant c as R1. Where R2 windows are missing the rates are family_rule_* (the same "
+                   "without the R2 condition). Reported only; admissibility uses the marginal rates.")
 
 
 def proxy_full_rule(sim, tiers, admissible, si):
     """Per proxy for slot si under the selected tier vector and the selected (final) admissible set: rejection rates
-    of the decision rule without the R2 condition (see PROXY_RULE_NOTE). Returns {proxy: {family_rule_reject_pass_rate,
-    family_rule_reject_fail_rate}} or {}."""
+    of the full decision rule, R2 condition included (see PROXY_RULE_NOTE). Returns {proxy: {full_rule_reject_pass_rate,
+    full_rule_reject_fail_rate}} ({family_rule_...} where the proxy has no R2), or {}."""
     out = {}
     m = len(sim.slots)
     r = tiers[si]
@@ -341,9 +374,13 @@ def proxy_full_rule(sim, tiers, admissible, si):
                     P[:, sj] = sim.p[(sj, PROXY_BASE[px], _tier_index(tiers[sj]))][di]
             rej = stats.holm_reject(P)[:, si]
             d = sim.proxy_d[key]
+            d2 = sim.proxy_d2.get(key)
             with np.errstate(invalid="ignore"):
-                ok = rej & ((d <= r) if direction == "pass" else (d > r))
-            rates[f"family_rule_reject_{direction}_rate"] = float(ok.mean())
+                if direction == "pass":
+                    ok = rej & (d <= r) & (True if d2 is None else (d2 <= r))
+                else:
+                    ok = rej & (True if d2 is None else (d2 > r))
+            rates[f"{'family' if d2 is None else 'full'}_rule_reject_{direction}_rate"] = float(ok.mean())
         out[px] = rates
     return out
 
@@ -456,7 +493,7 @@ def assign_tiers(sim):
               "slots": slots, "secondary_tier_005": secondary, "all_tau": rows, "monte_carlo": sim.meta,
               "rules": {"oracle_min": ORACLE_MIN, "sar_min": SAR_MIN, "severity_min": SEVERITY_MIN,
                         "calibration_max": CALIBRATION_MAX, "alpha": stats.ALPHA,
-                        "proxy_family_rule": PROXY_RULE_NOTE,
+                        "proxy_rule": PROXY_RULE_NOTE,
                         "borderline_interval": "certification-set cluster bootstrap, 10% and 90% quantiles "
                                                "(r3 3.5 item 7); mc_interval95 is Monte Carlo error only"}}
     record["sha256"] = record_sha256(record)
@@ -516,6 +553,9 @@ def formal_record_problems(record):
     trajectories per scene), the borderline annotation must be present with >= 200 x 200 resamples, and the coverage
     check must be frozen for all eight slots."""
     out = []
+    keys = [e.get("slot") for e in record.get("slots", [])]
+    if sorted(keys) != sorted(s.key for s in SLOTS) or len(set(keys)) != len(keys):
+        out.append(f"record must hold exactly the eight headline slots once each, has {keys}")
     if not record.get("formal_monte_carlo"):
         out.append("Monte Carlo is not the complete rule (normal approximation, too few draws or resamples, "
                    "proxies off, or not 200 trajectories)")
@@ -551,6 +591,9 @@ def certified_slots(record, allow_development=False):
     result built on it as exploratory. A slot without a frozen coverage check counts as not covered."""
     if record.get("sha256") != record_sha256(record):
         raise ValueError("certification record hash mismatch")
+    keys = [e.get("slot") for e in record.get("slots", [])]
+    if sorted(keys) != sorted(s.key for s in SLOTS) or len(set(keys)) != len(keys):
+        raise ValueError(f"certification record must hold exactly the eight headline slots once each, has {keys}")
     problems = formal_record_problems(record)
     if problems and not allow_development:
         raise ValueError("certification record is not formal: " + "; ".join(problems))

@@ -69,7 +69,8 @@ def certification_inputs(seed=0, n=200, levels=None, oracle=.02, broken=()):
 
         def pred(D, **kw):
             e = errors(rng, den, cl, n, D, **kw)
-            return e, Predictor(stats.cluster_sums(e, cl, n), stats.cluster_sums(e*rng.lognormal(0, .02, e.size), cl, n))
+            e2 = e*rng.lognormal(0, .02, e.size)
+            return (e, e2), Predictor(stats.cluster_sums(e, cl, n), stats.cluster_sums(e2, cl, n))
         _, orc = pred(oracle, sigma_trajectory=.1)
         e_sar, sar = pred(lv["sar"])
         nulls = {}
@@ -82,7 +83,8 @@ def certification_inputs(seed=0, n=200, levels=None, oracle=.02, broken=()):
             nulls[nm] = p
             if nm == "N4":
                 e_n4 = e
-        out[s] = SlotInput(M, orc, sar, nulls, WindowErrors(e_sar, den, cl), WindowErrors(e_n4, den, cl),
+        out[s] = SlotInput(M, orc, sar, nulls, WindowErrors(e_sar[0], den, cl, e_sar[1]),
+                           WindowErrors(e_n4[0], den, cl, e_n4[1]),
                            min_signal_ok=True, robustness_ok=s.key not in broken, second_reader_ok=True,
                            trajectory_ids=np.arange(n))
     return out
