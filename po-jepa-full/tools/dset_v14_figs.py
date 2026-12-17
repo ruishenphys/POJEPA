@@ -93,7 +93,10 @@ def fig_examples(out, sigma=2.3):
     fig, axs = plt.subplots(3, 2, figsize=(13, 9))
     for row, key in enumerate(KEYS):
         system, model, R, pos, m = _examples(key, sigma=sigma)
-        good = int(np.argmax((m >= 10*sigma).all(1)))
+        allpass = (m >= 10*sigma).all(1)
+        good = int(np.argmax(allpass)) if allpass.any() else int(np.argmax((m >= 10*sigma).sum(1)))   # Codex P3: no all-pass
+        good_title = "all H=8 windows pass" if allpass.any() else \
+            f"no trajectory with all H=8 windows passing; best: {int((m[good] >= 10*sigma).sum())}/{m.shape[1]}"
         bad = int(np.argmin(m.min(1)))
         for col, i in enumerate((good, bad)):
             ax = axs[row, col]
@@ -106,7 +109,7 @@ def fig_examples(out, sigma=2.3):
                 ok = m[i, j] >= 10*sigma
                 ax.axvspan(s, s+8, ymin=.0, ymax=.06, color="g" if ok else "r", alpha=.7)
                 ax.text(s+4, ax.get_ylim()[0], f"{m[i, j]:.0f}", fontsize=6, ha="center", va="bottom")
-            ax.set_title(f"{KEYS[key]} | class {R['sched'][i].cls} | " + ("all H=8 windows pass" if col == 0 else
+            ax.set_title(f"{KEYS[key]} | class {R['sched'][i].cls} | " + (good_title if col == 0 else
                          "counter-example: smallest window"), fontsize=8)
             ax.axvline(32, color="k", lw=.5, ls=":")
             if row == 2:
@@ -121,7 +124,9 @@ def gifs(figdir, sigma=2.3):
     v = variants.Variant(horizon=64)
     for key in KEYS:
         system, model, R, pos, m = _examples(key, sigma=sigma)
-        picks = {"pass": int(np.argmax((m >= 10*sigma).all(1))), "fail": int(np.argmin(m.min(1)))}
+        allpass = (m >= 10*sigma).all(1)
+        picks = {"pass" if allpass.any() else "best": int(np.argmax((m >= 10*sigma).sum(1))),     # Codex P3
+                 "fail": int(np.argmin(m.min(1)))}
         for tag, i in picks.items():
             if system == "double_well":
                 fr = systems.REGISTRY["double_well"].draw(R["X"][i], i, v, ticks=np.arange(65))
