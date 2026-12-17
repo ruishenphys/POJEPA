@@ -456,10 +456,30 @@ def _periodic(g, cls, sched, horizon, start=0, first=None):
     while t < horizon:
         L, u, tier = _draw_phase(g, phase, sched)
         if L > 0:
-            segs.append(Segment(t, min(t+L, horizon), t+L, _NAMES.get(phase, phase), tuple(float(x) for x in u), tier))
+            name = _NAMES.get(phase, phase)
+            if sched.amp is not None and t+L > horizon and tier is not None:
+                u, tier, name = _fit_tail(u, tier, name, horizon-t, sched)
+            segs.append(Segment(t, min(t+L, horizon), t+L, name, tuple(float(x) for x in u), tier))
             t += L
         phase = NEXT_PHASE[phase]
     return segs
+
+
+def _fit_tail(u, tier, name, a, sched):
+    """v1.4 push cut at the horizon to a < L ticks (Codex V14-core P1): the floor is that of the length actually inside the
+    trajectory. Length a allowed: magnitude raised to floor(a) if below it (direction kept; threshold systems: the smallest
+    main-grid value >= floor(a)); a not allowed (dropped length): the tail becomes the following zero phase. No extra draws,
+    so the random consumption is unchanged. -> (u, tier, phase name)."""
+    rule = sched.amp
+    if a not in rule.lengths:
+        return np.zeros(2), None, NEXT_PHASE[name]
+    lo, r = rule.floor(a), float(np.hypot(*u))
+    if r >= lo-1e-12:
+        return u, tier, name
+    if sched.threshold_grid:
+        lo = min(v for v in (round(k*V14_GRID_STEP, 10) for k in range(1, int(round(rule.u_hi/V14_GRID_STEP))+1))
+                 if v >= lo-1e-12)
+    return np.asarray(u)*(lo/r), tier, name
 
 
 def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None,
