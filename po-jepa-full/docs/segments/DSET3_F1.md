@@ -1,0 +1,64 @@
+# DSET3-F1: M1 disc-disc contact (dataset v1.3, r10 §5 F1)
+
+## 1. What r10 asks
+
+r10 §5 F1 (approved by Jerry 2026-12-17 01:03 UTC): M1 discs passed through each other (old data: 5 % of training
+trajectories, 42 % of pentagons). Simply switching on the shared collision impulse is not enough: springs keep pairs pressed,
+which is persistent contact. Required: a contact constraint (g >= 0, lambda >= 0, g lambda = 0) or an equivalent; elastic
+impulses (e = 1, no new coefficient) above 0.05 px/tick approach speed, persistent contact below, released when lambda < 0;
+six regression tests; contact windows <= 20 % of all M1 windows and <= 30 % per topology and per parameter bin (hard gate);
+32/64/128/256 substep convergence; "pure spring" and "with contact" pieces labelled apart.
+
+## 2. Implementation (`src/po_jepa/physlaw/mechanics.py`)
+
+- `DiscSystem.CONTACT` (True only for M1; M2 keeps its elastic-only path bit for bit). `OscillatorNet.COLLIDE = CONTACT = True`.
+- Contact set (`_active`): touching pairs, |g| <= PEN_TOL (1e-9 px) and |dg/dt| <= ACTIVE_RATE (1e-9 px/tick). A function of
+  the state only, so continuation from any tick stays bit-identical.
+- Persistent contact (`constrain`): acceleration-level LCP from Gauss's principle,
+  g''_c = J_c a + kappa_c + (J M^-1 J^T lambda)_c >= 0, lambda >= 0, complementarity; kappa_c = |w_t|^2 / d is the centripetal
+  part of the distance's second derivative. Solved jointly for all pairs of the set (`lcp`: exhaustive pivoting, unique for a
+  positive definite Delassus matrix, so the pair order does not matter). A pair whose force would be negative gets 0 and
+  separates (the release).
+- Impacts (`_impulses`, `_impact`): the pairs just reached plus every touching pair that approaches or is in the contact set
+  get one joint impulse LCP with Newton restitution per pair: e = 1 at approach speed >= V_CONTACT = 0.05 px/tick, else 0
+  (plastic entry into persistent contact). With e = 1 kinetic energy is conserved exactly in theory; the KE change is booked
+  into D (round-off for e = 1; 1/2 mu v_n^2 for a plastic entry). Walls keep the old mirror map and are applied first.
+- Drift (`_settle`): after every accepted step, pressed pairs are projected back to g = 0 (Newton, mass-weighted, momentum
+  unchanged) and dg/dt = 0. The energy change is NOT booked into D; it is logged (`record["projection"]`) and is part of the
+  budget residual the tests bound (measured: |dx| <= 1.1e-13 px, |dE| <= 6e-11).
+- Certificate for walls / other pairs while contacts are active (`_bound`): Gauss's principle gives
+  |a_i| <= A (1 + 2 sqrt(M / m_i)) for the constrained accelerations (a common acceleration of all bodies is feasible since
+  kappa >= 0); `accel_bound(contact=c)` solves A = c (P + Q V0) / (1 - c Q h).
+- Labels: `tick(record=...)` writes `contact_ticks` (interval [t, t+1] with a contact force, an impact, or a pair gap
+  <= 0.5 px at a substep boundary), `contact_losses` and `projection`; `truth()` returns them; `OscillatorNet.contact_ticks`,
+  `window_has_contact`; `applicability` drops L2, L5, L8 on contact windows (L1, L3, L4, L10, L11 still hold: contact forces
+  are internal and central).
+- Initial states (`geometry`): offsets that would start two discs closer than INIT_GAP = 1 px are halved (1, 1/2, 1/4, 1/8,
+  0) without an extra draw (affects 1.8 % of training ids, 3.9 % quad, 4.3 % pentagon among ids 0..3999).
+
+## 3. Choices made by the implementer (not fixed by r10)
+
+1. Contact set by state tolerances (1e-9 px, 1e-9 px/tick) instead of a stored flag (keeps the state vector unchanged).
+2. Simultaneous impacts solved jointly (impulse LCP) instead of one after another.
+3. Projection energy not booked into D (kept visible as a residual).
+4. Contact-window definition: windows = 32-tick context + prediction, every legal (s, T), T in {8, 16}; the prediction part
+   alone is reported too. Parameter bins: marginal, k three log bins, gamma {0, (0, .2], > .2}, m0 three log bins.
+5. Gate scope: overall over the training mix (dumbbell + triangle, prand=train); per topology for all four topologies.
+6. Trajectories for the audit: `schedule.generate` on the action stream (stream 1), A0 starts at rest.
+
+## 4. Result (simulation only; `physlaw/contact_audit.py`, `tools/f1_contact_figures.py`)
+
+200 trajectories per topology, prand=train, v1.3 schedule, 0 simulation errors:
+
+| set | windows with contact | worst bin |
+|---|---|---|
+| training mix (dumbbell + triangle) | 3.9 % | gamma = 0: 11.6 % |
+| dumbbell | 2.7 % | gamma = 0: 9.0 % |
+| triangle | 5.0 % | gamma = 0: 13.9 % |
+| quad (held out) | 14.1 % | gamma = 0: 41.9 % (FAIL) |
+| pentagon (held out) | 46.4 % (FAIL) | gamma = 0: 95.0 % (FAIL) |
+
+The pentagon five-ring has two zero-stiffness (floppy) internal modes, so non-adjacent discs (no spring between them) collide;
+without damping it happens in almost every window. A triangulated pentagon (what-if, diagonals 0-2 and 0-3) drops to 15.4 %
+overall but its gamma = 0 bin stays at 37.7 %, like the quad. The training mix passes. The held-out failure needs a design
+decision (not taken here); `test_contact_window_share_heldout_pentagon` is a strict xfail until then.

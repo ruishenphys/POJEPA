@@ -749,9 +749,16 @@ def test_curved_graze_with_relative_motion_along_y():
     assert hit and abs(hit[0]-1.314082488e-4) < 1e-9
 
 
+class _SpringOnly(mechanics.OscillatorNet):
+    """M1 integrator with disc contact switched off (dataset v1.3 / F1 turned it on for M1): the fixtures below put discs
+    closer than 2r on purpose, to exercise the spring-direction, certificate and wall machinery that M1 still uses."""
+    COLLIDE = False
+    CONTACT = False
+
+
 def _short_spring_state():
     """Codex fix2 repro: a triangle whose discs 0 and 1 are 0.04 px apart (fast rotating short spring) next to the wall."""
-    m = core.model("oscillator_net")
+    m = _SpringOnly()
     b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "triangle")
     s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": .5, "m1": .5, "m2": .5, "k": .5, "gamma": 0.}, b.meta,
                    {**b.geometry, "lengths": np.full(3, 50.)}, b.appearance)
@@ -797,7 +804,7 @@ def _a_max_on_step(m, s, y, u, h, parts=4096):
 def _near_wall_triangle():
     """Codex fix3 repro: masses 2, k = K_A / 2, discs 1 and 2 about 0.015 px from disc 0, disc 0 6e-5 px above the wall; the
     acceleration peaks inside the step at 1.9x the larger end value (reference: wall contact at 0.0133018858 tick)."""
-    m = core.model("oscillator_net")
+    m = _SpringOnly()
     b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "triangle")
     s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 2., "m1": 2., "m2": 2., "k": mechanics.K_A/2, "gamma": 0.},
                    b.meta, {**b.geometry, "lengths": np.full(3, 50.)}, b.appearance)
@@ -860,7 +867,7 @@ def test_pair_certificate_uses_the_bounds_of_both_bodies():
 def test_zero_length_spring_at_an_rk4_stage_is_not_accepted():
     """Codex fix4 P1: the true distance stays > 2e-4 px but the first RK4 stage puts both discs on one point; the step
     must be redone on halves, not returned as NaN (closed form of the two-body spring along x)."""
-    m = core.model("oscillator_net")
+    m = _SpringOnly()
     b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
     k = mechanics.K_A/2
     s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 1., "m1": 1., "k": k, "gamma": 0.}, b.meta,
@@ -882,7 +889,7 @@ def test_zero_length_spring_at_an_rk4_stage_is_not_accepted():
 def test_spring_shorter_than_its_motion_per_step_is_refined(shift):
     """Codex fix5 review (independent check): next to the zero-length-stage state the raw RK4 step is finite but the
     discs pass through each other (relative velocity -0.0625 instead of +0.0446). The step must be refined."""
-    m = core.model("oscillator_net")
+    m = _SpringOnly()
     b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
     k = mechanics.K_A/2
     s = core.Setup(b.system, b.trajectory_id, {**b.params, "m0": 1., "m1": 1., "k": k, "gamma": 0.}, b.meta,
@@ -899,7 +906,7 @@ def test_spring_shorter_than_its_motion_per_step_is_refined(shift):
 
 
 def test_step_resolved_threshold_and_error_at_the_finest_step():
-    m = core.model("oscillator_net")
+    m = _SpringOnly()
     b = next(m.setup(t) for t in range(100) if m.setup(t).geometry["topology"] == "dumbbell")
     s = core.Setup(b.system, b.trajectory_id, {**b.params, "gamma": 0.}, b.meta, b.geometry, b.appearance)
     x = np.array([[100., 100.], [104., 100.]]); A = np.zeros(2); h = 1/64
