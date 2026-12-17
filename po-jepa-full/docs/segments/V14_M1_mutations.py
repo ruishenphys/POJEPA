@@ -3,7 +3,8 @@ drive rule, calibration tool). Each mutation applied alone to one file; only tes
 Usage: python V14_M1_mutations.py <path to po-jepa-full>. Verdicts as DSET3_M1GEO_mutations.py (a real FAILED line, the
 unmutated selection passing first); files are read and restored as bytes.
 First run: 11 of 13 caught, 2 import errors (floors above 0.5 kept and class B kept both stop at import, by the AmplitudeRule
-and SystemSchedule guards; strict verdicts do not count those). They were replaced by V04 / V06 below and V14 added.
+and SystemSchedule guards; strict verdicts do not count those). They were replaced by V04 / V06 below and V14 added; in
+the second run V10 (drive periods above 0.5 kept) stopped at import the same way and became "drive floors without the margin".
 Second run: see docs/segments/V14_M1.md."""
 import json
 import pathlib
@@ -31,8 +32,8 @@ MUT = [
   "u, tier = draw_value(g, False)"),
  ("V09 drive periods off the grid accepted", SCHED, "if P not in D_PERIODS or not 0. < f <= self.amp.u_hi:",
   "if not 0. < f <= self.amp.u_hi:"),
- ("V10 drive floors keep periods above 0.5", SCHED, "        if f <= .5:\n            out.append((P, f))",
-  "        if f <= 1.5:\n            out.append((P, f))"),
+ ("V10 drive floors without the margin", SCHED, "f = math.ceil(M1_MARGIN*3.*sigma/M1_DRIVE_RESPONSE[P]*100.-1e-9)/100.",
+  "f = math.ceil(3.*sigma/M1_DRIVE_RESPONSE[P]*100.-1e-9)/100."),
  ("V11 main-tier magnitude ignores the floor", SCHED, "        r = lo+(rule.u_hi-lo)*b\n", "        r = .03+(rule.u_hi-.03)*b\n"),
  ("V12 superposition shifted by one tick", TOOL, "        R[:, j+1:w+1] += h[:, 1:w+1-j]\n    th = 2*math.pi*np.arange(ndir)/ndir",
   "        R[:, j+1:w+1] += h[:, 0:w-j]\n    th = 2*math.pi*np.arange(ndir)/ndir"),

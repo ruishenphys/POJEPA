@@ -51,7 +51,7 @@ def test_m1_floors_formula_and_registered_values():
     assert min(f) == 6 and 5 not in f and set(range(6, 49)) <= set(f)
     assert (f[6], f[8], f[12], f[16], f[24]) == (.43, .32, .21, .15, .10)
     assert S.m1_drive_floors(SIG) == ()                                  # no drive period passes at sigma 1.21
-    assert [P for P, _ in S.m1_drive_floors(.5)] == [16*2**.5]           # monotone in sigma: the longest period comes first
+    assert S.m1_drive_floors(.5) == ((16*2**.5, .50),)                   # the longest period comes first (1.8 / 3.612)
     lens = [min(S.m1_floors(s)) for s in (.8, 1.21, 2.3, 4.)]
     assert lens == sorted(lens) and lens[2] == 10
 
