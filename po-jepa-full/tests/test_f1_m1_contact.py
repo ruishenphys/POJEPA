@@ -592,3 +592,35 @@ def test_rest_projection_counts_forces_of_pressed_neighbours():
     assert r0[("collision", (0, 2))] > 5e-7
     assert r1[("collision", (0, 2))] == pytest.approx(r0[("collision", (0, 2))], rel=1e-9)
     np.testing.assert_array_equal(out, plain)
+
+
+# ———————————————————— review fix7 (DSET3-F1-fix6 re-review findings) ————————————————————
+def _fix6_case(x3, v3, lengths, masses):
+    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)], x3])
+    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., 5.5e-7/(math.sqrt(3)/2)], v3])
+    s = make(x, v, [(0, 1), (1, 2), (0, 2), (2, 3), (0, 3)], lengths, masses, mechanics.K_A, 0.)
+    y = M.pack(x, v, 0., 0.)
+    plain = M._impulses(y, [("collision", (0, 1))], 4, s, False)[0]
+    out = M._impulses(y, [("collision", (0, 1))], 4, s, False, np.zeros(2))[0]
+    return M._rates(plain, 4), M._rates(out, 4), plain, out
+
+
+def test_rest_accounts_for_the_contact_made_by_another_returning_pair():
+    """fix6 review P1 (1): two candidates, (0, 2) and (1, 2). (0, 2) returns first; its normal force then keeps (1, 2) apart, which
+    leaves the band (reviewer: gap 1.33e-9 px at 5e-5 tick). fix6 rested both. The return is now verified by a local integration
+    in which a returning pair joins the held contacts: (0, 2) is rested, (1, 2) is not and keeps separating; the plastic pair
+    (0, 1), released under the acceleration LCP, gets no tensile impulse (unilateral row)."""
+    r0, r1, _, _ = _fix6_case([65., 10.], [0., 0.], [41., 37., 47., 39., 54.], [1.8, 1.4, .5, 1.7])
+    assert r0[("collision", (0, 2))] > 5e-7 and abs(r1[("collision", (0, 2))]) < 1e-15
+    assert r1[("collision", (1, 2))] > 3e-7
+    assert r1[("collision", (0, 1))] >= -1e-15
+
+
+def test_rest_needs_a_verified_return_not_a_constant_acceleration_estimate():
+    """fix6 review P1 (2): single candidate (0, 2), separating at 5.56e-7 px/tick with g'' = -3.2e-4 px/tick^2 (estimated
+    excursion 4.8e-10 px, return at 3.5e-3 tick), but the force changes and the pair never returns (reviewer's reference: gap
+    1.1e-9 px at 4e-3 tick). fix6 rested it with a tensile impulse. The local integration finds no return: no rest, the impulse
+    equals the plain one bit for bit."""
+    r0, r1, plain, out = _fix6_case([215., 199.], [-1., -1.], [38., 50., 55.15807394701205, 52., 42.], [.5, .625, 1.25, 1.125])
+    assert r1[("collision", (0, 2))] > 5e-7
+    np.testing.assert_array_equal(out, plain)

@@ -129,3 +129,22 @@ two-disc pulled-back sweep 0 of 81. The 1200-trajectory audit is unchanged (0 er
 The rest test remains instantaneous: over tau = 2 w / |g''| (here <= 2e-5 tick for w < V_REST and |g''| >= 0.1) forces change
 by O(tau), far below what could flip the sign except at |g''| ~ 0, where (iii) already excludes the pair (w^2 / (2 |g''|)
 grows without bound). The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).
+
+## 11. Review fix7 (DSET3-F1-fix6 re-review: 2 new P1 on the rest projection)
+
+The instantaneous rest test of fix4..fix6 is replaced by a verification. `_returning` integrates the actual dynamics from the
+post-impulse state with RK4 (64 steps over REST_HORIZON = 16 constant-acceleration return times), the other contacts held by
+`constrain` (they may release). A candidate whose gap reaches <= 0 returns: its relative normal velocity is zeroed (plastic) and
+it joins the held contacts, so its normal force acts on the remaining candidates. A candidate whose gap exceeds PEN_TOL / 2, or
+that has not returned within the horizon, is not rested and separates freely. `_rest` then projects with the rested pairs as
+equalities and every other touching pair as a unilateral row (multiplier >= 0, rate >= 0, complementary), so a plastic pair that
+releases is not held.
+
+| finding | regression test (fails on 9f82a34) |
+|---|---|
+| two candidates: the first to return keeps the second apart (reviewer: 1.33e-9 px at 5e-5 tick); plastic pair (0, 1) released but held by the equality projection | `test_rest_accounts_for_the_contact_made_by_another_returning_pair`: (0, 2) rested, (1, 2) keeps separating, (0, 1) no tensile impulse |
+| single candidate whose force changes so that it never returns (reviewer: 1.02e-9 px off the reference) | `test_rest_needs_a_verified_return_not_a_constant_acceleration_estimate`: no rest, impulse bit-identical to the plain one |
+
+REST_HORIZON = 16 is an implementer's choice: with 4 and 8, 1 of 60 / 1 of 60 pressed-triangle stress runs still cascaded (a
+candidate that returns after more than 4 or 8 estimated return times); with 16, 0 of 240 (2 of 240 raise the known finest-step
+limitation of section 5). The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).
