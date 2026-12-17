@@ -95,7 +95,12 @@ CLEAR_FRAMES = 3             # raw frames of the context strictly before and str
 MARKER = (.25, .85)          # orientation marker: radial segment from 0.25 r to 0.85 r
 
 # ———— dataset v1.3 (r10 §3.4, Jerry 2026-12-17 01:03 UTC): aim with the action prefix u[0:t_aim] only ————
-PROTOCOLS = ("v1.2", "v1.3")
+PROTOCOLS = ("v1.2", "v1.3", "v1.4")
+# protocols with the prefix aim (r10 §3.4). v1.4 (data spec v1.4, segment V14-collide-table) is v1.3 with the v1.4 schedule row
+# (schedule.SYSTEMS_V14, per-length floors, rests) and the v1.4 tilt g0 and aimed contact speeds (schedule.V14_PHYSICS); every
+# draw, stream and rule of the aim is the v1.3 one. G0 and SPEED (module constants) stay the v1.2 / v1.3 values.
+PREFIX_AIM = ("v1.3", "v1.4")
+SCHEDULE_VERSION = {"v1.3": "v13", "v1.4": "v14"}
 V13_FIRST_START = 32         # the start common to every horizon (§3.3); wall_return / three_disc aim their second contact after it
 V13_TC_SPAN = 8.             # ticks: the aimed contact t_c ~ U[max(V13_TC_MIN, t_aim - 1 - V13_TC_SPAN), t_aim - 1] (自定)
 V13_TC_MIN = float(CLEAR_FRAMES-1)  # frames -1, 0, 1 strictly before the earliest contact
@@ -121,7 +126,7 @@ def anchor_window(trajectory_id, scene=None):
     return lo, hi
 
 
-def v13_plan(trajectory_id):
+def v13_plan(trajectory_id, version: str = "v13"):
     """Actions of one M3 id under dataset v1.3 (r10 §3.4 items 1, 3, 6). → dict
       schedule   the protocol drawn from stream 1 (schedule.generate: class first, then the protocol, past the horizon);
       t_aim, splice  schedule.prefix_split: the first segment boundary in [16, 32] (boundary), else the last in [8, 16)
@@ -131,9 +136,11 @@ def v13_plan(trajectory_id):
       suffix     schedule.continue_protocol from t_aim on, same class and protocol, drawn from stream 21 (independent of
                  stream 1, of the aim and of every coefficient; no trajectory is ever filtered on what follows);
       cut        True when the splice cut a non-zero protocol segment (splice == split; counted apart, §3.4 item 6);
-      u          float64[64, 2], prefix then suffix. The aim reads u[:t_aim] only (UnequalCollisions._draw_geometry_v13)."""
+      u          float64[64, 2], prefix then suffix. The aim reads u[:t_aim] only (UnequalCollisions._draw_geometry_v13).
+    version: the schedule table, "v13" (dataset v1.3) or "v14" (protocol v1.4: schedule.SYSTEMS_V14); same streams."""
     H = core.horizon(NAME)
-    sch = schedule.generate(NAME, core.rng(NAME, trajectory_id, core.STREAM_ACTION), H)
+    kw = {} if version == "v13" else {"version": version}   # v1.3 calls stay exactly as before (tests patch them)
+    sch = schedule.generate(NAME, core.rng(NAME, trajectory_id, core.STREAM_ACTION), H, **kw)
     t_aim, splice = schedule.prefix_split(sch)
     prefix = []
     for seg in sch.segments:
@@ -141,7 +148,8 @@ def v13_plan(trajectory_id):
             break
         prefix.append(dataclasses.replace(seg, end=t_aim) if seg.end > t_aim else seg)
     previous = dataclasses.replace(prefix[-1], end=t_aim, natural_end=t_aim)
-    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H)
+    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H,
+                                        **kw)
     if not suffix or suffix[0].start != t_aim:
         raise AssertionError("the suffix must start at t_aim")
     u = schedule.Schedule(sch.cls, H, prefix+suffix).u
@@ -168,17 +176,18 @@ def _fly(x, v, a, tau, r):
     raise RuntimeError(f"{NAME}: more than {MAX_EVENTS_PER_TICK} wall events of one disc in one tick")
 
 
-def _back(x, v, t, u, r):
+def _back(x, v, t, u, r, g0=G0):
     """State at t = -1 of a disc that alone (no other disc in its way) is at (x, v) at time t >= 0 under the actions u:
     y(s) = x(t - s) obeys y'' = +a with y'(0) = -v, and an elastic wall reflects the same way in both time directions, so the
     backward path is a forward flight with the velocity reversed and the action segments in reverse order: the part of tick
-    floor(t) before t, the ticks floor(t) - 1 .. 0, and the zero-action pre-run tick -1 (spec §3.8)."""
+    floor(t) before t, the ticks floor(t) - 1 .. 0, and the zero-action pre-run tick -1 (spec §3.8). g0: the tilt gain of the
+    forward model (UnequalCollisions.G0; protocol v1.4 has its own)."""
     y, w = np.asarray(x, dtype=np.float64), -np.asarray(v, dtype=np.float64)
     k = int(math.floor(t)); frac = t-k
     if frac > 0.:
-        y, w = _fly(y, w, G0*u[k], frac, r)
+        y, w = _fly(y, w, g0*u[k], frac, r)
     for kk in range(k-1, -1, -1):
-        y, w = _fly(y, w, G0*u[kk], 1., r)
+        y, w = _fly(y, w, g0*u[kk], 1., r)
     y, w = _fly(y, w, np.zeros(2), 1., r)
     return y, -w
 
@@ -308,27 +317,38 @@ class UnequalCollisions(LawModel):
     def __init__(self, protocol: str = "v1.2"):
         """protocol v1.2: the DSET2 aim (the whole action sequence carries the drawn contact back to t = -1; spec=2 data).
         protocol v1.3: r10 §3.4, the aim reads only the action prefix u[0:t_aim] and the suffix comes from stream 21
-        (v13_plan, _draw_geometry_v13); its actions are self.actions(id), not core.commanded."""
+        (v13_plan, _draw_geometry_v13); its actions are self.actions(id), not core.commanded.
+        protocol v1.4: v1.3 with the v1.4 schedule row and the v1.4 tilt gain and aimed contact speeds (schedule.V14_PHYSICS,
+        read once here: self.G0, self.speed and the instance's ACTION_MANIFEST gain)."""
         if protocol not in PROTOCOLS:
             raise ValueError(f"protocol must be one of {PROTOCOLS}")
         self.protocol = protocol
+        self.speed = SPEED
+        if protocol == "v1.4":
+            knobs = schedule.V14_PHYSICS[NAME]
+            self.G0 = float(knobs["g0"])
+            self.speed = tuple(float(x) for x in knobs["speed"])
+            if not (self.G0 > 0. and 0. < self.speed[0] <= self.speed[1]):
+                raise ValueError(f"V14_PHYSICS[{NAME!r}]: g0 > 0 and 0 < speed lo <= hi")
+            self.ACTION_MANIFEST = {**type(self).ACTION_MANIFEST, "gain": self.G0}
         self._geometry_cache = {}
         self._plan_cache = {}
 
     def plan(self, trajectory_id):
-        """v1.3 only: v13_plan(trajectory_id), cached (a pure function of the id). A deep copy goes out."""
-        if self.protocol != "v1.3":
-            raise ValueError("plan() exists under protocol v1.3 only")
+        """v1.3 / v1.4 only: v13_plan(trajectory_id, its schedule version), cached (a pure function of the id). A deep copy goes out."""
+        if self.protocol not in PREFIX_AIM:
+            raise ValueError("plan() exists under protocols v1.3 / v1.4 only")
         if trajectory_id not in self._plan_cache:
             if len(self._plan_cache) >= GEOMETRY_CACHE:
                 self._plan_cache.pop(next(iter(self._plan_cache)))
-            self._plan_cache[trajectory_id] = v13_plan(trajectory_id)
+            self._plan_cache[trajectory_id] = (v13_plan(trajectory_id) if self.protocol == "v1.3"
+                                               else v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol]))
         return copy.deepcopy(self._plan_cache[trajectory_id])   # callers may change it (DSET3-M3 Codex P2)
 
     def actions(self, trajectory_id, shape=None):
         """Commanded actions float64[H, 2] of an id: v1.2 core.commanded (stream 1); v1.3 the prefix + suffix of v13_plan.
         The shape does not enter (the actions are the same for every scene and for the unaimed test piece)."""
-        if self.protocol == "v1.3":
+        if self.protocol in PREFIX_AIM:
             return self.plan(trajectory_id)["u"]
         H = core.horizon(self.name)
         return core.expand(*core.commanded(self.name, trajectory_id, H), H)
@@ -345,8 +365,8 @@ class UnequalCollisions(LawModel):
         explicit action sequence instead of the id's own plan. actions: float64[64, 2] (prefix and suffix); t_aim: the splice
         tick, or sched (a schedule.Schedule whose segment boundaries give it via schedule.prefix_split). → a hashable record
         (t_aim, splice, cls, prefix bytes) that geometry() / setup() accept as `prefix`. Only actions[:t_aim] is kept."""
-        if self.protocol != "v1.3":
-            raise ValueError("explicit aiming prefixes exist under protocol v1.3 only")
+        if self.protocol not in PREFIX_AIM:
+            raise ValueError("explicit aiming prefixes exist under protocols v1.3 / v1.4 only")
         u = core.check_actions(actions)
         if u.shape[0] != core.horizon(self.name):
             raise ValueError("actions must cover the whole horizon")
@@ -396,7 +416,7 @@ class UnequalCollisions(LawModel):
         for n = 5 disc 4 aimed like disc 2 of three_disc."""
         if self.protocol == "v1.2" and not aim:
             raise ValueError("the unaimed test piece exists under protocol v1.3 only")
-        if prefix is not None and (self.protocol != "v1.3" or not aim or prefix[0] != "given"):
+        if prefix is not None and (self.protocol not in PREFIX_AIM or not aim or prefix[0] != "given"):
             raise ValueError("prefix: a given_prefix() record, for the aimed v1.3 geometry only")
         key = (trajectory_id, shape, bool(aim)) if prefix is None else (trajectory_id, shape, True, prefix)
         if key not in self._geometry_cache:
@@ -461,9 +481,9 @@ class UnequalCollisions(LawModel):
             for q, (i, j) in enumerate(pairs):
                 tc = float(t_c[q])
                 if scene == "wall_return":
-                    con = self._contact_wall_return(draws[q], r[i], r[j], float(b_frac[q])*scale, a_start-tc)
+                    con = self._contact_wall_return(draws[q], r[i], r[j], float(b_frac[q])*scale, a_start-tc, self.speed)
                 else:
-                    con = self._contact_pair(draws[q], r[i], r[j], float(b_frac[q]))
+                    con = self._contact_pair(draws[q], r[i], r[j], float(b_frac[q]), self.speed)
                 if con is None:
                     reason = "outside"
                     break
@@ -474,7 +494,7 @@ class UnequalCollisions(LawModel):
             if reason is None and follower is not None:
                 target = int(follow_coin > .5)
                 con = self._contact_follower(follow_draw, xc[target], vc[target], xc[1-target], vc[1-target], r[target],
-                                             r[follower], t_follow-float(t_c[0]), float(b_frac[2]))
+                                             r[follower], t_follow-float(t_c[0]), float(b_frac[2]), self.speed)
                 if con is None or np.any(con["x"] < r[follower]+1.) or np.any(con["x"] > BOX-r[follower]-1.) or any(
                         math.hypot(*(con["x"]-xc[k])) < r[follower]+r[k]+2. for k in (0, 1)):
                     reason = "outside"
@@ -487,9 +507,10 @@ class UnequalCollisions(LawModel):
                 try:
                     for q, (i, j) in enumerate(pairs):
                         for k in (i, j):
-                            x[k], v[k] = _back(xc[k], vc[k], float(t_c[q]), u, r[k])
+                            x[k], v[k] = _back(xc[k], vc[k], float(t_c[q]), u, r[k], self.G0)
                     if follower is not None:          # its state was fixed at the first pair's contact time
-                        x[follower], v[follower] = _back(xc[follower], vc[follower], float(t_c[0]), u, r[follower])
+                        x[follower], v[follower] = _back(xc[follower], vc[follower], float(t_c[0]), u, r[follower],
+                                                         self.G0)
                 except RuntimeError:
                     reason = "resting_wall"
             if reason is None and any(math.hypot(*(x[k]-x[i])) < r[i]+r[k]+2. for i in range(n) for k in range(i+1, n)):
@@ -504,13 +525,13 @@ class UnequalCollisions(LawModel):
         return {"x": None, "v": None, "aims": [], "attempts": tries, "rejected": rejected, "error": None}
 
     @staticmethod
-    def _unaimed(block, r, n):
+    def _unaimed(block, r, n, speed=SPEED):
         """The unaimed initial value of v1.3 (r10 §3.4 items 5, 8) from a fixed block of uniforms [UNAIMED_TRIES, 5, 4]
         (x, y, speed, heading per disc): positions uniform in [r + 1, BOX - r - 1]^2, speeds U[SPEED], headings uniform; the
         first candidate whose first n discs are 2 px clear of each other. Uses no action and no coefficient."""
         for cand in block:
             x = r[:n, None]+1.+(BOX-2.*r[:n, None]-2.)*cand[:n, :2]
-            sp = SPEED[0]+(SPEED[1]-SPEED[0])*cand[:n, 2]; ang = 2*math.pi*cand[:n, 3]
+            sp = speed[0]+(speed[1]-speed[0])*cand[:n, 2]; ang = 2*math.pi*cand[:n, 3]
             v = sp[:, None]*np.stack((np.cos(ang), np.sin(ang)), -1)
             if all(math.hypot(*(x[k]-x[i])) >= r[i]+r[k]+2. for i in range(n) for k in range(i+1, n)):
                 return x, v
@@ -554,7 +575,7 @@ class UnequalCollisions(LawModel):
         else:
             raise ValueError(f"{self.name}: shape must be one of {self.SHAPES} or None")
         r = radii[:n]
-        x_un, v_un = self._unaimed(unaimed_block, radii, n)
+        x_un, v_un = self._unaimed(unaimed_block, radii, n, self.speed)
         lo = max(V13_TC_MIN, t_aim-1.-V13_TC_SPAN); hi = t_aim-1.
         if not lo <= hi:
             raise AssertionError(f"empty contact window for t_aim = {t_aim}")
@@ -572,7 +593,7 @@ class UnequalCollisions(LawModel):
         om = spin[:n].copy() if scene == "spin_friction" else np.zeros(n)
         return {"scene": scene, "n": n, "radii": r.copy(), "x0": x, "v0": v, "theta0": th, "omega0": om, "aims": aims,
                 "attempts": found["attempts"], "rejected": found["rejected"], "aim_error": found["error"],
-                "earliest_usable_start": t_aim, "protocol": "v1.3", "aim_status": status, "t_aim": t_aim,
+                "earliest_usable_start": t_aim, "protocol": self.protocol, "aim_status": status, "t_aim": t_aim,
                 "splice": plan["splice"], "cls": plan["cls"], "cut_at_splice": plan["cut"],
                 "contact_window": (lo, hi)}
 
@@ -596,10 +617,10 @@ class UnequalCollisions(LawModel):
         return None
 
     @staticmethod
-    def _contact_pair(u, ri, rj, b_frac):
+    def _contact_pair(u, ri, rj, b_frac, speed=SPEED):
         """Configuration of a pair just before its contact from 6 uniforms (2 speeds, 2 headings, contact point).
         → None for a degenerate relative velocity."""
-        sp = SPEED[0]+(SPEED[1]-SPEED[0])*u[:2]
+        sp = speed[0]+(speed[1]-speed[0])*u[:2]
         ang_i = 2*math.pi*u[2]
         ang_j = ang_i+math.pi+(u[3]-.5)*math.pi                              # heading of j within +-90 degrees of opposite to i
         vi = sp[0]*np.array([math.cos(ang_i), math.sin(ang_i)]); vj = sp[1]*np.array([math.cos(ang_j), math.sin(ang_j)])
@@ -613,7 +634,7 @@ class UnequalCollisions(LawModel):
         return {"xi": P-d_c*rj/R, "xj": P+d_c*ri/R, "vi": vi, "vj": vj, "P": P}
 
     @staticmethod
-    def _contact_wall_return(u, ri, rj, b_frac, lead):
+    def _contact_wall_return(u, ri, rj, b_frac, lead, speed=SPEED):
         """wall_return: striker i hits disc j, which sits between it and a wall. 7 uniforms (wall, relative speed, tilt of the
         line of centres, speed and direction of j, position along the wall, return time).
         At contact the line of centres n (from i to j) is within WALL_TILT of the direction to the wall and j's rim is `gap`
@@ -626,7 +647,7 @@ class UnequalCollisions(LawModel):
         meets again inside the prediction window is measured (DSET2.md §5), not implied by this formula. No coefficient is used.
         lead = earlier registered start - t_c. → None if the striker would be outside the walls at the contact."""
         side = min(int(4*u[0]), 3)                       # 0: x = 0, 1: x = BOX, 2: y = 0, 3: y = BOX
-        W = SPEED[0]+(SPEED[1]-SPEED[0])*u[1]
+        W = speed[0]+(speed[1]-speed[0])*u[1]
         axis = side//2
         to_wall = np.zeros(2); to_wall[axis] = -1. if side % 2 == 0 else 1.
         phi = math.atan2(to_wall[1], to_wall[0])+(2*u[2]-1.)*WALL_TILT
@@ -647,12 +668,12 @@ class UnequalCollisions(LawModel):
         return {"xi": xi, "xj": xj, "vi": vi, "vj": vj, "P": xi+ri*n, "wall": side, "gap": float(gap), "nominal_return": float(dt)}
 
     @staticmethod
-    def _contact_follower(u, xt, vt, xo, vo, rt, rf, delay, b_frac):
+    def _contact_follower(u, xt, vt, xo, vo, rt, rf, delay, b_frac, speed=SPEED):
         """State at the first pair's contact time of a disc aimed at the target (xt, vt; its partner xo, vo). 2 uniforms
         (speed, heading). The target's path after the contact is taken from the reference outcome (equal masses, e = 1, no
         friction: the normal components of the two velocities swap) and relative motion is straight, so the disc would touch
         the target `delay` ticks later with impact parameter b. → None for a degenerate relative velocity."""
-        sp = SPEED[0]+(SPEED[1]-SPEED[0])*u[0]; ang = 2*math.pi*u[1]
+        sp = speed[0]+(speed[1]-speed[0])*u[0]; ang = 2*math.pi*u[1]
         vf = sp*np.array([math.cos(ang), math.sin(ang)])
         d = xo-xt; nrm = d/math.hypot(*d)
         v_ref = vt+float((vo-vt)@nrm)*nrm
@@ -690,8 +711,8 @@ class UnequalCollisions(LawModel):
             drawn = {**drawn, **params}
             meta = {**meta, "override": tuple(sorted(params))}
         meta = {**meta, **self.scene_ids_of(geometry, drawn), "earliest_usable_start": geometry["earliest_usable_start"]}
-        if self.protocol == "v1.3":
-            meta = {**meta, "protocol": "v1.3", **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")},
+        if self.protocol in PREFIX_AIM:
+            meta = {**meta, "protocol": self.protocol, **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")},
                     "prefix_given": prefix is not None}
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      core.appearance(self.name, trajectory_id, geometry["n"], palette))

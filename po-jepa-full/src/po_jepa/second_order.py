@@ -469,7 +469,8 @@ class BouncingBalls(SecondOrder):
     动能精确守恒）。每个子步最多 MAX_EVENTS 次碰撞，超过时剩下的时间不再找事件，末尾投影（实测扫描里没有触发）。
     物理参数：n（默认 3，1…5）、restitution e（默认 0.9，[0.5, 1]）、drag β（默认 0.2 s⁻¹，[0, 1]）、drive（PRAND：动作系数
     K·drive，默认 1）。
-    初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²。
+    初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²
+    （乘 v0_scale；v1.4 用 BouncingBalls.v14()，×1.5）。
     画面（每单位 48 像素）：浅灰方框墙（内沿就是 W），球是抗锯齿实心圆盘（半径 9.6 像素；第 0 个调节项颜色，其余青、品红、黄、绿）。
     状态：位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
     """
@@ -485,6 +486,22 @@ class BouncingBalls(SecondOrder):
     V_REST = .05
     MAX_EVENTS = 20
 
+    V0 = 1.5                # 初速度每个分量 ∈ U(−V0·v0_scale, V0·v0_scale)
+
+    def __init__(self, v0_scale: float = 1.):
+        """v0_scale：初速度区间的倍数。1（默认）与原来逐位相同；数据规格 v1.4 用 BouncingBalls.v14()（V14-collide-table）。"""
+        v0_scale = float(v0_scale)
+        if not (math.isfinite(v0_scale) and v0_scale > 0.):
+            raise ValueError("v0_scale 必须是正的有限数")
+        self.v0_scale = v0_scale
+
+    @classmethod
+    def v14(cls) -> "BouncingBalls":
+        """数据规格 v1.4 的弹球：初速度倍数取 physlaw.schedule.V14_PHYSICS["bouncing_balls"]["v0_scale"]（暂定 1.5）。
+        drive、drag 的 v1.4 训练区间也在那张表里，由调用方（数据集串接入时）换进逐轨迹参数，这里不读。"""
+        from .physlaw import schedule
+        return cls(v0_scale=schedule.V14_PHYSICS[cls.name]["v0_scale"])
+
     def initial(self, trajectory_id, params):
         n = param(self.name, params, "n"); g = rng(self.name, trajectory_id, 0)
         lim = self.W-self.R-.05; pos = []
@@ -492,7 +509,8 @@ class BouncingBalls(SecondOrder):
             p = g.uniform(-lim, lim, 2)
             if all(np.hypot(*(p-o)) >= 2*self.R+.05 for o in pos):
                 pos.append(p)
-        vel = g.uniform(-1.5, 1.5, (n, 2))
+        v0 = self.V0*self.v0_scale
+        vel = g.uniform(-v0, v0, (n, 2))
         return np.concatenate((np.array(pos).ravel(), vel.ravel()))
 
     # E(τ)/τ = Σ_{k≥0} (−z)^k/(k+1)!、F(τ)/τ² = Σ_{k≥0} (−z)^k/(k+2)!（z = βτ）的系数，z < 0.5 时 20 项到机器精度

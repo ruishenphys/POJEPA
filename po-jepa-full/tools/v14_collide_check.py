@@ -22,7 +22,17 @@ v1.4 preview (--preview): the amplitude rule announced by V14-core (|u| ~ U[u_mi
 sqrt(0.5); lengths without a u_min are not drawn; the weak tier is gone) and an E-class settle range, patched into
 physlaw.schedule at run time (no repository default changes), plus an optional tilt gain g0 and contact speed range (M3) or drive range (bouncing balls).
 
-Usage: python tools/v14_collide_check.py OUT_JSON --system m3|bb [--n N] [--workers W] [--preview CONFIG_JSON]
+Registered rows (--registered, segment V14-collide-table): no patching; M3 runs UnequalCollisions(protocol="v1.4") (schedule
+row SYSTEMS_V14["unequal_collisions"], g0 and contact speeds from schedule.V14_PHYSICS), the bouncing balls run
+schedule version "v14", BouncingBalls.v14() and the V14_PHYSICS drive / drag ranges; the action bank comes from the same tables.
+--donor-min sets the exam-side donor threshold (registered 0.10; the PI's option A uses 0.40, owned by the exam-filter thread).
+
+Summary (--summary IN_JSON [IN_JSON ...]): the re-check reading (per-body rms for the exam windows, response windows only where
+learnability.eligible holds (prereg §12.2: >= 8 non-zero context ticks and summed action norm >= 1.2), worst scene for M3,
+segments on the training draws (M3) or the weakest corner (bouncing balls), worst protocol class).
+
+Usage: python tools/v14_collide_check.py OUT_JSON --system m3|bb [--n N] [--workers W] [--preview CONFIG_JSON | --registered]
+       python tools/v14_collide_check.py --summary IN_JSON ...
 """
 import argparse
 import dataclasses
@@ -171,6 +181,9 @@ def _donor(bank, u, s, Hw, key):
 def _init_m3(pv):
     CFG["pv"] = pv
     CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))   # exam-side option (not registered): stricter donor
+    if (pv or {}).get("registered"):            # the registered v1.4 row: nothing patched
+        CFG["M"] = C.UnequalCollisions(protocol="v1.4")
+        return
     g0 = (pv or {}).get("g0")
     if g0:
         C.G0 = float(g0)
@@ -224,7 +237,7 @@ def m3_one(i):
         wall = any(e[1] == "wall" and a <= e[0] < w for e in ev) or any(e[1] == "wall" for e in r2.get("events", []))
         amp = float(np.hypot(*val))
         rows.append({"a": a, "L": b-a, "full": bool(b+AFTER <= H), "amp": amp, "phase": _phase_of(plan, a),
-                     "resp": float(d.max()), "free": float(C.G0*amp*(b-a)*((b-a)/2.+(w-b))), "wall": bool(wall),
+                     "resp": float(d.max()), "free": float(M.G0*amp*(b-a)*((b-a)/2.+(w-b))), "wall": bool(wall),
                      "t_reach": _reach(d, b-a, None), "peak_t": int(np.argmax(d))+1-(b-a)})
     out["segs"] = rows
     # exam windows
@@ -244,7 +257,7 @@ def m3_one(i):
             du = ud[s:s+Hw]-u[s:s+Hw]
             ex.append({"H": Hw, "s": s, "qa1": qa1, "qa2": float(np.linalg.norm(dd)), "qa2_body": float(np.linalg.norm(dd, axis=-1).max()),
                        "n": n, "qa1_body": _body_max(pos[s+Hw+1]-pos[s+1], n), "elig14": _elig14(u, s),
-                       "du_free": float(np.linalg.norm(C.G0*(du*(Hw-np.arange(Hw)-.5)[:, None]).sum(0))*math.sqrt(n)),
+                       "du_free": float(np.linalg.norm(M.G0*(du*(Hw-np.arange(Hw)-.5)[:, None]).sum(0))*math.sqrt(n)),
                        "du_mean": float(np.linalg.norm(du, axis=-1).mean()),
                        "du_first_half": float(np.linalg.norm(du[:Hw//2], axis=-1).mean()),
                        "elig": bool(S.response_window_eligible(u, s, plan["cls"])), "usable": bool(s >= out["eus"]),
@@ -277,6 +290,15 @@ def _init_bb(pv):
     CFG["pv"] = pv
     CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))
     CFG["B"] = second_order.BouncingBalls()
+    if (pv or {}).get("registered"):            # the registered v1.4 row and V14_PHYSICS knobs: nothing patched
+        CFG["B"] = second_order.BouncingBalls.v14()
+        CFG["version"] = "v14"
+        CFG["sys_index"] = datasets.SYSTEMS.index("bouncing_balls")
+        k = S.V14_PHYSICS["bouncing_balls"]
+        CFG["ranges"] = {**BB_RANGES, "drag": (float(k["drag"][0]), float(k["drag"][1]), False),
+                         "drive": (float(k["drive"][0]), float(k["drive"][1]), True)}
+        CFG["bank"] = {}
+        return
     vs = float((pv or {}).get("v0_scale", 1.))   # preview: initial velocities U(-1.5 vs, 1.5 vs)^2 (same draws, scaled)
     if vs != 1.:
         B, base_initial = CFG["B"], CFG["B"].initial
@@ -300,7 +322,8 @@ def _init_bb(pv):
 
 def _bb_bank(k):
     if k not in CFG["bank"]:
-        CFG["bank"][k] = S.generate("bouncing_balls", np.random.Generator(np.random.PCG64([7, 1013, 3, BANK+k, 1])), 64).u
+        CFG["bank"][k] = S.generate("bouncing_balls", np.random.Generator(np.random.PCG64([7, 1013, 3, BANK+k, 1])), 64,
+                                    version=CFG.get("version", "v13")).u
     return CFG["bank"][k]
 
 
@@ -313,7 +336,7 @@ def bb_one(i, corner_mode):
     corner = BB_CORNER if corner_mode == "corner" else None
     P = _bb_params(np.random.Generator(np.random.PCG64([1703, 405, tid, int(bool(corner))])), corner, CFG["ranges"])
     sch = S.generate("bouncing_balls", np.random.Generator(np.random.PCG64(np.random.SeedSequence(
-        [1703, 1000+CFG["sys_index"], tid, 1]))), 64)      # simulation.seed_entropy for this system, stream 1
+        [1703, 1000+CFG["sys_index"], tid, 1]))), 64, version=CFG.get("version", "v13"))   # seed_entropy, stream 1
     u = sch.u
     try:
         X = B.trajectory(tid, u, P)                        # [66, 4n], index f = tick f-1
@@ -371,14 +394,73 @@ def bb_corner(i):
     return bb_one(i, "corner")
 
 
+def _rate(vals, thr):
+    v = np.asarray(vals, dtype=np.float64)
+    return None if not v.size else float((v >= thr).mean())
+
+
+def summarize(res, sigmas=SIGMAS):
+    """→ {sigma: {"seg_worst_cls", "seg_by_cls", "QA1_H8", "QA2_H8", "QA1_H16", "QA2_H16", "elig_share", "step_max_p99",
+    "errors"}}. Exam: per-body rms = ||stacked difference|| / sqrt(n) >= 10 sigma; QA2 only on eligible windows (elig14) with a
+    donor; M3 the worst of its scenes. Segments: windows inside the horizon ("full"), resp >= 3 sigma, worst protocol class
+    (bouncing balls: the corner draws)."""
+    system = res["meta"]["system"]
+    train = [r for r in res["train"] if "error" not in r]
+    seg_src = [r for r in res.get("corner", res["train"]) if "error" not in r]
+    errors = len(res["train"])-len(train)
+    out = {}
+    for sg in sigmas:
+        by_cls = {}
+        for r in seg_src:
+            for row in r["segs"]:
+                if row.get("full") and "resp" in row:
+                    by_cls.setdefault(r["cls"], []).append(row["resp"])
+        seg = {c: _rate(v, K_SEG*sg) for c, v in sorted(by_cls.items())}
+        groups = {}
+        for r in train:
+            groups.setdefault(r.get("scene", "all") if system == "m3" else "all", []).append(r)
+        exam = {}
+        for key, H in (("H8", 8), ("H16", 16)):
+            q1, q2 = {}, {}
+            for scene, rs in groups.items():
+                a1, a2 = [], []
+                for r in rs:
+                    for w in r["exam"]:
+                        if w["H"] != H or "qa1" not in w:
+                            continue
+                        n = r["n"]
+                        a1.append(w["qa1"]/math.sqrt(n))
+                        if "qa2" in w and w.get("elig14"):
+                            a2.append(w["qa2"]/math.sqrt(n))
+                q1[scene] = _rate(a1, K_EXAM*sg); q2[scene] = _rate(a2, K_EXAM*sg)
+            exam[f"QA1_{key}"] = min(v for v in q1.values() if v is not None)
+            exam[f"QA2_{key}"] = min(v for v in q2.values() if v is not None)
+            exam[f"QA1_{key}_by_scene"] = q1; exam[f"QA2_{key}_by_scene"] = q2
+        el = [w.get("elig14", False) for r in train for w in r["exam"] if "qa1" in w]
+        out[str(sg)] = {"seg_worst_cls": min(v for v in seg.values() if v is not None), "seg_by_cls": seg, **exam,
+                        "elig_share": float(np.mean(el)), "step_max_p99": float(np.percentile([r["step_max"] for r in train], 99)),
+                        "errors": errors, "n": len(train)}
+    return out
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
+    if "--summary" in sys.argv:
+        for f in sys.argv[sys.argv.index("--summary")+1:]:
+            print(f, json.dumps(summarize(json.loads(Path(f).read_text()))))
+        sys.exit(0)
     ap.add_argument("out"); ap.add_argument("--system", choices=("m3", "bb"), required=True)
     ap.add_argument("--n", type=int, default=2000); ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--preview", default=None)
     ap.add_argument("--offset", type=int, default=0)
+    ap.add_argument("--registered", action="store_true")
+    ap.add_argument("--donor-min", type=float, default=None)
     a = ap.parse_args()
-    pv = json.loads(Path(a.preview).read_text()) if a.preview else None
+    if a.registered and a.preview:
+        ap.error("--registered and --preview exclude each other")
+    pv = json.loads(Path(a.preview).read_text()) if a.preview else ({"registered": True} if a.registered else None)
+    if a.donor_min is not None:
+        pv = {**(pv or {}), "donor_min": a.donor_min}
     t = time.time()
     ids = range(a.offset, a.offset+a.n)
     if a.system == "m3":
