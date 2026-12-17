@@ -211,7 +211,8 @@ def main():
                        # TT2：tabletop 的画面由 MuJoCo 渲染，像素随 MuJoCo 版本和 OpenGL 后端（NVIDIA EGL、Mesa、Windows WGL）差末位，记下来
                        **(_mujoco_record() if spec.system == variants.TABLETOP else {}))
     wanted = _splits(args.splits)
-    ids = [t for t in range(spec.count) if t % total == index and spec.split_for(t) in wanted]
+    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）
+    ids = [t for t in spec.trajectory_ids() if t % total == index and spec.split_for(t) in wanted]
     if spec.base is not None:
         # DATA8K：前 base_count 条只能来自 reuse（和 2000 条的模型同一份特征），这里只编新加的训练轨迹
         ids = [t for t in ids if t >= spec.base.count]
@@ -684,7 +685,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         from po_jepa import variants
     from po_jepa import systems
     records, missing, generators, regenerated = [], [], set(), []
-    for tid in (t for t in range(spec.count) if spec.split_for(t) in splits):
+    for tid in (t for t in spec.trajectory_ids() if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
             missing.append(tid); continue

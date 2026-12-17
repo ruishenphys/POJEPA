@@ -320,7 +320,8 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
 
 def test_job_lines_cover_main_and_held_out_families():
     table = jobs.datasets_table()
-    assert [k for k, _, _ in table] == ["tubelet=pair"]+[f"family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
+    # TT8：主数据带成对样本分支（pairs=1）
+    assert [k for k, _, _ in table] == ["pairs=1,tubelet=pair"]+[f"family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
     assert table[0][1] == ("train", "validation", "test") and all(s == ("test",) for _, s, _ in table[1:])
     lines = jobs.lines("vjepa2", "../f", 3, truth="../t")
     enc = [x for x in lines if " encode " in x]
@@ -332,8 +333,10 @@ def test_job_lines_cover_main_and_held_out_families():
     fin = [x for x in lines if " finalize " in x]
     assert len(fin) == 5 and lines.index(fin[0]) > lines.index(enc[-1])
     truth = [x for x in lines if "tabletop_generate.py" in x]
-    assert truth[0].split("--ids ")[1].split()[0] == "0:2000" and all("--ids 1800:2000" in x for x in truth[1:])
-    assert [x.split("--family ")[1].split()[0] for x in truth] == list(FAMILIES)
+    # TT8：主数据两段编号（0…1999 和分支 1000000…1001599），各写一行
+    assert [x.split("--ids ")[1].split()[0] for x in truth[:2]] == ["0:2000", "1000000:1001600"]
+    assert all("--ids 1800:2000" in x for x in truth[2:])
+    assert [x.split("--family ")[1].split()[0] for x in truth] == ["train"]+list(FAMILIES)
     sections = [x for x in lines if x.startswith("# =====")]
     assert len(sections) == 3
 

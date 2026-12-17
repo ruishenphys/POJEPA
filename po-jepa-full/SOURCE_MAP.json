@@ -157,9 +157,9 @@
         "validation_cost"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "030ad1d61a9b0f51d2051ea7f50a1a58c267f6b568fc2979bc8b804430ff0d84",
+      "candidate_sha256": "26d4924dd0f6e1b65817a0bbb67c1927480f064e30c023c0756e88be244bacf9",
       "comment_cleanup_baseline_sha256": "73c0f7c521b3eec1fd92a6f55d705e722e3eacb79d17f0606b3dd1c09f946b61",
-      "executable_ast_sha256": "bd5e504df65545eb1c41af00624cf040ac071291fbbc2c29aa095a465147e481",
+      "executable_ast_sha256": "d0bf436badf0568754fdceae2126afd66a87b2f6bea43f1c787ebf843d718eb5",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99",
       "v7_previous_candidate_sha256": "a1ca6d07bdf111c912e7e842f0a668fd29e60dfbb466f3f43fbf98f57cf18d99"
@@ -312,9 +312,9 @@
         "make_query_sequence"
       ],
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "3d422b12211bfc6d11bd1ebd317ee9bcf45b3b547bbf4a6c669b7e938586a3b9",
+      "candidate_sha256": "4a14f2c1eb60fe1c50a86131b7755adf9e72f24f3690ca43c9de035f55a25811",
       "comment_cleanup_baseline_sha256": "a928dd40160f5320ad6e7c1ac1eea5730b4bfe97ca8f9acd43e3b6529457995d",
-      "executable_ast_sha256": "7c3820aacfa2dba828e07b04fcd42f68333b945eb91103947bf40d7e9daa6795",
+      "executable_ast_sha256": "1667e2aa9ee8106778885272bbee3026869998e0b70a9cb434777ac20e1e397e",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v7_previous_candidate_sha256": "45766ed237f938be7388ae4fd0d7239cb8e8cff00b20bfbf6f3da0547caa9af9"
     },

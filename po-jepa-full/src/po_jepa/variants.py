@@ -103,7 +103,7 @@ TUBELETS = ("dup", "pair")
 TABLETOP = "tabletop"
 # 场景族（po_jepa.tabletop.FAMILIES 去掉 train；train 就是基础场景，不写 family）。各族只换一个因素（例外：TT4 起 ood_mass 的重物同时换质量和 μ），同一轨迹号其余抽样不变
 TABLETOP_FAMILIES = ("ood_pair", "ood_count", "ood_mass", "ood_friction")
-TABLETOP_KNOBS = ("family", "tubelet")          # tabletop 只接这两项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
+TABLETOP_KNOBS = ("family", "pairs", "tubelet")  # tabletop 只接这三项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
 PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
 
 
@@ -113,6 +113,9 @@ class Variant:
     params: tuple = ()
     shape: str | None = None          # 只用于 landscape
     family: str | None = None         # TT2：只用于 tabletop，留出族（TABLETOP_FAMILIES）；None = train 族（基础场景）
+    # TT8：只用于 tabletop 的 train 族。1 = 训练段加上 TT7 的成对样本分支（编号 tabletop.BRANCH_ID_BASE + 母轨迹号，
+    # 每条被配对的训练母轨迹一条；Jerry 2026-12-17 19:09 卡 1 甲：只放进数据、损失不变、所有臂同一份数据）。验证段、测试段不变
+    pairs: int = 0
     # 小球控制
     gain: float = 1.
     axes: str = "xy"                  # xy / x / y：只能推一个方向 = 欠驱动
@@ -393,7 +396,7 @@ def _convert(kw):
         if name in ("gain", "zero", "noise", "sigma", "pixel_noise", "process_noise", "saturation", "jitter", "exposure",
                     "switch_offset", "zoom", "pan", "drift"):
             out[name] = float(value)
-        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution"):
+        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution", "pairs"):
             out[name] = int(value)
         else:
             out[name] = value
@@ -412,8 +415,14 @@ def validate(system: str, v: Variant) -> None:
         extra = sorted(f.name for f in fields(Variant) if f.name not in TABLETOP_KNOBS and getattr(v, f.name) != getattr(Variant(), f.name))
         if extra:
             raise ValueError(f"tabletop 只接调节项 {TABLETOP_KNOBS}；{extra} 在 MuJoCo 桌面沙盒上没有实现")
+        if v.pairs not in (0, 1):
+            raise ValueError("tabletop 的 pairs 只能是 0 或 1（1 = 训练段加成对样本分支）")
+        if v.pairs and v.family is not None:
+            raise ValueError("pairs=1 只用于 train 族（成对样本只给训练族配，TT7）；留出族是只评测的测试集，不写 pairs")
     elif v.family is not None:
         raise ValueError("family 只用于 tabletop")
+    elif v.pairs:
+        raise ValueError("pairs 只用于 tabletop")
     checks = [(.25 <= v.gain <= 4., "gain ∈ [0.25,4]"), (v.axes in ("xy", "x", "y"), "axes ∈ xy/x/y"),
               (v.segments in SEGMENT_SETS, f"segments ∈ {list(SEGMENT_SETS)}"), (0. <= v.zero <= .8, "zero ∈ [0,0.8]"),
               (0. <= v.noise <= .5, "noise ∈ [0,0.5]"), (0 <= v.delay <= 4, "delay ∈ 0–4 tick"),
