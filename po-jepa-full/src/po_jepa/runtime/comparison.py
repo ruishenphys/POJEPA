@@ -404,8 +404,10 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
     else:
         loss.backward()
     training.unused_moment_gradient(model, moment_calls)   # SSTR2（Codex P1-1）：不带多分辨率项时 Λ 没有梯度，记成 0
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for _, p in parameters):
-        raise ValueError("required Transformer gradient missing or nonfinite")
+    if any(p.grad is None for _, p in parameters):              # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError("required Transformer gradient missing")
+    if any(not torch.isfinite(p.grad).all() for _, p in parameters):
+        raise ValueError("required Transformer gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for _, p in parameters)
     grad_norm = training.clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     training.scheduled_step(optimizer, loss_config, completed_steps)
@@ -1385,8 +1387,10 @@ def require_lifted_flow(record) -> None:
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
-    if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
-        raise ValueError("nonfinite/negative validation future distance")
+    if not math.isfinite(metric["mean"]):                        # ACTS1-fix2: a finite negative value is no divergence
+        raise ValueError("nonfinite validation future distance")
+    if metric["mean"] < 0:
+        raise ValueError("negative validation future distance")
     if bounded_expansion_on(model):   # BE：只读观测，和选点无关（默认变体不写这个文件）
         identity = check._parameter_identity(model)
         data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))

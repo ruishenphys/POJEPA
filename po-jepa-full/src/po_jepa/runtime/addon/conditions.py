@@ -167,8 +167,10 @@ def _train_mode(model) -> None:
 
 def _finish(parameters, optimizer, loss_config, completed_steps, losses, name):
     """反传之后的共同部分（和 matched_transformer 的单步相同）：梯度齐全有限、裁剪、调度步、更新后有限。"""
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for _, p in parameters):
-        raise ValueError(f"required {name} gradient missing or nonfinite")
+    if any(p.grad is None for _, p in parameters):              # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError(f"required {name} gradient missing")
+    if any(not torch.isfinite(p.grad).all() for _, p in parameters):
+        raise ValueError(f"required {name} gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for _, p in parameters)
     grad_norm = training.clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     training.scheduled_step(optimizer, loss_config, completed_steps)

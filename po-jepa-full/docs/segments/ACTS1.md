@@ -1,7 +1,7 @@
 # ACTS1 — action check on the Stage 1 arms and data settings
 
 Date: 2026-12-16. Base: full-model 4d6b1e0 with ENC21 (6c12fe4, V-JEPA 2.1 encoder) merged locally.
-Status: Codex ACTS1 reviewed (needs changes, 2 P1, 1 P2), fixed in ACTS1-fix1; re-review pending.
+Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; re-review pending.
 
 ## Why
 
@@ -56,6 +56,22 @@ Fixes to Codex comments get no deliberate-breakage round (project rule); new tes
 classified messages from real code (overflow, NaN basis, NaN defect, readout-count mismatch), the tool and the
 loader resolve the same root on every chain (incl. "this level failed, ancestor complete" and "linked job of another
 preregistration"), a stopped training of another preregistration writes nothing, and read sentinels for P2.
+
+## Codex ACTS1-fix1 re-review (2026-12-17) and fixes (ACTS1-fix2)
+
+Verdict needs changes, 1 P1 and 2 P2 (the P2 "code check first" fix passed); all fixed:
+
+- P1: "gradient missing or nonfinite" (runtime/training.py, runtime/comparison.py, runtime/ac_training.py twice,
+  runtime/addon/conditions.py; droid/wm.py for consistency) is split into "... gradient missing" (no divergence)
+  and "... gradient nonfinite"; "nonfinite/negative validation future distance" into "nonfinite ..." and
+  "negative ..." (a finite negative value is no divergence). `tools/run_jobs.py` DETERMINISTIC_MARKS gains
+  "gradient missing" and "negative validation future distance", so these failures are still never auto-resumed;
+  DIVERGED_MARKS is unchanged.
+- P2: a `--cross-version` run checks the chain against the job's own preregistration.json (an older version's
+  chain is consistent with itself), not the current code's; `addon.v7load.training_dir` now stops at a FAILED.json
+  as `v7jobs.linked_training_state` does.
+- P2: `v7jobs.linked_training_state` checks every linked level's dataset and seed against the starting job
+  (a missing field is refused), besides condition and preregistration.
 
 ## Verification
 

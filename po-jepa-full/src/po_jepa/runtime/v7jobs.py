@@ -147,7 +147,8 @@ def linked_training_state(job, job0, condition, registration, read):
     tools/action_check.py run 共用这一个判定，不读检查点。沿 job.json 的 training_run / resume_from 走，最多跟 8 层，
     和 addon.v7load.training_dir 同一走法（S28c-fix1），停在第一个有 COMPLETE.json 或 FAILED.json 的训练目录：
     返回 ("complete" | "failed" | "unfinished", 训练目录)。两者都有的目录不是训练会留下的状态，报错。
-    跟到的每一层的条件和预登记都要和当前一致；registration 是 dict，或者第一次跟链接时才调用的零参函数。"""
+    跟到的每一层的条件、数据集、种子（ACTS1-fix2，Codex ACTS1-fix1 P2：和 job0 相同，缺字段拒绝）和预登记都要一致；
+    registration 是 dict，或者第一次跟链接时才调用的零参函数（跨版本读取传来源任务自己的预登记）。"""
     folder, record, expected = job, job0, registration
     for _ in range(9):
         root = folder/"training"/condition
@@ -163,6 +164,9 @@ def linked_training_state(job, job0, condition, registration, read):
         record = read(folder/"job.json")
         if record.get("condition") != condition:
             raise ValueError(f"{folder} 是另一个条件的任务")
+        for key in ("dataset", "seed"):
+            if key not in record or key not in job0 or record[key] != job0[key]:
+                raise ValueError(f"{folder} 的 {key} 和 {job} 不同（或缺这个字段）")
         if callable(expected):
             expected = expected()
         if read(folder/"preregistration.json") != expected:
@@ -188,13 +192,14 @@ def evaluation_registration():
     return registration
 
 
-def stopped_training(condition, training_run):
+def stopped_training(condition, training_run, registration=None):
     """ACTS1（Codex ACTS1 P1）：不读检查点，核一条训练任务和当前参数的一致性，和 load_for_evaluation 开头的核对相同
     （条件、数据集、种子、预登记，链上每一层的条件和预登记），返回 (状态, 训练目录)（linked_training_state）。
-    tools/action_check.py 给停了的训练写状态报告之前用它。"""
+    tools/action_check.py 给停了的训练写状态报告之前用它。registration：比对用的预登记，默认当前代码的
+    evaluation_registration()；跨版本读取传来源任务自己的预登记（ACTS1-fix2）。"""
     from .workflow import read
     base = data.datasets.active()
-    registration = evaluation_registration()
+    registration = evaluation_registration() if registration is None else registration
     old = _job_dir(training_run)
     job0 = read(old/"job.json")
     if job0["condition"] != condition or job0["dataset"] != base.tag or job0["seed"] != checks.model_seed():

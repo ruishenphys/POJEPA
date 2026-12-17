@@ -462,11 +462,12 @@ TOO_WEAK = dict(NONFINITE, condition="transformer_consistency", error_type="Cons
 # finiteness stops of one training update (losses, gradients, parameters, the model's own forward) and of the validation,
 # as the sources word them (file under src/po_jepa, message)
 FINITENESS_STOPS = (("runtime/comparison.py", "nonfinite JEPA loss"), ("runtime/comparison.py", "nonfinite multi-resolution total loss"),
-                    ("runtime/comparison.py", "required Transformer gradient missing or nonfinite"),
+                    ("runtime/comparison.py", "required Transformer gradient nonfinite"),
                     ("runtime/comparison.py", "updated Transformer parameter nonfinite"),
-                    ("runtime/comparison.py", "nonfinite/negative validation future distance"),
+                    ("runtime/comparison.py", "nonfinite validation future distance"),
                     ("runtime/training.py", "all six training losses must be finite before backward"),
-                    ("runtime/training.py", "required predictor gradient missing or nonfinite"),
+                    ("runtime/training.py", "required predictor gradient nonfinite"),
+                    ("runtime/ac_training.py", "AC gradient nonfinite"), ("runtime/addon/conditions.py", "gradient nonfinite"),
                     ("runtime/training.py", "updated parameter is nonfinite; stop without rollback"),
                     ("runtime/training.py", "AdamW state contains nonfinite values; stop without rollback"),
                     ("losses.py", "total loss must remain finite float64"),
@@ -493,7 +494,12 @@ STRUCTURAL_STOPS = (("runtime/comparison.py", "condition update count/readouts/l
                     ("runtime/addon/conditions.py", "condition update count/readouts/loss names mismatch"),
                     ("runtime/painter_only.py", "condition update count/readouts/loss names mismatch"),
                     ("losses.py", "weighted positive loss is not representable in float64 (underflow)"),
-                    ("model.py", "readout inverse basis must have full column rank"))
+                    ("model.py", "readout inverse basis must have full column rank"),
+                    # ACTS1-fix2 (Codex ACTS1-fix1 P1): a missing gradient and a finite negative distance
+                    ("runtime/training.py", "required predictor gradient missing"),
+                    ("runtime/comparison.py", "required Transformer gradient missing"),
+                    ("runtime/ac_training.py", "AC gradient missing"), ("runtime/addon/conditions.py", "gradient missing"),
+                    ("runtime/comparison.py", "negative validation future distance"))
 
 
 def test_diverged_reads_the_failure_record_alone():
@@ -668,6 +674,20 @@ def test_the_producers_say_what_failed():
         conditions.expected_readouts = original
     assert str(structural.value) == "condition update count/readouts/loss names mismatch"
     assert tool.failure_status(_record(structural.value)) is None
+    # a missing gradient is no divergence, a NaN gradient is (Codex ACTS1-fix1 P1)
+    parameters = list(model.named_parameters())
+    for p in model.parameters():
+        p.grad = None
+    with pytest.raises(ValueError) as missing:
+        conditions._finish(parameters, optimizer, loss_config, 0, {}, "Koopman")
+    for p in model.parameters():
+        p.grad = torch.full_like(p, float("nan"))
+    with pytest.raises(ValueError) as nan_grad:
+        conditions._finish(parameters, optimizer, loss_config, 0, {}, "Koopman")
+    assert str(missing.value) == "required Koopman gradient missing" and tool.failure_status(_record(missing.value)) is None
+    assert str(nan_grad.value) == "required Koopman gradient nonfinite"
+    assert tool.failure_status(_record(nan_grad.value)) == "training_diverged"
+    assert tool.failure_status(_record(ValueError("negative validation future distance"))) is None
 
 
 def test_one_resolver_for_the_tool_and_the_loader(tmp_path, monkeypatch):
@@ -680,7 +700,7 @@ def test_one_resolver_for_the_tool_and_the_loader(tmp_path, monkeypatch):
     monkeypatch.setattr(v7jobs, "evaluation_registration", lambda: dict(registration))
     def job(name, prereg=registration, **extra):
         folder = tmp_path/name; (folder/"training"/condition).mkdir(parents=True)
-        record = dict(condition=condition, **extra)
+        record = dict(dict(condition=condition, dataset="double_well-40", seed=1703), **extra)
         (folder/"job.json").write_text(json.dumps(record)); (folder/"preregistration.json").write_text(json.dumps(prereg))
         return folder, record
     def loader(folder, record):
@@ -713,12 +733,30 @@ def test_one_resolver_for_the_tool_and_the_loader(tmp_path, monkeypatch):
         loader(old, old_record)
     stale, _ = job("stale", prereg=dict(fake="another registration"))                # same condition, other preregistration
     other, _ = job("other"); (other/"job.json").write_text(json.dumps(dict(condition="po_jepa_full")))
-    for target, word in ((tmp_path/"missing", "缺 job.json"), (stale, "预登记"), (other, "另一个条件")):
+    dataset, _ = job("dataset", dataset="another-dataset-2000")                      # Codex ACTS1-fix1 P2: every
+    seed, _ = job("seed", seed=9999)                                                 # level's dataset and seed
+    unseeded, _ = job("unseeded"); (unseeded/"job.json").write_text(json.dumps(dict(condition=condition, dataset="double_well-40")))
+    for target, word in ((tmp_path/"missing", "缺 job.json"), (stale, "预登记"), (other, "另一个条件"),
+                         (dataset, "dataset"), (seed, "seed"), (unseeded, "seed")):
         link, link_record = job(f"link-{target.name}", training_run=str(target))
         with pytest.raises(SystemExit, match=word):
             tool.training_state(link, link_record, condition)
         with pytest.raises(ValueError, match=word):
             loader(link, link_record)
+    # a --cross-version read: an older version's chain matches the job's own preregistration, not the current code's
+    older = dict(fake="older version")
+    first, _ = job("first", prereg=older); mark(first, "COMPLETE.json")
+    resumed, resumed_record = job("resumed", prereg=older, resume_from=str(first))
+    with pytest.raises(SystemExit, match="预登记"):
+        tool.training_state(resumed, resumed_record, condition)
+    own = lambda: workflow.read(resumed/"preregistration.json")
+    assert tool.training_state(resumed, resumed_record, condition, own) == ("complete", first/"training"/condition)
+    from po_jepa.runtime.addon import v7load                                          # the cross-version loader's walk
+    assert v7load.training_dir(resumed, resumed_record, condition) == first/"training"/condition
+    mark(resumed, "FAILED.json")
+    assert tool.training_state(resumed, resumed_record, condition, own) == ("failed", resumed/"training"/condition)
+    with pytest.raises(ValueError, match="FAILED.json"):                             # stops there as well
+        v7load.training_dir(resumed, resumed_record, condition)
 
 
 def test_a_stopped_training_of_another_preregistration_writes_nothing(stage1_data, stage1, real21, tmp_path, monkeypatch):
@@ -736,6 +774,27 @@ def test_a_stopped_training_of_another_preregistration_writes_nothing(stage1_dat
     with pytest.raises(SystemExit, match="preregistration.json.*nothing written"):
         _tool("action_check").main(_status_args(job_root, stage1_data, out))
     assert not out.exists()
+
+
+def test_cross_version_chain_reaches_the_cross_version_loader(stage1_data, stage1, real21, tmp_path, monkeypatch):
+    """--cross-version: a chain written by an older version (its own preregistration on every level) is not refused by
+    the training-state check; the cross-version loader decides (Codex ACTS1-fix1 P2)"""
+    condition = stage1("double_well", "A3")
+    variant = dict(checks.v7_variant())
+    old_root, old = _job(tmp_path/"old", "double_well", condition, variant)
+    (old/"training"/condition).mkdir(parents=True); (old/"training"/condition/"COMPLETE.json").write_text("{}")
+    job_root, job = _job(tmp_path/"new", "double_well", condition, variant, resume_from=str(old))
+    for folder in (old, job):
+        (folder/"preregistration.json").write_text(json.dumps(dict(older="version")))
+    tool = _tool("action_check")
+    def reached(a, job_dir, job, device):
+        raise SystemExit("cross-version loader reached")
+    monkeypatch.setattr(tool, "_load_job", reached)
+    args = _status_args(job_root, stage1_data, tmp_path/"report.json")
+    with pytest.raises(SystemExit, match="预登记"):
+        tool.main(args)
+    with pytest.raises(SystemExit, match="cross-version loader reached"):
+        tool.main(args+["--cross-version"])
 
 
 def test_the_code_is_checked_before_anything_is_read(tmp_path, monkeypatch):

@@ -469,17 +469,21 @@ def _load_probe(path, split, keys, encode_report_sha256):
     return probe, meta
 
 
-def training_state(job_dir, job, condition):
+def training_state(job_dir, job, condition, registration=None):
     """("complete" | "failed" | "unfinished", training root) of the training a job's checkpoint comes from:
     v7jobs.linked_training_state, the same resolver load_for_evaluation uses (Codex ACTS1 P1), so this tool and the
     checkpoint loader never disagree on where a training ends; the linked jobs' condition and preregistration are
-    checked on the way (the preregistration only when a link is followed). identity has no training."""
+    checked on the way (the preregistration only when a link is followed). identity has no training.
+    registration: the preregistration the links must match, a dict or a zero-argument function; default the current
+    code's (v7jobs.evaluation_registration). A --cross-version read passes the job's own preregistration.json instead:
+    an older version's chain is consistent with itself, not with the current code (Codex ACTS1-fix1 P2)."""
     from po_jepa.runtime import v7jobs, workflow
     if condition == "identity":
         return "complete", None
     try:
-        return v7jobs.linked_training_state(Path(job_dir), job, condition, v7jobs.evaluation_registration, workflow.read)
-    except ValueError as error:
+        return v7jobs.linked_training_state(Path(job_dir), job, condition,
+                                            v7jobs.evaluation_registration if registration is None else registration, workflow.read)
+    except (ValueError, OSError) as error:
         raise SystemExit(f"{job_dir}: {error}")
 
 
@@ -724,7 +728,11 @@ def cmd_run(a, job_dir, job, precheck=None):
     if job.get("kind"):
         raise SystemExit(f"{job_dir} is a {job['kind']} job; a run.py run directory is needed")
     manifest = delivery_manifest(precheck)
-    state, root = training_state(job_dir, job, job["condition"])
+    own = None
+    if a.cross_version:                    # an older version's chain: its links must match the job's own preregistration
+        from po_jepa.runtime import workflow
+        own = lambda: workflow.read(Path(job_dir)/"preregistration.json")
+    state, root = training_state(job_dir, job, job["condition"], own)
     if state == "unfinished":
         print(f"{root}: the training is not finished (no COMPLETE.json, no FAILED.json): resume it, then run this again. "
               "Nothing written.", file=sys.stderr)
@@ -734,7 +742,7 @@ def cmd_run(a, job_dir, job, precheck=None):
         # preregistration), as load_for_evaluation checks before it reads a checkpoint (Codex ACTS1 P1)
         from po_jepa.runtime import v7jobs
         try:
-            checked = v7jobs.stopped_training(job["condition"], job_dir)
+            checked = v7jobs.stopped_training(job["condition"], job_dir, None if own is None else own())
         except (ValueError, OSError) as error:
             raise SystemExit(f"{job_dir}: {error}; nothing written")
         if checked[0] != state or Path(checked[1]).resolve() != Path(root).resolve():

@@ -498,8 +498,10 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
     unused_moment_gradient(model, moment_calls)
     grad_max_abs = 0.
     for name, parameter in parameters:
-        if parameter.grad is None or not torch.isfinite(parameter.grad).all():
-            raise ValueError(f"required predictor gradient missing or nonfinite: {name}")
+        if parameter.grad is None:                               # ACTS1-fix2: a missing gradient is no divergence
+            raise ValueError(f"required predictor gradient missing: {name}")
+        if not torch.isfinite(parameter.grad).all():
+            raise ValueError(f"required predictor gradient nonfinite: {name}")
         grad_max_abs = max(grad_max_abs, parameter.grad.detach().abs().max().item())
     grad_norm = clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     scheduled_step(optimizer, loss_config, completed_steps)
