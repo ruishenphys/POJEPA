@@ -1,0 +1,311 @@
+"""Segment V14-new (dataset v1.4): the projectile, spring_oscillator and open_chain generators (physlaw.textbook_scenes).
+
+Reference values are closed-form solutions written out here (not the code under test): free flight with linear drag, the
+damped harmonic oscillator with a constant force, the two normal modes of a collinear three-mass chain.
+"""
+import math
+
+import numpy as np
+import pytest
+
+from po_jepa import datasets
+from po_jepa.physlaw import certify, core, textbook_scenes as TS
+
+NEW = ("projectile", "spring_oscillator", "open_chain")
+P, S, C = (core.model(n) for n in NEW)
+
+
+def with_geometry(model, setup, **geo):
+    g = dict(setup.geometry); g.update(geo)
+    return core.Setup(setup.system, setup.trajectory_id, setup.params, setup.meta, g, setup.appearance)
+
+
+def acts(name, tid, horizon=64):
+    return core.expand(*core.commanded(name, tid, horizon), horizon)
+
+
+# ———————————————————— registration and metadata ————————————————————
+
+def test_appended_after_the_spec_names_without_moving_any_index():
+    assert core.ORDER[:3] == ("oscillator_net", "forced_bodies", "unequal_collisions")
+    assert core.ORDER[19] == "dye_flow" and len(core.ORDER) == 23
+    assert core.ORDER[20:] == NEW == core.V14_NEW
+    assert [core.SYSTEM_INDEX[n] for n in NEW] == [33, 34, 35]
+    assert core.entropy("projectile", 7, core.STREAM_PARAM) == [1703, 1033, 7, 16]
+    assert core.entropy("open_chain", 0, core.STREAM_INIT) == [1703, 1035, 0, 0]
+    assert not set(NEW) & set(datasets.SYSTEMS)          # not registered as datasets yet (position must equal the index)
+    assert all(core.model(n).name == n and core.PHYSICAL_TICK_SECONDS[n] == .25 for n in NEW)
+
+
+def test_catalog_fields_in_the_setup_meta():
+    want = {"projectile": ("kinematics", 1, 2, "projectile/projectile"),
+            "spring_oscillator": ("vibration", 7, 1, "spring_oscillator/peg"),
+            "open_chain": ("vibration", 7, 4, "open_chain/chain")}
+    for n, (system, order, scene, sid) in want.items():
+        meta = core.model(n).setup(3).meta
+        assert (meta["physics_system"], meta["system_order"], meta["scene_order"]) == (system, order, scene)
+        assert meta["generator_scene_id"] == meta["identifiable_mechanism_id"] == sid
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_geometry_independent_of_coefficients_and_modes(name):
+    m = core.model(name)
+    for tid in (0, 5, 1801):
+        base = m.initial(m.setup(tid))
+        for mode in core.MODES:
+            assert np.array_equal(m.initial(m.setup(tid, mode=mode)), base)
+        over = {k: c.hi for k, c in m.COEFS.items()}
+        assert np.array_equal(m.initial(m.setup(tid, params=over)), base)
+    assert not np.array_equal(m.initial(m.setup(0)), m.initial(m.setup(1)))
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_coefficient_tables(name):
+    m = core.model(name)
+    core.check_table(m.COEFS, m.COMBOS)
+    terms = {c.term for c in m.COEFS.values()}
+    assert len(terms) >= 2                              # spec §3.1: at least two coefficients of different terms
+    for tid in range(40):
+        p = m.setup(tid).params
+        for k, c in m.COEFS.items():
+            assert p[k] == 0. and c.p_zero > 0. or c.lo <= p[k] <= c.hi
+
+
+def test_declared_ranges_and_gains():
+    assert (P.G0, P.COEFS["g"].lo, P.COEFS["g"].hi, P.COEFS["gamma"].hi) == (1., .12, .36, .05)
+    assert (S.F0, S.COEFS["m0"].lo, S.COEFS["m0"].hi, S.COEFS["k"].lo, S.COEFS["k"].hi) == (2., .5, 2., .03, .12)
+    assert C.F0 == 2. and (C.L_LO, C.L_HI) == (54., 90.) and C.NMAX == 3
+    assert C.COEFS["k"].lo == pytest.approx(2*(2*math.pi/24)**2/2)
+
+
+# ———————————————————— projectile ————————————————————
+
+def flight(x0, v0, a, gamma, t):
+    """Closed form of x'' = a - gamma x' (constant a): gamma = 0 gives x0 + v0 t + a t^2 / 2."""
+    t = np.asarray(t, dtype=float)[:, None]
+    if gamma == 0.:
+        return x0+v0*t+.5*a*t*t
+    return x0+a*t/gamma+(v0-a/gamma)*(1.-np.exp(-gamma*t))/gamma
+
+
+def test_projectile_free_flight_is_a_parabola():
+    s = P.setup(2, params={"g": .2, "gamma": 0.})
+    s = with_geometry(P, s, x0=np.array([[60., 60.]]), v0=np.array([[2., 4.]]))
+    st = P.trajectory(s, np.zeros((32, 2)))
+    x = P.readout_target(st, s)[:, 0]
+    ref = flight(np.array([60., 60.]), np.array([2., 4.]), np.array([0., -.2]), 0., np.arange(0, 34))   # frame f = tick f-1
+    assert np.abs(x-ref).max() < 1e-9
+    assert np.abs(np.diff(x[:, 0], 2)).max() < 1e-12                       # uniform horizontal motion
+    assert np.abs(np.diff(x[:, 1], 2)+.2).max() < 1e-11                     # constant vertical acceleration -g
+
+
+def test_projectile_action_is_an_acceleration_with_drag():
+    s = P.setup(4, params={"g": .3, "gamma": .04})
+    s = with_geometry(P, s, x0=np.array([[100., 80.]]), v0=np.array([[-1., 3.]]))
+    u = np.zeros((32, 2)); u[:] = [.25, .4]
+    x = P.readout_target(P.trajectory(s, u), s)[:, 0]
+    a = np.array([1.*.25, 1.*.4-.3])
+    # tick -1 has u = 0 (prehistory), so start the closed form at tick 0 from the simulated state
+    st0 = P.trajectory(s, u)[1]
+    ref = flight(st0[:2], st0[2:4], a, .04, np.arange(0, 33))
+    assert np.abs(x[1:]-ref).max() < 1e-8
+
+
+def test_projectile_elastic_floor_keeps_energy_and_flips_vy():
+    s = P.setup(1, params={"g": .3, "gamma": 0.})
+    s = with_geometry(P, s, x0=np.array([[128., 40.]]), v0=np.array([[1., 0.]]))
+    rec = {}
+    st = P.trajectory(s, np.zeros((32, 2)), record=rec)
+    walls = [e for e in rec["events"] if e[1] == "wall"]
+    assert walls and walls[0][2] == (0, 2)                                   # the floor
+    t_hit = walls[0][0]
+    assert t_hit == pytest.approx(-1+math.sqrt(2*30/.3), abs=1e-9)          # from y = 40 to y = r = 10, starting at tick -1
+    E = P.energy(st, s)
+    assert np.abs(E-E[0]).max() < 1e-9*P.energy_scale(st[0], s)
+    assert np.all(P.readout_target(st, s)[:, 0, 1] >= P.RADIUS-1e-9)
+
+
+# ———————————————————— spring oscillator ————————————————————
+
+def damped(x0, v0, F, k, m, gamma, t):
+    """Closed form of m x'' = -k x - gamma m x' + F (underdamped, per axis), x measured from the peg."""
+    t = np.asarray(t, dtype=float)[:, None]
+    xs = F/k; w = math.sqrt(k/m-gamma*gamma/4)
+    A = x0-xs; B = (v0+gamma/2*A)/w
+    return xs+np.exp(-gamma/2*t)*(A*np.cos(w*t)+B*np.sin(w*t))
+
+
+def test_spring_oscillator_matches_the_damped_closed_form():
+    s = S.setup(6, params={"m0": 1.3, "k": .07, "gamma": .05})
+    peg = s.geometry["peg"]
+    s = with_geometry(S, s, x0=(peg+[15., -8.])[None], v0=np.array([[.5, 1.]]))
+    u = np.zeros((32, 2)); u[:] = [.3, -.2]
+    st = S.trajectory(s, u)
+    x = S.readout_target(st, s)[1:, 0]-peg
+    ref = damped(st[1, :2]-peg, st[1, 2:4], 2.*np.array([.3, -.2]), .07, 1.3, .05, np.arange(0, 33))
+    assert np.abs(x-ref).max() < 1e-8
+
+
+def test_spring_oscillator_period_and_isotropy():
+    s = S.setup(9, params={"m0": 1., "k": .1, "gamma": 0.})
+    peg = s.geometry["peg"]
+    s1 = with_geometry(S, s, x0=(peg+[20., 0.])[None], v0=np.zeros((1, 2)))
+    x = S.readout_target(S.trajectory(s1, np.zeros((64, 2))), s1)[:, 0]-peg
+    T = 2*math.pi*math.sqrt(1./.1)                                           # 19.87 ticks
+    assert np.abs(x[:, 0]-20.*np.cos(2*math.pi*np.arange(66)/T)).max() < 1e-7       # frame f is f ticks after the start
+    rot = np.array([[0., -1.], [1., 0.]])
+    s2 = with_geometry(S, s, x0=(peg+rot@[20., 0.])[None], v0=np.zeros((1, 2)))
+    u = acts("spring_oscillator", 3)
+    a = S.readout_target(S.trajectory(s1, u), s1)[:, 0]-peg
+    b = S.readout_target(S.trajectory(s2, u@rot.T), s2)[:, 0]-peg
+    assert np.abs(b-a@rot.T).max() < 1e-8
+
+
+def test_spring_force_response_scales_with_inverse_mass():
+    s = S.setup(8)
+    x, v, _, _ = S.unpack(S.initial(s), 1)
+    a0 = S.accel(x, v, np.zeros(2), s)[0]
+    a1 = S.accel(x, v, np.array([.5, -.25]), s)[0]
+    assert np.allclose(a1-a0, 2.*np.array([[.5, -.25]])/s.params["m0"], atol=1e-14)
+
+
+# ———————————————————— open chain ————————————————————
+
+def straight_chain(m=1., k=.2, L=60.):
+    s = C.setup(11, params={"m0": m, "m1": m, "m2": m, "k": k, "gamma": 0.})
+    rest = np.array([[128.-L, 128.], [128., 128.], [128.+L, 128.]])
+    geo = {"rest": rest, "lengths": np.array([L, L]), "v0": np.zeros((3, 2))}
+    return with_geometry(C, s, **geo)
+
+
+def test_open_chain_has_two_springs_and_pushes_disc_0():
+    s = C.setup(5)
+    assert s.geometry["edges"] == ((0, 1), (1, 2)) and s.geometry["topology"] == "chain"
+    x, v, _, _ = C.unpack(C.initial(s), 3)
+    a0 = C.accel(x, v, np.zeros(2), s)[0]; a1 = C.accel(x, v, np.array([.4, .1]), s)[0]
+    assert np.allclose(a1[0]-a0[0], 2.*np.array([.4, .1])/s.params["m0"], atol=1e-14)
+    assert np.array_equal(a1[1:], a0[1:])
+
+
+def test_open_chain_normal_modes_of_the_straight_chain():
+    """Equal masses, collinear, axial motion: the end mode (middle at rest) has w^2 = k/m, the middle mode w^2 = 3k/m."""
+    m, k, d = 1.2, .2, 4.
+    for shape, w2 in (((-d, 0., d), k/m), ((d, -2*d, d), 3*k/m)):
+        s = straight_chain(m, k)
+        s = with_geometry(C, s, x0=s.geometry["rest"]+np.array([[shape[0], 0.], [shape[1], 0.], [shape[2], 0.]]))
+        x = C.readout_target(C.trajectory(s, np.zeros((32, 2))), s)[:, :, 0]-s.geometry["rest"][:, 0]
+        t = np.arange(-1, 33)
+        ref = np.array(shape)[None]*np.cos(math.sqrt(w2)*(t+1))[:, None]
+        assert np.abs(x-ref).max() < 1e-7
+
+
+def test_open_chain_free_motion_conserves_momentum_and_energy():
+    s = C.setup(4, params={"gamma": 0.})
+    rec = {}
+    st = C.trajectory(s, np.zeros((32, 2)), record=rec)
+    assert not [e for e in rec["events"] if e[1] == "wall"]
+    Pm, E = C.momentum(st, s), C.energy(st, s)
+    assert np.abs(Pm-Pm[0]).max() < 1e-10 and np.abs(E-E[0]).max() < 1e-8*C.energy_scale(st[0], s)
+
+
+def test_open_chain_initial_discs_apart():
+    for tid in range(200):
+        x = C.unpack(C.initial(C.setup(tid)), 3)[0]
+        gaps = [math.hypot(*(x[j]-x[i]))-2*C.RADIUS for i in range(3) for j in range(i+1, 3)]
+        assert min(gaps) >= C.INIT_GAP
+        ends = math.hypot(*(x[2]-x[0]))
+        assert ends > 2*C.RADIUS+40.                                         # far from touching at the start
+
+
+# ———————————————————— shared properties ————————————————————
+
+@pytest.mark.parametrize("name", NEW)
+def test_energy_budget_closes(name):
+    m = core.model(name)
+    for tid in range(6):
+        tr = m.truth(m.setup(tid), acts(name, tid))
+        r = certify.energy_budget(tr["energy"], tr["work"], tr["dissipation"], tr["E_scale"])
+        assert r["budget_residual"] < 1e-6
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_bitwise_continuation(name):
+    m = core.model(name)
+    s = m.setup(3); u = acts(name, 3)
+    st = m.trajectory(s, u)
+    mid = m.advance(st[21], u, s, 20, 44)
+    assert np.array_equal(mid, st[21:])
+
+
+@pytest.mark.parametrize("name,op,dose", [("projectile", "V1", .1), ("projectile", "V2", .5), ("projectile", "V3", .05),
+                                          ("spring_oscillator", "V1", .05), ("spring_oscillator", "V2", .5)])
+def test_violation_only_after_t_v_and_budget_still_closes(name, op, dose):
+    m = core.model(name)
+    s = m.setup(2); u = acts(name, 2)
+    sv = m.with_violation(s, op, dose, 20)
+    a, b = m.trajectory(s, u), m.trajectory(sv, u)
+    assert np.array_equal(a[:22], b[:22]) and not np.allclose(a[30:, :2], b[30:, :2])
+    tr = m.truth(sv, u)
+    assert certify.energy_budget(tr["energy"], tr["work"], tr["dissipation"], tr["E_scale"])["budget_residual"] < 1e-6
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_rendering_hides_coefficients_and_is_resolution_independent(name):
+    m = core.model(name)
+    s = m.setup(7)
+    hi = m.setup(7, params={k: c.hi for k, c in m.COEFS.items()})
+    st = m.initial(s)[None]
+    assert np.array_equal(m.draw(st, s), m.draw(st, hi))
+    f224 = m.draw(st, s, resolution=224)
+    assert f224.shape == (1, 224, 224, 3) and f224.dtype == np.uint8
+    assert m.hidden(m.trajectory(s, acts(name, 7)), s).shape == (66, 4*m.NMAX)
+
+
+def test_spring_peg_is_drawn_and_fixed():
+    s = S.setup(0)
+    peg = s.geometry["peg"]
+    far = with_geometry(S, s, x0=(peg+[60., 0.])[None])
+    img = S.draw(S.initial(far)[None], far)[0]
+    row, col = int(256-peg[1]), int(peg[0])
+    assert np.abs(img[row, col].astype(float)-S.PEG_COLOR).max() < 30.
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_acceleration_bound_covers_the_step(name):
+    m = core.model(name)
+    h = 1./64
+    for tid in range(10):
+        s = m.setup(tid); n = m.n_of(s)
+        u = np.array([.5, -.5])
+        y = m.initial(s)
+        x, v, _, _ = m.unpack(y, n)
+        A = m.accel_bound(x, v, u, s, False, h)
+        for f in np.linspace(0., 1., 9):
+            yy = m.rk4(y, u, f*h, s, False)
+            xx, vv, _, _ = m.unpack(yy, n)
+            a = m.accel(xx, vv, u, s)[0]
+            assert np.all(np.hypot(*a.T) <= A+1e-12)
+
+
+def test_initial_draws_follow_the_declared_stream_0_order():
+    """Independent replay of the stream-0 consumption order written in the docstrings (golden layout, not the code path)."""
+    for tid in (0, 17, 1999):
+        g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([1703, 1033, tid, 0])))
+        x, y, sp, an = g.uniform(40., 216.), g.uniform(24., 120.), g.uniform(1.5, 5.), g.uniform(math.radians(30.), math.radians(150.))
+        st = P.initial(P.setup(tid))
+        assert np.allclose(st[:4], [x, y, sp*math.cos(an), sp*math.sin(an)], rtol=0, atol=1e-12)
+        g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([1703, 1034, tid, 0])))
+        peg = g.uniform(108., 148., 2); r = 24.*math.sqrt(g.random()); a = g.uniform(0., 2*math.pi)
+        s = S.setup(tid)
+        assert np.allclose(s.geometry["peg"], peg, atol=0) and np.allclose(S.initial(s)[:2], peg+r*np.array([math.cos(a), math.sin(a)]),
+                                                                          atol=1e-12)
+
+
+def test_spring_initial_offsets_cover_every_direction():
+    ang = []
+    for tid in range(400):
+        s = S.setup(tid)
+        d = S.initial(s)[:2]-s.geometry["peg"]
+        ang.append(math.atan2(d[1], d[0]))
+    counts = np.histogram(ang, bins=4, range=(-math.pi, math.pi))[0]
+    assert counts.min() > 70                                                # about 100 per quadrant

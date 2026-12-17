@@ -20,13 +20,18 @@ ORDER = ("oscillator_net", "forced_bodies", "unequal_collisions", "central_orbit
          "cyclotron", "coulomb_bodies", "maxwell_waves",                                                  # 18–20
          "trapped_colloid", "gas_piston", "heat_plate", "ising_lattice",                                  # 21–24
          "wavepacket2d", "lattice_bloch",                                                                 # 25–26
-         "double_pendulum", "magnetic_rotors", "eddy_brake", "double_slit", "spin_beam", "dye_flow")      # 27–32
+         "double_pendulum", "magnetic_rotors", "eddy_brake", "double_slit", "spin_beam", "dye_flow",      # 27–32
+         # dataset v1.4 new scenes (segment V14-new, physlaw.textbook_scenes): appended after the spec v1.0 names, so no existing
+         # index moves. Not in datasets.SYSTEMS yet (there the position must equal the index; integration decides).
+         "projectile", "spring_oscillator", "open_chain")                                                 # 33–35
 FIRST_INDEX = 13
 SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 # Registered in datasets.SYSTEMS so far (P1). Later phases append the next names of ORDER, in order, never out of order.
 IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions")       # P1: M1, M2; P2 (DSET2): M3
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
-PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25}
+PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25,
+                         "projectile": .25, "spring_oscillator": .25, "open_chain": .25}
+V14_NEW = ("projectile", "spring_oscillator", "open_chain")     # implemented (physlaw.textbook_scenes), not registered
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -485,8 +490,8 @@ class LawModel:
 
 def model(name: str) -> "LawModel":
     """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3)."""
-    from . import collisions, mechanics
-    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL}
+    from . import collisions, mechanics, textbook_scenes
+    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_scenes.MODELS}
     if name not in models:
-        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
+        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED + V14_NEW}; order: {ORDER})")
     return models[name]
