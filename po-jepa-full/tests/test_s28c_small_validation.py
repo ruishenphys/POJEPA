@@ -259,6 +259,8 @@ def _resumed_layout(tmp_path, registration, *, linked_registration=None, linked_
     write_json(orig/"preregistration.json", linked_registration or registration)
     write_json(orig/"training"/linked_condition/"report.json", dict(best=dict(step=10, checkpoint_provenance="p")))
     write_json(orig/"training"/linked_condition/"COMPLETE.json", {})
+    # prereg item 31(a): load_for_evaluation compares the training's calibration record (none read outside v7)
+    write_json(orig/"training"/linked_condition/"registration.json", dict(calibration_files_sha256={}, calibration_inputs_required=[]))
     write_json(resumed/"job.json", dict(condition="po_jepa_full", dataset="double_well-2000", seed=1703,
                                         resume_from=str(tmp_path/"po_jepa_full"), training_run=None))
     write_json(resumed/"preregistration.json", registration)

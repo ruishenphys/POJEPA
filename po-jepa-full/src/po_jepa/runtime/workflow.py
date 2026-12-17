@@ -121,6 +121,8 @@ def train_conditions(features,output,device,resume_from=None):
         del model,optimizer
     loss=comparison.loss_config_from_protocol(checks.load_protocol()['loss'])
     identity=comparison.identity_reference(features,output/'identity',device,loss,registration)
+    for condition in reports:   # prereg item 31(a): after the last calibration read, before the aggregate completion
+        comparison.verify_calibration_record(output/condition,condition)
     table=comparison.comparison_table(reports,identity,registration)
     cache._write_json(output/'initial-models.json',initial)
     cache._write_json(output/'report.json',dict(conditions=reports,comparison=table,scientific_conclusions_verified=False))
@@ -209,6 +211,8 @@ def evaluate_conditions(features,training_root,output,device):
             checkpoint_identity=selected,device=device)
         records.extend(read(p) for p in sorted((output/condition/'rows').glob('*.json')))
         del model
+    for condition in comparison.CONDITIONS:   # prereg item 31(a): after the last calibration read, before completion
+        comparison.verify_calibration_record(Path(training_root)/condition,condition)
     comparisons=evaluation.paired_comparisons(records,evaluation.build_index())
     cache._write_json(output/'report.json',dict(paired_comparisons=comparisons,runtime_matches_training=runtime['matches'],
         runtime_differences=runtime['differences'],real_evaluation_run=True,scientific_conclusions_verified=False))

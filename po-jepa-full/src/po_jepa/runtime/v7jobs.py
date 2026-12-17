@@ -167,6 +167,16 @@ def _linked_training_root(job, job0, condition, registration, read):
     raise ValueError(f"{job} 的 training_run / resume_from 链超过 8 层")
 
 
+_EVALUATION_SOURCES = []   # (training root, condition) loaded by load_for_evaluation in this process (prereg item 31(a))
+
+
+def verify_evaluation_sources():
+    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every training it loaded through
+    load_for_evaluation still matches the calibration files this process has read (also those read after loading)."""
+    for root, condition in _EVALUATION_SOURCES:
+        comparison.verify_calibration_record(root, condition)
+
+
 def load_for_evaluation(condition, training_run, device):
     """只评测不训练的任务（transfer、S25c 长时程滚动）共用的载入：按当前数据集（训练用的基础场景）现建模型，
     核 training_run 的条件/数据集/种子和预登记（源码、配置、查询序列）与当前一致，载入验证集选中的 checkpoint。
@@ -192,6 +202,9 @@ def load_for_evaluation(condition, training_run, device):
         evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
                                             expected_provenance=selected["checkpoint_provenance"], root=root)
         del optimizer
+        # prereg item 31(a): the training was run on the calibration files this model was just built from
+        comparison.verify_calibration_record(root, condition)
+        _EVALUATION_SOURCES.append((root, condition))
     return model, loss, selected, registration
 
 
@@ -241,6 +254,7 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
                                                          queries=queries, checkpoint_identity=selected, device=device)
     finally:
         data.datasets._set_for_tests(old_spec)
+    verify_evaluation_sources()   # prereg item 31(a): also covers calibration reads during the evaluation
     report = dict(job=job, preflight=receipt, best=selected,
                   registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                   evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),
@@ -308,7 +322,7 @@ def equal_step_job(features, output, device, condition, *, training_run, limit_r
     receipt = _light_preflight(features, output/"preflight", device)
     registration, sequence, state = comparison.preregister()
     registration["delivery_manifest_sha256"] = verify_bundle()
-    _, limit_report = _finished_training(_job_dir(limit_run), "po_jepa_full", registration, sequence, state)
+    limit_root, limit_report = _finished_training(_job_dir(limit_run), "po_jepa_full", registration, sequence, state)
     root, report = _finished_training(_job_dir(training_run), condition, registration, sequence, state)
     limit = limit_report["completed_updates"]
     selected = equal_step_selection(report["validations"], min(limit, report["completed_updates"]))
@@ -321,12 +335,17 @@ def equal_step_job(features, output, device, condition, *, training_run, limit_r
     evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
                                         expected_provenance=selected["checkpoint_provenance"], root=root)
     del optimizer
+    # prereg item 31(a): both the evaluated training and the reference training giving the limit ran on these calibration files
+    comparison.verify_calibration_record(limit_root, "po_jepa_full")
+    comparison.verify_calibration_record(root, condition)
     print(f"equal-step evaluating {condition}: limit {limit} updates (po_jepa_full), selected step {selected['step']}", flush=True)
     eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
                                                      checkpoint_identity=selected, device=device)
     equal = dict(limit_condition="po_jepa_full", limit_updates=limit, selected_step=selected["step"],
                  own_best_step=report["best"]["step"], own_completed_updates=report["completed_updates"],
                  same_as_main_selection=selected["step"] == report["best"]["step"])
+    comparison.verify_calibration_record(limit_root, "po_jepa_full")   # again after the evaluation's reads
+    comparison.verify_calibration_record(root, condition)
     out = dict(job=job, preflight=receipt, best=selected, equal_step=equal,
                registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),

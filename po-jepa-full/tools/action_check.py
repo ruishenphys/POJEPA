@@ -701,7 +701,7 @@ def probe_record(path, meta):
 def cmd_run(a, job_dir, job):
     import torch
     from po_jepa import datasets
-    from po_jepa.runtime import action_check
+    from po_jepa.runtime import action_check, v7jobs
     if a.ac_checkpoint:
         os.environ["PO_JEPA_AC_CHECKPOINT"] = str(a.ac_checkpoint.resolve())
     if a.output.exists():
@@ -747,6 +747,8 @@ def cmd_run(a, job_dir, job):
                   evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
+    if not a.cross_version:
+        v7jobs.verify_evaluation_sources()   # prereg item 31(a): the training still matches every calibration file read
     _write(a.output, report)
     print("\n".join(console_lines(base.tag, a.split, job["condition"], len(rows), groups, a.output,
                                   report["evaluation_check"], a.split == "test")))
