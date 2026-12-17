@@ -70,7 +70,8 @@ def test_where_each_new_knob_applies():
         with pytest.raises(ValueError):
             variants.parse(system, knob)
     # 每个 Variant 字段（除物理参数、landscape 的 shape 和 TT2 tabletop 的 family 这两个场景专属项）都在覆盖表里，分组不重不漏
-    fields = set(Variant.__dataclass_fields__) - {"params", "shape", "family"}
+    # TT8：tabletop 的 pairs（训练段加成对样本分支）也是场景专属项
+    fields = set(Variant.__dataclass_fields__) - {"params", "shape", "family", "pairs"}
     grouped = [n for names in variants.KNOB_GROUPS.values() for n in names]
     assert set(variants.GENERAL_SAMPLES) == fields == set(grouped) and len(grouped) == len(set(grouped))
 

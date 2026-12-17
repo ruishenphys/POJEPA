@@ -214,7 +214,7 @@ def divergence(per_family: int = 10, families=tt.FAMILIES) -> dict:
     for fam in families:
         rates, pos_rates, contact = [], [], []
         for tid in range(per_family):
-            env = tt.sample_env(tid, fam)
+            env = tt.dataset_env(tid, fam)          # TT6: the dataset trajectory (accepted attempt)
             u = tt.default_actions(tid, env)
             scene, states, rec = tt.trajectory(env, u)
             g = np.random.default_rng([1703, tid])
@@ -291,7 +291,7 @@ def budget_rates(trajectories: int = 4, directions: int = 6, families=tt.FAMILIE
         paths = []
         for i in range(trajectories):
             tid = i*100
-            env = tt.sample_env(tid, fam)
+            env = tt.dataset_env(tid, fam)          # TT6: the dataset trajectory (accepted attempt)
             u = tt.default_actions(tid, env)
             scene, states, rec = tt.trajectory(env, u)
             plan = np.concatenate([rec["obj_pos"][1:, :, :2], rec["obj_vel"][1:, :, :2]], axis=2).reshape(33, -1)

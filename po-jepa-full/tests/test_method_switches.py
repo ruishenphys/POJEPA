@@ -304,15 +304,19 @@ def test_read_coarse_code_contract(tmp_path, wide_e):
 def test_fit_tool_writes_once_and_never_overwrites(tmp_path, monkeypatch, wide_e):
     tool = load_module(TOOLS/"fit_coarse_code.py", "fit_coarse_code_tool")
     from po_jepa import datasets
-    from po_jepa.runtime import cache
+    from po_jepa.runtime import cache, data
     seen = []
     def fake(path, *, start_tick, duration_cycles, expected_split, device):
         assert expected_split == "train" and duration_cycles == 1.
         seen.append((path.name, start_tick))
         g = torch.Generator().manual_seed(int(path.name)*100+start_tick)
         return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.randn(1, 256, 24, generator=g),
-                                                      grid=SimpleNamespace(height=16, width=16)))
+                                                      grid=SimpleNamespace(height=16, width=16)),
+                               provenance=dict(actual_manifest_sha256=f"m{int(path.name)}"))
     monkeypatch.setattr(cache, "read_window", fake)
+    # TT4-fix2: the tool checks the whole root first (data.approved_cache_metadata) and each window's manifest against it
+    monkeypatch.setattr(data, "approved_cache_metadata",
+                        lambda root, *, splits: dict(manifest_sha256_by_id={t: f"m{t}" for t in range(200)}))
     old = datasets._set_for_tests(datasets.DatasetSpec("van_der_pol", 200))
     try:
         monkeypatch.setenv("PO_JEPA_DATASET", "van_der_pol:200")

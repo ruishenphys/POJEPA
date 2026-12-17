@@ -7,7 +7,7 @@ Per trajectory <out>/<family>_<id>.npz:
   frames uint8 [34,256,256,3] (frame f = tick f-1; absent with --no-frames), actions [32,2], states [34,S]
   (MuJoCo mjSTATE_INTEGRATION, continuable with tabletop.advance), hidden [34,13n+4], every per-frame / per-tick
   record of tabletop.advance, env_json (the full Env, including per-object mass, friction, rolling, restitution).
-<out>/summary.json: counts, timing, interaction statistics and the software versions.
+<out>/summary.json (or --summary NAME): counts, timing, interaction statistics and the software versions.
 Large output: write it to the work drive or the container disk, not to the project folder.
 """
 import argparse
@@ -22,6 +22,10 @@ from concurrent.futures import ProcessPoolExecutor
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     os.environ.setdefault("MUJOCO_GL", "egl")   # headless Linux only; Windows and macOS use the default backend (Codex TT1 F4)
+import ntpath  # noqa: E402
+import posixpath  # noqa: E402
+import re  # noqa: E402
+
 import numpy as np  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -61,7 +65,13 @@ def main():
     ap.add_argument("--no-frames", action="store_true")
     ap.add_argument("--preview", type=int, default=0)
     ap.add_argument("--workers", type=int, default=1)
+    # TT8-fix1（Codex TT8 P1-2）：同一输出目录分几段编号导出时（带 pairs 的主数据：0…1999 和分支 1000000…），每段写自己的汇总
+    ap.add_argument("--summary", default="summary.json", help="summary file name inside --out")
     a = ap.parse_args()
+    # TT8-fix2 (Codex TT8-fix1 P3): a plain base name on every OS (no separators, no drive letter, no NTFS stream ":")
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", a.summary) or ntpath.basename(a.summary) != a.summary
+            or posixpath.basename(a.summary) != a.summary):
+        raise SystemExit("--summary is a plain .json file name inside --out (letters, digits, . _ -)")
     lo, hi = (int(x) for x in a.ids.split(":"))
     out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
     jobs = [(tid, a.family, out, not a.no_frames, k < a.preview) for k, tid in enumerate(range(lo, hi))]
@@ -81,7 +91,7 @@ def main():
                    versions=dict(mujoco=mujoco.__version__, numpy=np.__version__, python=platform.python_version(),
                                  mujoco_gl=os.environ.get("MUJOCO_GL")),
                    rows=rows)
-    (out/"summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    (out/a.summary).write_text(json.dumps(summary, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in summary.items() if k != "rows"}, indent=1))
 
 
