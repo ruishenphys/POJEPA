@@ -10,7 +10,8 @@ Case (as the V14-split fig7 example, M2 tilt at the C3 weakest corner): forced_b
 into the top wall, 0.06 along it).
 """
 import json
-import signal
+import _thread
+import threading
 import sys
 import time
 
@@ -29,21 +30,17 @@ def trace(src, out):
     y = fb.initial(s)
     rows, rec, stop = [], {}, "completed"
 
-    def boom(*_):
-        raise TimeoutError
-
-    signal.signal(signal.SIGALRM, boom)
     for t in range(CASE["ticks"]):
         t0 = time.time()
-        signal.alarm(TICK_LIMIT_S)
+        timer = threading.Timer(TICK_LIMIT_S, _thread.interrupt_main); timer.daemon = True; timer.start()
         try:
             y = fb.tick(y, np.array(CASE["u"]), s, record=rec, tick_index=t)
-        except TimeoutError:
+        except KeyboardInterrupt:
             stop = f"tick {t} still running after {TICK_LIMIT_S} s"; break
         except RuntimeError as e:
             stop = f"tick {t}: RuntimeError: {e}"; break
         finally:
-            signal.alarm(0)
+            timer.cancel()
         ev = rec.get("events", [])
         rows.append({"tick": t, "seconds": time.time()-t0, "state": y.tolist(),
                      "walls": sum(e[1] == "wall" for e in ev), "entries": sum(e[1] == "wall_contact" for e in ev)})
