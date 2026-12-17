@@ -338,50 +338,40 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
     return out
 
 
-PROXY_BASE = {"P1": "SAR", "P2": "SAR", "P3": "N4"}
 
 
-PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition' (full_rule_*): the proxy "
-                   "takes the slot's place in the selected 8-slot family of its base predictor (SAR for P1, P2; N4 "
-                   "for P3); other certified slots carry that predictor's p-values and uncertified slots, the slot "
-                   "itself included, are p = 1 placeholders; Holm; then the single realisation's R1 point estimate "
-                   "condition and R2 point estimate condition (pass: both <= r; fail: R2 > r). The proxy's R2 is the "
-                   "base predictor's R2 window errors with the same transformation (P2: the same windows x 3) times "
-                   "the same constant c as R1. Where R2 windows are missing the rates are family_rule_* (the same "
-                   "without the R2 condition). Reported only; admissibility uses the marginal rates.")
+PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition' (full_rule_*; prereg "
+                   "12.11 item 9): (a) the proxy's R2 is the base predictor's R2 window errors (SAR for P1, P2; N4 "
+                   "for P3) with the same transformation (P2: the windows chosen by their R1 errors, x 3) times the "
+                   "same constant c, fixed by R1 (for P2 after the x 3); (b) the Holm family is taken in the case "
+                   "least favourable to this slot, every other slot already rejected in the same direction, so Holm "
+                   "reduces to the marginal one-sided test at 0.05; full rule = studentised p <= 0.05 and the single "
+                   "realisation's R1 point estimate <= r (pass) and R2 point estimate <= r (pass) or > r (fail). "
+                   "This bounds the slot's error rate whatever the other slots are, so it does not depend on the "
+                   "admissible set. Not reported (None) where the proxy has no R2 windows. Reported only; "
+                   "admissibility uses the marginal rates.")
 
 
-def proxy_full_rule(sim, tiers, admissible, si):
-    """Per proxy for slot si under the selected tier vector and the selected (final) admissible set: rejection rates
-    of the full decision rule, R2 condition included (see PROXY_RULE_NOTE). Returns {proxy: {full_rule_reject_pass_rate,
-    full_rule_reject_fail_rate}} ({family_rule_...} where the proxy has no R2), or {}."""
+def proxy_full_rule(sim, tiers, si):
+    """Per proxy for slot si at its selected tier: T3 full-rule rejection rates (PROXY_RULE_NOTE, prereg 12.11 item 9).
+    Returns {proxy: {full_rule_reject_pass_rate, full_rule_reject_fail_rate}} (None values where the proxy has no R2),
+    or {} when the simulation ran without proxies."""
     out = {}
-    m = len(sim.slots)
     r = tiers[si]
     for px in PROXIES:
         key = (si, px, _tier_index(r))
         if key not in sim.proxy_p:
             continue
-        rates = {}
-        for di, direction in enumerate(("pass", "fail")):
-            P = np.ones((sim.draws, m))
-            for sj in range(m):
-                if not admissible[sj]:
-                    continue
-                if sj == si:
-                    P[:, sj] = sim.proxy_p[key][di]
-                elif admissible[sj] and (sj, PROXY_BASE[px], _tier_index(tiers[sj])) in sim.p:
-                    P[:, sj] = sim.p[(sj, PROXY_BASE[px], _tier_index(tiers[sj]))][di]
-            rej = stats.holm_reject(P)[:, si]
-            d = sim.proxy_d[key]
-            d2 = sim.proxy_d2.get(key)
-            with np.errstate(invalid="ignore"):
-                if direction == "pass":
-                    ok = rej & (d <= r) & (True if d2 is None else (d2 <= r))
-                else:
-                    ok = rej & (True if d2 is None else (d2 > r))
-            rates[f"{'family' if d2 is None else 'full'}_rule_reject_{direction}_rate"] = float(ok.mean())
-        out[px] = rates
+        d, d2 = sim.proxy_d[key], sim.proxy_d2.get(key)
+        if d2 is None:
+            out[px] = {"full_rule_reject_pass_rate": None, "full_rule_reject_fail_rate": None}
+            continue
+        rej_pass = stats.rejected(sim.proxy_p[key][0])
+        rej_fail = stats.rejected(sim.proxy_p[key][1])
+        with np.errstate(invalid="ignore"):
+            ok_pass = rej_pass & (d <= r) & (d2 <= r)
+            ok_fail = rej_fail & (d2 > r)
+        out[px] = {"full_rule_reject_pass_rate": float(ok_pass.mean()), "full_rule_reject_fail_rate": float(ok_fail.mean())}
     return out
 
 
@@ -475,7 +465,7 @@ def assign_tiers(sim):
     slots = []
     for si, s in enumerate(sim.slots):
         c = cond[si]
-        full = proxy_full_rule(sim, tau, adm, si)            # selected (final) family
+        full = proxy_full_rule(sim, tau, si)
         for px, v in full.items():
             c["calibration"][px].update(v)
         entry = {"slot": s.key, "tier": tau[si], "certified": bool(adm[si]),

@@ -296,29 +296,30 @@ def test_proxy_full_rule_rates_reported(small_sim):
             cal = e["conditions"]["calibration"][px]
             assert 0 <= cal["full_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
             assert 0 <= cal["full_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
-            if not e["certified"]:          # an uncertified slot is a placeholder in the selected family
-                assert cal["full_rule_reject_pass_rate"] == cal["full_rule_reject_fail_rate"] == 0.
 
 
-def test_proxy_family_rule_uses_selected_family():
-    # slot 7 leaves (robustness); its proxies' family-rule rates are those of a placeholder in the final family
-    PX = {}
-    sim = fake(tier_ok={7: {"robustness": False}})
-    for (si, px, ti), (a, b) in sim.proxy.items():
-        PX[(si, px, ti)] = (np.full(K, 1e-4), np.full(K, 1.))
+def test_proxy_full_rule_least_favourable_family():
+    # prereg 12.11 item 9: marginal p <= 0.05 (Holm with every other slot rejected) + R1 and R2 point conditions,
+    # independent of the other slots and of the admissible set
+    sim = fake(tier_ok={7: {"robustness": False}},
+               p={(sj, "SAR", t): (1., 1.) for sj in range(8) for t in C.ALL_TIERS})     # other slots never reject
+    PX = {k: (np.full(K, 1e-4), np.full(K, 1.)) for k in sim.proxy}
     sim.proxy_p = PX
     sim.proxy_d = {k: np.full(K, .01) for k in PX}
     rec = C.assign_tiers(sim)
-    assert not rec["slots"][7]["certified"]
-    assert rec["slots"][7]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 0.
-    assert rec["slots"][0]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 1.
-    # with proxy R2 values the full rule applies the R2 condition: R2 above the tier blocks every pass
-    sim.proxy_d2 = {k: np.full(K, .5) for k in PX}
-    rec = C.assign_tiers(sim)
-    cal = rec["slots"][0]["conditions"]["calibration"]["P1"]
-    assert "family_rule_reject_pass_rate" not in cal and cal["full_rule_reject_pass_rate"] == 0.
+    for key in ("family_rule_reject_pass_rate",):
+        assert key not in rec["slots"][0]["conditions"]["calibration"]["P1"]
+    assert rec["slots"][0]["conditions"]["calibration"]["P1"]["full_rule_reject_pass_rate"] is None      # no R2 windows
     sim.proxy_d2 = {k: np.full(K, .01) for k in PX}
-    assert C.assign_tiers(sim)["slots"][0]["conditions"]["calibration"]["P1"]["full_rule_reject_pass_rate"] == 1.
+    rec = C.assign_tiers(sim)
+    for si in (0, 7):                                          # slot 7 is not certified: same rule
+        cal = rec["slots"][si]["conditions"]["calibration"]["P1"]
+        assert cal["full_rule_reject_pass_rate"] == 1. and cal["full_rule_reject_fail_rate"] == 0.
+    sim.proxy_d2 = {k: np.full(K, .5) for k in PX}             # R2 above the tier blocks every pass
+    assert C.assign_tiers(sim)["slots"][0]["conditions"]["calibration"]["P1"]["full_rule_reject_pass_rate"] == 0.
+    sim.proxy_p = {k: (np.full(K, .06), np.full(K, 1.)) for k in PX}     # marginal p above 0.05: no rejection
+    sim.proxy_d2 = {k: np.full(K, .01) for k in PX}
+    assert C.assign_tiers(sim)["slots"][0]["conditions"]["calibration"]["P1"]["full_rule_reject_pass_rate"] == 0.
 
 
 def test_proxy_r2_numerators_and_validation():
