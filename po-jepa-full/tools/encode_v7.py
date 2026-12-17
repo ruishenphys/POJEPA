@@ -228,11 +228,16 @@ def main():
                                      "换一个输出目录，或者先移走旧特征")
             if SCHEDULE_SOURCE in generator_sources:
                 # DSET3-fix1（Codex DSET3 P2-1）：动作生成器改过的旧轨迹不能跳过，否则新旧动作日程混在一个数据集里
-                old = json.loads((folder/"manifest.json").read_bytes())["generation"]["generator_source_sha256"]
+                old_gen = json.loads((folder/"manifest.json").read_bytes())["generation"]
+                old = old_gen["generator_source_sha256"]
                 if old.get(SCHEDULE_SOURCE) != generator_sources[SCHEDULE_SOURCE]:
                     raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 physlaw/schedule.py 生成的（SHA "
                                      f"{str(old.get(SCHEDULE_SOURCE))[:12]}，现在 {generator_sources[SCHEDULE_SOURCE][:12]}）；"
                                      "换一个输出目录，或者先移走旧特征")
+                if old_gen.get("v13_choices") != dict(variants.V13_CHOICES):
+                    # DSET3-fix2（Codex DSET3-fix1 P2-1）：S8 决定开关换过选项，参数区间不同，不能混在一个目录里
+                    raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一组 S8 决定选项生成的（{old_gen.get('v13_choices')}，"
+                                     f"现在 {dict(variants.V13_CHOICES)}）；换一个输出目录，或者先移走旧特征")
             continue
         if folder.exists():
             shutil.rmtree(folder)       # 上次中断留下的半成品
@@ -303,6 +308,8 @@ def main():
                             encoder_load_report=load_report, upstream_commit=vjepa.UPSTREAM_COMMIT,
                             preprocess=space_cache.preprocess_record(resolution) if spaced else cache._v7_preprocess_record(),
                             generator_source_sha256=generator_sources,
+                            # DSET3-fix2（Codex DSET3-fix1 P2-1）：S8 决定开关（V13_CHOICES）换数据区间但不换数据串，记下来
+                            **({"v13_choices": dict(variants.V13_CHOICES)} if SCHEDULE_SOURCE in generator_sources else {}),
                             environment=environment,
                             preprocess_rule="reset_same_trajectory_generator_state_before_each_single_frame",
                             # S25-fix3（Codex 复审 S25-fix1 的 P3-2）：每次送进编码器的帧数。分批会改浮点结果，
@@ -715,7 +722,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                                  f"{systems.control_period(spec.system)}），或记的不对")
         if getattr(spec.knobs, "schedule", None) == "v13":
             # DSET3-fix1（Codex DSET3 P2-1）：同一数据集的轨迹必须是同一版 physlaw/schedule.py 生成的
-            schedulers.add(m["generation"]["generator_source_sha256"].get(SCHEDULE_SOURCE))
+            choices = m["generation"].get("v13_choices")
+            schedulers.add((m["generation"]["generator_source_sha256"].get(SCHEDULE_SOURCE),
+                            None if choices is None else json.dumps(choices, sort_keys=True)))
         records.append(dict(trajectory_id=tid, split=m["split"], manifest_sha256=complete["manifest_sha256"],
                             evidence_role=m["generation"]["evidence_role"],
                             max_abs=m["feature_stats"]["max_abs"],
@@ -724,9 +733,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if missing:
         raise SystemExit(f"还有 {len(missing)} 条没编码完（例如 {missing[:5]}），先把所有分片跑完"
                          + ("（前 2000 条用 reuse，其余用 encode）" if spec.base is not None else ""))
-    if len(schedulers) > 1 or None in schedulers:
-        raise ValueError(f"{spec.tag} 的轨迹来自 {len(schedulers)} 版不同的 physlaw/schedule.py（或没有记），新旧动作日程不能混在"
-                         "一个数据集里")
+    if len(schedulers) > 1 or any(None in pair for pair in schedulers):
+        raise ValueError(f"{spec.tag} 的轨迹来自 {len(schedulers)} 组不同的（physlaw/schedule.py 版本, S8 决定选项）（或没有记），"
+                         "新旧动作日程或参数区间不能混在一个数据集里")
     if len(generators) > 1:
         raise ValueError(f"{spec.tag} 的轨迹来自 {len(generators)} 版不同的 tabletop.py（SHA "
                          f"{sorted(str(g)[:12] for g in generators)}），新旧物理不能混在一个数据集里")

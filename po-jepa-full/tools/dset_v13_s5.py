@@ -97,12 +97,18 @@ def boot_upper(y, pb, ps, groups=None, reps=500, seed=3):
 
 
 def redraw(rows, scene, rep):
+    """CRT redraw of the new segment's values with the real sampler. DSET3-fix2 (Codex DSET3-fix1 P2-2): seeded by (rep,
+    trajectory, segment start), so windows of one trajectory that point at the same future segment (all-starts mode) get the
+    same redrawn values, as the real data would."""
     sched = S.schedule_of(scene)
-    out = []
-    for j, (i, s, new, prev) in enumerate(rows):
-        g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([99, rep, j])))
-        L, u, _ = S._draw_phase(g, new.phase, sched)
-        out.append([u[0], u[1], L])
+    out, seen = [], {}
+    for i, s, new, prev in rows:
+        key = (i, new.start)
+        if key not in seen:
+            g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([99, rep, int(i), int(new.start)])))
+            L, u, _ = S._draw_phase(g, new.phase, sched)
+            seen[key] = [u[0], u[1], L]
+        out.append(seen[key])
     return np.array(out, dtype=float)
 
 
@@ -133,25 +139,31 @@ def run(scene, R, reps=100, all_starts=False, null_upper=20):
 
 
 def positive_control(scene, R, strengths=(.01, .02, .05), reps=10, all_starts=True):
-    """Known-strength leak: y' = y + a std(y) z, z = the standardised first state feature (plus a fresh N(0,1) mix per rep so the
-    reps differ), a = sqrt(r/(1-r)) so the state explains a share r of the variance of y'. Detection = share of reps where the
-    gate fails (upper95 >= 0.02). The gate should catch r = 0.05 and mostly r = 0.02."""
+    """Known-strength leak beyond the baseline: z = a random combination of the standardised state features, residualised on
+    the baseline features (least squares with intercept) and standardised, so the injected part is new information the
+    baseline cannot predict linearly (DSET3-fix2, Codex DSET3-fix1 P2-3); y' = y + a std(y) z with a = sqrt(r/(1-r)), so z
+    explains a share r of the variance of y'. Detection = share of reps where the gate fails (upper95 >= 0.02). The share
+    of z that the baseline still explains after residualising is reported (baseline_r2_of_leak)."""
     rows = windows(R, scene, all_starts=all_starts)
     B, Xs = features(R, rows, scene)
     Y = targets(rows)
     groups = np.array([i for i, *_ in rows])
     out = {}
     for r in strengths:
-        a = (r/(1.-r))**.5; det = []; gains = []
+        a = (r/(1.-r))**.5; det = []; gains = []; base_r2 = []
         for rep in range(reps):
             g = np.random.default_rng([rep, int(r*1000)])
             w = g.normal(size=Xs.shape[1]); z = (Xs-Xs.mean(0))/Xs.std(0)@w
+            A = np.hstack((np.ones((len(B), 1)), B))
+            z = z-A@np.linalg.lstsq(A, z, rcond=None)[0]
             z = (z-z.mean())/z.std()
+            base_r2.append(r2(z, oof(B, z, groups)))
             y = Y[:, 0]+a*Y[:, 0].std()*z
             g0, pb, ps = gain(B, Xs, y, groups)
             up = boot_upper(y, pb, ps, groups, reps=200)
             det.append(up >= .02); gains.append(g0)
-        out[str(r)] = {"detected_share": float(np.mean(det)), "gain_median": float(np.median(gains))}
+        out[str(r)] = {"detected_share": float(np.mean(det)), "gain_median": float(np.median(gains)),
+                       "baseline_r2_of_leak_median": float(np.median(base_r2))}
     return out
 
 
@@ -160,7 +172,10 @@ if __name__ == "__main__":
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 100
     all_starts = len(sys.argv) > 3 and sys.argv[3] == "all"
     positive = len(sys.argv) > 4 and sys.argv[4] == "positive"
+    only = sys.argv[5] if len(sys.argv) > 5 else None
     for scene, drive in (("double_well", (3., 12.)), ("pendulum", None)):
+        if only and scene != only:
+            continue
         R = M.build(scene, range(2000), drive=drive)
         out[scene] = run(scene, R, reps, all_starts)
         if positive:

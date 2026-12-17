@@ -43,6 +43,14 @@ def gate(ok, value, note=""):
     return {"verdict": "pass" if ok else "FAIL", "value": value, "note": note}
 
 
+def missing(what):
+    """DSET3-fix2 (Codex DSET3-fix1 P2-5): no evidence for the selected definition is never a pass."""
+    return {"verdict": "MISSING", "value": "-", "note": what}
+
+
+PC_LINE = .8        # S5 under D2 = A: the positive control at r = 0.05 must be caught in >= 80 % of its reps
+
+
 def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     main = load(d, "main_scenes_dryrun.json"); m1 = load(d, "m1_v13_summary.json"); m1x = load(d, "m1_v13_t16_cm.json")
     m2 = load(d, "m2_s1_variants.json"); m3 = load(d, "m3_v13_summary.json"); s5a = load(d, "s5_main_all_grouped.json")
@@ -94,34 +102,42 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     # ---- S5 main scenes
     for scene in ("double_well", "pendulum"):
         src = s5a if rev else s5one
-        if src is None:
-            continue
+        if src is None or scene not in src:
+            out[(scene, "S5")] = missing("no S5 result file for this definition"); continue
         r = src[scene]
         ok = all(r[k]["gain_upper95"] < S5_UP and r[k]["crt_p"] >= S5_P for k in ("u_x", "u_y", "length"))
         worst = max(r[k]["gain_upper95"] for k in ("u_x", "u_y", "length"))
         note = "all starts, grouped folds" if rev else "one start per trajectory"
-        if rev and "positive_control" in r:
+        if rev:
+            if not r.get("all_starts") or "positive_control" not in r or "0.05" not in r["positive_control"]:
+                out[(scene, "S5")] = missing("revised S5 needs the all-starts run with a positive control"); continue
             pc = r["positive_control"]
             note += "; positive control detected " + ", ".join(f"r={k}: {v['detected_share']:.0%}" for k, v in pc.items())
+            ok = ok and pc["0.05"]["detected_share"] >= PC_LINE
         out[(scene, "S5")] = gate(ok, f"worst upper95 {worst:.3f}", note)
     # ---- M1
-    if rev and m1x and "S1_cm" in m1x:
-        c = m1x["S1_cm"]
-        out[("M1", "S1")] = gate(c["denominator_share"] >= S1_DEN and c["pass_in_denominator"] >= S1_PASS,
-                                 f"den {c['denominator_share']:.1%}, pass {c['pass_in_denominator']:.1%}", "centre of mass, measured")
+    if rev:
+        c = (m1x or {}).get("S1_cm")
+        out[("M1", "S1")] = (gate(c["denominator_share"] >= S1_DEN and c["pass_in_denominator"] >= S1_PASS,
+                                  f"den {c['denominator_share']:.1%}, pass {c['pass_in_denominator']:.1%}",
+                                  "centre of mass, measured; damped reference")
+                             if c else missing("revised M1 S1 needs m1_v13_t16_cm.json (S1_cm)"))
     else:
         s1 = m1["S1"]
         out[("M1", "S1")] = gate(s1["denominator_share"] >= S1_DEN and (s1["pass_rate"] or 0) >= S1_PASS,
                                  f"den {s1['denominator_share']:.1%}", "spring extensions (r10)")
-    if rev and m1x and "S4_T16" in m1x:
-        s4 = m1x["S4_T16"]["by_class"]
-        out[("M1", "S4")] = gate(min(s4.values()) >= S4_LINE, f"T=16 min class {min(s4.values()):.0%}")
+    if rev:
+        t = (m1x or {}).get("S4_T16")
+        out[("M1", "S4")] = (gate(min(t["by_class"].values()) >= S4_LINE, f"T=16 min class {min(t['by_class'].values()):.0%}")
+                             if t else missing("revised M1 S4 needs m1_v13_t16_cm.json (S4_T16)"))
     else:
         s4 = m1["S4_T8"]["by_class"]
         out[("M1", "S4")] = gate(min(s4.values()) >= S4_LINE, f"T=8 min class {min(s4.values()):.0%}")
     out[("M1", "S6")] = gate(not m1["S6"]["cells_over_16"], f"p95 {m1['S6']['p95_px']:.1f}")
     # ---- M2 (new friction)
-    if m2:
+    if not m2:
+        out[("M2", "S1")] = missing("no m2_s1_variants.json")
+    else:
         k = "displacement" if rev else "r10"
         r = m2[k]
         out[("M2", "S1")] = gate(r["denominator_share"] >= S1_DEN and r["pass_rate"] >= S1_PASS,
@@ -136,10 +152,9 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
         out[("M3", "S1")] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate"] >= S1_PASS,
                                  f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate']:.0%}", "free flight only (r10)")
     if rev:
-        v = m3.get("S4_T16_diagnostic", {}).get("share_ge_3f")
         by = m3.get("S4_T16_diagnostic", {}).get("by_class")
-        val = min(by.values()) if by else v
-        out[("M3", "S4")] = gate(val is not None and val >= S4_LINE, f"T=16 {'min class ' if by else ''}{val:.0%}" if val else "n/a")
+        out[("M3", "S4")] = (gate(min(by.values()) >= S4_LINE, f"T=16 min class {min(by.values()):.0%}") if by
+                             else missing("revised M3 S4 needs S4_T16_diagnostic.by_class"))
     else:
         s4 = m3["S4_T8"]["by_class"]
         out[("M3", "S4")] = gate(min(s4.values()) >= S4_LINE, f"T=8 min class {min(s4.values()):.0%}")
@@ -148,6 +163,7 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
 
 
 def table(v, d1, d2):
+    """MISSING rows count as not passed."""
     lines = [f"Gate verdicts, decision 1 = {d1}, decision 2 = {d2}", "", "| system | gate | verdict | value | note |",
              "|---|---|---|---|---|"]
     for (s, g), r in v.items():

@@ -25,6 +25,13 @@ M = [
      "0 if x_history is not None else 0"),
     ("src/po_jepa/physlaw/experiments.py", '"final_well_changed": bool(a[-1] != 0 and b[-1] != 0 and a[-1] != b[-1])',
      '"final_well_changed": bool(a[-1] != b[-1])'),
+    # DSET3-fix2
+    ("tools/encode_v7.py", '                if old_gen.get("v13_choices") != dict(variants.V13_CHOICES):',
+     '                if False:'),
+    ("tools/encode_v7.py", '**({"v13_choices": dict(variants.V13_CHOICES)} if SCHEDULE_SOURCE in generator_sources else {}),',
+     '**({"v13_choices": {"D1": "A", "D3": "A"}} if SCHEDULE_SOURCE in generator_sources else {}),'),  # equivalent while V13_CHOICES is A/A
+    ("tools/dset_v13_m2.py", "        return L*L*(.5-x/6.+x*x/24.)", "        return L*L*(.5-x/6.)"),
+    ("tools/dset_v13_m2.py", "    return ref*g*drift(g, L)", "    return ref*drift(g, L)"),
 ]
 
 if __name__ == "__main__":

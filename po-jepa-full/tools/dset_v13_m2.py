@@ -118,13 +118,26 @@ def one(args):
     return out
 
 
+def drift(g, L):
+    """Displacement after L ticks of a unit constant acceleration from zero relative velocity under linear drag rate g:
+    (g L + expm1(-g L)) / g^2 = L^2 / 2 at g = 0. Series below g L = 1e-3 (the closed form cancels catastrophically there)."""
+    x = g*L
+    if x < 1e-3:
+        return L*L*(.5-x/6.+x*x/24.)
+    return (x+math.expm1(-x))/(g*g)
+
+
 def expected_dx(x):
-    """Expected counterfactual displacement of a damped push from rest relative to the no-push branch:
-    ref (L - (1 - exp(-gamma L)) / gamma), ref = steady velocity difference; undamped rows have no reference (None)."""
+    """Nominal counterfactual displacement of a damped push (r10 §6 S1 reference, same convention as the saturating velocity
+    reference ref = max(a - mu_k, 0) / gamma): the push and no-push branches start from the same state, so their difference
+    starts at zero velocity; with the net push acceleration a_net = ref * gamma acting on that difference under drag gamma, the
+    displacement difference after L ticks is a_net * drift(gamma, L). Nominal: kinetic friction taken as opposing the push for
+    the whole segment (as in the velocity reference). Undamped rows have no reference (None).
+    DSET3-fix2 (Codex DSET3-fix1 P2-6): stable for small gamma L (was ref (L - (1 - e^{-gamma L}) / gamma), which cancels)."""
     g, L, ref = x["gamma"], x["L"], x["ref"]
     if not g > 0. or not math.isfinite(ref):
         return None
-    return ref*(L-(1.-math.exp(-g*L))/g)
+    return ref*g*drift(g, L)
 
 
 def s1_variants(rows):

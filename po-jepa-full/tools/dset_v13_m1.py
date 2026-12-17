@@ -63,6 +63,15 @@ def slow_half_period(st):
     return math.pi/math.sqrt(nz.min()) if len(nz) else float("inf")
 
 
+def drift(g, L):
+    """Displacement after L ticks of a unit constant acceleration from zero relative velocity under linear drag rate g:
+    (g L + expm1(-g L)) / g^2 = L^2 / 2 at g = 0. Series below g L = 1e-3 (the closed form cancels catastrophically there)."""
+    x = g*L
+    if x < 1e-3:
+        return L*L*(.5-x/6.+x*x/24.)
+    return (x+math.expm1(-x))/(g*g)
+
+
 def static_ref(st, value):
     m = M.masses(st); n = len(m)
     F = np.zeros((n, 2)); F[0] = M.F0*np.asarray(value)
@@ -111,7 +120,9 @@ def one(i):
             cat = "weak" if ref < 3*F_PX else ("short" if L < half else "oscillatory")
             m = M.masses(st); xa = Ya[-1, :2*n].reshape(n, 2); xb = Yb[-1, :2*n].reshape(n, 2)
             cm = float(np.linalg.norm(m@(xa-xb))/m.sum())          # measured centre-of-mass displacement (walls included)
-            cm_ref = .5*M.F0*float(np.linalg.norm(seg.value))*L*L/m.sum()   # no-wall reference 1/2 F0 |u| L^2 / M
+            # no-wall reference: the centre of mass obeys M x'' = F - gamma M x' (gamma = c_i / m_i shared by every body), so
+            # the counterfactual difference is (F0 |u| / M) drift(gamma, L) (DSET3-fix2, Codex DSET3-fix1 P2-4: was undamped)
+            cm_ref = M.F0*float(np.linalg.norm(seg.value))/m.sum()*drift(float(st.params["gamma"]), L)
             rows.append({"cat": cat, "ok": bool(rms >= 3*F_PX), "L": L, "half_period": half, "ref": ref, "rms": rms,
                          "cm": cm, "cm_ref": cm_ref})
     out["s1"] = rows

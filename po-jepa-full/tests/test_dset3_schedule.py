@@ -341,3 +341,61 @@ def test_s8_pendulum_initial_default_is_bitwise_the_old_draw():
         assert np.array_equal(P.initial(tid, {}), old)
         q = P.initial(tid, {"init_angle": .6, "init_rate": .5})
         assert abs(q[0]) <= .6 and abs(q[1]) <= .5
+
+
+def test_encode_guards_schedule_version_and_s8_choices(tmp_path):
+    """Codex DSET3 P2-1 and DSET3-fix1 P2-1: under schedule=v13 the manifest records the schedule.py hash and the S8 decision
+    switches; encode refuses to skip and finalize refuses to collect trajectories made with another version or other choices."""
+    import hashlib
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from po_jepa import variants
+    root = Path(__file__).resolve().parents[1]
+    out = tmp_path/"double_well~horizon=64,prand=train,schedule=v13-40"
+    base = [sys.executable, "-B", str(root/"tools/encode_v7.py")]
+    args = ["--system", "double_well", "--variant", "horizon=64,prand=train,schedule=v13", "--trajectories", "40",
+            "--splits", "test", "--output", str(out)]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA")}
+    env["PYTHONPATH"] = str(root/"src")
+    subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu"], env=env, check=True, capture_output=True)
+    subprocess.run(base+["finalize"]+args, env=env, check=True, capture_output=True)
+    folders = sorted(p for p in out.iterdir() if p.is_dir())
+    m = json.loads((folders[0]/"manifest.json").read_text(encoding="utf-8"))
+    g = m["generation"]
+    assert "src/po_jepa/physlaw/schedule.py" in g["generator_source_sha256"] and g["v13_choices"] == variants.V13_CHOICES
+
+    def tamper(edit):
+        mm = json.loads(json.dumps(m)); edit(mm["generation"])
+        (folders[0]/"manifest.json").write_text(json.dumps(mm), encoding="utf-8")
+        sha = hashlib.sha256((folders[0]/"manifest.json").read_bytes()).hexdigest()
+        (folders[0]/"COMPLETE.json").write_text(json.dumps(dict(manifest_sha256=sha)), encoding="utf-8")
+        r1 = subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu"], env=env, capture_output=True, text=True)
+        r2 = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
+        return r1, r2
+
+    r1, r2 = tamper(lambda gen: gen.update(v13_choices={"D1": "C", "D3": "A"}))
+    assert r1.returncode != 0 and "S8 决定选项" in r1.stderr and r2.returncode != 0 and "S8 决定选项" in r2.stderr
+    r1, r2 = tamper(lambda gen: gen["generator_source_sha256"].update({"src/po_jepa/physlaw/schedule.py": "0"*64}))
+    assert r1.returncode != 0 and "physlaw/schedule.py" in r1.stderr and r2.returncode != 0
+    r1, r2 = tamper(lambda gen: gen.pop("v13_choices"))
+    assert r1.returncode != 0 and r2.returncode != 0
+
+
+def test_dry_run_drift_reference_is_stable_and_damped():
+    """Codex DSET3-fix1 P2-4 / P2-6: the damped constant-push displacement (g L + expm1(-g L)) / g^2 is stable for tiny drag
+    and matches L^2 / 2 at g = 0; the M2 expected displacement and the M1 centre-of-mass reference use it."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_m1 as T1
+    import dset_v13_m2 as T2
+    for mod in (T1, T2):
+        assert mod.drift(0., 16) == 128.
+        assert abs(mod.drift(1e-12, 16)-128.) < 1e-6 and abs(mod.drift(1e-6, 16)-127.99931733563537) < 1e-9
+        assert abs(mod.drift(1., 16)-15.000000112535174) < 1e-12
+        assert all(mod.drift(g, 16) > mod.drift(2*g, 16) for g in (1e-9, 1e-5, 1e-3, .1))
+    assert abs(T2.expected_dx({"gamma": 1e-9, "L": 16, "ref": 1e9})-128.) < 1e-3
+    assert T2.expected_dx({"gamma": 0., "L": 16, "ref": float("nan")}) is None
