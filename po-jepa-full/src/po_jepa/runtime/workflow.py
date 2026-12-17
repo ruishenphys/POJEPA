@@ -265,7 +265,7 @@ def write_v7_calibration(values,source):
     return path
 
 
-def calibrate_sigma_z(features,config):
+def calibrate_sigma_z(features,config,approved=None):
     """v7：在本数据集训练段的真实特征上标定建图带宽 σ_z（与 v4 real_feature_probe 相同规则）。
 
     W_ij 的特征项是 exp(-|Q Z_i - Q Z_j|^2/σ_z^2)，Q 是固定随机正交 16×1408（种子 1703）。
@@ -281,6 +281,8 @@ def calibrate_sigma_z(features,config):
     for tid in ids:
         for tick in cal['sigma_z_ticks']:
             w=data.cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+            if approved is not None and w.provenance['actual_manifest_sha256']!=approved['manifest_sha256_by_id'][tid]:
+                raise ValueError(f'轨迹 {tid} 的 manifest 和已核的整套缓存不一致：σ_z 不标定')
             z=w.inputs.raw_z[0].double()@q.T
             pairs.append((z[:,None]-z[None]).square().sum(-1)[off])
     pairs=torch.cat(pairs)
@@ -362,9 +364,11 @@ def calibrate_weights(features,output,device):
         if path.exists() and record.exists() and path.name in read(record).get('files',{}):
             raise ValueError(f'{path.name} 是从 v7 导入的（{checks.IMPORT_RECORD} 有记录）：本目录不能重新 calibrate 覆写它；'
                              'v8 的标定请在另一份工作树里跑')
+    # TT5-fix1（Codex TT5 P1）：σ_z 直接读窗口，先核整套缓存（沙盒还核生成器版本），再逐窗口核 manifest，旧缓存不能写进标定
+    approved=data.approved_cache_metadata(Path(features),splits=('train',)) if checks.is_v7() else None
     output.mkdir(parents=True,exist_ok=False)
     if checks.is_v7():
-        sigma=calibrate_sigma_z(features,checks.load_protocol())
+        sigma=calibrate_sigma_z(features,checks.load_protocol(),approved=approved)
         print(f"v7 σ_z 标定：{sigma['sigma_z']:.4f}（{data.datasets.active().tag}）",flush=True)
         write_v7_calibration(dict(sigma_z=sigma['sigma_z'],time_weight=None,space_weight=None),f'σ_z 已标定，λ 标定中；{output.name}')
         cache._write_json(output/'sigma_z.json',sigma)
