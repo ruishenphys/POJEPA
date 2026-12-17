@@ -19,23 +19,26 @@ Changes against forced_bodies (each scene its own random-stream namespace, physl
 its datasets are untouched):
 - coupling and body count fixed per scene (spec §16.1: the visible configuration, the mechanisms and the way the action acts are
   fixed inside a scene); the Choice "mode" is gone from the coefficient table and written into params by setup();
-- kinetic friction mu = mu_k g_f on 0 (40 %) or U(0, 0.3], extrapolation (0.3, 0.6] (v1.3 dry run F2, DSET3 thread's choice:
-  the old 0.6 range left bodies standing still without information; 0.3–0.6 is the high-friction challenge set);
+- gains and dissipation ranges from CONFIGS[ACTIVE] (C4: G0 3.0, F0 3.5, mu on 0 (40 %) or U(0, 0.15], extrapolation
+  (0.15, 0.3], gamma in [0, 0.2]); every push beats the largest static friction (static_floor_of, Jerry 14:18 UTC);
 - extrapolation and combination corners only on coefficients that act on the frames of the scene (a mass the action does not
   touch only shows in the rare disc-disc collisions, so it gets no extrapolation range);
-- actions from the v1.3 schedule (physlaw.schedule, horizon 64, context 32, starts 32..56), with the M2 row of the table; an A0
-  trajectory starts at rest (a0_rest_start); E rests after every push (Jerry 2026-12-17 11:01 UTC) with a provisional settle;
+- actions from the v1.4 schedule rows (physlaw.schedule PUCK_SCENES: forced_bodies' shape, per-length floors at sigma 1.21),
+  horizon 64, context 32, starts 32..56; an A0 trajectory starts at rest (a0_rest_start); rests of 6-12 ticks after pushes;
+- post-generation acceptance (Jerry 16:03 UTC, learnability.AcceptRule): generate_accepted() regenerates a trajectory as a
+  whole (every random stream, learnability.retry_entropy; the protocol class kept) while one full-window segment stays under
+  3 sigma, a push into a wall included;
 - the ring marker is drawn only where one body is singled out by the action (push_one_puck_of_many);
 - metadata: generator_scene_id = "<physics system>/<generator>", and physics_system / system_order / scene_order
   (physlaw.textbook.catalog_meta).
-Open (owned by V14-core): the per-push-length minimum amplitude u_min(L) that replaces the weak-force tier, and the measured
-settle; the scene rows move to its v1.4 schedule table when that interface lands.
 """
 import math
 
 import numpy as np
 
-from . import core, schedule, textbook
+from contextlib import contextmanager
+
+from . import core, learnability, schedule, textbook
 from .core import Coef, Setup
 from .mechanics import BOX, ForcedBodies
 from .render import MARKER_COLOR, Canvas
@@ -90,6 +93,32 @@ def static_floor_of(model, margin: float = STATIC_MARGIN) -> float:
     return math.ceil(round(margin*worst*100, 9))/100
 
 
+WALL_SLACK = 3.          # px: a disc whose centre is within radius + 3 px of a wall touches it (reason "wall", reported only)
+
+
+def pushes_into_wall(x: np.ndarray, u, radius: float) -> bool:
+    """Some disc (centres x [n, 2]) touches a wall (within radius + WALL_SLACK) and the action has a component into that wall."""
+    x = np.asarray(x, float); d = np.asarray(u, float)
+    lo = (x <= radius+WALL_SLACK) & (d < 0)
+    hi = (x >= BOX-radius-WALL_SLACK) & (d > 0)
+    return bool((lo | hi).any())
+
+
+@contextmanager
+def _attempt(a: int):
+    """Inside: every core.rng draw (coefficients 16, initial state 0, appearance 14, actions 1) uses the entropy of acceptance
+    attempt a (learnability.retry_entropy: attempt 0 = the plain entropy, bit-identical to generation without acceptance)."""
+    if a == 0:
+        yield
+        return
+    plain = core.rng
+    core.rng = lambda system, tid, stream, replica=None: learnability.rng_retry(a, *core.entropy(system, tid, stream, replica))
+    try:
+        yield
+    finally:
+        core.rng = plain
+
+
 class TextbookPucks(ForcedBodies):
     """One scene of the kinematics or newton system: forced_bodies with a fixed coupling (MODE) and body count (COUNTS)."""
     MODE = ""
@@ -127,28 +156,88 @@ class TextbookPucks(ForcedBodies):
         return {"n": n, "x0": pos[:n], "v0": vel[:n]}
 
     # —— actions (v1.3 schedule, stream 1) ——
-    def plan(self, trajectory_id) -> schedule.Schedule:
-        """The schedule of an id (open loop: drawn from the action stream only, never from a state or a coefficient)."""
-        return schedule.generate(self.name, core.rng(self.name, trajectory_id, core.STREAM_ACTION), HORIZON, version="v14")
+    def plan(self, trajectory_id, attempt: int = 0) -> schedule.Schedule:
+        """The schedule of an id (open loop: drawn from the action stream only, never from a state or a coefficient). attempt
+        >= 1 (acceptance retry): the retry entropy, the protocol class of attempt 0 kept (learnability.generate_accepted)."""
+        if attempt == 0:
+            return schedule.generate(self.name, core.rng(self.name, trajectory_id, core.STREAM_ACTION), HORIZON, version="v14")
+        cls = self.plan(trajectory_id).cls
+        g = learnability.rng_retry(attempt, *core.entropy(self.name, trajectory_id, core.STREAM_ACTION))
+        return schedule.generate(self.name, g, HORIZON, cls, version="v14")
 
     def actions(self, trajectory_id) -> np.ndarray:
         return self.plan(trajectory_id).u
 
     def setup(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
-              palette: str = "main", params: dict | None = None, at_rest: bool | None = None) -> Setup:
+              palette: str = "main", params: dict | None = None, at_rest: bool | None = None, attempt: int = 0) -> Setup:
         """core.LawModel.setup plus: params["mode"] = the scene's coupling, the catalog fields in meta, and the initial velocities
         set to 0 when the trajectory's schedule is A0 (a0_rest_start; at_rest=None reads the id's own schedule class, True /
         False force it, e.g. for an experiment member whose actions come from another id)."""
         if params is not None and "mode" in params:
             raise ValueError(f"{self.name}: the coupling is fixed by the scene ({self.MODE})")
-        st = super().setup(trajectory_id, mode, shape, worlds, palette, params)
+        with _attempt(attempt):
+            st = super().setup(trajectory_id, mode, shape, worlds, palette, params)
         geo = dict(st.geometry)
         if at_rest is None:
             at_rest = schedule.schedule_of(self.name, "v14").a0_rest_start and self.plan(trajectory_id).cls == "A0"
         if at_rest:
             geo["v0"] = np.zeros_like(geo["v0"])
         return Setup(st.system, st.trajectory_id, {**st.params, "mode": self.MODE},
-                     {**st.meta, **self.catalog, "at_rest": bool(at_rest)}, geo, st.appearance)
+                     {**st.meta, **self.catalog, "at_rest": bool(at_rest), "accept_attempt": int(attempt)}, geo, st.appearance)
+
+    # —— post-generation acceptance (Jerry 2026-12-17 16:03 UTC; learnability.AcceptRule) ——
+    def segment_report(self, st: Setup, sch: schedule.Schedule, X: np.ndarray, rule: "learnability.AcceptRule" = None) -> dict:
+        """Production counterfactual of every non-zero segment (zero on [start, end), the rest as recorded), peak largest-body
+        position difference over ticks start .. min(end + after, H) (learnability.segment_effects' window). -> {"fail": [(start,
+        end, peak px, "wall" or None)], "cut_fail": n, "n_full": n, "n_cut": n}; "wall": the pushed puck touches a wall
+        (centre within radius + 3 px) and the push has a component into it (reported; it still rejects, Jerry 16:03)."""
+        rule = rule or learnability.AcceptRule()
+        n = self.n_of(st)
+        P = X[:, :2*n].reshape(len(X), n, 2)                    # index f = tick f - 1
+        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0}
+        for seg in sch.segments:
+            if seg.end <= seg.start or not any(seg.value):
+                continue
+            a, full = seg.start, seg.end+rule.after <= HORIZON
+            b = min(seg.end+rule.after, HORIZON)
+            u2 = sch.u.copy(); u2[seg.start:seg.end] = 0.
+            Y = self.advance(X[a+1], u2, st, a, b-a)
+            Q = Y[:, :2*n].reshape(len(Y), n, 2)
+            peak = float(np.linalg.norm(Q-P[a+1:b+2], axis=-1).max())
+            out["n_full" if full else "n_cut"] += 1
+            if peak >= rule.k*rule.sigma:
+                continue
+            if not full:
+                out["cut_fail"] += 1
+                continue
+            out["fail"].append((seg.start, seg.end, peak, "wall" if pushes_into_wall(P[a+1], seg.value, self.RADIUS) else None))
+        return out
+
+    def generate_accepted(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
+                          palette: str = "main", params: dict | None = None,
+                          rule: "learnability.AcceptRule" = None) -> tuple[Setup, schedule.Schedule, np.ndarray, dict]:
+        """setup + plan + trajectory under the acceptance rule: attempt 0, 1, ... until no full-window segment stays under
+        k sigma (a push into a wall included) or the integrator refuses the trajectory (reported under "error"); every random
+        stream changes with the attempt, the protocol class does not.
+        More than rule.max_attempts attempts raises. -> (setup, schedule, states, report with "attempt" and the failures of
+        every rejected attempt)."""
+        rule = rule or learnability.AcceptRule()
+        rejected = []
+        for a in range(rule.max_attempts+1):
+            sch = self.plan(trajectory_id, a)
+            st = self.setup(trajectory_id, mode, shape, worlds, palette, params, at_rest=(
+                schedule.schedule_of(self.name, "v14").a0_rest_start and sch.cls == "A0"), attempt=a)
+            try:
+                X = self.trajectory(st, sch.u)
+            except RuntimeError as e:          # integrator refusal (e.g. a disc pressed into a disc pressed into a wall):
+                rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": str(e)[:200]})   # counted, regenerated
+                continue
+            rep = self.segment_report(st, sch, X, rule)
+            if not rep["fail"]:
+                return st, sch, X, {"attempt": a, "rejected": rejected, "cut_fail": rep["cut_fail"], "n_full": rep["n_full"],
+                                    "n_cut": rep["n_cut"]}
+            rejected.append({"attempt": a, "cls": sch.cls, "fail": rep["fail"]})
+        raise RuntimeError(f"{self.name} {trajectory_id}: rejected {rule.max_attempts+1} times; the parameters need revisiting")
 
     def draw(self, states, setup: Setup, resolution: int = 256, background: str = "grid") -> np.ndarray:
         states = np.asarray(states, dtype=np.float64)

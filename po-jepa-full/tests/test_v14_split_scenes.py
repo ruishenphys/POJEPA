@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from po_jepa.physlaw import core, experiments as E, mechanics, schedule as S, textbook as TB, textbook_m2 as T, time_index
+from po_jepa.physlaw import core, experiments as E, learnability, mechanics, schedule as S, textbook as TB, textbook_m2 as T, time_index
 
 NAMES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 MULTI = ("tilt_many_pucks", "push_all_pucks", "push_one_puck_of_many")
@@ -264,3 +264,68 @@ def test_every_push_moves_the_puck(name):
     u[:8] = .95*want/T.STATIC_MARGIN*d                                  # just below the threshold: stays put
     y = m.advance(x, u, st, 0, 8)[-1][:2*n].reshape(n, 2)
     assert np.linalg.norm(y[0]-x0[0]) == 0.
+
+
+def test_acceptance_retry_streams_and_class():
+    """Attempt 0 is bit-identical to plain generation; a retry changes every random stream (coefficients, layout, colours,
+    actions) but keeps the protocol class (learnability.retry_entropy, generate_accepted's convention)."""
+    m = T.MODELS["push_all_pucks"]
+    for i in range(6):
+        a, b = m.setup(i), m.setup(i, attempt=0)
+        assert a.params == b.params and np.array_equal(a.geometry["x0"], b.geometry["x0"])
+        assert a.appearance["color_index"] == b.appearance["color_index"] and np.array_equal(m.plan(i).u, m.plan(i, 0).u)
+        r = m.setup(i, attempt=1)
+        assert r.params != a.params and not np.array_equal(r.geometry["x0"][:1], a.geometry["x0"][:1])
+        assert r.meta["accept_attempt"] == 1 and a.meta["accept_attempt"] == 0
+        assert m.plan(i, 1).cls == m.plan(i).cls
+        if m.plan(i).cls != "C":                                       # C: no action at all
+            assert not np.array_equal(m.plan(i, 1).u, m.plan(i).u) and not np.array_equal(m.plan(i, 2).u, m.plan(i, 1).u)
+
+
+def test_acceptance_rejects_a_push_into_a_wall_and_regenerates():
+    """tilt_single_puck 30508 at the end-point corner: an A0 push of 11 ticks into the bottom-right corner moves the puck
+    1.7 px (< 3 sigma = 3.63): attempt 0 is rejected with the reason "wall", attempt 1 passes (Jerry 16:03 UTC)."""
+    m = T.MODELS["tilt_single_puck"]
+    corner = {"gamma": T.GAMMA.hi, "mu": T.MU.hi, "ratio": T.RATIO.hi}
+    st, sch, X, rep = m.generate_accepted(30508, params=corner)
+    assert rep["attempt"] == 1 and st.meta["accept_attempt"] == 1 and sch.cls == "A0" == m.plan(30508).cls
+    (bad,) = rep["rejected"]
+    assert bad["attempt"] == 0 and len(bad["fail"]) == 1
+    a, b, peak, why = bad["fail"][0]
+    assert (a, b) == (35, 46) and 1. < peak < 3*1.21 and why == "wall"
+    assert np.array_equal(X, m.trajectory(st, sch.u))
+
+
+def test_acceptance_counts_cut_segments_only_and_caps_retries():
+    m = T.MODELS["push_single_puck"]
+    never = learnability.AcceptRule(k=1e9, after=64)           # every window runs past the clip: cut, counted only
+    _, _, _, rep = m.generate_accepted(3, rule=never)
+    assert rep["attempt"] == 0 and rep["n_full"] == 0 and rep["cut_fail"] == rep["n_cut"] > 0
+    with pytest.raises(RuntimeError, match="rejected 3 times"):
+        m.generate_accepted(3, rule=learnability.AcceptRule(k=1e9, max_attempts=2))
+
+
+def test_acceptance_regenerates_after_an_integrator_refusal(monkeypatch):
+    """An integrator refusal (tilt_many_pucks 30904 at the end-point corner: two discs pressed together into a corner, more
+    than 64 events in one substep) is counted as a rejection with its message and the trajectory is regenerated."""
+    m = T.MODELS["tilt_many_pucks"]
+    plain = type(m).trajectory
+    calls = []
+
+    def flaky(self, st, u, *a, **k):
+        calls.append(st.meta["accept_attempt"])
+        if st.meta["accept_attempt"] == 0:
+            raise RuntimeError("more than 64 events in one substep")
+        return plain(self, st, u, *a, **k)
+    monkeypatch.setattr(type(m), "trajectory", flaky)
+    st, _, _, rep = m.generate_accepted(2)
+    assert rep["attempt"] == 1 and rep["rejected"][0]["error"].startswith("more than 64") and calls == [0, 1]
+
+
+def test_wall_reason_both_sides_and_both_axes():
+    r = mechanics.ForcedBodies.RADIUS
+    for x, u, want in ((((r+2., 100.),), (-.3, 0.), True), (((r+2., 100.),), (.3, 0.), False),
+                       (((100., 256.-r-2.),), (0., .3), True), (((100., 256.-r-2.),), (0., -.3), False),
+                       (((100., r+2.9),), (.1, -.2), True), (((100., r+3.1),), (.1, -.2), False),
+                       (((256.-r-2.9, 100.),), (.2, 0.), True), (((128., 128.), (r+1., 50.)), (-.1, 0.), True)):
+        assert T.pushes_into_wall(np.array(x), u, r) is want, (x, u)

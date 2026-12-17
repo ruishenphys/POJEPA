@@ -31,6 +31,12 @@ M = [
     ("static floor left out of the rows", SCH, 'fl = {L: max(f, PUCK_STATIC_FLOOR[key]) for L, f in V14_FLOORS[key].items()}', 'fl = dict(V14_FLOORS[key])'),
     ("static floor ignores extrapolation", SC, 'for k in [None]+[k for k, c in C.items() if c.ext_hi is not None and c.ext_hi != c.hi])', 'for k in [None])'),
     ("static floor without margin", SCH, 'PUCK_STATIC_FLOOR = {"tilt_pucks": .18, "push_pucks": .31}', 'PUCK_STATIC_FLOOR = {"tilt_pucks": .15, "push_pucks": .26}'),
+    ('retry keeps the old actions', SC, '        g = learnability.rng_retry(attempt, *core.entropy(self.name, trajectory_id, core.STREAM_ACTION))', '        g = core.rng(self.name, trajectory_id, core.STREAM_ACTION)'),
+    ('retry keeps coefficients and layout', SC, '    if a == 0:\n        yield\n        return', '    if True:\n        yield\n        return'),
+    ('cut segments reject', SC, '            if not full:\n                out["cut_fail"] += 1', '            if False:\n                out["cut_fail"] += 1'),
+    ('acceptance never rejects', SC, '            if not rep["fail"]:', '            if True:'),
+    ('wall reason too narrow', SC, '    lo = (x <= radius+WALL_SLACK) & (d < 0)', '    lo = (x <= radius-WALL_SLACK) & (d < 0)'),
+    ("wall reason one axis only", SC, '    return bool((lo | hi).any())', '    return bool((lo | hi)[..., 0].any())'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]
 

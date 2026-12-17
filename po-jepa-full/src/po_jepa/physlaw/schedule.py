@@ -248,7 +248,7 @@ V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14)}
 # include 16 ticks after the push). A rests and B gaps use the same range.
 # PUCK_SIGMA: measured readout error 2026-12-17 15:23 UTC (slow pendulum 1.21 px, double well 1.08 px); the larger one until
 # V14-core writes the formal V14_SIGMA into the spec (the 1.08 and 2.3 tables are in the reference file).
-PUCK_SIGMA = 1.21
+PUCK_SIGMA = V14_SIGMA        # = learnability.SIGMA_PX = 1.21 (V14-core, spec §1)
 PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 PUCK_SETTLE = (6, 12)
 # Every push must move the puck (Jerry 2026-12-17 14:18 UTC): |u| >= the static floor of the coupling, 1.2 x the largest static
