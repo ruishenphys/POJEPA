@@ -748,8 +748,8 @@ class OscillatorNet(DiscSystem):
     Coefficients per trajectory (DSET1 range freeze, spec §3.2 I1b fix): m_i per body (log U[0.5, 2], extrap [2, 3]); one
     stiffness k shared by every spring (log U[k_a/2, 4 k_a], extrap [4 k_a, 5 k_a]); one damping rate gamma = c_i / m_i shared
     by every body (35 % exactly 0, else U[0, 0.4] / tick). Per-spring / per-body k and gamma failed I1b: changing one of them
-    moves one body or one spring, and the body-normalised RMS dilutes it below 2.2 f. Rest lengths l_e in [36, 60] px are
-    geometry (stream 0); initial offsets <= 16 px.
+    moves one body or one spring, and the body-normalised RMS dilutes it below 2.2 f. Rest lengths l_e in [54, 90] px (v1.3b;
+    v1.3: [36, 60]) are geometry (stream 0); initial offsets <= 16 px.
     Identifiable: free oscillation fixes only M^-1 K; the known force on body 0 fixes m0 and with it everything, so mass claims
     are judged only on windows whose context contains a non-zero action."""
     name = "oscillator_net"
@@ -762,7 +762,9 @@ class OscillatorNet(DiscSystem):
     DISPLACEMENT = 16.          # px: initial offset of each body from its template position (uniform in a disc)
     # v1.3b geometry (2026-12-17, Jerry: M1 learns springs, so discs should not meet): every rest length and the pentagon jitter
     # are 1.5 times the v1.3 values (lengths U[36, 60] -> U[54, 90], jitter +-3 -> +-4.5 px); disc radius, offsets, force gain
-    # and coefficients unchanged, so every pixel-level response (push, spring extension, step size) is unchanged; the centre
+    # and coefficients unchanged, so the pixel-level responses to the action and to the offsets (centre-of-mass push, spring
+    # extension) are unchanged; the initial spin keeps its angular velocity U[-0.05, 0.05], so its linear velocities grow 1.5x
+    # with the size (S6 step p95 8.27 -> 8.32 px on the training dry run); the centre
     # range shrinks from [96, 160] to [112, 144] so that the largest braced pentagon starts inside the walls
     REST_LENGTH = (54., 90.)    # px, each spring's template length (five draws; the pentagon uses the first as its side)
     JITTER = 4.5                # px, pentagon vertex jitter (uniform per coordinate)

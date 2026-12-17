@@ -24,7 +24,7 @@ Diagnosis on v1.3 (fast contact-free simulator, cross-checked against the real a
 | template centre | U[96, 160]^2 | `CENTER` = U[112, 144]^2 | self-chosen (largest braced pentagon starts inside the walls; [96, 160] put 3 of 5000 starts into a wall) |
 | pentagon springs | 5 (ring) | 10 (5 sides + 5 diagonals; every pair springed) | Jerry's decision 2026-12-17 12:20 UTC (option A of four; the others in the Chinese note `unified-plan/physics-dataset/redesign/2026-12-17_m1-geometry-enlarge.md` §5: fan 7 / ring / drop) |
 | topology table | module `TOPOLOGIES` | class attribute `OscillatorNet.TOPOLOGIES` (same dict) | lets tests rebuild the v1.3 five-ring |
-| radius 9, offsets 16, F0 = 2, coefficient ranges, schedule | unchanged | unchanged | every pixel-level response unchanged |
+| radius 9, offsets 16, F0 = 2, coefficient ranges, schedule | unchanged | unchanged | the responses to the action and to the offsets are unchanged in pixels; the initial spin keeps its angular velocity, so its linear velocities grow 1.5x |
 
 Stream-0 draws (count and order) are unchanged, so every v1.3b template is exactly the v1.3 template scaled by 1.5 about its centre,
 with the centre mapped [96, 160] -> [112, 144] (tested). The training topologies are enlarged with the held-out ones (otherwise
@@ -100,3 +100,15 @@ geometry with `FiveRing`, which inherits the same draw code, so a reordered draw
 | G09 pentagon back to the bare five-ring | `test_contact_window_share_heldout[pentagon]` |
 | G10 rotation drawn before the jitter | `test_v13b_geometry_pinned` (after the fix above) |
 | G11 centre range left wide | `test_v13b_geometry` |
+
+## 6. Review fix1 (Codex DSET3-M1GEO on a6d6d09: 0 P1, 3 P2, 1 P3)
+
+| finding | change |
+|---|---|
+| P2-1 layout assertions used numpy's default rtol = 1e-7 (about 1e-5 px at these coordinates), not the documented 1e-8 px | `rtol=0` in `test_v13b_geometry` and `test_v13b_geometry_pinned` (actual error about 5e-10 px) |
+| P2-2 the mutation script counted any non-zero exit (missing pytest, collection error) as caught | `verdict()`: caught only on exit 1 with a FAILED line and no ERROR; anything else is "error", never caught; the unmutated selection must pass first. Re-run: see below |
+| P2-3 the held-out gate test (ids 0..11) had no trajectory in the top m0 bin | ids 0..13 (the first range filling all nine bins) plus an assertion that every bin is populated |
+| P3 stale length range in the OscillatorNet docstring; "every pixel-level response unchanged" was too strong (spin velocities scale 1.5x) | docstring and comments corrected; this document's table too |
+
+Re-run of the 11 mutations with the strict verdicts on the fix1 tree: 11 caught, 0 errors (G10 by `test_v13b_geometry_pinned`).
+F1 test file: 71 passed.

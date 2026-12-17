@@ -324,9 +324,11 @@ def test_contact_window_share_training_topologies():
 @pytest.mark.parametrize("shape", ["quad", "pentagon"])
 def test_contact_window_share_heldout(shape):
     """v1.3b geometry: the held-out topologies pass the gate too (the v1.3 five-ring failed it: pentagon 46 %, gamma=0 bin
-    100 %). ids 0..11 of the audit sample; the 200-per-topology numbers are in the hand-off."""
-    recs = [contact_audit.audit(i, "train", shape) for i in range(12)]
+    100 %). ids 0..13 of the audit sample (the first range that fills all nine parameter bins: m0's top bin first appears at
+    id 13); the 200-per-topology numbers are in the hand-off."""
+    recs = [contact_audit.audit(i, "train", shape) for i in range(14)]
     sh = contact_audit.shares(recs)
+    assert set(sh["bins"]) == {f"{c}={b}" for c in ("gamma", "k", "m0") for b in range(3)}, sorted(sh["bins"])
     assert sh["errors"] == 0 and contact_audit.gate(sh) == [], contact_audit.gate(sh)
 
 
@@ -426,8 +428,8 @@ def test_v13b_geometry():
             new, old = M.geometry(tid, shape), RING.geometry(tid, shape)
             assert new["topology"] == old["topology"]
             c_new, c_old = new["rest"].mean(0), old["rest"].mean(0)
-            np.testing.assert_allclose(c_new, 112.+(c_old-96.)/2., atol=1e-9)
-            np.testing.assert_allclose(new["rest"]-c_new, 1.5*(old["rest"]-c_old), atol=1e-9)
+            np.testing.assert_allclose(c_new, 112.+(c_old-96.)/2., rtol=0, atol=1e-9)
+            np.testing.assert_allclose(new["rest"]-c_new, 1.5*(old["rest"]-c_old), rtol=0, atol=1e-9)
             if shape != "pentagon":                          # (pentagon: jittered sides and diagonals, no length range)
                 np.testing.assert_allclose(new["lengths"], 1.5*old["lengths"], rtol=1e-12)
                 assert 54.-1e-9 <= new["lengths"].min() and new["lengths"].max() <= 90.+1e-9
@@ -455,8 +457,8 @@ PINNED = {
 @pytest.mark.parametrize("key", sorted(PINNED, key=str))
 def test_v13b_geometry_pinned(key):
     geo = M.geometry(key[1], key[0])
-    np.testing.assert_allclose(geo["rest"], PINNED[key][0], atol=1e-8)
-    np.testing.assert_allclose(geo["x0"], PINNED[key][1], atol=1e-8)
+    np.testing.assert_allclose(geo["rest"], PINNED[key][0], rtol=0, atol=1e-8)       # absolute 1e-8 px (rtol 0: Codex P2-1)
+    np.testing.assert_allclose(geo["x0"], PINNED[key][1], rtol=0, atol=1e-8)
 
 
 def test_initial_states_never_overlap():

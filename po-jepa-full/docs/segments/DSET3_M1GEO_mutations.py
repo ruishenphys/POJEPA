@@ -2,7 +2,8 @@
 Each mutation applied alone; only the related tests of tests/test_f1_m1_contact.py (the -k selection below).
 Usage: python DSET3_M1GEO_mutations.py <path to po-jepa-full>.
 Result: first run 10 of 11 (G10 survived: the scaling test compares two models sharing the draw code); after adding
-test_v13b_geometry_pinned, 11 of 11 (G10 fails the pinned layouts)."""
+test_v13b_geometry_pinned, 11 of 11 (G10 fails the pinned layouts). Review fix1 (Codex P2-2): strict verdicts (a real
+FAILED line, the unmutated selection passing first); re-run on the fix1 tree: 11 caught, 0 errors, of 11."""
 import json
 import pathlib
 import subprocess
@@ -27,18 +28,39 @@ MUT = [
  ("G11 rest lengths scaled 1.5 but the centre range left wide (starts may touch a wall)", "CENTER = (112., 144.)", "CENTER = (90., 166.)"),
 ]
 orig = SRC.read_text()
+
+
+def run_tests():
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_f1_m1_contact.py",
+                           "-k", SELECT], cwd=ROOT, capture_output=True, text=True,
+                          env={"PYTHONPATH": "src", "PATH": "/usr/bin:/bin:/usr/local/bin"})
+
+
+def verdict(r):
+    """True: a real test failure (pytest exit 1 with a FAILED line and no collection error); False: the selection passed
+    (exit 0, at least one test); None: anything else (missing pytest, collection or usage error, no test selected) -- never
+    counted as caught (Codex DSET3-M1GEO P2-2)."""
+    out = r.stdout.splitlines()
+    failed = [l for l in out if l.startswith("FAILED")]
+    errors = any(l.startswith("ERROR") for l in out) or "error" in (out[-1] if out else "error")
+    if r.returncode == 1 and failed and not errors:
+        return True, failed[0]
+    if r.returncode == 0 and out and " passed" in out[-1]:
+        return False, out[-1]
+    return None, (r.stdout+r.stderr).strip().splitlines()[-3:]
+
+
 results = []
+base = verdict(run_tests())
+assert base[0] is False, f"the unmutated selection must pass first: {base}"
 try:
     for name, old, new in MUT:
         assert orig.count(old) == 1, name
         SRC.write_text(orig.replace(old, new))
-        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_f1_m1_contact.py",
-                            "-k", SELECT], cwd=ROOT, capture_output=True, text=True,
-                           env={"PYTHONPATH": "src", "PATH": "/usr/bin:/bin:/usr/local/bin"})
-        failed = [l for l in r.stdout.splitlines() if l.startswith("FAILED")]
-        results.append({"mutation": name, "caught": r.returncode != 0,
-                        "first_failure": failed[0] if failed else r.stdout.strip().splitlines()[-1]})
+        caught, detail = verdict(run_tests())
+        results.append({"mutation": name, "caught": caught, "detail": detail})
         print(results[-1], flush=True)
 finally:
     SRC.write_text(orig)
-print(json.dumps({"caught": sum(x["caught"] for x in results), "of": len(results)}))
+print(json.dumps({"caught": sum(x["caught"] is True for x in results), "errors": sum(x["caught"] is None for x in results),
+                  "of": len(results)}))
