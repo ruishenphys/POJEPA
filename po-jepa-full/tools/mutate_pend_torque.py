@@ -2,7 +2,8 @@
 runs tests/test_v14_pend_torque.py (and tests/test_v14_core.py), expects a failure, restores the file.
 
 Usage: python tools/mutate_pend_torque.py [python executable] [extra pytest args, e.g. --basetemp DIR]
-A mutation counts as caught only when pytest exits 1 with a failed test (exit 2-5: the tests did not run -> MISSED); the
+A mutation counts as caught only when pytest exits 1 and its JUnit report has a test that failed in its call phase (setup or
+collection errors and exits 2-5 -> MISSED); the
 unmutated tree must pass first. Files are read and written as UTF-8 (they hold non-ASCII comments).
 """
 import subprocess
@@ -31,17 +32,32 @@ MUTATIONS = [
 ]
 
 
+def judge(code: int, junit_xml: str) -> bool:
+    """Caught <=> pytest exit 1 and the JUnit report holds at least one test whose call phase failed (<failure> element).
+    Setup / teardown / collection errors are <error> elements and never count, whatever their message says (Codex
+    V14-pend-torque fix1 P2: a setup error whose text contains " failed" was counted as caught)."""
+    if code != 1:
+        return False
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(junit_xml)
+    return any(tc.find("failure") is not None for tc in root.iter("testcase"))
+
+
 def _pytest(py, extra):
-    """pytest exit code and output. Exit 1 = tests ran and at least one failed; 0 = all passed; anything else (2 interrupted
-    or collection error, 3 internal error, 4 usage error, 5 no tests) means the tests did not run (Codex V14-pend-torque P2)."""
-    r = subprocess.run([py, "-m", "pytest", "-q", "-x", "--noconftest", "-p", "no:cacheprovider", *extra,
-                        "tests/test_v14_pend_torque.py", "tests/test_v14_core.py"], cwd=ROOT, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=900)
-    return r.returncode, r.stdout+r.stderr
+    """-> (exit code, output, JUnit XML text). Exit 1 = tests ran and at least one failed; 0 = all passed; anything else
+    (2 interrupted or collection error, 3 internal error, 4 usage error, 5 no tests) means the tests did not run."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        xml = Path(d)/"report.xml"
+        r = subprocess.run([py, "-m", "pytest", "-q", "-x", "--noconftest", "-p", "no:cacheprovider", f"--junitxml={xml}",
+                            *extra, "tests/test_v14_pend_torque.py", "tests/test_v14_core.py"], cwd=ROOT, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=900)
+        report = xml.read_text(encoding="utf-8") if xml.exists() else "<testsuites/>"
+    return r.returncode, r.stdout+r.stderr, report
 
 
 def main(py=sys.executable, *extra):
-    code, out = _pytest(py, extra)                             # the unmutated tree must pass first
+    code, out, _ = _pytest(py, extra)                          # the unmutated tree must pass first
     if code != 0:
         print(out[-3000:]); raise SystemExit(f"baseline run did not pass (exit {code}): no mutation is judged")
     caught = 0
@@ -51,10 +67,10 @@ def main(py=sys.executable, *extra):
         assert src.count(old) == 1, f"{name}: pattern not unique in {rel}"
         path.write_text(src.replace(old, new), encoding="utf-8")
         try:
-            code, out = _pytest(py, extra)
+            code, out, report = _pytest(py, extra)
         finally:
             path.write_text(src, encoding="utf-8")
-        ok = code == 1 and " failed" in out                   # a real test failure, not a crash or a collection error
+        ok = judge(code, report)                               # a real test failure, not a setup / collection error
         caught += ok
         print(f"{'caught' if ok else 'MISSED'}: {name} (exit {code})", flush=True)
         if code not in (0, 1):

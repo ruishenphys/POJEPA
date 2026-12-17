@@ -183,3 +183,17 @@ def test_registered_pendulum_row_matches_reference():
     assert rc["passed"] and rc["rounds"][-1]["n_full_fail"] == 0
     assert {int(k): v for k, v in rc["final_floors"].items()} == {L: row.amp.floor(L) for L in row.amp.lengths}
     assert tuple(rc["settle"]) == row.settle
+
+
+# ———————————————— deliberate-breakage tool judges only real test failures ————————————————
+def test_mutation_tool_judge():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mutate_pend_torque", Path(__file__).resolve().parents[1]/"tools/mutate_pend_torque.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    call_fail = '<testsuites><testsuite><testcase name="t"><failure message="assert 1 == 2"/></testcase></testsuite></testsuites>'
+    setup_err = ('<testsuites><testsuite><testcase name="t"><error message="failed on setup with &quot;RuntimeError: '
+                 'fixture failed&quot;"/></testcase></testsuite></testsuites>')
+    passed = '<testsuites><testsuite><testcase name="t"/></testsuite></testsuites>'
+    assert mod.judge(1, call_fail)
+    assert not mod.judge(1, setup_err)            # Codex fix1 P2: only a setup error, message contains "failed" -> MISSED
+    assert not mod.judge(0, passed) and not mod.judge(2, call_fail) and not mod.judge(1, passed)
