@@ -83,5 +83,6 @@ def certification_inputs(seed=0, n=200, levels=None, oracle=.02, broken=()):
             if nm == "N4":
                 e_n4 = e
         out[s] = SlotInput(M, orc, sar, nulls, WindowErrors(e_sar, den, cl), WindowErrors(e_n4, den, cl),
-                           min_signal_ok=True, robustness_ok=s.key not in broken, second_reader_ok=True)
+                           min_signal_ok=True, robustness_ok=s.key not in broken, second_reader_ok=True,
+                           trajectory_ids=np.arange(n))
     return out

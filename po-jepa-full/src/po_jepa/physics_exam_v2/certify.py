@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -73,10 +73,15 @@ class WindowErrors:
         self.cluster = np.asarray(self.cluster, np.int64)
         if not (self.err.shape == self.den.shape == self.cluster.shape and self.err.ndim == 1):
             raise ValueError("window arrays must be [W] and equal")
+        for name, a in (("errors", self.err), ("denominators", self.den)):
+            if not np.isfinite(a).all() or (a < 0).any():
+                raise ValueError(f"window {name} must be finite and non-negative")
 
 
 @dataclass
 class SlotInput:
+    """One slot on the certification set. trajectory_ids [n] fixes the cluster order; every slot of a scene must use the
+    same trajectories in the same order (the Monte Carlo draws one set of trajectory indices per scene)."""
     M: np.ndarray
     oracle: Predictor
     sar: Predictor
@@ -86,9 +91,15 @@ class SlotInput:
     min_signal_ok: bool
     robustness_ok: bool
     second_reader_ok: bool
+    trajectory_ids: np.ndarray
 
     def __post_init__(self):
         self.M = np.asarray(self.M, np.float64)
+        self.trajectory_ids = np.asarray(self.trajectory_ids, np.int64)
+        if self.M.ndim != 1 or self.trajectory_ids.shape != self.M.shape:
+            raise ValueError("M and trajectory_ids must be [n]")
+        if len(set(self.trajectory_ids.tolist())) != self.M.shape[0]:
+            raise ValueError("duplicate certification trajectory ids")
 
 
 def _validate(slot, x, proxies=True):
@@ -129,7 +140,9 @@ def proxy_numerators(x):
 @dataclass
 class Simulation:
     """Monte Carlo output. For predictor key (slot index, name) and tier index: p_pass, p_fail [K];
-    d1, d2 [K] point estimates; proxy rejections per (slot index, proxy, tier index): (rej_pass, rej_fail) [K]."""
+    d1, d2 [K] point estimates; proxy rejections per (slot index, proxy, tier index): (rej_pass, rej_fail) [K];
+    proxy_p (p_pass, p_fail) [K] and proxy_d [K] (rescaled point estimate) under the same keys, for the full-rule
+    rejection rates that T3 reports in addition."""
     slots: tuple
     draws: int
     p: dict
@@ -138,6 +151,8 @@ class Simulation:
     proxy: dict
     tier_ok: dict
     meta: dict
+    proxy_p: dict = field(default_factory=dict)
+    proxy_d: dict = field(default_factory=dict)
 
 
 def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_method="bootstrap", proxies=True):
@@ -157,17 +172,19 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
     scenes = sorted({s.scene for s in slots})
     ncert = {}
     for sc in scenes:
-        sizes = {inputs[s].M.shape[0] for s in slots if s.scene == sc}
-        if len(sizes) != 1:
-            raise ValueError(f"{sc}: slots disagree on the number of certification trajectories")
-        ncert[sc] = sizes.pop()
+        mine = [s for s in slots if s.scene == sc]
+        ref = inputs[mine[0]].trajectory_ids
+        for s in mine[1:]:
+            if not np.array_equal(inputs[s].trajectory_ids, ref):
+                raise ValueError(f"{s.key}: certification trajectories differ from {mine[0].key} (order or membership)")
+        ncert[sc] = ref.shape[0]
     children = np.random.SeedSequence(mc_seed).spawn(len(scenes))
     outer, inner = {}, {}
     for sc, child in zip(scenes, children):
         a, b = child.spawn(2)
         outer[sc] = np.random.default_rng(a).integers(0, ncert[sc], size=(draws, n_test))
         inner[sc] = b.spawn(draws)
-    p, d1, d2, prox = {}, {}, {}, {}
+    p, d1, d2, prox, prox_p, prox_d = {}, {}, {}, {}, {}, {}
     scale_c = {}
     cols = {}
     for si, s in enumerate(slots):
@@ -184,6 +201,8 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
             for ti, r in enumerate(ALL_TIERS):
                 scale_c[(si, pn, ti)] = r/dp if dp > 0 else np.nan
                 prox[(si, pn, ti)] = (np.zeros(draws, bool), np.zeros(draws, bool))
+                prox_p[(si, pn, ti)] = (np.ones(draws), np.ones(draws))
+                prox_d[(si, pn, ti)] = np.full(draws, np.nan)
     for k in range(draws):
         for sc in scenes:
             idx = outer[sc][k]
@@ -221,11 +240,14 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
                         a, b = _pvals(bs, len(boot_names) + j, r, c, w is not None)
                         prox[(si, pn, ti)][0][k] = stats.rejected(a)
                         prox[(si, pn, ti)][1][k] = stats.rejected(b)
+                        prox_p[(si, pn, ti)][0][k], prox_p[(si, pn, ti)][1][k] = a, b
+                        prox_d[(si, pn, ti)][k] = c*stats.ratio(pnums[pn][idx], m)
     tier_ok = {si: {"min_signal": bool(inputs[s].min_signal_ok), "robustness": bool(inputs[s].robustness_ok),
                     "second_reader": bool(inputs[s].second_reader_ok)} for si, s in enumerate(slots)}
     meta = {"mc_seed": int(mc_seed), "draws": int(draws), "n_test": int(n_test), "boot": int(boot),
-            "p_method": p_method, "n_certification": {sc: int(v) for sc, v in ncert.items()}}
-    return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta)
+            "p_method": p_method, "proxies": bool(proxies),
+            "n_certification": {sc: int(v) for sc, v in ncert.items()}}
+    return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta, prox_p, prox_d)
 
 
 def _observed(num, den):
@@ -284,6 +306,39 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
     return out
 
 
+PROXY_BASE = {"P1": "SAR", "P2": "SAR", "P3": "N4"}
+
+
+def proxy_full_rule(sim, tiers, admissible, si):
+    """T3 'rejection rates under the full decision rule, reported in addition' for slot si: the proxy takes the slot's
+    place in the 8-slot family of its base predictor (SAR for P1, P2; N4 for P3), the other slots carry that predictor's
+    p-values (inadmissible slots p = 1), Holm, then the point-estimate condition of the single realisation (pass: proxy
+    D <= r; fail: proxy D > r). Proxies have no second-reader numerators, so the R2 condition is not applied. Reported
+    only; admissibility uses the marginal rates. Returns {proxy: {full_rule_reject_pass_rate, ..._fail_rate}} or {}."""
+    out = {}
+    m = len(sim.slots)
+    r = tiers[si]
+    for px in PROXIES:
+        key = (si, px, _tier_index(r))
+        if key not in sim.proxy_p:
+            continue
+        rates = {}
+        for di, direction in enumerate(("pass", "fail")):
+            P = np.ones((sim.draws, m))
+            for sj in range(m):
+                if sj == si:
+                    P[:, sj] = sim.proxy_p[key][di]
+                elif admissible[sj] and (sj, PROXY_BASE[px], _tier_index(tiers[sj])) in sim.p:
+                    P[:, sj] = sim.p[(sj, PROXY_BASE[px], _tier_index(tiers[sj]))][di]
+            rej = stats.holm_reject(P)[:, si]
+            d = sim.proxy_d[key]
+            with np.errstate(invalid="ignore"):
+                ok = rej & ((d <= r) if direction == "pass" else (d > r))
+            rates[f"full_rule_reject_{direction}_rate"] = float(ok.mean())
+        out[px] = rates
+    return out
+
+
 def probabilities(sim, tiers, admissible):
     """Per slot: P(oracle passes), P(SAR passes), P(null fails) for each applicable null, under the full rule."""
     po = _family_prob(sim, lambda si: "oracle", tiers, admissible, "pass")
@@ -339,6 +394,8 @@ def fixed_point(sim, tiers):
     for _ in range(m + 1):
         cond = evaluate(sim, tiers, adm)
         new = adm & np.array([c["admissible"] for c in cond])
+        for si, c in enumerate(cond):
+            c["family_mask"] = adm.tolist()          # the admissible set this slot was evaluated with
         for si in np.nonzero(adm & ~new)[0]:
             reasons[int(si)] = cond[si]["failing"]
             at_exit[int(si)] = cond[si]
@@ -372,13 +429,21 @@ def assign_tiers(sim):
     slots = []
     for si, s in enumerate(sim.slots):
         c = cond[si]
+        full = proxy_full_rule(sim, tau, np.array(c["family_mask"]), si)
+        for px, v in full.items():
+            c["calibration"][px].update(v)
         entry = {"slot": s.key, "tier": tau[si], "certified": bool(adm[si]),
                  "failing": reasons.get(si, []) if not adm[si] else [], "conditions": c}
         entry["mc_interval95"] = _mc_intervals(c, sim.draws)     # Monte Carlo error only; not the annotation basis
         entry["borderline"] = None                                  # set by annotate_borderline (certification-set bootstrap)
         slots.append(entry)
     secondary = secondary_tier(sim, tau, adm)
-    record = {"schema": "physics_exam_v2.certification/1", "selected_tau": list(tau),
+    meta = sim.meta
+    formal = (meta.get("p_method") == "bootstrap" and meta.get("draws", 0) >= MC_DRAWS
+              and meta.get("boot", 0) >= stats.B and meta.get("n_test") == N_TEST and bool(meta.get("proxies"))
+              and all(v == N_TEST for v in meta.get("n_certification", {}).values()))
+    record = {"schema": "physics_exam_v2.certification/1", "formal_monte_carlo": bool(formal),
+              "selected_tau": list(tau),
               "slots": slots, "secondary_tier_005": secondary, "all_tau": rows, "monte_carlo": sim.meta,
               "rules": {"oracle_min": ORACLE_MIN, "sar_min": SAR_MIN, "severity_min": SEVERITY_MIN,
                         "calibration_max": CALIBRATION_MAX, "alpha": stats.ALPHA,
@@ -423,16 +488,52 @@ def coverage(slot, crossing_trajectories=None, qa2_windows=None, qa2_trajectorie
     return not reasons, reasons
 
 
-def certified_slots(record, coverage_ok=None):
-    """Frozen record -> {Slot: CertifiedSlot} for judge.py. coverage_ok {slot key: bool} (default all True)."""
+def annotate_coverage(record, checks):
+    """Freeze the coverage check (prereg 12.4) into the record and re-hash it. checks {slot key: (ok, reasons)} for all
+    eight slots, normally from coverage()."""
+    keys = {s.key for s in SLOTS}
+    if set(checks) != keys:
+        raise ValueError(f"coverage needs all eight slots, got {sorted(checks)}")
+    rec = json.loads(json.dumps(record))
+    rec["coverage"] = {k: {"ok": bool(v[0]), "reasons": list(v[1])} for k, v in sorted(checks.items())}
+    rec["sha256"] = record_sha256(rec)
+    return rec
+
+
+def formal_record_problems(record):
+    """Why a record cannot be used for formal judgement ([] if it can): the Monte Carlo must use the complete rule
+    (studentised bootstrap with B = 10000 inside each of >= 2000 test sets of 200, T3 proxies on, 200 certification
+    trajectories per scene), the borderline annotation must be present with >= 200 x 200 resamples, and the coverage
+    check must be frozen for all eight slots."""
+    out = []
+    if not record.get("formal_monte_carlo"):
+        out.append("Monte Carlo is not the complete rule (normal approximation, too few draws or resamples, "
+                   "proxies off, or not 200 trajectories)")
+    bm = record.get("borderline_meta")
+    if not bm or bm.get("outer", 0) < BORDERLINE_OUTER or bm.get("inner", 0) < BORDERLINE_INNER:
+        out.append("borderline annotation missing or below 200 x 200")
+    cov = record.get("coverage")
+    if not cov or set(cov) != {s.key for s in SLOTS}:
+        out.append("coverage check not frozen in the record")
+    return out
+
+
+def certified_slots(record, allow_development=False):
+    """Frozen record -> {Slot: CertifiedSlot} for judge.py. A record that is not formal (formal_record_problems) is
+    refused unless allow_development, in which case every slot is marked development and judge.py reports every
+    result built on it as exploratory. A slot without a frozen coverage check counts as not covered."""
     if record.get("sha256") != record_sha256(record):
         raise ValueError("certification record hash mismatch")
+    problems = formal_record_problems(record)
+    if problems and not allow_development:
+        raise ValueError("certification record is not formal: " + "; ".join(problems))
     by_key = {s.key: s for s in SLOTS}
+    cov = record.get("coverage") or {}
     out = {}
     for e in record["slots"]:
         s = by_key[e["slot"]]
         out[s] = CertifiedSlot(bool(e["certified"]), float(e["tier"]), ";".join(e["failing"]),
-                               True if coverage_ok is None else bool(coverage_ok.get(e["slot"], False)))
+                               bool(cov.get(e["slot"], {}).get("ok", False)), development=bool(problems))
     return out
 
 
@@ -441,8 +542,9 @@ def certified_slots(record, coverage_ok=None):
 def _take(x, idx):
     def pr(p):
         return Predictor(p.E1[idx], None if p.E2 is None else p.E2[idx], p.window_equal_denominator)
+    # a resampled set: each draw is a distinct cluster, so positions become the ids (identical across a scene's slots)
     return SlotInput(x.M[idx], pr(x.oracle), pr(x.sar), {k: pr(v) for k, v in x.nulls.items()}, None, None,
-                     x.min_signal_ok, x.robustness_ok, x.second_reader_ok)
+                     x.min_signal_ok, x.robustness_ok, x.second_reader_ok, np.arange(len(idx)))
 
 
 BORDERLINE_OUTER, BORDERLINE_INNER, BORDERLINE_LEVEL = 200, 200, .80
@@ -452,10 +554,13 @@ def borderline_intervals(inputs, record, outer_seed, outer=BORDERLINE_OUTER, inn
                          p_method="normal", boot=stats.B):
     """For the selected tau only: resample the certification trajectories (clusters) `outer` times, recompute each
     certification probability on the resampled set with `inner` Monte Carlo test sets, and return the 10% and 90%
-    quantiles per slot. Inadmissible slots are placeholders as selected; a slot's own probabilities are computed with
-    that slot evaluated. outer_seed is registered by E2 together with the MC seed."""
+    quantiles per slot. Each slot's probabilities are recomputed with the same admissible set it was evaluated with in
+    the record (`family_mask`): a certified slot with the selected admissible set, an excluded slot with the set of
+    the round in which it left (never re-enabling a slot that had already left). outer_seed is registered by E2
+    together with the MC seed."""
     tau = tuple(record["selected_tau"])
     adm = np.array([e["certified"] for e in record["slots"]])
+    masks = [np.array(e["conditions"].get("family_mask", adm.tolist()), bool) for e in record["slots"]]
     scenes = sorted({s.scene for s in SLOTS})
     ncert = {sc: next(inputs[s].M.shape[0] for s in SLOTS if s.scene == sc) for sc in scenes}
     res_seq, mc_seq = np.random.SeedSequence(outer_seed).spawn(2)
@@ -467,13 +572,12 @@ def borderline_intervals(inputs, record, outer_seed, outer=BORDERLINE_OUTER, inn
         idx = {sc: rngs[sc].integers(0, ncert[sc], ncert[sc]) for sc in scenes}
         sim = simulate({s: _take(inputs[s], idx[s.scene]) for s in SLOTS}, mc_seeds[b], draws=inner,
                        boot=boot, p_method=p_method, proxies=False)
-        base = probabilities(sim, tau, adm)
+        cache = {}
         for si in range(len(SLOTS)):
-            c = base[si]
-            if not adm[si]:
-                a = adm.copy()
-                a[si] = True
-                c = probabilities(sim, tau, a)[si]
+            key = tuple(masks[si].tolist())
+            if key not in cache:
+                cache[key] = probabilities(sim, tau, masks[si])
+            c = cache[key][si]
             for k in keys:
                 acc[si][k].append(c[k])
             for n, v in c["null_fail_prob"].items():

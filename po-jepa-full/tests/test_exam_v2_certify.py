@@ -12,7 +12,11 @@ K = 200
 TI = {t: i for i, t in enumerate(C.ALL_TIERS)}
 
 
-def fake(d=None, p=None, prox=None, tier_ok=None):
+FORMAL_META = {"mc_seed": 0, "draws": 2000, "n_test": 200, "boot": 10000, "p_method": "bootstrap", "proxies": True,
+               "n_certification": {"double_well": 200, "pendulum": 200}}
+
+
+def fake(d=None, p=None, prox=None, tier_ok=None, meta=None):
     """A Simulation with constant draws. d {(si, name): (d1, d2)}; p {(si, name, tier): (p_pass, p_fail)};
     prox {(si, proxy, tier): (rate_pass, rate_fail)}; tier_ok {si: {...}}. Defaults: everything certifiable at both."""
     d, p, prox, tier_ok = d or {}, p or {}, prox or {}, tier_ok or {}
@@ -38,7 +42,7 @@ def fake(d=None, p=None, prox=None, tier_ok=None):
                 PX[(si, px, ti)] = (a, b)
     ok = {si: dict({"min_signal": True, "robustness": True, "second_reader": True}, **tier_ok.get(si, {}))
           for si in range(len(SLOTS))}
-    return C.Simulation(SLOTS, K, P, D1, D2, PX, ok, {"mc_seed": 0, "draws": K})
+    return C.Simulation(SLOTS, K, P, D1, D2, PX, ok, meta or {"mc_seed": 0, "draws": K})
 
 
 def test_all_good_selects_all_015():
@@ -60,10 +64,23 @@ def test_uncertifiable_slot_named_and_lexicographic_015():
     assert rec["selected_tau"] == [.15]*8          # ties on counts -> earliest preference for 0.15
 
 
-def test_selection_key():
-    rows = [((.30, .15), 2, 1), ((.15, .30), 2, 1), ((.30, .30), 2, 0), ((.15, .15), 1, 1)]
-    best = min(rows, key=lambda r: (-r[1], -r[2], r[0]))
-    assert best[0] == (.15, .30)
+def test_selection_key(monkeypatch):
+    # production assign_tiers with a stubbed fixed point: 8 admissible slots if (tau0, tau1) is (.30, .15) or (.15, .30)
+    # (7 slots at 0.15), or if tau2 = tau3 = 0.30 (at most 6 at 0.15, lexicographically earlier); otherwise slot 7 leaves
+    real = C.fixed_point
+
+    def stub(sim, tau):
+        adm = np.ones(8, bool)
+        if not ((tau[0], tau[1]) in ((.30, .15), (.15, .30)) or (tau[2] == .30 and tau[3] == .30)):
+            adm[7] = False
+        cond = C.evaluate(sim, tau, adm)
+        for c in cond:
+            c["family_mask"] = adm.tolist()
+        return adm, cond, {} if adm.all() else {7: ["measurement_robustness"]}
+    monkeypatch.setattr(C, "fixed_point", stub)
+    rec = C.assign_tiers(fake())
+    assert rec["selected_tau"] == [.15, .30] + [.15]*6     # most admissible, then most at 0.15, then earliest 0.15
+    monkeypatch.setattr(C, "fixed_point", real)
 
 
 def test_fixed_point_cascade():
@@ -110,14 +127,46 @@ def test_oracle_threshold_and_r2_condition():
     assert "severity_N0" in C.assign_tiers(sim)["slots"][4]["failing"]
 
 
+def _formal(rec, cov=None):
+    iv = {s.key: {"oracle_pass_prob": [.99, 1.], "sar_pass_prob": [.9, 1.],
+                  "null_fail_prob": {n: [.9, 1.] for n in C.NULLS_BY_QUANTITY[s.quantity]}} for s in SLOTS}
+    rec = C.annotate_borderline(rec, iv, {"outer": 200, "inner": 200})
+    return C.annotate_coverage(rec, cov or {s.key: (True, []) for s in SLOTS})
+
+
 def test_record_hash_and_certified_slots():
-    rec = C.assign_tiers(fake(d={(2, "SAR"): (.5, .5)}))
-    rec = json.loads(json.dumps(rec))
-    cs = C.certified_slots(rec, {s.key: s.key != SLOTS[0].key for s in SLOTS})
+    rec = C.assign_tiers(fake(d={(2, "SAR"): (.5, .5)}, meta=FORMAL_META))
+    assert rec["formal_monte_carlo"]
+    rec = _formal(json.loads(json.dumps(rec)), {s.key: (s.key != SLOTS[0].key, []) for s in SLOTS})
+    cs = C.certified_slots(rec)
     assert not cs[SLOTS[2]].certified and cs[SLOTS[0]].coverage_ok is False and cs[SLOTS[1]].tier == .15
+    assert not any(c.development for c in cs.values())
     rec["slots"][2]["certified"] = True
     with pytest.raises(ValueError):
         C.certified_slots(rec)
+
+
+def test_development_record_refused_unless_allowed():
+    for meta in ({"mc_seed": 0, "draws": K}, dict(FORMAL_META, p_method="normal"), dict(FORMAL_META, draws=30),
+                 dict(FORMAL_META, boot=300), dict(FORMAL_META, proxies=False)):
+        rec = _formal(C.assign_tiers(fake(meta=meta)))
+        assert not rec["formal_monte_carlo"]
+        with pytest.raises(ValueError):
+            C.certified_slots(rec)
+        cs = C.certified_slots(rec, allow_development=True)
+        assert all(c.development for c in cs.values())
+    rec = C.assign_tiers(fake(meta=FORMAL_META))
+    with pytest.raises(ValueError):                       # no borderline annotation, no coverage
+        C.certified_slots(rec)
+    iv = {s.key: {"oracle_pass_prob": [.99, 1.], "sar_pass_prob": [.9, 1.],
+                  "null_fail_prob": {n: [.9, 1.] for n in C.NULLS_BY_QUANTITY[s.quantity]}} for s in SLOTS}
+    with pytest.raises(ValueError):                       # borderline below 200 x 200
+        C.certified_slots(C.annotate_coverage(C.annotate_borderline(rec, iv, {"outer": 30, "inner": 200}),
+                                              {s.key: (True, []) for s in SLOTS}))
+    with pytest.raises(ValueError):                       # coverage not frozen
+        C.certified_slots(C.annotate_borderline(rec, iv, {"outer": 200, "inner": 200}))
+    with pytest.raises(ValueError):
+        C.annotate_coverage(rec, {SLOTS[0].key: (True, [])})
 
 
 def test_coverage_rules():
@@ -144,18 +193,38 @@ def test_validation_errors():
     inp = synthetic.certification_inputs(seed=3)
     bad = dict(inp)
     x = inp[SLOTS[0]]
+    ids = x.trajectory_ids
     bad[SLOTS[0]] = C.SlotInput(x.M, x.oracle, x.sar, {k: v for k, v in x.nulls.items() if k != "N3"},
-                                x.sar_windows, x.n4_windows, True, True, True)
+                                x.sar_windows, x.n4_windows, True, True, True, ids)
     with pytest.raises(ValueError):
         C.simulate(bad, 1, draws=2, boot=10)
     bad[SLOTS[0]] = C.SlotInput(x.M, x.oracle, C.Predictor(x.sar.E1*1.1, x.sar.E2), x.nulls, x.sar_windows, x.n4_windows,
-                                True, True, True)
+                                True, True, True, ids)
     with pytest.raises(ValueError):
         C.simulate(bad, 1, draws=2, boot=10)
     bad[SLOTS[0]] = C.SlotInput(x.M, x.oracle, C.Predictor(x.sar.E1, None), x.nulls, x.sar_windows, x.n4_windows,
-                                True, True, True)
+                                True, True, True, ids)
     with pytest.raises(ValueError):
         C.simulate(bad, 1, draws=2, boot=10)
+    # trajectory order differs between two slots of the same scene
+    perm = np.r_[1, 0, 2:ids.size]
+    bad = dict(inp)
+    bad[SLOTS[1]] = C.SlotInput(inp[SLOTS[1]].M, inp[SLOTS[1]].oracle, inp[SLOTS[1]].sar, inp[SLOTS[1]].nulls,
+                                inp[SLOTS[1]].sar_windows, inp[SLOTS[1]].n4_windows, True, True, True, ids[perm])
+    with pytest.raises(ValueError):
+        C.simulate(bad, 1, draws=2, boot=10)
+    # 2-D M, duplicate ids, negative window errors
+    with pytest.raises(ValueError):
+        C.SlotInput(x.M[:, None], x.oracle, x.sar, x.nulls, None, None, True, True, True, ids)
+    with pytest.raises(ValueError):
+        C.SlotInput(x.M, x.oracle, x.sar, x.nulls, None, None, True, True, True, np.zeros_like(ids))
+    w = x.sar_windows
+    neg = w.err.copy()
+    neg[0] = -1e-3
+    with pytest.raises(ValueError):
+        C.WindowErrors(neg, w.den, w.cluster)
+    with pytest.raises(ValueError):
+        C.WindowErrors(w.err, np.where(np.arange(w.den.size) == 0, np.nan, w.den), w.cluster)
 
 
 @pytest.fixture(scope="module")
@@ -191,7 +260,38 @@ def test_borderline_annotation():
     assert out["slots"][0]["borderline"] == ["oracle_pass_prob", "sar_pass_prob"]
     assert out["slots"][1]["borderline"] == ["sar_pass_prob"]
     assert [e["certified"] for e in out["slots"]] == [e["certified"] for e in rec["slots"]]
-    assert C.certified_slots(out)
+    assert C.certified_slots(out, allow_development=True)
+
+
+def test_proxy_full_rule_rates_reported(small_sim):
+    _, sim = small_sim
+    rec = C.assign_tiers(sim)
+    for e in rec["slots"]:
+        for px in C.PROXIES:
+            cal = e["conditions"]["calibration"][px]
+            assert 0 <= cal["full_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
+            assert 0 <= cal["full_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
+
+
+def test_borderline_uses_exit_round_family(small_sim, monkeypatch):
+    inp, sim = small_sim
+    rec = C.assign_tiers(sim)
+    # pretend slot 7 left in the first round (all eight evaluated) and slot 3 in the second (slot 7 already out)
+    final = tuple([True]*3 + [False] + [True]*3 + [False])
+    for i, e in enumerate(rec["slots"]):
+        e["certified"] = final[i]
+        e["conditions"]["family_mask"] = list(final)
+    rec["slots"][7]["conditions"]["family_mask"] = [True]*8
+    rec["slots"][3]["conditions"]["family_mask"] = [True]*7 + [False]
+    seen = []
+    real = C.probabilities
+
+    def spy(sim_, tau, adm):
+        seen.append(tuple(bool(a) for a in adm))
+        return real(sim_, tau, adm)
+    monkeypatch.setattr(C, "probabilities", spy)
+    C.borderline_intervals(inp, rec, 99, outer=1, inner=5)
+    assert set(seen) == {final, tuple([True]*8), tuple([True]*7 + [False])}
 
 
 def test_borderline_intervals_runs(small_sim):

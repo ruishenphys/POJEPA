@@ -163,7 +163,9 @@ def tail_pvalues(boot, null, scale):
 
     null [k] (or scalar): boundary value; scale [k] (or scalar): the T2 tolerance scale.
     Returns (p_lower, p_upper, info): p_lower supports 'value < null', p_upper supports 'value > null'.
-    info: dict with arrays t_obs, zero_se (observed se negligible), n_zero_den, n_zero_se (replicate counts)."""
+    info: dict with arrays t_obs, zero_se (observed se negligible), n_zero_den, n_zero_se, n_nan_stat (replicate counts).
+    A replicate whose statistic is not a number (only possible through floating-point overflow) is counted in both
+    tails, like a zero-denominator replicate, so it can never make a p-value smaller."""
     k = boot.d_hat.shape[0]
     null = np.broadcast_to(np.asarray(null, np.float64), (k,))
     tol = TOL*np.broadcast_to(np.asarray(scale, np.float64), (k,))
@@ -174,6 +176,7 @@ def tail_pvalues(boot, null, scale):
     zero_se = np.zeros(k, bool)
     n_zero_den = boot.zero.sum(0)
     n_zero_se = np.zeros(k, np.int64)
+    n_nan = np.zeros(k, np.int64)
     for j in range(k):
         if not boot.defined[j]:
             continue
@@ -188,10 +191,14 @@ def tail_pvalues(boot, null, scale):
         n_zero_se[j] = int(small.sum())
         with np.errstate(invalid="ignore", divide="ignore"):
             t = np.where(small, np.where(np.abs(diff) <= tol[j], 0., np.sign(diff)*np.inf), diff/ses)
-        z = int(n_zero_den[j])
-        p_lo[j] = (1 + int((t <= t_obs[j]).sum()) + z)/(nb + 1)
-        p_hi[j] = (1 + int((t >= t_obs[j]).sum()) + z)/(nb + 1)
-    return p_lo, p_hi, dict(t_obs=t_obs, zero_se=zero_se, n_zero_den=n_zero_den, n_zero_se=n_zero_se)
+        bad = np.isnan(t)
+        n_nan[j] = int(bad.sum())
+        if not np.isfinite(t_obs[j]):
+            continue                      # observed statistic undefined (overflow): no rejection in either direction
+        z = int(n_zero_den[j]) + int(n_nan[j])
+        p_lo[j] = (1 + int((t[~bad] <= t_obs[j]).sum()) + z)/(nb + 1)
+        p_hi[j] = (1 + int((t[~bad] >= t_obs[j]).sum()) + z)/(nb + 1)
+    return p_lo, p_hi, dict(t_obs=t_obs, zero_se=zero_se, n_zero_den=n_zero_den, n_zero_se=n_zero_se, n_nan_stat=n_nan)
 
 
 def absolute_pvalues(boot, tier):
@@ -233,6 +240,7 @@ def interval(boot, scale, level=.95):
         small = ses <= tol[j]
         with np.errstate(invalid="ignore", divide="ignore"):
             t = np.where(small, np.where(np.abs(diff) <= tol[j], 0., np.sign(diff)*np.inf), diff/ses)
+        t = t[~np.isnan(t)]
         if t.size == 0:
             continue
         q_lo, q_hi = np.quantile(t, [a, 1-a])

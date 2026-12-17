@@ -26,6 +26,9 @@ Rules implemented (prereg 12.5, 12.6.1):
   over 4 contrasts x slots; credit rule A per slot: p_IUT = max(Holm-adjusted p_win of sigma_L and sigma_0) <= 0.05,
   every seed > 0 and R2 > 0 for both; contrasts involving an excluded arm (A4 diverged or stopped early) are not
   reported and stay placeholders, and credit is then not reported.
+- exploratory (prereg section 1, 12.11 item 7): a result built on fewer than three seeds, or on a development
+  certification record, is computed and reported but its status does not hold: the status becomes 'exploratory', the
+  status it would have had is kept in `exploratory_status`, and no credit or scene-level sentence is written from it.
 """
 from __future__ import annotations
 
@@ -51,6 +54,7 @@ COMPARISONS = {"A1_vs_A3": ("A1", "A3"), "A1_vs_A6": ("A1", "A6")}   # prereg 12
 PASS, FAIL, CANNOT, READER = "pass", "fail", "cannot_judge", "cannot_judge_reader_sensitive"
 NOT_CERTIFIED, INCOMPLETE = "not_certified", "incomplete_answer"
 WIN, LOSS, NOT_SEPARATED, NOT_REPORTED = "win", "loss", "not_separated", "not_reported"
+EXPLORATORY = "exploratory"
 
 
 @dataclass(frozen=True, order=True)
@@ -125,7 +129,26 @@ class CertifiedSlot:
     certified: bool
     tier: float
     reason: str = ""
-    coverage_ok: bool = True
+    coverage_ok: bool = False       # test-set coverage (prereg 12.4); no evidence means not covered
+    development: bool = False       # from a development (not formal) certification record: results are exploratory
+
+
+def _check_scenes(truths, counts, family):
+    """Every slot of a scene must use the same test trajectories in the same order (one cluster order per scene, shared
+    with the resampling counts)."""
+    first = {}
+    for s in family:
+        t = truths.get(s)
+        if t is None:
+            continue
+        if s.scene not in first:
+            first[s.scene] = (s, t)
+        elif not np.array_equal(first[s.scene][1].trajectory_ids, t.trajectory_ids):
+            raise ValueError(f"{s.key}: test trajectories differ from {first[s.scene][0].key} (order or membership)")
+    for sc, (s, t) in first.items():
+        c = counts.get(sc)
+        if c is None or np.asarray(c).ndim != 2 or np.asarray(c).shape[1] != t.trajectory_ids.shape[0]:
+            raise ValueError(f"{sc}: resampling counts missing or not [B, n] for the scene's trajectories")
 
 
 def _aligned(answer, truth, slot, arm):
@@ -170,9 +193,12 @@ class SlotResult:
     p_fail_holm: float = 1.
     reason: str = ""
     diagnostics: dict = field(default_factory=dict)
+    exploratory: bool = False
+    exploratory_status: str | None = None
 
     def as_dict(self):
-        return {"slot": self.slot.key, "status": self.status, "tier": self.tier, "D": self.d_hat, "D_R2": self.d_r2,
+        return {"slot": self.slot.key, "status": self.status, "exploratory": self.exploratory,
+                "exploratory_status": self.exploratory_status, "tier": self.tier, "D": self.d_hat, "D_R2": self.d_r2,
                 "D_by_seed": {str(k): v for k, v in self.seed_d.items()}, "se": self.se,
                 "ci95": list(self.ci) if self.ci else None, "p_pass": self.p_pass, "p_fail": self.p_fail,
                 "p_pass_holm": self.p_pass_holm, "p_fail_holm": self.p_fail_holm, "reason": self.reason,
@@ -190,6 +216,7 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
     scenes: the scenes the arm is registered to run (fixes the family before any answer is read).
     Returns (results [SlotResult] in family order, summary dict)."""
     family = slots_of(scenes)
+    _check_scenes(truths, counts, family)
     results = []
     for slot in family:
         c = cert[slot]
@@ -205,6 +232,7 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
             results.append(res)
             continue
         r = c.tier
+        res.exploratory = len(ans.seeds) < len(FORMAL_SEEDS) or c.development
         res.seed_d = {sd: stats.ratio(ans.E1[j], truth.M) for j, sd in enumerate(ans.seeds)}
         res.d_r2 = _f(stats.ratio(ans.E2.mean(0), truth.M))
         if _check_constant(ans, truth, slot, arm):
@@ -238,10 +266,13 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
         if rej_pass and rej_fail:
             x.status, x.reason = CANNOT, "both directions rejected (should not happen)"
         elif rej_pass:
-            if not seeds_ok:
-                x.status, x.reason = CANNOT, "a seed's point estimate is above the tier"
-            elif r2 is None or r2 > r:
+            r2_bad = r2 is None or r2 > r
+            if r2_bad:
                 x.status, x.reason = READER, "R1 rejects D >= r but the R2 point estimate is above the tier"
+                if not seeds_ok:
+                    x.reason += "; a seed's point estimate is also above the tier"
+            elif not seeds_ok:
+                x.status, x.reason = CANNOT, "a seed's point estimate is above the tier"
             else:
                 x.status = PASS
         elif rej_fail:
@@ -252,11 +283,18 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
         else:
             x.status = CANNOT
             x.reason = x.reason or "neither direction rejected after Holm"
+    for x in results:
+        _mark_exploratory(x)
     seeds = {tuple(a.seeds) for s, a in answers.items() if s in family and a is not None}
     summary = {"arm": arm, "family": [s.key for s in family], "alpha": stats.ALPHA,
                "seeds": sorted({sd for t in seeds for sd in t}),
                "exploratory": not seeds or any(len(sd) < len(FORMAL_SEEDS) for sd in seeds)}
     return results, summary
+
+
+def _mark_exploratory(x):
+    if x.exploratory and x.status not in (NOT_CERTIFIED, INCOMPLETE, NOT_REPORTED):
+        x.exploratory_status, x.status = x.status, EXPLORATORY
 
 
 @dataclass
@@ -275,9 +313,12 @@ class ContrastResult:
     p_loss_holm: float = 1.
     reason: str = ""
     diagnostics: dict = field(default_factory=dict)
+    exploratory: bool = False
+    exploratory_status: str | None = None
 
     def as_dict(self):
-        return {"contrast": self.name, "slot": self.slot.key, "status": self.status, "Delta": self.delta,
+        return {"contrast": self.name, "slot": self.slot.key, "status": self.status, "exploratory": self.exploratory,
+                "exploratory_status": self.exploratory_status, "Delta": self.delta,
                 "Delta_R2": self.delta_r2, "Delta_by_seed": {str(k): v for k, v in self.seed_delta.items()},
                 "se": self.se, "ci95": list(self.ci) if self.ci else None, "p_win": self.p_win, "p_loss": self.p_loss,
                 "p_win_holm": self.p_win_holm, "p_loss_holm": self.p_loss_holm, "reason": self.reason,
@@ -304,6 +345,7 @@ def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excl
     if len(ax.seeds) != len(ay.seeds):
         res.status, res.reason = INCOMPLETE, "the two arms have different numbers of seeds"
         return res
+    res.exploratory = len(ax.seeds) < len(FORMAL_SEEDS) or c.development
     # seeds are paired by seed position: each arm's seeds sorted by id. In the original analysis both arms have
     # 1703-1705, so this is pairing by seed id; in the conditional version (prereg 8.2.4) a control arm's three kept
     # runs, sorted by id, are positions 1-3 (evaluation thread, 2026-12-17 01:28 UTC).
@@ -353,20 +395,29 @@ def _decide_contrasts(rows):
                 x.status = LOSS
         else:
             x.status = NOT_SEPARATED
+    for x in rows:
+        _mark_exploratory(x)
     return rows
 
 
 def judge_comparison(name, first, second, answers, truths, cert, counts, scenes, excluded=()):
     """A registered comparison (prereg 12.6.1). scenes: scenes where both arms are registered to run.
     Returns [ContrastResult] in fixed slot order (one win family and one loss family over these slots)."""
-    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded)) for s in slots_of(scenes)]
+    family = slots_of(scenes)
+    _check_scenes(truths, counts, family)
+    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded)) for s in family]
     return _decide_contrasts(rows)
 
 
-def judge_factorial(answers, truths, cert, counts, scenes, excluded=()):
-    """The 2x2 (prereg 12.6.3). One family per direction over the 4 contrasts x slots (contrast-major, fixed order).
+def judge_factorial(answers, truths, cert, counts, scenes=SCENES, excluded=()):
+    """The 2x2 (prereg 12.6.1, 12.6.3). One family per direction over the fixed 4 contrasts x 8 slots (contrast-major,
+    fixed order); a slot without answers is an incomplete placeholder, so the family never shrinks. `scenes` must be
+    both scenes (kept only so that a narrower call fails loudly).
     Returns (rows {contrast: [ContrastResult]}, credit {slot key: dict})."""
-    family = slots_of(scenes)
+    if set(scenes) != set(SCENES):
+        raise ValueError("the 2x2 families are fixed at 4 contrasts x 8 slots (prereg 12.6.1); scenes must be both")
+    family = SLOTS
+    _check_scenes(truths, counts, family)
     excluded = set(excluded)
     rows = [_contrast_raw(c, *CONTRASTS[c], s, answers, truths, cert, counts, excluded) for c in CONTRASTS for s in family]
     _decide_contrasts(rows)
@@ -381,13 +432,19 @@ def judge_factorial(answers, truths, cert, counts, scenes, excluded=()):
         if NOT_CERTIFIED in (sl.status, s0.status):
             credit[s.key] = {"status": NOT_CERTIFIED, "p_iut": None, "reason": "slot not certified"}
             continue
+        if INCOMPLETE in (sl.status, s0.status):
+            credit[s.key] = {"status": INCOMPLETE, "p_iut": None, "reason": "an answer is missing or incomplete"}
+            continue
         p_iut = max(sl.p_win_holm, s0.p_win_holm)
         seeds_ok = all(v > 0 for v in sl.seed_delta.values()) and all(v > 0 for v in s0.seed_delta.values()) \
             and bool(sl.seed_delta) and bool(s0.seed_delta)
         r2_ok = sl.delta_r2 is not None and s0.delta_r2 is not None and sl.delta_r2 > 0 and s0.delta_r2 > 0
         holds = bool(stats.rejected(p_iut)) and seeds_ok and r2_ok
-        credit[s.key] = {"status": "holds" if holds else "not_shown", "p_iut": p_iut, "seeds_positive": seeds_ok,
-                         "r2_positive": r2_ok}
+        status = "holds" if holds else "not_shown"
+        entry = {"status": status, "p_iut": p_iut, "seeds_positive": seeds_ok, "r2_positive": r2_ok}
+        if sl.exploratory or s0.exploratory:
+            entry["status"], entry["exploratory_status"] = EXPLORATORY, status
+        credit[s.key] = entry
     return by, credit
 
 
@@ -413,9 +470,14 @@ def scene_statement(scene, a1, comparison, cert, comparator_ok=True, comparator=
     c_fail = [s for s in passes if cres.get(s) is not None and cres[s].status == FAIL]
     both = [s for s in passes if cres.get(s) is not None and cres[s].status == PASS and comp.get(s) is not None
             and comp[s].status == NOT_SEPARATED]
+    exploratory = any(x.status == EXPLORATORY for x in list(a1.values()) + list(comp.values()) + list(cres.values()))
     out = {"scene": scene, "certified": keys(certified), "a1_pass": keys(passes), "a1_win": keys(wins),
            "coverage_ok": covered, "comparator_premise_ok": bool(comparator_ok),
-           "comparator_exceeds_tolerance": keys(c_fail), "both_meet_not_separated": keys(both)}
+           "comparator_exceeds_tolerance": keys(c_fail), "both_meet_not_separated": keys(both),
+           "exploratory": exploratory}
+    if exploratory:
+        out["statement"] = "exploratory_only"      # fewer than three seeds or development certification: no sentence
+        return out
     if len(certified) < len(slots) or not covered:
         out["statement"] = "cells_only"            # no scene-level sentence; name the certified cells
         return out
@@ -425,7 +487,8 @@ def scene_statement(scene, a1, comparison, cert, comparator_ok=True, comparator=
     elif all_win:
         out["statement"] = "more_accurate_all_cells_standard_met_in_some"
     elif all_pass:
-        out["statement"] = "meets_standard_more_accurate_in_some"
+        # 'A1 meets the standard; more accurate than C in cells X' only when X is not empty
+        out["statement"] = "meets_standard_more_accurate_in_some" if wins else "meets_standard"
     else:
         out["statement"] = "cells_only"
     return out
@@ -446,7 +509,13 @@ def not_only_consistency(scene, better_vs_a3, credit, a2, lambda_tf):
         "iv_no_A4_dragged_down_cell": all(ltf.get(s) is None or ltf[s].status != LOSS for s in slots),
     }
     holds = all(cond.values())
-    out = {"scene": scene, "holds": holds, "conditions": cond, "a2_clause": False}
+    exploratory = any(x.status == EXPLORATORY for x in list(a2.values()) + list(ltf.values())) \
+        or any(credit.get(s.key, {}).get("status") == EXPLORATORY for s in slots) \
+        or better_vs_a3.get("statement") == "exploratory_only"
+    out = {"scene": scene, "holds": holds and not exploratory, "conditions": cond, "a2_clause": False,
+           "exploratory": exploratory}
+    if exploratory:
+        return out
     if cond["i_better_than_A3"] and cond["ii_credit_A_all_cells"] and cond["iv_no_A4_dragged_down_cell"] \
             and not cond["iii_A2_passes_all_cells"]:
         out["a2_clause"] = True   # write: A2 without the consistency loss did not meet the standard; A1 with it did

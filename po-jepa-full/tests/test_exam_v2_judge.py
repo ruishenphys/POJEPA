@@ -33,8 +33,8 @@ def make(world, D, seeds=SEEDS, spread=0., r2_factor=1., slots=J.SLOTS, **kw):
 
 
 def cert_all(tier=.15, uncertified=()):
-    return {s: J.CertifiedSlot(s.key not in uncertified, tier, "" if s.key not in uncertified else "feasibility_sar")
-            for s in J.SLOTS}
+    return {s: J.CertifiedSlot(s.key not in uncertified, tier, "" if s.key not in uncertified else "feasibility_sar",
+                               coverage_ok=True) for s in J.SLOTS}
 
 
 def by_key(results):
@@ -273,7 +273,7 @@ def test_scene_statements(world):
     compc = J.judge_comparison("A1_vs_A3", "A1", "A3", {"A1": a1, "A3": a3c}, truths, cert, counts, J.SCENES)
     r3c, _ = J.judge_absolute("A3", a3c, truths, cert, counts, J.SCENES)
     st = J.scene_statement("pendulum", r1, compc, cert, comparator=r3c)
-    assert st["statement"] == "meets_standard_more_accurate_in_some" and len(st["both_meet_not_separated"]) >= 1
+    assert st["statement"] == "meets_standard" and len(st["both_meet_not_separated"]) >= 1     # no win: no 'more accurate' clause
 
 
 def test_not_only_consistency(world):
@@ -299,3 +299,74 @@ def test_two_seeds_exploratory(world):
     _, truths, _, counts = world
     _, summ = J.judge_absolute("A1", make(world, .07, seeds=(1703, 1704)), truths, cert_all(), counts, J.SCENES)
     assert summ["exploratory"]
+    res, _ = J.judge_absolute("A1", make(world, .07, seeds=(1703, 1704)), truths, cert_all(), counts, J.SCENES)
+    assert all(x.status == J.EXPLORATORY and x.exploratory_status == J.PASS for x in res)
+
+
+def test_exploratory_blocks_comparisons_credit_and_sentences(world):
+    _, truths, _, counts = world
+    two = (1703, 1704)
+    answers = {"A1": make(world, .06, seeds=two), "A2": make(world, .09, seeds=two), "A3": make(world, .2, seeds=two),
+               "A4": make(world, .16, seeds=two)}
+    cert = cert_all()
+    r1, _ = J.judge_absolute("A1", answers["A1"], truths, cert, counts, J.SCENES)
+    comp = J.judge_comparison("A1_vs_A3", "A1", "A3", answers, truths, cert, counts, J.SCENES)
+    assert all(x.status == J.EXPLORATORY and x.exploratory_status == J.WIN for x in comp)
+    rows, credit = J.judge_factorial(answers, truths, cert, counts, J.SCENES)
+    assert all(c["status"] == J.EXPLORATORY and c["exploratory_status"] == "holds" for c in credit.values())
+    st = J.scene_statement("double_well", r1, comp, cert)
+    assert st["statement"] == "exploratory_only"
+    r2, _ = J.judge_absolute("A2", answers["A2"], truths, cert, counts, J.SCENES)
+    out = J.not_only_consistency("double_well", st, credit, r2, rows["lambda_TF"])
+    assert not out["holds"] and not out["a2_clause"] and out["exploratory"]
+
+
+def test_development_certification_is_exploratory(world):
+    _, truths, _, counts = world
+    cert = {s: J.CertifiedSlot(True, .15, coverage_ok=True, development=True) for s in J.SLOTS}
+    res, _ = J.judge_absolute("A1", make(world, .07), truths, cert, counts, J.SCENES)
+    assert all(x.status == J.EXPLORATORY for x in res)
+
+
+def test_reader_sensitive_kept_when_seed_also_contradicts(world):
+    _, truths, _, counts = world
+    ans = make(world, .09, spread=.8, r2_factor=3.)        # seeds ~ .018, .09, .162; R2 ~ .27
+    res, _ = J.judge_absolute("A1", ans, truths, cert_all(), counts, J.SCENES)
+    hit = [x for x in res if x.reason.startswith("R1 rejects D >= r") and "seed" in x.reason]
+    assert hit and all(x.status == J.READER for x in hit)
+
+
+def test_meets_standard_without_any_win(world):
+    _, truths, _, counts = world
+    cert = cert_all()
+    a1 = make(world, .06)
+    r1, _ = J.judge_absolute("A1", a1, truths, cert, counts, J.SCENES)
+    same = {s: J.Answer(a.seeds, a.trajectory_ids, a.E1, a.E2) for s, a in a1.items()}
+    comp = J.judge_comparison("A1_vs_A3", "A1", "A3", {"A1": a1, "A3": same}, truths, cert, counts, J.SCENES)
+    assert not any(x.status == J.WIN for x in comp)
+    assert J.scene_statement("double_well", r1, comp, cert)["statement"] == "meets_standard"
+
+
+def test_factorial_family_fixed_at_32(world):
+    _, truths, _, counts = world
+    with pytest.raises(ValueError):
+        J.judge_factorial({}, truths, cert_all(), counts, ("double_well",))
+    dw = [s for s in J.SLOTS if s.scene == "double_well"]
+    answers = {a: make(world, d, slots=dw) for a, d in (("A1", .06), ("A2", .09), ("A3", .16), ("A4", .13))}
+    rows, _ = J.judge_factorial(answers, truths, cert_all(), counts)
+    allrows = [x for c in J.CONTRASTS for x in rows[c]]
+    assert len(allrows) == 32 and sum(x.status == J.INCOMPLETE for x in allrows) == 16
+    ps = np.array([x.p_win for x in allrows])
+    assert allrows[int(np.argmin(ps))].p_win_holm == pytest.approx(min(1., 32*ps.min()))
+
+
+def test_scene_slots_must_share_trajectory_order(world):
+    _, truths, _, counts = world
+    bad = dict(truths)
+    s = J.SLOTS[1]
+    perm = np.r_[1, 0, 2:N]
+    bad[s] = J.SlotTruth(truths[s].trajectory_ids[perm], truths[s].M[perm])
+    with pytest.raises(ValueError):
+        J.judge_absolute("A1", make(world, .07), bad, cert_all(), counts, J.SCENES)
+    with pytest.raises(ValueError):
+        J.judge_comparison("A1_vs_A3", "A1", "A3", {}, bad, cert_all(), counts, J.SCENES)

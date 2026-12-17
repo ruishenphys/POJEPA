@@ -218,3 +218,17 @@ def test_known_D_coverage_and_size():
         rej_fail += pf[0] < .05
     assert .91 <= cover/reps <= .99
     assert rej_pass/reps < .10 and rej_fail/reps < .10
+
+
+def test_nan_replicate_statistic_counts_in_both_tails():
+    # a replicate whose statistic is NaN (overflow) must not be silently dropped: it counts in both tails
+    nb = 99
+    d_star = np.full((nb, 1), .05)
+    se_star = np.full((nb, 1), .01)
+    d_star[:9, 0] = np.nan                        # NaN statistic on a non-zero-denominator replicate
+    boot = stats.Boot(np.array([.05]), np.array([.01]), d_star, se_star, np.zeros((nb, 1), bool), np.array([True]), 200)
+    p_lo, p_hi, info = stats.tail_pvalues(boot, .15, .15)
+    assert info["n_nan_stat"][0] == 9
+    # t_obs = -10; the 90 finite replicates have t* = 0 > t_obs, so only the 9 NaN replicates count in the lower tail
+    assert p_lo[0] == pytest.approx((1 + 9)/(nb + 1))
+    assert p_hi[0] == pytest.approx((1 + 90 + 9)/(nb + 1))
