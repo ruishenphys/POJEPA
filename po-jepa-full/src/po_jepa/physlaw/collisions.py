@@ -42,6 +42,7 @@ extrapolation [0.25, 0.35], 35 % exactly 0). Only mass ratios are identifiable (
 none), so the coordinates are ln(m_j / m_0); absolute masses are a gauge.
 Units: pixels and ticks; masses dimensionless; impulses mass * px / tick. World y is up (render row = 256 - y).
 """
+import copy
 import dataclasses
 import math
 
@@ -99,6 +100,7 @@ V13_FIRST_START = 32         # the start common to every horizon (§3.3); wall_r
 V13_TC_SPAN = 8.             # ticks: the aimed contact t_c ~ U[max(V13_TC_MIN, t_aim - 1 - V13_TC_SPAN), t_aim - 1] (自定)
 V13_TC_MIN = float(CLEAR_FRAMES-1)  # frames -1, 0, 1 strictly before the earliest contact
 V13_AIM_TRIES = 500          # layout draws before the aim counts as failed and the unaimed initial value is kept (自定)
+V13_T_AIM_MIN = 8            # smallest splice schedule.prefix_split can give (its early fallback); the contact window needs >= 3
 UNAIMED_TRIES = 64           # candidate unaimed layouts drawn at once (fixed consumption); the first non-overlapping one is used
 
 
@@ -202,7 +204,9 @@ def _wall_time(c, v, a, rem):
                              be dropped and the disc went 0.01 - 0.045 px through the wall);
                            separating with a >= 0: never returns (None);
                            at rest (v = 0) and pressed (a < 0): a resting wall contact, which instantaneous elastic contacts do
-                             not define: RuntimeError (the caller decides; the aim rejects the layout); v = 0, a >= 0: None.
+                             not define: RuntimeError (the caller decides; the aim rejects the layout); v = 0, a >= 0: None;
+                             with rem = 0 (the zero-time search at the end of a tick, DSET3-M3 Codex P1) the tilt of this tick
+                             no longer acts, so no resting error is raised: the next tick's start decides with its own tilt.
       inside               c > 0: the closing root without cancellation, s = sqrt(v^2 - 2 a c):
                            v < 0: tau = 2 c / (s - v) (the smaller root; a > 0 with v^2 < 2 a c turns back before the wall: None);
                            v >= 0, a < 0: tau = (v + s) / (-a) (s >= v > 0, no cancellation); v >= 0, a >= 0: None.
@@ -218,7 +222,7 @@ def _wall_time(c, v, a, rem):
         if v < 0.:
             return 0.
         if v == 0.:
-            if a < 0.:
+            if a < 0. and rem > 0.:          # rem = 0 (the zero-time search at a tick end): the next tick's tilt decides
                 raise RuntimeError("unequal_collisions: resting wall contact (a disc at rest pressed onto a wall by the tilt)")
             return None
         if a < 0.:
@@ -312,14 +316,14 @@ class UnequalCollisions(LawModel):
         self._plan_cache = {}
 
     def plan(self, trajectory_id):
-        """v1.3 only: v13_plan(trajectory_id), cached (a pure function of the id). Arrays are copied on the way out."""
+        """v1.3 only: v13_plan(trajectory_id), cached (a pure function of the id). A deep copy goes out."""
         if self.protocol != "v1.3":
             raise ValueError("plan() exists under protocol v1.3 only")
         if trajectory_id not in self._plan_cache:
             if len(self._plan_cache) >= GEOMETRY_CACHE:
                 self._plan_cache.pop(next(iter(self._plan_cache)))
             self._plan_cache[trajectory_id] = v13_plan(trajectory_id)
-        return {**self._plan_cache[trajectory_id], "u": self._plan_cache[trajectory_id]["u"].copy()}
+        return copy.deepcopy(self._plan_cache[trajectory_id])   # callers may change it (DSET3-M3 Codex P2)
 
     def actions(self, trajectory_id, shape=None):
         """Commanded actions float64[H, 2] of an id: v1.2 core.commanded (stream 1); v1.3 the prefix + suffix of v13_plan.
@@ -355,8 +359,8 @@ class UnequalCollisions(LawModel):
             t_aim = t_sched
             if not np.array_equal(sched.u[:t_aim], u[:t_aim]):
                 raise ValueError("the schedule's prefix differs from actions[:t_aim]")
-        if type(t_aim) is not int or not 1 <= t_aim <= min(schedule.STARTS):
-            raise ValueError("t_aim must be an int in [1, 32] (or give sched)")
+        if type(t_aim) is not int or not V13_T_AIM_MIN <= t_aim <= min(schedule.STARTS):
+            raise ValueError(f"t_aim must be an int in [{V13_T_AIM_MIN}, 32] (or give sched)")
         return ("given", t_aim, splice, cls, u[:t_aim].tobytes())
 
     def geometry(self, trajectory_id, shape, aim=True, prefix=None):
@@ -552,6 +556,8 @@ class UnequalCollisions(LawModel):
         r = radii[:n]
         x_un, v_un = self._unaimed(unaimed_block, radii, n)
         lo = max(V13_TC_MIN, t_aim-1.-V13_TC_SPAN); hi = t_aim-1.
+        if not lo <= hi:
+            raise AssertionError(f"empty contact window for t_aim = {t_aim}")
         t_c = lo+(hi-lo)*u_tc
         t_follow = V13_FIRST_START+1.+(PREDICTION_TICKS-CLEAR_FRAMES)*u_follow
         found = {"x": None, "aims": [], "attempts": 0, "rejected": {}, "error": None}
