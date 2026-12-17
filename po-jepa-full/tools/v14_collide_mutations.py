@@ -1,6 +1,7 @@
 """V14-collide-table mutation check (project rule: 10-15 deliberate faults in code that changes experiment numbers; only the
 related test file runs). Usage (from po-jepa-full/): python tools/v14_collide_mutations.py  → one KILLED / SURVIVED line each.
-Covers the v1.4 collision rows of physlaw.schedule, protocol "v1.4" of physlaw.collisions and BouncingBalls.v14(). Each file
+Covers the v1.4 collision rows of physlaw.schedule, protocol "v1.4" of physlaw.collisions, BouncingBalls.v14() and the
+post-generation acceptance (collisions accept / retry streams, tools/v14_collide_accept.py bouncing-ball model). Each file
 is restored."""
 import os
 import pathlib
@@ -34,13 +35,35 @@ M = [
           "            con = self._contact_pair(draws[q], r[i], r[j], float(b_frac[q]))"),
     (COL, "        x_un, v_un = self._unaimed(unaimed_block, radii, n, self.speed)",
           "        x_un, v_un = self._unaimed(unaimed_block, radii, n)"),
-    (COL, '                                               else v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol]))',
-          '                                               else v13_plan(trajectory_id))'),
-    (COL, "    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H,\n"
-          "                                        **kw)",
-          "    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H)"),
+    (COL, "                self._plan_cache[key] = v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol])\n",
+          "                self._plan_cache[key] = v13_plan(trajectory_id)\n"),
+    (COL, "    suffix = schedule.continue_protocol(NAME, sch.cls, previous, srng(core.STREAM_ACTION_SUFFIX), H,\n"
+          "                                        **{k: v for k, v in kw.items() if k == \"version\"})",
+          "    suffix = schedule.continue_protocol(NAME, sch.cls, previous, srng(core.STREAM_ACTION_SUFFIX), H)"),
     # bouncing balls
     (SO, "        v0 = self.V0*self.v0_scale\n", "        v0 = self.V0*self.v0_scale**.5\n"),
+    # post-generation acceptance (tests/test_v14_collide_accept.py)
+    (COL, "        if a == 0:\n            return core.rng(self.name, trajectory_id, stream)\n",
+          "        if a >= 0:\n            return core.rng(self.name, trajectory_id, stream)\n"),
+    (COL, "            retry_entropy(core.entropy(self.name, trajectory_id, stream), a))))",
+          "            retry_entropy(core.entropy(self.name, trajectory_id, core.STREAM_INIT), a))))"),
+    (COL, "                                                 lambda stream: self._rng(trajectory_id, stream), cls)",
+          "                                                 lambda stream: self._rng(trajectory_id, stream), None)"),
+    (COL, "        g = (core.rng(self.name, pid, core.STREAM_PARAM) if worlds is not None\n",
+          "        g = (core.rng(self.name, pid, core.STREAM_PARAM) if True\n"),
+    (COL, "        if self.attempt_of(trajectory_id):\n            key = key+((\"attempt\", self.attempt_of(trajectory_id)),)\n", ""),
+    (COL, "            Ya = X[a+1:w+2]\n            d = np.linalg.norm(Ya[1:, :2*n]", "            Ya = X[a:w+1]\n            d = np.linalg.norm(Ya[1:, :2*n]"),
+    # (zeroing [a, b+1) instead of [a, b) is equivalent on the v1.4 row: no two non-zero M3 segments abut in ids 36000-36999)
+    (COL, "                else:\n                    out[\"cut_fail\"] += 1\n", "                else:\n                    pass\n"),
+    (COL, "            full = b+after <= H\n", "            full = b+after < H\n"),
+    (COL, "reshape(-1, n, 2), axis=-1).max()\n            full", "reshape(-1, n, 2), axis=-1).mean()\n            full"),
+    (COL, "            if not res[\"fail\"]:\n", "            if not res[\"fail\"] or a == 0:\n"),
+    (COL, "                meta[\"attempt\"] = self.attempt_of(trajectory_id)", "                meta[\"attempt\"] = 0"),
+    ("tools/v14_collide_accept.py", "        return B.tick(q, np.zeros(2), p)", "        return q"),
+    ("tools/v14_collide_accept.py", "u[j]*np.sign(x[j]) > .5*np.hypot(*u)", "u[j]*np.sign(x[j]) < -.5*np.hypot(*u)"),
+    ("tools/v14_collide_accept.py", '    return {"restitution": (.6, .95, False), "drag": (float(k["drag"][0]), float(k["drag"][1]), False),',
+     '    return {"restitution": (.5, .95, False), "drag": (float(k["drag"][0]), float(k["drag"][1]), False),'),
+    ("tools/v14_collide_accept.py", "        return BB_PX*q[..., :2*BB_N]", "        return q[..., :2*BB_N]"),
 ]
 
 if __name__ == "__main__":
@@ -54,7 +77,7 @@ if __name__ == "__main__":
         p.write_text(t.replace(a, b), encoding="utf-8")
         try:
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-                                "tests/test_v14_collide_table.py"], capture_output=True, text=True, env=env)
-            print("KILLED" if r.returncode else "SURVIVED", j, b.splitlines()[0][:90], flush=True)
+                                "tests/test_v14_collide_table.py", "tests/test_v14_collide_accept.py"], capture_output=True, text=True, env=env)
+            print("KILLED" if r.returncode else "SURVIVED", j, (b.splitlines() or ["(deleted) "+a.splitlines()[0].strip()])[0][:90], flush=True)
         finally:
             p.write_text(t, encoding="utf-8")

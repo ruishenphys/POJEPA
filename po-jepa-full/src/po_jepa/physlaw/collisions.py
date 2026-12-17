@@ -126,7 +126,7 @@ def anchor_window(trajectory_id, scene=None):
     return lo, hi
 
 
-def v13_plan(trajectory_id, version: str = "v13"):
+def v13_plan(trajectory_id, version: str = "v13", stream_rng=None, cls=None):
     """Actions of one M3 id under dataset v1.3 (r10 §3.4 items 1, 3, 6). → dict
       schedule   the protocol drawn from stream 1 (schedule.generate: class first, then the protocol, past the horizon);
       t_aim, splice  schedule.prefix_split: the first segment boundary in [16, 32] (boundary), else the last in [8, 16)
@@ -137,10 +137,15 @@ def v13_plan(trajectory_id, version: str = "v13"):
                  stream 1, of the aim and of every coefficient; no trajectory is ever filtered on what follows);
       cut        True when the splice cut a non-zero protocol segment (splice == split; counted apart, §3.4 item 6);
       u          float64[64, 2], prefix then suffix. The aim reads u[:t_aim] only (UnequalCollisions._draw_geometry_v13).
-    version: the schedule table, "v13" (dataset v1.3) or "v14" (protocol v1.4: schedule.SYSTEMS_V14); same streams."""
+    version: the schedule table, "v13" (dataset v1.3) or "v14" (protocol v1.4: schedule.SYSTEMS_V14); same streams.
+    stream_rng(stream) -> Generator replaces core.rng(NAME, trajectory_id, stream) (protocol v1.4 acceptance retries,
+    learnability.retry_entropy); cls forces the protocol class (a retry keeps the class of the first attempt)."""
     H = core.horizon(NAME)
     kw = {} if version == "v13" else {"version": version}   # v1.3 calls stay exactly as before (tests patch them)
-    sch = schedule.generate(NAME, core.rng(NAME, trajectory_id, core.STREAM_ACTION), H, **kw)
+    if stream_rng is not None or cls is not None:
+        kw["cls"] = cls
+    srng = stream_rng or (lambda stream: core.rng(NAME, trajectory_id, stream))
+    sch = schedule.generate(NAME, srng(core.STREAM_ACTION), H, **kw)
     t_aim, splice = schedule.prefix_split(sch)
     prefix = []
     for seg in sch.segments:
@@ -148,8 +153,8 @@ def v13_plan(trajectory_id, version: str = "v13"):
             break
         prefix.append(dataclasses.replace(seg, end=t_aim) if seg.end > t_aim else seg)
     previous = dataclasses.replace(prefix[-1], end=t_aim, natural_end=t_aim)
-    suffix = schedule.continue_protocol(NAME, sch.cls, previous, core.rng(NAME, trajectory_id, core.STREAM_ACTION_SUFFIX), H,
-                                        **kw)
+    suffix = schedule.continue_protocol(NAME, sch.cls, previous, srng(core.STREAM_ACTION_SUFFIX), H,
+                                        **{k: v for k, v in kw.items() if k == "version"})
     if not suffix or suffix[0].start != t_aim:
         raise AssertionError("the suffix must start at t_aim")
     u = schedule.Schedule(sch.cls, H, prefix+suffix).u
@@ -333,17 +338,96 @@ class UnequalCollisions(LawModel):
             self.ACTION_MANIFEST = {**type(self).ACTION_MANIFEST, "gain": self.G0}
         self._geometry_cache = {}
         self._plan_cache = {}
+        self._attempt = {}            # v1.4 acceptance: trajectory id -> accepted attempt (absent: 0, the plain streams)
+
+    # ———————————————— v1.4 post-generation acceptance (Jerry 2026-12-17 16:03 UTC; learnability.AcceptRule) ————————————————
+    def attempt_of(self, trajectory_id) -> int:
+        return int(self._attempt.get(trajectory_id, 0))
+
+    def _rng(self, trajectory_id, stream, entropy_id=None):
+        """Stream generator of an id under its current attempt: attempt 0 = core.rng (bit-identical), attempt a >= 1 =
+        learnability.retry_entropy(core.entropy(...), a). Used for streams 0 (initial values), 1 and 21 (actions) and 16
+        (coefficients, entropy_id = core.param_id); appearance (14) is not redrawn."""
+        a = self.attempt_of(trajectory_id)
+        trajectory_id = trajectory_id if entropy_id is None else entropy_id
+        if a == 0:
+            return core.rng(self.name, trajectory_id, stream)
+        from .learnability import retry_entropy
+        return np.random.Generator(np.random.PCG64(np.random.SeedSequence(
+            retry_entropy(core.entropy(self.name, trajectory_id, stream), a))))
+
+    def segment_failures(self, trajectory_id, sigma=None, k=None, after=None, mode="train", shape=None) -> dict:
+        """Every non-zero segment of the id's plan (prefix and suffix; a segment cut at the splice counts with its actual
+        length): counterfactual with that segment zeroed from the true state at its start, peak over ticks start+1 ..
+        end+after of the largest per-disc position difference (px). Full windows (end + after <= H) below k sigma fail; cut
+        ones are counted only. Defaults: learnability SIGMA_PX, SEG_K, AFTER. -> {"fail": [(start, end, peak)],
+        "cut_fail": int, "n_full": int, "n_cut": int}."""
+        from . import learnability as LN
+        sigma = LN.SIGMA_PX if sigma is None else float(sigma)
+        k = LN.SEG_K if k is None else float(k)
+        after = LN.AFTER if after is None else int(after)
+        st = self.setup(trajectory_id, mode=mode, shape=shape)
+        plan = self.plan(trajectory_id)
+        u = plan["u"]; H = len(u)
+        X = self.trajectory(st, u)
+        n = self.n_of(st)
+        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0}
+        for seg in plan["prefix"]+plan["suffix"]:
+            if not (seg.end > seg.start and any(seg.value)):
+                continue
+            a, b = seg.start, seg.end
+            w = min(b+after, H)
+            uz = u.copy(); uz[a:b] = 0.
+            Yb = self.advance(X[a+1], uz, st, a, w-a)
+            Ya = X[a+1:w+2]
+            d = np.linalg.norm(Ya[1:, :2*n].reshape(-1, n, 2)-Yb[1:, :2*n].reshape(-1, n, 2), axis=-1).max()
+            full = b+after <= H
+            out["n_full" if full else "n_cut"] += 1
+            if d < k*sigma:
+                if full:
+                    out["fail"].append((a, b, float(d)))
+                else:
+                    out["cut_fail"] += 1
+        return out
+
+    def accept(self, trajectory_id, rule=None, mode="train", shape=None) -> dict:
+        """v1.4: post-generation acceptance of one id. Attempt 0, 1, ...: if a full-window segment is below the line, the whole
+        trajectory (initial values, coefficients, actions; the protocol class of attempt 0 kept) is redrawn with
+        retry_entropy; the accepted attempt is stored (attempt_of, setup meta "attempt"). More than rule.max_attempts raises.
+        -> {"attempt", "rejected": [(attempt, failures)], "cut_fail": int of the accepted attempt}. rule: learnability.AcceptRule."""
+        from . import learnability as LN
+        if self.protocol != "v1.4":
+            raise ValueError("acceptance exists under protocol v1.4 only")
+        rule = LN.AcceptRule() if rule is None else rule
+        rejected = []
+        for a in range(rule.max_attempts+1):
+            self._attempt[trajectory_id] = a
+            res = self.segment_failures(trajectory_id, rule.sigma, rule.k, rule.after, mode, shape)
+            if not res["fail"]:
+                return {"attempt": a, "rejected": rejected, "cut_fail": res["cut_fail"]}
+            rejected.append((a, res["fail"]))
+        raise RuntimeError(f"{self.name}: id {trajectory_id} rejected {rule.max_attempts+1} times; the parameters need revisiting")
 
     def plan(self, trajectory_id):
         """v1.3 / v1.4 only: v13_plan(trajectory_id, its schedule version), cached (a pure function of the id). A deep copy goes out."""
         if self.protocol not in PREFIX_AIM:
             raise ValueError("plan() exists under protocols v1.3 / v1.4 only")
-        if trajectory_id not in self._plan_cache:
+        a = self.attempt_of(trajectory_id)
+        key = trajectory_id if a == 0 else (trajectory_id, a)
+        if key not in self._plan_cache:
             if len(self._plan_cache) >= GEOMETRY_CACHE:
                 self._plan_cache.pop(next(iter(self._plan_cache)))
-            self._plan_cache[trajectory_id] = (v13_plan(trajectory_id) if self.protocol == "v1.3"
-                                               else v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol]))
-        return copy.deepcopy(self._plan_cache[trajectory_id])   # callers may change it (DSET3-M3 Codex P2)
+            if self.protocol == "v1.3":
+                self._plan_cache[key] = v13_plan(trajectory_id)
+            elif a == 0:
+                self._plan_cache[key] = v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol])
+            else:                                     # retry: new streams, the class of attempt 0
+                self._attempt[trajectory_id] = 0
+                cls = self.plan(trajectory_id)["cls"]
+                self._attempt[trajectory_id] = a
+                self._plan_cache[key] = v13_plan(trajectory_id, SCHEDULE_VERSION[self.protocol],
+                                                 lambda stream: self._rng(trajectory_id, stream), cls)
+        return copy.deepcopy(self._plan_cache[key])   # callers may change it (DSET3-M3 Codex P2)
 
     def actions(self, trajectory_id, shape=None):
         """Commanded actions float64[H, 2] of an id: v1.2 core.commanded (stream 1); v1.3 the prefix + suffix of v13_plan.
@@ -419,6 +503,8 @@ class UnequalCollisions(LawModel):
         if prefix is not None and (self.protocol not in PREFIX_AIM or not aim or prefix[0] != "given"):
             raise ValueError("prefix: a given_prefix() record, for the aimed v1.3 geometry only")
         key = (trajectory_id, shape, bool(aim)) if prefix is None else (trajectory_id, shape, True, prefix)
+        if self.attempt_of(trajectory_id):
+            key = key+(("attempt", self.attempt_of(trajectory_id)),)
         if key not in self._geometry_cache:
             if len(self._geometry_cache) >= GEOMETRY_CACHE:
                 self._geometry_cache.pop(next(iter(self._geometry_cache)))
@@ -551,7 +637,7 @@ class UnequalCollisions(LawModel):
            the actions (streams 1, 21) are never redrawn and the trajectory is kept; aim_status = failed.
         aim=False is the unaimed test piece (item 5): the unaimed initial value, no aim at all (aim_status = unaimed).
         earliest_usable_start = t_aim (the initial value is a function of streams 0 and 1 up to t_aim)."""
-        g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
+        g = self._rng(trajectory_id, core.STREAM_INIT)
         if prefix is None:
             plan = self.plan(trajectory_id)
             t_aim = plan["t_aim"]
@@ -714,6 +800,8 @@ class UnequalCollisions(LawModel):
         if self.protocol in PREFIX_AIM:
             meta = {**meta, "protocol": self.protocol, **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")},
                     "prefix_given": prefix is not None}
+            if self.protocol == "v1.4":
+                meta["attempt"] = self.attempt_of(trajectory_id)
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      core.appearance(self.name, trajectory_id, geometry["n"], palette))
 
@@ -750,7 +838,9 @@ class UnequalCollisions(LawModel):
             raise ValueError(f"mode must be one of {core.MODES}")
         names = list(self.COEFS)
         pid = core.param_id(trajectory_id, worlds)
-        g = core.rng(self.name, pid, core.STREAM_PARAM)
+        # acceptance retry: the coefficients are redrawn too, except with worlds (a world's coefficients are shared by its ids)
+        g = (core.rng(self.name, pid, core.STREAM_PARAM) if worlds is not None
+             else self._rng(trajectory_id, core.STREAM_PARAM, pid))
         in_scene = set(self.active_coords(scene, n))
         active = in_scene if worlds is None else set(self.COORDS)
         combos = [c for c in self.COMBOS if all(k in active or k == "loss" for k, _ in c)]

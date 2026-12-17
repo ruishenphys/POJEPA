@@ -470,7 +470,7 @@ class BouncingBalls(SecondOrder):
     物理参数：n（默认 3，1…5）、restitution e（默认 0.9，[0.5, 1]）、drag β（默认 0.2 s⁻¹，[0, 1]）、drive（PRAND：动作系数
     K·drive，默认 1）。
     初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²
-    （乘 v0_scale；v1.4 用 BouncingBalls.v14()，×1.5）。
+    （乘 v0_scale；v1.4 用 BouncingBalls.v14()，倍数取 V14_PHYSICS，现为 1）。
     画面（每单位 48 像素）：浅灰方框墙（内沿就是 W），球是抗锯齿实心圆盘（半径 9.6 像素；第 0 个调节项颜色，其余青、品红、黄、绿）。
     状态：位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
     """
@@ -497,13 +497,17 @@ class BouncingBalls(SecondOrder):
 
     @classmethod
     def v14(cls) -> "BouncingBalls":
-        """数据规格 v1.4 的弹球：初速度倍数取 physlaw.schedule.V14_PHYSICS["bouncing_balls"]["v0_scale"]（暂定 1.5）。
+        """数据规格 v1.4 的弹球：初速度倍数取 physlaw.schedule.V14_PHYSICS["bouncing_balls"]["v0_scale"]（现为 1）。
         drive、drag 的 v1.4 训练区间也在那张表里，由调用方（数据集串接入时）换进逐轨迹参数，这里不读。"""
         from .physlaw import schedule
         return cls(v0_scale=schedule.V14_PHYSICS[cls.name]["v0_scale"])
 
     def initial(self, trajectory_id, params):
-        n = param(self.name, params, "n"); g = rng(self.name, trajectory_id, 0)
+        return self.initial_from(rng(self.name, trajectory_id, 0), params)
+
+    def initial_from(self, g, params):
+        """初值的抽法本身，生成器 g 由调用方给（initial 用流 0；生成后验收的重试和 learnability.SceneModel 用自己的种子）。"""
+        n = param(self.name, params, "n")
         lim = self.W-self.R-.05; pos = []
         while len(pos) < n:
             p = g.uniform(-lim, lim, 2)
