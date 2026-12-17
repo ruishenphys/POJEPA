@@ -47,9 +47,9 @@ CONFIGS = {
     "C0": {"G0": 1.5, "F0": 1.75, "mu_hi": .3, "gamma_hi": .4},
     "C1": {"G0": 3.0, "F0": 3.5, "mu_hi": .3, "gamma_hi": .4},
     "C3": {"G0": 2.25, "F0": 2.625, "mu_hi": .15, "gamma_hi": .2},
-    # C4: m_lo .75 (was .5) keeps the per-tick displacement under the DG6 cap of 48 px (V14-core 2026-12-17 15:36 UTC): light
-    # pucks under the strongest push were the fastest; pending Jerry
-    "C4": {"G0": 3.0, "F0": 3.5, "mu_hi": .15, "gamma_hi": .2, "m_lo": .75},
+    # C4: the production model keeps the per-tick displacement under the DG6 cap of 48 px with the full mass range [.5, 2]
+    # (p99 23-32 px, max 47.9 over 300 ids per scene; the one-puck calibration model, without walls, overestimates it)
+    "C4": {"G0": 3.0, "F0": 3.5, "mu_hi": .15, "gamma_hi": .2},
     # C5: "keep the pucks moving" (dry run only): gain x2, friction and drag ranges a sixth / a quarter of C0, no
     # free-evolution class (its weight goes to A)
     "C5": {"G0": 3.0, "F0": 3.5, "mu_hi": .05, "gamma_hi": .1, "no_C": True},

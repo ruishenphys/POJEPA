@@ -26,7 +26,7 @@ M = [
     ("extension ids count as test", TB, '    if trajectory_id in TRAIN or trajectory_id in EXTENSION:\n        return "train"',
      '    if trajectory_id in TRAIN:\n        return "train"\n    if trajectory_id in EXTENSION:\n        return "test"'),
     ("rest shorter than settle", SCH, 'PUCK_SETTLE = (6, 12)', 'PUCK_SETTLE = (2, 12)'),
-    ("push floors taken from the tilt table", SCH, 'fl = V14_FLOORS["tilt_pucks" if name.startswith("tilt") else "push_pucks"]', 'fl = V14_FLOORS["tilt_pucks"]'),
+    ("push floors taken from the tilt table", SCH, '    key = "tilt_pucks" if name.startswith("tilt") else "push_pucks"', '    key = "tilt_pucks"'),
     ("schedule still v1.3", SC, 'HORIZON, version="v14")', 'HORIZON, version="v13")'),
     ("static floor left out of the rows", SCH, 'fl = {L: max(f, PUCK_STATIC_FLOOR[key]) for L, f in V14_FLOORS[key].items()}', 'fl = dict(V14_FLOORS[key])'),
     ("static floor ignores extrapolation", SC, 'for k in [None]+[k for k, c in C.items() if c.ext_hi is not None and c.ext_hi != c.hi])', 'for k in [None])'),

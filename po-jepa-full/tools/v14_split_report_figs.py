@@ -138,6 +138,8 @@ def fig7(out, scene="tilt_single_puck", tid=30053, limit=20):
 def main():
     if "--static" in sys.argv:
         out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True); fig8(out); return
+    if "--wall" in sys.argv:
+        out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True); fig9(out); return
     out, cal23, cal12, run0, run3, run4 = map(Path, sys.argv[1:7])
     out.mkdir(parents=True, exist_ok=True)
     fig5(out, [(2.3, cal23, ("C1", "C3", "C4", "C5")), (1.2, cal12, ("C0", "C3", "C4"))]); fig6(out, run0, run3, run4)
@@ -183,6 +185,30 @@ def fig8(out):
     axes[1].set_xlabel("|u|"); axes[1].set_ylabel("推 8 tick 后的位移（像素）")
     axes[1].set_title(f"生产模型：静止的盘被推 8 tick 的位移（推·单盘，{T.ACTIVE}）；0 = 推不动"); axes[1].legend(fontsize=8)
     fig.tight_layout(); fig.savefig(out/"fig8_every_push_moves.png", dpi=110); plt.close(fig)
+
+
+def fig9(out, cases=(("tilt_single_puck", 30508, 35), ("push_single_puck", 30574, 27), ("push_single_puck", 30577, 30))):
+    """Full-window segments that miss 3 sigma at the endpoint corner (production, C4, sigma 1.21): the puck already touches a
+    wall and the push points into it. Path with the push (solid) and without it (dashed), from the push start to 16 ticks after."""
+    import v14_split_weakest_corner as W
+    fig, axes = plt.subplots(1, len(cases), figsize=(5.4*len(cases), 5.2))
+    for ax, (sc, tid, start) in zip(axes, cases):
+        m = T.MODELS[sc]; st = m.setup(tid, params=W.corner(m)); sch = m.plan(tid); u = sch.u
+        seg = [g for g in sch.segments if g.start == start][0]
+        X = m.trajectory(st, u); b = min(seg.end+16, S.HORIZON)
+        u2 = u.copy(); u2[seg.start:seg.end] = 0.
+        Y = m.advance(X[start+1], u2, st, start, b-start)
+        P = X[start+1:b+2, :2]; Q = Y[:, :2]
+        ax.plot(P[:, 0], P[:, 1], "-o", ms=3, label="有这段推")
+        ax.plot(Q[:, 0], Q[:, 1], "--x", ms=3, label="去掉这段推")
+        ax.add_patch(plt.Rectangle((10, 10), 236, 236, fill=False, color="r", lw=1))
+        d = np.array(seg.value)/np.linalg.norm(seg.value)
+        ax.annotate("", xy=P[0]+25*d, xytext=P[0], arrowprops=dict(arrowstyle="->", color="k", lw=2))
+        eff = float(np.linalg.norm(P[:len(Q)]-Q, axis=-1).max())
+        ax.set_title(f"{sc} {tid}：推 {seg.end-seg.start} tick，|u| {np.hypot(*seg.value):.2f}\n两条路径最多差 {eff:.1f} px（线 3.63）", fontsize=9)
+        c = P[0]; ax.set_xlim(c[0]-40, c[0]+40); ax.set_ylim(c[1]-40, c[1]+40); ax.set_aspect("equal"); ax.legend(fontsize=7)
+    fig.suptitle("贴墙的盘再往墙里推：墙把推力顶住，画面上看不出差别（红框 = 盘心能到的范围）")
+    fig.tight_layout(); fig.savefig(out/"fig9_wall_blocked_pushes.png", dpi=110); plt.close(fig)
 
 
 if __name__ == "__main__":
