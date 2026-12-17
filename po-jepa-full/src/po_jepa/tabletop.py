@@ -1024,16 +1024,18 @@ def with_planar(scene: Scene, state, planar, pusher=None) -> np.ndarray:
 # After simulation every non-zero action segment whose window (segment start .. segment end + ACCEPT_AFTER ticks) lies
 # inside the clip is judged on the pusher itself: the trajectory with that segment zeroed (all other actions as commanded)
 # is continued from the start of the segment, and the largest planar pusher distance between the two over the window must
-# reach ACCEPT_K x ACCEPT_SIGMA_PX (at ACCEPT_PX_PER_M). One failing segment rejects the whole trajectory, which is drawn
+# reach ACCEPT_K x ACCEPT_SIGMA_PX in image pixels (pusher_pixels). One failing segment rejects the whole trajectory, which is drawn
 # again from retry_entropy(..., attempt + 1) on every stream (layout, actions, physics, appearance), never by swapping the
 # segment: the actions stay open loop. A pusher held up by an object or the range limit fails like any other segment
 # (Jerry 16:03 UTC: blocked segments reject too); the reason is only recorded. Segments cut by the clip end are counted,
 # never rejected (Jerry 15:22 UTC). Constants mirror physlaw.learnability (SIGMA_PX, SEG_K, AFTER, AcceptRule) and the
-# visibility audit's sandbox readout (220 px/m, v14-visibility-audit/scripts/audit_sandbox.py, TT5 audit5.py).
+# visibility audit's sandbox readout (the pusher), measured by the camera projection (TT6-fix1; the audits used 220 px/m).
 ACCEPT_SIGMA_PX = 1.21               # learnability.SIGMA_PX (coordinator 2026-12-17 15:36 UTC)
 ACCEPT_K = 3.                        # learnability.SEG_K: the line is 3 sigma = 3.63 px
 ACCEPT_AFTER = 16                    # learnability.AFTER: ticks after the segment end inside its window
-ACCEPT_PX_PER_M = 220.               # sandbox readout scale (visibility audit 2026-12-17, TT5)
+ACCEPT_READOUT = "camera"            # TT6-fix1 (Codex TT6 P1, Jerry 2026-12-17): the pusher centre projected by the camera
+                                     # "main" onto the 256 x 256 image (pusher_pixels); sigma is an image-pixel error, and
+                                     # the fixed 220 px/m of the earlier audits is off by a factor 0.69-1.30 across the table
 ACCEPT_MAX_REJECT = .01              # learnability.AcceptRule.max_reject: a reject share above 1 % raises the alarm
 ACCEPT_MAX_ATTEMPTS = 50             # learnability.AcceptRule.max_attempts: more retries for one trajectory raise
 
@@ -1042,10 +1044,29 @@ def accept_line_px() -> float:
     return ACCEPT_K*ACCEPT_SIGMA_PX
 
 
+def pusher_pixels(scene: Scene, xy) -> np.ndarray:
+    """TT6-fix1: image coordinates (px, 256 x 256 frame of the camera "main", x right, y down) of the pusher centre at
+    planar positions xy [..., 2] (the pusher body sits at z = PUSHER_GAP + PUSHER_HALF_HEIGHT; the camera is fixed in the
+    world). Pinhole model of MuJoCo's renderer: focal length SIZE / (2 tan(fovy / 2)), principal point at the centre."""
+    cached = getattr(scene, "_pusher_camera", None)
+    if cached is None:
+        m = scene.model
+        cam = scene.mj.mj_name2id(m, scene.mj.mjtObj.mjOBJ_CAMERA, "main")
+        d = scene.data()
+        scene.mj.mj_forward(m, d)                          # cam_xpos / cam_xmat are set by mj_camlight
+        cached = scene._pusher_camera = (d.cam_xpos[cam].copy(), d.cam_xmat[cam].reshape(3, 3).copy(),
+                                         .5*SIZE/math.tan(math.radians(float(m.cam_fovy[cam]))/2))
+    pos, R, f = cached
+    xy = np.asarray(xy, dtype=np.float64)
+    X = np.concatenate([xy, np.full(xy.shape[:-1]+(1,), PUSHER_GAP+PUSHER_HALF_HEIGHT)], axis=-1)
+    c = (X-pos)@R                                         # camera frame: x right, y up, looking along -z
+    return np.stack([SIZE/2+f*c[..., 0]/-c[..., 2], SIZE/2-f*c[..., 1]/-c[..., 2]], axis=-1)
+
+
 def segment_visibility(env: Env, segments, *, scene: Scene | None = None) -> dict:
     """TT6: per non-zero action segment, the pusher's visibility (see the block comment above). segments: (starts, ends,
     values) as default_segments; the executed actions are their per-tick expansion (default_actions).
-    -> {"segments": list of dict(start, end, length, amp, peak_px, full, passed, travel_px, commanded_px, at_range),
+    -> {"segments": list of dict(start, end, length, amp, peak_px, full, passed, travel_px, commanded_m, at_range),
         "failing": the full-window segments below the line, "n_full", "n_cut", "n_cut_fail"}.
     Frame bookkeeping (as advance / trajectory): states[f] is the state at the start of tick f-1, so the window's ticks
     start .. min(end+ACCEPT_AFTER, 32)-1 end at states[start+2 .. min(end+ACCEPT_AFTER, 32)+1]; the counterfactual is
@@ -1066,12 +1087,12 @@ def segment_visibility(env: Env, segments, *, scene: Scene | None = None) -> dic
         hi = min(b+ACCEPT_AFTER, TICKS)
         u2 = u.copy(); u2[a:b] = 0.
         cf = advance(scene, states[a+1], u2, start=a, ticks=hi-a, record=False)[0]      # starts of ticks a .. hi
-        peak = float(np.linalg.norm(P[a+2:hi+2]-cf[1:, 1:3], axis=1).max()*ACCEPT_PX_PER_M)
+        peak = float(np.linalg.norm(pusher_pixels(scene, P[a+2:hi+2])-pusher_pixels(scene, cf[1:, 1:3]), axis=1).max())
         full = bool(b+ACCEPT_AFTER <= TICKS)
         rows.append(dict(start=int(a), end=int(b), length=int(b-a), amp=float(np.linalg.norm(v)), peak_px=peak,
                          full=full, passed=bool(peak >= line),
-                         travel_px=float(np.linalg.norm(P[b+1]-P[a+1])*ACCEPT_PX_PER_M),
-                         commanded_px=float(SPEED*np.linalg.norm(v)*(b-a)*PERIOD*ACCEPT_PX_PER_M),
+                         travel_px=float(np.linalg.norm(pusher_pixels(scene, P[b+1])-pusher_pixels(scene, P[a+1]))),
+                         commanded_m=float(SPEED*np.linalg.norm(v)*(b-a)*PERIOD),
                          at_range=bool(np.abs(P[a+1:b+2]).max() >= PUSHER_RANGE-1e-3)))
     failing = [r for r in rows if r["full"] and not r["passed"]]
     return {"segments": rows, "failing": failing, "n_full": sum(r["full"] for r in rows),
@@ -1127,10 +1148,10 @@ ACCEPT_COVERAGE = {
     "ood_friction": (0, 2000),
 }
 ACCEPT_RETRIES = {
-    "train": {269: 1, 508: 1, 2741: 1, 2826: 1, 3322: 1, 4379: 1, 5419: 1, 5508: 1, 5652: 1, 7450: 1, 7555: 1, 7740: 1},
-    "ood_pair": {269: 1, 628: 1, 1107: 1, 1918: 1},
-    "ood_count": {269: 1, 508: 1, 628: 1},
-    "ood_mass": {269: 1, 508: 1, 661: 1, 801: 1, 815: 1, 1314: 1, 1370: 1, 1545: 1, 1592: 1},
+    "train": {269: 1, 628: 1, 1908: 1, 2741: 1, 2826: 1, 3305: 1, 3322: 1, 4379: 1, 5401: 1, 5419: 1, 5508: 1, 7450: 1, 7555: 1, 7740: 1, 7922: 1},
+    "ood_pair": {162: 1, 269: 1, 628: 1, 969: 1, 1107: 1, 1918: 1},
+    "ood_count": {269: 1, 628: 1},
+    "ood_mass": {269: 1, 508: 1, 661: 1, 801: 1, 815: 1, 1314: 1, 1370: 1, 1545: 1, 1592: 1, 1932: 1},
     "ood_friction": {},
 }
 # <accept-table:end>

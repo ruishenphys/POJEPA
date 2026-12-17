@@ -36,7 +36,7 @@ def _one(job):
 
 def summarize(rows: list[dict], coverage: dict) -> dict:
     out = {"rule": dict(sigma_px=tt.ACCEPT_SIGMA_PX, k=tt.ACCEPT_K, line_px=tt.accept_line_px(), after_ticks=tt.ACCEPT_AFTER,
-                        px_per_m=tt.ACCEPT_PX_PER_M, max_reject=tt.ACCEPT_MAX_REJECT, max_attempts=tt.ACCEPT_MAX_ATTEMPTS,
+                        readout=tt.ACCEPT_READOUT, max_reject=tt.ACCEPT_MAX_REJECT, max_attempts=tt.ACCEPT_MAX_ATTEMPTS,
                         retry_tag=tt.RETRY_TAG, min_command_ticks=tt.MIN_COMMAND_TICKS),
            "coverage": {f: list(v) for f, v in coverage.items()}, "families": {}}
     for fam in coverage:
@@ -102,23 +102,23 @@ def main():
     t0 = time.time()
     with mp.Pool(a.workers) as pool:
         rows = list(pool.imap(_one, jobs, chunksize=8))
-    with open(a.out/"accept_rows.jsonl", "w") as f:
+    with open(a.out/"accept_rows.jsonl", "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r)+"\n")
     summary = summarize(rows, coverage)
     summary["seconds"] = time.time()-t0
-    (a.out/"accept_summary.json").write_text(json.dumps(summary, indent=1))
+    (a.out/"accept_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     for fam, v in summary["families"].items():
         flag = "  ALARM: reject share above the limit, revisit the parameters" if v["alarm"] else ""
         print(f"{fam}: {v['rejected']}/{v['generated']} rejected ({100*v['reject_share']:.2f}%), "
               f"{v['trajectories_regenerated']} trajectories regenerated{flag}")
     if a.write:
         path = ROOT/"src/po_jepa/tabletop.py"
-        src = path.read_text()
+        src = path.read_text(encoding="utf-8")
         new, k = BLOCK.subn(lambda m: m.group(1)+table_text(rows, coverage)+m.group(3), src)
         if k != 1:
             raise SystemExit("accept-table block not found")
-        path.write_text(new)
+        path.write_text(new, encoding="utf-8")
         print("wrote", path)
 
 
