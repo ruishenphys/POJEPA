@@ -61,7 +61,8 @@ def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
                 start = int(torch.randint(21, (), generator=generator))
                 durations = config["queries"]["jepa_duration_cycles"]
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
-                # TT8：成对样本分支只取未来跨过第一处不同动作的窗口（t0 + T > d），否则整行重抽（轨迹、起点、时长一起），
+                # TT8：成对样本分支只取未来跨过第一处不同动作的窗口（t0 + min(T, 3) > d，3 = 各臂读的最短未来，见
+                # datasets.DatasetSpec.window_allowed），否则整行重抽（轨迹、起点、时长一起），
                 # 抽到的是“可用窗口”上的均匀分布；不带分支的数据集每行一次就过，抽样序列和以前逐位相同
                 if data.datasets.active().window_allowed(tid, start, duration):
                     break

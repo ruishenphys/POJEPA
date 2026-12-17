@@ -1108,7 +1108,7 @@ def make_query_sequence() -> list:
                 tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
                 start = int(torch.randint(21, (), generator=generator))
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
-                # TT8：成对样本分支只取 t0 + T > d 的窗口，否则整行重抽（同 learning.make_query_sequence）
+                # TT8：成对样本分支只取 t0 + min(T, 3) > d 的窗口，否则整行重抽（同 learning.make_query_sequence）
                 if datasets.active().window_allowed(tid, start, duration):
                     break
             rows.append(data.WindowQuery(tid, start, float(duration)))

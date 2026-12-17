@@ -42,6 +42,9 @@ class IdRanges(tuple):
         return any(value in r for r in self.ranges)      # 和 range 的 `in` 同一判法（numpy 整数也收）
 
 
+# TT8-fix1：训练各臂从一行查询读的最短未来 tick 数（DINO-WM、JEPA-WM 的 4 帧片段 = 3 个 tick；
+# runtime/ac_training.WM_CLIP_FRAMES − 1，测试核两边一致）
+BRANCH_SHORTEST_FUTURE = 3
 _BRANCH_IDS = {}       # TT8：(system, count, variant) → 分支编号（DatasetSpec.branch_ids）
 _BRANCH_SETS = {}      # TT8：同上，frozenset（check_id 用）
 _FIRST_DIFF = {}       # TT8：(system, count, variant) → {分支编号: 第一处不同动作的 tick}
@@ -104,14 +107,20 @@ class DatasetSpec:
         编号 tabletop.BRANCH_ID_BASE + p。不带 pairs 的数据集是空元组。只用 numpy（配对计划流和 tabletop.py 里的验收表）。"""
         if not self.paired:
             return ()
-        key = (self.system, self.count, self.variant)
+        key = self._pair_key()
         if key not in _BRANCH_IDS:
             from . import tabletop
             _BRANCH_IDS[key] = tuple(tabletop.branch_id(p) for p in range(self.base_train) if tabletop.is_paired(p))
         return _BRANCH_IDS[key]
 
+    def _pair_key(self) -> tuple:
+        """TT8-fix1（Codex TT8 P2）：分支缓存的键带上 tabletop 的配对表和验收表（tabletop.pair_table_token），
+        同一进程里换了表，缓存不会返回旧表的结果。"""
+        from . import tabletop
+        return (self.system, self.count, self.variant, tabletop.pair_table_token())
+
     def _branch_set(self) -> frozenset:
-        key = (self.system, self.count, self.variant)
+        key = self._pair_key()
         if key not in _BRANCH_SETS:
             _BRANCH_SETS[key] = frozenset(self.branch_ids)
         return _BRANCH_SETS[key]
@@ -121,7 +130,7 @@ class DatasetSpec:
         分支的状态、画面在 tick d 开始之前与母轨迹逐位相同。"""
         if type(trajectory_id) is not int or trajectory_id not in self._branch_set():
             raise ValueError(f"{trajectory_id} is not a branch id of {self.tag}")
-        key = (self.system, self.count, self.variant)
+        key = self._pair_key()
         table = _FIRST_DIFF.setdefault(key, {})
         if trajectory_id not in table:
             from . import tabletop
@@ -134,13 +143,15 @@ class DatasetSpec:
         return table[trajectory_id]
 
     def window_allowed(self, trajectory_id: int, start_tick: int, duration_ticks) -> bool:
-        """TT8（Jerry 2026-12-17 19:09 卡 1 甲）：训练抽样能不能用这个窗口。分支只取未来跨过第一处不同动作的窗口：
-        t0 + T > d（d = branch_first_diff）。t0 + T ≤ d 的窗口，上下文画面、下达动作和目标都与母轨迹同一窗口逐位相同，
-        是重复样本，不取。母轨迹和其他编号的窗口都照旧可用。"""
+        """TT8（Jerry 2026-12-17 19:09 卡 1 甲）：训练抽样能不能用这一行查询。分支只取未来跨过第一处不同动作的窗口。
+        所有臂读同一行查询（轨迹, t0, T），但读的未来长度不同：PO-JEPA 等按 T（目标第 t0+T 帧），V-JEPA 2-AC 固定读 9 帧
+        （8 tick），DINO-WM、JEPA-WM 固定读 4 帧（3 tick，runtime/ac_training.WM_CLIP_FRAMES）。TT8-fix1（Codex TT8 P1-1）：
+        要对每个臂都不是重复样本，取最短的那个：t0 + min(T, BRANCH_SHORTEST_FUTURE) > d（d = branch_first_diff）。
+        不满足时，至少有一个臂读到的片段（画面、动作、目标）与母轨迹同一片段逐位相同。母轨迹和其他编号照旧可用。"""
         self.check_id(trajectory_id)
         if trajectory_id < self.count:
             return True
-        return start_tick+duration_ticks > self.branch_first_diff(trajectory_id)
+        return start_tick+min(duration_ticks, BRANCH_SHORTEST_FUTURE) > self.branch_first_diff(trajectory_id)
 
     def trajectory_ids(self) -> list:
         """全部轨迹编号（升序）：0…count−1，带 pairs 时再加分支编号。编码、汇总按它列轨迹。"""

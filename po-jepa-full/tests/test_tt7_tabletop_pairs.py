@@ -152,7 +152,9 @@ def test_paired_window_starts_rule():
     assert tt.paired_window_starts(8, 8, 8) == [8]
     assert tt.paired_window_starts(24, 24, 8) == list(range(17, 25))
     assert tt.paired_window_starts(24, 28, 8) == list(range(21, 25))
-    assert tt.paired_window_starts(20, 30, 4) == []                  # first difference beyond every window from <= 20
+    # TT7-fix1 (Codex TT7 P2): the input stays identical up to t0 = first_diff, not only up to the fork
+    assert tt.paired_window_starts(20, 30, 4) == [27, 28]
+    assert tt.paired_window_starts(8, 12, 8) == list(range(8, 13))
     assert tt.paired_window_starts(20, None, 8) == []
     assert tt.paired_window_starts(24, 24, 1) == [24]
     assert tt.paired_window_starts(12, 12, 8, context=8) == list(range(8, 13))
@@ -168,7 +170,7 @@ def test_first_diff_tick():
 def test_pair_table_shape_and_summary():
     assert tt.PAIR_COVERAGE == (0, 8000) and tt.PAIR_SHARE == 1. and tt.PAIR_REJECT == "actions"
     assert all(0 <= p < 8000 and a >= 1 for p, a in tt.BRANCH_RETRIES.items())
-    assert tt.BRANCH_RETRIES.get(REDRAWN) == 2 and tt.BRANCH_DROPPED == ()
+    assert tt.BRANCH_RETRIES.get(REDRAWN) == 2 and not hasattr(tt, "BRANCH_DROPPED")
     rows = [dict(parent_id=t, parent_attempt=0, fork=8, branch_attempt=0, first_diff=8, rejected=[], n_full=3, n_cut=2,
                  n_cut_fail=0, min_full_peak_px=5., u_select=t/100, paired_windows={"1": 1, "2": 1, "4": 1, "8": 1})
             for t in range(100)]
@@ -182,7 +184,7 @@ def test_pair_table_shape_and_summary():
     assert s["by_share"]["0.25"]["paired"] == 25 and s["by_share"]["1.0"]["paired"] == 100
     ns = {}
     exec(tabletop_pairs.table_text(rows), ns)
-    assert ns["BRANCH_RETRIES"] == {5: 2} and ns["PAIR_COVERAGE"] == (0, 8000) and ns["BRANCH_DROPPED"] == ()
+    assert ns["BRANCH_RETRIES"] == {5: 2} and ns["PAIR_COVERAGE"] == (0, 8000) and set(ns) == {"__builtins__", "BRANCH_RETRIES", "PAIR_COVERAGE"}
 
 
 def test_unpaired_parents_and_other_families_have_no_branch(monkeypatch):
@@ -203,8 +205,20 @@ def test_unpaired_parents_and_other_families_have_no_branch(monkeypatch):
 
 
 def test_drop_mode_table(monkeypatch):
-    monkeypatch.setattr(tt, "BRANCH_DROPPED", (REDRAWN,))
+    """TT7-fix1 (Codex TT7 P1): one table serves both modes; "drop" leaves every parent with a redrawn branch unpaired,
+    "actions" takes the table's attempt, and the record names the mode actually used."""
+    monkeypatch.setattr(tt, "PAIR_REJECT", "drop")
     assert not tt.is_paired(REDRAWN) and tt.is_paired(REDRAWN+1)
+    assert all(not tt.is_paired(p) for p in tt.BRANCH_RETRIES)
+    with pytest.raises(ValueError):
+        tt.accepted_branch_attempt(REDRAWN)
+    assert tt.accepted_branch_attempt(REDRAWN+1) == 0 and tt.pair_record(REDRAWN+1)["reject_mode"] == "drop"
+    monkeypatch.setattr(tt, "PAIR_REJECT", "actions")
+    assert tt.is_paired(REDRAWN) and tt.accepted_branch_attempt(REDRAWN) == 2
+    assert tt.pair_record(REDRAWN)["reject_mode"] == "actions"
+    monkeypatch.setattr(tt, "PAIR_REJECT", "other")
+    with pytest.raises(ValueError):
+        tt.is_paired(REDRAWN+1)
 
 
 # —— MuJoCo ——
@@ -223,9 +237,9 @@ def test_branch_shares_the_parent_states_up_to_the_fork():
         assert not np.array_equal(sp[first+2:], sb[first+2:])
 
 
-def test_paired_windows_have_equal_inputs_and_different_futures():
+@pytest.mark.parametrize("parent", [2, 22, 28])       # 22, 28: first differing action well after the fork (TT7-fix1)
+def test_paired_windows_have_equal_inputs_and_different_futures(parent):
     _mujoco()
-    parent = 2
     env = tt.dataset_env(parent)
     u_p = tt.default_actions(parent, env)
     u_b = tt.segments_to_actions(tt.dataset_segments(tt.branch_id(parent)))
@@ -299,7 +313,7 @@ def test_outside_the_table_is_checked_on_the_fly(monkeypatch):
     calls = []
     real = tt.accept_branch
     monkeypatch.setattr(tt, "accept_branch", lambda *a, **k: calls.append(a) or real(*a, **k))
-    tt._BRANCHES.pop(8005, None)
+    tt._BRANCHES.pop((8005, "actions"), None)
     a = tt.accepted_branch_attempt(8005)
     assert tt.accepted_branch_attempt(8005) == a and len(calls) == 1
     assert tt.accepted_branch_attempt(3) == 0 and len(calls) == 1
@@ -338,3 +352,16 @@ def test_encode_record_of_parent_and_branch():
     p = encode_v7._tabletop_acceptance_record(RETRY_PARENT, "train")
     assert p["paired"] is True and "branch" not in p
     assert encode_v7._tabletop_acceptance_record(3, "ood_mass")["paired"] is False
+
+
+def test_mode_switch_outside_the_table(monkeypatch):
+    """TT7-fix1 (Codex TT7 P1): outside the table the on-the-fly result is memoized per mode, so switching modes in one
+    process does not return the other mode's attempt."""
+    _mujoco()
+    monkeypatch.setattr(tt, "PAIR_COVERAGE", (0, 0))
+    monkeypatch.setattr(tt, "_BRANCHES", {})
+    assert tt.accepted_branch_attempt(REDRAWN) == 2
+    monkeypatch.setattr(tt, "PAIR_REJECT", "drop")
+    assert not tt.is_paired(REDRAWN)
+    monkeypatch.setattr(tt, "PAIR_REJECT", "actions")
+    assert tt.accepted_branch_attempt(REDRAWN) == 2 and set(tt._BRANCHES) == {(REDRAWN, "actions"), (REDRAWN, "drop")}

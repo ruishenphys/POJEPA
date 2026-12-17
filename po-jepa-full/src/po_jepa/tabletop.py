@@ -1270,12 +1270,14 @@ def first_diff_tick(u_a, u_b):
 
 def paired_window_starts(fork: int, first_diff, horizon: int, context: int = PAIR_FORK_MIN) -> list:
     """TT7: window starts t0 at which parent and branch have the same input and a different future: context states
-    s_{t0-K} .. s_{t0} and history actions u_{t0-K} .. u_{t0-1} identical (t0 <= fork), some action in [t0, t0+T)
+    s_{t0-K} .. s_{t0} and history actions u_{t0-K} .. u_{t0-1} identical (t0 <= first_diff), some action in [t0, t0+T)
     different (first_diff < t0 + T), and the window inside the clip (K <= t0, t0 + T <= TICKS)."""
     if first_diff is None:
         return []
+    # TT7-fix1 (Codex TT7 P2): the input stays identical up to t0 = first_diff (states up to the start of tick first_diff,
+    # actions before it), not only up to the fork; the old bound min(fork, ...) dropped valid pairs when first_diff > fork
     lo = max(context, first_diff-horizon+1)
-    hi = min(fork, TICKS-horizon)
+    hi = min(first_diff, TICKS-horizon)
     return list(range(lo, hi+1))
 
 
@@ -1320,24 +1322,38 @@ def accept_branch(parent_id: int, *, reasons: bool = True, mode: str | None = No
 
 
 # The accepted branch attempts, precomputed by tools/tabletop_pairs.py --write (do not edit by hand): PAIR_COVERAGE is the
-# parent id range that was checked, BRANCH_RETRIES = {parent: branch attempt} for branches whose first draw was rejected,
-# BRANCH_DROPPED the parents left unpaired ("drop" mode only). Inside this file, so the generator SHA keys the cache.
+# parent id range that was checked, BRANCH_RETRIES = {parent: accepted branch attempt in "actions" mode} for branches whose
+# first draw was rejected. The table is mode independent (TT7-fix1, Codex TT7 P1): "actions" takes the attempt, "drop"
+# leaves every parent listed here unpaired (its single draw, attempt 0, was rejected). Inside this file, so the generator
+# SHA keys the cache.
 # <pair-table:begin>
 PAIR_COVERAGE = (0, 8000)
 BRANCH_RETRIES = {272: 2, 398: 2, 416: 2, 439: 1, 725: 1, 1196: 1, 1286: 1, 1464: 1, 1477: 1, 1779: 1, 2088: 1, 2710: 1, 2715: 1, 2905: 1, 3104: 1, 3342: 1, 3399: 1, 3447: 1, 4027: 1, 4120: 1, 4171: 2, 4280: 1, 4715: 1, 4719: 1, 4945: 1, 4975: 1, 5319: 2, 5432: 1, 5553: 1, 5880: 1, 5981: 1, 6363: 1, 6505: 1, 6664: 1, 6972: 1, 7055: 1, 7110: 1, 7991: 1}
-BRANCH_DROPPED = ()
 # <pair-table:end>
 _BRANCHES = {}
 
 
 def _branch_record(parent_id: int):
-    """(branch attempt or None if dropped) for a selected parent: the table inside the coverage, accept_branch outside."""
+    """(branch attempt or None if dropped) for a selected parent under the current PAIR_REJECT: the table inside the
+    coverage, accept_branch outside (memoized per mode)."""
+    if PAIR_REJECT not in ("actions", "drop"):
+        raise ValueError(f"unknown pair reject mode {PAIR_REJECT!r}")
     lo, hi = PAIR_COVERAGE
     if lo <= parent_id < hi:
-        return None if parent_id in BRANCH_DROPPED else int(BRANCH_RETRIES.get(parent_id, 0))
-    if parent_id not in _BRANCHES:
-        _BRANCHES[parent_id] = accept_branch(parent_id, reasons=False)["branch_attempt"]
-    return _BRANCHES[parent_id]
+        a = int(BRANCH_RETRIES.get(parent_id, 0))
+        return a if PAIR_REJECT == "actions" else (0 if a == 0 else None)
+    key = (parent_id, PAIR_REJECT)
+    if key not in _BRANCHES:
+        _BRANCHES[key] = accept_branch(parent_id, reasons=False, mode=PAIR_REJECT)["branch_attempt"]
+    return _BRANCHES[key]
+
+
+def pair_table_token() -> tuple:
+    """TT8-fix1 (Codex TT8 P2): everything in this module that decides which train parents have a branch and what the
+    branch's actions are (share, reject mode, the pair table, the train acceptance table). Caches outside this module
+    (datasets.DatasetSpec.branch_ids / branch_first_diff) key on it, so a table swapped in the same process is seen."""
+    return (PAIR_SHARE, PAIR_REJECT, PAIR_COVERAGE, PAIR_FORK_MIN, PAIR_FORK_MAX, tuple(sorted(BRANCH_RETRIES.items())),
+            ACCEPT_COVERAGE.get("train"), tuple(sorted(ACCEPT_RETRIES.get("train", {}).items())))
 
 
 def is_paired(parent_id: int, family: str = "train") -> bool:

@@ -138,7 +138,9 @@ def test_first_diff_and_window_rule_against_the_actions(parent, restore):
     assert np.array_equal(u_p[:d], u_b[:d])
     for t0 in range(21):
         for T in (1, 2, 4, 8):
-            same = np.array_equal(u_p[:t0+T], u_b[:t0+T])      # context and future actions all equal -> a copy
+            # TT8-fix1 (Codex TT8 P1-1): a row must be a non-copy for every arm; the shortest future any arm reads from a
+            # row is the DINO-WM / JEPA-WM clip (3 ticks), so the actions read by the shortest reader must differ
+            same = np.array_equal(u_p[:t0+min(T, 3)], u_b[:t0+min(T, 3)])
             assert s.window_allowed(b, t0, T) == (not same)
             assert s.window_allowed(parent, t0, T)
     with pytest.raises(ValueError):
@@ -165,7 +167,7 @@ def test_window_counts_on_the_sampler_grid(restore):
     ds = np.array([s.branch_first_diff(t) for t in s.branch_ids])
     assert ds.min() >= 8 and ds.max() <= 31
     total = sum(s.window_allowed(t, t0, T) for t in s.branch_ids[:200] for t0 in range(21) for T in (1, 2, 4, 8))
-    direct = sum(t0+T > d for d in ds[:200] for t0 in range(21) for T in (1, 2, 4, 8))
+    direct = sum(t0+min(T, 3) > d for d in ds[:200] for t0 in range(21) for T in (1, 2, 4, 8))
     assert total == direct
 
 
@@ -221,7 +223,7 @@ def test_paired_sequence_keeps_only_crossing_branch_windows(restore):
     assert len(seq) == config["training"]["updates_per_condition"]
     assert all(len(r) == config["training"]["microbatch"] for r in seq)
     branch = [q for q in rows if q.trajectory_id >= BASE]
-    assert branch and all(q.start_tick+q.duration_cycles > s.branch_first_diff(q.trajectory_id) for q in branch)
+    assert branch and all(q.start_tick+min(q.duration_cycles, 3) > s.branch_first_diff(q.trajectory_id) for q in branch)
     # uniform over admissible windows: the branch share is the share of admissible windows that are branch windows
     n_parent = 1600*21*4
     n_branch = sum(s.window_allowed(t, t0, T) for t in s.branch_ids for t0 in range(21) for T in (1, 2, 4, 8))
@@ -263,17 +265,79 @@ def test_encode_parent_and_branch(tmp_path, restore):
     # pieces directly): input z[t0], target z[t0 + T], controls via cache._window_controls. With t0 + T = d the branch window
     # is a copy of the parent's; with t0 + T > d the target differs. This is what window_allowed filters.
     from po_jepa.runtime import cache
-    t0 = min(d-4, 20)
+    t0 = d-4
+    assert d <= 24
     man = {tid: json.loads((out/f"{tid:04d}/manifest.json").read_text(encoding="utf-8")) for tid in (5, BASE+5)}
     z = {5: z_p, BASE+5: z_b}
 
-    def read(tid, T):
-        c = cache._window_controls(man[tid], t0, float(T), "cpu")
-        return z[tid][t0], z[tid][t0+T], c.u_values, c.starts, c.ends
-    same = [np.array_equal(a, b) if isinstance(a, np.ndarray) else torch.equal(a, b) for a, b in zip(read(5, d-t0), read(BASE+5, d-t0))]
-    assert all(same) and not s.window_allowed(BASE+5, t0, d-t0)
-    cross = [np.array_equal(a, b) if isinstance(a, np.ndarray) else torch.equal(a, b) for a, b in zip(read(5, 8), read(BASE+5, 8))]
-    assert cross[0] and not cross[1] and s.window_allowed(BASE+5, t0, 8)
+    def read(tid, t, T):
+        c = cache._window_controls(man[tid], t, float(T), "cpu")
+        return z[tid][t], z[tid][t+T], c.u_values, c.starts, c.ends
+
+    def equal(a, b):
+        return [np.array_equal(x, y) if isinstance(x, np.ndarray) else torch.equal(x, y) for x, y in zip(a, b)]
+    assert all(equal(read(5, t0, d-t0), read(BASE+5, t0, d-t0))) and not s.window_allowed(BASE+5, t0, d-t0)
+    # the DINO-WM / JEPA-WM clip of a row (4 frames from t0, 3 actions; runtime/ac_training.load_clips): with t0 + 3 <= d
+    # it is a copy even when the row's T = 8 crosses d, so such a row is refused (TT8-fix1, Codex TT8 P1-1)
+    assert np.array_equal(z_p[t0:t0+4], z_b[t0:t0+4]) and not s.window_allowed(BASE+5, t0, 8)
+    t1 = min(d-2, 20)
+    cross = equal(read(5, t1, 8), read(BASE+5, t1, 8))
+    assert cross[0] and not cross[1] and s.window_allowed(BASE+5, t1, 8)
+    assert not np.array_equal(z_p[t1:t1+4], z_b[t1:t1+4])
+
     # finalize lists the whole training split, branches included: 32 parents + 32 branches, 2 encoded
     r = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
     assert r.returncode != 0 and "还有 62 条没编码完" in r.stderr
+
+
+def test_shortest_future_matches_the_arms():
+    from po_jepa.runtime import ac_training
+    assert datasets.BRANCH_SHORTEST_FUTURE == min(ac_training.WM_CLIP_FRAMES, ac_training.CLIP_FRAMES)-1 == 3
+    durations = checks.load_protocol()["queries"]["jepa_duration_cycles"]
+    assert min(durations) <= datasets.BRANCH_SHORTEST_FUTURE
+
+
+def test_branch_caches_follow_the_tabletop_tables(monkeypatch):
+    """TT8-fix1 (Codex TT8 P2): a pair table, reject mode or share swapped in the same process is seen by DatasetSpec."""
+    s = datasets.DatasetSpec("tabletop", 2000, PAIRED)
+    assert len(s.branch_ids) == 1600
+    monkeypatch.setattr(tt, "PAIR_REJECT", "drop")
+    dropped = {p for p in tt.BRANCH_RETRIES if p < 1600}
+    assert dropped and set(s.branch_ids) == {BASE+p for p in range(1600) if p not in dropped}
+    assert s.train == 3200-len(dropped)
+    with pytest.raises(ValueError):
+        s.check_id(BASE+min(dropped))
+    monkeypatch.setattr(tt, "PAIR_REJECT", "actions")
+    d416 = s.branch_first_diff(BASE+416)
+    assert d416 == 28 and tt.BRANCH_RETRIES[416] == 2
+    # a different table in which 416's branch is its attempt 0, a draw identical to the parent's actions: a stale cache
+    # would still answer 28
+    monkeypatch.setattr(tt, "BRANCH_RETRIES", {**tt.BRANCH_RETRIES, 416: 0})
+    with pytest.raises(ValueError, match="repeats"):
+        s.branch_first_diff(BASE+416)
+    monkeypatch.setattr(tt, "PAIR_SHARE", .5)
+    assert len(s.branch_ids) == sum(tt.pair_plan(p)["u_select"] < .5 for p in range(1600)) < 1600
+    monkeypatch.undo()
+    assert len(s.branch_ids) == 1600 and s.branch_first_diff(BASE+416) == d416
+
+
+def test_truth_export_runs_do_not_overwrite_their_summaries(tmp_path):
+    """TT8-fix1 (Codex TT8 P1-2): the paired main dataset is exported in two id runs into one folder; each run writes its
+    own summary file."""
+    sys.path.insert(0, str(ROOT/"tools"))
+    import make_tabletop_jobs as jobs
+    lines = [x for x in jobs.lines("vjepa2", "../f", 1, truth=str(tmp_path)) if "tabletop_generate.py" in x]
+    main = [x for x in lines if "pairs=1" in x]
+    assert [x.split("--summary ")[1] for x in main] == ["summary_0-2000.json", "summary_1000000-1001600.json"]
+    assert all("--summary" not in x for x in lines if "pairs=1" not in x)
+    pytest.importorskip("mujoco")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA_")}
+    for ids in ("0:1", f"{BASE}:{BASE+1}"):
+        subprocess.run([sys.executable, "-B", str(ROOT/"tools/tabletop_generate.py"), "--ids", ids, "--no-frames", "--out",
+                        str(tmp_path), "--summary", f"summary_{ids.replace(':', '-')}.json"], env=env, check=True,
+                       capture_output=True)
+    assert json.loads((tmp_path/"summary_0-1.json").read_text())["ids"] == [0, 1]
+    assert json.loads((tmp_path/f"summary_{BASE}-{BASE+1}.json").read_text())["ids"] == [BASE, BASE+1]
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/tabletop_generate.py"), "--ids", "0:1", "--out", str(tmp_path),
+                        "--summary", "../x.json"], env=env, capture_output=True, text=True)
+    assert r.returncode != 0

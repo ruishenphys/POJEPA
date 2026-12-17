@@ -79,9 +79,12 @@ def lines(encoder="vjepa2", features="../features-tabletop", shards=4, upstream=
             family = spec.knobs.family or "train"
             ids = [t for t in spec.trajectory_ids() if spec.split_for(t) in splits]
             # TT8：带 pairs 的主数据还有分支编号（1,000,000 + 母轨迹号），按连续编号区间各写一行
-            for r in datasets._runs(ids):
+            runs = datasets._runs(ids)
+            for r in runs:
+                # TT8-fix1（Codex TT8 P1-2）：几段写进同一目录时每段一个汇总文件，不互相覆盖
+                name = "" if len(runs) == 1 else f" --summary summary_{r.start}-{r.stop}.json"
                 out.append(f"python tools/tabletop_generate.py --family {family} --ids {r.start}:{r.stop} --no-frames --workers 4 "
-                           f"--out {truth}/{spec.tag}")
+                           f"--out {truth}/{spec.tag}{name}")
     return out
 
 

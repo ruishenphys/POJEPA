@@ -335,6 +335,8 @@ def test_job_lines_cover_main_and_held_out_families():
     truth = [x for x in lines if "tabletop_generate.py" in x]
     # TT8：主数据两段编号（0…1999 和分支 1000000…1001599），各写一行
     assert [x.split("--ids ")[1].split()[0] for x in truth[:2]] == ["0:2000", "1000000:1001600"]
+    # TT8-fix1：两段写同一目录，各写自己的汇总文件
+    assert [x.split("--summary ")[1].split()[0] for x in truth[:2]] == ["summary_0-2000.json", "summary_1000000-1001600.json"]
     assert all("--ids 1800:2000" in x for x in truth[2:])
     assert [x.split("--family ")[1].split()[0] for x in truth] == ["train"]+list(FAMILIES)
     sections = [x for x in lines if x.startswith("# =====")]

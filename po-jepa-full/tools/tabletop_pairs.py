@@ -6,8 +6,8 @@ plan selects it at the current PAIR_SHARE (so the table does not depend on the s
 through the post-generation acceptance (a draw identical to the parent's actions is redrawn and counted apart). Writes one JSON line per parent and a summary: branch reject share (alarm above
 tabletop.ACCEPT_MAX_REJECT), failing segments by length / reason / prefix-or-suffix, fork tick and first-differing-tick
 histograms, the number of paired windows per horizon (tabletop.paired_window_starts), and the counts at shares 0.25 /
-0.5 / 1. With --write it rewrites the <pair-table> block of src/po_jepa/tabletop.py (PAIR_COVERAGE, BRANCH_RETRIES,
-BRANCH_DROPPED; the last is filled only when PAIR_REJECT is "drop").
+0.5 / 1. With --write it rewrites the <pair-table> block of src/po_jepa/tabletop.py (PAIR_COVERAGE, BRANCH_RETRIES; the
+table is the "actions"-mode attempts and serves both reject modes).
 
 usage: python tools/tabletop_pairs.py OUT_DIR [--workers 4] [--write] [--limit N]
 """
@@ -82,10 +82,9 @@ def summarize(rows: list[dict]) -> dict:
 
 def table_text(rows: list[dict]) -> str:
     retries = sorted((r["parent_id"], r["branch_attempt"]) for r in rows if r["branch_attempt"] > 0)
-    dropped = [p for p, _ in retries] if tt.PAIR_REJECT == "drop" else []
+    # TT7-fix1 (Codex TT7 P1): one mode-independent table ("actions" attempts; "drop" mode reads it as unpaired)
     return (f"PAIR_COVERAGE = ({COVERAGE[0]}, {COVERAGE[1]})\n"
-            f"BRANCH_RETRIES = {{{', '.join(f'{p}: {a}' for p, a in retries)}}}\n"
-            f"BRANCH_DROPPED = ({''.join(f'{p}, ' for p in dropped).rstrip()})\n")
+            f"BRANCH_RETRIES = {{{', '.join(f'{p}: {a}' for p, a in retries)}}}\n")
 
 
 def main():
