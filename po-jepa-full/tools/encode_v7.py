@@ -324,7 +324,7 @@ def _tabletop_acceptance_record(tid: int, family: str) -> dict:
                 stream_entropy={str(k): tabletop.retry_entropy(tid, k, attempt) for k in
                                 (tabletop.STREAM_LAYOUT, tabletop.STREAM_ACTIONS, tabletop.STREAM_PHYSICS,
                                  tabletop.STREAM_APPEARANCE, tabletop.STREAM_EXTRA)},
-                line_px=tabletop.accept_line_px(), after_ticks=tabletop.ACCEPT_AFTER, readout="pusher",
+                line_px=tabletop.accept_line_px(), after_ticks=tabletop.ACCEPT_AFTER, readout="pusher_" + tabletop.ACCEPT_READOUT,
                 from_table=tabletop.ACCEPT_COVERAGE.get(family, (0, 0))[0] <= tid < tabletop.ACCEPT_COVERAGE.get(family, (0, 0))[1])
 
 

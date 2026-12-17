@@ -1,7 +1,7 @@
 """TT6: post-generation acceptance of the tabletop sandbox (Jerry 2026-12-17 16:03 UTC). docs/segments/TT6.md.
 
 Every non-zero action segment whose window (start .. end + 16 ticks) lies in the clip must move the pusher by >= 3 sigma
-(3.63 px at 220 px/m) against the same trajectory with that segment zeroed; one failing segment rejects the trajectory,
+(3.63 px in the 256 x 256 image, camera projection of the pusher centre) against the same trajectory with that segment zeroed; one failing segment rejects the trajectory,
 which is drawn again with retry_entropy (attempt + 1) on every stream. Cut segments are counted only."""
 import json
 import os
@@ -97,8 +97,44 @@ def test_held_out_families_pair_with_train_at_the_same_attempt():
 
 # —— the per-segment check (MuJoCo) ——
 
+def _project(xy, z=.004+.06):
+    """independent pinhole projection from the MJCF constants (camera at elevation 60 deg, distance 1.6 m, fovy 40 deg,
+    looking at the table centre; pusher centre height 0.064 m) -> pixels [..., 2]."""
+    el = np.radians(60.); f = 128/np.tan(np.radians(20.))
+    cam = np.array([0., -1.6*np.cos(el), 1.6*np.sin(el)])
+    x_ax = np.array([1., 0., 0.]); y_ax = np.array([0., np.sin(el), np.cos(el)]); z_ax = np.cross(x_ax, y_ax)
+    X = np.concatenate([xy, np.full(xy.shape[:-1]+(1,), z)], -1)-cam
+    depth = -(X@z_ax)
+    return np.stack([128+f*(X@x_ax)/depth, 128-f*(X@y_ax)/depth], -1)
+
+
+def test_pusher_pixels_match_the_camera_and_the_render():
+    _mujoco()
+    env = tt.sample_env(3)
+    scene = tt.Scene(env)
+    xy = np.array([[0., 0.], [.3, -.2], [-.4, .4], [.45, .45]])
+    assert np.allclose(tt.pusher_pixels(scene, xy), _project(xy), atol=1e-6)
+    # the camera model against the renderer: a pusher alone on the table (objects moved off screen); its lit top face is
+    # the only near-white area, and the centroid of those pixels lies at the projection of the top face's centre
+    s0 = tt.initial_state(scene)
+    r = tt.Renderer(scene)
+    try:
+        for p in xy[:3]:
+            st = s0.copy()
+            st[1+scene.pusher_q] = p
+            for i in range(env.n):
+                st[1+scene.qadr[i]:1+scene.qadr[i]+3] = (5.+i, 5., -3.)
+            img = r.frames(st[None])[0].astype(int)
+            yy, xx = np.nonzero(img.min(-1) > 190)
+            top = _project(p[None], z=.004+.12)[0]
+            assert len(xx) > 20 and np.hypot(xx.mean()+.5-top[0], yy.mean()+.5-top[1]) < 1.5
+    finally:
+        r.close()
+
+
 def _manual_peaks(env, segs):
-    """audit5 bookkeeping with full reruns: peak pusher distance over frames a+2 .. min(b+16, 32)+1."""
+    """audit5 bookkeeping with full reruns: peak pusher distance over frames a+2 .. min(b+16, 32)+1, projected with the
+    independent pinhole model."""
     starts, ends, values = segs
     u = np.zeros((tt.TICKS, 2))
     for a, b, v in zip(starts, ends, values):
@@ -111,7 +147,7 @@ def _manual_peaks(env, segs):
         u2 = u.copy(); u2[a:b] = 0.
         _, _, r2 = tt.trajectory(env, u2)
         hi = min(b+16, tt.TICKS)+2
-        out.append(float(np.linalg.norm(rec["pusher_pos"][a+2:hi]-r2["pusher_pos"][a+2:hi], axis=1).max()*220.))
+        out.append(float(np.linalg.norm(_project(rec["pusher_pos"][a+2:hi, :2])-_project(r2["pusher_pos"][a+2:hi, :2]), axis=1).max()))
     return out
 
 
@@ -121,7 +157,7 @@ def test_continuation_equals_full_rerun():
         env = tt.sample_env(tid, fam)
         segs = tt.default_segments(tid, env)
         chk = tt.segment_visibility(env, segs)
-        assert [r["peak_px"] for r in chk["segments"]] == pytest.approx(_manual_peaks(env, segs), abs=1e-9)
+        assert [r["peak_px"] for r in chk["segments"]] == pytest.approx(_manual_peaks(env, segs), abs=1e-6)
         nz = int(sum(np.any(v) for v in segs[2]))
         assert len(chk["segments"]) == nz == chk["n_full"]+chk["n_cut"]
         for r in chk["segments"]:
@@ -244,7 +280,7 @@ def test_encode_record_and_summary_alarm():
     r = encode_v7._tabletop_acceptance_record(BLOCKED_ID, "train")
     a = tt.ACCEPT_RETRIES["train"][BLOCKED_ID]
     assert r["attempt"] == a and r["from_table"] and r["stream_entropy"]["1"] == [1703, 1012, BLOCKED_ID, 1, 7919, a]
-    assert r["line_px"] == pytest.approx(3.63) and r["readout"] == "pusher"
+    assert r["line_px"] == pytest.approx(3.63) and r["readout"] == "pusher_camera"
     assert json.loads(json.dumps(r)) == r                                    # stored as is in manifest.json
 
 
