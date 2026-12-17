@@ -108,18 +108,39 @@ def rollout(model: SceneModel, q0: np.ndarray, U: np.ndarray, P: dict) -> np.nda
     return np.stack(out, 1)
 
 
+RETRY_TAG = 7919      # entropy marker of a regenerated trajectory (acceptance retries): [*entropy, RETRY_TAG, attempt]
+
+
+def retry_entropy(entropy, attempt: int) -> list:
+    """Entropy of attempt `attempt` of a trajectory whose first attempt uses `entropy` (a list, e.g. [seed, i, stream]):
+    attempt 0 = the entropy itself (an accepted first attempt is bit-identical to generation without acceptance), attempt
+    a >= 1 = [*entropy, RETRY_TAG, a]. Generators apply it to every stream of the trajectory (coefficients, initial state,
+    actions), so a rejected trajectory is replaced as a whole and the actions stay open loop."""
+    e = [int(x) for x in entropy]
+    return e if attempt == 0 else e+[RETRY_TAG, int(attempt)]
+
+
+def rng_retry(attempt: int, *entropy) -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(retry_entropy(entropy, attempt))))
+
+
 def trajectories(model: SceneModel, n: int, version: str = "v14", corner: dict | None = None, seed: int = 0,
-                 schedule_system: str | None = None, horizon: int = S.HORIZON, classes=None) -> dict:
+                 schedule_system: str | None = None, horizon: int = S.HORIZON, classes=None, attempts=None,
+                 ids=None) -> dict:
     """n check trajectories: coefficients (training box or the corner), initial state, v1.x schedule, rollout. Entropy
     [seed, i, stream] with streams 16 (coefficients), 0 (initial), 1 (actions), as the generators. classes: force a class per
-    trajectory (sequence) or None. -> {"P", "X", "U", "sched"}."""
+    trajectory (sequence) or None. attempts: per-trajectory acceptance attempt (retry_entropy; None = all 0). ids: trajectory
+    indices i (default 0..n-1). -> {"P", "X", "U", "sched"}."""
     plist, q0, sched = [], [], []
     system = schedule_system or model.name
-    for i in range(n):
-        p = model.draw_params(rng(seed, i, 16), corner)
+    ids = range(n) if ids is None else [int(x) for x in ids]
+    for k, i in enumerate(ids):
+        a = 0 if attempts is None else int(attempts[k])
+        p = model.draw_params(rng_retry(a, seed, i, 16), corner)
         plist.append(p)
-        q0.append(model.initial(rng(seed, i, 0), p))
-        sched.append(S.generate(system, rng(seed, i, 1), horizon, None if classes is None else classes[i], version=version))
+        q0.append(model.initial(rng_retry(a, seed, i, 0), p))
+        sched.append(S.generate(system, rng_retry(a, seed, i, 1), horizon, None if classes is None else classes[k],
+                                version=version))
     P = stack(plist)
     U = np.stack([s.u for s in sched])
     X = rollout(model, np.stack(q0), U, P)
@@ -314,6 +335,159 @@ def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target:
                 res[sg]["_stepped_up"][L] = int(stepped[a, j])
             res[sg][L] = None if np.isnan(F[a, j]) else float(F[a, j])
     return res[sigmas[0]] if np.isscalar(sigma) else res
+
+
+# ———————————————————— post-generation acceptance (Jerry 2026-12-17 16:03 UTC) ————————————————————
+@dataclass(frozen=True)
+class AcceptRule:
+    """Post-generation acceptance: after simulation every action segment whose window (start .. end + after) lies inside the
+    clip must reach k sigma (segment_effects: with / without that segment). A trajectory with a failing segment is discarded
+    and regenerated as a whole from retry_entropy (new coefficients, initial state and actions; the protocol class is kept so
+    the registered class mix holds), never by swapping the one segment: the actions stay open loop (DG5). Segments cut by
+    the clip end are counted only (Jerry 15:22 UTC). exempt: optional callable (model, P_i, X_i, U_i, start, end) -> reason
+    str or None for a failing segment (e.g. "wall": a push into a wall); exempt_rejects says whether an exempt failure still
+    rejects (default True until Jerry decides; configurable). positions: optional readout override for the check (the
+    sandbox judges the pusher itself). Rejection share above max_reject raises the alarm (parameters need revisiting).
+    Selection bias (Codex V14-core 23c996f P2): discarding on outcomes keeps the overall distribution within the reject share,
+    but a conditional distribution can be distorted much more (e.g. small pushes under weak coefficients). generate_accepted
+    therefore also reports reject shares per cell ("seg:": coefficient quartile x |u| bin (thirds of [0, 0.5] and the corner
+    tier above 0.5), failing share of the full-window segments, plus the segments discarded with their trajectory; "traj:":
+    coefficient quartile, rejected share of the generated trajectories) and raises cell_alarm when a cell with >= min_cell
+    members loses more than max_cell_reject of them (an engineering threshold, not a bound on bias or leakage). Neither alarm proves the absence of leakage: DG5 must still be run on the accepted data.
+    max_attempts: at most this many generations of one trajectory (first attempt included)."""
+    sigma: float = SIGMA_PX
+    k: float = SEG_K
+    after: int = AFTER
+    max_reject: float = .01
+    max_cell_reject: float = .05
+    min_cell: int = 50
+    max_attempts: int = 50
+    exempt: Callable | None = None
+    exempt_rejects: bool = True
+    positions: Callable | None = None
+
+
+def failing_segments(model: SceneModel, R: dict, rule: AcceptRule = AcceptRule()) -> dict:
+    """Per trajectory of R: failing full-window segments (start, end, peak px, exempt reason or None), count of cut segments
+    below the line, and the verdict (rejected or not). -> {"rejected": bool [N], "fail": list of lists, "n_cut_fail": [N],
+    "n_full": int, "n_cut": int, "seg": full-window segments {"traj", "L", "cls", "u" (|u| at the start), "ok"}}."""
+    import dataclasses
+    m = dataclasses.replace(model, positions=rule.positions) if rule.positions is not None else model
+    N = len(R["X"])
+    rows = segments_of(R["sched"], R["U"])
+    fail = [[] for _ in range(N)]
+    cut_fail = np.zeros(N, int)
+    n_full = n_cut = 0
+    seg = {"traj": np.zeros(0, int), "L": np.zeros(0, int), "cls": np.zeros(0, str), "u": np.zeros(0), "ok": np.zeros(0, bool)}
+    if rows:
+        eff = segment_effects(m, R["P"], R["X"], R["U"], rows, after=rule.after)
+        ok = eff["peak"] >= rule.k*rule.sigma
+        n_full, n_cut = int(eff["full"].sum()), int((~eff["full"]).sum())
+        for j in np.flatnonzero(~ok):
+            i = int(eff["traj"][j])
+            if not eff["full"][j]:
+                cut_fail[i] += 1
+                continue
+            a, b = int(eff["start"][j]), int(eff["end"][j])
+            why = None if rule.exempt is None else rule.exempt(m, sub(R["P"], [i]), R["X"][i], R["U"][i], a, b)
+            fail[i].append((a, b, float(eff["peak"][j]), why))
+        f = eff["full"]
+        seg = {"traj": eff["traj"][f], "L": eff["L"][f], "cls": eff["cls"][f], "ok": ok[f],
+               "u": np.linalg.norm(R["U"][eff["traj"][f], eff["start"][f]], axis=-1)}
+    rejected = np.array([any(w is None or rule.exempt_rejects for *_, w in f) for f in fail], bool)
+    return {"rejected": rejected, "fail": fail, "n_cut_fail": cut_fail, "n_full": n_full, "n_cut": n_cut, "seg": seg}
+
+
+def generate_accepted(model: SceneModel, n: int, rule: AcceptRule = AcceptRule(), seed: int = 0, version: str = "v14",
+                      corner: dict | None = None, schedule_system: str | None = None, horizon: int = S.HORIZON,
+                      classes=None) -> dict:
+    """trajectories() with post-generation acceptance: rejected trajectories are regenerated as a whole (attempt + 1,
+    retry_entropy; same protocol class) until accepted; more than rule.max_attempts attempts for one trajectory raises.
+    -> trajectories() dict plus "attempt" [N] (accepted attempt per trajectory) and "acceptance": generated, rejected,
+    reject_share (rejected / generated), alarm (reject_share > max_reject), per class rejections, failing-segment counts by
+    class / length, exempt reasons, cut failures (counted only), first-attempt rejected trajectory ids."""
+    system = schedule_system or model.name
+    first = trajectories(model, n, version, corner, seed, system, horizon, classes)
+    cls = [s.cls for s in first["sched"]]
+    attempt = np.zeros(n, int)
+    R = first                                                   # updated in place by the retries
+    gen, rej = n, 0
+    by_cls, by_len, reasons = {}, {}, {}
+    cut_fail = 0
+    first_rejected = None
+    todo = np.arange(n)
+    batch = first
+    names = sorted(first["P"])
+    edges = {c: np.quantile(first["P"][c], (.25, .5, .75)) for c in names}       # quartiles of the first attempt
+    U_EDGES = (1/6, 2/6, .5+1e-9)          # |u| bins: thirds of [0, 0.5] (u1-u3) and the corner tier above 0.5 (u4, Codex cd93838 P3)
+    cell_gen, cell_fail, cell_drop, tq_gen, tq_rej = {}, {}, {}, {}, {}
+    while True:
+        chk = failing_segments(model, batch, rule)
+        sg = chk["seg"]
+        ub = np.digitize(sg["u"], U_EDGES)
+        dropped = chk["rejected"][sg["traj"]]                                      # segments discarded with their trajectory
+        for c in names:
+            qt = np.digitize(batch["P"][c], edges[c])                              # per trajectory of the batch
+            for q in range(4):
+                key = f"{c}/q{q+1}"
+                tq_gen[key] = tq_gen.get(key, 0)+int((qt == q).sum())
+                tq_rej[key] = tq_rej.get(key, 0)+int(((qt == q) & chk["rejected"]).sum())
+            qs = qt[sg["traj"]]
+            for q in range(4):
+                for b in range(len(U_EDGES)+1):
+                    m = (qs == q) & (ub == b)
+                    key = f"{c}/q{q+1}/u{b+1}"
+                    cell_gen[key] = cell_gen.get(key, 0)+int(m.sum())
+                    cell_fail[key] = cell_fail.get(key, 0)+int((m & ~sg["ok"]).sum())
+                    cell_drop[key] = cell_drop.get(key, 0)+int((m & dropped).sum())
+        cut_fail += int(chk["n_cut_fail"].sum())
+        bad = np.flatnonzero(chk["rejected"])
+        for k in bad:
+            i = int(todo[k])
+            by_cls[cls[i]] = by_cls.get(cls[i], 0)+1
+            for a, b, _, why in chk["fail"][k]:
+                key = f"{cls[i]}/{b-a}"
+                by_len[key] = by_len.get(key, 0)+1
+                if why is not None:
+                    reasons[why] = reasons.get(why, 0)+1
+        if first_rejected is None:
+            first_rejected = [int(todo[k]) for k in bad]
+        if batch is not first:                                  # write the regenerated trajectories back
+            for key in ("X", "U"):
+                R[key][todo] = batch[key]
+            for kk in R["P"]:
+                R["P"][kk][todo] = batch["P"][kk]
+            for k, i in enumerate(todo):
+                R["sched"][i] = batch["sched"][k]
+        rej += len(bad)
+        if not len(bad):
+            break
+        todo = todo[bad]
+        attempt[todo] += 1
+        if attempt.max() >= rule.max_attempts:                 # attempt a is generation a + 1
+            raise RuntimeError(f"{system}: a trajectory was rejected {rule.max_attempts} times; the parameters need revisiting")
+        gen += len(todo)
+        batch = trajectories(model, len(todo), version, corner, seed, system, horizon, [cls[i] for i in todo],
+                             attempts=attempt[todo], ids=todo)
+    share = rej/gen
+    R["attempt"] = attempt
+    R["acceptance"] = {"n": n, "generated": gen, "rejected": rej, "reject_share": share, "alarm": bool(share > rule.max_reject),
+                       "max_reject": rule.max_reject, "rejected_by_class": by_cls, "failing_by_class_length": by_len,
+                       "exempt_reasons": reasons, "exempt_rejects": rule.exempt_rejects, "cut_fail_counted": cut_fail,
+                       "first_attempt_rejected_ids": first_rejected, "sigma": rule.sigma, "line_px": rule.k*rule.sigma}
+    cells = {k: {"segments": g, "failing": cell_fail[k], "share": cell_fail[k]/g, "discarded": cell_drop[k],
+                 "discard_share": cell_drop[k]/g} for k, g in cell_gen.items() if g}
+    tcells = {k: {"generated": g, "rejected": tq_rej[k], "share": tq_rej[k]/g} for k, g in tq_gen.items() if g}
+    judged = {**{"seg:"+k: v["share"] for k, v in cells.items() if v["segments"] >= rule.min_cell},
+              **{"traj:"+k: v["share"] for k, v in tcells.items() if v["generated"] >= rule.min_cell}}
+    worst = max(judged.items(), key=lambda kv: kv[1]) if judged else (None, 0.)
+    R["acceptance"].update({
+        "cells_coef_quartile_x_u_bin": cells, "u_bin_edges": [0.]+[float(x) for x in U_EDGES[:2]]+[.5, math.sqrt(.5)],
+        "traj_reject_by_coef_quartile": tcells,
+        "worst_cell": {"cell": worst[0], "share": worst[1]}, "max_cell_reject": rule.max_cell_reject,
+        "cell_alarm": bool(worst[1] > rule.max_cell_reject),
+        "note": "no alarm does not prove the absence of leakage: run DG5 on the accepted data"})
+    return R
 
 
 # ———————————————————— exam windows (prereg §12.2, §14.2) ————————————————————

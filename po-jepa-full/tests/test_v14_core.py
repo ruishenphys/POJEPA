@@ -355,3 +355,96 @@ def test_registered_double_well_row_matches_reference():
                                                                                            if not k.startswith("_")} | {
         str(L): max(f["16"], f["24"]) for L in range(17, 24)} | {str(L): max(f["24"], f["32"]) for L in range(25, 32)}
 
+
+
+# ———————————————— post-generation acceptance (Jerry 2026-12-17 16:03 UTC) ————————————————
+def test_retry_entropy_convention():
+    assert LN.retry_entropy([3, 7, 1], 0) == [3, 7, 1]
+    assert LN.retry_entropy([3, 7, 1], 2) == [3, 7, 1, LN.RETRY_TAG, 2]
+    a = LN.rng_retry(0, 3, 7, 1).random(4); b = LN.rng(3, 7, 1).random(4)
+    assert np.array_equal(a, b) and not np.array_equal(a, LN.rng_retry(1, 3, 7, 1).random(4))
+
+
+def test_generate_accepted_rejects_whole_trajectories(rows):
+    # line set so that some segments fail: every accepted trajectory has no failing full-window segment, rejected ones are
+    # regenerated as a whole (new coefficients, initial state, actions; same class), attempt-0 trajectories are unchanged
+    sigma = .4                                                          # about 15 % of first attempts rejected
+    rule = LN.AcceptRule(sigma=sigma, max_reject=.01)
+    R = LN.generate_accepted(TOY, 60, rule, seed=21, schedule_system="toy")
+    base = LN.trajectories(TOY, 60, seed=21, schedule_system="toy")
+    acc = R["acceptance"]
+    assert acc["rejected"] > 0 and acc["generated"] == 60+acc["rejected"] and acc["alarm"] == (acc["reject_share"] > .01)
+    assert acc["reject_share"] == pytest.approx(acc["rejected"]/acc["generated"])
+    assert sorted(acc["first_attempt_rejected_ids"]) == sorted(np.flatnonzero(R["attempt"] > 0).tolist())
+    chk = LN.failing_segments(TOY, R, rule)
+    assert not chk["rejected"].any()
+    for i in range(60):
+        assert R["sched"][i].cls == base["sched"][i].cls
+        same = np.array_equal(R["U"][i], base["U"][i]) and R["P"]["b"][i] == base["P"]["b"][i]
+        assert same == (R["attempt"][i] == 0)
+        if R["attempt"][i]:                                            # regenerated from the retry entropy of its attempt
+            redo = LN.trajectories(TOY, 1, seed=21, schedule_system="toy", classes=[base["sched"][i].cls],
+                                   attempts=[R["attempt"][i]], ids=[i])
+            assert np.array_equal(redo["U"][0], R["U"][i]) and np.allclose(redo["X"][0], R["X"][i])
+    # every rejection is explained by a failing full-window segment of the first attempt
+    first = LN.failing_segments(TOY, base, rule)
+    assert first["rejected"].tolist() == (R["attempt"] > 0).tolist()
+
+
+def test_acceptance_cut_segments_and_exemptions(rows):
+    R = LN.trajectories(TOY, 80, seed=22, schedule_system="toy")
+    rows_ = LN.segments_of(R["sched"], R["U"])
+    eff = LN.segment_effects(TOY, R["P"], R["X"], R["U"], rows_)
+    sigma = .5
+    ok = eff["peak"] >= 3*sigma
+    chk = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma))
+    want = np.zeros(80, bool); np.logical_or.at(want, eff["traj"], eff["full"] & ~ok)
+    assert chk["rejected"].tolist() == want.tolist()                 # cut segments never reject
+    cut = np.zeros(80, int); np.add.at(cut, eff["traj"], ~eff["full"] & ~ok)
+    assert chk["n_cut_fail"].tolist() == cut.tolist() and cut.sum() > 0
+    tag = lambda m, P, X, U, a, b: "wall"
+    assert LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, exempt=tag))["rejected"].tolist() == want.tolist()
+    lax = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, exempt=tag, exempt_rejects=False))
+    assert not lax["rejected"].any() and all(w == "wall" for f in lax["fail"] for *_, w in f)
+    # readout override (sandbox: judge the pusher): a readout that never moves makes every full-window segment fail
+    still = LN.failing_segments(TOY, R, LN.AcceptRule(sigma=sigma, positions=lambda q: 0*TOY.positions(q)))
+    has_full = np.zeros(80, bool); np.logical_or.at(has_full, eff["traj"], eff["full"])
+    assert still["rejected"].tolist() == has_full.tolist() and want.sum() < has_full.sum()
+    with pytest.raises(RuntimeError):
+        LN.generate_accepted(TOY, 5, LN.AcceptRule(sigma=1e6, max_attempts=2), seed=1, schedule_system="toy")
+
+
+def test_acceptance_max_attempts_counts_generations(rows, monkeypatch):
+    # Codex V14-core 23c996f P3: max_attempts = generations of one trajectory, first attempt included
+    calls = []
+    real = LN.trajectories
+    monkeypatch.setattr(LN, "trajectories", lambda *a, **k: calls.append(1) or real(*a, **k))
+    with pytest.raises(RuntimeError):
+        LN.generate_accepted(TOY, 5, LN.AcceptRule(sigma=1e6, max_attempts=2), seed=1, schedule_system="toy")
+    assert len(calls) == 2
+
+
+def test_acceptance_cell_bias_diagnostic(rows):
+    # Codex V14-core 23c996f P2: rejections concentrate on weak coefficients x small pushes; the overall reject share
+    # understates it, the cell diagnostic shows it
+    R = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.3, max_reject=1.), seed=31, schedule_system="toy")
+    acc = R["acceptance"]
+    cells, tq = acc["cells_coef_quartile_x_u_bin"], acc["traj_reject_by_coef_quartile"]
+    assert acc["worst_cell"]["cell"] == "traj:b/q1" and acc["worst_cell"]["share"] > 3*acc["reject_share"]
+    assert acc["cell_alarm"] and tq["b/q1"]["share"] > tq["b/q4"]["share"] == 0.
+    assert all(k.startswith("b/q1/") for k, v in cells.items() if v["failing"])      # failures only under the weakest b
+    # Codex cd93838 P3: segments discarded with their trajectory are counted too; the corner tier (|u| > 0.5) has its own bin
+    assert all(v["discarded"] >= v["failing"] for v in cells.values()) and cells["b/q1/u3"]["discarded"] > 0
+    assert any(k.endswith("/u4") and v["segments"] for k, v in cells.items()) and acc["u_bin_edges"][3] == .5
+    # just under the overall line (0.99 % < 1 %): no overall alarm, yet the weakest quartile loses 4 % of its trajectories
+    edge = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.25), seed=31, schedule_system="toy")["acceptance"]
+    assert not edge["alarm"] and edge["traj_reject_by_coef_quartile"]["b/q1"]["share"] > 3*edge["reject_share"]
+    # cell counts: failing / segments as recomputed from the first attempt alone are a lower / exact part of them
+    first = LN.trajectories(TOY, 400, seed=31, schedule_system="toy")
+    chk = LN.failing_segments(TOY, first, LN.AcceptRule(sigma=.3))
+    q1 = first["P"]["b"] < np.quantile(first["P"]["b"], .25)
+    mid = (chk["seg"]["u"] >= 1/6) & (chk["seg"]["u"] < 2/6)
+    m = q1[chk["seg"]["traj"]] & mid
+    assert cells["b/q1/u2"]["segments"] >= m.sum() and cells["b/q1/u2"]["failing"] >= (m & ~chk["seg"]["ok"]).sum() > 0
+    quiet = LN.generate_accepted(TOY, 100, LN.AcceptRule(sigma=.05), seed=31, schedule_system="toy")["acceptance"]
+    assert quiet["rejected"] == 0 and not quiet["cell_alarm"] and quiet["worst_cell"]["share"] == 0.
