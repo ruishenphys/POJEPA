@@ -249,7 +249,8 @@ def s1(scene, R):
     q0 = R["X"][idx, a]
     L = b-a
     tick = SCENES[scene]["tick"]
-    # both branches tick by tick to the segment end (batched over segments; masked after each one's end)
+    # both branches tick by tick to the longest segment end (batched over segments, push held throughout); each segment only reads
+    # indices <= its own L, so the ticks after its end never enter its numbers (Codex DSET3-fix5 note)
     qa, qb = q0.copy(), q0.copy()
     zero = np.zeros_like(val)
     traj_a, traj_b = [qa], [qb]
