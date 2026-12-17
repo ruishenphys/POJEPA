@@ -566,8 +566,11 @@ def _controls_record(controls, systems):
     if isinstance(controls, systems.SubtickControls):
         return dict(starts_subticks=controls.starts_subticks.tolist(), ends_subticks=controls.ends_subticks.tolist(),
                     values=controls.values.tolist(), units="simulation_position_per_second")
-    return dict(starts_ticks=controls.starts_ticks.tolist(), ends_ticks=controls.ends_ticks.tolist(),
-                values=controls.values.tolist(), units="simulation_position_per_second")
+    out = dict(starts_ticks=controls.starts_ticks.tolist(), ends_ticks=controls.ends_ticks.tolist(),
+               values=controls.values.tolist(), units="simulation_position_per_second")
+    if getattr(controls, "schedule", None) is not None:      # DSET3：v1.3 实验协议的记录（schedule=v13 / spec=3）
+        out["schedule"] = controls.schedule
+    return out
 
 
 def _encode_trajectory(encoder, frames, tid, simulation, cache, torch, np, batch, fake, ticks=None, resolution=None, pair=False,

@@ -1,0 +1,284 @@
+"""DSET3: dataset revision v1.3 action schedule, experiment groups, seed table (physlaw.schedule, physlaw.experiments)."""
+import math
+
+import numpy as np
+import pytest
+
+from po_jepa.physlaw import experiments as E, schedule as S
+
+
+def _g(*e):
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(list(e))))
+
+
+@pytest.mark.parametrize("system", tuple(S.SYSTEMS))
+def test_schedule_covers_horizon_in_square_and_is_deterministic(system):
+    for i in range(300):
+        a = S.generate(system, _g(1, i)); b = S.generate(system, _g(1, i))
+        u = a.u
+        assert u.shape == (64, 2) and np.abs(u).max() <= .5 and np.isfinite(u).all()
+        assert np.array_equal(u, b.u) and a.cls == b.cls
+        assert a.segments[0].start == 0 and a.segments[-1].end == 64
+        assert all(x.end == y.start for x, y in zip(a.segments, a.segments[1:]))
+        assert all(s.end - s.start >= 1 and s.natural_end >= s.end for s in a.segments)
+        if a.cls != "D":
+            for s in a.segments:
+                assert (s.end < 64) or s.truncated == (s.natural_end > 64)
+
+
+@pytest.mark.parametrize("system", tuple(S.SYSTEMS))
+def test_class_shares_match_registered_weights(system):
+    n = 4000
+    cls = [S.generate(system, _g(2, i)).cls for i in range(n)]
+    for c, w in zip(S.CLASSES, S.schedule_of(system).weights):
+        assert abs(cls.count(c)/n - w) < 4*math.sqrt(w*(1-w)/n)+1e-9, (c, cls.count(c)/n, w)
+
+
+def test_amplitude_tiers_and_corner_directions():
+    rs, tiers = [], []
+    for i in range(20000):
+        u, t = S.draw_value(_g(3, i))
+        rs.append(math.hypot(*u)); tiers.append(t)
+        assert np.abs(u).max() <= .5
+        lo, hi = S.TIERS[t][1:]
+        assert lo - 1e-12 <= math.hypot(*u) <= hi + 1e-12
+    tiers = np.array(tiers)
+    for t, (w, _, _) in enumerate(S.TIERS):
+        assert abs((tiers == t).mean() - w) < .015
+
+
+def test_threshold_systems_use_fixed_grid():
+    vals = set()
+    for i in range(3000):
+        u, t = S.draw_value(_g(4, i), grid=True)
+        vals.add(round(math.hypot(*u), 9))
+    allowed = {round(v, 9) for grid in S.TIER_GRIDS for v in grid}
+    assert vals <= allowed
+
+
+def test_class_protocol_shapes():
+    for i in range(400):
+        a = S.generate("forced_bodies", _g(5, i), cls="A0")
+        assert a.segments[0].phase == "a0_push" and a.segments[0].start == 0
+        lo, hi = S.SYSTEMS["forced_bodies"].a0_push
+        assert lo <= a.segments[0].natural_end <= hi
+        c = S.generate("unequal_collisions", _g(5, i), cls="C")
+        assert not c.u.any()
+        b = S.generate("pendulum", _g(5, i), cls="B")
+        for s in b.segments:
+            if s.phase == "pulse":
+                assert 1 <= s.natural_end - s.start <= 4
+            if s.phase == "gap" and s.start > 0:
+                assert 4 <= s.natural_end - s.start <= 12
+        e = S.generate("double_well", _g(5, i), cls="E")
+        assert all(1 <= s.natural_end - s.start <= 16 for s in e.segments)
+        d = S.generate("oscillator_net", _g(5, i), cls="D")
+        assert d.drive["period"] in S.D_PERIODS and 64 - d.drive["t0"] >= 2*d.drive["period"]
+
+
+def test_a_class_push_lengths_follow_table():
+    for i in range(400):
+        a = S.generate("oscillator_net", _g(6, i), cls="A")
+        for s in a.segments:
+            if s.phase == "push":
+                assert s.natural_end - s.start in (8, 12, 16, 24)
+            if s.phase == "release" and s.start > 0:
+                assert 8 <= s.natural_end - s.start <= 16
+
+
+def test_d_class_never_reads_the_trajectory():
+    """D-class periods come from the fixed grid only: the same stream gives the same drive whatever system parameters exist."""
+    p = {S.generate("oscillator_net", _g(7, i), cls="D").drive["period"] for i in range(500)}
+    assert p <= set(S.D_PERIODS) and min(S.D_PERIODS) >= 4.
+
+
+def test_prefix_split_rules():
+    for i in range(600):
+        sc = S.generate("unequal_collisions", _g(8, i))
+        t, how = S.prefix_split(sc)
+        if sc.cls == "C":
+            assert (t, how) == (16, "free")
+        elif how == "boundary":
+            assert 16 <= t <= 32 and t in sc.boundaries()
+            assert not [b for b in sc.boundaries() if 16 <= b < t]
+        elif how == "fallback_early":
+            assert 8 <= t < 16 and not [b for b in sc.boundaries() if 16 <= b <= 32]
+        else:
+            assert (t, how) == (16, "split")
+
+
+def test_continue_protocol_alternates_and_uses_its_own_stream():
+    for i in range(300):
+        sc = S.generate("unequal_collisions", _g(9, i), cls="A")
+        t, how = S.prefix_split(sc)
+        if how != "boundary":
+            continue
+        prev = next(s for s in sc.segments if s.end == t)
+        suf1 = S.continue_protocol("unequal_collisions", "A", prev, _g(10, i))
+        suf2 = S.continue_protocol("unequal_collisions", "A", prev, _g(11, i))
+        assert suf1[0].start == t and suf1[-1].end == 64
+        assert suf1[0].phase == S.NEXT_PHASE[prev.phase]
+        assert all(S.NEXT_PHASE[a.phase] == b.phase for a, b in zip(suf1, suf1[1:]))
+        assert [s.value for s in suf1] != [s.value for s in suf2] or len(suf1) == 0
+
+
+def test_index_convention_u_t_only_moves_x_t_plus_1():
+    """r10 §3.3 (r4 P0-03): u_t acts on [t, t+1): changing u_t leaves x_0..x_t unchanged and changes x_{t+1}."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_mainscenes as M
+    R = M.build("double_well", range(3), drive=(3., 12.))
+    t = 20
+    U2 = R["U"].copy(); U2[:, t] = np.array([.4, -.3])
+    X2 = M.simulate("double_well", R["X"][:, 0], U2, R["P"])
+    assert np.array_equal(X2[:, :t+1], R["X"][:, :t+1])
+    assert np.all(np.abs(X2[:, t+1] - R["X"][:, t+1]).max(axis=1) > 0)
+
+
+def test_context_holds_no_action_at_or_after_the_start():
+    for s in S.STARTS:
+        a, b = S.context_ticks(s)
+        assert b == s and a == s - 32
+    for T, starts in S.LEGAL_STARTS.items():
+        assert all(s + T <= 64 for s in starts)
+
+
+# ———————————————————— seed table and experiment groups ————————————————————
+def test_blocks_pairwise_disjoint():
+    names = list(E.BLOCKS)
+    for i, a in enumerate(names):
+        for b in names[i+1:]:
+            assert not set(E.BLOCKS[a]) & set(E.BLOCKS[b]), (a, b)
+    assert E.block_of(1799) == "validation" and E.block_of(20599) == "experiment_groups"
+
+
+RANGES = {"m0": (.5, 2., True, 0.), "m1": (.5, 2., True, 0.), "k": (.068, .55, True, 0.), "gamma": (0., .4, False, .35)}
+
+
+def test_experiment_members_ids_splits_and_roles():
+    ms = E.members("oscillator_net", RANGES)
+    assert len(ms) == 600 and len({m.id for m in ms}) == 600
+    assert all(m.id in E.BLOCKS["experiment_groups"] for m in ms)
+    for g in range(120):
+        grp = [m for m in ms if m.group == g]
+        assert len({m.split for m in grp}) == 1                      # lineage split
+    for kind, n in E.KINDS:
+        test_groups = {m.group for m in ms if m.kind == kind and m.split == "test"}
+        assert len(test_groups) >= (10 if n >= 10 else 2)
+    g1 = [m for m in ms if m.kind == "G1"]
+    held = {}
+    for m in g1:
+        assert set(m.override) == {E.G1_COEFS["oscillator_net"][(m.group) % 4]}
+        if m.role != "fit":
+            held.setdefault(m.role, 0); held[m.role] += 1
+    assert set(held) == {"heldout_middle", "heldout_lowest", "heldout_highest"} and set(held.values()) == {20}
+    zero_levels = E.level_values(RANGES["gamma"])
+    assert zero_levels[0] == 0. and all(v > 0 for v in zero_levels[1:])
+
+
+def test_g2_transforms_keep_history_and_stay_in_window():
+    ms = E.members("pendulum", {"g_over_l": (5., 13., True, 0.), "damping": (0., .6, False, 0.), "drive": (.5, 2., True, 0.)})
+    s = E.PREDICTION_START
+    for kind in ("G2a", "G2b", "G2c", "G2d"):
+        for g in sorted({m.group for m in ms if m.kind == kind})[:4]:
+            grp = [m for m in ms if m.group == g]
+            base = S.generate("pendulum", _g(12, g))
+            us = [E.member_actions(m, base, _g(13, g)) for m in grp]
+            for u in us:
+                assert np.array_equal(u[:s], us[0][:s]) and np.abs(u).max() <= .5
+            if kind == "G2b":
+                r0 = np.hypot(*us[0][s:].T)
+                assert all(np.allclose(np.hypot(*u[s:].T), r0) for u in us)
+            if kind in ("G2c", "G2d"):
+                for u in us:
+                    nz = np.nonzero(np.any(u[s:] != 0, axis=1))[0]
+                    assert len(nz) and nz.min() >= 0 and nz.max() < 16
+            if kind == "G2a":
+                assert not us[0][s:].any()
+
+
+def test_residual_subsets_and_bank():
+    fit, check = E.residual_subsets(13)
+    assert len(fit) == 200 and len(check) == 100 and not set(fit) & set(check)
+    assert set(fit) | set(check) <= set(E.BLOCKS["train"])
+    cls = E.bank_classes("double_well")
+    assert len(cls) == 1000
+    for c, w in zip(S.CLASSES, S.schedule_of("double_well").weights):
+        assert abs(cls.count(c) - 1000*w) <= 1
+    U, c2, sha = E.action_bank("pendulum", lambda i: _g(14, i))
+    U2, _, sha2 = E.action_bank("pendulum", lambda i: _g(14, i))
+    assert U.shape == (1000, 64, 2) and sha == sha2 and c2 == E.bank_classes("pendulum")
+
+
+def test_dw_crossing_flags():
+    f = E.dw_crossing_flags([1., .8, -.9, -1.], [1., 1., 1., 1.], 1.)
+    assert f == {"own_crosses": True, "intervention_crosses": False, "any_crosses": True, "final_well_changed": True}
+
+
+# ———————————————————— schedule=v13 knob (main scenes) ————————————————————
+@pytest.fixture
+def active_dataset():
+    from po_jepa import datasets
+    old = datasets.active()
+    yield lambda text: datasets._set_for_tests(datasets.parse(text))
+    datasets._set_for_tests(old)
+
+
+def test_v13_knob_parse_format_and_rejections():
+    from po_jepa import datasets, variants
+    for text in ("double_well~horizon=64,prand=train,schedule=v13:2000",
+                 "pendulum~horizon=64,prand=train,schedule=v13,tubelet=pair:2000"):
+        spec = datasets.parse(text)
+        assert spec.knobs.schedule == "v13"
+        assert variants.parse(spec.system, variants.format(spec.system, spec.knobs)) == spec.knobs
+    for bad, msg in (("double_well~schedule=v13:2000", "horizon=64"),
+                     ("double_well~horizon=64,schedule=v13,zero=0.5:2000", "实验协议"),
+                     ("double_well~horizon=64,schedule=v12:2000", "schedule"),
+                     ("gray_scott~horizon=64,schedule=v13:2000", "主场景")):
+        with pytest.raises(ValueError, match=msg):
+            datasets.parse(bad)
+    with pytest.raises(ValueError):
+        datasets.parse("forced_bodies~spec=1,prand=train,schedule=v13:2000")
+    assert variants.Variant().schedule is None and "schedule" not in variants.format("double_well", variants.Variant())
+
+
+def test_v13_controls_equal_schedule_generate_and_carry_the_record(active_dataset):
+    from po_jepa import simulation, systems
+    for text, system in (("double_well~horizon=64,prand=train,schedule=v13:2000", "double_well"),
+                         ("pendulum~horizon=64,prand=train,schedule=v13,tubelet=pair:2000", "pendulum")):
+        active_dataset(text)
+        classes = set()
+        for tid in range(60):
+            c = systems.commanded_controls(tid)
+            s = S.generate(system, simulation._rng(tid, 1))
+            assert isinstance(c, systems.LongControls) and c.horizon == 64
+            assert np.array_equal(systems.applied_ticks(tid, systems.datasets.active().knobs, c), s.u)
+            assert c.schedule["class"] == s.cls and len(c.schedule["phases"]) == len(c.starts_ticks)
+            classes.add(s.cls)
+        assert classes >= {"A", "B", "C", "E"}
+
+
+def test_v13_dw_drive_is_three_times_the_old_draw():
+    from po_jepa import variants
+    for tid in range(200):
+        for mode in variants.PRAND_MODES:
+            old = variants.prand_draw("double_well", mode, tid)
+            new = variants.prand_draw("double_well", mode, tid, "v13")
+            assert math.isclose(new["drive"], 3*old["drive"], rel_tol=1e-12)
+            assert {k: v for k, v in new.items() if k != "drive"} == {k: v for k, v in old.items() if k != "drive"}
+            if mode == "train":
+                assert 3. <= new["drive"] <= 12.
+    p = variants.prand_draw("pendulum", "train", 5, "v13")
+    assert p == variants.prand_draw("pendulum", "train", 5)
+
+
+def test_long_controls_lengths_relaxed_only_under_protocol(active_dataset):
+    from po_jepa import systems
+    starts, ends = np.array([0, 13, 40], dtype=np.int64), np.array([13, 40, 64], dtype=np.int64)
+    values = np.zeros((3, 2))
+    active_dataset("double_well~horizon=64,prand=train,schedule=v13:2000")
+    systems.LongControls(0, starts, ends, values)
+    active_dataset("double_well~horizon=64:2000")
+    with pytest.raises(ValueError, match="1/2/4/8"):
+        systems.LongControls(0, starts, ends, values)
