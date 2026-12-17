@@ -304,3 +304,33 @@ def test_truth_friction_balances_on_the_wall():
     for f in range(1, 33):
         assert np.allclose(tr["terms"][f]["friction_0"], [-.15, 0.], atol=1e-15)
         assert np.allclose(tr["terms"][f]["action_0"], [.15, .75])
+
+
+@pytest.mark.parametrize("sp", [1., 2.])
+@pytest.mark.parametrize("ang", [0., .6])
+def test_fast_pair_impact_next_to_an_approaching_wall_stays_elastic(sp, ang):
+    """fix2 (Codex WALLC1-fix1 P2): body 0 touches the left wall while moving into it, body 1 hits it fast. A wall that is
+    approached is not in the wall contact set and must not enter the pair impulse LCP as a plastic row (fix1 did: approach 1
+    lost 2.0). The pair impulse is the pre-WALLC1 elastic exchange of the normal velocity components (equal masses), loss 0;
+    the wall keeps its own mirror map afterwards."""
+    R = ON.RADIUS
+    n = np.array([np.cos(ang), np.sin(ang)])
+    x0 = np.array([[R, 128.], [R, 128.]+2*R*n])
+    v0 = np.array([[-sp, 0.], [-2*sp, -sp*np.sin(ang)]])
+    st = _on_setup(x0, v0, rest=18., gamma=0.)
+    y, hits, loss = ON._impulses(ON.initial(st), [("collision", (0, 1))], 2, st, False)
+    dv = float((v0[1]-v0[0])@n)
+    assert dv < -M.V_CONTACT and ON.RESTITUTION == 1.
+    want = v0+np.outer([1., -1.], dv*n)
+    assert loss == pytest.approx(0., abs=1e-12)
+    assert np.allclose(y[4:8].reshape(2, 2), want, atol=1e-12, rtol=0.)
+    assert [h[2] for h in hits] == ["collision"]
+
+
+def test_unsolvable_joint_block_raises_runtime_error():
+    """fix2 (Codex WALLC1-fix1 P3): when Lemke ends on a ray (no solution) the block raises the documented RuntimeError,
+    not a ValueError from A @ None. A = -I, q = -1 (11 rows, above MAX_CONTACTS) has no complementary solution."""
+    k = M.MAX_CONTACTS+1
+    assert M.DiscSystem._lemke(-np.eye(k), -np.ones(k)) is None
+    with pytest.raises(RuntimeError, match="no solution"):
+        M.DiscSystem.lcp(-np.eye(k), -np.ones(k))
