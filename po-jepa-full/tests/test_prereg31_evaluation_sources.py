@@ -34,6 +34,14 @@ def loader(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluation, "load_selected_checkpoint", lambda *a, **k: None)
     monkeypatch.setattr(checks, "calibration_inputs", lambda c: dict(now))
     monkeypatch.setattr(checks, "calibration_required", lambda c: sorted(now))
+    # candidates on disk = the files of the current context (a tests below replace this with its own table)
+    disk = tmp_path/"candidates"; disk.mkdir()
+    def candidates(c):
+        for key in now:
+            (disk/key.replace("/", "_")).write_text(key)
+        return [disk/key.replace("/", "_") for key in now]
+    monkeypatch.setattr(checks, "_calibration_candidates", candidates)
+    monkeypatch.setattr(checks, "_root_relative", lambda p: Path(p).name.replace("_", "/") if Path(p).parent == disk else str(p))
     return now
 
 
@@ -49,7 +57,7 @@ def test_load_for_evaluation_checks_the_training_record(loader, tmp_path, case):
         assert v7jobs._EVALUATION_SOURCES == []
         return
     v7jobs.load_for_evaluation("po_jepa_full", job, "cpu")
-    assert v7jobs._EVALUATION_SOURCES == [(root, {FILE: "a"*64})]   # outside v7 no other candidates
+    assert [x[:2] for x in v7jobs._EVALUATION_SOURCES] == [(root, {FILE: "a"*64})]   # outside v7 no other candidates
     v7jobs.verify_evaluation_sources()
     checks._CALIBRATION_READS[FILE].append("b"*64)      # a calibration read after loading, with other bytes
     with pytest.raises(ValueError, match="31"):
@@ -67,7 +75,7 @@ def test_sources_of_two_datasets_in_one_process(loader, tmp_path):
     checks._CALIBRATION_READS[other] = ["c"*64]
     v7jobs.load_for_evaluation("po_jepa_full", job_b, "cpu")
     v7jobs.verify_evaluation_sources()
-    assert [r for r, _ in v7jobs._EVALUATION_SOURCES] == [root_a, root_b]
+    assert [x[0] for x in v7jobs._EVALUATION_SOURCES] == [root_a, root_b]
 
 
 @pytest.mark.parametrize("recorded", [False, True])
@@ -112,13 +120,36 @@ def test_checks_come_after_the_last_read_and_before_the_writes():
 def test_a_candidate_read_after_loading_without_a_record_is_refused(loader, tmp_path, monkeypatch):
     """Codex fix5 P1: an optional candidate (IMPORTED.json) absent when the training was loaded and read later is refused."""
     imported = "configs/calibration/IMPORTED.json"
-    monkeypatch.setattr(checks, "_calibration_candidates", lambda c: [Path(FILE), Path(imported)])
-    monkeypatch.setattr(checks, "_root_relative", lambda p: str(p))
+    disk = tmp_path/"disk"; disk.mkdir(); (disk/"x.yaml").write_text("a")
+    files = {FILE: disk/"x.yaml", imported: disk/"IMPORTED.json"}
+    monkeypatch.setattr(checks, "_calibration_candidates", lambda c: list(files.values()))
+    monkeypatch.setattr(checks, "_root_relative", lambda p: next(k for k, v in files.items() if v == p))
     job, root = _training(tmp_path, {comparison.CALIBRATION_RECORD: {FILE: "a"*64}, comparison.CALIBRATION_REQUIRED: [FILE]})
     checks._CALIBRATION_READS[FILE] = ["a"*64]
     v7jobs.load_for_evaluation("po_jepa_full", job, "cpu")
-    assert v7jobs._EVALUATION_SOURCES == [(root, {FILE: "a"*64, imported: None})]
+    assert [x[:2] for x in v7jobs._EVALUATION_SOURCES] == [(root, {FILE: "a"*64, imported: None})]
     v7jobs.verify_evaluation_sources()
     checks._CALIBRATION_READS[imported] = ["d"*64]
     with pytest.raises(ValueError, match="31"):
+        v7jobs.verify_evaluation_sources()
+
+
+@pytest.mark.parametrize("change", ["appears_unread", "recorded_removed"])
+def test_publish_check_follows_the_files_on_disk(loader, tmp_path, monkeypatch, change):
+    """Codex fix6 P2: like the full comparison, a candidate that appears after loading (even unread) or a recorded file that
+    was removed is refused at publish time."""
+    imported = "configs/calibration/IMPORTED.json"
+    disk = tmp_path/"disk"; disk.mkdir(); (disk/"x.yaml").write_text("a")
+    files = {FILE: disk/"x.yaml", imported: disk/"IMPORTED.json"}
+    monkeypatch.setattr(checks, "_calibration_candidates", lambda c: list(files.values()))
+    monkeypatch.setattr(checks, "_root_relative", lambda p: next(k for k, v in files.items() if v == p))
+    job, root = _training(tmp_path, {comparison.CALIBRATION_RECORD: {FILE: "a"*64}, comparison.CALIBRATION_REQUIRED: [FILE]})
+    checks._CALIBRATION_READS[FILE] = ["a"*64]
+    v7jobs.load_for_evaluation("po_jepa_full", job, "cpu")
+    v7jobs.verify_evaluation_sources()
+    if change == "appears_unread":
+        files[imported].write_text("{}")
+    else:
+        files[FILE].unlink()
+    with pytest.raises(ValueError, match="on disk"):
         v7jobs.verify_evaluation_sources()

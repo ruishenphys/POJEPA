@@ -168,7 +168,8 @@ def _linked_training_root(job, job0, condition, registration, read):
     raise ValueError(f"{job} 的 training_run / resume_from 链超过 8 层")
 
 
-_EVALUATION_SOURCES = []   # (training root, frozen {candidate path: recorded sha256 or None}) loaded for evaluation (prereg item 31(a))
+# (training root, frozen {candidate path: recorded sha256 or None}, {candidate path: file}) loaded for evaluation (prereg item 31(a))
+_EVALUATION_SOURCES = []
 
 
 def register_evaluation_source(root, condition, *, allow_unrecorded=False):
@@ -183,8 +184,8 @@ def register_evaluation_source(root, condition, *, allow_unrecorded=False):
     comparison.verify_calibration_record(root, condition)
     record = saved[comparison.CALIBRATION_RECORD]
     # every calibration file this condition can read in this context, also optional ones absent now (None = must stay unread)
-    candidates = {checks._root_relative(path): None for path in checks._calibration_candidates(condition)}
-    _EVALUATION_SOURCES.append((Path(root), {**candidates, **record}))
+    files = {checks._root_relative(path): Path(path) for path in checks._calibration_candidates(condition)}
+    _EVALUATION_SOURCES.append((Path(root), {**dict.fromkeys(files), **record}, files))
 
 
 def verify_evaluation_sources():
@@ -194,7 +195,12 @@ def verify_evaluation_sources():
     The frozen candidates keep another dataset's evaluation in the same process from changing what an earlier one is
     held to."""
     reads = checks.calibration_reads()
-    for root, record in _EVALUATION_SOURCES:
+    for root, record, files in _EVALUATION_SOURCES:
+        # same rule as the full comparison: the candidates on disk now are exactly the recorded files
+        present = sorted(key for key, file in files.items() if file.is_file())
+        if present != sorted(key for key, digest in record.items() if digest is not None):
+            raise ValueError(f"calibration files on disk now {present} differ from the ones training {root} recorded "
+                             f"{sorted(k for k, d in record.items() if d is not None)} (prereg item 31(a))")
         for path, digest in record.items():
             if reads.get(path) != (None if digest is None else [digest]):
                 raise ValueError(f"calibration file {path} was read with {reads.get(path)} in this process, but training {root} "
