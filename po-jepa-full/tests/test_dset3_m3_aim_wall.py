@@ -316,6 +316,40 @@ def test_wall_time_three_cases_and_tolerance():
     assert tau is not None and abs(tau-2.) < 1e-5
 
 
+def test_no_resting_error_from_the_zero_time_search_at_a_tick_end():
+    """DSET3-M3 Codex P1: at the end of a tick (rem = 0) a disc at rest on a wall is not a resting contact of this tick's
+    tilt; the next tick's start decides with its own tilt (pressed: the declared error; released: free flight)."""
+    wt = collisions._wall_time
+    for c in (0., -1e-12, -TOL):
+        assert wt(c, 0., -.3, 0.) is None and wt(c, -.1, -.3, 0.) == 0.
+        with pytest.raises(RuntimeError, match="resting wall contact"):
+            wt(c, 0., -.3, 1e-9)
+    M = collisions.MODEL
+    s = manual("two_disc", [(10., 128.), (200., 60.)], [(0., 1.), (0., 0.)], (10., 10.))      # at rest on the left wall
+    y = M.tick(M.initial(s), np.array([.5, 0.]), s, tick_index=0)                            # tilt away: leaves the wall
+    assert y[0] == pytest.approx(10.+.175, abs=1e-12)
+    with pytest.raises(RuntimeError, match="resting wall contact"):
+        M.tick(M.initial(s), np.array([-.5, 0.]), s, tick_index=0)                           # pressed: declared error
+
+
+def test_explicit_t_aim_range_and_plan_copies_are_independent():
+    """DSET3-M3 Codex P2: an explicit t_aim must leave a non-empty contact window inside the prefix ([8, 32], the range of
+    schedule.prefix_split); plan() hands out deep copies, so a caller cannot desynchronise the cached plan."""
+    m = fresh()
+    p = m.plan(4)
+    for bad in (1, 2, 7, 33):
+        with pytest.raises(ValueError, match="t_aim"):
+            m.setup(4, actions=p["u"], t_aim=bad)
+    g = m.setup(4, actions=p["u"], t_aim=8).geometry
+    lo, hi = g["contact_window"]
+    assert lo <= hi == 7. and g["t_aim"] == 8
+    q = m.plan(4)
+    q["schedule"].segments.clear(); q["prefix"].clear(); q["suffix"].append("junk"); q["u"][:] = 9.
+    r = m.plan(4)
+    assert r["prefix"] and r["suffix"][-1] != "junk" and r["schedule"].segments and np.abs(r["u"]).max() <= .5
+    assert np.array_equal(schedule.Schedule(r["cls"], 64, r["prefix"]+r["suffix"]).u, r["u"])
+
+
 def test_grazing_wall_and_pair_contacts_in_a_tick():
     """A disc that just grazes a wall (normal speed -> 0 at the touch) and two discs that just graze each other keep their
     velocities; no gap ever goes below -WALL_TOL; the reference integrator agrees."""
