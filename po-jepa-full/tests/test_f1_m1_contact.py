@@ -501,3 +501,43 @@ def test_slow_separation_is_not_a_collision(speed, k):
     assert all(t > 1. for t, *_ in tr["events"])                 # no event at the start (k > 0: the spring brings them back later)
     if k == 0.:
         assert tr["events"] == [] and g[-1] >= .5*32*speed                                  # free separation: gap ~ speed * t (round-off at 1e-12)
+
+
+# ———————————————————— review fix4 (DSET3-F1-fix3 re-review findings) ————————————————————
+def test_separation_pulled_back_is_located_after_the_plateau():
+    """fix3 review P2: three discs, pair (0, 1) touching and separating at 2e-9 px/tick while the springs pull it back at
+    0.82 px/tick^2. The end of the finest step is below the level, but the bisection took the round-off plateau near tau = 0 as a
+    crossing, so the event sat at tau = 0 with a zero impulse until the event budget raised. Now the bisection uses the same
+    strict test as the end state: one plastic contact event, after which the pair rests."""
+    s = make([[100., 128.], [118., 128.], [180., 128.]], [[-1e-9, 0.], [1e-9, 0.], [0., 0.]], [(0, 1), (1, 2), (0, 2)],
+             [36., 60., 36.], [1., 1., 1.], mechanics.K_A, 0.)
+    y = M.pack(s.geometry["x0"], s.geometry["v0"], 0., 0.)
+    ev = []
+    out = M.substep(y, np.zeros(2), 1/64, s, False, 0., ev)
+    assert [(kind, pair) for _, kind, pair, _ in ev] == [("contact_start", (0, 1))] and ev[0][0] > 0.
+    assert abs(M._rates(out, 3)[("collision", (0, 1))]) <= mechanics.ACTIVE_RATE
+
+
+@pytest.mark.parametrize("speed", [2e-9, 1e-8, 1e-7, 1e-6])
+def test_two_discs_separating_and_pulled_back(speed):
+    """fix3 review P2, two-disc form (failing since 60c92b3): spring rest 10 px pulls a touching pair that separates slowly."""
+    s = make([[119., 128.], [137., 128.]], [[-speed/2, 0.], [speed/2, 0.]], [(0, 1)], [10.], [1., 1.], mechanics.K_A, 0.)
+    tr = M.truth(s, np.zeros((32, 2)))
+    assert gaps(tr["states"], 2).min() >= -mechanics.PEN_TOL
+    assert len(tr["events"]) == 1 and tr["events"][0][1] == "contact_start"
+
+
+def test_pressed_triangle_does_not_collapse_in_infinitely_many_events():
+    """Found while fixing the above (not in the review; a random three-disc stress search failed in 27 of 60 runs): three
+    mutually touching discs pulled together by short springs, pair (0, 1) separating at 4.3e-6 px/tick. Each plastic impulse left
+    another pair separating slightly, the springs pulled it back, and the events accumulated geometrically (inelastic collapse)
+    until 'more than 64 events'. Touching pairs left separating slower than V_REST after a plastic impulse now come to rest with
+    it (loss booked into D): a few events, then a held cluster, and the budget closes."""
+    h = 18*math.sqrt(3)/2
+    x = np.array([[119., 128.], [137., 128.], [128., 128.+h]])
+    v = np.array([[-2.1552e-06, 3.1e-09], [2.1503e-06, 3.1e-09], [-2.4576e-09, 3.1e-09]])
+    s = make(x, v, [(0, 1), (1, 2), (0, 2)], [8.057, 3.197, 10.213], [1.4246, .5481, 1.7111], .1684*mechanics.K_A, 0.)
+    tr = M.truth(s, np.zeros((32, 2)))
+    assert gaps(tr["states"], 3).min() >= -mechanics.PEN_TOL and len(tr["events"]) <= 8
+    assert residual(tr) < 1e-8
+    assert mechanics.V_REST < 1e-3*mechanics.V_CONTACT

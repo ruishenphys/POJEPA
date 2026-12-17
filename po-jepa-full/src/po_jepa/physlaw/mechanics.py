@@ -39,6 +39,7 @@ PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; bel
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 V_CONTACT = .05             # px/tick: a disc pair approaching slower than this enters persistent contact (r10 §5 F1)
 ACTIVE_RATE = 1e-9          # px/tick: a touching pair (|g| <= PEN_TOL) with |dg/dt| <= this is in the contact set
+V_REST = 1e-6              # px/tick: after a plastic impulse, touching pairs left separating slower than this come to rest (fix4)
 APPROACH_EPS = 1e-13        # px/tick: a contact-set pair approaching faster than this first gets a plastic impulse (fix1, P2-1)
 CONTACT_GATE = 1e-11        # px: a contact-set pair whose gap ends an RK4 step above this separated inside it (fix1, P1-1)
 CONTACT_FLAG_GAP = .5       # px: a tick with a pair gap <= this (or a contact force, or an impact) is a contact tick (r10 §5 F1)
@@ -224,7 +225,7 @@ class DiscSystem(LawModel):
         x, v, W, D = self.unpack(y, n)
         g, rate = self._surfaces(y, n), self._rates(y, n)
         pairs = sorted(set(k[1] for k in keys) | {k[1] for k, val in g.items()
-                                                  if k[0] == "collision" and val <= PEN_TOL and rate[k] <= ACTIVE_RATE})
+                                                  if k[0] == "collision" and val <= PEN_TOL and rate[k] < V_REST})
         m = self.effective_masses(setup, violated); Minv = 1./m
         J, _ = self._pair_rows(x, pairs)
         vm = np.einsum("cbd,bd->c", J, v)                     # dg/dt before (negative: approaching)
@@ -240,6 +241,17 @@ class DiscSystem(LawModel):
             sc = float(np.abs(qv).max())
             P = self.lcp(A, qv/sc)*sc
         v_new = v+Minv[:, None]*np.einsum("cbd,c->bd", J, P)
+        if ((P > 0.) & (e == 0.)).any():
+            # fix4, inelastic collapse: a plastic impulse in a cluster can leave other touching pairs separating very slowly; the
+            # springs pull them back, the next plastic impulse opens another pair, and the events accumulate geometrically (Zeno)
+            # until the event budget raises. The limit of that sequence is the cluster at rest relative to itself, so touching
+            # pairs left separating slower than V_REST are brought to rest with the plastic pairs (mass-weighted projection onto
+            # J_S v = 0, which can only lower the kinetic energy; the loss is booked into D with the impulse loss).
+            wn = np.einsum("cbd,bd->c", J, v_new)
+            S = np.flatnonzero(((P > 0.) & (e == 0.)) | ((wn > 0.) & (wn < V_REST)))
+            if ((wn[S] > 0.) & (P[S] == 0.)).any():
+                nu = np.linalg.lstsq(A[np.ix_(S, S)], -wn[S], rcond=None)[0]
+                v_new = v_new+Minv[:, None]*np.einsum("cbd,c->bd", J[S], nu)
         ke0 = .5*float(np.sum(m*(v**2).sum(-1))); ke1 = .5*float(np.sum(m*(v_new**2).sum(-1)))
         loss = ke0-ke1
         out = []
@@ -343,9 +355,12 @@ class DiscSystem(LawModel):
                 out.append((key, off, float(sum(A[i] for i in bodies))))
         return out
 
-    def _crossed(self, key, state, n, off=0.):
-        """Is the surface reached (gap minus the start offset <= 0) at this RK4 state?"""
-        return self._surfaces(state, n)[key]-off <= 0.
+    def _crossed(self, key, state, n, off=0., strict=False):
+        """Is the surface reached (gap minus the start offset <= 0) at this RK4 state? strict (a surface that starts at its own
+        level and separates): only a gap strictly below the level counts; a gap equal to it is the round-off plateau of a
+        separation too slow to move the centres by one ulp (fix3 end test; fix4 also probe and bisection)."""
+        g = self._surfaces(state, n)[key]-off
+        return g < 0. if strict else g <= 0.
 
     def _apply(self, key, y, n, setup, u):
         """Event map at contact. → (new state, normal approach speed (for the non-degenerate test))."""
@@ -502,15 +517,17 @@ class DiscSystem(LawModel):
             end = self._surfaces(trial, n)
             crossed = []
             for key, off, A in open_:
-                # fix3: a surface that starts at its own level and separates (rate > 0) has crossed only if its end gap is
-                # strictly below that level; an end gap equal to it is round-off (a 1e-9 px/tick separation moves the centres by
-                # less than one ulp over h_min), and taking it as a contact gave zero-impulse events until the budget raised.
-                if end[key]-off < 0. or (end[key]-off == 0. and not (start[key]-off == 0. and rate[key] > 0.)):
+                # fix3/fix4: a surface that starts at its own level and separates (rate > 0) has crossed only where its gap is
+                # strictly below that level, at the end state, the probe and in the bisection alike; a gap equal to it is
+                # round-off (a 1e-9 px/tick separation moves the centres by less than one ulp over h_min), and taking it as a
+                # contact located the event at tau = 0 with a zero impulse, repeated until the event budget raised.
+                strict = start[key]-off == 0. and rate[key] > 0.
+                if end[key]-off < 0. or (end[key]-off == 0. and not strict):
                     crossed.append((key, off, remaining))
                     continue
                 tau = self._closest(key, y, n, remaining)
                 if 0. < tau < remaining and self._crossed(key, self._finite(self.rk4(y, u, tau, setup, violated, active=active),
-                                                                            "probe"), n, off):
+                                                                            "probe"), n, off, strict):
                     crossed.append((key, off, tau))
                     continue
                 slack = A*remaining*remaining*(.125 if key[0] == "wall" else 1.)
@@ -521,6 +538,7 @@ class DiscSystem(LawModel):
                 return self._settle(trial, u, setup, violated, active, log, g0) if active else trial
             best_tau, best = None, []
             for key, off, hi in crossed:
+                strict = start[key]-off == 0. and rate[key] > 0.
                 if not (start[key] > 0. or rate[key] > 0.):
                     raise RuntimeError(f"{self.name}: {key} resting contact (in contact and not separating) is not modelled")
                 lo = 0.
@@ -528,7 +546,7 @@ class DiscSystem(LawModel):
                     mid = .5*(lo+hi)
                     if mid == lo or mid == hi:
                         break
-                    if self._crossed(key, self._finite(self.rk4(y, u, mid, setup, violated, active=active), "bisection"), n, off):
+                    if self._crossed(key, self._finite(self.rk4(y, u, mid, setup, violated, active=active), "bisection"), n, off, strict):
                         hi = mid
                     else:
                         lo = mid
@@ -536,6 +554,7 @@ class DiscSystem(LawModel):
                     best_tau, best = lo, [key]
                 elif abs(lo-best_tau) <= 1e-15:
                     best.append(key)
+            y_before = y
             y = self._finite(self.rk4(y, u, best_tau, setup, violated, active=active), "event state") if best_tau > 0 else y
             if active:
                 y = self._settle(y, u, setup, violated, active, log, g0)
@@ -549,6 +568,9 @@ class DiscSystem(LawModel):
                     events.append((t+best_tau, kind, key[1], speed < .05))
             if pair_keys:
                 y = self._impact(y, pair_keys, n, setup, violated, t+best_tau, events, budget, log)
+            if best_tau == 0. and np.array_equal(y, y_before):
+                # fix4: an event that neither advances time nor changes the state would repeat identically
+                raise RuntimeError(f"{self.name}: event {best} at tau = 0 left the state unchanged (no progress)")
             remaining -= best_tau; t += best_tau
             if remaining <= 0.:
                 return y
