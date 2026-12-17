@@ -115,3 +115,38 @@ done here.
 - Memory: one K = 32 context is 32 x 256 x 1408 float32 = 46 MB per window, about 1.5 GB for a batch of 32, on top of the model.
 - Scene-encoder capacity: see `unified-plan/physics-dataset/results/context-encoder-capacity/` (proxy-feature probe; the encoder pools
   per-token features over tokens without grid coordinates).
+
+## Stage 2 (2026-12-17): v1.3 main scenes, legal starts per T, A6 wiring switch
+
+Source: prereg v2.0 §12.2 (Jerry adopted the new grading at 01:02 UTC), merged proposal §5/§7, dataset v1.3/r10 §3.3
+(approved 01:03 UTC), DSET3 commit a4ff749 (`schedule=v13` knob).
+
+- **Registered-context datasets** (`datasets.registered_context`): law systems M1–M3 at `horizon=64` (as before), plus
+  `double_well` and `pendulum` at `horizon=64` with `schedule=v13` (`REGISTERED_MAIN_SYSTEMS`). Old-schedule horizon-64
+  main scenes (long-horizon test sets) stay unregistered. Examples: `double_well~horizon=64,prand=train,schedule=v13:2000`,
+  `pendulum~horizon=64,prand=train,schedule=v13,tubelet=pair:2000`.
+- **Legal starts per T** (`REGISTERED_LEGAL_STARTS`, `legal_starts(T, spec)`): T ≤ 8 at {32, 38, 44, 50, 56}, T = 16 at
+  {32, 38, 44}, T = 32 at {32} (s + T ≤ 64). Same table as `physlaw.schedule` STARTS / CONTEXT / HORIZON / LEGAL_STARTS
+  (test `test_registry_matches_the_dataset_schedule`, skipped until schedule.py is on the same branch; checked by hand
+  against DSET3 98cfc7c).
+- **Test windows**: `test_start_ticks(tid, spec)` on registered datasets now returns all five starts (M3: those at or after
+  the earliest usable start), was two per trajectory. `exam_windows(spec, durations)` lists (trajectory, s, T) for every
+  test trajectory at every legal start (§12.2 "every legal start"). Validation keeps two registered starts per trajectory
+  (`registered_start_ticks`, 50 × 2 × 4 = 400 windows). `registered_context`, `registered_start_ticks`, `validation_ids`
+  keep their names and signatures (job-table thread depends on them).
+- **Reads**: `context_cache` accepts T = 16 and 32 (end ≤ 64). v1.3 control segments longer than 8 ticks pass because DSET3
+  relaxes `systems.LongControls` under `schedule=v13` / law `spec ≥ 3`; manifest control fields are unchanged.
+- **action_check** validation windows on registered datasets use the registered starts, read through `context_cache` and
+  attach the context (test windows already went through `evaluation.load_test_window`). `space_eval` (space caches, 32 ticks)
+  and the exam-side `reference_predictors` are not touched.
+- **A6 wiring switch** (Jerry's card still open; default = recommended option): `run.py --wm-context {xi, xi-history, history}`
+  / `PO_JEPA_WM_CONTEXT`, only with `--condition jepa_wm_small` and `--scene-context`; an inherited non-default env value
+  without the flag is refused. `xi`: as in stage 1. `xi-history`: ξ plus the rollout starts from the last 2 real context
+  frames + start frame (native window W = 3, the same as the 4-frame training clips). `history`: no scene encoder (same
+  parameters as the context-free A6), native history only. Training is unchanged in all three (history only changes
+  inference). Chained predictions carry the last 2 rollout frames; chaining from a half-integer output is refused.
+  Recorded in `info["wm_context"]`; checkpoints carry `history: true` only in the history modes and do not cross.
+  Parameter match (formal root, M1, ctx32): 3m — xi / xi-history 0.03 %, history 0.25 %; 1m — xi 0.16 %, history 1.46 %
+  → refused by the ≤ 1 % rule (not relaxed). The formal Stage 1 scale is 3m.
+- **Checks**: relevant files only (test_ctx32_registered_context, test_dset2_collisions, test_wm_baselines,
+  test_ctx_scene_context, test_act_action_check). Deliberate mutations: see the handoff.
