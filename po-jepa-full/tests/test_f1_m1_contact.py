@@ -541,3 +541,35 @@ def test_pressed_triangle_does_not_collapse_in_infinitely_many_events():
     assert gaps(tr["states"], 3).min() >= -mechanics.PEN_TOL and len(tr["events"]) <= 8
     assert residual(tr) < 1e-8
     assert mechanics.V_REST < 1e-3*mechanics.V_CONTACT
+
+
+# ———————————————————— review fix5 (DSET3-F1-fix4 re-review findings) ————————————————————
+def test_rest_projection_never_holds_pairs_pushed_apart():
+    """fix4 review P1-1: the collapse rest of fix4 zeroed every touching pair left separating slower than V_REST, with a tensile
+    impulse, also where the springs push the pair apart (here: a touching triangle, all springs at rest 30 px pushing outwards,
+    plastic impact of (0, 1); (0, 2) and (1, 2) leave at ~4.8e-7 px/tick and were zeroed). A pair is now rested only if its free
+    relative normal acceleration pulls it back and its free excursion stays inside the contact tolerance band; here neither
+    holds and both pairs keep separating. Kinetic energy loss is the plastic loss of (0, 1) alone."""
+    h = 18*math.sqrt(3)/2
+    x = np.array([[119., 128.], [137., 128.], [128., 128.+h]])
+    v = np.array([[1e-4, 0.], [-1e-4, 0.], [0., 5.5e-7]])
+    s = make(x, v, [(0, 1), (1, 2), (0, 2)], [30., 30., 30.], [1., 1., 1.], mechanics.K_A, 0.)
+    out, hits, loss = M._impulses(M.pack(x, v, 0., 0.), [("collision", (0, 1))], 3, s, False, np.zeros(2))
+    r = M._rates(out, 3)
+    assert abs(r[("collision", (0, 1))]) < 1e-15
+    assert r[("collision", (0, 2))] > 4e-7 and r[("collision", (1, 2))] > 4e-7
+    assert abs(loss-.5*.5*(2e-4)**2) < 1e-18
+
+
+def test_rest_projection_reviewer_triangle_keeps_separation():
+    """The reviewer's fix4 counterexample: compressed springs (rest 36 px) push all three pairs apart (free g'' = +7.4
+    px/tick^2); after the plastic impulse of (0, 1) the other two pairs separate at 5.5e-7 px/tick and must keep doing so (fix4
+    applied -2.44e-7 tensile impulses to both)."""
+    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)]])
+    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., (5e-8+5e-7)/(math.sqrt(3)/2)]])
+    s = make(x, v, [(0, 1), (0, 2), (1, 2)], [36.]*3, [1.]*3, mechanics.K_A, 0.)
+    out, hits, loss = M._impulses(M.pack(x, v, 0., 0.), [("collision", (0, 1))], 3, s, False, np.zeros(2))
+    r = M._rates(out, 3)
+    assert abs(r[("collision", (0, 1))]) < 1e-15
+    np.testing.assert_allclose([r[("collision", (0, 2))], r[("collision", (1, 2))]], [5.5e-7, 5.5e-7], rtol=1e-6)
+    assert [p for p, *_ in hits] == [(0, 1)] and hits[0][3] > 0

@@ -216,7 +216,7 @@ class DiscSystem(LawModel):
             log["pressed"] = True
         return out
 
-    def _impulses(self, y, keys, n, setup, violated):
+    def _impulses(self, y, keys, n, setup, violated, u=None):
         """Joint impulse of the disc pairs `keys` (just reached) and every other touching pair that approaches or is in the
         contact set: impulse-level LCP with Newton restitution per pair, e_c = RESTITUTION if its approach speed >= V_CONTACT
         else 0 (plastic: the pair enters persistent contact). w_c = v+_c + e_c v-_c >= 0, P_c >= 0, P_c w_c = 0. With e = 1
@@ -241,15 +241,26 @@ class DiscSystem(LawModel):
             sc = float(np.abs(qv).max())
             P = self.lcp(A, qv/sc)*sc
         v_new = v+Minv[:, None]*np.einsum("cbd,c->bd", J, P)
-        if ((P > 0.) & (e == 0.)).any():
-            # fix4, inelastic collapse: a plastic impulse in a cluster can leave other touching pairs separating very slowly; the
-            # springs pull them back, the next plastic impulse opens another pair, and the events accumulate geometrically (Zeno)
-            # until the event budget raises. The limit of that sequence is the cluster at rest relative to itself, so touching
-            # pairs left separating slower than V_REST are brought to rest with the plastic pairs (mass-weighted projection onto
-            # J_S v = 0, which can only lower the kinetic energy; the loss is booked into D with the impulse loss).
+        if u is not None and ((P > 0.) & (e == 0.)).any():
+            # fix4/fix5, inelastic collapse: a plastic impulse in a cluster can leave another touching pair separating very
+            # slowly while the forces pull it back; it re-closes, the next plastic impulse opens another pair, and the events
+            # accumulate geometrically (Zeno) until the event budget raises. Such a pair is brought to rest with the plastic
+            # pairs only if (i) it separates slower than V_REST, (ii) its free relative normal acceleration g'' = J a + kappa
+            # (forces at this state, no contact forces) pulls it back, g'' < 0, and (iii) its free excursion w^2 / (2 |g''|)
+            # stays below PEN_TOL / 2: it would return to contact (at speed w, plastically) without ever leaving the contact
+            # tolerance band, within tau = 2 w / |g''|, so resting it now differs from the event sequence by less than PEN_TOL
+            # in position. The rest is a mass-weighted projection onto J_S v = 0 (S = plastic pairs + these pairs); its impulse
+            # on such a pair is tensile and stands for the force impulse that would pull it back within tau (fix5: a pair whose
+            # forces push it apart, or that would leave the band, is never rested; it separates freely). Kinetic energy can
+            # only drop; the loss is booked into D with the impulse loss.
             wn = np.einsum("cbd,bd->c", J, v_new)
-            S = np.flatnonzero(((P > 0.) & (e == 0.)) | ((wn > 0.) & (wn < V_REST)))
-            if ((wn[S] > 0.) & (P[S] == 0.)).any():
+            a_free = self.accel(x, v_new, u, setup, violated)[0]
+            _, d = self._pair_rows(x, pairs)
+            vv = np.array([float((v_new[j]-v_new[i])@(v_new[j]-v_new[i])) for i, j in pairs])
+            g2 = np.einsum("cbd,bd->c", J, a_free)+(vv-wn*wn)/d
+            back = (P == 0.) & (wn > 0.) & (wn < V_REST) & (g2 < 0.) & (wn*wn <= PEN_TOL*np.abs(g2))
+            if back.any():
+                S = np.flatnonzero(((P > 0.) & (e == 0.)) | back)
                 nu = np.linalg.lstsq(A[np.ix_(S, S)], -wn[S], rcond=None)[0]
                 v_new = v_new+Minv[:, None]*np.einsum("cbd,c->bd", J[S], nu)
         ke0 = .5*float(np.sum(m*(v**2).sum(-1))); ke1 = .5*float(np.sum(m*(v_new**2).sum(-1)))
@@ -459,14 +470,14 @@ class DiscSystem(LawModel):
             g0 = {p: start[("collision", p)] for p in active}
             closing = [("collision", p) for p in active if rate[("collision", p)] < -APPROACH_EPS]
             if closing:              # fix1, P2-1: a slow approach inside the contact set is stopped by a plastic impulse first
-                y = self._impact(y, closing, n, setup, violated, t, events, budget, log)
+                y = self._impact(y, closing, n, setup, violated, t, events, budget, log, u)
                 continue
             for pair in active:
                 del start[("collision", pair)], rate[("collision", pair)]
             touching = [k for k, g in start.items() if g <= 0.]
             now = [k for k in touching if rate[k] < 0.]
             if now and self.CONTACT and not any(k[0] == "wall" for k in now):
-                y = self._impact(y, now, n, setup, violated, t, events, budget, log)
+                y = self._impact(y, now, n, setup, violated, t, events, budget, log, u)
                 continue
             if now:
                 for key in now:
@@ -567,7 +578,7 @@ class DiscSystem(LawModel):
                 if events is not None:
                     events.append((t+best_tau, kind, key[1], speed < .05))
             if pair_keys:
-                y = self._impact(y, pair_keys, n, setup, violated, t+best_tau, events, budget, log)
+                y = self._impact(y, pair_keys, n, setup, violated, t+best_tau, events, budget, log, u)
             if best_tau == 0. and np.array_equal(y, y_before):
                 # fix4: an event that neither advances time nor changes the state would repeat identically
                 raise RuntimeError(f"{self.name}: event {best} at tau = 0 left the state unchanged (no progress)")
@@ -575,10 +586,10 @@ class DiscSystem(LawModel):
             if remaining <= 0.:
                 return y
 
-    def _impact(self, y, keys, n, setup, violated, t, events, budget, log):
+    def _impact(self, y, keys, n, setup, violated, t, events, budget, log, u=None):
         """Joint disc-pair impulse at time t (CONTACT systems) with event and loss records."""
         self._count(budget)
-        y, hits, loss = self._impulses(y, keys, n, setup, violated)
+        y, hits, loss = self._impulses(y, keys, n, setup, violated, u)
         if events is not None:
             for pair, speed, kind, _ in hits:
                 events.append((t, kind, pair, speed < V_CONTACT))

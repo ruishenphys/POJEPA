@@ -107,3 +107,13 @@ The 1200-trajectory audit is unchanged after fix3 (0 errors, identical contact t
 
 The 1200-trajectory audit is unchanged after fix4 (0 errors, identical contact tick lists, projection displacement 0). The
 4-disc chain stress search still raises "cannot be resolved at the finest step" in about a third of runs (section 5).
+
+## 9. Review fix5 (DSET3-F1-fix4 re-review: 2 P1)
+
+| finding | change | regression test |
+|---|---|---|
+| P1-1 the fix4 rest projection applied tensile impulses to touching pairs that separate because the springs push them apart (reviewer's triangle: -2.44e-7 on two pairs whose free g'' = +7.4 px/tick^2) | A touching pair left separating after a plastic impulse is rested only if (i) w < V_REST, (ii) its free relative normal acceleration g'' = J a + kappa (forces at the state, no contact forces) is negative, and (iii) its free excursion w^2 / (2 \|g''\|) <= PEN_TOL / 2. Under (ii)-(iii) the pair would return to contact plastically within tau = 2 w / \|g''\| without leaving the contact tolerance band, so resting it now differs from the event sequence by less than PEN_TOL in position; the tensile projection impulse stands for the force impulse over tau. Pairs pushed apart, or that would leave the band, are never rested and separate freely. `_impulses`/`_impact` take u for the free accelerations (no u: no rest). | `test_rest_projection_never_holds_pairs_pushed_apart`, `test_rest_projection_reviewer_triangle_keeps_separation` (both fail on 45a3cd6) |
+| P1-2 held-out window gate | Unchanged; pending the project owner's decision. | — |
+
+Collapse handling still works: random three-disc stress 0 of 60 / 0 of 40 / 1 of 40 (the known finest-step limitation),
+two-disc pulled-back sweep 0 of 81. The 1200-trajectory audit is unchanged (0 errors, identical contact tick lists).
