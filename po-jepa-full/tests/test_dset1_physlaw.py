@@ -855,13 +855,17 @@ def test_pushed_into_the_wall_from_a_degenerate_contact():
 
 def test_pair_certificate_uses_the_bounds_of_both_bodies():
     """Disc 1 (light) is pushed towards disc 0 (heavy) from rest: the gap closes with a1 - a0 = 1.5 F, more than the
-    bound of either body alone would allow for; the collision inside the substep must be found."""
+    bound of either body alone would allow for; the collision inside the substep must be found.
+    WALLC2: the pair meets at sqrt(3 F g0) = 0.033 px/tick < V_CONTACT while pressed together, so the impact is now the
+    plastic entry into persistent contact ("contact_start", not the elastic "collision"); the event time is still exact."""
     m, s = _m2_custom(2, mode="uniform", m0=2., m1=.5)
     h = 1/64; F = m.F0; g0 = .5*F*h*h
     y = m.pack(np.array([[120.+g0, 100.], [100., 100.]]), np.zeros((2, 2)), 0., 0.)
     events = []
-    m.substep(y, np.array([1., 0.]), h, s, False, 0., events)
-    assert events and events[0][1] == "collision" and abs(events[0][0]-math.sqrt(2*g0/(1.5*F))) < 1e-9
+    out = m.substep(y, np.array([1., 0.]), h, s, False, 0., events)
+    assert events and events[0][1] == "contact_start" and abs(events[0][0]-math.sqrt(2*g0/(1.5*F))) < 1e-9
+    x = m.unpack(out, 2)[0]
+    assert abs(math.hypot(*(x[1]-x[0]))-20.) <= 1e-9                       # held at contact, no penetration
 
 
 def test_zero_length_spring_at_an_rk4_stage_is_not_accepted():
@@ -955,14 +959,21 @@ def test_unresolvable_step_is_an_error_not_a_guess():
 
 def test_glancing_pair_contact_is_not_a_resting_contact():
     """Codex fix3 P2: two discs touching with a tiny normal approach, fast tangential motion and a weak push together:
-    a regular glancing contact (bounce at 0, then the tangential motion separates them), not a resting contact."""
+    a regular glancing contact (bounce at 0, then the tangential motion separates them), not a resting contact.
+    WALLC2: whether the pair is pressed now decides. Push 0.7 (d'' = |w_t|^2 / d - 0.7 = +0.1 > 0, not pressed): the old elastic
+    glancing bounce, the pair separates (with eps = 1e-9 <= ACTIVE_RATE the touching pair is already in the state-defined contact
+    set, as in M1: its round-off approach is removed by a plastic impulse, then the free pair separates). Push 0.8001
+    (d'' = -1e-4 < 0, pressed): the slow impact is the plastic entry into persistent contact; the pair turns at the contact
+    distance until the turning push no longer presses it, then separates. Neither case is an error or a penetration."""
     m, s = _m2_custom(2, mode="uniform", m0=1., m1=.5)
     for eps in (1e-6, 1e-9):
-        y = m.pack(np.array([[100., 100.], [120., 100.]]), np.array([[0., 0.], [-eps, 4.]]), 0., 0.)
-        events = []
-        out = m.substep(y, np.array([-.8001, 1.])/m.F0, 1/64, s, False, 0., events)
-        x = m.unpack(out, 2)[0]
-        assert events and events[0][:2] == (0., "collision") and math.hypot(*(x[1]-x[0])) > 20.
+        for push in (-.7, -.8001):
+            y = m.pack(np.array([[100., 100.], [120., 100.]]), np.array([[0., 0.], [-eps, 4.]]), 0., 0.)
+            events = []
+            out = m.substep(y, np.array([push, 1.])/m.F0, 1/64, s, False, 0., events)
+            x = m.unpack(out, 2)[0]
+            kind = "collision" if push == -.7 and eps > mechanics.ACTIVE_RATE else "contact_start"
+            assert events and events[0][:2] == (0., kind) and math.hypot(*(x[1]-x[0])) > 20.
 
 
 def test_resting_contact_is_an_explicit_error():
