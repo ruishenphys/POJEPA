@@ -389,3 +389,54 @@ def test_m2_unchanged_by_contact_model():
     assert m2.CONTACT is False and M.CONTACT is True and M.COLLIDE is True
     s = m2.setup(5)
     assert "contact_ticks" not in m2.truth(s, np.zeros((32, 2)))
+
+
+# ———————————————————— review fix1 (DSET3-F1 Codex findings) ————————————————————
+def test_pair_released_inside_step_gets_no_contact_force():
+    """P1-1: four discs, pair (0, 1) touching at the step start with a positive free gap acceleration (+2.8e-3 px/tick^2):
+    it separates during the step. The step must match free motion (no contact force at the RK4 stages, no projection back
+    to g = 0). Reference: contact-free RK4 with 1024 substeps (end gap 5.6936e-8 px; the reviewed code gave 0 after a
+    5.6e-8 px projection)."""
+    k = mechanics.K_A/2; wt = math.sqrt(18*8*k/.995)
+    s = make([[119., 128.], [137., 128.], [173., 128.], [83., 128.]], [[0., -wt/2], [0., wt/2], [0., 0.], [0., 0.]],
+             [(0, 2), (1, 3)], [50., 50.], [1., 1., 1., 1.], k, .4)
+    y = M.pack(s.geometry["x0"], s.geometry["v0"], 0., 0.)
+    assert M._active(y, 4) == ((0, 1),)
+    log = {"projection": {"count": 0, "energy": 0., "max_dx": 0., "max_dv": 0.}}
+    out = M.substep(y, np.zeros(2), 1/64, s, False, 0., [], log=log)
+    ref = y.copy()
+    for _ in range(1024):
+        ref = M.rk4(ref, np.zeros(2), 1/64/1024, s, False)
+    g_out, g_ref = gaps([out], 4)[0, 0], gaps([ref], 4)[0, 0]
+    assert g_ref > 5e-8 and abs(g_out-g_ref) < 1e-11
+    assert log["projection"]["count"] == 0
+
+
+def test_contact_set_pair_with_tiny_approach_does_not_penetrate():
+    """P2-1: a touching pair approaching at 5e-10 px/tick (inside the contact-set rate tolerance), no forces. The approach is
+    stopped by a plastic impulse (loss booked into D) instead of drifting in by 5e-10 px per tick until the penetration check
+    fires (the reviewed code raised at tick 3)."""
+    s = make([[119., 128.], [137., 128.]], [[2.5e-10, 0.], [-2.5e-10, 0.]], [(0, 1)], [60.], [1., 1.], 0., 0.)
+    tr = M.truth(s, np.zeros((32, 2)))
+    assert gaps(tr["states"], 2).min() >= -mechanics.PEN_TOL
+    assert abs(tr["dissipation"][-1]-.5*.5*(5e-10)**2) < 1e-25
+    assert np.abs(tr["states"][-1, 4:8]).max() < 1e-15                  # relative and absolute motion stopped
+
+
+def test_lcp_rejects_infeasible_points_of_badly_scaled_blocks():
+    """P2-2: A = diag(1, 1e-12), q = (-1, -1). The reviewed tolerance grew with max|z| = 1e12 and accepted z = (0, 1e12),
+    w = (-1, 0). The row-wise test only accepts the true solution z = (1, 1e12), w = 0."""
+    A = np.diag([1., 1e-12]); q = np.array([-1., -1.])
+    z = M.lcp(A, q); w = A@z+q
+    assert (z >= 0).all() and (w >= -1e-9).all() and abs(z@w) <= 1e-6
+    np.testing.assert_allclose(z, [1., 1e12])
+
+
+def test_time_reversal_manifest_excludes_plastic_contact():
+    """P2-3: plastic entry into persistent contact is irreversible, so the manifest must not claim exact time reversal for all
+    gamma = 0, u = 0 trajectories; a plastic entry is recorded in contact_losses (the exclusion the manifest names)."""
+    status = M.SYMMETRY_MANIFEST["time_reversal"]["status"]
+    assert "plastic" in status and "contact_losses" in status
+    s = make([[119., 128.], [137., 128.]], [[.01, 0.], [-.01, 0.]], [(0, 1)], [60.], [1., 1.], 0., 0.)
+    tr = M.truth(s, np.zeros((32, 2)))
+    assert tr["contact_losses"] and tr["dissipation"][-1] > 0

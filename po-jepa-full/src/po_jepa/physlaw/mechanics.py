@@ -39,6 +39,8 @@ PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; bel
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
 V_CONTACT = .05             # px/tick: a disc pair approaching slower than this enters persistent contact (r10 §5 F1)
 ACTIVE_RATE = 1e-9          # px/tick: a touching pair (|g| <= PEN_TOL) with |dg/dt| <= this is in the contact set
+APPROACH_EPS = 1e-13        # px/tick: a contact-set pair approaching faster than this first gets a plastic impulse (fix1, P2-1)
+CONTACT_GATE = 1e-11        # px: a contact-set pair whose gap ends an RK4 step above this separated inside it (fix1, P1-1)
 CONTACT_FLAG_GAP = .5       # px: a tick with a pair gap <= this (or a contact force, or an impact) is a contact tick (r10 §5 F1)
 MAX_CONTACTS = 10           # at most this many pairs in one contact LCP (5 bodies: all 10 pairs)
 
@@ -108,7 +110,9 @@ class DiscSystem(LawModel):
         """Linear complementarity: z >= 0, w = A z + q >= 0, z . w = 0, for the small symmetric positive semi-definite contact
         matrices here (k <= MAX_CONTACTS). Exhaustive pivoting over the subsets S = {z > 0} in order of size (the solution is unique
         when A is positive definite, so the order in which pairs are listed does not change it); A_SS z_S = -q_S by least squares
-        (minimum norm on a singular block). A tiny negative z or w within round-off counts as zero; z is clipped at 0."""
+        (minimum norm on a singular block). A tiny negative z or w within round-off counts as zero; z is clipped at 0. The w test is
+        row-wise, w_c >= -1e-10 (1 + |q_c| + sum_d |A_cd| z_d) (fix1, P2-2: a tolerance growing with max|z| accepted infeasible
+        points of badly scaled blocks)."""
         k = len(q)
         tol = 1e-10*(1.+float(np.abs(q).max()) if k else 1.)
         if k == 0 or (q >= -tol).all():
@@ -124,7 +128,7 @@ class DiscSystem(LawModel):
                     continue
                 z = np.zeros(k); z[S] = np.maximum(zS, 0.)
                 w = A@z+q
-                if (w >= -tol*(1.+float(np.abs(z).max()))).all():
+                if (w >= -1e-10*(1.+np.abs(q)+np.abs(A)@z)).all():
                     return z
         raise RuntimeError("the disc contact LCP has no solution (degenerate contact configuration)")
 
@@ -132,7 +136,10 @@ class DiscSystem(LawModel):
         """Accelerations with the normal forces of the persistent contacts: Gauss's principle, i.e. the LCP
         g''_c = J_c a + kappa_c + (J M^-1 J^T lambda)_c >= 0, lambda_c >= 0, lambda_c g''_c = 0 (kappa_c = |w_t|^2 / d_c, the
         centripetal part of d'' for relative velocity w). A pair whose force would be negative gets lambda = 0 and separates
-        (the release). → (a [n, 2], lambda [k] as force on body j along n_c, in mass * px / tick^2)."""
+        (the release). The pairs are not gated by their gap here: RK4 stage states are extrapolations off the constraint
+        manifold (a held, rotating pair has stage gaps of 1e-7..1e-3 px), so a stage gap says nothing about separation.
+        Separation inside a step is detected from the end state instead (substep, _separates; fix1, P1-1).
+        → (a [n, 2], lambda [k] as force on body j along n_c, in mass * px / tick^2)."""
         pairs = list(active)
         m = self.effective_masses(setup, violated)
         J, d = self._pair_rows(x, pairs)
@@ -152,6 +159,13 @@ class DiscSystem(LawModel):
         return tuple(sorted(k[1] for k, val in g.items()
                             if k[0] == "collision" and abs(val) <= PEN_TOL and abs(rate[k]) <= ACTIVE_RATE))
 
+    def _separates(self, y_end, n, active):
+        """Pairs of the contact set whose gap at the END of an RK4 step exceeds CONTACT_GATE: they separated inside the step
+        (fix1, P1-1). A held pair ends a step within ~1e-13 px of g = 0 (the RK4 end state keeps g'' = 0 to truncation error;
+        only the stage states are off the manifold), so the gate is not hit by holding alone."""
+        x = self.unpack(y_end, n)[0]
+        return [p for p in active if math.hypot(*(x[p[1]]-x[p[0]]))-2*self.RADIUS > CONTACT_GATE]
+
     def _pressed(self, y, u, setup, violated, active):
         """Pairs of the contact set that carry a positive normal force at state y."""
         if not active:
@@ -160,7 +174,8 @@ class DiscSystem(LawModel):
         x, v, _, _ = self.unpack(y, n)
         a = self.accel(x, v, u, setup, violated)[0]
         lam = self.constrain(x, v, a, setup, violated, active)[1]
-        return tuple(p for p, l in zip(active, lam) if l > 0.)
+        apart = set(self._separates(y, n, active))       # fix1, P1-1: a pair beyond the gate has separated; never pull it back
+        return tuple(p for p, l in zip(active, lam) if l > 0. and p not in apart)
 
     def _settle(self, y, u, setup, violated, active, log=None):
         """Project the pressed pairs back onto g = 0 and dg/dt = 0 after an accepted step (RK4 keeps g'' = 0 only to its
@@ -410,6 +425,10 @@ class DiscSystem(LawModel):
             if deep:
                 raise RuntimeError(f"{self.name}: state penetrates {deep[0]} by {-start[deep[0]]:.3e} px")
             active = self._active(y, n)
+            closing = [("collision", p) for p in active if rate[("collision", p)] < -APPROACH_EPS]
+            if closing:              # fix1, P2-1: a slow approach inside the contact set is stopped by a plastic impulse first
+                y = self._impact(y, closing, n, setup, violated, t, events, budget, log)
+                continue
             for pair in active:
                 del start[("collision", pair)], rate[("collision", pair)]
             touching = [k for k, g in start.items() if g <= 0.]
@@ -428,6 +447,10 @@ class DiscSystem(LawModel):
                             events.append((t, kind, key[1], speed < .05))
                 continue
             trial = self.rk4(y, u, remaining, setup, violated, active=active)
+            if active and edepth < EVENT_REFINE_DEPTH and self._separates(trial, n, active):
+                half = .5*remaining          # fix1, P1-1: a contact-set pair leaves the gate inside the step: locate it finer
+                y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget, log)
+                return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget, log)
             x0, v0, _, _ = self.unpack(y, n)
             if not (np.isfinite(trial).all()
                     and self.step_resolved(x0, v0, self._bound(x0, v0, u, setup, violated, remaining, active), remaining, setup)):
@@ -724,7 +747,9 @@ class OscillatorNet(DiscSystem):
         "mirror": {"status": "exact away from walls", "action": "u mirrors with the scene"},
         "translation": {"status": "exact away from walls", "action": "unchanged"},
         "galilean": {"status": "exact away from walls (moving frame)", "action": "unchanged"},
-        "time_reversal": {"status": "exact only for gamma = 0, u = 0", "action": "u -> u (zero)"}}
+        "time_reversal": {"status": "exact only for gamma = 0, u = 0 and no plastic contact entry (a disc-pair approach below "
+                                    "V_CONTACT = 0.05 px/tick ends in persistent contact and is irreversible; windows whose "
+                                    "truth()['contact_losses'] has an entry are outside)", "action": "u -> u (zero)"}}
     WRONG_LAWS = {"massless": "ignore the mass: a = F0 u on body 0", "uncoupled": "k_ij = 0", "undamped": "c_i = 0"}
     LAWS = ("L1", "L2", "L3", "L4", "L5", "L8", "L10", "L11")
 

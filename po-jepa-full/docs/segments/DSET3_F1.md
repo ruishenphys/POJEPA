@@ -62,3 +62,20 @@ The pentagon five-ring has two zero-stiffness (floppy) internal modes, so non-ad
 without damping it happens in almost every window. A triangulated pentagon (what-if, diagonals 0-2 and 0-3) drops to 15.4 %
 overall but its gamma = 0 bin stays at 37.7 %, like the quad. The training mix passes. The held-out failure needs a design
 decision (not taken here); `test_contact_window_share_heldout_pentagon` is a strict xfail until then.
+
+## 5. Review fix1 (Codex review of 60c92b3: 2 P1, 3 P2)
+
+| finding | change | regression test (fails on 60c92b3, passes now) |
+|---|---|---|
+| P1-1 contact force after separation inside a step; `_settle` pulled the pair back | Separation is judged from the RK4 END state: a contact-set pair with end gap > CONTACT_GATE = 1e-11 px separated inside the step, so the step is halved (up to EVENT_REFINE_DEPTH); `_pressed`/`_settle` never project a pair beyond the gate. Stage states are not gated: they are extrapolations off the constraint manifold (a held rotating pair has stage gaps of 1e-7..1e-3 px but end gaps ~1e-13 px), so a stage-gap gate fires on every step (tried first; it made held pairs refine to the finest step every substep). | `test_pair_released_inside_step_gets_no_contact_force` (Codex's 4-disc state: end gap now 5.693581e-8 vs free 1024-step reference 5.693594e-8; no projection) |
+| P2-1 approach <= 1e-9 px/tick kept as resting contact, penetration accumulated | A contact-set pair approaching faster than APPROACH_EPS = 1e-13 px/tick first gets the joint impulse (plastic below V_CONTACT, loss booked into D). | `test_contact_set_pair_with_tiny_approach_does_not_penetrate` |
+| P2-2 LCP tolerance scaled with max\|z\| | Row-wise test w_c >= -1e-10 (1 + \|q_c\| + sum_d \|A_cd\| z_d). | `test_lcp_rejects_infeasible_points_of_badly_scaled_blocks` |
+| P2-3 time-reversal manifest | Status now excludes plastic contact entry (windows with a `contact_losses` entry). The manifest is metadata only: `adapter.py:74` stores it; no code validates against it. | `test_time_reversal_manifest_excludes_plastic_contact` |
+| P1-2 held-out gate | Not changed: a protocol/design decision for the project owner (pending). Strict xfail kept. | — |
+
+Effect on data: the 200-per-topology audit is unchanged (0 errors; contact tick lists identical for all 1200 trajectories;
+projection displacement and energy are 0 on these trajectories). Known limitation, unchanged in kind: synthetic dense 4-disc chains with random
+actions (`search_snap`-style stress, 60 runs) raise "cannot be resolved at the finest step" in 22 of 60 runs (11 of 60 before
+fix1): a pair just separated (gap ~0, rate ~1e-5 px/tick) next to a contact cluster cannot be certified, and the Gauss-inflated
+bound (A ~ 200-370) makes the finest-step dip bound A h_min^2 exceed PEN_TOL. The integrator raises instead of accepting; no
+data trajectory hits it. The mutation list is `docs/segments/DSET3_F1_mutations.py`.
