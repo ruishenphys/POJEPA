@@ -6,6 +6,17 @@ applied there (mirror reflection, elastic impulse, v = 0 with the static-frictio
 The state is [x (n,2), v (n,2), W, D] (W = work done by the action, D = dissipated energy), so the energy budget
 E(t) - E(0) = W(t) - D(t) is carried exactly and continuation from any tick is bit-identical.
 
+M1 disc-disc contact (dataset revision v1.3 / r10 §5 F1, DiscSystem.CONTACT): gap g_ij = |x_j - x_i| - 2r of every disc pair.
+An approaching pair that reaches g = 0 gets an impulse: normal approach speed >= V_CONTACT (0.05 px/tick) elastic (e = 1),
+below it plastic (the approach speed is removed, its kinetic energy 1/2 mu v_n^2 booked as dissipation) and the pair enters a
+persistent contact: a unilateral constraint g >= 0, lambda >= 0, g lambda = 0, enforced at acceleration level (Gauss's principle,
+an LCP over the touching pairs, solved jointly, so the result does not depend on the processing order). A pair is released when
+its normal force would turn negative (the LCP then leaves it free and it separates). Impulses of pairs that touch at the same
+instant are solved jointly too (impulse-level LCP, Newton restitution per pair; with e = 1 it conserves kinetic energy).
+The contact set is a function of the state alone (|g| <= PEN_TOL and |dg/dt| <= ACTIVE_RATE), so continuation stays bit-identical.
+After every accepted step the pressed pairs are projected back onto g = 0, dg/dt = 0 (mass-weighted, momentum-conserving);
+that correction is not booked into D: it is logged (record["projection"]) and is part of the budget residual the tests bound.
+
 Units: pixels and ticks; masses dimensionless; forces mass * px / tick^2. World y is up (render row = 256 - y).
 """
 import math
@@ -26,6 +37,10 @@ TURN_LIMIT = .25            # a force direction (spring axis) may move by at mos
 CERT_MARGIN = 1e-9          # px: the no-contact certificate must clear contact by this much
 PEN_TOL = 1e-9              # px: a start gap in [-PEN_TOL, 0] is a contact; below it the state is invalid (error)
 BOX = 256.                  # walls at the canvas edges (disc centres stay within [r, 256 - r])
+V_CONTACT = .05             # px/tick: a disc pair approaching slower than this enters persistent contact (r10 §5 F1)
+ACTIVE_RATE = 1e-9          # px/tick: a touching pair (|g| <= PEN_TOL) with |dg/dt| <= this is in the contact set
+CONTACT_FLAG_GAP = .5       # px: a tick with a pair gap <= this (or a contact force, or an impact) is a contact tick (r10 §5 F1)
+MAX_CONTACTS = 10           # at most this many pairs in one contact LCP (5 bodies: all 10 pairs)
 
 
 class DiscSystem(LawModel):
@@ -34,6 +49,8 @@ class DiscSystem(LawModel):
     NMAX = 4
     I1A_READOUT = "ctx32"       # M1, M2: coefficients are read from the registered 32-tick context (spec v1.2, 2026-12-16)
     COLLIDE = False             # elastic disc-disc impulses
+    CONTACT = False             # disc pairs: impulses below V_CONTACT become persistent unilateral contacts (M1, r10 §5 F1)
+    RESTITUTION = 1.            # CONTACT systems: Newton restitution of impacts at or above V_CONTACT (tests may lower it)
     FRICTION = False            # Coulomb friction with stick / slip (stop events)
 
     # —— state layout ——
@@ -53,21 +70,159 @@ class DiscSystem(LawModel):
         """→ (a [n,2], action power, dissipation rate, terms dict or None)."""
         raise NotImplementedError
 
-    def deriv(self, y, u, setup, violated):
+    def deriv(self, y, u, setup, violated, active=()):
+        """active: disc pairs in persistent contact (CONTACT systems); their normal forces are added (constrain())."""
         n = self.n_of(setup)
         x, v, _, _ = self.unpack(y, n)
         a, p_act, p_diss, _ = self.accel(x, v, u, setup, violated)
+        if active:
+            a = self.constrain(x, v, a, setup, violated, active)[0]
         return np.concatenate((v.ravel(), a.ravel(), [p_act, p_diss]))
 
-    def rk4(self, y, u, h, setup, violated, stages=False):
+    def rk4(self, y, u, h, setup, violated, stages=False, active=()):
         """One RK4 step of length h; with stages=True also the three intermediate stage states (for the friction-stop test)."""
         with np.errstate(invalid="ignore", divide="ignore"):     # a non-finite result is handled by the caller (_finite)
-            k1 = self.deriv(y, u, setup, violated); y2 = y+h/2*k1
-            k2 = self.deriv(y2, u, setup, violated); y3 = y+h/2*k2
-            k3 = self.deriv(y3, u, setup, violated); y4 = y+h*k3
-            k4 = self.deriv(y4, u, setup, violated)
+            k1 = self.deriv(y, u, setup, violated, active); y2 = y+h/2*k1
+            k2 = self.deriv(y2, u, setup, violated, active); y3 = y+h/2*k2
+            k3 = self.deriv(y3, u, setup, violated, active); y4 = y+h*k3
+            k4 = self.deriv(y4, u, setup, violated, active)
             out = y+h*(k1+2*k2+2*k3+k4)/6
         return (out, (y2, y3, y4, out)) if stages else out
+
+    # —— persistent disc-disc contact (CONTACT systems, r10 §5 F1) ——
+    def effective_masses(self, setup, violated=False):
+        """Masses the dynamics uses (a violation operator may change them; default: the declared masses)."""
+        return self.masses(setup)
+
+    def _pair_rows(self, x, pairs):
+        """Contact Jacobian of the pairs: J [k, n, 2] with J[c, i] = -n_c, J[c, j] = +n_c (n_c = unit vector from i to j),
+        and the centre distances d [k]. g_c = d_c - 2 r; dg_c/dt = sum_b J[c, b] . v_b."""
+        J = np.zeros((len(pairs), len(x), 2)); d = np.zeros(len(pairs))
+        for c, (i, j) in enumerate(pairs):
+            r = x[j]-x[i]; d[c] = math.hypot(r[0], r[1])
+            J[c, i] = -r/d[c]; J[c, j] = r/d[c]
+        return J, d
+
+    @staticmethod
+    def lcp(A, q):
+        """Linear complementarity: z >= 0, w = A z + q >= 0, z . w = 0, for the small symmetric positive semi-definite contact
+        matrices here (k <= MAX_CONTACTS). Exhaustive pivoting over the subsets S = {z > 0} in order of size (the solution is unique
+        when A is positive definite, so the order in which pairs are listed does not change it); A_SS z_S = -q_S by least squares
+        (minimum norm on a singular block). A tiny negative z or w within round-off counts as zero; z is clipped at 0."""
+        k = len(q)
+        tol = 1e-10*(1.+float(np.abs(q).max()) if k else 1.)
+        if k == 0 or (q >= -tol).all():
+            return np.zeros(k)
+        if k > MAX_CONTACTS:
+            raise RuntimeError(f"more than {MAX_CONTACTS} simultaneous disc contacts")
+        import itertools
+        for size in range(1, k+1):
+            for S in itertools.combinations(range(k), size):
+                S = list(S)
+                zS = np.linalg.lstsq(A[np.ix_(S, S)], -q[S], rcond=None)[0]
+                if (zS < -tol).any():
+                    continue
+                z = np.zeros(k); z[S] = np.maximum(zS, 0.)
+                w = A@z+q
+                if (w >= -tol*(1.+float(np.abs(z).max()))).all():
+                    return z
+        raise RuntimeError("the disc contact LCP has no solution (degenerate contact configuration)")
+
+    def constrain(self, x, v, a, setup, violated, active):
+        """Accelerations with the normal forces of the persistent contacts: Gauss's principle, i.e. the LCP
+        g''_c = J_c a + kappa_c + (J M^-1 J^T lambda)_c >= 0, lambda_c >= 0, lambda_c g''_c = 0 (kappa_c = |w_t|^2 / d_c, the
+        centripetal part of d'' for relative velocity w). A pair whose force would be negative gets lambda = 0 and separates
+        (the release). → (a [n, 2], lambda [k] as force on body j along n_c, in mass * px / tick^2)."""
+        pairs = list(active)
+        m = self.effective_masses(setup, violated)
+        J, d = self._pair_rows(x, pairs)
+        w = np.einsum("cbd,bd->c", J, v)                                  # dg/dt
+        vv = np.array([float((v[j]-v[i])@(v[j]-v[i])) for i, j in pairs])
+        q = np.einsum("cbd,bd->c", J, a)+(vv-w*w)/d
+        Minv = 1./m
+        A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
+        lam = self.lcp(A, q)
+        return a+Minv[:, None]*np.einsum("cbd,c->bd", J, lam), lam
+
+    def _active(self, y, n):
+        """Contact set of a state: touching pairs (|g| <= PEN_TOL) with |dg/dt| <= ACTIVE_RATE, sorted. A function of the state only."""
+        if not self.CONTACT:
+            return ()
+        g, rate = self._surfaces(y, n), self._rates(y, n)
+        return tuple(sorted(k[1] for k, val in g.items()
+                            if k[0] == "collision" and abs(val) <= PEN_TOL and abs(rate[k]) <= ACTIVE_RATE))
+
+    def _pressed(self, y, u, setup, violated, active):
+        """Pairs of the contact set that carry a positive normal force at state y."""
+        if not active:
+            return ()
+        n = self.n_of(setup)
+        x, v, _, _ = self.unpack(y, n)
+        a = self.accel(x, v, u, setup, violated)[0]
+        lam = self.constrain(x, v, a, setup, violated, active)[1]
+        return tuple(p for p, l in zip(active, lam) if l > 0.)
+
+    def _settle(self, y, u, setup, violated, active, log=None):
+        """Project the pressed pairs back onto g = 0 and dg/dt = 0 after an accepted step (RK4 keeps g'' = 0 only to its
+        truncation error). Mass-weighted (Delta x = M^-1 J^T mu): momentum is unchanged. The energy change is not booked into D;
+        it is logged (log["projection"]) and belongs to the budget residual."""
+        pressed = self._pressed(y, u, setup, violated, active)
+        if not pressed:
+            return y
+        n = self.n_of(setup)
+        x, v, W, D = self.unpack(y, n)
+        x = x.copy(); v = v.copy()
+        m = self.effective_masses(setup, violated); Minv = 1./m
+        e0 = float(self.kinetic(y[None], setup)[0]+self.potential(y[None], setup)[0])
+        x_in = x.copy()
+        for _ in range(4):                       # Newton on g(x) = 0 along the mass-weighted normals
+            J, d = self._pair_rows(x, pressed)
+            g = d-2*self.RADIUS
+            if np.abs(g).max() <= 1e-13:
+                break
+            A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
+            mu = np.linalg.lstsq(A, -g, rcond=None)[0]
+            x = x+Minv[:, None]*np.einsum("cbd,c->bd", J, mu)
+        J, _ = self._pair_rows(x, pressed)
+        A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
+        nu = np.linalg.lstsq(A, -np.einsum("cbd,bd->c", J, v), rcond=None)[0]
+        dv = Minv[:, None]*np.einsum("cbd,c->bd", J, nu)
+        v = v+dv
+        out = self.pack(x, v, W, D)
+        if log is not None:
+            e1 = float(self.kinetic(out[None], setup)[0]+self.potential(out[None], setup)[0])
+            pr = log["projection"]
+            pr["count"] += 1; pr["energy"] += e1-e0
+            pr["max_dx"] = max(pr["max_dx"], float(np.abs(x-x_in).max())); pr["max_dv"] = max(pr["max_dv"], float(np.abs(dv).max()))
+            log["pressed"] = True
+        return out
+
+    def _impulses(self, y, keys, n, setup, violated):
+        """Joint impulse of the disc pairs `keys` (just reached) and every other touching pair that approaches or is in the
+        contact set: impulse-level LCP with Newton restitution per pair, e_c = RESTITUTION if its approach speed >= V_CONTACT
+        else 0 (plastic: the pair enters persistent contact). w_c = v+_c + e_c v-_c >= 0, P_c >= 0, P_c w_c = 0. With e = 1
+        kinetic energy is conserved (Delta KE = sum_c P_c (v-_c + v+_c) / 2 = 0); every loss is booked into D.
+        → (state, [(pair, approach speed, kind, impulse, loss)])."""
+        x, v, W, D = self.unpack(y, n)
+        g, rate = self._surfaces(y, n), self._rates(y, n)
+        pairs = sorted(set(k[1] for k in keys) | {k[1] for k, val in g.items()
+                                                  if k[0] == "collision" and val <= PEN_TOL and rate[k] <= ACTIVE_RATE})
+        m = self.effective_masses(setup, violated); Minv = 1./m
+        J, _ = self._pair_rows(x, pairs)
+        vm = np.einsum("cbd,bd->c", J, v)                     # dg/dt before (negative: approaching)
+        approach = np.maximum(-vm, 0.)
+        e = np.where(approach >= V_CONTACT, self.RESTITUTION, 0.)
+        A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
+        P = self.lcp(A, vm+e*np.minimum(vm, 0.))
+        v_new = v+Minv[:, None]*np.einsum("cbd,c->bd", J, P)
+        ke0 = .5*float(np.sum(m*(v**2).sum(-1))); ke1 = .5*float(np.sum(m*(v_new**2).sum(-1)))
+        loss = ke0-ke1
+        out = []
+        for c, p in enumerate(pairs):
+            if P[c] > 0.:
+                kind = ("collision" if approach[c] >= V_CONTACT else "contact_start") if approach[c] > 0. else "contact_impulse"
+                out.append((p, float(approach[c]), kind, float(P[c])))
+        return self.pack(x, v_new, W, D+loss), out, loss
 
     # —— events ——
     def _surfaces(self, y, n):
@@ -130,14 +285,24 @@ class DiscSystem(LawModel):
         (subclasses: derived from the force law, with the speeds bounded by |v| + A h)."""
         raise NotImplementedError
 
-    def _uncertified(self, y, h, n, u, setup, violated, start, rate):
+    def _bound(self, x, v, u, setup, violated, h, active=()):
+        """accel_bound on a step with persistent contacts: Gauss's principle bounds the constraint accelerations. The constrained
+        a minimises |a - a_free|_M^2 over {J_c a + kappa_c >= 0}; a common acceleration of all bodies is feasible (kappa >= 0),
+        so |a - a_free|_M^2 <= sum_i m_i |a_bar - a_free,i|^2 <= 4 A^2 M and |a_i| <= A (1 + 2 sqrt(M / m_i)); accel_bound
+        receives that factor (contact=...)."""
+        if not active:
+            return self.accel_bound(x, v, u, setup, violated, h)
+        m = self.effective_masses(setup, violated)
+        return self.accel_bound(x, v, u, setup, violated, h, contact=1.+2.*math.sqrt(float(m.sum())/float(m.min())))
+
+    def _uncertified(self, y, h, n, u, setup, violated, start, rate, active=()):
         """Surfaces that cannot be proven contact-free on a step of length h from y → [(key, offset, A)].
         Certificate: between events g'' >= -A with A = the sum of accel_bound over the bodies of the surface (the curvature
         term of a pair only raises g), so g(tau) - offset >= f(tau) = (g0 - offset) + rate tau - A tau²/2, a concave bound.
         f(0) >= 0 and f concave, so f(h) > CERT_MARGIN proves g > offset on (0, h].
         offset = min(g0, 0): a start in contact within round-off is measured from its own level."""
         x, v, _, _ = self.unpack(y, n)
-        A = self.accel_bound(x, v, u, setup, violated, h)
+        A = self._bound(x, v, u, setup, violated, h, active)
         out = []
         for key, g0 in start.items():
             off = min(g0, 0.)
@@ -207,7 +372,7 @@ class DiscSystem(LawModel):
             raise RuntimeError(f"{self.name}: more than {MAX_EVENTS_PER_SUBSTEP} events in one substep "
                                "(a resting contact or a bounce cascade is outside the model)")
 
-    def substep(self, y, u, h, setup, violated, t0, events, depth=0, edepth=0, budget=None):
+    def substep(self, y, u, h, setup, violated, t0, events, depth=0, edepth=0, budget=None, log=None):
         """Advance one substep of length h from absolute time t0 (ticks), handling every event inside.
 
         Walls and disc pairs. (1) A surface in contact at the step start (gap within round-off of 0) and approaching gets
@@ -229,7 +394,13 @@ class DiscSystem(LawModel):
 
         Friction near v = 0 (_friction_risk): the remaining step is halved recursively, at most REFINE_DEPTH times
         (h_min = 2^-24 / SUBSTEPS tick), so RK4 never steps through the singular -mu v_hat; a stoppable body still at risk
-        at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step."""
+        at h_min is stopped (v = 0, its kinetic energy booked as dissipation) at that step.
+
+        CONTACT systems (M1): the contact set (_active) is recomputed from the state after every event; its pairs leave the event
+        surfaces of the step (they are held at g = 0 by constrain() and released by it) and the step's acceleration bound grows
+        by the Gauss factor (_bound). Disc pairs that touch and approach get the joint impulse of _impulses (elastic at or above
+        V_CONTACT, else plastic entry into the contact set); every accepted step ends with _settle (projection of the pressed
+        pairs). log (dict or None) collects the contact diagnostics of tick()."""
         n = self.n_of(setup)
         budget = [0] if budget is None else budget
         remaining, t = h, t0
@@ -238,24 +409,32 @@ class DiscSystem(LawModel):
             deep = [k for k, g in start.items() if g < -PEN_TOL]
             if deep:
                 raise RuntimeError(f"{self.name}: state penetrates {deep[0]} by {-start[deep[0]]:.3e} px")
+            active = self._active(y, n)
+            for pair in active:
+                del start[("collision", pair)], rate[("collision", pair)]
             touching = [k for k, g in start.items() if g <= 0.]
             now = [k for k in touching if rate[k] < 0.]
+            if now and self.CONTACT and not any(k[0] == "wall" for k in now):
+                y = self._impact(y, now, n, setup, violated, t, events, budget, log)
+                continue
             if now:
                 for key in now:
+                    if self.CONTACT and key[0] == "collision":
+                        continue                              # walls first; the pair impulse follows on the next pass
                     if self._rates(y, n)[key] < 0.:           # an earlier map in this list may already have separated it
                         self._count(budget)
                         y, speed, kind = self._apply(key, y, n, setup, u)
                         if events is not None:
                             events.append((t, kind, key[1], speed < .05))
                 continue
-            trial = self.rk4(y, u, remaining, setup, violated)
+            trial = self.rk4(y, u, remaining, setup, violated, active=active)
             x0, v0, _, _ = self.unpack(y, n)
             if not (np.isfinite(trial).all()
-                    and self.step_resolved(x0, v0, self.accel_bound(x0, v0, u, setup, violated, remaining), remaining, setup)):
+                    and self.step_resolved(x0, v0, self._bound(x0, v0, u, setup, violated, remaining, active), remaining, setup)):
                 if edepth < EVENT_REFINE_DEPTH:
                     half = .5*remaining
-                    y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
-                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
+                    y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget, log)
+                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget, log)
                 self._finite(trial, "at the finest step")
                 raise RuntimeError(f"{self.name}: a force direction turns too fast to be resolved at the finest step "
                                    "(a spring much shorter than its motion per step is outside the model)")
@@ -263,8 +442,8 @@ class DiscSystem(LawModel):
             if risky:
                 if depth < REFINE_DEPTH:
                     half = .5*remaining
-                    y = self.substep(y, u, half, setup, violated, t, events, depth+1, edepth, budget)
-                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1, edepth, budget)
+                    y = self.substep(y, u, half, setup, violated, t, events, depth+1, edepth, budget, log)
+                    return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth+1, edepth, budget, log)
                 stops = [i for i in risky if stoppable[i]]
                 if stops:          # speed <= SAFETY h_min (...) ~ 1e-8 px/tick: the body stops at the start of this step
                     for i in stops:
@@ -273,13 +452,13 @@ class DiscSystem(LawModel):
                         if events is not None:
                             events.append((t, kind, (i,), False))
                     continue       # same remaining interval, from the stopped state
-            open_ = self._uncertified(y, remaining, n, u, setup, violated, start, rate)
+            open_ = self._uncertified(y, remaining, n, u, setup, violated, start, rate, active)
             if not open_:
-                return trial
+                return self._settle(trial, u, setup, violated, active, log) if active else trial
             if edepth < EVENT_REFINE_DEPTH:
                 half = .5*remaining
-                y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget)
-                return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget)
+                y = self.substep(y, u, half, setup, violated, t, events, depth, edepth+1, budget, log)
+                return self.substep(y, u, remaining-half, setup, violated, t+half, events, depth, edepth+1, budget, log)
             end = self._surfaces(trial, n)
             crossed = []
             for key, off, A in open_:
@@ -287,7 +466,8 @@ class DiscSystem(LawModel):
                     crossed.append((key, off, remaining))
                     continue
                 tau = self._closest(key, y, n, remaining)
-                if 0. < tau < remaining and self._crossed(key, self._finite(self.rk4(y, u, tau, setup, violated), "probe"), n, off):
+                if 0. < tau < remaining and self._crossed(key, self._finite(self.rk4(y, u, tau, setup, violated, active=active),
+                                                                            "probe"), n, off):
                     crossed.append((key, off, tau))
                     continue
                 slack = A*remaining*remaining*(.125 if key[0] == "wall" else 1.)
@@ -295,7 +475,7 @@ class DiscSystem(LawModel):
                     raise RuntimeError(f"{self.name}: {key} cannot be resolved at the finest step "
                                        f"(possible dip {slack:.1e} px > {PEN_TOL:.0e})")
             if not crossed:
-                return trial
+                return self._settle(trial, u, setup, violated, active, log) if active else trial
             best_tau, best = None, []
             for key, off, hi in crossed:
                 if not (start[key] > 0. or rate[key] > 0.):
@@ -305,7 +485,7 @@ class DiscSystem(LawModel):
                     mid = .5*(lo+hi)
                     if mid == lo or mid == hi:
                         break
-                    if self._crossed(key, self._finite(self.rk4(y, u, mid, setup, violated), "bisection"), n, off):
+                    if self._crossed(key, self._finite(self.rk4(y, u, mid, setup, violated, active=active), "bisection"), n, off):
                         hi = mid
                     else:
                         lo = mid
@@ -313,17 +493,46 @@ class DiscSystem(LawModel):
                     best_tau, best = lo, [key]
                 elif abs(lo-best_tau) <= 1e-15:
                     best.append(key)
-            y = self._finite(self.rk4(y, u, best_tau, setup, violated), "event state") if best_tau > 0 else y
+            y = self._finite(self.rk4(y, u, best_tau, setup, violated, active=active), "event state") if best_tau > 0 else y
+            if active:
+                y = self._settle(y, u, setup, violated, active, log)
+            pair_keys = [k for k in best if k[0] == "collision"] if self.CONTACT else []
             for key in best:
+                if key in pair_keys:
+                    continue
                 self._count(budget)
                 y, speed, kind = self._apply(key, y, n, setup, u)
                 if events is not None:
                     events.append((t+best_tau, kind, key[1], speed < .05))
+            if pair_keys:
+                y = self._impact(y, pair_keys, n, setup, violated, t+best_tau, events, budget, log)
             remaining -= best_tau; t += best_tau
             if remaining <= 0.:
                 return y
 
+    def _impact(self, y, keys, n, setup, violated, t, events, budget, log):
+        """Joint disc-pair impulse at time t (CONTACT systems) with event and loss records."""
+        self._count(budget)
+        y, hits, loss = self._impulses(y, keys, n, setup, violated)
+        if events is not None:
+            for pair, speed, kind, _ in hits:
+                events.append((t, kind, pair, speed < V_CONTACT))
+        if log is not None:
+            log["impact"] = True
+            if any(kind == "contact_start" for _, _, kind, _ in hits) or self.RESTITUTION != 1.:   # e = 1 impacts: round-off only
+                log["losses"].append((t, tuple(p for p, *_ in hits), loss, tuple(sp for _, sp, _, _ in hits)))
+        return y
+
+    def min_gap(self, y, n):
+        """Smallest disc-pair gap of a state (inf for one body)."""
+        x = self.unpack(y, n)[0]
+        return min((math.hypot(*(x[j]-x[i]))-2*self.RADIUS for i in range(n) for j in range(i+1, n)), default=math.inf)
+
     def tick(self, state, u, setup, substeps=None, record=None, tick_index=0):
+        """record (CONTACT systems) also gets: contact_ticks (ticks t whose interval [t, t+1] had a contact force, an impact or a
+        pair gap <= CONTACT_FLAG_GAP at a substep boundary), contact_losses [(time, pairs, kinetic energy lost)] and projection
+        {count, energy, max_dx, max_dv} (the _settle corrections, not booked into D). A contact_losses entry is
+        (time, pairs hit, kinetic energy lost, their approach speeds); impacts with e = 1 only are not listed (round-off)."""
         n_sub = SUBSTEPS if substeps is None else substeps
         if type(n_sub) is not int or n_sub < 1:
             raise ValueError("substeps must be a positive int")
@@ -332,10 +541,20 @@ class DiscSystem(LawModel):
         h = 1./n_sub
         y = np.asarray(state, dtype=np.float64).copy()
         events = None if record is None else record.setdefault("events", [])
+        log = None
+        if self.CONTACT and record is not None:
+            proj = record.setdefault("projection", {"count": 0, "energy": 0., "max_dx": 0., "max_dv": 0.})
+            log = {"pressed": False, "impact": False, "losses": record.setdefault("contact_losses", []), "projection": proj}
+            n = self.n_of(setup)
+            near = self.min_gap(y, n) <= CONTACT_FLAG_GAP or bool(self._pressed(y, u, setup, violated, self._active(y, n)))
         for k in range(n_sub):
             if self.FRICTION and events is not None:
                 self._note_slips(y, u, setup, tick_index+k*h, events)
-            y = self.substep(y, u, h, setup, violated, tick_index+k*h, events)
+            y = self.substep(y, u, h, setup, violated, tick_index+k*h, events, log=log)
+            if log is not None:
+                near = near or self.min_gap(y, n) <= CONTACT_FLAG_GAP
+        if log is not None and (near or log["pressed"] or log["impact"]):
+            record.setdefault("contact_ticks", []).append(tick_index)
         return y
 
     def _note_slips(self, y, u, setup, t, events):
@@ -425,7 +644,10 @@ class DiscSystem(LawModel):
         return {"ticks": ticks, "u": u, "states": states, "terms": terms, "kinetic": self.kinetic(states, setup), "energy": E,
                 "work": states[:, 4*n], "dissipation": states[:, 4*n+1], "momentum": self.momentum(states, setup),
                 "angular_momentum": self.angular_momentum(states, setup), "events": rec.get("events", []),
-                "params": dict(setup.params), "meta": dict(setup.meta), "E_scale": self.energy_scale(states[0], setup)}
+                "params": dict(setup.params), "meta": dict(setup.meta), "E_scale": self.energy_scale(states[0], setup),
+                **({"contact_ticks": list(rec.get("contact_ticks", [])), "contact_losses": list(rec.get("contact_losses", [])),
+                    "projection": dict(rec.get("projection", {"count": 0, "energy": 0., "max_dx": 0., "max_dv": 0.}))}
+                   if self.CONTACT else {})}
 
     def energy(self, states, setup):
         return self.kinetic(states, setup)
@@ -479,8 +701,11 @@ class OscillatorNet(DiscSystem):
     encoding = "pair"
     RADIUS = 9.
     NMAX = 5
+    COLLIDE = True              # dataset v1.3 (r10 §5 F1): discs no longer pass through each other
+    CONTACT = True
     F0 = 2.
     DISPLACEMENT = 16.          # px: initial offset of each body from its template position (uniform in a disc)
+    INIT_GAP = 1.               # px: smallest disc gap of an initial state (v1.3; offsets are halved until it holds)
     SHAPES = ("quad", "pentagon")
     COEFS = {**{f"m{i}": Coef(.5, 2., 2., 3., term="inertia", unit="mass") for i in range(5)},
              "k": Coef(K_A/2, 4*K_A, 4*K_A, 5*K_A, term="spring", unit="mass/tick^2"),
@@ -542,7 +767,14 @@ class OscillatorNet(DiscSystem):
         disp = np.stack((rad*np.cos(ang), rad*np.sin(ang)), -1)[:n]
         rel = rest-rest.mean(0)
         v0 = omega*np.stack((-rel[:, 1], rel[:, 0]), -1)       # rigid spin about the geometric centroid
-        return {"topology": topo, "rest": rest, "edges": edges, "lengths": lengths, "x0": rest+disp, "v0": v0}
+        # v1.3 (discs collide): offsets that would start two discs overlapping (or closer than INIT_GAP) are halved until clear;
+        # no extra draw, so every other trajectory keeps its initial state bit for bit
+        scale = 1.
+        for scale in (1., .5, .25, .125, 0.):
+            x0 = rest+scale*disp
+            if min(math.hypot(*(x0[j]-x0[i])) for i in range(n) for j in range(i+1, n)) >= 2*self.RADIUS+self.INIT_GAP:
+                break
+        return {"topology": topo, "rest": rest, "edges": edges, "lengths": lengths, "x0": x0, "v0": v0, "offset_scale": scale}
 
     def initial(self, setup):
         geo = setup.geometry
@@ -552,6 +784,13 @@ class OscillatorNet(DiscSystem):
         n = len(x); m = self.masses(setup)
         a = np.zeros((n, 2)); a[0] = self.F0*np.asarray(u)/m[0]
         return a
+
+    def effective_masses(self, setup, violated=False):
+        m = self.masses(setup).copy()
+        viol = self.violation(setup) if violated else None
+        if viol is not None and viol["op"] == "V3":
+            m[0] = m[0]*(1.+viol["dose"])
+        return m
 
     def accel(self, x, v, u, setup, violated=False):
         p = setup.params; n = len(x)
@@ -576,10 +815,12 @@ class OscillatorNet(DiscSystem):
         p_diss = float(np.sum(gamma*m*(v**2).sum(-1)))
         return a, p_act, p_diss, {**springs, **{f"drag_{i}": drag[i] for i in range(n)}, "action_0": act[0]}
 
-    def accel_bound(self, x, v, u, setup, violated, h):
+    def accel_bound(self, x, v, u, setup, violated, h, contact=1.):
         """|a_i| <= sum over its springs of k' (| |d0| - L | + 2 V h) / m_i + |gamma'| V + F0 |u| / m_0, with every speed
         below V = max|v0| + A h on the step (a distance changes by at most 2 V h). Solving the linear inequality for the
-        common bound A: A = (P + Q max|v0|) / (1 - Q h). k', gamma', m as under the active violation operator."""
+        common bound A: A = (P + Q max|v0|) / (1 - Q h). k', gamma', m as under the active violation operator.
+        contact = c >= 1 (persistent contacts, DiscSystem._bound): the constrained accelerations are at most c times the free
+        bound, so A = c (P + Q max|v0|) / (1 - c Q h)."""
         p = setup.params; n = len(x)
         m = self.masses(setup).copy()
         gamma = abs(p["gamma"]); kk = p["k"]
@@ -597,9 +838,9 @@ class OscillatorNet(DiscSystem):
                 P[b] += kk*stretch/m[b]; Q[b] += 2.*kk*h/m[b]
         P[0] += self.F0*math.hypot(*np.asarray(u, dtype=np.float64))/m[0]
         q = float(Q.max())
-        if q*h >= .5:
+        if contact*q*h >= .5:
             return np.full(n, np.inf)
-        return np.full(n, (float(P.max())+q*float(np.hypot(*v.T).max()))/(1.-q*h))
+        return np.full(n, contact*(float(P.max())+q*float(np.hypot(*v.T).max()))/(1.-contact*q*h))
 
     def step_resolved(self, x, v, A, h, setup):
         """Every spring: the relative displacement of its ends on the step, at most |w| h + (A_i + A_j) h² / 2, stays below
@@ -635,15 +876,36 @@ class OscillatorNet(DiscSystem):
         sid = f"{self.name}/{geometry['topology']}"
         return {"generator_scene_id": sid, "identifiable_mechanism_id": sid}
 
+    # —— contact labels (r10 §5 F1: "pure spring" and "with contact" pieces are labelled apart) ——
+    @staticmethod
+    def contact_ticks(truth) -> np.ndarray:
+        """bool [H]: tick interval [t, t+1] (t = 0..H-1) has a contact (normal force > 0, an impact, or a pair gap
+        <= CONTACT_FLAG_GAP px at a substep boundary)."""
+        out = np.zeros(len(truth["u"]), dtype=bool)
+        for t in truth["contact_ticks"]:
+            if 0 <= t < len(out):
+                out[t] = True
+        return out
+
+    @classmethod
+    def window_has_contact(cls, truth, a: int, b: int) -> bool:
+        """Does any tick interval of [a, b) (in ticks) have a contact? The prehistory tick -1 belongs to a window starting at 0."""
+        flags = cls.contact_ticks(truth)
+        return bool(flags[max(a, 0):b].any() or (a <= 0 and -1 in truth["contact_ticks"]))
+
     def applicability(self, truth, t0, T) -> dict:
         """Per-law applicability of the window [t0, t0+T] (spec §3.6 item 7). Walls break L3/L4/L10; L1/L4/L8/L10 need u = 0;
-        L2 needs a non-zero action; L5 (energy conservation proper) needs gamma = 0 for all bodies."""
+        L2 needs a non-zero action; L5 (energy conservation proper) needs gamma = 0 for all bodies.
+        Disc contacts (v1.3) are internal central forces: L1, L3, L4, L10, L11 still hold; they break L2 (response of body 0
+        alone), L8 (normal modes) and, through the plastic entries, L5."""
         u = truth["u"][t0:t0+T]
         walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
+        contact = self.window_has_contact(truth, t0, t0+T)
         free = not np.any(u)
         undamped = truth["params"]["gamma"] == 0.
-        return {"L1": free and not walls, "L2": bool(np.any(u)) and not walls, "L3": not walls, "L4": free and not walls,
-                "L5": undamped and not walls, "L8": free and not walls, "L10": free and not walls, "L11": not walls}
+        return {"L1": free and not walls, "L2": bool(np.any(u)) and not walls and not contact, "L3": not walls,
+                "L4": free and not walls, "L5": undamped and not walls and not contact, "L8": free and not walls and not contact,
+                "L10": free and not walls, "L11": not walls}
 
 
 # ———————————————————————————— M2 forced_bodies ————————————————————————————
