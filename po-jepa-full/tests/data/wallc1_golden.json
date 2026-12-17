@@ -1,0 +1,149 @@
+{
+ "tree": "/root/work/base/po-jepa-full/src",
+ "rows": [
+  {
+   "system": "forced_bodies",
+   "id": 0,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "80f8b2174302011a1ddd23eb9013a65b9ac2687faef3388dcf4238287f1c0d90"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 6,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 4,
+   "sha": "aaed98011b5005472bcebee45fb22b8490de6aa3ad2b94ab33e4a6b93aef38c4"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 10,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 2,
+   "sha": "43ba72fb1ba9e6248fdda8631cbc8696190d1937321f887a6d2e893c476e24cf"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 13,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "f6bf7653ff639ecdd07fbd8ac53a43f67c3f723fd861c674dd4c1a6742e2b3c0"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 17,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 2,
+   "sha": "2a8f0c79be15033de78d11aa41fa97e7d37247977d1f3956b702142c8f251f90"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 19,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "6a9ca83de03c26ba3062cf9ccc836445180a326fdd2fa142e13d2bb44da0342f"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 19,
+   "prand": "combo",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "ca0e24678faa0de52165d6635cf5479a223aa30888b0df01c926584ac8edca58"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 58,
+   "prand": "combo",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "f280fcf8208de131ebf064a0ab1d963e997b19f9c0175f82b400b762e9d93abb"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 0,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "walls": 3,
+   "sha": "8d2aa07e7fa303ae3b9076b5e7a61c77fdba37449bf92dd08dfcb42eea8b51c3"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 3,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "walls": 1,
+   "sha": "9555b9dddb42c473571bc7f717e37c9ec99cf4f926c3c568bc4759f21bd52d88"
+  },
+  {
+   "system": "forced_bodies",
+   "id": 6,
+   "prand": "train",
+   "shape": null,
+   "horizon": 64,
+   "walls": 8,
+   "sha": "6bea968db77eeeb3d551c908d6ddfd74554b7a64c7fb054ff19c6bacc49925f6"
+  },
+  {
+   "system": "oscillator_net",
+   "id": 4,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "3cabdda49c64a2482c9506e88618e499d0f9bb0163631c0f0d7c4ce54ecf9b80"
+  },
+  {
+   "system": "oscillator_net",
+   "id": 37,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 1,
+   "sha": "182fd525d6b0a6a564d25090c1a42257e112fbb3208047e24252114d5b259d4b"
+  },
+  {
+   "system": "oscillator_net",
+   "id": 58,
+   "prand": "train",
+   "shape": null,
+   "horizon": 32,
+   "walls": 3,
+   "sha": "49a856c0d33ce82418dc669e0b20bb3f168c05e05e233b08fcc80e0360d4d0ae"
+  },
+  {
+   "system": "oscillator_net",
+   "id": 58,
+   "prand": "train",
+   "shape": "quad",
+   "horizon": 32,
+   "walls": 2,
+   "sha": "336a1d1a4955bafd1e6a9dbec649ada373164c8008d07bbef1dcfbc64c9e9ce9"
+  },
+  {
+   "system": "oscillator_net",
+   "id": 90,
+   "prand": "train",
+   "shape": "quad",
+   "horizon": 32,
+   "walls": 2,
+   "sha": "d256359bd109a5fa85c9e98b1b34bc24556756d5805b71df546fe27f56376de1"
+  }
+ ]
+}
