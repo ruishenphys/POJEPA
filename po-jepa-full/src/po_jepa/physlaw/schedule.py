@@ -217,7 +217,7 @@ def _floors(pairs, upto: int = 32) -> dict:
 # at their weakest 10 % (drive [3, 12], decision 1 = A); lengths 17-32 measured at 24 and 32, equal to L = 16.
 V14_FLOORS = {
     "double_well": _floors(((1, .29), (2, .20), (3, .18), (4, .17), (7, .16))),
-    # pendulum (slow, larger drive: PENDING Jerry's card; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
+    # pendulum (slow, larger drive: Jerry 2026-12-17 12:42 UTC card, option A; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
     # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
     "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
     # V14-new scenes (tools/v14_new_learnability.py calibrate, same rule: 400 draws from states of corner trajectories, 95 % of
@@ -445,10 +445,30 @@ def _periodic(g, cls, sched, horizon, start=0, first=None):
     while t < horizon:
         L, u, tier = _draw_phase(g, phase, sched)
         if L > 0:
-            segs.append(Segment(t, min(t+L, horizon), t+L, _NAMES.get(phase, phase), tuple(float(x) for x in u), tier))
+            name = _NAMES.get(phase, phase)
+            if sched.amp is not None and t+L > horizon and tier is not None:
+                u, tier, name = _fit_tail(u, tier, name, horizon-t, sched)
+            segs.append(Segment(t, min(t+L, horizon), t+L, name, tuple(float(x) for x in u), tier))
             t += L
         phase = NEXT_PHASE[phase]
     return segs
+
+
+def _fit_tail(u, tier, name, a, sched):
+    """v1.4 push cut at the horizon to a < L ticks (Codex V14-core P1): the floor is that of the length actually inside the
+    trajectory. Length a allowed: magnitude raised to floor(a) if below it (direction kept; threshold systems: the smallest
+    main-grid value >= floor(a)); a not allowed (dropped length): the tail becomes the following zero phase. No extra draws,
+    so the random consumption is unchanged. -> (u, tier, phase name)."""
+    rule = sched.amp
+    if a not in rule.lengths:
+        return np.zeros(2), None, NEXT_PHASE[name]
+    lo, r = rule.floor(a), float(np.hypot(*u))
+    if r >= lo-1e-12:
+        return u, tier, name
+    if sched.threshold_grid:
+        lo = min(v for v in (round(k*V14_GRID_STEP, 10) for k in range(1, int(round(rule.u_hi/V14_GRID_STEP))+1))
+                 if v >= lo-1e-12)
+    return np.asarray(u)*(lo/r), tier, name
 
 
 def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None,
