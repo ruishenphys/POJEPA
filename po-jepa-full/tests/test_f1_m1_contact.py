@@ -525,102 +525,40 @@ def test_two_discs_separating_and_pulled_back(speed):
     tr = M.truth(s, np.zeros((32, 2)))
     assert gaps(tr["states"], 2).min() >= -mechanics.PEN_TOL
     assert len(tr["events"]) == 1 and tr["events"][0][1] == "contact_start"
-
-
-def test_pressed_triangle_does_not_collapse_in_infinitely_many_events():
-    """Found while fixing the above (not in the review; a random three-disc stress search failed in 27 of 60 runs): three
-    mutually touching discs pulled together by short springs, pair (0, 1) separating at 4.3e-6 px/tick. Each plastic impulse left
-    another pair separating slightly, the springs pulled it back, and the events accumulated geometrically (inelastic collapse)
-    until 'more than 64 events'. Touching pairs left separating slower than V_REST after a plastic impulse now come to rest with
-    it (loss booked into D): a few events, then a held cluster, and the budget closes."""
+def test_inelastic_collapse_raises_instead_of_resting():
+    """Pressed three-disc cluster pulled together by short springs, pair (0, 1) separating at 4.3e-6 px/tick: each plastic
+    impulse leaves another touching pair separating slightly, the springs pull it back, and the plastic events accumulate
+    geometrically (inelastic collapse, a Zeno sequence). fix4..fix7 tried to rest such pairs with a tensile projection; every
+    version could hold a pair that would not return (reviews of fix4..fix7). fix8 removes the rest projection: the collapse is
+    outside the model and raises loudly via the event budget, never silently. (0 of 1200 audit trajectories reach it.)"""
     h = 18*math.sqrt(3)/2
     x = np.array([[119., 128.], [137., 128.], [128., 128.+h]])
     v = np.array([[-2.1552e-06, 3.1e-09], [2.1503e-06, 3.1e-09], [-2.4576e-09, 3.1e-09]])
     s = make(x, v, [(0, 1), (1, 2), (0, 2)], [8.057, 3.197, 10.213], [1.4246, .5481, 1.7111], .1684*mechanics.K_A, 0.)
-    tr = M.truth(s, np.zeros((32, 2)))
-    assert gaps(tr["states"], 3).min() >= -mechanics.PEN_TOL and len(tr["events"]) <= 8
-    assert residual(tr) < 1e-8
-    assert mechanics.V_REST < 1e-3*mechanics.V_CONTACT
+    with pytest.raises(RuntimeError, match="events in one substep"):
+        M.truth(s, np.zeros((32, 2)))
 
 
-# ———————————————————— review fix5 (DSET3-F1-fix4 re-review findings) ————————————————————
-def test_rest_projection_never_holds_pairs_pushed_apart():
-    """fix4 review P1-1: the collapse rest of fix4 zeroed every touching pair left separating slower than V_REST, with a tensile
-    impulse, also where the springs push the pair apart (here: a touching triangle, all springs at rest 30 px pushing outwards,
-    plastic impact of (0, 1); (0, 2) and (1, 2) leave at ~4.8e-7 px/tick and were zeroed). A pair is now rested only if its free
-    relative normal acceleration pulls it back and its free excursion stays inside the contact tolerance band; here neither
-    holds and both pairs keep separating. Kinetic energy loss is the plastic loss of (0, 1) alone."""
-    h = 18*math.sqrt(3)/2
-    x = np.array([[119., 128.], [137., 128.], [128., 128.+h]])
-    v = np.array([[1e-4, 0.], [-1e-4, 0.], [0., 5.5e-7]])
-    s = make(x, v, [(0, 1), (1, 2), (0, 2)], [30., 30., 30.], [1., 1., 1.], mechanics.K_A, 0.)
-    out, hits, loss = M._impulses(M.pack(x, v, 0., 0.), [("collision", (0, 1))], 3, s, False, np.zeros(2))
-    r = M._rates(out, 3)
+def _cluster(x3, v3, lengths, masses, edges=((0, 1), (1, 2), (0, 2), (2, 3), (0, 3))):
+    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)]]+([x3] if x3 is not None else []))
+    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., 5.5e-7/(math.sqrt(3)/2)]]+([v3] if v3 is not None else []))
+    return x, v, make(x, v, list(edges), lengths, masses, mechanics.K_A, 0.)
+
+
+@pytest.mark.parametrize("case", [
+    (None, None, [36.]*3, [1.]*3, ((0, 1), (0, 2), (1, 2))),                                    # fix4 review
+    ([215., 199.], [0., 0.], [38., 50., 58., 52., 42.], [.5, .625, 1.25, 1.125]),                # fix5 review
+    ([65., 10.], [0., 0.], [41., 37., 47., 39., 54.], [1.8, 1.4, .5, 1.7]),                      # fix6 review (1)
+    ([215., 199.], [-1., -1.], [38., 50., 55.15807394701205, 52., 42.], [.5, .625, 1.25, 1.125]),  # fix6 review (2)
+])
+def test_plastic_impulse_is_unilateral_in_the_reviewers_clusters(case):
+    """The states of the fix4..fix6 reviews: after the plastic impulse of (0, 1) the touching pairs (0, 2) and (1, 2) separate at
+    ~5.5e-7 px/tick. The joint impulse is unilateral (every impulse >= 0) and leaves them separating; no pair is held."""
+    x, v, s = _cluster(*case)
+    n = len(x)
+    out, hits, loss = M._impulses(M.pack(x, v, 0., 0.), [("collision", (0, 1))], n, s, False)
+    r = M._rates(out, n)
+    assert [p for p, *_ in hits] == [(0, 1)] and all(P > 0 for *_, P in hits)
     assert abs(r[("collision", (0, 1))]) < 1e-15
     assert r[("collision", (0, 2))] > 4e-7 and r[("collision", (1, 2))] > 4e-7
-    assert abs(loss-.5*.5*(2e-4)**2) < 1e-18
-
-
-def test_rest_projection_reviewer_triangle_keeps_separation():
-    """The reviewer's fix4 counterexample: compressed springs (rest 36 px) push all three pairs apart (free g'' = +7.4
-    px/tick^2); after the plastic impulse of (0, 1) the other two pairs separate at 5.5e-7 px/tick and must keep doing so (fix4
-    applied -2.44e-7 tensile impulses to both)."""
-    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)]])
-    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., (5e-8+5e-7)/(math.sqrt(3)/2)]])
-    s = make(x, v, [(0, 1), (0, 2), (1, 2)], [36.]*3, [1.]*3, mechanics.K_A, 0.)
-    out, hits, loss = M._impulses(M.pack(x, v, 0., 0.), [("collision", (0, 1))], 3, s, False, np.zeros(2))
-    r = M._rates(out, 3)
-    assert abs(r[("collision", (0, 1))]) < 1e-15
-    np.testing.assert_allclose([r[("collision", (0, 2))], r[("collision", (1, 2))]], [5.5e-7, 5.5e-7], rtol=1e-6)
-    assert [p for p, *_ in hits] == [(0, 1)] and hits[0][3] > 0
-
-
-# ———————————————————— review fix6 (DSET3-F1-fix5 re-review findings) ————————————————————
-def test_rest_projection_counts_forces_of_pressed_neighbours():
-    """fix5 review P1-1: the rest test used the free g'' only. Reviewer's four-disc state: after the plastic impulse of (0, 1),
-    pair (0, 2) separates at 5.56e-7 px/tick; its free g'' is -0.112 but with the normal force of the pressed pair (0, 1) it is
-    +0.982 px/tick^2, so it accelerates apart and must not be rested (fix5 applied a -2.2e-7 tensile impulse). g'' now includes
-    the forces of the contacts that stay pressed (constrain over the post-impulse contact set without the candidates)."""
-    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)], [215., 199.]])
-    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., 5.5e-7/(math.sqrt(3)/2)], [0., 0.]])
-    s = make(x, v, [(0, 1), (1, 2), (0, 2), (2, 3), (0, 3)], [38., 50., 58., 52., 42.], [.5, .625, 1.25, 1.125],
-             mechanics.K_A, 0.)
-    y = M.pack(x, v, 0., 0.)
-    plain = M._impulses(y, [("collision", (0, 1))], 4, s, False)[0]                 # no rest projection
-    out = M._impulses(y, [("collision", (0, 1))], 4, s, False, np.zeros(2))[0]
-    r0, r1 = M._rates(plain, 4), M._rates(out, 4)
-    assert r0[("collision", (0, 2))] > 5e-7
-    assert r1[("collision", (0, 2))] == pytest.approx(r0[("collision", (0, 2))], rel=1e-9)
-    np.testing.assert_array_equal(out, plain)
-
-
-# ———————————————————— review fix7 (DSET3-F1-fix6 re-review findings) ————————————————————
-def _fix6_case(x3, v3, lengths, masses):
-    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)], x3])
-    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., 5.5e-7/(math.sqrt(3)/2)], v3])
-    s = make(x, v, [(0, 1), (1, 2), (0, 2), (2, 3), (0, 3)], lengths, masses, mechanics.K_A, 0.)
-    y = M.pack(x, v, 0., 0.)
-    plain = M._impulses(y, [("collision", (0, 1))], 4, s, False)[0]
-    out = M._impulses(y, [("collision", (0, 1))], 4, s, False, np.zeros(2))[0]
-    return M._rates(plain, 4), M._rates(out, 4), plain, out
-
-
-def test_rest_accounts_for_the_contact_made_by_another_returning_pair():
-    """fix6 review P1 (1): two candidates, (0, 2) and (1, 2). (0, 2) returns first; its normal force then keeps (1, 2) apart, which
-    leaves the band (reviewer: gap 1.33e-9 px at 5e-5 tick). fix6 rested both. The return is now verified by a local integration
-    in which a returning pair joins the held contacts: (0, 2) is rested, (1, 2) is not and keeps separating; the plastic pair
-    (0, 1), released under the acceleration LCP, gets no tensile impulse (unilateral row)."""
-    r0, r1, _, _ = _fix6_case([65., 10.], [0., 0.], [41., 37., 47., 39., 54.], [1.8, 1.4, .5, 1.7])
-    assert r0[("collision", (0, 2))] > 5e-7 and abs(r1[("collision", (0, 2))]) < 1e-15
-    assert r1[("collision", (1, 2))] > 3e-7
-    assert r1[("collision", (0, 1))] >= -1e-15
-
-
-def test_rest_needs_a_verified_return_not_a_constant_acceleration_estimate():
-    """fix6 review P1 (2): single candidate (0, 2), separating at 5.56e-7 px/tick with g'' = -3.2e-4 px/tick^2 (estimated
-    excursion 4.8e-10 px, return at 3.5e-3 tick), but the force changes and the pair never returns (reviewer's reference: gap
-    1.1e-9 px at 4e-3 tick). fix6 rested it with a tensile impulse. The local integration finds no return: no rest, the impulse
-    equals the plain one bit for bit."""
-    r0, r1, plain, out = _fix6_case([215., 199.], [-1., -1.], [38., 50., 55.15807394701205, 52., 42.], [.5, .625, 1.25, 1.125])
-    assert r1[("collision", (0, 2))] > 5e-7
-    np.testing.assert_array_equal(out, plain)
+    assert loss >= 0.
