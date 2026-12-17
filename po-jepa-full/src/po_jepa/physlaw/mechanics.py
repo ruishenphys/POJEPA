@@ -54,6 +54,7 @@ class DiscSystem(LawModel):
     COLLIDE = False             # elastic disc-disc impulses
     CONTACT = False             # disc pairs: impulses below V_CONTACT become persistent unilateral contacts (M1, r10 §5 F1)
     RESTITUTION = 1.            # CONTACT systems: Newton restitution of impacts at or above V_CONTACT (tests may lower it)
+    REST_HORIZON = 16.         # CONTACT systems: horizon of the return verification (_returning), in constant-acceleration return times (fix7)
     FRICTION = False            # Coulomb friction with stick / slip (stop events)
 
     # —— state layout ——
@@ -242,34 +243,20 @@ class DiscSystem(LawModel):
             P = self.lcp(A, qv/sc)*sc
         v_new = v+Minv[:, None]*np.einsum("cbd,c->bd", J, P)
         if u is not None and ((P > 0.) & (e == 0.)).any():
-            # fix4/fix5, inelastic collapse: a plastic impulse in a cluster can leave another touching pair separating very
+            # Inelastic collapse (fix4..fix7): a plastic impulse in a cluster can leave another touching pair separating very
             # slowly while the forces pull it back; it re-closes, the next plastic impulse opens another pair, and the events
-            # accumulate geometrically (Zeno) until the event budget raises. Such a pair is brought to rest with the plastic
-            # pairs only if (i) it separates slower than V_REST, (ii) its relative normal acceleration g'' = J a + kappa
-            # (forces at this state plus the normal forces of the contacts that stay pressed; fix6) pulls it back, g'' < 0,
-            # and (iii) its excursion w^2 / (2 |g''|) stays below PEN_TOL / 2: it would return to contact (at speed w, plastically) without ever leaving the contact
-            # tolerance band, within tau = 2 w / |g''|, so resting it now differs from the event sequence by less than PEN_TOL
-            # in position. The rest is a mass-weighted projection onto J_S v = 0 (S = plastic pairs + these pairs); its impulse
-            # on such a pair is tensile and stands for the force impulse that would pull it back within tau (fix5: a pair whose
-            # forces push it apart, or that would leave the band, is never rested; it separates freely). Kinetic energy can
-            # only drop; the loss is booked into D with the impulse loss.
+            # accumulate geometrically (Zeno) until the event budget raises. A pair left separating slower than V_REST is
+            # brought to rest now only if _returning verifies, by a local integration of the actual dynamics, that it returns
+            # to contact without leaving the band [0, PEN_TOL / 2] (fix7: no instantaneous estimate; contacts that the other
+            # candidates make on their return are part of that integration). The rest is a projection with the rested pairs as
+            # equalities and every other touching pair as a unilateral row (impulse >= 0, gap rate >= 0; fix7: a plastic pair
+            # that releases is not held by it). Its impulse on a rested pair is tensile and stands for the force impulse that
+            # pulls it back during the verified return. Kinetic energy can only drop; the loss is booked into D.
             wn = np.einsum("cbd,bd->c", J, v_new)
-            cand = (P == 0.) & (wn > 0.) & (wn < V_REST)
-            a_free = self.accel(x, v_new, u, setup, violated)[0]
-            # fix6: g'' of a candidate includes the normal forces of the contacts that stay pressed (the contact set of the
-            # post-impulse state without the candidates, via constrain), not only the free forces: a pressed neighbour can push
-            # a pair apart that the springs alone would pull back.
-            held = tuple(p for p in self._active(self.pack(x, v_new, W, D), n) if p not in {pairs[c] for c in np.flatnonzero(cand)})
-            if held:
-                a_free = self.constrain(x, v_new, a_free, setup, violated, held)[0]
-            _, d = self._pair_rows(x, pairs)
-            vv = np.array([float((v_new[j]-v_new[i])@(v_new[j]-v_new[i])) for i, j in pairs])
-            g2 = np.einsum("cbd,bd->c", J, a_free)+(vv-wn*wn)/d
-            back = cand & (g2 < 0.) & (wn*wn <= PEN_TOL*np.abs(g2))
-            if back.any():
-                S = np.flatnonzero(((P > 0.) & (e == 0.)) | back)
-                nu = np.linalg.lstsq(A[np.ix_(S, S)], -wn[S], rcond=None)[0]
-                v_new = v_new+Minv[:, None]*np.einsum("cbd,c->bd", J[S], nu)
+            cand = [pairs[c] for c in range(len(pairs)) if P[c] == 0. and 0. < wn[c] < V_REST]
+            rest = self._returning(x, v_new, W, D, u, setup, violated, n, cand) if cand else []
+            if rest:
+                v_new = self._rest(v_new, J, A, Minv, [pairs.index(p) for p in rest], wn)
         ke0 = .5*float(np.sum(m*(v**2).sum(-1))); ke1 = .5*float(np.sum(m*(v_new**2).sum(-1)))
         loss = ke0-ke1
         out = []
@@ -278,6 +265,72 @@ class DiscSystem(LawModel):
                 kind = ("collision" if approach[c] >= V_CONTACT else "contact_start") if approach[c] > 0. else "contact_impulse"
                 out.append((p, float(approach[c]), kind, float(P[c])))
         return self.pack(x, v_new, W, D+loss), out, loss
+
+    def _returning(self, x, v, W, D, u, setup, violated, n, cands, steps=64):
+        """Candidates (touching pairs separating slower than V_REST) that verifiably return to contact within the band
+        [0, PEN_TOL / 2] (fix7). Local integration from the post-impulse state with RK4 over a horizon of REST_HORIZON times the
+        largest constant-acceleration return time, `steps` steps, the other contacts held by constrain (they may release);
+        a candidate whose gap reaches <= 0 returns (plastic: its relative normal velocity is zeroed in the integration and
+        it joins the held contacts, so its normal force acts on the others from then on); one whose gap exceeds PEN_TOL / 2,
+        or that has not returned at the end of the horizon, is not rested. Candidates whose g'' (with the held contacts'
+        forces) is not negative are not tried."""
+        y = self.pack(x, v, W, D)
+        cs = set(cands)
+        held = tuple(p for p in self._active(y, n) if p not in cs)
+        a = self.accel(x, v, u, setup, violated)[0]
+        if held:
+            a = self.constrain(x, v, a, setup, violated, held)[0]
+        J, d = self._pair_rows(x, list(cands))
+        w = np.einsum("cbd,bd->c", J, v)
+        vv = np.array([float((v[j]-v[i])@(v[j]-v[i])) for i, j in cands])
+        g2 = np.einsum("cbd,bd->c", J, a)+(vv-w*w)/d
+        free = {p for k, p in enumerate(cands) if g2[k] < 0.}
+        if not free:
+            return []
+        T = self.REST_HORIZON*max(2.*w[k]/-g2[k] for k, p in enumerate(cands) if p in free)
+        h = T/steps
+        Minv = 1./self.effective_masses(setup, violated)
+        back = []
+        for _ in range(steps):
+            y = self.rk4(y, u, h, setup, violated, active=held)
+            if not np.isfinite(y).all():
+                return []
+            g = self._surfaces(y, n)
+            for p in sorted(free):
+                gp = g[("collision", p)]
+                if gp > .5*PEN_TOL:
+                    free.discard(p)                                   # leaves the band: separates for real
+                elif gp <= 0.:
+                    free.discard(p); back.append(p)
+                    xt, vt, Wt, Dt = self.unpack(y, n)
+                    Jp, _ = self._pair_rows(xt, [p])
+                    wp = float(np.einsum("cbd,bd->c", Jp, vt)[0])
+                    if wp < 0.:                                       # plastic return in the verification
+                        App = float(np.einsum("cbd,cbd,b->", Jp, Jp, Minv))
+                        vt = vt-(wp/App)*Minv[:, None]*Jp[0]
+                    y = self.pack(xt, vt, Wt, Dt)
+                    held = tuple(sorted(set(held) | {p}))
+            if not free:
+                break
+        return back
+
+    def _rest(self, v, J, A, Minv, rest, wn):
+        """Velocity projection (fix7): rows `rest` to gap rate 0 (equalities, any sign); every other row unilateral
+        (multiplier >= 0, rate >= 0, complementary). Exhaustive over the active unilateral subsets (k <= MAX_CONTACTS)."""
+        import itertools
+        k = len(wn)
+        others = [c for c in range(k) if c not in rest]
+        for size in range(len(others)+1):
+            for T in itertools.combinations(others, size):
+                E = list(rest)+list(T)
+                mu = np.linalg.lstsq(A[np.ix_(E, E)], -wn[E], rcond=None)[0]
+                if (mu[len(rest):] < -1e-12*(1.+np.abs(mu).max())).any():
+                    continue
+                full = np.zeros(k); full[E] = mu
+                w2 = wn+A@full
+                if all(w2[c] >= -1e-10*(1.+abs(wn[c])) for c in others if c not in T):
+                    return v+Minv[:, None]*np.einsum("cbd,c->bd", J, full)
+        return v                                                      # no consistent projection: no rest
 
     # —— events ——
     def _surfaces(self, y, n):
