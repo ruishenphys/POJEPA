@@ -277,6 +277,16 @@ def _init_bb(pv):
     CFG["pv"] = pv
     CFG["donor_min"] = float((pv or {}).get("donor_min", DONOR_MIN))
     CFG["B"] = second_order.BouncingBalls()
+    vs = float((pv or {}).get("v0_scale", 1.))   # preview: initial velocities U(-1.5 vs, 1.5 vs)^2 (same draws, scaled)
+    if vs != 1.:
+        B, base_initial = CFG["B"], CFG["B"].initial
+
+        def initial(trajectory_id, params, _f=base_initial, _vs=vs, _b=B):
+            q = np.array(_f(trajectory_id, params), dtype=np.float64)
+            n = q.size//4
+            q[2*n:] *= _vs
+            return q
+        B.initial = initial
     CFG["sys_index"] = datasets.SYSTEMS.index("bouncing_balls")
     ranges = dict(BB_RANGES)
     if pv and pv.get("drive"):
