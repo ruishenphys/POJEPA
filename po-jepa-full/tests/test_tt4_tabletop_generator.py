@@ -122,3 +122,99 @@ def test_seek_segments_aim_at_objects_in_every_family(family):
     """every non-zero, non-random segment is the specified open-loop seek command (checked inside _classify)."""
     kinds = [k for tid in range(1800, 1840) for k in _classify(tid, tt.sample_env(tid, family))]
     assert kinds.count("seek") > 5*kinds.count("random")
+
+
+# ---------- TT4-fix2 (Codex TT4-fix1 P1, P2): old-generator caches are refused at every reader ----------
+
+def _synthetic_root(root, generator_sha, splits):
+    """report, per-trajectory manifests and every COMPLETE digest all consistent, all carrying the same generator SHA
+    (None: the key is absent everywhere). Only metadata; no features, no mujoco."""
+    import hashlib
+    import json
+    from po_jepa import datasets
+    spec = datasets.active()
+    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    records = []
+    for name in splits:
+        for tid in spec.split_range(name):
+            d = root/f"{tid:04d}"
+            d.mkdir(parents=True)
+            gen = {} if generator_sha is None else {"src/po_jepa/tabletop.py": generator_sha}
+            (d/"manifest.json").write_text(json.dumps(dict(trajectory_id=tid, split=name,
+                                                            generation=dict(generator_source_sha256=gen))))
+            (d/"COMPLETE.json").write_text(json.dumps(dict(manifest_sha256=sha(d/"manifest.json"))))
+            records.append(dict(trajectory_id=tid, manifest_sha256=sha(d/"manifest.json")))
+    report = dict(status="passed", mode="encode_v7", system="tabletop", dataset_count=spec.count, variant=spec.variant,
+                  splits_encoded=list(splits), records=records)
+    if generator_sha is not None:
+        report["tabletop_generator_sha256"] = generator_sha
+    (root/"report.json").write_text(json.dumps(report))
+    (root/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=sha(root/"report.json"))))
+    return {r["trajectory_id"]: r["manifest_sha256"] for r in records}
+
+
+@pytest.fixture
+def tabletop200():
+    from po_jepa import datasets
+    old = datasets._set_for_tests(datasets.DatasetSpec("tabletop", 200))
+    yield
+    datasets._set_for_tests(old)
+
+
+def _current_sha():
+    import hashlib
+    return hashlib.sha256((ROOT/"src/po_jepa/tabletop.py").read_bytes()).hexdigest()   # independent of the loader
+
+
+@pytest.mark.parametrize("splits", [("test",), ("train", "validation", "test")])
+def test_loader_refuses_consistent_old_cache(tmp_path, tabletop200, splits):
+    from po_jepa.runtime import data
+    for i, (gen, ok) in enumerate([(_current_sha(), True), ("1"*64, False), (None, False)]):
+        root = tmp_path/str(i)
+        manifests = _synthetic_root(root, gen, splits)
+        if ok:
+            assert data._v7_cache_metadata(root, splits)["manifest_sha256_by_id"] == manifests
+            assert data.approved_cache_metadata(root, splits=splits)["manifest_sha256_by_id"] == manifests
+        else:
+            for call in (lambda: data._v7_cache_metadata(root, splits), lambda: data.approved_cache_metadata(root, splits=splits)):
+                with pytest.raises(ValueError, match="不是当前 tabletop.py"):
+                    call()
+
+
+def test_fit_coarse_code_refuses_old_cache(tmp_path, tabletop200, monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+    import torch
+    from po_jepa.runtime import cache
+    spec_ = importlib.util.spec_from_file_location("fit_coarse_code_tt4", ROOT/"tools/fit_coarse_code.py")
+    tool = importlib.util.module_from_spec(spec_); spec_.loader.exec_module(tool)
+    monkeypatch.setenv("PO_JEPA_DATASET", "tabletop:200")
+    monkeypatch.setenv("PO_JEPA_PROTOCOL", "v7")
+    seen = []
+    manifest_of = {}
+
+    def fake(path, *, start_tick, duration_cycles, expected_split, device):
+        seen.append(int(path.name))
+        g = torch.Generator().manual_seed(int(path.name)*100+start_tick)
+        return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.randn(1, 256, 24, generator=g),
+                                                      grid=SimpleNamespace(height=16, width=16)),
+                               provenance=dict(actual_manifest_sha256=manifest_of[int(path.name)]))
+    monkeypatch.setattr(cache, "read_window", fake)
+    argv = lambda root: ["--system", "tabletop", "--trajectories", "200", "--features-root", str(root),
+                         "--output", str(tmp_path/"c.json")]
+    for i, gen in enumerate(("1"*64, None)):            # consistent old or missing generator SHA: refused before any read
+        root = tmp_path/f"old{i}"
+        manifest_of.update(_synthetic_root(root, gen, ("train", "validation", "test")))
+        with pytest.raises(ValueError, match="不是当前 tabletop.py"):
+            tool.main(argv(root))
+        assert seen == []
+    root = tmp_path/"cur"
+    manifest_of.update(_synthetic_root(root, _current_sha(), ("train", "validation", "test")))
+    manifest_of[5] = "f"*64                              # one window whose manifest is not the approved one
+    with pytest.raises(ValueError, match="manifest"):
+        tool.main(argv(root))
+    assert not (tmp_path/"c.json").exists()
+    manifest_of.update(_synthetic_root(tmp_path/"cur2", _current_sha(), ("train", "validation", "test")))
+    seen.clear()
+    assert tool.main(argv(tmp_path/"cur2")) == 0         # current generator, matching manifests: fitted
+    assert sorted(set(seen)) == list(range(160)) and (tmp_path/"c.json").exists()
