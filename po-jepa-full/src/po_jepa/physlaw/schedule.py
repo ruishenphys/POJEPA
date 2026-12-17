@@ -82,6 +82,8 @@ class SystemSchedule:
 #   settle range. Only the double well and the pendulum have a settle range; M1–M3 and the classical9 scenes are unchanged.
 REST_RULE = "E"
 SETTLE = {"double_well": (13, 20), "pendulum": (8, 16)}
+PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+PUCK_SETTLE = (6, 12)       # provisional (V14-split): the forced_bodies A release range; to be replaced by the measured settle
 
 
 def _main(system: str, weights, push, rest, a0_push, rule: str, **kw) -> "SystemSchedule":
@@ -105,6 +107,12 @@ def _systems(rule: str = REST_RULE) -> dict:
                          threshold_grid=True),
     # pendulum push lengths: dry run 2026-12-17 dropped 4 (shorter than half the small-angle period: S1 pass 11 %, L >= 8: 84–90 %)
     "pendulum": _main("pendulum", (.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), (4, 12), (16, 32), rule),
+    # v1.4 V14-split: the five scenes split off forced_bodies (physlaw.textbook_m2) keep the forced_bodies row and add the
+    # rest rule to E (Jerry 2026-12-17 11:01 UTC). settle 6–12 = the A release range, provisional until V14-core's measured
+    # settle; these rows move to the v1.4 table (with the per-length minimum amplitude) when that interface lands.
+    **{name: SystemSchedule((.30, .20, .25, .10, 0., .15), ("range", (8, 16)), (6, 12), (16, 32),
+                            threshold_grid=True, a0_rest_start=True, settle=PUCK_SETTLE)
+       for name in PUCK_SCENES},
     }
 
 

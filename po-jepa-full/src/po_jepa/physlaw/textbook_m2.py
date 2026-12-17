@@ -1,0 +1,210 @@
+"""The former M2 forced_bodies split into two physics systems of the textbook catalog (dataset spec v1.4 §4, §7 V14-split;
+Jerry 2026-12-17 11:32 UTC option 甲 of unified-plan/scene-ladder/2026-12-17_textbook-order-proposal.md §2).
+
+Boundary (plan §2, self-decided there and approved with 甲): in the kinematics system the action gives an acceleration directly
+(a tilting table, a = g0 u for every puck, mass plays no role); in the newton system the action is a force (F0 u) and mass
+enters (a = F0 u / m). This is exactly the line between M2's "gravity" and "push0" / "uniform" couplings, so nothing is new
+physics: the scenes reuse forced_bodies' equations, integrator, walls and collisions (mechanics.ForcedBodies), with the coupling
+and the body count fixed per scene instead of drawn as a hidden category.
+
+  system      order  scene (simple -> complex)          coupling   bodies (training; held-out shape)
+  kinematics  1      1 tilt_single_puck                   gravity    1
+                     2 projectile (V14-new segment)
+                     3 tilt_many_pucks                    gravity    2-3   (n4: 4)
+  newton      2      1 push_single_puck                   push0      1
+                     2 push_all_pucks                     uniform    2-3   (n4: 4)
+                     3 push_one_puck_of_many              push0      2-3   (n4: 4)
+
+Changes against forced_bodies (each scene its own random-stream namespace, physlaw.core.ORDER 36–40; forced_bodies itself and
+its datasets are untouched):
+- coupling and body count fixed per scene (spec §16.1: the visible configuration, the mechanisms and the way the action acts are
+  fixed inside a scene); the Choice "mode" is gone from the coefficient table and written into params by setup();
+- kinetic friction mu = mu_k g_f on 0 (40 %) or U(0, 0.3], extrapolation (0.3, 0.6] (v1.3 dry run F2, DSET3 thread's choice:
+  the old 0.6 range left bodies standing still without information; 0.3–0.6 is the high-friction challenge set);
+- extrapolation and combination corners only on coefficients that act on the frames of the scene (a mass the action does not
+  touch only shows in the rare disc-disc collisions, so it gets no extrapolation range);
+- actions from the v1.3 schedule (physlaw.schedule, horizon 64, context 32, starts 32..56), with the M2 row of the table; an A0
+  trajectory starts at rest (a0_rest_start); E rests after every push (Jerry 2026-12-17 11:01 UTC) with a provisional settle;
+- the ring marker is drawn only where one body is singled out by the action (push_one_puck_of_many);
+- metadata: generator_scene_id = "<physics system>/<generator>", and physics_system / system_order / scene_order
+  (physlaw.textbook.catalog_meta).
+Open (owned by V14-core): the per-push-length minimum amplitude u_min(L) that replaces the weak-force tier, and the measured
+settle; the scene rows move to its v1.4 schedule table when that interface lands.
+"""
+import math
+
+import numpy as np
+
+from . import core, schedule, textbook
+from .core import Coef, Setup
+from .mechanics import BOX, ForcedBodies
+from .render import MARKER_COLOR, Canvas
+
+HORIZON = 64
+MU = Coef(0., .3, .3, .6, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
+GAMMA = Coef(0., .4, log=False, p_zero=.3, term="linear drag", unit="1/tick")
+RATIO = Coef(1., 1.5, log=False, term="static friction", unit="mu_s/mu_k")
+
+
+def _mass(extrap: bool) -> Coef:
+    return Coef(.5, 2., 2., 3., term="inertia", unit="mass") if extrap else Coef(.5, 2., term="inertia", unit="mass")
+
+
+class TextbookPucks(ForcedBodies):
+    """One scene of the kinematics or newton system: forced_bodies with a fixed coupling (MODE) and body count (COUNTS)."""
+    MODE = ""
+    COUNTS = (1,)                 # training body counts (equal shares); the shape "n4" holds out 4 bodies
+    MARKER = False
+    I1A_READOUT = "ctx32"
+
+    def __init__(self):
+        if self.MODE not in ("gravity", "push0", "uniform"):
+            raise ValueError("MODE must be gravity, push0 or uniform")
+        self.catalog = textbook.catalog_meta(self.name)
+        self.physics_system = self.catalog["physics_system"]
+
+    # —— scene ids, catalog metadata ——
+    def scene_ids_of(self, geometry, params) -> dict:
+        sid = f"{self.physics_system}/{self.name}"
+        return {"generator_scene_id": sid, "identifiable_mechanism_id": sid}
+
+    # —— geometry: forced_bodies' layout (stream 0), the scene's own body count ——
+    def geometry(self, trajectory_id, shape):
+        """Stream 0: count coin, then positions of all 4 slots by rejection (min separation 60 px, 40 px from walls), speeds
+        U[0, SPEED_MAX] and directions: the draw order of forced_bodies. n: COUNTS[coin] (training), 4 under shape n4."""
+        g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
+        coin = g.random()
+        while True:
+            pos = g.uniform(40., BOX-40., (4, 2))
+            d = np.hypot(*(pos[:, None]-pos[None]).transpose(2, 0, 1))+np.eye(4)*1e9
+            if d.min() >= 60.:
+                break
+        speed = g.uniform(0., self.SPEED_MAX, 4); ang = g.uniform(0., 2*math.pi, 4)
+        n = 4 if shape == "n4" else self.COUNTS[min(int(coin*len(self.COUNTS)), len(self.COUNTS)-1)]
+        vel = np.stack((speed*np.cos(ang), speed*np.sin(ang)), -1)
+        return {"n": n, "x0": pos[:n], "v0": vel[:n]}
+
+    # —— actions (v1.3 schedule, stream 1) ——
+    def plan(self, trajectory_id) -> schedule.Schedule:
+        """The schedule of an id (open loop: drawn from the action stream only, never from a state or a coefficient)."""
+        return schedule.generate(self.name, core.rng(self.name, trajectory_id, core.STREAM_ACTION), HORIZON)
+
+    def actions(self, trajectory_id) -> np.ndarray:
+        return self.plan(trajectory_id).u
+
+    def setup(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
+              palette: str = "main", params: dict | None = None, at_rest: bool | None = None) -> Setup:
+        """core.LawModel.setup plus: params["mode"] = the scene's coupling, the catalog fields in meta, and the initial velocities
+        set to 0 when the trajectory's schedule is A0 (a0_rest_start; at_rest=None reads the id's own schedule class, True /
+        False force it, e.g. for an experiment member whose actions come from another id)."""
+        if params is not None and "mode" in params:
+            raise ValueError(f"{self.name}: the coupling is fixed by the scene ({self.MODE})")
+        st = super().setup(trajectory_id, mode, shape, worlds, palette, params)
+        geo = dict(st.geometry)
+        if at_rest is None:
+            at_rest = schedule.schedule_of(self.name).a0_rest_start and self.plan(trajectory_id).cls == "A0"
+        if at_rest:
+            geo["v0"] = np.zeros_like(geo["v0"])
+        return Setup(st.system, st.trajectory_id, {**st.params, "mode": self.MODE},
+                     {**st.meta, **self.catalog, "at_rest": bool(at_rest)}, geo, st.appearance)
+
+    def draw(self, states, setup: Setup, resolution: int = 256, background: str = "grid") -> np.ndarray:
+        states = np.asarray(states, dtype=np.float64)
+        n = self.n_of(setup)
+        canvas = Canvas(len(states), resolution, background)
+        colors = setup.appearance["colors"]
+        for f, s in enumerate(states):
+            x = s[:2*n].reshape(n, 2)
+            for i in range(n):
+                canvas.disc(f, x[i], self.RADIUS, colors[i])
+            if self.MARKER:
+                canvas.ring(f, x[0], self.RADIUS-3.5, 1.1, MARKER_COLOR)   # the pushed body (never encodes a coefficient)
+        return canvas.finish()
+
+
+# ———————————————————— kinematics: the action gives the acceleration (tilting table) ————————————————————
+class TiltSinglePuck(TextbookPucks):
+    """kinematics, scene 1: x'' = g0 u - gamma x' - mu_k v_hat (sticks while |g0 u| <= mu_s). Level table, no friction:
+    uniform motion; constant tilt: constant acceleration. The mass is physically absent (kept only for the energy books)."""
+    name = "tilt_single_puck"
+    MODE = "gravity"
+    NMAX = 1
+    SHAPES = ()
+    COEFS = {"m0": _mass(False), "gamma": GAMMA, "mu": MU, "ratio": RATIO}
+    COMBOS = ((("gamma", "hi"), ("mu", "hi")), (("gamma", "hi"), ("mu", "lo")))
+    COORDS = {"gamma": "linear drag rate b / m", "mu": "kinetic friction mu_k g_f (px/tick^2)"}
+    ACTION_MANIFEST = {"quantity": "table tilt: the same acceleration g0 u on every puck", "gain": {"g0": ForcedBodies.G0},
+                       "unit": "px/tick^2", "zero_action": "level table, friction and drag still act"}
+    LAWS = ("L1", "L2", "L13", "friction")
+
+    def coordinates(self, setup) -> dict:
+        return {"gamma": setup.params["gamma"], "mu": setup.params["mu"]}
+
+
+class TiltManyPucks(TiltSinglePuck):
+    """kinematics, scene 3: 2-3 pucks under one tilt; every puck has the same acceleration g0 u whatever its mass (Galileo).
+    Masses only show in the rare elastic disc-disc collisions (flagged, as in forced_bodies)."""
+    name = "tilt_many_pucks"
+    NMAX = 4
+    COUNTS = (2, 3)
+    SHAPES = ("n4",)
+    COEFS = {**{f"m{i}": _mass(False) for i in range(4)}, "gamma": GAMMA, "mu": MU, "ratio": RATIO}
+
+
+# ———————————————————— newton: the action is a force ————————————————————
+class PushSinglePuck(TextbookPucks):
+    """newton, scene 1: m x'' = F0 u - b x' - mu_k g_f m v_hat (sticks while |F0 u| / m <= mu_s): a = F / m; with friction a
+    pushed puck slides to a stop."""
+    name = "push_single_puck"
+    MODE = "push0"
+    NMAX = 1
+    SHAPES = ()
+    COEFS = {"m0": _mass(True), "gamma": GAMMA, "mu": MU, "ratio": RATIO}
+    COMBOS = ((("m0", "hi"), ("mu", "hi")), (("gamma", "hi"), ("mu", "lo")))     # forced_bodies' two corners
+    COORDS = {"log_m0": "ln m0", "gamma": "linear drag rate b / m", "mu": "kinetic friction mu_k g_f (px/tick^2)"}
+    ACTION_MANIFEST = {"quantity": "force on the puck", "gain": {"F0": ForcedBodies.F0}, "unit": "mass*px/tick^2",
+                       "zero_action": "no external force, friction and drag still act"}
+    LAWS = ("L1", "L2", "friction", "impulse", "superposition")
+
+    def coordinates(self, setup) -> dict:
+        p = setup.params
+        return {"log_m0": math.log(p["m0"]), "gamma": p["gamma"], "mu": p["mu"]}
+
+
+class PushAllPucks(PushSinglePuck):
+    """newton, scene 2: the same force F0 u on each of 2-3 pucks: a_i = F0 u / m_i, so the lighter puck runs ahead."""
+    name = "push_all_pucks"
+    MODE = "uniform"
+    NMAX = 4
+    COUNTS = (2, 3)
+    SHAPES = ("n4",)
+    # m0, m1 are on screen in every trajectory and get extrapolation ranges; m2 (only with 3 pucks) and m3 (only under n4) do not
+    COEFS = {"m0": _mass(True), "m1": _mass(True), "m2": _mass(False), "m3": _mass(False),
+             "gamma": GAMMA, "mu": MU, "ratio": RATIO}
+    COORDS = {"log_m0": "ln m0", "log_m1": "ln m1", "gamma": "linear drag rate b / m", "mu": "kinetic friction (px/tick^2)"}
+    ACTION_MANIFEST = {"quantity": "the same force on every puck", "gain": {"F0": ForcedBodies.F0}, "unit": "mass*px/tick^2",
+                       "zero_action": "no external force, friction and drag still act"}
+
+    def coordinates(self, setup) -> dict:
+        p = setup.params
+        return {"log_m0": math.log(p["m0"]), "log_m1": math.log(p["m1"]), "gamma": p["gamma"], "mu": p["mu"]}
+
+
+class PushOnePuckOfMany(PushSinglePuck):
+    """newton, scene 3: only puck 0 (ring marker) is pushed among 2-3 pucks; the others move on their own (inertia, friction,
+    drag) and only feel the push through a collision."""
+    name = "push_one_puck_of_many"
+    MODE = "push0"
+    NMAX = 4
+    COUNTS = (2, 3)
+    SHAPES = ("n4",)
+    MARKER = True
+    COEFS = {"m0": _mass(True), **{f"m{i}": _mass(False) for i in range(1, 4)}, "gamma": GAMMA, "mu": MU, "ratio": RATIO}
+
+
+SCENE_CLASSES = (TiltSinglePuck, TiltManyPucks, PushSinglePuck, PushAllPucks, PushOnePuckOfMany)
+MODELS = {c.name: c() for c in SCENE_CLASSES}
+assert tuple(MODELS) == core.ORDER[core.ORDER.index("tilt_single_puck"):core.ORDER.index("tilt_single_puck")+5]
+for _m in MODELS.values():
+    core.check_table(_m.COEFS, _m.COMBOS)
+    assert textbook.SCENE_OF[_m.name].owner == "V14-split"

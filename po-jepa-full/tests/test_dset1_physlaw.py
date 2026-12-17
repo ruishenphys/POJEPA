@@ -52,7 +52,7 @@ def test_registered_in_order_after_tabletop():
     for name in LAW:
         assert datasets.SYSTEMS.index(name) == core.SYSTEM_INDEX[name]
         assert isinstance(systems.REGISTRY[name], systems.LawSystem)
-    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["dye_flow"] == 32 and len(core.ORDER) == 20
+    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["dye_flow"] == 32 and len(core.ORDER) == 28
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
 
 

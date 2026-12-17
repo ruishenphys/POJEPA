@@ -44,6 +44,8 @@ BLOCKS = {
     "experiment_groups": range(20000, 20600),           # §4: 120 groups x 5
     "dry_run": range(30000, 32000),                     # preview set of the S0–S8 dry run (tunable, looked at repeatedly)
     "unaimed_m3": range(40000, 40200),                  # §3.4 item 5: M3 trajectories with fully random (unaimed) initial values
+    "train_extension": range(100000, 200000),           # v1.4 §4: extra training ids when a scene's learning curve asks for
+                                                        # more (physlaw.textbook.train_ids); validation / test never grow
 }
 PREDICTION_START = 32                                   # G2 branch point (after the common 32-tick history)
 
@@ -75,6 +77,12 @@ G1_COEFS = {
     "unequal_collisions": ("m1", "loss"),
     "double_well": ("drive", "a1", "k_y", "tilt"),
     "pendulum": ("g_over_l", "damping", "drive"),
+    # v1.4 V14-split (physlaw.textbook_m2): only coefficients that act on the frames of the scene
+    "tilt_single_puck": ("gamma", "mu"),
+    "tilt_many_pucks": ("gamma", "mu"),
+    "push_single_puck": ("m0", "gamma", "mu"),
+    "push_all_pucks": ("m0", "m1", "gamma", "mu"),
+    "push_one_puck_of_many": ("m0", "gamma", "mu"),
 }
 
 

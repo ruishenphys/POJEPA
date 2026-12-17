@@ -1,0 +1,203 @@
+"""V14-split: the former M2 forced_bodies split into the kinematics and newton systems of the textbook catalog
+(physlaw.textbook, physlaw.textbook_m2; spec v1.4 draft §4, §7; Jerry 2026-12-17 11:32 UTC option 甲)."""
+import math
+
+import numpy as np
+import pytest
+
+from po_jepa.physlaw import core, experiments as E, mechanics, schedule as S, textbook as TB, textbook_m2 as T, time_index
+
+NAMES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+MULTI = ("tilt_many_pucks", "push_all_pucks", "push_one_puck_of_many")
+
+
+# ———————————————————— catalog and indices ————————————————————
+def test_catalog_textbook_order_and_fields():
+    assert [s.generator for s in TB.ordered()] == ["tilt_single_puck", "projectile", "tilt_many_pucks",
+                                                   "push_single_puck", "push_all_pucks", "push_one_puck_of_many"]
+    assert [o for _, o, _, _ in TB.SYSTEMS] == list(range(1, 11))
+    assert TB.SYSTEM_ORDER["kinematics"] == 1 and TB.SYSTEM_ORDER["newton"] == 2 and TB.SYSTEM_ORDER["vibration"] == 7
+    assert [s.scene_order for s in TB.scenes_of("newton")] == [1, 2, 3]
+    assert TB.catalog_meta("push_all_pucks") == {"physics_system": "newton", "system_order": 2, "scene_order": 2}
+    assert TB.catalog_meta("projectile") == {"physics_system": "kinematics", "system_order": 1, "scene_order": 2}
+    with pytest.raises(ValueError):
+        TB.catalog_meta("forced_bodies")
+    for s in TB.SCENES:
+        assert s.generator in core.ORDER
+
+
+def test_order_indices_appended_old_ones_unchanged():
+    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["forced_bodies"] == 14
+    assert core.SYSTEM_INDEX["dye_flow"] == 32
+    assert [core.SYSTEM_INDEX[n] for n in ("projectile", "spring_oscillator", "open_chain")] == [33, 34, 35]
+    assert [core.SYSTEM_INDEX[n] for n in NAMES] == [36, 37, 38, 39, 40]
+    assert tuple(T.MODELS) == NAMES
+    for n in NAMES:
+        assert core.model(n) is T.MODELS[n]
+        assert core.entropy(n, 7, core.STREAM_PARAM) != core.entropy("forced_bodies", 7, core.STREAM_PARAM)
+        assert time_index.horizon_of(n) == 64 and time_index.context_length(n) == 32 and core.spec_version(n) == 4
+
+
+# ———————————————————— split ————————————————————
+def test_split_rule_2000_per_scene_extendable_by_training_ids_only():
+    assert TB.train_ids() == tuple(range(1600))
+    assert TB.train_ids(1601)[-1] == 100000 and TB.train_ids(3600)[-1] == 101999
+    small, big = TB.train_ids(400), TB.train_ids(6400)
+    assert big[:400] == small and len(set(big)) == 6400
+    assert TB.count_to_train(2000) == 1600 and TB.count_to_train(8000) == 7600
+    assert [TB.split_of(i) for i in (0, 1599, 1600, 1799, 1800, 1999, 100000, 150000)] == \
+        ["train"]*2+["validation"]*2+["test"]*2+["train"]*2
+    for bad in (2000, 3999, 12000, 20001, 99999, 200000):
+        with pytest.raises(ValueError):
+            TB.split_of(bad)
+    with pytest.raises(ValueError):
+        TB.count_to_train(1999)
+    with pytest.raises(ValueError):
+        TB.train_ids(0)
+    ext = E.BLOCKS["train_extension"]
+    assert all(r is ext or not (set(r) & set(ext)) for r in E.BLOCKS.values())
+    assert all(TB.split_of(i) == "train" for i in TB.train_ids(5000))
+
+
+# ———————————————————— scenes ————————————————————
+@pytest.mark.parametrize("name", NAMES)
+def test_scene_setup_fixes_coupling_count_and_metadata(name):
+    m = T.MODELS[name]
+    counts = set()
+    for i in range(60):
+        st = m.setup(i)
+        assert st.params["mode"] == m.MODE
+        counts.add(m.n_of(st))
+        sys_name = TB.SCENE_OF[name].system
+        assert st.meta["generator_scene_id"] == st.meta["identifiable_mechanism_id"] == f"{sys_name}/{name}"
+        assert {k: st.meta[k] for k in ("physics_system", "system_order", "scene_order")} == TB.catalog_meta(name)
+        assert m.coordinates(st).keys() == {k for k in m.COORDS}
+    assert counts == ({2, 3} if name in MULTI else {1})
+    if name in MULTI:
+        assert m.n_of(m.setup(3, shape="n4")) == 4
+    else:
+        with pytest.raises(ValueError):
+            m.setup(3, shape="n4")
+    with pytest.raises(ValueError):
+        m.setup(3, params={"mode": "uniform"})
+    assert set(E.G1_COEFS[name]) <= set(m.COEFS)
+
+
+def test_modes_of_the_two_systems():
+    assert {n: T.MODELS[n].MODE for n in NAMES} == {"tilt_single_puck": "gravity", "tilt_many_pucks": "gravity",
+                                                    "push_single_puck": "push0", "push_all_pucks": "uniform",
+                                                    "push_one_puck_of_many": "push0"}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_friction_range_and_extrapolation_candidates(name):
+    m = T.MODELS[name]
+    mus = np.array([m.setup(i).params["mu"] for i in range(400)])
+    assert mus.min() >= 0. and mus.max() <= .3
+    assert abs((mus == 0.).mean()-.4) < .08
+    ext = [m.setup(i, mode="extrap") for i in range(120)]
+    chosen = {st.meta["extrap"] for st in ext}
+    expected = {"tilt_single_puck": {"mu"}, "tilt_many_pucks": {"mu"}, "push_single_puck": {"m0", "mu"},
+                "push_all_pucks": {"m0", "m1", "mu"}, "push_one_puck_of_many": {"m0", "mu"}}[name]
+    assert chosen == expected
+    for st in ext:
+        k = st.meta["extrap"]
+        lo, hi = (.3, .6) if k == "mu" else (2., 3.)
+        assert lo <= st.params[k] <= hi
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a0_starts_at_rest_and_actions_are_open_loop(name):
+    m = T.MODELS[name]
+    seen = set()
+    for i in range(150):
+        sch = m.plan(i)
+        st = m.setup(i)
+        seen.add(sch.cls)
+        assert np.array_equal(m.actions(i), sch.u) and sch.u.shape == (64, 2) and np.abs(sch.u).max() <= .5
+        assert st.meta["at_rest"] == (sch.cls == "A0")
+        if sch.cls == "A0":
+            assert not st.geometry["v0"].any()
+        # the coefficients never change the actions
+        assert np.array_equal(m.setup(i, params={"gamma": .1, "mu": .2}).geometry["x0"], st.geometry["x0"])
+    assert {"A", "A0", "B", "C", "E"} <= seen and "D" not in seen
+    st = m.setup(5, at_rest=True)
+    assert not st.geometry["v0"].any() and st.meta["at_rest"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_explore_class_rests_after_every_push(name):
+    lo, hi = S.PUCK_SETTLE
+    g = T.MODELS[name]
+    n_e = 0
+    for i in range(600):
+        sch = g.plan(i)
+        if sch.cls != "E":
+            continue
+        n_e += 1
+        segs = sch.segments
+        for a, b in zip(segs, segs[1:]):
+            if any(a.value):
+                assert not any(b.value) and (lo <= b.natural_end-b.start <= hi)
+    assert n_e > 40
+
+
+def _no_friction(m, n, masses):
+    p = {"gamma": 0., "mu": 0.}
+    p.update({f"m{i}": masses[i] for i in range(4) if f"m{i}" in m.COEFS})
+    return p
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_coupling_physics_free_motion(name):
+    """Two ticks of constant action without friction, drag, walls or collisions: RK4 is exact for constant acceleration, so
+    v(2) - v(0) = 2 a with a = g0 u (kinematics, every puck, whatever its mass), F0 u / m_i (push_all_pucks: every puck),
+    F0 u / m_0 on puck 0 only (push0 scenes)."""
+    m = T.MODELS[name]
+    masses = (.6, 1.9, 1.1, 1.4)
+    for i in range(20):
+        st = m.setup(i, params=_no_friction(m, 4, masses), at_rest=False)
+        n = m.n_of(st)
+        uv = np.array([.31, -.22])
+        u = np.zeros((64, 2)); u[:2] = uv
+        X = m.trajectory(st, u)
+        dv = X[3, 2*n:4*n].reshape(n, 2)-X[1, 2*n:4*n].reshape(n, 2)
+        if m.MODE == "gravity":
+            want = np.tile(2*m.G0*uv, (n, 1))
+        elif m.MODE == "uniform":
+            want = 2*m.F0*uv[None]/np.array(masses[:n])[:, None]
+        else:
+            want = np.zeros((n, 2)); want[0] = 2*m.F0*uv/masses[0]
+        assert np.allclose(dv, want, atol=1e-9), (name, i, dv, want)
+
+
+def test_static_friction_holds_a_resting_puck_below_threshold():
+    for name in ("tilt_single_puck", "push_single_puck"):
+        m = T.MODELS[name]
+        st = m.setup(0, params={"gamma": 0., "mu": .3, "ratio": 1.5, "m0": 1.}, at_rest=True)
+        a_max = .3*1.5
+        gain = m.G0 if m.MODE == "gravity" else m.F0/1.
+        u = np.zeros((64, 2)); u[:8, 0] = .99*a_max/gain
+        X = m.trajectory(st, u)
+        assert np.allclose(X[1:10, :2], X[1, :2])
+        u[:8, 0] = 1.05*a_max/gain
+        assert not np.allclose(m.trajectory(st, u)[9, :2], X[1, :2])
+
+
+def test_marker_only_where_one_puck_is_singled_out():
+    for name in NAMES:
+        m = T.MODELS[name]
+        st = m.setup(11, at_rest=True)
+        X = m.trajectory(st, np.zeros((64, 2)))[:2]
+        cls = type(m)
+        other = type("Flip", (cls,), {"MARKER": not cls.MARKER})()
+        differs = not np.array_equal(m.draw(X, st), other.draw(X, st))
+        assert differs                                   # the flag does draw / remove the ring
+        assert cls.MARKER == (name == "push_one_puck_of_many")
+
+
+def test_forced_bodies_itself_unchanged():
+    fb = mechanics.MODELS["forced_bodies"]
+    assert fb.COEFS["mu"] == core.Coef(0., .6, .6, .8, log=False, p_zero=.4, term="kinetic friction", unit="px/tick^2")
+    assert "mode" in fb.COEFS and fb.name not in TB.SCENE_OF
+    assert S.schedule_of("forced_bodies").settle is None

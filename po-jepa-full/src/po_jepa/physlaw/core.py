@@ -20,13 +20,20 @@ ORDER = ("oscillator_net", "forced_bodies", "unequal_collisions", "central_orbit
          "cyclotron", "coulomb_bodies", "maxwell_waves",                                                  # 18–20
          "trapped_colloid", "gas_piston", "heat_plate", "ising_lattice",                                  # 21–24
          "wavepacket2d", "lattice_bloch",                                                                 # 25–26
-         "double_pendulum", "magnetic_rotors", "eddy_brake", "double_slit", "spin_beam", "dye_flow")      # 27–32
+         "double_pendulum", "magnetic_rotors", "eddy_brake", "double_slit", "spin_beam", "dye_flow",       # 27–32
+         # v1.4 textbook catalog (physlaw.textbook; Jerry 2026-12-17 11:32 UTC option 甲). Indices agreed between the segments:
+         # 33–35 V14-new (new generators), 36–40 V14-split (the former M2 forced_bodies split into kinematics and newton scenes).
+         # Not registered in datasets.SYSTEMS yet (its position must equal the index; left to the integration step).
+         "projectile", "spring_oscillator", "open_chain",                                                  # 33–35
+         "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")  # 36–40
 FIRST_INDEX = 13
 SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 # Registered in datasets.SYSTEMS so far (P1). Later phases append the next names of ORDER, in order, never out of order.
 IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions")       # P1: M1, M2; P2 (DSET2): M3
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
-PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25}
+PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25,
+                         **{n: .25 for n in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
+                                             "push_one_puck_of_many")}}
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -485,8 +492,8 @@ class LawModel:
 
 def model(name: str) -> "LawModel":
     """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3)."""
-    from . import collisions, mechanics
-    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL}
+    from . import collisions, mechanics, textbook_m2
+    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS}
     if name not in models:
         raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
     return models[name]
