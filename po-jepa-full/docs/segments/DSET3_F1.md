@@ -63,6 +63,9 @@ without damping it happens in almost every window. A triangulated pentagon (what
 overall but its gamma = 0 bin stays at 37.7 %, like the quad. The training mix passes. The held-out failure needs a design
 decision (not taken here); `test_contact_window_share_heldout_pentagon` is a strict xfail until then.
 
+**Superseded by v1.3b (DSET3-M1GEO, `docs/segments/DSET3_M1GEO.md`):** rest lengths x1.5 and a braced pentagon (Jerry,
+2026-12-17); the gate passes for every topology (worst bin 1.1 %). The xfail test is replaced there.
+
 ## 5. Review fix1 (Codex review of 60c92b3: 2 P1, 3 P2)
 
 | finding | change | regression test (fails on 60c92b3, passes now) |

@@ -737,7 +737,9 @@ TOPOLOGIES = {
     "dumbbell": ((0, 1),),
     "triangle": ((0, 1), (1, 2), (0, 2)),
     "quad": ((0, 1), (1, 2), (0, 2), (2, 3), (3, 0)),        # four-gon with one diagonal (extrapolation topology)
-    "pentagon": ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0)),    # five-ring (extrapolation topology)
+    # braced pentagon (extrapolation topology, v1.3b): the five sides plus the five diagonals, every disc pair springed, so the
+    # net is rigid (the bare five-ring has two zero-stiffness modes whose collapse made non-adjacent discs collide)
+    "pentagon": ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0), (0, 2), (1, 3), (2, 4), (3, 0), (4, 1)),
 }
 
 
@@ -758,6 +760,14 @@ class OscillatorNet(DiscSystem):
     CONTACT = True
     F0 = 2.
     DISPLACEMENT = 16.          # px: initial offset of each body from its template position (uniform in a disc)
+    # v1.3b geometry (2026-12-17, Jerry: M1 learns springs, so discs should not meet): every rest length and the pentagon jitter
+    # are 1.5 times the v1.3 values (lengths U[36, 60] -> U[54, 90], jitter +-3 -> +-4.5 px); disc radius, offsets, force gain
+    # and coefficients unchanged, so every pixel-level response (push, spring extension, step size) is unchanged; the centre
+    # range shrinks from [96, 160] to [112, 144] so that the largest braced pentagon starts inside the walls
+    REST_LENGTH = (54., 90.)    # px, each spring's template length (five draws; the pentagon uses the first as its side)
+    JITTER = 4.5                # px, pentagon vertex jitter (uniform per coordinate)
+    CENTER = (112., 144.)       # px, template centre (uniform per coordinate)
+    TOPOLOGIES = TOPOLOGIES     # topology -> springs (class attribute so a test can rebuild the v1.3 five-ring)
     INIT_GAP = 1.               # px: smallest disc gap of an initial state (v1.3; offsets are halved until it holds)
     SHAPES = ("quad", "pentagon")
     COEFS = {**{f"m{i}": Coef(.5, 2., 2., 3., term="inertia", unit="mass") for i in range(5)},
@@ -791,10 +801,10 @@ class OscillatorNet(DiscSystem):
         pentagon jitter, rotation, centre, five displacements, spin. → topology, rest positions, edges, rest lengths, initial draw."""
         g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
         coin = g.random()
-        L = g.uniform(36., 60., 5)
-        jitter = g.uniform(-3., 3., (5, 2))
+        L = g.uniform(*self.REST_LENGTH, 5)
+        jitter = g.uniform(-self.JITTER, self.JITTER, (5, 2))
         theta = g.uniform(0., 2*math.pi)
-        center = g.uniform(96., 160., 2)
+        center = g.uniform(*self.CENTER, 2)
         rad = self.DISPLACEMENT*np.sqrt(g.random(5)); ang = g.uniform(0., 2*math.pi, 5)
         omega = g.uniform(-.05, .05)
         topo = shape or ("dumbbell" if coin < .5 else "triangle")
@@ -816,7 +826,7 @@ class OscillatorNet(DiscSystem):
         p = p-p.mean(0)                                         # geometric centroid (not the centre of mass: no mass leak)
         rot = np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]])
         rest = p@rot.T+center
-        edges = TOPOLOGIES[topo]
+        edges = self.TOPOLOGIES[topo]
         lengths = np.array([np.hypot(*(rest[j]-rest[i])) for i, j in edges])
         n = len(rest)
         disp = np.stack((rad*np.cos(ang), rad*np.sin(ang)), -1)[:n]
