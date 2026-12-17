@@ -171,6 +171,9 @@ def merged(scene: str, extra: str) -> str:
     items = dict(i.split("=", 1) for i in base.split(",") if i)
     for item in extra.split(","):
         name, _, value = item.partition("=")
+        if name == "encoder":
+            # ENC21：测试数据集的编码器只能从基础场景继承（基础场景是 V-JEPA 2 时 encoder 不在 items 里，同名报错拦不住）
+            raise ValueError(f"测试调节项不能写 encoder：测试集沿用 {scene} 的编码器")
         if name in items and (system, name) not in REBASED:
             raise ValueError(f"{scene} 的基础调节项里已经有 {name}，测试调节项不能覆盖它")
         items[name] = value

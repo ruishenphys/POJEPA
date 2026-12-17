@@ -76,8 +76,10 @@ def rollout_supervision_loss(predictions: TemporalPredictions | PartitionPredict
     distance = jepa_distance(predictions.composed, raw_target, config=config)
     per_sample = distance.per_sample.to(dtype=torch.float64)
     mean = per_sample.mean()
-    if not torch.isfinite(per_sample).all() or not torch.isfinite(mean) or torch.any(per_sample < 0):
-        raise ValueError("rollout supervision loss must be finite and nonnegative float64")
+    if not torch.isfinite(per_sample).all() or not torch.isfinite(mean):
+        raise ValueError("rollout supervision loss is nonfinite")
+    if torch.any(per_sample < 0):
+        raise ValueError("rollout supervision loss must be nonnegative float64")
     return ReducedLoss(per_sample, mean)
 
 
@@ -95,8 +97,10 @@ def segment_truth_term(predictions: TemporalPredictions | PartitionPredictions, 
     if not config.segment_truth_weight > 0:
         raise ValueError("segment_truth_term needs a positive segment_truth_weight")
     scale = float(consistency_scale)
-    if isinstance(consistency_scale, bool) or not math.isfinite(scale) or not 0 <= scale <= 1:
-        raise ValueError("consistency_scale must be a finite number in [0,1]")
+    if not isinstance(consistency_scale, bool) and not math.isfinite(scale):
+        raise ValueError("consistency_scale is nonfinite")
+    if isinstance(consistency_scale, bool) or not 0 <= scale <= 1:
+        raise ValueError("consistency_scale must be a number in [0,1]")
     loss = rollout_supervision_loss(predictions, raw_target, config=config)
     weighted = float(config.segment_truth_weight)*scale*loss.mean
     if not torch.isfinite(weighted):

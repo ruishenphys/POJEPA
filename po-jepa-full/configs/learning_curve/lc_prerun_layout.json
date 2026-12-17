@@ -1,0 +1,40 @@
+{
+  "schema": "lc-layout/1",
+  "status": "PROVISIONAL until dataset v1.4 freezes. Split and extension numbering follow physlaw/textbook.py (V14-split, 2026-12-17): train 0-1599, validation 1600-1799, test 1800-1999, added training ids from 100000 (2000-3999 certification, 10000-40199 v1.3 experiment blocks). Kinematics and Newton keys are the v1.4 generator names; collision and oscillation keys other than projectile, spring_oscillator, open_chain are still placeholders.",
+  "base_train": 1600,
+  "validation": [
+    1600,
+    1800
+  ],
+  "test": [
+    1800,
+    2000
+  ],
+  "extension_start": 100000,
+  "systems": {
+    "kinematics": [
+      "tilt_single_puck",
+      "projectile",
+      "tilt_many_pucks"
+    ],
+    "newton": [
+      "push_single_puck",
+      "push_all_pucks",
+      "push_one_puck_of_many"
+    ],
+    "collisions": [
+      "two_discs",
+      "wall_return",
+      "three_discs",
+      "pinball",
+      "m3b_friction_spin"
+    ],
+    "oscillations": [
+      "spring_oscillator",
+      "pendulum_small_angle",
+      "dumbbell",
+      "open_chain",
+      "spring_triangle"
+    ]
+  }
+}

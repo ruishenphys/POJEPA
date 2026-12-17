@@ -95,6 +95,7 @@ def split_pair(controls, total, fraction):
 def test_config_and_parameters_equal_the_formal_lf(v20000, monkeypatch, structure, lifted, tier):
     main_structure(monkeypatch, tier)
     monkeypatch.setenv(checks.STRUCTURE_ENV, structure)
+    checks.v7_calibration_path().unlink(missing_ok=True)   # the writer never rewrites a finished file (prereg 31(a)(iv))
     workflow.write_v7_calibration(dict(sigma_z=1.0, time_weight=0., space_weight=4.0, rho=1.0), "test")
     protocol = checks.load_protocol()
     spec = pk.KernelSpec(encoder_dim=1408, sigma_z=1.0, lifted=lifted, tier=tier)

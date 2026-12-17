@@ -68,6 +68,8 @@ def training_dir(job_dir, job, condition):
         candidate = folder/"training"/condition
         if (candidate/"COMPLETE.json").exists():
             return candidate
+        if (candidate/"FAILED.json").exists():       # ACTS1-fix2（Codex ACTS1-fix1 P2）：和 v7jobs.linked_training_state 相同
+            raise ValueError(f"{candidate} holds FAILED.json: this training stopped; no older checkpoint on the chain is read")
         link = record.get("training_run") or record.get("resume_from")
         if not link:
             break
@@ -180,6 +182,9 @@ def load_v7_selected(job_dir, condition, model, *, loss_config, features, device
         raise ValueError(f"checkpoint data provenance differs from the current features: "
                          f"{ {k: (found[k], current[k]) for k in DATA_FIELDS if found[k] != current[k]} }")
     model.load_state_dict(payload["model_state"], strict=True)
+    # prereg item 31(a): a run that recorded its calibration files is compared even across versions; old v7 runs have no record
+    from .. import v7jobs
+    v7jobs.register_evaluation_source(root, condition, allow_unrecorded=True)
     # INV-fix1（Codex INV1-fix1）：别的代码版本存的互逆检查点没经过本版的验证点判定，读进来再核一次有效域（互逆关时不核）
     comparison.require_readout_inverse(model)
     model.eval()

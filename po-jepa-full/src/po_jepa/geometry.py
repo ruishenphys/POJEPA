@@ -40,8 +40,10 @@ class GridSpec:
             raise ValueError("grid coords must be CPU float64")
         if c.shape != (self.height*self.width, 2) or c.requires_grad:
             raise ValueError("grid coords must be [H*W,2] without gradient")
-        if not torch.isfinite(c).all() or torch.any((c < 0) | (c > 1)):
-            raise ValueError("grid coords must be finite and within [0,1]")
+        if not torch.isfinite(c).all():
+            raise ValueError("grid coords are nonfinite")
+        if torch.any((c < 0) | (c > 1)):
+            raise ValueError("grid coords must be within [0,1]")
         if not isinstance(self.coordinate_source, str) or not self.coordinate_source.strip():
             raise ValueError("coordinate_source must be explicit")
 

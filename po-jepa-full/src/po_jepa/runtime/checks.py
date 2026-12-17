@@ -863,19 +863,42 @@ def consistency_weights_path() -> Path | None:
     reference["scale"] = source
     return v7_calibration_path(reference)
 
+# Prereg item 31(a): every calibration-type file (configs/calibration/, its addon/, configs/coarse/, IMPORTED.json) is read through
+# read_calibration_bytes, which hashes the very bytes it hands to the parser and keeps, per path, every distinct digest this
+# process has read. calibration_inputs refuses a path read with two different contents, so a run cannot use one version and
+# record another. Writers in this process (calibrate, calibrate-addon) call forget_calibration_read after writing.
+_CALIBRATION_READS: dict = {}
+
+def read_calibration_bytes(path: Path) -> bytes:
+    path = Path(path)
+    data = path.read_bytes()
+    seen = _CALIBRATION_READS.setdefault(_root_relative(path), [])
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in seen:
+        seen.append(digest)
+    return data
+
+def forget_calibration_read(path: Path) -> None:
+    """Only for the writers of calibration files (they read, rewrite and read again in one process)."""
+    _CALIBRATION_READS.pop(_root_relative(Path(path)), None)
+
+def calibration_reads() -> dict:
+    """{root-relative path: [sha256, ...]} of the calibration files read so far in this process (distinct contents, in order)."""
+    return {key: list(value) for key, value in _CALIBRATION_READS.items()}
+
 IMPORT_RECORD = "IMPORTED.json"   # tools/import_v7_calibration.py 写的导入记录，和标定文件同目录
 
-def require_import_record_matches(path: Path) -> None:
+def require_import_record_matches(path: Path, data: bytes | None = None) -> None:
     """S26a-fix1：IMPORTED.json 里有这个标定文件名的记录时，文件当前的 SHA 必须等于记录的 SHA。
     导入后又被本目录 run.py calibrate 覆写（v7 补跑与 v8 混用一份工作树）就报错，不让任何读基础标定的路径静默用重算的 λ/σ_z。
     没有记录（v7 树自己标定、v8 local）不受影响。"""
     record = path.parent/IMPORT_RECORD
     if not record.exists():
         return
-    entry = json.loads(record.read_text(encoding="utf-8")).get("files", {}).get(path.name)
+    entry = json.loads(read_calibration_bytes(record).decode("utf-8")).get("files", {}).get(path.name)
     if entry is None:
         return
-    if entry.get("sha256") != hashlib.sha256(path.read_bytes()).hexdigest():
+    if entry.get("sha256") != hashlib.sha256(read_calibration_bytes(path) if data is None else data).hexdigest():
         raise ValueError(f"{path.name} 和 {IMPORT_RECORD} 的导入记录不符：导入的 v7 标定被改过（同一工作树里 v8 的 calibrate 覆写了它？）。"
                          "v7 补跑与 v8 不能共用一份工作树，请换工作树重新导入")
 
@@ -980,8 +1003,9 @@ def load_protocol() -> dict:
                     merged = _merge_v4(merged, dict(model=dict(dynamics=dict(action_transport=variant["action_transport"]))))
         path = v7_calibration_path()
         if path.exists():
-            require_import_record_matches(path)
-            cal = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = read_calibration_bytes(path)
+            require_import_record_matches(path, raw)
+            cal = yaml.safe_load(raw.decode("utf-8"))
             merged = _merge_v4(merged, dict(model=dict(graph=dict(sigma_z=cal["sigma_z"]))))
             weights = cal
             source = consistency_weights_path()
@@ -991,14 +1015,15 @@ def load_protocol() -> dict:
                 if not source.exists():
                     raise ValueError(f"λ 取 {variant['consistency_weights_from']} 档（{CONSISTENCY_WEIGHTS_FROM_ENV}）：没有那一档的标定 "
                                      f"{source.name}；先在这台机器上跑完那一档的 calibrate（同一 --updates 和变体开关）")
-                require_import_record_matches(source)
-                weights = yaml.safe_load(source.read_text(encoding="utf-8"))
+                raw_source = read_calibration_bytes(source)
+                require_import_record_matches(source, raw_source)
+                weights = yaml.safe_load(raw_source.decode("utf-8"))
                 if weights.get("sigma_z") != cal["sigma_z"]:
                     raise ValueError(f"{source.name} 的 σ_z（{weights.get('sigma_z')!r}）和本档 {path.name}（{cal['sigma_z']!r}）不同："
                                      "两份不是同一数据集上标定的")
                 merged = _merge_v4(merged, dict(consistency_weights_source=dict(
                     tier=variant["consistency_weights_from"], file=_root_relative(source),
-                    sha256=hashlib.sha256(source.read_bytes()).hexdigest())))
+                    sha256=hashlib.sha256(raw_source).hexdigest())))
             if "structure" in variant and weights.get("time_weight") not in (None, 0, 0.):
                 # LF：整体流结构的标定只标 λ_s，λ_t 记 0；读到正的 λ_t 说明标定文件不是按这个结构标的
                 raise ValueError(f"{path.name} 的 time_weight = {weights.get('time_weight')!r}：整体流结构（{STRUCTURE_ENV}）的标定 λ_t 必须是 0")
@@ -1059,7 +1084,8 @@ def build_full_model(config: dict, device: torch.device) -> POJEPA:
         coarse = None
         if "coarse_code_file" in m:
             from po_jepa.coarse_code import read_coarse_code
-            coarse = read_coarse_code(ROOT/m["coarse_code_file"])
+            coarse_path = ROOT/m["coarse_code_file"]
+            coarse = read_coarse_code(coarse_path, read_calibration_bytes(coarse_path) if coarse_path.is_file() else None)
         model = POJEPA(ProjectionConfig(**m["projection"]), GraphSpectrum(GraphConfig(**m["graph"])),
             ModalDynamics(DynamicsConfig(**m["dynamics"])), IntegratorConfig(**m["integrator"]),
             painter_spec=_painter_spec(m.get("painter")), **({} if coarse is None else dict(coarse_code=coarse)))
@@ -1072,6 +1098,43 @@ def _root_relative(path: Path) -> str:
 def coarse_code_path() -> Path:
     """METHOD 开关一：本数据集的粗码文件（configs/coarse/<标定标签>.json，和 σ_z 一样每个数据集一份，和步数、种子、变体无关）。"""
     return ROOT/"configs/coarse"/f"{datasets.active().calibration_tag}.json"
+
+def _calibration_candidates(condition: str) -> list:
+    """The calibration files this condition's readers can open (see calibration_inputs); [] outside v7."""
+    if not is_v7():
+        return []
+    candidates = [v7_calibration_path()]
+    candidates.append(candidates[0].parent/IMPORT_RECORD)
+    source = consistency_weights_path()
+    if source is not None:
+        candidates += [source, source.parent/IMPORT_RECORD]
+    if "coarse_state" in v7_variant():
+        candidates.append(coarse_code_path())
+    from .addon import calibration as addon_calibration
+    if condition in addon_calibration.calibrated_conditions():
+        candidates.append(addon_calibration.addon_calibration_path())
+    return candidates
+
+def calibration_required(condition: str) -> list:
+    """Prereg item 31(a)(i): the calibration files this condition must have read, as sorted root-relative paths: its candidates
+    that exist on disk. The record (calibration_inputs) must have exactly these keys, so an incomplete record is refused
+    by training and can be checked by the Stage 1 judge (registration key calibration_inputs_required)."""
+    return sorted(dict.fromkeys(_root_relative(path) for path in _calibration_candidates(condition) if Path(path).is_file()))
+
+def calibration_inputs(condition: str) -> dict:
+    """Prereg item 31(a)(i): the calibration files this condition has read in this process, {root-relative path: sha256}, with
+    the digests taken from the bytes that were parsed (read_calibration_bytes). Candidates are the files its readers can open:
+    the v7 calibration and its IMPORTED.json, the other tier's file under consistency_weights_from, the coarse code under
+    coarse_state, and the add-on calibration for the conditions that load it; a candidate is recorded only if it was read.
+    Call it after the condition's model and loss are built (they read the files)."""
+    reads, record = calibration_reads(), {}
+    for key in dict.fromkeys(_root_relative(path) for path in _calibration_candidates(condition)):
+        if key in reads:
+            if len(reads[key]) != 1:
+                raise ValueError(f"calibration file {key} was read with {len(reads[key])} different contents in this process "
+                                 f"({', '.join(reads[key])}); prereg item 31(a): a run must use one version of every calibration file")
+            record[key] = reads[key][0]
+    return record
 
 def wide_dynamics_tier(scale: str) -> dict:
     """METHOD 开关三之二：configs/train/scale_wide_dynamics.yaml 里本档的五个动力学宽度和画图部分前馈宽度。"""

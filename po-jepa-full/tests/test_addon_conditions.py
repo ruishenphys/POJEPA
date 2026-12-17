@@ -259,7 +259,7 @@ def test_observed_update_rejects_wrong_readout_count(monkeypatch):
     optimizer = comparison.make_optimizer(model)
     model.train()
     monkeypatch.setattr(conditions, "expected_readouts", lambda condition, model, **_: 3)   # S28b：多了 loss_config/batch/step
-    with pytest.raises(ValueError, match="^condition update count/readouts/finite diagnostics mismatch$"):
+    with pytest.raises(ValueError, match="^condition update count/readouts/loss names mismatch$"):
         comparison._observed_update("koopman", model, optimizer, batch, config, 0)
 
 
@@ -407,11 +407,11 @@ def test_new_step_errors(monkeypatch):
     model, batch, config = case("koopman")
     optimizer = comparison.make_optimizer(model)
     parameters = list(model.named_parameters())
-    with pytest.raises(ValueError, match="^required Koopman gradient missing or nonfinite$"):
+    with pytest.raises(ValueError, match="^required Koopman gradient missing$"):
         conditions._finish(parameters, optimizer, config, 0, {}, "Koopman")
     for p in model.parameters():
         p.grad = torch.full_like(p, float("nan")) if p is model.omega else torch.zeros_like(p)
-    with pytest.raises(ValueError, match="^required Koopman gradient missing or nonfinite$"):
+    with pytest.raises(ValueError, match="^required Koopman gradient nonfinite$"):
         conditions._finish(parameters, optimizer, config, 0, {}, "Koopman")
     for p in model.parameters():
         p.grad = torch.zeros_like(p)
@@ -809,9 +809,9 @@ def test_addon_calibration_reads_and_validates(addon_files):
     cases = [
         (dict(extra=1), "^add-on calibration must contain exactly fixed_fourier, po_jepa_rollout_sup, sigma_z_used, transformer_consistency, v7_calibration_sha256$"),
         (dict(fixed_fourier=entry | dict(extra=1)), "^add-on calibration entry fixed_fourier must contain exactly rho, space_weight, time_weight, source$"),
-        (dict(fixed_fourier=entry | dict(time_weight=0.)), "^add-on calibration fixed_fourier.time_weight must be a finite positive number$"),
+        (dict(fixed_fourier=entry | dict(time_weight=0.)), "^add-on calibration fixed_fourier.time_weight must be a positive number$"),
         (dict(fixed_fourier=entry | dict(space_weight=True)), "^add-on calibration fixed_fourier.space_weight must be a finite positive number$"),
-        (dict(fixed_fourier=entry | dict(space_weight=float("inf"))), "^add-on calibration fixed_fourier.space_weight must be a finite positive number$"),
+        (dict(fixed_fourier=entry | dict(space_weight=float("inf"))), "^add-on calibration fixed_fourier.space_weight is nonfinite$"),
         (dict(fixed_fourier=entry | dict(time_weight="0.25")), "^add-on calibration fixed_fourier.time_weight must be a finite positive number$"),
         (dict(fixed_fourier=entry | dict(rho=.5)), "^add-on calibration rho differs from the protocol calibration.rho$"),
         (dict(fixed_fourier=entry | dict(rho=True)), "^add-on calibration rho differs from the protocol calibration.rho$"),

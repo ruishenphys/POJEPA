@@ -1,6 +1,8 @@
 """交付工作流：复用原计算，只集中管理真实输入、运行阶段与回传结果。"""
 from dataclasses import asdict, fields
 import hashlib
+import math
+import os
 import statistics
 import json
 from pathlib import Path
@@ -28,9 +30,12 @@ def read(path):
 
 
 def refuse_tubelet_test_variant(test_variant: str) -> None:
-    """S25b：transfer 的 --test-variant 不能写 tubelet（写 dup、pair 都不行），测试集沿用训练数据集的。"""
+    """S25b：transfer 的 --test-variant 不能写 tubelet（写 dup、pair 都不行），测试集沿用训练数据集的。
+    ENC21：encoder 同理（写 vjepa2、vjepa21 都不行），测试集的特征必须是训练数据集那个编码器编的。"""
     if any(item.split('=',1)[0].strip()=='tubelet' for item in test_variant.split(',')):
         raise ValueError('--test-variant 不能写 tubelet：测试集沿用训练数据集的 tubelet（两帧和单帧复制的特征不能跨着评测）')
+    if any(item.split('=',1)[0].strip()=='encoder' for item in test_variant.split(',')):
+        raise ValueError('--test-variant 不能写 encoder：测试集沿用训练数据集的编码器（V-JEPA 2 和 2.1 的特征不能跨着评测）')
 
 def verify_bundle():
     """核本包源码/配置/公式清单，不依赖开发仓库或旧验收记录。"""
@@ -105,6 +110,7 @@ def train_conditions(features,output,device,resume_from=None):
         source=Path(resume_from)/condition if resume_from is not None else None
         if source is not None and (source/'COMPLETE.json').exists():
             from .resume import copy_completed_condition
+            comparison.verify_calibration_record(source,condition)   # prereg item 31(a): same calibration files as that training
             reports[condition]=copy_completed_condition(source,output/condition,registration,sequence,state)
             del model,optimizer
             continue
@@ -117,6 +123,8 @@ def train_conditions(features,output,device,resume_from=None):
     loss=comparison.loss_config_from_protocol(checks.load_protocol()['loss'])
     identity=comparison.identity_reference(features,output/'identity',device,loss,registration)
     table=comparison.comparison_table(reports,identity,registration)
+    for condition in reports:   # prereg item 31(a): after the last calibration read, before the aggregate report
+        comparison.verify_calibration_record(output/condition,condition)
     cache._write_json(output/'initial-models.json',initial)
     cache._write_json(output/'report.json',dict(conditions=reports,comparison=table,scientific_conclusions_verified=False))
     cache._write_json(output/'COMPLETE.json',dict(report_sha256=cache.file_sha(output/'report.json')))
@@ -205,6 +213,8 @@ def evaluate_conditions(features,training_root,output,device):
         records.extend(read(p) for p in sorted((output/condition/'rows').glob('*.json')))
         del model
     comparisons=evaluation.paired_comparisons(records,evaluation.build_index())
+    for condition in comparison.CONDITIONS:   # prereg item 31(a): after the last calibration read (pairing reads too), before the report
+        comparison.verify_calibration_record(Path(training_root)/condition,condition)
     cache._write_json(output/'report.json',dict(paired_comparisons=comparisons,runtime_matches_training=runtime['matches'],
         runtime_differences=runtime['differences'],real_evaluation_run=True,scientific_conclusions_verified=False))
     cache._write_json(output/'COMPLETE.json',dict(report_sha256=cache.file_sha(output/'report.json')))
@@ -258,10 +268,16 @@ def write_v7_calibration(values,source):
     if data.datasets.active().base is not None:raise ValueError(f'{data.datasets.active().tag} 是扩训练集（DATA8K），沿用 {data.datasets.active().calibration_tag} 的标定，不另标定：先在 {data.datasets.active().calibration_tag} 上跑 calibrate')   # DATA8K：不能把 8000 条上量的值写进 2000 条的标定文件
     path=checks.v7_calibration_path();path.parent.mkdir(parents=True,exist_ok=True)
     current=yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
+    # Prereg item 31(a)(iv): a finished calibration (λ written) may have been read by formal runs and is never rewritten;
+    # only the calibrate run's own unfinished → finished transition writes here
+    if (current or {}).get('time_weight') is not None:
+        raise ValueError(f'{path.name} is a finished calibration and may have been read by formal runs (prereg item 31(a)(iv)); '
+                         'it is not rewritten. Ask Jerry before recalibrating (move the old file aside as a record).')
     current={**dict(time_weight=None,space_weight=None,sigma_z=None),**current,**values}
     current['source']=source
     header=f'# v7 标定（run.py calibrate 自动写入，勿手改）：{data.datasets.active().tag}，{checks.v7_updates()} 步\n'
     path.write_text(header+yaml.safe_dump(current,allow_unicode=True,sort_keys=True),encoding='utf-8')
+    checks.forget_calibration_read(path)   # prereg item 31(a): calibrate rewrites its own file between steps and reads it again
     return path
 
 
@@ -347,7 +363,25 @@ def _gradient_rows(model,sequence,features,device,loss,first_step):
             for i,q in enumerate(sequence)]
 
 
-def calibrate_weights(features,output,device):
+def calibrate_weights(features,output,device,delivery_manifest_sha256=None):
+    """Prereg item 31(a)(iv): under v7 one calibrate at a time per calibration file (an exclusive lock file next to it, so two
+    calibrate runs cannot both pass the finished-file check); the work is in _calibrate_weights."""
+    if not checks.is_v7():
+        return _calibrate_weights(features,output,device,delivery_manifest_sha256)
+    path=checks.v7_calibration_path();path.parent.mkdir(parents=True,exist_ok=True)
+    lock=path.with_name(path.name+'.calibrating')
+    try:
+        os.close(os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY))
+    except FileExistsError:
+        raise ValueError(f'{lock.name} exists: another calibrate is writing {path.name} (or one was interrupted; '
+                         'remove the lock file only after checking no calibrate is running)') from None
+    try:
+        return _calibrate_weights(features,output,device,delivery_manifest_sha256)
+    finally:
+        lock.unlink()
+
+
+def _calibrate_weights(features,output,device,delivery_manifest_sha256=None):
     """v6 λ 标定：lambda_c=rho*median|grad L_JEPA|/median|grad L_c|，在“只用 JEPA 训练 pretrain_updates 步之后”的模型上量。
 
     v5 在初始化状态下量：那时 P_out 读出很大、一致性损失是训练后的上千倍，梯度比 JEPA 大 100–800 倍，
@@ -362,6 +396,11 @@ def calibrate_weights(features,output,device):
         if path.exists() and record.exists() and path.name in read(record).get('files',{}):
             raise ValueError(f'{path.name} 是从 v7 导入的（{checks.IMPORT_RECORD} 有记录）：本目录不能重新 calibrate 覆写它；'
                              'v8 的标定请在另一份工作树里跑')
+        # Prereg item 31(a)(iv): a finished calibration may already have been read by formal runs, so calibrate does not rewrite it
+        # (same rule as calibrate-addon). A file left half-written by an interrupted calibrate (λ still None) may be redone.
+        if path.exists() and yaml.safe_load(path.read_text(encoding='utf-8')).get('time_weight') is not None:
+            raise ValueError(f'{path.name} is a finished calibration and may have been read by formal runs (prereg item 31(a)(iv)); '
+                             'calibrate does not rewrite it. Ask Jerry before recalibrating (move the old file aside as a record).')
     output.mkdir(parents=True,exist_ok=False)
     if checks.is_v7():
         sigma=calibrate_sigma_z(features,checks.load_protocol())
@@ -406,16 +445,29 @@ def calibrate_weights(features,output,device):
         v4_overlay_sha256_before=cache.file_sha(OVERLAY),
         note='time_weight/space_weight 已自动写入 configs/train/v4.yaml；三个种子共用这一组 λ')
     for key in (('space_weight',) if structural else ('time_weight','space_weight')):
-        if not (result[key]>0 and result[key]<float('inf')):raise ValueError('calibrated weight must be finite and positive: '+key)
+        if not math.isfinite(result[key]):raise ValueError('calibrated weight is nonfinite: '+key)
+        if not result[key]>0:raise ValueError('calibrated weight must be positive: '+key)
+    # Prereg item 31(a)(iii): the calibration run records its code identity (same MANIFEST hash formal runs record),
+    # checked unchanged before the calibration is written
+    if delivery_manifest_sha256 is not None:
+        if verify_bundle()!=delivery_manifest_sha256:raise ValueError('source bundle changed during calibrate')
+        result['delivery_manifest_sha256']=delivery_manifest_sha256
     if checks.is_v7():
         path=write_v7_calibration(dict(time_weight=result['time_weight'],space_weight=result['space_weight'],rho=rho),
                                   f'JEPA 预训练 {pre} 步后标定；{output.name}')
         result['v7_calibration_file']=path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
         result['note']=f'σ_z 与 λ 已写入 {result["v7_calibration_file"]}；三个种子共用'
+        result['v7_calibration_sha256']=cache.file_sha(path)   # prereg item 31(a)(iii): ties this run to the bytes formal runs record
     else:
         write_calibrated_weights(result['time_weight'],result['space_weight'],f'JEPA 预训练 {pre} 步后；{output.name}')
     result['v4_overlay_sha256_after']=cache.file_sha(OVERLAY)
     cache._write_json(output/'calibration.json',result)
+    if delivery_manifest_sha256 is not None:
+        # Prereg item 31(a)(iii): the Stage 1 judge identifies the calibration-producing run by (file, sha256) and its code identity
+        complete=dict(command='calibrate',manifest_sha256=delivery_manifest_sha256,report_sha256=cache.file_sha(output/'calibration.json'))
+        if 'v7_calibration_file' in result:
+            complete.update(calibration_file=result['v7_calibration_file'],calibration_file_sha256=result['v7_calibration_sha256'])
+        cache._write_json(output/'COMPLETE.json',complete)
     print(json.dumps(dict(time_weight=result['time_weight'],space_weight=result['space_weight'],median=median,
         initial_state_weights=dict(time=result['initial_state']['time_weight'],space=result['initial_state']['space_weight'])),
         ensure_ascii=False,indent=1))
@@ -426,7 +478,7 @@ def calibrate_weights(features,output,device):
 def execute(args):
     """统一真实入口：检查失败即停止，保留退出证据；本地CPU测试不走此生产入口。"""
     if args.command=='calibrate':
-        verify_bundle();return calibrate_weights(Path(args.features_root),Path(args.output).resolve(),torch.device(args.device)) and 0
+        return calibrate_weights(Path(args.features_root),Path(args.output).resolve(),torch.device(args.device),delivery_manifest_sha256=verify_bundle()) and 0
     if checks.is_v7() and args.command in ('check','sweep'):
         # CNORM1 Codex P2：λ 取另一档时 check、sweep 不收（原来只在 run.py 外层拦）；均衡分母照常放行
         checks.require_consistency_switches_allowed(None,args.command)

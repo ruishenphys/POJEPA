@@ -21,6 +21,7 @@ TIERB（2026-12-16）：规模档位下 transformer_consistency 也能建，主�
 结构的档位根只有 transformer_consistency。文件顶层键跟着变（file_keys），同一个文件名永远对应同一组条件（这几个开关都进文件名）。
 """
 
+import hashlib
 import math
 
 from pathlib import Path
@@ -98,7 +99,7 @@ def load_addon_weights(condition: str) -> dict:
     path = addon_calibration_path()
     if not path.exists():
         raise ValueError(f"补跑标定文件不存在：{path}；请先运行 python run.py calibrate-addon")
-    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    value = yaml.safe_load(check.read_calibration_bytes(path).decode("utf-8"))
     if type(value) is not dict or set(value) != keys:
         hint = ("；主结构变体下条件集合按标定身份定（TIERB 起现结构的规模档位是 transformer_consistency、po_jepa_rollout_sup 两项，"
                 f"整体流、空间一致性结构的档位根只有 transformer_consistency）：以前版本标的 {path.name} 请改名留作记录，"
@@ -120,8 +121,12 @@ def load_addon_weights(condition: str) -> dict:
     weights = {}
     for name in ("time_weight", "space_weight"):
         weight = entry[name]
-        if type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0:
+        if type(weight) not in (int, float):
             raise ValueError(f"add-on calibration {condition}.{name} must be a finite positive number")
+        if not math.isfinite(weight):
+            raise ValueError(f"add-on calibration {condition}.{name} is nonfinite")
+        if weight <= 0:
+            raise ValueError(f"add-on calibration {condition}.{name} must be a positive number")
         weights[name] = float(weight)
     if type(entry["rho"]) is bool or entry["rho"] != protocol["calibration"]["rho"]:
         raise ValueError("add-on calibration rho differs from the protocol calibration.rho")
@@ -130,7 +135,7 @@ def load_addon_weights(condition: str) -> dict:
     if condition == "po_jepa_rollout_sup" and weights["space_weight"] != protocol["loss"]["space_weight"]:
         raise ValueError("add-on calibration po_jepa_rollout_sup.space_weight differs from the protocol (base) space_weight")
     v7 = check.v7_calibration_path()
-    if not v7.exists() or value["v7_calibration_sha256"] != data.cache.file_sha(v7):
+    if not v7.exists() or value["v7_calibration_sha256"] != hashlib.sha256(check.read_calibration_bytes(v7)).hexdigest():
         raise ValueError("add-on calibration was made against a different v7 calibration file")
     return weights
 

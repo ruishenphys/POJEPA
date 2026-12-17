@@ -72,10 +72,11 @@ def resource_check(features, output, device):
     synchronize(device); seconds=time.perf_counter()-started
     memory=checks._memory(device) if device.type=='cuda' else None
     validation=comparison.validate_condition(model,features,output/'validation',device,config)
-    if (completed!=RESOURCE_UPDATES or validation['windows']!=4*5*len(data.datasets.validation_ids()) or not math.isfinite(seconds) or seconds<=0
-        or not math.isfinite(validation['seconds']) or validation['seconds']<=0
-        or not math.isfinite(validation['mean']) or validation['mean']<0):
-        raise ValueError('incomplete/nonfinite resource acceptance')
+    if not math.isfinite(seconds) or not math.isfinite(validation['seconds']) or not math.isfinite(validation['mean']):
+        raise ValueError('nonfinite resource acceptance')
+    if (completed!=RESOURCE_UPDATES or validation['windows']!=4*5*len(data.datasets.validation_ids()) or seconds<=0
+        or validation['seconds']<=0 or validation['mean']<0):
+        raise ValueError('incomplete resource acceptance')
     return dict(completed_updates=completed,microbatch=microbatch,hundred_update_seconds=seconds,
         includes_loading_and_update_logging=True,diagnostic_overhead_included=False,
         training_memory=memory,validation=validation,

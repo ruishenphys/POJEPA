@@ -23,3 +23,13 @@ def strict_portable_default(monkeypatch):
     monkeypatch.delenv('PO_JEPA_SPACE_WEIGHT_SCALE',raising=False)
     # BE：限放大结构的开关同样不从外面带进来
     monkeypatch.delenv('PO_JEPA_BOUNDED_EXPANSION',raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fresh_calibration_reads():
+    """Prereg item 31(a): checks keeps the digests of the calibration files this process has read. Each test is its own run,
+    so it starts with none (tests write and rewrite calibration files in temporary trees)."""
+    from po_jepa.runtime import checks, v7jobs
+    checks._CALIBRATION_READS.clear(); v7jobs._EVALUATION_SOURCES.clear()
+    yield
+    checks._CALIBRATION_READS.clear(); v7jobs._EVALUATION_SOURCES.clear()

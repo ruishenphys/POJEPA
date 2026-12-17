@@ -69,6 +69,33 @@ V7_CONDITIONS = (*CONDITIONS, *AC_CONDITIONS)
 # 07 §1 第 3、4 条：补跑的 6 个条件定义在 addon.conditions，共享函数开头按名字分发；ALL_CONDITIONS 不含 identity
 from .addon import conditions as addon_conditions
 ADDON_CONDITIONS = addon_conditions.ADDON_CONDITIONS
+# Prereg item 31(a)(i): key in each condition's registration.json (written when training starts) holding {calibration file: sha256}
+CALIBRATION_RECORD = "calibration_files_sha256"
+CALIBRATION_REQUIRED = "calibration_inputs_required"
+
+
+def calibration_record(condition):
+    """Prereg item 31(a)(i): {calibration_files_sha256, calibration_inputs_required} for registration.json. Refuses a record that
+    misses a calibration file the condition must have read (or lists one it should not have)."""
+    record, required = check.calibration_inputs(condition), check.calibration_required(condition)
+    if sorted(record) != required:
+        raise ValueError(f"calibration record of {condition} is incomplete (prereg item 31(a)): read {sorted(record)}, "
+                         f"required {required}")
+    return {CALIBRATION_RECORD: record, CALIBRATION_REQUIRED: required}
+
+
+def verify_calibration_record(training_root, condition):
+    """Prereg item 31(a): the training run in training_root recorded its calibration files (both keys, of the right types) and
+    they equal what this process has read for the condition now. Used on resume, before completion, when a job reuses a
+    finished training, and before a job writes its own COMPLETE.json (after it rebuilt the model from the checkpoint)."""
+    saved = json.loads((Path(training_root)/"registration.json").read_text(encoding="utf-8"))
+    if type(saved.get(CALIBRATION_RECORD)) is not dict or type(saved.get(CALIBRATION_REQUIRED)) is not list:
+        raise ValueError(f"training run {training_root} has no calibration record (prereg item 31(a)): it predates the record "
+                         "or the record was removed; it cannot be used for a formal run")
+    now = calibration_record(condition)
+    if {key: saved[key] for key in now} != now:
+        raise ValueError(f"calibration files differ from the ones training run {training_root} recorded (prereg item 31(a)): "
+                         f"recorded {saved[CALIBRATION_RECORD]}, now {now[CALIBRATION_RECORD]}")
 ALL_CONDITIONS = (*V7_CONDITIONS, *ADDON_CONDITIONS)
 # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下能建；共享函数开头按名字交给 runtime.painter_only（同补跑条件的写法）
 from . import painter_only as painter_only_condition
@@ -82,9 +109,11 @@ def consumer_sources():
     """当前消费者的.py摘要，与冻结编码生成来源及独立YAML摘要分开。"""
     sources = data.consumer_sources()
     names = ["src/po_jepa/runtime/learning.py", "src/po_jepa/baselines.py", "src/po_jepa/runtime/comparison.py",
-             "src/po_jepa/runtime/monitors.py"]   # MON：训练监测
+             "src/po_jepa/runtime/monitors.py",   # MON：训练监测
+             "src/po_jepa/runtime/resume.py"]     # SRCLIST（2026-12-16）：续训时接着哪一步、读哪份检查点由它定
     if check.is_v7():   # v7：AC 基线、独立任务入口也进预登记，同一 (数据集, 种子) 的各任务必须用同一份代码
-        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
+        names += ["src/po_jepa/ac_baseline.py", "src/po_jepa/droid/poses.py",   # SRCLIST：AC 基线的状态积分用 poses.compute_new_pose
+                  "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
                   "src/po_jepa/wm_baselines.py", "src/po_jepa/third_party/jepa_wms.py",   # 2026-11-25：DINO-WM、JEPA-WM
                   "src/po_jepa/runtime/v7jobs.py", "src/po_jepa/runtime/plots.py", "src/po_jepa/systems.py",
                   "src/po_jepa/datasets.py"]
@@ -404,8 +433,10 @@ def condition_step(condition, model, optimizer, batch, loss_config, completed_st
     else:
         loss.backward()
     training.unused_moment_gradient(model, moment_calls)   # SSTR2（Codex P1-1）：不带多分辨率项时 Λ 没有梯度，记成 0
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for _, p in parameters):
-        raise ValueError("required Transformer gradient missing or nonfinite")
+    if any(p.grad is None for _, p in parameters):              # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError("required Transformer gradient missing")
+    if any(not torch.isfinite(p.grad).all() for _, p in parameters):
+        raise ValueError("required Transformer gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for _, p in parameters)
     grad_norm = training.clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     training.scheduled_step(optimizer, loss_config, completed_steps)
@@ -572,8 +603,10 @@ def validate_condition(model, features, output, device, config):
                         data.stack_controls([w.inputs.controls for w in windows]),
                         torch.cat([w.inputs.duration for w in windows]), grid,
                         torch.cat([w.target.raw_z for w in windows]), config))
-                if any(v.shape != (4,) or not torch.isfinite(v).all() for v in values.values()):
-                    raise ValueError("four finite values per validation metric required")
+                if any(v.shape != (4,) for v in values.values()):
+                    raise ValueError("four values per validation metric required")
+                if any(not torch.isfinite(v).all() for v in values.values()):   # ACTS1-fix3: count and finiteness apart
+                    raise ValueError("nonfinite validation metric values")
                 for name in totals: totals[name] += values[name].sum().item()
                 count += 4
                 data.cache._write_json(output/f"{offset:04d}.json", dict(queries=[asdict(q) for q in rows],
@@ -1385,8 +1418,10 @@ def require_lifted_flow(record) -> None:
 def _selection(condition, model, optimizer, features, output, device, config, step, state, provenance, best):
     """每条件独立选checkpoint；严格更小才换最优，time/space指标不能干预选点。"""
     metric = validate_condition(model, features, output/"validations"/f"{step:04d}", device, config)
-    if not math.isfinite(metric["mean"]) or metric["mean"] < 0:
-        raise ValueError("nonfinite/negative validation future distance")
+    if not math.isfinite(metric["mean"]):                        # ACTS1-fix2: a finite negative value is no divergence
+        raise ValueError("nonfinite validation future distance")
+    if metric["mean"] < 0:
+        raise ValueError("negative validation future distance")
     if bounded_expansion_on(model):   # BE：只读观测，和选点无关（默认变体不写这个文件）
         identity = check._parameter_identity(model)
         data.cache._write_json(output/"validations"/f"{step:04d}"/"stability.json", stability_snapshot(model, features, device))
@@ -1424,8 +1459,10 @@ def _observed_update_ac(condition, model, optimizer, features, rows, device, con
         result, lr = ac_training.train_step(condition, model, optimizer, clips, actions, config, completed)
     finally:
         handle.remove()
-    if result.completed_steps != completed+1 or not math.isfinite(result.grad_max_abs):
-        raise ValueError("AC update count/finite diagnostics mismatch")
+    if not math.isfinite(result.grad_max_abs):                  # ACTS1: non-finite and count mismatch apart
+        raise ValueError("nonfinite AC update diagnostics (gradient maximum)")
+    if result.completed_steps != completed+1:
+        raise ValueError("AC update count mismatch")
     return result, scales, lr
 
 def _observed_update(condition, model, optimizer, batch, config, completed):
@@ -1443,11 +1480,14 @@ def _observed_update(condition, model, optimizer, batch, config, completed):
     # MRES：多分辨率对照臂 TF 多 1 次读出（粗网格上的直接预测），主结构由 phi_calls_per_update 算进去
     expected = (2 if config.multires_weight > 0 else 1) if condition == "matched_transformer" else (
         training.phi_calls_per_update(config, batch.duration, batch.sample_ids, completed)*check.readouts_per_phi(model))
+    # ACTS1 (Codex ACTS1 P1): a non-finite value and a structural mismatch are reported apart, so that the training
+    # FAILED.json record says which (tools/action_check.py reads a divergence from "finite" in the message)
+    if (not math.isfinite(result.grad_max_abs)
+            or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
+        raise ValueError("nonfinite condition update diagnostics (gradient maximum or loss value)")
     if (result.completed_steps != completed+1 or len(scales) != expected
-        or set(result.loss_values) != learning.loss_names(config)
-        or not math.isfinite(result.grad_max_abs) or result.grad_max_abs < 0
-        or any(value is not None and not math.isfinite(value) for value in result.loss_values.values())):
-        raise ValueError("condition update count/readouts/finite diagnostics mismatch")
+        or set(result.loss_values) != learning.loss_names(config) or result.grad_max_abs < 0):
+        raise ValueError("condition update count/readouts/loss names mismatch")
     return result, scales
 
 def run_prepared_condition(condition, model, optimizer, *, sequence, generator_state, registration,
@@ -1473,6 +1513,9 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             from .resume import prepare_condition
             completed,validations,best,role=prepare_condition(resume_from,output,condition,model,optimizer,
                 sequence,generator_state,registration,features,device,loss_config,validation_interval)
+            # Prereg item 31(a)(iv): a calibration file a formal run has read must not change under it; the record copied
+            # from the interrupted run is checked against the files read now; a run without a record is not resumed
+            verify_calibration_record(output, condition)
         rule, retention = early_stopping_config(), checkpoint_retention_config()
         if check.is_v7() and (registration.get("early_stopping") != rule or registration.get("checkpoint_retention") != retention):
             raise ValueError("early-stopping/checkpoint rules differ from preregistration")
@@ -1491,7 +1534,8 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             if index == 0 and resume_from is None:
                 role = provenance["evidence_role"]
                 data.cache._write_json(output/"registration.json",dict(condition=condition,evidence_role=role,
-                    preregistration=registration, provenance=provenance, actual_predictor_parameters=parameter_counts(model)))
+                    preregistration=registration, provenance=provenance, actual_predictor_parameters=parameter_counts(model),
+                    **calibration_record(condition)))
                 row,best = _selection(condition,model,optimizer,features,output,device,loss_config,0,generator_state,provenance,best)
                 validations.append(row)
                 prune_checkpoints(output, validations, retention, condition)
@@ -1554,6 +1598,9 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             checkpoint_retention=dict(rule=retention, kept_steps=sorted(kept_checkpoint_steps(validations, retention, condition))),
             selection_neighbors=selection_neighbors(validations, retention),
             scientific_reproduction_completed=False)
+        # Prereg item 31(a): the calibration files read while training (validation and resume rebuild from them) are the ones
+        # recorded when training started
+        verify_calibration_record(output, condition)
         data.cache._write_json(output/"report.json",report)
         data.cache._write_json(output/"COMPLETE.json",dict(report_sha256=data.cache.file_sha(output/"report.json")))
         return report

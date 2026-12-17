@@ -71,8 +71,10 @@ class TrajectoryControls:
         s=self.starts_ticks.size
         if (self.ends_ticks.shape!=(s,) or not isinstance(self.values,np.ndarray)
             or self.values.dtype!=np.float64 or self.values.shape!=(s,2)
-            or not np.isfinite(self.values).all() or np.any(np.abs(self.values)>.5)):
+            or not np.isfinite(self.values).all()):
             raise ValueError("commands must be finite float64[S,2] in physical bounds")
+        if np.any(np.abs(self.values)>.5):
+            raise ValueError("commands must lie in physical bounds")
         durations=self.ends_ticks-self.starts_ticks
         if (self.starts_ticks[0]!=0 or self.ends_ticks[-1]!=32
             or not np.array_equal(self.ends_ticks[:-1],self.starts_ticks[1:])
@@ -95,16 +97,20 @@ def sample_controls(trajectory_id: int) -> TrajectoryControls:
 def _positions(q: np.ndarray) -> None:
     """外部q必须为有限float64[...,2]且在闭域内；不自动转dtype或clamp。"""
     if (not isinstance(q,np.ndarray) or q.dtype!=np.float64 or q.ndim<1
-        or q.shape[-1]!=2 or q.size==0 or not np.isfinite(q).all() or np.any(np.abs(q)>2)):
+        or q.shape[-1]!=2 or q.size==0 or not np.isfinite(q).all()):
         raise ValueError("q must be finite float64[...,2] in [-2,2]^2")
+    if np.any(np.abs(q)>2):
+        raise ValueError("q must lie in [-2,2]^2")
 
 
 def vector_field(q: np.ndarray, u: np.ndarray) -> np.ndarray:
     """协议中的两条一阶方程；q/u 为同形 float64 [...,2]，返回位置/秒。"""
     _positions(q)
     if (not isinstance(u,np.ndarray) or u.dtype!=np.float64 or u.shape!=q.shape
-        or not np.isfinite(u).all() or np.any(np.abs(u)>.5)):
+        or not np.isfinite(u).all()):
         raise ValueError("u must match q as finite float64[...,2] in [-.5,.5]")
+    if np.any(np.abs(u)>.5):
+        raise ValueError("u must lie in [-.5,.5]")
     x,y=q[...,0],q[...,1]
     return np.stack((x-x**3-.25*y+u[...,0],-y-.25*x+u[...,1]),axis=-1)
 
@@ -112,8 +118,10 @@ def vector_field(q: np.ndarray, u: np.ndarray) -> np.ndarray:
 def rk4_step(q: np.ndarray, u: np.ndarray, step_seconds: float) -> np.ndarray:
     """独立真值RK4一步，四stage都用同段u；输出float64同形q，不调用模型积分器。"""
     if (isinstance(step_seconds,bool) or not isinstance(step_seconds,(int,float))
-        or not math.isfinite(step_seconds) or step_seconds<=0):
+        or not math.isfinite(step_seconds)):
         raise ValueError("RK4 physical step must be a finite positive real")
+    if step_seconds<=0:
+        raise ValueError("RK4 physical step must be positive")
     h=step_seconds
     k1=vector_field(q,u);k2=vector_field(q+h*k1/2,u)
     k3=vector_field(q+h*k2/2,u);k4=vector_field(q+h*k3,u)

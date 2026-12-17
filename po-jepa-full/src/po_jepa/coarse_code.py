@@ -92,21 +92,25 @@ def fit_coarse_code(frames, height: int, width: int, *, dims: int = COARSE_DIMS)
                 explained_variance_ratio=(values/total).tolist())
 
 
-def read_coarse_code(path: Path) -> dict:
-    """读拟合好的粗码文件并核格式；返回 float32 CPU 张量 mean [E]、basis [E,k]、scale [k] 和 cells、dims。"""
+def read_coarse_code(path: Path, data: bytes | None = None) -> dict:
+    """读拟合好的粗码文件并核格式；返回 float32 CPU 张量 mean [E]、basis [E,k]、scale [k] 和 cells、dims。
+    data：调用者已读到的文件字节（训练用 checks.read_calibration_bytes 读，登记的摘要就是解析的这份字节）。"""
     path = Path(path)
-    if not path.is_file():
+    if data is None and not path.is_file():
         raise ValueError(f"粗码文件 {path} 不存在：先在同一数据集上跑 python tools/fit_coarse_code.py --system <场景> "
                          "--trajectories <条数> --features-root <特征目录>（在训练段真实特征上拟合一次，CPU 几分钟）")
-    record = json.loads(path.read_text(encoding="utf-8"))
+    record = json.loads((path.read_bytes() if data is None else data).decode("utf-8"))
     if (record.get("schema") != COARSE_SCHEMA or record.get("cells") != COARSE_CELLS or record.get("dims") != COARSE_DIMS):
         raise ValueError(f"{path} is not a {COARSE_SCHEMA} file with {COARSE_CELLS}x{COARSE_CELLS} cells and {COARSE_DIMS} dims")
     mean = torch.tensor(record["mean"], dtype=torch.float64)
     basis = torch.tensor(record["basis"], dtype=torch.float64)
     scale = torch.tensor(record["scale"], dtype=torch.float64)
-    if (mean.ndim != 1 or basis.shape != (mean.shape[0], COARSE_DIMS) or scale.shape != (COARSE_DIMS,)
-            or not all(bool(torch.isfinite(t).all()) for t in (mean, basis, scale)) or not bool((scale > 0).all())):
-        raise ValueError(f"{path}: mean/basis/scale have inconsistent shapes or nonfinite/nonpositive values")
+    if mean.ndim != 1 or basis.shape != (mean.shape[0], COARSE_DIMS) or scale.shape != (COARSE_DIMS,):
+        raise ValueError(f"{path}: mean/basis/scale have inconsistent shapes")
+    if not all(bool(torch.isfinite(t).all()) for t in (mean, basis, scale)):
+        raise ValueError(f"{path}: mean/basis/scale have nonfinite values")
+    if not bool((scale > 0).all()):
+        raise ValueError(f"{path}: scale has nonpositive values")
     return dict(mean=mean.float(), basis=basis.float(), scale=scale.float(), cells=COARSE_CELLS, dims=COARSE_DIMS)
 
 

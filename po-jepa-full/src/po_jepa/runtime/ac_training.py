@@ -79,6 +79,12 @@ def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
         model = ac_baseline.ACPredictor(spec)
     info = ac_baseline.describe(condition, spec)
     if condition == "vjepa2_ac":
+        from po_jepa import datasets, encoders
+        if datasets.active().knobs.encoder != encoders.DEFAULT:
+            # ENC21：官方 V-JEPA 2-AC 的预测器是在 V-JEPA 2 特征上预训练的，喂 2.1 特征没有意义（评估报告 §3 第 2 条）；
+            # 参数匹配的小号 AC（vjepa2_ac_small 等，从头训）照常
+            raise ValueError(f"vjepa2_ac（官方预训练 AC）只用于 V-JEPA 2 特征；{datasets.active().tag} 是 "
+                             f"encoder={datasets.active().knobs.encoder}")
         path = os.environ.get(CHECKPOINT_ENV)
         if not path or not Path(path).is_file():
             raise ValueError("vjepa2_ac 需要官方权重：run.py 加 --ac-checkpoint <vjepa2-ac-vitg.pt>（下载地址 "
@@ -162,8 +168,10 @@ def train_step(condition, model, optimizer, clips, actions, loss_config: LossCon
         raise ValueError("nonfinite AC loss")
     loss.backward()
     parameters = [p for p in model.parameters()]
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for p in parameters):
-        raise ValueError("AC gradient missing or nonfinite")
+    if any(p.grad is None for p in parameters):                 # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError("AC gradient missing")
+    if any(not torch.isfinite(p.grad).all() for p in parameters):
+        raise ValueError("AC gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for p in parameters)
     grad_norm = training.clip_gradients(parameters, loss_config.grad_clip_norm)
     lr = _lr(condition, loss_config, completed)
@@ -216,8 +224,10 @@ def _wm_step(condition, model, optimizer, clips, actions, loss_config, completed
         raise ValueError("nonfinite AC loss")
     loss.backward()
     parameters = [p for p in model.parameters()]
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for p in parameters):
-        raise ValueError("AC gradient missing or nonfinite")
+    if any(p.grad is None for p in parameters):                 # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError("AC gradient missing")
+    if any(not torch.isfinite(p.grad).all() for p in parameters):
+        raise ValueError("AC gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for p in parameters)
     grad_norm = training.clip_gradients(parameters, loss_config.grad_clip_norm)
     lr = _lr(condition, loss_config, completed)

@@ -177,7 +177,7 @@ def test_zero_denominator_fails_without_files(small, tmp_path, monkeypatch, bad)
 def test_nonpositive_lambda_fails(small, tmp_path, monkeypatch):
     row = dict(grad_jepa=0., grad_time=1., grad_space=1.)
     scripted(monkeypatch, dict(fixed_fourier=[row, row], transformer_consistency=[row, row]))
-    with pytest.raises(ValueError, match="^calibrated weight must be finite and positive: fixed_fourier.time_weight$"):
+    with pytest.raises(ValueError, match="^calibrated weight must be positive: fixed_fourier.time_weight$"):
         run_calibration(tmp_path)
     assert not calibration.addon_calibration_path().exists()
 
@@ -338,7 +338,7 @@ def test_check_addon_timed_guards(v7, monkeypatch):
     timed = check_addon._timed("koopman", None, CPU)
     assert timed["updates"] == 3 and timed["jepa"] == [1., 1., 1.] and timed["seconds"] > 0 and timed["memory"] is None
     monkeypatch.setattr(check_addon, "time", Namespace(perf_counter=lambda: 5.))
-    with pytest.raises(ValueError, match="^nonfinite update timing$"):
+    with pytest.raises(ValueError, match="^nonpositive update timing$"):
         check_addon._timed("koopman", None, CPU)
 
 

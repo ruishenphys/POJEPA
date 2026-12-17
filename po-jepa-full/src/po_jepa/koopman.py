@@ -48,8 +48,10 @@ class KoopmanConfig:
             raise ValueError("Koopman uses the dct2 basis initialization and the residual readout")
         for name in ("gamma_init", "action_gain_std"):
             value = getattr(self, name)
-            if type(value) is not float or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be a finite positive float")
+            if type(value) is float and not math.isfinite(value):   # ACTS1-fix3
+                raise ValueError(f"{name} is nonfinite")
+            if type(value) is not float or value <= 0:
+                raise ValueError(f"{name} must be a positive float")
         if type(self.phi1_series_threshold) is not float or self.phi1_series_threshold != 1e-4:
             raise ValueError("phi1_series_threshold must be 1e-4")
 
@@ -92,8 +94,10 @@ def _validate_inputs(raw: Tensor, controls: ActionSegments, duration: Tensor, gr
     """与 baselines.validate_inputs 相同的输入合同，只把动作维 2 换成 config.action_dim。"""
     if (not isinstance(raw, Tensor) or raw.layout != torch.strided or raw.is_nested or raw.is_meta
         or raw.dtype != torch.float32 or raw.ndim != 3 or min(raw.shape) <= 0
-        or raw.shape[-1] != config.encoder_dim or raw.device != device or not torch.isfinite(raw).all()):
-        raise ValueError("raw must be finite model-device float32 [B,N,encoder_dim]")
+        or raw.shape[-1] != config.encoder_dim or raw.device != device):
+        raise ValueError("raw must be model-device float32 [B,N,encoder_dim]")
+    if not torch.isfinite(raw).all():                            # ACTS1-fix3
+        raise ValueError("raw input is nonfinite")
     if not isinstance(grid, GridSpec):
         raise TypeError("grid must be GridSpec")
     grid.__post_init__()

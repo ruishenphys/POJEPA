@@ -177,7 +177,9 @@ def _signed_basis(basis: Tensor) -> Tensor:
     a = basis.double()
     q, r = torch.linalg.qr(a, mode="reduced")
     diagonal = torch.diagonal(r).detach()
-    if not torch.isfinite(diagonal).all() or bool((diagonal == 0).any()):
+    if not torch.isfinite(diagonal).all():                      # ACTS1: a non-finite basis says so in the message
+        raise ValueError("readout inverse basis QR is nonfinite")
+    if bool((diagonal == 0).any()):
         raise ValueError("readout inverse basis must have full column rank")
     return q*torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
 
@@ -217,7 +219,9 @@ def require_readout_inverse(model) -> float:
     if getattr(model, "readout_inverse", "off") == "off":
         return None
     defect = readout_identity_defect(model)
-    if not math.isfinite(defect) or defect > INVERSE_IDENTITY_TOLERANCE:
+    if not math.isfinite(defect):                               # ACTS1: a non-finite defect says so in the message
+        raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ is nonfinite ({defect})")
+    if defect > INVERSE_IDENTITY_TOLERANCE:
         scale = getattr(model.p_in, "log_scale", None)
         spread = "" if scale is None else f"；log S 的范围 [{scale.min().item():.3g}, {scale.max().item():.3g}]"
         raise ValueError(f"{INVERSE_LOST_MARK}：float32 有效矩阵的 ‖W_in W_out − I‖₂ = {defect:.3e}，超过门槛 "
@@ -452,8 +456,10 @@ class Painter(nn.Module):
             if spec["action_response"] not in ACTION_RESPONSES:
                 raise ValueError(f"painter action_response must be one of {ACTION_RESPONSES} (leave the key out to switch it off)")
             self.action_response = spec["action_response"]
-            if type(response_scale) is not float or not math.isfinite(response_scale) or response_scale <= 0:
-                raise ValueError("the action response channel needs a finite positive float response_scale")
+            if type(response_scale) is float and not math.isfinite(response_scale):   # ACTS1-fix3
+                raise ValueError("the action response channel's response_scale is nonfinite")
+            if type(response_scale) is not float or response_scale <= 0:
+                raise ValueError("the action response channel needs a positive float response_scale")
             self.response_scale = response_scale
             self.response = nn.Linear(dynamic_dim, width, bias=False, device="cpu", dtype=torch.float32)
 
@@ -507,9 +513,12 @@ class Painter(nn.Module):
 def _temporal_duration(duration: Tensor, batch: int) -> None:
     """PAINT：画图部分的时长输入是无梯度 CPU float64 [B]、有限、非负（和动力学的 duration 合同相同）。"""
     if (not isinstance(duration, Tensor) or duration.device.type != "cpu" or duration.dtype != torch.float64
-            or duration.shape != (batch,) or duration.requires_grad or not torch.isfinite(duration).all()
-            or bool((duration < 0).any())):
-        raise ValueError("painter duration must be a finite non-negative CPU float64 [B] without gradient")
+            or duration.shape != (batch,) or duration.requires_grad):
+        raise ValueError("painter duration must be a CPU float64 [B] without gradient")
+    if not torch.isfinite(duration).all():                       # ACTS1-fix3: non-finite and out of range apart
+        raise ValueError("painter duration is nonfinite")
+    if bool((duration < 0).any()):
+        raise ValueError("painter duration must be non-negative")
 
 
 def require_painter_checkpoint(model_config: dict, model) -> None:

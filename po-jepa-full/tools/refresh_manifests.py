@@ -14,8 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDE_DIRS = {"results", "features", "__pycache__", ".git", ".pytest_cache", "calibration", "docs", ".vscode"}
 MANIFEST_SUFFIXES = {".py", ".yaml", ".md", ".json", ".toml", ".tex"}
-# 运行时会被 calibrate 改写的配置（与 v4–v6 相同）、常改的状态页 README.md 和给机哥的补跑说明 ADDON_RUN_GUIDE.md 不进清单。
-MUTABLE = {"configs/train/v4.yaml", "configs/train/v7_calibration.yaml", "README.md", "ADDON_RUN_GUIDE.md"}
+# 运行时会被 calibrate 改写的配置、常改的状态页 README.md 和给机哥的补跑说明 ADDON_RUN_GUIDE.md 不进清单。
+# configs/train/v4.yaml 进清单（Stage 1 预登记补注八第 31 条 (b)、补注十第 35 条，2026-12-16）：v7 流程里没有命令写它，
+# 只有 v6 的 calibrate / sweep 会改写，那时 verify_bundle 拒绝正是要的。
+MUTABLE = {"configs/train/v7_calibration.yaml", "README.md", "ADDON_RUN_GUIDE.md"}
 
 
 def sha(path: Path) -> str:

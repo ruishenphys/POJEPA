@@ -107,8 +107,10 @@ def train_step(condition: str, model, optimizer, batch, loss_config, completed: 
         raise ValueError("nonfinite AC loss")
     loss.backward()
     parameters = [p for p in model.parameters()]
-    if any(p.grad is None or not torch.isfinite(p.grad).all() for p in parameters):
-        raise ValueError("AC gradient missing or nonfinite")
+    if any(p.grad is None for p in parameters):                 # ACTS1-fix2: a missing gradient is no divergence
+        raise ValueError("AC gradient missing")
+    if any(not torch.isfinite(p.grad).all() for p in parameters):
+        raise ValueError("AC gradient nonfinite")
     maximum = max(p.grad.detach().abs().max().item() for p in parameters)
     grad_norm = training.clip_gradients(parameters, loss_config.grad_clip_norm)
     lr = ac_training._lr(condition, loss_config, completed)

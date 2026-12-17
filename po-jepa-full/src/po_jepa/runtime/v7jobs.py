@@ -5,6 +5,7 @@
 """
 from dataclasses import fields
 import hashlib
+import json
 from pathlib import Path
 
 import torch
@@ -98,6 +99,7 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
             if not (source/"COMPLETE.json").exists():
                 raise ValueError("--training-run 的训练没有完成；请用 resume")
             root = source                     # 只评测：复用已完成的训练
+            comparison.verify_calibration_record(root, condition)   # prereg item 31(a): same calibration files as that training
             train_report = read(root/"report.json")
         else:
             optimizer = comparison.make_optimizer(model)
@@ -129,6 +131,9 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
                                                      checkpoint_identity=selected, device=device)
     figures = plots.job_figures(output, condition, root)
+    if condition != "identity":
+        # prereg item 31(a): the model rebuilt for evaluation read the same calibration files the training recorded
+        comparison.verify_calibration_record(root, condition)
     report = dict(job=job, preflight=receipt, initial_model_sha256=initial_hash,
                   registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                   best=selected, training=dict(completed_updates=train_report.get("completed_updates"),
@@ -142,25 +147,110 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     return report
 
 
-def _linked_training_root(job, job0, condition, registration, read):
-    """job 自己的 training/<条件> 没完成时（续训任务复用了旧训练、只评测任务指向旧任务），沿 job.json 的
-    training_run / resume_from 找完成的训练，最多跟 8 层，和 addon.v7load.training_dir 同一走法（S28c-fix1）。
-    每一层的条件和预登记都要和当前一致。"""
-    folder, record = job, job0
+def linked_training_state(job, job0, condition, registration, read):
+    """ACTS1（Codex ACTS1 P1）：job 的训练落在哪、停在什么状态；load_for_evaluation（经 _linked_training_root）和
+    tools/action_check.py run 共用这一个判定，不读检查点。沿 job.json 的 training_run / resume_from 走，最多跟 8 层，
+    和 addon.v7load.training_dir 同一走法（S28c-fix1），停在第一个有 COMPLETE.json 或 FAILED.json 的训练目录：
+    返回 ("complete" | "failed" | "unfinished", 训练目录)。两者都有的目录不是训练会留下的状态，报错。
+    跟到的每一层的条件、数据集、种子（ACTS1-fix2，Codex ACTS1-fix1 P2：和 job0 相同，缺字段拒绝）和预登记都要一致；
+    registration 是 dict，或者第一次跟链接时才调用的零参函数（跨版本读取传来源任务自己的预登记）。"""
+    folder, record, expected = job, job0, registration
     for _ in range(9):
         root = folder/"training"/condition
-        if (root/"COMPLETE.json").exists():
-            return root
+        complete, failed = (root/"COMPLETE.json").exists(), (root/"FAILED.json").exists()
+        if complete and failed:
+            raise ValueError(f"{root} 同时有 COMPLETE.json 和 FAILED.json，不是训练会留下的状态")
+        if complete or failed:
+            return ("complete" if complete else "failed"), root
         link = record.get("training_run") or record.get("resume_from")
         if not link:
-            return root                       # 没有完成的训练：由调用方按原来的方式报错
+            return "unfinished", root         # 没有完成的训练：由调用方按原来的方式报错
         folder = _job_dir(link)
         record = read(folder/"job.json")
         if record.get("condition") != condition:
             raise ValueError(f"{folder} 是另一个条件的任务")
-        if read(folder/"preregistration.json") != registration:
+        for key in ("dataset", "seed"):
+            if key not in record or key not in job0 or record[key] != job0[key]:
+                raise ValueError(f"{folder} 的 {key} 和 {job} 不同（或缺这个字段）")
+        if callable(expected):
+            expected = expected()
+        if read(folder/"preregistration.json") != expected:
             raise ValueError(f"{folder} 的预登记与当前代码/配置不一致")
     raise ValueError(f"{job} 的 training_run / resume_from 链超过 8 层")
+
+
+def _linked_training_root(job, job0, condition, registration, read):
+    """job 自己的 training/<条件> 没完成时（续训任务复用了旧训练、只评测任务指向旧任务），沿 job.json 的
+    training_run / resume_from 找完成的训练（linked_training_state）。ACTS1（Codex ACTS1 P1）：链上先碰到 FAILED.json
+    就报错，不再越过它退回更早的 COMPLETE（Stage 1 预登记补注四第 20 条：停了的训练不读别的检查点）。"""
+    state, root = linked_training_state(job, job0, condition, registration, read)
+    if state == "failed":
+        raise ValueError(f"{root} 留有 FAILED.json：这条训练停了，不读链上更早的检查点")
+    return root
+
+
+def evaluation_registration():
+    """load_for_evaluation 比对的预登记：当前代码/配置的 comparison.preregister()，加核过的交付清单摘要。"""
+    from .workflow import verify_bundle
+    registration, _, _ = comparison.preregister()
+    registration["delivery_manifest_sha256"] = verify_bundle()
+    return registration
+
+
+def stopped_training(condition, training_run, registration=None):
+    """ACTS1（Codex ACTS1 P1）：不读检查点，核一条训练任务和当前参数的一致性，和 load_for_evaluation 开头的核对相同
+    （条件、数据集、种子、预登记，链上每一层的条件和预登记），返回 (状态, 训练目录)（linked_training_state）。
+    tools/action_check.py 给停了的训练写状态报告之前用它。registration：比对用的预登记，默认当前代码的
+    evaluation_registration()；跨版本读取传来源任务自己的预登记（ACTS1-fix2）。"""
+    from .workflow import read
+    base = data.datasets.active()
+    registration = evaluation_registration() if registration is None else registration
+    old = _job_dir(training_run)
+    job0 = read(old/"job.json")
+    if job0["condition"] != condition or job0["dataset"] != base.tag or job0["seed"] != checks.model_seed():
+        raise ValueError("training run 的条件/数据集/种子与本次参数不一致")
+    if read(old/"preregistration.json") != registration:
+        raise ValueError("training run 的预登记与当前代码/配置不一致")
+    return linked_training_state(old, job0, condition, registration, read)
+
+
+# (training root, frozen {candidate path: recorded sha256 or None}, {candidate path: file}) loaded for evaluation (prereg item 31(a))
+_EVALUATION_SOURCES = []
+
+
+def register_evaluation_source(root, condition, *, allow_unrecorded=False):
+    """Prereg item 31(a): a training loaded for evaluation must have read the calibration bytes this process read for the
+    condition now (checked in the current dataset/variant context); its record is kept for verify_evaluation_sources.
+    allow_unrecorded: only for the cross-version loader, whose old v7 runs predate the record; a run that has the
+    record key is always compared."""
+    path = Path(root)/"registration.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() or not allow_unrecorded else {}
+    if comparison.CALIBRATION_RECORD not in saved and allow_unrecorded:
+        return
+    comparison.verify_calibration_record(root, condition)
+    record = saved[comparison.CALIBRATION_RECORD]
+    # every calibration file this condition can read in this context, also optional ones absent now (None = must stay unread)
+    files = {checks._root_relative(path): Path(path) for path in checks._calibration_candidates(condition)}
+    _EVALUATION_SOURCES.append((Path(root), {**dict.fromkeys(files), **record}, files))
+
+
+def verify_evaluation_sources():
+    """Prereg item 31(a): before an evaluation-only job or tool publishes a result, every candidate calibration file of a
+    loaded training (frozen when it was loaded) has been read in this process exactly with the recorded bytes and no
+    others, and a candidate the training did not record (e.g. an IMPORTED.json that appeared later) has not been read.
+    The frozen candidates keep another dataset's evaluation in the same process from changing what an earlier one is
+    held to."""
+    reads = checks.calibration_reads()
+    for root, record, files in _EVALUATION_SOURCES:
+        # same rule as the full comparison: the candidates on disk now are exactly the recorded files
+        present = sorted(key for key, file in files.items() if file.is_file())
+        if present != sorted(key for key, digest in record.items() if digest is not None):
+            raise ValueError(f"calibration files on disk now {present} differ from the ones training {root} recorded "
+                             f"{sorted(k for k, d in record.items() if d is not None)} (prereg item 31(a))")
+        for path, digest in record.items():
+            if reads.get(path) != (None if digest is None else [digest]):
+                raise ValueError(f"calibration file {path} was read with {reads.get(path)} in this process, but training {root} "
+                                 f"recorded {digest} (prereg item 31(a))")
 
 
 def load_for_evaluation(condition, training_run, device):
@@ -188,6 +278,8 @@ def load_for_evaluation(condition, training_run, device):
         evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
                                             expected_provenance=selected["checkpoint_provenance"], root=root)
         del optimizer
+        # prereg item 31(a): the training was run on the calibration files this model was just built from
+        register_evaluation_source(root, condition)
     return model, loss, selected, registration
 
 
@@ -237,6 +329,7 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
                                                          queries=queries, checkpoint_identity=selected, device=device)
     finally:
         data.datasets._set_for_tests(old_spec)
+    verify_evaluation_sources()   # prereg item 31(a): also covers calibration reads during the evaluation
     report = dict(job=job, preflight=receipt, best=selected,
                   registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                   evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),
@@ -304,7 +397,7 @@ def equal_step_job(features, output, device, condition, *, training_run, limit_r
     receipt = _light_preflight(features, output/"preflight", device)
     registration, sequence, state = comparison.preregister()
     registration["delivery_manifest_sha256"] = verify_bundle()
-    _, limit_report = _finished_training(_job_dir(limit_run), "po_jepa_full", registration, sequence, state)
+    limit_root, limit_report = _finished_training(_job_dir(limit_run), "po_jepa_full", registration, sequence, state)
     root, report = _finished_training(_job_dir(training_run), condition, registration, sequence, state)
     limit = limit_report["completed_updates"]
     selected = equal_step_selection(report["validations"], min(limit, report["completed_updates"]))
@@ -317,12 +410,17 @@ def equal_step_job(features, output, device, condition, *, training_run, limit_r
     evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
                                         expected_provenance=selected["checkpoint_provenance"], root=root)
     del optimizer
+    # prereg item 31(a): both the evaluated training and the reference training giving the limit ran on these calibration files
+    comparison.verify_calibration_record(limit_root, "po_jepa_full")
+    comparison.verify_calibration_record(root, condition)
     print(f"equal-step evaluating {condition}: limit {limit} updates (po_jepa_full), selected step {selected['step']}", flush=True)
     eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
                                                      checkpoint_identity=selected, device=device)
     equal = dict(limit_condition="po_jepa_full", limit_updates=limit, selected_step=selected["step"],
                  own_best_step=report["best"]["step"], own_completed_updates=report["completed_updates"],
                  same_as_main_selection=selected["step"] == report["best"]["step"])
+    comparison.verify_calibration_record(limit_root, "po_jepa_full")   # again after the evaluation's reads
+    comparison.verify_calibration_record(root, condition)
     out = dict(job=job, preflight=receipt, best=selected, equal_step=equal,
                registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),

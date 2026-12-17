@@ -96,6 +96,7 @@ def test_local_calibration_refuses_an_imported_file(local):
 def test_overwritten_import_is_refused_by_every_base_calibration_reader(local, tmp_path):
     """S26a-fix1（Codex S26a-P2-1）：导入后被本目录 calibrate 覆写，新开的 v7 单项消融不能静默用重算的 λ/σ_z。"""
     from po_jepa.runtime import comparison
+    local.unlink()   # the fixture wrote a finished file; the writer does not rewrite one (prereg 31(a)(iv))
     w.write_v7_calibration(dict(sigma_z=1.25, time_weight=.03, space_weight=4.0), "imported")
     _imported(local)
     w.require_calibrated_weights(swept=True)
@@ -106,6 +107,7 @@ def test_overwritten_import_is_refused_by_every_base_calibration_reader(local, t
     with pytest.raises(ValueError, match="是从 v7 导入的.*不能重新 calibrate"):     # calibrate 不覆写导入文件，也不建输出目录
         w.calibrate_weights(tmp_path/"features", tmp_path/"cal-out", CPU)
     assert local.read_bytes() == before and not (tmp_path/"cal-out").exists()
+    local.unlink()   # the writer itself refuses a finished file (prereg 31(a)(iv)); simulate an overwrite from outside
     w.write_v7_calibration(dict(sigma_z=2.5, time_weight=.7, space_weight=8.0), "local overwrite")   # 绕过 calibrate 的覆写
     for call in (lambda: w.require_calibrated_weights(swept=True), checks.load_protocol,
                  lambda: comparison.build_condition("po_jepa_time_only", CPU),
@@ -525,3 +527,22 @@ def test_addon_models_run_through_timing_eval(caches, real, spec, name, monkeypa
                 assert any(r["duration_ticks"] != int(r["duration_ticks"]) for r in rows)
     finally:
         datasets._set_for_tests(old)
+
+
+def test_writer_never_rewrites_a_finished_calibration(local, tmp_path):
+    """Prereg item 31(a)(iv) (Codex STAGE1A-prereg31-fix2 P2): the low-level writer itself refuses a finished file, keeps its
+    bytes and the read record; a second calibrate on the same file is refused by the lock."""
+    before = local.read_bytes()
+    checks.read_calibration_bytes(local)
+    with pytest.raises(ValueError, match="finished calibration"):
+        w.write_v7_calibration(dict(sigma_z=2.5, time_weight=.7, space_weight=8.0), "overwrite")
+    assert local.read_bytes() == before and checks.calibration_reads()[str(local)] == [cache.file_sha(local)]
+    # an unfinished file (λ still None) is the calibrate run's own and may be completed
+    local.unlink()
+    w.write_v7_calibration(dict(sigma_z=2.5, time_weight=None, space_weight=None), "sigma only")
+    w.write_v7_calibration(dict(time_weight=.7, space_weight=8.0), "finished")
+    assert yaml.safe_load(local.read_text(encoding="utf-8"))["time_weight"] == .7
+    lock = local.with_name(local.name+".calibrating"); lock.write_text("")
+    with pytest.raises(ValueError, match="another calibrate"):
+        w.calibrate_weights(tmp_path/"features", tmp_path/"cal-out", CPU)
+    assert lock.exists() and not (tmp_path/"cal-out").exists()

@@ -450,7 +450,7 @@ def cmd_evaluate(a):
 
 # ---------------------------------------------------------------- action-check format
 
-def cmd_action_check(a):
+def cmd_action_check(a, precheck=None):
     import torch
     from po_jepa import datasets
     from po_jepa.runtime import action_check, reference_predictors as rp
@@ -460,6 +460,7 @@ def cmd_action_check(a):
     if a.output_dir.exists():
         raise SystemExit(f"{a.output_dir} exists, not overwriting")
     device = torch.device(a.device)
+    manifest = tool.delivery_manifest(precheck)     # ACTS1 (Codex P2): the code is checked before the fit or truth is read
     fits, meta = load_fit(a.fit, a.features, a.split)
     config = _eps()
     truth = tool.load_truth(a.truth, a.split, a.features, a.limit)
@@ -480,8 +481,9 @@ def cmd_action_check(a):
         model = models[row]
         rows = tool.evaluate(model, config, a.features, a.split, truth, probe, device)
         groups = action_check.report_groups(rows)
-        report = dict(kind="action_check", dataset=spec.tag, split=a.split, limit=a.limit, units=truth["units"],
-                      job_dir=None, condition=f"reference:{row}", seed=None, updates=None, variant={}, best=None,
+        report = dict(kind="action_check", status=tool.STATUS_OK, dataset=spec.tag, split=a.split, limit=a.limit,
+                      units=truth["units"], job_dir=None, condition=f"reference:{row}", seed=None, updates=None, variant={},
+                      delivery_manifest_sha256=manifest, best=None,
                       registration_sha256=None, reference=dict(_fit_record(a.fit, meta), row=row, grid_note=rp.GRID_NOTE,
                                                                 action_note=rp.ACTION_NOTE,
                                                                 **(dict(nn_note=rp.NN_NOTE) if row in rp.NN_ROWS else {})),
@@ -505,13 +507,18 @@ def main(argv=None):
     # the dataset and protocol environment must be set before po_jepa is imported for the first time
     if a.command == "fit":
         os.environ["PO_JEPA_DATASET"] = f"{a.system}{'~'+a.variant if a.variant else ''}:{a.trajectories}"
-    else:
+    import action_check as tool
+    precheck = tool.manifest_precheck() if a.command == "action-check" else None   # before fit.json is read (ACTS1)
+    if a.command != "fit":
         os.environ["PO_JEPA_DATASET"] = json.loads((a.fit/"fit.json").read_text())["dataset_env"]
     os.environ.setdefault("PO_JEPA_PROTOCOL", "v7")
     from po_jepa import datasets
     if datasets.active().tag != datasets.parse(os.environ["PO_JEPA_DATASET"]).tag:     # tests call main several times
         datasets._set_for_tests(datasets.parse(os.environ["PO_JEPA_DATASET"]))
-    {"fit": cmd_fit, "evaluate": cmd_evaluate, "action-check": cmd_action_check}[a.command](a)
+    if a.command == "action-check":
+        cmd_action_check(a, precheck)
+    else:
+        {"fit": cmd_fit, "evaluate": cmd_evaluate}[a.command](a)
     return 0
 
 

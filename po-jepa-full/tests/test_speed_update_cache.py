@@ -222,6 +222,6 @@ def test_skip_path_keeps_the_input_contract(partition):
     model, batch = models()["position"], make_batch([2., 4.])
     batch = training.TrainingBatch(**{**batch.__dict__, "raw_z": torch.ones_like(batch.raw_z)})
     model = copy.deepcopy(model); model.train()
-    with pytest.raises(ValueError, match="input scale must be finite and strictly positive"):
+    with pytest.raises(ValueError, match="input scale must be strictly positive"):
         training.train_step(model, training.make_optimizer(model), batch,
                             loss_config=config(partition, **labelled("no_consistency")), completed_steps=0, condition="no_consistency")

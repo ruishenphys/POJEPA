@@ -261,6 +261,8 @@ def test_floor_tool(base_cache, real, active, tmp_path, monkeypatch):
     assert all(x["stored_dtype"] == "float16" and (x["encode_batch_recorded"], x["encode_batch_used"], x["encode_batch_source"])
                == (33, 33, "manifest") for x in r["rows"])
     assert r["encode_batch_unverified_trajectories"] == [] and r["encode_batch_note"] is None
+    from po_jepa.runtime import cache
+    assert r["encoder"]["checkpoint_sha256"] == cache.CHECKPOINT_SHA          # 默认数据集：V-JEPA 2 的权重，和原来一样
     with pytest.raises(SystemExit, match="已存在"):
         tool.main([*args, "--output", str(out)])
     from po_jepa import systems
@@ -274,6 +276,44 @@ def test_floor_tool(base_cache, real, active, tmp_path, monkeypatch):
         with pytest.raises(SystemExit, match="哈希不符"):
             tool.main([*args, "--output", str(tmp_path/"bad.json")])
         assert not (tmp_path/"bad.json").exists()
+
+
+def test_floor_report_names_the_dataset_encoder(active, tmp_path, monkeypatch):
+    """ENC21-fix1（Codex ENC21-1b P2）：encoder=vjepa21 的数据集上，噪声下限报告记 2.1 的权重 SHA，不是 V-JEPA 2 的。"""
+    import copy
+    import sys
+    sys.path.insert(0, str(ROOT/"tools"))
+    import encode_v7
+    from po_jepa import encoders, vjepa
+    from po_jepa.runtime import cache
+    v21 = encoders.REGISTRY["vjepa21"].checkpoint_sha256
+    assert v21 != cache.CHECKPOINT_SHA
+    features = tmp_path/"v21"
+    r = _encode(features, "encoder=vjepa21", splits="test")
+    assert r.returncode == 0, r.stderr
+    original = cache._read_v7_cache
+    def as_real(path, m, sha):                                   # 读取时当作 2.1 真实编码的缓存（只改内存里的 manifest）
+        m = copy.deepcopy(m)
+        m["generation"].update(evidence_role="real_frozen_encoder", encoder_checkpoint_sha256=v21, encoder_load_report=dict(
+            sha256=v21, encoder_key="target_encoder", strict=True, missing_keys=[], unexpected_keys=[]))
+        return original(path, m, sha)
+    monkeypatch.setattr(cache, "_read_v7_cache", as_real)
+    monkeypatch.setattr(cache, "_VERIFIED_CACHE", {})
+    tool = _tool()
+    active(datasets.parse("double_well:200"))
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(vjepa, "preprocess_rgb", _fake_preprocess)
+    project = encode_v7._fake_encoder(torch)
+    class Fake:
+        def encode_target(self, chunk, *, target_time_seconds):
+            return SimpleNamespace(raw_z=project(chunk.float()))
+    monkeypatch.setattr(tool, "_real_encoder", lambda root, ckpt, device: Fake())
+    out = tmp_path/"floor.json"
+    tool.main(["floor", "--system", "double_well", "--variant", "encoder=vjepa21", "--trajectories", "40",
+               "--features", str(features), "--upstream-root", str(tmp_path), "--checkpoint", str(tmp_path/"x.pt"),
+               "--device", "cpu", "--count", "1", "--output", str(out)])
+    report = json.loads(out.read_text())
+    assert report["dataset"] == "double_well~encoder=vjepa21-40" and report["encoder"]["checkpoint_sha256"] == v21
 
 
 def test_floor_tool_unrecorded_batch(base_cache, real, active, tmp_path, monkeypatch):

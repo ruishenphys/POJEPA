@@ -121,7 +121,9 @@ def test_training_failure_reads_the_record_and_tells_deterministic_ones(tmp_path
 
 @pytest.mark.parametrize("error,deterministic", [
     ("all six training losses must be finite before backward", True),          # training.py、addon/conditions.py
-    ("required predictor gradient missing or nonfinite: p", True),
+    ("required predictor gradient nonfinite: p", True), ("required predictor gradient missing: p", True),
+    ("required Transformer gradient missing", True), ("AC gradient missing", True),
+    ("nonfinite validation future distance", True), ("negative validation future distance", True),
     ("nonfinite JEPA loss", True), ("nonfinite AC loss", True), ("updated AC parameter nonfinite", True),
     ("partition raw float32 difference must remain finite", True),             # losses.py：算出的量
     ("JEPA LayerNorm must produce finite values", True),
@@ -137,7 +139,8 @@ def test_deterministic_marks_follow_the_messages_in_the_sources(tmp_path, error,
 def test_the_marked_messages_still_exist_in_the_training_sources():
     text = "".join((ROOT/"src/po_jepa"/name).read_text(encoding="utf-8") for name in (
         "runtime/training.py", "runtime/comparison.py", "runtime/ac_training.py", "runtime/addon/conditions.py", "losses.py"))
-    for message in ("all six training losses must be finite before backward", "gradient missing or nonfinite",
+    for message in ("all six training losses must be finite before backward", "gradient missing", "gradient nonfinite",
+                    "negative validation future distance", "nonfinite validation future distance",
                     "updated parameter is nonfinite", "nonfinite JEPA loss", "nonfinite AC loss",
                     "must remain finite", "must produce finite", "error_if_nonfinite=True"):
         assert message in text, message

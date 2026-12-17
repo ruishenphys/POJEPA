@@ -134,7 +134,7 @@ def test_scale_source_errors(case):
         z[1, 0, 0] = float("inf")
         kind, message = ValueError, "raw_z must contain finite values"
     else:
-        z, kind, message = torch.full_like(z, .5), ValueError, "input scale must be finite and strictly positive"
+        z, kind, message = torch.full_like(z, .5), ValueError, "input scale must be strictly positive (a constant input sample)"
     with pytest.raises(kind) as error:
         ln_metrics.rms_input_scale(a, b, z)
     assert str(error.value) == message

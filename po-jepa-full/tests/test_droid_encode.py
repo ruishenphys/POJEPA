@@ -196,8 +196,14 @@ def test_total_manifest_sha_is_sorted_concatenation():
 
 
 def test_architecture_is_the_v7_one():
-    tree = ast.parse((ROOT/"tools"/"encode_v7.py").read_text(encoding="utf-8"))
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "EncoderArchitectureSpec"]
+    # ENC21（2026-12-16）：encode_v7 的 V-JEPA 2 构建原样搬进 src/po_jepa/encoders.py 的 load_frozen（vjepa2 分支），
+    # encode_v7 只经 encoders.load_frozen 建编码器；DROID 仍只用 V-JEPA 2，架构参数照旧和 v7 的逐项相同
+    def spec_calls(path):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "EncoderArchitectureSpec"]
+    tool = (ROOT/"tools"/"encode_v7.py").read_text(encoding="utf-8")
+    assert spec_calls(ROOT/"tools"/"encode_v7.py") == [] and "encoders.load_frozen(spec.knobs.encoder" in tool
+    calls = spec_calls(ROOT/"src"/"po_jepa"/"encoders.py")
     assert len(calls) == 1
     args = [ast.literal_eval(a) if not isinstance(a, ast.Attribute) else vjepa.UPSTREAM_COMMIT for a in calls[0].args]
     assert tuple(args) == en.ARCHITECTURE_ARGS
