@@ -309,3 +309,59 @@ def test_spring_initial_offsets_cover_every_direction():
         ang.append(math.atan2(d[1], d[0]))
     counts = np.histogram(ang, bins=4, range=(-math.pi, math.pi))[0]
     assert counts.min() > 70                                                # about 100 per quadrant
+
+
+# ———————————————————— v1.4 rows (calibrated with tools/v14_new_learnability.py on V14-core's learnability) ————————————————————
+from po_jepa.physlaw import schedule as SCH  # noqa: E402 (S is the spring model above)
+
+V14_ROWS = {"projectile": (("range", (4, 12)), (8, 16), (7, 15), 2),           # push spec, A0 lengths, settle, shortest length
+            "spring_oscillator": (("range", (8, 16)), (16, 32), (8, 10), 2),
+            "open_chain": (("range", (8, 16)), (16, 32), (4, 5), 3)}
+
+
+@pytest.mark.parametrize("name", sorted(V14_ROWS))
+def test_v14_rows_registered_and_respected(name):
+    push, a0, settle, shortest = V14_ROWS[name]
+    row = SCH.schedule_of(name, "v14")
+    assert row.push == push and row.a0_push == a0 and row.settle == row.gap == row.rest == settle
+    assert row.weights == (.30, .10, .15, .20, 0., .25)
+    assert min(row.amp.lengths) == shortest and max(row.amp.lengths) == 32
+    assert set(row.amp.lengths) == set(range(shortest, 33))
+    assert all(0. < f <= .5 for _, f in row.amp.u_min)
+    seen = set()
+    for i in range(400):
+        sc = SCH.generate(name, np.random.Generator(np.random.PCG64(np.random.SeedSequence([43, i]))), version="v14")
+        for s in sc.segments:
+            if any(s.value):
+                L = s.natural_end-s.start
+                assert L >= shortest and math.hypot(*s.value) >= row.amp.floor(L)-1e-12
+                seen.add(L)
+    assert shortest in seen
+
+
+def test_v14_new_batched_integrators_match_the_repository():
+    """tools/v14_new_learnability.py steps the three laws in batches for the learnability checks; away from walls its positions
+    agree with the repository's event-driven integrator."""
+    import pathlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/"tools"))
+    import v14_new_learnability as NL
+    res = NL.check_against_repository(n=6, ticks=16)
+    for name, r in res.items():
+        assert r["checked"] >= 3 and r["max_gap_px"] < 1e-5, (name, r)
+
+
+def test_v14_new_rows_equal_the_recorded_calibration():
+    """The registered rows are the calibration at sigma = V14_SIGMA (reference/physlaw/v14_new_calibration.json, written by
+    tools/v14_new_learnability.py calibrate_key / merge_calibration): floors per length, settle = p75-p90 of the scene's statistic."""
+    import json
+    import pathlib
+    import sys
+    root = pathlib.Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root/"tools"))
+    import v14_new_learnability as NL
+    cal = json.loads((root/"reference/physlaw/v14_new_calibration.json").read_text())
+    sg = str(SCH.V14_SIGMA)
+    for name in core.V14_NEW:
+        row = NL.build_row(name, NL.floors(cal[name]["floors"][sg]), NL.settle_range(cal[name]["settle"][sg], NL.SETTLE_KEY[name]))
+        assert SCH._systems_v14()[name] == row, name

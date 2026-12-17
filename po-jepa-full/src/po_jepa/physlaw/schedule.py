@@ -213,13 +213,23 @@ def _floors(pairs, upto: int = 32) -> dict:
 
 
 # u_min(L) at sigma = V14_SIGMA on each weakest corner (tools/dset_v14_core.py calibrate: 400 draws, 95 % of draws >= 3 sigma,
-# rounded up to 0.01; reference/physlaw/v14_floors.json holds the 1.0 / 2.3 / 4.0 tables). Double well corner: drive, a1, k_y
+# rounded up to 0.01; V14-new tables: reference/physlaw/v14_new_calibration.json; V14-core: reference/physlaw/v14_floors.json holds the 1.0 / 2.3 / 4.0 tables). Double well corner: drive, a1, k_y
 # at their weakest 10 % (drive [3, 12], decision 1 = A); lengths 17-32 measured at 24 and 32, equal to L = 16.
 V14_FLOORS = {
     "double_well": _floors(((1, .29), (2, .20), (3, .18), (4, .17), (7, .16))),
     # pendulum (slow, larger drive: PENDING Jerry's card; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
     # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
     "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
+    # V14-new scenes (tools/v14_new_learnability.py calibrate, same rule: 400 draws from states of corner trajectories, 95 % of
+    # draws >= 3 sigma, rounded up to 0.01; corner = every coefficient in its high 10 % tail, held-out combinations included).
+    # Projectile: a 1-tick push fails for 29 % of the draws even at 0.5 (a ball resting on the floor or pushed into a wall).
+    "projectile": _floors(((2, .40), (3, .28), (4, .22), (5, .17), (6, .15), (7, .14), (8, .12), (9, .13), (11, .10), (13, .09),
+                           (15, .08), (24, .06), (32, .04))),
+    "spring_oscillator": _floors(((2, .50), (3, .34), (4, .26), (5, .21), (6, .18), (7, .16), (8, .14), (9, .13), (10, .12),
+                                  (11, .11), (12, .10), (15, .09))),
+    # open chain: pushes of 1-2 ticks on the end disc of a heavy, stiff, damped chain never reach 3 sigma for 95 % of directions
+    "open_chain": _floors(((3, .40), (4, .30), (5, .24), (6, .20), (7, .18), (8, .16), (9, .14), (10, .13), (11, .12), (12, .11),
+                           (13, .10), (14, .09), (16, .08), (24, .06), (32, .04))),
 }
 # rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
 # counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
@@ -227,7 +237,12 @@ V14_FLOORS = {
 # moves the state to the other well, which is the common case at drive [3, 12]). A rests and B gaps use the same range ("EAB").
 # Pendulum: 10-14 = p75-p90 of the first peak of the counterfactual difference after the push end (the response has unfolded
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
-V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
+V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14),
+              # V14-new (p75-p90 at sigma = V14_SIGMA, tools/v14_new_learnability.py): projectile = ticks after the push end until
+              # the difference reaches 3 sigma (a push leaves a lasting velocity difference, so it never "unfolds"); spring
+              # oscillator = first peak; open chain = first peak of the spring-length difference (a push also moves and spins the
+              # free chain, so the position difference keeps growing)
+              "projectile": (7, 15), "spring_oscillator": (8, 10), "open_chain": (4, 5)}
 
 
 def _systems_v14() -> dict:
@@ -242,6 +257,16 @@ def _systems_v14() -> dict:
         # pendulum: v1.3 weights and push lengths; B pulses keep only 3-4 ticks (1-2 dropped by the floors)
         "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), st["pendulum"], (16, 32),
                                    settle=st["pendulum"], gap=st["pendulum"], amp=AmplitudeRule(V14_FLOORS["pendulum"])),
+        # V14-new rows (tools/v14_new_learnability.py ROW_SHAPE, self-chosen): GENERIC weights; the projectile's A pushes 4-12 and
+        # A0 pushes 8-16 (a long constant acceleration throws the ball into the walls); B pulses keep 2-4 (1 dropped by the
+        # floors) for the projectile and the spring, 3-4 for the open chain
+        "projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12)), st["projectile"], (8, 16),
+                                     settle=st["projectile"], gap=st["projectile"], amp=AmplitudeRule(V14_FLOORS["projectile"])),
+        "spring_oscillator": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["spring_oscillator"], (16, 32),
+                                            settle=st["spring_oscillator"], gap=st["spring_oscillator"],
+                                            amp=AmplitudeRule(V14_FLOORS["spring_oscillator"])),
+        "open_chain": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["open_chain"], (16, 32),
+                                     settle=st["open_chain"], gap=st["open_chain"], amp=AmplitudeRule(V14_FLOORS["open_chain"])),
     }
 
 

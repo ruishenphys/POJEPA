@@ -1,0 +1,366 @@
+"""Data spec v1.4, V14-new scenes (projectile, spring oscillator, open chain): scene models for physlaw.learnability, amplitude
+floor calibration, settle measurement, the v1.4 rows and their checks per readout error sigma. Simulation only: no encoding, no
+training. Same flow as tools/dset_v14_core.py (V14-core), so the numbers are comparable with the double well and the pendulum.
+
+Batched integrators (learnability needs step(q [N, d], u [N, 2], P) over many trajectories at once): the laws of
+physlaw.textbook_scenes, RK4 with SUB substeps per tick, elastic walls as a reflection after each substep. Differences to the
+repository integrator (event-driven RK4, 64 substeps): wall impacts land within one substep (1/SUB tick) of the exact time, and
+the open chain's disc-disc contact guard is left out (discs may overlap; the V14-new scan measured 0.4 % contact ticks). The
+state layout is the repository's ([x (n, 2), v (n, 2), W, D]; W and D are carried, not updated), and the initial state is the
+repository's own (setup + one zero-action pre-run tick). check_against_repository() compares the two away from walls.
+
+Coefficients: the repository's own draw (core.draw_params through setup, training box with the zero-damping share and the
+held-out combinations excluded). Weakest corner: each listed coefficient in its weakest 10 % tail of the sampling scale
+(V14-new scan: all at the high end for all three scenes); the corner is applied even where it overlaps a held-out combination
+(projectile g hi + gamma hi, spring k hi + gamma hi, chain m0 hi + k hi): the floors hold for every split that uses the
+schedule, the held-out combination test sets included, so the corner must cover them.
+
+Usage (from po-jepa-full/):
+  python tools/v14_new_learnability.py selfcheck                 batched step vs repository tick
+  python tools/v14_new_learnability.py calibrate DIR [sigma ...] floors and settle -> DIR/calibration.json
+  python tools/v14_new_learnability.py check DIR [sigma ...]     v1.4 rows per sigma and their checks -> DIR/checks.json, .md
+"""
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
+from po_jepa.physlaw import core, learnability as LN, schedule as S, textbook_scenes as TS  # noqa: E402
+from po_jepa.physlaw.mechanics import BOX  # noqa: E402
+
+SIGMAS = (1.0, 2.3, 4.0)
+READ_CAP_HINT = 64.     # px per tick (V14-core: the encoder measurement thread saw the readout error grow above this; provisional)
+SUB = 16                # RK4 substeps per tick in the batched integrators
+LENGTHS = list(range(1, 17))+[24, 32]
+CORNER = {"projectile": {"g": "hi", "gamma": "hi"},
+          "spring_oscillator": {"m0": "hi", "k": "hi", "gamma": "hi"},
+          "open_chain": {"m0": "hi", "m1": "hi", "m2": "hi", "k": "hi", "gamma": "hi"}}
+# v1.4 row shapes (weights A, A0, B, C, D, E; push spec; A0 lengths). Self-chosen: the GENERIC / pendulum weights for all three;
+# the projectile's pushes and A0 lengths are shorter (a long constant acceleration throws the ball into the walls).
+ROW_SHAPE = {
+    "projectile": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (4, 12)), a0_push=(8, 16), threshold_grid=False),
+    "spring_oscillator": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (8, 16)), a0_push=(16, 32),
+                              threshold_grid=False),
+    "open_chain": dict(weights=(.30, .10, .15, .20, 0., .25), push=("range", (8, 16)), a0_push=(16, 32), threshold_grid=False),
+}
+# settle statistic per scene (V14-core: first-order systems t_unfold, oscillators t_first_peak). The projectile's response never
+# stops changing (a push leaves a lasting velocity difference), so it uses t_line: ticks after the push end until the
+# difference reaches 3 sigma (the response has become visible). The open chain's position difference keeps growing (a push also
+# moves and spins the free chain), so it uses t_first_peak of the spring-length difference (the vibration). See settle().
+SETTLE_KEY = {"projectile": "t_line", "spring_oscillator": "t_first_peak", "open_chain": "t_first_peak_springs"}
+
+
+# ———————————————————— batched integrators ————————————————————
+def _rk4_walls(x, v, acc, h, r):
+    """One RK4 substep of x'' = acc(x, v) on [N, n, 2], then elastic walls at [r, BOX - r] by reflection."""
+    k1x, k1v = v, acc(x, v)
+    k2x, k2v = v+.5*h*k1v, acc(x+.5*h*k1x, v+.5*h*k1v)
+    k3x, k3v = v+.5*h*k2v, acc(x+.5*h*k2x, v+.5*h*k2v)
+    k4x, k4v = v+h*k3v, acc(x+h*k3x, v+h*k3v)
+    x = x+h/6*(k1x+2*k2x+2*k3x+k4x); v = v+h/6*(k1v+2*k2v+2*k3v+k4v)
+    lo, hi = r, BOX-r
+    below, above = x < lo, x > hi
+    x = np.where(below, 2*lo-x, np.where(above, 2*hi-x, x))
+    v = np.where(below | above, -v, v)
+    return x, v
+
+
+def _stepper(n, r, accel):
+    def step(q, u, P):
+        q = np.asarray(q, dtype=np.float64); N = len(q)
+        x = q[:, :2*n].reshape(N, n, 2); v = q[:, 2*n:4*n].reshape(N, n, 2)
+        u = np.asarray(u, dtype=np.float64)
+        acc = lambda xx, vv: accel(xx, vv, u, P)            # noqa: E731
+        for _ in range(SUB):
+            x, v = _rk4_walls(x, v, acc, 1./SUB, r)
+        return np.concatenate((x.reshape(N, -1), v.reshape(N, -1), q[:, 4*n:]), 1)
+    return step
+
+
+def _acc_projectile(m):
+    def acc(x, v, u, P):
+        a = -P["gamma"][:, None, None]*v+m.G0*u[:, None, :]
+        a[..., 1] -= P["g"][:, None]
+        return a
+    return acc
+
+
+def _acc_spring(m):
+    def acc(x, v, u, P):
+        peg = np.stack((P["peg_x"], P["peg_y"]), -1)[:, None, :]
+        mm = P["m0"][:, None, None]
+        return (-P["k"][:, None, None]*(x-peg)+m.F0*u[:, None, :])/mm-P["gamma"][:, None, None]*v
+    return acc
+
+
+def _acc_chain(m):
+    edges = ((0, 1), (1, 2))
+
+    def acc(x, v, u, P):
+        mm = np.stack([P[f"m{i}"] for i in range(3)], -1)[..., None]           # [N, 3, 1]
+        F = np.zeros_like(x)
+        for e, (i, j) in enumerate(edges):
+            d = x[:, j]-x[:, i]; L = np.linalg.norm(d, axis=-1, keepdims=True)
+            f = P["k"][:, None]*(L-P[f"l{e}"][:, None])*d/L
+            F[:, i] += f; F[:, j] -= f
+        F[:, 0] += m.F0*u
+        return F/mm-P["gamma"][:, None, None]*v
+    return acc
+
+
+ACC = {"projectile": _acc_projectile, "spring_oscillator": _acc_spring, "open_chain": _acc_chain}
+
+
+def _geometry_params(name, setup) -> dict:
+    if name == "spring_oscillator":
+        return {"peg_x": float(setup.geometry["peg"][0]), "peg_y": float(setup.geometry["peg"][1])}
+    if name == "open_chain":
+        assert tuple(setup.geometry["edges"]) == ((0, 1), (1, 2))
+        return {"l0": float(setup.geometry["lengths"][0]), "l1": float(setup.geometry["lengths"][1])}
+    return {}
+
+
+def scene_model(name: str) -> LN.SceneModel:
+    m = core.model(name)
+    coefs = tuple(m.COEFS)
+    n = m.NMAX
+
+    def draw_params(g, corner=None):
+        """A geometry id (the repository's stream-0 geometry of that id) and coefficients: the repository's training draw of that
+        id; corner coefficients replaced by a value in their weakest 10 % tail (one uniform each, in the corner's order)."""
+        tid = int(g.integers(0, 2**31-1))
+        params = dict(m.setup(tid).params)
+        for c, side in (corner or {}).items():
+            q = float(g.random())
+            params[c] = 0. if (side == "lo" and m.COEFS[c].p_zero > 0.) else m.COEFS[c].value(.1*q if side == "lo" else 1.-.1*q)
+        st = m.setup(tid, params=params)
+        return {"tid": float(tid), **{c: float(st.params[c]) for c in coefs}, **_geometry_params(name, st)}
+
+    def initial(g, p):
+        st = m.setup(int(p["tid"]), params={c: p[c] for c in coefs})
+        return m.start(st)[1]
+
+    return LN.SceneModel(name, _stepper(n, m.RADIUS, ACC[name](m)),
+                         lambda q: np.asarray(q)[..., :2*n].reshape(np.asarray(q).shape[:-1]+(n, 2)),
+                         draw_params, initial, CORNER[name])
+
+
+def models() -> dict:
+    return {name: scene_model(name) for name in core.V14_NEW}
+
+
+def check_against_repository(n: int = 24, ticks: int = 24, seed: int = 5) -> dict:
+    """Largest position gap (px) between the batched step and the repository's tick over `ticks` ticks, on trajectories that hit
+    no wall in the repository run (random actions in [-0.5, 0.5]); the count of skipped (walled) trajectories is reported."""
+    out = {}
+    for name, model in models().items():
+        m = core.model(name)
+        g = LN.rng(seed, 1)
+        worst, skipped = 0., 0
+        for i in range(n):
+            p = model.draw_params(LN.rng(seed, i, 16)); q0 = model.initial(None, p)
+            U = np.clip(g.uniform(-.5, .5, (S.HORIZON, 2)), -.5, .5)
+            st = m.setup(int(p["tid"]), params={c: p[c] for c in m.COEFS})
+            rec = {}
+            ref = m.advance(q0, U, st, 0, ticks, record=rec)
+            if any(e[1] == "wall" for e in rec.get("events", [])) or rec.get("contact_ticks"):
+                skipped += 1
+                continue
+            P = {k: np.array([v]) for k, v in p.items()}
+            q = q0[None]
+            for t in range(ticks):
+                q = model.step(q, U[None, t], P)
+                worst = max(worst, float(np.abs(model.positions(q[0])-model.positions(ref[t+1])).max()))
+        out[name] = {"max_gap_px": worst, "checked": n-skipped, "skipped_walls": skipped}
+    return out
+
+
+# ———————————————————— settle ————————————————————
+def settle(model: LN.SceneModel, R: dict, sigma: float, lengths=(1, 2, 4, 8, 16), magnitude: float = .35, n: int = 1000,
+           horizon: int = 48, seed: int = 78) -> dict:
+    """learnability.settle_times plus the two V14-new statistics (same draws, same seed): t_line (ticks after the push end
+    until the readout difference reaches 3 sigma; censored at horizon) and t_first_peak_springs (open chain: first local
+    maximum of the largest spring-length difference)."""
+    base = LN.settle_times(model, R, sigma, lengths, magnitude, n, horizon, seed)
+    g = LN.rng(seed, 1)
+    N = len(R["X"])
+    i = g.integers(0, N, n); t0 = g.integers(8, 41, n)
+    th = g.uniform(0, 2*math.pi, n); L = np.array(lengths)[g.integers(0, len(lengths), n)]
+    u0 = magnitude*np.stack((np.cos(th), np.sin(th)), -1)
+    P = LN.sub(R["P"], i)
+    qa, qb = R["X"][i, t0].copy(), R["X"][i, t0].copy()
+    d, ds = [], []
+    for t in range(int(L.max())+horizon):
+        u = np.where((t < L)[:, None], u0, 0.)
+        qa = model.step(qa, u, P); qb = model.step(qb, np.zeros_like(u), P)
+        pa, pb = model.positions(qa), model.positions(qb)
+        d.append(np.linalg.norm(pa-pb, axis=-1).max(-1))
+        if pa.shape[-2] > 1:
+            la = np.linalg.norm(np.diff(pa, axis=-2), axis=-1); lb = np.linalg.norm(np.diff(pb, axis=-2), axis=-1)
+            ds.append(np.abs(la-lb).max(-1))
+    D = np.stack(d, 1); DS = np.stack(ds, 1) if ds else None
+    tl, tfs = np.zeros(n), np.zeros(n)
+    for m in range(n):
+        tail = D[m, L[m]-1:L[m]-1+horizon+1]
+        hit = np.flatnonzero(tail >= LN.SEG_K*sigma)
+        tl[m] = int(hit[0]) if hit.size else horizon
+        if DS is not None:
+            ts = DS[m, L[m]-1:L[m]-1+horizon+1]
+            loc = np.flatnonzero(ts[:-1] >= ts[1:])
+            tfs[m] = int(loc[0]) if loc.size else horizon
+    pct = lambda x: {str(q): float(np.percentile(x, q)) for q in (50, 75, 90)}   # noqa: E731
+    base["t_line"] = pct(tl); base["t_line_censored"] = float((tl >= horizon).mean())
+    if DS is not None:
+        base["t_first_peak_springs"] = pct(tfs)
+    return base
+
+
+def settle_range(st: dict, key: str) -> tuple:
+    """p75-p90 of the scene's settle statistic (V14-core rule), at least 1."""
+    lo, hi = int(math.ceil(st[key]["75"])), int(math.ceil(st[key]["90"]))
+    return max(lo, 1), max(hi, lo, 1)
+
+
+# ———————————————————— rows (as tools/dset_v14_core.py) ————————————————————
+def floors(cal: dict) -> dict:
+    """{L: floor} for L = 1..32 from a calibration over LENGTHS (17-23: max of the 16 and 24 floors; 25-31: max of 24 and 32);
+    lengths with no floor are dropped."""
+    f = {int(k): v for k, v in cal.items() if not k.startswith("_")}
+    out = {L: f[L] for L in range(1, 17)}
+    for L in range(17, 33):
+        a, b = (16, 24) if L < 24 else (24, 32)
+        vals = [f[a], f[b]] if L not in (24, 32) else [f[L]]
+        out[L] = None if any(v is None for v in vals) else max(vals)
+    return {L: v for L, v in out.items() if v is not None}
+
+
+def build_row(system: str, fl: dict, settle_ticks: tuple) -> S.SystemSchedule:
+    """The v1.4 row of a sigma; a class whose every length is dropped gets weight 0 and its weight goes to A (V14-core rule)."""
+    sh = ROW_SHAPE[system]
+    w = list(sh["weights"])
+    lengths = {"A": S._spec_lengths(sh["push"]), "A0": range(sh["a0_push"][0], sh["a0_push"][1]+1),
+               "B": range(S.PULSE[0], S.PULSE[1]+1), "E": range(S.EXPLORE[0], S.EXPLORE[1]+1)}
+    for c, Ls in lengths.items():
+        if not any(L in fl for L in Ls):
+            i = S.CLASSES.index(c)
+            w[S.CLASSES.index("A")] += w[i]; w[i] = 0.
+    return S.SystemSchedule(tuple(w), sh["push"], settle_ticks, sh["a0_push"], threshold_grid=sh["threshold_grid"],
+                            settle=settle_ticks, gap=settle_ticks, amp=S.AmplitudeRule(fl))
+
+
+def calibrate(out_dir, sigmas=SIGMAS, n=400, keys=None, tag=""):
+    """keys: subset of the scenes (None: all); tag: suffix of the output file (parallel runs, merged by merge_calibration())."""
+    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir/f"calibration{tag}.json"
+    res = json.loads(path.read_text()) if path.exists() else {}
+    for name, model in models().items():
+        if keys and name not in keys:
+            continue
+        t = time.time()
+        R = LN.trajectories(model, 600, version="v13", seed=9, schedule_system=name)
+        st = {str(s): settle(model, R, s, n=800) for s in sigmas}
+        cal = LN.calibrate_u_min(model, LENGTHS, sigmas, n=n, schedule_system=name)
+        res[name] = {"settle": st, "floors": {str(s): {str(k): v for k, v in c.items()} for s, c in cal.items()}}
+        path.write_text(json.dumps(res, indent=1))
+        print(name, "calibrated", round(time.time()-t), "s", flush=True)
+
+
+def merge_calibration(out_dir, tags):
+    out_dir = Path(out_dir)
+    res = {}
+    for t in tags:
+        res.update(json.loads((out_dir/f"calibration{t}.json").read_text()))
+    (out_dir/"calibration.json").write_text(json.dumps(res, indent=1))
+
+
+def merge(out_dir, tags):
+    out_dir = Path(out_dir)
+    res = {}
+    for t in tags:
+        res.update(json.loads((out_dir/f"checks{t}.json").read_text()))
+    (out_dir/"checks.json").write_text(json.dumps(res, indent=1, default=str))
+    (out_dir/"checks.md").write_text(table(res))
+
+
+def check(out_dir, sigmas=SIGMAS, n=2000, n_corner=1000, keys=None, tag=""):
+    out_dir = Path(out_dir)
+    cal = json.loads((out_dir/"calibration.json").read_text())
+    res = {}
+    for name, model in models().items():
+        if keys and name not in keys:
+            continue
+        res[name] = {}
+        for sg in sigmas:
+            t = time.time()
+            fl = floors(cal[name]["floors"][str(sg)])
+            st = settle_range(cal[name]["settle"][str(sg)], SETTLE_KEY[name])
+            S.SYSTEMS_V14[name] = build_row(name, fl, st)
+            if sg == S.V14_SIGMA and name in S._systems_v14():
+                assert S._systems_v14()[name] == S.SYSTEMS_V14[name], f"registered {name} row differs from the calibration"
+            bank = LN.action_bank(name)
+            train = LN.trajectories(model, n, seed=8, schedule_system=name)
+            corner = LN.trajectories(model, n_corner, corner=model.corner, seed=7, schedule_system=name)
+            eff = {k: LN.segment_effects(model, R["P"], R["X"], R["U"], LN.segments_of(R["sched"], R["U"]))
+                   for k, R in (("train", train), ("corner", corner))}
+            res[name][str(sg)] = {
+                "floors": fl, "dropped_lengths": sorted(set(range(1, 33))-set(fl)), "settle": st,
+                "dropped_classes": [c for c, w0, w1 in zip(S.CLASSES, ROW_SHAPE[name]["weights"], S.SYSTEMS_V14[name].weights)
+                                    if w0 > 0 and w1 == 0],
+                "classes": {c: int(sum(s.cls == c for s in train["sched"])) for c in S.CLASSES},
+                "segments_corner": LN.segment_check(eff["corner"], sg), "segments_train": LN.segment_check(eff["train"], sg),
+                "exam_train": LN.exam_windows(model, train, bank, sg), "exam_corner": LN.exam_windows(model, corner, bank, sg),
+                "dg6_train": LN.step_displacement(model, train, READ_CAP_HINT),
+                "dg6_corner": LN.step_displacement(model, corner, READ_CAP_HINT),
+                "walls_train": wall_share(model, train)}
+            print(name, sg, "checked", round(time.time()-t), "s", flush=True)
+    S.SYSTEMS_V14.clear(); S.SYSTEMS_V14.update(S._systems_v14())
+    (out_dir/f"checks{tag}.json").write_text(json.dumps(res, indent=1, default=str))
+    (out_dir/f"checks{tag}.md").write_text(table(res))
+
+
+def wall_share(model, R) -> dict:
+    """Share of trajectories and of ticks with a body at a wall (centre within 0.5 px of r or BOX - r)."""
+    p = model.positions(R["X"]); r = core.model(model.name).RADIUS
+    at = ((p < r+.5) | (p > BOX-r-.5)).any(-1).any(-1)          # [N, T+1]
+    return {"trajectories": float(at.any(1).mean()), "ticks": float(at.mean())}
+
+
+def table(res) -> str:
+    """Markdown verdict table, every number read from the checks (nothing typed in)."""
+    cells = ("QA1/H8", "QA1/H16", "QA2/H8", "QA2/H16")
+    lines = ["| scene | sigma | dropped L | floor L=1/2/4/>=8 | settle | segments corner (worst cell) | segments train | "
+             "exam QA1 H8/H16, QA2 H8/H16 (train) | exam (corner) | step p95 / >64 px | walls (traj / ticks) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for key, by in res.items():
+        for sg, r in by.items():
+            fl = {int(k): v for k, v in r["floors"].items()}
+            f = "/".join(f"{fl[L]:.2f}" if L in fl else "drop" for L in (1, 2, 4, 8))
+            sc, st = r["segments_corner"], r["segments_train"]
+            ex = " / ".join(f"{r['exam_train'][c]['pass']:.2f}" for c in cells)
+            exc = " / ".join(f"{r['exam_corner'][c]['pass']:.2f}" for c in cells)
+            d = r["dg6_train"]; w = r["walls_train"]
+            dl = r["dropped_lengths"]
+            lines.append(f"| {key} | {sg} | {','.join(map(str, dl)) if dl else 'none'} | {f} | {r['settle'][0]}-{r['settle'][1]} | "
+                         f"{sc['pass_full']:.3f} ({sc['worst_cell']['cell']} {sc['worst_cell']['pass']:.2f}) | "
+                         f"{st['pass_full']:.3f} | {ex} | {exc} | {d['p95']:.0f} / {d['share_over_cap']:.3f} | "
+                         f"{w['trajectories']:.2f} / {w['ticks']:.3f} |")
+    return "\n".join(lines)+"\n"
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "selfcheck":
+        print(json.dumps(check_against_repository(), indent=1))
+    elif cmd == "check_key":                                  # check_key DIR NAME: one scene, all sigmas, file suffix _NAME
+        check(sys.argv[2], SIGMAS, keys=(sys.argv[3],), tag="_"+sys.argv[3])
+    elif cmd == "calibrate_key":                              # calibrate_key DIR NAME: one scene, all sigmas, file suffix _NAME
+        calibrate(sys.argv[2], SIGMAS, keys=(sys.argv[3],), tag="_"+sys.argv[3])
+    elif cmd in ("merge", "merge_calibration"):               # merge DIR NAME ...: the per-scene files into one
+        {"merge": merge, "merge_calibration": merge_calibration}[cmd](sys.argv[2], ["_"+k for k in sys.argv[3:]])
+    else:
+        sig = tuple(float(x) for x in sys.argv[3:]) or SIGMAS
+        {"calibrate": calibrate, "check": check}[cmd](sys.argv[2], sig)
