@@ -208,6 +208,46 @@ def test_unaimed_test_piece_uses_no_action_and_no_coefficient(monkeypatch):
         assert np.array_equal(a.geometry["radii"], b.geometry["radii"]) and a.params == b.params
 
 
+def test_explicit_action_prefix_for_experiment_group_members():
+    """Experiment groups: setup(actions=..., t_aim=... | sched=...) aims with that sequence's prefix. The id's own actions give
+    the default initial value bit for bit; a member transformed only after the start 32 keeps it; a different prefix gives
+    its own aim, whose contact happens at the aimed time under the member's actions."""
+    m = fresh()
+    moved = changed = 0
+    for tid in range(0, 120, 4):
+        p = m.plan(tid)
+        base = m.setup(tid)
+        own = m.setup(tid, actions=p["u"], t_aim=p["t_aim"])
+        via_sched = m.setup(tid, actions=p["u"], sched=p["schedule"])
+        for s in (own, via_sched):
+            assert np.array_equal(s.geometry["x0"], base.geometry["x0"]) and np.array_equal(s.geometry["v0"], base.geometry["v0"])
+            assert s.meta["prefix_given"] and s.meta["t_aim"] == p["t_aim"]
+        assert via_sched.meta["splice"] == p["splice"] and own.meta["splice"] == "given"
+        member = p["u"].copy(); member[32:] = np.clip(-1.7*member[32:], -.5, .5)          # G2-like change after the start
+        g2 = m.setup(tid, actions=member, t_aim=p["t_aim"])
+        assert np.array_equal(g2.geometry["x0"], base.geometry["x0"])
+        other = p["u"].copy(); other[:p["t_aim"]] = other[:p["t_aim"], ::-1]                # another prefix (axes swapped)
+        so = m.setup(tid, actions=other, t_aim=p["t_aim"])
+        changed += not np.array_equal(other, p["u"])
+        moved += not np.array_equal(so.geometry["x0"], base.geometry["x0"])
+        if so.geometry["aim_status"] == "aimed":
+            hit = first_collision(m, so, other)
+            assert abs(hit[0]-min(a["t_c"] for a in so.geometry["aims"] if "t_c" in a)) <= collisions.AIM_TOL
+        assert so.params == base.params                                                  # coefficients untouched
+    assert changed >= 15 and moved == changed           # every changed prefix re-aims (level-table ids have a zero prefix)
+    p = m.plan(3)
+    with pytest.raises(ValueError):
+        m.setup(3, actions=p["u"], t_aim=p["t_aim"]+1, sched=p["schedule"])            # disagrees with the schedule
+    with pytest.raises(ValueError):
+        m.setup(3, actions=p["u"])                                                     # no t_aim
+    with pytest.raises(ValueError):
+        m.setup(3, t_aim=16)
+    with pytest.raises(ValueError):
+        collisions.MODEL.setup(3, actions=p["u"], t_aim=16)
+    un = m.setup(3, aim=False, actions=p["u"], t_aim=p["t_aim"])                      # the unaimed piece ignores the prefix
+    assert np.array_equal(un.geometry["x0"], m.setup(3, aim=False).geometry["x0"])
+
+
 def test_coefficients_do_not_depend_on_the_protocol():
     """Stream 16 alone: the same coefficient vector under v1.2 and v1.3 (the aim and the actions never feed it)."""
     for t in range(50):

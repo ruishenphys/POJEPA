@@ -28,6 +28,10 @@ Dataset revision v1.3 (r10, approved by Jerry 2026-12-17 01:03 UTC; project fold
   4. `aim=False` (`setup(..., aim=False)`, `geometry(..., aim=False)`) is the unaimed test piece (`aim_status = unaimed`).
   5. `earliest_usable_start = t_aim` (<= 32, every registered start is >= 32). Setup meta carries protocol, aim_status, t_aim,
      splice, cls, cut_at_splice.
+- Experiment groups (G2 members act on transformed copies of a base schedule): `setup(id, ..., actions=u, t_aim=k)` or
+  `setup(id, ..., actions=u, sched=schedule)` aims with `u[:t_aim]` of that explicit sequence (`given_prefix`); stream 0 of the
+  id still gives every draw; `meta["prefix_given"]`. The id's own plan gives the default initial value bit for bit; a member
+  changed only after the start 32 keeps it; `aim=False` ignores the prefix.
 - `_wall_time`: three explicit cases with one tolerance `WALL_TOL = 1e-9 px`: initial penetration (`c < -WALL_TOL`: RuntimeError),
   on the wall (`-WALL_TOL <= c <= 0`: approaching -> 0; separating against the tilt -> back at the same level at `-2v/a`;
   resting and pressed -> RuntimeError, as before), inside (`c > 0`: closing root without cancellation). Grazing rounding bound
@@ -65,10 +69,10 @@ The two wall changes also act under v1.2; all DSET2 tests (28, including the ref
 
 ## 4. Tests
 
-`tests/test_dset3_m3_aim_wall.py` (18): plan = prefix + stream-21 suffix; split fallback; v1.2 untouched; aimed contact inside
+`tests/test_dset3_m3_aim_wall.py` (19, incl. the explicit-prefix interface): plan = prefix + stream-21 suffix; split fallback; v1.2 untouched; aimed contact inside
 the prefix for any coefficients; bit-identical initial value under changed masses, e, mu_t; prefix-only (NaN-poisoned suffix,
 other suffix stream); forced aim failure keeps the unaimed value and redraws nothing; unaimed piece uses no action; coefficients
 independent of the protocol; continuous-time gaps on generated v1.3 trajectories; `_wall_time` cases against a 60-digit
 reference; grazing (wall and pair); corner (mid-tick, exact tick end, disc pressed into a corner); consecutive collisions
 against a wall (e = 1 closed form, e = 0.5 with tilt); Newton's cradle of touching discs; random packed layouts near walls.
-Deliberate breakages: 15 / 15 caught (one was missed at first, overlapping approaching pairs; the cradle test was added).
+Deliberate breakages: 15 / 15 caught, plus 3 / 3 on the explicit-prefix interface (one was missed at first, overlapping approaching pairs; the cradle test was added).

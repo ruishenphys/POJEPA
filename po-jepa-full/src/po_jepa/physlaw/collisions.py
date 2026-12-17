@@ -336,7 +336,30 @@ class UnequalCollisions(LawModel):
     def n_of(self, setup):
         return setup.geometry["n"]
 
-    def geometry(self, trajectory_id, shape, aim=True):
+    def given_prefix(self, actions, t_aim=None, sched=None):
+        """v1.3, experiment groups (G2 members act on transformed copies of a base schedule): the aiming prefix taken from an
+        explicit action sequence instead of the id's own plan. actions: float64[64, 2] (prefix and suffix); t_aim: the splice
+        tick, or sched (a schedule.Schedule whose segment boundaries give it via schedule.prefix_split). → a hashable record
+        (t_aim, splice, cls, prefix bytes) that geometry() / setup() accept as `prefix`. Only actions[:t_aim] is kept."""
+        if self.protocol != "v1.3":
+            raise ValueError("explicit aiming prefixes exist under protocol v1.3 only")
+        u = core.check_actions(actions)
+        if u.shape[0] != core.horizon(self.name):
+            raise ValueError("actions must cover the whole horizon")
+        splice, cls = "given", None
+        if sched is not None:
+            t_sched, splice = schedule.prefix_split(sched)
+            cls = sched.cls
+            if t_aim is not None and int(t_aim) != t_sched:
+                raise ValueError(f"t_aim {t_aim} disagrees with the schedule's splice {t_sched}")
+            t_aim = t_sched
+            if not np.array_equal(sched.u[:t_aim], u[:t_aim]):
+                raise ValueError("the schedule's prefix differs from actions[:t_aim]")
+        if type(t_aim) is not int or not 1 <= t_aim <= min(schedule.STARTS):
+            raise ValueError("t_aim must be an int in [1, 32] (or give sched)")
+        return ("given", t_aim, splice, cls, u[:t_aim].tobytes())
+
+    def geometry(self, trajectory_id, shape, aim=True, prefix=None):
         """Initial values with the anchored collisions (stream 0 for every draw; the id's commanded actions, stream 1, only to
         carry the drawn contact configuration back to t = -1; no coefficient). Cached per (id, shape).
 
@@ -369,12 +392,14 @@ class UnequalCollisions(LawModel):
         for n = 5 disc 4 aimed like disc 2 of three_disc."""
         if self.protocol == "v1.2" and not aim:
             raise ValueError("the unaimed test piece exists under protocol v1.3 only")
-        key = (trajectory_id, shape, bool(aim))
+        if prefix is not None and (self.protocol != "v1.3" or not aim or prefix[0] != "given"):
+            raise ValueError("prefix: a given_prefix() record, for the aimed v1.3 geometry only")
+        key = (trajectory_id, shape, bool(aim)) if prefix is None else (trajectory_id, shape, True, prefix)
         if key not in self._geometry_cache:
             if len(self._geometry_cache) >= GEOMETRY_CACHE:
                 self._geometry_cache.pop(next(iter(self._geometry_cache)))
             self._geometry_cache[key] = (self._draw_geometry(trajectory_id, shape) if self.protocol == "v1.2"
-                                         else self._draw_geometry_v13(trajectory_id, shape, bool(aim)))
+                                         else self._draw_geometry_v13(trajectory_id, shape, bool(aim), prefix))
         geo = self._geometry_cache[key]
         return {k: (v.copy() if isinstance(v, np.ndarray) else list(v) if isinstance(v, list) else v) for k, v in geo.items()}
 
@@ -487,7 +512,7 @@ class UnequalCollisions(LawModel):
                 return x, v
         raise RuntimeError(f"{NAME}: no unaimed layout among {len(block)} candidates")
 
-    def _draw_geometry_v13(self, trajectory_id, shape, aim):
+    def _draw_geometry_v13(self, trajectory_id, shape, aim, prefix=None):
         """Initial values under dataset v1.3 (r10 §3.4). Stream 0, fixed order: the v1.2 head (scene coin, count coin, radii,
         orientations, spins, contact-time uniforms, follower uniforms, impact parameters), then the unaimed block
         [UNAIMED_TRIES, 5, 4], then the layout attempts of the aim.
@@ -502,9 +527,14 @@ class UnequalCollisions(LawModel):
         aim=False is the unaimed test piece (item 5): the unaimed initial value, no aim at all (aim_status = unaimed).
         earliest_usable_start = t_aim (the initial value is a function of streams 0 and 1 up to t_aim)."""
         g = core.rng(self.name, trajectory_id, core.STREAM_INIT)
-        plan = self.plan(trajectory_id)
-        t_aim = plan["t_aim"]
-        u_prefix = plan["u"][:t_aim].copy()       # the only actions the aim may read
+        if prefix is None:
+            plan = self.plan(trajectory_id)
+            t_aim = plan["t_aim"]
+            u_prefix = plan["u"][:t_aim].copy()       # the only actions the aim may read
+        else:                                         # explicit prefix (given_prefix): same rules, other actions
+            _, t_aim, splice, cls, raw = prefix
+            u_prefix = np.frombuffer(raw, dtype=np.float64).reshape(t_aim, 2).copy()
+            plan = {"splice": splice, "cls": cls, "cut": splice == "split"}
         scene_coin, count_coin = g.random(), g.random()
         radii = g.uniform(*RADII, 5)
         theta = g.uniform(0., 2*math.pi, 5)
@@ -634,11 +664,18 @@ class UnequalCollisions(LawModel):
         return out+(["mu_t"] if scene == "spin_friction" else [])
 
     def setup(self, trajectory_id: int, mode: str = "train", shape: str | None = None, worlds: int | None = None,
-              palette: str = "main", params: dict | None = None, aim: bool = True) -> Setup:
-        """aim=False: the unaimed test piece of v1.3 (r10 §3.4 item 5); same id, coefficients and actions, no aim."""
+              palette: str = "main", params: dict | None = None, aim: bool = True, actions=None, t_aim=None,
+              sched=None) -> Setup:
+        """aim=False: the unaimed test piece of v1.3 (r10 §3.4 item 5); same id, coefficients and actions, no aim.
+        actions (v1.3, experiment groups): aim with actions[:t_aim] of this explicit sequence instead of the id's own plan;
+        t_aim or sched (given_prefix) says where the prefix ends. Stream 0 of trajectory_id still gives every draw; the
+        caller simulates with the same `actions`. meta["prefix_given"] = True."""
         if shape is not None and shape not in self.SHAPES:
             raise ValueError(f"{self.name}: shape must be one of {self.SHAPES} or None")
-        geometry = self.geometry(trajectory_id, shape, aim)
+        prefix = None if actions is None else self.given_prefix(actions, t_aim, sched)
+        if actions is None and (t_aim is not None or sched is not None):
+            raise ValueError("t_aim / sched go with actions")
+        geometry = self.geometry(trajectory_id, shape, aim, prefix if aim else None)
         drawn, meta = self.draw_coefficients(trajectory_id, mode, geometry["scene"], geometry["n"], worlds)
         if params is not None:
             unknown = set(params)-set(self.COEFS)
@@ -648,7 +685,8 @@ class UnequalCollisions(LawModel):
             meta = {**meta, "override": tuple(sorted(params))}
         meta = {**meta, **self.scene_ids_of(geometry, drawn), "earliest_usable_start": geometry["earliest_usable_start"]}
         if self.protocol == "v1.3":
-            meta = {**meta, "protocol": "v1.3", **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")}}
+            meta = {**meta, "protocol": "v1.3", **{k: geometry[k] for k in ("aim_status", "t_aim", "splice", "cls", "cut_at_splice")},
+                    "prefix_given": prefix is not None}
         return Setup(self.name, trajectory_id, drawn, meta, geometry,
                      core.appearance(self.name, trajectory_id, geometry["n"], palette))
 
