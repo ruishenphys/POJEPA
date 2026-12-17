@@ -573,3 +573,22 @@ def test_rest_projection_reviewer_triangle_keeps_separation():
     assert abs(r[("collision", (0, 1))]) < 1e-15
     np.testing.assert_allclose([r[("collision", (0, 2))], r[("collision", (1, 2))]], [5.5e-7, 5.5e-7], rtol=1e-6)
     assert [p for p, *_ in hits] == [(0, 1)] and hits[0][3] > 0
+
+
+# ———————————————————— review fix6 (DSET3-F1-fix5 re-review findings) ————————————————————
+def test_rest_projection_counts_forces_of_pressed_neighbours():
+    """fix5 review P1-1: the rest test used the free g'' only. Reviewer's four-disc state: after the plastic impulse of (0, 1),
+    pair (0, 2) separates at 5.56e-7 px/tick; its free g'' is -0.112 but with the normal force of the pressed pair (0, 1) it is
+    +0.982 px/tick^2, so it accelerates apart and must not be rested (fix5 applied a -2.2e-7 tensile impulse). g'' now includes
+    the forces of the contacts that stay pressed (constrain over the post-impulse contact set without the candidates)."""
+    x = np.array([[100., 100.], [118., 100.], [109., 100.+9*math.sqrt(3)], [215., 199.]])
+    v = np.array([[1e-7, 0.], [-1e-7, 0.], [0., 5.5e-7/(math.sqrt(3)/2)], [0., 0.]])
+    s = make(x, v, [(0, 1), (1, 2), (0, 2), (2, 3), (0, 3)], [38., 50., 58., 52., 42.], [.5, .625, 1.25, 1.125],
+             mechanics.K_A, 0.)
+    y = M.pack(x, v, 0., 0.)
+    plain = M._impulses(y, [("collision", (0, 1))], 4, s, False)[0]                 # no rest projection
+    out = M._impulses(y, [("collision", (0, 1))], 4, s, False, np.zeros(2))[0]
+    r0, r1 = M._rates(plain, 4), M._rates(out, 4)
+    assert r0[("collision", (0, 2))] > 5e-7
+    assert r1[("collision", (0, 2))] == pytest.approx(r0[("collision", (0, 2))], rel=1e-9)
+    np.testing.assert_array_equal(out, plain)
