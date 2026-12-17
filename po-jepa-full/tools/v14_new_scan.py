@@ -250,3 +250,22 @@ def settle_job(args):
     _, _, _, d = response(m, st, q0, L, amp*np.array([math.cos(th), math.sin(th)]), after=32)
     after = d[L:]                                           # index 0 = push end
     return int(np.argmax(after)), after.tolist(), st.params
+
+
+def settle_internal_job(args):
+    """(name, tid, L, amp) → (time of the peak after the push end, series) of the response with the centre-of-mass drift removed
+    (free-floating multi-body scenes: a push also moves the whole chain, so the plain response keeps growing). Same draws as
+    settle_job for the same tid."""
+    name, tid, L, amp = args
+    m = make_model(name, None)
+    g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([1703, 79, tid])))
+    th = g.uniform(0., 2*math.pi)
+    st = m.setup(tid)
+    q0 = m.start(st, substeps=SCAN_SUBSTEPS)[1]
+    u = np.zeros((HORIZON, 2)); u[:L] = amp*np.array([math.cos(th), math.sin(th)])
+    a = m.advance(q0, u, st, 0, L+32, substeps=SCAN_SUBSTEPS); b = m.advance(q0, 0*u, st, 0, L+32, substeps=SCAN_SUBSTEPS)
+    xa = readout(m, a, st); xb = readout(m, b, st)
+    ms = np.array([st.params[f"m{i}"] for i in range(m.NMAX)])[None, :, None]
+    ca = (xa*ms).sum(1, keepdims=True)/ms.sum(); cb = (xb*ms).sum(1, keepdims=True)/ms.sum()
+    d = np.linalg.norm((xa-ca)-(xb-cb), axis=-1).max(-1)[L:]         # index 0 = push end (advance returns the start state first)
+    return int(np.argmax(d)), d.tolist()

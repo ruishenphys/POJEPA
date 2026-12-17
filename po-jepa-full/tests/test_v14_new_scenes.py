@@ -72,10 +72,10 @@ def test_coefficient_tables(name):
 
 
 def test_declared_ranges_and_gains():
-    assert (P.G0, P.COEFS["g"].lo, P.COEFS["g"].hi, P.COEFS["gamma"].hi) == (1., .12, .36, .05)
-    assert (S.F0, S.COEFS["m0"].lo, S.COEFS["m0"].hi, S.COEFS["k"].lo, S.COEFS["k"].hi) == (2., .5, 2., .03, .12)
-    assert C.F0 == 2. and (C.L_LO, C.L_HI) == (54., 90.) and C.NMAX == 3
-    assert C.COEFS["k"].lo == pytest.approx(2*(2*math.pi/24)**2/2)
+    assert (P.G0, P.COEFS["g"].lo, P.COEFS["g"].hi, P.COEFS["gamma"].hi) == (1.5, .12, .36, .05)
+    assert (S.F0, S.COEFS["m0"].lo, S.COEFS["m0"].hi, S.COEFS["k"].lo, S.COEFS["k"].hi, S.COEFS["gamma"].hi, S.OFFSET, S.SPEED) == (3., .5, 2., .015, .06, .06, 50., 2.)
+    assert C.F0 == 3. and (C.L_LO, C.L_HI) == (54., 90.) and C.NMAX == 3
+    assert (C.COEFS["k"].lo, C.COEFS["k"].hi, C.COEFS["gamma"].hi) == (2*(2*math.pi/24)**2/4, 2*(2*math.pi/24)**2, .1)
 
 
 # ———————————————————— projectile ————————————————————
@@ -104,7 +104,7 @@ def test_projectile_action_is_an_acceleration_with_drag():
     s = with_geometry(P, s, x0=np.array([[100., 80.]]), v0=np.array([[-1., 3.]]))
     u = np.zeros((32, 2)); u[:] = [.25, .4]
     x = P.readout_target(P.trajectory(s, u), s)[:, 0]
-    a = np.array([1.*.25, 1.*.4-.3])
+    a = np.array([P.G0*.25, P.G0*.4-.3])
     # tick -1 has u = 0 (prehistory), so start the closed form at tick 0 from the simulated state
     st0 = P.trajectory(s, u)[1]
     ref = flight(st0[:2], st0[2:4], a, .04, np.arange(0, 33))
@@ -142,7 +142,7 @@ def test_spring_oscillator_matches_the_damped_closed_form():
     u = np.zeros((32, 2)); u[:] = [.3, -.2]
     st = S.trajectory(s, u)
     x = S.readout_target(st, s)[1:, 0]-peg
-    ref = damped(st[1, :2]-peg, st[1, 2:4], 2.*np.array([.3, -.2]), .07, 1.3, .05, np.arange(0, 33))
+    ref = damped(st[1, :2]-peg, st[1, 2:4], S.F0*np.array([.3, -.2]), .07, 1.3, .05, np.arange(0, 33))
     assert np.abs(x-ref).max() < 1e-8
 
 
@@ -166,7 +166,7 @@ def test_spring_force_response_scales_with_inverse_mass():
     x, v, _, _ = S.unpack(S.initial(s), 1)
     a0 = S.accel(x, v, np.zeros(2), s)[0]
     a1 = S.accel(x, v, np.array([.5, -.25]), s)[0]
-    assert np.allclose(a1-a0, 2.*np.array([[.5, -.25]])/s.params["m0"], atol=1e-14)
+    assert np.allclose(a1-a0, S.F0*np.array([[.5, -.25]])/s.params["m0"], atol=1e-14)
 
 
 # ———————————————————— open chain ————————————————————
@@ -183,7 +183,7 @@ def test_open_chain_has_two_springs_and_pushes_disc_0():
     assert s.geometry["edges"] == ((0, 1), (1, 2)) and s.geometry["topology"] == "chain"
     x, v, _, _ = C.unpack(C.initial(s), 3)
     a0 = C.accel(x, v, np.zeros(2), s)[0]; a1 = C.accel(x, v, np.array([.4, .1]), s)[0]
-    assert np.allclose(a1[0]-a0[0], 2.*np.array([.4, .1])/s.params["m0"], atol=1e-14)
+    assert np.allclose(a1[0]-a0[0], C.F0*np.array([.4, .1])/s.params["m0"], atol=1e-14)
     assert np.array_equal(a1[1:], a0[1:])
 
 
@@ -295,7 +295,7 @@ def test_initial_draws_follow_the_declared_stream_0_order():
         st = P.initial(P.setup(tid))
         assert np.allclose(st[:4], [x, y, sp*math.cos(an), sp*math.sin(an)], rtol=0, atol=1e-12)
         g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([1703, 1034, tid, 0])))
-        peg = g.uniform(108., 148., 2); r = 24.*math.sqrt(g.random()); a = g.uniform(0., 2*math.pi)
+        peg = g.uniform(108., 148., 2); r = 50.*math.sqrt(g.random()); a = g.uniform(0., 2*math.pi)
         s = S.setup(tid)
         assert np.allclose(s.geometry["peg"], peg, atol=0) and np.allclose(S.initial(s)[:2], peg+r*np.array([math.cos(a), math.sin(a)]),
                                                                           atol=1e-12)

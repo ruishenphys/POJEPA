@@ -64,7 +64,7 @@ class Projectile(_Catalogued, DiscSystem):
     RADIUS = 10.
     NMAX = 1
     COLLIDE = False
-    G0 = 1.                       # px/tick^2 per unit u: the action is an acceleration (kinematics system)
+    G0 = 1.5                      # px/tick^2 per unit u: the action is an acceleration (kinematics system)
     G_LO, G_HI, G_EXT = .12, .36, .48
     GAMMA_HI = .05
     X_LO, X_HI, Y_LO, Y_HI = 40., 216., 24., 120.
@@ -179,13 +179,13 @@ class SpringOscillator(_Catalogued, DiscSystem):
     RADIUS = 10.
     NMAX = 1
     COLLIDE = False
-    F0 = 2.
+    F0 = 3.                       # V14-new scan design S-B: 3-sigma response at the weakest corner down to L = 2 (sigma 2.3)
     M_LO, M_HI, M_EXT = .5, 2., 3.
-    K_LO, K_HI, K_EXT = .03, .12, .16
-    GAMMA_HI = .12
+    K_LO, K_HI, K_EXT = .015, .06, .08
+    GAMMA_HI = .06
     PEG_LO, PEG_HI = 108., 148.
-    OFFSET = 24.
-    SPEED = 1.5
+    OFFSET = 50.
+    SPEED = 2.
     PEG_RADIUS = 3.
     PEG_COLOR = np.array([200., 200., 205.])
     COEFS = {"m0": Coef(M_LO, M_HI, M_HI, M_EXT, term="inertia", unit="mass"),
@@ -307,7 +307,8 @@ class SpringOscillator(_Catalogued, DiscSystem):
 class OpenChain(_Catalogued, OscillatorNet):
     """The M1 law (OscillatorNet: m_i x_i'' = sum_j k (|x_j - x_i| - l_ij) e_ij - c_i x_i' + delta_i0 F0 u) on an open chain
     0 - 1 - 2 (two springs, free-floating, push on end disc 0). Coefficients as M1 for three bodies: m0, m1, m2, one shared k,
-    one shared gamma. Geometry (stream 0, independent of the coefficients): rest lengths L01, L12 in [L_LO, L_HI], interior
+    one shared gamma; k in [K_A/4, K_A] and gamma in [0, 0.1] with F0 = 3 (V14-new scan design C-B: softer and less damped than
+    M1 so that pushes of 3-16 ticks stay readable at the weakest corner). Geometry (stream 0, independent of the coefficients): rest lengths L01, L12 in [L_LO, L_HI], interior
     angle at disc 1 in [ANGLE_LO, ANGLE_HI] (pi = straight), rotation, centre, initial offsets in a disc of radius
     DISPLACEMENT per body, rigid spin. The ends 0 and 2 are not connected: the chain bends freely (zero-frequency mode); the
     disc contact of M1 (v1.3, r10 §5 F1) stays on as a guard and contact ticks are flagged (the rest-length and angle ranges
@@ -319,9 +320,10 @@ class OpenChain(_Catalogued, OscillatorNet):
     ANGLE_LO, ANGLE_HI = math.radians(100.), math.radians(180.)
     CENTER_LO, CENTER_HI = 104., 152.
     SHAPES = ()
+    F0 = 3.                         # V14-new scan design C-B: 3-sigma response at the weakest corner down to L = 3 (sigma 2.3)
     COEFS = {**{f"m{i}": Coef(.5, 2., 2., 3., term="inertia", unit="mass") for i in range(3)},
-             "k": Coef(K_A/2, 4*K_A, 4*K_A, 5*K_A, term="spring", unit="mass/tick^2"),
-             "gamma": Coef(0., .4, log=False, p_zero=.35, term="damping", unit="1/tick")}
+             "k": Coef(K_A/4, K_A, K_A, 1.25*K_A, term="spring", unit="mass/tick^2"),
+             "gamma": Coef(0., .1, log=False, p_zero=.35, term="damping", unit="1/tick")}
     COORDS = {"log_m0": "ln m0 (absolute via the known force F0 u on disc 0; needs a non-zero action in the context)",
               "log_m1": "ln m1", "log_k": "ln k (shared by both springs)", "gamma": "c_i / m_i (shared by every disc)"}
 
