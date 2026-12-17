@@ -122,6 +122,9 @@ def test_layout_rejects_inconsistent_ranges():
         lc.Layout(1600, range(1500, 1800), range(1800, 2000), 2000, {"x": ("a",)})
     with pytest.raises(ValueError):
         lc.Layout(1600, range(1600, 1800), range(1800, 2000), 2000, {"x": ("a",), "y": ("a",)})
+    for start in (100000.5, 100000.0, "100000", True):
+        with pytest.raises(ValueError):
+            lc.Layout(1600, range(1600, 1800), range(1800, 2000), start, {"x": ("a",)})
 
 
 # ---------------------------------------------------------------- statistics ----

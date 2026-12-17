@@ -81,6 +81,8 @@ class Layout:
             raise ValueError("validation and test must be non-empty contiguous ranges")
         if self.validation.start != self.base_train or self.test.start != self.validation.stop:
             raise ValueError("layout must be train [0, base_train), validation, test, contiguous in that order")
+        if type(self.extension_start) is not int:
+            raise ValueError("extension_start must be an integer")
         if self.extension_start < self.test.stop:
             raise ValueError("extensions must be numbered after the test ids")
         if not self.systems:
