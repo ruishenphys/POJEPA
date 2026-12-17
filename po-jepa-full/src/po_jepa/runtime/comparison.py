@@ -574,8 +574,10 @@ def validate_condition(model, features, output, device, config):
                         data.stack_controls([w.inputs.controls for w in windows]),
                         torch.cat([w.inputs.duration for w in windows]), grid,
                         torch.cat([w.target.raw_z for w in windows]), config))
-                if any(v.shape != (4,) or not torch.isfinite(v).all() for v in values.values()):
-                    raise ValueError("four finite values per validation metric required")
+                if any(v.shape != (4,) for v in values.values()):
+                    raise ValueError("four values per validation metric required")
+                if any(not torch.isfinite(v).all() for v in values.values()):   # ACTS1-fix3: count and finiteness apart
+                    raise ValueError("nonfinite validation metric values")
                 for name in totals: totals[name] += values[name].sum().item()
                 count += 4
                 data.cache._write_json(output/f"{offset:04d}.json", dict(queries=[asdict(q) for q in rows],

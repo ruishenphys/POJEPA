@@ -118,6 +118,16 @@ FIRST_ROUND_WIDTHS = dict(dynamic_dim=64, condition_width=64, query_dim=32, spec
                           action_hidden_width=64)
 
 
+def _nonfinite_real(value) -> bool:
+    """ACTS1-fix3: a real number (not bool) that is NaN or infinite, or too large for a float."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return False
+    try:
+        return not math.isfinite(value)
+    except OverflowError:
+        return True
+
+
 @dataclass(frozen=True)
 class DynamicsConfig:
     """冻结的动力学结构与初始化配置。
@@ -167,8 +177,10 @@ class DynamicsConfig:
             raise ValueError("forcing_space must be 'modal' or 'token'")
         if type(self.complement) is not str or self.complement not in ("none", "shared"):
             raise ValueError("complement must be 'none' or 'shared'")
-        if type(self.cutoff_taper) is not float or not math.isfinite(self.cutoff_taper) or not 0 <= self.cutoff_taper < 1:
-            raise ValueError("cutoff_taper must be a finite float in [0, 1) (0 turns it off)")
+        if type(self.cutoff_taper) is float and not math.isfinite(self.cutoff_taper):   # ACTS1-fix3
+            raise ValueError("cutoff_taper is nonfinite")
+        if type(self.cutoff_taper) is not float or not 0 <= self.cutoff_taper < 1:
+            raise ValueError("cutoff_taper must be a float in [0, 1) (0 turns it off)")
         if self.cutoff_taper > 0 and self.complement != "shared":
             raise ValueError("cutoff_taper needs complement 'shared' (it pulls the modes near the cutoff onto A(lambda_perp))")
         if type(self.complement_eigenvalue) is not str or self.complement_eigenvalue not in COMPLEMENT_EIGENVALUES:
@@ -190,8 +202,10 @@ class DynamicsConfig:
             raise ValueError(f"bounded_expansion must be one of {BOUNDED_EXPANSIONS}")
         for name in BOUNDED_EXPANSION_NUMBERS:
             value = getattr(self, name)
-            if type(value) is not float or not math.isfinite(value) or value < 0:
-                raise ValueError(f"{name} must be a finite non-negative float")
+            if type(value) is float and not math.isfinite(value):   # ACTS1-fix3
+                raise ValueError(f"{name} is nonfinite")
+            if type(value) is not float or value < 0:
+                raise ValueError(f"{name} must be a non-negative float")
         if self.bounded_expansion == "off":
             if any(getattr(self, name) != BOUNDED_EXPANSION_DEFAULTS[name] for name in BOUNDED_EXPANSION_NUMBERS):
                 raise ValueError("the bounded-expansion parameters must keep their defaults when bounded_expansion is 'off'")
@@ -221,8 +235,8 @@ class DynamicsConfig:
                 valid = not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(value) and value > 0
             except OverflowError:
                 valid = False
-            if not valid:
-                raise ValueError(f"{name} must be a finite positive real number")
+            if not valid:                                         # ACTS1-fix3: say nonfinite only for a non-finite value
+                raise ValueError(f"{name} is nonfinite" if _nonfinite_real(value) else f"{name} must be a positive real number")
 
 
 @dataclass(frozen=True)
@@ -249,8 +263,8 @@ class IntegratorConfig:
                 valid = not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(value) and value > 0
             except OverflowError:
                 valid = False
-            if not valid:
-                raise ValueError(f"{name} must be a finite positive real number")
+            if not valid:                                         # ACTS1-fix3: say nonfinite only for a non-finite value
+                raise ValueError(f"{name} is nonfinite" if _nonfinite_real(value) else f"{name} must be a positive real number")
         if self.phi1_threshold != 1e-4:
             raise ValueError("phi1_threshold must be the fixed first-round value 1e-4")
         if type(self.phi1_order) is not int or self.phi1_order != 6:
@@ -650,8 +664,10 @@ class ModalDynamics(nn.Module):
         nn.init.zeros_(self.condition_trunk[0].bias)
         for name in ("initial_damping", "head_weight_std"):
             value = torch.tensor(float(getattr(config, name)), device="cpu", dtype=torch.float32)
-            if not torch.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be representable as finite positive float32 for initialization")
+            if not torch.isfinite(value):                         # ACTS1-fix3
+                raise ValueError(f"{name} is nonfinite as float32 for initialization")
+            if value <= 0:
+                raise ValueError(f"{name} must be representable as positive float32 for initialization")
         self.gamma_head = nn.Linear(config.condition_width, config.dynamic_dim//2, bias=True, device="cpu", dtype=torch.float32)
         self.omega_head = nn.Linear(config.condition_width, config.dynamic_dim//2, bias=True, device="cpu", dtype=torch.float32)
         nn.init.normal_(self.gamma_head.weight, mean=0., std=config.head_weight_std)
@@ -1167,8 +1183,12 @@ class ModalDynamics(nn.Module):
             raise TypeError("coords must be a tensor")
         if coords.is_nested or coords.layout != torch.strided or coords.device.type != "cpu" or coords.dtype != torch.float64:
             raise ValueError("coords must use the original dense CPU float64 grid protocol")
-        if coords.shape != (x.shape[1], 2) or coords.requires_grad or not torch.isfinite(coords).all() or (coords < 0).any() or (coords > 1).any():
-            raise ValueError("coords must have shape [N,2], be finite in [0,1] and have no gradients")
+        if coords.shape != (x.shape[1], 2) or coords.requires_grad:
+            raise ValueError("coords must have shape [N,2] and no gradients")
+        if not torch.isfinite(coords).all():                     # ACTS1-fix3
+            raise ValueError("coords are nonfinite")
+        if (coords < 0).any() or (coords > 1).any():
+            raise ValueError("coords must lie in [0,1]")
         coords_model = coords.to(device=x.device, dtype=torch.float32)
         pooled = self.pool_context(x)
         bounded = self.bounded_weights() if self.token_mode else None
@@ -1432,8 +1452,10 @@ class ModalDynamics(nn.Module):
                     or value.device.type != "cpu" or value.dtype != torch.float64
                     or value.shape != (batch,) or value.requires_grad):
                 raise ValueError(f"{name} must be CPU float64 [B] without gradients")
-            if not torch.isfinite(value).all() or (value < 0).any():
-                raise ValueError(f"{name} must be finite and nonnegative")
+            if not torch.isfinite(value).all():                  # ACTS1-fix3
+                raise ValueError(f"{name} is nonfinite")
+            if (value < 0).any():
+                raise ValueError(f"{name} must be nonnegative")
         # 端点容差不能补足控制路径实际未覆盖的正尾段。
         if (duration > controls.duration).any():
             raise ValueError("control path does not strictly cover requested duration")

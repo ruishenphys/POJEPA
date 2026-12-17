@@ -165,8 +165,10 @@ class GraphSpectrum(nn.Module):
         if not torch.allclose(q @ q.T, torch.eye(16, device="cpu", dtype=torch.float64), atol=1e-5, rtol=1e-4):
             raise ValueError("q must retain orthonormal rows within float32 storage precision")
         sx2, sz2 = sigma_x.square(), sigma_z.square()
-        if sigma_x <= 0 or sigma_z <= 0 or sx2 <= 0 or sz2 <= 0 or not torch.isfinite(sx2+sz2):
-            raise ValueError("bandwidth buffers and squared denominators must be finite and positive")
+        if not torch.isfinite(sigma_x) or not torch.isfinite(sigma_z) or not torch.isfinite(sx2+sz2):   # ACTS1-fix3
+            raise ValueError("bandwidth buffers or squared denominators are nonfinite")
+        if sigma_x <= 0 or sigma_z <= 0 or sx2 <= 0 or sz2 <= 0:
+            raise ValueError("bandwidth buffers and squared denominators must be positive")
         return q, sx2, sz2
 
     def affinity(self, x: Tensor, grid: GridSpec) -> Tensor:
@@ -219,8 +221,10 @@ class GraphSpectrum(nn.Module):
         if not torch.allclose(affinity, affinity.transpose(-1, -2), atol=atol, rtol=rtol):
             raise ValueError("affinity must be symmetric within diagnostic tolerances")
         degree = affinity.sum(dim=-1)
-        if not torch.isfinite(degree).all() or torch.any(degree <= 0):
-            raise ValueError("affinity degree must be finite and positive")
+        if not torch.isfinite(degree).all():                     # ACTS1-fix3
+            raise ValueError("affinity degree is nonfinite")
+        if torch.any(degree <= 0):
+            raise ValueError("affinity degree must be positive")
         inv_sqrt_degree = degree.rsqrt()
         nodes = affinity.shape[-1]
         laplacian = (torch.eye(nodes, dtype=affinity.dtype, device=affinity.device)[None, :, :]

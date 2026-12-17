@@ -456,8 +456,10 @@ class Painter(nn.Module):
             if spec["action_response"] not in ACTION_RESPONSES:
                 raise ValueError(f"painter action_response must be one of {ACTION_RESPONSES} (leave the key out to switch it off)")
             self.action_response = spec["action_response"]
-            if type(response_scale) is not float or not math.isfinite(response_scale) or response_scale <= 0:
-                raise ValueError("the action response channel needs a finite positive float response_scale")
+            if type(response_scale) is float and not math.isfinite(response_scale):   # ACTS1-fix3
+                raise ValueError("the action response channel's response_scale is nonfinite")
+            if type(response_scale) is not float or response_scale <= 0:
+                raise ValueError("the action response channel needs a positive float response_scale")
             self.response_scale = response_scale
             self.response = nn.Linear(dynamic_dim, width, bias=False, device="cpu", dtype=torch.float32)
 
@@ -511,9 +513,12 @@ class Painter(nn.Module):
 def _temporal_duration(duration: Tensor, batch: int) -> None:
     """PAINT：画图部分的时长输入是无梯度 CPU float64 [B]、有限、非负（和动力学的 duration 合同相同）。"""
     if (not isinstance(duration, Tensor) or duration.device.type != "cpu" or duration.dtype != torch.float64
-            or duration.shape != (batch,) or duration.requires_grad or not torch.isfinite(duration).all()
-            or bool((duration < 0).any())):
-        raise ValueError("painter duration must be a finite non-negative CPU float64 [B] without gradient")
+            or duration.shape != (batch,) or duration.requires_grad):
+        raise ValueError("painter duration must be a CPU float64 [B] without gradient")
+    if not torch.isfinite(duration).all():                       # ACTS1-fix3: non-finite and out of range apart
+        raise ValueError("painter duration is nonfinite")
+    if bool((duration < 0).any()):
+        raise ValueError("painter duration must be non-negative")
 
 
 def require_painter_checkpoint(model_config: dict, model) -> None:

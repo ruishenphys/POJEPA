@@ -690,6 +690,85 @@ def test_the_producers_say_what_failed():
     assert tool.failure_status(_record(ValueError("negative validation future distance"))) is None
 
 
+TRAINING_STEP_MODULES = ("losses.py", "model.py", "dynamics.py", "generic_consistency.py", "actions.py", "koopman.py",
+                         "spectral.py", "runtime/training.py", "runtime/comparison.py", "runtime/ac_training.py",
+                         "runtime/addon/conditions.py", "runtime/painter_only.py")
+
+
+def _finite_worded_range_guards(path):
+    """(line, message) of every `raise ValueError(...)` whose message says "finite" and whose guarding `if` also
+    compares a value with a bound (<, <=, >, >=, == number): such a guard can raise a "finite" message for a finite,
+    merely degenerate value, which tools/action_check.py would read as a divergence (Codex ACTS1-fix2 P1)."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    def text(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+        return ""
+    def ranged(test):
+        for n in ast.walk(test):
+            if isinstance(n, ast.Compare) and any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in n.ops):
+                return True
+            if (isinstance(n, ast.Compare) and any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops)
+                    and any(isinstance(c, ast.Constant) and type(c.value) in (int, float) for c in [n.left, *n.comparators])):
+                return True
+        return False
+    def finiteness_only(test):
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return finiteness_only(test.operand)
+        if isinstance(test, ast.BoolOp):
+            return all(finiteness_only(v) for v in test.values)
+        if isinstance(test, ast.Call):
+            f = test.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+            if name == "isfinite":
+                return True
+            if name in ("all", "any") and test.args:
+                return finiteness_only(test.args[0])
+            if isinstance(f, ast.Attribute) and f.attr in ("all", "any"):
+                return finiteness_only(f.value)
+        if isinstance(test, (ast.GeneratorExp, ast.ListComp)):
+            return finiteness_only(test.elt)
+        return False
+    found = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "ValueError"
+                and node.exc.args and "finite" in text(node.exc.args[0]).lower()):
+            guard = parents.get(node)
+            while guard is not None and not isinstance(guard, ast.If):
+                guard = parents.get(guard)
+            if guard is not None and not finiteness_only(guard.test) and ranged(guard.test):
+                found.append((node.lineno, text(node.exc.args[0])))
+    return found
+
+
+def test_no_finite_worded_error_for_a_degenerate_finite_value():
+    """mechanism check (Codex ACTS1-fix2 P1, after the same class came back twice): in the modules a training update
+    runs, a non-finite value and a finite out-of-range value (zero scale, zero median energy, negative length, out of
+    bounds) are reported by separate errors, and only the first says "finite"; structural checks (dtype, shape,
+    device) that also say "finite" fail the same way at the first update, so completed_updates >= 1 excludes them"""
+    for name in TRAINING_STEP_MODULES:
+        assert _finite_worded_range_guards(ROOT/"src/po_jepa"/name) == [], name
+    from po_jepa import losses
+    tool = _tool("action_check")
+    with pytest.raises(ValueError) as constant:                       # a constant input sample: s^2 = 0
+        losses.input_scale(torch.ones(2, 4, 3))
+    with pytest.raises(ValueError) as nan_input:
+        losses.input_scale(torch.tensor([[[0., float("nan")]]]).expand(2, 4, 2).clone())
+    assert tool.failure_status(_record(constant.value)) is None
+    assert tool.failure_status(_record(nan_input.value)) == "training_diverged"
+    energy = losses.spatial_invariant_epsilon
+    with pytest.raises(ValueError) as zero_median:                    # more than half the batch without coarse change
+        energy(torch.tensor([0., 0., 1.], dtype=torch.float64))
+    with pytest.raises(ValueError) as nan_median:
+        energy(torch.tensor([float("nan")]*3, dtype=torch.float64))
+    assert tool.failure_status(_record(zero_median.value)) is None
+    assert tool.failure_status(_record(nan_median.value)) == "training_diverged"
+
+
 def test_one_resolver_for_the_tool_and_the_loader(tmp_path, monkeypatch):
     """tools/action_check.py and load_for_evaluation (v7jobs._linked_training_root) stop at the same training directory
     and refuse the same links (Codex ACTS1 P1): a FAILED.json stops both, even with a complete training further up."""

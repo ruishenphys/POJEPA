@@ -1,7 +1,7 @@
 # ACTS1 — action check on the Stage 1 arms and data settings
 
 Date: 2026-12-16. Base: full-model 4d6b1e0 with ENC21 (6c12fe4, V-JEPA 2.1 encoder) merged locally.
-Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; re-review pending.
+Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; Codex ACTS1-fix2 (1 P1) fixed in ACTS1-fix3; re-review pending.
 
 ## Why
 
@@ -72,6 +72,22 @@ Verdict needs changes, 1 P1 and 2 P2 (the P2 "code check first" fix passed); all
   as `v7jobs.linked_training_state` does.
 - P2: `v7jobs.linked_training_state` checks every linked level's dataset and seed against the starting job
   (a missing field is refused), besides condition and preregistration.
+
+## Codex ACTS1-fix2 re-review (2026-12-17) and fixes (ACTS1-fix3)
+
+Verdict needs changes, 1 P1: the same class again (losses.input_scale and spatial_invariant_epsilon raise a
+"finite" message for a finite, degenerate value: a constant input sample, a zero batch median energy). Fixed by
+mechanism instead of by case: in the twelve modules a training update runs (losses, model, dynamics,
+generic_consistency, actions, koopman, spectral, runtime/training, runtime/comparison, runtime/ac_training,
+runtime/addon/conditions, runtime/painter_only) every ValueError guard that tested finiteness together with a value
+bound (<, <=, >, >=, == number) is split into a "... nonfinite" error and a range error without the word "finite"
+(32 guards; also three checkpoint-load guards in runtime/training.py and the validation-metric count check in
+runtime/comparison.py). Rejection conditions are unchanged; only which message is raised. A new test
+(`test_no_finite_worded_error_for_a_degenerate_finite_value`) scans these modules with the AST and fails on any
+such guard, and checks the two reported cases from the real functions. Guards that combine finiteness with
+structure only (dtype, shape, device, frozen) are left as they are: they fail identically on the first update,
+which `completed_updates >= 1` excludes. Guards outside the training update (data preparation, calibration,
+simulation, encoders, droid) are not in scope: they cannot raise inside a training run after an update.
 
 ## Verification
 
