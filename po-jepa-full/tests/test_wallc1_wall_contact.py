@@ -9,7 +9,9 @@ trajectories without a slow pressed impact (golden hashes taken on the pre-WALLC
 import hashlib
 import json
 import math
-import signal
+import _thread
+import platform
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -24,17 +26,21 @@ TOP = M.BOX-M.ForcedBodies.RADIUS          # disc centre on the top wall: y = 24
 
 
 class _Limit:
-    """Fail instead of hanging (the pre-WALLC1 integrator stalls on these cases)."""
+    """Fail instead of hanging (the pre-WALLC1 integrator stalls on these cases). Cross-platform (fix1, Codex P2-4): a timer
+    thread interrupts the main thread (_thread.interrupt_main, also on Windows, where SIGALRM does not exist); the integrator
+    executes Python bytecode in every substep, so the interrupt is delivered inside a stall."""
     def __init__(self, s):
         self.s = s
 
     def __enter__(self):
-        def boom(*_):
-            raise TimeoutError(f"time limit {self.s} s (Zeno stall?)")
-        signal.signal(signal.SIGALRM, boom); signal.alarm(self.s)
+        self.timer = threading.Timer(self.s, _thread.interrupt_main)
+        self.timer.daemon = True
+        self.timer.start()
 
-    def __exit__(self, *a):
-        signal.alarm(0)
+    def __exit__(self, kind, value, tb):
+        self.timer.cancel()
+        if kind is KeyboardInterrupt and not self.timer.is_alive():
+            raise TimeoutError(f"time limit {self.s} s (Zeno stall?)") from value
 
 
 def fb_setup(x0, v0, gamma=.2, mu=.15, ratio=1.5, mode="gravity", m0=1.):
@@ -227,7 +233,74 @@ def test_old_trajectories_bit_identical():
         u = core.expand(*core.commanded(row["system"], row["id"], row["horizon"]), row["horizon"])
         rec = {}
         states = model.trajectory(st, u, record=rec)
-        assert hashlib.sha256(np.ascontiguousarray(states).tobytes()).hexdigest() == row["sha"], row
+        if row["system"] == "forced_bodies" or platform.system() == "Linux":
+            # fix1 (Codex): the M1 golden values (taken on Linux, numpy 2.5) differ on Windows / numpy 1.24 for the old and the
+            # new tree alike (BLAS-level round-off in the spring / contact linear algebra); there the cross-tree check is
+            # tools/wall_contact_scan.py (old vs new on the same machine), here only the wall count is pinned.
+            assert hashlib.sha256(np.ascontiguousarray(states).tobytes()).hexdigest() == row["sha"], row
         assert sum(e[1] == "wall" for e in rec["events"]) == row["walls"], row
         assert "wall_contact_ticks" not in rec
     assert len(golden["rows"]) >= 12
+
+
+# ———————————— fix1 (Codex WALLC1 review) ————————————
+@pytest.mark.parametrize("x1", [27., 27.0001])
+@pytest.mark.parametrize("approach", [.01, .03, .049])
+def test_m1_slow_pair_into_a_disc_resting_on_the_wall(x1, approach):
+    """Codex P2-1: a slow disc runs into a disc held on the left wall. The pair impulse and the wall now form one impulse LCP,
+    so the two maps no longer alternate at one instant until the event budget (64) is spent."""
+    st = _on_setup([[9., 128.], [x1, 128.]], [[0., 0.], [-approach, 0.]], rest=12., gamma=.3)
+    events, budget = [], [0]
+    with _Limit(60):
+        out = ON.substep(ON.initial(st), np.array([-.5, 0.]), 1/64, st, False, 0., events, budget=budget)
+    x, v, _, _ = ON.unpack(out, 2)
+    assert budget[0] <= 4
+    assert x[0, 0] >= 9.-M.PEN_TOL and math.hypot(*(x[1]-x[0]))-18. >= -M.PEN_TOL
+    assert v[0, 0] >= 0. and v[1, 0]-v[0, 0] >= -1e-12            # nobody moves into the wall or into the other disc
+    states, rec = run(ON, st, np.tile([-.5, 0.], (32, 1)))
+    xs = states[:, :4].reshape(-1, 2, 2)
+    assert xs[:, 0, 0].min() >= 9.-M.PEN_TOL
+    assert budget_residual(ON, st, states) < 1e-6
+
+
+def test_m1_five_disc_cluster_on_two_walls():
+    """Codex P2-2: five discs pressed into the bottom-left corner, 7 pair rows + 4 wall rows = 11 > MAX_CONTACTS: solved by
+    Lemke's method instead of raising; no penetration of walls or discs."""
+    h = 9.*math.sqrt(3.)
+    x = np.array([[9., 9.], [27., 9.], [45., 9.], [18., 9.+h], [36., 9.+h]])
+    edges = tuple((i, j) for i in range(5) for j in range(i+1, 5) if abs(math.hypot(*(x[j]-x[i]))-18.) < 1e-9)
+    s = ON.setup(0, shape="pentagon", params={"k": .2, "gamma": .3, **{f"m{i}": 1. for i in range(5)}})
+    geo = {"topology": "pentagon", "rest": x, "edges": edges, "lengths": np.full(len(edges), 12.), "x0": x,
+           "v0": np.zeros((5, 2)), "offset_scale": 1.}
+    st = Setup(s.system, s.trajectory_id, s.params, s.meta, geo, s.appearance)
+    y = ON.initial(st)
+    assert len(edges) == 7 and len(ON._walls(y, 5)) == 4
+    rec = {}
+    with _Limit(120):
+        for t in range(4):
+            y = ON.tick(y, np.array([-.5, -.5]), st, record=rec, tick_index=t)
+    xs = ON.unpack(y, 5)[0]
+    assert xs.min() >= 9.-M.PEN_TOL
+    assert min(math.hypot(*(xs[j]-xs[i])) for i in range(5) for j in range(i+1, 5))-18. >= -1e-8
+
+
+def test_lemke_matches_exhaustive_search():
+    g = np.random.default_rng(3)
+    for _ in range(200):
+        k = int(g.integers(2, 9))
+        G = g.normal(size=(k, k+2)); A = G@G.T; q = g.normal(size=k)
+        z1, z2 = M.DiscSystem.lcp(A, q), M.DiscSystem._lemke(A, q)
+        w = A@z2+q
+        assert z2 is not None and (z2 >= 0.).all() and (w >= -1e-9).all() and abs(z2@w) < 1e-8
+        assert np.allclose(z1, z2, atol=1e-8)
+
+
+def test_truth_friction_balances_on_the_wall():
+    """Codex P2-3: a disc at rest on the top wall under u = (0.1, 0.5): truth terms must report the static friction the
+    integrator used (-0.15, 0), not the free-space value."""
+    st = fb_setup([[128., TOP]], [[0., 0.]], gamma=.2, mu=.15, ratio=1.5)
+    tr = FB.truth(st, np.tile([.1, .5], (32, 1)))
+    assert np.all(tr["states"][:, :4] == [128., TOP, 0., 0.])
+    for f in range(1, 33):
+        assert np.allclose(tr["terms"][f]["friction_0"], [-.15, 0.], atol=1e-15)
+        assert np.allclose(tr["terms"][f]["action_0"], [.15, .75])

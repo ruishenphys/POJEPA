@@ -16,11 +16,12 @@ Blocks (ids; SCALE multiplies the counts, default 1):
   v13/<system>[/<shape>]          v1.3 dry-run protocol (dry-run block 30000+i, physlaw.schedule.generate, A0 at rest; M2 also
                                   with the halved v1.3 friction draw, as tools/dset_v13_m2.py)
 A trajectory that raises is recorded with its error text (the old tree raises on the Zeno cascade); a per-trajectory time limit
-(LIMIT_S) turns a hang into an error record instead of stalling the scan.
+(LIMIT_S) turns a hang into an error record instead of stalling the scan. `compare` exits 1 on any difference.
 """
 import hashlib
 import json
-import signal
+import _thread
+import threading
 import sys
 import time
 from multiprocessing import Pool
@@ -40,8 +41,18 @@ class Timeout(Exception):
     pass
 
 
-def _alarm(*_):
-    raise Timeout(f"time limit {LIMIT_S} s")
+class _Limit:
+    """Cross-platform time limit (fix1, Codex P2-4): a timer thread interrupts the main thread (works on Windows too)."""
+    def __init__(self, s):
+        self.s = s
+
+    def __enter__(self):
+        self.timer = threading.Timer(self.s, _thread.interrupt_main); self.timer.daemon = True; self.timer.start()
+
+    def __exit__(self, kind, value, tb):
+        self.timer.cancel()
+        if kind is KeyboardInterrupt and not self.timer.is_alive():
+            raise Timeout(f"time limit {self.s} s") from value
 
 
 def _job(args):
@@ -84,16 +95,14 @@ def _job(args):
                 geo["v0"] = np.zeros_like(geo["v0"])
             st = Setup(st.system, tid, p, st.meta, geo, st.appearance)
             u = sc.u
-        signal.signal(signal.SIGALRM, _alarm); signal.alarm(LIMIT_S)
         t0 = time.time()
         try:
             rec = {}
-            states = model.trajectory(st, u, record=rec)
+            with _Limit(LIMIT_S):
+                states = model.trajectory(st, u, record=rec)
             err = None
         except (RuntimeError, Timeout) as e:
             states, err = None, f"{type(e).__name__}: {e}"
-        finally:
-            signal.alarm(0)
         out = {"block": f"{block}/{system}/{prand}" + (f"/{shape}" if shape else ""), "id": tid, "slow": slow,
                "seconds": round(time.time()-t0, 2)}
         if err is None:
@@ -142,4 +151,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "scan":
         scan(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 4, float(sys.argv[5]) if len(sys.argv) > 5 else 1.)
     else:
-        compare(sys.argv[2], sys.argv[3])
+        sys.exit(1 if compare(sys.argv[2], sys.argv[3])[1] else 0)      # fix1 (Codex P3): any difference fails the run

@@ -57,6 +57,7 @@ APPROACH_EPS = 1e-13        # px/tick: a contact-set pair approaching faster tha
 CONTACT_GATE = 1e-11        # px: a contact-set pair whose gap ends an RK4 step above this separated inside it (fix1, P1-1)
 CONTACT_FLAG_GAP = .5       # px: a tick with a pair gap <= this (or a contact force, or an impact) is a contact tick (r10 §5 F1)
 MAX_CONTACTS = 10           # at most this many pairs in one contact LCP (5 bodies: all 10 pairs)
+MAX_JOINT_ROWS = 20         # WALLC1 fix1: pair + wall rows of one joint LCP (5 bodies: 10 pairs + 2 walls each)
 # WALLC1: wall side -> (axis, outward normal sign); the gap of side s is sign * x[axis] + offset (0: x = r, 1: x = BOX - r, ...)
 WALL_AXES = {0: (0, 1.), 1: (0, -1.), 2: (1, 1.), 3: (1, -1.)}
 
@@ -142,7 +143,16 @@ class DiscSystem(LawModel):
         if k == 0 or (q >= -1e-10*(1.+np.abs(q))).all():     # z = 0 under the same row-wise test (fix3: was the global tol)
             return np.zeros(k)
         if k > MAX_CONTACTS:
-            raise RuntimeError(f"more than {MAX_CONTACTS} simultaneous disc contacts")
+            # WALLC1 fix1 (Codex P2-2): joint pair + wall blocks can exceed the 10 pair rows of five discs; exhaustive pivoting
+            # is then too costly, so Lemke's complementary pivoting (finite for these positive semi-definite blocks) is used.
+            # Blocks of at most MAX_CONTACTS rows keep the exhaustive search (every pre-WALLC1 block: unchanged results).
+            if k > MAX_JOINT_ROWS:
+                raise RuntimeError(f"more than {MAX_JOINT_ROWS} simultaneous contact rows")
+            z = DiscSystem._lemke(A, q)
+            w = A@z+q
+            if z is None or not (w >= -1e-10*(1.+np.abs(q)+np.abs(A)@z)).all():
+                raise RuntimeError("the contact LCP has no solution (degenerate contact configuration)")
+            return z
         import itertools
         for size in range(1, k+1):
             for S in itertools.combinations(range(k), size):
@@ -166,6 +176,38 @@ class DiscSystem(LawModel):
             J[c, i, axis] = sg
             g[c] = x[i, axis]-r if sg > 0. else BOX-r-x[i, axis]
         return J, g
+
+    @staticmethod
+    def _lemke(A, q, max_pivots=500):
+        """Lemke's algorithm for z >= 0, w = A z + q >= 0, z . w = 0 (covering vector 1; minimum-ratio test with the lowest
+        index on ties). → z, or None on a secondary ray / pivot limit. Used only for blocks above MAX_CONTACTS rows."""
+        k = len(q)
+        if (q >= 0.).all():
+            return np.zeros(k)
+        T = np.hstack((np.eye(k), -A, -np.ones((k, 1)), q[:, None].astype(float)))   # columns w (0..k-1), z (k..2k-1), z0
+        basis = list(range(k))
+        r = int(np.argmin(q))
+        enter = 2*k
+        for _ in range(max_pivots):
+            T[r] /= T[r, enter]
+            for i in range(k):
+                if i != r and T[i, enter] != 0.:
+                    T[i] -= T[i, enter]*T[r]
+            leave, basis[r] = basis[r], enter
+            if leave == 2*k:                                    # z0 left the basis: complementary solution
+                z = np.zeros(k)
+                for i, b in enumerate(basis):
+                    if k <= b < 2*k:
+                        z[b-k] = max(T[i, -1], 0.)
+                return z
+            enter = leave+k if leave < k else leave-k           # complement of the variable that left
+            col = T[:, enter]
+            ok = col > 1e-12
+            if not ok.any():
+                return None
+            ratios = np.where(ok, T[:, -1]/np.where(ok, col, 1.), np.inf)
+            r = int(np.argmin(ratios))
+        return None
 
     def constrain(self, x, v, a, setup, violated, active, walls=()):
         """With walls (WALLC1): the wall contacts join the LCP as rows J_c a >= 0 (no curvature term). Without disc pairs the rows
@@ -222,7 +264,8 @@ class DiscSystem(LawModel):
 
     def _walls_of(self, start, rate):
         """WALLC1: wall contact set from the event surfaces of a state: (body, side) with |g| <= PEN_TOL and |dg/dt| <= ACTIVE_RATE,
-        sorted. A function of the state only; a state reaches it only through the plastic map of a slow pressed impact."""
+        sorted. A function of the state only: reached through the plastic map of a slow pressed impact, or by a state that
+        starts on a wall at rest (normal velocity within ACTIVE_RATE)."""
         if not self.WALL_CONTACT:
             return ()
         return tuple(sorted(k[1] for k, val in start.items()
@@ -399,9 +442,18 @@ class DiscSystem(LawModel):
                                                   if k[0] == "collision" and val <= PEN_TOL and rate[k] <= ACTIVE_RATE})
         m = self.effective_masses(setup, violated); Minv = 1./m
         J, _ = self._pair_rows(x, pairs)
+        # WALLC1 fix1 (Codex P2-1): walls touched and not separating (the wall contact set, or a slow approach) join the impulse
+        # LCP as plastic rows (e = 0), so a pair impulse can never drive a disc into a wall it rests on (the separate pair /
+        # wall maps alternated at one instant until the event budget ran out). Without such walls: the pre-WALLC1 operation.
+        walls = tuple(sorted(k[1] for k, val in g.items() if k[0] == "wall" and val <= PEN_TOL and rate[k] <= ACTIVE_RATE)) \
+            if self.WALL_CONTACT else ()
+        if walls:
+            J = np.concatenate((J, self._wall_rows(x, walls)[0]))
         vm = np.einsum("cbd,bd->c", J, v)                     # dg/dt before (negative: approaching)
         approach = np.maximum(-vm, 0.)
         e = np.where(approach >= V_CONTACT, self.RESTITUTION, 0.)
+        if walls:
+            e[len(pairs):] = 0.
         A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
         qv = vm+e*np.minimum(vm, 0.)
         P = self.lcp(A, qv)
@@ -914,8 +966,11 @@ class DiscSystem(LawModel):
         for f, t in enumerate(ticks):
             ut = np.zeros(2) if t < 0 or t >= len(u) else u[t]
             x, v, _, _ = self.unpack(states[f], n)
+            walls = self._walls(states[f], n)              # WALLC1 fix1 (Codex P2-3): the force law the integrator used
+            viol = self.violation_active(setup, int(t))
             terms.append({k: np.asarray(val).tolist()
-                          for k, val in self.accel(x, v, ut, setup, self.violation_active(setup, int(t)))[3].items()})
+                          for k, val in (self.accel_walls(x, v, ut, setup, viol, walls) if walls
+                                         else self.accel(x, v, ut, setup, viol))[3].items()})
         E = self.energy(states, setup)
         return {"ticks": ticks, "u": u, "states": states, "terms": terms, "kinetic": self.kinetic(states, setup), "energy": E,
                 "work": states[:, 4*n], "dissipation": states[:, 4*n+1], "momentum": self.momentum(states, setup),
