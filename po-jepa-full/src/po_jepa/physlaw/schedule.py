@@ -304,8 +304,8 @@ def m1_drive_floors(sigma: float | None = None) -> tuple:
 def m1_row(sigma: float | None = None) -> "SystemSchedule":
     """The v1.4 M1 row at a readout error sigma (default V14_SIGMA). v1.3 weights except B and D: B's 1-4 tick pulses cannot
     reach 3 sigma on the corner at any |u| <= 0.5, so its 0.15 goes to E; class D keeps the periods that have a drive floor,
-    and with none (sigma 1.21: the best is the longest period at 1.45 > 0.5) its 0.10 goes to A (both self-chosen; dropping D
-    is put to Jerry). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes 24-48 keep the lengths that have a floor at
+    and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen; dropping D
+    decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes 24-48 keep the lengths that have a floor at
     this sigma; A releases 8-16 as v1.3; E rests settle."""
     st = V14_SETTLE["oscillator_net"]
     drive = m1_drive_floors(sigma)

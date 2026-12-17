@@ -121,7 +121,7 @@ def test_calibrated_response_is_a_lower_bound():
     for tp in C.TOPOS:
         for st in C.setups(tp, 2, C.corner()):
             h = C.impulse(st)
-            for L in (5, 6, 8, 16):
+            for L in (5, 6, 8, 16, 24, 36, 48):                  # A0 pushes are 24-48 ticks (Codex V14-m1 P2)
                 assert C.push_peaks(h, L).min() >= S.M1_RESPONSE[L]-1e-9
             for P in S.D_PERIODS:
                 assert C.drive_peaks(h, P, ndir=24, nphase=8).min() >= S.M1_DRIVE_RESPONSE[P]-1e-9

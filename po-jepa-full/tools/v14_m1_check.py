@@ -5,7 +5,7 @@ Simulation only: no encoding, no training.
 Jerry 2026-12-17 14:18 UTC: every applied action must visibly change the motion. Line (V14 visibility audit): remove one
 non-zero action segment [a, b) (all other actions unchanged) and take the largest body position difference over ticks
 a+1 .. b+16; it must be >= 3 sigma for 100 % of segments on the endpoint corner (all five masses 2, k = 4 k_a, gamma at its
-upper end), with a margin of M1_MARGIN = 1.15 on the floors. Jerry 15:23 UTC card, option B: gamma upper end 0.4 -> 0.1.
+upper end), with a margin of M1_MARGIN = 1.2 on the floors (= learnability.CAL_MARGIN). Jerry 15:23 UTC card, option B: gamma upper end 0.4 -> 0.1.
 
 Floors by linear superposition (calibrate): from rest at the template, a 1-tick push of magnitude AMP along x and along y gives
 the unit impulse responses h_x(t), h_y(t) (body position differences, px per unit |u|) of one corner geometry. The network is
@@ -24,6 +24,7 @@ Usage:
                                                                          (and N training ones: wall share, step p95)
 """
 import json
+from dataclasses import replace
 import math
 import sys
 from multiprocessing import Pool
@@ -195,7 +196,7 @@ def _job_train(args):
 
 def superposition(out: str, target_px: float = 8.):
     """Direct pushes against the prediction (L 6 / 16 / 48, 3 directions, every topology, 3 corner geometries), at the
-    magnitude whose predicted peak is target_px (the floor regime: 1.15 x 3 sigma is 4.1 px at sigma 1.2, 7.9 px at 2.3;
+    magnitude whose predicted peak is target_px (the floor regime: 1.2 x 3 sigma is 4.4 px at sigma 1.21, 8.3 px at 2.3;
     capped at 0.5) and at |u| = 0.5 (far above every floor: walls and rotation break linearity there, reported only)."""
     rows = []
     for tp in TOPOS:
@@ -236,6 +237,8 @@ def _verify_one(args):
     try:
         st = M.setup(tid, shape=shape, params=params)
         sc = S.generate(NAME, core.rng(NAME, tid, core.STREAM_ACTION), version="v14")
+        if sc.cls == "A0" and S.schedule_of(NAME, "v14").a0_rest_start:        # A0 releases the bodies at rest (Codex V14-m1 P2)
+            st = replace(st, geometry={**st.geometry, "v0": np.zeros_like(st.geometry["v0"])})
         u = sc.u; rec = {}; X = M.trajectory(st, u, record=rec)
     except Exception as e:                               # reported, never dropped silently
         return {"i": i, "mode": mode, "error": repr(e)[:200]}
@@ -269,11 +272,13 @@ def verify(out: str, sigma: float, n: int, procs: int = 4):
         rr = [r for r in res if r["mode"] == m]
         err = [r for r in rr if "error" in r]
         segs = [s for r in rr if "segs" in r for s in r["segs"] if "peak" in s]
+        seg_err = [s for r in rr if "segs" in r for s in r["segs"] if "error" in s]   # a failed counterfactual run is a fail
         full = [s for s in segs if s["full"]]
         bad = [s for s in full if s["peak"] < line]
         ratio = min((s["peak"]/line for s in full), default=float("nan"))
-        print(m, "min peak/line %.3f" % ratio, "traj", len(rr), "errors", len(err), "segments", len(full), "fail", len(bad),
-              "pass %.4f" % (1-len(bad)/max(1, len(full))), "wall %.3f" % np.mean([r["wall"] for r in rr if "wall" in r]),
+        nfail, nall = len(bad)+len(seg_err)+len(err), len(full)+len(seg_err)+len(err)   # trajectory errors count too
+        print(m, "min peak/line %.3f" % ratio, "traj", len(rr), "errors", len(err), "segments", len(full), "segment errors",
+              len(seg_err), "fail", nfail, "pass %.4f" % (1-nfail/max(1, nall)), "wall %.3f" % np.mean([r["wall"] for r in rr if "wall" in r]),
               "step p95 %.2f" % np.percentile([r["step_p95"] for r in rr if "step_p95" in r], 95),
               "step max %.2f" % max(r["step_max"] for r in rr if "step_max" in r), "over %g px %.4f" % (DG6_CAP, np.mean(
                   [r["step_max"] > DG6_CAP for r in rr if "step_max" in r])))
