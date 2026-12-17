@@ -238,11 +238,10 @@ V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14)}
 # ———— collision system (segment V14-collide-table; re-check: project folder unified-plan/physics-dataset/v14-collide/) ————
 # Physics knobs of the v1.4 collision rows (Jerry 2026-12-17 13:29 UTC card, option "tilt up + donor threshold 0.4": the smallest
 # multipliers with which every exam category of M3 passes 90 % at the readout error). Recomputed 2026-12-17 ~16:00 UTC at the
-# measured sigma = V14_COLLIDE_SIGMA with tools/v14_collide_check.py (the first values, g0 2.8 and speeds U[6, 10], were set at
+# measured sigma = V14_SIGMA (1.21 px) with tools/v14_collide_check.py (the first values, g0 2.8 and speeds U[6, 10], were set at
 # the provisional 2.3). Only this block changes when sigma moves: the floors below follow sigma and g0 / drive, collisions
 # protocol "v1.4" reads g0 and speed, second_order.BouncingBalls.v14() reads v0_scale. drive / drag are the training ranges of
 # the v1.4 bouncing balls (their extrapolation ranges and the PRAND wiring are left to the v1.4 dataset-string integration).
-V14_COLLIDE_SIGMA = 1.21     # px, measured (V14-core spec §1, 2026-12-17 15:36 UTC); replace by V14_SIGMA once that carries it
 V14_PHYSICS = {
     # M3: table tilt g0 0.7 -> 1.4 px/tick^2 (x2; x1.5 gives response H8 0.82); aimed contact speeds kept at U[3, 7] px/tick
     "unequal_collisions": {"g0": 1.4, "speed": (3., 7.)},
@@ -274,8 +273,8 @@ def _ceil01(x: float) -> float:
 def m3_floors(sigma: float | None = None, g0: float | None = None, upto: int = 32) -> dict:
     """u_min(L) of M3 (every scene): a tilt g0 |u| held L ticks moves every disc by g0 |u| L (L/2 + 16) px by 16 ticks after
     the push (free flight); walls cut that by kappa_L. Floor = margin x 3 sigma / (kappa_L g0 L (L/2 + 16)), at least
-    V14_FLOOR_MIN, rounded up to 0.01; a length whose floor exceeds 0.5 is dropped. Defaults: V14_COLLIDE_SIGMA, V14_PHYSICS g0."""
-    sigma = V14_COLLIDE_SIGMA if sigma is None else float(sigma)
+    V14_FLOOR_MIN, rounded up to 0.01; a length whose floor exceeds 0.5 is dropped. Defaults: V14_SIGMA, V14_PHYSICS g0."""
+    sigma = V14_SIGMA if sigma is None else float(sigma)
     g0 = V14_PHYSICS["unequal_collisions"]["g0"] if g0 is None else float(g0)
     out = {}
     for L in range(1, upto+1):
@@ -289,9 +288,9 @@ def m3_floors(sigma: float | None = None, g0: float | None = None, upto: int = 3
 def bb_floors(sigma: float | None = None, drive_lo: float | None = None, upto: int = 32) -> dict:
     """u_min(L) of the bouncing balls: margin x 3 sigma / (drive_lo x BB_FLOOR_RAW[L]) x 1.1^BB_FLOOR_RAISE[L], at least
     V14_FLOOR_MIN, rounded up to 0.01; lengths above 16 use L = 16; a floor above 0.5 drops the length. Defaults:
-    V14_COLLIDE_SIGMA and the V14_PHYSICS drive low end. The envelope was measured at drag <= 0.15 and restitution 0.6: a
+    V14_SIGMA and the V14_PHYSICS drive low end. The envelope was measured at drag <= 0.15 and restitution 0.6: a
     different drag range needs a new calibration, not this scaling."""
-    sigma = V14_COLLIDE_SIGMA if sigma is None else float(sigma)
+    sigma = V14_SIGMA if sigma is None else float(sigma)
     drive_lo = V14_PHYSICS["bouncing_balls"]["drive"][0] if drive_lo is None else float(drive_lo)
     out = {}
     for L in range(1, upto+1):

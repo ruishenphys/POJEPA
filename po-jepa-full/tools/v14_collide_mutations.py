@@ -18,7 +18,7 @@ M = [
          "        out[L] = min(f, .5)\n    return out\n\n\ndef bb_floors"),
     (SC, "V14_FLOOR_MARGIN*3.*sigma/(drive_lo*raw)*1.1**", "V14_FLOOR_MARGIN*3.*sigma/raw*1.1**"),
     (SC, "        raw = BB_FLOOR_RAW[min(L, 16)]", "        raw = BB_FLOOR_RAW[min(L, 15)]"),
-    (SC, "V14_COLLIDE_SIGMA = 1.21 ", "V14_COLLIDE_SIGMA = 1.2 "),
+    (SC, "sigma = V14_SIGMA if sigma is None else float(sigma)\n    g0 =", "sigma = 1.2 if sigma is None else float(sigma)\n    g0 ="),
     (SC, 'V14_SETTLE["unequal_collisions"] = (12, 16)', 'V14_SETTLE["unequal_collisions"] = (12, 18)'),
     (SC, '        "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32),\n'
          '                                             settle=st["unequal_collisions"], gap=st["unequal_collisions"],',

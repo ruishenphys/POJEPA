@@ -50,7 +50,7 @@ def _m3_ref(sigma, g0, L):
 
 
 def test_m3_floors_values():
-    assert S.V14_COLLIDE_SIGMA == 1.21
+    assert S.V14_SIGMA == 1.21
     assert S.V14_PHYSICS["unequal_collisions"] == {"g0": 1.4, "speed": (3., 7.)}
     f = S.V14_FLOORS["unequal_collisions"]
     assert f == {1: .32, 2: .16, 3: .10, 4: .08, 5: .07, 6: .06, 7: .05, 8: .04, 9: .07, 10: .06, 11: .06, 12: .05, 13: .05,
@@ -69,7 +69,7 @@ def test_floors_follow_the_config(monkeypatch):
     assert S.m3_floors() == S.m3_floors(1.21, 2.8) and S.m3_floors()[1] == .16
     monkeypatch.setitem(S.V14_PHYSICS, "bouncing_balls", {"drive": (2., 2.5), "drag": (0., .15), "v0_scale": 1.})
     assert S.bb_floors()[1] == .18                                          # half of 0.341 (drive low end 1 -> 2)
-    monkeypatch.setattr(S, "V14_COLLIDE_SIGMA", 2.42)
+    monkeypatch.setattr(S, "V14_SIGMA", 2.42)
     assert S.m3_floors()[1] == .32 and S.bb_floors()[1] == .35
 
 
