@@ -7,7 +7,7 @@
 画面不预先生成、不拷贝：编码时 tools/encode_v7.py 按轨迹号和随机流在本机现生成（MuJoCo 仿真 + 渲染，约 1 秒/条），再送冻结编码器。
 数据集（DATASETS）：
 - 主数据 tabletop~tubelet=pair，2000 条，三个划分都编（训练 0…1599、验证 1600…1799、ID 测试 1800…1999，都是 train 族）；
-- 四个留出族 tabletop~family=<族>,tubelet=pair，只编测试段 1800…1999（和主数据测试段同号配对；各族只换一个因素）。
+- 四个留出族 tabletop~family=<族>,tubelet=pair，只编测试段 1800…1999（和主数据测试段同号配对；各族只换一个因素；TT4 起 ood_mass 的重物同时换质量和 μ）。
 两帧编码（tubelet=pair）：桌面沙盒是二阶的，一帧看不到速度（docs/segments/TT2.md §3）。
 
 编码器可切换（--encoder，ENCODERS）：特征目录按编码器分开（<--features>/<编码器>/<场景>-<条数>），换编码器不会和旧特征混在一起。

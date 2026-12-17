@@ -72,6 +72,13 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
         or report.get("mode") != "encode_v7" or report.get("system") != spec.system
         or report.get("dataset_count") != spec.count or report.get("variant", "") != spec.variant):
         raise ValueError(f"v7 feature root is not a complete encode of {spec.tag}; run encode/finalize first")
+    if spec.system == "tabletop":
+        # TT4-fix1（Codex TT4 P1）：沙盒的数据随 tabletop.py 变（TT3 改物理、TT4 改动作和 ood_mass 的 μ），而逐窗口核的下达动作
+        # 不一定能发现（ood_mass 的动作可以不变、只有 μ 变）；整套缓存必须由当前的 tabletop.py 生成
+        current = cache.file_sha(Path(datasets.__file__).with_name("tabletop.py"))   # by path: no mujoco / MUJOCO_GL side effects
+        if report.get("tabletop_generator_sha256") != current:
+            raise ValueError(f"{spec.tag} 的特征不是当前 tabletop.py 生成的（report 记的 "
+                             f"{str(report.get('tabletop_generator_sha256'))[:12]}，现在 {current[:12]}）；按当前生成器重新编码")
     records = report["records"]
     manifests = {row["trajectory_id"]: row["manifest_sha256"] for row in records}
     encoded = tuple(report.get("splits_encoded", ("train", "validation", "test")))

@@ -2,7 +2,8 @@
 
 SEEK_PROB 0.5 -> 0.9 (share of non-zero segments that seek an object), pusher force cap 2 N kept, segment lengths
 {1, 4, 8} kept; ood_mass: the r = 4 object's mu is its training draw mapped affinely from [0.1, 0.5] onto [0.1, 0.25],
-so mu m g <= 1.96 N stays below the 2 N cap. Needs mujoco for the simulation tests (skipped without it)."""
+so mu m g <= 1.96 N stays below the 2 N cap. Sampling and action tests need only numpy; the push test needs mujoco and is
+skipped without it (Codex TT4 P3)."""
 import dataclasses
 import os
 import pathlib
@@ -13,13 +14,10 @@ import pytest
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     os.environ.setdefault("MUJOCO_GL", "egl")
-pytest.importorskip("mujoco")
 
 from po_jepa import tabletop as tt  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"tools"))
-import tabletop_calibrate as cal  # noqa: E402
 
 
 def test_constants():
@@ -68,15 +66,28 @@ def test_other_families_keep_their_friction():
 
 
 def _classify(tid, env):
-    """replays stream 1 without SEEK_PROB: a non-zero segment is random iff its value is the drawn uniform value."""
+    """replays stream 1 without SEEK_PROB: a non-zero segment is random iff its value is the drawn uniform value; every
+    other non-zero segment must be the open-loop seek command, recomputed here from the spec (Codex TT4 P2-4): aim from the
+    open-loop pusher position at the drawn object's initial centre pushed through by 0.1 m, reaching it at the segment
+    end (speed 0.8 m/s per unit, 0.125 s ticks), clipped to [-0.5, 0.5] per axis."""
     starts, ends, values = tt.default_segments(tid, env)
     g = tt.rng(tid, tt.STREAM_ACTIONS)
+    p = np.array(env.pusher, dtype=np.float64)
     kinds = []
     for a, b, v in zip(starts, ends, values):
-        length = int(g.choice([1, 4, 8])); zero = g.random() < .2; g.random(); g.integers(env.m)
+        length = int(g.choice([1, 4, 8])); zero = g.random() < .2; g.random(); j = int(g.integers(env.m))
         rand = g.uniform(-.5, .5, 2)
-        assert min(a+length, tt.TICKS) == b
-        kinds.append("zero" if zero else ("random" if np.array_equal(v, rand) else "seek"))
+        assert min(a+length, 32) == b
+        if zero:
+            kinds.append("zero"); assert np.array_equal(v, [0., 0.])
+        elif np.array_equal(v, rand):
+            kinds.append("random")
+        else:
+            c = np.array(env.objects[j].pos[:2]); d = c-p
+            goal = c+.1*d/max(np.linalg.norm(d), 1e-9)
+            np.testing.assert_allclose(v, np.clip((goal-p)/(.8*(b-a)*.125), -.5, .5), rtol=0, atol=1e-12)
+            kinds.append("seek")
+        p = np.clip(p+.8*v*(b-a)*.125, -.45, .45)
     return kinds
 
 
@@ -87,6 +98,9 @@ def test_seek_share_of_non_zero_segments_is_about_0_9():
 
 
 def _push(mass, mu, ticks=12):
+    pytest.importorskip("mujoco")
+    sys.path.insert(0, str(ROOT/"tools"))
+    import tabletop_calibrate as cal
     env = dataclasses.replace(cal.env_of(cal.obj(shape="box", size=(.04, .04, .03), mass=mass, mu=mu, pos=(0., 0., .03))),
                               pusher=(-.075, 0.))
     sc = tt.Scene(env)
@@ -100,3 +114,10 @@ def test_heaviest_ood_mass_object_at_the_largest_new_mu_is_pushed():
     assert x[12]-x[0] > .03                                   # > 6.6 px at 220 px/m
     stall = _push(.8, .5)                                     # the old upper end: 3.9 N > 2 N, it stays
     assert abs(stall[12]-stall[0]) < .015
+
+
+@pytest.mark.parametrize("family", tt.FAMILIES)
+def test_seek_segments_aim_at_objects_in_every_family(family):
+    """every non-zero, non-random segment is the specified open-loop seek command (checked inside _classify)."""
+    kinds = [k for tid in range(1800, 1840) for k in _classify(tid, tt.sample_env(tid, family))]
+    assert kinds.count("seek") > 5*kinds.count("random")

@@ -101,7 +101,7 @@ TUBELETS = ("dup", "pair")
 # TT2：MuJoCo 桌面沙盒（docs/segments/TT2.md）。它也是二阶的（一帧看不到速度），能用 tubelet=pair，但不放进 SECOND_ORDER：
 # SECOND_ORDER 是 S23b 那 5 个场景的名单，读出口径（configuration.PX）、探针、规划、时间采样都按它分支，tabletop 一个都没接。
 TABLETOP = "tabletop"
-# 场景族（po_jepa.tabletop.FAMILIES 去掉 train；train 就是基础场景，不写 family）。各族只换一个因素，同一轨迹号其余抽样不变
+# 场景族（po_jepa.tabletop.FAMILIES 去掉 train；train 就是基础场景，不写 family）。各族只换一个因素（例外：TT4 起 ood_mass 的重物同时换质量和 μ），同一轨迹号其余抽样不变
 TABLETOP_FAMILIES = ("ood_pair", "ood_count", "ood_mass", "ood_friction")
 TABLETOP_KNOBS = ("family", "tubelet")          # tabletop 只接这两项；其余调节项在 MuJoCo 画面和动作上没有实现，直接报错
 PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景

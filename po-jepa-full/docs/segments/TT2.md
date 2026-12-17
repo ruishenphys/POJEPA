@@ -23,8 +23,8 @@
 ## 2. 场景、留出族和划分
 
 - 数据集写法：`tabletop[~family=<族>][,tubelet=pair]:<条数>`。不写 `family` 就是 train 族（基础场景）。`family=train` 报错（避免同一份数据两种写法）。
-- 族（`tabletop.FAMILIES`，各族只换一个因素）：`ood_pair`（部件组合含 {spring, tilt} 或 {stack, rim}）、`ood_count`（4 个物体）、`ood_mass`（随机一个物体质量比 4；TT4 起该物体 μ ∈ [0.1, 0.25]，由同号 train 的 μ 仿射映射，见 TT4.md）、`ood_friction`（全部 μ ∈ [0.02, 0.06]）。
-- 划分沿用 `datasets` 的 80/10/10 按编号切。主数据 `tabletop~tubelet=pair:2000` 训练 0…1599、验证 1600…1799、ID 测试 1800…1999，都是 train 族。留出族只编测试段 1800…1999，与主数据测试段同号。同号配对的程度：`ood_mass`、`ood_friction` 的布局、外观、部件、动作和 train 逐位相同，只换物理参数（测试核）；`ood_count` 的前 m 个物体（m = 同号 train 的物体数）、推杆、部件和动作与同号 train 逐位相同，只多摆一个物体（TT1-fix1，随机流 15）；`ood_pair` 改了部件组合，布局和动作随之不同。
+- 族（`tabletop.FAMILIES`，各族只换一个因素；例外：TT4 起 ood_mass 的重物同时换质量和 μ）：`ood_pair`（部件组合含 {spring, tilt} 或 {stack, rim}）、`ood_count`（4 个物体）、`ood_mass`（随机一个物体质量比 4；TT4 起该物体 μ ∈ [0.1, 0.25]，由同号 train 的 μ 仿射映射，见 TT4.md）、`ood_friction`（全部 μ ∈ [0.02, 0.06]）。
+- 划分沿用 `datasets` 的 80/10/10 按编号切。主数据 `tabletop~tubelet=pair:2000` 训练 0…1599、验证 1600…1799、ID 测试 1800…1999，都是 train 族。留出族只编测试段 1800…1999，与主数据测试段同号。同号配对的程度：`ood_mass`、`ood_friction` 的布局、外观、部件、动作和 train 逐位相同，只换物理参数（测试核；TT4 起 ood_mass 换的是重物的质量和 μ 两项）；`ood_count` 的前 m 个物体（m = 同号 train 的物体数）、推杆、部件和动作与同号 train 逐位相同，只多摆一个物体（TT1-fix1，随机流 15）；`ood_pair` 改了部件组合，布局和动作随之不同。
 - 其余通用调节项（增益、噪声、外观、长时程、时间采样、空间采样、采集策略等）在 MuJoCo 画面和动作上没有实现，`variants.validate` 直接报错，不悄悄忽略。
 
 ## 3. 帧、动作、隐藏状态

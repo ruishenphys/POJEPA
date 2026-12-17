@@ -273,6 +273,34 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
     assert "src/po_jepa/tabletop.py" in g["generator_source_sha256"]
     assert g["environment"]["mujoco"] == "4.1.0" and "gl_renderer" in g["environment"] and "mujoco_gl" in g["environment"]
     assert m["rng"]["seed_entropy"] == [1703, 1012, 37, 0]
+    # TT4-fix1（Codex TT4 P1）：读缓存时整套特征必须是当前 tabletop.py 生成的；report 记的生成器 SHA 一改就拒
+    from po_jepa.runtime import data as rdata
+    assert rdata._v7_cache_metadata(out, splits=("test",))["system"] == "tabletop"
+    good_report = (out/"report.json").read_bytes(); good_complete = (out/"COMPLETE.json").read_bytes()
+    for bad in ("0"*64, None):
+        rep = json.loads(good_report)
+        if bad is None:
+            del rep["tabletop_generator_sha256"]
+        else:
+            rep["tabletop_generator_sha256"] = bad
+        (out/"report.json").write_text(json.dumps(rep), encoding="utf-8")
+        (out/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=hashlib.sha256((out/"report.json").read_bytes()).hexdigest())),
+                                         encoding="utf-8")
+        with pytest.raises(ValueError, match="不是当前 tabletop.py"):
+            rdata._v7_cache_metadata(out, splits=("test",))
+    (out/"report.json").write_bytes(good_report); (out/"COMPLETE.json").write_bytes(good_complete)
+    # finalize：整套都是同一个旧版 SHA（不混用）也拒
+    keep = {t: ((out/f"{t:04d}/manifest.json").read_bytes(), (out/f"{t:04d}/COMPLETE.json").read_bytes()) for t in (36, 37, 38, 39)}
+    for t in keep:
+        mt = json.loads(keep[t][0]); mt["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"] = "1"*64
+        (out/f"{t:04d}/manifest.json").write_text(json.dumps(mt), encoding="utf-8")
+        (out/f"{t:04d}/COMPLETE.json").write_text(json.dumps(dict(
+            manifest_sha256=hashlib.sha256((out/f"{t:04d}/manifest.json").read_bytes()).hexdigest())), encoding="utf-8")
+    r = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "不是当前 tabletop.py" in r.stderr
+    for t, (mb, cb) in keep.items():
+        (out/f"{t:04d}/manifest.json").write_bytes(mb); (out/f"{t:04d}/COMPLETE.json").write_bytes(cb)
+    subprocess.run(base+["finalize"]+args, env=env, check=True, capture_output=True)
     # TT3-fix1（Codex TT3 #2）：同一目录里有另一版 tabletop.py 编的轨迹时，encode 不跳过、finalize 不汇总
     m["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"] = "0"*64
     (out/"0037/manifest.json").write_text(json.dumps(m), encoding="utf-8")

@@ -705,6 +705,10 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if len(generators) > 1:
         raise ValueError(f"{spec.tag} 的轨迹来自 {len(generators)} 版不同的 tabletop.py（SHA "
                          f"{sorted(str(g)[:12] for g in generators)}），新旧物理不能混在一个数据集里")
+    if generators and generators != {cache.file_sha(ROOT/TABLETOP_SOURCE)}:
+        # TT4-fix1（Codex TT4 P1）：整套都是旧版（或都没记 SHA）的 tabletop 特征也不能汇总；生成器版本必须是当前的 tabletop.py
+        raise ValueError(f"{spec.tag} 的轨迹不是当前 tabletop.py 生成的（记的 SHA {str(next(iter(generators)))[:12]}，"
+                         f"现在 {cache.file_sha(ROOT/TABLETOP_SOURCE)[:12]}）；按当前生成器重新编码")
     reused = {}
     if spec.base is not None:
         # DATA8K：前 base_count 条都来自同一份源（同一个 report）

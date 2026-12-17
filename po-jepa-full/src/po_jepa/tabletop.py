@@ -90,16 +90,19 @@ SWITCHES = ("spring", "tilt", "stack", "rim")
 HELD_OUT_PAIRS = (("spring", "tilt"), ("stack", "rim"))
 FAMILIES = ("train", "ood_pair", "ood_count", "ood_mass", "ood_friction")
 
-# parameter ranges of the training family (each OOD family changes exactly one factor, see sample_env)
+# parameter ranges of the training family (each OOD family changes one factor, see sample_env; exception since TT4:
+# ood_mass changes the heavy object's mass and its mu)
 MASS_UNIT = .2                       # kg; m_i = MASS_UNIT * r_i
 MASS_RATIO_TRAIN = (1., 2.)          # r_i log-uniform in [1, 2]
 MASS_RATIO_OOD = 4.                  # ood_mass: one object has r = 4
 MU_TRAIN = (.1, .5)
 MU_OOD = (.02, .06)                  # ood_friction: all objects (below the training range)
 MU_OOD_MASS_HEAVY = (.1, .25)        # ood_mass: the r = 4 object's mu (TT4, Jerry 2026-12-17 12:20 UTC); the other
-                                     # objects keep MU_TRAIN. mu m g <= 0.25 x 0.8 kg x 9.81 = 1.96 N <= PUSHER_FORCE, so
-                                     # the pusher can slide it along one axis (at mu 0.5 it needed 3.9 N, above the
-                                     # 2.83 N two-axis maximum). The value is the train draw mapped affinely onto
+                                     # objects keep MU_TRAIN. On a level table, alone: mu m g <= 0.25 x 0.8 kg x 9.81 =
+                                     # 1.96 N <= PUSHER_FORCE, so the pusher can slide it along one axis (at mu 0.5 it
+                                     # needed 3.9 N, above the 2.83 N two-axis maximum). Not guaranteed uphill on a tilted
+                                     # table (5 deg: m g (mu cos + sin) = 2.64 N), as a stack bottom (the top's weight adds
+                                     # friction) or against other objects. The value is the train draw mapped affinely onto
                                      # this range (no extra draw: every other stream-13 value stays the train one)
 ROLL_RANGE = (.0005, .002)           # rolling-resistance length (m)
 RESTITUTION_RANGE = (.3, .8)         # effective restitution e_i (normal impact on the table at 1 m/s)
