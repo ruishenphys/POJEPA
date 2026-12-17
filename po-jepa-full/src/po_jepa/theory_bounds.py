@@ -42,8 +42,12 @@ def scaled_norm(a: Tensor, b: Tensor, scale2: Tensor) -> Tensor:
 def partition_times(partition: tuple[float, ...]) -> list[float]:
     """t_0 = 0, t_i = τ_1 + … + τ_i（float64，逐段累加，和切动作时用的端点相同）。"""
     if type(partition) is not tuple or not partition or any(
-            isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x <= 0 for x in partition):
+            isinstance(x, bool) or not isinstance(x, (int, float)) for x in partition):
         raise ValueError("partition must be a nonempty tuple of finite positive durations")
+    if any(not math.isfinite(x) for x in partition):
+        raise ValueError("partition has a nonfinite duration")
+    if any(x <= 0 for x in partition):
+        raise ValueError("partition durations must be positive")
     times = [0.]
     for tau in partition:
         times.append(times[-1]+float(tau))

@@ -49,9 +49,9 @@
       "target": "src/po_jepa/geometry.py",
       "sha256": "78caed6bd4436eba963c9b51f3d4a930258ff3a8bc973d56257e70c7e3cdc9ff",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "171d8c308c2be26439eb450d1e9c13d882a72e5a7655f57d4b6fbd8a7042c338",
+      "candidate_sha256": "c1102a1bb1a1a4c3899c3633dcbe43c8e5ea317d320dbb5e41fdccc6487d5f8c",
       "comment_cleanup_baseline_sha256": "78caed6bd4436eba963c9b51f3d4a930258ff3a8bc973d56257e70c7e3cdc9ff",
-      "executable_ast_sha256": "3739b2a948d524ebb7beb8c6371ec2f86a6f345b6bb0bac33245c2d5d9620d6c",
+      "executable_ast_sha256": "60c6bac88112fe5c9d879ed98e01adc7f800368255ef6689370ea0c06acd8ff0",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "875ad6b16799baed1e1f7194f6a56e32512440079082fe324e412e5dbc519fe6"
     },
@@ -72,9 +72,9 @@
       "target": "src/po_jepa/metrics.py",
       "sha256": "4cc6196ba22036075a2d03d02001165597ad970d318a54e4bfb93bddb00f17cf",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "b175ae349b3843ef84c0510fad16924115ae28b90c2451380095afab868095d3",
+      "candidate_sha256": "e01df23478bba17aaa3f103b641871d062c867c44d0d33ea5c7406e205273c59",
       "comment_cleanup_baseline_sha256": "4cc6196ba22036075a2d03d02001165597ad970d318a54e4bfb93bddb00f17cf",
-      "executable_ast_sha256": "ffb801b7c0a1cdb99dd232b95db33ca8b82be5183c6663195c4ab7dbba1e35ce",
+      "executable_ast_sha256": "b6dd8fda4e33802ab5b1d8b442e89e59ac5d77b4d0937905897a8ea24b660e6f",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "d246f0ebaac87b48716c0fb4854ec4fb5c66f51700ffa2f18a9e461c56075a68"
     },
@@ -324,9 +324,9 @@
       "sha256": "59c3d5ef8e8fdf8278a8edc8c36ef4e297e4e81aea1cca3a5556a8b6a631ff30",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "9d4b5f5aca66dcebbc4751053fbdc2c392e9eb583eed3e42af0e50290b104db2",
+      "candidate_sha256": "2392d456601b05845f57dc07d03029fc66f0aa8a81e564df5692130e0ae50dfd",
       "comment_cleanup_baseline_sha256": "59c3d5ef8e8fdf8278a8edc8c36ef4e297e4e81aea1cca3a5556a8b6a631ff30",
-      "executable_ast_sha256": "d42eed989fe445f4f8b16375e8a726c02a67e75c1e2785cd3f8aca22bf36883d",
+      "executable_ast_sha256": "bdd1466210a782640d30a28db81bfcc146f98ce7e681a3f8da70867f4750ece9",
       "v4_previous_candidate_sha256": "55cd69534c4dade4cec0ccd0c1462582390a8ce7d0f11be7e4c01694321c7482",
       "v7_previous_candidate_sha256": "55cd69534c4dade4cec0ccd0c1462582390a8ce7d0f11be7e4c01694321c7482"
     },
@@ -401,9 +401,9 @@
       "target": "src/po_jepa/simulation.py",
       "sha256": "510b75e6d2e9ced4c910ff29b9d8ca36b158df479e59e4ff12d770f5c59ade93",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "753f2298d68881187b4b8dc8049ee080ec5e510a95d01ec38282f4af6a6d4271",
+      "candidate_sha256": "22d5e37fded10a338e18b771c7bbca29c6cd3e50d5415f3e1e088ebf9cbf3dd0",
       "comment_cleanup_baseline_sha256": "510b75e6d2e9ced4c910ff29b9d8ca36b158df479e59e4ff12d770f5c59ade93",
-      "executable_ast_sha256": "fc58c0cd22815d968a70e943bc653deb9f67b2e7689f5c8592eda7a3ea2c39ff",
+      "executable_ast_sha256": "058f9ba65e8dc40ac44b5d1fddf40526de8f2357c30f9f377d224d5bc57ff5a7",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "5a558fb8d339c1d665f67cf3e63649b02bb792037cf6461a7da74f1890df7837"
     },
@@ -424,10 +424,11 @@
       "target": "src/po_jepa/vjepa.py",
       "sha256": "52206cdc9f1963349811a3ccc31ed1ac928afbd4bbf51aacac0e2921149a547a",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "4a848ad7237a9de24aa074a6d8882b54dc85eb99d5e303958a5c2c988b607ea6",
+      "candidate_sha256": "04c5255e12824c0aec0e4d5f542432d4f6422441c7c83164204a212cd7f2daa9",
       "comment_cleanup_baseline_sha256": "52206cdc9f1963349811a3ccc31ed1ac928afbd4bbf51aacac0e2921149a547a",
-      "executable_ast_sha256": "66822afd97c8d1afbf9865c61338f7f799c807fcfb1b591e8932698643ae0de0",
-      "prior_operation": "identical_bytes"
+      "executable_ast_sha256": "ae45e6519228ee6ec22d8a68cb4ea35a0f1b79eee8eb0f2cfdf3cd5687dca4c7",
+      "prior_operation": "identical_bytes",
+      "v7_previous_candidate_sha256": "4a848ad7237a9de24aa074a6d8882b54dc85eb99d5e303958a5c2c988b607ea6"
     }
   ],
   "original_formulas_changed": true,
@@ -512,7 +513,8 @@
       "src/po_jepa/runtime/training.py",
       "src/po_jepa/runtime/workflow.py",
       "src/po_jepa/simulation.py",
-      "src/po_jepa/spectral.py"
+      "src/po_jepa/spectral.py",
+      "src/po_jepa/vjepa.py"
     ]
   }
 }

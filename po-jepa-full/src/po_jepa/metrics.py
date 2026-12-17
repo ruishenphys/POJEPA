@@ -117,8 +117,10 @@ def _spatial_inputs(predictions: SpatialPredictions) -> tuple[Tensor, Tensor]:
 
 def _norm_ratio(difference: Tensor, denominator: Tensor, *, rms: bool) -> Tensor:
     """只共用已锁定的Frobenius/RMS double归约，拒绝数值伪零，不加epsilon。"""
-    if not torch.isfinite(denominator).all() or torch.any(denominator <= 0):
-        raise ValueError("defect denominator precision must remain finite and strictly positive float64")
+    if not torch.isfinite(denominator).all():
+        raise ValueError("defect denominator is nonfinite")
+    if torch.any(denominator <= 0):
+        raise ValueError("defect denominator precision must remain strictly positive float64")
     d64 = difference.to(dtype=torch.float64)
     squared_norm = d64.square().sum(dim=(1, 2))
     if rms:
@@ -241,8 +243,10 @@ def _quantile_levels(levels: tuple[float, ...]) -> tuple[float, ...]:
         converted = tuple(float(q) for q in levels)
     except (OverflowError, ValueError) as error:
         raise ValueError("quantile_levels must be representable as finite float64") from error
-    if any(not math.isfinite(q) or not 0 <= q <= 1 for q in converted):
-        raise ValueError("quantile_levels must be finite and within [0,1]")
+    if any(not math.isfinite(q) for q in converted):
+        raise ValueError("quantile_levels are nonfinite")
+    if any(not 0 <= q <= 1 for q in converted):
+        raise ValueError("quantile_levels must be within [0,1]")
     if any(left >= right for left, right in zip(converted, converted[1:])):
         raise ValueError("quantile_levels must remain strictly increasing in float64")
     return converted

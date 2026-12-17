@@ -192,14 +192,20 @@ def calibrate_condition(condition, features, device) -> dict:
     weights, initial_weights = {}, {}
     if condition == "po_jepa_rollout_sup":   # 08 §6：λ_s 不重标，用基础标定的值（协议 loss.space_weight）
         weights["space_weight"] = config["loss"]["space_weight"]
-        if type(weights["space_weight"]) not in (int, float) or not (math.isfinite(weights["space_weight"]) and weights["space_weight"] > 0):
+        if type(weights["space_weight"]) not in (int, float):
             raise ValueError("po_jepa_rollout_sup needs a finite positive base space_weight (run.py calibrate first)")
+        if not math.isfinite(weights["space_weight"]):
+            raise ValueError("po_jepa_rollout_sup base space_weight is nonfinite (run.py calibrate first)")
+        if not weights["space_weight"] > 0:
+            raise ValueError("po_jepa_rollout_sup needs a positive base space_weight (run.py calibrate first)")
     for name, key in CALIBRATED_TERMS[condition]:
         if not median[key] > 0:
             raise ValueError(f"{condition}: median {key} = {median[key]!r}; λ 的分母为 0，不能标定（不除出 inf）")
         weights[name] = rho*median["grad_jepa"]/median[key]
-        if not (math.isfinite(weights[name]) and weights[name] > 0):
-            raise ValueError(f"calibrated weight must be finite and positive: {condition}.{name}")
+        if not math.isfinite(weights[name]):
+            raise ValueError(f"calibrated weight is nonfinite: {condition}.{name}")
+        if not weights[name] > 0:
+            raise ValueError(f"calibrated weight must be positive: {condition}.{name}")
         # 初始状态只记录：transformer_consistency 的 p_out 零初始化，一致性梯度恰为 0，记 None（S10b §9 第 13 条）
         initial_weights[name] = rho*before["median"]["grad_jepa"]/before["median"][key] if before["median"][key] > 0 else None
     graph = config["model"]["graph"]

@@ -280,8 +280,10 @@ class ACPredictor(nn.Module):
             raise ValueError("control channels must match the AC action_dim")
         state0 = self._check_start_state(start_state, raw.shape[0])
         d = duration.detach().cpu().double()
-        if torch.any(d <= 0) or not torch.isfinite(d).all():
-            raise ValueError("V-JEPA 2-AC rollout needs positive finite control cycles")
+        if not torch.isfinite(d).all():
+            raise ValueError("V-JEPA 2-AC rollout control cycles are nonfinite")
+        if torch.any(d <= 0):
+            raise ValueError("V-JEPA 2-AC rollout needs positive control cycles")
         if self.spec.action_dim == 2 and torch.any((d*2) != (d*2).round()):
             raise ValueError("V-JEPA 2-AC rollout needs positive integer or half-integer control cycles")
         steps = int(math.ceil(float(d.max())))

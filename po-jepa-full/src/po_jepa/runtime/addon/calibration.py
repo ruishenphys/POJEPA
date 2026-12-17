@@ -120,8 +120,12 @@ def load_addon_weights(condition: str) -> dict:
     weights = {}
     for name in ("time_weight", "space_weight"):
         weight = entry[name]
-        if type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0:
+        if type(weight) not in (int, float):
             raise ValueError(f"add-on calibration {condition}.{name} must be a finite positive number")
+        if not math.isfinite(weight):
+            raise ValueError(f"add-on calibration {condition}.{name} is nonfinite")
+        if weight <= 0:
+            raise ValueError(f"add-on calibration {condition}.{name} must be a positive number")
         weights[name] = float(weight)
     if type(entry["rho"]) is bool or entry["rho"] != protocol["calibration"]["rho"]:
         raise ValueError("add-on calibration rho differs from the protocol calibration.rho")
