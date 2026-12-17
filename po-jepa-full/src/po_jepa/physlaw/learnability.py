@@ -35,11 +35,19 @@ import numpy as np
 
 from . import schedule as S
 
+SIGMA_PX = 1.21       # readout error sigma, 256 px canvas (V-JEPA 2.1 probe, 2026-12-17: slow pendulum 1.21, double well 1.08;
+                      # one value for all scenes, the larger one; handoff 2026-12-17_encoder-min-shift.md). 2.3 before (provisional).
+READ_CAP_PX = 48.     # DG6: largest per-tick displacement the readout was shown to read (pendulum 4-48 px flat, worse from 64)
 SEG_K = 3.            # segment line: k sigma
 EXAM_K = 10.          # exam line: K sigma (prereg §14.2)
-SHARE = .9            # required share (segments per class x length; exam windows per cell)
+SHARE = .9            # required share of exam windows per cell
+SEG_SHARE = 1.        # every action segment must be visible (Jerry 2026-12-17 14:18 UTC hard rule; 0.9 before)
 AFTER = 16            # ticks after the segment end inside the segment window
-CORNER_EDGE = .1      # weakest corner: the worst 10 % of a coefficient's sampling scale
+CORNER_EDGE = 0.      # weakest corner: the end point of each weakening coefficient's range (0.1, the worst 10 % tail, before
+                      # the 14:18 UTC hard rule; visibility audit section 2 item 1)
+CAL_TARGET = 1.       # calibration: every sampled push reaches the line (0.95 before)
+CAL_MARGIN = 1.2      # calibrated floor x 1.2 (audit: 1.1-1.2; 1.2 self-chosen), then rounded up to 0.01
+RECHECK_STEP = 1.1    # recheck: a length with a failing segment gets its floor x 1.1 (or is dropped above u_hi)
 EXAM_CELLS = ((8, S.STARTS), (16, (32, 38, 44)))
 DONOR_MIN = .40       # §12.2: mean per-tick ||u' - u|| >= 0.40 over the predicted ticks (0.10 before Jerry 2026-12-17 13:29 UTC, prereg §14.8)
 ELIG_TICKS, ELIG_SUM = 8, 1.2   # §12.2: context non-zero ticks >= 8 and sum of context action norms >= 1.2
@@ -170,11 +178,13 @@ def _len_bin(L) -> str:
     return "1" if L == 1 else "2" if L == 2 else "3-4" if L <= 4 else "5-8" if L <= 8 else "9-16" if L <= 16 else "17+"
 
 
-def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SHARE) -> dict:
+def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SEG_SHARE) -> dict:
     """Pass shares of the segment line peak >= k sigma: over full-window segments (primary), per class, per class x exact length
     (by_class_length, "B/3") and per class x length bin (by_class_length_bin, "B/3-4"); a cell with >= 30 segments is judged
     (exact lengths too, so one failing length cannot hide inside its bin: Codex V14-core P2), smaller cells are reported but not
-    judged. Cut / short-window segments reported apart."""
+    judged. Cut / short-window segments reported apart. With share = 1 (the hard rule) the verdict needs every full-window
+    segment to pass, whatever the cell size; failing full-window segments are listed under "failing" (indices into eff),
+    their count per class/length under "failing_by_class_length", and the cut ones counted under "n_cut_fail"."""
     ok = eff["peak"] >= k*sigma
     full = eff["full"]
     out = {"sigma": sigma, "line_px": k*sigma, "n_full": int(full.sum()), "n_cut": int((~full).sum()),
@@ -197,21 +207,31 @@ def segment_check(eff: dict, sigma: float, k: float = SEG_K, share: float = SHAR
                 if mm.sum() >= 30 and r < worst[0]:
                     worst = (r, f"{c}/{lb}")
     out["worst_cell"] = {"cell": worst[1], "pass": worst[0]}
-    out["verdict"] = bool(worst[0] >= share and (out["pass_full"] >= share if full.any() else False))
+    bad = np.flatnonzero(full & ~ok)
+    out["failing"] = bad.tolist()
+    out["n_full_fail"] = int(bad.size); out["n_cut_fail"] = int((~full & ~ok).sum())
+    out["failing_by_class_length"] = {}
+    for j in bad:
+        key = f"{eff['cls'][j]}/{int(eff['L'][j])}"
+        out["failing_by_class_length"][key] = out["failing_by_class_length"].get(key, 0)+1
+    out["verdict"] = bool(worst[0] >= share and (out["pass_full"] >= share if full.any() else False))   # share 1: no failure
     return out
 
 
 # ———————————————————— floor calibration ————————————————————
-def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target: float = .95, n: int = 1000,
+def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target: float = CAL_TARGET, n: int = 1000,
                     after: int = AFTER, u_hi: float = .5, seed: int = 77, corner: dict | None = "weakest",
-                    version: str = "v13", schedule_system: str | None = None, iters: int = 11, checks: int = 4) -> dict:
+                    version: str = "v13", schedule_system: str | None = None, iters: int = 11, checks: int = 4,
+                    margin: float = CAL_MARGIN) -> dict:
     """Amplitude floor per push length. Draws n (state, coefficients, direction) triples: coefficients on the weakest corner
     (model.corner; corner=None: training box), states = a random tick 8..56 of a corner trajectory under the `version`
     schedule (realistic states), direction uniform. For each L: isolated push of magnitude r for L ticks, then zero for
     `after` ticks, against zero throughout; peak readout difference; bisection on r for the smallest r with
-    share(peak >= k sigma) >= target. sigma: one value or a sequence (bisected together).
-    -> {L: floor rounded up to 0.01, or None if u_hi does not reach the target, "_share_at_u_hi": {L: share},
-    "_nonmonotone": {L: [failing magnitudes]}}; for a sequence of sigmas, {sigma: that dict}.
+    share(peak >= k sigma) >= target (default 1: every draw; the 14:18 UTC hard rule), rounded up to 0.01 ("_raw"); the
+    floor is that x margin (default 1.2), rounded up to 0.01. sigma: one value or a sequence (bisected together).
+    -> {L: floor, or None if u_hi does not reach the target or the floor x margin exceeds u_hi, "_raw": {L: floor before
+    the margin}, "_share_at_u_hi": {L: share}, "_nonmonotone": {L: [failing magnitudes]}}; for a sequence of sigmas,
+    {sigma: that dict}.
     The bisection assumes the share rises with the magnitude; this is checked afterwards (Codex V14-core P2) at the floor and
     `checks` evenly spaced magnitudes up to u_hi: if any of them misses the target, the floor moves up to the next checked
     magnitude above the highest failing one, and the failing magnitudes are listed under "_nonmonotone"."""
@@ -265,9 +285,34 @@ def calibrate_u_min(model: SceneModel, lengths, sigma, k: float = SEG_K, target:
             if f.size:
                 bad[L] = [float(grid[c][a, j]) for c in f]
                 out[L] = float(min(u_hi, math.ceil(grid[f[-1]+1][a, j]*100-1e-9)/100))
+        out["_raw"] = {L: out[L] for L in lengths}
+        for L in lengths:
+            if out[L] is not None:
+                f = math.ceil(out[L]*margin*100-1e-9)/100
+                out[L] = None if f > u_hi+1e-12 else float(f)
         out["_share_at_u_hi"] = {L: float(at_hi[a, j]) for j, L in enumerate(lengths)}
         out["_nonmonotone"] = bad
         res[sg] = out
+    # the returned (rounded, margin) floor itself must reach the target (Codex V14-core 4c9d71b P2: rounding can land in a
+    # dead zone of a non-monotone response): checked; a failing floor steps up by 0.01 and is checked again, None above u_hi
+    F = np.array([[np.nan if res[sg][L] is None else res[sg][L] for L in lengths] for sg in sigmas])
+    stepped = np.zeros(F.shape, int)
+    for _ in range(int(round(u_hi*100))+1):
+        live = ~np.isnan(F)
+        if not live.any():
+            break
+        miss = live & (share(np.where(live, F, u_hi)) < target)
+        if not miss.any():
+            break
+        F = np.where(miss, np.round(F+.01, 2), F)
+        F = np.where(F > u_hi+1e-12, np.nan, F)
+        stepped += miss
+    for a, sg in enumerate(sigmas):
+        res[sg]["_stepped_up"] = {}
+        for j, L in enumerate(lengths):
+            if stepped[a, j]:
+                res[sg]["_stepped_up"][L] = int(stepped[a, j])
+            res[sg][L] = None if np.isnan(F[a, j]) else float(F[a, j])
     return res[sigmas[0]] if np.isscalar(sigma) else res
 
 
