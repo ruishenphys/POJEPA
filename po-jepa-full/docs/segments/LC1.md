@@ -22,7 +22,11 @@ v1.3 experiment blocks). The start is the layout's `extension_start`; with 2000 
 numbering of `datasets.DatasetSpec`. A run at fraction f uses
 ids 0 .. f*1600-1 of every scene (12.5 / 25 / 50 / 100 % = 200 / 400 / 800 / 1600). Ids are i.i.d. draws, so the
 prefix is a random subset and the subsets are nested. 200 % and 400 % are 0-1599 plus 100000-101599 / 100000-104799.
-Validation and test ids are never in a subset. Only the sizes 200, 400, 800, 1600, 3200, 6400 are accepted.
+Validation and test ids are never in a subset.
+
+Wording for people (Jerry 2026-12-17 12:22 UTC, card A): documents, reports and figures count trajectories within
+their split from 1 (training #1-#6400, validation #1-#200, test #1-#200); the ids above stay in code. The subset file
+carries both (`train_numbers`: training #1601 is id 100000). Only the sizes 200, 400, 800, 1600, 3200, 6400 are accepted.
 
 ## 2. Evaluation record (`<run dir>/lc_eval.json`, written by the future `lc_train_eval.py`)
 

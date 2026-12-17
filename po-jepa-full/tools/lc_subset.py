@@ -42,7 +42,9 @@ def main(argv=None) -> int:
     manifest = lc.subset_manifest(args.system, counts, layout)
     Path(args.out).write_text(lc.finite_json(manifest)+"\n", encoding="utf-8")
     for scene, row in manifest["scenes"].items():
-        print(f"{scene}: {row['count']} trajectories, ids {row['id_ranges']}")
+        numbers = ", ".join(f"#{b['numbers'][0]}-#{b['numbers'][1]} = ids {b['ids'][0]}-{b['ids'][1]-1}"
+                            for b in row["train_numbers"])
+        print(f"{scene}: training #1-#{row['count']} ({numbers})")
     return 0
 
 

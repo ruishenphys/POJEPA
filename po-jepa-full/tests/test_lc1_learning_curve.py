@@ -97,6 +97,14 @@ def test_subsets_are_nested_prefixes_and_never_touch_validation_or_test():
             lc.train_ids(bad, LAYOUT)
 
 
+def test_training_numbers_for_people():
+    assert lc.train_number_map(800, LAYOUT) == [dict(numbers=[1, 800], ids=[0, 800])]
+    assert lc.train_number_map(3200, LAYOUT) == [dict(numbers=[1, 1600], ids=[0, 1600]),
+                                                 dict(numbers=[1601, 3200], ids=[100000, 101600])]
+    m = lc.subset_manifest("newton", {s: 6400 for s in LAYOUT.scenes("newton")}, LAYOUT)
+    assert m["scenes"]["push_all_pucks"]["train_numbers"][-1] == dict(numbers=[1601, 6400], ids=[100000, 104800])
+
+
 def test_subset_manifest_and_curve_counts():
     m = lc.subset_manifest("kinematics", lc.curve_counts("kinematics", 0.25, LAYOUT), LAYOUT)
     assert {r["count"] for r in m["scenes"].values()} == {400}

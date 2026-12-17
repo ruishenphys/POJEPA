@@ -144,6 +144,18 @@ def train_ids(count: int, layout: Layout) -> tuple:
     return tuple(i for a, b in train_id_ranges(count, layout) for i in range(a, b))
 
 
+def train_number_map(count: int, layout: Layout) -> list:
+    """How people refer to the training trajectories (Jerry 2026-12-17 12:22 UTC, card A: wording only, the ids stay):
+    "training #1..#count" counted from 1 in subset order. Each entry maps a block of numbers to its id range:
+    {"numbers": [first, last], "ids": [start, stop)}; e.g. 3200 -> #1-#1600 = ids 0-1599, #1601-#3200 = ids
+    100000-101599."""
+    out, first = [], 1
+    for a, b in train_id_ranges(count, layout):
+        out.append(dict(numbers=[first, first+b-a-1], ids=[a, b]))
+        first += b-a
+    return out
+
+
 def ids_sha256(ids) -> str:
     return hashlib.sha256(",".join(str(int(i)) for i in ids).encode()).hexdigest()
 
@@ -159,7 +171,8 @@ def subset_manifest(system: str, counts: dict, layout: Layout) -> dict:
     for scene in scenes:
         ids = train_ids(counts[scene], layout)
         out[scene] = dict(count=counts[scene], size=layout.allowed_counts()[counts[scene]],
-                          id_ranges=train_id_ranges(counts[scene], layout), ids_sha256=ids_sha256(ids))
+                          id_ranges=train_id_ranges(counts[scene], layout),
+                          train_numbers=train_number_map(counts[scene], layout), ids_sha256=ids_sha256(ids))
     return dict(schema=SUBSET_SCHEMA, system=system, layout=layout.as_dict(), scenes=out)
 
 
