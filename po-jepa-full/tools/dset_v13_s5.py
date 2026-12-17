@@ -25,18 +25,21 @@ S = M.S
 PHASES = ("push", "release", "pulse", "gap", "explore", "a0_push")
 
 
-def windows(R, scene, seed=1703):
+def windows(R, scene, seed=1703, all_starts=False):
+    """One start per trajectory (fixed seed), or all five registered starts (all_starts; the bootstrap then resamples whole
+    trajectories)."""
     g = np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, 55])))
     rows = []
     for i, sc in enumerate(R["sched"]):
-        s = int(S.STARTS[int(g.integers(len(S.STARTS)))])
+        pick = int(S.STARTS[int(g.integers(len(S.STARTS)))])
         if sc.cls in ("C", "D"):
             continue
-        new = next((seg for seg in sc.segments if seg.start >= s), None)
-        if new is None:
-            continue
-        prev = next(seg for seg in sc.segments if seg.start < s <= seg.end)
-        rows.append((i, s, new, prev))
+        for s in (S.STARTS if all_starts else (pick,)):
+            new = next((seg for seg in sc.segments if seg.start >= s), None)
+            if new is None:
+                continue
+            prev = next(seg for seg in sc.segments if seg.start < s <= seg.end)
+            rows.append((i, s, new, prev))
     return rows
 
 
@@ -77,10 +80,15 @@ def gain(B, Xs, y):
     return r2(y, ps)-r2(y, pb), pb, ps
 
 
-def boot_upper(y, pb, ps, reps=500, seed=3):
-    g = np.random.default_rng(seed); n = len(y); out = []
+def boot_upper(y, pb, ps, groups=None, reps=500, seed=3):
+    """97.5th percentile of the R² gain over a bootstrap that resamples trajectories (groups), or rows when groups is None."""
+    g = np.random.default_rng(seed); out = []
+    if groups is None:
+        groups = np.arange(len(y))
+    ids, inv = np.unique(groups, return_inverse=True)
+    members = [np.flatnonzero(inv == j) for j in range(len(ids))]
     for _ in range(reps):
-        k = g.integers(n, size=n)
+        k = np.concatenate([members[j] for j in g.integers(len(ids), size=len(ids))])
         out.append(r2(y[k], ps[k])-r2(y[k], pb[k]))
     return float(np.percentile(out, 97.5))
 
@@ -95,26 +103,38 @@ def redraw(rows, scene, rep):
     return np.array(out, dtype=float)
 
 
-def run(scene, R, reps=100):
-    rows = windows(R, scene)
+def run(scene, R, reps=100, all_starts=False, null_upper=20):
+    """null_upper: on that many CRT redraws (values drawn by the real sampler, so no leakage by construction) also compute the
+    bootstrap upper bound, to show how often a leak-free dataset of this size crosses the 0.02 line (calibration of the gate)."""
+    rows = windows(R, scene, all_starts=all_starts)
     B, Xs = features(R, rows, scene)
     Y = targets(rows)
-    res = {"n_windows": len(rows)}
+    groups = np.array([i for i, *_ in rows])
+    res = {"n_windows": len(rows), "n_trajectories": int(len(np.unique(groups))), "all_starts": all_starts}
     for k, name in enumerate(("u_x", "u_y", "length")):
         y = Y[:, k]
         g0, pb, ps = gain(B, Xs, y)
-        up = boot_upper(y, pb, ps)
-        null = [gain(B, Xs, redraw(rows, scene, r)[:, k])[0] for r in range(reps)]
+        up = boot_upper(y, pb, ps, groups)
+        null, null_up = [], []
+        for r in range(reps):
+            yr = redraw(rows, scene, r)[:, k]
+            gr, pbr, psr = gain(B, Xs, yr)
+            null.append(gr)
+            if r < null_upper:
+                null_up.append(boot_upper(yr, pbr, psr, groups, reps=200))
         p = (1+sum(v >= g0 for v in null))/(1+reps)
-        res[name] = {"r2_gain": float(g0), "gain_upper95": up, "crt_p": float(p), "pass": bool(up < .02 and p >= .01)}
+        res[name] = {"r2_gain": float(g0), "gain_upper95": up, "crt_p": float(p), "pass": bool(up < .02 and p >= .01),
+                     "null_gain_median": float(np.median(null)), "null_upper95_median": float(np.median(null_up)),
+                     "null_share_upper95_over_line": float(np.mean(np.array(null_up) >= .02))}
     return res
 
 
 if __name__ == "__main__":
     out = {}
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+    all_starts = len(sys.argv) > 3 and sys.argv[3] == "all"
     for scene, drive in (("double_well", (3., 12.)), ("pendulum", None)):
         R = M.build(scene, range(2000), drive=drive)
-        out[scene] = run(scene, R, reps)
+        out[scene] = run(scene, R, reps, all_starts)
         print(scene, json.dumps(out[scene]), flush=True)
     Path(sys.argv[1]).write_text(json.dumps(out, indent=1))

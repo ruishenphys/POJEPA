@@ -214,3 +214,71 @@ def test_residual_subsets_and_bank():
 def test_dw_crossing_flags():
     f = E.dw_crossing_flags([1., .8, -.9, -1.], [1., 1., 1., 1.], 1.)
     assert f == {"own_crosses": True, "intervention_crosses": False, "any_crosses": True, "final_well_changed": True}
+
+
+# ———————————————————— schedule=v13 knob (main scenes) ————————————————————
+@pytest.fixture
+def active_dataset():
+    from po_jepa import datasets
+    old = datasets.active()
+    yield lambda text: datasets._set_for_tests(datasets.parse(text))
+    datasets._set_for_tests(old)
+
+
+def test_v13_knob_parse_format_and_rejections():
+    from po_jepa import datasets, variants
+    for text in ("double_well~horizon=64,prand=train,schedule=v13:2000",
+                 "pendulum~horizon=64,prand=train,schedule=v13,tubelet=pair:2000"):
+        spec = datasets.parse(text)
+        assert spec.knobs.schedule == "v13"
+        assert variants.parse(spec.system, variants.format(spec.system, spec.knobs)) == spec.knobs
+    for bad, msg in (("double_well~schedule=v13:2000", "horizon=64"),
+                     ("double_well~horizon=64,schedule=v13,zero=0.5:2000", "实验协议"),
+                     ("double_well~horizon=64,schedule=v12:2000", "schedule"),
+                     ("gray_scott~horizon=64,schedule=v13:2000", "主场景")):
+        with pytest.raises(ValueError, match=msg):
+            datasets.parse(bad)
+    with pytest.raises(ValueError):
+        datasets.parse("forced_bodies~spec=1,prand=train,schedule=v13:2000")
+    assert variants.Variant().schedule is None and "schedule" not in variants.format("double_well", variants.Variant())
+
+
+def test_v13_controls_equal_schedule_generate_and_carry_the_record(active_dataset):
+    from po_jepa import simulation, systems
+    for text, system in (("double_well~horizon=64,prand=train,schedule=v13:2000", "double_well"),
+                         ("pendulum~horizon=64,prand=train,schedule=v13,tubelet=pair:2000", "pendulum")):
+        active_dataset(text)
+        classes = set()
+        for tid in range(60):
+            c = systems.commanded_controls(tid)
+            s = S.generate(system, simulation._rng(tid, 1))
+            assert isinstance(c, systems.LongControls) and c.horizon == 64
+            assert np.array_equal(systems.applied_ticks(tid, systems.datasets.active().knobs, c), s.u)
+            assert c.schedule["class"] == s.cls and len(c.schedule["phases"]) == len(c.starts_ticks)
+            classes.add(s.cls)
+        assert classes >= {"A", "B", "C", "E"}
+
+
+def test_v13_dw_drive_is_three_times_the_old_draw():
+    from po_jepa import variants
+    for tid in range(200):
+        for mode in variants.PRAND_MODES:
+            old = variants.prand_draw("double_well", mode, tid)
+            new = variants.prand_draw("double_well", mode, tid, "v13")
+            assert math.isclose(new["drive"], 3*old["drive"], rel_tol=1e-12)
+            assert {k: v for k, v in new.items() if k != "drive"} == {k: v for k, v in old.items() if k != "drive"}
+            if mode == "train":
+                assert 3. <= new["drive"] <= 12.
+    p = variants.prand_draw("pendulum", "train", 5, "v13")
+    assert p == variants.prand_draw("pendulum", "train", 5)
+
+
+def test_long_controls_lengths_relaxed_only_under_protocol(active_dataset):
+    from po_jepa import systems
+    starts, ends = np.array([0, 13, 40], dtype=np.int64), np.array([13, 40, 64], dtype=np.int64)
+    values = np.zeros((3, 2))
+    active_dataset("double_well~horizon=64,prand=train,schedule=v13:2000")
+    systems.LongControls(0, starts, ends, values)
+    active_dataset("double_well~horizon=64:2000")
+    with pytest.raises(ValueError, match="1/2/4/8"):
+        systems.LongControls(0, starts, ends, values)

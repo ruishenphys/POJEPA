@@ -106,8 +106,14 @@ def one(args):
                     ref = max(ae[k]-mu_k, 0.)/g
                     cat = "weak" if ref < 3*F_PX else "saturating"
                     ok = bool(dv/max(ref, 1e-12) >= .8)
-                rows.append({"cat": cat, "ok": ok, "L": b-a, "trunc": seg.truncated, "ref": float(ref), "dv": float(dv),
-                             "dx": float(dx), "cls": sc.cls, "body": k})
+                # refined category (dry-run finding, for the S8 report): with drag gamma the velocity difference can reach at
+                # most 1 - exp(-gamma L) of its steady state, so a push with gamma L < ln 5 can never pass the 0.8 saturation
+                # ratio. Such pushes are judged like undamped ones (|dx(L)| >= 3f) under "slow_saturating".
+                cat2, ok2 = cat, ok
+                if cat in ("saturating", "weak") and g*(b-a) < math.log(5.):
+                    cat2, ok2 = "slow_saturating", bool(dx >= 3*F_PX)
+                rows.append({"cat": cat, "ok": ok, "cat2": cat2, "ok2": ok2, "L": b-a, "trunc": seg.truncated, "ref": float(ref),
+                             "dv": float(dv), "dx": float(dx), "cls": sc.cls, "body": k, "gamma": float(g), "mu": float(mu_k)})
         out["s1"] = rows
     return out
 
@@ -138,20 +144,31 @@ def summarize(res):
                      "static_stays_put": float(np.mean([x["ok"] for x in rows if x["cat"] == "static"])) if "static" in cats else None,
                      "weak_ref_median_px_per_tick": float(np.median([x["ref"] for x in rows if x["cat"] == "weak"])) if "weak" in cats else None,
                      "weak_dx_ge_3f_share": float(np.mean([x["dx"] >= 3*F_PX for x in rows if x["cat"] == "weak"])) if "weak" in cats else None}
+        c2 = [x["cat2"] for x in rows]
+        den2 = [x for x in rows if x["cat2"] in ("saturating", "non_saturating", "slow_saturating") and not x["trunc"]]
+        out["S1_refined"] = {"category_share": {c: c2.count(c)/len(c2) for c in sorted(set(c2))},
+                             "denominator_share": len(den2)/len(rows),
+                             "pass_rate_in_denominator": float(np.mean([x["ok2"] for x in den2])) if den2 else None,
+                             "pass_by_category": {c: float(np.mean([x["ok2"] for x in den2 if x["cat2"] == c]))
+                                                  for c in sorted({x["cat2"] for x in den2})}}
     return out
 
 
 if __name__ == "__main__":
     OUT = Path(sys.argv[1]); OUT.mkdir(parents=True, exist_ok=True)
     N = int(sys.argv[2]); W = int(sys.argv[3]) if len(sys.argv) > 3 else 4
+    cells = sys.argv[4].split(",") if len(sys.argv) > 4 else None      # e.g. old:v13,new:v13
     results = {}
     with Pool(W) as pool:
         for friction in ("old", "new"):
             for schedule in ("v6", "v13"):
+                if cells is not None and f"{friction}:{schedule}" not in cells:
+                    continue
                 t = time.time()
                 res = pool.map(one, [(i, friction, schedule, schedule == "v13") for i in range(N)], chunksize=4)
                 key = f"friction_{friction}__schedule_{schedule}"
                 results[key] = summarize(res); results[key]["seconds"] = round(time.time()-t)
                 (OUT/f"m2_{key}.json").write_text(json.dumps({"summary": results[key]}, indent=1))
+                (OUT/f"m2_{key}_rows.json").write_text(json.dumps([{k: v for k, v in r.items() if k != "step"} for r in res]))
                 print(key, json.dumps(results[key]), flush=True)
     (OUT/"m2_four_cell.json").write_text(json.dumps(results, indent=1))

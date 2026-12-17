@@ -238,6 +238,23 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
     return Schedule(cls, horizon, _periodic(g, cls, sched, horizon))
 
 
+def arrays(schedule: Schedule) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """→ (starts int64[S], ends int64[S], values float64[S,2]): the commanded-control segments of a schedule, the same layout as
+    physlaw.core.commanded and systems.LongControls (D drive ticks are one-tick segments)."""
+    segs = schedule.segments
+    return (np.array([s.start for s in segs], dtype=np.int64), np.array([s.end for s in segs], dtype=np.int64),
+            np.array([s.value for s in segs], dtype=np.float64).reshape(len(segs), 2))
+
+
+def record(schedule: Schedule) -> dict:
+    """The per-trajectory manifest field "schedule" (JSON-ready): protocol class, and per segment its phase, natural end,
+    amplitude tier and truncation flag (same order as the control segments), plus the D drive and any meta (M3 t_aim)."""
+    segs = schedule.segments
+    return {"version": "v13", "class": schedule.cls, "phases": [s.phase for s in segs],
+            "natural_ends": [int(s.natural_end) for s in segs], "tiers": [s.tier for s in segs],
+            "truncated": [bool(s.truncated) for s in segs], "drive": schedule.drive, **schedule.meta}
+
+
 def continue_protocol(system: str, cls: str, previous: Segment, g: np.random.Generator, horizon: int = HORIZON) -> list:
     """Segments that continue a periodic protocol after `previous` (whose natural end is the start), drawn from an independent
     stream g (M3 suffix, §3.4 item 3: same class, same protocol, new stream). The phase that follows `previous` is the class's

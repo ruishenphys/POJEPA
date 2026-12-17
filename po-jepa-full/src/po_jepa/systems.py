@@ -30,7 +30,7 @@ camera_view(view) 里画：画图函数从 pixel_axes()/pixel_grid() 取视野�
 隐藏状态只用于生成画面和诊断，不进入模型。
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -73,6 +73,8 @@ class LongControls:
     starts_ticks: np.ndarray
     ends_ticks: np.ndarray
     values: np.ndarray
+    # DSET3：schedule=v13 / spec=3 的协议记录（physlaw.schedule.record，写进 manifest 的 controls.schedule）；只是元数据，不参与比较
+    schedule: dict | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         datasets.active().check_id(self.trajectory_id)
@@ -84,15 +86,32 @@ class LongControls:
                 or self.values.shape != (n, 2) or not np.isfinite(self.values).all() or np.any(np.abs(self.values) > .5)):
             raise ValueError("commands must be finite float64[S,2] in physical bounds")
         durations = self.ends_ticks-self.starts_ticks
+        free = protocol_controls()      # DSET3：v1.3 协议的段长任意（A 推 8–24、D 每 tick 一段……），只要求正、首尾相接
         if (self.starts_ticks[0] != 0 or int(self.ends_ticks[-1]) not in variants.HORIZONS or self.ends_ticks[-1] <= TICKS
-                or not np.array_equal(self.ends_ticks[:-1], self.starts_ticks[1:])
-                or np.any(durations <= 0) or not np.isin(durations[:-1], [1, 2, 4, 8]).all() or durations[-1] > 8):
+                or not np.array_equal(self.ends_ticks[:-1], self.starts_ticks[1:]) or np.any(durations <= 0)
+                or (not free and (not np.isin(durations[:-1], [1, 2, 4, 8]).all() or durations[-1] > 8))):
             raise ValueError(f"long-horizon controls must exactly cover [0,horizon) with horizon in {variants.HORIZONS[1:]} "
-                             "and segment lengths 1/2/4/8")
+                             + ("and positive segment lengths" if free else "and segment lengths 1/2/4/8"))
 
     @property
     def horizon(self) -> int:
         return int(self.ends_ticks[-1])
+
+
+def protocol_controls() -> bool:
+    """当前数据集的动作是不是 v1.3 实验协议（DSET3）：主场景 schedule=v13，或规律审计系统 spec ≥ 3。"""
+    spec = datasets.active()
+    k = spec.knobs
+    return k.schedule == "v13" or (spec.system in variants.LAW_SYSTEMS and (k.spec or 0) >= 3)
+
+
+def schedule_controls(trajectory_id: int, horizon: int) -> LongControls:
+    """DSET3 schedule=v13：主场景的下达动作 = physlaw.schedule.generate（随机流 1；先抽协议类，再按类抽各段）。
+    manifest 另记协议记录（类、各段阶段、自然结束、幅度档、截断标记、D 的驱动参数）。"""
+    from .physlaw import schedule
+    spec = datasets.active()
+    s = schedule.generate(spec.system, simulation._rng(trajectory_id, 1), horizon)
+    return LongControls(trajectory_id, *schedule.arrays(s), schedule=schedule.record(s))
 
 
 SUBTICKS = 4      # S24b：SubtickControls 和 applied_subticks 的时间单位是 1/4 tick（= 16 fps 的帧间隔）
@@ -248,6 +267,8 @@ def _commanded_ticks(trajectory_id: int, v) -> simulation.TrajectoryControls:
     的逐 tick 动作与 horizon=32 相同；跨过 tick 32 的那一段在 horizon=32 时被截在 32，这里不截。
     """
     T = v.horizon
+    if v.schedule == "v13":
+        return schedule_controls(trajectory_id, T)
     if not v.changes_controls() and T == TICKS:
         return simulation.sample_controls(trajectory_id)
     g = simulation._rng(trajectory_id, 1); lengths = variants.SEGMENT_SETS[v.segments]
