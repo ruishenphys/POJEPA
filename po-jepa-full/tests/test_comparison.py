@@ -437,3 +437,24 @@ def test_completion_refuses_calibration_read_with_other_contents_during_training
     with pytest.raises(ValueError, match="31"):
         api.run_prepared_condition("po_jepa_full", model, optimizer, **kwargs)
     assert not (kwargs["output"]/"COMPLETE.json").exists()
+
+
+@pytest.mark.parametrize("case", ["same", "changed", "missing", "required_missing"])
+def test_verify_calibration_record_of_a_training_run(api, monkeypatch, tmp_path, case):
+    """Codex STAGE1A-prereg31-fix2 P1: jobs that reuse a finished training, or rebuild the model after training, compare the
+    training's record with what this process read."""
+    started = {"configs/calibration/x-u5.yaml": "a"*64}
+    saved = {api.CALIBRATION_RECORD: started, api.CALIBRATION_REQUIRED: sorted(started)}
+    if case == "missing":
+        saved.pop(api.CALIBRATION_RECORD)
+    if case == "required_missing":
+        saved.pop(api.CALIBRATION_REQUIRED)
+    (tmp_path/"registration.json").write_text(json.dumps(dict(condition="po_jepa_full", **saved)))
+    now = {"configs/calibration/x-u5.yaml": ("b" if case == "changed" else "a")*64}
+    monkeypatch.setattr(api.check, "calibration_inputs", lambda c: now)
+    monkeypatch.setattr(api.check, "calibration_required", lambda c: sorted(now))
+    if case == "same":
+        api.verify_calibration_record(tmp_path, "po_jepa_full")
+    else:
+        with pytest.raises(ValueError, match="31"):
+            api.verify_calibration_record(tmp_path, "po_jepa_full")

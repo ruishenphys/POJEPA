@@ -82,6 +82,20 @@ def calibration_record(condition):
         raise ValueError(f"calibration record of {condition} is incomplete (prereg item 31(a)): read {sorted(record)}, "
                          f"required {required}")
     return {CALIBRATION_RECORD: record, CALIBRATION_REQUIRED: required}
+
+
+def verify_calibration_record(training_root, condition):
+    """Prereg item 31(a): the training run in training_root recorded its calibration files (both keys, of the right types) and
+    they equal what this process has read for the condition now. Used on resume, before completion, when a job reuses a
+    finished training, and before a job writes its own COMPLETE.json (after it rebuilt the model from the checkpoint)."""
+    saved = json.loads((Path(training_root)/"registration.json").read_text(encoding="utf-8"))
+    if type(saved.get(CALIBRATION_RECORD)) is not dict or type(saved.get(CALIBRATION_REQUIRED)) is not list:
+        raise ValueError(f"training run {training_root} has no calibration record (prereg item 31(a)): it predates the record "
+                         "or the record was removed; it cannot be used for a formal run")
+    now = calibration_record(condition)
+    if {key: saved[key] for key in now} != now:
+        raise ValueError(f"calibration files differ from the ones training run {training_root} recorded (prereg item 31(a)): "
+                         f"recorded {saved[CALIBRATION_RECORD]}, now {now[CALIBRATION_RECORD]}")
 ALL_CONDITIONS = (*V7_CONDITIONS, *ADDON_CONDITIONS)
 # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下能建；共享函数开头按名字交给 runtime.painter_only（同补跑条件的写法）
 from . import painter_only as painter_only_condition
@@ -1490,15 +1504,7 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
                 sequence,generator_state,registration,features,device,loss_config,validation_interval)
             # Prereg item 31(a)(iv): a calibration file a formal run has read must not change under it; the record copied
             # from the interrupted run is checked against the files read now; a run without a record is not resumed
-            saved = json.loads((output/"registration.json").read_text(encoding="utf-8"))
-            recorded = saved.get(CALIBRATION_RECORD)
-            if type(recorded) is not dict or type(saved.get(CALIBRATION_REQUIRED)) is not list:
-                raise ValueError("the interrupted run has no calibration record (prereg item 31(a)): it predates the record or the "
-                                 "record was removed; such a run cannot be resumed into a formal run")
-            now = calibration_record(condition)
-            if {key: saved[key] for key in now} != now:
-                raise ValueError("calibration files differ from the ones this run read when it started (prereg item 31(a)): "
-                                 f"recorded {recorded}, now {now[CALIBRATION_RECORD]}")
+            verify_calibration_record(output, condition)
         rule, retention = early_stopping_config(), checkpoint_retention_config()
         if check.is_v7() and (registration.get("early_stopping") != rule or registration.get("checkpoint_retention") != retention):
             raise ValueError("early-stopping/checkpoint rules differ from preregistration")
@@ -1583,9 +1589,7 @@ def run_prepared_condition(condition, model, optimizer, *, sequence, generator_s
             scientific_reproduction_completed=False)
         # Prereg item 31(a): the calibration files read while training (validation and resume rebuild from them) are the ones
         # recorded when training started
-        saved = json.loads((output/"registration.json").read_text(encoding="utf-8"))
-        if {key: saved.get(key) for key in (CALIBRATION_RECORD, CALIBRATION_REQUIRED)} != calibration_record(condition):
-            raise ValueError("calibration files read during training differ from the record written when it started (prereg item 31(a))")
+        verify_calibration_record(output, condition)
         data.cache._write_json(output/"report.json",report)
         data.cache._write_json(output/"COMPLETE.json",dict(report_sha256=data.cache.file_sha(output/"report.json")))
         return report

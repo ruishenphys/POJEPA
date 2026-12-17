@@ -591,12 +591,14 @@ def test_parameter_parity_with_the_same_transformer(v20000, monkeypatch, tmp_pat
     for scale, expected in counts.items():
         main_structure(monkeypatch, scale)
         lf_env(monkeypatch, structure)
+        checks.v7_calibration_path().unlink(missing_ok=True)   # the writer never rewrites a finished file (prereg 31(a)(iv))
         workflow.write_v7_calibration(dict(sigma_z=1.0, time_weight=0., space_weight=4.0, rho=1.0), "test")
         total, feedforward, tf_total = EXPECTED[scale]
         choice = comparison.choose_architecture()
         assert choice["po_parameters"] == expected and abs(expected-total)/total < 1e-3
         assert choice["matched"] and choice["selected"]["feedforward"] == feedforward and choice["transformer_parameters"] == tf_total
     monkeypatch.delenv(checks.SCALE_ENV)
+    checks.v7_calibration_path().unlink(missing_ok=True)   # the writer never rewrites a finished file (prereg 31(a)(iv))
     workflow.write_v7_calibration(dict(sigma_z=1.0, time_weight=0., space_weight=4.0, rho=1.0), "test")
     choice = comparison.choose_architecture()
     assert choice["po_parameters"] == {"lf": 228_228, "lf-drive": 228_096}[structure] and choice["selected"]["feedforward"] == 224

@@ -1,6 +1,7 @@
 """交付工作流：复用原计算，只集中管理真实输入、运行阶段与回传结果。"""
 from dataclasses import asdict, fields
 import hashlib
+import os
 import statistics
 import json
 from pathlib import Path
@@ -108,6 +109,7 @@ def train_conditions(features,output,device,resume_from=None):
         source=Path(resume_from)/condition if resume_from is not None else None
         if source is not None and (source/'COMPLETE.json').exists():
             from .resume import copy_completed_condition
+            comparison.verify_calibration_record(source,condition)   # prereg item 31(a): same calibration files as that training
             reports[condition]=copy_completed_condition(source,output/condition,registration,sequence,state)
             del model,optimizer
             continue
@@ -261,6 +263,11 @@ def write_v7_calibration(values,source):
     if data.datasets.active().base is not None:raise ValueError(f'{data.datasets.active().tag} 是扩训练集（DATA8K），沿用 {data.datasets.active().calibration_tag} 的标定，不另标定：先在 {data.datasets.active().calibration_tag} 上跑 calibrate')   # DATA8K：不能把 8000 条上量的值写进 2000 条的标定文件
     path=checks.v7_calibration_path();path.parent.mkdir(parents=True,exist_ok=True)
     current=yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
+    # Prereg item 31(a)(iv): a finished calibration (λ written) may have been read by formal runs and is never rewritten;
+    # only the calibrate run's own unfinished → finished transition writes here
+    if (current or {}).get('time_weight') is not None:
+        raise ValueError(f'{path.name} is a finished calibration and may have been read by formal runs (prereg item 31(a)(iv)); '
+                         'it is not rewritten. Ask Jerry before recalibrating (move the old file aside as a record).')
     current={**dict(time_weight=None,space_weight=None,sigma_z=None),**current,**values}
     current['source']=source
     header=f'# v7 标定（run.py calibrate 自动写入，勿手改）：{data.datasets.active().tag}，{checks.v7_updates()} 步\n'
@@ -352,6 +359,24 @@ def _gradient_rows(model,sequence,features,device,loss,first_step):
 
 
 def calibrate_weights(features,output,device,delivery_manifest_sha256=None):
+    """Prereg item 31(a)(iv): under v7 one calibrate at a time per calibration file (an exclusive lock file next to it, so two
+    calibrate runs cannot both pass the finished-file check); the work is in _calibrate_weights."""
+    if not checks.is_v7():
+        return _calibrate_weights(features,output,device,delivery_manifest_sha256)
+    path=checks.v7_calibration_path();path.parent.mkdir(parents=True,exist_ok=True)
+    lock=path.with_name(path.name+'.calibrating')
+    try:
+        os.close(os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY))
+    except FileExistsError:
+        raise ValueError(f'{lock.name} exists: another calibrate is writing {path.name} (or one was interrupted; '
+                         'remove the lock file only after checking no calibrate is running)') from None
+    try:
+        return _calibrate_weights(features,output,device,delivery_manifest_sha256)
+    finally:
+        lock.unlink()
+
+
+def _calibrate_weights(features,output,device,delivery_manifest_sha256=None):
     """v6 λ 标定：lambda_c=rho*median|grad L_JEPA|/median|grad L_c|，在“只用 JEPA 训练 pretrain_updates 步之后”的模型上量。
 
     v5 在初始化状态下量：那时 P_out 读出很大、一致性损失是训练后的上千倍，梯度比 JEPA 大 100–800 倍，

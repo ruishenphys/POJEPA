@@ -98,6 +98,7 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
             if not (source/"COMPLETE.json").exists():
                 raise ValueError("--training-run 的训练没有完成；请用 resume")
             root = source                     # 只评测：复用已完成的训练
+            comparison.verify_calibration_record(root, condition)   # prereg item 31(a): same calibration files as that training
             train_report = read(root/"report.json")
         else:
             optimizer = comparison.make_optimizer(model)
@@ -129,6 +130,9 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
                                                      checkpoint_identity=selected, device=device)
     figures = plots.job_figures(output, condition, root)
+    if condition != "identity":
+        # prereg item 31(a): the model rebuilt for evaluation read the same calibration files the training recorded
+        comparison.verify_calibration_record(root, condition)
     report = dict(job=job, preflight=receipt, initial_model_sha256=initial_hash,
                   registration_sha256=hashlib.sha256(cache._json_bytes(registration)).hexdigest(),
                   best=selected, training=dict(completed_updates=train_report.get("completed_updates"),
