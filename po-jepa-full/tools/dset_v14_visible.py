@@ -5,8 +5,10 @@ on fresh seeds. Simulation only.
 Production model: the repository's own vector field and soft wall (systems.REGISTRY["double_well"].vfield / .wall, called
 on a batch through a parameter shim), RK4 with 128 substeps per 0.25 s tick as System.variant_trajectory, readout = the
 rendered spot centre (128 - SCALE y, 128 + SCALE x) px. Coefficient box = variants.PRAND["double_well"] with the v1.3 decision
-1 = A drive (variants._PRAND_V13_OPTIONS["A"], [3, 12]). check_production() compares this batch model with
-variant_trajectory on a few trajectories.
+1 = A drive (variants._PRAND_V13_OPTIONS["A"], [3, 12]). check_production() compares this batch model with a per-trajectory
+loop that calls the same repository functions (SYS.vfield with a variants.Variant, SYS.wall) in the update order of
+System.variant_trajectory; it does not call variant_trajectory itself, which needs an active dataset context
+(datasets.active(), controls objects) and applies the delay / gain / noise knobs, all off in v1.4.
 
 Usage:
   python tools/dset_v14_visible.py calibrate DIR [sigma ...]   floors (100 % on the end-point corner, x 1.2) + settle
@@ -68,7 +70,8 @@ def dw_production() -> LN.SceneModel:
 
 
 def check_production(n=3):
-    """Max abs state difference, batch production model vs System.variant_trajectory, n random trajectories."""
+    """Max abs state difference, batch production model vs a per-trajectory loop of SYS.vfield (real variants.Variant) +
+    SYS.wall in variant_trajectory's RK4 order, n random trajectories (see the module docstring)."""
     model = dw_production()
     g = LN.rng(5, 5)
     worst = 0.
@@ -137,6 +140,7 @@ def recheck(out_dir, sigmas=SIGMAS, n=2000, rounds=5):
                          "peak_min_full_px": float(eff["peak"][eff["full"]].min()),
                          "out_of_bounds": int((np.abs(R["X"]) > SYS.BOUND).any(axis=(1, 2)).sum())})
             print(sg, "round", r, "fails", chk["n_full_fail"], "cut fails", chk["n_cut_fail"], round(time.time()-t), "s", flush=True)
+            checked = dict(fl)                                # the table this round actually checked (Codex 23c996f P2)
             if not fails:
                 break
             for L in fails:                                   # floors per drawn length: 17-32 share the 16/24/32 floors
@@ -152,7 +156,8 @@ def recheck(out_dir, sigmas=SIGMAS, n=2000, rounds=5):
         bank = LN.action_bank("double_well")
         exam = LN.exam_windows(model, train, bank, sg)
         step = LN.step_displacement(model, train, C.READ_CAP_HINT)
-        res[str(sg)] = {"rounds": hist, "final_floors": {str(k): v for k, v in fl.items()}, "settle": list(settle),
+        res[str(sg)] = {"rounds": hist, "final_floors": {str(k): v for k, v in checked.items()}, "settle": list(settle),
+                        "next_floors_if_failed": None if not hist[-1]["n_full_fail"] else {str(k): v for k, v in fl.items()},
                         "weights": list(row.weights), "passed": not hist[-1]["n_full_fail"],
                         "train_segments": {k: tr_chk[k] for k in ("n_full", "n_full_fail", "n_cut", "n_cut_fail",
                                                                    "failing_by_class_length")},
