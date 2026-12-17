@@ -88,8 +88,10 @@ def _timed(condition, features, device):
         del batch
     resources.synchronize(device)
     seconds = time.perf_counter()-started
-    if not (math.isfinite(seconds) and seconds > 0):
+    if not math.isfinite(seconds):
         raise ValueError("nonfinite update timing")
+    if not seconds > 0:
+        raise ValueError("nonpositive update timing")
     return dict(updates=len(sequence), seconds=seconds, seconds_per_update=seconds/len(sequence), jepa=losses,
                 memory=check._memory(device) if device.type == "cuda" else None)
 

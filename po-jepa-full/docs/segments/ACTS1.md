@@ -1,7 +1,7 @@
 # ACTS1 — action check on the Stage 1 arms and data settings
 
 Date: 2026-12-16. Base: full-model 4d6b1e0 with ENC21 (6c12fe4, V-JEPA 2.1 encoder) merged locally.
-Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; Codex ACTS1-fix2 (1 P1) fixed in ACTS1-fix3; re-review pending.
+Status: Codex ACTS1 (2 P1, 1 P2) fixed in ACTS1-fix1; Codex ACTS1-fix1 (1 P1, 2 P2) fixed in ACTS1-fix2; Codex ACTS1-fix2 (1 P1) fixed in ACTS1-fix3; Codex ACTS1-fix3 (1 P2) fixed in ACTS1-fix4; re-review pending.
 
 ## Why
 
@@ -85,9 +85,36 @@ bound (<, <=, >, >=, == number) is split into a "... nonfinite" error and a rang
 runtime/comparison.py). Rejection conditions are unchanged; only which message is raised. A new test
 (`test_no_finite_worded_error_for_a_degenerate_finite_value`) scans these modules with the AST and fails on any
 such guard, and checks the two reported cases from the real functions. Guards that combine finiteness with
-structure only (dtype, shape, device, frozen) are left as they are: they fail identically on the first update,
-which `completed_updates >= 1` excludes. Guards outside the training update (data preparation, calibration,
-simulation, encoders, droid) are not in scope: they cannot raise inside a training run after an update.
+structure only (dtype, shape, device, frozen) are left as they are. Note (narrowed in ACTS1-fix4): that scan used
+a hand-picked module list and saw only the directly enclosing `if`; Codex ACTS1-fix3 found patterns and modules it
+missed, so it was not complete coverage.
+
+## Codex ACTS1-fix3 re-review (2026-12-17) and fixes (ACTS1-fix4)
+
+Verdict: 0 P1, 1 P2, 0 P3 (the fix3 splits keep every accept/reject decision; beyond_horizon unchanged). The P2:
+the test scanner missed (a) a combined guard in an outer `if` with the raise in an inner `if`, (b) a conditional
+message (`"... finite" if c else "..."`), (c) a guard stored in a local name (`valid = ...; if not valid`), and the
+module list left out modules a Stage 1 update calls (baselines, ac_baseline, geometry, ...). Fixes:
+
+- Scanner (`_finite_worded_range_guards`): walks every enclosing `if` (with the negated test for `else`
+  branches), every branch of a conditional message, and inlines names assigned in the same function. A raise is
+  exempt only if some guard that holds there implies on its own that a value is non-finite (polarity-aware:
+  `not isfinite(x)`, `isnan`, `isinf`, `_nonfinite_real`). Comparisons of shape, rank, length or type are
+  structural, not value bounds. `test_finite_worded_scanner_calibration` pins 11 cases (6 flagged, 5 not).
+- Scope: the whole `src/po_jepa` package instead of a module list. Every flagged site outside DROID and config
+  `__post_init__` checks is split the same way (rejection sets unchanged, only the message): ac_baseline control
+  cycles, geometry grid coords, metrics defect denominator and quantile levels, rollout_supervision loss and
+  consistency_scale, the RGB range checks in vjepa and native_encoder, simulation/systems command, q, u and RK4
+  step bounds, theory_bounds partition, coarse_code file values, add-on calibration weights, and the add-on and
+  resource acceptance timings. The remaining sites are listed in `FINITE_WORDED_EXEMPT` with a reason each
+  (config validation before the first update; DROID-only code, not a Stage 1 arm).
+- `baselines.validate_inputs` ("raw must be finite model-device float32 ...") is not flagged: its only bound,
+  `min(raw.shape) <= 0`, is structural. Its message is pinned by beyond_horizon and run_jobs tests and is unchanged.
+
+What this does and does not show: the scan is syntactic. It finds the guard shapes above; it does not prove that no
+other code path builds a "finite" message for a finite value (for example a message passed through a helper or
+built from a variable). Structural guards that say "finite" are still treated as safe on the assumption that a
+job's inputs keep one dtype/shape/device for the whole run, so such a guard fails at the first update.
 
 ## Verification
 

@@ -53,8 +53,10 @@ def preprocess_native(rgb: Tensor, *, resolution: int, spec: vjepa.PreprocessSpe
     if (not isinstance(rgb, Tensor) or rgb.device.type != "cpu" or rgb.dtype != spec.input_dtype
             or rgb.ndim != 4 or rgb.shape[0] <= 0 or tuple(rgb.shape[1:]) != (resolution, resolution, 3)):
         raise ValueError("RGB must match explicit dtype and nonempty CPU [B,R,R,3] at the native resolution")
-    if not torch.isfinite(rgb).all() or torch.any((rgb < spec.input_range[0]) | (rgb > spec.input_range[1])):
-        raise ValueError("RGB must be finite and within the explicitly declared pixel range")
+    if not torch.isfinite(rgb).all():
+        raise ValueError("RGB is nonfinite")
+    if torch.any((rgb < spec.input_range[0]) | (rgb > spec.input_range[1])):
+        raise ValueError("RGB must be within the explicitly declared pixel range")
     if (not isinstance(generator, torch.Generator) or generator.device.type != "cpu"
             or generator is torch.random.default_generator):
         raise ValueError("supply a separate explicit CPU generator")

@@ -81,8 +81,10 @@ class LongControls:
                 raise ValueError("control ticks must be nonempty int64[S]")
         n = self.starts_ticks.size
         if (self.ends_ticks.shape != (n,) or not isinstance(self.values, np.ndarray) or self.values.dtype != np.float64
-                or self.values.shape != (n, 2) or not np.isfinite(self.values).all() or np.any(np.abs(self.values) > .5)):
+                or self.values.shape != (n, 2) or not np.isfinite(self.values).all()):
             raise ValueError("commands must be finite float64[S,2] in physical bounds")
+        if np.any(np.abs(self.values) > .5):
+            raise ValueError("commands must lie in physical bounds")
         durations = self.ends_ticks-self.starts_ticks
         if (self.starts_ticks[0] != 0 or int(self.ends_ticks[-1]) not in variants.HORIZONS or self.ends_ticks[-1] <= TICKS
                 or not np.array_equal(self.ends_ticks[:-1], self.starts_ticks[1:])
@@ -115,8 +117,10 @@ class SubtickControls:
                 raise ValueError("control subticks must be nonempty int64[S]")
         n = self.starts_subticks.size
         if (self.ends_subticks.shape != (n,) or not isinstance(self.values, np.ndarray) or self.values.dtype != np.float64
-                or self.values.shape != (n, 2) or not np.isfinite(self.values).all() or np.any(np.abs(self.values) > .5)):
+                or self.values.shape != (n, 2) or not np.isfinite(self.values).all()):
             raise ValueError("commands must be finite float64[S,2] in physical bounds")
+        if np.any(np.abs(self.values) > .5):
+            raise ValueError("commands must lie in physical bounds")
         end = int(self.ends_subticks[-1])
         if (self.starts_subticks[0] != 0 or end % SUBTICKS or end//SUBTICKS not in variants.HORIZONS
                 or not np.array_equal(self.ends_subticks[:-1], self.starts_subticks[1:])

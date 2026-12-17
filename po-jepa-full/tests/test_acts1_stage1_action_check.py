@@ -690,68 +690,222 @@ def test_the_producers_say_what_failed():
     assert tool.failure_status(_record(ValueError("negative validation future distance"))) is None
 
 
-TRAINING_STEP_MODULES = ("losses.py", "model.py", "dynamics.py", "generic_consistency.py", "actions.py", "koopman.py",
-                         "spectral.py", "runtime/training.py", "runtime/comparison.py", "runtime/ac_training.py",
-                         "runtime/addon/conditions.py", "runtime/painter_only.py")
+_NONFINITE_CALLS = ("isnan", "isinf", "_nonfinite_real")
+_STRUCTURAL = ("shape", "ndim", "dim", "numel", "size", "len", "type", "isinstance")
 
 
-def _finite_worded_range_guards(path):
-    """(line, message) of every `raise ValueError(...)` whose message says "finite" and whose guarding `if` also
-    compares a value with a bound (<, <=, >, >=, == number): such a guard can raise a "finite" message for a finite,
-    merely degenerate value, which tools/action_check.py would read as a divergence (Codex ACTS1-fix2 P1)."""
+def _finite_worded_range_guards(source):
+    """(line, message) of every `raise ValueError(...)` whose message (any branch of a conditional message) mentions
+    "finite", that is reached through an `if` test comparing a value with a bound, and where no guard that holds at the
+    raise (an enclosing `if` test, its negation for an `else` branch, or the condition of a conditional message)
+    implies on its own that some value is non-finite. Follows nested ifs, else branches, conditional messages
+    (x if c else y), and names assigned in the same function (valid = ...; if not valid). Comparisons of shapes, ranks,
+    lengths or types are structural, not value bounds."""
     import ast
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    import copy
+    tree = ast.parse(source)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    def text(node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.JoinedStr):
-            return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
-        return ""
+    cache = {}
+
+    def scope_of(node):
+        while node is not None and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            node = parents.get(node)
+        return node
+
+    def assignments(scope):
+        if id(scope) not in cache:
+            found = cache[id(scope)] = {}
+            for n in ast.walk(scope):
+                if isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        if isinstance(t, ast.Name):
+                            found.setdefault(t.id, []).append(n.value)
+                elif isinstance(n, (ast.AnnAssign, ast.AugAssign)) and isinstance(n.target, ast.Name) and n.value is not None:
+                    found.setdefault(n.target.id, []).append(n.value)
+        return cache[id(scope)]
+
+    def expand(test, names, depth=0):
+        """the test with local names replaced by the expressions assigned to them (several assignments joined by `or`)"""
+        if depth > 2:
+            return test
+
+        class Inline(ast.NodeTransformer):
+            def visit_Name(self, n):
+                if n.id in names and isinstance(n.ctx, ast.Load):
+                    values = [expand(v, names, depth+1) for v in names[n.id]]
+                    return values[0] if len(values) == 1 else ast.BoolOp(op=ast.Or(), values=values)
+                return n
+        return Inline().visit(copy.deepcopy(test))
+
+    def structural(node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Attribute) and n.attr in _STRUCTURAL:
+                return True
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") in _STRUCTURAL:
+                return True
+        return False
+
     def ranged(test):
         for n in ast.walk(test):
-            if isinstance(n, ast.Compare) and any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in n.ops):
-                return True
-            if (isinstance(n, ast.Compare) and any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops)
-                    and any(isinstance(c, ast.Constant) and type(c.value) in (int, float) for c in [n.left, *n.comparators])):
-                return True
+            if isinstance(n, ast.Compare) and not structural(n):
+                if any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in n.ops):
+                    return True
+                if (any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops)
+                        and any(isinstance(c, ast.Constant) and type(c.value) in (int, float) for c in [n.left, *n.comparators])):
+                    return True
         return False
-    def finiteness_only(test):
-        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            return finiteness_only(test.operand)
-        if isinstance(test, ast.BoolOp):
-            return all(finiteness_only(v) for v in test.values)
+
+    def call_name(call):
+        f = call.func
+        return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+
+    def finite_atom(test):
+        """True if `test` (unnegated) implies a value is finite: isfinite(x), isfinite(x).all()"""
         if isinstance(test, ast.Call):
-            f = test.func
-            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+            name = call_name(test)
             if name == "isfinite":
                 return True
-            if name in ("all", "any") and test.args:
-                return finiteness_only(test.args[0])
-            if isinstance(f, ast.Attribute) and f.attr in ("all", "any"):
-                return finiteness_only(f.value)
+            if isinstance(test.func, ast.Attribute) and name == "all" and isinstance(test.func.value, ast.Call):
+                return finite_atom(test.func.value)
+            if name == "all" and test.args:
+                return finite_atom(test.args[0])
         if isinstance(test, (ast.GeneratorExp, ast.ListComp)):
-            return finiteness_only(test.elt)
+            return finite_atom(test.elt)
         return False
+
+    def implies_nonfinite(test):
+        """True if `test` holding implies on its own that some value is non-finite"""
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return finite_atom(test.operand)
+        if isinstance(test, ast.BoolOp):
+            parts = [implies_nonfinite(v) for v in test.values]
+            return all(parts) if isinstance(test.op, ast.Or) else any(parts)
+        if isinstance(test, ast.Call):
+            name = call_name(test)
+            if name in _NONFINITE_CALLS:
+                return True
+            if name in ("any", "all") and test.args:
+                return implies_nonfinite(test.args[0])
+            if isinstance(test.func, ast.Attribute) and name in ("any", "all") and isinstance(test.func.value, ast.Call):
+                return implies_nonfinite(test.func.value)
+        if isinstance(test, (ast.GeneratorExp, ast.ListComp)):
+            return implies_nonfinite(test.elt)
+        return False
+
+    def branches(node, guards=()):
+        """(text, guards of that text) of every branch of a message expression"""
+        if isinstance(node, ast.IfExp):
+            return (branches(node.body, guards+(node.test,))
+                    + branches(node.orelse, guards+(ast.UnaryOp(op=ast.Not(), operand=node.test),)))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [(node.value, guards)]
+        if isinstance(node, ast.JoinedStr):
+            return [("".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values), guards)]
+        if isinstance(node, ast.BinOp):
+            return [(a+b, ga+gb) for a, ga in branches(node.left, guards) for b, gb in branches(node.right, ())]
+        return [("", guards)]
+
     found = []
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "ValueError"
-                and node.exc.args and "finite" in text(node.exc.args[0]).lower()):
-            guard = parents.get(node)
-            while guard is not None and not isinstance(guard, ast.If):
-                guard = parents.get(guard)
-            if guard is not None and not finiteness_only(guard.test) and ranged(guard.test):
-                found.append((node.lineno, text(node.exc.args[0])))
+        if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "ValueError"
+                and node.exc.args):
+            continue
+        names = assignments(scope_of(node))
+        tests, child, p = [], node, parents.get(node)
+        while p is not None and not isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            if isinstance(p, ast.If):
+                tests.append(p.test if child in p.body else ast.UnaryOp(op=ast.Not(), operand=p.test))
+            child, p = p, parents.get(p)
+        tests = [expand(t, names) for t in tests]
+        if not any(ranged(t) for t in tests):
+            continue
+        for message, inner in branches(node.exc.args[0]):
+            if "finite" not in message.lower():
+                continue
+            if any(implies_nonfinite(g) for g in tests+[expand(g, names) for g in inner]):
+                continue
+            found.append((node.lineno, message))
     return found
 
 
+
+_SCANNER_CALIBRATION = {
+    # flagged: a finite out-of-range value reaches a "finite" message
+    "combined": ('def g(x):\n    if not math.isfinite(x) or x <= 0:\n        raise ValueError("x must be finite and positive")\n', 1),
+    "nested": ('def g(x):\n    if not math.isfinite(x) or x <= 0:\n        if True:\n            raise ValueError("x must be finite and positive")\n', 1),
+    "ifexp": ('def g(x):\n    if not math.isfinite(x) or x <= 0:\n        raise ValueError("x must be finite" if x else "x bad")\n', 1),
+    "valid": ('def g(x):\n    valid = math.isfinite(x) and x > 0\n    if not valid:\n        raise ValueError("x must be finite and positive")\n', 1),
+    "else": ('def g(x):\n    if math.isfinite(x) and x > 0:\n        pass\n    else:\n        raise ValueError("x must be finite and positive")\n', 1),
+    "positive_isfinite": ('def g(x):\n    if x > 0 or math.isfinite(x):\n        raise ValueError("x must be finite")\n', 1),
+    # not flagged
+    "split": ('def g(x):\n    if not math.isfinite(x):\n        raise ValueError("x is nonfinite")\n    if x <= 0:\n        raise ValueError("x must be positive")\n', 0),
+    "ok_ifexp": ('def g(x):\n    valid = math.isfinite(x) and x > 0\n    if not valid:\n        raise ValueError("x is nonfinite" if _nonfinite_real(x) else "x must be positive")\n', 0),
+    "outer_nonfinite": ('def g(x):\n    if not torch.isfinite(x).all():\n        if x.sum() > 0:\n            raise ValueError("x must be finite")\n', 0),
+    "any_gen": ('def g(a, c):\n    if any(not torch.isfinite(t).all() for t in a) or (c is not None and not torch.isfinite(c).all()):\n        if k < n:\n            raise ValueError("values must be finite")\n', 0),
+    "struct": ('def g(x):\n    if x.dtype != f32 or min(x.shape) <= 0 or not torch.isfinite(x).all():\n        raise ValueError("x must be finite float32")\n', 0),
+}
+
+
+# Codex ACTS1-fix3 P2: the whole package is scanned, not a hand-picked module list. A flagged site stays only if it
+# cannot be raised inside a Stage 1 training update; each one is listed here with the reason.
+FINITE_WORDED_EXEMPT = {   # (module or package directory/, message prefix or "" for any) -> reason
+    ("ac_baseline.py", "DINO-WM / JEPA-WM take no state token"):
+        "ACBaselineSpec.__post_init__, config validation before the first update; 'finite' means a bounded context window",
+    ("painter_only.py", "{} must be a finite positive float"):
+        "PainterOnlySpec.__post_init__ (paint/erase rate init), config validation before the first update",
+    ("plugin_kernel.py", "sigma_z must be a finite positive number"): "plugin config __post_init__, before the first update",
+    ("plugin_kernel.py", "action_norm_bound must be a finite positive float"): "plugin config __post_init__, before the first update",
+    ("droid/", ""): "DROID pipeline: not a Stage 1 arm (Stage 1 runs the v7 tasks); its checks are config/calibration/DROID-only",
+}
+
+
+def test_finite_worded_scanner_calibration():
+    """the scanner flags the three patterns Codex ACTS1-fix3 P2 named (guard in an outer if, conditional message,
+    guard stored in a local name) plus else branches, and passes split checks and structural guards"""
+    for name, (source, expected) in _SCANNER_CALIBRATION.items():
+        assert len(_finite_worded_range_guards(source)) == expected, name
+
+
+def test_split_checks_outside_the_update_modules():
+    """ACTS1-fix4: sites the whole-package scan found are split too; a finite out-of-range value no longer says
+    "finite" (and is not a divergence), a non-finite value still does"""
+    import numpy as np
+    from po_jepa import simulation, theory_bounds
+    tool = _tool("action_check")
+    def message(call):
+        with pytest.raises(ValueError) as caught:
+            call()
+        return str(caught.value)
+    finite_bad = [message(lambda: theory_bounds.partition_times((1., 0.))),
+                  message(lambda: simulation.rk4_step(np.zeros(2), np.zeros(2), 0.)),
+                  message(lambda: simulation.vector_field(np.full(2, 3.), np.zeros(2))),
+                  message(lambda: simulation.vector_field(np.zeros(2), np.full(2, .6)))]
+    nonfinite = [message(lambda: theory_bounds.partition_times((1., float("inf")))),
+                 message(lambda: simulation.rk4_step(np.zeros(2), np.zeros(2), float("nan"))),
+                 message(lambda: simulation.vector_field(np.full(2, float("nan")), np.zeros(2)))]
+    for text in finite_bad:
+        assert "finite" not in text.lower(), text
+        assert tool.failure_status(_record(ValueError(text))) is None, text
+    for text in nonfinite:
+        assert "finite" in text.lower() and tool.failure_status(_record(ValueError(text))) == "training_diverged", text
+
+
 def test_no_finite_worded_error_for_a_degenerate_finite_value():
-    """mechanism check (Codex ACTS1-fix2 P1, after the same class came back twice): in the modules a training update
-    runs, a non-finite value and a finite out-of-range value (zero scale, zero median energy, negative length, out of
+    """mechanism check (Codex ACTS1-fix2 P1, after the same class came back twice; whole package since ACTS1-fix3 P2):
+    outside FINITE_WORDED_EXEMPT, a non-finite value and a finite out-of-range value (zero scale, zero median energy, negative length, out of
     bounds) are reported by separate errors, and only the first says "finite"; structural checks (dtype, shape,
     device) that also say "finite" fail the same way at the first update, so completed_updates >= 1 excludes them"""
-    for name in TRAINING_STEP_MODULES:
-        assert _finite_worded_range_guards(ROOT/"src/po_jepa"/name) == [], name
+    package = ROOT/"src/po_jepa"
+    flagged = {}
+    for path in sorted(package.rglob("*.py")):
+        name = path.relative_to(package).as_posix()
+        hits = _finite_worded_range_guards(path.read_text(encoding="utf-8"))
+        hits = [(line, message) for line, message in hits
+                if not any((name == where or (where.endswith("/") and name.startswith(where))) and message.startswith(prefix)
+                           for where, prefix in FINITE_WORDED_EXEMPT)]
+        if hits:
+            flagged[name] = hits
+    assert flagged == {}
     from po_jepa import losses
     tool = _tool("action_check")
     with pytest.raises(ValueError) as constant:                       # a constant input sample: s^2 = 0

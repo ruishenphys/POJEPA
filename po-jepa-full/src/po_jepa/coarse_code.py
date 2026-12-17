@@ -105,9 +105,12 @@ def read_coarse_code(path: Path, data: bytes | None = None) -> dict:
     mean = torch.tensor(record["mean"], dtype=torch.float64)
     basis = torch.tensor(record["basis"], dtype=torch.float64)
     scale = torch.tensor(record["scale"], dtype=torch.float64)
-    if (mean.ndim != 1 or basis.shape != (mean.shape[0], COARSE_DIMS) or scale.shape != (COARSE_DIMS,)
-            or not all(bool(torch.isfinite(t).all()) for t in (mean, basis, scale)) or not bool((scale > 0).all())):
-        raise ValueError(f"{path}: mean/basis/scale have inconsistent shapes or nonfinite/nonpositive values")
+    if mean.ndim != 1 or basis.shape != (mean.shape[0], COARSE_DIMS) or scale.shape != (COARSE_DIMS,):
+        raise ValueError(f"{path}: mean/basis/scale have inconsistent shapes")
+    if not all(bool(torch.isfinite(t).all()) for t in (mean, basis, scale)):
+        raise ValueError(f"{path}: mean/basis/scale have nonfinite values")
+    if not bool((scale > 0).all()):
+        raise ValueError(f"{path}: scale has nonpositive values")
     return dict(mean=mean.float(), basis=basis.float(), scale=scale.float(), cells=COARSE_CELLS, dims=COARSE_DIMS)
 
 
