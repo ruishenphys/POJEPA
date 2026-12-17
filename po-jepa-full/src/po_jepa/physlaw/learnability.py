@@ -350,9 +350,10 @@ class AcceptRule:
     sandbox judges the pusher itself). Rejection share above max_reject raises the alarm (parameters need revisiting).
     Selection bias (Codex V14-core 23c996f P2): discarding on outcomes keeps the overall distribution within the reject share,
     but a conditional distribution can be distorted much more (e.g. small pushes under weak coefficients). generate_accepted
-    therefore also reports reject shares per cell ("seg:": coefficient quartile x |u| third of [0, 0.5], failing share of the
-    full-window segments; "traj:": coefficient quartile, rejected share of the generated trajectories) and raises cell_alarm
-    when a cell with >= min_cell members loses more than max_cell_reject of them. Neither alarm proves the absence of leakage: DG5 must still be run on the accepted data.
+    therefore also reports reject shares per cell ("seg:": coefficient quartile x |u| bin (thirds of [0, 0.5] and the corner
+    tier above 0.5), failing share of the full-window segments, plus the segments discarded with their trajectory; "traj:":
+    coefficient quartile, rejected share of the generated trajectories) and raises cell_alarm when a cell with >= min_cell
+    members loses more than max_cell_reject of them (an engineering threshold, not a bound on bias or leakage). Neither alarm proves the absence of leakage: DG5 must still be run on the accepted data.
     max_attempts: at most this many generations of one trajectory (first attempt included)."""
     sigma: float = SIGMA_PX
     k: float = SEG_K
@@ -418,12 +419,13 @@ def generate_accepted(model: SceneModel, n: int, rule: AcceptRule = AcceptRule()
     batch = first
     names = sorted(first["P"])
     edges = {c: np.quantile(first["P"][c], (.25, .5, .75)) for c in names}       # quartiles of the first attempt
-    U_THIRDS = (1/6, 2/6)                                                          # |u| thirds of [0, 0.5]
-    cell_gen, cell_fail, tq_gen, tq_rej = {}, {}, {}, {}
+    U_EDGES = (1/6, 2/6, .5+1e-9)          # |u| bins: thirds of [0, 0.5] (u1-u3) and the corner tier above 0.5 (u4, Codex cd93838 P3)
+    cell_gen, cell_fail, cell_drop, tq_gen, tq_rej = {}, {}, {}, {}, {}
     while True:
         chk = failing_segments(model, batch, rule)
         sg = chk["seg"]
-        ub = np.digitize(sg["u"], U_THIRDS)
+        ub = np.digitize(sg["u"], U_EDGES)
+        dropped = chk["rejected"][sg["traj"]]                                      # segments discarded with their trajectory
         for c in names:
             qt = np.digitize(batch["P"][c], edges[c])                              # per trajectory of the batch
             for q in range(4):
@@ -432,11 +434,12 @@ def generate_accepted(model: SceneModel, n: int, rule: AcceptRule = AcceptRule()
                 tq_rej[key] = tq_rej.get(key, 0)+int(((qt == q) & chk["rejected"]).sum())
             qs = qt[sg["traj"]]
             for q in range(4):
-                for b in range(3):
+                for b in range(len(U_EDGES)+1):
                     m = (qs == q) & (ub == b)
                     key = f"{c}/q{q+1}/u{b+1}"
                     cell_gen[key] = cell_gen.get(key, 0)+int(m.sum())
                     cell_fail[key] = cell_fail.get(key, 0)+int((m & ~sg["ok"]).sum())
+                    cell_drop[key] = cell_drop.get(key, 0)+int((m & dropped).sum())
         cut_fail += int(chk["n_cut_fail"].sum())
         bad = np.flatnonzero(chk["rejected"])
         for k in bad:
@@ -472,13 +475,14 @@ def generate_accepted(model: SceneModel, n: int, rule: AcceptRule = AcceptRule()
                        "max_reject": rule.max_reject, "rejected_by_class": by_cls, "failing_by_class_length": by_len,
                        "exempt_reasons": reasons, "exempt_rejects": rule.exempt_rejects, "cut_fail_counted": cut_fail,
                        "first_attempt_rejected_ids": first_rejected, "sigma": rule.sigma, "line_px": rule.k*rule.sigma}
-    cells = {k: {"segments": g, "failing": cell_fail[k], "share": cell_fail[k]/g} for k, g in cell_gen.items() if g}
+    cells = {k: {"segments": g, "failing": cell_fail[k], "share": cell_fail[k]/g, "discarded": cell_drop[k],
+                 "discard_share": cell_drop[k]/g} for k, g in cell_gen.items() if g}
     tcells = {k: {"generated": g, "rejected": tq_rej[k], "share": tq_rej[k]/g} for k, g in tq_gen.items() if g}
     judged = {**{"seg:"+k: v["share"] for k, v in cells.items() if v["segments"] >= rule.min_cell},
               **{"traj:"+k: v["share"] for k, v in tcells.items() if v["generated"] >= rule.min_cell}}
     worst = max(judged.items(), key=lambda kv: kv[1]) if judged else (None, 0.)
     R["acceptance"].update({
-        "cells_coef_quartile_x_u_third": cells,
+        "cells_coef_quartile_x_u_bin": cells, "u_bin_edges": [0.]+[float(x) for x in U_EDGES[:2]]+[.5, math.sqrt(.5)],
         "traj_reject_by_coef_quartile": tcells,
         "worst_cell": {"cell": worst[0], "share": worst[1]}, "max_cell_reject": rule.max_cell_reject,
         "cell_alarm": bool(worst[1] > rule.max_cell_reject),

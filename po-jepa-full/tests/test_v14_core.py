@@ -427,10 +427,13 @@ def test_acceptance_cell_bias_diagnostic(rows):
     # understates it, the cell diagnostic shows it
     R = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.3, max_reject=1.), seed=31, schedule_system="toy")
     acc = R["acceptance"]
-    cells, tq = acc["cells_coef_quartile_x_u_third"], acc["traj_reject_by_coef_quartile"]
+    cells, tq = acc["cells_coef_quartile_x_u_bin"], acc["traj_reject_by_coef_quartile"]
     assert acc["worst_cell"]["cell"] == "traj:b/q1" and acc["worst_cell"]["share"] > 3*acc["reject_share"]
     assert acc["cell_alarm"] and tq["b/q1"]["share"] > tq["b/q4"]["share"] == 0.
     assert all(k.startswith("b/q1/") for k, v in cells.items() if v["failing"])      # failures only under the weakest b
+    # Codex cd93838 P3: segments discarded with their trajectory are counted too; the corner tier (|u| > 0.5) has its own bin
+    assert all(v["discarded"] >= v["failing"] for v in cells.values()) and cells["b/q1/u3"]["discarded"] > 0
+    assert any(k.endswith("/u4") and v["segments"] for k, v in cells.items()) and acc["u_bin_edges"][3] == .5
     # just under the overall line (0.99 % < 1 %): no overall alarm, yet the weakest quartile loses 4 % of its trajectories
     edge = LN.generate_accepted(TOY, 400, LN.AcceptRule(sigma=.25), seed=31, schedule_system="toy")["acceptance"]
     assert not edge["alarm"] and edge["traj_reject_by_coef_quartile"]["b/q1"]["share"] > 3*edge["reject_share"]
