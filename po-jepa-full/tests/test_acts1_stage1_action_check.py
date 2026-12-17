@@ -880,6 +880,8 @@ FINITE_WORDED_EXEMPT = {   # (module or package directory/, message prefix or ""
     ("plugin_kernel.py", "sigma_z must be a finite positive number"): "plugin config __post_init__, before the first update",
     ("plugin_kernel.py", "action_norm_bound must be a finite positive float"): "plugin config __post_init__, before the first update",
     ("droid/", ""): "DROID pipeline: not a Stage 1 arm (Stage 1 runs the v7 tasks); its checks are config/calibration/DROID-only",
+    ("learning_curve.py", ""): "LC1 learning-curve decision (merged at integration): reads finished runs' validation curves "
+                               "offline, imported only by tools/lc_*.py, never on a training path",
     ("physics_exam_v2/", ""): "E1 exam scoring core (merged at integration): scores finished answer sheets offline, imported by no "
                               "training or action-check module, so its errors never reach a training FAILED.json",
 }
