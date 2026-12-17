@@ -237,3 +237,29 @@ def test_rows_equal_the_recorded_calibration():
         for L in range(1, 33):
             f = cal[max(k for k in cal if k <= L)]
             assert S.V14_FLOORS[key].get(L) == f, (fam, L)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_push_moves_the_puck(name):
+    """Jerry 2026-12-17 14:18 UTC: no push may stay below static friction. The row floor of every allowed length is at least
+    the static floor, which is 1.2 x the largest ratio * mu * m / gain over the training corner and each extrapolation; and
+    the production model moves a puck at rest at the worst parameters with that floor."""
+    m = T.MODELS[name]
+    key = "tilt_pucks" if name.startswith("tilt") else "push_pucks"
+    want = {"tilt_pucks": .18, "push_pucks": .31}[key]                 # C4: 1.2 * 1.5 * .3 / 3.0 and 1.2 * 1.5 * .3 * 2 / 3.5
+    assert S.PUCK_STATIC_FLOOR[key] == want == T.static_floor_of(m)
+    rule = S.schedule_of(name, "v14").amp
+    assert all(rule.floor(L) >= want for L in rule.lengths)
+    # the worst static friction (mu at its extrapolation maximum, ratio and masses at their training maxima), puck at rest
+    p = {"gamma": T.GAMMA.hi, "mu": T.MU.ext_hi, "ratio": T.RATIO.hi, **{k: c.hi for k, c in m.COEFS.items() if k[0] == "m" and k[1:].isdigit()}}
+    st = m.setup(7, params=p, at_rest=True)
+    _, x = m.start(st)
+    n = m.n_of(st)
+    x0 = x[:2*n].reshape(n, 2).copy()
+    d = np.array([128., 128.])-x0[0]; d /= np.linalg.norm(d)
+    u = np.zeros((64, 2)); u[:8] = want*d
+    y = m.advance(x, u, st, 0, 8)[-1][:2*n].reshape(n, 2)
+    assert np.linalg.norm(y[0]-x0[0]) > 1.
+    u[:8] = .95*want/T.STATIC_MARGIN*d                                  # just below the threshold: stays put
+    y = m.advance(x, u, st, 0, 8)[-1][:2*n].reshape(n, 2)
+    assert np.linalg.norm(y[0]-x0[0]) == 0.

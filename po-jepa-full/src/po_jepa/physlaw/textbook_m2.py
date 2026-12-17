@@ -63,6 +63,28 @@ def _mass(extrap: bool) -> Coef:
     return Coef(.5, 2., 2., 3., term="inertia", unit="mass") if extrap else Coef(.5, 2., term="inertia", unit="mass")
 
 
+# Every push must move the puck (Jerry 2026-12-17 14:18 UTC): the applied acceleration must beat the largest static friction
+# mu_s = ratio_hi * mu anywhere in the scene's parameter ranges (training corner and each single-coefficient extrapolation),
+# with a margin. The margin is self-decided (V14-split): 1.2 x the threshold (at 1.05 x the puck creeps 1.7 px in 8 ticks).
+STATIC_MARGIN = 1.2
+
+
+def static_floor_of(model, margin: float = STATIC_MARGIN) -> float:
+    """Smallest |u| (rounded up to 0.01) whose push breaks static friction for every pushed puck at the worst parameters:
+    tilt: G0 |u| > ratio_hi mu; push: F0 |u| / m > ratio_hi mu (push0: puck 0, uniform: every puck). Worst over the training
+    corner (every coefficient at its training maximum) and each extrapolation draw (one coefficient at its extrapolation
+    maximum, the others at their training maxima; core.draw_params extrapolates one coefficient at a time)."""
+    C = model.COEFS
+    pushed = [] if model.MODE == "gravity" else (["m0"] if model.MODE == "push0" else [k for k in C if k[0] == "m" and k[1:].isdigit()])
+    def need(over: str | None) -> float:
+        mu = C["mu"].ext_hi if over == "mu" else C["mu"].hi
+        m = max([C[k].ext_hi if over == k else C[k].hi for k in pushed] or [1.])
+        gain = model.G0 if model.MODE == "gravity" else model.F0
+        return C["ratio"].hi*mu*m/gain
+    worst = max(need(k) for k in [None]+[k for k, c in C.items() if c.ext_hi is not None and c.ext_hi != c.hi])
+    return math.ceil(round(margin*worst*100, 9))/100
+
+
 class TextbookPucks(ForcedBodies):
     """One scene of the kinematics or newton system: forced_bodies with a fixed coupling (MODE) and body count (COUNTS)."""
     MODE = ""

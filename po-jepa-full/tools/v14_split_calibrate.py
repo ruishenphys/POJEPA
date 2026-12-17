@@ -105,7 +105,17 @@ def build_row(fl: dict, no_c: bool = False) -> S.SystemSchedule:
                             settle=SETTLE, amp=S.AmplitudeRule(fl))
 
 
-def check(out, cfg_name, sigmas, n=1500, n_corner=1000):
+def static_floor(fam: str, cfg: dict, margin: float = 1.2) -> float:
+    """textbook_m2.static_floor_of for a config (one-puck form): 1.2 x the largest ratio * mu * m / gain over the training corner
+    (mu_hi, m 2) and the single extrapolations (mu 2 mu_hi; push: m 3)."""
+    if fam == "tilt":
+        need = 1.5*2*cfg["mu_hi"]/cfg["G0"]
+    else:
+        need = 1.5*max(2*cfg["mu_hi"]*2., cfg["mu_hi"]*3.)/cfg["F0"]
+    return math.ceil(round(margin*need*100, 9))/100
+
+
+def check(out, cfg_name, sigmas, n=1500, n_corner=1000, static=False):
     import dset_v14_core as V
     cfg = T.CONFIGS[cfg_name]
     cal = json.loads((out/f"calibration_{cfg_name}.json").read_text())
@@ -115,6 +125,8 @@ def check(out, cfg_name, sigmas, n=1500, n_corner=1000):
         res[fam] = {}
         for sg in sigmas:
             fl = V.floors(cal[fam]["floors"][str(sg)])
+            if static:                                       # Jerry 2026-12-17 14:18 UTC: every push moves the puck
+                fl = {L: max(f, static_floor(fam, cfg)) for L, f in fl.items()}
             S.SYSTEMS_V14[m.name] = row = build_row(fl, cfg.get("no_C", False))
             bank = LN.action_bank(m.name)
             train = LN.trajectories(m, n, seed=8, schedule_system=m.name)
@@ -139,7 +151,8 @@ def check(out, cfg_name, sigmas, n=1500, n_corner=1000):
 def main():
     if sys.argv[1] == "check":
         out = Path(sys.argv[2])
-        check(out, sys.argv[3], [float(s) for s in sys.argv[4:]] or [1., 2.3, 4.])
+        args = [a for a in sys.argv[4:] if a != "--static"]
+        check(out, sys.argv[3], [float(s) for s in args] or [1., 2.3, 4.], static="--static" in sys.argv)
         return
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
     cfg_name = sys.argv[2]

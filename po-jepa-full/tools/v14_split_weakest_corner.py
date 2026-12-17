@@ -40,7 +40,7 @@ def corner(model) -> dict:
     the largest masses. Training range edges (the held-out combo corner lies inside these edges, so it is covered too)."""
     p = {"gamma": T.GAMMA.hi, "mu": T.MU.hi, "ratio": T.RATIO.hi}
     for k in model.COEFS:
-        if k.startswith("m"):
+        if k[0] == "m" and k[1:].isdigit():          # masses only (not "mu")
             p[k] = model.COEFS[k].hi
     return p
 

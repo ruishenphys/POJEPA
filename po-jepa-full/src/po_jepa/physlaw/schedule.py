@@ -241,6 +241,10 @@ V14_SETTLE = {"double_well": (7, 10), "pendulum": (10, 14)}
 # show >= 3 sigma (the floors include 16 ticks after the push). A rests and B gaps use the same range.
 PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 PUCK_SETTLE = (6, 12)
+# Every push must move the puck (Jerry 2026-12-17 14:18 UTC): |u| >= the static floor of the coupling, 1.2 x the largest static
+# friction over the training corner and the extrapolation draws (textbook_m2.static_floor_of; tests check these values).
+# Row floors = max(calibrated 3-sigma floor, static floor).
+PUCK_STATIC_FLOOR = {"tilt_pucks": .18, "push_pucks": .31}
 V14_FLOORS["tilt_pucks"] = _floors(((2, .47), (3, .32), (4, .25), (5, .20), (6, .17), (7, .15), (8, .14), (9, .13), (10, .12),
                                     (11, .11), (13, .10), (15, .09), (24, .08)))
 V14_FLOORS["push_pucks"] = _floors(((4, .40), (5, .33), (6, .28), (7, .25), (8, .23), (9, .21), (10, .19), (11, .18), (12, .17),
@@ -250,7 +254,8 @@ V14_FLOORS["push_pucks"] = _floors(((4, .40), (5, .33), (6, .28), (7, .25), (8, 
 def _puck_row(name: str) -> "SystemSchedule":
     """forced_bodies' v1.3 shape (A 8-16 with 6-12 rests, A0 16-32 from rest, B pulses, C, E with rests; static-friction grid)
     under the v1.4 floors of the scene's coupling. A class whose every push length is dropped gives its weight to A."""
-    fl = V14_FLOORS["tilt_pucks" if name.startswith("tilt") else "push_pucks"]
+    key = "tilt_pucks" if name.startswith("tilt") else "push_pucks"
+    fl = {L: max(f, PUCK_STATIC_FLOOR[key]) for L, f in V14_FLOORS[key].items()}
     w = [.30, .20, .25, .10, 0., .15]
     for c, Ls in (("A", range(8, 17)), ("A0", range(16, 33)), ("B", range(PULSE[0], PULSE[1]+1)),
                   ("E", range(EXPLORE[0], EXPLORE[1]+1))):

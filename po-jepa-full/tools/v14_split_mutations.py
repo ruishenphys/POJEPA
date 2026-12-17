@@ -28,6 +28,9 @@ M = [
     ("rest shorter than settle", SCH, 'PUCK_SETTLE = (6, 12)', 'PUCK_SETTLE = (2, 12)'),
     ("push floors taken from the tilt table", SCH, 'fl = V14_FLOORS["tilt_pucks" if name.startswith("tilt") else "push_pucks"]', 'fl = V14_FLOORS["tilt_pucks"]'),
     ("schedule still v1.3", SC, 'HORIZON, version="v14")', 'HORIZON, version="v13")'),
+    ("static floor left out of the rows", SCH, 'fl = {L: max(f, PUCK_STATIC_FLOOR[key]) for L, f in V14_FLOORS[key].items()}', 'fl = dict(V14_FLOORS[key])'),
+    ("static floor ignores extrapolation", SC, 'for k in [None]+[k for k, c in C.items() if c.ext_hi is not None and c.ext_hi != c.hi])', 'for k in [None])'),
+    ("static floor without margin", SCH, 'PUCK_STATIC_FLOOR = {"tilt_pucks": .18, "push_pucks": .31}', 'PUCK_STATIC_FLOOR = {"tilt_pucks": .15, "push_pucks": .26}'),
     ("scene ids without the physics system", SC, '        sid = f"{self.physics_system}/{self.name}"', '        sid = f"forced_bodies/{self.name}"'),
 ]
 
@@ -38,9 +41,11 @@ def run():
     return p.returncode, p.stdout
 
 
+ONLY = sys.argv[1:]                     # optional: run only the mutations whose name contains one of these words
 rc, out = run()
 assert rc == 0, out[-2000:]
 caught = 0
+M = [m for m in M if not ONLY or any(w in m[0] for w in ONLY)]
 for name, path, old, new in M:
     src = path.read_text(encoding="utf-8")
     assert src.count(old) == 1, (name, src.count(old))
