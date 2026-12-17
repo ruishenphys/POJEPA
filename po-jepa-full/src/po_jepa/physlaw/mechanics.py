@@ -115,7 +115,7 @@ class DiscSystem(LawModel):
         points of badly scaled blocks)."""
         k = len(q)
         tol = 1e-10*(1.+float(np.abs(q).max()) if k else 1.)
-        if k == 0 or (q >= -tol).all():
+        if k == 0 or (q >= -1e-10*(1.+np.abs(q))).all():     # z = 0 under the same row-wise test (fix3: was the global tol)
             return np.zeros(k)
         if k > MAX_CONTACTS:
             raise RuntimeError(f"more than {MAX_CONTACTS} simultaneous disc contacts")
@@ -333,7 +333,13 @@ class DiscSystem(LawModel):
             off = min(g0, 0.)
             bodies = key[1][:1] if key[0] == "wall" else key[1]
             f_end = (g0-off)+rate[key]*h-.5*float(sum(A[i] for i in bodies))*h*h
-            if not f_end > CERT_MARGIN:        # a contact start that is not separating has f_end <= 0 and stays open
+            margin = CERT_MARGIN
+            if self.CONTACT and key[0] == "collision" and g0-off >= 0. and rate[key] > 0.:
+                # fix3: a disc pair leaving contact (at its own level and separating) is certified once the concave bound
+                # stays above the round-off of a gap (CONTACT_GATE = 1e-11 px) instead of 1e-9 px; otherwise a pair separating
+                # at ~1e-9 px/tick is uncertified on every step until its gap reaches 1e-9 px (half a tick of finest steps).
+                margin = CONTACT_GATE
+            if not f_end > margin:        # a contact start that is not separating has f_end <= 0 and stays open
                 out.append((key, off, float(sum(A[i] for i in bodies))))
         return out
 
@@ -496,7 +502,10 @@ class DiscSystem(LawModel):
             end = self._surfaces(trial, n)
             crossed = []
             for key, off, A in open_:
-                if end[key]-off <= 0.:
+                # fix3: a surface that starts at its own level and separates (rate > 0) has crossed only if its end gap is
+                # strictly below that level; an end gap equal to it is round-off (a 1e-9 px/tick separation moves the centres by
+                # less than one ulp over h_min), and taking it as a contact gave zero-impulse events until the budget raised.
+                if end[key]-off < 0. or (end[key]-off == 0. and not (start[key]-off == 0. and rate[key] > 0.)):
                     crossed.append((key, off, remaining))
                     continue
                 tau = self._closest(key, y, n, remaining)
