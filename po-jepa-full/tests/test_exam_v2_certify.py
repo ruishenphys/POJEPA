@@ -165,6 +165,18 @@ def test_development_record_refused_unless_allowed():
                                               {s.key: (True, []) for s in SLOTS}))
     with pytest.raises(ValueError):                       # coverage not frozen
         C.certified_slots(C.annotate_borderline(rec, iv, {"outer": 200, "inner": 200}))
+    # borderline meta claims 200 x 200 but the slots carry no intervals
+    fake_meta = dict(rec, borderline_meta={"outer": 200, "inner": 200})
+    fake_meta = C.annotate_coverage(fake_meta, {s.key: (True, []) for s in SLOTS})
+    with pytest.raises(ValueError):
+        C.certified_slots(fake_meta)
+    good = _formal(rec)
+    broken = json.loads(json.dumps(good))
+    del broken["slots"][4]["borderline_interval80"]["null_fail_prob"]["N3"]
+    broken["sha256"] = C.record_sha256(broken)
+    with pytest.raises(ValueError):
+        C.certified_slots(broken)
+    assert C.certified_slots(good)
     with pytest.raises(ValueError):
         C.annotate_coverage(rec, {SLOTS[0].key: (True, [])})
 
@@ -267,11 +279,28 @@ def test_borderline_annotation():
 def test_proxy_full_rule_rates_reported(small_sim):
     _, sim = small_sim
     rec = C.assign_tiers(sim)
+    assert "R2" in rec["rules"]["proxy_family_rule"]
     for e in rec["slots"]:
         for px in C.PROXIES:
             cal = e["conditions"]["calibration"][px]
-            assert 0 <= cal["full_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
-            assert 0 <= cal["full_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
+            assert 0 <= cal["family_rule_reject_pass_rate"] <= cal["reject_pass_rate"] + 1e-12
+            assert 0 <= cal["family_rule_reject_fail_rate"] <= cal["reject_fail_rate"] + 1e-12
+            if not e["certified"]:          # an uncertified slot is a placeholder in the selected family
+                assert cal["family_rule_reject_pass_rate"] == cal["family_rule_reject_fail_rate"] == 0.
+
+
+def test_proxy_family_rule_uses_selected_family():
+    # slot 7 leaves (robustness); its proxies' family-rule rates are those of a placeholder in the final family
+    PX = {}
+    sim = fake(tier_ok={7: {"robustness": False}})
+    for (si, px, ti), (a, b) in sim.proxy.items():
+        PX[(si, px, ti)] = (np.full(K, 1e-4), np.full(K, 1.))
+    sim.proxy_p = PX
+    sim.proxy_d = {k: np.full(K, .01) for k in PX}
+    rec = C.assign_tiers(sim)
+    assert not rec["slots"][7]["certified"]
+    assert rec["slots"][7]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 0.
+    assert rec["slots"][0]["conditions"]["calibration"]["P1"]["family_rule_reject_pass_rate"] == 1.
 
 
 def test_borderline_uses_exit_round_family(small_sim, monkeypatch):

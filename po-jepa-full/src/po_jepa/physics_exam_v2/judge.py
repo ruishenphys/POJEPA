@@ -33,6 +33,7 @@ Rules implemented (prereg 12.5, 12.6.1):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 
@@ -42,6 +43,7 @@ SCENES = ("double_well", "pendulum")       # prereg 12.2 / addendum T4: fixed sl
 QUANTITIES = ("QA1", "QA2")                # QA1 position, QA2 action response
 HORIZONS = (8, 16)                         # headline horizons
 FORMAL_SEEDS = (1703, 1704, 1705)          # prereg section 1: formal claims need these three seeds
+N_TEST = 200                               # prereg 12.5: every scene's 200 test trajectories are scored
 ARMS_FACTORIAL = ("A1", "A2", "A3", "A4")
 CONTRASTS = {                              # name: (first, second); value = D(second) - D(first), positive favours first
     "sigma_0": ("A2", "A3"),
@@ -133,9 +135,16 @@ class CertifiedSlot:
     development: bool = False       # from a development (not formal) certification record: results are exploratory
 
 
+@lru_cache(maxsize=1)
+def _registered_counts():
+    return stats.scene_draws({sc: N_TEST for sc in SCENES})
+
+
 def _check_scenes(truths, counts, family):
     """Every slot of a scene must use the same test trajectories in the same order (one cluster order per scene, shared
-    with the resampling counts)."""
+    with the resampling counts). Returns the reasons why the inputs are not at the registered formal scale ([] if they
+    are): each scene must have n = 200 test trajectories and use exactly the registered counts (B = 10000 from
+    SeedSequence(20261215), prereg 12.5, 12.11 item 4). Results on other inputs are computed but exploratory."""
     first = {}
     for s in family:
         t = truths.get(s)
@@ -149,6 +158,14 @@ def _check_scenes(truths, counts, family):
         c = counts.get(sc)
         if c is None or np.asarray(c).ndim != 2 or np.asarray(c).shape[1] != t.trajectory_ids.shape[0]:
             raise ValueError(f"{sc}: resampling counts missing or not [B, n] for the scene's trajectories")
+    problems = []
+    for sc, (s, t) in sorted(first.items()):
+        n = t.trajectory_ids.shape[0]
+        if n != N_TEST:
+            problems.append(f"{sc}: {n} test trajectories, not {N_TEST}")
+        elif not np.array_equal(np.asarray(counts[sc]), _registered_counts()[sc]):
+            problems.append(f"{sc}: resampling counts are not the registered B = {stats.B} draws of seed {stats.SEED}")
+    return problems
 
 
 def _aligned(answer, truth, slot, arm):
@@ -216,7 +233,7 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
     scenes: the scenes the arm is registered to run (fixes the family before any answer is read).
     Returns (results [SlotResult] in family order, summary dict)."""
     family = slots_of(scenes)
-    _check_scenes(truths, counts, family)
+    scale = _check_scenes(truths, counts, family)
     results = []
     for slot in family:
         c = cert[slot]
@@ -232,7 +249,7 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
             results.append(res)
             continue
         r = c.tier
-        res.exploratory = len(ans.seeds) < len(FORMAL_SEEDS) or c.development
+        res.exploratory = len(ans.seeds) < len(FORMAL_SEEDS) or c.development or bool(scale)
         res.seed_d = {sd: stats.ratio(ans.E1[j], truth.M) for j, sd in enumerate(ans.seeds)}
         res.d_r2 = _f(stats.ratio(ans.E2.mean(0), truth.M))
         if _check_constant(ans, truth, slot, arm):
@@ -286,9 +303,16 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
     for x in results:
         _mark_exploratory(x)
     seeds = {tuple(a.seeds) for s, a in answers.items() if s in family and a is not None}
+    why = list(scale)
+    if not seeds or any(len(sd) < len(FORMAL_SEEDS) for sd in seeds):
+        why.append("fewer than three seeds")
+    if any(cert[s].development for s in family):
+        why.append("development certification record")
+    if any(x.exploratory for x in results) and not why:
+        why.append("exploratory slot results")
     summary = {"arm": arm, "family": [s.key for s in family], "alpha": stats.ALPHA,
-               "seeds": sorted({sd for t in seeds for sd in t}),
-               "exploratory": not seeds or any(len(sd) < len(FORMAL_SEEDS) for sd in seeds)}
+               "seeds": sorted({sd for t in seeds for sd in t}), "exploratory": bool(why),
+               "exploratory_reasons": why}
     return results, summary
 
 
@@ -325,7 +349,7 @@ class ContrastResult:
                 "diagnostics": self.diagnostics}
 
 
-def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excluded):
+def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excluded, scale=()):
     """Raw (pre-Holm) contrast in one slot. answers {arm: {Slot: Answer}}."""
     res = ContrastResult(name, slot, NOT_SEPARATED)
     if first in excluded or second in excluded:
@@ -345,7 +369,7 @@ def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excl
     if len(ax.seeds) != len(ay.seeds):
         res.status, res.reason = INCOMPLETE, "the two arms have different numbers of seeds"
         return res
-    res.exploratory = len(ax.seeds) < len(FORMAL_SEEDS) or c.development
+    res.exploratory = len(ax.seeds) < len(FORMAL_SEEDS) or c.development or bool(scale)
     # seeds are paired by seed position: each arm's seeds sorted by id. In the original analysis both arms have
     # 1703-1705, so this is pairing by seed id; in the conditional version (prereg 8.2.4) a control arm's three kept
     # runs, sorted by id, are positions 1-3 (evaluation thread, 2026-12-17 01:28 UTC).
@@ -404,8 +428,8 @@ def judge_comparison(name, first, second, answers, truths, cert, counts, scenes,
     """A registered comparison (prereg 12.6.1). scenes: scenes where both arms are registered to run.
     Returns [ContrastResult] in fixed slot order (one win family and one loss family over these slots)."""
     family = slots_of(scenes)
-    _check_scenes(truths, counts, family)
-    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded)) for s in family]
+    scale = _check_scenes(truths, counts, family)
+    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded), scale) for s in family]
     return _decide_contrasts(rows)
 
 
@@ -417,9 +441,10 @@ def judge_factorial(answers, truths, cert, counts, scenes=SCENES, excluded=()):
     if set(scenes) != set(SCENES):
         raise ValueError("the 2x2 families are fixed at 4 contrasts x 8 slots (prereg 12.6.1); scenes must be both")
     family = SLOTS
-    _check_scenes(truths, counts, family)
+    scale = _check_scenes(truths, counts, family)
     excluded = set(excluded)
-    rows = [_contrast_raw(c, *CONTRASTS[c], s, answers, truths, cert, counts, excluded) for c in CONTRASTS for s in family]
+    rows = [_contrast_raw(c, *CONTRASTS[c], s, answers, truths, cert, counts, excluded, scale)
+            for c in CONTRASTS for s in family]
     _decide_contrasts(rows)
     by = {c: [x for x in rows if x.name == c] for c in CONTRASTS}
     credit = {}

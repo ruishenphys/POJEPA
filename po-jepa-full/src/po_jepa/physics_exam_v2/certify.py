@@ -309,12 +309,19 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
 PROXY_BASE = {"P1": "SAR", "P2": "SAR", "P3": "N4"}
 
 
+PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition': the proxy takes the slot's "
+                   "place in the selected 8-slot family of its base predictor (SAR for P1, P2; N4 for P3); other "
+                   "certified slots carry that predictor's p-values and uncertified slots, the slot itself included, "
+                   "are p = 1 placeholders; Holm; then the single realisation's point estimate condition. The R2 "
+                   "condition is not part of these rates: the proxies are rescaled primary-reader error distributions "
+                   "with no registered second-reader counterpart, so the rates are named family_rule_* (full rule "
+                   "except R2). Reported only; admissibility uses the marginal rates.")
+
+
 def proxy_full_rule(sim, tiers, admissible, si):
-    """T3 'rejection rates under the full decision rule, reported in addition' for slot si: the proxy takes the slot's
-    place in the 8-slot family of its base predictor (SAR for P1, P2; N4 for P3), the other slots carry that predictor's
-    p-values (inadmissible slots p = 1), Holm, then the point-estimate condition of the single realisation (pass: proxy
-    D <= r; fail: proxy D > r). Proxies have no second-reader numerators, so the R2 condition is not applied. Reported
-    only; admissibility uses the marginal rates. Returns {proxy: {full_rule_reject_pass_rate, ..._fail_rate}} or {}."""
+    """Per proxy for slot si under the selected tier vector and the selected (final) admissible set: rejection rates
+    of the decision rule without the R2 condition (see PROXY_RULE_NOTE). Returns {proxy: {family_rule_reject_pass_rate,
+    family_rule_reject_fail_rate}} or {}."""
     out = {}
     m = len(sim.slots)
     r = tiers[si]
@@ -326,6 +333,8 @@ def proxy_full_rule(sim, tiers, admissible, si):
         for di, direction in enumerate(("pass", "fail")):
             P = np.ones((sim.draws, m))
             for sj in range(m):
+                if not admissible[sj]:
+                    continue
                 if sj == si:
                     P[:, sj] = sim.proxy_p[key][di]
                 elif admissible[sj] and (sj, PROXY_BASE[px], _tier_index(tiers[sj])) in sim.p:
@@ -334,7 +343,7 @@ def proxy_full_rule(sim, tiers, admissible, si):
             d = sim.proxy_d[key]
             with np.errstate(invalid="ignore"):
                 ok = rej & ((d <= r) if direction == "pass" else (d > r))
-            rates[f"full_rule_reject_{direction}_rate"] = float(ok.mean())
+            rates[f"family_rule_reject_{direction}_rate"] = float(ok.mean())
         out[px] = rates
     return out
 
@@ -429,7 +438,7 @@ def assign_tiers(sim):
     slots = []
     for si, s in enumerate(sim.slots):
         c = cond[si]
-        full = proxy_full_rule(sim, tau, np.array(c["family_mask"]), si)
+        full = proxy_full_rule(sim, tau, adm, si)            # selected (final) family
         for px, v in full.items():
             c["calibration"][px].update(v)
         entry = {"slot": s.key, "tier": tau[si], "certified": bool(adm[si]),
@@ -447,6 +456,7 @@ def assign_tiers(sim):
               "slots": slots, "secondary_tier_005": secondary, "all_tau": rows, "monte_carlo": sim.meta,
               "rules": {"oracle_min": ORACLE_MIN, "sar_min": SAR_MIN, "severity_min": SEVERITY_MIN,
                         "calibration_max": CALIBRATION_MAX, "alpha": stats.ALPHA,
+                        "proxy_family_rule": PROXY_RULE_NOTE,
                         "borderline_interval": "certification-set cluster bootstrap, 10% and 90% quantiles "
                                                "(r3 3.5 item 7); mc_interval95 is Monte Carlo error only"}}
     record["sha256"] = record_sha256(record)
@@ -512,6 +522,23 @@ def formal_record_problems(record):
     bm = record.get("borderline_meta")
     if not bm or bm.get("outer", 0) < BORDERLINE_OUTER or bm.get("inner", 0) < BORDERLINE_INNER:
         out.append("borderline annotation missing or below 200 x 200")
+    for e in record.get("slots", []):
+        iv = e.get("borderline_interval80")
+        ok = isinstance(e.get("borderline"), list) and isinstance(iv, dict)
+        if ok:
+            need = [("oracle_pass_prob", iv.get("oracle_pass_prob")), ("sar_pass_prob", iv.get("sar_pass_prob"))]
+            nulls = iv.get("null_fail_prob")
+            slot_q = e["slot"].split("/")[1]
+            if not isinstance(nulls, dict) or set(nulls) != set(NULLS_BY_QUANTITY.get(slot_q, ())):
+                ok = False
+            else:
+                need += list(nulls.items())
+            for _, v in need:
+                if not (isinstance(v, list) and len(v) == 2 and all(isinstance(a, (int, float)) and 0 <= a <= 1
+                                                                    for a in v) and v[0] <= v[1]):
+                    ok = False
+        if not ok:
+            out.append(f"{e.get('slot')}: no borderline interval")
     cov = record.get("coverage")
     if not cov or set(cov) != {s.key for s in SLOTS}:
         out.append("coverage check not frozen in the record")

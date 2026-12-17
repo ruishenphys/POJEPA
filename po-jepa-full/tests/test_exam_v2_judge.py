@@ -17,7 +17,7 @@ def world():
         den, cl = synthetic.windows(rng, N, 5 if s.horizon == 8 else 3, empty_fraction=.2 if s.quantity == "QA2" else 0)
         truths[s] = J.SlotTruth(np.arange(100, 100 + N), stats.cluster_sums(den, cl, N))
         win[s] = (den, cl)
-    counts = stats.scene_draws({sc: N for sc in J.SCENES}, draws=2000)
+    counts = stats.scene_draws({sc: N for sc in J.SCENES})        # the registered draws (B = 10000)
     return rng, truths, win, counts
 
 
@@ -324,8 +324,25 @@ def test_exploratory_blocks_comparisons_credit_and_sentences(world):
 def test_development_certification_is_exploratory(world):
     _, truths, _, counts = world
     cert = {s: J.CertifiedSlot(True, .15, coverage_ok=True, development=True) for s in J.SLOTS}
-    res, _ = J.judge_absolute("A1", make(world, .07), truths, cert, counts, J.SCENES)
+    res, summ = J.judge_absolute("A1", make(world, .07), truths, cert, counts, J.SCENES)
     assert all(x.status == J.EXPLORATORY for x in res)
+    assert summ["exploratory"] and "development certification record" in summ["exploratory_reasons"]
+
+
+def test_non_registered_resampling_is_exploratory(world):
+    _, truths, _, _ = world
+    small = stats.scene_draws({sc: N for sc in J.SCENES}, draws=999)
+    other = stats.scene_draws({sc: N for sc in J.SCENES}, seed=1)
+    cert = cert_all()
+    for counts in (small, other):
+        answers = {"A1": make(world, .06), "A2": make(world, .09), "A3": make(world, .2), "A4": make(world, .16)}
+        r1, summ = J.judge_absolute("A1", answers["A1"], truths, cert, counts, J.SCENES)
+        assert summ["exploratory"] and all(x.status == J.EXPLORATORY and x.exploratory_status == J.PASS for x in r1)
+        comp = J.judge_comparison("A1_vs_A3", "A1", "A3", answers, truths, cert, counts, J.SCENES)
+        assert all(x.status == J.EXPLORATORY for x in comp)
+        _, credit = J.judge_factorial(answers, truths, cert, counts)
+        assert all(c["status"] == J.EXPLORATORY for c in credit.values())
+        assert J.scene_statement("double_well", r1, comp, cert)["statement"] == "exploratory_only"
 
 
 def test_reader_sensitive_kept_when_seed_also_contradicts(world):
