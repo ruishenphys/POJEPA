@@ -479,7 +479,7 @@ def test_gate_verdicts_use_only_main_scene_entries_whose_config_matches(tmp_path
     assert vb[("double_well", "S5")]["verdict"] == "pass"
     assert vb[("pendulum", "S1")]["verdict"] == "MISSING"           # option B keeps the option-A pendulum, which is absent
 
-    vc = G.verdicts(tmp_path, "C", "A")
+    vc = G.verdicts(tmp_path, "C", "A", "r10")                      # slow-pendulum rule tested separately
     assert vc[("double_well", "S1")]["verdict"] == "MISSING"
     assert vc[("pendulum", "S1")]["verdict"] == "FAIL"              # den 0.4 < 0.5, read from the config-matching entry
     assert vc[("pendulum", "S4")]["verdict"] == "pass"              # class C reported only under D2 = A
@@ -522,3 +522,30 @@ def test_gate_reads_s5_files_of_all_options_together(tmp_path):
     (tmp_path/"s5_main_all_grouped_B.json").write_text(json.dumps({**b, "pendulum": a["pendulum"]}))
     with pytest.raises(ValueError):
         G.verdicts(tmp_path, "B", "A")
+
+
+def test_slow_pendulum_rule_switch_changes_only_the_option_c_pendulum_rows():
+    """Pendulum card (2026-12-17): under D1 = C and D2 = A the slow-pendulum S1 / S4 rule is one switch; other options and the
+    double well are untouched."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import dset_v13_gates as G
+
+    e = {"S1": {"denominator_share": .76, "pass_rate_in_denominator": .27, "pass_rate_in_denominator_end_3f": .84},
+         "S4_T8": {"by_class": {"A": .61, "A0": .60, "B": .48, "C": .50, "E": .65}},
+         "S4_T16": {"by_class": {"A": .74, "A0": .68, "B": .55, "C": .45, "E": .73}},
+         "S6_by_param_bin": {"cells": 45, "cells_over_16px": 0, "worst_p95": 15.}}
+    a = G.main_rows(e, "pendulum", "C", True, "A")
+    assert a["S1"]["verdict"] == "pass" and "84.0%" in a["S1"]["value"]
+    assert a["S4"]["verdict"] == "FAIL" and "45.0%" in a["S4"]["value"]           # T = 16 and class C hard
+    b = G.main_rows(e, "pendulum", "C", True, "B")
+    assert b["S1"]["verdict"] == "pass" and b["S4"]["verdict"] == "pass" and "60.0%" in b["S4"]["value"]
+    r = G.main_rows(e, "pendulum", "C", True, "r10")
+    assert r["S1"]["verdict"] == "FAIL" and r["S4"]["verdict"] == "FAIL" and "48.0%" in r["S4"]["value"]
+    for d1, rev in (("A", True), ("C", False)):                                    # rule not applied outside D1 = C, D2 = A
+        x = G.main_rows(e, "pendulum", d1, rev, "A")
+        assert x["S1"]["verdict"] == "FAIL" and "48.0%" in x["S4"]["value"]
+    assert G.main_rows(e, "double_well", "C", True, "A")["S1"]["verdict"] == "FAIL"
+    no = {**e, "S1": {k: v for k, v in e["S1"].items() if k != "pass_rate_in_denominator_end_3f"}}
+    assert G.main_rows(no, "pendulum", "C", True, "A")["S1"]["verdict"] == "MISSING"

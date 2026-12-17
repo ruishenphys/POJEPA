@@ -18,6 +18,11 @@ from pathlib import Path
 
 D1_CHOICE = "C"     # Jerry 2026-12-17 10:21 UTC (card 1): S6 stays hard, both main scenes change parameters
 D2_CHOICE = "A"     # Jerry 2026-12-17 10:20 UTC (card 2): adopt all revised gate definitions
+# Slow small pendulum (D1 = C) S1 / S4 rule, card asked 2026-12-17 ~10:50 UTC (redesign/dryrun/2026-12-17_pendulum-C-S1-S4.md):
+#   A = S1 by the counterfactual angle difference at the push end >= 0.086 rad (3f), no half-period requirement; S4 at T = 16,
+#       every class hard (class C included); B = S1 as A; S4 at T = 8 with classes B and C reported only; r10 = the r10 rules
+#       (with decision 2's "class C reported only"). Applies to the pendulum under D1 = C and D2 = A only.
+PEND_RULE = "A"     # pending Jerry (pendulum card); A = recommended on the card
 F3 = 6.9            # 3f in px
 
 # r10 §6 lines
@@ -104,17 +109,30 @@ def main_entry(main, scene, d1):
     return hits[0] if hits else None
 
 
-def main_rows(e, scene, d1, rev):
-    """S1 / S4 (T = 8, donors as in the dry run) / S6 for one main scene from its config-checked entry e."""
+def main_rows(e, scene, d1, rev, pend_rule=None):
+    """S1 / S4 (T = 8, donors as in the dry run; slow pendulum per PEND_RULE) / S6 for one main scene from its config-checked
+    entry e."""
+    pend_rule = PEND_RULE if pend_rule is None else pend_rule
     if e is None:
         why = f"no v13 main-scene entry with config {EXPECTED[d1][scene]} (option {d1})"
         return {g: missing(why) for g in ("S1", "S4", "S6")}
     out = {}
     s1 = e["S1"]
-    out["S1"] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
-                     f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
+    slow = scene == "pendulum" and d1 == "C" and rev and pend_rule in ("A", "B")
+    if slow:
+        p = s1.get("pass_rate_in_denominator_end_3f")
+        out["S1"] = (gate(s1["denominator_share"] >= S1_DEN and p >= S1_PASS, f"den {s1['denominator_share']:.1%}, pass {p:.1%}",
+                          "end-of-push angle difference >= 3f (slow pendulum rule)")
+                     if p is not None else missing("slow-pendulum S1 needs pass_rate_in_denominator_end_3f"))
+    else:
+        out["S1"] = gate(s1["denominator_share"] >= S1_DEN and s1["pass_rate_in_denominator"] >= S1_PASS,
+                         f"den {s1['denominator_share']:.1%}, pass {s1['pass_rate_in_denominator']:.1%}")
     s4 = dict(e["S4_T8"]["by_class"]); note = ""
-    if rev and scene == "pendulum":
+    if slow and pend_rule == "A":
+        s4 = dict(e["S4_T16"]["by_class"]); note = "T = 16, every class (slow pendulum rule)"
+    elif slow and pend_rule == "B":
+        s4.pop("B", None); s4.pop("C", None); note = "T = 8, classes B and C reported only (slow pendulum rule)"
+    elif rev and scene == "pendulum":
         s4.pop("C", None); note = "class C reported only"
     out["S4"] = gate(min(s4.values()) >= S4_LINE, f"min class {min(s4.values()):.1%}", note)
     b = e["S6_by_param_bin"]
@@ -125,7 +143,7 @@ def main_rows(e, scene, d1, rev):
     return out
 
 
-def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
+def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE, pend_rule=None):
     main = load(d, "main_scenes_dryrun.json"); m1 = load(d, "m1_v13_summary.json"); m1x = load(d, "m1_v13_t16_cm.json")
     m2 = load(d, "m2_s1_variants.json"); m3 = load(d, "m3_v13_summary.json")
     s5a = [load(d, f"s5_main_all_grouped{x}.json") for x in ("", "_B", "_C")]
@@ -134,7 +152,7 @@ def verdicts(d, d1=D1_CHOICE, d2=D2_CHOICE):
     out = {}
     # ---- double well and pendulum: S1 / S4 / S6 only from the entry whose config matches the option
     for scene in ("double_well", "pendulum"):
-        for g, r in main_rows(main_entry(main, scene, d1), scene, d1, rev).items():
+        for g, r in main_rows(main_entry(main, scene, d1), scene, d1, rev, pend_rule).items():
             out[(scene, g)] = r
     # ---- S5 main scenes
     for scene in ("double_well", "pendulum"):
@@ -205,4 +223,5 @@ if __name__ == "__main__":
     d = sys.argv[1]
     d1 = sys.argv[2] if len(sys.argv) > 2 else D1_CHOICE
     d2 = sys.argv[3] if len(sys.argv) > 3 else D2_CHOICE
-    print(table(verdicts(d, d1, d2), d1, d2))
+    pr = sys.argv[4] if len(sys.argv) > 4 else PEND_RULE
+    print(table(verdicts(d, d1, d2, pr), d1, d2) + (f"\n\nSlow-pendulum rule: {pr}" if d1 == "C" and d2 == "A" else ""))

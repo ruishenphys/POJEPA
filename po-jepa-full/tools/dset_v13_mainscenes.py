@@ -291,9 +291,15 @@ def s1(scene, R):
             else:
                 cat[m] = "oscillatory"
             passed[m] = L[m] >= half[m] and rms >= .086
+        # candidate rule for the slow small pendulum (S8 decision 1 = C; pendulum S1 card, option A): the counterfactual angle
+        # difference at the push-segment end >= 0.086 rad (3f at the 80 px rod), no half-period requirement; same denominator
+        end_d = np.abs(TA[np.arange(n), L, 0]-TB[np.arange(n), L, 0])
     cls = np.array([R["sched"][i].cls for i in idx])
     out = {"n_segments": n, "truncated_share": float(trunc.mean())}
     denom = np.array([c not in ("weak", "crossing") for c in cat]) & ~trunc
+    if scene == "pendulum":
+        out["pass_rate_in_denominator_end_3f"] = float((end_d[denom] >= .086).mean()) if denom.any() else float("nan")
+        out["share_at_least_half_period"] = float((L[denom] >= half[denom]).mean()) if denom.any() else float("nan")
     out["category_share"] = {c: float(np.mean(cat == c)) for c in sorted(set(cat))}
     out["denominator_share"] = float(denom.mean())
     out["pass_rate_in_denominator"] = float(passed[denom].mean()) if denom.any() else float("nan")

@@ -29,9 +29,14 @@ M = [
     ("tools/encode_v7.py", '                if old_gen.get("v13_choices") != dict(variants.V13_CHOICES):',
      '                if False:'),
     ("tools/encode_v7.py", '**({"v13_choices": dict(variants.V13_CHOICES)} if SCHEDULE_SOURCE in generator_sources else {}),',
-     '**({"v13_choices": {"D1": "A", "D3": "A"}} if SCHEDULE_SOURCE in generator_sources else {}),'),  # equivalent while V13_CHOICES is A/A
+     '**({"v13_choices": {"D1": "A", "D3": "A"}} if SCHEDULE_SOURCE in generator_sources else {}),'),  # equivalent while V13_CHOICES was A/A
     ("tools/dset_v13_m2.py", "        return L*L*(.5-x/6.+x*x/24.)", "        return L*L*(.5-x/6.)"),
     ("tools/dset_v13_m2.py", "    return ref*g*drift(g, L)", "    return ref*drift(g, L)"),
+    # slow-pendulum S1 / S4 rule (S8 decision 1 = C)
+    ("tools/dset_v13_gates.py", 'slow = scene == "pendulum" and d1 == "C" and rev', 'slow = scene == "pendulum" and d1 in ("A", "C") and rev'),
+    ("tools/dset_v13_gates.py", 's4 = dict(e["S4_T16"]["by_class"]); note = "T = 16', 's4 = dict(e["S4_T8"]["by_class"]); note = "T = 16'),
+    ("tools/dset_v13_gates.py", 's4.pop("B", None); s4.pop("C", None); note = "T = 8', 's4.pop("C", None); note = "T = 8'),
+    ("tools/dset_v13_gates.py", 'p = s1.get("pass_rate_in_denominator_end_3f")', 'p = s1.get("pass_rate_in_denominator")'),
 ]
 
 if __name__ == "__main__":
