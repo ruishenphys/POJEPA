@@ -10,7 +10,10 @@ TT3 (docs/segments/TT3.md, audit 2026-12-16 D7-D9, E9): 0.125 s tick, force-limi
 start reconstruction and the registered scene's continuation interface.
 TT4 (docs/segments/TT4.md, Jerry 2026-12-17 12:20 UTC, option A): SEEK_PROB 0.5 -> 0.9, and the ood_mass heavy object's
 mu in [0.1, 0.25] so the force-limited pusher can move it.
-TT5 (docs/segments/TT5.md, coordinator 2026-12-17 15:09/15:36 UTC): a minimum command |u| L >= 0.2 per non-zero segment.
+TT5 (docs/segments/TT5.md, coordinator 2026-12-17 15:09/15:36 UTC): a minimum command |u| L >= 0.3 per non-zero segment.
+TT6 (docs/segments/TT6.md, Jerry 2026-12-17 16:03 UTC): post-generation acceptance. A trajectory with a full-window segment
+whose pusher effect is below 3 sigma is redrawn as a whole (retry_entropy: an attempt dimension on every stream);
+the dataset's trajectory is dataset_env / generate (accepted attempt, table ACCEPT_RETRIES); sample_env is the raw draw.
 
 Conventions (same as second_order.py):
 - control period 0.125 s (8 frames per second; TT3, audit D7: at 0.25 s a slide or a collision ended inside one
@@ -19,7 +22,7 @@ Conventions (same as second_order.py):
 - 34 frames per trajectory, frame f <-> tick f-1: the state is drawn at t = -1 (after a settle phase), one zero-action
   pre-run tick takes it to t = 0, then tick t applies u[t]. Frames 1..33 are the dataset's 33 frames, frame 0 is the
   previous frame for pair (two-frame) encoding.
-- random streams: entropy [1703, 1000+SYSTEM_INDEX, trajectory_id, stream]; SYSTEM_INDEX = 12 = the position tabletop
+- random streams: entropy [1703, 1000+SYSTEM_INDEX, trajectory_id, stream] (TT6: + [RETRY_TAG, attempt] for attempt >= 1); SYSTEM_INDEX = 12 = the position tabletop
   will take when appended to datasets.SYSTEMS, so simulation.seed_entropy gives the same entropy after registration.
   Stream 0 = layout and initial velocities, 1 = actions (stage 2 uses systems.commanded_controls), 13 = physical
   parameters and component switches, 14 = appearance. Appearance never draws from 0 or 13 and vice versa, so
@@ -152,9 +155,23 @@ CAMERA_DISTANCE = 1.6
 CAMERA_FOVY = 40.
 
 
-def rng(trajectory_id: int, stream: int) -> np.random.Generator:
-    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(
-        [1703, 1000+SYSTEM_INDEX, int(trajectory_id), int(stream)])))
+RETRY_TAG = 7919                     # TT6: entropy marker of a regenerated trajectory, the same convention as
+                                     # physlaw.learnability.RETRY_TAG / retry_entropy (V14-core): [*entropy, RETRY_TAG, attempt]
+
+
+def retry_entropy(trajectory_id: int, stream: int, attempt: int = 0) -> list:
+    """TT6: entropy of one random stream of attempt `attempt` of a trajectory. Attempt 0 = [1703, 1000+SYSTEM_INDEX,
+    trajectory_id, stream] (bit-identical to the generator before TT6); attempt a >= 1 appends [RETRY_TAG, a]
+    (learnability.retry_entropy). Every stream of the trajectory (layout, actions, physics, appearance, extra) takes the
+    same attempt, so a rejected trajectory is replaced as a whole and the actions stay open loop."""
+    if type(attempt) is not int or attempt < 0:
+        raise ValueError(f"attempt must be a non-negative int, got {attempt!r}")
+    e = [1703, 1000+SYSTEM_INDEX, int(trajectory_id), int(stream)]
+    return e if attempt == 0 else e+[RETRY_TAG, attempt]
+
+
+def rng(trajectory_id: int, stream: int, attempt: int = 0) -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(retry_entropy(trajectory_id, stream, attempt))))
 
 
 # —— restitution ——
@@ -248,6 +265,8 @@ class Env:
     size_classes: tuple = ()         # per object: small | cell | large (horizontal size relative to a 32-px coarse cell)
     cell_pair: bool = False          # objects 0 and 1 are small and start touching
     n_paired: int = 0                # objects shared with the train scene of the same id (0: all); ood_count adds the rest
+    attempt: int = 0                 # TT6: acceptance retry this environment was drawn with (retry_entropy); the actions
+                                     # (default_segments) are drawn with the same attempt
 
     @property
     def n(self) -> int:
@@ -322,7 +341,7 @@ def _heavy_mu(mu_train: float) -> float:
     return float(c+(mu_train-a)*(d-c)/(b-a))
 
 
-def sample_env(trajectory_id: int, family: str = "train") -> Env:
+def sample_env(trajectory_id: int, family: str = "train", attempt: int = 0) -> Env:
     """the environment of one trajectory. Stream 13: switches, n, shapes, sizes, masses, friction, rolling, restitution,
     spring stiffness, tilt. Stream 0: layout and initial velocities. Stream 14: appearance. The draw order inside each
     stream is fixed and does not depend on the family except where the family sets the value (n, mass, mu, combo).
@@ -330,9 +349,13 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     train scene of the same id.
     ood_count (Codex TT1 F1): objects 0..m-1 (m = the train n of this id), their layout, the pusher, the initial
     velocities and the actions are those of the train scene of the same id; the added objects m..3 are drawn from the
-    same per-object arrays and placed on stream 15 clear of everything else."""
+    same per-object arrays and placed on stream 15 clear of everything else.
+    TT6: attempt = the acceptance retry (retry_entropy; 0 = the first draw). This is the raw draw; the dataset's
+    trajectory is dataset_env (the accepted attempt). ood_count / ood_mass / ood_friction share the draws of the train
+    scene of the same id and the same attempt."""
+    retry_entropy(trajectory_id, 0, attempt)                # validates attempt
     combos = allowed_combos(family)
-    g = rng(trajectory_id, STREAM_PHYSICS)
+    g = rng(trajectory_id, STREAM_PHYSICS, attempt)
     combo = combos[int(g.integers(len(combos)))]
     n_draw = int(g.integers(N_TRAIN[0], N_TRAIN[1]+1))
     m = max(n_draw, 3) if ("spring" in combo and "stack" in combo) else n_draw
@@ -370,7 +393,7 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     sizes = [_size(shapes[i], classes[i], size_r[i]) for i in range(n)]
 
     # layout (stream 0)
-    gl = rng(trajectory_id, STREAM_LAYOUT)
+    gl = rng(trajectory_id, STREAM_LAYOUT, attempt)
     stack = (m-2, m-1) if "stack" in combo else ()
     foot = [math.hypot(s[0], s[1]) if sh == "box" else s[0] for sh, s in zip(shapes, sizes)]
     hh = [s[2] if sh == "box" else (s[1] if sh == "cylinder" else s[0]) for sh, s in zip(shapes, sizes)]
@@ -434,7 +457,7 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
     vel = [(0., 0.) if (not moving[i] or (stack and i in stack) or (cell_pair and i < 2)) else
            (float(speed[i]*math.cos(heading[i])), float(speed[i]*math.sin(heading[i]))) for i in range(n)]
     if n > m:                                              # ood_count: the added objects, clear of objects and pusher
-        ge = rng(trajectory_id, STREAM_EXTRA)
+        ge = rng(trajectory_id, STREAM_EXTRA, attempt)
         for i in sorted(range(m, n), key=lambda i: -lay[i]):
             for _ in range(LAYOUT_TRIES):
                 xy = ge.uniform(-SUPPORT_LAYOUT, SUPPORT_LAYOUT, 2)
@@ -447,7 +470,7 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
                 raise RuntimeError(f"tabletop layout of the added objects failed (trajectory {trajectory_id})")
 
     # appearance (stream 14)
-    ga = rng(trajectory_id, STREAM_APPEARANCE)
+    ga = rng(trajectory_id, STREAM_APPEARANCE, attempt)
     hue = ga.uniform(0., 1., N_OOD)[:n]
     sat = ga.uniform(.55, .9, N_OOD)[:n]
     val = ga.uniform(.65, .95, N_OOD)[:n]
@@ -466,7 +489,7 @@ def sample_env(trajectory_id: int, family: str = "train") -> Env:
                spring_k=spring_k if spring else 0., spring_rest=rest_len,
                tilt=tilt if "tilt" in combo else 0., tilt_azimuth=azimuth if "tilt" in combo else 0.,
                stack=stack, colors=colors, table_texture=texture, table_rgb=(base, second),
-               size_classes=tuple(classes), cell_pair=cell_pair, n_paired=m if n > m else 0)
+               size_classes=tuple(classes), cell_pair=cell_pair, n_paired=m if n > m else 0, attempt=attempt)
 
 
 def _hsv(h, s, v):
@@ -796,7 +819,7 @@ def default_segments(trajectory_id: int, env: Env) -> tuple[np.ndarray, np.ndarr
     pusher itself moves visibly; the open-loop position uses the scaled command.
     TT2: this is the registered scene's commanded control (systems.commanded_controls wraps it in a TrajectoryControls);
     the segments are kept so the cache records the same piecewise-constant control as every other scene."""
-    g = rng(trajectory_id, STREAM_ACTIONS)
+    g = rng(trajectory_id, STREAM_ACTIONS, env.attempt)
     starts, ends, values = [], [], []
     tick = 0
     p = np.array(env.pusher, dtype=np.float64)
@@ -978,6 +1001,142 @@ def with_planar(scene: Scene, state, planar, pusher=None) -> np.ndarray:
     return s
 
 
+# —— TT6: post-generation acceptance (Jerry 2026-12-17 16:03 UTC; V14-core learnability.AcceptRule) ——
+# After simulation every non-zero action segment whose window (segment start .. segment end + ACCEPT_AFTER ticks) lies
+# inside the clip is judged on the pusher itself: the trajectory with that segment zeroed (all other actions as commanded)
+# is continued from the start of the segment, and the largest planar pusher distance between the two over the window must
+# reach ACCEPT_K x ACCEPT_SIGMA_PX (at ACCEPT_PX_PER_M). One failing segment rejects the whole trajectory, which is drawn
+# again from retry_entropy(..., attempt + 1) on every stream (layout, actions, physics, appearance), never by swapping the
+# segment: the actions stay open loop. A pusher held up by an object or the range limit fails like any other segment
+# (Jerry 16:03 UTC: blocked segments reject too); the reason is only recorded. Segments cut by the clip end are counted,
+# never rejected (Jerry 15:22 UTC). Constants mirror physlaw.learnability (SIGMA_PX, SEG_K, AFTER, AcceptRule) and the
+# visibility audit's sandbox readout (220 px/m, v14-visibility-audit/scripts/audit_sandbox.py, TT5 audit5.py).
+ACCEPT_SIGMA_PX = 1.21               # learnability.SIGMA_PX (coordinator 2026-12-17 15:36 UTC)
+ACCEPT_K = 3.                        # learnability.SEG_K: the line is 3 sigma = 3.63 px
+ACCEPT_AFTER = 16                    # learnability.AFTER: ticks after the segment end inside its window
+ACCEPT_PX_PER_M = 220.               # sandbox readout scale (visibility audit 2026-12-17, TT5)
+ACCEPT_MAX_REJECT = .01              # learnability.AcceptRule.max_reject: a reject share above 1 % raises the alarm
+ACCEPT_MAX_ATTEMPTS = 50             # learnability.AcceptRule.max_attempts: more retries for one trajectory raise
+
+
+def accept_line_px() -> float:
+    return ACCEPT_K*ACCEPT_SIGMA_PX
+
+
+def segment_visibility(env: Env, segments, *, scene: Scene | None = None) -> dict:
+    """TT6: per non-zero action segment, the pusher's visibility (see the block comment above). segments: (starts, ends,
+    values) as default_segments; the executed actions are their per-tick expansion (default_actions).
+    -> {"segments": list of dict(start, end, length, amp, peak_px, full, passed, travel_px, commanded_px, at_range),
+        "failing": the full-window segments below the line, "n_full", "n_cut", "n_cut_fail"}.
+    Frame bookkeeping (as advance / trajectory): states[f] is the state at the start of tick f-1, so the window's ticks
+    start .. min(end+ACCEPT_AFTER, 32)-1 end at states[start+2 .. min(end+ACCEPT_AFTER, 32)+1]; the counterfactual is
+    continued from states[start+1] (the start of tick `start`) with that segment zeroed, which equals a full rerun (the
+    zeroed ticks come after it; tested)."""
+    starts, ends, values = (np.asarray(x) for x in segments)
+    u = np.zeros((TICKS, 2))
+    for a, b, v in zip(starts, ends, values):
+        u[a:b] = v
+    scene = Scene(env) if scene is None else scene
+    states = advance(scene, initial_state(scene), u, start=-1, record=False)[0]        # [34, S]
+    P = states[:, 1:3]                                    # integration state: time, then qpos (pusher x, y first)
+    line = accept_line_px()
+    rows = []
+    for a, b, v in zip(starts.tolist(), ends.tolist(), values):
+        if not np.any(v):
+            continue
+        hi = min(b+ACCEPT_AFTER, TICKS)
+        u2 = u.copy(); u2[a:b] = 0.
+        cf = advance(scene, states[a+1], u2, start=a, ticks=hi-a, record=False)[0]      # starts of ticks a .. hi
+        peak = float(np.linalg.norm(P[a+2:hi+2]-cf[1:, 1:3], axis=1).max()*ACCEPT_PX_PER_M)
+        full = bool(b+ACCEPT_AFTER <= TICKS)
+        rows.append(dict(start=int(a), end=int(b), length=int(b-a), amp=float(np.linalg.norm(v)), peak_px=peak,
+                         full=full, passed=bool(peak >= line),
+                         travel_px=float(np.linalg.norm(P[b+1]-P[a+1])*ACCEPT_PX_PER_M),
+                         commanded_px=float(SPEED*np.linalg.norm(v)*(b-a)*PERIOD*ACCEPT_PX_PER_M),
+                         at_range=bool(np.abs(P[a+1:b+2]).max() >= PUSHER_RANGE-1e-3)))
+    failing = [r for r in rows if r["full"] and not r["passed"]]
+    return {"segments": rows, "failing": failing, "n_full": sum(r["full"] for r in rows),
+            "n_cut": sum(not r["full"] for r in rows), "n_cut_fail": sum(not r["full"] and not r["passed"] for r in rows)}
+
+
+def failure_reason(env: Env, u, seg: dict) -> str:
+    """TT6, reporting only (every failing segment rejects): "range" if the pusher reached its slide limit during the
+    segment, "blocked" if it touched an object during the segment (pusher-object contact impulse), otherwise "weak"."""
+    if seg["at_range"]:
+        return "range"
+    _, _, rec = trajectory(env, u)
+    n = env.n
+    imp = np.linalg.norm(rec["impulse"][seg["start"]+1:seg["end"]+1, :n, n, :], axis=2)   # impulse row k <-> tick k-1
+    return "blocked" if imp.size and imp.max() > 0 else "weak"
+
+
+def accept(trajectory_id: int, family: str = "train", *, reasons: bool = True) -> dict:
+    """TT6: the accepted attempt of one trajectory: attempts 0, 1, ... are drawn (sample_env + default_segments with that
+    attempt) and checked by segment_visibility until one has no failing full-window segment; more than
+    ACCEPT_MAX_ATTEMPTS rejections raise. -> {"trajectory_id", "family", "attempt", "rejected": [per rejected attempt:
+    {"attempt", "failing": [segment dict + "reason"]}], "n_full", "n_cut", "n_cut_fail" (of the accepted attempt),
+    "min_full_peak_px" (accepted attempt, None without full-window segments)}."""
+    rejected = []
+    for attempt in range(ACCEPT_MAX_ATTEMPTS+1):
+        env = sample_env(trajectory_id, family, attempt)
+        segs = default_segments(trajectory_id, env)
+        u = default_actions(trajectory_id, env)
+        chk = segment_visibility(env, segs)
+        if not chk["failing"]:
+            full = [r["peak_px"] for r in chk["segments"] if r["full"]]
+            return {"trajectory_id": int(trajectory_id), "family": family, "attempt": attempt, "rejected": rejected,
+                    "n_full": chk["n_full"], "n_cut": chk["n_cut"], "n_cut_fail": chk["n_cut_fail"],
+                    "min_full_peak_px": min(full) if full else None}
+        fails = [dict(r, reason=failure_reason(env, u, r) if reasons else None) for r in chk["failing"]]
+        rejected.append({"attempt": attempt, "failing": fails, "n_cut_fail": chk["n_cut_fail"]})
+    raise RuntimeError(f"tabletop {family} trajectory {trajectory_id} was rejected {ACCEPT_MAX_ATTEMPTS+1} times; "
+                       "the generator's parameters need revisiting")
+
+
+# The accepted attempts of the registered trajectories, precomputed by tools/tabletop_accept.py --write (do not edit by
+# hand): ACCEPT_COVERAGE[family] = (lo, hi) is the id range that was checked, ACCEPT_RETRIES[family] = {id: attempt} the
+# ids whose first draw was rejected (every other covered id is accepted at attempt 0). The table is part of this file, so
+# the generator SHA that keys the feature cache (encode_v7 TABLETOP_SOURCE, runtime/data.py) covers it; ids outside the
+# coverage are checked on the fly (accept()). tests/test_tt6_tabletop_acceptance.py rechecks a sample against accept().
+# <accept-table:begin>
+ACCEPT_COVERAGE = {
+    "train": (0, 8000),
+    "ood_pair": (0, 2000),
+    "ood_count": (0, 2000),
+    "ood_mass": (0, 2000),
+    "ood_friction": (0, 2000),
+}
+ACCEPT_RETRIES = {
+    "train": {269: 1, 508: 1, 2741: 1, 2826: 1, 3322: 1, 4379: 1, 5419: 1, 5508: 1, 5652: 1, 7450: 1, 7555: 1, 7740: 1},
+    "ood_pair": {269: 1, 628: 1, 1107: 1, 1918: 1},
+    "ood_count": {269: 1, 508: 1, 628: 1},
+    "ood_mass": {269: 1, 508: 1, 661: 1, 801: 1, 815: 1, 1314: 1, 1370: 1, 1545: 1, 1592: 1},
+    "ood_friction": {},
+}
+# <accept-table:end>
+_ACCEPTED = {}
+
+
+def accepted_attempt(trajectory_id: int, family: str = "train") -> int:
+    """TT6: the attempt the dataset uses for this trajectory: the table for covered ids, accept() otherwise (memoized)."""
+    if family not in FAMILIES:
+        raise ValueError(f"unknown family {family!r}")
+    tid = int(trajectory_id)
+    lo, hi = ACCEPT_COVERAGE.get(family, (0, 0))
+    if lo <= tid < hi:
+        return int(ACCEPT_RETRIES.get(family, {}).get(tid, 0))
+    key = (tid, family)
+    if key not in _ACCEPTED:
+        _ACCEPTED[key] = accept(tid, family, reasons=False)["attempt"]
+    return _ACCEPTED[key]
+
+
+def dataset_env(trajectory_id: int, family: str = "train") -> Env:
+    """TT6: the environment of the dataset's trajectory = sample_env at the accepted attempt (its actions:
+    default_segments / default_actions of this env, which carry the attempt)."""
+    return sample_env(trajectory_id, family, accepted_attempt(trajectory_id, family))
+
+
 class Renderer:
     """offscreen 256x256 renderer of the fixed camera (MuJoCo, MUJOCO_GL=egl on headless Linux)."""
 
@@ -999,9 +1158,10 @@ class Renderer:
         self.r.close()
 
 
-def generate(trajectory_id: int, family: str = "train", u=None, *, render: bool = True):
-    """one trajectory: (env, u, states [34,S], records, frames [34,256,256,3] uint8 or None)."""
-    env = sample_env(trajectory_id, family)
+def generate(trajectory_id: int, family: str = "train", u=None, *, render: bool = True, attempt: int | None = None):
+    """one trajectory: (env, u, states [34,S], records, frames [34,256,256,3] uint8 or None). TT6: attempt None = the
+    dataset's trajectory (accepted_attempt); an int draws that attempt as it is (no acceptance)."""
+    env = dataset_env(trajectory_id, family) if attempt is None else sample_env(trajectory_id, family, attempt)
     u = default_actions(trajectory_id, env) if u is None else np.asarray(u, dtype=np.float64)
     scene, states, rec = trajectory(env, u)
     frames = None

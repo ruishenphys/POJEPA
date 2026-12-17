@@ -182,12 +182,14 @@ def commanded_controls(trajectory_id: int):
 def tabletop_controls(trajectory_id: int) -> simulation.TrajectoryControls:
     """TT2：tabletop 的下达动作。环境按当前数据集的场景族抽（family 不写就是 train），动作在随机流 1 上按 tabletop.default_segments
     分段（开环：只用初始布局，不读仿真状态，所以核缓存的动作时不用跑 MuJoCo）。经 applied_ticks 展开后与
-    tabletop.default_actions(同一环境) 逐位相同（测试核）。"""
+    tabletop.default_actions(同一环境) 逐位相同（测试核）。
+    TT6（Jerry 2026-12-17 16:03 UTC 生成后验收）：环境和动作取验收通过的那一次抽样（tabletop.dataset_env，attempt 查
+    tabletop.py 里的表，表外的编号现算）；第一次就通过的轨迹与 TT5 逐位相同。"""
     spec = datasets.active()
     if spec.system != variants.TABLETOP:
         raise ValueError(f"tabletop_controls 需要当前数据集是 tabletop，现在是 {spec.system}")
     from . import tabletop
-    env = tabletop.sample_env(trajectory_id, spec.knobs.family or "train")
+    env = tabletop.dataset_env(trajectory_id, spec.knobs.family or "train")    # TT6：生成后验收通过的那一次抽样
     return simulation.TrajectoryControls(trajectory_id, *tabletop.default_segments(trajectory_id, env))
 
 
@@ -1133,7 +1135,7 @@ class TabletopSystem(NewSystem):
             raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
         from . import tabletop
         v = spec.knobs
-        env = tabletop.sample_env(trajectory_id, v.family or "train")
+        env = tabletop.dataset_env(trajectory_id, v.family or "train")    # TT6：生成后验收通过的那一次抽样（attempt）
         c = commanded_controls(trajectory_id) if controls is None else controls
         return tabletop, env, applied_ticks(trajectory_id, v, c)
 
