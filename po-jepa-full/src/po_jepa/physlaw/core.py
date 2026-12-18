@@ -29,13 +29,26 @@ ORDER = ("oscillator_net", "forced_bodies", "unequal_collisions", "central_orbit
 FIRST_INDEX = 13
 SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 # Registered in datasets.SYSTEMS so far (P1). Later phases append the next names of ORDER, in order, never out of order.
-IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions")       # P1: M1, M2; P2 (DSET2): M3
+# V14-integ (2026-12-18): the V14-new and V14-split generators are registered too (datasets.SYSTEMS positions 16-23). Their
+# random-stream index stays SYSTEM_INDEX (33-40), which is no longer their position in datasets.SYSTEMS: law systems take the
+# index from here (simulation.seed_entropy), and for M1-M3 the two agree (13-15), so nothing registered before changes.
+IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions",       # P1: M1, M2; P2 (DSET2): M3
+               "projectile", "spring_oscillator", "open_chain",               # V14-new (v1.4 only, spec=4)
+               "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
+               "push_one_puck_of_many")                                       # V14-split (v1.4 only, spec=4)
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
+# Data spec v1.4 dataset strings (V14-integ, 2026-12-18): spec=4 = v1.4 model, v1.4 schedule (physlaw.schedule.SYSTEMS_V14), the
+# v1.4 time protocol (horizon 64, context 32, starts 32..56) and post-generation acceptance (physlaw.v14_dataset). Systems that
+# also have older strings keep them bit-identical (M1 spec=1, M3 spec=2); M2 forced_bodies has no v1.4 string (it is split into
+# the five puck scenes); the V14-new and V14-split scenes exist only under spec=4.
+V14_SPEC = 4
+V14_SYSTEMS = ("oscillator_net", "unequal_collisions", "projectile", "spring_oscillator", "open_chain", "tilt_single_puck",
+               "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25,
                          "projectile": .25, "spring_oscillator": .25, "open_chain": .25,
                          **{n: .25 for n in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
                                              "push_one_puck_of_many")}}
-V14_NEW = ("projectile", "spring_oscillator", "open_chain")     # implemented (physlaw.textbook_scenes), not registered
+V14_NEW = ("projectile", "spring_oscillator", "open_chain")     # physlaw.textbook_scenes; registered under spec=4 (V14-integ)
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -246,10 +259,16 @@ def commanded(system: str, trajectory_id: int, horizon: int = 32) -> tuple[np.nd
 
 
 def spec_version(system: str) -> int:
-    """The spec=… a dataset string of this system must carry: SPEC_VERSION unless the system's protocol names its own
-    (time_index.PROTOCOLS; M3 under spec v1.2: 2)."""
+    """The legacy (first) spec=… of a system: SPEC_VERSION unless the system's protocol names its own (time_index.PROTOCOLS;
+    M3 under spec v1.2: 2; the v1.4-only scenes: V14_SPEC). Every value a dataset string may carry: spec_versions."""
     from . import time_index
     return time_index.PROTOCOLS.get(system, {}).get("spec", SPEC_VERSION)
+
+
+def spec_versions(system: str) -> tuple:
+    """Every spec=… a dataset string of this system may carry: the legacy one (spec_version) and, for V14_SYSTEMS, V14_SPEC."""
+    first = spec_version(system)
+    return (first,) if first == V14_SPEC or system not in V14_SYSTEMS else (first, V14_SPEC)
 
 
 def horizon(system: str) -> int:
@@ -498,10 +517,15 @@ class LawModel:
         return -1 if self.encoding == "pair" else 0
 
 
-def model(name: str) -> "LawModel":
-    """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3)."""
+def model(name: str, spec: int | None = None) -> "LawModel":
+    """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3; V14-new, V14-split). spec=V14_SPEC: the v1.4
+    model of the system (physlaw.v14_dataset.model: M1 OscillatorNet.v14(), M3 UnequalCollisions("v1.4"), the v1.4-only scenes
+    as registered); None or a legacy spec: the registry entry (unchanged)."""
     from . import collisions, mechanics, textbook_m2, textbook_scenes
     models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS, **textbook_scenes.MODELS}
     if name not in models:
-        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED + V14_NEW}; order: {ORDER})")
+        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
+    if spec == V14_SPEC:
+        from . import v14_dataset
+        return v14_dataset.model(name)
     return models[name]

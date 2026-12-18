@@ -447,7 +447,7 @@ def parse(system: str, text: str) -> Variant:
         raise ValueError(f"unknown system {system!r}")
     if not text:
         if system in LAW_SYSTEMS:
-            raise ValueError(f"{system} 要写 spec={_law.spec_version(system)},prand=train/combo/extrap")
+            raise ValueError(f"{system} 要写 spec ∈ {_law.spec_versions(system)},prand=train/combo/extrap")
         if system == "landscape":
             raise ValueError("landscape 需要 shape=…（" + "/".join(SHAPES) + "）")
         return Variant()
@@ -493,8 +493,16 @@ def _convert(kw):
 
 def _validate_law(system: str, v: Variant) -> None:
     """DSET1：规律审计系统的调节项。spec 必须是当前规格版本，prand 必须写（每一项系数都逐轨迹抽），其余只接 LAW_KNOBS。"""
-    if v.spec != _law.spec_version(system):      # 逐系统：M3 按规格书 v1.2 重新瞄准后是 spec=2（time_index.PROTOCOLS）
-        raise ValueError(f"{system} 要写 spec={_law.spec_version(system)}（数据集串带规格版本，规格书 §3.8）")
+    if v.spec not in _law.spec_versions(system):   # 逐系统：M3 按规格书 v1.2 重新瞄准后是 spec=2（time_index.PROTOCOLS）；
+        # V14-integ：v1.4 数据集串是 spec=4（physlaw.core.V14_SPEC），M1、M3 的旧串照收，v1.4 新场景只有 spec=4
+        raise ValueError(f"{system} 要写 spec ∈ {_law.spec_versions(system)}（数据集串带规格版本，规格书 §3.8）")
+    if v.spec == _law.V14_SPEC:
+        from .physlaw import time_index
+        if v.horizon != time_index.horizon_of(system, v.spec):
+            raise ValueError(f"{system} 的 spec={v.spec}（数据规格 v1.4）要写 horizon={time_index.horizon_of(system, v.spec)}")
+        if v.worlds is not None:
+            # 自定（V14-integ）：worlds=K 的数据量实验还没按 v1.4 生成后验收核过（换种子时 worlds 的系数熵怎么换没定），先不接
+            raise ValueError(f"{system} 的 spec={v.spec} 不接 worlds（v1.4 生成后验收下的数据量实验还没定）")
     if v.prand not in PRAND_MODES:
         raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
     if v.tubelet not in TUBELETS:

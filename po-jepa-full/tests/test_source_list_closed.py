@@ -36,6 +36,9 @@ EXEMPT = {
     # generation only, and schedule.py is also in the encode manifest's generator_source_sha256 under schedule=v13
     "src/po_jepa/physlaw/core.py": DATA, "src/po_jepa/physlaw/time_index.py": DATA, "src/po_jepa/physlaw/schedule.py": DATA,
     "src/po_jepa/physlaw/__init__.py": "package marker",
+    # V14-integ: systems.py reaches the v1.4 dataset path of the law systems (spec=4); data generation only, and the file is in
+    # the encode manifest's generator_source_sha256 under spec=4 (tools/encode_v7.LAW_V14_SOURCES)
+    "src/po_jepa/physlaw/v14_dataset.py": DATA,
 }
 
 

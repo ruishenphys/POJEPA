@@ -82,7 +82,8 @@ def test_dataset_md_coverage_table_is_generated_from_code():
     tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
     assert tool.render(text) == text, "运行 python tools/knob_coverage.py --write"
-    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — | — | — | 9 |" in text  # DSET1、DSET2：三个规律审计系统不接通用调节项
+    law = " | —"*len(datasets.LAW_SYSTEMS)     # DSET1、DSET2、V14-integ：规律审计系统（含 v1.4 新场景）不接通用调节项
+    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | —"+law+" | 9 |" in text
 
 
 # —— saturation ——

@@ -361,7 +361,8 @@ class UnequalCollisions(LawModel):
         length): counterfactual with that segment zeroed from the true state at its start, peak over ticks start+1 ..
         end+after of the largest per-disc position difference (px). Full windows (end + after <= H) below k sigma fail; cut
         ones are counted only. Defaults: learnability SIGMA_PX, SEG_K, AFTER. -> {"fail": [(start, end, peak)],
-        "cut_fail": int, "n_full": int, "n_cut": int}."""
+        "cut_fail": int, "n_full": int, "n_cut": int, "seg": [(|u| at the start, passes)] of the full-window segments (V14-integ:
+        the selection-bias cells, textbook_m2.acceptance_cells)}."""
         from . import learnability as LN
         sigma = LN.SIGMA_PX if sigma is None else float(sigma)
         k = LN.SEG_K if k is None else float(k)
@@ -371,7 +372,7 @@ class UnequalCollisions(LawModel):
         u = plan["u"]; H = len(u)
         X = self.trajectory(st, u)
         n = self.n_of(st)
-        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0}
+        out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0, "seg": []}
         for seg in plan["prefix"]+plan["suffix"]:
             if not (seg.end > seg.start and any(seg.value)):
                 continue
@@ -383,6 +384,8 @@ class UnequalCollisions(LawModel):
             d = np.linalg.norm(Ya[1:, :2*n].reshape(-1, n, 2)-Yb[1:, :2*n].reshape(-1, n, 2), axis=-1).max()
             full = b+after <= H
             out["n_full" if full else "n_cut"] += 1
+            if full:
+                out["seg"].append((float(np.hypot(*seg.value)), bool(d >= k*sigma)))
             if d < k*sigma:
                 if full:
                     out["fail"].append((a, b, float(d)))
@@ -394,17 +397,23 @@ class UnequalCollisions(LawModel):
         """v1.4: post-generation acceptance of one id. Attempt 0, 1, ...: if a full-window segment is below the line, the whole
         trajectory (initial values, coefficients, actions; the protocol class of attempt 0 kept) is redrawn with
         retry_entropy; the accepted attempt is stored (attempt_of, setup meta "attempt"). More than rule.max_attempts raises.
-        -> {"attempt", "rejected": [(attempt, failures)], "cut_fail": int of the accepted attempt}. rule: learnability.AcceptRule."""
+        -> {"attempt", "rejected": [(attempt, failures)], "cut_fail": int of the accepted attempt, "n_full", "n_cut" of the
+        accepted attempt, "attempts": per generation {"params" (numeric coefficients), "rejected", "seg" [(|u|, passes)]} (V14-integ:
+        the per-cell selection-bias report, textbook_m2.acceptance_cells)}. rule: learnability.AcceptRule."""
         from . import learnability as LN
         if self.protocol != "v1.4":
             raise ValueError("acceptance exists under protocol v1.4 only")
         rule = LN.AcceptRule() if rule is None else rule
-        rejected = []
+        rejected, attempts = [], []
         for a in range(rule.max_attempts+1):
             self._attempt[trajectory_id] = a
             res = self.segment_failures(trajectory_id, rule.sigma, rule.k, rule.after, mode, shape)
+            coef = {c: float(x) for c, x in self.setup(trajectory_id, mode=mode, shape=shape).params.items()
+                    if isinstance(x, (int, float))}
+            attempts.append({"params": coef, "rejected": bool(res["fail"]), "seg": res["seg"]})
             if not res["fail"]:
-                return {"attempt": a, "rejected": rejected, "cut_fail": res["cut_fail"]}
+                return {"attempt": a, "rejected": rejected, "cut_fail": res["cut_fail"], "n_full": res["n_full"],
+                        "n_cut": res["n_cut"], "attempts": attempts}
             rejected.append((a, res["fail"]))
         raise RuntimeError(f"{self.name}: id {trajectory_id} rejected {rule.max_attempts+1} times; the parameters need revisiting")
 

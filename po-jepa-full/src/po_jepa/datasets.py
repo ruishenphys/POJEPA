@@ -21,7 +21,12 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
            # DSET1（物理学习数据集 P1，规格书 v1.0 §3.8）：规律审计系统按 physlaw.core.ORDER 的顺序追加，序号 13 起；
            # 后续阶段只能按 ORDER 接着往后追加（测试核 SYSTEMS[13:] 是 ORDER 的前缀）
            "oscillator_net", "forced_bodies",
-           "unequal_collisions")     # DSET2（P2）：M3 不等质量碰撞（含 M3b），physlaw.collisions，序号 15
+           "unequal_collisions",     # DSET2（P2）：M3 不等质量碰撞（含 M3b），physlaw.collisions，序号 15
+           # V14-integ（2026-12-18）：v1.4 新场景（V14-new 三个、V14-split 五个盘场景），只有 spec=4 数据集串。按 ORDER 的先后追加，
+           # 但中间 ORDER 16–32 还没实现，所以这里的位置（16–23）不等于随机流序号（33–40）：规律审计系统的随机流序号一律取
+           # physlaw.core.SYSTEM_INDEX（simulation.seed_entropy），M1–M3 两者相同（13–15），已登记的数据逐位不变
+           "projectile", "spring_oscillator", "open_chain",
+           "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
 # DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
 # 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样
@@ -309,8 +314,9 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         # DSET2（规格书 v1.2）：逐系统的口径见 time_index.PROTOCOLS（M3：64 tick、K = 32、起点 32…56）；数据集的 horizon 装不下
         # 登记窗口（t₀ + 8 > horizon）时直接报错
         from .physlaw import time_index
-        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system)
-        ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system))
+        law_spec = spec.knobs.spec        # V14-integ：spec=4（v1.4）用 v1.4 的窗口结构（time_index.V14_PROTOCOL），M1 也是
+        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system, law_spec)
+        ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system, law_spec))
         for t0 in ticks:
             ti.assert_exam_start(t0)
             ti.check_window(t0, 8)

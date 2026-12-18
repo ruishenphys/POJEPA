@@ -203,7 +203,9 @@ def main():
                          +encoders.generator_sources(spec.knobs.encoder)
                          +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
                          # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
-                         +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())}
+                         +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())
+                         # V14-integ：规律审计系统的 spec=4（v1.4）数据由 physlaw 的模型、v1.4 排程和生成后验收生成，这些文件都进生成器哈希
+                         +(LAW_V14_SOURCES if _law_v14(spec, variants) else ())}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
                        device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -227,7 +229,14 @@ def main():
                     raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 tabletop.py 生成的（SHA "
                                      f"{str(old.get(TABLETOP_SOURCE))[:12]}，现在 {generator_sources[TABLETOP_SOURCE][:12]}）；"
                                      "换一个输出目录，或者先移走旧特征")
-            if SCHEDULE_SOURCE in generator_sources:
+            if _law_v14(spec, variants):
+                # V14-integ：v1.4 生成器（模型、排程、验收）改过的旧轨迹不能跳过，否则新旧数据混在一个数据集里
+                old = json.loads((folder/"manifest.json").read_bytes())["generation"]["generator_source_sha256"]
+                changed = [f for f in LAW_V14_SOURCES if old.get(f) != generator_sources[f]]
+                if changed:
+                    raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 v1.4 生成器生成的（{changed} 的 SHA 不同）；"
+                                     "换一个输出目录，或者先移走旧特征")
+            if SCHEDULE_SOURCE in generator_sources and not _law_v14(spec, variants):
                 # DSET3-fix1（Codex DSET3 P2-1）：动作生成器改过的旧轨迹不能跳过，否则新旧动作日程混在一个数据集里
                 old_gen = json.loads((folder/"manifest.json").read_bytes())["generation"]
                 old = old_gen["generator_source_sha256"]
@@ -688,6 +697,16 @@ def _fake_encoder(torch):
 
 
 TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成器版本 = 这个文件的 SHA
+# V14-integ：规律审计系统 spec=4（数据规格 v1.4）的生成器 = 这些文件（模型、v1.4 排程、生成后验收、窗口口径、教材目录、渲染）
+LAW_V14_SOURCES = tuple(f"src/po_jepa/physlaw/{n}.py" for n in (
+    "core", "schedule", "learnability", "v14_dataset", "time_index", "textbook", "experiments", "mechanics", "collisions",
+    "textbook_m2", "textbook_scenes", "contact_audit", "render"))
+
+
+def _law_v14(spec, variants) -> bool:
+    """V14-integ：这个数据集是不是规律审计系统的 v1.4 数据集串（spec=4）。"""
+    from po_jepa.physlaw import core as law
+    return spec.system in variants.LAW_SYSTEMS and spec.knobs.spec == law.V14_SPEC
 SCHEDULE_SOURCE = "src/po_jepa/physlaw/schedule.py"   # DSET3-fix1：schedule=v13 的动作生成器版本 = 这个文件的 SHA
 TABLETOP_CLOCK_NOTE = ("time_seconds fields are the model clock shared by all v7 systems (tick x 0.25 s, checked by the locked "
                        "runtime/cache.py); physical time = tick x physical_tick_seconds")
@@ -704,6 +723,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         from po_jepa import variants
     from po_jepa import encoders, systems
     records, missing, generators, schedulers, regenerated = [], [], set(), set(), []
+    law_v14 = _law_v14(spec, variants)
+    law_generators, law_accept = set(), []       # V14-integ：v1.4 生成器的版本、每条的生成后验收记录
     for tid in (t for t in spec.trajectory_ids() if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
@@ -751,6 +772,15 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                 raise ValueError(f"trajectory {tid}: 生成后验收记录（tabletop_acceptance）缺失或与当前 tabletop.py 的验收表不一致")
             if m["tabletop_acceptance"]["attempt"]:
                 regenerated.append(tid)
+        if law_v14:
+            # V14-integ：同一数据集的轨迹必须是同一版 v1.4 生成器生成的；每条都要有生成后验收记录，判据与当前代码一致
+            src = m["generation"]["generator_source_sha256"]
+            law_generators.add(tuple(src.get(f) for f in LAW_V14_SOURCES))
+            from po_jepa.physlaw import v14_dataset
+            acc = ((m.get("controls") or {}).get("schedule") or {}).get("acceptance")
+            if not isinstance(acc, dict) or acc.get("rule") != v14_dataset.rule_record() or type(acc.get("attempt")) is not int:
+                raise ValueError(f"trajectory {tid}: 生成后验收记录（controls.schedule.acceptance）缺失或判据与当前代码不一致")
+            law_accept.append((tid, acc))
         if getattr(spec.knobs, "schedule", None) == "v13":
             # DSET3-fix1（Codex DSET3 P2-1）：同一数据集的轨迹必须是同一版 physlaw/schedule.py 生成的
             choices = m["generation"].get("v13_choices")
@@ -774,6 +804,21 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         # TT4-fix1（Codex TT4 P1）：整套都是旧版（或都没记 SHA）的 tabletop 特征也不能汇总；生成器版本必须是当前的 tabletop.py
         raise ValueError(f"{spec.tag} 的轨迹不是当前 tabletop.py 生成的（记的 SHA {str(next(iter(generators)))[:12]}，"
                          f"现在 {cache.file_sha(ROOT/TABLETOP_SOURCE)[:12]}）；按当前生成器重新编码")
+    law_record = {}
+    if law_v14:
+        current = tuple(cache.file_sha(ROOT/f) for f in LAW_V14_SOURCES)
+        if law_generators != {current}:
+            raise ValueError(f"{spec.tag} 的轨迹不全是当前 v1.4 生成器（{LAW_V14_SOURCES}）生成的；按当前生成器重新编码")
+        gen = sum(1+len(a["rejected"]) for _, a in law_accept)
+        rej = sum(len(a["rejected"]) for _, a in law_accept)
+        from po_jepa.physlaw import v14_dataset
+        rule = v14_dataset.rule_record()
+        # 生成后验收的汇总（每条 manifest 里的记录加总）；分格的选择偏差报告见 tools/v14_dataset_acceptance.py
+        law_record = {"law_v14": dict(generator_sha256=dict(zip(LAW_V14_SOURCES, current)), acceptance_rule=rule,
+                                      generated=gen, rejected=rej, reject_share=rej/gen if gen else 0.,
+                                      alarm=bool(gen and rej/gen > rule["max_reject"]),
+                                      regenerated_ids=sorted(t for t, a in law_accept if a["attempt"]),
+                                      cut_fail_counted=sum(a["cut_fail"] for _, a in law_accept))}
     reused = {}
     if spec.base is not None:
         # DATA8K：前 base_count 条都来自同一份源（同一个 report）
@@ -798,6 +843,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                       # TT6：被生成后验收换过抽样的轨迹（编号）；判据和剔除率见 tools/tabletop_accept.py 的汇总
                       "tabletop_regenerated_ids": sorted(regenerated)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
                   **({"encoder": spec.knobs.encoder} if spec.knobs.encoder != encoders.DEFAULT else {}),
+                  **law_record,
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),
                   max_relative_rounding_error=max(r["relative_rounding_error"] for r in records))

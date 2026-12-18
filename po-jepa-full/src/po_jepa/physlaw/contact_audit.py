@@ -12,7 +12,8 @@ Choices made here (not fixed by r10; marked "self-chosen" in the hand-off):
   part alone, [s, s + T), is reported as "windows_pred");
 - parameter bins: each coefficient on its own (marginal bins): k in three log-equal bins of its training range, gamma in
   {0, (0, 0.2], (0.2, 0.4]} (extrapolation values above 0.4 join the last bin), m0 in three log-equal bins of [0.5, 2]
-  (extrapolation masses above 2 join the last bin).
+  (extrapolation masses above 2 join the last bin). Under v1.4 (gamma U[0, 0.1], V14-integ) the gamma bins are {0, (0, 0.05],
+  (0.05, 0.1]} (bins_of(params, "v1.4")).
 """
 from dataclasses import replace
 import math
@@ -30,11 +31,16 @@ K_EDGES = tuple(math.exp(x) for x in np.linspace(math.log(K_A/2), math.log(4*K_A
 M_EDGES = tuple(math.exp(x) for x in np.linspace(math.log(.5), math.log(2.), 4)[1:-1])
 
 
-def bins_of(params: dict) -> dict:
-    """Marginal parameter bins of one trajectory: {"k": 0..2, "gamma": 0..2, "m0": 0..2}."""
+GAMMA_EDGES = {"v1.3": (0., .2), "v1.4": (0., .05)}   # V14-integ: v1.4 gamma range U[0, 0.1] -> {0, (0, 0.05], (0.05, 0.1]}
+
+
+def bins_of(params: dict, protocol: str = "v1.3") -> dict:
+    """Marginal parameter bins of one trajectory: {"k": 0..2, "gamma": 0..2, "m0": 0..2}. protocol "v1.4" (V14-integ): the
+    damping bins of the v1.4 range (physlaw.v14_dataset.M1_GAMMA_EDGES_V14); k and m0 ranges are unchanged under v1.4."""
     g = params["gamma"]
+    edge = GAMMA_EDGES[protocol][1]
     return {"k": int(np.searchsorted(K_EDGES, params["k"], side="right")),
-            "gamma": 0 if g == 0. else (1 if g <= .2 else 2),
+            "gamma": 0 if g == 0. else (1 if g <= edge else 2),
             "m0": int(np.searchsorted(M_EDGES, params["m0"], side="right"))}
 
 

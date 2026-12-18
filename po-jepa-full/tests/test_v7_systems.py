@@ -9,7 +9,9 @@ def _spec(name):
     """DSET1：规律审计系统的串必须写 spec、prand，条数固定 2000。"""
     if name in datasets.LAW_SYSTEMS:
         from po_jepa.physlaw import core      # DSET2: M3 carries its own spec version (spec=2)
-        return datasets.DatasetSpec(name, 2000, f"prand=train,spec={core.spec_version(name)},tubelet=pair")
+        spec = core.spec_version(name)       # V14-integ: the v1.4-only scenes have spec=4 strings, horizon 64
+        return datasets.DatasetSpec(name, 2000, ("horizon=64," if spec == core.V14_SPEC else "")
+                                    + f"prand=train,spec={spec},tubelet=pair")
     return datasets.DatasetSpec(name, 200, "shape=multi_well" if name == "landscape" else "")
 
 
@@ -29,8 +31,9 @@ def system(request):
 def test_frames_shape_and_determinism(system):
     s1, f1 = system.frames(3)
     s2, f2 = system.frames(3)
-    assert f1.shape == (33, 256, 256, 3) and f1.dtype == np.uint8
-    assert s1.shape == (33, system.state_dim) and np.array_equal(s1, s2, equal_nan=system.name == "tabletop" or system.name in datasets.LAW_SYSTEMS) and np.array_equal(f1, f2)   # tabletop 空槽是 NaN
+    F = datasets.active().knobs.horizon+1                   # V14-integ: the spec=4 scenes are 64-tick strings
+    assert f1.shape == (F, 256, 256, 3) and f1.dtype == np.uint8
+    assert s1.shape == (F, system.state_dim) and np.array_equal(s1, s2, equal_nan=system.name == "tabletop" or system.name in datasets.LAW_SYSTEMS) and np.array_equal(f1, f2)   # tabletop 空槽是 NaN
     assert not np.array_equal(f1[0], f1[-1])          # 画面确实在变
 
 

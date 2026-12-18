@@ -229,6 +229,12 @@ def law_controls(trajectory_id: int):
         raise ValueError(f"law_controls 需要当前数据集是规律审计系统，现在是 {spec.system}")
     from .physlaw import core as law
     T = spec.knobs.horizon
+    if spec.knobs.spec == law.V14_SPEC:
+        # V14-integ：spec=4（数据规格 v1.4）的下达动作 = 生成后验收通过的那一次的 v1.4 排程（physlaw.v14_dataset.accepted），
+        # manifest 的 controls.schedule 记协议记录、验收记录（第几次、被丢的各次和原因、截断段计数）和教材目录字段
+        from .physlaw import schedule, v14_dataset
+        acc = v14_dataset.accepted(spec.system, trajectory_id, spec.knobs.prand, spec.knobs.shape)
+        return LongControls(trajectory_id, *schedule.arrays(acc.schedule), schedule=v14_dataset.record(acc))
     starts, ends, values = law.commanded(spec.system, trajectory_id, T)
     kind = simulation.TrajectoryControls if T == TICKS else LongControls
     return kind(trajectory_id, starts, ends, values)
@@ -1269,8 +1275,14 @@ class LawSystem(NewSystem):
             raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
         from .physlaw import core as law
         v = spec.knobs
-        model = law.model(self.name)
-        setup = model.setup(trajectory_id, v.prand, v.shape, v.worlds)
+        if v.spec == law.V14_SPEC:
+            # V14-integ：v1.4 数据集串用 v1.4 模型和生成后验收通过的那一次生成（系数、初值、外观、动作都取那一次的随机流）
+            from .physlaw import v14_dataset
+            acc = v14_dataset.accepted(self.name, trajectory_id, v.prand, v.shape)
+            model, setup = v14_dataset.model(self.name), acc.setup
+        else:
+            model = law.model(self.name)
+            setup = model.setup(trajectory_id, v.prand, v.shape, v.worlds)
         c = commanded_controls(trajectory_id) if controls is None else controls
         return model, setup, applied_ticks(trajectory_id, v, c)
 
@@ -1338,6 +1350,15 @@ REGISTRY = {
     # DSET2：M3 的隐藏状态每个圆盘 6 个数（位置、速度、朝向角、角速度），最多 5 个圆盘，空槽 NaN；动作是桌面倾斜
     "unequal_collisions": LawSystem("unequal_collisions", 30, "M3 不等质量碰撞：两盘、三盘、带切向摩擦和转动的两盘（M3b；外推 4–5 盘），"
                                     "动作倾斜桌面，精确事件驱动"),
+    # V14-integ：v1.4 新场景（只有 spec=4 数据集串）；state_dim = 4 × 最多物体数（位置、速度，空槽 NaN）
+    "projectile": LawSystem("projectile", 4, "斜抛（运动学）：侧视，重力向下，动作是只能水平或向上的额外推力"),
+    "spring_oscillator": LawSystem("spring_oscillator", 4, "弹簧振子（振动）：一个圆盘用零静长弹簧拴在固定桩上"),
+    "open_chain": LawSystem("open_chain", 12, "开链（振动）：三个自由圆盘、两根弹簧，推一端的圆盘"),
+    "tilt_single_puck": LawSystem("tilt_single_puck", 4, "倾斜桌面上的单个圆盘（运动学）"),
+    "tilt_many_pucks": LawSystem("tilt_many_pucks", 16, "倾斜桌面上的 2–3 个圆盘（运动学，加速度与质量无关）"),
+    "push_single_puck": LawSystem("push_single_puck", 4, "推单个圆盘（牛顿定律，a = F/m，有摩擦）"),
+    "push_all_pucks": LawSystem("push_all_pucks", 16, "同一个力推 2–3 个圆盘（牛顿定律，a ∝ 1/m）"),
+    "push_one_puck_of_many": LawSystem("push_one_puck_of_many", 16, "2–3 个圆盘里只推一个（牛顿定律）"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

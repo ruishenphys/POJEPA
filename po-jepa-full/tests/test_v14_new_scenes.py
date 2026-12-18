@@ -34,7 +34,8 @@ def test_appended_after_the_spec_names_without_moving_any_index():
     assert [core.SYSTEM_INDEX[n] for n in NEW] == [33, 34, 35]
     assert core.entropy("projectile", 7, core.STREAM_PARAM) == [1703, 1033, 7, 16]
     assert core.entropy("open_chain", 0, core.STREAM_INIT) == [1703, 1035, 0, 0]
-    assert not set(NEW) & set(datasets.SYSTEMS)          # not registered as datasets yet (position must equal the index)
+    # V14-integ: registered as datasets at positions 16-18 (spec=4 only); the stream index stays 33-35
+    assert [datasets.SYSTEMS.index(n) for n in NEW] == [16, 17, 18]
     assert all(core.model(n).name == n and core.PHYSICAL_TICK_SECONDS[n] == .25 for n in NEW)
 
 
