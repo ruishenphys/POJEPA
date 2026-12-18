@@ -109,7 +109,7 @@ def test_coverage_lists_space_knobs_for_every_scene():
     cov = variants.coverage()
     assert variants.KNOB_GROUPS["空间"] == ("resolution", "zoom", "pan", "drift")
     for name in variants.KNOB_GROUPS["空间"]:
-        assert cov[name] == tuple(s for s in datasets.SYSTEMS if s != "tabletop")  # TT2：tabletop 只接 family、tubelet，通用调节项不适用
+        assert cov[name] == tuple(s for s in datasets.SYSTEMS if s != "tabletop" and s not in datasets.LAW_SYSTEMS)  # TT2：tabletop 只接 family、tubelet；DSET1：规律审计系统只接 LAW_KNOBS
     r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/knob_coverage.py"), "--check"], env=_clean_env(),
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout+r.stderr

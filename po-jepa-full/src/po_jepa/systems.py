@@ -30,7 +30,7 @@ camera_view(view) 里画：画图函数从 pixel_axes()/pixel_grid() 取视野�
 隐藏状态只用于生成画面和诊断，不进入模型。
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -73,6 +73,8 @@ class LongControls:
     starts_ticks: np.ndarray
     ends_ticks: np.ndarray
     values: np.ndarray
+    # DSET3：schedule=v13 / spec=3 的协议记录（physlaw.schedule.record，写进 manifest 的 controls.schedule）；只是元数据，不参与比较
+    schedule: dict | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         datasets.active().check_id(self.trajectory_id)
@@ -86,15 +88,32 @@ class LongControls:
         if np.any(np.abs(self.values) > .5):
             raise ValueError("commands must lie in physical bounds")
         durations = self.ends_ticks-self.starts_ticks
+        free = protocol_controls()      # DSET3：v1.3 协议的段长任意（A 推 8–24、D 每 tick 一段……），只要求正、首尾相接
         if (self.starts_ticks[0] != 0 or int(self.ends_ticks[-1]) not in variants.HORIZONS or self.ends_ticks[-1] <= TICKS
-                or not np.array_equal(self.ends_ticks[:-1], self.starts_ticks[1:])
-                or np.any(durations <= 0) or not np.isin(durations[:-1], [1, 2, 4, 8]).all() or durations[-1] > 8):
+                or not np.array_equal(self.ends_ticks[:-1], self.starts_ticks[1:]) or np.any(durations <= 0)
+                or (not free and (not np.isin(durations[:-1], [1, 2, 4, 8]).all() or durations[-1] > 8))):
             raise ValueError(f"long-horizon controls must exactly cover [0,horizon) with horizon in {variants.HORIZONS[1:]} "
-                             "and segment lengths 1/2/4/8")
+                             + ("and positive segment lengths" if free else "and segment lengths 1/2/4/8"))
 
     @property
     def horizon(self) -> int:
         return int(self.ends_ticks[-1])
+
+
+def protocol_controls() -> bool:
+    """当前数据集的动作是不是 v1.3 实验协议（DSET3）：主场景 schedule=v13，或规律审计系统 spec ≥ 3。"""
+    spec = datasets.active()
+    k = spec.knobs
+    return k.schedule == "v13" or (spec.system in variants.LAW_SYSTEMS and (k.spec or 0) >= 3)
+
+
+def schedule_controls(trajectory_id: int, horizon: int) -> LongControls:
+    """DSET3 schedule=v13：主场景的下达动作 = physlaw.schedule.generate（随机流 1；先抽协议类，再按类抽各段）。
+    manifest 另记协议记录（类、各段阶段、自然结束、幅度档、截断标记、D 的驱动参数）。"""
+    from .physlaw import schedule
+    spec = datasets.active()
+    s = schedule.generate(spec.system, simulation._rng(trajectory_id, 1), horizon)
+    return LongControls(trajectory_id, *schedule.arrays(s), schedule=schedule.record(s))
 
 
 SUBTICKS = 4      # S24b：SubtickControls 和 applied_subticks 的时间单位是 1/4 tick（= 16 fps 的帧间隔）
@@ -178,6 +197,8 @@ def commanded_controls(trajectory_id: int):
     spec = datasets.active()
     if spec.system == variants.TABLETOP:
         return tabletop_controls(trajectory_id)
+    if spec.system in variants.LAW_SYSTEMS:
+        return law_controls(trajectory_id)
     v = spec.knobs
     controls = _commanded_ticks(trajectory_id, v)
     return controls if not v.switch_offset else shift_controls(controls, v.switch_offset)
@@ -193,6 +214,20 @@ def tabletop_controls(trajectory_id: int) -> simulation.TrajectoryControls:
     from . import tabletop
     env = tabletop.sample_env(trajectory_id, spec.knobs.family or "train")
     return simulation.TrajectoryControls(trajectory_id, *tabletop.default_segments(trajectory_id, env))
+
+
+def law_controls(trajectory_id: int):
+    """DSET1：规律审计系统的下达动作（physlaw.core.commanded：流 1、1/4/8 段长、20% 零动作，只有 random 策略）。熵由
+    physlaw 的系统序号给出、不经过当前数据集；登记后与 simulation.sample_controls（horizon 32）、_commanded_ticks（长时程）
+    逐位相同（测试核）。horizon 32 是 TrajectoryControls，64、128 是 LongControls。"""
+    spec = datasets.active()
+    if spec.system not in variants.LAW_SYSTEMS:
+        raise ValueError(f"law_controls 需要当前数据集是规律审计系统，现在是 {spec.system}")
+    from .physlaw import core as law
+    T = spec.knobs.horizon
+    starts, ends, values = law.commanded(spec.system, trajectory_id, T)
+    kind = simulation.TrajectoryControls if T == TICKS else LongControls
+    return kind(trajectory_id, starts, ends, values)
 
 
 def command_ticks(controls) -> np.ndarray:
@@ -236,6 +271,8 @@ def _commanded_ticks(trajectory_id: int, v) -> simulation.TrajectoryControls:
     的逐 tick 动作与 horizon=32 相同；跨过 tick 32 的那一段在 horizon=32 时被截在 32，这里不截。
     """
     T = v.horizon
+    if v.schedule == "v13":
+        return schedule_controls(trajectory_id, T)
     if not v.changes_controls() and T == TICKS:
         return simulation.sample_controls(trajectory_id)
     g = simulation._rng(trajectory_id, 1); lengths = variants.SEGMENT_SETS[v.segments]
@@ -1211,6 +1248,70 @@ class TabletopSystem(NewSystem):
         raise ValueError("tabletop 的动作是生成器自己的“随机 + 找物体”，不接 policy（见 variants.TABLETOP_KNOBS）")
 
 
+class LawSystem(NewSystem):
+    """DSET1：规律审计系统的登记（物理与渲染在 po_jepa.physlaw，规格书 v1.0；说明 docs/segments/DSET1.md）。
+
+    帧数约定和 SecondOrderSystem 相同（pair 编码的系统）：每条轨迹仿真、画 horizon+2 帧，下标 f = tick f−1（t = −1 抽初值、
+    零动作预跑一个 tick，physlaw.core.LawModel.start）；frames() 给数据集的 horizon+1 帧（tick 0…horizon），frames_with_prev()
+    给全部帧。系数（流 16）、几何与初值（流 0）、外观（流 14）都按 physlaw.core 的熵，不经过当前数据集。
+    续算接口：variant_trajectory 返回可续算的完整状态 [x, v, W, D]，从 tick 0 出发时与 frames() 用的仿真逐位相同；
+    hidden() 换成 frames() 的定宽隐藏状态（位置、速度，空槽 NaN）；draw() 画任意 tick 的状态。"""
+
+    def _law(self, trajectory_id, v=None, controls=None):
+        spec = datasets.active()
+        if spec.system != self.name:
+            raise ValueError(f"{self.name} 需要当前数据集是 {self.name}，现在是 {spec.system}")
+        if v is not None and v != spec.knobs:
+            raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
+        from .physlaw import core as law
+        v = spec.knobs
+        model = law.model(self.name)
+        setup = model.setup(trajectory_id, v.prand, v.shape, v.worlds)
+        c = commanded_controls(trajectory_id) if controls is None else controls
+        return model, setup, applied_ticks(trajectory_id, v, c)
+
+    def frames_with_prev(self, trajectory_id):
+        """→ (隐藏状态 [horizon+2, d], 画面 [horizon+2,256,256,3] uint8)，下标 f 对应 tick f−1。"""
+        model, setup, u = self._law(trajectory_id)
+        if model.encoding != "pair":
+            raise ValueError(f"{self.name} 是 dup 编码的系统，没有 t = −1 帧")
+        states = model.trajectory(setup, u)
+        return model.hidden(states, setup), model.draw(states, setup)
+
+    def frames(self, trajectory_id):
+        model, setup, u = self._law(trajectory_id)
+        states = model.trajectory(setup, u)
+        if model.encoding == "pair":
+            states = states[1:]
+        return model.hidden(states, setup), model.draw(states, setup)
+
+    def reference_trajectory(self, trajectory_id, *, steps_per_tick=None):
+        """隐藏状态 [horizon+1, d]（tick 0…horizon）。steps_per_tick：每 tick 的 RK4 子步数，None = 生产值（physlaw.mechanics.SUBSTEPS）。"""
+        model, setup, u = self._law(trajectory_id)
+        states = model.trajectory(setup, u, substeps=steps_per_tick)
+        return model.hidden(states[1:] if model.encoding == "pair" else states, setup)
+
+    def variant_trajectory(self, trajectory_id, v, *, controls=None, start=0, state=None, ticks=None):
+        model, setup, u = self._law(trajectory_id, v, controls)
+        ticks = self._window(start, state, ticks, len(u))
+        if state is None:
+            state = model.start(setup)[1]
+        return model.advance(state, u, setup, start, ticks)
+
+    def hidden(self, states):
+        from .physlaw import core as law
+        return law.model(self.name).hidden(states)
+
+    def draw(self, states, trajectory_id, v, ticks=None):
+        model, setup, _ = self._law(trajectory_id, v)
+        if ticks is not None and len(ticks) != len(states):
+            raise ValueError("ticks 与 states 的帧数不同")
+        return model.draw(states, setup)
+
+    def policy_anchor(self, trajectory_id, v, g):
+        raise ValueError(f"{self.name} 是规律审计系统：只有 random 采集策略")
+
+
 REGISTRY = {
     "double_well": DoubleWell("double_well", 2, "v6 过阻尼双势阱"),
     "van_der_pol": VanDerPol("van_der_pol", 2, "Van der Pol 极限环（相平面）"),
@@ -1227,6 +1328,12 @@ REGISTRY = {
     "spring_chain": SecondOrderSystem("spring_chain", 16, "两端固定的线性弹簧链，动作推第 0 个质点"),
     # TT2：MuJoCo 桌面沙盒；state_dim = tabletop.HIDDEN_DIM（4 个物体槽 × 13 + 推杆 4，空槽 NaN）
     "tabletop": TabletopSystem("tabletop", 56, "MuJoCo 桌面经典力学沙盒：推杆推 2～4 个刚体（碰撞、摩擦、滚动、堆叠、弹簧、倾斜）"),
+    # DSET1：规律审计系统（序号 13 起）；state_dim = 隐藏状态的定宽（4 × 最多物体数：位置、速度，空槽 NaN）
+    "oscillator_net": LawSystem("oscillator_net", 20, "M1 振子网络：自由漂浮的哑铃、三角（外推四边形、五边形），可见弹簧，推第 0 个物体"),
+    "forced_bodies": LawSystem("forced_bodies", 16, "M2 受力物体：1–3 个圆盘，推力 / 均匀力 / 类重力（隐藏类别），线性阻力和库仑摩擦"),
+    # DSET2：M3 的隐藏状态每个圆盘 6 个数（位置、速度、朝向角、角速度），最多 5 个圆盘，空槽 NaN；动作是桌面倾斜
+    "unequal_collisions": LawSystem("unequal_collisions", 30, "M3 不等质量碰撞：两盘、三盘、带切向摩擦和转动的两盘（M3b；外推 4–5 盘），"
+                                    "动作倾斜桌面，精确事件驱动"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

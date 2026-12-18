@@ -17,12 +17,17 @@ DEFAULT_COUNT = 200
 SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape",
            "gray_scott", "push",     # S20b：物理与渲染在 po_jepa.new_systems
            "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain",   # S23b：二阶场景，物理与渲染在 po_jepa.second_order
-           "tabletop")      # TT2：MuJoCo 桌面沙盒，物理与渲染在 po_jepa.tabletop（序号 12 = tabletop.SYSTEM_INDEX）
+           "tabletop",      # TT2：MuJoCo 桌面沙盒，物理与渲染在 po_jepa.tabletop（序号 12 = tabletop.SYSTEM_INDEX）
+           # DSET1（物理学习数据集 P1，规格书 v1.0 §3.8）：规律审计系统按 physlaw.core.ORDER 的顺序追加，序号 13 起；
+           # 后续阶段只能按 ORDER 接着往后追加（测试核 SYSTEMS[13:] 是 ORDER 的前缀）
+           "oscillator_net", "forced_bodies",
+           "unequal_collisions")     # DSET2（P2）：M3 不等质量碰撞（含 M3b），physlaw.collisions，序号 15
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
 # DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
 # 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样
 # （1600…1799、1800…1999），新编号 2000…7999 全部是训练轨迹，训练段共 7600 条。所以 2000 条和 8000 条的模型在同一批验证、测试窗口上比。
 COUNTS = (40, 200, 500, 2000, 8000)
+LAW_SYSTEMS = SYSTEMS[13:]      # DSET1：规律审计系统（po_jepa.physlaw）
 EXTENDED = {8000: 2000}     # 扩训练集的条数 → 沿用其验证段、测试段（和标定）的基础条数
 
 
@@ -55,6 +60,9 @@ class DatasetSpec:
             raise ValueError(f"unknown system {self.system!r}; registered: {SYSTEMS}")
         if type(self.count) is not int or self.count not in COUNTS:
             raise ValueError(f"trajectory count must be one of {COUNTS}")
+        if self.system in LAW_SYSTEMS and self.count != 2000:
+            # DSET1：规律审计系统每个数据集固定 2000 条（0–1599 / 1600–1799 / 1800–1999），测试件只用 1800–1999（规格书 §3.8，排查 D5）
+            raise ValueError(f"{self.system} 是规律审计系统：条数只能是 2000")
         from . import variants
         if variants.format(self.system, variants.parse(self.system, self.variant)) != self.variant:
             raise ValueError(f"调节项须写成规范形式：{variants.format(self.system, variants.parse(self.system, self.variant))!r}")
@@ -196,6 +204,17 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
     spec = active() if spec is None else spec
     if spec.split_for(trajectory_id) != "test":
         raise ValueError("test start ticks requested for a non-test trajectory")
+    if spec.system in LAW_SYSTEMS:
+        # DSET1：规律审计系统的登记起点取 t₀ ∈ {8, 12, 16, 20, 24}（≥ K = 8，规格书 §3.8），每条 2 个、按编号轮换（同上）
+        # DSET2（规格书 v1.2）：逐系统的口径见 time_index.PROTOCOLS（M3：64 tick、K = 32、起点 32…56）；数据集的 horizon 装不下
+        # 登记窗口（t₀ + 8 > horizon）时直接报错
+        from .physlaw import time_index
+        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system)
+        ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system))
+        for t0 in ticks:
+            ti.assert_exam_start(t0)
+            ti.check_window(t0, 8)
+        return ticks
     if spec.test <= 20:
         return START_TICKS
     i = trajectory_id-spec.split_range("test").start

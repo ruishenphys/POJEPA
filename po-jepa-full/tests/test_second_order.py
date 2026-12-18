@@ -52,7 +52,7 @@ def test_random_streams_follow_the_scheme_after_registration():
 
 def test_params_defaults_ranges_and_types():
     assert so.param("pendulum", {}, "g_over_l") == 9.81 and so.param("bouncing_balls", {}, "n") == 3
-    for system, name, bad in (("pendulum", "g_over_l", 3.), ("wave", "speed", .31), ("cart_pole", "length", float("nan")),
+    for system, name, bad in (("pendulum", "g_over_l", .3), ("wave", "speed", .31), ("cart_pole", "length", float("nan")),
                               ("spring_chain", "n", 7), ("spring_chain", "n", 4.), ("bouncing_balls", "restitution", 1.01),
                               ("wave", "load", -.1)):
         with pytest.raises(ValueError):

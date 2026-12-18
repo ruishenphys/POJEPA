@@ -25,6 +25,8 @@ ap.add_argument("--enc", default="dinov2s", choices=("dinov2s",))
 ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--repo", default=os.environ.get("PEXAM_REPO", str(Path(__file__).resolve().parents[2])))
 ap.add_argument("--work", default=os.environ.get("PEXAM_WORK", "/home/user/work3"))
+ap.add_argument("--prand", default=None, choices=("train", "combo", "extrap"),
+                help="PEXAM5 (spec §13): exam on <scene>~prand=<mode>; readers from the prand=train library, shared by the tiers")
 sub = ap.add_subparsers(dest="cmd", required=True)
 p = sub.add_parser("encode"); p.add_argument("--split", choices=("lib", "test", "train"), required=True)
 p.add_argument("--app", default="base"); p.add_argument("--n", type=int, default=None)
@@ -52,13 +54,19 @@ args = ap.parse_args()
 
 SCENE = {"dw": ("double_well~gain=4:2000", "double_well", "gain=4"), "ad": ("advection_diffusion:2000", "advection_diffusion", ""),
          "wave": ("wave:2000", "wave", "")}
-os.environ["PO_JEPA_DATASET"] = SCENE[args.scene][0]
 sys.path.insert(0, str(Path(args.repo) / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prand_paths  # noqa: E402
+if args.prand:                     # PEXAM5 (spec §13): per-trajectory parameters
+    SCENE = {k: (prand_paths.DATASETS[k].format(m=args.prand), SCENE[k][1], prand_paths.KNOBS[k].format(m=args.prand))
+             for k in prand_paths.DATASETS}
+    if args.scene not in SCENE:
+        raise SystemExit(f"{args.scene}: no per-trajectory parameter table (prand is for {tuple(SCENE)})")
+os.environ["PO_JEPA_DATASET"] = SCENE[args.scene][0]
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.nn import functional as F  # noqa: E402
-from po_jepa import datasets, physics_exam as pe, systems, variants  # noqa: E402
+from po_jepa import datasets, physics_exam as pe, physics_exam_inputs, systems, variants  # noqa: E402
 from po_jepa.runtime import state_readout  # noqa: E402
 
 torch.set_num_threads(args.threads)
@@ -68,7 +76,12 @@ SPEC = datasets.active()
 V = SPEC.knobs
 FIELD = NAME in ("advection_diffusion", "wave")
 APPS = {"base": "", "blue": "color=blue", "checker": "background=checker"}
-ROOT = Path(args.work) / args.scene / args.enc
+ROOT, LIB_ROOT = prand_paths.roots(args.work, args.scene, args.enc, args.prand)
+PROBES = LIB_ROOT / "probes"       # PEXAM5: the readers are fitted once (prand=train or the fixed-parameter scene) and shared
+if args.prand in ("combo", "extrap") and args.cmd in ("fitlinear", "fitsecond", "fitnz"):
+    raise SystemExit("spec §13.2: readers are fitted on the prand=train library only (run with --prand train)")
+if args.prand in ("combo", "extrap") and args.cmd == "encode" and args.split != "test":
+    raise SystemExit("spec §13.2: the fitting library is the prand=train one; combo/extrap encode only their test split")
 LIB_IDS = list(SPEC.split_range("validation"))          # 1600..1799
 TEST_IDS = list(SPEC.split_range("test"))               # 1800..1999
 TRAIN_IDS = list(SPEC.split_range("train"))             # 0..1599 (spec §3.3: extra library = smallest training ids)
@@ -109,7 +122,7 @@ def states_only(tid):
 
 
 def feat_dir(split, app):
-    return ROOT / "feat" / f"{split}_{app}"
+    return (ROOT if split == "test" else LIB_ROOT) / "feat" / f"{split}_{app}"
 
 
 ENC = None
@@ -267,7 +280,7 @@ def write_probes(lib, mean, alphas, names, mean_y):
         for w, a in zip(ws, alphas):
             w[c0:c1] = xc.T@a
     for w, nm in zip(ws, names):
-        np.savez(ROOT / "probes" / f"{nm}.npz", w=w.astype(np.float32), mx=mean.astype(np.float32), my=mean_y)
+        np.savez(PROBES / f"{nm}.npz", w=w.astype(np.float32), mx=mean.astype(np.float32), my=mean_y)
 
 
 def cmd_fitlinear():
@@ -286,9 +299,9 @@ def cmd_fitlinear():
     E = LAMBDA_EXPONENTS
     (alphas_r2, mean_y) = solve(k, y, [E[choice["best"]], E[choice["lo"]], E[choice["hi"]]])
     name = probe_name("linear", g, args.nlib, args.extra, args.apps)
-    (ROOT / "probes").mkdir(parents=True, exist_ok=True)
+    (PROBES).mkdir(parents=True, exist_ok=True)
     if args.keep_kernel:                   # the formal library: keep the kernel for the nz reader (spec §11.9 V8)
-        np.save(ROOT / "probes" / f"kernel_{name}.npy", k); np.savez(ROOT / "probes" / f"kernel_{name}_meta.npz", mean=mean, y=y, grp=grp)
+        np.save(PROBES / f"kernel_{name}.npy", k); np.savez(PROBES / f"kernel_{name}_meta.npz", mean=mean, y=y, grp=grp)
     del k
     write_probes(lib, mean, [a for a, _ in alphas_r2], [name, f"{name}_lamlo", f"{name}_lamhi"], mean_y)
     rec = dict(samples=int(len(y)), trajectories=len(ids), appearance_libraries=args.apps, grid=g,
@@ -310,7 +323,7 @@ def token_factor(g, ids=None):
     tr C = E (mean per-component variance 1). Cached per library."""
     ids = library(200, 100, "blue,checker", 50) if ids is None else ids
     tag = f"{len(ids)}_{hashlib.sha256(repr(ids).encode()).hexdigest()[:12]}"
-    f = ROOT / "probes" / f"tokcov_{g}_{tag}.npz"
+    f = PROBES / f"tokcov_{g}_{tag}.npz"
     if f.exists():
         return np.load(f)["L"]
     acc = None; m = None; cnt = 0
@@ -338,7 +351,7 @@ def cmd_v8():
     shortcut's LN-L1 (at most 50 iterations, otherwise the size fails). Pass per T: at the 0.6 size both kinds' floor rise
     (e_noisy - e_f)/(e_static - e_f) < 10 %."""
     g = args.grid; name = args.probe
-    R = Linear(ROOT / "probes" / f"{name}.npz", g)
+    R = Linear(PROBES / f"{name}.npz", g)
     wins = windows(args.ntest); NT = len(TIMES); W = len(wins)
     fut, sta, tru = [], [], []
     for tid, s in wins:
@@ -356,7 +369,7 @@ def cmd_v8():
     wmae = lambda a, b: (ln(a)-ln(b)).abs().reshape(a.shape[0], -1).mean(1)        # LN-L1 per window [W]
     floor = [err(read(fut[:, i]), i) for i in range(NT)]; static = [err(read(sta[:, i]), i) for i in range(NT)]
     smae = [wmae(fut[:, i], sta[:, i]) for i in range(NT)]
-    rep = dict(probe=name, probe_sha256=file_sha(ROOT / "probes" / f"{name}.npz"), grid=g, windows=[list(map(int, w)) for w in wins],
+    rep = dict(probe=name, probe_sha256=file_sha(PROBES / f"{name}.npz"), grid=g, windows=[list(map(int, w)) for w in wins],
                fractions=list(V8_FRACTIONS), primary=V8_PRIMARY, limit=V8_LIMIT, floor=floor, static=static,
                static_ln_mae_mean=[float(x.mean()) for x in smae], noise={})
     for kind in ("iso", "pca"):
@@ -407,7 +420,7 @@ def cmd_fitnz():
     if not v8["fail_kinds"] and not args.force:
         print("fitnz: V8 passed, no nz reader needed", flush=True); return
     kinds = v8["fail_kinds"] or ["iso", "pca"]
-    k = np.load(ROOT / "probes" / f"kernel_{base}.npy"); meta = np.load(ROOT / "probes" / f"kernel_{base}_meta.npz")
+    k = np.load(PROBES / f"kernel_{base}.npy"); meta = np.load(PROBES / f"kernel_{base}_meta.npz")
     y, grp, mean = meta["y"], meta["grp"], meta["mean"]
     ids = library(args.nlib, args.extra, args.apps, args.napp); lib = LibRows(ids, g)
     noise = []
@@ -433,7 +446,7 @@ def cmd_fitnz():
 
 
 def log_fit(name, rec):
-    logf = ROOT / "probes" / "fit_log.json"; log = json.loads(logf.read_text()) if logf.exists() else {}
+    logf = PROBES / "fit_log.json"; log = json.loads(logf.read_text()) if logf.exists() else {}
     log[name] = rec; logf.write_text(json.dumps(log, indent=1, default=float))
 
 
@@ -469,7 +482,7 @@ def cmd_fitsecond():
     y = np.concatenate([targets(np.load(feat_dir(sp, "base") / f"{t:04d}.states.npy")) for sp, _, t in ids])
     fold = np.concatenate([[t]*33 for _, _, t in ids]) % 5
     sst = float(((y-y.mean(0))**2).sum()); cv = {}; best = None; t0 = time.time()
-    (ROOT / "probes").mkdir(parents=True, exist_ok=True)
+    (PROBES).mkdir(parents=True, exist_ok=True)
     if not FIELD:            # k-NN, k in {1,3,5,10} by 5-fold over tid mod 5
         for k in (1, 3, 5, 10):
             sse = 0.
@@ -483,10 +496,10 @@ def cmd_fitsecond():
             if best is None or cv[k] > cv[best]:
                 best = k
         name = probe_name("knn", g, args.nlib, args.extra, args.apps)
-        np.savez(ROOT / "probes" / f"{name}.npz", x=x.numpy(), y=y, k=best)
+        np.savez(PROBES / f"{name}.npz", x=x.numpy(), y=y, k=best)
     else:                    # MLP, weight decay by the same 5-fold
         name = probe_name("mlp", g, args.nlib, args.extra, args.apps)
-        cvf = lambda wd: ROOT / "probes" / f"{name}.cv_{wd:g}.json"
+        cvf = lambda wd: PROBES / f"{name}.cv_{wd:g}.json"
         for wd in (MLP_WD if args.wd is None else (args.wd,)):
             if args.final and cvf(wd).exists():
                 continue
@@ -505,11 +518,11 @@ def cmd_fitsecond():
             if best is None or cv[wd] > cv[best]:
                 best = wd
         m = train_mlp(x, y, best)
-        torch.save(dict(state=m.state_dict(), d=x.shape[1], out=y.shape[1], wd=best), ROOT / "probes" / f"{name}.pt")
+        torch.save(dict(state=m.state_dict(), d=x.shape[1], out=y.shape[1], wd=best), PROBES / f"{name}.pt")
     if g == "fine":          # spec §3.5 nearest-neighbour distance library: the fine pool4 features of the default-look library
         base = [i for i, (sp, a, t) in enumerate(ids) if a == "base"]
         rows = np.concatenate([np.arange(i*33, (i+1)*33) for i in base])
-        np.save(ROOT / "probes" / f"lib_pool4_{args.nlib+args.extra}.npy", x[rows].numpy())
+        np.save(PROBES / f"lib_pool4_{args.nlib+args.extra}.npy", x[rows].numpy())
     log_fit(name, dict(cv_r2_by_param=cv, best=best, grid=g, trajectories=len(ids), seconds=time.time()-t0))
     print("fitsecond", name, cv, best, f"{time.time()-t0:.0f}s", flush=True)
 
@@ -553,23 +566,30 @@ class MLPReader:
 
 
 SECOND = "mlp" if FIELD else "knn"
+READER_SHA = {}            # reader name -> sha256 of its weight file as loaded by readers()
 
 
 def readers(tag):
     """the linear readers of the answers pass (spec §3.1, §11.8): fine and coarse. The second readers (k-NN / MLP, spec §3.4,
     §11.7) read the saved 4x4-pooled features afterwards (cmd readsecond), so the answers do not wait for the MLP fits."""
     out = {}
+    READER_SHA.clear()
     for g in ("fine", "coarse"):
-        out[f"linear_{g}"] = Linear(ROOT / "probes" / f"linear_{g}_{tag}.npz", g)
+        files = {f"linear_{g}": PROBES / f"linear_{g}_{tag}.npz"}
         for suf in ("nz", "_lamlo", "_lamhi", "nz_lamlo", "nz_lamhi"):          # spec §11.9: nz reader (if V8 needed it), lambda-range ends (descriptive)
-            f = ROOT / "probes" / f"linear_{g}_{tag}{suf}.npz"
+            f = PROBES / f"linear_{g}_{tag}{suf}.npz"
             if f.exists():
-                out[f"linear_{g}{suf.replace('_', '')}"] = Linear(f, g)
+                files[f"linear_{g}{suf.replace('_', '')}"] = f
+        for k, f in files.items():
+            READER_SHA[k] = file_sha(f)                 # Codex PEXAM5-fix1 #2: the weights these answers are read with, saved with the answers
+            out[k] = Linear(f, g)
+            if file_sha(f) != READER_SHA[k]:
+                raise SystemExit(f"{f} changed while it was being loaded")
     return out
 
 
 def second_reader(tag, g):
-    return MLPReader(ROOT / "probes" / f"mlp_{g}_{tag}.pt", g) if FIELD else KNN(ROOT / "probes" / f"knn_{g}_{tag}.npz", g)
+    return MLPReader(PROBES / f"mlp_{g}_{tag}.pt", g) if FIELD else KNN(PROBES / f"knn_{g}_{tag}.npz", g)
 
 
 def cmd_floors():
@@ -577,7 +597,7 @@ def cmd_floors():
     wins = windows(args.ntest); ids = sorted({t for t, _ in wins})
     out = {}
     for name in args.probes.split(","):
-        pr = Linear(ROOT / "probes" / f"{name}.npz", "fine" if "_fine_" in name else "coarse")
+        pr = Linear(PROBES / f"{name}.npz", "fine" if "_fine_" in name else "coarse")
         e = []
         for tid in ids:
             z = np.load(feat_dir("test", "base") / f"{tid:04d}.npy").astype(np.float32)
@@ -604,14 +624,26 @@ def law_list(reduced):
     return [l for l in laws if l.kind or l.name == "true" or l.direction >= 0]
 
 
-def simulate(q0, u, laws):
-    """true start q0 (one window), actions u [ticks,2] -> simulator states at TIMES per law [L,NT,...]."""
-    L = len(laws)
+def simulate(q0, u, laws, tid):
+    """true start q0 (one window of trajectory tid), actions u [ticks,2] -> simulator states at TIMES per law [L,NT,...].
+    PEXAM5 (spec §13.1): the laws act on this trajectory's own parameters (pe.window_variant; V itself when prand is off)."""
+    L = len(laws); v = pe.window_variant(NAME, V, tid)
     if NAME == "double_well":
-        return pe.simulate_double_well(V, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, T8)[:, list(TIMES)]
+        return pe.simulate_double_well(v, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, T8)[:, list(TIMES)]
     if NAME == "advection_diffusion":
-        return pe.simulate_advection_diffusion(V, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, TIMES)
-    return pe.simulate_wave(V, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, TIMES)
+        return pe.simulate_advection_diffusion(v, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, TIMES)
+    return pe.simulate_wave(v, np.repeat(q0[None], L, 0), np.repeat(u[None], L, 0), laws, TIMES)
+
+
+def window_params(wins):
+    """PEXAM5: each window's trajectory parameters (the PRAND table's, in its order) and the prand_meta stratum label."""
+    names = tuple(variants.PRAND[NAME]) if V.prand else ()
+    vals = np.array([[variants.trajectory_params(NAME, V, t)[n] for n in names] for t, _ in wins], dtype=np.float64).reshape(len(wins), len(names))
+    meta = []
+    for t, _ in wins:
+        m = variants.prand_meta(NAME, V.prand, t) if V.prand else {}
+        meta.append("combo:"+"+".join(m["combo"]) if "combo" in m else "extrap:"+m["extrap"] if "extrap" in m else "")
+    return dict(prand=str(V.prand or ""), win_param_names=np.array(names), win_params=vals, win_stratum=np.array(meta))
 
 
 def hidden_of(sim):
@@ -639,12 +671,12 @@ def cmd_answers():
     rd = readers(tag)
     wins = windows(args.ntest)
     laws = law_list(args.reduced); L = len(laws); NT = len(TIMES); W = len(wins)
-    lf = ROOT / "probes" / "lib_pool4_nn.npy"          # spec §3.5: nearest-neighbour library = fine pool4 of the default-look library
+    lf = PROBES / "lib_pool4_nn.npy"          # spec §3.5: nearest-neighbour library = fine pool4 of the default-look library
     if not lf.exists():
         ids = library(args.nlib, args.extra, "", 0)
         np.save(lf, torch.cat([feats_pool4(np.load(feat_dir(sp, a) / f"{t:04d}.npy"), "fine") for sp, a, t in ids]).numpy())
     lib = torch.from_numpy(np.load(lf))
-    mz = ROOT / "probes" / "lib_mean_z.npy"
+    mz = PROBES / "lib_mean_z.npy"
     if not mz.exists():
         acc = None; n = 0
         for t in LIB_IDS[:args.nlib]:          # spec §5.6 mean-feature shortcut: mean of the validation library's real frames
@@ -699,7 +731,7 @@ def cmd_answers():
         for a, u in enumerate(us):
             if a == 1 and args.reduced:          # V4 runs only re-check Q-main
                 break
-            sts = simulate(full[s], u, laws)
+            sts = simulate(full[s], u, laws, tid)
             truth[w, a] = targets(hidden_of(sts[0]))
             if a == 0:
                 assert np.allclose(truth[w, 0], targets(st)[ticks], rtol=0, atol=1e-9), "true law from the true start != dataset states"
@@ -716,7 +748,7 @@ def cmd_answers():
             q0, bad = read_start(rd["linear_fine"](z[s:s+1])[0])
             if q0 is not None:
                 clipped += bad
-                so = simulate(q0, u, [pe.TRUE_LAW])[0]
+                so = simulate(q0, u, [pe.TRUE_LAW], tid)[0]
                 zo = encode(pe.render(S, v_app, tid, so, ticks))
                 for k, r in rd.items():
                     orc_read[k][w, a] = r(zo)
@@ -731,7 +763,8 @@ def cmd_answers():
              law_dir=np.array([l.direction for l in laws]), law_param=np.array([l.param for l in laws]),
              law_kind=np.array([l.kind for l in laws]), wins=np.array(wins), shortcuts=np.array(SC), readers=np.array(R),
              clipped=clipped, law_nn=law_nn, sc_nn=sc_nn, orc_nn=orc_nn, oracle_built=(NAME != "wave"),
-             directions=pe.random_directions(NAME), law_params=np.array(pe.LAW_PARAMS[NAME]),
+             directions=pe.random_directions(NAME), law_params=np.array(pe.LAW_PARAMS[NAME]), **window_params(wins),
+             reader_sha256=json.dumps(READER_SHA, sort_keys=True),
              **{f"law_{k}": x for k, x in law_read.items()}, **{f"sc_{k}": x for k, x in sc_read.items()},
              **{f"orc_{k}": x for k, x in orc_read.items()})
     np.savez(out / f"{name}.pool4.npz", **{f"law_{g}": x for g, x in law_q.items()}, **{f"sc_{g}": x for g, x in sc_q.items()},
@@ -771,21 +804,24 @@ def cmd_dphys():
     assert [list(map(int, w)) for w in d["wins"]] == [list(w) for w in wins], "windows differ from the answers file"
     L = len(laws); NT = len(TIMES); W = len(wins); ydim = d["truth"].shape[-1]
     law_y = np.zeros((W, 2, L, NT, ydim)); start_y = np.zeros((W, ydim)); t0 = time.time()
+    first_diff = np.full(W, -1, np.int64)      # PEXAM7 (prereg §8.3 diagnostic (1)): first tick of the window at which u' != u; -1 = never within T8
     for w, (tid, s) in enumerate(wins):
         st, full = states_only(tid)
         start_y[w] = targets(st)[s]
         donor = datasets.donor_id(tid, SPEC)
         us = [systems.applied_ticks(i, V, systems.commanded_controls(i))[s:s+T8] for i in (tid, donor)]
+        first_diff[w] = physics_exam_inputs.first_difference_tick(us[0], us[1])
         for a, u in enumerate(us):
             if a == 1 and args.reduced:
                 break
-            sts = simulate(full[s], u, laws)
+            sts = simulate(full[s], u, laws, tid)
             law_y[w, a] = np.stack([targets(hidden_of(sts[l])) for l in range(L)])
             # the replay must reproduce the answers file's simulator truth bit for bit (same start, actions, noise)
             assert np.allclose(law_y[w, a, 0], d["truth"][w, a], rtol=0, atol=1e-9), "replayed true law != truth in the answers file"
         if w % 20 == 0:
             print(f"{args.scene} dphys window {w+1}/{W} {time.time()-t0:.0f}s", flush=True)
-    np.savez(f.with_suffix(".dphys.npz"), law_y=law_y, start_y=start_y, laws=d["laws"], wins=d["wins"], reduced=bool(args.reduced))
+    np.savez(f.with_suffix(".dphys.npz"), law_y=law_y, start_y=start_y, laws=d["laws"], wins=d["wins"], reduced=bool(args.reduced),
+             first_diff=first_diff)
     print("saved", f.with_suffix(".dphys.npz"), f"{time.time()-t0:.0f}s", flush=True)
 
 

@@ -191,11 +191,13 @@ def _without_variant_keys(prereg, keys):
     return dict(prereg, variant={k: v for k, v in prereg["variant"].items() if k not in keys})
 
 
-def compatibility(a, b, allowed_variant_keys=()):
+def compatibility(a, b, allowed_variant_keys=(), allowed_keys=()):
     """两份任务能不能逐窗口配对（PO1 审核 P2-1）。预登记 SHA 相同直接算可比；不同时逐项核，返回
     status：same_registration / compatible / incompatible / unverified，reasons 是核不过或核不了的项，
     evidence 记允许不同的源码文件和评测源码文件。
-    MRES：allowed_variant_keys 是预登记的变体里允许不同的键（多分辨率对照臂和阶梯只差 multires_jepa）；默认空，和以前逐位相同。"""
+    MRES：allowed_variant_keys 是预登记的变体里允许不同的键（多分辨率对照臂和阶梯只差 multires_jepa）；默认空，和以前逐位相同。
+    STAGE1（预登记 v1.1 §8.2.4 的按位配对）：allowed_keys 是预登记顶层允许不同的键（两边种子不同时的 model_seed、
+    query_sequence_sha256）；默认空，和以前逐位相同。"""
     if a["report"]["registration_sha256"] == b["report"]["registration_sha256"]:
         return dict(status="same_registration", reasons=[], evidence={})
     reasons, missing, evidence = [], [], {}
@@ -204,7 +206,7 @@ def compatibility(a, b, allowed_variant_keys=()):
         missing.append("缺 preregistration.json")
     else:
         pa, pb = (_without_variant_keys(x, allowed_variant_keys) for x in (pa, pb))
-        keys = sorted((set(pa) | set(pb)) - set(CROSS_VERSION_ALLOWED_KEYS))
+        keys = sorted((set(pa) | set(pb)) - set(CROSS_VERSION_ALLOWED_KEYS) - set(allowed_keys))
         bad = [k for k in keys if pa.get(k) != pb.get(k)]
         if bad:
             reasons.append("预登记不同：" + "、".join(bad))
