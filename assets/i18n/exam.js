@@ -13,8 +13,8 @@ SITE.add({
   "zh": "世界模型先看 8 秒画面和动作，再开环预测 2 秒、4 秒后物体在哪，以及换一种推法结果会差多少。判任何模型之前，先在另外的数据上检查考卷本身；本页的检查是开发阶段的近似。"
  },
  "exam.meta": {
-  "en": "Protocol: Stage 1 pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). All numbers on this page are development approximations on simulated data; no model answer exists yet.",
-  "zh": "条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似，还没有任何模型答卷。"
+  "en": "Protocol: Stage 1 pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). The main study is Stage 1 (double well and pendulum: 8 headline cells). The four-system classical-mechanics subset (18 cells) is a supplementary check with its own families. All numbers on this page are development approximations on simulated data that has not yet passed the post-generation acceptance step; no model answer exists yet.",
+  "zh": "条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似。主研究是 Stage 1（双井和单摆，8 个主格子）；四系统经典力学子集（18 格）是补充检验，有自己的族。数据还没走生成后验收。还没有任何模型答卷。"
  },
  "exam.tldr.h": {
   "en": "At a glance",
@@ -29,20 +29,20 @@ SITE.add({
   "zh": "<b>一个误差比。</b>D = 一格所有窗口的预测误差之和 ÷ 真实位移（或真实响应）之和；什么都不预测得 D = 1。"
  },
  "exam.tldr.c": {
-  "en": "<b>Consequence tiers 0.05 / 0.15 / 0.30.</b> Each headline cell is certified at 0.15 or 0.30 before any model is scored; 0.05 is reported only.",
-  "zh": "<b>后果档 0.05 / 0.15 / 0.30。</b>每个主格子在判模型之前验卷定在 0.15 或 0.30；0.05 只附报。"
+  "en": "<b>Relative-error tolerance tiers 0.05 / 0.15 / 0.30.</b> Each headline cell is certified at 0.15 or 0.30 before any model is scored; 0.05 is reported only.",
+  "zh": "<b>相对误差容差档 0.05 / 0.15 / 0.30。</b>每个主格子在判模型之前验卷定在 0.15 或 0.30；0.05 只附报。"
  },
  "exam.tldr.d": {
   "en": "<b>Only resolvable windows count.</b> A window is scored if its true signal is ≥ 10σ (σ = 1.21 px read-out error); the design target is ≥ 90 % of windows per cell above the line. In the development data, cells below the target are flagged: Double well QA1 H=8 (84%), Double well QA1 H=16 (86%).",
   "zh": "<b>只算看得清的窗口。</b>真实信号 ≥ 10σ（σ = 1.21 像素读数误差）的窗口才计分；设计目标是每格 ≥ 90% 窗口过线；开发数据里没到目标的格子只标注：双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。"
  },
  "exam.tldr.e": {
-  "en": "<b>The scale works.</b> Reading the true future scores D = 0.014–0.029 (the 0.05 tier is reachable); every shortcut scores D ≥ 0.44, far above the loosest tier 0.30.",
-  "zh": "<b>量尺有效。</b>把真实未来读一次得 D = 0.014–0.029（0.05 档够得着）；所有捷径 D ≥ 0.44，远高于最宽的 0.30 档。"
+  "en": "<b>The scale looks usable (development check).</b> Reading the true future scores D = 0.014–0.029 (the 0.05 tier is reachable); every shortcut scores D ≥ 0.44, far above the loosest tier 0.30.",
+  "zh": "<b>量尺看来可用（开发检查）。</b>把真实未来读一次得 D = 0.014–0.029（0.05 档够得着）；所有捷径 D ≥ 0.44，远高于最宽的 0.30 档。"
  },
  "exam.tldr.f": {
-  "en": "<b>Three verdicts.</b> pass / fail / inconclusive from a studentised trajectory-cluster bootstrap with Holm's step-down correction for multiple tests within each family (one per system).",
-  "zh": "<b>三种结论。</b>过 / 不过 / 不能判，用按轨迹整群的学生化自助法，在每个族（每个系统一族）内做 Holm 逐步多重检验校正。"
+  "en": "<b>Three verdicts.</b> Each cell gets pass, fail or inconclusive. The test allows for the noise of 200 test trajectories and for testing many cells at once. Groups of cells corrected together: the 8 Stage 1 cells form one group; in the four-system subset each system is its own group. Details: Sections 3.4 and 3.5.",
+  "zh": "<b>三种结论。</b>每格判过、不过或不能判。检验考虑了 200 条测试轨迹的随机起伏，也考虑了一次检验很多格子。一起校正的格子组：Stage 1 的 8 格是一组；四系统子集每个系统一组。细节见 3.4、3.5 节。"
  },
  "exam.toc.h": {
   "en": "Contents",
@@ -104,6 +104,10 @@ SITE.add({
   "en": "Before any model is judged, the exam is checked on separate data (certification): the answer must be measurable, a reference that knows the equations must be able to pass, and lazy shortcuts must fail. Only then is a pass informative. The numbers on this page come from development approximations of these checks, not from the final certification.",
   "zh": "在判任何模型之前，考卷要先在另外的数据上验卷：答案量得准，知道方程的参照能考过，偷懒的捷径必挂。这样“过”才有信息量。本页的数字来自这些检查的开发近似，不是正式验卷结果。"
  },
+ "exam.sym": {
+  "en": "<b>Symbols on this page.</b> Filled disc = true position from the simulator; open ring = a predicted position (blue: SAR reference, red: pooled-ARX shortcut); orange arrow = the applied action. The white rings on the dataset page mean something else (the pushed body); they do not appear here.",
+  "zh": "<b>本页符号。</b>实心圆 = 仿真器给出的真实位置；空心圈 = 预测位置（蓝：参照 SAR，红：“合并 ARX”捷径）；橙色箭头 = 施加的动作。数据集页上的白圈另有含义（被推的物体），本页不使用。"
+ },
  "exam.vid.double_well.aria": {
   "en": "Video: one exam window on the double well. The model watches 8 s, then predicts 4 s open loop; a black disc shows the true position and coloured rings show the SAR reference and the pooled-ARX shortcut.",
   "zh": "视频：双井上的一个考题窗口。模型先看 8 秒，再开环预测 4 秒；黑色实心圆是真实位置，彩色圈是参照 SAR 和“合并 ARX”捷径的预测。"
@@ -149,7 +153,7 @@ SITE.add({
   "zh": "问什么"
  },
  "exam.qt.h2": {
-  "en": "Score per window",
+  "en": "Numerator / denominator per window",
   "zh": "每窗口的分子 / 分母"
  },
  "exam.qt.r0c0": {
@@ -179,6 +183,10 @@ SITE.add({
  "exam.qt.r2c2": {
   "en": "as QA1",
   "zh": "同 QA1"
+ },
+ "exam.qt.ex": {
+  "en": "<b>How windows are combined.</b> Example with two windows: in window A the body moves 60 px and the prediction is 12 px off; in window B it moves 20 px and the prediction is 8 px off. D = (12 + 8) / (60 + 20) = 0.25, not the mean of 0.20 and 0.40 (0.30). So each window weighs in proportion to its own true motion. For several bodies the norm is taken over the stacked coordinates of all bodies; in a pooled four-system cell the sums run over the windows of all its training scenes, so a scene with larger motions weighs more.",
+  "zh": "<b>窗口怎么合起来。</b>两个窗口的例子：窗口 A 物体走了 60 像素，预测偏 12 像素；窗口 B 走了 20 像素，偏 8 像素。D = (12 + 8) / (60 + 20) = 0.25，不是 0.20 和 0.40 的平均（0.30）。所以每个窗口按自己的真实运动量加权。多个物体时，范数取所有物体坐标拼起来的向量；四系统里合并的主格子把各训练场景的窗口一起求和，运动大的场景权重更大。"
  },
  "exam.types.h": {
   "en": "<span class=\"num\">2.1</span>Question types per system",
@@ -297,8 +305,8 @@ SITE.add({
   "zh": "O1 弹簧振子；O2 单摆；O3 哑铃；O4 开链；O5 弹簧三角"
  },
  "exam.sys.r5c2": {
-  "en": "force F₀u on the driven body",
-  "zh": "驱动物体上的力 F₀u"
+  "en": "force F₀u on the driven body (O2 pendulum: torque)",
+  "zh": "驱动物体上的力 F₀u（O2 单摆为力矩）"
  },
  "exam.sys.r5c4": {
   "en": "contact windows not scored",
@@ -309,8 +317,8 @@ SITE.add({
   "zh": "各系统主格子和对应 Holm 族的格子图"
  },
  "exam.fig2.cap": {
-  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Stage 1: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per arm and direction. Four-system subset: 18 cells, one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17. Families of the two sets are never pooled.",
-  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>Stage 1：8 格（2 场景 × 2 题型 × 2 时长），每个臂、每个方向一个 Holm 族。四系统子集：18 格，每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定。两组的族不合并。"
+  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Stage 1: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per model variant and test direction. Four-system subset: 18 cells, one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17. Families of the two sets are never pooled.",
+  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>Stage 1：8 格（2 场景 × 2 题型 × 2 时长），每个模型变体、每个检验方向一个 Holm 族。四系统子集：18 格，每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定。两组的族不合并。"
  },
  "exam.dims.h": {
   "en": "<span class=\"num\">2.2</span>The five dimensions",
@@ -409,8 +417,8 @@ SITE.add({
   "zh": "没训练过的条件下还成立吗？"
  },
  "exam.dim.r4c2": {
-  "en": "layer-2 extrapolation exam: held-out scenes, extrapolated / combined coefficients, controlled-experiment groups G1–G3",
-  "zh": "第二层外推考：没见过的场景、外推或组合系数、对照实验组 G1–G3"
+  "en": "layer-2 extrapolation exam: held-out scenes, extrapolated / combined coefficients, controlled-experiment groups",
+  "zh": "第二层外推考：没见过的场景、外推或组合系数、对照实验组"
  },
  "exam.dim.r4c3": {
   "en": "descriptive",
@@ -429,8 +437,8 @@ SITE.add({
   "zh": "<span class=\"num\">3.1</span>误差比 D"
  },
  "exam.metric.p1": {
-  "en": "Per window, the numerator is the prediction error in pixels and the denominator is the true displacement (QA1) or the true response (QA2). A cell's D is the <b>ratio of sums</b> over all its scored windows, not the mean of ratios, so windows that barely move cannot blow the score up. D = 0.15 reads as “the prediction is off by 15 % of the true motion”. Static and action-blind answers score exactly D = 1.",
-  "zh": "每个窗口的分子是预测误差（像素），分母是真实位移（QA1）或真实响应（QA2）。一格的 D 是全部计分窗口的<b>和之比</b>，不是比值的平均，几乎不动的窗口不会把分数炸大。D = 0.15 读作“预测偏差是真实运动的 15%”。“不动”和“不看动作”的答案正好 D = 1。"
+  "en": "Per window, the numerator is the prediction error in pixels and the denominator is the true displacement (QA1) or the true response (QA2). A cell's D is the <b>ratio of sums</b> over all its scored windows, not the mean of ratios, so windows that barely move cannot blow the score up. D = 0.15 reads as “the prediction is off by 15 % of the true motion”. Static and action-blind answers score D = 1 in theory; QA2 gives exactly 1, while QA1 deviates by about 0.001–0.002 because the start position they repeat is itself read with error.",
+  "zh": "每个窗口的分子是预测误差（像素），分母是真实位移（QA1）或真实响应（QA2）。一格的 D 是全部计分窗口的<b>和之比</b>，不是比值的平均，几乎不动的窗口不会把分数炸大。D = 0.15 读作“预测偏差是真实运动的 15%”。“不动”和“不看动作”的答案理论上 D = 1；QA2 正好是 1，QA1 因为它们照搬的起点本身带读数误差，会偏 0.001–0.002。"
  },
  "exam.fig3.alt": {
   "en": "Geometry of the QA1 and QA2 numerators and denominators on one real window",
@@ -445,7 +453,7 @@ SITE.add({
   "zh": "<span class=\"num\">3.2</span>可分辨性过滤：10σ 和 90% 规则"
  },
  "exam.filter.p1": {
-  "en": "σ is the per-coordinate RMS error of the primary reader R1 (a fixed map from encoder features to body coordinates) on frames it has not seen (development value 1.21 px for both Stage 1 scenes). A window is scored only if its own denominator term m<sub>w</sub> — the endpoint displacement for QA1, the endpoint true response for QA2 — is at least 10σ = 12.1 px. Dropped windows are removed identically for every arm, reference and shortcut, on the certification and the test set; a trajectory left without windows stays in the resampling with zero weight. Each cell reports how many windows were dropped. The design target for the data is ≥ 90 % of the windows of every cell above the line; a cell below 90 % is flagged, which changes no decision. In the development data the target is missed by Double well QA1 H=8 (84%), Double well QA1 H=16 (86%). For multi-body scenes the line applies to the per-body RMS of the stacked term.",
+  "en": "σ is the per-coordinate RMS error of the primary reader R1 (a fixed map from encoder features to body coordinates) on frames it has not seen (development value 1.21 px for both Stage 1 scenes). A window is scored only if its own denominator term m<sub>w</sub> — the endpoint displacement for QA1, the endpoint true response for QA2 — is at least 10σ = 12.1 px. Dropped windows are removed identically for every model variant (arm), reference and shortcut, on the certification and the test set; a trajectory left without windows stays in the resampling with zero weight. Each cell reports how many windows were dropped. The design target for the data is ≥ 90 % of the windows of every cell above the line; a cell below 90 % is flagged, which changes no decision. In the development data the target is missed by Double well QA1 H=8 (84%), Double well QA1 H=16 (86%). For multi-body scenes the line applies to the per-body RMS of the stacked term.",
   "zh": "σ 是主读数器 R1（从编码器特征到物体坐标的固定映射）在没见过的帧上每个坐标的均方根误差（开发值，Stage 1 两个场景都是 1.21 像素）。窗口自己的分母项 m<sub>w</sub>（QA1 是终点位移，QA2 是终点真实响应）≥ 10σ = 12.1 像素才计分。滤掉的窗口对所有臂、参照、捷径一视同仁，验卷集和测试集同一条线；滤空的轨迹留在重抽样里、权重为零。每格报滤掉了多少。数据的设计目标是每格 ≥ 90% 窗口过线；低于 90% 的格子只标注，不改判定。开发数据里没达到目标的是 双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。多物体场景按堆叠项的每物体均方根算。"
  },
  "exam.fig5.alt": {
@@ -461,8 +469,48 @@ SITE.add({
   "zh": "<span class=\"num\">3.3</span>QA2 的干预和捐赠门槛 0.40"
  },
  "exam.donor.p1": {
-  "en": "QA2 is asked only on <b>eligible</b> windows whose context shows enough action (≥ 8 non-zero-action ticks and summed action norm ≥ 1.2) — a model must have seen what a push does. The intervention u′ is the first sequence, in a fixed per-window order of the 1000-sequence bank, whose mean per-tick difference from the own actions over the predicted ticks is at least 0.40 (raised from 0.10 on 2026-12-17). All arms, seeds, references and shortcuts share one assignment. QA2 therefore asks about clearly different actions; small interventions would mostly produce responses below the 10σ line.",
+  "en": "QA2 is asked only on <b>eligible</b> windows whose context shows enough action (≥ 8 non-zero-action ticks and summed action norm ≥ 1.2) — a model must have seen what a push does. The intervention u′ is the first sequence, in a fixed per-window order of the 1000-sequence bank, whose mean per-tick difference from the own actions over the predicted ticks is at least 0.40 (raised from 0.10 on 2026-12-17). All model variants, seeds, references and shortcuts share one assignment. QA2 therefore asks about clearly different actions; small interventions would mostly produce responses below the 10σ line.",
   "zh": "QA2 只在<b>合格</b>窗口出题：上下文里动作够多（非零动作 ≥ 8 tick、动作模长之和 ≥ 1.2），模型得先见过推一下会怎样。干预 u′ 取 1000 条动作库在本窗口固定顺序下第一条满足“预测期内平均每 tick 与自己动作的差 ≥ 0.40”的序列（2026-12-17 从 0.10 提到 0.40）。所有臂、种子、参照、捷径共用一份分配。所以 QA2 问的是动作明显不同时的响应；小干预的真实响应大多低于 10σ 线。"
+ },
+ "exam.cov.p1": {
+  "en": "Where the QA2 windows go, step by step (development data, 200 test trajectories per scene). Each percentage is relative to the column before it.",
+  "zh": "QA2 的窗口一步步去了哪里（开发数据，每场景 200 条测试轨迹）。每个百分比都相对前一列。"
+ },
+ "exam.cov.h0": {
+  "en": "Cell",
+  "zh": "格子"
+ },
+ "exam.cov.h1": {
+  "en": "All windows",
+  "zh": "全部窗口"
+ },
+ "exam.cov.h2": {
+  "en": "Eligible context",
+  "zh": "上下文合格"
+ },
+ "exam.cov.h3": {
+  "en": "Intervention found",
+  "zh": "找到干预"
+ },
+ "exam.cov.h4": {
+  "en": "Response ≥ 10σ (scored)",
+  "zh": "响应 ≥ 10σ（计分）"
+ },
+ "exam.cov.r0c0": {
+  "en": "Double well H=8",
+  "zh": "双井 H=8"
+ },
+ "exam.cov.r1c0": {
+  "en": "Double well H=16",
+  "zh": "双井 H=16"
+ },
+ "exam.cov.r2c0": {
+  "en": "Pendulum H=8",
+  "zh": "单摆 H=8"
+ },
+ "exam.cov.r3c0": {
+  "en": "Pendulum H=16",
+  "zh": "单摆 H=16"
  },
  "exam.fig6.alt": {
   "en": "Distributions of intervention size and true response under the 0.10 and 0.40 donor rules",
@@ -485,16 +533,16 @@ SITE.add({
   "zh": "四份真实答卷的自助 D 分布及结论"
  },
  "exam.fig7.cap": {
-  "en": "<span class=\"fig-label\">Figure 6.</span> <b>The three verdicts on real answers</b> (development data, single-cell tests without Holm, seeds or R2). Double well QA1 H=16 SAR at 0.15: D = 0.056 → pass; Double well QA1 H=16 SAR at 0.05: D = 0.056 → inconclusive; Pendulum QA2 H=8 SAR at 0.15: D = 0.207 → fail; Double well QA2 H=8 pooled ARX at 0.30: D = 0.444 → fail. The same answer can pass at 0.15 and be inconclusive at 0.05.",
-  "zh": "<span class=\"fig-label\">图 6.</span> <b>三种结论，真实答卷上的例子</b>（开发数据，只做单格检验，不含 Holm、种子和 R2 条件）。Double well QA1 H=16 SAR 在 0.15: D = 0.056 → 过；Double well QA1 H=16 SAR 在 0.05: D = 0.056 → 不能判；Pendulum QA2 H=8 SAR 在 0.15: D = 0.207 → 不过；Double well QA2 H=8 pooled ARX 在 0.30: D = 0.444 → 不过。同一份答卷可以在 0.15 档过、在 0.05 档不能判。"
+  "en": "<span class=\"fig-label\">Figure 6.</span> <b>The three verdicts on real answers — a development demonstration on single cells, not a formal verdict</b> (no Holm, seed or R2 conditions). Double well QA1 H=16 SAR at 0.15: D = 0.056 → pass; Double well QA1 H=16 SAR at 0.05: D = 0.056 → inconclusive; Pendulum QA2 H=8 SAR at 0.15: D = 0.207 → fail; Double well QA2 H=8 pooled ARX at 0.30: D = 0.444 → fail. The same answer can pass at 0.15 and be inconclusive at 0.05.",
+  "zh": "<span class=\"fig-label\">图 6.</span> <b>三种结论，真实答卷上的例子：单格开发演示，不是正式判定</b>（不含 Holm、种子和 R2 条件）。Double well QA1 H=16 SAR 在 0.15: D = 0.056 → 过；Double well QA1 H=16 SAR 在 0.05: D = 0.056 → 不能判；Pendulum QA2 H=8 SAR 在 0.15: D = 0.207 → 不过；Double well QA2 H=8 pooled ARX 在 0.30: D = 0.444 → 不过。同一份答卷可以在 0.15 档过、在 0.05 档不能判。"
  },
  "exam.holm.h": {
   "en": "<span class=\"num\">3.5</span>Holm correction per system",
   "zh": "<span class=\"num\">3.5</span>每个系统一族的 Holm 校正"
  },
  "exam.holm.p1": {
-  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: per arm and direction, the 8 Stage 1 cells form one family; in the four-system subset each system is its own family (K, N, O: k = 4; C: k = 6). Comparisons (win / loss) and the 2×2 credit analysis have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
-  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个臂、每个方向，Stage 1 的 8 格一族；四系统子集每个系统一族（K、N、O 各 k = 4；C 为 k = 6）。比较（胜 / 负）和 2×2 功劳归属各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
+  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: for each model variant (“arm”) and each test direction (testing for pass, testing for fail), the 8 Stage 1 cells form one family; in the four-system subset each system is its own family (K, N, O: k = 4; C: k = 6). Comparisons between model variants (win / loss) have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
+  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个模型变体（“臂”）、每个检验方向（检验过、检验不过），Stage 1 的 8 格一族；四系统子集每个系统一族（K、N、O 各 k = 4；C 为 k = 6）。模型变体之间的比较（胜 / 负）各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
  },
  "exam.fig8.alt": {
   "en": "Holm step-down thresholds with four illustrative p-values",
@@ -505,16 +553,16 @@ SITE.add({
   "zh": "<span class=\"fig-label\">图 7.</span> <b>一个系统族内的 Holm 逐步下降</b>（示意 p 值，不是结果）。p = 0.020 的格子在 Bonferroni（0.0125）下不过，在 Holm 它所在的名次（0.025）下过；最后一格停止。"
  },
  "exam.tiers.h": {
-  "en": "<span class=\"num\">4</span>The pass line: consequence tiers and certification",
-  "zh": "<span class=\"num\">4</span>及格线：后果档和验卷"
+  "en": "<span class=\"num\">4</span>The pass line: tolerance tiers and certification",
+  "zh": "<span class=\"num\">4</span>及格线：容差档和验卷"
  },
  "exam.tiers.lead": {
   "en": "<b>This section answers:</b> how strict is a pass, and how is the pass line checked before any model is scored?",
   "zh": "<b>本节回答：</b>过的标准有多严？判模型之前怎样检查及格线？"
  },
  "exam.tiers.p1": {
-  "en": "Three tolerance tiers, r ∈ {0.05, 0.15, 0.30}. Before any model output is opened, each headline cell is certified on a separate certification set of 200 trajectories per scene: try 0.15, else 0.30. All 2<sup>k</sup> tier vectors of a family are evaluated on the same Monte Carlo draws and the vector with the most certified cells, then the most cells at 0.15, is frozen. A cell that fails even at 0.30 is “not certified”: it is not judged and stays in every family as a p = 1 placeholder so that the other cells' Holm thresholds do not loosen. The 0.05 tier is evaluated and reported, never entered in a family. The tiers are tied to physical consequence (0.15: the predicted endpoint is off by 15 % of the true motion); no tier above 0.30 is used because the best shortcuts already sit at about 0.44 (Section 5).",
-  "zh": "三个容差档 r ∈ {0.05, 0.15, 0.30}。打开任何模型输出之前，每个主格子在另外生成的验卷集（每场景 200 条）上验卷：先试 0.15，不行再试 0.30。一族的全部 2<sup>k</sup> 种档位组合用同一批蒙特卡洛抽样算完，选验过卷的格子最多、其中 0.15 最多的一组冻结。0.30 也过不了的格子记“没验过卷”：不判模型，并在每个族里留一个 p = 1 的占位，不让其他格子的 Holm 门槛变松。0.05 档照算照报，不进任何族。档位按物理后果定（0.15 即预测终点偏了真实运动的 15%）；不用比 0.30 更宽的档，因为最好的捷径已经在 0.44 左右（见第 5 节）。"
+  "en": "Three tolerance tiers, r ∈ {0.05, 0.15, 0.30}. Before any model output is opened, each headline cell is certified on a separate certification set of 200 trajectories per scene: try 0.15, else 0.30. All 2<sup>k</sup> tier vectors of a family are evaluated on the same Monte Carlo draws and the vector with the most certified cells, then the most cells at 0.15, is frozen. A cell that fails even at 0.30 is “not certified”: it is not judged and stays in every family as a p = 1 placeholder so that the other cells' Holm thresholds do not loosen. The 0.05 tier is evaluated and reported, never entered in a family. Each tier is a relative-error tolerance (0.15: the predicted endpoint may be off by up to 15 % of the true motion); no tier above 0.30 is used because the best shortcuts already sit at about 0.44 (Section 5).",
+  "zh": "三个容差档 r ∈ {0.05, 0.15, 0.30}。打开任何模型输出之前，每个主格子在另外生成的验卷集（每场景 200 条）上验卷：先试 0.15，不行再试 0.30。一族的全部 2<sup>k</sup> 种档位组合用同一批蒙特卡洛抽样算完，选验过卷的格子最多、其中 0.15 最多的一组冻结。0.30 也过不了的格子记“没验过卷”：不判模型，并在每个族里留一个 p = 1 的占位，不让其他格子的 Holm 门槛变松。0.05 档照算照报，不进任何族。每档是相对误差容差（0.15 即预测终点最多可偏真实运动的 15%）；不用比 0.30 更宽的档，因为最好的捷径已经在 0.44 左右（见第 5 节）。"
  },
  "exam.cert.h0": {
   "en": "Gate",
@@ -565,8 +613,8 @@ SITE.add({
   "zh": "<b>本节回答：</b>量尺有没有用：完美答案够得着档位吗，捷径会不会被挡在外面？"
  },
  "exam.base.p1": {
-  "en": "References and shortcuts answered every Stage 1 cell on 200 v1.4 test trajectories per scene, through a simulated read-out (independent Gaussian error σ = 1.21 px on every context frame and on every predicted endpoint), after the 10σ filter. A perfect predictor — the true future, read once — scores 0.014–0.029, inside the 0.05 tier everywhere. The SAR reference scores 0.038–0.059 on the double well and 0.127–0.252 on the pendulum. Every shortcut scores at least 0.44.",
-  "zh": "参照和捷径在每个 Stage 1 主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。"
+  "en": "References and shortcuts answered every Stage 1 cell on 200 v1.4 test trajectories per scene, through a simulated read-out (independent Gaussian error σ = 1.21 px on every context frame and on every predicted endpoint), after the 10σ filter. A perfect predictor — the true future, read once — scores 0.014–0.029, inside the 0.05 tier everywhere. The SAR reference scores 0.038–0.059 on the double well and 0.127–0.252 on the pendulum. Every shortcut scores at least 0.44. <b>Note:</b> these test trajectories were generated without the post-generation acceptance step (the check that every push is visible); the final test sets will pass it, so the numbers may shift slightly.",
+  "zh": "参照和捷径在每个 Stage 1 主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。<b>注意：</b>这些测试轨迹没走生成后验收（检查每段推力都看得见）；正式测试集会过这一步，数字可能略有变化。"
  },
  "exam.fig4.alt": {
   "en": "Dot plot of D for every reference and shortcut in the 8 Stage 1 cells, with the three tiers",
@@ -613,8 +661,8 @@ SITE.add({
   "zh": "计分窗口比例"
  },
  "exam.base.warn": {
-  "en": "The pendulum SAR values (0.127–0.252) come from the development fit, whose worst few windows land in local minima (Figure 10b); the registered SMC reference should do better. If it did not, the pendulum response cells would be certified at 0.30, not 0.15.",
-  "zh": "单摆的 SAR 数值（0.127–0.252）来自开发用的拟合，最差的少数窗口落进局部极小（图 10b）；登记的 SMC 参照应好得多。如果真的只能做到这个水平，单摆响应格会定在 0.30 档而不是 0.15。"
+  "en": "The pendulum SAR values (0.127–0.252) come from the development fit, whose worst few windows land in local minima (Figure 10b); the registered SMC reference should do better. If it did not, the pendulum response cells might need the 0.30 tier instead of 0.15; the final tier is set by the certification gates V1–V4.",
+  "zh": "单摆的 SAR 数值（0.127–0.252）来自开发用的拟合，最差的少数窗口落进局部极小（图 10b）；登记的 SMC 参照应好得多。如果真的只能做到这个水平，单摆响应格可能需要 0.30 档而不是 0.15；最终档位由验卷门 V1–V4 决定。"
  },
  "exam.examples.h": {
   "en": "<span class=\"num\">6</span>Worked examples and failing answers",

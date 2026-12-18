@@ -99,3 +99,25 @@
   html.setAttribute("data-lang", initial());
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
+
+/* Home teaser: click a clip to pause/resume it; one button pauses or plays all; respect reduced-motion. */
+(function () {
+  var grid = document.querySelector(".tgrid");
+  if (!grid) return;
+  var vids = Array.prototype.slice.call(grid.querySelectorAll("video"));
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var btn = document.createElement("button");
+  btn.type = "button"; btn.className = "tgrid-toggle";
+  function label(paused) {
+    btn.innerHTML = paused ? '<span lang="en">▶ Play all clips</span><span lang="zh">▶ 播放全部</span>'
+                           : '<span lang="en">❚❚ Pause all clips</span><span lang="zh">❚❚ 暂停全部</span>';
+  }
+  function setAll(play) { vids.forEach(function (v) { if (play) { v.play(); } else { v.pause(); } }); label(!play); }
+  vids.forEach(function (v) {
+    v.style.cursor = "pointer"; v.title = "Click to pause or play";
+    v.addEventListener("click", function () { if (v.paused) { v.play(); } else { v.pause(); } });
+  });
+  btn.addEventListener("click", function () { setAll(vids.every(function (v) { return v.paused; })); });
+  grid.parentNode.insertBefore(btn, grid.nextSibling);
+  if (reduce) { vids.forEach(function (v) { v.removeAttribute("autoplay"); }); setAll(false); } else { label(false); }
+})();

@@ -20,10 +20,10 @@ SITE.add({
   "nav.action-use": { en: "Action use", zh: "动作使用诊断" },
   "nav.ablations":  { en: "Ablations", zh: "消融" },
 
-  "tile.method":     { en: "PO-JEPA and the LF objective: architecture, losses, training.", zh: "PO-JEPA 与 LF 目标：结构、损失、训练。" },
+  "tile.method":     { en: "PO-JEPA: architecture, losses, training.", zh: "PO-JEPA：结构、损失、训练。" },
   "tile.dataset":    { en: "17 classical-mechanics scenes in textbook order (sketched above: tilting table, collision, spring, pendulum), each with sample videos.", zh: "按教材顺序排的 17 个经典力学场景（上图示意：倾斜桌面、碰撞、弹簧、单摆），每个都有样例视频。" },
   "tile.simulator":  { en: "Interactive MuJoCo tabletop sandbox: pushes, collisions, paired rollouts.", zh: "可交互的 MuJoCo 桌面沙盒：推、碰撞、成对样本。" },
-  "tile.exam":       { en: "How predictions are scored. Above: the model watches a pendulum, then predicts it 4 s ahead; black dot = truth, rings = predicted positions.", zh: "预测怎么判分。上图：模型先看单摆，再预测 4 秒后的位置；黑点是真值，圆圈是预测的位置。" },
+  "tile.exam": { en: "How predictions are scored. Above: an illustration of the scoring on a pendulum, not a PO-JEPA result. Black dot = truth; blue ring = an equation-based reference; red ring = a simple linear baseline.", zh: "预测怎么判分。上图是用单摆演示判分方法，不是 PO-JEPA 的结果。黑点是真值；蓝圈是按方程算的参照；红圈是简单的线性基线。" },
   "tile.results":    { en: "Main results across systems and baselines.", zh: "各系统、各基线上的主要结果。" },
   "tile.action-use": { en: "Does the model actually use the actions? Diagnostics.", zh: "模型是否真的用上了动作：诊断。" },
   "tile.ablations":  { en: "Which components matter.", zh: "哪些部件起作用。" }

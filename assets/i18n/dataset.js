@@ -69,8 +69,8 @@ SITE.add({
   "zh": "结论和进度"
  },
  "dataset.toc_reproduce": {
-  "en": "Reproduce these figures",
-  "zh": "重新生成本页的图"
+  "en": "How these figures were made",
+  "zh": "本页的图怎么来的"
  },
  "dataset.q_label": {
   "en": "Question.",
@@ -109,8 +109,8 @@ SITE.add({
   "zh": "17 个场景怎么排，才能让结果说明模型学到了哪一层物理？"
  },
  "dataset.design_p1": {
-  "en": "The dataset is organised in three levels. A <b>physics framework</b> is a whole discipline (here: classical mechanics). A <b>system</b> is a unit inside a framework defined by its structure and equations. A <b>scene</b> is the smallest unit: the visible configuration, the active mechanisms and the way actions act are fixed, and trajectories of a scene differ only in continuous coefficients, initial values, action sequence, noise and appearance. Systems follow the chapter order of OpenStax <i>University Physics</i>, Vol. 1; inside a system scenes go from simple to complex.",
-  "zh": "数据集分三级。<b>框架</b>是一门物理学科的整体（这里是经典力学）。<b>系统</b>是框架内按结构和公式分出的单位。<b>场景</b>是最小单位：可见构型、开着的机制和动作的作用方式都固定，同一场景的轨迹之间只变连续系数、初值、动作序列、噪声和外观。系统按 OpenStax《University Physics》第 1 卷的章节先后排，系统内的场景从简单排到复杂。"
+  "en": "The dataset is organised in three levels. A <b>physics framework</b> is a whole discipline (here: classical mechanics). A <b>system</b> is a unit inside a framework defined by its structure and equations. A <b>scene</b> is the smallest unit: the visible configuration, the active mechanisms and the way actions act are fixed, and trajectories of a scene differ only in continuous coefficients, initial values, action sequence, noise and appearance (exception: scenes 1.3, 2.2 and 2.3 mix trajectories with 2 or 3 bodies; each still counts as one scene). Systems follow the chapter order of OpenStax <i>University Physics</i>, Vol. 1; inside a system scenes go from simple to complex.",
+  "zh": "数据集分三级。<b>框架</b>是一门物理学科的整体（这里是经典力学）。<b>系统</b>是框架内按结构和公式分出的单位。<b>场景</b>是最小单位：可见构型、开着的机制和动作的作用方式都固定，同一场景的轨迹之间只变连续系数、初值、动作序列、噪声和外观（例外：场景 1.3、2.2、2.3 里混有 2 个或 3 个物体的轨迹，仍各算一个场景）。系统按 OpenStax《University Physics》第 1 卷的章节先后排，系统内的场景从简单排到复杂。"
  },
  "dataset.lad_top": {
   "en": "<b>Framework:</b> classical mechanics, in the chapter order of OpenStax <i>University Physics</i>, Vol. 1",
@@ -273,8 +273,8 @@ SITE.add({
   "zh": "图 1."
  },
  "dataset.lad_cap": {
-  "en": "<b>The scene order follows the textbook.</b> Each coloured block is a chapter we cover; it becomes one <i>system</i>, and its <i>scenes</i> go from simple to complex, each adding one physical ingredient. Grey chapters are planned but not in the first batch. Click a scene to jump to it.",
-  "zh": "<b>顺序就是教材的顺序。</b>每个彩色块是我们覆盖的一章，它对应一个<i>系统</i>；系统里的<i>场景</i>从简单到复杂，每往后一个多一样物理。灰色的章节已列入计划，不在第一批。点场景可跳转。"
+  "en": "<b>The scene order follows the textbook.</b> Each highlighted block is a group of related textbook chapters and becomes one <i>system</i>; within a system, scenes go from simple to complex by changing the number of bodies, how the action acts, or how bodies are coupled. Grey chapters are planned but not in the first batch. Scene 3.5 (spin from friction) already touches rotation (ch. 10). This is a mapping of chosen topics, not a full table of contents. Click a scene to jump to it.",
+  "zh": "<b>场景顺序跟着教材走。</b>每个高亮块是一组相关的教材章节，对应一个<i>系统</i>；系统里的场景由简到繁，每次改变物体数、动作的作用方式或物体间的耦合。灰色章节已列入计划，不在第一批。场景 3.5（摩擦带转）已经涉及转动（第 10 章）。这是选题和章节的对应，不是完整目录。点场景可跳转。"
  },
  "dataset.tab_sys_cap": {
   "en": "Systems and scenes",
@@ -313,8 +313,8 @@ SITE.add({
   "zh": "推·单盘 · 推·全部盘 · 推·多盘中的一个"
  },
  "dataset.sys1_l": {
-  "en": "a = F/m, kinetic friction, static-friction threshold",
-  "zh": "a = F/m，动摩擦减速，静摩擦阈值"
+  "en": "m·a = push + friction; kinetic friction, static-friction threshold",
+  "zh": "m·a = 推力 + 摩擦力；动摩擦减速，静摩擦阈值"
  },
  "dataset.sys2_n": {
   "en": "Momentum and collisions (ch. 9)",
@@ -361,12 +361,12 @@ SITE.add({
   "zh": "<b>一个训练样本是什么。</b>一个场景生成很多条轨迹；每条轨迹是一段 16 秒的视频，每个 tick 一个动作。训练和考卷都把它切成窗口：模型先读 32 tick 的上下文（画面和动作），再只凭未来的动作预测接下来 8 或 16 个 tick。隐藏的系数只能从上下文里推断。"
  },
  "dataset.design_p2": {
-  "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later systems of the book (energy, rotation, gravitation, waves, the MuJoCo sandbox) are listed but not scheduled for the first batch.",
-  "zh": "每条轨迹 64 个控制 tick（每 tick 0.25 秒，共 16 秒），画面 256 × 256 像素；模型先读登记的 32 tick 上下文再预测，系数不告诉模型。每个训练场景起步 2000 条（训练 1600 / 验证 200 / 测试 200）；学习曲线显示没饱和就往训练里加。教材后面的系统（能量、转动、引力、波、MuJoCo 沙盒综合）已列进目录，不在第一批。"
+  "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later textbook topics (work and energy, rotation, general gravitation beyond uniform gravity, waves) are listed but not scheduled for the first batch; the 3-D tabletop simulator is a separate tool with its own page.",
+  "zh": "每条轨迹 64 个控制 tick（每 tick 0.25 秒，共 16 秒），画面 256 × 256 像素；模型先读登记的 32 tick 上下文再预测，系数不告诉模型。每个训练场景起步 2000 条（训练 1600 / 验证 200 / 测试 200）；学习曲线显示没饱和就往训练里加。教材后面的主题（功和能、转动、匀强重力以外的一般引力、波）已列进目录，不在第一批；三维桌面仿真器是另一件工具，有自己的页面。"
  },
  "dataset.design_ta": {
-  "en": "Four textbook systems (16 scenes) plus one appended scene; within a system, each scene adds one new physical ingredient.",
-  "zh": "四个教材系统（16 个场景）加一个附加场景；系统内每往后一个场景，多一样新的物理。"
+  "en": "Four textbook systems (16 scenes) plus one appended scene; within a system, scenes get harder step by step.",
+  "zh": "四个教材系统（16 个场景）加一个附加场景；系统内的场景一步步变难。"
  },
  "dataset.actions_q": {
   "en": "How are actions chosen so that a model cannot cheat and every push matters?",
@@ -429,12 +429,12 @@ SITE.add({
   "zh": "<b>在端点角上标定。</b>所有削弱响应的系数（质量、刚度、阻尼、摩擦……）都取到训练区间端点，抽样推力 100% 过线时的幅值定为下限，再乘 1.2 余量、向上取到 0.01，用生产积分器换新种子复核。"
  },
  "dataset.vis_r2": {
-  "en": "<b>Post-generation acceptance.</b> After simulation every segment is judged again; if any segment whose 16-tick window fits in the clip stays under the line (a push into a wall included), the whole trajectory is discarded and regenerated with new coefficients, initial values and actions (protocol class kept). The rejection rate is reported per scene; above 1 % the parameters are revisited. Segments cut by the end of the clip are only counted.",
-  "zh": "<b>生成后验收。</b>仿真完再逐段判一次；只要有一段（16 tick 窗口完整在片内）不过线，包括推墙被挡住的，整条轨迹丢掉，换系数、初值、动作重新生成（协议类保持）。每个场景记录剔除率，超过 1% 回头改参数。被片尾截断的段只记数。"
+  "en": "<b>Post-generation acceptance.</b> After simulation every segment is judged again; if any segment whose 16-tick window fits in the clip stays under the line (a push into a wall included), the whole trajectory is discarded and regenerated with new coefficients, initial values and actions (protocol class kept). The rejection rate is reported per scene; above 1 % the parameters are revisited. A segment too close to the end of the clip for a full 16-tick window cannot be checked; such segments are counted and reported, not guaranteed.",
+  "zh": "<b>生成后验收。</b>仿真完再逐段判一次；只要有一段（16 tick 窗口完整在片内）不过线，包括推墙被挡住的，整条轨迹丢掉，换系数、初值、动作重新生成（协议类保持）。每个场景记录剔除率，超过 1% 回头改参数。离片尾太近、凑不满 16 tick 窗口的段没法判，只记数并报告，不作保证。"
  },
  "dataset.vis_r3": {
-  "en": "<b>Exam windows.</b> Target: at least 90 % of exam windows show a true displacement (or response) ≥ 10σ = 12.1 px. Cells that stay below are annotated, not hidden. A single tick may move at most 48 px (DG6, the measured readable range).",
-  "zh": "<b>考卷窗口。</b>目标：至少 90% 的考卷窗口真实位移（或响应）≥ 10σ = 12.1 像素；不过线的格子标注出来，不隐藏。单 tick 位移上限 48 像素（DG6，实测可读范围）。"
+  "en": "<b>Exam windows.</b> Target: at least 90 % of exam windows show a true displacement (or response) ≥ 10σ = 12.1 px. Cells that stay below are annotated, not hidden. Target: a single tick moves at most 48 px (the measured readable range); the pendulum does not meet this yet (section 8).",
+  "zh": "<b>考卷窗口。</b>目标：至少 90% 的考卷窗口真实位移（或响应）≥ 10σ = 12.1 像素；不过线的格子标注出来，不隐藏。目标：单 tick 位移不超过 48 像素（实测可读范围）；单摆目前还没达到（第 8 节）。"
  },
  "dataset.crit0_aria": {
   "en": "A pass on the end-point corner",
@@ -469,8 +469,8 @@ SITE.add({
   "zh": "<b>被剔除：推力把冰球顶在墙上。</b>推·单盘，端点角（质量最大、摩擦和阻力最大），编号 30859，这段动作 tick 30–45。白圈是去掉这段动作时冰球的位置。窗口内最大差 1.08 像素，对 3.63 像素线 → <b>整条丢掉重生成</b>。"
  },
  "dataset.vis_ta": {
-  "en": "A segment is kept only if removing it would move some body by at least 3.63 px (3σ). Trajectories with any invisible segment are regenerated, so the dataset contains no invisible actions.",
-  "zh": "一段动作只有在“去掉它会让某个物体位置变 3.63 像素（3σ）以上”时才保留；有任何一段看不见的轨迹整条重生成，所以数据集里没有看不见的动作。"
+  "en": "A segment counts as visible if removing it would move some body by at least 3.63 px (3σ). Any trajectory with an invisible segment inside a full check window is regenerated. Two limits: segments at the very end of a clip cannot be checked, and the bouncing-ball generator is not yet wired to this check. The 1.21 px read-out error σ is a development value measured on two scenes; it is re-measured per scene before the dataset is frozen.",
+  "zh": "一段动作只有在“去掉它会让某个物体位置变 3.63 像素（3σ）以上”时才算看得见；完整判窗内有任何一段看不见，整条轨迹重生成。两处限制：片尾最后几段没法判；弹球生成器还没接上这道验收。读数误差 σ = 1.21 像素是在两个场景上测的开发值，数据集冻结前逐场景重测。"
  },
  "dataset.legend_h": {
   "en": "How to read the videos",
@@ -505,16 +505,16 @@ SITE.add({
   "zh": "<b>模型看到什么：</b>只有原始渲染画面（物体、受推物体上的白环、画面里的墙）和动作数值。箭头、路径、倾斜框、下方条和所有文字都只画给读者看。"
  },
  "dataset.tilt_single_puck_aria0": {
-  "en": "Sample 1 of Tilting table: a puck speeds up steadily",
-  "zh": "倾斜桌面：冰球匀加速 样例 1"
+  "en": "Sample 1 of Tilting table, one puck: it slides downhill, speeding up steadily",
+  "zh": "倾斜桌面上一个冰球：沿下坡匀加速滑动 样例 1"
  },
  "dataset.tilt_single_puck_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 16 of 64 ticks; largest per-tick step 5.2 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 16 个 tick 有动作；单 tick 最大位移 5.2 像素。"
  },
  "dataset.tilt_single_puck_aria1": {
-  "en": "Sample 2 of Tilting table: a puck speeds up steadily",
-  "zh": "倾斜桌面：冰球匀加速 样例 2"
+  "en": "Sample 2 of Tilting table, one puck: it slides downhill, speeding up steadily",
+  "zh": "倾斜桌面上一个冰球：沿下坡匀加速滑动 样例 2"
  },
  "dataset.tilt_single_puck_cap1": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 34 of 64 ticks; largest per-tick step 11.1 px.",
@@ -605,20 +605,20 @@ SITE.add({
   "zh": "参数、最小幅值和验收核对"
  },
  "dataset.tilt_single_puck_title": {
-  "en": "Tilting table: a puck speeds up steadily",
-  "zh": "倾斜桌面：冰球匀加速"
+  "en": "Tilting table, one puck: it slides downhill, speeding up steadily",
+  "zh": "倾斜桌面上一个冰球：沿下坡匀加速滑动"
  },
  "dataset.projectile_aria0": {
-  "en": "Sample 1 of Thrown ball: a parabola under gravity",
-  "zh": "抛出的小球：重力下走抛物线 样例 1"
+  "en": "Sample 1 of Ball thrown in side view: a parabola under gravity (extra pushes possible)",
+  "zh": "侧视抛出的小球：重力下走抛物线（可额外施力） 样例 1"
  },
  "dataset.projectile_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 37 of 64 ticks; largest per-tick step 19.4 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 37 个 tick 有动作；单 tick 最大位移 19.4 像素。"
  },
  "dataset.projectile_aria1": {
-  "en": "Sample 2 of Thrown ball: a parabola under gravity",
-  "zh": "抛出的小球：重力下走抛物线 样例 2"
+  "en": "Sample 2 of Ball thrown in side view: a parabola under gravity (extra pushes possible)",
+  "zh": "侧视抛出的小球：重力下走抛物线（可额外施力） 样例 2"
  },
  "dataset.projectile_cap1": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 45 of 64 ticks; largest per-tick step 16.5 px.",
@@ -689,20 +689,20 @@ SITE.add({
   "zh": "带环小球上的红箭头是推力。两次推力之间小球走抛物线，碰到画面边缘弹回。"
  },
  "dataset.projectile_title": {
-  "en": "Thrown ball: a parabola under gravity",
-  "zh": "抛出的小球：重力下走抛物线"
+  "en": "Ball thrown in side view: a parabola under gravity (extra pushes possible)",
+  "zh": "侧视抛出的小球：重力下走抛物线（可额外施力）"
  },
  "dataset.tilt_many_pucks_aria0": {
-  "en": "Sample 1 of Tilting table, several pucks: all speed up equally, whatever their mass",
-  "zh": "倾斜桌面上几个冰球：不管多重，加速一样快 样例 1"
+  "en": "Sample 1 of Tilting table, several pucks of different mass: all speed up equally",
+  "zh": "倾斜桌面上几个质量不同的冰球：加速一样快 样例 1"
  },
  "dataset.tilt_many_pucks_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 19 of 64 ticks; largest per-tick step 11.0 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 19 个 tick 有动作；单 tick 最大位移 11.0 像素。"
  },
  "dataset.tilt_many_pucks_aria1": {
-  "en": "Sample 2 of Tilting table, several pucks: all speed up equally, whatever their mass",
-  "zh": "倾斜桌面上几个冰球：不管多重，加速一样快 样例 2"
+  "en": "Sample 2 of Tilting table, several pucks of different mass: all speed up equally",
+  "zh": "倾斜桌面上几个质量不同的冰球：加速一样快 样例 2"
  },
  "dataset.tilt_many_pucks_cap1": {
   "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class A (push, then release); action on in 31 of 64 ticks; largest per-tick step 4.6 px.",
@@ -761,28 +761,28 @@ SITE.add({
   "zh": "同一张倾斜桌面上两三个质量不同（隐藏）的冰球：同一倾斜让它们加速度一样（伽利略）。"
  },
  "dataset.tilt_many_pucks_look": {
-  "en": "Watch the pucks move in step while the blue tilt arrow is on, whatever their size.",
+  "en": "Watch the pucks move in step while the blue tilt arrow is on, whatever their (hidden) mass. Colours only tell the pucks apart.",
   "zh": "蓝色倾斜箭头亮着时，看几个冰球不管大小都同步加速。"
  },
  "dataset.tilt_many_pucks_title": {
-  "en": "Tilting table, several pucks: all speed up equally, whatever their mass",
-  "zh": "倾斜桌面上几个冰球：不管多重，加速一样快"
+  "en": "Tilting table, several pucks of different mass: all speed up equally",
+  "zh": "倾斜桌面上几个质量不同的冰球：加速一样快"
  },
  "dataset.sys-kinematics_intro": {
-  "en": "The action is an <b>acceleration</b> (tilting the table, or an extra push on the projectile): mass does not enter. This is the line between kinematics and Newton's laws.",
-  "zh": "动作直接给<b>加速度</b>（倾斜桌面，或给抛体加推力），质量不出场。这正是运动学和牛顿定律的分界。"
+  "en": "Here the action sets an <b>acceleration</b> directly (tilting the table, or an extra push on the projectile), so mass does not enter and the scenes test the description of motion. System 2 instead applies <b>forces</b>, where mass and friction matter. This is a difference in how the task is set up, not a different law of physics.",
+  "zh": "这里动作直接规定<b>加速度</b>（倾斜桌面，或给抛体加推力），质量不出场，考的是对运动的描述。系统 2 改为施加<b>力</b>，质量和摩擦才起作用。这是任务设定上的区别，不是两套物理定律。"
  },
  "dataset.push_single_puck_aria0": {
-  "en": "Sample 1 of Pushing a puck: F = ma, then friction stops it",
-  "zh": "推一个冰球：F = ma，推完被摩擦停住 样例 1"
+  "en": "Sample 1 of Pushing one puck on a table with friction: it speeds up, then slides to a stop",
+  "zh": "在有摩擦的桌面推一个冰球：加速，放手后滑停 样例 1"
  },
  "dataset.push_single_puck_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A (push, then release); action on in 32 of 64 ticks; largest per-tick step 28.5 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 28.5 像素。"
  },
  "dataset.push_single_puck_aria1": {
-  "en": "Sample 2 of Pushing a puck: F = ma, then friction stops it",
-  "zh": "推一个冰球：F = ma，推完被摩擦停住 样例 2"
+  "en": "Sample 2 of Pushing one puck on a table with friction: it speeds up, then slides to a stop",
+  "zh": "在有摩擦的桌面推一个冰球：加速，放手后滑停 样例 2"
  },
  "dataset.push_single_puck_cap1": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 48 of 64 ticks; largest per-tick step 16.7 px.",
@@ -793,8 +793,8 @@ SITE.add({
   "zh": "学什么"
  },
  "dataset.push_single_puck_learn_v": {
-  "en": "a = F/m; a push then slide to rest under kinetic friction; static-friction threshold",
-  "zh": "a = F/m；推一下在动摩擦下滑到停；静摩擦阈值"
+  "en": "m·a = push + friction; a push, then a slide to rest under kinetic friction; static-friction threshold",
+  "zh": "m·a = 推力 + 摩擦力；推一下在动摩擦下滑到停；静摩擦阈值"
  },
  "dataset.push_single_puck_act_l": {
   "en": "Action",
@@ -845,28 +845,28 @@ SITE.add({
   "zh": "位置题 H8 / H16：0.85 / 0.90；响应题 H8 / H16：0.99 / 1.00"
  },
  "dataset.push_single_puck_phys": {
-  "en": "A force pushes one puck of hidden mass on a table with friction: a = F/m, and a weak push does not beat static friction.",
-  "zh": "一个力推一个质量隐藏的冰球，桌面有摩擦：a = F/m，推力太小推不动（静摩擦）。"
+  "en": "A force pushes one puck of hidden mass on a table with friction: mass × acceleration = push + friction, and a weak push does not beat static friction.",
+  "zh": "一个力推一个质量隐藏的冰球，桌面有摩擦：质量 × 加速度 = 推力 + 摩擦力，推力太小推不动（静摩擦）。"
  },
  "dataset.push_single_puck_look": {
   "en": "The red arrow on the ringed puck is the force. After the push the puck slides and stops.",
   "zh": "带环冰球上的红箭头是推力。推完冰球滑一段后停下。"
  },
  "dataset.push_single_puck_title": {
-  "en": "Pushing a puck: F = ma, then friction stops it",
-  "zh": "推一个冰球：F = ma，推完被摩擦停住"
+  "en": "Pushing one puck on a table with friction: it speeds up, then slides to a stop",
+  "zh": "在有摩擦的桌面推一个冰球：加速，放手后滑停"
  },
  "dataset.push_all_pucks_aria0": {
-  "en": "Sample 1 of Same push on several pucks: the lighter ones go further",
-  "zh": "同样的力推几个冰球：越轻走得越远 样例 1"
+  "en": "Sample 1 of The same force on several pucks at once: lighter ones respond more",
+  "zh": "同时用同样的力推几个冰球：越轻反应越大 样例 1"
  },
  "dataset.push_all_pucks_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 28 of 64 ticks; largest per-tick step 35.5 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 28 个 tick 有动作；单 tick 最大位移 35.5 像素。"
  },
  "dataset.push_all_pucks_aria1": {
-  "en": "Sample 2 of Same push on several pucks: the lighter ones go further",
-  "zh": "同样的力推几个冰球：越轻走得越远 样例 2"
+  "en": "Sample 2 of The same force on several pucks at once: lighter ones respond more",
+  "zh": "同时用同样的力推几个冰球：越轻反应越大 样例 2"
  },
  "dataset.push_all_pucks_cap1": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 47 of 64 ticks; largest per-tick step 21.3 px.",
@@ -921,20 +921,20 @@ SITE.add({
   "zh": "每个冰球的红箭头一样，走的距离却不同。"
  },
  "dataset.push_all_pucks_title": {
-  "en": "Same push on several pucks: the lighter ones go further",
-  "zh": "同样的力推几个冰球：越轻走得越远"
+  "en": "The same force on several pucks at once: lighter ones respond more",
+  "zh": "同时用同样的力推几个冰球：越轻反应越大"
  },
  "dataset.push_one_puck_of_many_aria0": {
-  "en": "Sample 1 of Pushing one puck among several: the others move only if hit",
-  "zh": "几个冰球里只推一个：其他的被撞才动 样例 1"
+  "en": "Sample 1 of Several pucks, only the ringed one is pushed: the others move only if hit",
+  "zh": "几个冰球只推带环的那个：其他的被撞才动 样例 1"
  },
  "dataset.push_one_puck_of_many_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 43 of 64 ticks; largest per-tick step 15.9 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 43 个 tick 有动作；单 tick 最大位移 15.9 像素。"
  },
  "dataset.push_one_puck_of_many_aria1": {
-  "en": "Sample 2 of Pushing one puck among several: the others move only if hit",
-  "zh": "几个冰球里只推一个：其他的被撞才动 样例 2"
+  "en": "Sample 2 of Several pucks, only the ringed one is pushed: the others move only if hit",
+  "zh": "几个冰球只推带环的那个：其他的被撞才动 样例 2"
  },
  "dataset.push_one_puck_of_many_cap1": {
   "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 36 of 64 ticks; largest per-tick step 11.6 px.",
@@ -989,24 +989,24 @@ SITE.add({
   "zh": "只有带环的冰球有红箭头；其他冰球没被撞就不动。"
  },
  "dataset.push_one_puck_of_many_title": {
-  "en": "Pushing one puck among several: the others move only if hit",
-  "zh": "几个冰球里只推一个：其他的被撞才动"
+  "en": "Several pucks, only the ringed one is pushed: the others move only if hit",
+  "zh": "几个冰球只推带环的那个：其他的被撞才动"
  },
  "dataset.sys-newton_intro": {
   "en": "Now the action is a <b>force</b> F0·u on a puck of hidden mass; with friction, a push must beat static friction before anything moves.",
   "zh": "动作变成作用在冰球上的<b>力</b> F0·u，质量隐藏；有摩擦时推力要先大过静摩擦才推得动。"
  },
  "dataset.two_disc_aria0": {
-  "en": "Sample 1 of Two discs collide: momentum is conserved",
-  "zh": "两个圆盘相撞：动量守恒 样例 1"
+  "en": "Sample 1 of One disc hits another on an air table: momentum is conserved",
+  "zh": "气垫桌上一个盘撞另一个：动量守恒 样例 1"
  },
  "dataset.two_disc_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 10.4 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 10.4 像素。"
  },
  "dataset.two_disc_aria1": {
-  "en": "Sample 2 of Two discs collide: momentum is conserved",
-  "zh": "两个圆盘相撞：动量守恒 样例 2"
+  "en": "Sample 2 of One disc hits another on an air table: momentum is conserved",
+  "zh": "气垫桌上一个盘撞另一个：动量守恒 样例 2"
  },
  "dataset.two_disc_cap1": {
   "en": "Sample trajectory 15, drawn the way training trajectories will be, protocol class A (push, then release); action on in 44 of 64 ticks; largest per-tick step 11.0 px.",
@@ -1077,20 +1077,20 @@ SITE.add({
   "zh": "第一次碰撞特意安排在片内发生。左上角蓝箭头是倾斜桌面，对所有盘都起作用。"
  },
  "dataset.two_disc_title": {
-  "en": "Two discs collide: momentum is conserved",
-  "zh": "两个圆盘相撞：动量守恒"
+  "en": "One disc hits another on an air table: momentum is conserved",
+  "zh": "气垫桌上一个盘撞另一个：动量守恒"
  },
  "dataset.wall_return_aria0": {
-  "en": "Sample 1 of Bounce off a wall, then hit a disc",
-  "zh": "先撞墙反弹，再撞另一个盘 样例 1"
+  "en": "Sample 1 of A disc bounces off a wall, then hits a second disc",
+  "zh": "一个盘先撞墙反弹，再撞第二个盘 样例 1"
  },
  "dataset.wall_return_cap0": {
   "en": "Sample trajectory 6, drawn the way training trajectories will be, protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 19.5 px.",
   "zh": "样例第 6 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 19.5 像素。"
  },
  "dataset.wall_return_aria1": {
-  "en": "Sample 2 of Bounce off a wall, then hit a disc",
-  "zh": "先撞墙反弹，再撞另一个盘 样例 2"
+  "en": "Sample 2 of A disc bounces off a wall, then hits a second disc",
+  "zh": "一个盘先撞墙反弹，再撞第二个盘 样例 2"
  },
  "dataset.wall_return_cap1": {
   "en": "Sample trajectory 13, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 12.8 px.",
@@ -1121,20 +1121,20 @@ SITE.add({
   "zh": "画面边缘就是墙。先看撞墙反弹，再看盘盘相撞。"
  },
  "dataset.wall_return_title": {
-  "en": "Bounce off a wall, then hit a disc",
-  "zh": "先撞墙反弹，再撞另一个盘"
+  "en": "A disc bounces off a wall, then hits a second disc",
+  "zh": "一个盘先撞墙反弹，再撞第二个盘"
  },
  "dataset.three_disc_aria0": {
-  "en": "Sample 1 of Three discs: a chain of collisions",
-  "zh": "三个圆盘：连环碰撞 样例 1"
+  "en": "Sample 1 of Three discs: the first hits the second, which hits the third",
+  "zh": "三个盘：第一个撞第二个，第二个再撞第三个 样例 1"
  },
  "dataset.three_disc_cap0": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 40 of 64 ticks; largest per-tick step 9.6 px.",
   "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 40 个 tick 有动作；单 tick 最大位移 9.6 像素。"
  },
  "dataset.three_disc_aria1": {
-  "en": "Sample 2 of Three discs: a chain of collisions",
-  "zh": "三个圆盘：连环碰撞 样例 2"
+  "en": "Sample 2 of Three discs: the first hits the second, which hits the third",
+  "zh": "三个盘：第一个撞第二个，第二个再撞第三个 样例 2"
  },
  "dataset.three_disc_cap1": {
   "en": "Sample trajectory 7, drawn the way training trajectories will be, protocol class B (short pulse); action on in 5 of 64 ticks; largest per-tick step 12.2 px.",
@@ -1165,20 +1165,20 @@ SITE.add({
   "zh": "看一个盘撞第二个、第二个再撞第三个。"
  },
  "dataset.three_disc_title": {
-  "en": "Three discs: a chain of collisions",
-  "zh": "三个圆盘：连环碰撞"
+  "en": "Three discs: the first hits the second, which hits the third",
+  "zh": "三个盘：第一个撞第二个，第二个再撞第三个"
  },
  "dataset.bouncing_balls_aria0": {
-  "en": "Sample 1 of Balls bouncing in a box",
-  "zh": "盒子里互相碰撞的球 样例 1"
+  "en": "Sample 1 of Three balls in a box: only one is pushed, the others move when hit",
+  "zh": "盒子里三个球：只推一个，其余被撞才动 样例 1"
  },
  "dataset.bouncing_balls_cap0": {
   "en": "Trajectory 1 of a training-distribution batch (scene model, production step, seed 31), protocol class A (push, then release); action on in 29 of 64 ticks; largest per-tick step 23.7 px.",
   "zh": "训练分布一批样本里的第 1 条（场景模型，生产步进，种子 31），动作类 A（推一下再放手）；64 tick 里 29 个 tick 有动作；单 tick 最大位移 23.7 像素。"
  },
  "dataset.bouncing_balls_aria1": {
-  "en": "Sample 2 of Balls bouncing in a box",
-  "zh": "盒子里互相碰撞的球 样例 2"
+  "en": "Sample 2 of Three balls in a box: only one is pushed, the others move when hit",
+  "zh": "盒子里三个球：只推一个，其余被撞才动 样例 2"
  },
  "dataset.bouncing_balls_cap1": {
   "en": "Trajectory 3 of a training-distribution batch (scene model, production step, seed 31), protocol class B (short pulse); action on in 12 of 64 ticks; largest per-tick step 25.1 px.",
@@ -1253,20 +1253,20 @@ SITE.add({
   "zh": "灰框是盒壁。红箭头标出被推的球。"
  },
  "dataset.bouncing_balls_title": {
-  "en": "Balls bouncing in a box",
-  "zh": "盒子里互相碰撞的球"
+  "en": "Three balls in a box: only one is pushed, the others move when hit",
+  "zh": "盒子里三个球：只推一个，其余被撞才动"
  },
  "dataset.spin_friction_aria0": {
-  "en": "Sample 1 of Glancing collisions: friction makes discs spin",
-  "zh": "擦边碰撞：摩擦让圆盘转起来 样例 1"
+  "en": "Sample 1 of Glancing collisions: sliding friction at contact makes discs spin",
+  "zh": "擦边碰撞：接触处的摩擦让圆盘转起来 样例 1"
  },
  "dataset.spin_friction_cap0": {
   "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 26 of 64 ticks; largest per-tick step 14.4 px.",
   "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 26 个 tick 有动作；单 tick 最大位移 14.4 像素。"
  },
  "dataset.spin_friction_aria1": {
-  "en": "Sample 2 of Glancing collisions: friction makes discs spin",
-  "zh": "擦边碰撞：摩擦让圆盘转起来 样例 2"
+  "en": "Sample 2 of Glancing collisions: sliding friction at contact makes discs spin",
+  "zh": "擦边碰撞：接触处的摩擦让圆盘转起来 样例 2"
  },
  "dataset.spin_friction_cap1": {
   "en": "Sample trajectory 12, drawn the way training trajectories will be, protocol class A (push, then release); action on in 28 of 64 ticks; largest per-tick step 10.4 px.",
@@ -1305,24 +1305,24 @@ SITE.add({
   "zh": "每个盘上的白色短线标出朝向；擦碰之后它会转。"
  },
  "dataset.spin_friction_title": {
-  "en": "Glancing collisions: friction makes discs spin",
-  "zh": "擦边碰撞：摩擦让圆盘转起来"
+  "en": "Glancing collisions: sliding friction at contact makes discs spin",
+  "zh": "擦边碰撞：接触处的摩擦让圆盘转起来"
  },
  "dataset.sys-collisions_intro": {
-  "en": "Discs of hidden, unequal masses on an air table. Masses and restitution are visible <i>only</i> through collisions, so the first contact of each trajectory is aimed to happen inside the clip. Four scenes share one action row and one amplitude-floor table.",
-  "zh": "气垫桌上质量不等（隐藏）的圆盘。质量和恢复系数<i>只能</i>从碰撞里看出来，所以每条轨迹的第一次碰撞是瞄准的，保证发生在片内。前四个场景共用一行动作设定和一张最小幅值表。"
+  "en": "Discs of hidden, unequal masses on an air table. Masses and restitution are visible <i>only</i> through collisions, so the first contact of each trajectory is aimed to happen inside the clip. Scenes 3.1, 3.2, 3.3 and 3.5 share one action row and one amplitude-floor table; 3.4 (bouncing balls) has its own.",
+  "zh": "气垫桌上质量不等（隐藏）的圆盘。质量和恢复系数<i>只能</i>从碰撞里看出来，所以每条轨迹的第一次碰撞是瞄准的，保证发生在片内。场景 3.1、3.2、3.3、3.5 共用一行动作设定和一张最小幅值表；3.4（弹球）单独设定。"
  },
  "dataset.spring_oscillator_aria0": {
-  "en": "Sample 1 of Mass on a spring: oscillation with period 2π√(m/k)",
-  "zh": "弹簧上的物块：周期 2π√(m/k) 的振动 样例 1"
+  "en": "Sample 1 of A puck tied to a fixed peg by a spring: it oscillates after a push",
+  "zh": "用弹簧拴在固定钉上的冰球：受推后来回振动 样例 1"
  },
  "dataset.spring_oscillator_cap0": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 46 of 64 ticks; largest per-tick step 10.8 px.",
   "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 10.8 像素。"
  },
  "dataset.spring_oscillator_aria1": {
-  "en": "Sample 2 of Mass on a spring: oscillation with period 2π√(m/k)",
-  "zh": "弹簧上的物块：周期 2π√(m/k) 的振动 样例 2"
+  "en": "Sample 2 of A puck tied to a fixed peg by a spring: it oscillates after a push",
+  "zh": "用弹簧拴在固定钉上的冰球：受推后来回振动 样例 2"
  },
  "dataset.spring_oscillator_cap1": {
   "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class B (short pulse); action on in 15 of 64 ticks; largest per-tick step 5.7 px.",
@@ -1393,20 +1393,20 @@ SITE.add({
   "zh": "灰色锯齿线是弹簧，灰点是固定钉，红箭头是推力。"
  },
  "dataset.spring_oscillator_title": {
-  "en": "Mass on a spring: oscillation with period 2π√(m/k)",
-  "zh": "弹簧上的物块：周期 2π√(m/k) 的振动"
+  "en": "A puck tied to a fixed peg by a spring: it oscillates after a push",
+  "zh": "用弹簧拴在固定钉上的冰球：受推后来回振动"
  },
  "dataset.pendulum_aria0": {
-  "en": "Sample 1 of Pendulum driven by a torque",
-  "zh": "受力矩驱动的单摆 样例 1"
+  "en": "Sample 1 of Pendulum swinging on a fixed pivot, driven by a turning push (torque)",
+  "zh": "绕固定支点摆动的单摆，由转动推力（力矩）驱动 样例 1"
  },
  "dataset.pendulum_cap0": {
   "en": "Trajectory 1 of a training-distribution batch (scene model, production step, seed 31), protocol class A (push, then release); action on in 23 of 64 ticks; largest per-tick step 60.6 px.",
   "zh": "训练分布一批样本里的第 1 条（场景模型，生产步进，种子 31），动作类 A（推一下再放手）；64 tick 里 23 个 tick 有动作；单 tick 最大位移 60.6 像素。"
  },
  "dataset.pendulum_aria1": {
-  "en": "Sample 2 of Pendulum driven by a torque",
-  "zh": "受力矩驱动的单摆 样例 2"
+  "en": "Sample 2 of Pendulum swinging on a fixed pivot, driven by a turning push (torque)",
+  "zh": "绕固定支点摆动的单摆，由转动推力（力矩）驱动 样例 2"
  },
  "dataset.pendulum_cap1": {
   "en": "Trajectory 3 of a training-distribution batch (scene model, production step, seed 31), protocol class B (short pulse); action on in 11 of 64 ticks; largest per-tick step 17.0 px.",
@@ -1468,6 +1468,10 @@ SITE.add({
   "en": "position H8 / H16: 0.94 / 0.95; response H8 / H16: 1.00 / 0.98",
   "zh": "位置题 H8 / H16：0.94 / 0.95；响应题 H8 / H16：1.00 / 0.98"
  },
+ "dataset.open48": {
+  "en": "open point: 7.1 % of ticks exceed 48 px",
+  "zh": "待定：7.1% 的 tick 超 48 像素"
+ },
  "dataset.pendulum_note": {
   "en": "Open: 7.1 % of ticks move more than 48 px (mostly from the initial angular velocity U(−3, 3) rad/s); whether to narrow it is pending.",
   "zh": "待定：7.1% 的 tick 位移超过 48 像素（主要来自初始角速度 U(−3, 3) rad/s），要不要收窄还没定。"
@@ -1481,20 +1485,20 @@ SITE.add({
   "zh": "摆杆挂在画面中心。视频下方条形显示力矩（红色 = 有力矩）。"
  },
  "dataset.pendulum_title": {
-  "en": "Pendulum driven by a torque",
-  "zh": "受力矩驱动的单摆"
+  "en": "Pendulum swinging on a fixed pivot, driven by a turning push (torque)",
+  "zh": "绕固定支点摆动的单摆，由转动推力（力矩）驱动"
  },
  "dataset.dumbbell_aria0": {
-  "en": "Sample 1 of Two masses joined by a spring",
-  "zh": "一根弹簧连着的两个物块 样例 1"
+  "en": "Sample 1 of Two free discs joined by one spring",
+  "zh": "一根弹簧连着的两个自由圆盘 样例 1"
  },
  "dataset.dumbbell_cap0": {
   "en": "Sample trajectory 10, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 16.8 px.",
   "zh": "样例第 10 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 16.8 像素。"
  },
  "dataset.dumbbell_aria1": {
-  "en": "Sample 2 of Two masses joined by a spring",
-  "zh": "一根弹簧连着的两个物块 样例 2"
+  "en": "Sample 2 of Two free discs joined by one spring",
+  "zh": "一根弹簧连着的两个自由圆盘 样例 2"
  },
  "dataset.dumbbell_cap1": {
   "en": "Sample trajectory 11, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 9.8 px.",
@@ -1553,8 +1557,8 @@ SITE.add({
   "zh": "正在修改"
  },
  "dataset.dumbbell_note": {
-  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (no net force on the centre of mass; the pushes can still turn the network), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
+  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（不给质心加净外力；两推不共线时网络仍可能转动），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
  },
  "dataset.dumbbell_phys": {
   "en": "Two free discs joined by one spring: centre-of-mass motion plus a relative oscillation.",
@@ -1565,20 +1569,20 @@ SITE.add({
   "zh": "推带环的盘（红箭头），弹簧带着另一个盘跟着走、来回振。"
  },
  "dataset.dumbbell_title": {
-  "en": "Two masses joined by a spring",
-  "zh": "一根弹簧连着的两个物块"
+  "en": "Two free discs joined by one spring",
+  "zh": "一根弹簧连着的两个自由圆盘"
  },
  "dataset.open_chain_aria0": {
-  "en": "Sample 1 of Three masses in a row, joined by two springs",
-  "zh": "两根弹簧串起的三个物块 样例 1"
+  "en": "Sample 1 of Three free discs in a row, joined by two springs",
+  "zh": "两根弹簧串成一排的三个自由圆盘 样例 1"
  },
  "dataset.open_chain_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 25.1 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 25.1 像素。"
  },
  "dataset.open_chain_aria1": {
-  "en": "Sample 2 of Three masses in a row, joined by two springs",
-  "zh": "两根弹簧串起的三个物块 样例 2"
+  "en": "Sample 2 of Three free discs in a row, joined by two springs",
+  "zh": "两根弹簧串成一排的三个自由圆盘 样例 2"
  },
  "dataset.open_chain_cap1": {
   "en": "Sample trajectory 9, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 50 of 64 ticks; largest per-tick step 13.5 px.",
@@ -1649,20 +1653,20 @@ SITE.add({
   "zh": "红箭头推带环的端盘，运动沿着链传下去。"
  },
  "dataset.open_chain_title": {
-  "en": "Three masses in a row, joined by two springs",
-  "zh": "两根弹簧串起的三个物块"
+  "en": "Three free discs in a row, joined by two springs",
+  "zh": "两根弹簧串成一排的三个自由圆盘"
  },
  "dataset.triangle_aria0": {
-  "en": "Sample 1 of Three masses in a triangle of springs",
-  "zh": "三根弹簧连成三角形的三个物块 样例 1"
+  "en": "Sample 1 of Three free discs joined by three springs in a triangle",
+  "zh": "三根弹簧连成三角形的三个自由圆盘 样例 1"
  },
  "dataset.triangle_cap0": {
   "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 32 of 64 ticks; largest per-tick step 9.0 px.",
   "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 9.0 像素。"
  },
  "dataset.triangle_aria1": {
-  "en": "Sample 2 of Three masses in a triangle of springs",
-  "zh": "三根弹簧连成三角形的三个物块 样例 2"
+  "en": "Sample 2 of Three free discs joined by three springs in a triangle",
+  "zh": "三根弹簧连成三角形的三个自由圆盘 样例 2"
  },
  "dataset.triangle_cap1": {
   "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 7.5 px.",
@@ -1717,8 +1721,8 @@ SITE.add({
   "zh": "端点角 4 × 300 条：0 段不过线；但 58% 的轨迹撞墙"
  },
  "dataset.triangle_note": {
-  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (no net force on the centre of mass; the pushes can still turn the network), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
+  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（不给质心加净外力；两推不共线时网络仍可能转动），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
  },
  "dataset.triangle_phys": {
   "en": "Three discs joined in a triangle by three springs: three coupled springs and their normal modes.",
@@ -1729,24 +1733,24 @@ SITE.add({
   "zh": "推带环的盘，看三角形被拉伸、来回振动。"
  },
  "dataset.triangle_title": {
-  "en": "Three masses in a triangle of springs",
-  "zh": "三根弹簧连成三角形的三个物块"
+  "en": "Three free discs joined by three springs in a triangle",
+  "zh": "三根弹簧连成三角形的三个自由圆盘"
  },
  "dataset.sys-oscillations_intro": {
-  "en": "Restoring forces: a spring to a peg, gravity on a pendulum, springs between free discs. Scenes go from one degree of freedom to normal modes of a triangle.",
-  "zh": "回复力：拴在钉子上的弹簧、单摆的重力、自由圆盘之间的弹簧。场景从一个自由度排到三角形的简正模。"
+  "en": "Restoring forces: a spring to a peg, gravity on a pendulum, springs between free discs. Scenes go from one body on a spring to normal modes of a triangle. Period formulas are undamped, small-amplitude references; driven, damped or large-swing trajectories are not expected to match them exactly.",
+  "zh": "回复力：拴在钉子上的弹簧、单摆的重力、自由圆盘之间的弹簧。场景从弹簧上的一个物体排到三角形的简正模。周期公式是无阻尼、小振幅的参考值；受驱、有阻尼或大幅摆动的轨迹不要求逐条吻合。"
  },
  "dataset.double_well_aria0": {
-  "en": "Sample 1 of Particle in honey with two valleys: it stays in one until pushed over",
-  "zh": "蜂蜜里的双谷粒子：不推过山脊就留在一个谷里 样例 1"
+  "en": "Sample 1 of Particle in a hidden two-valley landscape, as if in honey: a push can carry it over the ridge",
+  "zh": "隐藏双谷地形里的粒子，像在蜂蜜里：推够了才翻过坡顶 样例 1"
  },
  "dataset.double_well_cap0": {
   "en": "Trajectory 1 of a training-distribution batch (scene model, production step, seed 31), protocol class A (push, then release); action on in 27 of 64 ticks; largest per-tick step 32.3 px.",
   "zh": "训练分布一批样本里的第 1 条（场景模型，生产步进，种子 31），动作类 A（推一下再放手）；64 tick 里 27 个 tick 有动作；单 tick 最大位移 32.3 像素。"
  },
  "dataset.double_well_aria1": {
-  "en": "Sample 2 of Particle in honey with two valleys: it stays in one until pushed over",
-  "zh": "蜂蜜里的双谷粒子：不推过山脊就留在一个谷里 样例 2"
+  "en": "Sample 2 of Particle in a hidden two-valley landscape, as if in honey: a push can carry it over the ridge",
+  "zh": "隐藏双谷地形里的粒子，像在蜂蜜里：推够了才翻过坡顶 样例 2"
  },
  "dataset.double_well_cap1": {
   "en": "Trajectory 2 of a training-distribution batch (scene model, production step, seed 31), protocol class B (short pulse); action on in 12 of 64 ticks; largest per-tick step 31.3 px.",
@@ -1809,8 +1813,8 @@ SITE.add({
   "zh": "视频里不画地形。红箭头是推力；不推时粒子自己滑回谷底。"
  },
  "dataset.double_well_title": {
-  "en": "Particle in honey with two valleys: it stays in one until pushed over",
-  "zh": "蜂蜜里的双谷粒子：不推过山脊就留在一个谷里"
+  "en": "Particle in a hidden two-valley landscape, as if in honey: a push can carry it over the ridge",
+  "zh": "隐藏双谷地形里的粒子，像在蜂蜜里：推够了才翻过坡顶"
  },
  "dataset.appended_intro": {
   "en": "Beyond the basic textbook: overdamped motion in a two-well landscape (like a bead pushed over a ridge in honey). It is a main scene of the primary study and keeps that role.",
@@ -1933,8 +1937,8 @@ SITE.add({
   "zh": "关于数据集，现在能说什么，还有什么没定？"
  },
  "dataset.concl0": {
-  "en": "<b>Settled:</b> 15 of 17 scenes have their parameters, amplitude floors and acceptance checks fixed; on the weakest parameter corner, at most 0.99 % of trajectories are rejected per scene, all for pushes into a wall.",
-  "zh": "<b>已定：</b>17 个场景里 15 个的参数、最小幅值和验收核对都已定；在最弱的参数角上，每个场景最多剔除 0.99% 的轨迹，全是推墙。"
+  "en": "<b>Checked in simulation:</b> 14 of 17 scenes have their parameters, amplitude floors and acceptance checks fixed; on the weakest parameter corner, at most 0.99 % of trajectories are rejected per scene, all for pushes into a wall.",
+  "zh": "<b>仿真核对已过：</b>17 个场景里 14 个的参数、最小幅值和验收核对都已定；在最弱的参数角上，每个场景最多剔除 0.99% 的轨迹，全是推墙。"
  },
  "dataset.concl1": {
   "en": "<b>Open:</b> the two spring-network scenes are being changed to paired opposite pushes; the pendulum has one open point (7.1 % of ticks move more than 48 px).",
@@ -1965,8 +1969,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.s0_n": {
-  "en": "code review; merge with the disc-contact fix",
-  "zh": "代码审核；和盘接触修复一起合入"
+  "en": "code review; merge with a contact fix",
+  "zh": "代码审核；和一处接触修复一起合入"
  },
  "dataset.s1_p": {
   "en": "Projectile, spring oscillator, open chain",
@@ -1997,12 +2001,12 @@ SITE.add({
   "zh": "单摆（力矩）"
  },
  "dataset.s3_s": {
-  "en": "settled, one open point",
-  "zh": "已定，一处待定"
+  "en": "does not yet meet the 48 px limit",
+  "zh": "还没达到 48 像素上限"
  },
  "dataset.s3_n": {
-  "en": "decide the 48 px share; code review",
-  "zh": "定 48 像素超限怎么处理；代码审核"
+  "en": "narrow the initial spin or relax the limit; code review",
+  "zh": "收窄初始角速度或放宽上限；代码审核"
  },
  "dataset.s4_p": {
   "en": "Dumbbell, triangle (spring network)",
@@ -2025,12 +2029,12 @@ SITE.add({
   "zh": "还没集成"
  },
  "dataset.s5_n": {
-  "en": "integration branch, full regression, encoding, learning curves",
-  "zh": "集成分支、全量回归、编码、学习曲线"
+  "en": "integrate, full regression tests, encoding, learning curves",
+  "zh": "集成、全量回归测试、编码、学习曲线"
  },
  "dataset.rep_p": {
-  "en": "Every video and figure on this page is rendered by <code>scripts/dataset/make_all.sh</code> with the repository's own generators (nothing is drawn by hand); the page itself is built by <code>scripts/dataset/build_page.py</code>. Each sample has a JSON file next to it with its trajectory id, class, coefficients and acceptance record. Code used:",
-  "zh": "本页所有视频和图都由 <code>scripts/dataset/make_all.sh</code> 用仓库自己的生成器渲染（没有手画的）；页面由 <code>scripts/dataset/build_page.py</code> 生成。每个样例旁边有一个 JSON，记着轨迹编号、动作类、系数和验收记录。所用代码："
+  "en": "Every video and figure on this page is rendered from the project's own generator code (nothing is drawn by hand), and each sample keeps a record of its trajectory id, protocol class, coefficients and acceptance check. The generator code and these records are <b>not public yet</b>; they will be released with the paper. Until then this page cannot be reproduced independently.",
+  "zh": "本页所有视频和图都由项目自己的生成器代码渲染（没有手画的），每个样例都留有记录：轨迹编号、动作类、系数和验收结果。生成器代码和这些记录<b>还没公开</b>，会随论文一起发布；在那之前，本页无法由他人独立复现。"
  },
  "dataset.glance_h": {
   "en": "The dataset at a glance",

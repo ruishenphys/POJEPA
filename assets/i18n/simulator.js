@@ -8,17 +8,25 @@ SITE.add({
   "en": "rejected / counterexample",
   "zh": "被剔除 / 反例"
  },
+ "sim.badge.preview": {
+  "en": "preview",
+  "zh": "预览"
+ },
  "sim.h1": {
   "en": "Tabletop Sandbox: a reproducible physics simulator for world models",
   "zh": "桌面沙盒：给世界模型用的可复现物理仿真器"
  },
  "sim.subtitle": {
-  "en": "A pusher and one to four rigid objects on a 1 m table, simulated with the MuJoCo physics engine. Its physics core is a copy of the generator of our training data, and it is offered to other researchers as an interactive simulator: twelve ready-made experiments, every physical parameter adjustable, step-by-step and Gymnasium (standard reinforcement-learning environment) interfaces, and paired rollouts that differ only in the action.",
-  "zh": "一根推杆和一到四个刚体在 1 米见方的桌面上，用 MuJoCo 物理引擎仿真。它的物理内核是我们训练数据生成器的拷贝，同时作为可交互仿真器提供给其他研究者：12 个现成实验、所有物理参数可调、逐步接口和 Gymnasium（强化学习的标准环境接口）接口，以及只在动作上不同的成对样本。"
+  "en": "A pusher and one to four rigid objects on a 1 m table, simulated with the MuJoCo physics engine. Its physics core is a copy of the generator of our training data, and it is offered to other researchers as an interactive simulator: ten ready-made physics experiments plus two usage modes, every physical parameter adjustable, step-by-step and Gymnasium (standard reinforcement-learning environment) interfaces, and paired rollouts that differ only in the action.",
+  "zh": "一根推杆和一到四个刚体在 1 米见方的桌面上，用 MuJoCo 物理引擎仿真。它的物理内核是我们训练数据生成器的拷贝，同时作为可交互仿真器提供给其他研究者：10 个现成物理实验加 2 种用法、所有物理参数可调、逐步接口和 Gymnasium（强化学习的标准环境接口）接口，以及只在动作上不同的成对样本。"
+ },
+ "sim.hero.preview": {
+  "en": "This page shows recorded demonstrations. The Python package is not public yet; code on this page is a preview of its interface.",
+  "zh": "本页展示的是录制好的演示。Python 包还没有公开；页面上的代码是接口预览。"
  },
  "sim.btn.glance": {
-  "en": "12 experiments at a glance",
-  "zh": "12 个实验一览"
+  "en": "Experiments at a glance",
+  "zh": "实验一览"
  },
  "sim.btn.api": {
   "en": "How to use it",
@@ -37,8 +45,8 @@ SITE.add({
   "zh": "沙盒里运行的六类实验"
  },
  "sim.fig.teaser": {
-  "en": "Six of the twelve experiments, rendered by the simulator from its shipped configurations. Top: a pusher strikes a light sphere; two pucks collide head-on; the pusher drives the bottom box of a stack. Bottom: two blocks oscillate on a spring; a box slides down a tilted table; a block slides off the table edge.",
-  "zh": "仿真器按自带配置渲染的 12 个实验中的六个。上排：推杆撞一个轻球；两个滑块正碰；推杆推一摞两只箱子的底箱。下排：弹簧连着的两块来回振荡；箱子在倾斜桌面上下滑；方块滑出桌沿。"
+  "en": "Six of the ten experiments, rendered by the simulator from its shipped configurations. Top: a pusher strikes a light sphere; two pucks collide head-on; the pusher drives the bottom box of a stack. Bottom: two blocks oscillate on a spring; a box slides down a tilted table; a block slides off the table edge.",
+  "zh": "仿真器按自带配置渲染的 10 个实验中的六个。上排：推杆撞一个轻球；两个滑块正碰；推杆推一摞两只箱子的底箱。下排：弹簧连着的两块来回振荡；箱子在倾斜桌面上下滑；方块滑出桌沿。"
  },
  "sim.figlabel1": {
   "en": "Figure 1.",
@@ -53,8 +61,8 @@ SITE.add({
   "zh": "仿真的是什么"
  },
  "sim.toc.2": {
-  "en": "Twelve experiments at a glance",
-  "zh": "12 个实验一览"
+  "en": "Ten experiments and two usage modes",
+  "zh": "实验一览：10 个实验和 2 种用法"
  },
  "sim.toc.3": {
   "en": "Does the physics match mechanics?",
@@ -77,8 +85,8 @@ SITE.add({
   "zh": "把动作的作用单独拿出来"
  },
  "sim.toc.8": {
-  "en": "Every pusher command has a visible effect",
-  "zh": "每段推杆指令都看得见"
+  "en": "Pusher visibility",
+  "zh": "推杆可见性"
  },
  "sim.toc.9": {
   "en": "Known limitations",
@@ -216,13 +224,53 @@ SITE.add({
   "en": "every body (the dataset rule)",
   "zh": "所有物体（数据集规则）"
  },
+ "sim.tt.note": {
+  "en": "The sandbox uses shorter clips (4 s) at a finer tick than the physics dataset, so its models read 8 ticks (1 s) of context instead of 32 ticks (8 s); visibility is checked on the pusher instead of on every body (Section 8). Numbers from the two are not directly comparable tick for tick.",
+  "zh": "沙盒的每条更短（4 s）、每拍更细，所以模型读 8 拍（1 s）上下文，而数据集读 32 拍（8 s）；可见性看推杆，而不是看所有物体（第 8 节）。两边的数字不能按拍直接比较。"
+ },
+ "sim.ia.h": {
+  "en": "What the model sees and what only the simulator knows",
+  "zh": "模型看得到什么，只有仿真器知道什么"
+ },
+ "sim.ia.c0": {
+  "en": "Quantity",
+  "zh": "量"
+ },
+ "sim.ia.c1": {
+  "en": "World-model input",
+  "zh": "世界模型输入"
+ },
+ "sim.ia.c2": {
+  "en": "Simulator / evaluation only",
+  "zh": "只在仿真器或评测里"
+ },
+ "sim.ia.r1": {
+  "en": "Images (256 × 256)",
+  "zh": "图像（256 × 256）"
+ },
+ "sim.ia.r2": {
+  "en": "Pusher commands u",
+  "zh": "推杆指令 u"
+ },
+ "sim.ia.r3": {
+  "en": "Full physical state (positions, orientations, velocities; 56 numbers)",
+  "zh": "完整物理状态（位置、朝向、速度；56 个数）"
+ },
+ "sim.ia.r4": {
+  "en": "Coefficients (mass, μ, restitution, spring stiffness, tilt)",
+  "zh": "系数（质量、μ、恢复系数、弹簧刚度、倾角）"
+ },
+ "sim.ia.r5": {
+  "en": "Contact impulses, pusher work",
+  "zh": "接触冲量、推杆做功"
+ },
  "sim.s1.legend": {
-  "en": "How to read the videos: every clip has a title naming the scene and one line of physics; boxed labels name each object (shape, mass); arrows show the pusher's command (blue), object velocity (orange) and external forces (purple); green arrows mark downhill on a tilted table. Annotations are drawn with the camera's exact projection.",
-  "zh": "视频怎么看：每段视频的标题写场景名和一句物理说明；方框标签写每个物体的形状和质量；箭头分别是推杆指令（蓝）、物体速度（橙）、外力（紫）；倾斜桌面上的绿箭头指下坡方向。标注用相机的精确投影画上去，和物体对齐。"
+  "en": "How to read the videos: every clip has a title naming the scene and one line of physics; boxed labels name each object (shape, mass); arrows show the pusher's command (blue), object velocity (orange) and external forces (purple); green arrows mark downhill on a tilted table. Annotations are drawn with the camera's exact projection. Videos play in real time: 8 frames per second, one frame per 0.125 s tick. Text inside figures and videos is in English.",
+  "zh": "视频怎么看：每段视频的标题写场景名和一句物理说明；方框标签写每个物体的形状和质量；箭头分别是推杆指令（蓝）、物体速度（橙）、外力（紫）；倾斜桌面上的绿箭头指下坡方向。标注用相机的精确投影画上去，和物体对齐。视频按真实时间播放：每秒 8 帧，一帧对应 0.125 s 的一拍。图和视频里的文字是英文。"
  },
  "sim.gl.n.push_heavy": {
-  "en": "Push",
-  "zh": "推"
+  "en": "Pusher pushes a box on the table",
+  "zh": "推杆推动桌面上的箱子"
  },
  "sim.gl.w.push_heavy": {
   "en": "pusher pushes a box at constant speed",
@@ -233,8 +281,8 @@ SITE.add({
   "zh": "μmg 小于推力才推得动"
  },
  "sim.gl.n.strike_light_sphere": {
-  "en": "Strike",
-  "zh": "撞"
+  "en": "Pusher runs up and strikes an object",
+  "zh": "推杆助跑撞击一个物体"
  },
  "sim.gl.w.strike_light_sphere": {
   "en": "pusher runs up and hits an object",
@@ -245,8 +293,8 @@ SITE.add({
   "zh": "被撞后的速度和滑行距离"
  },
  "sim.gl.n.constant_force": {
-  "en": "Constant force",
-  "zh": "恒力"
+  "en": "Constant external force on a box's centre of mass",
+  "zh": "对箱子质心施加恒定外力"
  },
  "sim.gl.w.constant_force": {
   "en": "a fixed force acts on an object's centre",
@@ -257,8 +305,8 @@ SITE.add({
   "zh": "a = (F − μmg)/m"
  },
  "sim.gl.n.incline": {
-  "en": "Incline",
-  "zh": "斜面"
+  "en": "Tilted table, object released at rest",
+  "zh": "倾斜桌面，释放静止物体"
  },
  "sim.gl.w.incline": {
   "en": "the table is tilted, the object released at rest",
@@ -269,8 +317,8 @@ SITE.add({
   "zh": "tan θ > μ 才滑；a = g(sin θ − μ cos θ)"
  },
  "sim.gl.n.collision": {
-  "en": "Two-body collision",
-  "zh": "两体碰撞"
+  "en": "One puck slides into another",
+  "zh": "一个滑块撞向另一个"
  },
  "sim.gl.w.collision": {
   "en": "one puck slides into another",
@@ -281,8 +329,8 @@ SITE.add({
   "zh": "动量守恒、恢复系数"
  },
  "sim.gl.n.chain": {
-  "en": "Collision chain",
-  "zh": "连环碰撞"
+  "en": "Striker hits a row of touching blocks",
+  "zh": "撞击块撞上一排接触的方块"
  },
  "sim.gl.w.chain": {
   "en": "a striker hits a row of touching blocks",
@@ -293,8 +341,8 @@ SITE.add({
   "zh": "动量沿一排传递"
  },
  "sim.gl.n.stack": {
-  "en": "Stack",
-  "zh": "堆叠"
+  "en": "Push the bottom box of a two-box stack",
+  "zh": "推两箱堆叠的底箱，看上箱滑移"
  },
  "sim.gl.w.stack": {
   "en": "the pusher drives the bottom of a two-box stack",
@@ -305,8 +353,8 @@ SITE.add({
   "zh": "上面的箱子会不会掉"
  },
  "sim.gl.n.spring": {
-  "en": "Spring",
-  "zh": "弹簧"
+  "en": "Two free blocks joined by a spring, released stretched",
+  "zh": "两个自由物块用弹簧相连，拉开后释放"
  },
  "sim.gl.w.spring": {
   "en": "two blocks joined by a spring, released stretched",
@@ -317,8 +365,8 @@ SITE.add({
   "zh": "周期 2π√(m_red/k)"
  },
  "sim.gl.n.edge": {
-  "en": "Table edge",
-  "zh": "桌沿"
+  "en": "Block slides off the table edge and falls",
+  "zh": "物块滑出桌沿并落地"
  },
  "sim.gl.w.edge": {
   "en": "an object slides off the edge and falls",
@@ -329,8 +377,8 @@ SITE.add({
   "zh": "离开桌面、落地"
  },
  "sim.gl.n.rim": {
-  "en": "Rim wall",
-  "zh": "围栏"
+  "en": "Sliding object hits the low rim wall",
+  "zh": "滑动物体撞低围栏"
  },
  "sim.gl.w.rim": {
   "en": "an object slides into the low wall",
@@ -341,8 +389,8 @@ SITE.add({
   "zh": "实际恢复系数"
  },
  "sim.gl.n.dataset": {
-  "en": "Dataset replay",
-  "zh": "数据集回放"
+  "en": "Usage mode: replay a dataset trajectory",
+  "zh": "用法：回放数据集轨迹"
  },
  "sim.gl.w.dataset": {
   "en": "a dataset trajectory with its own actions",
@@ -353,8 +401,8 @@ SITE.add({
   "zh": "与训练数据逐位相同"
  },
  "sim.gl.n.free": {
-  "en": "Free-form",
-  "zh": "任意场景"
+  "en": "Usage mode: free-form scene",
+  "zh": "用法：任意场景"
  },
  "sim.gl.w.free": {
   "en": "any objects, switches, actions and forces",
@@ -365,16 +413,16 @@ SITE.add({
   "zh": "用户自定"
  },
  "sim.s2.h": {
-  "en": "Twelve experiments at a glance",
-  "zh": "12 个实验一览"
+  "en": "Ten experiments and two usage modes",
+  "zh": "实验一览：10 个实验和 2 种用法"
  },
  "sim.s2.q": {
   "en": "<b>Question.</b> Which physical situations can the simulator set up out of the box?",
   "zh": "<b>本节回答：</b>仿真器开箱能搭出哪些物理情形？"
  },
  "sim.s2.p": {
-  "en": "Twelve experiment types ship with the simulator. Each one builds a scene, drives it (pusher actions or external forces) and measures the quantity a mechanics textbook would predict. The table lists them; the videos below show one run of each, in the same order.",
-  "zh": "仿真器自带 12 类实验。每类实验搭好场景、驱动它（推杆动作或外力），再测出力学教科书会预测的那个量。下表列出全部 12 类，下面的视频按同样顺序各给一次运行。"
+  "en": "Ten physics experiments ship with the simulator, each named by its setup and action. Each one builds a scene, drives it (pusher actions or external forces) and measures the quantity a mechanics textbook would predict. Two further usage modes are not experiments: replaying a dataset trajectory, and a free-form scene the user composes. The table lists all twelve; the videos below show one run of each, in the same order.",
+  "zh": "仿真器自带 10 个物理实验，每个按“装置＋动作”命名。每个实验搭好场景、驱动它（推杆动作或外力），再测出力学教科书会预测的那个量。另有 2 种用法不算实验：回放一条数据集轨迹，以及用户自己组合的任意场景。下表列出全部 12 项，下面的视频按同样顺序各给一次运行。"
  },
  "sim.gl.h1": {
   "en": "Experiment",
@@ -389,144 +437,144 @@ SITE.add({
   "zh": "测什么"
  },
  "sim.fig.exp.push_heavy.aria": {
-  "en": "Experiment 1: Push",
-  "zh": "实验 1：推"
+  "en": "Pusher pushes a box on the table",
+  "zh": "推杆推动桌面上的箱子"
  },
  "sim.fig.exp.push_heavy": {
-  "en": "<b>1. Push.</b> A 0.8 kg box with μ = 0.5 needs μmg = 3.9 N to slide; the pusher can give only 2 N, so the box moves 0.1 cm in 3 s.",
-  "zh": "<b>1. 推。</b>0.8 kg、μ = 0.5 的箱子要 μmg = 3.9 N 才能滑动；推杆最多给 2 N，所以 3 s 只挪了 0.1 cm。"
+  "en": "<b>1. Pusher pushes a box on the table.</b> A 0.8 kg box with μ = 0.5 needs μmg = 3.9 N to slide; the pusher can give only 2 N, so the box moves 0.1 cm in 3 s.",
+  "zh": "<b>1. 推杆推动桌面上的箱子。</b>0.8 kg、μ = 0.5 的箱子要 μmg = 3.9 N 才能滑动；推杆最多给 2 N，所以 3 s 只挪了 0.1 cm。"
  },
  "sim.figlabel3": {
   "en": "Figure 3.",
   "zh": "图 3."
  },
  "sim.fig.exp.strike_light_sphere.aria": {
-  "en": "Experiment 2: Strike",
-  "zh": "实验 2：撞"
+  "en": "Pusher runs up and strikes an object",
+  "zh": "推杆助跑撞击一个物体"
  },
  "sim.fig.exp.strike_light_sphere": {
-  "en": "<b>2. Strike.</b> The pusher hits a light sphere at 0.4 m/s and stops; the sphere leaves at 0.38 m/s and rolls 59.3 cm.",
-  "zh": "<b>2. 撞。</b>推杆以 0.4 m/s 撞上轻球后停下；球以 0.38 m/s 被撞出，滚了 59.3 cm。"
+  "en": "<b>2. Pusher runs up and strikes an object.</b> The pusher hits a light sphere at 0.4 m/s and stops; the sphere leaves at 0.38 m/s and rolls 59.3 cm.",
+  "zh": "<b>2. 推杆助跑撞击一个物体。</b>推杆以 0.4 m/s 撞上轻球后停下；球以 0.38 m/s 被撞出，滚了 59.3 cm。"
  },
  "sim.figlabel4": {
   "en": "Figure 4.",
   "zh": "图 4."
  },
  "sim.fig.exp.constant_force.aria": {
-  "en": "Experiment 3: Constant force",
-  "zh": "实验 3：恒力"
+  "en": "Constant external force on a box's centre of mass",
+  "zh": "对箱子质心施加恒定外力"
  },
  "sim.fig.exp.constant_force": {
-  "en": "<b>3. Constant force.</b> A 1 N force (purple) pushes a 0.3 kg box (μ = 0.2) for 0.75 s. Measured a = 1.36 m/s², predicted (F − μmg)/m = 1.37 m/s².",
-  "zh": "<b>3. 恒力。</b>1 N 外力（紫色）推 0.3 kg、μ = 0.2 的箱子 0.75 s。实测 a = 1.36 m/s²，预测 (F − μmg)/m = 1.37 m/s²。"
+  "en": "<b>3. Constant external force on a box's centre of mass.</b> A 1 N force (purple) pushes a 0.3 kg box (μ = 0.2) for 0.75 s. Measured a = 1.36 m/s², predicted (F − μmg)/m = 1.37 m/s².",
+  "zh": "<b>3. 对箱子质心施加恒定外力。</b>1 N 外力（紫色）推 0.3 kg、μ = 0.2 的箱子 0.75 s。实测 a = 1.36 m/s²，预测 (F − μmg)/m = 1.37 m/s²。"
  },
  "sim.figlabel5": {
   "en": "Figure 5.",
   "zh": "图 5."
  },
  "sim.fig.exp.incline.aria": {
-  "en": "Experiment 4: Incline",
-  "zh": "实验 4：斜面"
+  "en": "Tilted table, object released at rest",
+  "zh": "倾斜桌面，释放静止物体"
  },
  "sim.fig.exp.incline": {
-  "en": "<b>4. Incline.</b> Table tilted 20° (the camera tilts with it, so the table still looks flat; the green arrow is downhill). tan 20° = 0.36 > μ = 0.3, so the box slides: a = 0.587 m/s² against g(sin θ − μ cos θ) = 0.590.",
-  "zh": "<b>4. 斜面。</b>桌面倾斜 20°（相机跟着桌面倾斜，所以画面里桌面仍是平的；绿箭头指下坡）。tan 20° = 0.36 大于 μ = 0.3，箱子下滑：实测 a = 0.587 m/s²，g(sin θ − μ cos θ) = 0.590。"
+  "en": "<b>4. Tilted table, object released at rest.</b> Table tilted 20° (the camera tilts with it, so the table still looks flat; the green arrow is downhill). tan 20° = 0.36 > μ = 0.3, so the box slides: a = 0.587 m/s² against g(sin θ − μ cos θ) = 0.590.",
+  "zh": "<b>4. 倾斜桌面，释放静止物体。</b>桌面倾斜 20°（相机跟着桌面倾斜，所以画面里桌面仍是平的；绿箭头指下坡）。tan 20° = 0.36 大于 μ = 0.3，箱子下滑：实测 a = 0.587 m/s²，g(sin θ − μ cos θ) = 0.590。"
  },
  "sim.figlabel6": {
   "en": "Figure 6.",
   "zh": "图 6."
  },
  "sim.fig.exp.collision.aria": {
-  "en": "Experiment 5: Two-body collision",
-  "zh": "实验 5：两体碰撞"
+  "en": "One puck slides into another",
+  "zh": "一个滑块撞向另一个"
  },
  "sim.fig.exp.collision": {
-  "en": "<b>5. Two-body collision.</b> Puck A (0.2 kg) slides at 0.6 m/s into B (0.4 kg) on a frictionless table. Momentum after / before = 1.0000; restitution 0.811 for a set 0.8.",
-  "zh": "<b>5. 两体碰撞。</b>滑块 A（0.2 kg）以 0.6 m/s 撞向 B（0.4 kg），桌面无摩擦。碰后/碰前动量比 1.0000；恢复系数实测 0.811，设定 0.8。"
+  "en": "<b>5. One puck slides into another.</b> Puck A (0.2 kg) slides at 0.6 m/s into B (0.4 kg) on a frictionless table. Momentum after / before = 1.0000; restitution 0.811 for a set 0.8.",
+  "zh": "<b>5. 一个滑块撞向另一个。</b>滑块 A（0.2 kg）以 0.6 m/s 撞向 B（0.4 kg），桌面无摩擦。碰后/碰前动量比 1.0000；恢复系数实测 0.811，设定 0.8。"
  },
  "sim.figlabel7": {
   "en": "Figure 7.",
   "zh": "图 7."
  },
  "sim.fig.exp.chain.aria": {
-  "en": "Experiment 6: Collision chain",
-  "zh": "实验 6：连环碰撞"
+  "en": "Striker hits a row of touching blocks",
+  "zh": "撞击块撞上一排接触的方块"
  },
  "sim.fig.exp.chain": {
-  "en": "<b>6. Collision chain.</b> A striker at 0.6 m/s hits a row of three touching blocks; the momentum travels down the row and the last block leaves at 0.59 m/s while the middle ones barely move.",
-  "zh": "<b>6. 连环碰撞。</b>撞击块以 0.6 m/s 撞上一排三块紧挨的方块；动量沿着这一排传过去，最后一块以 0.59 m/s 飞出，中间两块几乎不动。"
+  "en": "<b>6. Striker hits a row of touching blocks.</b> A striker at 0.6 m/s hits a row of three touching blocks; the momentum travels down the row and the last block leaves at 0.59 m/s while the middle ones barely move.",
+  "zh": "<b>6. 撞击块撞上一排接触的方块。</b>撞击块以 0.6 m/s 撞上一排三块紧挨的方块；动量沿着这一排传过去，最后一块以 0.59 m/s 飞出，中间两块几乎不动。"
  },
  "sim.figlabel8": {
   "en": "Figure 8.",
   "zh": "图 8."
  },
  "sim.fig.exp.stack.aria": {
-  "en": "Experiment 7: Stack",
-  "zh": "实验 7：堆叠"
+  "en": "Push the bottom box of a two-box stack",
+  "zh": "推两箱堆叠的底箱，看上箱滑移"
  },
  "sim.fig.exp.stack": {
-  "en": "<b>7. Stack.</b> The pusher drives the bottom box of a stack for 0.5 s; the top box slips 1.6 cm relative to it and stays on.",
-  "zh": "<b>7. 堆叠。</b>推杆推一摞箱子的底箱 0.5 s；上面的小箱相对底箱滑了 1.6 cm，没有掉下来。"
+  "en": "<b>7. Push the bottom box of a two-box stack.</b> The pusher drives the bottom box of a stack for 0.5 s; the top box slips 1.6 cm relative to it and stays on.",
+  "zh": "<b>7. 推两箱堆叠的底箱，看上箱滑移。</b>推杆推一摞箱子的底箱 0.5 s；上面的小箱相对底箱滑了 1.6 cm，没有掉下来。"
  },
  "sim.figlabel9": {
   "en": "Figure 9.",
   "zh": "图 9."
  },
  "sim.fig.exp.spring.aria": {
-  "en": "Experiment 8: Spring",
-  "zh": "实验 8：弹簧"
+  "en": "Two free blocks joined by a spring, released stretched",
+  "zh": "两个自由物块用弹簧相连，拉开后释放"
  },
  "sim.fig.exp.spring": {
-  "en": "<b>8. Spring.</b> Two 0.2 kg blocks joined by a spring (k = 6 N/m, yellow line), released 12 cm stretched on a nearly frictionless table. Period 0.801 s, predicted 0.811 s.",
-  "zh": "<b>8. 弹簧。</b>两块 0.2 kg 的方块用弹簧（k = 6 N/m，黄线）相连，拉开 12 cm 后在近无摩擦桌面上释放。周期实测 0.801 s，预测 0.811 s。"
+  "en": "<b>8. Two free blocks joined by a spring, released stretched.</b> Two 0.2 kg blocks joined by a spring (k = 6 N/m, yellow line), released 12 cm stretched on a nearly frictionless table. Period 0.801 s, predicted 0.811 s.",
+  "zh": "<b>8. 两个自由物块用弹簧相连，拉开后释放。</b>两块 0.2 kg 的方块用弹簧（k = 6 N/m，黄线）相连，拉开 12 cm 后在近无摩擦桌面上释放。周期实测 0.801 s，预测 0.811 s。"
  },
  "sim.figlabel10": {
   "en": "Figure 10.",
   "zh": "图 10."
  },
  "sim.fig.exp.edge.aria": {
-  "en": "Experiment 9: Table edge",
-  "zh": "实验 9：桌沿"
+  "en": "Block slides off the table edge and falls",
+  "zh": "物块滑出桌沿并落地"
  },
  "sim.fig.exp.edge": {
-  "en": "<b>9. Table edge.</b> A block launched at 0.9 m/s towards the far edge (μ = 0.1) crosses the edge after 0.38 s and lands on the floor 0.6 m below.",
-  "zh": "<b>9. 桌沿。</b>方块以 0.9 m/s 滑向远端桌沿（μ = 0.1），0.38 s 后越过桌沿，掉到 0.6 m 下的地面。"
+  "en": "<b>9. Block slides off the table edge and falls.</b> A block launched at 0.9 m/s towards the far edge (μ = 0.1) crosses the edge after 0.38 s and lands on the floor 0.6 m below.",
+  "zh": "<b>9. 物块滑出桌沿并落地。</b>方块以 0.9 m/s 滑向远端桌沿（μ = 0.1），0.38 s 后越过桌沿，掉到 0.6 m 下的地面。"
  },
  "sim.figlabel11": {
   "en": "Figure 11.",
   "zh": "图 11."
  },
  "sim.fig.exp.rim.aria": {
-  "en": "Experiment 10: Rim wall",
-  "zh": "实验 10：围栏"
+  "en": "Sliding object hits the low rim wall",
+  "zh": "滑动物体撞低围栏"
  },
  "sim.fig.exp.rim": {
-  "en": "<b>10. Rim wall.</b> A small cylinder slides at 0.6 m/s into the far rim wall and bounces back; restitution 0.796 for a set 0.8.",
-  "zh": "<b>10. 围栏。</b>小圆柱以 0.6 m/s 滑向远端围栏并弹回；恢复系数实测 0.796，设定 0.8。"
+  "en": "<b>10. Sliding object hits the low rim wall.</b> A small cylinder slides at 0.6 m/s into the far rim wall and bounces back; restitution 0.796 for a set 0.8.",
+  "zh": "<b>10. 滑动物体撞低围栏。</b>小圆柱以 0.6 m/s 滑向远端围栏并弹回；恢复系数实测 0.796，设定 0.8。"
  },
  "sim.figlabel12": {
   "en": "Figure 12.",
   "zh": "图 12."
  },
  "sim.fig.exp.dataset.aria": {
-  "en": "Experiment 11: Dataset replay",
-  "zh": "实验 11：数据集回放"
+  "en": "Usage mode: replay a dataset trajectory",
+  "zh": "用法：回放数据集轨迹"
  },
  "sim.fig.exp.dataset": {
-  "en": "<b>11. Dataset replay.</b> Trajectory #1804 of the heavy-object held-out set, replayed with its own pusher actions (blue). States and images equal the generator's bit for bit.",
-  "zh": "<b>11. 数据集回放。</b>重物留出集第 1804 条，按它自己的推杆动作（蓝）回放。状态和图像与生成器逐位相同。"
+  "en": "<b>Usage mode: replay a dataset trajectory.</b> Trajectory #1804 of the heavy-object held-out set, replayed with its own pusher actions (blue). States and images equal the generator's bit for bit; rendered with the package's earlier copy of the generator (before the three latest data changes, Section 10).",
+  "zh": "<b>用法：回放数据集轨迹。</b>重物留出集第 1804 条，按它自己的推杆动作（蓝）回放。状态和图像与生成器逐位相同；用代码包里较早的生成器拷贝渲染（早于最新三项数据改动，见第 10 节）。"
  },
  "sim.figlabel13": {
   "en": "Figure 13.",
   "zh": "图 13."
  },
  "sim.fig.exp.free.aria": {
-  "en": "Experiment 12: Free-form",
-  "zh": "实验 12：任意场景"
+  "en": "Usage mode: free-form scene",
+  "zh": "用法：任意场景"
  },
  "sim.fig.exp.free": {
-  "en": "<b>12. Free-form.</b> A user-defined scene: a box and a cylinder joined by a spring, the pusher driven diagonally, and an external force on the sphere at ticks 10–11.",
-  "zh": "<b>12. 任意场景。</b>用户自定义的场景：方块和圆柱用弹簧相连，推杆斜向推进，第 10–11 拍对球加外力。"
+  "en": "<b>Usage mode: free-form scene.</b> A user-defined scene: a box and a cylinder joined by a spring, the pusher driven diagonally, and an external force on the sphere at ticks 10–11.",
+  "zh": "<b>用法：任意场景。</b>用户自定义的场景：方块和圆柱用弹簧相连，推杆斜向推进，第 10–11 拍对球加外力。"
  },
  "sim.figlabel14": {
   "en": "Figure 14.",
@@ -597,8 +645,8 @@ SITE.add({
   "zh": "<b>本节回答：</b>仿真器算出来的是可信的物理，还是只是动画？"
  },
  "sim.s3.m": {
-  "en": "<b>How we check.</b> Each experiment reports its measured quantity next to the closed-form prediction. The simulator's test suite turns these into pass / fail checks: whether a push moves the object must agree with comparing μmg to the pusher's force; constant-force acceleration within 3 %; sliding on an incline iff tan θ &gt; μ, acceleration within 6 %; frictionless collisions conserve momentum to 1e-9 and match the set restitution within 0.04; spring period within 2 %. All 41 tests pass (MuJoCo 4.1.0, CPU).",
-  "zh": "<b>怎么核。</b>每个实验都把实测量和解析预测并排报出来。仿真器的测试把它们变成通过/不通过的检查：推不推得动必须与 μmg 和推力的比较一致；恒力加速度差 3% 以内；斜面滑不滑与 tan θ &gt; μ 一致，加速度差 6% 以内；无摩擦碰撞动量守恒到 1e-9，恢复系数与设定差 0.04 以内；弹簧周期差 2% 以内。41 项测试全部通过（MuJoCo 4.1.0，CPU）。"
+  "en": "<b>How we check.</b> Each experiment reports its measured quantity next to the closed-form prediction. The simulator's test suite turns these into pass / fail checks: whether a push moves the object must agree with comparing μmg to the pusher's force; constant-force acceleration within 3 %; sliding on an incline iff tan θ &gt; μ, acceleration within 6 %; frictionless collisions conserve momentum to 1e-9 and match the set restitution within 0.04; spring period within 2 %. All 41 tests pass (MuJoCo 4.1.0, CPU); these are internal checks and will be published with the package.",
+  "zh": "<b>怎么核。</b>每个实验都把实测量和解析预测并排报出来。仿真器的测试把它们变成通过/不通过的检查：推不推得动必须与 μmg 和推力的比较一致；恒力加速度差 3% 以内；斜面滑不滑与 tan θ &gt; μ 一致，加速度差 6% 以内；无摩擦碰撞动量守恒到 1e-9，恢复系数与设定差 0.04 以内；弹簧周期差 2% 以内。41 项测试全部通过（MuJoCo 4.1.0，CPU）；这些是内部检查，会随代码包一起公开。"
  },
  "sim.s3.cap": {
   "en": "Values from the demonstration runs on this page (read from metrics.json, written by the render script).",
@@ -669,8 +717,8 @@ SITE.add({
   "zh": "<b>本节回答：</b>物体不动，是故障还是物理？"
  },
  "sim.s5.p": {
-  "en": "Static friction holds an object whenever the available force is below μmg, so “no motion” is often the correct answer. A world model should predict it for the right reason. Each comparison below changes exactly one quantity and keeps everything else, including the random seed.",
-  "zh": "只要可用的力小于 μmg，静摩擦就能把物体挡住，所以“不动”经常是正确答案。世界模型应该因为对的原因预测出它。下面每组对照只改一个量，其余（包括随机种子）全部相同。"
+  "en": "Static friction holds an object whenever the available force is below μmg, so “no motion” is often the correct answer. Because simulated contacts are slightly soft, a held object can still creep a few millimetres; we count an object as moved only if it travels more than 2 cm. A world model should predict it for the right reason. The first two comparisons below change exactly one quantity and keep everything else, including the random seed; the third is a combined comparison.",
+  "zh": "只要可用的力小于 μmg，静摩擦就能把物体挡住，所以“不动”经常是正确答案。仿真里的接触略软，被挡住的物体仍可能蠕动几毫米；我们以移动超过 2 cm 才算“推动了”。世界模型应该因为对的原因预测出它。下面前两组对照只改一个量，其余（包括随机种子）全部相同；第三组是综合对比。"
  },
  "sim.fig.pushcmp.aria": {
   "en": "Same push on a heavy box with a 2 N and a 5 N limit, and on a light box",
@@ -701,8 +749,8 @@ SITE.add({
   "zh": "以 0.4 m/s 撞轻球和重箱"
  },
  "sim.fig.strcmp": {
-  "en": "<b>Same strike, different target.</b> The pusher hits at 0.4 m/s. A 0.1 kg sphere leaves at 0.43 m/s and rolls off the table; a 0.8 kg box with μ = 0.5 reaches 0.017 m/s and moves 0.2 cm.",
-  "zh": "<b>同样的撞击，换目标。</b>推杆以 0.4 m/s 撞上去。0.1 kg 的球以 0.43 m/s 飞出并滚下桌面；0.8 kg、μ = 0.5 的箱子最大速度 0.017 m/s，只挪了 0.2 cm。"
+  "en": "<b>Same strike, different target (combined comparison: shape, mass and friction all change).</b> The pusher hits at 0.4 m/s. A 0.1 kg sphere leaves at 0.43 m/s and rolls off the table; a 0.8 kg box with μ = 0.5 reaches 0.017 m/s and moves 0.2 cm.",
+  "zh": "<b>同样的撞击，换目标（综合对比：形状、质量、摩擦都变了）。</b>推杆以 0.4 m/s 撞上去。0.1 kg 的球以 0.43 m/s 飞出并滚下桌面；0.8 kg、μ = 0.5 的箱子最大速度 0.017 m/s，只挪了 0.2 cm。"
  },
  "sim.figlabel18": {
   "en": "Figure 18.",
@@ -925,16 +973,16 @@ SITE.add({
   "zh": "<b>结论：</b>成对样本给模型提供了只由动作造成的干净差别；但按现在的动作分布，不到一半在 1 秒内改变了物体，这限制了它们能补充的动作信号。"
  },
  "sim.s8.h": {
-  "en": "Every pusher command must have a visible effect",
-  "zh": "每段推杆指令都要有看得见的效果"
+  "en": "Pusher visibility: every command must move the pusher visibly",
+  "zh": "推杆可见性：每段指令都要让推杆有看得见的移动"
  },
  "sim.s8.q": {
   "en": "<b>Question.</b> How do we guarantee that every action in the data has an effect a model can see?",
   "zh": "<b>本节回答：</b>怎样保证数据里的每段动作都有模型看得见的效果？"
  },
  "sim.s8.m": {
-  "en": "<b>Post-generation check.</b> After a trajectory is simulated, each action segment is compared with a copy of the run in which that segment is set to zero. If the <b>pusher's</b> position differs by less than 3.63 pixels during the segment and the following 2 s, the segment is invisible, and the whole trajectory is discarded and regenerated with a new seed (all coefficients, initial states and actions redrawn). The threshold is the same as in the physics dataset: 3σ, where σ = 1.21 px is the position error of a linear readout from the frozen video encoder (220 px per metre). <b>The criterion differs from the dataset's:</b> there the largest displacement of any body counts, here only the pusher's, because the action drives the pusher directly. A visible pusher does not guarantee that an object moves; Section 7 reports how often branches move an object.",
-  "zh": "<b>生成后检查。</b>每条轨迹仿真完后，把每个动作段与“这段置零”的副本比较。如果这段和之后 2 s 内<b>推杆</b>位置差不到 3.63 像素，这段就算看不见，整条轨迹丢掉、换种子重新生成（系数、初值、动作全部重抽）。阈值与物理数据集相同：3σ，σ = 1.21 px 是冻结视频编码器加线性读出的位置误差（每米 220 像素）。<b>判据和数据集不同：</b>数据集看所有物体里最大的位移，这里只看推杆，因为动作直接驱动的是推杆。推杆看得见不等于物体动了；分支多大比例推动了物体，见第 7 节。"
+  "en": "<b>Post-generation check.</b> After a trajectory is simulated, each action segment is compared with a copy of the run in which that segment is set to zero. If the <b>pusher's</b> position differs by less than 3.63 pixels during the segment and the following 2 s, the segment is invisible, and the whole trajectory is discarded and regenerated with a new seed (all coefficients, initial states and actions redrawn). The threshold is the same as in the physics dataset: 3σ, where σ = 1.21 px is the position error of a linear readout from the frozen video encoder (220 px per metre). <b>The criterion differs from the dataset's:</b> there the largest displacement of any body counts, here only the pusher's, because the action drives the pusher directly. We therefore call it <i>pusher visibility</i>, as opposed to the dataset's <i>body-response visibility</i>. Sandbox training data is accepted on pusher visibility only; whether an object responds is not guaranteed (Section 7 reports how often branches move an object), and evaluation on the sandbox is not wired up yet. The value of σ was measured on two scenes of the physics dataset; for the sandbox's perspective view it is a provisional threshold during development.",
+  "zh": "<b>生成后检查。</b>每条轨迹仿真完后，把每个动作段与“这段置零”的副本比较。如果这段和之后 2 s 内<b>推杆</b>位置差不到 3.63 像素，这段就算看不见，整条轨迹丢掉、换种子重新生成（系数、初值、动作全部重抽）。阈值与物理数据集相同：3σ，σ = 1.21 px 是冻结视频编码器加线性读出的位置误差（每米 220 像素）。<b>判据和数据集不同：</b>数据集看所有物体里最大的位移，这里只看推杆，因为动作直接驱动的是推杆。所以这里叫<i>推杆可见性</i>，区别于数据集的<i>物体响应可见性</i>。沙盒训练数据只按推杆可见性验收，物体有没有响应不作保证（分支多大比例推动了物体见第 7 节），沙盒上的评测还没接上。σ 是在物理数据集的两个场景上测的，用在沙盒的透视桌面上是开发阶段暂用的门槛。"
  },
  "sim.fig.tt6a.aria": {
   "en": "Rejected trajectory: the pusher is blocked",
@@ -972,9 +1020,65 @@ SITE.add({
   "en": "Figure 31.",
   "zh": "图 31."
  },
+ "sim.sc.cap": {
+  "en": "“Draws” counts every attempt: 12 / 8,012 means 12 of the 8,012 draws needed for 8,000 accepted training trajectories were rejected. 28 rejected draws contained 30 failing segments in total (some had two).",
+  "zh": "“抽样次数”数的是每一次尝试：12 / 8012 表示为得到 8000 条合格训练轨迹一共抽了 8012 次，其中 12 次被丢。28 次被丢的抽样里共有 30 个不合格段（有的抽样有两段）。"
+ },
+ "sim.sc.h0": {
+  "en": "Set",
+  "zh": "数据集合"
+ },
+ "sim.sc.h1": {
+  "en": "Accepted trajectories",
+  "zh": "合格轨迹"
+ },
+ "sim.sc.h2": {
+  "en": "Rejected / draws",
+  "zh": "被丢 / 抽样次数"
+ },
+ "sim.sc.h3": {
+  "en": "Used for",
+  "zh": "用途"
+ },
+ "sim.sc.r1": {
+  "en": "Training family",
+  "zh": "训练族"
+ },
+ "sim.sc.u1": {
+  "en": "first 1,600 are used for training, each with one branch → 3,200; the rest are spare",
+  "zh": "前 1600 条用于训练，每条配一个分支 → 3200 条；其余备用"
+ },
+ "sim.sc.r2": {
+  "en": "New object pairs",
+  "zh": "新物体组合"
+ },
+ "sim.sc.u2": {
+  "en": "held-out tests: 200 of each are encoded",
+  "zh": "留出测试：每个编码 200 条"
+ },
+ "sim.sc.r3": {
+  "en": "More objects",
+  "zh": "更多物体"
+ },
+ "sim.sc.r4": {
+  "en": "Heavier objects",
+  "zh": "更重物体"
+ },
+ "sim.sc.r5": {
+  "en": "Other friction",
+  "zh": "其他摩擦"
+ },
+ "sim.sc.r6": {
+  "en": "Checked in total",
+  "zh": "共核查"
+ },
+ "sim.sc.u6": {
+  "en": "encoded set: 3,200 training + 200 validation + 200 test + 4 × 200 held-out = 4,400",
+  "zh": "编码集：训练 3200 + 验证 200 + 测试 200 + 留出 4 × 200 = 4400"
+ },
  "sim.s8.t": {
-  "en": "<b>Takeaway.</b> Out of 16,000 trajectories, 0–0.45 % per split were rejected (training 0.15 %); all 30 failing segments were cases where the pusher was blocked by an object (28) or reached the end of its travel (2); every trajectory passed by its second draw.",
-  "zh": "<b>结论：</b>16000 条轨迹里，各数据段被丢 0–0.45%（训练段 0.15%）；30 个不合格段全是推杆被物体挡住（28）或到了行程尽头（2）；每条最多重抽一次就通过。"
+  "en": "<b>Takeaway.</b> Of 16,028 draws, 28 were rejected (0–0.45 % per set; training 0.15 %); all 30 failing segments were cases where the pusher was blocked by an object (28) or reached the end of its travel (2); every trajectory passed by its second draw.",
+  "zh": "<b>结论：</b>16028 次抽样里 28 次被丢（各集合 0–0.45%，训练 0.15%）；30 个不合格段全是推杆被物体挡住（28）或到了行程尽头（2）；每条最多重抽一次就通过。"
  },
  "sim.s9.h": {
   "en": "Known limitations",

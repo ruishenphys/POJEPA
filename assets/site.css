@@ -243,3 +243,10 @@ svg.structure { width: 100%; height: auto; display: block; background: #fff; bor
 /* home: method figure */
 figure.method-fig { margin: 1.6rem 0; }
 svg.method-svg { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.tgrid-toggle { margin: .5rem 0 0; font: inherit; font-size: .85rem; padding: .25rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer; }
+.tgrid-toggle:hover { background: #f3f4f6; }
+section.inshort p { font-size: 1.05rem; }
+/* planned pages: say so in words, not only by grey colour */
+.topnav .links a.soon::after { font-size: .62em; vertical-align: super; margin-left: .15em; color: var(--muted); }
+html[data-lang="en"] .topnav .links a.soon::after { content: "soon"; }
+html[data-lang="zh"] .topnav .links a.soon::after { content: "待填"; }
