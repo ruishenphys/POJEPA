@@ -311,9 +311,11 @@ def m1_row(sigma: float | None = None) -> "SystemSchedule":
     and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen;
     dropping D decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes
     24-48 keep the lengths that have a floor at this sigma; A releases 8-16 as v1.3; E rests settle.
-    reverse_pair (option B, put to Jerry 2026-12-17): every second push cancels the impulse of the one before it, so the net is
-    not driven into the walls (training-box wall share 52 % -> 28 % on the same 300 ids); floors and coefficient ranges as
-    without it."""
+    reverse_pair (option B, Jerry 2026-12-18 09:41 UTC card): every second push is set to the reverse impulse of the one before
+    it. The cancellation is partial when the floor or the sqrt(0.5) cap clips the reverse push (e.g. a 48-tick push at 0.5
+    followed by an 8-tick one leaves 20 tick x u) and an odd last push has no partner, so the net still drifts, less: training-box
+    wall share 51.7 % -> 27.7 % (ids 90000-90299, analysis) and 57.7 % -> 34.3 % (ids 70000-70299, verification). Floors and
+    coefficient ranges as without it."""
     st = V14_SETTLE["oscillator_net"]
     drive = m1_drive_floors(sigma)
     w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)

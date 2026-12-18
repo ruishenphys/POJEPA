@@ -44,9 +44,18 @@ A0 keeps most of its walls: its 24-48 tick opening push cannot be cancelled by a
 | corner, pentagon | 395 | 0 | 1.25 | 0 % (0 %) | 16.7 px |
 | training box | 395 | 0 | 5.16 | 34.3 % (57.7 %) | 32.9 px |
 Rerun with the fixed tool (A0 at rest, failed runs counted): identical pass results, 0 segment errors.
-Every full-window push segment still moves a body >= 3 sigma on the corner; no step above the 48 px cap.
+In these samples every full-window push segment (observation window a+1 .. b+16 inside the trajectory; cut segments are not
+judged, as in V14-core) moves a body >= 3 sigma on the corner; no step above the 48 px cap.
 
 ## Tests and mutations
 - `tests/test_v14_m1.py`: 3 new tests (values and consumption against the independent draw over 1500 ids, net impulse
   halved at least, rule errors and only M1 using it); the generate test now expects `meta["reverse_pair"]`.
 - `docs/segments/V14_M1RP_mutations.py`: 10 mutations. Result: 10 caught, 0 errors (run on a copy of the tree).
+
+## Review fix 1 (Codex V14-m1RP on def42e5: 0 P1, 0 P2, 2 P3)
+
+- P3: the `m1_row` docstring no longer says the second push cancels the first; it states the partial cancellation (floor and
+  cap clipping, unpaired last push) and gives both wall tables with their ids. The verification sentence above is limited to
+  the listed samples and to full-window segments.
+- P3: `test_reverse_pair_consumption_all_classes` forces every class A, A0, B, C, D, E on a row with all six weights
+  non-zero and compares the full bit-generator state after `generate`, with and without pairing.

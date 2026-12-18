@@ -217,3 +217,25 @@ def test_reverse_pair_rule_errors():
         S.SystemSchedule(w, ("choice", (8,)), (8, 16), (24, 48), settle=(4, 8), amp=amp, threshold_grid=True, reverse_pair=True)
     for name, r in S.SYSTEMS_V14.items():                                 # only M1 uses it
         assert r.reverse_pair == (name == "oscillator_net")
+
+
+def test_reverse_pair_consumption_all_classes(monkeypatch):
+    """Pairing adds no draw for any class: forced A, A0, B, C, D, E on a row with all six weights non-zero, the full
+    bit-generator state after generate is that of the independent draw; C and D schedules are identical."""
+    amp = S.AmplitudeRule({L: .2 for L in range(1, 49)})
+    rp = S.SystemSchedule((.2, .1, .2, .2, .1, .2), ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True,
+                          settle=(8, 16), gap=(8, 16), amp=amp, drive_amp=((16., .2),), reverse_pair=True)
+    paired = 0
+    for cls in S.CLASSES:
+        for i in range(200):
+            g1, g2 = _g(46, i), _g(46, i)
+            monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", rp)
+            sc = S.generate("oscillator_net", g1, cls=cls, version="v14")
+            monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", _plain(rp))
+            sp = S.generate("oscillator_net", g2, cls=cls, version="v14")
+            assert g1.bit_generator.state == g2.bit_generator.state
+            if cls in ("C", "D"):
+                assert sc.segments == sp.segments and "reverse_pair" not in sc.meta
+            else:
+                paired += len(sc.meta["reverse_pair"])
+    assert paired > 500
