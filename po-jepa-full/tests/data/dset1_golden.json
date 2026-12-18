@@ -241,14 +241,14 @@
    "states": "18f721eb843bad43bc84dd67d74677b1f3259cd826d1a98e600226c8909a1af3"
   },
   "tabletop-2000#0": {
-   "controls": "cb08da2fc8a6dac3b9666e443ec5436b06113179467ef3c9a5ad52b006e488be",
+   "controls": "5915f64e98c019d66e614c33ae5dbc57307fc1f7d924da5d9cfdba34910be7d3",
    "frames": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
-   "states": "4337a7fd328f0eb2c3bc7182ba56ba7b320729bc89299812c961f351b52423a2"
+   "states": "e713061c9b67c6755cf8bc9759f379ecbfaa36ce4e889ac6103176b5e7d04ce0"
   },
   "tabletop-2000#1803": {
-   "controls": "1ab4936335f3480ba7ce4d5bd45706679202c913cc785e368913a160cd0d8ea8",
+   "controls": "51b29005f15aee76dd4b5883df9244ae6ccbcc45120f935fcc9c99caba54a376",
    "frames": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
-   "states": "93d1bb7233692ef4c71439db6e1145f8cda45d435b07f666221e2e995760e688"
+   "states": "86f2637e3c567479f48b7da1fd682f62e521321de0210d3ad50654ba255ffb9e"
   },
   "van_der_pol-2000#0": {
    "controls": "c9d66761922a1373e7a4b1970d41fe67ed7c60b35d6912fa34a3669afec4386f",
@@ -291,5 +291,5 @@
    "states": "35be2f18cfd7b1029f00f6c71d5e5c092531ba6d46e770b789cd946902a2903a"
   }
  },
- "note": "DSET1 golden: SHA-256 of hidden states, frames and commanded controls of the 13 pre-DSET1 systems, captured on full-model 67ebdaa before any DSET1 change (tools: tests/test_dset1_physlaw.py::test_existing_systems_bit_identical). tabletop frames are not rendered (states only)."
+ "note": "DSET1 golden: SHA-256 of hidden states, frames and commanded controls of the 13 pre-DSET1 systems, captured on full-model 67ebdaa before any DSET1 change (tools: tests/test_dset1_physlaw.py::test_existing_systems_bit_identical). tabletop frames are not rendered (states only). | 2026-12-18 integration (V14 + full-model 941aec9): the two tabletop entries are retaken from full-model 941aec9 (PR #92 changed the tabletop generator on purpose: TT4-TT8); the integration tree reproduces them bit for bit."
 }

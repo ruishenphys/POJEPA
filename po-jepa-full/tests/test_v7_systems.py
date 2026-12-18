@@ -8,7 +8,8 @@ from po_jepa import datasets, simulation, systems
 def _spec(name):
     """DSET1：规律审计系统的串必须写 spec、prand，条数固定 2000。"""
     if name in datasets.LAW_SYSTEMS:
-        return datasets.DatasetSpec(name, 2000, "prand=train,spec=1,tubelet=pair")
+        from po_jepa.physlaw import core      # DSET2: M3 carries its own spec version (spec=2)
+        return datasets.DatasetSpec(name, 2000, f"prand=train,spec={core.spec_version(name)},tubelet=pair")
     return datasets.DatasetSpec(name, 200, "shape=multi_well" if name == "landscape" else "")
 
 
