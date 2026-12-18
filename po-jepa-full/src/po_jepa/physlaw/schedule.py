@@ -228,21 +228,22 @@ V14_FLOORS = {
     # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
     "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
     # V14-new scenes (Jerry 2026-12-17 15:23 / 15:36 UTC rule; tools/v14_new_learnability.py calibrate100 + final_row): sigma
-    # 1.21, end-point corner (every coefficient at its high edge), 100 % of 500 draws >= 3 sigma after leaving out draws that
-    # no |u| <= 0.5 makes visible with a disc within 3 px of a wall (wall-blocked, Jerry 16:03: those trajectories are
-    # rejected after generation), x 1.2, rounded up to 0.01, lengths whose floor exceeds 0.5 dropped. Rechecked segment by
-    # segment with the repository integrator (reference/physlaw/v14_new_calibration.json). Projectile at gain G0 = 3
-    # (option A of the gain card, Jerry 2026-12-17 16:39 UTC): every length 1-32 kept (L = 5 is weaker than L = 4: a 5-tick
-    # push often ends at the floor contact).
-    "projectile": _floors(((1, .46), (2, .27), (3, .22), (4, .18), (5, .29), (6, .20), (7, .18), (9, .17), (11, .16), (16, .14),
-                           (24, .10), (32, .08))),
+    # 1.21, end-point corner (every coefficient at its high edge), 100 % of 500 draws >= 3 sigma, x 1.2, rounded up to 0.01,
+    # lengths whose floor exceeds 0.5 dropped. Wall-blocked draws (Jerry 16:03: rejected after generation) leave the share
+    # magnitude by magnitude: a disc within 3 px of a wall, the push invisible with walls and visible in free space (Codex
+    # V14-new P2-1 fix, 2026-12-18). Rechecked segment by segment with the repository integrator (0 failures; reference/physlaw/
+    # v14_new_calibration.json). Projectile at G0 = 3 (gain card option A, Jerry 2026-12-17 16:39 UTC): 1-tick pushes dropped
+    # (raw floor 0.42 / none / 0.47 on three draw seeds, over 0.5 after x 1.2); non-monotonic in L (a push ending at a floor
+    # bounce).
+    "projectile": _floors(((2, .36), (3, .22), (4, .28), (5, .15), (6, .20), (7, .16), (8, .15), (9, .09), (10, .08), (14, .06),
+                           (15, .05), (24, .04), (32, .03))),
     # spring oscillator: a 1-tick push never reaches 3 sigma for every draw at 0.5 and is dropped
     "spring_oscillator": _floors(((2, .33), (3, .23), (4, .17), (5, .15), (6, .12), (7, .11), (8, .10), (9, .09), (11, .08),
                                   (14, .06))),
-    # open chain: pushes of 1-5 ticks on the end disc of a heavy, stiff, damped chain are too weak at the corner (not walls:
-    # raw 100 % floors 0.44 / 0.47 at L = 2 / 5 exceed 0.5 after x 1.2; at L = 1, 3, 4 a draw no |u| <= 0.5 makes visible is
-    # left with no wall nearby) and are dropped, so class B (pulses 1-4) is gone; the floor is flat at 0.15 from L = 14 to 31
-    "open_chain": _floors(((6, .40), (7, .30), (8, .24), (9, .20), (12, .17), (13, .16), (14, .15), (32, .06))),
+    # open chain: 1-tick pushes on the end disc of a heavy, stiff, damped chain are dropped; 2-4 kept (B pulses 2-4). Draws whose
+    # batched history interpenetrates are not used (Codex P3; none at the corner).
+    "open_chain": _floors(((2, .48), (3, .33), (4, .26), (5, .21), (6, .18), (7, .17), (8, .15), (9, .14), (11, .16), (13, .15),
+                           (14, .14), (15, .12), (16, .11), (24, .09), (32, .06))),
 }
 # rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
 # counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
@@ -272,15 +273,15 @@ def _systems_v14() -> dict:
         "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), st["pendulum"], (16, 32),
                                    settle=st["pendulum"], gap=st["pendulum"], amp=AmplitudeRule(V14_FLOORS["pendulum"])),
         # V14-new rows (tools/v14_new_learnability.py ROW_SHAPE, self-chosen): GENERIC weights; the projectile's A pushes 4-12 and
-        # A0 pushes 8-16 (a long constant acceleration throws the ball into the walls); B pulses keep 1-4 for the projectile,
-        # 2-4 for the spring; the open chain has no B pulses (floors start at 6), so its B weight 0.15 goes to A
+        # A0 pushes 8-16 (a long constant acceleration throws the ball into the walls); B pulses keep 2-4 (1 dropped by the
+        # floors) for all three
         "projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12)), st["projectile"], (8, 16),
                                      settle=st["projectile"], gap=st["projectile"], amp=AmplitudeRule(V14_FLOORS["projectile"]),
                                      upward=True),
         "spring_oscillator": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["spring_oscillator"], (16, 32),
                                             settle=st["spring_oscillator"], gap=st["spring_oscillator"],
                                             amp=AmplitudeRule(V14_FLOORS["spring_oscillator"])),
-        "open_chain": SystemSchedule((.30+.15, .10, 0., .20, 0., .25), ("range", (8, 16)), st["open_chain"], (16, 32),
+        "open_chain": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["open_chain"], (16, 32),
                                      settle=st["open_chain"], gap=st["open_chain"], amp=AmplitudeRule(V14_FLOORS["open_chain"])),
     }
 

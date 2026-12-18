@@ -315,10 +315,10 @@ def test_spring_initial_offsets_cover_every_direction():
 from po_jepa.physlaw import schedule as SCH  # noqa: E402 (S is the spring model above)
 
 GENERIC_W = (.30, .10, .15, .20, 0., .25)
-# push spec, A0 lengths, settle, shortest length, weights (open chain: no B pulses, floors start at 6, B's 0.15 goes to A)
-V14_ROWS = {"projectile": (("range", (4, 12)), (8, 16), (1, 4), 1, GENERIC_W),
+# push spec, A0 lengths, settle, shortest length, weights
+V14_ROWS = {"projectile": (("range", (4, 12)), (8, 16), (1, 4), 2, GENERIC_W),
             "spring_oscillator": (("range", (8, 16)), (16, 32), (8, 10), 2, GENERIC_W),
-            "open_chain": (("range", (8, 16)), (16, 32), (4, 5), 6, (.30+.15, .10, 0., .20, 0., .25))}
+            "open_chain": (("range", (8, 16)), (16, 32), (4, 5), 2, GENERIC_W)}
 
 
 @pytest.mark.parametrize("name", sorted(V14_ROWS))
@@ -400,3 +400,76 @@ def test_v14_projectile_pushes_only_sideways_or_up():
         assert np.allclose(np.abs(a.u), np.abs(b.u)) and np.allclose(a.u[:, 0], b.u[:, 0])
         neg += int((b.u[:, 1] < 0).any())
     assert neg > 30
+
+
+# ———————————————————— Codex V14-new review fixes (2026-12-18) ————————————————————
+def test_persistent_wall_contact_switches_off_free_motion_laws():
+    """Codex P2-2: a disc resting on / pressed against a wall (WALLC1 persistent contact, no impact event) is not free motion."""
+    s = with_geometry(P, P.setup(3, params={"g": .3, "gamma": 0.}), x0=np.array([[128., 10.]]), v0=np.array([[0., 0.]]))
+    tr = P.truth(s, np.zeros((32, 2)))
+    assert P.wall_in_window(tr, 0, 8)
+    app = P.applicability(tr, 0, 8)
+    assert not app["parabola"] and not app["action_acceleration"] and not app["uniform_horizontal"]
+    # spring: a truth whose window has persistent contact only (no impact event in it) loses the free-motion laws
+    s = S.setup(3, params={"m0": 1., "k": .015, "gamma": 0.})
+    s = with_geometry(S, s, peg=np.array([148., 128.]), x0=np.array([[200., 128.]]), v0=np.array([[0., 0.]]))
+    u = np.zeros((32, 2)); u[:, 0] = .5
+    tr = S.truth(s, u)
+    assert not S.wall_in_window(tr, 0, 8) and S.applicability(tr, 0, 8)["isotropy"]
+    tr = dict(tr, events=[e for e in tr["events"] if not 0 <= e[0] < 8], wall_contact_ticks=list(range(8)))
+    app = S.applicability(tr, 0, 8)
+    assert not app["isotropy"] and not app["force_response"] and not app["shm_period"]
+
+
+def _nl():
+    import pathlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/"tools"))
+    import v14_new_learnability as NL
+    return NL
+
+
+def test_wall_blocked_exclusion_is_judged_magnitude_by_magnitude():
+    """Codex P2-1 counterexample: projectile 0.01 px from the right wall moving left, 1-tick push into the wall. Walls make
+    the response non-monotonic in |u| (3.55 px at 0.5, 6.92 px at 0.4): the draw leaves the share only where the wall hides
+    it (0.5), never where a push shows it (0.4)."""
+    NL = _nl()
+    st = P.start(P.setup(3, params={"g": .36, "gamma": .05}))[1].copy()
+    st[:4] = [245.99, 100., -.89, 0.]
+    far = st.copy(); far[:4] = [128., 128., 0., 0.]
+    q0 = np.stack((st, far)); e = np.array([[1., 0.], [1., 0.]])
+    Pd = {"tid": np.array([3., 3.]), "g": np.array([.36, .36]), "gamma": np.array([.05, .05])}
+    model = NL.scene_model("projectile")
+    for r, want in ((.5, False), (.4, True), (.3, True)):
+        best, _ = NL.response_peak(model, LN_sub(Pd, [0]), q0[:1], e[:1], np.array([1]), np.array([r]), 1+16)
+        assert (best[0] >= 3*1.21) == want, r
+    hi = NL.floors_from_states("projectile", Pd, q0, e, [1.21], lengths=[1], exclude_wall_blocked=True)[1.21]
+    assert hi["excluded_at_u_hi"][1] == 1 and hi["share_at_u_hi"][1] == 1. and hi["raw"][1] is not None
+    lo = NL.floors_from_states("projectile", Pd, q0, e, [1.21], lengths=[1], exclude_wall_blocked=True, u_hi=.4)[1.21]
+    assert lo["excluded_at_u_hi"][1] == 0 and lo["share_at_u_hi"][1] == 1.
+    weak = NL.floors_from_states("projectile", Pd, q0, e, [1.21], lengths=[1], exclude_wall_blocked=True, u_hi=.01)[1.21]
+    assert weak["excluded_at_u_hi"][1] == 0 and weak["share_at_u_hi"][1] == 0.  # too weak even without walls: it counts
+    off = NL.floors_from_states("projectile", Pd, q0, e, [1.21], lengths=[1], exclude_wall_blocked=False)[1.21]
+    assert off["share_at_u_hi"][1] == .5 and off["raw"][1] is None          # without the rule the length is dropped
+
+
+def LN_sub(P_, idx):
+    from po_jepa.physlaw import learnability as LN
+    return LN.sub(P_, idx)
+
+
+def test_chain_overlap_is_detected_and_kept_out_of_the_settle_statistic():
+    """Codex P3: the batched chain has no contact handling; interpenetrating samples are counted and left out of
+    t_first_peak_springs (the registered open-chain settle statistic)."""
+    NL = _nl()
+    from po_jepa.physlaw import learnability as LN
+    d = 2*C.RADIUS
+    pos = np.array([[[0., 0.], [d-1., 0.], [3*d, 0.]], [[0., 0.], [d+1., 0.], [3*d, 0.]]])
+    assert NL.overlap("open_chain", pos).tolist() == [True, False]
+    assert not NL.overlap("projectile", pos[:, :1]).any()
+    model = NL.scene_model("open_chain")
+    R = LN.trajectories(model, 60, version="v13", seed=9, schedule_system="open_chain")
+    st = NL.settle(model, R, 1.21, n=120)
+    ov = st["overlap"]
+    assert ov["n"] == 120 and ov["n"]-ov["history"]-ov["branch"] <= ov["used"] <= ov["n"]-max(ov["history"], ov["branch"])
+    assert set(st["t_first_peak_springs"]) == {"50", "75", "90"} and "t_first_peak_springs_all" in st

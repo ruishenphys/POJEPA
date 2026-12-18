@@ -57,13 +57,16 @@ SETTLE_KEY = {"projectile": "t_line", "spring_oscillator": "t_first_peak", "open
 
 
 # ———————————————————— batched integrators ————————————————————
-def _rk4_walls(x, v, acc, h, r):
-    """One RK4 substep of x'' = acc(x, v) on [N, n, 2], then elastic walls at [r, BOX - r] by reflection."""
+def _rk4_walls(x, v, acc, h, r, walls=True):
+    """One RK4 substep of x'' = acc(x, v) on [N, n, 2], then elastic walls at [r, BOX - r] by reflection (walls=False: free
+    space, used only to tell a wall-blocked push from a weak one)."""
     k1x, k1v = v, acc(x, v)
     k2x, k2v = v+.5*h*k1v, acc(x+.5*h*k1x, v+.5*h*k1v)
     k3x, k3v = v+.5*h*k2v, acc(x+.5*h*k2x, v+.5*h*k2v)
     k4x, k4v = v+h*k3v, acc(x+h*k3x, v+h*k3v)
     x = x+h/6*(k1x+2*k2x+2*k3x+k4x); v = v+h/6*(k1v+2*k2v+2*k3v+k4v)
+    if not walls:
+        return x, v
     lo, hi = r, BOX-r
     below, above = x < lo, x > hi
     x = np.where(below, 2*lo-x, np.where(above, 2*hi-x, x))
@@ -71,14 +74,14 @@ def _rk4_walls(x, v, acc, h, r):
     return x, v
 
 
-def _stepper(n, r, accel):
+def _stepper(n, r, accel, walls=True):
     def step(q, u, P):
         q = np.asarray(q, dtype=np.float64); N = len(q)
         x = q[:, :2*n].reshape(N, n, 2); v = q[:, 2*n:4*n].reshape(N, n, 2)
         u = np.asarray(u, dtype=np.float64)
         acc = lambda xx, vv: accel(xx, vv, u, P)            # noqa: E731
         for _ in range(SUB):
-            x, v = _rk4_walls(x, v, acc, 1./SUB, r)
+            x, v = _rk4_walls(x, v, acc, 1./SUB, r, walls)
         return np.concatenate((x.reshape(N, -1), v.reshape(N, -1), q[:, 4*n:]), 1)
     return step
 
@@ -126,7 +129,18 @@ def _geometry_params(name, setup) -> dict:
     return {}
 
 
-def scene_model(name: str) -> LN.SceneModel:
+def overlap(name: str, pos) -> np.ndarray:
+    """Discs that interpenetrate (gap < 0) in positions [..., n, 2]: the batched chain integrator has no contact handling, and
+    the repository integrator rejects such states. -> bool [...] (always False for one-disc scenes)."""
+    pos = np.asarray(pos); n = pos.shape[-2]
+    if n < 2:
+        return np.zeros(pos.shape[:-2], bool)
+    r = core.model(name).RADIUS
+    gaps = [np.linalg.norm(pos[..., i, :]-pos[..., j, :], axis=-1)-2*r for i in range(n) for j in range(i+1, n)]
+    return np.min(np.stack(gaps, -1), -1) < 0.
+
+
+def scene_model(name: str, walls: bool = True) -> LN.SceneModel:
     m = core.model(name)
     coefs = tuple(m.COEFS)
     n = m.NMAX
@@ -147,7 +161,7 @@ def scene_model(name: str) -> LN.SceneModel:
         st = m.setup(int(p["tid"]), params={c: p[c] for c in coefs})
         return m.start(st)[1]
 
-    return LN.SceneModel(name, _stepper(n, m.RADIUS, ACC[name](m)),
+    return LN.SceneModel(name, _stepper(n, m.RADIUS, ACC[name](m), walls),
                          lambda q: np.asarray(q)[..., :2*n].reshape(np.asarray(q).shape[:-1]+(n, 2)),
                          draw_params, initial, CORNER[name])
 
@@ -196,13 +210,19 @@ def settle(model: LN.SceneModel, R: dict, sigma: float, lengths=(1, 2, 4, 8, 16)
     i = g.integers(0, N, n); t0 = g.integers(8, 41, n)
     th = g.uniform(0, 2*math.pi, n); L = np.array(lengths)[g.integers(0, len(lengths), n)]
     u0 = magnitude*np.stack((np.cos(th), np.sin(th)), -1)
+    if model.name == "projectile":                    # upward rule (same draws, u_y -> |u_y|)
+        u0[:, 1] = np.abs(u0[:, 1])
     P = LN.sub(R["P"], i)
     qa, qb = R["X"][i, t0].copy(), R["X"][i, t0].copy()
+    hist = overlap(model.name, model.positions(R["X"]))                # [N, H+1]; batched chain has no contact handling
+    ov_hist = np.array([hist[i[m], :t0[m]+1].any() for m in range(n)])
+    ov_branch = np.zeros(n, bool)
     d, ds = [], []
     for t in range(int(L.max())+horizon):
         u = np.where((t < L)[:, None], u0, 0.)
         qa = model.step(qa, u, P); qb = model.step(qb, np.zeros_like(u), P)
         pa, pb = model.positions(qa), model.positions(qb)
+        ov_branch |= overlap(model.name, pa) | overlap(model.name, pb)
         d.append(np.linalg.norm(pa-pb, axis=-1).max(-1))
         if pa.shape[-2] > 1:
             la = np.linalg.norm(np.diff(pa, axis=-2), axis=-1); lb = np.linalg.norm(np.diff(pb, axis=-2), axis=-1)
@@ -218,9 +238,14 @@ def settle(model: LN.SceneModel, R: dict, sigma: float, lengths=(1, 2, 4, 8, 16)
             loc = np.flatnonzero(ts[:-1] >= ts[1:])
             tfs[m] = int(loc[0]) if loc.size else horizon
     pct = lambda x: {str(q): float(np.percentile(x, q)) for q in (50, 75, 90)}   # noqa: E731
-    base["t_line"] = pct(tl); base["t_line_censored"] = float((tl >= horizon).mean())
+    clean = ~(ov_hist | ov_branch)                    # Codex V14-new P3: interpenetrating samples leave the V14-new statistics
+    base["t_line"] = pct(tl[clean]); base["t_line_censored"] = float((tl[clean] >= horizon).mean())
+    base["overlap"] = {"n": int(n), "history": int(ov_hist.sum()), "start": int(np.array([hist[i[m], t0[m]] for m in range(n)]).sum()),
+                       "branch": int(ov_branch.sum()), "used": int(clean.sum())}
     if DS is not None:
-        base["t_first_peak_springs"] = pct(tfs)
+        base["t_first_peak_springs"] = pct(tfs[clean])
+        base["t_first_peak_springs_censored"] = float((tfs[clean] >= horizon).mean())
+        base["t_first_peak_springs_all"] = pct(tfs)
     return base
 
 
@@ -376,12 +401,94 @@ MARGIN = 1.2            # V14-core final rule (CAL_MARGIN)
 WALL_NEAR = 3.          # px: a body this close to a wall at the push start counts as wall-blocked if no |u| <= 0.5 shows the push
 
 
+def response_peak(model: LN.SceneModel, P: dict, Q0, E, Lrep, r, T: int, after: int = LN.AFTER, name: str | None = None):
+    """Peak readout difference (px) of a push r*E over Lrep ticks from states Q0 against no push, over the push and `after`
+    ticks; with name, also whether either branch has interpenetrating discs at any tick. -> (peak [N], overlap [N])."""
+    rr = np.asarray(r, float).reshape(-1, 1)*E
+    qa, qb = Q0.copy(), Q0.copy(); best = np.zeros(len(Q0)); zero = np.zeros_like(rr); ov = np.zeros(len(Q0), bool)
+    for t in range(T):
+        live = t < Lrep+after
+        u = np.where((t < Lrep)[:, None], rr, 0.)
+        qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
+        best = np.where(live, np.maximum(best, LN._diff_px(model, qa, qb)), best)
+        if name is not None:
+            ov |= live & (overlap(name, model.positions(qa)) | overlap(name, model.positions(qb)))
+    return best, ov
+
+
+def floors_from_states(name: str, P: dict, q0, e, sigmas, margin: float = MARGIN, iters: int = 11, after: int = LN.AFTER,
+                       u_hi: float = .5, exclude_wall_blocked: bool = False, lengths=None, valid=None) -> dict:
+    """100 % floors from given start states q0 [n, D], coefficients P and unit directions e [n, 2] (see calibrate100).
+    exclude_wall_blocked (Codex V14-new P2-1, self-decided rule): at each magnitude a draw leaves the share when the wall is
+    what hides the push there: a disc within WALL_NEAR px of a wall at the push start, the push below 3 sigma with walls and
+    >= 3 sigma in free space (same law, no walls). Judged magnitude by magnitude, so a draw that a smaller push shows stays in
+    (wall bounces make the response non-monotonic in |u|). valid [n] (optional): draws to use at all (the open chain drops
+    draws whose batched history or branches interpenetrate)."""
+    model = scene_model(name); free = scene_model(name, walls=False)
+    q0 = np.asarray(q0, float); n = len(q0)
+    valid = np.ones(n, bool) if valid is None else np.asarray(valid, bool)
+    sg = np.array(sigmas, float); Ls = np.array(lengths or LENGTHS); ns, nl = len(sg), len(Ls)
+    reps = ns*nl
+    Lrep = np.tile(np.repeat(Ls, n), ns); line = np.repeat(LN.SEG_K*sg, nl*n)
+    Pr = {k: np.tile(np.asarray(v), reps) for k, v in P.items()}
+    Q0 = np.tile(q0, (reps, 1)); E = np.tile(np.asarray(e, float), (reps, 1)); T = int(Ls.max())+after
+    rad = core.model(name).RADIUS
+    pos0 = model.positions(q0)
+    near = ((pos0 < rad+WALL_NEAR) | (pos0 > BOX-rad-WALL_NEAR)).any(-1).any(-1)
+    near_rep = np.tile(near, reps)
+    ov_any = np.zeros((ns, nl, n), bool)
+
+    def evaluate(r):
+        """-> (hit, keep) [ns, nl, n] at magnitudes r [ns, nl]."""
+        rr = np.repeat(np.asarray(r, float).ravel(), n)
+        best, ov = response_peak(model, Pr, Q0, E, Lrep, rr, T, after, name)
+        hit = best >= line
+        keep = np.tile(valid, reps)
+        if exclude_wall_blocked:
+            cand = near_rep & ~hit
+            fb = np.zeros(len(Q0))
+            if cand.any():
+                idx = np.flatnonzero(cand)
+                fb[idx], _ = response_peak(free, LN.sub(Pr, idx), Q0[idx], E[idx], Lrep[idx], rr[idx], T, after)
+            keep &= ~(cand & (fb >= line))
+        ov_any[...] |= ov.reshape(ns, nl, n)
+        return hit.reshape(ns, nl, n), keep.reshape(ns, nl, n)
+
+    def share(r):
+        hit, keep = evaluate(r)
+        return (hit & keep).sum(-1)/np.maximum(keep.sum(-1), 1), keep
+
+    at_hi, keep_hi = share(np.full((ns, nl), u_hi))
+    lo, hi = np.zeros((ns, nl)), np.full((ns, nl), u_hi)
+    for _ in range(iters):
+        mid = (lo+hi)/2; ok = share(mid)[0] >= 1.
+        hi = np.where(ok, mid, hi); lo = np.where(ok, lo, mid)
+    floor = np.minimum(u_hi, np.ceil(hi*100-1e-9)/100)
+    for c in range(4):                                   # monotonicity: raise the floor past any failing magnitude
+        r = floor+(u_hi-floor)*c/4
+        bad = share(r)[0] < 1.
+        floor = np.where(bad, np.minimum(u_hi, np.ceil((floor+(u_hi-floor)*(c+1)/4)*100-1e-9)/100), floor)
+    ok_floor = share(floor)[0] >= 1.                     # the returned floor itself is re-verified
+    out = {}
+    for a, s_ in enumerate(sg):
+        raw = {int(L): (None if (at_hi[a, j] < 1. or not ok_floor[a, j]) else float(floor[a, j])) for j, L in enumerate(Ls)}
+        fin = {L: math.ceil(v*margin*100-1e-9)/100 for L, v in raw.items() if v is not None and v*margin <= u_hi+1e-12}
+        out[float(s_)] = {"raw": raw, "final": fin, "share_at_u_hi": {int(L): float(at_hi[a, j]) for j, L in enumerate(Ls)},
+                          "excluded_at_u_hi": {int(L): int((valid & ~keep_hi[a, j]).sum()) for j, L in enumerate(Ls)},
+                          "near_wall": int(near.sum()), "invalid": int((~valid).sum()),
+                          "branch_overlap": {int(L): int(ov_any[a, j].sum()) for j, L in enumerate(Ls)}}
+    return out
+
+
 def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: int = 77, iters: int = 11, after: int = LN.AFTER,
                  u_hi: float = .5, exclude_unreachable: bool = False) -> dict:
     """Floor per push length: smallest |u| with 100 % of n endpoint-corner draws >= 3 sigma (bisection, then a monotonicity
-    check at 4 magnitudes up to u_hi), times `margin`, rounded up to 0.01; a length whose margin floor exceeds u_hi is
-    dropped. States: a random tick 8..56 of endpoint-corner trajectories under the scene's v1.4 row. Directions uniform;
-    projectile: u_y >= 0 (upward rule). -> {sigma: {"raw": {L: floor or None}, "final": {L: floor}}}"""
+    check at 4 magnitudes up to u_hi, then the floor itself re-verified), times `margin`, rounded up to 0.01; a length whose
+    margin floor exceeds u_hi is dropped. States: a random tick 8..56 of endpoint-corner trajectories under the scene's v1.4
+    row. Directions uniform; projectile: u_y >= 0 (upward rule). exclude_unreachable: wall-blocked draws leave the share
+    (floors_from_states). Open chain: draws whose batched source history (ticks 0..start) interpenetrates are not used; draws
+    whose branches interpenetrate are counted (branch_overlap) and judged by the repository recheck.
+    -> {sigma: {"raw": {L: floor or None}, "final": {L: floor}, ...counts}}"""
     global EDGE
     model = scene_model(name); old = EDGE; EDGE = 0.
     try:
@@ -392,58 +499,9 @@ def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: 
     t0 = g.integers(8, 57, n); q0 = R["X"][np.arange(n), t0]
     th = g.uniform(0., math.pi if name == "projectile" else 2*math.pi, n)
     e = np.stack((np.cos(th), np.sin(th)), -1)
-    sg = np.array(sigmas, float); Ls = np.array(LENGTHS); ns, nl = len(sg), len(Ls)
-    reps = ns*nl
-    Lrep = np.tile(np.repeat(Ls, n), ns); line = np.repeat(LN.SEG_K*sg, nl*n)
-    P = {k: np.tile(v, reps) for k, v in R["P"].items()}
-    Q0 = np.tile(q0, (reps, 1)); E = np.tile(e, (reps, 1)); T = int(Ls.max())+after
-
-    def share(r):
-        rr = np.repeat(r.ravel(), n)[:, None]*E
-        qa, qb = Q0.copy(), Q0.copy(); best = np.zeros(len(Q0)); zero = np.zeros_like(rr)
-        for t in range(T):
-            u = np.where((t < Lrep)[:, None], rr, 0.)
-            qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
-            best = np.where(t < Lrep+after, np.maximum(best, LN._diff_px(model, qa, qb)), best)
-        hit = (best >= line).reshape(ns, nl, n)
-        return (hit & keep).sum(-1)/np.maximum(keep.sum(-1), 1)
-
-    keep = np.ones((ns, nl, n), bool)
-    at_hi = share(np.full((ns, nl), u_hi))
-    excluded = {}
-    if exclude_unreachable:
-        # Jerry 2026-12-17 16:03 UTC: a trajectory with an invisible segment (a wall-blocked push included) is dropped by the
-        # acceptance step and regenerated, so draws that no |u| <= u_hi makes visible leave the calibration (counted here)
-        rr = np.full((ns, nl), u_hi)
-        r2 = np.repeat(rr.ravel(), n)[:, None]*E
-        qa, qb = Q0.copy(), Q0.copy(); best = np.zeros(len(Q0)); zero = np.zeros_like(r2)
-        for t in range(T):
-            u = np.where((t < Lrep)[:, None], r2, 0.)
-            qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
-            best = np.where(t < Lrep+after, np.maximum(best, LN._diff_px(model, qa, qb)), best)
-        reach = (best >= line).reshape(ns, nl, n)
-        rad = core.model(name).RADIUS
-        pos0 = model.positions(q0)                                    # [n, bodies, 2]
-        near = ((pos0 < rad+WALL_NEAR) | (pos0 > BOX-rad-WALL_NEAR)).any(-1).any(-1)
-        keep = reach | ~near[None, None, :]                            # only wall-blocked draws leave; weak ones still count
-        excluded = {(a, j): (int((~reach[a, j]).sum()), int((~keep[a, j]).sum())) for a in range(ns) for j in range(nl)}
-        at_hi = share(np.full((ns, nl), u_hi))
-    lo, hi = np.zeros((ns, nl)), np.full((ns, nl), u_hi)
-    for _ in range(iters):
-        mid = (lo+hi)/2; ok = share(mid) >= 1.
-        hi = np.where(ok, mid, hi); lo = np.where(ok, lo, mid)
-    floor = np.minimum(u_hi, np.ceil(hi*100-1e-9)/100)
-    for c in range(4):                                   # monotonicity: raise the floor past any failing magnitude
-        r = floor+(u_hi-floor)*c/4
-        bad = share(r) < 1.
-        floor = np.where(bad, np.minimum(u_hi, np.ceil((floor+(u_hi-floor)*(c+1)/4)*100-1e-9)/100), floor)
-    out = {}
-    for a, s in enumerate(sg):
-        raw = {int(L): (None if at_hi[a, j] < 1. else float(floor[a, j])) for j, L in enumerate(Ls)}
-        fin = {L: math.ceil(v*margin*100-1e-9)/100 for L, v in raw.items() if v is not None and v*margin <= u_hi+1e-12}
-        out[float(s)] = {"raw": raw, "final": fin, "share_at_u_hi": {int(L): float(at_hi[a, j]) for j, L in enumerate(Ls)},
-                         "excluded": {int(L): excluded.get((a, j), (0, 0)) for j, L in enumerate(Ls)}}
-    return out
+    hist = overlap(name, model.positions(R["X"]))                     # [n, H+1]
+    valid = ~np.array([hist[k, :t0[k]+1].any() for k in range(n)])
+    return floors_from_states(name, R["P"], q0, e, sigmas, margin, iters, after, u_hi, exclude_unreachable, valid=valid)
 
 
 def verify(name: str, row: S.SystemSchedule, sigma: float, n_corner: int = 1000, n_train: int = 1000, seed: int = 4100) -> dict:
@@ -487,8 +545,8 @@ def sweep(name: str, out_path, mults=(1., 2., 3.), sigmas=(1.08, 1.21, 1.6), row
             st_range = settle_range(st, SETTLE_KEY[name])
             fl = floors({str(L): cal[row_sigma]["final"].get(int(L)) for L in LENGTHS})
             row = build_row(name, fl, st_range)
-            res[str(mult)] = {"gain": base*mult, "cal": {str(s): {kk: {str(L): x for L, x in vv.items()} for kk, vv in c.items()}
-                                                         for s, c in cal.items()},
+            res[str(mult)] = {"gain": base*mult, "cal": {str(s): {kk: ({str(L): x for L, x in vv.items()} if isinstance(vv, dict)
+                                                                   else vv) for kk, vv in c.items()} for s, c in cal.items()},
                               "settle": st, "settle_range": st_range, "floors_row": fl,
                               "weights": row.weights, "verify": verify(name, row, row_sigma)}
             out_path.write_text(json.dumps(res, indent=1, default=str))

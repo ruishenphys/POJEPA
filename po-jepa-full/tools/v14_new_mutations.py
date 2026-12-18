@@ -45,16 +45,40 @@ M += [
 # Third batch (indices 23-28): visibility-audit registration (gain card option A, 100 % end-point floors x 1.2, settle).
 M += [
     (F, "    G0 = 3.  ", "    G0 = 2.5 "),
-    (SC, '"open_chain": SystemSchedule((.30+.15, .10, 0., .20, 0., .25)', '"open_chain": SystemSchedule((.30, .10, .15, .20, 0., .25)'),
-    (SC, "(4, .18), (5, .29), (6, .20)", "(4, .18), (5, .19), (6, .20)"),
+    (SC, '"projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12))',
+         '"projectile": SystemSchedule((.30, .10, .10, .25, 0., .25), ("range", (4, 12))'),
+    (SC, "(3, .22), (4, .28), (5, .15)", "(3, .22), (4, .18), (5, .15)"),
     (NLF, "MARGIN = 1.2 ", "MARGIN = 1.1 "),
     (NLF, "fin[L] = math.ceil(v*margin*100-1e-9)/100", "fin[L] = round(v*margin, 2)"),
     (SC, '"projectile": (1, 4), "spring_oscillator"', '"projectile": (1, 5), "spring_oscillator"'),
 ]
+# Fourth batch (indices 29-33): Codex V14-new review fixes (wall-blocked exclusion, free-space stepper, overlap, wall contact).
+M += [
+    (NLF, "keep &= ~(cand & (fb >= line))", "keep &= ~cand"),
+    (NLF, "    if not walls:\n        return x, v\n", "    if False:\n        return x, v\n"),
+    (NLF, "clean = ~(ov_hist | ov_branch)", "clean = ~ov_hist"),
+    (NLF, "return np.min(np.stack(gaps, -1), -1) < 0.", "return np.min(np.stack(gaps, -1), -1) < -1."),
+    (F, """        return {"shm_period": free and not walls, "isotropy": not walls,""",
+        """        walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
+        return {"shm_period": free and not walls, "isotropy": not walls,"""),
+]
+
+def _run(env):
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_v14_new_scenes.py"],
+                       capture_output=True, text=True, env=env)
+    tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+    return r.returncode, tail
+
 
 if __name__ == "__main__":
+    # Codex V14-new P2-3: the unmutated baseline must pass with tests collected; a mutation counts as KILLED only when pytest
+    # exits 1 with a failed test; exit codes 2-5 (interrupted, internal error, usage error, nothing collected) are ERROR.
     env = {**os.environ, "PYTHONPATH": "src", "OMP_NUM_THREADS": "1"}
     only = sys.argv[1:]
+    code, tail = _run(env)
+    if code != 0 or " passed" not in tail:
+        sys.exit(f"baseline does not pass: exit {code}: {tail}")
+    print("BASELINE", tail, flush=True)
     for j, (f, a, b) in enumerate(M):
         if only and str(j) not in only:
             continue
@@ -62,8 +86,8 @@ if __name__ == "__main__":
         assert t.count(a) == 1, a
         p.write_text(t.replace(a, b), encoding="utf-8")
         try:
-            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_v14_new_scenes.py"],
-                               capture_output=True, text=True, env=env)
-            print("KILLED" if r.returncode else "SURVIVED", j, b.splitlines()[0][:80], flush=True)
+            code, tail = _run(env)
+            verdict = "KILLED" if code == 1 and " failed" in tail else ("SURVIVED" if code == 0 else "ERROR")
+            print(verdict, j, b.splitlines()[0][:80], "|", tail, flush=True)
         finally:
             p.write_text(t, encoding="utf-8")

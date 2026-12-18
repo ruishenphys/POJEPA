@@ -1,102 +1,71 @@
 {
+ "_about": "V14-new scenes, final rule (Jerry 2026-12-17 15:23 / 15:36 / 16:03 / 16:39 UTC), recalibrated 2026-12-18 after the Codex V14-new review: sigma 1.21 px, end-point corner, 100 % of 500 draws >= 3 sigma, wall-blocked draws (disc within 3 px of a wall, push invisible with walls and visible in free space) leaving the share magnitude by magnitude, x 1.2 rounded up to 0.01, lengths over 0.5 dropped (tools/v14_new_learnability.py calibrate100 / final_row; draw seed 77). gain = registered gain. seed_check: raw floors on draw seeds 78 and 79. production: repository-integrator recheck of the registered row (300 end-point-corner trajectories, every full-window segment). acceptance: learnability.generate_accepted reject shares (batched model, 2000 trajectories per box). settle.overlap: open-chain settle samples whose batched history or branches interpenetrate (left out of t_first_peak_springs).",
  "projectile": {
-  "multiplier": 2.0,
+  "multiplier": 1.0,
   "gain": 3.0,
   "sigma": 1.21,
   "margin": 1.2,
   "raw_floors": {
-   "1": 0.38,
-   "2": 0.22,
+   "1": 0.42,
+   "2": 0.3,
    "3": 0.18,
-   "4": 0.15,
-   "5": 0.24,
+   "4": 0.23,
+   "5": 0.12,
    "6": 0.16,
-   "7": 0.15,
-   "8": 0.15,
-   "9": 0.14,
-   "10": 0.14,
-   "11": 0.13,
-   "12": 0.13,
-   "13": 0.13,
-   "14": 0.13,
-   "15": 0.13,
-   "16": 0.11,
-   "24": 0.08,
-   "32": 0.06
+   "7": 0.13,
+   "8": 0.12,
+   "9": 0.07,
+   "10": 0.06,
+   "11": 0.06,
+   "12": 0.06,
+   "13": 0.06,
+   "14": 0.05,
+   "15": 0.04,
+   "16": 0.04,
+   "24": 0.03,
+   "32": 0.02
   },
-  "excluded_wall_blocked": {
-   "1": [
-    0,
-    0
-   ],
-   "2": [
-    0,
-    0
-   ],
-   "3": [
-    0,
-    0
-   ],
-   "4": [
-    0,
-    0
-   ],
-   "5": [
-    0,
-    0
-   ],
-   "6": [
-    0,
-    0
-   ],
-   "7": [
-    0,
-    0
-   ],
-   "8": [
-    0,
-    0
-   ],
-   "9": [
-    0,
-    0
-   ],
-   "10": [
-    0,
-    0
-   ],
-   "11": [
-    0,
-    0
-   ],
-   "12": [
-    0,
-    0
-   ],
-   "13": [
-    0,
-    0
-   ],
-   "14": [
-    0,
-    0
-   ],
-   "15": [
-    0,
-    0
-   ],
-   "16": [
-    0,
-    0
-   ],
-   "24": [
-    0,
-    0
-   ],
-   "32": [
-    0,
-    0
-   ]
+  "excluded_wall_blocked_at_u_hi": {
+   "1": 0,
+   "2": 0,
+   "3": 0,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "24": 0,
+   "32": 0
+  },
+  "near_wall_draws": 26,
+  "invalid_draws": 0,
+  "branch_overlap": {
+   "1": 0,
+   "2": 0,
+   "3": 0,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "24": 0,
+   "32": 0
   },
   "settle": {
    "sigma": 1.21,
@@ -160,44 +129,95 @@
     "75": 1.0,
     "90": 4.0
    },
-   "t_line_censored": 0.0
+   "t_line_censored": 0.0,
+   "overlap": {
+    "n": 800,
+    "history": 0,
+    "start": 0,
+    "branch": 0,
+    "used": 800
+   }
   },
   "settle_range": [
    1,
    4
   ],
+  "exam_train": {
+   "QA1/H8": 0.9206,
+   "QA1/H16": 0.956,
+   "QA2/H8": 0.9371069182389937,
+   "QA2/H16": 0.9777777777777777
+  },
+  "seed_check": {
+   "78": {
+    "1": null,
+    "2": 0.31,
+    "3": 0.3,
+    "4": 0.12,
+    "5": 0.17,
+    "6": 0.19,
+    "7": 0.12,
+    "8": 0.12,
+    "9": 0.09,
+    "10": 0.08,
+    "11": 0.06,
+    "12": 0.06,
+    "13": 0.06,
+    "14": 0.06,
+    "15": 0.06,
+    "16": 0.05,
+    "24": 0.04,
+    "32": 0.04
+   },
+   "79": {
+    "1": 0.47,
+    "2": 0.29,
+    "3": 0.26,
+    "4": 0.35,
+    "5": 0.12,
+    "6": 0.14,
+    "7": 0.17,
+    "8": 0.1,
+    "9": 0.08,
+    "10": 0.08,
+    "11": 0.08,
+    "12": 0.07,
+    "13": 0.05,
+    "14": 0.05,
+    "15": 0.05,
+    "16": 0.05,
+    "24": 0.04,
+    "32": 0.04
+   }
+  },
+  "production": {
+   "n_segments": 1208,
+   "fail": 0,
+   "n_traj": 300,
+   "traj_with_fail": 0
+  },
   "acceptance": {
    "train": {
     "n": 2000,
-    "generated": 2001,
-    "rejected": 1,
-    "reject_share": 0.0004997501249375312,
+    "generated": 2000,
+    "rejected": 0,
+    "reject_share": 0.0,
     "alarm": false,
-    "rejected_by_class": {
-     "B": 1
-    },
-    "failing_by_class_length": {
-     "B/2": 1
-    },
+    "rejected_by_class": {},
+    "failing_by_class_length": {},
     "exempt_reasons": {},
-    "cut_fail_counted": 425
+    "cut_fail_counted": 214
    },
    "end_point_corner": {
     "n": 2000,
-    "generated": 2001,
-    "rejected": 1,
-    "reject_share": 0.0004997501249375312,
+    "generated": 2000,
+    "rejected": 0,
+    "reject_share": 0.0,
     "alarm": false,
-    "rejected_by_class": {
-     "B": 1
-    },
-    "failing_by_class_length": {
-     "B/1": 1
-    },
-    "exempt_reasons": {
-     "wall": 1
-    },
-    "cut_fail_counted": 430
+    "rejected_by_class": {},
+    "failing_by_class_length": {},
+    "exempt_reasons": {},
+    "cut_fail_counted": 206
    }
   }
  },
@@ -226,79 +246,47 @@
    "24": 0.05,
    "32": 0.05
   },
-  "excluded_wall_blocked": {
-   "1": [
-    500,
-    0
-   ],
-   "2": [
-    0,
-    0
-   ],
-   "3": [
-    0,
-    0
-   ],
-   "4": [
-    0,
-    0
-   ],
-   "5": [
-    0,
-    0
-   ],
-   "6": [
-    0,
-    0
-   ],
-   "7": [
-    0,
-    0
-   ],
-   "8": [
-    0,
-    0
-   ],
-   "9": [
-    0,
-    0
-   ],
-   "10": [
-    0,
-    0
-   ],
-   "11": [
-    0,
-    0
-   ],
-   "12": [
-    0,
-    0
-   ],
-   "13": [
-    0,
-    0
-   ],
-   "14": [
-    0,
-    0
-   ],
-   "15": [
-    0,
-    0
-   ],
-   "16": [
-    0,
-    0
-   ],
-   "24": [
-    0,
-    0
-   ],
-   "32": [
-    0,
-    0
-   ]
+  "excluded_wall_blocked_at_u_hi": {
+   "1": 0,
+   "2": 0,
+   "3": 0,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "24": 0,
+   "32": 0
+  },
+  "near_wall_draws": 0,
+  "invalid_draws": 0,
+  "branch_overlap": {
+   "1": 0,
+   "2": 0,
+   "3": 0,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "24": 0,
+   "32": 0
   },
   "settle": {
    "sigma": 1.21,
@@ -362,12 +350,28 @@
     "75": 2.0,
     "90": 4.0
    },
-   "t_line_censored": 0.005
+   "t_line_censored": 0.005,
+   "overlap": {
+    "n": 800,
+    "history": 0,
+    "start": 0,
+    "branch": 0,
+    "used": 800
+   }
   },
   "settle_range": [
    8,
    10
   ],
+  "exam_train": {
+   "QA1/H8": 0.861,
+   "QA1/H16": 0.9223333333333333,
+   "QA2/H8": 0.9920526171553851,
+   "QA2/H16": 0.9936218678815489
+  },
+  "production": {
+   "note": "row unchanged since 2026-12-17: 0 of 615 segments failed (same seed, same row)"
+  },
   "acceptance": {
    "train": {
     "n": 2000,
@@ -400,97 +404,65 @@
   "margin": 1.2,
   "raw_floors": {
    "1": null,
-   "2": 0.44,
-   "3": null,
-   "4": null,
-   "5": 0.47,
-   "6": 0.33,
-   "7": 0.25,
-   "8": 0.2,
-   "9": 0.16,
-   "10": 0.16,
-   "11": 0.16,
-   "12": 0.14,
-   "13": 0.13,
-   "14": 0.12,
-   "15": 0.12,
-   "16": 0.12,
-   "24": 0.12,
+   "2": 0.4,
+   "3": 0.27,
+   "4": 0.21,
+   "5": 0.17,
+   "6": 0.15,
+   "7": 0.14,
+   "8": 0.12,
+   "9": 0.11,
+   "10": 0.11,
+   "11": 0.13,
+   "12": 0.13,
+   "13": 0.12,
+   "14": 0.11,
+   "15": 0.1,
+   "16": 0.09,
+   "24": 0.07,
    "32": 0.05
   },
-  "excluded_wall_blocked": {
-   "1": [
-    164,
-    3
-   ],
-   "2": [
-    0,
-    0
-   ],
-   "3": [
-    1,
-    0
-   ],
-   "4": [
-    1,
-    0
-   ],
-   "5": [
-    0,
-    0
-   ],
-   "6": [
-    0,
-    0
-   ],
-   "7": [
-    0,
-    0
-   ],
-   "8": [
-    0,
-    0
-   ],
-   "9": [
-    0,
-    0
-   ],
-   "10": [
-    0,
-    0
-   ],
-   "11": [
-    0,
-    0
-   ],
-   "12": [
-    0,
-    0
-   ],
-   "13": [
-    0,
-    0
-   ],
-   "14": [
-    0,
-    0
-   ],
-   "15": [
-    0,
-    0
-   ],
-   "16": [
-    0,
-    0
-   ],
-   "24": [
-    0,
-    0
-   ],
-   "32": [
-    0,
-    0
-   ]
+  "excluded_wall_blocked_at_u_hi": {
+   "1": 0,
+   "2": 1,
+   "3": 1,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "24": 0,
+   "32": 0
+  },
+  "near_wall_draws": 8,
+  "invalid_draws": 0,
+  "branch_overlap": {
+   "1": 3,
+   "2": 3,
+   "3": 3,
+   "4": 7,
+   "5": 8,
+   "6": 10,
+   "7": 10,
+   "8": 11,
+   "9": 11,
+   "10": 11,
+   "11": 12,
+   "12": 12,
+   "13": 14,
+   "14": 16,
+   "15": 18,
+   "16": 18,
+   "24": 33,
+   "32": 48
   },
   "settle": {
    "sigma": 1.21,
@@ -552,10 +524,23 @@
    "t_line": {
     "50": 0.0,
     "75": 2.0,
-    "90": 4.0
+    "90": 5.0
    },
    "t_line_censored": 0.0,
+   "overlap": {
+    "n": 800,
+    "history": 18,
+    "start": 5,
+    "branch": 252,
+    "used": 546
+   },
    "t_first_peak_springs": {
+    "50": 3.0,
+    "75": 4.0,
+    "90": 5.0
+   },
+   "t_first_peak_springs_censored": 0.0,
+   "t_first_peak_springs_all": {
     "50": 2.0,
     "75": 4.0,
     "90": 5.0
@@ -565,17 +550,77 @@
    4,
    5
   ],
+  "exam_train": {
+   "QA1/H8": 0.7692,
+   "QA1/H16": 0.8363333333333334,
+   "QA2/H8": 0.8233962264150944,
+   "QA2/H16": 0.9781970649895179
+  },
+  "seed_check": {
+   "78": {
+    "1": null,
+    "2": 0.4,
+    "3": 0.26,
+    "4": 0.2,
+    "5": 0.16,
+    "6": 0.13,
+    "7": 0.11,
+    "8": 0.1,
+    "9": 0.09,
+    "10": 0.08,
+    "11": 0.08,
+    "12": 0.07,
+    "13": 0.06,
+    "14": 0.06,
+    "15": 0.06,
+    "16": 0.05,
+    "24": 0.04,
+    "32": 0.03
+   },
+   "79": {
+    "1": null,
+    "2": 0.38,
+    "3": 0.26,
+    "4": 0.19,
+    "5": 0.16,
+    "6": 0.13,
+    "7": 0.11,
+    "8": 0.1,
+    "9": 0.09,
+    "10": 0.08,
+    "11": 0.07,
+    "12": 0.07,
+    "13": 0.06,
+    "14": 0.06,
+    "15": 0.06,
+    "16": 0.05,
+    "24": 0.04,
+    "32": 0.03
+   }
+  },
+  "production": {
+   "n_segments": 855,
+   "fail": 0,
+   "n_traj": 300,
+   "traj_with_fail": 0
+  },
   "acceptance": {
    "train": {
     "n": 2000,
-    "generated": 2000,
-    "rejected": 0,
-    "reject_share": 0.0,
+    "generated": 2001,
+    "rejected": 1,
+    "reject_share": 0.0004997501249375312,
     "alarm": false,
-    "rejected_by_class": {},
-    "failing_by_class_length": {},
-    "exempt_reasons": {},
-    "cut_fail_counted": 3
+    "rejected_by_class": {
+     "E": 1
+    },
+    "failing_by_class_length": {
+     "E/3": 1
+    },
+    "exempt_reasons": {
+     "wall": 1
+    },
+    "cut_fail_counted": 117
    },
    "end_point_corner": {
     "n": 2000,
@@ -586,9 +631,8 @@
     "rejected_by_class": {},
     "failing_by_class_length": {},
     "exempt_reasons": {},
-    "cut_fail_counted": 4
+    "cut_fail_counted": 321
    }
   }
- },
- "_about": "V14-new scenes, final rule (Jerry 2026-12-17 15:23 / 15:36 / 16:03 UTC): sigma 1.21 px, end-point corner, 100 % of 500 draws >= 3 sigma after leaving out wall-blocked draws, x 1.2 rounded up to 0.01, lengths over 0.5 dropped (tools/v14_new_learnability.py calibrate100 / final_row). multiplier is relative to the pre-audit gain (projectile G0 1.5, spring and chain F0 3); gain is the registered value. acceptance: learnability.generate_accepted reject shares (batched model, 2000 trajectories per box)."
+ }
 }

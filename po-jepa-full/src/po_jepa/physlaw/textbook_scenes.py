@@ -158,7 +158,7 @@ class Projectile(_Catalogued, DiscSystem):
         """parabola: u = 0, gamma = 0, no wall; uniform_horizontal: same, horizontal velocity constant; action_acceleration:
         any action, no wall (the acceleration change equals G0 Delta u); energy_budget: always (walls are elastic)."""
         u = truth["u"][t0:t0+T]
-        walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
+        walls = self.wall_in_window(truth, t0, T)      # impacts, plastic entries and persistent contact (WALLC1)
         free = not np.any(u)
         undamped = truth["params"]["gamma"] == 0.
         return {"parabola": free and undamped and not walls, "uniform_horizontal": free and undamped and not walls,
@@ -298,7 +298,7 @@ class SpringOscillator(_Catalogued, DiscSystem):
 
     def applicability(self, truth, t0, T) -> dict:
         u = truth["u"][t0:t0+T]
-        walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
+        walls = self.wall_in_window(truth, t0, T)      # impacts, plastic entries and persistent contact (WALLC1)
         free = not np.any(u)
         return {"shm_period": free and not walls, "isotropy": not walls, "force_response": bool(np.any(u)) and not walls,
                 "energy_budget": True}
