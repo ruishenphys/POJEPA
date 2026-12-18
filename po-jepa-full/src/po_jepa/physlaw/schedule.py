@@ -235,6 +235,43 @@ V14_FLOORS = {
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
 V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14)}
 
+# V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C4").
+# Floors (Jerry 2026-12-17 15:22 UTC rule, visibility audit section 2 item 1): tools/v14_split_calibrate.py --endpoint on the
+# endpoint corner (gamma, mu, mu_s/mu_k and, newton, m0 exactly at their training maxima), 1000 draws, 100 % >= 3 sigma, times a
+# 1.2 margin (self-decided within 1.1-1.2), rounded up to 0.01, at sigma = PUCK_SIGMA. Tilt scenes share one table (a = G0 u),
+# push scenes another (a = F0 u / m0; the pushed puck decides). Measured at L = 1-16, 24, 32; L = 17-23 use the L = 16 floor,
+# 25-31 the L = 24 floor. Recorded in reference/physlaw/v14_split_calibration.json (test: rows == calibration).
+# Pushes of 1 tick (tilt) and 1-2 ticks (push) never reach 3 sigma for every draw and are dropped; a class with no length left
+# would give its weight to A (dset_v14_core.build_row rule; every class keeps a length, newton B keeps 3-4 tick pulses).
+# Settle 6-12 (self-decided, provisional): a puck without dissipation never "settles" (its displacement difference keeps
+# growing), so the rest is the forced_bodies A release range, long enough for every allowed push to show >= 3 sigma (the floors
+# include 16 ticks after the push). A rests and B gaps use the same range.
+# PUCK_SIGMA: measured readout error 2026-12-17 15:23 UTC (slow pendulum 1.21 px, double well 1.08 px); the larger one until
+# V14-core writes the formal V14_SIGMA into the spec (the 1.08 and 2.3 tables are in the reference file).
+PUCK_SIGMA = V14_SIGMA        # = learnability.SIGMA_PX = 1.21 (V14-core, spec §1)
+PUCK_SCENES = ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+PUCK_SETTLE = (6, 12)
+# Every push must move the puck (Jerry 2026-12-17 14:18 UTC): |u| >= the static floor of the coupling, 1.2 x the largest static
+# friction over the training corner and the extrapolation draws (textbook_m2.static_floor_of; tests check these values).
+# Row floors = max(calibrated 3-sigma floor, static floor).
+PUCK_STATIC_FLOOR = {"tilt_pucks": .18, "push_pucks": .31}
+V14_FLOORS["tilt_pucks"] = _floors(((2, .41), (3, .28), (4, .22), (5, .18), (6, .16), (7, .15), (8, .14), (9, .12), (10, .11), (13, .10)))
+V14_FLOORS["push_pucks"] = _floors(((3, .48), (4, .38), (5, .32), (6, .27), (7, .24), (8, .22), (9, .21), (10, .20), (11, .18), (12, .17), (14, .16)))
+
+
+def _puck_row(name: str) -> "SystemSchedule":
+    """forced_bodies' v1.3 shape (A 8-16 with 6-12 rests, A0 16-32 from rest, B pulses, C, E with rests; static-friction grid)
+    under the v1.4 floors of the scene's coupling. A class whose every push length is dropped gives its weight to A."""
+    key = "tilt_pucks" if name.startswith("tilt") else "push_pucks"
+    fl = {L: max(f, PUCK_STATIC_FLOOR[key]) for L, f in V14_FLOORS[key].items()}
+    w = [.30, .20, .25, .10, 0., .15]
+    for c, Ls in (("A", range(8, 17)), ("A0", range(16, 33)), ("B", range(PULSE[0], PULSE[1]+1)),
+                  ("E", range(EXPLORE[0], EXPLORE[1]+1))):
+        if not any(L in fl for L in Ls):
+            w[0] += w[CLASSES.index(c)]; w[CLASSES.index(c)] = 0.
+    return SystemSchedule(tuple(w), ("range", (8, 16)), PUCK_SETTLE, (16, 32), threshold_grid=True, a0_rest_start=True,
+                          settle=PUCK_SETTLE, gap=PUCK_SETTLE, amp=AmplitudeRule(fl))
+
 
 def _systems_v14() -> dict:
     """v1.4 rows. Order of weights: A, A0, B, C, D, E.
@@ -248,6 +285,7 @@ def _systems_v14() -> dict:
         # pendulum: v1.3 weights and push lengths; B pulses keep only 3-4 ticks (1-2 dropped by the floors)
         "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), st["pendulum"], (16, 32),
                                    settle=st["pendulum"], gap=st["pendulum"], amp=AmplitudeRule(V14_FLOORS["pendulum"])),
+        **{name: _puck_row(name) for name in PUCK_SCENES},
     }
 
 

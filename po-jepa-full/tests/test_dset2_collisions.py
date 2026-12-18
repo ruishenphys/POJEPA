@@ -306,7 +306,9 @@ def test_coefficient_draws_follow_prand_on_identifiable_coordinates():
 
 def test_anchor_window_matches_the_registered_starts():
     # the per-system protocol (spec v1.2): M3 runs 64 ticks, reads 32, starts at 32 .. 56; M1 / M2 keep the v1.0 protocol
-    assert time_index.PROTOCOLS == {NAME: {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2}}
+    assert time_index.PROTOCOLS[NAME] == {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2}
+    # the other entries are the v1.4 textbook scenes (V14-split, V14-new), registered after M3
+    assert set(time_index.PROTOCOLS)-{NAME} <= set(core.ORDER[core.ORDER.index(NAME)+1:])
     assert (core.horizon(NAME), time_index.context_length(NAME), time_index.scan_starts(NAME)) == (64, 32, (32, 38, 44, 50, 56))
     for other in ("oscillator_net", "forced_bodies", None):
         assert (time_index.horizon_of(other), time_index.context_length(other)) == (32, 8)

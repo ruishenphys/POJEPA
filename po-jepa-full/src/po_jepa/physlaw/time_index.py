@@ -128,7 +128,11 @@ class TimeIndex:
 # A system that is not listed keeps the v1.0 protocol (L = 32, K = 8, starts 8 .. 24).
 # "spec" is the version a dataset string of the system must carry (core.spec_version): the cache checks knob strings, not
 # frame content, and the re-aimed M3 trajectories differ from the spec=1 ones from the first frame on.
-PROTOCOLS = {"unequal_collisions": {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2}}
+PROTOCOLS = {"unequal_collisions": {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2},
+             # v1.4 V14-split scenes (physlaw.textbook_m2): the v1.3 window structure (schedule.STARTS, CONTEXT); spec 4 = v1.4
+             **{name: {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 4}
+                for name in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
+                             "push_one_puck_of_many")}}
 
 
 def horizon_of(system: str | None = None) -> int:
