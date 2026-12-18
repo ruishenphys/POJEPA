@@ -272,6 +272,35 @@ class Pendulum(SecondOrder):
         return _finish(image, self.name, trajectory_id, v, ticks)
 
 
+class PendulumTorque(Pendulum):
+    """Data spec v1.4 pendulum: the action is a one-dimensional torque (Jerry 2026-12-17 15:22 UTC, visibility audit card 2).
+
+        theta'' = -(g/l) sin theta - gamma theta' + k tau,   tau = u_x,   k = K * drive (rad/s^2 per unit action, K = 4)
+
+    u_y carries no physics and must be 0 (tick() raises otherwise: an action component without an effect would be an invisible
+    action). Why: under Pendulum (a planar force, only its tangential part u . t_hat acts) a push along the rod has zero torque,
+    so an open-loop push of any magnitude can be invisible (audit section 2 item 4); with a torque the effect no longer depends
+    on a direction relative to the rod, and a per-length amplitude floor makes every push visible. Same K, same coefficients
+    (g_over_l, damping, drive), same initial values, rendering and integrator (RK4, 50 substeps per tick) as Pendulum; for
+    u = (tau, 0) the two models differ only by the factor cos theta on the drive term. Not registered in SYSTEMS (the v1.3
+    pendulum datasets keep Pendulum bit-identically); the v1.4 dataset registration picks this class.
+    field() is vectorised: q [2, ...], u [2, ...] (one state or a batch along the trailing axes)."""
+    ACTION_DIMS = 1
+
+    def field(self, q, u, gl, gamma, k=None):
+        k = self.K if k is None else k
+        th, om = q[0], q[1]
+        return np.stack((om, -gl*np.sin(th)-gamma*om+k*u[0]))
+
+    def tick(self, q, u, params, substeps=None):
+        if np.any(np.asarray(u, dtype=float)[1] != 0.):
+            raise ValueError("pendulum torque action: u_y must be 0 (the action is the one-dimensional torque u_x)")
+        return super().tick(q, u, params, substeps)
+
+
+PENDULUM_TORQUE = PendulumTorque()
+
+
 # ———————————————————————————— cart_pole ————————————————————————————
 
 class CartPole(SecondOrder):

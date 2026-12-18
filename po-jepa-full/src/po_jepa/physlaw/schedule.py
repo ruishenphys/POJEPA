@@ -63,8 +63,11 @@ class AmplitudeRule:
     The floor depends only on L and the system (never on a trajectory's coefficients or state)."""
     u_min: tuple
     u_hi: float = .5
+    dims: int = 2                       # 1: one-dimensional action u = (+-|u|, 0) (pendulum torque, Jerry 2026-12-17 15:22 UTC)
 
     def __post_init__(self):
+        if self.dims not in (1, 2):
+            raise ValueError("dims must be 1 (one-dimensional action on u_x) or 2")
         if isinstance(self.u_min, dict):
             object.__setattr__(self, "u_min", tuple(sorted((int(k), float(v)) for k, v in self.u_min.items())))
         for L, f in self.u_min:
@@ -97,12 +100,24 @@ _CLASS_OF = {"push": "A", "a0_push": "A0", "pulse": "B", "explore": "E"}
 def draw_value_v14(g: np.random.Generator, L: int, rule: AmplitudeRule, grid: bool = False) -> tuple[np.ndarray, int]:
     """One non-zero action value of a push of length L under a v1.4 amplitude rule. Consumption fixed per value: 3 uniforms
     (tier, magnitude, direction) + 1 integer for the corner tier's quadrant (as draw_value). → (u [2], tier); tier 0 = main,
-    2 = corner (tier 1, the v1.3 weak tier, no longer exists)."""
+    2 = corner (tier 1, the v1.3 weak tier, no longer exists).
+    rule.dims = 1 (one-dimensional action, pendulum torque): u = (s |u|, 0), |u| ~ U[floor(L), u_hi], sign s = +1 if the third
+    uniform is < 1/2 else -1; always the main tier (a corner tier (0.5, sqrt(0.5)] has no room on one axis inside
+    [-0.5, 0.5]); consumption 3 uniforms (the first one, the tier draw, is unused), no integer.
+    rule.dims = 2: draw_value_floor at the floor of L (same consumption as above)."""
+    if rule.dims == 1:
+        a, b, c = g.random(3)
+        lo = rule.floor(L)
+        if grid:
+            raise ValueError("one-dimensional amplitude rule has no threshold grid")
+        r = lo+(rule.u_hi-lo)*b
+        return np.array([r if c < .5 else -r, 0.]), 0
     return draw_value_floor(g, rule.floor(L), rule.u_hi, grid)
 
 
 def draw_value_floor(g: np.random.Generator, lo: float, u_hi: float = .5, grid: bool = False) -> tuple[np.ndarray, int]:
-    """draw_value_v14 for a given floor lo (also the M1 drive amplitude of class D under v1.4). Same consumption."""
+    """draw_value_v14 for a given floor lo and a two-dimensional action (also the M1 drive amplitude of class D under v1.4).
+    Same consumption."""
     rule = AmplitudeRule(((1, lo),), u_hi)
     a, b, c = g.random(3)
     corner = a < V14_CORNER_SHARE
@@ -158,6 +173,8 @@ class SystemSchedule:
         if self.amp is not None:
             if self.settle is None:
                 raise ValueError("v1.4 schedules rest after every random push: settle must be set")
+            if self.amp.dims == 1 and self.threshold_grid:
+                raise ValueError("a one-dimensional amplitude rule has no threshold grid")
             for name, lengths in (("push", _spec_lengths(self.push)), ("a0_push", range(self.a0_push[0], self.a0_push[1]+1)),
                                   ("pulse", range(PULSE[0], PULSE[1]+1)), ("explore", range(EXPLORE[0], EXPLORE[1]+1))):
                 if self.weight(_CLASS_OF[name]) > 0. and not self.amp.allowed(lengths):
@@ -234,12 +251,12 @@ def _floors(pairs, upto: int = 32) -> dict:
 # and 32, equal to L = 16. (Before: 95 % on the worst-10 % corner at sigma 2.3: 0.29 / 0.20 / 0.18 / 0.17 / 0.16.)
 V14_FLOORS = {
     "double_well": _floors(((1, .22), (2, .16), (3, .14))),
-    # PENDULUM: OLD RULE, NOT YET RE-CALIBRATED (95 %, worst-10 % corner, sigma 2.3; reference/physlaw/v14_floors.json
-    # "pendulum_old_rule"). Jerry 2026-12-17 15:22 UTC: the pendulum action becomes a one-dimensional torque; that stage
-    # replaces this row and its floors.
-    # pendulum (slow, larger drive: Jerry 2026-12-17 12:42 UTC card, option A; corner drive, g_over_l, damping at their weakest 10 %): pushes of 1-2
-    # ticks never reach 3 sigma for 95 % of directions (a push along the rod has no torque) and are dropped
-    "pendulum": _floors(((3, .50), (4, .30), (5, .27), (6, .17), (7, .11), (8, .10), (9, .08), (10, .07), (12, .06), (13, .05), (24, .03))),
+    # Pendulum, one-dimensional torque (Jerry 2026-12-17 15:22 UTC, visibility audit card 2; drive range [0.2, 0.6], his ~16:12 UTC
+    # card, option B): tools/dset_v14_pendulum.py calibrate at sigma = V14_SIGMA, production vector field
+    # second_order.PendulumTorque.field, end-point corner (drive 0.2, g_over_l 1.3, damping 0.2), 100 % of 400 draws >= 3 sigma,
+    # x 1.2, rounded up to 0.01; rechecked on fresh seeds (0 of 3051 full-window segments below 3 sigma). No length dropped.
+    # reference/physlaw/v14_floors.json "pendulum" (the planar-force rule before it: "pendulum_old_rule").
+    "pendulum": _floors(((1, .36), (2, .18), (3, .14), (4, .10), (5, .09), (6, .08), (8, .06))),
 }
 # rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
 # counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
@@ -248,7 +265,8 @@ V14_FLOORS = {
 # moves the state to the other well, which is the common case at drive [3, 12]). A rests and B gaps use the same range ("EAB").
 # Pendulum: 10-14 = p75-p90 of the first peak of the counterfactual difference after the push end (the response has unfolded
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
-V14_SETTLE = {"double_well": (10, 14), "pendulum": (10, 14)}
+# Pendulum (torque, drive [0.2, 0.6]): 11-17 = p75-p90 of t_first_peak at sigma 1.21 (10-14 under the planar force).
+V14_SETTLE = {"double_well": (10, 14), "pendulum": (11, 17)}
 
 # V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C4").
 # Floors (Jerry 2026-12-17 15:22 UTC rule, visibility audit section 2 item 1): tools/v14_split_calibrate.py --endpoint on the
@@ -361,9 +379,10 @@ def _systems_v14() -> dict:
         "double_well": SystemSchedule((.45, .10, .15, 0., 0., .30), ("range", (8, 16)), st["double_well"], (16, 32),
                                       threshold_grid=True, settle=st["double_well"], gap=st["double_well"],
                                       amp=AmplitudeRule(V14_FLOORS["double_well"])),
-        # pendulum: v1.3 weights and push lengths; B pulses keep only 3-4 ticks (1-2 dropped by the floors)
+        # pendulum: v1.3 weights and push lengths; one-dimensional torque u = (tau, 0) (dims=1: no corner tier, sign +-1)
         "pendulum": SystemSchedule((.30, .10, .15, .20, 0., .25), ("choice", (8, 12, 16)), st["pendulum"], (16, 32),
-                                   settle=st["pendulum"], gap=st["pendulum"], amp=AmplitudeRule(V14_FLOORS["pendulum"])),
+                                   settle=st["pendulum"], gap=st["pendulum"],
+                                   amp=AmplitudeRule(V14_FLOORS["pendulum"], dims=1)),
         **{name: _puck_row(name) for name in PUCK_SCENES},
     }
 
@@ -586,6 +605,8 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
     if cls == "D" and sched.amp is not None and not sched.drive_amp:
         raise ValueError("class D (periodic drive, M1) has no v1.4 amplitude rule in this row")
     meta = {"version": version} if version != "v13" else {}
+    if sched.amp is not None and sched.amp.dims == 1:
+        meta["action_dims"] = 1                                # one-dimensional action (u_y = 0): recorded in the manifest
     if cls == "C":
         return Schedule(cls, horizon, [Segment(0, horizon, horizon, "free", (0., 0.))], meta=meta)
     if cls == "D":

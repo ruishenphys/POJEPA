@@ -4,7 +4,8 @@ settle measurement and the v1.4 checks per readout error sigma. Simulation only:
 The batched integrators are the ones of tools/dset_v13_mainscenes.py (checked against the repository code by its
 check_against_repository). Pixels: double well 48 px per unit; pendulum bob = 80 px * (sin th, -cos th).
 
-Pendulum boxes: PEND_SLOW is the registered pendulum (slow, larger drive, light damping; Jerry 2026-12-17 12:42 UTC card, option A); PEND_FAST is the
+Pendulum: the models here are the planar-force pendulum (v1.3 action); the registered v1.4 pendulum is the one-dimensional
+torque of tools/dset_v14_pendulum.py (Jerry 2026-12-17 15:22 UTC), drive [0.2, 0.6]. Pendulum boxes: PEND_SLOW was the registered pendulum (slow, larger drive, light damping; Jerry 2026-12-17 12:42 UTC card, option A); PEND_FAST is the
 fast pendulum of v1.3 decision 1 = A with a larger drive (his 11:25 UTC reading "fast pendulum, stronger drive"). Both are
 run; the registered row follows his card.
 
@@ -134,7 +135,9 @@ def check(out_dir, sigmas=SIGMAS, n=2000, n_corner=1000, keys=None, tag=""):
             fl = floors(cal[key]["floors"][str(sg)])
             settle = settle_range(cal[key]["settle"][str(sg)], SETTLE_KEY[system])
             S.SYSTEMS_V14[system] = build_row(system, fl, settle)
-            if sg == S.V14_SIGMA and key in ("double_well", "pendulum_slow"):     # the registered rows are these
+            # the registered double-well row is this one; the registered pendulum is the one-dimensional torque model of
+            # tools/dset_v14_pendulum.py (the pendulum keys here are the planar-force model, kept for the earlier tables)
+            if sg == S.V14_SIGMA and key == "double_well":
                 assert S._systems_v14()[system] == S.SYSTEMS_V14[system], f"registered {system} row differs from the calibration"
             bank = LN.action_bank(system)
             train = LN.trajectories(model, n, seed=8, schedule_system=system)
