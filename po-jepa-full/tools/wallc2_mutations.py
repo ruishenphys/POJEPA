@@ -10,12 +10,12 @@ MECH = ROOT/"src/po_jepa/physlaw/mechanics.py"
 TESTS = ["tests/test_wallc2_disc_contact.py"]
 M = [
  ("plastic pair entry without the pressed test", MECH,
-  "if self.DISC_CONTACT and approach < V_CONTACT and self._pair_pressed(key, y, n, setup, u, violated):",
-  "if self.DISC_CONTACT and approach < V_CONTACT:"),
+  "        return float((v[i]-v[j])@nrm) < V_CONTACT and self._pair_pressed(key, y, n, setup, u, violated)",
+  "        return float((v[i]-v[j])@nrm) < V_CONTACT"),
  ("pair pressed sign flipped", MECH, "        return float(np.einsum(\"bd,bd->\", J[0], a))+float(kap[0]) < 0.\n",
   "        return float(np.einsum(\"bd,bd->\", J[0], a))+float(kap[0]) > 0.\n"),
- ("plastic pair threshold far above V_CONTACT", MECH, "if self.DISC_CONTACT and approach < V_CONTACT and",
-  "if self.DISC_CONTACT and approach < 100*V_CONTACT and"),
+ ("plastic pair threshold far above V_CONTACT", MECH, "        return float((v[i]-v[j])@nrm) < V_CONTACT and",
+  "        return float((v[i]-v[j])@nrm) < 100*V_CONTACT and"),
  ("M2 without disc contact", MECH, "    DISC_CONTACT = True         # WALLC2", "    DISC_CONTACT = False        # WALLC2"),
  ("resting bodies keep the pre-solved static friction", MECH, "        a_free[rest] = a_ext[rest]\n", ""),
  ("stick test with mu_k", MECH, "        mu[rest] = mu_s[rest]\n        for b in kinetic:", "        mu[rest] = mu_k[rest]\n        for b in kinetic:"),
@@ -37,8 +37,28 @@ M = [
  ("solver drops the curvature term", MECH, "            return c, s, a, np.einsum(\"cbd,bd->c\", J, a)+kap\n",
   "            return c, s, a, np.einsum(\"cbd,bd->c\", J, a)\n"),
  ("stop map: partners keep their approach to a stuck body", MECH,
-  "                    return self._impulses(ys, [], n, setup, violated, fixed)[0], speed, \"stick\"",
+  "                    return self._impulses(ys, [], n, setup, violated, fixed, only=(pairs, walls))[0], speed, \"stick\"",
   "                    return ys, speed, \"stick\""),
+]
+
+# WALLC2 fix1 (Codex review of 397dd53): python tools/wallc2_mutations.py fix1
+M_FIX1 = [
+ ("M2 contact set without the release filter", MECH,
+  "            pairs = tuple(p for p, dd in zip(pairs, sep) if dd <= RELEASE_ACC)\n", ""),
+ ("M2 contact set drops neutral pairs", MECH, "if dd <= RELEASE_ACC)", "if dd < -RELEASE_ACC)"),
+ ("release threshold far too large", MECH, "RELEASE_ACC = 1e-9 ", "RELEASE_ACC = 1e9  "),
+ ("stop map over every touching row", MECH, "fixed, only=(pairs, walls))[0], speed", "fixed)[0], speed"),
+ ("stop map rows from the state after the stop", MECH, "                pairs = self._active(y, n, u, setup, violated)\n                walls = self._walls_of(",
+  "                pairs = self._touching(ys, n)[0]\n                walls = self._walls_of("),
+ ("closing impulse over every touching row with held bodies", MECH, "(active, walls) if stuck else None)", "None)"),
+ ("no row check after the stick snap", MECH, "            if np.array_equal(a2, a) or (", "            if True or ("),
+ ("absolute Armijo round-off allowance", MECH, "            slack = 4e-16*(abs(p0)+float(", "            slack = 4e-16*(1.+abs(p0))+0.*(float("),
+ ("no gradient step on the Hessian null space", MECH, "g/(L if L else 1.))", "0.*g)"),
+ ("plastic entry through _apply (one event)", MECH,
+  "        if self._plastic_entry(key, y, n, setup, u, violated):\n            return self._impact(",
+  "        if False:\n            return self._impact("),
+ ("certificate margin gate for M2 pairs", MECH, "                    self.CONTACT:\n",
+  "                    (self.CONTACT or (self.DISC_CONTACT and g0 <= CERT_MARGIN and rate[key] < V_CONTACT)):\n"),
 ]
 
 
@@ -52,7 +72,8 @@ if __name__ == "__main__":
     rc, out = run()
     assert rc == 0, out[-2000:]
     caught = 0
-    for name, path, old, new in M:
+    muts = M_FIX1 if sys.argv[1:] == ["fix1"] else M
+    for name, path, old, new in muts:
         src = path.read_text(encoding="utf-8")
         assert src.count(old) == 1, (name, src.count(old))
         path.write_text(src.replace(old, new), encoding="utf-8")
@@ -64,4 +85,4 @@ if __name__ == "__main__":
         caught += ok
         line = next((ln for ln in out.splitlines() if ln.startswith("FAILED")), out.strip().splitlines()[-1] if out.strip() else "")
         print(f"{'caught' if ok else 'MISSED'}: {name} | {line[:160]}", flush=True)
-    print(f"{caught}/{len(M)} caught")
+    print(f"{caught}/{len(muts)} caught")

@@ -961,8 +961,9 @@ def test_glancing_pair_contact_is_not_a_resting_contact():
     """Codex fix3 P2: two discs touching with a tiny normal approach, fast tangential motion and a weak push together:
     a regular glancing contact (bounce at 0, then the tangential motion separates them), not a resting contact.
     WALLC2: whether the pair is pressed now decides. Push 0.7 (d'' = |w_t|^2 / d - 0.7 = +0.1 > 0, not pressed): the old elastic
-    glancing bounce, the pair separates (with eps = 1e-9 <= ACTIVE_RATE the touching pair is already in the state-defined contact
-    set, as in M1: its round-off approach is removed by a plastic impulse, then the free pair separates). Push 0.8001
+    glancing bounce for both eps, the pair separates (WALLC2 fix1, Codex P1-2: with eps = 1e-9 <= ACTIVE_RATE the touching pair
+    meets the state criterion of the contact set, but it carries no contact force, so it is not in M2's set and the old elastic
+    event path runs; the state must equal the pre-WALLC2 one, see test_wallc2_disc_contact). Push 0.8001
     (d'' = -1e-4 < 0, pressed): the slow impact is the plastic entry into persistent contact; the pair turns at the contact
     distance until the turning push no longer presses it, then separates. Neither case is an error or a penetration."""
     m, s = _m2_custom(2, mode="uniform", m0=1., m1=.5)
@@ -972,7 +973,7 @@ def test_glancing_pair_contact_is_not_a_resting_contact():
             events = []
             out = m.substep(y, np.array([push, 1.])/m.F0, 1/64, s, False, 0., events)
             x = m.unpack(out, 2)[0]
-            kind = "collision" if push == -.7 and eps > mechanics.ACTIVE_RATE else "contact_start"
+            kind = "collision" if push == -.7 else "contact_start"
             assert events and events[0][:2] == (0., kind) and math.hypot(*(x[1]-x[0])) > 20.
 
 
