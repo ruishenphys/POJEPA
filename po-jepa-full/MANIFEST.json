@@ -105,7 +105,7 @@
     "src/po_jepa/physlaw/fit_readout.py": "09eeb99c1c8d21411c270f0cf180a6362d3e3cb7d4db96f7824068df69f3f677",
     "src/po_jepa/physlaw/leakage.py": "62423af058207aede2e8e6023a968cb93fd695880820ffb6fe61d2c9a42841b1",
     "src/po_jepa/physlaw/learnability.py": "6190ff43e6727520cc275624af94a0e1c5a07837462f74606b8b3dd9f289bbd9",
-    "src/po_jepa/physlaw/mechanics.py": "9cb7d91cff7eda67d36bddc0f2f88856f1b2d1b1b652206b0e9eaf659376d881",
+    "src/po_jepa/physlaw/mechanics.py": "3b0d4e8db27f0b8a8d3bb8f48c2b9bbcf249b6b022fdd89dcadcb5e34c8f2038",
     "src/po_jepa/physlaw/render.py": "05fee5171a1196c1843765cec57608b31d4d78bbc6e39f855ecce7c665df3751",
     "src/po_jepa/physlaw/schedule.py": "12626b57ec7f9d806aac2931e4bdbfc48d26f71cb64d9fa61be3e390b6d40077",
     "src/po_jepa/physlaw/textbook.py": "2bc48f1ba391acd6187d2163036498bfb0e554cdc6f17fff55dfc0a14cfed5f6",
@@ -245,7 +245,7 @@
     "tests/test_droid_train.py": "f5918a88ce71c1fc7b64ad778d21db6b5046b1a8c576fc7be85c360fd2584944",
     "tests/test_droid_windows.py": "fb342933d0d91f449e79b81f56ba49df084bd4a0c25493c33e562a88d05b14e4",
     "tests/test_droid_wm_baselines.py": "1ad06208d7a30a059d2dd21e65b44c15480646d7e78e079c3af14c0cb359960e",
-    "tests/test_dset1_physlaw.py": "e949d581994dd2a063105db716689181c8a4459f6ff8a810443f1bb8bfe9ca93",
+    "tests/test_dset1_physlaw.py": "eb194699699a32ea7de0e9ca4c3feec4aaee95e162fd694e25358c938ce1ada3",
     "tests/test_dset1b_fit_readout.py": "62d0067101cebf88f9986c539f5678a957c4f3739eae6745d28700ef60b27cc6",
     "tests/test_dset2_collisions.py": "525aee45970dcfb53f8e9f5a24e834e9883924370ee1ab719058bec970d1c5d9",
     "tests/test_dset3_m3_aim_wall.py": "7551de4575229261846b5f1ed8bc3e0b2319f96ecaa318e999c01dc2aee81836",
@@ -370,7 +370,7 @@
     "tests/test_v7_variants.py": "daa73c4b545a5984f7f7df01a685bd0b9a1985cb2a49c569139b8ffb0551e772",
     "tests/test_vjepa.py": "3636ca01f40133586545611484923297ea5aa9a20860b4bc901344786b0ecfb5",
     "tests/test_wallc1_wall_contact.py": "173a30b125f5eef36800c68af438017752c07132f85b07ab4eecb0b05f3fc49e",
-    "tests/test_wallc2_disc_contact.py": "d00f795e74f4de925d0ae08f1daa59243a341e6db8efde456e0a580f666b1902",
+    "tests/test_wallc2_disc_contact.py": "9cb45bed3983da411da276eddaa76f60173017e173ae6d4848bdb9d2c547a952",
     "tests/test_wm_baselines.py": "db841b6177688b9c5e43499e599945e6a976d3db44a4a3737bc63a38088ff0c0",
     "tests/test_wms_data.py": "da1e5d47711cd338f1cace706ba3bae0b521244964fcd6dbc4faf0d77ae13744",
     "tools/ac_context_check.py": "81c69531c546461e7997b71062bee0c2f3818b06c51e815f34ab2eaa4c6e6e66",
@@ -380,7 +380,7 @@
     "tools/capture.py": "9cbfe488d3363b7e08d78f6fe8567e4e9babe4a3af3af99b75c60439f833d11b",
     "tools/claim_eval.py": "46b52e6b17287210eb37f54a461fe54d265d7d266d59a6e65d135ba82a7c22b3",
     "tools/dg_position_probe.py": "87c187aff1f845ec131e3c988621c04d99078b5dfc4bd0c6e0951f0eea37fefb",
-    "tools/disc_contact_scan.py": "8302c71adac3be38dae99748ec85012c04df6c1ff05c365cd2b943ce8464b96b",
+    "tools/disc_contact_scan.py": "9afec7ab078c405083ee5be8a80570a45b6afe6c0eca5a35fca4e18048434431",
     "tools/droid.py": "aa4c0b49116f3ac01cc47189933a7bf40710111c97a2b418a1d358e38c537342",
     "tools/droid_jobs.py": "c48923cd12717f8eb45ca25f9dc308a5f531418c185f3e4eab85c3f764caed4d",
     "tools/droid_run.py": "5e9681da1578de0091d00ef9de261a10c00a712afa130120dd9ccc8bc291598f",
@@ -513,6 +513,6 @@
     "tools/wallc1_mutations.py": "fdd79aeb520c0bfa6cd5d8dbf27d22dfe61e9cd430fde5b519bdf14424d216f7",
     "tools/wallc2_figs.py": "ea3ddc8b03c03029235abdb95785296469617abbfc1f64a42ad32eea75f0e6f5",
     "tools/wallc2_golden.py": "72cf51a962a76370036a2f5e666cac762168d372337583070f1066afd29d5126",
-    "tools/wallc2_mutations.py": "ce5f2fd97b8088e8b84c2cbb7cbb3dfac9d7663f7ff45920f2d5f7f887b27f3f"
+    "tools/wallc2_mutations.py": "c981f49be5ca7552ab6872ddc000b9c1cf322bd07033cf57ef23eab683baca92"
   }
 }
