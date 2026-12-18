@@ -239,8 +239,15 @@ class DiscSystem(LawModel):
             # fix1 (Codex P2-1): the snap moves a body by <= mu_b STICK_TOL, which can open a row beyond the tolerance
             # (J a + kappa < -tol). Then the snapped bodies are held (mu = inf: a_b = 0 exactly) and the rest re-solved; every
             # round holds at least one more body, so it ends within n rounds with J a + kappa >= -tol.
+            # fix3 (Codex WALLC2-fix2 P2): the full complementarity is checked, not only the rows: a snap can also leave a row
+            # with a contact force (lambda > 0) separating (d'' ~ 5e-11 in a push at the stick threshold), and the contact set
+            # (RELEASE_ACC) would then drop a pressed pair.
             a2 = snap(a, s)
-            if np.array_equal(a2, a) or (np.einsum("cbd,bd->c", J, a2)+kap >= -tol).all():
+            w2 = np.einsum("cbd,bd->c", J, a2)+kap
+            # fix4 (Codex WALLC2-fix3 P2): per row, not a global product bound (a large lambda on one row let a small-lambda row
+            # separate by 5e-11). fix5 (Codex WALLC2-fix4 P2): every row with a contact force (lambda > 0, not only > tol: a
+            # force of 1.9e-13 < tol opened its row by 1.1e-12) must stay closed, w <= tol.
+            if np.array_equal(a2, a) or ((w2 >= -tol).all() and (w2[lam > 0.] <= tol).all()):
                 return lam, a2
             mu2 = np.where((mu > 0.) & ~a2.any(-1), np.inf, mu)
             return DiscSystem._friction_lcp(J, kap, a_free, m, mu2, max_iter)
@@ -452,7 +459,7 @@ class DiscSystem(LawModel):
         (M1). WALLC2 fix1 (Codex P1-2): for DISC_CONTACT systems without CONTACT (M2) a pair whose centre distance accelerates
         apart under the contact solve with the action u (d'' > RELEASE_ACC: no contact force, a glancing touch) is not in the
         set and keeps the pre-WALLC2 elastic event path, so old trajectories cannot change through it; dropping it leaves the
-        accelerations unchanged (its lambda = 0). Pressed pairs (lambda > 0, d'' = 0) and neutral ones (resting pucks touching
+        accelerations unchanged (its lambda = 0). Pressed pairs (lambda > 0; fix5: kept whatever d'') and neutral ones (resting pucks touching
         with no push, d'' = 0) stay. RELEASE_ACC is the round-off of the solve (fix2: 1e-12, was 1e-9; Codex WALLC2-fix1 P2: an
         unpressed touch with d'' = +5e-10 was still plastic); a d'' at or below it is not distinguishable from a neutral contact.
         Without u: the state criterion."""
@@ -463,10 +470,13 @@ class DiscSystem(LawModel):
                              if k[0] == "collision" and abs(val) <= PEN_TOL and abs(rate[k]) <= ACTIVE_RATE))
         if pairs and not self.CONTACT and u is not None:
             x, v, _, _ = self.unpack(y, n)
-            a = self._solve(x, v, u, setup, violated, pairs, self._walls_of(g, rate))[0]
+            a, lam = self._solve(x, v, u, setup, violated, pairs, self._walls_of(g, rate))[:2]
             J, kap = self._rows(x, v, pairs, ())
             sep = np.einsum("cbd,bd->c", J, a)+kap                # d'' of each pair with the contact forces
-            pairs = tuple(p for p, dd in zip(pairs, sep) if dd <= RELEASE_ACC)
+            # fix5 (Codex WALLC2-fix4 P2): a pair that carries a contact force stays, whatever its d'' (the solve's tolerance
+            # tol = 1e-13 (1 + max|a_free| + max|kappa|) exceeds RELEASE_ACC for larger accelerations; a pressed pair must never
+            # be released by round-off). Only a force-free pair separating faster than RELEASE_ACC is dropped.
+            pairs = tuple(p for p, dd, f in zip(pairs, sep, lam[:len(pairs)]) if dd <= RELEASE_ACC or f > 0.)
         return pairs
 
     def _walls_of(self, start, rate):
@@ -586,7 +596,9 @@ class DiscSystem(LawModel):
         """One wall / pair event at time t with its event record. WALLC2 fix1 (Codex P2-2): the plastic entry is the joint impulse
         map _impact, so every pair that takes an impulse is recorded (contact_start / contact_impulse) and the loss logged."""
         if self._plastic_entry(key, y, n, setup, u, violated):
-            return self._impact(y, [key], n, setup, violated, t, events, budget, log)
+            # fix3 (Codex WALLC2-fix2 P2): plastic rows = the entering pair and the pressed pairs (_plastic_set); other rows elastic
+            return self._impact(y, [key], n, setup, violated, t, events, budget, log,
+                                plastic=self._plastic_set(y, n, setup, u, violated, (key[1],)))
         self._count(budget)
         y, speed, kind = self._apply(key, y, n, setup, u, violated)
         if events is not None:
@@ -602,6 +614,19 @@ class DiscSystem(LawModel):
         a = self._solve(x, v, u, setup, violated, active, self._walls_of(start, rate))[0]
         J, kap = self._rows(x, v, (key[1],), ())
         return float(np.einsum("bd,bd->", J[0], a))+float(kap[0]) < 0.
+
+    def _plastic_set(self, y, n, setup, u, violated, base=()):
+        """WALLC2 fix3/fix4: the pair rows of a joint impulse at y that may be plastic: `base` (the entering pair), the persistent
+        contact set, and every other touching pair that approaches slower than V_CONTACT and is pressed (_pair_pressed; fix4,
+        Codex WALLC2-fix3 P2: a second pressed slow impact at the same instant is not yet in the contact set). Every other row
+        of the impulse is elastic."""
+        out = set(base) | set(self._active(y, n, u, setup, violated))
+        rate = self._rates(y, n)
+        for p in self._touching(y, n)[0]:
+            if p not in out and -rate[("collision", p)] < V_CONTACT and self._pair_pressed(("collision", p), y, n, setup, u,
+                                                                                            violated):
+                out.add(p)
+        return out
 
     def _stuck(self, y, u, setup, violated, active, walls):
         """WALLC2: bodies at rest (v = 0 exactly) that stay at rest under _friction_solve (friction systems with disc pairs in
@@ -693,7 +718,7 @@ class DiscSystem(LawModel):
             log["pressed"] = True
         return out
 
-    def _impulses(self, y, keys, n, setup, violated, fixed=(), only=None):
+    def _impulses(self, y, keys, n, setup, violated, fixed=(), only=None, plastic=None):
         """Joint impulse of the disc pairs `keys` (just reached) and every other touching pair that approaches or is in the
         contact set: impulse-level LCP with Newton restitution per pair, e_c = RESTITUTION if its approach speed >= V_CONTACT
         else 0 (plastic: the pair enters persistent contact). w_c = v+_c + e_c v-_c >= 0, P_c >= 0, P_c w_c = 0. With e = 1
@@ -701,6 +726,9 @@ class DiscSystem(LawModel):
         fixed (WALLC2, friction systems): bodies held by static friction (_stuck) that take no impulse (inverse mass 0): only for
         the round-off approaches of a contact-set pair (|dg/dt| < ACTIVE_RATE) and the friction-stop map (_apply), where the
         velocities involved are below ~1e-8 px/tick, far inside what static friction absorbs.
+        plastic (WALLC2 fix3, M2): the pairs whose rows may be plastic (the entering pair and the pressed contact set); every
+        other pair row keeps the elastic rule (e = RESTITUTION at any approach), so an unpressed neighbour that a joint impulse
+        reaches is not made plastic. None (M1): every slow row is plastic, as before.
         → (state, [(pair, approach speed, kind, impulse, loss)])."""
         x, v, W, D = self.unpack(y, n)
         g, rate = self._surfaces(y, n), self._rates(y, n)
@@ -727,6 +755,10 @@ class DiscSystem(LawModel):
         vm = np.einsum("cbd,bd->c", J, v)                     # dg/dt before (negative: approaching)
         approach = np.maximum(-vm, 0.)
         e = np.where(approach >= V_CONTACT, self.RESTITUTION, 0.)
+        elastic = np.zeros(len(e), dtype=bool)
+        if plastic is not None:
+            elastic[:len(pairs)] = [p not in plastic for p in pairs]
+            e[elastic] = self.RESTITUTION
         if walls:
             e[len(pairs):] = 0.
         A = np.einsum("cbd,ebd,b->ce", J, J, Minv)
@@ -744,7 +776,8 @@ class DiscSystem(LawModel):
         out = []
         for c, p in enumerate(pairs):
             if P[c] > 0.:
-                kind = ("collision" if approach[c] >= V_CONTACT else "contact_start") if approach[c] > 0. else "contact_impulse"
+                kind = ("collision" if approach[c] >= V_CONTACT or elastic[c] else "contact_start") if approach[c] > 0. \
+                    else "contact_impulse"
                 out.append((p, float(approach[c]), kind, float(P[c])))
         return self.pack(x, v_new, W, D+loss), out, loss
 
@@ -887,7 +920,9 @@ class DiscSystem(LawModel):
                 # WALLC2: a slow impact of a pressed pair is plastic (joint impulse map with the touching pairs and walls,
                 # e = 0 below V_CONTACT); the pair enters the persistent contact set. The integrator goes through _event,
                 # which records every pair of the joint impulse (fix1, Codex P2-2); this direct path returns the state only.
-                return self._impulses(y, [key], n, setup, violated)[0], approach, "contact_start"
+                return self._impulses(y, [key], n, setup, violated,
+                                      plastic=self._plastic_set(y, n, setup, u, violated, (key[1],)))[0], approach, \
+                    "contact_start"
             mu = m[i]*m[j]/(m[i]+m[j])
             J = 2.*mu*approach
             v[i] = v[i]-J/m[i]*nrm; v[j] = v[j]+J/m[j]*nrm
@@ -914,7 +949,8 @@ class DiscSystem(LawModel):
                     if a[i].any():
                         return ys, speed, "reverse"
                     fixed = tuple(b for b in range(n) if not v[b].any() and not a[b].any())
-                    return self._impulses(ys, [], n, setup, violated, fixed, only=(pairs, walls))[0], speed, "stick"
+                    return self._impulses(ys, [], n, setup, violated, fixed, only=(pairs, walls), plastic=set(pairs))[0], speed, \
+                        "stick"
             a_ext = self.external(x, v, u, setup)
             walls = self._walls(self.pack(x, v, W, D), n)
             if walls:
@@ -1001,7 +1037,8 @@ class DiscSystem(LawModel):
                 # never resolved against a held, fixed body)
                 stuck = self._stuck(y, u, setup, violated, active, walls)
                 y = self._impact(y, closing, n, setup, violated, t, events, budget, log, stuck,
-                                 (active, walls) if stuck else None)
+                                 (active, walls) if stuck else None,
+                                 None if self.CONTACT else self._plastic_set(y, n, setup, u, violated, active))
                 continue
             closing_w = [w for w in walls if rate[("wall", w)] < -APPROACH_EPS]
             if closing_w:            # WALLC1: the same for a wall contact
@@ -1134,11 +1171,11 @@ class DiscSystem(LawModel):
             return self._settle_walls(y, u, setup, violated, active, walls, log, g0, gw0)
         return self._settle(y, u, setup, violated, active, log, g0) if active else y
 
-    def _impact(self, y, keys, n, setup, violated, t, events, budget, log, fixed=(), only=None):
+    def _impact(self, y, keys, n, setup, violated, t, events, budget, log, fixed=(), only=None, plastic=None):
         """Joint disc-pair impulse at time t (CONTACT systems; WALLC2: contact-set approaches of friction systems, with the
         bodies held by static friction fixed) with event and loss records."""
         self._count(budget)
-        y, hits, loss = self._impulses(y, keys, n, setup, violated, fixed, only)
+        y, hits, loss = self._impulses(y, keys, n, setup, violated, fixed, only, plastic)
         if events is not None:
             for pair, speed, kind, _ in hits:
                 events.append((t, kind, pair, speed < V_CONTACT))
