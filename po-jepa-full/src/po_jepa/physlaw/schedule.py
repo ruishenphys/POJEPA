@@ -368,6 +368,78 @@ def m1_row(sigma: float | None = None) -> "SystemSchedule":
     return SystemSchedule(w, ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True, settle=st, gap=st,
                           amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None)
 
+# ———— collision system (segment V14-collide-table; re-check: project folder unified-plan/physics-dataset/v14-collide/) ————
+# Physics knobs of the v1.4 collision rows (Jerry 2026-12-17 13:29 UTC card, option "tilt up + donor threshold 0.4": the smallest
+# multipliers with which every exam category of M3 passes 90 % at the readout error). Recomputed 2026-12-17 ~16:00 UTC at the
+# measured sigma = V14_SIGMA (1.21 px) with tools/v14_collide_check.py (the first values, g0 2.8 and speeds U[6, 10], were set at
+# the provisional 2.3). Only this block changes when sigma moves: the floors below follow sigma and g0 / drive, collisions
+# protocol "v1.4" reads g0 and speed, second_order.BouncingBalls.v14() reads v0_scale. drive / drag are the training ranges of
+# the v1.4 bouncing balls (their extrapolation ranges and the PRAND wiring are left to the v1.4 dataset-string integration).
+V14_PHYSICS = {
+    # M3: table tilt g0 0.7 -> 1.4 px/tick^2 (x2; x1.5 gives response H8 0.82); aimed contact speeds kept at U[3, 7] px/tick
+    "unequal_collisions": {"g0": 1.4, "speed": (3., 7.)},
+    # bouncing balls: drive [0.4, 2.5] -> [1, 2.5] (log scale), drag [0, 0.6] -> [0, 0.15], initial velocity unchanged (x1)
+    "bouncing_balls": {"drive": (1., 2.5), "drag": (0., .15), "v0_scale": 1.},
+}
+V14_FLOOR_MIN = .03          # smallest floor of the collision rows (self-chosen)
+V14_FLOOR_MARGIN = 1.2       # calibration rule of 2026-12-17 15:22 UTC: 100 % of end-corner segments >= 3 sigma, times 1.2
+# M3 wall-loss factor kappa_L: lower envelope (rounded down) of response / free-flight response over 4000 trajectories at g0 1.4
+# (every full segment, two seeds blocks); M3 has no coefficient corner (the tilt acts alike on every disc): (up to L, kappa)
+M3_KAPPA = ((4, .6), (8, .5), (16, .25), (32, .15))
+# bouncing balls: smallest response / (amplitude x drive) per push length on the end corner (drive at its low end, drag at its
+# high end, restitution at its low end), measured with BB_FLOOR_DRIVE and the drag range above; floor = margin x 3 sigma /
+# (drive_lo x BB_FLOOR_RAW[L]); lengths not listed use the smallest listed envelope
+# (end corner, ids 30000-30399 with floors 0.01 and the fresh-seed check ids 30400-30999 with the registered floors, pooled
+# minimum per length). Response is not linear in the amplitude near walls. One segment is left out of the envelope: id 30878,
+# L = 6, |u| 0.49, response 2.5 px (ball 0 pushed into a wall: no amplitude <= 0.5 reaches 3 sigma, so raising the floor cannot
+# fix it); such wall-pinned pushes are counted apart by the check. Lengths 17-32 (A0 pushes, few samples) use L = 16 (self-chosen).
+BB_FLOOR_RAW = {1: 12.78, 2: 25.73, 3: 26.03, 4: 22.97, 5: 66.60, 6: 57.83, 7: 62.19, 8: 33.94, 9: 26.01, 10: 60.88,
+                11: 19.51, 12: 37.81, 13: 34.75, 14: 26.04, 15: 75.53, 16: 48.17}
+BB_FLOOR_RAISE = {}          # {L: k}: floor x 1.1^k after the fresh-seed check (filled by the check, below)
+
+
+def _ceil01(x: float) -> float:
+    """Round a floor up to 0.01 (as V14_FLOORS); 1e-9 guards against x = k/100 landing a hair above k/100 in floating point."""
+    return math.ceil(x*100.-1e-9)/100.
+
+
+def m3_floors(sigma: float | None = None, g0: float | None = None, upto: int = 32) -> dict:
+    """u_min(L) of M3 (every scene): a tilt g0 |u| held L ticks moves every disc by g0 |u| L (L/2 + 16) px by 16 ticks after
+    the push (free flight); walls cut that by kappa_L. Floor = margin x 3 sigma / (kappa_L g0 L (L/2 + 16)), at least
+    V14_FLOOR_MIN, rounded up to 0.01; a length whose floor exceeds 0.5 is dropped. Defaults: V14_SIGMA, V14_PHYSICS g0."""
+    sigma = V14_SIGMA if sigma is None else float(sigma)
+    g0 = V14_PHYSICS["unequal_collisions"]["g0"] if g0 is None else float(g0)
+    out = {}
+    for L in range(1, upto+1):
+        kappa = next(k for top, k in M3_KAPPA if L <= top)
+        f = _ceil01(max(V14_FLOOR_MIN, V14_FLOOR_MARGIN*3.*sigma/(kappa*g0*L*(L/2.+16.))))
+        if f <= .5:
+            out[L] = f
+    return out
+
+
+def bb_floors(sigma: float | None = None, drive_lo: float | None = None, upto: int = 32) -> dict:
+    """u_min(L) of the bouncing balls: margin x 3 sigma / (drive_lo x BB_FLOOR_RAW[L]) x 1.1^BB_FLOOR_RAISE[L], at least
+    V14_FLOOR_MIN, rounded up to 0.01; lengths above 16 use L = 16; a floor above 0.5 drops the length. Defaults:
+    V14_SIGMA and the V14_PHYSICS drive low end. The envelope was measured at drag <= 0.15 and restitution 0.6: a
+    different drag range needs a new calibration, not this scaling."""
+    sigma = V14_SIGMA if sigma is None else float(sigma)
+    drive_lo = V14_PHYSICS["bouncing_balls"]["drive"][0] if drive_lo is None else float(drive_lo)
+    out = {}
+    for L in range(1, upto+1):
+        raw = BB_FLOOR_RAW[min(L, 16)]
+        f = _ceil01(max(V14_FLOOR_MIN, V14_FLOOR_MARGIN*3.*sigma/(drive_lo*raw)*1.1**BB_FLOOR_RAISE.get(L, 0)))
+        if f <= .5:
+            out[L] = f
+    return out
+
+
+V14_FLOORS["unequal_collisions"] = m3_floors()
+V14_FLOORS["bouncing_balls"] = bb_floors()
+# rests (re-check, self-chosen): E rests and B gaps after a push; the A releases keep their v1.3 range (4-12 ticks, both rows)
+V14_SETTLE["unequal_collisions"] = (12, 16)
+V14_SETTLE["bouncing_balls"] = (8, 12)
+
 
 def _systems_v14() -> dict:
     """v1.4 rows. Order of weights: A, A0, B, C, D, E.
@@ -384,6 +456,16 @@ def _systems_v14() -> dict:
                                    settle=st["pendulum"], gap=st["pendulum"],
                                    amp=AmplitudeRule(V14_FLOORS["pendulum"], dims=1)),
         **{name: _puck_row(name) for name in PUCK_SCENES},
+        # M3 (one row for two_disc, wall_return, three_disc, spin_friction and the held-out many_disc): v1.3 weights, push and
+        # A0 lengths and A releases (4-12); E rests and B gaps 12-16; floors m3_floors(). Runs under collisions protocol "v1.4"
+        # (tilt and contact speeds from V14_PHYSICS); the prefix aim and the stream-21 suffix are unchanged.
+        "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32),
+                                             settle=st["unequal_collisions"], gap=st["unequal_collisions"],
+                                             amp=AmplitudeRule(V14_FLOORS["unequal_collisions"])),
+        # bouncing balls: the v1.3 GENERIC row (bouncing_balls has no v1.3 row of its own); E rests and B gaps 8-12; bb_floors()
+        "bouncing_balls": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), (4, 12), (16, 32),
+                                         settle=st["bouncing_balls"], gap=st["bouncing_balls"],
+                                         amp=AmplitudeRule(V14_FLOORS["bouncing_balls"])),
     }
 
 
