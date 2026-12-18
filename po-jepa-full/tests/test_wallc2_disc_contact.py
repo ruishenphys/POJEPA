@@ -459,3 +459,55 @@ def test_scan_spy_records_the_contact_set_closing_impulse():
         restore()
     assert ("contact_start", (0, 1)) in [e[1:3] for e in events]
     assert len(slow) == 1 and slow[0]["pair"] == [0, 1] and abs(slow[0]["speed"]-1e-9) < 1e-15
+
+
+# —— WALLC2 fix3 (Codex review of a44185e3) ——
+
+def test_snap_keeps_a_pressed_pair_at_the_stick_threshold():
+    """Codex fix2 P2-1 input: push0 at the stick threshold (a_ext = 0.45 + 1e-10 against mu_s 0.45) into a disc sliding sideways
+    at 1e-6. The stick snap left the pressed row (lambda = 5e-11) separating at d'' = 5e-11 > RELEASE_ACC, the pair fell out of
+    the contact set and the substep raised 'resting contact ... is not modelled'. Now the snap keeps complementarity (else the
+    snapped bodies are held and the rest re-solved): disc 1 sticks, as with fcc87391."""
+    st = fb_setup([[100., 128.], [120., 128.]], [[0., 0.], [0., 1e-6]], mu=.3, ratio=1.5, mode="push0", m0=1., m1=1.)
+    events = []
+    out = FB.substep(FB.initial(st), np.array([(.45+1e-10)/1.75, 0.]), 1/64, st, False, 0., events)
+    assert [e[1:3] for e in events] == [("stick", (1,))] and not FB.unpack(out, 2)[1].any()
+
+
+def test_joint_impulse_keeps_an_unpressed_neighbour_elastic():
+    """Codex fix2 P2-2 input: discs 0-1-2 in a row (masses 0.5, 1, 0.5), uniform push; pair (0, 1) is pressed (lambda 0.175), pair
+    (1, 2) is not (d'' = 0.35) but approaches. The joint impulse of the contact set (approach 1e-9) and of a plastic entry
+    (approach 0.02) treats (1, 2) elastically: it is recorded as a collision, never as contact_start, and only the plastic
+    row's loss enters D."""
+    st = fb_setup([[100., 128.], [120., 128.], [140., 128.]], [[1e-9, 0.], [0., 0.], [-1e-9, 0.]], mu=0., mode="uniform",
+                  m0=.5, m1=1., m2=.5)
+    for sc in (1., 2e7):
+        x, v, W, D = FB.unpack(FB.initial(st), 3)
+        events = []
+        out = FB.substep(FB.pack(x, v*sc, W, D), np.array([.3, 0.]), 1/64, st, False, 0., events)
+        kinds = [e[1:3] for e in events]
+        assert ("contact_start", (0, 1)) in kinds and ("collision", (1, 2)) in kinds and ("contact_start", (1, 2)) not in kinds
+        m = np.array([.5, 1., .5]); u0 = 1e-9*sc
+        # joint Newton impulse, rows g1 = v1-v0 (e=0), g2 = v2-v1 (e=1), both from -u0: 3P1-P2 = u0, 3P2-P1 = 2u0 -> P1 = 5u0/8,
+        # P2 = 7u0/8, v' = (-u0/4, -u0/4, 3u0/4), KE 1/2 u0^2 -> 3/16 u0^2, loss 5/16 u0^2 (all-plastic would lose 1/2 u0^2)
+        assert abs(FB.unpack(out, 3)[3]-5/16*u0**2) <= 1e-6*u0**2
+
+
+def test_scan_spy_records_every_pair_of_a_joint_impulse():
+    """Codex fix2 P3: the spy records the pairs that a joint impulse actually hits, on the direct contact-set path (_impact) and on
+    the plastic entry (_event -> _impact), not only the entry keys."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("disc_contact_scan", ROOT/"tools"/"disc_contact_scan.py")
+    scan = importlib.util.module_from_spec(spec); spec.loader.exec_module(scan)
+    st = fb_setup([[100., 128.], [120., 128.], [140., 128.]], [[1e-9, 0.], [0., 0.], [-1e-9, 0.]], mu=0., mode="uniform",
+                  m0=.5, m1=1., m2=.5)
+    for sc in (1., 2e7):
+        x, v, W, D = FB.unpack(FB.initial(st), 3)
+        y = FB.pack(x, v*sc, W, D)
+        slow = []
+        restore = scan._slow_spy(M, slow)
+        try:
+            FB.substep(y, np.array([.3, 0.]), 1/64, st, False, 0., [])
+        finally:
+            restore()
+        assert sorted(tuple(r["pair"]) for r in slow) == [(0, 1), (1, 2)], (sc, slow)

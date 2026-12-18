@@ -68,6 +68,22 @@ M_FIX2 = [
  ("release threshold 1e-10", MECH, "RELEASE_ACC = 1e-12 ", "RELEASE_ACC = 1e-10 "),
 ]
 
+M_FIX3 = [
+ ("snap accepted without the complementarity check", MECH,
+  "            if np.array_equal(a2, a) or ((w2 >= -tol).all() and", "            if np.array_equal(a2, a) or ((w2 >= -1e300).all() and"),
+ ("snap complementarity residual unbounded", MECH,
+  "float(np.abs(lam*w2).max(initial=0.)) <= tol*float(lam.max(initial=0.))", "float(np.abs(lam*w2).max(initial=0.)) <= 1e300"),
+ ("per-row plastic set ignored", MECH, "            e[elastic] = self.RESTITUTION\n", ""),
+ ("plastic entry passes no plastic set", MECH,
+  "            return self._impact(y, [key], n, setup, violated, t, events, budget, log,\n"
+  "                                plastic={key[1], *self._active(y, n, u, setup, violated)})",
+  "            return self._impact(y, [key], n, setup, violated, t, events, budget, log,\n                                plastic=None)"),
+ ("collision kind ignores the elastic rows", MECH, "approach[c] >= V_CONTACT or elastic[c] else", "approach[c] >= V_CONTACT else"),
+ ("scan spy drops the joint-impulse pairs", ROOT/"tools/disc_contact_scan.py",
+  "                    slow.append({\"speed\": speed, \"pressed\": None, \"pair\": list(pair), \"path\": \"impulses\"})\n",
+  "                    pass\n"),
+]
+
 
 def run():
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest", *TESTS], cwd=ROOT,
@@ -79,7 +95,7 @@ if __name__ == "__main__":
     rc, out = run()
     assert rc == 0, out[-2000:]
     caught = 0
-    muts = {"fix1": M_FIX1, "fix2": M_FIX2}.get(sys.argv[1] if sys.argv[1:] else "", M)
+    muts = {"fix1": M_FIX1, "fix2": M_FIX2, "fix3": M_FIX3}.get(sys.argv[1] if sys.argv[1:] else "", M)
     for name, path, old, new in muts:
         src = path.read_text(encoding="utf-8")
         assert src.count(old) == 1, (name, src.count(old))

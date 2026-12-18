@@ -55,22 +55,25 @@ class _Limit:
 
 
 def _slow_spy(mechanics, slow):
-    """Wrap the integrator's per-event entry point to record slow disc-disc impacts: DiscSystem._event where it exists (WALLC2
-    fix1 and later: the plastic entry goes through it to _impact, not _apply), else DiscSystem._apply (older code).
-    "pressed" (informative only) is d'' < 0 of the centre distance, n . (a_j - a_i) + |w_t|^2 / d, under the accelerations of
-    the code being scanned (_solve with its persistent contacts where it exists, else accel)."""
+    """Record slow disc-disc impacts (normal approach 0 < speed < V_CONTACT) on both integrator paths:
+    - DiscSystem._apply (the elastic pair map; the only path in code before WALLC2), with "pressed" (informative only):
+      d'' < 0 of the centre distance, n . (a_j - a_i) + |w_t|^2 / d, under the accelerations of the code being scanned (_solve with
+      its persistent contacts where it exists, else accel);
+    - DiscSystem._impulses (WALLC2 and later: the joint impulse of a plastic entry or of the contact set's closing impulse): one
+      record per pair that actually takes an impulse (its hits), "pressed": None (no action at that call),
+      "path": "impulses" (WALLC2 fix3, Codex fix2 P3: the entry keys alone missed the other pairs of a joint impulse).
+    A call of _impulses made inside _apply for a pair event is not recorded twice."""
     import numpy as np
-    name = "_event" if hasattr(mechanics.DiscSystem, "_event") else "_apply"
-    orig = getattr(mechanics.DiscSystem, name)
+    orig_apply = mechanics.DiscSystem._apply
+    orig_imp = getattr(mechanics.DiscSystem, "_impulses", None)
+    inside = [0]
 
     def note(self, pair, y, n, setup, u, violated):
         x, v, _, _ = self.unpack(y, n)
         i, j = pair
         dx = x[j]-x[i]; d = float(np.hypot(*dx)); nrm = dx/d
         approach = float((v[i]-v[j])@nrm)
-        if 0. < approach < mechanics.V_CONTACT and u is None:     # _impact has no action: pressed unknown (a contact-set pair)
-            slow.append({"speed": approach, "pressed": None, "pair": list(pair), "path": "contact_set_impact"})
-        elif 0. < approach < mechanics.V_CONTACT:
+        if 0. < approach < mechanics.V_CONTACT:
             if hasattr(self, "_solve"):
                 start, rate = self._surfaces(y, n), self._rates(y, n)
                 active = tuple(p for p in self._active(y, n) if p != tuple(pair))
@@ -80,33 +83,31 @@ def _slow_spy(mechanics, slow):
             w = v[j]-v[i]; wt2 = float(w@w)-float(w@nrm)**2
             slow.append({"speed": approach, "pressed": bool(float((a[j]-a[i])@nrm)+wt2/d < 0.), "pair": list(pair)})
 
-    def wrapped(self, key, y, n, setup, u, violated=False, *rest, **kw):
-        if key[0] == "collision":
-            note(self, key[1], y, n, setup, u, violated)
+    def apply(self, key, y, n, setup, u, violated=False, *rest, **kw):
+        if key[0] != "collision":            # walls and friction stops (the stop map's closing impulse is recorded by its hits)
+            return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
+        note(self, key[1], y, n, setup, u, violated)
         inside[0] += 1
         try:
-            return orig(self, key, y, n, setup, u, violated, *rest, **kw)
+            return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
         finally:
             inside[0] -= 1
 
-    # WALLC2 fix2 (Codex fix1 P3): the contact set's closing impulse calls _impact directly (not through _event); its pairs are
-    # recorded here (the plastic entry's own _impact call inside _event is already recorded by the _event wrapper)
-    inside = [0]
-    orig_impact = getattr(mechanics.DiscSystem, "_impact", None) if name == "_event" else None
-
-    def impact(self, y, keys, n, setup, violated, *rest, **kw):
+    def impulses(self, *args, **kw):
+        out = orig_imp(self, *args, **kw)
         if not inside[0]:
-            for key in keys:
-                note(self, key[1], y, n, setup, None, violated)
-        return orig_impact(self, y, keys, n, setup, violated, *rest, **kw)
-    setattr(mechanics.DiscSystem, name, wrapped)
-    if orig_impact is not None:
-        mechanics.DiscSystem._impact = impact
+            for pair, speed, _, _ in out[1]:
+                if 0. < speed < mechanics.V_CONTACT:
+                    slow.append({"speed": speed, "pressed": None, "pair": list(pair), "path": "impulses"})
+        return out
+    mechanics.DiscSystem._apply = apply
+    if orig_imp is not None:
+        mechanics.DiscSystem._impulses = impulses
 
     def restore():
-        setattr(mechanics.DiscSystem, name, orig)
-        if orig_impact is not None:
-            mechanics.DiscSystem._impact = orig_impact
+        mechanics.DiscSystem._apply = orig_apply
+        if orig_imp is not None:
+            mechanics.DiscSystem._impulses = orig_imp
     return restore
 
 
