@@ -76,6 +76,11 @@ M += [
     (NLF, "            out |= chord < 2*r+A*h*h/8\n", "            out |= chord < 2*r\n"),
     (NLF, "            out |= bounced & near\n", "            pass\n"),
 ]
+# Seventh batch (indices 42-43): Codex V14-new-fix3 re-review (reflection flag generated and passed through the stepper).
+M += [
+    (NLF, "        bounced |= (below | above).any(-1).any(-1)\n", "        bounced |= False\n"),
+    (NLF, "                x1, v1 = _rk4_walls(x, v, acc, h, r, walls, bounced)\n", "                x1, v1 = _rk4_walls(x, v, acc, h, r, walls)\n"),
+]
 
 def _run(env):
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_v14_new_scenes.py"],

@@ -88,9 +88,12 @@ def _gap_negative(x, r):
 
 
 def _may_touch(x0, v0, a0, x1, v1, a1, h, r, bounced):
-    """Conservative contact test over one substep (Codex V14-new-fix2 P2-1: a graze between substep ends). For each disc
+    """Contact test over one substep (Codex V14-new-fix2 P2-1: a graze between substep ends). For each disc
     pair, the relative path p(t) on [0, h] lies within A h^2 / 8 of the chord from p(0) to p(h) when |p''| <= A; A is taken
-    as twice the larger relative acceleration at the two ends (heuristic bound for the change inside one substep). Flag
+    as twice the larger relative acceleration at the two ends. This is a heuristic detector, not a guaranteed bound: the
+    acceleration inside a substep can exceed it (Codex fix3 P3 case, pinned in the tests: zero relative acceleration at
+    both ends, a 1e-7 px dip in between, caught only later in the same tick). Checked empirically on recorded open-chain
+    states (no underestimate in 19,167 smooth substeps); a guarantee would need a bound over the substep's state set. Flag
     when the chord comes closer than 2 r plus that bound. A substep with a wall reflection breaks the smooth path: there the
     flag is raised when the pair is within 2 r plus the relative travel of the substep at either end. -> bool [N]."""
     n = x0.shape[-2]

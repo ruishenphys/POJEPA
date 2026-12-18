@@ -642,6 +642,61 @@ def test_curvature_allowance_catches_a_path_that_bows_past_its_chord():
     assert not NL._may_touch(x, v0, a0, x, v1, a0, h, r, np.array([False]))[0]
 
 
+def _chain_state(pos, vel):
+    st = C.start(C.setup(3))[1].copy()
+    st[:12] = list(np.ravel(pos))+list(np.ravel(vel))
+    return st
+
+
+def _chain_params(m, k, l0, l1):
+    return {"tid": np.array([3.]), "m0": np.array([m[0]]), "m1": np.array([m[1]]), "m2": np.array([m[2]]),
+            "k": np.array([k]), "gamma": np.array([0.]), "l0": np.array([l0]), "l1": np.array([l1])}
+
+
+def test_wall_reflection_reaches_the_overlap_flag_end_to_end():
+    """Codex fix3 P2: the reflection flag set by _rk4_walls must reach _may_touch through the real stepper. Codex's
+    three-disc case: disc 0 sits 0.1 px off the left wall moving into it while disc 2 is 3e-5 px clear; within the first
+    substep disc 0 grazes disc 2 (fine-grid minimum -4.0e-5 px; the repository event integrator records contact_start
+    (0, 2) in tick 0), then bounces off the wall, so both substep ends stay apart. Only the reflection rule sees it."""
+    NL = _nl()
+    st = _chain_state([[9.1, 100.], [64., 109.], [9.05, 117.99996]], [[-3.2, 0.], [0., 0.], [0., 0.]])
+    P = _chain_params((2., 2., 2.), .03426945972600471, 55.632814057892126, 55.68214956340677)
+    model = NL.scene_model("open_chain")
+    model.step(st[None], np.zeros((1, 2)), P)
+    assert model.step.last_overlap[0]
+    # the fixture really is a graze hidden by a reflection: first-substep ends apart, a fine grid of that substep crosses
+    acc = NL.ACC["open_chain"](C); u = np.zeros((1, 2)); h = 1./NL.SUB
+    x = st[:6].reshape(1, 3, 2); v = st[6:12].reshape(1, 3, 2)
+    b = np.zeros(1, bool)
+    x1, _ = NL._rk4_walls(x, v, lambda a_, b_: acc(a_, b_, u, P), h, C.RADIUS, True, b)
+    assert b[0] and np.linalg.norm(x1[0, 0]-x1[0, 2]) > 2*C.RADIUS
+    xf, vf, fine = x, v, []
+    for _ in range(256):
+        xf, vf = NL._rk4_walls(xf, vf, lambda a_, b_: acc(a_, b_, u, P), h/256, C.RADIUS)
+        fine.append(np.linalg.norm(xf[0, 0]-xf[0, 2])-2*C.RADIUS)
+    assert min(fine) < 0.
+
+
+def test_heuristic_allowance_misses_a_substep_but_the_tick_is_still_flagged():
+    """Codex fix3 P3, kept as a documented boundary case: A = 2 x end-max relative acceleration is a heuristic, not a
+    guaranteed bound. Here the 0-2 relative acceleration is zero at both ends of the first substep (chord gap +1e-8 px)
+    while a 256-step grid of that substep dips to -1.3e-7 px, so _may_touch misses that substep. The penetration deepens
+    later in the same tick, so the tick (and every statistic built on step.last_overlap) is still flagged."""
+    NL = _nl()
+    st = _chain_state([[100., 100.], [180., 100.], [118.00000001, 100.]],
+                      [[.03125976448071765, 0.], [-.07813476382735793, 0.], [.031252440793326355, 0.]])
+    P = _chain_params((.5, 1., 2.), .13707783890401884, 83.64756261112416, 76.59025043449664)
+    acc = NL.ACC["open_chain"](C); u = np.zeros((1, 2)); h = 1./NL.SUB
+    f = lambda a_, b_: acc(a_, b_, u, P)                 # noqa: E731
+    x = st[:6].reshape(1, 3, 2); v = st[6:12].reshape(1, 3, 2)
+    b = np.zeros(1, bool)
+    x1, v1 = NL._rk4_walls(x, v, f, h, C.RADIUS, True, b)
+    assert not NL._may_touch(x, v, f(x, v), x1, v1, f(x1, v1), h, C.RADIUS, b)[0]
+    model = NL.scene_model("open_chain")
+    model.step(st[None], u, P)
+    assert model.step.last_overlap[0]
+
+
 def _fake_chain(kind_peak):
     """A stand-in open-chain SceneModel for the caller-level settle test. State: 6 position entries (three discs far apart on
     a line), 6 velocity entries, then [kind, ticks pushed so far]. A push moves disc 0 along x by g(c) = c for c <= p, then
