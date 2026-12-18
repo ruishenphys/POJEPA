@@ -719,14 +719,15 @@ def test_contact_at_step_start_is_a_zero_time_event():
 
 
 def test_return_to_the_wall_after_a_bounce_in_the_same_substep():
-    """At the wall moving in, pushed in (Codex fix1 repro 3): bounces every 2 v / a = 0.002667 tick, never passes through."""
+    """At the wall moving in, pushed in (Codex fix1 repro 3). Before WALLC1 it bounced every 2 v / a = 0.002667 tick (the start
+    of a Zeno sequence); a 0.001 px/tick approach of a pressed disc is now a plastic entry into wall contact (WALLC1): one
+    event at 0, the disc stays exactly on the wall. Never passes through."""
     m, s = _m2_custom(1, mode="gravity")
     h = 1/64
     events = []
     out = m.substep(m.pack(np.array([[10., 128.]]), np.array([[-.001, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., events)
-    times = [e[0] for e in events if e[1] == "wall"]
-    assert len(times) == 6 and times[0] == 0. and np.allclose(np.diff(times), 2*.001/.75, atol=1e-9)
-    assert m.unpack(out, 1)[0][0, 0] >= m.RADIUS
+    assert [(e[0], e[1]) for e in events] == [(0., "wall_contact")]
+    assert m.unpack(out, 1)[0][0, 0] == m.RADIUS and m.unpack(out, 1)[1][0, 0] == 0.
 
 
 def test_start_inside_a_wall_is_rejected_or_treated_as_contact():
@@ -842,16 +843,14 @@ def test_base_class_has_no_default_acceleration_bound():
 
 
 def test_pushed_into_the_wall_from_a_degenerate_contact():
-    """Codex fix3 P2: g = g' = g'' = 0 at the wall, then the springs push disc 0 in. Never a silent penetration."""
+    """Codex fix3 P2: g = g' = g'' = 0 at the wall, then the springs push disc 0 in. Never a silent penetration. WALLC1: the
+    start state is in the wall contact set (gap 0, normal velocity 0), so disc 0 is held on the wall by the contact force."""
     m, s = _near_wall_triangle()
     y = m.pack(np.array([[128., 9.], [108., 9.], [148., 9.]]), np.array([[0., 0.], [0., 1.], [0., 1.]]), 0., 0.)
     events = []
-    try:
-        out = m.substep(y, np.zeros(2), 1/64, s, False, 0., events)
-    except RuntimeError as e:
-        assert "resting contact" in str(e) or "events in one substep" in str(e)
-    else:
-        assert m.unpack(out, 3)[0][0, 1] >= m.RADIUS-mechanics.PEN_TOL and any(e[1] == "wall" for e in events)
+    out = m.substep(y, np.zeros(2), 1/64, s, False, 0., events)
+    assert m._walls(y, 3) == ((0, 2),)
+    assert m.unpack(out, 3)[0][0, 1] >= m.RADIUS-mechanics.PEN_TOL and not [e for e in events if e[1] == "wall"]
 
 
 def test_pair_certificate_uses_the_bounds_of_both_bodies():
@@ -967,11 +966,14 @@ def test_glancing_pair_contact_is_not_a_resting_contact():
 
 
 def test_resting_contact_is_an_explicit_error():
-    """In contact with zero normal velocity and pushed in: not modelled, must not be silently integrated through."""
+    """In contact with zero normal velocity and pushed in. Before WALLC1 an explicit error (not modelled); now a persistent
+    wall contact (WALLC1): held exactly on the wall, never silently integrated through. A disc that penetrates is still an error."""
     m, s = _m2_custom(1, mode="gravity")
     y = m.pack(np.array([[10., 128.]]), np.array([[0., 0.]]), 0., 0.)
-    with pytest.raises(RuntimeError, match="resting contact"):
-        m.substep(y, np.array([-.75/m.G0, 0.]), 1/64, s, False, 0., [])
+    out = m.substep(y, np.array([-.75/m.G0, 0.]), 1/64, s, False, 0., [])
+    assert m.unpack(out, 1)[0][0, 0] == 10. and m.unpack(out, 1)[1][0, 0] == 0.
+    with pytest.raises(RuntimeError, match="penetrates"):
+        m.substep(m.pack(np.array([[10.-1e-6, 128.]]), np.zeros((1, 2)), 0., 0.), np.array([-.75/m.G0, 0.]), 1/64, s, False, 0., [])
 
 
 def test_wall_dip_late_in_the_substep():
@@ -1002,14 +1004,18 @@ def test_oblique_graze_needs_both_components():
 
 
 def test_resting_contact_regimes_are_explicit_errors():
-    """Codex fix2 P2: pressed in from rest at any push strength is a resting contact; a bounce cascade that does not end
-    within the event budget of a substep is reported as such; leaving a round-off contact is not an error."""
+    """Codex fix2 P2: pressed in from rest at any push strength is a resting contact; before WALLC1 both regimes below were
+    explicit errors (resting contact; a bounce cascade over the event budget). WALLC1: a weak push from rest is held by the wall
+    contact with no step-size dependent pseudo bounces, and the 580-bounces-per-substep cascade (v = 1e-5 < V_CONTACT, pressed)
+    is one plastic entry. Leaving a round-off contact is not an error."""
     m, s = _m2_custom(1, mode="gravity")
     h = 1/64
-    with pytest.raises(RuntimeError, match="resting contact"):       # weak push: no step-size dependent pseudo bounces
-        m.substep(m.pack(np.array([[10., 128.]]), np.zeros((1, 2)), 0., 0.), np.array([-1e-6/m.G0, 0.]), h, s, False, 0., [])
-    with pytest.raises(RuntimeError, match="events in one substep"):   # 2 v / a = 2.7e-5 tick: 580 bounces per substep
-        m.substep(m.pack(np.array([[10., 128.]]), np.array([[-1e-5, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., [])
+    events = []
+    out = m.substep(m.pack(np.array([[10., 128.]]), np.zeros((1, 2)), 0., 0.), np.array([-1e-6/m.G0, 0.]), h, s, False, 0., events)
+    assert not events and m.unpack(out, 1)[0][0, 0] == 10. and m.unpack(out, 1)[1][0, 0] == 0.
+    events = []
+    out = m.substep(m.pack(np.array([[10., 128.]]), np.array([[-1e-5, 0.]]), 0., 0.), np.array([-.75/m.G0, 0.]), h, s, False, 0., events)
+    assert [e[1] for e in events] == ["wall_contact"] and m.unpack(out, 1)[0][0, 0] == 10.
     events = []
     # leaving with the push outward is fine: no event, no error
     out = m.substep(m.pack(np.array([[10.-5e-10, 128.]]), np.array([[1e-5, 0.]]), 0., 0.), np.array([.75/m.G0, 0.]), h, s, False, 0., events)
@@ -1017,21 +1023,23 @@ def test_resting_contact_regimes_are_explicit_errors():
 
 
 def test_resting_contact_on_the_far_side_of_the_box():
-    """Right wall (side 1): pressed in from rest is an error, pushed away from rest is not."""
+    """Right wall (side 1): pressed in from rest is held by the wall contact (WALLC1; before: an error), pushed away from rest
+    it leaves."""
     m, s = _m2_custom(1, mode="gravity")
     y = m.pack(np.array([[mechanics.BOX-m.RADIUS, 128.]]), np.zeros((1, 2)), 0., 0.)
-    with pytest.raises(RuntimeError, match="resting contact"):
-        m.substep(y, np.array([.75/m.G0, 0.]), 1/64, s, False, 0., [])
+    held = m.substep(y, np.array([.75/m.G0, 0.]), 1/64, s, False, 0., [])
+    assert m.unpack(held, 1)[0][0, 0] == mechanics.BOX-m.RADIUS
     out = m.substep(y, np.array([-.75/m.G0, 0.]), 1/64, s, False, 0., [])
     assert m.unpack(out, 1)[0][0, 0] < mechanics.BOX-m.RADIUS
 
 
 def test_return_to_a_contact_started_within_round_off_side_of_zero():
     """Start 5e-10 px inside (round-off contact), leaving at 0.005 and pushed back: once it has left, the wall is the
-    surface g = 0 again, so the return is at (v + sqrt(v² - 2 a g0)) / a, 1e-7 tick before 2 v / a."""
+    surface g = 0 again, so the return is at (v + sqrt(v² - 2 a g0)) / a, 1e-7 tick before 2 v / a. WALLC1: the return
+    (0.005 px/tick < V_CONTACT, pressed) is a plastic entry; its time is unchanged."""
     m, s = _m2_custom(1, mode="gravity")
     h = 1/64; a = .75; v = .005
     events = []
     m.substep(m.pack(np.array([[10.-5e-10, 128.]]), np.array([[v, 0.]]), 0., 0.), np.array([-a/m.G0, 0.]), h, s, False, 0., events)
     tau = (v+math.sqrt(v*v-2*a*5e-10))/a
-    assert [e[1] for e in events] == ["wall"] and abs(events[0][0]-tau) < 1e-10 and abs(tau-2*v/a) > 5e-8
+    assert [e[1] for e in events] == ["wall_contact"] and abs(events[0][0]-tau) < 1e-10 and abs(tau-2*v/a) > 5e-8
