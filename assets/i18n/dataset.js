@@ -112,6 +112,170 @@ SITE.add({
   "en": "The dataset is organised in three levels. A <b>physics framework</b> is a whole discipline (here: classical mechanics). A <b>system</b> is a unit inside a framework defined by its structure and equations. A <b>scene</b> is the smallest unit: the visible configuration, the active mechanisms and the way actions act are fixed, and trajectories of a scene differ only in continuous coefficients, initial values, action sequence, noise and appearance. Systems follow the chapter order of OpenStax <i>University Physics</i>, Vol. 1; inside a system scenes go from simple to complex.",
   "zh": "数据集分三级。<b>框架</b>是一门物理学科的整体（这里是经典力学）。<b>系统</b>是框架内按结构和公式分出的单位。<b>场景</b>是最小单位：可见构型、开着的机制和动作的作用方式都固定，同一场景的轨迹之间只变连续系数、初值、动作序列、噪声和外观。系统按 OpenStax《University Physics》第 1 卷的章节先后排，系统内的场景从简单排到复杂。"
  },
+ "dataset.lad_top": {
+  "en": "<b>Framework:</b> classical mechanics, in the chapter order of OpenStax <i>University Physics</i>, Vol. 1",
+  "zh": "<b>框架：</b>经典力学，按 OpenStax《University Physics》第 1 卷的章节顺序"
+ },
+ "dataset.lad_ch_3_4": {
+  "en": "ch. 3–4",
+  "zh": "第 3–4 章"
+ },
+ "dataset.ladn_3–4": {
+  "en": "Motion",
+  "zh": "运动学"
+ },
+ "dataset.lad_sys1": {
+  "en": "System 1",
+  "zh": "系统 1"
+ },
+ "dataset.lads_tilt_single_puck": {
+  "en": "tilting table",
+  "zh": "倾斜桌面"
+ },
+ "dataset.lads_projectile": {
+  "en": "thrown ball",
+  "zh": "抛体"
+ },
+ "dataset.lads_tilt_many_pucks": {
+  "en": "tilt, several pucks",
+  "zh": "倾斜·多个冰球"
+ },
+ "dataset.lad_ch_5_6": {
+  "en": "ch. 5–6",
+  "zh": "第 5–6 章"
+ },
+ "dataset.ladn_5–6": {
+  "en": "Newton's laws",
+  "zh": "牛顿定律"
+ },
+ "dataset.lad_sys2": {
+  "en": "System 2",
+  "zh": "系统 2"
+ },
+ "dataset.lads_push_single_puck": {
+  "en": "push a puck",
+  "zh": "推冰球"
+ },
+ "dataset.lads_push_all_pucks": {
+  "en": "same push, several",
+  "zh": "同力推多个"
+ },
+ "dataset.lads_push_one_puck_of_many": {
+  "en": "push one of several",
+  "zh": "多个里推一个"
+ },
+ "dataset.lad_ch_7_8": {
+  "en": "ch. 7–8",
+  "zh": "第 7–8 章"
+ },
+ "dataset.ladn_7–8": {
+  "en": "Work and energy",
+  "zh": "功和能"
+ },
+ "dataset.lad_later": {
+  "en": "later",
+  "zh": "以后做"
+ },
+ "dataset.lad_ch_9": {
+  "en": "ch. 9",
+  "zh": "第 9 章"
+ },
+ "dataset.ladn_9": {
+  "en": "Momentum and collisions",
+  "zh": "动量和碰撞"
+ },
+ "dataset.lad_sys3": {
+  "en": "System 3",
+  "zh": "系统 3"
+ },
+ "dataset.lads_two_disc": {
+  "en": "two discs",
+  "zh": "两盘相撞"
+ },
+ "dataset.lads_wall_return": {
+  "en": "wall, then disc",
+  "zh": "撞墙再撞盘"
+ },
+ "dataset.lads_three_disc": {
+  "en": "three discs",
+  "zh": "三盘连撞"
+ },
+ "dataset.lads_bouncing_balls": {
+  "en": "balls in a box",
+  "zh": "盒中弹球"
+ },
+ "dataset.lads_spin_friction": {
+  "en": "spin from friction",
+  "zh": "摩擦带转"
+ },
+ "dataset.lad_ch_10_11": {
+  "en": "ch. 10–11",
+  "zh": "第 10–11 章"
+ },
+ "dataset.ladn_10–11": {
+  "en": "Rotation",
+  "zh": "转动"
+ },
+ "dataset.lad_ch_13": {
+  "en": "ch. 13",
+  "zh": "第 13 章"
+ },
+ "dataset.ladn_13": {
+  "en": "Gravitation",
+  "zh": "引力"
+ },
+ "dataset.lad_ch_15": {
+  "en": "ch. 15",
+  "zh": "第 15 章"
+ },
+ "dataset.ladn_15": {
+  "en": "Oscillations",
+  "zh": "振动"
+ },
+ "dataset.lad_sys4": {
+  "en": "System 4",
+  "zh": "系统 4"
+ },
+ "dataset.lads_spring_oscillator": {
+  "en": "mass on a spring",
+  "zh": "弹簧振子"
+ },
+ "dataset.lads_pendulum": {
+  "en": "pendulum",
+  "zh": "单摆"
+ },
+ "dataset.lads_dumbbell": {
+  "en": "2 masses, 1 spring",
+  "zh": "两块一弹簧"
+ },
+ "dataset.lads_open_chain": {
+  "en": "3 masses, 2 springs",
+  "zh": "三块两弹簧"
+ },
+ "dataset.lads_triangle": {
+  "en": "spring triangle",
+  "zh": "弹簧三角"
+ },
+ "dataset.lad_ch_16": {
+  "en": "ch. 16",
+  "zh": "第 16 章"
+ },
+ "dataset.ladn_16": {
+  "en": "Waves",
+  "zh": "波"
+ },
+ "dataset.lad_extra": {
+  "en": "<b>+ Appended, beyond the textbook:</b> <a href=\"#double_well\">double well</a> (overdamped motion with two stable states), kept from Stage 1.",
+  "zh": "<b>+ 附加（超出基础教材）：</b><a href=\"#double_well\">双井</a>（有两个稳定状态的过阻尼运动），沿用 Stage 1 的场景。"
+ },
+ "dataset.figlabel1": {
+  "en": "Figure 1.",
+  "zh": "图 1."
+ },
+ "dataset.lad_cap": {
+  "en": "<b>Yes, the order is the textbook's.</b> Each coloured block is a chapter we cover; it becomes one <i>system</i>, and its <i>scenes</i> go from simple to complex, each adding one physical ingredient. Grey chapters are planned but not in the first batch. Click a scene to jump to it.",
+  "zh": "<b>顺序就是教材的顺序。</b>每个彩色块是我们覆盖的一章，它对应一个<i>系统</i>；系统里的<i>场景</i>从简单到复杂，每往后一个多一样物理。灰色的章节已列入计划，不在第一批。点场景可跳转。"
+ },
  "dataset.tab_sys_cap": {
   "en": "Systems and scenes",
   "zh": "系统和场景"
@@ -272,9 +436,9 @@ SITE.add({
   "en": "Difference between with and without the segment, per tick",
   "zh": "有/无这段动作的位置差随 tick 变化"
  },
- "dataset.figlabel1": {
-  "en": "Figure 1.",
-  "zh": "图 1."
+ "dataset.figlabel2": {
+  "en": "Figure 2.",
+  "zh": "图 2."
  },
  "dataset.crit0_cap": {
   "en": "<b>A pass on the end-point corner.</b> Push one puck, end-point corner (heaviest mass, largest friction and drag), id 30400, segment ticks 1–10. White rings: where the puck would be without this segment. Largest difference in the window 17.84 px against the 3.63 px line → <b>kept</b>.",
@@ -288,9 +452,9 @@ SITE.add({
   "en": "Difference between with and without the segment, per tick",
   "zh": "有/无这段动作的位置差随 tick 变化"
  },
- "dataset.figlabel2": {
-  "en": "Figure 2.",
-  "zh": "图 2."
+ "dataset.figlabel3": {
+  "en": "Figure 3.",
+  "zh": "图 3."
  },
  "dataset.crit1_cap": {
   "en": "<b>Rejected: the push presses the puck into the wall.</b> Push one puck, end-point corner (heaviest mass, largest friction and drag), id 30859, segment ticks 30–45. White rings: where the puck would be without this segment. Largest difference in the window 1.08 px against the 3.63 px line → <b>whole trajectory regenerated</b>.",
@@ -1656,9 +1820,9 @@ SITE.add({
   "en": "Difference curve of the rejected tilt segment",
   "zh": "被剔除倾斜段的位置差曲线"
  },
- "dataset.figlabel3": {
-  "en": "Figure 3.",
-  "zh": "图 3."
+ "dataset.figlabel4": {
+  "en": "Figure 4.",
+  "zh": "图 4."
  },
  "dataset.fail_cap": {
   "en": "<b>Rejected.</b> Tilted table, one puck, end-point corner, id 30864: the tilt in ticks 28–34 presses the puck against the wall; the largest difference is 1.84 px &lt; 3.63 px, so the whole trajectory is regenerated.",

@@ -221,3 +221,19 @@ ul.planned { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gri
 .tcell figcaption { font-size: .86rem; line-height: 1.35; margin-top: .35rem; color: var(--fg); }
 .tcell figcaption .num { color: var(--faint); margin-right: .35em; font-weight: 600; }
 @media (max-width: 760px) { .tgrid { grid-template-columns: repeat(2, 1fr); } }
+/* textbook ladder on the dataset page */
+.ladder { margin: 1.2rem 0 1.6rem; }
+.lad-top { background: #1f2328; color: #fff; border-radius: 10px 10px 0 0; padding: .55rem .9rem; font-size: .95rem; }
+.lad-top b { color: #fff; }
+.lad-row { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-top: 0; }
+.lad-ch { background: #fff; border: 1px dashed var(--line); border-radius: 8px; padding: .45rem .5rem; color: var(--faint); font-size: .8rem; line-height: 1.35; }
+.lad-ch.on { border: 1.5px solid var(--accent); color: var(--fg); background: #fff; }
+.lad-chn { font-size: .74rem; color: var(--faint); }
+.lad-name { font-weight: 600; font-size: .86rem; margin: .1rem 0 .3rem; }
+.lad-sys { display: inline-block; background: var(--accent-soft); color: var(--accent); border-radius: 5px; padding: 0 .4em; font-size: .74rem; font-weight: 600; }
+.lad-sc { list-style: none; padding: 0; margin: .35rem 0 0; }
+.lad-sc li { margin: .12rem 0; }
+.lad-sc a { color: var(--fg); }
+.lad-later { font-style: italic; }
+.lad-extra { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; padding: .5rem .9rem; font-size: .9rem; }
+@media (max-width: 900px) { .lad-row { grid-template-columns: repeat(4, 1fr); } }
