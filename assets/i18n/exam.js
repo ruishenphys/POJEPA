@@ -41,8 +41,8 @@ SITE.add({
   "zh": "<b>量尺有效。</b>把真实未来读一次得 D = 0.014–0.029（0.05 档够得着）；所有捷径 D ≥ 0.44，远高于最宽的 0.30 档。"
  },
  "exam.tldr.f": {
-  "en": "<b>Three verdicts.</b> pass / fail / inconclusive from a studentised trajectory-cluster bootstrap with Holm correction within each family (one per system).",
-  "zh": "<b>三种结论。</b>过 / 不过 / 不能判，用按轨迹整群的学生化自助法，在每个族（每个系统一族）内做 Holm 校正。"
+  "en": "<b>Three verdicts.</b> pass / fail / inconclusive from a studentised trajectory-cluster bootstrap with Holm's step-down correction for multiple tests within each family (one per system).",
+  "zh": "<b>三种结论。</b>过 / 不过 / 不能判，用按轨迹整群的学生化自助法，在每个族（每个系统一族）内做 Holm 逐步多重检验校正。"
  },
  "exam.toc.h": {
   "en": "Contents",
@@ -573,8 +573,8 @@ SITE.add({
   "zh": "8 个 Stage 1 主格子里各参照和捷径的 D，以及三条档位线"
  },
  "exam.fig4.cap": {
-  "en": "<span class=\"fig-label\">Figure 8.</span> <b>Baseline table.</b> D per cell (log scale) with 95 % intervals. Green bands: tiers 0.05 and 0.15; yellow: 0.30. Right column: share of windows scored after the 10σ filter (red below 90 %). Constant velocity is not applicable to QA2. Development approximation: Gaussian read-out instead of the encoder + R1, and a Levenberg–Marquardt fit (3 starts) instead of the registered SMC for SAR.",
-  "zh": "<span class=\"fig-label\">图 8.</span> <b>基线表。</b>每格的 D（对数轴）和 95% 区间。绿带：0.05、0.15 档；黄带：0.30 档。右列：10σ 过滤后计分窗口的比例（低于 90% 标红）。常速外推不适用于 QA2。开发近似：读数用高斯误差代替编码器 + R1，SAR 用 Levenberg–Marquardt 拟合（3 个起点）代替登记的 SMC。"
+  "en": "<span class=\"fig-label\">Figure 8.</span> <b>Baseline table.</b> D per cell (log scale) with 95 % intervals. Green bands: tiers 0.05 and 0.15; yellow: 0.30. Right column: share of windows scored after the 10σ filter (red below 90 %). Constant velocity is not applicable to QA2. Development approximation: Gaussian read-out instead of the encoder + R1, and a Levenberg–Marquardt fit (3 starts) instead of the registered sequential Monte Carlo (SMC) fit for SAR.",
+  "zh": "<span class=\"fig-label\">图 8.</span> <b>基线表。</b>每格的 D（对数轴）和 95% 区间。绿带：0.05、0.15 档；黄带：0.30 档。右列：10σ 过滤后计分窗口的比例（低于 90% 标红）。常速外推不适用于 QA2。开发近似：读数用高斯误差代替编码器 + R1，SAR 用 Levenberg–Marquardt 拟合（3 个起点）代替登记的序贯蒙特卡洛（SMC）拟合。"
  },
  "exam.bt.h0": {
   "en": "Answer",
