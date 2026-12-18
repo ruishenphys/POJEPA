@@ -27,7 +27,7 @@ Truncation (§3.1): every protocol is generated past the horizon and then cut; a
 
 Index convention (§3.3, r4 P0-03): frames x_0 .. x_H, actions u_0 .. u_{H-1}; u_t acts on [t, t+1) and moves x_t to x_{t+1}.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 
 import numpy as np
@@ -160,6 +160,7 @@ class SystemSchedule:
     amp: "AmplitudeRule | None" = None  # v1.4: per-length amplitude floor (None: the v1.3 tiers, bit-identical)
     drive_amp: tuple | None = None      # v1.4 class D (M1): ((period, floor), ...) allowed drive periods of D_PERIODS and their
                                         # amplitude floors (periods not listed are never drawn)
+    upward: bool = False                # v1.4 projectile: every push has u_y >= 0 (u_y -> |u_y|; open loop, no extra draws)
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -249,6 +250,7 @@ def _floors(pairs, upto: int = 32) -> dict:
 # rounded up to 0.01; then rechecked segment by segment on fresh seeds (0 of 16768 full-window segments below 3 sigma).
 # reference/physlaw/v14_floors.json holds this table, the 1.2 / 1.6 / 2.3 tables and the rechecks. Lengths 17-32 measured at 24
 # and 32, equal to L = 16. (Before: 95 % on the worst-10 % corner at sigma 2.3: 0.29 / 0.20 / 0.18 / 0.17 / 0.16.)
+# V14-new scenes: tables and rechecks in reference/physlaw/v14_new_calibration.json (tools/v14_new_learnability.py).
 V14_FLOORS = {
     "double_well": _floors(((1, .22), (2, .16), (3, .14))),
     # Pendulum, one-dimensional torque (Jerry 2026-12-17 15:22 UTC, visibility audit card 2; drive range [0.2, 0.6], his ~16:12 UTC
@@ -257,6 +259,23 @@ V14_FLOORS = {
     # x 1.2, rounded up to 0.01; rechecked on fresh seeds (0 of 3051 full-window segments below 3 sigma). No length dropped.
     # reference/physlaw/v14_floors.json "pendulum" (the planar-force rule before it: "pendulum_old_rule").
     "pendulum": _floors(((1, .36), (2, .18), (3, .14), (4, .10), (5, .09), (6, .08), (8, .06))),
+    # V14-new scenes (Jerry 2026-12-17 15:23 / 15:36 UTC rule; tools/v14_new_learnability.py calibrate100 + final_row): sigma
+    # 1.21, end-point corner (every coefficient at its high edge), 100 % of 500 draws >= 3 sigma, x 1.2, rounded up to 0.01,
+    # lengths whose floor exceeds 0.5 dropped. Wall-blocked draws (Jerry 16:03: rejected after generation) leave the share
+    # magnitude by magnitude: a disc within 3 px of a wall, the push invisible with walls and visible in free space (Codex
+    # V14-new P2-1 fix, 2026-12-18). Rechecked segment by segment with the repository integrator (0 failures; reference/physlaw/
+    # v14_new_calibration.json). Projectile at G0 = 3 (gain card option A, Jerry 2026-12-17 16:39 UTC): 1-tick pushes dropped
+    # (raw floor 0.42 / none / 0.47 on three draw seeds, over 0.5 after x 1.2); non-monotonic in L (a push ending at a floor
+    # bounce).
+    "projectile": _floors(((2, .36), (3, .22), (4, .28), (5, .15), (6, .20), (7, .16), (8, .15), (9, .09), (10, .08), (14, .06),
+                           (15, .05), (24, .04), (32, .03))),
+    # spring oscillator: a 1-tick push never reaches 3 sigma for every draw at 0.5 and is dropped
+    "spring_oscillator": _floors(((2, .33), (3, .23), (4, .17), (5, .15), (6, .12), (7, .11), (8, .10), (9, .09), (11, .08),
+                                  (14, .06))),
+    # open chain: 1-tick pushes on the end disc of a heavy, stiff, damped chain are dropped; 2-4 kept (B pulses 2-4). Draws whose
+    # batched history interpenetrates are not used (Codex P3; none at the corner).
+    "open_chain": _floors(((2, .48), (3, .33), (4, .26), (5, .21), (6, .18), (7, .17), (8, .15), (9, .14), (11, .16), (13, .15),
+                           (14, .14), (15, .12), (16, .11), (24, .09), (32, .06))),
 }
 # rest after a push (Jerry 2026-12-17 11:01 UTC): settle = p75-p90 of the measured unfold time (ticks after the push end until the
 # counterfactual difference changes by < sigma per tick on two consecutive ticks; learnability.settle_times, sigma = V14_SIGMA).
@@ -266,7 +285,12 @@ V14_FLOORS = {
 # Pendulum: 10-14 = p75-p90 of the first peak of the counterfactual difference after the push end (the response has unfolded
 # once; a light-damped pendulum keeps ringing, so "settled" is not reachable). Same range for A rests and B gaps.
 # Pendulum (torque, drive [0.2, 0.6]): 11-17 = p75-p90 of t_first_peak at sigma 1.21 (10-14 under the planar force).
-V14_SETTLE = {"double_well": (10, 14), "pendulum": (11, 17)}
+V14_SETTLE = {"double_well": (10, 14), "pendulum": (11, 17),
+              # V14-new (p75-p90 at sigma = V14_SIGMA, tools/v14_new_learnability.py): projectile = ticks after the push end until
+              # the difference reaches 3 sigma (1-4 at G0 = 3) (a push leaves a lasting velocity difference, so it never "unfolds"); spring
+              # oscillator = first peak; open chain = first peak of the spring-length difference (a push also moves and spins the
+              # free chain, so the position difference keeps growing)
+              "projectile": (1, 4), "spring_oscillator": (8, 10), "open_chain": (4, 5)}
 
 # V14-split: the five puck scenes split off forced_bodies (physlaw.textbook_m2, gains / ranges textbook_m2.ACTIVE = "C4").
 # Floors (Jerry 2026-12-17 15:22 UTC rule, visibility audit section 2 item 1): tools/v14_split_calibrate.py --endpoint on the
@@ -456,6 +480,17 @@ def _systems_v14() -> dict:
                                    settle=st["pendulum"], gap=st["pendulum"],
                                    amp=AmplitudeRule(V14_FLOORS["pendulum"], dims=1)),
         **{name: _puck_row(name) for name in PUCK_SCENES},
+        # V14-new rows (tools/v14_new_learnability.py ROW_SHAPE, self-chosen): GENERIC weights; the projectile's A pushes 4-12 and
+        # A0 pushes 8-16 (a long constant acceleration throws the ball into the walls); B pulses keep 2-4 (1 dropped by the
+        # floors) for all three
+        "projectile": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12)), st["projectile"], (8, 16),
+                                     settle=st["projectile"], gap=st["projectile"], amp=AmplitudeRule(V14_FLOORS["projectile"]),
+                                     upward=True),
+        "spring_oscillator": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["spring_oscillator"], (16, 32),
+                                            settle=st["spring_oscillator"], gap=st["spring_oscillator"],
+                                            amp=AmplitudeRule(V14_FLOORS["spring_oscillator"])),
+        "open_chain": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), st["open_chain"], (16, 32),
+                                     settle=st["open_chain"], gap=st["open_chain"], amp=AmplitudeRule(V14_FLOORS["open_chain"])),
         # M3 (one row for two_disc, wall_return, three_disc, spin_friction and the held-out many_disc): v1.3 weights, push and
         # A0 lengths and A releases (4-12); E rests and B gaps 12-16; floors m3_floors(). Runs under collisions protocol "v1.4"
         # (tilt and contact speeds from V14_PHYSICS); the prefix aim and the stream-21 suffix are unchanged.
@@ -708,7 +743,10 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
             segs.append(Segment(t, t+1, t+1, "drive", tuple(float(x) for x in val)))
         return Schedule(cls, horizon, segs, {"t0": t0, "period": P, "phase": float(phi), "amplitude": amp,
                                               "direction": tuple(float(x) for x in e), "tier": tier}, meta=meta)
-    return Schedule(cls, horizon, _periodic(g, cls, sched, horizon), meta=meta)
+    segs = _periodic(g, cls, sched, horizon)
+    if sched.upward:          # Jerry 2026-12-17 15:23 UTC (visibility audit card 3): projectile pushes only sideways or up
+        segs = [replace(s, value=(s.value[0], abs(s.value[1]))) for s in segs]
+    return Schedule(cls, horizon, segs, meta=meta)
 
 
 def arrays(schedule: Schedule) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

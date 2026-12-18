@@ -32,8 +32,10 @@ SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions")       # P1: M1, M2; P2 (DSET2): M3
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
 PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25,
+                         "projectile": .25, "spring_oscillator": .25, "open_chain": .25,
                          **{n: .25 for n in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
                                              "push_one_puck_of_many")}}
+V14_NEW = ("projectile", "spring_oscillator", "open_chain")     # implemented (physlaw.textbook_scenes), not registered
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -492,8 +494,8 @@ class LawModel:
 
 def model(name: str) -> "LawModel":
     """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3)."""
-    from . import collisions, mechanics, textbook_m2
-    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS}
+    from . import collisions, mechanics, textbook_m2, textbook_scenes
+    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS, **textbook_scenes.MODELS}
     if name not in models:
-        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
+        raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED + V14_NEW}; order: {ORDER})")
     return models[name]
