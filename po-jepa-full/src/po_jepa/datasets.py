@@ -47,6 +47,25 @@ class IdRanges(tuple):
         return any(value in r for r in self.ranges)      # 和 range 的 `in` 同一判法（numpy 整数也收）
 
 
+# TT8-fix1：训练各臂从一行查询读的最短未来 tick 数（DINO-WM、JEPA-WM 的 4 帧片段 = 3 个 tick；
+# runtime/ac_training.WM_CLIP_FRAMES − 1，测试核两边一致）
+BRANCH_SHORTEST_FUTURE = 3
+_BRANCH_IDS = {}       # TT8：(system, count, variant) → 分支编号（DatasetSpec.branch_ids）
+_BRANCH_SETS = {}      # TT8：同上，frozenset（check_id 用）
+_FIRST_DIFF = {}       # TT8：(system, count, variant) → {分支编号: 第一处不同动作的 tick}
+
+
+def _runs(ids) -> list:
+    """升序编号 → 若干连续 range（IdRanges 要互不相邻的段，相邻的合并）。"""
+    out = []
+    for t in ids:
+        if out and t == out[-1].stop:
+            out[-1] = range(out[-1].start, t+1)
+        else:
+            out.append(range(t, t+1))
+    return out
+
+
 @dataclass(frozen=True)
 class DatasetSpec:
     """系统名、总条数与三段划分（按编号连续切分，划分单位是完整轨迹）。"""
@@ -66,6 +85,8 @@ class DatasetSpec:
         from . import variants
         if variants.format(self.system, variants.parse(self.system, self.variant)) != self.variant:
             raise ValueError(f"调节项须写成规范形式：{variants.format(self.system, variants.parse(self.system, self.variant))!r}")
+        if self.system == "tabletop" and variants.parse(self.system, self.variant).pairs and self.count in EXTENDED:
+            raise ValueError("pairs=1 不接扩训练集（DATA8K）的条数")
 
     @property
     def knobs(self):
@@ -84,10 +105,77 @@ class DatasetSpec:
         return None if self.base_count is None else DatasetSpec(self.system, self.base_count, self.variant)
 
     @property
-    def train(self) -> int:
+    def paired(self) -> bool:
+        """TT8：训练段带 TT7 的成对样本分支（tabletop 的调节项 pairs=1）。"""
+        return self.system == "tabletop" and bool(self.knobs.pairs)
+
+    @property
+    def branch_ids(self) -> tuple:
+        """TT8：训练段里的成对样本分支编号（升序）：每条被配对的训练母轨迹 p（0…base_train−1，tabletop.is_paired）一条，
+        编号 tabletop.BRANCH_ID_BASE + p。不带 pairs 的数据集是空元组。只用 numpy（配对计划流和 tabletop.py 里的验收表）。"""
+        if not self.paired:
+            return ()
+        key = self._pair_key()
+        if key not in _BRANCH_IDS:
+            from . import tabletop
+            _BRANCH_IDS[key] = tuple(tabletop.branch_id(p) for p in range(self.base_train) if tabletop.is_paired(p))
+        return _BRANCH_IDS[key]
+
+    def _pair_key(self) -> tuple:
+        """TT8-fix1（Codex TT8 P2）：分支缓存的键带上 tabletop 的配对表和验收表（tabletop.pair_table_token），
+        同一进程里换了表，缓存不会返回旧表的结果。"""
+        from . import tabletop
+        return (self.system, self.count, self.variant, tabletop.pair_table_token())
+
+    def _branch_set(self) -> frozenset:
+        key = self._pair_key()
+        if key not in _BRANCH_SETS:
+            _BRANCH_SETS[key] = frozenset(self.branch_ids)
+        return _BRANCH_SETS[key]
+
+    def branch_first_diff(self, trajectory_id: int) -> int:
+        """TT8：分支第一处与母轨迹下达动作不同的 tick d（tabletop.first_diff_tick；tabletop 的执行动作就是下达动作）。
+        分支的状态、画面在 tick d 开始之前与母轨迹逐位相同。"""
+        if type(trajectory_id) is not int or trajectory_id not in self._branch_set():
+            raise ValueError(f"{trajectory_id} is not a branch id of {self.tag}")
+        key = self._pair_key()
+        table = _FIRST_DIFF.setdefault(key, {})
+        if trajectory_id not in table:
+            from . import tabletop
+            parent = tabletop.parent_of(trajectory_id)
+            d = tabletop.first_diff_tick(tabletop.segments_to_actions(tabletop.dataset_segments(parent)),
+                                         tabletop.segments_to_actions(tabletop.dataset_segments(trajectory_id)))
+            if d is None:
+                raise ValueError(f"branch {trajectory_id} repeats its parent's actions")
+            table[trajectory_id] = d
+        return table[trajectory_id]
+
+    def window_allowed(self, trajectory_id: int, start_tick: int, duration_ticks) -> bool:
+        """TT8（Jerry 2026-12-17 19:09 卡 1 甲）：训练抽样能不能用这一行查询。分支只取未来跨过第一处不同动作的窗口。
+        所有臂读同一行查询（轨迹, t0, T），但读的未来长度不同：PO-JEPA 等按 T（目标第 t0+T 帧），V-JEPA 2-AC 固定读 9 帧
+        （8 tick），DINO-WM、JEPA-WM 固定读 4 帧（3 tick，runtime/ac_training.WM_CLIP_FRAMES）。TT8-fix1（Codex TT8 P1-1）：
+        要对每个臂都不是重复样本，取最短的那个：t0 + min(T, BRANCH_SHORTEST_FUTURE) > d（d = branch_first_diff）。
+        不满足时，至少有一个臂读到的片段（画面、动作、目标）与母轨迹同一片段逐位相同。母轨迹和其他编号照旧可用。"""
+        self.check_id(trajectory_id)
+        if trajectory_id < self.count:
+            return True
+        return start_tick+min(duration_ticks, BRANCH_SHORTEST_FUTURE) > self.branch_first_diff(trajectory_id)
+
+    def trajectory_ids(self) -> list:
+        """全部轨迹编号（升序）：0…count−1，带 pairs 时再加分支编号。编码、汇总按它列轨迹。"""
+        return list(range(self.count))+list(self.branch_ids)
+
+    @property
+    def base_train(self) -> int:
+        """编号 0…count−1 里训练段的条数（不含分支）。"""
         if self.base is not None:
             return self.count-self.validation-self.test
         return self.count*8//10
+
+    @property
+    def train(self) -> int:
+        """训练段条数；TT8：带 pairs 时含分支。"""
+        return self.base_train+len(self.branch_ids)
 
     @property
     def validation(self) -> int:
@@ -99,7 +187,7 @@ class DatasetSpec:
     def test(self) -> int:
         if self.base is not None:
             return self.base.test
-        return self.count-self.train-self.validation
+        return self.count-self.base_train-self.validation
 
     def split_range(self, split: str) -> range | IdRanges:
         """train/validation/test 对应的编号：普通数据集是连续区间；扩训练集的训练段是基础训练段加 base_count 以后的全部编号
@@ -108,8 +196,10 @@ class DatasetSpec:
             if split == "train":
                 return IdRanges(self.base.split_range("train"), range(self.base.count, self.count))
             return self.base.split_range(split)
-        a, b = self.train, self.train+self.validation
+        a, b = self.base_train, self.base_train+self.validation
         if split == "train":
+            if self.branch_ids:
+                return IdRanges(range(0, a), *_runs(self.branch_ids))
             return range(0, a)
         if split == "validation":
             return range(a, b)
@@ -119,16 +209,20 @@ class DatasetSpec:
 
     def split_for(self, trajectory_id: int) -> str:
         self.check_id(trajectory_id)
+        if trajectory_id >= self.count:
+            return "train"                    # TT8：分支编号（check_id 已核它是本数据集的分支）
         if self.base is not None:
             return "train" if trajectory_id >= self.base.count else self.base.split_for(trajectory_id)
-        return ("train" if trajectory_id < self.train
-                else "validation" if trajectory_id < self.train+self.validation else "test")
+        return ("train" if trajectory_id < self.base_train
+                else "validation" if trajectory_id < self.base_train+self.validation else "test")
 
     def train_id(self, index: int) -> int:
         """训练段里第 index 条（0…train−1）的轨迹编号。训练抽样先在 [0, train) 抽下标再换成编号：普通数据集就是 index 本身
         （抽样序列和以前逐位相同），扩训练集跳过验证段、测试段。"""
         if type(index) is not int or not 0 <= index < self.train:
             raise ValueError(f"training index must be an integer in [0,{self.train-1}]")
+        if index >= self.base_train:
+            return self.branch_ids[index-self.base_train]     # TT8：母轨迹在前，分支在后（同一母轨迹顺序）
         if self.base is not None and index >= self.base.train:
             return index+self.base.validation+self.base.test
         return index
@@ -139,8 +233,14 @@ class DatasetSpec:
         return self.tag if self.base is None else self.base.tag
 
     def check_id(self, trajectory_id: int) -> None:
-        if type(trajectory_id) is not int or not 0 <= trajectory_id < self.count:
+        if type(trajectory_id) is not int:
             raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]")
+        if 0 <= trajectory_id < self.count:
+            return
+        if self.paired and trajectory_id in self._branch_set():
+            return                            # TT8：本数据集训练段的成对样本分支
+        raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]"
+                         + (" or a branch id of this dataset" if self.paired else ""))
 
     @property
     def is_v6_default(self) -> bool:

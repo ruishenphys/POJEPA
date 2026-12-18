@@ -29,17 +29,21 @@ def main(argv=None):
                       PO_JEPA_DATASET=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}")
     from po_jepa import datasets
     from po_jepa.coarse_code import COARSE_TICKS, fit_coarse_code
-    from po_jepa.runtime import cache, checks
+    from po_jepa.runtime import cache, checks, data
     spec = datasets.active()
     if spec.base is not None:
         parser.error("扩训练集沿用基础数据集的粗码：在 2000 条上跑")
     ids = [spec.train_id(i) for i in range(spec.train)]
+    # TT4-fix2（Codex TT4-fix1 P1）：先核整套缓存（沙盒还核生成器版本），再逐窗口核 manifest，和训练读缓存的口径一样
+    approved = data.approved_cache_metadata(args.features_root, splits=("train",))
 
     def frames():
         for tid in ids:
             for tick in COARSE_TICKS:
                 window = cache.read_window(args.features_root/f"{tid:04d}", start_tick=tick, duration_cycles=1.,
                                            expected_split="train", device="cpu")
+                if window.provenance["actual_manifest_sha256"] != approved["manifest_sha256_by_id"][tid]:
+                    raise ValueError(f"轨迹 {tid} 的 manifest 和已核的整套缓存不一致")
                 grid = window.inputs.grid
                 if (grid.height, grid.width) != (16, 16):
                     raise ValueError("the coarse code is fitted on the canonical 16x16 training grid")

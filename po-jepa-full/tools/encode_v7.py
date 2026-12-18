@@ -210,7 +210,8 @@ def main():
                        # TT2：tabletop 的画面由 MuJoCo 渲染，像素随 MuJoCo 版本和 OpenGL 后端（NVIDIA EGL、Mesa、Windows WGL）差末位，记下来
                        **(_mujoco_record() if spec.system == variants.TABLETOP else {}))
     wanted = _splits(args.splits)
-    ids = [t for t in range(spec.count) if t % total == index and spec.split_for(t) in wanted]
+    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）
+    ids = [t for t in spec.trajectory_ids() if t % total == index and spec.split_for(t) in wanted]
     if spec.base is not None:
         # DATA8K：前 base_count 条只能来自 reuse（和 2000 条的模型同一份特征），这里只编新加的训练轨迹
         ids = [t for t in ids if t >= spec.base.count]
@@ -294,6 +295,9 @@ def main():
             # 记 0.25 s，被锁定的 runtime/cache.py 按它核帧、换算动作段；tabletop 的真实物理时长另记在这里（0.125 s/tick，4 s/条）
             **({"physical_tick_seconds": systems.control_period(spec.system), "clock_note": TABLETOP_CLOCK_NOTE}
                if spec.system == variants.TABLETOP else {}),
+            # TT6（Jerry 2026-12-17 16:03 UTC 生成后验收）：这条轨迹用的是第几次抽样（0 = 第一次就通过）和各随机流的种子
+            **({"tabletop_acceptance": _tabletop_acceptance_record(tid, spec.knobs.family or "train")}
+               if spec.system == variants.TABLETOP else {}),
             **({"timing": dict(fps=spec.knobs.fps, jitter=spec.knobs.jitter, exposure=spec.knobs.exposure,
                                switch_offset=spec.knobs.switch_offset)} if timed else {}),
             **({"space": space_cache.space_record(spec)} if spaced else {}),
@@ -323,6 +327,28 @@ def main():
             left = sum(1 for t in ids if not (out/f"{t:04d}"/"COMPLETE.json").exists())
             print(f"[{spec.tag} shard {index}/{total}] 已编码 {done} 条，约 {rate:.1f} s/条，本分片剩余 {left} 条", flush=True)
     print(f"[{spec.tag} shard {index}/{total}] 完成", flush=True)
+
+
+def _tabletop_acceptance_record(tid: int, family: str) -> dict:
+    """TT6：生成后验收的逐条记录。attempt 是 tabletop.accepted_attempt（tabletop.py 里的表，表外现算）；各随机流的 entropy
+    按 tabletop.retry_entropy；判据常数照抄 tabletop 的 ACCEPT_*。缓存键就是 tabletop.py 的 SHA（表在文件里）。
+    TT7：分支编号（成对样本）的环境是母轨迹的，流熵按母轨迹号记，另加 branch（tabletop.pair_record：分叉 tick、分支 attempt、
+    计划流和分支动作流的熵、占比、被丢处理）；母轨迹记 paired（有没有分支）。"""
+    from po_jepa import tabletop
+    attempt = tabletop.accepted_attempt(tid, family)
+    source = tabletop.parent_of(tid) if tabletop.is_branch_id(tid) else tid
+    lo, hi = tabletop.ACCEPT_COVERAGE.get(family, (0, 0))
+    record = dict(family=family, attempt=attempt, retry_tag=tabletop.RETRY_TAG,
+                  stream_entropy={str(k): tabletop.retry_entropy(source, k, attempt) for k in
+                                  (tabletop.STREAM_LAYOUT, tabletop.STREAM_ACTIONS, tabletop.STREAM_PHYSICS,
+                                   tabletop.STREAM_APPEARANCE, tabletop.STREAM_EXTRA)},
+                  line_px=tabletop.accept_line_px(), after_ticks=tabletop.ACCEPT_AFTER, readout="pusher_" + tabletop.ACCEPT_READOUT,
+                  from_table=lo <= source < hi)
+    if tabletop.is_branch_id(tid):
+        record["branch"] = tabletop.pair_record(source)
+    else:
+        record["paired"] = tabletop.is_paired(tid, family)
+    return record
 
 
 def _mujoco_record():
@@ -677,8 +703,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if variants is None:
         from po_jepa import variants
     from po_jepa import encoders, systems
-    records, missing, generators, schedulers = [], [], set(), set()
-    for tid in (t for t in range(spec.count) if spec.split_for(t) in splits):
+    records, missing, generators, schedulers, regenerated = [], [], set(), set(), []
+    for tid in (t for t in spec.trajectory_ids() if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
             missing.append(tid); continue
@@ -720,6 +746,11 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                     or m.get("clock_note") != TABLETOP_CLOCK_NOTE):
                 raise ValueError(f"trajectory {tid}: 没有记 tabletop 的物理 tick 时长（physical_tick_seconds = "
                                  f"{systems.control_period(spec.system)}），或记的不对")
+            # TT6：生成后验收的记录必须和当前 tabletop.py 的验收表一致（第几次抽样、各随机流的种子、判据）
+            if m.get("tabletop_acceptance") != _tabletop_acceptance_record(tid, spec.knobs.family or "train"):
+                raise ValueError(f"trajectory {tid}: 生成后验收记录（tabletop_acceptance）缺失或与当前 tabletop.py 的验收表不一致")
+            if m["tabletop_acceptance"]["attempt"]:
+                regenerated.append(tid)
         if getattr(spec.knobs, "schedule", None) == "v13":
             # DSET3-fix1（Codex DSET3 P2-1）：同一数据集的轨迹必须是同一版 physlaw/schedule.py 生成的
             choices = m["generation"].get("v13_choices")
@@ -739,6 +770,10 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
     if len(generators) > 1:
         raise ValueError(f"{spec.tag} 的轨迹来自 {len(generators)} 版不同的 tabletop.py（SHA "
                          f"{sorted(str(g)[:12] for g in generators)}），新旧物理不能混在一个数据集里")
+    if generators and generators != {cache.file_sha(ROOT/TABLETOP_SOURCE)}:
+        # TT4-fix1（Codex TT4 P1）：整套都是旧版（或都没记 SHA）的 tabletop 特征也不能汇总；生成器版本必须是当前的 tabletop.py
+        raise ValueError(f"{spec.tag} 的轨迹不是当前 tabletop.py 生成的（记的 SHA {str(next(iter(generators)))[:12]}，"
+                         f"现在 {cache.file_sha(ROOT/TABLETOP_SOURCE)[:12]}）；按当前生成器重新编码")
     reused = {}
     if spec.base is not None:
         # DATA8K：前 base_count 条都来自同一份源（同一个 report）
@@ -759,7 +794,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
                   evidence_roles=sorted(roles), **batch_record,
                   **({"tabletop_generator_sha256": next(iter(generators)),
-                      "physical_tick_seconds": systems.control_period(spec.system)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
+                      "physical_tick_seconds": systems.control_period(spec.system),
+                      # TT6：被生成后验收换过抽样的轨迹（编号）；判据和剔除率见 tools/tabletop_accept.py 的汇总
+                      "tabletop_regenerated_ids": sorted(regenerated)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
                   **({"encoder": spec.knobs.encoder} if spec.knobs.encoder != encoders.DEFAULT else {}),
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),

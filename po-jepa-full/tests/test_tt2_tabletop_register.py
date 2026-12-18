@@ -117,7 +117,8 @@ def test_coverage_lists_tabletop_only_for_tubelet():
 
 def _old_default_actions(trajectory_id, env):
     """TT1（b102508）的 default_actions 原样抄写：TT2 把它拆成 default_segments + 展开，结果必须逐位相同。
-    TT1-fix1（Codex TT1 F1）只改一处：seek 目标在与 train 配对的物体里抽（env.m；ood_count 以外 m = n，不变）。"""
+    TT1-fix1（Codex TT1 F1）只改一处：seek 目标在与 train 配对的物体里抽（env.m；ood_count 以外 m = n，不变）。
+    TT5：非零段的指令幅值放大到 |u| × 段长 ≥ 0.3（方向不变）。"""
     g = tt.rng(trajectory_id, tt.STREAM_ACTIONS)
     u = np.zeros((tt.TICKS, 2)); tick = 0
     p = np.array(env.pusher, dtype=np.float64)
@@ -137,6 +138,8 @@ def _old_default_actions(trajectory_id, env):
             value = np.clip((goal-p)/(tt.SPEED*(end-tick)*tt.PERIOD), -.5, .5)
         else:
             value = rand
+        if not zero and 0 < np.linalg.norm(value) < .3/(end-tick):
+            value = value*(.3/(end-tick)/np.linalg.norm(value))     # TT5：|u| × 段长 ≥ 0.3，方向不变
         u[tick:end] = value
         p = np.clip(p+tt.SPEED*value*(end-tick)*tt.PERIOD, -tt.PUSHER_RANGE, tt.PUSHER_RANGE)
         tick = end
@@ -274,6 +277,34 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
     assert "src/po_jepa/tabletop.py" in g["generator_source_sha256"]
     assert g["environment"]["mujoco"] == "4.1.0" and "gl_renderer" in g["environment"] and "mujoco_gl" in g["environment"]
     assert m["rng"]["seed_entropy"] == [1703, 1012, 37, 0]
+    # TT4-fix1（Codex TT4 P1）：读缓存时整套特征必须是当前 tabletop.py 生成的；report 记的生成器 SHA 一改就拒
+    from po_jepa.runtime import data as rdata
+    assert rdata._v7_cache_metadata(out, splits=("test",))["system"] == "tabletop"
+    good_report = (out/"report.json").read_bytes(); good_complete = (out/"COMPLETE.json").read_bytes()
+    for bad in ("0"*64, None):
+        rep = json.loads(good_report)
+        if bad is None:
+            del rep["tabletop_generator_sha256"]
+        else:
+            rep["tabletop_generator_sha256"] = bad
+        (out/"report.json").write_text(json.dumps(rep), encoding="utf-8")
+        (out/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=hashlib.sha256((out/"report.json").read_bytes()).hexdigest())),
+                                         encoding="utf-8")
+        with pytest.raises(ValueError, match="不是当前 tabletop.py"):
+            rdata._v7_cache_metadata(out, splits=("test",))
+    (out/"report.json").write_bytes(good_report); (out/"COMPLETE.json").write_bytes(good_complete)
+    # finalize：整套都是同一个旧版 SHA（不混用）也拒
+    keep = {t: ((out/f"{t:04d}/manifest.json").read_bytes(), (out/f"{t:04d}/COMPLETE.json").read_bytes()) for t in (36, 37, 38, 39)}
+    for t in keep:
+        mt = json.loads(keep[t][0]); mt["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"] = "1"*64
+        (out/f"{t:04d}/manifest.json").write_text(json.dumps(mt), encoding="utf-8")
+        (out/f"{t:04d}/COMPLETE.json").write_text(json.dumps(dict(
+            manifest_sha256=hashlib.sha256((out/f"{t:04d}/manifest.json").read_bytes()).hexdigest())), encoding="utf-8")
+    r = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "不是当前 tabletop.py" in r.stderr
+    for t, (mb, cb) in keep.items():
+        (out/f"{t:04d}/manifest.json").write_bytes(mb); (out/f"{t:04d}/COMPLETE.json").write_bytes(cb)
+    subprocess.run(base+["finalize"]+args, env=env, check=True, capture_output=True)
     # TT3-fix1（Codex TT3 #2）：同一目录里有另一版 tabletop.py 编的轨迹时，encode 不跳过、finalize 不汇总
     m["generation"]["generator_source_sha256"]["src/po_jepa/tabletop.py"] = "0"*64
     (out/"0037/manifest.json").write_text(json.dumps(m), encoding="utf-8")
@@ -290,7 +321,8 @@ def test_encode_v7_tabletop_with_fake_encoder(tmp_path, restore):
 
 def test_job_lines_cover_main_and_held_out_families():
     table = jobs.datasets_table()
-    assert [k for k, _, _ in table] == ["tubelet=pair"]+[f"family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
+    # TT8：主数据带成对样本分支（pairs=1）
+    assert [k for k, _, _ in table] == ["pairs=1,tubelet=pair"]+[f"family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
     assert table[0][1] == ("train", "validation", "test") and all(s == ("test",) for _, s, _ in table[1:])
     lines = jobs.lines("vjepa2", "../f", 3, truth="../t")
     enc = [x for x in lines if " encode " in x]
@@ -302,8 +334,12 @@ def test_job_lines_cover_main_and_held_out_families():
     fin = [x for x in lines if " finalize " in x]
     assert len(fin) == 5 and lines.index(fin[0]) > lines.index(enc[-1])
     truth = [x for x in lines if "tabletop_generate.py" in x]
-    assert truth[0].split("--ids ")[1].split()[0] == "0:2000" and all("--ids 1800:2000" in x for x in truth[1:])
-    assert [x.split("--family ")[1].split()[0] for x in truth] == list(FAMILIES)
+    # TT8：主数据两段编号（0…1999 和分支 1000000…1001599），各写一行
+    assert [x.split("--ids ")[1].split()[0] for x in truth[:2]] == ["0:2000", "1000000:1001600"]
+    # TT8-fix1：两段写同一目录，各写自己的汇总文件
+    assert [x.split("--summary ")[1].split()[0] for x in truth[:2]] == ["summary_0-2000.json", "summary_1000000-1001600.json"]
+    assert all("--ids 1800:2000" in x for x in truth[2:])
+    assert [x.split("--family ")[1].split()[0] for x in truth] == ["train"]+list(FAMILIES)
     sections = [x for x in lines if x.startswith("# =====")]
     assert len(sections) == 3
 
@@ -317,7 +353,8 @@ def test_unwired_encoders_are_refused(encoder):
 def test_vjepa21_jobs_carry_the_encoder_knob():
     """ENC21：vjepa21 的每个数据集都多一项 encoder=vjepa21（规范写法），特征在 <features>/vjepa21/ 下，默认权重是 2.1 的文件。"""
     table = jobs.datasets_table(encoder="vjepa21")
-    assert [k for k, _, _ in table] == ["encoder=vjepa21,tubelet=pair"]+[
+    # integration with TT8: the main dataset carries pairs=1 (canonical order: encoder, pairs, tubelet)
+    assert [k for k, _, _ in table] == ["encoder=vjepa21,pairs=1,tubelet=pair"]+[
         f"encoder=vjepa21,family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
     assert all(spec.knobs.encoder == "vjepa21" and spec.knobs.tubelet == "pair" for _, _, spec in table)
     lines = jobs.lines("vjepa21", "../f", 2)
