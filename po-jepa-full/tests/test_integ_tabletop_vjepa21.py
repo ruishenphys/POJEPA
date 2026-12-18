@@ -132,3 +132,86 @@ def test_cache_reader_takes_a_vjepa21_branch_only_with_21_weights(tmp_path, rest
     assert w.provenance["generation"]["encoder_checkpoint_sha256"] == encoders.REGISTRY["vjepa21"].checkpoint_sha256
     with pytest.raises(ValueError):
         cache.read_window(bad, start_tick=t0, duration_cycles=4., expected_split="train", device="cpu")
+
+
+# ---------- Codex INTEG-TT P3 R1/R2: the calibrate entry point with a paired tabletop dataset ----------
+
+@pytest.fixture
+def paired200(monkeypatch, tmp_path):
+    from po_jepa.runtime import checks
+    old = datasets._set_for_tests(datasets.DatasetSpec("tabletop", 200, "pairs=1,tubelet=pair"))
+    monkeypatch.setenv("PO_JEPA_PROTOCOL", "v7")
+    cal = tmp_path/"calibration"/"tabletop.yaml"
+    monkeypatch.setattr(checks, "v7_calibration_path", lambda variant=None: cal)
+    yield cal
+    datasets._set_for_tests(old)
+
+
+def test_calibrate_refuses_a_branch_window_whose_manifest_is_not_the_approved_one(tmp_path, paired200, monkeypatch):
+    """R1 (mutation M7): from the top-level calibrate_weights, a sigma_z window of a branch whose manifest differs from the
+    approved whole-cache record stops the calibration before any sigma_z is written."""
+    from types import SimpleNamespace
+    import torch
+    from po_jepa.runtime import cache, workflow
+    from test_tt4_tabletop_generator import _synthetic_root, _current_sha
+    root = tmp_path/"feat"
+    manifests = _synthetic_root(root, _current_sha(), ("train", "validation", "test"))
+    s = datasets.active()
+    assert any(t >= BASE for t in manifests) and len(manifests) == s.train+40
+    sigma_ids = {s.train_id(int(i*s.train/8)) for i in range(8)}
+    branch = min(t for t in sigma_ids if t >= BASE)            # a branch read by the sigma_z calibration
+    seen, written = [], []
+
+    def fake(path, **kw):
+        tid = int(path.name); seen.append(tid)
+        return SimpleNamespace(inputs=SimpleNamespace(raw_z=torch.zeros(1, 256, 1408)),
+                               provenance=dict(actual_manifest_sha256="f"*64 if tid == branch else manifests[tid]))
+    monkeypatch.setattr(cache, "read_window", fake)
+    monkeypatch.setattr(workflow, "write_v7_calibration", lambda *a, **k: written.append(a))
+    with pytest.raises(ValueError, match="manifest"):
+        workflow.calibrate_weights(root, tmp_path/"out", torch.device("cpu"))
+    assert branch in seen and written == [] and not (tmp_path/"out"/"sigma_z.json").exists()
+    assert not paired200.exists()
+
+
+def test_calibrate_refuses_a_finished_calibration_before_any_work(tmp_path, paired200, monkeypatch):
+    """R2 (mutation M9): with a finished calibration file, calibrate stops before the whole-cache check, before the output
+    folder is made and before any window is read."""
+    import torch
+    from po_jepa.runtime import cache, data, workflow
+    paired200.parent.mkdir(parents=True)
+    paired200.write_text("sigma_z: 1.0\ntime_weight: 0.5\nspace_weight: 0.5\n", encoding="utf-8")
+    before = paired200.read_bytes()
+    monkeypatch.setattr(cache, "read_window", lambda *a, **k: pytest.fail("no window may be read"))
+    monkeypatch.setattr(data, "approved_cache_metadata", lambda *a, **k: pytest.fail("no cache check may run"))
+    with pytest.raises(ValueError, match="finished calibration"):
+        workflow.calibrate_weights(tmp_path/"feat", tmp_path/"out", torch.device("cpu"))
+    assert not (tmp_path/"out").exists() and paired200.read_bytes() == before
+
+
+# ---------- Codex INTEG-TT P3 R3: a complete paired vjepa21 dataset finalizes ----------
+
+def test_finalize_a_complete_paired_vjepa21_training_split(tmp_path, restore):
+    """every training trajectory of a small paired vjepa21 dataset (parents and branches) encoded with the fake encoder,
+    then finalize: the report lists parents and branches, records the encoder and the acceptance redraws. The fake encoder
+    only stands in for the weights; the real 2.1 weights are checked by the encode sheet's acceptance."""
+    pytest.importorskip("mujoco")
+    from po_jepa import tabletop as tt
+    count = 40                                    # smallest registered count: 32 parents + 32 branches
+    out = tmp_path/f"tabletop~{MAIN21}-{count}"
+    base = [sys.executable, "-B", str(ROOT/"tools/encode_v7.py")]
+    args = ["--system", "tabletop", "--variant", MAIN21, "--trajectories", str(count), "--splits", "train", "--output", str(out)]
+    r = subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu", "--shard", "0/1"], env=_env(),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = subprocess.run(base+["finalize"]+args, env=_env(), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    datasets._set_for_tests(datasets.DatasetSpec("tabletop", count, MAIN21))
+    s = datasets.active()
+    ids = [t for t in s.trajectory_ids() if s.split_for(t) == "train"]
+    assert len(ids) == 2*s.base_train and sum(t >= BASE for t in ids) == s.base_train
+    rep = json.loads((out/"report.json").read_text(encoding="utf-8"))
+    assert sorted(x["trajectory_id"] for x in rep["records"]) == sorted(ids)
+    assert rep["encoder"] == "vjepa21" and rep["tubelet"] == "pair"
+    assert rep["tabletop_regenerated_ids"] == sorted(t for t in ids if tt.accepted_attempt(t, "train"))
+    assert rep["tabletop_generator_sha256"] == __import__("hashlib").sha256((ROOT/"src/po_jepa/tabletop.py").read_bytes()).hexdigest()
