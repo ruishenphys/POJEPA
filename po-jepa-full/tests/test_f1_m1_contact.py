@@ -52,6 +52,29 @@ class Inelastic(OscillatorNet):
     RESTITUTION = .6
 
 
+class FiveRing(OscillatorNet):
+    """Test-only v1.3 geometry (before v1.3b): rest lengths U[36, 60], jitter +-3, centre [96, 160] and the bare five-ring
+    pentagon. Same stream-0 draws, so ids reproduce the v1.3 layouts bit for bit. Its floppy pentagons make non-adjacent discs
+    collide, which is what the contact-path tests below need now that the production geometry keeps discs apart."""
+    REST_LENGTH = (36., 60.)
+    JITTER = 3.
+    CENTER = (96., 160.)
+    TOPOLOGIES = {**mechanics.TOPOLOGIES, "pentagon": ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0))}
+
+
+RING = FiveRing()
+
+
+def ring_setup_and_schedule(tid):
+    """contact_audit.setup_and_schedule on the v1.3 five-ring geometry (same action stream)."""
+    from po_jepa.physlaw import schedule
+    setup = RING.setup(tid, "train", "pentagon")
+    sch = schedule.generate("oscillator_net", core.rng("oscillator_net", tid, core.STREAM_ACTION), schedule.HORIZON)
+    if sch.cls == "A0":
+        setup = replace(setup, geometry={**setup.geometry, "v0": np.zeros_like(setup.geometry["v0"])})
+    return setup, sch
+
+
 # ———————————————————— 1. two-body fast impact ————————————————————
 def test_two_body_impulse_matches_elastic_formula():
     """Oblique impact of unequal masses at the contact state: v_i' = v_i - (1 + e) m_j / (m_i + m_j) ((v_i - v_j) . n) n,
@@ -208,26 +231,32 @@ def test_simultaneous_impacts_solved_jointly():
 
 
 # ———————————————————— 4. no force, no damping ————————————————————
-@pytest.mark.parametrize("shape,tid", [("pentagon", 2), ("pentagon", 6), ("quad", 3), (None, 0)])
-def test_free_undamped_energy_controlled(shape, tid):
+@pytest.mark.parametrize("ring,shape,tid", [(True, "pentagon", 2), (True, "pentagon", 6), (False, "pentagon", 2), (False, "quad", 3),
+                                            (False, None, 0)])
+def test_free_undamped_energy_controlled(ring, shape, tid):
     """u = 0, gamma = 0, collisions on: E(t) - E(0) + D(t) (D = the plastic-entry losses only) stays within 1e-8 E_scale (the
-    RK4 error of the springs: 2.5e-9 on pentagon id 2 with contact switched off, 2.1e-9 with it on); no interpenetration;
-    momentum and angular momentum about the origin are conserved while no wall is hit."""
-    base = M.setup(tid, "train", shape)
+    RK4 error of the springs: 2.5e-9 on five-ring id 2 with contact switched off, 2.1e-9 with it on); no interpenetration;
+    momentum and angular momentum about the origin are conserved while no wall is hit (angular momentum to 1e-8 of
+    sum_i m_i max|x_i| max|v_i|: the braced pentagon's ten springs give a larger absolute RK4 drift, 1.1e-6 of 356 on id 2).
+    ring: the v1.3 five-ring (collides)."""
+    model = RING if ring else M
+    base = model.setup(tid, "train", shape)
     s = replace(base, params={**base.params, "gamma": 0.})
-    tr = M.truth(s, np.zeros((64, 2)))
+    tr = model.truth(s, np.zeros((64, 2)))
     n = M.n_of(s)
     assert residual(tr) < 1e-8
     assert gaps(tr["states"], n).min() >= -mechanics.PEN_TOL
     if not any(e[1] == "wall" for e in tr["events"]):
         assert np.abs(tr["momentum"]-tr["momentum"][0]).max() < 1e-10
-        assert np.abs(tr["angular_momentum"]-tr["angular_momentum"][0]).max() < 1e-7
+        x = np.asarray(tr["states"])[:, :2*n].reshape(-1, n, 2); v = np.asarray(tr["states"])[:, 2*n:4*n].reshape(-1, n, 2)
+        L_scale = float(model.masses(s)@(np.linalg.norm(x, axis=-1).max(0)*np.linalg.norm(v, axis=-1).max(0)))
+        assert np.abs(tr["angular_momentum"]-tr["angular_momentum"][0]).max() < 1e-8*L_scale    # RK4 error, relative
 
 
 def test_free_undamped_sample_has_collisions():
-    """The undamped pentagon sample above really exercises the impulse path (non-adjacent discs of the floppy five-ring)."""
-    base = M.setup(2, "train", "pentagon")
-    tr = M.truth(replace(base, params={**base.params, "gamma": 0.}), np.zeros((64, 2)))
+    """The undamped five-ring sample above really exercises the impulse path (non-adjacent discs of the floppy v1.3 ring)."""
+    base = RING.setup(2, "train", "pentagon")
+    tr = RING.truth(replace(base, params={**base.params, "gamma": 0.}), np.zeros((64, 2)))
     assert sum(e[1] == "collision" for e in tr["events"]) >= 1
 
 
@@ -292,17 +321,33 @@ def test_contact_window_share_training_topologies():
     assert contact_audit.gate(sh) == [], contact_audit.gate(sh)
 
 
-@pytest.mark.xfail(strict=True, reason="r10 F1 gate fails for the held-out five-ring: undamped (gamma = 0) floppy pentagons "
-                                       "collide in most windows (audit: pentagon 46 %, gamma=0 bin 100 %); decision pending")
-def test_contact_window_share_heldout_pentagon():
-    recs = [contact_audit.audit(i, "train", "pentagon") for i in range(12)]
-    assert contact_audit.gate(contact_audit.shares(recs)) == []
+@pytest.mark.parametrize("shape", ["quad", "pentagon"])
+def test_contact_window_share_heldout(shape):
+    """v1.3b geometry: the held-out topologies pass the gate too (the v1.3 five-ring failed it: pentagon 46 %, gamma=0 bin
+    100 %). ids 0..13 of the audit sample (the first range that fills all nine parameter bins: m0's top bin first appears at
+    id 13); the 200-per-topology numbers are in the hand-off."""
+    recs = [contact_audit.audit(i, "train", shape) for i in range(14)]
+    sh = contact_audit.shares(recs)
+    assert set(sh["bins"]) == {f"{c}={b}" for c in ("gamma", "k", "m0") for b in range(3)}, sorted(sh["bins"])
+    assert sh["errors"] == 0 and contact_audit.gate(sh) == [], contact_audit.gate(sh)
+
+
+def test_v13_five_ring_fails_the_gate():
+    """Control: the same ids on the v1.3 five-ring geometry fail the gate (so the test above is not vacuous)."""
+    recs = []
+    for i in range(12):
+        setup, sch = ring_setup_and_schedule(i)
+        tr = RING.truth(setup, sch.u)
+        recs.append({"error": None, "topology": "pentagon", "class": sch.cls, "bins": contact_audit.bins_of(setup.params),
+                     "windows": {f"{s}:{T}": RING.window_has_contact(tr, s-32, s+T) for s, T in contact_audit.windows()}})
+    assert contact_audit.gate(contact_audit.shares(recs)) != []
 
 
 def test_contact_labels_feed_applicability():
     """Windows with contact lose L2, L5 and L8; contact-free windows keep them (the 'pure spring' / 'with contact' split).
-    Pentagon id 6 is a class C (u = 0) trajectory whose non-adjacent discs collide."""
-    s, sch, tr = contact_audit.simulate(6, "train", "pentagon")
+    v1.3 five-ring id 6 is a class C (u = 0) trajectory whose non-adjacent discs collide."""
+    s, sch = ring_setup_and_schedule(6)
+    tr = RING.truth(s, sch.u)
     assert sch.cls == "C"
     flags = M.contact_ticks(tr)
     assert flags.any() and not flags.all()
@@ -370,6 +415,50 @@ def test_continuation_bit_identical_inside_contact():
     whole = M.trajectory(s, u)
     part = M.advance(whole[11], u, s, 10, 22)
     assert np.array_equal(part, whole[11:])
+
+
+def test_v13b_geometry():
+    """v1.3b: rest lengths in [54, 90] (1.5 x the v1.3 [36, 60]); the same stream-0 draws, so every v1.3b template is the v1.3
+    template scaled by 1.5 about its centre (exactly, up to round-off; the centre maps [96, 160] -> [112, 144]); the pentagon is
+    braced (every disc pair springed); every initial disc lies inside the walls."""
+    assert M.REST_LENGTH == (54., 90.) and M.JITTER == 4.5 and M.CENTER == (112., 144.)
+    assert set(map(frozenset, mechanics.TOPOLOGIES["pentagon"])) == {frozenset((i, j)) for i in range(5) for j in range(i+1, 5)}
+    for shape in (None, "quad", "pentagon"):
+        for tid in range(0, 300, 7):
+            new, old = M.geometry(tid, shape), RING.geometry(tid, shape)
+            assert new["topology"] == old["topology"]
+            c_new, c_old = new["rest"].mean(0), old["rest"].mean(0)
+            np.testing.assert_allclose(c_new, 112.+(c_old-96.)/2., rtol=0, atol=1e-9)
+            np.testing.assert_allclose(new["rest"]-c_new, 1.5*(old["rest"]-c_old), rtol=0, atol=1e-9)
+            if shape != "pentagon":                          # (pentagon: jittered sides and diagonals, no length range)
+                np.testing.assert_allclose(new["lengths"], 1.5*old["lengths"], rtol=1e-12)
+                assert 54.-1e-9 <= new["lengths"].min() and new["lengths"].max() <= 90.+1e-9
+    for shape in ("quad", "pentagon"):                       # the largest templates: every start clear of the walls
+        for tid in range(3000):
+            x = M.geometry(tid, shape)["x0"]
+            assert (x >= R).all() and (x <= mechanics.BOX-R).all(), (shape, tid)
+
+
+# pinned v1.3b layouts (rest, x0): any change of the stream-0 draw order or of a range moves them
+PINNED = {
+    (None, 0): ([[157.268242567, 134.649759594], [114.219197594, 170.83077703], [87.862709982, 101.497814705]],
+                [[153.377581743, 133.684626231], [120.592718783, 176.582678025], [93.986146763, 111.93974607]]),
+    ("quad", 1): ([[173.130620738, 132.757831869], [105.074752641, 165.081298295], [121.622566845, 103.846930496],
+                   [158.271798351, 55.022923106]],
+                  [[170.332614971, 133.25736454], [102.971236622, 180.597679517], [117.435500221, 116.68656746],
+                   [150.207175026, 68.829504438]]),
+    ("pentagon", 5): ([[142.456252739, 178.139186515], [72.714666548, 146.334197952], [90.431378767, 71.013434327],
+                       [169.292274348, 59.334862583], [196.607924136, 127.840151446]],
+                      [[143.436952196, 189.150352974], [76.611696587, 160.070554295], [91.172666912, 82.525587661],
+                       [174.566303443, 49.584247133], [209.962759968, 120.725911148]]),
+}
+
+
+@pytest.mark.parametrize("key", sorted(PINNED, key=str))
+def test_v13b_geometry_pinned(key):
+    geo = M.geometry(key[1], key[0])
+    np.testing.assert_allclose(geo["rest"], PINNED[key][0], rtol=0, atol=1e-8)       # absolute 1e-8 px (rtol 0: Codex P2-1)
+    np.testing.assert_allclose(geo["x0"], PINNED[key][1], rtol=0, atol=1e-8)
 
 
 def test_initial_states_never_overlap():

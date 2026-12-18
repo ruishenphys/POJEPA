@@ -74,6 +74,8 @@ def test_v14_registered_rows_cut_pushes_obey_floor(system):
     rule, cut = S.SYSTEMS_V14[system].amp, 0
     for i in range(3000):
         sc = S.generate(system, _g(41, i), version="v14")
+        if sc.cls == "D":                       # M1 drive ticks: one action, checked in test_v14_m1 (drive floors)
+            continue
         for s in sc.segments:
             if any(s.value):
                 assert s.end-s.start in rule.lengths and math.hypot(*s.value) >= rule.floor(s.end-s.start)-1e-12
