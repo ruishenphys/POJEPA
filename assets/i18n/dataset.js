@@ -357,8 +357,8 @@ SITE.add({
   "zh": "图 2."
  },
  "dataset.struct_cap": {
-  "en": "<b>What one training example is.</b> A scene produces many trajectories; each trajectory is a 16-second video with one action per tick. Training and the exam cut it into windows: the model reads a 32-tick context (frames and actions), then predicts the next 8 or 16 ticks from the future actions alone. Hidden coefficients must be inferred from the context.",
-  "zh": "<b>一个训练样本是什么。</b>一个场景生成很多条轨迹；每条轨迹是一段 16 秒的视频，每个 tick 一个动作。训练和考卷都把它切成窗口：模型先读 32 tick 的上下文（画面和动作），再只凭未来的动作预测接下来 8 或 16 个 tick。隐藏的系数只能从上下文里推断。"
+  "en": "<b>What one training example is.</b> A scene produces many trajectories; each trajectory is a 16-second video with one action per tick. Training and the exam cut it into windows: the model reads a 32-tick context (frames and actions), then predicts the next 8 or 16 ticks from the future actions alone. Hidden coefficients must be inferred from the context; each scene is checked that its context identifies the coefficients that matter for the prediction. A coefficient that acts only through an event (e.g. bounciness in a collision) can be identified only if that event happens in the context.",
+  "zh": "<b>一个训练样本是什么。</b>一个场景生成很多条轨迹；每条轨迹是一段 16 秒的视频，每个 tick 一个动作。训练和考卷都把它切成窗口：模型先读 32 tick 的上下文（画面和动作），再只凭未来的动作预测接下来 8 或 16 个 tick。隐藏的系数只能从上下文里推断；每个场景都检查过上下文能否辨识出对预测有影响的系数。只通过某个事件起作用的系数（如碰撞的恢复系数），只有上下文里发生过这个事件才辨识得出。"
  },
  "dataset.design_p2": {
   "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later textbook topics (work and energy, rotation, general gravitation beyond uniform gravity, waves) are listed but not scheduled for the first batch; the 3-D tabletop simulator is a separate tool with its own page.",

@@ -13,8 +13,8 @@ SITE.add({
   "zh": "世界模型先看 8 秒画面和动作，再开环预测 2 秒、4 秒后物体在哪，以及换一种推法结果会差多少。判任何模型之前，先在另外的数据上检查考卷本身；本页的检查是开发阶段的近似。"
  },
  "exam.meta": {
-  "en": "Protocol: Stage 1 pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). The main study is Stage 1 (double well and pendulum: 8 headline cells). The four-system classical-mechanics subset (18 cells) is a supplementary check with its own families. All numbers on this page are development approximations on simulated data that has not yet passed the post-generation acceptance step; no model answer exists yet.",
-  "zh": "条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似。主研究是 Stage 1（双井和单摆，8 个主格子）；四系统经典力学子集（18 格）是补充检验，有自己的族。数据还没走生成后验收。还没有任何模型答卷。"
+  "en": "Protocol: main-study pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). The main study covers the double well and the pendulum (8 headline cells). The four-system classical-mechanics subset (18 cells) is a supplementary check with its own families. All numbers on this page are development approximations on simulated data that has not yet passed the post-generation acceptance step; no model answer exists yet.",
+  "zh": "条文：主研究预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似。主研究是双井和单摆（8 个主格子）；四系统经典力学子集（18 格）是补充检验，有自己的族。数据还没走生成后验收。还没有任何模型答卷。"
  },
  "exam.tldr.h": {
   "en": "At a glance",
@@ -41,8 +41,8 @@ SITE.add({
   "zh": "<b>量尺看来可用（开发检查）。</b>把真实未来读一次得 D = 0.014–0.029（0.05 档够得着）；所有捷径 D ≥ 0.44，远高于最宽的 0.30 档。"
  },
  "exam.tldr.f": {
-  "en": "<b>Three verdicts.</b> Each cell gets pass, fail or inconclusive. The test allows for the noise of 200 test trajectories and for testing many cells at once. Groups of cells corrected together: the 8 Stage 1 cells form one group; in the four-system subset each system is its own group. Details: Sections 3.4 and 3.5.",
-  "zh": "<b>三种结论。</b>每格判过、不过或不能判。检验考虑了 200 条测试轨迹的随机起伏，也考虑了一次检验很多格子。一起校正的格子组：Stage 1 的 8 格是一组；四系统子集每个系统一组。细节见 3.4、3.5 节。"
+  "en": "<b>Three verdicts.</b> Each cell gets pass, fail or inconclusive. The test allows for the noise of 200 test trajectories and for testing many cells at once. Groups of cells corrected together: the 8 main-study cells form one group; in the four-system subset each system is its own group. Details: Sections 3.4 and 3.5.",
+  "zh": "<b>三种结论。</b>每格判过、不过或不能判。检验考虑了 200 条测试轨迹的随机起伏，也考虑了一次检验很多格子。一起校正的格子组：主研究的 8 格是一组；四系统子集每个系统一组。细节见 3.4、3.5 节。"
  },
  "exam.toc.h": {
   "en": "Contents",
@@ -193,8 +193,8 @@ SITE.add({
   "zh": "<span class=\"num\">2.1</span>各系统的题型"
  },
  "exam.types.p1": {
-  "en": "The exam runs on two sets of systems, each with its own families. The Stage 1 main scenes (double well, pendulum) carry the main claim. The four-system classical-mechanics subset follows the textbook order (kinematics, Newton's laws, collisions, oscillations); within a system the training scenes are pooled into one headline cell (layer 1: unseen trajectories of the training scenes). Held-out scenes and extrapolated coefficients form layer 2 and are only described.",
-  "zh": "考卷在两组系统上出题，各自成族。Stage 1 主场景（双井、单摆）承担主结论。四系统经典力学子集按教材顺序（运动学、牛顿定律、碰撞、振动）；一个系统内各训练场景合并成一个主格子（第一层：训练场景的新轨迹）。没见过的场景和外推系数是第二层，只描述。"
+  "en": "The exam runs on two sets of systems, each with its own families. The main-study scenes (double well, pendulum) carry the main claim. The four-system classical-mechanics subset follows the textbook order (kinematics, Newton's laws, collisions, oscillations); within a system the training scenes are pooled into one headline cell (layer 1: unseen trajectories of the training scenes). Held-out scenes and extrapolated coefficients form layer 2 and are only described.",
+  "zh": "考卷在两组系统上出题，各自成族。主研究场景（双井、单摆）承担主结论。四系统经典力学子集按教材顺序（运动学、牛顿定律、碰撞、振动）；一个系统内各训练场景合并成一个主格子（第一层：训练场景的新轨迹）。没见过的场景和外推系数是第二层，只描述。"
  },
  "exam.sys.h0": {
   "en": "System",
@@ -217,8 +217,8 @@ SITE.add({
   "zh": "说明"
  },
  "exam.sys.r0c0": {
-  "en": "Stage 1 · double well",
-  "zh": "Stage 1 · 双井"
+  "en": "Main study · double well",
+  "zh": "主研究 · 双井"
  },
  "exam.sys.r0c1": {
   "en": "one body in a double-well potential",
@@ -233,8 +233,8 @@ SITE.add({
   "zh": "另报越障窗口"
  },
  "exam.sys.r1c0": {
-  "en": "Stage 1 · pendulum",
-  "zh": "Stage 1 · 单摆"
+  "en": "Main study · pendulum",
+  "zh": "主研究 · 单摆"
  },
  "exam.sys.r1c1": {
   "en": "slow pendulum, g/l 0.5–1.3",
@@ -317,8 +317,8 @@ SITE.add({
   "zh": "各系统主格子和对应 Holm 族的格子图"
  },
  "exam.fig2.cap": {
-  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Stage 1: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per model variant and test direction. Four-system subset: 18 cells, one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17. Families of the two sets are never pooled.",
-  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>Stage 1：8 格（2 场景 × 2 题型 × 2 时长），每个模型变体、每个检验方向一个 Holm 族。四系统子集：18 格，每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定。两组的族不合并。"
+  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Main study: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per model variant and test direction. Four-system subset: 18 cells, one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17. Families of the two sets are never pooled.",
+  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>主研究：8 格（2 场景 × 2 题型 × 2 时长），每个模型变体、每个检验方向一个 Holm 族。四系统子集：18 格，每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定。两组的族不合并。"
  },
  "exam.dims.h": {
   "en": "<span class=\"num\">2.2</span>The five dimensions",
@@ -454,15 +454,15 @@ SITE.add({
  },
  "exam.filter.p1": {
   "en": "σ is the per-coordinate RMS error of the primary reader R1 (a fixed map from encoder features to body coordinates) on frames it has not seen (development value 1.21 px for both Stage 1 scenes). A window is scored only if its own denominator term m<sub>w</sub> — the endpoint displacement for QA1, the endpoint true response for QA2 — is at least 10σ = 12.1 px. Dropped windows are removed identically for every model variant (arm), reference and shortcut, on the certification and the test set; a trajectory left without windows stays in the resampling with zero weight. Each cell reports how many windows were dropped. The design target for the data is ≥ 90 % of the windows of every cell above the line; a cell below 90 % is flagged, which changes no decision. In the development data the target is missed by Double well QA1 H=8 (84%), Double well QA1 H=16 (86%). For multi-body scenes the line applies to the per-body RMS of the stacked term.",
-  "zh": "σ 是主读数器 R1（从编码器特征到物体坐标的固定映射）在没见过的帧上每个坐标的均方根误差（开发值，Stage 1 两个场景都是 1.21 像素）。窗口自己的分母项 m<sub>w</sub>（QA1 是终点位移，QA2 是终点真实响应）≥ 10σ = 12.1 像素才计分。滤掉的窗口对所有臂、参照、捷径一视同仁，验卷集和测试集同一条线；滤空的轨迹留在重抽样里、权重为零。每格报滤掉了多少。数据的设计目标是每格 ≥ 90% 窗口过线；低于 90% 的格子只标注，不改判定。开发数据里没达到目标的是 双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。多物体场景按堆叠项的每物体均方根算。"
+  "zh": "σ 是主读数器 R1（从编码器特征到物体坐标的固定映射）在没见过的帧上每个坐标的均方根误差（开发值，主研究两个场景都是 1.21 像素）。窗口自己的分母项 m<sub>w</sub>（QA1 是终点位移，QA2 是终点真实响应）≥ 10σ = 12.1 像素才计分。滤掉的窗口对所有臂、参照、捷径一视同仁，验卷集和测试集同一条线；滤空的轨迹留在重抽样里、权重为零。每格报滤掉了多少。数据的设计目标是每格 ≥ 90% 窗口过线；低于 90% 的格子只标注，不改判定。开发数据里没达到目标的是 双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。多物体场景按堆叠项的每物体均方根算。"
  },
  "exam.fig5.alt": {
   "en": "Histograms of window signal over sigma per cell, with the 10 sigma line",
   "zh": "每格窗口信号与 σ 之比的直方图和 10σ 线"
  },
  "exam.fig5.cap": {
-  "en": "<span class=\"fig-label\">Figure 4.</span> <b>Which windows are scored.</b> Signal m<sub>w</sub>/σ of every window of the 200 test trajectories, per Stage 1 cell (v1.4 data, σ = 1.21 px). Blue: scored; red: dropped. Cells below the 90 % design target: Double well QA1 H=8 (84%), Double well QA1 H=16 (86%).",
-  "zh": "<span class=\"fig-label\">图 4.</span> <b>哪些窗口计分。</b>200 条测试轨迹每个窗口的信号 m<sub>w</sub>/σ，按 Stage 1 主格子分（v1.4 数据，σ = 1.21 像素）。蓝：计分；红：滤掉。没到 90% 设计目标的格子：双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。"
+  "en": "<span class=\"fig-label\">Figure 4.</span> <b>Which windows are scored.</b> Signal m<sub>w</sub>/σ of every window of the 200 test trajectories, per main-study cell (v1.4 data, σ = 1.21 px). Blue: scored; red: dropped. Cells below the 90 % design target: Double well QA1 H=8 (84%), Double well QA1 H=16 (86%).",
+  "zh": "<span class=\"fig-label\">图 4.</span> <b>哪些窗口计分。</b>200 条测试轨迹每个窗口的信号 m<sub>w</sub>/σ，按主研究主格子分（v1.4 数据，σ = 1.21 像素）。蓝：计分；红：滤掉。没到 90% 设计目标的格子：双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。"
  },
  "exam.donor.h": {
   "en": "<span class=\"num\">3.3</span>QA2 interventions and the donor threshold 0.40",
@@ -541,8 +541,8 @@ SITE.add({
   "zh": "<span class=\"num\">3.5</span>每个系统一族的 Holm 校正"
  },
  "exam.holm.p1": {
-  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: for each model variant (“arm”) and each test direction (testing for pass, testing for fail), the 8 Stage 1 cells form one family; in the four-system subset each system is its own family (K, N, O: k = 4; C: k = 6). Comparisons between model variants (win / loss) have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
-  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个模型变体（“臂”）、每个检验方向（检验过、检验不过），Stage 1 的 8 格一族；四系统子集每个系统一族（K、N、O 各 k = 4；C 为 k = 6）。模型变体之间的比较（胜 / 负）各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
+  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: for each model variant (“arm”) and each test direction (testing for pass, testing for fail), the 8 main-study cells form one family; in the four-system subset each system is its own family (K, N, O: k = 4; C: k = 6). Comparisons between model variants (win / loss) have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
+  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个模型变体（“臂”）、每个检验方向（检验过、检验不过），主研究的 8 格一族；四系统子集每个系统一族（K、N、O 各 k = 4；C 为 k = 6）。模型变体之间的比较（胜 / 负）各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
  },
  "exam.fig8.alt": {
   "en": "Holm step-down thresholds with four illustrative p-values",
@@ -613,12 +613,12 @@ SITE.add({
   "zh": "<b>本节回答：</b>量尺有没有用：完美答案够得着档位吗，捷径会不会被挡在外面？"
  },
  "exam.base.p1": {
-  "en": "References and shortcuts answered every Stage 1 cell on 200 v1.4 test trajectories per scene, through a simulated read-out (independent Gaussian error σ = 1.21 px on every context frame and on every predicted endpoint), after the 10σ filter. A perfect predictor — the true future, read once — scores 0.014–0.029, inside the 0.05 tier everywhere. The SAR reference scores 0.038–0.059 on the double well and 0.127–0.252 on the pendulum. Every shortcut scores at least 0.44. <b>Note:</b> these test trajectories were generated without the post-generation acceptance step (the check that every push is visible); the final test sets will pass it, so the numbers may shift slightly.",
-  "zh": "参照和捷径在每个 Stage 1 主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。<b>注意：</b>这些测试轨迹没走生成后验收（检查每段推力都看得见）；正式测试集会过这一步，数字可能略有变化。"
+  "en": "References and shortcuts answered every main-study cell on 200 v1.4 test trajectories per scene, through a simulated read-out (independent Gaussian error σ = 1.21 px on every context frame and on every predicted endpoint), after the 10σ filter. A perfect predictor — the true future, read once — scores 0.014–0.029, inside the 0.05 tier everywhere. The SAR reference scores 0.038–0.059 on the double well and 0.127–0.252 on the pendulum. Every shortcut scores at least 0.44. <b>Note:</b> these test trajectories were generated without the post-generation acceptance step (the check that every push is visible); the final test sets will pass it, so the numbers may shift slightly.",
+  "zh": "参照和捷径在每个主研究主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。<b>注意：</b>这些测试轨迹没走生成后验收（检查每段推力都看得见）；正式测试集会过这一步，数字可能略有变化。"
  },
  "exam.fig4.alt": {
-  "en": "Dot plot of D for every reference and shortcut in the 8 Stage 1 cells, with the three tiers",
-  "zh": "8 个 Stage 1 主格子里各参照和捷径的 D，以及三条档位线"
+  "en": "Dot plot of D for every reference and shortcut in the 8 main-study cells, with the three tiers",
+  "zh": "8 个主研究主格子里各参照和捷径的 D，以及三条档位线"
  },
  "exam.fig4.cap": {
   "en": "<span class=\"fig-label\">Figure 8.</span> <b>Baseline table.</b> D per cell (log scale) with 95 % intervals. Green bands: tiers 0.05 and 0.15; yellow: 0.30. Right column: share of windows scored after the 10σ filter (red below 90 %). Constant velocity is not applicable to QA2. Development approximation: Gaussian read-out instead of the encoder + R1, and a Levenberg–Marquardt fit (3 starts) instead of the registered sequential Monte Carlo (SMC) fit for SAR.",
@@ -869,7 +869,7 @@ SITE.add({
   "zh": "<span class=\"num\">10</span>复现与出处"
  },
  "exam.repro.p1": {
-  "en": "All figures and numbers on this page are regenerated by <code>scripts/exam/make_all.sh</code> from the v1.4 simulator code (to be released with the paper). Data: v1.4 double well (drive range [3, 12]) and torque pendulum (drive range [0.2, 0.6]), 200 test and 300 pooled-ARX training trajectories per scene, without the post-generation acceptance step. Protocol: Stage 1 pre-registration v2.0, §12 and §14; four-system supplementary pre-registration.",
-  "zh": "本页所有图和数字由 <code>scripts/exam/make_all.sh</code> 用 v1.4 仿真器代码重新生成（代码随论文公开）。数据：v1.4 双井（驱动范围 [3, 12]）和力矩单摆（驱动范围 [0.2, 0.6]），每场景 200 条测试、300 条合并 ARX 训练轨迹，没走生成后验收。条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记。"
+  "en": "All figures and numbers on this page are regenerated by <code>scripts/exam/make_all.sh</code> from the v1.4 simulator code (to be released with the paper). Data: v1.4 double well (drive range [3, 12]) and torque pendulum (drive range [0.2, 0.6]), 200 test and 300 pooled-ARX training trajectories per scene, without the post-generation acceptance step. Protocol: main-study pre-registration v2.0, §12 and §14; four-system supplementary pre-registration.",
+  "zh": "本页所有图和数字由 <code>scripts/exam/make_all.sh</code> 用 v1.4 仿真器代码重新生成（代码随论文公开）。数据：v1.4 双井（驱动范围 [3, 12]）和力矩单摆（驱动范围 [0.2, 0.6]），每场景 200 条测试、300 条合并 ARX 训练轨迹，没走生成后验收。条文：主研究预登记 v2.0 §12、§14；四系统补充预登记。"
  }
 });
