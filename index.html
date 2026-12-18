@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="PO-JEPA project page: method, physics dataset, tabletop simulator, physics exam and results.">
+<title data-i18n="home.title">PO-JEPA</title>
+<meta name="claude:search" content="Academic project page for a world-model paper on learning physics from video and actions. Visitors browse a physics dataset with sample videos, a tabletop sandbox simulator and an exam that scores predictions, switching between English and Chinese. Clean white research-page layout with a video teaser and section tiles.">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="home" data-root="./">
+<a class="skip-link" href="#main" data-i18n="ui.skip">Skip to content</a>
+<nav id="site-nav"></nav>
+<main id="main">
+  <header class="hero">
+    <h1 data-i18n="home.h1">Physical Operator JEPA: Discretization-Consistent World Models Learn Better Dynamics</h1>
+    <p class="draft-line" data-i18n="home.draft">Working draft, December 2026 · authors, venue and paper link will be added at submission</p>
+    <div class="buttons">
+      <a class="btn" href="#" aria-disabled="true" data-i18n="home.btn_paper">Paper</a>
+      <a class="btn" href="#" aria-disabled="true" data-i18n="home.btn_code">Code</a>
+      <a class="btn" href="dataset/index.html" data-i18n="home.btn_dataset">Dataset</a>
+      <a class="btn" href="simulator/index.html" data-i18n="home.btn_sim">Simulator</a>
+      <a class="btn" href="exam/index.html" data-i18n="home.btn_exam">Physics exam</a>
+    </div>
+  </header>
+
+  <figure class="teaser teaser-grid">
+    <div class="tgrid">
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/projectile_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/projectile_0.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">1.2</span><span data-i18n="home.t_0">Thrown ball: a parabola under gravity</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/tilt_many_pucks_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/tilt_many_pucks_1.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">1.3</span><span data-i18n="home.t_1">Tilting table: all pucks speed up equally</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/push_one_puck_of_many_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/push_one_puck_of_many_1.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">2.3</span><span data-i18n="home.t_2">Push one puck: the others move only if hit</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/three_disc_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/three_disc_0.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">3.3</span><span data-i18n="home.t_3">Three discs: a chain of collisions</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/bouncing_balls_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/bouncing_balls_0.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">3.4</span><span data-i18n="home.t_4">Balls bouncing in a box</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/spring_oscillator_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/spring_oscillator_0.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">4.1</span><span data-i18n="home.t_5">Mass on a spring: oscillation</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/pendulum_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/pendulum_0.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">4.2</span><span data-i18n="home.t_6">Pendulum driven by a torque</span></figcaption></figure>
+      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/triangle_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/triangle_1.mp4" type="video/mp4"></video>
+        <figcaption><span class="num">4.5</span><span data-i18n="home.t_7">Three masses joined by springs</span></figcaption></figure>
+    </div>
+    <figcaption data-i18n="home.teaser_cap"></figcaption>
+  </figure>
+
+  <section class="abstract" aria-labelledby="abs-h">
+    <h2 id="abs-h" class="section-title" data-i18n="home.abs_h">Abstract</h2>
+    <p data-i18n="home.abs">Latent world models are usually trained and judged as transition maps at one frame rate and on one token grid, and a low feature-prediction error does not show that a model has learned how a physical system moves. We start from a property that learned dynamics must have if they are correct: predictions of the same process should not depend on how the process is discretized, in time or in space. We build this property into Physical Operator JEPA (PO-JEPA), an action-conditioned predictor on frozen video features. Its predictions compose exactly: a horizon reached in one step or in several shorter steps gives the same prediction. It is trained with a self-supervised loss to commute with changes of the token grid, and we bound how the remaining defects accumulate. The paper tests one claim: under the same frozen features, data, parameter count and update budget, this structure learns better physical dynamics than a Transformer predictor. To test it, we build a physics dataset in which a fixed history of 32 control intervals, together with the future actions, determines the motion, with scenes ordered from simple to complex and certified one by one, and a physics evaluation suite, registered before training, that decodes the predicted motion and the predicted response to actions, validates its own measurements first, and separates the contribution of the structure from that of the consistency loss. <i>Results: pending the main training runs.</i></p>
+  </section>
+
+  <section aria-labelledby="st-h">
+    <h2 id="st-h" class="section-title" data-i18n="home.st_h">Where the project stands</h2>
+    <div class="status-grid">
+      <div class="card"><h3><span class="badge ok" data-i18n="home.st1_b">built</span> <span data-i18n="home.st1_h">Tools to test the claim</span></h3>
+        <ul><li data-i18n="home.st1_1"><a href="dataset/index.html">Physics dataset</a>: 17 scenes specified and checked in simulation</li>
+            <li data-i18n="home.st1_2"><a href="simulator/index.html">Tabletop simulator</a> for richer contact physics</li>
+            <li data-i18n="home.st1_3"><a href="exam/index.html">Physics exam</a>: how predictions are scored, fixed before any model is trained</li></ul></div>
+      <div class="card"><h3><span class="badge ok" data-i18n="home.st2_b">registered</span> <span data-i18n="home.st2_h">How the claim will be judged</span></h3>
+        <ul><li data-i18n="home.st2_1">Comparison against a Transformer predictor with the same features, data, size and budget</li>
+            <li data-i18n="home.st2_2">Decision rules and pass lines written down before training (pre-registration)</li></ul></div>
+      <div class="card"><h3><span class="badge warn" data-i18n="home.st3_b">pending</span> <span data-i18n="home.st3_h">Main experiments</span></h3>
+        <ul><li data-i18n="home.st3_1">Full-scale training runs and their exam scores</li>
+            <li data-i18n="home.st3_2">Results, action-use diagnostics and ablation pages are reserved below and will be filled from those runs</li></ul></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="sec-h">
+    <h2 id="sec-h" class="section-title" data-i18n="home.sections_h">Explore</h2>
+    <div class="tiles" data-section-tiles></div>
+    <h3 class="small muted" style="margin-top:1.4rem" data-i18n="home.planned_h">Pages reserved for results (filled after the main runs)</h3>
+    <ul class="planned" data-section-planned></ul>
+  </section>
+</main>
+<footer><div class="inner"><p data-i18n="ui.footer"></p></div></footer>
+<script src="assets/sections.js"></script>
+<script src="assets/site.js"></script>
+<script src="assets/i18n/common.js"></script>
+<script src="assets/i18n/home.js"></script>
+</body>
+</html>
