@@ -4,7 +4,7 @@ criteria (spec draft `unified-plan/physics-dataset/2026-12-17_physics-dataset-sp
 Scenes: M3 two_disc, wall_return, three_disc, spin_friction (M3b) (physlaw.collisions, protocol v1.3, table tilt a = g0 u on
 every disc) and bouncing_balls (second_order.BouncingBalls, schedule=v13, push on ball 0 with gain K * drive).
 
-Criteria (sigma = readout error per coordinate in px, a parameter; the 3060 measurement is pending):
+Criteria (sigma = readout error per coordinate in px, a parameter; measured 1.21 = learnability.SIGMA_PX):
   segment   every non-zero action run (maximal run of identical non-zero u): branch with the run and with the run set to zero
             (all other actions unchanged), both from the true state at the run start; response = max over the ticks from the run
             start to 16 ticks after its end, and over the bodies, of the position difference (px). Learnable: >= 3 sigma.
@@ -32,7 +32,7 @@ learnability.eligible holds (prereg §12.2: >= 8 non-zero context ticks and summ
 segments on the training draws (M3) or the weakest corner (bouncing balls), worst protocol class).
 
 Usage: python tools/v14_collide_check.py OUT_JSON --system m3|bb [--n N] [--workers W] [--preview CONFIG_JSON | --registered]
-       python tools/v14_collide_check.py --summary IN_JSON ...
+       python tools/v14_collide_check.py --summary IN_JSON ... [--sigmas 1.21,2.3]   (default: learnability.SIGMA_PX and 2.3)
 """
 import argparse
 import dataclasses
@@ -46,10 +46,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
-from po_jepa.physlaw import collisions as C, schedule as S  # noqa: E402
+from po_jepa.physlaw import collisions as C, learnability as LN, schedule as S  # noqa: E402
 from po_jepa.physlaw.experiments import BLOCKS  # noqa: E402
 
-SIGMAS = (1.0, 2.3, 4.0)
+SIGMAS = (LN.SIGMA_PX, 2.3)   # the measured sigma (1.21, V14-core) and the earlier provisional value; --sigmas overrides
 AFTER = 16
 K_SEG, K_EXAM = 3., 10.
 H_STARTS = {8: S.STARTS, 16: (32, 38, 44)}
@@ -403,6 +403,27 @@ def _rate(vals, thr):
     return None if not v.size else float((v >= thr).mean())
 
 
+def count_errors(res) -> dict:
+    """Simulation errors anywhere in a result (Codex P1): top-level trajectory errors in every part (train, corner), errors of
+    the segment counterfactuals ("err" in a segment row) and of the exam branches ("err" in an exam row other than the
+    no-donor case, which is not a simulation). -> {part/kind: count} plus "total" and "no_donor" (reported apart)."""
+    out = {"total": 0, "no_donor": 0}
+    for part in ("train", "corner"):
+        for r in res.get(part, []):
+            if "error" in r:
+                out[f"{part}/trajectory"] = out.get(f"{part}/trajectory", 0)+1; out["total"] += 1
+                continue
+            for row in r.get("segs", []):
+                if "err" in row:
+                    out[f"{part}/segment"] = out.get(f"{part}/segment", 0)+1; out["total"] += 1
+            for w in r.get("exam", []):
+                if w.get("err") == "no_donor":
+                    out["no_donor"] += 1
+                elif "err" in w:
+                    out[f"{part}/exam"] = out.get(f"{part}/exam", 0)+1; out["total"] += 1
+    return out
+
+
 def summarize(res, sigmas=SIGMAS):
     """→ {sigma: {"seg_worst_cls", "seg_by_cls", "QA1_H8", "QA2_H8", "QA1_H16", "QA2_H16", "elig_share", "step_max_p99",
     "errors"}}. Exam: per-body rms = ||stacked difference|| / sqrt(n) >= 10 sigma; QA2 only on eligible windows (elig14) with a
@@ -411,7 +432,7 @@ def summarize(res, sigmas=SIGMAS):
     system = res["meta"]["system"]
     train = [r for r in res["train"] if "error" not in r]
     seg_src = [r for r in res.get("corner", res["train"]) if "error" not in r]
-    errors = len(res["train"])-len(train)
+    errors = count_errors(res)
     out = {}
     for sg in sigmas:
         by_cls = {}
@@ -443,15 +464,21 @@ def summarize(res, sigmas=SIGMAS):
         el = [w.get("elig14", False) for r in train for w in r["exam"] if "qa1" in w]
         out[str(sg)] = {"seg_worst_cls": min(v for v in seg.values() if v is not None), "seg_by_cls": seg, **exam,
                         "elig_share": float(np.mean(el)), "step_max_p99": float(np.percentile([r["step_max"] for r in train], 99)),
-                        "errors": errors, "n": len(train)}
+                        "errors": errors["total"], "errors_by_kind": errors, "n": len(train), "n_seg_source": len(seg_src)}
     return out
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     if "--summary" in sys.argv:
-        for f in sys.argv[sys.argv.index("--summary")+1:]:
-            print(f, json.dumps(summarize(json.loads(Path(f).read_text()))))
+        rest = sys.argv[sys.argv.index("--summary")+1:]
+        sig = SIGMAS
+        if "--sigmas" in rest:
+            k = rest.index("--sigmas")
+            sig = tuple(float(x) for x in rest[k+1].split(","))
+            rest = rest[:k]+rest[k+2:]
+        for f in rest:
+            print(f, json.dumps(summarize(json.loads(Path(f).read_text()), sig)))
         sys.exit(0)
     ap.add_argument("out"); ap.add_argument("--system", choices=("m3", "bb"), required=True)
     ap.add_argument("--n", type=int, default=2000); ap.add_argument("--workers", type=int, default=4)

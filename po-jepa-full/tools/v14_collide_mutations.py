@@ -5,6 +5,7 @@ post-generation acceptance (collisions accept / retry streams, tools/v14_collide
 is restored."""
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 
@@ -67,8 +68,12 @@ M = [
 ]
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # a killed run still restores the mutated file (finally)
     env = {**os.environ, "PYTHONPATH": "src", "OMP_NUM_THREADS": "1"}
     only = sys.argv[1:]
+    base = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_v14_collide_table.py",
+                           "tests/test_v14_collide_accept.py"], capture_output=True, text=True, env=env)
+    assert base.returncode == 0, "the unmutated tests must pass first:\n"+base.stdout[-2000:]
     for j, (f, a, b) in enumerate(M):
         if only and str(j) not in only:
             continue
@@ -78,6 +83,7 @@ if __name__ == "__main__":
         try:
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
                                 "tests/test_v14_collide_table.py", "tests/test_v14_collide_accept.py"], capture_output=True, text=True, env=env)
-            print("KILLED" if r.returncode else "SURVIVED", j, (b.splitlines() or ["(deleted) "+a.splitlines()[0].strip()])[0][:90], flush=True)
+            killed = r.returncode == 1 and " failed" in r.stdout          # a real test failure, not an import / collection error
+            print("KILLED" if killed else ("ERROR" if r.returncode else "SURVIVED"), j, (b.splitlines() or ["(deleted) "+a.splitlines()[0].strip()])[0][:90], flush=True)
         finally:
             p.write_text(t, encoding="utf-8")

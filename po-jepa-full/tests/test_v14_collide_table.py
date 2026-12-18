@@ -1,7 +1,9 @@
 """V14-collide-table: the v1.4 rows of the collision system (M3 unequal_collisions, bouncing balls) in physlaw.schedule, the
 M3 protocol "v1.4" (tilt g0 and aimed contact speeds from schedule.V14_PHYSICS) and BouncingBalls.v14() (initial-speed scale)."""
-import hashlib
 import math
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,25 +18,14 @@ def _g(*e):
 
 # ———————————————— nothing registered before this segment moves (hashes taken at V14-core 808848e) ————————————————
 def test_v13_and_v12_unchanged():
-    h = hashlib.sha256()
-    for i in range(300):
-        sc = S.generate("bouncing_balls", _g(41, i)); h.update(np.ascontiguousarray(sc.u).tobytes()); h.update(sc.cls.encode())
-    assert h.hexdigest()[:16] == "db4c44bd0b68e147"
-    M = C.UnequalCollisions(protocol="v1.3"); h = hashlib.sha256()
-    for tid in range(3000, 3040):
-        st = M.setup(tid); h.update(st.geometry["x0"].tobytes()); h.update(st.geometry["v0"].tobytes())
-        h.update(M.actions(tid).tobytes()); h.update(np.asarray(M.initial(st)).tobytes())
-    for tid in range(3000, 3010):
-        st = M.setup(tid, aim=False); h.update(st.geometry["x0"].tobytes()); h.update(st.geometry["v0"].tobytes())
-    assert h.hexdigest()[:16] == "d4e60a25a5faa270"
-    h = hashlib.sha256()
-    for tid in range(3000, 3010):
-        st = C.MODEL.setup(tid); h.update(st.geometry["x0"].tobytes()); h.update(st.geometry["v0"].tobytes())
-    assert h.hexdigest()[:16] == "19ab6858008af459"
-    B = SO.BouncingBalls(); h = hashlib.sha256()
-    for tid in range(50):
-        h.update(np.asarray(B.initial(tid, {"n": 3})).tobytes())
-    assert h.hexdigest()[:16] == "5bf0390c24031dc1"
+    """Same environment, base sources vs the working tree (tools/v14_collide_baseline.py; Codex P2-2: fixed golden hashes
+    differ between machines, also for the old sources)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import v14_collide_baseline as V
+    if subprocess.run(["git", "cat-file", "-e", V.BASE+"^{commit}"], cwd=V.HERE, capture_output=True).returncode:
+        pytest.skip(f"base commit {V.BASE} not in this checkout")
+    old, new = V.compare()
+    assert old == new
     assert C.G0 == .7 and C.SPEED == (3., 7.) and C.UnequalCollisions.G0 == .7 and C.MODEL_V13.G0 == .7
     assert C.UnequalCollisions.ACTION_MANIFEST["gain"] == .7 and C.MODEL_V13.ACTION_MANIFEST["gain"] == .7
     assert "unequal_collisions" in S.SYSTEMS and S.SYSTEMS["unequal_collisions"].amp is None
@@ -263,3 +254,25 @@ def test_bb_v14_drive_range_admissible():
     u = S.generate("bouncing_balls", _g(2, 0), version="v14").u
     X = B.trajectory(0, u, {"n": 3, "restitution": .8, "drag": S.V14_PHYSICS["bouncing_balls"]["drag"][1], "drive": hi})
     assert np.isfinite(X).all() and X.shape == (66, 12)
+
+
+# ———————————————— re-check tool (Codex P1, P2-1) ————————————————
+def test_check_tool_counts_every_error_and_reads_sigma():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import v14_collide_check as T
+    from po_jepa.physlaw import learnability as LN
+    ok_seg = {"full": True, "resp": 10.}
+    ex = {"H": 8, "s": 40, "qa1": 200., "qa2": 200., "elig14": True}
+    good = {"cls": "A", "n": 1, "step_max": 5., "segs": [ok_seg], "exam": [ex, {**ex, "H": 16}]}
+    res = {"meta": {"system": "bb"},
+           "train": [good, {"error": "ValueError: x"}, {**good, "segs": [ok_seg, {"a": 3, "L": 2, "err": "ValueError"}]},
+                     {**good, "exam": [ex, {**ex, "H": 16}, {"H": 8, "s": 32, "qa1": 1., "err": "ValueError"},
+                                       {"H": 8, "s": 34, "qa1": 1., "err": "no_donor"}]}],
+           "corner": [good, {"error": "ValueError: y"}, {**good, "segs": [{"a": 1, "L": 1, "err": "ValueError"}]}]}
+    e = T.count_errors(res)
+    assert e == {"total": 5, "no_donor": 1, "train/trajectory": 1, "train/segment": 1, "train/exam": 1,
+                 "corner/trajectory": 1, "corner/segment": 1}
+    assert LN.SIGMA_PX in T.SIGMAS
+    out = T.summarize(res)
+    assert str(LN.SIGMA_PX) in out and out[str(LN.SIGMA_PX)]["errors"] == 5
+    assert set(T.summarize(res, (1.21, 3.)).keys()) == {"1.21", "3.0"}
