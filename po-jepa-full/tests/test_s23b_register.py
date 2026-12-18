@@ -46,7 +46,9 @@ def test_appended_after_push_with_s23a_stream_indices(use):
     # 写死，不从 second_order.SYSTEM_INDEX 推
     assert datasets.SYSTEMS == ("double_well", "van_der_pol", "multi_particle", "advection_diffusion", "landscape",
                                 "gray_scott", "push", "pendulum", "bouncing_balls", "wave", "cart_pole", "spring_chain",
-                                "tabletop")      # TT2 在 spring_chain 后面追加了 MuJoCo 桌面沙盒（序号 12）
+                                "tabletop",      # TT2 在 spring_chain 后面追加了 MuJoCo 桌面沙盒（序号 12）
+                                "oscillator_net", "forced_bodies",      # DSET1：规律审计系统 M1、M2（序号 13、14）
+                                "unequal_collisions")                  # DSET2：M3（序号 15）
     assert variants.SECOND_ORDER == NAMES
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
     for name in NAMES:
@@ -77,7 +79,9 @@ def test_state_dim_is_the_default_hidden_dim(use):
 def test_params_have_one_source_and_parse():
     for name in NAMES:
         assert second_order.PARAMS[name] is variants.PARAMS[name]
-    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))}   # PRAND 加 drive
+    # PRAND 加 drive；DSET3 S8 决定 1 = C（Jerry 2026-12-17）放宽 g/l、drive 的下限，给慢小摆留区间，默认值不变
+    lo_g, lo_d = (.4, .08) if variants.V13_CHOICES["D1"] == "C" else (4., .25)
+    assert variants.PARAMS["pendulum"] == {"g_over_l": (9.81, (lo_g, 16.)), "damping": (.2, (0., 1.)), "drive": (1., (lo_d, 4.))}
     assert variants.PARAMS["spring_chain"]["n"] == (4, (2, 6)) and variants.PARAMS["bouncing_balls"]["n"] == (3, (1, 5))
     v = variants.parse("spring_chain", "n=6,stiffness=9,gain=2")
     assert v.param("spring_chain", "n") == 6 and type(v.param("spring_chain", "n")) is int
@@ -85,7 +89,7 @@ def test_params_have_one_source_and_parse():
     assert variants.format("spring_chain", v) == "gain=2,n=6,stiffness=9"
     assert variants.parse("spring_chain", variants.format("spring_chain", v)) == v
     assert datasets.parse("wave~load=0.4,speed=0.3:2000").tag == "wave~load=0.4,speed=0.3-2000"
-    for system, bad in (("pendulum", "g_over_l=3"), ("pendulum", "damping=nan"), ("bouncing_balls", "n=6"),
+    for system, bad in (("pendulum", "g_over_l=0.3"), ("pendulum", "damping=nan"), ("bouncing_balls", "n=6"),
                         ("bouncing_balls", "restitution=0.4"), ("wave", "speed=0.35"), ("wave", "load=0.5"),
                         ("cart_pole", "length=1.5"), ("cart_pole", "mu=1"), ("spring_chain", "stiffness=8"),
                         ("spring_chain", "n=7"), ("pendulum", "shape=ring")):

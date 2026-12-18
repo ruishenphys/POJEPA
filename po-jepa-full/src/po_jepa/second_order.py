@@ -238,7 +238,9 @@ class Pendulum(SecondOrder):
 
     def initial(self, trajectory_id, params):
         g = rng(self.name, trajectory_id, 0)
-        return np.array([g.uniform(-math.pi, math.pi), g.uniform(-3., 3.)])
+        # DSET3 S8 决定 1 选项 C：schedule=v13 时 variants.V13_FIXED 可把初值范围收窄（init_angle、init_rate）；缺省 = 原分布
+        a, w = float(params.get("init_angle", math.pi)), float(params.get("init_rate", 3.))
+        return np.array([g.uniform(-a, a), g.uniform(-w, w)])
 
     def field(self, q, u, gl, gamma, k=None):
         """k：动作系数（rad/s² 每单位动作）= K·drive（PRAND）；None = 原常数 K。"""
@@ -268,6 +270,35 @@ class Pendulum(SecondOrder):
         for i, rc in enumerate(self.bob_rc(states[:, 0])):
             image[i] = _spot(_segment(image[i], pivot, rc, ROD_COLOR, 1.5), rc, np.array(COLORS[v.color]), sigma)
         return _finish(image, self.name, trajectory_id, v, ticks)
+
+
+class PendulumTorque(Pendulum):
+    """Data spec v1.4 pendulum: the action is a one-dimensional torque (Jerry 2026-12-17 15:22 UTC, visibility audit card 2).
+
+        theta'' = -(g/l) sin theta - gamma theta' + k tau,   tau = u_x,   k = K * drive (rad/s^2 per unit action, K = 4)
+
+    u_y carries no physics and must be 0 (tick() raises otherwise: an action component without an effect would be an invisible
+    action). Why: under Pendulum (a planar force, only its tangential part u . t_hat acts) a push along the rod has zero torque,
+    so an open-loop push of any magnitude can be invisible (audit section 2 item 4); with a torque the effect no longer depends
+    on a direction relative to the rod, and a per-length amplitude floor makes every push visible. Same K, same coefficients
+    (g_over_l, damping, drive), same initial values, rendering and integrator (RK4, 50 substeps per tick) as Pendulum; for
+    u = (tau, 0) the two models differ only by the factor cos theta on the drive term. Not registered in SYSTEMS (the v1.3
+    pendulum datasets keep Pendulum bit-identically); the v1.4 dataset registration picks this class.
+    field() is vectorised: q [2, ...], u [2, ...] (one state or a batch along the trailing axes)."""
+    ACTION_DIMS = 1
+
+    def field(self, q, u, gl, gamma, k=None):
+        k = self.K if k is None else k
+        th, om = q[0], q[1]
+        return np.stack((om, -gl*np.sin(th)-gamma*om+k*u[0]))
+
+    def tick(self, q, u, params, substeps=None):
+        if np.any(np.asarray(u, dtype=float)[1] != 0.):
+            raise ValueError("pendulum torque action: u_y must be 0 (the action is the one-dimensional torque u_x)")
+        return super().tick(q, u, params, substeps)
+
+
+PENDULUM_TORQUE = PendulumTorque()
 
 
 # ———————————————————————————— cart_pole ————————————————————————————
@@ -467,7 +498,8 @@ class BouncingBalls(SecondOrder):
     动能精确守恒）。每个子步最多 MAX_EVENTS 次碰撞，超过时剩下的时间不再找事件，末尾投影（实测扫描里没有触发）。
     物理参数：n（默认 3，1…5）、restitution e（默认 0.9，[0.5, 1]）、drag β（默认 0.2 s⁻¹，[0, 1]）、drive（PRAND：动作系数
     K·drive，默认 1）。
-    初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²。
+    初值（t = −1，流 0）：位置在 [−(W−R−0.05), W−R−0.05]² 里拒绝抽样（两两间距 ≥ 2R + 0.05），速度 ∈ U(−1.5, 1.5)²
+    （乘 v0_scale；v1.4 用 BouncingBalls.v14()，倍数取 V14_PHYSICS，现为 1）。
     画面（每单位 48 像素）：浅灰方框墙（内沿就是 W），球是抗锯齿实心圆盘（半径 9.6 像素；第 0 个调节项颜色，其余青、品红、黄、绿）。
     状态：位置 [n,2] 展平后接速度 [n,2]，共 4n 维。
     """
@@ -483,14 +515,35 @@ class BouncingBalls(SecondOrder):
     V_REST = .05
     MAX_EVENTS = 20
 
+    V0 = 1.5                # 初速度每个分量 ∈ U(−V0·v0_scale, V0·v0_scale)
+
+    def __init__(self, v0_scale: float = 1.):
+        """v0_scale：初速度区间的倍数。1（默认）与原来逐位相同；数据规格 v1.4 用 BouncingBalls.v14()（V14-collide-table）。"""
+        v0_scale = float(v0_scale)
+        if not (math.isfinite(v0_scale) and v0_scale > 0.):
+            raise ValueError("v0_scale 必须是正的有限数")
+        self.v0_scale = v0_scale
+
+    @classmethod
+    def v14(cls) -> "BouncingBalls":
+        """数据规格 v1.4 的弹球：初速度倍数取 physlaw.schedule.V14_PHYSICS["bouncing_balls"]["v0_scale"]（现为 1）。
+        drive、drag 的 v1.4 训练区间也在那张表里，由调用方（数据集串接入时）换进逐轨迹参数，这里不读。"""
+        from .physlaw import schedule
+        return cls(v0_scale=schedule.V14_PHYSICS[cls.name]["v0_scale"])
+
     def initial(self, trajectory_id, params):
-        n = param(self.name, params, "n"); g = rng(self.name, trajectory_id, 0)
+        return self.initial_from(rng(self.name, trajectory_id, 0), params)
+
+    def initial_from(self, g, params):
+        """初值的抽法本身，生成器 g 由调用方给（initial 用流 0；生成后验收的重试和 learnability.SceneModel 用自己的种子）。"""
+        n = param(self.name, params, "n")
         lim = self.W-self.R-.05; pos = []
         while len(pos) < n:
             p = g.uniform(-lim, lim, 2)
             if all(np.hypot(*(p-o)) >= 2*self.R+.05 for o in pos):
                 pos.append(p)
-        vel = g.uniform(-1.5, 1.5, (n, 2))
+        v0 = self.V0*self.v0_scale
+        vel = g.uniform(-v0, v0, (n, 2))
         return np.concatenate((np.array(pos).ravel(), vel.ravel()))
 
     # E(τ)/τ = Σ_{k≥0} (−z)^k/(k+1)!、F(τ)/τ² = Σ_{k≥0} (−z)^k/(k+2)!（z = βτ）的系数，z < 0.5 时 20 项到机器精度

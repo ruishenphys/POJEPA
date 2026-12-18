@@ -1,0 +1,1031 @@
+{
+ "system": "unequal_collisions",
+ "certification_version": "dset1-p1-provisional",
+ "records": [
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass",
+     "n": 400
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "pass",
+     "value": 0.7711781386234201,
+     "ci": [
+      0.7264592040343333,
+      0.8054646041523787
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 11.530529715653529,
+     "share_below_f": 0.003518029903254178,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r2",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 95
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "pending",
+     "value": null,
+     "ci": null,
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 8.859195883886578,
+     "share_below_f": 0.05194805194805195,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r3",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "not_applicable",
+     "n": 0
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "not_applicable",
+     "value": null,
+     "ci": null,
+     "threshold": 0.6
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r4",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "not_applicable",
+     "n": 0
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "not_applicable",
+     "value": null,
+     "ci": null,
+     "threshold": 0.6
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I8 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pass",
+     "n": 400
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.2557786211945441,
+     "ci": [
+      0.1885355068332324,
+      0.3156129377483579
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 5.5422809234501695,
+     "share_below_f": 0.08215547703180212,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "mu_t",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 99
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": -0.3698124107218992,
+     "ci": [
+      -0.6239169738674061,
+      -0.17944175590568923
+     ],
+     "threshold": 0.6
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 1.343966435249749,
+     "share_below_f": 0.7657992565055762,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.106060570578743
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   }
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.225586245682067
+    }
+   },
+   "generator_scene_id": "unequal_collisions/spin_friction"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 99
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "pass",
+     "value": 0.8445364239901366,
+     "ci": [
+      0.803195472244959,
+      0.8711362096031942
+     ],
+     "n": 198,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 15.510764873478372,
+     "share_below_f": 0.0,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.225586245682067
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/spin_friction"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 99
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.3611923396664405,
+     "ci": [
+      0.2251365901631116,
+      0.48122186648263915
+     ],
+     "n": 198,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 6.859864094173879,
+     "share_below_f": 0.04,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.225586245682067
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/spin_friction"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "mu_t",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 99
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": -0.3698124107218992,
+     "ci": [
+      -0.6239169738674061,
+      -0.17944175590568923
+     ],
+     "n": 198,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 1.343966435249749,
+     "share_below_f": 0.7657992565055762,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.225586245682067
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/spin_friction"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.370915497953325
+    }
+   },
+   "generator_scene_id": "unequal_collisions/three_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 95
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "pass",
+     "value": 0.8391027778072674,
+     "ci": [
+      0.7826867687321233,
+      0.8759055804884375
+     ],
+     "n": 190,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 11.611123862286759,
+     "share_below_f": 0.0,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.370915497953325
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/three_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 95
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.2710489818440077,
+     "ci": [
+      0.06253107284161306,
+      0.41340619344017354
+     ],
+     "n": 190,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 5.422977839415976,
+     "share_below_f": 0.05555555555555555,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.370915497953325
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/three_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.069320391557701
+    }
+   },
+   "generator_scene_id": "unequal_collisions/two_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 116
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "pass",
+     "value": 0.8482746948207893,
+     "ci": [
+      0.804421757095432,
+      0.8818346752827618
+     ],
+     "n": 232,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 14.510997185539159,
+     "share_below_f": 0.0,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.069320391557701
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/two_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 116
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": 0.3406486264010563,
+     "ci": [
+      0.1779971144004704,
+      0.447420919685062
+     ],
+     "n": 232,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 6.65695383643232,
+     "share_below_f": 0.02572347266881029,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.069320391557701
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/two_disc"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "simulator",
+   "kind": "simulator",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.414495890179538
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "log_r1",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 90
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "boundary",
+     "value": 0.5430578186039965,
+     "ci": [
+      0.3802746911844206,
+      0.6441612817655115
+     ],
+     "n": 180,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "pass",
+     "value": 6.62567706958057,
+     "share_below_f": 0.015503875968992248,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.414495890179538
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
+  },
+  {
+   "system": "unequal_collisions",
+   "item": "e",
+   "kind": "param",
+   "certification_level": 1,
+   "certification_version": "dset1-p1-provisional",
+   "failure_reason": "observation: I6 pending",
+   "gates": {
+    "I0": {
+     "status": "pass"
+    },
+    "I3": {
+     "status": "pass"
+    },
+    "I6": {
+     "status": "pending",
+     "n": 90
+    },
+    "I7": {
+     "status": "pass"
+    },
+    "I8": {
+     "status": "pending",
+     "note": "P7: encoder perception floor and physical-quantity pair test"
+    },
+    "I1a-obs": {
+     "status": "fail",
+     "value": -0.08081594121562641,
+     "ci": [
+      -0.3223886781640913,
+      0.05651244141185853
+     ],
+     "n": 180,
+     "threshold": 0.6,
+     "reading": "collision_fit"
+    },
+    "I1b": {
+     "status": "fail",
+     "value": 3.273717058584583,
+     "share_below_f": 0.2248062015503876,
+     "threshold": 5.06
+    },
+    "I2": {
+     "status": "pass",
+     "context_event_share": 1.0,
+     "share_threshold": 0.7,
+     "max_rate_spread_pp": 0.0,
+     "spread_threshold_pp": 10.0,
+     "scope": "all windows"
+    },
+    "I1a-vis": {
+     "status": "pending",
+     "note": "P7 pre-check, P9 formal"
+    },
+    "I4": {
+     "status": "pass",
+     "value": 7.414495890179538
+    },
+    "I5": {
+     "status": "pending",
+     "note": "violation doses d* are fixed on 1600–1799 before P7"
+    }
+   },
+   "generator_scene_id": "unequal_collisions/wall_return"
+  }
+ ]
+}

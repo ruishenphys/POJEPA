@@ -58,7 +58,9 @@ def test_registry_vjepa2_is_the_locked_cache_identity():
     assert encoders.generator_sources("vjepa21") == ("src/po_jepa/encoders.py", "src/po_jepa/vjepa21.py")
 
 
-@pytest.mark.parametrize("system", datasets.SYSTEMS)
+# Integration (DSET1 x ENC21): law-audit systems (variants.LAW_SYSTEMS) accept only LAW_KNOBS and are not wired to
+# encode_v7 yet, so the encoder knob is checked on every other scene; see test_law_systems_reject_the_encoder_knob.
+@pytest.mark.parametrize("system", [s for s in datasets.SYSTEMS if s not in variants.LAW_SYSTEMS])
 def test_knob_parses_on_every_scene_and_default_is_not_written(system):
     base = "shape=ring" if system == "landscape" else ""
     v = variants.parse(system, ",".join(x for x in (base, "encoder=vjepa21") if x))
@@ -69,6 +71,11 @@ def test_knob_parses_on_every_scene_and_default_is_not_written(system):
     with pytest.raises(ValueError, match="encoder"):
         variants.parse(system, ",".join(x for x in (base, "encoder=dinov2") if x))
 
+
+@pytest.mark.parametrize("system", variants.LAW_SYSTEMS)
+def test_law_systems_reject_the_encoder_knob(system):
+    with pytest.raises(ValueError, match="encoder"):
+        variants.parse(system, "encoder=vjepa21,prand=train,spec=" + str(variants._law.SPEC_VERSION))
 
 def test_canonical_strings_and_tags():
     spec = datasets.parse("pendulum~encoder=vjepa21,prand=train,tubelet=pair:2000")

@@ -1,0 +1,122 @@
+"""Textbook catalog of the classical-mechanics physics framework (dataset spec v1.4, Jerry 2026-12-17 11:32 UTC, option 甲):
+physics systems ordered by the chapters of OpenStax University Physics Vol. 1, each system's scenes ordered from simple to
+complex, and the per-scene split rule (2000 trajectories per scene, extendable by training ids only).
+
+Plan: project folder unified-plan/scene-ladder/2026-12-17_textbook-order-proposal.md §2; spec draft
+unified-plan/physics-dataset/2026-12-17_physics-dataset-spec-v14-draft.md §4, §7. Naming (collaboration rules §8): physics
+framework -> physics system -> scene. The textbook position of a system is a sort key written into the metadata, not a new level.
+
+Metadata fields (agreed with the V14-new thread, 2026-12-17): "physics_system" (English system name), "system_order" (textbook
+order key of the system, 1-based), "scene_order" (position of the scene inside its system, simple to complex, 1-based).
+Generator names are code identifiers (random-stream namespaces, physlaw.core.ORDER) and never change; the catalog only says
+where each generator sits.
+"""
+from dataclasses import dataclass
+
+from . import experiments
+
+# ———————————————————— physics systems in textbook order (classical mechanics) ————————————————————
+# (system, order, textbook chapters, short description). Chapters 1, 2, 12, 14, 17 are not systems (plan §1, self-decided there).
+SYSTEMS = (
+    ("kinematics", 1, "3-4", "motion with a given acceleration: x = x0 + v0 t + a t^2 / 2"),
+    ("newton", 2, "5-6", "forces: a = F / m, kinetic and static friction"),
+    ("energy", 3, "7-8", "work and energy: potential and kinetic energy exchange"),
+    ("collisions", 4, "9", "linear momentum and collisions"),
+    ("rotation", 5, "10-11", "fixed-axis rotation and rolling"),
+    ("gravitation", 6, "13", "gravitation and orbits"),
+    ("vibration", 7, "15", "oscillations"),
+    ("waves", 8, "16", "waves"),
+    ("sandbox", 9, "-", "the MuJoCo tabletop sandbox: combinations of the above"),
+    ("beyond_textbook", 10, "-", "beyond the introductory textbook: overdamped double well and others"),
+)
+SYSTEM_ORDER = {name: order for name, order, _, _ in SYSTEMS}
+
+
+@dataclass(frozen=True)
+class Scene:
+    """One catalog row. generator: the physlaw / systems generator name (random-stream namespace); owner: the segment that
+    implements it. first_batch: part of the first batch of 16 training scenes (plan §4 甲) or the Stage 1 main scenes."""
+    system: str
+    scene_order: int
+    generator: str
+    title: str
+    owner: str
+    first_batch: bool = True
+
+
+# First batch (plan §2, §4 甲). Rows of other segments are listed so the order is in one place; their generators live elsewhere.
+SCENES = (
+    Scene("kinematics", 1, "tilt_single_puck", "one puck on a tilting table: constant velocity when level, constant "
+          "acceleration when tilted", "V14-split"),
+    Scene("kinematics", 2, "projectile", "projectile in side view (gravity down, the action is an extra push)", "V14-new"),
+    Scene("kinematics", 3, "tilt_many_pucks", "2-3 pucks under one tilt: the acceleration does not depend on mass", "V14-split"),
+    Scene("newton", 1, "push_single_puck", "push one puck: a = F / m; with friction it slides to a stop", "V14-split"),
+    Scene("newton", 2, "push_all_pucks", "the same force on 2-3 pucks: a proportional to 1 / m", "V14-split"),
+    Scene("newton", 3, "push_one_puck_of_many", "push only one of 2-3 pucks: the force acts on the pushed body only",
+          "V14-split"),
+)
+SCENE_OF = {s.generator: s for s in SCENES}
+
+
+def catalog_meta(generator: str) -> dict:
+    """The three catalog metadata fields of a generator (setup.meta and the per-trajectory manifest)."""
+    if generator not in SCENE_OF:
+        raise ValueError(f"{generator!r} is not in the textbook catalog: {tuple(SCENE_OF)}")
+    s = SCENE_OF[generator]
+    return {"physics_system": s.system, "system_order": SYSTEM_ORDER[s.system], "scene_order": s.scene_order}
+
+
+def scenes_of(system: str) -> tuple:
+    """The scenes of a physics system, simple to complex."""
+    if system not in SYSTEM_ORDER:
+        raise ValueError(f"unknown physics system {system!r}")
+    return tuple(sorted((s for s in SCENES if s.system == system), key=lambda s: s.scene_order))
+
+
+def ordered() -> tuple:
+    """Every catalog scene in textbook order: system order, then scene order."""
+    return tuple(sorted(SCENES, key=lambda s: (SYSTEM_ORDER[s.system], s.scene_order)))
+
+
+# ———————————————————— per-scene split (spec v1.4 §4: 2000 per scene, 1600 / 200 / 200, extendable) ————————————————————
+BASE_COUNT = 2000
+TRAIN = experiments.BLOCKS["train"]                     # 0..1599
+VALIDATION = experiments.BLOCKS["validation"]           # 1600..1799, fixed for every training size
+TEST = experiments.BLOCKS["test"]                       # 1800..1999, fixed for every training size
+EXTENSION = experiments.BLOCKS["train_extension"]       # 100000.. : extra training ids only (learning curve says "more")
+MAX_TRAIN = len(TRAIN)+len(EXTENSION)
+
+
+def train_ids(n_train: int = len(TRAIN)) -> tuple:
+    """The first n_train training ids of a scene: 0..1599, then 100000, 100001, … A smaller training set is always a prefix of
+    a larger one, so models trained on different sizes see nested data and are scored on the same validation / test ids
+    (the DATA8K rule of datasets.EXTENDED). The ids 2000–3999 and 10000–40199 are taken by certification and the v1.3 blocks
+    (experiments.BLOCKS), hence the jump."""
+    if type(n_train) is not int or not 1 <= n_train <= MAX_TRAIN:
+        raise ValueError(f"n_train must be an int in [1, {MAX_TRAIN}]")
+    head = range(TRAIN.start, TRAIN.start+min(n_train, len(TRAIN)))
+    tail = range(EXTENSION.start, EXTENSION.start+max(n_train-len(TRAIN), 0))
+    return tuple(head)+tuple(tail)
+
+
+def count_to_train(count: int) -> int:
+    """Total trajectories of a scene (>= 2000) -> training trajectories: validation and test stay 200 + 200."""
+    if type(count) is not int or count < BASE_COUNT:
+        raise ValueError(f"a scene has at least {BASE_COUNT} trajectories")
+    return count-len(VALIDATION)-len(TEST)
+
+
+def split_of(trajectory_id: int) -> str:
+    """train (0..1599 and the extension block), validation (1600..1799) or test (1800..1999). Any other id is not a dataset
+    trajectory of a scene (certification, exam check, experiment groups, … have their own blocks in experiments.BLOCKS)."""
+    if type(trajectory_id) is not int:
+        raise ValueError("trajectory ids are ints")
+    if trajectory_id in TRAIN or trajectory_id in EXTENSION:
+        return "train"
+    if trajectory_id in VALIDATION:
+        return "validation"
+    if trajectory_id in TEST:
+        return "test"
+    raise ValueError(f"id {trajectory_id} is not a dataset trajectory of a scene (block {experiments.block_of(trajectory_id)})"
+                     if any(trajectory_id in r for r in experiments.BLOCKS.values())
+                     else f"id {trajectory_id} is in no registered block")

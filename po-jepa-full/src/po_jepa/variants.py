@@ -49,12 +49,14 @@ import math
 
 import numpy as np
 
+from .physlaw import core as _law
+
 # 每个场景可调的物理参数：名字 → (默认值, 允许范围)
 PARAMS = {
     # PRAND（2026-12-16）：双井方程 ẋ = a1·x − a3·x³ − coupling·y + tilt + drive·u_x，ẏ = −k_y·y − coupling·x + drive·u_y
     # 每一项的系数都成了参数（默认 1 = 原式，乘 1.0 逐位不变）；drive 是动作驱动强度（场景物理常数，同 landscape），不是执行增益 gain
     "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3)), "a1": (1., (.25, 3.)), "a3": (1., (.25, 3.)),
-                    "k_y": (1., (.25, 3.)), "drive": (1., (.25, 4.))},
+                    "k_y": (1., (.25, 3.)), "drive": (1., (.25, 12.))},
     "van_der_pol": {"mu": (.5, (.1, 1.5))},
     "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.)), "drive": (1., (.25, 4.))},
     "advection_diffusion": {"diffusion": (2e-4, (0., 2e-3)), "flow": (.4, (.1, 1.)), "blobs": (3, (1, 5))},
@@ -80,12 +82,40 @@ PARAMS = {
     # TT2：MuJoCo 桌面沙盒（物理与渲染在 po_jepa.tabletop）。物理参数每条轨迹自己抽（质量、摩擦、恢复系数……），不是数据集级的
     # 调节项；数据集级只有场景族 family、成对样本 pairs、编码 tubelet 和编码器 encoder（见 TABLETOP_KNOBS）
     "tabletop": {},
+    # DSET1：规律审计系统（po_jepa.physlaw）。每一项系数都逐轨迹随机抽（physlaw.core.draw_params，流 16），没有数据集级的
+    # 物理参数调节项；数据集级只有 LAW_KNOBS
+    **{name: {} for name in _law.IMPLEMENTED},
 }
 SHAPES = ("multi_well", "ring", "periodic", "obstacles")
 COLORS = {"orange": (230., 150., 50.), "white": (235., 235., 235.), "green": (80., 200., 90.), "blue": (70., 120., 235.)}
 BACKGROUNDS = ("grid", "plain", "checker", "noise")
 SEGMENT_SETS = {"148": (1, 4, 8), "1": (1,), "2": (2,), "4": (4,), "8": (8,)}
 POLICIES = ("random", "goal", "mixed")
+SCHEDULES = ("v13",)           # DSET3：动作协议版本（schedule=v13）
+SCHEDULE_HORIZON = 64           # schedule=v13 的轨迹长度（r10 §2：64 tick，上下文 32）
+# schedule=v13 可用的主场景：双井、摆和经典九场景（physics_exam_classical.SCENES）。规律审计系统 M1–M3 不走这个调节项，
+# 走 spec=3（physlaw.core.commanded 按规格版本切到 physlaw.schedule）
+# DSET3 S8：三张卡片（2026-12-17 预演后）各对应一个开关。Jerry 2026-12-17 10:20 UTC 定 D1 = C、D2 = A、D3 = A；11:25 UTC 按“最小也要学得出来”把 D1 改回 A（力调大，S6 只报，
+# 可读上限改由实测定；数据规格 v1.4 另行加大最小推力）。改一个字母就切换，
+# 说明见 redesign/dryrun/2026-12-17_S8-decisions.md。
+#   D1（双井 drive 与 S6 16 像素线）：A = 双井 [3,12]（Jerry 01:03 定的），S6 降为诊断；B = 双井回 [1,4]；
+#       C = S6 保持硬门槛：双井 [1,3.5]，单摆改成慢的小摆（g/l [0.5,1.3]、drive [0.1,0.4]、初角 ±0.6 rad、初角速度 ±0.5 rad/s）
+#   D3（push 的朝目标推）：A = push 也用 v1.3 开环协议；B = push 不进 v1.3（保持旧版）
+#   D2（判法修订）不改数据，开关在 tools/dset_v13_gates.py
+V13_CHOICES = {"D1": "A", "D3": "A"}
+_SCHEDULE_SYSTEMS_ALL = ("double_well", "pendulum", "van_der_pol", "multi_particle", "landscape", "push", "bouncing_balls",
+                         "cart_pole", "spring_chain")
+def _schedule_systems(d3: str) -> tuple:
+    assert d3 in ("A", "B")
+    return tuple(s for s in _SCHEDULE_SYSTEMS_ALL if not (s == "push" and d3 == "B"))
+
+
+SCHEDULE_SYSTEMS = _schedule_systems(V13_CHOICES["D3"])
+# D1 = C 的慢小摆超出单摆现有的允许范围（g/l ≥ 4、drive ≥ 0.25）；只有选 C 时才就地放宽（g/l 下限 0.4、drive 下限 0.08，默认值不变；
+# 就地改内层 dict，second_order.PARAMS 是同一个对象）。选 A、B 时 PARAMS 与原来逐项相同
+_PARAMS_V13_WIDEN = {"A": {}, "B": {}, "C": {"pendulum": {"g_over_l": (9.81, (.4, 16.)), "drive": (1., (.08, 4.))}}}
+for _system, _ranges in _PARAMS_V13_WIDEN[V13_CHOICES["D1"]].items():
+    PARAMS[_system].update(_ranges)
 HORIZONS = (32, 64, 128)       # S24a：轨迹的控制 tick 数（帧数 = horizon+1；二阶场景另多 t = −1 一帧）
 # S24b 时间采样（docs/segments/S24b.md）
 FPS = (2, 4, 8, 16)             # 帧率；4 = 原来的每 tick 一帧。帧数 = horizon·fps/4 + 1
@@ -112,6 +142,11 @@ TABLETOP_KNOBS = ("family", "pairs", "tubelet", "encoder")   # tabletop 只接�
 # ENC21：冻结编码器（po_jepa.encoders.REGISTRY 的键）；vjepa2 是默认（不写进规范字符串）
 ENCODERS = ("vjepa2", "vjepa21")
 PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
+# DSET1：规律审计系统只接这几项调节项。spec=1（规格版本，必写）、prand=train/combo/extrap（逐轨迹系数的抽样模式，必写）、
+# tubelet（编码方式）、horizon（长时程）、worlds（世界数 K，只用于 L 档的数据量实验）、shape（几何 / 个数留出，见各系统 SHAPES）。
+# 与 PAIR_SYSTEMS 分开：PAIR_SYSTEMS 是 S23b/TT2 场景的名单，读出口径、探针、规划按它分支，规律审计系统都还没接
+LAW_SYSTEMS = _law.IMPLEMENTED
+LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape")
 
 
 @dataclass(frozen=True)
@@ -162,6 +197,13 @@ class Variant:
     prand: str | None = None
     # ENC21 编码器（默认值 = V-JEPA 2）。只改 encode_v7 用哪个冻结编码器，不改物理、动作、画面和随机流
     encoder: str = "vjepa2"
+    # DSET1（规律审计系统）：规格版本和世界数。hash=False：给已登记的 frozen dataclass 加字段时不改旧对象的 hash
+    # （错误清单 2026-12-16 CTX2）；默认 None 时 format 不写，旧场景串逐位不变
+    spec: int | None = field(default=None, hash=False)
+    worlds: int | None = field(default=None, hash=False)
+    # DSET3（数据集修订 v1.3，2026-12-17）：动作协议版本。None = 旧的随机分段（逐位不变）；v13 = physlaw.schedule 的六类实验协议
+    # （A/A0/B/C/D/E，r10 §3），只用于主场景（SCHEDULE_SYSTEMS），horizon 必须是 64。hash=False 同上
+    schedule: str | None = field(default=None, hash=False)
 
     def param(self, system: str, name: str):
         """数据集级的物理参数。PRAND 开着时逐轨迹抽的参数没有数据集级的值，直接报错（要用 trajectory_params）。"""
@@ -249,6 +291,21 @@ PRAND = {
     "wave": {"speed": _R(.1, .22, .22, .28), "damping": _R(0., .3, .3, .45, False), "load": _R(.1, .3, .3, .38, False),
              "drive": _R(.6, 1.6, 1.6, 2.)},
 }
+# DSET3：schedule=v13 下替换的逐轨迹参数区间（同一位置、同一个均匀数，只换区间）。双井 drive 整体乘 3：训练 [3,12]、外推 [2.1,3]
+# （Jerry 2026-12-17 卡片“整体乘 3，范围 [3, 12]”；外推区间跟着乘 3 是本线程的读法）。对数刻度下同一编号的 drive 正好是旧值的 3 倍
+# D1 的三个选项（V13_CHOICES["D1"]）。C 的区间来自 2026-12-17 可行区间扫描（每档 1000 条，S6 0/90、0/45 格超线），见
+# redesign/dryrun/2026-12-17_D1C-feasibility.md；外推区间按各自训练区间往外接一段（本线程自定）
+_PRAND_V13_OPTIONS = {
+    "A": {"double_well": {"drive": _R(3., 12., 2.1, 3.)}},
+    "B": {},                                                    # 双井 drive 用 PRAND 原表 [1,4]
+    "C": {"double_well": {"drive": _R(1., 3.5, .7, 1.)},
+          "pendulum": {"g_over_l": _R(.5, 1.3, 1.3, 1.6), "drive": _R(.1, .4, .4, .52)}},
+}
+PRAND_V13 = _PRAND_V13_OPTIONS[V13_CHOICES["D1"]]
+# schedule=v13 下数据集级固定的初值范围（只有 D1 = C 时有）：单摆初角 θ ~ U(±init_angle)、初角速度 ~ U(±init_rate)。
+# 写进逐轨迹参数 dict（second_order.Pendulum.initial 读，缺省 π、3 = 原分布，逐位相同）
+_V13_FIXED_OPTIONS = {"A": {}, "B": {}, "C": {"pendulum": {"init_angle": .6, "init_rate": .5}}}
+V13_FIXED = _V13_FIXED_OPTIONS[V13_CHOICES["D1"]]
 # 组合留出：((参数 a, 一侧), (参数 b, 一侧))，一侧 = "hi" / "lo"（训练区间按抽样刻度的上 / 下 1/4）。train 模式拒绝落进任何组合角的
 # 抽样（两个参数的联合分布挖掉一个角，边缘分布在角所在那 1/4 里少了 1/4 的密度；其余参数之间完全独立）
 PRAND_COMBOS = {
@@ -264,12 +321,28 @@ PRAND_COMBOS = {
 }
 
 
+def _prand_table(system: str, schedule: str | None = None) -> dict:
+    """场景的逐轨迹参数表；schedule=v13 时按 PRAND_V13 换掉对应参数的区间（键的顺序不变，抽样消耗不变）。"""
+    table = dict(PRAND[system])
+    if schedule == "v13":
+        for name, r in PRAND_V13.get(system, {}).items():
+            assert name in table
+            table[name] = r
+    return table
+
+
 def _check_prand_table() -> None:
     """导入时核 PRAND 表：参数是该场景 PARAMS 里的非整数参数；训练区间、外推区间都在 PARAMS 的允许范围内、lo < hi；
-    外推区间与训练区间相接（ext_lo = hi 或 ext_hi = lo）、不重叠；对数刻度的区间端点为正；组合里的参数在表里、一侧是 hi/lo。"""
-    for system, table in PRAND.items():
+    外推区间与训练区间相接（ext_lo = hi 或 ext_hi = lo）、不重叠；对数刻度的区间端点为正；组合里的参数在表里、一侧是 hi/lo。
+    DSET3：PRAND_V13 换过区间的表同样要过这些检查。"""
+    assert V13_CHOICES["D1"] in _PRAND_V13_OPTIONS and set(_PRAND_V13_OPTIONS) == set(_V13_FIXED_OPTIONS)
+    tables = [(s, t, {}) for s, t in PRAND.items()]
+    for key, option in _PRAND_V13_OPTIONS.items():        # 三个选项的表都核（不只是当前选中的），按该选项放宽后的允许范围
+        assert set(option) <= set(PRAND)
+        tables += [(s, {**PRAND[s], **option[s]}, _PARAMS_V13_WIDEN[key]) for s in option]
+    for system, table, widen in tables:
         for name, r in table.items():
-            default, (lo, hi) = PARAMS[system][name]
+            default, (lo, hi) = widen.get(system, {}).get(name, PARAMS[system][name])
             assert not isinstance(default, int), (system, name)
             assert lo <= r.lo < r.hi <= hi, (system, name)
             if r.ext_lo is not None:
@@ -296,7 +369,7 @@ def _in_corner(names: tuple, u: np.ndarray, combo) -> bool:
                for n, side in combo)
 
 
-def _prand(system: str, mode: str, trajectory_id: int) -> tuple[dict, dict]:
+def _prand(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> tuple[dict, dict]:
     """→ ({参数: 值}, 分层标记)。参数按 PRAND[system] 的顺序；分层标记 train 是 {}，combo 是 {"combo": (a, b)}，
     extrap 是 {"extrap": p}。
 
@@ -310,7 +383,7 @@ def _prand(system: str, mode: str, trajectory_id: int) -> tuple[dict, dict]:
         raise ValueError(f"prand 必须是 {PRAND_MODES}")
     if type(trajectory_id) is not int or trajectory_id < 0:
         raise ValueError("trajectory_id 必须是非负整数")
-    table, combos = PRAND[system], PRAND_COMBOS[system]
+    table, combos = _prand_table(system, schedule), PRAND_COMBOS[system]
     names = tuple(table)
     g = _prand_rng(system, trajectory_id)
     while True:
@@ -331,22 +404,23 @@ def _prand(system: str, mode: str, trajectory_id: int) -> tuple[dict, dict]:
     return {n: table[n].value(float(x), n == ext) for n, x in zip(names, u)}, meta
 
 
-def prand_draw(system: str, mode: str, trajectory_id: int) -> dict:
+def prand_draw(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> dict:
     """这条轨迹抽到的逐轨迹参数 {参数: 值}（抽法见 _prand）。"""
-    return _prand(system, mode, trajectory_id)[0]
+    return _prand(system, mode, trajectory_id, schedule)[0]
 
 
-def prand_meta(system: str, mode: str, trajectory_id: int) -> dict:
+def prand_meta(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> dict:
     """评测分层用：combo / extrap 模式下这条轨迹换了哪一对 / 哪个参数（train 模式是 {}）。"""
-    return _prand(system, mode, trajectory_id)[1]
+    return _prand(system, mode, trajectory_id, schedule)[1]
 
 
 def trajectory_params(system: str, v: "Variant", trajectory_id: int) -> dict:
     """这条轨迹实际用的物理参数 dict（交给物理和画面）。prand 关时就是 dict(v.params)（与以前逐位相同）；
     开时是数据集级的固定覆盖（不能和逐轨迹参数重名，validate 核）加上 prand_draw 的抽样。"""
+    fixed = V13_FIXED.get(system, {}) if v.schedule == "v13" else {}
     if v.prand is None:
-        return dict(v.params)
-    return {**dict(v.params), **prand_draw(system, v.prand, trajectory_id)}
+        return {**dict(v.params), **fixed}
+    return {**dict(v.params), **fixed, **prand_draw(system, v.prand, trajectory_id, v.schedule)}
 
 
 def resolve(system: str, v: "Variant", trajectory_id: int) -> "Variant":
@@ -372,6 +446,8 @@ def parse(system: str, text: str) -> Variant:
     if system not in PARAMS:
         raise ValueError(f"unknown system {system!r}")
     if not text:
+        if system in LAW_SYSTEMS:
+            raise ValueError(f"{system} 要写 spec={_law.spec_version(system)},prand=train/combo/extrap")
         if system == "landscape":
             raise ValueError("landscape 需要 shape=…（" + "/".join(SHAPES) + "）")
         return Variant()
@@ -382,6 +458,8 @@ def parse(system: str, text: str) -> Variant:
             raise ValueError(f"调节项格式是 name=value，收到 {item!r}")
         if name in kw or name in params:
             raise ValueError(f"调节项 {name} 重复")
+        if system in LAW_SYSTEMS and name not in LAW_KNOBS:
+            raise ValueError(f"{system} 是规律审计系统，只接调节项 {LAW_KNOBS}；{name} 不适用")
         if system == TABLETOP and name not in TABLETOP_KNOBS:
             # Codex TT3 #6：validate 只看与默认值不同的字段，fps=4、gain=1 这样显式写默认值会漏过；按名字在这里拒绝
             raise ValueError(f"tabletop 只接调节项 {TABLETOP_KNOBS}；{name} 在 MuJoCo 桌面沙盒上没有实现")
@@ -406,14 +484,50 @@ def _convert(kw):
         if name in ("gain", "zero", "noise", "sigma", "pixel_noise", "process_noise", "saturation", "jitter", "exposure",
                     "switch_offset", "zoom", "pan", "drift"):
             out[name] = float(value)
-        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution", "pairs"):
+        elif name in ("delay", "distractors", "occluders", "movers", "horizon", "fps", "resolution", "spec", "worlds", "pairs"):
             out[name] = int(value)
         else:
             out[name] = value
     return out
 
 
+def _validate_law(system: str, v: Variant) -> None:
+    """DSET1：规律审计系统的调节项。spec 必须是当前规格版本，prand 必须写（每一项系数都逐轨迹抽），其余只接 LAW_KNOBS。"""
+    if v.spec != _law.spec_version(system):      # 逐系统：M3 按规格书 v1.2 重新瞄准后是 spec=2（time_index.PROTOCOLS）
+        raise ValueError(f"{system} 要写 spec={_law.spec_version(system)}（数据集串带规格版本，规格书 §3.8）")
+    if v.prand not in PRAND_MODES:
+        raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
+    if v.tubelet not in TUBELETS:
+        raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
+    if type(v.horizon) is not int or v.horizon not in HORIZONS:
+        raise ValueError(f"调节项越界：horizon ∈ {HORIZONS}")
+    if v.worlds is not None and (type(v.worlds) is not int or v.worlds not in _law.WORLDS):
+        raise ValueError(f"调节项越界：worlds ∈ {_law.WORLDS}")
+    if v.shape is not None and v.shape not in _law.model(system).SHAPES:
+        raise ValueError(f"{system} 的 shape ∈ {_law.model(system).SHAPES}（不写 = 训练分布）")
+    extra = sorted(f.name for f in fields(Variant) if f.name not in LAW_KNOBS and getattr(v, f.name) != getattr(Variant(), f.name))
+    if extra:
+        raise ValueError(f"{system} 是规律审计系统，只接调节项 {LAW_KNOBS}；{extra} 不适用")
+
+
+def _validate_schedule(system: str, v: Variant) -> None:
+    """DSET3 schedule=v13：主场景、horizon 64；动作的分段、零动作、轴向、采集策略和段边界挪动都由协议定，不能再用 v6 的
+    动作调节项（segments、zero、axes、policy、switch_offset 必须是默认值）。"""
+    if v.schedule not in SCHEDULES:
+        raise ValueError(f"调节项越界：schedule ∈ {SCHEDULES}")
+    if system not in SCHEDULE_SYSTEMS:
+        raise ValueError(f"schedule=v13 只用于主场景 {SCHEDULE_SYSTEMS}（规律审计系统走 spec=3）")
+    if v.horizon != SCHEDULE_HORIZON:
+        raise ValueError(f"schedule=v13 要写 horizon={SCHEDULE_HORIZON}")
+    if v.changes_controls() or v.switch_offset:
+        raise ValueError("schedule=v13 的动作由实验协议定：segments、zero、axes、policy、switch_offset 不能改")
+
+
 def validate(system: str, v: Variant) -> None:
+    if system in LAW_SYSTEMS:
+        return _validate_law(system, v)
+    if v.spec is not None or v.worlds is not None:
+        raise ValueError("spec、worlds 只用于规律审计系统 " + "/".join(LAW_SYSTEMS))
     if system == "landscape":
         if v.shape not in SHAPES:
             raise ValueError("landscape 的 shape 必须是 " + "/".join(SHAPES))
@@ -484,6 +598,8 @@ def validate(system: str, v: Variant) -> None:
             raise ValueError(f"{system} 的 {fixed} 在 prand 下逐轨迹随机，不能同时写成数据集级的固定值")
     if v.encoder not in ENCODERS:
         raise ValueError(f"调节项越界：encoder ∈ {ENCODERS}")
+    if v.schedule is not None:
+        _validate_schedule(system, v)
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
     if v.tubelet == "pair":
@@ -586,7 +702,7 @@ def check_tubelet_record(manifest: dict, v: Variant) -> None:
 
 def tubelet_label(system: str, v: Variant):
     """报告里的 tubelet 字段：二阶场景写 dup / pair（特征里有没有速度），一阶场景写 None（一帧就能看全状态）。"""
-    return v.tubelet if system in PAIR_SYSTEMS else None
+    return v.tubelet if system in PAIR_SYSTEMS or system in LAW_SYSTEMS else None
 
 
 def coverage() -> dict:

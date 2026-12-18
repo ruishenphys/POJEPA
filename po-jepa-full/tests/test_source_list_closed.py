@@ -32,6 +32,10 @@ EXEMPT = {
     "src/po_jepa/runtime/resources.py": ORCHESTRATION,
     "src/po_jepa/runtime/long_cache.py": "reader of the long-horizon test features (evaluation only), checked by its own manifest rules",
     "src/po_jepa/__init__.py": "package marker", "src/po_jepa/runtime/__init__.py": "package marker",
+    # DSET3-fix1: systems.py reaches the law-system package (DSET1 law systems, DSET3 schedule=v13 action protocols); data
+    # generation only, and schedule.py is also in the encode manifest's generator_source_sha256 under schedule=v13
+    "src/po_jepa/physlaw/core.py": DATA, "src/po_jepa/physlaw/time_index.py": DATA, "src/po_jepa/physlaw/schedule.py": DATA,
+    "src/po_jepa/physlaw/__init__.py": "package marker",
 }
 
 

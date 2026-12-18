@@ -49,7 +49,7 @@ def _clean_env():
 # —— 登记顺序、随机流 ——
 
 def test_registered_as_system_12_with_the_generator_stream(restore):
-    assert datasets.SYSTEMS[12] == "tabletop" == variants.TABLETOP and len(datasets.SYSTEMS) == 13
+    assert datasets.SYSTEMS[12] == "tabletop" == variants.TABLETOP and datasets.SYSTEMS[13:] == datasets.LAW_SYSTEMS  # DSET1 追加在后面
     assert datasets.SYSTEMS.index("tabletop") == tt.SYSTEM_INDEX
     assert isinstance(systems.REGISTRY["tabletop"], systems.TabletopSystem)
     assert systems.REGISTRY["tabletop"].state_dim == tt.HIDDEN_DIM == 56
@@ -67,7 +67,7 @@ def test_registered_as_system_12_with_the_generator_stream(restore):
 
 def test_run_py_accepts_tabletop():
     text = (ROOT/"run.py").read_text(encoding="utf-8")
-    assert "'spring_chain','tabletop')" in text
+    assert "'spring_chain','tabletop'" in text      # DSET1 appends the law systems after it
 
 
 # —— 调节项：family、tubelet，其余拒绝 ——

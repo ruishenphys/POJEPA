@@ -56,7 +56,7 @@ def test_defaults_parse_format_and_ranges():
 
 def test_where_each_new_knob_applies():
     cov = variants.coverage()
-    every = tuple(s for s in datasets.SYSTEMS if s != "tabletop")  # TT2：tabletop 只接 family、tubelet，通用调节项不适用
+    every = tuple(s for s in datasets.SYSTEMS if s != "tabletop" and s not in datasets.LAW_SYSTEMS)  # TT2：tabletop 只接 family、tubelet；DSET1：规律审计系统只接 LAW_KNOBS
     assert cov["saturation"] == every and cov["occluders"] == every
     # S23b 的二阶场景：光点类（pendulum、bouncing_balls、cart_pole、spring_chain）接受干扰光点，wave 是场；policy、
     # process_noise 都不接受（tests/test_s23b_register.py 核原因）
@@ -70,8 +70,9 @@ def test_where_each_new_knob_applies():
         with pytest.raises(ValueError):
             variants.parse(system, knob)
     # 每个 Variant 字段（除物理参数、landscape 的 shape 和 TT2 tabletop 的 family 这两个场景专属项）都在覆盖表里，分组不重不漏
-    # TT8：tabletop 的 pairs（训练段加成对样本分支）也是场景专属项
-    fields = set(Variant.__dataclass_fields__) - {"params", "shape", "family", "pairs"}
+    # DSET1：spec、worlds 只属规律审计系统；TT8：tabletop 的 pairs（训练段加成对样本分支）也是场景专属项
+    # DSET3：schedule（动作协议版本）只属 SCHEDULE_SYSTEMS，也是场景专属项
+    fields = set(Variant.__dataclass_fields__) - {"params", "shape", "family", "spec", "worlds", "pairs", "schedule"}
     grouped = [n for names in variants.KNOB_GROUPS.values() for n in names]
     assert set(variants.GENERAL_SAMPLES) == fields == set(grouped) and len(grouped) == len(set(grouped))
 
@@ -81,7 +82,7 @@ def test_dataset_md_coverage_table_is_generated_from_code():
     tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
     text = (ROOT/"DATASET.md").read_text(encoding="utf-8")
     assert tool.render(text) == text, "运行 python tools/knob_coverage.py --write"
-    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | 9 |" in text
+    assert "| 观察 | `movers` | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — | — | — | 9 |" in text  # DSET1、DSET2：三个规律审计系统不接通用调节项
 
 
 # —— saturation ——
