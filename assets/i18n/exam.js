@@ -9,12 +9,12 @@ SITE.add({
   "zh": "物理考卷：考什么，怎么判分"
  },
  "exam.subtitle": {
-  "en": "A world model reads 8 s of video and actions, then predicts open loop where things will be after 2 s and 4 s, and how much a different push would change that. The exam proves itself fair before it judges any model.",
-  "zh": "世界模型先看 8 秒画面和动作，再开环预测 2 秒、4 秒后物体在哪，以及换一种推法结果会差多少。考卷在判任何模型之前，先证明自己公平。"
+  "en": "A world model reads 8 s of video and actions, then predicts open loop where things will be after 2 s and 4 s, and how much a different push would change that. Before any model is judged, the exam itself is checked on separate data; the checks shown here are development approximations.",
+  "zh": "世界模型先看 8 秒画面和动作，再开环预测 2 秒、4 秒后物体在哪，以及换一种推法结果会差多少。判任何模型之前，先在另外的数据上检查考卷本身；本页的检查是开发阶段的近似。"
  },
  "exam.meta": {
-  "en": "Protocol: Stage 1 pre-registration v2.0 §12 and §14; four-system supplementary pre-registration t3 (design-locked 2026-12-17). All numbers on this page are development approximations on simulated data; no model answer exists yet.",
-  "zh": "条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记 t3（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似，还没有任何模型答卷。"
+  "en": "Protocol: Stage 1 pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). All numbers on this page are development approximations on simulated data; no model answer exists yet.",
+  "zh": "条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似，还没有任何模型答卷。"
  },
  "exam.tldr.h": {
   "en": "At a glance",
@@ -33,8 +33,8 @@ SITE.add({
   "zh": "<b>后果档 0.05 / 0.15 / 0.30。</b>每个主格子在判模型之前验卷定在 0.15 或 0.30；0.05 只附报。"
  },
  "exam.tldr.d": {
-  "en": "<b>Only resolvable windows count.</b> A window is scored if its true signal is ≥ 10σ (σ = 1.21 px read-out error); the data are built so that ≥ 90 % of windows clear the line.",
-  "zh": "<b>只算看得清的窗口。</b>真实信号 ≥ 10σ（σ = 1.21 像素读数误差）的窗口才计分；数据按每格 ≥ 90% 窗口过线来造。"
+  "en": "<b>Only resolvable windows count.</b> A window is scored if its true signal is ≥ 10σ (σ = 1.21 px read-out error); the design target is ≥ 90 % of windows per cell above the line. In the development data, cells below the target are flagged: Double well QA1 H=8 (84%), Double well QA1 H=16 (86%).",
+  "zh": "<b>只算看得清的窗口。</b>真实信号 ≥ 10σ（σ = 1.21 像素读数误差）的窗口才计分；设计目标是每格 ≥ 90% 窗口过线；开发数据里没到目标的格子只标注：双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。"
  },
  "exam.tldr.e": {
   "en": "<b>The scale works.</b> Reading the true future scores D = 0.014–0.029 (the 0.05 tier is reachable); every shortcut scores D ≥ 0.44, far above the loosest tier 0.30.",
@@ -101,24 +101,24 @@ SITE.add({
   "zh": "PO-JEPA 在冻结视频编码器的特征空间里做预测。特征空间的误差小，本身不能证明学到了物理：(i) 特征误差没有物理单位，没人说得清 0.1 算好还是差；(ii) 它把外观和运动混在一起，一个照抄上一帧的模型只要物体动得少就能得高分；(iii) 它看不出动作换了以后预测的反应对不对。所以考卷问物理问题、要物理答案：用固定的读数器从预测特征里读出物体位置，和仿真器的真实位置比，再除以物体实际走了多远。"
  },
  "exam.why.p2": {
-  "en": "Before any model is judged, the exam has to prove itself fair on separate data: the answer must be measurable, a reference that knows the equations must be able to pass, and lazy shortcuts must fail. Only then is a pass informative.",
-  "zh": "在判任何模型之前，考卷要先在另外的数据上证明自己公平：答案量得准，知道方程的参照能考过，偷懒的捷径必挂。这样“过”才有信息量。"
+  "en": "Before any model is judged, the exam is checked on separate data (certification): the answer must be measurable, a reference that knows the equations must be able to pass, and lazy shortcuts must fail. Only then is a pass informative. The numbers on this page come from development approximations of these checks, not from the final certification.",
+  "zh": "在判任何模型之前，考卷要先在另外的数据上验卷：答案量得准，知道方程的参照能考过，偷懒的捷径必挂。这样“过”才有信息量。本页的数字来自这些检查的开发近似，不是正式验卷结果。"
  },
  "exam.vid.double_well.aria": {
-  "en": "Video: one exam window on the double well",
-  "zh": "视频：双井上的一个考题窗口"
+  "en": "Video: one exam window on the double well. The model watches 8 s, then predicts 4 s open loop; a black disc shows the true position and coloured rings show the SAR reference and the pooled-ARX shortcut.",
+  "zh": "视频：双井上的一个考题窗口。模型先看 8 秒，再开环预测 4 秒；黑色实心圆是真实位置，彩色圈是参照 SAR 和“合并 ARX”捷径的预测。"
  },
  "exam.vid.double_well.cap": {
-  "en": "<b>Double well: a ball in a two-well landscape, pushed by a planar force.</b> Blue phase: the model watches 8 s of frames and actions. Red phase: it predicts 4 s open loop from the actions alone. Black disc: simulator truth; blue ring: the ideal reference; red ring: the pooled linear-fit shortcut; orange arrow: the action.",
-  "zh": "<b>双井：两个势阱的地形里，一个被平面推力推着走的小球。</b>蓝色阶段：模型看 8 秒画面和动作。红色阶段：只凭动作开环预测 4 秒。黑色实心圆：仿真器真值；蓝圈：理想参照；红圈：合并线性拟合捷径；橙色箭头：动作。"
+  "en": "<b>Double well: a ball in a two-well landscape, pushed by a planar force.</b> Blue phase: the model watches 8 s of frames and actions. Red phase: it predicts 4 s open loop from the actions alone. Black disc: simulator truth; blue ring: the SAR reference (simulator-assisted reference: knows the equations, fits the coefficients from noisy read-outs; a strong reference, not an upper bound); red ring: the pooled-ARX shortcut (one linear autoregressive model with action input, fitted on all training trajectories); orange arrow: the action.",
+  "zh": "<b>双井：两个势阱的地形里，一个被平面推力推着走的小球。</b>蓝色阶段：模型看 8 秒画面和动作。红色阶段：只凭动作开环预测 4 秒。黑色实心圆：仿真器真值；蓝圈：参照 SAR（仿真器辅助参照：知道方程，从带误差的读数拟合系数；是强参照，不是上限）；红圈：“合并 ARX”捷径（带动作输入的线性自回归模型，在全部训练轨迹上拟合一次）；橙色箭头：动作。"
  },
  "exam.vid.pendulum.aria": {
-  "en": "Video: one exam window on the pendulum",
-  "zh": "视频：单摆上的一个考题窗口"
+  "en": "Video: one exam window on the pendulum. The model watches 8 s, then predicts 4 s open loop; a black disc shows the true position and coloured rings show the SAR reference and the pooled-ARX shortcut.",
+  "zh": "视频：单摆上的一个考题窗口。模型先看 8 秒，再开环预测 4 秒；黑色实心圆是真实位置，彩色圈是参照 SAR 和“合并 ARX”捷径的预测。"
  },
  "exam.vid.pendulum.cap": {
-  "en": "<b>Pendulum: a damped pendulum driven by a torque.</b> Blue phase: the model watches 8 s of frames and actions. Red phase: it predicts 4 s open loop from the actions alone. Black disc: simulator truth; blue ring: the ideal reference; red ring: the pooled linear-fit shortcut; orange arrow: the action.",
-  "zh": "<b>单摆：受力矩驱动、有阻尼的摆。</b>蓝色阶段：模型看 8 秒画面和动作。红色阶段：只凭动作开环预测 4 秒。黑色实心圆：仿真器真值；蓝圈：理想参照；红圈：合并线性拟合捷径；橙色箭头：动作。"
+  "en": "<b>Pendulum: a damped pendulum driven by a torque.</b> Blue phase: the model watches 8 s of frames and actions. Red phase: it predicts 4 s open loop from the actions alone. Black disc: simulator truth; blue ring: the SAR reference (simulator-assisted reference: knows the equations, fits the coefficients from noisy read-outs; a strong reference, not an upper bound); red ring: the pooled-ARX shortcut (one linear autoregressive model with action input, fitted on all training trajectories); orange arrow: the action.",
+  "zh": "<b>单摆：受力矩驱动、有阻尼的摆。</b>蓝色阶段：模型看 8 秒画面和动作。红色阶段：只凭动作开环预测 4 秒。黑色实心圆：仿真器真值；蓝圈：参照 SAR（仿真器辅助参照：知道方程，从带误差的读数拟合系数；是强参照，不是上限）；红圈：“合并 ARX”捷径（带动作输入的线性自回归模型，在全部训练轨迹上拟合一次）；橙色箭头：动作。"
  },
  "exam.ask.h": {
   "en": "<span class=\"num\">2</span>How questions are set",
@@ -138,7 +138,7 @@ SITE.add({
  },
  "exam.fig1.cap": {
   "en": "<span class=\"fig-label\">Figure 1.</span> <b>One exam window.</b> (a) Double well: the grey dots are the context read-outs (true position plus read-out error σ = 1.21 px); after tick s the answers roll out open loop. Black: simulator truth; blue: the SAR reference (knows the equations, infers coefficients from the read-outs); red dashed: the pooled-ARX shortcut. (b) The own actions u (green) are given for context and future; QA2 swaps the future for a bank sequence u′ (orange). (c) Image plane at H = 16: each arrow is a response, endpoint(u′) − endpoint(u). QA2 scores how well the predicted arrow matches the true one.",
-  "zh": "<span class=\"fig-label\">图 1.</span> <b>一个考题窗口。</b>(a) 双井：灰点是上下文读数（真实位置加 σ = 1.21 像素的读数误差）；tick s 之后各答卷开环推演。黑线仿真器真值；蓝线理想参照 SAR（知道方程，从读数推断系数）；红虚线“合并 ARX”捷径。(b) 自己的动作 u（绿）在上下文和未来都给出；QA2 把未来换成动作库里的一条 u′（橙）。(c) H = 16 时的画面坐标：每个箭头是一次响应，即 终点(u′) − 终点(u)。QA2 量的是预测箭头和真实箭头差多少。"
+  "zh": "<span class=\"fig-label\">图 1.</span> <b>一个考题窗口。</b>(a) 双井：灰点是上下文读数（真实位置加 σ = 1.21 像素的读数误差）；tick s 之后各答卷开环推演。黑线仿真器真值；蓝线参照 SAR（知道方程，从读数推断系数）；红虚线“合并 ARX”捷径。(b) 自己的动作 u（绿）在上下文和未来都给出；QA2 把未来换成动作库里的一条 u′（橙）。(c) H = 16 时的画面坐标：每个箭头是一次响应，即 终点(u′) − 终点(u)。QA2 量的是预测箭头和真实箭头差多少。"
  },
  "exam.qt.h0": {
   "en": "Question",
@@ -169,8 +169,8 @@ SITE.add({
   "zh": "未来动作换成锁定的 1000 条动作库里的 u′，终点会变多少？"
  },
  "exam.qt.r2c0": {
-  "en": "QA1coll (system C only)",
-  "zh": "QA1coll（只在碰撞系统 C）"
+  "en": "QA1coll: position after a collision (system C only)",
+  "zh": "QA1coll：碰撞后的位置（只在碰撞系统 C）"
  },
  "exam.qt.r2c1": {
   "en": "QA1 restricted to windows that contain at least one effective disc–disc collision.",
@@ -445,8 +445,8 @@ SITE.add({
   "zh": "<span class=\"num\">3.2</span>可分辨性过滤：10σ 和 90% 规则"
  },
  "exam.filter.p1": {
-  "en": "σ is the per-coordinate RMS error of the primary reader R1 on frames it has not seen (development value 1.21 px for both Stage 1 scenes). A window is scored only if its own denominator term m<sub>w</sub> — the endpoint displacement for QA1, the endpoint true response for QA2 — is at least 10σ = 12.1 px. Dropped windows are removed identically for every arm, reference and shortcut, on the certification and the test set; a trajectory left without windows stays in the resampling with zero weight. Each cell reports how many windows were dropped. The data (v1.4) are designed so that ≥ 90 % of the windows of every cell clear the line; a cell below 90 % is flagged, which changes no decision. For multi-body scenes the line applies to the per-body RMS of the stacked term.",
-  "zh": "σ 是主读数器 R1 在没见过的帧上每个坐标的均方根误差（开发值，Stage 1 两个场景都是 1.21 像素）。窗口自己的分母项 m<sub>w</sub>（QA1 是终点位移，QA2 是终点真实响应）≥ 10σ = 12.1 像素才计分。滤掉的窗口对所有臂、参照、捷径一视同仁，验卷集和测试集同一条线；滤空的轨迹留在重抽样里、权重为零。每格报滤掉了多少。数据 v1.4 按每格 ≥ 90% 窗口过线来造；低于 90% 的格子只标注，不改判定。多物体场景按堆叠项的每物体均方根算。"
+  "en": "σ is the per-coordinate RMS error of the primary reader R1 (a fixed map from encoder features to body coordinates) on frames it has not seen (development value 1.21 px for both Stage 1 scenes). A window is scored only if its own denominator term m<sub>w</sub> — the endpoint displacement for QA1, the endpoint true response for QA2 — is at least 10σ = 12.1 px. Dropped windows are removed identically for every arm, reference and shortcut, on the certification and the test set; a trajectory left without windows stays in the resampling with zero weight. Each cell reports how many windows were dropped. The design target for the data is ≥ 90 % of the windows of every cell above the line; a cell below 90 % is flagged, which changes no decision. In the development data the target is missed by Double well QA1 H=8 (84%), Double well QA1 H=16 (86%). For multi-body scenes the line applies to the per-body RMS of the stacked term.",
+  "zh": "σ 是主读数器 R1（从编码器特征到物体坐标的固定映射）在没见过的帧上每个坐标的均方根误差（开发值，Stage 1 两个场景都是 1.21 像素）。窗口自己的分母项 m<sub>w</sub>（QA1 是终点位移，QA2 是终点真实响应）≥ 10σ = 12.1 像素才计分。滤掉的窗口对所有臂、参照、捷径一视同仁，验卷集和测试集同一条线；滤空的轨迹留在重抽样里、权重为零。每格报滤掉了多少。数据的设计目标是每格 ≥ 90% 窗口过线；低于 90% 的格子只标注，不改判定。开发数据里没达到目标的是 双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。多物体场景按堆叠项的每物体均方根算。"
  },
  "exam.fig5.alt": {
   "en": "Histograms of window signal over sigma per cell, with the 10 sigma line",
@@ -509,8 +509,8 @@ SITE.add({
   "zh": "<span class=\"num\">4</span>及格线：后果档和验卷"
  },
  "exam.tiers.lead": {
-  "en": "<b>This section answers:</b> how strict is a pass, and how does the exam prove the pass line is fair before any model is scored?",
-  "zh": "<b>本节回答：</b>过的标准有多严？考卷怎样在判模型之前证明及格线公平？"
+  "en": "<b>This section answers:</b> how strict is a pass, and how is the pass line checked before any model is scored?",
+  "zh": "<b>本节回答：</b>过的标准有多严？判模型之前怎样检查及格线？"
  },
  "exam.tiers.p1": {
   "en": "Three tolerance tiers, r ∈ {0.05, 0.15, 0.30}. Before any model output is opened, each headline cell is certified on a separate certification set of 200 trajectories per scene: try 0.15, else 0.30. All 2<sup>k</sup> tier vectors of a family are evaluated on the same Monte Carlo draws and the vector with the most certified cells, then the most cells at 0.15, is frozen. A cell that fails even at 0.30 is “not certified”: it is not judged and stays in every family as a p = 1 placeholder so that the other cells' Holm thresholds do not loosen. The 0.05 tier is evaluated and reported, never entered in a family. The tiers are tied to physical consequence (0.15: the predicted endpoint is off by 15 % of the true motion); no tier above 0.30 is used because the best shortcuts already sit at about 0.44 (Section 5).",
@@ -538,7 +538,7 @@ SITE.add({
  },
  "exam.cert.r1c1": {
   "en": "the SAR reference (knows the equations, sees only read-out coordinates) passes with probability ≥ 0.8",
-  "zh": "理想参照 SAR（知道方程，只看读数坐标）被判过的概率 ≥ 0.8"
+  "zh": "参照 SAR（知道方程，只看读数坐标）被判过的概率 ≥ 0.8"
  },
  "exam.cert.r2c0": {
   "en": "V3 severe",
@@ -566,7 +566,7 @@ SITE.add({
  },
  "exam.base.p1": {
   "en": "References and shortcuts answered every Stage 1 cell on 200 v1.4 test trajectories per scene, through a simulated read-out (independent Gaussian error σ = 1.21 px on every context frame and on every predicted endpoint), after the 10σ filter. A perfect predictor — the true future, read once — scores 0.014–0.029, inside the 0.05 tier everywhere. The SAR reference scores 0.038–0.059 on the double well and 0.127–0.252 on the pendulum. Every shortcut scores at least 0.44.",
-  "zh": "参照和捷径在每个 Stage 1 主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。理想参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。"
+  "zh": "参照和捷径在每个 Stage 1 主格子上作答（每场景 200 条 v1.4 测试轨迹），经过模拟读数（每个上下文帧和每个预测终点都加 σ = 1.21 像素的独立高斯误差），过 10σ 过滤。完美预测（真实未来读一次）得 0.014–0.029，每格都在 0.05 档内。参照 SAR 双井 0.038–0.059，单摆 0.127–0.252。所有捷径都至少 0.44。"
  },
  "exam.fig4.alt": {
   "en": "Dot plot of D for every reference and shortcut in the 8 Stage 1 cells, with the three tiers",
@@ -586,7 +586,7 @@ SITE.add({
  },
  "exam.bt.r1c0": {
   "en": "SAR reference",
-  "zh": "理想参照 SAR"
+  "zh": "参照 SAR"
  },
  "exam.bt.r2c0": {
   "en": "Pooled ARX",
@@ -689,8 +689,8 @@ SITE.add({
   "zh": "待审"
  },
  "exam.st.4": {
-  "en": "Scoring core with the filter (branch EXAMRES-resolvability-filter, built on E1): code review rounds continue; not merged.",
-  "zh": "带过滤的判分核心（分支 EXAMRES-resolvability-filter，建在 E1 上）：代码审核仍在轮次中，未合入。"
+  "en": "Scoring code with the resolvability filter: under code review, not yet merged.",
+  "zh": "带可分辨性过滤的判分代码：代码审核中，尚未合入。"
  },
  "exam.badge.wip": {
   "en": "open",
@@ -762,10 +762,10 @@ SITE.add({
  },
  "exam.gl.r4c0": {
   "en": "SAR",
-  "zh": "SAR（理想参照）"
+  "zh": "SAR（仿真器辅助参照）"
  },
  "exam.gl.r4c1": {
-  "en": "coordinate-observation, simulator-assisted reference: knows the equations and the coefficient prior, sees only read-out coordinates; neither an upper nor a lower bound",
+  "en": "simulator-assisted reference (coordinate observation): knows the equations and the coefficient prior, sees only read-out coordinates; neither an upper nor a lower bound",
   "zh": "坐标观测、仿真器辅助的参照：知道方程和系数先验，只看读数坐标；不是上限也不是下限"
  },
  "exam.gl.r5c0": {
@@ -777,26 +777,42 @@ SITE.add({
   "zh": "不动、不看动作、常速外推、本条 ARX、合并 ARX（平凡基线预测）"
  },
  "exam.gl.r6c0": {
+  "en": "ARX",
+  "zh": "ARX"
+ },
+ "exam.gl.r6c1": {
+  "en": "autoregressive model with exogenous (action) input: a linear map from recent positions and actions to the next position; “pooled” = one fit on all training trajectories, “per-trajectory” = fitted on the context of each test trajectory",
+  "zh": "带外部（动作）输入的自回归模型：从最近的位置和动作线性预测下一步位置；“合并”= 在全部训练轨迹上拟合一次，“本条”= 只用这条测试轨迹的上下文拟合"
+ },
+ "exam.gl.r7c0": {
+  "en": "QA1coll",
+  "zh": "QA1coll"
+ },
+ "exam.gl.r7c1": {
+  "en": "QA1 position question restricted to windows that contain a collision (system C only)",
+  "zh": "只取含碰撞窗口的 QA1 位置题（只在碰撞系统 C）"
+ },
+ "exam.gl.r8c0": {
   "en": "R1, R2",
   "zh": "R1、R2"
  },
- "exam.gl.r6c1": {
+ "exam.gl.r8c1": {
   "en": "primary and secondary read-out from encoder features to body coordinates",
   "zh": "从编码器特征读出物体坐标的主读数器和第二读数器"
  },
- "exam.gl.r7c0": {
+ "exam.gl.r9c0": {
   "en": "σ",
   "zh": "σ"
  },
- "exam.gl.r7c1": {
+ "exam.gl.r9c1": {
   "en": "R1's per-coordinate RMS read-out error on unseen frames, pixels",
   "zh": "R1 在没见过的帧上每个坐标的均方根读数误差（像素）"
  },
- "exam.gl.r8c0": {
+ "exam.gl.r10c0": {
   "en": "layer 1 / layer 2",
   "zh": "第一层 / 第二层"
  },
- "exam.gl.r8c1": {
+ "exam.gl.r10c1": {
   "en": "unseen trajectories of training scenes (decides) / held-out conditions (descriptive)",
   "zh": "训练场景的新轨迹（判定）/ 没见过的条件（只描述）"
  },
@@ -805,7 +821,7 @@ SITE.add({
   "zh": "<span class=\"num\">10</span>复现与出处"
  },
  "exam.repro.p1": {
-  "en": "All figures and numbers on this page are regenerated by <code>scripts/exam/make_all.sh</code> (needs a checkout of branch <code>seg/V14-pend-torque</code> 9121a5d, which contains the v1.4 shared code 187a1c9). Data: v1.4 double well (registered row, drive [3, 12]) and torque pendulum (drive [0.2, 0.6]), 200 test and 300 pooled-ARX training trajectories per scene, the post-generation acceptance step not applied. Protocol text: <code>unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md</code> §12, §14; <code>2026-12-17_classical-four-systems-supplementary-prereg.md</code> (t3).",
-  "zh": "本页所有图和数字由 <code>scripts/exam/make_all.sh</code> 重新生成（需要分支 <code>seg/V14-pend-torque</code> 9121a5d，其中含 v1.4 公共代码 187a1c9）。数据：v1.4 双井（登记行，drive [3, 12]）和力矩单摆（drive [0.2, 0.6]），每场景 200 条测试、300 条合并 ARX 训练轨迹，没走生成后验收。条文：<code>unified-plan/stage-plan/2026-12-16_stage1-relative-judgement-prereg.md</code> §12、§14；<code>2026-12-17_classical-four-systems-supplementary-prereg.md</code>（t3）。"
+  "en": "All figures and numbers on this page are regenerated by <code>scripts/exam/make_all.sh</code> from the v1.4 simulator code (to be released with the paper). Data: v1.4 double well (drive range [3, 12]) and torque pendulum (drive range [0.2, 0.6]), 200 test and 300 pooled-ARX training trajectories per scene, without the post-generation acceptance step. Protocol: Stage 1 pre-registration v2.0, §12 and §14; four-system supplementary pre-registration.",
+  "zh": "本页所有图和数字由 <code>scripts/exam/make_all.sh</code> 用 v1.4 仿真器代码重新生成（代码随论文公开）。数据：v1.4 双井（驱动范围 [3, 12]）和力矩单摆（驱动范围 [0.2, 0.6]），每场景 200 条测试、300 条合并 ARX 训练轨迹，没走生成后验收。条文：Stage 1 预登记 v2.0 §12、§14；四系统补充预登记。"
  }
 });

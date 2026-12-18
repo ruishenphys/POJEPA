@@ -25,8 +25,8 @@ SITE.add({
   "zh": "桌面沙盒：给世界模型用的可复现物理仿真器"
  },
  "sim.subtitle": {
-  "en": "A pusher and one to four rigid objects on a 1 m table, simulated with MuJoCo. The same code generates our training data and is offered to other researchers as an interactive simulator: twelve ready-made experiments, every physical parameter adjustable, step-by-step and Gymnasium interfaces, and paired rollouts that differ only in the action.",
-  "zh": "一根推杆和一到四个刚体在 1 米见方的桌面上，用 MuJoCo 仿真。同一份代码既生成我们的训练数据，也作为可交互仿真器提供给其他研究者：12 个现成实验、所有物理参数可调、逐步接口和 Gymnasium 接口，以及只在动作上不同的成对样本。"
+  "en": "A pusher and one to four rigid objects on a 1 m table, simulated with the MuJoCo physics engine. Its physics core is a copy of the generator of our training data, and it is offered to other researchers as an interactive simulator: twelve ready-made experiments, every physical parameter adjustable, step-by-step and Gymnasium (standard reinforcement-learning environment) interfaces, and paired rollouts that differ only in the action.",
+  "zh": "一根推杆和一到四个刚体在 1 米见方的桌面上，用 MuJoCo 物理引擎仿真。它的物理内核是我们训练数据生成器的拷贝，同时作为可交互仿真器提供给其他研究者：12 个现成实验、所有物理参数可调、逐步接口和 Gymnasium（强化学习的标准环境接口）接口，以及只在动作上不同的成对样本。"
  },
  "sim.btn.glance": {
   "en": "12 experiments at a glance",
@@ -89,8 +89,8 @@ SITE.add({
   "zh": "把动作的作用单独拿出来"
  },
  "sim.toc.8": {
-  "en": "Every action must be visible",
-  "zh": "每段动作都要看得见"
+  "en": "Every pusher command has a visible effect",
+  "zh": "每段推杆指令都看得见"
  },
  "sim.toc.9": {
   "en": "Known limitations",
@@ -169,8 +169,64 @@ SITE.add({
   "zh": "和数据集的关系"
  },
  "sim.kv.rel.v": {
-  "en": "the simulator's physics core is the dataset generator itself, so the simulator and the training data share one physics",
-  "zh": "仿真器的物理内核就是数据集生成器本身，仿真器和训练数据是同一套物理"
+  "en": "the simulator's physics core is a byte-for-byte copy of the sandbox data generator. The copy in the current package predates the three latest data changes (Section 10); once it is refreshed, the simulator reproduces the training data exactly",
+  "zh": "仿真器的物理内核是沙盒数据生成器的逐字节拷贝。现在包里的拷贝早于最新三项数据改动（第 10 节）；更新拷贝后，仿真器就能逐位复现训练数据"
+ },
+ "sim.s1.time.h": {
+  "en": "Time scales: sandbox versus the physics dataset",
+  "zh": "时间尺度：沙盒与物理数据集对照"
+ },
+ "sim.tt.sb": {
+  "en": "Tabletop sandbox (this page)",
+  "zh": "桌面沙盒（本页）"
+ },
+ "sim.tt.ds": {
+  "en": "Physics dataset scenes (Dataset page)",
+  "zh": "物理数据集场景（数据集页）"
+ },
+ "sim.tt.r1": {
+  "en": "One control tick",
+  "zh": "一拍控制"
+ },
+ "sim.tt.r2": {
+  "en": "Ticks per clip",
+  "zh": "每条拍数"
+ },
+ "sim.tt.r2a": {
+  "en": "32 (4 s)",
+  "zh": "32（4 s）"
+ },
+ "sim.tt.r2b": {
+  "en": "64 (16 s)",
+  "zh": "64（16 s）"
+ },
+ "sim.tt.r3": {
+  "en": "Context the model reads before predicting",
+  "zh": "模型预测前读的上下文"
+ },
+ "sim.tt.r3a": {
+  "en": "8 ticks (1 s)",
+  "zh": "8 拍（1 s）"
+ },
+ "sim.tt.r3b": {
+  "en": "32 ticks (8 s)",
+  "zh": "32 拍（8 s）"
+ },
+ "sim.tt.r4": {
+  "en": "Image",
+  "zh": "图像"
+ },
+ "sim.tt.r5": {
+  "en": "Visibility check measures",
+  "zh": "可见性检查看的是"
+ },
+ "sim.tt.r5a": {
+  "en": "the pusher (Section 8)",
+  "zh": "推杆（第 8 节）"
+ },
+ "sim.tt.r5b": {
+  "en": "every body (the dataset rule)",
+  "zh": "所有物体（数据集规则）"
  },
  "sim.s1.legend": {
   "en": "How to read the videos: every clip has a title naming the scene and one line of physics; boxed labels name each object (shape, mass); arrows show the pusher's command (blue), object velocity (orange) and external forces (purple); green arrows mark downhill on a tilted table. Annotations are drawn with the camera's exact projection.",
@@ -605,16 +661,16 @@ SITE.add({
   "zh": "质量、摩擦、推力上限对位移的热图"
  },
  "sim.fig.sweep": {
-  "en": "<b>One parameter sweep, 18 runs.</b> A box is pushed at 0.25 m/s for 3 s; rows vary its mass, columns its friction μ, the two panels the pusher's force limit. Each cell gives the distance travelled and whether μmg is below the limit. At the 2 N limit used in the dataset, the two cells with μmg above the limit stay put (1.2 cm and 0.1 cm), and the cell just below it (1.96 N) moves only 6.5 cm; at 5 N all nine move. Distances above 75 cm include sliding after the pusher stops.",
-  "zh": "<b>一次参数扫描，18 次运行。</b>以 0.25 m/s 推一个箱子 3 s；行是质量，列是摩擦系数 μ，左右两图是推力上限。每格写滑行距离，以及 μmg 是否低于上限。数据集用的 2 N 上限下，μmg 超过上限的两格推不动（1.2 cm、0.1 cm），刚好低于上限（1.96 N）的一格只走 6.5 cm；上限 5 N 时九格都能推动。超过 75 cm 的距离包含推杆停下后的滑行。"
+  "en": "<b>One parameter sweep, 18 runs.</b> A box is pushed at 0.25 m/s for 3 s; rows vary its mass, columns its friction μ, the two panels the pusher's force limit. Each cell gives the distance travelled and whether μmg is below the limit. At the 2 N limit used in the dataset, the two cells with μmg above the limit only creep (1.2 cm and 0.1 cm, the slow soft-contact creep of Section 9), and the cell just below it (1.96 N) moves only 6.5 cm; at 5 N all nine move. Distances above 75 cm include sliding after the pusher stops.",
+  "zh": "<b>一次参数扫描，18 次运行。</b>以 0.25 m/s 推一个箱子 3 s；行是质量，列是摩擦系数 μ，左右两图是推力上限。每格写滑行距离，以及 μmg 是否低于上限。数据集用的 2 N 上限下，μmg 超过上限的两格只是慢慢蠕动（1.2 cm、0.1 cm，即第 9 节的软接触蠕动），刚好低于上限（1.96 N）的一格只走 6.5 cm；上限 5 N 时九格都能推动。超过 75 cm 的距离包含推杆停下后的滑行。"
  },
  "sim.figlabel15": {
   "en": "Figure 15.",
   "zh": "图 15."
  },
  "sim.s4.t": {
-  "en": "<b>Takeaway.</b> Outcomes switch exactly where μmg crosses the available force, so the parameters are physical knobs, not cosmetic ones.",
-  "zh": "<b>结论：</b>结果恰好在 μmg 越过可用推力的地方翻转，说明这些参数是真正的物理旋钮，不是装饰。"
+  "en": "<b>Takeaway.</b> Outcomes switch where μmg crosses the available force: below it the box travels tens of centimetres, above it only a centimetre or less of soft-contact creep. The parameters are physical knobs, not cosmetic ones.",
+  "zh": "<b>结论：</b>结果在 μmg 越过可用推力的地方翻转：低于它箱子走几十厘米，高于它只有 1 厘米以内的软接触蠕动。这些参数是真正的物理旋钮，不是装饰。"
  },
  "sim.s5.h": {
   "en": "When nothing moves",
@@ -665,8 +721,8 @@ SITE.add({
   "zh": "图 18."
  },
  "sim.s5.t": {
-  "en": "<b>Takeaway.</b> No motion appears exactly when friction should win. These cases are part of the physics a model must learn, and the simulator can produce them on demand.",
-  "zh": "<b>结论：</b>不动恰好出现在摩擦应当胜出的时候。这类情形是模型必须学会的物理，仿真器可以按需生成。"
+  "en": "<b>Takeaway.</b> Motion stops (up to slow creep) where friction should win. These cases are part of the physics a model must learn, and the simulator can produce them on demand.",
+  "zh": "<b>结论：</b>在摩擦应当胜出的地方物体就停住（只剩缓慢蠕动）。这类情形是模型必须学会的物理，仿真器可以按需生成。"
  },
  "sim.s6.h": {
   "en": "How to use it",
@@ -785,16 +841,16 @@ SITE.add({
   "zh": "训练数据里的成对样本"
  },
  "sim.s7.p2": {
-  "en": "In the dataset each of the 1,600 training trajectories gets one branch. The fork is drawn among the trajectory's action-segment boundaries between ticks 8 and 24; after it the branch draws new actions with the generator's own rule from a separate random stream, and passes the same visibility check as every trajectory (Section 8). The branches only add data: the loss and all compared models are unchanged. A training window taken from a branch is used only if it looks past the first differing action; earlier windows would be exact copies of the parent's.",
-  "zh": "数据集里 1600 条训练轨迹每条配一个分支。分叉点在该轨迹第 8–24 拍之间的动作段边界里抽；分叉后，分支用独立随机流、按生成器自己的规则抽新动作，并和所有轨迹一样过可见性检查（第 8 节）。分支只是增加数据：损失和所有对比模型都不变。从分支上取的训练窗口，只有看过第一处不同动作时才用；更早的窗口和母轨迹完全一样。"
+  "en": "In the dataset each of the 1,600 training trajectories gets one branch. The fork is drawn among the trajectory's action-segment boundaries between ticks 8 and 24; after it the branch draws new actions with the generator's own rule from a separate random stream, and passes the same pusher visibility check as every sandbox trajectory (Section 8). The branches only add data: the loss and all compared models are unchanged. A training window taken from a branch is used only if it looks past the first differing action; earlier windows would be exact copies of the parent's.",
+  "zh": "数据集里 1600 条训练轨迹每条配一个分支。分叉点在该轨迹第 8–24 拍之间的动作段边界里抽；分叉后，分支用独立随机流、按生成器自己的规则抽新动作，并和所有沙盒轨迹一样过推杆可见性检查（第 8 节）。分支只是增加数据：损失和所有对比模型都不变。从分支上取的训练窗口，只有看过第一处不同动作时才用；更早的窗口和母轨迹完全一样。"
  },
  "sim.fig.tt7a.aria": {
   "en": "Dataset pair: training trajectory 2 and its branch",
   "zh": "数据集成对样本：训练第 2 条和它的分支"
  },
  "sim.fig.tt7a": {
-  "en": "<b>A dataset pair</b>, training trajectory #2: the original (left) and its branch (right) are identical until the fork, then the pusher's actions differ and the two spheres end in different places.",
-  "zh": "<b>一对数据集样本</b>，训练第 2 条：原轨迹（左）和分支（右）分叉前完全相同，之后推杆动作不同，两个球最后停在不同位置。"
+  "en": "<b>A dataset pair</b>, training trajectory #2 (labelled “id 1” in the video, which counts from 0): the original (left) and its branch (right) are identical until the fork, then the pusher's actions differ and the two spheres end in different places.",
+  "zh": "<b>一对数据集样本</b>，训练第 2 条（视频里标“id 1”，从 0 数）：原轨迹（左）和分支（右）分叉前完全相同，之后推杆动作不同，两个球最后停在不同位置。"
  },
  "sim.figlabel22": {
   "en": "Figure 22.",
@@ -805,8 +861,8 @@ SITE.add({
   "zh": "数据集成对样本：训练第 15 条"
  },
  "sim.fig.tt7b": {
-  "en": "<b>A dataset pair</b>, training trajectory #15: after the fork the branch pushes the orange block on a different path.",
-  "zh": "<b>一对数据集样本</b>，训练第 15 条：分叉后分支把橙色方块推向另一条路线。"
+  "en": "<b>A dataset pair</b>, training trajectory #15 (“id 14” in the video): after the fork the branch pushes the orange block on a different path.",
+  "zh": "<b>一对数据集样本</b>，训练第 15 条（视频里 “id 14”）：分叉后分支把橙色方块推向另一条路线。"
  },
  "sim.figlabel23": {
   "en": "Figure 23.",
@@ -837,16 +893,16 @@ SITE.add({
   "zh": "图 25."
  },
  "sim.s7.bad": {
-  "en": "<b>Limitation we report.</b> With the current action distribution, only 42 % of branches move an object within 1 s after the fork (60 % by the end of the clip); in the rest only the pusher differs. Fifteen branches fork so late that no training window can use them. Two such cases are shown below.",
-  "zh": "<b>我们如实报告的局限。</b>按现在的动作分布，分叉后 1 s 内推动了物体的分支只有 42%（到片尾 60%），其余只有推杆不同。有 15 条分支分叉太晚，没有训练窗口能用上。下面是两个这样的例子。"
+  "en": "<b>Limitation we report.</b> With the current action distribution, only 42 % of branches move an object within 1 s after the fork (60 % by the end of the clip); in the rest only the pusher differs. Fifteen branches fork so late that no training window can use them. This follows from the current random action distribution, not from the pairing itself; whether branch actions should be aimed at an object is an open design choice. Two such cases are shown below.",
+  "zh": "<b>我们如实报告的局限。</b>按现在的动作分布，分叉后 1 s 内推动了物体的分支只有 42%（到片尾 60%），其余只有推杆不同。有 15 条分支分叉太晚，没有训练窗口能用上。这来自现在的随机动作分布，不是成对做法本身的问题；分支动作要不要瞄准物体，是还没定的设计选择。下面是两个这样的例子。"
  },
  "sim.fig.tt7c.aria": {
   "en": "Counterexample: the branch moves only the pusher",
   "zh": "反例：分支只动了推杆"
  },
  "sim.fig.tt7c": {
-  "en": "<b>Counterexample</b>, training trajectory #1: after the fork the branch moves only the pusher; no object is touched.",
-  "zh": "<b>反例</b>，训练第 1 条：分叉后分支只有推杆在动，没有碰到任何物体。"
+  "en": "<b>Counterexample</b>, training trajectory #1 (“id 0” in the video): after the fork the branch moves only the pusher; no object is touched.",
+  "zh": "<b>反例</b>，训练第 1 条（视频里 “id 0”）：分叉后分支只有推杆在动，没有碰到任何物体。"
  },
  "sim.figlabel26": {
   "en": "Figure 26.",
@@ -881,24 +937,24 @@ SITE.add({
   "zh": "<b>结论：</b>成对样本给模型提供了只由动作造成的干净差别；但按现在的动作分布，不到一半在 1 秒内改变了物体，这限制了它们能补充的动作信号。"
  },
  "sim.s8.h": {
-  "en": "Every action must be visible",
-  "zh": "每段动作都要看得见"
+  "en": "Every pusher command must have a visible effect",
+  "zh": "每段推杆指令都要有看得见的效果"
  },
  "sim.s8.q": {
   "en": "<b>Question.</b> How do we guarantee that every action in the data has an effect a model can see?",
   "zh": "<b>本节回答：</b>怎样保证数据里的每段动作都有模型看得见的效果？"
  },
  "sim.s8.m": {
-  "en": "<b>Post-generation check.</b> After a trajectory is simulated, each action segment is compared with a copy of the run in which that segment is set to zero. If the pusher's position differs by less than 3.63 pixels (the dataset-wide visibility threshold 3σ with σ = 1.21 px, at 220 px per metre) in the following 2 s, the segment is invisible, and the whole trajectory is discarded and regenerated with a new seed (all coefficients, initial states and actions redrawn). This rule applies to every system of the dataset.",
-  "zh": "<b>生成后检查。</b>每条轨迹仿真完后，把每个动作段与“这段置零”的副本比较。如果之后 2 s 内推杆位置差不到 3.63 像素（数据集统一的可见性阈值 3σ，σ = 1.21 px，按每米 220 像素），这段就算看不见，整条轨迹丢掉、换种子重新生成（系数、初值、动作全部重抽）。这条规则适用于数据集的所有系统。"
+  "en": "<b>Post-generation check.</b> After a trajectory is simulated, each action segment is compared with a copy of the run in which that segment is set to zero. If the <b>pusher's</b> position differs by less than 3.63 pixels during the segment and the following 2 s, the segment is invisible, and the whole trajectory is discarded and regenerated with a new seed (all coefficients, initial states and actions redrawn). The threshold is the same as in the physics dataset: 3σ, where σ = 1.21 px is the position error of a linear readout from the frozen video encoder (220 px per metre). <b>The criterion differs from the dataset's:</b> there the largest displacement of any body counts, here only the pusher's, because the action drives the pusher directly. A visible pusher does not guarantee that an object moves; Section 7 reports how often branches move an object.",
+  "zh": "<b>生成后检查。</b>每条轨迹仿真完后，把每个动作段与“这段置零”的副本比较。如果这段和之后 2 s 内<b>推杆</b>位置差不到 3.63 像素，这段就算看不见，整条轨迹丢掉、换种子重新生成（系数、初值、动作全部重抽）。阈值与物理数据集相同：3σ，σ = 1.21 px 是冻结视频编码器加线性读出的位置误差（每米 220 像素）。<b>判据和数据集不同：</b>数据集看所有物体里最大的位移，这里只看推杆，因为动作直接驱动的是推杆。推杆看得见不等于物体动了；分支多大比例推动了物体，见第 7 节。"
  },
  "sim.fig.tt6a.aria": {
   "en": "Rejected trajectory: the pusher is blocked",
   "zh": "被丢的轨迹：推杆被挡住"
  },
  "sim.fig.tt6a": {
-  "en": "<b>Rejected</b>, training trajectory #3323 (first draw): left with the segment at tick 9, right with it set to zero. The pusher is wedged against the pink block, so the segment changes nothing visible.",
-  "zh": "<b>被丢</b>，训练第 3323 条第一次抽样：左边带第 9 拍这段，右边把它置零。推杆被粉色方块卡住，这段没有任何看得见的变化。"
+  "en": "<b>Rejected</b>, training trajectory #3323 (“train 3322” in the video, which counts from 0; first draw): left with the segment at tick 9, right with it set to zero. The pusher is wedged against the pink block, so the segment changes nothing visible.",
+  "zh": "<b>被丢</b>，训练第 3323 条（视频里 “train 3322”，从 0 数）第一次抽样：左边带第 9 拍这段，右边把它置零。推杆被粉色方块卡住，这段没有任何看得见的变化。"
  },
  "sim.figlabel29": {
   "en": "Figure 29.",
@@ -909,7 +965,7 @@ SITE.add({
   "zh": "重新生成后通过的轨迹"
  },
  "sim.fig.tt6b": {
-  "en": "<b>Regenerated and accepted</b>: the same trajectory number after one redraw.",
+  "en": "<b>Regenerated and accepted</b>: the same trajectory number after one redraw (“attempt 1” in the video).",
   "zh": "<b>重新生成后通过</b>：同一编号重抽一次后的轨迹。"
  },
  "sim.figlabel30": {
@@ -964,89 +1020,29 @@ SITE.add({
   "en": "<b>Simulator-only features.</b> External forces, large tilts and mid-run interventions exist only in the simulator; the dataset does not use them.",
   "zh": "<b>只在仿真器里的功能。</b>外力、大倾角和中途干预只在仿真器里有，数据集不用。"
  },
- "sim.seg.SIM1": {
-  "en": "Interactive simulator around the dataset generator (step, rewind, paired rollouts)",
-  "zh": "包在数据集生成器外的可交互仿真器（逐步、回退、成对回放）"
- },
- "sim.segv.SIM1": {
-  "en": "14 tests; six dataset trajectories reproduced bit for bit",
-  "zh": "14 项测试；六条数据集轨迹逐位复现"
- },
- "sim.seg.SIM2": {
-  "en": "Research package: 12 experiments, Gymnasium, command line",
-  "zh": "科研代码包：12 类实验、Gymnasium、命令行"
- },
- "sim.segv.SIM2": {
-  "en": "41 tests pass (re-run for this page)",
-  "zh": "41 项测试通过（为本页重跑）"
- },
- "sim.seg.TT6": {
-  "en": "Visibility check after generation (Section 8)",
-  "zh": "生成后可见性检查（第 8 节）"
- },
- "sim.segv.TT6": {
-  "en": "14 tests; 15 of 15 deliberate bugs caught",
-  "zh": "14 项测试；15 处故意改坏全部抓到"
- },
- "sim.seg.TT7": {
-  "en": "Paired samples, generation (Section 7)",
-  "zh": "成对样本生成（第 7 节）"
- },
- "sim.segv.TT7": {
-  "en": "30 tests; 15 of 15 deliberate bugs caught",
-  "zh": "30 项测试；15 处故意改坏全部抓到"
- },
- "sim.seg.TT8": {
-  "en": "Paired samples in the training data and window rule",
-  "zh": "成对样本进训练数据和取窗口规则"
- },
- "sim.segv.TT8": {
-  "en": "15 tests; 15 of 15 deliberate bugs caught",
-  "zh": "15 项测试；15 处故意改坏全部抓到"
- },
  "sim.s10.h": {
   "en": "Status",
   "zh": "当前状态"
  },
  "sim.s10.warn": {
-  "en": "<b>Not yet released.</b> All parts are verified on CPU and wait for an independent code review before they are merged. Numbers and clips may change after review. The released package still uses an earlier version of the generator; the three newest data changes (minimum pusher strength, the visibility check and paired samples) are not yet copied into it, so the dataset replay in Section 2 shows that earlier draw.",
-  "zh": "<b>尚未发布。</b>各部分都做了 CPU 验证，在等独立代码审核，审核后才合入；数字和视频之后可能变。代码包用的还是较早版本的生成器，最新三项数据改动（推杆最小强度、可见性检查、成对样本）还没拷进去，所以第 2 节的数据集回放是那个早期版本的抽样。"
- },
- "sim.st.what": {
-  "en": "Part",
-  "zh": "部分"
- },
- "sim.st.head": {
-  "en": "Commit",
-  "zh": "提交"
- },
- "sim.st.ver": {
-  "en": "Verification",
-  "zh": "验证"
- },
- "sim.st.state": {
-  "en": "State",
-  "zh": "状态"
+  "en": "<b>Not yet released.</b> The simulator is still being checked before release; numbers and videos on this page may change. The package currently carries an earlier copy of the data generator; the three latest data changes (a minimum pusher strength, the visibility check of Section 8 and the paired samples of Section 7) are not yet copied into it, so the dataset replay in Section 2 shows that earlier version.",
+  "zh": "<b>尚未发布。</b>仿真器在发布前仍在核查，本页的数字和视频之后可能变。代码包里目前是较早的数据生成器拷贝，最新三项数据改动（推杆最小强度、第 8 节的可见性检查、第 7 节的成对样本）还没拷进去，所以第 2 节的数据集回放是那个早期版本。"
  },
  "sim.s10.todo": {
   "en": "Before release",
   "zh": "发布前"
  },
- "sim.todo1": {
-  "en": "Code review of the five parts above, then merge.",
-  "zh": "上面五部分过代码审核，然后合入。"
- },
- "sim.todo2": {
-  "en": "Copy the newest generator into the package and make the training code import it from there, so there is a single source.",
-  "zh": "把最新生成器拷进代码包，并让训练代码从包里引用，做到单一来源。"
+ "sim.todo1b": {
+  "en": "Finish the code checks and refresh the package's copy of the generator, so that the simulator and the training data come from one source.",
+  "zh": "完成代码核查，更新代码包里的生成器拷贝，让仿真器和训练数据出自同一来源。"
  },
  "sim.todo3": {
-  "en": "Decide the licence, a standalone public repository, the PyPI name, and whether to add an in-browser interactive version.",
-  "zh": "定开源协议、独立公开仓库、PyPI 包名，以及要不要做浏览器内的交互版。"
+  "en": "Decide the licence, a standalone public repository, the PyPI (Python Package Index) name, and whether to add an in-browser interactive version.",
+  "zh": "定开源协议、独立公开仓库、PyPI（Python 包索引）包名，以及要不要做浏览器内的交互版。"
  },
  "sim.todo4": {
-  "en": "Re-encode the sandbox data with the paired samples (4,400 trajectories, about 105 GB of features) and connect it to training and evaluation.",
-  "zh": "带成对样本重新编码沙盒数据（4400 条，特征约 105 GB），并接进训练和评测。"
+  "en": "Re-encode the sandbox data with the paired samples: 4,400 trajectories = 3,200 training (1,600 originals + 1,600 branches) + 200 validation + 200 test + 4 held-out test sets of 200 (new object pairs, more objects, heavier objects, other friction); about 105 GB of encoder features. Then connect it to training and evaluation.",
+  "zh": "带成对样本重新编码沙盒数据：4400 条 = 训练 3200（1600 条原轨迹 + 1600 条分支）+ 验证 200 + 测试 200 + 4 个各 200 条的留出测试集（新物体组合、更多物体、更重物体、其他摩擦）；编码特征约 105 GB。然后接进训练和评测。"
  },
  "sim.soon": {
   "en": "Reserved: an in-browser interactive sandbox, and world-model predictions side by side with the simulator.",

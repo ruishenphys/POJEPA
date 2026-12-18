@@ -13,8 +13,8 @@ SITE.add({
   "zh": "17 个经典力学场景，从一个滑动的冰球排到耦合振子，顺序和力学教材一致。每个场景都把系数（质量、摩擦、劲度）藏起来，每一推都按标定保证在画面上留下看得见的后果。"
  },
  "dataset.meta": {
-  "en": "Specification v1.4 · 17 December 2026 · simulation checks done; trajectories not yet generated at scale, encoded or trained on",
-  "zh": "规格 v1.4 · 2026-12-17 · 仿真核对已完成；轨迹还没有批量生成、编码，也还没训练"
+  "en": "Specification v1.4 · December 2026 · scene parameters checked in simulation (open points listed per scene); the full dataset is not yet generated, encoded or trained on",
+  "zh": "规格 v1.4 · 2026 年 12 月 · 场景参数已在仿真里核对（未决点逐场景列出）；完整数据集还没生成、编码，也还没训练"
  },
  "dataset.status_top": {
   "en": "<b>Status.</b> The specification and all scene parameters below are checked in simulation; the code is pending an external code review. Two spring-network scenes (dumbbell, triangle) are being revised to use paired, equal and opposite pushes; their videos show the version before that change. All numbers are simulation checks, not training results.",
@@ -265,15 +265,15 @@ SITE.add({
   "zh": "波"
  },
  "dataset.lad_extra": {
-  "en": "<b>+ Appended, beyond the textbook:</b> <a href=\"#double_well\">double well</a> (overdamped motion with two stable states), kept from Stage 1.",
-  "zh": "<b>+ 附加（超出基础教材）：</b><a href=\"#double_well\">双井</a>（有两个稳定状态的过阻尼运动），沿用 Stage 1 的场景。"
+  "en": "<b>+ Appended, beyond the textbook:</b> <a href=\"#double_well\">double well</a> (overdamped motion with two stable states), kept from the main study.",
+  "zh": "<b>+ 附加（超出基础教材）：</b><a href=\"#double_well\">双井</a>（有两个稳定状态的过阻尼运动），沿用主研究的场景。"
  },
  "dataset.figlabel1": {
   "en": "Figure 1.",
   "zh": "图 1."
  },
  "dataset.lad_cap": {
-  "en": "<b>Yes, the order is the textbook's.</b> Each coloured block is a chapter we cover; it becomes one <i>system</i>, and its <i>scenes</i> go from simple to complex, each adding one physical ingredient. Grey chapters are planned but not in the first batch. Click a scene to jump to it.",
+  "en": "<b>The scene order follows the textbook.</b> Each coloured block is a chapter we cover; it becomes one <i>system</i>, and its <i>scenes</i> go from simple to complex, each adding one physical ingredient. Grey chapters are planned but not in the first batch. Click a scene to jump to it.",
   "zh": "<b>顺序就是教材的顺序。</b>每个彩色块是我们覆盖的一章，它对应一个<i>系统</i>；系统里的<i>场景</i>从简单到复杂，每往后一个多一样物理。灰色的章节已列入计划，不在第一批。点场景可跳转。"
  },
  "dataset.tab_sys_cap": {
@@ -289,8 +289,8 @@ SITE.add({
   "zh": "场景，从简单到复杂"
  },
  "dataset.th_learn": {
-  "en": "What is learned",
-  "zh": "学什么"
+  "en": "Physical phenomenon tested",
+  "zh": "考的物理现象"
  },
  "dataset.sys0_n": {
   "en": "Kinematics (ch. 3–4)",
@@ -352,6 +352,14 @@ SITE.add({
   "en": "overdamped motion, bistability",
   "zh": "过阻尼运动，双稳态"
  },
+ "dataset.figlabel2": {
+  "en": "Figure 2.",
+  "zh": "图 2."
+ },
+ "dataset.struct_cap": {
+  "en": "<b>What one training example is.</b> A scene produces many trajectories; each trajectory is a 16-second video with one action per tick. Training and the exam cut it into windows: the model reads a 32-tick context (frames and actions), then predicts the next 8 or 16 ticks from the future actions alone. Hidden coefficients must be inferred from the context.",
+  "zh": "<b>一个训练样本是什么。</b>一个场景生成很多条轨迹；每条轨迹是一段 16 秒的视频，每个 tick 一个动作。训练和考卷都把它切成窗口：模型先读 32 tick 的上下文（画面和动作），再只凭未来的动作预测接下来 8 或 16 个 tick。隐藏的系数只能从上下文里推断。"
+ },
  "dataset.design_p2": {
   "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later systems of the book (energy, rotation, gravitation, waves, the MuJoCo sandbox) are listed but not scheduled for the first batch.",
   "zh": "每条轨迹 64 个控制 tick（每 tick 0.25 秒，共 16 秒），画面 256 × 256 像素；模型先读登记的 32 tick 上下文再预测，系数不告诉模型。每个训练场景起步 2000 条（训练 1600 / 验证 200 / 测试 200）；学习曲线显示没饱和就往训练里加。教材后面的系统（能量、转动、引力、波、MuJoCo 沙盒综合）已列进目录，不在第一批。"
@@ -385,8 +393,8 @@ SITE.add({
   "zh": "从静止开始恒力推"
  },
  "dataset.cls_B": {
-  "en": "short pulse of 1–4 ticks",
-  "zh": "1–4 tick 的短脉冲"
+  "en": "a series of short pulses, each 1–4 ticks, separated by rests",
+  "zh": "一串短脉冲，每个 1–4 tick，中间停开"
  },
  "dataset.cls_C": {
   "en": "free evolution after a prefix",
@@ -436,9 +444,9 @@ SITE.add({
   "en": "Difference between with and without the segment, per tick",
   "zh": "有/无这段动作的位置差随 tick 变化"
  },
- "dataset.figlabel2": {
-  "en": "Figure 2.",
-  "zh": "图 2."
+ "dataset.figlabel3": {
+  "en": "Figure 3.",
+  "zh": "图 3."
  },
  "dataset.crit0_cap": {
   "en": "<b>A pass on the end-point corner.</b> Push one puck, end-point corner (heaviest mass, largest friction and drag), id 30400, segment ticks 1–10. White rings: where the puck would be without this segment. Largest difference in the window 17.84 px against the 3.63 px line → <b>kept</b>.",
@@ -452,9 +460,9 @@ SITE.add({
   "en": "Difference between with and without the segment, per tick",
   "zh": "有/无这段动作的位置差随 tick 变化"
  },
- "dataset.figlabel3": {
-  "en": "Figure 3.",
-  "zh": "图 3."
+ "dataset.figlabel4": {
+  "en": "Figure 4.",
+  "zh": "图 4."
  },
  "dataset.crit1_cap": {
   "en": "<b>Rejected: the push presses the puck into the wall.</b> Push one puck, end-point corner (heaviest mass, largest friction and drag), id 30859, segment ticks 30–45. White rings: where the puck would be without this segment. Largest difference in the window 1.08 px against the 3.63 px line → <b>whole trajectory regenerated</b>.",
@@ -489,24 +497,28 @@ SITE.add({
   "zh": "视频下方的条：tick 计数（每 tick 0.25 秒）和动作 u 的指针（单摆是力矩条）；“rest” 表示没有动作。"
  },
  "dataset.leg5": {
-  "en": "Still image before a video starts: the last frame with each body's whole path (yellow → red = early → late) and a yellow square at its start.",
-  "zh": "视频开始前的静图：最后一帧，叠上每个物体的完整路径（黄 → 红 = 早 → 晚），黄色小方块是起点。"
+  "en": "Still image before you press play: the last frame with each body's whole path (yellow → red = early → late) and a yellow square at its start.",
+  "zh": "按播放前的静图：最后一帧，叠上每个物体的完整路径（黄 → 红 = 早 → 晚），黄色小方块是起点。"
+ },
+ "dataset.leg6": {
+  "en": "<b>What the model sees:</b> only the plain rendered frame (bodies, white ring on the pushed body, walls inside the picture) and the action numbers. Arrows, paths, the tilt square, the strip and all text are drawn for readers only.",
+  "zh": "<b>模型看到什么：</b>只有原始渲染画面（物体、受推物体上的白环、画面里的墙）和动作数值。箭头、路径、倾斜框、下方条和所有文字都只画给读者看。"
  },
  "dataset.tilt_single_puck_aria0": {
   "en": "Sample 1 of Tilting table: a puck speeds up steadily",
   "zh": "倾斜桌面：冰球匀加速 样例 1"
  },
  "dataset.tilt_single_puck_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class B (short pulse); action on in 16 of 64 ticks; largest per-tick step 5.2 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 B（短脉冲）；64 tick 里 16 个 tick 有动作；单 tick 最大位移 5.2 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 16 of 64 ticks; largest per-tick step 5.2 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 16 个 tick 有动作；单 tick 最大位移 5.2 像素。"
  },
  "dataset.tilt_single_puck_aria1": {
   "en": "Sample 2 of Tilting table: a puck speeds up steadily",
   "zh": "倾斜桌面：冰球匀加速 样例 2"
  },
  "dataset.tilt_single_puck_cap1": {
-  "en": "Training trajectory 2 (internal id 1), protocol class E (random pushes with rests); action on in 34 of 64 ticks; largest per-tick step 11.1 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 E（随机推、推完停）；64 tick 里 34 个 tick 有动作；单 tick 最大位移 11.1 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 34 of 64 ticks; largest per-tick step 11.1 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 34 个 tick 有动作；单 tick 最大位移 11.1 像素。"
  },
  "dataset.tilt_single_puck_learn_l": {
   "en": "Learns",
@@ -569,8 +581,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.pending_codex": {
-  "en": "pending code review",
-  "zh": "待代码审核"
+  "en": "code still under review",
+  "zh": "代码仍在审核"
  },
  "dataset.tilt_single_puck_phys": {
   "en": "A puck on a table that can be tilted. Tilting gives the puck a constant acceleration, the same for any mass; with the table level it glides and slows down by friction.",
@@ -601,16 +613,16 @@ SITE.add({
   "zh": "抛出的小球：重力下走抛物线 样例 1"
  },
  "dataset.projectile_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class B (short pulse); action on in 37 of 64 ticks; largest per-tick step 19.4 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 B（短脉冲）；64 tick 里 37 个 tick 有动作；单 tick 最大位移 19.4 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 37 of 64 ticks; largest per-tick step 19.4 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 37 个 tick 有动作；单 tick 最大位移 19.4 像素。"
  },
  "dataset.projectile_aria1": {
   "en": "Sample 2 of Thrown ball: a parabola under gravity",
   "zh": "抛出的小球：重力下走抛物线 样例 2"
  },
  "dataset.projectile_cap1": {
-  "en": "Training trajectory 2 (internal id 1), protocol class E (random pushes with rests); action on in 45 of 64 ticks; largest per-tick step 16.5 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 E（随机推、推完停）；64 tick 里 45 个 tick 有动作；单 tick 最大位移 16.5 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 45 of 64 ticks; largest per-tick step 16.5 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 45 个 tick 有动作；单 tick 最大位移 16.5 像素。"
  },
  "dataset.projectile_learn_l": {
   "en": "Learns",
@@ -685,16 +697,16 @@ SITE.add({
   "zh": "倾斜桌面上几个冰球：不管多重，加速一样快 样例 1"
  },
  "dataset.tilt_many_pucks_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class B (short pulse); action on in 19 of 64 ticks; largest per-tick step 11.0 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 B（短脉冲）；64 tick 里 19 个 tick 有动作；单 tick 最大位移 11.0 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class B (short pulse); action on in 19 of 64 ticks; largest per-tick step 11.0 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 19 个 tick 有动作；单 tick 最大位移 11.0 像素。"
  },
  "dataset.tilt_many_pucks_aria1": {
   "en": "Sample 2 of Tilting table, several pucks: all speed up equally, whatever their mass",
   "zh": "倾斜桌面上几个冰球：不管多重，加速一样快 样例 2"
  },
  "dataset.tilt_many_pucks_cap1": {
-  "en": "Training trajectory 3 (internal id 2), protocol class A (push, then release); action on in 31 of 64 ticks; largest per-tick step 4.6 px.",
-  "zh": "训练第 3 条（底层编号 2），动作类 A（推一下再放手）；64 tick 里 31 个 tick 有动作；单 tick 最大位移 4.6 像素。"
+  "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class A (push, then release); action on in 31 of 64 ticks; largest per-tick step 4.6 px.",
+  "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 31 个 tick 有动作；单 tick 最大位移 4.6 像素。"
  },
  "dataset.tilt_many_pucks_learn_l": {
   "en": "Learns",
@@ -765,16 +777,16 @@ SITE.add({
   "zh": "推一个冰球：F = ma，推完被摩擦停住 样例 1"
  },
  "dataset.push_single_puck_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class A (push, then release); action on in 32 of 64 ticks; largest per-tick step 28.5 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 A（推一下再放手）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 28.5 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A (push, then release); action on in 32 of 64 ticks; largest per-tick step 28.5 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 28.5 像素。"
  },
  "dataset.push_single_puck_aria1": {
   "en": "Sample 2 of Pushing a puck: F = ma, then friction stops it",
   "zh": "推一个冰球：F = ma，推完被摩擦停住 样例 2"
  },
  "dataset.push_single_puck_cap1": {
-  "en": "Training trajectory 2 (internal id 1), protocol class A0 (constant force from rest); action on in 48 of 64 ticks; largest per-tick step 16.7 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 A0（从静止开始恒力推）；64 tick 里 48 个 tick 有动作；单 tick 最大位移 16.7 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 48 of 64 ticks; largest per-tick step 16.7 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 48 个 tick 有动作；单 tick 最大位移 16.7 像素。"
  },
  "dataset.push_single_puck_learn_l": {
   "en": "Learns",
@@ -849,16 +861,16 @@ SITE.add({
   "zh": "同样的力推几个冰球：越轻走得越远 样例 1"
  },
  "dataset.push_all_pucks_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class E (random pushes with rests); action on in 28 of 64 ticks; largest per-tick step 35.5 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 E（随机推、推完停）；64 tick 里 28 个 tick 有动作；单 tick 最大位移 35.5 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 28 of 64 ticks; largest per-tick step 35.5 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 28 个 tick 有动作；单 tick 最大位移 35.5 像素。"
  },
  "dataset.push_all_pucks_aria1": {
   "en": "Sample 2 of Same push on several pucks: the lighter ones go further",
   "zh": "同样的力推几个冰球：越轻走得越远 样例 2"
  },
  "dataset.push_all_pucks_cap1": {
-  "en": "Training trajectory 2 (internal id 1), protocol class A0 (constant force from rest); action on in 47 of 64 ticks; largest per-tick step 21.3 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 A0（从静止开始恒力推）；64 tick 里 47 个 tick 有动作；单 tick 最大位移 21.3 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 47 of 64 ticks; largest per-tick step 21.3 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 47 个 tick 有动作；单 tick 最大位移 21.3 像素。"
  },
  "dataset.push_all_pucks_learn_l": {
   "en": "Learns",
@@ -917,16 +929,16 @@ SITE.add({
   "zh": "几个冰球里只推一个：其他的被撞才动 样例 1"
  },
  "dataset.push_one_puck_of_many_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class A0 (constant force from rest); action on in 43 of 64 ticks; largest per-tick step 15.9 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 A0（从静止开始恒力推）；64 tick 里 43 个 tick 有动作；单 tick 最大位移 15.9 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 43 of 64 ticks; largest per-tick step 15.9 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 43 个 tick 有动作；单 tick 最大位移 15.9 像素。"
  },
  "dataset.push_one_puck_of_many_aria1": {
   "en": "Sample 2 of Pushing one puck among several: the others move only if hit",
   "zh": "几个冰球里只推一个：其他的被撞才动 样例 2"
  },
  "dataset.push_one_puck_of_many_cap1": {
-  "en": "Training trajectory 3 (internal id 2), protocol class E (random pushes with rests); action on in 36 of 64 ticks; largest per-tick step 11.6 px.",
-  "zh": "训练第 3 条（底层编号 2），动作类 E（随机推、推完停）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 11.6 像素。"
+  "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 36 of 64 ticks; largest per-tick step 11.6 px.",
+  "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 11.6 像素。"
  },
  "dataset.push_one_puck_of_many_learn_l": {
   "en": "Learns",
@@ -989,16 +1001,16 @@ SITE.add({
   "zh": "两个圆盘相撞：动量守恒 样例 1"
  },
  "dataset.two_disc_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 10.4 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 10.4 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 10.4 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 10.4 像素。"
  },
  "dataset.two_disc_aria1": {
   "en": "Sample 2 of Two discs collide: momentum is conserved",
   "zh": "两个圆盘相撞：动量守恒 样例 2"
  },
  "dataset.two_disc_cap1": {
-  "en": "Training trajectory 15 (internal id 14), protocol class A (push, then release); action on in 44 of 64 ticks; largest per-tick step 11.0 px.",
-  "zh": "训练第 15 条（底层编号 14），动作类 A（推一下再放手）；64 tick 里 44 个 tick 有动作；单 tick 最大位移 11.0 像素。"
+  "en": "Sample trajectory 15, drawn the way training trajectories will be, protocol class A (push, then release); action on in 44 of 64 ticks; largest per-tick step 11.0 px.",
+  "zh": "样例第 15 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 44 个 tick 有动作；单 tick 最大位移 11.0 像素。"
  },
  "dataset.two_disc_learn_l": {
   "en": "Learns",
@@ -1073,16 +1085,16 @@ SITE.add({
   "zh": "先撞墙反弹，再撞另一个盘 样例 1"
  },
  "dataset.wall_return_cap0": {
-  "en": "Training trajectory 6 (internal id 5), protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 19.5 px.",
-  "zh": "训练第 6 条（底层编号 5），动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 19.5 像素。"
+  "en": "Sample trajectory 6, drawn the way training trajectories will be, protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 19.5 px.",
+  "zh": "样例第 6 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 19.5 像素。"
  },
  "dataset.wall_return_aria1": {
   "en": "Sample 2 of Bounce off a wall, then hit a disc",
   "zh": "先撞墙反弹，再撞另一个盘 样例 2"
  },
  "dataset.wall_return_cap1": {
-  "en": "Training trajectory 13 (internal id 12), protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 12.8 px.",
-  "zh": "训练第 13 条（底层编号 12），动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 12.8 像素。"
+  "en": "Sample trajectory 13, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 12.8 px.",
+  "zh": "样例第 13 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 12.8 像素。"
  },
  "dataset.wall_return_learn_l": {
   "en": "Learns",
@@ -1117,16 +1129,16 @@ SITE.add({
   "zh": "三个圆盘：连环碰撞 样例 1"
  },
  "dataset.three_disc_cap0": {
-  "en": "Training trajectory 2 (internal id 1), protocol class A (push, then release); action on in 40 of 64 ticks; largest per-tick step 9.6 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 A（推一下再放手）；64 tick 里 40 个 tick 有动作；单 tick 最大位移 9.6 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 40 of 64 ticks; largest per-tick step 9.6 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 40 个 tick 有动作；单 tick 最大位移 9.6 像素。"
  },
  "dataset.three_disc_aria1": {
   "en": "Sample 2 of Three discs: a chain of collisions",
   "zh": "三个圆盘：连环碰撞 样例 2"
  },
  "dataset.three_disc_cap1": {
-  "en": "Training trajectory 7 (internal id 6), protocol class B (short pulse); action on in 5 of 64 ticks; largest per-tick step 12.2 px.",
-  "zh": "训练第 7 条（底层编号 6），动作类 B（短脉冲）；64 tick 里 5 个 tick 有动作；单 tick 最大位移 12.2 像素。"
+  "en": "Sample trajectory 7, drawn the way training trajectories will be, protocol class B (short pulse); action on in 5 of 64 ticks; largest per-tick step 12.2 px.",
+  "zh": "样例第 7 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 5 个 tick 有动作；单 tick 最大位移 12.2 像素。"
  },
  "dataset.three_disc_learn_l": {
   "en": "Learns",
@@ -1249,16 +1261,16 @@ SITE.add({
   "zh": "擦边碰撞：摩擦让圆盘转起来 样例 1"
  },
  "dataset.spin_friction_cap0": {
-  "en": "Training trajectory 3 (internal id 2), protocol class E (random pushes with rests); action on in 26 of 64 ticks; largest per-tick step 14.4 px.",
-  "zh": "训练第 3 条（底层编号 2），动作类 E（随机推、推完停）；64 tick 里 26 个 tick 有动作；单 tick 最大位移 14.4 像素。"
+  "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 26 of 64 ticks; largest per-tick step 14.4 px.",
+  "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 26 个 tick 有动作；单 tick 最大位移 14.4 像素。"
  },
  "dataset.spin_friction_aria1": {
   "en": "Sample 2 of Glancing collisions: friction makes discs spin",
   "zh": "擦边碰撞：摩擦让圆盘转起来 样例 2"
  },
  "dataset.spin_friction_cap1": {
-  "en": "Training trajectory 12 (internal id 11), protocol class A (push, then release); action on in 28 of 64 ticks; largest per-tick step 10.4 px.",
-  "zh": "训练第 12 条（底层编号 11），动作类 A（推一下再放手）；64 tick 里 28 个 tick 有动作；单 tick 最大位移 10.4 像素。"
+  "en": "Sample trajectory 12, drawn the way training trajectories will be, protocol class A (push, then release); action on in 28 of 64 ticks; largest per-tick step 10.4 px.",
+  "zh": "样例第 12 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 28 个 tick 有动作；单 tick 最大位移 10.4 像素。"
  },
  "dataset.spin_friction_learn_l": {
   "en": "Learns",
@@ -1305,16 +1317,16 @@ SITE.add({
   "zh": "弹簧上的物块：周期 2π√(m/k) 的振动 样例 1"
  },
  "dataset.spring_oscillator_cap0": {
-  "en": "Training trajectory 2 (internal id 1), protocol class A0 (constant force from rest); action on in 46 of 64 ticks; largest per-tick step 10.8 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 A0（从静止开始恒力推）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 10.8 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A0 (constant force from rest); action on in 46 of 64 ticks; largest per-tick step 10.8 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒力推）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 10.8 像素。"
  },
  "dataset.spring_oscillator_aria1": {
   "en": "Sample 2 of Mass on a spring: oscillation with period 2π√(m/k)",
   "zh": "弹簧上的物块：周期 2π√(m/k) 的振动 样例 2"
  },
  "dataset.spring_oscillator_cap1": {
-  "en": "Training trajectory 3 (internal id 2), protocol class B (short pulse); action on in 15 of 64 ticks; largest per-tick step 5.7 px.",
-  "zh": "训练第 3 条（底层编号 2），动作类 B（短脉冲）；64 tick 里 15 个 tick 有动作；单 tick 最大位移 5.7 像素。"
+  "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class B (short pulse); action on in 15 of 64 ticks; largest per-tick step 5.7 px.",
+  "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 B（短脉冲）；64 tick 里 15 个 tick 有动作；单 tick 最大位移 5.7 像素。"
  },
  "dataset.spring_oscillator_learn_l": {
   "en": "Learns",
@@ -1477,16 +1489,16 @@ SITE.add({
   "zh": "一根弹簧连着的两个物块 样例 1"
  },
  "dataset.dumbbell_cap0": {
-  "en": "Training trajectory 10 (internal id 9), protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 16.8 px.",
-  "zh": "训练第 10 条（底层编号 9），动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 16.8 像素。"
+  "en": "Sample trajectory 10, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 16.8 px.",
+  "zh": "样例第 10 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 16.8 像素。"
  },
  "dataset.dumbbell_aria1": {
   "en": "Sample 2 of Two masses joined by a spring",
   "zh": "一根弹簧连着的两个物块 样例 2"
  },
  "dataset.dumbbell_cap1": {
-  "en": "Training trajectory 11 (internal id 10), protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 9.8 px.",
-  "zh": "训练第 11 条（底层编号 10），动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 9.8 像素。"
+  "en": "Sample trajectory 11, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 9.8 px.",
+  "zh": "样例第 11 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 9.8 像素。"
  },
  "dataset.dumbbell_learn_l": {
   "en": "Learns",
@@ -1541,8 +1553,8 @@ SITE.add({
   "zh": "正在修改"
  },
  "dataset.dumbbell_note": {
-  "en": "<b>Being revised (17 Dec 19:26 UTC).</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改（12-17 19:26 UTC 定）。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
+  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
  },
  "dataset.dumbbell_phys": {
   "en": "Two free discs joined by one spring: centre-of-mass motion plus a relative oscillation.",
@@ -1561,16 +1573,16 @@ SITE.add({
   "zh": "两根弹簧串起的三个物块 样例 1"
  },
  "dataset.open_chain_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 25.1 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 25.1 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A (push, then release); action on in 46 of 64 ticks; largest per-tick step 25.1 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 46 个 tick 有动作；单 tick 最大位移 25.1 像素。"
  },
  "dataset.open_chain_aria1": {
   "en": "Sample 2 of Three masses in a row, joined by two springs",
   "zh": "两根弹簧串起的三个物块 样例 2"
  },
  "dataset.open_chain_cap1": {
-  "en": "Training trajectory 9 (internal id 8), protocol class E (random pushes with rests); action on in 50 of 64 ticks; largest per-tick step 13.5 px.",
-  "zh": "训练第 9 条（底层编号 8），动作类 E（随机推、推完停）；64 tick 里 50 个 tick 有动作；单 tick 最大位移 13.5 像素。"
+  "en": "Sample trajectory 9, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 50 of 64 ticks; largest per-tick step 13.5 px.",
+  "zh": "样例第 9 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 50 个 tick 有动作；单 tick 最大位移 13.5 像素。"
  },
  "dataset.open_chain_learn_l": {
   "en": "Learns",
@@ -1645,16 +1657,16 @@ SITE.add({
   "zh": "三根弹簧连成三角形的三个物块 样例 1"
  },
  "dataset.triangle_cap0": {
-  "en": "Training trajectory 1 (internal id 0), protocol class E (random pushes with rests); action on in 32 of 64 ticks; largest per-tick step 9.0 px.",
-  "zh": "训练第 1 条（底层编号 0），动作类 E（随机推、推完停）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 9.0 像素。"
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 32 of 64 ticks; largest per-tick step 9.0 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 32 个 tick 有动作；单 tick 最大位移 9.0 像素。"
  },
  "dataset.triangle_aria1": {
   "en": "Sample 2 of Three masses in a triangle of springs",
   "zh": "三根弹簧连成三角形的三个物块 样例 2"
  },
  "dataset.triangle_cap1": {
-  "en": "Training trajectory 2 (internal id 1), protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 7.5 px.",
-  "zh": "训练第 2 条（底层编号 1），动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 7.5 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 7.5 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 7.5 像素。"
  },
  "dataset.triangle_learn_l": {
   "en": "Learns",
@@ -1705,8 +1717,8 @@ SITE.add({
   "zh": "端点角 4 × 300 条：0 段不过线；但 58% 的轨迹撞墙"
  },
  "dataset.triangle_note": {
-  "en": "<b>Being revised (17 Dec 19:26 UTC).</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改（12-17 19:26 UTC 定）。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (zero net force: only the springs deform), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
+  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（合力为零，只让弹簧变形），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
  },
  "dataset.triangle_phys": {
   "en": "Three discs joined in a triangle by three springs: three coupled springs and their normal modes.",
@@ -1801,8 +1813,8 @@ SITE.add({
   "zh": "蜂蜜里的双谷粒子：不推过山脊就留在一个谷里"
  },
  "dataset.appended_intro": {
-  "en": "Beyond the basic textbook: overdamped motion in a two-well landscape (like a bead pushed over a ridge in honey). It is a Stage 1 main scene and keeps its Stage 1 role.",
-  "zh": "超出基础教材：双井地形里的过阻尼运动（像蜂蜜里被推过一道坡的小珠）。它是 Stage 1 的主场景，照旧用。"
+  "en": "Beyond the basic textbook: overdamped motion in a two-well landscape (like a bead pushed over a ridge in honey). It is a main scene of the primary study and keeps that role.",
+  "zh": "超出基础教材：双井地形里的过阻尼运动（像蜂蜜里被推过一道坡的小珠）。它是主研究的主场景，照旧用。"
  },
  "dataset.fail_q": {
   "en": "What did the visibility rule catch, and what did we change because of it?",
@@ -1820,9 +1832,9 @@ SITE.add({
   "en": "Difference curve of the rejected tilt segment",
   "zh": "被剔除倾斜段的位置差曲线"
  },
- "dataset.figlabel4": {
-  "en": "Figure 4.",
-  "zh": "图 4."
+ "dataset.figlabel5": {
+  "en": "Figure 5.",
+  "zh": "图 5."
  },
  "dataset.fail_cap": {
   "en": "<b>Rejected.</b> Tilted table, one puck, end-point corner, id 30864: the tilt in ticks 28–34 presses the puck against the wall; the largest difference is 1.84 px &lt; 3.63 px, so the whole trajectory is regenerated.",
@@ -2025,20 +2037,20 @@ SITE.add({
   "zh": "数据集一览"
  },
  "dataset.stat0": {
-  "en": "systems (textbook + appended)",
-  "zh": "个系统（教材 + 附加）"
+  "en": "textbook systems, plus 1 extra scene (double well)",
+  "zh": "个教材系统，另加 1 个附加场景（双井）"
  },
  "dataset.stat1": {
   "en": "scenes",
   "zh": "个场景"
  },
  "dataset.stat2": {
-  "en": "trajectories per scene (planned)",
-  "zh": "条轨迹 / 场景（计划）"
+  "en": "trajectories per scene (planned starting size)",
+  "zh": "条轨迹 / 场景（计划起步量）"
  },
  "dataset.stat3": {
-  "en": "trajectories in total (planned)",
-  "zh": "条轨迹合计（计划）"
+  "en": "trajectories in total (planned; the simulator's paired samples are separate)",
+  "zh": "条轨迹合计（计划；仿真器的成对样本另算）"
  },
  "dataset.stat4": {
   "en": "per trajectory: 64 ticks of 0.25 s, 256 × 256 px",
