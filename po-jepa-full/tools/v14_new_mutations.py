@@ -64,11 +64,17 @@ M += [
 ]
 # Fifth batch (indices 34-38): Codex V14-new-fix1 re-review (substep overlap, clean percentiles, source schedule).
 M += [
-    (NLF, "                ov |= _gap_negative(x, r)\n", "                ov |= False\n"),
+    (NLF, "                ov |= _gap_negative(x1, r) | _may_touch(x, v, a, x1, v1, a1, h, r, bounced)\n", "                ov |= False\n"),
     (NLF, '    out = {"t_line": pct(tl[clean]),', '    out = {"t_line": pct(tl),'),
     (NLF, '        out["t_first_peak_springs"] = pct(tfs[clean])', '        out["t_first_peak_springs"] = pct(tfs)'),
     (NLF, "flag[:, t+1] = flag[:, t] | model.step.last_overlap | overlap(", "flag[:, t+1] = flag[:, t] | overlap("),
     (NLF, "        S.SYSTEMS_V14[name] = source_row\n", "        pass\n"),
+]
+# Sixth batch (indices 39-41): Codex V14-new-fix2 re-review (settle caller mask, in-substep graze bound).
+M += [
+    (NLF, "    clean = ~(ov_hist | ov_branch)", "    clean = ~ov_branch"),
+    (NLF, "            out |= chord < 2*r+A*h*h/8\n", "            out |= chord < 2*r\n"),
+    (NLF, "            out |= bounced & near\n", "            pass\n"),
 ]
 
 def _run(env):

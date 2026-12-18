@@ -568,3 +568,129 @@ def test_calibration_records_and_uses_its_source_schedule():
         c = cal[name]["calibration_inputs"]
         assert c["n"] == 500 and c["seed"] == 77 and c["source_commit"]
         assert isinstance(NL.row_from_json(c["source_row"]), SCH.SystemSchedule)
+
+
+# ———————————————————— Codex V14-new-fix2 re-review (2026-12-18) ————————————————————
+def test_graze_between_substep_ends_is_flagged():
+    """Codex fix2 P2-1: disc 2 at y = 118.01639...: every substep end keeps a gap of +8.5e-5 px but the discs graze in
+    between (-8.5e-5 px on a 256-substep grid; the repository integrator records contact_start (0, 2)). The conservative
+    in-substep check flags it; a clearly separated variant (y = 119) is not flagged."""
+    NL = _nl()
+    from po_jepa.physlaw import learnability as LN
+    Pd = {"tid": np.array([3.]), "m0": np.array([2.]), "m1": np.array([2.]), "m2": np.array([2.]),
+          "k": np.array([.13707783890401884]), "gamma": np.array([.1]), "l0": np.array([54.]), "l1": np.array([54.])}
+
+    def state(y2):
+        st = C.start(C.setup(3))[1].copy()
+        st[:12] = [100., 100., 154., 100., 97.5, y2, -5., 0., 0., 0., 0., 0.]
+        return st
+    model = NL.scene_model("open_chain")
+    for y2, want in ((118.01639225328398, True), (119., False)):
+        st = state(y2)
+        _, ov = NL.response_peak(model, Pd, st[None], np.array([[1., 0.]]), np.array([2]), np.array([.48]), 2+16, name="open_chain")
+        assert ov[0] == want, y2
+        U = np.zeros((1, 32, 2)); U[0, :2] = [.48, 0.]
+        R = {"X": LN.rollout(model, st[None], U, Pd), "U": U, "P": Pd}
+        assert NL.history_overlap("open_chain", model, R)[0, -1] == want, y2
+    # the graze is real: substep ends stay apart while a fine grid of the same law crosses
+    acc = NL.ACC["open_chain"](C); u = np.array([[.48, 0.]])
+    st = state(118.01639225328398)
+    x = st[:6].reshape(1, 3, 2); v = st[6:12].reshape(1, 3, 2)
+    ends, fine = [], []
+    for sub in range(NL.SUB):
+        xf, vf = x, v
+        for _ in range(16):
+            xf, vf = NL._rk4_walls(xf, vf, lambda a, b: acc(a, b, u, Pd), 1./NL.SUB/16, C.RADIUS)
+            fine.append(np.linalg.norm(xf[0, 0]-xf[0, 2])-2*C.RADIUS)
+        x, v = NL._rk4_walls(x, v, lambda a, b: acc(a, b, u, Pd), 1./NL.SUB, C.RADIUS)
+        ends.append(np.linalg.norm(x[0, 0]-x[0, 2])-2*C.RADIUS)
+    assert min(ends) > 0. > min(fine)
+
+
+def test_curvature_allowance_catches_a_path_that_bows_past_its_chord():
+    """Codex fix2 P2-1, the allowance term of _may_touch: relative path p(t) = d0 + w t + A t^2/2 (constant relative
+    acceleration A pointing away from the other disc, so the path bulges toward it: p - chord = A t (t - h) / 2). Both
+    ends and the whole chord stay 2 r + delta apart, but the path comes A h^2/8 > delta closer than the chord at mid-substep, so the discs touch; a chord-only test misses it. A pair whose chord
+    clears 2 r by more than the allowance is not flagged."""
+    NL = _nl()
+    r, h, A = 9., 1./NL.SUB, 40.
+    sag = A*h*h/8
+
+    def case(delta):
+        d0, d1 = np.array([-3., 2*r+delta]), np.array([3., 2*r+delta])
+        w = (d1-d0)/h-np.array([0., A*h/2])
+        x0 = np.zeros((1, 2, 2)); x0[0, 0] = d0
+        x1 = np.zeros((1, 2, 2)); x1[0, 0] = d1
+        v0 = np.zeros((1, 2, 2)); v0[0, 0] = w
+        v1 = np.zeros((1, 2, 2)); v1[0, 0] = w+np.array([0., A*h])
+        a = np.zeros((1, 2, 2)); a[0, 0] = [0., A]
+        ts = np.linspace(0., h, 1001)
+        path = d0[None]+ts[:, None]*w[None]+.5*A*ts[:, None]**2*np.array([0., 1.])[None]
+        true_min = np.linalg.norm(path, axis=1).min()
+        return NL._may_touch(x0, v0, a, x1, v1, a, h, r, np.zeros(1, bool))[0], true_min
+    flagged, true_min = case(.5*sag)
+    assert true_min < 2*r and flagged
+    flagged, true_min = case(3*sag)
+    assert true_min > 2*r and not flagged
+    # a wall reflection inside the substep breaks the smooth path: the pair went in and came back out, so both ends and
+    # the (degenerate) chord sit 1 px clear, yet with 4 px of relative travel the discs can have met; only the reflection
+    # rule flags it
+    x = np.zeros((1, 2, 2)); x[0, 0] = [0., 2*r+1.]
+    v0 = np.zeros((1, 2, 2)); v0[0, 0] = [0., -4./h]
+    v1 = -v0; a0 = np.zeros((1, 2, 2))
+    assert NL._may_touch(x, v0, a0, x, v1, a0, h, r, np.array([True]))[0]
+    assert not NL._may_touch(x, v0, a0, x, v1, a0, h, r, np.array([False]))[0]
+
+
+def _fake_chain(kind_peak):
+    """A stand-in open-chain SceneModel for the caller-level settle test. State: 6 position entries (three discs far apart on
+    a line), 6 velocity entries, then [kind, ticks pushed so far]. A push moves disc 0 along x by g(c) = c for c <= p, then
+    2 p - c (c = ticks since the first pushed tick), so the spring-length difference first peaks p ticks after the push
+    starts. kind 1: its recorded ticks 0-7 carry a marker (-1 in the counter) on which the step reports an overlap, so only
+    the replay of the history sees it (settle starts at tick 8 or later: history-only contamination); kind 2: the step
+    reports an overlap only when pushed (branch-only contamination); kind 0: clean."""
+    from po_jepa.physlaw import learnability as LN
+    base = np.array([20., 128., 120., 128., 220., 128.])
+
+    def step(q, u, P):
+        q = np.array(q, dtype=np.float64)
+        pushed = np.abs(u).sum(-1) > 0
+        q[:, 13] += np.where((q[:, 13] >= 0) & (pushed | (q[:, 13] > 0)), 1., 0.)
+        p = np.array([kind_peak[int(k)] for k in q[:, 12]])
+        c = q[:, 13]
+        q[:, :6] = base
+        q[:, 0] += np.maximum(np.where(c <= p, c, 2*p-c), 0.)
+        kind = q[:, 12]
+        step.last_overlap = (c == -1) | ((kind == 2) & pushed)
+        return q
+    step.last_overlap = None
+    pos = lambda q: np.asarray(q)[..., :6].reshape(np.asarray(q).shape[:-1]+(3, 2))    # noqa: E731
+    return LN.SceneModel("open_chain", step, pos, None, None, {})
+
+
+def test_settle_caller_drops_history_and_branch_contamination():
+    """Codex fix2 P2-2: settle itself (not only settle_stats) must leave out samples whose replayed history or whose
+    branches are contaminated. Three trajectory kinds with different first-peak times (clean 3, history-only 20,
+    branch-only 30); the registered statistic must equal the percentiles over the clean kind alone, with the sample
+    draws replayed independently here."""
+    NL = _nl()
+    from po_jepa.physlaw import learnability as LN
+    peaks = {0: 3, 1: 20, 2: 30}
+    model = _fake_chain(peaks)
+    N, H = 9, 64
+    X = np.zeros((N, H+1, 14)); X[..., :6] = [20., 128., 120., 128., 220., 128.]
+    X[:, :, 12] = (np.arange(N) % 3)[:, None]
+    X[1::3, :8, 13] = -1.
+    R = {"X": X, "U": np.zeros((N, H, 2)), "P": {"tid": np.arange(N, dtype=float)}}
+    n, lengths = 300, (1, 2, 4)
+    st = NL.settle(model, R, 1.21, lengths=lengths, n=n)
+    g = LN.rng(78, 1)
+    i = g.integers(0, N, n); g.integers(8, 41, n); g.uniform(0, 2*math.pi, n); L = np.array(lengths)[g.integers(0, len(lengths), n)]
+    kind = i % 3
+    first = np.array([max(peaks[k]-l, 0) for k, l in zip(kind, L)], float)  # first local maximum after the push end
+    clean = kind == 0
+    assert st["overlap"]["history"] == int((kind == 1).sum()) and st["overlap"]["branch"] == int((kind == 2).sum())
+    assert st["overlap"]["used"] == int(clean.sum())
+    for q in (50, 75, 90):
+        assert st["t_first_peak_springs"][str(q)] == float(np.percentile(first[clean], q))
+    assert st["t_first_peak_springs_all"]["90"] != st["t_first_peak_springs"]["90"]

@@ -57,9 +57,10 @@ SETTLE_KEY = {"projectile": "t_line", "spring_oscillator": "t_first_peak", "open
 
 
 # ———————————————————— batched integrators ————————————————————
-def _rk4_walls(x, v, acc, h, r, walls=True):
+def _rk4_walls(x, v, acc, h, r, walls=True, bounced=None):
     """One RK4 substep of x'' = acc(x, v) on [N, n, 2], then elastic walls at [r, BOX - r] by reflection (walls=False: free
-    space, used only to tell a wall-blocked push from a weak one)."""
+    space, used only to tell a wall-blocked push from a weak one). bounced (optional bool [N] array): set where a disc was
+    reflected in this substep."""
     k1x, k1v = v, acc(x, v)
     k2x, k2v = v+.5*h*k1v, acc(x+.5*h*k1x, v+.5*h*k1v)
     k3x, k3v = v+.5*h*k2v, acc(x+.5*h*k2x, v+.5*h*k2v)
@@ -69,6 +70,8 @@ def _rk4_walls(x, v, acc, h, r, walls=True):
         return x, v
     lo, hi = r, BOX-r
     below, above = x < lo, x > hi
+    if bounced is not None:
+        bounced |= (below | above).any(-1).any(-1)
     x = np.where(below, 2*lo-x, np.where(above, 2*hi-x, x))
     v = np.where(below | above, -v, v)
     return x, v
@@ -84,20 +87,49 @@ def _gap_negative(x, r):
     return out
 
 
+def _may_touch(x0, v0, a0, x1, v1, a1, h, r, bounced):
+    """Conservative contact test over one substep (Codex V14-new-fix2 P2-1: a graze between substep ends). For each disc
+    pair, the relative path p(t) on [0, h] lies within A h^2 / 8 of the chord from p(0) to p(h) when |p''| <= A; A is taken
+    as twice the larger relative acceleration at the two ends (heuristic bound for the change inside one substep). Flag
+    when the chord comes closer than 2 r plus that bound. A substep with a wall reflection breaks the smooth path: there the
+    flag is raised when the pair is within 2 r plus the relative travel of the substep at either end. -> bool [N]."""
+    n = x0.shape[-2]
+    out = np.zeros(x0.shape[:-2], bool)
+    for i in range(n):
+        for j in range(i+1, n):
+            d0, d1 = x0[..., i, :]-x0[..., j, :], x1[..., i, :]-x1[..., j, :]
+            dd = d1-d0
+            s_ = np.clip(-(d0*dd).sum(-1)/np.maximum((dd*dd).sum(-1), 1e-300), 0., 1.)
+            chord = np.linalg.norm(d0+s_[..., None]*dd, axis=-1)
+            A = 2*np.maximum(np.linalg.norm(a0[..., i, :]-a0[..., j, :], axis=-1), np.linalg.norm(a1[..., i, :]-a1[..., j, :], axis=-1))
+            out |= chord < 2*r+A*h*h/8
+            travel = h*np.maximum(np.linalg.norm(v0[..., i, :]-v0[..., j, :], axis=-1), np.linalg.norm(v1[..., i, :]-v1[..., j, :], axis=-1))
+            near = np.minimum(np.linalg.norm(d0, axis=-1), np.linalg.norm(d1, axis=-1)) < 2*r+travel+A*h*h/8
+            out |= bounced & near
+    return out
+
+
 def _stepper(n, r, accel, walls=True):
     def step(q, u, P):
-        """One tick (SUB RK4 substeps). Multi-disc scenes: step.last_overlap [N] says whether discs interpenetrated at the
-        end of any substep of this tick (Codex V14-new-fix1 P2: a tick can start and end separated with a penetration
-        inside; the batched integrator has no contact handling)."""
+        """One tick (SUB RK4 substeps). Multi-disc scenes: step.last_overlap [N] says whether discs may have touched or
+        interpenetrated during this tick: at the end of any substep (Codex V14-new-fix1 P2-1) or between substep ends
+        (_may_touch, conservative; Codex V14-new-fix2 P2-1). The batched integrator has no contact handling."""
         q = np.asarray(q, dtype=np.float64); N = len(q)
         x = q[:, :2*n].reshape(N, n, 2); v = q[:, 2*n:4*n].reshape(N, n, 2)
         u = np.asarray(u, dtype=np.float64)
         acc = lambda xx, vv: accel(xx, vv, u, P)            # noqa: E731
         ov = np.zeros(N, bool)
+        h = 1./SUB
+        a = acc(x, v) if n > 1 else None
         for _ in range(SUB):
-            x, v = _rk4_walls(x, v, acc, 1./SUB, r, walls)
             if n > 1:
-                ov |= _gap_negative(x, r)
+                bounced = np.zeros(N, bool)
+                x1, v1 = _rk4_walls(x, v, acc, h, r, walls, bounced)
+                a1 = acc(x1, v1)
+                ov |= _gap_negative(x1, r) | _may_touch(x, v, a, x1, v1, a1, h, r, bounced)
+                x, v, a = x1, v1, a1
+            else:
+                x, v = _rk4_walls(x, v, acc, h, r, walls)
         step.last_overlap = ov
         return np.concatenate((x.reshape(N, -1), v.reshape(N, -1), q[:, 4*n:]), 1)
     step.last_overlap = None

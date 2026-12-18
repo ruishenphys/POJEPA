@@ -1139,7 +1139,7 @@
     },
     "upward": false
    },
-   "reproduced_at": "2026-12-18 at the commit that added this field: raw floors identical"
+   "reproduced_at": "2026-12-18 at the commit that added this field: raw floors identical; open_chain re-run again with the in-substep graze check (_may_touch): raw floors, exclusions, branch_overlap and settle overlap counts identical"
   }
  }
 }
