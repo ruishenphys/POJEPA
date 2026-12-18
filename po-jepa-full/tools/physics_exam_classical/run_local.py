@@ -18,11 +18,6 @@ tiers
            checker background; library with appearance frames linear300app; appearance answers use all laws so V1-V3 incl. V2
            can be compared).
 Reports give two admissions: in_main_score (formal: V2 tested, V6 proper) and in_main_score_provisional (reduced set).
-
---prand (PEXAM5, spec §13): exam on <scene>~prand=train (ID), then prand=combo and prand=extrap (same trajectory ids). The
-library, the readers and the reader choice are made once on prand=train (work/<scene>-prand-train/<enc>) and frozen; combo and
-extrap only encode their own test windows and redo V8, answers, the score, the physics replay and the §12 tiers in
-work/<scene>-prand-<mode>/<enc>. V4 (appearance) and V5 (library saturation) only on the ID tier. van_der_pol has no prand.
 """
 import argparse
 import os
@@ -42,7 +37,6 @@ ap.add_argument("--ext", required=True); ap.add_argument("--weights", required=T
 ap.add_argument("--device", default="cuda"); ap.add_argument("--chunk", type=int, default=8); ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--enc", default="vjepa21", choices=("vjepa21", "vjepa2", "dinov2s"))   # 正式编码器 V-JEPA 2.1（12-16）
 ap.add_argument("--fit-tokens", type=int, default=8)   # 拟合时每段的 token 数：只影响内存和浮点求和顺序；V-JEPA 2.1 特征 1408 维，8 段比 16 段少一半峰值
-ap.add_argument("--prand", action="store_true")       # PEXAM5（规格 §13）：三档 train → combo → extrap
 ap.add_argument("--lib-cap", type=int, default=400)   # E6：拟合库最多翻到这么大（磁盘：V-JEPA 2 每条拟合库轨迹约 24 MB，加同样大小的行缓存）
 a = ap.parse_args()
 for k in ("work", "repo", "ext", "weights"):          # 子进程的工作目录是本脚本目录，相对路径要先解析成绝对路径
@@ -53,32 +47,18 @@ env = dict(os.environ, PEXAM_WORK=a.work, PEXAM_REPO=a.repo, PEXAM_EXT=a.ext, PE
 logs = Path(a.work) / "logs"; logs.mkdir(parents=True, exist_ok=True)
 
 
-MODE = None               # PEXAM5：当前这一档（None = 固定参数数据集；train / combo / extrap）
-
-
-def R(scene):
-    """这一档的工作目录（测试特征、答卷、报告）。"""
-    return Path(a.work) / (scene if MODE is None else f"{scene}-prand-{MODE}") / a.enc
-
-
-def LR(scene):
-    """拟合库、读卷器、库冻结和读卷器选择所在的目录：prand 时一律是 ID 档（规格 §13.2）。"""
-    return Path(a.work) / (scene if MODE is None else f"{scene}-prand-train") / a.enc
-
-
 FAILED = []                # fatal=False 步骤的失败（§12 后处理），结束时列出（Codex PEXAM2-3 #7）
 
 
 def run(scene, *cmd, script="pexam2_validate.py", out=None, fatal=True):
     """Run one step; skip when `out` (a path relative to work/<scene>/<enc>) already exists. fatal=False: a failure is logged
     and the run goes on (the §12 post-processing steps, which can be redone cheaply, must not stop the exam of later scenes)."""
-    root = R(scene)
+    root = Path(a.work) / scene / a.enc
     if out is not None and (root / out).exists():
         print(f"[skip] {scene} {' '.join(cmd)}", flush=True); return
     pre = [] if script in ("pexam2_score.py", "pexam2_tiers.py") else ["--threads", str(a.threads)]
-    argv = [sys.executable, "-W", "ignore", str(HERE / script), "--scene", scene, "--enc", a.enc,
-            *(["--prand", MODE] if MODE else []), *pre, *cmd]
-    log = logs / f"{scene if MODE is None else f'{scene}-prand-{MODE}'}.log"
+    argv = [sys.executable, "-W", "ignore", str(HERE / script), "--scene", scene, "--enc", a.enc, *pre, *cmd]
+    log = logs / f"{scene}.log"
     t0 = time.time()
     print(f"[run ] {scene} {' '.join(cmd)}", flush=True)
     with open(log, "a", encoding="utf-8") as f:
@@ -101,7 +81,7 @@ V8V = 4                    # pexam2_validate.V8_VERSION
 def answers(sc, out, *cmd, pre=()):
     """答卷：已有且版本对就跳过；旧版答卷（我们自己生成的）改名成 *.old.npz 留底，再重做。"""
     import numpy as np
-    f = R(sc) / out
+    f = Path(a.work) / sc / a.enc / out
     if f.exists():
         with np.load(f) as d:
             ok = "protocol" in d.files and str(d["protocol"]) == PROTOCOL
@@ -113,15 +93,15 @@ def answers(sc, out, *cmd, pre=()):
     run(sc, *pre, "answers", *cmd, out=out)
 
 
-def rep_json(scene, name, lib=False):
+def rep_json(scene, name):
     import json
-    f = (LR(scene) if lib else R(scene)) / "report" / name
+    f = Path(a.work) / scene / a.enc / "report" / name
     return json.loads(f.read_text()) if f.exists() else None
 
 
 def drop_row_caches(scene, keep=None):
     """拟合用的行缓存（probes/_rows_<库>.f16，是 feat/lib 的重排副本）在更大的库建好或这一场景做完后删掉，省磁盘。"""
-    for f in (LR(scene) / "probes").glob("_rows_*.f16"):
+    for f in (Path(a.work) / scene / a.enc / "probes").glob("_rows_*.f16"):
         if keep is None or f.name != f"_rows_{keep}.f16":
             f.unlink(); f.with_suffix(".ok").unlink(missing_ok=True)
 
@@ -141,7 +121,7 @@ def library(sc, ntest):
     断点续跑（Codex PEXAM2-2 #2）：从 v5_lib.json 里已经测过的最大库接着走，饱和判定用的两档（compared）必须以冻结的 n 结尾。"""
     import json
     fr = rep_json(sc, "library_frozen.json")
-    if fr is not None and fr.get("lambda_grid") == GRID and fr.get("tier", "reduced") == "reduced":
+    if fr is not None and fr.get("lambda_grid") == GRID:
         return fr["n"]
     v5 = rep_json(sc, "v5_lib.json")
     done = sorted(int(k) for k in v5["pos"]["curve"]) if v5 is not None and v5.get("ntest") == ntest and v5.get("lambda_grid") == GRID \
@@ -167,19 +147,9 @@ def library(sc, ntest):
     rec = dict(n=n, saturated=bool(v5["saturated"]), cap=a.lib_cap, reason="saturated" if v5["saturated"] else "cap reached",
                compared={q: v5[q].get("compared") for q in ("pos", "vel") if q in v5},
                ratio_last_doubling_by_T={q: v5[q].get("ratio_last_doubling_by_T") for q in ("pos", "vel") if q in v5},
-               ntest=ntest, lambda_grid=GRID, tier="reduced", written=time.strftime("%Y-%m-%d %H:%M:%S"))
-    (R(sc) / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
+               ntest=ntest, lambda_grid=GRID, written=time.strftime("%Y-%m-%d %H:%M:%S"))
+    (Path(a.work) / sc / a.enc / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
     return n
-
-
-def freeze_full_library(sc, n, ntest):
-    """PEXAM5（Codex PEXAM5 #2）：完整集的库固定 n 条（规格 §8.1），prand 的 ID 档也要留一份库冻结记录，combo、extrap 从它取库大小。
-    只在 --prand 时写（不加 --prand 的完整集和以前一样不写这个文件）。"""
-    import json
-    (R(sc) / "report").mkdir(parents=True, exist_ok=True)
-    rec = dict(n=n, saturated=None, cap=n, reason="full tier: fixed library (spec §8.1)", ntest=ntest, lambda_grid=GRID, tier="full",
-               written=time.strftime("%Y-%m-%d %H:%M:%S"))
-    (R(sc) / "report" / "library_frozen.json").write_text(json.dumps(rec, indent=1))
 
 
 def reader(sc, n, ntest):
@@ -189,61 +159,31 @@ def reader(sc, n, ntest):
     import json
     ch = rep_json(sc, "reader_choice.json")
     sens = [f"linear{n}lo", f"linear{n}hi"]
-    # Codex PEXAM5-fix1 #3: the choice is bound to the test size it was made on (reduced 30 / full 50 can share n = 400);
-    # an old file without ntest counts as matching (it was always made by the tier now resuming it)
-    if ch is not None and ch.get("version") == 3 and ch.get("n") == n and ch.get("lambda_grid") == GRID and ch.get("ntest", ntest) == ntest:
+    if ch is not None and ch.get("version") == 3 and ch.get("n") == n and ch.get("lambda_grid") == GRID:
         print(f"[skip] {sc} reader choice {ch['main']}", flush=True)
-        for r in [ch["main"], f"coarse8_linear{n}"]+sens:     # the main reader's own V8 too (skipped when it is already of this ntest)
+        for r in [f"coarse8_linear{n}"]+sens:
             v8(sc, r, ntest)
         return ch["main"]
     main = f"linear{n}"
-    choice = dict(version=3, lambda_grid=GRID, n=n, ntest=ntest, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
+    choice = dict(version=3, lambda_grid=GRID, n=n, clean=main, v8_clean=v8(sc, main, ntest)["pass"])
     if not choice["v8_clean"]:
-        run(sc, "fitnz", "--n", str(n), "--tokens", str(a.fit_tokens), "--from-v8", str(R(sc) / "report" / f"v8_{main}.json"))
+        run(sc, "fitnz", "--n", str(n), "--tokens", str(a.fit_tokens), "--from-v8", str(Path(a.work) / sc / a.enc / "report" / f"v8_{main}.json"))
         main = f"linear{n}nz"
         run(sc, "v8", "--probe", main, "--ntest", str(ntest))
         choice.update(noisy=main, v8_noisy=rep_json(sc, f"v8_{main}.json")["pass"])
     choice["main"] = main
     choice["v8_coarse8"] = v8(sc, f"coarse8_linear{n}", ntest)["pass"]
     choice["v8_lambda_sensitivity"] = {r: v8(sc, r, ntest)["pass"] for r in sens}       # 描述
-    choice["fit_log"] = {k: v for k, v in json.loads((LR(sc) / "probes" / "fit_log.json").read_text()).items()
+    choice["fit_log"] = {k: v for k, v in json.loads((Path(a.work) / sc / a.enc / "probes" / "fit_log.json").read_text()).items()
                          if k in (main, f"linear{n}", *sens, f"coarse8_linear{n}")}
-    (R(sc) / "report" / "reader_choice.json").write_text(json.dumps(choice, indent=1))
+    (Path(a.work) / sc / a.enc / "report" / "reader_choice.json").write_text(json.dumps(choice, indent=1))
     return main
 
 
 if a.lib_cap not in (100, 200, 400, 800):                 # 只支持 100 的翻倍档（Codex PEXAM2-2 #7）
     sys.exit(f"--lib-cap must be one of 100, 200, 400, 800 (got {a.lib_cap})")
 
-def held_out(sc):
-    """PEXAM5（规格 §13.2）：combo / extrap 一档。库和读卷器取 ID 档冻结的（不重拟合）；这一档自己的测试窗口重编码，
-    V8（主读卷器、粗网格读卷器）、答卷（参照答案、感知底、捷径都在这一档的窗口上重算）、判分、物理后果重放、三档判定。"""
-    fr, ch = rep_json(sc, "library_frozen.json", lib=True), rep_json(sc, "reader_choice.json", lib=True)
-    if fr is None or ch is None:
-        sys.exit(f"{sc}: prand={MODE} needs the frozen library and reader choice of prand=train first")
-    if fr.get("tier", "reduced") != a.tier or fr.get("lambda_grid") != GRID or ch.get("lambda_grid") != GRID or ch.get("n") != fr["n"] \
-            or ch.get("ntest", 30 if a.tier == "reduced" else 50) != (30 if a.tier == "reduced" else 50):
-        sys.exit(f"{sc}: prand={MODE}: the ID tier's library_frozen.json / reader_choice.json are not of this run "
-                 f"(tier {fr.get('tier', 'reduced')} vs {a.tier}, library {fr.get('n')} vs reader {ch.get('n')}); redo prand=train first")
-    n, main = fr["n"], ch["main"]
-    ntest = 30 if a.tier == "reduced" else 50
-    red = ["--reduced"] if a.tier == "reduced" else []
-    run(sc, "encode", "--split", "test", "--n", str(ntest), *C)
-    for r in (main, f"coarse8_linear{n}"):
-        v8(sc, r, ntest)
-    also = f"knn{n},coarse8_linear{n},knnc8_{n},linear{n}lo,linear{n}hi,coarse8_linear{n}lo,coarse8_linear{n}hi"
-    tag = f"{main}_from_{main}{'_reduced' if red else ''}_n{ntest}"
-    answers(sc, f"answers/{tag}.npz", "--probe", main, *red, "--ntest", str(ntest), "--also", also, *C)
-    run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--sizes", str(n), "--ntest", str(ntest),
-        *red, script="pexam2_score.py")
-    run(sc, "dphys", "--probe", main, *red, "--ntest", str(ntest), fatal=False)
-    run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--ntest", str(ntest), *red,
-        script="pexam2_tiers.py", fatal=False)
-
-
-def exam(sc):
-    if MODE in ("combo", "extrap"):
-        return held_out(sc)
+for sc in a.scenes.split(","):
     if a.tier == "reduced":
         run(sc, "encode", "--split", "test", "--n", "30", *C)
         n = library(sc, 30)
@@ -258,7 +198,7 @@ def exam(sc):
         run(sc, "dphys", "--probe", main, "--reduced", "--ntest", "30", fatal=False)     # 每次重放（几分钟），不按文件跳过：缓存可能属于旧答卷
         run(sc, "--main", main, "--knn", f"knn{n}", "--coarse", f"coarse8_linear{n}", "--ntest", "30", "--reduced", script="pexam2_tiers.py",
             fatal=False)
-        return
+        continue
     run(sc, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "encode", "--split", "lib", "--n", "400", *C)
     for app in ("blue", "checker"):
@@ -266,8 +206,6 @@ def exam(sc):
         run(sc, "--app", app, "encode", "--split", "test", "--n", "50", *C)
     run(sc, "fit", "--sizes", "25,50,100,200,400", "--apps", "blue,checker", "--napp", "50", "--nbase", "300", "--tokens", str(a.fit_tokens))
     main = reader(sc, 400, 50)                                   # E5：完整集同样走 V8 → 加噪选 λ 的分支（Codex PEXAM2-2 #1）
-    if MODE == "train":
-        freeze_full_library(sc, 400, 50)
     answers(sc, f"answers/{main}_from_{main}_n50.npz", "--probe", main, "--ntest", "50", "--also",
             "knn400,coarse8_linear400,knnc8_400,linear400lo,linear400hi,coarse8_linear400lo,coarse8_linear400hi", *C)
     answers(sc, "answers/linear300app_from_linear300app_n50.npz", "--probe", "linear300app", "--ntest", "50", *C)
@@ -280,12 +218,6 @@ def exam(sc):
     run(sc, "--main", main, "--knn", "knn400", "--coarse", "coarse8_linear400", "--ntest", "50", script="pexam2_tiers.py", fatal=False)
     run(sc, "--main", "linear300app", "--knn", "knn300app", "--coarse", "none", "--sizes", "25,50,100,200,400", "--ntest", "50",
         script="pexam2_score.py")
-for sc in a.scenes.split(","):
-    if a.prand and sc == "van_der_pol":
-        print("[skip] van_der_pol has no prand", flush=True); continue
-    for MODE in (("train", "combo", "extrap") if a.prand else (None,)):
-        exam(sc)
-    MODE = None
 if FAILED:
     print("§12 post-processing NOT done (rerun these steps):\n  "+"\n  ".join(FAILED), flush=True)
 print("ALL DONE" if not FAILED else "ALL DONE (with failed §12 post-processing, see above)", flush=True)

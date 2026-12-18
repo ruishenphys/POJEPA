@@ -290,7 +290,7 @@ def main_row_problems(j) -> list:
     return sv.row_problems(view)
 
 
-def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True, allowed_keys=()) -> list:
+def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True) -> list:
     """单项消融 a 和 po_jepa_full b 能不能配对出胜负（SPLIT-fix1，Codex SPLIT1 P2）。空表示能。
     训练可比：两边都有预登记摘要，且 summarize_v7.compatibility 判 same_registration 或 compatible（跨版本只许源码摘要、
     交付清单摘要不同；另核冻结缓存身份、评测查询列表、完整窗口集合、逐窗口历史 manifest）；
@@ -300,7 +300,7 @@ def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True, allow
     if any(not j["report"].get("registration_sha256") for j in (a, b)):
         out.append("缺预登记摘要 registration_sha256，训练可比性核不了")
     else:
-        compat = v7.compatibility(a, b, allowed_variant_keys, allowed_keys)
+        compat = v7.compatibility(a, b, allowed_variant_keys)
         if compat["status"] not in v7.COMPARABLE:
             out.append(f"训练不可比（summarize_v7.compatibility 判 {compat['status']}：{'；'.join(compat['reasons'])}）")
     if not check_init:      # MRES 跨根配对里不同条件的一对（full − 臂）：初值本来就不同，只核训练可比

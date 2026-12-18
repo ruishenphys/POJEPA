@@ -232,38 +232,3 @@ def contrast(delta_seed, delta_pooled_b, alpha=ALPHA):
     return {k: dict(p=p[k], holm=h[k], judgeable=valid[k],
                     seeds_negative=bool(valid[k] and all(x < 0 for x in delta_seed[k])),
                     win=bool(valid[k] and h[k] and all(x < 0 for x in delta_seed[k]))) for k in DIMENSIONS}
-
-
-# —— 规格 §13（PEXAM5）：泛化档（组合留出、分布外）的描述性比较和分层 ——
-
-def tier_contrast(err_id, err_ood, groups_id, groups_ood, reps=2000, seed=20261215):
-    """规格 §13.3：一格的 e*_OOD / e*_ID 和 e*_OOD − e*_ID（只作描述，不卡过线）。
-    err_id、err_ood：{"model", "floor", "static"} → 窗口误差 [W]（两档各自的感知底、不动，规格 §13.2）；groups_*：窗口的轨迹编号。
-    两档用同一批编号（PRAND：初值、动作同编号相同），按轨迹配对重采样：每次抽同一批编号，两档各取这些编号的全部窗口。
-    → dict(estar_id, estar_ood, ratio, diff, ratio_ci, diff_ci)；e* 用 §11.1 的感知底归一化。"""
-    gi, go = np.asarray(groups_id), np.asarray(groups_ood)
-    ids = np.unique(gi)
-    if not np.array_equal(ids, np.unique(go)):
-        raise ValueError("tier_contrast：两档的轨迹编号要相同（配对）")
-
-    def estar(err, rows):
-        f, s, e = (float(np.mean(np.asarray(err[k], np.float64)[rows])) for k in ("floor", "static", "model"))
-        return (e-f)/(s-f) if s > f else math.nan
-    mi = [np.flatnonzero(gi == g) for g in ids]; mo = [np.flatnonzero(go == g) for g in ids]
-    a, b = estar(err_id, np.arange(len(gi))), estar(err_ood, np.arange(len(go)))
-    rng = np.random.default_rng(seed); R = []; Dd = []
-    for _ in range(reps):
-        pick = rng.integers(0, len(ids), len(ids))
-        x = estar(err_id, np.concatenate([mi[i] for i in pick])); y = estar(err_ood, np.concatenate([mo[i] for i in pick]))
-        R.append(y/x if x != 0 else math.nan); Dd.append(y-x)
-    ci = lambda v: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))] if np.isfinite(v).any() else [math.nan]*2
-    R, Dd = np.asarray(R), np.asarray(Dd)
-    return dict(estar_id=a, estar_ood=b, ratio=(b/a if a != 0 else math.nan), diff=b-a, ratio_ci=ci(R), diff_ci=ci(Dd))
-
-
-def strata_consequence(d, m, strata):
-    """规格 §13.3 分层（描述）：d [W, L]、m [W]（一格的窗口级物理后果和运动幅度），strata [W] 的分层标记
-    （prand_meta：combo:a+b / extrap:a / 空）→ {层: dict(windows, D [L])}。"""
-    strata = np.asarray(strata)
-    return {str(s): dict(windows=int((strata == s).sum()), D=relative_consequence(d, m, np.flatnonzero(strata == s)))
-            for s in sorted(set(strata.tolist()))}

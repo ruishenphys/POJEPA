@@ -48,30 +48,6 @@ SCENES = {
     "cart_pole": "cart_pole~tubelet=pair:2000",
     "spring_chain": "spring_chain~drive=3,tubelet=pair:2000",   # protocols.PAIR_SCENES（12-05：drive=3）
 }
-# PEXAM5（规格 §13）：逐轨迹参数数据的验卷数据集（PRAND.md §3 的混合清单写法；prand 在 {m}，三档 train / combo / extrap 同编号）。
-# van_der_pol 没有逐轨迹参数表；landscape、spring_chain 原来固定的 depth、drive 在这里逐轨迹抽（训练区间覆盖原值）。
-PRAND_SCENES = {
-    "multi_particle": "multi_particle~prand={m}:2000",
-    "landscape": "landscape~prand={m},shape=multi_well:2000",
-    "push": "push~policy=goal,prand={m}:2000",
-    "pendulum": "pendulum~prand={m},tubelet=pair:2000",
-    "bouncing_balls": "bouncing_balls~prand={m},tubelet=pair:2000",
-    "cart_pole": "cart_pole~prand={m},tubelet=pair:2000",
-    "spring_chain": "spring_chain~prand={m},tubelet=pair:2000",
-}
-
-
-def scene_string(name, prand=None):
-    """验卷数据集串：prand=None 时是 SCENES（固定参数），否则 PRAND_SCENES 填上模式。"""
-    if prand is None:
-        return SCENES[name]
-    if prand not in ("train", "combo", "extrap"):
-        raise ValueError(f"prand 只能是 train、combo、extrap，收到 {prand!r}")
-    if name not in PRAND_SCENES:
-        raise ValueError(f"{name} 没有逐轨迹参数表（prand 只用于 {tuple(PRAND_SCENES)}）")
-    return PRAND_SCENES[name].format(m=prand)
-
-
 SECOND_ORDER = ("pendulum", "bouncing_balls", "cart_pole", "spring_chain")
 FIRST_ORDER_V7 = ("van_der_pol", "multi_particle", "landscape")      # 仿真在 systems.py（每 tick 128 个 RK4 子步）
 
@@ -172,7 +148,6 @@ def _v7_field(name, v, law):
         n = v.param(name, "n")
         a = 0. if law.kind == "no_interaction" else v.param(name, "repulsion")*law.m("repulsion")
         k = v.param(name, "trap")*law.m("trap"); s = S.S*law.m("width")
-        g = 0. if law.kind == "action_blind" else v.param(name, "drive")*law.m("G")     # PEXAM5：G 乘这条轨迹的 drive（PRAND）
 
         def f(q, u):
             p = q.reshape(n, 2)
@@ -206,13 +181,11 @@ class _Push(new_systems.Push):
         self.mu = new_systems.param("push", params, "mu_s")*law.m("mu_s")
         self.slope = new_systems.param("push", params, "slope")
         self.phi = math.radians(new_systems.param("push", params, "slope_dir"))
-        # PEXAM5（prand）：推杆速度 SPEED·drive、接触刚度 stiffness 取这条轨迹的参数（Push.speed / Push.stiffness；参数缺省时
-        # 就是类常数，逐位不变），定律乘子乘在它上面
-        self.SPEED = 0. if law.kind == "action_blind" else new_systems.Push.speed(self, params)*law.m("G")
+        self.SPEED = 0. if law.kind == "action_blind" else new_systems.Push.SPEED*law.m("G")
         self.ETA_P = new_systems.Push.ETA_P*law.m("eta_p")
         self.ETA_B = new_systems.Push.ETA_B*law.m("eta_b")
         self.RHO = _Push.RHO*law.m("rho")
-        self.STIFF = new_systems.Push.stiffness(self, params)*law.m("stiff")
+        self.STIFF = new_systems.Push.STIFF*law.m("stiff")
         self.CONTACT = law.kind != "no_interaction"
 
     def law_field(self, q, u):
@@ -231,25 +204,14 @@ class _Push(new_systems.Push):
 
 # ———————————————————————— 二阶（second_order）————————————————————————
 
-def _so_impl(name, law, params=None):
-    """second_order 的实例副本，常数按定律乘扰动（K、G、POLE_DAMPING）。PEXAM5（prand）：乘在这条轨迹的参数上——
-    单摆、弹球的动作系数 K·drive，小车摆的 gravity、pole_damping、K·drive（second_order 的 coeffs / gain，参数缺省时就是
-    类常数，乘 1.0 精确，逐位不变）。spring_chain 的 drive 不进 K（在 _so_values 里单独乘，和仓库 A[n, 2n] = K·drive 同一写法）。"""
-    params = {} if params is None else params            # 缺省 = 全部默认参数（drive 1、类常数）
+def _so_impl(name, law):
+    """second_order 的实例副本，类常数按定律乘扰动（K、G、POLE_DAMPING）。"""
     imp = copy.copy(second_order.SYSTEMS[name])
-    S = type(imp)
-    if name == "pendulum":
-        k0 = S.coeffs(imp, params)[2]
-    elif name == "bouncing_balls":
-        k0 = S.gain(imp, params)
-    elif name == "cart_pole":
-        _, _, _, g0, c0, k0 = S.coeffs(imp, params)
-        imp.G = g0*law.m("gravity")
-        imp.POLE_DAMPING = c0*law.m("pole_damping")
-    elif name == "spring_chain":
-        k0 = S.K
     if name in ("pendulum", "bouncing_balls", "spring_chain", "cart_pole"):
-        imp.K = 0. if law.kind == "action_blind" else k0*law.m("G")
+        imp.K = 0. if law.kind == "action_blind" else type(imp).K*law.m("G")
+    if name == "cart_pole":
+        imp.G = type(imp).G*law.m("gravity")
+        imp.POLE_DAMPING = type(imp).POLE_DAMPING*law.m("pole_damping")
     return imp
 
 
@@ -403,7 +365,7 @@ SUBSTEPS = {"van_der_pol": 128, "multi_particle": 128, "landscape": 128, "push":
 
 def stepper(name, v, law, z0):
     """→ tick(z, u)：按定律推进一个 tick。z0：起点（线性化的展开点）。additive_push 由 simulate 另行组合，这里不处理。"""
-    params = pe.trajectory_params(name, v)       # PEXAM5：v 按轨迹 resolve 过（prand 没 resolve 时报错）
+    params = dict(v.params)
     if name in FIRST_ORDER_V7:
         S = systems.REGISTRY[name]
         f = _v7_field(name, v, law)
@@ -418,7 +380,7 @@ def stepper(name, v, law, z0):
         P = _Push(params, law)
         F = P.law_field
         return lambda z, u: _rk4_tick(F, z, u, SUBSTEPS[name])
-    imp = _so_impl(name, law, params); vals = _so_values(name, params, law)
+    imp = _so_impl(name, law); vals = _so_values(name, params, law)
     if name == "bouncing_balls":
         if law.kind == "no_interaction":
             nb = _NoPairBalls(); nb.K = imp.K
@@ -454,12 +416,12 @@ def stepper(name, v, law, z0):
 
 def smooth_field(name, v, law):
     """additive_push 用的光滑向量场（不含软墙）。bouncing_balls 没有（单独处理）。"""
-    params = pe.trajectory_params(name, v)       # PEXAM5：v 按轨迹 resolve 过（prand 没 resolve 时报错）
+    params = dict(v.params)
     if name in FIRST_ORDER_V7:
         return _v7_field(name, v, law)
     if name in ("push", "bouncing_balls"):
         raise ValueError(f"{name} 的 additive_push 在 simulate 里单独处理")
-    imp = _so_impl(name, law, params); vals = _so_values(name, params, law)
+    imp = _so_impl(name, law); vals = _so_values(name, params, law)
     return _so_field(name, imp, vals)
 
 
@@ -480,7 +442,7 @@ def simulate(name, v, z0, u, law, ticks):
     free = _advance(stepper(name, v, pe.TRUE_LAW, z0), z0, np.zeros_like(u), ticks)
     z0 = np.asarray(z0, dtype=np.float64)
     if name == "bouncing_balls":
-        n = len(z0)//4; K = second_order.SYSTEMS[name].gain(pe.trajectory_params(name, v))     # K·drive（PEXAM5：这条轨迹的 drive）
+        n = len(z0)//4; K = second_order.BouncingBalls.K
         pos = np.zeros((ticks+1, n, 2)); vel = np.zeros((ticks+1, n, 2))
         for t in range(ticks):                 # 只有动作力：第 0 个球匀加速 K·u（无阻力、无碰撞），从静止出发
             a = K*u[t]
@@ -488,7 +450,7 @@ def simulate(name, v, z0, u, law, ticks):
             pos[t+1, 0] = pos[t, 0]+vel[t, 0]*PERIOD+.5*a*PERIOD**2; vel[t+1, 0] = vel[t, 0]+a*PERIOD
         return free+np.concatenate((pos.reshape(ticks+1, -1), vel.reshape(ticks+1, -1)), 1)
     if name == "push":
-        P = _Push(pe.trajectory_params(name, v), pe.TRUE_LAW)          # PEXAM5：推杆速度取这条轨迹的 drive
+        P = _Push({}, pe.TRUE_LAW)
         push = np.zeros((ticks+1, 5))
         push[1:, :2] = np.cumsum(P.SPEED*u[:ticks]*PERIOD, 0)       # 只有动作力：推杆 dc/dt = SPEED·u，方块不动
         return free+push
@@ -509,7 +471,7 @@ PX = {"van_der_pol": 27., "multi_particle": 48., "landscape": 48., "push": 48., 
 def start_state(name, v, pos, vel=None, aux=None):
     """读出 → 仿真器的完整状态，和被截到域内的分量数。pos：位置读出（state_readout.target 的单位）；vel：速度读出
     （velocity_target 的单位，二阶场景）；aux：push 的朝向读出 (cos θ, sin θ)。"""
-    params = pe.trajectory_params(name, v)       # PEXAM5：v 按轨迹 resolve 过（prand 没 resolve 时报错）
+    params = dict(v.params)
     pos = np.asarray(pos, dtype=np.float64)
     if name in FIRST_ORDER_V7:
         S = systems.REGISTRY[name]
@@ -590,7 +552,7 @@ def secant_velocity(name, v, states, prev):
     """E7（排查 12-16）：两帧编码（tick t−1、t）看到的速度 = 位置读出目标的差商 (x_t − x_{t−1})/Δt（velocity_target 的单位
     px/s），不是 t 时刻的瞬时导数。states [n, D] 是 tick 0…n−1 的状态，prev 是 tick −1 的状态（数据集的零动作预跑那一 tick）。"""
     from .runtime import state_readout
-    params = dict(v.params)        # 只用于读出目标（几何量、个数，不在 PRAND 表里），prand 开着、没 resolve 也一样（PEXAM5）
+    params = dict(v.params)
     y = state_readout.targets(name, np.concatenate((np.asarray(prev)[None], np.asarray(states))), params)
     return (y[1:]-y[:-1])/PERIOD
 
@@ -625,7 +587,7 @@ def start_state_secant(name, v, pos, vbar, u_prev):
     → (完整状态, 被截到域内的分量数（按 start_state 的规则数 t 时刻的读出）, 打靶是否失败而退回初值, 是否多解)。"""
     from scipy.optimize import least_squares
     from .runtime import state_readout
-    params = pe.trajectory_params(name, v)       # PEXAM5：v 按轨迹 resolve 过（prand 没 resolve 时报错）
+    params = dict(v.params)
     pos = np.asarray(pos, dtype=np.float64); vbar = np.asarray(vbar, dtype=np.float64)
     u1 = np.asarray(u_prev, dtype=np.float64).reshape(1, 2)
     target = lambda q: state_readout.target(name, q, params)
