@@ -104,8 +104,10 @@ class Coef:
     unit: str = ""
 
     def __post_init__(self):
-        if not (math.isfinite(self.lo) and math.isfinite(self.hi) and self.lo < self.hi):
-            raise ValueError("Coef needs finite lo < hi")
+        if not (math.isfinite(self.lo) and math.isfinite(self.hi)):
+            raise ValueError("Coef bounds lo, hi must be finite")
+        if not self.lo < self.hi:
+            raise ValueError("Coef needs lo < hi")
         if (self.ext_lo is None) != (self.ext_hi is None):
             raise ValueError("ext_lo and ext_hi go together")
         if self.ext_lo is not None and not (self.ext_lo < self.ext_hi and (self.ext_lo == self.hi or self.ext_hi == self.lo)):
@@ -265,8 +267,12 @@ def expand(starts, ends, values, horizon: int) -> np.ndarray:
 
 def check_actions(u) -> np.ndarray:
     u = np.asarray(u, dtype=np.float64)
-    if u.ndim != 2 or u.shape[0] not in HORIZONS or u.shape[1] != 2 or not np.isfinite(u).all() or np.abs(u).max() > .5:
-        raise ValueError(f"actions must be finite float64[horizon,2] in [-0.5,0.5], horizon in {HORIZONS}")
+    if u.ndim != 2 or u.shape[0] not in HORIZONS or u.shape[1] != 2:
+        raise ValueError(f"actions must be float64[horizon,2], horizon in {HORIZONS}")
+    if not np.isfinite(u).all():
+        raise ValueError("actions must be finite")
+    if np.abs(u).max() > .5:
+        raise ValueError("actions must lie in [-0.5,0.5]")
     return u
 
 

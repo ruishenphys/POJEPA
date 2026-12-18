@@ -147,9 +147,10 @@ class FitModel:
         if u.ndim != 2 or u.shape[1] != 2 or len(u) < MIN_TRANSITIONS:
             raise ValueError(f"actions must be [T, 2] with T >= {MIN_TRANSITIONS}")
         self.hidden = np.isnan(u).any(1)
-        if np.isnan(u[self.hidden]).sum() != 2*self.hidden.sum() or not np.isfinite(u[~self.hidden]).all() \
-                or np.abs(u[~self.hidden]).max(initial=0.) > U_MAX:
-            raise ValueError("actions must be finite in [-0.5, 0.5], or whole NaN rows for actions that are not given")
+        if np.isnan(u[self.hidden]).sum() != 2*self.hidden.sum() or not np.isfinite(u[~self.hidden]).all():
+            raise ValueError("given actions must be finite; actions that are not given are whole NaN rows")
+        if np.abs(u[~self.hidden]).max(initial=0.) > U_MAX:
+            raise ValueError("given actions must lie in [-0.5, 0.5]")
         self.hidden_rows = np.nonzero(self.hidden)[0]
         self.u = u
         self.lay = layout(scene, int(self.hidden.sum()))

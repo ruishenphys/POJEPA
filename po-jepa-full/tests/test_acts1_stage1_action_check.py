@@ -289,8 +289,9 @@ def test_truth_of_the_pair_scene(stage1_data, active, monkeypatch):
     draw = variants.prand_draw
     for label, scale in (("own", 1.), ("other_drive", 1.25)):
         # the simulator resolves the trajectory's parameters through variants._prand; scale this trajectory's drive there
-        monkeypatch.setattr(variants, "_prand", lambda system, mode, i, _f=variants._prand, _s=scale: (
-            (lambda d, meta: (dict(d, drive=_s*d["drive"]) if i == tid else d, meta))(*_f(system, mode, i))))
+        # the stub passes the DSET3 schedule argument through (callers give it positionally)
+        monkeypatch.setattr(variants, "_prand", lambda system, mode, i, schedule=None, _f=variants._prand, _s=scale: (
+            (lambda d, meta: (dict(d, drive=_s*d["drive"]) if i == tid else d, meta))(*_f(system, mode, i, schedule))))
         path = system.variant_trajectory(tid, v, controls=swapped, start=s, state=full[s], ticks=4)
         monkeypatch.undo()
         active(SPECS["pendulum"])
