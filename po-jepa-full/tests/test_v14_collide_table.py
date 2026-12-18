@@ -257,22 +257,92 @@ def test_bb_v14_drive_range_admissible():
 
 
 # ———————————————— re-check tool (Codex P1, P2-1) ————————————————
-def test_check_tool_counts_every_error_and_reads_sigma():
+def _tool():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
     import v14_collide_check as T
+    return T
+
+
+_SEG = {"a": 3, "L": 2, "full": True, "resp": 10.}
+_EX = {"H": 8, "s": 40, "qa1": 200., "qa2": 200., "elig14": True}
+
+
+def _traj(**kw):
+    return {"cls": "A", "n": 1, "step_max": 5., "segs": [_SEG], "exam": [_EX, {**_EX, "H": 16}], **kw}
+
+
+def test_check_tool_counts_every_error_and_reads_sigma():
+    T = _tool()
     from po_jepa.physlaw import learnability as LN
-    ok_seg = {"full": True, "resp": 10.}
-    ex = {"H": 8, "s": 40, "qa1": 200., "qa2": 200., "elig14": True}
-    good = {"cls": "A", "n": 1, "step_max": 5., "segs": [ok_seg], "exam": [ex, {**ex, "H": 16}]}
+    bad_seg = {"a": 3, "L": 2, "err": "ValueError"}
+    bad_ex = {"H": 8, "s": 32, "qa1": 1., "err": "ValueError"}
+    # every kind with a different count, so that swapping two labels changes the result (Codex fix1 P3)
     res = {"meta": {"system": "bb"},
-           "train": [good, {"error": "ValueError: x"}, {**good, "segs": [ok_seg, {"a": 3, "L": 2, "err": "ValueError"}]},
-                     {**good, "exam": [ex, {**ex, "H": 16}, {"H": 8, "s": 32, "qa1": 1., "err": "ValueError"},
-                                       {"H": 8, "s": 34, "qa1": 1., "err": "no_donor"}]}],
-           "corner": [good, {"error": "ValueError: y"}, {**good, "segs": [{"a": 1, "L": 1, "err": "ValueError"}]}]}
+           "train": [_traj(), {"error": "x"}, _traj(segs=[_SEG, bad_seg, bad_seg]),
+                     _traj(exam=[_EX, {**_EX, "H": 16}, bad_ex, bad_ex, bad_ex, {"H": 8, "s": 34, "qa1": 1., "err": "no_donor"}])],
+           "corner": [_traj(), {"error": "y"}, {"error": "y"}, {"error": "y"}, {"error": "y"},
+                      _traj(segs=[_SEG]+[bad_seg]*5)]}
     e = T.count_errors(res)
-    assert e == {"total": 5, "no_donor": 1, "train/trajectory": 1, "train/segment": 1, "train/exam": 1,
-                 "corner/trajectory": 1, "corner/segment": 1}
+    assert e == {"total": 15, "no_donor": 1, "train/trajectory": 1, "train/segment": 2, "train/exam": 3,
+                 "corner/trajectory": 4, "corner/segment": 5}
     assert LN.SIGMA_PX in T.SIGMAS
     out = T.summarize(res)
-    assert str(LN.SIGMA_PX) in out and out[str(LN.SIGMA_PX)]["errors"] == 5
+    r = out[str(LN.SIGMA_PX)]
+    assert r["errors"] == 15 and r["errors_by_kind"] == e and r["n"] == 3 and r["n_seg_source"] == 2
+    assert r["complete"] is False                            # errors present
     assert set(T.summarize(res, (1.21, 3.)).keys()) == {"1.21", "3.0"}
+    clean = T.summarize({"meta": {"system": "bb"}, "train": [_traj()], "corner": [_traj()]})[str(LN.SIGMA_PX)]
+    assert clean["complete"] is True and clean["errors"] == 0 and clean["QA2_H8"] == 1.
+
+
+@pytest.mark.parametrize("case", ["all_train", "all_corner_segments", "all_h8_exam", "no_donor_h8"])
+def test_check_tool_summary_with_empty_groups(case):
+    """A group without a valid sample gives None and a missing entry, never a crash or a partial worst value (fix1 P2)."""
+    T = _tool()
+    tr, co = [_traj()], [_traj()]
+    if case == "all_train":
+        tr = [{"error": "x"}]
+    elif case == "all_corner_segments":
+        co = [_traj(segs=[{"a": 3, "L": 2, "err": "ValueError"}])]
+    elif case == "all_h8_exam":
+        tr = [_traj(exam=[{"H": 8, "s": 40, "qa1": 1., "err": "ValueError"}, {**_EX, "H": 16}])]
+    else:
+        tr = [_traj(exam=[{"H": 8, "s": 40, "qa1": 1., "err": "no_donor"}, {**_EX, "H": 16}])]
+    r = T.summarize({"meta": {"system": "bb"}, "train": tr, "corner": co}, (1.21,))["1.21"]
+    assert r["complete"] is False
+    if case == "all_corner_segments":
+        assert r["seg_worst_cls"] is None and r["seg_missing"] == ["A"]
+    else:
+        assert r["QA2_H8"] is None and r["QA2_H8_missing"]
+
+
+def test_check_tool_missing_m3_scene_is_not_hidden():
+    """wall_return without any valid response window: QA2_H8 is None, not the worst of the remaining scenes."""
+    T = _tool()
+    tr = [_traj(scene=sc) for sc in C.TRAIN_SCENES if sc != "wall_return"]
+    tr.append(_traj(scene="wall_return", exam=[{"H": 8, "s": 40, "qa1": 200., "err": "ValueError"}, {**_EX, "H": 16}]))
+    r = T.summarize({"meta": {"system": "m3"}, "train": tr}, (1.21,))["1.21"]
+    assert r["QA2_H8"] is None and r["QA2_H8_missing"] == ["wall_return"] and r["complete"] is False
+    assert r["QA2_H8_by_scene"]["two_disc"] == 1. and r["QA2_H16"] == 1.
+    r = T.summarize({"meta": {"system": "m3"}, "train": tr[:2]}, (1.21,))["1.21"]   # whole scenes absent
+    assert r["QA1_H8"] is None and set(r["QA1_H8_missing"]) == {"spin_friction", "wall_return"}
+
+
+def test_baseline_reads_git_output_as_utf8(monkeypatch, tmp_path):
+    """The git path is decoded as UTF-8 whatever the locale (fix1 P2: a Chinese repository path on a cp1252 machine)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    import v14_collide_baseline as V
+    seen = []
+    real = subprocess.run
+
+    def run(cmd, *a, **kw):
+        seen.append((cmd[:2], kw.get("encoding")))
+        if cmd[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=str(V.HERE.parent)+"\n")
+        if cmd[:2] == ["git", "archive"]:
+            raise RuntimeError("stop")
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(V.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="stop"):
+        V.base_src(V.BASE, tmp_path)
+    assert (["git", "rev-parse"], "utf-8") in seen

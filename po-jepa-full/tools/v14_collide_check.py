@@ -424,8 +424,18 @@ def count_errors(res) -> dict:
     return out
 
 
+def _worst(d: dict, expected=()) -> tuple:
+    """Worst pass rate over groups -> (value, missing). A group with no valid sample (None) or an expected group absent from d
+    is missing; then the value is None (no overall rate that could be read as a complete acceptance result)."""
+    missing = sorted({k for k, v in d.items() if v is None} | (set(expected)-set(d)))
+    if missing or not d:
+        return None, missing or ["<all>"]
+    return min(d.values()), []
+
+
 def summarize(res, sigmas=SIGMAS):
     """→ {sigma: {"seg_worst_cls", "seg_by_cls", "QA1_H8", "QA2_H8", "QA1_H16", "QA2_H16", "elig_share", "step_max_p99",
+    "complete" (no missing group and no error), "*_missing" (groups without a valid sample: the worst value is then None),
     "errors"}}. Exam: per-body rms = ||stacked difference|| / sqrt(n) >= 10 sigma; QA2 only on eligible windows (elig14) with a
     donor; M3 the worst of its scenes. Segments: windows inside the horizon ("full"), resp >= 3 sigma, worst protocol class
     (bouncing balls: the corner draws)."""
@@ -441,12 +451,12 @@ def summarize(res, sigmas=SIGMAS):
                 if row.get("full") and "resp" in row:
                     by_cls.setdefault(r["cls"], []).append(row["resp"])
         seg = {c: _rate(v, K_SEG*sg) for c, v in sorted(by_cls.items())}
-        groups = {}
+        groups = {s_: [] for s_ in (C.TRAIN_SCENES if system == "m3" else ("all",))}
         for r in train:
             groups.setdefault(r.get("scene", "all") if system == "m3" else "all", []).append(r)
         exam = {}
         for key, H in (("H8", 8), ("H16", 16)):
-            q1, q2 = {}, {}
+            q1, q2, n1, n2 = {}, {}, {}, {}
             for scene, rs in groups.items():
                 a1, a2 = [], []
                 for r in rs:
@@ -458,12 +468,21 @@ def summarize(res, sigmas=SIGMAS):
                         if "qa2" in w and w.get("elig14"):
                             a2.append(w["qa2"]/math.sqrt(n))
                 q1[scene] = _rate(a1, K_EXAM*sg); q2[scene] = _rate(a2, K_EXAM*sg)
-            exam[f"QA1_{key}"] = min(v for v in q1.values() if v is not None)
-            exam[f"QA2_{key}"] = min(v for v in q2.values() if v is not None)
+                n1[scene] = len(a1); n2[scene] = len(a2)
+            exam[f"QA1_{key}"], exam[f"QA1_{key}_missing"] = _worst(q1)
+            exam[f"QA2_{key}"], exam[f"QA2_{key}_missing"] = _worst(q2)
             exam[f"QA1_{key}_by_scene"] = q1; exam[f"QA2_{key}_by_scene"] = q2
+            exam[f"QA1_{key}_n"] = n1; exam[f"QA2_{key}_n"] = n2
         el = [w.get("elig14", False) for r in train for w in r["exam"] if "qa1" in w]
-        out[str(sg)] = {"seg_worst_cls": min(v for v in seg.values() if v is not None), "seg_by_cls": seg, **exam,
-                        "elig_share": float(np.mean(el)), "step_max_p99": float(np.percentile([r["step_max"] for r in train], 99)),
+        seg_expected = {r["cls"] for r in seg_src for row in r["segs"]
+                        if row.get("full") or ("err" in row and row["a"]+row["L"]+AFTER <= 64)}
+        seg_worst, seg_missing = _worst(seg, seg_expected)
+        out[str(sg)] = {"seg_worst_cls": seg_worst, "seg_missing": seg_missing, "seg_by_cls": seg,
+                        "seg_n": {c: len(v) for c, v in sorted(by_cls.items())}, **exam,
+                        "elig_share": float(np.mean(el)) if el else None,
+                        "step_max_p99": float(np.percentile([r["step_max"] for r in train], 99)) if train else None,
+                        "complete": (not seg_missing and not any(exam[k] for k in exam if k.endswith("_missing"))
+                                     and errors["total"] == 0),
                         "errors": errors["total"], "errors_by_kind": errors, "n": len(train), "n_seg_source": len(seg_src)}
     return out
 

@@ -60,14 +60,17 @@ def digest_at(src: Path) -> dict:
     code = (f"import json, sys; sys.path.insert(0, {str(src)!r}); sys.path.insert(1, {str(Path(__file__).parent)!r}); "
             "import v14_collide_baseline as V; print(json.dumps(V.digest()))")
     env = {**os.environ, "PYTHONPATH": "", "OMP_NUM_THREADS": "1"}
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=tempfile.gettempdir())
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", env=env,
+                       cwd=tempfile.gettempdir())
     if r.returncode:
         raise RuntimeError(r.stderr[-2000:])
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 def base_src(base: str, tmp: Path) -> Path:
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=HERE, capture_output=True, text=True, check=True).stdout.strip()
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=HERE, capture_output=True, text=True, encoding="utf-8",
+                         check=True).stdout.strip()          # git prints UTF-8; the locale may be cp1252 (Codex fix1 P2)
     rel = HERE.relative_to(Path(top).resolve()).as_posix()
     arc = tmp/"base.tar"
     subprocess.run(["git", "archive", "-o", str(arc), base, f"{rel}/src"], cwd=top, check=True, capture_output=True)
