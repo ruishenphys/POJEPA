@@ -161,6 +161,8 @@ class SystemSchedule:
     drive_amp: tuple | None = None      # v1.4 class D (M1): ((period, floor), ...) allowed drive periods of D_PERIODS and their
                                         # amplitude floors (periods not listed are never drawn)
     upward: bool = False                # v1.4 projectile: every push has u_y >= 0 (u_y -> |u_y|; open loop, no extra draws)
+    reverse_pair: bool = False          # v1.4 (M1): every second non-zero push is the reverse impulse of the push before it
+                                        # (see _reverse_pairs); no extra draws
 
     def __post_init__(self):
         if len(self.weights) != len(CLASSES) or abs(sum(self.weights)-1.) > 1e-12 or min(self.weights) < 0.:
@@ -188,6 +190,8 @@ class SystemSchedule:
                         raise ValueError(f"v1.4 drive: period {P} must be on D_PERIODS and its floor in (0, u_hi]")
         elif self.drive_amp is not None:
             raise ValueError("drive_amp is a v1.4 rule: set amp too")
+        if self.reverse_pair and (self.amp is None or self.threshold_grid):
+            raise ValueError("reverse_pair is a v1.4 rule of continuous-magnitude systems: set amp, no threshold grid")
 
     def weight(self, cls: str) -> float:
         return self.weights[CLASSES.index(cls)]
@@ -383,14 +387,19 @@ def m1_drive_floors(sigma: float | None = None) -> tuple:
 def m1_row(sigma: float | None = None) -> "SystemSchedule":
     """The v1.4 M1 row at a readout error sigma (default V14_SIGMA). v1.3 weights except B and D: B's 1-4 tick pulses cannot
     reach 3 sigma on the corner at any |u| <= 0.5, so its 0.15 goes to E; class D keeps the periods that have a drive floor,
-    and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen; dropping D
-    decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes 24-48 keep the lengths that have a floor at
-    this sigma; A releases 8-16 as v1.3; E rests settle."""
+    and with none (sigma 1.21: the best period needs 1.21 > 0.5 on the pentagon) its 0.10 goes to A (B self-chosen;
+    dropping D decided by Jerry, 2026-12-17 16:39 UTC card). A push lengths {8, 12, 16, 24}, E pushes 1-16 and A0 pushes
+    24-48 keep the lengths that have a floor at this sigma; A releases 8-16 as v1.3; E rests settle.
+    reverse_pair (option B, Jerry 2026-12-18 09:41 UTC card): every second push is set to the reverse impulse of the one before
+    it. The cancellation is partial when the floor or the sqrt(0.5) cap clips the reverse push (e.g. a 48-tick push at 0.5
+    followed by an 8-tick one leaves 20 tick x u) and an odd last push has no partner, so the net still drifts, less: training-box
+    wall share 51.7 % -> 27.7 % (ids 90000-90299, analysis) and 57.7 % -> 34.3 % (ids 70000-70299, verification). Floors and
+    coefficient ranges as without it."""
     st = V14_SETTLE["oscillator_net"]
     drive = m1_drive_floors(sigma)
     w = (.35, .10, 0., .15, .10, .30) if drive else (.45, .10, 0., .15, 0., .30)
     return SystemSchedule(w, ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True, settle=st, gap=st,
-                          amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None)
+                          amp=AmplitudeRule(m1_floors(sigma)), drive_amp=drive or None, reverse_pair=True)
 
 # ———— collision system (segment V14-collide-table; re-check: project folder unified-plan/physics-dataset/v14-collide/) ————
 # Physics knobs of the v1.4 collision rows (Jerry 2026-12-17 13:29 UTC card, option "tilt up + donor threshold 0.4": the smallest
@@ -705,6 +714,28 @@ def _fit_tail(u, tier, name, a, sched):
     return np.asarray(u)*(lo/r), tier, name
 
 
+def _reverse_pairs(segs: list, sched: "SystemSchedule") -> tuple[list, list]:
+    """Reverse pairing (M1 v1.4, option B of 2026-12-17): the non-zero pushes of a trajectory are taken in order and paired
+    (1st, 2nd), (3rd, 4th), ...; the second of each pair gets the reverse impulse of the first, -u1 * L1 / L2 (L = ticks inside
+    the trajectory), its magnitude clipped to [floor(L2), sqrt(0.5)] and its components to [-0.5, 0.5] (so a clipped pair
+    leaves a residual impulse; an odd last push has no partner). Length, start and phase of every segment are kept, so the
+    floors and the visibility calibration are those of the independent draw. No draws: the random consumption is unchanged.
+    The tier of a replaced value is 2 (corner) when its magnitude exceeds 0.5, else 0. -> (segments, replaced indices)."""
+    pushes = [i for i, s in enumerate(segs) if any(s.value)]
+    out, replaced = list(segs), []
+    for k in range(1, len(pushes), 2):
+        a, b = out[pushes[k-1]], out[pushes[k]]
+        La, Lb = a.end-a.start, b.end-b.start
+        v = -np.asarray(a.value)*La/Lb
+        r = float(np.hypot(*v))
+        r2 = min(max(r, sched.amp.floor(Lb)), math.sqrt(.5))
+        v = np.clip(v*(r2/r), -.5, .5)
+        tier = 2 if r2 > .5 else 0
+        out[pushes[k]] = Segment(b.start, b.end, b.natural_end, b.phase, tuple(float(x) for x in v), tier)
+        replaced.append(pushes[k])
+    return out, replaced
+
+
 def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: str | None = None,
              version: str = "v13") -> Schedule:
     """One trajectory's schedule from the action stream g: first the class (one uniform), then the class protocol.
@@ -746,6 +777,9 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
     segs = _periodic(g, cls, sched, horizon)
     if sched.upward:          # Jerry 2026-12-17 15:23 UTC (visibility audit card 3): projectile pushes only sideways or up
         segs = [replace(s, value=(s.value[0], abs(s.value[1]))) for s in segs]
+    if sched.reverse_pair:
+        segs, replaced = _reverse_pairs(segs, sched)
+        meta = {**meta, "reverse_pair": replaced}
     return Schedule(cls, horizon, segs, meta=meta)
 
 

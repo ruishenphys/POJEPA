@@ -63,6 +63,7 @@ def test_m1_row_shape():
     assert row.amp.allowed(range(1, 17)) == tuple(range(6, 17))
     assert row.amp.allowed(range(24, 49)) == tuple(range(24, 49))
     assert row.settle == S.V14_SETTLE["oscillator_net"] and row.a0_rest_start
+    assert row.reverse_pair
     with_d = S.m1_row(.5)                                                 # a sigma where one period passes keeps class D
     assert with_d.weights == (.35, .10, 0., .15, .10, .30) and len(with_d.drive_amp) == 1
 
@@ -75,7 +76,8 @@ def test_m1_v14_generate_obeys_floors(monkeypatch, sigma):
     for i in range(2000):
         sc = S.generate("oscillator_net", _g(43, i), version="v14")
         classes.add(sc.cls)
-        assert sc.meta == {"version": "v14"} and np.abs(sc.u).max() <= .5+1e-12
+        assert sc.meta["version"] == "v14" and np.abs(sc.u).max() <= .5+1e-12
+        assert set(sc.meta) == ({"version"} if sc.cls in ("C", "D") else {"version", "reverse_pair"})
         if sc.cls == "D":
             drives += 1
             P, amp = sc.drive["period"], sc.drive["amplitude"]
@@ -152,3 +154,88 @@ def test_push_peaks_closed_form():
         for j in range(L):
             R[j+1:] += unit[1:L+C.AFTER+1-j]
         assert C.push_peaks(h, L).min() == pytest.approx(R[1:].max())
+
+
+def _plain(row):
+    from dataclasses import replace
+    return replace(row, reverse_pair=False)
+
+
+def test_reverse_pair_values_and_consumption(monkeypatch):
+    """Every second non-zero push is -u1 L1 / L2, magnitude clipped to [floor(L2), sqrt(0.5)], components to [-0.5, 0.5];
+    everything else (other segments, lengths, phases, random consumption) is that of the independent draw."""
+    row = S.m1_row(SIG)
+    pairs = clipped = 0
+    for i in range(1500):
+        g1, g2 = _g(44, i), _g(44, i)
+        monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", row)
+        sc = S.generate("oscillator_net", g1, version="v14")
+        monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", _plain(row))
+        sp = S.generate("oscillator_net", g2, version="v14")
+        assert g1.random() == g2.random() and sc.cls == sp.cls and len(sc.segments) == len(sp.segments)
+        pushes = [k for k, s in enumerate(sp.segments) if any(s.value)]
+        assert sc.meta.get("reverse_pair", []) == pushes[1::2]
+        for k, (a, b) in enumerate(zip(sc.segments, sp.segments)):
+            assert (a.start, a.end, a.natural_end, a.phase) == (b.start, b.end, b.natural_end, b.phase)
+            if k not in pushes[1::2]:
+                assert a == b
+        for j in range(1, len(pushes), 2):
+            p, q = sp.segments[pushes[j-1]], sc.segments[pushes[j]]
+            L1, L2 = p.end-p.start, q.end-q.start
+            want = -np.asarray(p.value)*L1/L2
+            r = math.hypot(*want)
+            lo, hi = row.amp.floor(L2), math.sqrt(.5)
+            got = np.asarray(q.value)
+            assert math.hypot(*got) >= lo-1e-12 and np.abs(got).max() <= .5+1e-12
+            assert q.tier == (2 if min(max(r, lo), hi) > .5 else 0)
+            r2 = min(max(r, lo), hi)
+            assert np.allclose(got, np.clip(want*(r2/r), -.5, .5), atol=1e-12)
+            if lo <= r <= .5:                                      # no clipping: the pair's impulse cancels exactly
+                assert np.allclose(np.asarray(p.value)*L1+got*L2, 0., atol=1e-12)
+            else:
+                clipped += 1
+            pairs += 1
+    assert pairs > 500 and 0 < clipped < pairs
+
+
+def test_reverse_pair_cuts_net_impulse(monkeypatch):
+    row = S.m1_row(SIG)
+    net = {}
+    for name, r in (("rev", row), ("plain", _plain(row))):
+        monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", r)
+        net[name] = np.median([np.hypot(*S.generate("oscillator_net", _g(45, i), version="v14").u.sum(0)) for i in range(600)])
+    assert net["rev"] < .5*net["plain"]
+
+
+def test_reverse_pair_rule_errors():
+    amp = S.AmplitudeRule({L: .2 for L in range(1, 49)})
+    w = (.45, .10, 0., .15, 0., .30)
+    S.SystemSchedule(w, ("choice", (8,)), (8, 16), (24, 48), settle=(4, 8), amp=amp, reverse_pair=True)
+    with pytest.raises(ValueError):                                       # v1.4 rule only
+        S.SystemSchedule(w, ("choice", (8,)), (8, 16), (24, 48), reverse_pair=True)
+    with pytest.raises(ValueError):                                       # not for threshold-grid systems
+        S.SystemSchedule(w, ("choice", (8,)), (8, 16), (24, 48), settle=(4, 8), amp=amp, threshold_grid=True, reverse_pair=True)
+    for name, r in S.SYSTEMS_V14.items():                                 # only M1 uses it
+        assert r.reverse_pair == (name == "oscillator_net")
+
+
+def test_reverse_pair_consumption_all_classes(monkeypatch):
+    """Pairing adds no draw for any class: forced A, A0, B, C, D, E on a row with all six weights non-zero, the full
+    bit-generator state after generate is that of the independent draw; C and D schedules are identical."""
+    amp = S.AmplitudeRule({L: .2 for L in range(1, 49)})
+    rp = S.SystemSchedule((.2, .1, .2, .2, .1, .2), ("choice", (8, 12, 16, 24)), (8, 16), (24, 48), a0_rest_start=True,
+                          settle=(8, 16), gap=(8, 16), amp=amp, drive_amp=((16., .2),), reverse_pair=True)
+    paired = 0
+    for cls in S.CLASSES:
+        for i in range(200):
+            g1, g2 = _g(46, i), _g(46, i)
+            monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", rp)
+            sc = S.generate("oscillator_net", g1, cls=cls, version="v14")
+            monkeypatch.setitem(S.SYSTEMS_V14, "oscillator_net", _plain(rp))
+            sp = S.generate("oscillator_net", g2, cls=cls, version="v14")
+            assert g1.bit_generator.state == g2.bit_generator.state
+            if cls in ("C", "D"):
+                assert sc.segments == sp.segments and "reverse_pair" not in sc.meta
+            else:
+                paired += len(sc.meta["reverse_pair"])
+    assert paired > 500
