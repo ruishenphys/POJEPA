@@ -62,6 +62,14 @@ M += [
         """        walls = any(t0 <= e[0] < t0+T and e[1] == "wall" for e in truth["events"])
         return {"shm_period": free and not walls, "isotropy": not walls,"""),
 ]
+# Fifth batch (indices 34-38): Codex V14-new-fix1 re-review (substep overlap, clean percentiles, source schedule).
+M += [
+    (NLF, "                ov |= _gap_negative(x, r)\n", "                ov |= False\n"),
+    (NLF, '    out = {"t_line": pct(tl[clean]),', '    out = {"t_line": pct(tl),'),
+    (NLF, '        out["t_first_peak_springs"] = pct(tfs[clean])', '        out["t_first_peak_springs"] = pct(tfs)'),
+    (NLF, "flag[:, t+1] = flag[:, t] | model.step.last_overlap | overlap(", "flag[:, t+1] = flag[:, t] | overlap("),
+    (NLF, "        S.SYSTEMS_V14[name] = source_row\n", "        pass\n"),
+]
 
 def _run(env):
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_v14_new_scenes.py"],

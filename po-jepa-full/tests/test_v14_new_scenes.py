@@ -473,3 +473,98 @@ def test_chain_overlap_is_detected_and_kept_out_of_the_settle_statistic():
     ov = st["overlap"]
     assert ov["n"] == 120 and ov["n"]-ov["history"]-ov["branch"] <= ov["used"] <= ov["n"]-max(ov["history"], ov["branch"])
     assert set(st["t_first_peak_springs"]) == {"50", "75", "90"} and "t_first_peak_springs_all" in st
+
+
+# ———————————————————— Codex V14-new-fix1 re-review (2026-12-18) ————————————————————
+def test_penetration_inside_a_tick_is_flagged():
+    """Codex fix1 P2-1: discs separated at both ends of a tick but interpenetrating inside it (open chain, disc 0 sweeping
+    past disc 2) are flagged by the substep check in the stepper, response_peak and history_overlap."""
+    NL = _nl()
+    from po_jepa.physlaw import learnability as LN
+    st = C.start(C.setup(3))[1].copy()
+    st[:12] = [100., 100., 154., 100., 97.5, 117.99, -5., 0., 0., 0., 0., 0.]
+    Pd = {"tid": np.array([3.]), "m0": np.array([2.]), "m1": np.array([2.]), "m2": np.array([2.]),
+          "k": np.array([.13707783890401884]), "gamma": np.array([.1]), "l0": np.array([54.]), "l1": np.array([54.])}
+    model = NL.scene_model("open_chain")
+    q1 = model.step(st[None], np.array([[.48, 0.]]), Pd)
+    assert not NL.overlap("open_chain", model.positions(st[None]))[0] and not NL.overlap("open_chain", model.positions(q1))[0]
+    assert model.step.last_overlap[0]                                     # inside the tick
+    _, ov = NL.response_peak(model, Pd, st[None], np.array([[1., 0.]]), np.array([2]), np.array([.48]), 2+16, name="open_chain")
+    assert ov[0]
+    U = np.zeros((1, 32, 2)); U[0, :2] = [.48, 0.]
+    R = {"X": LN.rollout(model, st[None], U, Pd), "U": U, "P": Pd}
+    h = NL.history_overlap("open_chain", model, R)
+    assert not h[0, 0] and h[0, 1] and h[0, -1]                           # from tick 1 on, the history is tainted
+
+
+def _visible_by_rule(NL, Pd, q0, e, L, r, line):
+    """Independent per-sample verdict at magnitude r: visible, wall-hidden (left out) or invisible (counts as a failure)."""
+    w, f = NL.scene_model("projectile"), NL.scene_model("projectile", walls=False)
+    n = len(q0); Ls = np.full(n, L); rr = np.full(n, r)
+    bw, _ = NL.response_peak(w, Pd, q0, e, Ls, rr, L+16)
+    bf, _ = NL.response_peak(f, Pd, q0, e, Ls, rr, L+16)
+    pos = q0[:, :2]
+    near = ((pos < 10.+NL.WALL_NEAR) | (pos > 256.-10.-NL.WALL_NEAR)).any(-1)
+    return np.where(bw >= line, "visible", np.where(near & (bf >= line), "wall", "invisible"))
+
+
+def test_wall_exclusion_is_redone_at_every_magnitude_of_one_search():
+    """Codex fix1 P2-3a: one search, two samples with different coefficients (near-wall gamma .05, far gamma 0). The floor
+    must equal an independent scan of the per-magnitude rule: at the returned floor no sample is invisible, one step
+    below some sample is; a search that froze the u = 0.5 exclusion would drop the near-wall sample for good and return a
+    lower floor (0.08 instead of 0.11)."""
+    NL = _nl()
+    st = P.start(P.setup(3, params={"g": .36, "gamma": .05}))[1].copy()
+    st[:4] = [245.99, 100., -.89, 0.]
+    far = st.copy(); far[:4] = [128., 128., 0., 0.]
+    q0 = np.stack((st, far)); e = np.array([[1., 0.], [1., 0.]])
+    Pd = {"tid": np.array([3., 3.]), "g": np.array([.36, .36]), "gamma": np.array([.05, 0.])}
+    line = 3*1.21
+    grid = np.round(np.arange(1, 51)/100, 2)
+    ok = np.array([not (_visible_by_rule(NL, Pd, q0, e, 1, r, line) == "invisible").any() for r in grid])
+    expect = next(float(grid[j]) for j in range(len(grid)) if ok[j:].all())
+    got = NL.floors_from_states("projectile", Pd, q0, e, [1.21], lengths=[1], exclude_wall_blocked=True)[1.21]["raw"][1]
+    assert got == expect
+    v = _visible_by_rule(NL, Pd, q0, e, 1, got, line)
+    assert not (v == "invisible").any() and (_visible_by_rule(NL, Pd, q0, e, 1, round(got-.01, 2), line) == "invisible").any()
+
+
+def test_settle_percentiles_use_only_clean_samples():
+    """Codex fix1 P2-3b: settle_stats takes its percentiles over clean samples only (numerical check against an
+    independent computation; the overlapping samples are given absurd values)."""
+    NL = _nl()
+    n, T, horizon, line = 40, 64, 48, 3.63
+    L = np.full(n, 2)
+    hit = np.arange(n) % 10 + 1                                           # clean: reaches the line hit ticks after the push end
+    clean = np.ones(n, bool); clean[::4] = False
+    hit[~clean] = 45                                                      # interpenetrating samples: late hits
+    D = np.zeros((n, T)); DS = np.zeros((n, T))
+    for m in range(n):
+        D[m, L[m]-1+hit[m]:] = 10.
+        DS[m, :L[m]-1+hit[m]+1] = np.arange(L[m]-1+hit[m]+1); DS[m, L[m]-1+hit[m]+1:] = 0.   # first peak = hit ticks after
+    out = NL.settle_stats(D, DS, L, clean, horizon, line)
+    for key in ("t_line", "t_first_peak_springs"):
+        for q in (50, 75, 90):
+            assert out[key][str(q)] == float(np.percentile(hit[clean], q)), (key, q)
+    assert out["t_first_peak_springs_all"]["90"] == float(np.percentile(hit, 90)) != out["t_first_peak_springs"]["90"]
+
+
+def test_calibration_records_and_uses_its_source_schedule():
+    """Codex fix1 P2-2: calibrate100 takes the schedule its start states come from (source_row) and the reference JSON
+    records it (with the commit and the draw parameters), so the recorded floors can be reproduced from the file alone."""
+    import dataclasses
+    import json
+    import pathlib
+    NL = _nl()
+    reg = SCH.SYSTEMS_V14["projectile"]
+    assert NL.row_from_json(NL.row_to_json(reg)) == reg
+    a = NL.calibrate100("projectile", [1.21], n=30, exclude_unreachable=True)[1.21]["raw"]
+    assert NL.calibrate100("projectile", [1.21], n=30, exclude_unreachable=True, source_row=reg)[1.21]["raw"] == a
+    other = dataclasses.replace(reg, upward=False)
+    assert NL.calibrate100("projectile", [1.21], n=30, exclude_unreachable=True, source_row=other)[1.21]["raw"] != a
+    assert SCH.SYSTEMS_V14["projectile"] is reg                                      # restored
+    cal = json.loads((pathlib.Path(__file__).resolve().parents[1]/"reference/physlaw/v14_new_calibration.json").read_text())
+    for name in core.V14_NEW:
+        c = cal[name]["calibration_inputs"]
+        assert c["n"] == 500 and c["seed"] == 77 and c["source_commit"]
+        assert isinstance(NL.row_from_json(c["source_row"]), SCH.SystemSchedule)

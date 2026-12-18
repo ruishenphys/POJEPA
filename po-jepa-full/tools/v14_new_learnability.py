@@ -74,16 +74,48 @@ def _rk4_walls(x, v, acc, h, r, walls=True):
     return x, v
 
 
+def _gap_negative(x, r):
+    """[N, n, 2] -> bool [N]: some pair of discs interpenetrates (gap < 0)."""
+    n = x.shape[-2]
+    out = np.zeros(x.shape[:-2], bool)
+    for i in range(n):
+        for j in range(i+1, n):
+            out |= np.linalg.norm(x[..., i, :]-x[..., j, :], axis=-1) < 2*r
+    return out
+
+
 def _stepper(n, r, accel, walls=True):
     def step(q, u, P):
+        """One tick (SUB RK4 substeps). Multi-disc scenes: step.last_overlap [N] says whether discs interpenetrated at the
+        end of any substep of this tick (Codex V14-new-fix1 P2: a tick can start and end separated with a penetration
+        inside; the batched integrator has no contact handling)."""
         q = np.asarray(q, dtype=np.float64); N = len(q)
         x = q[:, :2*n].reshape(N, n, 2); v = q[:, 2*n:4*n].reshape(N, n, 2)
         u = np.asarray(u, dtype=np.float64)
         acc = lambda xx, vv: accel(xx, vv, u, P)            # noqa: E731
+        ov = np.zeros(N, bool)
         for _ in range(SUB):
             x, v = _rk4_walls(x, v, acc, 1./SUB, r, walls)
+            if n > 1:
+                ov |= _gap_negative(x, r)
+        step.last_overlap = ov
         return np.concatenate((x.reshape(N, -1), v.reshape(N, -1), q[:, 4*n:]), 1)
+    step.last_overlap = None
     return step
+
+
+def history_overlap(name: str, model, R: dict) -> np.ndarray:
+    """bool [N, H+1]: entry t says whether the batched rollout of R interpenetrated at or before tick t, judged at every
+    RK4 substep (the rollout is replayed tick by tick from the recorded states with the recorded actions)."""
+    X, U = R["X"], R["U"]; N, H = U.shape[:2]
+    flag = np.zeros((N, H+1), bool)
+    flag[:, 0] = overlap(name, model.positions(X[:, 0]))
+    if core.model(name).NMAX < 2:
+        return flag
+    for t in range(H):
+        model.step(X[:, t], U[:, t], R["P"])
+        flag[:, t+1] = flag[:, t] | model.step.last_overlap | overlap(name, model.positions(X[:, t+1]))
+    return flag
 
 
 def _acc_projectile(m):
@@ -214,39 +246,54 @@ def settle(model: LN.SceneModel, R: dict, sigma: float, lengths=(1, 2, 4, 8, 16)
         u0[:, 1] = np.abs(u0[:, 1])
     P = LN.sub(R["P"], i)
     qa, qb = R["X"][i, t0].copy(), R["X"][i, t0].copy()
-    hist = overlap(model.name, model.positions(R["X"]))                # [N, H+1]; batched chain has no contact handling
-    ov_hist = np.array([hist[i[m], :t0[m]+1].any() for m in range(n)])
+    hist = history_overlap(model.name, model, R)                       # [N, H+1], every substep (no contact handling)
+    ov_hist = hist[i, t0]
+    ov_start = overlap(model.name, model.positions(R["X"][i, t0]))
     ov_branch = np.zeros(n, bool)
+    multi = core.model(model.name).NMAX > 1
     d, ds = [], []
     for t in range(int(L.max())+horizon):
         u = np.where((t < L)[:, None], u0, 0.)
-        qa = model.step(qa, u, P); qb = model.step(qb, np.zeros_like(u), P)
+        qa = model.step(qa, u, P); oa = model.step.last_overlap
+        qb = model.step(qb, np.zeros_like(u), P); ob = model.step.last_overlap
         pa, pb = model.positions(qa), model.positions(qb)
-        ov_branch |= overlap(model.name, pa) | overlap(model.name, pb)
+        if multi:
+            ov_branch |= oa | ob
         d.append(np.linalg.norm(pa-pb, axis=-1).max(-1))
         if pa.shape[-2] > 1:
             la = np.linalg.norm(np.diff(pa, axis=-2), axis=-1); lb = np.linalg.norm(np.diff(pb, axis=-2), axis=-1)
             ds.append(np.abs(la-lb).max(-1))
     D = np.stack(d, 1); DS = np.stack(ds, 1) if ds else None
+    clean = ~(ov_hist | ov_branch)                    # Codex V14-new P3: interpenetrating samples leave the V14-new statistics
+    base.update(settle_stats(D, DS, L, clean, horizon, LN.SEG_K*sigma))
+    base["overlap"] = {"n": int(n), "history": int(ov_hist.sum()), "start": int(ov_start.sum()),
+                       "branch": int(ov_branch.sum()), "used": int(clean.sum())}
+    return base
+
+
+def settle_stats(D, DS, L, clean, horizon: int, line: float) -> dict:
+    """The V14-new settle statistics from difference traces D [n, T] (max per-disc readout difference per tick after the
+    push start) and DS [n, T] (largest spring-length difference; None for one-disc scenes), push lengths L [n] and the
+    samples to use (clean [n]): t_line = ticks after the push end until D reaches `line` (censored at horizon);
+    t_first_peak_springs = first local maximum of DS after the push end. Percentiles over clean samples only; the
+    all-sample percentiles are kept for comparison."""
+    n = len(L)
     tl, tfs = np.zeros(n), np.zeros(n)
     for m in range(n):
         tail = D[m, L[m]-1:L[m]-1+horizon+1]
-        hit = np.flatnonzero(tail >= LN.SEG_K*sigma)
+        hit = np.flatnonzero(tail >= line)
         tl[m] = int(hit[0]) if hit.size else horizon
         if DS is not None:
             ts = DS[m, L[m]-1:L[m]-1+horizon+1]
             loc = np.flatnonzero(ts[:-1] >= ts[1:])
             tfs[m] = int(loc[0]) if loc.size else horizon
     pct = lambda x: {str(q): float(np.percentile(x, q)) for q in (50, 75, 90)}   # noqa: E731
-    clean = ~(ov_hist | ov_branch)                    # Codex V14-new P3: interpenetrating samples leave the V14-new statistics
-    base["t_line"] = pct(tl[clean]); base["t_line_censored"] = float((tl[clean] >= horizon).mean())
-    base["overlap"] = {"n": int(n), "history": int(ov_hist.sum()), "start": int(np.array([hist[i[m], t0[m]] for m in range(n)]).sum()),
-                       "branch": int(ov_branch.sum()), "used": int(clean.sum())}
+    out = {"t_line": pct(tl[clean]), "t_line_censored": float((tl[clean] >= horizon).mean())}
     if DS is not None:
-        base["t_first_peak_springs"] = pct(tfs[clean])
-        base["t_first_peak_springs_censored"] = float((tfs[clean] >= horizon).mean())
-        base["t_first_peak_springs_all"] = pct(tfs)
-    return base
+        out["t_first_peak_springs"] = pct(tfs[clean])
+        out["t_first_peak_springs_censored"] = float((tfs[clean] >= horizon).mean())
+        out["t_first_peak_springs_all"] = pct(tfs)
+    return out
 
 
 def settle_range(st: dict, key: str) -> tuple:
@@ -409,10 +456,11 @@ def response_peak(model: LN.SceneModel, P: dict, Q0, E, Lrep, r, T: int, after: 
     for t in range(T):
         live = t < Lrep+after
         u = np.where((t < Lrep)[:, None], rr, 0.)
-        qa = model.step(qa, u, P); qb = model.step(qb, zero, P)
+        qa = model.step(qa, u, P); oa = model.step.last_overlap
+        qb = model.step(qb, zero, P); ob = model.step.last_overlap
         best = np.where(live, np.maximum(best, LN._diff_px(model, qa, qb)), best)
-        if name is not None:
-            ov |= live & (overlap(name, model.positions(qa)) | overlap(name, model.positions(qb)))
+        if name is not None and oa is not None:
+            ov |= live & (oa | ob)
     return best, ov
 
 
@@ -481,7 +529,7 @@ def floors_from_states(name: str, P: dict, q0, e, sigmas, margin: float = MARGIN
 
 
 def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: int = 77, iters: int = 11, after: int = LN.AFTER,
-                 u_hi: float = .5, exclude_unreachable: bool = False) -> dict:
+                 u_hi: float = .5, exclude_unreachable: bool = False, source_row: S.SystemSchedule | None = None) -> dict:
     """Floor per push length: smallest |u| with 100 % of n endpoint-corner draws >= 3 sigma (bisection, then a monotonicity
     check at 4 magnitudes up to u_hi, then the floor itself re-verified), times `margin`, rounded up to 0.01; a length whose
     margin floor exceeds u_hi is dropped. States: a random tick 8..56 of endpoint-corner trajectories under the scene's v1.4
@@ -491,17 +539,37 @@ def calibrate100(name: str, sigmas, n: int = 500, margin: float = MARGIN, seed: 
     -> {sigma: {"raw": {L: floor or None}, "final": {L: floor}, ...counts}}"""
     global EDGE
     model = scene_model(name); old = EDGE; EDGE = 0.
+    saved = S.SYSTEMS_V14[name]
+    if source_row is not None:            # the schedule the start states come from (recorded in the reference JSON)
+        S.SYSTEMS_V14[name] = source_row
     try:
         R = LN.trajectories(model, n, version="v14", corner=model.corner, seed=seed, schedule_system=name)
     finally:
         EDGE = old
+        S.SYSTEMS_V14[name] = saved
     g = LN.rng(seed, 99)
     t0 = g.integers(8, 57, n); q0 = R["X"][np.arange(n), t0]
     th = g.uniform(0., math.pi if name == "projectile" else 2*math.pi, n)
     e = np.stack((np.cos(th), np.sin(th)), -1)
-    hist = overlap(name, model.positions(R["X"]))                     # [n, H+1]
-    valid = ~np.array([hist[k, :t0[k]+1].any() for k in range(n)])
+    valid = ~history_overlap(name, model, R)[np.arange(n), t0]
     return floors_from_states(name, R["P"], q0, e, sigmas, margin, iters, after, u_hi, exclude_unreachable, valid=valid)
+
+
+def row_to_json(row: S.SystemSchedule) -> dict:
+    """A SystemSchedule as plain JSON (for the reference file); row_from_json inverts it."""
+    import dataclasses
+    d = dataclasses.asdict(row)
+    d["amp"] = {"u_min": [list(p) for p in row.amp.u_min], "u_hi": row.amp.u_hi} if row.amp is not None else None
+    return json.loads(json.dumps(d, default=list))
+
+
+def row_from_json(d: dict) -> S.SystemSchedule:
+    d = dict(d)
+    amp = d.pop("amp")
+    tup = lambda v: tuple(tup(x) for x in v) if isinstance(v, list) else v   # noqa: E731
+    d = {k: tup(v) for k, v in d.items()}
+    return S.SystemSchedule(**d, amp=None if amp is None else S.AmplitudeRule(tuple((int(L), f) for L, f in amp["u_min"]),
+                                                                                 amp["u_hi"]))
 
 
 def verify(name: str, row: S.SystemSchedule, sigma: float, n_corner: int = 1000, n_train: int = 1000, seed: int = 4100) -> dict:

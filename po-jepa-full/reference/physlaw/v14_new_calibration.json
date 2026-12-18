@@ -1,5 +1,5 @@
 {
- "_about": "V14-new scenes, final rule (Jerry 2026-12-17 15:23 / 15:36 / 16:03 / 16:39 UTC), recalibrated 2026-12-18 after the Codex V14-new review: sigma 1.21 px, end-point corner, 100 % of 500 draws >= 3 sigma, wall-blocked draws (disc within 3 px of a wall, push invisible with walls and visible in free space) leaving the share magnitude by magnitude, x 1.2 rounded up to 0.01, lengths over 0.5 dropped (tools/v14_new_learnability.py calibrate100 / final_row; draw seed 77). gain = registered gain. seed_check: raw floors on draw seeds 78 and 79. production: repository-integrator recheck of the registered row (300 end-point-corner trajectories, every full-window segment). acceptance: learnability.generate_accepted reject shares (batched model, 2000 trajectories per box). settle.overlap: open-chain settle samples whose batched history or branches interpenetrate (left out of t_first_peak_springs).",
+ "_about": "V14-new scenes, final rule (Jerry 2026-12-17 15:23 / 15:36 / 16:03 / 16:39 UTC), recalibrated 2026-12-18 after the Codex V14-new review: sigma 1.21 px, end-point corner, 100 % of 500 draws >= 3 sigma, wall-blocked draws (disc within 3 px of a wall, push invisible with walls and visible in free space) leaving the share magnitude by magnitude, x 1.2 rounded up to 0.01, lengths over 0.5 dropped (tools/v14_new_learnability.py calibrate100 / final_row; draw seed 77; the start states come from calibration_inputs.source_row, the rows registered at commit 6d235cb3). Interpenetration (open chain) is judged at every RK4 substep. gain = registered gain. seed_check: raw floors on draw seeds 78 and 79. production: repository-integrator recheck of the registered row (300 end-point-corner trajectories, every full-window segment). acceptance: learnability.generate_accepted reject shares (batched model, 2000 trajectories per box). settle.overlap: open-chain settle samples whose batched history or branches interpenetrate (left out of t_first_peak_springs).",
  "projectile": {
   "multiplier": 1.0,
   "gain": 3.0,
@@ -219,6 +219,183 @@
     "exempt_reasons": {},
     "cut_fail_counted": 206
    }
+  },
+  "calibration_inputs": {
+   "function": "tools/v14_new_learnability.py calibrate100(name, (1.21,), exclude_unreachable=True, source_row=row_from_json(source_row))",
+   "n": 500,
+   "seed": 77,
+   "sigma": 1.21,
+   "source_commit": "6d235cb3",
+   "source_row": {
+    "weights": [
+     0.3,
+     0.1,
+     0.15,
+     0.2,
+     0.0,
+     0.25
+    ],
+    "push": [
+     "range",
+     [
+      4,
+      12
+     ]
+    ],
+    "rest": [
+     1,
+     4
+    ],
+    "a0_push": [
+     8,
+     16
+    ],
+    "threshold_grid": false,
+    "a0_rest_start": false,
+    "settle": [
+     1,
+     4
+    ],
+    "gap": [
+     1,
+     4
+    ],
+    "amp": {
+     "u_min": [
+      [
+       1,
+       0.46
+      ],
+      [
+       2,
+       0.27
+      ],
+      [
+       3,
+       0.22
+      ],
+      [
+       4,
+       0.18
+      ],
+      [
+       5,
+       0.29
+      ],
+      [
+       6,
+       0.2
+      ],
+      [
+       7,
+       0.18
+      ],
+      [
+       8,
+       0.18
+      ],
+      [
+       9,
+       0.17
+      ],
+      [
+       10,
+       0.17
+      ],
+      [
+       11,
+       0.16
+      ],
+      [
+       12,
+       0.16
+      ],
+      [
+       13,
+       0.16
+      ],
+      [
+       14,
+       0.16
+      ],
+      [
+       15,
+       0.16
+      ],
+      [
+       16,
+       0.14
+      ],
+      [
+       17,
+       0.14
+      ],
+      [
+       18,
+       0.14
+      ],
+      [
+       19,
+       0.14
+      ],
+      [
+       20,
+       0.14
+      ],
+      [
+       21,
+       0.14
+      ],
+      [
+       22,
+       0.14
+      ],
+      [
+       23,
+       0.14
+      ],
+      [
+       24,
+       0.1
+      ],
+      [
+       25,
+       0.1
+      ],
+      [
+       26,
+       0.1
+      ],
+      [
+       27,
+       0.1
+      ],
+      [
+       28,
+       0.1
+      ],
+      [
+       29,
+       0.1
+      ],
+      [
+       30,
+       0.1
+      ],
+      [
+       31,
+       0.1
+      ],
+      [
+       32,
+       0.08
+      ]
+     ],
+     "u_hi": 0.5
+    },
+    "upward": true
+   },
+   "reproduced_at": "2026-12-18 at the commit that added this field: raw floors identical"
   }
  },
  "spring_oscillator": {
@@ -395,6 +572,179 @@
     "exempt_reasons": {},
     "cut_fail_counted": 230
    }
+  },
+  "calibration_inputs": {
+   "function": "tools/v14_new_learnability.py calibrate100(name, (1.21,), exclude_unreachable=True, source_row=row_from_json(source_row))",
+   "n": 500,
+   "seed": 77,
+   "sigma": 1.21,
+   "source_commit": "6d235cb3",
+   "source_row": {
+    "weights": [
+     0.3,
+     0.1,
+     0.15,
+     0.2,
+     0.0,
+     0.25
+    ],
+    "push": [
+     "range",
+     [
+      8,
+      16
+     ]
+    ],
+    "rest": [
+     8,
+     10
+    ],
+    "a0_push": [
+     16,
+     32
+    ],
+    "threshold_grid": false,
+    "a0_rest_start": false,
+    "settle": [
+     8,
+     10
+    ],
+    "gap": [
+     8,
+     10
+    ],
+    "amp": {
+     "u_min": [
+      [
+       2,
+       0.33
+      ],
+      [
+       3,
+       0.23
+      ],
+      [
+       4,
+       0.17
+      ],
+      [
+       5,
+       0.15
+      ],
+      [
+       6,
+       0.12
+      ],
+      [
+       7,
+       0.11
+      ],
+      [
+       8,
+       0.1
+      ],
+      [
+       9,
+       0.09
+      ],
+      [
+       10,
+       0.09
+      ],
+      [
+       11,
+       0.08
+      ],
+      [
+       12,
+       0.08
+      ],
+      [
+       13,
+       0.08
+      ],
+      [
+       14,
+       0.06
+      ],
+      [
+       15,
+       0.06
+      ],
+      [
+       16,
+       0.06
+      ],
+      [
+       17,
+       0.06
+      ],
+      [
+       18,
+       0.06
+      ],
+      [
+       19,
+       0.06
+      ],
+      [
+       20,
+       0.06
+      ],
+      [
+       21,
+       0.06
+      ],
+      [
+       22,
+       0.06
+      ],
+      [
+       23,
+       0.06
+      ],
+      [
+       24,
+       0.06
+      ],
+      [
+       25,
+       0.06
+      ],
+      [
+       26,
+       0.06
+      ],
+      [
+       27,
+       0.06
+      ],
+      [
+       28,
+       0.06
+      ],
+      [
+       29,
+       0.06
+      ],
+      [
+       30,
+       0.06
+      ],
+      [
+       31,
+       0.06
+      ],
+      [
+       32,
+       0.06
+      ]
+     ],
+     "u_hi": 0.5
+    },
+    "upward": false
+   },
+   "reproduced_at": "2026-12-18 at the commit that added this field: raw floors identical"
   }
  },
  "open_chain": {
@@ -527,13 +877,6 @@
     "90": 5.0
    },
    "t_line_censored": 0.0,
-   "overlap": {
-    "n": 800,
-    "history": 18,
-    "start": 5,
-    "branch": 252,
-    "used": 546
-   },
    "t_first_peak_springs": {
     "50": 3.0,
     "75": 4.0,
@@ -544,6 +887,13 @@
     "50": 2.0,
     "75": 4.0,
     "90": 5.0
+   },
+   "overlap": {
+    "n": 800,
+    "history": 18,
+    "start": 5,
+    "branch": 256,
+    "used": 543
    }
   },
   "settle_range": [
@@ -633,6 +983,163 @@
     "exempt_reasons": {},
     "cut_fail_counted": 321
    }
+  },
+  "calibration_inputs": {
+   "function": "tools/v14_new_learnability.py calibrate100(name, (1.21,), exclude_unreachable=True, source_row=row_from_json(source_row))",
+   "n": 500,
+   "seed": 77,
+   "sigma": 1.21,
+   "source_commit": "6d235cb3",
+   "source_row": {
+    "weights": [
+     0.44999999999999996,
+     0.1,
+     0.0,
+     0.2,
+     0.0,
+     0.25
+    ],
+    "push": [
+     "range",
+     [
+      8,
+      16
+     ]
+    ],
+    "rest": [
+     4,
+     5
+    ],
+    "a0_push": [
+     16,
+     32
+    ],
+    "threshold_grid": false,
+    "a0_rest_start": false,
+    "settle": [
+     4,
+     5
+    ],
+    "gap": [
+     4,
+     5
+    ],
+    "amp": {
+     "u_min": [
+      [
+       6,
+       0.4
+      ],
+      [
+       7,
+       0.3
+      ],
+      [
+       8,
+       0.24
+      ],
+      [
+       9,
+       0.2
+      ],
+      [
+       10,
+       0.2
+      ],
+      [
+       11,
+       0.2
+      ],
+      [
+       12,
+       0.17
+      ],
+      [
+       13,
+       0.16
+      ],
+      [
+       14,
+       0.15
+      ],
+      [
+       15,
+       0.15
+      ],
+      [
+       16,
+       0.15
+      ],
+      [
+       17,
+       0.15
+      ],
+      [
+       18,
+       0.15
+      ],
+      [
+       19,
+       0.15
+      ],
+      [
+       20,
+       0.15
+      ],
+      [
+       21,
+       0.15
+      ],
+      [
+       22,
+       0.15
+      ],
+      [
+       23,
+       0.15
+      ],
+      [
+       24,
+       0.15
+      ],
+      [
+       25,
+       0.15
+      ],
+      [
+       26,
+       0.15
+      ],
+      [
+       27,
+       0.15
+      ],
+      [
+       28,
+       0.15
+      ],
+      [
+       29,
+       0.15
+      ],
+      [
+       30,
+       0.15
+      ],
+      [
+       31,
+       0.15
+      ],
+      [
+       32,
+       0.06
+      ]
+     ],
+     "u_hi": 0.5
+    },
+    "upward": false
+   },
+   "reproduced_at": "2026-12-18 at the commit that added this field: raw floors identical"
   }
  }
 }
