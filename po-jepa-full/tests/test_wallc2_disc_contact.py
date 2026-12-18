@@ -561,3 +561,42 @@ def test_scan_spy_keeps_the_other_pairs_of_a_direct_apply():
     finally:
         restore()
     assert [(tuple(r["pair"]), r.get("path")) for r in slow] == [((0, 1), None), ((1, 2), "impulses")]
+
+
+@pytest.mark.parametrize("case", [
+    # Codex fix4 P2: force 1.875e-13 < the solve tolerance (2.2e-13); the snap opened the row by 1.1e-12 > RELEASE_ACC
+    dict(sp=3., g=.3, m1=.6, mu=.3, du=1.3e-12, vy=4e-6),
+    # force-row release: with the snap accepted (force > tol, w <= tol) d'' was 1e-12..tol and the pair was released
+    dict(sp=30., g=.3253294613040683, m1=.6589614223205944, mu=.3, du=1.6551546178233167e-12, vy=1.328888538404182e-06),
+    dict(sp=100., g=.382362004190901, m1=1.458510374252371, mu=.3, du=8.764602760039205e-12, vy=4.011335670784675e-07),
+])
+def test_a_pair_with_a_contact_force_is_never_released(case):
+    """Codex fix4 P2 and its family (disc 1 creeping tangentially past disc 0, which is pushed at its stick threshold; disc 2
+    passes far away): a pair that carries a contact force (lambda > 0) stays in the contact set, and the snap is checked on
+    every force row, so the substep completes (WALLC1 raises 'resting contact ... not modelled' on every one of them)."""
+    c = case
+    st = fb_setup([[100., 80.], [120., 80.], [100., 180.]], [[0., 0.], [0., c["vy"]], [c["sp"], 0.]], gamma=c["g"], mu=c["mu"],
+                  ratio=1.5, mode="push0", m0=1., m1=c["m1"], m2=1.)
+    events = []
+    FB.substep(FB.initial(st), np.array([(.45*c["mu"]/.3+c["du"])/1.75, 0.]), 1/64, st, False, 0., events)
+    assert ("stick", (1,)) in [e[1:3] for e in events]
+
+
+def test_friction_solve_returns_closed_force_rows_after_the_snap(monkeypatch):
+    """Codex fix4 P2: every solve on the Codex input returns w <= tol on every row with lambda > 0 (the snap is checked on all
+    force rows, not only on those above tol)."""
+    from po_jepa.physlaw.mechanics import DiscSystem
+    orig = DiscSystem._friction_lcp
+    seen = []
+
+    def spy(J, kap, a_free, m, mu, max_iter=200):
+        lam, a = orig(J, kap, a_free, m, mu, max_iter)
+        tol = 1e-13*(1.+float(np.abs(np.asarray(a_free)).max())+float(np.abs(np.asarray(kap)).max(initial=0.)))
+        w = np.einsum("cbd,bd->c", J, a)+kap
+        seen.append(bool((w[lam > 0.] <= tol).all()))
+        return lam, a
+    monkeypatch.setattr(DiscSystem, "_friction_lcp", staticmethod(spy))
+    st = fb_setup([[100., 80.], [120., 80.], [100., 180.]], [[0., 0.], [0., 4e-6], [3., 0.]], gamma=.3, mu=.3, ratio=1.5,
+                  mode="push0", m0=1., m1=.6, m2=1.)
+    FB.substep(FB.initial(st), np.array([(.45+1.3e-12)/1.75, 0.]), 1/64, st, False, 0., [])
+    assert seen and all(seen)

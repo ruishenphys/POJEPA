@@ -245,8 +245,9 @@ class DiscSystem(LawModel):
             a2 = snap(a, s)
             w2 = np.einsum("cbd,bd->c", J, a2)+kap
             # fix4 (Codex WALLC2-fix3 P2): per row, not a global product bound (a large lambda on one row let a small-lambda row
-            # separate by 5e-11): every row with a contact force (lambda > tol) must stay closed, |w| <= tol.
-            if np.array_equal(a2, a) or ((w2 >= -tol).all() and (w2[lam > tol] <= tol).all()):
+            # separate by 5e-11). fix5 (Codex WALLC2-fix4 P2): every row with a contact force (lambda > 0, not only > tol: a
+            # force of 1.9e-13 < tol opened its row by 1.1e-12) must stay closed, w <= tol.
+            if np.array_equal(a2, a) or ((w2 >= -tol).all() and (w2[lam > 0.] <= tol).all()):
                 return lam, a2
             mu2 = np.where((mu > 0.) & ~a2.any(-1), np.inf, mu)
             return DiscSystem._friction_lcp(J, kap, a_free, m, mu2, max_iter)
@@ -458,7 +459,7 @@ class DiscSystem(LawModel):
         (M1). WALLC2 fix1 (Codex P1-2): for DISC_CONTACT systems without CONTACT (M2) a pair whose centre distance accelerates
         apart under the contact solve with the action u (d'' > RELEASE_ACC: no contact force, a glancing touch) is not in the
         set and keeps the pre-WALLC2 elastic event path, so old trajectories cannot change through it; dropping it leaves the
-        accelerations unchanged (its lambda = 0). Pressed pairs (lambda > 0, d'' = 0) and neutral ones (resting pucks touching
+        accelerations unchanged (its lambda = 0). Pressed pairs (lambda > 0; fix5: kept whatever d'') and neutral ones (resting pucks touching
         with no push, d'' = 0) stay. RELEASE_ACC is the round-off of the solve (fix2: 1e-12, was 1e-9; Codex WALLC2-fix1 P2: an
         unpressed touch with d'' = +5e-10 was still plastic); a d'' at or below it is not distinguishable from a neutral contact.
         Without u: the state criterion."""
@@ -469,10 +470,13 @@ class DiscSystem(LawModel):
                              if k[0] == "collision" and abs(val) <= PEN_TOL and abs(rate[k]) <= ACTIVE_RATE))
         if pairs and not self.CONTACT and u is not None:
             x, v, _, _ = self.unpack(y, n)
-            a = self._solve(x, v, u, setup, violated, pairs, self._walls_of(g, rate))[0]
+            a, lam = self._solve(x, v, u, setup, violated, pairs, self._walls_of(g, rate))[:2]
             J, kap = self._rows(x, v, pairs, ())
             sep = np.einsum("cbd,bd->c", J, a)+kap                # d'' of each pair with the contact forces
-            pairs = tuple(p for p, dd in zip(pairs, sep) if dd <= RELEASE_ACC)
+            # fix5 (Codex WALLC2-fix4 P2): a pair that carries a contact force stays, whatever its d'' (the solve's tolerance
+            # tol = 1e-13 (1 + max|a_free| + max|kappa|) exceeds RELEASE_ACC for larger accelerations; a pressed pair must never
+            # be released by round-off). Only a force-free pair separating faster than RELEASE_ACC is dropped.
+            pairs = tuple(p for p, dd, f in zip(pairs, sep, lam[:len(pairs)]) if dd <= RELEASE_ACC or f > 0.)
         return pairs
 
     def _walls_of(self, start, rate):

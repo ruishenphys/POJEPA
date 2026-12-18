@@ -45,8 +45,8 @@ M = [
 # WALLC2 fix1 (Codex review of 397dd53): python tools/wallc2_mutations.py fix1
 M_FIX1 = [
  ("M2 contact set without the release filter", MECH,
-  "            pairs = tuple(p for p, dd in zip(pairs, sep) if dd <= RELEASE_ACC)\n", ""),
- ("M2 contact set drops neutral pairs", MECH, "if dd <= RELEASE_ACC)", "if dd < -RELEASE_ACC)"),
+  "            pairs = tuple(p for p, dd, f in zip(pairs, sep, lam[:len(pairs)]) if dd <= RELEASE_ACC or f > 0.)\n", ""),
+ ("M2 contact set drops neutral pairs", MECH, "if dd <= RELEASE_ACC or f > 0.)", "if dd < -RELEASE_ACC or f > 0.)"),
  ("release threshold far too large", MECH, "RELEASE_ACC = 1e-12 ", "RELEASE_ACC = 1e9   "),
  ("stop map over every touching row", MECH, "fixed, only=(pairs, walls), plastic=set(pairs))[0], speed", "fixed, plastic=set(pairs))[0], speed"),
  ("stop map rows from the state after the stop", MECH, "                pairs = self._active(y, n, u, setup, violated)\n                walls = self._walls_of(",
@@ -84,9 +84,9 @@ M_FIX3 = [
 ]
 
 M_FIX4 = [
- ("snap force rows checked with the old global product bound", MECH, "(w2[lam > tol] <= tol).all()",
+ ("snap force rows checked with the old global product bound", MECH, "(w2[lam > 0.] <= tol).all()",
   "float(np.abs(lam*w2).max(initial=0.)) <= tol*float(lam.max(initial=0.))"),
- ("snap force-row bound loosened to RELEASE_ACC*100", MECH, "(w2[lam > tol] <= tol).all()", "(w2[lam > tol] <= 1e-10).all()"),
+ ("snap force-row bound loosened to RELEASE_ACC*100", MECH, "(w2[lam > 0.] <= tol).all()", "(w2[lam > 0.] <= 1e-10).all()"),
  ("plastic set without the arriving pressed pairs", MECH,
   "            if p not in out and -rate[(\"collision\", p)] < V_CONTACT and", "            if False and"),
  ("plastic set ignores the pressed test", MECH,
@@ -100,6 +100,14 @@ M_FIX4 = [
   "and not (inside and tuple(pair) == inside[-1]):", "and not inside:"),
 ]
 
+M_FIX5 = [
+ ("snap checks only force rows above tol (fix4)", MECH, "(w2[lam > 0.] <= tol).all()", "(w2[lam > tol] <= tol).all()"),
+ ("snap does not check force rows", MECH, "(w2[lam > 0.] <= tol).all()", "True"),
+ ("release ignores the contact force (fix4)", MECH, "if dd <= RELEASE_ACC or f > 0.)", "if dd <= RELEASE_ACC)"),
+ ("release keeps only forces above 1e-6", MECH, "if dd <= RELEASE_ACC or f > 0.)", "if dd <= RELEASE_ACC or f > 1e-6)"),
+ ("release keeps every touching pair", MECH, "if dd <= RELEASE_ACC or f > 0.)", "if True)"),
+]
+
 
 def run():
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest", *TESTS], cwd=ROOT,
@@ -111,7 +119,7 @@ if __name__ == "__main__":
     rc, out = run()
     assert rc == 0, out[-2000:]
     caught = 0
-    muts = {"fix1": M_FIX1, "fix2": M_FIX2, "fix3": M_FIX3, "fix4": M_FIX4}.get(sys.argv[1] if sys.argv[1:] else "", M)
+    muts = {"fix1": M_FIX1, "fix2": M_FIX2, "fix3": M_FIX3, "fix4": M_FIX4, "fix5": M_FIX5}.get(sys.argv[1] if sys.argv[1:] else "", M)
     for name, path, old, new in muts:
         src = path.read_text(encoding="utf-8")
         assert src.count(old) == 1, (name, src.count(old))
