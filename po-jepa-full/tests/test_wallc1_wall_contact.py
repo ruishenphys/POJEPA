@@ -224,11 +224,25 @@ def test_applicability_counts_wall_contact_ticks():
     assert M.DiscSystem.wall_in_window(tr, t, 4)
 
 
+class _V13GeometryNet(M.OscillatorNet):
+    """v1.3 M1 geometry (before v1.3b): rest lengths U[36, 60], jitter +-3, centre [96, 160], five-ring pentagon."""
+    REST_LENGTH = (36., 60.)
+    JITTER = 3.
+    CENTER = (96., 160.)
+    TOPOLOGIES = {**M.TOPOLOGIES, "pentagon": ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0))}
+
+
+_V13_GEOMETRY_NET = _V13GeometryNet()
+
+
 def test_old_trajectories_bit_identical():
     """Golden SHA-256 of trajectories with fast wall impacts (and M1 disc contacts), taken on d14f3de before WALLC1."""
     golden = json.loads((ROOT/"tests/data/wallc1_golden.json").read_text())
     for row in golden["rows"]:
-        model = M.MODELS[row["system"]]
+        # Integration (V14 merge): M1 geometry v1.3b (rest lengths x1.5, braced pentagon; Jerry 2026-12-17) changes every M1
+        # layout by design. The golden rows were taken on d14f3de with the v1.3 geometry, so the M1 rows are replayed on the
+        # v1.3 geometry (same stream-0 draws, as test_f1_m1_contact.FiveRing); the contact code under test is the production one.
+        model = _V13_GEOMETRY_NET if row["system"] == "oscillator_net" else M.MODELS[row["system"]]
         st = model.setup(row["id"], row["prand"], row["shape"])
         u = core.expand(*core.commanded(row["system"], row["id"], row["horizon"]), row["horizon"])
         rec = {}

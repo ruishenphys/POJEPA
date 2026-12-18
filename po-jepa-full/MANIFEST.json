@@ -358,7 +358,7 @@
     "tests/test_v7_systems.py": "ee9ab20c9dce1d39f83d415313c360781a1130ba3ae37dc2809b5079ce837a0f",
     "tests/test_v7_variants.py": "daa73c4b545a5984f7f7df01a685bd0b9a1985cb2a49c569139b8ffb0551e772",
     "tests/test_vjepa.py": "3636ca01f40133586545611484923297ea5aa9a20860b4bc901344786b0ecfb5",
-    "tests/test_wallc1_wall_contact.py": "d663a8cdfe5fc048a406560d7a692145e8d4f703d972f56026c0371f914283a3",
+    "tests/test_wallc1_wall_contact.py": "173a30b125f5eef36800c68af438017752c07132f85b07ab4eecb0b05f3fc49e",
     "tests/test_wallc2_disc_contact.py": "d00f795e74f4de925d0ae08f1daa59243a341e6db8efde456e0a580f666b1902",
     "tests/test_wm_baselines.py": "db841b6177688b9c5e43499e599945e6a976d3db44a4a3737bc63a38088ff0c0",
     "tests/test_wms_data.py": "da1e5d47711cd338f1cace706ba3bae0b521244964fcd6dbc4faf0d77ae13744",
