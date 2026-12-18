@@ -55,26 +55,60 @@ class _Limit:
 
 
 def _slow_spy(mechanics, slow):
-    """Wrap DiscSystem._apply and (if present) DiscSystem._impulses to record slow disc-disc impacts."""
+    """Record slow disc-disc impacts (normal approach 0 < speed < V_CONTACT) on both integrator paths:
+    - DiscSystem._apply (the elastic pair map; the only path in code before WALLC2), with "pressed" (informative only):
+      d'' < 0 of the centre distance, n . (a_j - a_i) + |w_t|^2 / d, under the accelerations of the code being scanned (_solve with
+      its persistent contacts where it exists, else accel);
+    - DiscSystem._impulses (WALLC2 and later: the joint impulse of a plastic entry or of the contact set's closing impulse): one
+      record per pair that actually takes an impulse (its hits), "pressed": None (no action at that call),
+      "path": "impulses" (WALLC2 fix3, Codex fix2 P3: the entry keys alone missed the other pairs of a joint impulse).
+    A call of _impulses made inside _apply for a pair event records its hits except the entry pair, which _apply already
+    recorded (fix4, Codex WALLC2-fix3 P3: deduplicate by pair, so the other pairs of a direct _apply joint impulse are kept)."""
     import numpy as np
     orig_apply = mechanics.DiscSystem._apply
     orig_imp = getattr(mechanics.DiscSystem, "_impulses", None)
+    inside = []                          # entry pairs of the _apply calls in progress
 
     def note(self, pair, y, n, setup, u, violated):
         x, v, _, _ = self.unpack(y, n)
         i, j = pair
-        nrm = (x[j]-x[i])/np.hypot(*(x[j]-x[i]))
+        dx = x[j]-x[i]; d = float(np.hypot(*dx)); nrm = dx/d
         approach = float((v[i]-v[j])@nrm)
         if 0. < approach < mechanics.V_CONTACT:
-            a = self.accel(x, v, u, setup, violated)[0]
-            slow.append({"speed": approach, "pressed": bool(float((a[j]-a[i])@nrm) < 0.), "pair": list(pair)})
+            if hasattr(self, "_solve"):
+                start, rate = self._surfaces(y, n), self._rates(y, n)
+                active = tuple(p for p in self._active(y, n) if p != tuple(pair))
+                a = self._solve(x, v, u, setup, violated, active, self._walls_of(start, rate))[0]
+            else:
+                a = self.accel(x, v, u, setup, violated)[0]
+            w = v[j]-v[i]; wt2 = float(w@w)-float(w@nrm)**2
+            slow.append({"speed": approach, "pressed": bool(float((a[j]-a[i])@nrm)+wt2/d < 0.), "pair": list(pair)})
 
-    def apply(self, key, y, n, setup, u, violated=False):
-        if key[0] == "collision":
-            note(self, key[1], y, n, setup, u, violated)
-        return orig_apply(self, key, y, n, setup, u, violated)
+    def apply(self, key, y, n, setup, u, violated=False, *rest, **kw):
+        if key[0] != "collision":            # walls and friction stops (the stop map's closing impulse is recorded by its hits)
+            return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
+        note(self, key[1], y, n, setup, u, violated)
+        inside.append(tuple(key[1]))
+        try:
+            return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
+        finally:
+            inside.pop()
+
+    def impulses(self, *args, **kw):
+        out = orig_imp(self, *args, **kw)
+        for pair, speed, _, _ in out[1]:
+            if 0. < speed < mechanics.V_CONTACT and not (inside and tuple(pair) == inside[-1]):
+                slow.append({"speed": speed, "pressed": None, "pair": list(pair), "path": "impulses"})
+        return out
     mechanics.DiscSystem._apply = apply
-    return lambda: setattr(mechanics.DiscSystem, "_apply", orig_apply)
+    if orig_imp is not None:
+        mechanics.DiscSystem._impulses = impulses
+
+    def restore():
+        mechanics.DiscSystem._apply = orig_apply
+        if orig_imp is not None:
+            mechanics.DiscSystem._impulses = orig_imp
+    return restore
 
 
 def _job(args):
@@ -173,7 +207,7 @@ def compare(a, b):
         else:
             diff += 1
             changed.append({"key": list(k), "old": ra.get("error", "ok"), "new": rb.get("error", "ok"),
-                            "old_slow": len(ra["slow"]), "old_slow_pressed": sum(s["pressed"] for s in ra["slow"])})
+                            "old_slow": len(ra["slow"]), "old_slow_pressed": sum(bool(s["pressed"]) for s in ra["slow"])})
     print(json.dumps({"identical": same, "different": diff, "changed": changed[:80]}, indent=1))
     return same, diff, changed
 
