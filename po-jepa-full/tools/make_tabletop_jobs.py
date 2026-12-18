@@ -6,8 +6,9 @@
 
 画面不预先生成、不拷贝：编码时 tools/encode_v7.py 按轨迹号和随机流在本机现生成（MuJoCo 仿真 + 渲染，约 1 秒/条），再送冻结编码器。
 数据集（DATASETS）：
-- 主数据 tabletop~tubelet=pair，2000 条，三个划分都编（训练 0…1599、验证 1600…1799、ID 测试 1800…1999，都是 train 族）；
-- 四个留出族 tabletop~family=<族>,tubelet=pair，只编测试段 1800…1999（和主数据测试段同号配对；各族只换一个因素）。
+- 主数据 tabletop~pairs=1,tubelet=pair，2000 条，三个划分都编（训练 0…1599 加成对样本分支 1000000…1001599、验证 1600…1799、
+  ID 测试 1800…1999，都是 train 族；TT8）；
+- 四个留出族 tabletop~family=<族>,tubelet=pair，只编测试段 1800…1999（和主数据测试段同号配对；各族只换一个因素；TT4 起 ood_mass 的重物同时换质量和 μ）。
 两帧编码（tubelet=pair）：桌面沙盒是二阶的，一帧看不到速度（docs/segments/TT2.md §3）。
 
 编码器可切换（--encoder，ENCODERS）：特征目录按编码器分开（<--features>/<编码器>/<场景>-<条数>），换编码器不会和旧特征混在一起。
@@ -28,7 +29,9 @@ sys.path.insert(0, str(ROOT/"src"))
 from po_jepa import datasets, variants  # noqa: E402
 
 COUNT = 2000
-MAIN = "tubelet=pair"
+# TT8（Jerry 2026-12-17 19:09–19:10 卡 1 甲、卡 2 100%）：主数据的训练段加 TT7 成对样本分支（每条训练母轨迹一条，编号
+# 1,000,000 + 母轨迹号；验证段、测试段不变），所有臂用这一份数据
+MAIN = "pairs=1,tubelet=pair"
 DATASETS = ((MAIN, ("train", "validation", "test")),
             *((variants.format(variants.TABLETOP, variants.parse(variants.TABLETOP, f"family={f},tubelet=pair")), ("test",))
               for f in variants.TABLETOP_FAMILIES))
@@ -89,11 +92,14 @@ def lines(encoder="vjepa2", features="../features-tabletop", shards=4, upstream=
         out.append("# ===== C 真值导出（CPU，和编码器无关；每条约 0.6 s，--workers 按核数调）")
         for knobs, splits, spec in table:
             family = spec.knobs.family or "train"
-            ids = [t for t in range(count) if spec.split_for(t) in splits]
-            if ids != list(range(ids[0], ids[-1]+1)):
-                raise AssertionError("真值导出按连续编号区间写")
-            out.append(f"python tools/tabletop_generate.py --family {family} --ids {ids[0]}:{ids[-1]+1} --no-frames --workers 4 "
-                       f"--out {truth}/{spec.tag}")
+            ids = [t for t in spec.trajectory_ids() if spec.split_for(t) in splits]
+            # TT8：带 pairs 的主数据还有分支编号（1,000,000 + 母轨迹号），按连续编号区间各写一行
+            runs = datasets._runs(ids)
+            for r in runs:
+                # TT8-fix1（Codex TT8 P1-2）：几段写进同一目录时每段一个汇总文件，不互相覆盖
+                name = "" if len(runs) == 1 else f" --summary summary_{r.start}-{r.stop}.json"
+                out.append(f"python tools/tabletop_generate.py --family {family} --ids {r.start}:{r.stop} --no-frames --workers 4 "
+                           f"--out {truth}/{spec.tag}{name}")
     return out
 
 

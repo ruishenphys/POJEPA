@@ -1166,10 +1166,14 @@ def make_query_sequence() -> list:
     for _ in range(100):
         rows = []
         for _ in range(cfg["training"]["microbatch"]):
-            # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
-            tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
-            start = int(torch.randint(21, (), generator=generator))
-            duration = durations[int(torch.randint(len(durations), (), generator=generator))]
+            while True:
+                # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
+                tid = datasets.active().train_id(int(torch.randint(datasets.active().train, (), generator=generator)))
+                start = int(torch.randint(21, (), generator=generator))
+                duration = durations[int(torch.randint(len(durations), (), generator=generator))]
+                # TT8：成对样本分支只取 t0 + min(T, 3) > d 的窗口，否则整行重抽（同 learning.make_query_sequence）
+                if datasets.active().window_allowed(tid, start, duration):
+                    break
             rows.append(data.WindowQuery(tid, start, float(duration)))
         sequence.append(rows)
     return sequence
