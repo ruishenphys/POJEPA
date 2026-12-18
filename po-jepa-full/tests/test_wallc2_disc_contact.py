@@ -511,3 +511,53 @@ def test_scan_spy_records_every_pair_of_a_joint_impulse():
         finally:
             restore()
         assert sorted(tuple(r["pair"]) for r in slow) == [(0, 1), (1, 2)], (sc, slow)
+
+
+def test_snap_checks_every_force_row_not_a_global_bound():
+    """Codex fix3 P2-1 input: two contact rows with forces 5e-11 and 3e-7. The global product bound let the small-force row
+    separate by 5e-11 after the snap (> RELEASE_ACC), so the pressed pair left the contact set ('resting contact ... not
+    modelled'). Per-row check: the snap is re-solved, both pairs stay, every disc ends at rest."""
+    st = fb_setup([[100., 80.], [120., 80.], [100., 160.], [120., 160.]], [[0., 0.], [0., 1e-6], [-1e-10, 1e-4], [1e-10, 1e-4]],
+                  gamma=0., mu=.3, ratio=1.5, mode="push0", m0=1., m1=1., m2=1., m3=1.)
+    events = []
+    out = FB.substep(FB.initial(st), np.array([(.45+1e-10)/1.75, 0.]), 1/64, st, False, 0., events)
+    assert [e[1:3] for e in events] == [("stick", (1,)), ("stick", (2,)), ("stick", (3,))]
+    assert not FB.unpack(out, 4)[1].any()
+
+
+def test_two_pressed_slow_impacts_at_one_instant_are_both_plastic():
+    """Codex fix3 P2-2 input: discs 0-1-2 (masses 0.5, 1, 2) meet at 0.02 px/tick from both sides under a uniform push; both
+    pairs are pressed. The second pair is not yet in the contact set but is pressed and slow, so both rows are plastic: all
+    three discs move at the common momentum velocity -0.03/3.5 and D = 0.0005 - 0.5*3.5*(0.03/3.5)^2. Same on the closing
+    branch (pair (0, 1) already in the set, (1, 2) arriving at 0.02)."""
+    st = fb_setup([[100., 128.], [120., 128.], [140., 128.]], [[.02, 0.], [0., 0.], [-.02, 0.]], gamma=0., mu=0., mode="uniform",
+                  m0=.5, m1=1., m2=2.)
+    u = np.array([.3, 0.]); events = []
+    out = FB._event(("collision", (0, 1)), FB.initial(st), 3, st, u, False, 0., events, [0], None)
+    assert [e[1:3] for e in events] == [("contact_start", (0, 1)), ("contact_start", (1, 2))]
+    _, v, _, D = FB.unpack(out, 3)
+    assert np.allclose(v[:, 0], -.03/3.5, rtol=0., atol=1e-15) and not v[:, 1].any()
+    assert abs(D-(.0005-.5*3.5*(.03/3.5)**2)) <= 1e-15
+    ya, _, kind = FB._apply(("collision", (0, 1)), FB.initial(st), 3, st, u, False)      # the direct path: same impulse
+    assert kind == "contact_start" and np.array_equal(FB.unpack(ya, 3)[1], FB.unpack(out, 3)[1])
+    x, v, W, D = FB.unpack(FB.initial(st), 3); v[:] = [[1e-9, 0.], [0., 0.], [-.02, 0.]]; events = []
+    FB.substep(FB.pack(x, v, W, D), u, 1/64, st, False, 0., events)
+    kinds = [e[1:3] for e in events]
+    assert ("contact_start", (1, 2)) in kinds and ("collision", (1, 2)) not in kinds, kinds
+
+
+def test_scan_spy_keeps_the_other_pairs_of_a_direct_apply():
+    """Codex fix3 P3: a direct _apply of a plastic entry records its entry pair once (with "pressed") and the other pair of the
+    joint impulse (path "impulses")."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("disc_contact_scan", ROOT/"tools"/"disc_contact_scan.py")
+    scan = importlib.util.module_from_spec(spec); spec.loader.exec_module(scan)
+    st = fb_setup([[100., 128.], [120., 128.], [140., 128.]], [[.02, 0.], [0., 0.], [-.02, 0.]], gamma=0., mu=0., mode="uniform",
+                  m0=.5, m1=1., m2=.5)
+    slow = []
+    restore = scan._slow_spy(M, slow)
+    try:
+        FB._apply(("collision", (0, 1)), FB.initial(st), 3, st, np.array([.3, 0.]), False)
+    finally:
+        restore()
+    assert [(tuple(r["pair"]), r.get("path")) for r in slow] == [((0, 1), None), ((1, 2), "impulses")]

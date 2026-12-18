@@ -62,11 +62,12 @@ def _slow_spy(mechanics, slow):
     - DiscSystem._impulses (WALLC2 and later: the joint impulse of a plastic entry or of the contact set's closing impulse): one
       record per pair that actually takes an impulse (its hits), "pressed": None (no action at that call),
       "path": "impulses" (WALLC2 fix3, Codex fix2 P3: the entry keys alone missed the other pairs of a joint impulse).
-    A call of _impulses made inside _apply for a pair event is not recorded twice."""
+    A call of _impulses made inside _apply for a pair event records its hits except the entry pair, which _apply already
+    recorded (fix4, Codex WALLC2-fix3 P3: deduplicate by pair, so the other pairs of a direct _apply joint impulse are kept)."""
     import numpy as np
     orig_apply = mechanics.DiscSystem._apply
     orig_imp = getattr(mechanics.DiscSystem, "_impulses", None)
-    inside = [0]
+    inside = []                          # entry pairs of the _apply calls in progress
 
     def note(self, pair, y, n, setup, u, violated):
         x, v, _, _ = self.unpack(y, n)
@@ -87,18 +88,17 @@ def _slow_spy(mechanics, slow):
         if key[0] != "collision":            # walls and friction stops (the stop map's closing impulse is recorded by its hits)
             return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
         note(self, key[1], y, n, setup, u, violated)
-        inside[0] += 1
+        inside.append(tuple(key[1]))
         try:
             return orig_apply(self, key, y, n, setup, u, violated, *rest, **kw)
         finally:
-            inside[0] -= 1
+            inside.pop()
 
     def impulses(self, *args, **kw):
         out = orig_imp(self, *args, **kw)
-        if not inside[0]:
-            for pair, speed, _, _ in out[1]:
-                if 0. < speed < mechanics.V_CONTACT:
-                    slow.append({"speed": speed, "pressed": None, "pair": list(pair), "path": "impulses"})
+        for pair, speed, _, _ in out[1]:
+            if 0. < speed < mechanics.V_CONTACT and not (inside and tuple(pair) == inside[-1]):
+                slow.append({"speed": speed, "pressed": None, "pair": list(pair), "path": "impulses"})
         return out
     mechanics.DiscSystem._apply = apply
     if orig_imp is not None:
