@@ -75,7 +75,8 @@ CONTACT_FLAG_GAP = .5       # px: a tick with a pair gap <= this (or a contact f
 MAX_CONTACTS = 10           # at most this many pairs in one contact LCP (5 bodies: all 10 pairs)
 MAX_JOINT_ROWS = 20         # WALLC1 fix1: pair + wall rows of one joint LCP (5 bodies: 10 pairs + 2 walls each)
 STICK_TOL = 1e-9            # WALLC2: a body at rest whose required friction exceeds mu by less than this fraction is stuck
-RELEASE_ACC = 1e-9      # WALLC2 fix1: M2 contact set keeps a touching pair unless d'' > this (px/tick^2): it accelerates apart
+RELEASE_ACC = 1e-12     # WALLC2 fix1/fix2: M2 contact set keeps a touching pair unless d'' > this (px/tick^2): round-off of
+                        # the contact solve (a resting four-disc cluster: <= 7e-14); fix2: 1e-9 -> 1e-12 (Codex fix1 P2)
 # WALLC1: wall side -> (axis, outward normal sign); the gap of side s is sign * x[axis] + offset (0: x = r, 1: x = BOX - r, ...)
 WALL_AXES = {0: (0, 1.), 1: (0, -1.), 2: (1, 1.), 3: (1, -1.)}
 
@@ -452,7 +453,9 @@ class DiscSystem(LawModel):
         apart under the contact solve with the action u (d'' > RELEASE_ACC: no contact force, a glancing touch) is not in the
         set and keeps the pre-WALLC2 elastic event path, so old trajectories cannot change through it; dropping it leaves the
         accelerations unchanged (its lambda = 0). Pressed pairs (lambda > 0, d'' = 0) and neutral ones (resting pucks touching
-        with no push, d'' = 0) stay. Without u: the state criterion."""
+        with no push, d'' = 0) stay. RELEASE_ACC is the round-off of the solve (fix2: 1e-12, was 1e-9; Codex WALLC2-fix1 P2: an
+        unpressed touch with d'' = +5e-10 was still plastic); a d'' at or below it is not distinguishable from a neutral contact.
+        Without u: the state criterion."""
         if not (self.CONTACT or self.DISC_CONTACT):
             return ()
         g, rate = self._surfaces(y, n), self._rates(y, n)

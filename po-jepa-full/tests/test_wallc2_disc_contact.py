@@ -422,3 +422,40 @@ def test_closing_impulse_with_a_held_body_skips_a_real_impact():
     out = FB.substep(y, u, 1/64, st, False, 0., events)
     assert ("collision", (1, 2)) in [e[1:3] for e in events]
     assert FB.unpack(out, 3)[1][1, 0] < .5
+
+
+# —— WALLC2 fix2 (Codex review of fcc87391) ——
+
+def test_codex_fix1_p2_unpressed_touch_within_the_old_threshold_matches_the_baseline():
+    """Codex fix1 P2 input: an unpressed touch with d'' = +5e-10 (below the fix1 RELEASE_ACC 1e-9, lambda = 0) approaching at
+    1e-9 was still in the contact set and closed plastically. With RELEASE_ACC at the solve's round-off (1e-12) it takes the
+    pre-WALLC2 path: events and state bit-identical to DISC_CONTACT off, and so for d'' from 1e-8 down to 2e-12 at four rates."""
+    st = _codex_setup(gamma=0., mu=0., ratio=1.5, mode="uniform", m0=1., m1=.5)
+    for dd in (5e-10, 1e-8, 1e-10, 2e-12):
+        for eps in (1e-9, 1e-10, 0., -1e-10):
+            outs = []
+            for model in (FB, _Off()):
+                x = np.array([[100., 100.], [120., 100.]]); v = np.array([[0., 0.], [-eps, 4.]])
+                events = []
+                outs.append((model.substep(model.pack(x, v, 0., 0.), np.array([-(.8-dd)/1.75, 0.]), 1/64, st, False, 0., events),
+                             events))
+            (a, ea), (b, eb) = outs
+            assert ea == eb and np.array_equal(a, b), (dd, eps)
+
+
+def test_scan_spy_records_the_contact_set_closing_impulse():
+    """Codex fix1 P3 input: a slow pressed approach inside the contact set is closed by _impact directly from substep (not through
+    _event); the scan spy records it as a slow impact (and the plastic entry through _event once)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("disc_contact_scan", ROOT/"tools"/"disc_contact_scan.py")
+    scan = importlib.util.module_from_spec(spec); spec.loader.exec_module(scan)
+    st = fb_setup([[100., 128.], [120., 128.]], [[1e-9, 0.], [0., 0.]], mu=.3, m0=1., m1=1.)
+    slow = []
+    restore = scan._slow_spy(M, slow)
+    try:
+        events = []
+        FB.substep(FB.initial(st), np.array([.3, 0.]), 1/64, st, False, 0., events)
+    finally:
+        restore()
+    assert ("contact_start", (0, 1)) in [e[1:3] for e in events]
+    assert len(slow) == 1 and slow[0]["pair"] == [0, 1] and abs(slow[0]["speed"]-1e-9) < 1e-15

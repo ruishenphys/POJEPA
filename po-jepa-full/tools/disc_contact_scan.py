@@ -68,7 +68,9 @@ def _slow_spy(mechanics, slow):
         i, j = pair
         dx = x[j]-x[i]; d = float(np.hypot(*dx)); nrm = dx/d
         approach = float((v[i]-v[j])@nrm)
-        if 0. < approach < mechanics.V_CONTACT:
+        if 0. < approach < mechanics.V_CONTACT and u is None:     # _impact has no action: pressed unknown (a contact-set pair)
+            slow.append({"speed": approach, "pressed": None, "pair": list(pair), "path": "contact_set_impact"})
+        elif 0. < approach < mechanics.V_CONTACT:
             if hasattr(self, "_solve"):
                 start, rate = self._surfaces(y, n), self._rates(y, n)
                 active = tuple(p for p in self._active(y, n) if p != tuple(pair))
@@ -81,9 +83,31 @@ def _slow_spy(mechanics, slow):
     def wrapped(self, key, y, n, setup, u, violated=False, *rest, **kw):
         if key[0] == "collision":
             note(self, key[1], y, n, setup, u, violated)
-        return orig(self, key, y, n, setup, u, violated, *rest, **kw)
+        inside[0] += 1
+        try:
+            return orig(self, key, y, n, setup, u, violated, *rest, **kw)
+        finally:
+            inside[0] -= 1
+
+    # WALLC2 fix2 (Codex fix1 P3): the contact set's closing impulse calls _impact directly (not through _event); its pairs are
+    # recorded here (the plastic entry's own _impact call inside _event is already recorded by the _event wrapper)
+    inside = [0]
+    orig_impact = getattr(mechanics.DiscSystem, "_impact", None) if name == "_event" else None
+
+    def impact(self, y, keys, n, setup, violated, *rest, **kw):
+        if not inside[0]:
+            for key in keys:
+                note(self, key[1], y, n, setup, None, violated)
+        return orig_impact(self, y, keys, n, setup, violated, *rest, **kw)
     setattr(mechanics.DiscSystem, name, wrapped)
-    return lambda: setattr(mechanics.DiscSystem, name, orig)
+    if orig_impact is not None:
+        mechanics.DiscSystem._impact = impact
+
+    def restore():
+        setattr(mechanics.DiscSystem, name, orig)
+        if orig_impact is not None:
+            mechanics.DiscSystem._impact = orig_impact
+    return restore
 
 
 def _job(args):
@@ -182,7 +206,7 @@ def compare(a, b):
         else:
             diff += 1
             changed.append({"key": list(k), "old": ra.get("error", "ok"), "new": rb.get("error", "ok"),
-                            "old_slow": len(ra["slow"]), "old_slow_pressed": sum(s["pressed"] for s in ra["slow"])})
+                            "old_slow": len(ra["slow"]), "old_slow_pressed": sum(bool(s["pressed"]) for s in ra["slow"])})
     print(json.dumps({"identical": same, "different": diff, "changed": changed[:80]}, indent=1))
     return same, diff, changed
 

@@ -61,6 +61,13 @@ M_FIX1 = [
   "                    (self.CONTACT or (self.DISC_CONTACT and g0 <= CERT_MARGIN and rate[key] < V_CONTACT)):\n"),
 ]
 
+# WALLC2 fix2 (Codex review of fcc87391): python tools/wallc2_mutations.py fix2
+M_FIX2 = [
+ ("release threshold back at 1e-9", MECH, "RELEASE_ACC = 1e-12 ", "RELEASE_ACC = 1e-9  "),
+ ("release threshold zero (round-off drops neutral pairs)", MECH, "RELEASE_ACC = 1e-12 ", "RELEASE_ACC = 0.    "),
+ ("release threshold 1e-10", MECH, "RELEASE_ACC = 1e-12 ", "RELEASE_ACC = 1e-10 "),
+]
+
 
 def run():
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest", *TESTS], cwd=ROOT,
@@ -72,7 +79,7 @@ if __name__ == "__main__":
     rc, out = run()
     assert rc == 0, out[-2000:]
     caught = 0
-    muts = M_FIX1 if sys.argv[1:] == ["fix1"] else M
+    muts = {"fix1": M_FIX1, "fix2": M_FIX2}.get(sys.argv[1] if sys.argv[1:] else "", M)
     for name, path, old, new in muts:
         src = path.read_text(encoding="utf-8")
         assert src.count(old) == 1, (name, src.count(old))
