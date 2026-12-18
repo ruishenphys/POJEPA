@@ -353,7 +353,8 @@ def test_unwired_encoders_are_refused(encoder):
 def test_vjepa21_jobs_carry_the_encoder_knob():
     """ENC21：vjepa21 的每个数据集都多一项 encoder=vjepa21（规范写法），特征在 <features>/vjepa21/ 下，默认权重是 2.1 的文件。"""
     table = jobs.datasets_table(encoder="vjepa21")
-    assert [k for k, _, _ in table] == ["encoder=vjepa21,tubelet=pair"]+[
+    # integration with TT8: the main dataset carries pairs=1 (canonical order: encoder, pairs, tubelet)
+    assert [k for k, _, _ in table] == ["encoder=vjepa21,pairs=1,tubelet=pair"]+[
         f"encoder=vjepa21,family={f},tubelet=pair" for f in variants.TABLETOP_FAMILIES]
     assert all(spec.knobs.encoder == "vjepa21" and spec.knobs.tubelet == "pair" for _, _, spec in table)
     lines = jobs.lines("vjepa21", "../f", 2)
