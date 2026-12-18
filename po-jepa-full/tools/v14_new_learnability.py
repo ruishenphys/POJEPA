@@ -116,7 +116,8 @@ def _stepper(n, r, accel, walls=True):
     def step(q, u, P):
         """One tick (SUB RK4 substeps). Multi-disc scenes: step.last_overlap [N] says whether discs may have touched or
         interpenetrated during this tick: at the end of any substep (Codex V14-new-fix1 P2-1) or between substep ends
-        (_may_touch, conservative; Codex V14-new-fix2 P2-1). The batched integrator has no contact handling."""
+        (_may_touch, a heuristic detector, not a guaranteed bound; Codex V14-new-fix2 P2-1). The batched integrator has
+        no contact handling."""
         q = np.asarray(q, dtype=np.float64); N = len(q)
         x = q[:, :2*n].reshape(N, n, 2); v = q[:, 2*n:4*n].reshape(N, n, 2)
         u = np.asarray(u, dtype=np.float64)

@@ -574,7 +574,7 @@ def test_calibration_records_and_uses_its_source_schedule():
 # ———————————————————— Codex V14-new-fix2 re-review (2026-12-18) ————————————————————
 def test_graze_between_substep_ends_is_flagged():
     """Codex fix2 P2-1: disc 2 at y = 118.01639...: every substep end keeps a gap of +8.5e-5 px but the discs graze in
-    between (-8.5e-5 px on a 256-substep grid; the repository integrator records contact_start (0, 2)). The conservative
+    between (-8.5e-5 px on a 256-substep grid; the repository integrator records contact_start (0, 2)). The heuristic
     in-substep check flags it; a clearly separated variant (y = 119) is not flagged."""
     NL = _nl()
     from po_jepa.physlaw import learnability as LN
