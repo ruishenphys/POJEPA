@@ -39,6 +39,9 @@ EXEMPT = {
     # V14-integ: systems.py reaches the v1.4 dataset path of the law systems (spec=4); data generation only, and the file is in
     # the encode manifest's generator_source_sha256 under spec=4 (tools/encode_v7.LAW_V14_SOURCES)
     "src/po_jepa/physlaw/v14_dataset.py": DATA,
+    # V14-integ-dyn: systems.py reaches the v1.4 main-scene path (schedule=v14) and its acceptance; data generation
+    # only, and these files are in the encode manifest's generator_source_sha256 under schedule=v14 (encode_v7.MAIN_V14_SOURCES)
+    "src/po_jepa/v14_scenes.py": DATA,
 }
 
 

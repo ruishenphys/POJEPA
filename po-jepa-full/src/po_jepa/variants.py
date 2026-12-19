@@ -71,7 +71,9 @@ PARAMS = {
     # S23b：二阶场景（物理与渲染在 po_jepa.second_order，那里的 PARAMS 就是这五项；范围的依据见 docs/segments/S23a.md §3）
     # PRAND：二阶场景的 drive 乘各自的动作常数 K（单摆 4、小车摆 1.5、弹球 1.5；波动是激振源速度 SPEED = 0.4），默认 1 = 原式；
     # 小车摆另加 gravity（原常数 G = 9.81）和 pole_damping（原常数 POLE_DAMPING = 0.1 s⁻¹）
-    "pendulum": {"g_over_l": (9.81, (4., 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
+    # V14-integ-dyn（2026-12-18）：schedule=v14 的慢摆（g/l 0.5–1.3、drive 0.2–0.6，PRAND_V14）落在原允许范围外，允许范围下限放宽到
+    # g/l 0.5、drive 0.2（只放宽允许范围，默认值和已有数据集逐位不变）
+    "pendulum": {"g_over_l": (9.81, (.5, 16.)), "damping": (.2, (0., 1.)), "drive": (1., (.2, 4.))},
     "bouncing_balls": {"n": (3, (1, 5)), "restitution": (.9, (.5, 1.)), "drag": (.2, (0., 1.)), "drive": (1., (.25, 4.))},
     "wave": {"speed": (.15, (.08, .3)), "damping": (.1, (0., .5)), "load": (.25, (0., .4)), "drive": (1., (.25, 2.5))},
     "cart_pole": {"length": (1., (.6, 1.4)), "mass_ratio": (.3, (.1, 1.)), "friction": (.5, (0., 1.)), "gravity": (9.81, (2., 20.)),
@@ -91,8 +93,10 @@ COLORS = {"orange": (230., 150., 50.), "white": (235., 235., 235.), "green": (80
 BACKGROUNDS = ("grid", "plain", "checker", "noise")
 SEGMENT_SETS = {"148": (1, 4, 8), "1": (1,), "2": (2,), "4": (4,), "8": (8,)}
 POLICIES = ("random", "goal", "mixed")
-SCHEDULES = ("v13",)           # DSET3：动作协议版本（schedule=v13）
-SCHEDULE_HORIZON = 64           # schedule=v13 的轨迹长度（r10 §2：64 tick，上下文 32）
+SCHEDULES = ("v13", "v14")     # DSET3：动作协议版本（schedule=v13）；V14-integ-dyn：数据规格 v1.4（schedule=v14，见 po_jepa.v14_scenes）
+SCHEDULE_HORIZON = 64           # schedule=v13 / v14 的轨迹长度（r10 §2：64 tick，上下文 32）
+# V14-integ-dyn（2026-12-18）：schedule=v14 只用于这三个主场景（v1.4 模型、v1.4 排程行、逐轨迹系数、生成后验收）
+V14_SCHEDULE_SYSTEMS = ("double_well", "pendulum", "bouncing_balls")
 # schedule=v13 可用的主场景：双井、摆和经典九场景（physics_exam_classical.SCENES）。规律审计系统 M1–M3 不走这个调节项，
 # 走 spec=3（physlaw.core.commanded 按规格版本切到 physlaw.schedule）
 # DSET3 S8：三张卡片（2026-12-17 预演后）各对应一个开关。Jerry 2026-12-17 10:20 UTC 定 D1 = C、D2 = A、D3 = A；11:25 UTC 按“最小也要学得出来”把 D1 改回 A（力调大，S6 只报，
@@ -306,6 +310,26 @@ PRAND_V13 = _PRAND_V13_OPTIONS[V13_CHOICES["D1"]]
 # 写进逐轨迹参数 dict（second_order.Pendulum.initial 读，缺省 π、3 = 原分布，逐位相同）
 _V13_FIXED_OPTIONS = {"A": {}, "B": {}, "C": {"pendulum": {"init_angle": .6, "init_rate": .5}}}
 V13_FIXED = _V13_FIXED_OPTIONS[V13_CHOICES["D1"]]
+# V14-integ-dyn（2026-12-18）：schedule=v14（数据规格 v1.4）的逐轨迹参数表（整表，不随 V13_CHOICES 变）。
+# - 双井：v1.3 决定 1 选 A 的表（drive [3,12]，外推 [2.1,3]；Jerry 2026-12-17 11:25 UTC“决定 1 改回 A，力调大”，规格 v1.4 §0 第 4 条）。
+# - 单摆（一维力矩 second_order.PendulumTorque）：g/l [0.5,1.3]、阻尼 [0,0.2]（Jerry 12:42 UTC 卡 A），drive [0.2,0.6]（16:12 UTC 卡乙）。
+# - 弹球：drive、drag 的训练区间取 physlaw.schedule.V14_PHYSICS（V14-collide-table，Jerry 13:29 UTC），恢复系数 [0.6,0.95] 照旧。
+# 外推区间（本线程自定）：沿用 PRAND 原表各参数的外推方向和相对宽度——对数刻度按原表的倍数往外接（g/l ×1.23 → [1.3,1.6]，
+# 与 v1.3 选项 C 相同；drive ×1.3），线性刻度往外接训练区间宽度的 1/3（单摆阻尼 [0.2,0.27]、弹球 drag [0.15,0.2]）；双井照 v1.3 A，
+# 弹球恢复系数 [0.5,0.6]、drive [2.5,3.2] 照 PRAND 原表。外推轨迹同样过生成后验收（po_jepa.v14_scenes），剔除率另报。
+def _v14_tables() -> dict:
+    from .physlaw import schedule as _sched
+    bb = _sched.V14_PHYSICS["bouncing_balls"]
+    (d_lo, d_hi), (b_lo, b_hi) = bb["drive"], bb["drag"]
+    return {
+        "double_well": {**PRAND["double_well"], **_PRAND_V13_OPTIONS["A"]["double_well"]},
+        "pendulum": {"g_over_l": _R(.5, 1.3, 1.3, 1.6), "damping": _R(0., .2, .2, .27, False), "drive": _R(.2, .6, .6, .78)},
+        "bouncing_balls": {"restitution": _R(.6, .95, .5, .6, False), "drag": _R(b_lo, b_hi, b_hi, b_hi+(b_hi-b_lo)/3., False),
+                           "drive": _R(d_lo, d_hi, d_hi, 3.2)},
+    }
+
+
+PRAND_V14 = _v14_tables()
 # 组合留出：((参数 a, 一侧), (参数 b, 一侧))，一侧 = "hi" / "lo"（训练区间按抽样刻度的上 / 下 1/4）。train 模式拒绝落进任何组合角的
 # 抽样（两个参数的联合分布挖掉一个角，边缘分布在角所在那 1/4 里少了 1/4 的密度；其余参数之间完全独立）
 PRAND_COMBOS = {
@@ -322,7 +346,12 @@ PRAND_COMBOS = {
 
 
 def _prand_table(system: str, schedule: str | None = None) -> dict:
-    """场景的逐轨迹参数表；schedule=v13 时按 PRAND_V13 换掉对应参数的区间（键的顺序不变，抽样消耗不变）。"""
+    """场景的逐轨迹参数表；schedule=v13 时按 PRAND_V13 换掉对应参数的区间（键的顺序不变，抽样消耗不变）；
+    V14-integ-dyn：schedule=v14 时是 PRAND_V14 的整表（键的顺序与 PRAND 相同）。"""
+    if schedule == "v14":
+        if system not in PRAND_V14:
+            raise ValueError(f"{system} 没有 schedule=v14 的逐轨迹参数表（只有 {tuple(PRAND_V14)}）")
+        return dict(PRAND_V14[system])
     table = dict(PRAND[system])
     if schedule == "v13":
         for name, r in PRAND_V13.get(system, {}).items():
@@ -340,6 +369,11 @@ def _check_prand_table() -> None:
     for key, option in _PRAND_V13_OPTIONS.items():        # 三个选项的表都核（不只是当前选中的），按该选项放宽后的允许范围
         assert set(option) <= set(PRAND)
         tables += [(s, {**PRAND[s], **option[s]}, _PARAMS_V13_WIDEN[key]) for s in option]
+    # V14-integ-dyn：v1.4 表与 PRAND 原表同键同序（抽样消耗相同），按未放宽的 PARAMS 核
+    assert set(PRAND_V14) == set(V14_SCHEDULE_SYSTEMS)
+    for s, t in PRAND_V14.items():
+        assert tuple(t) == tuple(PRAND[s]), s
+        tables.append((s, t, {}))
     for system, table, widen in tables:
         for name, r in table.items():
             default, (lo, hi) = widen.get(system, {}).get(name, PARAMS[system][name])
@@ -357,10 +391,17 @@ def _check_prand_table() -> None:
             assert all(n in table and side in ("hi", "lo") for n, side in combo), (system, combo)
 
 
-def _prand_rng(system: str, trajectory_id: int) -> np.random.Generator:
+def _prand_entropy(system: str, trajectory_id: int) -> list:
     from . import datasets
+    return [1703, 1000+datasets.SYSTEMS.index(system), int(trajectory_id), PRAND_STREAM]
+
+
+def _prand_rng(system: str, trajectory_id: int, attempt: int = 0) -> np.random.Generator:
+    """流 16。V14-integ-dyn：attempt ≥ 1 是生成后验收第 attempt 次重抽的流（learnability.retry_entropy：熵后接 [7919, attempt]）；
+    attempt = 0 就是原来的流（逐位相同）。"""
+    from .physlaw import learnability
     return np.random.Generator(np.random.PCG64(np.random.SeedSequence(
-        [1703, 1000+datasets.SYSTEMS.index(system), int(trajectory_id), PRAND_STREAM])))
+        learnability.retry_entropy(_prand_entropy(system, trajectory_id), attempt))))
 
 
 def _in_corner(names: tuple, u: np.ndarray, combo) -> bool:
@@ -369,14 +410,19 @@ def _in_corner(names: tuple, u: np.ndarray, combo) -> bool:
                for n, side in combo)
 
 
-def _prand(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> tuple[dict, dict]:
+def _prand(system: str, mode: str, trajectory_id: int, schedule: str | None = None, attempt: int = 0,
+           stratum: int | None = None) -> tuple[dict, dict]:
     """→ ({参数: 值}, 分层标记)。参数按 PRAND[system] 的顺序；分层标记 train 是 {}，combo 是 {"combo": (a, b)}，
     extrap 是 {"extrap": p}。
 
     抽法（流 16，按顺序消耗，三种模式的前半段完全相同，所以同一编号的 train 抽样就是 combo、extrap 的“底”）：
     1. 训练抽样：每次抽 P 个 U(0,1)，落进任何组合角就整组重抽（拒绝抽样），直到不在任何角里；
     2. combo：再抽一个整数选组合 j，再抽两个 U(0,1) 把这对参数换成组合角里的值（角内均匀，按抽样刻度）；
-       extrap：再抽一个整数选参数 p，再抽一个 U(0,1) 把 p 换成外推区间里的值（其余参数保持训练抽样）。"""
+       extrap：再抽一个整数选参数 p，再抽一个 U(0,1) 把 p 换成外推区间里的值（其余参数保持训练抽样）。
+
+    V14-integ-dyn（生成后验收的重抽）：attempt ≥ 1 用重抽流（_prand_rng），抽法、消耗完全相同；stratum 给定时（重抽沿用第 0 次的
+    分层，本线程自定，同“协议类沿用第 0 次”），选组合 / 外推参数的那个整数照样抽、但结果换成 stratum（组合号 j 或外推参数在
+    候选里的序号），所以组合留出和外推的分层比例不受剔除影响。meta 另记 "stratum"（只在 schedule=v14 时）。"""
     if system not in PRAND:
         raise ValueError(f"{system} 没有逐轨迹参数表（prand 只用于 {tuple(PRAND)}）")
     if mode not in PRAND_MODES:
@@ -385,7 +431,9 @@ def _prand(system: str, mode: str, trajectory_id: int, schedule: str | None = No
         raise ValueError("trajectory_id 必须是非负整数")
     table, combos = _prand_table(system, schedule), PRAND_COMBOS[system]
     names = tuple(table)
-    g = _prand_rng(system, trajectory_id)
+    if (attempt or stratum is not None) and schedule != "v14":
+        raise ValueError("attempt、stratum 只用于 schedule=v14 的生成后验收")
+    g = _prand_rng(system, trajectory_id, attempt)
     while True:
         u = g.random(len(names))
         if not any(_in_corner(names, u, c) for c in combos):
@@ -393,30 +441,54 @@ def _prand(system: str, mode: str, trajectory_id: int, schedule: str | None = No
     ext, meta = None, {}
     if mode == "combo":
         j = int(g.integers(len(combos))); w = g.random(2)
+        j = j if stratum is None else int(stratum)
         for (name, side), x in zip(combos[j], w):
             u[names.index(name)] = 1.-COMBO_QUANTILE*x if side == "hi" else COMBO_QUANTILE*x
         meta = {"combo": tuple(n for n, _ in combos[j])}
+        if schedule == "v14":
+            meta["stratum"] = j
     elif mode == "extrap":
         candidates = tuple(n for n in names if table[n].ext_lo is not None)
-        ext = candidates[int(g.integers(len(candidates)))]
+        j = int(g.integers(len(candidates)))
+        j = j if stratum is None else int(stratum)
+        ext = candidates[j]
         u[names.index(ext)] = g.random()
         meta = {"extrap": ext}
+        if schedule == "v14":
+            meta["stratum"] = j
+    elif stratum is not None:
+        raise ValueError("stratum 只用于 combo / extrap")
     return {n: table[n].value(float(x), n == ext) for n, x in zip(names, u)}, meta
 
 
 def prand_draw(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> dict:
-    """这条轨迹抽到的逐轨迹参数 {参数: 值}（抽法见 _prand）。"""
+    """这条轨迹抽到的逐轨迹参数 {参数: 值}（抽法见 _prand）。V14-integ-dyn：schedule=v14 时是生成后验收通过的那一次的抽样
+    （po_jepa.v14_scenes.accepted）。"""
+    if schedule == "v14":
+        from . import v14_scenes
+        return dict(v14_scenes.accepted(system, trajectory_id, mode).coefficients)
     return _prand(system, mode, trajectory_id, schedule)[0]
 
 
 def prand_meta(system: str, mode: str, trajectory_id: int, schedule: str | None = None) -> dict:
-    """评测分层用：combo / extrap 模式下这条轨迹换了哪一对 / 哪个参数（train 模式是 {}）。"""
+    """评测分层用：combo / extrap 模式下这条轨迹换了哪一对 / 哪个参数（train 模式是 {}）。schedule=v14：通过的那一次的分层
+    （重抽沿用第 0 次的分层，所以与第 0 次相同）。"""
+    if schedule == "v14":
+        from . import v14_scenes
+        return dict(v14_scenes.accepted(system, trajectory_id, mode).prand_meta)
     return _prand(system, mode, trajectory_id, schedule)[1]
 
 
 def trajectory_params(system: str, v: "Variant", trajectory_id: int) -> dict:
     """这条轨迹实际用的物理参数 dict（交给物理和画面）。prand 关时就是 dict(v.params)（与以前逐位相同）；
-    开时是数据集级的固定覆盖（不能和逐轨迹参数重名，validate 核）加上 prand_draw 的抽样。"""
+    开时是数据集级的固定覆盖（不能和逐轨迹参数重名，validate 核）加上 prand_draw 的抽样。
+    V14-integ-dyn：schedule=v14 时另加 "accept_attempt"（生成后验收通过的是第几次；second_order 和 systems.DoubleWell 按它取
+    初值的重抽流，0 = 原来的流 0）。"""
+    if v.schedule == "v14":
+        from . import v14_scenes
+        if v.prand is None:
+            raise ValueError("schedule=v14 要写 prand（v1.4 的系数逐轨迹抽）")
+        return {**dict(v.params), **v14_scenes.accepted(system, trajectory_id, v.prand).params}
     fixed = V13_FIXED.get(system, {}) if v.schedule == "v13" else {}
     if v.prand is None:
         return {**dict(v.params), **fixed}
@@ -523,12 +595,33 @@ def _validate_schedule(system: str, v: Variant) -> None:
     动作调节项（segments、zero、axes、policy、switch_offset 必须是默认值）。"""
     if v.schedule not in SCHEDULES:
         raise ValueError(f"调节项越界：schedule ∈ {SCHEDULES}")
+    if v.schedule == "v14":
+        return _validate_v14(system, v)
     if system not in SCHEDULE_SYSTEMS:
         raise ValueError(f"schedule=v13 只用于主场景 {SCHEDULE_SYSTEMS}（规律审计系统走 spec=3）")
     if v.horizon != SCHEDULE_HORIZON:
         raise ValueError(f"schedule=v13 要写 horizon={SCHEDULE_HORIZON}")
     if v.changes_controls() or v.switch_offset:
         raise ValueError("schedule=v13 的动作由实验协议定：segments、zero、axes、policy、switch_offset 不能改")
+
+
+# V14-integ-dyn：schedule=v14 数据集串可用的调节项（本线程自定）。v1.4 的最小幅值和生成后验收是按登记物理、下达 = 执行的动作
+# 标定和判定的，所以执行项（gain、noise、delay、saturation、process_noise）、动作项、数据集级物理参数（params，弹球 n 固定 3）
+# 和时间/空间采样（po_jepa.timing 按 second_order.SYSTEMS 取实现，不认一维力矩单摆）都不接；观察项不改物理，照接
+V14_KNOBS = ("horizon", "prand", "schedule", "tubelet", "encoder", "sigma", "color", "background", "distractors", "movers",
+             "occluders", "pixel_noise")
+
+
+def _validate_v14(system: str, v: Variant) -> None:
+    if system not in V14_SCHEDULE_SYSTEMS:
+        raise ValueError(f"schedule=v14 只用于 {V14_SCHEDULE_SYSTEMS}（规律审计系统走 spec=4）")
+    if v.horizon != SCHEDULE_HORIZON:
+        raise ValueError(f"schedule=v14 要写 horizon={SCHEDULE_HORIZON}")
+    if v.prand is None:
+        raise ValueError("schedule=v14 要写 prand=train/combo/extrap（v1.4 的系数逐轨迹抽）")
+    extra = sorted(f.name for f in fields(Variant) if f.name not in V14_KNOBS and getattr(v, f.name) != getattr(Variant(), f.name))
+    if extra:
+        raise ValueError(f"schedule=v14 只接调节项 {V14_KNOBS}；{extra} 不适用（生成后验收按登记物理、下达 = 执行判定）")
 
 
 def validate(system: str, v: Variant) -> None:

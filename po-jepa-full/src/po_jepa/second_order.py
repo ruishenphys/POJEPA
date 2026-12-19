@@ -48,6 +48,17 @@ def rng(system: str, trajectory_id: int, stream: int) -> np.random.Generator:
         [1703, 1000+SYSTEM_INDEX[system], int(trajectory_id), int(stream)])))
 
 
+def initial_rng(system: str, trajectory_id: int, params: dict) -> np.random.Generator:
+    """初值的随机流（流 0）。V14-integ-dyn：params 里有 "accept_attempt" = a ≥ 1（schedule=v14 生成后验收的第 a 次重抽，
+    variants.trajectory_params 给）时换成重抽流 learnability.retry_entropy([1703, 1000+序号, 编号, 0], a)；没有或为 0 时就是 rng(…, 0)
+    （逐位相同）。"""
+    a = int(params.get("accept_attempt", 0))
+    if a == 0:
+        return rng(system, trajectory_id, 0)
+    from .physlaw import learnability
+    return learnability.rng_retry(a, 1703, 1000+SYSTEM_INDEX[system], int(trajectory_id), 0)
+
+
 def param(system: str, params: dict, name: str):
     default, (lo, hi) = PARAMS[system][name]
     value = params.get(name, default)
@@ -237,7 +248,7 @@ class Pendulum(SecondOrder):
     ROD_PX = 80.
 
     def initial(self, trajectory_id, params):
-        g = rng(self.name, trajectory_id, 0)
+        g = initial_rng(self.name, trajectory_id, params)      # V14-integ-dyn：生成后验收重抽时换流（attempt 0 = 流 0）
         # DSET3 S8 决定 1 选项 C：schedule=v13 时 variants.V13_FIXED 可把初值范围收窄（init_angle、init_rate）；缺省 = 原分布
         a, w = float(params.get("init_angle", math.pi)), float(params.get("init_rate", 3.))
         return np.array([g.uniform(-a, a), g.uniform(-w, w)])
@@ -532,7 +543,7 @@ class BouncingBalls(SecondOrder):
         return cls(v0_scale=schedule.V14_PHYSICS[cls.name]["v0_scale"])
 
     def initial(self, trajectory_id, params):
-        return self.initial_from(rng(self.name, trajectory_id, 0), params)
+        return self.initial_from(initial_rng(self.name, trajectory_id, params), params)   # V14-integ-dyn：重抽时换流
 
     def initial_from(self, g, params):
         """初值的抽法本身，生成器 g 由调用方给（initial 用流 0；生成后验收的重试和 learnability.SceneModel 用自己的种子）。"""
@@ -928,3 +939,15 @@ class Wave(SecondOrder):
 SYSTEMS = {"pendulum": Pendulum(), "bouncing_balls": BouncingBalls(), "wave": Wave(), "cart_pole": CartPole(),
            "spring_chain": SpringChain()}
 assert list(SYSTEMS) == list(SYSTEM_INDEX)
+# V14-integ-dyn（2026-12-18）：schedule=v14（数据规格 v1.4）的实现。单摆换成一维力矩 PendulumTorque（Jerry 2026-12-17 15:22 UTC），
+# 弹球是 BouncingBalls.v14()（初速度倍数取 physlaw.schedule.V14_PHYSICS）。其余场景、其余 schedule 用 SYSTEMS（逐位不变）
+_V14_IMPL = {}
+
+
+def impl(name: str, schedule: str | None = None) -> SecondOrder:
+    """场景 name 在动作协议 schedule 下的实现：schedule=v14 时单摆 PENDULUM_TORQUE、弹球 BouncingBalls.v14()，否则 SYSTEMS[name]。"""
+    if schedule == "v14" and name in ("pendulum", "bouncing_balls"):
+        if name not in _V14_IMPL:
+            _V14_IMPL[name] = PENDULUM_TORQUE if name == "pendulum" else BouncingBalls.v14()
+        return _V14_IMPL[name]
+    return SYSTEMS[name]
