@@ -300,3 +300,179 @@ def test_encode_sources_cover_law_v14():
     assert used <= names and {Path(f).name for f in enc.LAW_V14_SOURCES} == used
     assert enc._law_v14(datasets.DatasetSpec("projectile", 2000, V14_KNOBS), variants)
     assert not enc._law_v14(datasets.DatasetSpec("oscillator_net", 2000, "prand=train,spec=1"), variants)
+
+
+# ———————————————————— review fix 1 (Codex V14-integ-law: 1 P1, 4 P2, 1 P3) ————————————————————
+def _strict_m3():
+    from po_jepa.physlaw.collisions import UnequalCollisions
+    m = UnequalCollisions("v1.4")
+    rule = learnability.AcceptRule(sigma=6.)
+    for tid in range(36000, 36040):
+        rep = m.accept(tid, rule)
+        if rep["attempt"]:
+            return m, tid, rep
+    raise AssertionError("no M3 id regenerated under sigma 6")
+
+
+def test_m3_retry_redraws_appearance():
+    """Codex P2-1: on an M3 retry the appearance stream 14 follows learnability.retry_entropy like every other stream;
+    attempt 0 keeps core.appearance (bit-identical)."""
+    from po_jepa.physlaw.collisions import UnequalCollisions
+    m, tid, rep = _strict_m3()
+    a = rep["attempt"]
+    st = m.setup(tid)
+    n = st.geometry["n"]
+    g = learnability.rng_retry(a, *core.entropy(m.name, tid, core.STREAM_APPEARANCE))
+    want = tuple(int(i) for i in g.permutation(len(core.PALETTES["main"]))[:n])
+    assert st.appearance["color_index"] == want
+    plain = UnequalCollisions("v1.4").setup(tid)
+    assert plain.appearance["color_index"] == core.appearance(m.name, tid, plain.geometry["n"], "main")["color_index"]
+    assert plain.appearance["color_index"] != want
+
+
+@pytest.mark.parametrize("where", ["trajectory", "advance"])
+def test_m3_integrator_refusal_is_recorded_and_retried(where, monkeypatch):
+    """Codex P2-2: an integrator refusal of the trajectory or of a counterfactual rejects the M3 attempt (counted, error
+    recorded, next attempt), as for the pucks and the generic systems; the dataset record carries the error."""
+    from po_jepa.physlaw.collisions import UnequalCollisions
+    m = UnequalCollisions("v1.4")
+    tid = next(t for t in range(36000, 36040) if m.segment_failures(t)["n_full"])
+    orig = getattr(UnequalCollisions, where)
+
+    def refuse(self, *args, **kw):
+        import sys
+        direct = where == "trajectory" or sys._getframe(1).f_code.co_name == "segment_failures"   # a counterfactual call
+        if self.attempt_of(tid) == 0 and direct:
+            raise RuntimeError("synthetic refusal")
+        return orig(self, *args, **kw)
+    monkeypatch.setattr(UnequalCollisions, where, refuse)
+    rep = m.accept(tid)
+    assert rep["attempt"] >= 1 and rep["rejected"][0] == (0, []) and rep["attempts"][0]["rejected"] is True
+    msg = rep["errors"][0]["error"]
+    assert rep["errors"][0]["attempt"] == 0 and "synthetic refusal" in msg
+    assert msg.startswith("counterfactual: ") == (where == "advance")
+    monkeypatch.setattr(V, "_MODELS", {**V._MODELS, "unequal_collisions": m})
+    monkeypatch.setattr(V, "_CACHE", {})
+    acc = V.accepted("unequal_collisions", tid)
+    r = V.record(acc)["acceptance"]
+    assert r["rejected"][0]["attempt"] == 0 and "synthetic refusal" in r["rejected"][0]["error"]
+    assert V.summarize("unequal_collisions", [acc])["integrator_refusals"] == 1
+
+
+def test_generic_refusal_policy_matches_pucks(monkeypatch):
+    """Codex P2-2: one exception policy: RuntimeError (integrator refusal) rejects and regenerates, a ValueError (caller error)
+    propagates, in accept_generic as in TextbookPucks.generate_accepted."""
+    m = V.model("spring_oscillator")
+    cls = type(m)
+    orig = cls.trajectory
+    calls = []
+
+    def refuse(self, st, u, *a, **k):
+        calls.append(st.meta["accept_attempt"])
+        if st.meta["accept_attempt"] == 0:
+            raise RuntimeError("synthetic refusal")
+        return orig(self, st, u, *a, **k)
+    monkeypatch.setattr(cls, "trajectory", refuse)
+    st, sch, X, rep = V.accept_generic("spring_oscillator", 7)
+    assert rep["attempt"] >= 1 and rep["rejected"][0]["error"] == "synthetic refusal"
+    monkeypatch.setattr(cls, "trajectory", lambda self, st, u, *a, **k: (_ for _ in ()).throw(ValueError("bad call")))
+    with pytest.raises(ValueError):
+        V.accept_generic("spring_oscillator", 7)
+
+
+def test_m3_max_attempts_is_the_total(monkeypatch):
+    """Codex P3: at most rule.max_attempts generations in all (the first included), as AcceptRule says."""
+    from po_jepa.physlaw.collisions import UnequalCollisions
+    m = UnequalCollisions("v1.4")
+    seen = []
+    orig = UnequalCollisions.segment_failures
+
+    def count(self, tid, *a, **k):
+        seen.append(self.attempt_of(tid))
+        return orig(self, tid, *a, **k)
+    monkeypatch.setattr(UnequalCollisions, "segment_failures", count)
+    tid = next(t for t in range(36000, 36040) if orig(m, t)["n_full"])
+    seen.clear()
+    with pytest.raises(RuntimeError, match="rejected 2 times"):
+        m.accept(tid, learnability.AcceptRule(sigma=1e4, max_attempts=2))
+    assert seen == [0, 1] and m.attempt_of(tid) == 0
+
+
+def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
+    """Codex P1, P2-3, P2-4 through the real CLI (fake encoder, M3: the fastest acceptance): a spec=4 law string encodes train
+    and validation trajectories too (65-frame caches; shard 0/100 = ids 0, 100, ..., 1900, all three splits); a resumed encode
+    refuses a trajectory recorded with another systems.py; finalize (test split, 200 ids) passes, then refuses a trajectory
+    recorded with another systems.py, an attempt outside [0, max_attempts), a non-v14 schedule record, a rejected list that
+    does not match the attempt, a negative count, and controls that do not cover [0, 64)."""
+    import hashlib
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    out = tmp_path/"m3-spec4"
+    base = [sys.executable, "-B", str(root/"tools/encode_v7.py")]
+    args = ["--system", "unequal_collisions", "--variant", V14_KNOBS, "--trajectories", "2000", "--output", str(out)]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA")}
+    env["PYTHONPATH"] = str(root/"src")
+    fake = ["--fake-encoder", "--device", "cpu"]
+    run = lambda *extra: subprocess.run(base+list(extra[:1])+args+list(extra[1:]), env=env, capture_output=True, text=True)
+    r = run("encode", *fake, "--shard", "0/100")
+    assert r.returncode == 0, r.stderr[-2000:]
+    man = {int(f.name): json.loads((f/"manifest.json").read_text(encoding="utf-8")) for f in out.iterdir() if f.is_dir()}
+    assert sorted(man) == list(range(0, 2000, 100)) and {x["split"] for x in man.values()} == {"train", "validation", "test"}
+    assert all(x["shape"][0] == 65 for x in man.values())
+
+    def write(tid, mm):
+        f = out/f"{tid:04d}"
+        (f/"manifest.json").write_text(json.dumps(mm), encoding="utf-8")
+        sha = hashlib.sha256((f/"manifest.json").read_bytes()).hexdigest()
+        (f/"COMPLETE.json").write_text(json.dumps(dict(manifest_sha256=sha)), encoding="utf-8")
+
+    m0 = man[0]
+    stale = json.loads(json.dumps(m0)); stale["generation"]["generator_source_sha256"]["src/po_jepa/systems.py"] = "0"*64
+    write(0, stale)
+    r = run("encode", *fake, "--shard", "0/100")
+    assert r.returncode != 0 and "systems.py" in r.stderr
+    write(0, m0)
+
+    r = run("encode", *fake, "--splits", "test")
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = run("finalize", "--splits", "test")
+    assert r.returncode == 0, r.stderr[-2000:]
+    tid = 1800
+    m = json.loads((out/f"{tid:04d}"/"manifest.json").read_text(encoding="utf-8"))
+
+    def tamper(edit):
+        mm = json.loads(json.dumps(m)); edit(mm); write(tid, mm)
+        return run("finalize", "--splits", "test")
+
+    acc = lambda mm: mm["controls"]["schedule"]["acceptance"]
+    cases = {
+        "systems.py": lambda mm: mm["generation"]["generator_source_sha256"].update({"src/po_jepa/systems.py": "0"*64}),
+        "attempt -1": lambda mm: acc(mm).update(attempt=-1),
+        "attempt 50": lambda mm: acc(mm).update(attempt=50),
+        "v13 record": lambda mm: mm["controls"]["schedule"].update(version="v13", spec=1),
+        "rejected list": lambda mm: acc(mm).update(attempt=acc(mm)["attempt"]+1),
+        "negative count": lambda mm: acc(mm).update(cut_fail=-1),
+        "controls cover": lambda mm: mm["controls"].update(ends_ticks=mm["controls"]["ends_ticks"][:-1]+[63]),
+        "controls gap": lambda mm: (mm["controls"].update(ends_ticks=[        # a hole between two segments, records consistent
+            e-1 if i == gap else e for i, e in enumerate(mm["controls"]["ends_ticks"])]),
+            mm["controls"]["schedule"].update(natural_ends=[
+                e-1 if i == gap else e for i, e in enumerate(mm["controls"]["schedule"]["natural_ends"])])),
+    }
+    c = m["controls"]
+    gap = next(i for i in range(len(c["starts_ticks"])-1) if c["ends_ticks"][i]-c["starts_ticks"][i] >= 2)
+    for name, edit in cases.items():
+        r = tamper(edit)
+        assert r.returncode != 0, name
+    r = tamper(lambda mm: None)                                                 # the untouched manifest passes again
+    assert r.returncode == 0, r.stderr[-2000:]
+    # a whole dataset made by another systems.py (one consistent but stale SHA set) is refused too
+    for t in range(1800, 2000):
+        mm = json.loads((out/f"{t:04d}"/"manifest.json").read_text(encoding="utf-8"))
+        mm["generation"]["generator_source_sha256"]["src/po_jepa/systems.py"] = "0"*64
+        write(t, mm)
+    r = run("finalize", "--splits", "test")
+    assert r.returncode != 0 and "systems.py" in r.stderr

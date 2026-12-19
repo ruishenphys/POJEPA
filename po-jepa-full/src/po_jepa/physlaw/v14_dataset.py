@@ -164,13 +164,14 @@ def accept_generic(name: str, trajectory_id: int, mode: str = "train", shape: st
         coef = {k: float(v) for k, v in st.params.items() if isinstance(v, (int, float))}
         try:
             X = m.trajectory(st, sch.u)
-        except (RuntimeError, ValueError) as e:     # integrator refusal / divergence: counted, regenerated
+        except RuntimeError as e:     # integrator refusal / divergence: counted, regenerated (as TextbookPucks; a ValueError
+            # is a caller error and propagates: V14-integ-fix1, Codex P2-2 one exception policy for all three kinds)
             rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": str(e)[:200]})
             attempts.append({"params": coef, "rejected": True, "seg": []})
             continue
         try:
             rep = segment_report(m, st, sch, X, rule)
-        except (RuntimeError, ValueError) as e:     # visibility cannot be judged -> rejected, counted
+        except RuntimeError as e:     # visibility cannot be judged -> rejected, counted
             rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": "counterfactual: "+str(e)[:200]})
             attempts.append({"params": coef, "rejected": True, "seg": []})
             continue
@@ -206,7 +207,9 @@ def accepted(name: str, trajectory_id: int, mode: str = "train", shape: str | No
         st = m.setup(trajectory_id, mode=mode, shape=shape)       # under the accepted attempt (m._attempt)
         st = replace(st, meta={**st.meta, **_catalog(name, st), "accept_attempt": int(rep["attempt"])})
         sch = _m3_schedule(m.plan(trajectory_id))
-        rep = {**rep, "rejected": [{"attempt": a, "fail": [tuple(f)+(None,) for f in fail]} for a, fail in rep["rejected"]]}
+        err = {e["attempt"]: e["error"] for e in rep.get("errors", [])}
+        rep = {**rep, "rejected": [{"attempt": a, "fail": [tuple(f)+(None,) for f in fail],
+                                    **({"error": err[a]} if a in err else {})} for a, fail in rep["rejected"]]}
     else:
         st, sch, _, rep = accept_generic(name, trajectory_id, mode, shape)
     if k == "m3" and not np.array_equal(sch.u, m.actions(trajectory_id)):

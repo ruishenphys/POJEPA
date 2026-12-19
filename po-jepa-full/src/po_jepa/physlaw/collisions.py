@@ -346,8 +346,9 @@ class UnequalCollisions(LawModel):
 
     def _rng(self, trajectory_id, stream, entropy_id=None):
         """Stream generator of an id under its current attempt: attempt 0 = core.rng (bit-identical), attempt a >= 1 =
-        learnability.retry_entropy(core.entropy(...), a). Used for streams 0 (initial values), 1 and 21 (actions) and 16
-        (coefficients, entropy_id = core.param_id); appearance (14) is not redrawn."""
+        learnability.retry_entropy(core.entropy(...), a). Used for streams 0 (initial values), 1 and 21 (actions), 16
+        (coefficients, entropy_id = core.param_id) and 14 (appearance, setup; V14-integ-fix1, Codex V14-integ-law P2-1: every
+        stream is redrawn on a retry, as for the other v1.4 systems)."""
         a = self.attempt_of(trajectory_id)
         trajectory_id = trajectory_id if entropy_id is None else entropy_id
         if a == 0:
@@ -379,7 +380,10 @@ class UnequalCollisions(LawModel):
             a, b = seg.start, seg.end
             w = min(b+after, H)
             uz = u.copy(); uz[a:b] = 0.
-            Yb = self.advance(X[a+1], uz, st, a, w-a)
+            try:
+                Yb = self.advance(X[a+1], uz, st, a, w-a)
+            except RuntimeError as e:          # V14-integ-fix1 (Codex P2-2): tagged so accept() records which run refused
+                raise RuntimeError("counterfactual: "+str(e)) from e
             Ya = X[a+1:w+2]
             d = np.linalg.norm(Ya[1:, :2*n].reshape(-1, n, 2)-Yb[1:, :2*n].reshape(-1, n, 2), axis=-1).max()
             full = b+after <= H
@@ -396,26 +400,36 @@ class UnequalCollisions(LawModel):
     def accept(self, trajectory_id, rule=None, mode="train", shape=None) -> dict:
         """v1.4: post-generation acceptance of one id. Attempt 0, 1, ...: if a full-window segment is below the line, the whole
         trajectory (initial values, coefficients, actions; the protocol class of attempt 0 kept) is redrawn with
-        retry_entropy; the accepted attempt is stored (attempt_of, setup meta "attempt"). More than rule.max_attempts raises.
-        -> {"attempt", "rejected": [(attempt, failures)], "cut_fail": int of the accepted attempt, "n_full", "n_cut" of the
+        retry_entropy; the accepted attempt is stored (attempt_of, setup meta "attempt"). An integrator refusal of the trajectory
+        or of a counterfactual rejects the attempt (failures [], its message in "errors"; V14-integ-fix1, Codex P2-2, as
+        TextbookPucks.generate_accepted). At most rule.max_attempts generations, the first included (Codex P3), then raises.
+        -> {"attempt", "rejected": [(attempt, failures)], "errors": [{"attempt", "error"}] of the refused attempts,
+        "cut_fail": int of the accepted attempt, "n_full", "n_cut" of the
         accepted attempt, "attempts": per generation {"params" (numeric coefficients), "rejected", "seg" [(|u|, passes)]} (V14-integ:
         the per-cell selection-bias report, textbook_m2.acceptance_cells)}. rule: learnability.AcceptRule."""
         from . import learnability as LN
         if self.protocol != "v1.4":
             raise ValueError("acceptance exists under protocol v1.4 only")
         rule = LN.AcceptRule() if rule is None else rule
-        rejected, attempts = [], []
-        for a in range(rule.max_attempts+1):
+        rejected, attempts, errors = [], [], []
+        for a in range(rule.max_attempts):
             self._attempt[trajectory_id] = a
-            res = self.segment_failures(trajectory_id, rule.sigma, rule.k, rule.after, mode, shape)
             coef = {c: float(x) for c, x in self.setup(trajectory_id, mode=mode, shape=shape).params.items()
                     if isinstance(x, (int, float))}
+            try:
+                res = self.segment_failures(trajectory_id, rule.sigma, rule.k, rule.after, mode, shape)
+            except RuntimeError as e:          # integrator refusal (trajectory, or "counterfactual: ..."): counted, regenerated
+                errors.append({"attempt": a, "error": str(e)[:200]})
+                attempts.append({"params": coef, "rejected": True, "seg": []})
+                rejected.append((a, []))
+                continue
             attempts.append({"params": coef, "rejected": bool(res["fail"]), "seg": res["seg"]})
             if not res["fail"]:
-                return {"attempt": a, "rejected": rejected, "cut_fail": res["cut_fail"], "n_full": res["n_full"],
-                        "n_cut": res["n_cut"], "attempts": attempts}
+                return {"attempt": a, "rejected": rejected, "errors": errors, "cut_fail": res["cut_fail"],
+                        "n_full": res["n_full"], "n_cut": res["n_cut"], "attempts": attempts}
             rejected.append((a, res["fail"]))
-        raise RuntimeError(f"{self.name}: id {trajectory_id} rejected {rule.max_attempts+1} times; the parameters need revisiting")
+        self._attempt.pop(trajectory_id, None)
+        raise RuntimeError(f"{self.name}: id {trajectory_id} rejected {rule.max_attempts} times; the parameters need revisiting")
 
     def plan(self, trajectory_id):
         """v1.3 / v1.4 only: v13_plan(trajectory_id, its schedule version), cached (a pure function of the id). A deep copy goes out."""
@@ -811,8 +825,14 @@ class UnequalCollisions(LawModel):
                     "prefix_given": prefix is not None}
             if self.protocol == "v1.4":
                 meta["attempt"] = self.attempt_of(trajectory_id)
-        return Setup(self.name, trajectory_id, drawn, meta, geometry,
-                     core.appearance(self.name, trajectory_id, geometry["n"], palette))
+        a = self.attempt_of(trajectory_id) if self.protocol == "v1.4" else 0
+        if a:                                   # V14-integ-fix1 (Codex P2-1): the appearance stream 14 follows the attempt too
+            from .textbook_m2 import _attempt
+            with _attempt(a):
+                look = core.appearance(self.name, trajectory_id, geometry["n"], palette)
+        else:
+            look = core.appearance(self.name, trajectory_id, geometry["n"], palette)
+        return Setup(self.name, trajectory_id, drawn, meta, geometry, look)
 
     def earliest_usable_start(self, trajectory_id: int, shape: str | None = None, aim: bool = True) -> int:
         """First prediction start t0 that windows of this id may use (spec v1.2 §3.8): ceil of the last aimed contact time

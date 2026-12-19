@@ -31,15 +31,23 @@ Legacy strings (spec 1 / 2) of M1-M3 are unchanged and still accepted; the eight
   gamma in [0.075, 0.1]; `summarize()` reports reject share per bin.
 - `textbook`: catalog rows for the collision and vibration systems, held-out shapes flagged; `catalog_meta(generator, scene)`.
 - `collisions.UnequalCollisions.accept` reports per-attempt params / segment magnitudes (for the selection-bias cells).
-- `tools/encode_v7.py`: physlaw sources hashed into the generator SHA of spec-4 law strings; finalize checks one generator
-  SHA, the acceptance record and rule, and writes a `law_v14` report. `tools/v14_dataset_acceptance.py`: summary tool.
+- `tools/encode_v7.py`: physlaw sources hashed into the generator SHA of spec-4 law strings. Train, validation and test
+  are all encoded (65-frame caches; the spec-4 horizon 64 is the registered time protocol, not a long-horizon test set;
+  CTX32's `datasets.registered_context` agrees once merged). A resumed encode refuses a trajectory whose recorded generator
+  sources differ from the current ones in any file (not only physlaw). finalize requires one identical set of recorded
+  generator SHAs across the dataset, every one equal to the current file and covering the base sources and the physlaw
+  sources; and per trajectory (`_law_v14_check`): schedule version v14 and spec 4, the current rule, attempt an int in
+  [0, max_attempts), rejected attempts exactly 0 .. attempt-1, non-negative counts, controls segments contiguous over
+  [0, 64), and schedule phases / natural ends / tiers / truncation flags matching the controls segments. It does not
+  re-run the acceptance (records only); it writes a `law_v14` report. `tools/v14_dataset_acceptance.py`: summary tool.
 
 ## Known gaps (not in this segment)
 - `LawExamAdapter` is not spec-aware; legacy law strings do not hash physlaw sources (pre-existing); spec 3 (v1.3 law) was
-  never a dataset string; finalize does not recompute attempts (it checks records only).
+  never a dataset string; finalize does not recompute attempts (it checks records only); the training-side reader of
+  65-frame caches with a 32-tick context is CTX32 (not merged yet).
 
 ## Tests
-`tests/test_v14_integ_law_spec4.py` (25). Updated for the larger registry: dset1, dset2, v7_systems, s21a, s24a, s24b,
+`tests/test_v14_integ_law_spec4.py` (27 at 17b66b2, 33 after review fix 1). Updated for the larger registry: dset1, dset2, v7_systems, s21a, s24a, s24b,
 source_list_closed, v14_new_scenes, v14_split_scenes. Deliberate breakage: `V14_INTEG_LAW_mutations.py` (14 mutations).
 
 ## Deliberate breakage (2026-12-18)
@@ -50,3 +58,25 @@ the rule is pinned on a constructed schedule); both mutations re-applied alone t
 ## Acceptance summary (ids 0-199, mode train, tools/v14_dataset_acceptance.py)
 All ten systems: 200 / 200 accepted at attempt 0, 0 rejected generations of 2000, no integrator refusal, no cell alarm.
 The weakest full-window M1 segment over ids 0-39 peaks at 25.4 px against the 3.63 px line.
+
+The acceptance summary above is one sample (ids 0-199, train): every id passed at attempt 0, so it does not exercise the
+retry branch; the retry branch is covered by the strict-rule and injected-refusal tests.
+
+## Review fix 1 (Codex V14-integ-law, 2026-12-19: 1 P1, 4 P2, 1 P3; all confirmed and fixed)
+- P1: encode_v7 refused train / validation for every spec-4 string (horizon 64 treated as a long-horizon test set). Spec-4
+  law strings are now exempt from that guard; tested through the real CLI (shard 0/100 covers all three splits).
+- P2-1: an M3 retry kept the appearance of attempt 0 (stream 14 not redrawn, by the library's own docstring). The setup now
+  draws the appearance under the attempt's retry entropy; attempt 0 unchanged. The other systems already did.
+- P2-2: M3 aborted on an integrator refusal. `UnequalCollisions.accept` now records it (failures [], message in "errors",
+  counterfactual refusals prefixed "counterfactual: ") and regenerates; the dataset record carries the error. One exception
+  policy for all three kinds: RuntimeError (integrator refusal) rejects, anything else propagates (`accept_generic` no
+  longer swallows ValueError).
+- P2-3: resume and finalize compared only the physlaw SHAs; both now compare the full recorded generator-source set.
+- P2-4: finalize accepted attempt -1, a v13 / spec 1 record, etc.; `_law_v14_check` (above) now rejects them.
+- P3: M3 allowed max_attempts + 1 generations; now max_attempts in all, as `AcceptRule` says.
+- `DATASET.md` / this doc: "every stream redrawn" now holds for M3 too; finalize checks are stated exactly.
+- Deliberate breakage of the fixes: `V14_INTEG_LAW_fix1_mutations.py` (13 mutations, fix-1 tests only).
+  First run 11 / 13 caught. Survivors: F09 (finalize ignores stale non-physlaw SHAs: a single tampered manifest is caught
+  by the "one SHA set" check first) and F13 (contiguity: a shortened end was caught by the truncation-flag check first).
+  Added a whole-dataset stale systems.py case and a hole-between-segments case with consistent natural ends; both
+  mutations then fail the test: 13 / 13.
