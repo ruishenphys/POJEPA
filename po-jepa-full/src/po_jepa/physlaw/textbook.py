@@ -68,6 +68,12 @@ SCENES = (
     Scene("collisions", 4, "bouncing_balls", "a few balls in a box (Stage 1 main scene)", "V14-collide-table"),
     Scene("collisions", 5, "unequal_collisions", "collision with tangential friction and spin (M3b)", "V14-collide-table",
           scene="spin_friction"),
+    # V14-rotation (2026-12-19, Jerry 12:52 UTC card option 乙): the rotation system enters the first batch with two scenes;
+    # the rolling bowl (second batch) will be its third.
+    Scene("rotation", 1, "fixed_axis_wheel", "a motor-driven wheel on a fixed axle: tau = I alpha with bearing damping",
+          "V14-rotation"),
+    Scene("rotation", 2, "rolling_incline", "a cylinder rolling on a straight incline between two stops: v = omega r and "
+          "slipping", "V14-rotation"),
     Scene("vibration", 1, "spring_oscillator", "a disc tied to a peg by one spring", "V14-new"),
     Scene("vibration", 2, "pendulum", "pendulum (Stage 1 main scene)", "V14-pend-torque"),
     Scene("vibration", 3, "oscillator_net", "two discs, one spring (M1 dumbbell, enlarged geometry)", "V14-m1",

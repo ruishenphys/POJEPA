@@ -26,11 +26,11 @@ def _active(system, knobs):
 # ———————————————————— registration and random streams ————————————————————
 def test_registration_positions_and_stream_indices():
     assert datasets.SYSTEMS[13:16] == core.ORDER[:3]
-    assert datasets.SYSTEMS[16:] == NEW == core.IMPLEMENTED[3:]
+    assert datasets.SYSTEMS[16:24] == NEW == core.IMPLEMENTED[3:11]          # V14-rotation appends its scenes after these
     assert datasets.LAW_SYSTEMS == core.IMPLEMENTED == variants.LAW_SYSTEMS
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS)
     for name in datasets.LAW_SYSTEMS:          # law systems: entropy index from core.SYSTEM_INDEX (13-15 equal to the position)
-        old = _active(name, "prand=train,spec=%d" % core.spec_version(name) if name not in NEW else V14_KNOBS)
+        old = _active(name, "prand=train,spec=%d" % core.spec_version(name) if name in core.ORDER[:3] else V14_KNOBS)
         try:
             assert simulation.seed_entropy(7, 1) == core.entropy(name, 7, 1)
         finally:
@@ -296,7 +296,8 @@ def test_encode_sources_cover_law_v14():
         assert (root/f).exists()
     names = {p.name for p in (root/"src/po_jepa/physlaw").glob("*.py")}
     used = {"core.py", "schedule.py", "learnability.py", "v14_dataset.py", "time_index.py", "textbook.py", "mechanics.py",
-            "collisions.py", "textbook_m2.py", "textbook_scenes.py", "contact_audit.py", "render.py", "experiments.py"}
+            "collisions.py", "textbook_m2.py", "textbook_scenes.py", "contact_audit.py", "render.py", "experiments.py",
+            "rotation_scenes.py"}                                  # V14-rotation
     assert used <= names and {Path(f).name for f in enc.LAW_V14_SOURCES} == used
     assert enc._law_v14(datasets.DatasetSpec("projectile", 2000, V14_KNOBS), variants)
     assert not enc._law_v14(datasets.DatasetSpec("oscillator_net", 2000, "prand=train,spec=1"), variants)

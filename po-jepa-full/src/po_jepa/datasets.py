@@ -26,7 +26,9 @@ SYSTEMS = ("double_well", "van_der_pol", "multi_particle", "advection_diffusion"
            # 但中间 ORDER 16–32 还没实现，所以这里的位置（16–23）不等于随机流序号（33–40）：规律审计系统的随机流序号一律取
            # physlaw.core.SYSTEM_INDEX（simulation.seed_entropy），M1–M3 两者相同（13–15），已登记的数据逐位不变
            "projectile", "spring_oscillator", "open_chain",
-           "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+           "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many",
+           # V14-rotation（2026-12-19，Jerry 12:52 UTC 卡上定乙）：转动系统的两个场景，位置 24–25，随机流序号 41–42（core.SYSTEM_INDEX）
+           "fixed_axis_wheel", "rolling_incline")
 # 允许的轨迹条数；划分固定为 80% / 10% / 10% 的完整轨迹，按编号顺序切。
 # DATA8K（2026-12-04，Jerry 同意给规模阶梯加数据量对照）：8000 条不按 80/10/10 重切，而是“2000 条的数据集 + 只进训练段的 6000 条”：
 # 编号 0…1999 和 2000 条数据集逐位相同（每条轨迹的随机流只由系统和编号决定，见 simulation.seed_entropy），验证段、测试段原样

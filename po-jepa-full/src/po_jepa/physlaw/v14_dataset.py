@@ -17,7 +17,8 @@ accepted(system, id, mode, shape) gives the accepted (setup, schedule, attempt, 
 systems.law_controls read it for spec=4, and record() is the per-trajectory manifest field. Where each system's acceptance lives:
   V14-split pucks   textbook_m2.TextbookPucks.generate_accepted (its own segment check, wall reasons, integrator refusals);
   M3                collisions.UnequalCollisions.accept (attempts kept in the model instance, plan cache per attempt);
-  M1 and V14-new    accept_generic() here: the same rule on the event-driven disc models (the production integrator,
+  M1, V14-new and   accept_generic() here: the same rule on the event-driven disc models and the rotation scenes (judged
+  V14-rotation      points: physlaw.rotation_scenes visible_points; the production integrator,
                     LawModel.trajectory / advance), the M1 class-D drive judged as one action (tools/v14_m1_check.py runs()).
 summarize() turns the per-trajectory reports of one dataset into its acceptance summary (reject share and the 1 % alarm, rejects
 by class and by class / push length, cut segments, integrator refusals, the selection-bias cells of textbook_m2.acceptance_cells,
@@ -120,21 +121,29 @@ def actions_of(sch: schedule.Schedule) -> list:
     return [(s.start, s.end, s.phase) for s in sch.segments if s.end > s.start and any(s.value)]
 
 
+def _points(m: core.LawModel, st: Setup, X: np.ndarray) -> np.ndarray:
+    """Judged points [F, n, 2] in px: the model's visible_points (rotation scenes: the wheel's marker dot; the cylinder's centre
+    and marker dot, V14-rotation) or the 2 n body positions at the start of the state (disc models)."""
+    if hasattr(m, "visible_points"):
+        return m.visible_points(X, st)
+    n = m.n_of(st)
+    return X[:, :2*n].reshape(len(X), n, 2)
+
+
 def segment_report(m: core.LawModel, st: Setup, sch: schedule.Schedule, X: np.ndarray, rule: learnability.AcceptRule) -> dict:
     """Production counterfactual of every judged action (zero on [start, end), every other action as recorded, continued from the
     true state at the start with LawModel.advance), peak of the largest per-body position difference over ticks start ..
     min(end + after, H) (TextbookPucks.segment_report's window; the state starts with the 2 n body positions). A drive is
     always a full window. -> {"fail": [(start, end, peak px, None)], "cut_fail", "n_full", "n_cut", "seg": [(|u|, passes)]}."""
-    n = m.n_of(st)
     u = sch.u
-    P = X[:, :2*n].reshape(len(X), n, 2)                         # index f = tick f - 1
+    P = _points(m, st, X)                                        # index f = tick f - 1
     out = {"fail": [], "cut_fail": 0, "n_full": 0, "n_cut": 0, "seg": []}
     for a, b, phase in actions_of(sch):
         full = phase == "drive" or b+rule.after <= HORIZON
         w = min(b+rule.after, HORIZON)
         uz = u.copy(); uz[a:b] = 0.
         Y = m.advance(X[a+1], uz, st, a, w-a)
-        Q = Y[:, :2*n].reshape(len(Y), n, 2)
+        Q = _points(m, st, Y)
         peak = float(np.linalg.norm(Q-P[a+1:w+2], axis=-1).max())
         ok = peak >= rule.k*rule.sigma
         out["n_full" if full else "n_cut"] += 1

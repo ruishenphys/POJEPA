@@ -51,7 +51,9 @@ def test_appended_after_push_with_s23a_stream_indices(use):
                                 "unequal_collisions",                  # DSET2：M3（序号 15）
                                 # V14-integ：v1.4 新场景（位置 16–23；随机流序号取 physlaw.core.SYSTEM_INDEX 33–40）
                                 "projectile", "spring_oscillator", "open_chain", "tilt_single_puck", "tilt_many_pucks",
-                                "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+                                "push_single_puck", "push_all_pucks", "push_one_puck_of_many",
+                                # V14-rotation：转动系统两个场景（位置 24–25；随机流序号 41、42）
+                                "fixed_axis_wheel", "rolling_incline")
     assert variants.SECOND_ORDER == NAMES
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
     for name in NAMES:

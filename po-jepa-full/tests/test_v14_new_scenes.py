@@ -29,7 +29,7 @@ def acts(name, tid, horizon=64):
 def test_appended_after_the_spec_names_without_moving_any_index():
     assert core.ORDER[:3] == ("oscillator_net", "forced_bodies", "unequal_collisions")
     # integration: V14-split's five puck scenes follow at 36-40 (len 28), the agreed index block
-    assert core.ORDER[19] == "dye_flow" and len(core.ORDER) == 28
+    assert core.ORDER[19] == "dye_flow" and len(core.ORDER) == 30          # V14-rotation appended two
     assert core.ORDER[20:23] == NEW == core.V14_NEW
     assert [core.SYSTEM_INDEX[n] for n in NEW] == [33, 34, 35]
     assert core.entropy("projectile", 7, core.STREAM_PARAM) == [1703, 1033, 7, 16]

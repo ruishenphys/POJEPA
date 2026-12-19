@@ -1385,6 +1385,9 @@ REGISTRY = {
     "push_single_puck": LawSystem("push_single_puck", 4, "推单个圆盘（牛顿定律，a = F/m，有摩擦）"),
     "push_all_pucks": LawSystem("push_all_pucks", 16, "同一个力推 2–3 个圆盘（牛顿定律，a ∝ 1/m）"),
     "push_one_puck_of_many": LawSystem("push_one_puck_of_many", 16, "2–3 个圆盘里只推一个（牛顿定律）"),
+    # V14-rotation：转动系统（只有 spec=4 数据集串）；state_dim = 隐藏状态的定宽（轮子：标记点位置、展开角、角速度；圆柱：圆心、标记点、s、v、φ、ω）
+    "fixed_axis_wheel": LawSystem("fixed_axis_wheel", 4, "定轴轮子（转动）：电机力矩 τ = Iα，轴承阻尼，隐藏 I 和阻尼"),
+    "rolling_incline": LawSystem("rolling_incline", 8, "斜面上滚的圆柱（转动）：滚动 v = ωr 与打滑，两端弹性挡块，推力加电机力矩"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

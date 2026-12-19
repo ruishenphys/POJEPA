@@ -135,7 +135,9 @@ PROTOCOLS = {"unequal_collisions": {"horizon": 64, "K": 32, "starts": (32, 38, 4
              # structure (schedule.STARTS, CONTEXT); spec 4 = v1.4 (the V14-new rows added at registration, V14-integ)
              **{name: dict(V14_PROTOCOL)
                 for name in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
-                             "push_one_puck_of_many", "projectile", "spring_oscillator", "open_chain")}}
+                             "push_one_puck_of_many", "projectile", "spring_oscillator", "open_chain",
+                             # V14-rotation (2026-12-19): spec 4 only
+                             "fixed_axis_wheel", "rolling_incline")}}
 
 
 def protocol_of(system: str | None = None, spec: int | None = None) -> dict | None:

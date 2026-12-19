@@ -64,10 +64,15 @@ class AmplitudeRule:
     u_min: tuple
     u_hi: float = .5
     dims: int = 2                       # 1: one-dimensional action u = (+-|u|, 0) (pendulum torque, Jerry 2026-12-17 15:22 UTC)
+    axis_aligned: bool = False          # dims 2 only: every segment acts on one axis, u = (+-|u|, 0) or (0, +-|u|) (V14-rotation:
+                                        # the rolling cylinder's push u_x and motor torque u_y cancel in rolling along one mixed
+                                        # direction, so a mixed segment can be invisible at any magnitude)
 
     def __post_init__(self):
         if self.dims not in (1, 2):
             raise ValueError("dims must be 1 (one-dimensional action on u_x) or 2")
+        if self.axis_aligned and self.dims != 2:
+            raise ValueError("axis_aligned is a rule of two-dimensional actions")
         if isinstance(self.u_min, dict):
             object.__setattr__(self, "u_min", tuple(sorted((int(k), float(v)) for k, v in self.u_min.items())))
         for L, f in self.u_min:
@@ -104,7 +109,17 @@ def draw_value_v14(g: np.random.Generator, L: int, rule: AmplitudeRule, grid: bo
     rule.dims = 1 (one-dimensional action, pendulum torque): u = (s |u|, 0), |u| ~ U[floor(L), u_hi], sign s = +1 if the third
     uniform is < 1/2 else -1; always the main tier (a corner tier (0.5, sqrt(0.5)] has no room on one axis inside
     [-0.5, 0.5]); consumption 3 uniforms (the first one, the tier draw, is unused), no integer.
+    rule.axis_aligned (two-dimensional, one axis per segment): the first uniform picks the axis (x if < 1/2, else y), |u| and
+    the sign as for dims = 1; always the main tier; consumption 3 uniforms, no integer.
     rule.dims = 2: draw_value_floor at the floor of L (same consumption as above)."""
+    if rule.axis_aligned:
+        a, b, c = g.random(3)
+        if grid:
+            raise ValueError("an axis-aligned amplitude rule has no threshold grid")
+        lo = rule.floor(L)
+        r = lo+(rule.u_hi-lo)*b
+        r = r if c < .5 else -r
+        return (np.array([r, 0.]) if a < .5 else np.array([0., r])), 0
     if rule.dims == 1:
         a, b, c = g.random(3)
         lo = rule.floor(L)
@@ -176,8 +191,8 @@ class SystemSchedule:
         if self.amp is not None:
             if self.settle is None:
                 raise ValueError("v1.4 schedules rest after every random push: settle must be set")
-            if self.amp.dims == 1 and self.threshold_grid:
-                raise ValueError("a one-dimensional amplitude rule has no threshold grid")
+            if (self.amp.dims == 1 or self.amp.axis_aligned) and self.threshold_grid:
+                raise ValueError("a one-dimensional or axis-aligned amplitude rule has no threshold grid")
             for name, lengths in (("push", _spec_lengths(self.push)), ("a0_push", range(self.a0_push[0], self.a0_push[1]+1)),
                                   ("pulse", range(PULSE[0], PULSE[1]+1)), ("explore", range(EXPLORE[0], EXPLORE[1]+1))):
                 if self.weight(_CLASS_OF[name]) > 0. and not self.amp.allowed(lengths):
@@ -467,6 +482,27 @@ def bb_floors(sigma: float | None = None, drive_lo: float | None = None, upto: i
     return out
 
 
+# ———— rotation system (segment V14-rotation; project folder unified-plan/physics-dataset/v14-rotation/) ————
+# Floors: tools/v14_rotation_calibrate.py on the end-point corner with the production models (physlaw.rotation_scenes), sigma =
+# V14_SIGMA, 100 % of the draws >= 3 sigma, x 1.2 (learnability.CAL_MARGIN), rounded up to 0.01, lengths above 0.5 dropped;
+# rechecked segment by segment by the post-generation acceptance (reference/physlaw/v14_rotation_calibration.json).
+# Wheel (end-point corner I 3, gamma 0.06; the response is linear and state-independent, 500 draws agree): 1-tick torques never
+# reach 3 sigma at 0.5 and are dropped; L 17-23 use the L = 16 floor and 25-31 the L = 24 floor (the floor falls with L).
+V14_FLOORS["fixed_axis_wheel"] = _floors(((2, .31), (3, .21), (4, .16), (5, .12), (6, .10), (7, .09), (8, .08), (9, .07),
+                                          (10, .06), (12, .05), (14, .04), (24, .03), (32, .02)))
+# Incline (two end-point corners beta 1, m 2, mu_s 0.4 / 0.05, the larger floor kept; axis-aligned segments, the weaker axis
+# kept): 1-3-tick pushes are unreachable at 0.5 for some draws and dropped. Draws with an end stop inside the push window are
+# not calibrated (a stop can hide any push; the acceptance rejects such trajectories); 26-87 % of the draws, rising with L.
+# Non-monotonic in L (14 above 12-13; draw noise, kept as measured; an earlier run with moving A0 starts in the reference
+# file as a seed check). L 17-23 use the L = 16 floor and 25-31 the L = 24 floor.
+V14_FLOORS["rolling_incline"] = _floors(((4, .42), (5, .40), (6, .32), (7, .25), (8, .20), (9, .19), (10, .16), (11, .15),
+                                         (12, .11), (14, .12), (15, .07), (24, .04), (32, .03)))
+# settle (tools/v14_rotation_calibrate.py settle, 1000 draws, |u| 0.35): t_line = ticks after the push end until the difference
+# reaches 3 sigma (the projectile's measure: a torque leaves a lasting spin difference), p75-p90. Wheel 6-10 (p50 1, censored
+# 0.1 %); incline 8-17 (p50 2, censored 4.5 %: 1-2-tick pushes against a stop or below reach).
+V14_SETTLE["fixed_axis_wheel"] = (6, 10)
+V14_SETTLE["rolling_incline"] = (8, 17)
+
 V14_FLOORS["unequal_collisions"] = m3_floors()
 V14_FLOORS["bouncing_balls"] = bb_floors()
 # rests (re-check, self-chosen): E rests and B gaps after a push; the A releases keep their v1.3 range (4-12 ticks, both rows)
@@ -506,6 +542,18 @@ def _systems_v14() -> dict:
         "unequal_collisions": SystemSchedule((.35, .05, .10, .30, 0., .20), ("range", (8, 16)), (4, 12), (16, 32),
                                              settle=st["unequal_collisions"], gap=st["unequal_collisions"],
                                              amp=AmplitudeRule(V14_FLOORS["unequal_collisions"])),
+        # rotation system (V14-rotation, self-chosen shape): GENERIC weights; A pushes 4-12 and A0 pushes 8-16 as the projectile
+        # (a long constant torque spins the wheel up past the aliasing-free speed, a long push runs the cylinder into a stop);
+        # the incline has no class B (self-chosen as M1: its 1-4 tick pulses need floors of 0.36-0.49 on the corner and were
+        # the most rejected segments in the design runs), its 0.15 goes to E;
+        # the wheel's action is one-dimensional (dims=1: motor torque on u_x, like the pendulum); the incline's segments are
+        # axis-aligned (a push or a motor torque, never both: a mixed direction cancels in rolling, rotation_scenes)
+        "fixed_axis_wheel": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (4, 12)), st["fixed_axis_wheel"], (8, 16),
+                                           a0_rest_start=True, settle=st["fixed_axis_wheel"], gap=st["fixed_axis_wheel"],
+                                           amp=AmplitudeRule(V14_FLOORS["fixed_axis_wheel"], dims=1)),
+        "rolling_incline": SystemSchedule((.30, .10, 0., .20, 0., .40), ("range", (4, 12)), st["rolling_incline"], (8, 16),
+                                          a0_rest_start=True, settle=st["rolling_incline"], gap=st["rolling_incline"],
+                                          amp=AmplitudeRule(V14_FLOORS["rolling_incline"], axis_aligned=True)),
         # bouncing balls: the v1.3 GENERIC row (bouncing_balls has no v1.3 row of its own); E rests and B gaps 8-12; bb_floors()
         "bouncing_balls": SystemSchedule((.30, .10, .15, .20, 0., .25), ("range", (8, 16)), (4, 12), (16, 32),
                                          settle=st["bouncing_balls"], gap=st["bouncing_balls"],
@@ -755,6 +803,8 @@ def generate(system: str, g: np.random.Generator, horizon: int = HORIZON, cls: s
     meta = {"version": version} if version != "v13" else {}
     if sched.amp is not None and sched.amp.dims == 1:
         meta["action_dims"] = 1                                # one-dimensional action (u_y = 0): recorded in the manifest
+    if sched.amp is not None and sched.amp.axis_aligned:
+        meta["axis_aligned"] = True                            # one axis per segment (V14-rotation incline)
     if cls == "C":
         return Schedule(cls, horizon, [Segment(0, horizon, horizon, "free", (0., 0.))], meta=meta)
     if cls == "D":

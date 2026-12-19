@@ -696,7 +696,7 @@ TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成�
 # V14-integ：规律审计系统 spec=4（数据规格 v1.4）的生成器 = 这些文件（模型、v1.4 排程、生成后验收、窗口口径、教材目录、渲染）
 LAW_V14_SOURCES = tuple(f"src/po_jepa/physlaw/{n}.py" for n in (
     "core", "schedule", "learnability", "v14_dataset", "time_index", "textbook", "experiments", "mechanics", "collisions",
-    "textbook_m2", "textbook_scenes", "contact_audit", "render"))
+    "textbook_m2", "textbook_scenes", "contact_audit", "render", "rotation_scenes"))
 
 
 def _law_v14(spec, variants) -> bool:

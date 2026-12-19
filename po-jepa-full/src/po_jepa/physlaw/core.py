@@ -25,7 +25,10 @@ ORDER = ("oscillator_net", "forced_bodies", "unequal_collisions", "central_orbit
          # 33–35 V14-new (new generators), 36–40 V14-split (the former M2 forced_bodies split into kinematics and newton scenes).
          # Not registered in datasets.SYSTEMS yet (its position must equal the index; left to the integration step).
          "projectile", "spring_oscillator", "open_chain",                                                  # 33–35
-         "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")  # 36–40
+         "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many",  # 36–40
+         # V14-rotation (2026-12-19; Jerry 12:52 UTC card option 乙): the rotation system's two first-batch scenes. The spec
+         # card's rolling_track (17) stays reserved for the full M5 with curved tracks.
+         "fixed_axis_wheel", "rolling_incline")                                                            # 41–42
 FIRST_INDEX = 13
 SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 # Registered in datasets.SYSTEMS so far (P1). Later phases append the next names of ORDER, in order, never out of order.
@@ -35,7 +38,8 @@ SYSTEM_INDEX = {name: FIRST_INDEX+i for i, name in enumerate(ORDER)}
 IMPLEMENTED = ("oscillator_net", "forced_bodies", "unequal_collisions",       # P1: M1, M2; P2 (DSET2): M3
                "projectile", "spring_oscillator", "open_chain",               # V14-new (v1.4 only, spec=4)
                "tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
-               "push_one_puck_of_many")                                       # V14-split (v1.4 only, spec=4)
+               "push_one_puck_of_many",                                       # V14-split (v1.4 only, spec=4)
+               "fixed_axis_wheel", "rolling_incline")                         # V14-rotation (v1.4 only, spec=4)
 SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cache checks knob strings, not frame content)
 # Data spec v1.4 dataset strings (V14-integ, 2026-12-18): spec=4 = v1.4 model, v1.4 schedule (physlaw.schedule.SYSTEMS_V14), the
 # v1.4 time protocol (horizon 64, context 32, starts 32..56) and post-generation acceptance (physlaw.v14_dataset). Systems that
@@ -43,12 +47,15 @@ SPEC_VERSION = 1            # dataset strings carry spec=1 (spec §3.8: the cach
 # the five puck scenes); the V14-new and V14-split scenes exist only under spec=4.
 V14_SPEC = 4
 V14_SYSTEMS = ("oscillator_net", "unequal_collisions", "projectile", "spring_oscillator", "open_chain", "tilt_single_puck",
-               "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many")
+               "tilt_many_pucks", "push_single_puck", "push_all_pucks", "push_one_puck_of_many",
+               "fixed_axis_wheel", "rolling_incline")
 PHYSICAL_TICK_SECONDS = {"oscillator_net": .25, "forced_bodies": .25, "unequal_collisions": .25,
                          "projectile": .25, "spring_oscillator": .25, "open_chain": .25,
                          **{n: .25 for n in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
-                                             "push_one_puck_of_many")}}
+                                             "push_one_puck_of_many")},
+                         "fixed_axis_wheel": .25, "rolling_incline": .25}
 V14_NEW = ("projectile", "spring_oscillator", "open_chain")     # physlaw.textbook_scenes; registered under spec=4 (V14-integ)
+V14_ROTATION = ("fixed_axis_wheel", "rolling_incline")          # physlaw.rotation_scenes; spec=4 only (V14-rotation)
 
 # ———————————————————— random streams (spec §3.8) ————————————————————
 STREAM_INIT = 0             # initial values, geometry templates, body counts
@@ -521,8 +528,9 @@ def model(name: str, spec: int | None = None) -> "LawModel":
     """The implemented LawModel of a registered law system (P1: M1, M2; P2: M3; V14-new, V14-split). spec=V14_SPEC: the v1.4
     model of the system (physlaw.v14_dataset.model: M1 OscillatorNet.v14(), M3 UnequalCollisions("v1.4"), the v1.4-only scenes
     as registered); None or a legacy spec: the registry entry (unchanged)."""
-    from . import collisions, mechanics, textbook_m2, textbook_scenes
-    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS, **textbook_scenes.MODELS}
+    from . import collisions, mechanics, rotation_scenes, textbook_m2, textbook_scenes
+    models = {**mechanics.MODELS, collisions.MODEL.name: collisions.MODEL, **textbook_m2.MODELS, **textbook_scenes.MODELS,
+              **rotation_scenes.MODELS}
     if name not in models:
         raise ValueError(f"{name!r} is not implemented yet (implemented: {IMPLEMENTED}; order: {ORDER})")
     if spec == V14_SPEC:
