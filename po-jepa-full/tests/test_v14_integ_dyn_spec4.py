@@ -432,3 +432,27 @@ def test_integrate_split_matches_values_before_the_split(active, tag, tid, mid, 
     st = systems.get().variant_trajectory(tid, datasets.active().knobs)
     assert np.allclose(st[16], mid, rtol=1e-12, atol=0) and np.allclose(st[-1], last, rtol=1e-12, atol=0)
     assert np.isclose(np.abs(st).sum(), total, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["extrap", "combo"])
+def test_finalize_prand_replay_pins_the_attempt_0_stratum(mode):
+    """Codex V14-integ-dyn-fix1 P2: a retried combo / extrap record must carry the stratum of attempt 0 (as accept keeps it);
+    a record with another legal stratum or a negative one, and coefficients filled in for it, is refused."""
+    import importlib.util
+    spec_ = importlib.util.spec_from_file_location("encode_v7_t", ROOT/"tools"/"encode_v7.py")
+    enc = importlib.util.module_from_spec(spec_); spec_.loader.exec_module(enc)
+    ds = datasets.parse(f"pendulum~horizon=64,prand={mode},schedule=v14:2000")
+    tid = 1
+    s0 = V.coefficients("pendulum", tid, mode, 0)[1]["stratum"]
+
+    def rec(attempt, stratum):
+        coef, meta = V.coefficients("pendulum", tid, mode, attempt, stratum)
+        meta = {k: (list(v) if isinstance(v, tuple) else v) for k, v in meta.items()}
+        return {"coefficients": {k: float(v) for k, v in coef.items()}, "prand": {"mode": mode, **meta}}
+    enc._main_v14_prand_check(tid, ds, rec(0, None), 0)          # attempt 0
+    enc._main_v14_prand_check(tid, ds, rec(1, s0), 1)            # a correct retry keeps the attempt-0 stratum
+    table = variants.PRAND_V14["pendulum"]
+    n = len(variants.PRAND_COMBOS["pendulum"]) if mode == "combo" else sum(r.ext_lo is not None for r in table.values())
+    for bad_stratum in [j for j in range(n) if j != s0]+[-1]:
+        with pytest.raises(ValueError, match="分层"):
+            enc._main_v14_prand_check(tid, ds, rec(1, bad_stratum), 1)

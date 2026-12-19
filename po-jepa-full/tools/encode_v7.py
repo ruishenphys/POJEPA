@@ -775,22 +775,28 @@ def _v14_check(tid: int, controls: dict, spec, variants) -> dict:
         raise bad(f"段数 n_full {acc['n_full']} / n_cut {acc['n_cut']} / cut_fail {acc['cut_fail']} 和 controls 重数的 "
                   f"{n_full} / {n_cut} 不一致，或 cut_fail > n_cut")
     if _main_v14(spec):
-        # V14-integ-dyn（Codex V14-integ-dyn P2-3）：系数和 prand 分层按记录的 attempt 重抽一遍（只重放流 16，不重跑仿真），必须逐位相同
-        from po_jepa import v14_scenes
-        pr, coef = rec.get("prand"), rec.get("coefficients")
-        if not isinstance(pr, dict) or pr.get("mode") != spec.knobs.prand or not isinstance(coef, dict):
-            raise bad(f"prand 记录缺失或 mode 不是数据串的 {spec.knobs.prand}")
-        stratum = pr.get("stratum") if a else None
-        if a and spec.knobs.prand != "train" and type(stratum) is not int:
-            raise bad("重抽过的 combo / extrap 轨迹要记第 0 次的分层（stratum）")
-        try:
-            want, meta = v14_scenes.coefficients(spec.system, tid, spec.knobs.prand, a, stratum)
-        except (ValueError, IndexError, TypeError) as err:
-            raise bad(f"按记录重抽系数失败：{err}") from err
-        meta = {k: (list(v) if isinstance(v, tuple) else v) for k, v in meta.items()}
-        if coef != {k: float(v) for k, v in want.items()} or pr != {"mode": spec.knobs.prand, **meta}:
-            raise bad("系数或 prand 分层和按记录的 attempt 重抽的结果不同")
+        _main_v14_prand_check(tid, spec, rec, a, bad)
     return acc
+
+
+def _main_v14_prand_check(tid: int, spec, rec: dict, a: int, bad=None) -> None:
+    """V14-integ-dyn（Codex V14-integ-dyn P2-3，fix2 补：分层只能是第 0 次的）：schedule=v14 主场景的系数和 prand 分层按记录的 attempt
+    重抽一遍（只重放流 16，不重跑仿真），必须逐位相同。分层不信记录：combo / extrap 先重放第 0 次拿到原始分层，记录里的分层必须是它
+    （整数、值相同），再用它重放第 attempt 次（与 v14_scenes.accept 相同）。"""
+    from po_jepa import v14_scenes
+    bad = bad or (lambda why: ValueError(f"trajectory {tid}: 生成后验收 / v1.4 排程记录不合格（{why}）"))
+    pr, coef, mode = rec.get("prand"), rec.get("coefficients"), spec.knobs.prand
+    if not isinstance(pr, dict) or pr.get("mode") != mode or not isinstance(coef, dict):
+        raise bad(f"prand 记录缺失或 mode 不是数据串的 {mode}")
+    stratum = None
+    if a and mode != "train":
+        stratum = v14_scenes.coefficients(spec.system, tid, mode, 0)[1]["stratum"]
+        if type(pr.get("stratum")) is not int or pr["stratum"] != stratum:
+            raise bad(f"重抽过的轨迹的分层 {pr.get('stratum')!r} 不是第 0 次抽到的 {stratum}")
+    want, meta = v14_scenes.coefficients(spec.system, tid, mode, a, stratum)
+    meta = {k: (list(v) if isinstance(v, tuple) else v) for k, v in meta.items()}
+    if coef != {k: float(v) for k, v in want.items()} or pr != {"mode": mode, **meta}:
+        raise bad("系数或 prand 分层和按记录的 attempt 重抽的结果不同")
 
 
 # V14-integ-dyn：主场景（双井、单摆、弹球）schedule=v14 的生成器另加这些文件（v1.4 排程行和最小幅值、验收判据、接线）

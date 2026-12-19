@@ -48,7 +48,7 @@ unchanged. The law-audit systems keep their `spec=4` strings from stage 1 (`sche
 - Pendulum DG6: many trajectories have a tick above 48 px (see the acceptance summary); pending PI (handoff V14-pend-torque).
 
 ## Tests
-`tests/test_v14_integ_dyn_spec4.py` (26 after review fix 1). `tests/test_source_list_closed.py`: v14_scenes.py and learnability.py exempted as data
+`tests/test_v14_integ_dyn_spec4.py` (28 after review fix 2). `tests/test_source_list_closed.py`: v14_scenes.py and learnability.py exempted as data
 generation. Deliberate breakage: `V14_INTEG_DYN_mutations.py` (15 mutations): first run 14 / 15 with D11 (planar pendulum in
 `second_order.impl`) stopped by the import-time check of v14_scenes (collection error, not a test failure); D11 replaced by
 the same fault one level up (`SecondOrderSystem._impl_of`), caught by `test_dataset_path_uses_the_accepted_generation`: 15 / 15.
@@ -77,3 +77,10 @@ the same fault one level up (`SecondOrderSystem._impl_of`), caught by `test_data
 - No deliberate breakage for these fixes (project rule: fixes of review findings are not mutation-tested); negative tests:
   five more tampered records in `test_encode_cli_main_v14_all_splits_and_record_checks`, the whole-set missing tubelet_probe.py
   case in `test_encode_records_acceptance_and_finalize_guards` (now tubelet=pair).
+
+## Review fix 2 (Codex V14-integ-dyn-fix1, 2026-12-19: 1 P2; the three fix-1 findings confirmed closed)
+- P2: the coefficient replay trusted the recorded stratum, so a retried combo / extrap record with another stratum (or -1)
+  and coefficients filled in for it passed. `_main_v14_prand_check` now replays attempt 0 to get the original stratum,
+  requires the recorded stratum to be that integer, and replays the recorded attempt with it (as `v14_scenes.accept`).
+  Test `test_finalize_prand_replay_pins_the_attempt_0_stratum` (combo and extrap: correct retry passes, every other legal
+  stratum and -1 refused).
