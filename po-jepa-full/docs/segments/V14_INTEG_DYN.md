@@ -48,7 +48,7 @@ unchanged. The law-audit systems keep their `spec=4` strings from stage 1 (`sche
 - Pendulum DG6: many trajectories have a tick above 48 px (see the acceptance summary); pending PI (handoff V14-pend-torque).
 
 ## Tests
-`tests/test_v14_integ_dyn_spec4.py` (22). `tests/test_source_list_closed.py`: v14_scenes.py and learnability.py exempted as data
+`tests/test_v14_integ_dyn_spec4.py` (26 after review fix 1). `tests/test_source_list_closed.py`: v14_scenes.py and learnability.py exempted as data
 generation. Deliberate breakage: `V14_INTEG_DYN_mutations.py` (15 mutations): first run 14 / 15 with D11 (planar pendulum in
 `second_order.impl`) stopped by the import-time check of v14_scenes (collection error, not a test failure); D11 replaced by
 the same fault one level up (`SecondOrderSystem._impl_of`), caught by `test_dataset_path_uses_the_accepted_generation`: 15 / 15.
@@ -59,3 +59,21 @@ the same fault one level up (`SecondOrderSystem._impl_of`), caught by `test_data
   finalize compare the full recorded generator-source set for both.
 - Stage-1 P1 applied to schedule=v14 too (horizon 64 refused train / validation); the guard now exempts `_main_v14` as well.
   New test `test_encode_cli_main_v14_all_splits_and_record_checks` (real CLI, double well, shard 0/100, five tampered records).
+
+## Review fix 1 (Codex V14-integ-dyn, 2026-12-19: 3 P2, all confirmed and fixed; no dynamics or wiring finding)
+- P2-1 (stage-1 P2-3 remainder): finalize required only the v1.4 and base sources, so a dataset whose every manifest lacked a
+  configuration source (tubelet_probe.py for tubelet=pair, encoder sources) passed. `_generator_source_names(spec, variants)`
+  is now the one list used by encode, resume and finalize; finalize requires every key of it with the current SHA.
+- P2-2 (stage-1 P2-4 remainder): non-negative but contradictory counts passed. `_v14_check` recounts the judged segments from
+  the controls (non-zero segments; class D: one full window for law strings as `v14_dataset.actions_of`, none for main
+  strings as `learnability.segments_of`; full iff end + after <= 64) and requires `cut_fail <= n_cut`.
+- P2-3: the main-scene `coefficients` and `prand` fields were not checked. finalize now requires mode = the string's prand and
+  replays the stream-16 draw for the recorded attempt (and, for attempt >= 1, the recorded stratum): coefficients and prand
+  meta must be bit-identical (no acceptance simulation is rerun).
+- Section 4 of the report: `test_integrate_split_matches_values_before_the_split` compares with values computed by the
+  pre-split code at 17b66b2 (independent reference, rtol 1e-12).
+- Note on the stage-1 mutation script `V14_INTEG_LAW_fix1_mutations.py`: its 13/13 was run at 5f85099; anchor F01 no longer
+  matches at this head (the guard line now also exempts schedule=v14), so replay it at 5f85099.
+- No deliberate breakage for these fixes (project rule: fixes of review findings are not mutation-tested); negative tests:
+  five more tampered records in `test_encode_cli_main_v14_all_splits_and_record_checks`, the whole-set missing tubelet_probe.py
+  case in `test_encode_records_acceptance_and_finalize_guards` (now tubelet=pair).

@@ -311,9 +311,9 @@ def test_legacy_paths_unchanged(active):
 
 # ———————————————————— encode / finalize ————————————————————
 def test_encode_records_acceptance_and_finalize_guards(tmp_path):
-    out = tmp_path/"pendulum~horizon=64,prand=train,schedule=v14-40"
+    out = tmp_path/"pendulum~horizon=64,prand=train,schedule=v14,tubelet=pair-40"
     base = [sys.executable, "-B", str(ROOT/"tools/encode_v7.py")]
-    args = ["--system", "pendulum", "--variant", KNOBS, "--trajectories", "40", "--splits", "test", "--output", str(out)]
+    args = ["--system", "pendulum", "--variant", KNOBS+",tubelet=pair", "--trajectories", "40", "--splits", "test", "--output", str(out)]
     env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA")}
     env["PYTHONPATH"] = str(ROOT/"src")
     subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu"], env=env, check=True, capture_output=True)
@@ -342,6 +342,15 @@ def test_encode_records_acceptance_and_finalize_guards(tmp_path):
     r1 = subprocess.run(base+["encode"]+args+["--fake-encoder", "--device", "cpu"], env=env, capture_output=True, text=True)
     r2 = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
     assert r1.returncode != 0 and "v1.4" in r1.stderr and r2.returncode != 0
+    # Codex V14-integ-dyn P2-1: every manifest consistently missing a configuration source (tubelet=pair -> tubelet_probe.py)
+    for f in folders:
+        mm = m if f == folders[0] else json.loads((f/"manifest.json").read_text(encoding="utf-8"))
+        mm = json.loads(json.dumps(mm)); mm["generation"]["generator_source_sha256"].pop("src/po_jepa/tubelet_probe.py")
+        (f/"manifest.json").write_text(json.dumps(mm), encoding="utf-8")
+        (f/"COMPLETE.json").write_text(json.dumps(dict(manifest_sha256=hashlib.sha256((f/"manifest.json").read_bytes())
+                                                       .hexdigest())), encoding="utf-8")
+    r = subprocess.run(base+["finalize"]+args, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "tubelet_probe.py" in r.stderr, r.stderr[-500:]
 
 
 def test_encode_cli_main_v14_all_splits_and_record_checks(tmp_path):
@@ -387,8 +396,39 @@ def test_encode_cli_main_v14_all_splits_and_record_checks(tmp_path):
     for edit in (setk("schedule", "knob", value="spec=4"), setk("schedule", "version", value="v13"),
                  setk("schedule", "acceptance", "attempt", value=-1),
                  setk("schedule", "acceptance", "rejected", value=[{"attempt": 0, "fail": []}]),
-                 setk("schedule", "acceptance", "n_full", value=-1)):
+                 setk("schedule", "acceptance", "n_full", value=-1),
+                 # Codex V14-integ-dyn P2-2: non-negative but contradictory counts
+                 lambda mm: mm["controls"]["schedule"]["acceptance"].update(n_full=0, n_cut=0, cut_fail=999),
+                 lambda mm: mm["controls"]["schedule"]["acceptance"].update(cut_fail=mm["controls"]["schedule"]["acceptance"]
+                                                                            ["n_cut"]+1),
+                 lambda mm: mm["controls"]["schedule"]["acceptance"].update(n_full=mm["controls"]["schedule"]["acceptance"]
+                                                                            ["n_full"]+1),
+                 # Codex V14-integ-dyn P2-3: coefficients / prand records that contradict the string or the replayed draw
+                 lambda mm: mm["controls"]["schedule"].update(coefficients={}, prand={"mode": "extrap"}),
+                 setk("schedule", "prand", "mode", value="extrap"),
+                 lambda mm: mm["controls"]["schedule"]["coefficients"].update(
+                     drive=mm["controls"]["schedule"]["coefficients"]["drive"]*(1+1e-12))):
         r = tamper(edit)
         assert r.returncode != 0 and "v1.4" in r.stderr, r.stderr[-500:]
     r = tamper(lambda mm: mm)
     assert r.returncode == 0, r.stderr[-2000:]
+
+
+GOLDEN_BEFORE_SPLIT = (   # System.variant_trajectory at 17b66b2 (before integrate() was split out); tick 16, tick 32, sum |x|
+    ("double_well~process_noise=0.1:2000", 4, [0.819946546312582, -0.07322886596009676],
+     [1.1217105482582255, -0.4906354944529848], 40.2677064419496),
+    ("double_well:2000", 7, [-0.9186126142226783, 0.47702003890009015], [-1.0546456374486042, -0.06203277500552621],
+     45.83342371171602),
+    ("van_der_pol:2000", 3, [0.7558463236665292, -0.9192530871685722], [1.2393453259478426, 1.6861775230293572],
+     55.111194443962866),
+)
+
+
+@pytest.mark.parametrize("tag,tid,mid,last,total", GOLDEN_BEFORE_SPLIT)
+def test_integrate_split_matches_values_before_the_split(active, tag, tid, mid, last, total):
+    """Codex V14-integ-dyn (section 4): an independent reference for the integrate() extraction, values computed with the
+    pre-split code (17b66b2); rtol 1e-12 leaves room for libm differences across platforms only."""
+    active(tag)
+    st = systems.get().variant_trajectory(tid, datasets.active().knobs)
+    assert np.allclose(st[16], mid, rtol=1e-12, atol=0) and np.allclose(st[-1], last, rtol=1e-12, atol=0)
+    assert np.isclose(np.abs(st).sum(), total, rtol=1e-12, atol=0)

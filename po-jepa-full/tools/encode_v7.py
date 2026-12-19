@@ -199,18 +199,7 @@ def main():
         load_report = encoders.load_report_record(loaded)
         role = "real_frozen_encoder"
 
-    generator_sources = {name: cache.file_sha(ROOT/name) for name in
-                         GENERATOR_BASE_SOURCES+(("src/po_jepa/timing.py",) if timed else ())
-                         +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
-                         +(("src/po_jepa/tubelet_probe.py",) if paired else ())
-                         +encoders.generator_sources(spec.knobs.encoder)
-                         +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
-                         # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
-                         +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())
-                         # V14-integ：规律审计系统的 spec=4（v1.4）数据由 physlaw 的模型、v1.4 排程和生成后验收生成，这些文件都进生成器哈希
-                         +(LAW_V14_SOURCES if _law_v14(spec, variants) else ())
-                         # V14-integ-dyn：主场景 schedule=v14 的数据由 v1.4 排程、生成后验收和 v14_scenes 生成
-                         +(MAIN_V14_SOURCES if _main_v14(spec) else ())}
+    generator_sources = {name: cache.file_sha(ROOT/name) for name in _generator_source_names(spec, variants)}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
                        device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -719,6 +708,25 @@ GENERATOR_BASE_SOURCES = ("src/po_jepa/simulation.py", "src/po_jepa/systems.py",
                           "src/po_jepa/datasets.py", "tools/encode_v7.py")
 
 
+def _generator_source_names(spec, variants) -> tuple:
+    """生成器源码清单（进 manifest 的 generator_source_sha256）。V14-integ-dyn（Codex V14-integ-dyn P2-1）：encode、resume 和
+    finalize 共用这一份，finalize 要求记录里这些键一个不少，配置相关的（时间/空间采样、pair、编码器、tabletop、v13/v14 排程）都在内。"""
+    from po_jepa import encoders
+    timed, spaced, paired = spec.knobs.changes_timing(), spec.knobs.changes_space(), spec.knobs.tubelet == "pair"
+    names = (GENERATOR_BASE_SOURCES+(("src/po_jepa/timing.py",) if timed else ())
+             +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
+             +(("src/po_jepa/tubelet_probe.py",) if paired else ())
+             +encoders.generator_sources(spec.knobs.encoder)
+             +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
+             # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
+             +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())
+             # V14-integ：规律审计系统的 spec=4（v1.4）数据由 physlaw 的模型、v1.4 排程和生成后验收生成，这些文件都进生成器哈希
+             +(LAW_V14_SOURCES if _law_v14(spec, variants) else ())
+             # V14-integ-dyn：主场景 schedule=v14 的数据由 v1.4 排程、生成后验收和 v14_scenes 生成
+             +(MAIN_V14_SOURCES if _main_v14(spec) else ()))
+    return tuple(dict.fromkeys(names))
+
+
 def _v14_check(tid: int, controls: dict, spec, variants) -> dict:
     """V14-integ-fix1（Codex V14-integ-law P2-4）：finalize 对一条 spec=4 轨迹的 controls.schedule 逐项核：版本 v14、spec 4、判据与
     当前代码相同；attempt 是 [0, max_attempts) 的整数，被丢的次数等于 attempt、编号 0..attempt-1 连续；计数是非负整数；
@@ -755,6 +763,33 @@ def _v14_check(tid: int, controls: dict, spec, variants) -> dict:
             raise bad(f"排程记录的 {k} 段数和 controls 不一致")
     if any(ne < en or tr != (ne > en) for ne, en, tr in zip(rec["natural_ends"], e, rec["truncated"])):
         raise bad("自然终点 / 截断标记和 controls 的段终点不一致")
+    # V14-integ-dyn（Codex V14-integ-dyn P2-2）：判过的段数按 controls 重数一遍，截断段里不过线的不能多于截断段。
+    # 判哪些段：非零段；D 类周期驱动在规律审计系统里整段算一个完整窗口（v14_dataset.actions_of），主场景不判（learnability.segments_of）
+    if rec.get("class") == "D":
+        n_full, n_cut = (1, 0) if _law_v14(spec, variants) else (0, 0)
+    else:
+        judged = [(s[i], e[i]) for i in range(n) if e[i] > s[i] and any(controls["values"][i])]
+        n_full = sum(b+rule["after"] <= sched_mod.HORIZON for _, b in judged)
+        n_cut = len(judged)-n_full
+    if (acc["n_full"], acc["n_cut"]) != (n_full, n_cut) or acc["cut_fail"] > acc["n_cut"]:
+        raise bad(f"段数 n_full {acc['n_full']} / n_cut {acc['n_cut']} / cut_fail {acc['cut_fail']} 和 controls 重数的 "
+                  f"{n_full} / {n_cut} 不一致，或 cut_fail > n_cut")
+    if _main_v14(spec):
+        # V14-integ-dyn（Codex V14-integ-dyn P2-3）：系数和 prand 分层按记录的 attempt 重抽一遍（只重放流 16，不重跑仿真），必须逐位相同
+        from po_jepa import v14_scenes
+        pr, coef = rec.get("prand"), rec.get("coefficients")
+        if not isinstance(pr, dict) or pr.get("mode") != spec.knobs.prand or not isinstance(coef, dict):
+            raise bad(f"prand 记录缺失或 mode 不是数据串的 {spec.knobs.prand}")
+        stratum = pr.get("stratum") if a else None
+        if a and spec.knobs.prand != "train" and type(stratum) is not int:
+            raise bad("重抽过的 combo / extrap 轨迹要记第 0 次的分层（stratum）")
+        try:
+            want, meta = v14_scenes.coefficients(spec.system, tid, spec.knobs.prand, a, stratum)
+        except (ValueError, IndexError, TypeError) as err:
+            raise bad(f"按记录重抽系数失败：{err}") from err
+        meta = {k: (list(v) if isinstance(v, tuple) else v) for k, v in meta.items()}
+        if coef != {k: float(v) for k, v in want.items()} or pr != {"mode": spec.knobs.prand, **meta}:
+            raise bad("系数或 prand 分层和按记录的 attempt 重抽的结果不同")
     return acc
 
 
@@ -881,7 +916,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         if len(law_generators) != 1:
             raise ValueError(f"{spec.tag} 的轨迹来自 {len(law_generators)} 组不同的生成源码，新旧数据不能混在一个数据集里")
         recorded = json.loads(next(iter(law_generators)))
-        need = set(v14_sources) | set(GENERATOR_BASE_SOURCES)
+        need = set(_generator_source_names(spec, variants))   # Codex V14-integ-dyn P2-1：配置相关的源码也必须记了
         stale = sorted(f for f in recorded if recorded[f] != cache.file_sha(ROOT/f)) + sorted(need-set(recorded))
         if stale:
             raise ValueError(f"{spec.tag} 的轨迹不是当前代码生成的（{stale} 的 SHA 不同或没记）；按当前生成器重新编码")
