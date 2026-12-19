@@ -493,16 +493,24 @@ SITE.add({
   "zh": "示意图里的虚线边框：画面边缘，它就是墙（只有墙在画面内部时视频里才画出来，比如弹球的盒子）。"
  },
  "dataset.leg4": {
-  "en": "Strip under each video: tick counter (0.25 s per tick) and the action u on a compass (or the torque bar for the pendulum); “rest” means no action.",
-  "zh": "视频下方的条：tick 计数（每 tick 0.25 秒）和动作 u 的指针（单摆是力矩条）；“rest” 表示没有动作。"
+  "en": "Strip under each video: tick counter (0.25 s per tick, the clip plays in real time, 4 frames per second) and the action u on a compass (or the torque bar for the pendulum); “rest” means no action.",
+  "zh": "视频下方的条：tick 计数（每 tick 0.25 秒，视频按真实时间播放，每秒 4 帧）和动作 u 的指针（单摆是力矩条）；“rest” 表示没有动作。"
  },
  "dataset.leg5": {
-  "en": "Still image before you press play: the last frame with each body's whole path (yellow → red = early → late) and a yellow square at its start.",
-  "zh": "按播放前的静图：最后一帧，叠上每个物体的完整路径（黄 → 红 = 早 → 晚），黄色小方块是起点。"
+  "en": "Fading trail behind each body, in the body's own colour: where it was during the last 2 s (8 ticks), one dot per tick. The model's frames come only 4 times a second, so a fast body jumps between frames; the trail shows the path it took.",
+  "zh": "每个物体身后的淡出尾迹（颜色和物体相同）：它前 2 秒（8 个 tick）在哪里，每个 tick 一个点。模型的画面每秒只有 4 帧，快的物体在两帧之间会“跳”，尾迹把它走过的路连起来。"
  },
  "dataset.leg6": {
-  "en": "<b>What the model sees:</b> only the plain rendered frame (bodies, white ring on the pushed body, walls inside the picture) and the action numbers. Arrows, paths, the tilt square, the strip and all text are drawn for readers only.",
-  "zh": "<b>模型看到什么：</b>只有原始渲染画面（物体、受推物体上的白环、画面里的墙）和动作数值。箭头、路径、倾斜框、下方条和所有文字都只画给读者看。"
+  "en": "Panel under the strip: the speed of each body (pixels moved per tick, in the body's colour) against time; shaded columns are the ticks with the action on, the black line is the current tick. A push or tilt should be followed by a change in speed; friction shows as a steady decline, a collision as a sudden jump.",
+  "zh": "条下方的曲线面板：每个物体的速度（每个 tick 移动的像素数，颜色和物体相同）随时间的变化；带底色的竖条是有动作的 tick，黑竖线是当前时刻。推一下或倾斜之后速度应该跟着变；摩擦表现为速度稳步下降，碰撞表现为速度突变。"
+ },
+ "dataset.leg7": {
+  "en": "Still image before you press play: the last frame with each body's whole path in its own colour, one dot per tick (wide spacing = fast), a hollow square at its start, red rings on the ticks when the pushed body is being pushed, and the speed panel for the whole clip.",
+  "zh": "按播放前的静图：最后一帧，叠上每个物体的完整路径（颜色和物体相同），每个 tick 一个点（点距越大越快），空心方框是起点，受推物体在被推的 tick 上加红圈，下方是整段的速度曲线。"
+ },
+ "dataset.leg8": {
+  "en": "<b>What the model sees:</b> only the plain rendered frame (bodies, white ring on the pushed body, walls inside the picture) and the action numbers. Arrows, paths, trails, the tilt square, the strip, the speed panel and all text are drawn for readers only.",
+  "zh": "<b>模型看到什么：</b>只有原始渲染画面（物体、受推物体上的白环、画面里的墙）和动作数值。箭头、路径、尾迹、倾斜框、下方条、速度面板和所有文字都只画给读者看。"
  },
  "dataset.tilt_single_puck_aria0": {
   "en": "Sample 1 of Tilting table, one puck: it slides downhill, speeding up steadily",

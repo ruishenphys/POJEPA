@@ -865,8 +865,8 @@ SITE.add({
   "zh": "三种后续的俯视路径和动作大小"
  },
  "sim.fig.pairedtraj": {
-  "en": "<b>The same three runs as paths.</b> Left: top view of the object paths; they coincide until the fork. Right: size of the pusher command; the dashed line is the fork at tick 8 (1 s).",
-  "zh": "<b>同三次运行的路径。</b>左：物体的俯视路径，分叉前完全重合。右：推杆指令大小，虚线是第 8 拍（1 s）的分叉点。"
+  "en": "<b>The same three runs as paths.</b> Left: top view of the object paths, zoomed to the objects; colour = object, line style = branch, black dot = position at the fork; they coincide until the fork, and the box gives each object's end gap to branch 0. Right: size of the pusher command; shaded = shared first 8 ticks, the dashed line is the fork at tick 8 (1 s).",
+  "zh": "<b>同三次运行的路径。</b>左：物体的俯视路径（放大到物体所在区域）；颜色区分物体，线型区分分支，黑点是分叉时刻的位置；分叉前完全重合，方框里是各物体终点与分支 0 的距离。右：推杆指令大小；灰底是共用的前 8 拍，虚线是第 8 拍（1 s）的分叉点。"
  },
  "sim.figlabel21": {
   "en": "Figure 21.",

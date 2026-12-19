@@ -121,3 +121,25 @@
   grid.parentNode.insertBefore(btn, grid.nextSibling);
   if (reduce) { vids.forEach(function (v) { v.removeAttribute("autoplay"); }); setAll(false); } else { label(false); }
 })();
+
+/* Autoplaying clips play only while on screen (a page can hold a dozen); a clip the reader paused stays paused. */
+(function () {
+  if (!("IntersectionObserver" in window)) return;
+  function init() {
+    var vids = Array.prototype.slice.call(document.querySelectorAll("video[autoplay]"));
+    if (!vids.length) return;
+    vids.forEach(function (v) {
+      v.addEventListener("pause", function () { if (!v._autoPausing) v._userPaused = true; });
+      v.addEventListener("play", function () { v._userPaused = false; });
+    });
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        var v = e.target;
+        if (e.isIntersecting) { if (!v._userPaused && v.paused && v.hasAttribute("autoplay")) { var p = v.play(); if (p && p.catch) p.catch(function () {}); } }
+        else if (!v.paused) { v._autoPausing = true; v.pause(); v._autoPausing = false; }
+      });
+    }, { threshold: 0.15 });
+    vids.forEach(function (v) { io.observe(v); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();

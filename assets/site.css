@@ -217,7 +217,7 @@ ul.planned { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gri
 /* teaser as a grid of separate clips, caption under each */
 .tgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
 .tcell { margin: 0; }
-.tcell video { width: 100%; border-radius: 8px; border: 1px solid var(--line); }
+.tcell video { width: 100%; border-radius: 8px; border: 1px solid var(--line); aspect-ratio: 1 / 1; object-fit: cover; object-position: top; background: #181b20; }  /* scene only: the strip and speed panel are cropped off here */
 .tcell figcaption { font-size: .86rem; line-height: 1.35; margin-top: .35rem; color: var(--fg); }
 .tcell figcaption .num { color: var(--faint); margin-right: .35em; font-weight: 600; }
 @media (max-width: 760px) { .tgrid { grid-template-columns: repeat(2, 1fr); } }
