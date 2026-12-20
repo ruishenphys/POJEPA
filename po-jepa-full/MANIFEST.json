@@ -272,7 +272,7 @@
     "tests/test_method_switches.py": "3b05f1561595d9e1ac0f655039d8fcc137060707b63ef1a74b6af36b051fc1ba",
     "tests/test_metrics.py": "173d83de1c7ee31d576cd17f58b816c4d3423143105f5b2520aed85331e5d24f",
     "tests/test_model.py": "d4fc0fd756f848eaee7a07383d898c5c393a7f4f4e4f1c6010c80bdd6a3a810b",
-    "tests/test_ms_formal_jobs.py": "219106633f3399d2829a34474384a0405f740a7d5f4e19307bb7228ca84adc48",
+    "tests/test_ms_formal_jobs.py": "588abbe23b8c222264a695080435c42b873b4a83adcc44ce91d18284463950e7",
     "tests/test_ms_rollout_sup_main_structure.py": "e9a9da423ef79d2c9b56b88cfef989d9250ba82d62e8c6f4645c8604d249e3d8",
     "tests/test_multires_arm.py": "3aed1cf28ca083c81664f2c939d5161468044f559fdacffe9e4c9b3933c5894e",
     "tests/test_new_systems.py": "e8be799a262aa75763fef0d776f928f67944a4bab60122276a58238b40a1fec8",

@@ -59,7 +59,11 @@ def _conditions(stage):
 def test_flags_are_the_ladder_main_structure():
     jobs = _tool("make_v8_jobs")
     ladder = _tool("make_small_validation_jobs")
-    assert jobs.MAIN_STRUCTURE_FLAGS == FLAGS and jobs.TIERS == TIERS == ladder.SCALE_TIERS == checks.SCALES[1:]
+    # SCHED1: the 100m tier exists for the small-validation ladder only, never for the formal v8 jobs (see
+    # test_scale_is_required_and_only_takes_ladder_tiers below)
+    assert jobs.MAIN_STRUCTURE_FLAGS == FLAGS and jobs.TIERS == TIERS
+    assert ladder.SCALE_TIERS == checks.SCALES[1:] and "100m" in ladder.SCALE_TIERS and "100m" not in TIERS
+    assert TIERS == tuple(t for t in ladder.SCALE_TIERS if t != "100m")
     for tier in TIERS:
         assert f"{jobs.MAIN_STRUCTURE_FLAGS} --scale {tier}" == ladder.scale_flags(tier)
     assert jobs.TIER_CONDITIONS == MAIN and jobs.TIER_ADDON_CONDITIONS == ADDON
