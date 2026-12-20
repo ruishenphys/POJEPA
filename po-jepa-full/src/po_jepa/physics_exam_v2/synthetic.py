@@ -133,3 +133,87 @@ def system_certification_inputs(units=registry.SYSTEMS, seed=0, per_scene=regist
                                robustness_ok=s.key not in broken, second_reader_ok=True,
                                trajectory_ids=np.arange(n), strata=labels)
     return out
+
+
+STARTS = {1: (32, 38, 44, 50, 56), 2: (32, 38, 44, 50, 56), 4: (32, 38, 44, 50, 56), 8: (32, 38, 44, 50, 56),
+          16: (32, 38, 44), 32: (32,)}                 # supplementary section 2
+
+
+def window_table(unit_name, seed=0, per_scene=registry.N_PER_SCENE, horizons=(8, 16), first_id=1800, bodies=None,
+                 include_descriptive=True):
+    """A synthetic frozen window table (E2 WindowTable columns) for one unit: every registered start of every
+    horizon, stacked body positions, QA2 eligibility, collision / contact flags, all filters. Truth is a random
+    displacement whose size grows with H; the counterfactual end point differs by a random response."""
+    rng = np.random.default_rng(seed)
+    u = registry.unit(unit_name)
+    scenes = u.scenes + (u.descriptive_scenes if include_descriptive else ())
+    rows = {k: [] for k in ("code", "trajectory_id", "start", "horizon", "n_bodies", "eligible", "donor", "keep_qa1",
+                            "keep_qa2", "collision", "contact", "y_start", "y_end", "y_cf_end", "u_prime")}
+    nmax = max((bodies or {}).get(s, 1 + i % 3) for i, s in enumerate(scenes))
+    for i, sc in enumerate(scenes):
+        nb = (bodies or {}).get(sc, 1 + i % 3)
+        for t in range(first_id, first_id + per_scene):
+            for h in horizons:
+                for s0 in STARTS[h]:
+                    y0 = np.full((nmax, 2), np.nan)
+                    y0[:nb] = rng.uniform(50, 200, (nb, 2))
+                    step = rng.normal(0, 1.5*np.sqrt(h), (nmax, 2))
+                    resp = rng.normal(0, .8*np.sqrt(h), (nmax, 2))
+                    rows["code"].append(sc)
+                    rows["trajectory_id"].append(t)
+                    rows["start"].append(s0)
+                    rows["horizon"].append(h)
+                    rows["n_bodies"].append(nb)
+                    el = rng.random() < .8
+                    contact = (u.name == "O") and rng.random() < .03
+                    rows["eligible"].append(el)
+                    rows["donor"].append(int(rng.integers(0, 1000)) if el else -1)
+                    rows["keep_qa1"].append(rng.random() < .95 and not contact)
+                    rows["keep_qa2"].append(el and rng.random() < .95 and not contact)
+                    rows["collision"].append(u.name == "C" and sc != "C4" and rng.random() < .4)
+                    rows["contact"].append(contact)
+                    rows["y_start"].append(y0)
+                    rows["y_end"].append(y0 + step)
+                    rows["y_cf_end"].append(y0 + step + resp)
+                    up = np.zeros((32, 2))
+                    up[:h] = rng.uniform(-.5, .5, (h, 2))
+                    rows["u_prime"].append(up)
+    cols = {k: np.asarray(v) for k, v in rows.items()}
+    nbs = cols["n_bodies"]
+    keep = np.arange(nmax)[None, :] < nbs[:, None]
+
+    def norm(d):
+        return np.sqrt(np.where(keep[:, :, None], d*d, 0.).sum((1, 2)))
+    cols["den_qa1"] = norm(cols["y_end"] - cols["y_start"])
+    cols["den_qa2"] = np.where(cols["donor"] >= 0, norm(cols["y_cf_end"] - cols["y_end"]), 0.)
+    for k in ("y_start", "y_end", "y_cf_end"):
+        cols[k] = np.nan_to_num(cols[k])                     # E2 pads with zeros beyond n_bodies
+    cols["group"] = cols["code"].copy()
+    return cols
+
+
+def answer_sheet(cols, D, seed=0, D_cf=None, scene_factor=None, r2_noise=.02, missing=0):
+    """A synthetic answer sheet for a window table: own-branch error about D x den_qa1, counterfactual response error
+    about D_cf x den_qa2 (default D). scene_factor {scene: factor} scales a scene's errors."""
+    from .answers import AnswerSheet
+    rng = np.random.default_rng(seed)
+    W, N, _ = cols["y_end"].shape
+    f = np.asarray([(scene_factor or {}).get(str(s), 1.) for s in cols["code"]])[:, None, None]
+
+    def noise(den, d):
+        v = rng.normal(0, 1, (W, N, 2))
+        nb = cols["n_bodies"]
+        keep = (np.arange(N)[None, :] < nb[:, None])[:, :, None]
+        v = np.where(keep, v, 0.)
+        v = v/np.maximum(np.sqrt((v*v).sum((1, 2)))[:, None, None], 1e-12)
+        return v*(d*den)[:, None, None]*f*rng.lognormal(-.08, .4, W)[:, None, None]
+    own = cols["y_end"] + noise(cols["den_qa1"], D)
+    cf = own + (cols["y_cf_end"] - cols["y_end"]) + noise(cols["den_qa2"], D if D_cf is None else D_cf)
+    r2 = lambda a: a + rng.normal(0, r2_noise, a.shape)
+    elig = np.asarray(cols["eligible"], bool) & (np.asarray(cols["donor"]) >= 0)
+    cf[~elig] = np.nan
+    if missing:
+        own[:missing] = np.nan
+    return AnswerSheet(np.asarray([str(s) for s in cols["code"]]), cols["trajectory_id"].astype(np.int64),
+                       cols["start"].astype(np.int64), cols["horizon"].astype(np.int64),
+                       cols["n_bodies"].astype(np.int64), own, r2(own), cf, r2(cf))
