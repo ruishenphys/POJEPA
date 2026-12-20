@@ -74,7 +74,8 @@ def resource_check(features, output, device):
     validation=comparison.validate_condition(model,features,output/'validation',device,config)
     if not math.isfinite(seconds) or not math.isfinite(validation['seconds']) or not math.isfinite(validation['mean']):
         raise ValueError('nonfinite resource acceptance')
-    if (completed!=RESOURCE_UPDATES or validation['windows']!=4*5*len(data.datasets.validation_ids()) or seconds<=0
+    # Codex STAGE1V3-fix7 P2：验证窗数按生产查询列表（CTX32 每条两个登记起点、混合数据按数据集分配），普通数据集仍是 4×5×20 = 400
+    if (completed!=RESOURCE_UPDATES or validation['windows']!=len(data.validation_queries()) or seconds<=0
         or validation['seconds']<=0 or validation['mean']<0):
         raise ValueError('incomplete resource acceptance')
     return dict(completed_updates=completed,microbatch=microbatch,hundred_update_seconds=seconds,
