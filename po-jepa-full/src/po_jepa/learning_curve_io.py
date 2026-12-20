@@ -9,9 +9,11 @@ Scene keys (configs/learning_curve/lc_prerun_layout.json, agreed with the P2 thr
   "generator/scene"   one scene of a multi-scene generator (M1 oscillator_net, M3 unequal_collisions draw the scene per
                       trajectory, and a regenerated (rejected) attempt may draw another scene). Its training subset of size n
                       is the first n ids, in textbook.train_ids order, of the generator's training ids whose *accepted*
-                      trajectory has generator_scene_id "generator/scene"; its validation population is the generator's
-                      validation ids of that scene. The scene label is read from the encoded cache (manifest
-                      controls.schedule.generator_scene_id), never recomputed, so it is the label of the data that is trained on.
+                      trajectory has generator_scene_id "generator/scene". Jerry 2026-12-20 01:06 UTC (option 丙): every scene
+                      gets 1600 / 200 / 200, so its validation population is the scene's first len(layout.validation) ids of
+                      1600..1799 then 200000.. (validation extension). The ids come from the registered table
+                      configs/splits/multi_scene_ids.json (tools/make_multi_scene_ids.py, = textbook.scene_ids), shared with
+                      P2's training and encode_v7; the encoded manifests' generator_scene_id is checked against it.
 Subsets stay nested: a smaller n is a prefix of a larger n for every key (the order is the generator's id order).
 
 Dataset strings come from one table, po_jepa.stage1_systems.dataset_of (P2); the feature folder of a generator is
@@ -113,16 +115,38 @@ def manifest_scene(generator: str, manifest: dict) -> str | None:
 
 
 # ---------------------------------------------------------------- per-scene ids ----
-def generator_train_order(limit: int | None = None) -> tuple:
-    """The generator's training ids in subset order (textbook.train_ids), at most `limit` of them."""
-    return textbook.train_ids(textbook.MAX_TRAIN if limit is None else limit)
+SCENE_TABLE = Path(__file__).resolve().parents[2]/"configs"/"splits"/"multi_scene_ids.json"
 
 
-def resolve_train_ids(generator: str, counts: dict, label_of, available: int) -> dict:
-    """Training ids per key of one generator. counts: key -> n. label_of(trajectory_id) -> scene suffix (mixed generators);
-    available: how many of the generator's training ids (in textbook order) may be read (encoded). A one-scene generator
-    takes textbook.train_ids(n); a mixed generator walks the first `available` training ids and gives each scene its first n.
-    Raises ValueError naming the shortfall when the encoded prefix does not hold enough trajectories of a scene."""
+def load_scene_table(path=None) -> dict:
+    """The registered ids of every scene of a multi-scene generator (SPLIT-mixed, option 丙; tools/make_multi_scene_ids.py):
+    {generator: {scene: {"train": [...], "validation": [...], "test": [...]}}}, each list the scene's prefix of
+    textbook.split_order. The same table drives P2's training and encode_v7 --train-count / --eval-count."""
+    path = SCENE_TABLE if path is None else Path(path)
+    table = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(table, dict):
+        raise ValueError(f"{path}: the scene table must be a JSON object")
+    for g, scenes in table.items():
+        for scene, splits in scenes.items():
+            for split in ("train", "validation", "test"):
+                ids = splits.get(split)
+                if not isinstance(ids, list) or any(type(i) is not int for i in ids):
+                    raise ValueError(f"{path}: {g}/{scene} {split} must be a list of ints")
+                if any(textbook.split_of(i) != split for i in ids):
+                    raise ValueError(f"{path}: {g}/{scene} {split} holds ids of another split")
+    return table
+
+
+def _scene_list(table, generator, scene, split) -> list:
+    try:
+        return table[generator][scene][split]
+    except KeyError:
+        raise ValueError(f"{generator}/{scene}: no {split} ids in the registered scene table") from None
+
+
+def resolve_train_ids(generator: str, counts: dict, table=None) -> dict:
+    """Training ids per key of one generator (counts: key -> n). One-scene generator: textbook.train_ids(n). Scene of a
+    multi-scene generator: the first n of the scene's registered training ids (table; nested by construction)."""
     keys = tuple(counts)
     if generators(keys) != {generator: keys}:
         raise ValueError(f"counts must name keys of {generator!r} only: {keys}")
@@ -130,64 +154,54 @@ def resolve_train_ids(generator: str, counts: dict, label_of, available: int) ->
         if type(n) is not int or not 1 <= n <= textbook.MAX_TRAIN:
             raise ValueError(f"{key}: training count must be an int in [1, {textbook.MAX_TRAIN}], got {n!r}")
     if split_key(keys[0])[1] is None:
-        n = counts[keys[0]]
-        if n > available:
-            raise ValueError(f"{generator}: needs the first {n} training ids encoded, only {available} are")
-        return {keys[0]: textbook.train_ids(n)}
-    want = {split_key(k)[1]: counts[k] for k in keys}
-    got = {s: [] for s in want}
-    for tid in generator_train_order(available):
-        scene = label_of(tid)
-        if scene in got and len(got[scene]) < want[scene]:
-            got[scene].append(tid)
-        if all(len(got[s]) == want[s] for s in want):
-            break
-    short = {f"{generator}/{s}": want[s]-len(got[s]) for s in want if len(got[s]) < want[s]}
-    if short:
-        raise ValueError(f"{generator}: the first {available} encoded training ids hold too few trajectories of {short}; "
-                         "encode a longer prefix (lc_generate_encode.py)")
-    return {f"{generator}/{s}": tuple(got[s]) for s in want}
+        return {keys[0]: textbook.train_ids(counts[keys[0]])}
+    table = load_scene_table() if table is None else table
+    out = {}
+    for key in keys:
+        ids = _scene_list(table, generator, split_key(key)[1], "train")
+        if counts[key] > len(ids):
+            raise ValueError(f"{key}: {counts[key]} training ids wanted, the registered scene table holds {len(ids)} "
+                             "(extend it with tools/make_multi_scene_ids.py)")
+        out[key] = tuple(ids[:counts[key]])
+    return out
 
 
-def resolve_validation_ids(generator: str, keys, label_of) -> dict:
-    """Validation population per key: the whole validation range for a one-scene generator; the ids of the scene for a
-    mixed generator (every validation id belongs to exactly one key; an id of a scene without a key is refused)."""
+def resolve_validation_ids(generator: str, keys, layout, table=None) -> dict:
+    """Validation population per key (Codex LC2 P2: from the layout, so a smoke layout reads its own ids). One-scene
+    generator: the layout's validation range. Scene of a multi-scene generator: the first len(layout.validation) of the
+    scene's registered validation ids (1600..1799, then 200000..), which must lie in the layout's mixed_validation blocks."""
     keys = tuple(keys)
     if generators(keys) != {generator: keys}:
         raise ValueError(f"keys must belong to {generator!r} only: {keys}")
-    val = tuple(textbook.VALIDATION)
+    m = len(layout.validation)
     if split_key(keys[0])[1] is None:
-        return {keys[0]: val}
-    out = {k: [] for k in keys}
-    for tid in val:
-        key = f"{generator}/{label_of(tid)}"
-        if key not in out:
-            raise ValueError(f"validation id {tid} of {generator} is scene {key!r}, which has no key in the layout")
-        out[key].append(tid)
-    empty = [k for k, v in out.items() if not v]
-    if empty:
-        raise ValueError(f"{generator}: no validation trajectory of {empty}")
-    return {k: tuple(v) for k, v in out.items()}
+        return {keys[0]: tuple(layout.validation)}
+    table = load_scene_table() if table is None else table
+    out = {}
+    for key in keys:
+        ids = _scene_list(table, generator, split_key(key)[1], "validation")
+        if len(ids) < m:
+            raise ValueError(f"{key}: {m} validation ids wanted, the registered scene table holds {len(ids)}")
+        ids = tuple(ids[:m])
+        if any(not any(i in b for b in layout.mixed_blocks()) for i in ids):
+            raise ValueError(f"{key}: registered validation ids outside the layout's blocks {layout.mixed_blocks()}")
+        out[key] = ids
+    return out
 
 
-def cache_label_of(generator: str, folder):
-    """label_of() reading the encoded manifests of one generator's folder (memoised)."""
-    memo = {}
-
-    def label_of(tid):
-        if tid not in memo:
-            memo[tid] = manifest_scene(generator, read_manifest(folder, tid))
-        return memo[tid]
-    return label_of
-
-
-def encoded_train_prefix(folder) -> int:
-    """How many training ids, in textbook order, are encoded without a gap from the start."""
+def check_scene_labels(generator: str, ids_of_key: dict, folder) -> int:
+    """Every id of a "generator/scene" key must be encoded with that scene as its accepted generator_scene_id (the table
+    and the cache must agree). Returns how many ids were checked; raises ValueError on a mismatch."""
     n = 0
-    for tid in generator_train_order():
-        if not is_complete(folder, tid):
-            break
-        n += 1
+    for key, ids in ids_of_key.items():
+        scene = split_key(key)[1]
+        if scene is None:
+            continue
+        for tid in ids:
+            got = manifest_scene(generator, read_manifest(folder, tid))
+            if got != scene:
+                raise ValueError(f"{key}: trajectory {tid} is encoded as scene {got!r}, the registered table says {scene!r}")
+            n += 1
     return n
 
 

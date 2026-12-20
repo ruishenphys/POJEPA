@@ -4,22 +4,22 @@
       --upstream-root ../vjepa2 --checkpoint ../checkpoints/vjepa2_1_vitg_384.pt --device cuda:0
 
 For every generator of the system (configs/learning_curve layout; dataset string from po_jepa.stage1_systems) this calls
-tools/encode_v7.py encode + finalize with --train-count N --splits train,validation (the test ids are never generated here):
-  one-scene generator   N = the largest count wanted for it (default --max-count, i.e. ids 0..1599 for 1600);
-  mixed generator       (M1 oscillator_net, M3 unequal_collisions) N grows until every scene key has its count among the
-                        first N training ids, scene read from the encoded manifests (a rejected attempt can change the scene,
-                        so the label is the accepted one). It starts at count x scenes x 1.15 and adds the shortfall over the
-                        observed scene share x 1.15, up to textbook.MAX_TRAIN.
+tools/encode_v7.py encode + finalize with --train-count N --eval-count M --splits train,validation (test ids are never
+generated here). N = the largest count wanted for one of the generator's keys; M = len(layout.validation) (200; 10 in the
+smoke layout). For a one-scene generator encode_v7 takes the first N training ids (textbook.train_ids) and validation
+ids 1600..1600+M-1; for a multi-scene generator (M1 oscillator_net, M3 unequal_collisions) it takes, per scene, the first N
+training and first M validation ids of the registered table configs/splits/multi_scene_ids.json (Jerry 2026-12-20 option 丙:
+1600 / 200 / 200 per scene; P2 encode_v7). After encoding, every resolved id must be COMPLETE and, for a scene key, encoded
+with that scene as its accepted generator_scene_id.
 encode_v7 skips trajectories that already have COMPLETE.json, so a rerun (or a later add step with a larger count) only
 encodes what is missing. Writes <features-root>/lc_encode_<system>.json (lc-encode/1): per generator the dataset string, tag,
-N, and per key the resolved training ids (sha256) and validation population; timings.
+N, M, and per key the resolved training ids (sha256) and validation population; timings.
 
 --counts key=n,... gives per-key counts instead of --max-count (e.g. one scene at 3200 for an add run). --dry-run prints the
-first encode command of each generator and stops. --fake-encoder is passed through (CPU references for lc_check_hashes.py).
+encode command of each generator and stops. --fake-encoder is passed through (CPU references for lc_check_hashes.py).
 """
 import argparse
 import json
-import math
 from pathlib import Path
 import subprocess
 import sys
@@ -33,7 +33,6 @@ from po_jepa import learning_curve_io as lio  # noqa: E402
 from po_jepa.physlaw import textbook  # noqa: E402
 
 DEFAULT_LAYOUT = ROOT/"configs"/"learning_curve"/"lc_prerun_layout.json"
-GROWTH = 1.15            # margin on the expected number of ids a mixed generator needs (self-decided; only costs encoding)
 
 
 def parse_counts(text: str) -> dict:
@@ -60,11 +59,13 @@ def wanted_counts(args, layout) -> dict:
     return {k: counts.get(k, layout.base_train) for k in keys}
 
 
-def encode_command(args, dataset: str, folder: Path, n_train: int, mode: str) -> list:
+def encode_command(args, dataset: str, folder: Path, n_train: int, n_eval: int, mode: str) -> list:
     spec = datasets.parse(dataset)
     cmd = [sys.executable, str(ROOT/"tools"/"encode_v7.py"), mode, "--system", spec.system,
            *(["--variant", spec.variant] if spec.variant else []), "--trajectories", str(spec.count),
            "--output", str(folder), "--train-count", str(n_train), "--splits", args.splits]
+    if "validation" in args.splits:
+        cmd += ["--eval-count", str(n_eval)]
     if mode == "encode":
         cmd += ["--device", args.device, "--shard", args.shard, "--batch", str(args.batch)]
         if args.fake_encoder:
@@ -84,40 +85,28 @@ def run(cmd, log) -> float:
     return time.time()-t0
 
 
-def encode_generator(args, generator, keys, counts, root: Path, log: Path) -> dict:
+def encode_generator(args, generator, keys, counts, layout, root: Path, log: Path) -> dict:
     dataset = lio.dataset_string(generator)
     folder = lio.dataset_folder(root, generator, dataset)
-    mixed = lio.split_key(keys[0])[1] is not None
     want = {k: counts[k] for k in keys}
-    n = max(want.values()) if not mixed else min(textbook.MAX_TRAIN, math.ceil(max(want.values())*len(keys)*GROWTH))
-    seconds, rounds = 0., 0
+    n, m = max(want.values()), len(layout.validation)
+    train = lio.resolve_train_ids(generator, want)            # refuses counts the registered table cannot serve
+    validation = lio.resolve_validation_ids(generator, keys, layout) if "validation" in args.splits else {}
     if args.dry_run:
-        print(" ".join(encode_command(args, dataset, folder, n, "encode")))
-        return dict(dataset=dataset, tag=folder.name, dry_run=True, train_count=n)
-    label_of = lio.cache_label_of(generator, folder)
-    while True:
-        rounds += 1
-        seconds += run(encode_command(args, dataset, folder, n, "encode"), log)
-        if args.shard != "0/1":
-            print(f"{generator}: shard {args.shard} done; run the other shards, then rerun with --shard 0/1 to resolve ids")
-            return dict(dataset=dataset, tag=folder.name, train_count=n, shard=args.shard)
-        try:
-            train = lio.resolve_train_ids(generator, want, label_of, n)
-            break
-        except ValueError:
-            if not mixed or n >= textbook.MAX_TRAIN:
-                raise
-            seen = [label_of(t) for t in lio.generator_train_order(n)]
-            grow = 0
-            for k in keys:
-                scene = lio.split_key(k)[1]
-                have, share = seen.count(scene), max(seen.count(scene)/len(seen), 1/(4*len(keys)))
-                if have < want[k]:
-                    grow = max(grow, math.ceil((want[k]-have)/share*GROWTH))
-            n = min(textbook.MAX_TRAIN, n+max(grow, 1))
-    seconds += run(encode_command(args, dataset, folder, n, "finalize"), log)
-    validation = lio.resolve_validation_ids(generator, keys, label_of) if "validation" in args.splits else {}
-    return dict(dataset=dataset, tag=folder.name, train_count=n, rounds=rounds, seconds=round(seconds, 1),
+        print(" ".join(encode_command(args, dataset, folder, n, m, "encode")))
+        return dict(dataset=dataset, tag=folder.name, dry_run=True, train_count=n, eval_count=m)
+    seconds = run(encode_command(args, dataset, folder, n, m, "encode"), log)
+    if args.shard != "0/1":
+        print(f"{generator}: shard {args.shard} done; run the other shards, then rerun with --shard 0/1 to finalize")
+        return dict(dataset=dataset, tag=folder.name, train_count=n, eval_count=m, shard=args.shard)
+    seconds += run(encode_command(args, dataset, folder, n, m, "finalize"), log)
+    for ids in list(train.values())+list(validation.values()):
+        missing = [t for t in ids if not lio.is_complete(folder, t)]
+        if missing:
+            raise SystemExit(f"{generator}: {len(missing)} resolved ids are not encoded after finalize (first {missing[:5]})")
+    checked = lio.check_scene_labels(generator, train, folder)+lio.check_scene_labels(generator, validation, folder)
+    return dict(dataset=dataset, tag=folder.name, train_count=n, eval_count=m, seconds=round(seconds, 1),
+                labels_checked=checked,
                 keys={k: dict(count=want[k], ids_sha256=lio.ids_sha256(train[k]), first_id=train[k][0],
                               last_id=train[k][-1], train_numbers=lio.train_numbers(train[k]),
                               validation_ids=list(validation.get(k, ())))
@@ -154,8 +143,12 @@ def main(argv=None) -> int:
     log = root/f"lc_encode_{args.system}.log"
     t0 = time.time()
     out = {}
-    for generator, keys in lio.generators(layout.scenes(args.system)).items():
-        out[generator] = encode_generator(args, generator, keys, counts, root, log)
+    try:
+        for generator, keys in lio.generators(layout.scenes(args.system)).items():
+            out[generator] = encode_generator(args, generator, keys, counts, layout, root, log)
+    except ValueError as exc:
+        print(f"lc_generate_encode: {exc}", file=sys.stderr)
+        return 2
     record = dict(schema=lio.ENCODE_RECORD_SCHEMA, system=args.system, layout=layout.as_dict(), counts=counts,
                   splits=args.splits, fake_encoder=args.fake_encoder, generators=out, seconds=round(time.time()-t0, 1))
     if not args.dry_run:

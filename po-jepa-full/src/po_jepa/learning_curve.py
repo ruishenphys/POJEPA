@@ -24,10 +24,13 @@ LC2 (2026-12-20, P4 of the Stage 1 end-to-end plan): scene keys are the real v1.
 generator name (its own id space, training ids textbook.train_ids(n)); a scene inside a multi-scene generator (M1 oscillator_net,
 M3 unequal_collisions draw the scene per trajectory) has the key "generator/scene" (scene = suffix of generator_scene_id). For
 such a key the training subset is the first n training ids of the generator (0..1599, then 100000..) whose accepted trajectory
-is that scene, and its validation population is the generator's validation ids of that scene (about 1/2 or 1/4 of 200): each
-evaluation record lists the population per scene (validation_ids) and the bootstrap resamples that population (agreed with
-the P2 thread "system-level training", 2026-12-20). A layout may put the validation range above base_train (smoke layouts with
-a small base count; v1.4 itself has base_train 1600 = validation start).
+is that scene. Jerry 2026-12-20 01:06 UTC (option 丙): every scene of a multi-scene generator gets a full 1600 / 200 / 200,
+so the scene's validation population holds as many ids as a one-scene validation range (len(layout.validation)): the scene's
+first ids in the registered order 1600..1799 then the validation extension 200000.. (textbook.scene_ids; the registered table
+configs/splits/multi_scene_ids.json). Each evaluation record lists the population per scene (validation_ids), the layout's
+mixed_validation blocks bound it, and the bootstrap resamples that population. A layout may put the validation range above
+base_train (smoke layouts with a small base count; v1.4 itself has base_train 1600 = validation start). A layout may also fix
+the run configuration (run_config: arm, scale, updates); records with another configuration are refused (Codex LC2 P2).
 
 Readings of the sheet that the sheet does not spell out (marked [reading] where used; flagged in the segment doc):
   R1 Add steps ("compared with D_100 by the same test"): the step from size a to the doubled size b uses
@@ -79,6 +82,8 @@ class Layout:
     extension_start: int
     systems: dict
     source: str = ""
+    mixed_validation: tuple = None   # LC2: id blocks of a "generator/scene" population (default: the validation range)
+    run_config: dict = None          # LC2: arm / scale / updates every record of this layout must carry (None: unchecked)
 
     def __post_init__(self):
         if type(self.base_train) is not int or self.base_train <= 0:
@@ -96,6 +101,17 @@ class Layout:
             raise ValueError("extensions must be numbered after the test ids")
         if not self.systems:
             raise ValueError("layout has no systems")
+        if self.mixed_validation is not None:
+            if not self.mixed_validation or any(type(b) is not range or b.step != 1 or not len(b) for b in self.mixed_validation):
+                raise ValueError("mixed_validation must be non-empty contiguous id blocks")
+            if self.mixed_validation[0].start != self.validation.start:
+                raise ValueError("mixed_validation must start at the validation range")
+            blocks = sorted(self.mixed_validation, key=lambda b: b.start)
+            if any(a.stop > b.start for a, b in zip(blocks, blocks[1:])):
+                raise ValueError("mixed_validation blocks must not overlap")
+        if self.run_config is not None and (not isinstance(self.run_config, dict) or
+                                            not {"arm", "scale", "updates"} <= set(self.run_config)):
+            raise ValueError("run_config must give arm, scale and updates")
         seen = set()
         for system, scenes in self.systems.items():
             if not scenes or len(set(scenes)) != len(scenes):
@@ -124,11 +140,19 @@ class Layout:
         out.update({m*self.base_train: float(m) for m in ADD_MULTIPLIERS})
         return out
 
+    def mixed_blocks(self) -> tuple:
+        return (self.validation,) if self.mixed_validation is None else tuple(self.mixed_validation)
+
     def as_dict(self) -> dict:
-        return dict(schema=LAYOUT_SCHEMA, base_train=self.base_train,
-                    validation=[self.validation.start, self.validation.stop], test=[self.test.start, self.test.stop],
-                    extension_start=self.extension_start, systems={k: list(v) for k, v in self.systems.items()},
-                    source=self.source)
+        out = dict(schema=LAYOUT_SCHEMA, base_train=self.base_train,
+                   validation=[self.validation.start, self.validation.stop], test=[self.test.start, self.test.stop],
+                   extension_start=self.extension_start, systems={k: list(v) for k, v in self.systems.items()},
+                   source=self.source)
+        if self.mixed_validation is not None:
+            out["mixed_validation"] = [[b.start, b.stop] for b in self.mixed_validation]
+        if self.run_config is not None:
+            out["run_config"] = dict(self.run_config)
+        return out
 
 
 def load_layout(path) -> Layout:
@@ -141,7 +165,10 @@ def load_layout(path) -> Layout:
             raise ValueError("layout systems must map system names to lists of scene keys")
         return Layout(base_train=raw["base_train"], validation=range(*raw["validation"]), test=range(*raw["test"]),
                       extension_start=raw["extension_start"], systems={k: tuple(v) for k, v in raw["systems"].items()},
-                      source=str(raw.get("status", "")))
+                      source=str(raw.get("status", "")),
+                      mixed_validation=None if raw.get("mixed_validation") is None
+                      else tuple(range(*b) for b in raw["mixed_validation"]),
+                      run_config=None if raw.get("run_config") is None else dict(raw["run_config"]))
     except (KeyError, TypeError) as exc:
         raise ValueError(f"malformed layout: {exc!r}") from exc
 
@@ -301,6 +328,10 @@ def load_run(path, layout: Layout) -> Run:
     metrics_raw = raw.get("scenes")
     if not isinstance(metrics_raw, dict) or set(metrics_raw) != set(scenes):
         raise ValueError(f"{where}: scenes must hold the metrics of exactly the scenes of {system}")
+    if layout.run_config is not None:
+        wrong = {k: raw.get(k) for k, v in layout.run_config.items() if raw.get(k) != v}
+        if wrong:
+            raise ValueError(f"{where}: run configuration {wrong} is not the layout's {layout.run_config}")
     populations = _populations(raw.get("validation_ids"), scenes, layout, where)
     metrics = {}
     for scene in scenes:
@@ -317,8 +348,9 @@ def load_run(path, layout: Layout) -> Run:
 
 def _populations(raw, scenes, layout, where) -> dict:
     """LC2: per-scene validation population. A one-scene key always uses the whole validation range (the field may be
-    omitted, as in LC1 records); a "generator/scene" key must list its ids: distinct, increasing, inside the validation
-    range, non-empty, and the scenes of one generator must not share an id."""
+    omitted, as in LC1 records); a "generator/scene" key must list its ids: distinct, increasing, inside the layout's
+    mixed_validation blocks, exactly len(layout.validation) of them (option 丙: a full validation population per scene), and
+    the scenes of one generator must not share an id."""
     full = tuple(layout.validation)
     if raw is None:
         raw = {}
@@ -334,8 +366,12 @@ def _populations(raw, scenes, layout, where) -> dict:
             continue
         if not isinstance(ids, list) or not ids or any(type(i) is not int for i in ids) or ids != sorted(set(ids)):
             raise ValueError(f"{where}: validation_ids[{scene}] must be a non-empty increasing list of distinct integers")
-        if any(i not in layout.validation for i in ids):
-            raise ValueError(f"{where}: validation_ids[{scene}] has ids outside the validation range {layout.validation}")
+        blocks = layout.mixed_blocks()
+        if any(not any(i in b for b in blocks) for i in ids):
+            raise ValueError(f"{where}: validation_ids[{scene}] has ids outside the validation blocks {blocks}")
+        if len(ids) != len(full):
+            raise ValueError(f"{where}: validation_ids[{scene}] must hold {len(full)} ids (a full population per scene), "
+                             f"has {len(ids)}")
         generator = scene.partition("/")[0]
         for i in ids:
             if (generator, i) in owner:
