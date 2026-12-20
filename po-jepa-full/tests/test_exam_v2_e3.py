@@ -637,3 +637,26 @@ def test_pendulum_window_table_from_e2_unit_o(tmp_path):
     with pytest.raises(S.TableNotAdmissible):
         S.load_e2_table(e2, "pendulum", "test")
     assert len(S.load_e2_table(e2, "pendulum", "test", dev=True)[0]) == len(t)
+
+
+def test_pendulum_answer_sheet_loads_the_readers_of_e2_unit_o(tmp_path):
+    """Codex E3-fix4 R1: write_sheet mapped the pendulum's window table to E2 unit O / scene O2 but loaded its readers
+    under 'pendulum', which E2 has no unit for (KeyError in io.load_readers). The readers now come from the same E2 source."""
+    import answer_sheet
+    from po_jepa.physics_exam_v2.e2 import io as e2io
+    with pytest.raises(KeyError):
+        e2io.load_readers(tmp_path/"e2", "pendulum", allow_development=True)     # why the old call could never work
+    _save_table(tmp_path, "O", Y.window_table("O", per_scene=2), meta={"smoke": True})
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def readers(e2, unit, **k):
+        seen.append((unit, k))
+        raise Stop
+    h = dict(answer_sheet.e2_hooks(), load_readers=readers, load_predictor=None, predict_windows=None)
+    for system, unit in (("pendulum", "O"), ("O", "O")):
+        with pytest.raises(Stop):
+            answer_sheet.write_sheet("run", "f", tmp_path/"e2", system, "lf_full", 1, "test", tmp_path/"o", h=h, dev=True)
+    assert seen == [("O", {"allow_development": True})]*2

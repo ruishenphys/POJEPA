@@ -74,7 +74,10 @@ def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="c
         table, folder = h["load_table"](e2, unit, split, dev)
     except ValueError as e:                     # scoring.TableNotAdmissible, E2 sha256 mismatch
         raise SystemExit(f"{unit}: window table refused: {e}") from e
-    readers, router = h["load_readers"](e2, unit, allow_development=bool(dev))
+    # Codex E3-fix4 R1: the readers come from the same E2 unit as the window table (e2_boundary.e2_source): the Stage 1
+    # pendulum is E2 scene O2 of unit O, whose readers / router cover the O2 visible groups; other units map to themselves
+    from po_jepa.physics_exam_v2 import e2_boundary
+    readers, router = h["load_readers"](e2, e2_boundary.e2_source(unit)[0], allow_development=bool(dev))
     predictor = h["load_predictor"](Path(run)) if device == "cpu" else h["load_predictor"](Path(run), device=device)
 
     def predict(zc, uc, uf, starts):
