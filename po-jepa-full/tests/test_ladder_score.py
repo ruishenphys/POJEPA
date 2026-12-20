@@ -87,14 +87,16 @@ def ratio_distance(ratios, other=5.0):
     return d
 
 
-def ladder_root(tmp_path, *, full=None, tf=None, label=LABEL, full_roll=None, tf_roll=None, **identity_kw):
+def ladder_root(tmp_path, *, full=None, tf=None, label=LABEL, full_roll=None, tf_roll=None, updates=20000, **identity_kw):
     root = tmp_path/label
     seed = root/"van_der_pol"/"seed1703"
-    write_job(seed/"identity", "identity", identity_distance, **identity_kw)
+    write_job(seed/"identity", "identity", identity_distance, updates=updates, **identity_kw)
     if full is not None:
-        write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(full), rollout=full_roll and ratio_distance(full_roll, other=7.0))
+        write_job(seed/"po_jepa_full", "po_jepa_full", ratio_distance(full), rollout=full_roll and ratio_distance(full_roll, other=7.0),
+                  updates=updates)
     if tf is not None:
-        write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(tf), rollout=tf_roll and ratio_distance(tf_roll, other=7.0))
+        write_job(seed/"matched_transformer", "matched_transformer", ratio_distance(tf), rollout=tf_roll and ratio_distance(tf_roll, other=7.0),
+                  updates=updates)
     return root
 
 
@@ -348,6 +350,62 @@ def test_identity_across_roots_and_data_suffix(tmp_path):
     assert any("identity" in p and label in p for p in s["problems"])
 
 
+def test_parse_root_label():
+    """SCHED-fix1（Codex SCHED1 P2）：结果根名只解析一次：<变体>[-n<条数>][-u<步数>]，变体末尾可以是 -mr<k>。"""
+    p = ladder.parse_root_label
+    assert p(LABEL) == dict(variant=LABEL, data_suffix=None, n=N, updates=20000, arm=None, base_variant=None, problem=None)
+    assert p(LABEL+"-n200-u40000") == dict(variant=LABEL, data_suffix="200", n=200, updates=40000, arm=None, base_variant=None, problem=None)
+    assert p(LABEL+"-mr1-u60000") == dict(variant=LABEL+"-mr1", data_suffix=None, n=N, updates=60000, arm="-mr1", base_variant=LABEL,
+                                         problem=None)
+    assert p(LABEL+"-u40000-n200")["variant"] == LABEL+"-u40000"        # 顺序反了：-u 留在变体里，变体和任务对不上
+    for bad in ("-u20000", "-u12345", "-mr1-u20000"):
+        assert "步数后缀" in p(LABEL+bad)["problem"]
+
+
+@pytest.mark.parametrize("suffix,rows,ok", [("-u40000", 40000, True), ("-u60000", 60000, True), ("", 20000, True),
+                                            ("-u40000", 20000, False), ("-u40000", 60000, False), ("", 40000, False),
+                                            ("-u60000", 40000, False)])
+def test_updates_suffix_admits_only_its_budget(tmp_path, suffix, rows, ok):
+    """SCHED（2026-12-20）：结果根名末尾 -u40000 / -u60000 = 这个根的步数预算；不写仍是 20000。预算不符的行不进主分数。"""
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, tf=TF, label=LABEL+suffix, updates=rows)])
+    if ok:
+        assert s["problems"] == [] and s["results"][0]["updates"] == rows
+        assert cells(s)["po_jepa_full"]["score"] == pytest.approx(16.25) and cells(s)["po_jepa_full"]["completed_updates"] == rows
+    else:
+        assert not any(e["cells"] for e in s["results"][0]["scenes"].values())
+        assert any(f"步数预算 {rows} 不是这个结果根的 {ladder.parse_root_label(LABEL+suffix)['updates']}" in x for x in s["problems"])
+
+
+@pytest.mark.parametrize("suffix", ["-u20000", "-u12345"])
+def test_invalid_updates_suffix_rejects_the_whole_root(tmp_path, suffix):
+    rows = int(suffix[2:])
+    s = ladder.summarize([ladder_root(tmp_path, full=FULL, tf=TF, label=LABEL+suffix, updates=rows)])
+    assert s["results"][0]["scenes"] == {} and any("步数后缀" in x and suffix in x for x in s["problems"])
+
+
+def test_long_root_mixed_budget_rows(tmp_path):
+    """-u40000 根里混进一条 60000 的 TF：TF 不进主分数、报问题；同根合法的 40000 LF 照出分数。"""
+    root = ladder_root(tmp_path, full=FULL, label=LABEL+"-u40000", updates=40000)
+    write_job(root/"van_der_pol"/"seed1703"/"matched_transformer", "matched_transformer", ratio_distance(TF), updates=60000)
+    s = ladder.summarize([root])
+    assert set(cells(s)) == {"po_jepa_full"} and any("步数预算 60000" in x for x in s["problems"])
+
+
+def test_data_suffix_before_updates_suffix(tmp_path):
+    """-n<条数> 写在 -u<步数> 前面；反过来写，变体对不上，不进主分数。"""
+    for label, ok in ((LABEL+"-n200-u40000", True), (LABEL+"-u40000-n200", False)):
+        b = tmp_path/label
+        write_job(b/"van_der_pol"/"seed1703"/"identity", "identity", identity_distance, dataset="van_der_pol-200", n=200, updates=40000)
+        write_job(b/"van_der_pol"/"seed1703"/"po_jepa_full", "po_jepa_full", ratio_distance(FULL), dataset="van_der_pol-200", n=200,
+                  updates=40000)
+        s = ladder.summarize([b])
+        if ok:
+            assert s["problems"] == [] and (s["results"][0]["dataset_size"], s["results"][0]["updates"]) == ("200", 40000)
+            assert cells(s)["po_jepa_full"]["score"] == pytest.approx(16.25)
+        else:
+            assert not any(e["cells"] for e in s["results"][0]["scenes"].values()) and any("和结果根" in x for x in s["problems"])
+
+
 def test_identity_agree_needs_the_same_windows(tmp_path):
     a = write_job(tmp_path/"a", "identity", identity_distance, nested=False)
     b = write_job(tmp_path/"b", "identity", identity_distance, nested=False, keep=lambda q: q["trajectory_id"] != 36)
@@ -389,11 +447,11 @@ def test_ladder_identity_lines_mirror_the_training_lines():
             assert arg(a, "--output") == f"{root}/{arg(a, '--system')}/seed1703/identity"
         assert f"python tools/summarize_ladder.py --results {root} --output {root}/score-van_der_pol-double_well" in lines
     counts = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,))) for t in jobs.SCALE_TIERS}
-    assert counts == {"1m": 13, "3m": 11, "10m": 11, "30m": 11}     # 运行包 §4 的 grep -c（原 8、1m 10；加 2 条 identity、1 条主分数）
+    assert counts == {"1m": 13, "3m": 11, "10m": 11, "30m": 11, "100m": 11}     # 运行包 §4 的 grep -c（原 8、1m 10；加 2 条 identity、1 条主分数）
     one = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,), scenes=(s,)))
            for t in jobs.SCALE_TIERS for s in ("van_der_pol", "double_well")}
-    assert one == {"1m": 8, "3m": 7, "10m": 7, "30m": 7}           # 单场景（Codex LSCORE1 F4：1m 是 8 条）
-    assert sum(l.startswith("python ") for l in jobs.job_lines("scale-identity", scales=jobs.SCALE_TIERS, scenes=("double_well",))) == 5
+    assert one == {"1m": 8, "3m": 7, "10m": 7, "30m": 7, "100m": 7}           # 单场景（Codex LSCORE1 F4：1m 是 8 条）
+    assert sum(l.startswith("python ") for l in jobs.job_lines("scale-identity", scales=jobs.SCALE_TIERS, scenes=("double_well",))) == 6
 
 
 def test_data_amount_control_has_identity_and_score():

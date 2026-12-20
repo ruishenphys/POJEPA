@@ -27,3 +27,12 @@ tiers:
     dynamics: {dynamic_dim: 256, condition_width: 256, query_dim: 128, spectral_bias_width: 128, spatial_bias_width: 128, action_hidden_width: 256}
     painter: {width: 576, layers: 7, heads: 18, feedforward: 2304}
     transformer: {width: 576, heads: 18, layers: 7, feedforward_candidates: [2408, 2416, 2424]}
+  # SCHED (2026-12-20, LF parameter ladder, Jerry 12-20 01:00 UTC "30M is not necessarily the best size"): one tier above 30m.
+  # Same widening rule as 10m -> 30m: latent width d doubles (256 -> 512; the five dynamics widths follow d: condition = action
+  # hidden = d, query = both bias widths = d/2), painter head width stays 32 (992 = 31 x 32), feedforward 4 x width, one more
+  # layer (7 -> 8). Width 992 x 8 layers is the head-width-32 / 8-layer configuration whose total is closest to 100M
+  # (tools/scale_table.py: PO 101,605,989). TF feedforward candidates bracket the best match (4232: 0.04%; all three within 1%).
+  100m:
+    dynamics: {dynamic_dim: 512, condition_width: 512, query_dim: 256, spectral_bias_width: 256, spatial_bias_width: 256, action_hidden_width: 512}
+    painter: {width: 992, layers: 8, heads: 31, feedforward: 3968}
+    transformer: {width: 992, heads: 31, layers: 8, feedforward_candidates: [4224, 4232, 4240]}

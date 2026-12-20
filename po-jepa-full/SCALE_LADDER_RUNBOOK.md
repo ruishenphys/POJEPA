@@ -22,6 +22,7 @@ Parameter counts, computed from the code (`python tools/scale_table.py --english
 | 3m | 3,143,973 | 45,923 / 90,240 / 1,408 / 3,006,402 | 95.6% | 64 | 192×6 (6, 768) | 192×6 (6, 736) | 3,139,072 | 0.16% |
 | 10m | 10,032,069 | 181,955 / 180,480 / 1,408 / 9,668,226 | 96.4% | 128 | 384×5 (12, 1536) | 384×5 (12, 1552) | 10,020,048 | 0.12% |
 | 30m | 30,459,525 | 724,355 / 360,960 / 1,408 / 29,372,802 | 96.4% | 256 | 576×7 (18, 2304) | 576×7 (18, 2416) | 30,454,160 | 0.02% |
+| 100m | 101,605,989 | 2,890,499 / 721,920 / 1,408 / 97,992,162 | 96.4% | 512 | 992×8 (31, 3968) | 992×8 (31, 4232) | 101,569,440 | 0.04% |
 <!-- scale_table:end -->
 
 `base` is the current small-validation size and is not part of the ladder. The configuration of every tier is `po-jepa-full/configs/train/scale.yaml`.

@@ -11,3 +11,4 @@ jepa_wm_small:
   3m: {mlp_hidden_candidates: [152, 160, 168]}
   10m: {mlp_hidden_candidates: [392, 400, 408]}
   30m: {mlp_hidden_candidates: [680, 688, 696]}
+  100m: {mlp_hidden_candidates: [1248, 1256, 1264]}   # SCHED (2026-12-20): computed by the TIERDW thread from the 100m TF shape (992 x 8, 31 heads)
