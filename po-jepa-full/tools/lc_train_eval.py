@@ -183,8 +183,8 @@ def check_training_run(training_run: Path, identity: dict) -> Path:
     if True:
         rec = json.loads(job.read_text(encoding="utf-8"))
         for k in ("seed", "updates"):
-            if k in rec and rec[k] != identity[k]:
-                raise ValueError(f"--training-run {training_run}: train/job.json has {k}={rec[k]!r}, not {identity[k]!r}")
+            if type(rec.get(k)) is not int or rec[k] != identity[k]:   # Codex LC2-fix1 P1: missing counts as a mismatch
+                raise ValueError(f"--training-run {training_run}: train/job.json has {k}={rec.get(k)!r}, not {identity[k]!r}")
         if rec.get("no_test_eval") is not True:
             raise ValueError(f"--training-run {training_run}: train/job.json is not a train-only run (no_test_eval)")
     return training_run/"train"

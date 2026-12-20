@@ -62,14 +62,17 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=str(ROOT/"configs"/"splits"/"multi_scene_ids.json"))
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--generators", default=",".join(textbook.MULTI_SCENE))
+    ap.add_argument("--train-quota", type=int, default=textbook.SCENE_SPLIT["train"],
+                    help="training ids per scene (1600; 3200 / 6400 for learning-curve add steps). Validation and test "
+                         "stay 200; a larger quota only extends each scene's training prefix (nested)")
     a = ap.parse_args(argv)
-    table, meta = {}, {"schema": "multi-scene-ids-meta/1", "quota": dict(textbook.SCENE_SPLIT), "walked": {}}
+    table, meta = {}, {"schema": "multi-scene-ids-meta/1", "quota": {**textbook.SCENE_SPLIT, "train": a.train_quota}, "walked": {}}
     with ProcessPoolExecutor(a.workers) as pool:
         for g in a.generators.split(","):
             table[g] = {s: {} for s in training_scenes(g)}
             meta["walked"][g] = {}
             for split in SPLITS:
-                got, walked = walk(g, split, pool)
+                got, walked = walk(g, split, pool, a.train_quota if split == "train" else None)
                 for s in got:
                     table[g][s][split] = got[s]
                 meta["walked"][g][split] = {"count": len(walked), "labels": [lab for _, lab in walked],

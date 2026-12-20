@@ -181,6 +181,21 @@ def test_scene_table_loader_refuses_ids_of_another_split(tmp_path):
         REAL_LOAD(p)
     p.write_text(json.dumps({"oscillator_net": {"dumbbell": {"train": [0], "validation": [200000], "test": [210000]}}}))
     assert REAL_LOAD(p)["oscillator_net"]["dumbbell"]["validation"] == [200000]
+    for bad in ({"dumbbell": {"train": [2, 2], "validation": [1600], "test": [1800]}},
+                {"dumbbell": {"train": [5, 2], "validation": [1600], "test": [1800]}},
+                {"dumbbell": {"train": [2], "validation": [1600], "test": [1800]},
+                 "triangle": {"train": [2], "validation": [1601], "test": [1801]}}):
+        p.write_text(json.dumps({"oscillator_net": bad}))
+        with pytest.raises(ValueError):
+            REAL_LOAD(p)
+
+
+def test_make_multi_scene_ids_extends_the_training_prefix(monkeypatch):
+    tool = _tool("make_multi_scene_ids")
+    monkeypatch.setattr(tool, "_label", lambda a: scene_of(*a))
+    small, _ = tool.walk("oscillator_net", "train", None, 200)
+    large, _ = tool.walk("oscillator_net", "train", None, 400)
+    assert all(large[s][:200] == small[s] and len(large[s]) == 400 for s in small)
 
 
 # ---------------------------------------------------------------- evaluation records with populations ----
@@ -525,7 +540,8 @@ def test_rescore_needs_the_same_run_identity(tmp_path, monkeypatch):
     for i, (change, job) in enumerate(((dict(seed=1703), None), (dict(scale="3m"), None), (dict(updates=20000), None),
                                        ({"scene_train_counts": {}}, None), (dict(role="confirm"), None),
                                        (None, dict(seed=1703, updates=500, no_test_eval=True)),
-                                       (None, dict(seed=2703, updates=500)))):
+                                       (None, dict(seed=2703, updates=500)), (None, dict(no_test_eval=True)),
+                                       (None, dict(seed=2703, no_test_eval=True)))):
         sub = tmp_path/f"c{i}"
         assert _rescore(tool, sub, monkeypatch, identity_change=change, job=job) == 2
         assert not (sub/"o").exists()

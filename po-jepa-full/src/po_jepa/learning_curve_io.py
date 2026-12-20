@@ -134,6 +134,15 @@ def load_scene_table(path=None) -> dict:
                     raise ValueError(f"{path}: {g}/{scene} {split} must be a list of ints")
                 if any(textbook.split_of(i) != split for i in ids):
                     raise ValueError(f"{path}: {g}/{scene} {split} holds ids of another split")
+                if ids != sorted(set(ids)):      # Codex LC2-fix1 P2: no repeated or reordered ids
+                    raise ValueError(f"{path}: {g}/{scene} {split} must be strictly increasing (no repeats)")
+        for split in ("train", "validation", "test"):
+            seen = {}
+            for scene, splits in scenes.items():
+                for i in splits[split]:
+                    if i in seen:
+                        raise ValueError(f"{path}: {g} {split} id {i} is listed for {seen[i]} and {scene}")
+                    seen[i] = scene
     return table
 
 
@@ -163,6 +172,8 @@ def resolve_train_ids(generator: str, counts: dict, table=None) -> dict:
             raise ValueError(f"{key}: {counts[key]} training ids wanted, the registered scene table holds {len(ids)} "
                              "(extend it with tools/make_multi_scene_ids.py)")
         out[key] = tuple(ids[:counts[key]])
+        if len(set(out[key])) != counts[key]:
+            raise ValueError(f"{key}: the registered training ids are not distinct")
     return out
 
 
