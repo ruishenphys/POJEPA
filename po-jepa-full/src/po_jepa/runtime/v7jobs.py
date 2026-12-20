@@ -34,7 +34,14 @@ def with_variant(job: dict) -> dict:
     job = job if variant == checks.V7_VARIANT_DEFAULT else dict(job, variant=variant)
     # CTX1-fix1（Codex P2-4）：混合数据的名字记进 mixture 键（dataset 仍是锚数据集），plan_v7._job_env 读回 PO_JEPA_MIXTURE；关时没有这个键
     mixture = data.datasets.mixture()
-    return job if mixture is None else dict(job, mixture=mixture.name)
+    job = job if mixture is None else dict(job, mixture=mixture.name)
+    # P2: per-scene training counts and the smoke tier go into job.json (absent when unset) so that evaluation-only tools
+    # rebuild the same datasets (plan_v7._job_env reads them back)
+    if data.datasets.train_counts():
+        job = dict(job, scene_train_counts=data.datasets.format_train_counts(data.datasets.train_counts()))
+    if data.datasets.smoke_eval_count() is not None:
+        job = dict(job, smoke_eval_count=data.datasets.smoke_eval_count())
+    return job
 
 
 def _model_hash(model) -> str:

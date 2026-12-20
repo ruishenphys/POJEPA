@@ -137,7 +137,7 @@ def build_index():
         for spec in ds.mixture().components:
             with ds.scoped(spec):
                 rows += [MixtureEvaluationQuery(tid,start,t,g,kind,dataset=spec.tag) for tid in spec.split_range("test")
-                         for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs]
+                         for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs if window_fits(start,t)]   # P2：登记上下文数据集同下
         return rows
     # CTX32：登记上下文数据集（64 tick）上，终点超出轨迹的时长不进索引（只有 T = 12 在起点 56 上）；其余数据集每项都留，和以前相同
     return [EvaluationQuery(tid,start,t,g,kind) for tid in ds.active().split_range("test")

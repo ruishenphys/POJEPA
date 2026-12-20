@@ -112,8 +112,9 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     if not set(splits) <= set(encoded):
         raise ValueError(f"{spec.tag} 只编码了 {encoded}，不能用于 {tuple(splits)}（变体测试集只能评测）")
     expected = {t for name in encoded for t in spec.split_range(name)}
-    if spec.train_override is not None:
-        # P2：每场景训练条数（训练编号覆盖）：缓存可以多编（更长的训练前缀、多场景生成器的其他场景），这次用到的编号必须都在
+    if datasets.v14_registered(spec):
+        # P2：v1.4 登记数据集（系统级训练）的缓存可以多编（更长的训练前缀 100000…、多场景生成器的其他场景），也可以只编一段前缀
+        # （encode_v7 --train-count / --eval-count）；这次运行用到的编号（训练覆盖或默认 1600 条、验证、测试）必须都在
         if not expected <= set(manifests):
             raise ValueError(f"v7 trajectory manifest inventory incomplete: {len(expected-set(manifests))} ids of this run's "
                              f"{spec.tag} are not encoded")

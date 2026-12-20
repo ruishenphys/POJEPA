@@ -106,6 +106,11 @@ def _parse():
     parser.add_argument("--splits", default="train,validation,test",
                         help="只编码这些划分；变体测试集用 --splits test（只能用于评测，编号与基础场景测试段一一对应）")
     parser.add_argument("--batch", type=int, default=33, help="每次送进编码器的帧数")
+    parser.add_argument("--train-count", type=int,
+                        help="P2: v1.4 registered datasets only: encode the first N training ids (physlaw.textbook.train_ids: "
+                             "0-1599, then 100000...) instead of the default 1600")
+    parser.add_argument("--eval-count", type=int,
+                        help="P2 smoke tier: v1.4 registered datasets only: encode only the first M validation and test ids (1-200)")
     parser.add_argument("--fake-encoder", action="store_true",
                         help="仅供 CPU 流程测试：用确定性随机投影代替编码器，产物标记为 synthetic，训练入口会拒绝")
     return parser.parse_args()
@@ -115,6 +120,14 @@ def main():
     args = _parse()
     os.environ["PO_JEPA_DATASET"] = (f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
                                      f"{'of'+str(args.id_space) if getattr(args, 'id_space', None) else ''}")
+    # P2: a training prefix / smoke evaluation subset is the same override the training side uses (datasets.apply_train_counts,
+    # apply_smoke_eval); set before po_jepa.datasets is imported (it reads the environment once)
+    for name in ("PO_JEPA_SCENE_TRAIN_COUNTS", "PO_JEPA_SMOKE_EVAL_COUNT", "PO_JEPA_MIXTURE", "PO_JEPA_FEATURES_ROOT"):
+        os.environ.pop(name, None)
+    if args.train_count is not None:
+        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = f"{args.system}={args.train_count}"
+    if args.eval_count is not None:
+        os.environ["PO_JEPA_SMOKE_EVAL_COUNT"] = str(args.eval_count)
     sys.path.insert(0, str(ROOT/"src"))
     import numpy as np
     import torch
@@ -958,6 +971,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                   **({"variant": spec.variant} if spec.variant else {}),
                   **({"id_space": spec.id_space} if spec.id_space is not None else {}),
                   splits=dict(train=spec.train, validation=spec.validation, test=spec.test),
+                  # P2: encoded with --train-count / --eval-count (absent otherwise)
+                  **({"train_count": spec.train} if spec.train_override is not None else {}),
+                  **({"eval_count": spec.eval_count} if spec.eval_count is not None else {}),
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
                   evidence_roles=sorted(roles), **batch_record,
                   **({"tabletop_generator_sha256": next(iter(generators)),

@@ -604,10 +604,6 @@ def apply_smoke_eval(count: int) -> None:
 if _MIXTURE is not None and _MIXTURE.components[0] != _ACTIVE:
     raise ValueError(f"{MIXTURE_ENV}={_MIXTURE.name}: {ENV} must name the mixture's first dataset {_MIXTURE.components[0].tag} "
                      f"(got {_ACTIVE.tag})")
-if _SMOKE_EVAL is not None:
-    apply_smoke_eval(_SMOKE_EVAL)
-if _TRAIN_COUNTS:
-    apply_train_counts(_TRAIN_COUNTS, Path(os.environ[FEATURES_ROOT_ENV]) if os.environ.get(FEATURES_ROOT_ENV) else None)
 
 
 def mixture() -> Mixture | None:
@@ -839,3 +835,10 @@ def donor_id(trajectory_id: int, spec: DatasetSpec | None = None) -> int:
         if test_start_ticks(candidate, spec) == ticks:
             return candidate
     raise ValueError("no test donor shares the recipient's registered start ticks")
+
+
+# P2: the smoke tier and the per-scene training counts are applied last (they validate with v14_registered above)
+if _SMOKE_EVAL is not None:
+    apply_smoke_eval(_SMOKE_EVAL)
+if _TRAIN_COUNTS:
+    apply_train_counts(_TRAIN_COUNTS, Path(os.environ[FEATURES_ROOT_ENV]) if os.environ.get(FEATURES_ROOT_ENV) else None)
