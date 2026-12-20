@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 
 from . import pipeline as P
-from . import readers as rd
 from .scenes import SCENES, generator
 from .slots import coverage_counts, load_slot_inputs, unit_name  # noqa: F401  (re-exported for E3)
 
@@ -39,4 +38,10 @@ def features_dir(features_root, code, split="test") -> Path:
     return Path(features_root)/SCENES[code][0]
 
 
-load_features = rd.load_features
+def load_features(root, tid, allow_development=False) -> np.ndarray:
+    """Encoded cache <root>/<tid:04d>/raw_z.npy with root = features_dir(...), through pipeline.load_z (review E2-fix1
+    F1). Formal by default: a cache without a registered real-encoder provenance raises pipeline.DevelopmentProduct;
+    allow_development=True reads smoke / fake-encoder caches."""
+    from .slots import development_budget
+    root = Path(root)
+    return P.load_z(root.parent, root.name, int(tid), development_budget() if allow_development else None)

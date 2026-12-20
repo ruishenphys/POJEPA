@@ -198,9 +198,10 @@ def concat(tables) -> WindowTable:
     return WindowTable(**arr, meta=meta)
 
 
-def apply_filter(t: WindowTable, sigma_by_code: dict, k_sigma: float = C.K_SIGMA) -> WindowTable:
+def apply_filter(t: WindowTable, sigma_by_code: dict, k_sigma: float = C.K_SIGMA, smoke: bool = False) -> WindowTable:
     """Resolvability filter (supplementary 3.6; PR 14): keep iff ||d_w|| / sqrt(N_w) >= K sigma of the window's scene.
-    System O also drops contact windows (before the filter, counted separately). QA2 also needs eligibility and a donor."""
+    System O also drops contact windows (before the filter, counted separately). QA2 also needs eligibility and a donor.
+    meta.filter records the provenance (K sigma, smoke run); a formal reader checks it (pipeline.check_filter)."""
     sig = np.array([float(sigma_by_code[c]) for c in t.code])
     if not (np.isfinite(sig).all() and (sig > 0).all()):
         raise ValueError("sigma must be finite and positive for every scene")
@@ -209,6 +210,7 @@ def apply_filter(t: WindowTable, sigma_by_code: dict, k_sigma: float = C.K_SIGMA
     t.keep_qa2 = (t.den_qa2 >= line) & ~t.contact & t.eligible & (t.donor >= 0)
     t.meta["sigma_by_code"] = {k: float(v) for k, v in sigma_by_code.items()}
     t.meta["k_sigma"] = float(k_sigma)
+    t.meta["filter"] = {"k_sigma": float(k_sigma), "smoke": bool(smoke)}
     return t
 
 

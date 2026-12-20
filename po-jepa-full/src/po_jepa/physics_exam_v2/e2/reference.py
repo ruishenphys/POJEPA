@@ -106,6 +106,9 @@ def fresh_ids(gen: Generator, group: str, count: int, scan: int = 4000):
                 out.append(tid)
         except (RuntimeError, ValueError):
             continue
+    if len(out) < count:                        # review E2-fix1 F4: never return fewer draws than requested
+        raise ValueError(f"fresh_ids: only {len(out)} of {count} prior ids of group {group} in the first {scan} ids of "
+                         f"PRIOR_IDS {PRIOR_IDS.start}-{PRIOR_IDS.stop-1}; a larger budget needs a registered id block")
     return out
 
 

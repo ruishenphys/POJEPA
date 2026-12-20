@@ -64,6 +64,15 @@ REF_HORIZONS = HEADLINE_HORIZONS              # [自定] SAR / known-form / shor
 ROBUST_PCS = 64                               # [自定] principal directions of the validation features for V1c
 ROBUST_SEED_KIND = {"isotropic": 1, "principal": 2}
 
+# —— SAR prior budget (review E2-fix1 F4; PI decision 2026-12-20) ——
+PRIOR_DRAWS_REGISTERED = 100_000              # registered prior KDE draws per (group, start)
+PRIOR_DRAWS_DEVIATION = "registered-deviation-2026-12-20"   # PI decision 2026-12-20: 400 draws is a registered deviation
+PRIOR_DRAWS_DEVIATION_DRAWS = 400             # ... the only other draw count a formal run accepts, and only with the tag
+
+
+class PriorBudgetNotRegistered(ValueError):
+    """A formal budget whose prior draw count is neither the registered 1e5 nor the declared 2026-12-20 deviation."""
+
 
 @dataclass(frozen=True)
 class Budget:
@@ -77,7 +86,8 @@ class Budget:
     kf_max_iter: int = KF_MAX_ITER
     max_trajectories: int | None = None       # per generator and split; None = all registered ids
     ref_windows: int | None = None            # SAR / known-form windows per generator and split; None = all
-    prior_draws: int = 400                    # [自定] prior KDE draws per (group, start); registered 1e5 (deviation)
+    prior_draws: int = PRIOR_DRAWS_DEVIATION_DRAWS   # prior KDE draws per (group, start); registered 1e5; 400 only via
+    prior_draws_deviation: str | None = PRIOR_DRAWS_DEVIATION  # ... this named deviation (prior_draws_record gate)
     obs_trajectories: int | None = None       # cap on the observation-model / ARX trajectories per generator
     k_sigma: float = K_SIGMA                  # smoke runs with the fake encoder may lower it (recorded); formal: K_SIGMA
     smoke: bool = False
@@ -91,3 +101,17 @@ class Budget:
         return replace(cls(), particles=32, bank_size=64, robust_reps=4, qual_draws=40, qual_boot=200, kf_max_iter=30,
                        max_trajectories=trajectories, ref_windows=2, prior_draws=24,
                        obs_trajectories=trajectories, smoke=True)
+
+
+def prior_draws_record(budget) -> dict:
+    """Prior-budget gate (review E2-fix1 F4). A formal budget must use the registered 1e5 draws, or 400 draws together
+    with prior_draws_deviation == PRIOR_DRAWS_DEVIATION (PI decision 2026-12-20); anything else raises
+    PriorBudgetNotRegistered. A smoke budget may use any count. Returns the record that every output's stamp carries."""
+    n, tag = int(budget.prior_draws), budget.prior_draws_deviation
+    if not budget.smoke and n != PRIOR_DRAWS_REGISTERED and not (n == PRIOR_DRAWS_DEVIATION_DRAWS and
+                                                                 tag == PRIOR_DRAWS_DEVIATION):
+        raise PriorBudgetNotRegistered(
+            f"prior_draws={n} (deviation tag {tag!r}) is neither the registered {PRIOR_DRAWS_REGISTERED} nor the declared "
+            f"deviation {PRIOR_DRAWS_DEVIATION_DRAWS} with tag {PRIOR_DRAWS_DEVIATION!r}; a formal run refuses it")
+    return {"draws": n, "registered": PRIOR_DRAWS_REGISTERED,
+            "deviation": tag if n == PRIOR_DRAWS_DEVIATION_DRAWS else None, "smoke": bool(budget.smoke)}

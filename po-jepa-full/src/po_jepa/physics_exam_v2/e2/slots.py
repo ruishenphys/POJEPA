@@ -222,6 +222,8 @@ def build_slots(e2, system, budget, log=print):
                 idx = {int(r): j for j, r in enumerate(reads["rows"])}
                 ev = np.asarray([pe[idx[int(i)]] for i in rows])
                 checks[f"robust/{rn}/{kind}"] = robust_check(t, rows, ev, d)
+        inv = sar_reference_status(reads, rows, P.is_formal(budget))      # review E2-fix1 F3: kept, flagged
+        arrays["SAR/reference_invalid"] = inv
         min_ok = all(c["ok"] for k, c in checks.items() if k.startswith("min_signal"))
         rob_ok = all(c["ok"] for k, c in checks.items() if k.startswith("robust"))
         (ud/"slots").mkdir(parents=True, exist_ok=True)
@@ -229,11 +231,27 @@ def build_slots(e2, system, budget, log=print):
         summary[key] = {"quantity": q, "horizon": H, "windows": int(len(rows)), "clusters": n,
                         "trajectories_with_windows": int((M > 0).sum()), "second_reader_ok": two,
                         "r2": {g: r2.get(g) for g in groups}, "min_signal_ok": min_ok, "robustness_ok": rob_ok,
+                        "sar_reference_invalid_windows": int(inv.sum()), "sar_reference_ok": bool(not inv.any()),
                         "checks": checks, "D": {p: float(arrays[f"{p}/E1"].sum()/max(M.sum(), 1e-12)) for p in preds}}
-        log(f"slot {key}: {len(rows)} windows, D {summary[key]['D']}, min_signal {min_ok}, robust {rob_ok}, R2 {two}")
+        log(f"slot {key}: {len(rows)} windows, D {summary[key]['D']}, min_signal {min_ok}, robust {rob_ok}, R2 {two}, "
+            f"SAR reference invalid {int(inv.sum())}")
     P._json(ud/"slots"/"summary.json", {"slots": summary, "table_sha256": t.sha256(),
                                         "routing_certified": bool(routing.get("certified")), **P._stamp(budget)})
     return summary
+
+
+def sar_reference_status(reads, rows, formal) -> np.ndarray:
+    """Per scored window: True if its SAR reference is invalid (tempering incomplete, fallback, not run; reads key
+    ref_invalid/SAR from the refs json). The windows stay in the slot; a slot with any is not a valid formal slot
+    (load_slot_inputs raises ReferenceInvalid). Reads without the status: formal raises, development counts invalid."""
+    key = "ref_invalid/SAR"
+    if key not in reads:
+        if formal:
+            raise P.DevelopmentProduct("reads carry no per-window SAR reference status (written before E2-fix2); "
+                                       "rerun the reads stage")
+        return np.ones(len(rows), bool)
+    idx = {int(r): j for j, r in enumerate(reads["rows"])}
+    return np.asarray([bool(reads[key][idx[int(i)]]) for i in rows], bool)
 
 
 def _pooled_and_sub(t, rows, e, d):
@@ -264,6 +282,11 @@ def load_slot_inputs(e2_dir, system, allow_development=False) -> dict:
         if not summ.get("routing_certified"):
             raise P.RoutingNotCertified(f"{system}: router not certified; the formal slots are blocked")
         P.check_same_table(summ, P.load_table(e2_dir, system, "certification"), f"{system} slots")
+        bad = {k: s.get("sar_reference_invalid_windows") for k, s in summ["slots"].items()
+               if s.get("sar_reference_ok") is not True}
+        if bad:                                 # review E2-fix1 F3: an invalid SAR reference is not SAR evidence
+            raise P.ReferenceInvalid(f"{system}: slots with invalid SAR reference windows (or no status) {bad}; the "
+                                     f"formal slot inputs are refused")
         if "strata" not in {f.name for f in fields(certify.SlotInput)} or                 any(s["quantity"] not in certify.NULLS_BY_QUANTITY for s in summ["slots"].values()):
             raise P.DevelopmentProduct(f"{system}: certify.SlotInput has no strata or certify has no nulls for a quantity "
                                        f"(E1 interface pending, review E2-1 item 8); formal slot inputs cannot be "

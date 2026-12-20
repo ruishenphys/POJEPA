@@ -56,8 +56,10 @@ def feats(z, kind: str) -> torch.Tensor:
     return tubelet_probe.readout(z.reshape(-1, TOKENS, WIDTH), kind)
 
 
-def load_features(root, tid: int) -> np.ndarray:
-    """Encoded cache of one trajectory: <root>/<tid:04d>/raw_z.npy, [65, 256, 1408] (ticks 0..64)."""
+def _raw_z(root, tid: int) -> np.ndarray:
+    """Encoded cache of one trajectory: <root>/<tid:04d>/raw_z.npy, [65, 256, 1408] (ticks 0..64). UNCHECKED: the only
+    caller is pipeline.load_z, which checks the encoder provenance first (review E2-fix1 F1); use that (or
+    io.load_features) everywhere else."""
     p = Path(root)/f"{int(tid):04d}"/"raw_z.npy"
     return np.load(p, mmap_mode="r")
 

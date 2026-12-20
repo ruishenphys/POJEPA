@@ -109,6 +109,7 @@ def encode_truth(gen_name: str, ids, root, encoder: Encoder, overwrite=False) ->
         np.save(folder/"states.npy", generator(gen_name).traj(int(tid)).states, allow_pickle=False)
         (folder/"COMPLETE.json").write_text(json.dumps({
             "trajectory_id": int(tid), "generator": gen_name, "fake_encoder": encoder.fake, "writer": "physics_exam_v2.e2.encode",
+            "encoder": getattr(encoder, "name", None), "encoder_sha256": getattr(encoder, "sha256", None),
             "frame_sha256": [hashlib.sha256(f.tobytes()).hexdigest() for f in fr[1:]]}))
         done.append(int(tid))
     return done

@@ -89,21 +89,77 @@ def code_ids(e2, system, code, split, budget=None):
     return ids_table(e2, system, budget)[code][split]
 
 
-_FAKE_FEATURES = {}
+_PROVENANCE = {}
+E2_ENCODE_WRITER = "physics_exam_v2.e2.encode"
+
+
+def _file_sig(folder):
+    out = []
+    for n in ("COMPLETE.json", "manifest.json", "raw_z.npy"):
+        try:
+            st = (folder/n).stat()
+            out.append((n, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            out.append((n, None, None))
+    return tuple(out)
+
+
+def feature_provenance(folder) -> dict:
+    """Encoder provenance of one feature cache (review E2-fix1 F1): {"encoder_sha256", "source", "problem"}; problem is
+    None only with positive evidence of a registered real encoder: COMPLETE.json of e2.encode with encoder_sha256, or an
+    encode_v7 COMPLETE.json whose manifest_sha256 matches manifest.json and whose generation.encoder_checkpoint_sha256
+    is set. The sha must be in encoders.REGISTRY. No COMPLETE.json is no evidence (refused). The memo is keyed by the
+    stat (mtime, size) of COMPLETE.json, manifest.json and raw_z.npy, so a changed cache is checked again."""
+    from ...encoders import REGISTRY
+    from ...runtime.cache import file_sha
+    folder = Path(folder)
+    key = (str(folder), _file_sig(folder))
+    if key in _PROVENANCE:
+        return _PROVENANCE[key]
+    sha, source, problem = None, None, None
+    cp = folder/"COMPLETE.json"
+    if not cp.exists():
+        problem = "no COMPLETE.json (no encoder provenance)"
+    else:
+        c = json.loads(cp.read_text())
+        if c.get("fake_encoder"):
+            problem = "features written by the fake encoder"
+        elif "manifest_sha256" in c:
+            source, mp = "encode_v7 manifest", folder/"manifest.json"
+            if not mp.exists():
+                problem = "COMPLETE.json names a manifest but manifest.json is missing"
+            elif file_sha(mp) != c["manifest_sha256"]:
+                problem = "manifest.json differs from the manifest_sha256 recorded in COMPLETE.json"
+            else:
+                sha = (json.loads(mp.read_text()).get("generation") or {}).get("encoder_checkpoint_sha256")
+        elif c.get("writer") == E2_ENCODE_WRITER:
+            source, sha = E2_ENCODE_WRITER, c.get("encoder_sha256")
+        else:
+            problem = "COMPLETE.json of an unrecognised writer"
+        if problem is None and sha not in {e.checkpoint_sha256 for e in REGISTRY.values()}:
+            problem = (f"encoder checkpoint sha256 {sha} is not a registered encoder (encoders.REGISTRY)" if sha else
+                       "no encoder checkpoint sha256 recorded (fake encoder or a cache older than E2-fix2)")
+    _PROVENANCE[key] = rec = {"encoder_sha256": sha, "source": source, "problem": problem}
+    return rec
+
+
+def check_features(folder, budget):
+    """A formal run reads a feature cache only with a recognised real-encoder provenance (feature_provenance)."""
+    if not is_formal(budget):
+        return None
+    rec = feature_provenance(folder)
+    if rec["problem"]:
+        raise DevelopmentProduct(f"{folder}: {rec['problem']}; a formal run reads only features with a registered "
+                                 f"real-encoder provenance (use a fresh --features-root)")
+    return rec
 
 
 def load_z(features_root, gen, tid, budget=None):
-    """Encoded true frames of one trajectory; a formal run refuses a cache whose COMPLETE.json says fake_encoder."""
+    """Encoded true frames of one trajectory: the only checked feature loader (io.load_features goes through it).
+    A formal run (budget None or formal) refuses caches without a registered real-encoder provenance."""
     folder = Path(features_root)/gen/f"{int(tid):04d}"
-    if is_formal(budget):
-        key = str(folder)
-        if key not in _FAKE_FEATURES:
-            p = folder/"COMPLETE.json"
-            _FAKE_FEATURES[key] = bool(json.loads(p.read_text()).get("fake_encoder")) if p.exists() else False
-        if _FAKE_FEATURES[key]:
-            raise DevelopmentProduct(f"{folder}: features written by the fake encoder; a formal run must not read them "
-                                     f"(use a fresh --features-root)")
-    return rd.load_features(Path(features_root)/gen, int(tid))
+    check_features(folder, budget)
+    return rd._raw_z(Path(features_root)/gen, int(tid))
 
 
 def _json(path, obj):
@@ -112,8 +168,9 @@ def _json(path, obj):
 
 
 def _stamp(budget):
-    return {"budget": asdict(budget), "smoke": bool(budget.smoke), "written": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                                                                          time.gmtime())}
+    """Stamp of every output; the prior-draw record (and gate, C.prior_draws_record) is part of it (review F4)."""
+    return {"budget": asdict(budget), "smoke": bool(budget.smoke), "prior_draws": C.prior_draws_record(budget),
+            "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 class DevelopmentProduct(ValueError):
@@ -122,6 +179,10 @@ class DevelopmentProduct(ValueError):
 
 class RoutingNotCertified(ValueError):
     """The router of a system failed Router.check (readers.py: the slots are not certified (routing))."""
+
+
+class ReferenceInvalid(ValueError):
+    """A formal slot contains windows whose SAR reference is invalid (tempering incomplete, fallback, not run)."""
 
 
 def is_formal(budget) -> bool:
@@ -139,10 +200,31 @@ def check_stamp(meta, budget, what):
         raise DevelopmentProduct(f"{what}: written by a smoke / fake-encoder run (smoke={meta['smoke']}, fake_encoder="
                                  f"{meta.get('fake_encoder')}); a formal run must not read it - use a fresh --e2 / "
                                  f"--features-root")
-    want = asdict(budget if budget is not None else C.Budget.formal())
+    wb = budget if budget is not None else C.Budget.formal()
+    want = asdict(wb)
     if meta["budget"] != want:
         raise DevelopmentProduct(f"{what}: budget stamp {meta['budget']} is not the formal budget {want}")
+    if meta.get("prior_draws") != C.prior_draws_record(wb):
+        raise DevelopmentProduct(f"{what}: prior-draw record {meta.get('prior_draws')} is not "
+                                 f"{C.prior_draws_record(wb)} (review E2-fix1 F4)")
     return meta
+
+
+def check_filter(t, budget, what):
+    """Filter provenance of a window table (review E2-fix1 F2): a formal reader needs keep_* computed by a non-smoke run
+    at the formal K sigma (meta.filter, written by windows.apply_filter); kept windows without a record are refused."""
+    if not is_formal(budget):
+        return
+    k = float((budget if budget is not None else C.Budget.formal()).k_sigma)
+    f = t.meta.get("filter")
+    if f is None:
+        if "k_sigma" in t.meta or bool(np.any(t.keep_qa1)) or bool(np.any(t.keep_qa2)):
+            raise DevelopmentProduct(f"{what}: resolvability filter applied without a filter provenance record; "
+                                     f"rerun the readers stage into a fresh --e2")
+        return
+    if f.get("smoke") or float(f.get("k_sigma", math.nan)) != k or float(t.meta.get("k_sigma", k)) != k:
+        raise DevelopmentProduct(f"{what}: filtered by a development run (filter {f}, k_sigma {t.meta.get('k_sigma')});"
+                                 f" a formal run needs smoke false and K sigma {k}")
 
 
 def check_file(path, budget, what=None):
@@ -199,6 +281,7 @@ def stage_windows(e2, system, budget, splits=tuple(SPLITS), log=print):
 def load_table(e2, system, split, budget=None):
     t = win.WindowTable.load(unit_dir(e2, system)/split)
     check_stamp(t.meta, budget, f"{system}/{split} window table")
+    check_filter(t, budget, f"{system}/{split} window table")
     return t
 
 
@@ -216,6 +299,12 @@ def stage_readers(e2, system, features_root, budget, device="cpu", log=print):
     """R1 + R2 candidates per visible group on validation features, router, sigma per scene, V1c principal directions,
     then the resolvability filter on every split table."""
     ud = unit_dir(e2, system); rdir = ud/"readers"
+    if budget.smoke:                            # review E2-fix1 F2: a smoke run must not re-filter formal tables
+        for split in SPLITS:
+            p = ud/split/"windows.json"
+            if p.exists() and json.loads(p.read_text()).get("smoke") is False:
+                raise DevelopmentProduct(f"{system}/{split}: a smoke run must not re-filter a formal window table "
+                                         f"(it would change keep_* under a formal stamp); use a fresh --e2")
     val = load_table(e2, system, "validation", budget)
     groups = val.meta["trajectory_group"]
     by_group = {}
@@ -286,7 +375,7 @@ def stage_readers(e2, system, features_root, budget, device="cpu", log=print):
     for split in SPLITS:
         if (ud/split/"windows.json").exists():
             t = load_table(e2, system, split, budget)
-            win.apply_filter(t, sig, budget.k_sigma).save(ud/split)
+            win.apply_filter(t, sig, budget.k_sigma, smoke=budget.smoke).save(ud/split)
             log(f"filter {system}/{split}: {win.counts(t)}")
 
 
@@ -413,6 +502,7 @@ def _sar_rows(t, rows, budget):
 
 def stage_refs(e2, system, features_root, split, budget, shard=0, shards=1, log=print):
     ud = unit_dir(e2, system); out = ud/"refs"/split/f"shard{shard}.npz"
+    prior_rec = C.prior_draws_record(budget)          # review E2-fix1 F4: formal = 1e5 or the declared deviation
     t = load_table(e2, system, split, budget)
     if out.exists():
         check_same_table(check_file(out.with_suffix(".json"), budget), t, str(out))
@@ -450,7 +540,12 @@ def stage_refs(e2, system, features_root, split, budget, shard=0, shards=1, log=
         if int(i) in sar_rows:
             key = (g, s-C.CONTEXT)
             if key not in cg["prior"]:
-                cg["prior"][key] = ref_mod.build_prior(G, g, s-C.CONTEXT, ref_mod.fresh_ids(G, g, budget.prior_draws))
+                pr = ref_mod.build_prior(G, g, s-C.CONTEXT, ref_mod.fresh_ids(G, g, budget.prior_draws))
+                if pr.record["draws"] != budget.prior_draws:
+                    raise ValueError(f"prior {g} start {s-C.CONTEXT}: {pr.record['draws']} draws, budget "
+                                     f"{budget.prior_draws}")
+                pr.record["prior_draws"] = prior_rec
+                cg["prior"][key] = pr
             prior = cg["prior"][key]
             rng = np.random.default_rng([C.SAR_SEED, int(tid), s, H])
             for n, fn in (("SAR", ref_mod.sar), ("KF", ref_mod.known_form)):
@@ -479,12 +574,27 @@ def load_refs(e2, system, split, budget=None, table=None):
     parts = sorted((unit_dir(e2, system)/"refs"/split).glob("shard*.npz"))
     if not parts:
         return None
+    ds = []
     for p in parts:
-        check_same_table(check_file(p.with_suffix(".json"), budget), table, str(p))
-    ds = [dict(np.load(p)) for p in parts]
+        meta = check_file(p.with_suffix(".json"), budget)
+        check_same_table(meta, table, str(p))
+        d = dict(np.load(p))
+        for n in ("SAR", "KF"):                     # review E2-fix1 F3: per-window reference status travels with refs
+            d[f"{n}/invalid"] = reference_status(meta, d["rows"], n)
+        ds.append(d)
     rows = np.concatenate([d["rows"] for d in ds])
     order = np.argsort(rows)
     return {k: np.concatenate([d[k] for d in ds])[order] for k in ds[0]}
+
+
+def reference_status(meta, rows, name) -> np.ndarray:
+    """Per row: True if the reference `name` (SAR / KF) of that window is invalid (reference_invalid in the shard json:
+    tempering incomplete, fallback, not run). Rows without a per-window record count as invalid."""
+    w = (meta or {}).get("windows")
+    if w is None or [int(r["row"]) for r in w] != [int(r) for r in rows]:
+        return np.ones(len(rows), bool)
+    return np.asarray([bool((r.get(name) or {"reference_invalid": True}).get("reference_invalid", False)) for r in w],
+                      bool)
 
 
 # ———————————————————— rendering, encoding, reading ————————————————————
@@ -553,9 +663,11 @@ def stage_reads(e2, system, features_root, split, encoder, budget, log=print):
         if (k+1) % 50 == 0:
             log(f"reads {system}/{split}: {k+1}/{len(rows)} ({time.time()-t0:.0f} s)")
     out.parent.mkdir(parents=True, exist_ok=True)
+    status = {f"ref_invalid/{n}": refs[f"{n}/invalid"] for n in ("SAR", "KF")} if refs is not None else {}
     np.savez_compressed(out, rows=rows, **R, **{f"projected/{p}": v for p, v in projected.items()},
-                        **{f"robust/{k}": v for k, v in robust.items()})
+                        **{f"robust/{k}": v for k, v in robust.items()}, **status)
     _json(out.with_suffix(".json"), {"table_sha256": t.sha256(), "readers": reader_names, "predictors": names,
+                                     "reference_invalid": {k: int(v.sum()) for k, v in status.items()},
                                      "encoder": getattr(encoder, "name", None), "fake_encoder": bool(encoder.fake),
                                      "encoder_sha256": getattr(encoder, "sha256", None), **_stamp(budget),
                                      "seconds": round(time.time()-t0, 1)})
