@@ -120,6 +120,11 @@ VALIDATION = experiments.BLOCKS["validation"]           # 1600..1799, fixed for 
 TEST = experiments.BLOCKS["test"]                       # 1800..1999, fixed for every training size
 EXTENSION = experiments.BLOCKS["train_extension"]       # 100000.. : extra training ids only (learning curve says "more")
 MAX_TRAIN = len(TRAIN)+len(EXTENSION)
+VALIDATION_EXTENSION = experiments.BLOCKS["validation_extension"]   # 200000.. : multi-scene generators only
+TEST_EXTENSION = experiments.BLOCKS["test_extension"]               # 210000.. : multi-scene generators only
+# per-scene split sizes (spec v1.4 §4); a multi-scene generator gives each of its scenes these counts (SPLIT-mixed)
+SCENE_SPLIT = {"train": len(TRAIN), "validation": len(VALIDATION), "test": len(TEST)}
+MULTI_SCENE = tuple(dict.fromkeys(s.generator for s in SCENES if s.scene is not None))   # oscillator_net, unequal_collisions
 
 
 def train_ids(n_train: int = len(TRAIN)) -> tuple:
@@ -134,6 +139,57 @@ def train_ids(n_train: int = len(TRAIN)) -> tuple:
     return tuple(head)+tuple(tail)
 
 
+def split_order(split: str) -> tuple:
+    """The id order of a split, from which a scene takes a prefix (SPLIT-mixed, Jerry 2026-12-20 01:06 UTC option 丙):
+    train = train_ids order (0..1599, then 100000..), validation = 1600..1799 then 200000..209999, test = 1800..1999 then
+    210000..219999. A one-scene generator only ever reads the first 1600 / 200 / 200 (its ids are unchanged); a scene of a
+    multi-scene generator takes the first ids of the order whose accepted trajectory is that scene (scene_ids)."""
+    if split == "train":
+        return train_ids(MAX_TRAIN)
+    if split == "validation":
+        return tuple(VALIDATION)+tuple(VALIDATION_EXTENSION)
+    if split == "test":
+        return tuple(TEST)+tuple(TEST_EXTENSION)
+    raise ValueError(f"split must be train, validation or test, got {split!r}")
+
+
+def accepted_scene(generator: str, trajectory_id: int) -> str:
+    """Scene (generator_scene_id suffix) of a multi-scene generator's accepted trajectory (simulation; physlaw.v14_dataset).
+    The accepted attempt counts: a rejected attempt regenerates the trajectory and may draw another scene."""
+    from . import v14_dataset
+    sid = v14_dataset.accepted(generator, int(trajectory_id), "train", None).setup.meta.get("generator_scene_id")
+    g, sep, scene = str(sid).partition("/")
+    if g != generator or not sep:
+        raise ValueError(f"{generator} id {trajectory_id}: generator_scene_id {sid!r}")
+    return scene
+
+
+def scene_ids(generator: str, scene: str | None, split: str, n: int | None = None, label_of=None) -> tuple:
+    """The ids of one scene in one split, in split_order (nested: a smaller n is a prefix of a larger n).
+    One-scene generator (scene None): the first n of split_order (train_ids(n), 1600..1600+n-1, 1800..1800+n-1).
+    Scene of a multi-scene generator: the first n ids of split_order whose accepted scene is `scene`; label_of(id) -> scene
+    (default accepted_scene by simulation; callers holding encoded manifests may pass a reader of
+    controls.schedule.generator_scene_id, which is the same accepted label). n defaults to SCENE_SPLIT[split]."""
+    n = SCENE_SPLIT[split] if n is None else n
+    order = split_order(split)
+    if type(n) is not int or not 1 <= n <= len(order):
+        raise ValueError(f"n must be an int in [1, {len(order)}]")
+    if scene is None:
+        if generator in MULTI_SCENE:
+            raise ValueError(f"{generator} draws its scene per trajectory: name the scene")
+        return order[:n]
+    if (generator, scene) not in SCENE_OF_PAIR:
+        raise ValueError(f"{(generator, scene)!r} is not a catalog training scene")
+    label_of = label_of or (lambda t: accepted_scene(generator, t))
+    out = []
+    for t in order:
+        if label_of(t) == scene:
+            out.append(t)
+            if len(out) == n:
+                return tuple(out)
+    raise ValueError(f"{generator}/{scene}: only {len(out)} of {n} {split} ids in the registered blocks")
+
+
 def count_to_train(count: int) -> int:
     """Total trajectories of a scene (>= 2000) -> training trajectories: validation and test stay 200 + 200."""
     if type(count) is not int or count < BASE_COUNT:
@@ -142,15 +198,16 @@ def count_to_train(count: int) -> int:
 
 
 def split_of(trajectory_id: int) -> str:
-    """train (0..1599 and the extension block), validation (1600..1799) or test (1800..1999). Any other id is not a dataset
+    """train (0..1599 and the extension block), validation (1600..1799, and 200000.. for the scenes of a multi-scene generator)
+    or test (1800..1999, and 210000..). Any other id is not a dataset
     trajectory of a scene (certification, exam check, experiment groups, … have their own blocks in experiments.BLOCKS)."""
     if type(trajectory_id) is not int:
         raise ValueError("trajectory ids are ints")
     if trajectory_id in TRAIN or trajectory_id in EXTENSION:
         return "train"
-    if trajectory_id in VALIDATION:
+    if trajectory_id in VALIDATION or trajectory_id in VALIDATION_EXTENSION:
         return "validation"
-    if trajectory_id in TEST:
+    if trajectory_id in TEST or trajectory_id in TEST_EXTENSION:
         return "test"
     raise ValueError(f"id {trajectory_id} is not a dataset trajectory of a scene (block {experiments.block_of(trajectory_id)})"
                      if any(trajectory_id in r for r in experiments.BLOCKS.values())

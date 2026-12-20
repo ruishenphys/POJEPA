@@ -45,7 +45,15 @@ BLOCKS = {
     "dry_run": range(30000, 32000),                     # preview set of the S0–S8 dry run (tunable, looked at repeatedly)
     "unaimed_m3": range(40000, 40200),                  # §3.4 item 5: M3 trajectories with fully random (unaimed) initial values
     "train_extension": range(100000, 200000),           # v1.4 §4: extra training ids when a scene's learning curve asks for
-                                                        # more (physlaw.textbook.train_ids); validation / test never grow
+                                                        # more (physlaw.textbook.train_ids); also the training ids of the
+                                                        # scenes of a multi-scene generator (textbook.scene_ids)
+    # SPLIT-mixed (Jerry 2026-12-20 01:06 UTC, option 丙): a multi-scene generator (M1 oscillator_net, M3 unequal_collisions)
+    # draws its scene per trajectory, so each of its scenes takes 1600 / 200 / 200 ids from the generator's split orders;
+    # its validation and test orders continue in these blocks after 1600-1799 / 1800-1999 (textbook.split_order). One-scene
+    # generators never use them.
+    "validation_extension": range(200000, 210000),
+    "test_extension": range(210000, 220000),
+    "exam_check_extension": range(220000, 230000),   # E2 certification ids of multi-scene generators (CERTIFICATION_EXTENSION)
 }
 PREDICTION_START = 32                                   # G2 branch point (after the common 32-tick history)
 
