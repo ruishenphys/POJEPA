@@ -376,9 +376,9 @@
         "train_step"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "f3bbe58b16fcbf7ff991084b5a4d9623c979c68d15784fe7c37ab635ef7435d9",
+      "candidate_sha256": "5d51e3df0c38928dcfa30cfffced1dc84623154bf092b2a5ffe9ee9b4bcf0a93",
       "comment_cleanup_baseline_sha256": "0ef052987ce4034221c4f6f8956b08ab06999757349352e7b51a848e8027b444",
-      "executable_ast_sha256": "755e99db40f83310c1c5c4bdfb90d2aa3fbb00107d41b1d8156ca0f9464e84bc",
+      "executable_ast_sha256": "2c667742426d29eb7626fb229346fd90f4637f561772069ddad3245c2c2b9f24",
       "prior_operation": "dependency_closure_and_resource_relocation",
       "v4_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71",
       "v7_previous_candidate_sha256": "337c38c20454209a199adadebc9b907aa5ec921a93b58f308ca1f8f681a5cc71"

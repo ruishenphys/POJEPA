@@ -1136,3 +1136,18 @@ def test_wave_rate_is_not_the_power_iteration_lower_bound():
     assert row["std"]["T8"]["max"] == pytest.approx(.9173468, abs=1e-5)
     assert row["std_field_only"]["T8"]["max"] == pytest.approx(.4640541, abs=1e-5)
     assert row["std"]["T8"]["windows"] == row["std_field_only"]["T8"]["windows"] == 50
+
+
+@pytest.mark.parametrize("frames,time", [(4, "on"), (4, "off"), (32, "off"), (0, "on")])
+def test_calibration_parameter_lock_accepts_the_scene_context(frames, time):
+    """2026-12-20 vast learning-curve smoke: run.py calibrate with --scene-context 32 stopped in training._parameters
+    ("complete predictor parameter names/order must remain unchanged and unique") because the scene modules were not
+    listed. The lock now lists them last, in the model's own order; without a scene the list is unchanged."""
+    from po_jepa.runtime import training
+    model = make_ctx(frames, time)
+    names = [n for n, _ in training._parameters(model)]
+    assert names == [n for n, _ in model.named_parameters()]
+    assert any(n.startswith("scene_modulation.") for n in names)
+    assert any(n.startswith("scene_encoder.") for n in names) == (frames > 0)
+    tail = [n for n in names if n.startswith("scene_")]
+    assert names[-len(tail):] == tail                      # built after every other parameter
