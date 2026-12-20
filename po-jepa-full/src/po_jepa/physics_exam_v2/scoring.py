@@ -46,6 +46,9 @@ def columns(table):
     cols = {k: np.asarray(v) for k, v in cols.items()}
     if "code" not in cols:
         raise ValueError("window table needs a 'code' (scene) column")
+    alias = {} if isinstance(table, dict) else (getattr(table, "meta", None) or {}).get("scene_alias") or {}
+    if alias:                               # a Stage 1 scene read from an E2 system unit (pendulum = O2)
+        cols["code"] = np.asarray([alias.get(str(c), str(c)) for c in cols["code"]])
     W = cols["code"].shape[0]
     cols.setdefault("earliest_ok", np.ones(W, bool))
     cols.setdefault("donor", np.zeros(W, np.int64))
@@ -75,17 +78,28 @@ def load_e2_table(e2, unit, split, dev=False):
     F1): the content sha256 (WindowTable.load), the budget stamp (check_stamp: smoke, fake encoder, budget, prior
     draws) and the filter provenance (check_filter); then the table's own system and split must be the requested ones.
     Formal by default; dev=True passes E2's development budget, so smoke / fake-encoder products are read (every result
-    built on them is exploratory). A unit E2 has no pipeline for is readable in development mode only. Raises
+    built on them is exploratory). The pendulum is read from E2 unit O (scene O2 rows, codes relabelled through
+    meta.scene_alias in columns()). A unit E2 has no source for is readable in development mode only. Raises
     TableNotAdmissible."""
     from .e2 import pipeline as P
     from .e2.slots import development_budget
     from .e2.windows import WindowTable
-    if unit in P.DIRNAME:
-        folder = P.unit_dir(e2, unit)/split
+    from .e2_boundary import E2_SOURCE, e2_source
+    if unit in P.DIRNAME or unit in E2_SOURCE:
+        src, code = e2_source(unit)         # pendulum: E2 unit O, scene O2 (Codex E3-fix2 R2)
+        folder = P.unit_dir(e2, src)/split
         try:
-            t = P.load_table(e2, unit, split, development_budget() if dev else None)
+            t = P.load_table(e2, src, split, development_budget() if dev else None)
         except P.DevelopmentProduct as e:
             raise TableNotAdmissible(str(e)) from e
+        if code is not None:
+            why = table_identity_problems(t.meta, src, split, formal=not dev)
+            if why:
+                raise TableNotAdmissible(f"{folder}: " + "; ".join(why))
+            t = t.select(np.asarray([str(c) == code for c in t.code]))
+            if not len(t):
+                raise TableNotAdmissible(f"{folder}: no window of scene {code} ({unit})")
+            t.meta.update(system=unit, e2_unit=src, scene_alias={code: unit})
     else:
         folder = Path(e2)/registry.SYSTEM_DIRNAME[unit]/split
         if not dev:

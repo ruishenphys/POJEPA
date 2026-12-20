@@ -158,7 +158,11 @@ def _save_table(root, unit, cols, split="test", meta=None):
 
 def _write_unit(root, unit, arms, seeds=(1703, 1704, 1705), per_scene=30, levels=None):
     cols = Y.window_table(unit, per_scene=per_scene)
-    tsha = _save_table(root, unit, cols)
+    if unit == "pendulum":          # E2 holds the pendulum as scene O2 of unit O (<e2>/vibration; Codex E3-fix2 R2)
+        o2 = np.full(len(cols["code"]), "O2")
+        tsha = _save_table(root, "O", {**cols, "code": o2, "group": o2})
+    else:
+        tsha = _save_table(root, unit, cols)
     for arm in arms:
         for sd in seeds:
             sh = Y.answer_sheet(cols, (levels or {}).get(arm, .1), seed=sd)
@@ -411,7 +415,7 @@ def test_synthetic_window_table_follows_e2_arrays(tmp_path):
 def test_judge_formal_table_goes_through_e2_checks(tmp_path, change):
     """F1: a smoke / fake-encoder / development-filter / other-budget / other-split / other-system table is refused in
     formal mode even with a correct content sha256; development mode reads development products but not a table of
-    another split or system; a unit without an E2 pipeline is development only."""
+    another split or system; the pendulum is read from E2 unit O (scene O2) with the same checks."""
     import judge_exam
     cols = Y.window_table("K", per_scene=3)
     _save_table(tmp_path, "K", cols)
@@ -424,10 +428,9 @@ def test_judge_formal_table_goes_through_e2_checks(tmp_path, change):
             judge_exam.load_table(tmp_path/"e2", "K", "test", dev=True)
     else:
         assert judge_exam.load_table(tmp_path/"e2", "K", "test", dev=True)[2] == sha
-    _save_table(tmp_path, "pendulum", Y.window_table("pendulum", per_scene=2))
-    with pytest.raises(SystemExit, match="no checked loader"):
-        judge_exam.load_table(tmp_path/"e2", "pendulum", "test")
-    judge_exam.load_table(tmp_path/"e2", "pendulum", "test", dev=True)
+    # the pendulum has no E2 unit: it is E2 scene O2 of unit O (vibration), read formally through E2's checks (R2)
+    _save_table(tmp_path, "O", Y.window_table("O", per_scene=2))
+    judge_exam.load_table(tmp_path/"e2", "pendulum", "test")
 
 
 def test_answer_sheet_uses_e2_checked_loaders(tmp_path):
@@ -526,3 +529,103 @@ def test_certify_exam_dev_reaches_e2_loaders(tmp_path, monkeypatch):
     assert calls[:2] == [("in", "double_well", {"allow_development": False}), ("cov", "double_well", {"budget": None})]
     with pytest.raises(SystemExit, match="jointly"):
         certify_exam.main(base + ["--system", "kinematics,newton", "--dev"])
+
+
+# ---- E3-fix3: Stage 1 inputs from E2's real output layout (Codex E3-fix2 R1, R2) ----
+
+def _write_e2_slots(root, unit, inputs, cert_sha):
+    """Slot inputs written as E2 build_slots does (<e2>/<dirname>/slots/<key>.npz + summary.json, formal stamp)."""
+    from po_jepa.physics_exam_v2.e2 import constants as E2C
+    from po_jepa.physics_exam_v2.e2 import pipeline as P
+    from po_jepa.physics_exam_v2.e2.slots import NULLS
+    d = root/"e2"/P.DIRNAME[unit]/"slots"
+    d.mkdir(parents=True, exist_ok=True)
+    summ = {}
+    for s, si in inputs.items():
+        w = si.sar_windows
+        a = {"M": si.M, "trajectory_ids": si.trajectory_ids, "cluster": w.cluster, "den": w.den, "SAR/err": w.err,
+             "N4/err": si.n4_windows.err, "strata": np.asarray(si.strata if si.strata is not None
+                                                                 else [unit]*len(si.M)).astype(str)}
+        for p, pr in [("oracle", si.oracle), ("SAR", si.sar)] + [(k, si.nulls[k]) for k in NULLS[s.quantity]
+                                                                  if k != "N1"]:
+            a[f"{p}/E1"] = pr.E1
+        key = J.Slot(unit, s.quantity, s.horizon).key
+        np.savez(d/f"{key.replace('/', '_')}.npz", **a)
+        summ[key] = {"quantity": s.quantity, "horizon": s.horizon, "second_reader_ok": False, "min_signal_ok": True,
+                     "robustness_ok": True, "sar_reference_ok": True, "sar_reference_invalid_windows": 0}
+    (d/"summary.json").write_text(json.dumps({"slots": summ, "table_sha256": cert_sha, "routing_certified": True,
+                                              **P._stamp(E2C.Budget.formal())}))
+
+
+def _e2_stage1(root):
+    """A formal-stamped E2 output in E2's real layout for the double well (<e2>/double_well) and unit O
+    (<e2>/vibration, which holds the pendulum as scene O2): window tables (certification, test) and slot inputs."""
+    for unit in ("double_well", "O"):
+        cols = Y.window_table(unit, seed=4, per_scene=70)
+        cert = _save_table(root, unit, cols, split="certification")
+        _save_table(root, unit, cols, split="test")
+        inp = (Y.system_certification_inputs(units=("O",), seed=5, per_scene=70) if unit == "O" else
+               {s: v for s, v in Y.certification_inputs(seed=5, n=70).items() if s.scene == "double_well"})
+        _write_e2_slots(root, unit, inp, cert)
+    return root/"e2"
+
+
+def test_double_well_coverage_from_real_e2_counts(tmp_path):
+    """R1: E2's real coverage_counts on a double-well test table in E2's layout reach certify.coverage (no TypeError);
+    QA2 uses E2's filtered windows / trajectories; the crossing count is never the total trajectory count."""
+    import certify_exam
+    from po_jepa.physics_exam_v2 import e2_boundary as B
+    e2 = _e2_stage1(tmp_path)
+    inputs, counter = certify_exam.hooks()
+    raw = counter(e2, "double_well", budget=None)
+    cov = B.coverage_counts(counter, e2, "double_well")
+    q2 = J.Slot("double_well", "QA2", 8).key
+    assert cov[q2] == dict(crossing_trajectories=None, qa2_windows=raw[q2]["windows"],
+                           qa2_trajectories=raw[q2]["trajectories"]) and raw[q2]["windows"] >= 100
+    inp = B.load_slot_inputs(inputs, e2, "double_well")
+    rec = certify_exam.certify_unit(inp, raw, "double_well", 1, 2, dict(draws=3, boot=10, outer=1, inner=2))
+    assert all(not c["ok"] and "dw_crossing_trajectories<20" in c["reasons"] for c in rec["coverage"].values())
+    assert rec["coverage"][q2]["reasons"] == ["dw_crossing_trajectories<20"]      # QA2 counts suffice
+    ok, why = C.coverage(J.Slot("double_well", "QA2", 8),
+                         **B.scene_coverage(J.Slot("double_well", "QA2", 8), {**raw[q2], "crossing_trajectories": 25}))
+    assert ok and not why
+
+
+def test_stage1_joint_certification_cli_on_real_e2_layout(tmp_path, monkeypatch):
+    """R2: the joint Stage 1 command reads the double well (<e2>/double_well) and the pendulum (E2 unit O, dirname
+    vibration, scene O2) through E2's real formal loaders; the pendulum slots hold only the O2 trajectories."""
+    import certify_exam
+    from po_jepa.physics_exam_v2.e2 import pipeline as P
+    e2 = _e2_stage1(tmp_path)
+    assert "pendulum" not in P.DIRNAME
+    monkeypatch.setattr(certify_exam, "FORMAL", dict(draws=3, boot=10, outer=1, inner=2))
+    out = tmp_path/"stage1"/"record.json"
+    certify_exam.main(["--e2", str(e2), "--system", "double_well,pendulum", "--mc-seed", "1", "--outer-seed", "2",
+                       "--out", str(out)])
+    rec = json.loads(out.read_text())
+    assert sorted(e["slot"] for e in rec["slots"]) == sorted(s.key for s in J.slots_of(list(R.STAGE1_SCENES)))
+    assert all(len(e["family"]) == 8 for e in rec["slots"])
+    from po_jepa.physics_exam_v2 import e2_boundary as B
+    inputs, _ = certify_exam.hooks()
+    pend = B.load_slot_inputs(inputs, e2, "pendulum")
+    o = inputs(e2, "O")
+    for s, si in pend.items():
+        so = o[J.Slot("O", s.quantity, s.horizon)]
+        keep = np.asarray(so.strata) == "O2"
+        assert len(si.M) == keep.sum() == 70 and np.allclose(si.M, so.M[keep])
+        assert np.allclose(si.sar.E1, so.sar.E1[keep]) and set(si.strata) == {"pendulum"}
+        assert si.sar_windows.cluster.max() < len(si.M) and len(si.sar_windows.err) < len(so.sar_windows.err)
+
+
+def test_pendulum_window_table_from_e2_unit_o(tmp_path):
+    """R2: the judge reads the pendulum test table from E2 unit O through pipeline.load_table (formal checks kept),
+    rows of scene O2 only, scored as the pendulum scene; a smoke O table is refused formally."""
+    e2 = _e2_stage1(tmp_path)
+    t, folder = S.load_e2_table(e2, "pendulum", "test")
+    assert folder.parts[-2:] == ("vibration", "test") and set(map(str, t.code)) == {"O2"}
+    assert t.meta["system"] == "pendulum" and set(S.columns(t)["code"]) == {"pendulum"}
+    assert S.slot_mask(t, J.Slot("pendulum", "QA1", 8)).sum() > 0
+    _save_table(tmp_path, "O", Y.window_table("O", seed=4, per_scene=70), meta={"smoke": True})
+    with pytest.raises(S.TableNotAdmissible):
+        S.load_e2_table(e2, "pendulum", "test")
+    assert len(S.load_e2_table(e2, "pendulum", "test", dev=True)[0]) == len(t)

@@ -12,7 +12,10 @@ Runs on the certification set only, before any model output is opened: the Monte
 tier vectors per Holm family (16 per system, 64 for C), the fixed point and selection (addendum T4), the borderline
 annotation and the frozen coverage check (supplementary 5.3 / 4.3 for systems, prereg 12.4 for the double well). Inputs
 come from E2: `load_slot_inputs(e2_dir, system) -> {Slot: SlotInput}` and `coverage_counts(e2_dir, system) -> {slot key:
-dict}` (keyword arguments of certify.coverage_system for systems, of certify.coverage for the double well).
+dict}`, both through po_jepa.physics_exam_v2.e2_boundary (Codex E3-fix2 R1, R2): a system keeps E2's entry
+(certify.coverage_system); a Stage 1 slot gets certify.coverage keyword arguments from E2's real coverage entry (QA2
+windows / trajectories; the double-well crossing count only if E2 supplies it). The pendulum has no E2 unit of its own:
+it is read from E2 unit O (dirname vibration), scene O2, through E2's checked loaders.
 
 The two Stage 1 main scenes form one Holm family (R1): certify them together with --system double_well,pendulum (one
 record, all eight slots, 256 tier vectors; written to <cert>/stage1/record.json). Every slot entry records the family it
@@ -33,6 +36,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO/"src"))
 
 from po_jepa.physics_exam_v2 import certify as C          # noqa: E402
+from po_jepa.physics_exam_v2 import e2_boundary as B     # noqa: E402
 from po_jepa.physics_exam_v2 import judge as J            # noqa: E402
 from po_jepa.physics_exam_v2 import registry as R         # noqa: E402
 from po_jepa.physics_exam_v2 import stats                 # noqa: E402
@@ -95,7 +99,7 @@ def certify_unit(inputs, counts, unit, mc_seed, outer_seed, sizes, allocation=No
         elif R.unit(s.scene).kind == "system":
             checks[s.key] = C.coverage_system(s, **c)
         else:
-            checks[s.key] = C.coverage(s, **c)
+            checks[s.key] = C.coverage(s, **B.scene_coverage(s, c))    # E2's real entry or kwargs (R1)
     return C.annotate_coverage(rec, checks)
 
 
@@ -121,8 +125,9 @@ def main(argv=None):
     # --dev reaches E2's loaders: development products are read only then (Codex E3-fix1 F5); formal keeps E2's default
     inputs, counts = {}, {}
     for u in units:
-        inputs.update(load_inputs(a.e2, u, allow_development=bool(a.dev)))
-        counts.update(load_counts(a.e2, u, budget=dev_budget() if a.dev else None))
+        # E2 unit of u (pendulum: unit O, scene O2; Codex E3-fix2 R2) and Stage 1 coverage kwargs (R1)
+        inputs.update(B.load_slot_inputs(load_inputs, a.e2, u, allow_development=bool(a.dev)))
+        counts.update(B.coverage_counts(load_counts, a.e2, u, budget=dev_budget() if a.dev else None))
     rec = certify_unit(inputs, counts, units, a.mc_seed, a.outer_seed, DEV if a.dev else FORMAL, allocation=alloc)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)

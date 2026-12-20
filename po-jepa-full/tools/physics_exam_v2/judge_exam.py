@@ -9,6 +9,7 @@ the collapse-check exclusions and the exam manifest, and writes the judgement, t
 
 Layout (unit directory names: registry.SYSTEM_DIRNAME, e.g. 'kinematics'):
 - window table:  <e2>/<unit dir>/<split>/windows.{npz,json} (E2 WindowTable.save; columns in scoring.py)
+                 (the pendulum: <e2>/vibration/<split>, scene O2 rows; scoring.load_e2_table, e2_boundary.py)
 - certification: <cert>/<unit dir>/record.json (certify_exam.py); the two Stage 1 scenes judged together need the
                  joint record <cert>/stage1/record.json (certify_exam.py --system double_well,pendulum)
 - answer sheet:  <answers>/<unit dir>/<arm name>/s<seed>/answer.{npz,json} (answer_sheet.py)
