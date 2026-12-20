@@ -51,6 +51,13 @@ Replacement seeds: `--reserve arm:unit:seed` for comparator arms only (TF, JEPA-
 1707; the collapse table prints the list. `--threads N` prefixes `PO_JEPA_THREADS=N` (CPU oversubscription seen on vast:
 1.8 % GPU utilisation).
 
+GPU card list: training accepts only a full RTX 4090 or A100 unless `PO_JEPA_PORTABLE=1` is exported before the job script
+runs (environment.py, C8). Any other card (the RTX PRO 5000 / 6000 of the vast smoke on 2026-12-20, the supervisors' PRO
+6000 cluster) stops the first `train` / `lc` step with "F03 target requires full RTX4090 or full A100 ... set
+PO_JEPA_PORTABLE=1". Portable mode also relaxes the pinned dependency versions and same-card resume; every relaxation is
+recorded in the products (`portable_unlisted_gpu`, `portable_version_mismatches`, both runtime.json on resume). Mathematics,
+losses, random streams and selection do not change. Calibration does not read the card list (it ran without the variable).
+
 ## Smoke profile
 
 `--profile smoke`: every block, one seed (1703), P2's smoke tier (500 updates, `--smoke-eval-count 10`),
