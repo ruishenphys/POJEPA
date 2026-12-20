@@ -660,3 +660,58 @@ def test_pendulum_answer_sheet_loads_the_readers_of_e2_unit_o(tmp_path):
         with pytest.raises(Stop):
             answer_sheet.write_sheet("run", "f", tmp_path/"e2", system, "lf_full", 1, "test", tmp_path/"o", h=h, dev=True)
     assert seen == [("O", {"allow_development": True})]*2
+
+
+def test_pendulum_answer_sheet_routes_through_the_o_router_end_to_end(tmp_path):
+    """Codex E3-fix5 P3: the whole write_sheet flow for the pendulum, past the reader load. The O router holds O1 and
+    O2 groups; the pendulum's contexts sit at the O2 centroid, so every row is read by the O2 reader (never O1), the
+    sheet's scene is 'pendulum' and it records the O2 table it answered."""
+    import answer_sheet
+    from po_jepa.physics_exam_v2.e2.windows import WindowTable
+    _save_table(tmp_path, "O", Y.window_table("O", per_scene=3), meta={"smoke": True})
+    table, _ = S.load_e2_table(tmp_path/"e2", "pendulum", "test", dev=True)
+    nb = int(np.max(table.n_bodies))
+    used = []
+
+    class Reader(_Reader):
+        def __init__(self, g):
+            super().__init__(nb)
+            self.g, self.record = g, {"group": g}
+
+        def read(self, z):
+            used.append(self.g)
+            return super().read(z)
+
+    class Router:
+        record = {"groups": ["O1/n1", "O2/n1"]}
+        centroids = {"O1/n1": -1.0, "O2/n1": 1.0}
+
+        def route(self, d):
+            return np.asarray([min(self.centroids, key=lambda g: abs(self.centroids[g] - float(x))) for x in d])
+
+    loads = []
+
+    def load_readers(e2, unit, **k):
+        loads.append(unit)
+        return {g: (Reader(g), Reader(g)) for g in Router.centroids}, Router()
+
+    rng = np.random.default_rng(0)
+    feats = {}
+
+    def load_features(root, tid, **k):
+        assert root == ("feat", "O2", "test")
+        return feats.setdefault(tid, 1.0 + 0.01*rng.normal(size=(65, 1, 2)))       # contexts near the O2 centroid
+
+    h = dict(load_table=S.load_e2_table, load_readers=load_readers, features_dir=lambda r, c, s: (r, c, s),
+             load_features=load_features, scene_actions=lambda c, t, s: np.zeros((64, 2)),
+             descriptor=lambda zc: np.asarray(zc).mean(), load_predictor=lambda run: "predictor",
+             predict_windows=lambda p, zc, uc, uf, st: zc[:, -1:] + np.cumsum(uf, 1)[:, :, None, :])
+    dest = answer_sheet.write_sheet("run", "feat", tmp_path/"e2", "pendulum", "lf_full", 1703, "test", tmp_path/"o",
+                                    h=h, log=lambda *a: None, dev=True)
+    assert loads == ["O"] and set(used) == {"O2/n1"}
+    sheet = A.AnswerSheet.load(dest)
+    assert dest.parts[-3:] == (R.SYSTEM_DIRNAME["pendulum"], "lf_full", "s1703")
+    assert set(map(str, sheet.scene)) == {"pendulum"} and len(sheet.scene) == len(table)
+    assert sheet.meta["window_table_sha256"] == table.sha256() and isinstance(table, WindowTable)
+    assert set(sheet.meta["readers"]) == {"O1/n1", "O2/n1"}
+    assert np.isfinite(sheet.y_r1).all()
