@@ -40,7 +40,7 @@ def main(argv=None):
                         help='v7：物理系统')
     parser.add_argument('--variant',default='',help='v7 可调数据集的调节项，例如 gain=2,axes=x；须与编码时相同（见 src/po_jepa/variants.py）')
     parser.add_argument('--trajectories',type=int,required=True,choices=(200,500,2000,8000),help='v7：轨迹总条数（划分 80/10/10；8000 = 2000 条的数据集加 6000 条只进训练段，验证段、测试段和标定沿用 2000 条，见 po_jepa/datasets.py）')
-    parser.add_argument('--updates',type=int,required=True,choices=(2000,10000,20000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32）')
+    parser.add_argument('--updates',type=int,required=True,choices=(2000,10000,20000,40000,60000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32；40000、60000 = 步数探测的更长日程，比例同 20000）')
     parser.add_argument('--condition',choices=('po_jepa_full','po_jepa_no_consistency','matched_transformer','identity',
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
                         'fixed_fourier','koopman','po_jepa_rollout_sup','dino_wm_small','jepa_wm_small','painter_only'),help='v7：run/resume/evaluate 每次只跑一个条件，可并行提交（po_jepa_time_only 起 6 个是补跑的新条件，07 §2.6、08 §6；dino_wm_small、jepa_wm_small 是 DINO-WM、JEPA-WM 参数匹配基线，2026-11-25；painter_only 是只有画图部分的训练臂，只在 --scale 档位下，AUDIT1 #7，2026-12-05）')
@@ -69,7 +69,7 @@ def main(argv=None):
     # BE（2026-11-30 统一方案第二阶段）：限放大结构，同一写法，和已设的环境变量不同时报错
     parser.add_argument('--bounded-expansion',choices=('off','be','bec'),help='BE：限放大结构（默认 off；be = 注意力只按相对位置连接并列归一、非线性项增益和阻尼绑定、A 不读输入均值；bec = 同上但打分加有界的内容项）；只接 --complement shared 加 --readout-inverse a|b，和 --spectral-cap、--damping-floor 互斥；设 PO_JEPA_BOUNDED_EXPANSION')
     # SCALE（2026-12-04 规模阶梯）：同一写法，和已设的环境变量不同时报错
-    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、单项消融 po_jepa_time_only、po_jepa_space_only 和有真值滚动对照 po_jepa_rollout_sup（run、transfer 另收不建模型的 identity）；设 PO_JEPA_SCALE')
+    parser.add_argument('--scale',choices=('base','1m','3m','10m','30m','100m'),help='SCALE：参数规模档位（默认 base = 22.8 万；其余见 configs/train/scale.yaml），只接主结构 --modes 16 --complement shared --readout-inverse b --bounded-expansion be，条件只收 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、单项消融 po_jepa_time_only、po_jepa_space_only 和有真值滚动对照 po_jepa_rollout_sup（run、transfer 另收不建模型的 identity）；设 PO_JEPA_SCALE')
     # METHOD（2026-12-05，进步空间分析 §4 第 7 项）：四个方法开关，默认都关；同一写法，和已设的环境变量不同时报错（docs/segments/METHOD.md）
     parser.add_argument('--coarse-state',choices=('0','0.1','1'),help='METHOD 一：动力学状态的无标签粗尺度损失 λ_g（默认 0 = 不加）；只用于 BE 主结构的 po_jepa_full、po_jepa_no_consistency，λ 沿用同一变体的标定；先跑 tools/fit_coarse_code.py；设 PO_JEPA_COARSE_STATE')
     parser.add_argument('--painter-consistency',choices=('pass','stop'),help='METHOD 二：stop = 两项一致性的梯度不更新画图部分（默认 pass）；只用于 BE 主结构的 po_jepa_full，λ 沿用同一变体的标定；设 PO_JEPA_PAINTER_CONSISTENCY')

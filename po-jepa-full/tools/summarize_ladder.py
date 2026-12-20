@@ -79,6 +79,10 @@ SCORE_GRID = 16
 SCORE_METRIC = "future_jepa_distance"
 ROLLOUT_METRIC = "rollout_future_jepa_distance"      # evaluation.point_metrics 在 16×16 单点上写（has_rollout）
 LADDER_BUDGET = dict(n=2000, updates=20000)       # 阶梯的数据集条数和步数（make_small_validation_jobs.SCALE_TRAINING，测试核对）
+# SCHED（2026-12-20，步数探测）：结果根名末尾写 -u40000 / -u60000 时，这个根的步数预算是那一档（v7.yaml 的更长日程）；不写时仍是 20000。
+# 一个根只收一种预算（下面已有的检查），所以不同预算的分数不会混在一起
+UPDATES_SUFFIX = re.compile(r"-u(\d+)$")
+LONG_UPDATES = (40000, 60000)
 # 正式评测矩阵（runtime.evaluation 的 TIMES、TRAIN_TIMES 和 build_index，测试核对两边相同）
 EVAL_TIMES = (1., 2., 3., 4., 8., 12.)
 EVAL_TRAIN_TIMES = (1., 2., 4., 8.)
@@ -326,7 +330,13 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
     if not root.is_dir():
         problems.append(f"{label}：结果根 {root} 不存在")
         return dict(root=str(root), label=label, scenes={})
-    expected_variant = DATA_SUFFIX.sub("", label)
+    updates_suffix = UPDATES_SUFFIX.search(label)
+    expected_updates = int(updates_suffix.group(1)) if updates_suffix else LADDER_BUDGET["updates"]
+    if expected_updates not in (LADDER_BUDGET["updates"], *LONG_UPDATES) or (updates_suffix and expected_updates == LADDER_BUDGET["updates"]):
+        problems.append(f"{label}：结果根名的步数后缀 -u{expected_updates} 不是 {', '.join(f'-u{u}' for u in LONG_UPDATES)} 之一，整个结果根不出分数")
+        return dict(root=str(root), label=label, scenes={})
+    data_label = UPDATES_SUFFIX.sub("", label)      # -n<条数> 写在 -u<步数> 前面
+    expected_variant = DATA_SUFFIX.sub("", data_label)
     loaded, identity_dataset = {}, None
     seed_name = re.compile(r"seed\d+")
     for scene_dir in sorted(p for p in root.iterdir() if p.is_dir() and any(q.is_dir() and seed_name.fullmatch(q.name) for q in p.iterdir())):
@@ -352,11 +362,11 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
                     bad.append(f"job.json 的数据集 {job.get('dataset')} 不是场景 {scene_dir.name}")
                 if sv.variant_label(sv.variant_of(job)) != expected_variant:
                     bad.append(f"变体 {sv.variant_label(sv.variant_of(job))} 和结果根 {label} 不符")
-                n = int(DATA_SUFFIX.search(label).group(1)) if DATA_SUFFIX.search(label) else LADDER_BUDGET["n"]
+                n = int(DATA_SUFFIX.search(data_label).group(1)) if DATA_SUFFIX.search(data_label) else LADDER_BUDGET["n"]
                 if job.get("dataset") != f"{scene_dir.name}-{n}":
                     bad.append(f"数据集 {job.get('dataset')} 不是阶梯的 {scene_dir.name}-{n}")
-                if job.get("updates") != LADDER_BUDGET["updates"]:
-                    bad.append(f"步数预算 {job.get('updates')} 不是阶梯的 {LADDER_BUDGET['updates']}")
+                if job.get("updates") != expected_updates:
+                    bad.append(f"步数预算 {job.get('updates')} 不是这个结果根的 {expected_updates}")
                 if not bad:
                     bad += identity_problems(j, c, where["seed"])
                     try:
@@ -375,7 +385,7 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
     if len(budgets) > 1:
         problems.append(f"{label}：同一结果根里数据集条数或步数预算不止一种 {sorted(budgets)}，整个结果根不出分数")
         return dict(root=str(root), label=label, scenes={})
-    suffix = DATA_SUFFIX.search(label)
+    suffix = DATA_SUFFIX.search(data_label)
     if suffix and budgets and next(iter(budgets))[0] != suffix.group(1):
         problems.append(f"{label}：结果根名写的是 {suffix.group(1)} 条，任务的数据集是 {next(iter(budgets))[0]} 条，整个结果根不出分数")
         return dict(root=str(root), label=label, scenes={})

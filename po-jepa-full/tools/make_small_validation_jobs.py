@@ -79,7 +79,7 @@ def feats(scene, n) -> str:
 # summarize_v7 直接出两者的配对比较。每条命令把十一个变体开关和 --scale 全部写出，关着的也写（off、0、none；INV-fix1，Codex INV1
 # 第 2 条）：run.py 对没写的开关沿用同名环境变量，省略就可能被机器上残留的 PO_JEPA_* 改成别的变体、写进名不副实的目录；
 # 写全后环境变量和参数不同，run.py 在启动前就报错。
-SCALE_TIERS = ("1m", "3m", "10m", "30m")
+SCALE_TIERS = ("1m", "3m", "10m", "30m", "100m")
 SCALE_SCENES = ("van_der_pol", "double_well")
 SCALE_CONDITIONS = ("po_jepa_full", "matched_transformer")
 # Jerry 12-04 20:06 UTC 卡上定（排查清单 N1 甲）：1m 档在 VdP、DW 各加 1 条 po_jepa_no_consistency（同一变体、同一结果根、同一份标定），

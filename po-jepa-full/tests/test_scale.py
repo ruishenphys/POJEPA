@@ -34,7 +34,8 @@ WIDE = dict(dynamic_dim=128, condition_width=128, query_dim=64, spectral_bias_wi
 SMALL_PAINTER = dict(PAINTER_SPEC, width=24, layers=2, heads=3, feedforward=40)
 # tools/scale_table.py 从代码算出的数（configs/train/scale.yaml 改了，这张表和运行包里的表要一起重生成）
 EXPECTED = {"1m": (1_037_661, 480, 1_037_848), "3m": (3_143_973, 736, 3_139_072), "10m": (10_032_069, 1552, 10_020_048),
-            "30m": (30_459_525, 2416, 30_454_160)}
+            "30m": (30_459_525, 2416, 30_454_160),
+            "100m": (101_605_989, 4232, 101_569_440)}   # SCHED（2026-12-20）
 
 
 def make_wide(seed=1703, widths=WIDE, painter=SMALL_PAINTER, encoder=E_WIDE, mode="position"):
@@ -66,7 +67,7 @@ def wide_inputs(monkeypatch):
 
 def test_width_contract():
     base = {**checks.load_protocol()["model"]["dynamics"]}
-    assert {k: base[k] for k in WIDTH_FIELDS} == FIRST_ROUND_WIDTHS and DYNAMIC_DIMS == (64, 128, 256)
+    assert {k: base[k] for k in WIDTH_FIELDS} == FIRST_ROUND_WIDTHS and DYNAMIC_DIMS == (64, 128, 256, 512)
     DynamicsConfig(**base)                                                        # 第一轮 modal：照旧
     with pytest.raises(ValueError, match="token"):
         DynamicsConfig(**{**base, "condition_width": 96})                         # modal 只收第一轮宽度
@@ -253,7 +254,7 @@ def test_tier_protocol_counts_and_matched_transformer(v20000, monkeypatch, scale
 
 def test_scale_needs_the_main_structure(v20000, monkeypatch):
     for change in ({checks.BOUNDED_EXPANSION_ENV: "bec"}, {checks.READOUT_INVERSE_ENV: "a"}, {checks.MODES_ENV: "32"},
-                   {checks.BOUNDED_EXPANSION_ENV: "off", checks.SPECTRAL_CAP_ENV: "1"}, {checks.SCALE_ENV: "100m"}):
+                   {checks.BOUNDED_EXPANSION_ENV: "off", checks.SPECTRAL_CAP_ENV: "1"}, {checks.SCALE_ENV: "300m"}):
         main_structure(monkeypatch, "1m")
         for name, value in change.items():
             monkeypatch.setenv(name, value)
@@ -279,13 +280,28 @@ def test_scale_file_must_list_every_tier(v20000, monkeypatch, tmp_path):
 def test_20000_schedule_is_the_10000_one_stretched_twice():
     v7 = yaml.safe_load((ROOT/"configs/train/v7.yaml").read_text(encoding="utf-8"))["schedules"]
     a, b = v7[10000], v7[20000]
-    assert checks.V7_UPDATES == (2000, 10000, 20000)
+    assert checks.V7_UPDATES == (2000, 10000, 20000, 40000, 60000)
     assert b["training"] == dict(updates_per_condition=20000, microbatch=32)
     for block in ("loss", "validation", "early_stopping"):
         assert {k: (2*v if k != "patience_validations" else v) for k, v in a[block].items()} == b[block], block
     assert b["monitoring"] == dict(early_check_updates=2*a["monitoring"]["early_check_updates"],
                                    consistency_interval=2*a["monitoring"]["consistency_interval"])
     assert b["checkpoints"] == a["checkpoints"]
+
+
+@pytest.mark.parametrize("updates,factor", [(40000, 2), (60000, 3)])
+def test_long_schedules_are_the_20000_one_stretched(updates, factor):
+    """SCHED（2026-12-20）：40000、60000 是 20000 档按 2、3 倍同比例拉长（微批 32 不变；patience 和检查点规则不变）：
+    学习率预热 5%、一致性预热 10%、验证间隔 = 预算/20、早检和一致性间隔同比例、早停门槛 = 预算/2。"""
+    v7 = yaml.safe_load((ROOT/"configs/train/v7.yaml").read_text(encoding="utf-8"))["schedules"]
+    a, b = v7[20000], v7[updates]
+    assert b["training"] == dict(updates_per_condition=updates, microbatch=32)
+    for block in ("loss", "validation", "early_stopping"):
+        assert {k: (factor*v if k != "patience_validations" else v) for k, v in a[block].items()} == b[block], block
+    assert b["monitoring"] == {k: factor*v for k, v in a["monitoring"].items()}
+    assert b["checkpoints"] == a["checkpoints"]
+    assert (b["loss"]["lr_warmup_updates"], b["loss"]["consistency_warmup_updates"], b["validation"]["interval_updates"],
+            b["early_stopping"]["min_updates"]) == (updates//20, updates//10, updates//20, updates//2)
 
 
 def test_scale_table_tool_agrees(monkeypatch):

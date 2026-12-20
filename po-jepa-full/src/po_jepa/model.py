@@ -64,7 +64,7 @@ READOUT_INVERSES = ("off", "a", "b")
 
 
 # SCALE：读入读出（和动力学状态）允许的宽度：第一轮 64，规模档位 10m、30m 用 128、256（configs/train/scale.yaml）
-DYNAMIC_DIMS = (64, 128, 256)
+DYNAMIC_DIMS = (64, 128, 256, 512)
 
 
 @dataclass(frozen=True)

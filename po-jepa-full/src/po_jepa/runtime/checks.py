@@ -59,7 +59,8 @@ ROOT = Path(__file__).resolve().parents[3]
 PROTOCOL_ENV = "PO_JEPA_PROTOCOL"
 UPDATES_ENV = "PO_JEPA_UPDATES"
 # SCALE（2026-12-04，Jerry 卡上定规模阶梯用“训练量放大”跑）：20000 = 微批 32、2 万步（configs/train/v7.yaml 的 schedules）
-V7_UPDATES = (2000, 10000, 20000)
+# SCHED（2026-12-20）：40000、60000 = 步数探测的两档更长日程（微批 32，比例同 20000 档）
+V7_UPDATES = (2000, 10000, 20000, 40000, 60000)
 
 def is_v7() -> bool:
     """run.py 的 v7 命令设置 PO_JEPA_PROTOCOL=v7；未设置时与 v6 完全相同。"""
@@ -138,7 +139,7 @@ BOUNDED_EXPANSION_ADDON_CONDITIONS = ("po_jepa_rollout_sup",)
 # 别的档位改模型的宽度，所以进标定文件名（~s1m、~s10m，接在 ~be~paint 后面），每档各自标定 λ。只接 BE 带画图部分的主结构（be；
 # bec 没有配法），在这个变体下 matched_transformer 也能建（同规模 TF，形状取本档位的配置，参数数和本档 PO 差在 1% 以内）。
 SCALE_ENV = "PO_JEPA_SCALE"
-SCALES = ("base", "1m", "3m", "10m", "30m")
+SCALES = ("base", "1m", "3m", "10m", "30m", "100m")
 # AUDIT1 #7（2026-12-05，Jerry 卡上定）：只有画图部分的训练臂 painter_only（画图部分单独当预测器，规格取同一档位，
 # runtime/painter_only.py）也只在档位下能建，和同档主结构同一个变体、同一个结果根
 SCALE_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", "painter_only")

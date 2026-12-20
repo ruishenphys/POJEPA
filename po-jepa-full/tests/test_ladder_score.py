@@ -389,7 +389,7 @@ def test_ladder_identity_lines_mirror_the_training_lines():
             assert arg(a, "--output") == f"{root}/{arg(a, '--system')}/seed1703/identity"
         assert f"python tools/summarize_ladder.py --results {root} --output {root}/score-van_der_pol-double_well" in lines
     counts = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,))) for t in jobs.SCALE_TIERS}
-    assert counts == {"1m": 13, "3m": 11, "10m": 11, "30m": 11}     # 运行包 §4 的 grep -c（原 8、1m 10；加 2 条 identity、1 条主分数）
+    assert counts == {"1m": 13, "3m": 11, "10m": 11, "30m": 11, "100m": 11}     # 运行包 §4 的 grep -c（原 8、1m 10；加 2 条 identity、1 条主分数）
     one = {t: sum(l.startswith("python ") for l in jobs.job_lines("scale-ladder", scales=(t,), scenes=(s,)))
            for t in jobs.SCALE_TIERS for s in ("van_der_pol", "double_well")}
     assert one == {"1m": 8, "3m": 7, "10m": 7, "30m": 7}           # 单场景（Codex LSCORE1 F4：1m 是 8 条）
