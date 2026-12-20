@@ -1,7 +1,12 @@
 """Certify the headline slots of one judgement unit and freeze the record (stage E3; prereg 12.4, supplementary 5).
 
     python tools/physics_exam_v2/certify_exam.py --e2 <E2 dir> --system kinematics --mc-seed <registered>
-        --outer-seed <registered> --out <results>/exam/certification/kinematics/record.json [--dev]
+        --outer-seed <registered> --allocation <frozen raw test allocation json>
+        --out <results>/exam/certification/kinematics/record.json [--dev]
+
+A system's outer test-like sets follow the frozen registered raw stratified allocation (--allocation; required outside
+--dev). The record keeps it with the collapse map and the per-scene sizes (monte_carlo.design); judge_exam.py refuses a
+test table whose raw stratum counts differ from it.
 
 Runs on the certification set only, before any model output is opened: the Monte Carlo with the complete decision rule,
 tier vectors per Holm family (16 per system, 64 for C), the fixed point and selection (addendum T4), the borderline
@@ -40,6 +45,18 @@ def hooks():
         return m.load_slot_inputs, m.coverage_counts
 
 
+def load_allocation(path, unit):
+    """{stratum label: n_h} of `unit` from a frozen allocation json (flat, or keyed by unit dir / unit name)."""
+    raw = json.loads(Path(path).read_text())
+    for k in (R.SYSTEM_DIRNAME[unit], unit):
+        if isinstance(raw.get(k), dict):
+            raw = raw[k]
+            break
+    if not raw or not all(isinstance(v, int) and v >= 0 for v in raw.values()):
+        raise SystemExit(f"{path}: not a stratum allocation {{label: n_h}} for {unit}")
+    return {str(k): int(v) for k, v in raw.items()}
+
+
 def certify_unit(inputs, counts, unit, mc_seed, outer_seed, sizes, allocation=None):
     unit = R.unit_name(unit)
     slots = J.slots_of([unit])
@@ -66,12 +83,19 @@ def main(argv=None):
     ap.add_argument("--mc-seed", type=int, required=True)
     ap.add_argument("--outer-seed", type=int, required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--allocation", help="frozen registered raw test allocation of a system, json {stratum label: n_h} "
+                                         "or {unit dir: {stratum label: n_h}} (required for a formal system record)")
     ap.add_argument("--dev", action="store_true")
     a = ap.parse_args(argv)
     unit = R.unit_name(a.system)
+    alloc = load_allocation(a.allocation, unit) if a.allocation else None
+    if R.unit(unit).kind == "system" and alloc is None and not a.dev:
+        # R3: the outer test-like sets follow the registered raw stratified allocation, never the certification set's
+        # own label frequencies (Codex E3-1 P1 #1); the record keeps it (monte_carlo.design) for the judge to check
+        raise SystemExit(f"{unit}: a formal system certification needs the registered test allocation (--allocation)")
     load_inputs, load_counts = hooks()
     rec = certify_unit(load_inputs(a.e2, unit), load_counts(a.e2, unit), unit, a.mc_seed, a.outer_seed,
-                       DEV if a.dev else FORMAL)
+                       DEV if a.dev else FORMAL, allocation=alloc)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rec, indent=1))

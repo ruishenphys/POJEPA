@@ -55,7 +55,8 @@ def hooks():
                 load_predictor=cp.load_predictor, predict_windows=cp.predict_windows)
 
 
-def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="cpu", batch=32, h=None, log=print):
+def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="cpu", batch=32, h=None, log=print,
+                dev=False):
     h = h or hooks()
     unit = R.unit_name(system)
     R.arm_key(arm)
@@ -83,7 +84,7 @@ def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="c
         log(f"{code}: {len(sub)} rows answered ({time.time() - t0:.0f} s)")
     ident = getattr(predictor, "identity", None)
     meta = {"unit": unit, "unit_dir": R.SYSTEM_DIRNAME[unit], "arm": arm, "arm_key": R.arm_key(arm), "seed": int(seed),
-            "split": split, "run": str(run), "checkpoint": ident() if callable(ident) else ident,
+            "split": split, "dev": bool(dev),"run": str(run), "checkpoint": ident() if callable(ident) else ident,
             "window_table_sha256": meta_t["sha256"], "window_table": str(folder),
             "readers": {g: {"R1": getattr(r1, "record", {}), "R2": None if r2 is None else getattr(r2, "record", {})}
                         for g, (r1, r2) in readers.items()},
@@ -104,11 +105,8 @@ def main(argv=None):
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--dev", action="store_true", help="smoke run (recorded; the judge treats results as exploratory)")
     a = ap.parse_args(argv)
-    dest = write_sheet(a.run, a.features_root, a.e2, a.system, a.arm, a.seed, a.split, a.out, a.device, a.batch)
-    if a.dev:
-        m = json.loads((dest/"answer.json").read_text())
-        m["dev"] = True
-        (dest/"answer.json").write_text(json.dumps(m, indent=1, sort_keys=True))
+    dest = write_sheet(a.run, a.features_root, a.e2, a.system, a.arm, a.seed, a.split, a.out, a.device, a.batch,
+                       dev=a.dev)
     print(dest)
 
 

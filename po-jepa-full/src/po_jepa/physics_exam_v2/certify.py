@@ -611,6 +611,22 @@ def assign_tiers(sim):
     return record
 
 
+def design_problems(record, unit, test_labels):
+    """Why the test table of system `unit` does not match the design the record was certified with ([] if it does):
+    the record must carry the registered raw allocation (simulate(allocation=...)), and the test table's trajectories
+    per original stratum label (test_labels [n], one per test trajectory) must equal it (Codex E3-1 P1 #1)."""
+    d = ((record.get("monte_carlo") or {}).get("design") or {}).get(unit)
+    if not d or not d.get("allocation_registered"):
+        return [f"{unit}: the certification record does not carry the registered test allocation"]
+    got = {}
+    for lb in test_labels:
+        got[str(lb)] = got.get(str(lb), 0) + 1
+    want = {str(k): int(v) for k, v in d["allocation"].items()}
+    if got != want:
+        return [f"{unit}: test-table strata {got} != the registered allocation of the certification record {want}"]
+    return []
+
+
 def _record_slots(record):
     """Headline slots a record must hold: those of its units (systems), else the eight Stage 1 slots."""
     return slots_of(record["units"]) if record.get("units") else SLOTS

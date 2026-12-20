@@ -170,8 +170,13 @@ def test_judge_exam_dev_end_to_end(tmp_path):
     assert res["units"]["C"]["missing_runs"] == [{"arm": "tf", "seed": 1706}]
     assert not res["subset"]["holds"]
     out = tmp_path/"out"
-    for f in ("judgement.json", "conclusions.md", "conclusions.csv", "figures/kinematics_cells.png"):
+    for f in ("judgement.json", "conclusions.md", "conclusions.csv"):
         assert (out/f).exists()
+    try:
+        import matplotlib  # noqa: F401
+        assert (out/"figures"/"kinematics_cells.png").exists()
+    except ImportError:                                   # figures are optional; the judgement records why
+        assert "matplotlib" in json.loads((out/"judgement.json").read_text())["figures"]
     with pytest.raises(SystemExit):                       # formal mode without certification records refuses
         judge_exam.main(["--e2", str(tmp_path/"e2"), "--answers", str(tmp_path/"answers"), "--units", "K",
                          "--out", str(tmp_path/"o2")])
@@ -204,3 +209,177 @@ def test_certify_exam_unit_dev():
     assert rec["coverage"]["N/QA2/T16"]["ok"] is False
     cs = __import__("po_jepa.physics_exam_v2.certify", fromlist=["x"]).certified_slots(rec, allow_development=True)
     assert all(v.development for v in cs.values())
+
+
+# ---- Codex E3-1 fixes ----
+
+from po_jepa.physics_exam_v2 import certify as C          # noqa: E402
+from po_jepa.physics_exam_v2 import stats                 # noqa: E402
+
+
+def test_certify_exam_formal_needs_registered_allocation(tmp_path, monkeypatch):
+    """P1 #1: the command reads the frozen raw allocation and passes it on; formal without it is refused."""
+    import certify_exam
+    seen = []
+    monkeypatch.setattr(certify_exam, "hooks", lambda: (lambda e2, u: {}, lambda e2, u: {}))
+    monkeypatch.setattr(certify_exam, "certify_unit",
+                        lambda *a, allocation=None, **k: seen.append(allocation) or
+                        {"sha256": "x", "selected_tau": [], "slots": []})
+    base = ["--e2", "e", "--system", "kinematics", "--mc-seed", "1", "--outer-seed", "2", "--out", str(tmp_path/"r.json")]
+    with pytest.raises(SystemExit, match="allocation"):
+        certify_exam.main(base)
+    alloc = {"K1": 200, "K2": 150, "K3": 200}
+    (tmp_path/"a.json").write_text(json.dumps({"kinematics": alloc}))
+    certify_exam.main(base + ["--allocation", str(tmp_path/"a.json")])
+    certify_exam.main(base + ["--dev"])
+    assert seen == [alloc, None]
+
+
+def test_certification_design_recorded_and_formal_size_per_scene():
+    """P1 #1 / P2 #2 (WIP of 58fae8e): the record keeps the allocation and collapse map; formal size needs the
+    registered allocation and 200 / 200 in every pooled scene, not only the system total."""
+    inp = Y.system_certification_inputs(("K",), seed=3, per_scene=200)
+    labels = next(iter(inp.values())).strata
+    alloc = {lb: int((labels == lb).sum()) for lb in sorted(set(labels.tolist()))}
+    sim = C.simulate(inp, 5, draws=3, boot=20, units=("K",), allocation={"K": alloc})
+    d = sim.meta["design"]["K"]
+    assert d["allocation"] == alloc
+    assert d["allocation_registered"] is True
+    assert set(d["collapse"]) == set(alloc), d
+    assert d["n_certification_by_scene"] == {"K1": 200, "K2": 200, "K3": 200} == d["n_test_by_scene"]
+    sim.meta.update(draws=C.MC_DRAWS, boot=stats.B)        # size predicate only (no formal Monte Carlo is run)
+    assert C.assign_tiers(sim)["formal_monte_carlo"]
+    sim.meta["design"]["K"]["n_certification_by_scene"] = {"K1": 100, "K2": 200, "K3": 300}   # same total 600
+    assert not C.assign_tiers(sim)["formal_monte_carlo"]
+    sim2 = C.simulate(inp, 5, draws=3, boot=20, units=("K",))                                  # frequencies
+    sim2.meta.update(draws=C.MC_DRAWS, boot=stats.B)
+    assert not sim2.meta["design"]["K"]["allocation_registered"] and not C.assign_tiers(sim2)["formal_monte_carlo"]
+    rec = {"monte_carlo": sim.meta}
+    test_labels = np.repeat(["K1", "K2", "K3"], 200)
+    assert C.design_problems(rec, "K", test_labels) == []
+    assert C.design_problems(rec, "K", test_labels[1:]) and C.design_problems({"monte_carlo": sim2.meta}, "K", test_labels)
+
+
+def _ident(root, unit, dev=False, split="test"):
+    for p in (root/"answers"/R.SYSTEM_DIRNAME[unit]).glob("*/s*"):
+        m = json.loads((p/"answer.json").read_text())
+        m.update(unit=unit, arm=p.parent.name, seed=int(p.name[1:]), split=split, dev=dev)
+        (p/"answer.json").write_text(json.dumps(m))
+
+
+def _certs(units):
+    return {s: J.CertifiedSlot(True, .15, "", True, False) for s in J.slots_of(units)}
+
+
+def _data(root, unit, expected, dev=True):
+    import judge_exam
+    cols, _, tsha = judge_exam.load_table(root/"e2", unit, "test", dev=True)
+    sheets, _, missing, _, scope = judge_exam.load_sheets(root/"answers", unit, expected, "test", tsha, dev)
+    return {"cols": cols, "sheets": sheets, "scope": scope}, missing
+
+
+def test_judge_missing_runs_keep_scope_and_families(tmp_path):
+    """P1 #4: a listed run without a sheet makes its arm incomplete (not a 3-seed formal result); an arm with no sheet at
+    all keeps its placeholders and the 2x2 family stays; a unit missing from the manifest is refused."""
+    import judge_exam
+    arms = ("lf_full", "lf_no_consistency", "tf")
+    _write_unit(tmp_path, "K", arms, levels={"lf_full": .05, "tf": .3})
+    exp = {"kinematics": {"lf_full": [1703, 1704, 1705], "lf_no_consistency": [1703, 1704, 1705],
+                          "tf": [1703, 1704, 1705, 1706], "tf_consistency": [1703, 1704, 1705]}}
+    d, missing = _data(tmp_path, "K", exp)
+    assert len(missing) == 4
+    res = judge_exam.judge_group(["K"], {"K": d}, _certs(["K"]), [], {}, 200)["K"]
+    assert set(res["absolute"]) == {"A1", "A2", "A3", "A4"}
+    for arm in ("A3", "A4"):
+        assert all(x["status"] == "incomplete_answer" for x in res["absolute"][arm]["slots"])
+    assert all(x["status"] == "incomplete_answer" for x in res["comparisons"]["A1_vs_A3"])
+    assert "contrasts" in res["factorial"] and len(res["factorial"]["credit"]) == len(J.slots_of(["K"]))
+    with pytest.raises(SystemExit, match="manifest"):
+        judge_exam.load_sheets(tmp_path/"answers", "C", exp)
+
+
+def test_judge_comparator_premise_needs_evidence(tmp_path):
+    """P1 #3: without frozen premise evidence the better-dynamics sentence is withheld (cells kept)."""
+    import judge_exam
+    _write_unit(tmp_path, "K", ("lf_full", "tf"), per_scene=200, levels={"lf_full": .03, "tf": .4})
+    d, _ = _data(tmp_path, "K", None)
+    res = judge_exam.judge_group(["K"], {"K": d}, _certs(["K"]), [], {}, stats.B)["K"]
+    st = res["statements"]["A1_vs_A3"]
+    assert st["comparator_premise_ok"] is False and st["comparator_premise_evidence"] == "missing"
+    assert st["statement"] == "better_dynamics_withheld_comparator_collapse"
+    res = judge_exam.judge_group(["K"], {"K": d}, _certs(["K"]), [], {"kinematics": {"tf": {"ok": True}}}, stats.B)["K"]
+    assert res["statements"]["A1_vs_A3"]["statement"] == "better_dynamics"
+
+
+def test_judge_exam_formal_gates(tmp_path, monkeypatch):
+    """P1 #5 / #6 / #1: formal mode needs the test split, the manifest, the collapse check, E2's verified table, a
+    non-development sheet with a matching identity and table sha256, and the record's registered allocation."""
+    import judge_exam
+    _write_unit(tmp_path, "K", ("lf_full",))
+    _ident(tmp_path, "K")
+    (tmp_path/"exp.json").write_text(json.dumps({"kinematics": {"lf_full": [1703, 1704, 1705]}}))
+    (tmp_path/"col").mkdir()
+    (tmp_path/"col"/"excluded.json").write_text("{}")
+    full = ["--e2", str(tmp_path/"e2"), "--answers", str(tmp_path/"answers"), "--units", "K", "--out", str(tmp_path/"o"),
+            "--expected", str(tmp_path/"exp.json"), "--collapse", str(tmp_path/"col")]
+    for argv, msg in ((full + ["--split", "certification"], "test partition"), (full[:8], "manifest"),
+                      (full[:10], "collapse")):
+        with pytest.raises(SystemExit, match=msg):
+            judge_exam.main(argv)
+    real = judge_exam.load_table
+    try:
+        import po_jepa.physics_exam_v2.e2.windows  # noqa: F401
+    except ImportError:                              # E2 not merged here: the unverified fallback is development only
+        with pytest.raises(SystemExit, match="E2"):
+            judge_exam.main(full)
+    monkeypatch.setattr(judge_exam, "load_table", lambda e2, u, sp, dev=False: real(e2, u, sp, dev=True))
+    seen = {}
+
+    def cert(root, unit, slots, dev):
+        seen["ok"] = True
+        return _certs([unit]), {}, {"monte_carlo": {"design": {"K": {"allocation_registered": True,
+                                                                      "allocation": {"K1": 30, "K2": 30, "K3": 31}}}}}
+    monkeypatch.setattr(judge_exam, "certification", cert)
+    sheet = tmp_path/"answers"/"kinematics"/"lf_full"/"s1704"/"answer.json"
+    good = sheet.read_text()
+    for change, msg in (({"dev": True}, "development answer sheet"), ({"window_table_sha256": None}, "window_table"),
+                        ({"arm": "tf"}, "arm"), ({"seed": 1703}, "seed"), ({"split": "certification"}, "split")):
+        m = json.loads(good)
+        m.update(change)
+        sheet.write_text(json.dumps(m))
+        with pytest.raises(SystemExit, match=msg):
+            judge_exam.main(full)
+        assert "ok" not in seen
+    sheet.write_text(good)
+    with pytest.raises(SystemExit, match="registered allocation"):
+        judge_exam.main(full)
+
+
+def test_judge_dev_mode_marks_every_record_development(tmp_path, monkeypatch):
+    """P1 #5: --dev never yields formal statuses, even with a formal certification record."""
+    import judge_exam
+    p = tmp_path/"cert"/"kinematics"
+    p.mkdir(parents=True)
+    (p/"record.json").write_text("{}")
+    monkeypatch.setattr(judge_exam.C, "certified_slots", lambda rec, allow_development=False: _certs(["K"]))
+    cs, _, _ = judge_exam.certification(tmp_path/"cert", "K", J.slots_of(["K"]), dev=True)
+    assert all(v.development for v in cs.values())
+    cs, _, _ = judge_exam.certification(tmp_path/"cert", "K", J.slots_of(["K"]), dev=False)
+    assert not any(v.development for v in cs.values())
+
+
+def test_judge_stage1_scenes_together_form_one_family(tmp_path):
+    """P1 #7: double well and pendulum requested together are one 8-slot Holm family, not two 4-slot ones."""
+    import judge_exam
+    data = {}
+    for u in R.STAGE1_SCENES:
+        _write_unit(tmp_path, u, ("lf_full",), per_scene=200, seeds=(1703, 1704, 1705))
+        data[u], _ = _data(tmp_path, u, None)
+    certs = _certs(list(R.STAGE1_SCENES))
+    res = judge_exam.judge_group(list(R.STAGE1_SCENES), data, certs, [], {}, 200)
+    summ = res["double_well"]["absolute"]["A1"]["summary"]
+    assert len(summ["family"]) == 8 and res["double_well"]["judged_with"] == list(R.STAGE1_SCENES)
+    rows = res["double_well"]["absolute"]["A1"]["slots"] + res["pendulum"]["absolute"]["A1"]["slots"]
+    assert [x["slot"] for x in rows] == [s.key for s in J.slots_of(list(R.STAGE1_SCENES))]
+    raw = np.array([x["p_pass"] for x in rows])
+    np.testing.assert_allclose([x["p_pass_holm"] for x in rows], stats.holm_adjust(raw))
