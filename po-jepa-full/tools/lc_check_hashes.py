@@ -5,15 +5,15 @@ The rented machine regenerates the trajectories itself (no feature upload). Traj
 once and their frame hashes are compared with what the rented machine produced, before any training.
 
 Make the reference (locally, CPU, no encoder weights needed):
-  python tools/lc_generate_encode.py --system kinematics --features-root /tmp/lc-ref --max-count 5 --splits train,validation --fake-encoder
+  python tools/lc_generate_encode.py --system kinematics --features-root /tmp/lc-ref --max-count 5 --splits train --fake-encoder
   python tools/lc_check_hashes.py make-reference --system kinematics --features-root /tmp/lc-ref --out lc_reference_hashes.json
 Check on the rented machine (after lc_generate_encode.py):
   python tools/lc_check_hashes.py check --system kinematics --features-root /data/feat --reference lc_reference_hashes.json
 
 What is compared per trajectory (learning_curve_io.trajectory_fingerprint): every frame's image SHA-256 (and the previous frame
 of a two-frame tubelet), the true-state file SHA-256 and the SHA-256 of the manifest's controls record (commanded actions, v1.4
-schedule and acceptance record). Encoder outputs are not compared. Default ids: training ids 0..4 and validation ids
-1600..1601 of every generator of the system (--train-ids / --validation-ids change this). A reference may hold several systems;
+schedule and acceptance record). Encoder outputs are not compared. Default ids: training ids 0..4 of every generator of the
+system (--train-ids; --validation-ids a-b adds validation ids, which the reference machine must then have encoded). A reference may hold several systems;
 check reads the generators of --system. Exit codes: 0 all identical ("OK" printed), 1 a mismatch or a missing trajectory,
 2 invalid input. A mismatch means the rented machine does not reproduce the registered data: stop, return the log, do not train.
 """
@@ -103,7 +103,7 @@ def main(argv=None) -> int:
     ap.add_argument("--reference", help="check: the reference file")
     ap.add_argument("--out", help="make-reference: output file (systems are merged into an existing file)")
     ap.add_argument("--train-ids", default="0-4")
-    ap.add_argument("--validation-ids", default="1600-1601")
+    ap.add_argument("--validation-ids", default="")
     args = ap.parse_args(argv)
     try:
         layout = lc.load_layout(args.layout)

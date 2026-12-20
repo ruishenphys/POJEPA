@@ -236,7 +236,8 @@ def test_check_hashes_ok_and_mismatch(tmp_path, capsys):
         for g in lio.generators(LAYOUT.scenes("kinematics")):
             fill(root, g, 5)
     ref = tmp_path/"ref.json"
-    assert tool.main(["make-reference", "--system", "kinematics", "--features-root", str(ref_root), "--out", str(ref)]) == 0
+    assert tool.main(["make-reference", "--system", "kinematics", "--features-root", str(ref_root), "--out", str(ref),
+                      "--validation-ids", "1600-1601"]) == 0
     assert tool.main(["check", "--system", "kinematics", "--features-root", str(run_root), "--reference", str(ref)]) == 0
     assert "OK: 21" in capsys.readouterr().out
     write_traj(lio.dataset_folder(run_root, "projectile"), 3, "projectile", salt="x")          # one frame differs
