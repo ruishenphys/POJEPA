@@ -77,8 +77,13 @@ def test_layout_matches_dataset_split_and_extension_numbering():
     assert lc.train_ids(3200, LAYOUT) == tuple(range(1600))+tuple(range(100000, 101600))
     toy = datasets.DatasetSpec("double_well", 8000)      # the same rule with extensions from 2000 (DATA8K numbering)
     assert tuple(toy.split_range("train"))[:3200] == lc.train_ids(3200, TOY)
-    assert set(LAYOUT.scenes("oscillations")) >= {"pendulum_small_angle", "dumbbell"}
-    assert sum(len(v) for v in LAYOUT.systems.values()) == 16
+    # LC2: the keys are the v1.4 catalog (physlaw/textbook.py), in textbook order, five Stage 1 systems, 18 scenes
+    from po_jepa.physlaw import textbook
+    for system, keys in LAYOUT.systems.items():
+        rows = textbook.scenes_of(system)
+        assert keys == tuple(r.generator if r.scene is None else f"{r.generator}/{r.scene}" for r in rows)
+    assert tuple(LAYOUT.systems) == ("kinematics", "newton", "collisions", "rotation", "vibration")
+    assert sum(len(v) for v in LAYOUT.systems.values()) == 18
 
 
 def test_subsets_are_nested_prefixes_and_never_touch_validation_or_test():

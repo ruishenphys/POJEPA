@@ -39,6 +39,12 @@ def main(argv=None) -> int:
     layout = lc.load_layout(args.layout)
     counts = (lc.curve_counts(args.system, args.fraction, layout) if args.counts is None
               else parse_counts(args.counts))
+    mixed = [k for k in counts if lc.Layout.is_mixed(k)]
+    if mixed:
+        # LC2: a scene of a multi-scene generator takes the first n ids *of that scene*, read from the encoded caches;
+        # the prefix written here would be wrong for it
+        ap.error(f"{mixed} are scenes of multi-scene generators; their ids come from the encoded caches: "
+                 "use tools/lc_train_eval.py --dry-run (or its subset.json)")
     manifest = lc.subset_manifest(args.system, counts, layout)
     Path(args.out).write_text(lc.finite_json(manifest)+"\n", encoding="utf-8")
     for scene, row in manifest["scenes"].items():

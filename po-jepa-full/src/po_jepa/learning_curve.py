@@ -20,6 +20,15 @@ Ratio of sums: D = sum_i num_i / sum_i den_i over the validation trajectories i 
 denominator are already summed over its windows by the evaluation). The bootstrap resamples trajectories (clusters)
 with replacement, paired: the same resampled ids enter both runs of a difference.
 
+LC2 (2026-12-20, P4 of the Stage 1 end-to-end plan): scene keys are the real v1.4 names. A one-scene generator's key is the
+generator name (its own id space, training ids textbook.train_ids(n)); a scene inside a multi-scene generator (M1 oscillator_net,
+M3 unequal_collisions draw the scene per trajectory) has the key "generator/scene" (scene = suffix of generator_scene_id). For
+such a key the training subset is the first n training ids of the generator (0..1599, then 100000..) whose accepted trajectory
+is that scene, and its validation population is the generator's validation ids of that scene (about 1/2 or 1/4 of 200): each
+evaluation record lists the population per scene (validation_ids) and the bootstrap resamples that population (agreed with
+the P2 thread "system-level training", 2026-12-20). A layout may put the validation range above base_train (smoke layouts with
+a small base count; v1.4 itself has base_train 1600 = validation start).
+
 Readings of the sheet that the sheet does not spell out (marked [reading] where used; flagged in the segment doc):
   R1 Add steps ("compared with D_100 by the same test"): the step from size a to the doubled size b uses
      delta_step = max(0.05 * D_b, 0.005, 2 * SE_boot(D_a - D_b), seed gap) and doubles again if D_a - D_b > delta_step
@@ -79,8 +88,8 @@ class Layout:
                 raise ValueError(f"fraction {f} of base_train {self.base_train} is not a whole number of trajectories")
         if self.validation.step != 1 or self.test.step != 1 or len(self.validation) == 0 or len(self.test) == 0:
             raise ValueError("validation and test must be non-empty contiguous ranges")
-        if self.validation.start != self.base_train or self.test.start != self.validation.stop:
-            raise ValueError("layout must be train [0, base_train), validation, test, contiguous in that order")
+        if self.validation.start < self.base_train or self.test.start != self.validation.stop:
+            raise ValueError("layout must be train [0, base_train) below validation, then test right after validation")
         if type(self.extension_start) is not int:
             raise ValueError("extension_start must be an integer")
         if self.extension_start < self.test.stop:
@@ -94,6 +103,15 @@ class Layout:
             if seen & set(scenes):
                 raise ValueError(f"scene keys must be unique across systems: {sorted(seen & set(scenes))}")
             seen |= set(scenes)
+            for scene in scenes:
+                generator, sep, name = scene.partition("/")
+                if not generator or (sep and (not name or "/" in name)):
+                    raise ValueError(f"scene key {scene!r} must be 'generator' or 'generator/scene'")
+
+    @staticmethod
+    def is_mixed(scene: str) -> bool:
+        """A key "generator/scene" names one scene of a multi-scene generator (its ids are filtered by scene)."""
+        return "/" in scene
 
     def scenes(self, system: str) -> tuple:
         if not isinstance(system, str) or system not in self.systems:
@@ -211,22 +229,25 @@ class Run:
     role: str
     counts: dict
     metrics: dict      # scene -> metric -> MetricData
+    populations: dict = None   # LC2: scene -> validation ids of the scene (bootstrap population)
 
     @property
     def label(self) -> str:
         return f"{self.role}:seed{self.seed}:" + ",".join(f"{s}={self.counts[s]}" for s in sorted(self.counts))
 
 
-def _metric(raw, where, layout, metric) -> MetricData:
+def _metric(raw, where, layout, metric, population=None) -> MetricData:
     if not isinstance(raw, dict) or set(raw) != {"trajectory_ids", "numerator", "denominator"}:
         raise ValueError(f"{where}: needs exactly trajectory_ids, numerator, denominator")
     ids = raw["trajectory_ids"]
     if not ids or any(type(i) is not int for i in ids) or list(ids) != sorted(set(ids)):
         raise ValueError(f"{where}: trajectory_ids must be distinct integers in increasing order")
-    if any(i not in layout.validation for i in ids):
-        raise ValueError(f"{where}: trajectory ids outside the validation range {layout.validation}")
-    if metric in FULL_VALIDATION_METRICS and tuple(ids) != tuple(layout.validation):
-        raise ValueError(f"{where}: {metric} must cover every validation trajectory")
+    population = tuple(layout.validation) if population is None else tuple(population)
+    members = set(population)
+    if any(i not in members for i in ids):
+        raise ValueError(f"{where}: trajectory ids outside the scene's validation population")
+    if metric in FULL_VALIDATION_METRICS and tuple(ids) != population:
+        raise ValueError(f"{where}: {metric} must cover every validation trajectory of the scene")
     num = np.asarray(raw["numerator"], dtype=np.float64)
     den = np.asarray(raw["denominator"], dtype=np.float64)
     if num.shape != (len(ids),) or den.shape != (len(ids),):
@@ -238,14 +259,9 @@ def _metric(raw, where, layout, metric) -> MetricData:
     return MetricData(tuple(ids), num, den)
 
 
-def load_run(path, layout: Layout) -> Run:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    where = str(path)
-    if not isinstance(raw, dict):
-        raise ValueError(f"{where}: an evaluation record must be a JSON object")
-    if raw.get("schema") != EVAL_SCHEMA:
-        raise ValueError(f"{where}: schema must be {EVAL_SCHEMA!r}")
-    system, seed, role, counts = raw.get("system"), raw.get("seed"), raw.get("role"), raw.get("scene_train_counts")
+def validate_run_spec(system, seed, role, counts, layout: Layout, where: str = "run") -> tuple:
+    """LC2: the run rules of load_run (system, seed, role, per-scene counts) on their own, so lc_train_eval can refuse a
+    run before training. Returns the scene keys of the system."""
     scenes = layout.scenes(system)
     if type(seed) is not int:
         raise ValueError(f"{where}: seed must be an integer")
@@ -270,9 +286,22 @@ def load_run(path, layout: Layout) -> Run:
                              "and every other scene at 100 %")
     elif seed != CURVE_SEED:
         raise ValueError(f"{where}: the confirmation run uses seed {CURVE_SEED}")
+    return scenes
+
+
+def load_run(path, layout: Layout) -> Run:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    where = str(path)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: an evaluation record must be a JSON object")
+    if raw.get("schema") != EVAL_SCHEMA:
+        raise ValueError(f"{where}: schema must be {EVAL_SCHEMA!r}")
+    system, seed, role, counts = raw.get("system"), raw.get("seed"), raw.get("role"), raw.get("scene_train_counts")
+    scenes = validate_run_spec(system, seed, role, counts, layout, where)
     metrics_raw = raw.get("scenes")
     if not isinstance(metrics_raw, dict) or set(metrics_raw) != set(scenes):
         raise ValueError(f"{where}: scenes must hold the metrics of exactly the scenes of {system}")
+    populations = _populations(raw.get("validation_ids"), scenes, layout, where)
     metrics = {}
     for scene in scenes:
         block = metrics_raw[scene]
@@ -281,8 +310,39 @@ def load_run(path, layout: Layout) -> Run:
         resp = {m for m in block if m.startswith("D_resp")}
         if resp and resp != {"D_resp_T8", "D_resp_T16"}:
             raise ValueError(f"{where}: scene {scene} reports D_resp at both horizons or at neither")
-        metrics[scene] = {m: _metric(block[m], f"{where} {scene} {m}", layout, m) for m in METRICS if m in block}
-    return Run(where, system, seed, role, dict(counts), metrics)
+        metrics[scene] = {m: _metric(block[m], f"{where} {scene} {m}", layout, m, populations[scene])
+                          for m in METRICS if m in block}
+    return Run(where, system, seed, role, dict(counts), metrics, populations)
+
+
+def _populations(raw, scenes, layout, where) -> dict:
+    """LC2: per-scene validation population. A one-scene key always uses the whole validation range (the field may be
+    omitted, as in LC1 records); a "generator/scene" key must list its ids: distinct, increasing, inside the validation
+    range, non-empty, and the scenes of one generator must not share an id."""
+    full = tuple(layout.validation)
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict) or not set(raw) <= set(scenes):
+        raise ValueError(f"{where}: validation_ids must map scene keys of the system to id lists")
+    out, owner = {}, {}
+    for scene in scenes:
+        ids = raw.get(scene)
+        if not Layout.is_mixed(scene):
+            if ids is not None and tuple(ids) != full:
+                raise ValueError(f"{where}: {scene} is a one-scene generator; its population is the whole validation range")
+            out[scene] = full
+            continue
+        if not isinstance(ids, list) or not ids or any(type(i) is not int for i in ids) or ids != sorted(set(ids)):
+            raise ValueError(f"{where}: validation_ids[{scene}] must be a non-empty increasing list of distinct integers")
+        if any(i not in layout.validation for i in ids):
+            raise ValueError(f"{where}: validation_ids[{scene}] has ids outside the validation range {layout.validation}")
+        generator = scene.partition("/")[0]
+        for i in ids:
+            if (generator, i) in owner:
+                raise ValueError(f"{where}: validation id {i} is listed for both {owner[generator, i]} and {scene}")
+            owner[generator, i] = scene
+        out[scene] = tuple(ids)
+    return out
 
 
 # ---------------------------------------------------------------- statistics ----
@@ -354,6 +414,8 @@ def _index_runs(runs, system, layout):
 def _scene_metrics(scene, runs):
     names = tuple(runs[0].metrics[scene])
     for run in runs[1:]:
+        if run.populations[scene] != runs[0].populations[scene]:
+            raise ValueError(f"scene {scene}: {run.path} has another validation population than {runs[0].path}")
         if tuple(run.metrics[scene]) != names:
             raise ValueError(f"scene {scene}: {run.path} reports metrics {tuple(run.metrics[scene])}, expected {names}")
         for m in names:
@@ -380,7 +442,7 @@ def decide(runs, system: str, layout: Layout) -> dict:
             d = {f: curve[(f, CURVE_SEED)].metrics[scene][m].value for f in FRACTIONS}
             gap = None if reference is None else abs(d[1.0]-reference.metrics[scene][m].value)
             se = bootstrap_se(curve[(0.5, CURVE_SEED)].metrics[scene][m], base100.metrics[scene][m],
-                              population=layout.validation, key=(system, scene, m, "curve0.5", "curve1.0"))
+                              population=base100.populations[scene], key=(system, scene, m, "curve0.5", "curve1.0"))
             delta, terms = tolerance(d[1.0], se, gap)
             gain = d[0.5]-d[1.0]
             if gain > delta:
@@ -428,7 +490,7 @@ def decide(runs, system: str, layout: Layout) -> dict:
                 improved = []
                 for m in names:
                     a, b = prev_run.metrics[scene][m], run.metrics[scene][m]
-                    se = bootstrap_se(a, b, population=layout.validation,
+                    se = bootstrap_se(a, b, population=base100.populations[scene],
                                      key=(system, scene, m, f"size{prev_size}", f"size{size}"))
                     delta, terms = tolerance(b.value, se, rows[m]["delta_terms"]["seed_gap"])
                     gain = a.value-b.value
