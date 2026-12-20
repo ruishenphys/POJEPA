@@ -542,15 +542,29 @@ def _rescore(tool, tmp_path, monkeypatch, *, identity_change=None, job=None):
     ident = tool.run_identity(ns, "curve", counts, layout.run_config, subset, layout)
     ident.update(identity_change or {})
     (prev/"lc_run.json").write_text(json.dumps(ident))
-    (prev/"train"/"job.json").write_text(json.dumps(job if job is not None else dict(seed=2703, updates=500,
-                                                                                         no_test_eval=True)))
+    if job is not False:     # LC2-fix4 (Codex LC2-fix3 P2 #3): the real run.py layout, <out>/train/run/job/job.json
+        (prev/"train"/"run"/"job").mkdir(parents=True)
+        (prev/"train"/"run"/"job"/"job.json").write_text(json.dumps(job if job is not None else dict(
+            seed=2703, updates=500, no_test_eval=True)))
+    seen = []
 
-    def score(a, key, population, predict, cache):
-        m = dict(trajectory_ids=list(population), numerator=[.1]*len(population), denominator=[1.]*len(population))
-        return {"D_pos_T8": m, "D_pos_T16": m}, None, {}
-    monkeypatch.setattr(tool, "load_predictor", lambda run, device: (None, {"checkpoint": str(run)}))
-    monkeypatch.setattr(tool, "score_key", score)
-    return tool.main(args+["--out", str(tmp_path/"o"), "--training-run", str(prev)])
+    def run_scoring(spec_path, log_path):        # the scoring process (its real run: test_lc2_fix4_scoring_process_*)
+        spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+        seen.append(spec)
+
+        def m(pop):
+            return dict(trajectory_ids=pop, numerator=[.1]*len(pop), denominator=[1.]*len(pop))
+        res = dict(scenes={k: {"D_pos_T8": m(v), "D_pos_T16": m(v)} for k, v in spec["validation"].items()},
+                   examples={k: None for k in spec["keys"]}, scoring={k: {} for k in spec["keys"]},
+                   checkpoint={"checkpoint": spec["training_run"]}, environment={})
+        Path(spec["result"]).write_text(json.dumps(res), encoding="utf-8")
+        return 0
+    monkeypatch.setattr(tool, "run_scoring", run_scoring)
+    rc = tool.main(args+["--out", str(tmp_path/"o"), "--training-run", str(prev)])
+    if rc == 0:
+        assert len(seen) == 1 and seen[0]["training_run"] == str((prev/"train").resolve())
+        assert seen[0]["keys"] == list(SMOKE.scenes("vibration")) and seen[0]["device"] == "cuda:0"
+    return rc
 
 
 def test_rescore_needs_the_same_run_identity(tmp_path, monkeypatch):
@@ -562,7 +576,7 @@ def test_rescore_needs_the_same_run_identity(tmp_path, monkeypatch):
                                        ({"scene_train_counts": {}}, None), (dict(role="confirm"), None),
                                        (None, dict(seed=1703, updates=500, no_test_eval=True)),
                                        (None, dict(seed=2703, updates=500)), (None, dict(no_test_eval=True)),
-                                       (None, dict(seed=2703, no_test_eval=True)))):
+                                       (None, dict(seed=2703, no_test_eval=True)), (None, False))):
         sub = tmp_path/f"c{i}"
         assert _rescore(tool, sub, monkeypatch, identity_change=change, job=job) == 2
         assert not (sub/"o").exists()
@@ -619,10 +633,15 @@ def _fake_e2_e3(monkeypatch, *, qa2=True, hole=False):
     if hole:
         err1 = err1.copy(); err1[0] = np.nan
     mods = {}
+    import po_jepa.physics_exam_v2  # noqa: F401  (the parent package; its attributes are patched too)
 
     def mod(name, **attrs):
         m = types.ModuleType(name); m.__dict__.update(attrs); mods[name] = m
         monkeypatch.setitem(sys.modules, name, m)
+        # LC2-fix4: with E2/E3 merged the real submodules may already be attributes of the parent package, which
+        # `from package import name` prefers over sys.modules
+        parent, _, child = name.rpartition(".")
+        monkeypatch.setattr(sys.modules[parent], child, m, raising=False)
         return m
     reader = types.SimpleNamespace(sigma_px=.5, record={"r": 1})
     mod("po_jepa.physics_exam_v2.e2", __path__=[])
