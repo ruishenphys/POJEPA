@@ -68,6 +68,20 @@ class _Rotational(LawModel):
     """Shared parts of the two rotation scenes: catalog fields, violation operators, energy bookkeeping helpers."""
     SCENE = ""
     VIOLATIONS: dict = {}
+    # Angle aliasing (V14-rotation fix 1, Codex P1): the marker angle is read from one dot per frame, so a rotation step of pi
+    # or more between two frames is read with the wrong sign or a missing turn. A trajectory with any frame-to-frame step above
+    # ANGLE_STEP_MAX is inadmissible and rejected by the post-generation acceptance (v14_dataset.accept_generic, reason
+    # "angle_step"). 2 pi / 3 (self-chosen): one spoke spacing of the cylinder, pi / 3 below the marker's limit, about 5 times
+    # the readout noise of a step (sigma 1.21 px on a marker radius >= 8.7 px: ~0.2 rad). Ids 0-1999: no training or
+    # combination trajectory and 7 extrapolation ones (attempt 0) exceed it; the wheel never comes near (max 0.43 rad).
+    ANGLE_STEP_MAX = 2*math.pi/3
+    ANGLE_INDEX = 0                     # state column of the drawn rotation angle
+
+    def inadmissible(self, states, setup) -> list:
+        """[(tick, tick + 1, |step| rad, "angle_step")] for every frame interval whose rotation step exceeds ANGLE_STEP_MAX
+        (frame interval k -> k + 1 is tick k - 1)."""
+        d = np.abs(np.diff(np.asarray(states, dtype=np.float64)[:, self.ANGLE_INDEX]))
+        return [(int(k)-1, int(k), float(d[k]), "angle_step") for k in np.flatnonzero(d > self.ANGLE_STEP_MAX)]
 
     def scene_ids_of(self, geometry, params) -> dict:
         sid = f"{self.name}/{self.SCENE}"
@@ -302,6 +316,7 @@ class RollingIncline(_Rotational):
     angle |a| in [ANGLE_LO, ANGLE_HI] and its side, radius r in [R_LO, R_HI], start s, initial speed, initial angle, track
     position."""
     name = "rolling_incline"
+    ANGLE_INDEX = 2
     SCENE = "incline"
     encoding = "pair"
     NMAX = 2
@@ -310,7 +325,7 @@ class RollingIncline(_Rotational):
     # the incline m g sin a must stay well below the largest push F0 / 2 (a heavy cylinder resting on the lower stop cannot
     # be pushed off it otherwise) and keep the stop-blocked rejections near the 1 % alarm; g 2 with 1-3.5 degree inclines:
     # largest m g sin a = 0.24, slipping in about a fifth of the ticks, 1.1 stop impacts per trajectory, rejects 0.9 / 0.7 /
-    # 1.7 % (train / combo / extrap; reference/physlaw/v14_rotation_calibration.json). Rejected:
+    # 2.1 % (train / combo / extrap, with the angle-aliasing rule; reference/physlaw/v14_rotation_calibration.json). Rejected:
     # g 1 with 5-12 degrees (slip 40-45 % of the ticks: the friction capacity mu_s m g is small), g 3 with 2-6 degrees
     # (2.4 impacts, 5 % stop-blocked rejects), the spec card's g 6, F0 1.5, tau0 22 (set for the bowl).
     G = 2.0                       # px / tick^2, fixed in this world (identifiability of beta from g / (1 + beta))
@@ -325,6 +340,7 @@ class RollingIncline(_Rotational):
     V0 = 2.                       # px / tick, initial speed U(-V0, V0) along the incline (rolling)
     V_CONTACT = .05               # px / tick: slower stop impacts end in persistent contact (WALLC1 V_CONTACT)
     SLIP_TOL = 1e-12              # px / tick: |v_c| at or below this (relative to 1 + |v|) is rolling
+    BOUND_TOL = 1e-9              # px: a centre this close to a stop face counts as at the face (zero-time contact)
     MAX_EVENTS = 64               # per tick; more raises RuntimeError (integrator refusal, counted by the acceptance)
     BETA_LO, BETA_HI, BETA_EXT = .25, 1., .15
     M_LO, M_HI, M_EXT = .5, 2., 3.
@@ -495,6 +511,26 @@ class RollingIncline(_Rotational):
                     md = self._mode(y, c, stay=True)
             mode, a, al, f = md
             s, v, phi, om, W, D, stop = y
+            if stop == REST:                        # zero-time contact (V14-rotation fix 1, Codex P2): the centre is at a
+                hit = None                          # stop face (within BOUND_TOL) and moves into it, or rests there and
+                for bound, k in ((lo, LOWER), (hi, UPPER)):      # accelerates into it (a tangential arrival at the end of
+                    if (s-bound)*k >= -self.BOUND_TOL and (v*k > 0. or v == 0. and a*k > 0.):  # the previous phase)
+                        hit = (bound, k)
+                if hit is not None:
+                    bound, k = hit
+                    y[0] = bound
+                    if abs(v) >= self.V_CONTACT:
+                        y[1] = -v
+                        if events is not None:
+                            events.append((tick_index+t, "stop", (int(k),), False))
+                    else:
+                        y[5] += .5*m*v*v
+                        y[1] = 0.
+                        y[6] = k
+                        if events is not None:
+                            events.append((tick_index+t, "stop_contact", (int(k),), False))
+                    n_ev += 1
+                    continue
             on_stop = on_stop or stop != REST
             if mode == "slip" and self._rolling(v, om, r) and events is not None:
                 events.append((tick_index+t, "slip_start", (), False))
@@ -518,7 +554,7 @@ class RollingIncline(_Rotational):
             om1 = om+al*dt
             phi1 = phi+om*dt+.5*al*dt*dt
             if stop == REST and not lo <= s1 <= hi:
-                if max(lo-s1, s1-hi) > 1e-9:
+                if max(lo-s1, s1-hi) > self.BOUND_TOL:
                     raise RuntimeError(f"{self.name}: centre left the track ({s1}) in tick {tick_index}")
                 s1 = min(max(s1, lo), hi)                 # round-off of a grazing approach
             W1 = W+F*(s1-s)+tau*(phi1-phi)

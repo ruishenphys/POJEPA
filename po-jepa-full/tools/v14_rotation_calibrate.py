@@ -15,13 +15,17 @@ event-driven ticks), not from a batched copy.
              acceptance judges those segments and rejects the trajectory when one is invisible.
              (Self-chosen extension of the V14-new wall rule, which also required the body within 3 px of the wall at the push
              start: on the incline a cylinder 10 px from a stop at 2 px/tick bounces inside the push window, and resting on a
-             stop a torque that would roll it into the stop is held by static friction.)
+             stop a torque that would roll it into the stop is held by static friction.) This is a conditional calibration:
+             "100 %" holds for the draws without a stop in the window, and the end-point corners are an assumption (mu_s
+             changes the start state and the slip history, so the response is not monotonic in mu_s); see check.
+  check      the registered floors on a log grid of mu_s (beta, m at their weak ends) and fresh draws: pass / stop (an end stop
+             takes part at the floor magnitude itself) / fail (Codex V14-rotation P3).
   settle     t_line = ticks after the push end until the difference reaches 3 sigma (the projectile's measure: a push leaves a
              lasting speed difference, so the response never "settles"), magnitude 0.35, L in (1, 2, 4, 8, 16), training
              distribution; the settle range is its p75-p90 (self-chosen, the V14-new rule).
   accept     post-generation acceptance (physlaw.v14_dataset.accepted) on dataset ids, per mode, with the summary.
 
-Usage: PYTHONPATH=src python tools/v14_rotation_calibrate.py {scan|calibrate|settle|accept} [--n N] [--out FILE]
+Usage: PYTHONPATH=src python tools/v14_rotation_calibrate.py {scan|calibrate|check|settle|accept} [--n N] [--out FILE]
 """
 import argparse
 import json
@@ -162,6 +166,48 @@ def calibrate(name, n=500, seed=77, lengths=LENGTHS):
     return out
 
 
+def check(name, n=200, seed=79, grid=7):
+    """Interior check of the registered floors (V14-rotation fix 1, Codex P3): the end-point corners are an assumption, so the
+    floor of every registered length is applied on a grid of the coefficient whose response is not monotonic (incline: mu_s,
+    log-spaced over its training range, beta and m at their weak ends; wheel: the corner itself) and on fresh draws. Each draw:
+    pass if the push at the floor magnitude reaches 3 sigma; otherwise "stop" if an end stop takes part in the window at that
+    magnitude (the acceptance judges these), else "fail" (a real shortfall of the floor)."""
+    m = model(name)
+    amp = S.schedule_of(name, "v14").amp
+    if name == "rolling_incline":
+        C = RS.RollingIncline
+        corners = [{"beta": C.BETA_HI, "m": C.M_HI, "mu_s": float(mu)}
+                   for mu in np.exp(np.linspace(math.log(C.MU_LO), math.log(C.MU_HI), grid))]
+    else:
+        corners = list(CORNERS[name])
+    g = LN.rng(seed, 3)
+    out = {"name": name, "n": n, "seed": seed, "corners": corners, "lengths": {}}
+    for L, f in amp.u_min:
+        rows = []
+        for corner in corners:
+            cnt = {"pass": 0, "stop": 0, "fail": 0, "min_peak_px": None}
+            for j in range(n):
+                tid = CAL_IDS+20000+j
+                sch = plan(name, tid)
+                st = setup_for(name, tid, corner, sch=sch)
+                X = m.trajectory(st, sch.u)
+                a = int(g.integers(0, max(H-L-AFTER, 0)+1))
+                q = X[a+1]
+                d = direction(amp, g)
+                p = peak(m, st, q, a, L, f*d)
+                if p >= LINE:
+                    cnt["pass"] += 1
+                    cnt["min_peak_px"] = p if cnt["min_peak_px"] is None else min(cnt["min_peak_px"], p)
+                elif name == "rolling_incline" and stop_in_window(m, st, q, a, L, f*d):
+                    cnt["stop"] += 1
+                else:
+                    cnt["fail"] += 1
+            rows.append({"corner": corner, **cnt})
+        out["lengths"][L] = {"floor": f, "rows": rows, "fail": sum(r["fail"] for r in rows)}
+        print(name, L, f, [(round(r["corner"].get("mu_s", 0), 3), r["pass"], r["stop"], r["fail"]) for r in rows], flush=True)
+    return out
+
+
 def settle(name, n=1000, seed=78, lengths=(1, 2, 4, 8, 16), magnitude=.35, horizon=48):
     """t_line per draw (training distribution, real states at a random tick 8..40)."""
     m = model(name)
@@ -236,7 +282,7 @@ def accept(name, ids, mode="train"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=("scan", "calibrate", "settle", "accept"))
+    ap.add_argument("cmd", choices=("scan", "calibrate", "check", "settle", "accept"))
     ap.add_argument("--name", choices=core.V14_ROTATION, required=True)
     ap.add_argument("--n", type=int, default=None)
     ap.add_argument("--mode", default="train")
@@ -247,6 +293,8 @@ def main():
         res = scan(a.name, a.n or 400)
     elif a.cmd == "calibrate":
         res = calibrate(a.name, a.n or 500)
+    elif a.cmd == "check":
+        res = check(a.name, a.n or 200)
     elif a.cmd == "settle":
         res = settle(a.name, a.n or 1000)
     else:

@@ -178,6 +178,11 @@ def accept_generic(name: str, trajectory_id: int, mode: str = "train", shape: st
             rejected.append({"attempt": a, "cls": sch.cls, "fail": [], "error": str(e)[:200]})
             attempts.append({"params": coef, "rejected": True, "seg": []})
             continue
+        bad = m.inadmissible(X, st) if hasattr(m, "inadmissible") else []
+        if bad:                       # V14-rotation fix 1: an inadmissible trajectory (rotation scenes: angle aliasing) is
+            rejected.append({"attempt": a, "cls": sch.cls, "fail": bad})       # rejected like a failing segment
+            attempts.append({"params": coef, "rejected": True, "seg": []})
+            continue
         try:
             rep = segment_report(m, st, sch, X, rule)
         except RuntimeError as e:     # visibility cannot be judged -> rejected, counted

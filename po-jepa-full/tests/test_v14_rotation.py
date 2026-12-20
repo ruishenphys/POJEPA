@@ -417,3 +417,55 @@ def test_legacy_adapter_unchanged_for_m1():
     a = adapter.LawExamAdapter("oscillator_net")
     assert a.spec is None and a.horizon == core.horizon("oscillator_net")
     assert np.array_equal(a.actions(3), core.expand(*core.commanded("oscillator_net", 3, a.horizon), a.horizon))
+
+
+# ———————————————————— V14-rotation fix 1 (Codex review) ————————————————————
+@pytest.mark.parametrize("side", [-1, 1])
+def test_tangential_arrival_at_a_stop_then_a_push_into_it_enters_contact(side):
+    """Codex P2: a phase that ends exactly at a stop face with v = 0 (tangential arrival) must enter contact when the next
+    tick accelerates into the stop (the impact search only takes t > 0 roots moving into the stop)."""
+    st = _incline_setup(0., r=16., params={"beta": .5, "m": 1., "mu_s": .4})
+    lo, hi = st.geometry["s_lo"], st.geometry["s_hi"]
+    bound = lo if side < 0 else hi
+    s0, v0 = bound-side*.0625, side*.125
+    q = np.array([s0, v0, 0., -v0/16., 0., 0., RS.REST])
+    u = np.zeros((64, 2)); u[0, 0] = -side*.1875; u[1, 0] = side*.5      # decelerate onto the face, then push into it
+    X = INCLINE.advance(q, u, st, 0, 1)
+    assert X[-1, 0] == bound and X[-1, 1] == 0. and X[-1, 6] == RS.REST
+    rec = {}
+    Y = INCLINE.advance(X[-1], u, st, 1, 3, record=rec)
+    assert np.all(Y[1:, 0] == bound) and Y[-1, 6] == (RS.LOWER if side < 0 else RS.UPPER)
+    assert [e[1] for e in rec["events"]][:1] == ["stop_contact"] and rec["events"][0][0] == 1.
+    E = INCLINE.energy(Y, st)
+    assert np.allclose(E-E[0], (Y[:, 4]-Y[:, 5])-(Y[0, 4]-Y[0, 5]), atol=1e-12)
+
+
+def test_angle_aliasing_is_inadmissible_and_never_accepted():
+    """Codex P1: extrap id 33 (attempt 0) turns by 3.58 rad in one tick, read back as -2.70 rad/tick. Steps above
+    ANGLE_STEP_MAX reject the attempt; no accepted incline or wheel trajectory exceeds it."""
+    name = "rolling_incline"
+    sch = V.plan(name, 33, 0)
+    st = V.setup_at(name, 33, "extrap", None, 0, sch)
+    X0 = INCLINE.trajectory(st, sch.u)
+    bad = INCLINE.inadmissible(X0, st)
+    assert bad and max(b[2] for b in bad) > math.pi and all(b[3] == "angle_step" for b in bad)
+    acc = V.accepted(name, 33, "extrap")
+    assert acc.attempt > 0 and any(f[3] == "angle_step" for f in acc.report["rejected"][0]["fail"])
+    X = INCLINE.trajectory(acc.setup, acc.schedule.u)
+    assert np.abs(np.diff(X[:, 2])).max() <= INCLINE.ANGLE_STEP_MAX and not INCLINE.inadmissible(X, acc.setup)
+    q = INCLINE.law_quantities(INCLINE.visible_points(X, acc.setup), acc.setup.params, acc.setup)
+    assert np.allclose(q["angular_velocity"], np.diff(X[:, 2]), atol=1e-9)
+    rec = V.record(acc)
+    assert rec["acceptance"]["rejected"][0]["fail"][0][3] == "angle_step"
+    for tid in range(20):
+        a = V.accepted("fixed_axis_wheel", tid, "extrap")
+        assert np.abs(np.diff(WHEEL.trajectory(a.setup, a.schedule.u)[:, 0])).max() < WHEEL.ANGLE_STEP_MAX
+
+
+def test_spec4_adapter_refuses_worlds_with_the_default_spec():
+    """Codex P3: the default spec of a v1.4-only scene is applied before the worlds check."""
+    for name in ROT:
+        with pytest.raises(ValueError):
+            adapter.LawExamAdapter(name, worlds=4)
+        with pytest.raises(ValueError):
+            adapter.LawExamAdapter(name, spec=4, worlds=4)

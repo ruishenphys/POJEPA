@@ -73,10 +73,10 @@ class LawExamAdapter:
         from . import time_index
         if spec is not None and spec not in core.spec_versions(system):
             raise ValueError(f"{system}: spec must be one of {core.spec_versions(system)}")
-        if spec == core.V14_SPEC and worlds is not None:
-            raise ValueError("spec=4 adapters take no worlds (the v1.4 dataset strings do not)")
         if spec is None and core.spec_version(system) == core.V14_SPEC:
             spec = core.V14_SPEC                       # v1.4-only scenes have no legacy string
+        if spec == core.V14_SPEC and worlds is not None:   # after the default (V14-rotation fix 1, Codex P3)
+            raise ValueError("spec=4 adapters take no worlds (the v1.4 dataset strings do not)")
         self.spec = spec
         self.model = core.model(system, spec)
         self.name = system
