@@ -37,6 +37,8 @@ def test_collapse_rule():
     m = R.collapse({"C1/a": 4, "C1/b": 30, "C1/c": 20, "C2/a": 50, "C2/b": 3}, order)
     assert m["C1/a"] == m["C1/b"] != m["C1/c"]
     assert m["C2/a"] == m["C2/b"] != m["C1/c"]
+    m = R.collapse({"C1/a": 30, "C1/b": 4, "C1/c": 20}, order[:3])             # a middle stratum merges forward
+    assert m["C1/b"] == m["C1/c"] != m["C1/a"]
     m = R.collapse({"C1/a": 3, "C1/b": 3, "C1/c": 3, "C2/a": 9}, order[:4])
     assert m["C1/a"] == m["C1/b"] == m["C1/c"] != m["C2/a"]        # a lone small stratum of a scene stays
     ids = R.strata_ids(R.unit("K"), ["K2"]*5 + ["K1"]*5)
@@ -265,3 +267,21 @@ def test_system_record_and_coverage():
     sc4 = dict(sc, C2={"applicable": False})
     ok4, why = C.coverage_system(s, 300, 100, sc4)
     assert ok4 and any("structurally inapplicable" in w for w in why)
+
+
+def test_registered_streams_and_stratified_judging(world):
+    # system k resamples with SeedSequence([20261215, k]) within its collapsed strata (supplementary 6, amendment 6)
+    _, truths, _, counts = world
+    s = J.slots_of(["K"])[0]
+    st = R.strata_ids(R.unit("K"), truths[s].strata)
+    exp = R.stratified_counts(np.random.default_rng(np.random.SeedSequence([20261215, 1])), st, stats.B)
+    assert np.array_equal(counts["K"], exp)
+    assert not np.array_equal(R.system_draws(R.unit("N"), st, 5), R.system_draws(R.unit("K"), st, 5))
+    # the judge uses the stratified standard error
+    a = _answers(world, .1, [s])
+    res, _ = J.judge_absolute("A1", {**_answers(world, .1, J.slots_of(["K"])), **a}, truths,
+                              _cert(J.slots_of(["K"])), counts, ["K"])
+    b = stats.boot_ratio(a[s].E1.mean(0), truths[s].M, counts["K"], st)
+    assert res[0].se == pytest.approx(b.se_hat[0], rel=1e-12)
+    flat = stats.boot_ratio(a[s].E1.mean(0), truths[s].M, counts["K"][:, :]*0 + 1)
+    assert res[0].se != pytest.approx(flat.se_hat[0], rel=1e-6)
