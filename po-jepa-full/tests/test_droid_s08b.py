@@ -264,7 +264,7 @@ def test_forward_uses_physical_actions_and_integrated_states(monkeypatch):
     seen = {}
     original = model.predict_frames
 
-    def spy(context, actions, h, w, states=None):
+    def spy(context, actions, h, w, states=None, scene=None):   # CTX32: predict_frames also takes the scene
         seen["actions"], seen["states"] = actions.clone(), states.clone()
         return original(context, actions, h, w, states)
     monkeypatch.setattr(model, "predict_frames", spy)

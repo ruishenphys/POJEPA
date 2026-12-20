@@ -133,8 +133,10 @@ def train_conditions(features,output,device,resume_from=None):
 
 def verify_selection(root,report):
     """按生产FP64归约从400原值重建所有候选均值，然后核固定未来误差选点。"""
-    expected=[dict(trajectory_id=t,start_tick=s,duration_cycles=d) for t in data.datasets.validation_ids()
-        for s in (0,5,10,15,20) for d in (1.,2.,4.,8.)]
+    # Stage 1 LC smoke 2026-12-20（vast，500 步跑完后报 validation metric/count differs）：以前这里写死 validation_ids × 起点
+    # (0,5,10,15,20) × 时长，CTX32 / 混合数据的验证窗口（data.validation_queries）对不上，每个这样的 run 在训练后都失败。
+    # 现在和 comparison.validate_condition 用同一个来源；普通数据集逐项和以前相同。
+    expected=[asdict(q) for q in data.validation_queries()]
     budget=report['completed_updates'];interval=checks.load_protocol()['validation']['interval_updates']
     steps=list(range(0,budget+1,interval))
     if steps[-1]!=budget:steps.append(budget)

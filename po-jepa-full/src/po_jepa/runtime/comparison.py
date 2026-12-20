@@ -118,7 +118,12 @@ def consumer_sources():
                   "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/runtime/ac_training.py",
                   "src/po_jepa/wm_baselines.py", "src/po_jepa/third_party/jepa_wms.py",   # 2026-11-25：DINO-WM、JEPA-WM
                   "src/po_jepa/runtime/v7jobs.py", "src/po_jepa/runtime/plots.py", "src/po_jepa/systems.py",
-                  "src/po_jepa/datasets.py"]
+                  "src/po_jepa/datasets.py",
+                  # 2026-12-20 Linux regression (test_source_list_closed): CTX32 / P2 training code reached through the listed files —
+                  # the scene-context model and its readers, the per-scene training ids and the Stage 1 system table
+                  "src/po_jepa/scene_context.py", "src/po_jepa/runtime/scene_data.py", "src/po_jepa/runtime/context_cache.py",
+                  "src/po_jepa/physlaw/textbook.py", "src/po_jepa/physlaw/experiments.py",   # textbook's id blocks
+                  "src/po_jepa/stage1_systems.py"]
         # 07 §2.7：补跑新条件的源码（runtime/addon/ 下全部 .py，后续段加的文件也自动进来）
         names += ["src/po_jepa/fourier.py", "src/po_jepa/koopman.py", "src/po_jepa/generic_consistency.py", "src/po_jepa/ln_metrics.py",
                   "src/po_jepa/rollout_supervision.py",   # 08 §6：po_jepa_rollout_sup 的滚动损失

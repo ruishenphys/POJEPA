@@ -75,6 +75,8 @@ def test_lc2_fix4_real_scoring_path_on_a_synthetic_window_table(ctx32):  # noqa:
                 contact=np.zeros(W, bool), collision=np.zeros(W, bool),
                 keep_qa1=~((tid == 1) & (st == 40)), keep_qa2=elig.copy(),
                 u_prime=rng.uniform(-.5, .5, (W, 32, 2)))
+    # E2-fix4/4b add double-well bool columns (crossing, crossing_cf, crossing_any, well_changed): False for this K scene
+    cols.update({a: np.zeros(W, bool) for a in windows.ARRAYS if a not in cols})
     table = windows.WindowTable(**{a: cols[a] for a in windows.ARRAYS})
     predictor = cp.Predictor(tiny_ctx32_model(), "po_jepa_full", {}, Path("."), torch.device("cpu"), dict(SELECTED))
     metrics, example = tool.score_table("K9", table, {"g1": r1}, tool.predictor_callable(predictor), trajectory,
