@@ -45,7 +45,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
+try:
+    import resource    # POSIX only; on Windows the peak memory is recorded as unavailable (null), never estimated
+except ImportError:
+    resource = None
 import sys
 import time
 
@@ -99,6 +102,8 @@ def _write(path, value):
 
 
 def _peak_gb():
+    if resource is None:
+        return None    # not measurable on this platform
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/2**20, 2)    # Linux: kilobytes
 
 
@@ -246,7 +251,7 @@ def cmd_fit(a):
     tmp.replace(a.output)
     print(f"{spec.tag}: references fitted on {len(record['fit_trajectories'])} train trajectories (basis "
           f"{len(record['basis_trajectories'])}), grids {record['grids']}, {record['seconds']} s, peak memory "
-          f"{record['peak_rss_gb']} GB -> {a.output}")
+          f"{'n/a' if record['peak_rss_gb'] is None else record['peak_rss_gb']} GB -> {a.output}")
     return meta
 
 
