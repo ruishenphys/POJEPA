@@ -16,7 +16,9 @@ earliest_usable_start (rows with s below it are counted in `excluded_early`, nev
   collision       C1-C3, C5: an effective disc-disc collision in (s, s+H] of the own branch (dataset r10 DG0)
   crossing        double well: the own branch switches wells in [s, s+H] (physlaw.experiments.dw_crossing_flags: hysteresis at
                   +-x_well / 2 on the state x, x_well = sqrt(a1 / a3) of the trajectory, start label carried in from ticks 0..s);
-                  False for every other scene. crossing_any: own or u' branch crosses (= crossing without a donor).
+                  False for every other scene. crossing_cf: the u' branch crosses (False without a donor); crossing_any:
+                  own or u' branch; well_changed: the intervention changes the final well (both final labels known;
+                  False without a donor). Addendum R3.9: all four recorded for DW, coverage uses either-branch crossings.
                   certify.coverage: barrier-crossing windows from >= 20 distinct trajectories (QA2: either branch).
   keep_qa1, keep_qa2  resolvability filter (supplementary 3.6): ||d_w|| / sqrt(n_bodies) >= K sigma_scene; for system O
                   also not `contact`; QA2 also eligible and with a donor. Filled by apply_filter once sigma is known.
@@ -38,7 +40,7 @@ from .scenes import CONTACT_SYSTEM, COLLISION_SCENES, generator, system_of
 
 ARRAYS = ("trajectory_id", "code", "group", "n_bodies", "start", "horizon", "eligible", "donor", "y_start", "y_prev",
           "y_end", "y_cf_prev", "y_cf_end", "den_qa1", "den_qa2", "contact", "collision", "keep_qa1", "keep_qa2",
-          "u_prime", "crossing", "crossing_any")
+          "u_prime", "crossing", "crossing_cf", "crossing_any", "well_changed")
 
 
 @dataclass
@@ -64,7 +66,9 @@ class WindowTable:
     keep_qa2: np.ndarray
     u_prime: np.ndarray            # [W, 32, 2] donor actions on ticks s..s+H-1 (zero beyond H)
     crossing: np.ndarray           # double well: own branch crosses the barrier in [s, s+H]
+    crossing_cf: np.ndarray        # double well: u' branch crosses (False without a donor)
     crossing_any: np.ndarray       # double well: own or u' branch crosses
+    well_changed: np.ndarray       # double well: the intervention changes the final well (False without a donor)
     meta: dict = field(default_factory=dict)
 
     def __len__(self):
@@ -174,10 +178,12 @@ def build(gen_name: str, trajectory_ids, banks: dict | None, horizons=tuple(C.ST
                     y_cf_prev, y_cf_end = p[0], p[1]
                     contact |= any(s <= t < s+H for t in rec.get("contact_ticks", []))
                 coll = T.code in COLLISION_SCENES and any(s <= t < s+H for t in T.collision_ticks)
-                cross = cross_any = False
+                cross = cross_cf = cross_any = changed = False
                 if T.code == DW_CODE:
                     flags = dw_window_crossing(T, s, H, None if st is None else np.asarray(st, np.float64))
                     cross, cross_any = flags["own_crosses"], flags["any_crosses"]
+                    if st is not None:
+                        cross_cf, changed = flags["intervention_crosses"], flags["final_well_changed"]
                 ys, yp, ye = T.pos[s], T.pos[s+H-1], T.pos[s+H]
                 for a, v in (("trajectory_id", T.trajectory_id), ("code", T.code), ("group", T.group),
                              ("n_bodies", T.n_bodies), ("start", s), ("horizon", H), ("eligible", elig), ("donor", donor),
@@ -187,7 +193,8 @@ def build(gen_name: str, trajectory_ids, banks: dict | None, horizons=tuple(C.ST
                              ("den_qa2", float(np.linalg.norm(y_cf_end-ye)) if donor >= 0 else 0.),
                              ("contact", bool(contact and sysname == CONTACT_SYSTEM)), ("collision", bool(coll)),
                              ("keep_qa1", False), ("keep_qa2", False), ("u_prime", up),
-                             ("crossing", bool(cross)), ("crossing_any", bool(cross_any))):
+                             ("crossing", bool(cross)), ("crossing_cf", bool(cross_cf)),
+                             ("crossing_any", bool(cross_any)), ("well_changed", bool(changed))):
                     rows[a].append(v)
     arr = {}
     for a in ARRAYS:
@@ -197,7 +204,8 @@ def build(gen_name: str, trajectory_ids, banks: dict | None, horizons=tuple(C.ST
             arr[a] = np.stack(rows[a]) if rows[a] else np.zeros((0, nmax, 2))
         elif a == "u_prime":
             arr[a] = np.stack(rows[a]) if rows[a] else np.zeros((0, 32, 2))
-        elif a in ("eligible", "contact", "collision", "keep_qa1", "keep_qa2", "crossing", "crossing_any"):
+        elif a in ("eligible", "contact", "collision", "keep_qa1", "keep_qa2", "crossing", "crossing_cf", "crossing_any",
+                   "well_changed"):
             arr[a] = np.asarray(rows[a], bool)
         elif a in ("den_qa1", "den_qa2"):
             arr[a] = np.asarray(rows[a], np.float64)
