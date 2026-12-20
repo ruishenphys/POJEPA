@@ -304,7 +304,7 @@
     "tests/test_enc21_encoder.py": "24110a8e8d8e8b42b7d2d3597df4ff440727ae102bad6c0ec65371c818a83c80",
     "tests/test_evaluation.py": "5b066dec2c3b6a076619364f6a8246785b1de0ad503cdd955b7f76fdad5430c2",
     "tests/test_exam_v2_certify.py": "32a5257fada6fec424fa510caa6d2c6535f78aac6846197aa40548f78bd1fc27",
-    "tests/test_exam_v2_e3.py": "9e67c252e6872b0d5eb425329812e236efd16b877ec5a2d351c74455824d6767",
+    "tests/test_exam_v2_e3.py": "713845d4cf891fc3b14bee64b4b712bc73977713c7eeb65f6a13720d303edea3",
     "tests/test_exam_v2_judge.py": "4e6ca2e7cff288373d51e6a575bd776b178ec9abffffa6bfcd616c80dde92e04",
     "tests/test_exam_v2_stats.py": "89c15970247f553e074f7c237f2031b5bca3bbf1b1f436ada42daad899450d77",
     "tests/test_exam_v2_systems.py": "b81bfd120e989db828ab6ea49b2d3fd5e7c9289d4ffef9d7d0d431b6fd55fd97",
