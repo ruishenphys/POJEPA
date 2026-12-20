@@ -68,3 +68,24 @@ def test_coverage_counts_crossing_trajectories_only_for_the_double_well(monkeypa
     monkeypatch.setattr(P, "pooled_codes", lambda system: ("R1",))
     t.code[:] = "R1"
     assert all("crossing_trajectories" not in v for v in SL.coverage_counts("e2", "R").values())
+
+
+def test_real_table_with_a_donor_records_all_four_flags(monkeypatch):
+    """Addendum R3.9: own, counterfactual and either-branch crossings and the intervention's change of final well are
+    recorded per DW window; the u' branch is the re-simulated branch that also gives y_cf_*."""
+    from po_jepa.physics_exam_v2.e2 import bank as bank_mod
+    from po_jepa.physics_exam_v2.e2.scenes import generator
+    rng = np.random.default_rng(0)
+    fake = SimpleNamespace(u=rng.uniform(-1, 1, (1, 64, 2)), sha256="fake")
+    monkeypatch.setattr(bank_mod, "eligible", lambda u, s: True)
+    monkeypatch.setattr(bank_mod, "assign", lambda b, gen, tid, u, s, H: 0)
+    t = W.build("double_well", range(4), {"double_well": fake}, horizons=(16,))
+    G = generator("double_well")
+    for i in range(len(t)):
+        T, s, H = G.traj(int(t.trajectory_id[i])), int(t.start[i]), int(t.horizon[i])
+        st = G.advance(T.trajectory_id, s, fake.u[0, s:s+H])
+        f = W.dw_window_crossing(T, s, H, st)
+        assert (t.crossing[i], t.crossing_cf[i], t.crossing_any[i], t.well_changed[i]) == (
+            f["own_crosses"], f["intervention_crosses"], f["any_crosses"], f["final_well_changed"])
+    assert (t.crossing_any == (t.crossing | t.crossing_cf)).all()
+    assert t.crossing_cf.any() or t.well_changed.any() or not t.crossing_any.any()
