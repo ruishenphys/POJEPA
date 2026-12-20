@@ -221,10 +221,10 @@
         "validate_condition"
       ],
       "operation": "v4_modified",
-      "candidate_sha256": "c018f682ff1257997991cdc83eddb31244f9d754ccc52284026640ec27cf78cc",
+      "candidate_sha256": "bf430e22ac6f081da05b3accbbdd2756baa71fc7d148391fdb6b8376606f4523",
       "prior_candidate_sha256": "f47f5e51d4ecff7491484dee38e38c437c28ac2abbffdc8ed16b5b93e4c98964",
       "comment_cleanup_baseline_sha256": "4f8b6364970bd74c7afde1e3a234f8b0f8635451b513f7d380c7cecb644b4180",
-      "executable_ast_sha256": "b4e6a97bfdaaaa62a366b6fcea2526f75f3ea62d8bfa0c681a638cae48d77967",
+      "executable_ast_sha256": "38df221a2cd85775c5e3680cadd492cb6cca2968184529980cf0c3afa7e94207",
       "prior_operation": "relocated_runtime_with_explicit_resume_dispatch",
       "v4_previous_candidate_sha256": "b46e00954ef13f51612a3b04b96398e108548456c554aef9a4db9478969e9925",
       "v7_previous_candidate_sha256": "1e426f39ca9e174f2a5851ea2584291e7f39d3df958c447854737db64729678b"
@@ -389,9 +389,9 @@
       "sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "dc29aaa01c2ffb6622885e9145cac419277b990ae698be50d95523b20df9cd74",
+      "candidate_sha256": "9981d7cf0e46a45118980347685acb18fd9b762f4fe70f38d71148db2774bbd4",
       "comment_cleanup_baseline_sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
-      "executable_ast_sha256": "8d12f18e08f9fae73a0b8abbf9feb1249d3e9ee58161e840029c80a10dea5f6e",
+      "executable_ast_sha256": "6646d3e71f80fc04b0725b1376c1f7b532674b9668a6134cdc1917b46deeaf88",
       "prior_operation": "existing_v3_runtime",
       "v4_previous_candidate_sha256": "4ebdda70a82b8a8bf63d6a7d0d1d1c8165040f89ec5a4e11516b63a059783418",
       "v7_previous_candidate_sha256": "0f28f0bd0fb535dc8231e8ae5ac0c12fd9bf8500f4c31d27f4e6659ab1b059df"

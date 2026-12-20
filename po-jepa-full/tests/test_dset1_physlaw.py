@@ -251,7 +251,11 @@ def test_registered_test_starts_are_after_the_context(use):
         use(name, knobs_of(name, core.horizon(name)))               # the system's own protocol (time_index.PROTOCOLS)
         for tid in range(1800, 2000):
             ticks = datasets.test_start_ticks(tid)
-            assert len(ticks) == 2 and min(ticks) >= time_index.context_length(name)
+            if datasets.registered_context():   # CTX32 stage 2 (P2 v1.4 registered context): every registered start >= earliest
+                assert ticks == tuple(s for s in datasets.REGISTERED_START_TICKS if s >= datasets.earliest_start(tid))
+            else:
+                assert len(ticks) == 2
+            assert min(ticks) >= time_index.context_length(name)
             assert set(ticks) <= set(time_index.scan_starts(name)) and max(ticks)+8 <= core.horizon(name)
             assert datasets.test_start_ticks(datasets.donor_id(tid)) == ticks
 
