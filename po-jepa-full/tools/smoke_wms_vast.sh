@@ -41,7 +41,6 @@ setup(){
   uv pip install -c /tmp/cons.txt numpy==2.4.3 PyYAML==6.0.3 scipy==1.16.3 h5py==3.15.1 opencv-python-headless==4.13.0.92 \
      pytest==8.4.2 pillow timm einops omegaconf hydra-core gym gymnasium pymunk shapely pygame scikit-image 2>&1 | tail -2
   python -c "import sys,torch;print(sys.version.split()[0],torch.__version__,torch.version.cuda,torch.cuda.is_available(),torch.cuda.get_device_name(0))" | tee $R/env.txt
-  git clone -q --branch $BRANCH https://github.com/ruishenphys/POJEPA repo && git -C repo log --oneline -1 | tee -a $R/env.txt
   git clone -q https://github.com/facebookresearch/vjepa2 vjepa2 && git -C vjepa2 checkout -q 204698b45b3712590f06245fbfba32d3be539812
   git clone -q https://github.com/facebookresearch/jepa-wms jepa-wms && git -C jepa-wms checkout -q 13cf1d9c7e476f53c17714d2e0f1dc239a883ce0
   git -C vjepa2 rev-parse HEAD | tee -a $R/env.txt; git -C jepa-wms rev-parse HEAD | tee -a $R/env.txt
@@ -49,6 +48,9 @@ setup(){
   aria2c -q -x 16 -s 16 -d ck -o vjepa2_1_vitg_384.pt https://dl.fbaipublicfiles.com/vjepa2/vjepa2_1_vitg_384.pt \
     || wget -q -O ck/vjepa2_1_vitg_384.pt https://dl.fbaipublicfiles.com/vjepa2/vjepa2_1_vitg_384.pt
   sha256sum ck/vjepa2_1_vitg_384.pt | tee -a $R/env.txt | grep -q "^b417628f" || { echo "weights SHA mismatch"; return 1; }
+  # the branch may be pushed after the instance starts: wait for it (up to 3 h)
+  for i in $(seq 180); do git ls-remote --exit-code --heads https://github.com/ruishenphys/POJEPA $BRANCH >/dev/null && break; sleep 60; done
+  git clone -q --branch $BRANCH https://github.com/ruishenphys/POJEPA repo && git -C repo log --oneline -1 | tee -a $R/env.txt
 }
 pointmaze_deps(){ # best effort: MuJoCo 2.1 binaries + mujoco-py (Cython < 3) + d4rl, as upstream jepa-wms README
   apt-get -qq install -y libosmesa6-dev libgl1-mesa-glx libglfw3 patchelf libglew-dev >/dev/null 2>&1
