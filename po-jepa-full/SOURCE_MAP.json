@@ -401,9 +401,9 @@
       "target": "src/po_jepa/simulation.py",
       "sha256": "510b75e6d2e9ced4c910ff29b9d8ca36b158df479e59e4ff12d770f5c59ade93",
       "operation": "comments_and_docstrings_only",
-      "candidate_sha256": "22d5e37fded10a338e18b771c7bbca29c6cd3e50d5415f3e1e088ebf9cbf3dd0",
+      "candidate_sha256": "1fdb1c13fb93e6a16d36bed1eaba63734e6da53c5db59ee7c09280fa5a0b8e73",
       "comment_cleanup_baseline_sha256": "510b75e6d2e9ced4c910ff29b9d8ca36b158df479e59e4ff12d770f5c59ade93",
-      "executable_ast_sha256": "058f9ba65e8dc40ac44b5d1fddf40526de8f2357c30f9f377d224d5bc57ff5a7",
+      "executable_ast_sha256": "4ed4aaa45183eebc0ab2b0c3e133e59070c558f007d069043e8798f0a4e0a44c",
       "prior_operation": "identical_bytes",
       "v7_previous_candidate_sha256": "5a558fb8d339c1d665f67cf3e63649b02bb792037cf6461a7da74f1890df7837"
     },

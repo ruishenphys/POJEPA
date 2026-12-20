@@ -35,13 +35,16 @@ SYSTEM_ORDER = {name: order for name, order, _, _ in SYSTEMS}
 @dataclass(frozen=True)
 class Scene:
     """One catalog row. generator: the physlaw / systems generator name (random-stream namespace); owner: the segment that
-    implements it. first_batch: part of the first batch of 16 training scenes (plan §4 甲) or the Stage 1 main scenes."""
+    implements it. first_batch: part of the first batch of 16 training scenes (plan §4 甲) or the Stage 1 main scenes.
+    scene: for a generator that holds several training scenes (M1 topologies, M3 scenes), the scene name inside it (the
+    suffix of its generator_scene_id); None for a one-scene generator."""
     system: str
     scene_order: int
     generator: str
     title: str
     owner: str
     first_batch: bool = True
+    scene: str | None = None
 
 
 # First batch (plan §2, §4 甲). Rows of other segments are listed so the order is in one place; their generators live elsewhere.
@@ -54,15 +57,47 @@ SCENES = (
     Scene("newton", 2, "push_all_pucks", "the same force on 2-3 pucks: a proportional to 1 / m", "V14-split"),
     Scene("newton", 3, "push_one_puck_of_many", "push only one of 2-3 pucks: the force acts on the pushed body only",
           "V14-split"),
+    # V14-integ (2026-12-18): the collisions and vibration rows of plan §2 (table rows 4 and 7), so that every v1.4 dataset
+    # string carries its catalog fields. M1 and M3 are one generator with several scenes (scene = the generator_scene_id
+    # suffix); pendulum and bouncing_balls are the Stage 1 main scenes (datasets.SYSTEMS, not physlaw.core.ORDER), listed for
+    # their position only (their v1.4 dataset strings are the next integration stage).
+    Scene("collisions", 1, "unequal_collisions", "two discs collide", "V14-collide-table", scene="two_disc"),
+    Scene("collisions", 2, "unequal_collisions", "a disc bounces off the wall and collides again", "V14-collide-table",
+          scene="wall_return"),
+    Scene("collisions", 3, "unequal_collisions", "three discs collide", "V14-collide-table", scene="three_disc"),
+    Scene("collisions", 4, "bouncing_balls", "a few balls in a box (Stage 1 main scene)", "V14-collide-table"),
+    Scene("collisions", 5, "unequal_collisions", "collision with tangential friction and spin (M3b)", "V14-collide-table",
+          scene="spin_friction"),
+    # V14-rotation (2026-12-19, Jerry 12:52 UTC card option 乙): the rotation system enters the first batch with two scenes;
+    # the rolling bowl (second batch) will be its third.
+    Scene("rotation", 1, "fixed_axis_wheel", "a motor-driven wheel on a fixed axle: tau = I alpha with bearing damping",
+          "V14-rotation"),
+    Scene("rotation", 2, "rolling_incline", "a cylinder rolling on a straight incline between two stops: v = omega r and "
+          "slipping", "V14-rotation"),
+    Scene("vibration", 1, "spring_oscillator", "a disc tied to a peg by one spring", "V14-new"),
+    Scene("vibration", 2, "pendulum", "pendulum (Stage 1 main scene)", "V14-pend-torque"),
+    Scene("vibration", 3, "oscillator_net", "two discs, one spring (M1 dumbbell, enlarged geometry)", "V14-m1",
+          scene="dumbbell"),
+    Scene("vibration", 4, "open_chain", "three discs, two springs, push on an end disc", "V14-new"),
+    Scene("vibration", 5, "oscillator_net", "spring triangle (M1 triangle, enlarged geometry)", "V14-m1", scene="triangle"),
 )
-SCENE_OF = {s.generator: s for s in SCENES}
+SCENE_OF = {s.generator: s for s in SCENES if s.scene is None}            # one-scene generators
+SCENE_OF_PAIR = {(s.generator, s.scene): s for s in SCENES}                # every row: (generator, scene or None)
+# Held-out scenes of a multi-scene generator (shape knob): they belong to the generator's system but have no place in the
+# simple-to-complex order (scene_order None, held_out True in the metadata).
+HELD_OUT = {("oscillator_net", "quad"): "vibration", ("oscillator_net", "pentagon"): "vibration",
+            ("unequal_collisions", "many_disc"): "collisions"}
 
 
-def catalog_meta(generator: str) -> dict:
-    """The three catalog metadata fields of a generator (setup.meta and the per-trajectory manifest)."""
-    if generator not in SCENE_OF:
-        raise ValueError(f"{generator!r} is not in the textbook catalog: {tuple(SCENE_OF)}")
-    s = SCENE_OF[generator]
+def catalog_meta(generator: str, scene: str | None = None) -> dict:
+    """The three catalog metadata fields of a generator (setup.meta and the per-trajectory manifest). scene: the scene inside a
+    multi-scene generator (M1 topology, M3 scene); a held-out scene gets its system, scene_order None and held_out True."""
+    if (generator, scene) in HELD_OUT:
+        system = HELD_OUT[generator, scene]
+        return {"physics_system": system, "system_order": SYSTEM_ORDER[system], "scene_order": None, "held_out": True}
+    if (generator, scene) not in SCENE_OF_PAIR:
+        raise ValueError(f"{(generator, scene)!r} is not in the textbook catalog: {tuple(SCENE_OF_PAIR)}")
+    s = SCENE_OF_PAIR[generator, scene]
     return {"physics_system": s.system, "system_order": SYSTEM_ORDER[s.system], "scene_order": s.scene_order}
 
 

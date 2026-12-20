@@ -30,6 +30,11 @@ def seed_entropy(trajectory_id: int, stream_id: int) -> list[int]:
     system=datasets.active().system
     if system==datasets.DEFAULT_SYSTEM:
         return [1703,trajectory_id,stream_id]
+    if system in datasets.LAW_SYSTEMS:
+        # V14-integ：规律审计系统的系统序号取 physlaw.core.SYSTEM_INDEX（ORDER 里的位置）；M1–M3 与 datasets.SYSTEMS 的位置相同（13–15），
+        # v1.4 新场景在 datasets.SYSTEMS 里排 16–23，随机流序号仍是 33–40
+        from .physlaw import core as law
+        return [1703,1000+law.SYSTEM_INDEX[system],trajectory_id,stream_id]
     return [1703,1000+datasets.SYSTEMS.index(system),trajectory_id,stream_id]
 
 

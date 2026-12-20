@@ -16,7 +16,9 @@ from po_jepa import datasets, simulation, systems, variants
 from po_jepa.physlaw import adapter, certify, core, leakage, mechanics, render, time_index
 
 ROOT = Path(__file__).resolve().parents[1]
-LAW = core.IMPLEMENTED
+# V14-integ: the P1/P2 systems with their spec=1 / spec=2 strings (the v1.4-only scenes registered after them have spec=4
+# strings only; tests/test_v14_integ_law_spec4.py, test_v14_new_scenes.py and test_v14_split_scenes.py cover them)
+LAW = core.IMPLEMENTED[:3]
 KNOBS = "prand=train,spec=1,tubelet=pair"
 
 
@@ -48,11 +50,12 @@ def acts(system, tid, horizon=32):
 
 def test_registered_in_order_after_tabletop():
     assert datasets.SYSTEMS[12] == "tabletop"
-    assert datasets.SYSTEMS[13:] == LAW == core.ORDER[:len(LAW)] == datasets.LAW_SYSTEMS
+    assert datasets.SYSTEMS[13:16] == LAW == core.ORDER[:len(LAW)] and datasets.LAW_SYSTEMS == core.IMPLEMENTED
+    assert datasets.SYSTEMS[16:] == core.IMPLEMENTED[3:]      # V14-integ: v1.4 scenes (positions 16-23, stream indices 33-40)
     for name in LAW:
         assert datasets.SYSTEMS.index(name) == core.SYSTEM_INDEX[name]
         assert isinstance(systems.REGISTRY[name], systems.LawSystem)
-    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["dye_flow"] == 32 and len(core.ORDER) == 28
+    assert core.SYSTEM_INDEX["oscillator_net"] == 13 and core.SYSTEM_INDEX["dye_flow"] == 32 and len(core.ORDER) == 30  # V14-rotation: +2
     assert [core.SYSTEM_INDEX[n] for n in core.V14_NEW] == [33, 34, 35]
     assert set(systems.REGISTRY) == set(datasets.SYSTEMS) == set(variants.PARAMS)
 

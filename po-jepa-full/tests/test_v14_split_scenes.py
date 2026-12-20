@@ -15,8 +15,10 @@ MULTI = ("tilt_many_pucks", "push_all_pucks", "push_one_puck_of_many")
 
 # ———————————————————— catalog and indices ————————————————————
 def test_catalog_textbook_order_and_fields():
-    assert [s.generator for s in TB.ordered()] == ["tilt_single_puck", "projectile", "tilt_many_pucks",
-                                                   "push_single_puck", "push_all_pucks", "push_one_puck_of_many"]
+    assert [s.generator for s in TB.ordered()][:6] == ["tilt_single_puck", "projectile", "tilt_many_pucks",
+                                                       "push_single_puck", "push_all_pucks", "push_one_puck_of_many"]
+    # V14-integ: the collisions and vibration rows follow (tests/test_v14_integ_law_spec4.py::test_catalog_fields)
+    assert [s.system for s in TB.ordered()][6:] == ["collisions"]*5+["rotation"]*2+["vibration"]*5   # V14-rotation
     assert [o for _, o, _, _ in TB.SYSTEMS] == list(range(1, 11))
     assert TB.SYSTEM_ORDER["kinematics"] == 1 and TB.SYSTEM_ORDER["newton"] == 2 and TB.SYSTEM_ORDER["vibration"] == 7
     assert [s.scene_order for s in TB.scenes_of("newton")] == [1, 2, 3]
@@ -24,8 +26,8 @@ def test_catalog_textbook_order_and_fields():
     assert TB.catalog_meta("projectile") == {"physics_system": "kinematics", "system_order": 1, "scene_order": 2}
     with pytest.raises(ValueError):
         TB.catalog_meta("forced_bodies")
-    for s in TB.SCENES:
-        assert s.generator in core.ORDER
+    for s in TB.SCENES:     # V14-integ: the Stage 1 main scenes pendulum and bouncing_balls are generators of datasets.SYSTEMS
+        assert s.generator in core.ORDER or s.generator in ("pendulum", "bouncing_balls")
 
 
 def test_order_indices_appended_old_ones_unchanged():

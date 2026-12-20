@@ -73,7 +73,7 @@ def first_collision(tid, mode="train", shape=None):
 # ———————————————————— registration ————————————————————
 
 def test_registered_as_the_third_law_system(use):
-    assert core.IMPLEMENTED == ("oscillator_net", "forced_bodies", NAME) == datasets.LAW_SYSTEMS
+    assert core.IMPLEMENTED[:3] == ("oscillator_net", "forced_bodies", NAME) and core.IMPLEMENTED == datasets.LAW_SYSTEMS
     assert datasets.SYSTEMS.index(NAME) == core.SYSTEM_INDEX[NAME] == 15
     assert core.entropy(NAME, 7, 0) == [1703, 1015, 7, 0]
     assert core.model(NAME) is M and M.encoding == "pair" and core.PHYSICAL_TICK_SECONDS[NAME] > 0
@@ -146,7 +146,8 @@ def test_dataset_ids_stop_at_2000_and_certification_block_is_separate(use):
     with pytest.raises(AssertionError):
         core.assert_test_pieces([core.Piece(2000, "symmetry", "certification")])
     for name in core.IMPLEMENTED:                                # every law dataset has exactly ids 0..1999
-        knobs = f"prand=train,spec={core.spec_version(name)},tubelet=pair"
+        spec = core.spec_version(name)       # V14-integ: the v1.4-only scenes are spec=4, horizon 64
+        knobs = ("horizon=64," if spec == core.V14_SPEC else "")+f"prand=train,spec={spec},tubelet=pair"
         with pytest.raises(ValueError):
             datasets.parse(f"{name}~{knobs}:8000")
         assert datasets.parse(f"{name}~{knobs}:2000").count == 2000

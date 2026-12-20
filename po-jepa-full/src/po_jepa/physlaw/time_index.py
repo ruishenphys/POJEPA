@@ -128,34 +128,50 @@ class TimeIndex:
 # A system that is not listed keeps the v1.0 protocol (L = 32, K = 8, starts 8 .. 24).
 # "spec" is the version a dataset string of the system must carry (core.spec_version): the cache checks knob strings, not
 # frame content, and the re-aimed M3 trajectories differ from the spec=1 ones from the first frame on.
+# v1.4 window structure (schedule.HORIZON, schedule.CONTEXT, schedule.STARTS): every spec=4 dataset string (core.V14_SPEC).
+V14_PROTOCOL = {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 4}
 PROTOCOLS = {"unequal_collisions": {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 2},
-             # v1.4 V14-split scenes (physlaw.textbook_m2): the v1.3 window structure (schedule.STARTS, CONTEXT); spec 4 = v1.4
-             **{name: {"horizon": 64, "K": 32, "starts": (32, 38, 44, 50, 56), "spec": 4}
+             # v1.4 V14-split scenes (physlaw.textbook_m2) and V14-new scenes (physlaw.textbook_scenes): the v1.3 window
+             # structure (schedule.STARTS, CONTEXT); spec 4 = v1.4 (the V14-new rows added at registration, V14-integ)
+             **{name: dict(V14_PROTOCOL)
                 for name in ("tilt_single_puck", "tilt_many_pucks", "push_single_puck", "push_all_pucks",
-                             "push_one_puck_of_many")}}
+                             "push_one_puck_of_many", "projectile", "spring_oscillator", "open_chain",
+                             # V14-rotation (2026-12-19): spec 4 only
+                             "fixed_axis_wheel", "rolling_incline")}}
 
 
-def horizon_of(system: str | None = None) -> int:
-    return PROTOCOLS[system]["horizon"] if system in PROTOCOLS else 32
+def protocol_of(system: str | None = None, spec: int | None = None) -> dict | None:
+    """The protocol row of a system under a dataset spec: spec 4 (v1.4) -> V14_PROTOCOL for every system (M1, M3 included);
+    otherwise PROTOCOLS[system] (None: the v1.0 protocol, L = 32, K = 8, starts 8 .. 24)."""
+    if spec == V14_PROTOCOL["spec"]:
+        return V14_PROTOCOL
+    return PROTOCOLS.get(system)
 
 
-def context_length(system: str | None = None) -> int:
+def horizon_of(system: str | None = None, spec: int | None = None) -> int:
+    p = protocol_of(system, spec)
+    return p["horizon"] if p else 32
+
+
+def context_length(system: str | None = None, spec: int | None = None) -> int:
     """Registered context length K of a system, in transitions (pair encoding: K + 2 raw frames)."""
-    return PROTOCOLS[system]["K"] if system in PROTOCOLS else K_CONTEXT
+    p = protocol_of(system, spec)
+    return p["K"] if p else K_CONTEXT
 
 
-def scan_starts(system: str | None = None) -> tuple[int, ...]:
+def scan_starts(system: str | None = None, spec: int | None = None) -> tuple[int, ...]:
     """The five scan = registered starts of a system (all >= K, and t0 + 8 <= L)."""
-    return PROTOCOLS[system]["starts"] if system in PROTOCOLS else SCAN_STARTS
+    p = protocol_of(system, spec)
+    return p["starts"] if p else SCAN_STARTS
 
 
-def registered_starts(trajectory_id: int, system: str | None = None) -> tuple[int, int]:
+def registered_starts(trajectory_id: int, system: str | None = None, spec: int | None = None) -> tuple[int, int]:
     """The two registered starts of a law-system id: S[i % 5] and S[(i + 2) % 5], sorted (i = id, S = scan_starts(system); the
     test block starts at 1800 = 0 mod 5, so this is datasets.test_start_ticks for test ids). The scanners use the same rotation
     for every id, and M3 aims its first collision with it (physlaw.collisions.anchor_window)."""
     if type(trajectory_id) is not int or trajectory_id < 0:
         raise ValueError("trajectory_id must be a non-negative int")
-    s = scan_starts(system)
+    s = scan_starts(system, spec)
     return tuple(sorted((s[trajectory_id % 5], s[(trajectory_id+2) % 5])))
 
 

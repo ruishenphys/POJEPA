@@ -101,10 +101,10 @@ class LongControls:
 
 
 def protocol_controls() -> bool:
-    """当前数据集的动作是不是 v1.3 实验协议（DSET3）：主场景 schedule=v13，或规律审计系统 spec ≥ 3。"""
+    """当前数据集的动作是不是 v1.3 实验协议（DSET3）：主场景 schedule=v13 / v14（V14-integ-dyn），或规律审计系统 spec ≥ 3。"""
     spec = datasets.active()
     k = spec.knobs
-    return k.schedule == "v13" or (spec.system in variants.LAW_SYSTEMS and (k.spec or 0) >= 3)
+    return k.schedule in ("v13", "v14") or (spec.system in variants.LAW_SYSTEMS and (k.spec or 0) >= 3)
 
 
 def schedule_controls(trajectory_id: int, horizon: int) -> LongControls:
@@ -229,6 +229,12 @@ def law_controls(trajectory_id: int):
         raise ValueError(f"law_controls 需要当前数据集是规律审计系统，现在是 {spec.system}")
     from .physlaw import core as law
     T = spec.knobs.horizon
+    if spec.knobs.spec == law.V14_SPEC:
+        # V14-integ：spec=4（数据规格 v1.4）的下达动作 = 生成后验收通过的那一次的 v1.4 排程（physlaw.v14_dataset.accepted），
+        # manifest 的 controls.schedule 记协议记录、验收记录（第几次、被丢的各次和原因、截断段计数）和教材目录字段
+        from .physlaw import schedule, v14_dataset
+        acc = v14_dataset.accepted(spec.system, trajectory_id, spec.knobs.prand, spec.knobs.shape)
+        return LongControls(trajectory_id, *schedule.arrays(acc.schedule), schedule=v14_dataset.record(acc))
     starts, ends, values = law.commanded(spec.system, trajectory_id, T)
     kind = simulation.TrajectoryControls if T == TICKS else LongControls
     return kind(trajectory_id, starts, ends, values)
@@ -277,6 +283,13 @@ def _commanded_ticks(trajectory_id: int, v) -> simulation.TrajectoryControls:
     T = v.horizon
     if v.schedule == "v13":
         return schedule_controls(trajectory_id, T)
+    if v.schedule == "v14":
+        # V14-integ-dyn：下达动作 = 生成后验收通过的那一次的 v1.4 排程（po_jepa.v14_scenes.accepted）；manifest 的
+        # controls.schedule 记协议记录、验收记录（第几次、被丢的各次和原因、截断段计数）和这一次的系数
+        from . import v14_scenes
+        acc = v14_scenes.accepted(datasets.active().system, trajectory_id, v.prand)
+        from .physlaw import schedule
+        return LongControls(trajectory_id, *schedule.arrays(acc.schedule), schedule=v14_scenes.record(acc))
     if not v.changes_controls() and T == TICKS:
         return simulation.sample_controls(trajectory_id)
     g = simulation._rng(trajectory_id, 1); lengths = variants.SEGMENT_SETS[v.segments]
@@ -576,17 +589,24 @@ class System:
         T = len(u)
         vr = variants.resolve(self.name, v, trajectory_id)     # PRAND：这条轨迹的参数（prand 关时就是 v 本身）
         q = (self.vinitial(trajectory_id, vr) if state is None else np.asarray(state, dtype=np.float64)).copy()
+        xi = simulation._rng(trajectory_id, 6).standard_normal((T, 128, q.shape[0])) if v.process_noise else None
+        return self.integrate(q, u, vr, start, T if ticks is None else start+ticks, trajectory_id, v.process_noise, xi)
+
+    def integrate(self, q, u, vr, start, stop, trajectory_id=None, process_noise=0., xi=None):
+        """variant_trajectory 的积分循环本身（V14-integ-dyn 从 variant_trajectory 原样拆出，运算顺序不变）：从 tick=start 的状态 q
+        按执行动作 u[start:stop] 推进到 tick=stop，每 tick RK4 128 步，vr = 已定参数的调节项（variants.resolve）。
+        不读当前数据集，所以 schedule=v14 的生成后验收（po_jepa.v14_scenes）能在定下动作之前调用。→ [stop−start+1, D]。"""
+        q = np.asarray(q, dtype=np.float64).copy()
         out = [q.copy()]; h = PERIOD/128
         f = lambda x, ut: self.vfield(x, ut, vr)+self.wall(x)
-        if v.process_noise:
-            xi = simulation._rng(trajectory_id, 6).standard_normal((T, 128, q.shape[0]))
-            scale = v.process_noise*math.sqrt(h)
-        for tick in range(start, T if ticks is None else start+ticks):
+        if process_noise:
+            scale = process_noise*math.sqrt(h)
+        for tick in range(start, stop):
             for sub in range(128):
                 k1 = f(q, u[tick]); k2 = f(q+h*k1/2, u[tick])
                 k3 = f(q+h*k2/2, u[tick]); k4 = f(q+h*k3, u[tick])
                 q = q+h*(k1+2*k2+2*k3+k4)/6
-                if v.process_noise:
+                if process_noise:
                     q = q+scale*xi[tick, sub]
             if not np.isfinite(q).all() or np.abs(q).max() > self.BOUND:
                 raise ValueError(f"{self.name} state left the rendered domain (trajectory {trajectory_id})")
@@ -640,7 +660,13 @@ class DoubleWell(System):
         return np.array([a1*x-a3*x**3-c*y+tilt+drive*u[0], -ky*y-c*x+drive*u[1]])
 
     def vinitial(self, trajectory_id, v):
-        return simulation.initial_state(trajectory_id)
+        a = int(dict(v.params).get("accept_attempt", 0))
+        if a == 0:
+            return simulation.initial_state(trajectory_id)
+        # V14-integ-dyn：schedule=v14 生成后验收的第 a 次重抽（variants.trajectory_params 记 accept_attempt）：
+        # simulation.initial_state 的同一抽法，流 0 的熵换成 learnability.retry_entropy(熵, a)（v14_scenes.dw_initial）
+        from . import v14_scenes
+        return v14_scenes.dw_initial(trajectory_id, a)
 
     def spots(self, states, v):
         rc = np.stack((128-self.SCALE*states[:, 1], 128+self.SCALE*states[:, 0]), -1)[:, None]
@@ -971,7 +997,11 @@ class NewSystem(System):
             raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
         v = spec.knobs
         c = commanded_controls(trajectory_id) if controls is None else controls
-        return self._module().SYSTEMS[self.name], applied_ticks(trajectory_id, v, c), v
+        return self._impl_of(v), applied_ticks(trajectory_id, v, c), v
+
+    def _impl_of(self, v):
+        """物理与渲染的实现对象。V14-integ-dyn：二阶场景在 schedule=v14 下按 second_order.impl 取 v1.4 的实现。"""
+        return self._module().SYSTEMS[self.name]
 
     def _module(self):
         """物理与渲染所在的模块（S23b：SecondOrderSystem 换成 second_order）。"""
@@ -1090,6 +1120,9 @@ class SecondOrderSystem(NewSystem):
         from . import second_order
         return second_order
 
+    def _impl_of(self, v):
+        return self._module().impl(self.name, v.schedule)
+
     def frames_with_prev(self, trajectory_id):
         """→ (隐藏状态 [34, d], 画面 [34,256,256,3] uint8)，下标 f 对应 tick f−1（S24a 长时程是 horizon+2 帧）。
         S24b 时间采样：第 0 帧是 frames() 第 0 帧往前一个帧间隔（−4/fps tick，取预跑那个 tick 内部的状态；fps=2 时
@@ -1132,7 +1165,7 @@ class SecondOrderSystem(NewSystem):
 
     def hidden(self, states):
         # 不分轨迹：隐藏状态只用到 n（wave 用不到参数），n 不在 PRAND 表里（几何量、个数固定）
-        impl = self._module().SYSTEMS[self.name]
+        impl = self._impl_of(datasets.active().knobs)
         return impl.hidden(states, dict(datasets.active().knobs.params))
 
     def draw(self, states, trajectory_id, v, ticks=None):
@@ -1144,8 +1177,7 @@ class SecondOrderSystem(NewSystem):
             if len(states) != v.horizon+1:
                 raise ValueError("只画部分帧时要传 ticks")
             ticks = np.arange(v.horizon+1)
-        return self._module().SYSTEMS[self.name].draw(states, trajectory_id, variants.trajectory_params(self.name, v, trajectory_id),
-                                                      v, ticks)
+        return self._impl_of(v).draw(states, trajectory_id, variants.trajectory_params(self.name, v, trajectory_id), v, ticks)
 
     def policy_anchor(self, trajectory_id, v, g):
         raise ValueError(f"{self.name} 是二阶场景：policy 只能是 random（见 variants.validate）")
@@ -1269,8 +1301,14 @@ class LawSystem(NewSystem):
             raise ValueError(f"{self.name}：传入的调节项与当前数据集 {spec.tag} 的不一致")
         from .physlaw import core as law
         v = spec.knobs
-        model = law.model(self.name)
-        setup = model.setup(trajectory_id, v.prand, v.shape, v.worlds)
+        if v.spec == law.V14_SPEC:
+            # V14-integ：v1.4 数据集串用 v1.4 模型和生成后验收通过的那一次生成（系数、初值、外观、动作都取那一次的随机流）
+            from .physlaw import v14_dataset
+            acc = v14_dataset.accepted(self.name, trajectory_id, v.prand, v.shape)
+            model, setup = v14_dataset.model(self.name), acc.setup
+        else:
+            model = law.model(self.name)
+            setup = model.setup(trajectory_id, v.prand, v.shape, v.worlds)
         c = commanded_controls(trajectory_id) if controls is None else controls
         return model, setup, applied_ticks(trajectory_id, v, c)
 
@@ -1338,6 +1376,18 @@ REGISTRY = {
     # DSET2：M3 的隐藏状态每个圆盘 6 个数（位置、速度、朝向角、角速度），最多 5 个圆盘，空槽 NaN；动作是桌面倾斜
     "unequal_collisions": LawSystem("unequal_collisions", 30, "M3 不等质量碰撞：两盘、三盘、带切向摩擦和转动的两盘（M3b；外推 4–5 盘），"
                                     "动作倾斜桌面，精确事件驱动"),
+    # V14-integ：v1.4 新场景（只有 spec=4 数据集串）；state_dim = 4 × 最多物体数（位置、速度，空槽 NaN）
+    "projectile": LawSystem("projectile", 4, "斜抛（运动学）：侧视，重力向下，动作是只能水平或向上的额外推力"),
+    "spring_oscillator": LawSystem("spring_oscillator", 4, "弹簧振子（振动）：一个圆盘用零静长弹簧拴在固定桩上"),
+    "open_chain": LawSystem("open_chain", 12, "开链（振动）：三个自由圆盘、两根弹簧，推一端的圆盘"),
+    "tilt_single_puck": LawSystem("tilt_single_puck", 4, "倾斜桌面上的单个圆盘（运动学）"),
+    "tilt_many_pucks": LawSystem("tilt_many_pucks", 16, "倾斜桌面上的 2–3 个圆盘（运动学，加速度与质量无关）"),
+    "push_single_puck": LawSystem("push_single_puck", 4, "推单个圆盘（牛顿定律，a = F/m，有摩擦）"),
+    "push_all_pucks": LawSystem("push_all_pucks", 16, "同一个力推 2–3 个圆盘（牛顿定律，a ∝ 1/m）"),
+    "push_one_puck_of_many": LawSystem("push_one_puck_of_many", 16, "2–3 个圆盘里只推一个（牛顿定律）"),
+    # V14-rotation：转动系统（只有 spec=4 数据集串）；state_dim = 隐藏状态的定宽（轮子：标记点位置、展开角、角速度；圆柱：圆心、标记点、s、v、φ、ω）
+    "fixed_axis_wheel": LawSystem("fixed_axis_wheel", 4, "定轴轮子（转动）：电机力矩 τ = Iα，轴承阻尼，隐藏 I 和阻尼"),
+    "rolling_incline": LawSystem("rolling_incline", 8, "斜面上滚的圆柱（转动）：滚动 v = ωr 与打滑，两端弹性挡块，推力加电机力矩"),
 }
 assert set(REGISTRY) == set(datasets.SYSTEMS)
 

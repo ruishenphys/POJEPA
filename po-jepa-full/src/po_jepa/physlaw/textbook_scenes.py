@@ -17,7 +17,8 @@ All three reuse the event-driven RK4 disc integrator of physlaw.mechanics (elast
 location, energy budget E(t) - E(0) = W(t) - D(t) carried in the state, bit-identical continuation).
 
 Registration: the names are appended to physlaw.core.ORDER (random-stream indices 33, 34, 35), after the 20 names of spec v1.0;
-they are not yet in datasets.SYSTEMS (whose position must equal the index; integration decides). Catalog fields in setup().meta:
+V14-integ registered them in datasets.SYSTEMS (positions 16-18; the stream index stays 33-35, simulation.seed_entropy) with
+spec=4 dataset strings only (physlaw.v14_dataset: v1.4 schedule and post-generation acceptance). Catalog fields in setup().meta:
 physics_system, system_order, scene_order (field names agreed with segment V14-split, physlaw/textbook.py on that branch).
 
 Units: pixels and ticks (0.25 s); masses dimensionless; forces mass * px / tick^2. World y is up.
@@ -26,18 +27,14 @@ import math
 
 import numpy as np
 
-from . import core
+from . import core, textbook
 from .core import Coef, Setup
 from .mechanics import BOX, K_A, DiscSystem, OscillatorNet
 from .render import SPRING_COLOR, Canvas, zigzag
 
-# Catalog of the three scenes (mirror of the rows in V14-split's physlaw/textbook.py; integration replaces this with
-# textbook.catalog_meta). system_order: textbook chapter order of the system; scene_order: simple -> complex inside it.
-CATALOG = {
-    "projectile": {"physics_system": "kinematics", "system_order": 1, "scene_order": 2},
-    "spring_oscillator": {"physics_system": "vibration", "system_order": 7, "scene_order": 1},
-    "open_chain": {"physics_system": "vibration", "system_order": 7, "scene_order": 4},
-}
+# Catalog of the three scenes: the textbook catalog's rows (V14-integ replaced the mirror kept here before integration).
+# system_order: textbook chapter order of the system; scene_order: simple -> complex inside it.
+CATALOG = {name: textbook.catalog_meta(name) for name in ("projectile", "spring_oscillator", "open_chain")}
 CATALOG_FIELDS = ("physics_system", "system_order", "scene_order")
 
 

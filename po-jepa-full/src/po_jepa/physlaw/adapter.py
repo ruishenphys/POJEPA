@@ -7,7 +7,7 @@ exist; the two items that depend on later phases say so explicitly instead of re
 All ids, ticks and windows follow the time-index protocol (time_index.py); one adapter object = one dataset string
 (system + prand mode + shape + worlds).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -63,14 +63,26 @@ CERT_DIR = Path(__file__).resolve().parents[3]/"reference"/"physlaw"
 
 
 class LawExamAdapter:
-    """ExamAdapter for an implemented LawModel."""
+    """ExamAdapter for an implemented LawModel. spec=None: the legacy dataset string of the system (unchanged). spec=4 (V14-rotation,
+    data spec v1.4, physlaw.core.V14_SPEC): the v1.4 dataset string, so the trajectory of an id is its accepted generation
+    (physlaw.v14_dataset.accepted: the coefficients, initial values, appearance and actions of the accepted attempt), the v1.4 model
+    and the v1.4 horizon (64); worlds is not accepted under spec=4 (as the dataset strings)."""
 
     def __init__(self, system: str, mode: str = "train", shape: str | None = None, worlds: int | None = None,
-                 horizon: int | None = None):
-        self.model = core.model(system)
+                 horizon: int | None = None, spec: int | None = None):
+        from . import time_index
+        if spec is not None and spec not in core.spec_versions(system):
+            raise ValueError(f"{system}: spec must be one of {core.spec_versions(system)}")
+        if spec is None and core.spec_version(system) == core.V14_SPEC:
+            spec = core.V14_SPEC                       # v1.4-only scenes have no legacy string
+        if spec == core.V14_SPEC and worlds is not None:   # after the default (V14-rotation fix 1, Codex P3)
+            raise ValueError("spec=4 adapters take no worlds (the v1.4 dataset strings do not)")
+        self.spec = spec
+        self.model = core.model(system, spec)
         self.name = system
         self.mode, self.shape, self.worlds = mode, shape, worlds
-        self.horizon = core.horizon(system) if horizon is None else horizon     # the system's main trajectory length
+        default = time_index.horizon_of(system, spec) if spec == core.V14_SPEC else core.horizon(system)
+        self.horizon = default if horizon is None else horizon     # the system's main trajectory length
         self.symmetry_manifest = self.model.SYMMETRY_MANIFEST
         self.action_manifest = self.model.ACTION_MANIFEST
         self.wrong_laws = self.model.WRONG_LAWS
@@ -78,10 +90,29 @@ class LawExamAdapter:
         self._cache = {}
 
     # —— per-trajectory pieces ——
+    def _accepted(self, trajectory_id: int):
+        from . import v14_dataset
+        return v14_dataset.accepted(self.name, trajectory_id, self.mode, self.shape)
+
     def setup(self, trajectory_id: int, params: dict | None = None):
+        """spec=4: the accepted attempt's setup; params overrides its coefficients (do-interventions), recorded in meta."""
+        if self.spec == core.V14_SPEC:
+            st = self._accepted(trajectory_id).setup
+            if params is None:
+                return st
+            unknown = set(params)-set(self.model.COEFS)
+            if unknown:
+                raise ValueError(f"{self.name}: unknown coefficients {sorted(unknown)}")
+            return replace(st, params={**st.params, **params}, meta={**st.meta, "override": tuple(sorted(params))})
         return self.model.setup(trajectory_id, self.mode, self.shape, self.worlds, params=params)
 
     def actions(self, trajectory_id: int) -> np.ndarray:
+        """spec=4: the accepted schedule's actions (horizon 64); otherwise the legacy random policy (stream 1)."""
+        if self.spec == core.V14_SPEC:
+            u = self._accepted(trajectory_id).schedule.u
+            if len(u) != self.horizon:
+                raise ValueError(f"spec=4 actions have {len(u)} ticks, the adapter horizon is {self.horizon}")
+            return u.copy()
         return core.expand(*core.commanded(self.name, trajectory_id, self.horizon), self.horizon)
 
     def _truth(self, trajectory_id: int) -> dict:
@@ -138,9 +169,15 @@ class LawExamAdapter:
         return [{"coordinate": c, "description": d, "admitted": records.get(c, {}).get("certification_level", 0) >= 4,
                  "record": records.get(c)} for c, d in self.model.COORDS.items()]
 
-    def law_quantities(self, readout, params):
+    def law_quantities(self, readout, params, setup=None):
         """Conserved quantities and law residual inputs from a readout [F, n, 2] (positions in pixels) and true coefficients:
-        interval-average velocities, kinetic energy, momentum, angular momentum about the canvas centre, centre of mass."""
+        interval-average velocities, kinetic energy, momentum, angular momentum about the canvas centre, centre of mass.
+        Models with their own law_quantities (the rotation scenes: angles, angular speeds, rolling residual; they need the
+        trajectory's setup for the axle / track geometry) answer themselves."""
+        if hasattr(self.model, "law_quantities"):
+            if setup is None:
+                raise ValueError(f"{self.name}: law_quantities needs the trajectory's setup (axle / track geometry)")
+            return self.model.law_quantities(readout, params, setup)
         x = np.asarray(readout, dtype=np.float64)
         n = x.shape[1]
         m = np.array([params[f"m{i}"] for i in range(n)])

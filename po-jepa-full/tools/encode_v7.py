@@ -121,7 +121,11 @@ def main():
     spec = datasets.active()
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
-    if spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",):
+    # V14-integ-fix1（Codex V14-integ-law P1）：规律审计系统的 spec=4 数据集串的 horizon=64 是 v1.4 的登记时间协议（上下文 32、
+    # 起点 32–56），不是长时程测试集：训练、验证、测试三段都用 65 帧缓存，三段都能编（CTX32 的 datasets.registered_context
+    # 把规律审计系统的 horizon=64 都算登记上下文数据集，合入后与这里一致）
+    if (spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",)
+            and not _law_v14(spec, variants) and not _main_v14(spec)):   # V14-integ-dyn：schedule=v14 主场景同理
         # S25c：长时程测试集只用来评测（tools/long_rollout.py），只编码测试段；训练和验证仍用 33 帧的主实验缓存
         raise SystemExit(f"horizon={spec.knobs.horizon} 是长时程测试集：只能 --splits test（只用来评测，见 tools/long_rollout.py）")
     if timed and spec.knobs.horizon != systems.TICKS:
@@ -195,15 +199,7 @@ def main():
         load_report = encoders.load_report_record(loaded)
         role = "real_frozen_encoder"
 
-    generator_sources = {name: cache.file_sha(ROOT/name) for name in
-                         ("src/po_jepa/simulation.py", "src/po_jepa/systems.py", "src/po_jepa/new_systems.py", "src/po_jepa/second_order.py", "src/po_jepa/variants.py", "src/po_jepa/vjepa.py",
-                          "src/po_jepa/datasets.py", "tools/encode_v7.py")+(("src/po_jepa/timing.py",) if timed else ())
-                         +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
-                         +(("src/po_jepa/tubelet_probe.py",) if paired else ())
-                         +encoders.generator_sources(spec.knobs.encoder)
-                         +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
-                         # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
-                         +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())}
+    generator_sources = {name: cache.file_sha(ROOT/name) for name in _generator_source_names(spec, variants)}
     environment = dict(python=sys.version.split()[0], torch=torch.__version__, cuda_runtime=torch.version.cuda,
                        numpy=np.__version__, platform=platform.platform(), encoder_device=str(device),
                        device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -227,7 +223,15 @@ def main():
                     raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 tabletop.py 生成的（SHA "
                                      f"{str(old.get(TABLETOP_SOURCE))[:12]}，现在 {generator_sources[TABLETOP_SOURCE][:12]}）；"
                                      "换一个输出目录，或者先移走旧特征")
-            if SCHEDULE_SOURCE in generator_sources:
+            if _law_v14(spec, variants) or _main_v14(spec):
+                # V14-integ：v1.4 生成器（模型、排程、验收）改过的旧轨迹不能跳过，否则新旧数据混在一个数据集里
+                old = json.loads((folder/"manifest.json").read_bytes())["generation"]["generator_source_sha256"]
+                # V14-integ-fix1（Codex P2-3）：比全部生成源码（systems.py、simulation.py、variants.py 等），不只 physlaw
+                changed = sorted({f for f in generator_sources if old.get(f) != generator_sources[f]} | (set(old)-set(generator_sources)))
+                if changed:
+                    raise SystemExit(f"轨迹 {tid}：{out} 里已有的特征是另一版 v1.4 生成器生成的（{changed} 的 SHA 不同）；"
+                                     "换一个输出目录，或者先移走旧特征")
+            if SCHEDULE_SOURCE in generator_sources and not _law_v14(spec, variants) and not _main_v14(spec):
                 # DSET3-fix1（Codex DSET3 P2-1）：动作生成器改过的旧轨迹不能跳过，否则新旧动作日程混在一个数据集里
                 old_gen = json.loads((folder/"manifest.json").read_bytes())["generation"]
                 old = old_gen["generator_source_sha256"]
@@ -313,7 +317,8 @@ def main():
                             preprocess=space_cache.preprocess_record(resolution) if spaced else cache._v7_preprocess_record(),
                             generator_source_sha256=generator_sources,
                             # DSET3-fix2（Codex DSET3-fix1 P2-1）：S8 决定开关（V13_CHOICES）换数据区间但不换数据串，记下来
-                            **({"v13_choices": dict(variants.V13_CHOICES)} if SCHEDULE_SOURCE in generator_sources else {}),
+                            **({"v13_choices": dict(variants.V13_CHOICES)}
+                               if SCHEDULE_SOURCE in generator_sources and not _main_v14(spec) else {}),
                             environment=environment,
                             preprocess_rule="reset_same_trajectory_generator_state_before_each_single_frame",
                             # S25-fix3（Codex 复审 S25-fix1 的 P3-2）：每次送进编码器的帧数。分批会改浮点结果，
@@ -688,6 +693,134 @@ def _fake_encoder(torch):
 
 
 TABLETOP_SOURCE = "src/po_jepa/tabletop.py"     # TT3-fix1：tabletop 的生成器版本 = 这个文件的 SHA
+# V14-integ：规律审计系统 spec=4（数据规格 v1.4）的生成器 = 这些文件（模型、v1.4 排程、生成后验收、窗口口径、教材目录、渲染）
+LAW_V14_SOURCES = tuple(f"src/po_jepa/physlaw/{n}.py" for n in (
+    "core", "schedule", "learnability", "v14_dataset", "time_index", "textbook", "experiments", "mechanics", "collisions",
+    "textbook_m2", "textbook_scenes", "contact_audit", "render", "rotation_scenes"))
+
+
+def _law_v14(spec, variants) -> bool:
+    """V14-integ：这个数据集是不是规律审计系统的 v1.4 数据集串（spec=4）。"""
+    from po_jepa.physlaw import core as law
+    return spec.system in variants.LAW_SYSTEMS and spec.knobs.spec == law.V14_SPEC
+GENERATOR_BASE_SOURCES = ("src/po_jepa/simulation.py", "src/po_jepa/systems.py", "src/po_jepa/new_systems.py",
+                          "src/po_jepa/second_order.py", "src/po_jepa/variants.py", "src/po_jepa/vjepa.py",
+                          "src/po_jepa/datasets.py", "tools/encode_v7.py")
+
+
+def _generator_source_names(spec, variants) -> tuple:
+    """生成器源码清单（进 manifest 的 generator_source_sha256）。V14-integ-dyn（Codex V14-integ-dyn P2-1）：encode、resume 和
+    finalize 共用这一份，finalize 要求记录里这些键一个不少，配置相关的（时间/空间采样、pair、编码器、tabletop、v13/v14 排程）都在内。"""
+    from po_jepa import encoders
+    timed, spaced, paired = spec.knobs.changes_timing(), spec.knobs.changes_space(), spec.knobs.tubelet == "pair"
+    names = (GENERATOR_BASE_SOURCES+(("src/po_jepa/timing.py",) if timed else ())
+             +(("src/po_jepa/timing.py", "src/po_jepa/camera.py", "src/po_jepa/native_encoder.py") if spaced else ())
+             +(("src/po_jepa/tubelet_probe.py",) if paired else ())
+             +encoders.generator_sources(spec.knobs.encoder)
+             +((TABLETOP_SOURCE,) if spec.system == variants.TABLETOP else ())
+             # DSET3-fix1（Codex DSET3 P2-1）：schedule=v13 的下达动作由 physlaw/schedule.py 生成，要进生成器哈希
+             +((SCHEDULE_SOURCE,) if getattr(spec.knobs, "schedule", None) == "v13" else ())
+             # V14-integ：规律审计系统的 spec=4（v1.4）数据由 physlaw 的模型、v1.4 排程和生成后验收生成，这些文件都进生成器哈希
+             +(LAW_V14_SOURCES if _law_v14(spec, variants) else ())
+             # V14-integ-dyn：主场景 schedule=v14 的数据由 v1.4 排程、生成后验收和 v14_scenes 生成
+             +(MAIN_V14_SOURCES if _main_v14(spec) else ()))
+    return tuple(dict.fromkeys(names))
+
+
+def _v14_check(tid: int, controls: dict, spec, variants) -> dict:
+    """V14-integ-fix1（Codex V14-integ-law P2-4）：finalize 对一条 spec=4 轨迹的 controls.schedule 逐项核：版本 v14、spec 4、判据与
+    当前代码相同；attempt 是 [0, max_attempts) 的整数，被丢的次数等于 attempt、编号 0..attempt-1 连续；计数是非负整数；
+    排程记录的段数、自然终点、截断标记与 controls 的段一致，段首尾相接盖满 [0, 64)。→ acceptance 记录。"""
+    # V14-integ-dyn：主场景 schedule=v14 走同一套核对，只是表头是 knob "schedule=v14" 而不是 spec 4，判据取 v14_scenes 的
+    from po_jepa.physlaw import core as law, schedule as sched_mod
+    rec = controls.get("schedule")
+    bad = lambda why: ValueError(f"trajectory {tid}: 生成后验收 / v1.4 排程记录不合格（{why}）")
+    if _law_v14(spec, variants):
+        if not isinstance(rec, dict) or rec.get("version") != "v14" or rec.get("spec") != law.V14_SPEC:
+            raise bad("version 要是 v14、spec 要是 4")
+    elif not isinstance(rec, dict) or rec.get("version") != "v14" or rec.get("knob") != "schedule=v14":
+        raise bad("version 要是 v14、knob 要是 schedule=v14")
+    acc = rec.get("acceptance")
+    rule = _v14_rule(spec, variants)
+    if not isinstance(acc, dict) or acc.get("rule") != rule:
+        raise bad("acceptance 缺失或判据与当前代码不一致")
+    a = acc.get("attempt")
+    if type(a) is not int or not 0 <= a < rule["max_attempts"]:
+        raise bad(f"attempt {a!r} 不在 [0, {rule['max_attempts']})")
+    rej = acc.get("rejected")
+    if not isinstance(rej, list) or [x.get("attempt") if isinstance(x, dict) else None for x in rej] != list(range(a)):
+        raise bad("被丢的各次要正好是第 0..attempt-1 次")
+    for k in ("cut_fail", "n_full", "n_cut"):
+        if type(acc.get(k)) is not int or acc[k] < 0:
+            raise bad(f"{k} 要是非负整数")
+    s, e = controls.get("starts_ticks"), controls.get("ends_ticks")
+    n = len(s or [])
+    if (not n or len(e) != n or len(controls.get("values", [])) != n or s[0] != 0 or e[-1] != sched_mod.HORIZON
+            or any(e[i] != s[i+1] for i in range(n-1)) or any(e[i] <= s[i] for i in range(n))):
+        raise bad("controls 的段要首尾相接盖满 [0, 64)")
+    for k in ("phases", "natural_ends", "tiers", "truncated"):
+        if not isinstance(rec.get(k), list) or len(rec[k]) != n:
+            raise bad(f"排程记录的 {k} 段数和 controls 不一致")
+    if any(ne < en or tr != (ne > en) for ne, en, tr in zip(rec["natural_ends"], e, rec["truncated"])):
+        raise bad("自然终点 / 截断标记和 controls 的段终点不一致")
+    # V14-integ-dyn（Codex V14-integ-dyn P2-2）：判过的段数按 controls 重数一遍，截断段里不过线的不能多于截断段。
+    # 判哪些段：非零段；D 类周期驱动在规律审计系统里整段算一个完整窗口（v14_dataset.actions_of），主场景不判（learnability.segments_of）
+    if rec.get("class") == "D":
+        n_full, n_cut = (1, 0) if _law_v14(spec, variants) else (0, 0)
+    else:
+        judged = [(s[i], e[i]) for i in range(n) if e[i] > s[i] and any(controls["values"][i])]
+        n_full = sum(b+rule["after"] <= sched_mod.HORIZON for _, b in judged)
+        n_cut = len(judged)-n_full
+    if (acc["n_full"], acc["n_cut"]) != (n_full, n_cut) or acc["cut_fail"] > acc["n_cut"]:
+        raise bad(f"段数 n_full {acc['n_full']} / n_cut {acc['n_cut']} / cut_fail {acc['cut_fail']} 和 controls 重数的 "
+                  f"{n_full} / {n_cut} 不一致，或 cut_fail > n_cut")
+    if _main_v14(spec):
+        _main_v14_prand_check(tid, spec, rec, a, bad)
+    return acc
+
+
+def _main_v14_prand_check(tid: int, spec, rec: dict, a: int, bad=None) -> None:
+    """V14-integ-dyn（Codex V14-integ-dyn P2-3，fix2 补：分层只能是第 0 次的）：schedule=v14 主场景的系数和 prand 分层按记录的 attempt
+    重抽一遍（只重放流 16，不重跑仿真），必须逐位相同。分层不信记录：combo / extrap 先重放第 0 次拿到原始分层，记录里的分层必须是它
+    （整数、值相同），再用它重放第 attempt 次（与 v14_scenes.accept 相同）。"""
+    from po_jepa import v14_scenes
+    bad = bad or (lambda why: ValueError(f"trajectory {tid}: 生成后验收 / v1.4 排程记录不合格（{why}）"))
+    pr, coef, mode = rec.get("prand"), rec.get("coefficients"), spec.knobs.prand
+    if not isinstance(pr, dict) or pr.get("mode") != mode or not isinstance(coef, dict):
+        raise bad(f"prand 记录缺失或 mode 不是数据串的 {mode}")
+    stratum = None
+    if a and mode != "train":
+        stratum = v14_scenes.coefficients(spec.system, tid, mode, 0)[1]["stratum"]
+        if type(pr.get("stratum")) is not int or pr["stratum"] != stratum:
+            raise bad(f"重抽过的轨迹的分层 {pr.get('stratum')!r} 不是第 0 次抽到的 {stratum}")
+    want, meta = v14_scenes.coefficients(spec.system, tid, mode, a, stratum)
+    meta = {k: (list(v) if isinstance(v, tuple) else v) for k, v in meta.items()}
+    if coef != {k: float(v) for k, v in want.items()} or pr != {"mode": mode, **meta}:
+        raise bad("系数或 prand 分层和按记录的 attempt 重抽的结果不同")
+
+
+# V14-integ-dyn：主场景（双井、单摆、弹球）schedule=v14 的生成器另加这些文件（v1.4 排程行和最小幅值、验收判据、接线）
+MAIN_V14_SOURCES = ("src/po_jepa/physlaw/schedule.py", "src/po_jepa/physlaw/learnability.py", "src/po_jepa/v14_scenes.py")
+
+
+def _main_v14(spec) -> bool:
+    """V14-integ-dyn：这个数据集是不是主场景的 v1.4 数据集串（schedule=v14）。"""
+    return getattr(spec.knobs, "schedule", None) == "v14"
+
+
+def _v14_sources(spec, variants) -> tuple:
+    return LAW_V14_SOURCES if _law_v14(spec, variants) else MAIN_V14_SOURCES if _main_v14(spec) else ()
+
+
+def _v14_rule(spec, variants) -> dict:
+    """生成后验收判据的当前代码版本（manifest 里每条的 acceptance.rule 必须等于它）。"""
+    if _law_v14(spec, variants):
+        from po_jepa.physlaw import v14_dataset
+        return v14_dataset.rule_record()
+    from po_jepa import v14_scenes
+    return v14_scenes.rule_record(spec.system)
+
+
 SCHEDULE_SOURCE = "src/po_jepa/physlaw/schedule.py"   # DSET3-fix1：schedule=v13 的动作生成器版本 = 这个文件的 SHA
 TABLETOP_CLOCK_NOTE = ("time_seconds fields are the model clock shared by all v7 systems (tick x 0.25 s, checked by the locked "
                        "runtime/cache.py); physical time = tick x physical_tick_seconds")
@@ -704,6 +837,9 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         from po_jepa import variants
     from po_jepa import encoders, systems
     records, missing, generators, schedulers, regenerated = [], [], set(), set(), []
+    law_v14 = _law_v14(spec, variants) or _main_v14(spec)       # V14-integ-dyn：主场景 schedule=v14 同样核
+    v14_sources = _v14_sources(spec, variants)
+    law_generators, law_accept = set(), []       # V14-integ：v1.4 生成器的版本、每条的生成后验收记录
     for tid in (t for t in spec.trajectory_ids() if spec.split_for(t) in splits):
         folder = out/f"{tid:04d}"
         if not (folder/"COMPLETE.json").exists():
@@ -751,6 +887,13 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                 raise ValueError(f"trajectory {tid}: 生成后验收记录（tabletop_acceptance）缺失或与当前 tabletop.py 的验收表不一致")
             if m["tabletop_acceptance"]["attempt"]:
                 regenerated.append(tid)
+        if law_v14:
+            # V14-integ：同一数据集的轨迹必须是同一版 v1.4 生成器生成的；每条都要有生成后验收记录，判据与当前代码一致
+            src = m["generation"]["generator_source_sha256"]
+            # V14-integ-fix1（Codex P2-3）：比全部生成源码，不只 physlaw 那几个文件
+            law_generators.add(json.dumps(src, sort_keys=True))
+            acc = _v14_check(tid, m.get("controls") or {}, spec, variants)
+            law_accept.append((tid, acc))
         if getattr(spec.knobs, "schedule", None) == "v13":
             # DSET3-fix1（Codex DSET3 P2-1）：同一数据集的轨迹必须是同一版 physlaw/schedule.py 生成的
             choices = m["generation"].get("v13_choices")
@@ -774,6 +917,26 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         # TT4-fix1（Codex TT4 P1）：整套都是旧版（或都没记 SHA）的 tabletop 特征也不能汇总；生成器版本必须是当前的 tabletop.py
         raise ValueError(f"{spec.tag} 的轨迹不是当前 tabletop.py 生成的（记的 SHA {str(next(iter(generators)))[:12]}，"
                          f"现在 {cache.file_sha(ROOT/TABLETOP_SOURCE)[:12]}）；按当前生成器重新编码")
+    law_record = {}
+    if law_v14:
+        if len(law_generators) != 1:
+            raise ValueError(f"{spec.tag} 的轨迹来自 {len(law_generators)} 组不同的生成源码，新旧数据不能混在一个数据集里")
+        recorded = json.loads(next(iter(law_generators)))
+        need = set(_generator_source_names(spec, variants))   # Codex V14-integ-dyn P2-1：配置相关的源码也必须记了
+        stale = sorted(f for f in recorded if recorded[f] != cache.file_sha(ROOT/f)) + sorted(need-set(recorded))
+        if stale:
+            raise ValueError(f"{spec.tag} 的轨迹不是当前代码生成的（{stale} 的 SHA 不同或没记）；按当前生成器重新编码")
+        current = tuple(recorded[f] for f in v14_sources)
+        gen = sum(1+len(a["rejected"]) for _, a in law_accept)
+        rej = sum(len(a["rejected"]) for _, a in law_accept)
+        rule = _v14_rule(spec, variants)
+        # 生成后验收的汇总（每条 manifest 里的记录加总）；分格的选择偏差报告见 tools/v14_dataset_acceptance.py
+        law_record = {("law_v14" if _law_v14(spec, variants) else "main_v14"): dict(
+                                      generator_sha256=dict(zip(v14_sources, current)), acceptance_rule=rule,
+                                      generated=gen, rejected=rej, reject_share=rej/gen if gen else 0.,
+                                      alarm=bool(gen and rej/gen > rule["max_reject"]),
+                                      regenerated_ids=sorted(t for t, a in law_accept if a["attempt"]),
+                                      cut_fail_counted=sum(a["cut_fail"] for _, a in law_accept))}
     reused = {}
     if spec.base is not None:
         # DATA8K：前 base_count 条都来自同一份源（同一个 report）
@@ -798,6 +961,7 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                       # TT6：被生成后验收换过抽样的轨迹（编号）；判据和剔除率见 tools/tabletop_accept.py 的汇总
                       "tabletop_regenerated_ids": sorted(regenerated)} if generators else {}), **reused, **({"tubelet": "pair"} if spec.knobs.tubelet == "pair" else {}),
                   **({"encoder": spec.knobs.encoder} if spec.knobs.encoder != encoders.DEFAULT else {}),
+                  **law_record,
                   records=records,
                   max_abs=max(r["max_abs"] for r in records),
                   max_relative_rounding_error=max(r["relative_rounding_error"] for r in records))
