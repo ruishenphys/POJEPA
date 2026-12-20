@@ -29,7 +29,7 @@ M = [
     ("judge.py", "    if first in excluded or second in excluded:\n", "    if False:\n"),        # A4 excluded
     ("certify.py", "        if nm is None or not admissible[si]:\n            continue",
      "        if nm is None:\n            continue"),                                            # placeholders p = 1
-    ("certify.py", "key = (-n_adm, -n015, tau)", "key = (-n_adm, n015, tau)"),                  # prefer 0.15
+    ("certify.py", "key = (-n_adm, -n015, sub)", "key = (-n_adm, n015, sub)"),                  # prefer 0.15
     ("certify.py", 'v["reject_pass_rate"] > CALIBRATION_MAX or v["reject_fail_rate"] > CALIBRATION_MAX',
      'v["reject_pass_rate"] >= CALIBRATION_MAX or v["reject_fail_rate"] >= CALIBRATION_MAX'),   # T3 threshold
 ]
