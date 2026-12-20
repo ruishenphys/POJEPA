@@ -109,7 +109,7 @@ def test_smoke_profile_does_not_touch_the_formal_numbers():
     assert s.smoke and s.seeds == (1703,) and s.results != f.results and s.features != f.features
     assert jobs.manifest(jobs.DEFAULT_BLOCKS)["runs"] == jobs.manifest(jobs.DEFAULT_BLOCKS, "formal")["runs"]
     sm = jobs.manifest(jobs.BLOCKS, "smoke")
-    assert sm["profile"] == "smoke" and sm["seeds"] == [1703] and sm["updates"] == 200
+    assert sm["profile"] == "smoke" and sm["seeds"] == [1703] and sm["updates"] == 500
 
 
 # ---------------------------------------------------------------- tables
@@ -139,7 +139,7 @@ def test_every_stage_writes_a_draft(tmp_path, profile):
 
 def test_formal_table_refuses_unmerged_interfaces(tmp_path):
     err = _run("--stage", "train", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
-    assert "P2-SYSTRAIN" in err and "--draft" in err
+    assert "WM-TIER" in err and "--draft" in err
 
 
 def test_counts_come_from_the_learning_curve(tmp_path):
@@ -177,14 +177,19 @@ def test_reserve_lines(tmp_path):
         assert words in _run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", bad, ok=False)
 
 
-def test_run_py_accepts_the_tabletop_lines(tmp_path, monkeypatch):
-    """Every tabletop run.py line (no unmerged interface) passes run.py's own parser and gates."""
-    run = _tool_run()
-    lines = [c for c, k in _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(_decisions(tmp_path))))
-             if "--system tabletop" in c and not k]
-    assert len(lines) == 2 + 7 + 4*7               # calibrate, check, 6 trainings + identity, 4 families x 7 conditions
+def _run_py_lines(profile, decisions):
+    out = []
+    for stage in ("encode", "calibrate", "train"):
+        args = ["--stage", stage, "--draft", "--profile", profile]
+        if stage == "train" and profile == "formal":
+            args += ["--lc-decisions", decisions]
+        out += [c for c, k in _commands(_run(*args)) if " run.py " in f" {c} " and not k]
+    return out
+
+
+def _check_run_py(run, lines, tmp_path, monkeypatch):
     feats = tmp_path/"f"
-    feats.mkdir()
+    feats.mkdir(exist_ok=True)
 
     class Done(Exception):
         pass
@@ -193,13 +198,36 @@ def test_run_py_accepts_the_tabletop_lines(tmp_path, monkeypatch):
         raise Done
     monkeypatch.setattr(run.subprocess, "run", stop)
     for i, c in enumerate(lines):
-        argv = shlex.split(c)[2:]
-        argv[argv.index("--features-root")+1] = str(feats)
-        argv[argv.index("--output")+1] = str(tmp_path/f"o{i}")
-        if "--training-run" in argv:
-            argv[argv.index("--training-run")+1] = str(feats)
-        with pytest.raises(Done):
+        argv = shlex.split(c)
+        argv = argv[argv.index("run.py")+1:]
+        for flag in ("--features-root", "--training-run"):
+            if flag in argv:
+                argv[argv.index(flag)+1] = str(feats)
+        if "--output" in argv:
+            argv[argv.index("--output")+1] = str(tmp_path/f"o{i}")
+        try:
             run.main(argv)
+        except Done:
+            continue
+        except SystemExit as e:
+            raise AssertionError(f"run.py refused: {c}") from e
+        raise AssertionError(f"run.py did not reach its subprocess: {c}")
+
+
+def test_run_py_accepts_the_tabletop_lines(tmp_path, monkeypatch):
+    """Every tabletop run.py line (no unmerged interface) passes run.py's own parser and gates."""
+    lines = [c for c, k in _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(_decisions(tmp_path))))
+             if "--system tabletop" in c and not k]
+    assert len(lines) == 2 + 7 + 4*7               # calibrate, check, 6 trainings + identity, 4 families x 7 conditions
+    _check_run_py(_tool_run(), lines, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_run_py_accepts_every_ready_line(tmp_path, monkeypatch, profile):
+    """Every ready run.py line of the encode and train stages passes the P2 run.py parser and gates."""
+    lines = _run_py_lines(profile, str(_decisions(tmp_path)))
+    assert len(lines) > 10
+    _check_run_py(_tool_run(), lines, tmp_path, monkeypatch)
 
 
 def _tool_run():

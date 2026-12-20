@@ -64,10 +64,9 @@ msv = _tool("make_small_validation_jobs")     # tier flags and method-flag pins 
 # Printed at the head of draft tables, which go to external machines: English only. Remove a key when its interface is merged
 # and the tests in tests/test_stage1_v3_jobs.py pass against it.
 PENDING = {
-    "P2-SYSTRAIN": "system-level mixture training (run.py --physics-system, --scene-train-counts, --scene-context 32; "
-                   "po_jepa.stage1_systems.SYSTEM_SCENES) is on branch seg/P2-system-training, not merged",
-    "P2-SMOKE": "smoke sizes: run.py --updates accepts only 2000/10000/20000 and encode_v7 has no --train-count / "
-                "--eval-ids-per-scene yet (P2 adds them); smoke lines use 200 updates and 40 training / 10 evaluation ids",
+    "P2-SMOKE-ENC": "smoke encoding of a subset (encode_v7 has no --train-count / evaluation-id limit yet; asked of P2)",
+    "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
+                "(run.py, branch seg/P2-system-training 1385933); asked of P2",
     "P2-ACTCHK": "tools/action_check.py on system-level runs (reads the mixture from job.json, one table per scene) is on P2",
     "LC2": "tools/lc_generate_encode.py, lc_check_hashes.py, lc_train_eval.py are on branch seg/LC2-learning-curve-scripts",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
@@ -78,7 +77,7 @@ PENDING = {
 }
 DRAFT_PREFIX = "# PENDING"
 
-STAGES = ("pin", "encode", "lc", "lc-next", "encode-final", "reference", "exam-cert", "train", "collapse", "answer", "judge", "pack")
+STAGES = ("pin", "encode", "calibrate", "lc", "lc-next", "encode-final", "reference", "exam-cert", "train", "collapse", "answer", "judge", "pack")
 
 # ---------------------------------------------------------------- units (claim units) and scenes
 SYSTEMS = ("kinematics", "newton", "collisions", "rotation", "vibration")     # textbook order of the five systems
@@ -119,22 +118,15 @@ def generators(unit) -> list:
     return out
 
 
-def _fallback_string(generator, mode="train") -> str:
-    """Dataset knobs of one generator when P2's SYSTEM_SCENES is not importable. Law-audit generators take spec=4 (they do not
-    accept an encoder knob at 81c071a); main-scene generators take schedule=v14 and encoder=vjepa21."""
-    if generator in V14_SCHEDULE:
-        return f"encoder=vjepa21,horizon=64,prand={mode},schedule=v14"
-    return f"horizon=64,prand={mode},spec=4"
-
-
 def dataset_knobs(generator, mode="train") -> tuple:
-    """(knobs, pending keys). P2's po_jepa.stage1_systems.SYSTEM_SCENES is the authority once merged."""
-    try:
-        from po_jepa import stage1_systems          # noqa: F401  (P2)
-    except ImportError:
-        return _fallback_string(generator, mode), ("P2-SYSTRAIN",)
-    knobs = stage1_systems.dataset_knobs(generator, mode)        # interface asked of P2 (2026-12-20 00:5x UTC)
-    return knobs, ()
+    """(knobs, pending keys) of one generator's v1.4 Stage 1 dataset string; po_jepa.stage1_systems.dataset_of (P2) is the
+    authority (encoder=vjepa21, horizon=64, prand, spec=4 or schedule=v14, tubelet=pair except the double well)."""
+    from po_jepa import stage1_systems
+    text = stage1_systems.dataset_of(generator, mode)
+    name, _, count = text.rpartition(":")
+    if count != "2000" or name.partition("~")[0] != generator:
+        raise SystemExit(f"unexpected Stage 1 dataset string {text!r}")
+    return name.partition("~")[2], ()
 
 
 # ---------------------------------------------------------------- arms, seeds, tier, steps
@@ -191,7 +183,7 @@ class Profile:
 PROFILES = dict(
     formal=Profile("formal", UPDATES, SEEDS, None, None, "../results-stage1v3", "../features-stage1v3", False),
     # Smoke: every kind of step once, at the smallest size that exercises it. Not a result; separate roots so nothing mixes.
-    smoke=Profile("smoke", 200, SEEDS[:1], 40, 10, "../results-stage1v3-smoke", "../features-stage1v3-smoke", True),
+    smoke=Profile("smoke", 500, SEEDS[:1], 40, 10, "../results-stage1v3-smoke", "../features-stage1v3-smoke", True),
 )
 
 
@@ -340,17 +332,15 @@ def run_dir(p, arm, unit, seed):
 
 def unit_data(unit, counts, p) -> tuple:
     """(dataset flags of run.py for one unit, pending keys)."""
+    smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
     if unit == DW:
         knobs, pend = dataset_knobs(DW)
-        n = 2000 if not p.smoke else 200
-        flags = f"--system {DW} --variant {knobs} --trajectories {n} --scene-context {CONTEXT}"
+        flags = f"--system {DW} --variant {knobs} --trajectories 2000 --scene-context {CONTEXT}"
         if p.smoke:
-            flags += f" --scene-train-counts {DW}={p.train_count} --eval-ids-per-scene {p.eval_ids}"
-        return flags, (*pend, "P2-SYSTRAIN", *(("P2-SMOKE",) if p.smoke else ()))
+            flags += f" --scene-train-counts {DW}={p.train_count}"
+        return flags+smoke, pend
     flags = f"--physics-system {unit} --scene-train-counts {counts_flag(counts[unit])} --scene-context {CONTEXT}"
-    if p.smoke:
-        flags += f" --eval-ids-per-scene {p.eval_ids}"
-    return flags, ("P2-SYSTRAIN", *(("P2-SMOKE",) if p.smoke else ()))
+    return flags+smoke, ()
 
 
 def feats(p):
@@ -383,13 +373,13 @@ def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test"):
         knobs, pend = dataset_knobs(g)
         extra = ""
         keys = [k for k in (counts or {}) if k.split("/")[0] == g]
-        if counts is not None and keys:
-            # multi-scene generators encode enough ids for their largest scene (P2: ids filtered by the manifest scene label)
+        if counts is not None and keys and max(counts[k] for k in keys) > DEFAULT_COUNT:
+            # a learning-curve increase needs extension ids beyond the registry 2000 (asked of P2 / LC2)
             extra = f" --train-count {max(counts[k] for k in keys)}"
-            pend = (*pend, "P2-SYSTRAIN")
+            pend = (*pend, "P2-SMOKE-ENC")
         if p.smoke:
             extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}"
-            pend = (*pend, "P2-SMOKE")
+            pend = (*pend, "P2-SMOKE-ENC")
         name = f"{g}~{knobs}"
         out = f"{feats(p)}/{name}-2000"
         for i in range(a.shards):
@@ -419,7 +409,7 @@ def stage_encode(t, a, p, counts=None, final=False):
                 for h in HELDOUT:
                     knobs, pend = dataset_knobs(g, h.split("=")[1])
                     extra = f" --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                    pend = (*pend, *(("P2-SMOKE",) if p.smoke else ()))
+                    pend = (*pend, *(("P2-SMOKE-ENC",) if p.smoke else ()))
                     out = f"{feats(p)}/{g}~{knobs}-2000"
                     enc += [(f"python tools/encode_v7.py encode --system {g} --variant {knobs} --trajectories 2000 --splits test"
                              f"{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -430,7 +420,7 @@ def stage_encode(t, a, p, counts=None, final=False):
             sets = [(TT_TRAIN, "train,validation,test")] + [(tt_family(f), "test") for f in TT_FAMILIES]
             for knobs, splits in sets:
                 extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                pend = ("P2-SMOKE",) if p.smoke else ()
+                pend = ("P2-SMOKE-ENC",) if p.smoke else ()
                 out = tt_feats(p, knobs)
                 enc += [(f"python tools/encode_v7.py encode --system {TT_SYSTEM} --variant {knobs} --trajectories 2000 "
                          f"--splits {splits}{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -454,6 +444,33 @@ def lc_root(p, system):
     return f"{p.results}/learning-curve/{system}"
 
 
+def calib_data(unit, p) -> tuple:
+    """run.py dataset flags of the unit's calibration. The calibration file is keyed by the mixture tag mix-<system>
+    (P2: one per system and root, shared by every training count), so it is written once, after the base encode and
+    BEFORE the learning curve, with P2's default counts; every later run of the root (curve, formal, reserve) reads it."""
+    smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
+    if unit == DW:
+        return unit_data(DW, None, p)
+    counts = f" --scene-train-counts {counts_flag({k: p.train_count for k in system_scenes(unit)})}" if p.smoke else ""
+    return f"--physics-system {unit}{counts} --scene-context {CONTEXT}{smoke}", ()
+
+
+def stage_calibrate(t, a, p, runs):
+    units = [u for u in UNITS if any(x == u for _, x, _ in runs)]
+    t.segment("S1V3-C", f"calibration (GPU, {len(units)} units: sigma_z and lambda_s of the method root on the unit's "
+              "mixture, written to configs/calibration/ and pinned by sha256 in the code pin; every arm of the root and "
+              "every learning-curve run reads it). Run after stage encode and BEFORE stage lc")
+    for u in units:
+        data, pend = calib_data(u, p)
+        t.add(f"python run.py calibrate {data} --updates {p.updates} {root_flags()} --features-root {feats(p)} "
+              f"--device cuda:0 --output {results_root(p)}/calibrate/{u}", pend)
+
+
+def lc_smoke(p):
+    """LC2: lc_train_eval passes --smoke-eval-count through to run.py's smoke tier (with --updates 500)."""
+    return f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
+
+
 def stage_lc(t, a, p):
     t.comment("Learning curve (four-systems prereg section 1.2; task sheet task-sheets/2026-12-17_learning-curve-prerun/): "
               "LF-full only, seeds 2703 (all fractions) and 2704 (100%), validation metrics only; runs and checkpoints are "
@@ -473,7 +490,7 @@ def stage_lc(t, a, p):
         for frac, seed in runs:
             t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --train-fraction {frac} --seed {seed} "
                   f"--arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0{lc_layout(p)} "
-                  f"--out {lc_root(p, s)}/r1-f{frac}-s{seed}", ("LC2", *(("P2-SMOKE",) if p.smoke else ())))
+                  f"{lc_smoke(p)} --out {lc_root(p, s)}/r1-f{frac}-s{seed}", ("LC2",))
     stage_lc_decide(t, p)
 
 
@@ -519,7 +536,7 @@ def stage_lc_next(t, a, p):
     for s, role, seed, c in lines:
         t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --scene-train-counts {counts_flag(c)} "
               f"--seed {seed} --arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0"
-              f"{lc_layout(p)} --out {lc_root(p, s)}/{role}-s{seed}", ("LC2",))
+              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}", ("LC2",))
     stage_lc_decide(t, p)
 
 
@@ -600,12 +617,6 @@ def stage_train(t, a, p, counts, runs):
         t.segment("S1V3-T0", "exam expectation list (CPU, before any training): <results>/exam/expected.json")
         t.add(f"python tools/make_stage1_v3_jobs.py --write-expected {p.results}/exam --blocks {','.join(a.blocks)}"
               + (" --profile smoke" if p.smoke else ""))
-        t.segment("S1V3-C", f"calibration (GPU, {len(units)} units: sigma_z and lambda_s of the method root on the unit's "
-                  "mixture; every arm of the root reads it)")
-        for u in units:
-            data, pend = unit_data(u, counts, p)
-            t.add(f"python run.py calibrate {data} {upd} {flags} --features-root {feats(p)} "
-                  f"--device cuda:0 --output {root}/calibrate/{u}", pend)
         t.segment("S1V3-C2", f"check (GPU, {len(units)} commands, one per unit)")
         for u in units:
             data, pend = unit_data(u, counts, p)
@@ -616,7 +627,7 @@ def stage_train(t, a, p, counts, runs):
             for u in units:
                 data, pend = unit_data(u, counts, p)
                 t.add(f"python run.py calibrate-addon {data} {upd} {flags} --base-calibration local --features-root "
-                      f"{feats(p)} --device cuda:0 --output {root}/calibrate-addon/{u}", pend)
+                      f"{feats(p)} --device cuda:0 --output {root}/calibrate-addon/{u}", (*pend, "P2-ADDON"))
         if any(ARMS[n].block == "wm" for n, _, _ in main):
             t.comment("JEPA-WM / DINO-WM at the same tier: their calibration (if any) and tier flags come from the thread that "
                       "scales them; until registered their lines below are PENDING[WM-TIER].")
@@ -625,7 +636,8 @@ def stage_train(t, a, p, counts, runs):
     for n, u, s in main:
         data, pend = unit_data(u, counts, p)
         t.add(f"python run.py run {data} {upd} --seed {s} --condition {ARMS[n].condition} {flags} --features-root {feats(p)} "
-              f"--device cuda:0 --output {run_dir(p, n, u, s)}", (*pend, *ARMS[n].pending))
+              f"--device cuda:0 --output {run_dir(p, n, u, s)}",
+              (*pend, *ARMS[n].pending, *(("P2-ADDON",) if ARMS[n].addon else ())))
     if a.reserve is None:
         for u in units:
             data, pend = unit_data(u, counts, p)
@@ -641,8 +653,8 @@ def stage_train_tabletop(t, a, p, runs):
     n = 2000
     upd = f"--updates {p.updates}"
     data = f"--system {TT_SYSTEM} --variant {TT_TRAIN} --trajectories {n}"
-    smoke = (f" --scene-train-counts {TT_SYSTEM}={p.train_count} --eval-ids-per-scene {p.eval_ids}" if p.smoke else "")
-    pend = ("P2-SMOKE",) if p.smoke else ()
+    smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
+    pend = ()
     fr = tt_feats(p, TT_TRAIN)
     t.comment("Tabletop formal block (Jerry 00:47 UTC, option 乙): v7 windows (no --scene-context), descriptive only.")
     if a.reserve is None:
@@ -860,7 +872,7 @@ def main(argv=None):
               "(tabletop: v7 windows). Generated by tools/make_stage1_v3_jobs.py; docs/segments/STAGE1_V3.md.")
     if prof.smoke:
         t.comment("SMOKE PROFILE: end-to-end check of every step at toy size. Numbers are not results and never enter a report.")
-    if a.stage not in ("pin", "encode", "lc"):
+    if a.stage not in ("pin", "encode"):
         t.segment("S1V3-P0", "code pin check (CPU, FIRST)")
         t.add(f"python tools/make_stage1_v3_jobs.py --pin-sources {prof.results}/code-pin")
     runs = parse_reserve(a.reserve, a.blocks) if a.reserve else manifest_runs(a.blocks, seeds=prof.seeds)
@@ -873,6 +885,8 @@ def main(argv=None):
         stage_pin(t, a, prof)
     elif a.stage == "encode":
         stage_encode(t, a, prof)
+    elif a.stage == "calibrate":
+        stage_calibrate(t, a, prof, runs)
     elif a.stage == "lc":
         stage_lc(t, a, prof)
     elif a.stage == "lc-next":
