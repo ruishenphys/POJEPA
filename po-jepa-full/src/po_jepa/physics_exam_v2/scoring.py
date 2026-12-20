@@ -21,6 +21,8 @@ because trajectory ids are per scene. Stratum label = the table's `stratum` colu
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from . import registry
@@ -48,6 +50,52 @@ def columns(table):
     cols.setdefault("earliest_ok", np.ones(W, bool))
     cols.setdefault("donor", np.zeros(W, np.int64))
     return cols
+
+
+class TableNotAdmissible(ValueError):
+    """A window table that a formal (or, for a wrong identity, any) E3 consumer must not read."""
+
+
+def table_identity_problems(meta, unit, split, formal):
+    """Why a window table's metadata does not name `unit` and `split` ([] if it does). Formal mode needs both fields
+    (E2 stage_windows writes them); development mode refuses only fields that are present and wrong."""
+    out = []
+    for key, want in (("system", unit), ("split", split)):
+        v = (meta or {}).get(key)
+        if v is None:
+            if formal:
+                out.append(f"window table has no {key!r} in its metadata (formal mode needs it)")
+        elif str(v) != str(want):
+            out.append(f"window table {key} {v!r} is not the requested {want!r}")
+    return out
+
+
+def load_e2_table(e2, unit, split, dev=False):
+    """(E2 WindowTable, folder) of a judgement unit, read through E2's checked loader pipeline.load_table (Codex E3-fix1
+    F1): the content sha256 (WindowTable.load), the budget stamp (check_stamp: smoke, fake encoder, budget, prior
+    draws) and the filter provenance (check_filter); then the table's own system and split must be the requested ones.
+    Formal by default; dev=True passes E2's development budget, so smoke / fake-encoder products are read (every result
+    built on them is exploratory). A unit E2 has no pipeline for is readable in development mode only. Raises
+    TableNotAdmissible."""
+    from .e2 import pipeline as P
+    from .e2.slots import development_budget
+    from .e2.windows import WindowTable
+    if unit in P.DIRNAME:
+        folder = P.unit_dir(e2, unit)/split
+        try:
+            t = P.load_table(e2, unit, split, development_budget() if dev else None)
+        except P.DevelopmentProduct as e:
+            raise TableNotAdmissible(str(e)) from e
+    else:
+        folder = Path(e2)/registry.SYSTEM_DIRNAME[unit]/split
+        if not dev:
+            raise TableNotAdmissible(f"{unit}: E2 has no checked loader for this unit (pipeline.DIRNAME); formal mode "
+                                     "does not read an unchecked window table")
+        t = WindowTable.load(folder)
+    why = table_identity_problems(t.meta, unit, split, formal=not dev)
+    if why:
+        raise TableNotAdmissible(f"{folder}: " + "; ".join(why))
+    return t, folder
 
 
 def _c(cols, name):

@@ -21,7 +21,6 @@ The other stages provide (imported lazily, so this file has no hard dependency o
 from __future__ import annotations
 
 import argparse
-import json
 import subprocess
 import sys
 import time
@@ -44,15 +43,26 @@ def _git_rev():
         return None
 
 
-def hooks():
-    """The other stages' entry points (lazy import)."""
+def e2_hooks():
+    """E2's entry points (lazy import). Every E2 read goes through E2's checked, formal-by-default loaders: the window
+    table through pipeline.load_table (scoring.load_e2_table), the encoded caches through io.load_features
+    (pipeline.load_z provenance check), the readers through io.load_readers (Codex E3-fix1 F1, F3)."""
+    from po_jepa.physics_exam_v2 import scoring
     from po_jepa.physics_exam_v2.e2 import io as e2io
     from po_jepa.physics_exam_v2.e2 import readers as e2r
-    from po_jepa.physics_exam_v2.e2.windows import WindowTable
+    return dict(load_table=scoring.load_e2_table, load_readers=e2io.load_readers, scene_actions=e2io.scene_actions,
+                features_dir=e2io.features_dir, load_features=e2io.load_features, descriptor=e2r.Router.descriptor)
+
+
+def predictor_hooks():
+    """The trained model's entry points (P2 runtime.context_predict; lazy import)."""
     from po_jepa.runtime import context_predict as cp
-    return dict(WindowTable=WindowTable, load_readers=e2io.load_readers, scene_actions=e2io.scene_actions,
-                features_dir=e2io.features_dir, load_features=e2r.load_features, descriptor=e2r.Router.descriptor,
-                load_predictor=cp.load_predictor, predict_windows=cp.predict_windows)
+    return dict(load_predictor=cp.load_predictor, predict_windows=cp.predict_windows)
+
+
+def hooks():
+    """All entry points of write_sheet."""
+    return {**e2_hooks(), **predictor_hooks()}
 
 
 def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="cpu", batch=32, h=None, log=print,
@@ -60,10 +70,11 @@ def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="c
     h = h or hooks()
     unit = R.unit_name(system)
     R.arm_key(arm)
-    folder = Path(e2)/R.SYSTEM_DIRNAME[unit]/split
-    table = h["WindowTable"].load(folder)
-    meta_t = json.loads((folder/"windows.json").read_text())
-    readers, router = h["load_readers"](e2, unit)
+    try:
+        table, folder = h["load_table"](e2, unit, split, dev)
+    except ValueError as e:                     # scoring.TableNotAdmissible, E2 sha256 mismatch
+        raise SystemExit(f"{unit}: window table refused: {e}") from e
+    readers, router = h["load_readers"](e2, unit, allow_development=bool(dev))
     predictor = h["load_predictor"](Path(run)) if device == "cpu" else h["load_predictor"](Path(run), device=device)
 
     def predict(zc, uc, uf, starts):
@@ -79,13 +90,14 @@ def write_sheet(run, features_root, e2, system, arm, seed, split, out, device="c
         root = h["features_dir"](features_root, code, split)
 
         def trajectory(tid, root=root, code=code):
-            return np.asarray(h["load_features"](root, tid)), np.asarray(h["scene_actions"](code, tid, split))
+            return (np.asarray(h["load_features"](root, tid, allow_development=bool(dev))),
+                    np.asarray(h["scene_actions"](code, tid, split)))
         sheets.append(A.answer_table(sub, predict, trajectory, readers, route, batch=batch))
         log(f"{code}: {len(sub)} rows answered ({time.time() - t0:.0f} s)")
     ident = getattr(predictor, "identity", None)
     meta = {"unit": unit, "unit_dir": R.SYSTEM_DIRNAME[unit], "arm": arm, "arm_key": R.arm_key(arm), "seed": int(seed),
             "split": split, "dev": bool(dev),"run": str(run), "checkpoint": ident() if callable(ident) else ident,
-            "window_table_sha256": meta_t["sha256"], "window_table": str(folder),
+            "window_table_sha256": table.sha256(), "window_table": str(folder),
             "readers": {g: {"R1": getattr(r1, "record", {}), "R2": None if r2 is None else getattr(r2, "record", {})}
                         for g, (r1, r2) in readers.items()},
             "router": getattr(router, "record", {}), "code_revision": _git_rev(), "seconds": round(time.time() - t0, 1)}

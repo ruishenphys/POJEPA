@@ -14,8 +14,13 @@ annotation and the frozen coverage check (supplementary 5.3 / 4.3 for systems, p
 come from E2: `load_slot_inputs(e2_dir, system) -> {Slot: SlotInput}` and `coverage_counts(e2_dir, system) -> {slot key:
 dict}` (keyword arguments of certify.coverage_system for systems, of certify.coverage for the double well).
 
---dev uses small Monte Carlo sizes (draws 50, B 200, borderline 5 x 20) for smoke runs; such a record is never formal
-(certified_slots refuses it unless the judge runs with --dev, and then every result is exploratory).
+The two Stage 1 main scenes form one Holm family (R1): certify them together with --system double_well,pendulum (one
+record, all eight slots, 256 tier vectors; written to <cert>/stage1/record.json). Every slot entry records the family it
+was certified in ("family"); judge_exam.py refuses a record whose family differs from the judged one (Codex E3-fix1 F2).
+
+--dev uses small Monte Carlo sizes (draws 50, B 200, borderline 5 x 20) for smoke runs and reads E2's development
+products (allow_development / development budget, Codex E3-fix1 F5); such a record is never formal (certified_slots
+refuses it unless the judge runs with --dev, and then every result is exploratory).
 """
 from __future__ import annotations
 
@@ -45,6 +50,12 @@ def hooks():
         return m.load_slot_inputs, m.coverage_counts
 
 
+def dev_budget():
+    """E2's development budget (switches its formal read-side checks off; smoke runs only)."""
+    from po_jepa.physics_exam_v2.e2.slots import development_budget
+    return development_budget()
+
+
 def load_allocation(path, unit):
     """{stratum label: n_h} of `unit` from a frozen allocation json (flat, or keyed by unit dir / unit name)."""
     raw = json.loads(Path(path).read_text())
@@ -57,19 +68,31 @@ def load_allocation(path, unit):
     return {str(k): int(v) for k, v in raw.items()}
 
 
+def units_of(system):
+    """Judgement units of a --system argument: one system or scene, or the Stage 1 scenes together (comma-separated)."""
+    units = [R.unit_name(x) for x in str(system).split(",") if x] if isinstance(system, str) else         [R.unit_name(x) for x in system]
+    if len(units) > 1 and sorted(units) != sorted(R.STAGE1_SCENES):
+        raise SystemExit(f"{system}: only the Stage 1 main scenes {R.STAGE1_SCENES} are certified jointly")
+    return [u for u in R.STAGE1_SCENES if u in units] if len(units) > 1 else units
+
+
 def certify_unit(inputs, counts, unit, mc_seed, outer_seed, sizes, allocation=None):
-    unit = R.unit_name(unit)
-    slots = J.slots_of([unit])
+    """Certification record of one system / scene, or of the Stage 1 scenes jointly (unit = both scene names, all
+    eight slots in one family)."""
+    units = units_of(unit)
+    slots = J.slots_of(units)
     if set(inputs) != set(slots):
-        raise ValueError(f"{unit}: slot inputs {sorted(s.key for s in inputs)} != {[s.key for s in slots]}")
-    rec = C.run_certification(inputs, mc_seed, outer_seed, units=(unit,),
-                              allocation=None if allocation is None else {unit: allocation}, **sizes)
+        raise ValueError(f"{units}: slot inputs {sorted(s.key for s in inputs)} != {[s.key for s in slots]}")
+    if allocation is not None and len(units) != 1:
+        raise ValueError("a registered test allocation belongs to one system")
+    rec = C.run_certification(inputs, mc_seed, outer_seed, units=tuple(units),
+                              allocation=None if allocation is None else {units[0]: allocation}, **sizes)
     checks = {}
     for s in slots:
         c = counts.get(s.key)
         if c is None:
             checks[s.key] = (False, ["no coverage counts"])
-        elif R.unit(unit).kind == "system":
+        elif R.unit(s.scene).kind == "system":
             checks[s.key] = C.coverage_system(s, **c)
         else:
             checks[s.key] = C.coverage(s, **c)
@@ -87,15 +110,20 @@ def main(argv=None):
                                          "or {unit dir: {stratum label: n_h}} (required for a formal system record)")
     ap.add_argument("--dev", action="store_true")
     a = ap.parse_args(argv)
-    unit = R.unit_name(a.system)
+    units = units_of(a.system)
+    unit = units[0]
     alloc = load_allocation(a.allocation, unit) if a.allocation else None
     if R.unit(unit).kind == "system" and alloc is None and not a.dev:
         # R3: the outer test-like sets follow the registered raw stratified allocation, never the certification set's
         # own label frequencies (Codex E3-1 P1 #1); the record keeps it (monte_carlo.design) for the judge to check
         raise SystemExit(f"{unit}: a formal system certification needs the registered test allocation (--allocation)")
     load_inputs, load_counts = hooks()
-    rec = certify_unit(load_inputs(a.e2, unit), load_counts(a.e2, unit), unit, a.mc_seed, a.outer_seed,
-                       DEV if a.dev else FORMAL, allocation=alloc)
+    # --dev reaches E2's loaders: development products are read only then (Codex E3-fix1 F5); formal keeps E2's default
+    inputs, counts = {}, {}
+    for u in units:
+        inputs.update(load_inputs(a.e2, u, allow_development=bool(a.dev)))
+        counts.update(load_counts(a.e2, u, budget=dev_budget() if a.dev else None))
+    rec = certify_unit(inputs, counts, units, a.mc_seed, a.outer_seed, DEV if a.dev else FORMAL, allocation=alloc)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rec, indent=1))

@@ -9,18 +9,21 @@ the collapse-check exclusions and the exam manifest, and writes the judgement, t
 
 Layout (unit directory names: registry.SYSTEM_DIRNAME, e.g. 'kinematics'):
 - window table:  <e2>/<unit dir>/<split>/windows.{npz,json} (E2 WindowTable.save; columns in scoring.py)
-- certification: <cert>/<unit dir>/record.json (certify_exam.py)
+- certification: <cert>/<unit dir>/record.json (certify_exam.py); the two Stage 1 scenes judged together need the
+                 joint record <cert>/stage1/record.json (certify_exam.py --system double_well,pendulum)
 - answer sheet:  <answers>/<unit dir>/<arm name>/s<seed>/answer.{npz,json} (answer_sheet.py)
 - exclusions:    <collapse>/excluded.json {unit dir: [arm names]} (arms that diverged or stopped early; the 2x2
                  contrasts involving them are not reported), written by the collapse check of the job table
 - comparator premise: <collapse>/premise.json {unit dir: {arm name: true | false | {"ok": bool}}}: the frozen 8.2.3
-                 check per system and comparator; without evidence the better-dynamics sentence is withheld
+                 check per system and comparator (JSON booleans only; anything else is refused); without evidence
+                 the better-dynamics sentence is withheld
 - manifest:      <expected> {unit dir: {arm name: [seeds]}} fixes the scope: a listed run without an answer sheet is
                  missing (its arm keeps incomplete answers in every family), answer sheets of runs not listed are ignored
                  and reported, a requested unit not in the manifest is refused.
 
-Formal mode needs the test split, the manifest, the collapse check, E2 (verified window table), formal certification
-records whose registered allocation equals the test table's raw strata, and non-development answer sheets whose table
+Formal mode needs the test split, the manifest, the collapse check, a window table that passes E2's checked loader
+(stamp, filter provenance, sha256, system and split), formal certification records whose registered allocation equals
+the test table's raw strata and whose per-slot certification family equals the judged Holm family, and non-development answer sheets whose table
 sha256, unit, arm, seed and split match their location. --dev accepts anything else for smoke runs (smaller bootstrap B
 via --boot) and marks every result exploratory (no formal sentence, no credit). Confirmatory comparisons per system:
 LF-full vs TF (primary), and LF-full vs JEPA-WM and LF-full vs DINO-WM when those arms are in the manifest (each its own
@@ -49,6 +52,7 @@ from po_jepa.physics_exam_v2 import scoring as S          # noqa: E402
 from po_jepa.physics_exam_v2 import stats                 # noqa: E402
 from po_jepa.physics_exam_v2.answers import AnswerSheet   # noqa: E402
 
+STAGE1_DIR = "stage1"                 # <cert>/stage1/record.json: joint certification of the Stage 1 scenes
 COMPARATORS = (("A1_vs_A3", "A3"), ("A1_vs_A6", "A6"), ("A1_vs_dino_wm", "dino_wm"))
 FACTORIAL = ("A1", "A2", "A3", "A4")
 
@@ -58,22 +62,14 @@ def sha256(path):
 
 
 def load_table(e2, unit, split, dev=False):
-    """(columns, folder, table sha256) of <e2>/<unit dir>/<split>/windows.{npz,json} (E2 WindowTable.save).
-    E2's WindowTable.load recomputes the sha256 from the table's content and refuses a changed table; without E2 the
-    arrays are read and the json's sha256 cannot be verified, so that fallback is development only (Codex E3-1 P1 #6)."""
-    folder = Path(e2)/R.SYSTEM_DIRNAME[unit]/split
+    """(columns, folder, table sha256) of <e2>/<unit dir>/<split>/windows.{npz,json}, always through E2's checked
+    loader (scoring.load_e2_table -> pipeline.load_table: content sha256, smoke / fake-encoder / budget stamp, filter
+    provenance; then the table's system and split). Never a direct read (Codex E3-1 P1 #6, E3-fix1 F1)."""
     try:
-        from po_jepa.physics_exam_v2.e2.windows import WindowTable
-    except ImportError:
-        WindowTable = None
-    meta = json.loads((folder/"windows.json").read_text())
-    if WindowTable is not None:
-        return S.columns(WindowTable.load(folder)), folder, meta["sha256"]
-    if not dev:
-        raise SystemExit(f"{unit}: formal mode needs E2 (WindowTable.load verifies the window table's sha256 from its "
-                         "content); the unverified array fallback is development only")
-    with np.load(folder/"windows.npz", allow_pickle=False) as z:
-        return S.columns({k: z[k] for k in z.files}), folder, meta["sha256"]
+        t, folder = S.load_e2_table(e2, unit, split, dev)
+    except S.TableNotAdmissible as e:
+        raise SystemExit(f"{unit}: window table refused: {e}") from e
+    return S.columns(t), folder, t.sha256()
 
 
 def sheet_problems(meta, unit, arm, seed, split, table_sha, formal):
@@ -149,6 +145,8 @@ def certification(cert_root, unit, slots, dev):
     """({Slot: CertifiedSlot}, provenance, record or None). In development mode every slot is marked development
     whatever the record, so every result is exploratory: no formal sentence and no credit (Codex E3-1 P1 #5)."""
     p = Path(cert_root)/R.SYSTEM_DIRNAME[unit]/"record.json" if cert_root else None
+    if p is not None and R.unit(unit).kind == "scene" and (Path(cert_root)/STAGE1_DIR/"record.json").exists():
+        p = Path(cert_root)/STAGE1_DIR/"record.json"           # the joint Stage 1 record (certify_exam.py, F2)
     if p is None or not p.exists():
         if not dev:
             raise SystemExit(f"{unit}: certification record missing ({p})")
@@ -164,6 +162,25 @@ def certification(cert_root, unit, slots, dev):
     return cs, {"record": str(p), "sha256": rec.get("sha256")}, rec
 
 
+def family_problems(group, records):
+    """Why the certification records of a Holm group were not made under that group's family ([] if they were; Codex
+    E3-fix1 F2). Every slot of the group must carry, in its record, the certification family (the slots whose joint
+    tier vectors and admissible set it was certified with) equal to the judged family: the two Stage 1 scenes judged
+    together need the joint 8-slot certification, not two 4-slot ones."""
+    want = {s.key: sorted(x.key for x in f) for f in J.families_of(J.slots_of(group)) for s in f}
+    out = []
+    for u in group:
+        rec = records.get(u)
+        if rec is None:
+            out.append(f"{u}: no certification record")
+            continue
+        for s in J.slots_of([u]):
+            fam = C.slot_family(rec, s.key)
+            if fam is None or fam != want[s.key]:
+                out.append(f"{s.key}: certified in the family {fam}, judged in the family {want[s.key]}")
+    return out
+
+
 def premise_for(premises, unit, other):
     """(comparator premise ok, evidence) of comparator `other` on `unit` from <collapse>/premise.json {unit dir: {arm:
     bool or {"ok": bool}}} (the frozen 8.2.3 check: C's action pathway did not collapse, or both analyses hold after the
@@ -174,7 +191,10 @@ def premise_for(premises, unit, other):
         v = v.get("ok")
     if v is None:
         return False, "missing"
-    return bool(v), "premise.json"
+    if not isinstance(v, bool):        # JSON booleans only: the string "false" is not a premise (Codex E3-fix1 F4)
+        raise SystemExit(f"premise.json {R.SYSTEM_DIRNAME[unit]}/{R.ARM_NAMES.get(other, other)}: {v!r} is not a JSON "
+                         "boolean (true / false, or {\"ok\": true / false})")
+    return v is True, "premise.json"
 
 
 def unit_answers(cols, unit, by_seed, seeds):
@@ -414,7 +434,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     result = {"schema": "physics_exam_v2.judgement/1", "dev": bool(a.dev), "boot": a.boot, "split": a.split,
               "units": {}, "inputs": {}}
-    statements, certs, data, extra = {}, {}, {}, {}
+    statements, certs, data, extra, records = {}, {}, {}, {}, {}
     for unit in units:
         cols, tpath, tsha = load_table(a.e2, unit, a.split, a.dev)
         sheets, prov, missing, ignored, scope = load_sheets(a.answers, unit, expected, a.split, tsha, a.dev)
@@ -425,6 +445,7 @@ def main(argv=None):
             if cprov["design_problems"] and formal:
                 raise SystemExit("; ".join(cprov["design_problems"]))
         certs.update(cert)
+        records[unit] = rec
         data[unit] = {"cols": cols, "sheets": sheets, "scope": scope}
         extra[unit] = {"missing_runs": missing, "ignored_runs": ignored}
         result["inputs"][unit] = {"window_table": str(tpath), "window_table_sha256": tsha, "certification": cprov,
@@ -433,6 +454,11 @@ def main(argv=None):
     groups = ([stage1] if stage1 else []) + [[u] for u in units if R.unit(u).kind == "system"]
     judged = {}
     for g in groups:
+        fam = family_problems(g, records)
+        if fam and formal:
+            raise SystemExit("certification family differs from the judged Holm family: " + "; ".join(fam))
+        for u in g:
+            result["inputs"][u]["certification"]["family_problems"] = fam     # development: recorded, all exploratory
         excluded = sorted({R.arm_key(x) for u in g for x in excl_all.get(R.SYSTEM_DIRNAME[u], [])})
         for u, res in judge_group(g, data, certs, excluded, premises, a.boot).items():
             judged[u] = dict(res, excluded_arms=excluded, **extra[u])
