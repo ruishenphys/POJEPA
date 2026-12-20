@@ -78,7 +78,7 @@ def test_width_contract():
             DynamicsConfig(**{**token, **widths})
     for d in DYNAMIC_DIMS:
         assert DynamicsConfig(**{**token, **dict(WIDE, dynamic_dim=d)}).dynamic_dim == d
-    for d in (2, 96, 512):
+    for d in (2, 96, 1024):
         with pytest.raises(ValueError):
             ProjectionConfig(1408, d)
     with pytest.raises(ValueError, match="differs"):                             # 读入读出和动力学的宽度要相同
