@@ -59,6 +59,24 @@ def window_errors(t, rows, reads, pred, reader, quantity, group_reader=None):
     return out
 
 
+def development_budget():
+    """A budget that switches the formal read-side checks off (development / smoke products only)."""
+    return C.Budget(smoke=True)
+
+
+def scored_rows(t, quantity, H, codes, reads, mask=None):
+    """Scored windows of a slot; the reads must cover every one of them exactly once (review E2-1 item 8)."""
+    rows = np.flatnonzero(t.rows(quantity, H, codes) & (True if mask is None else mask))
+    have = np.asarray(reads["rows"])
+    if len(np.unique(have)) != len(have):
+        raise ValueError(f"{quantity}/H{H}: the reads contain duplicate window rows")
+    missing = rows[~np.isin(rows, have)]
+    if len(missing):
+        raise ValueError(f"{quantity}/H{H}: {len(missing)} scored windows have no reading (rows {missing[:5].tolist()}); "
+                         f"the reads must cover the frozen window table")
+    return rows
+
+
 def denominators(t, rows, quantity):
     return (t.den_qa2 if quantity == "QA2" else t.den_qa1)[rows]
 
@@ -83,30 +101,32 @@ def qualify(e2, system, budget, log=print):
     probability at r = 0.15, level 0.05 / k_S, is >= 0.95 in every headline slot (normal approximation of the
     studentised test inside each of budget.qual_draws resampled sets [自定, s4 5.2 normal-approximation rule]); the set
     size is the group's registered test allocation."""
-    t = P.load_table(e2, system, "qualification")
-    reads = P.load_reads(e2, system, "qualification")
-    test = P.load_table(e2, system, "test")
+    t = P.load_table(e2, system, "qualification", budget)
+    reads = P.load_reads(e2, system, "qualification", budget, t)
+    test = P.load_table(e2, system, "test", budget)
     tg = test.meta["trajectory_group"]
     specs = P.slot_specs(system)
     level = stats.ALPHA/len(specs)
     out = {}
-    for g in P.all_groups(e2, system):
-        _, cands = P.load_group_readers(e2, system, g)
+    for g in P.all_groups(e2, system, budget):
+        _, cands = P.load_group_readers(e2, system, g, budget)
+        group_tids = np.asarray(sorted({int(k.split(":")[1]) for k, v in t.meta["trajectory_group"].items() if v == g}),
+                                np.int64)
         alloc = sum(1 for v in tg.values() if v == g)
         rec = {"allocation": alloc, "level": level, "candidates": {}}
         chosen = None
         for name in [n for n in C.R2_ORDER if n in cands]:
             ok, per = True, {}
             for q, H in specs:
-                rows = np.flatnonzero(t.rows(q, H, P.pooled_codes(system)) & (t.group == g))
-                rows = rows[np.isin(rows, reads["rows"])]
+                rows = scored_rows(t, q, H, P.pooled_codes(system), reads, t.group == g)
                 if not len(rows):
-                    per[f"{q}/H{H}"] = None
+                    per[f"{q}/H{H}"] = None              # no qualification evidence: not qualified (review E2-1)
+                    ok = False
                     continue
                 e = window_errors(t, rows, reads, "oracle", f"R2_{name}", q)
                 d = denominators(t, rows, q)
                 tids = t.trajectory_id[rows]
-                u = np.unique(tids)
+                u = np.union1d(group_tids, tids)       # zero-window trajectories stay clusters (E = M = 0)
                 E = np.array([e[tids == x].sum() for x in u]); M = np.array([d[tids == x].sum() for x in u])
                 rng = np.random.default_rng(np.random.SeedSequence([C.ROBUST_SEED, 7, H, len(q)]))
                 n = max(alloc, 2); passes = 0
@@ -131,11 +151,11 @@ def qualify(e2, system, budget, log=print):
     return out
 
 
-def selected_r2(e2, system):
+def selected_r2(e2, system, budget=None):
     out = {}
-    for g in P.all_groups(e2, system):
+    for g in P.all_groups(e2, system, budget):
         p = P.unit_dir(e2, system)/"readers"/P.gname(g)/"r2_selected.json"
-        out[g] = json.loads(p.read_text())["selected"] if p.exists() else None
+        out[g] = P.check_file(p, budget)["selected"] if p.exists() else None
     return out
 
 
@@ -150,9 +170,12 @@ def _subgroups(t, rows):
 def build_slots(e2, system, budget, log=print):
     """SlotInputs of every headline slot on the certification split, saved under slots/."""
     ud = P.unit_dir(e2, system)
-    t = P.load_table(e2, system, "certification")
-    reads = P.load_reads(e2, system, "certification")
-    r2 = selected_r2(e2, system)
+    routing = P.router_record(e2, system, budget)
+    if P.is_formal(budget) and not routing.get("certified"):
+        raise P.RoutingNotCertified(f"{system}: router not certified ({routing}); the formal slots are blocked")
+    t = P.load_table(e2, system, "certification", budget)
+    reads = P.load_reads(e2, system, "certification", budget, t)
+    r2 = selected_r2(e2, system, budget)
     codes = P.pooled_codes(system)
     pairs, cid = clusters(t, codes, system)
     strata = np.asarray([c for c, _ in pairs])
@@ -160,8 +183,7 @@ def build_slots(e2, system, budget, log=print):
     summary = {}
     for q, H in P.slot_specs(system):
         key = Slot(system, q, H).key
-        rows = np.flatnonzero(t.rows(q, H, codes))
-        rows = rows[np.isin(rows, reads["rows"])]
+        rows = scored_rows(t, q, H, codes, reads)
         ci = _cluster_index(t, rows, pairs)
         d = denominators(t, rows, q)
         M = stats.cluster_sums(d, ci, n)
@@ -199,9 +221,7 @@ def build_slots(e2, system, budget, log=print):
                         pe[m] = src[m]
                 idx = {int(r): j for j, r in enumerate(reads["rows"])}
                 ev = np.asarray([pe[idx[int(i)]] for i in rows])
-                ok = np.isfinite(ev)
-                checks[f"robust/{rn}/{kind}"] = {**_pooled_and_sub(t, rows[ok], ev[ok], d[ok]),
-                                                  "windows_without_sar": int((~ok).sum())}
+                checks[f"robust/{rn}/{kind}"] = robust_check(t, rows, ev, d)
         min_ok = all(c["ok"] for k, c in checks.items() if k.startswith("min_signal"))
         rob_ok = all(c["ok"] for k, c in checks.items() if k.startswith("robust"))
         (ud/"slots").mkdir(parents=True, exist_ok=True)
@@ -211,22 +231,43 @@ def build_slots(e2, system, budget, log=print):
                         "r2": {g: r2.get(g) for g in groups}, "min_signal_ok": min_ok, "robustness_ok": rob_ok,
                         "checks": checks, "D": {p: float(arrays[f"{p}/E1"].sum()/max(M.sum(), 1e-12)) for p in preds}}
         log(f"slot {key}: {len(rows)} windows, D {summary[key]['D']}, min_signal {min_ok}, robust {rob_ok}, R2 {two}")
-    P._json(ud/"slots"/"summary.json", {"slots": summary, "table_sha256": t.sha256(), **P._stamp(budget)})
+    P._json(ud/"slots"/"summary.json", {"slots": summary, "table_sha256": t.sha256(),
+                                        "routing_certified": bool(routing.get("certified")), **P._stamp(budget)})
     return summary
 
 
 def _pooled_and_sub(t, rows, e, d):
     D = float(e.sum()/max(d.sum(), 1e-12)) if len(e) else float("nan")
     sub = {k: float(e[v].sum()/max(d[v].sum(), 1e-12)) for k, v in _subgroups(t, rows).items()}
-    ok = (not len(e) or D <= C.MIN_SIGNAL_MAX) and all(x <= C.MIN_SIGNAL_MAX for x in sub.values())
-    return {"D": D, "subgroups": sub, "ok": bool(ok)}
+    ok = len(e) > 0 and float(np.sum(d)) > 0 and D <= C.MIN_SIGNAL_MAX and all(x <= C.MIN_SIGNAL_MAX for x in sub.values())
+    return {"D": D, "subgroups": sub, "ok": bool(ok)}          # no evidence is a failure (review E2-1 item 8)
 
 
-def load_slot_inputs(e2_dir, system) -> dict:
-    """{judge.Slot: certify.SlotInput} of the system (E3 certify_exam.py)."""
+def robust_check(t, rows, ev, d):
+    """V1c check of one reader and kind; every scored window needs a finite perturbed error."""
+    ok = np.isfinite(ev)
+    c = _pooled_and_sub(t, rows[ok], ev[ok], d[ok])
+    c["windows_without_sar"] = int((~ok).sum())
+    c["ok"] = bool(c["ok"] and ok.all())
+    return c
+
+
+def load_slot_inputs(e2_dir, system, allow_development=False) -> dict:
+    """{judge.Slot: certify.SlotInput} of the system (E3 certify_exam.py). Formal by default: smoke / fake-encoder /
+    unstamped products, an uncertified router, a stale window table and the pending E1 interface (no strata, no QA1coll
+    nulls in certify) raise; allow_development=True loads development products."""
     system = unit_name(system)
     ud = P.unit_dir(e2_dir, system)
-    summ = json.loads((ud/"slots"/"summary.json").read_text())
+    budget = development_budget() if allow_development else None
+    summ = P.check_stamp(json.loads((ud/"slots"/"summary.json").read_text()), budget, f"{system} slots/summary.json")
+    if not allow_development:
+        if not summ.get("routing_certified"):
+            raise P.RoutingNotCertified(f"{system}: router not certified; the formal slots are blocked")
+        P.check_same_table(summ, P.load_table(e2_dir, system, "certification"), f"{system} slots")
+        if "strata" not in {f.name for f in fields(certify.SlotInput)} or                 any(s["quantity"] not in certify.NULLS_BY_QUANTITY for s in summ["slots"].values()):
+            raise P.DevelopmentProduct(f"{system}: certify.SlotInput has no strata or certify has no nulls for a quantity "
+                                       f"(E1 interface pending, review E2-1 item 8); formal slot inputs cannot be "
+                                       f"assembled yet (allow_development=True for development use)")
     out = {}
     for key, s in summ["slots"].items():
         a = dict(np.load(ud/"slots"/f"{key.replace('/', '_')}.npz"))
@@ -247,11 +288,11 @@ def load_slot_inputs(e2_dir, system) -> dict:
     return out
 
 
-def coverage_counts(e2_dir, system) -> dict:
+def coverage_counts(e2_dir, system, budget=None) -> dict:
     """{slot key: dict(windows, trajectories, scenes={code: dict(applicable, trajectories, retained, legal)})} on the
     test split, after the resolvability filter (certify.coverage_system)."""
     system = unit_name(system)
-    t = P.load_table(e2_dir, system, "test")
+    t = P.load_table(e2_dir, system, "test", budget)
     codes = P.pooled_codes(system)
     out = {}
     for q, H in P.slot_specs(system):

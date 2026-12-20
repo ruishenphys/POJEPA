@@ -291,7 +291,7 @@ def test_n1_numerator_equals_the_denominator(tmp_path, two):
     np.savez(out/f"{slot.key.replace('/', '_')}.npz", **a)
     (out/"summary.json").write_text(json.dumps({"slots": {slot.key: dict(
         quantity="QA2", horizon=8, second_reader_ok=two, min_signal_ok=True, robustness_ok=True)}}))
-    x = slots.load_slot_inputs(tmp_path, "rotation")[slot]
+    x = slots.load_slot_inputs(tmp_path, "rotation", allow_development=True)[slot]
     n1 = x.nulls["N1"]
     np.testing.assert_array_equal(n1.E1, [7., 0., 5.])
     np.testing.assert_array_equal(n1.E1, x.M)
@@ -309,13 +309,14 @@ def test_geometric_median_known_points():
     np.testing.assert_allclose(reference.geometric_median(quad.reshape(4, 1, 2)), [2.4, 2.4], atol=1e-4)
 
 
-@pytest.mark.xfail(strict=True, reason="open issue (docs/segments/E2.md): an iterate that lands on a sample point stops there "
-                                       "although the point is not the minimiser")
 def test_geometric_median_started_on_a_sample_point():
     X = np.array([[0., 0.], [10., 1.], [10., -1.], [-1., 10.], [-1., -10.]])      # coordinate median = X[0], not optimal
     cost = lambda p: np.linalg.norm(X-p, axis=1).sum()
     grid = min(cost(np.array([a, 0.])) for a in np.linspace(0., 10., 101))
-    assert cost(reference.geometric_median(X)) <= grid+1e-3
+    assert cost(X[0]) == pytest.approx(40.19950248)                    # the old early return answered X[0]
+    got = reference.geometric_median(X)
+    assert cost(got) <= grid+1e-3 and cost(got) == pytest.approx(38.50571212, abs=1e-6)
+    np.testing.assert_allclose(got, [4.52675489, 0.], atol=1e-4)
 
 
 # ---------------------------------------------------------------- ids
@@ -347,7 +348,7 @@ def test_cli_smoke_rotation_fake_encoder(tmp_path):
     cli.main(["all", "--e2", str(tmp_path/"e2"), "--features-root", str(tmp_path/"f"), "--system", "rotation", "--smoke",
               "--smoke-trajectories", "4", "--fake-encoder", "--smoke-k-sigma", "0.05"])
     from po_jepa.physics_exam_v2.e2 import io
-    got = io.load_slot_inputs(tmp_path/"e2", "rotation")
+    got = io.load_slot_inputs(tmp_path/"e2", "rotation", allow_development=True)
     assert {s.key for s in got} == {Slot("R", q, H).key for q in ("QA1", "QA2") for H in (8, 16)}
     for slot, x in got.items():
         certify._validate(slot, x)

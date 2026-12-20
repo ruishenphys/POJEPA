@@ -42,10 +42,10 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def needed_ids(e2, system, gen, which):
+def needed_ids(e2, system, gen, which, budget=None):
     """Ids of generator `gen` over the system's scene codes and the named splits (ids.py: validation, qualification,
     certification, test, obs_fit, obs_check, arx; 'obs' = the last three)."""
-    table = P.ids_table(e2, system)
+    table = P.ids_table(e2, system, budget)
     which = [w for x in which for w in (("obs_fit", "obs_check", "arx") if x == "obs" else (x,))]
     return sorted({t for code, sp in table.items() if P._gen_of_code(code) == gen for w in which for t in sp[w]})
 
@@ -99,7 +99,7 @@ def main(argv=None):
             which = tuple(P.SPLITS)+("obs",) if a.smoke else tuple(a.encode_splits.split(","))
             P.ids_table(a.e2, system, budget)
             for g in generators_of(system):
-                ids = needed_ids(a.e2, system, g, which)
+                ids = needed_ids(a.e2, system, g, which, budget)
                 done = EN.encode_truth(g, ids, Path(a.features_root)/g, enc)
                 log(f"encode {g}: {len(done)} new caches")
         elif st == "readers":
@@ -118,10 +118,10 @@ def main(argv=None):
         elif st == "slots":
             SL.qualify(a.e2, system, budget, log)
             SL.build_slots(a.e2, system, budget, log)
-            res = AU.audit(P.load_table(a.e2, system, "test"))
+            res = AU.audit(P.load_table(a.e2, system, "test", budget))
             P._json(P.unit_dir(a.e2, system)/"slots"/"audit.json", {"targets": res, **P._stamp(budget)})
             log(f"audit: {sum(r['ok'] for r in res.values())}/{len(res)} targets at or below chance + 0.02")
-            cov = SL.coverage_counts(a.e2, system)
+            cov = SL.coverage_counts(a.e2, system, budget)
             P._json(P.unit_dir(a.e2, system)/"slots"/"coverage.json", cov)
         log(f"== {st} done ({time.time()-t0:.0f} s)")
 

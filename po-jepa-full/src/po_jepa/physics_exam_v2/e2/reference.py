@@ -143,19 +143,38 @@ def _simulate(gen: Generator, tid: int, prior: Prior, z, actions, start_tick: in
     return st if np.isfinite(st).all() else None
 
 
-def geometric_median(X, iters=200, tol=1e-7):
+def geometric_median(X, iters=1000, tol=1e-7):
+    """Geometric median of the rows of X: Weiszfeld iterations with the Vardi-Zhang step at a sample point. An iterate
+    that coincides with eta sample points stops there only if ||R|| <= eta (R = sum of the unit vectors towards the
+    other points: the subgradient optimality condition); otherwise it moves to (1 - eta/r) T(y) + (eta/r) y."""
     X = np.asarray(X, np.float64).reshape(len(X), -1)
     y = np.median(X, 0)
     for _ in range(iters):
         d = np.linalg.norm(X-y, axis=1)
-        if np.any(d < 1e-12):
-            return X[np.argmin(d)]
-        w = 1./d
-        y2 = (w[:, None]*X).sum(0)/w.sum()
+        at = d < 1e-12
+        if at.all():
+            return y
+        w = 1./d[~at]
+        T = (w[:, None]*X[~at]).sum(0)/w.sum()
+        eta = int(at.sum())
+        if eta:
+            r = float(np.linalg.norm((w[:, None]*(X[~at]-y)).sum(0)))
+            if r <= eta:
+                return X[np.flatnonzero(at)[0]].copy()
+            y2 = (1.-eta/r)*T+(eta/r)*y
+        else:
+            y2 = T
         if np.linalg.norm(y2-y) < tol:
             return y2
         y = y2
     return y
+
+
+def endpoint_median(A):
+    """[particles, 2, N, 2] -> [2, N, 2]: geometric median over the particles separately for each tick (s+H-1, s+H),
+    in the stacked body coordinates of that tick (review E2-1 item 6: not jointly over the two ticks)."""
+    A = np.asarray(A, np.float64)
+    return np.stack([geometric_median(A[:, j]).reshape(A.shape[2:]) for j in range(A.shape[1])])
 
 
 @dataclass
@@ -245,13 +264,15 @@ def sar(gen: Generator, tid: int, s: int, H: int, read_ctx, obs, prior: Prior, u
     if not own:
         return _fallback(T, s, H, read_ctx, u_cf, {"status": "no particle could be continued"})
     own = np.stack(own)
-    x_hat = geometric_median(own).reshape(own.shape[1:])
+    x_hat = endpoint_median(own)
     info = {"status": "ok", "stages": stages, "particles": M, "mh_acceptance": float(np.mean(moves_acc)) if moves_acc else None,
             "continued": int(len(own))}
+    if beta < 1.:                               # stage cap reached before the posterior (review E2-1 item 6)
+        info.update(status=f"tempering incomplete (beta {beta:.4g} after {stages} stages)", reference_invalid=True)
     if u_cf is None:
         return RefPrediction(x_hat, None, None, info)
     D = np.stack([c-o for c, o in zip(cf, own)])
-    delta = geometric_median(D).reshape(D.shape[1:])
+    delta = endpoint_median(D)
     return RefPrediction(x_hat, x_hat+delta, delta, info)
 
 

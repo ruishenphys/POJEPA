@@ -60,7 +60,6 @@ KF_SEED = 20261220                            # [自定]
 # —— pooled ARX (N5) ——
 ARX_ORDER = 2                                 # [自定] second-order ARX in each coordinate with the action as input
 ARX_RIDGE_GRID = (1e-6, 1e-4, 1e-2, 1., 1e2)  # N5 penalty chosen on the validation split
-ARX_TRAIN_IDS = range(500, 1600)              # [自定] N5 training trajectories (training split, after the qualification set)
 REF_HORIZONS = HEADLINE_HORIZONS              # [自定] SAR / known-form / shortcuts only at the headline horizons
 ROBUST_PCS = 64                               # [自定] principal directions of the validation features for V1c
 ROBUST_SEED_KIND = {"isotropic": 1, "principal": 2}

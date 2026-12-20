@@ -13,18 +13,18 @@ from .scenes import SCENES, generator
 from .slots import coverage_counts, load_slot_inputs, unit_name  # noqa: F401  (re-exported for E3)
 
 
-def load_readers(e2_dir, system):
-    """({visible group: (R1, selected R2 or None)}, Router) of a system."""
+def load_readers(e2_dir, system, allow_development=False):
+    """({visible group: (R1, selected R2 or None)}, Router) of a system. Formal by default: smoke / fake-encoder /
+    unstamped products and an uncertified router raise (pipeline.DevelopmentProduct, RoutingNotCertified)."""
     system = unit_name(system)
-    sel = P.unit_dir(e2_dir, system)
-    from .slots import selected_r2
-    r2 = selected_r2(e2_dir, system)
+    from .slots import development_budget, selected_r2
+    budget = development_budget() if allow_development else None
+    r2 = selected_r2(e2_dir, system, budget)
     out = {}
-    for g in P.all_groups(e2_dir, system):
-        r1, cands = P.load_group_readers(e2_dir, system, g)
+    for g in P.all_groups(e2_dir, system, budget):
+        r1, cands = P.load_group_readers(e2_dir, system, g, budget)
         out[g] = (r1, cands.get(r2[g]) if r2.get(g) else None)
-    del sel
-    return out, P.load_router(e2_dir, system)
+    return out, P.load_router(e2_dir, system, budget)
 
 
 def scene_actions(code, trajectory_id, split="test") -> np.ndarray:

@@ -98,6 +98,9 @@ def encode_truth(gen_name: str, ids, root, encoder: Encoder, overwrite=False) ->
     for tid in ids:
         folder = root/f"{int(tid):04d}"
         if (folder/"COMPLETE.json").exists() and not overwrite:
+            if not encoder.fake and json.loads((folder/"COMPLETE.json").read_text()).get("fake_encoder"):
+                raise ValueError(f"{folder}: cache written by the fake encoder; a real-encoder run must not reuse it "
+                                 f"(use a fresh --features-root)")
             continue
         fr = truth_frames(gen_name, int(tid))
         z = encoder.pairs(gen_name, int(tid), fr[:-1], fr[1:])

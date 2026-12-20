@@ -15,6 +15,11 @@ Layout (agreed with E3 and the learning-curve stage): <e2>/<dirname>/ with dirna
   slots/<slot key>.npz, slots/summary.json    certify.SlotInput per headline slot (slots.py loads them)
 
 Every stage is idempotent per output file and records the budget; a smoke budget marks every json "smoke": true.
+Read-side isolation (review E2-1 item 7): every loader and every skip-if-exists path checks the stamp of the product
+with check_stamp. A formal run (a formal Budget, or budget=None = a formal consumer such as E3) refuses smoke,
+fake-encoder, unstamped and other-budget products with DevelopmentProduct; a smoke run reads anything. Products without a
+json of their own get a stamp side file (ids.stamp.json, bank/<g>.stamp.json, readers/pcs.json, arx/<g>.json,
+readers/<g>/COMPLETE.json). refs / reads record the sha256 of their window table; it is checked on reading.
 Features: <features_root>/<generator>/<tid:04d>/raw_z.npy in the encode_v7 layout (feature of tick t at index t).
 """
 from __future__ import annotations
@@ -75,14 +80,29 @@ def ids_table(e2, system, budget=None):
             raise FileNotFoundError(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         ids_mod.save(path, ids_mod.build(SYSTEM_SCENES[system], budget.max_trajectories))
+        _json(path.with_name("ids.stamp.json"), _stamp(budget))
+    check_file(path.with_name("ids.stamp.json"), budget, f"{path}")
     return ids_mod.load(path)
 
 
-def code_ids(e2, system, code, split):
-    return ids_table(e2, system)[code][split]
+def code_ids(e2, system, code, split, budget=None):
+    return ids_table(e2, system, budget)[code][split]
 
 
-def load_z(features_root, gen, tid):
+_FAKE_FEATURES = {}
+
+
+def load_z(features_root, gen, tid, budget=None):
+    """Encoded true frames of one trajectory; a formal run refuses a cache whose COMPLETE.json says fake_encoder."""
+    folder = Path(features_root)/gen/f"{int(tid):04d}"
+    if is_formal(budget):
+        key = str(folder)
+        if key not in _FAKE_FEATURES:
+            p = folder/"COMPLETE.json"
+            _FAKE_FEATURES[key] = bool(json.loads(p.read_text()).get("fake_encoder")) if p.exists() else False
+        if _FAKE_FEATURES[key]:
+            raise DevelopmentProduct(f"{folder}: features written by the fake encoder; a formal run must not read them "
+                                     f"(use a fresh --features-root)")
     return rd.load_features(Path(features_root)/gen, int(tid))
 
 
@@ -96,28 +116,76 @@ def _stamp(budget):
                                                                                           time.gmtime())}
 
 
+class DevelopmentProduct(ValueError):
+    """A formal run met a smoke / fake-encoder / unstamped / other-budget product."""
+
+
+class RoutingNotCertified(ValueError):
+    """The router of a system failed Router.check (readers.py: the slots are not certified (routing))."""
+
+
+def is_formal(budget) -> bool:
+    return budget is None or not budget.smoke
+
+
+def check_stamp(meta, budget, what):
+    """Read-side isolation. budget None = a formal consumer (E3, learning curve). A formal reader accepts a product only
+    if its stamp says smoke false, no fake encoder, and the formal budget; a smoke run accepts anything. Returns meta."""
+    if not is_formal(budget):
+        return meta
+    if not isinstance(meta, dict) or "smoke" not in meta or "budget" not in meta:
+        raise DevelopmentProduct(f"{what}: no budget stamp; a formal run reads only stamped formal products")
+    if meta["smoke"] or meta.get("fake_encoder"):
+        raise DevelopmentProduct(f"{what}: written by a smoke / fake-encoder run (smoke={meta['smoke']}, fake_encoder="
+                                 f"{meta.get('fake_encoder')}); a formal run must not read it - use a fresh --e2 / "
+                                 f"--features-root")
+    want = asdict(budget if budget is not None else C.Budget.formal())
+    if meta["budget"] != want:
+        raise DevelopmentProduct(f"{what}: budget stamp {meta['budget']} is not the formal budget {want}")
+    return meta
+
+
+def check_file(path, budget, what=None):
+    """check_stamp on a json file (a missing file counts as unstamped)."""
+    path = Path(path)
+    meta = json.loads(path.read_text()) if path.exists() else None
+    return check_stamp(meta, budget, what or str(path))
+
+
+def check_same_table(meta, t, what):
+    if t is not None and (meta or {}).get("table_sha256") != t.sha256():
+        raise ValueError(f"{what}: computed on another window table (table_sha256 "
+                         f"{(meta or {}).get('table_sha256')} != {t.sha256()}); rerun the stage")
+
+
 # ———————————————————— bank ————————————————————
 def stage_bank(e2, system, budget, log=print):
     out = unit_dir(e2, system)/"bank"
     for g in generators_of(system):
         if (out/f"{g}.json").exists():
+            check_file(out/f"{g}.stamp.json", budget, f"bank {g}")
             continue
         t0 = time.time()
         bank_mod.build(g, g, budget.bank_size).save(out)
+        _json(out/f"{g}.stamp.json", _stamp(budget))
         log(f"bank {g}: {budget.bank_size} sequences ({time.time()-t0:.0f} s)")
 
 
-def load_banks(e2, system):
-    return {g: bank_mod.Bank.load(unit_dir(e2, system)/"bank", g) for g in generators_of(system)}
+def load_banks(e2, system, budget=None):
+    out = unit_dir(e2, system)/"bank"
+    for g in generators_of(system):
+        check_file(out/f"{g}.stamp.json", budget, f"bank {g}")
+    return {g: bank_mod.Bank.load(out, g) for g in generators_of(system)}
 
 
 # ———————————————————— windows ————————————————————
 def stage_windows(e2, system, budget, splits=tuple(SPLITS), log=print):
-    banks = load_banks(e2, system)
+    banks = load_banks(e2, system, budget)
     table = ids_table(e2, system, budget)
     for split in splits:
         folder = unit_dir(e2, system)/split
         if (folder/"windows.json").exists():
+            load_table(e2, system, split, budget)
             continue
         t0 = time.time()
         parts = [win.build(_gen_of_code(c), table[c][split], {_gen_of_code(c): banks[_gen_of_code(c)]}, codes=(c,))
@@ -128,8 +196,10 @@ def stage_windows(e2, system, budget, splits=tuple(SPLITS), log=print):
         log(f"windows {system}/{split}: {len(t)} rows ({time.time()-t0:.0f} s)")
 
 
-def load_table(e2, system, split):
-    return win.WindowTable.load(unit_dir(e2, system)/split)
+def load_table(e2, system, split, budget=None):
+    t = win.WindowTable.load(unit_dir(e2, system)/split)
+    check_stamp(t.meta, budget, f"{system}/{split} window table")
+    return t
 
 
 def _traj_key(t: win.WindowTable, i):
@@ -146,7 +216,7 @@ def stage_readers(e2, system, features_root, budget, device="cpu", log=print):
     """R1 + R2 candidates per visible group on validation features, router, sigma per scene, V1c principal directions,
     then the resolvability filter on every split table."""
     ud = unit_dir(e2, system); rdir = ud/"readers"
-    val = load_table(e2, system, "validation")
+    val = load_table(e2, system, "validation", budget)
     groups = val.meta["trajectory_group"]
     by_group = {}
     for key, g in groups.items():
@@ -154,36 +224,50 @@ def stage_readers(e2, system, features_root, budget, device="cpu", log=print):
         by_group.setdefault(g, []).append((gen, int(tid)))
     ticks = list(rd.FIT_TICKS)
     sigma_group = {}
-    for g, items in sorted(by_group.items()):
-        if (rdir/gname(g)/"r1"/"reader.pt").exists():
-            sigma_group[g] = rd.Reader.load(rdir/gname(g)/"r1").sigma_px
-            continue
+    # resume (review E2-1 item 7): a group is done only with readers/<group>/COMPLETE.json (written after R1 and every
+    # R2 candidate); pcs.npy (from the first group) only with readers/pcs.json
+    for gi, (g, items) in enumerate(sorted(by_group.items())):
+        done = _readers_done(rdir, g, budget)
+        need_pcs = gi == 0 and not _pcs_done(rdir, budget)
+        if done:
+            sigma_group[g] = load_group_readers(e2, system, g, budget)[0].sigma_px
+            if not need_pcs:
+                continue
         t0 = time.time()
-        Z = np.concatenate([np.asarray(load_z(features_root, gen, tid)[ticks], np.float32) for gen, tid in items])
-        P = np.concatenate([generator(gen).traj(tid).pos[ticks] for gen, tid in items])
+        Z = np.concatenate([np.asarray(load_z(features_root, gen, tid, budget)[ticks], np.float32) for gen, tid in items])
+        if done:
+            P = None
+        else:
+          P = np.concatenate([generator(gen).traj(tid).pos[ticks] for gen, tid in items])
         # CV folds: rank of the trajectory within the group mod 5 [自定; ids of a multi-scene generator's scene are
         # sparse, so id mod 5 can leave a fold empty]
-        I = np.concatenate([np.full(len(ticks), r) for r, _ in enumerate(items)])
-        r1 = rd.fit_r1(Z, P, I, group=g, device=device)
-        r1.record.update(_stamp(budget)); r1.save(rdir/gname(g)/"r1")
-        for name, r in rd.r2_candidates(Z, P, I, group=g):
-            r.record.update(_stamp(budget)); r.save(rdir/gname(g)/f"r2_{name}")
-        sigma_group[g] = r1.sigma_px
-        log(f"readers {g}: R1 sigma {r1.sigma_px:.3f} px, cv_r2 {r1.record['cv_r2']:.4f} ({time.time()-t0:.0f} s)")
-        if not (rdir/"pcs.npy").exists():
+          I = np.concatenate([np.full(len(ticks), r) for r, _ in enumerate(items)])
+          r1 = rd.fit_r1(Z, P, I, group=g, device=device)
+          r1.record.update(_stamp(budget)); r1.save(rdir/gname(g)/"r1")
+          names = ["r1"]
+          for name, r in rd.r2_candidates(Z, P, I, group=g):
+              r.record.update(_stamp(budget)); r.save(rdir/gname(g)/f"r2_{name}")
+              names.append(f"r2_{name}")
+          _json(rdir/gname(g)/"COMPLETE.json", {"readers": names, **_stamp(budget)})
+          sigma_group[g] = r1.sigma_px
+          log(f"readers {g}: R1 sigma {r1.sigma_px:.3f} px, cv_r2 {r1.record['cv_r2']:.4f} ({time.time()-t0:.0f} s)")
+        if need_pcs:
             X = torch.from_numpy(Z.reshape(len(Z), -1)[::max(1, len(Z)//512)]).float()
             q = min(C.ROBUST_PCS, X.shape[0]-1)
             U, S, V = torch.pca_lowrank(X, q=q, center=True)
             np.save(rdir/"pcs.npy", np.concatenate([(S/math.sqrt(max(X.shape[0]-1, 1)))[:, None].numpy(),
                                                     V.T.numpy()], 1).astype(np.float32))
+            _json(rdir/"pcs.json", {"group": g, **_stamp(budget)})
         del Z
     # router on validation windows (context frames only)
-    if not (rdir/"router.npz").exists():
+    if (rdir/"router.npz").exists():
+        check_file(rdir/"router.json", budget, f"{system} router")
+    else:
         D, L, T = [], [], []
         for i in range(len(val)):
             code, tid = _traj_key(val, i)
             s = int(val.start[i])
-            z = load_z(features_root, _gen_of_code(code), tid)[s-C.CONTEXT:s+1]
+            z = load_z(features_root, _gen_of_code(code), tid, budget)[s-C.CONTEXT:s+1]
             D.append(rd.Router.descriptor(np.asarray(z, np.float32))); L.append(str(val.group[i])); T.append((code, tid))
         rank = {k: r for r, k in enumerate(sorted(set(T)))}
         T = [rank[k] for k in T]
@@ -197,49 +281,81 @@ def stage_readers(e2, system, features_root, budget, device="cpu", log=print):
     for g, s in sigma_group.items():
         code = g.split("/")[0]
         sig[code] = max(sig.get(code, 0.), float(s))
-    _json(rdir/"sigma.json", {"sigma_px_by_code": sig, "sigma_px_by_group": sigma_group, "k_sigma": budget.k_sigma})
+    _json(rdir/"sigma.json", {"sigma_px_by_code": sig, "sigma_px_by_group": sigma_group, "k_sigma": budget.k_sigma,
+                              **_stamp(budget)})
     for split in SPLITS:
         if (ud/split/"windows.json").exists():
-            t = load_table(e2, system, split)
+            t = load_table(e2, system, split, budget)
             win.apply_filter(t, sig, budget.k_sigma).save(ud/split)
             log(f"filter {system}/{split}: {win.counts(t)}")
 
 
-def load_router(e2, system) -> rd.Router:
+def _readers_done(rdir, g, budget):
+    p = rdir/gname(g)/"COMPLETE.json"
+    if not p.exists():
+        return False
+    rec = check_file(p, budget, f"readers {g}")
+    return all((rdir/gname(g)/n/"reader.pt").exists() for n in rec["readers"])
+
+
+def _pcs_done(rdir, budget):
+    if not ((rdir/"pcs.npy").exists() and (rdir/"pcs.json").exists()):
+        return False
+    check_file(rdir/"pcs.json", budget, "readers/pcs.npy")
+    return True
+
+
+def router_record(e2, system, budget=None) -> dict:
+    return check_file(unit_dir(e2, system)/"readers"/"router.json", budget, f"{system} router") or {}
+
+
+def load_router(e2, system, budget=None) -> rd.Router:
+    """The router of a system; a formal consumer gets RoutingNotCertified when Router.check failed."""
     rdir = unit_dir(e2, system)/"readers"
     d = np.load(rdir/"router.npz")
-    rec = json.loads((rdir/"router.json").read_text()) if (rdir/"router.json").exists() else {}
+    rec = router_record(e2, system, budget)
+    if is_formal(budget) and not rec.get("certified"):
+        raise RoutingNotCertified(f"{system}: router not certified ({rec}); the slots are not certified (routing)")
     return rd.Router(tuple(str(g) for g in d["groups"]), d["centroids"], rec)
 
 
-def load_group_readers(e2, system, group):
+def load_group_readers(e2, system, group, budget=None):
     """(R1, {candidate name: R2 reader}) of one visible group."""
     base = unit_dir(e2, system)/"readers"/gname(group)
+    check_file(base/"COMPLETE.json", budget, f"readers {group}")
     r1 = rd.Reader.load(base/"r1")
+    check_stamp(r1.record, budget, f"R1 {group}")
     r2 = {p.name[3:]: rd.Reader.load(p) for p in sorted(base.glob("r2_*")) if (p/"reader.pt").exists()}
+    for k, r in r2.items():
+        check_stamp(r.record, budget, f"R2 {k} {group}")
     return r1, r2
 
 
-def all_groups(e2, system):
-    return sorted(json.loads((unit_dir(e2, system)/"readers"/"sigma.json").read_text())["sigma_px_by_group"])
+def all_groups(e2, system, budget=None):
+    p = unit_dir(e2, system)/"readers"/"sigma.json"
+    rec = check_file(p, budget, f"{system} sigma.json")
+    if rec is None:
+        raise FileNotFoundError(p)
+    return sorted(rec["sigma_px_by_group"])
 
 
 # ———————————————————— observation model, pooled ARX ————————————————————
 def stage_obsmodel(e2, system, features_root, budget, log=print):
     ud = unit_dir(e2, system)
     cap = budget.obs_trajectories
-    for g in all_groups(e2, system):
-        if (ud/"obsmodel"/f"{gname(g)}.json").exists() and (ud/"arx"/f"{gname(g)}.npz").exists():
+    for g in all_groups(e2, system, budget):
+        if all((ud/f).exists() for f in (f"obsmodel/{gname(g)}.json", f"arx/{gname(g)}.npz", f"arx/{gname(g)}.json")):
+            load_obs(e2, system, g, budget); load_arx(e2, system, g, budget)
             continue
-        r1, _ = load_group_readers(e2, system, g)
+        r1, _ = load_group_readers(e2, system, g, budget)
         code = g.split("/")[0]; gen = _gen_of_code(code); G = generator(gen)
 
         def mine(split):
-            out = [t for t in code_ids(e2, system, code, split) if G.traj(t).group == g]
+            out = [t for t in code_ids(e2, system, code, split, budget) if G.traj(t).group == g]
             return out if cap is None else out[:cap]
 
         def reads(ids):
-            return [r1.read(np.asarray(load_z(features_root, gen, t), np.float32)) for t in ids], \
+            return [r1.read(np.asarray(load_z(features_root, gen, t, budget), np.float32)) for t in ids], \
                    [G.traj(t).pos for t in ids]
         t0 = time.time()
         fit_ids, chk_ids = mine("obs_fit"), mine("obs_check")
@@ -251,25 +367,29 @@ def stage_obsmodel(e2, system, features_root, budget, log=print):
         arx_ids = mine("arx")
         Ra, _ = reads(arx_ids)
         Ua = [G.traj(t).u for t in arx_ids]
-        val = load_table(e2, system, "validation")
+        val = load_table(e2, system, "validation", budget)
         vw = []
         for i in np.flatnonzero((val.group == g) & (val.horizon == 8)):
             tid, s = int(val.trajectory_id[i]), int(val.start[i])
-            z = np.asarray(load_z(features_root, gen, tid)[s-C.CONTEXT:s+1], np.float32)
+            z = np.asarray(load_z(features_root, gen, tid, budget)[s-C.CONTEXT:s+1], np.float32)
             T = G.traj(tid)
             vw.append((r1.read(z), T.u[s:s+8], T.pos[s+1:s+9]))
         arx = sc.fit_pooled(g, Ra, Ua, vw)
         (ud/"arx").mkdir(parents=True, exist_ok=True)
         np.savez(ud/"arx"/f"{gname(g)}.npz", W=arx.W, lam=arx.lam, p=arx.p, trajectories=np.asarray(arx_ids))
+        _json(ud/"arx"/f"{gname(g)}.json", {"group": g, "trajectories": len(arx_ids), **_stamp(budget)})
         log(f"obsmodel {g}: nu {model.nu}, check {model.record['check']}; N5 lambda {arx.lam} "
             f"({len(arx_ids)} trajectories, {time.time()-t0:.0f} s)")
 
 
-def load_obs(e2, system, group):
-    return obs_mod.ObsModel.load(unit_dir(e2, system)/"obsmodel", group)
+def load_obs(e2, system, group, budget=None):
+    m = obs_mod.ObsModel.load(unit_dir(e2, system)/"obsmodel", group)
+    check_stamp(m.record, budget, f"observation model {group}")
+    return m
 
 
-def load_arx(e2, system, group):
+def load_arx(e2, system, group, budget=None):
+    check_file(unit_dir(e2, system)/"arx"/f"{gname(group)}.json", budget, f"N5 {group}")
     d = np.load(unit_dir(e2, system)/"arx"/f"{gname(group)}.npz")
     return sc.PooledARX(group, d["W"], float(d["lam"]), int(d["p"]))
 
@@ -293,10 +413,11 @@ def _sar_rows(t, rows, budget):
 
 def stage_refs(e2, system, features_root, split, budget, shard=0, shards=1, log=print):
     ud = unit_dir(e2, system); out = ud/"refs"/split/f"shard{shard}.npz"
+    t = load_table(e2, system, split, budget)
     if out.exists():
+        check_same_table(check_file(out.with_suffix(".json"), budget), t, str(out))
         return out
     torch.set_num_threads(1)
-    t = load_table(e2, system, split)
     rows = ref_rows(t)
     rows = rows[shard::shards]
     sar_rows = _sar_rows(t, ref_rows(t), budget)
@@ -310,11 +431,11 @@ def stage_refs(e2, system, features_root, split, budget, shard=0, shards=1, log=
         code, tid = _traj_key(t, i); g = str(t.group[i]); gen = _gen_of_code(code); G = generator(gen)
         s, H, N = int(t.start[i]), int(t.horizon[i]), int(t.n_bodies[i])
         if g not in cache:
-            cache[g] = {"r1": load_group_readers(e2, system, g)[0], "obs": load_obs(e2, system, g),
-                        "arx": load_arx(e2, system, g), "prior": {}}
+            cache[g] = {"r1": load_group_readers(e2, system, g, budget)[0], "obs": load_obs(e2, system, g, budget),
+                        "arx": load_arx(e2, system, g, budget), "prior": {}}
         cg = cache[g]
         T = G.traj(tid)
-        c = cg["r1"].read(np.asarray(load_z(features_root, gen, tid)[s-C.CONTEXT:s+1], np.float32))
+        c = cg["r1"].read(np.asarray(load_z(features_root, gen, tid, budget)[s-C.CONTEXT:s+1], np.float32))
         ctx[k, :, :N] = c
         u_cf = t.u_prime[i, :H] if t.donor[i] >= 0 else None
         branches = [T.u[s:s+H]]+([u_cf] if u_cf is not None else [])
@@ -354,10 +475,12 @@ def stage_refs(e2, system, features_root, split, budget, shard=0, shards=1, log=
     return out
 
 
-def load_refs(e2, system, split):
+def load_refs(e2, system, split, budget=None, table=None):
     parts = sorted((unit_dir(e2, system)/"refs"/split).glob("shard*.npz"))
     if not parts:
         return None
+    for p in parts:
+        check_same_table(check_file(p.with_suffix(".json"), budget), table, str(p))
     ds = [dict(np.load(p)) for p in parts]
     rows = np.concatenate([d["rows"] for d in ds])
     order = np.argsort(rows)
@@ -365,9 +488,9 @@ def load_refs(e2, system, split):
 
 
 # ———————————————————— rendering, encoding, reading ————————————————————
-def _readers_of(e2, system, group, cache):
+def _readers_of(e2, system, group, cache, budget=None):
     if group not in cache:
-        r1, r2 = load_group_readers(e2, system, group)
+        r1, r2 = load_group_readers(e2, system, group, budget)
         cache[group] = {"R1": r1, **{f"R2_{k}": v for k, v in r2.items()}}
     return cache[group]
 
@@ -377,30 +500,33 @@ def stage_reads(e2, system, features_root, split, encoder, budget, log=print):
     reference / shortcut prediction rendered as the two frames s+H-1, s+H and encoded by the same encoder. On the
     certification split also the V1c perturbation errors (registered addendum R3.5)."""
     ud = unit_dir(e2, system); out = ud/"reads"/split/"reads.npz"
+    t = load_table(e2, system, split, budget)
     if out.exists():
+        check_same_table(check_file(out.with_suffix(".json"), budget), t, str(out))
         return out
-    t = load_table(e2, system, split)
     rows = ref_rows(t)
-    refs = load_refs(e2, system, split) if split in ("certification", "test") else None
+    refs = load_refs(e2, system, split, budget, t) if split in ("certification", "test") else None
     if refs is not None and not np.array_equal(refs["rows"], rows):
         raise ValueError(f"{system}/{split}: reference shards do not cover the scored windows")
     nmax = t.y_start.shape[1]
     cache = {}
     names = ["oracle"]+([n for n in REFS] if refs is not None else [])
-    reader_names = sorted({rn for g in set(t.group[rows].tolist()) for rn in _readers_of(e2, system, g, cache)})
+    reader_names = sorted({rn for g in set(t.group[rows].tolist()) for rn in _readers_of(e2, system, g, cache, budget)})
     R = {f"{p}/{r}/{b}": np.full((len(rows), nmax, 2), np.nan) for p in names for r in reader_names for b in ("own", "cf")}
     projected = {p: np.zeros(len(rows), bool) for p in names}
     robust = {f"{r}/{kind}/{q}": np.full(len(rows), np.nan) for r in reader_names
               for kind in C.ROBUST_SEED_KIND for q in ("QA1", "QA2")}
+    if split == "certification":
+        check_file(ud/"readers"/"pcs.json", budget, "readers/pcs.npy")
     pcs = np.load(ud/"readers"/"pcs.npy") if split == "certification" else None
     t0 = time.time()
     for k, i in enumerate(rows):
         code, tid = _traj_key(t, i); g = str(t.group[i]); gen = _gen_of_code(code); G = generator(gen)
         s, H, N = int(t.start[i]), int(t.horizon[i]), int(t.n_bodies[i])
         T = G.traj(tid)
-        rs = _readers_of(e2, system, g, cache)
+        rs = _readers_of(e2, system, g, cache, budget)
         ticks = (s+H-1, s+H)
-        feats = {("oracle", "own"): np.asarray(load_z(features_root, gen, tid)[s+H:s+H+1], np.float32)}
+        feats = {("oracle", "own"): np.asarray(load_z(features_root, gen, tid, budget)[s+H:s+H+1], np.float32)}
         prev, cur, keys = [], [], []
         if t.donor[i] >= 0:
             st = G.advance(tid, s, t.u_prime[i, :H])
@@ -467,9 +593,12 @@ def _robust(k, i, t, feats, rs, pcs, budget, robust, N):
                                                                      axis=1).mean())
 
 
-def load_reads(e2, system, split):
+def load_reads(e2, system, split, budget=None, table=None):
     p = unit_dir(e2, system)/"reads"/split/"reads.npz"
-    return dict(np.load(p)) if p.exists() else None
+    if not p.exists():
+        return None
+    check_same_table(check_file(p.with_suffix(".json"), budget), table, str(p))
+    return dict(np.load(p))
 
 
 def run_parallel(fn, shards, workers, **kw):
