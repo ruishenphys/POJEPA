@@ -293,26 +293,28 @@ def choose_dino_wm() -> dict | None:
 #   history     不建上下文编码器（参数和不读上下文的 A6 相同），只从起点前 2 帧真实历史 + 起点帧开始滚
 WM_CONTEXT_ENV = "PO_JEPA_WM_CONTEXT"
 WM_CONTEXTS = ("xi", "xi-history", "history")
+WM_CONTEXT_CONDITIONS = ("jepa_wm_small", "dino_wm_small")   # TIERDW-CTX：DINO-WM 同样读上下文（2026-12-20）
 
 
 def wm_context(condition: str) -> str | None:
-    """CTX32：A6 的接法（上面的说明）；不是 jepa_wm_small 或场景上下文关着时 None。环境变量写了非默认值却用不上时报错。"""
+    """CTX32：A6 的接法（上面的说明）；不是 jepa_wm_small、dino_wm_small 或场景上下文关着时 None。环境变量写了非默认值却用不上时报错。
+    TIERDW-CTX（2026-12-20）：dino_wm_small 和 jepa_wm_small 同一个开关、同样三种接法（同一条命令只跑一个条件，两者跟同一个值）。"""
     value = os.environ.get(WM_CONTEXT_ENV, "xi")
     if value not in WM_CONTEXTS:
         raise ValueError(f"{WM_CONTEXT_ENV} must be one of {WM_CONTEXTS}")
-    on = condition == "jepa_wm_small" and check.is_v7() and check.scene_on()
+    on = condition in WM_CONTEXT_CONDITIONS and check.is_v7() and check.scene_on()
     if not on:
         if value != "xi":
-            raise ValueError(f"{WM_CONTEXT_ENV}={value} is only for jepa_wm_small with the scene context (--scene-context)")
+            raise ValueError(f"{WM_CONTEXT_ENV}={value} is only for {' / '.join(WM_CONTEXT_CONDITIONS)} with the scene context (--scene-context)")
         return None
     scene = check.load_protocol()["model"].get("scene")
     if scene is None or scene["time"] != "off" or not scene["frames"]:
-        raise ValueError("jepa_wm_small 只接场景上下文（--scene-context 4/8/32），不接显式时间输入（--time-input）")
+        raise ValueError(f"{condition} 只接场景上下文（--scene-context 4/8/32），不接显式时间输入（--time-input）")
     return value
 
 
 def ac_scene(condition: str) -> dict | None:
-    """CTX32（Stage 1 的 A6）：AC 类条件建不建场景上下文编码器。只有 jepa_wm_small 在场景上下文打开（frames > 0）、接法是 xi 或
+    """CTX32（Stage 1 的 A6）：AC 类条件建不建场景上下文编码器（TIERDW-CTX：dino_wm_small 同规则）。只有 jepa_wm_small 在场景上下文打开（frames > 0）、接法是 xi 或
     xi-history 时建，返回协议的 model.scene；别的条件、关着时、接法 history 时 None。开了显式时间输入时 jepa_wm_small 建不出来
     （JEPA-WM 没有时间条件，不悄悄忽略）。"""
     mode = wm_context(condition)
@@ -322,7 +324,7 @@ def ac_scene(condition: str) -> dict | None:
 
 
 def ac_history(condition: str) -> bool:
-    """CTX32 第二阶段：jepa_wm_small 推断时从原生 3 帧真实历史开始滚（接法 xi-history、history）。"""
+    """CTX32 第二阶段：jepa_wm_small（TIERDW-CTX：和 dino_wm_small）推断时从原生 3 帧真实历史开始滚（接法 xi-history、history）。"""
     return wm_context(condition) in ("xi-history", "history")
 
 
@@ -827,6 +829,24 @@ def prune_checkpoints(output, validations, retention, condition, final=False):
     return sorted(keep)
 
 
+def _validate_ac_spec(condition, model, registration):
+    """TIERDW-fix1（Codex 2026-12-20 P2）：AC 类条件的实际规格必须等于预登记里登记的规格。参数量相同的两种注意力划分（例如 1m DINO-WM
+    4 头 × 30 维和 6 头 × 20 维）是不同的模型，只核参数量放得过去。核三处：ac_baselines 里的规格；档位下按档放大的 jepa_wm_small、
+    dino_wm_small 另核 *_wm_scale.selected 和选中的参数；DINO-WM、JEPA-WM 的 wm_parameter_match 按登记的 PO 参数重算后要一致。"""
+    from po_jepa import ac_baseline
+    actual = ac_baseline.spec_snapshot(model.spec)
+    if registration["ac_baselines"][condition]["spec"] != actual:
+        raise ValueError(f"actual {condition} spec differs from the preregistered spec (ac_baselines)")
+    scale_key = {"jepa_wm_small": "jepa_wm_scale", "dino_wm_small": "dino_wm_scale"}.get(condition)
+    chosen = None if scale_key is None else registration.get(scale_key)
+    if chosen is not None and (chosen["selected"] != actual or chosen["transformer_parameters"] != registration["ac_parameters"][condition]):
+        raise ValueError(f"actual {condition} spec differs from the preregistered tier selection ({scale_key})")
+    if condition in ac_baseline.WM_CONDITIONS:
+        recomputed = parameter_match(registration["parameter_match"]["po_parameters"], registration["ac_parameters"][condition])
+        if registration["wm_parameter_match"][condition] != recomputed:
+            raise ValueError(f"preregistered wm_parameter_match for {condition} does not follow from the registered counts")
+
+
 def _validate_registration(condition, model, sequence, registration):
     """先核实际模型计数、封存查询/源码/配置；容量不匹配或身份过时则不创建运行目录。"""
     if condition in ADDON_CONDITIONS: return addon_conditions.validate_registration(condition, model, sequence, registration)   # 07 §2.4
@@ -837,6 +857,8 @@ def _validate_registration(condition, model, sequence, registration):
         expected = registration["ac_parameters"][condition]
         if parameter_counts(model)["total"] != expected:
             raise ValueError("actual AC model count differs from preregistration")
+        if check.is_v7():
+            _validate_ac_spec(condition, model, registration)   # TIERDW-fix1（Codex P2）：参数相同不等于同一个模型，规格也要核
         if (sequence_sha(sequence) != registration["query_sequence_sha256"]
             or registration["consumer_sha256"] != consumer_sources()):
             raise ValueError("shared queries/consumer source differs")

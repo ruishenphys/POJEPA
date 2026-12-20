@@ -74,7 +74,7 @@ def build(condition: str, device) -> tuple[ac_baseline.ACPredictor, dict]:
     """模型初始化 RNG 局部隔离（种子同 PO-JEPA）；官方规模从 PO_JEPA_AC_CHECKPOINT 指向的官方权重载入。"""
     from . import checks, comparison
     spec = comparison.ac_spec(condition)   # TIERB：档位下 jepa_wm_small 按档放大（comparison.choose_jepa_wm）；TIERDW：dino_wm_small 同理；其余同 spec_for
-    scene = comparison.ac_scene(condition)   # CTX32：jepa_wm_small 在场景上下文打开时读同样的上下文（关时 None，逐位不变）
+    scene = comparison.ac_scene(condition)   # CTX32：jepa_wm_small（TIERDW-CTX：和 dino_wm_small）在场景上下文打开时读同样的上下文（关时 None，逐位不变）
     mode = comparison.wm_context(condition)   # CTX32 第二阶段：A6 的接法（xi / xi-history / history）；关时 None
     history = mode in ("xi-history", "history")
     with torch.random.fork_rng(devices=[]):
@@ -169,7 +169,7 @@ def train_step(condition, model, optimizer, clips, actions, loss_config: LossCon
     if condition in ac_baseline.WM_CONDITIONS:
         return _wm_step(condition, model, optimizer, clips, actions, loss_config, completed, states, scene)
     if scene is not None:
-        raise ValueError("only JEPA-WM reads the scene context")
+        raise ValueError("only DINO-WM / JEPA-WM read the scene context")
     states = _clip_states(model, clips, states)
     model.train()
     optimizer.zero_grad(set_to_none=True)

@@ -70,9 +70,15 @@ class DinoWMCore(nn.Module):
         self.transformer = jepa_wms.Transformer(self.dim, depth, heads, head_dim, mlp_hidden, dropout=0.0)
         self.predictor_proj = nn.Linear(width, encoder_dim)
 
-    def predict(self, context: Tensor, actions: Tensor, height: int, width: int) -> Tensor:
+    def predict(self, context: Tensor, actions: Tensor, height: int, width: int, scene: Tensor | None = None) -> Tensor:
+        """TIERDW-CTX：scene [B,宽]（场景向量 ξ 的嵌入，ac_baseline.ACPredictor 建）给了就加在每帧每个 patch 的视觉嵌入上（拼动作通道
+        之前；和 AdaLNCore 同一个位置）；不给时和以前逐位相同。"""
         b, t, n, _ = context.shape
         x = self.predictor_embed(context)                                            # [B,T,N,宽]
+        if scene is not None:
+            if scene.shape != (b, self.width):
+                raise ValueError("the scene embedding must be [B, width]")
+            x = x+scene[:, None, None]
         a = self.action_encoder(actions)[:, :, None].expand(b, t, n, self.action_embed_dim)
         x = torch.cat([x, a], dim=3)                                                 # 上游 concat_obs_act：[视觉, 动作]
         x = x.flatten(1, 2)+sincos_3d(t, height, width, self.dim).to(x)[None]

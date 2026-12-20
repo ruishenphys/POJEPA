@@ -654,8 +654,8 @@ def test_jepa_wm_scene_is_built_after_the_core_and_off_is_unchanged():
     for bad in (dict(WM_SCENE, time="on"), dict(WM_SCENE, frames=16), dict(WM_SCENE, frames=0)):
         with pytest.raises(ValueError, match="scene context"):
             _wm(bad)
-    with pytest.raises(ValueError, match="scene context"):                                      # 只给 AdaLN
-        ac_baseline.ACPredictor(ac_baseline.DINO_WM_SMALL, scene=WM_SCENE)
+    with pytest.raises(ValueError, match="scene context"):                                      # 只给 DINO-WM / JEPA-WM（TIERDW-CTX：DINO-WM 也收）
+        ac_baseline.ACPredictor(ac_baseline.SMALL, scene=WM_SCENE)
 
 
 def test_jepa_wm_forward_reads_the_context_and_carries_xi():
@@ -713,7 +713,7 @@ def test_jepa_wm_training_loss_uses_the_clip_start_context(monkeypatch):
         h = torch.nn.functional.layer_norm(clips, (WM_E,))
         tf = torch.nn.functional.mse_loss(model.predict_frames(h[:, :-1], actions, 16, 16, scene=xi), h[:, 1:])
     assert parts["ac_teacher_forcing"] == pytest.approx(float(tf), rel=1e-6)
-    with pytest.raises(ValueError, match="only JEPA-WM"):
+    with pytest.raises(ValueError, match="only DINO-WM / JEPA-WM"):   # TIERDW-CTX：DINO-WM 也读
         ac_training.train_step("vjepa2_ac_small", ac_baseline.ACPredictor(ac_baseline.SMALL), None, clips, actions, None, 0, scene=value)
 
 
@@ -757,7 +757,7 @@ def test_jepa_wm_parameter_match_counts_the_scene_modules(lf_cal, monkeypatch, a
     assert chosen["po_parameters"] > plain["po_parameters"]                       # PO 那边也含上下文模块
     model, info = ac_training.build("jepa_wm_small", torch.device("cpu"))
     assert model.scene_spec == scene and info["scene"] == scene and info["parameters"] == chosen["transformer_parameters"]
-    assert comparison.ac_scene("dino_wm_small") is None
+    assert comparison.ac_scene("dino_wm_small") == scene                          # TIERDW-CTX（2026-12-20）：DINO-WM 同样读上下文
     monkeypatch.setenv(checks.TIME_INPUT_ENV, "on")
     with pytest.raises(ValueError, match="不接显式时间输入"):
         comparison.ac_scene("jepa_wm_small")
@@ -815,8 +815,6 @@ def test_jepa_wm_history_start_reads_the_last_two_context_frames():
     for bad in (dict(history=1), dict(history="yes")):
         with pytest.raises(ValueError, match="native history"):
             ac_baseline.ACPredictor(_replace(ac_baseline.JEPA_WM_SMALL, encoder_dim=WM_E), **bad)
-    with pytest.raises(ValueError, match="native history"):
-        ac_baseline.ACPredictor(ac_baseline.DINO_WM_SMALL, history=True)
     with pytest.raises(ValueError, match="native history"):
         ac_baseline.ACPredictor(ac_baseline.SMALL, history=True)
 
@@ -888,14 +886,14 @@ def test_wm_context_switch_and_parameter_counts(lf_cal, monkeypatch, active, sca
     formal(monkeypatch, scale)
     plain = comparison.choose_jepa_wm()
     monkeypatch.setenv(comparison.WM_CONTEXT_ENV, "history")
-    with pytest.raises(ValueError, match="only for jepa_wm_small with the scene context"):     # 场景上下文关着
+    with pytest.raises(ValueError, match="only for jepa_wm_small / dino_wm_small with the scene context"):     # 场景上下文关着
         comparison.wm_context("jepa_wm_small")
     active(M1)
     monkeypatch.setenv(checks.SCENE_CONTEXT_ENV, "32")
     if not checks.v7_calibration_path().exists():
         workflow.write_v7_calibration(dict(sigma_z=BASE["sigma_z"], time_weight=0., space_weight=BASE["space_weight"], rho=1.0), "test")
-    with pytest.raises(ValueError, match="only for jepa_wm_small"):
-        comparison.wm_context("dino_wm_small")
+    with pytest.raises(ValueError, match="only for jepa_wm_small / dino_wm_small"):   # TIERDW-CTX：DINO-WM 现在收，换成 TF
+        comparison.wm_context("matched_transformer")
     monkeypatch.setenv(comparison.WM_CONTEXT_ENV, "bogus")
     with pytest.raises(ValueError, match="must be one of"):
         comparison.wm_context("jepa_wm_small")

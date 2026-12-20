@@ -155,20 +155,23 @@ class ACPredictor(nn.Module):
         随机数消耗和以前相同。显式时间输入不接（JEPA-WM 没有时间条件）。
         CTX32 第二阶段（A6 接法待 Jerry 的卡定，做成可配置，comparison.wm_context）：history=True 时推断从“起点前 W−1 帧真实历史 +
         起点帧”开始滚动（W = context_frames = 3，和训练用的 4 帧片段同一个原生窗口），历史帧和它们的动作取自挂在起点帧上的场景观测
-        （和别的臂读到的是同一份上下文的最后 W−1 帧）。不建任何模块、不改参数和训练；只接 2 维动作的 AdaLN（JEPA-WM）。"""
+        （和别的臂读到的是同一份上下文的最后 W−1 帧）。不建任何模块、不改参数和训练；只接 2 维动作的 AdaLN（JEPA-WM）。
+        TIERDW-CTX（2026-12-20）：两样都同样接到特征拼接的 DINO-WM（dino_wm_small）上，规则和 JEPA-WM 相同：Linear_ξ(ξ)（ξ 维 → 宽）
+        加在每帧每个 patch 的视觉嵌入上（拼动作通道之前，和 JEPA-WM 加在 predictor_embed 输出上是同一个位置），history 同样只改推断。"""
         super().__init__()
         spec.__post_init__()
         self.spec = spec
         self.encoder_dim = spec.encoder_dim
-        if type(history) is not bool or (history and (spec.conditioning != "adaln" or spec.action_dim != 2 or spec.context_frames < 2)):
-            raise ValueError("the native history start goes only into the 2-dimensional AdaLN (JEPA-WM) predictor")
+        wm = spec.conditioning in ("feature", "adaln")   # TIERDW-CTX：DINO-WM、JEPA-WM
+        if type(history) is not bool or (history and (not wm or spec.action_dim != 2 or spec.context_frames < 2)):
+            raise ValueError("the native history start goes only into the 2-dimensional DINO-WM / JEPA-WM predictors")
         self.history = history
         self.scene_spec = self.scene_encoder = self.scene_embed = None
         if scene is not None:
             from .scene_context import SCENE_DEFAULTS, SCENE_FRAMES
-            if (spec.conditioning != "adaln" or set(scene) != {"frames", "time", *SCENE_DEFAULTS} or scene["frames"] not in SCENE_FRAMES
+            if (not wm or set(scene) != {"frames", "time", *SCENE_DEFAULTS} or scene["frames"] not in SCENE_FRAMES
                     or scene["time"] != "off"):
-                raise ValueError("the scene context goes only into the AdaLN (JEPA-WM) predictor, with context frames and without the time input")
+                raise ValueError("the scene context goes only into the DINO-WM / JEPA-WM predictors, with context frames and without the time input")
         if spec.conditioning != "token":   # DINO-WM / JEPA-WM：核心在 wm_baselines.py，没有状态 token
             from . import wm_baselines
             if spec.conditioning == "feature":
