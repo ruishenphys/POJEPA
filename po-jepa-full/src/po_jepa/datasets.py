@@ -238,12 +238,12 @@ class DatasetSpec:
 
     def split_for(self, trajectory_id: int) -> str:
         self.check_id(trajectory_id)
+        if self.id_space is not None:         # D5：子集的编号落在编号空间的三段里（check_id 已核）
+            return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         if trajectory_id >= self.count:
             return "train"                    # TT8：分支编号（check_id 已核它是本数据集的分支）
         if self.base is not None:
             return "train" if trajectory_id >= self.base.count else self.base.split_for(trajectory_id)
-        if self.id_space is not None:
-            return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         return ("train" if trajectory_id < self.base_train
                 else "validation" if trajectory_id < self.base_train+self.validation else "test")
 

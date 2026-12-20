@@ -84,15 +84,20 @@ def _raw(features, tid):
 
 @pytest.mark.parametrize("system", datasets.LAW_SYSTEMS)
 def test_registered_context_is_the_law_systems_at_horizon_64(system):
-    version = 2 if system == "unequal_collisions" else 1         # M3 重瞄后是 spec=2（DSET2-fix1）
+    from po_jepa.physlaw import core as _law
+    # M3 重瞄后是 spec=2（DSET2-fix1）；P2：v1.4 才有的场景只有 spec=4
+    version = 2 if system == "unequal_collisions" else min(_law.spec_versions(system))
     long = datasets.parse(f"{system}~horizon=64,prand=train,spec={version},tubelet=pair:2000")
-    short = datasets.parse(f"{system}~prand=train,spec={version},tubelet=pair:2000")
-    assert datasets.registered_context(long) and not datasets.registered_context(short)
-    # 只认 horizon = 64：128 tick 的长测试集照旧是只测试的长窗口数据集（起点 0…20），不是登记上下文
-    assert not datasets.registered_context(datasets.parse(f"{system}~horizon=128,prand=train,spec={version},tubelet=pair:2000"))
-    assert datasets.start_tick_bounds(long) == (32, 56) and datasets.start_tick_bounds(short) == (0, 20)
+    assert datasets.registered_context(long)
+    assert datasets.start_tick_bounds(long) == (32, 56)
     assert datasets.start_ticks(long) == (32, 38, 44, 50, 56) == datasets.REGISTERED_START_TICKS
-    assert len(datasets.validation_ids(long)) == 50 and len(datasets.validation_ids(short)) == 20
+    assert len(datasets.validation_ids(long)) == 50
+    if version != 4:      # spec=4（v1.4）只有 horizon=64 的写法
+        short = datasets.parse(f"{system}~prand=train,spec={version},tubelet=pair:2000")
+        assert not datasets.registered_context(short)
+        # 只认 horizon = 64：128 tick 的长测试集照旧是只测试的长窗口数据集（起点 0…20），不是登记上下文
+        assert not datasets.registered_context(datasets.parse(f"{system}~horizon=128,prand=train,spec={version},tubelet=pair:2000"))
+        assert datasets.start_tick_bounds(short) == (0, 20) and len(datasets.validation_ids(short)) == 20
     assert set(datasets.validation_ids(long)) <= set(long.split_range("validation"))
     s = datasets.REGISTERED_START_TICKS
     for tid in long.split_range("test"):
@@ -106,6 +111,8 @@ def test_registered_context_is_the_law_systems_at_horizon_64(system):
     # 轮换对所有编号都一样（训练、验证编号也按它），donor 仍能配上
     assert datasets.registered_start_ticks(7, long) == datasets.registered_start_ticks(1802, long)
     assert datasets.test_start_ticks(datasets.donor_id(1803, long), long) == datasets.test_start_ticks(1803, long)
+    if version == 4:
+        return
     with pytest.raises(ValueError, match="not a registered-context"):
         datasets.registered_start_ticks(0, short)
     # 8 tick 上下文的旧登记起点（DSET1）不变
