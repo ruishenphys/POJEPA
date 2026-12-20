@@ -951,3 +951,28 @@ def test_run_py_wm_context_gate(monkeypatch, tmp_path):
         _run_py(monkeypatch, tmp_path, "run", "--condition", "jepa_wm_small", *FORMAL, "--scene-context", "32",
                 env={"PO_JEPA_WM_CONTEXT": "history"})
     monkeypatch.delenv("PO_JEPA_WM_CONTEXT", raising=False)
+
+
+def test_diagnostic_queries_use_legal_starts(active):
+    """Codex STAGE1V3-fix6 P2: the resource preflight and check-addon diagnostic batch used start tick 5, which is outside
+    [32, 56] on a registered-context dataset. Ordinary datasets keep ids 0..3 at start 5; CTX32 uses each id's earliest
+    usable start; the error message names the actual range."""
+    active(datasets.parse("double_well:2000"))
+    rows = data.diagnostic_queries()
+    assert [(q.trajectory_id, q.start_tick, q.duration_cycles) for q in rows] == [(0, 5, 1.), (1, 5, 2.), (2, 5, 4.), (3, 5, 8.)]
+    for spec in (M1, M3):
+        active(spec)
+        rows = data.diagnostic_queries()
+        assert [q.duration_cycles for q in rows] == [1., 2., 4., 8.] and len({q.trajectory_id for q in rows}) == 4
+        for q in rows:
+            assert spec.split_for(q.trajectory_id) == "train"
+            assert q.start_tick == datasets.earliest_start(q.trajectory_id) and 32 <= q.start_tick <= 56
+            assert q.start_tick+q.duration_cycles <= 64
+    active(M1)
+    with pytest.raises(ValueError, match=r"\[32,56\]"):
+        data.WindowQuery(0, 5, 1.)
+    import inspect
+    from po_jepa.runtime import workflow
+    from po_jepa.runtime.addon import check_addon
+    for module in (workflow, check_addon):
+        assert "WindowQuery(i" not in inspect.getsource(module) and "diagnostic_queries()" in inspect.getsource(module)

@@ -304,7 +304,7 @@ def test_seed_override_accepts_only_preregistered_seeds(monkeypatch):
     changed = checks.build_full_model(other, torch.device("cpu"))
     assert not torch.equal(model.p_in.weight, changed.p_in.weight)
     assert comparison.preregister()[0]["model_seed"] == 1704
-    for bad in ("1706", "abc", "-1"):
+    for bad in ("1799", "abc", "-1"):   # 1706/1707 are the reserved replacement seeds since P2 af56226
         monkeypatch.setenv(checks.SEED_ENV, bad)
         with pytest.raises(ValueError, match="preregistered"):
             checks.load_protocol()

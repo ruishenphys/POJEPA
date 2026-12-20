@@ -148,7 +148,7 @@ class WindowQuery:
         datasets.active().check_id(self.trajectory_id)
         first, last = datasets.start_tick_bounds()   # CTX32：登记上下文数据集 [32, 56]，其余 [0, 20]
         if type(self.start_tick) is not int or not first <= self.start_tick <= last:
-            raise ValueError("start tick must be a native integer in [0,20]")
+            raise ValueError(f"start tick must be a native integer in [{first},{last}] ({datasets.active().tag})")
         if datasets.registered_context() and self.start_tick < datasets.earliest_start(self.trajectory_id):
             # CTX32 × DSET2：M3 上早于这条轨迹最早可用起点的窗口所有臂都不用（规格书 v1.2 §3.8）
             raise ValueError("start tick precedes the earliest usable start of this trajectory")
@@ -180,6 +180,39 @@ def query_dataset(query: WindowQuery) -> "datasets.DatasetSpec":
 def features_root(root: Path, spec) -> Path:
     """CTX：数据集 spec 的特征目录。混合数据下是 <root>/<spec.tag>；没开时就是 root。"""
     return Path(root)/spec.tag if datasets.mixture() is not None else Path(root)
+
+
+DIAGNOSTIC_DURATIONS = (1., 2., 4., 8.)
+
+
+def diagnostic_queries() -> list:
+    """资源预检（workflow._preflight）和 check-addon 的诊断批：四个时长各一行。普通数据集（不混合、不是登记上下文）：训练编号
+    0..3、起点 5（和以前逐项相同）。Codex STAGE1V3-fix6 P2：登记上下文数据集（CTX32）的起点区间是 [32, 56]，起点 5 不合法；
+    那里每行取训练段里下一个编号在它最早可用的起点（datasets.usable_start_bounds；没有可用起点或 window_allowed 不过就顺延到下一个
+    编号）。混合数据按数据集轮流取行，带数据集身份（MixtureWindowQuery）；混合里不是登记上下文的数据集仍用起点 5。"""
+    mixture = datasets.mixture()
+    if mixture is None and not datasets.registered_context():
+        return [WindowQuery(i, 5, d) for i, d in enumerate(DIAGNOSTIC_DURATIONS)]
+    specs = [datasets.active()] if mixture is None else list(mixture.components)
+    rows, used = [], {}
+    for k, duration in enumerate(DIAGNOSTIC_DURATIONS):
+        spec = specs[k % len(specs)]
+        index = used.get(spec.tag, 0)
+        while True:
+            if index >= spec.train:
+                raise ValueError(f"{spec.tag}: no training trajectory has a usable diagnostic window of {duration} cycles")
+            tid = spec.train_id(index)
+            index += 1
+            try:
+                start = datasets.usable_start_bounds(tid, spec)[0] if datasets.registered_context(spec) else 5
+            except ValueError:
+                continue
+            if spec.window_allowed(tid, start, duration):
+                break
+        used[spec.tag] = index
+        rows.append(WindowQuery(tid, start, duration) if mixture is None
+                    else MixtureWindowQuery(tid, start, duration, dataset=spec.tag))
+    return rows
 
 
 def validation_queries() -> list:
