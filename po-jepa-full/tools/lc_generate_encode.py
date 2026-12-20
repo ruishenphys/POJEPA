@@ -5,12 +5,16 @@
 
 For every generator of the system (configs/learning_curve layout; dataset string from po_jepa.stage1_systems) this calls
 tools/encode_v7.py encode + finalize with --train-count N --eval-count M --splits train,validation (test ids are never
-generated here). N = the largest count wanted for one of the generator's keys; M = len(layout.validation) (200; 10 in the
-smoke layout). For a one-scene generator encode_v7 takes the first N training ids (textbook.train_ids) and validation
-ids 1600..1600+M-1; for a multi-scene generator (M1 oscillator_net, M3 unequal_collisions) it takes, per scene, the first N
-training and first M validation ids of the registered table configs/splits/multi_scene_ids.json (Jerry 2026-12-20 option 丙:
-1600 / 200 / 200 per scene; P2 encode_v7). After encoding, every resolved id must be COMPLETE and, for a scene key, encoded
-with that scene as its accepted generator_scene_id.
+generated here). M = len(layout.validation) (200; 10 in the smoke layout). N follows P2's finalize inventory rule
+(docs/segments/P2_SYSTEM_TRAINING.md; learning_curve_io.encode_train_count):
+  one-scene generator    N = the largest count wanted (encode_v7 encodes textbook.train_ids(N), validation 1600..1600+M-1);
+  multi-scene generator  (M1 oscillator_net, M3 unequal_collisions) N = datasets.train_prefix_length(generator, {scene: n_s}),
+                         the shortest generator-order prefix textbook.train_ids(N) holding every scene's first n_s ids of the
+                         registered table configs/splits/multi_scene_ids.json (Jerry 2026-12-20 option 丙); validation = the
+                         first M ids of every scene's table list.
+After finalize the whole training inventory train_ids(N) and every validation id must be COMPLETE (Codex LC2-fix2 P2: no
+sparse per-scene cache), and every id of a scene key must be encoded with that scene as its accepted generator_scene_id.
+Training (lc_train_eval / run.py --scene-train-counts) then takes the exact per-scene subset from this inventory.
 encode_v7 skips trajectories that already have COMPLETE.json, so a rerun (or a later add step with a larger count) only
 encodes what is missing. Writes <features-root>/lc_encode_<system>.json (lc-encode/1): per generator the dataset string, tag,
 N, M, and per key the resolved training ids (sha256) and validation population; timings.
@@ -85,12 +89,22 @@ def run(cmd, log) -> float:
     return time.time()-t0
 
 
+def missing_after_encode(folder, inventory, validation: dict) -> list:
+    """Ids of the training inventory and of the validation populations without COMPLETE.json (sorted)."""
+    want = set(inventory).union(*map(set, validation.values()))
+    return sorted(t for t in want if not lio.is_complete(folder, t))
+
+
 def encode_generator(args, generator, keys, counts, layout, root: Path, log: Path) -> dict:
     dataset = lio.dataset_string(generator)
     folder = lio.dataset_folder(root, generator, dataset)
     want = {k: counts[k] for k in keys}
-    n, m = max(want.values()), len(layout.validation)
+    m = len(layout.validation)
     train = lio.resolve_train_ids(generator, want)            # refuses counts the registered table cannot serve
+    n = lio.encode_train_count(generator, want)               # P2 inventory rule: generator-order prefix length
+    inventory = textbook.train_ids(n)
+    if not set().union(*map(set, train.values())) <= set(inventory):
+        raise ValueError(f"{generator}: the training inventory train_ids({n}) misses resolved ids")   # pragma: no cover
     validation = lio.resolve_validation_ids(generator, keys, layout) if "validation" in args.splits else {}
     if args.dry_run:
         print(" ".join(encode_command(args, dataset, folder, n, m, "encode")))
@@ -100,13 +114,14 @@ def encode_generator(args, generator, keys, counts, layout, root: Path, log: Pat
         print(f"{generator}: shard {args.shard} done; run the other shards, then rerun with --shard 0/1 to finalize")
         return dict(dataset=dataset, tag=folder.name, train_count=n, eval_count=m, shard=args.shard)
     seconds += run(encode_command(args, dataset, folder, n, m, "finalize"), log)
-    for ids in list(train.values())+list(validation.values()):
-        missing = [t for t in ids if not lio.is_complete(folder, t)]
-        if missing:
-            raise SystemExit(f"{generator}: {len(missing)} resolved ids are not encoded after finalize (first {missing[:5]})")
+    missing = missing_after_encode(folder, inventory, validation)
+    if missing:
+        raise SystemExit(f"{generator}: {len(missing)} ids of the training inventory train_ids({n}) or of the validation "
+                         f"populations are not encoded after finalize (first {missing[:5]})")
     checked = lio.check_scene_labels(generator, train, folder)+lio.check_scene_labels(generator, validation, folder)
     return dict(dataset=dataset, tag=folder.name, train_count=n, eval_count=m, seconds=round(seconds, 1),
-                labels_checked=checked,
+                labels_checked=checked, inventory=dict(rule="generator-order prefix textbook.train_ids(train_count)",
+                                                       ids_sha256=lio.ids_sha256(inventory)),
                 keys={k: dict(count=want[k], ids_sha256=lio.ids_sha256(train[k]), first_id=train[k][0],
                               last_id=train[k][-1], train_numbers=lio.train_numbers(train[k]),
                               validation_ids=list(validation.get(k, ())))

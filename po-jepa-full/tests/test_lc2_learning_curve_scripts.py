@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from po_jepa import datasets
 from po_jepa import learning_curve as lc
 from po_jepa import learning_curve_io as lio
 from po_jepa.physlaw import textbook
@@ -17,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 LAYOUT = lc.load_layout(ROOT/"configs"/"learning_curve"/"lc_prerun_layout.json")
 SMOKE = lc.load_layout(ROOT/"configs"/"learning_curve"/"lc_smoke_layout.json")
 MAIN = ("pendulum", "bouncing_balls")
-REAL_LOAD = lio.load_scene_table
 
 
 def _tool(name):
@@ -66,9 +66,16 @@ def _make_table(train=1600):
 TABLE = _make_table()
 
 
+def _use_table(monkeypatch, path, table):
+    """Point P2's table reader (datasets.scene_table, the only loader since LC2-fix3) at a table file."""
+    Path(path).write_text(json.dumps(table))
+    monkeypatch.setenv(datasets.SCENE_TABLE_ENV, str(path))
+    monkeypatch.setattr(datasets, "_SCENE_TABLES", {})
+
+
 @pytest.fixture(autouse=True)
-def scene_table(monkeypatch):
-    monkeypatch.setattr(lio, "load_scene_table", lambda path=None: TABLE)
+def scene_table(monkeypatch, tmp_path):
+    _use_table(monkeypatch, tmp_path/"multi_scene_ids.json", TABLE)
 
 
 def write_traj(folder, tid, generator, *, scene=True, frames=None, salt="", label=None):
@@ -174,20 +181,24 @@ def test_scene_labels_of_the_cache_must_match_the_table(tmp_path):
         lio.scene_label("unequal_collisions", "oscillator_net/dumbbell")
 
 
-def test_scene_table_loader_refuses_ids_of_another_split(tmp_path):
-    p = tmp_path/"t.json"
-    p.write_text(json.dumps({"oscillator_net": {"dumbbell": {"train": [0], "validation": [1800], "test": [1801]}}}))
-    with pytest.raises(ValueError, match="another split"):
-        REAL_LOAD(p)
-    p.write_text(json.dumps({"oscillator_net": {"dumbbell": {"train": [0], "validation": [200000], "test": [210000]}}}))
-    assert REAL_LOAD(p)["oscillator_net"]["dumbbell"]["validation"] == [200000]
-    for bad in ({"dumbbell": {"train": [2, 2], "validation": [1600], "test": [1800]}},
-                {"dumbbell": {"train": [5, 2], "validation": [1600], "test": [1800]}},
-                {"dumbbell": {"train": [2], "validation": [1600], "test": [1800]},
-                 "triangle": {"train": [2], "validation": [1601], "test": [1801]}}):
-        p.write_text(json.dumps({"oscillator_net": bad}))
+def test_scene_table_loader_is_p2s_and_refuses_bad_lists(tmp_path, monkeypatch):
+    """LC2-fix3: one loader (P2's datasets.scene_table); it keeps the LC2-fix1 checks (other split, repeats, reorder,
+    an id in two scenes)."""
+    assert lio.load_scene_table() is datasets.scene_table()
+    assert lio.load_scene_table()["oscillator_net"]["dumbbell"]["train"] == tuple(TABLE["oscillator_net"]["dumbbell"]["train"])
+    assert not hasattr(lio, "SCENE_TABLE")                      # no second table path / parser in learning_curve_io
+
+    def bad(edit):
+        t = json.loads(json.dumps(TABLE))
+        edit(t["oscillator_net"])
+        _use_table(monkeypatch, tmp_path/f"bad{len(list(tmp_path.iterdir()))}.json", t)
         with pytest.raises(ValueError):
-            REAL_LOAD(p)
+            lio.load_scene_table()
+    d = lambda t: t["dumbbell"]                                 # noqa: E731
+    bad(lambda t: d(t)["validation"].__setitem__(0, 1800))      # a test id in validation
+    bad(lambda t: d(t)["train"].__setitem__(1, d(t)["train"][0]))   # repeated
+    bad(lambda t: d(t)["train"].__setitem__(slice(0, 2), d(t)["train"][1::-1]))   # reordered
+    bad(lambda t: t["triangle"]["train"].__setitem__(0, d(t)["train"][0]))   # in two scenes
 
 
 def test_make_multi_scene_ids_extends_the_training_prefix(monkeypatch):
@@ -371,6 +382,14 @@ def test_fingerprint_fields():
 
 
 # ---------------------------------------------------------------- lc_generate_encode ----
+def encoded_by(generator, n, m):
+    """What encode_v7 --train-count n --eval-count m --splits train,validation encodes (P2 finalize inventory rule):
+    the generator-order prefix train_ids(n) and the validation lists (first m per scene for a multi-scene generator)."""
+    if generator not in TABLE:
+        return list(textbook.train_ids(n))+list(range(1600, 1600+m))
+    return list(textbook.train_ids(n))+[t for sc in TABLE[generator].values() for t in sc["validation"][:m]]
+
+
 def _fake_encode(calls):
     def fake_run(cmd, log):
         calls.append(cmd)
@@ -380,7 +399,7 @@ def _fake_encode(calls):
             out = Path(cmd[cmd.index("--output")+1])
             assert cmd[cmd.index("--splits")+1] == "train,validation"
             generator = cmd[cmd.index("--system")+1]
-            for tid in ids_of(generator, n, m):
+            for tid in encoded_by(generator, n, m):
                 if not lio.is_complete(out, tid):
                     write_traj(out, tid, generator)
         return 0.
@@ -395,7 +414,9 @@ def test_generate_encode_encodes_every_scene_from_the_registered_table(tmp_path,
     assert rc == 0
     rec = json.loads((tmp_path/"lc_encode_collisions.json").read_text())
     m3 = rec["generators"]["unequal_collisions"]
-    assert m3["train_count"] == 300 and m3["eval_count"] == 200 and m3["labels_checked"] == 4*(300+200)
+    n3 = datasets.train_prefix_length("unequal_collisions", {s: 300 for s in TABLE["unequal_collisions"]})
+    assert m3["train_count"] == n3 > 4*300 and m3["eval_count"] == 200 and m3["labels_checked"] == 4*(300+200)
+    assert m3["inventory"]["ids_sha256"] == lio.ids_sha256(textbook.train_ids(n3))
     for key, row in m3["keys"].items():
         assert row["count"] == 300 and len(row["validation_ids"]) == 200
         assert row["ids_sha256"] == lio.ids_sha256(TABLE["unequal_collisions"][key.split("/")[1]]["train"][:300])
@@ -657,3 +678,127 @@ def test_score_key_drops_resp_without_qa2_windows_and_refuses_holes(monkeypatch,
     pop, table, reader, _ = _fake_e2_e3(monkeypatch, hole=True)
     with pytest.raises(ValueError, match="unanswered"):
         tool.score_key(args, "projectile", pop, None, {})
+
+
+# ---------------------------------------------------------------- LC2-fix3: Codex LC2-fix2 findings ----
+def _encode_args(**kw):
+    import argparse
+    return argparse.Namespace(**{**dict(splits="train,validation", device="cpu", shard="0/1", batch=33, fake_encoder=True,
+                                        upstream_root=None, checkpoint=None), **kw})
+
+
+def _union(part):
+    return set().union(*map(set, part.values()))
+
+
+@pytest.mark.parametrize("layout", [LAYOUT, SMOKE], ids=["full", "smoke"])
+def test_lc2_fix2_f1_encode_commands_parse_in_the_real_encode_v7_and_select_the_lc_population(monkeypatch, tmp_path,
+                                                                                              layout):
+    """Codex LC2-fix2 P2 #1: the argv lc_generate_encode builds must parse in the real tools/encode_v7.py (encode and
+    finalize), with --train-count = the P2 generator-order prefix, and P2's encode spec must hold exactly LC's ids."""
+    from po_jepa import stage1_systems
+    tool, enc = _tool("lc_generate_encode"), _tool("encode_v7")
+    m = len(layout.validation)
+    for generator, keys in lio.generators(layout.scenes("collisions")).items():
+        counts = {k: 16 if layout is SMOKE else 300 for k in keys}
+        n = lio.encode_train_count(generator, counts)
+        train, validation = lio.resolve_train_ids(generator, counts), lio.resolve_validation_ids(generator, keys, layout)
+        dataset = stage1_systems.dataset_of(generator, prand="train")       # the real registered dataset string
+        for mode in ("encode", "finalize"):
+            cmd = tool.encode_command(_encode_args(), dataset, tmp_path/"f", n, m, mode)
+            monkeypatch.setattr("sys.argv", ["encode_v7.py", *cmd[2:]])
+            a = enc._parse()                                     # LC2-fix2: SystemExit(2) "unrecognized arguments"
+            assert (a.mode, a.train_count, a.eval_count, a.splits) == (mode, n, m, "train,validation")
+        # the spec encode_v7.main builds (P2: PO_JEPA_SMOKE_EVAL_COUNT=m at import, then apply_encode_prefix(n))
+        spec = datasets.parse(dataset)
+        if generator in textbook.MULTI_SCENE:
+            old = datasets._set_for_tests(datasets._startup_spec(spec, {}, m))
+            try:
+                spec = datasets.apply_encode_prefix(n)
+            finally:
+                datasets._set_for_tests(old)
+            assert n > max(counts.values())                      # a prefix length, not a per-scene count
+            assert not _union(train) <= set(textbook.train_ids(n-1))    # the shortest such prefix
+        else:
+            spec = datasets._startup_spec(spec, {generator: n}, m)
+        assert set(spec.split_range("train")) == set(textbook.train_ids(n)) >= _union(train)
+        assert set(spec.split_range("validation")) == _union(validation)
+
+
+def _p2_cache(root, spec, ids):
+    from po_jepa.runtime import cache
+    root.mkdir(parents=True)
+    report = dict(mode="encode_v7", status="passed", system=spec.system, dataset_count=spec.count, variant=spec.variant,
+                  records=[dict(trajectory_id=t, manifest_sha256=f"{t:064d}") for t in sorted(ids)],
+                  splits_encoded=["train", "validation"])
+    (root/"report.json").write_text(json.dumps(report))
+    (root/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=cache.file_sha(root/"report.json"))))
+
+
+@pytest.mark.parametrize("generator", ["oscillator_net", "unequal_collisions"])
+def test_lc2_fix2_f2_lc_inventory_feeds_the_real_p2_cache_check(tmp_path, generator):
+    """Codex LC2-fix2 P2 #2: LC's encoded inventory (prefix train_ids(N)) passes P2's real training-side cache check
+    (runtime.data._v7_cache_metadata), which keys the run by exactly LC's per-scene ids; a sparse per-scene cache (the
+    review case) is refused by LC's post-finalize check, and a missing id names the --train-count LC passes."""
+    from po_jepa import stage1_systems
+    from po_jepa.runtime import data
+    train_eval = _tool("lc_train_eval")
+    dataset = stage1_systems.dataset_of(generator, prand="train")
+    spec = datasets.parse(dataset)
+    keys = [f"{generator}/{s}" for s in TABLE[generator]]
+    counts = {k: 1600 for k in keys}
+    train, validation = lio.resolve_train_ids(generator, counts), lio.resolve_validation_ids(generator, keys, LAYOUT)
+    n = lio.encode_train_count(generator, counts)
+    inventory = set(lio.train_inventory(generator, counts))
+    assert inventory > _union(train)                           # holes exist: the sparse cache of the review
+    train_eval.check_p2_subset(dataset, counts, train)         # LC subset == the subset P2's run.py trains on
+    with pytest.raises(ValueError, match="differ from P2"):
+        train_eval.check_p2_subset(dataset, counts, {**train, keys[0]: train[keys[0]][:-1]})
+    old = datasets._set_for_tests(datasets._startup_spec(spec, counts, None))
+    try:
+        _p2_cache(tmp_path/"inv", spec, inventory | _union(validation))
+        got = data._v7_cache_metadata(tmp_path/"inv", splits=("train", "validation"))["manifest_sha256_by_id"]
+        assert set(got) == _union(train) | _union(validation)
+        short = inventory - {train[keys[-1]][-1]}
+        _p2_cache(tmp_path/"short", spec, short | _union(validation))
+        with pytest.raises(ValueError, match=f"encode_v7 --train-count {n} "):
+            data._v7_cache_metadata(tmp_path/"short", splits=("train", "validation"))
+    finally:
+        datasets._set_for_tests(old)
+    # LC's producer check: a cache holding only the per-scene ids (small counts: few files) is not the P2 inventory
+    tool = _tool("lc_generate_encode")
+    small = {k: 40 for k in keys}
+    tr, folder = lio.resolve_train_ids(generator, small), tmp_path/"sparse"
+    for tid in _union(tr):
+        write_traj(folder, tid, generator)
+    missing = tool.missing_after_encode(folder, lio.train_inventory(generator, small), {})
+    assert missing and not set(missing) & _union(tr)
+    for tid in missing:
+        write_traj(folder, tid, generator)
+    assert tool.missing_after_encode(folder, lio.train_inventory(generator, small), {}) == []
+
+
+def test_make_multi_scene_ids_main_writes_a_p2_table_with_its_prefix_length(tmp_path, monkeypatch):
+    """make_multi_scene_ids re-reads its output with P2's datasets.scene_table and records P2's train_prefix_length;
+    a larger --train-quota nests the training lists and keeps validation / test."""
+    import contextlib
+    tool = _tool("make_multi_scene_ids")
+    monkeypatch.setattr(tool, "_label", lambda a: scene_of(*a))
+
+    class Serial(contextlib.nullcontext):
+        def map(self, fn, items):
+            return map(fn, items)
+    monkeypatch.setattr(tool, "ProcessPoolExecutor", lambda workers: Serial())
+    tables = {}
+    for quota in (1600, 3200):
+        out = tmp_path/f"t{quota}.json"
+        assert tool.main(["--out", str(out), "--train-quota", str(quota)]) == 0
+        tables[quota] = json.loads(out.read_text())
+        meta = json.loads((tmp_path/f"t{quota}.meta.json").read_text())
+        _use_table(monkeypatch, tmp_path/f"check{quota}.json", tables[quota])
+        assert meta["train_prefix_length"] == {g: datasets.train_prefix_length(g) for g in textbook.MULTI_SCENE}
+    assert tables[1600] == TABLE
+    for g, scenes in tables[3200].items():
+        for s, row in scenes.items():
+            assert row["train"][:1600] == TABLE[g][s]["train"] and len(row["train"]) == 3200
+            assert (row["validation"], row["test"]) == (TABLE[g][s]["validation"], TABLE[g][s]["test"])

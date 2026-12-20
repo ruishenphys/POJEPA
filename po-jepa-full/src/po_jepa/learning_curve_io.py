@@ -12,8 +12,11 @@ Scene keys (configs/learning_curve/lc_prerun_layout.json, agreed with the P2 thr
                       trajectory has generator_scene_id "generator/scene". Jerry 2026-12-20 01:06 UTC (option 丙): every scene
                       gets 1600 / 200 / 200, so its validation population is the scene's first len(layout.validation) ids of
                       1600..1799 then 200000.. (validation extension). The ids come from the registered table
-                      configs/splits/multi_scene_ids.json (tools/make_multi_scene_ids.py, = textbook.scene_ids), shared with
-                      P2's training and encode_v7; the encoded manifests' generator_scene_id is checked against it.
+                      configs/splits/multi_scene_ids.json (tools/make_multi_scene_ids.py, = textbook.scene_ids), read by
+                      P2's datasets.scene_table; the encoded manifests' generator_scene_id is checked against it.
+                      Encoded inventory (P2 finalize inventory rule): the generator-order prefix textbook.train_ids(N),
+                      N = datasets.train_prefix_length(generator, {scene: n_s}) (encode_train_count); validation = the
+                      per-scene lists; training and scoring take the exact per-scene subset from that inventory.
 Subsets stay nested: a smaller n is a prefix of a larger n for every key (the order is the generator's id order).
 
 Dataset strings come from one table, po_jepa.stage1_systems.dataset_of (P2); the feature folder of a generator is
@@ -115,47 +118,27 @@ def manifest_scene(generator: str, manifest: dict) -> str | None:
 
 
 # ---------------------------------------------------------------- per-scene ids ----
-SCENE_TABLE = Path(__file__).resolve().parents[2]/"configs"/"splits"/"multi_scene_ids.json"
+# LC2-fix3 (Codex LC2-fix2 P2 x2): one table loader and one inventory resolver, both P2's (po_jepa.datasets.scene_table,
+# datasets.train_prefix_length; docs/segments/P2_SYSTEM_TRAINING.md "Finalize inventory rule"). The table path is
+# datasets.SCENE_TABLE, or the file named by datasets.SCENE_TABLE_ENV (tests, add steps with an extended table).
+def load_scene_table() -> dict:
+    """The registered ids of every scene of a multi-scene generator, {generator: {scene: {split: tuple of ids}}}, read and
+    checked by P2 (datasets.scene_table: exactly the catalog scenes, ints of the right split, strictly increasing, no id in
+    two scenes, at least 1600 / exactly 200 / 200)."""
+    return datasets.scene_table()
 
 
-def load_scene_table(path=None) -> dict:
-    """The registered ids of every scene of a multi-scene generator (SPLIT-mixed, option 丙; tools/make_multi_scene_ids.py):
-    {generator: {scene: {"train": [...], "validation": [...], "test": [...]}}}, each list the scene's prefix of
-    textbook.split_order. The same table drives P2's training and encode_v7 --train-count / --eval-count."""
-    path = SCENE_TABLE if path is None else Path(path)
-    table = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(table, dict):
-        raise ValueError(f"{path}: the scene table must be a JSON object")
-    for g, scenes in table.items():
-        for scene, splits in scenes.items():
-            for split in ("train", "validation", "test"):
-                ids = splits.get(split)
-                if not isinstance(ids, list) or any(type(i) is not int for i in ids):
-                    raise ValueError(f"{path}: {g}/{scene} {split} must be a list of ints")
-                if any(textbook.split_of(i) != split for i in ids):
-                    raise ValueError(f"{path}: {g}/{scene} {split} holds ids of another split")
-                if ids != sorted(set(ids)):      # Codex LC2-fix1 P2: no repeated or reordered ids
-                    raise ValueError(f"{path}: {g}/{scene} {split} must be strictly increasing (no repeats)")
-        for split in ("train", "validation", "test"):
-            seen = {}
-            for scene, splits in scenes.items():
-                for i in splits[split]:
-                    if i in seen:
-                        raise ValueError(f"{path}: {g} {split} id {i} is listed for {seen[i]} and {scene}")
-                    seen[i] = scene
-    return table
-
-
-def _scene_list(table, generator, scene, split) -> list:
+def _scene_list(table, generator, scene, split) -> tuple:
     try:
-        return table[generator][scene][split]
+        return tuple(table[generator][scene][split])
     except KeyError:
         raise ValueError(f"{generator}/{scene}: no {split} ids in the registered scene table") from None
 
 
-def resolve_train_ids(generator: str, counts: dict, table=None) -> dict:
+def resolve_train_ids(generator: str, counts: dict) -> dict:
     """Training ids per key of one generator (counts: key -> n). One-scene generator: textbook.train_ids(n). Scene of a
-    multi-scene generator: the first n of the scene's registered training ids (table; nested by construction)."""
+    multi-scene generator: the first n of the scene's registered training ids (P2's table; nested by construction) -- the
+    exact per-scene subset run.py --scene-train-counts trains on (datasets.multi_scene_ids)."""
     keys = tuple(counts)
     if generators(keys) != {generator: keys}:
         raise ValueError(f"counts must name keys of {generator!r} only: {keys}")
@@ -164,20 +147,36 @@ def resolve_train_ids(generator: str, counts: dict, table=None) -> dict:
             raise ValueError(f"{key}: training count must be an int in [1, {textbook.MAX_TRAIN}], got {n!r}")
     if split_key(keys[0])[1] is None:
         return {keys[0]: textbook.train_ids(counts[keys[0]])}
-    table = load_scene_table() if table is None else table
+    table = load_scene_table()
     out = {}
     for key in keys:
         ids = _scene_list(table, generator, split_key(key)[1], "train")
         if counts[key] > len(ids):
             raise ValueError(f"{key}: {counts[key]} training ids wanted, the registered scene table holds {len(ids)} "
-                             "(extend it with tools/make_multi_scene_ids.py)")
-        out[key] = tuple(ids[:counts[key]])
-        if len(set(out[key])) != counts[key]:
-            raise ValueError(f"{key}: the registered training ids are not distinct")
+                             "(extend it with tools/make_multi_scene_ids.py --train-quota)")
+        out[key] = ids[:counts[key]]
     return out
 
 
-def resolve_validation_ids(generator: str, keys, layout, table=None) -> dict:
+def encode_train_count(generator: str, counts: dict) -> int:
+    """encode_v7 --train-count N for these keys (P2 finalize inventory rule). One-scene generator: N = n (train_ids(n)).
+    Multi-scene generator: N = datasets.train_prefix_length(generator, {scene: n_s}), the shortest generator-order prefix
+    textbook.train_ids(N) holding every scene's first n_s registered ids (the counts must name every scene)."""
+    keys = tuple(counts)
+    if generators(keys) != {generator: keys}:
+        raise ValueError(f"counts must name keys of {generator!r} only: {keys}")
+    if split_key(keys[0])[1] is None:
+        return counts[keys[0]]
+    return datasets.train_prefix_length(generator, {split_key(k)[1]: n for k, n in counts.items()})
+
+
+def train_inventory(generator: str, counts: dict) -> tuple:
+    """The encoded training inventory of a generator: textbook.train_ids(encode_train_count) (a superset of every key's
+    subset; consumers take the exact per-scene subset from it)."""
+    return textbook.train_ids(encode_train_count(generator, counts))
+
+
+def resolve_validation_ids(generator: str, keys, layout) -> dict:
     """Validation population per key (Codex LC2 P2: from the layout, so a smoke layout reads its own ids). One-scene
     generator: the layout's validation range. Scene of a multi-scene generator: the first len(layout.validation) of the
     scene's registered validation ids (1600..1799, then 200000..), which must lie in the layout's mixed_validation blocks."""
@@ -187,7 +186,7 @@ def resolve_validation_ids(generator: str, keys, layout, table=None) -> dict:
     m = len(layout.validation)
     if split_key(keys[0])[1] is None:
         return {keys[0]: tuple(layout.validation)}
-    table = load_scene_table() if table is None else table
+    table = load_scene_table()
     out = {}
     for key in keys:
         ids = _scene_list(table, generator, split_key(key)[1], "validation")

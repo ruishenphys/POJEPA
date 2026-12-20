@@ -6,7 +6,8 @@ accepted scene (textbook.accepted_scene, i.e. the generator_scene_id of the acce
 scene holds textbook.SCENE_SPLIT[split] ids. The table is {generator: {scene: {"train": [...], "validation": [...],
 "test": [...]}}}; each list is the scene's prefix of split_order, so it equals textbook.scene_ids(generator, scene, split).
 A sidecar <out>.meta.json records how far each walk went and the label of every walked id (audit; held-out labels, if
-any, are listed there and get no ids).
+any, are listed there and get no ids). With every multi-scene generator in the table, it is re-read through P2's
+datasets.scene_table and the meta records train_prefix_length: P2's encode_v7 --train-count for the whole table.
 
     python tools/make_multi_scene_ids.py [--out configs/splits/multi_scene_ids.json] [--workers 4]
 """
@@ -57,6 +58,24 @@ def walk(generator: str, split: str, pool, quota: int | None = None) -> tuple[di
     return got, walked
 
 
+def checked_prefix_lengths(path) -> dict:
+    """Load the table at path with P2's reader and return {generator: datasets.train_prefix_length(generator)}."""
+    import os
+    from po_jepa import datasets
+    old = os.environ.get(datasets.SCENE_TABLE_ENV)
+    os.environ[datasets.SCENE_TABLE_ENV] = str(path)
+    datasets._SCENE_TABLES.pop(str(path), None)          # re-read: the file was just (re)written
+    try:
+        datasets.scene_table()
+        return {g: datasets.train_prefix_length(g) for g in textbook.MULTI_SCENE}
+    finally:
+        datasets._SCENE_TABLES.pop(str(path), None)
+        if old is None:
+            os.environ.pop(datasets.SCENE_TABLE_ENV, None)
+        else:
+            os.environ[datasets.SCENE_TABLE_ENV] = old
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT/"configs"/"splits"/"multi_scene_ids.json"))
@@ -81,6 +100,10 @@ def main(argv=None) -> int:
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(table, indent=1)+"\n")
+    if set(table) == set(textbook.MULTI_SCENE):
+        # LC2-fix3: the written table must load through P2's reader (datasets.scene_table), and the meta records P2's
+        # finalize inventory (encode_v7 --train-count N = datasets.train_prefix_length over every scene's whole list)
+        meta["train_prefix_length"] = checked_prefix_lengths(out)
     Path(str(out)[:-len(".json")]+".meta.json").write_text(json.dumps(meta)+"\n")
     print(f"wrote {out}")
     return 0

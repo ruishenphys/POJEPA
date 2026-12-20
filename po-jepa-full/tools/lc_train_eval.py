@@ -11,9 +11,10 @@ Steps (each writes into --out, a new directory):
     The run is checked against the frozen run rules (learning_curve.validate_run_spec) before anything is trained, unless
     --free-counts (any counts in [1, textbook.MAX_TRAIN]; the record is then lc_eval_free.json, which lc_decide.py never reads:
     for smoke tests and exploratory sizes).
- 2. resolve the training ids per key from the encoded caches (learning_curve_io.resolve_train_ids: prefix of
-    textbook.train_ids for a one-scene generator, first n of the scene for "generator/scene") and the validation population
-    per key; write subset.json (lc-subset/2).
+ 2. resolve the training ids per key (learning_curve_io.resolve_train_ids on P2's registered table: prefix of
+    textbook.train_ids for a one-scene generator, first n of the scene for "generator/scene"; checked equal to the ids P2's
+    datasets.multi_scene_ids / resolve_train_ids give run.py) and the validation population per key; the cache (encoded
+    inventory = generator-order prefix, P2 finalize inventory rule) must hold exactly this subset; write subset.json.
  3. train: run.py run --physics-system <system> --scene-train-counts <key=n,...> --condition po_jepa_full <arm flags>
     --seed --updates --features-root --no-test-eval --output <out>/train (P2 system-level training, train-only: run.py
     neither checks test caches nor evaluates on test; the calibration is the system's one, shared by every count, as
@@ -137,6 +138,19 @@ def train_command(args, counts, cfg) -> list:
 
 
 # ---------------------------------------------------------------- data resolution ----
+def check_p2_subset(dataset: str, counts: dict, train: dict) -> None:
+    """LC2-fix3: the ids scored here are exactly the ids run.py --scene-train-counts trains on (P2's resolver,
+    datasets.multi_scene_ids / resolve_train_ids on the registered dataset); the cache only needs to hold this subset (the
+    encoded inventory is the generator-order prefix, docs/segments/P2_SYSTEM_TRAINING.md)."""
+    from po_jepa import datasets
+    spec = datasets.parse(dataset)
+    p2 = (datasets.multi_scene_ids(spec, counts)[0] if datasets.multi_scene(spec)
+          else datasets.resolve_train_ids(spec, counts) if all("/" not in k for k in counts) else None)
+    mine = tuple(sorted(set().union(*map(set, train.values()))))
+    if p2 is not None and tuple(sorted(p2)) != mine:
+        raise ValueError(f"{dataset}: the learning-curve training ids differ from P2's ({len(mine)} vs {len(p2)})")
+
+
 def resolve(args, layout, counts) -> tuple:
     """Training ids and validation population per key (registered ids, learning_curve_io), checked against the cache:
     every id encoded, and a scene key's ids encoded as that scene."""
@@ -147,6 +161,7 @@ def resolve(args, layout, counts) -> tuple:
         datasets_of[generator] = dataset
         tr = lio.resolve_train_ids(generator, {k: counts[k] for k in keys})
         va = lio.resolve_validation_ids(generator, keys, layout)
+        check_p2_subset(dataset, {k: counts[k] for k in keys}, tr)
         for part in (tr, va):
             for key, ids in part.items():
                 missing = [t for t in ids if not lio.is_complete(folder, t)]
