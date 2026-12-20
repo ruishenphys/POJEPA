@@ -296,6 +296,16 @@ def table(runs, manifest):
     return plans, reserve
 
 
+def excluded(runs) -> dict:
+    """E3's exclusion file: {unit dir: [arm names]}, the arms with a diverged or early-stopped run on that unit (the
+    judge does not report the contrasts that involve them; diverged.json / stopped_early.json keep the seeds)."""
+    out = {}
+    for r in runs:
+        if r["status"] in (DIVERGED, STOPPED):
+            out.setdefault(r["unit"], set()).add(r["arm"])
+    return {u: sorted(a) for u, a in sorted(out.items())}
+
+
 def write_outputs(out, runs, plans, reserve, problems, refs):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -306,6 +316,7 @@ def write_outputs(out, runs, plans, reserve, problems, refs):
     lost = lambda word: [[r["arm"], r["unit"], r["seed"]] for r in runs if r["status"] == word]   # noqa: E731
     files = {"r_col.json": r_col, "action_check_code.json": code, "diverged.json": lost(DIVERGED),
              "stopped_early.json": lost(STOPPED),
+             "excluded.json": excluded(runs),
              "collapse.json": dict(format="stage1-v3-collapse/1", threshold=THRESHOLD, runs=runs, plans=plans,
                                    reserve=reserve, problems=problems, references=refs)}
     for name, body in files.items():

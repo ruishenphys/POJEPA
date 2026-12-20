@@ -301,6 +301,7 @@ def test_collapse_table_plans_replacements(tmp_path):
     table = json.loads((out/"collapse.json").read_text())
     assert table["reserve"] == ["tf:newton:1706"] and not table["problems"]
     assert json.loads((out/"diverged.json").read_text()) == [["tf", "rotation", 1705]]
+    assert json.loads((out/"excluded.json").read_text()) == {"rotation": ["tf"]}
     assert json.loads((out/"r_col.json").read_text())["newton"]["tf"]["1704"] == 0.001
     assert table["plans"]["tf:rotation"]["next_reserve"] is None
     col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])

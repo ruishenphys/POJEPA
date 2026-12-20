@@ -67,6 +67,7 @@ PENDING = {
     "P2-SMOKE-ENC": "smoke encoding of a subset (encode_v7 has no --train-count / evaluation-id limit yet; asked of P2)",
     "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
                 "(run.py, branch seg/P2-system-training 1385933); asked of P2",
+    "E2-SEEDS": "the certification Monte Carlo seed and outer seed are registered by E2 (e2.constants MC_SEED, OUTER_SEED)",
     "P2-ACTCHK": "tools/action_check.py on system-level runs (reads the mixture from job.json, one table per scene) is on P2",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
     "E3": "tools/physics_exam_v2/answer_sheet.py, judge_exam.py and the certification command are on branch seg/E3-system-judge",
@@ -583,7 +584,18 @@ def e2_root(p):
     return f"{p.results}/exam/e2"
 
 
+def certification_seeds() -> tuple:
+    """(MC seed, outer seed, pending keys): registered by E2 next to its other seeds (physics_exam_v2.e2.constants
+    MC_SEED, OUTER_SEED); until then the certification lines are PENDING[E2-SEEDS]."""
+    try:
+        from po_jepa.physics_exam_v2.e2 import constants as e2c
+        return int(e2c.MC_SEED), int(e2c.OUTER_SEED), ()
+    except (ImportError, AttributeError):
+        return "<E2.MC_SEED>", "<E2.OUTER_SEED>", ("E2-SEEDS",)
+
+
 def stage_exam_cert(t, a, p):
+    mc, outer, seed_pend = certification_seeds()
     smoke = " --smoke" if p.smoke else ""
     t.comment("Exam measurement chain E2 and certification (four-systems prereg sections 1.4, 3, 5): everything here is done "
               "before any model answer sheet is opened. Steps 1-4 may run in parallel with training once the caches exist.")
@@ -617,8 +629,9 @@ def stage_exam_cert(t, a, p):
         t.add(f"python tools/exam_e2.py slots --system {u} --split certification --out {e2_root(p)}/{u}/slots{smoke}", ("E2",))
     t.segment("S1V3-X8", f"certification and tier selection, frozen record (CPU, {len(units)} commands)")
     for u in units:
-        t.add(f"python tools/physics_exam_v2/certify_exam.py --e2 {e2_root(p)}/{u} --system {u} "
-              f"--out {p.results}/exam/certification/{u}/record.json" + (" --dev" if p.smoke else ""), ("E3",))
+        t.add(f"python tools/physics_exam_v2/certify_exam.py --e2 {e2_root(p)}/{u} --system {u} --mc-seed {mc} "
+              f"--outer-seed {outer} --out {p.results}/exam/certification/{u}/record.json" + (" --dev" if p.smoke else ""),
+              ("E3", *seed_pend))
 
 
 def stage_train(t, a, p, counts, runs):
@@ -726,7 +739,7 @@ def stage_answer(t, a, p, counts, runs):
     t.segment("S1V3-X", f"answer sheets (GPU, {len(main)} independent; u and u' together, every registered window)")
     for n, u, s in main:
         t.add(f"python tools/physics_exam_v2/answer_sheet.py --run {run_dir(p, n, u, s)} --features-root {feats(p)} "
-              f"--e2 {e2_root(p)}/{u} --system {u} --arm {n} --seed {s} --split test --out {p.results}/exam/answers{dev}",
+              f"--e2 {e2_root(p)}/{u} --system {u} --arm {n} --seed {s} --split test --device cuda:0 --out {p.results}/exam/answers{dev}",
               ("E3",))
 
 
@@ -735,7 +748,7 @@ def stage_judge(t, a, p):
     t.segment("S1V3-J", "exam judgement of all units (CPU; families per system, double well by its own prereg)")
     t.add(f"python tools/physics_exam_v2/judge_exam.py --answers {p.results}/exam/answers --e2 {e2_root(p)} "
           f"--certification {p.results}/exam/certification --collapse {p.results}/collapse --expected "
-          f"{p.results}/exam/expected.json --code {p.results}/code-pin --units {','.join(UNITS)} "
+          f"{p.results}/exam/expected.json --units {','.join(UNITS)} "
           f"--out {p.results}/exam/judgement{dev}", ("E3",))
     t.segment("S1V3-JS", "whole-frame summaries (CPU)")
     t.add(f"python tools/summarize_v7.py --results {results_root(p)} --output {results_root(p)}/summary-stage1v3")
