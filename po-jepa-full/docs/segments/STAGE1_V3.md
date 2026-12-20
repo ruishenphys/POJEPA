@@ -36,12 +36,15 @@ the double well last. Dropped runs stay in the manifest as missing.
 
 ## Stages
 
-`pin` (code pin + execution manifest) -> `encode` (double well, held-out test sets, tabletop) -> `lc` / `lc-next` (learning
-curve until every `lc_decide` exits 0) -> `encode-final` (system scenes at the final counts) -> `reference` (reference
-predictors before any training result) -> `exam-cert` (E2 chain and certification, before any answer sheet) -> `train`
-(expected list, calibration, check, add-on calibration, trainings, identity; tabletop block) -> `collapse` (reference gate,
-action check of every run, collapse table with the `--reserve` list) -> `answer` (gate: every run has its collapse mark) ->
-`judge` -> `pack`.
+`pin` (code pin + execution manifest) -> `lc-ref` (LOCAL machine, CPU: frame-hash reference of the learning-curve data,
+uploaded with the task package) -> `encode` (registry datasets of the systems, double well, held-out test sets, tabletop)
+-> `calibrate` (one calibration per unit, P2 default counts, file `configs/calibration/mix-<system>-u<updates>...yaml`;
+every learning-curve run and every formal run of the root reads it, so it runs BEFORE the learning curve; its sha256 enters
+the code pin) -> `lc` / `lc-next` (learning curve until every `lc_decide` exits 0) -> `encode-final` (system scenes at the
+final counts) -> `reference` (reference predictors before any training result) -> `exam-cert` (E2 chain and certification,
+before any answer sheet) -> `train` (expected list, check, add-on calibration, trainings, identity; tabletop block) ->
+`collapse` (reference gate, action check of every run, collapse table with the `--reserve` list and E3's `excluded.json`)
+-> `answer` (gate: every run has its collapse mark) -> `judge` -> `pack`.
 
 Replacement seeds: `--reserve arm:unit:seed` for comparator arms only (TF, JEPA-WM, DINO-WM, TF+consistency), seeds 1706 then
 1707; the collapse table prints the list. `--threads N` prefixes `PO_JEPA_THREADS=N` (CPU oversubscription seen on vast:
@@ -49,20 +52,29 @@ Replacement seeds: `--reserve arm:unit:seed` for comparator arms only (TF, JEPA-
 
 ## Smoke profile
 
-`--profile smoke`: every block, one seed (1703), 200 updates, 40 training and 10 evaluation ids per scene, the learning-curve
-smoke layout, `--smoke` / `--dev` on the exam tools, separate roots `../results-stage1v3-smoke`, `../features-stage1v3-smoke`.
-The formal constants and the formal manifest do not change (tested).
+`--profile smoke`: every block, one seed (1703), P2's smoke tier (500 updates, `--smoke-eval-count 10`), 40 training ids per
+scene, the learning-curve smoke layout (`configs/learning_curve/lc_smoke_layout.json`), `--smoke` / `--dev` on the exam
+tools, separate roots `../results-stage1v3-smoke`, `../features-stage1v3-smoke`. The formal constants and the formal manifest
+do not change (tested).
 
 ## Interfaces not merged (PENDING keys)
 
-P2-SYSTRAIN, P2-SMOKE, P2-ACTCHK (seg/P2-system-training), LC2 (seg/LC2-learning-curve-scripts), E2
-(seg/E2-exam-measurement-chain), E3 (seg/E3-system-judge), WM-TIER, WMS. Without `--draft` the generator refuses to write a
-table that has such lines. Remove a key when its branch is merged and the tests pass against it.
+- `P2-SMOKE-ENC`: encode_v7 has no training / evaluation id limit yet (P2 adds `--train-count` / `--eval-count`).
+- `P2-ADDON`: calibrate-addon / check-addon are refused under a physics-system mixture (P2: not before the main line runs;
+  the factorial block is off by default).
+- `P2-ACTCHK`: `tools/action_check.py` on system-level runs.
+- `E2`, `E2-SEEDS` (certification MC and outer seeds, to be registered in `e2.constants`), `E3` (all 122 E3 lines of both
+  profiles were checked against the parsers of seg/E3-system-judge 6767ba38), `WM-TIER`, `WMS`.
+
+Without `--draft` the generator refuses to write a table that has such lines. Remove a key when its branch is merged and the
+tests pass against it. The branch sits on seg/LC2-learning-curve-scripts (d4966822), which sits on seg/P2-system-training.
 
 ## Tests
 
-`tests/test_stage1_v3_jobs.py` (15): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
+`tests/test_stage1_v3_jobs.py` (20): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
 profile leaves the formal numbers alone; every stage of both profiles writes a draft with unique segments and outputs; 32-tick
 context on every system line and never on tabletop; counts come from the learning-curve decision and bad decisions are
-refused; replacement lines and refusals; every tabletop `run.py` line passes `run.py`'s own parser and gates; collapse table
-(replacement plan, diverged runs, reference gate, unfinished training refused, gate before answers).
+refused; replacement lines and refusals; every ready `run.py` line of encode, calibrate and train (both profiles) passes
+P2's `run.py` parser and gates; every learning-curve line passes the LC2 tools' parsers; `lc_train_eval`'s LF-full flags
+equal the table root plus the 32-tick context; collapse table (replacement plan, diverged runs, `excluded.json`, reference
+gate, unfinished training refused, gate before answers).
