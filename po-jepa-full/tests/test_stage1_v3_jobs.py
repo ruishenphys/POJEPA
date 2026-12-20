@@ -1,0 +1,311 @@
+"""Stage 1 job table v3 (tools/make_stage1_v3_jobs.py) and the system-level collapse table (tools/collapse_stage1_v3.py).
+Segment P6 / P6b, 2026-12-20; docs/segments/STAGE1_V3.md."""
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"tools"))
+
+
+def _tool(name):
+    spec = importlib.util.spec_from_file_location(f"t_{name}", ROOT/"tools"/f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+jobs = _tool("make_stage1_v3_jobs")
+col = _tool("collapse_stage1_v3")
+
+
+def _env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA_")}
+    env.update(PYTHONPATH=str(ROOT/"src"))
+    return env
+
+
+def _run(*args, ok=True):
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_stage1_v3_jobs.py"), *args], env=_env(),
+                       capture_output=True, text=True, cwd=ROOT)
+    assert (r.returncode == 0) == ok, r.stderr
+    return r.stdout.splitlines() if ok else r.stderr
+
+
+def _decisions(tmp_path, counts=None, complete=True):
+    d = tmp_path/"lc"
+    d.mkdir(exist_ok=True)
+    for s in jobs.SYSTEMS:
+        keys = jobs.system_scenes(s)
+        body = dict(format="lc-decision/1", complete=complete, final_counts={k: (counts or {}).get(k, 1600) for k in keys})
+        if not complete:
+            body["next_runs"] = [dict(role="double", seed=2703, scene_train_counts={k: 3200 for k in keys})]
+        (d/f"lc_decision_{s}.json").write_text(json.dumps(body))
+    return d
+
+
+def _commands(lines):
+    out = []
+    for line in lines:
+        if line.startswith(jobs.DRAFT_PREFIX+"["):
+            keys, _, cmd = line[len(jobs.DRAFT_PREFIX)+1:].partition("] ")
+            out.append((cmd, set(keys.split(","))))
+        elif line and not line.startswith("#"):
+            out.append((line, set()))
+    return out
+
+
+def _all_stages(tmp_path, profile):
+    d = _decisions(tmp_path)
+    out = {}
+    for st in jobs.STAGES:
+        extra = ("--lc-decisions", str(d)) if st in ("lc-next", "encode-final", "reference", "train", "collapse", "answer") else ()
+        out[st] = _run("--stage", st, "--draft", "--profile", profile, *extra)
+    return out
+
+
+# ---------------------------------------------------------------- units and scenes
+def test_units_follow_the_textbook_registry():
+    assert jobs.SYSTEMS == ("kinematics", "newton", "collisions", "rotation", "vibration")
+    assert [len(jobs.system_scenes(s)) for s in jobs.SYSTEMS] == [3, 3, 5, 2, 5]
+    assert sum(len(jobs.system_scenes(s)) for s in jobs.SYSTEMS) + 1 == 19          # 18 training scenes + double well
+    assert jobs.system_scenes("collisions")[3] == "bouncing_balls"                   # C4 pinball, descriptive only
+    assert jobs.DESCRIPTIVE_ONLY == {"collisions": ("bouncing_balls",)}
+    assert jobs.generators("collisions") == ["unequal_collisions", "bouncing_balls"]
+    assert jobs.generators("vibration") == ["spring_oscillator", "pendulum", "oscillator_net", "open_chain"]
+    assert sorted(jobs.BOOTSTRAP_K.values()) == [1, 2, 3, 4, 5] and jobs.BOOTSTRAP_K["rotation"] == 5
+
+
+# ---------------------------------------------------------------- manifest
+def test_manifest_runs_and_contingency(tmp_path):
+    m = jobs.manifest(jobs.DEFAULT_BLOCKS)
+    runs = [tuple(r) for r in m["runs"]]
+    assert len(runs) == len(set(runs)) == 2*6*3 + 2*6*3 + 2*3            # required + wm on 6 units, tabletop LF+TF
+    assert {a for a, u, s in runs if u != jobs.TT_SYSTEM} == {"lf_full", "tf", "jepa_wm", "dino_wm"}
+    assert {(a, s) for a, u, s in runs if u == jobs.TT_SYSTEM} == {(a, s) for a in ("lf_full", "tf") for s in jobs.SEEDS}
+    assert m["tier"] == "3m" and m["updates"] == 20000 and m["seeds"] == [1703, 1704, 1705] and m["context_ticks"] == 32
+    assert m["method_flags"] == "--structure lf"
+    assert m["contingency"]["drop_blocks_in_order"] == ["tabletop", "wm"]
+    assert m["contingency"]["never_dropped"] == ["lf_full", "tf"]
+    assert set(m["replacement"]["arms"]) == {"tf", "jepa_wm", "dino_wm"} and m["replacement"]["seeds_in_order"] == [1706, 1707]
+    full = jobs.manifest(jobs.BLOCKS)
+    assert len(full["runs"]) == len(runs) + 2*6*3 and "tf_consistency" in full["replacement"]["arms"]
+    assert "lf_no_consistency" not in full["replacement"]["arms"]
+    digest = jobs.write_manifest(tmp_path/"m", jobs.DEFAULT_BLOCKS)
+    assert jobs.write_manifest(tmp_path/"m", jobs.DEFAULT_BLOCKS) == digest            # idempotent
+    with pytest.raises(SystemExit, match="frozen"):
+        jobs.write_manifest(tmp_path/"m", jobs.BLOCKS)
+
+
+def test_smoke_profile_does_not_touch_the_formal_numbers():
+    f, s = jobs.PROFILES["formal"], jobs.PROFILES["smoke"]
+    assert (f.updates, f.seeds, f.train_count) == (20000, (1703, 1704, 1705), None)
+    assert s.smoke and s.seeds == (1703,) and s.results != f.results and s.features != f.features
+    assert jobs.manifest(jobs.DEFAULT_BLOCKS)["runs"] == jobs.manifest(jobs.DEFAULT_BLOCKS, "formal")["runs"]
+    sm = jobs.manifest(jobs.BLOCKS, "smoke")
+    assert sm["profile"] == "smoke" and sm["seeds"] == [1703] and sm["updates"] == 200
+
+
+# ---------------------------------------------------------------- tables
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_every_stage_writes_a_draft(tmp_path, profile):
+    tables = _all_stages(tmp_path, profile)
+    for st, lines in tables.items():
+        assert lines and lines[0].startswith("#"), st
+        segs = [x for x in lines if x.startswith("# =====")]
+        assert len(segs) == len(set(segs)), st
+    train = _commands(tables["train"])
+    runs = [c for c, _ in train if " run.py run " in f" {c} " and "--condition identity" not in c]
+    seeds = jobs.PROFILES[profile].seeds
+    n_arms_main = 6 if profile == "smoke" else 4                  # smoke runs every arm, incl. the 2x2 block
+    assert len(runs) == n_arms_main*6*len(seeds) + 2*len(seeds)
+    # every training line of a system unit has the 32-tick context, the tabletop lines never
+    for c in runs:
+        if "--system tabletop" in c:
+            assert "--scene-context" not in c and "--updates" in c
+        else:
+            assert "--scene-context 32" in c
+        assert f"--updates {jobs.PROFILES[profile].updates}" in c
+        assert "--structure lf" in c and "--scale 3m" in c
+    outs = [shlex.split(c)[shlex.split(c).index("--output")+1] for c, _ in train if "--output" in c]
+    assert len(outs) == len(set(outs))
+
+
+def test_formal_table_refuses_unmerged_interfaces(tmp_path):
+    err = _run("--stage", "train", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
+    assert "P2-SYSTRAIN" in err and "--draft" in err
+
+
+def test_counts_come_from_the_learning_curve(tmp_path):
+    keys = jobs.system_scenes("kinematics")
+    d = _decisions(tmp_path, counts={keys[0]: 3200, keys[1]: 800})
+    lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(d)))
+    k = [c for c, _ in lines if "--physics-system kinematics" in c and " run.py run " in f" {c} "]
+    assert k and all(f"--scene-train-counts {keys[0]}=3200,{keys[1]}=800,{keys[2]}=1600" in c for c in k)
+    dw = [c for c, _ in lines if "--system double_well" in c]
+    assert dw and all("--trajectories 2000" in c and "--scene-train-counts" not in c for c in dw)
+
+
+def test_incomplete_or_wrong_decisions_are_refused(tmp_path):
+    d = _decisions(tmp_path, complete=False)
+    assert "not complete" in _run("--stage", "train", "--draft", "--lc-decisions", str(d), ok=False)
+    nxt = _commands(_run("--stage", "lc-next", "--draft", "--lc-decisions", str(d)))
+    assert sum("lc_train_eval.py" in c for c, _ in nxt) == 5
+    d = _decisions(tmp_path)
+    bad = json.loads((d/"lc_decision_newton.json").read_text())
+    bad.update(complete=True, final_counts={"push_single_puck": 1600})
+    (d/"lc_decision_newton.json").write_text(json.dumps(bad))
+    assert "exactly the scenes" in _run("--stage", "train", "--draft", "--lc-decisions", str(d), ok=False)
+    assert "--lc-decisions is required" in _run("--stage", "train", "--draft", ok=False)
+
+
+def test_reserve_lines(tmp_path):
+    d = str(_decisions(tmp_path))
+    lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", "tf:newton:1706,tf:newton:1707"))
+    runs = [c for c, _ in lines if " run.py " in f" {c} "]
+    assert len(runs) == 2 and all("--condition matched_transformer" in c and "--physics-system newton" in c for c in runs)
+    assert not any("calibrate" in c for c, _ in lines)
+    for bad, words in (("lf_full:newton:1706", "comparator"), ("tf:newton:1707", "comes only after"),
+                       ("tf:tabletop:1706", "unit must be"), ("tf:newton:1708", "seeds are"),
+                       ("tf_consistency:newton:1706", "not in --blocks")):
+        assert words in _run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", bad, ok=False)
+
+
+def test_run_py_accepts_the_tabletop_lines(tmp_path, monkeypatch):
+    """Every tabletop run.py line (no unmerged interface) passes run.py's own parser and gates."""
+    run = _tool_run()
+    lines = [c for c, k in _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(_decisions(tmp_path))))
+             if "--system tabletop" in c and not k]
+    assert len(lines) == 2 + 7 + 4*7               # calibrate, check, 6 trainings + identity, 4 families x 7 conditions
+    feats = tmp_path/"f"
+    feats.mkdir()
+
+    class Done(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Done
+    monkeypatch.setattr(run.subprocess, "run", stop)
+    for i, c in enumerate(lines):
+        argv = shlex.split(c)[2:]
+        argv[argv.index("--features-root")+1] = str(feats)
+        argv[argv.index("--output")+1] = str(tmp_path/f"o{i}")
+        if "--training-run" in argv:
+            argv[argv.index("--training-run")+1] = str(feats)
+        with pytest.raises(Done):
+            run.main(argv)
+
+
+def _tool_run():
+    spec = importlib.util.spec_from_file_location("t_run", ROOT/"run.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_threads_prefix():
+    lines = _commands(_run("--stage", "encode", "--draft", "--threads", "8"))
+    assert lines and all(c.startswith("PO_JEPA_THREADS=8 ") for c, _ in lines)
+
+
+def test_expected_and_pin(tmp_path):
+    out = _run("--write-expected", str(tmp_path/"x"))
+    body = json.loads((tmp_path/"x"/"expected.json").read_text())
+    assert set(body) == set(jobs.UNITS) and body["rotation"]["dino_wm"] == [1703, 1704, 1705] and "tabletop" not in body
+    assert out
+    assert jobs.pin_sources(tmp_path/"pin") == "written" and jobs.pin_sources(tmp_path/"pin") == "same"
+
+
+# ---------------------------------------------------------------- collapse table
+def _fake_run(root, unit, seed, cond, r=None, status="ok", failure=None, train_state="complete"):
+    run = root/unit/f"seed{seed}"/cond
+    train = run/"run"/"job"/"training"/cond
+    train.mkdir(parents=True)
+    (run/"run"/"job"/"job.json").write_text(json.dumps(dict(dataset=f"{unit}-mix")))
+    if train_state == "complete":
+        (train/"COMPLETE.json").write_text("{}")
+    elif train_state == "failed":
+        (train/"FAILED.json").write_text(json.dumps(failure))
+    rep = dict(kind="action_check", split="validation", limit=None, condition=cond, seed=seed, status=status,
+               job_dir=str(run), dataset=f"{unit}-mix", overall={} if r is None else {"relative_shift:swap": r})
+    if failure:
+        rep["failure"] = failure
+    p = root/"action-check"/unit/f"seed{seed}"/f"{cond}.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rep))
+
+
+def _refs(folder, units, low=None):
+    for u in units:
+        d = folder/f"{u}-validation"
+        d.mkdir(parents=True)
+        for row in (*col.REFERENCE_LINEAR, *col.REFERENCE_BLIND):
+            v = (low if low is not None and row == "dmdS_r256" else 0.3) if row in col.REFERENCE_LINEAR else 0
+            (d/f"{row}.json").write_text(json.dumps(dict(kind="action_check", condition=f"reference:{row}",
+                                                         split="validation", limit=None, overall={"relative_shift:swap": v})))
+
+
+def test_collapse_table_plans_replacements(tmp_path):
+    m = tmp_path/"m"
+    jobs.write_manifest(m, ("required",))
+    man = m/"execution_manifest.json"
+    root = tmp_path/"res"
+    for u in jobs.UNITS:
+        for s in jobs.SEEDS:
+            _fake_run(root, u, s, "po_jepa_full", r=0.2)
+            r = 0.001 if (u == "newton" and s == 1704) else 0.2
+            if u == "rotation" and s == 1705:
+                _fake_run(root, u, s, "matched_transformer", status="training_diverged", train_state="failed",
+                          failure=dict(error_type="ValueError", error="loss not finite", completed_updates=12))
+            else:
+                _fake_run(root, u, s, "matched_transformer", r=r)
+    refs = tmp_path/"refs"
+    _refs(refs, jobs.UNITS)
+    col.main(["--manifest", str(man), "--references", str(refs), "--require-clear"])
+    out = tmp_path/"out"
+    col.main(["--manifest", str(man), "--results", str(root), "--references", str(refs), "--output", str(out)])
+    table = json.loads((out/"collapse.json").read_text())
+    assert table["reserve"] == ["tf:newton:1706"] and not table["problems"]
+    assert json.loads((out/"diverged.json").read_text()) == [["tf", "rotation", 1705]]
+    assert json.loads((out/"r_col.json").read_text())["newton"]["tf"]["1704"] == 0.001
+    assert table["plans"]["tf:rotation"]["next_reserve"] is None
+    col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])
+    # replacement 1706 trained but not yet checked: the gate refuses, the plan asks for its check
+    (root/"newton"/"seed1706"/"matched_transformer").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="1706"):
+        col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])
+
+
+def test_collapse_reference_gate_and_bad_reports(tmp_path):
+    m = tmp_path/"m"
+    jobs.write_manifest(m, ("required",))
+    man = str(m/"execution_manifest.json")
+    refs = tmp_path/"refs"
+    _refs(refs, jobs.UNITS, low=0.01)
+    with pytest.raises(SystemExit, match="STOP"):
+        col.main(["--manifest", man, "--references", str(refs), "--require-clear"])
+    with pytest.raises(SystemExit, match="--references is required"):
+        col.main(["--manifest", man, "--results", str(tmp_path), "--output", str(tmp_path/"o")])
+    root = tmp_path/"res"
+    _fake_run(root, "kinematics", 1703, "po_jepa_full", r=0.5, train_state="unfinished")
+    runs, problems = col.collect(root, json.loads(Path(man).read_text()))
+    k = [r for r in runs if r["unit"] == "kinematics" and r["seed"] == 1703 and r["arm"] == "lf_full"][0]
+    assert k["status"] == col.UNDEFINED and any("only completed trainings count" in p for p in problems)
+
+
+def test_collapse_plan_rules():
+    P = col.plan
+    assert P({1703: col.OK, 1704: col.OK, 1705: col.OK}, True)["conditional_seeds"] == [1703, 1704, 1705]
+    assert P({1703: col.COLLAPSED, 1704: col.OK, 1705: col.OK}, True)["next_reserve"] == 1706
+    assert P({1703: col.COLLAPSED, 1704: col.OK, 1705: col.OK}, False)["next_reserve"] is None
+    assert P({1703: col.COLLAPSED, 1704: col.COLLAPSED, 1705: col.OK, 1706: col.OK}, True)["next_reserve"] == 1707
+    assert P({1703: col.COLLAPSED, 1704: col.COLLAPSED, 1705: col.OK, 1706: col.COLLAPSED}, True)["next_reserve"] is None
+    assert P({1703: col.COLLAPSED, 1704: col.COLLAPSED, 1705: col.COLLAPSED}, True)["next_reserve"] is None
+    assert P({1703: col.DIVERGED, 1704: col.COLLAPSED, 1705: col.OK}, True)["next_reserve"] is None
+    assert P({1703: col.COLLAPSED, 1704: col.OK, 1705: col.OK, 1706: col.OK}, True)["conditional_seeds"] == [1704, 1705, 1706]
