@@ -53,24 +53,66 @@ Replacement seeds: `--reserve arm:unit:seed` for comparator arms only (TF, JEPA-
 
 ## Smoke profile
 
-`--profile smoke`: every block, one seed (1703), P2's smoke tier (500 updates, `--smoke-eval-count 10`), 40 training ids per
-scene, the learning-curve smoke layout (`configs/learning_curve/lc_smoke_layout.json`), `--smoke` / `--dev` on the exam
+`--profile smoke`: every block, one seed (1703), P2's smoke tier (500 updates, `--smoke-eval-count 10`),
+16 training ids per scene, the learning-curve smoke layout (`configs/learning_curve/lc_smoke_layout.json`), `--smoke` / `--dev` on the exam
 tools, separate roots `../results-stage1v3-smoke`, `../features-stage1v3-smoke`. The formal constants and the formal manifest
-do not change (tested).
+do not change (tested). The smoke roots that take effect (the defaults as well as `--results` / `--features`) are resolved
+(links, junctions, `..`) and must be folders named `*smoke*` outside and not around the formal roots.
 
 ## Interfaces not merged (PENDING keys)
 
-- `P2-SMOKE-ENC`: encode_v7 has no training / evaluation id limit yet (P2 adds `--train-count` / `--eval-count`).
-- `P2-ADDON`: calibrate-addon / check-addon are refused under a physics-system mixture (P2: not before the main line runs;
-  the factorial block is off by default).
-- `P2-ACTCHK`: `tools/action_check.py` on system-level runs.
-- `E2`, `E2-SEEDS` (certification MC and outer seeds, to be registered in `e2.constants`), `E3` (all 122 E3 lines of both
-  profiles were checked against the parsers of seg/E3-system-judge 6767ba38), `TIERDW`, `WMS`.
+The list equals the PENDING dictionary of `tools/make_stage1_v3_jobs.py` (tested).
+
+- `P2-ENC-COUNT`: encode_v7 has no `--train-count` / `--eval-count` yet (smoke subsets, learning-curve counts, extension
+  ids; `lc_generate_encode` passes `--train-count`).
+- `P2-RESERVE`: run.py takes seeds 1703-1705 and 2703/2704 only; replacement seeds 1706/1707 are asked of P2.
+- `P2-MIX-CALIB`, `P2-MIX-FINAL`: mixed-generator inventory (Codex STAGE1V3-1c A, B); contract in the next section.
+- `P2-ADDON`: calibrate-addon / check-addon are refused under a physics-system mixture and at the smoke tier (the factorial
+  block is off by default).
+- `P2-ACTCHK`: `tools/action_check.py run --job <attempt>` on system-level runs (mixture from job.json).
+- `TT-SMOKE-SUBSET`: run.py has no tabletop subset matching the smoke encoder (training / evaluation ids, pairs branch,
+  transfer range); every smoke tabletop consumer waits. The formal tabletop block reads the full inventory and is ready.
+- `E2`, `E2-SEEDS` (certification MC and outer seeds, to be registered in `e2.constants`), `E3` (answer sheet, judge,
+  certification on seg/E3-system-judge), `TIERDW` (DINO-WM at the same tier), `WMS` (planning evaluation).
 
 Without `--draft` the generator refuses to write a table that has such lines. Remove a key when its branch is merged and the
 tests pass against it. The branch sits on seg/LC2-learning-curve-scripts (d4966822), which sits on seg/P2-system-training.
 
-## Guards added after Codex STAGE1V3-1b (4 P1, 11 P2, all verified and fixed)
+## Contract STAGE1-V3 needs from P2 (Codex STAGE1V3-1c A and B; not implemented here)
+
+Mixed generators (one generator, several textbook scenes): `unequal_collisions` (collisions: two_disc, wall_return,
+three_disc, spin_friction) and `oscillator_net` (vibration: dumbbell, triangle); `make_stage1_v3_jobs.mixed()`. For them
+`lc_generate_encode.py` encodes an extended training prefix, `min(textbook.MAX_TRAIN, ceil(count x scenes x 1.15))` ids
+(7360 for unequal_collisions at 1600 per scene), beyond the registry 2000 inventory. Ids per scene come from P2's
+`configs/splits/multi_scene_ids.json` (per-scene training id lists, the order a per-scene count takes its first N from).
+
+A, `PENDING[P2-MIX-CALIB]` on the formal `run.py calibrate` of collisions and vibration (stage calibrate; the other units
+and the smoke profile, which names its counts, are not blocked). P2 provides one of:
+1. `run.py calibrate --physics-system <s> --scene-context 32 --scene-train-counts <every scene key>=1600 ...` accepted as
+   the calibration of the root, with P2 confirming that these are the ids its default-count calibration uses (the first
+   1600 ids of each scene in `multi_scene_ids.json`); the consumer then takes the `train_override` path of
+   `runtime/data.py:_v7_cache_metadata` (every id it uses is in the report's `records[].trajectory_id`, with
+   `manifest_sha256`), not the exact-inventory path; or
+2. `run.py calibrate --physics-system <s>` without counts reading that same fixed id set from a verified extended cache.
+Either way the calibration record (the `mix-<system>` file) states its id set: `scene_train_counts` per scene key and the
+sha256 of the sorted training ids, so every later run of the root can check it read the same sampling. Not acceptable:
+changing the calibration sample silently to pass the check. Acceptance: a synthetic extended report (unequal_collisions
+7360 training + validation ids; oscillator_net likewise) passes the calibration's metadata check, the id set equals P2's
+default. Then this generator emits the explicit counts (if option 1) and the key is removed.
+
+B, `PENDING[P2-MIX-FINAL]` on every `encode_v7.py encode` / `finalize` line of a mixed generator in stage encode-final (both
+profiles, at every count, also when all final counts are <= 1600). P2 provides `encode_v7.py encode|finalize --system <g>
+--variant <knobs> --trajectories 2000 --splits train,validation,test --train-count N` (`P2-ENC-COUNT`) whose finalize
+enumerates the ids of the extended spec (registry validation and test ids plus, per scene, the first `final_counts[scene]`
+training ids of `multi_scene_ids.json`) and writes all of them to `report.json` `records` (with `train_count` recorded),
+never falling back to the registry 2000; N resolved by the same function `lc_generate_encode` uses (one resolver, shared).
+Acceptance: with final counts 1600 x 4 scenes, the report covers the 6400 per-scene training ids the formal
+`run.py run --scene-train-counts` line selects (the Codex probe's "4800 ids are not encoded" becomes 0).
+
+Related P2 interfaces of the same bundle: `encode_v7 --train-count/--eval-count` (`P2-ENC-COUNT`), reserved seeds 1706/1707
+(`P2-RESERVE`); `run.py --no-test-eval` is not used by this table.
+
+## Guards added after Codex STAGE1V3-1b (4 P1, 11 P2; the 1c review found 3 + 3 of them only partly fixed)
 
 - Collapse table: the newest attempt (`<run>-resumeN`, largest N) decides the training state; a report's `job_dir` must be
   a directory of that attempt (resolved path); a divergence needs FAILED.json itself to be one (ValueError, "finite",
@@ -83,19 +125,32 @@ tests pass against it. The branch sits on seg/LC2-learning-curve-scripts (d49668
   placeholders (`dropped ...`), staying in `expected.json`.
 - Every stage after `pin` checks the code pin and that `--blocks` / `--profile` rebuild the frozen manifest byte for byte;
   the formal profile always holds the blocks `required` and `wm`.
-- Smoke roots must be separate folders named `*smoke*`, never inside or around the formal roots.
 - The five systems' training caches (learning-curve tool, base counts) and their hash check are encoded in stage
-  `encode`, before `calibrate`; the double well reads its dataset folder; the frame-hash reference is merged serially; the
-  tabletop check runs in the segment after its calibration and the tabletop smoke has no `--smoke-eval-count`;
+  `encode`, before `calibrate`; the double well reads its dataset folder; the tabletop check runs in the segment after its
+  calibration and the tabletop smoke has no `--smoke-eval-count`;
   `pack_results.py pack`. The learning-curve encode lines are `PENDING[P2-ENC-COUNT]` (encode_v7 `--train-count`).
 - Formal root: `--structure lf`, `--space-structure off` (Jerry 2026-12-20 01:27 UTC; inv-nyq is an ablation).
 
+## Fixes after Codex STAGE1V3-1c (fix2)
+
+What is checked is the table and its parsers / gates, not an end-to-end run: no encode, calibration or training ran.
+- C: the five `make-reference` merges are five sequential segments `S1V3-LCREF2-<i>` with one command each; no table line
+  uses a shell operator (`run_jobs.py` quotes them). Checked: runner `prepare` + `lc_check_hashes` parser.
+- D: smoke tabletop consumers are `PENDING[TT-SMOKE-SUBSET]` (inventory contract, not only the parser).
+- E: the action check runs as `collapse_stage1_v3.py --action-check <run> --arm <arm> -- <action_check args>`, which calls
+  `action_check.py run --job` on `selected_attempt()` (newest `-resumeN`), the same rule `training_state` uses for the
+  report check. Still `PENDING[P2-ACTCHK]` (system-level action check).
+- F: smoke isolation checks the effective roots after `resolve()`, defaults included.
+- A, B: blocked on P2 with the contract above.
+
 ## Tests
 
-`tests/test_stage1_v3_jobs.py` (23): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
+`tests/test_stage1_v3_jobs.py` (30 collected): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
 profile leaves the formal numbers alone; every stage of both profiles writes a draft with unique segments and outputs; 32-tick
 context on every system line and never on tabletop; counts come from the learning-curve decision and bad decisions are
 refused; replacement lines and refusals; every ready `run.py` line of encode, calibrate and train (both profiles) passes
 P2's `run.py` parser and gates; every learning-curve line passes the LC2 tools' parsers; `lc_train_eval`'s LF-full flags
 equal the table root plus the 32-tick context; collapse table (replacement plan, diverged runs, `excluded.json`, reference
-gate, unfinished training refused, gate before answers).
+gate, unfinished training refused, gate before answers). Codex STAGE1V3-1c: reference merges survive
+the runner (C), smoke tabletop consumers blocked (D), action check follows the selected attempt (E), default smoke roots
+resolved (F), mixed-generator lines stay blocked on P2 (A, B), this doc matches the PENDING keys and smoke counts (G).

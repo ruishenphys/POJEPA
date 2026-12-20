@@ -478,4 +478,151 @@ def test_generator_guards():
     assert "python tools/pack_results.py pack " in "\n".join(map(str, _run("--stage", "pack", "--draft")))
     out = "\n".join(map(str, _run("--stage", "lc-ref", "--draft")))
     seg = out.split("S1V3-LCREF2")
-    assert "make-reference" not in seg[0] and seg[1].count("make-reference") == 5
+    assert "make-reference" not in seg[0] and len(seg) == 6 and all(x.count("make-reference") == 1 for x in seg[1:])
+
+
+# ---------------------------------------------------------------- Codex STAGE1V3-1c (A-G)
+SHELL_OPERATORS = {"&&", "||", ";", "|", "&", ">", "<", ">>"}
+
+
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_reference_merges_survive_the_runner(tmp_path, monkeypatch, profile):
+    """C: every make-reference merge is its own segment and one command; after run_jobs.prepare (shlex.split/join) the
+    command still parses with lc_check_hashes; no table line of any stage uses a shell operator."""
+    import argparse
+    rj, lch = _tool("run_jobs"), _tool("lc_check_hashes")
+    lines = _run("--stage", "lc-ref", "--draft", "--profile", profile)
+    merges = [(c, k) for c, k in _commands(lines) if "make-reference" in c]
+    assert len(merges) == len(jobs.SYSTEMS)
+    names = [x for x in lines if x.startswith("# ===== S1V3-LCREF2")]
+    assert len(names) == len(jobs.SYSTEMS) == len(set(names))
+    for x in names:                                   # exactly one command per merge segment
+        i = lines.index(x)
+        nxt = next((j for j in range(i+1, len(lines)) if lines[j].startswith("# =====")), len(lines))
+        assert sum("make-reference" in y for y in lines[i+1:nxt]) == 1
+
+    class Parsed(Exception):
+        pass
+
+    real = argparse.ArgumentParser.parse_args
+
+    def parse(self, args=None, namespace=None):
+        real(self, args, namespace)
+        raise Parsed
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse)
+    for cmd, _ in merges:
+        ran, _ = rj.prepare(cmd, tmp_path)
+        argv = shlex.split(ran)
+        assert not SHELL_OPERATORS & set(argv), ran
+        with pytest.raises(Parsed):
+            lch.main(argv[argv.index("tools/lc_check_hashes.py")+1:])
+    monkeypatch.undo()
+    for st, table in _all_stages(tmp_path, profile).items():
+        for cmd, _ in _commands(table):
+            assert not SHELL_OPERATORS & set(shlex.split(cmd)), (st, cmd)
+
+
+def test_tabletop_smoke_consumers_wait_for_a_subset(tmp_path):
+    """D: the smoke tabletop calibration, check, trainings, transfers and summary wait for a run.py tabletop subset that
+    matches the smoke encoder (the pairs=1 spec keeps 3600 ids); the formal tabletop lines stay ready."""
+    smoke = [(c, k) for c, k in _commands(_run("--stage", "train", "--draft", "--profile", "smoke"))
+             if "--system tabletop" in c or "/tabletop-" in c]
+    assert len(smoke) == 2 + 3 + 12 + 1 and all("TT-SMOKE-SUBSET" in k for _, k in smoke)
+    formal = [(c, k) for c, k in _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(_decisions(tmp_path))))
+              if "--system tabletop" in c or "/tabletop-" in c]
+    assert formal and not any(k for _, k in formal)
+
+
+def test_action_check_follows_the_selected_attempt(tmp_path, monkeypatch):
+    """E: original attempt FAILED, -resume1 COMPLETE -> the generated action-check line (after run_jobs.prepare) checks
+    -resume1, and a report of that attempt is accepted by the collapse table."""
+    rj = _tool("run_jobs")
+    res = tmp_path/"R"
+    root = res/jobs.root_tag()
+    fail = dict(error_type="ValueError", error="loss not finite", completed_updates=12)
+    _fake_run(root, "newton", 1703, "matched_transformer", train_state="failed", failure=fail, status="training_diverged")
+    run = root/"newton"/"seed1703"/"matched_transformer"
+    resume = run.parent/"matched_transformer-resume1"
+    (resume/"run"/"job"/"training"/"matched_transformer").mkdir(parents=True)
+    (resume/"run"/"job"/"job.json").write_text(json.dumps(dict(dataset="newton-mix")))
+    (resume/"run"/"job"/"training"/"matched_transformer"/"COMPLETE.json").write_text("{}")
+    lines = _commands(_run("--stage", "collapse", "--draft", "--lc-decisions", str(_decisions(tmp_path)),
+                           "--results", res.as_posix()))
+    cmd = next(c for c, _ in lines if "newton/seed1703/matched_transformer " in c+" " and "--action-check" in c)
+    ran, _ = rj.prepare(cmd, tmp_path)
+    argv = shlex.split(ran)
+    assert argv[1] == "tools/collapse_stage1_v3.py"
+    seen = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(col.subprocess, "run", lambda c, **k: seen.append(c) or Done())
+    with pytest.raises(SystemExit) as e:
+        col.main(argv[2:])
+    assert e.value.code == 0 and seen
+    called = seen[0]
+    assert called[1].endswith("action_check.py") and called[2] == "run"
+    job = Path(called[called.index("--job")+1])
+    assert job.resolve() == resume.resolve()
+    assert called[called.index("--split")+1] == "validation" and "--output" in called
+    rep_path = root/"action-check"/"newton"/"seed1703"/"matched_transformer.json"
+    rep = json.loads(rep_path.read_text())
+    rep.update(status="ok", job_dir=str(job), overall={"relative_shift:swap": 0.2})
+    rep.pop("failure", None)
+    rep_path.write_text(json.dumps(rep))
+    r, _, bad = col.read_report(rep_path, "tf", "newton", 1703, run)
+    assert bad == [] and r == 0.2
+    with pytest.raises(SystemExit):                    # the wrapper picks --job itself
+        col.action_check_argv(run, "tf", ["--job", str(run)])
+
+
+def test_smoke_isolation_resolves_default_roots(monkeypatch, capsys):
+    """F: a DEFAULT smoke root that resolves (link / junction) into a formal root is refused like an explicit one."""
+    real = Path.resolve
+    formal = {"features": real(Path(jobs.PROFILES["formal"].features)), "results": real(Path(jobs.PROFILES["formal"].results))}
+    for which in ("features", "results"):
+        alias = getattr(jobs.PROFILES["smoke"], which)
+
+        def fake(self, strict=False, alias=alias, target=formal[which]):
+            return target if self.as_posix() == alias else real(self, strict)
+        monkeypatch.setattr(jobs.Path, "resolve", fake)
+        with pytest.raises(SystemExit) as e:
+            jobs.main(["--stage", "encode", "--profile", "smoke", "--draft"])
+        assert e.value.code == 2 and "smoke roots" in capsys.readouterr().err
+        monkeypatch.undo()
+
+
+def test_mixed_generator_inventory_stays_blocked_on_p2(tmp_path):
+    """A, B: the formal calibration of collisions and vibration (mixed generators unequal_collisions, oscillator_net) and
+    the encode-final lines of the mixed generators are PENDING[P2-MIX-CALIB] / PENDING[P2-MIX-FINAL] at every count, and the
+    tables without --draft refuse them."""
+    assert {g for s in jobs.SYSTEMS for g in jobs.generators(s) if jobs.mixed(g)} == {"unequal_collisions", "oscillator_net"}
+    cal = [(c, k) for c, k in _commands(_run("--stage", "calibrate", "--draft")) if " run.py calibrate " in f" {c} "]
+    assert len(cal) == len(jobs.UNITS)
+    for c, k in cal:
+        blocked = any(f"--physics-system {s} " in c for s in ("collisions", "vibration"))
+        assert ("P2-MIX-CALIB" in k) == blocked, c
+    smoke = _commands(_run("--stage", "calibrate", "--draft", "--profile", "smoke"))
+    assert not any("P2-MIX-CALIB" in k for _, k in smoke)
+    assert "P2-MIX-CALIB" in _run("--stage", "calibrate", ok=False)
+    for profile in ("formal", "smoke"):
+        fin = [(c, k) for c, k in _commands(_run("--stage", "encode-final", "--draft", "--profile", profile, "--lc-decisions",
+                                                 str(_decisions(tmp_path)))) if "encode_v7.py" in c]
+        assert fin
+        for c, k in fin:
+            g = shlex.split(c)[shlex.split(c).index("--system")+1]
+            assert ("P2-MIX-FINAL" in k) == (g in ("unequal_collisions", "oscillator_net")), c
+    assert "P2-MIX-FINAL" in _run("--stage", "encode-final", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
+
+
+def test_segment_doc_matches_the_code():
+    """G: the segment doc names exactly the generator's PENDING keys and the smoke profile's counts."""
+    import re
+    doc = (ROOT/"docs"/"segments"/"STAGE1_V3.md").read_text(encoding="utf-8")
+    section = doc.split("## Interfaces not merged")[1].split("\n## ")[0]
+    keys = set(re.findall(r"`([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)`", section))
+    assert keys == set(jobs.PENDING)
+    s = jobs.PROFILES["smoke"]
+    assert f"{s.train_count} training ids per scene" in doc and f"--smoke-eval-count {s.eval_ids}" in doc
+    assert "P2-SMOKE-ENC" not in doc and "all verified and fixed" not in doc

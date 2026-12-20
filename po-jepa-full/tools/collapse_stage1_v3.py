@@ -9,6 +9,8 @@ its scene mixture, or the double-well unit) and that the run list comes from the
   python tools/collapse_stage1_v3.py --references <dir> --require-clear --manifest <m>        # gate before any r_col is read
   python tools/collapse_stage1_v3.py --results <root> --manifest <m> --references <dir> --output <dir>      # table
   python tools/collapse_stage1_v3.py --results <root> --manifest <m> --require-complete       # gate before any answer sheet
+  python tools/collapse_stage1_v3.py --action-check <run dir> --arm <arm> -- --split validation --output <json> ...
+                                     # action_check.py run --job <the selected attempt>, the attempt the table accepts
 
 Inputs: <results root>/action-check/<unit>/seed<seed>/<condition>.json, written by tools/action_check.py on the VALIDATION
 split (the windows that select the checkpoint; the test split is never touched).
@@ -37,6 +39,7 @@ import json
 import math
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 TOOLS = Path(__file__).resolve().parent
@@ -92,15 +95,20 @@ def attempts(run_dir):
     return [x for _, x in sorted(found, reverse=True)] + [run_dir]
 
 
+def selected_attempt(run_dir):
+    """The attempt that decides a run: the NEWEST existing one (<run>-resumeN with the largest N, else <run>), or None.
+    One rule for the report check (training_state) and for the action check it accepts (--action-check)."""
+    return next((x for x in attempts(run_dir) if x.is_dir()), None)
+
+
 def training_state(run_dir, condition):
     """("complete" | "failed" | "unfinished" | "both" | "missing", training/<condition> dir or None, chain).
 
-    The NEWEST existing attempt (<run>-resumeN with the largest N, else <run>) decides; its job.json links
-    (training_run / resume_from) are followed at most 8 times. chain = every directory visited for that attempt (resolved);
-    an action-check report must name one of them as its job_dir."""
-    for start in attempts(run_dir):
-        if not start.is_dir():
-            continue
+    The selected attempt (selected_attempt) decides; its job.json links (training_run / resume_from) are followed at most
+    8 times. chain = every directory visited for that attempt (resolved); an action-check report must name one of them as
+    its job_dir."""
+    start = selected_attempt(run_dir)
+    if start is not None:
         chain, folder = [], start
         for _ in range(9):
             if not folder.is_dir():
@@ -373,9 +381,26 @@ def write_outputs(out, runs, plans, reserve, problems, refs):
     (out/"collapse.md").write_text("\n".join(lines)+"\n", encoding="utf-8")
 
 
+def action_check_argv(run_dir, arm, rest) -> list:
+    """tools/action_check.py run on the run's selected attempt (Codex STAGE1V3-1c E): the same attempt whose directories
+    read_report accepts as job_dir, resolved when the line runs (run_jobs.py rewrites no positional run directory)."""
+    if arm not in jobs.ARMS:
+        raise SystemExit(f"--arm must be one of {', '.join(jobs.ARMS)}, not {arm!r}")
+    start = selected_attempt(run_dir)
+    if start is None:
+        raise SystemExit(f"{run_dir}: no training attempt (neither the run nor a -resumeN directory exists)")
+    if "--job" in rest:
+        raise SystemExit("--action-check chooses --job itself (the selected attempt); do not pass it after '--'")
+    return [sys.executable, str(TOOLS/"action_check.py"), "run", "--job", str(start), *rest]
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--manifest", required=True, type=Path, help="execution_manifest.json")
+    p.add_argument("--manifest", type=Path, help="execution_manifest.json (every mode except --action-check)")
+    p.add_argument("--action-check", type=Path, metavar="RUN_DIR", help="run tools/action_check.py run --job on RUN_DIR's "
+                   "selected attempt (newest -resumeN), with the arguments after '--'")
+    p.add_argument("--arm", help="arm of --action-check (make_stage1_v3_jobs.ARMS)")
+    p.add_argument("passthrough", nargs="*", help="after '--': arguments for tools/action_check.py run")
     p.add_argument("--results", type=Path, help="results root of the method (make_stage1_v3_jobs.results_root)")
     p.add_argument("--references", type=Path, help="reference-predictor directory (<unit>-validation/<row>.json)")
     p.add_argument("--output", type=Path)
@@ -384,6 +409,16 @@ def main(argv=None):
     p.add_argument("--require-reserve", help="arm:unit:seed,...: exit 1 unless each is the plan's next replacement")
     p.add_argument("--reference-correction-done", help="the prereg section where a low-reference correction was recorded")
     a = p.parse_args(argv)
+    if a.action_check is not None:
+        if a.arm is None:
+            p.error("--action-check needs --arm")
+        cmd = action_check_argv(a.action_check, a.arm, a.passthrough)
+        print(f"action check of the selected attempt: {cmd[4]}", flush=True)
+        raise SystemExit(subprocess.run(cmd, check=False).returncode)
+    if a.passthrough:
+        p.error(f"unrecognized arguments: {' '.join(a.passthrough)} (arguments after '--' are for --action-check only)")
+    if a.manifest is None:
+        p.error("--manifest is required")
     manifest = _json(a.manifest)
     if not isinstance(manifest, dict) or manifest.get("format") != "stage1-v3-manifest/1":
         raise SystemExit(f"{a.manifest} is not a Stage 1 v3 execution manifest")

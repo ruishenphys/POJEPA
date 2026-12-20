@@ -68,10 +68,20 @@ PENDING = {
     "P2-ENC-COUNT": "encode_v7 has no --train-count / --eval-count yet (smoke subsets, learning-curve counts and extension ids; "
                     "lc_generate_encode passes --train-count; P2 adds it in its next version)",
     "P2-RESERVE": "run.py accepts seeds 1703-1705 and 2703/2704 only: replacement seeds 1706/1707 are asked of P2",
+    "P2-MIX-CALIB": "formal calibration of a system with a mixed generator (collisions: unequal_collisions, vibration: "
+                    "oscillator_net) reads the extended learning-curve inventory, which the exact-inventory check refuses; "
+                    "P2 fixes the calibration id set (contract: docs/segments/STAGE1_V3.md, Codex STAGE1V3-1c A)",
+    "P2-MIX-FINAL": "encode-final of a mixed generator must finalize the per-scene extension ids of the final counts "
+                    "(configs/splits/multi_scene_ids.json), not the registry 2000 inventory (contract: "
+                    "docs/segments/STAGE1_V3.md, Codex STAGE1V3-1c B)",
+    "TT-SMOKE-SUBSET": "run.py has no tabletop subset (training / evaluation ids, pairs branch, transfer range) matching "
+                       "the smoke encoder's few ids; the smoke tabletop consumers would ask for the full pairs=1 inventory "
+                       "(3600 ids) (Codex STAGE1V3-1c D)",
     "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
                 "(run.py, branch seg/P2-system-training 1385933); asked of P2",
     "E2-SEEDS": "the certification Monte Carlo seed and outer seed are registered by E2 (e2.constants MC_SEED, OUTER_SEED)",
-    "P2-ACTCHK": "tools/action_check.py on system-level runs (reads the mixture from job.json, one table per scene) is on P2",
+    "P2-ACTCHK": "tools/action_check.py run --job <attempt> on system-level runs (reads the mixture from job.json, one table "
+                 "per scene) is on P2",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
     "E3": "tools/physics_exam_v2/answer_sheet.py, judge_exam.py and the certification command are on branch seg/E3-system-judge",
     "TIERDW": "DINO-WM at the same tier (condition dino_wm_small) is on branch seg/TIERDW-dino-wm-tiers 4a508b9, not on the "
@@ -119,6 +129,11 @@ def generators(unit) -> list:
         if g not in out:
             out.append(g)
     return out
+
+
+def mixed(generator) -> bool:
+    """A generator that serves several textbook scenes (lc_generate_encode encodes an extended training prefix for it)."""
+    return sum(k.split("/")[0] == generator for s in SYSTEMS for k in system_scenes(s)) > 1
 
 
 def dataset_knobs(generator, mode="train") -> tuple:
@@ -468,11 +483,14 @@ def stage_pin(t, a, p):
           + (" --profile smoke" if p.smoke else ""))
 
 
-def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test"):
+def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test", final=False):
     """encode + finalize commands of the generators of one unit (counts: per-scene training counts; None = registry 1600)."""
     out_enc, out_fin = [], []
     for g in generators(unit):
         knobs, pend = dataset_knobs(g)
+        if final and mixed(g):
+            # Codex STAGE1V3-1c B: the registry 2000 inventory would drop the per-scene extension ids the training selects
+            pend = (*pend, "P2-MIX-FINAL")
         extra = ""
         keys = [k for k in (counts or {}) if k.split("/")[0] == g]
         if counts is not None and keys and max(counts[k] for k in keys) > DEFAULT_COUNT:
@@ -500,7 +518,7 @@ def stage_encode(t, a, p, counts=None, final=False):
     enc, fin = [], []
     if final:
         for u in SYSTEMS:
-            e, f = encode_lines(t, a, p, u, counts[u] if counts else None)
+            e, f = encode_lines(t, a, p, u, counts[u] if counts else None, final=True)
             enc += e
             fin += f
     else:
@@ -558,7 +576,10 @@ def calib_data(unit, p) -> tuple:
     if unit == DW:
         return unit_data(DW, None, p)
     counts = f" --scene-train-counts {counts_flag({k: p.train_count for k in system_scenes(unit)})}" if p.smoke else ""
-    return f"--physics-system {unit}{counts} --scene-context {CONTEXT}{smoke}", ()
+    # Codex STAGE1V3-1c A: without an explicit id set the formal calibration demands the registry inventory exactly and
+    # refuses the extended cache lc_generate_encode writes for a mixed generator (smoke names its counts: subset path)
+    pend = ("P2-MIX-CALIB",) if not p.smoke and any(mixed(g) for g in generators(unit)) else ()
+    return f"--physics-system {unit}{counts} --scene-context {CONTEXT}{smoke}", pend
 
 
 def stage_calibrate(t, a, p, runs):
@@ -590,9 +611,13 @@ def stage_lc_ref(t, a, p):
     for s in SYSTEMS:
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train "
               f"--fake-encoder --device cpu{lc_layout(p)}", ("P2-ENC-COUNT",))
-    t.segment("S1V3-LCREF2", "merge the frame hashes into ONE reference file (CPU, one serial line: every call rewrites it)")
-    t.add(" && ".join(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} "
-                      f"--out {lc_reference(p)}{lc_layout(p)}" for s in SYSTEMS), ("P2-ENC-COUNT",))
+    # Codex STAGE1V3-1c C: one segment per merge (run_jobs.py runs a segment only after the previous one finished); no
+    # shell operators, which the runner's shlex.split / shlex.join would quote into plain arguments
+    for i, s in enumerate(SYSTEMS, 1):
+        t.segment(f"S1V3-LCREF2-{i}", f"merge the frame hashes of {s} into the ONE reference file (CPU, 1 command; every "
+                  "call rewrites the file, so the merges run one segment after another)")
+        t.add(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} "
+              f"--out {lc_reference(p)}{lc_layout(p)}", ("P2-ENC-COUNT",))
 
 
 def stage_lc_encode(t, a, p):
@@ -804,7 +829,9 @@ def stage_train_tabletop(t, a, p, runs):
     upd = f"--updates {p.updates}"
     data = f"--system {TT_SYSTEM} --variant {TT_TRAIN} --trajectories {n}"
     smoke = ""      # --smoke-eval-count is for registered v1.4 datasets only; the tabletop smoke encodes few ids instead
-    pend = ()
+    # Codex STAGE1V3-1c D: the pairs=1 spec stays 3600 ids at any update count; until run.py takes a tabletop subset that
+    # matches the smoke encoder's, every smoke tabletop consumer waits (the formal block reads the full inventory)
+    pend = ("TT-SMOKE-SUBSET",) if p.smoke else ()
     fr = tt_feats(p, TT_TRAIN)
     t.comment("Tabletop formal block (Jerry 00:47 UTC, option 乙): v7 windows (no --scene-context), descriptive only.")
     if a.reserve is None:
@@ -833,7 +860,7 @@ def stage_train_tabletop(t, a, p, runs):
                   f"{src} {flags} --features-root {ff} --device cuda:0 "
                   f"--output {root}/transfer/{TT_SYSTEM}~{tt_family(fam)}/seed{s}/{cond}", pend)
     t.segment("S1V3-TTE", "tabletop summary (CPU)")
-    t.add(f"python tools/summarize_v7.py --results {root} --output {root}/summary-stage1v3")
+    t.add(f"python tools/summarize_v7.py --results {root} --output {root}/summary-stage1v3", pend)
 
 
 def stage_collapse(t, a, p, counts, runs):
@@ -849,8 +876,10 @@ def stage_collapse(t, a, p, counts, runs):
     t.add(f"python tools/collapse_stage1_v3.py --manifest {manifest_path(p)} --references {refs_root(p)} --require-clear")
     t.segment("S1V3-AC", f"action check of every run (GPU, {len(main)} independent)")
     for n, u, s in main:
-        t.add(f"python tools/action_check.py {run_dir(p, n, u, s)} --split validation --output "
-              f"{results_root(p)}/action-check/{u}/seed{s}/{ARMS[n].condition}.json --device cuda:0", ("P2-ACTCHK",))
+        # Codex STAGE1V3-1c E: the wrapper resolves the attempt with the collapse table's own rule (newest -resumeN) at run
+        # time and calls tools/action_check.py run --job <that attempt> with the arguments after '--'
+        t.add(f"python tools/collapse_stage1_v3.py --action-check {run_dir(p, n, u, s)} --arm {n} -- --split validation "
+              f"--output {results_root(p)}/action-check/{u}/seed{s}/{ARMS[n].condition}.json --device cuda:0", ("P2-ACTCHK",))
     t.segment("S1V3-AS", "collapse table and replacement list (CPU): r_col.json, diverged.json, stopped_early.json")
     t.add(f"python tools/collapse_stage1_v3.py --results {results_root(p)} --manifest {manifest_path(p)} "
           f"--references {refs_root(p)} --output {p.results}/collapse")
@@ -1012,16 +1041,15 @@ def main(argv=None):
     if not prof.smoke and not {"required", "wm"} <= set(a.blocks):
         p.error("the formal manifest always holds the required arms and the same-tier JEPA-WM and DINO-WM (block wm)")
     if a.results or a.features:
-        if prof.smoke:
-            formal = [Path(x).resolve() for x in (PROFILES["formal"].results, PROFILES["formal"].features)]
-            for given in (a.results, a.features):
-                if given is None:
-                    continue
-                g = Path(given).resolve()
-                if "smoke" not in g.name or any(g == f or f in g.parents or g in f.parents for f in formal):
-                    p.error(f"smoke roots must be separate folders named *smoke* outside the formal roots: {given}")
         prof = Profile(prof.name, prof.updates, prof.seeds, prof.train_count, prof.eval_ids, a.results or prof.results,
                        a.features or prof.features, prof.smoke)
+    if prof.smoke:
+        # Codex STAGE1V3-1c F: check the EFFECTIVE roots (defaults included) after resolving links / junctions / '..'
+        formal = [Path(x).resolve() for x in (PROFILES["formal"].results, PROFILES["formal"].features)]
+        for given in (prof.results, prof.features):
+            g = Path(given).resolve()
+            if "smoke" not in g.name or any(g == f or f in g.parents or g in f.parents for f in formal):
+                p.error(f"smoke roots must be separate folders named *smoke* outside the formal roots: {given} -> {g}")
     if a.pin_sources:
         print(f"stage 1 v3 result-relevant sources: {pin_sources(a.pin_sources)} ({a.pin_sources})")
         return
