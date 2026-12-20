@@ -214,6 +214,8 @@ def write_tables(result, out):
         for name, stt in res["statements"].items():
             lines.append("")
             lines.append(f"- statement {name}: `{stt.get('statement', stt.get('holds'))}`"
+                         + (f" (if not exploratory: `{stt['statement_if_not_exploratory']}`)"
+                            if "statement_if_not_exploratory" in stt else "")
                          + (f"; scene qualifications: {stt['scene_sign_qualifications']}"
                             if stt.get("scene_sign_qualifications") else ""))
         lines.append("")

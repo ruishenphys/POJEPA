@@ -637,21 +637,28 @@ def scene_statement(scene, a1, comparison, cert, comparator_ok=True, comparator=
         out["scene_sign_qualifications"] = quals
     if exploratory:
         out["statement"] = "exploratory_only"      # fewer than three seeds or development certification: no sentence
+        # descriptive only (smoke runs): the code the statuses kept in exploratory_status would have given
+        eff = lambda x: x.exploratory_status if x.status == EXPLORATORY else x.status
+        p2 = [s for s in slots if a1.get(s) is not None and eff(a1[s]) == PASS]
+        w2 = [s for s in slots if comp.get(s) is not None and eff(comp[s]) == WIN]
+        out["statement_if_not_exploratory"] = _statement_code(slots, certified, covered, p2, w2, comparator_ok)
         return out
+    out["statement"] = _statement_code(slots, certified, covered, passes, wins, comparator_ok)
+    return out
+
+
+def _statement_code(slots, certified, covered, passes, wins, comparator_ok):
     if len(certified) < len(slots) or not covered:
-        out["statement"] = "cells_only"            # no scene-level sentence; name the certified cells
-        return out
+        return "cells_only"                         # no scene-level sentence; name the certified cells
     all_pass, all_win = len(passes) == len(slots), len(wins) == len(slots)
     if all_pass and all_win:
-        out["statement"] = "better_dynamics" if comparator_ok else "better_dynamics_withheld_comparator_collapse"
-    elif all_win:
-        out["statement"] = "more_accurate_all_cells_standard_met_in_some"
-    elif all_pass:
+        return "better_dynamics" if comparator_ok else "better_dynamics_withheld_comparator_collapse"
+    if all_win:
+        return "more_accurate_all_cells_standard_met_in_some"
+    if all_pass:
         # 'A1 meets the standard; more accurate than C in cells X' only when X is not empty
-        out["statement"] = "meets_standard_more_accurate_in_some" if wins else "meets_standard"
-    else:
-        out["statement"] = "cells_only"
-    return out
+        return "meets_standard_more_accurate_in_some" if wins else "meets_standard"
+    return "cells_only"
 
 
 def not_only_consistency(scene, better_vs_a3, credit, a2, lambda_tf):
