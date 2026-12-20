@@ -2,7 +2,7 @@
 1600 / 200 / 200, also the scenes of a multi-scene generator, and the exam sets likewise 200 per scene).
 
   validation, test   physlaw.textbook.scene_ids(generator, scene, split, n) (1600.. then 200000.. / 1800.. then 210000..)
-  certification      first n ids of 12000..12199 then CERTIFICATION_EXTENSION whose accepted scene is the code [自定 block]
+  certification      first n ids of 12000..12199 then CERTIFICATION_EXTENSION whose accepted scene is the code
   obs_fit / obs_check / qualification / arx
                      positions [0, 200) / [200, 300) / [300, 500) / [500, 900) of the scene's training order
                      (textbook.scene_ids(generator, scene, "train", 900)); for a one-scene generator these are ids
@@ -18,10 +18,11 @@ import json
 from pathlib import Path
 
 from ...physlaw import textbook
+from ...physlaw.experiments import BLOCKS
 from . import constants as C
 from .scenes import SCENES, generator
 
-CERTIFICATION_EXTENSION = range(220000, 230000)        # [自定] exam_check continuation for multi-scene generators
+CERTIFICATION_EXTENSION = BLOCKS["exam_check_extension"]   # 220000-229999: exam_check continuation for multi-scene generators
 TRAIN_SLICES = {"obs_fit": (0, 200), "obs_check": (200, 300), "qualification": (300, 500), "arx": (500, 900)}
 SPLITS = ("validation", "qualification", "certification", "test", "obs_fit", "obs_check", "arx")
 SIZE = {"validation": 200, "test": 200, "certification": 200}
