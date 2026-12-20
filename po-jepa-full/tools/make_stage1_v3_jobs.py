@@ -68,7 +68,6 @@ PENDING = {
     "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
                 "(run.py, branch seg/P2-system-training 1385933); asked of P2",
     "P2-ACTCHK": "tools/action_check.py on system-level runs (reads the mixture from job.json, one table per scene) is on P2",
-    "LC2": "tools/lc_generate_encode.py, lc_check_hashes.py, lc_train_eval.py are on branch seg/LC2-learning-curve-scripts",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
     "E3": "tools/physics_exam_v2/answer_sheet.py, judge_exam.py and the certification command are on branch seg/E3-system-judge",
     "WM-TIER": "JEPA-WM and DINO-WM at the same parameter tier as LF-full and TF (thread 'scale JEPA-WM and DINO-WM baselines "
@@ -77,7 +76,7 @@ PENDING = {
 }
 DRAFT_PREFIX = "# PENDING"
 
-STAGES = ("pin", "encode", "calibrate", "lc", "lc-next", "encode-final", "reference", "exam-cert", "train", "collapse", "answer", "judge", "pack")
+STAGES = ("pin", "lc-ref", "encode", "calibrate", "lc", "lc-next", "encode-final", "reference", "exam-cert", "train", "collapse", "answer", "judge", "pack")
 
 # ---------------------------------------------------------------- units (claim units) and scenes
 SYSTEMS = ("kinematics", "newton", "collisions", "rotation", "vibration")     # textbook order of the five systems
@@ -471,6 +470,23 @@ def lc_smoke(p):
     return f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
 
 
+def lc_reference(p):
+    return f"{p.results}/lc-reference/lc_reference_hashes.json"
+
+
+def stage_lc_ref(t, a, p):
+    t.comment("Run on the LOCAL machine (CPU, no encoder weights), before anything is sent to the rented machine; upload "
+              "the reference file with the task package. The rented machine regenerates the trajectories and stage lc checks "
+              "their frame hashes against this file before any training (LC2 task sheet section 6, step 3).")
+    t.segment("S1V3-LCREF", f"frame-hash reference of the learning-curve data (CPU, {len(SYSTEMS)} systems into one file)")
+    tmp = f"{p.results}/lc-reference/features"
+    for s in SYSTEMS:
+        t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train,validation "
+              f"--fake-encoder --device cpu{lc_layout(p)}")
+        t.add(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} --out {lc_reference(p)}"
+              f"{lc_layout(p)}")
+
+
 def stage_lc(t, a, p):
     t.comment("Learning curve (four-systems prereg section 1.2; task sheet task-sheets/2026-12-17_learning-curve-prerun/): "
               "LF-full only, seeds 2703 (all fractions) and 2704 (100%), validation metrics only; runs and checkpoints are "
@@ -479,18 +495,18 @@ def stage_lc(t, a, p):
     for s in SYSTEMS:
         size = " --max-count 16" if p.smoke else " --max-count 1600"
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)}{size} --splits train,validation "
-              f"{enc_flags(a).replace('--checkpoint', '--checkpoint')} --device cuda:0{lc_layout(p)}", ("LC2",))
+              f"{enc_flags(a).replace('--checkpoint', '--checkpoint')} --device cuda:0{lc_layout(p)}")
     t.segment("S1V3-LCH", "check the encoded learning-curve ids against the reference hashes (CPU)")
     for s in SYSTEMS:
         t.add(f"python tools/lc_check_hashes.py check --features-root {feats(p)} --system {s} "
-              f"--reference configs/learning_curve/lc_reference_hashes_{s}.json", ("LC2",))
+              f"--reference {lc_reference(p)}{lc_layout(p)}")
     runs = [(f, 2703) for f in LC_FRACTIONS] + [(1.0, 2704)]
     t.segment("S1V3-LCR", f"learning-curve runs, round 1 (GPU, {len(runs)*len(SYSTEMS)} independent)")
     for s in SYSTEMS:
         for frac, seed in runs:
             t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --train-fraction {frac} --seed {seed} "
-                  f"--arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0{lc_layout(p)} "
-                  f"{lc_smoke(p)} --out {lc_root(p, s)}/r1-f{frac}-s{seed}", ("LC2",))
+                  f"--arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0{lc_layout(p)}"
+                  f"{lc_smoke(p)} --out {lc_root(p, s)}/r1-f{frac}-s{seed}")
     stage_lc_decide(t, p)
 
 
@@ -499,9 +515,8 @@ def stage_lc_decide(t, p):
               "with the same --lc-decisions directory, then this segment again; exit 2 = invalid input (stop)")
     for s in SYSTEMS:
         t.add(f"python tools/lc_decide.py --system {s} --runs {lc_root(p, s)} --out {p.results}/lc-decisions/"
-              f"lc_decision_{s}.json", ("LC2",))
-        t.add(f"python tools/lc_plot.py --system {s} --runs {lc_root(p, s)} --out {p.results}/lc-decisions/curves_{s}.png",
-              ("LC2",))
+              f"lc_decision_{s}.json{lc_layout(p)}")
+        t.add(f"python tools/lc_plot.py --system {s} --runs {lc_root(p, s)} --out {p.results}/lc-decisions/curves_{s}.png{lc_layout(p)}")
 
 
 def stage_lc_next(t, a, p):
@@ -531,12 +546,12 @@ def stage_lc_next(t, a, p):
                 for k, n in c.items():
                     need[k] = max(need.get(k, 0), n)
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)} --counts {counts_flag(need)} "
-              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}", ("LC2",))
+              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}")
     t.segment("S1V3-LCN", f"learning-curve runs named by the decisions (GPU, {len(lines)} independent)")
     for s, role, seed, c in lines:
         t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --scene-train-counts {counts_flag(c)} "
               f"--seed {seed} --arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0"
-              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}", ("LC2",))
+              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}")
     stage_lc_decide(t, p)
 
 
@@ -872,7 +887,7 @@ def main(argv=None):
               "(tabletop: v7 windows). Generated by tools/make_stage1_v3_jobs.py; docs/segments/STAGE1_V3.md.")
     if prof.smoke:
         t.comment("SMOKE PROFILE: end-to-end check of every step at toy size. Numbers are not results and never enter a report.")
-    if a.stage not in ("pin", "encode"):
+    if a.stage not in ("pin", "lc-ref", "encode"):
         t.segment("S1V3-P0", "code pin check (CPU, FIRST)")
         t.add(f"python tools/make_stage1_v3_jobs.py --pin-sources {prof.results}/code-pin")
     runs = parse_reserve(a.reserve, a.blocks) if a.reserve else manifest_runs(a.blocks, seeds=prof.seeds)
@@ -885,6 +900,8 @@ def main(argv=None):
         stage_pin(t, a, prof)
     elif a.stage == "encode":
         stage_encode(t, a, prof)
+    elif a.stage == "lc-ref":
+        stage_lc_ref(t, a, prof)
     elif a.stage == "calibrate":
         stage_calibrate(t, a, prof, runs)
     elif a.stage == "lc":

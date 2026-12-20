@@ -337,3 +337,35 @@ def test_collapse_plan_rules():
     assert P({1703: col.COLLAPSED, 1704: col.COLLAPSED, 1705: col.COLLAPSED}, True)["next_reserve"] is None
     assert P({1703: col.DIVERGED, 1704: col.COLLAPSED, 1705: col.OK}, True)["next_reserve"] is None
     assert P({1703: col.COLLAPSED, 1704: col.OK, 1705: col.OK, 1706: col.OK}, True)["conditional_seeds"] == [1704, 1705, 1706]
+
+
+LC_TOOLS = ("lc_generate_encode", "lc_check_hashes", "lc_train_eval", "lc_decide", "lc_plot")
+
+
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_learning_curve_lines_pass_the_lc2_parsers(tmp_path, monkeypatch, profile):
+    """Every lc-ref / lc line names only flags the LC2 tools accept (their own argparse, stopped right after parsing)."""
+    import argparse
+    lines = [c for st in ("lc-ref", "lc") for c, k in _commands(_run("--stage", st, "--draft", "--profile", profile))
+             if not k and "tools/lc_" in c]
+    assert {shlex.split(c)[1].split("/")[-1][:-3] for c in lines} == set(LC_TOOLS)
+
+    class Parsed(Exception):
+        pass
+
+    real = argparse.ArgumentParser.parse_args
+
+    def parse(self, args=None, namespace=None):
+        real(self, args, namespace)
+        raise Parsed
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse)
+    mods = {}
+    for c in lines:
+        argv = shlex.split(c)[1:]
+        name = argv[0].split("/")[-1][:-3]
+        if name not in mods:
+            spec = importlib.util.spec_from_file_location(f"t_{name}", ROOT/"tools"/f"{name}.py")
+            mods[name] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mods[name])
+        with pytest.raises(Parsed):
+            mods[name].main(argv[1:])
