@@ -73,7 +73,7 @@ def fake_device_side(monkeypatch):
         return SimpleNamespace(completed_steps=completed_steps+1, loss_values={"jepa": 1., "total": 1.}, grad_norm=1., grad_max_abs=1.)
     monkeypatch.setattr(resources.training, "train_step", step)
     monkeypatch.setattr(resources.comparison, "validate_condition", lambda model, features, output, device, config: dict(
-        windows=4*5*len(datasets.validation_ids()), mean=1., seconds=.01))
+        windows=len(w.data.validation_queries()), mean=1., seconds=.01))
     return loaded, updates
 
 
@@ -173,3 +173,27 @@ def test_schedule_microbatch_must_be_a_positive_integer(value):
     with pytest.raises(ValueError, match="training.microbatch"):
         resources.schedule_microbatch(dict(training=dict(microbatch=value)))
     assert resources.schedule_microbatch(dict(training=dict(microbatch=32))) == 32
+
+
+@pytest.mark.parametrize("off_by", [0, -1])
+def test_resource_check_counts_the_registered_context_validation_windows(off_by, tmp_path, monkeypatch, dataset_restore):
+    """Codex STAGE1V3-fix7 P2: the resource acceptance compared the validation count with 4 x 5 x ids (the v6 five starts),
+    so a CTX32 `check` (two registered starts per trajectory: 400, a Stage 1 mixture: 384) always failed at the end. It now
+    takes the production list (data.validation_queries); a wrong count is still refused."""
+    clear_po_jepa_env(monkeypatch)
+    monkeypatch.setenv(checks.PROTOCOL_ENV, "v7")
+    monkeypatch.setenv(checks.UPDATES_ENV, "2000")
+    dataset_restore(datasets.parse("oscillator_net~horizon=64,prand=train,spec=1,tubelet=pair:2000"))
+    monkeypatch.setattr(checks, "v7_calibration_path", lambda: tmp_path/"absent-calibration.yaml")
+    assert datasets.registered_context()
+    expected = len(w.data.validation_queries())
+    assert expected != 4*5*len(datasets.validation_ids())
+    fake_device_side(monkeypatch)
+    monkeypatch.setattr(resources.comparison, "validate_condition", lambda model, features, output, device, config: dict(
+        windows=expected+off_by, mean=1., seconds=.01))
+    with resources.isolated_randomness(CPU):
+        if off_by:
+            with pytest.raises(ValueError, match="incomplete resource acceptance"):
+                resources.resource_check(None, tmp_path/"resources", CPU)
+        else:
+            assert resources.resource_check(None, tmp_path/"resources", CPU)["validation"]["windows"] == expected
