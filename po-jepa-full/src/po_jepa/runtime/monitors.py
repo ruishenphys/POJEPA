@@ -37,7 +37,10 @@ PO_GRADIENT_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "po_jepa_tim
                           "fixed_fourier")
 # 参数名前缀 → 组名；顺序就是记录里的顺序。不属于任何前缀的参数报错（新加参数时要先定归属）。
 GROUPS = (("dynamics", "dynamics."), ("read_in", "p_in."), ("painter", "painter."), ("readout", "p_out."),
-          ("coarse_head", "coarse_head."))   # METHOD 开关一的粗尺度头（关时没有这组参数，记录里也没有这一组）
+          ("coarse_head", "coarse_head."),   # METHOD 开关一的粗尺度头（关时没有这组参数，记录里也没有这一组）
+          # CTX / CTX32：场景上下文编码器与调制模块（关时不建，记录里也没有这两组）。2026-12-20 Codex P2-fix3 P1：
+          # 漏列时 ctx32 正式训练在第一个 consistency_interval 监测点报 "has no monitoring group" 退出
+          ("scene_encoder", "scene_encoder."), ("scene_modulation", "scene_modulation."))
 TERMS = ("jepa", "time", "space")
 # 相对间隙低于这个值的样本单独计数（Codex 审核核实时用的门槛：真实特征上最小 2.3e-3）；只是描述性标记。
 GAP_FLAG = 1e-3

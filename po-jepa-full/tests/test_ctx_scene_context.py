@@ -1151,3 +1151,15 @@ def test_calibration_parameter_lock_accepts_the_scene_context(frames, time):
     assert any(n.startswith("scene_encoder.") for n in names) == (frames > 0)
     tail = [n for n in names if n.startswith("scene_")]
     assert names[-len(tail):] == tail                      # built after every other parameter
+
+
+@pytest.mark.parametrize("frames,time", [(32, "off"), (4, "on"), (0, "on")])
+def test_every_scene_parameter_has_a_monitoring_group(frames, time):
+    """Codex P2-fix3 P1: after calibration passed _parameters, ctx32 training stopped at the first consistency_interval
+    because monitors.group_of had no group for the scene modules. Every parameter of a scene model now has a group, and
+    the scene groups appear exactly when the modules exist."""
+    from po_jepa.runtime import monitors
+    model = make_ctx(frames, time)
+    groups = {monitors.group_of(n) for n, _ in model.named_parameters()}
+    assert "scene_modulation" in groups
+    assert ("scene_encoder" in groups) == (frames > 0)
