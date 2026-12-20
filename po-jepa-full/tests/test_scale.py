@@ -279,7 +279,7 @@ def test_scale_file_must_list_every_tier(v20000, monkeypatch, tmp_path):
 def test_20000_schedule_is_the_10000_one_stretched_twice():
     v7 = yaml.safe_load((ROOT/"configs/train/v7.yaml").read_text(encoding="utf-8"))["schedules"]
     a, b = v7[10000], v7[20000]
-    assert checks.V7_UPDATES == (2000, 10000, 20000)
+    assert checks.V7_UPDATES == (500, 2000, 10000, 20000)   # P2: 500 = end-to-end smoke tier
     assert b["training"] == dict(updates_per_condition=20000, microbatch=32)
     for block in ("loss", "validation", "early_stopping"):
         assert {k: (2*v if k != "patience_validations" else v) for k, v in a[block].items()} == b[block], block

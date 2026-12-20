@@ -306,7 +306,7 @@ def test_environment_variable_and_import_order():
 
 def test_run_py_and_encode_v7_know_the_new_scenes():
     text = (ROOT/"run.py").read_text(encoding="utf-8")
-    choices = re.search(r"--system',required=True,choices=\(([^)]*)\)", text).group(1)
+    choices = re.search(r"--system',(?:required=True,)?choices=\(([^)]*)\)", text).group(1)   # P2: --physics-system or --system
     assert tuple(x.strip("'") for x in choices.split(",")) == datasets.SYSTEMS
     assert '"src/po_jepa/second_order.py"' in (ROOT/"tools/encode_v7.py").read_text(encoding="utf-8")
 

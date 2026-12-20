@@ -73,9 +73,17 @@ def test_knob_parses_on_every_scene_and_default_is_not_written(system):
 
 
 @pytest.mark.parametrize("system", variants.LAW_SYSTEMS)
-def test_law_systems_reject_the_encoder_knob(system):
+def test_law_systems_take_the_encoder_knob(system):
+    """P2 1385933 (2026-12-20): law systems take encoder (v1.4 scenes are encoded with V-JEPA 2.1, four-systems prereg 1.3);
+    the default vjepa2 is not written, so existing law dataset strings are unchanged; other encoders are refused."""
+    spec = variants._law.spec_versions(system)[-1]
+    base = f"{'horizon=64,' if spec == 4 else ''}prand=train,spec={spec}"
+    v = variants.parse(system, "encoder=vjepa21," + base)
+    assert v.encoder == "vjepa21" and "encoder=vjepa21" in variants.format(system, v)
+    assert variants.format(system, variants.parse(system, "encoder=vjepa2," + base)) == variants.format(system, variants.parse(system, base))
     with pytest.raises(ValueError, match="encoder"):
-        variants.parse(system, "encoder=vjepa21,prand=train,spec=" + str(variants._law.SPEC_VERSION))
+        variants.parse(system, "encoder=dinov2," + base)
+
 
 def test_canonical_strings_and_tags():
     spec = datasets.parse("pendulum~encoder=vjepa21,prand=train,tubelet=pair:2000")
