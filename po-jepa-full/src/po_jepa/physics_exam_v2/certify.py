@@ -222,7 +222,13 @@ def _system_layout(u, x, allocation):
         pools.append((lb, idx, int(alloc[lb])))
     cmap = registry.collapse({lb: n for lb, _, n in pools}, [lb for lb, _, _ in pools])
     cstrata = np.concatenate([np.full(n, cmap[lb], np.int64) for lb, _, n in pools])
-    return pools, cstrata
+    design = {"allocation": {lb: n for lb, _, n in pools}, "allocation_registered": allocation is not None,
+              "collapse": {lb: int(cmap[lb]) for lb, _, _ in pools},
+              "n_certification_by_scene": {sc: int(sum(1 for x in labels if registry.scene_of_label(x) == sc))
+                                           for sc in u.scenes},
+              "n_test_by_scene": {sc: int(sum(n for lb, _, n in pools if registry.scene_of_label(lb) == sc))
+                                  for sc in u.scenes}}
+    return pools, cstrata, design
 
 
 def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_method="bootstrap", proxies=True,
@@ -260,7 +266,7 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
         ncert[sc] = ref.shape[0]
     stage1 = [sc for sc in scenes if registry.unit(sc).kind == "scene"]
     systems = [sc for sc in scenes if registry.unit(sc).kind == "system"]
-    outer, inner, cstrata, ntest = {}, {}, {}, {}
+    outer, inner, cstrata, ntest, designs = {}, {}, {}, {}, {}
     for sc, child in zip(stage1, np.random.SeedSequence(mc_seed).spawn(len(stage1))):
         a, b = child.spawn(2)
         outer[sc] = np.random.default_rng(a).integers(0, ncert[sc], size=(draws, n_test))
@@ -268,8 +274,8 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
         cstrata[sc], ntest[sc] = None, n_test
     for sc in systems:
         u = registry.unit(sc)
-        pools, cstrata[sc] = _system_layout(u, inputs[next(s for s in slots if s.scene == sc)],
-                                            (allocation or {}).get(sc))
+        pools, cstrata[sc], designs[sc] = _system_layout(u, inputs[next(s for s in slots if s.scene == sc)],
+                                                         (allocation or {}).get(sc))
         a, b = np.random.SeedSequence([int(mc_seed), u.stream]).spawn(2)
         ra = np.random.default_rng(a)
         outer[sc] = np.concatenate([idx[ra.integers(0, idx.size, size=(draws, n))] for _, idx, n in pools], axis=1)
@@ -349,6 +355,7 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
     if not legacy:
         meta["units"] = list(units)
         meta["n_test_by_unit"] = {sc: int(v) for sc, v in ntest.items()}
+        meta["design"] = designs
     return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta, prox_p, prox_d, prox_d2)
 
 
@@ -578,6 +585,15 @@ def assign_tiers(sim):
     sizes_ok = all(v == registry.unit(sc).n_test for sc, v in meta.get("n_certification", {}).items())
     if "units" in meta:
         sizes_ok = sizes_ok and all(v == registry.unit(sc).n_test for sc, v in meta.get("n_test_by_unit", {}).items())
+        # a system is formal only with the registered (frozen) allocation and 200 certification and 200 test
+        # trajectories in every pooled scene (supplementary 1.4); system totals alone are not enough (Codex E3-1 P2)
+        for sc in meta["units"]:
+            if registry.unit(sc).kind != "system":
+                continue
+            d = meta.get("design", {}).get(sc, {})
+            sizes_ok = sizes_ok and bool(d.get("allocation_registered")) and all(
+                d.get(k, {}).get(x) == registry.N_PER_SCENE for k in ("n_certification_by_scene", "n_test_by_scene")
+                for x in registry.unit(sc).scenes)
     formal = (meta.get("p_method") == "bootstrap" and meta.get("draws", 0) >= MC_DRAWS
               and meta.get("boot", 0) >= stats.B and meta.get("n_test") == N_TEST and bool(meta.get("proxies"))
               and sizes_ok)
