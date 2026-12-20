@@ -21,6 +21,8 @@ because trajectory ids are per scene. Stratum label = the table's `stratum` colu
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from . import registry
@@ -44,10 +46,70 @@ def columns(table):
     cols = {k: np.asarray(v) for k, v in cols.items()}
     if "code" not in cols:
         raise ValueError("window table needs a 'code' (scene) column")
+    alias = {} if isinstance(table, dict) else (getattr(table, "meta", None) or {}).get("scene_alias") or {}
+    if alias:                               # a Stage 1 scene read from an E2 system unit (pendulum = O2)
+        cols["code"] = np.asarray([alias.get(str(c), str(c)) for c in cols["code"]])
     W = cols["code"].shape[0]
     cols.setdefault("earliest_ok", np.ones(W, bool))
     cols.setdefault("donor", np.zeros(W, np.int64))
     return cols
+
+
+class TableNotAdmissible(ValueError):
+    """A window table that a formal (or, for a wrong identity, any) E3 consumer must not read."""
+
+
+def table_identity_problems(meta, unit, split, formal):
+    """Why a window table's metadata does not name `unit` and `split` ([] if it does). Formal mode needs both fields
+    (E2 stage_windows writes them); development mode refuses only fields that are present and wrong."""
+    out = []
+    for key, want in (("system", unit), ("split", split)):
+        v = (meta or {}).get(key)
+        if v is None:
+            if formal:
+                out.append(f"window table has no {key!r} in its metadata (formal mode needs it)")
+        elif str(v) != str(want):
+            out.append(f"window table {key} {v!r} is not the requested {want!r}")
+    return out
+
+
+def load_e2_table(e2, unit, split, dev=False):
+    """(E2 WindowTable, folder) of a judgement unit, read through E2's checked loader pipeline.load_table (Codex E3-fix1
+    F1): the content sha256 (WindowTable.load), the budget stamp (check_stamp: smoke, fake encoder, budget, prior
+    draws) and the filter provenance (check_filter); then the table's own system and split must be the requested ones.
+    Formal by default; dev=True passes E2's development budget, so smoke / fake-encoder products are read (every result
+    built on them is exploratory). The pendulum is read from E2 unit O (scene O2 rows, codes relabelled through
+    meta.scene_alias in columns()). A unit E2 has no source for is readable in development mode only. Raises
+    TableNotAdmissible."""
+    from .e2 import pipeline as P
+    from .e2.slots import development_budget
+    from .e2.windows import WindowTable
+    from .e2_boundary import E2_SOURCE, e2_source
+    if unit in P.DIRNAME or unit in E2_SOURCE:
+        src, code = e2_source(unit)         # pendulum: E2 unit O, scene O2 (Codex E3-fix2 R2)
+        folder = P.unit_dir(e2, src)/split
+        try:
+            t = P.load_table(e2, src, split, development_budget() if dev else None)
+        except P.DevelopmentProduct as e:
+            raise TableNotAdmissible(str(e)) from e
+        if code is not None:
+            why = table_identity_problems(t.meta, src, split, formal=not dev)
+            if why:
+                raise TableNotAdmissible(f"{folder}: " + "; ".join(why))
+            t = t.select(np.asarray([str(c) == code for c in t.code]))
+            if not len(t):
+                raise TableNotAdmissible(f"{folder}: no window of scene {code} ({unit})")
+            t.meta.update(system=unit, e2_unit=src, scene_alias={code: unit})
+    else:
+        folder = Path(e2)/registry.SYSTEM_DIRNAME[unit]/split
+        if not dev:
+            raise TableNotAdmissible(f"{unit}: E2 has no checked loader for this unit (pipeline.DIRNAME); formal mode "
+                                     "does not read an unchecked window table")
+        t = WindowTable.load(folder)
+    why = table_identity_problems(t.meta, unit, split, formal=not dev)
+    if why:
+        raise TableNotAdmissible(f"{folder}: " + "; ".join(why))
+    return t, folder
 
 
 def _c(cols, name):

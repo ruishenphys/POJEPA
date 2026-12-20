@@ -313,7 +313,8 @@ def load_slot_inputs(e2_dir, system, allow_development=False) -> dict:
 
 def coverage_counts(e2_dir, system, budget=None) -> dict:
     """{slot key: dict(windows, trajectories, scenes={code: dict(applicable, trajectories, retained, legal)})} on the
-    test split, after the resolvability filter (certify.coverage_system)."""
+    test split, after the resolvability filter (certify.coverage_system). Double well: also crossing_trajectories, the
+    distinct trajectories with a scored barrier-crossing window (QA1: own branch, QA2: either branch; certify.coverage)."""
     system = unit_name(system)
     t = P.load_table(e2_dir, system, "test", budget)
     codes = P.pooled_codes(system)
@@ -334,5 +335,7 @@ def coverage_counts(e2_dir, system, budget=None) -> dict:
         out[Slot(system, q, H).key] = {
             "windows": int(rows.sum()),
             "trajectories": int(len({(str(c), int(i)) for c, i in zip(t.code[rows], t.trajectory_id[rows])})),
-            "scenes": scenes}
+            "scenes": scenes,
+            **({"crossing_trajectories": int(len(set(t.trajectory_id[rows & (t.crossing_any if q == "QA2" else t.crossing)]
+                                                     .tolist())))} if system == "double_well" else {})}
     return out

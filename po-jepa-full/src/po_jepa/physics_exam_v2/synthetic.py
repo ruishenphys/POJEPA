@@ -148,7 +148,8 @@ def window_table(unit_name, seed=0, per_scene=registry.N_PER_SCENE, horizons=(8,
     u = registry.unit(unit_name)
     scenes = u.scenes + (u.descriptive_scenes if include_descriptive else ())
     rows = {k: [] for k in ("code", "trajectory_id", "start", "horizon", "n_bodies", "eligible", "donor", "keep_qa1",
-                            "keep_qa2", "collision", "contact", "y_start", "y_end", "y_cf_end", "u_prime")}
+                            "keep_qa2", "collision", "contact", "y_start", "y_prev", "y_end", "y_cf_prev", "y_cf_end",
+                            "u_prime")}
     nmax = max((bodies or {}).get(s, 1 + i % 3) for i, s in enumerate(scenes))
     for i, sc in enumerate(scenes):
         nb = (bodies or {}).get(sc, 1 + i % 3)
@@ -175,6 +176,9 @@ def window_table(unit_name, seed=0, per_scene=registry.N_PER_SCENE, horizons=(8,
                     rows["y_start"].append(y0)
                     rows["y_end"].append(y0 + step)
                     rows["y_cf_end"].append(y0 + step + resp)
+                    # the tick before the end (E2 WindowTable.ARRAYS); no extra draws, so the other columns are unchanged
+                    rows["y_prev"].append(y0 + step*(h - 1)/h)
+                    rows["y_cf_prev"].append(y0 + (step + resp)*(h - 1)/h)
                     up = np.zeros((32, 2))
                     up[:h] = rng.uniform(-.5, .5, (h, 2))
                     rows["u_prime"].append(up)
@@ -186,9 +190,17 @@ def window_table(unit_name, seed=0, per_scene=registry.N_PER_SCENE, horizons=(8,
         return np.sqrt(np.where(keep[:, :, None], d*d, 0.).sum((1, 2)))
     cols["den_qa1"] = norm(cols["y_end"] - cols["y_start"])
     cols["den_qa2"] = np.where(cols["donor"] >= 0, norm(cols["y_cf_end"] - cols["y_end"]), 0.)
-    for k in ("y_start", "y_end", "y_cf_end"):
+    for k in ("y_start", "y_prev", "y_end", "y_cf_prev", "y_cf_end"):
         cols[k] = np.nan_to_num(cols[k])                     # E2 pads with zeros beyond n_bodies
     cols["group"] = cols["code"].copy()
+    # E2-fix4 columns (double-well barrier crossing; False elsewhere). Deterministic from (id, start), no extra draws, so the
+    # other columns are unchanged: own branch crosses on a third of the double-well rows, the u' branch (rows with a donor) on two thirds.
+    phase = (cols["trajectory_id"] + cols["start"]) % 3
+    dw = cols["code"] == "double_well"
+    cols["crossing"] = dw & (phase == 0)
+    cols["crossing_cf"] = dw & (phase != 2) & (cols["donor"] >= 0)
+    cols["crossing_any"] = cols["crossing"] | cols["crossing_cf"]
+    cols["well_changed"] = dw & (phase == 1) & (cols["donor"] >= 0)
     return cols
 
 

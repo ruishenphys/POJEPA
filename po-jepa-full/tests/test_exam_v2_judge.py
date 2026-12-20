@@ -10,7 +10,7 @@ SEEDS = (1703, 1704, 1705)
 
 
 @pytest.fixture(scope="module")
-def world():
+def world_base():
     rng = np.random.default_rng(11)
     truths, win = {}, {}
     for s in J.SLOTS:
@@ -18,7 +18,24 @@ def world():
         truths[s] = J.SlotTruth(np.arange(100, 100 + N), stats.cluster_sums(den, cl, N))
         win[s] = (den, cl)
     counts = stats.scene_draws({sc: N for sc in J.SCENES})        # the registered draws (B = 10000)
+    return rng.bit_generator.state, truths, win, counts
+
+
+@pytest.fixture
+def world(world_base):
+    """Per test: a fresh rng at the same state (the one right after the shared windows were drawn), so a test's answers
+    do not depend on which tests ran before it in the module or on the xdist schedule (Codex E3-fix1 F6). The windows,
+    truths and registered draws stay module-scoped (read only)."""
+    state, truths, win, counts = world_base
+    rng = np.random.Generator(np.random.PCG64())
+    rng.bit_generator.state = state
     return rng, truths, win, counts
+
+
+def test_world_rng_is_independent_of_test_order(world, world_base):
+    """F6 regression: whatever an earlier test drew, every test starts from the same rng state."""
+    assert world[0].bit_generator.state == world_base[0]
+    world[0].random(1000)
 
 
 def make(world, D, seeds=SEEDS, spread=0., r2_factor=1., slots=J.SLOTS, **kw):

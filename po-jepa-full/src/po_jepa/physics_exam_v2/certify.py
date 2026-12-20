@@ -569,6 +569,7 @@ def assign_tiers(sim):
                     reasons[si] = rs[si]
             rows[registry.unit(sim.slots[fam[0]].scene).family] = fr
         tau = tuple(tau)
+    family = {si: [sim.slots[i].key for i in fam] for fam in fams for si in fam}
     slots = []
     for si, s in enumerate(sim.slots):
         c = cond[si]
@@ -576,7 +577,8 @@ def assign_tiers(sim):
         for px, v in full.items():
             c["calibration"][px].update(v)
         entry = {"slot": s.key, "tier": tau[si], "certified": bool(adm[si]),
-                 "failing": reasons.get(si, []) if not adm[si] else [], "conditions": c}
+                 "failing": reasons.get(si, []) if not adm[si] else [], "conditions": c,
+                 "family": family[si]}       # the Holm family this slot was certified in (Codex E3-fix1 F2)
         entry["mc_interval95"] = _mc_intervals(c, sim.draws)     # Monte Carlo error only; not the annotation basis
         entry["borderline"] = None                                  # set by annotate_borderline (certification-set bootstrap)
         slots.append(entry)
@@ -625,6 +627,21 @@ def design_problems(record, unit, test_labels):
     if got != want:
         return [f"{unit}: test-table strata {got} != the registered allocation of the certification record {want}"]
     return []
+
+
+def slot_family(record, key):
+    """Slot keys of the Holm family slot `key` was certified in: the record's per-slot "family" (written since E3-fix2),
+    else (older records) the family of the record's own slots that holds it; None if the record lacks the slot. A
+    per-slot family that disagrees with the record's own slots is returned as None (not trusted)."""
+    derived = next((sorted(x.key for x in f) for f in families_of(_record_slots(record)) if key in {x.key for x in f}),
+                   None)
+    e = next((e for e in record.get("slots", []) if e.get("slot") == key), None)
+    if e is None or derived is None:
+        return None
+    fam = e.get("family")
+    if fam is None:
+        return derived
+    return sorted(fam) if sorted(fam) == derived else None
 
 
 def _record_slots(record):

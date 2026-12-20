@@ -53,7 +53,7 @@ def table(n, **kw):
     base = dict(trajectory_id=np.arange(n), code=np.array(["R1"]*n), group=np.array(["R1"]*n), n_bodies=np.ones(n, int),
                 start=np.full(n, 32), horizon=np.full(n, 8), eligible=~f, donor=np.zeros(n, int), y_start=z, y_prev=z,
                 y_end=z, y_cf_prev=z, y_cf_end=z, den_qa1=np.zeros(n), den_qa2=np.zeros(n), contact=f, collision=f,
-                keep_qa1=f, keep_qa2=f, u_prime=np.zeros((n, 32, 2)))
+                keep_qa1=f, keep_qa2=f, u_prime=np.zeros((n, 32, 2)), crossing=f, crossing_cf=f, crossing_any=f, well_changed=f)
     return windows.WindowTable(**{**base, **{k: np.asarray(v) for k, v in kw.items()}})
 
 
