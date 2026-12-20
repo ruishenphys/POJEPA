@@ -31,10 +31,16 @@ Steps (each writes into --out, a new directory):
     both horizons. Per trajectory of the population numerator and denominator (0 / 0 for a trajectory without kept windows)
     -> lc_eval.json
     (lc-eval/1, plus validation_ids per key) and examples.json (one window per key: start, truth and predicted positions).
+    LC2-fix4 (Codex LC2-fix3 P1 #1): step 4 runs in its own process, tools/lc_score.py (spec score_spec.json, result
+    score.json, log score.log): P2's load_predictor restores the job's dataset environment and must run before anything
+    imports po_jepa.datasets, which this process has already done. Every scoring dependency (E2 readers / scenes / bank /
+    windows / errors, E3 answers / scoring, P2 context_predict) is checked before training starts.
 """
 import argparse
 import hashlib
+import importlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -192,17 +198,24 @@ def check_training_run(training_run: Path, identity: dict) -> Path:
     differ = sorted(k for k in set(identity) | set(saved) if saved.get(k) != identity.get(k))
     if differ:
         raise ValueError(f"--training-run {training_run} is another run: {', '.join(f'{k}={saved.get(k)!r}' for k in differ)}")
-    job = training_run/"train"/"job.json"
-    if not job.is_file():
-        raise ValueError(f"--training-run {training_run}: no train/job.json (run.py writes it at the start of training)")
-    if True:
-        rec = json.loads(job.read_text(encoding="utf-8"))
-        for k in ("seed", "updates"):
-            if type(rec.get(k)) is not int or rec[k] != identity[k]:   # Codex LC2-fix1 P1: missing counts as a mismatch
-                raise ValueError(f"--training-run {training_run}: train/job.json has {k}={rec.get(k)!r}, not {identity[k]!r}")
-        if rec.get("no_test_eval") is not True:
-            raise ValueError(f"--training-run {training_run}: train/job.json is not a train-only run (no_test_eval)")
+    job = training_job(training_run/"train")
+    rec = json.loads(job.read_text(encoding="utf-8"))
+    for k in ("seed", "updates"):
+        if type(rec.get(k)) is not int or rec[k] != identity[k]:   # Codex LC2-fix1 P1: missing counts as a mismatch
+            raise ValueError(f"--training-run {training_run}: {job} has {k}={rec.get(k)!r}, not {identity[k]!r}")
+    if rec.get("no_test_eval") is not True:
+        raise ValueError(f"--training-run {training_run}: {job} is not a train-only run (no_test_eval)")
     return training_run/"train"
+
+
+def training_job(train_dir: Path) -> Path:
+    """job.json of a run.py --output directory, found by P2's own resolver (v7jobs._job_dir: run.py writes
+    <output>/run/job/job.json; Codex LC2-fix3 P2 #3)."""
+    from po_jepa.runtime import v7jobs
+    try:
+        return v7jobs._job_dir(train_dir)/"job.json"
+    except ValueError:
+        raise ValueError(f"no job.json under {train_dir} (run.py writes <output>/run/job/job.json at the start of training)") from None
 
 
 # ---------------------------------------------------------------- scoring (E2 windows + R1, E3 answers) ----
@@ -223,15 +236,76 @@ def fit_readers(folder, gen, population):
     return out
 
 
-def load_predictor(training_run, device):
-    """P2's registered-context predictor of a finished run (selected checkpoint), as a predict(zc, uc, uf, starts) callable."""
+SCORER = [sys.executable, str(ROOT/"tools"/"lc_score.py")]     # the scoring process (step 4)
+# every name step 4 uses (Codex LC2-fix3 P1 #2): checked by importing them before training starts
+SCORING_DEPENDENCIES = {
+    "po_jepa.physics_exam_v2.answers": ("answer_table", "concat"),
+    "po_jepa.physics_exam_v2.scoring": ("window_errors",),
+    "po_jepa.physics_exam_v2.e2.readers": ("fit_r1", "FIT_TICKS"),
+    "po_jepa.physics_exam_v2.e2.scenes": ("generator", "code_of"),
+    "po_jepa.physics_exam_v2.e2.bank": ("build",),
+    "po_jepa.physics_exam_v2.e2.windows": ("build", "apply_filter", "counts", "WindowTable"),
+    "po_jepa.physics_exam_v2.e2.errors": ("per_trajectory",),
+    "po_jepa.runtime.context_predict": ("load_predictor", "predict_windows", "Predictor"),
+}
+
+
+def check_scoring_dependencies() -> None:
+    missing = []
+    for name, attrs in SCORING_DEPENDENCIES.items():
+        try:
+            mod = importlib.import_module(name)
+        except ImportError as exc:
+            missing.append(f"{name} ({exc})")
+            continue
+        missing += [f"{name}.{a}" for a in attrs if not hasattr(mod, a)]
+    if not Path(SCORER[-1]).is_file():
+        missing.append(SCORER[-1])
+    if missing:
+        raise ValueError("the scoring chain is incomplete (merge E2 and E3): " + ", ".join(missing))
+
+
+def run_scoring(spec_path: Path, log_path: Path) -> int:
+    """Step 4 in a fresh process (tools/lc_score.py): it loads the P2 predictor before importing po_jepa.datasets."""
+    with open(log_path, "w", encoding="utf-8") as fh:
+        return subprocess.run([*SCORER, "--spec", str(spec_path)], stdout=fh, stderr=subprocess.STDOUT).returncode
+
+
+def predictor_callable(predictor):
+    """predict(zc, uc, uf, starts) for E3 answers.answer_table (numpy batches) from a P2 Predictor
+    (context_predict.predict_windows takes torch tensors and returns [B,H,256,1408] float32 on the CPU)."""
+    import torch
     from po_jepa.runtime import context_predict as cp
-    predictor = cp.load_predictor(Path(training_run), device=device)
+
+    def tensor(a):
+        return torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32))
 
     def predict(zc, uc, uf, starts):
-        return cp.predict_windows(predictor, zc, uc, uf, starts)
-    ident = getattr(predictor, "identity", None)
-    return predict, (ident() if callable(ident) else ident)
+        return cp.predict_windows(predictor, tensor(zc), tensor(uc), tensor(uf), [int(s) for s in starts]).numpy()
+    return predict
+
+
+def checkpoint_identity(predictor) -> dict:
+    """The selected checkpoint of the loaded run, from P2's Predictor.selected (the training report's validated best;
+    Codex LC2-fix3 P2 #4). A predictor without a selected checkpoint is refused."""
+    sel = getattr(predictor, "selected", None)
+    if not (isinstance(sel, dict) and type(sel.get("step")) is int and isinstance(sel.get("checkpoint"), str)
+            and isinstance(sel.get("checkpoint_sha256"), str)):
+        raise ValueError("the P2 predictor has no selected checkpoint (Predictor.selected: step, checkpoint, checkpoint_sha256)")
+    return dict(job_dir=str(predictor.job_dir), condition=predictor.condition, step=sel["step"],
+                checkpoint=sel["checkpoint"], checkpoint_sha256=sel["checkpoint_sha256"], validation_mean=sel.get("mean"))
+
+
+def score_all(spec: dict, predictor) -> dict:
+    """Step 4 for every key of the spec (run inside tools/lc_score.py after load_predictor)."""
+    predict = predictor_callable(predictor)
+    args = argparse.Namespace(features_root=Path(spec["features_root"]), batch=int(spec["batch"]))
+    scenes, examples, extra, cache = {}, {}, {}, {}
+    for key in spec["keys"]:
+        scenes[key], examples[key], extra[key] = score_key(args, key, [int(t) for t in spec["validation"][key]], predict, cache)
+    env = {k: os.environ.get(k, "") for k in ("PO_JEPA_DATASET", "PO_JEPA_MIXTURE", "PO_JEPA_SCENE_TRAIN_COUNTS",
+                                              "PO_JEPA_SMOKE_EVAL_COUNT", "PO_JEPA_NO_TEST_EVAL")}
+    return dict(scenes=scenes, examples=examples, scoring=extra, checkpoint=checkpoint_identity(predictor), environment=env)
 
 
 def score_key(args, key, population, predict, cache):
@@ -239,7 +313,6 @@ def score_key(args, key, population, predict, cache):
     Windows: E2 window table of the key's validation trajectories (registered starts, H = 8 and 16). Answers: E3
     answer_table with the run's predictor; each body-count group is answered with its own R1 (the group is the registered
     one: the learning curve has no routing step, its readers are fitted per group on these validation trajectories)."""
-    from po_jepa.physics_exam_v2 import answers, scoring
     from po_jepa.physics_exam_v2.e2 import bank, scenes, windows
     gen, scene = lio.split_key(key)
     folder = lio.dataset_folder(args.features_root, gen)
@@ -254,8 +327,18 @@ def score_key(args, key, population, predict, cache):
 
     def trajectory(tid):
         return np.asarray(lio.read_features(folder, tid)), np.asarray(G.traj(tid).u)
+    metrics, example = score_table(key, table, rdr, predict, trajectory, population, args.batch)
+    extra = dict(code=code, readers={g: r.record for g, r in rdr.items()}, windows=windows.counts(table),
+                 window_sha256=table.sha256())
+    return metrics, example, extra
+
+
+def score_table(key, table, rdr, predict, trajectory, population, batch):
+    """Metrics and the example window of one key's filtered E2 window table: E3 answers (R1 only, R2 = None) per
+    visible group, E3 per-window errors, per-trajectory sums (LC2-fix4: also run on a synthetic table by the tests)."""
+    from po_jepa.physics_exam_v2 import answers, scoring
     sheets = [answers.answer_table(table.select(table.group == g), predict, trajectory, {g: (rdr[g], None)},
-                                   lambda zc, g=g: g, counterfactual=True, batch=args.batch)
+                                   lambda zc, g=g: g, counterfactual=True, batch=batch)
               for g in sorted(set(table.group.tolist()))]
     sheet = answers.concat(sheets)
     metrics, example = {}, None
@@ -287,9 +370,7 @@ def score_key(args, key, population, predict, cache):
                            y_pred=sheet.y_r1[j, :n].tolist())
     if not ({"D_resp_T8", "D_resp_T16"} <= set(metrics)):
         metrics = {m: v for m, v in metrics.items() if not m.startswith("D_resp")}   # both horizons or neither (LC1)
-    extra = dict(code=code, readers={g: r.record for g, r in rdr.items()}, windows=windows.counts(table),
-                 window_sha256=table.sha256())
-    return metrics, example, extra
+    return metrics, example
 
 
 def errors_per_trajectory(values, window_trajectory, trajectory_ids, mask) -> list:
@@ -332,6 +413,11 @@ def main(argv=None) -> int:
         ap.error(str(exc))
     if args.out.exists():
         ap.error(f"--out must be a new directory: {args.out}")
+    try:
+        check_scoring_dependencies()      # before any training (Codex LC2-fix3 P1 #2)
+    except ValueError as exc:
+        print(f"lc_train_eval: {exc}", file=sys.stderr)
+        return 2
     args.features_root = args.features_root.resolve()
     try:
         train, validation, datasets_of = resolve(args, layout, counts)
@@ -367,17 +453,24 @@ def main(argv=None) -> int:
             return 1
         training_run = args.out/"train"
     t0 = time.time()
-    predict, checkpoint = load_predictor(training_run, args.device)
-    scenes, examples, extra, cache = {}, {}, {}, {}
-    for key in layout.scenes(args.system):
-        scenes[key], examples[key], extra[key] = score_key(args, key, validation[key], predict, cache)
+    spec = dict(system=args.system, keys=list(layout.scenes(args.system)), features_root=str(args.features_root),
+                validation={k: [int(t) for t in v] for k, v in validation.items()}, training_run=str(training_run),
+                device=args.device, batch=args.batch, result=str(args.out/"score.json"))
+    (args.out/"score_spec.json").write_text(lc.finite_json(spec)+"\n", encoding="utf-8")
+    print("+ scoring:", " ".join([*SCORER, "--spec", str(args.out/"score_spec.json")]), flush=True)
+    rc = run_scoring(args.out/"score_spec.json", args.out/"score.log")
+    if rc != 0 or not (args.out/"score.json").is_file():
+        print(f"scoring failed with exit {rc}; see {args.out/'score.log'}", file=sys.stderr)
+        return 1
+    scored = json.loads((args.out/"score.json").read_text(encoding="utf-8"))
+    scenes, examples, extra, checkpoint = scored["scenes"], scored["examples"], scored["scoring"], scored["checkpoint"]
     timings["eval_seconds"] = round(time.time()-t0, 1)
     record = dict(schema=lc.EVAL_SCHEMA, system=args.system, seed=args.seed, role=role, scene_train_counts=counts,
                   scenes=scenes, validation_ids={k: list(v) for k, v in validation.items()},
                   arm=cfg["arm"], scale=cfg["scale"], updates=cfg["updates"], training_run=str(training_run),
                   train_command=cmd if args.training_run is None else None,
                   checkpoint=checkpoint, subset_sha256={k: v["ids_sha256"] for k, v in subset["scenes"].items()},
-                  scoring=extra, timings=timings,
+                  scoring=extra, scoring_environment=scored.get("environment"), timings=timings,
                   **({"smoke_eval_count": cfg["smoke_eval_count"]} if "smoke_eval_count" in cfg else {}))
     name = FREE_RECORD if role == "free" else "lc_eval.json"
     path = args.out/name

@@ -122,14 +122,23 @@ def _check(num, den):
     return num, den
 
 
-def boot_ratio(num, den, counts):
+def boot_ratio(num, den, counts, strata=None):
     """Ratio-of-sums statistics for k columns. num, den [n] or [n, k]; counts [B, n] (multinomial counts).
+
+    strata [n] (optional): collapsed stratum index of every cluster (registry.strata_ids). With more than one stratum
+    the counts must resample within strata (every row sums to n_h inside stratum h) and the standard errors are the
+    stratified linearised ones of the supplementary prereg section 6:
+        se = sqrt(sum_h n_h/(n_h-1) sum_{i in h} (rho_i - rho_bar_h)^2) / sum_i M_i,   rho_i = num_i - D den_i,
+    on the observed data and, with weights w_bi (rho_bar*_h = sum_{i in h} w_bi rho*_i / n_h), on every resample.
+    One stratum (or strata=None) is the unstratified formula below, bit for bit.
 
     Returns Boot. Variance of a resample: n/(n-1) * sum_i w_bi (num_i - D*_b den_i)^2 / (sum_i w_bi den_i)^2,
     evaluated in expanded form with three matrix products and recomputed directly where cancellation would cost more
     than ~1e-8 relative precision (so the 1e-9 zero-se tolerance is meaningful)."""
     num, den = _check(num, den)
     counts = np.asarray(counts)
+    if strata is not None and np.unique(np.asarray(strata)).size > 1:
+        return _boot_ratio_stratified(num, den, counts, np.asarray(strata, np.int64))
     n, k = num.shape
     if counts.ndim != 2 or counts.shape[1] != n:
         raise ValueError(f"counts {counts.shape} do not match {n} clusters")
@@ -163,6 +172,60 @@ def boot_ratio(num, den, counts):
         ss[rows, cols] = (w[rows]*r*r).sum(1)
     with np.errstate(invalid="ignore", divide="ignore"):
         se_star = np.where(zero, np.nan, np.sqrt(f*np.maximum(ss, 0.))/wd)
+    return Boot(d_hat, se_hat, d_star, se_star, zero, defined, n)
+
+
+def _boot_ratio_stratified(num, den, counts, strata):
+    n, k = num.shape
+    if strata.shape != (n,):
+        raise ValueError(f"strata {strata.shape} do not match {n} clusters")
+    if counts.ndim != 2 or counts.shape[1] != n:
+        raise ValueError(f"counts {counts.shape} do not match {n} clusters")
+    if not np.isfinite(counts).all() or (counts < 0).any() or (counts != np.round(counts)).any():
+        raise ValueError("counts must be non-negative integers")
+    groups = [np.nonzero(strata == h)[0] for h in np.unique(strata)]
+    for g in groups:
+        if g.size < 2:
+            raise ValueError("every stratum needs at least two clusters")
+        if (counts[:, g].sum(1) != g.size).any():
+            raise ValueError("stratified counts must resample n_h clusters within every stratum")
+    c = np.maximum(np.abs(num).max(0), den.max(0))
+    c = np.where(c > 0, c, 1.)
+    num, den = num/c, den/c
+    w = counts.astype(np.float64)
+    s_den = den.sum(0)
+    defined = s_den > 0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        d_hat = np.where(defined, num.sum(0)/s_den, np.nan)
+        res = num - d_hat*den
+        var = np.zeros(k)
+        for g in groups:
+            rg = res[g] - res[g].mean(0)
+            var = var + g.size/(g.size - 1.)*(rg*rg).sum(0)
+        se_hat = np.where(defined, np.sqrt(var)/s_den, np.nan)
+    wn, wd = w@num, w@den
+    zero = wd <= 0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        d_star = np.where(zero, np.nan, wn/wd)
+    var_star = np.zeros_like(d_star)
+    for g in groups:
+        wg, ng, dg = w[:, g], num[g], den[g]
+        s1n, s1d = wg@ng, wg@dg
+        wnn, wnd, wdd = wg@(ng*ng), wg@(ng*dg), wg@(dg*dg)
+        with np.errstate(invalid="ignore"):
+            s1 = s1n - d_star*s1d
+            ss = wnn - 2*d_star*wnd + d_star*d_star*wdd - s1*s1/g.size
+            scale = wnn + d_star*d_star*wdd
+            bad = ~zero & (ss <= _CANCEL*scale)
+        if bad.any():
+            rows, cols = np.nonzero(bad)
+            r = ng[:, cols].T - d_star[rows, cols][:, None]*dg[:, cols].T      # [m, n_h]
+            wr = wg[rows]
+            mean = (wr*r).sum(1, keepdims=True)/g.size
+            ss[rows, cols] = (wr*(r - mean)**2).sum(1)
+        var_star = var_star + g.size/(g.size - 1.)*np.maximum(np.nan_to_num(ss), 0.)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        se_star = np.where(zero, np.nan, np.sqrt(var_star)/wd)
     return Boot(d_hat, se_hat, d_star, se_star, zero, defined, n)
 
 
