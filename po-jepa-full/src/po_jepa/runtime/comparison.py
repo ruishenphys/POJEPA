@@ -1096,6 +1096,20 @@ def attention_operator_norm(model, raw, grid):
         dense.scatter_add_(2, index, weights)
         return torch.linalg.matrix_norm(dense, 2)
 
+def _snapshot_origin() -> tuple[int, int]:
+    """只读快照（BE、INV、LF-4）用的验证窗口：第一条验证轨迹，起点 0。CTX32（Stage 1 学习曲线冒烟 2026-12-20）：登记上下文数据集的
+    起点区间是 [32, 56]，起点 0 不合法（LF-4 自检因此报错停训，BE、INV 快照只记 error）；那里改用这条轨迹最早可用的起点
+    （datasets.earliest_start：M1、M2 是 32，M3 按轨迹），没有可用起点的轨迹跳过，取第一条有的。别的数据集和以前相同。"""
+    ids = data.datasets.validation_ids()
+    if not data.datasets.registered_context():
+        return ids[0], 0
+    for trajectory_id in ids:
+        try:
+            return trajectory_id, data.datasets.earliest_start(trajectory_id)
+        except ValueError:
+            continue
+    raise ValueError("no validation trajectory has a usable start in the registered-context dataset")
+
 def stability_snapshot(model, features, device):
     """BE（原 STAB 的写法）：验证点上的只读观测，不参与选点，不改参数、梯度、模式和全局随机数；写进 validations/<步>/stability.json。
 
@@ -1120,7 +1134,7 @@ def stability_snapshot(model, features, device):
             record["unconstrained_sigma"] = {name: _spectral_norm(layer.weight) for name, layer in (
                 ("p_in", model.p_in), ("p_out", model.p_out), ("token_b_net.0", dynamics.token_b_net[0]),
                 ("token_b_net.2", dynamics.token_b_net[2])) if isinstance(layer, (torch.nn.Linear, InverseReadIn, InverseReadOut))}
-            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in (1., 2., 4., 8.)]
+            rows = [data.WindowQuery(*_snapshot_origin(), duration) for duration in (1., 2., 4., 8.)]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
             raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])
@@ -1465,7 +1479,7 @@ def readout_restart_snapshot(model, features, device):
                                                         frobenius=torch.linalg.matrix_norm(perpendicular).item())
                     # Codex INV1：平行分量 UᵀG 不进前向、梯度为 0，但 AdamW 的逐坐标缩放会让它漂；记下大小
                     record["free_parallel_frobenius"] = torch.linalg.matrix_norm(u.T@free).item()
-            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in RESTART_DURATIONS]
+            rows = [data.WindowQuery(*_snapshot_origin(), duration) for duration in RESTART_DURATIONS]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
             raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])
@@ -1512,7 +1526,7 @@ def lifted_flow_snapshot(model, features, device):
     try:
         model.eval()
         with torch.no_grad():
-            rows = [data.WindowQuery(data.datasets.validation_ids()[0], 0, duration) for duration in LIFTED_FLOW_DURATIONS]
+            rows = [data.WindowQuery(*_snapshot_origin(), duration) for duration in LIFTED_FLOW_DURATIONS]
             windows = data.load_windows(features, rows, split="validation", device=str(device))
             raw = cat_observations([w.inputs.raw_z for w in windows])
             controls = data.stack_controls([w.inputs.controls for w in windows])

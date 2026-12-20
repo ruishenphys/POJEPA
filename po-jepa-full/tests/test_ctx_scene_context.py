@@ -13,6 +13,7 @@ import os
 
 import numpy as np
 import pytest
+from pathlib import Path
 import torch
 
 from po_jepa import datasets, scene_context as sc
@@ -1163,3 +1164,27 @@ def test_every_scene_parameter_has_a_monitoring_group(frames, time):
     groups = {monitors.group_of(n) for n, _ in model.named_parameters()}
     assert "scene_modulation" in groups
     assert ("scene_encoder" in groups) == (frames > 0)
+
+
+def test_snapshot_origin_follows_the_registered_context(monkeypatch):
+    """Stage 1 LC smoke 2026-12-20: the BE / INV / LF-4 snapshots hard-coded start tick 0, which is outside [32, 56] on a registered-context
+    dataset, so LF-4 stopped ctx32 training at the first validation point (BE / INV only recorded an error). They now share one origin."""
+    import re
+    from po_jepa.runtime import data
+    monkeypatch.setattr(data.datasets, "validation_ids", lambda: (7, 8, 9))
+    monkeypatch.setattr(data.datasets, "registered_context", lambda: False)
+    assert comparison._snapshot_origin() == (7, 0)                                  # other datasets: unchanged
+    monkeypatch.setattr(data.datasets, "registered_context", lambda: True)
+
+    def earliest(trajectory_id):
+        if trajectory_id == 7:
+            raise ValueError("no usable prediction start")
+        return {8: 41, 9: 32}[trajectory_id]
+    monkeypatch.setattr(data.datasets, "earliest_start", earliest)
+    assert comparison._snapshot_origin() == (8, 41)                                 # first trajectory with a usable start
+    monkeypatch.setattr(data.datasets, "earliest_start", lambda i: (_ for _ in ()).throw(ValueError("none")))
+    with pytest.raises(ValueError, match="no validation trajectory has a usable start"):
+        comparison._snapshot_origin()
+    source = Path(comparison.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"WindowQuery\([^)]*validation_ids\(\)\[0\],\s*0,", source)
+    assert source.count("WindowQuery(*_snapshot_origin(), duration)") == 3
