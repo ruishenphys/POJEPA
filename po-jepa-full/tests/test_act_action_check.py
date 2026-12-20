@@ -1045,8 +1045,8 @@ def test_gpu_task_sheet_commands(tmp_path):
         for needed in (getattr(a, "truth", None), getattr(a, "probe", None), getattr(a, "model", None)):
             assert needed is None or str(needed) in made, (name, needed)
         assert a.split in str(a.truth) and a.split in str(a.output) and str(a.features).endswith("-2000")
-        scene = str(a.features).rsplit("/", 1)[1][:-5]
-        assert f"/{scene}" in str(a.truth) and (a.command == "evaluate" or (f"/{scene}/" in str(a.job) and a.cross_version))
+        scene = Path(a.features).name[:-5]
+        assert scene in Path(a.truth).parts and (a.command == "evaluate" or (scene in Path(a.job).parts and a.cross_version))
     runs = [a for _, a in parsed if a.command == "run"]
     assert len(runs) == 44 and all(a.probe is not None for a in runs)
     assert sum(a.ac_checkpoint is not None for a in runs) == 6 == sum(str(a.job).endswith("/vjepa2_ac") for a in runs)
