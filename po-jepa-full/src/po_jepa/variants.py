@@ -153,7 +153,9 @@ PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
 # tubelet（编码方式）、horizon（长时程）、worlds（世界数 K，只用于 L 档的数据量实验）、shape（几何 / 个数留出，见各系统 SHAPES）。
 # 与 PAIR_SYSTEMS 分开：PAIR_SYSTEMS 是 S23b/TT2 场景的名单，读出口径、探针、规划按它分支，规律审计系统都还没接
 LAW_SYSTEMS = _law.IMPLEMENTED
-LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape")
+# P2（2026-12-20）：加 encoder（ENC21 的冻结编码器）：v1.4 的场景用 V-JEPA 2.1 编码（四系统预登记 §1.3 主编码器），默认 vjepa2
+# 不写进规范字符串，所以已有的规律审计数据集串、目录、缓存逐位不变
+LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape", "encoder")
 
 
 @dataclass(frozen=True)
@@ -582,6 +584,8 @@ def _validate_law(system: str, v: Variant) -> None:
         raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
+    if v.encoder not in ENCODERS:
+        raise ValueError(f"调节项越界：encoder ∈ {ENCODERS}")
     if type(v.horizon) is not int or v.horizon not in HORIZONS:
         raise ValueError(f"调节项越界：horizon ∈ {HORIZONS}")
     if v.worlds is not None and (type(v.worlds) is not int or v.worlds not in _law.WORLDS):

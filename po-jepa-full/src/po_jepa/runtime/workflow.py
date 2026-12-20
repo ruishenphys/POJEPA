@@ -281,6 +281,19 @@ def write_v7_calibration(values,source):
     return path
 
 
+def _approved_train_caches(features):
+    """TT5-fix1 的整套缓存核验。P2：混合数据（系统级训练）下逐个数据集在 scoped 里核 <root>/<tag>，返回 {tag: 核验结果}；
+    没开混合数据时和以前一样返回一份。"""
+    mixture=data.datasets.mixture()
+    if mixture is None:
+        return data.approved_cache_metadata(Path(features),splits=('train',))
+    out={}
+    for spec in mixture.components:
+        with data.datasets.scoped(spec):
+            out[spec.tag]=data.approved_cache_metadata(data.features_root(Path(features),spec),splits=('train',))
+    return out
+
+
 def calibrate_sigma_z(features,config,approved=None):
     """v7：在本数据集训练段的真实特征上标定建图带宽 σ_z（与 v4 real_feature_probe 相同规则）。
 
@@ -298,7 +311,11 @@ def calibrate_sigma_z(features,config,approved=None):
     q=(u*torch.where(r.diagonal()<0,-1.,1.)).T
     off=~torch.eye(256,dtype=torch.bool);pairs=[]
     # CTX32：登记上下文数据集的窗口都从 tick 32 起，σ_z 取同样平移后的帧（32、42、52）；其余数据集 shift = 0，和以前相同
-    shift=data.datasets.REGISTERED_CONTEXT_TICKS if mixture is None and data.datasets.registered_context() else 0
+    # P2：混合数据里全是登记上下文数据集（系统级训练）时同样平移 32；混着有和没有的混合数据不收
+    registered=[data.datasets.registered_context(spec) for spec in specs]
+    if any(registered) and not all(registered):
+        raise ValueError('混合数据里一部分是登记上下文数据集、一部分不是：σ_z 的帧位置不统一，不标定')
+    shift=data.datasets.REGISTERED_CONTEXT_TICKS if all(registered) else 0
     for spec,tid in rows:
         for tick in cal['sigma_z_ticks']:
             if mixture is None and data.datasets.registered_context():
@@ -306,11 +323,16 @@ def calibrate_sigma_z(features,config,approved=None):
                                                  duration_cycles=1.,expected_split='train',device='cpu')
             elif mixture is None:   # 关时和以前逐字相同
                 w=data.cache.read_window(Path(features)/f'{tid:04d}',start_tick=tick,duration_cycles=1.,expected_split='train',device='cpu')
+            elif shift:
+                with data.datasets.scoped(spec):
+                    w=data.context_cache.read_window(data.features_root(Path(features),spec)/f'{tid:04d}',start_tick=tick+shift,
+                                                     duration_cycles=1.,expected_split='train',device='cpu')
             else:
                 with data.datasets.scoped(spec):
                     w=data.cache.read_window(data.features_root(Path(features),spec)/f'{tid:04d}',start_tick=tick,
                                              duration_cycles=1.,expected_split='train',device='cpu')
-            if approved is not None and w.provenance['actual_manifest_sha256']!=approved['manifest_sha256_by_id'][tid]:
+            ok=approved if mixture is None or approved is None else approved[spec.tag]   # P2：混合数据按数据集核
+            if ok is not None and w.provenance['actual_manifest_sha256']!=ok['manifest_sha256_by_id'][tid]:
                 raise ValueError(f'轨迹 {tid} 的 manifest 和已核的整套缓存不一致：σ_z 不标定')
             z=w.inputs.raw_z[0].double()@q.T
             pairs.append((z[:,None]-z[None]).square().sum(-1)[off])
@@ -418,7 +440,7 @@ def _calibrate_weights(features,output,device,delivery_manifest_sha256=None):
             raise ValueError(f'{path.name} is a finished calibration and may have been read by formal runs (prereg item 31(a)(iv)); '
                              'calibrate does not rewrite it. Ask Jerry before recalibrating (move the old file aside as a record).')
     # TT5-fix1（Codex TT5 P1）：σ_z 直接读窗口，先核整套缓存（沙盒还核生成器版本），再逐窗口核 manifest，旧缓存不能写进标定
-    approved=data.approved_cache_metadata(Path(features),splits=('train',)) if checks.is_v7() else None
+    approved=_approved_train_caches(features) if checks.is_v7() else None
     output.mkdir(parents=True,exist_ok=False)
     if checks.is_v7():
         sigma=calibrate_sigma_z(features,checks.load_protocol(),approved=approved)

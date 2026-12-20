@@ -25,6 +25,14 @@ def _open_files(parser):
                      f'请先 ulimit -n {OPEN_FILES}（或让管理员调高硬上限）再跑')   # 16 §5：补跑子命令交给 po_jepa.runtime.addon.entry，v7 的 cli.py 不动
 
 
+def _stage1_anchor(system):
+    """P2：物理系统的锚数据集串（po_jepa.stage1_systems.SYSTEM_SCENES 的第一个）；在本进程里按源码目录导入，不碰已安装的旧版本。"""
+    src=str(Path(__file__).resolve().parent/'src')
+    if src not in sys.path:sys.path.insert(0,src)
+    from po_jepa import stage1_systems
+    return stage1_systems.SYSTEM_SCENES[system][0]
+
+
 def main(argv=None):
     """只启动当前解释器的唯一运行实现；help没有缓存、权重或GPU访问。"""
     parser=argparse.ArgumentParser(description=__doc__)
@@ -35,12 +43,17 @@ def main(argv=None):
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--training-run',type=Path)
     parser.add_argument('--resume-from',type=Path)
-    parser.add_argument('--seed',type=int,choices=(1703,1704,1705),default=1703,help='预登记种子；calibrate 只用 1703')
-    parser.add_argument('--system',required=True,choices=('double_well','van_der_pol','multi_particle','advection_diffusion','landscape','gray_scott','push','pendulum','bouncing_balls','wave','cart_pole','spring_chain','tabletop','oscillator_net','forced_bodies','unequal_collisions','projectile','spring_oscillator','open_chain','tilt_single_puck','tilt_many_pucks','push_single_puck','push_all_pucks','push_one_puck_of_many','fixed_axis_wheel','rolling_incline'),
+    parser.add_argument('--seed',type=int,choices=(1703,1704,1705,2703,2704),default=1703,help='预登记种子；calibrate 只用 1703；P2：2703、2704 只给学习曲线（探索性）')
+    parser.add_argument('--system',choices=('double_well','van_der_pol','multi_particle','advection_diffusion','landscape','gray_scott','push','pendulum','bouncing_balls','wave','cart_pole','spring_chain','tabletop','oscillator_net','forced_bodies','unequal_collisions','projectile','spring_oscillator','open_chain','tilt_single_puck','tilt_many_pucks','push_single_puck','push_all_pucks','push_one_puck_of_many','fixed_axis_wheel','rolling_incline'),
                         help='v7：物理系统')
     parser.add_argument('--variant',default='',help='v7 可调数据集的调节项，例如 gain=2,axes=x；须与编码时相同（见 src/po_jepa/variants.py）')
-    parser.add_argument('--trajectories',type=int,required=True,choices=(200,500,2000,8000),help='v7：轨迹总条数（划分 80/10/10；8000 = 2000 条的数据集加 6000 条只进训练段，验证段、测试段和标定沿用 2000 条，见 po_jepa/datasets.py）')
-    parser.add_argument('--updates',type=int,required=True,choices=(2000,10000,20000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32）')
+    parser.add_argument('--trajectories',type=int,choices=(200,500,2000,8000),help='v7：轨迹总条数（划分 80/10/10；8000 = 2000 条的数据集加 6000 条只进训练段，验证段、测试段和标定沿用 2000 条，见 po_jepa/datasets.py）')
+    parser.add_argument('--updates',type=int,required=True,choices=(500,2000,10000,20000),help='v7：每个条件的训练步数（2000 试跑，10000 正式；20000 = 规模阶梯的“训练量放大”，微批 32；P2：500 = 端到端冒烟档，微批 32，不进正式结果）')
+    # P2（2026-12-20，Stage 1 系统级训练）：按物理系统训练（四系统预登记：每个 (臂, 种子, 系统) 一个模型，系统内各场景合并训练）
+    parser.add_argument('--physics-system',choices=('kinematics','newton','collisions','rotation','vibration'),help='P2：按物理系统训练（po_jepa/stage1_systems.py 的 SYSTEM_SCENES，每个训练场景一个 v1.4 数据集串，混合数据名就是系统名，锚数据集自动设）；不再写 --system/--variant/--trajectories/--mixture；--features-root 下每个场景一个子目录 <数据集标签>；设 PO_JEPA_MIXTURE 和 PO_JEPA_DATASET')
+    parser.add_argument('--scene-train-counts',help='P2：每场景训练条数 <键>=<n>,…（键 = 生成器名，多场景生成器写 <生成器>/<场景>；训练编号 = physlaw.textbook.train_ids(n)，多场景按编码缓存的场景标签过滤；没写的数据集照旧 1600 条；验证、测试段不变；不进标定名）；设 PO_JEPA_SCENE_TRAIN_COUNTS')
+    parser.add_argument('--smoke-eval-count',type=int,help='P2：端到端冒烟档，每个数据集的验证段、测试段只取开头这么多条（1…200）；只和 --updates 500 一起用，不进任何正式结果；设 PO_JEPA_SMOKE_EVAL_COUNT')
+    parser.add_argument('--threads',type=int,help='P2：子进程的 CPU 线程数（torch.set_num_threads、OMP/MKL）；同机多进程时按 CPU 核数 ÷ 进程数写；设 PO_JEPA_THREADS')
     parser.add_argument('--condition',choices=('po_jepa_full','po_jepa_no_consistency','matched_transformer','identity',
                         'vjepa2_ac_small','vjepa2_ac','po_jepa_time_only','po_jepa_space_only','transformer_consistency',
                         'fixed_fourier','koopman','po_jepa_rollout_sup','dino_wm_small','jepa_wm_small','painter_only'),help='v7：run/resume/evaluate 每次只跑一个条件，可并行提交（po_jepa_time_only 起 6 个是补跑的新条件，07 §2.6、08 §6；dino_wm_small、jepa_wm_small 是 DINO-WM、JEPA-WM 参数匹配基线，2026-11-25；painter_only 是只有画图部分的训练臂，只在 --scale 档位下，AUDIT1 #7，2026-12-05）')
@@ -101,6 +114,22 @@ def main(argv=None):
     parser.add_argument('--expansion-budget-rule',choices=('fixed','sim'),help='CTX：BE 预算 L（默认 fixed = 协议里的 0.4；sim = max(0.4, 1.2 × 训练数据各数据集的仿真器发散率)，表在 configs/expansion_budget/simulator_rates.yaml，Jerry 2026-12-15 定）；只接 --bounded-expansion be；改前向，要重新 calibrate（标定文件名加 ~Lsim）；设 PO_JEPA_EXPANSION_BUDGET_RULE')
     parser.add_argument('--mixture',help='CTX：混合数据清单 configs/mixture/<名字>.yaml（例如 classical9）；--system/--variant/--trajectories 要写清单里第一个数据集（锚）；--features-root 下每个数据集一个子目录 <数据集标签>；只接 --structure lf / lf-drive；标定整份混合数据一次；设 PO_JEPA_MIXTURE')
     args=parser.parse_args(argv)
+    if args.physics_system:
+        # P2：系统级训练的锚数据集和混合数据由 po_jepa.stage1_systems 定，命令行不另写
+        if args.system or args.variant or args.trajectories or args.mixture or args.id_space:
+            parser.error('--physics-system 不和 --system/--variant/--trajectories/--mixture/--id-space 一起写：数据集由 po_jepa/stage1_systems.py 定')
+        anchor=_stage1_anchor(args.physics_system)
+        scene,_,count=anchor.rpartition(':');args.system,_,args.variant=scene.partition('~');args.trajectories=int(count)
+        args.mixture=args.physics_system
+    elif args.system is None or args.trajectories is None:
+        parser.error('要写 --system 和 --trajectories（或者用 --physics-system 按物理系统训练）')
+    if args.smoke_eval_count is not None and (args.updates!=500 or not 1<=args.smoke_eval_count<=200):
+        parser.error('--smoke-eval-count 只用于端到端冒烟：要和 --updates 500 一起写，取 1…200')
+    if args.updates==500 and args.command in ('calibrate-addon','check-addon','equal-step','d4','spectral-gap'):
+        parser.error(f'{args.command} 不收冒烟档 --updates 500')
+    if args.seed in (2703,2704) and args.command not in ('run','resume','evaluate','check'):
+        parser.error('种子 2703、2704 只给学习曲线的 run/resume/evaluate/check')
+    if args.threads is not None and args.threads<1:parser.error('--threads 至少是 1')
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
     if args.output.exists():parser.error('--output必须是新目录，不能覆盖旧结果')
@@ -143,6 +172,15 @@ def main(argv=None):
     env['PO_JEPA_PROTOCOL']='v7'
     env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}{'of'+str(args.id_space) if args.id_space else ''}"
     env['PO_JEPA_UPDATES']=str(args.updates)
+    if args.scene_train_counts:
+        env['PO_JEPA_SCENE_TRAIN_COUNTS']=args.scene_train_counts
+        env['PO_JEPA_FEATURES_ROOT']=str(Path(args.features_root).resolve())   # P2：多场景生成器按编码缓存的场景标签过滤
+    elif env.get('PO_JEPA_SCENE_TRAIN_COUNTS'):
+        parser.error('环境变量 PO_JEPA_SCENE_TRAIN_COUNTS 只能和 --scene-train-counts 一起用：unset 它或在命令里写明')
+    if args.smoke_eval_count is not None:env['PO_JEPA_SMOKE_EVAL_COUNT']=str(args.smoke_eval_count)
+    elif env.get('PO_JEPA_SMOKE_EVAL_COUNT'):parser.error('环境变量 PO_JEPA_SMOKE_EVAL_COUNT 只能和 --smoke-eval-count 一起用')
+    if args.threads is not None:
+        for name in ('PO_JEPA_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS'):env[name]=str(args.threads)
     for flag,name,value in (('--temporal-partition','PO_JEPA_TEMPORAL_PARTITION',args.temporal_partition),
                             ('--readout-init','PO_JEPA_READOUT_INIT',args.readout_init),
                             ('--modes','PO_JEPA_MODES',args.modes),('--complement','PO_JEPA_COMPLEMENT',args.complement),

@@ -112,7 +112,13 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     if not set(splits) <= set(encoded):
         raise ValueError(f"{spec.tag} 只编码了 {encoded}，不能用于 {tuple(splits)}（变体测试集只能评测）")
     expected = {t for name in encoded for t in spec.split_range(name)}
-    if len(records) != len(expected) or set(manifests) != expected:
+    if spec.train_override is not None:
+        # P2：每场景训练条数（训练编号覆盖）：缓存可以多编（更长的训练前缀、多场景生成器的其他场景），这次用到的编号必须都在
+        if not expected <= set(manifests):
+            raise ValueError(f"v7 trajectory manifest inventory incomplete: {len(expected-set(manifests))} ids of this run's "
+                             f"{spec.tag} are not encoded")
+        manifests = {t: manifests[t] for t in sorted(expected)}
+    elif len(records) != len(expected) or set(manifests) != expected:
         raise ValueError("v7 trajectory manifest inventory incomplete")
     return dict(encode_report_sha256=digest, system=spec.system, dataset_count=spec.count,
                 **({"variant": spec.variant} if spec.variant else {}),
@@ -176,14 +182,20 @@ def validation_queries() -> list:
                     for start in datasets.registered_start_ticks(tid) for duration in (1., 2., 4., 8.)]
         return [WindowQuery(tid, start, duration) for tid in datasets.validation_ids()
                 for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
-    per = max(1, datasets.VALIDATION_TRAJECTORIES//len(mixture.components))
+    registered = [datasets.registered_context(spec) for spec in mixture.components]
+    if any(registered) and not all(registered):
+        raise ValueError("a mixture mixes registered-context datasets with others: validation starts are undefined")
+    # P2：登记上下文数据集组成的混合数据（系统级训练）每个数据集取 max(1, 50 // 数据集数) 条、每条两个登记起点，总数仍约 400 窗
+    total = datasets.REGISTERED_VALIDATION_TRAJECTORIES if all(registered) else datasets.VALIDATION_TRAJECTORIES
+    per = max(1, total//len(mixture.components))
     rows = []
     for spec in mixture.components:
         ids = datasets.validation_ids(spec)
         step = len(ids)/per
         for tid in [ids[int(i*step)] for i in range(per)]:
+            starts = datasets.registered_start_ticks(tid, spec) if all(registered) else (0, 5, 10, 15, 20)
             rows += [MixtureWindowQuery(tid, start, duration, dataset=spec.tag)
-                     for start in (0, 5, 10, 15, 20) for duration in (1., 2., 4., 8.)]
+                     for start in starts for duration in (1., 2., 4., 8.)]
     return rows
 
 

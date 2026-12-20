@@ -61,7 +61,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PROTOCOL_ENV = "PO_JEPA_PROTOCOL"
 UPDATES_ENV = "PO_JEPA_UPDATES"
 # SCALE（2026-12-04，Jerry 卡上定规模阶梯用“训练量放大”跑）：20000 = 微批 32、2 万步（configs/train/v7.yaml 的 schedules）
-V7_UPDATES = (2000, 10000, 20000)
+V7_UPDATES = (500, 2000, 10000, 20000)   # P2：500 = 端到端冒烟档（不进任何正式结果）
 
 def is_v7() -> bool:
     """run.py 的 v7 命令设置 PO_JEPA_PROTOCOL=v7；未设置时与 v6 完全相同。"""
@@ -487,8 +487,10 @@ def v7_variant() -> dict:
             # CTX32：32 tick 上下文只给每个窗口起点前都有完整 32 tick 的数据集；33 步的数据集起点 ≤ 20，上下文必然不全
             raise ValueError(f"{SCENE_CONTEXT_ENV}=32 needs a registered-context dataset (law-audit system with horizon=64, or double_well/pendulum with horizon=64,schedule=v13); "
                              f"{datasets.active().tag} is not one")
-        if int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is not None:
-            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 is not configured for mixed data")
+        if (int(scene_frames) == datasets.REGISTERED_CONTEXT_TICKS and datasets.mixture() is not None
+                and not all(datasets.registered_context(c) for c in datasets.mixture().components)):
+            # P2：混合数据（系统级训练）里每个数据集都是登记上下文数据集时才收 32 tick 上下文
+            raise ValueError(f"{SCENE_CONTEXT_ENV}=32 needs every dataset of the mixture to be a registered-context dataset")
         if scene_frames != "0":
             variant["scene_context"] = scene_frames
         if time_input != "off":
@@ -1159,6 +1161,9 @@ def load_protocol() -> dict:
     return _apply_seed(merged)
 
 SEED_ENV = "PO_JEPA_SEED"
+# P2（2026-12-20）：学习曲线的标定臂种子（四系统预登记 §1.3：2703 全部比例、2704 只跑 100%），和确认性种子 1703–1705 不相交；
+# 学习曲线的运行和检查点只是探索性的，不进任何确认性结果
+LEARNING_CURVE_SEEDS = (2703, 2704)
 
 def _apply_seed(config: dict) -> dict:
     """v6 多种子：环境变量 PO_JEPA_SEED 只能取 default.yaml 预登记的 1703 或 later_robustness_seeds。
@@ -1171,7 +1176,7 @@ def _apply_seed(config: dict) -> dict:
         return config
     training = config["training"]
     base_seed = training["initial_model_seed"]
-    allowed = [base_seed, *training["later_robustness_seeds"]]
+    allowed = [base_seed, *training["later_robustness_seeds"], *LEARNING_CURVE_SEEDS]
     if not value.isdigit() or int(value) not in allowed:
         raise ValueError(f"{SEED_ENV} must be one of the preregistered seeds {allowed}")
     seed = int(value)

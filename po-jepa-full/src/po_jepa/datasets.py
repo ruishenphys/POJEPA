@@ -68,6 +68,22 @@ BRANCH_SHORTEST_FUTURE = 3
 _BRANCH_IDS = {}       # TT8：(system, count, variant) → 分支编号（DatasetSpec.branch_ids）
 _BRANCH_SETS = {}      # TT8：同上，frozenset（check_id 用）
 _FIRST_DIFF = {}       # TT8：(system, count, variant) → {分支编号: 第一处不同动作的 tick}
+_OVERRIDE_SETS = {}    # P2：训练编号覆盖的 frozenset 缓存
+
+
+def _check_train_override(spec) -> None:
+    """P2：训练编号覆盖只接 2000 条的 v1.4 登记数据集（规律审计系统 spec=4 或主场景 schedule=v14），不接子集、扩训练集、成对
+    分支；编号是升序、不重复的整数，全部在 v1.4 的训练编号块里（0…1599 或 100000 起，physlaw.textbook.train_ids）。"""
+    from .physlaw import textbook
+    ids = spec.train_override
+    if spec.count != 2000 or spec.id_space is not None or spec.base is not None or spec.paired:
+        raise ValueError("a training-id override needs a plain 2000-trajectory dataset")
+    if not v14_registered(spec):
+        raise ValueError(f"a training-id override is only for the v1.4 registered datasets (spec=4 / schedule=v14), not {spec.tag}")
+    if (type(ids) is not tuple or not ids or any(type(t) is not int for t in ids) or list(ids) != sorted(set(ids))
+            or any(textbook.split_of(t) != "train" for t in ids)):
+        raise ValueError("training-id override: a nonempty ascending tuple of distinct ints from the v1.4 training blocks "
+                         "(0–1599, 100000…)")
 
 
 def _runs(ids) -> list:
@@ -91,6 +107,13 @@ class DatasetSpec:
     # D5：子集的编号空间（SUBSETS）；None = 普通数据集，编号 0…count−1。参与相等比较、不参与 hash（Codex CTX2 P2-1）：普通数据集的
     # hash 和加这一项以前相同（仍是 (system, count, variant) 的 hash）；子集和同条数的普通数据集 hash 相同但不相等
     id_space: int | None = field(default=None, hash=False)
+    # P2（2026-12-20，每场景训练条数放开）：训练段换成这一组编号（升序；v1.4 的编号规则 physlaw.textbook.train_ids：0…1599 再
+    # 100000…，或多场景生成器按场景过滤后的编号）。None = 原来的训练段。验证段、测试段、tag 和标定标签都不变（特征目录、标定
+    # 照旧共用，同 DATA8K）；参与相等比较、不参与 hash。只由 PO_JEPA_SCENE_TRAIN_COUNTS 在启动时设（apply_train_counts）
+    train_override: tuple | None = field(default=None, hash=False)
+    # P2：冒烟档（只用于端到端冒烟，不进任何正式结果）：验证段、测试段各只取开头 eval_count 条（1600…, 1800…）。
+    # 只由 PO_JEPA_SMOKE_EVAL_COUNT 在启动时设；None = 照旧 200 / 200
+    eval_count: int | None = field(default=None, hash=False)
 
     def __post_init__(self):
         if self.system not in SYSTEMS:
@@ -107,6 +130,12 @@ class DatasetSpec:
             raise ValueError("pairs=1 不接扩训练集（DATA8K）的条数")
         if self.id_space is not None and (type(self.id_space) is not int or SUBSETS.get(self.count) != self.id_space):
             raise ValueError(f"子集只登记了 {', '.join(f'{c}of{n}' for c, n in SUBSETS.items())}")
+        if self.train_override is not None:
+            _check_train_override(self)
+        if self.eval_count is not None:
+            if type(self.eval_count) is not int or not 1 <= self.eval_count <= self.count//10 or not v14_registered(self) \
+                    or self.count != 2000:
+                raise ValueError("the smoke evaluation count is for the 2000-trajectory v1.4 registered datasets, 1…200")
 
     @property
     def subset_kwargs(self) -> dict:
@@ -188,6 +217,8 @@ class DatasetSpec:
 
     def trajectory_ids(self) -> list:
         """全部轨迹编号（升序）：0…count−1（D5 子集是它的三段），带 pairs 时再加分支编号。编码、汇总按它列轨迹。"""
+        if self._custom:   # P2
+            return [*self._custom_range("train"), *self._custom_range("validation"), *self._custom_range("test")]
         return list(self.ids)+list(self.branch_ids)
 
     @property
@@ -199,20 +230,42 @@ class DatasetSpec:
 
     @property
     def train(self) -> int:
-        """训练段条数；TT8：带 pairs 时含分支。"""
+        """训练段条数；TT8：带 pairs 时含分支；P2：有训练编号覆盖时是覆盖的条数。"""
+        if self.train_override is not None:
+            return len(self.train_override)
         return self.base_train+len(self.branch_ids)
 
     @property
     def validation(self) -> int:
         if self.base is not None:
             return self.base.validation
+        if self.eval_count is not None:
+            return self.eval_count            # P2 冒烟档
         return self.count//10
 
     @property
     def test(self) -> int:
         if self.base is not None:
             return self.base.test
+        if self.eval_count is not None:
+            return self.eval_count            # P2 冒烟档
         return self.count-self.base_train-self.validation
+
+    @property
+    def _custom(self) -> bool:
+        """P2：训练编号覆盖或冒烟档打开（编号集合不再是 0…count−1 的连续三段）。"""
+        return self.train_override is not None or self.eval_count is not None
+
+    def _custom_range(self, split: str) -> range | IdRanges:
+        a = self.base_train
+        if split == "train":
+            return IdRanges(*_runs(self.train_override)) if self.train_override is not None else range(0, a)
+        if split == "validation":
+            return range(a, a+self.validation)
+        if split == "test":
+            start = a+self.count//10
+            return range(start, start+self.test)
+        raise ValueError("split must be train/validation/test")
 
     def split_range(self, split: str) -> range | IdRanges:
         """train/validation/test 对应的编号：普通数据集是连续区间；扩训练集的训练段是基础训练段加 base_count 以后的全部编号
@@ -225,6 +278,8 @@ class DatasetSpec:
             # D5：编号空间那份数据集同名段的开头，长度是本数据集的段长
             start = DatasetSpec(self.system, self.id_space, self.variant).split_range(split).start
             return range(start, start+{"train": self.base_train, "validation": self.validation, "test": self.test}[split])
+        if self._custom:
+            return self._custom_range(split)          # P2：训练编号覆盖 / 冒烟档
         a, b = self.base_train, self.base_train+self.validation
         if split == "train":
             if self.branch_ids:
@@ -238,6 +293,10 @@ class DatasetSpec:
 
     def split_for(self, trajectory_id: int) -> str:
         self.check_id(trajectory_id)
+        if self._custom:                      # P2：训练编号覆盖 / 冒烟档（check_id 已核编号是这三段之一）
+            if trajectory_id < self.base_train or trajectory_id >= self.count:
+                return "train"
+            return "validation" if trajectory_id in self._custom_range("validation") else "test"
         if self.id_space is not None:         # D5：子集的编号落在编号空间的三段里（check_id 已核）
             return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         if trajectory_id >= self.count:
@@ -252,6 +311,8 @@ class DatasetSpec:
         （抽样序列和以前逐位相同），扩训练集跳过验证段、测试段。"""
         if type(index) is not int or not 0 <= index < self.train:
             raise ValueError(f"training index must be an integer in [0,{self.train-1}]")
+        if self.train_override is not None:
+            return self.train_override[index]          # P2：覆盖的训练编号（升序）
         if index >= self.base_train:
             return self.branch_ids[index-self.base_train]     # TT8：母轨迹在前，分支在后（同一母轨迹顺序）
         if self.base is not None and index >= self.base.train:
@@ -264,6 +325,15 @@ class DatasetSpec:
         return self.tag if self.base is None else self.base.tag
 
     def check_id(self, trajectory_id: int) -> None:
+        if self._custom:
+            # P2：只收这次的训练编号（覆盖的编号，或原训练段）和验证段、测试段（冒烟档只收开头几条）；别的编号不属于这个数据集
+            train = (trajectory_id in self._override_set() if self.train_override is not None
+                     else 0 <= trajectory_id < self.base_train) if type(trajectory_id) is int else False
+            if type(trajectory_id) is not int or not (train or trajectory_id in self._custom_range("validation")
+                                                      or trajectory_id in self._custom_range("test")):
+                raise ValueError(f"trajectory_id {trajectory_id!r} is not a training id of this run's {self.tag} "
+                                 f"({self.train} training ids) nor in its validation / test segments")
+            return
         if self.id_space is not None:
             if type(trajectory_id) is not int or trajectory_id not in self.ids:
                 raise ValueError(f"trajectory_id must be an integer in {self.tag}'s segments "
@@ -277,6 +347,12 @@ class DatasetSpec:
             return                            # TT8：本数据集训练段的成对样本分支
         raise ValueError(f"trajectory_id must be an integer in [0,{self.count-1}]"
                          + (" or a branch id of this dataset" if self.paired else ""))
+
+    def _override_set(self) -> frozenset:
+        key = (self.system, self.count, self.variant, self.train_override)
+        if key not in _OVERRIDE_SETS:
+            _OVERRIDE_SETS[key] = frozenset(self.train_override)
+        return _OVERRIDE_SETS[key]
 
     @property
     def ids(self) -> range | IdRanges:
@@ -373,6 +449,12 @@ class Mixture:
 
 def load_mixture(name: str) -> Mixture:
     """读 configs/mixture/<name>.yaml：schema_version 1、name 和文件名相同、datasets 是 'system~knobs:count' 的列表（规范写法）。"""
+    from . import stage1_systems
+    if name in stage1_systems.UNITS:
+        # P2：Stage 1 的系统级训练（--physics-system）：清单是 po_jepa.stage1_systems 的表，不读 yaml（同名 yaml 不许有）
+        if (MIXTURE_DIR/f"{name}.yaml").exists():
+            raise ValueError(f"{name} is a Stage 1 physics system; remove configs/mixture/{name}.yaml")
+        return stage1_systems.mixture(name)
     import yaml
     path = MIXTURE_DIR/f"{name}.yaml"
     if not path.is_file():
@@ -390,9 +472,142 @@ def load_mixture(name: str) -> Mixture:
 
 
 _MIXTURE = load_mixture(os.environ[MIXTURE_ENV]) if os.environ.get(MIXTURE_ENV) else None
+
+
+# P2（2026-12-20）：每场景训练条数（学习曲线、冒烟、定条数）。PO_JEPA_SCENE_TRAIN_COUNTS="<键>=<n>,…"：
+# - 键是生成器名（单场景生成器：训练编号 = physlaw.textbook.train_ids(n)，0…1599 再 100000 起的前 n 个），
+# - 或 "<生成器>/<场景>"（多场景生成器 unequal_collisions、oscillator_net：轨迹内抽场景，生成后验收重抽时场景可能变，所以按编码
+#   缓存里每条 manifest 的 controls.schedule.generator_scene_id 过滤：生成器训练编号序列里场景是它的前 n 条）；同一生成器的
+#   场景要么全写、要么全不写（全不写 = 整个生成器前 1600 条，不过滤）。场景标签从 PO_JEPA_FEATURES_ROOT（run.py 设成
+#   --features-root）下的 <数据集 tag>/<编号>/manifest.json 读（没开混合数据时是根目录本身）。
+# - 没写的数据集照旧（训练段 0…1599）。验证段、测试段、tag、标定标签都不变。只接 v1.4 的登记数据集。
+TRAIN_COUNTS_ENV = "PO_JEPA_SCENE_TRAIN_COUNTS"
+FEATURES_ROOT_ENV = "PO_JEPA_FEATURES_ROOT"
+
+
+def parse_train_counts(text: str | None) -> dict:
+    """'a=200,b/x=100' → {'a': 200, 'b/x': 100}；空 → {}。"""
+    out = {}
+    for item in filter(None, (text or "").split(",")):
+        key, sep, value = item.partition("=")
+        if not sep or not key or not value.isdigit() or key in out or int(value) < 1:
+            raise ValueError(f"{TRAIN_COUNTS_ENV} must look like 'tilt_single_puck=200,unequal_collisions/two_disc=100', got {text!r}")
+        out[key] = int(value)
+    return out
+
+
+def format_train_counts(counts: dict) -> str:
+    return ",".join(f"{k}={counts[k]}" for k in sorted(counts))
+
+
+def _scene_label(root: Path, spec: "DatasetSpec", trajectory_id: int) -> str | None:
+    """编码缓存里这条轨迹的场景（generator_scene_id 的后缀）；没编码时 None。"""
+    import json
+    path = root/f"{trajectory_id:04d}"/"manifest.json"
+    if not path.is_file():
+        return None
+    m = json.loads(path.read_bytes())
+    if m.get("system") != spec.system or m.get("variant", "") != spec.variant or m.get("trajectory_id") != trajectory_id:
+        raise ValueError(f"{path}: manifest is not {spec.tag} id {trajectory_id}")
+    sid = ((m.get("controls") or {}).get("schedule") or {}).get("generator_scene_id")
+    if not isinstance(sid, str) or not sid.startswith(f"{spec.system}/"):
+        raise ValueError(f"{path}: no generator_scene_id of {spec.system} in controls.schedule")
+    return sid.split("/", 1)[1]
+
+
+def resolve_train_ids(spec: "DatasetSpec", counts: dict, root: Path | None) -> tuple | None:
+    """spec 的训练编号覆盖（None = 这个数据集没写）。counts 是 parse_train_counts 的结果；root 是这个数据集的特征目录
+    （只有多场景键要读）。"""
+    from .physlaw import textbook
+    if spec.system in counts:
+        if any(k.startswith(f"{spec.system}/") for k in counts):
+            raise ValueError(f"{spec.system}: give either the generator count or its per-scene counts, not both")
+        return textbook.train_ids(counts[spec.system])
+    wanted = {k.split("/", 1)[1]: n for k, n in counts.items() if k.startswith(f"{spec.system}/")}
+    if not wanted:
+        return None
+    scenes = {s.scene for s in textbook.SCENES if s.generator == spec.system and s.scene is not None}
+    if set(wanted) != scenes:
+        raise ValueError(f"{spec.system}: per-scene counts must name every training scene {sorted(scenes)}, got {sorted(wanted)}")
+    if root is None:
+        raise ValueError(f"{spec.system}: per-scene training counts read the scene labels from the encoded cache; "
+                         f"set {FEATURES_ROOT_ENV} (run.py sets it from --features-root)")
+    picked = {scene: [] for scene in wanted}
+    for tid in textbook.train_ids(textbook.MAX_TRAIN):
+        if all(len(picked[s]) >= wanted[s] for s in wanted):
+            break
+        label = _scene_label(Path(root), spec, tid)
+        if label is None:
+            missing = {s: wanted[s]-len(v) for s, v in picked.items() if len(v) < wanted[s]}
+            raise ValueError(f"{spec.tag}: training id {tid} is not encoded under {root} but scenes still need {missing}; "
+                             "encode a longer training prefix")
+        if label in picked and len(picked[label]) < wanted[label]:
+            picked[label].append(tid)
+    return tuple(sorted(t for v in picked.values() for t in v))
+
+
+def apply_train_counts(counts: dict, root: Path | None) -> None:
+    """启动时把训练编号覆盖装到 active() 和混合数据的各数据集上；有没用上的键就报错。"""
+    global _ACTIVE, _MIXTURE
+    from dataclasses import replace
+    specs = _MIXTURE.components if _MIXTURE is not None else (_ACTIVE,)
+    used, out = set(), []
+    for spec in specs:
+        sub = None if root is None else (Path(root)/spec.tag if _MIXTURE is not None else Path(root))
+        ids = resolve_train_ids(spec, counts, sub)
+        used |= {k for k in counts if k == spec.system or k.startswith(f"{spec.system}/")}
+        out.append(spec if ids is None else replace(spec, train_override=ids))
+    if set(counts)-used:
+        raise ValueError(f"{TRAIN_COUNTS_ENV}: {sorted(set(counts)-used)} name no dataset of this run "
+                         f"({', '.join(s.system for s in specs)})")
+    if _MIXTURE is not None:
+        _MIXTURE = Mixture(_MIXTURE.name, tuple(out))
+        _ACTIVE = out[0]
+    else:
+        _ACTIVE = out[0]
+
+
+def train_counts() -> dict:
+    """当前进程的每场景训练条数（启动时读的 PO_JEPA_SCENE_TRAIN_COUNTS）；没写时 {}。"""
+    return dict(_TRAIN_COUNTS)
+
+
+_TRAIN_COUNTS = parse_train_counts(os.environ.get(TRAIN_COUNTS_ENV))
+SMOKE_EVAL_ENV = "PO_JEPA_SMOKE_EVAL_COUNT"
+
+
+def smoke_eval_count() -> int | None:
+    """P2 冒烟档：每个数据集的验证段、测试段只取开头几条；正式运行是 None。"""
+    return _SMOKE_EVAL
+
+
+def _parse_smoke(text):
+    if not text:
+        return None
+    if not text.isdigit() or not 1 <= int(text) <= 200:
+        raise ValueError(f"{SMOKE_EVAL_ENV} must be an integer 1…200, got {text!r}")
+    return int(text)
+
+
+_SMOKE_EVAL = _parse_smoke(os.environ.get(SMOKE_EVAL_ENV))
+
+
+def apply_smoke_eval(count: int) -> None:
+    """启动时给 active() 和混合数据的各数据集装上冒烟档（验证、测试各取开头 count 条）。"""
+    global _ACTIVE, _MIXTURE
+    from dataclasses import replace
+    if _MIXTURE is not None:
+        _MIXTURE = Mixture(_MIXTURE.name, tuple(replace(c, eval_count=count) for c in _MIXTURE.components))
+        _ACTIVE = _MIXTURE.components[0]
+    else:
+        _ACTIVE = replace(_ACTIVE, eval_count=count)
 if _MIXTURE is not None and _MIXTURE.components[0] != _ACTIVE:
     raise ValueError(f"{MIXTURE_ENV}={_MIXTURE.name}: {ENV} must name the mixture's first dataset {_MIXTURE.components[0].tag} "
                      f"(got {_ACTIVE.tag})")
+if _SMOKE_EVAL is not None:
+    apply_smoke_eval(_SMOKE_EVAL)
+if _TRAIN_COUNTS:
+    apply_train_counts(_TRAIN_COUNTS, Path(os.environ[FEATURES_ROOT_ENV]) if os.environ.get(FEATURES_ROOT_ENV) else None)
 
 
 def mixture() -> Mixture | None:
@@ -450,16 +665,32 @@ REGISTERED_LEGAL_STARTS = {t: tuple(s for s in REGISTERED_START_TICKS if s+t <= 
 SCHEDULE_KNOB = "schedule"                            # 数据集线程 DSET3 加在 variants 里的调节项名；缺省 = v6 日程，不写进串
 REGISTERED_SCHEDULE = "v13"
 REGISTERED_MAIN_SYSTEMS = ("double_well", "pendulum")
+# P2（2026-12-20）：v1.4 的主场景（V14-integ-dyn，schedule=v14，horizon 64，上下文 32、起点 32–56，和 spec=4 同一时间协议）
+# 也是登记上下文数据集：双井、单摆、弹球（弹球只有 v1.4 写法登记，v1.3 照旧不登记）
+REGISTERED_SCHEDULE_V14 = "v14"
+REGISTERED_MAIN_SYSTEMS_V14 = ("double_well", "pendulum", "bouncing_balls")
 
 
 def registered_context(spec: "DatasetSpec | None" = None) -> bool:
     """CTX32：spec（默认当前数据集）是不是登记上下文数据集：规律审计系统的 horizon=64 数据集，或 v1.3 日程
-    （schedule=v13）的 horizon=64 双井、单摆。旧日程的 horizon=64 主场景（长时程测试集）不是。"""
+    （schedule=v13）的 horizon=64 双井、单摆，或（P2）v1.4 日程（schedule=v14）的 horizon=64 双井、单摆、弹球。
+    旧日程的 horizon=64 主场景（长时程测试集）不是。"""
     spec = active() if spec is None else spec
     if spec.system in LAW_SYSTEMS:
         return spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
-    return (spec.system in REGISTERED_MAIN_SYSTEMS and spec.knobs.horizon == REGISTERED_CONTEXT_HORIZON
-            and getattr(spec.knobs, SCHEDULE_KNOB, None) == REGISTERED_SCHEDULE)
+    if spec.knobs.horizon != REGISTERED_CONTEXT_HORIZON:
+        return False
+    schedule = getattr(spec.knobs, SCHEDULE_KNOB, None)
+    return ((spec.system in REGISTERED_MAIN_SYSTEMS and schedule == REGISTERED_SCHEDULE)
+            or (spec.system in REGISTERED_MAIN_SYSTEMS_V14 and schedule == REGISTERED_SCHEDULE_V14))
+
+
+def v14_registered(spec: "DatasetSpec") -> bool:
+    """P2：v1.4 的登记数据集（规律审计系统 spec=4，或主场景 schedule=v14）。"""
+    from .physlaw import core as _law
+    if spec.system in LAW_SYSTEMS:
+        return spec.knobs.spec == _law.V14_SPEC
+    return getattr(spec.knobs, SCHEDULE_KNOB, None) == REGISTERED_SCHEDULE_V14
 
 
 def legal_starts(duration_cycles, spec: "DatasetSpec | None" = None) -> tuple[int, ...]:
@@ -497,7 +728,14 @@ def earliest_start(trajectory_id: int, spec: "DatasetSpec | None" = None) -> int
     key = (spec.tag, trajectory_id)
     if key not in _EARLIEST:
         from .physlaw import core
-        value = max(first, int(core.model(spec.system).earliest_usable_start(trajectory_id, spec.knobs.shape)))
+        if v14_registered(spec):
+            # P2：v1.4（spec=4）的 M3 是 v1.3 式瞄准（只读前缀动作 u[0:t_aim]，t_aim ≤ 32，collisions._draw_geometry_v13），
+            # 要用 v1.4 的模型（physlaw.v14_dataset.model）；core.model 是 v1.2 的瞄准，会把 32 以后的起点误删。生成后验收重抽的
+            # 尝试换流 0、1，t_aim 照样 ≤ 32（schedule.prefix_split），所以按第 0 次算出的值总是 32
+            from .physlaw import v14_dataset
+            value = max(first, int(v14_dataset.model(spec.system).earliest_usable_start(trajectory_id, spec.knobs.shape)))
+        else:
+            value = max(first, int(core.model(spec.system).earliest_usable_start(trajectory_id, spec.knobs.shape)))
         if value > last:
             raise ValueError(f"{spec.tag} id {trajectory_id}: no usable prediction start (earliest {value} > {last})")
         _EARLIEST[key] = value

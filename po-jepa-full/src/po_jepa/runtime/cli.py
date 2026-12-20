@@ -18,7 +18,7 @@ def main(argv=None):
         task.add_argument('--features-root',type=Path,required=True,help='交接包内已包含的冻结特征缓存根目录')
         task.add_argument('--device',default='cuda:0',help='4090/A100的显式cuda:N')
         task.add_argument('--output',type=Path,required=True,help='必须不存在的新结果目录')
-        task.add_argument('--seed',type=int,choices=(1703,1704,1705),default=1703,help='v6：预登记的模型初始化/查询序列种子')
+        task.add_argument('--seed',type=int,choices=(1703,1704,1705,2703,2704),default=1703,help='v6：预登记的模型初始化/查询序列种子；P2：2703、2704 只给学习曲线')
         task.add_argument('--condition',default=None,help='v7：run/resume/evaluate 每次只跑一个条件（见 runtime/v7jobs.py）')
         if command=='evaluate':task.add_argument('--training-run',type=Path,required=True)
         if command=='transfer':
@@ -30,6 +30,13 @@ def main(argv=None):
         if command=='resume':task.add_argument('--resume-from',type=Path,required=True,help='旧结果/run/training目录；仅支持同版源码与环境')
     args=parser.parse_args(argv)
     import os
+    if os.environ.get('PO_JEPA_THREADS'):
+        # P2：每个进程的 CPU 线程数（vast 上多进程同卡时 CPU 线程超配使 GPU 利用率只有 1.8%，2026-12-19 实测）；run.py --threads 设
+        import torch
+        n=int(os.environ['PO_JEPA_THREADS']);torch.set_num_threads(n)
+        if torch.get_num_interop_threads()!=max(1,min(n,4)):
+            try:torch.set_num_interop_threads(max(1,min(n,4)))
+            except RuntimeError:pass
     from .checks import SEED_ENV
     os.environ[SEED_ENV]=str(args.seed)
     from .workflow import execute
