@@ -707,7 +707,9 @@ def test_subset_manifest_readers_check_id_space():
         assert 'm.get("id_space")!=spec.id_space' in text, path
     encode = (ROOT/"tools/encode_v7.py").read_text(encoding="utf-8")
     assert encode.count('**({"id_space": spec.id_space} if spec.id_space is not None else {}),') == 2
-    assert 'for t in spec.ids if t % total == index' in encode and 'for tid in (t for t in spec.ids if spec.split_for(t) in splits)' in encode
+    # P2: encode_v7 lists the ids by spec.trajectory_ids() (D5 subsets: the three segments of the id space, as spec.ids)
+    assert 'for t in spec.trajectory_ids() if t % total == index' in encode
+    assert 'for tid in (t for t in spec.trajectory_ids() if spec.split_for(t) in splits)' in encode
 
 
 def test_mixture_queries_validation_and_roots(mixture, tmp_path):

@@ -51,7 +51,7 @@ def test_split_rule_2000_per_scene_extendable_by_training_ids_only():
     assert TB.count_to_train(2000) == 1600 and TB.count_to_train(8000) == 7600
     assert [TB.split_of(i) for i in (0, 1599, 1600, 1799, 1800, 1999, 100000, 150000)] == \
         ["train"]*2+["validation"]*2+["test"]*2+["train"]*2
-    for bad in (2000, 3999, 12000, 20001, 99999, 200000):
+    for bad in (2000, 3999, 12000, 20001, 99999, 220000):     # 200000.. is the validation extension (SPLIT-mixed)
         with pytest.raises(ValueError):
             TB.split_of(bad)
     with pytest.raises(ValueError):

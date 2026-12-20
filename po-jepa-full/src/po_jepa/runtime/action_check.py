@@ -439,7 +439,8 @@ def model_window(model, config, window, controls: dict, y_start, truth, probe=No
     predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in _present(controls)}
     values = feature_values(predictions, x.raw_z, window.target.raw_z, config)
     if probe is None:
-        values.update(truth_values(y_start, truth))
+        if truth is not None:          # P2: truth None = feature keys only (v1.4 registered datasets without a simulator truth)
+            values.update(truth_values(y_start, truth))
     else:
         read = _present(predictions, READ_MODES)
         r = probe(torch.cat([*(predictions[m] for m in read), window.target.raw_z]))
@@ -504,7 +505,9 @@ def summarize(rows) -> dict:
         out[f"gain_delta:{CANONICAL}"] = (None if not identity_all > 0
                                           else out[f"gain:{CANONICAL}"]-out[f"gain:{MAIN}"])
         out[f"gain_delta_se:{CANONICAL}"] = cluster_se(diff, [r["trajectory_id"] for r in rows]) if diff else None
-    out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
+    truth = "motion" in v[0]          # P2: rows without a simulator truth carry feature keys only
+    if truth:
+        out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
     if readout:
         out.update(floor_mean=_mean([x["floor"] for x in v]), floor_rms=_rms([x["floor"] for x in v]))
         for m in ALL_MODES:
@@ -523,9 +526,10 @@ def summarize(rows) -> dict:
         out[f"relative_delta:{m}"] = None if not mv or not base > 0 else out[f"delta:{m}"]/base
         out[f"worse_share:{m}"] = _mean([float(d > 0) for d in diff])
         out[f"relative_shift:{m}"] = None if not mv or not identity > 0 else _mean([x[f"shift:{m}"] for x in mv])/identity
-        out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
-                    f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
-                    f"motion_rms_moved:{m}": _rms([x["motion"] for x in mv])})
+        if truth:
+            out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
+                        f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
+                        f"motion_rms_moved:{m}": _rms([x["motion"] for x in mv])})
         if readout:
             total = sum(x[f"cf_true:{m}"]**2 for x in mv)
             amplitude = sum(x[f"cf_true:{m}"] for x in mv)

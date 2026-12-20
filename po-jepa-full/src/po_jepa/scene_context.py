@@ -68,9 +68,15 @@ class SceneObservation:
 
     def __post_init__(self) -> None:
         t = self.time_origin
+        # structural, non-finite and out-of-range values are separate errors: only a non-finite value says "finite"
+        # (test_no_finite_worded_error_for_a_degenerate_finite_value, action_check.failure_status)
         if (not isinstance(t, Tensor) or t.dtype != torch.float64 or t.device.type != "cpu" or t.ndim != 1 or t.numel() < 1
-                or t.requires_grad or not torch.isfinite(t).all() or (t < 0).any()):
-            raise ValueError("time_origin must be a finite nonnegative CPU float64 [B] without gradients")
+                or t.requires_grad):
+            raise ValueError("time_origin must be a CPU float64 [B] tensor without gradients")
+        if not torch.isfinite(t).all():
+            raise ValueError("time_origin must be finite")
+        if (t < 0).any():
+            raise ValueError("time_origin must be nonnegative")
         parts = (self.frames, self.actions, self.valid)
         if any(p is None for p in parts) != all(p is None for p in parts):
             raise ValueError("frames, actions and valid are given together or not at all")

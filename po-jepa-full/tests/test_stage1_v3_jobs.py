@@ -171,7 +171,7 @@ def test_reserve_lines(tmp_path):
     lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", "tf:newton:1706,jepa_wm:kinematics:1707"))
     runs = [(c, k) for c, k in lines if " run.py " in f" {c} "]
     assert len(runs) == 2 and "--condition matched_transformer" in runs[0][0] and "--physics-system newton" in runs[0][0]
-    assert all("P2-RESERVE" in k for _, k in runs)                 # run.py does not take 1706/1707 yet
+    assert not any("P2-RESERVE" in k for _, k in runs)             # fix4: run.py takes 1706/1707
     gate = [c for c, _ in lines if "--require-reserve" in c]
     assert gate == [c for c, _ in lines if "collapse_stage1_v3" in c] and "tf:newton:1706,jepa_wm:kinematics:1707" in gate[0]
     assert lines.index(next(x for x in lines if "--require-reserve" in x[0])) < lines.index(runs[0])
@@ -593,28 +593,112 @@ def test_smoke_isolation_resolves_default_roots(monkeypatch, capsys):
         monkeypatch.undo()
 
 
-def test_mixed_generator_inventory_stays_blocked_on_p2(tmp_path):
-    """A, B: the formal calibration of collisions and vibration (mixed generators unequal_collisions, oscillator_net) and
-    the encode-final lines of the mixed generators are PENDING[P2-MIX-CALIB] / PENDING[P2-MIX-FINAL] at every count, and the
-    tables without --draft refuse them."""
-    assert {g for s in jobs.SYSTEMS for g in jobs.generators(s) if jobs.mixed(g)} == {"unequal_collisions", "oscillator_net"}
-    cal = [(c, k) for c, k in _commands(_run("--stage", "calibrate", "--draft")) if " run.py calibrate " in f" {c} "]
-    assert len(cal) == len(jobs.UNITS)
-    for c, k in cal:
-        blocked = any(f"--physics-system {s} " in c for s in ("collisions", "vibration"))
-        assert ("P2-MIX-CALIB" in k) == blocked, c
-    smoke = _commands(_run("--stage", "calibrate", "--draft", "--profile", "smoke"))
-    assert not any("P2-MIX-CALIB" in k for _, k in smoke)
-    assert "P2-MIX-CALIB" in _run("--stage", "calibrate", ok=False)
-    for profile in ("formal", "smoke"):
-        fin = [(c, k) for c, k in _commands(_run("--stage", "encode-final", "--draft", "--profile", profile, "--lc-decisions",
-                                                 str(_decisions(tmp_path)))) if "encode_v7.py" in c]
-        assert fin
-        for c, k in fin:
-            g = shlex.split(c)[shlex.split(c).index("--system")+1]
-            assert ("P2-MIX-FINAL" in k) == (g in ("unequal_collisions", "oscillator_net")), c
-    assert "P2-MIX-FINAL" in _run("--stage", "encode-final", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
+def _encode_v7_parse(lines, monkeypatch):
+    """Every line passes the real encode_v7 parser (stopped right after parse_args)."""
+    import argparse
+    enc = _tool("encode_v7")
 
+    class Parsed(Exception):
+        pass
+    real = argparse.ArgumentParser.parse_args
+
+    def parse(self, args=None, namespace=None):
+        ns = real(self, args, namespace)
+        raise Parsed(ns)
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse)
+    out = []
+    for c in lines:
+        argv = shlex.split(c)
+        monkeypatch.setattr(sys, "argv", argv[1:])
+        with pytest.raises(Parsed) as e:
+            enc.main()
+        out.append(e.value.args[0])
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", real)
+    return out
+
+
+def _inventory(generator, knobs, n, counts):
+    """In a clean process: the encode_v7 spec of --train-count n (datasets.apply_encode_prefix) and the ids the consumer
+    run.py selects for counts (datasets.multi_scene_ids)."""
+    code = ("import json,os,sys;sys.path.insert(0,'src');from po_jepa import datasets as d;"
+            "s=d.apply_encode_prefix(int(sys.argv[1]));c=json.loads(sys.argv[2]);t=d.multi_scene_ids(s,c)[0];"
+            "print(json.dumps(dict(train=list(s.split_range('train')),validation=list(s.split_range('validation')),"
+            "test=list(s.split_range('test')),consumer=list(t))))")
+    env = dict(_env(), PO_JEPA_DATASET=f"{generator}~{knobs}:2000")
+    r = subprocess.run([sys.executable, "-B", "-c", code, str(n), json.dumps(counts)], env=env, capture_output=True,
+                       text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_mixed_generator_lines_are_lifted(tmp_path, monkeypatch):
+    """fix4 (P2-MIX-CALIB, P2-MIX-FINAL, P2-ENC-COUNT): the formal calibration of collisions / vibration names every scene
+    key = 1600 and passes run.py; the encode-final lines of the mixed generators carry --train-count N =
+    datasets.train_prefix_length(final counts), pass the encode_v7 parser, and N's inventory holds every id the consumer
+    selects (equal and unequal counts), with the split table's per-scene validation / test lists."""
+    from po_jepa import datasets
+    cal = [(c, k) for c, k in _commands(_run("--stage", "calibrate")) if " run.py calibrate " in f" {c} "]
+    assert len(cal) == len(jobs.UNITS) and not any(k for _, k in cal)
+    for s in ("collisions", "vibration"):
+        c = next(c for c, _ in cal if f"--physics-system {s} " in c)
+        assert f"--scene-train-counts {jobs.counts_flag({k: 1600 for k in jobs.system_scenes(s)})}" in c
+    _check_run_py(_tool_run(), [c for c, _ in cal], tmp_path, monkeypatch)
+    keys = jobs.system_scenes("collisions")
+    m3 = [k for k in keys if k.startswith("unequal_collisions/")]
+    for profile, counts in (("formal", None), ("formal", {m3[0]: 800}), ("smoke", None)):
+        d = _decisions(tmp_path, counts=counts)
+        fin = [c for c, k in _commands(_run("--stage", "encode-final", "--profile", profile, "--lc-decisions", str(d)))
+               if "encode_v7.py" in c]
+        assert fin
+        parsed = _encode_v7_parse(fin, monkeypatch)
+        for c, ns in zip(fin, parsed):
+            if not jobs.mixed(ns.system):
+                continue
+            final = jobs.read_counts(d, jobs.PROFILES[profile])
+            per = {k: n for u in jobs.SYSTEMS for k, n in final[u].items() if k.split("/")[0] == ns.system}
+            assert ns.train_count == datasets.train_prefix_length(ns.system, per), c
+            assert ns.splits == "train,validation,test"
+            assert (ns.eval_count == 10) == (profile == "smoke")
+            if profile == "formal" and "finalize" in c:
+                inv = _inventory(ns.system, ns.variant, ns.train_count, per)
+                table = datasets.scene_table()[ns.system]
+                assert set(inv["consumer"]) <= set(inv["train"]) and len(inv["consumer"]) == sum(per.values())
+                for split in ("validation", "test"):
+                    assert sorted(inv[split]) == sorted(t for r in table.values() for t in r[split])
+                    assert all(len(r[split]) == 200 for r in table.values())
+
+
+def test_counts_above_the_split_table_wait_for_p2(tmp_path):
+    """fix4: a mixed-generator scene above 1600 has no ids in the P2 split table: PENDING[P2-MIX-EXT] (train, encode-final,
+    lc-next), refused without --draft; one-scene generators above 1600 are ready."""
+    keys = jobs.system_scenes("collisions")
+    m3 = next(k for k in keys if k.startswith("unequal_collisions/"))
+    one = next(k for k in keys if "/" not in k)
+    d = _decisions(tmp_path, counts={m3: 3200, one: 3200})
+    fin = [(c, k) for c, k in _commands(_run("--stage", "encode-final", "--draft", "--lc-decisions", str(d)))
+           if "encode_v7.py" in c]
+    assert all(("P2-MIX-EXT" in k) == ("--system unequal_collisions" in c) for c, k in fin)
+    assert any(f"--system {one} " in c and "--train-count 3200" in c and not k for c, k in fin)
+    assert "P2-MIX-EXT" in _run("--stage", "encode-final", "--lc-decisions", str(d), ok=False)
+    tr = [k for c, k in _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(d)))
+          if "--physics-system collisions" in c]
+    assert tr and all("P2-MIX-EXT" in k for k in tr)
+
+
+def test_reserve_and_heldout_lines_pass_the_real_parsers(tmp_path, monkeypatch):
+    """fix4 (P2-RESERVE, P2-ENC-COUNT): replacement trainings with 1706 / 1707 pass run.py; every ready encode_v7 line of
+    stage encode (held-out sets with --eval-count in the smoke profile) passes the encode_v7 parser."""
+    lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", str(_decisions(tmp_path)), "--reserve",
+                           "tf:newton:1706"))
+    runs = [c for c, k in lines if " run.py run " in f" {c} " and not k]
+    assert len(runs) == 1 and "--seed 1706" in runs[0]
+    _check_run_py(_tool_run(), runs, tmp_path, monkeypatch)
+    for profile in ("formal", "smoke"):
+        enc = [c for c, k in _commands(_run("--stage", "encode", "--draft", "--profile", profile))
+               if "encode_v7.py" in c and not k]
+        assert enc and not any("--eval-ids-per-scene" in c for c in enc)
+        parsed = _encode_v7_parse(enc, monkeypatch)
+        assert all((ns.eval_count == 10) == (profile == "smoke") for ns in parsed)
 
 def test_smoke_pack_waits_for_the_tabletop_summary():
     """fix3 P2-1: the smoke pack reads the blocked tabletop summary, so it is PENDING[TT-SMOKE-SUBSET]; without --draft the
@@ -646,13 +730,13 @@ def test_segment_doc_states_the_finalize_inventory_rule():
     whole prefix (superset), consumers resolve the per-scene subset with resolve_train_ids, multi_scene_ids.json's
     1600/200/200 lists, one N resolver (lc_generate_encode), no fallback to the registry 2000."""
     doc = (ROOT/"docs"/"segments"/"STAGE1_V3.md").read_text(encoding="utf-8")
-    section = doc.split("## Contract STAGE1-V3 needs from P2")[1].split("\n## ")[0]
+    section = doc.split("## Lifted after the P2 merge")[1].split("\n## ")[0]
     rule = section.split("Finalize inventory rule")[1]
-    for phrase in ("generator-prefix length", "superset", "never enumerates the exact per-scene subset",
-                   "learning_curve_io.resolve_train_ids(generator, final_counts, label_of, N)",
-                   "configs/splits/multi_scene_ids.json", "1600 training / 200 validation / 200 test per scene",
-                   "lc_generate_encode.encode_generator", "a raw max per-scene count is not a valid N",
-                   "6400 vs 5600", "no fallback to the registry 2000"):
+    for phrase in ("generator-prefix length", "superset", "configs/splits/multi_scene_ids.json",
+                   "1600 training / 200 validation / 200 test per scene", "datasets.train_prefix_length",
+                   "learning_curve_io.train_prefix", "a raw max per-scene count is not a valid N",
+                   "exactly the per-scene lists of the split table", "learning_curve_io.resolve_eval_ids",
+                   "no fallback to the registry 2000"):
         assert phrase in " ".join(rule.split()), phrase
 
 

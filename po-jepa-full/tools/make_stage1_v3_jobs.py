@@ -65,23 +65,18 @@ msv = _tool("make_small_validation_jobs")     # tier flags and method-flag pins 
 # Printed at the head of draft tables, which go to external machines: English only. Remove a key when its interface is merged
 # and the tests in tests/test_stage1_v3_jobs.py pass against it.
 PENDING = {
-    "P2-ENC-COUNT": "encode_v7 has no --train-count / --eval-count yet (smoke subsets, learning-curve counts and extension ids; "
-                    "lc_generate_encode passes --train-count; P2 adds it in its next version)",
-    "P2-RESERVE": "run.py accepts seeds 1703-1705 and 2703/2704 only: replacement seeds 1706/1707 are asked of P2",
-    "P2-MIX-CALIB": "formal calibration of a system with a mixed generator (collisions: unequal_collisions, vibration: "
-                    "oscillator_net) reads the extended learning-curve inventory, which the exact-inventory check refuses; "
-                    "P2 fixes the calibration id set (contract: docs/segments/STAGE1_V3.md, Codex STAGE1V3-1c A)",
-    "P2-MIX-FINAL": "encode-final of a mixed generator must finalize the per-scene extension ids of the final counts "
-                    "(configs/splits/multi_scene_ids.json), not the registry 2000 inventory (contract: "
-                    "docs/segments/STAGE1_V3.md, Codex STAGE1V3-1c B)",
+    "P2-MIX-EXT": "a per-scene count above 1600 for a scene of a mixed generator (unequal_collisions, oscillator_net): the "
+                  "P2 split table configs/splits/multi_scene_ids.json lists 1600 training ids per scene and "
+                  "datasets.train_prefix_length refuses more (no per-scene extension ids beyond the table)",
     "TT-SMOKE-SUBSET": "run.py has no tabletop subset (training / evaluation ids, pairs branch, transfer range) matching "
                        "the smoke encoder's few ids; the smoke tabletop consumers would ask for the full pairs=1 inventory "
                        "(3600 ids) (Codex STAGE1V3-1c D)",
     "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
-                "(run.py, branch seg/P2-system-training 1385933); asked of P2",
+                "(run.py ctx_refused and its --updates 500 gate, unchanged at seg/P2-system-training c03d349); asked of P2",
     "E2-SEEDS": "the certification Monte Carlo seed and outer seed are registered by E2 (e2.constants MC_SEED, OUTER_SEED)",
-    "P2-ACTCHK": "tools/action_check.py run --job <attempt> on system-level runs (reads the mixture from job.json, one table "
-                 "per scene) is on P2",
+    "P2-ACTCHK": "P2 (c03d349) checks a mixture job one generator at a time (tools/action_check.py run --job --dataset "
+                 "<generator>), but the Stage 1 collapse rule reads one r_col per unit and run: the per-generator reports, "
+                 "their combination and reference_predictors.py on a mixture (it takes one --system dataset) are not defined",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
     "E3": "tools/physics_exam_v2/answer_sheet.py, judge_exam.py and the certification command are on branch seg/E3-system-judge",
     "TIERDW": "DINO-WM at the same tier (condition dino_wm_small) is on branch seg/TIERDW-dino-wm-tiers 4a508b9, not on the "
@@ -132,7 +127,7 @@ def generators(unit) -> list:
 
 
 def mixed(generator) -> bool:
-    """A generator that serves several textbook scenes (lc_generate_encode encodes an extended training prefix for it)."""
+    """A generator that serves several textbook scenes (P2 split table; encoded as a generator-order training prefix)."""
     return sum(k.split("/")[0] == generator for s in SYSTEMS for k in system_scenes(s)) > 1
 
 
@@ -439,6 +434,26 @@ def run_dir(p, arm, unit, seed):
     return f"{results_root(p)}/{unit}/seed{seed}/{ARMS[arm].condition}"
 
 
+def table_train_count(generator) -> int:
+    """Training ids per scene of a mixed generator in the P2 split table (configs/splits/multi_scene_ids.json)."""
+    from po_jepa import datasets
+    return min(len(r["train"]) for r in datasets.scene_table()[generator].values())
+
+
+def mix_ext(counts) -> tuple:
+    """("P2-MIX-EXT",) when a scene of a mixed generator asks for more training ids than the P2 split table lists."""
+    return ("P2-MIX-EXT",) if any(mixed(k.split("/")[0]) and n > table_train_count(k.split("/")[0])
+                                  for k, n in (counts or {}).items()) else ()
+
+
+def prefix_length(generator, counts) -> int:
+    """Codex STAGE1V3-fix3 P2-2: the ONE resolver of the encoded training prefix N of a mixed generator, shared with
+    lc_generate_encode (learning_curve_io.train_prefix) and encode_v7: po_jepa.datasets.train_prefix_length over the split
+    table. The encoded inventory is textbook.train_ids(N) (a superset); consumers take the first n_s of each scene list."""
+    from po_jepa import datasets
+    return datasets.train_prefix_length(generator, {k: n for k, n in counts.items() if k.split("/")[0] == generator})
+
+
 def unit_data(unit, counts, p) -> tuple:
     """(dataset flags of run.py for one unit, pending keys)."""
     smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
@@ -449,7 +464,7 @@ def unit_data(unit, counts, p) -> tuple:
             flags += f" --scene-train-counts {DW}={p.train_count}"
         return flags+smoke, pend
     flags = f"--physics-system {unit} --scene-train-counts {counts_flag(counts[unit])} --scene-context {CONTEXT}"
-    return flags+smoke, ()
+    return flags+smoke, mix_ext(counts[unit])
 
 
 def feats(p):
@@ -488,18 +503,22 @@ def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test", fin
     out_enc, out_fin = [], []
     for g in generators(unit):
         knobs, pend = dataset_knobs(g)
-        if final and mixed(g):
-            # Codex STAGE1V3-1c B: the registry 2000 inventory would drop the per-scene extension ids the training selects
-            pend = (*pend, "P2-MIX-FINAL")
-        extra = ""
         keys = [k for k in (counts or {}) if k.split("/")[0] == g]
-        if counts is not None and keys and max(counts[k] for k in keys) > DEFAULT_COUNT:
-            # a learning-curve increase needs extension ids beyond the registry 2000 (asked of P2 / LC2)
-            extra = f" --train-count {max(counts[k] for k in keys)}"
-            pend = (*pend, "P2-ENC-COUNT")
+        extra = ""
         if p.smoke:
-            extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}"
-            pend = (*pend, "P2-ENC-COUNT")
+            # P2 smoke tier: the first p.eval_ids validation / test ids (of every scene for a mixed generator)
+            n = prefix_length(g, {k: p.train_count for k in keys}) if mixed(g) and keys else p.train_count
+            extra = f" --train-count {n} --eval-count {p.eval_ids}"
+        elif mixed(g) and keys:
+            # Codex STAGE1V3-1c B / fix3 P2-2: N = the generator-order prefix holding the first final_counts[scene] ids of
+            # every scene (one resolver, shared with lc_generate_encode); finalize records that prefix and the per-scene
+            # validation / test lists of the split table, never the registry 2000
+            pend = (*pend, *mix_ext({k: counts[k] for k in keys}))
+            if not mix_ext({k: counts[k] for k in keys}):
+                extra = f" --train-count {prefix_length(g, counts)}"
+        elif keys and max(counts[k] for k in keys) > DEFAULT_COUNT:
+            # one-scene generator above 1600: textbook.train_ids(n), the extension ids after 1599 (P2 encode_v7)
+            extra = f" --train-count {max(counts[k] for k in keys)}"
         name = f"{g}~{knobs}"
         out = f"{feats(p)}/{name}-2000"
         for i in range(a.shards):
@@ -529,8 +548,7 @@ def stage_encode(t, a, p, counts=None, final=False):
             for g in generators(u):
                 for h in HELDOUT:
                     knobs, pend = dataset_knobs(g, h.split("=")[1])
-                    extra = f" --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                    pend = (*pend, *(("P2-ENC-COUNT",) if p.smoke else ()))
+                    extra = f" --eval-count {p.eval_ids}" if p.smoke else ""
                     out = f"{feats(p)}/{g}~{knobs}-2000"
                     enc += [(f"python tools/encode_v7.py encode --system {g} --variant {knobs} --trajectories 2000 --splits test"
                              f"{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -540,8 +558,9 @@ def stage_encode(t, a, p, counts=None, final=False):
         if "tabletop" in a.blocks:
             sets = [(TT_TRAIN, "train,validation,test")] + [(tt_family(f), "test") for f in TT_FAMILIES]
             for knobs, splits in sets:
-                extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                pend = ("P2-ENC-COUNT",) if p.smoke else ()
+                extra = f" --train-count {p.train_count} --eval-count {p.eval_ids}" if p.smoke else ""
+                # the smoke tabletop encoder subset waits with its consumers (run.py has no matching tabletop subset)
+                pend = ("TT-SMOKE-SUBSET",) if p.smoke else ()
                 out = tt_feats(p, knobs)
                 enc += [(f"python tools/encode_v7.py encode --system {TT_SYSTEM} --variant {knobs} --trajectories 2000 "
                          f"--splits {splits}{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -575,11 +594,13 @@ def calib_data(unit, p) -> tuple:
     smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
     if unit == DW:
         return unit_data(DW, None, p)
-    counts = f" --scene-train-counts {counts_flag({k: p.train_count for k in system_scenes(unit)})}" if p.smoke else ""
-    # Codex STAGE1V3-1c A: without an explicit id set the formal calibration demands the registry inventory exactly and
-    # refuses the extended cache lc_generate_encode writes for a mixed generator (smoke names its counts: subset path)
-    pend = ("P2-MIX-CALIB",) if not p.smoke and any(mixed(g) for g in generators(unit)) else ()
-    return f"--physics-system {unit}{counts} --scene-context {CONTEXT}{smoke}", pend
+    n = p.train_count if p.smoke else DEFAULT_COUNT
+    # Codex STAGE1V3-1c A, option 1 (P2 c03d349): a system with a mixed generator names its calibration ids (every scene key
+    # = 1600 = the whole per-scene training lists of the split table, the P2 default id set), so the calibration reads the
+    # extended learning-curve cache through the subset path and records scene_train_counts and train_ids_sha256
+    explicit = p.smoke or any(mixed(g) for g in generators(unit))
+    counts = f" --scene-train-counts {counts_flag({k: n for k in system_scenes(unit)})}" if explicit else ""
+    return f"--physics-system {unit}{counts} --scene-context {CONTEXT}{smoke}", ()
 
 
 def stage_calibrate(t, a, p, runs):
@@ -610,14 +631,14 @@ def stage_lc_ref(t, a, p):
     tmp = f"{p.results}/lc-reference/features"
     for s in SYSTEMS:
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train "
-              f"--fake-encoder --device cpu{lc_layout(p)}", ("P2-ENC-COUNT",))
+              f"--fake-encoder --device cpu{lc_layout(p)}")
     # Codex STAGE1V3-1c C: one segment per merge (run_jobs.py runs a segment only after the previous one finished); no
     # shell operators, which the runner's shlex.split / shlex.join would quote into plain arguments
     for i, s in enumerate(SYSTEMS, 1):
         t.segment(f"S1V3-LCREF2-{i}", f"merge the frame hashes of {s} into the ONE reference file (CPU, 1 command; every "
                   "call rewrites the file, so the merges run one segment after another)")
         t.add(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} "
-              f"--out {lc_reference(p)}{lc_layout(p)}", ("P2-ENC-COUNT",))
+              f"--out {lc_reference(p)}{lc_layout(p)}")
 
 
 def stage_lc_encode(t, a, p):
@@ -625,11 +646,11 @@ def stage_lc_encode(t, a, p):
     for s in SYSTEMS:
         size = " --max-count 16" if p.smoke else " --max-count 1600"
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)}{size} --splits train,validation "
-              f"{enc_flags(a)} --device cuda:0{lc_layout(p)}", ("P2-ENC-COUNT",))
+              f"{enc_flags(a)} --device cuda:0{lc_layout(p)}")
     t.segment("S1V3-LCH", "check the encoded learning-curve ids against the reference hashes (CPU)")
     for s in SYSTEMS:
         t.add(f"python tools/lc_check_hashes.py check --features-root {feats(p)} --system {s} "
-              f"--reference {lc_reference(p)}{lc_layout(p)}", ("P2-ENC-COUNT",))
+              f"--reference {lc_reference(p)}{lc_layout(p)}")
 
 
 def stage_lc(t, a, p):
@@ -682,12 +703,12 @@ def stage_lc_next(t, a, p):
                 for k, n in c.items():
                     need[k] = max(need.get(k, 0), n)
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)} --counts {counts_flag(need)} "
-              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}", ("P2-ENC-COUNT",))
+              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}", mix_ext(need))
     t.segment("S1V3-LCN", f"learning-curve runs named by the decisions (GPU, {len(lines)} independent)")
     for s, role, seed, c in lines:
         t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --scene-train-counts {counts_flag(c)} "
               f"--seed {seed} --arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0"
-              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}")
+              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}", mix_ext(c))
     stage_lc_decide(t, p)
 
 
@@ -811,8 +832,7 @@ def stage_train(t, a, p, counts, runs):
         data, pend = unit_data(u, counts, p)
         t.add(f"python run.py run {data} {upd} --seed {s} --condition {ARMS[n].condition} {flags} --features-root {unit_feats(u, p)} "
               f"--device cuda:0 --output {run_dir(p, n, u, s)}",
-              (*pend, *ARMS[n].pending, *(("P2-ADDON",) if ARMS[n].addon else ()),
-               *(("P2-RESERVE",) if s in RESERVE_SEEDS else ())))
+              (*pend, *ARMS[n].pending, *(("P2-ADDON",) if ARMS[n].addon else ())))
     if a.reserve is None:
         for u in units:
             data, pend = unit_data(u, counts, p)

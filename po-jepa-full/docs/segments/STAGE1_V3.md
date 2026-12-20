@@ -63,13 +63,13 @@ do not change (tested). The smoke roots that take effect (the defaults as well a
 
 The list equals the PENDING dictionary of `tools/make_stage1_v3_jobs.py` (tested).
 
-- `P2-ENC-COUNT`: encode_v7 has no `--train-count` / `--eval-count` yet (smoke subsets, learning-curve counts, extension
-  ids; `lc_generate_encode` passes `--train-count`).
-- `P2-RESERVE`: run.py takes seeds 1703-1705 and 2703/2704 only; replacement seeds 1706/1707 are asked of P2.
-- `P2-MIX-CALIB`, `P2-MIX-FINAL`: mixed-generator inventory (Codex STAGE1V3-1c A, B); contract in the next section.
-- `P2-ADDON`: calibrate-addon / check-addon are refused under a physics-system mixture and at the smoke tier (the factorial
+- `P2-MIX-EXT`: a per-scene count above 1600 for a scene of a mixed generator; the P2 split table lists 1600 training ids per
+  scene and `datasets.train_prefix_length` refuses more (lines of such counts wait; smaller counts are ready).
+\1 (still so at P2 c03d349) (the factorial
   block is off by default).
-- `P2-ACTCHK`: `tools/action_check.py run --job <attempt>` on system-level runs (mixture from job.json).
+- `P2-ACTCHK`: P2 checks a mixture job one generator at a time
+  (`action_check.py run --job --dataset <generator>`); the collapse rule reads one r_col per unit and run, and
+  `reference_predictors.py` takes one `--system` dataset, so the per-generator combination is still undefined.
 - `TT-SMOKE-SUBSET`: run.py has no tabletop subset matching the smoke encoder (training / evaluation ids, pairs branch,
   transfer range); every smoke tabletop consumer waits. The formal tabletop block reads the full inventory and is ready.
 - `E2`, `E2-SEEDS` (certification MC and outer seeds, to be registered in `e2.constants`), `E3` (answer sheet, judge,
@@ -100,38 +100,30 @@ changing the calibration sample silently to pass the check. Acceptance: a synthe
 7360 training + validation ids; oscillator_net likewise) passes the calibration's metadata check, the id set equals P2's
 default. Then this generator emits the explicit counts (if option 1) and the key is removed.
 
-B, `PENDING[P2-MIX-FINAL]` on every `encode_v7.py encode` / `finalize` line of a mixed generator in stage encode-final (both
-profiles, at every count, also when all final counts are <= 1600). P2 provides `encode_v7.py encode|finalize --system <g>
---variant <knobs> --trajectories 2000 --splits train,validation,test --train-count N` (`P2-ENC-COUNT`) whose finalize
-enumerates the ids of the extended spec (registry validation and test ids plus, per scene, the first `final_counts[scene]`
-training ids of `multi_scene_ids.json`) and writes all of them to `report.json` `records` (with `train_count` recorded),
-never falling back to the registry 2000; N resolved by the same function `lc_generate_encode` uses (one resolver, shared).
-Acceptance: with final counts 1600 x 4 scenes, the report's records contain (as a subset of the prefix) the 6400
-per-scene training ids the formal `run.py run --scene-train-counts` line selects (the Codex probe's "4800 ids are not
-encoded" becomes 0).
+## Lifted after the P2 merge (fix4, P2 c03d349)
 
-Finalize inventory rule (Codex STAGE1V3-fix2 P2-2; the option chosen is the prefix superset):
-- `--train-count N` of a mixed generator is the generator-prefix length, not a per-scene count. finalize records the
-  whole prefix: the first N training ids of the generator in `textbook.train_ids` order, a superset of every per-scene
-  subset, plus the fixed validation and test ids. finalize never enumerates the exact per-scene subset.
-- The exact per-scene subset is resolved by every consumer (`run.py --scene-train-counts`, the calibration of A) from
-  that prefix with `learning_curve_io.resolve_train_ids(generator, final_counts, label_of, N)`: per scene, the first
-  `final_counts[scene]` ids of that scene in generator order. `configs/splits/multi_scene_ids.json` holds per-scene id
-  lists (1600 training / 200 validation / 200 test per scene); P2 checks that each scene's training list equals the first
-  1600 ids of that scene in this order (counts above 1600 continue in the same order beyond the list) and that the
-  validation and test ids are the per-scene 200 / 200 of the file, the same for every N and every count.
-- One resolver for N: `lc_generate_encode.encode_generator` (start `min(MAX_TRAIN, ceil(max count x scenes x 1.15))`,
-  grown until `resolve_train_ids` succeeds), and its finalize uses the grown N. Lifting `P2-MIX-FINAL` therefore
-  replaces the mixed generator's `encode_v7.py ... --train-count <max count>` lines with `lc_generate_encode.py` (encode,
-  resolve, grow, finalize with the same N); a raw max per-scene count is not a valid N.
-- Two decisions with the same N (1600 x 4 and 800/1600/1600/1600 both start at 7360) give the same finalize argv and
-  report by design and differ only at the consumer (6400 vs 5600 ids). A scene the prefix cannot fill (at MAX_TRAIN) is
-  a ValueError; there is no fallback to the registry 2000.
-- Acceptance adds: unequal counts, a short initial prefix that grows, validation / test ids unchanged across N, and the
-  failure on a missing id.
+- P2-ENC-COUNT: encode_v7 `--train-count` / `--eval-count` exist; learning-curve, smoke and held-out lines are ready
+  (`--eval-ids-per-scene` became `--eval-count`); lc_train_eval passes `--no-test-eval` (the curve caches have no test).
+- P2-RESERVE: run.py takes 1706/1707 for run/resume/evaluate/transfer; replacement trainings are ready.
+- P2-MIX-CALIB (A, option 1): collisions and vibration calibrate with `--scene-train-counts <every scene key>=1600`, the
+  whole per-scene training lists of the split table (the P2 default id set); the calibration records
+  `scene_train_counts` and `train_ids_sha256`.
+- P2-MIX-FINAL (B): `encode_v7.py encode|finalize --system <g> ... --splits train,validation,test --train-count N` with
+  N = `datasets.train_prefix_length(g, final_counts)`.
 
-Related P2 interfaces of the same bundle: `encode_v7 --train-count/--eval-count` (`P2-ENC-COUNT`), reserved seeds 1706/1707
-(`P2-RESERVE`); `run.py --no-test-eval` is not used by this table.
+Finalize inventory rule (fix4, Codex STAGE1V3-fix3 P2-2; one rule for the learning curve and the final encode):
+- Training: N is the generator-prefix length; finalize records the superset `textbook.train_ids(N)`; each consumer takes
+  the first n_s ids of each scene list in `configs/splits/multi_scene_ids.json` (1600 training / 200 validation / 200
+  test per scene). One resolver for N: `datasets.train_prefix_length`, called by `learning_curve_io.train_prefix`
+  (lc_generate_encode, no growth loop) and by `make_stage1_v3_jobs.prefix_length` (encode-final). A raw max per-scene
+  count is not a valid N.
+- Evaluation: validation and test are exactly the per-scene lists of the split table (800 / 800 ids for
+  unequal_collisions, 400 / 400 for oscillator_net), the same for every N and count, in encode_v7, run.py and
+  `learning_curve_io.resolve_eval_ids` alike; the registry 1600-1999 pool is never the evaluation inventory of a mixed
+  generator. The learning curve encodes train,validation only; the final encode adds test with the same rule.
+- `resolve_train_ids` / `resolve_eval_ids` refuse a prefix shorter than N, a count above the table list (no fallback to
+  the registry 2000) and an encoded manifest label that disagrees with the table.
+
 
 ## Guards added after Codex STAGE1V3-1b (4 P1, 11 P2; the 1c review found 3 + 3 of them only partly fixed)
 
@@ -140,7 +132,7 @@ Related P2 interfaces of the same bundle: `encode_v7 --train-count/--eval-count`
   completed_updates >= 1) and the report's failure summary to match it in error_type, error and completed_updates. Every
   command that reads a report (table, `--require-complete`, `--require-reserve`) passes the reference gate first.
 - Replacement: one replacement per (arm, unit) per table; `--require-reserve` gates the training on the collapse plan
-  naming it; replacement trainings are `PENDING[P2-RESERVE]` until run.py takes 1706/1707.
+  naming it; replacement trainings use run.py reserved seeds 1706/1707 (ready since fix4).
 - Contingency: `--write-contingency <manifest> --drop-groups k` records that the first k groups of the fixed order are
   cut (monotone, bound to the manifest's sha256); cut runs are not trained, checked or answered and settle as missing
   placeholders (`dropped ...`), staying in `expected.json`.
@@ -149,7 +141,7 @@ Related P2 interfaces of the same bundle: `encode_v7 --train-count/--eval-count`
 - The five systems' training caches (learning-curve tool, base counts) and their hash check are encoded in stage
   `encode`, before `calibrate`; the double well reads its dataset folder; the tabletop check runs in the segment after its
   calibration and the tabletop smoke has no `--smoke-eval-count`;
-  `pack_results.py pack`. The learning-curve encode lines are `PENDING[P2-ENC-COUNT]` (encode_v7 `--train-count`).
+  `pack_results.py pack`. The learning-curve encode lines are ready (encode_v7 `--train-count`, fix4).
 - Formal root: `--structure lf`, `--space-structure off` (Jerry 2026-12-20 01:27 UTC; inv-nyq is an ablation).
 
 ## Fixes after Codex STAGE1V3-1c (fix2)
@@ -162,7 +154,7 @@ What is checked is the table and its parsers / gates, not an end-to-end run: no 
   `action_check.py run --job` on `selected_attempt()` (newest `-resumeN`), the same rule `training_state` uses for the
   report check. Still `PENDING[P2-ACTCHK]` (system-level action check).
 - F: smoke isolation checks the effective roots after `resolve()`, defaults included.
-- A, B: blocked on P2 with the contract above.
+- A, B: lifted in fix4 (see above).
 
 ## Fixes after Codex STAGE1V3-fix2 (fix3)
 
@@ -182,3 +174,10 @@ equal the table root plus the 32-tick context; collapse table (replacement plan,
 gate, unfinished training refused, gate before answers). Codex STAGE1V3-1c: reference merges survive
 the runner (C), smoke tabletop consumers blocked (D), action check follows the selected attempt (E), default smoke roots
 resolved (F), mixed-generator lines stay blocked on P2 (A, B), this doc matches the PENDING keys and smoke counts (G).
+
+## Fixes after Codex STAGE1V3-fix3 (fix4)
+
+- Merged seg/P2-system-training c03d349; lifted P2-ENC-COUNT, P2-RESERVE, P2-MIX-CALIB, P2-MIX-FINAL; P2-ADDON and
+  P2-ACTCHK stay (not provided by P2); new P2-MIX-EXT (counts above the split table).
+- P2-2: the learning-curve resolvers read the split table (train / validation / test per scene) and the same N resolver
+  as encode-final.
