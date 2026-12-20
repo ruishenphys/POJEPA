@@ -67,7 +67,7 @@ def _preflight(features,output,device):
     assets=data.cache_identity(features);config=checks.load_protocol()   # CTX1-fix1：混合数据下逐个数据集核
     model,loss=comparison.build_condition('po_jepa_full',device)
     optimizer=comparison.make_optimizer(model)
-    queries=[data.WindowQuery(i,5,d) for i,d in enumerate((1.,2.,4.,8.))]
+    queries=data.diagnostic_queries()   # Codex STAGE1V3-fix6 P2：CTX32 起点区间 [32,56]，普通数据集仍是编号 0..3、起点 5
     batch=data.load_training_batch(features,queries,device=str(device))
     data.write_collections(batch,output/'source-collections')
     torch.cuda.reset_peak_memory_stats(device)

@@ -102,7 +102,7 @@ def check_addon(features, output, device) -> dict:
         hardware = check.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
         assets = data.approved_cache_metadata(features)
         registration, sequence, _ = comparison.preregister()
-        queries = [data.WindowQuery(i, 5, d) for i, d in enumerate((1., 2., 4., 8.))]   # 和 v7 check 的诊断批相同
+        queries = data.diagnostic_queries()   # 和 v7 check 的诊断批相同（Codex STAGE1V3-fix6 P2：CTX32 用登记起点）
         # MS：只建当前变体能建的（默认变体下就是全部，和以前相同）
         selected = tuple(c for c in conditions.ADDON_CONDITIONS if check.condition_allowed(c))
         if not selected:
