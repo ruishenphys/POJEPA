@@ -53,7 +53,8 @@ DIVERGED, STOPPED = "diverged (not applicable)", "stopped early, consistency too
 DIVERGED_STATUS, STOPPED_STATUS, STOPPED_ERROR = "training_diverged", "training_stopped_consistency_too_weak", "ConsistencyTooWeak"
 NOT_APPLICABLE = {DIVERGED_STATUS: DIVERGED, STOPPED_STATUS: STOPPED}
 LOST = (DIVERGED, STOPPED)
-SETTLED = (OK, COLLAPSED, *LOST)
+DROPPED = "dropped by the compute contingency (missing placeholder)"
+SETTLED = (OK, COLLAPSED, *LOST, DROPPED)
 RESUME = re.compile(r"-resume\d+$")
 REFERENCE_FLOOR = 0.05
 REFERENCE_LINEAR = ("dmdS_r256", "dmdS_r64")
@@ -80,28 +81,53 @@ def job_folder(path):
     return Path(path)
 
 
+def attempts(run_dir):
+    """The run's attempts, newest first: <run>-resumeN by N descending, then <run> itself."""
+    run_dir = Path(run_dir)
+    found = []
+    for x in run_dir.parent.glob(run_dir.name+"-resume*"):
+        m = re.fullmatch(re.escape(run_dir.name)+r"-resume(\d+)", x.name)
+        if m:
+            found.append((int(m.group(1)), x))
+    return [x for _, x in sorted(found, reverse=True)] + [run_dir]
+
+
 def training_state(run_dir, condition):
-    """("complete" | "failed" | "unfinished" | "both" | "missing", training/<condition> dir). Follows job.json links
-    (training_run / resume_from) at most 8 times and resume siblings <run>-resumeN in the same folder."""
-    candidates = [Path(run_dir)] + sorted(Path(run_dir).parent.glob(Path(run_dir).name+"-resume*"), reverse=True)
-    for start in candidates:
-        folder = start
+    """("complete" | "failed" | "unfinished" | "both" | "missing", training/<condition> dir or None, chain).
+
+    The NEWEST existing attempt (<run>-resumeN with the largest N, else <run>) decides; its job.json links
+    (training_run / resume_from) are followed at most 8 times. chain = every directory visited for that attempt (resolved);
+    an action-check report must name one of them as its job_dir."""
+    for start in attempts(run_dir):
+        if not start.is_dir():
+            continue
+        chain, folder = [], start
         for _ in range(9):
             if not folder.is_dir():
                 break
+            chain.append(folder.resolve())
             folder = job_folder(folder)
+            chain.append(folder.resolve())
             train = folder/"training"/condition
             complete, failed = (train/"COMPLETE.json").exists(), (train/"FAILED.json").exists()
             if complete and failed:
-                return "both", train
+                return "both", train, chain
             if complete or failed:
-                return ("complete" if complete else "failed"), train
+                return ("complete" if complete else "failed"), train, chain
             record = _json(folder/"job.json")
             link = (record.get("training_run") or record.get("resume_from")) if isinstance(record, dict) else None
             if not link:
                 break
             folder = Path(link)
-    return ("unfinished" if Path(run_dir).is_dir() else "missing"), None
+        return "unfinished", None, chain
+    return "missing", None, []
+
+
+def is_divergence(record) -> bool:
+    """Supplement five item 27: ValueError whose message says 'finite', after at least one completed update."""
+    done = record.get("completed_updates")
+    return record.get("error_type") == "ValueError" and "finite" in str(record.get("error")) and type(done) is int \
+        and done >= 1
 
 
 def read_report(path, arm, unit, seed, run_dir):
@@ -125,7 +151,10 @@ def read_report(path, arm, unit, seed, run_dir):
     want = [unit, f"seed{seed}", cond]
     if not any(parts[i:i+3] == want for i in range(len(parts))):
         bad.append(f"job_dir {report.get('job_dir')} is not .../{'/'.join(want)}")
-    state, train = training_state(run_dir, cond)
+    state, train, chain = training_state(run_dir, cond)
+    job_dir = report.get("job_dir")
+    if not job_dir or Path(str(job_dir)).resolve() not in chain:
+        bad.append(f"job_dir {job_dir!r} is not a directory of the selected training attempt of {run_dir} ({state})")
     if train is not None:
         trained = _json(train.parent.parent/"job.json")
         trained = trained.get("dataset") if isinstance(trained, dict) else None
@@ -141,9 +170,7 @@ def read_report(path, arm, unit, seed, run_dir):
             bad.append(f"status {status} without a failure summary (failure.error_type)")
             failure = None
         elif status == DIVERGED_STATUS:
-            done = failure.get("completed_updates")
-            if failure["error_type"] != "ValueError" or "finite" not in str(failure.get("error")) or type(done) is not int \
-                    or done < 1:
+            if not is_divergence(failure):
                 bad.append("status training_diverged but the failure is not a divergence (ValueError with 'finite' and "
                            "completed_updates >= 1 required): resume or rerun the training")
         elif failure["error_type"] != STOPPED_ERROR:
@@ -152,8 +179,13 @@ def read_report(path, arm, unit, seed, run_dir):
             bad.append(f"the status file says the run failed, but the training state is {state}")
         elif failure is not None:
             record = _json(train/"FAILED.json")
-            if not isinstance(record, dict) or any(record.get(k) != failure.get(k) for k in ("error_type", "completed_updates")):
-                bad.append(f"the failure summary does not match {train/'FAILED.json'}")
+            if not isinstance(record, dict) or any(record.get(k) != failure.get(k)
+                                                   for k in ("error_type", "error", "completed_updates")):
+                bad.append(f"the failure summary does not match {train/'FAILED.json'} (error_type, error, completed_updates)")
+            elif status == DIVERGED_STATUS and not is_divergence(record):
+                bad.append(f"{train/'FAILED.json'} is not a divergence (ValueError with 'finite', completed_updates >= 1)")
+            elif status == STOPPED_STATUS and record.get("error_type") != STOPPED_ERROR:
+                bad.append(f"{train/'FAILED.json'} is not an early stop ({STOPPED_ERROR})")
         return None, dict(lost=NOT_APPLICABLE[status], failure=failure, code=_code(report)), bad
     if status != "ok":
         bad.append(f"status {status!r}: only 'ok', {DIVERGED_STATUS!r} or {STOPPED_STATUS!r} are accepted")
@@ -215,8 +247,9 @@ def comparators(manifest):
     return set(manifest.get("replacement", {}).get("arms") or [])
 
 
-def collect(results, manifest):
-    """Manifest runs plus every replacement run whose directory exists; with their status."""
+def collect(results, manifest, dropped=frozenset()):
+    """Manifest runs plus every replacement run whose directory exists; with their status. Runs in `dropped` (a validated
+    contingency record) are settled as missing placeholders without reading anything."""
     root = Path(results)
     runs = []
     reserve_arms = comparators(manifest)
@@ -230,7 +263,9 @@ def collect(results, manifest):
         run_dir = root/unit/f"seed{seed}"/cond
         path = root/"action-check"/unit/f"seed{seed}"/f"{cond}.json"
         run = dict(arm=arm, unit=unit, seed=seed, reserve=seed in RESERVE, file=str(path))
-        if not path.exists():
+        if (arm, unit, seed) in dropped:
+            run.update(r_col=None, status=DROPPED)
+        elif not path.exists():
             run.update(r_col=None, status=UNCHECKED)
         else:
             r, extra, bad = read_report(path, arm, unit, seed, run_dir)
@@ -247,6 +282,9 @@ def plan(statuses, control, original_seeds=ORIGINAL):
     original = [statuses.get(s) for s in original_seeds]
     c = sum(x == COLLAPSED for x in original)
     out = dict(collapsed_original=c, next_reserve=None, conditional_seeds=None, examined_reserves=[])
+    if any(x == DROPPED for x in original):
+        out.update(why="seeds cut by the compute contingency are missing placeholders: no replacement, no conditional version")
+        return out
     if any(x in LOST for x in original):
         out.update(why="an original run has no selected checkpoint (not applicable): no replacement, no conditional version")
         return out
@@ -343,25 +381,32 @@ def main(argv=None):
     p.add_argument("--output", type=Path)
     p.add_argument("--require-clear", action="store_true", help="reference gate only (reads no Stage 1 run)")
     p.add_argument("--require-complete", action="store_true", help="exit 1 unless every run has a settled collapse mark")
+    p.add_argument("--require-reserve", help="arm:unit:seed,...: exit 1 unless each is the plan's next replacement")
     p.add_argument("--reference-correction-done", help="the prereg section where a low-reference correction was recorded")
     a = p.parse_args(argv)
     manifest = _json(a.manifest)
     if not isinstance(manifest, dict) or manifest.get("format") != "stage1-v3-manifest/1":
         raise SystemExit(f"{a.manifest} is not a Stage 1 v3 execution manifest")
     units = sorted({u for _, u, _ in manifest_runs(manifest)}, key=jobs.UNITS.index)
-    refs = None
-    if a.require_clear or (a.output and not a.require_complete):
-        if a.references is None:
-            raise SystemExit("--references is required: no Stage 1 r_col is read before the reference table is clear")
-        refs, ref_problems = reference_table(a.references, units)
-        if ref_problems and not a.reference_correction_done:
-            raise SystemExit("reference gate: STOP, read no run's r_col:\n" + "\n".join(f"- {x}" for x in ref_problems))
-        if a.require_clear:
-            print(f"reference gate clear for {', '.join(units)}")
-            return
+    if a.references is None:
+        raise SystemExit("--references is required: no Stage 1 r_col is read before the reference table is clear")
+    refs, ref_problems = reference_table(a.references, units)
+    if ref_problems and not a.reference_correction_done:
+        raise SystemExit("reference gate: STOP, read no run's r_col:\n" + "\n".join(f"- {x}" for x in ref_problems))
+    if a.require_clear:
+        print(f"reference gate clear for {', '.join(units)}")
+        return
     if a.results is None:
         raise SystemExit("--results is required")
-    runs, problems = collect(a.results, manifest)
+    dropped = jobs.read_contingency(a.manifest)
+    runs, problems = collect(a.results, manifest, dropped)
+    if a.require_reserve:
+        plans, reserve = table(runs, manifest)
+        missing = [x for x in a.require_reserve.split(",") if x not in reserve]
+        if missing:
+            raise SystemExit(f"not the next replacement of the collapse plan (now: {reserve or 'none'}): {missing}")
+        print(f"replacement runs are the plan's next step: {a.require_reserve}")
+        return
     if a.require_complete:
         open_runs = [f"{r['arm']}:{r['unit']}:{r['seed']} ({r['status']})" for r in runs if r["status"] not in SETTLED]
         if open_runs:

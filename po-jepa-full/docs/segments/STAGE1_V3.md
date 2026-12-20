@@ -70,9 +70,29 @@ do not change (tested).
 Without `--draft` the generator refuses to write a table that has such lines. Remove a key when its branch is merged and the
 tests pass against it. The branch sits on seg/LC2-learning-curve-scripts (d4966822), which sits on seg/P2-system-training.
 
+## Guards added after Codex STAGE1V3-1b (4 P1, 11 P2, all verified and fixed)
+
+- Collapse table: the newest attempt (`<run>-resumeN`, largest N) decides the training state; a report's `job_dir` must be
+  a directory of that attempt (resolved path); a divergence needs FAILED.json itself to be one (ValueError, "finite",
+  completed_updates >= 1) and the report's failure summary to match it in error_type, error and completed_updates. Every
+  command that reads a report (table, `--require-complete`, `--require-reserve`) passes the reference gate first.
+- Replacement: one replacement per (arm, unit) per table; `--require-reserve` gates the training on the collapse plan
+  naming it; replacement trainings are `PENDING[P2-RESERVE]` until run.py takes 1706/1707.
+- Contingency: `--write-contingency <manifest> --drop-groups k` records that the first k groups of the fixed order are
+  cut (monotone, bound to the manifest's sha256); cut runs are not trained, checked or answered and settle as missing
+  placeholders (`dropped ...`), staying in `expected.json`.
+- Every stage after `pin` checks the code pin and that `--blocks` / `--profile` rebuild the frozen manifest byte for byte;
+  the formal profile always holds the blocks `required` and `wm`.
+- Smoke roots must be separate folders named `*smoke*`, never inside or around the formal roots.
+- The five systems' training caches (learning-curve tool, base counts) and their hash check are encoded in stage
+  `encode`, before `calibrate`; the double well reads its dataset folder; the frame-hash reference is merged serially; the
+  tabletop check runs in the segment after its calibration and the tabletop smoke has no `--smoke-eval-count`;
+  `pack_results.py pack`. The learning-curve encode lines are `PENDING[P2-ENC-COUNT]` (encode_v7 `--train-count`).
+- Formal root: `--structure lf`, `--space-structure off` (Jerry 2026-12-20 01:27 UTC; inv-nyq is an ablation).
+
 ## Tests
 
-`tests/test_stage1_v3_jobs.py` (20): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
+`tests/test_stage1_v3_jobs.py` (23): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
 profile leaves the formal numbers alone; every stage of both profiles writes a draft with unique segments and outputs; 32-tick
 context on every system line and never on tabletop; counts come from the learning-curve decision and bad decisions are
 refused; replacement lines and refusals; every ready `run.py` line of encode, calibrate and train (both profiles) passes

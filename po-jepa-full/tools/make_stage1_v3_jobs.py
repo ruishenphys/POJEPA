@@ -65,7 +65,9 @@ msv = _tool("make_small_validation_jobs")     # tier flags and method-flag pins 
 # Printed at the head of draft tables, which go to external machines: English only. Remove a key when its interface is merged
 # and the tests in tests/test_stage1_v3_jobs.py pass against it.
 PENDING = {
-    "P2-SMOKE-ENC": "smoke encoding of a subset (encode_v7 has no --train-count / evaluation-id limit yet; asked of P2)",
+    "P2-ENC-COUNT": "encode_v7 has no --train-count / --eval-count yet (smoke subsets, learning-curve counts and extension ids; "
+                    "lc_generate_encode passes --train-count; P2 adds it in its next version)",
+    "P2-RESERVE": "run.py accepts seeds 1703-1705 and 2703/2704 only: replacement seeds 1706/1707 are asked of P2",
     "P2-ADDON": "calibrate-addon (TF+consistency) is refused under a physics-system mixture and at the smoke tier "
                 "(run.py, branch seg/P2-system-training 1385933); asked of P2",
     "E2-SEEDS": "the certification Monte Carlo seed and outer seed are registered by E2 (e2.constants MC_SEED, OUTER_SEED)",
@@ -186,7 +188,7 @@ class Profile:
 PROFILES = dict(
     formal=Profile("formal", UPDATES, SEEDS, None, None, "../results-stage1v3", "../features-stage1v3", False),
     # Smoke: every kind of step once, at the smallest size that exercises it. Not a result; separate roots so nothing mixes.
-    smoke=Profile("smoke", 500, SEEDS[:1], 40, 10, "../results-stage1v3-smoke", "../features-stage1v3-smoke", True),
+    smoke=Profile("smoke", 500, SEEDS[:1], 16, 10, "../results-stage1v3-smoke", "../features-stage1v3-smoke", True),
 )
 
 
@@ -309,6 +311,83 @@ def write_manifest(directory, blocks, profile="formal") -> str:
     return digest
 
 
+def contingency_groups(m) -> list:
+    """The compute-contingency cuts of a manifest, in their fixed order (amendment 8): each group is a list of
+    (arm, unit, seed) cut together. A recorded contingency is always the first k groups, never a selection."""
+    runs = [tuple(r) for r in m["runs"]]
+    blocks = {ARMS[a].block for a, u, _ in runs if u != TT_SYSTEM} | ({"tabletop"} if any(u == TT_SYSTEM for _, u, _ in runs)
+                                                                       else set())
+    groups = []
+    for kind, block in DROP_STEPS:
+        if block not in blocks:
+            continue
+        if block == "tabletop":
+            groups.append([r for r in runs if r[1] == TT_SYSTEM])
+            continue
+        runs_u = [r for r in runs if r[1] != TT_SYSTEM]
+        for unit in DROP_UNITS:
+            if kind == "reduce_seeds":
+                g = [r for r in runs_u if ARMS[r[0]].block == block and r[1] == unit and r[2] not in REDUCED_SEEDS]
+            else:
+                g = [r for r in runs_u if ARMS[r[0]].block == block and r[1] == unit]
+            if g:
+                groups.append(g)
+    return groups
+
+
+def contingency_path(manifest_file) -> Path:
+    return Path(manifest_file).parent/"contingency.json"
+
+
+def read_contingency(manifest_file) -> frozenset:
+    """Runs cut by the recorded compute contingency (<manifest dir>/contingency.json), validated against the manifest:
+    the file names the manifest's sha256 and k, and lists exactly the first k groups. No file = nothing cut."""
+    path = contingency_path(manifest_file)
+    if not path.exists():
+        return frozenset()
+    body = json.loads(path.read_text(encoding="utf-8"))
+    mbytes = Path(manifest_file).read_bytes()
+    groups = contingency_groups(json.loads(mbytes))
+    k = body.get("groups") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or body.get("format") != "stage1-v3-contingency/1" \
+            or body.get("manifest_sha256") != hashlib.sha256(mbytes).hexdigest() or type(k) is not int \
+            or not 0 <= k <= len(groups):
+        raise SystemExit(f"{path}: not a contingency record of {manifest_file}")
+    want = sorted(r for g in groups[:k] for r in g)
+    if sorted(tuple(r) for r in body.get("dropped") or []) != want:
+        raise SystemExit(f"{path}: 'dropped' is not exactly the first {k} contingency groups of the manifest")
+    return frozenset(want)
+
+
+def write_contingency(manifest_file, k) -> list:
+    """Record that the first k contingency groups are cut (monotone: a later record may only cut more)."""
+    groups = contingency_groups(json.loads(Path(manifest_file).read_bytes()))
+    if not 0 <= k <= len(groups):
+        raise SystemExit(f"--drop-groups is 0..{len(groups)}")
+    path = contingency_path(manifest_file)
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8")).get("groups")
+        read_contingency(manifest_file)
+        if k < old:
+            raise SystemExit(f"{path} already cuts {old} groups: a cut is never undone")
+    dropped = sorted(r for g in groups[:k] for r in g)
+    path.write_text(json.dumps(dict(format="stage1-v3-contingency/1", groups=k, dropped=[list(r) for r in dropped],
+                                    manifest_sha256=hashlib.sha256(Path(manifest_file).read_bytes()).hexdigest()),
+                               indent=1), encoding="utf-8")
+    return dropped
+
+
+def check_manifest(manifest_file, blocks, profile) -> None:
+    """Every stage reads the frozen execution manifest: the blocks and profile of this table must rebuild it byte for byte."""
+    path = Path(manifest_file)
+    if not path.is_file():
+        raise SystemExit(f"{path} is missing: write the execution manifest first (stage pin)")
+    text = json.dumps(manifest(blocks, profile), indent=1, sort_keys=True, ensure_ascii=False)
+    if path.read_text(encoding="utf-8") != text:
+        raise SystemExit(f"{path} differs from the manifest of --blocks {','.join(blocks)} --profile {profile}: this table "
+                         "is not the frozen run set")
+
+
 def expected(blocks, seeds) -> dict:
     """{unit: {arm: [seeds]}} the exam judgement expects (missing answers are placeholders, families never shrink)."""
     out = {}
@@ -319,16 +398,26 @@ def expected(blocks, seeds) -> dict:
 
 
 # ---------------------------------------------------------------- paths and flags
+# Space-consistency structure of the formal root: "off" (squared spatial term), the configuration the 2026-12-19 gain=4 LF
+# freeze verdict (甲＋) was measured on. Jerry 2026-12-20 01:27 UTC (reversing his 01:22 choice of inv-nyq): inv-nyq is an
+# ablation, measured first by the machine-B LF ladder run (1m, gain=4 double well, seed 1703, with its action check).
+SPACE_STRUCTURE = "off"
+
+
+def root_tag() -> str:
+    return f"s{TIER}-{METHOD}" + ("" if SPACE_STRUCTURE == "off" else f"-s{SPACE_STRUCTURE.replace('-', '')}")
+
+
 def root_flags() -> str:
     """Scale-ladder flags + the method structure + every other method flag pinned to its default (no environment reliance)."""
-    flag = msv.SCALE_METHOD["methods"][METHOD][0]
+    flag = msv.SCALE_METHOD["methods"][METHOD][0]+(f" --space-structure {SPACE_STRUCTURE}" if SPACE_STRUCTURE != "off" else "")
     chosen = {t for t in flag.split() if t.startswith("--")}
     pins = " ".join(f"{n} {v}" for n, v in msv.METHOD_DEFAULT_FLAGS if n not in chosen)
     return " ".join(x for x in (msv.scale_flags(TIER), flag, pins) if x)
 
 
 def results_root(p):
-    return f"{p.results}/s{TIER}-{METHOD}"
+    return f"{p.results}/{root_tag()}"
 
 
 def run_dir(p, arm, unit, seed):
@@ -350,6 +439,14 @@ def unit_data(unit, counts, p) -> tuple:
 
 def feats(p):
     return f"{p.features}/vjepa21"
+
+
+def unit_feats(unit, p):
+    """--features-root of a unit's run.py lines: the parent folder for a physics-system mixture (run.py appends each
+    generator's dataset folder), the dataset folder itself for the double well (no mixture: read as given)."""
+    if unit == DW:
+        return f"{feats(p)}/{DW}~{dataset_knobs(DW)[0]}-2000"
+    return feats(p)
 
 
 def tt_feats(p, knobs):
@@ -381,10 +478,10 @@ def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test"):
         if counts is not None and keys and max(counts[k] for k in keys) > DEFAULT_COUNT:
             # a learning-curve increase needs extension ids beyond the registry 2000 (asked of P2 / LC2)
             extra = f" --train-count {max(counts[k] for k in keys)}"
-            pend = (*pend, "P2-SMOKE-ENC")
+            pend = (*pend, "P2-ENC-COUNT")
         if p.smoke:
             extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}"
-            pend = (*pend, "P2-SMOKE-ENC")
+            pend = (*pend, "P2-ENC-COUNT")
         name = f"{g}~{knobs}"
         out = f"{feats(p)}/{name}-2000"
         for i in range(a.shards):
@@ -397,8 +494,9 @@ def encode_lines(t, a, p, unit, counts=None, splits="train,validation,test"):
 
 def stage_encode(t, a, p, counts=None, final=False):
     if not final:
-        t.comment("Encoding before the learning curve is done by the learning-curve tool (stage lc). This stage encodes the "
-                  "double-well unit (not in the learning curve), the layer-2 held-out test sets and the tabletop block.")
+        t.comment("This stage encodes the double-well unit (not in the learning curve), the layer-2 held-out test sets, the "
+                  "tabletop block and, last, the five systems' training and validation caches with the learning-curve tool "
+                  "(base counts) plus their frame-hash check; stage calibrate reads those caches.")
     enc, fin = [], []
     if final:
         for u in SYSTEMS:
@@ -414,7 +512,7 @@ def stage_encode(t, a, p, counts=None, final=False):
                 for h in HELDOUT:
                     knobs, pend = dataset_knobs(g, h.split("=")[1])
                     extra = f" --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                    pend = (*pend, *(("P2-SMOKE-ENC",) if p.smoke else ()))
+                    pend = (*pend, *(("P2-ENC-COUNT",) if p.smoke else ()))
                     out = f"{feats(p)}/{g}~{knobs}-2000"
                     enc += [(f"python tools/encode_v7.py encode --system {g} --variant {knobs} --trajectories 2000 --splits test"
                              f"{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -425,7 +523,7 @@ def stage_encode(t, a, p, counts=None, final=False):
             sets = [(TT_TRAIN, "train,validation,test")] + [(tt_family(f), "test") for f in TT_FAMILIES]
             for knobs, splits in sets:
                 extra = f" --train-count {p.train_count} --eval-ids-per-scene {p.eval_ids}" if p.smoke else ""
-                pend = ("P2-SMOKE-ENC",) if p.smoke else ()
+                pend = ("P2-ENC-COUNT",) if p.smoke else ()
                 out = tt_feats(p, knobs)
                 enc += [(f"python tools/encode_v7.py encode --system {TT_SYSTEM} --variant {knobs} --trajectories 2000 "
                          f"--splits {splits}{extra} {enc_flags(a)} --output {out} --device cuda:0 --shard {i}/{a.shards}", pend)
@@ -439,6 +537,9 @@ def stage_encode(t, a, p, counts=None, final=False):
     t.segment("S1V3-ENCZ" + ("F" if final else ""), f"finalize (CPU, {len(fin)} commands, after the encode segment)")
     for cmd, pend in fin:
         t.add(cmd, pend)
+    if not final:
+        # the five systems' training caches come from the learning-curve tool; the calibration (next stage) reads them
+        stage_lc_encode(t, a, p)
 
 
 def lc_layout(p):
@@ -467,7 +568,7 @@ def stage_calibrate(t, a, p, runs):
               "every learning-curve run reads it). Run after stage encode and BEFORE stage lc")
     for u in units:
         data, pend = calib_data(u, p)
-        t.add(f"python run.py calibrate {data} --updates {p.updates} {root_flags()} --features-root {feats(p)} "
+        t.add(f"python run.py calibrate {data} --updates {p.updates} {root_flags()} --features-root {unit_feats(u, p)} "
               f"--device cuda:0 --output {results_root(p)}/calibrate/{u}", pend)
 
 
@@ -484,28 +585,32 @@ def stage_lc_ref(t, a, p):
     t.comment("Run on the LOCAL machine (CPU, no encoder weights), before anything is sent to the rented machine; upload "
               "the reference file with the task package. The rented machine regenerates the trajectories and stage lc checks "
               "their frame hashes against this file before any training (LC2 task sheet section 6, step 3).")
-    t.segment("S1V3-LCREF", f"frame-hash reference of the learning-curve data (CPU, {len(SYSTEMS)} systems into one file)")
+    t.segment("S1V3-LCREF", f"generate the first training ids of every system (CPU, {len(SYSTEMS)} independent)")
     tmp = f"{p.results}/lc-reference/features"
     for s in SYSTEMS:
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train "
-              f"--fake-encoder --device cpu{lc_layout(p)}")
-        t.add(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} --out {lc_reference(p)}"
-              f"{lc_layout(p)}")
+              f"--fake-encoder --device cpu{lc_layout(p)}", ("P2-ENC-COUNT",))
+    t.segment("S1V3-LCREF2", "merge the frame hashes into ONE reference file (CPU, one serial line: every call rewrites it)")
+    t.add(" && ".join(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} "
+                      f"--out {lc_reference(p)}{lc_layout(p)}" for s in SYSTEMS), ("P2-ENC-COUNT",))
+
+
+def stage_lc_encode(t, a, p):
+    t.segment("S1V3-LCE", f"encode the training and validation splits for the learning curve (GPU, {len(SYSTEMS)} commands)")
+    for s in SYSTEMS:
+        size = " --max-count 16" if p.smoke else " --max-count 1600"
+        t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)}{size} --splits train,validation "
+              f"{enc_flags(a)} --device cuda:0{lc_layout(p)}", ("P2-ENC-COUNT",))
+    t.segment("S1V3-LCH", "check the encoded learning-curve ids against the reference hashes (CPU)")
+    for s in SYSTEMS:
+        t.add(f"python tools/lc_check_hashes.py check --features-root {feats(p)} --system {s} "
+              f"--reference {lc_reference(p)}{lc_layout(p)}", ("P2-ENC-COUNT",))
 
 
 def stage_lc(t, a, p):
     t.comment("Learning curve (four-systems prereg section 1.2; task sheet task-sheets/2026-12-17_learning-curve-prerun/): "
               "LF-full only, seeds 2703 (all fractions) and 2704 (100%), validation metrics only; runs and checkpoints are "
               "exploratory and never enter a confirmatory result. Double well and tabletop are not in the learning curve.")
-    t.segment("S1V3-LCE", f"encode the training and validation splits for the learning curve (GPU, {len(SYSTEMS)} commands)")
-    for s in SYSTEMS:
-        size = " --max-count 16" if p.smoke else " --max-count 1600"
-        t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)}{size} --splits train,validation "
-              f"{enc_flags(a).replace('--checkpoint', '--checkpoint')} --device cuda:0{lc_layout(p)}")
-    t.segment("S1V3-LCH", "check the encoded learning-curve ids against the reference hashes (CPU)")
-    for s in SYSTEMS:
-        t.add(f"python tools/lc_check_hashes.py check --features-root {feats(p)} --system {s} "
-              f"--reference {lc_reference(p)}{lc_layout(p)}")
     runs = [(f, 2703) for f in LC_FRACTIONS] + [(1.0, 2704)]
     t.segment("S1V3-LCR", f"learning-curve runs, round 1 (GPU, {len(runs)*len(SYSTEMS)} independent)")
     for s in SYSTEMS:
@@ -552,7 +657,7 @@ def stage_lc_next(t, a, p):
                 for k, n in c.items():
                     need[k] = max(need.get(k, 0), n)
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)} --counts {counts_flag(need)} "
-              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}")
+              f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}", ("P2-ENC-COUNT",))
     t.segment("S1V3-LCN", f"learning-curve runs named by the decisions (GPU, {len(lines)} independent)")
     for s, role, seed, c in lines:
         t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --scene-train-counts {counts_flag(c)} "
@@ -653,28 +758,40 @@ def stage_train(t, a, p, counts, runs):
         t.segment("S1V3-C2", f"check (GPU, {len(units)} commands, one per unit)")
         for u in units:
             data, pend = unit_data(u, counts, p)
-            t.add(f"python run.py check {data} {upd} {flags} --features-root {feats(p)} --device cuda:0 "
+            t.add(f"python run.py check {data} {upd} {flags} --features-root {unit_feats(u, p)} --device cuda:0 "
                   f"--output {root}/check-{u}", pend)
         if any(ARMS[n].addon for n, _, _ in main):
             t.segment("S1V3-CA", "add-on calibration of TF+consistency (GPU, one per unit; after S1V3-C)")
             for u in units:
                 data, pend = unit_data(u, counts, p)
                 t.add(f"python run.py calibrate-addon {data} {upd} {flags} --base-calibration local --features-root "
-                      f"{feats(p)} --device cuda:0 --output {root}/calibrate-addon/{u}", (*pend, "P2-ADDON"))
+                      f"{unit_feats(u, p)} --device cuda:0 --output {root}/calibrate-addon/{u}", (*pend, "P2-ADDON"))
         if any(ARMS[n].block == "wm" for n, _, _ in main):
             t.comment("JEPA-WM (jepa_wm_small) and DINO-WM (dino_wm_small) at the same tier: same line as LF-full and TF with "
                       "only the condition changed; they read the root's calibration and need no add-on calibration.")
+    if a.reserve is not None:
+        t.segment("S1V3-RG", "replacement gate (CPU, FIRST): each listed run is the collapse plan's next replacement; exit 1 = "
+                  "run nothing below")
+        t.add(f"python tools/collapse_stage1_v3.py --results {results_root(p)} --manifest {manifest_path(p)} --references "
+              f"{refs_root(p)} --require-reserve {a.reserve}")
+    dropped = read_contingency(manifest_path(p)) if Path(manifest_path(p)).is_file() else frozenset()
+    if any(r in dropped for r in main):
+        t.comment(f"{sum(r in dropped for r in main)} manifest runs are cut by the recorded compute contingency "
+                  "(manifest/contingency.json): not trained, kept as missing placeholders.")
+        main = [r for r in main if r not in dropped]
+    tt = [r for r in tt if r not in dropped]
     t.segment("S1V3-D", f"training + evaluation (GPU, {len(main)} trainings" + ("" if a.reserve else
               f" and {len(units)} identity evaluations") + "; three runs share one GPU)")
     for n, u, s in main:
         data, pend = unit_data(u, counts, p)
-        t.add(f"python run.py run {data} {upd} --seed {s} --condition {ARMS[n].condition} {flags} --features-root {feats(p)} "
+        t.add(f"python run.py run {data} {upd} --seed {s} --condition {ARMS[n].condition} {flags} --features-root {unit_feats(u, p)} "
               f"--device cuda:0 --output {run_dir(p, n, u, s)}",
-              (*pend, *ARMS[n].pending, *(("P2-ADDON",) if ARMS[n].addon else ())))
+              (*pend, *ARMS[n].pending, *(("P2-ADDON",) if ARMS[n].addon else ()),
+               *(("P2-RESERVE",) if s in RESERVE_SEEDS else ())))
     if a.reserve is None:
         for u in units:
             data, pend = unit_data(u, counts, p)
-            t.add(f"python run.py run {data} {upd} --seed {p.seeds[0]} --condition identity {flags} --features-root {feats(p)} "
+            t.add(f"python run.py run {data} {upd} --seed {p.seeds[0]} --condition identity {flags} --features-root {unit_feats(u, p)} "
                   f"--device cuda:0 --output {root}/{u}/seed{p.seeds[0]}/identity", pend)
     if tt:
         stage_train_tabletop(t, a, p, tt)
@@ -682,18 +799,19 @@ def stage_train(t, a, p, counts, runs):
 
 def stage_train_tabletop(t, a, p, runs):
     flags = root_flags()
-    root = f"{p.results}/tabletop-s{TIER}-{METHOD}"
+    root = f"{p.results}/tabletop-{root_tag()}"
     n = 2000
     upd = f"--updates {p.updates}"
     data = f"--system {TT_SYSTEM} --variant {TT_TRAIN} --trajectories {n}"
-    smoke = f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
+    smoke = ""      # --smoke-eval-count is for registered v1.4 datasets only; the tabletop smoke encodes few ids instead
     pend = ()
     fr = tt_feats(p, TT_TRAIN)
     t.comment("Tabletop formal block (Jerry 00:47 UTC, option 乙): v7 windows (no --scene-context), descriptive only.")
     if a.reserve is None:
-        t.segment("S1V3-TTC", "tabletop calibration and check (GPU, 2 commands)")
+        t.segment("S1V3-TTC", "tabletop calibration (GPU, 1 command)")
         t.add(f"python run.py calibrate {data}{smoke} {upd} {flags} --features-root {fr} --device cuda:0 "
               f"--output {root}/calibrate/{TT_SYSTEM}~{TT_TRAIN}", pend)
+        t.segment("S1V3-TTC2", "tabletop check (GPU, 1 command, after the calibration)")
         t.add(f"python run.py check {data}{smoke} {upd} {flags} --features-root {fr} --device cuda:0 "
               f"--output {root}/check-{TT_SYSTEM}", pend)
     t.segment("S1V3-TTD", f"tabletop training + evaluation (GPU, {len(runs)} trainings" + ("" if a.reserve else " and 1 identity")
@@ -720,6 +838,8 @@ def stage_train_tabletop(t, a, p, runs):
 
 def stage_collapse(t, a, p, counts, runs):
     main = [(n, u, s) for n, u, s in runs if u != TT_SYSTEM]
+    cut = read_contingency(manifest_path(p)) if Path(manifest_path(p)).is_file() else frozenset()
+    main = [r for r in main if r not in cut]          # cut runs: missing placeholders, nothing to check or answer
     t.comment(f"Action-path collapse check (Stage 1 prereg v1.1 section 8.2; four-systems prereg section 8): validation split "
               f"only, every run, ours included; r_col < {COLLAPSE_THRESHOLD:g} = collapsed. Decided and recorded before any "
               "test answer sheet. Replacement seeds only for comparator arms, in the order "
@@ -738,12 +858,15 @@ def stage_collapse(t, a, p, counts, runs):
 
 def stage_answer(t, a, p, counts, runs):
     main = [(n, u, s) for n, u, s in runs if u != TT_SYSTEM]
+    cut = read_contingency(manifest_path(p)) if Path(manifest_path(p)).is_file() else frozenset()
+    main = [r for r in main if r not in cut]          # cut runs: missing placeholders, nothing to check or answer
     dev = " --dev" if p.smoke else ""
     t.segment("S1V3-XG", "gate (CPU, FIRST): every run in the manifest has its collapse mark; exit 1 = produce no answer sheet")
-    t.add(f"python tools/collapse_stage1_v3.py --results {results_root(p)} --manifest {manifest_path(p)} --require-complete")
+    t.add(f"python tools/collapse_stage1_v3.py --results {results_root(p)} --manifest {manifest_path(p)} "
+          f"--references {refs_root(p)} --require-complete")
     t.segment("S1V3-X", f"answer sheets (GPU, {len(main)} independent; u and u' together, every registered window)")
     for n, u, s in main:
-        t.add(f"python tools/physics_exam_v2/answer_sheet.py --run {run_dir(p, n, u, s)} --features-root {feats(p)} "
+        t.add(f"python tools/physics_exam_v2/answer_sheet.py --run {run_dir(p, n, u, s)} --features-root {unit_feats(u, p)} "
               f"--e2 {e2_root(p)}/{u} --system {u} --arm {n} --seed {s} --split test --device cuda:0 --out {p.results}/exam/answers{dev}",
               ("E3",))
 
@@ -766,8 +889,8 @@ def stage_pack(t, a, p):
                                            "exam/judgement", "exam/expected.json")]
     paths += [f"{results_root(p)}/summary-stage1v3", f"{results_root(p)}/calibrate", f"{results_root(p)}/action-check"]
     if "tabletop" in a.blocks:
-        paths.append(f"{p.results}/tabletop-s{TIER}-{METHOD}/summary-stage1v3")
-    t.add("python tools/pack_results.py " + " ".join(paths) + f" --output {p.results}/stage1v3-{p.name}.pack.sqlite "
+        paths.append(f"{p.results}/tabletop-{root_tag()}/summary-stage1v3")
+    t.add("python tools/pack_results.py pack " + " ".join(paths) + f" --output {p.results}/stage1v3-{p.name}.pack.sqlite "
           "--exclude '*.pt' --exclude '*.npy'")
 
 
@@ -843,9 +966,9 @@ def parse_reserve(text, blocks) -> list:
     if not out:
         raise SystemExit("--reserve is empty")
     for name, unit, seed in out:
-        if seed == RESERVE_SEEDS[1] and (name, unit, RESERVE_SEEDS[0]) not in out:
-            raise SystemExit(f"--reserve {name}:{unit}:{seed}: seed {RESERVE_SEEDS[1]} comes only after "
-                             f"{RESERVE_SEEDS[0]} (fixed order); list both")
+        if seed == RESERVE_SEEDS[1] and (name, unit, RESERVE_SEEDS[0]) in out:
+            raise SystemExit(f"--reserve {name}:{unit}: one replacement at a time ({RESERVE_SEEDS[1]} only after the collapse "
+                             f"table has settled {RESERVE_SEEDS[0]} and names {RESERVE_SEEDS[1]} as the next step)")
     return out
 
 
@@ -855,6 +978,10 @@ def main(argv=None):
     p.add_argument("--pin-sources", metavar="DIR")
     p.add_argument("--write-manifest", metavar="DIR")
     p.add_argument("--write-expected", metavar="DIR")
+    p.add_argument("--check-manifest", metavar="FILE", help="exit 1 unless FILE is the manifest of --blocks / --profile")
+    p.add_argument("--write-contingency", metavar="FILE", help="manifest file: record that the first --drop-groups "
+                   "contingency groups are cut")
+    p.add_argument("--drop-groups", type=int)
     p.add_argument("--profile", choices=tuple(PROFILES), default="formal")
     p.add_argument("--blocks", default=",".join(DEFAULT_BLOCKS), help=f"comma-separated subset of {','.join(BLOCKS)}; "
                    "'required' is always included")
@@ -869,8 +996,10 @@ def main(argv=None):
     p.add_argument("--upstream-root", default="../vjepa2")
     p.add_argument("--encoder", default="../checkpoints/vjepa2_1_vitg_384.pt")
     a = p.parse_args(argv)
-    if sum(x is not None for x in (a.stage, a.pin_sources, a.write_manifest, a.write_expected)) != 1:
-        p.error("give exactly one of --stage, --pin-sources, --write-manifest, --write-expected")
+    modes = (a.stage, a.pin_sources, a.write_manifest, a.write_expected, a.check_manifest, a.write_contingency)
+    if sum(x is not None for x in modes) != 1:
+        p.error("give exactly one of --stage, --pin-sources, --write-manifest, --write-expected, --check-manifest, "
+                "--write-contingency")
     blocks = [b for b in a.blocks.split(",") if b]
     if not set(blocks) <= set(BLOCKS) or len(set(blocks)) != len(blocks):
         p.error(f"--blocks takes distinct items of {','.join(BLOCKS)}")
@@ -880,11 +1009,31 @@ def main(argv=None):
     prof = PROFILES[a.profile]
     if prof.smoke:
         a.blocks = list(BLOCKS)        # the smoke version runs every kind of arm once (incl. the 2x2 add-on calibration)
+    if not prof.smoke and not {"required", "wm"} <= set(a.blocks):
+        p.error("the formal manifest always holds the required arms and the same-tier JEPA-WM and DINO-WM (block wm)")
     if a.results or a.features:
+        if prof.smoke:
+            formal = [Path(x).resolve() for x in (PROFILES["formal"].results, PROFILES["formal"].features)]
+            for given in (a.results, a.features):
+                if given is None:
+                    continue
+                g = Path(given).resolve()
+                if "smoke" not in g.name or any(g == f or f in g.parents or g in f.parents for f in formal):
+                    p.error(f"smoke roots must be separate folders named *smoke* outside the formal roots: {given}")
         prof = Profile(prof.name, prof.updates, prof.seeds, prof.train_count, prof.eval_ids, a.results or prof.results,
                        a.features or prof.features, prof.smoke)
     if a.pin_sources:
         print(f"stage 1 v3 result-relevant sources: {pin_sources(a.pin_sources)} ({a.pin_sources})")
+        return
+    if a.check_manifest:
+        check_manifest(a.check_manifest, a.blocks, prof.name)
+        print(f"execution manifest matches: {a.check_manifest}")
+        return
+    if a.write_contingency:
+        if a.drop_groups is None:
+            p.error("--write-contingency needs --drop-groups")
+        cut = write_contingency(a.write_contingency, a.drop_groups)
+        print(f"contingency recorded: {len(cut)} runs cut (first {a.drop_groups} groups)")
         return
     if a.write_manifest:
         print(f"stage 1 v3 execution manifest sha256 {write_manifest(a.write_manifest, a.blocks, prof.name)}")
@@ -905,9 +1054,11 @@ def main(argv=None):
               "(tabletop: v7 windows). Generated by tools/make_stage1_v3_jobs.py; docs/segments/STAGE1_V3.md.")
     if prof.smoke:
         t.comment("SMOKE PROFILE: end-to-end check of every step at toy size. Numbers are not results and never enter a report.")
-    if a.stage not in ("pin", "lc-ref", "encode"):
-        t.segment("S1V3-P0", "code pin check (CPU, FIRST)")
+    if a.stage != "pin":
+        t.segment("S1V3-P0", "code pin and execution manifest check (CPU, FIRST)")
         t.add(f"python tools/make_stage1_v3_jobs.py --pin-sources {prof.results}/code-pin")
+        t.add(f"python tools/make_stage1_v3_jobs.py --check-manifest {manifest_path(prof)} --blocks {','.join(a.blocks)}"
+              + (" --profile smoke" if prof.smoke else ""))
     runs = parse_reserve(a.reserve, a.blocks) if a.reserve else manifest_runs(a.blocks, seeds=prof.seeds)
     if a.reserve and a.stage not in ("train", "collapse", "answer"):
         p.error("--reserve is used with stages train, collapse and answer only")

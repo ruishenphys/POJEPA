@@ -168,11 +168,15 @@ def test_incomplete_or_wrong_decisions_are_refused(tmp_path):
 
 def test_reserve_lines(tmp_path):
     d = str(_decisions(tmp_path))
-    lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", "tf:newton:1706,tf:newton:1707"))
-    runs = [c for c, _ in lines if " run.py " in f" {c} "]
-    assert len(runs) == 2 and all("--condition matched_transformer" in c and "--physics-system newton" in c for c in runs)
+    lines = _commands(_run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", "tf:newton:1706,jepa_wm:kinematics:1707"))
+    runs = [(c, k) for c, k in lines if " run.py " in f" {c} "]
+    assert len(runs) == 2 and "--condition matched_transformer" in runs[0][0] and "--physics-system newton" in runs[0][0]
+    assert all("P2-RESERVE" in k for _, k in runs)                 # run.py does not take 1706/1707 yet
+    gate = [c for c, _ in lines if "--require-reserve" in c]
+    assert gate == [c for c, _ in lines if "collapse_stage1_v3" in c] and "tf:newton:1706,jepa_wm:kinematics:1707" in gate[0]
+    assert lines.index(next(x for x in lines if "--require-reserve" in x[0])) < lines.index(runs[0])
     assert not any("calibrate" in c for c, _ in lines)
-    for bad, words in (("lf_full:newton:1706", "comparator"), ("tf:newton:1707", "comes only after"),
+    for bad, words in (("lf_full:newton:1706", "comparator"), ("tf:newton:1706,tf:newton:1707", "one replacement at a time"),
                        ("tf:tabletop:1706", "unit must be"), ("tf:newton:1708", "seeds are"),
                        ("tf_consistency:newton:1706", "not in --blocks")):
         assert words in _run("--stage", "train", "--draft", "--lc-decisions", d, "--reserve", bad, ok=False)
@@ -305,11 +309,18 @@ def test_collapse_table_plans_replacements(tmp_path):
     assert json.loads((out/"excluded.json").read_text()) == {"rotation": ["tf"]}
     assert json.loads((out/"r_col.json").read_text())["newton"]["tf"]["1704"] == 0.001
     assert table["plans"]["tf:rotation"]["next_reserve"] is None
-    col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])
+    with pytest.raises(SystemExit, match="--references is required"):
+        col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])
+    col.main(["--manifest", str(man), "--results", str(root), "--references", str(refs), "--require-complete"])
+    col.main(["--manifest", str(man), "--results", str(root), "--references", str(refs), "--require-reserve",
+              "tf:newton:1706"])
+    with pytest.raises(SystemExit, match="next replacement"):
+        col.main(["--manifest", str(man), "--results", str(root), "--references", str(refs), "--require-reserve",
+                  "tf:newton:1707"])
     # replacement 1706 trained but not yet checked: the gate refuses, the plan asks for its check
     (root/"newton"/"seed1706"/"matched_transformer").mkdir(parents=True)
     with pytest.raises(SystemExit, match="1706"):
-        col.main(["--manifest", str(man), "--results", str(root), "--require-complete"])
+        col.main(["--manifest", str(man), "--results", str(root), "--references", str(refs), "--require-complete"])
 
 
 def test_collapse_reference_gate_and_bad_reports(tmp_path):
@@ -348,8 +359,9 @@ LC_TOOLS = ("lc_generate_encode", "lc_check_hashes", "lc_train_eval", "lc_decide
 def test_learning_curve_lines_pass_the_lc2_parsers(tmp_path, monkeypatch, profile):
     """Every lc-ref / lc line names only flags the LC2 tools accept (their own argparse, stopped right after parsing)."""
     import argparse
-    lines = [c for st in ("lc-ref", "lc") for c, k in _commands(_run("--stage", st, "--draft", "--profile", profile))
-             if not k and "tools/lc_" in c]
+    lines = [c for st in ("lc-ref", "encode", "lc") for c, k in _commands(_run("--stage", st, "--draft", "--profile", profile))
+             if "tools/lc_" in c]                         # pending lines too: P2-ENC-COUNT is about encode_v7, not these flags
+    lines = [x for c in lines for x in c.split(" && ")]
     assert {shlex.split(c)[1].split("/")[-1][:-3] for c in lines} == set(LC_TOOLS)
 
     class Parsed(Exception):
@@ -387,3 +399,83 @@ def test_learning_curve_trains_the_formal_lf_full_line():
             i += 2
         return out
     assert pairs(mod.arm_flags("lf_full", jobs.TIER)) == pairs(jobs.root_flags().split()+["--scene-context", str(jobs.CONTEXT)])
+
+
+def test_report_bound_to_the_selected_attempt(tmp_path):
+    """Codex STAGE1V3-1b P1 1-2: a report naming another root is refused; the newest resume decides; a failure summary
+    must match FAILED.json in its error text and FAILED.json itself must be a divergence."""
+    root = tmp_path/"res"
+    _fake_run(root, "newton", 1703, "matched_transformer", r=0.2)
+    rep_path = root/"action-check"/"newton"/"seed1703"/"matched_transformer.json"
+    rep = json.loads(rep_path.read_text())
+    run_dir = root/"newton"/"seed1703"/"matched_transformer"
+    assert col.read_report(rep_path, "tf", "newton", 1703, run_dir)[2] == []
+    other = tmp_path/"different-root"/"newton"/"seed1703"/"matched_transformer-resume9"
+    rep["job_dir"] = str(other)
+    rep_path.write_text(json.dumps(rep))
+    r, _, bad = col.read_report(rep_path, "tf", "newton", 1703, run_dir)
+    assert r is None and any("selected training attempt" in b for b in bad)
+    # original FAILED, -resume1 COMPLETE: the resume decides
+    fail = dict(error_type="ValueError", error="loss not finite", completed_updates=12)
+    _fake_run(root, "newton", 1704, "matched_transformer", train_state="failed", failure=fail, status="training_diverged")
+    res = root/"newton"/"seed1704"/"matched_transformer-resume1"
+    (res/"run"/"job"/"training"/"matched_transformer").mkdir(parents=True)
+    (res/"run"/"job"/"job.json").write_text(json.dumps(dict(dataset="newton-mix")))
+    (res/"run"/"job"/"training"/"matched_transformer"/"COMPLETE.json").write_text("{}")
+    state, train, chain = col.training_state(root/"newton"/"seed1704"/"matched_transformer", "matched_transformer")
+    assert state == "complete" and res.resolve() in chain
+    # divergence: error text must match FAILED.json, and FAILED.json must itself be a divergence
+    _fake_run(root, "rotation", 1705, "matched_transformer", train_state="failed", status="training_diverged",
+              failure=dict(error_type="ValueError", error="unrelated shape error", completed_updates=12))
+    p5 = root/"action-check"/"rotation"/"seed1705"/"matched_transformer.json"
+    rep5 = json.loads(p5.read_text())
+    rep5["failure"] = fail
+    p5.write_text(json.dumps(rep5))
+    bad = col.read_report(p5, "tf", "rotation", 1705, root/"rotation"/"seed1705"/"matched_transformer")[2]
+    assert any("does not match" in b for b in bad)
+
+
+def test_contingency_record(tmp_path):
+    m = tmp_path/"m"
+    jobs.write_manifest(m, jobs.DEFAULT_BLOCKS)
+    man = m/"execution_manifest.json"
+    groups = jobs.contingency_groups(json.loads(man.read_text()))
+    assert [r[1] for r in groups[0]] == [jobs.TT_SYSTEM]*6                        # tabletop first
+    assert {(r[0], r[2]) for r in groups[1]} == {(a, s) for a in ("jepa_wm", "dino_wm") for s in (1704, 1705)}
+    assert groups[1][0][1] == "kinematics" and not any(r[0] in ("lf_full", "tf") for g in groups[1:] for r in g)
+    assert jobs.read_contingency(man) == frozenset()
+    cut = jobs.write_contingency(man, 2)
+    assert jobs.read_contingency(man) == frozenset(cut) and len(cut) == 6+4
+    with pytest.raises(SystemExit, match="never undone"):
+        jobs.write_contingency(man, 1)
+    body = json.loads((m/"contingency.json").read_text())
+    body["dropped"] = body["dropped"][:-1]
+    (m/"contingency.json").write_text(json.dumps(body))
+    with pytest.raises(SystemExit, match="first 2"):
+        jobs.read_contingency(man)
+    # a cut seed settles as a missing placeholder and gets no replacement
+    st = {1703: col.OK, 1704: col.DROPPED, 1705: col.DROPPED}
+    assert col.plan(st, True)["next_reserve"] is None and col.DROPPED in col.SETTLED
+
+
+def test_generator_guards():
+    """Codex STAGE1V3-1b: smoke never writes into formal roots; the formal table always holds the WM arms; every stage
+    after pin checks the code pin and the manifest; DW reads its dataset folder; pack has its subcommand; producer and
+    consumer lines sit in separate segments."""
+    err = _run("--stage", "train", "--draft", "--profile", "smoke", "--results", "../results-stage1v3", ok=False)
+    assert "smoke roots" in err
+    assert "smoke roots" in _run("--stage", "train", "--draft", "--profile", "smoke", "--features",
+                                 "../features-stage1v3/x-smoke", ok=False)
+    assert "block wm" in _run("--stage", "encode", "--draft", "--blocks", "required", ok=False)
+    for st in jobs.STAGES:
+        if st in ("pin", "lc-next", "encode-final", "reference", "train", "collapse", "answer"):
+            continue
+        out = "\n".join(map(str, _run("--stage", st, "--draft")))
+        assert "--pin-sources" in out and "--check-manifest" in out, st
+    out = _run("--stage", "calibrate", "--draft")
+    dw = [c for c, _ in _commands(out) if "--system double_well" in c]
+    assert dw and all("--features-root ../features-stage1v3/vjepa21/double_well~" in c for c in dw)
+    assert "python tools/pack_results.py pack " in "\n".join(map(str, _run("--stage", "pack", "--draft")))
+    out = "\n".join(map(str, _run("--stage", "lc-ref", "--draft")))
+    seg = out.split("S1V3-LCREF2")
+    assert "make-reference" not in seg[0] and seg[1].count("make-reference") == 5
