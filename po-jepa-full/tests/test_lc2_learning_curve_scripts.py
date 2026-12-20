@@ -340,11 +340,6 @@ def test_train_eval_roles_and_dry_run(tmp_path, capsys):
     assert tool.counts_and_role(ns, LAYOUT) == ({k: 5 for k in keys}, "free")
 
 
-def test_train_eval_per_trajectory_sums():
-    tool = _tool("lc_train_eval")
-    assert tool.per_trajectory([1600, 1601, 1602], np.array([1600, 1602, 1600]), [1., 2., 3.]) == [4., 0., 2.]
-
-
 def test_arm_flags_pin_every_method_switch():
     tool = _tool("lc_train_eval")
     flags = tool.arm_flags("lf_full", "3m")
@@ -353,3 +348,102 @@ def test_arm_flags_pin_every_method_switch():
     assert flags[flags.index("--structure")+1] == "lf" and flags[flags.index("--scale")+1] == "3m"
     with pytest.raises(ValueError):
         tool.arm_flags("tf", "3m")
+
+
+# ---------------------------------------------------------------- lc_train_eval scoring (E2/E3 replaced by fakes) ----
+class _Table:
+    COLS = ("trajectory_id", "code", "group", "n_bodies", "start", "horizon", "y_start", "y_end", "den_qa1", "den_qa2",
+            "keep_qa1", "keep_qa2")
+
+    def __init__(self, **cols):
+        for k in self.COLS:
+            setattr(self, k, np.asarray(cols[k]))
+
+    def select(self, m):
+        return _Table(**{k: getattr(self, k)[np.asarray(m)] for k in self.COLS})
+
+    def rows(self, quantity, horizon):
+        return (self.horizon == horizon) & (self.keep_qa1 if quantity == "QA1" else self.keep_qa2)
+
+    def sha256(self):
+        return "t"
+
+
+def _fake_e2_e3(monkeypatch, *, qa2=True, hole=False):
+    import sys
+    import types
+    pop = [1600, 1601, 1602]
+    rows = []
+    for t in pop:
+        for T in (8, 16):
+            for s in (32, 38):
+                rows.append((t, T, s))
+    n = len(rows)
+    tid = np.array([r[0] for r in rows]); hor = np.array([r[1] for r in rows]); st = np.array([r[2] for r in rows])
+    keep1 = ~((tid == 1602) & (st == 38))                      # one QA1 window filtered out
+    keep2 = (tid == 1600) if qa2 else np.zeros(n, bool)       # QA2 only on trajectory 1600
+    table = _Table(trajectory_id=tid, code=np.array(["K2"]*n), group=np.array(["K2/n1"]*n), n_bodies=np.ones(n, int),
+                   start=st, horizon=hor, y_start=np.zeros((n, 1, 2)), y_end=np.ones((n, 1, 2)),
+                   den_qa1=np.full(n, 2.), den_qa2=np.full(n, 4.), keep_qa1=keep1, keep_qa2=keep2)
+    err1 = np.where(hor == 8, 1., 3.)+(tid-1600)*.1
+    if hole:
+        err1 = err1.copy(); err1[0] = np.nan
+    mods = {}
+
+    def mod(name, **attrs):
+        m = types.ModuleType(name); m.__dict__.update(attrs); mods[name] = m
+        monkeypatch.setitem(sys.modules, name, m)
+        return m
+    reader = types.SimpleNamespace(sigma_px=.5, record={"r": 1})
+    mod("po_jepa.physics_exam_v2.e2", __path__=[])
+    mod("po_jepa.physics_exam_v2.e2.scenes", code_of=lambda g, s: "K2",
+        generator=lambda g: types.SimpleNamespace(traj=lambda t: types.SimpleNamespace(u=np.zeros((64, 2)), group="K2/n1")))
+    mod("po_jepa.physics_exam_v2.e2.bank", build=lambda g, grp: "bank")
+    seen = {}
+    mod("po_jepa.physics_exam_v2.e2.windows", build=lambda *a, **k: seen.setdefault("build", (a, k)) and table,
+        apply_filter=lambda t, sig: seen.setdefault("sigma", sig), counts=lambda t: {"rows": len(t.trajectory_id)})
+
+    def per_trajectory(values, wt, ids, mask):
+        out = np.zeros(len(ids)); pos = {int(t): i for i, t in enumerate(ids)}
+        for v, t, m in zip(values, wt, mask):
+            if m:
+                out[pos[int(t)]] += v
+        return out
+    mod("po_jepa.physics_exam_v2.e2.errors", per_trajectory=per_trajectory)
+    sheet = types.SimpleNamespace(y_r1=np.full((n, 1, 2), 7.), key_index=lambda: {("K2", int(a), int(b), int(c)): i
+                                  for i, (a, b, c) in enumerate(zip(tid, st, hor))})
+    mod("po_jepa.physics_exam_v2.answers", answer_table=lambda *a, **k: sheet, concat=lambda s: s[0])
+    mod("po_jepa.physics_exam_v2.scoring",
+        window_errors=lambda t, sh, q: err1 if q == "QA1" else np.where(hor == 8, 2., 1.))
+    return pop, table, reader, seen
+
+
+def test_score_key_assembles_lc_eval_metrics(monkeypatch, tmp_path):
+    tool = _tool("lc_train_eval")
+    tool.lio.dataset_string = fake_dataset
+    pop, table, reader, seen = _fake_e2_e3(monkeypatch)
+    monkeypatch.setattr(tool, "fit_readers", lambda folder, gen, population: {"K2/n1": reader})
+    args = type("A", (), dict(features_root=tmp_path, batch=4))()
+    metrics, example, extra = tool.score_key(args, "projectile", pop, None, {})
+    assert set(metrics) == {"D_pos_T8", "D_pos_T16", "D_resp_T8", "D_resp_T16"}
+    m = metrics["D_pos_T8"]
+    assert m["trajectory_ids"] == pop
+    assert m["numerator"] == pytest.approx([2., 2.2, 1.2])        # 1602 lost its s=38 window to the filter
+    assert m["denominator"] == pytest.approx([4., 4., 2.])
+    assert metrics["D_pos_T16"]["numerator"] == pytest.approx([6., 6.2, 3.2])
+    assert metrics["D_resp_T8"]["trajectory_ids"] == [1600] and metrics["D_resp_T8"]["denominator"] == [8.]
+    assert seen["sigma"] == {"K2": .5} and seen["build"][1]["codes"] == {"K2"} and seen["build"][1]["horizons"] == (8, 16)
+    assert example["horizon"] == 8 and example["y_pred"] == [[7., 7.]]
+
+
+def test_score_key_drops_resp_without_qa2_windows_and_refuses_holes(monkeypatch, tmp_path):
+    tool = _tool("lc_train_eval")
+    tool.lio.dataset_string = fake_dataset
+    pop, table, reader, _ = _fake_e2_e3(monkeypatch, qa2=False)
+    monkeypatch.setattr(tool, "fit_readers", lambda folder, gen, population: {"K2/n1": reader})
+    args = type("A", (), dict(features_root=tmp_path, batch=4))()
+    metrics, _, _ = tool.score_key(args, "projectile", pop, None, {})
+    assert set(metrics) == {"D_pos_T8", "D_pos_T16"}
+    pop, table, reader, _ = _fake_e2_e3(monkeypatch, hole=True)
+    with pytest.raises(ValueError, match="unanswered"):
+        tool.score_key(args, "projectile", pop, None, {})

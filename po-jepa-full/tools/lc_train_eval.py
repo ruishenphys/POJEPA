@@ -15,14 +15,16 @@ Steps (each writes into --out, a new directory):
  3. train: run.py run --physics-system <system> --scene-train-counts <key=n,...> --condition po_jepa_full <arm flags>
     --seed --updates --features-root --output <out>/train (P2 system-level training; the calibration is the system's one,
     shared by every count, as DATA8K). Skipped with --training-run <existing run dir> (re-score only).
- 4. score on validation (never test): per key, windows from E2 (physics_exam_v2.e2.windows.build_windows), the model's
-    answers from E3 (physics_exam_v2.answers.answer_windows, selected checkpoint, registered 32-tick context), the R1 reader
-    fitted on the validation true features of the same windows (e2.readers.fit_r1; model-independent, identical for every
-    fraction, as the sheet says), errors from e2.errors (QA1: |yhat - y| over |y - y_start|; QA2: response difference over
-    |y(u') - y(u)|; Euclidean norms over all bodies' coordinates, ratio of sums). D_pos at T = 8 and 16 on the QA1-kept
-    windows; D_resp at T = 8 and 16 only when the key has eligible QA2 windows (bank from e2.bank.build_bank).
-    Per trajectory numerator and denominator (0 / 0 for a trajectory without kept windows) -> lc_eval.json (lc-eval/1, plus
-    validation_ids per key) and examples.json (one window per key: truth and prediction positions, for the strip figure).
+ 4. score on validation (never test), per key: the E2 window table of the key's validation trajectories (registered starts,
+    H = 8 and 16; physics_exam_v2.e2.windows.build with the key's scene code and the E2 action bank of each visible group);
+    R1 per visible group (scene, body count) fitted on the true features of those trajectories at e2.readers.FIT_TICKS
+    (model-independent, identical for every run of the curve, as the sheet says); the E2 resolvability filter with that R1's
+    sigma; the run's answers from E3 (answers.answer_table with P2's registered-context predictor of the selected checkpoint,
+    every row rolled out separately with exactly H future actions, own branch and u' branch); per-window errors from E3
+    scoring.window_errors (QA1: ||yhat - y||, den ||y - y_start||; QA2 on the response vectors; Euclidean norm over all bodies'
+    coordinates). D_pos at T = 8, 16 on the QA1-kept windows; D_resp at T = 8, 16 only when the key has QA2-kept windows at
+    both horizons. Per trajectory numerator and denominator (0 / 0 for a trajectory without kept windows) -> lc_eval.json
+    (lc-eval/1, plus validation_ids per key) and examples.json (one window per key: start, truth and predicted positions).
 """
 import argparse
 import json
@@ -37,6 +39,7 @@ sys.path.insert(0, str(ROOT/"tools"))
 from po_jepa import learning_curve as lc  # noqa: E402
 from po_jepa import learning_curve_io as lio  # noqa: E402
 from po_jepa.physlaw import textbook  # noqa: E402
+import numpy as np  # noqa: E402
 
 DEFAULT_LAYOUT = ROOT/"configs"/"learning_curve"/"lc_prerun_layout.json"
 ARMS = ("lf_full",)            # the sheet runs the main model only
@@ -94,7 +97,9 @@ def train_command(args, counts) -> list:
             "--scene-train-counts", ",".join(f"{k}={n}" for k, n in counts.items()),
             "--condition", "po_jepa_full", *arm_flags(args.arm, args.scale), "--seed", str(args.seed),
             "--updates", str(args.updates), "--features-root", str(args.features_root), "--device", args.device,
-            "--output", str(args.out/"train")]
+            "--output", str(args.out/"train"),
+            *(["--threads", str(args.threads)] if args.threads else []),
+            *(["--smoke-eval-count", str(args.smoke_eval_count)] if args.smoke_eval_count else [])]
 
 
 # ---------------------------------------------------------------- data resolution ----
@@ -112,52 +117,95 @@ def resolve(args, layout, counts) -> tuple:
 
 
 # ---------------------------------------------------------------- scoring (E2 windows + R1, E3 answers) ----
-def per_trajectory(population, ids, values) -> tuple:
-    """Sum window values per trajectory over the population (0 for a trajectory without windows)."""
-    pos = {t: i for i, t in enumerate(population)}
-    out = [0.]*len(population)
-    for t, v in zip(ids, values):
-        out[pos[int(t)]] += float(v)
+def fit_readers(folder, gen, population):
+    """R1 per visible group of the key's validation trajectories (E2: one reader per (scene, body count)), fitted on the
+    true frames readers.FIT_TICKS of those trajectories -- model-independent, the same for every run of the curve."""
+    from po_jepa.physics_exam_v2.e2 import readers, scenes
+    G = scenes.generator(gen)
+    by_group = {}
+    for t in population:
+        by_group.setdefault(G.traj(t).group, []).append(t)
+    ticks = list(readers.FIT_TICKS)
+    out = {}
+    for group, ids in by_group.items():
+        z = np.concatenate([np.asarray(lio.read_features(folder, t)[ticks], np.float32) for t in ids])
+        pos = np.concatenate([G.traj(t).pos[ticks] for t in ids])
+        out[group] = readers.fit_r1(z, pos, np.repeat(ids, len(ticks)), group=group)
     return out
 
 
-def score_key(args, key, population, training_run, bank_cache):
-    """Metrics of one scene key: {metric: dict(trajectory_ids, numerator, denominator)} and one example window."""
-    import numpy as np
-    from po_jepa.physics_exam_v2 import answers
-    from po_jepa.physics_exam_v2.e2 import bank as e2bank, errors, readers, windows
-    generator, _ = lio.split_key(key)
-    folder = lio.dataset_folder(args.features_root, generator)
-    if generator not in bank_cache:
-        bank_cache[generator] = e2bank.build_bank(key, list(population), features_root=args.features_root)
-    table = windows.build_windows(key, list(population), bank=bank_cache[generator])
+def load_predictor(training_run, device):
+    """P2's registered-context predictor of a finished run (selected checkpoint), as a predict(zc, uc, uf, starts) callable."""
+    from po_jepa.runtime import context_predict as cp
+    predictor = cp.load_predictor(Path(training_run), device=device)
+
+    def predict(zc, uc, uf, starts):
+        return cp.predict_windows(predictor, zc, uc, uf, starts)
+    ident = getattr(predictor, "identity", None)
+    return predict, (ident() if callable(ident) else ident)
+
+
+def score_key(args, key, population, predict, cache):
+    """Metrics of one scene key: {metric: dict(trajectory_ids, numerator, denominator)}, one example window, extras.
+    Windows: E2 window table of the key's validation trajectories (registered starts, H = 8 and 16). Answers: E3
+    answer_table with the run's predictor; each body-count group is answered with its own R1 (the group is the registered
+    one: the learning curve has no routing step, its readers are fitted per group on these validation trajectories)."""
+    from po_jepa.physics_exam_v2 import answers, scoring
+    from po_jepa.physics_exam_v2.e2 import bank, scenes, windows
+    gen, scene = lio.split_key(key)
+    folder = lio.dataset_folder(args.features_root, gen)
+    code = scenes.code_of(gen, None if scene is None else f"{gen}/{scene}")
+    G = scenes.generator(gen)
+    rdr = fit_readers(folder, gen, population)
+    banks = {g: cache.setdefault(("bank", gen, g), bank.build(gen, g)) for g in rdr}
+    table = windows.build(gen, population, banks, horizons=HORIZONS, codes={code})
+    # resolvability filter (supplementary 3.6) with the scene's R1 sigma; a scene with several body-count groups takes the
+    # largest group sigma [self-decided: conservative, fewer windows kept]
+    windows.apply_filter(table, {code: max(r.sigma_px for r in rdr.values())})
+
+    def trajectory(tid):
+        return np.asarray(lio.read_features(folder, tid)), np.asarray(G.traj(tid).u)
+    sheets = [answers.answer_table(table.select(table.group == g), predict, trajectory, {g: (rdr[g], None)},
+                                   lambda zc, g=g: g, counterfactual=True, batch=args.batch)
+              for g in sorted(set(table.group.tolist()))]
+    sheet = answers.concat(sheets)
     metrics, example = {}, None
-    reader = readers.fit_r1(*windows.reader_training_data(table, folder), group=key)
     for T in HORIZONS:
-        sub = table.select(table.horizon == T)
-        ans = answers.answer_windows(training_run, args.features_root, args.system, sub, (T,), True,
-                                     split="validation", device=args.device)
-        yhat = reader.read(ans["z_hat"][:, 0])
-        e1, d1 = errors.qa1_errors(yhat, sub)
-        keep = np.asarray(sub.keep_qa1, bool)
-        metrics[f"D_pos_T{T}"] = dict(trajectory_ids=list(population),
-                                      numerator=per_trajectory(population, sub.trajectory_id[keep], e1[keep]),
-                                      denominator=per_trajectory(population, sub.trajectory_id[keep], d1[keep]))
-        elig = np.asarray(sub.qa2_eligible, bool) & np.asarray(sub.keep_qa2, bool)
-        if elig.any() and ans.get("z_hat_cf") is not None:
-            e2v, d2v = errors.qa2_errors(yhat, reader.read(ans["z_hat_cf"][:, 0]), sub)
-            ids = sorted({int(t) for t in sub.trajectory_id[elig]})
-            metrics[f"D_resp_T{T}"] = dict(trajectory_ids=ids,
-                                           numerator=per_trajectory(ids, sub.trajectory_id[elig], e2v[elig]),
-                                           denominator=per_trajectory(ids, sub.trajectory_id[elig], d2v[elig]))
+        keep = table.rows("QA1", T)
+        e1 = scoring.window_errors(table, sheet, "QA1")
+        if not np.isfinite(e1[keep]).all():
+            raise ValueError(f"{key}: the run left a QA1 window at T={T} unanswered")
+        metrics[f"D_pos_T{T}"] = dict(
+            trajectory_ids=list(population),
+            numerator=errors_per_trajectory(e1, table.trajectory_id, population, keep),
+            denominator=errors_per_trajectory(table.den_qa1, table.trajectory_id, population, keep))
+        keep2 = table.rows("QA2", T)
+        if keep2.any():
+            e2v = scoring.window_errors(table, sheet, "QA2")
+            if not np.isfinite(e2v[keep2]).all():
+                raise ValueError(f"{key}: the run left a QA2 window at T={T} unanswered")
+            ids = sorted({int(t) for t in table.trajectory_id[keep2]})
+            metrics[f"D_resp_T{T}"] = dict(
+                trajectory_ids=ids, numerator=errors_per_trajectory(e2v, table.trajectory_id, ids, keep2),
+                denominator=errors_per_trajectory(table.den_qa2, table.trajectory_id, ids, keep2))
         if example is None and keep.any():
             i = int(np.flatnonzero(keep)[0])
-            example = dict(trajectory_id=int(sub.trajectory_id[i]), start=int(sub.start[i]), horizon=T,
-                           y_start=np.asarray(sub.y_start[i]).tolist(), y_true=np.asarray(sub.y_end[i]).tolist(),
-                           y_pred=np.asarray(yhat[i]).tolist())
-    if {"D_resp_T8", "D_resp_T16"} & set(metrics) and not {"D_resp_T8", "D_resp_T16"} <= set(metrics):
+            n = int(table.n_bodies[i])
+            j = sheet.key_index()[(str(table.code[i]), int(table.trajectory_id[i]), int(table.start[i]), T)]
+            example = dict(trajectory_id=int(table.trajectory_id[i]), start=int(table.start[i]), horizon=T,
+                           y_start=table.y_start[i, :n].tolist(), y_true=table.y_end[i, :n].tolist(),
+                           y_pred=sheet.y_r1[j, :n].tolist())
+    if not ({"D_resp_T8", "D_resp_T16"} <= set(metrics)):
         metrics = {m: v for m, v in metrics.items() if not m.startswith("D_resp")}   # both horizons or neither (LC1)
-    return metrics, example, dict(reader_sigma_px=float(np.mean(reader.sigma_px)), answer_meta=ans.get("meta"))
+    extra = dict(code=code, readers={g: r.record for g, r in rdr.items()}, windows=windows.counts(table),
+                 window_sha256=table.sha256())
+    return metrics, example, extra
+
+
+def errors_per_trajectory(values, window_trajectory, trajectory_ids, mask) -> list:
+    """Window values summed per trajectory in the order of trajectory_ids; 0 for a trajectory without scored windows."""
+    from po_jepa.physics_exam_v2.e2 import errors
+    return errors.per_trajectory(values, window_trajectory, trajectory_ids, mask).tolist()
 
 
 # ---------------------------------------------------------------- main ----
@@ -178,6 +226,9 @@ def main(argv=None) -> int:
     ap.add_argument("--layout", default=str(DEFAULT_LAYOUT))
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--training-run", type=Path, help="score an existing run.py task directory instead of training")
+    ap.add_argument("--batch", type=int, default=32, help="answer batch size")
+    ap.add_argument("--threads", type=int, help="run.py --threads (CPU threads of the training process)")
+    ap.add_argument("--smoke-eval-count", type=int, help="run.py smoke tier (with --updates 500): first n validation ids")
     ap.add_argument("--dry-run", action="store_true", help="check the run, resolve ids, print the training command, stop")
     args = ap.parse_args(argv)
     try:
@@ -218,15 +269,17 @@ def main(argv=None) -> int:
     else:
         training_run = args.training_run.resolve()
     t0 = time.time()
-    scenes, examples, extra, bank_cache = {}, {}, {}, {}
+    predict, checkpoint = load_predictor(training_run, args.device)
+    scenes, examples, extra, cache = {}, {}, {}, {}
     for key in layout.scenes(args.system):
-        scenes[key], examples[key], extra[key] = score_key(args, key, validation[key], training_run, bank_cache)
+        scenes[key], examples[key], extra[key] = score_key(args, key, validation[key], predict, cache)
     timings["eval_seconds"] = round(time.time()-t0, 1)
     record = dict(schema=lc.EVAL_SCHEMA, system=args.system, seed=args.seed, role=role, scene_train_counts=counts,
                   scenes=scenes, validation_ids={k: list(v) for k, v in validation.items()},
                   arm=args.arm, scale=args.scale, updates=args.updates, training_run=str(training_run),
                   train_command=cmd if args.training_run is None else None,
-                  subset_sha256={k: v["ids_sha256"] for k, v in subset["scenes"].items()}, scoring=extra, timings=timings)
+                  checkpoint=checkpoint, subset_sha256={k: v["ids_sha256"] for k, v in subset["scenes"].items()},
+                  scoring=extra, timings=timings)
     name = FREE_RECORD if role == "free" else "lc_eval.json"
     path = args.out/name
     path.write_text(lc.finite_json(record)+"\n", encoding="utf-8")

@@ -86,6 +86,15 @@ def trajectory_folder(folder, trajectory_id: int) -> Path:
     return Path(folder)/f"{int(trajectory_id):04d}"
 
 
+def read_features(folder, trajectory_id: int):
+    """raw_z.npy of a completed trajectory, memory-mapped (ticks 0..64 x 256 x 1408)."""
+    import numpy as np
+    path = trajectory_folder(folder, trajectory_id)
+    if not (path/"COMPLETE.json").is_file():
+        raise FileNotFoundError(f"trajectory {trajectory_id} is not encoded (no COMPLETE.json in {path})")
+    return np.load(path/"raw_z.npy", mmap_mode="r")
+
+
 def is_complete(folder, trajectory_id: int) -> bool:
     return (trajectory_folder(folder, trajectory_id)/"COMPLETE.json").is_file()
 
