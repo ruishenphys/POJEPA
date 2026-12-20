@@ -17,8 +17,8 @@ SITE.add({
   "zh": "规格 v1.4 · 2026 年 12 月 · 场景参数已在仿真里核对（未决点逐场景列出）；完整数据集还没生成、编码，也还没训练"
  },
  "dataset.status_top": {
-  "en": "<b>Status.</b> The specification and all scene parameters below are checked in simulation. The generators of systems 1–3, 5 and the double well were merged into the main code on 18 Dec; the two rotation scenes (system 4, added 19 Dec) are reviewed and waiting to be merged. In the two spring-network scenes (dumbbell, triangle) every second push now reverses the previous one on the same disc (decided 18 Dec), so the network is not driven into the walls; their videos still show the version before that change. All numbers are simulation checks, not training results.",
-  "zh": "<b>现状。</b>下面的规格和各场景参数都已在仿真里核对过。系统 1–3、5 和双井的生成器 12-18 已合入主代码；两个转动场景（系统 4，12-19 加入）已审核、待合入。弹簧网络的两个场景（哑铃、三角）改成“同盘来回推”：每第二段推力是上一段在同一个盘上的反向（12-18 定），不再把网络推到墙上；它们的视频还是改之前的版本。文中数字都是仿真核对，不是训练结果。"
+  "en": "<b>Status.</b> The specification and all scene parameters below are checked in simulation. The generators of systems 1–3, 5 and the double well were merged into the main code on 18 Dec; the two rotation scenes (system 4, added 19 Dec) are reviewed and waiting to be merged. In the two spring-network scenes (dumbbell, triangle) every second push now reverses the previous one on the same disc (decided 18 Dec), so the network is driven into the walls less often. All numbers are simulation checks, not training results.",
+  "zh": "<b>现状。</b>下面的规格和各场景参数都已在仿真里核对过。系统 1–3、5 和双井的生成器 12-18 已合入主代码；两个转动场景（系统 4，12-19 加入）已审核、待合入。弹簧网络的两个场景（哑铃、三角）改成“同盘来回推”：每第二段推力是上一段在同一个盘上的反向（12-18 定），网络撞墙少了很多。文中数字都是仿真核对，不是训练结果。"
  },
  "dataset.toc_h": {
   "en": "Contents",
@@ -621,8 +621,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.pending_codex": {
-  "en": "code still under review",
-  "zh": "代码仍在审核"
+  "en": "in the main code",
+  "zh": "已进主代码"
  },
  "dataset.tilt_single_puck_phys": {
   "en": "A puck on a table that can be tilted. Tilting gives the puck a constant acceleration, the same for any mass; with the table level it glides and slows down by friction.",
@@ -1713,16 +1713,16 @@ SITE.add({
   "zh": "一根弹簧连着的两个自由圆盘 样例 1"
  },
  "dataset.dumbbell_cap0": {
-  "en": "Sample trajectory 10, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 16.8 px.",
-  "zh": "样例第 10 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 16.8 像素。"
+  "en": "Sample trajectory 10, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 17.2 px.",
+  "zh": "样例第 10 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 17.2 像素。"
  },
  "dataset.dumbbell_aria1": {
   "en": "Sample 2 of Two free discs joined by one spring",
   "zh": "一根弹簧连着的两个自由圆盘 样例 2"
  },
  "dataset.dumbbell_cap1": {
-  "en": "Sample trajectory 11, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 9.8 px.",
-  "zh": "样例第 11 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 9.8 像素。"
+  "en": "Sample trajectory 11, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 24 of 64 ticks; largest per-tick step 6.5 px.",
+  "zh": "样例第 11 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 6.5 像素。"
  },
  "dataset.dumbbell_learn_l": {
   "en": "Learns",
@@ -1733,12 +1733,12 @@ SITE.add({
   "zh": "两个自由物体之间的弹簧；相对运动和质心运动"
  },
  "dataset.dumbbell_act_l": {
-  "en": "Action (current)",
-  "zh": "动作（现版本）"
+  "en": "Action",
+  "zh": "动作"
  },
  "dataset.dumbbell_act_v": {
-  "en": "force F0·u on disc 0, F0 = 2; B pulses (1–4 ticks) and the periodic drive D removed",
-  "zh": "0 号盘受力 F0·u，F0 = 2；B 类短脉冲（1–4 tick）和周期驱动 D 已删"
+  "en": "force F0·u on disc 0, F0 = 2; every second push is the reverse impulse of the push before it, on the same disc (no extra random draws); B pulses (1–4 ticks) and the periodic drive D removed",
+  "zh": "0 号盘受力 F0·u，F0 = 2；每第二段推力是上一段在同一个盘上的反向冲量（不多抽随机数）；B 类短脉冲（1–4 tick）和周期驱动 D 已删"
  },
  "dataset.dumbbell_coef_l": {
   "en": "Coefficients",
@@ -1769,16 +1769,12 @@ SITE.add({
   "zh": "核对"
  },
  "dataset.dumbbell_acc_v": {
-  "en": "end-point corner, 4 × 300 trajectories: 0 failing segments; but 58 % of trajectories hit a wall",
-  "zh": "端点角 4 × 300 条：0 段不过线；但 58% 的轨迹撞墙"
- },
- "dataset.being_revised": {
-  "en": "being revised",
-  "zh": "正在修改"
+  "en": "end-point corner, 4 × 300 trajectories: 0 failing segments; trajectories that hit a wall 52 % → 28 % with the reverse pushes",
+  "zh": "端点角 4 × 300 条：0 段不过线；加来回推后撞墙的轨迹 52% → 28%"
  },
  "dataset.dumbbell_note": {
-  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show the version before this change. The earlier option, paired opposite pushes on two discs, is not used.",
-  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频还是改之前的版本。之前考虑过的“两盘成对反向推”没用。"
+  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show this version (re-rendered on 20 Dec). The earlier option, paired opposite pushes on two discs, is not used.",
+  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频就是这个版本（12-20 重渲）。之前考虑过的“两盘成对反向推”没用。"
  },
  "dataset.dumbbell_phys": {
   "en": "Two free discs joined by one spring: centre-of-mass motion plus a relative oscillation.",
@@ -1889,8 +1885,8 @@ SITE.add({
   "zh": "三根弹簧连成三角形的三个自由圆盘 样例 2"
  },
  "dataset.triangle_cap1": {
-  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 7.5 px.",
-  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 7.5 像素。"
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 36 of 64 ticks; largest per-tick step 10.1 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 36 个 tick 有动作；单 tick 最大位移 10.1 像素。"
  },
  "dataset.triangle_learn_l": {
   "en": "Learns",
@@ -1901,12 +1897,12 @@ SITE.add({
   "zh": "三根耦合弹簧；简正模"
  },
  "dataset.triangle_act_l": {
-  "en": "Action (current)",
-  "zh": "动作（现版本）"
+  "en": "Action",
+  "zh": "动作"
  },
  "dataset.triangle_act_v": {
-  "en": "force F0·u on disc 0, F0 = 2; B pulses (1–4 ticks) and the periodic drive D removed",
-  "zh": "0 号盘受力 F0·u，F0 = 2；B 类短脉冲（1–4 tick）和周期驱动 D 已删"
+  "en": "force F0·u on disc 0, F0 = 2; every second push is the reverse impulse of the push before it, on the same disc (no extra random draws); B pulses (1–4 ticks) and the periodic drive D removed",
+  "zh": "0 号盘受力 F0·u，F0 = 2；每第二段推力是上一段在同一个盘上的反向冲量（不多抽随机数）；B 类短脉冲（1–4 tick）和周期驱动 D 已删"
  },
  "dataset.triangle_coef_l": {
   "en": "Coefficients",
@@ -1937,12 +1933,12 @@ SITE.add({
   "zh": "核对"
  },
  "dataset.triangle_acc_v": {
-  "en": "end-point corner, 4 × 300 trajectories: 0 failing segments; but 58 % of trajectories hit a wall",
-  "zh": "端点角 4 × 300 条：0 段不过线；但 58% 的轨迹撞墙"
+  "en": "end-point corner, 4 × 300 trajectories: 0 failing segments; trajectories that hit a wall 52 % → 28 % with the reverse pushes",
+  "zh": "端点角 4 × 300 条：0 段不过线；加来回推后撞墙的轨迹 52% → 28%"
  },
  "dataset.triangle_note": {
-  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show the version before this change. The earlier option, paired opposite pushes on two discs, is not used.",
-  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频还是改之前的版本。之前考虑过的“两盘成对反向推”没用。"
+  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show this version (re-rendered on 20 Dec). The earlier option, paired opposite pushes on two discs, is not used.",
+  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频就是这个版本（12-20 重渲）。之前考虑过的“两盘成对反向推”没用。"
  },
  "dataset.triangle_phys": {
   "en": "Three discs joined in a triangle by three springs: three coupled springs and their normal modes.",
@@ -2189,8 +2185,8 @@ SITE.add({
   "zh": "<b>转动（12-19 加入）：</b>两个场景都已生成、在仿真里核对过；代码审核已做、意见已改，待合入。未定：圆柱外推档剔除 2.06%（报警线 1%）。"
  },
  "dataset.concl2": {
-  "en": "<b>Open:</b> the videos of the two spring-network scenes still show the version before the same-disc reverse pushes; the pendulum has one open point (7.1 % of ticks move more than 48 px).",
-  "zh": "<b>未定：</b>两个弹簧网络场景的视频还是“同盘来回推”之前的版本；单摆还有一处待定（7.1% 的 tick 位移超过 48 像素）。"
+  "en": "<b>Open:</b> the pendulum has one open point (7.1 % of ticks move more than 48 px).",
+  "zh": "<b>未定：</b>单摆还有一处待定（7.1% 的 tick 位移超过 48 像素）。"
  },
  "dataset.concl3": {
   "en": "<b>Not done yet:</b> generating all trajectories, encoding them with the frozen video encoder, and training. Nothing on this page is a model result.",
@@ -2265,8 +2261,8 @@ SITE.add({
   "zh": "同盘来回推已定、已合入"
  },
  "dataset.s4_n": {
-  "en": "re-render the videos with the new pushes",
-  "zh": "用新推法重渲视频"
+  "en": "generate and encode",
+  "zh": "生成、编码"
  },
  "dataset.s5_p": {
   "en": "Rotation: wheel, cylinder on an incline",
@@ -2403,10 +2399,6 @@ SITE.add({
  "dataset.pendulum_short": {
   "en": "A pendulum swinging about a fixed pivot under gravity.",
   "zh": "绕固定支点在重力下摆动的单摆。"
- },
- "dataset.being_revised_s": {
-  "en": "revising",
-  "zh": "修改中"
  },
  "dataset.dumbbell_short": {
   "en": "Two free discs joined by one spring.",

@@ -32,7 +32,7 @@ SITE.add({
   "home.st_h":    { en: "Where the project stands", zh: "项目进展" },
   "home.st1_b": { en: "prototypes checked", zh: "原型已核对" },
   "home.st1_h":   { en: "Tools to test the claim", zh: "检验主张的工具" },
-  "home.st1_1": { en: "<a href=\"dataset/index.html\">Physics dataset</a>: 19 scenes specified and checked in simulation (two being revised; the two rotation scenes added on 19 Dec are reviewed, merge pending); not yet generated at scale", zh: "<a href=\"dataset/index.html\">物理数据集</a>：19 个场景已定规格、已在仿真里核对（两个在修改；12-19 新加的两个转动场景已审、待合入）；还没批量生成" },
+  "home.st1_1": { en: "<a href=\"dataset/index.html\">Physics dataset</a>: 19 scenes specified and checked in simulation; 17 are in the main code, the two rotation scenes added on 19 Dec are reviewed and waiting to be merged; not yet generated at scale", zh: "<a href=\"dataset/index.html\">物理数据集</a>：19 个场景已定规格、已在仿真里核对；其中 17 个已进主代码，12-19 新加的两个转动场景已审、待合入；还没批量生成" },
   "home.st1_2": { en: "<a href=\"simulator/index.html\">Tabletop simulator</a>: a 3-D contact-physics sandbox; recorded demos only, package not yet public", zh: "<a href=\"simulator/index.html\">桌面仿真器</a>：三维接触物理沙盒；网页只有录制演示，代码包还没公开" },
   "home.st1_3": { en: "<a href=\"exam/index.html\">Physics exam</a>: how predictions are scored, written down before any model is trained; tried so far only on development stand-ins, not on PO-JEPA", zh: "<a href=\"exam/index.html\">物理考卷</a>：预测怎么判分，在训练任何模型之前写定；目前只在开发用的替身数据上试过，还没考过 PO-JEPA" },
   "home.st2_b":   { en: "registered", zh: "已登记" },
