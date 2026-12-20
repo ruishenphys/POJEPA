@@ -54,4 +54,17 @@ python run.py transfer ... --scale 3m --condition dino_wm_small --test-variant <
 - 因有意改变口径而改的旧断言：`test_tierb_tier_baselines.py`（dino 现在在档位下放行；配置 schema 2）、`test_ms_rollout_sup_main_structure.py`（拒绝用例换成 vjepa2_ac）。都加了 TIERDW 注释。
 - 相关测试 `test_tierdw_dino_wm_tiers.py`、`test_tierb_tier_baselines.py`、`test_ms_rollout_sup_main_structure.py`：106 项通过；另见下文其余相关文件。
 - 故意改坏 15 处（`mutate.py` 在审核包里），只跑本段测试文件，15/15 被抓到：允许名单去掉 dino、每头维数写死 16、深度写死 1、动作嵌入改 20、选最远候选、dino 读 JEPA-WM 的候选、dino 用 AdaLN 规格、ac_spec 不跟档、预登记不覆盖 dino 参数、去掉 1% 检查、配置核对跳过 dino 块、run.py 两处白名单、配置候选改值、去掉整除检查。
-- 没上 GPU 训练；目标设备冒烟和测速见下节（vast）。
+- 没上 GPU 训练整条；目标设备冒烟和测速见下节。
+
+## 目标设备冒烟和测速（vast.ai，2026-12-20）
+
+RTX PRO 6000 Blackwell WS（97.9 GB），Python 3.12.3、torch 2.11.0+cu130；仓库 26ede04 加本段 src/configs 的补丁（和 4a508b9 的这些文件相同）。正式根 lf + inv-nyq，四档各建 dino_wm_small、jepa_wm_small，用真的 `ac_training.train_step` 在合成批（32 × 4 帧 × 256 token × 1408，和 v7 微批同形）上跑 5 步预热 + 40 步计时。全部有限，损失下降，参数数和 CPU 上算的一致。
+
+| 档位 | DINO-WM 秒/步 | 2 万步纯计算 GPU 时 | 显存峰值 GB | JEPA-WM 秒/步 | 2 万步 GPU 时 | 显存峰值 GB |
+|---|---|---|---|---|---|---|
+| 1m | 0.039 | 0.22 | 3.1 | 0.083 | 0.46 | 6.3 |
+| 3m | 0.078 | 0.43 | 6.0 | 0.110 | 0.61 | 7.0 |
+| 10m | 0.131 | 0.73 | 10.4 | 0.139 | 0.77 | 10.9 |
+| 30m | 0.288 | 1.60 | 20.2 | 0.285 | 1.58 | 21.5 |
+
+只是纯计算，不含读特征、验证和评测；整条训练没跑（要先有编码数据和同根基础标定，留给 P7 端到端冒烟）。脚本和数据在项目文件夹 `cloud-runs/2026-12-20_tierdw-vast/`，花费约 0.3 美元，实例已销毁。
