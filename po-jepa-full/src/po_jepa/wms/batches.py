@@ -43,11 +43,15 @@ V7_SOURCES = tuple(f"src/po_jepa/{n}.py" for n in ("actions", "dynamics", "geome
 SHARED_SOURCES = ("src/po_jepa/ac_baseline.py", "src/po_jepa/runtime/ac_training.py", "src/po_jepa/wm_baselines.py",
                   "src/po_jepa/third_party/jepa_wms.py", "src/po_jepa/third_party/vjepa2_ac.py", "src/po_jepa/baselines.py",
                   "src/po_jepa/runtime/comparison.py", "src/po_jepa/runtime/checks.py", "src/po_jepa/painter_only.py",
-                  "src/po_jepa/runtime/cache.py", "src/po_jepa/runtime/learning.py")
+                  "src/po_jepa/runtime/cache.py", "src/po_jepa/runtime/learning.py",
+                  # WMS-c-on-V14 (2026-12-20)：主线后来加的直接依赖（checks.py 在函数里 import），保守起见进清单
+                  "src/po_jepa/runtime/addon/calibration.py")
 SOURCES_NOT_ON_PATH = {
     "src/po_jepa/droid/poses.py": "本体状态（prop）输入的换算；WMS 三臂都是 no-prop",
     "src/po_jepa/droid/features.py": "编码侧的存储格式；每条特征的记录自带 wms 源码 SHA 和编码器身份（encode.expected_record）",
     "src/po_jepa/tubelet_probe.py": "编码侧（两帧编码的探针）；同上，由特征记录和 manifest 管",
+    "src/po_jepa/encoders.py": "ENC21 编码器登记和加载（cache.py、ac_training.py、wms/encode.py 直接 import）；WMS 特征已冻结在清单里，"
+                               "编码器身份由特征记录和 manifest 管，规划侧由 planning.SOURCES 记它的 SHA（WMS-c-on-V14 补）",
     "src/po_jepa/vjepa.py": "编码器加载；特征已经冻结在清单里，训练只读它的 UPSTREAM_COMMIT 常量（写进来源）",
     "src/po_jepa/datasets.py": "仿真数据集登记；WMS 不读仿真数据，它给协议的数由 protocol_sha256 管",
     "src/po_jepa/metrics.py": "仿真评测指标（TCD/SCD）；WMS 的训练、验证、选点不用",

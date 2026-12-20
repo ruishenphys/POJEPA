@@ -10,12 +10,22 @@ GPU 命令都写 --device cuda:0（排队系统用 CUDA_VISIBLE_DEVICES 分卡�
   # 训练：每个（环境、档位、步数）标定一次 → 三臂 × 三个种子
   python tools/make_wms_jobs.py --stage train --out-root D:/wms/out --run-root D:/wms/runs \\
       --scale 3m --updates 10000 > jobs-wms-train.txt
+  # 规划（WMS-c，2026-12-20 接入）：参照行 random/zero/blind → 三臂 × 种子 × 代价 → A1 动作置零干预 → 汇总
+  python tools/make_wms_jobs.py --stage plan --out-root D:/wms/out --data-root D:/wms/data --run-root D:/wms/runs \
+      --scale 3m --updates 10000 --jepa-wms-root <jepa-wms@13cf1d9> --upstream-root <vjepa2 checkout> \
+      --checkpoint <2.1 权重> --plan-root D:/wms/plan > jobs-wms-plan.txt
 
 - 档位和步数必填、不设默认：仿真正式规模由规模阶梯定档，这里跟着定，不悄悄用别的。
 - --arms 默认三臂全排（lf = 我们的 A1，tf = A3 匹配 transformer，jepa_wm = A6）；--envs 默认三个环境；
   --seeds 默认 1703–1705。标定只排一次（种子 1703，三臂共用），训练段依赖它。
 - --action-mechanism 只收 off（给以后的 M1 动作机制留的开关；在 arms.ACTION_MECHANISMS 里加了新值才能排）。
 - 命令用 `python -m po_jepa.wms.*`，在仓库根目录跑，要先 `pip install -e .` 或设 PYTHONPATH=src。
+- plan 段（WMS-c，docs/segments/WMS-c.md §2）：每个环境先排三条参照行（不读模型），再排训练臂 × 种子 × --costs
+  （默认 ln_l2 主代价、ln_l1 次代价），再排 --actzero-arms（默认只有 lf，即 A1）在主代价下的动作置零干预；
+  最后每个代价一条 planning_report 汇总，写 <plan-root>/<编码器>/<档位标签>/report.<代价>.json。
+  训练臂的 --run-dir 就是 train 段写的 <run-root>/<env>/<编码器>/<档位标签>/train/<臂>/seed<k>；规划编码器必须和训练时相同
+  （planning 会核），所以 --encoder、--upstream-root、--checkpoint 和 encode 段给的要一样。
+  汇总只收完整的 96 个回合和预登记的上游 CEM 配置；所以这里不排缩小的回合数，冒烟也跑完整的 96 回合。
 - 同样的参数两次输出逐字节相同。
 """
 from __future__ import annotations
@@ -32,12 +42,12 @@ from po_jepa.wms import envs as ev  # noqa: E402
 from po_jepa.wms import training as wt  # noqa: E402
 
 ENVS = ("pusht", "wall", "pointmaze")
-STAGES = ("encode", "train")
+STAGES = ("encode", "train", "plan")
 DEVICE = "cuda:0"
 
 
 def _cmd(module: str, command: str, **options) -> str:
-    parts = ["python", "-m", module, command]
+    parts = ["python", "-m", module, *([command] if command else [])]
     for key, value in options.items():
         if value is None or value is False:
             continue
@@ -73,6 +83,33 @@ def train_jobs(envs, *, out_root, run_root, encoder, scale, updates, arm_list, s
             *_section("train（退出码 75 原样重排）", train)]
 
 
+def plan_jobs(envs, *, out_root, data_root, run_root, plan_root, jepa_wms_root, upstream_root, checkpoint, encoder,
+              scale, updates, arm_list, seeds, costs, actzero_arms) -> list[str]:
+    """WMS-c 规划和汇总。结果根是 <plan_root>/<编码器>/<档位标签>，不同档位、步数、编码器不混在一个汇总里。"""
+    from po_jepa.wms import planning as pl
+    module = "po_jepa.wms.planning"
+    root = f"{plan_root.rstrip('/')}/{encoder}/{arms.variant_tag(scale, updates)}"
+    common = dict(out=root, jepa_wms_root=jepa_wms_root)
+
+    def pusht(e):     # Push-T 的规划目标读 WMS-a prepare 的 val.npz 和形状表
+        return dict(prepared_root=out_root, data_root=data_root) if ev.get(e).goal_source == "dset" else {}
+
+    refs = [_cmd(module, "", env=e, row=r, **common, **pusht(e)) for e in envs for r in pl.REFERENCE_ROWS]
+    enc = dict(encoder=encoder, encoder_upstream_root=upstream_root, encoder_checkpoint=checkpoint, device=DEVICE)
+
+    def run_dir(e, a, s):
+        return str(wt.job_dir(Path(run_root), wt.Job(env=e, encoder=encoder, scale=scale, updates=updates, seed=s, arm=a)).as_posix())
+
+    trained = [_cmd(module, "", env=e, row=a, **common, **pusht(e), run_dir=run_dir(e, a, s), seed=s, cost=c, **enc)
+               for e in envs for a in arm_list for s in seeds for c in costs]
+    actzero = [_cmd(module, "", env=e, row=a, **common, **pusht(e), run_dir=run_dir(e, a, s), seed=s, cost=pl.COSTS[0],
+                    actions="zero", **enc)
+               for e in envs for a in actzero_arms for s in seeds]
+    report = [_cmd("po_jepa.wms.planning_report", "", root=root, cost=c, out=f"{root}/report.{c}.json") for c in costs]
+    return [*_section("plan 参照行 random/zero/blind（不读模型）", refs), *_section("plan 训练臂（GPU）", trained),
+            *_section(f"plan 动作置零干预（{pl.COSTS[0]}）", actzero), *_section("report（CPU，依赖上面三段全部完成）", report)]
+
+
 def _csv(value: str, allowed, name: str, cast=str) -> tuple:
     items = tuple(cast(v) for v in value.split(",") if v)
     bad = [v for v in items if v not in allowed]
@@ -100,6 +137,10 @@ def main(argv=None) -> int:
     p.add_argument("--seeds", default=",".join(map(str, arms.SEEDS)))
     p.add_argument("--action-mechanism", default="off", choices=arms.ACTION_MECHANISMS)
     p.add_argument("--time-limit-minutes", type=float)
+    p.add_argument("--plan-root", help="plan：规划结果根目录")
+    p.add_argument("--jepa-wms-root", help="plan：facebookresearch/jepa-wms checkout @ 13cf1d9")
+    p.add_argument("--costs", default="ln_l2,ln_l1", help="plan：规划代价，第一个之外的是次口径")
+    p.add_argument("--actzero-arms", default="lf", help="plan：做动作置零干预的臂（默认 A1）；给空串就不排")
     a = p.parse_args(argv)
     envs = _csv(a.envs, ENVS, "envs")
     if set(ENVS) != set(ev.ENVS):
@@ -112,6 +153,23 @@ def main(argv=None) -> int:
             p.error("--shards 至少 1")
         lines = encode_jobs(envs, data_root=a.data_root, out_root=a.out_root, upstream_root=a.upstream_root,
                             checkpoint=a.checkpoint, encoder=a.encoder, shards=a.shards)
+    elif a.stage == "plan":
+        from po_jepa.wms import planning as pl
+        missing = [n for n in ("run_root", "scale", "updates", "plan_root", "jepa_wms_root", "upstream_root", "checkpoint")
+                   if getattr(a, n) is None]
+        if "pusht" in envs and a.data_root is None:
+            missing.append("data_root")
+        if missing:
+            p.error("plan 要 " + "、".join("--" + m.replace("_", "-") for m in missing))
+        arm_list = _csv(a.arms, arms.ARMS, "arms")
+        if set(arms.ARMS) != set(pl.ARMS):
+            raise SystemExit("训练臂登记和规划臂登记不一致")
+        actzero = _csv(a.actzero_arms, arm_list, "actzero-arms") if a.actzero_arms else ()
+        lines = plan_jobs(envs, out_root=a.out_root, data_root=a.data_root, run_root=a.run_root, plan_root=a.plan_root,
+                          jepa_wms_root=a.jepa_wms_root, upstream_root=a.upstream_root, checkpoint=a.checkpoint,
+                          encoder=a.encoder, scale=a.scale, updates=a.updates, arm_list=arm_list,
+                          seeds=_csv(a.seeds, arms.SEEDS, "seeds", int), costs=_csv(a.costs, pl.COSTS, "costs"),
+                          actzero_arms=actzero)
     else:
         missing = [n for n in ("run_root", "scale", "updates") if getattr(a, n) is None]
         if missing:
