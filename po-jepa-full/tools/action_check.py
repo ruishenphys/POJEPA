@@ -101,7 +101,10 @@ def _parse(argv=None):
         s.add_argument("--trajectories", type=int, required=True)
     r = sub.add_parser("run")
     r.add_argument("--job", type=Path, required=True, help="run.py run output directory (base scene)")
-    r.add_argument("--truth", type=Path, required=True, help="the truth JSON of the same dataset and split")
+    r.add_argument("--truth", type=Path, help="the truth JSON of the same dataset and split (P2: optional for the v1.4 registered "
+                   "datasets: without it only the feature keys, r_col = relative_shift:swap included, are computed)")
+    r.add_argument("--dataset", help="P2: a job trained on a physics-system mixture: the generator whose test or validation "
+                   "windows are checked (one run per dataset; --features is then the mixture's features root)")
     r.add_argument("--probe", type=Path, help="state-readout probe directory (optional: without it only feature distances)")
     r.add_argument("--device", default="cuda:0")
     r.add_argument("--ac-checkpoint", type=Path, help="needed when the condition is vjepa2_ac")
@@ -115,6 +118,8 @@ def _parse(argv=None):
     a = p.parse_args(argv)
     if a.command != "probe" and a.limit is not None and a.limit < 2:
         p.error("--limit must be at least 2 (a window needs a donor)")
+    if a.command == "run" and a.truth is None and a.probe is not None:
+        p.error("--probe needs --truth (the readout keys compare with the simulator's end states)")
     if a.command == "probe" and a.probe_trajectories < 2:
         p.error("--probe-trajectories must be at least 2")
     return a
@@ -133,7 +138,9 @@ def _sha(value):
 
 
 def _refuse_sampling(spec):
-    from po_jepa import systems
+    from po_jepa import datasets, systems
+    if datasets.registered_context(spec) and not spec.knobs.changes_timing() and not spec.knobs.changes_space():
+        return            # CTX32 / P2: 65-step registered-context datasets read through context_cache (action_check.load_window)
     if spec.knobs.horizon != systems.TICKS or spec.knobs.changes_timing() or spec.knobs.changes_space():
         raise SystemExit(f"{spec.tag} has a long-horizon, timing or space-sampling knob: the action check needs a 33-frame base scene")
 
@@ -402,6 +409,33 @@ def load_truth(path, split, features, limit=None, modes=None):
     return truth
 
 
+WINDOWS_KIND = "action_check_windows"
+
+
+def feature_windows(features, split, limit=None):
+    """P2: the evaluated windows of a v1.4 registered dataset without a simulator truth (feature keys only): the same
+    windows, donors and cache binding as `truth` would write, no actions or end states (they are read from the cache)."""
+    from po_jepa import datasets
+    from po_jepa.runtime import data
+    spec = datasets.active()
+    if not datasets.v14_registered(spec):
+        raise SystemExit(f"{spec.tag}: --truth is required (only the v1.4 registered datasets run without a truth)")
+    approved = data.approved_cache_metadata(features, splits=(split,))
+    keys = limited_keys(split, limit)
+    windows = [dict(trajectory_id=k[0], start_tick=k[1], duration_cycles=k[2], donor_id=donor_for(split, k[0], keys),
+                    manifest_sha256=approved["manifest_sha256_by_id"][k[0]],
+                    donor_manifest_sha256=approved["manifest_sha256_by_id"][donor_for(split, k[0], keys)]) for k in keys]
+    return dict(kind=WINDOWS_KIND, dataset=spec.tag, split=split, limit=limit, units=None, negate_bounds=None,
+                cache_identity=dict(encode_report_sha256=approved["encode_report_sha256"]), windows=windows)
+
+
+def aligned_identical(aligned):
+    """identical() from the aligned paths themselves (no truth): {mode: its values equal real's on every segment}."""
+    import torch
+    from po_jepa.runtime import action_check
+    return {m: bool(torch.equal(aligned[m].u_values, aligned["real"].u_values)) for m in action_check.CHECK_ALTERNATIVES}
+
+
 def check_window(row, window, donor, aligned=None):
     """The window and its donor are the ones the truth row describes, and the actions the predictor gets are the ones
     the simulator used: the cached paths for real and swap, and (aligned = the second result of mode_controls) every
@@ -596,8 +630,9 @@ def _load_job(a, job_dir, job, device):
     return model, loss, selected, dict(registration_sha256=None, cross_version=record)
 
 
-def _stored_evaluation(job_dir, condition):
-    """{(trajectory, start, T): (future_jepa_distance, delta_act)} of the job's own test evaluation, grid 16, if present."""
+def _stored_evaluation(job_dir, condition, dataset=None):
+    """{(trajectory, start, T): (future_jepa_distance, delta_act)} of the job's own test evaluation, grid 16, if present.
+    dataset: a mixture job's rows of that dataset only (P2)."""
     folder = Path(job_dir)/"evaluation"/condition/"rows"
     if not folder.is_dir():
         return None
@@ -605,7 +640,7 @@ def _stored_evaluation(job_dir, condition):
     for path in sorted(folder.glob("*.json")):
         row = json.loads(path.read_text())
         q = row["query"]
-        if q["kind"] == "point" and row["status"] == "ok" and q["grid_size"] == 16:
+        if q["kind"] == "point" and row["status"] == "ok" and q["grid_size"] == 16 and q.get("dataset") == dataset:
             out[(q["trajectory_id"], q["start_tick"], float(q["duration_cycles"]))] = \
                 (row["values"]["future_jepa_distance"], row["values"]["delta_act"])
     return out
@@ -632,16 +667,25 @@ def evaluate(model, loss, features, split, truth, probe, device):
     rows = []
     try:
         model.eval()
+        feature_only = truth.get("kind") == WINDOWS_KIND
         for row in truth["windows"]:
             key = (row["trajectory_id"], row["start_tick"], row["duration_cycles"])
             window = action_check.load_window(features, split, key, device)
             donor = action_check.load_window(features, split, (row["donor_id"], *key[1:]), device)
             controls, aligned = action_check.mode_controls(window, donor)
-            check_window(row, window, donor, aligned)
-            values = action_check.model_window(model, loss, window, controls, row["y_start"],
-                                               {m: np.asarray(row["y"][m]) for m in action_check.CHECK_MODES}, probe)
+            if feature_only:             # P2: no simulator truth; the windows are still bound to this cache
+                if (window.provenance["actual_manifest_sha256"] != row["manifest_sha256"]
+                        or donor.provenance["actual_manifest_sha256"] != row["donor_manifest_sha256"]):
+                    raise SystemExit(f"trajectory {row['trajectory_id']}: manifest differs from the approved cache")
+                values = action_check.model_window(model, loss, window, controls, None, None, probe)
+                same = aligned_identical(aligned)
+            else:
+                check_window(row, window, donor, aligned)
+                values = action_check.model_window(model, loss, window, controls, row["y_start"],
+                                                   {m: np.asarray(row["y"][m]) for m in action_check.CHECK_MODES}, probe)
+                same = identical(row)
             rows.append(dict(trajectory_id=key[0], donor_id=row["donor_id"], start_tick=key[1], duration_cycles=key[2],
-                             identical=identical(row), values=values,
+                             identical=same, values=values,
                              segments=dict(main=int(controls[action_check.MAIN].n_segments[0]),
                                            common=int(controls["real"].n_segments[0]),
                                            canonical=int(controls[action_check.CANONICAL].n_segments[0]))))
@@ -754,27 +798,78 @@ def cmd_run(a, job_dir, job, precheck=None):
               f"-> {a.output}")
         return report
     model, loss, selected, registration = _load_job(a, job_dir, job, device)
+    with _dataset_scope(a, job) as features:
+        return _run_checked(a, job_dir, job, manifest, model, loss, selected, registration, features, device, started)
+
+
+@contextmanager
+def _dataset_scope(a, job):
+    """P2: a job trained on a mixture is checked on one of its datasets (--dataset): its windows, splits and cache
+    (<features>/<dataset tag>) inside datasets.scoped; any other job reads --features as before."""
+    from po_jepa import datasets
+    from po_jepa.runtime import data
+    mixture = datasets.mixture()
+    if mixture is None:
+        if a.dataset is not None:
+            raise SystemExit("--dataset is only for jobs trained on a mixture (job.json has a mixture key)")
+        yield a.features
+        return
+    names = [c.system for c in mixture.components]
+    if a.dataset not in names:
+        raise SystemExit(f"{job.get('mixture')}: give --dataset, one of {names}")
+    spec = mixture.components[names.index(a.dataset)]
+    with datasets.scoped(spec):
+        yield data.features_root(a.features, spec)
+
+
+def scene_groups(rows, features):
+    """P2: per-scene summaries for a multi-scene generator (scene label from each trajectory's encoded manifest,
+    datasets._scene_label); None for a one-scene dataset."""
+    from po_jepa import datasets
+    from po_jepa.runtime import action_check
+    spec = datasets.active()
+    try:
+        labels = {t: datasets._scene_label(Path(features), spec, t) for t in sorted({r["trajectory_id"] for r in rows})}
+    except ValueError:
+        return None                     # no generator_scene_id: a one-scene generator
+    if any(v is None for v in labels.values()):
+        raise SystemExit("a checked trajectory has no encoded manifest")
+    scenes = sorted(set(labels.values()))
+    return {sc: action_check.summarize([r for r in rows if labels[r["trajectory_id"]] == sc]) for sc in scenes}
+
+
+def _run_checked(a, job_dir, job, manifest, model, loss, selected, registration, features, device, started):
+    from po_jepa import datasets
+    from po_jepa.runtime import action_check, v7jobs
     base = datasets.active()
-    truth = load_truth(a.truth, a.split, a.features, a.limit)
+    truth = (feature_windows(features, a.split, a.limit) if a.truth is None
+             else load_truth(a.truth, a.split, features, a.limit))
     keys = limited_keys(a.split, a.limit)
     probe = meta = None
     if a.probe is not None:
         probe, meta = _load_probe(a.probe, a.split, keys, truth["cache_identity"]["encode_report_sha256"])
         probe = probe.to(device)
-    rows = evaluate(model, loss, a.features, a.split, truth, probe, device)
+    rows = evaluate(model, loss, features, a.split, truth, probe, device)
     groups = action_check.report_groups(rows)
+    mixture = datasets.mixture()
+    extra = {} if mixture is None else dict(mixture=mixture.name, by_scene=scene_groups(rows, features))
+    if a.truth is None:
+        extra["truth"] = "none: feature keys only (v1.4 registered dataset without a simulator truth)"
     report = dict(kind="action_check", status=STATUS_OK, dataset=base.tag, split=a.split, limit=a.limit, units=truth["units"],
+                  **extra,
                   job_dir=str(job_dir), condition=job["condition"], seed=job["seed"], updates=job["updates"],
                   variant=job.get("variant") or {}, delivery_manifest_sha256=manifest,
                   best=None if selected is None else dict(step=selected["step"], checkpoint_sha256=selected.get("checkpoint_sha256")),
                   **registration,
-                  truth_sha256=hashlib.sha256(a.truth.read_bytes()).hexdigest(),
+                  truth_sha256=None if a.truth is None else hashlib.sha256(a.truth.read_bytes()).hexdigest(),
                   probe=None if meta is None else probe_record(a.probe, meta),
                   readout_note=None if meta is None else action_check.READOUT_NOTE,
                   action_alignment=ACTION_ALIGNMENT,
                   negate_bounds=truth.get("negate_bounds"),
                   **groups,
-                  evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"])) if a.split == "test" else None,
+                  evaluation_check=evaluation_check(rows, _stored_evaluation(job_dir, job["condition"],
+                                                                             base.tag if mixture is not None else None))
+                  if a.split == "test" else None,
                   rows=rows, device=str(device), seconds=round(time.perf_counter()-started, 1),
                   scientific_conclusions_verified=False)
     v7jobs.verify_evaluation_sources()   # prereg item 31(a): every loaded training (cross-version too) matches the bytes read

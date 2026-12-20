@@ -55,8 +55,11 @@ from .physlaw import core as _law
 PARAMS = {
     # PRAND（2026-12-16）：双井方程 ẋ = a1·x − a3·x³ − coupling·y + tilt + drive·u_x，ẏ = −k_y·y − coupling·x + drive·u_y
     # 每一项的系数都成了参数（默认 1 = 原式，乘 1.0 逐位不变）；drive 是动作驱动强度（场景物理常数，同 landscape），不是执行增益 gain
+    # CTX（2026-12-15，统一方案 §4.6 时间开关的阳性对照）：tilt_drift 是倾斜随时间慢变的幅度 A，tilt(t) = tilt + A·sin(2πt/8 s)
+    # （t 从轨迹起点算，一整条 32 tick 轨迹正好一个周期），默认 0 = 不变（数值逐位不变，见 systems.DoubleWell.vfield_at）。
+    # 放在最后；prand 的抽样顺序按 PRAND 表，不看这里的顺序
     "double_well": {"coupling": (.25, (0., .6)), "tilt": (0., (-.3, .3)), "a1": (1., (.25, 3.)), "a3": (1., (.25, 3.)),
-                    "k_y": (1., (.25, 3.)), "drive": (1., (.25, 12.))},
+                    "k_y": (1., (.25, 3.)), "drive": (1., (.25, 12.)), "tilt_drift": (0., (0., .3))},
     "van_der_pol": {"mu": (.5, (.1, 1.5))},
     "multi_particle": {"n": (3, (1, 5)), "repulsion": (1.5, (0., 3.)), "trap": (.5, (.2, 1.)), "drive": (1., (.25, 4.))},
     "advection_diffusion": {"diffusion": (2e-4, (0., 2e-3)), "flow": (.4, (.1, 1.)), "blobs": (3, (1, 5))},
@@ -150,7 +153,9 @@ PAIR_SYSTEMS = SECOND_ORDER+(TABLETOP,)          # tubelet=pair 可用的场景
 # tubelet（编码方式）、horizon（长时程）、worlds（世界数 K，只用于 L 档的数据量实验）、shape（几何 / 个数留出，见各系统 SHAPES）。
 # 与 PAIR_SYSTEMS 分开：PAIR_SYSTEMS 是 S23b/TT2 场景的名单，读出口径、探针、规划按它分支，规律审计系统都还没接
 LAW_SYSTEMS = _law.IMPLEMENTED
-LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape")
+# P2（2026-12-20）：加 encoder（ENC21 的冻结编码器）：v1.4 的场景用 V-JEPA 2.1 编码（四系统预登记 §1.3 主编码器），默认 vjepa2
+# 不写进规范字符串，所以已有的规律审计数据集串、目录、缓存逐位不变
+LAW_KNOBS = ("spec", "prand", "tubelet", "horizon", "worlds", "shape", "encoder")
 
 
 @dataclass(frozen=True)
@@ -579,6 +584,8 @@ def _validate_law(system: str, v: Variant) -> None:
         raise ValueError(f"{system} 要写 prand ∈ {PRAND_MODES}")
     if v.tubelet not in TUBELETS:
         raise ValueError(f"调节项越界：tubelet ∈ {TUBELETS}")
+    if v.encoder not in ENCODERS:
+        raise ValueError(f"调节项越界：encoder ∈ {ENCODERS}")
     if type(v.horizon) is not int or v.horizon not in HORIZONS:
         raise ValueError(f"调节项越界：horizon ∈ {HORIZONS}")
     if v.worlds is not None and (type(v.worlds) is not int or v.worlds not in _law.WORLDS):

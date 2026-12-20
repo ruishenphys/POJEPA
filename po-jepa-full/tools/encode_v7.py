@@ -89,6 +89,8 @@ def _parse():
     parser.add_argument("mode", choices=("encode", "reuse", "finalize"))
     parser.add_argument("--system", required=True)
     parser.add_argument("--trajectories", type=int, required=True)
+    parser.add_argument("--id-space", type=int, choices=(2000,),
+                        help="D5：子集的编号空间（--trajectories 500 --id-space 2000 = 数据集 <场景>-500of2000，见 po_jepa/datasets.py SUBSETS）")
     parser.add_argument("--variant", default="", help="可调数据集的调节项，例如 gain=2,axes=x（见 src/po_jepa/variants.py）")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--from", dest="source", type=Path,
@@ -104,6 +106,14 @@ def _parse():
     parser.add_argument("--splits", default="train,validation,test",
                         help="只编码这些划分；变体测试集用 --splits test（只能用于评测，编号与基础场景测试段一一对应）")
     parser.add_argument("--batch", type=int, default=33, help="每次送进编码器的帧数")
+    parser.add_argument("--train-count", type=int,
+                        help="P2: v1.4 registered datasets only: encode the first N training ids (physlaw.textbook.train_ids: "
+                             "0-1599, then 100000...) instead of the default 1600. Multi-scene generators (oscillator_net, "
+                             "unequal_collisions): N is the generator-order prefix length (a superset; per-scene counts n_s -> "
+                             "N = datasets.train_prefix_length), default = the prefix holding every scene's whole table list; "
+                             "validation / test are exactly the per-scene lists of configs/splits/multi_scene_ids.json")
+    parser.add_argument("--eval-count", type=int,
+                        help="P2 smoke tier: v1.4 registered datasets only: encode only the first M validation and test ids (1-200)")
     parser.add_argument("--fake-encoder", action="store_true",
                         help="仅供 CPU 流程测试：用确定性随机投影代替编码器，产物标记为 synthetic，训练入口会拒绝")
     return parser.parse_args()
@@ -111,7 +121,18 @@ def _parse():
 
 def main():
     args = _parse()
-    os.environ["PO_JEPA_DATASET"] = f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+    os.environ["PO_JEPA_DATASET"] = (f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}"
+                                     f"{'of'+str(args.id_space) if getattr(args, 'id_space', None) else ''}")
+    # P2: a training prefix / smoke evaluation subset is the same override the training side uses (datasets.apply_train_counts,
+    # apply_smoke_eval); set before po_jepa.datasets is imported (it reads the environment once)
+    for name in ("PO_JEPA_SCENE_TRAIN_COUNTS", "PO_JEPA_SMOKE_EVAL_COUNT", "PO_JEPA_MIXTURE", "PO_JEPA_FEATURES_ROOT"):
+        os.environ.pop(name, None)
+    sys.path.insert(0, str(ROOT/"src"))
+    from po_jepa.physlaw import textbook
+    if args.train_count is not None and args.system not in textbook.MULTI_SCENE:
+        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = f"{args.system}={args.train_count}"
+    if args.eval_count is not None:
+        os.environ["PO_JEPA_SMOKE_EVAL_COUNT"] = str(args.eval_count)
     sys.path.insert(0, str(ROOT/"src"))
     import numpy as np
     import torch
@@ -119,13 +140,17 @@ def main():
     from po_jepa.runtime import cache, space_cache
 
     spec = datasets.active()
+    if args.system in textbook.MULTI_SCENE and datasets.multi_scene(spec):
+        # P2-fix1 (finalize inventory rule): the training inventory is the generator-order prefix train_ids(N), a superset of
+        # every per-scene training set; validation / test are the per-scene lists (training readers pick the exact subset)
+        spec = datasets.apply_encode_prefix(args.train_count)
+    elif args.train_count is not None and args.system in textbook.MULTI_SCENE:
+        raise SystemExit("--train-count is only for the v1.4 registered datasets")
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
-    # V14-integ-fix1（Codex V14-integ-law P1）：规律审计系统的 spec=4 数据集串的 horizon=64 是 v1.4 的登记时间协议（上下文 32、
-    # 起点 32–56），不是长时程测试集：训练、验证、测试三段都用 65 帧缓存，三段都能编（CTX32 的 datasets.registered_context
-    # 把规律审计系统的 horizon=64 都算登记上下文数据集，合入后与这里一致）
-    if (spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",)
-            and not _law_v14(spec, variants) and not _main_v14(spec)):   # V14-integ-dyn：schedule=v14 主场景同理
+    # CTX32：登记上下文数据集（规律审计系统的 horizon=64 和 v1.3/v1.4 日程的主场景，datasets.registered_context）训练、验证、
+    # 测试都用 65 帧缓存，三段都能编（V14-integ-fix1：spec=4 的 horizon=64 是 v1.4 的登记时间协议，不是长时程测试集）
+    if spec.knobs.horizon != systems.TICKS and _splits(args.splits) != ("test",) and not datasets.registered_context(spec):
         # S25c：长时程测试集只用来评测（tools/long_rollout.py），只编码测试段；训练和验证仍用 33 帧的主实验缓存
         raise SystemExit(f"horizon={spec.knobs.horizon} 是长时程测试集：只能 --splits test（只用来评测，见 tools/long_rollout.py）")
     if timed and spec.knobs.horizon != systems.TICKS:
@@ -206,7 +231,7 @@ def main():
                        # TT2：tabletop 的画面由 MuJoCo 渲染，像素随 MuJoCo 版本和 OpenGL 后端（NVIDIA EGL、Mesa、Windows WGL）差末位，记下来
                        **(_mujoco_record() if spec.system == variants.TABLETOP else {}))
     wanted = _splits(args.splits)
-    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）
+    # TT8：带 pairs 的 tabletop 数据集，训练段还有分支编号（DatasetSpec.trajectory_ids）；D5：子集只有三段的编号
     ids = [t for t in spec.trajectory_ids() if t % total == index and spec.split_for(t) in wanted]
     if spec.base is not None:
         # DATA8K：前 base_count 条只能来自 reuse（和 2000 条的模型同一份特征），这里只编新加的训练轨迹
@@ -284,6 +309,7 @@ def main():
         manifest = dict(
             schema_version=cache.V7_SCHEMA, status="complete", system=spec.system, dataset_count=spec.count,
             **({"variant": spec.variant} if spec.variant else {}),
+            **({"id_space": spec.id_space} if spec.id_space is not None else {}),   # D5：子集记编号空间，普通数据集的 manifest 逐字节不变
             trajectory_id=tid, split=spec.split_for(tid), shape=list(stored.shape), dtype=args.dtype,
             feature_file="raw_z.npy", feature_sha256=cache.file_sha(folder/"raw_z.npy"),
             states_file="states.npy", states_sha256=cache.file_sha(folder/"states.npy"),
@@ -848,7 +874,8 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
         if complete["manifest_sha256"] != cache.file_sha(folder/"manifest.json"):
             raise ValueError(f"trajectory {tid}: manifest SHA mismatch")
         m = json.loads((folder/"manifest.json").read_bytes())
-        if m["system"] != spec.system or m["dataset_count"] != spec.count or m.get("variant", "") != spec.variant:
+        if (m["system"] != spec.system or m["dataset_count"] != spec.count or m.get("variant", "") != spec.variant
+                or m.get("id_space") != spec.id_space):
             raise ValueError(f"trajectory {tid}: encoded for {m['system']}-{m['dataset_count']}")
         # S25b：manifest 的 tubelet 记录要和数据集的调节项一致（tubelet=pair ⇔ 有记录，且记录逐项等于编码定义）
         try:
@@ -953,7 +980,11 @@ def finalize(out, spec, cache, splits=("train", "validation", "test"), variants=
                          encode_batch_unrecorded=sum(b is None for b in batches)) if any(b is not None for b in batches) else {})
     report = dict(mode="encode_v7", status="passed", system=spec.system, dataset_count=spec.count,
                   **({"variant": spec.variant} if spec.variant else {}),
+                  **({"id_space": spec.id_space} if spec.id_space is not None else {}),
                   splits=dict(train=spec.train, validation=spec.validation, test=spec.test),
+                  # P2: encoded with --train-count / --eval-count (absent otherwise)
+                  **({"train_count": spec.train} if spec.train_override is not None else {}),
+                  **({"eval_count": spec.eval_count} if spec.eval_count is not None else {}),
                   **({"splits_encoded": list(splits)} if tuple(splits) != ("train", "validation", "test") else {}),
                   evidence_roles=sorted(roles), **batch_record,
                   **({"tabletop_generator_sha256": next(iter(generators)),

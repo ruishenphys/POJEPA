@@ -1,6 +1,6 @@
 {
   "schema": "lc-layout/1",
-  "status": "PROVISIONAL until dataset v1.4 freezes. Split and extension numbering follow physlaw/textbook.py (V14-split, 2026-12-17): train 0-1599, validation 1600-1799, test 1800-1999, added training ids from 100000 (2000-3999 certification, 10000-40199 v1.3 experiment blocks). Kinematics and Newton keys are the v1.4 generator names; collision and oscillation keys other than projectile, spring_oscillator, open_chain are still placeholders.",
+  "status": "v1.4 scene keys (LC2, 2026-12-20): a one-scene generator is keyed by its generator name; a scene of a multi-scene generator (M1 oscillator_net, M3 unequal_collisions) by generator/scene (suffix of generator_scene_id), its ids filtered by scene. Systems and scene order follow physlaw/textbook.py (five systems of Stage 1, 18 training scenes; the double well is not in the learning curve). Split and extension numbering: train 0-1599, validation 1600-1799, test 1800-1999, added training ids from 100000.",
   "base_train": 1600,
   "validation": [
     1600,
@@ -23,18 +23,37 @@
       "push_one_puck_of_many"
     ],
     "collisions": [
-      "two_discs",
-      "wall_return",
-      "three_discs",
-      "pinball",
-      "m3b_friction_spin"
+      "unequal_collisions/two_disc",
+      "unequal_collisions/wall_return",
+      "unequal_collisions/three_disc",
+      "bouncing_balls",
+      "unequal_collisions/spin_friction"
     ],
-    "oscillations": [
+    "rotation": [
+      "fixed_axis_wheel",
+      "rolling_incline"
+    ],
+    "vibration": [
       "spring_oscillator",
-      "pendulum_small_angle",
-      "dumbbell",
+      "pendulum",
+      "oscillator_net/dumbbell",
       "open_chain",
-      "spring_triangle"
+      "oscillator_net/triangle"
     ]
+  },
+  "mixed_validation": [
+    [
+      1600,
+      1800
+    ],
+    [
+      200000,
+      210000
+    ]
+  ],
+  "run_config": {
+    "arm": "lf_full",
+    "scale": "3m",
+    "updates": 20000
   }
 }

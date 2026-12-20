@@ -170,6 +170,9 @@ class DynamicsConfig:
     lifted_flow: str = "off"
     # TRN（动作搬运，模块说明）："off"（默认）；"periodic"/"zero"：可移动通道按 v = G a 整幅搬运，边界周期或补零。只接 LF
     action_transport: str = "off"
+    # CTX（scene_context.py 模块说明）："off"（默认）；"on"：𝒜 的 ω、γ 读上下文推断的 ξ 和/或绝对时间（经条件网络的 g 入口），
+    # B(Y_t)a 乘 s_B ∈ (0,2)（B 两层上限各除以 √2，预算不变），模态驱动 β(λ)a 乘 s_G。只接 lifted_flow 打开
+    scene_modulation: str = "off"
 
     def __post_init__(self) -> None:
         """分配参数前验证严格整数/正有限实数，拒绝bool与未登记宽度。"""
@@ -189,6 +192,10 @@ class DynamicsConfig:
             raise ValueError("complement_eigenvalue 'unit' needs complement 'shared' (it sets the eigenvalue of A_perp)")
         if type(self.lifted_flow) is not str or self.lifted_flow not in LIFTED_FLOWS:
             raise ValueError(f"lifted_flow must be one of {LIFTED_FLOWS}")
+        if type(self.scene_modulation) is not str or self.scene_modulation not in SCENE_MODULATIONS:
+            raise ValueError(f"scene_modulation must be one of {SCENE_MODULATIONS}")
+        if self.scene_modulation != "off" and self.lifted_flow == "off":
+            raise ValueError("scene_modulation needs the lifted flow (the scene vector is carried with the operator)")
         if self.lifted_flow != "off" and self.bounded_expansion != "position":
             raise ValueError("lifted_flow needs bounded_expansion 'position' (the content scores read the segment start X_0)")
         if type(self.action_transport) is not str or self.action_transport not in ACTION_TRANSPORTS:
@@ -468,6 +475,10 @@ def fourier_shift(field: Tensor, shift_x: Tensor, shift_y: Tensor, boundary: str
     if boundary != "periodic":
         raise ValueError("boundary must be 'periodic' or 'zero'")
     return _phase_shift(field, shift_x, shift_y, nyquist=False)
+# CTX：DynamicsConfig.scene_modulation 的取值；打开时 B 网络两层的上限各乘 1/√2（s_B < 2，2·(1/√2)² = 1，BE 预算不变）
+SCENE_MODULATIONS = ("off", "on")
+SCENE_B_SCALE_MAX = 2.0
+SCENE_B_CAP_FACTOR = 1/math.sqrt(SCENE_B_SCALE_MAX)
 BE_CONTENT_CAP = 1.0                    # content：‖Q̄‖₂、‖K̄‖₂
 BE_GAMMA0_INITIAL = 0.02                # γ₀ 的初值（周期^-1）
 BE_CONTENT_FLOOR = 0.25                 # content：û 的分母下限 0.25·√2·ρ̄
@@ -518,6 +529,11 @@ class DynamicsContext:
     bounded: BoundedWeights | None = None
     # 仅 lifted_flow="drive"：模态动作驱动 β(λ_k) [B,K,d,m]（只读携带的本征值，带到参数的梯度）；默认 None
     modal_drive: Tensor | None = None
+    # 仅 scene_modulation="on"（CTX）：调制日程（scene_context.SceneSchedule：ξ、起点绝对时间、调制模块）、这次上下文用的调制量
+    # （SceneTerms：g、s_G、s_B；时间开着时是积分子步起点那一刻的值）和喂给 A 的特征值（重算 A 用，[B,K]）；默认 None
+    scene: object | None = None
+    scene_terms: object | None = None
+    condition_eigenvalues: Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -841,6 +857,25 @@ class ModalDynamics(nn.Module):
                 raise ValueError(f"context {name} must have shape [B,K,d/2] (K+N rows with the complement)")
         if self.bounded_mode != isinstance(context.bounded, BoundedWeights):
             raise ValueError("the context carries bounded-expansion weights exactly when bounded_expansion is on")
+        scene_on = self.config.scene_modulation == "on"
+        if scene_on != (context.scene is not None) or scene_on != (context.scene_terms is not None) or \
+                scene_on != (context.condition_eigenvalues is not None):
+            raise ValueError("the context carries the scene schedule, terms and fed eigenvalues exactly when scene_modulation is 'on'")
+        if scene_on:
+            terms = context.scene_terms
+            # CTX1-fix1（Codex P3-6）：调制量和喂给 A 的特征值同精度、同设备、有限（inf 也过得了 ≥ 0 的检查）；起点时间 CPU float64 有限
+            for name in ("g", "action_gain", "b_scale"):
+                _validate_model_tensor(getattr(terms, name), self.condition_trunk[0], f"scene {name}")
+            _validate_model_tensor(context.condition_eigenvalues, self.condition_trunk[0], "condition_eigenvalues")
+            origin = context.scene.time_origin
+            if (not isinstance(origin, Tensor) or origin.dtype != torch.float64 or origin.device.type != "cpu"
+                    or not bool(torch.isfinite(origin).all())):
+                raise ValueError("the scene time origin must be a finite CPU float64 tensor")
+            if (terms.g.shape != (batch, d) or terms.action_gain.shape != (batch,) or terms.b_scale.shape != (batch,)
+                    or context.scene.time_origin.shape != (batch,) or context.condition_eigenvalues.shape != (batch, modes)):
+                raise ValueError("scene terms/schedule must match the context batch")
+            if not bool(((terms.b_scale >= 0) & (terms.b_scale <= SCENE_B_SCALE_MAX)).all()) or not bool((terms.action_gain >= 0).all()):
+                raise ValueError("s_B must lie in [0, 2] and s_G must be nonnegative")
 
     @property
     def bounded_mode(self) -> bool:
@@ -885,6 +920,10 @@ class ModalDynamics(nn.Module):
         batch, tokens, d = field.shape
         r = transport_channels(d)
         velocity = self.transport_velocity(action)                                # [B,2]
+        if context.scene_terms is not None:
+            # CTX：场景量的动作增益 s_G 也乘在搬运速度上，v = s_G·G a（和 s_G·β(λ)a 同一个“动作增益”；搬运范数 ≤ 1、
+            # 不占限放大预算，所以 s_G 照旧不设上限）。时间输入开着时 s_G 是这一子步起点的值，两个半步用同一个
+            velocity = context.scene_terms.action_gain[:, None]*velocity
         step = delta.to(device=state.device, dtype=state.dtype)
         movable = field[..., :r].reshape(batch, height, width, r)
         moved = fourier_shift(movable, velocity[:, 0]*step*width, velocity[:, 1]*step*height, self.config.action_transport)
@@ -943,7 +982,13 @@ class ModalDynamics(nn.Module):
                 ("raw_gamma", "gamma", "omega", "a_blocks", "b_matrix"))),
             pick(context.spectral_bias), pick(context.spatial_bias),
             pick(context.token_x), pick(context.b_field), context.token_bias, pick(context.complement_eigenvalue),
-            context.bounded, pick(context.modal_drive))
+            context.bounded, pick(context.modal_drive),
+            # CTX：日程按下标取（ξ 在模型设备、时间原点在 CPU），调制量逐项取
+            None if context.scene is None else context.scene.select(index),
+            None if context.scene_terms is None else type(context.scene_terms)(
+                *(t.index_select(0, index) for t in (context.scene_terms.g, context.scene_terms.action_gain,
+                                                     context.scene_terms.b_scale))),
+            pick(context.condition_eigenvalues))
 
     def token_forcing(self, coefficients: Tensor, action: Tensor, context: DynamicsContext) -> RHSResult:
         """token 模式右端：free=Ac，linear=Psi^T(B(X)a)，interaction=self.nonlinear（Psi^T F(Y,X,a)）。
@@ -964,9 +1009,13 @@ class ModalDynamics(nn.Module):
             # LF：B 读当前状态 Y_t（每步重算）；drive 时模态行再加 β(λ_k)a（Ψβa 在 span(Ψ) 里：Ψᵀ 后就是 βa，P_⊥ 后为 0）
             b_field = self.bounded_b_field(self.token_field(coefficients, context), context.bounded)
             drive = torch.einsum("bncd,bd->bnc", b_field, action)                # B(Y_t)a [B,N,d]
+            if context.scene_terms is not None:
+                drive = context.scene_terms.b_scale[:, None, None]*drive          # CTX：s_B·B(Y_t)a
             linear = self.project_token_forcing(drive, context)
             if context.modal_drive is not None:
                 modal = torch.einsum("bkcd,bd->bkc", context.modal_drive, action)  # β(λ_k)a [B,K,d]
+                if context.scene_terms is not None:
+                    modal = context.scene_terms.action_gain[:, None, None]*modal  # CTX：s_G·β(λ_k)a
                 linear = linear+torch.cat((modal, modal.new_zeros((modal.shape[0], linear.shape[1]-modal.shape[1], modal.shape[2]))), dim=1)
         else:
             drive = torch.einsum("bncd,bd->bnc", context.b_field, action)        # B(X)a [B,N,64]
@@ -1085,6 +1134,8 @@ class ModalDynamics(nn.Module):
             raise ValueError("the bounded maps exist only with bounded_expansion on")
         first, d = self.token_residual_net[0].weight, self.config.dynamic_dim
         c_b = math.sqrt(self.config.action_path_budget/self.config.action_norm_bound/SILU_LIPSCHITZ)
+        if self.config.scene_modulation == "on":
+            c_b = c_b*SCENE_B_CAP_FACTOR      # CTX：s_B < 2，两层各除以 √2，s_B·B 的 Lipschitz 常数仍 ≤ 预算（模块说明）
         if self.lifted_mode:
             # LF：没有读 X 的那一块，W̄_y 的上限是 1.0（顺序同 LIFTED_BOUNDED_MAPS）
             return ((self.token_v.weight, first[:, :d], self.token_residual_net[2].weight, self.token_b_net[0].weight,
@@ -1145,6 +1196,7 @@ class ModalDynamics(nn.Module):
     def prepare_context(
         self, x: Tensor, eigenvalues: Tensor, basis: Tensor, coords: Tensor,
         complement_eigenvalue: Tensor | None = None, cutoff_eigenvalue: Tensor | None = None,
+        *, scene=None,
     ) -> DynamicsContext:
         """起点 X/谱/网格→本次固定 g、A/B 与两项偏置。
 
@@ -1156,7 +1208,11 @@ class ModalDynamics(nn.Module):
         complement="none" 时必须不给。
         METHOD 开关四：cutoff_taper > 0 且有补空间时必须给 cutoff_eigenvalue = λ_{K+1} [B]（同设备 float32 无梯度），否则必须不给；
         只换喂给 A 的特征值（taper_cutoff_eigenvalues），context 里存的仍是原特征值。
+        CTX：scene_modulation="on" 时必须给 scene（scene_context.SceneSchedule），否则必须不给。条件网络的 g 入口从恒 0 换成
+        g(t0) = W_g[ξ, φ(t0)]，上下文里存日程、t0 时刻的调制量和喂给 A 的特征值（时间开着时积分每个子步按 at_time 重算）。
         """
+        if (self.config.scene_modulation == "on") != (scene is not None):
+            raise ValueError("the scene schedule is required exactly when scene_modulation is 'on'")
         needs_perp = self.complement_mode and x.ndim == 3 and eigenvalues.ndim == 2 and eigenvalues.shape[1] < x.shape[1]
         if needs_perp != (complement_eigenvalue is not None):
             raise ValueError("lambda_perp is required with complement 'shared' when K < N and refused otherwise")
@@ -1195,6 +1251,16 @@ class ModalDynamics(nn.Module):
         if bounded is not None:
             # BE：A 不读输入的均值 g（条件网络的 g 输入恒为 0），所有阻尼加 γ₀
             pooled = torch.zeros_like(pooled).detach()
+        terms = None
+        if scene is not None:
+            # CTX：g 入口读 ξ 和起点时刻的时间特征（不读状态；对状态仍是常数，BE 的界不变）
+            from .scene_context import SceneSchedule
+            if not isinstance(scene, SceneSchedule) or scene.time_origin.shape != (x.shape[0],):
+                raise ValueError("scene must be a SceneSchedule over this batch")
+            terms = scene.terms(None)
+            if terms.g.shape != pooled.shape or terms.g.device != pooled.device:
+                raise ValueError("the scene term g must match the pooled condition input [B,d]")
+            pooled = terms.g
         if self.token_mode:
             fed = eigenvalues
             if cutoff_eigenvalue is not None:
@@ -1204,18 +1270,12 @@ class ModalDynamics(nn.Module):
                 if cutoff_eigenvalue.shape != (x.shape[0],) or cutoff_eigenvalue.requires_grad:
                     raise ValueError("cutoff_eigenvalue must be a constant [B] without gradients")
                 fed = taper_cutoff_eigenvalues(eigenvalues, cutoff_eigenvalue, complement_eigenvalue, self.config.cutoff_taper)
-            free = self._condition_free(fed, pooled, None if bounded is None else bounded.gamma0)
-            fields = (free.raw_gamma, free.gamma, free.omega, free.a_blocks)
             if needs_perp:
-                # A_perp = A(lambda_perp, g)：同一个条件网络，补空间 N 行共用一组阻尼旋转块（广播，梯度回到条件网络）
                 _validate_model_tensor(complement_eigenvalue, self.condition_trunk[0], "complement_eigenvalue")
                 if complement_eigenvalue.shape != (x.shape[0],) or complement_eigenvalue.requires_grad:
                     raise ValueError("lambda_perp must be a constant [B] without gradients")
-                perp = self._condition_free(complement_eigenvalue.unsqueeze(1), pooled, None if bounded is None else bounded.gamma0)
-                tokens = x.shape[1]
-                fields = tuple(torch.cat((modal, shared.expand(-1, tokens, *shared.shape[2:])), dim=1)
-                               for modal, shared in zip(fields, (perp.raw_gamma, perp.gamma, perp.omega, perp.a_blocks)))
-            conditioned = ConditionedCoefficients(*fields, None)
+            conditioned = self._token_free_coefficients(fed, pooled, None if bounded is None else bounded.gamma0,
+                                                        complement_eigenvalue if needs_perp else None, x.shape[1])
             modal_drive = None
             if bounded is None:
                 b_field = self.token_b_net(x).reshape(*x.shape[:2], self.config.dynamic_dim, self.config.action_dim)
@@ -1233,7 +1293,8 @@ class ModalDynamics(nn.Module):
                         *eigenvalues.shape, self.config.dynamic_dim, self.config.action_dim)
             context = DynamicsContext(eigenvalues, basis, coords_model, pooled, conditioned, None, None,
                                       None if self.lifted_mode else x, b_field, token_bias, complement_eigenvalue,
-                                      bounded, modal_drive)
+                                      bounded, modal_drive,
+                                      **({} if scene is None else dict(scene=scene, scene_terms=terms, condition_eigenvalues=fed)))
             self._validate_context(context)
             return context
         conditioned = self.condition(eigenvalues, pooled)
@@ -1250,6 +1311,34 @@ class ModalDynamics(nn.Module):
         first, second = self.token_b_net[0], self.token_b_net[2]
         return functional.linear(functional.silu(functional.linear(source, bounded.b_first, first.bias)),
                                  bounded.b_second, second.bias).reshape(*source.shape[:2], self.config.dynamic_dim, self.config.action_dim)
+
+    def _token_free_coefficients(self, fed: Tensor, pooled: Tensor, gamma0: Tensor | None, complement_eigenvalue: Tensor | None,
+                                 tokens: int) -> ConditionedCoefficients:
+        """token 模式的 A 系数：模态行 A(λ̃, g)；给了 λ_⊥（有补空间）时再接 N 行 A(λ_⊥, g) 的广播。prepare_context 和 CTX 的
+        at_time 共用（同一个表达式，关时的数值和以前逐位相同）。"""
+        free = self._condition_free(fed, pooled, gamma0)
+        fields = (free.raw_gamma, free.gamma, free.omega, free.a_blocks)
+        if complement_eigenvalue is not None:
+            # A_perp = A(lambda_perp, g)：同一个条件网络，补空间 N 行共用一组阻尼旋转块（广播，梯度回到条件网络）
+            perp = self._condition_free(complement_eigenvalue.unsqueeze(1), pooled, gamma0)
+            fields = tuple(torch.cat((modal, shared.expand(-1, tokens, *shared.shape[2:])), dim=1)
+                           for modal, shared in zip(fields, (perp.raw_gamma, perp.gamma, perp.omega, perp.a_blocks)))
+        return ConditionedCoefficients(*fields, None)
+
+    def at_time(self, context: DynamicsContext, local_time: Tensor) -> DynamicsContext:
+        """CTX 时间输入：context 是这一子步的（已按活跃样本取出的）上下文，local_time 是这些样本这一子步的起点（从段起点算的周期，
+        CPU float64 [B']）。在 t0 + local_time 重算调制量，换掉 g、A 系数和 s_G、s_B；别的量不动。"""
+        if context.scene is None or not context.scene.module.time:
+            raise ValueError("at_time needs a scene schedule with the time input")
+        terms = context.scene.terms(local_time)
+        rows = self.state_rows(context)
+        modes = context.eigenvalues.shape[1]
+        perp = context.complement_eigenvalue if rows > modes else None
+        gamma0 = None if context.bounded is None else context.bounded.gamma0
+        conditioned = self._token_free_coefficients(context.condition_eigenvalues, terms.g, gamma0, perp, context.basis.shape[1])
+        return DynamicsContext(context.eigenvalues, context.basis, context.coords, terms.g, conditioned, None, None,
+                               context.token_x, context.b_field, context.token_bias, context.complement_eigenvalue,
+                               context.bounded, context.modal_drive, context.scene, terms, context.condition_eigenvalues)
 
     def free_rhs(self, coefficients: Tensor, a_blocks: Tensor) -> Tensor:
         """式8/9：C [B,K,64] 与 A [B,K,32,2,2]→Ac [B,K,64]。
@@ -1511,6 +1600,9 @@ class ModalDynamics(nn.Module):
                 raise ValueError("positive integration interval cannot be represented")
             action = action_at(clipped, time=schedule.time, active=schedule.active).index_select(0, model_indices)
             active_context = self.select_context(context, model_indices)
+            if context.scene is not None and context.scene.module.time:
+                # CTX 时间输入：在这一子步起点的绝对时刻 t0 + start 重算 A 和 s_G、s_B（分段常值，和 B(Y_t) 每步重算同一阶）
+                active_context = self.at_time(active_context, start)
             before = current.index_select(0, model_indices)
             if self.transport_mode:
                 # TRN：Strang 分裂 T_{Δ/2} ∘ EE_Δ ∘ T_{Δ/2}，同一步的动作（模块说明）；trace 的 before 是搬运前的状态，

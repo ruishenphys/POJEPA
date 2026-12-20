@@ -51,22 +51,33 @@ def make_query_sequence(config: dict) -> tuple[list, torch.Tensor]:
     if config != check.load_protocol():
         raise ValueError("F04 requires the complete unchanged F01 protocol")
     generator = torch.Generator(device="cpu").manual_seed(config["randomness"]["window_seed"])
+    mixture = data.datasets.mixture()
     sequence = []
     for _ in range(config["training"]["updates_per_condition"]):
         rows = []
         for _ in range(config["training"]["microbatch"]):
             while True:
+                if mixture is not None:
+                    # CTX 混合数据：每行先均匀抽一个数据集，再在它的训练段里照旧抽编号、起点、时长；混合数据关时不走这一支、不多消耗随机数
+                    spec = mixture.components[int(torch.randint(len(mixture.components), (), generator=generator))]
+                else:
+                    spec = data.datasets.active()
                 # DATA8K：先抽训练段下标再换成编号；普通数据集 train_id 是恒等，抽样序列和以前逐位相同
-                tid = data.datasets.active().train_id(int(torch.randint(data.datasets.active().train, (), generator=generator)))
-                start = int(torch.randint(21, (), generator=generator))
+                tid = spec.train_id(int(torch.randint(spec.train, (), generator=generator)))
+                # CTX32：起点区间由这一行的数据集和编号定（datasets.usable_start_bounds）：登记上下文数据集 [最早可用起点, 56]
+                # （M3 从这条轨迹瞄准的第一次接触起，规格书 v1.2 §3.8；其余是 [32, 56]），其余数据集 [0, 20]——
+                # 其余数据集仍是 randint(21) 加 0，抽样序列和以前逐位相同
+                first, last = data.datasets.usable_start_bounds(tid, spec)
+                start = first+int(torch.randint(last-first+1, (), generator=generator))
                 durations = config["queries"]["jepa_duration_cycles"]
                 duration = durations[int(torch.randint(len(durations), (), generator=generator))]
                 # TT8：成对样本分支只取未来跨过第一处不同动作的窗口（t0 + min(T, 3) > d，3 = 各臂读的最短未来，见
-                # datasets.DatasetSpec.window_allowed），否则整行重抽（轨迹、起点、时长一起），
+                # datasets.DatasetSpec.window_allowed），否则整行重抽（数据集、轨迹、起点、时长一起），
                 # 抽到的是“可用窗口”上的均匀分布；不带分支的数据集每行一次就过，抽样序列和以前逐位相同
-                if data.datasets.active().window_allowed(tid, start, duration):
+                if spec.window_allowed(tid, start, duration):
                     break
-            rows.append(data.WindowQuery(tid, start, duration))
+            rows.append(data.WindowQuery(tid, start, duration) if mixture is None
+                        else data.MixtureWindowQuery(tid, start, duration, dataset=spec.tag))
         sequence.append(rows)
     return sequence, generator.get_state().clone()
 

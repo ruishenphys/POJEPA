@@ -54,7 +54,7 @@ class EvaluationQuery:
             raise ValueError("F06 requires a test trajectory")
         if type(self.start_tick) is not int or self.start_tick not in comparison.data.datasets.test_start_ticks(self.trajectory_id):
             raise ValueError("unregistered evaluation start")
-        if type(self.duration_cycles) not in (int,float) or self.duration_cycles not in TIMES:
+        if type(self.duration_cycles) not in (int,float) or self.duration_cycles not in TIMES or not window_fits(self.start_tick,self.duration_cycles):
             raise ValueError("unregistered evaluation duration")
         if type(self.grid_size) is not int or self.grid_size not in (8,12,16):
             raise ValueError("unregistered grid")
@@ -81,19 +81,67 @@ class EvaluationQuery:
         return (condition, seed, self.kind, self.trajectory_id, self.start_tick,
                 float(self.duration_cycles), self.grid_size, self.stratum)
 
+@dataclass(frozen=True)
+class MixtureEvaluationQuery(EvaluationQuery):
+    """CTX1-fix1（Codex P1-3）：混合数据的测试查询，多一个所属数据集（tag，混合数据里的一个）。轨迹编号、起点按那个数据集核
+    （datasets.scoped），结果键、分组、配对 donor 都在这个数据集里；窗口从 <root>/<tag> 读。混合数据关时不出现，
+    普通 EvaluationQuery 的字段、asdict、键都不变。"""
+    dataset: str = ""
+
+    def __post_init__(self):
+        mixture = comparison.data.datasets.mixture()
+        if mixture is None:
+            raise ValueError("mixture evaluation queries need the mixed data (PO_JEPA_MIXTURE)")
+        with comparison.data.datasets.scoped(mixture.component(self.dataset)):
+            EvaluationQuery.__post_init__(self)
+
+    def key(self, condition, seed=None):
+        """同窗不同数据集是不同的样本：键末尾加数据集。"""
+        return (*EvaluationQuery.key(self, condition, seed), self.dataset)
+
+def query_from_dict(value):
+    """从记录里的 asdict 还原查询：带 dataset 键的是混合数据的查询。"""
+    return MixtureEvaluationQuery(**value) if "dataset" in value else EvaluationQuery(**value)
+
+def _query_scope(query):
+    """查询所属数据集的 scoped 上下文（混合数据的查询）；普通查询什么都不换。"""
+    import contextlib
+    if isinstance(query, MixtureEvaluationQuery):
+        return comparison.data.datasets.scoped(comparison.data.datasets.mixture().component(query.dataset))
+    return contextlib.nullcontext()
+
+def donor_query(query):
+    """配对 donor 窗口的查询：同一个数据集里、同起点同时长的下一条测试轨迹（datasets.donor_id）。"""
+    with _query_scope(query):
+        return replace(query, trajectory_id=donor_id(query.trajectory_id))
+
 def donor_id(trajectory_id):
     """test 内下一条登记了相同起点的轨迹（循环，见 datasets.donor_id）；不看未来误差或 Delta 重新抽样。"""
     if type(trajectory_id) is not int:
         raise ValueError("donor recipient must belong to test")
     return comparison.data.datasets.donor_id(trajectory_id)
 
+def window_fits(start_tick, duration_cycles) -> bool:
+    """CTX32：窗口终点在轨迹内。普通数据集（起点 ≤ 20、T ≤ 12、32 tick）恒真；登记上下文数据集要 t0 + T ≤ 64。"""
+    ds = comparison.data.datasets
+    return not ds.registered_context() or start_tick+duration_cycles <= ds.active().knobs.horizon
+
 def build_index():
     """生成固定1600个单网格点及1200个唯一SCD对，不读取数据或执行模型。"""
     single = [(t,g,"point") for t in TIMES for g in (16,8,12) if g != 8 or t in TRAIN_TIMES]
     pairs = [(t,g,"pair") for t in TIMES for g in (8,12)]
     ds = comparison.data.datasets
+    if ds.mixture() is not None:
+        # CTX1-fix1（Codex P1-3）：混合数据下逐个数据集取它自己的完整测试索引（同样的规则），按混合数据里的顺序接起来
+        rows = []
+        for spec in ds.mixture().components:
+            with ds.scoped(spec):
+                rows += [MixtureEvaluationQuery(tid,start,t,g,kind,dataset=spec.tag) for tid in spec.split_range("test")
+                         for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs if window_fits(start,t)]   # P2：登记上下文数据集同下
+        return rows
+    # CTX32：登记上下文数据集（64 tick）上，终点超出轨迹的时长不进索引（只有 T = 12 在起点 56 上）；其余数据集每项都留，和以前相同
     return [EvaluationQuery(tid,start,t,g,kind) for tid in ds.active().split_range("test")
-            for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs]
+            for start in ds.test_start_ticks(tid) for t,g,kind in single+pairs if window_fits(start,t)]
 
 def load_test_window(features, query, device):
     """核真实 test 冻结窗口，不放宽 train/validation 读取边界。
@@ -103,9 +151,20 @@ def load_test_window(features, query, device):
     """
     if not isinstance(query, EvaluationQuery):
         raise TypeError("explicit EvaluationQuery required before I/O")
+    ds = comparison.data.datasets
+    if ds.mixture() is not None:
+        # CTX1-fix1（Codex P1-3）：混合数据下查询必须带数据集，在那个数据集的 scoped 里从 <root>/<tag> 读、按它的划分核
+        if not isinstance(query, MixtureEvaluationQuery):
+            raise ValueError("mixed data: evaluation queries name their dataset (MixtureEvaluationQuery, see build_index)")
+        spec = ds.mixture().component(query.dataset)
+        with ds.scoped(spec):
+            return _load_test_window(comparison.data.features_root(features, spec), query, device)
+    return _load_test_window(features, query, device)
+
+def _load_test_window(features, query, device):
     query.__post_init__()
     approved = comparison.data.approved_cache_metadata(features, splits=("test",))
-    window = comparison.data.cache.read_window(Path(features)/f"{query.trajectory_id:04d}",
+    window = comparison.data.context_cache.window(Path(features)/f"{query.trajectory_id:04d}",   # CTX32：登记上下文数据集走 65 步读法
         start_tick=query.start_tick,duration_cycles=query.duration_cycles,expected_split="test",device=str(device))
     x, y, p = window.inputs, window.target, window.provenance
     comparison.data._window_boundary(window,window)
@@ -116,6 +175,8 @@ def load_test_window(features, query, device):
         or float(y.target_time_seconds[0]) != (query.start_tick+query.duration_cycles)*.25
         or x.controls.source_ids != (f"trajectory-{query.trajectory_id:04d}",)):
         raise ValueError("test identity/source/origin/endpoint mismatch")
+    # CTX：开关打开时给起点帧挂上下文（起点前 K 帧、下达动作、起点时间）；关时什么都不做
+    comparison.data.scene_data.attach_window(Path(features)/f"{query.trajectory_id:04d}", window, query.start_tick)
     return window
 
 def spatial_view(window, size):
@@ -137,7 +198,7 @@ def coarse_kwargs(model, window, size):
 def _aligned_pair(window, donor, query):
     """核真实recipient/donor ID、同起点/时长和控制定义；donor latent/标签不用。"""
     if (window.inputs.trajectory_id != query.trajectory_id or window.inputs.split != "test"
-        or donor.inputs.trajectory_id != donor_id(query.trajectory_id) or donor.inputs.split != "test"):
+        or donor.inputs.trajectory_id != donor_query(query).trajectory_id or donor.inputs.split != "test"):
         raise ValueError("test recipient/donor identities differ from fixed cyclic mapping")
     for w in (window,donor):
         x = w.inputs
@@ -307,7 +368,7 @@ def _record_map(records, queries, conditions):
     if len(expected) != len(queries)*len(conditions): raise ValueError("duplicate expected query/condition")
     found = {}
     for row in records:
-        query = EvaluationQuery(**row["query"])
+        query = query_from_dict(row["query"])
         key = query.key(row["condition"],row["seed"])
         if key not in expected or key in found or row["status"] not in ("ok","failed"):
             raise ValueError("unexpected/duplicate result identity or status")
@@ -338,14 +399,15 @@ def summarize_records(records, queries, conditions=CONDITIONS):
     grouped = {}
     for condition in conditions:
         for q in queries:
-            key = (condition,comparison.check.model_seed(),q.kind,q.stratum,q.grid_size,float(q.duration_cycles))
+            # CTX1-fix1：混合数据的查询再按数据集分组（不同数据集的距离不混池）；普通查询的分组和以前相同
+            key = (condition,comparison.check.model_seed(),q.kind,q.stratum,q.grid_size,float(q.duration_cycles),getattr(q,"dataset",None))
             grouped.setdefault(key,[]).append(found.get(q.key(condition)))
     groups = []
-    for (condition,seed,kind,stratum,grid,duration),rows in grouped.items():
+    for (condition,seed,kind,stratum,grid,duration,dataset),rows in grouped.items():
         for name,unit in metric_units(kind,grid).items():
             groups.append(dict(condition=condition,seed=seed,kind=kind,stratum=stratum,grid_size=grid,
-                duration_cycles=duration,source_grid_size=16 if kind=="pair" else grid,
-                **_group_summary(len(rows),rows,name,unit)))
+                duration_cycles=duration,**({} if dataset is None else dict(dataset=dataset)),
+                source_grid_size=16 if kind=="pair" else grid,**_group_summary(len(rows),rows,name,unit)))
     ok = sum(r["status"]=="ok" for r in found.values())
     return dict(groups=groups,counts=dict(expected=len(queries)*len(conditions),completed=len(found),valid=ok,
         failed=len(found)-ok,not_run=len(queries)*len(conditions)-len(found)))
@@ -469,7 +531,7 @@ def run_prepared_evaluation(model, condition, features, output, config, *, queri
             try:
                 w = load_test_window(features,q,device)
                 if q.kind == "point":
-                    donor = load_test_window(features,replace(q,trajectory_id=donor_id(q.trajectory_id)),device)
+                    donor = load_test_window(features,donor_query(q),device)
                     values, extra = point_metrics(model,w,donor,q,config)
                     row["donor"] = dict(trajectory_id=donor.inputs.trajectory_id,manifest_sha256=donor.provenance["actual_manifest_sha256"])
                 else: values,extra = pair_metrics(model,w,q)
@@ -488,10 +550,13 @@ def run_prepared_evaluation(model, condition, features, output, config, *, queri
     report = dict(status="failed" if error else "completed_real_evaluation" if real else "completed_fictional_cpu_only",
         evidence_role="real_frozen_features" if real else "fictional_cpu",condition=condition,**summary,
         real_evaluation_run=real,scientific_conclusions_verified=False)
-    for tid in sorted({q.trajectory_id for q in queries}):
-        subset=[r for r in records if r["query"]["trajectory_id"]==tid]
-        expected=[q for q in queries if q.trajectory_id==tid]
-        _write(output/"trajectories"/f"{tid:04d}.json",dict(records=subset,summary=summarize_records(subset,expected,(condition,))))
+    # CTX1-fix1：混合数据按数据集分子目录 trajectories/<tag>/（不同数据集的同号轨迹不是同一条）；普通查询和以前相同
+    for dataset,tid in sorted({(getattr(q,"dataset",""),q.trajectory_id) for q in queries}):
+        subset=[r for r in records if r["query"]["trajectory_id"]==tid and r["query"].get("dataset","")==dataset]
+        expected=[q for q in queries if q.trajectory_id==tid and getattr(q,"dataset","")==dataset]
+        folder = output/"trajectories"/dataset if dataset else output/"trajectories"
+        folder.mkdir(exist_ok=True)
+        _write(folder/f"{tid:04d}.json",dict(records=subset,summary=summarize_records(subset,expected,(condition,))))
     _write(output/"report.json",report)
     _write(output/("FAILED.json" if error else "COMPLETE.json"),dict(status=report["status"],error=str(error) if error else None))
     if error is not None: raise error

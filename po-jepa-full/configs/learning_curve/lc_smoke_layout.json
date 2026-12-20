@@ -1,0 +1,60 @@
+{
+  "schema": "lc-layout/1",
+  "status": "SMOKE ONLY (LC2, 2026-12-20): same scene keys as lc_prerun_layout.json, base count 16 (curve sizes 2/4/8/16, add sizes 32/64), validation ids 1600-1609 only. For the end-to-end smoke test of the scripts; its numbers are never results.",
+  "base_train": 16,
+  "validation": [
+    1600,
+    1610
+  ],
+  "test": [
+    1610,
+    1620
+  ],
+  "extension_start": 100000,
+  "systems": {
+    "kinematics": [
+      "tilt_single_puck",
+      "projectile",
+      "tilt_many_pucks"
+    ],
+    "newton": [
+      "push_single_puck",
+      "push_all_pucks",
+      "push_one_puck_of_many"
+    ],
+    "collisions": [
+      "unequal_collisions/two_disc",
+      "unequal_collisions/wall_return",
+      "unequal_collisions/three_disc",
+      "bouncing_balls",
+      "unequal_collisions/spin_friction"
+    ],
+    "rotation": [
+      "fixed_axis_wheel",
+      "rolling_incline"
+    ],
+    "vibration": [
+      "spring_oscillator",
+      "pendulum",
+      "oscillator_net/dumbbell",
+      "open_chain",
+      "oscillator_net/triangle"
+    ]
+  },
+  "mixed_validation": [
+    [
+      1600,
+      1800
+    ],
+    [
+      200000,
+      210000
+    ]
+  ],
+  "run_config": {
+    "arm": "lf_full",
+    "scale": "1m",
+    "updates": 500,
+    "smoke_eval_count": 10
+  }
+}

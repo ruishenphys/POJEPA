@@ -117,7 +117,13 @@ def test_pipeline_frames_hidden_layout_and_continuation(use):
         assert np.array_equal(s.reference_trajectory(tid), hid, equal_nan=True)
     assert {M.setup(t).geometry["scene"] for t in range(12)} == set(collisions.TRAIN_SCENES)
     # the registered starts of the test split follow the system's protocol, and a dataset too short for them is an error
-    assert datasets.test_start_ticks(1803) == reg(3) == (32, 50) and datasets.test_start_ticks(1802) == (44, 56)
+    assert reg(3) == (32, 50) and reg(2) == (44, 56)
+    # CTX32 stage 2 (prereg v2.0 §12.2): a registered-context test trajectory answers at every legal start at or after its
+    # earliest usable start (the aimed starts above are among them)
+    for tid in (1802, 1803):
+        e = datasets.earliest_start(tid)
+        assert datasets.test_start_ticks(tid) == tuple(s for s in (32, 38, 44, 50, 56) if s >= e)
+        assert set(reg(tid-1800)) <= set(datasets.test_start_ticks(tid))
     # the actions of the 64-tick trajectory start with those of a 32-tick one (the aim uses the first t_c of them)
     assert all(np.array_equal(acts(t)[:32], acts(t, 32)) for t in range(40))
     use(NAME, "prand=train,spec=2,tubelet=pair")                  # horizon 32

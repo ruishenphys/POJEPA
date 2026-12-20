@@ -71,6 +71,7 @@ def check_manifest(path, m, manifest_sha, spec):
     frames = spec.knobs.horizon+1
     if (m.get("status") != "complete" or m.get("feature_file") != "raw_z.npy"
             or m.get("system") != spec.system or m.get("dataset_count") != spec.count or m.get("variant", "") != spec.variant
+            or m.get("id_space") != spec.id_space
             or m.get("shape") != [frames, 256, 1408] or m.get("dtype") not in cache.V7_DTYPES
             or m.get("grid") != [16, 16] or m.get("token_order") != "row_major"
             or m.get("split") != spec.split_for(m["trajectory_id"]) or m.get("observation_variant") != "canonical"

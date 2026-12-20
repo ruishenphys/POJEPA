@@ -1,0 +1,85 @@
+{
+ "delta": 0.01,
+ "directions": 8,
+ "window_ticks": 8,
+ "note": "2026-12-16 dataset and exam audit D1: push with policy=goal (the protocols scene string); finite-perturbation divergence rate, same definition as contact_finite_lyapunov.json (delta = 0.01 standardized units, 8 random directions per 8-tick window); tools/lyapunov_budget.py --datasets ... --trajectories 4 --finite-delta 0.01",
+ "mixture": null,
+ "datasets": [
+  "push~policy=goal-500",
+  "push~mu_s=0.6,policy=goal-500",
+  "push~policy=goal,slope=0.3-500"
+ ],
+ "budget_per_tick": 0.4,
+ "trajectories": 4,
+ "rows": [
+  {
+   "dataset": "push~policy=goal-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.26898635125063086,
+     "p95": 0.162837597889168,
+     "median": 0.035356590770957735,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 131.6
+  },
+  {
+   "dataset": "push~mu_s=0.6,policy=goal-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.316172633571883,
+     "p95": 0.19817574587014114,
+     "median": 0.04711374717995677,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 133.1
+  },
+  {
+   "dataset": "push~policy=goal,slope=0.3-500",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 100,
+     "max": 0.19109339247620732,
+     "p95": 0.11679616567708334,
+     "median": 0.026447940647948816,
+     "fraction_over_budget": 0.0
+    }
+   },
+   "seconds": 135.3
+  }
+ ]
+}

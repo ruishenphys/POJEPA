@@ -5,6 +5,7 @@
 """
 from dataclasses import fields
 import hashlib
+import os
 import json
 from pathlib import Path
 
@@ -20,18 +21,44 @@ JOB_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer
                   comparison.PAINTER_ONLY)      # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下
 
 
-def _light_preflight(features, output, device):
+def _light_preflight(features, output, device, skip_test=None):
     """每个任务都做的轻量检查：GPU 型号/整卡、缓存完整性与系统/条数。完整的梯度与成本检查用 run.py check 单独做一次。"""
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
-    assets = data.approved_cache_metadata(features)
+    # CTX1-fix1：混合数据下逐个数据集核 <root>/<tag>；P2 --no-test-eval：只核 train、validation（不碰测试段）
+    skip_test = no_test_eval() if skip_test is None else skip_test
+    assets = data.cache_identity(features, splits=("train", "validation")) if skip_test else data.cache_identity(features)
     return dict(hardware=hardware, cache_identity=assets)
+
+
+NO_TEST_EVAL_ENV = "PO_JEPA_NO_TEST_EVAL"
+
+
+def no_test_eval() -> bool:
+    """P2（学习曲线）：run.py run/resume --no-test-eval 设 PO_JEPA_NO_TEST_EVAL=1：训练、验证、检查点、训练报告、COMPLETE.json
+    照常，留出评测和测试段的缓存核验都跳过。只接 1 或不设。"""
+    value = os.environ.get(NO_TEST_EVAL_ENV, "")
+    if value not in ("", "1"):
+        raise ValueError(f"{NO_TEST_EVAL_ENV} must be 1 or unset, got {value!r}")
+    return value == "1"
 
 
 def with_variant(job: dict) -> dict:
     """S28b：非默认变体（多段切分、零初始化）记进 job.json 的 variant 键，汇总按它分组；默认变体的 job.json 逐键不变。"""
     variant = checks.v7_variant()
-    return job if variant == checks.V7_VARIANT_DEFAULT else dict(job, variant=variant)
+    job = job if variant == checks.V7_VARIANT_DEFAULT else dict(job, variant=variant)
+    # CTX1-fix1（Codex P2-4）：混合数据的名字记进 mixture 键（dataset 仍是锚数据集），plan_v7._job_env 读回 PO_JEPA_MIXTURE；关时没有这个键
+    mixture = data.datasets.mixture()
+    job = job if mixture is None else dict(job, mixture=mixture.name)
+    # P2: per-scene training counts and the smoke tier go into job.json (absent when unset) so that evaluation-only tools
+    # rebuild the same datasets (plan_v7._job_env reads them back)
+    if data.datasets.train_counts():
+        job = dict(job, scene_train_counts=data.datasets.format_train_counts(data.datasets.train_counts()))
+    if data.datasets.smoke_eval_count() is not None:
+        job = dict(job, smoke_eval_count=data.datasets.smoke_eval_count())
+    if no_test_eval():
+        job = dict(job, no_test_eval=True)
+    return job
 
 
 def _model_hash(model) -> str:
@@ -61,9 +88,19 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     from .resume import verify_ledger
     if condition not in JOB_CONDITIONS:
         raise ValueError(f"--condition 必须是 {JOB_CONDITIONS} 之一")
+    skip_test = no_test_eval()
+    if skip_test and training_run is not None:
+        raise ValueError("--no-test-eval is only for run / resume (an evaluation-only job reads the test split)")
+    if resume_from is not None and not skip_test:
+        # P2-fix1 (Codex P2-1 P1): a resume inherits --no-test-eval from the job it continues (read before any cache check);
+        # the switch is never cleared implicitly
+        from .workflow import read as _read
+        old_job = _job_dir(resume_from)
+        if old_job is not None and (old_job/"job.json").is_file() and _read(old_job/"job.json").get("no_test_eval"):
+            skip_test = True
     features, output = Path(features), Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    receipt = _light_preflight(features, output/"preflight", device)
+    receipt = _light_preflight(features, output/"preflight", device, skip_test)
     config = checks.load_protocol()
     registration, sequence, state = comparison.preregister()
     registration["delivery_manifest_sha256"] = verify_bundle()
@@ -74,6 +111,8 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
                updates=checks.v7_updates(), resume_from=str(resume_from) if resume_from else None,
                training_run=str(training_run) if training_run else None)
     job = with_variant(job)
+    if skip_test:
+        job = dict(job, no_test_eval=True)
     cache._write_json(output/"job.json", job)
     loss = comparison.loss_config_from_protocol(config["loss"])
     selected, initial_hash, train_report, root = None, None, None, None
@@ -120,17 +159,23 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
         verify_ledger(root, sequence, state, registration, train_report["completed_updates"], final=True)
         verify_selection(root, train_report)
         selected = train_report["best"]
-        del model
-        model, loss = comparison.build_condition(condition, device)
-        optimizer = comparison.make_optimizer(model)
-        evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
-                                            expected_provenance=selected["checkpoint_provenance"], root=root)
-        del optimizer
+        if not skip_test:
+            del model
+            model, loss = comparison.build_condition(condition, device)
+            optimizer = comparison.make_optimizer(model)
+            evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
+                                                expected_provenance=selected["checkpoint_provenance"], root=root)
+            del optimizer
 
-    print(f"evaluating {condition}", flush=True)
-    eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
-                                                     checkpoint_identity=selected, device=device)
-    figures = plots.job_figures(output, condition, root)
+    if skip_test:
+        # P2 --no-test-eval: no held-out evaluation (the learning curve reads only training / validation)
+        eval_summary = dict(status="skipped_no_test_eval", counts=None)
+    else:
+        print(f"evaluating {condition}", flush=True)
+        eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
+                                                         checkpoint_identity=selected, device=device)
+        eval_summary = dict(status=eval_report["status"], counts=eval_report["counts"])
+    figures = plots.job_figures(output, condition, root)     # training curves only (no test data)
     if condition != "identity":
         # prereg item 31(a): the model rebuilt for evaluation read the same calibration files the training recorded
         comparison.verify_calibration_record(root, condition)
@@ -140,7 +185,7 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
                                                early_stopping=train_report.get("early_stopping"),
                                                checkpoint_retention=train_report.get("checkpoint_retention"),
                                                consistency_monitor=train_report.get("consistency_monitor")),
-                  evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),
+                  evaluation=eval_summary,
                   figures=figures, scientific_conclusions_verified=False)
     cache._write_json(output/"report.json", report)
     cache._write_json(output/"COMPLETE.json", dict(report_sha256=cache.file_sha(output/"report.json")))
@@ -293,13 +338,22 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
     from po_jepa import variants
     if condition not in JOB_CONDITIONS:
         raise ValueError(f"--condition 必须是 {JOB_CONDITIONS} 之一")
+    if data.datasets.mixture() is not None:
+        # CTX1-fix1：混合数据的训练集里已经有各调节项变体，分布外评测还没定义（换数据集会和混合数据的锚数据集冲突）
+        raise ValueError("transfer evaluation is not defined for the mixed data (PO_JEPA_MIXTURE); the knob variants are in the training mixture")
     base = data.datasets.active()
     # 测试调节项叠加在训练数据集的调节项上（同名的以测试为准），例如训练 landscape~shape=multi_well、测试 depth=2
     merged = dict(item.split("=", 1) for item in base.variant.split(",") if item)
     merged.update(item.split("=", 1) for item in test_variant.split(",") if item)
     text = ",".join(f"{k}={v}" for k, v in merged.items())
     test_spec = data.datasets.DatasetSpec(base.system, base.count,
-                                          variants.format(base.system, variants.parse(base.system, text)))
+                                          variants.format(base.system, variants.parse(base.system, text)), **base.subset_kwargs)   # D5：测试集沿用训练集的编号空间
+    if base.train_override is not None or base.eval_override is not None or base.eval_count is not None:
+        # P2-fix1 (Codex P2-1 P1): keep the startup split overrides (multi-scene table ids, training ids, smoke tier), so the
+        # transfer test population is the base dataset's (no silent fallback to the registry 1600-1999 ranges)
+        from dataclasses import replace as _replace
+        test_spec = _replace(test_spec, train_override=base.train_override, eval_override=base.eval_override,
+                             eval_count=base.eval_count)
     if test_spec == base:
         raise ValueError("--test-variant 与训练用的数据集相同；这不是分布外评测")
     if test_spec.knobs.horizon != base.knobs.horizon:
@@ -342,7 +396,7 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
 def _light_preflight_test(features, output, device):
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
-    return dict(hardware=hardware, cache_identity=data.approved_cache_metadata(features, splits=("test",)))
+    return dict(hardware=hardware, cache_identity=data.cache_identity(features, splits=("test",)))
 
 
 # v7.1（Jerry 2026-11-10）：早停后各条件训练步数不同，另做“同步数对照”作补充：

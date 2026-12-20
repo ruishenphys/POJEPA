@@ -26,6 +26,15 @@ schedules:
     checkpoints: {keep_neighbors: 2, prune_conditions: [vjepa2_ac_small, vjepa2_ac]}
   # SCALE（2026-12-04，Jerry 卡上定规模阶梯用“训练量放大”跑）：微批 32、2 万步（看 64 万个窗口，10000 档的 16 倍）。
   # 预热、衰减、验证间隔、早检、早停都按 10000 档同比例放到 2 倍（验证点仍是 20 个）；学习率、梯度裁剪不改
+  # P2（2026-12-20）：端到端冒烟档，只用于冒烟、不进任何正式结果：微批同 20000 档（32），500 步；预热、衰减、验证、早检、早停
+  # 按 20000 档同比例缩到 1/40（标定的 JEPA 预训练 300 步 + 32 批要放得下，所以不能更短）
+  500:
+    training: {updates_per_condition: 500, microbatch: 32}
+    loss: {lr_decay_updates: 500, lr_warmup_updates: 25, consistency_warmup_updates: 50}
+    validation: {interval_updates: 100}
+    monitoring: {early_check_updates: 70, consistency_interval: 10}
+    early_stopping: {min_updates: 250, patience_validations: 4}
+    checkpoints: {keep_neighbors: 2, prune_conditions: [vjepa2_ac_small, vjepa2_ac]}
   20000:
     training: {updates_per_condition: 20000, microbatch: 32}
     loss: {lr_decay_updates: 20000, lr_warmup_updates: 1000, consistency_warmup_updates: 2000}

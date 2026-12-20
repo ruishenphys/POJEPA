@@ -23,6 +23,16 @@ Fixed point: start with all eight slots evaluated, replace inadmissible slots by
 re-evaluate, repeat until no slot leaves. Selection: most admissible slots; then most admissible slots at 0.15; then
 the lexicographically earliest preference for 0.15 in the fixed slot order. Tier 0.05 is evaluated separately as a
 secondary standard and never enters a family.
+
+Classical systems (stage E3, 2026-12-20; supplementary prereg t3 sections 1.4, 5, amendment 6): `units` selects the
+judgement units (registry.py). Every rule above is applied per Holm family (one family per system; the two Stage 1 main
+scenes share one family), so tier vectors are enumerated per family (16 per system, 64 for C) and the fixed point and
+selection are per family; families are independent, so this equals the joint enumeration. For a system, each Monte
+Carlo test-like set takes exactly the registered allocation n_h of the original strata (SlotInput.strata labels; default
+allocation = the certification set's own counts per label), drawn with replacement within the stratum; the inner
+bootstrap resamples within the collapsed strata and uses the stratified standard error; Monte Carlo streams are
+SeedSequence([mc_seed, k]) with the system's registry stream k. The Stage 1 scenes keep the E1 streams and rules bit
+for bit.
 """
 from __future__ import annotations
 
@@ -33,13 +43,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import stats
-from .judge import SLOTS, CertifiedSlot, Slot
+from . import registry, stats
+from .judge import SCENES, SLOTS, CertifiedSlot, Slot, families_of, slots_of
 
 MAIN_TIERS = (.15, .30)
 SECONDARY_TIER = .05
 ALL_TIERS = (SECONDARY_TIER,) + MAIN_TIERS
-NULLS_BY_QUANTITY = {"QA1": ("N0", "N3", "N4", "N5"), "QA2": ("N1", "N4", "N5")}   # prereg 12.4 item 3
+NULLS_BY_QUANTITY = {"QA1": ("N0", "N3", "N4", "N5"), "QA2": ("N1", "N4", "N5"),   # prereg 12.4 item 3
+                     "QA1coll": ("N0", "N3", "N4", "N5")}    # supplementary 4.3: same shortcuts as QA1
 PROXIES = ("P1", "P2", "P3")
 ORACLE_MIN, SAR_MIN, SEVERITY_MIN = .95, .80, .80
 CALIBRATION_MAX = .075
@@ -99,10 +110,15 @@ class SlotInput:
     robustness_ok: bool
     second_reader_ok: bool
     trajectory_ids: np.ndarray
+    strata: np.ndarray | None = None      # [n] stratum labels ('K1', 'C2/graph3'); required for a system
 
     def __post_init__(self):
         self.M = np.asarray(self.M, np.float64)
         self.trajectory_ids = np.asarray(self.trajectory_ids, np.int64)
+        if self.strata is not None:
+            self.strata = np.asarray([str(x) for x in self.strata])
+            if self.strata.shape != self.M.shape:
+                raise ValueError("strata must be [n]")
         if self.M.ndim != 1 or self.trajectory_ids.shape != self.M.shape:
             raise ValueError("M and trajectory_ids must be [n]")
         if len(set(self.trajectory_ids.tolist())) != self.M.shape[0]:
@@ -183,8 +199,44 @@ class Simulation:
     proxy_d2: dict = field(default_factory=dict)
 
 
-def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_method="bootstrap", proxies=True):
-    """Run the certification Monte Carlo. inputs {Slot: SlotInput} for all eight slots; mc_seed is registered by E2.
+def _system_layout(u, x, allocation):
+    """Original strata of system u on the certification set and the fixed layout of one test-like set.
+    Returns (pools [(label, cert indices, n_h)] in registered order, collapsed stratum ids of the test-like set [n_test])."""
+    if x.strata is None:
+        raise ValueError(f"{u.name}: certification inputs of a system need stratum labels")
+    labels = x.strata
+    order = registry.stratum_order(u, labels)
+    alloc = dict(allocation) if allocation is not None else {lb: int((labels == lb).sum()) for lb in order}
+    if set(alloc) - set(order):
+        raise ValueError(f"{u.name}: allocation strata {sorted(set(alloc) - set(order))} have no certification "
+                         f"trajectories (sampling support)")
+    order = [lb for lb in order if alloc.get(lb, 0) > 0]
+    outside = sorted({registry.scene_of_label(lb) for lb in order} - set(u.scenes))
+    if outside:
+        raise ValueError(f"{u.name}: {outside} are not in the pooled headline mixture {u.scenes}")
+    pools = []
+    for lb in order:
+        idx = np.nonzero(labels == lb)[0]
+        if idx.size < 2:
+            raise ValueError(f"{u.name}: stratum {lb} has {idx.size} certification trajectories (support needs 2)")
+        pools.append((lb, idx, int(alloc[lb])))
+    cmap = registry.collapse({lb: n for lb, _, n in pools}, [lb for lb, _, _ in pools])
+    cstrata = np.concatenate([np.full(n, cmap[lb], np.int64) for lb, _, n in pools])
+    design = {"allocation": {lb: n for lb, _, n in pools}, "allocation_registered": allocation is not None,
+              "collapse": {lb: int(cmap[lb]) for lb, _, _ in pools},
+              "n_certification_by_scene": {sc: int(sum(1 for x in labels if registry.scene_of_label(x) == sc))
+                                           for sc in u.scenes},
+              "n_test_by_scene": {sc: int(sum(n for lb, _, n in pools if registry.scene_of_label(lb) == sc))
+                                  for sc in u.scenes}}
+    return pools, cstrata, design
+
+
+def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_method="bootstrap", proxies=True,
+             units=None, allocation=None):
+    """Run the certification Monte Carlo. inputs {Slot: SlotInput} for all slots of `units` (default: the two Stage 1
+    scenes, i.e. all eight E1 slots); mc_seed is registered by E2. allocation {system: {stratum label: n_h}} is the
+    registered test allocation of a system (default: the certification set's own counts per label); n_test applies to
+    the Stage 1 scenes only (a system's test-like set is its allocation).
 
     p_method "bootstrap" (studentised cluster bootstrap with `boot` resamples) is the complete rule and the only method
     allowed for frozen probabilities; "normal" (normal approximation of the same studentised statistic) is for
@@ -192,9 +244,12 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
     T3 diagnostic (used by that outer bootstrap only)."""
     if p_method not in ("bootstrap", "normal"):
         raise ValueError(p_method)
-    slots = tuple(s for s in SLOTS)
+    legacy = units is None
+    units = tuple(SCENES) if legacy else tuple(units)
+    slots = slots_of(units)
     if set(inputs) != set(slots):
-        raise ValueError("certification needs all eight headline slots")
+        raise ValueError("certification needs all eight headline slots" if legacy else
+                         f"certification needs exactly the headline slots of {units}")
     for s in slots:
         _validate(s, inputs[s], proxies)
     scenes = sorted({s.scene for s in slots})
@@ -205,13 +260,27 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
         for s in mine[1:]:
             if not np.array_equal(inputs[s].trajectory_ids, ref):
                 raise ValueError(f"{s.key}: certification trajectories differ from {mine[0].key} (order or membership)")
+            a, b = inputs[s].strata, inputs[mine[0]].strata
+            if (a is None) != (b is None) or (a is not None and not np.array_equal(a, b)):
+                raise ValueError(f"{s.key}: stratum labels differ from {mine[0].key}")
         ncert[sc] = ref.shape[0]
-    children = np.random.SeedSequence(mc_seed).spawn(len(scenes))
-    outer, inner = {}, {}
-    for sc, child in zip(scenes, children):
+    stage1 = [sc for sc in scenes if registry.unit(sc).kind == "scene"]
+    systems = [sc for sc in scenes if registry.unit(sc).kind == "system"]
+    outer, inner, cstrata, ntest, designs = {}, {}, {}, {}, {}
+    for sc, child in zip(stage1, np.random.SeedSequence(mc_seed).spawn(len(stage1))):
         a, b = child.spawn(2)
         outer[sc] = np.random.default_rng(a).integers(0, ncert[sc], size=(draws, n_test))
         inner[sc] = b.spawn(draws)
+        cstrata[sc], ntest[sc] = None, n_test
+    for sc in systems:
+        u = registry.unit(sc)
+        pools, cstrata[sc], designs[sc] = _system_layout(u, inputs[next(s for s in slots if s.scene == sc)],
+                                                         (allocation or {}).get(sc))
+        a, b = np.random.SeedSequence([int(mc_seed), u.stream]).spawn(2)
+        ra = np.random.default_rng(a)
+        outer[sc] = np.concatenate([idx[ra.integers(0, idx.size, size=(draws, n))] for _, idx, n in pools], axis=1)
+        inner[sc] = b.spawn(draws)
+        ntest[sc] = int(cstrata[sc].shape[0])
     p, d1, d2, prox, prox_p, prox_d, prox_d2 = {}, {}, {}, {}, {}, {}, {}
     scale_c = {}
     cols = {}
@@ -236,8 +305,12 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
     for k in range(draws):
         for sc in scenes:
             idx = outer[sc][k]
-            w = stats.multinomial_draws(np.random.default_rng(inner[sc][k]), n_test, boot) \
-                if p_method == "bootstrap" else None
+            if p_method != "bootstrap":
+                w = None
+            elif cstrata[sc] is None:
+                w = stats.multinomial_draws(np.random.default_rng(inner[sc][k]), n_test, boot)
+            else:
+                w = registry.stratified_counts(np.random.default_rng(inner[sc][k]), cstrata[sc], boot)
             for si, s in enumerate(slots):
                 if s.scene != sc:
                     continue
@@ -248,9 +321,9 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
                 names = list(pnums)
                 nums = [preds[nm].E1[idx] for nm in boot_names] + [pnums[pn][idx] for pn in names]
                 if w is not None:
-                    bs = stats.boot_ratio(np.stack(nums, 1), m, w)
+                    bs = stats.boot_ratio(np.stack(nums, 1), m, w, cstrata[sc])
                 else:
-                    bs = _observed(np.stack(nums, 1), m)
+                    bs = _observed(np.stack(nums, 1), m, cstrata[sc])
                 for nm, pr in preds.items():
                     d1[(si, nm)][k] = stats.ratio(pr.E1[idx], m)
                     if pr.E2 is not None:
@@ -279,16 +352,30 @@ def simulate(inputs, mc_seed, draws=MC_DRAWS, n_test=N_TEST, boot=stats.B, p_met
     meta = {"mc_seed": int(mc_seed), "draws": int(draws), "n_test": int(n_test), "boot": int(boot),
             "p_method": p_method, "proxies": bool(proxies),
             "n_certification": {sc: int(v) for sc, v in ncert.items()}}
+    if not legacy:
+        meta["units"] = list(units)
+        meta["n_test_by_unit"] = {sc: int(v) for sc, v in ntest.items()}
+        meta["design"] = designs
     return Simulation(slots, draws, p, d1, d2, prox, tier_ok, meta, prox_p, prox_d, prox_d2)
 
 
-def _observed(num, den):
-    """Observed ratio and se only (normal approximation path)."""
+def _observed(num, den, strata=None):
+    """Observed ratio and se only (normal approximation path); stratified se when strata has several strata."""
     n = num.shape[0]
     s_den = den.sum()
     with np.errstate(invalid="ignore", divide="ignore"):
         d = num.sum(0)/s_den if s_den > 0 else np.full(num.shape[1], np.nan)
-        se = np.sqrt(n/(n-1.)*((num - d*den[:, None])**2).sum(0))/s_den if s_den > 0 else np.full(num.shape[1], np.nan)
+        if s_den <= 0:
+            return d, np.full(num.shape[1], np.nan)
+        res = num - d*den[:, None]
+        if strata is None or np.unique(strata).size < 2:
+            se = np.sqrt(n/(n-1.)*(res**2).sum(0))/s_den
+        else:
+            var = np.zeros(num.shape[1])
+            for h in np.unique(strata):
+                g = res[strata == h]
+                var = var + g.shape[0]/(g.shape[0] - 1.)*((g - g.mean(0))**2).sum(0)
+            se = np.sqrt(var)/s_den
     return d, se
 
 
@@ -321,7 +408,9 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
         if nm is None or not admissible[si]:
             continue
         P[:, si] = sim.p[(si, nm, _tier_index(tiers[si]))][0 if direction == "pass" else 1]
-    rej = stats.holm_reject(P)
+    rej = np.zeros((sim.draws, m), bool)
+    for fam in _family_index(sim.slots):
+        rej[:, fam] = stats.holm_reject(P[:, fam])
     out = np.full(m, np.nan)
     for si in range(m):
         nm = name_of(si)
@@ -338,6 +427,12 @@ def _family_prob(sim, name_of, tiers, admissible, direction):
     return out
 
 
+
+
+def _family_index(slots):
+    """Slot indices of each Holm family (judge.families_of), in fixed order."""
+    pos = {s: i for i, s in enumerate(slots)}
+    return [[pos[s] for s in f] for f in families_of(slots)]
 
 
 PROXY_RULE_NOTE = ("T3 'rejection rates under the full decision rule, reported in addition' (full_rule_*; prereg "
@@ -421,15 +516,22 @@ def evaluate(sim, tiers, admissible):
     return out
 
 
-def fixed_point(sim, tiers):
-    """Addendum T4 fixed point for one tier vector. Returns (admissible [8] bool, conditions, reasons): conditions of
-    an admissible slot are from the final round, of an excluded slot from the round in which it left."""
+def fixed_point(sim, tiers, fam=None):
+    """Addendum T4 fixed point for one tier vector. Returns (admissible [m] bool, conditions, reasons): conditions of
+    an admissible slot are from the final round, of an excluded slot from the round in which it left. fam (slot
+    indices of one Holm family, optional): only that family is iterated; the other slots stay admissible and their
+    conditions are not meaningful (families are independent)."""
     m = len(sim.slots)
     adm = np.ones(m, bool)
+    if fam is not None:
+        inside = np.zeros(m, bool)
+        inside[list(fam)] = True
     reasons, at_exit = {}, {}
     for _ in range(m + 1):
         cond = evaluate(sim, tiers, adm)
         new = adm & np.array([c["admissible"] for c in cond])
+        if fam is not None:
+            new = np.where(inside, new, adm)
         for si, c in enumerate(cond):
             c["family_mask"] = adm.tolist()          # the admissible set this slot was evaluated with
         for si in np.nonzero(adm & ~new)[0]:
@@ -451,17 +553,22 @@ def _mc_intervals(c, draws):
 
 def assign_tiers(sim):
     """Enumerate the 256 tier vectors, take each to its fixed point and select (addendum T4). Returns the record."""
-    rows = []
-    best = None
-    for tau in itertools.product(MAIN_TIERS, repeat=len(sim.slots)):
-        adm, cond, reasons = fixed_point(sim, tau)
-        n_adm = int(adm.sum())
-        n015 = int(sum(1 for i, t in enumerate(tau) if adm[i] and t == MAIN_TIERS[0]))
-        rows.append({"tau": list(tau), "admissible": adm.tolist(), "n_admissible": n_adm, "n_admissible_015": n015})
-        key = (-n_adm, -n015, tau)
-        if best is None or key < best[0]:
-            best = (key, tau, adm, cond, reasons)
-    _, tau, adm, cond, reasons = best
+    fams = _family_index(sim.slots)
+    if len(fams) == 1:
+        rows, (tau, adm, cond, reasons) = _assign_family(sim, fams[0], tuple(MAIN_TIERS[0] for _ in sim.slots))
+    else:
+        # families are independent (placeholders and Holm stay inside a family): enumerate each family's tier vectors
+        # with the other families held at 0.15, and join the per-family selections
+        m = len(sim.slots)
+        tau, adm, cond, reasons, rows = [None]*m, np.zeros(m, bool), [None]*m, {}, {}
+        for fam in fams:
+            fr, (t, a, c, rs) = _assign_family(sim, fam, tuple(MAIN_TIERS[0] for _ in sim.slots))
+            for si in fam:
+                tau[si], adm[si], cond[si] = t[si], a[si], c[si]
+                if si in rs:
+                    reasons[si] = rs[si]
+            rows[registry.unit(sim.slots[fam[0]].scene).family] = fr
+        tau = tuple(tau)
     slots = []
     for si, s in enumerate(sim.slots):
         c = cond[si]
@@ -475,9 +582,21 @@ def assign_tiers(sim):
         slots.append(entry)
     secondary = secondary_tier(sim, tau, adm)
     meta = sim.meta
+    sizes_ok = all(v == registry.unit(sc).n_test for sc, v in meta.get("n_certification", {}).items())
+    if "units" in meta:
+        sizes_ok = sizes_ok and all(v == registry.unit(sc).n_test for sc, v in meta.get("n_test_by_unit", {}).items())
+        # a system is formal only with the registered (frozen) allocation and 200 certification and 200 test
+        # trajectories in every pooled scene (supplementary 1.4); system totals alone are not enough (Codex E3-1 P2)
+        for sc in meta["units"]:
+            if registry.unit(sc).kind != "system":
+                continue
+            d = meta.get("design", {}).get(sc, {})
+            sizes_ok = sizes_ok and bool(d.get("allocation_registered")) and all(
+                d.get(k, {}).get(x) == registry.N_PER_SCENE for k in ("n_certification_by_scene", "n_test_by_scene")
+                for x in registry.unit(sc).scenes)
     formal = (meta.get("p_method") == "bootstrap" and meta.get("draws", 0) >= MC_DRAWS
               and meta.get("boot", 0) >= stats.B and meta.get("n_test") == N_TEST and bool(meta.get("proxies"))
-              and all(v == N_TEST for v in meta.get("n_certification", {}).values()))
+              and sizes_ok)
     record = {"schema": "physics_exam_v2.certification/1", "formal_monte_carlo": bool(formal),
               "selected_tau": list(tau),
               "slots": slots, "secondary_tier_005": secondary, "all_tau": rows, "monte_carlo": sim.meta,
@@ -486,8 +605,52 @@ def assign_tiers(sim):
                         "proxy_rule": PROXY_RULE_NOTE,
                         "borderline_interval": "certification-set cluster bootstrap, 10% and 90% quantiles "
                                                "(r3 3.5 item 7); mc_interval95 is Monte Carlo error only"}}
+    if "units" in meta:
+        record["units"] = list(meta["units"])
     record["sha256"] = record_sha256(record)
     return record
+
+
+def design_problems(record, unit, test_labels):
+    """Why the test table of system `unit` does not match the design the record was certified with ([] if it does):
+    the record must carry the registered raw allocation (simulate(allocation=...)), and the test table's trajectories
+    per original stratum label (test_labels [n], one per test trajectory) must equal it (Codex E3-1 P1 #1)."""
+    d = ((record.get("monte_carlo") or {}).get("design") or {}).get(unit)
+    if not d or not d.get("allocation_registered"):
+        return [f"{unit}: the certification record does not carry the registered test allocation"]
+    got = {}
+    for lb in test_labels:
+        got[str(lb)] = got.get(str(lb), 0) + 1
+    want = {str(k): int(v) for k, v in d["allocation"].items()}
+    if got != want:
+        return [f"{unit}: test-table strata {got} != the registered allocation of the certification record {want}"]
+    return []
+
+
+def _record_slots(record):
+    """Headline slots a record must hold: those of its units (systems), else the eight Stage 1 slots."""
+    return slots_of(record["units"]) if record.get("units") else SLOTS
+
+
+def _assign_family(sim, fam, base):
+    """Enumerate the tier vectors of one family (other slots at `base`), fixed point and selection (addendum T4).
+    Returns (rows, (tau, admissible, conditions, reasons)) with full-length tau / admissible / conditions."""
+    rows = []
+    best = None
+    for sub in itertools.product(MAIN_TIERS, repeat=len(fam)):
+        tau = list(base)
+        for si, t in zip(fam, sub):
+            tau[si] = t
+        tau = tuple(tau)
+        adm, cond, reasons = fixed_point(sim, tau) if len(fam) == len(sim.slots) else fixed_point(sim, tau, fam)
+        n_adm = int(sum(adm[si] for si in fam))
+        n015 = int(sum(1 for si in fam if adm[si] and tau[si] == MAIN_TIERS[0]))
+        rows.append({"tau": list(sub), "admissible": [bool(adm[si]) for si in fam], "n_admissible": n_adm,
+                     "n_admissible_015": n015})
+        key = (-n_adm, -n015, sub)
+        if best is None or key < best[0]:
+            best = (key, tau, adm, cond, reasons)
+    return rows, best[1:]
 
 
 def secondary_tier(sim, tau, adm):
@@ -525,12 +688,50 @@ def coverage(slot, crossing_trajectories=None, qa2_windows=None, qa2_trajectorie
     return not reasons, reasons
 
 
+QA1_MIN_WINDOWS, QA1_MIN_TRAJ = 100, 60                 # supplementary 5.3 (QA1, QA2)
+COLL_MIN_WINDOWS, COLL_MIN_TRAJ = 100, 50               # supplementary 4.3 (C-QA1coll)
+SCENE_MIN_TRAJ, SCENE_MIN_RETENTION = 50, .5            # supplementary 5.3 scene-level coverage
+
+
+def coverage_system(slot, windows, trajectories, scenes):
+    """Coverage of one system slot on the test set, counted after the resolvability filter (supplementary 5.3, 4.3).
+    windows / trajectories: filtered (QA2: eligible filtered; QA1coll: qualifying filtered) windows and distinct test
+    trajectories with at least one such window, pooled over the slot's training scenes. scenes {scene code: dict(
+    applicable: bool, trajectories: distinct test trajectories with a scored window, retained: windows kept after the
+    filter, legal: the retention denominator of 5.3)}; a structurally inapplicable scene (declared before certification
+    from the generator definition) is skipped and named. Returns (ok, reasons)."""
+    u = registry.unit(slot.scene)
+    if u.kind != "system":
+        raise ValueError(f"{slot.key} is not a system slot")
+    reasons = []
+    wmin, tmin = (COLL_MIN_WINDOWS, COLL_MIN_TRAJ) if slot.quantity == "QA1coll" else (QA1_MIN_WINDOWS, QA1_MIN_TRAJ)
+    if windows is None or windows < wmin:
+        reasons.append(f"windows<{wmin}")
+    if trajectories is None or trajectories < tmin:
+        reasons.append(f"trajectories<{tmin}")
+    for sc in u.scenes:
+        c = scenes.get(sc)
+        if c is None:
+            reasons.append(f"scene {sc}: no coverage counts")
+            continue
+        if not c.get("applicable", True):
+            reasons.append(f"scene {sc}: structurally inapplicable (not a failure)")
+            continue
+        if c.get("trajectories", 0) < SCENE_MIN_TRAJ:
+            reasons.append(f"under-covered (scene {sc}): trajectories<{SCENE_MIN_TRAJ}")
+        legal = c.get("legal", 0)
+        if not legal or c.get("retained", 0)/legal < SCENE_MIN_RETENTION:
+            reasons.append(f"under-covered (scene {sc}): retention<{SCENE_MIN_RETENTION}")
+    failing = [r for r in reasons if "not a failure" not in r]
+    return not failing, reasons
+
+
 def annotate_coverage(record, checks):
     """Freeze the coverage check (prereg 12.4) into the record and re-hash it. checks {slot key: (ok, reasons)} for all
     eight slots, normally from coverage()."""
-    keys = {s.key for s in SLOTS}
+    keys = {s.key for s in _record_slots(record)}
     if set(checks) != keys:
-        raise ValueError(f"coverage needs all eight slots, got {sorted(checks)}")
+        raise ValueError(f"coverage needs all {len(keys)} slots, got {sorted(checks)}")
     rec = json.loads(json.dumps(record))
     rec["coverage"] = {k: {"ok": bool(v[0]), "reasons": list(v[1])} for k, v in sorted(checks.items())}
     rec["sha256"] = record_sha256(rec)
@@ -543,9 +744,10 @@ def formal_record_problems(record):
     trajectories per scene), the borderline annotation must be present with >= 200 x 200 resamples, and the coverage
     check must be frozen for all eight slots."""
     out = []
+    want = _record_slots(record)
     keys = [e.get("slot") for e in record.get("slots", [])]
-    if sorted(keys) != sorted(s.key for s in SLOTS) or len(set(keys)) != len(keys):
-        out.append(f"record must hold exactly the eight headline slots once each, has {keys}")
+    if sorted(keys) != sorted(s.key for s in want) or len(set(keys)) != len(keys):
+        out.append(f"record must hold exactly the {len(want)} headline slots once each, has {keys}")
     if not record.get("formal_monte_carlo"):
         out.append("Monte Carlo is not the complete rule (normal approximation, too few draws or resamples, "
                    "proxies off, or not 200 trajectories)")
@@ -570,7 +772,7 @@ def formal_record_problems(record):
         if not ok:
             out.append(f"{e.get('slot')}: no borderline interval")
     cov = record.get("coverage")
-    if not cov or set(cov) != {s.key for s in SLOTS}:
+    if not cov or set(cov) != {s.key for s in want}:
         out.append("coverage check not frozen in the record")
     return out
 
@@ -581,13 +783,14 @@ def certified_slots(record, allow_development=False):
     result built on it as exploratory. A slot without a frozen coverage check counts as not covered."""
     if record.get("sha256") != record_sha256(record):
         raise ValueError("certification record hash mismatch")
+    want = _record_slots(record)
     keys = [e.get("slot") for e in record.get("slots", [])]
-    if sorted(keys) != sorted(s.key for s in SLOTS) or len(set(keys)) != len(keys):
-        raise ValueError(f"certification record must hold exactly the eight headline slots once each, has {keys}")
+    if sorted(keys) != sorted(s.key for s in want) or len(set(keys)) != len(keys):
+        raise ValueError(f"certification record must hold exactly the {len(want)} headline slots once each, has {keys}")
     problems = formal_record_problems(record)
     if problems and not allow_development:
         raise ValueError("certification record is not formal: " + "; ".join(problems))
-    by_key = {s.key: s for s in SLOTS}
+    by_key = {s.key: s for s in want}
     cov = record.get("coverage") or {}
     out = {}
     for e in record["slots"]:
@@ -604,14 +807,15 @@ def _take(x, idx):
         return Predictor(p.E1[idx], None if p.E2 is None else p.E2[idx], p.window_equal_denominator)
     # a resampled set: each draw is a distinct cluster, so positions become the ids (identical across a scene's slots)
     return SlotInput(x.M[idx], pr(x.oracle), pr(x.sar), {k: pr(v) for k, v in x.nulls.items()}, None, None,
-                     x.min_signal_ok, x.robustness_ok, x.second_reader_ok, np.arange(len(idx)))
+                     x.min_signal_ok, x.robustness_ok, x.second_reader_ok, np.arange(len(idx)),
+                     None if x.strata is None else x.strata[idx])
 
 
 BORDERLINE_OUTER, BORDERLINE_INNER, BORDERLINE_LEVEL = 200, 200, .80
 
 
 def borderline_intervals(inputs, record, outer_seed, outer=BORDERLINE_OUTER, inner=BORDERLINE_INNER,
-                         p_method="normal", boot=stats.B):
+                         p_method="normal", boot=stats.B, allocation=None):
     """For the selected tau only: resample the certification trajectories (clusters) `outer` times, recompute each
     certification probability on the resampled set with `inner` Monte Carlo test sets, and return the 10% and 90%
     quantiles per slot. Each slot's probabilities are recomputed with the same admissible set it was evaluated with in
@@ -621,19 +825,28 @@ def borderline_intervals(inputs, record, outer_seed, outer=BORDERLINE_OUTER, inn
     tau = tuple(record["selected_tau"])
     adm = np.array([e["certified"] for e in record["slots"]])
     masks = [np.array(e["conditions"].get("family_mask", adm.tolist()), bool) for e in record["slots"]]
-    scenes = sorted({s.scene for s in SLOTS})
-    ncert = {sc: next(inputs[s].M.shape[0] for s in SLOTS if s.scene == sc) for sc in scenes}
+    SL = _record_slots(record)
+    units = record.get("units")
+    scenes = sorted({s.scene for s in SL})
+    ncert = {sc: next(inputs[s].M.shape[0] for s in SL if s.scene == sc) for sc in scenes}
+    # a system is resampled within its stratum labels (keeps the sampling support of every stratum) [E3 self-chosen]
+    groups = {}
+    for sc in scenes:
+        lab = next(inputs[s].strata for s in SL if s.scene == sc)
+        groups[sc] = None if registry.unit(sc).kind == "scene" or lab is None else \
+            [np.nonzero(lab == x)[0] for x in registry.stratum_order(registry.unit(sc), lab)]
     res_seq, mc_seq = np.random.SeedSequence(outer_seed).spawn(2)
     rngs = dict(zip(scenes, (np.random.default_rng(c) for c in res_seq.spawn(len(scenes)))))
     mc_seeds = [int(v) for v in mc_seq.generate_state(outer)]
     keys = ("oracle_pass_prob", "sar_pass_prob")
-    acc = [dict({k: [] for k in keys}, null_fail_prob={n: [] for n in NULLS_BY_QUANTITY[s.quantity]}) for s in SLOTS]
+    acc = [dict({k: [] for k in keys}, null_fail_prob={n: [] for n in NULLS_BY_QUANTITY[s.quantity]}) for s in SL]
     for b in range(outer):
-        idx = {sc: rngs[sc].integers(0, ncert[sc], ncert[sc]) for sc in scenes}
-        sim = simulate({s: _take(inputs[s], idx[s.scene]) for s in SLOTS}, mc_seeds[b], draws=inner,
-                       boot=boot, p_method=p_method, proxies=False)
+        idx = {sc: rngs[sc].integers(0, ncert[sc], ncert[sc]) if groups[sc] is None else
+               np.concatenate([g[rngs[sc].integers(0, g.size, g.size)] for g in groups[sc]]) for sc in scenes}
+        sim = simulate({s: _take(inputs[s], idx[s.scene]) for s in SL}, mc_seeds[b], draws=inner,
+                       boot=boot, p_method=p_method, proxies=False, units=units, allocation=allocation)
         cache = {}
-        for si in range(len(SLOTS)):
+        for si in range(len(SL)):
             key = tuple(masks[si].tolist())
             if key not in cache:
                 cache[key] = probabilities(sim, tau, masks[si])
@@ -647,7 +860,7 @@ def borderline_intervals(inputs, record, outer_seed, outer=BORDERLINE_OUTER, inn
     def q(v):
         return [float(x) for x in np.quantile(np.asarray(v, float), [lo, hi])]
     out = {}
-    for si, s in enumerate(SLOTS):
+    for si, s in enumerate(SL):
         out[s.key] = {k: q(acc[si][k]) for k in keys}
         out[s.key]["null_fail_prob"] = {n: q(v) for n, v in acc[si]["null_fail_prob"].items()}
     meta = {"outer_seed": int(outer_seed), "outer": int(outer), "inner": int(inner), "p_method": p_method,
@@ -684,10 +897,10 @@ def annotate_borderline(record, intervals, meta):
 
 
 def run_certification(inputs, mc_seed, outer_seed, draws=MC_DRAWS, boot=stats.B, outer=BORDERLINE_OUTER,
-            inner=BORDERLINE_INNER):
-    """Complete certification: Monte Carlo with the full rule, 256 tier vectors, selection, borderline annotation.
-    Returns the record to be frozen (its sha256 included)."""
-    sim = simulate(inputs, mc_seed, draws=draws, boot=boot)
+            inner=BORDERLINE_INNER, units=None, allocation=None):
+    """Complete certification: Monte Carlo with the full rule, tier vectors per family, selection, borderline
+    annotation. units: judgement units (default the two Stage 1 scenes). Returns the record to be frozen."""
+    sim = simulate(inputs, mc_seed, draws=draws, boot=boot, units=units, allocation=allocation)
     rec = assign_tiers(sim)
-    iv, meta = borderline_intervals(inputs, rec, outer_seed, outer=outer, inner=inner)
+    iv, meta = borderline_intervals(inputs, rec, outer_seed, outer=outer, inner=inner, allocation=allocation)
     return annotate_borderline(rec, iv, meta)

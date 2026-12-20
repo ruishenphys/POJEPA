@@ -1,0 +1,133 @@
+# CTX expansion-budget rule (Jerry 2026-12-15 11:06; one-line-commuting-diagram section 2.5 item 2; docs/segments/CTX.md section 4).
+# Simulator divergence rate per scene: max over windows of log sigma_max(J_{k+7}...J_k)/8 (8-tick windows), in coordinates
+# standardized per state coordinate, evenly spaced training trajectories (tools/lyapunov_budget.py; the json files listed under sources).
+# Low-dimensional states: central-difference Jacobians; the 32770-dimensional field states (wave, gray_scott): block power iteration
+# run until the estimate changes < 1% between rounds (rounds used listed under power_iterations). This iterates M itself (no transpose
+# products from a finite-difference simulator), so it settles on the dominant eigenvalue modulus: a lower bound of sigma_max that can be
+# far below it for a non-normal M (M = I + 100 e1 e2^T gives 1 vs 100). These field scenes are not in the classical9 mixture. advection_diffusion is a linear Fourier multiplier with modulus <= 1, so its rate is 0 (analytic).
+# Rule (--expansion-budget-rule sim): L = max(floor, margin x the largest rate over the training datasets), rounded up to 0.01.
+# Contact scenes (collisions, friction: bouncing_balls, push): the flow is discontinuous at contacts and the infinitesimal rate does not
+# exist (it keeps growing as the perturbation shrinks), so they use the finite-perturbation rate with delta = 0.01 in standardized units
+# (a fixed scale, about half a pixel on DW; below the exam's resolution, above the simulator's contact noise floor), 8 random directions per 8-tick window (project-wide definition 2026-12-15 11:56; contact_finite_lyapunov.json).
+# Smooth scenes keep central differences; the two agree there (pendulum +3.7%, cart_pole -0.2%; cart_pole's rail buffer is a soft spring).
+# Fixed before any model result is read; reads only the simulator.
+# MuJoCo tabletop (scene 13, train family only): finite-perturbation rate from the sandbox's own measurement (tabletop_flow_divergence.json,
+# key budget_rule; delta = 0.01 in its standardized object coordinates, 6 directions, 4 trajectories). 2026-12-16: TT3 physics (full-model
+# 61b6704: tick 0.125 s, force-limited pusher), copy of unified-plan/mujoco-tabletop/tt3/results/flow_divergence.json; the rate is per
+# tick and a tabletop tick is 0.125 s (2-D scenes keep 0.25 s). Before TT3: 0.927 per 0.25 s tick -> L = 1.12.
+# listed under external with its source, key and settings. Its held-out families (ood_*) are test sets, not training data, and have no entry.
+# 2026-12-16 (dataset and exam audit D1/E8): classical9 now uses the protocols scene strings (double well gain=4, push policy=goal,
+# spring chain drive=3); their rates are in classical9_audit_lyapunov.json (central differences) and contact_finite_audit_lyapunov.json
+# (push, finite perturbation), same settings. The earlier strings stay in the table (single-scene runs still name them).
+# The mixture's L was unchanged at 0.78 (set by pendulum g_over_l=6); the new strings' largest rate is push mu_s=0.6,policy=goal 0.3162.
+# 2026-12-16 later (Jerry 02:23): classical9 is now 9 datasets x 2000 with per-trajectory parameters (PRAND, prand=train). Each trajectory
+# has its own parameters, so these nine use 32 training trajectories each (sampling estimate over the draws): classical9_prand_lyapunov.json
+# (central differences; wave by block power iteration) and contact_finite_prand_lyapunov.json (push, bouncing balls; delta = 0.01).
+# Largest then: bouncing_balls 0.7119 -> the mixture's L = 0.86 (superseded below).
+# 2026-12-16 (Codex CTX3 P2-1): block power iteration gave wave~prand only a lower bound (0.017). Replaced by the exact sigma_max:
+# with the source position p fixed the wave step is linear in the field, so J_T restricted to the field is a per-Fourier-mode 2x2
+# propagator (from Wave.propagate) with an exact transpose; scipy svds on that operator (wave_prand_exact_lyapunov.json, 32 trajectories).
+# Perturbed coordinates = the full state, field and source position p (std, 1.0546): p moves with the action and is drawn in the
+# frames as a ring, so it is part of the observed state (Codex CTX4 P2-1). Field only, p trajectory held fixed: 0.4224 (std_field_only,
+# same file; a conditional rate, kept as a side result). Listed under exact_sigma_max; the power-iteration wave row in
+# classical9_prand_lyapunov.json is superseded and no longer read. The mixture's L becomes 1.27 (wave; was 0.86 from bouncing_balls).
+# The fixed-parameter wave strings and gray_scott above are still power-iteration lower bounds (not in classical9).
+schema_version: 1
+window_ticks: 8
+coordinates: std
+floor: 0.4
+margin: 1.2
+sources:
+  classical9_lyapunov.json: b7576b1128f039eecd07deaa02fdee928f04c20183d277bd41fdfc210a8a0d69
+  other_scenes_lyapunov.json: 96d334e428c993a828a40b4392912d801d8a24195dfb38020d05a9f2e4d3c16a
+  contact_finite_lyapunov.json: 5c346502b6f427690459f699922134fca4140c87ba9d61edc35d87ab4d14d103
+  classical9_audit_lyapunov.json: 5a72a2230a35c4f041a81f158cffdb03e5a95564fe82235df9cbca1b3236d983
+  contact_finite_audit_lyapunov.json: c3bbab303f15acd7b628e67d26e5232f8e6161afbeb8338d0276aef53a2f15b6
+  classical9_prand_lyapunov.json: 1e569ddfe71e77921f1c3fe3d4e7438abdb195eeccef7da49e314e867caa6b24
+  contact_finite_prand_lyapunov.json: 8ebe6db2f67bc7c5ebdd0dafef7562700d28e8a38af6a461bfe1a81678ca85a1
+  wave_prand_exact_lyapunov.json: 9c6daedfe9cfc61d01c126e7e57ce34f5f71f75fc07b4e912b3f7052d5ebc19c
+power_iterations:
+  "wave~tubelet=pair": 8
+  "wave~speed=0.22,tubelet=pair": 11
+  "wave~damping=0.3,tubelet=pair": 10
+  "gray_scott": 11
+exact_sigma_max:
+  source: wave_prand_exact_lyapunov.json
+  scenes:
+    "wave~prand=train,tubelet=pair": std
+finite_perturbation:
+  delta: 0.01
+  directions: 8
+  scenes:
+    - "bouncing_balls~tubelet=pair"
+    - "bouncing_balls~restitution=0.7,tubelet=pair"
+    - "bouncing_balls~drag=0.5,tubelet=pair"
+    - "push"
+    - "push~mu_s=0.6"
+    - "push~slope=0.3"
+    - "push~policy=goal"
+    - "push~mu_s=0.6,policy=goal"
+    - "push~policy=goal,slope=0.3"
+    - "push~policy=goal,prand=train"
+    - "bouncing_balls~prand=train,tubelet=pair"
+analytic:
+  - advection_diffusion
+external:
+  "tabletop~tubelet=pair":
+    source: tabletop_flow_divergence.json
+    sha256: 4622d8c7e38f7272ee363bc11aba8139f22941de994ca1f9b866a9d598ecb372
+    key: [budget_rule, "train_max_T8_delta_0.01"]
+    tick_seconds: 0.125
+    delta: 0.01
+    directions: 6
+    trajectories: 4
+rates:
+  "double_well": 0.252
+  "double_well~coupling=0.1": 0.2462
+  "double_well~coupling=0.45,tilt=0.15": 0.1011
+  "landscape~depth=0.25,drive=2,shape=multi_well": 0.1656
+  "landscape~depth=0.5,drive=2,shape=multi_well": -0.0271
+  "landscape~depth=0.25,drive=1,shape=multi_well": 0.1451
+  "multi_particle": 0.0646
+  "multi_particle~repulsion=0.75": 0.1882
+  "multi_particle~repulsion=2.5,trap=0.8": 0.0671
+  "push": 0.2141
+  "push~mu_s=0.6": 0.1999
+  "push~slope=0.3": 0.176
+  "pendulum~tubelet=pair": 0.6341
+  "pendulum~g_over_l=6,tubelet=pair": 0.6491
+  "pendulum~damping=0.5,g_over_l=14,tubelet=pair": 0.1537
+  "bouncing_balls~tubelet=pair": 0.5349
+  "bouncing_balls~restitution=0.7,tubelet=pair": 0.619
+  "bouncing_balls~drag=0.5,tubelet=pair": 0.5727
+  "cart_pole~tubelet=pair": 0.4236
+  "cart_pole~length=0.8,tubelet=pair": 0.4618
+  "cart_pole~friction=0.2,length=1.2,tubelet=pair": 0.4798
+  "spring_chain~tubelet=pair": 0.0714
+  "spring_chain~stiffness=12,tubelet=pair": 0.0648
+  "spring_chain~damping=0.3,stiffness=20,tubelet=pair": 0.03
+  "van_der_pol": 0.1268
+  "wave~tubelet=pair": 0.011
+  "wave~speed=0.22,tubelet=pair": 0.01
+  "wave~damping=0.3,tubelet=pair": 0.005
+  "gray_scott": 0.2262
+  "advection_diffusion": 0.0
+  "tabletop~tubelet=pair": 0.8237
+  "double_well~gain=4": 0.152
+  "double_well~coupling=0.1,gain=4": 0.227
+  "double_well~coupling=0.45,gain=4,tilt=0.15": 0.1484
+  "push~policy=goal": 0.269
+  "push~mu_s=0.6,policy=goal": 0.3162
+  "push~policy=goal,slope=0.3": 0.1911
+  "spring_chain~drive=3,tubelet=pair": 0.0518
+  "spring_chain~drive=3,stiffness=12,tubelet=pair": 0.0612
+  "spring_chain~damping=0.3,drive=3,stiffness=20,tubelet=pair": 0.048
+  "double_well~prand=train": 0.2744
+  "landscape~prand=train,shape=multi_well": 0.2547
+  "multi_particle~prand=train": 0.3119
+  "push~policy=goal,prand=train": 0.6636
+  "pendulum~prand=train,tubelet=pair": 0.5325
+  "bouncing_balls~prand=train,tubelet=pair": 0.7119
+  "wave~prand=train,tubelet=pair": 1.0546
+  "cart_pole~prand=train,tubelet=pair": 0.6438
+  "spring_chain~prand=train,tubelet=pair": 0.0993

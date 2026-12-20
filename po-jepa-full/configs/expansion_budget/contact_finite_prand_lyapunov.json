@@ -1,0 +1,117 @@
+{
+ "delta": 0.01,
+ "directions": 8,
+ "window_ticks": 8,
+ "note": "2026-12-16 classical9 PRAND contact scenes (push policy=goal, bouncing balls), finite-perturbation divergence rate, same definition as contact_finite_lyapunov.json (delta = 0.01 standardized units, 8 random directions per 8-tick window), 32 training trajectories per dataset; tools/lyapunov_budget.py --datasets ... --trajectories 32 --finite-delta 0.01",
+ "mixture": null,
+ "datasets": [
+  "push~policy=goal,prand=train-2000",
+  "bouncing_balls~prand=train,tubelet=pair-2000"
+ ],
+ "budget_per_tick": 0.4,
+ "trajectories": 32,
+ "rows": [
+  {
+   "dataset": "push~policy=goal,prand=train-2000",
+   "state_dim": 5,
+   "trajectories": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250,
+    300,
+    350,
+    400,
+    450,
+    500,
+    550,
+    600,
+    650,
+    700,
+    750,
+    800,
+    850,
+    900,
+    950,
+    1000,
+    1050,
+    1100,
+    1150,
+    1200,
+    1250,
+    1300,
+    1350,
+    1400,
+    1450,
+    1500,
+    1550
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 800,
+     "max": 0.6635789212330493,
+     "p95": 0.1515061754044165,
+     "median": 0.029714740466120524,
+     "fraction_over_budget": 0.00125
+    }
+   },
+   "seconds": 1159.5
+  },
+  {
+   "dataset": "bouncing_balls~prand=train,tubelet=pair-2000",
+   "state_dim": 12,
+   "trajectories": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250,
+    300,
+    350,
+    400,
+    450,
+    500,
+    550,
+    600,
+    650,
+    700,
+    750,
+    800,
+    850,
+    900,
+    950,
+    1000,
+    1050,
+    1100,
+    1150,
+    1200,
+    1250,
+    1300,
+    1350,
+    1400,
+    1450,
+    1500,
+    1550
+   ],
+   "method": "finite perturbation delta = 0.01 (standardized units), 8 random directions per window, T = 8 ticks",
+   "delta": 0.01,
+   "directions": 8,
+   "std": {
+    "T8": {
+     "windows": 800,
+     "max": 0.7118906207903217,
+     "p95": 0.35697770971792236,
+     "median": 0.017082638430868297,
+     "fraction_over_budget": 0.04
+    }
+   },
+   "seconds": 292.2
+  }
+ ]
+}

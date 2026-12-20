@@ -9,7 +9,8 @@ readout of each prediction, the true size of the intervention from the simulator
 Windows (grid 16, direct prediction, T in DURATIONS control cycles):
   test        every test trajectory x registered start (datasets.test_start_ticks) x T: the "point" queries of the
               main evaluation with T in {1, 2, 4, 8}
-  validation  datasets.validation_ids() x START_TICKS x T: the 400 windows that select the checkpoint
+  validation  datasets.validation_ids() x START_TICKS x T: the 400 windows that select the checkpoint (registered-context
+              datasets: x the trajectory's two registered starts, datasets.registered_start_ticks, as data.validation_queries)
 Action modes, all for the same start frame z and the same real target z* (the frame the executed actions produced):
   real   the executed (commanded) actions of the window
   swap   the actions of the donor trajectory over the same ticks (test: datasets.donor_id, the donor of delta_act;
@@ -144,6 +145,9 @@ def window_keys(split, spec=None) -> list:
     if split == "test":
         return [(tid, s, t) for tid in spec.split_range("test") for s in datasets.test_start_ticks(tid, spec) for t in DURATIONS]
     if split == "validation":
+        if datasets.registered_context(spec):   # CTX32: registered-context datasets validate at each trajectory's two registered starts
+            return [(tid, s, t) for tid in datasets.validation_ids(spec) for s in datasets.registered_start_ticks(tid, spec)
+                    for t in DURATIONS]
         return [(tid, s, t) for tid in datasets.validation_ids(spec) for s in datasets.START_TICKS for t in DURATIONS]
     raise ValueError(f"split must be one of {SPLITS}")
 
@@ -177,8 +181,12 @@ def load_window(features, split, key, device):
     if tid not in datasets.active().split_range("validation"):
         raise ValueError("cross-split query refused before cache reads")
     approved = data.approved_cache_metadata(features, splits=("validation",))
-    window = cache.read_window(Path(features)/f"{tid:04d}", start_tick=start, duration_cycles=t,
-                               expected_split="validation", device=str(device))
+    # CTX32: registered-context datasets (65-step caches) read through context_cache, every other dataset is cache.read_window
+    # unchanged; the scene context is attached when the switch is on (as data.load_windows does)
+    from . import context_cache, scene_data
+    window = context_cache.window(Path(features)/f"{tid:04d}", start_tick=start, duration_cycles=t,
+                                  expected_split="validation", device=str(device))
+    scene_data.attach_window(Path(features)/f"{tid:04d}", window, start)
     x, y, p = window.inputs, window.target, window.provenance
     data._window_boundary(window, window)
     if (x.trajectory_id != tid or x.split != "validation"
@@ -431,7 +439,8 @@ def model_window(model, config, window, controls: dict, y_start, truth, probe=No
     predictions = {m: model(x.raw_z, controls[m], x.duration, x.grid) for m in _present(controls)}
     values = feature_values(predictions, x.raw_z, window.target.raw_z, config)
     if probe is None:
-        values.update(truth_values(y_start, truth))
+        if truth is not None:          # P2: truth None = feature keys only (v1.4 registered datasets without a simulator truth)
+            values.update(truth_values(y_start, truth))
     else:
         read = _present(predictions, READ_MODES)
         r = probe(torch.cat([*(predictions[m] for m in read), window.target.raw_z]))
@@ -496,7 +505,9 @@ def summarize(rows) -> dict:
         out[f"gain_delta:{CANONICAL}"] = (None if not identity_all > 0
                                           else out[f"gain:{CANONICAL}"]-out[f"gain:{MAIN}"])
         out[f"gain_delta_se:{CANONICAL}"] = cluster_se(diff, [r["trajectory_id"] for r in rows]) if diff else None
-    out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
+    truth = "motion" in v[0]          # P2: rows without a simulator truth carry feature keys only
+    if truth:
+        out.update(motion_mean=_mean([x["motion"] for x in v]), motion_rms=_rms([x["motion"] for x in v]))
     if readout:
         out.update(floor_mean=_mean([x["floor"] for x in v]), floor_rms=_rms([x["floor"] for x in v]))
         for m in ALL_MODES:
@@ -515,9 +526,10 @@ def summarize(rows) -> dict:
         out[f"relative_delta:{m}"] = None if not mv or not base > 0 else out[f"delta:{m}"]/base
         out[f"worse_share:{m}"] = _mean([float(d > 0) for d in diff])
         out[f"relative_shift:{m}"] = None if not mv or not identity > 0 else _mean([x[f"shift:{m}"] for x in mv])/identity
-        out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
-                    f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
-                    f"motion_rms_moved:{m}": _rms([x["motion"] for x in mv])})
+        if truth:
+            out.update({f"cf_true_mean:{m}": _mean([x[f"cf_true:{m}"] for x in mv]),
+                        f"cf_true_rms:{m}": _rms([x[f"cf_true:{m}"] for x in mv]),
+                        f"motion_rms_moved:{m}": _rms([x["motion"] for x in mv])})
         if readout:
             total = sum(x[f"cf_true:{m}"]**2 for x in mv)
             amplitude = sum(x[f"cf_true:{m}"] for x in mv)
