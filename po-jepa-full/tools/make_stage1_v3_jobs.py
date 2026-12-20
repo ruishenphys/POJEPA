@@ -481,7 +481,7 @@ def stage_lc_ref(t, a, p):
     t.segment("S1V3-LCREF", f"frame-hash reference of the learning-curve data (CPU, {len(SYSTEMS)} systems into one file)")
     tmp = f"{p.results}/lc-reference/features"
     for s in SYSTEMS:
-        t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train,validation "
+        t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {tmp} --max-count 5 --splits train "
               f"--fake-encoder --device cpu{lc_layout(p)}")
         t.add(f"python tools/lc_check_hashes.py make-reference --system {s} --features-root {tmp} --out {lc_reference(p)}"
               f"{lc_layout(p)}")

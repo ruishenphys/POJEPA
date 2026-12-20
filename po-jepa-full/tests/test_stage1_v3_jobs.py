@@ -369,3 +369,19 @@ def test_learning_curve_lines_pass_the_lc2_parsers(tmp_path, monkeypatch, profil
             spec.loader.exec_module(mods[name])
         with pytest.raises(Parsed):
             mods[name].main(argv[1:])
+
+
+def test_learning_curve_trains_the_formal_lf_full_line():
+    """The learning curve picks counts for the formal model, so lc_train_eval trains exactly the root of the table:
+    same scale tier, structure, method pins and 32-tick context (LC2 keeps its own copy; this pins the two together)."""
+    spec = importlib.util.spec_from_file_location("t_lc_train_eval", ROOT/"tools"/"lc_train_eval.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def pairs(tokens):
+        out, i = {}, 0
+        while i < len(tokens):
+            out[tokens[i]] = tokens[i+1]
+            i += 2
+        return out
+    assert pairs(mod.arm_flags("lf_full", jobs.TIER)) == pairs(jobs.root_flags().split()+["--scene-context", str(jobs.CONTEXT)])
