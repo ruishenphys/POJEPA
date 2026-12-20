@@ -5,6 +5,7 @@
 """
 from dataclasses import fields
 import hashlib
+import os
 import json
 from pathlib import Path
 
@@ -24,8 +25,21 @@ def _light_preflight(features, output, device):
     """每个任务都做的轻量检查：GPU 型号/整卡、缓存完整性与系统/条数。完整的梯度与成本检查用 run.py check 单独做一次。"""
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
-    assets = data.cache_identity(features)   # CTX1-fix1：混合数据下逐个数据集核 <root>/<tag>
+    # CTX1-fix1：混合数据下逐个数据集核 <root>/<tag>；P2 --no-test-eval：只核 train、validation（不碰测试段）
+    assets = data.cache_identity(features, splits=("train", "validation")) if no_test_eval() else data.cache_identity(features)
     return dict(hardware=hardware, cache_identity=assets)
+
+
+NO_TEST_EVAL_ENV = "PO_JEPA_NO_TEST_EVAL"
+
+
+def no_test_eval() -> bool:
+    """P2（学习曲线）：run.py run/resume --no-test-eval 设 PO_JEPA_NO_TEST_EVAL=1：训练、验证、检查点、训练报告、COMPLETE.json
+    照常，留出评测和测试段的缓存核验都跳过。只接 1 或不设。"""
+    value = os.environ.get(NO_TEST_EVAL_ENV, "")
+    if value not in ("", "1"):
+        raise ValueError(f"{NO_TEST_EVAL_ENV} must be 1 or unset, got {value!r}")
+    return value == "1"
 
 
 def with_variant(job: dict) -> dict:
@@ -41,6 +55,8 @@ def with_variant(job: dict) -> dict:
         job = dict(job, scene_train_counts=data.datasets.format_train_counts(data.datasets.train_counts()))
     if data.datasets.smoke_eval_count() is not None:
         job = dict(job, smoke_eval_count=data.datasets.smoke_eval_count())
+    if no_test_eval():
+        job = dict(job, no_test_eval=True)
     return job
 
 
@@ -71,6 +87,9 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     from .resume import verify_ledger
     if condition not in JOB_CONDITIONS:
         raise ValueError(f"--condition 必须是 {JOB_CONDITIONS} 之一")
+    skip_test = no_test_eval()
+    if skip_test and training_run is not None:
+        raise ValueError("--no-test-eval is only for run / resume (an evaluation-only job reads the test split)")
     features, output = Path(features), Path(output)
     output.mkdir(parents=True, exist_ok=False)
     receipt = _light_preflight(features, output/"preflight", device)
@@ -130,17 +149,23 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
         verify_ledger(root, sequence, state, registration, train_report["completed_updates"], final=True)
         verify_selection(root, train_report)
         selected = train_report["best"]
-        del model
-        model, loss = comparison.build_condition(condition, device)
-        optimizer = comparison.make_optimizer(model)
-        evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
-                                            expected_provenance=selected["checkpoint_provenance"], root=root)
-        del optimizer
+        if not skip_test:
+            del model
+            model, loss = comparison.build_condition(condition, device)
+            optimizer = comparison.make_optimizer(model)
+            evaluation.load_selected_checkpoint(condition, selected, model=model, optimizer=optimizer, config=loss,
+                                                expected_provenance=selected["checkpoint_provenance"], root=root)
+            del optimizer
 
-    print(f"evaluating {condition}", flush=True)
-    eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
-                                                     checkpoint_identity=selected, device=device)
-    figures = plots.job_figures(output, condition, root)
+    if skip_test:
+        # P2 --no-test-eval: no held-out evaluation (the learning curve reads only training / validation)
+        eval_summary = dict(status="skipped_no_test_eval", counts=None)
+    else:
+        print(f"evaluating {condition}", flush=True)
+        eval_report = evaluation.run_prepared_evaluation(model, condition, features, output/"evaluation"/condition, loss,
+                                                         checkpoint_identity=selected, device=device)
+        eval_summary = dict(status=eval_report["status"], counts=eval_report["counts"])
+    figures = plots.job_figures(output, condition, root)     # training curves only (no test data)
     if condition != "identity":
         # prereg item 31(a): the model rebuilt for evaluation read the same calibration files the training recorded
         comparison.verify_calibration_record(root, condition)
@@ -150,7 +175,7 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
                                                early_stopping=train_report.get("early_stopping"),
                                                checkpoint_retention=train_report.get("checkpoint_retention"),
                                                consistency_monitor=train_report.get("consistency_monitor")),
-                  evaluation=dict(status=eval_report["status"], counts=eval_report["counts"]),
+                  evaluation=eval_summary,
                   figures=figures, scientific_conclusions_verified=False)
     cache._write_json(output/"report.json", report)
     cache._write_json(output/"COMPLETE.json", dict(report_sha256=cache.file_sha(output/"report.json")))

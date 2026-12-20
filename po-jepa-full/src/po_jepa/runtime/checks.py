@@ -1164,6 +1164,8 @@ SEED_ENV = "PO_JEPA_SEED"
 # P2（2026-12-20）：学习曲线的标定臂种子（四系统预登记 §1.3：2703 全部比例、2704 只跑 100%），和确认性种子 1703–1705 不相交；
 # 学习曲线的运行和检查点只是探索性的，不进任何确认性结果
 LEARNING_CURVE_SEEDS = (2703, 2704)
+# P2（2026-12-20）：保留种子，只给 run/resume/evaluate/transfer（和读这些任务的 action_check）；calibrate 仍只用 1703（run.py 拦）
+RESERVED_SEEDS = (1706, 1707)
 
 def _apply_seed(config: dict) -> dict:
     """v6 多种子：环境变量 PO_JEPA_SEED 只能取 default.yaml 预登记的 1703 或 later_robustness_seeds。
@@ -1176,7 +1178,7 @@ def _apply_seed(config: dict) -> dict:
         return config
     training = config["training"]
     base_seed = training["initial_model_seed"]
-    allowed = [base_seed, *training["later_robustness_seeds"], *LEARNING_CURVE_SEEDS]
+    allowed = [base_seed, *training["later_robustness_seeds"], *RESERVED_SEEDS, *LEARNING_CURVE_SEEDS]
     if not value.isdigit() or int(value) not in allowed:
         raise ValueError(f"{SEED_ENV} must be one of the preregistered seeds {allowed}")
     seed = int(value)

@@ -86,6 +86,21 @@ def _check_train_override(spec) -> None:
                          "(0–1599, 100000…)")
 
 
+def _check_eval_override(spec) -> None:
+    """P2: the validation / test override is two nonempty ascending tuples of distinct ints from the v1.4 validation and
+    test blocks (1600-1799 and 200000.., 1800-1999 and 210000.., physlaw.textbook.split_of), on a plain 2000-trajectory
+    v1.4 registered dataset."""
+    from .physlaw import textbook
+    if spec.count != 2000 or spec.id_space is not None or spec.base is not None or spec.paired or not v14_registered(spec):
+        raise ValueError(f"an evaluation-id override is only for the plain 2000-trajectory v1.4 registered datasets, not {spec.tag}")
+    pair = spec.eval_override
+    if type(pair) is not tuple or len(pair) != 2 or any(
+            type(ids) is not tuple or not ids or any(type(t) is not int for t in ids) or list(ids) != sorted(set(ids))
+            or any(textbook.split_of(t) != split for t in ids) for ids, split in zip(pair, ("validation", "test"))):
+        raise ValueError("evaluation-id override: (validation ids, test ids), each a nonempty ascending tuple of distinct ints "
+                         "from the v1.4 validation / test blocks")
+
+
 def _runs(ids) -> list:
     """升序编号 → 若干连续 range（IdRanges 要互不相邻的段，相邻的合并）。"""
     out = []
@@ -114,6 +129,11 @@ class DatasetSpec:
     # P2：冒烟档（只用于端到端冒烟，不进任何正式结果）：验证段、测试段各只取开头 eval_count 条（1600…, 1800…）。
     # 只由 PO_JEPA_SMOKE_EVAL_COUNT 在启动时设；None = 照旧 200 / 200
     eval_count: int | None = field(default=None, hash=False)
+    # P2 (2026-12-20, option C): multi-scene generators (textbook.MULTI_SCENE) take 1600 / 200 / 200 ids per scene from the
+    # split table configs/splits/multi_scene_ids.json; (validation ids, test ids) = the sorted union over the scenes (first
+    # m per scene in the smoke tier). None = the contiguous 1600-1799 / 1800-1999 segments. Set only at startup
+    # (apply_startup_splits); takes precedence over eval_count for the id ranges.
+    eval_override: tuple | None = field(default=None, hash=False)
 
     def __post_init__(self):
         if self.system not in SYSTEMS:
@@ -136,6 +156,8 @@ class DatasetSpec:
             if type(self.eval_count) is not int or not 1 <= self.eval_count <= self.count//10 or not v14_registered(self) \
                     or self.count != 2000:
                 raise ValueError("the smoke evaluation count is for the 2000-trajectory v1.4 registered datasets, 1…200")
+        if self.eval_override is not None:
+            _check_eval_override(self)
 
     @property
     def subset_kwargs(self) -> dict:
@@ -239,6 +261,8 @@ class DatasetSpec:
     def validation(self) -> int:
         if self.base is not None:
             return self.base.validation
+        if self.eval_override is not None:
+            return len(self.eval_override[0])     # P2 multi-scene table
         if self.eval_count is not None:
             return self.eval_count            # P2 冒烟档
         return self.count//10
@@ -247,6 +271,8 @@ class DatasetSpec:
     def test(self) -> int:
         if self.base is not None:
             return self.base.test
+        if self.eval_override is not None:
+            return len(self.eval_override[1])     # P2 multi-scene table
         if self.eval_count is not None:
             return self.eval_count            # P2 冒烟档
         return self.count-self.base_train-self.validation
@@ -254,12 +280,14 @@ class DatasetSpec:
     @property
     def _custom(self) -> bool:
         """P2：训练编号覆盖或冒烟档打开（编号集合不再是 0…count−1 的连续三段）。"""
-        return self.train_override is not None or self.eval_count is not None
+        return self.train_override is not None or self.eval_count is not None or self.eval_override is not None
 
     def _custom_range(self, split: str) -> range | IdRanges:
         a = self.base_train
         if split == "train":
             return IdRanges(*_runs(self.train_override)) if self.train_override is not None else range(0, a)
+        if split in ("validation", "test") and self.eval_override is not None:
+            return IdRanges(*_runs(self.eval_override[split == "test"]))      # P2 multi-scene table
         if split == "validation":
             return range(a, a+self.validation)
         if split == "test":
@@ -294,9 +322,9 @@ class DatasetSpec:
     def split_for(self, trajectory_id: int) -> str:
         self.check_id(trajectory_id)
         if self._custom:                      # P2：训练编号覆盖 / 冒烟档（check_id 已核编号是这三段之一）
-            if trajectory_id < self.base_train or trajectory_id >= self.count:
-                return "train"
-            return "validation" if trajectory_id in self._custom_range("validation") else "test"
+            if trajectory_id in self._custom_range("validation"):
+                return "validation"
+            return "test" if trajectory_id in self._custom_range("test") else "train"
         if self.id_space is not None:         # D5：子集的编号落在编号空间的三段里（check_id 已核）
             return next(name for name in ("train", "validation", "test") if trajectory_id in self.split_range(name))
         if trajectory_id >= self.count:
@@ -515,56 +543,124 @@ def _scene_label(root: Path, spec: "DatasetSpec", trajectory_id: int) -> str | N
     return sid.split("/", 1)[1]
 
 
-def resolve_train_ids(spec: "DatasetSpec", counts: dict, root: Path | None) -> tuple | None:
-    """spec 的训练编号覆盖（None = 这个数据集没写）。counts 是 parse_train_counts 的结果；root 是这个数据集的特征目录
-    （只有多场景键要读）。"""
+# P2 (2026-12-20, Jerry option C): the multi-scene generators (textbook.MULTI_SCENE: unequal_collisions, oscillator_net) give
+# every scene 1600 / 200 / 200 ids; the ids come from the split table {generator: {scene: {train, validation, test}}}
+# (seg/SPLIT-mixed-scenes, textbook.scene_ids). The table replaces the scene labels of the encoded manifests (no features root).
+SCENE_TABLE = Path(__file__).resolve().parents[2]/"configs"/"splits"/"multi_scene_ids.json"
+SCENE_TABLE_ENV = "PO_JEPA_MULTI_SCENE_TABLE"      # another table file (tests, subprocess checks)
+_SCENE_TABLES = {}
+
+
+def scene_table() -> dict:
+    """The checked multi-scene split table {generator: {scene: {split: tuple of ids}}} (read once per path)."""
+    import json
     from .physlaw import textbook
+    path = Path(os.environ.get(SCENE_TABLE_ENV) or SCENE_TABLE)
+    if str(path) in _SCENE_TABLES:
+        return _SCENE_TABLES[str(path)]
+    if not path.is_file():
+        raise FileNotFoundError(f"the multi-scene split table {path} is missing: the v1.4 datasets of "
+                                f"{', '.join(textbook.MULTI_SCENE)} take their per-scene train / validation / test ids from it "
+                                "(configs/splits/multi_scene_ids.json from seg/SPLIT-mixed-scenes)")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or set(raw) != set(textbook.MULTI_SCENE):
+        raise ValueError(f"{path}: needs exactly the generators {sorted(textbook.MULTI_SCENE)}")
+    table = {}
+    for gen, scenes in raw.items():
+        catalog = {s.scene for s in textbook.SCENES if s.generator == gen and s.scene is not None}
+        if not isinstance(scenes, dict) or set(scenes) != catalog:
+            raise ValueError(f"{path}: {gen} needs exactly the catalog scenes {sorted(catalog)}")
+        seen, table[gen] = set(), {}
+        for scene, splits in scenes.items():
+            if not isinstance(splits, dict) or set(splits) != {"train", "validation", "test"}:
+                raise ValueError(f"{path}: {gen}/{scene} needs train, validation and test")
+            row = {}
+            for split, ids in splits.items():
+                need = textbook.SCENE_SPLIT[split]
+                if (not isinstance(ids, list) or any(type(t) is not int for t in ids) or len(set(ids)) != len(ids)
+                        or (len(ids) < need if split == "train" else len(ids) != need)
+                        or any(textbook.split_of(t) != split for t in ids) or seen & set(ids)):
+                    raise ValueError(f"{path}: {gen}/{scene} {split}: needs {'at least ' if split == 'train' else ''}{need} "
+                                     f"distinct {split} ids not used by another scene")
+                seen |= set(ids)
+                row[split] = tuple(ids)
+            table[gen][scene] = row
+    _SCENE_TABLES[str(path)] = table
+    return table
+
+
+def multi_scene(spec: "DatasetSpec") -> bool:
+    """P2: a plain 2000-trajectory v1.4 registered dataset of a multi-scene generator (its ids come from scene_table)."""
+    from .physlaw import textbook
+    return (spec.system in textbook.MULTI_SCENE and spec.count == 2000 and spec.id_space is None and spec.base is None
+            and v14_registered(spec))
+
+
+def multi_scene_ids(spec: "DatasetSpec", counts: dict, smoke: int | None = None) -> tuple:
+    """(train, validation, test) ids of a multi-scene dataset: the sorted union over its scenes of the table lists; a
+    per-scene count '<generator>/<scene>=n' takes the first n of that scene's train list (every scene or none), the smoke
+    tier the first `smoke` of each scene's validation and test lists. A bare '<generator>=n' is an error."""
+    table = scene_table()[spec.system]
     if spec.system in counts:
-        if any(k.startswith(f"{spec.system}/") for k in counts):
-            raise ValueError(f"{spec.system}: give either the generator count or its per-scene counts, not both")
-        return textbook.train_ids(counts[spec.system])
+        raise ValueError(f"{spec.system} draws its scene per trajectory: give per-scene counts "
+                         f"{', '.join(f'{spec.system}/{s}=n' for s in sorted(table))}, not {spec.system}={counts[spec.system]}")
     wanted = {k.split("/", 1)[1]: n for k, n in counts.items() if k.startswith(f"{spec.system}/")}
-    if not wanted:
-        return None
-    scenes = {s.scene for s in textbook.SCENES if s.generator == spec.system and s.scene is not None}
-    if set(wanted) != scenes:
-        raise ValueError(f"{spec.system}: per-scene counts must name every training scene {sorted(scenes)}, got {sorted(wanted)}")
-    if root is None:
-        raise ValueError(f"{spec.system}: per-scene training counts read the scene labels from the encoded cache; "
-                         f"set {FEATURES_ROOT_ENV} (run.py sets it from --features-root)")
-    picked = {scene: [] for scene in wanted}
-    for tid in textbook.train_ids(textbook.MAX_TRAIN):
-        if all(len(picked[s]) >= wanted[s] for s in wanted):
-            break
-        label = _scene_label(Path(root), spec, tid)
-        if label is None:
-            missing = {s: wanted[s]-len(v) for s, v in picked.items() if len(v) < wanted[s]}
-            raise ValueError(f"{spec.tag}: training id {tid} is not encoded under {root} but scenes still need {missing}; "
-                             "encode a longer training prefix")
-        if label in picked and len(picked[label]) < wanted[label]:
-            picked[label].append(tid)
-    return tuple(sorted(t for v in picked.values() for t in v))
+    if wanted and set(wanted) != set(table):
+        raise ValueError(f"{spec.system}: per-scene counts must name every training scene {sorted(table)}, got {sorted(wanted)}")
+
+    def take(scene, split, n):
+        ids = table[scene][split]
+        if n is not None and n > len(ids):
+            raise ValueError(f"{spec.system}/{scene}: {n} {split} ids asked, the split table has {len(ids)}")
+        return ids if n is None else ids[:n]
+    return (tuple(sorted(t for scene in table for t in take(scene, "train", wanted.get(scene)))),
+            tuple(sorted(t for scene in table for t in take(scene, "validation", smoke))),
+            tuple(sorted(t for scene in table for t in take(scene, "test", smoke))))
 
 
-def apply_train_counts(counts: dict, root: Path | None) -> None:
-    """启动时把训练编号覆盖装到 active() 和混合数据的各数据集上；有没用上的键就报错。"""
-    global _ACTIVE, _MIXTURE
+def resolve_train_ids(spec: "DatasetSpec", counts: dict) -> tuple | None:
+    """spec 的训练编号覆盖（None = 一场景生成器没写）。counts 是 parse_train_counts 的结果。多场景生成器的编号来自
+    scene_table（multi_scene_ids，没写时是各场景表里的全部训练编号），一场景生成器是 textbook.train_ids(n)。"""
+    from .physlaw import textbook
+    if multi_scene(spec):
+        return multi_scene_ids(spec, counts)[0]
+    if any(k.startswith(f"{spec.system}/") for k in counts):
+        raise ValueError(f"{spec.system} is not a multi-scene v1.4 generator here: write {spec.system}=n")
+    if spec.system in counts:
+        return textbook.train_ids(counts[spec.system])
+    return None
+
+
+def _startup_spec(spec: "DatasetSpec", counts: dict, smoke: int | None) -> "DatasetSpec":
     from dataclasses import replace
+    if multi_scene(spec):
+        train, validation, test = multi_scene_ids(spec, counts, smoke)
+        return replace(spec, train_override=train, eval_override=(validation, test), eval_count=smoke)
+    if smoke is not None:
+        spec = replace(spec, eval_count=smoke)
+    ids = resolve_train_ids(spec, counts)
+    return spec if ids is None else replace(spec, train_override=ids)
+
+
+def apply_startup_splits(counts: dict, smoke: int | None) -> None:
+    """启动时把训练编号覆盖、冒烟档和多场景划分表装到 active() 和混合数据的各数据集上；有没用上的键就报错。"""
+    global _ACTIVE, _MIXTURE
     specs = _MIXTURE.components if _MIXTURE is not None else (_ACTIVE,)
     used, out = set(), []
     for spec in specs:
-        sub = None if root is None else (Path(root)/spec.tag if _MIXTURE is not None else Path(root))
-        ids = resolve_train_ids(spec, counts, sub)
+        out.append(_startup_spec(spec, counts, smoke))
         used |= {k for k in counts if k == spec.system or k.startswith(f"{spec.system}/")}
-        out.append(spec if ids is None else replace(spec, train_override=ids))
     if set(counts)-used:
         raise ValueError(f"{TRAIN_COUNTS_ENV}: {sorted(set(counts)-used)} name no dataset of this run "
                          f"({', '.join(s.system for s in specs)})")
     if _MIXTURE is not None:
         _MIXTURE = Mixture(_MIXTURE.name, tuple(out))
-        _ACTIVE = out[0]
-    else:
-        _ACTIVE = out[0]
+    _ACTIVE = out[0]
+
+
+def apply_train_counts(counts: dict) -> None:
+    """训练编号覆盖（不带冒烟档）；见 apply_startup_splits。"""
+    apply_startup_splits(counts, None)
 
 
 def train_counts() -> dict:
@@ -792,7 +888,7 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         # 登记窗口（t₀ + 8 > horizon）时直接报错
         from .physlaw import time_index
         law_spec = spec.knobs.spec        # V14-integ：spec=4（v1.4）用 v1.4 的窗口结构（time_index.V14_PROTOCOL），M1 也是
-        ticks = time_index.registered_starts(trajectory_id-spec.split_range("test").start, spec.system, law_spec)
+        ticks = time_index.registered_starts(spec.split_range("test").index(trajectory_id), spec.system, law_spec)
         ti = time_index.TimeIndex("pair", horizon=spec.knobs.horizon, K=time_index.context_length(spec.system, law_spec))
         for t0 in ticks:
             ti.assert_exam_start(t0)
@@ -800,7 +896,7 @@ def test_start_ticks(trajectory_id: int, spec: DatasetSpec | None = None) -> tup
         return ticks
     if spec.test <= 20:
         return START_TICKS
-    i = trajectory_id-spec.split_range("test").start
+    i = spec.split_range("test").index(trajectory_id)
     return tuple(sorted((START_TICKS[i % 5], START_TICKS[(i+2) % 5])))
 
 
@@ -830,15 +926,15 @@ def donor_id(trajectory_id: int, spec: DatasetSpec | None = None) -> int:
     if trajectory_id not in r:
         raise ValueError("donor recipient must belong to test")
     ticks = test_start_ticks(trajectory_id, spec)
+    i = r.index(trajectory_id)          # P2: by position (the multi-scene test ids are not contiguous)
     for k in range(1, len(r)):
-        candidate = r.start+(trajectory_id-r.start+k) % len(r)
+        candidate = r[(i+k) % len(r)]
         if test_start_ticks(candidate, spec) == ticks:
             return candidate
     raise ValueError("no test donor shares the recipient's registered start ticks")
 
 
-# P2: the smoke tier and the per-scene training counts are applied last (they validate with v14_registered above)
-if _SMOKE_EVAL is not None:
-    apply_smoke_eval(_SMOKE_EVAL)
-if _TRAIN_COUNTS:
-    apply_train_counts(_TRAIN_COUNTS, Path(os.environ[FEATURES_ROOT_ENV]) if os.environ.get(FEATURES_ROOT_ENV) else None)
+# P2: the smoke tier, the per-scene training counts and the multi-scene split table are applied last (they validate with
+# v14_registered above); a multi-scene dataset without the table file fails here with a clear error
+if _SMOKE_EVAL is not None or _TRAIN_COUNTS or any(multi_scene(c) for c in (_MIXTURE.components if _MIXTURE else (_ACTIVE,))):
+    apply_startup_splits(_TRAIN_COUNTS, _SMOKE_EVAL)

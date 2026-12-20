@@ -125,7 +125,12 @@ def main():
     for name in ("PO_JEPA_SCENE_TRAIN_COUNTS", "PO_JEPA_SMOKE_EVAL_COUNT", "PO_JEPA_MIXTURE", "PO_JEPA_FEATURES_ROOT"):
         os.environ.pop(name, None)
     if args.train_count is not None:
-        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = f"{args.system}={args.train_count}"
+        # a multi-scene generator takes the first N training ids of every scene of the split table (datasets.multi_scene_ids)
+        sys.path.insert(0, str(ROOT/"src"))
+        from po_jepa.physlaw import textbook
+        scenes = sorted(s.scene for s in textbook.SCENES if s.generator == args.system and s.scene is not None)
+        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = (",".join(f"{args.system}/{s}={args.train_count}" for s in scenes)
+                                                    if args.system in textbook.MULTI_SCENE else f"{args.system}={args.train_count}")
     if args.eval_count is not None:
         os.environ["PO_JEPA_SMOKE_EVAL_COUNT"] = str(args.eval_count)
     sys.path.insert(0, str(ROOT/"src"))

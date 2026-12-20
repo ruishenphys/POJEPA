@@ -77,8 +77,13 @@ def test_v14_window_protocol():
     assert time_index.horizon_of("oscillator_net") == 32 and time_index.context_length("oscillator_net") == 8   # spec 1 kept
     old = _active("oscillator_net", V14_KNOBS)
     try:
+        # P2: spec=4 law datasets have horizon 64, so they are registered-context datasets (CTX32 stage 2, prereg v2.0 §12.2):
+        # a test trajectory answers at every registered start from its earliest usable start (exam_windows); validation keeps
+        # two registered starts per trajectory, the time_index.registered_starts rotation
         ticks = datasets.test_start_ticks(1801)
-        assert ticks == time_index.registered_starts(1, "oscillator_net", 4) and set(ticks) <= set(schedule.STARTS)
+        assert datasets.registered_context(datasets.active())
+        assert ticks == tuple(s for s in schedule.STARTS if s >= datasets.earliest_start(1801)) == schedule.STARTS
+        assert datasets.registered_start_ticks(1601) == time_index.registered_starts(1601, "oscillator_net", 4)
     finally:
         datasets._set_for_tests(old)
     old = _active("oscillator_net", "prand=train,spec=1")
@@ -401,7 +406,7 @@ def test_m3_max_attempts_is_the_total(monkeypatch):
 
 def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
     """Codex P1, P2-3, P2-4 through the real CLI (fake encoder, M3: the fastest acceptance): a spec=4 law string encodes train
-    and validation trajectories too (65-frame caches; shard 0/100 = ids 0, 100, ..., 1900, all three splits); a resumed encode
+    and validation trajectories too (65-frame caches; shard 0/100 = the split-table ids divisible by 100, all three splits); a resumed encode
     refuses a trajectory recorded with another systems.py; finalize (test split, 200 ids) passes, then refuses a trajectory
     recorded with another systems.py, an attempt outside [0, max_attempts), a non-v14 schedule record, a rejected list that
     does not match the attempt, a negative count, and controls that do not cover [0, 64)."""
@@ -422,7 +427,11 @@ def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
     r = run("encode", *fake, "--shard", "0/100")
     assert r.returncode == 0, r.stderr[-2000:]
     man = {int(f.name): json.loads((f/"manifest.json").read_text(encoding="utf-8")) for f in out.iterdir() if f.is_dir()}
-    assert sorted(man) == list(range(0, 2000, 100)) and {x["split"] for x in man.values()} == {"train", "validation", "test"}
+    # P2 (option C): a multi-scene generator encodes the ids of configs/splits/multi_scene_ids.json (spec.trajectory_ids())
+    table = json.loads((root/"configs/splits/multi_scene_ids.json").read_text(encoding="utf-8"))["unequal_collisions"]
+    every = sorted(t for row in table.values() for ids in row.values() for t in ids)
+    tests = sorted(t for row in table.values() for t in row["test"])
+    assert sorted(man) == [t for t in every if t % 100 == 0] and {x["split"] for x in man.values()} == {"train", "validation", "test"}
     assert all(x["shape"][0] == 65 for x in man.values())
 
     def write(tid, mm):
@@ -442,7 +451,7 @@ def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     r = run("finalize", "--splits", "test")
     assert r.returncode == 0, r.stderr[-2000:]
-    tid = 1800
+    tid = tests[0]
     m = json.loads((out/f"{tid:04d}"/"manifest.json").read_text(encoding="utf-8"))
 
     def tamper(edit):
@@ -471,7 +480,7 @@ def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
     r = tamper(lambda mm: None)                                                 # the untouched manifest passes again
     assert r.returncode == 0, r.stderr[-2000:]
     # a whole dataset made by another systems.py (one consistent but stale SHA set) is refused too
-    for t in range(1800, 2000):
+    for t in tests:
         mm = json.loads((out/f"{t:04d}"/"manifest.json").read_text(encoding="utf-8"))
         mm["generation"]["generator_source_sha256"]["src/po_jepa/systems.py"] = "0"*64
         write(t, mm)

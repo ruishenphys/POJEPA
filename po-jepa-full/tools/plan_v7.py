@@ -268,6 +268,8 @@ def _job_env(job_dir):
                       # P2：每场景训练条数、冒烟档（没写时 job.json 没有这两个键）
                       PO_JEPA_SCENE_TRAIN_COUNTS=job.get("scene_train_counts", ""),
                       PO_JEPA_SMOKE_EVAL_COUNT=str(job.get("smoke_eval_count", "")),
+                      # P2: run --no-test-eval (absent when unset)
+                      PO_JEPA_NO_TEST_EVAL="1" if job.get("no_test_eval") else "",
                       # CTX：BE 预算 L 的仿真器规则（默认 fixed 时 job.json 没有这个键）
                       PO_JEPA_EXPANSION_BUDGET_RULE=variant.get("expansion_budget_rule", "fixed"))
     scene, _, count = job["dataset"].rpartition("-")
