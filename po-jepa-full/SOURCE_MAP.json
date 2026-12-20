@@ -324,9 +324,9 @@
       "sha256": "59c3d5ef8e8fdf8278a8edc8c36ef4e297e4e81aea1cca3a5556a8b6a631ff30",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "2392d456601b05845f57dc07d03029fc66f0aa8a81e564df5692130e0ae50dfd",
+      "candidate_sha256": "fdcac06fd4a0b2b3653296c69232fccf454a861db2d36e9468b032df91de09d4",
       "comment_cleanup_baseline_sha256": "59c3d5ef8e8fdf8278a8edc8c36ef4e297e4e81aea1cca3a5556a8b6a631ff30",
-      "executable_ast_sha256": "bdd1466210a782640d30a28db81bfcc146f98ce7e681a3f8da70867f4750ece9",
+      "executable_ast_sha256": "467d1eb8558e777dc7573ba01876334b6856c967872eef308d51ecc9c061bbd5",
       "v4_previous_candidate_sha256": "55cd69534c4dade4cec0ccd0c1462582390a8ce7d0f11be7e4c01694321c7482",
       "v7_previous_candidate_sha256": "55cd69534c4dade4cec0ccd0c1462582390a8ce7d0f11be7e4c01694321c7482"
     },
