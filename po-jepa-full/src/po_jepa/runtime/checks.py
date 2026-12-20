@@ -1281,15 +1281,28 @@ class TrainingObserver:
         self.queries.append(dict(raw=tensor_stats(raw), projected=tensor_stats(q.projected),
             coefficients=tensor_stats(q.initial_coefficients), context=tensor_stats(q.dynamics.pooled),
             eigenvalues_cpu=tensor_stats(q.spectrum.eigenvalues_cpu), basis=tensor_stats(q.spectrum.basis),
-            A=tensor_stats(q.dynamics.coefficients.a_blocks),
-            # token 模式（v7 主模型）：B 是 token 空间动作场 [B,N,64,m]，模态偏置换成 token 相对位置偏置
-            **(dict(B_field=tensor_stats(q.dynamics.b_field), token_bias=tensor_stats(q.dynamics.token_bias))
-               if q.dynamics.b_field is not None else
-               dict(B=tensor_stats(q.dynamics.coefficients.b_matrix), spectral_bias=tensor_stats(q.dynamics.spectral_bias),
-                    spatial_bias=tensor_stats(q.dynamics.spatial_bias)))))
+            A=tensor_stats(q.dynamics.coefficients.a_blocks), **self._action_terms(q.dynamics)))
         if len(self.queries) == 3 and raw.requires_grad:
             self.stack.callback(raw.register_hook(self._feedback).remove)
         return q
+
+    @staticmethod
+    def _action_terms(dynamics) -> dict:
+        """B 和偏置按结构取：只记上下文里真有的张量，不对 None 求统计（LFCHECK，2026-12-19）。
+
+        - 模态（modal）：B [B,K,64,m] + 谱/空间两个偏置。
+        - token 模式现结构（be）：B 场 B(X_t) [B,N,64,m] + token 相对位置偏置。
+        - token 模式整体流（lf / lf-drive）：B 每个积分步按当前状态 Y_t 重算，上下文里没有（b_field、b_matrix 都是 None），
+          只记 token 偏置，B_field 记 None 表示“不在上下文”；lf-drive 另记模态动作驱动 β(λ) [B,K,d,m]。
+        """
+        if dynamics.token_bias is None:
+            return dict(B=tensor_stats(dynamics.coefficients.b_matrix), spectral_bias=tensor_stats(dynamics.spectral_bias),
+                        spatial_bias=tensor_stats(dynamics.spatial_bias))
+        terms = dict(B_field=None if dynamics.b_field is None else tensor_stats(dynamics.b_field),
+                     token_bias=tensor_stats(dynamics.token_bias))
+        if dynamics.modal_drive is not None:
+            terms["modal_drive"] = tensor_stats(dynamics.modal_drive)
+        return terms
 
     def _feedback(self, gradient):
         """只读取联合backward产生的中间反馈梯度，不累计非叶.grad。"""
@@ -1350,17 +1363,25 @@ def diagnostic_step(model, optimizer, batch, config) -> dict:
     buffers = {name: b.detach().cpu().clone() for name, b in model.named_buffers()}
     with TrainingObserver(model) as observer:
         result = training.train_step(model, optimizer, batch, loss_config=config, completed_steps=0)
-    from po_jepa.losses import temporal_phi_calls
-    temporal = temporal_phi_calls(config, batch.duration, batch.sample_ids, 0)   # S28b：二等分 3，多段切分随 k 变
-    calls = temporal+2
+    # LFCHECK（2026-12-19）：Φ 次数和要见到的损失路线跟 train_step 走同一个判法（training.consistency_branches_needed）。
+    # 现结构 po_jepa_full：时间支路 temporal 次（二等分 3，多段切分随 k 变）+ 空间 2 次，三项损失都反传，第三次 Φ 的 raw 反馈要见到；
+    # 整体流结构（--structure lf / lf-drive）：λ_t = 0、时间损失不进目标，时间支路不算，只有长支 1 次 + 空间 2 次，
+    # 没有时间项和组合支路的 raw 反馈，只核 jepa、space 两条路线。
+    need_time, need_space = training.consistency_branches_needed(config)
+    if not need_space or config.multires_weight > 0:
+        raise ValueError("the preflight diagnostic expects po_jepa_full: the space branch on and no multires arm")
+    calls = training.phi_calls_per_update(config, batch.duration, batch.sample_ids, 0)
     if len(observer.queries) != calls or len(observer.predictions) != calls*readouts_per_phi(model) or not observer.nonlinear_calls:
-        raise ValueError("complete five-Phi/N routes were not observed")
-    if observer.feedback_gradient is None or not all(v["backward_seen"] for v in observer.loss_routes.values()):
-        raise ValueError("required feedback/loss gradient route missing")
+        raise ValueError("complete Phi/N routes of this update were not observed")
+    routes = {"jepa", "space"} | ({"time"} if need_time else set())
+    if set(observer.loss_routes) != routes or not all(v["backward_seen"] for v in observer.loss_routes.values()):
+        raise ValueError("required loss gradient route missing")
+    if need_time and observer.feedback_gradient is None:
+        raise ValueError("required feedback gradient route missing")
     graph = model.spectrum.config
     fine = graph.max_modes if graph.fixed_modes else min(graph.max_modes, batch.raw_z.shape[1])
     coarse = graph.max_modes if graph.fixed_modes else min(graph.max_modes, batch.transfer.target.height*batch.transfer.target.width)
-    if [q["basis"]["shape"][-1] for q in observer.queries] != [fine]*(temporal+1)+[coarse]:
+    if [q["basis"]["shape"][-1] for q in observer.queries] != [fine]*(calls-1)+[coarse]:
         raise ValueError("full fine/coarse spectral modes were not used")
     if any(q["basis"]["requires_grad"] or q["eigenvalues_cpu"]["requires_grad"] for q in observer.queries):
         raise ValueError("entire eig must remain stopped")
