@@ -175,7 +175,11 @@ def test_population_rules_are_enforced(tmp_path):
     cases = []
     bad = json.loads(json.dumps(good)); del bad["validation_ids"]["oscillator_net/dumbbell"]; cases.append(bad)  # noqa: E702
     bad = json.loads(json.dumps(good)); bad["validation_ids"]["pendulum"] = [1600]; cases.append(bad)  # noqa: E702
-    bad = json.loads(json.dumps(good)); bad["validation_ids"]["oscillator_net/triangle"][0] = 1600; cases.append(bad)  # noqa: E702
+    bad = json.loads(json.dumps(good))          # two scenes of one generator claim the same validation id
+    bad["validation_ids"]["oscillator_net/triangle"] = [1600, 1603, 1604, 1606, 1608, 1609]
+    for m in lc.REQUIRED_METRICS:
+        bad["scenes"]["oscillator_net/triangle"][m]["trajectory_ids"] = [1600, 1603, 1604, 1606, 1608, 1609]
+    cases.append(bad)
     bad = json.loads(json.dumps(good)); bad["validation_ids"]["oscillator_net/dumbbell"] = [1600, 1700]; cases.append(bad)  # noqa: E702
     bad = json.loads(json.dumps(good))
     bad["scenes"]["oscillator_net/dumbbell"]["D_pos_T8"]["trajectory_ids"] = [1600, 1602, 1605, 1608]; cases.append(bad)  # noqa: E702
@@ -219,7 +223,7 @@ def test_populations_must_match_across_runs(tmp_path):
         d.mkdir()
         (d/"lc_eval.json").write_text(json.dumps(_record("vibration", lc.curve_counts("vibration", f, SMOKE),
                                                          {k: .2 for k in keys}, pops)))
-    with pytest.raises(ValueError, match="population"):
+    with pytest.raises(ValueError, match="has another validation population"):
         lc.decide(lc.load_runs(tmp_path, SMOKE), "vibration", SMOKE)
 
 
