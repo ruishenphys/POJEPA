@@ -51,12 +51,16 @@ Replacement seeds: `--reserve arm:unit:seed` for comparator arms only (TF, JEPA-
 1707; the collapse table prints the list. `--threads N` prefixes `PO_JEPA_THREADS=N` (CPU oversubscription seen on vast:
 1.8 % GPU utilisation).
 
-GPU card list: training accepts only a full RTX 4090 or A100 unless `PO_JEPA_PORTABLE=1` is exported before the job script
-runs (environment.py, C8). Any other card (the RTX PRO 5000 / 6000 of the vast smoke on 2026-12-20, the supervisors' PRO
-6000 cluster) stops the first `train` / `lc` step with "F03 target requires full RTX4090 or full A100 ... set
-PO_JEPA_PORTABLE=1". Portable mode also relaxes the pinned dependency versions and same-card resume; every relaxation is
-recorded in the products (`portable_unlisted_gpu`, `portable_version_mismatches`, both runtime.json on resume). Mathematics,
-losses, random streams and selection do not change. Calibration does not read the card list (it ran without the variable).
+GPU card list (`checks.validate_target_device`): without `PO_JEPA_PORTABLE` training accepts a full RTX 4090, a full RTX PRO
+6000 Blackwell (96 GB), a full A100 40/80 GB with MIG Disabled, and under v7 also full H100, H200, H800, A800 and L40S (MIG
+off, capacity checked per model). Any other card - e.g. the RTX PRO 5000 Blackwell (48 GB) of the vast smoke on 2026-12-20 -
+stops the first `train` / `lc` step with "F03 target requires full RTX4090 or full A100 ... set PO_JEPA_PORTABLE=1"; export
+`PO_JEPA_PORTABLE=1` before the job script to accept it (full card, MIG off, >= 24 GB; recorded as `portable_unlisted_gpu`).
+Independently of the card, the pinned dependency versions (torch 2.11.0, CUDA 13.0, numpy 2.4.3, PyYAML 6.0.3, Python 3.12;
+`environment.verify_versions`) must match unless `PO_JEPA_PORTABLE=1`, which then records `portable_version_mismatches`.
+Resume (`resume.verify_training_source`) still needs the same versions, logical device number and numeric settings; portable
+mode only lets the physical card / host / CPU threads differ (both runtime.json kept). Mathematics, losses, random streams and
+selection do not change. Calibration does not read the card list (it ran without the variable on the RTX PRO 5000).
 
 ## Smoke profile
 
