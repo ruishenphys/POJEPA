@@ -572,23 +572,31 @@ def _e2_stage1(root):
 
 def test_double_well_coverage_from_real_e2_counts(tmp_path):
     """R1: E2's real coverage_counts on a double-well test table in E2's layout reach certify.coverage (no TypeError);
-    QA2 uses E2's filtered windows / trajectories; the crossing count is never the total trajectory count."""
+    QA2 uses E2's filtered windows / trajectories. E2-fix4: the crossing count is E2's own (scored windows that cross,
+    QA1 own branch, QA2 either branch), never the total trajectory count; without it the check fails."""
     import certify_exam
     from po_jepa.physics_exam_v2 import e2_boundary as B
+    from po_jepa.physics_exam_v2.e2 import pipeline as P
     e2 = _e2_stage1(tmp_path)
     inputs, counter = certify_exam.hooks()
     raw = counter(e2, "double_well", budget=None)
     cov = B.coverage_counts(counter, e2, "double_well")
+    t = P.load_table(e2, "double_well", "test")
+    for q, column, keep in (("QA1", t.crossing, t.keep_qa1), ("QA2", t.crossing_any, t.keep_qa2)):
+        key = J.Slot("double_well", q, 8).key
+        expected = len(set(t.trajectory_id[(t.horizon == 8) & keep & column].tolist()))
+        assert raw[key]["crossing_trajectories"] == expected < raw[key]["trajectories"]
+        assert cov[key]["crossing_trajectories"] == expected >= 20
     q2 = J.Slot("double_well", "QA2", 8).key
-    assert cov[q2] == dict(crossing_trajectories=None, qa2_windows=raw[q2]["windows"],
+    assert cov[q2] == dict(crossing_trajectories=raw[q2]["crossing_trajectories"], qa2_windows=raw[q2]["windows"],
                            qa2_trajectories=raw[q2]["trajectories"]) and raw[q2]["windows"] >= 100
     inp = B.load_slot_inputs(inputs, e2, "double_well")
     rec = certify_exam.certify_unit(inp, raw, "double_well", 1, 2, dict(draws=3, boot=10, outer=1, inner=2))
+    assert all(c["ok"] and not c["reasons"] for c in rec["coverage"].values())
+    missing = {k: {kk: vv for kk, vv in v.items() if kk != "crossing_trajectories"} for k, v in raw.items()}
+    rec = certify_exam.certify_unit(inp, missing, "double_well", 1, 2, dict(draws=3, boot=10, outer=1, inner=2))
     assert all(not c["ok"] and "dw_crossing_trajectories<20" in c["reasons"] for c in rec["coverage"].values())
     assert rec["coverage"][q2]["reasons"] == ["dw_crossing_trajectories<20"]      # QA2 counts suffice
-    ok, why = C.coverage(J.Slot("double_well", "QA2", 8),
-                         **B.scene_coverage(J.Slot("double_well", "QA2", 8), {**raw[q2], "crossing_trajectories": 25}))
-    assert ok and not why
 
 
 def test_stage1_joint_certification_cli_on_real_e2_layout(tmp_path, monkeypatch):

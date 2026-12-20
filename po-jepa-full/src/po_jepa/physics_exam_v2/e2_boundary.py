@@ -13,8 +13,9 @@ from E2's checked O products, restricted to scene O2:
 Coverage contract (prereg 12.4; certify.coverage): E2's `coverage_counts` gives {windows, trajectories, scenes} per slot
 on the test split after the resolvability filter. For a Stage 1 QA2 slot, qa2_windows / qa2_trajectories are those
 filtered counts (pendulum: the O2 scene entry). The double-well barrier-crossing count is used only if E2 supplies it
-(`crossing_trajectories` in the slot entry); E2 ac58ed2 does not, so the double-well coverage check fails with
-`dw_crossing_trajectories<20` rather than renaming the total trajectory count (open item).
+(`crossing_trajectories` in the slot entry); E2-fix4 3e5728b writes it (scored windows that cross, QA1 own branch, QA2
+either branch); an E2 product without it still fails with `dw_crossing_trajectories<20` rather than renaming the total
+trajectory count.
 """
 from __future__ import annotations
 
