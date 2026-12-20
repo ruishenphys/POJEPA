@@ -131,7 +131,7 @@ def build(gen_name: str, trajectory_ids, banks: dict | None, horizons=tuple(C.ST
                     early[T.code] = early.get(T.code, 0)+1
                     continue
                 elig = bank_mod.eligible(T.u, s)
-                b = None if banks is None else banks.get(T.group)
+                b = None if banks is None else (banks.get(T.group) or banks.get(gen_name))
                 donor = bank_mod.assign(b, gen_name, T.trajectory_id, T.u, s, H) if (elig and b is not None) else -1
                 contact = any(s <= t < s+H for t in T.contact_ticks)
                 y_cf_prev = y_cf_end = np.zeros((T.n_bodies, 2))
@@ -169,13 +169,15 @@ def build(gen_name: str, trajectory_ids, banks: dict | None, horizons=tuple(C.ST
         else:
             arr[a] = np.asarray(rows[a], np.int64)
     meta = {"generator": gen_name, "trajectories": [int(T.trajectory_id) for T in trajs], "excluded_early": early,
+            "trajectory_code": {str(T.trajectory_id): T.code for T in trajs},
+            "trajectory_group": {str(T.trajectory_id): T.group for T in trajs},
             "bank_sha256": {g: b.sha256 for g, b in (banks or {}).items()}, "nmax": int(nmax),
             "codes": sorted({T.code for T in trajs})}
     return WindowTable(**arr, meta=meta)
 
 
 def concat(tables) -> WindowTable:
-    tables = [t for t in tables if len(t)]
+    tables = [t for t in tables if len(t) or t.meta.get("trajectories")]
     if not tables:
         raise ValueError("no windows")
     nmax = max(t.y_start.shape[1] for t in tables)
@@ -191,20 +193,22 @@ def concat(tables) -> WindowTable:
             vals = [pad(v) for v in vals]
         arr[a] = np.concatenate(vals)
     meta = {"parts": [t.meta for t in tables], "nmax": int(nmax)}
+    for key in ("trajectory_code", "trajectory_group"):
+        meta[key] = {f"{p.get('generator')}:{k}": v for p in meta["parts"] for k, v in p.get(key, {}).items()}
     return WindowTable(**arr, meta=meta)
 
 
-def apply_filter(t: WindowTable, sigma_by_code: dict) -> WindowTable:
+def apply_filter(t: WindowTable, sigma_by_code: dict, k_sigma: float = C.K_SIGMA) -> WindowTable:
     """Resolvability filter (supplementary 3.6; PR 14): keep iff ||d_w|| / sqrt(N_w) >= K sigma of the window's scene.
     System O also drops contact windows (before the filter, counted separately). QA2 also needs eligibility and a donor."""
     sig = np.array([float(sigma_by_code[c]) for c in t.code])
     if not (np.isfinite(sig).all() and (sig > 0).all()):
         raise ValueError("sigma must be finite and positive for every scene")
-    line = C.K_SIGMA*sig*np.sqrt(t.n_bodies)
+    line = k_sigma*sig*np.sqrt(t.n_bodies)
     t.keep_qa1 = (t.den_qa1 >= line) & ~t.contact
     t.keep_qa2 = (t.den_qa2 >= line) & ~t.contact & t.eligible & (t.donor >= 0)
     t.meta["sigma_by_code"] = {k: float(v) for k, v in sigma_by_code.items()}
-    t.meta["k_sigma"] = C.K_SIGMA
+    t.meta["k_sigma"] = float(k_sigma)
     return t
 
 
