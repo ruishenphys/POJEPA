@@ -798,7 +798,9 @@ def test_jepa_wm_history_start_reads_the_last_two_context_frames():
         base = plain(raw.clone(), controls, times(4., 4.), WM_GRID)
         # 只读最后 2 帧：改更早的帧不变，改最后一帧、或最后一个动作就变
         early = copy.deepcopy(value); early.frames[:, :-2] += 1.; early.actions[:, :-2] += .1
-        late = copy.deepcopy(value); late.frames[:, -1] += 1.
+        # a constant shift of a frame is removed by the layer norm (output moved by ~1e-6, platform rounding decided the old
+        # assertion; 2026-12-20 Linux regression); a random change of the last frame must move the prediction
+        late = copy.deepcopy(value); late.frames[:, -1] += torch.randn(late.frames[:, -1].shape, generator=g)
         act = copy.deepcopy(value); act.actions[:, -1] += .1
         same = model(sc.attach(raw.clone(), early), controls, times(4., 4.), WM_GRID)
         moved = model(sc.attach(raw.clone(), late), controls, times(4., 4.), WM_GRID)

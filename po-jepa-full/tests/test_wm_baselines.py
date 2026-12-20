@@ -364,6 +364,7 @@ def test_load_clips_takes_first_four_frames_of_the_same_start(monkeypatch, tmp_p
     rows = [data.WindowQuery(0, 8, 1.)]
 
     class Spec:
+        knobs = type("Knobs", (), {"horizon": 32})   # P2: registered_context reads the horizon of v1.4 main scenes
         system = "bouncing_balls"   # CTX32：load_clips 经 context_cache.complete 按数据集分派（不是登记上下文数据集 → cache._read_complete_cache）
         @staticmethod
         def split_for(i): return "train"

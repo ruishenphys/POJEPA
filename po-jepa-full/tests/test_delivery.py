@@ -104,3 +104,25 @@ def test_bundle_core_math_matches_source_map():
             assert actual==row['executable_ast_sha256']
             checked+=1
     assert checked==source['comment_cleanup']['python_modules_checked']==24
+
+
+def test_validation_verifier_follows_the_registered_context_queries(monkeypatch,tmp_path):
+    """Stage 1 LC smoke 2026-12-20: verify_selection rebuilt the v6 window list (validation ids x starts 0,5,..,20) and
+    failed every CTX32 / mixture run after training with 'validation metric/count differs'. It now rebuilds from
+    data.validation_queries(), the producer's own list: a list that is not the v6 one (here 12 ids x start 10, as CTX32 has
+    its own starts and count) verifies, and the old fixed list is gone."""
+    import inspect
+    from test_real_training import unit_windows
+    from test_training import e06_config
+    c=w.comparison
+    templates=unit_windows(c.data)
+    monkeypatch.setattr(c.data,'load_windows',lambda root,rows,**kwargs:templates)
+    ids=c.data.datasets.validation_ids()[:12]
+    own=[c.data.WindowQuery(t,10,d) for t in ids for d in (1.,2.,4.,8.)]
+    monkeypatch.setattr(c.data,'validation_queries',lambda:own)
+    folder=tmp_path/'validations/0000';folder.parent.mkdir()
+    metric=c.validate_condition(c.IdentityPredictor(),tmp_path/'absent',folder,torch.device('cpu'),e06_config())
+    row=dict(step=0,**metric)
+    report=dict(completed_updates=0,validations=[row],best=row)
+    assert metric['windows']==48 and w.verify_selection(tmp_path,report)==row
+    assert 'for s in (0,5,10,15,20)' not in inspect.getsource(w.verify_selection)
