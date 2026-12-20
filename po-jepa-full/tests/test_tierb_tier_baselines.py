@@ -76,9 +76,9 @@ def tc_file(lf_cal, monkeypatch, tmp_path):
 @pytest.mark.parametrize("space", ("inv-nyq", "inv-nyq-dg", None))
 def test_formal_tier_root_takes_the_baselines_and_identity(lf_cal, monkeypatch, space):
     formal(monkeypatch, "3m", space)
-    for condition in ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", TC, WM, "identity"):
+    for condition in ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer", TC, WM, "dino_wm_small", "identity"):   # TIERDW：DINO-WM 也收
         assert checks.condition_allowed(condition), condition
-    for condition in (RS, "dino_wm_small", "vjepa2_ac_small", "vjepa2_ac", "painter_only", "po_jepa_time_only", "koopman",
+    for condition in (RS, "vjepa2_ac_small", "vjepa2_ac", "painter_only", "po_jepa_time_only", "koopman",
                       "fixed_fourier"):
         assert not checks.condition_allowed(condition), condition
     checks.require_consistency_switches_allowed(None, "补跑标定", builds_other_conditions=True, addon_command=True)   # 补跑标定、check-addon 放行
@@ -98,7 +98,7 @@ def test_space_structure_root_without_lifted_flow_also_takes_them(lf_cal, monkey
 def test_current_structure_tier_takes_the_two_baselines(lf_cal, monkeypatch):
     main_structure(monkeypatch, "10m")
     assert checks.condition_allowed(TC) and checks.condition_allowed(WM)
-    assert not checks.condition_allowed("dino_wm_small") and not checks.condition_allowed("vjepa2_ac_small")
+    assert checks.condition_allowed("dino_wm_small") and not checks.condition_allowed("vjepa2_ac_small")   # TIERDW：DINO-WM 也收
 
 
 def test_base_scale_roots_still_refuse(lf_cal, monkeypatch):
@@ -127,7 +127,7 @@ def test_po_only_switches_still_refuse_the_baselines(lf_cal, monkeypatch, env, v
 def test_error_messages_name_the_tier_exception(lf_cal, monkeypatch):
     main_structure(monkeypatch)
     monkeypatch.setenv(checks.STRUCTURE_ENV, "lf")
-    with pytest.raises(ValueError, match="规模档位下另收 matched_transformer, transformer_consistency, jepa_wm_small, identity"):
+    with pytest.raises(ValueError, match="规模档位下另收 matched_transformer, transformer_consistency, jepa_wm_small, dino_wm_small, identity"):
         checks.require_structure_allowed(TC)
 
 
@@ -542,7 +542,7 @@ def test_jepa_wm_matches_each_tier(lf_cal, monkeypatch, scale, root):
     assert chosen["po_parameters"] == po and chosen["matched"] and abs(chosen["transformer_parameters"]-po)*100 <= po
     assert chosen["transformer_parameters"] == min((r["parameters"] for r in chosen["candidates"]), key=lambda n: abs(n-po))
     assert comparison.ac_spec(WM) == spec
-    assert comparison.ac_spec("dino_wm_small") == ac_baseline.DINO_WM_SMALL       # 别的 AC 类不跟档位走
+    assert comparison.ac_spec("vjepa2_ac_small") == ac_baseline.SMALL             # 别的 AC 类不跟档位走（TIERDW 起 dino_wm_small 也跟档位，另见 test_tierdw）
 
 
 def test_base_scale_jepa_wm_and_preregistration_unchanged(monkeypatch):
@@ -600,7 +600,7 @@ def test_tier_jepa_wm_trains_and_rolls_out(lf_cal, monkeypatch, scale):
 def test_scale_baselines_config_is_checked(lf_cal, monkeypatch, tmp_path):
     formal(monkeypatch, "1m")
     good = yaml.safe_load((ROOT/comparison.SCALE_BASELINES_CONFIG).read_text(encoding="utf-8"))
-    bad_cases = [dict(good, schema_version=2), dict(good, extra=1),
+    bad_cases = [dict(good, schema_version=1), dict(good, extra=1),   # TIERDW：schema 1 → 2，旧版本号拒绝
                  dict(good, jepa_wm_small={k: v for k, v in good["jepa_wm_small"].items() if k != "30m"}),
                  dict(good, jepa_wm_small=dict(good["jepa_wm_small"], **{"1m": {"mlp_hidden_candidates": [112, 120]}})),
                  dict(good, jepa_wm_small=dict(good["jepa_wm_small"], **{"1m": {"mlp_hidden_candidates": [112, 112, 120]}})),
@@ -610,7 +610,7 @@ def test_scale_baselines_config_is_checked(lf_cal, monkeypatch, tmp_path):
     monkeypatch.setattr(comparison, "ROOT", root)
     for i, case in enumerate(bad_cases):
         (root/comparison.SCALE_BASELINES_CONFIG).write_text(yaml.safe_dump(case), encoding="utf-8")
-        with pytest.raises(ValueError, match="mlp_hidden_candidates|must give jepa_wm_small|配不上"):
+        with pytest.raises(ValueError, match="mlp_hidden_candidates|must be schema_version|配不上"):
             comparison.choose_jepa_wm()
 
 
@@ -654,7 +654,7 @@ def test_run_py_takes_the_tier_baselines(monkeypatch, tmp_path):
     good = [["calibrate-addon", *common, *lf, "--scale", "3m", "--base-calibration", "local"],
             ["check-addon", *common, *lf, "--scale", "3m", "--base-calibration", "local"],
             *[["run", *common, *lf, "--scale", "3m", "--condition", c, "--seed", "1703"]
-              for c in ("matched_transformer", TC, WM, "identity", "po_jepa_full")],
+              for c in ("matched_transformer", TC, WM, "dino_wm_small", "identity", "po_jepa_full")],   # TIERDW：DINO-WM 也收
             *[["transfer", *common, *lf, "--scale", "3m", "--condition", c, "--test-variant", "gain=2",
                *([] if c == "identity" else ["--training-run", str(tmp_path)])]
               for c in ("matched_transformer", TC, WM, "identity")],
@@ -671,7 +671,7 @@ def test_run_py_takes_the_tier_baselines(monkeypatch, tmp_path):
            ["calibrate-addon", *common, *lf, "--base-calibration", "local"],
            ["run", *common, *lf, "--condition", "identity", "--seed", "1703"],
            ["equal-step", *common, *lf, "--scale", "3m", "--condition", TC],
-           ["run", *common, *lf, "--scale", "3m", "--condition", "dino_wm_small", "--seed", "1703"],
+           ["run", *common, *lf, "--scale", "3m", "--condition", "vjepa2_ac_small", "--seed", "1703"],   # TIERDW 前这里是 dino_wm_small
            ["run", *common, *lf, "--scale", "3m", "--condition", RS, "--seed", "1703"],
            ["run", *common, *structure, "--condition", WM, "--seed", "1703"],                   # BE 基础规模照旧拒绝
            ["check", *common, *lf, "--scale", "3m", "--condition", "identity"]]

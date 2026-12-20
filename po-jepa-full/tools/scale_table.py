@@ -6,6 +6,7 @@
   python tools/scale_table.py --action-response on   # B1 动作响应通道开着的主结构（画图部分多 Linear_S、前馈按档削减，docs/segments/B1.md）
   python tools/scale_table.py --jepa-wm             # TIERB：各档按档放大的 JEPA-WM（comparison.choose_jepa_wm），现结构的根
   python tools/scale_table.py --jepa-wm --formal    # 同上，Stage 1 正式方法的根（--structure lf --space-structure inv-nyq）
+  python tools/scale_table.py --dino-wm [--formal]  # TIERDW：各档按档放大的 DINO-WM（comparison.choose_wm），同上两个根
 
 主结构是 K16c + 读入读出互逆 b + 限放大结构 be（带画图部分）；TF 按 comparison.choose_architecture 的同一条规则（三个预登记前馈候选里
 取参数差最小的，必须在 1% 以内）。只构造模型、不读数据、不训练，几秒钟。base 行是现在的 22.8 万规模（不设 --scale 时的协议）。
@@ -60,9 +61,10 @@ def rows(action_response=None):
 FORMAL_ROOT = dict(PO_JEPA_STRUCTURE="lf", PO_JEPA_SPACE_STRUCTURE="inv-nyq")   # TIERB：Stage 1 正式方法的根
 
 
-def jepa_wm_rows(formal=False):
+def jepa_wm_rows(formal=False, condition="jepa_wm_small"):
     """TIERB：每个档位一行：PO 参数数（对应根）、JEPA-WM 选中的宽×层（头）和前馈隐层宽、三个候选的参数数、选中的参数数和相对差。
-    规则同 comparison.choose_jepa_wm（宽、头、层取同档 TF，前馈按参数差最小，≤ 1%）。基础规模不放大（ac_baseline.JEPA_WM_SMALL），不列。"""
+    规则同 comparison.choose_wm（宽、头、层取同档 TF，前馈按参数差最小，≤ 1%）。基础规模不放大（ac_baseline.JEPA_WM_SMALL），不列。
+    TIERDW：condition="dino_wm_small" 时出 DINO-WM 的同一张表（键名 jepa_wm、jepa_wm_parameters 不改，JSON 读者不用变）。"""
     from po_jepa.runtime import checks, comparison
     out = []
     for scale in checks.SCALES[1:]:
@@ -71,9 +73,9 @@ def jepa_wm_rows(formal=False):
             os.environ.pop(name, None)
         if formal:
             os.environ.update(FORMAL_ROOT)
-        chosen = comparison.choose_jepa_wm()
+        chosen = comparison.choose_wm(condition)
         spec = chosen["selected"]
-        out.append(dict(scale=scale, root="lf+inv-nyq" if formal else "be", po_parameters=chosen["po_parameters"],
+        out.append(dict(scale=scale, root="lf+inv-nyq" if formal else "be", condition=condition, po_parameters=chosen["po_parameters"],
                         jepa_wm=dict(width=spec["width"], layers=spec["depth"], heads=spec["heads"], mlp_hidden=chosen["mlp_hidden"]),
                         candidates={r["mlp_hidden"]: r["parameters"] for r in chosen["candidates"]},
                         jepa_wm_parameters=chosen["transformer_parameters"], relative_difference=chosen["relative_difference"],
@@ -82,7 +84,8 @@ def jepa_wm_rows(formal=False):
 
 
 def jepa_wm_markdown(table) -> str:
-    lines = ["| 档位 | 根 | 我们（PO）总参数 | JEPA-WM 宽×层（头，前馈隐层） | 三个候选的参数数 | JEPA-WM 参数 | 差 |",
+    name = "DINO-WM" if table and table[0].get("condition") == "dino_wm_small" else "JEPA-WM"
+    lines = [f"| 档位 | 根 | 我们（PO）总参数 | {name} 宽×层（头，前馈隐层） | 三个候选的参数数 | {name} 参数 | 差 |",
              "|---|---|---|---|---|---|---|"]
     for r in table:
         w = r["jepa_wm"]
@@ -121,14 +124,17 @@ def main(argv=None):
     p.add_argument("--english", action="store_true")
     p.add_argument("--action-response", choices=("on", "noprop"), default=None)
     p.add_argument("--jepa-wm", action="store_true", help="TIERB：改出按档放大的 JEPA-WM 表")
-    p.add_argument("--formal", action="store_true", help="TIERB：和 --jepa-wm 一起用，按 Stage 1 正式方法的根（lf + inv-nyq）算")
+    p.add_argument("--dino-wm", action="store_true", help="TIERDW：改出按档放大的 DINO-WM 表")
+    p.add_argument("--formal", action="store_true", help="TIERB：和 --jepa-wm 或 --dino-wm 一起用，按 Stage 1 正式方法的根（lf + inv-nyq）算")
     a = p.parse_args(argv)
-    if a.formal and not a.jepa_wm:
-        p.error("--formal 只和 --jepa-wm 一起用")
-    if a.jepa_wm:
+    if a.jepa_wm and a.dino_wm:
+        p.error("--jepa-wm 和 --dino-wm 一次只出一张表")
+    if a.formal and not (a.jepa_wm or a.dino_wm):
+        p.error("--formal 只和 --jepa-wm 或 --dino-wm 一起用")
+    if a.jepa_wm or a.dino_wm:
         if a.action_response or a.english:
-            p.error("--jepa-wm 不和 --action-response、--english 一起用")
-        table = jepa_wm_rows(a.formal)
+            p.error("--jepa-wm、--dino-wm 不和 --action-response、--english 一起用")
+        table = jepa_wm_rows(a.formal, "dino_wm_small" if a.dino_wm else "jepa_wm_small")
         sys.stdout.write((json.dumps(table, ensure_ascii=False, indent=1) if a.json else jepa_wm_markdown(table))+"\n")
         return 0 if all(r["matched"] for r in table) else 1
     table = rows(a.action_response)

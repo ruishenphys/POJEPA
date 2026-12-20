@@ -240,9 +240,10 @@ def main(argv=None):
     # 补跑标定和 check-addon 在档位下只标、只查当前变体能建的条件（addon.calibration.calibrated_conditions、checks.condition_allowed）
     # TIERB（2026-12-16）：另收 TF 加一致性 transformer_consistency（同档 TF 的模型、同档的补跑标定 λ_t、λ_s）和按档放大的 JEPA-WM
     # jepa_wm_small（checks.SCALE_BASELINE_CONDITIONS）
-    tier_baseline=scaled_model and args.condition in ('matched_transformer','transformer_consistency','jepa_wm_small')   # checks.TIER_ROOT_BASELINE_CONDITIONS
-    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup','transformer_consistency','jepa_wm_small') and not scaled_reference:
-        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup、transformer_consistency、jepa_wm_small（另外 run、transfer 收 identity）')
+    # TIERDW（2026-12-20）：另收按档放大的 DINO-WM dino_wm_small（同上，checks.SCALE_BASELINE_CONDITIONS）
+    tier_baseline=scaled_model and args.condition in ('matched_transformer','transformer_consistency','jepa_wm_small','dino_wm_small')   # checks.TIER_ROOT_BASELINE_CONDITIONS
+    if scaled_model and args.condition not in (None,'po_jepa_full','po_jepa_no_consistency','matched_transformer','painter_only','po_jepa_time_only','po_jepa_space_only','po_jepa_rollout_sup','transformer_consistency','jepa_wm_small','dino_wm_small') and not scaled_reference:
+        parser.error('规模档位（--scale 或 PO_JEPA_SCALE）只用于 po_jepa_full、po_jepa_no_consistency、matched_transformer、painter_only、po_jepa_time_only、po_jepa_space_only、po_jepa_rollout_sup、transformer_consistency、jepa_wm_small、dino_wm_small（另外 run、transfer 收 identity）')
     # AUDIT1 #7：painter_only（只有画图部分）的规格取档位，没有档位时建不出来
     if args.condition=='painter_only' and not scaled_model:
         parser.error('painter_only（只有画图部分的训练臂）只用于规模档位：命令里要写 --scale <档位>，规格取同一档位的画图部分')
@@ -319,7 +320,7 @@ def main(argv=None):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency'):
             parser.error(f'--complement-eigenvalue 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条）')
     # LF：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_structure_allowed、v7_variant）
-    # TIERB：规模档位下另收同一个根里的对照（matched_transformer、transformer_consistency、jepa_wm_small）和 identity（run、transfer），
+    # TIERB：规模档位下另收同一个根里的对照（matched_transformer、transformer_consistency、jepa_wm_small；TIERDW 加 dino_wm_small）和 identity（run、transfer），
     # calibrate-addon、check-addon 也收（只标、只查当前变体能建的 transformer_consistency；checks.tier_root_baselines）；equal-step 照旧不收
     tier_root_commands=('calibrate-addon','check-addon') if scaled_model else ()
     if env.get('PO_JEPA_STRUCTURE','be')!='be':
@@ -330,7 +331,7 @@ def main(argv=None):
                or env.get('PO_JEPA_MIXTURE','')!='')
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency',*(('matched_transformer',) if scene else ())) and not (tier_baseline or scaled_reference):
             parser.error(f'--structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；基础规模下同规模 TF 用同档阶梯的那条；'
-                         '规模档位下另收 matched_transformer、transformer_consistency、jepa_wm_small，run、transfer 另收 identity；'
+                         '规模档位下另收 matched_transformer、transformer_consistency、jepa_wm_small、dino_wm_small，run、transfer 另收 identity；'
                          '开 --scene-context/--time-input/--mixture 时 matched_transformer 也收，TF 拿同样的上下文和数据）')
     # SSTR：按最终传给子进程的环境判断，子进程里建模型、标定时还会再拦一次（checks.require_space_structure_allowed、v7_variant）
     if env.get('PO_JEPA_SPACE_STRUCTURE','off')!='off':
@@ -341,7 +342,7 @@ def main(argv=None):
         if args.condition not in (None,'po_jepa_full','po_jepa_no_consistency')+(('matched_transformer','identity') if arm else ()) and not (tier_baseline or scaled_reference):
             parser.error(f'--space-structure 只用于 po_jepa_full、po_jepa_no_consistency（这条是 {args.condition}；同规模 TF 用同档阶梯的那条；'
                          '单开 dg 加 --multires-jepa 时另收 matched_transformer、identity；规模档位下另收 matched_transformer、transformer_consistency、'
-                         'jepa_wm_small，run、transfer 另收 identity）')
+                         'jepa_wm_small、dino_wm_small，run、transfer 另收 identity）')
     # TRN：只接整体流结构（条件、命令的限制跟 --structure 走，上面已拦）；子进程里 checks.v7_variant 还会再拦一次
     if env.get('PO_JEPA_ACTION_TRANSPORT','off')!='off' and env.get('PO_JEPA_STRUCTURE','be')=='be':
         parser.error('--action-transport 只接整体流结构：命令里要写 --structure lf 或 lf-drive')

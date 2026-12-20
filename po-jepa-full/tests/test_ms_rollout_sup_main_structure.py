@@ -355,7 +355,7 @@ def test_run_py_takes_rollout_sup_and_the_addon_commands(monkeypatch, tmp_path):
            ["run", *common, *structure, "--condition", "identity", "--seed", "1703"],                     # 基础规模 BE 下 identity 照旧拒绝
            ["run", *common, *structure, "--scale", "1m", "--condition", "koopman", "--seed", "1703"],
            ["run", *common, *structure, "--scale", "1m", "--condition", "vjepa2_ac_small", "--seed", "1703"],
-           ["transfer", *common, *structure, "--scale", "1m", "--condition", "dino_wm_small", "--test-variant", "gain=2",
+           ["transfer", *common, *structure, "--scale", "1m", "--condition", "vjepa2_ac", "--test-variant", "gain=2",   # TIERDW 前是 dino_wm_small（现在档位下收）
             "--training-run", str(tmp_path)],
            ["calibrate-addon", *common, *structure, "--scale", "10m", "--lr-divisor", "3", "--base-calibration", "local"],
            ["run", *common, *structure, "--condition", RS, "--seed", "1703", "--segment-truth", "1"]]

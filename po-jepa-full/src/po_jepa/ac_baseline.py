@@ -129,6 +129,17 @@ def adaln_spec(*, width: int, heads: int, depth: int, mlp_hidden: int) -> ACSpec
     return dataclass_replace(JEPA_WM_SMALL, width=width, heads=heads, depth=depth, mlp_ratio=ratio)
 
 
+def feature_spec(*, width: int, heads: int, depth: int, mlp_hidden: int) -> ACSpec:
+    """TIERDW：DINO-WM（特征拼接配方）按档放大的规格。宽、头、层和前馈隐层宽之外都和 DINO_WM_SMALL 相同（动作嵌入 10 维拼到每个
+    patch 通道、sincos 位置、context_frames 3、no-prop）；每头维数 = 宽 / 头（DINO_WM_SMALL 本来就是 64 / 4 = 16），要求整除。
+    mlp_ratio 不进 DinoWMCore（它读 mlp_hidden），沿用 DINO_WM_SMALL 的 4.0，规格快照里这个键因此和基础档相同。"""
+    if any(type(v) is not int or v <= 0 for v in (width, heads, depth, mlp_hidden)):
+        raise ValueError("width, heads, depth and mlp_hidden must be positive integers")
+    if width % heads:
+        raise ValueError(f"width {width} is not divisible by heads {heads}: DINO-WM head_dim = width / heads")
+    return dataclass_replace(DINO_WM_SMALL, width=width, heads=heads, depth=depth, head_dim=width//heads, mlp_hidden=mlp_hidden)
+
+
 def spec_for(condition: str) -> ACSpec:
     return {"vjepa2_ac": OFFICIAL, "vjepa2_ac_small": SMALL, "dino_wm_small": DINO_WM_SMALL,
             "jepa_wm_small": JEPA_WM_SMALL}[condition]
@@ -472,7 +483,8 @@ def parameter_count(model: nn.Module) -> int:
 
 
 def describe(condition: str, spec: ACSpec | None = None) -> dict:
-    """spec 不给时是 spec_for(condition)（以前的写法）；TIERB：规模档位下 jepa_wm_small 给按档放大的规格（comparison.ac_spec）。"""
+    """spec 不给时是 spec_for(condition)（以前的写法）；TIERB：规模档位下 jepa_wm_small 给按档放大的规格（comparison.ac_spec）；
+    TIERDW：dino_wm_small 同理。"""
     spec = spec_for(condition) if spec is None else spec
     out = dict(condition=condition, spec=spec_snapshot(spec), init="official_checkpoint" if condition == "vjepa2_ac" else "scratch",
                checkpoint_url=OFFICIAL_CHECKPOINT_URL if condition == "vjepa2_ac" else None)

@@ -1,13 +1,23 @@
 # TIERB（2026-12-16，Stage 1 方案 §4 P6；docs/segments/TIERB.md）：规模档位下 JEPA-WM 参数匹配版（jepa_wm_small，Stage 1 的 A6）的配法。
-# 只在 v7 协议下、规模档位（PO_JEPA_SCALE 不是 base）建 jepa_wm_small 时读；基础规模不读本文件，jepa_wm_small 仍是 ac_baseline.JEPA_WM_SMALL。
-# 规则（和 TF 的 scale.yaml 同一条“只按参数数、1% 以内”）：宽、头、层取同档 TF（scale.yaml 的 transformer 块），AdaLN 配方的其余部分
-# （动作经 AdaLN 调制每层、3 轴 RoPE、块因果、4 帧片段、teacher forcing + 2 步滚动、no-prop）和基础档相同；前馈隐层宽从下面三个
-# 预登记候选里取和本档 PO 参数差最小的（同差取小的），差必须 ≤ 1%（comparison.choose_jepa_wm，不读任何数据或效果指标）。
-# 基础档同样只压前馈（宽 64、1 层、mlp_ratio 0.5）。mlp_ratio = 隐层宽 / 宽，构造时核 int(宽 × mlp_ratio) 等于隐层宽。
+# TIERDW（2026-12-20，Jerry 00:49 UTC 定 JEPA-WM、DINO-WM 都做同档位版本、进 Stage 1 必需档；docs/segments/TIERDW.md）：
+# 加 DINO-WM 参数匹配版（dino_wm_small）的配法，schema_version 1 → 2。jepa_wm_small 的候选一个字都没改，选出的规格和 TIERB 相同。
+# 只在 v7 协议下、规模档位（PO_JEPA_SCALE 不是 base）建这两个条件时读；基础规模不读本文件，两者仍是 ac_baseline.JEPA_WM_SMALL、DINO_WM_SMALL。
+# 规则（和 TF 的 scale.yaml 同一条“只按参数数、1% 以内”）：宽、头、层取同档 TF（scale.yaml 的 transformer 块），各自配方的其余部分和
+# 基础档相同；前馈隐层宽从下面三个预登记候选里取和本档 PO 参数差最小的（同差取小的），差必须 ≤ 1%（comparison.choose_wm，
+# 不读任何数据或效果指标）。
+# - jepa_wm_small：动作经 AdaLN 调制每层、3 轴 RoPE、块因果、4 帧片段、teacher forcing + 2 步滚动、no-prop。基础档同样只压前馈
+#   （宽 64、1 层、mlp_ratio 0.5）。mlp_ratio = 隐层宽 / 宽，构造时核 int(宽 × mlp_ratio) 等于隐层宽。
+# - dino_wm_small：动作嵌入 Linear(2, 10) 拼到每个 patch 通道（token 维 = 宽 + 10）、固定 3 轴 sincos 位置、块因果、4 帧片段、
+#   只做 teacher forcing、no-prop；每头维数 = 宽 / 头（基础档 64 / 4 = 16 是同一条规则）。基础档宽 64、1 层、4 头、前馈 176。
 # 候选按各档 PO 参数数（现结构 be 和整体流 lf + inv-nyq 两个根）算出的理想隐层宽取最近的三个 8 的倍数；参数数由 tools/scale_table.py 从代码算出。
-schema_version: 1
+schema_version: 2
 jepa_wm_small:
   1m: {mlp_hidden_candidates: [112, 120, 128]}
   3m: {mlp_hidden_candidates: [152, 160, 168]}
   10m: {mlp_hidden_candidates: [392, 400, 408]}
   30m: {mlp_hidden_candidates: [680, 688, 696]}
+dino_wm_small:
+  1m: {mlp_hidden_candidates: [416, 424, 432]}
+  3m: {mlp_hidden_candidates: [680, 688, 696]}
+  10m: {mlp_hidden_candidates: [1488, 1496, 1504]}
+  30m: {mlp_hidden_candidates: [2352, 2360, 2368]}

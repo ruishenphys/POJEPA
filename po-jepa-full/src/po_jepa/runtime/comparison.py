@@ -216,24 +216,43 @@ def choose_architecture() -> dict:
 SCALE_BASELINES_CONFIG = "configs/train/scale_baselines.yaml"
 
 
-def _scale_baselines_tier(tier: str) -> dict:
-    """TIERB：configs/train/scale_baselines.yaml 里本档 jepa_wm_small 的配法（只在档位下读）。"""
+SCALE_BASELINE_WM = ("jepa_wm_small", "dino_wm_small")   # TIERB、TIERDW：配置文件里按档放大的两个外部世界模型（顺序 = 配置文件里的键序）
+SCALE_BASELINES_SCHEMA = 2                                 # TIERDW：1 → 2（加 dino_wm_small；jepa_wm_small 的候选不变）
+
+
+def _scale_baselines_tier(tier: str, condition: str = "jepa_wm_small") -> dict:
+    """TIERB：configs/train/scale_baselines.yaml 里本档 condition 的配法（只在档位下读）。TIERDW：整份文件一起核（两个条件、四个档位都要齐）。"""
+    if condition not in SCALE_BASELINE_WM:
+        raise ValueError(f"{condition} has no tier configuration (only {', '.join(SCALE_BASELINE_WM)})")
     config = yaml.safe_load((ROOT/SCALE_BASELINES_CONFIG).read_text(encoding="utf-8"))
-    if (type(config) is not dict or config.get("schema_version") != 1 or set(config) != {"schema_version", "jepa_wm_small"}
-            or set(config["jepa_wm_small"]) != set(check.SCALES[1:])):
-        raise ValueError(f"{SCALE_BASELINES_CONFIG} must give jepa_wm_small for exactly the tiers {', '.join(check.SCALES[1:])}")
-    entry = config["jepa_wm_small"][tier]
-    candidates = entry.get("mlp_hidden_candidates") if type(entry) is dict else None
-    if (set(entry) != {"mlp_hidden_candidates"} or type(candidates) is not list or len(candidates) != 3
-            or any(type(c) is not int or c <= 0 for c in candidates) or len(set(candidates)) != 3):
-        raise ValueError(f"{SCALE_BASELINES_CONFIG} tier {tier}: mlp_hidden_candidates must be three distinct positive integers")
-    return entry
+    if (type(config) is not dict or config.get("schema_version") != SCALE_BASELINES_SCHEMA
+            or set(config) != {"schema_version", *SCALE_BASELINE_WM}
+            or any(type(config[c]) is not dict or set(config[c]) != set(check.SCALES[1:]) for c in SCALE_BASELINE_WM)):
+        raise ValueError(f"{SCALE_BASELINES_CONFIG} must be schema_version {SCALE_BASELINES_SCHEMA} and give "
+                         f"{' and '.join(SCALE_BASELINE_WM)} for exactly the tiers {', '.join(check.SCALES[1:])}")
+    for name in SCALE_BASELINE_WM:
+        for name_tier, entry in config[name].items():
+            candidates = entry.get("mlp_hidden_candidates") if type(entry) is dict else None
+            if (type(entry) is not dict or set(entry) != {"mlp_hidden_candidates"} or type(candidates) is not list or len(candidates) != 3
+                    or any(type(c) is not int or c <= 0 for c in candidates) or len(set(candidates)) != 3):
+                raise ValueError(f"{SCALE_BASELINES_CONFIG} {name} tier {name_tier}: mlp_hidden_candidates must be three distinct positive integers")
+    return config[condition][tier]
 
 
-def choose_jepa_wm() -> dict | None:
-    """TIERB（Stage 1 的 A6）：规模档位下 jepa_wm_small 的规格。宽、头、层取同档 TF（scale.yaml 的 transformer 块），前馈隐层宽在
-    scale_baselines.yaml 的三个候选里按“和本档 PO 参数差最小（同差取规格字典序小的）”选，差必须 ≤ 1%（和 choose_architecture
-    同一条规则、同一个分母：本变体完整 PO 预测器的可训练参数）。不读任何数据或效果指标。基础规模返回 None（用 ac_baseline.JEPA_WM_SMALL）。"""
+def _wm_tier_spec(condition: str, shape: dict, hidden: int):
+    """档位规格：宽、头、层取同档 TF 的 shape，前馈隐层宽 hidden；jepa_wm_small 走 adaln_spec（TIERB），dino_wm_small 走 feature_spec（TIERDW）。"""
+    from po_jepa import ac_baseline
+    make = {"jepa_wm_small": ac_baseline.adaln_spec, "dino_wm_small": ac_baseline.feature_spec}[condition]
+    return make(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
+
+
+def choose_wm(condition: str) -> dict | None:
+    """TIERB（Stage 1 的 A6）、TIERDW：规模档位下 jepa_wm_small、dino_wm_small 的规格。宽、头、层取同档 TF（scale.yaml 的 transformer 块），
+    前馈隐层宽在 scale_baselines.yaml 本条件本档的三个候选里按“和本档 PO 参数差最小（同差取隐层宽小的）”选，差必须 ≤ 1%（和
+    choose_architecture 同一条规则、同一个分母：本变体完整 PO 预测器的可训练参数）。不读任何数据或效果指标。基础规模返回 None
+    （用 ac_baseline.JEPA_WM_SMALL / DINO_WM_SMALL）。"""
+    if condition not in SCALE_BASELINE_WM:
+        raise ValueError(f"{condition} has no tier configuration (only {', '.join(SCALE_BASELINE_WM)})")
     tier = check.scale_tier()
     if tier is None:
         return None
@@ -241,20 +260,30 @@ def choose_jepa_wm() -> dict | None:
     shape = tier["transformer"]
     po_total = parameter_counts(check.build_full_model(check.load_protocol(), torch.device("cpu")))["total"]
     rows = []
-    for hidden in _scale_baselines_tier(tier["name"])["mlp_hidden_candidates"]:
-        spec = ac_baseline.adaln_spec(width=shape["width"], heads=shape["heads"], depth=shape["layers"], mlp_hidden=hidden)
-        scene = ac_scene("jepa_wm_small")   # CTX32：建上下文编码器时计数含它和 ξ 嵌入（PO 那边也含）；关时、接法 history 时 None
+    for hidden in _scale_baselines_tier(tier["name"], condition)["mlp_hidden_candidates"]:
+        spec = _wm_tier_spec(condition, shape, hidden)
+        scene = ac_scene(condition)   # CTX32：建上下文编码器时计数含它和 ξ 嵌入（PO 那边也含）；关时、接法 history 时 None。TIERDW-CTX：DINO-WM 同理
         with torch.random.fork_rng(devices=[]):   # 只为计数构造，不碰全局随机状态（history 不加参数）
             count = ac_baseline.parameter_count(ac_baseline.ACPredictor(spec, **({} if scene is None else dict(scene=scene))))
         rows.append(dict(mlp_hidden=hidden, spec=ac_baseline.spec_snapshot(spec), parameters=count,
                          **parameter_match(po_total, count)))
     winner = min(rows, key=lambda r: (r["absolute_difference"], r["mlp_hidden"]))
     if not winner["matched"]:
-        raise ValueError(f"jepa_wm_small 在 {tier['name']} 档配不上 PO（{po_total}）：三个候选里最近的差 {winner['relative_difference']:.2%}，"
+        raise ValueError(f"{condition} 在 {tier['name']} 档配不上 PO（{po_total}）：三个候选里最近的差 {winner['relative_difference']:.2%}，"
                          "超过 1%；不放宽，改 configs/train/scale_baselines.yaml 的候选")
     return dict(**parameter_match(po_total, winner["parameters"]), tier=tier["name"], mlp_hidden=winner["mlp_hidden"],
                 selected=winner["spec"], candidates=rows, selection="minimum_absolute_parameter_difference_then_smaller_hidden",
                 scale_baselines_config_sha256=data.cache.file_sha(ROOT/SCALE_BASELINES_CONFIG))
+
+
+def choose_jepa_wm() -> dict | None:
+    """TIERB：choose_wm("jepa_wm_small")（以前的入口，调用者和测试不变）。"""
+    return choose_wm("jepa_wm_small")
+
+
+def choose_dino_wm() -> dict | None:
+    """TIERDW：choose_wm("dino_wm_small")。"""
+    return choose_wm("dino_wm_small")
 
 
 # CTX32 第二阶段：A6（jepa_wm_small）读上下文的三种接法，等 Jerry 的卡定（2026-12-16 卡：0 = 和 TF 一样加 ξ（推荐），1 = ξ 加原生
@@ -298,11 +327,12 @@ def ac_history(condition: str) -> bool:
 
 
 def ac_spec(condition: str):
-    """TIERB：当前变体下 AC 类条件的规格。规模档位下 jepa_wm_small 是 choose_jepa_wm 选出的按档放大版，其余（以及基础规模）都是
-    ac_baseline.spec_for（以前的写法）。建模型（ac_training.build）、预登记、跨版本读检查点（addon.v7load）都经这里，保证同一个规格。"""
+    """TIERB：当前变体下 AC 类条件的规格。规模档位下 jepa_wm_small（TIERB）、dino_wm_small（TIERDW）是 choose_wm 选出的按档放大版，
+    其余（以及基础规模）都是 ac_baseline.spec_for（以前的写法）。建模型（ac_training.build）、预登记、跨版本读检查点（addon.v7load）
+    都经这里，保证同一个规格。"""
     from po_jepa import ac_baseline
-    if condition == "jepa_wm_small" and check.is_v7() and check.scale_tier() is not None:
-        return ac_baseline.ACSpec(**choose_jepa_wm()["selected"])
+    if condition in SCALE_BASELINE_WM and check.is_v7() and check.scale_tier() is not None:
+        return ac_baseline.ACSpec(**choose_wm(condition)["selected"])
     return ac_baseline.spec_for(condition)
 
 
@@ -345,10 +375,12 @@ def preregister():
         from po_jepa import ac_baseline, datasets
         counts = _ac_parameter_counts()
         jepa_wm = choose_jepa_wm()   # TIERB：档位下 jepa_wm_small 按档放大（基础规模 None，预登记逐键不变）
+        dino_wm = choose_dino_wm()   # TIERDW：dino_wm_small 同理
         specs = {c: None for c in AC_CONDITIONS}
-        if jepa_wm is not None:
-            counts = dict(counts, jepa_wm_small=jepa_wm["transformer_parameters"])
-            specs["jepa_wm_small"] = ac_baseline.ACSpec(**jepa_wm["selected"])
+        for condition, chosen in (("jepa_wm_small", jepa_wm), ("dino_wm_small", dino_wm)):
+            if chosen is not None:
+                counts = dict(counts, **{condition: chosen["transformer_parameters"]})
+                specs[condition] = ac_baseline.ACSpec(**chosen["selected"])
         extra = dict(protocol="v7", dataset=datasets.active().tag, updates=check.v7_updates(),
                      early_stopping=early_stopping_config(), checkpoint_retention=checkpoint_retention_config(),
                      ac_parameters=counts, ac_baselines={c: ac_baseline.describe(c, specs[c]) for c in AC_CONDITIONS},
@@ -362,6 +394,7 @@ def preregister():
         if check.scale_tier() is not None:   # SCALE：档位的配置文件摘要也进预登记（base 时没有这个键）
             extra["scale_config_sha256"] = data.cache.file_sha(ROOT/"configs/train/scale.yaml")
             extra["jepa_wm_scale"] = jepa_wm   # TIERB：按档放大的 JEPA-WM 的选法、候选和配置文件摘要（base 时没有这个键）
+            extra["dino_wm_scale"] = dino_wm   # TIERDW：按档放大的 DINO-WM 的选法、候选和配置文件摘要（base 时没有这个键）
         if check.v7_variant().get("expansion_budget_rule") == "sim":   # CTX：L 的仿真器规则、算出的 L 和各数据集的表（关时没有这个键）
             extra["expansion_budget_rule"] = dict(rule="L = max(floor, margin x max simulator rate over the training datasets)",
                                                   **check.simulator_expansion_budget())

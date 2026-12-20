@@ -164,8 +164,11 @@ SCALE_REFERENCE_CONDITIONS = ("identity",)
 #   jepa_wm_small（A6，JEPA-WM 配方的参数匹配版）：宽、头、层取同档 TF（scale.yaml），前馈隐层宽从 configs/train/scale_baselines.yaml
 #     的三个预登记候选里按“和本档 PO 参数差最小、差 ≤ 1%”选（comparison.choose_jepa_wm），训练配方（4 帧片段、teacher forcing + 2 步
 #     滚动、学习率、权重衰减）和基础档相同。
-# 两者和 SCALE_CONDITIONS 分开列，阶梯的条件集合和以前的测试、任务表不变。DINO-WM、AC-small、官方 AC 在档位下仍没有配法，照旧拒绝。
-SCALE_BASELINE_CONDITIONS = ("transformer_consistency", "jepa_wm_small")
+#   dino_wm_small（TIERDW，2026-12-20，Jerry 00:49 UTC 定外部基线做同档位版本；DINO-WM 特征拼接配方的参数匹配版）：宽、头、层取同档 TF，
+#     每头维数 = 宽 / 头，前馈隐层宽同样从 scale_baselines.yaml 的三个预登记候选里按参数差最小、≤ 1% 选（comparison.choose_wm），
+#     训练配方（4 帧片段、只做 teacher forcing、学习率、权重衰减、动作嵌入 10 维、sincos）和基础档相同。
+# 这几个和 SCALE_CONDITIONS 分开列，阶梯的条件集合和以前的测试、任务表不变。AC-small、官方 AC 在档位下仍没有配法，照旧拒绝。
+SCALE_BASELINE_CONDITIONS = ("transformer_consistency", "jepa_wm_small", "dino_wm_small")
 # TIERB：正式方法（整体流结构 --structure lf/lf-drive、空间一致性结构 --space-structure）的档位根里也放行这几个对照和 identity，
 # Stage 1 的 2×2（LF、TF × 加不加一致性）和 JEPA-WM 臂因此在同一个结果根、同一份标定（σ_z）、同一份预登记里。TF、JEPA-WM 的结构不读
 # 这两个开关（TF 只在 dg 打开时多块内一阶矩读入，和 SSTR2 的写法相同），所以和放在现结构根里是同一个模型。只在档位下放行：基础规模的
@@ -859,7 +862,7 @@ def scale_tier() -> dict | None:
 def require_scale_allowed(condition: str | None) -> None:
     """SCALE：档位下只有 SCALE_CONDITIONS 能建模型（主结构的 full、no_consistency、同规模 TF 和只有画图部分）；condition=None（标定类命令）放行。
     LSCORE：另放行不建模型的参照 SCALE_REFERENCE_CONDITIONS（identity）。SPLIT：另放行两个单项消融 SCALE_SPLIT_CONDITIONS。
-    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。TIERB：另放行 SCALE_BASELINE_CONDITIONS（TF 加一致性、JEPA-WM 按档放大）。"""
+    MS：另放行 SCALE_ADDON_CONDITIONS（po_jepa_rollout_sup）。TIERB：另放行 SCALE_BASELINE_CONDITIONS（TF 加一致性、JEPA-WM 按档放大；TIERDW 加 DINO-WM 按档放大）。"""
     configured = (*SCALE_CONDITIONS, *SCALE_SPLIT_CONDITIONS, *SCALE_ADDON_CONDITIONS, *SCALE_BASELINE_CONDITIONS)
     if condition is not None and "scale" in v7_variant() and condition not in (*configured, *SCALE_REFERENCE_CONDITIONS):
         raise ValueError(f"规模档位（{SCALE_ENV}）下不能建条件 {condition}：档位只给 {', '.join(configured)} "
@@ -906,7 +909,7 @@ def require_bounded_expansion_allowed(condition: str | None) -> None:
     variant = v7_variant()
     if condition in ("matched_transformer", "painter_only", *SCALE_REFERENCE_CONDITIONS, *SCALE_BASELINE_CONDITIONS) and "scale" in variant:
         return   # SCALE：规模档位下同规模 TF 和主结构同一个变体（TF 的形状由档位决定，见 scale.yaml 的说明）；AUDIT1 #7 的 painter_only、LSCORE 的 identity 同理
-                 # TIERB：TF 加一致性（同档 TF 的模型）、按档放大的 JEPA-WM 同理
+                 # TIERB：TF 加一致性（同档 TF 的模型）、按档放大的 JEPA-WM 同理；TIERDW：按档放大的 DINO-WM 同理
     if condition == "matched_transformer" and (scene_on(variant) or datasets.mixture() is not None):
         return   # CTX：TF 拿同样的上下文帧、时间和混合数据，和主结构同一个变体（结构门在 require_structure_allowed 另核）
     allowed = (*BOUNDED_EXPANSION_CONDITIONS, *BOUNDED_EXPANSION_ADDON_CONDITIONS)
