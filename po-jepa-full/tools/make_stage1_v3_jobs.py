@@ -72,8 +72,8 @@ PENDING = {
     "P2-ACTCHK": "tools/action_check.py on system-level runs (reads the mixture from job.json, one table per scene) is on P2",
     "E2": "tools/exam_e2.py (exam measurement chain) is on branch seg/E2-exam-measurement-chain",
     "E3": "tools/physics_exam_v2/answer_sheet.py, judge_exam.py and the certification command are on branch seg/E3-system-judge",
-    "WM-TIER": "JEPA-WM and DINO-WM at the same parameter tier as LF-full and TF (thread 'scale JEPA-WM and DINO-WM baselines "
-               "to the same tier'): interface and calibration not registered yet",
+    "TIERDW": "DINO-WM at the same tier (condition dino_wm_small) is on branch seg/TIERDW-dino-wm-tiers 4a508b9, not on the "
+              "P2 line yet",
     "WMS": "planning evaluation (tools/make_wms_jobs.py) is on branch seg/WMS-c-on-V14, not merged",
 }
 DRAFT_PREFIX = "# PENDING"
@@ -140,8 +140,8 @@ class Arm:
 ARMS = {a.name: a for a in (
     Arm("lf_full", "po_jepa_full", "LF-full (the method: --structure lf)", "required", False),
     Arm("tf", "matched_transformer", "TF (matched Transformer)", "required", True),
-    Arm("jepa_wm", "jepa_wm_small", "JEPA-WM at the same tier", "wm", True, pending=("WM-TIER",)),
-    Arm("dino_wm", "dino_wm_small", "DINO-WM at the same tier", "wm", True, pending=("WM-TIER",)),
+    Arm("jepa_wm", "jepa_wm_small", "JEPA-WM at the same tier", "wm", True),
+    Arm("dino_wm", "dino_wm_small", "DINO-WM at the same tier", "wm", True, pending=("TIERDW",)),
     Arm("lf_no_consistency", "po_jepa_no_consistency", "LF-no-consistency (2x2)", "factorial", False),
     Arm("tf_consistency", "transformer_consistency", "TF+consistency (2x2)", "factorial", True, addon=True),
 )}
@@ -662,8 +662,8 @@ def stage_train(t, a, p, counts, runs):
                 t.add(f"python run.py calibrate-addon {data} {upd} {flags} --base-calibration local --features-root "
                       f"{feats(p)} --device cuda:0 --output {root}/calibrate-addon/{u}", (*pend, "P2-ADDON"))
         if any(ARMS[n].block == "wm" for n, _, _ in main):
-            t.comment("JEPA-WM / DINO-WM at the same tier: their calibration (if any) and tier flags come from the thread that "
-                      "scales them; until registered their lines below are PENDING[WM-TIER].")
+            t.comment("JEPA-WM (jepa_wm_small) and DINO-WM (dino_wm_small) at the same tier: same line as LF-full and TF with "
+                      "only the condition changed; they read the root's calibration and need no add-on calibration.")
     t.segment("S1V3-D", f"training + evaluation (GPU, {len(main)} trainings" + ("" if a.reserve else
               f" and {len(units)} identity evaluations") + "; three runs share one GPU)")
     for n, u, s in main:

@@ -140,7 +140,7 @@ def test_every_stage_writes_a_draft(tmp_path, profile):
 
 def test_formal_table_refuses_unmerged_interfaces(tmp_path):
     err = _run("--stage", "train", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
-    assert "WM-TIER" in err and "--draft" in err
+    assert "TIERDW" in err and "--draft" in err
 
 
 def test_counts_come_from_the_learning_curve(tmp_path):

@@ -20,7 +20,7 @@ Manifest blocks (`--blocks`, default `required,wm,tabletop`):
 
 - `required`: LF-full (`po_jepa_full`, `--structure lf`) and TF (`matched_transformer`) x seeds 1703-1705 x six units.
 - `wm`: JEPA-WM (`jepa_wm_small`) and DINO-WM (`dino_wm_small`) at the same tier (Jerry 2026-12-20 00:49 UTC: required arms).
-  Their lines are `PENDING[WM-TIER]` until the thread that scales them registers the interface.
+  Same line as LF-full and TF with only the condition changed; JEPA-WM is ready, DINO-WM is `PENDING[TIERDW]`.
 - `factorial` (optional, compute request Optional 1): LF-no-consistency and TF+consistency; adds `calibrate-addon`.
 - `tabletop` (Jerry 2026-12-20 00:47 UTC, option 乙): LF-full and TF, 3m, seeds 1703-1705, 20000 updates; identity; the test
   split and the four held-out families by `run.py transfer --test-variant pairs=0,family=<f>`; v7 windows (33-frame clips
@@ -65,7 +65,7 @@ do not change (tested).
   the factorial block is off by default).
 - `P2-ACTCHK`: `tools/action_check.py` on system-level runs.
 - `E2`, `E2-SEEDS` (certification MC and outer seeds, to be registered in `e2.constants`), `E3` (all 122 E3 lines of both
-  profiles were checked against the parsers of seg/E3-system-judge 6767ba38), `WM-TIER`, `WMS`.
+  profiles were checked against the parsers of seg/E3-system-judge 6767ba38), `TIERDW`, `WMS`.
 
 Without `--draft` the generator refuses to write a table that has such lines. Remove a key when its branch is merged and the
 tests pass against it. The branch sits on seg/LC2-learning-curve-scripts (d4966822), which sits on seg/P2-system-training.
