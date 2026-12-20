@@ -389,9 +389,9 @@
       "sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
       "source_commit": "8b0d68563f6c2677bf2ff73faa65b74820a1ed4f",
       "operation": "v4_modified",
-      "candidate_sha256": "dc29aaa01c2ffb6622885e9145cac419277b990ae698be50d95523b20df9cd74",
+      "candidate_sha256": "9981d7cf0e46a45118980347685acb18fd9b762f4fe70f38d71148db2774bbd4",
       "comment_cleanup_baseline_sha256": "47c72b003945af5282a9011567f8b8e9aa42f04a7764c357f3124f8ffc7a9f81",
-      "executable_ast_sha256": "8d12f18e08f9fae73a0b8abbf9feb1249d3e9ee58161e840029c80a10dea5f6e",
+      "executable_ast_sha256": "6646d3e71f80fc04b0725b1376c1f7b532674b9668a6134cdc1917b46deeaf88",
       "prior_operation": "existing_v3_runtime",
       "v4_previous_candidate_sha256": "4ebdda70a82b8a8bf63d6a7d0d1d1c8165040f89ec5a4e11516b63a059783418",
       "v7_previous_candidate_sha256": "0f28f0bd0fb535dc8231e8ae5ac0c12fd9bf8500f4c31d27f4e6659ab1b059df"
