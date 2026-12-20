@@ -917,10 +917,13 @@ def stage_pack(t, a, p):
     paths = [f"{p.results}/{x}" for x in ("code-pin", "manifest", "lc-decisions", "collapse", "exam/certification",
                                            "exam/judgement", "exam/expected.json")]
     paths += [f"{results_root(p)}/summary-stage1v3", f"{results_root(p)}/calibrate", f"{results_root(p)}/action-check"]
+    pend = ()
     if "tabletop" in a.blocks:
         paths.append(f"{p.results}/tabletop-{root_tag()}/summary-stage1v3")
+        # Codex STAGE1V3-fix2 P2-1: the smoke tabletop summary is blocked, so the pack that reads it waits as well
+        pend = ("TT-SMOKE-SUBSET",) if p.smoke else ()
     t.add("python tools/pack_results.py pack " + " ".join(paths) + f" --output {p.results}/stage1v3-{p.name}.pack.sqlite "
-          "--exclude '*.pt' --exclude '*.npy'")
+          "--exclude '*.pt' --exclude '*.npy'", pend)
 
 
 # ---------------------------------------------------------------- code pin (Stage 1 prereg v1.2 note seven, item 30)

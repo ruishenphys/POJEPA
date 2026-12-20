@@ -106,8 +106,29 @@ profiles, at every count, also when all final counts are <= 1600). P2 provides `
 enumerates the ids of the extended spec (registry validation and test ids plus, per scene, the first `final_counts[scene]`
 training ids of `multi_scene_ids.json`) and writes all of them to `report.json` `records` (with `train_count` recorded),
 never falling back to the registry 2000; N resolved by the same function `lc_generate_encode` uses (one resolver, shared).
-Acceptance: with final counts 1600 x 4 scenes, the report covers the 6400 per-scene training ids the formal
-`run.py run --scene-train-counts` line selects (the Codex probe's "4800 ids are not encoded" becomes 0).
+Acceptance: with final counts 1600 x 4 scenes, the report's records contain (as a subset of the prefix) the 6400
+per-scene training ids the formal `run.py run --scene-train-counts` line selects (the Codex probe's "4800 ids are not
+encoded" becomes 0).
+
+Finalize inventory rule (Codex STAGE1V3-fix2 P2-2; the option chosen is the prefix superset):
+- `--train-count N` of a mixed generator is the generator-prefix length, not a per-scene count. finalize records the
+  whole prefix: the first N training ids of the generator in `textbook.train_ids` order, a superset of every per-scene
+  subset, plus the fixed validation and test ids. finalize never enumerates the exact per-scene subset.
+- The exact per-scene subset is resolved by every consumer (`run.py --scene-train-counts`, the calibration of A) from
+  that prefix with `learning_curve_io.resolve_train_ids(generator, final_counts, label_of, N)`: per scene, the first
+  `final_counts[scene]` ids of that scene in generator order. `configs/splits/multi_scene_ids.json` holds per-scene id
+  lists (1600 training / 200 validation / 200 test per scene); P2 checks that each scene's training list equals the first
+  1600 ids of that scene in this order (counts above 1600 continue in the same order beyond the list) and that the
+  validation and test ids are the per-scene 200 / 200 of the file, the same for every N and every count.
+- One resolver for N: `lc_generate_encode.encode_generator` (start `min(MAX_TRAIN, ceil(max count x scenes x 1.15))`,
+  grown until `resolve_train_ids` succeeds), and its finalize uses the grown N. Lifting `P2-MIX-FINAL` therefore
+  replaces the mixed generator's `encode_v7.py ... --train-count <max count>` lines with `lc_generate_encode.py` (encode,
+  resolve, grow, finalize with the same N); a raw max per-scene count is not a valid N.
+- Two decisions with the same N (1600 x 4 and 800/1600/1600/1600 both start at 7360) give the same finalize argv and
+  report by design and differ only at the consumer (6400 vs 5600 ids). A scene the prefix cannot fill (at MAX_TRAIN) is
+  a ValueError; there is no fallback to the registry 2000.
+- Acceptance adds: unequal counts, a short initial prefix that grows, validation / test ids unchanged across N, and the
+  failure on a missing id.
 
 Related P2 interfaces of the same bundle: `encode_v7 --train-count/--eval-count` (`P2-ENC-COUNT`), reserved seeds 1706/1707
 (`P2-RESERVE`); `run.py --no-test-eval` is not used by this table.
@@ -143,9 +164,16 @@ What is checked is the table and its parsers / gates, not an end-to-end run: no 
 - F: smoke isolation checks the effective roots after `resolve()`, defaults included.
 - A, B: blocked on P2 with the contract above.
 
+## Fixes after Codex STAGE1V3-fix2 (fix3)
+
+- P2-1: the smoke pack, which reads the blocked tabletop summary, is `PENDING[TT-SMOKE-SUBSET]` too (the formal pack stays
+  ready).
+- P2-2: the finalize inventory rule above (prefix superset, the consumer resolves the per-scene subset, one N resolver).
+- P3-1: the action-check wrapper refuses `--job`, `--job=...` and the argparse abbreviations `--j` / `--jo` after `--`.
+
 ## Tests
 
-`tests/test_stage1_v3_jobs.py` (30 collected): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
+`tests/test_stage1_v3_jobs.py` (33 collected): units follow textbook.SCENES; manifest runs, contingency and replacement arms; the smoke
 profile leaves the formal numbers alone; every stage of both profiles writes a draft with unique segments and outputs; 32-tick
 context on every system line and never on tabletop; counts come from the learning-curve decision and bad decisions are
 refused; replacement lines and refusals; every ready `run.py` line of encode, calibrate and train (both profiles) passes

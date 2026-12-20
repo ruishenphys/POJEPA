@@ -616,6 +616,46 @@ def test_mixed_generator_inventory_stays_blocked_on_p2(tmp_path):
     assert "P2-MIX-FINAL" in _run("--stage", "encode-final", "--lc-decisions", str(_decisions(tmp_path)), ok=False)
 
 
+def test_smoke_pack_waits_for_the_tabletop_summary():
+    """fix3 P2-1: the smoke pack reads the blocked tabletop summary, so it is PENDING[TT-SMOKE-SUBSET]; without --draft the
+    smoke table is refused with empty stdout; the formal pack stays ready."""
+    r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/make_stage1_v3_jobs.py"), "--stage", "pack", "--profile",
+                        "smoke"], env=_env(), capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode != 0 and r.stdout == "" and "TT-SMOKE-SUBSET" in r.stderr
+    pack = [(c, k) for c, k in _commands(_run("--stage", "pack", "--profile", "smoke", "--draft")) if "pack_results.py" in c]
+    assert len(pack) == 1 and "/tabletop-" in pack[0][0] and pack[0][1] == {"TT-SMOKE-SUBSET"}
+    formal = [(c, k) for c, k in _commands(_run("--stage", "pack")) if "pack_results.py" in c]
+    assert len(formal) == 1 and "/tabletop-" in formal[0][0] and not formal[0][1]
+
+
+def test_action_check_wrapper_refuses_every_job_spelling(tmp_path):
+    """fix3 P3-1: --job, --job=..., and the argparse abbreviations --j / --jo (with or without '=') are refused after '--';
+    other options pass through."""
+    run = tmp_path/"newton"/"seed1703"/"matched_transformer"
+    run.mkdir(parents=True)
+    for bad in (["--job", "x"], ["--job=x"], ["--jo=x"], ["--jo", "x"], ["--j", "x"], ["--j=x"]):
+        with pytest.raises(SystemExit):
+            col.action_check_argv(run, "tf", ["--split", "validation", *bad])
+    argv = col.action_check_argv(run, "tf", ["--split", "validation", "--output", "o.json"])
+    assert argv.count("--job") == 1 and not any(col.guards_job(x) for x in argv[argv.index("--job")+2:])
+    assert not col.guards_job("--json") and not col.guards_job("-j") and not col.guards_job("--")
+
+
+def test_segment_doc_states_the_finalize_inventory_rule():
+    """fix3 P2-2: the P2 contract names the finalize inventory rule: N = generator-prefix length, the report keeps the
+    whole prefix (superset), consumers resolve the per-scene subset with resolve_train_ids, multi_scene_ids.json's
+    1600/200/200 lists, one N resolver (lc_generate_encode), no fallback to the registry 2000."""
+    doc = (ROOT/"docs"/"segments"/"STAGE1_V3.md").read_text(encoding="utf-8")
+    section = doc.split("## Contract STAGE1-V3 needs from P2")[1].split("\n## ")[0]
+    rule = section.split("Finalize inventory rule")[1]
+    for phrase in ("generator-prefix length", "superset", "never enumerates the exact per-scene subset",
+                   "learning_curve_io.resolve_train_ids(generator, final_counts, label_of, N)",
+                   "configs/splits/multi_scene_ids.json", "1600 training / 200 validation / 200 test per scene",
+                   "lc_generate_encode.encode_generator", "a raw max per-scene count is not a valid N",
+                   "6400 vs 5600", "no fallback to the registry 2000"):
+        assert phrase in " ".join(rule.split()), phrase
+
+
 def test_segment_doc_matches_the_code():
     """G: the segment doc names exactly the generator's PENDING keys and the smoke profile's counts."""
     import re

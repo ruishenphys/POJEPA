@@ -381,6 +381,13 @@ def write_outputs(out, runs, plans, reserve, problems, refs):
     (out/"collapse.md").write_text("\n".join(lines)+"\n", encoding="utf-8")
 
 
+def guards_job(token) -> bool:
+    """True when argparse (allow_abbrev) would read `token` as action_check.py's --job: --job, --job=X and the prefixes
+    --j / --jo, with or without '=X' (Codex STAGE1V3-fix2 P3-1)."""
+    name = str(token).split("=", 1)[0]
+    return name.startswith("--") and len(name) > 2 and "--job".startswith(name)
+
+
 def action_check_argv(run_dir, arm, rest) -> list:
     """tools/action_check.py run on the run's selected attempt (Codex STAGE1V3-1c E): the same attempt whose directories
     read_report accepts as job_dir, resolved when the line runs (run_jobs.py rewrites no positional run directory)."""
@@ -389,8 +396,9 @@ def action_check_argv(run_dir, arm, rest) -> list:
     start = selected_attempt(run_dir)
     if start is None:
         raise SystemExit(f"{run_dir}: no training attempt (neither the run nor a -resumeN directory exists)")
-    if "--job" in rest:
-        raise SystemExit("--action-check chooses --job itself (the selected attempt); do not pass it after '--'")
+    if any(guards_job(x) for x in rest):
+        raise SystemExit("--action-check chooses --job itself (the selected attempt); do not pass it after '--' "
+                         "(neither --job, --job=..., nor an abbreviation such as --jo)")
     return [sys.executable, str(TOOLS/"action_check.py"), "run", "--job", str(start), *rest]
 
 
