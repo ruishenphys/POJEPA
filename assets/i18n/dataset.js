@@ -9,16 +9,16 @@ SITE.add({
   "zh": "每一个动作都看得见的物理数据集"
  },
  "dataset.subtitle": {
-  "en": "17 classical-mechanics scenes, from one sliding puck to coupled oscillators, ordered like a mechanics textbook. Each scene hides its coefficients (mass, friction, stiffness), and every push is calibrated to leave a visible trace.",
-  "zh": "17 个经典力学场景，从一个滑动的冰球排到耦合振子，顺序和力学教材一致。每个场景都把系数（质量、摩擦、劲度）藏起来，每一推都按标定保证在画面上留下看得见的后果。"
+  "en": "19 classical-mechanics scenes, from one sliding puck to coupled oscillators, ordered like a mechanics textbook. Each scene hides its coefficients (mass, friction, stiffness), and every push is calibrated to leave a visible trace.",
+  "zh": "19 个经典力学场景，从一个滑动的冰球排到耦合振子，顺序和力学教材一致。每个场景都把系数（质量、摩擦、劲度）藏起来，每一推都按标定保证在画面上留下看得见的后果。"
  },
  "dataset.meta": {
   "en": "Specification v1.4 · December 2026 · scene parameters checked in simulation (open points listed per scene); the full dataset is not yet generated, encoded or trained on",
   "zh": "规格 v1.4 · 2026 年 12 月 · 场景参数已在仿真里核对（未决点逐场景列出）；完整数据集还没生成、编码，也还没训练"
  },
  "dataset.status_top": {
-  "en": "<b>Status.</b> The specification and all scene parameters below are checked in simulation; the code is pending an external code review. Two spring-network scenes (dumbbell, triangle) are being revised to use paired, equal and opposite pushes; their videos show the version before that change. All numbers are simulation checks, not training results.",
-  "zh": "<b>现状。</b>下面的规格和各场景参数都已在仿真里核对过，代码待外部代码审核。弹簧网络的两个场景（哑铃、三角）正在改成“两盘等大反向推力”，它们的视频还是改之前的版本。文中数字都是仿真核对，不是训练结果。"
+  "en": "<b>Status.</b> The specification and all scene parameters below are checked in simulation. The generators of systems 1–3, 5 and the double well were merged into the main code on 18 Dec; the two rotation scenes (system 4, added 19 Dec) are reviewed and waiting to be merged. In the two spring-network scenes (dumbbell, triangle) every second push now reverses the previous one on the same disc (decided 18 Dec), so the network is not driven into the walls; their videos still show the version before that change. All numbers are simulation checks, not training results.",
+  "zh": "<b>现状。</b>下面的规格和各场景参数都已在仿真里核对过。系统 1–3、5 和双井的生成器 12-18 已合入主代码；两个转动场景（系统 4，12-19 加入）已审核、待合入。弹簧网络的两个场景（哑铃、三角）改成“同盘来回推”：每第二段推力是上一段在同一个盘上的反向（12-18 定），不再把网络推到墙上；它们的视频还是改之前的版本。文中数字都是仿真核对，不是训练结果。"
  },
  "dataset.toc_h": {
   "en": "Contents",
@@ -52,9 +52,13 @@ SITE.add({
   "en": "Scenes · System 3 · Momentum and collisions",
   "zh": "场景 · 系统 3 · 动量和碰撞"
  },
+ "dataset.toc_sys-rotation": {
+  "en": "Scenes · System 4 · Rotation",
+  "zh": "场景 · 系统 4 · 转动"
+ },
  "dataset.toc_sys-oscillations": {
-  "en": "Scenes · System 4 · Oscillations",
-  "zh": "场景 · 系统 4 · 振动"
+  "en": "Scenes · System 5 · Oscillations",
+  "zh": "场景 · 系统 5 · 振动"
  },
  "dataset.toc_appended": {
   "en": "Scenes · Appended · Double well",
@@ -101,12 +105,12 @@ SITE.add({
   "zh": "结论。"
  },
  "dataset.why_ta": {
-  "en": "The dataset is a ladder of 17 such scenes. The rest of this page shows how it is built (sections 2–4), each scene with sample videos (5–9), what the visibility rule removed (10), and what is settled (11).",
-  "zh": "数据集就是 17 个这样的场景排成的阶梯。本页下面依次讲怎么搭（第 2–4 节）、每个场景和样例视频（第 5–9 节）、可见性判据剔掉了什么（第 10 节），以及哪些已经定了（第 11 节）。"
+  "en": "The dataset is a ladder of 19 such scenes. The rest of this page shows how it is built (sections 2–4), each scene with sample videos (5–10), what the visibility rule removed (11), and what is settled (12).",
+  "zh": "数据集就是 19 个这样的场景排成的阶梯。本页下面依次讲怎么搭（第 2–4 节）、每个场景和样例视频（第 5–10 节）、可见性判据剔掉了什么（第 11 节），以及哪些已经定了（第 12 节）。"
  },
  "dataset.design_q": {
-  "en": "How are 17 scenes arranged so that results say which physics a model has learned?",
-  "zh": "17 个场景怎么排，才能让结果说明模型学到了哪一层物理？"
+  "en": "How are 19 scenes arranged so that results say which physics a model has learned?",
+  "zh": "19 个场景怎么排，才能让结果说明模型学到了哪一层物理？"
  },
  "dataset.design_p1": {
   "en": "The dataset is organised in three levels. A <b>physics framework</b> is a whole discipline (here: classical mechanics). A <b>system</b> is a unit inside a framework defined by its structure and equations. A <b>scene</b> is the smallest unit: the visible configuration, the active mechanisms and the way actions act are fixed, and trajectories of a scene differ only in continuous coefficients, initial values, action sequence, noise and appearance (exception: scenes 1.3, 2.2 and 2.3 mix trajectories with 2 or 3 bodies; each still counts as one scene). Systems follow the chapter order of OpenStax <i>University Physics</i>, Vol. 1; inside a system scenes go from simple to complex.",
@@ -216,6 +220,18 @@ SITE.add({
   "en": "Rotation",
   "zh": "转动"
  },
+ "dataset.lad_sys4": {
+  "en": "System 4",
+  "zh": "系统 4"
+ },
+ "dataset.lads_fixed_axis_wheel": {
+  "en": "motor-driven wheel",
+  "zh": "电机带轮子"
+ },
+ "dataset.lads_rolling_incline": {
+  "en": "cylinder on an incline",
+  "zh": "斜面滚圆柱"
+ },
  "dataset.lad_ch_13": {
   "en": "ch. 13",
   "zh": "第 13 章"
@@ -232,9 +248,9 @@ SITE.add({
   "en": "Oscillations",
   "zh": "振动"
  },
- "dataset.lad_sys4": {
-  "en": "System 4",
-  "zh": "系统 4"
+ "dataset.lad_sys5": {
+  "en": "System 5",
+  "zh": "系统 5"
  },
  "dataset.lads_spring_oscillator": {
   "en": "mass on a spring",
@@ -273,8 +289,8 @@ SITE.add({
   "zh": "图 1."
  },
  "dataset.lad_cap": {
-  "en": "<b>The scene order follows the textbook.</b> Each highlighted block is a group of related textbook chapters and becomes one <i>system</i>; within a system, scenes go from simple to complex by changing the number of bodies, how the action acts, or how bodies are coupled. Grey chapters are planned but not in the first batch. Scene 3.5 (spin from friction) already touches rotation (ch. 10). This is a mapping of chosen topics, not a full table of contents. Click a scene to jump to it.",
-  "zh": "<b>场景顺序跟着教材走。</b>每个高亮块是一组相关的教材章节，对应一个<i>系统</i>；系统里的场景由简到繁，每次改变物体数、动作的作用方式或物体间的耦合。灰色章节已列入计划，不在第一批。场景 3.5（摩擦带转）已经涉及转动（第 10 章）。这是选题和章节的对应，不是完整目录。点场景可跳转。"
+  "en": "<b>The scene order follows the textbook.</b> Each highlighted block is a group of related textbook chapters and becomes one <i>system</i>; within a system, scenes go from simple to complex by changing the number of bodies, how the action acts, or how bodies are coupled. Grey chapters are planned but not in the first batch. Rotation (system 4) has two scenes in the first batch; rolling in a bowl follows later. This is a mapping of chosen topics, not a full table of contents. Click a scene to jump to it.",
+  "zh": "<b>场景顺序跟着教材走。</b>每个高亮块是一组相关的教材章节，对应一个<i>系统</i>；系统里的场景由简到繁，每次改变物体数、动作的作用方式或物体间的耦合。灰色章节已列入计划，不在第一批。转动（系统 4）第一批有两个场景，碗里滚留到以后。这是选题和章节的对应，不是完整目录。点场景可跳转。"
  },
  "dataset.tab_sys_cap": {
   "en": "Systems and scenes",
@@ -329,26 +345,38 @@ SITE.add({
   "zh": "动量守恒，恢复系数，多体碰撞"
  },
  "dataset.sys3_n": {
+  "en": "Rotation (ch. 10–11)",
+  "zh": "转动（第 10–11 章）"
+ },
+ "dataset.sys3_s": {
+  "en": "motor-driven wheel · cylinder rolling on an incline",
+  "zh": "电机带动的定轴轮子 · 斜面上滚的圆柱"
+ },
+ "dataset.sys3_l": {
+  "en": "τ = Iα, bearing damping; rolling v = ωr, rolling acceleration g sin θ / (1 + I/mr²), slipping friction",
+  "zh": "τ = Iα，轴承阻尼；滚动 v = ωr，滚动加速度 g sin θ / (1 + I/mr²)，打滑摩擦"
+ },
+ "dataset.sys4_n": {
   "en": "Oscillations (ch. 15)",
   "zh": "振动（第 15 章）"
  },
- "dataset.sys3_s": {
+ "dataset.sys4_s": {
   "en": "spring oscillator · pendulum · dumbbell · open chain · spring triangle",
   "zh": "弹簧振子 · 单摆 · 哑铃 · 开链 · 弹簧三角"
  },
- "dataset.sys3_l": {
+ "dataset.sys4_l": {
   "en": "T = 2π√(m/k), T = 2π√(L/g), damping, normal modes",
   "zh": "T = 2π√(m/k)、2π√(L/g)，阻尼，简正模"
  },
- "dataset.sys4_n": {
+ "dataset.sys5_n": {
   "en": "Appended (beyond the textbook)",
   "zh": "附加（超出基础教材）"
  },
- "dataset.sys4_s": {
+ "dataset.sys5_s": {
   "en": "double well",
   "zh": "双井"
  },
- "dataset.sys4_l": {
+ "dataset.sys5_l": {
   "en": "overdamped motion, bistability",
   "zh": "过阻尼运动，双稳态"
  },
@@ -361,12 +389,12 @@ SITE.add({
   "zh": "<b>一个训练样本是什么。</b>一个场景生成很多条轨迹；每条轨迹是一段 16 秒的视频，每个 tick 一个动作。训练和考卷都把它切成窗口：模型先读 32 tick 的上下文（画面和动作），再只凭未来的动作预测接下来 8 或 16 个 tick。隐藏的系数只能从上下文里推断；每个场景都检查过上下文能否辨识出对预测有影响的系数。只通过某个事件起作用的系数（如碰撞的恢复系数），只有上下文里发生过这个事件才辨识得出。"
  },
  "dataset.design_p2": {
-  "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later textbook topics (work and energy, rotation, general gravitation beyond uniform gravity, waves) are listed but not scheduled for the first batch; the 3-D tabletop simulator is a separate tool with its own page.",
-  "zh": "每条轨迹 64 个控制 tick（每 tick 0.25 秒，共 16 秒），画面 256 × 256 像素；模型先读登记的 32 tick 上下文再预测，系数不告诉模型。每个训练场景起步 2000 条（训练 1600 / 验证 200 / 测试 200）；学习曲线显示没饱和就往训练里加。教材后面的主题（功和能、转动、匀强重力以外的一般引力、波）已列进目录，不在第一批；三维桌面仿真器是另一件工具，有自己的页面。"
+  "en": "Every trajectory is 64 control ticks (0.25 s per tick, 16 s) rendered at 256 × 256 px; models read a registered 32-tick context before they predict, and the coefficients are never given to the model. Each training scene starts with 2,000 trajectories (1,600 train / 200 validation / 200 test); more training trajectories are added if a learning curve says the scene is not saturated. Later textbook topics (work and energy, further rotation scenes such as rolling in a bowl, general gravitation beyond uniform gravity, waves) are listed but not scheduled for the first batch; the 3-D tabletop simulator is a separate tool with its own page.",
+  "zh": "每条轨迹 64 个控制 tick（每 tick 0.25 秒，共 16 秒），画面 256 × 256 像素；模型先读登记的 32 tick 上下文再预测，系数不告诉模型。每个训练场景起步 2000 条（训练 1600 / 验证 200 / 测试 200）；学习曲线显示没饱和就往训练里加。教材后面的主题（功和能、碗里滚等更多转动场景、匀强重力以外的一般引力、波）已列进目录，不在第一批；三维桌面仿真器是另一件工具，有自己的页面。"
  },
  "dataset.design_ta": {
-  "en": "Four textbook systems (16 scenes) plus one appended scene; within a system, scenes get harder step by step.",
-  "zh": "四个教材系统（16 个场景）加一个附加场景；系统内的场景一步步变难。"
+  "en": "Five textbook systems (18 scenes) plus one appended scene; within a system, scenes get harder step by step.",
+  "zh": "五个教材系统（18 个场景）加一个附加场景；系统内的场景一步步变难。"
  },
  "dataset.actions_q": {
   "en": "How are actions chosen so that a model cannot cheat and every push matters?",
@@ -509,6 +537,10 @@ SITE.add({
   "zh": "按播放前的静图：最后一帧，叠上每个物体的完整路径（颜色和物体相同），每个 tick 一个点（点距越大越快），空心方框是起点，受推物体在被推的 tick 上加红圈，下方是整段的速度曲线。"
  },
  "dataset.leg8": {
+  "en": "<b>Rotation scenes (system 4):</b> a curved red arrow is a motor torque. The trail follows the white marker dot (amber, or cyan on a red or orange body) and, on the incline, also the cylinder's centre (cylinder colour); a marker moving on a circle shows the turning. The speed panel shows the speed of these points; on the incline an orange bar on the time axis marks the ticks when the cylinder slips.",
+  "zh": "<b>转动场景（系统 4）：</b>弯的红箭头是电机力矩。尾迹跟着白色标记点（琥珀色；物体偏红或橙时用青色），斜面上还跟着圆柱中心（圆柱颜色）；标记点绕圈走就是在转。速度面板画的是这些点的速度；斜面视频的时间轴上橙色短条标出圆柱打滑的 tick。"
+ },
+ "dataset.leg9": {
   "en": "<b>What the model sees:</b> only the plain rendered frame (bodies, white ring on the pushed body, walls inside the picture) and the action numbers. Arrows, paths, trails, the tilt square, the strip, the speed panel and all text are drawn for readers only.",
   "zh": "<b>模型看到什么：</b>只有原始渲染画面（物体、受推物体上的白环、画面里的墙）和动作数值。箭头、路径、尾迹、倾斜框、下方条、速度面板和所有文字都只画给读者看。"
  },
@@ -1320,6 +1352,186 @@ SITE.add({
   "en": "Discs of hidden, unequal masses on an air table. Masses and restitution are visible <i>only</i> through collisions, so the first contact of each trajectory is aimed to happen inside the clip. Scenes 3.1, 3.2, 3.3 and 3.5 share one action row and one amplitude-floor table; 3.4 (bouncing balls) has its own.",
   "zh": "气垫桌上质量不等（隐藏）的圆盘。质量和恢复系数<i>只能</i>从碰撞里看出来，所以每条轨迹的第一次碰撞是瞄准的，保证发生在片内。场景 3.1、3.2、3.3、3.5 共用一行动作设定和一张最小幅值表；3.4（弹球）单独设定。"
  },
+ "dataset.fixed_axis_wheel_aria0": {
+  "en": "Sample 1 of Wheel on a fixed axle, turned by a motor: torque = moment of inertia × angular acceleration",
+  "zh": "固定轴上的轮子由电机带动：力矩 = 转动惯量 × 角加速度 样例 1"
+ },
+ "dataset.fixed_axis_wheel_cap0": {
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class A0 (constant torque or push from rest); action on in 40 of 64 ticks; largest per-tick step 6.8 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒定力矩或推力）；64 tick 里 40 个 tick 有动作；单 tick 最大位移 6.8 像素。"
+ },
+ "dataset.fixed_axis_wheel_aria1": {
+  "en": "Sample 2 of Wheel on a fixed axle, turned by a motor: torque = moment of inertia × angular acceleration",
+  "zh": "固定轴上的轮子由电机带动：力矩 = 转动惯量 × 角加速度 样例 2"
+ },
+ "dataset.fixed_axis_wheel_cap1": {
+  "en": "Sample trajectory 2, drawn the way training trajectories will be, protocol class A (push, then release); action on in 24 of 64 ticks; largest per-tick step 5.2 px.",
+  "zh": "样例第 2 条，按训练轨迹的抽法抽出，动作类 A（推一下再放手）；64 tick 里 24 个 tick 有动作；单 tick 最大位移 5.2 像素。"
+ },
+ "dataset.fixed_axis_wheel_learn_l": {
+  "en": "Learns",
+  "zh": "学什么"
+ },
+ "dataset.fixed_axis_wheel_learn_v": {
+  "en": "I θ̈ = τ0·u<sub>x</sub> − c θ̇: torque, moment of inertia, bearing damping; free spin-down",
+  "zh": "I θ̈ = τ0·u<sub>x</sub> − c θ̇：力矩、转动惯量、轴承阻尼；不加力矩时自由减速"
+ },
+ "dataset.fixed_axis_wheel_act_l": {
+  "en": "Action",
+  "zh": "动作"
+ },
+ "dataset.fixed_axis_wheel_act_v": {
+  "en": "motor torque τ0·u<sub>x</sub>, τ0 = 0.045 (u<sub>y</sub> unused)",
+  "zh": "电机力矩 τ0·u<sub>x</sub>，τ0 = 0.045（u<sub>y</sub> 不用）"
+ },
+ "dataset.fixed_axis_wheel_coef_l": {
+  "en": "Coefficients",
+  "zh": "系数"
+ },
+ "dataset.fixed_axis_wheel_coef_v": {
+  "en": "I ∈ [1, 3] (log; extrapolation to 4.5); damping c/I = 0 (35 %) or U[0, 0.06] (extrapolation 0.09); initial spin ±0.15 rad per tick",
+  "zh": "I ∈ [1, 3]（对数均匀；外推到 4.5）；阻尼 c/I 35% 为 0、其余 U[0, 0.06]（外推 0.09）；初始角速度 ±0.15 rad/tick"
+ },
+ "dataset.fixed_axis_wheel_floor_l": {
+  "en": "Amplitude floor",
+  "zh": "最小幅值"
+ },
+ "dataset.fixed_axis_wheel_floor_v": {
+  "en": "1 tick dropped; 0.31 at L = 2 down to 0.02 at L = 32",
+  "zh": "1 tick 不用；从 L = 2 的 0.31 降到 L = 32 的 0.02"
+ },
+ "dataset.fixed_axis_wheel_rest_l": {
+  "en": "Rest after push",
+  "zh": "推完停"
+ },
+ "dataset.fixed_axis_wheel_rest_v": {
+  "en": "6–10 ticks",
+  "zh": "6–10 tick"
+ },
+ "dataset.fixed_axis_wheel_acc_l": {
+  "en": "Rejected after generation",
+  "zh": "生成后剔除"
+ },
+ "dataset.fixed_axis_wheel_acc_v": {
+  "en": "training 0 of 2,000; held-out combinations 0; extrapolation 4 of 2,000",
+  "zh": "训练 2000 条丢 0 条；组合留出 0 条；外推 4 条"
+ },
+ "dataset.fixed_axis_wheel_speed_l": {
+  "en": "Fastest motion",
+  "zh": "最快运动"
+ },
+ "dataset.fixed_axis_wheel_speed_v": {
+  "en": "at most 0.43 rad per tick, below the 0.785 rad at which the four spokes would alias; marker step ≤ 19 px",
+  "zh": "最多 0.43 rad/tick，低于四根辐条会混叠的 0.785 rad；标记点每 tick 最多走 19 像素"
+ },
+ "dataset.rot_review": {
+  "en": "code reviewed, merge pending",
+  "zh": "代码已审、待合入"
+ },
+ "dataset.fixed_axis_wheel_phys": {
+  "en": "A wheel turning on a fixed axle. A motor applies a torque; the wheel's moment of inertia and its bearing friction are hidden, so the same torque spins different wheels up at different rates (τ = Iα), and a free wheel spins down at its own rate.",
+  "zh": "绕固定轴转动的轮子。电机施加力矩；轮子的转动惯量和轴承摩擦隐藏，同样的力矩让不同的轮子转快的速度不同（τ = Iα），不加力矩时轮子按自己的阻尼慢慢停下。"
+ },
+ "dataset.fixed_axis_wheel_look": {
+  "en": "The white dot on the rim is the only mark that shows the angle (the four spokes look the same every quarter turn). The curved red arrow is the motor torque; the dotted trail follows the white dot.",
+  "zh": "轮缘附近的白点是唯一能看出角度的标记（四根辐条每转四分之一圈看起来一样）。弯的红箭头是电机力矩；点状尾迹跟着白点走。"
+ },
+ "dataset.fixed_axis_wheel_title": {
+  "en": "Wheel on a fixed axle, turned by a motor: torque = moment of inertia × angular acceleration",
+  "zh": "固定轴上的轮子由电机带动：力矩 = 转动惯量 × 角加速度"
+ },
+ "dataset.rolling_incline_aria0": {
+  "en": "Sample 1 of Cylinder on a slight incline between two stops: it rolls (v = ωr) or slips when pushed or spun",
+  "zh": "两端有挡板的缓坡上的圆柱：受推或受力矩时滚动（v = ωr）或打滑 样例 1"
+ },
+ "dataset.rolling_incline_cap0": {
+  "en": "Sample trajectory 1, drawn the way training trajectories will be, protocol class E (random pushes with rests); action on in 16 of 64 ticks; largest per-tick step 5.2 px.",
+  "zh": "样例第 1 条，按训练轨迹的抽法抽出，动作类 E（随机推、推完停）；64 tick 里 16 个 tick 有动作；单 tick 最大位移 5.2 像素。"
+ },
+ "dataset.rolling_incline_aria1": {
+  "en": "Sample 2 of Cylinder on a slight incline between two stops: it rolls (v = ωr) or slips when pushed or spun",
+  "zh": "两端有挡板的缓坡上的圆柱：受推或受力矩时滚动（v = ωr）或打滑 样例 2"
+ },
+ "dataset.rolling_incline_cap1": {
+  "en": "Sample trajectory 3, drawn the way training trajectories will be, protocol class A0 (constant torque or push from rest); action on in 27 of 64 ticks; largest per-tick step 4.0 px.",
+  "zh": "样例第 3 条，按训练轨迹的抽法抽出，动作类 A0（从静止开始恒定力矩或推力）；64 tick 里 27 个 tick 有动作；单 tick 最大位移 4.0 像素。"
+ },
+ "dataset.rolling_incline_learn_l": {
+  "en": "Learns",
+  "zh": "学什么"
+ },
+ "dataset.rolling_incline_learn_v": {
+  "en": "rolling acceleration g sin θ / (1 + β) with β = I/(mr²); rolling constraint v = ωr; slipping friction; elastic bounces off the end stops",
+  "zh": "滚动加速度 g sin θ / (1 + β)，β = I/(mr²)；滚动约束 v = ωr；打滑摩擦；端挡弹性反弹"
+ },
+ "dataset.rolling_incline_act_l": {
+  "en": "Action",
+  "zh": "动作"
+ },
+ "dataset.rolling_incline_act_v": {
+  "en": "u<sub>x</sub>: push F0·u<sub>x</sub> on the centre along the track (F0 = 1); u<sub>y</sub>: motor torque τ0·u<sub>y</sub> (τ0 = 16); one of the two per segment",
+  "zh": "u<sub>x</sub>：沿轨道推圆心 F0·u<sub>x</sub>（F0 = 1）；u<sub>y</sub>：电机力矩 τ0·u<sub>y</sub>（τ0 = 16）；每段只用其中一个"
+ },
+ "dataset.rolling_incline_coef_l": {
+  "en": "Coefficients",
+  "zh": "系数"
+ },
+ "dataset.rolling_incline_coef_v": {
+  "en": "β ∈ [0.25, 1]; mass ∈ [0.5, 2] (log; extrapolation 3); static friction μ<sub>s</sub> ∈ [0.05, 0.4] (log), μ<sub>k</sub> = 0.8 μ<sub>s</sub>; g = 2 px/tick² fixed; incline 1°–3.5°; radius 14–20 px (visible)",
+  "zh": "β ∈ [0.25, 1]；质量 ∈ [0.5, 2]（对数均匀；外推 3）；静摩擦 μ<sub>s</sub> ∈ [0.05, 0.4]（对数均匀），μ<sub>k</sub> = 0.8 μ<sub>s</sub>；g = 2 像素/tick² 固定；倾角 1°–3.5°；半径 14–20 像素（看得见）"
+ },
+ "dataset.rolling_incline_floor_l": {
+  "en": "Amplitude floor",
+  "zh": "最小幅值"
+ },
+ "dataset.rolling_incline_floor_v": {
+  "en": "1–3 ticks dropped; 0.42 at L = 4 down to 0.03 at L = 32; short pulses (class B) not used",
+  "zh": "1–3 tick 不用；从 L = 4 的 0.42 降到 L = 32 的 0.03；不用 B 类短脉冲"
+ },
+ "dataset.rolling_incline_rest_l": {
+  "en": "Rest after push",
+  "zh": "推完停"
+ },
+ "dataset.rolling_incline_rest_v": {
+  "en": "8–17 ticks",
+  "zh": "8–17 tick"
+ },
+ "dataset.rolling_incline_acc_l": {
+  "en": "Rejected after generation",
+  "zh": "生成后剔除"
+ },
+ "dataset.rolling_incline_acc_v": {
+  "en": "training 0.94 %, held-out combinations 0.70 %, extrapolation 2.06 % (above the 1 % alarm; every failing segment involves an end stop)",
+  "zh": "训练 0.94%、组合留出 0.70%、外推 2.06%（超过 1% 报警线；不合格的段都和端挡有关）"
+ },
+ "dataset.rolling_incline_events_l": {
+  "en": "How often things happen",
+  "zh": "各种事件有多常见"
+ },
+ "dataset.rolling_incline_events_v": {
+  "en": "per trajectory 1.1 stop impacts on average; 23 % of ticks slip; per-tick step p99 9 px, max 18 px (400 training trajectories)",
+  "zh": "平均每条撞端挡 1.1 次；23% 的 tick 在打滑；每 tick 位移 p99 9 像素、最大 18 像素（400 条训练轨迹）"
+ },
+ "dataset.rolling_incline_note": {
+  "en": "Open: the extrapolation set rejects 2.06 % of trajectories (above the 1 % engineering alarm) because heavier cylinders near the floor get stuck against a stop. Options are a lower mass ceiling for extrapolation or a longer track; not decided.",
+  "zh": "待定：外推档剔除 2.06% 的轨迹（超过 1% 的工程报警线），原因是更重的圆柱在门槛附近容易被端挡挡住。可以降低外推的质量上限或加长轨道，还没定。"
+ },
+ "dataset.rolling_incline_phys": {
+  "en": "A cylinder on a straight, slightly tilted track (1°–3.5°) between two elastic end stops, seen from the side. The action either pushes the centre along the track or applies a motor torque. While friction is large enough it rolls without slipping (v = ωr); a strong push, a torque or a bounce off a stop makes it slip. Mass, the inertia factor I/(mr²) and friction are hidden.",
+  "zh": "侧面看一段两端有弹性挡板、略微倾斜（1°–3.5°）的直轨道上的圆柱。动作要么沿轨道推圆心，要么加电机力矩。摩擦够大时圆柱纯滚动（v = ωr）；推得猛、加力矩或撞挡板反弹后会打滑。质量、惯量系数 I/(mr²) 和摩擦隐藏。"
+ },
+ "dataset.rolling_incline_look": {
+  "en": "Each action segment either pushes (straight red arrow) or turns (curved red arrow), never both. Compare the centre trail (cylinder colour) with the marker trail (amber, or cyan on a red or orange cylinder): a regular looping marker path means rolling; the strip says when it is slipping.",
+  "zh": "每段动作要么推（直的红箭头），要么转（弯的红箭头），不会同时。对比圆心尾迹（圆柱颜色）和标记点尾迹（琥珀色；圆柱偏红或橙时用青色）：标记点走出规整的圈形就是在滚；下方条会写出何时在打滑。"
+ },
+ "dataset.rolling_incline_title": {
+  "en": "Cylinder on a slight incline between two stops: it rolls (v = ωr) or slips when pushed or spun",
+  "zh": "两端有挡板的缓坡上的圆柱：受推或受力矩时滚动（v = ωr）或打滑"
+ },
+ "dataset.sys-rotation_intro": {
+  "en": "Rigid bodies that turn. The wheel isolates Newton's second law for rotation (τ = Iα) on a fixed axle; the cylinder on an incline couples turning and moving through the rolling condition v = ωr, and breaks it when friction cannot hold (slipping). Both scenes were added to the first batch on 19 Dec; rolling in a bowl stays for a later batch. The angle is visible only through a white marker dot, which the model sees as part of the frame.",
+  "zh": "会转的刚体。轮子在固定轴上单独考转动的牛顿第二定律（τ = Iα）；斜面上的圆柱通过滚动条件 v = ωr 把转动和平动连起来，摩擦撑不住时条件被打破（打滑）。两个场景 12-19 加进第一批；碗里滚留到以后。角度只能从一个白色标记点看出来，它是画面的一部分，模型也看得到。"
+ },
  "dataset.spring_oscillator_aria0": {
   "en": "Sample 1 of A puck tied to a fixed peg by a spring: it oscillates after a push",
   "zh": "用弹簧拴在固定钉上的冰球：受推后来回振动 样例 1"
@@ -1565,8 +1777,8 @@ SITE.add({
   "zh": "正在修改"
  },
  "dataset.dumbbell_note": {
-  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (no net force on the centre of mass; the pushes can still turn the network), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（不给质心加净外力；两推不共线时网络仍可能转动），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show the version before this change. The earlier option, paired opposite pushes on two discs, is not used.",
+  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频还是改之前的版本。之前考虑过的“两盘成对反向推”没用。"
  },
  "dataset.dumbbell_phys": {
   "en": "Two free discs joined by one spring: centre-of-mass motion plus a relative oscillation.",
@@ -1729,8 +1941,8 @@ SITE.add({
   "zh": "端点角 4 × 300 条：0 段不过线；但 58% 的轨迹撞墙"
  },
  "dataset.triangle_note": {
-  "en": "<b>Being revised.</b> Pushing one disc moves the whole network, which drives it into the walls. The next version adds paired, equal and opposite pushes on two discs (no net force on the centre of mass; the pushes can still turn the network), still calibrated so the weakest corner passes 3σ on every segment. The mix of paired and single pushes and the damping range are being measured.",
-  "zh": "<b>正在修改。</b>只推一个盘会把整个网络推走、推到墙上。下一版加“两盘等大反向推力”（不给质心加净外力；两推不共线时网络仍可能转动），仍按端点最弱角每段过 3σ 标定。成对推力和单盘推力的比例、阻尼范围正在量。"
+  "en": "<b>Change decided.</b> Pushing one disc moves the whole network, which drives it into the walls. Decided on 18 Dec: every second push reverses the previous push on the same disc, which cuts the share of trajectories that hit a wall from 52 % to 28 % in simulation; the weakest corner still passes 3σ on every segment. The videos below show the version before this change. The earlier option, paired opposite pushes on two discs, is not used.",
+  "zh": "<b>已定改法。</b>只推一个盘会把整个网络推走、推到墙上。12-18 定：每第二段推力改成上一段在同一个盘上的反向（同盘来回推），仿真里撞墙的轨迹从 52% 降到 28%，仍按端点最弱角每段过 3σ。下面的视频还是改之前的版本。之前考虑过的“两盘成对反向推”没用。"
  },
  "dataset.triangle_phys": {
   "en": "Three discs joined in a triangle by three springs: three coupled springs and their normal modes.",
@@ -1909,8 +2121,8 @@ SITE.add({
   "zh": "端点角上 57% 的段看不见：被推的盘 2.5 tick 内就停了"
  },
  "dataset.f3_x": {
-  "en": "damping ≤ 0.1; now being revised to paired pushes",
-  "zh": "阻尼上限降到 0.1；现在改成成对反向推力"
+  "en": "damping ≤ 0.1; every second push reverses the previous one (decided 18 Dec)",
+  "zh": "阻尼上限降到 0.1；改成同盘来回推（12-18 定）"
  },
  "dataset.f4_c": {
   "en": "Discs pressed into a wall or a disc",
@@ -1925,14 +2137,38 @@ SITE.add({
   "zh": "共享积分器加持续墙接触和盘对盘接触"
  },
  "dataset.f5_c": {
+  "en": "Rolling cylinder, push and torque together",
+  "zh": "斜面圆柱，推和力矩同时来"
+ },
+ "dataset.f5_p": {
+  "en": "while it rolls, a push and a torque can cancel: |u| = 0.3 for 8 ticks left no visible trace",
+  "zh": "滚动时推力和力矩会互相抵消：|u| = 0.3 推 8 tick 也看不出来"
+ },
+ "dataset.f5_x": {
+  "en": "each segment uses only the push or only the torque",
+  "zh": "每段只推或只转"
+ },
+ "dataset.f6_c": {
+  "en": "Wheel / cylinder turning too fast",
+  "zh": "轮子、圆柱转得太快"
+ },
+ "dataset.f6_p": {
+  "en": "one marker dot cannot tell a turn of 3.58 rad from −2.70 rad in one tick (seen once, extrapolation set)",
+  "zh": "一个标记点分不清一 tick 转了 3.58 rad 还是 −2.70 rad（外推档出现过一次）"
+ },
+ "dataset.f6_x": {
+  "en": "any frame-to-frame turn above 2π/3 rejects the trajectory",
+  "zh": "两帧之间转过 2π/3 以上整条拒收"
+ },
+ "dataset.f7_c": {
   "en": "Any scene, push into a wall",
   "zh": "任何场景，推墙"
  },
- "dataset.f5_p": {
+ "dataset.f7_p": {
   "en": "the wall absorbs the push",
   "zh": "墙把推力顶住"
  },
- "dataset.f5_x": {
+ "dataset.f7_x": {
   "en": "post-generation acceptance regenerates the trajectory (rates in the scene cards)",
   "zh": "生成后验收整条重生成（剔除率见各场景）"
  },
@@ -1945,14 +2181,18 @@ SITE.add({
   "zh": "关于数据集，现在能说什么，还有什么没定？"
  },
  "dataset.concl0": {
-  "en": "<b>Checked in simulation:</b> 14 of 17 scenes have their parameters, amplitude floors and acceptance checks fixed; on the weakest parameter corner, at most 0.99 % of trajectories are rejected per scene, all for pushes into a wall.",
-  "zh": "<b>仿真核对已过：</b>17 个场景里 14 个的参数、最小幅值和验收核对都已定；在最弱的参数角上，每个场景最多剔除 0.99% 的轨迹，全是推墙。"
+  "en": "<b>Checked in simulation:</b> 14 of the 17 scenes outside rotation have their parameters, amplitude floors and acceptance checks fixed; on the weakest parameter corner, at most 0.99 % of trajectories are rejected per scene, all for pushes into a wall.",
+  "zh": "<b>仿真核对已过：</b>转动以外的 17 个场景里 14 个的参数、最小幅值和验收核对都已定；在最弱的参数角上，每个场景最多剔除 0.99% 的轨迹，全是推墙。"
  },
  "dataset.concl1": {
-  "en": "<b>Open:</b> the two spring-network scenes are being changed to paired opposite pushes; the pendulum has one open point (7.1 % of ticks move more than 48 px).",
-  "zh": "<b>未定：</b>两个弹簧网络场景正在改成成对反向推力；单摆还有一处待定（7.1% 的 tick 位移超过 48 像素）。"
+  "en": "<b>Rotation (added 19 Dec):</b> both scenes are generated and checked in simulation; the code review is done and its fixes are in, merge pending. Open: the cylinder's extrapolation set rejects 2.06 % of trajectories (alarm line 1 %).",
+  "zh": "<b>转动（12-19 加入）：</b>两个场景都已生成、在仿真里核对过；代码审核已做、意见已改，待合入。未定：圆柱外推档剔除 2.06%（报警线 1%）。"
  },
  "dataset.concl2": {
+  "en": "<b>Open:</b> the videos of the two spring-network scenes still show the version before the same-disc reverse pushes; the pendulum has one open point (7.1 % of ticks move more than 48 px).",
+  "zh": "<b>未定：</b>两个弹簧网络场景的视频还是“同盘来回推”之前的版本；单摆还有一处待定（7.1% 的 tick 位移超过 48 像素）。"
+ },
+ "dataset.concl3": {
   "en": "<b>Not done yet:</b> generating all trajectories, encoding them with the frozen video encoder, and training. Nothing on this page is a model result.",
   "zh": "<b>还没做：</b>批量生成全部轨迹、用冻结的视频编码器编码、训练。本页没有任何模型结果。"
  },
@@ -1977,8 +2217,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.s0_n": {
-  "en": "code review; merge with a contact fix",
-  "zh": "代码审核；和一处接触修复一起合入"
+  "en": "in the main code (18 Dec); generate and encode",
+  "zh": "已进主代码（12-18）；生成、编码"
  },
  "dataset.s1_p": {
   "en": "Projectile, spring oscillator, open chain",
@@ -1989,8 +2229,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.s1_n": {
-  "en": "code review",
-  "zh": "代码审核"
+  "en": "in the main code (18 Dec); generate and encode",
+  "zh": "已进主代码（12-18）；生成、编码"
  },
  "dataset.s2_p": {
   "en": "Collisions (four scenes) and bouncing balls",
@@ -2001,8 +2241,8 @@ SITE.add({
   "zh": "参数已定"
  },
  "dataset.s2_n": {
-  "en": "code review; wire acceptance into the bouncing-ball generator",
-  "zh": "代码审核；弹球生成器接上验收"
+  "en": "in the main code (18 Dec); generate and encode",
+  "zh": "已进主代码（12-18）；生成、编码"
  },
  "dataset.s3_p": {
   "en": "Pendulum (torque)",
@@ -2013,32 +2253,44 @@ SITE.add({
   "zh": "还没达到 48 像素上限"
  },
  "dataset.s3_n": {
-  "en": "narrow the initial spin or relax the limit; code review",
-  "zh": "收窄初始角速度或放宽上限；代码审核"
+  "en": "narrow the initial spin or relax the limit",
+  "zh": "收窄初始角速度或放宽上限"
  },
  "dataset.s4_p": {
   "en": "Dumbbell, triangle (spring network)",
   "zh": "哑铃、三角（弹簧网络）"
  },
  "dataset.s4_s": {
-  "en": "being revised",
-  "zh": "正在修改"
+  "en": "same-disc reverse pushes decided and merged",
+  "zh": "同盘来回推已定、已合入"
  },
  "dataset.s4_n": {
-  "en": "paired opposite pushes, then recalibrate",
-  "zh": "加成对反向推力后重标"
+  "en": "re-render the videos with the new pushes",
+  "zh": "用新推法重渲视频"
  },
  "dataset.s5_p": {
+  "en": "Rotation: wheel, cylinder on an incline",
+  "zh": "转动：轮子、斜面圆柱"
+ },
+ "dataset.s5_s": {
+  "en": "code reviewed, merge pending",
+  "zh": "代码已审、待合入"
+ },
+ "dataset.s5_n": {
+  "en": "merge; decide the extrapolation alarm of the incline",
+  "zh": "合入；定斜面外推报警怎么处理"
+ },
+ "dataset.s6_p": {
   "en": "Whole dataset",
   "zh": "整个数据集"
  },
- "dataset.s5_s": {
-  "en": "not integrated",
-  "zh": "还没集成"
+ "dataset.s6_s": {
+  "en": "partly integrated",
+  "zh": "部分集成"
  },
- "dataset.s5_n": {
-  "en": "integrate, full regression tests, encoding, learning curves",
-  "zh": "集成、全量回归测试、编码、学习曲线"
+ "dataset.s6_n": {
+  "en": "systems 1–3, 5 and the double well are in the main code (18 Dec); add rotation, then encoding and learning curves",
+  "zh": "系统 1–3、5 和双井已进主代码（12-18）；接上转动，再编码、学习曲线"
  },
  "dataset.rep_p": {
   "en": "Every video and figure on this page is rendered from the project's own generator code (nothing is drawn by hand), and each sample keeps a record of its trajectory id, protocol class, coefficients and acceptance check. The generator code and these records are <b>not public yet</b>; they will be released with the paper. Until then this page cannot be reproduced independently.",
@@ -2129,8 +2381,20 @@ SITE.add({
   "zh": "圆盘相撞时接触面有切向摩擦，会让盘转起来。"
  },
  "dataset.gsys_4": {
-  "en": "System 4 · Oscillations",
-  "zh": "系统 4 · 振动"
+  "en": "System 4 · Rotation",
+  "zh": "系统 4 · 转动"
+ },
+ "dataset.fixed_axis_wheel_short": {
+  "en": "A wheel turning on a fixed axle.",
+  "zh": "绕固定轴转动的轮子。"
+ },
+ "dataset.rolling_incline_short": {
+  "en": "A cylinder on a straight, slightly tilted track (1°–3.5°) between two elastic end stops, seen from the side.",
+  "zh": "侧面看一段两端有弹性挡板、略微倾斜（1°–3.5°）的直轨道上的圆柱。"
+ },
+ "dataset.gsys_5": {
+  "en": "System 5 · Oscillations",
+  "zh": "系统 5 · 振动"
  },
  "dataset.spring_oscillator_short": {
   "en": "A puck tied to a fixed peg by a spring oscillates with period T = 2π√(m/k); mass and stiffness are hidden.",

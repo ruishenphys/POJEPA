@@ -13,8 +13,8 @@ SITE.add({
   "zh": "世界模型先看 8 秒画面和动作，再开环预测 2 秒、4 秒后物体在哪，以及换一种推法结果会差多少。判任何模型之前，先在另外的数据上检查考卷本身；本页的检查是开发阶段的近似。"
  },
  "exam.meta": {
-  "en": "Protocol: main-study pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). The main study covers the double well and the pendulum (8 headline cells). The four-system classical-mechanics subset (18 cells) is a supplementary check with its own families. All numbers on this page are development approximations on simulated data that has not yet passed the post-generation acceptance step; no model answer exists yet.",
-  "zh": "条文：主研究预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似。主研究是双井和单摆（8 个主格子）；四系统经典力学子集（18 格）是补充检验，有自己的族。数据还没走生成后验收。还没有任何模型答卷。"
+  "en": "Protocol: main-study pre-registration v2.0 §12 and §14; four-system supplementary pre-registration (design-locked 2026-12-17). The main study covers the double well and the pendulum (8 headline cells). The classical-mechanics subset (five systems, 22 cells; rotation added as the fifth system by amendment on 2026-12-19) is a supplementary check with its own families. All numbers on this page are development approximations on simulated data that has not yet passed the post-generation acceptance step; no model answer exists yet.",
+  "zh": "条文：主研究预登记 v2.0 §12、§14；四系统补充预登记（2026-12-17 过设计锁）。本页所有数字都是仿真数据上的开发近似。主研究是双井和单摆（8 个主格子）；经典力学子集（五个系统、22 格；转动按 2026-12-19 的修订作为第五个系统加入）是补充检验，有自己的族。数据还没走生成后验收。还没有任何模型答卷。"
  },
  "exam.tldr.h": {
   "en": "At a glance",
@@ -41,8 +41,8 @@ SITE.add({
   "zh": "<b>量尺看来可用（开发检查）。</b>把真实未来读一次得 D = 0.014–0.029（0.05 档够得着）；所有捷径 D ≥ 0.44，远高于最宽的 0.30 档。"
  },
  "exam.tldr.f": {
-  "en": "<b>Three verdicts.</b> Each cell gets pass, fail or inconclusive. The test allows for the noise of 200 test trajectories and for testing many cells at once. Groups of cells corrected together: the 8 main-study cells form one group; in the four-system subset each system is its own group. Details: Sections 3.4 and 3.5.",
-  "zh": "<b>三种结论。</b>每格判过、不过或不能判。检验考虑了 200 条测试轨迹的随机起伏，也考虑了一次检验很多格子。一起校正的格子组：主研究的 8 格是一组；四系统子集每个系统一组。细节见 3.4、3.5 节。"
+  "en": "<b>Three verdicts.</b> Each cell gets pass, fail or inconclusive. The test allows for the noise of 200 test trajectories and for testing many cells at once. Groups of cells corrected together: the 8 main-study cells form one group; in the classical-mechanics subset each system is its own group. Details: Sections 3.4 and 3.5.",
+  "zh": "<b>三种结论。</b>每格判过、不过或不能判。检验考虑了 200 条测试轨迹的随机起伏，也考虑了一次检验很多格子。一起校正的格子组：主研究的 8 格是一组；经典力学子集每个系统一组。细节见 3.4、3.5 节。"
  },
  "exam.toc.h": {
   "en": "Contents",
@@ -185,16 +185,16 @@ SITE.add({
   "zh": "同 QA1"
  },
  "exam.qt.ex": {
-  "en": "<b>How windows are combined.</b> Example with two windows: in window A the body moves 60 px and the prediction is 12 px off; in window B it moves 20 px and the prediction is 8 px off. D = (12 + 8) / (60 + 20) = 0.25, not the mean of 0.20 and 0.40 (0.30). So each window weighs in proportion to its own true motion. For several bodies the norm is taken over the stacked coordinates of all bodies; in a pooled four-system cell the sums run over the windows of all its training scenes, so a scene with larger motions weighs more.",
-  "zh": "<b>窗口怎么合起来。</b>两个窗口的例子：窗口 A 物体走了 60 像素，预测偏 12 像素；窗口 B 走了 20 像素，偏 8 像素。D = (12 + 8) / (60 + 20) = 0.25，不是 0.20 和 0.40 的平均（0.30）。所以每个窗口按自己的真实运动量加权。多个物体时，范数取所有物体坐标拼起来的向量；四系统里合并的主格子把各训练场景的窗口一起求和，运动大的场景权重更大。"
+  "en": "<b>How windows are combined.</b> Example with two windows: in window A the body moves 60 px and the prediction is 12 px off; in window B it moves 20 px and the prediction is 8 px off. D = (12 + 8) / (60 + 20) = 0.25, not the mean of 0.20 and 0.40 (0.30). So each window weighs in proportion to its own true motion. For several bodies the norm is taken over the stacked coordinates of all bodies; in a pooled cell of the classical-mechanics subset the sums run over the windows of all its training scenes, so a scene with larger motions weighs more.",
+  "zh": "<b>窗口怎么合起来。</b>两个窗口的例子：窗口 A 物体走了 60 像素，预测偏 12 像素；窗口 B 走了 20 像素，偏 8 像素。D = (12 + 8) / (60 + 20) = 0.25，不是 0.20 和 0.40 的平均（0.30）。所以每个窗口按自己的真实运动量加权。多个物体时，范数取所有物体坐标拼起来的向量；经典力学子集里合并的主格子把各训练场景的窗口一起求和，运动大的场景权重更大。"
  },
  "exam.types.h": {
   "en": "<span class=\"num\">2.1</span>Question types per system",
   "zh": "<span class=\"num\">2.1</span>各系统的题型"
  },
  "exam.types.p1": {
-  "en": "The exam runs on two sets of systems, each with its own families. The main-study scenes (double well, pendulum) carry the main claim. The four-system classical-mechanics subset follows the textbook order (kinematics, Newton's laws, collisions, oscillations); within a system the training scenes are pooled into one headline cell (layer 1: unseen trajectories of the training scenes). Held-out scenes and extrapolated coefficients form layer 2 and are only described.",
-  "zh": "考卷在两组系统上出题，各自成族。主研究场景（双井、单摆）承担主结论。四系统经典力学子集按教材顺序（运动学、牛顿定律、碰撞、振动）；一个系统内各训练场景合并成一个主格子（第一层：训练场景的新轨迹）。没见过的场景和外推系数是第二层，只描述。"
+  "en": "The exam runs on two sets of systems, each with its own families. The main-study scenes (double well, pendulum) carry the main claim. The classical-mechanics subset follows the textbook order (kinematics, Newton's laws, collisions, rotation, oscillations); within a system the training scenes are pooled into one headline cell (layer 1: unseen trajectories of the training scenes). Held-out scenes and extrapolated coefficients form layer 2 and are only described.",
+  "zh": "考卷在两组系统上出题，各自成族。主研究场景（双井、单摆）承担主结论。经典力学子集按教材顺序（运动学、牛顿定律、碰撞、转动、振动）；一个系统内各训练场景合并成一个主格子（第一层：训练场景的新轨迹）。没见过的场景和外推系数是第二层，只描述。"
  },
  "exam.sys.h0": {
   "en": "System",
@@ -297,18 +297,34 @@ SITE.add({
   "zh": "QA2 量对倾斜改变的响应，不考碰撞物理"
  },
  "exam.sys.r5c0": {
+  "en": "R rotation",
+  "zh": "R 转动"
+ },
+ "exam.sys.r5c1": {
+  "en": "R1 motor-driven wheel on a fixed axle; R2 cylinder rolling or slipping on an incline",
+  "zh": "R1 电机带动的定轴轮子；R2 斜面上滚动或打滑的圆柱"
+ },
+ "exam.sys.r5c2": {
+  "en": "R1 motor torque; R2 push along the incline or motor torque",
+  "zh": "R1 电机力矩；R2 沿斜面推或电机力矩"
+ },
+ "exam.sys.r5c4": {
+  "en": "added 2026-12-19; reference rows and R2 reader groups still to be fixed before the protocol lock",
+  "zh": "2026-12-19 加入；参照行和 R2 读卷分组在协议锁定前定"
+ },
+ "exam.sys.r6c0": {
   "en": "O oscillations",
   "zh": "O 振动"
  },
- "exam.sys.r5c1": {
+ "exam.sys.r6c1": {
   "en": "O1 spring oscillator; O2 pendulum; O3 dumbbell; O4 open chain; O5 spring triangle",
   "zh": "O1 弹簧振子；O2 单摆；O3 哑铃；O4 开链；O5 弹簧三角"
  },
- "exam.sys.r5c2": {
+ "exam.sys.r6c2": {
   "en": "force F₀u on the driven body (O2 pendulum: torque)",
   "zh": "驱动物体上的力 F₀u（O2 单摆为力矩）"
  },
- "exam.sys.r5c4": {
+ "exam.sys.r6c4": {
   "en": "contact windows not scored",
   "zh": "有接触的窗口不计分"
  },
@@ -317,8 +333,8 @@ SITE.add({
   "zh": "各系统主格子和对应 Holm 族的格子图"
  },
  "exam.fig2.cap": {
-  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Main study: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per model variant and test direction. Four-system subset: 18 cells, one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17. Families of the two sets are never pooled.",
-  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>主研究：8 格（2 场景 × 2 题型 × 2 时长），每个模型变体、每个检验方向一个 Holm 族。四系统子集：18 格，每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定。两组的族不合并。"
+  "en": "<span class=\"fig-label\">Figure 2.</span> <b>Headline cells and families.</b> Main study: 8 cells (2 scenes × 2 questions × 2 horizons) form one Holm family per model variant and test direction. Classical-mechanics subset: one family per system (K, N, O: 4 cells; C: 6 with the two collision cells), decided on 2026-12-17; the figure shows these 18 cells. The rotation system R, added on 2026-12-19, brings its own family of 4 cells, 22 in total. Families of the two sets are never pooled.",
+  "zh": "<span class=\"fig-label\">图 2.</span> <b>主格子和族。</b>主研究：8 格（2 场景 × 2 题型 × 2 时长），每个模型变体、每个检验方向一个 Holm 族。经典力学子集：每个系统一族（K、N、O 各 4 格；C 加两个碰撞格共 6 格），2026-12-17 定，图里是这 18 格。2026-12-19 加入的转动系统 R 自成一族 4 格，合计 22 格。两组的族不合并。"
  },
  "exam.dims.h": {
   "en": "<span class=\"num\">2.2</span>The five dimensions",
@@ -541,8 +557,8 @@ SITE.add({
   "zh": "<span class=\"num\">3.5</span>每个系统一族的 Holm 校正"
  },
  "exam.holm.p1": {
-  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: for each model variant (“arm”) and each test direction (testing for pass, testing for fail), the 8 main-study cells form one family; in the four-system subset each system is its own family (K, N, O: k = 4; C: k = 6). Comparisons between model variants (win / loss) have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
-  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个模型变体（“臂”）、每个检验方向（检验过、检验不过），主研究的 8 格一族；四系统子集每个系统一族（K、N、O 各 k = 4；C 为 k = 6）。模型变体之间的比较（胜 / 负）各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
+  "en": "Many cells are tested at once, so the p-values of one family are corrected with Holm's step-down rule at nominal level 0.05: sort the p-values, compare the smallest with 0.05/k, the next with 0.05/(k−1), and so on; stop at the first that misses. Families: for each model variant (“arm”) and each test direction (testing for pass, testing for fail), the 8 main-study cells form one family; in the classical-mechanics subset each system is its own family (K, N, R, O: k = 4; C: k = 6). Comparisons between model variants (win / loss) have their own families of the same shape. A sentence about the whole subset requires every system's sentence, an intersection, so it needs no extra correction.",
+  "zh": "一次检验很多格子，所以一族的 p 值按 Holm 逐步下降法在名义水平 0.05 上校正：p 值从小到大排，最小的和 0.05/k 比，下一个和 0.05/(k−1) 比，依此类推，第一个没过就停。族：每个模型变体（“臂”）、每个检验方向（检验过、检验不过），主研究的 8 格一族；经典力学子集每个系统一族（K、N、R、O 各 k = 4；C 为 k = 6）。模型变体之间的比较（胜 / 负）各有同样结构的族。整个子集的结论要求每个系统的结论都成立，是交集，不需要再校正。"
  },
  "exam.fig8.alt": {
   "en": "Holm step-down thresholds with four illustrative p-values",
@@ -725,10 +741,14 @@ SITE.add({
   "zh": "可分辨线 10σ，线下窗口不计分，90% 只标注 —— 2026-12-17 定。"
  },
  "exam.st.2": {
-  "en": "Four systems: one Holm family per system; per-body RMS line for multi-body windows — decided 2026-12-17.",
-  "zh": "四个系统：每系统一个 Holm 族；多物体窗口按每物体均方根 —— 2026-12-17 定。"
+  "en": "Classical-mechanics subset: one Holm family per system; per-body RMS line for multi-body windows — decided 2026-12-17.",
+  "zh": "经典力学子集：每系统一个 Holm 族；多物体窗口按每物体均方根 —— 2026-12-17 定。"
  },
  "exam.st.3": {
+  "en": "Rotation added as the fifth system (wheel, cylinder on an incline), 4 headline cells, 22 in total — decided 2026-12-19.",
+  "zh": "转动作为第五个系统加入（轮子、斜面圆柱），4 个主格子，合计 22 格 —— 2026-12-19 定。"
+ },
+ "exam.st.4": {
   "en": "QA2 donor threshold 0.40 for all systems — decided 2026-12-17.",
   "zh": "QA2 捐赠门槛 0.40，全部系统 —— 2026-12-17 定。"
  },
@@ -736,7 +756,7 @@ SITE.add({
   "en": "pending review",
   "zh": "待审"
  },
- "exam.st.4": {
+ "exam.st.5": {
   "en": "Scoring code with the resolvability filter: under code review, not yet merged.",
   "zh": "带可分辨性过滤的判分代码：代码审核中，尚未合入。"
  },
@@ -744,15 +764,15 @@ SITE.add({
   "en": "open",
   "zh": "待定"
  },
- "exam.st.5": {
+ "exam.st.6": {
   "en": "σ is a development measurement (1.21 px); the formal value is measured on 200 observation-model trajectories at freeze time.",
   "zh": "σ 是开发测量值（1.21 像素）；正式值在冻结顺序里用 200 条观测模型轨迹量。"
  },
- "exam.st.6": {
+ "exam.st.7": {
   "en": "SAR here is a least-squares stand-in; the registered reference is annealed SMC with 384 particles.",
   "zh": "这里的 SAR 是最小二乘替身；登记的参照是 384 粒子的退火 SMC。"
  },
- "exam.st.7": {
+ "exam.st.8": {
   "en": "Cells below the 90 % scored-window target at σ = 1.21: Double well QA1 H=8 (84%), Double well QA1 H=16 (86%).",
   "zh": "σ = 1.21 下没到 90% 计分目标的格子：双井 QA1 H=8（84%）、双井 QA1 H=16（86%）。"
  },
@@ -760,7 +780,7 @@ SITE.add({
   "en": "caveat",
   "zh": "注意"
  },
- "exam.st.8": {
+ "exam.st.9": {
   "en": "No model answer exists yet; nothing on this page is a result about PO-JEPA or any baseline model.",
   "zh": "还没有任何模型答卷；本页没有关于 PO-JEPA 或任何基线模型的结果。"
  },
