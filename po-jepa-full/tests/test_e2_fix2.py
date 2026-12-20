@@ -44,7 +44,8 @@ def test_every_feature_path_checks_the_encoder_provenance(tmp_path):
             load()
     assert e2io.load_features(root/"pendulum", 7, allow_development=True).shape == (3, 2)
     # e2.encode cache with a registered encoder sha: accepted; rewritten as fake: refused (memo invalidated)
-    _write(f/"COMPLETE.json", {"writer": P.E2_ENCODE_WRITER, "fake_encoder": False, "encoder_sha256": SHA})
+    _write(f/"COMPLETE.json", {"writer": P.E2_ENCODE_WRITER, "fake_encoder": False, "encoder_sha256": SHA,
+                                "feature_sha256": file_sha(f/"raw_z.npy")})   # E2-fix3 R1
     assert P.load_z(root, "pendulum", 7).shape == (3, 2) and e2io.load_features(root/"pendulum", 7).shape == (3, 2)
     _write(f/"COMPLETE.json", {"writer": P.E2_ENCODE_WRITER, "fake_encoder": True})
     for load in (lambda: P.load_z(root, "pendulum", 7), lambda: e2io.load_features(root/"pendulum", 7)):
@@ -57,7 +58,7 @@ def test_every_feature_path_checks_the_encoder_provenance(tmp_path):
         with pytest.raises(P.DevelopmentProduct, match=msg):
             P.load_z(root, "pendulum", 7)
     # encode_v7 layout: COMPLETE.manifest_sha256 must match manifest.json, which must name a registered encoder
-    _write(f/"manifest.json", {"generation": {"encoder_checkpoint_sha256": SHA}})
+    _write(f/"manifest.json", {"generation": {"encoder_checkpoint_sha256": SHA}, "feature_sha256": file_sha(f/"raw_z.npy")})
     _write(f/"COMPLETE.json", {"manifest_sha256": file_sha(f/"manifest.json")})
     assert P.load_z(root, "pendulum", 7).shape == (3, 2)
     _write(f/"manifest.json", {"generation": {"encoder_checkpoint_sha256": None}})

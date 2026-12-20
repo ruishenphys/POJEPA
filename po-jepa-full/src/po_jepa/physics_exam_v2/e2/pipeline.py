@@ -24,11 +24,13 @@ Features: <features_root>/<generator>/<tid:04d>/raw_z.npy in the encode_v7 layou
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import time
 from dataclasses import asdict
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -93,61 +95,82 @@ _PROVENANCE = {}
 E2_ENCODE_WRITER = "physics_exam_v2.e2.encode"
 
 
-def _file_sig(folder):
-    out = []
-    for n in ("COMPLETE.json", "manifest.json", "raw_z.npy"):
-        try:
-            st = (folder/n).stat()
-            out.append((n, st.st_mtime_ns, st.st_size))
-        except FileNotFoundError:
-            out.append((n, None, None))
-    return tuple(out)
+def _read_bytes(path):
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
 
 
-def feature_provenance(folder) -> dict:
-    """Encoder provenance of one feature cache (review E2-fix1 F1): {"encoder_sha256", "source", "problem"}; problem is
-    None only with positive evidence of a registered real encoder: COMPLETE.json of e2.encode with encoder_sha256, or an
-    encode_v7 COMPLETE.json whose manifest_sha256 matches manifest.json and whose generation.encoder_checkpoint_sha256
-    is set. The sha must be in encoders.REGISTRY. No COMPLETE.json is no evidence (refused). The memo is keyed by the
-    stat (mtime, size) of COMPLETE.json, manifest.json and raw_z.npy, so a changed cache is checked again."""
+def _sha(data):
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def feature_provenance(folder, feature_sha256=None) -> dict:
+    """Encoder provenance of one feature cache (review E2-fix1 F1, E2-fix2 R1/R2): {"encoder_sha256", "source",
+    "feature_sha256", "problem"}; problem is None only with positive evidence of a registered real encoder bound to the
+    actual features: COMPLETE.json of e2.encode with encoder_sha256 and feature_sha256, or an encode_v7 COMPLETE.json
+    whose manifest_sha256 matches manifest.json, which names generation.encoder_checkpoint_sha256 and feature_sha256.
+    The encoder sha must be in encoders.REGISTRY and the recorded feature_sha256 must equal the sha256 of raw_z.npy
+    (feature_sha256: the sha of the bytes the caller actually loads; default: hashed from the file). No COMPLETE.json is
+    no evidence (refused). The memo is keyed by the content sha256 of COMPLETE.json, manifest.json and raw_z.npy (not
+    by stat), so any content change, even with the same size and mtime, is checked again."""
     from ...encoders import REGISTRY
-    from ...runtime.cache import file_sha
     folder = Path(folder)
-    key = (str(folder), _file_sig(folder))
+    cb, mb = _read_bytes(folder/"COMPLETE.json"), _read_bytes(folder/"manifest.json")
+    if feature_sha256 is None:
+        fp = folder/"raw_z.npy"
+        feature_sha256 = _file_sha(fp) if fp.exists() else None
+    key = (str(folder), _sha(cb), _sha(mb), feature_sha256)
     if key in _PROVENANCE:
         return _PROVENANCE[key]
-    sha, source, problem = None, None, None
-    cp = folder/"COMPLETE.json"
-    if not cp.exists():
+    sha, source, problem, recorded = None, None, None, None
+    if cb is None:
         problem = "no COMPLETE.json (no encoder provenance)"
     else:
-        c = json.loads(cp.read_text())
+        c = json.loads(cb)
         if c.get("fake_encoder"):
             problem = "features written by the fake encoder"
         elif "manifest_sha256" in c:
-            source, mp = "encode_v7 manifest", folder/"manifest.json"
-            if not mp.exists():
+            source = "encode_v7 manifest"
+            if mb is None:
                 problem = "COMPLETE.json names a manifest but manifest.json is missing"
-            elif file_sha(mp) != c["manifest_sha256"]:
+            elif _sha(mb) != c["manifest_sha256"]:
                 problem = "manifest.json differs from the manifest_sha256 recorded in COMPLETE.json"
             else:
-                sha = (json.loads(mp.read_text()).get("generation") or {}).get("encoder_checkpoint_sha256")
+                m = json.loads(mb)
+                sha = (m.get("generation") or {}).get("encoder_checkpoint_sha256")
+                recorded = m.get("feature_sha256")
         elif c.get("writer") == E2_ENCODE_WRITER:
-            source, sha = E2_ENCODE_WRITER, c.get("encoder_sha256")
+            source, sha, recorded = E2_ENCODE_WRITER, c.get("encoder_sha256"), c.get("feature_sha256")
         else:
             problem = "COMPLETE.json of an unrecognised writer"
         if problem is None and sha not in {e.checkpoint_sha256 for e in REGISTRY.values()}:
             problem = (f"encoder checkpoint sha256 {sha} is not a registered encoder (encoders.REGISTRY)" if sha else
                        "no encoder checkpoint sha256 recorded (fake encoder or a cache older than E2-fix2)")
-    _PROVENANCE[key] = rec = {"encoder_sha256": sha, "source": source, "problem": problem}
+        if problem is None:
+            if not recorded:
+                problem = f"no feature_sha256 recorded in the {source} metadata (a cache older than E2-fix3)"
+            elif feature_sha256 is None:
+                problem = "raw_z.npy is missing"
+            elif feature_sha256 != recorded:
+                problem = f"raw_z.npy differs from the feature_sha256 recorded in the {source} metadata"
+    _PROVENANCE[key] = rec = {"encoder_sha256": sha, "source": source, "feature_sha256": feature_sha256,
+                              "problem": problem}
     return rec
 
 
-def check_features(folder, budget):
-    """A formal run reads a feature cache only with a recognised real-encoder provenance (feature_provenance)."""
+def _file_sha(path):
+    from ...runtime.cache import file_sha
+    return file_sha(path)
+
+
+def check_features(folder, budget, feature_sha256=None):
+    """A formal run reads a feature cache only with a recognised real-encoder provenance bound to the feature file
+    (feature_provenance)."""
     if not is_formal(budget):
         return None
-    rec = feature_provenance(folder)
+    rec = feature_provenance(folder, feature_sha256)
     if rec["problem"]:
         raise DevelopmentProduct(f"{folder}: {rec['problem']}; a formal run reads only features with a registered "
                                  f"real-encoder provenance (use a fresh --features-root)")
@@ -156,10 +179,15 @@ def check_features(folder, budget):
 
 def load_z(features_root, gen, tid, budget=None):
     """Encoded true frames of one trajectory: the only checked feature loader (io.load_features goes through it).
-    A formal run (budget None or formal) refuses caches without a registered real-encoder provenance."""
+    A formal run (budget None or formal) refuses caches without a registered real-encoder provenance; it reads raw_z.npy
+    once, checks the sha256 of those bytes against the recorded feature_sha256 and parses the array from the same bytes
+    (review E2-fix2 R1: the provenance is bound to the array actually returned)."""
     folder = Path(features_root)/gen/f"{int(tid):04d}"
-    check_features(folder, budget)
-    return rd._raw_z(Path(features_root)/gen, int(tid))
+    if not is_formal(budget):
+        return rd._raw_z(Path(features_root)/gen, int(tid))
+    data = _read_bytes(folder/"raw_z.npy")
+    check_features(folder, budget, _sha(data) if data is not None else None)
+    return np.load(BytesIO(data), allow_pickle=False)
 
 
 def _json(path, obj):

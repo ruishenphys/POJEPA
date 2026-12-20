@@ -107,9 +107,11 @@ def encode_truth(gen_name: str, ids, root, encoder: Encoder, overwrite=False) ->
         folder.mkdir(parents=True, exist_ok=True)
         np.save(folder/"raw_z.npy", z.astype(np.float16), allow_pickle=False)
         np.save(folder/"states.npy", generator(gen_name).traj(int(tid)).states, allow_pickle=False)
+        feature_sha256 = hashlib.sha256((folder/"raw_z.npy").read_bytes()).hexdigest()   # binds provenance to raw_z (R1)
         (folder/"COMPLETE.json").write_text(json.dumps({
             "trajectory_id": int(tid), "generator": gen_name, "fake_encoder": encoder.fake, "writer": "physics_exam_v2.e2.encode",
             "encoder": getattr(encoder, "name", None), "encoder_sha256": getattr(encoder, "sha256", None),
+            "feature_sha256": feature_sha256,
             "frame_sha256": [hashlib.sha256(f.tobytes()).hexdigest() for f in fr[1:]]}))
         done.append(int(tid))
     return done
