@@ -346,6 +346,7 @@ def test_arm_flags_pin_every_method_switch():
     names = [f for f in flags if f.startswith("--")]
     assert len(names) == len(set(names))
     assert flags[flags.index("--structure")+1] == "lf" and flags[flags.index("--scale")+1] == "3m"
+    assert flags[flags.index("--scene-context")+1] == "32"
     with pytest.raises(ValueError):
         tool.arm_flags("tf", "3m")
 

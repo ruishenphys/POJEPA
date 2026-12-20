@@ -46,6 +46,7 @@ ARMS = ("lf_full",)            # the sheet runs the main model only
 SCALES = ("1m", "3m")
 HORIZONS = (8, 16)             # T of the metrics (sheet section 4)
 FREE_RECORD = "lc_eval_free.json"
+CONTEXT_FLAGS = ("--scene-context", "32")   # registered 32-tick context, as every formal Stage 1 run (P2)
 
 
 # ---------------------------------------------------------------- arguments ----
@@ -82,14 +83,14 @@ def counts_and_role(args, layout) -> tuple:
 
 def arm_flags(arm: str, scale: str) -> list:
     """run.py flags of the arm: the LF main structure at the scale tier, every method switch pinned to its default (the same
-    line as the 2026-12-19 vast.ai benchmark, tools/make_small_validation_jobs.py)."""
+    line as the 2026-12-19 vast.ai benchmark, tools/make_small_validation_jobs.py), plus the registered 32-tick context."""
     if arm not in ARMS or scale not in SCALES:
         raise ValueError(f"arm must be one of {ARMS}, scale one of {SCALES}")
     import make_small_validation_jobs as jobs
     flag = jobs.SCALE_METHOD["methods"]["lf"][0]
     chosen = {t for t in flag.split() if t.startswith("--")}
     pins = [x for k, v in jobs.METHOD_DEFAULT_FLAGS if k not in chosen for x in (k, v)]
-    return jobs.scale_flags(scale).split()+flag.split()+pins
+    return jobs.scale_flags(scale).split()+flag.split()+pins+list(CONTEXT_FLAGS)
 
 
 def train_command(args, counts) -> list:
