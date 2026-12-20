@@ -370,9 +370,18 @@ def preregister():
         if datasets.mixture() is not None:   # CTX：混合数据的名字、各数据集和清单文件摘要进预登记（没开时没有这个键）
             mix = datasets.mixture()
             extra["mixture"] = dict(name=mix.name, tag=mix.tag, datasets=[c.tag for c in mix.components],
-                                    config_sha256=data.cache.file_sha(datasets.MIXTURE_DIR/f"{mix.name}.yaml"),
+                                    config_sha256=data.cache.file_sha(_mixture_source(mix.name)),
                                     prediction_readouts=[dict(FALSE_DAMPING_READOUT,
                                         datasets=[c.tag for c in mix.components if c.tag in FALSE_DAMPING_READOUT["datasets"]])])
+            # P2: per-scene training counts and the smoke tier (absent when unset; the query sequence already pins the ids)
+            if datasets.train_counts():
+                extra["mixture"]["scene_train_counts"] = datasets.format_train_counts(datasets.train_counts())
+                extra["mixture"]["train_ids_sha256"] = {c.tag: hashlib.sha256(json.dumps(list(c.split_range("train"))).encode()).hexdigest()
+                                                        for c in mix.components if c.train_override is not None}
+        if datasets.mixture() is None and datasets.train_counts():
+            extra["scene_train_counts"] = datasets.format_train_counts(datasets.train_counts())
+        if datasets.smoke_eval_count() is not None:   # P2: smoke runs never enter a result; marked in the registration
+            extra["smoke_eval_count"] = datasets.smoke_eval_count()
     return dict(**extra, schema="F05_code_preregistration_v1", conditions=list(CONDITIONS), identity_trained=False,
         model_seed=check.model_seed(),
         parameter_match=matching, query_sequence_sha256=sequence_sha(sequence),
@@ -380,6 +389,13 @@ def preregister():
         generator_state_stage="after_complete_sequence_pre_generation",
         comparison_config_sha256=data.cache.file_sha(ROOT/"configs/train/comparison.yaml"),
         true_effect_comparison_run=False), sequence, state
+
+def _mixture_source(name: str):
+    """P2: the file that defines a mixture: configs/mixture/<name>.yaml, or po_jepa/stage1_systems.py for a physics system."""
+    from po_jepa import stage1_systems
+    if name in stage1_systems.UNITS:
+        return Path(stage1_systems.__file__)
+    return datasets.MIXTURE_DIR/f"{name}.yaml"
 
 def build_condition(condition: str, device):
     """共用固定模型工厂与初始化，仅按条件设置批准的损失权重。"""

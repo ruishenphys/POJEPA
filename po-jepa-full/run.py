@@ -43,7 +43,8 @@ def main(argv=None):
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--training-run',type=Path)
     parser.add_argument('--resume-from',type=Path)
-    parser.add_argument('--seed',type=int,choices=(1703,1704,1705,2703,2704),default=1703,help='预登记种子；calibrate 只用 1703；P2：2703、2704 只给学习曲线（探索性）')
+    parser.add_argument('--seed',type=int,choices=(1703,1704,1705,1706,1707,2703,2704),default=1703,help='预登记种子；calibrate 只用 1703；P2：2703、2704 只给学习曲线（探索性）；1706、1707 是保留种子，只给 run/resume/evaluate/transfer')
+    parser.add_argument('--no-test-eval',action='store_true',help='P2：只给 run/resume（学习曲线）：训练、验证、检查点照常，不碰测试段（预检只核 train、validation，不跑留出评测）；设 PO_JEPA_NO_TEST_EVAL=1')
     parser.add_argument('--system',choices=('double_well','van_der_pol','multi_particle','advection_diffusion','landscape','gray_scott','push','pendulum','bouncing_balls','wave','cart_pole','spring_chain','tabletop','oscillator_net','forced_bodies','unequal_collisions','projectile','spring_oscillator','open_chain','tilt_single_puck','tilt_many_pucks','push_single_puck','push_all_pucks','push_one_puck_of_many','fixed_axis_wheel','rolling_incline'),
                         help='v7：物理系统')
     parser.add_argument('--variant',default='',help='v7 可调数据集的调节项，例如 gain=2,axes=x；须与编码时相同（见 src/po_jepa/variants.py）')
@@ -129,6 +130,10 @@ def main(argv=None):
         parser.error(f'{args.command} 不收冒烟档 --updates 500')
     if args.seed in (2703,2704) and args.command not in ('run','resume','evaluate','check'):
         parser.error('种子 2703、2704 只给学习曲线的 run/resume/evaluate/check')
+    if args.seed in (1706,1707) and args.command not in ('run','resume','evaluate','transfer'):
+        parser.error('保留种子 1706、1707 只给 run/resume/evaluate/transfer')
+    if args.no_test_eval and args.command not in ('run','resume'):
+        parser.error('--no-test-eval 只用于 run、resume')
     if args.threads is not None and args.threads<1:parser.error('--threads 至少是 1')
     # 子进程的工作目录是代码根目录，相对路径须先按调用者当前目录解析成绝对路径。
     if not Path(args.features_root).resolve().is_dir():parser.error(f'--features-root不存在：{Path(args.features_root).resolve()}')
@@ -173,12 +178,13 @@ def main(argv=None):
     env['PO_JEPA_DATASET']=f"{args.system}{'~'+args.variant if args.variant else ''}:{args.trajectories}{'of'+str(args.id_space) if args.id_space else ''}"
     env['PO_JEPA_UPDATES']=str(args.updates)
     if args.scene_train_counts:
-        env['PO_JEPA_SCENE_TRAIN_COUNTS']=args.scene_train_counts
-        env['PO_JEPA_FEATURES_ROOT']=str(Path(args.features_root).resolve())   # P2：多场景生成器按编码缓存的场景标签过滤
+        env['PO_JEPA_SCENE_TRAIN_COUNTS']=args.scene_train_counts   # P2：多场景生成器的编号来自 configs/splits/multi_scene_ids.json
     elif env.get('PO_JEPA_SCENE_TRAIN_COUNTS'):
         parser.error('环境变量 PO_JEPA_SCENE_TRAIN_COUNTS 只能和 --scene-train-counts 一起用：unset 它或在命令里写明')
     if args.smoke_eval_count is not None:env['PO_JEPA_SMOKE_EVAL_COUNT']=str(args.smoke_eval_count)
     elif env.get('PO_JEPA_SMOKE_EVAL_COUNT'):parser.error('环境变量 PO_JEPA_SMOKE_EVAL_COUNT 只能和 --smoke-eval-count 一起用')
+    if args.no_test_eval:env['PO_JEPA_NO_TEST_EVAL']='1'
+    elif env.get('PO_JEPA_NO_TEST_EVAL'):parser.error('环境变量 PO_JEPA_NO_TEST_EVAL 只能和 --no-test-eval 一起用')
     if args.threads is not None:
         for name in ('PO_JEPA_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS'):env[name]=str(args.threads)
     for flag,name,value in (('--temporal-partition','PO_JEPA_TEMPORAL_PARTITION',args.temporal_partition),
