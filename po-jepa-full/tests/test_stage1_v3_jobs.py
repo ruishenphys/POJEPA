@@ -91,8 +91,9 @@ def test_manifest_runs_and_contingency(tmp_path):
     assert {(a, s) for a, u, s in runs if u == jobs.TT_SYSTEM} == {(a, s) for a in ("lf_full", "tf") for s in jobs.SEEDS}
     assert m["tier"] == "3m" and m["updates"] == 20000 and m["seeds"] == [1703, 1704, 1705] and m["context_ticks"] == 32
     assert m["method_flags"] == "--structure lf"
-    assert m["contingency"]["drop_blocks_in_order"] == ["tabletop", "wm"]
-    assert m["contingency"]["never_dropped"] == ["lf_full", "tf"]
+    assert m["contingency"]["steps_in_order"] == [["drop_block", "tabletop"], ["reduce_seeds", "wm"]]
+    assert m["contingency"]["never_dropped"] == ["lf_full", "tf", "jepa_wm", "dino_wm"]
+    assert m["contingency"]["never_reduced"] == ["lf_full", "tf"] and m["contingency"]["reduced_seeds"] == [1703]
     assert set(m["replacement"]["arms"]) == {"tf", "jepa_wm", "dino_wm"} and m["replacement"]["seeds_in_order"] == [1706, 1707]
     full = jobs.manifest(jobs.BLOCKS)
     assert len(full["runs"]) == len(runs) + 2*6*3 and "tf_consistency" in full["replacement"]["arms"]

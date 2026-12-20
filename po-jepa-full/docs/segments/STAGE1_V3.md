@@ -29,10 +29,11 @@ Manifest blocks (`--blocks`, default `required,wm,tabletop`):
 All system units: tier 3m, 20000 updates, `--scene-context 32`, per-scene training counts from the learning-curve decision
 (`lc_decision_<system>.json`, `complete` and `final_counts`); double well fixed at the registry 1600 training trajectories.
 
-Compute-contingency order (manifest `contingency`): whole blocks in the order tabletop, wm, factorial; within a block, units
-in the order K, N, O, R, C, DW; LF-full and TF are never dropped. The prereg fixes "JEPA-WM first, then the 2x2 pair, systems
-K, N, O, C"; self-chosen here: DINO-WM goes with JEPA-WM, tabletop is dropped first (descriptive), R sits between O and C,
-the double well last. Dropped runs stay in the manifest as missing.
+Compute-contingency order (manifest `contingency`, Jerry 2026-12-20): JEPA-WM and DINO-WM at the same tier are required and
+never dropped. Steps: (1) drop the tabletop block; (2) cut the WM baselines (JEPA-WM, DINO-WM) to seed 1703 only; (3) drop
+the optional 2x2 block. Within a step, units in the order K, N, O, R, C, DW. LF-full and TF are never dropped or reduced.
+This replaces the prereg section 1.3 order "JEPA-WM first" (to be logged as an amendment); self-chosen: R between O and C,
+the double well last, TF keeps three seeds. Dropped runs stay in the manifest as missing.
 
 ## Stages
 

@@ -29,9 +29,10 @@ Sources of every number (change them in the cited document first):
 - arms, seeds, tier, steps: four-systems prereg section 1.3 (LF-full and TF x 1703-1705, 3m, 20000 updates); JEPA-WM and
   DINO-WM at the same tier are required arms (Jerry 2026-12-20 00:49 UTC); LF-no-consistency and TF+consistency form the
   optional 2x2 block (compute request 2026-12-20 Optional 1).
-- compute-contingency order: prereg section 1.3 (JEPA-WM first, then LF-no-consistency and TF+consistency together, never
-  LF-full or TF; systems K, N, O, C). Self-chosen here: DINO-WM goes with JEPA-WM; the tabletop block is dropped before both;
-  R is dropped after O and before C; the double-well unit last.
+- compute-contingency order: Jerry 2026-12-20 (JEPA-WM and DINO-WM at the same tier are required and are never dropped;
+  first drop the tabletop block, then cut the WM baselines' seeds to 1703 only, last the optional 2x2 block), replacing the
+  prereg section 1.3 order "JEPA-WM first". Kept from section 1.3: never LF-full or TF (all three seeds), systems K, N, O, C.
+  Self-chosen here: R after O and before C, the double-well unit last; TF keeps three seeds (primary contrast).
 - replacement seeds: Stage 1 prereg v1.1 section 8.2.4 (comparator arms only, 1706 then 1707, collapse line 0.01 on the
   validation split).
 - tabletop formal runs: Jerry 2026-12-20 00:47 UTC card option 乙 (LF-full + TF, 3m, seeds 1703-1705, 20000 updates; identity
@@ -147,9 +148,11 @@ ARMS = {a.name: a for a in (
 BLOCKS = ("required", "wm", "factorial", "tabletop")
 DEFAULT_BLOCKS = ("required", "wm", "tabletop")         # factorial = compute request Optional 1, added with --blocks
 # Compute-contingency drop order (whole blocks on whole units; see the module docstring for which parts are self-chosen).
-DROP_BLOCKS = ("tabletop", "wm", "factorial")
+DROP_STEPS = (("drop_block", "tabletop"), ("reduce_seeds", "wm"), ("drop_block", "factorial"))
+REDUCED_SEEDS = (1703,)
 DROP_UNITS = ("kinematics", "newton", "vibration", "rotation", "collisions", DW)
-NEVER_DROPPED = ("lf_full", "tf")
+NEVER_DROPPED = ("lf_full", "tf", "jepa_wm", "dino_wm")
+NEVER_REDUCED = ("lf_full", "tf")
 
 TIER = "3m"
 UPDATES = 20000
@@ -279,8 +282,10 @@ def manifest(blocks, profile="formal") -> dict:
                       "windows": "v7 (starts 0-20, T in {1,2,4,8}; TT8 branch rule); no 32-tick context",
                       "reporting": "descriptive only"} if "tabletop" in blocks else None),
         "runs": [list(r) for r in manifest_runs(blocks, seeds=PROFILES[profile].seeds)],
-        "contingency": {"drop_blocks_in_order": [b for b in DROP_BLOCKS if b in blocks],
-                        "drop_units_in_order_within_a_block": list(DROP_UNITS), "never_dropped": list(NEVER_DROPPED),
+        "contingency": {"steps_in_order": [[k, b] for k, b in DROP_STEPS if b in blocks],
+                        "reduced_seeds": list(REDUCED_SEEDS),
+                        "units_in_order_within_a_step": list(DROP_UNITS), "never_dropped": list(NEVER_DROPPED),
+                        "never_reduced": list(NEVER_REDUCED),
                         "dropped_runs": "stay in the manifest as missing (p = 1 placeholders); never deleted"},
         "replacement": {"arms": [n for n, a in ARMS.items() if a.comparator and a.block in blocks],
                         "seeds_in_order": list(RESERVE_SEEDS), "collapse_threshold": COLLAPSE_THRESHOLD,
