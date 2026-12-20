@@ -108,7 +108,7 @@
     "src/po_jepa/physlaw/learnability.py": "6190ff43e6727520cc275624af94a0e1c5a07837462f74606b8b3dd9f289bbd9",
     "src/po_jepa/physlaw/mechanics.py": "3b0d4e8db27f0b8a8d3bb8f48c2b9bbcf249b6b022fdd89dcadcb5e34c8f2038",
     "src/po_jepa/physlaw/render.py": "05fee5171a1196c1843765cec57608b31d4d78bbc6e39f855ecce7c665df3751",
-    "src/po_jepa/physlaw/rotation_scenes.py": "5838041ea4cdb0fdc3611df8e17729b210b6c10314bbacade58b1ff02fc15e8c",
+    "src/po_jepa/physlaw/rotation_scenes.py": "d9f52a134b4569098e0beed8204cbe886dd8f121975ddeab87bb07e52501df73",
     "src/po_jepa/physlaw/schedule.py": "a8215ea34fb1357762c748d82eb62c6f240778b61d02c493b3d4e813dc1cb154",
     "src/po_jepa/physlaw/textbook.py": "dd5cd16f8d0b53311a345dd3a8ac751218238fc049aecd4573f4c981c8fbd94a",
     "src/po_jepa/physlaw/textbook_m2.py": "720a5ecf66ddc9a7067657d54aaf74488a59e801187d06cb02c478292094cd66",

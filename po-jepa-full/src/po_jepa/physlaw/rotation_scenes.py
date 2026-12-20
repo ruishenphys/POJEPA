@@ -73,7 +73,8 @@ class _Rotational(LawModel):
     # ANGLE_STEP_MAX is inadmissible and rejected by the post-generation acceptance (v14_dataset.accept_generic, reason
     # "angle_step"). 2 pi / 3 (self-chosen): one spoke spacing of the cylinder, pi / 3 below the marker's limit, about 5 times
     # the readout noise of a step (sigma 1.21 px on a marker radius >= 8.7 px: ~0.2 rad). Ids 0-1999: no training or
-    # combination trajectory and 7 extrapolation ones (attempt 0) exceed it; the wheel never comes near (max 0.43 rad).
+    # combination trajectory and 7 extrapolation ones (attempt 0) exceed it; the wheel never comes near (attempt 0, max 0.55 /
+    # 0.72 / 0.31 rad for train / combo / extrap).
     ANGLE_STEP_MAX = 2*math.pi/3
     ANGLE_INDEX = 0                     # state column of the drawn rotation angle
 

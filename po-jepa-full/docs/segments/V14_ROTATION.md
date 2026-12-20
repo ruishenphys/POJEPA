@@ -63,7 +63,7 @@ larger registry: test_v14_integ_law_spec4, test_s23b_register, test_dset1_physla
   `_Rotational.inadmissible` (frame-to-frame rotation step above `ANGLE_STEP_MAX` = 2π/3, self-chosen: one spoke spacing, π/3
   below the marker limit, ~5× the step readout noise); `v14_dataset.accept_generic` rejects such an attempt (fail entry
   (tick, tick + 1, step, "angle_step"), counted under reasons). Ids 0–1999 attempt 0: train 0, combo 0, extrap 7 above 2π/3
-  (wheel max 0.43 rad). Train and combo acceptance unchanged; extrap 35 → 42 rejected (1.72 → 2.06 %), no cell alarm.
+  (wheel, attempt 0: max 0.55 / 0.72 / 0.31 rad for train / combo / extrap; corrected after the fix-1 re-review). Train and combo acceptance unchanged; extrap 35 → 42 rejected (1.72 → 2.06 %), no cell alarm.
 - P2 tangential stop arrival: at the start of a phase with `stop == REST`, a centre within `BOUND_TOL` (1e-9 px) of a stop face
   that moves into it, or rests there (v = 0) and accelerates into it, is a zero-time impact / contact (same elastic / plastic
   rule). Trajectories of ids 0–1499 × train / extrap × attempts 0–1 are bit-identical to 81c071a (none reached this state).
