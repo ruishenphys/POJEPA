@@ -115,9 +115,20 @@ def _v7_cache_metadata(root: Path, splits=("train", "validation", "test")) -> di
     if datasets.v14_registered(spec):
         # P2：v1.4 登记数据集（系统级训练）的缓存可以多编（更长的训练前缀 100000…、多场景生成器的其他场景），也可以只编一段前缀
         # （encode_v7 --train-count / --eval-count）；这次运行用到的编号（训练覆盖或默认 1600 条、验证、测试）必须都在
+        # P2-fix1：只核这次请求的 splits（--no-test-eval 不需要测试段库存）；多场景生成器的训练库存是生成器顺序的前缀
+        # （datasets.train_prefix_length），这里从中挑出本次每场景的确切子集
+        expected = {t for name in splits for t in spec.split_range(name)}
         if not expected <= set(manifests):
+            hint = ""
+            if datasets.multi_scene(spec) and "train" in splits:
+                need = datasets.train_prefix_length(spec.system, {
+                    s: sum(t in spec.split_range("train") for t in row["train"])
+                    for s, row in datasets.scene_table()[spec.system].items()}) if all(
+                    any(t in spec.split_range("train") for t in row["train"])
+                    for row in datasets.scene_table()[spec.system].values()) else None
+                hint = f"; encode_v7 --train-count {need} (generator-order prefix)" if need else ""
             raise ValueError(f"v7 trajectory manifest inventory incomplete: {len(expected-set(manifests))} ids of this run's "
-                             f"{spec.tag} are not encoded")
+                             f"{spec.tag} are not encoded{hint}")
         manifests = {t: manifests[t] for t in sorted(expected)}
     elif len(records) != len(expected) or set(manifests) != expected:
         raise ValueError("v7 trajectory manifest inventory incomplete")
@@ -332,7 +343,9 @@ def load_windows(root: Path, queries, *, split: str, device: str):
 def _load_windows(root: Path, queries, *, split: str, device: str):
     if any(not isinstance(q, WindowQuery) or split_for(q.trajectory_id) != split for q in queries):
         raise ValueError("cross-split query refused before cache reads")
-    approved = approved_cache_metadata(root)
+    # P2-fix1 (Codex P2-1 P1): a window read checks the cache for its own split only (a --no-test-eval / learning-curve
+    # cache without a test split serves the training and validation reads)
+    approved = approved_cache_metadata(root, splits=(split,))
     # CTX32：登记上下文数据集（65 步缓存、起点 32…56）走 context_cache.read_window，其余就是 cache.read_window
     windows = [context_cache.window(Path(root)/f"{q.trajectory_id:04d}", start_tick=q.start_tick,
         duration_cycles=q.duration_cycles, expected_split=split, device=device) for q in queries]

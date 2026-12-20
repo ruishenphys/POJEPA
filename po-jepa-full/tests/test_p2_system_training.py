@@ -509,3 +509,202 @@ def test_mixture_validation_queries_take_total_over_n_per_dataset(monkeypatch, r
         assert sorted({q.trajectory_id for q in mine}) == [1600+int(i*200/per) for i in range(per)]
         assert len(mine) == per*len(starts)*4 and {q.start_tick for q in mine} == set(starts)
     assert len(rows) == 3*per*len(starts)*4
+
+
+# ---------- P2-fix1 (Codex P2-1) regressions ----------
+
+def test_training_extension_ids_are_not_tabletop_branches(table):
+    """Codex P2-1 P1: a legal training id >= 100000 of a v1.4 dataset (multi-scene table id or a longer one-scene training
+    set) passes window_allowed; before the fix it was looked up as a tabletop paired branch and raised."""
+    from dataclasses import replace
+    for spec in (datasets._startup_spec(datasets.parse(s1.dataset_of("oscillator_net")), {}, None),
+                 replace(PENDULUM, train_override=textbook.train_ids(1700))):
+        ext = [t for t in spec.split_range("train") if t >= 100000]
+        assert ext, spec.tag
+        for tid in ext[:3]:
+            spec.check_id(tid)
+            assert spec.split_for(tid) == "train" and spec.window_allowed(tid, 32, 1) is True
+
+
+def test_transfer_keeps_the_split_table_overrides(table, monkeypatch, tmp_path):
+    """Codex P2-1 P1: transfer derives its test dataset with the base dataset's table ids (3200/400/400 for M1), never the
+    registry 1600 / 200 / 200 ranges."""
+    from po_jepa.runtime import checks, v7jobs
+    base = datasets._startup_spec(datasets.parse(s1.dataset_of("oscillator_net")), {}, None)
+    seen = {}
+
+    class Reached(Exception):
+        pass
+
+    def capture(spec):
+        seen["spec"] = spec
+        raise Reached
+
+    old = datasets._set_for_tests(base)
+    try:
+        monkeypatch.setattr(datasets, "_set_for_tests", capture)
+        monkeypatch.setattr(v7jobs, "load_for_evaluation", lambda *a: (None, None, None, None))
+        monkeypatch.setattr(checks, "model_seed", lambda: 1703)
+        monkeypatch.setattr(checks, "v7_updates", lambda: 500)
+        monkeypatch.setattr(checks, "v7_variant", lambda: checks.V7_VARIANT_DEFAULT)
+        with pytest.raises(Reached):
+            v7jobs.transfer_job(tmp_path/"f", tmp_path/"out", torch.device("cpu"), "po_jepa_full",
+                                training_run=tmp_path, test_variant="prand=combo")
+    finally:
+        monkeypatch.undo()
+        datasets._set_for_tests(old)
+    spec = seen["spec"]
+    assert spec.variant != base.variant and (spec.train, spec.validation, spec.test) == (3200, 400, 400)
+    assert spec.eval_override == base.eval_override and spec.train_override == base.train_override
+    assert set(spec.split_range("test")) == set(base.split_range("test")) and max(spec.split_range("test")) >= 210000
+
+
+def _fake_cache(root, spec, ids, splits_encoded):
+    from po_jepa.runtime import cache
+    root.mkdir(parents=True)
+    report = dict(mode="encode_v7", status="passed", system=spec.system, dataset_count=spec.count,
+                  **({"variant": spec.variant} if spec.variant else {}),
+                  records=[dict(trajectory_id=t, manifest_sha256=f"{t:064d}") for t in ids],
+                  **({"splits_encoded": list(splits_encoded)} if splits_encoded else {}))
+    (root/"report.json").write_text(json.dumps(report))
+    (root/"COMPLETE.json").write_text(json.dumps(dict(report_sha256=cache.file_sha(root/"report.json"))))
+
+
+def test_window_reads_do_not_need_the_test_inventory(tmp_path, monkeypatch):
+    """Codex P2-1 P1: a train/validation-only cache serves training-window reads, and the requested splits (not the
+    declared ones) set the inventory a check needs."""
+    from po_jepa.runtime import data
+    spec = PENDULUM
+    ids = [*spec.split_range("train"), *spec.split_range("validation")]
+
+    class Reached(Exception):
+        pass
+
+    def window(*a, **k):
+        raise Reached
+
+    monkeypatch.setattr(data.context_cache, "window", window)
+    old = datasets._set_for_tests(spec)
+    try:
+        _fake_cache(tmp_path/"tv", spec, ids, ("train", "validation"))
+        assert len(data.approved_cache_metadata(tmp_path/"tv", splits=("train", "validation"))["manifest_sha256_by_id"]) == 1800
+        with pytest.raises(Reached):        # the metadata check passes; the read reaches the feature files
+            data._load_windows(tmp_path/"tv", [data.WindowQuery(5, 32, 1)], split="train", device="cpu")
+        with pytest.raises(ValueError, match="只编码了"):
+            data._load_windows(tmp_path/"tv", [data.WindowQuery(1850, 32, 1)], split="test", device="cpu")
+        _fake_cache(tmp_path/"all", spec, ids, None)       # declares all three splits, test ids not encoded
+        assert len(data.approved_cache_metadata(tmp_path/"all", splits=("train", "validation"))["manifest_sha256_by_id"]) == 1800
+        with pytest.raises(ValueError, match="inventory incomplete"):
+            data.approved_cache_metadata(tmp_path/"all")
+    finally:
+        datasets._set_for_tests(old)
+
+
+def test_resume_inherits_no_test_eval(tmp_path, monkeypatch):
+    """Codex P2-1 P1: resuming a --no-test-eval job without repeating the flag still skips the held-out evaluation."""
+    from po_jepa.runtime import checks, comparison, data, environment, v7jobs, workflow
+    seen = []
+    monkeypatch.setattr(data, "cache_identity", lambda root, splits=None: seen.append(splits) or {})
+    monkeypatch.setattr(checks, "load_protocol", lambda: dict(loss={}))
+    monkeypatch.setattr(checks, "model_seed", lambda: 1706)
+    monkeypatch.setattr(checks, "v7_updates", lambda: 500)
+    monkeypatch.setattr(checks, "v7_variant", lambda: checks.V7_VARIANT_DEFAULT)
+    monkeypatch.setattr(comparison, "preregister", lambda: ({}, [], None))
+    monkeypatch.setattr(comparison, "loss_config_from_protocol", lambda c: None)
+    monkeypatch.setattr(comparison, "build_condition", lambda c, d: (None, None))
+    monkeypatch.setattr(comparison, "identity_reference", lambda *a: {})
+    monkeypatch.setattr(workflow, "verify_bundle", lambda: "sha")
+    monkeypatch.setattr(environment, "runtime_signature", lambda d: {})
+    monkeypatch.setattr(evaluation, "run_prepared_evaluation", lambda *a, **k: pytest.fail("touched the test split"))
+    monkeypatch.setenv(v7jobs.NO_TEST_EVAL_ENV, "1")
+    v7jobs.run_job(tmp_path/"f", tmp_path/"old", torch.device("cpu"), "identity")
+    monkeypatch.delenv(v7jobs.NO_TEST_EVAL_ENV)
+    report = v7jobs.run_job(tmp_path/"f", tmp_path/"new", torch.device("cpu"), "identity", resume_from=tmp_path/"old")
+    job = json.loads((tmp_path/"new"/"job.json").read_text())
+    assert job["no_test_eval"] is True and seen == [("train", "validation")]*2
+    assert report["evaluation"]["status"] == "skipped_no_test_eval" and not (tmp_path/"new"/"evaluation").exists()
+
+
+def test_runtime_cli_reserved_seeds_only_for_run_resume_evaluate_transfer(tmp_path, monkeypatch):
+    """Codex P2-1 P2: python -m po_jepa.runtime.cli applies the run.py gate on the reserved seeds 1706 / 1707."""
+    from po_jepa.runtime import checks, cli, workflow
+    monkeypatch.setattr(workflow, "execute", lambda args: 0)
+    monkeypatch.setenv(checks.SEED_ENV, "1703")
+    monkeypatch.delenv("PO_JEPA_THREADS", raising=False)
+    common = ("--features-root", str(tmp_path), "--output", str(tmp_path/"o"), "--device", "cpu")
+    for seed in ("1706", "1707"):
+        for command in ("check", "calibrate", "sweep", "train", "equal-step"):
+            extra = ("--training-run", str(tmp_path), "--limit-run", str(tmp_path)) if command == "equal-step" else ()
+            with pytest.raises(SystemExit) as stop:
+                cli.main([command, *common, "--seed", seed, *extra])
+            assert stop.value.code == 2, command
+        for command, extra in (("run", ()), ("resume", ("--resume-from", str(tmp_path))),
+                               ("evaluate", ("--training-run", str(tmp_path))),
+                               ("transfer", ("--test-variant", "gain=2"))):
+            assert cli.main([command, *common, "--seed", seed, *extra]) == 0, command
+    assert cli.main(["calibrate", *common, "--seed", "1703"]) == 0
+
+
+def test_generator_prefix_length_is_the_smallest_prefix_holding_every_scene(table, monkeypatch):
+    """Finalize inventory rule (docs/segments/P2_SYSTEM_TRAINING.md): N = the smallest generator-order prefix containing
+    the first n_s training ids of every scene; brute force on the fake table, and the real table's default N."""
+    for gen, raw in fake_table().items():
+        for n in (1, 3, 1600):
+            want = {s: n for s in raw}
+            got = datasets.train_prefix_length(gen, {f"{gen}/{s}": k for s, k in want.items()})
+            need = {t for s in raw for t in raw[s]["train"][:n]}
+            assert need <= set(textbook.train_ids(got)) and not need <= set(textbook.train_ids(got-1)), (gen, n)
+        assert datasets.train_prefix_length(gen) == datasets.train_prefix_length(gen, {s: 1600 for s in raw})
+    with pytest.raises(ValueError, match="every training scene"):
+        datasets.train_prefix_length("oscillator_net", {"x": 1})
+    with pytest.raises(ValueError, match="split table has"):
+        datasets.train_prefix_length("oscillator_net", {s: 1601 for s in fake_table()["oscillator_net"]})
+    with pytest.raises(ValueError, match="not a multi-scene"):
+        datasets.train_prefix_length("pendulum", None)
+    monkeypatch.delenv(datasets.SCENE_TABLE_ENV)
+    for gen, scenes in (("oscillator_net", 2), ("unequal_collisions", 4)):
+        n = datasets.train_prefix_length(gen)
+        assert 1600*scenes <= n <= textbook.MAX_TRAIN
+        prefix = set(textbook.train_ids(n))
+        assert all(set(row["train"]) <= prefix for row in datasets.scene_table()[gen].values())
+
+
+def test_encode_train_count_is_the_generator_prefix_and_training_reads_the_subset(tmp_path):
+    """Finalize inventory rule end to end (real CLI, fake encoder, real table, M1): encode_v7 --train-count N encodes
+    train_ids(N) plus the per-scene validation lists; finalize records the whole prefix; the training side with per-scene
+    counts picks its exact subset from that inventory and names the --train-count it would need otherwise."""
+    import subprocess
+    import sys
+    from po_jepa.runtime import data
+    spec = datasets.parse(s1.dataset_of("oscillator_net"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PO_JEPA")}
+    env["PYTHONPATH"] = str(ROOT/"src")
+    old_env = os.environ.pop(datasets.SCENE_TABLE_ENV, None)
+    try:
+        scenes = sorted(datasets.scene_table()[spec.system])
+        one = {f"{spec.system}/{s}": 1 for s in scenes}
+        n = datasets.train_prefix_length(spec.system, one)
+        out = tmp_path/"m1"
+        args = ["--system", spec.system, "--variant", spec.variant, "--trajectories", "2000", "--output", str(out),
+                "--train-count", str(n), "--eval-count", "1", "--splits", "train,validation"]
+        for mode, extra in (("encode", ["--fake-encoder", "--device", "cpu"]), ("finalize", [])):
+            r = subprocess.run([sys.executable, "-B", str(ROOT/"tools/encode_v7.py"), mode, *args, *extra], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr[-2000:]
+        report = json.loads((out/"report.json").read_text(encoding="utf-8"))
+        val = sorted(datasets.scene_table()[spec.system][s]["validation"][0] for s in scenes)
+        assert sorted(r["trajectory_id"] for r in report["records"]) == [*textbook.train_ids(n), *val]
+        assert report["train_count"] == n and report["dataset_count"] == 2000
+        old = datasets._set_for_tests(datasets._startup_spec(spec, one, 1))
+        try:
+            meta = data.approved_cache_metadata(out, splits=("train", "validation"))
+            assert sorted(meta["manifest_sha256_by_id"]) == sorted([*datasets.active().split_range("train"), *val])
+            datasets._set_for_tests(datasets._startup_spec(spec, {k: 2 for k in one}, 1))
+            need = datasets.train_prefix_length(spec.system, {k: 2 for k in one})
+            with pytest.raises(ValueError, match=f"--train-count {need} "):
+                data.approved_cache_metadata(out, splits=("train", "validation"))
+        finally:
+            datasets._set_for_tests(old)
+    finally:
+        if old_env is not None:
+            os.environ[datasets.SCENE_TABLE_ENV] = old_env

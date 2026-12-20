@@ -108,7 +108,10 @@ def _parse():
     parser.add_argument("--batch", type=int, default=33, help="每次送进编码器的帧数")
     parser.add_argument("--train-count", type=int,
                         help="P2: v1.4 registered datasets only: encode the first N training ids (physlaw.textbook.train_ids: "
-                             "0-1599, then 100000...) instead of the default 1600")
+                             "0-1599, then 100000...) instead of the default 1600. Multi-scene generators (oscillator_net, "
+                             "unequal_collisions): N is the generator-order prefix length (a superset; per-scene counts n_s -> "
+                             "N = datasets.train_prefix_length), default = the prefix holding every scene's whole table list; "
+                             "validation / test are exactly the per-scene lists of configs/splits/multi_scene_ids.json")
     parser.add_argument("--eval-count", type=int,
                         help="P2 smoke tier: v1.4 registered datasets only: encode only the first M validation and test ids (1-200)")
     parser.add_argument("--fake-encoder", action="store_true",
@@ -124,13 +127,10 @@ def main():
     # apply_smoke_eval); set before po_jepa.datasets is imported (it reads the environment once)
     for name in ("PO_JEPA_SCENE_TRAIN_COUNTS", "PO_JEPA_SMOKE_EVAL_COUNT", "PO_JEPA_MIXTURE", "PO_JEPA_FEATURES_ROOT"):
         os.environ.pop(name, None)
-    if args.train_count is not None:
-        # a multi-scene generator takes the first N training ids of every scene of the split table (datasets.multi_scene_ids)
-        sys.path.insert(0, str(ROOT/"src"))
-        from po_jepa.physlaw import textbook
-        scenes = sorted(s.scene for s in textbook.SCENES if s.generator == args.system and s.scene is not None)
-        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = (",".join(f"{args.system}/{s}={args.train_count}" for s in scenes)
-                                                    if args.system in textbook.MULTI_SCENE else f"{args.system}={args.train_count}")
+    sys.path.insert(0, str(ROOT/"src"))
+    from po_jepa.physlaw import textbook
+    if args.train_count is not None and args.system not in textbook.MULTI_SCENE:
+        os.environ["PO_JEPA_SCENE_TRAIN_COUNTS"] = f"{args.system}={args.train_count}"
     if args.eval_count is not None:
         os.environ["PO_JEPA_SMOKE_EVAL_COUNT"] = str(args.eval_count)
     sys.path.insert(0, str(ROOT/"src"))
@@ -140,6 +140,12 @@ def main():
     from po_jepa.runtime import cache, space_cache
 
     spec = datasets.active()
+    if args.system in textbook.MULTI_SCENE and datasets.multi_scene(spec):
+        # P2-fix1 (finalize inventory rule): the training inventory is the generator-order prefix train_ids(N), a superset of
+        # every per-scene training set; validation / test are the per-scene lists (training readers pick the exact subset)
+        spec = datasets.apply_encode_prefix(args.train_count)
+    elif args.train_count is not None and args.system in textbook.MULTI_SCENE:
+        raise SystemExit("--train-count is only for the v1.4 registered datasets")
     timed = spec.knobs.changes_timing()              # S25d：时间采样测试集
     frames_per_trajectory = spec.knobs.horizon*spec.knobs.fps//4+1   # S25c：33 帧；长时程 65、129 帧（整条都存）；S25d：17/33/65/129
     # CTX32：登记上下文数据集（规律审计系统的 horizon=64 和 v1.3/v1.4 日程的主场景，datasets.registered_context）训练、验证、

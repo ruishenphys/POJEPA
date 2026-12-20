@@ -21,12 +21,13 @@ JOB_CONDITIONS = ("po_jepa_full", "po_jepa_no_consistency", "matched_transformer
                   comparison.PAINTER_ONLY)      # AUDIT1 #7（2026-12-05）：只有画图部分的训练臂，只在规模档位下
 
 
-def _light_preflight(features, output, device):
+def _light_preflight(features, output, device, skip_test=None):
     """每个任务都做的轻量检查：GPU 型号/整卡、缓存完整性与系统/条数。完整的梯度与成本检查用 run.py check 单独做一次。"""
     output.mkdir(parents=True, exist_ok=False)
     hardware = checks.device_metadata(device, output) if device.type == "cuda" else dict(device="cpu")
     # CTX1-fix1：混合数据下逐个数据集核 <root>/<tag>；P2 --no-test-eval：只核 train、validation（不碰测试段）
-    assets = data.cache_identity(features, splits=("train", "validation")) if no_test_eval() else data.cache_identity(features)
+    skip_test = no_test_eval() if skip_test is None else skip_test
+    assets = data.cache_identity(features, splits=("train", "validation")) if skip_test else data.cache_identity(features)
     return dict(hardware=hardware, cache_identity=assets)
 
 
@@ -90,9 +91,16 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
     skip_test = no_test_eval()
     if skip_test and training_run is not None:
         raise ValueError("--no-test-eval is only for run / resume (an evaluation-only job reads the test split)")
+    if resume_from is not None and not skip_test:
+        # P2-fix1 (Codex P2-1 P1): a resume inherits --no-test-eval from the job it continues (read before any cache check);
+        # the switch is never cleared implicitly
+        from .workflow import read as _read
+        old_job = _job_dir(resume_from)
+        if old_job is not None and (old_job/"job.json").is_file() and _read(old_job/"job.json").get("no_test_eval"):
+            skip_test = True
     features, output = Path(features), Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    receipt = _light_preflight(features, output/"preflight", device)
+    receipt = _light_preflight(features, output/"preflight", device, skip_test)
     config = checks.load_protocol()
     registration, sequence, state = comparison.preregister()
     registration["delivery_manifest_sha256"] = verify_bundle()
@@ -103,6 +111,8 @@ def run_job(features, output, device, condition, *, resume_from=None, training_r
                updates=checks.v7_updates(), resume_from=str(resume_from) if resume_from else None,
                training_run=str(training_run) if training_run else None)
     job = with_variant(job)
+    if skip_test:
+        job = dict(job, no_test_eval=True)
     cache._write_json(output/"job.json", job)
     loss = comparison.loss_config_from_protocol(config["loss"])
     selected, initial_hash, train_report, root = None, None, None, None
@@ -338,6 +348,12 @@ def transfer_job(features, output, device, condition, *, training_run, test_vari
     text = ",".join(f"{k}={v}" for k, v in merged.items())
     test_spec = data.datasets.DatasetSpec(base.system, base.count,
                                           variants.format(base.system, variants.parse(base.system, text)), **base.subset_kwargs)   # D5：测试集沿用训练集的编号空间
+    if base.train_override is not None or base.eval_override is not None or base.eval_count is not None:
+        # P2-fix1 (Codex P2-1 P1): keep the startup split overrides (multi-scene table ids, training ids, smoke tier), so the
+        # transfer test population is the base dataset's (no silent fallback to the registry 1600-1999 ranges)
+        from dataclasses import replace as _replace
+        test_spec = _replace(test_spec, train_override=base.train_override, eval_override=base.eval_override,
+                             eval_count=base.eval_count)
     if test_spec == base:
         raise ValueError("--test-variant 与训练用的数据集相同；这不是分布外评测")
     if test_spec.knobs.horizon != base.knobs.horizon:

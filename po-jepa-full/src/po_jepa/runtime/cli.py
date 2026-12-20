@@ -29,6 +29,10 @@ def main(argv=None):
             task.add_argument('--limit-run',type=Path,required=True,help='po_jepa_full 的任务目录（取它实际训练的步数）')
         if command=='resume':task.add_argument('--resume-from',type=Path,required=True,help='旧结果/run/training目录；仅支持同版源码与环境')
     args=parser.parse_args(argv)
+    from .checks import RESERVED_SEEDS
+    if args.seed in RESERVED_SEEDS and args.command not in ('run','resume','evaluate','transfer'):
+        # P2-fix1（Codex P2-1 P2）：子进程入口和 run.py 同样限制保留种子
+        parser.error(f'保留种子 {", ".join(map(str,RESERVED_SEEDS))} 只给 run/resume/evaluate/transfer')
     import os
     if os.environ.get('PO_JEPA_THREADS'):
         # P2：每个进程的 CPU 线程数（vast 上多进程同卡时 CPU 线程超配使 GPU 利用率只有 1.8%，2026-12-19 实测）；run.py --threads 设

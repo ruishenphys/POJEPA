@@ -428,8 +428,13 @@ def test_encode_cli_spec4_all_splits_and_finalize_guards(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     man = {int(f.name): json.loads((f/"manifest.json").read_text(encoding="utf-8")) for f in out.iterdir() if f.is_dir()}
     # P2 (option C): a multi-scene generator encodes the ids of configs/splits/multi_scene_ids.json (spec.trajectory_ids())
+    # P2-fix1 (finalize inventory rule): the training inventory is the generator-order prefix train_ids(N) holding every
+    # scene's whole table list (datasets.train_prefix_length); validation / test are exactly the per-scene lists
+    from po_jepa import datasets
+    from po_jepa.physlaw import textbook
     table = json.loads((root/"configs/splits/multi_scene_ids.json").read_text(encoding="utf-8"))["unequal_collisions"]
-    every = sorted(t for row in table.values() for ids in row.values() for t in ids)
+    every = sorted({*textbook.train_ids(datasets.train_prefix_length("unequal_collisions")),
+                    *(t for row in table.values() for split in ("validation", "test") for t in row[split])})
     tests = sorted(t for row in table.values() for t in row["test"])
     assert sorted(man) == [t for t in every if t % 100 == 0] and {x["split"] for x in man.values()} == {"train", "validation", "test"}
     assert all(x["shape"][0] == 65 for x in man.values())

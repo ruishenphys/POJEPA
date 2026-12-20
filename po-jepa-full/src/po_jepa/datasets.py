@@ -233,7 +233,9 @@ class DatasetSpec:
         要对每个臂都不是重复样本，取最短的那个：t0 + min(T, BRANCH_SHORTEST_FUTURE) > d（d = branch_first_diff）。
         不满足时，至少有一个臂读到的片段（画面、动作、目标）与母轨迹同一片段逐位相同。母轨迹和其他编号照旧可用。"""
         self.check_id(trajectory_id)
-        if trajectory_id < self.count:
+        # P2-fix1 (Codex P2-1 P1): only a real paired branch has the first-difference rule; a legal training-extension id
+        # (100000.., per-scene / longer training sets of the v1.4 datasets) is an ordinary trajectory
+        if trajectory_id < self.count or not self.paired or trajectory_id not in self._branch_set():
             return True
         return start_tick+min(duration_ticks, BRANCH_SHORTEST_FUTURE) > self.branch_first_diff(trajectory_id)
 
@@ -616,6 +618,43 @@ def multi_scene_ids(spec: "DatasetSpec", counts: dict, smoke: int | None = None)
     return (tuple(sorted(t for scene in table for t in take(scene, "train", wanted.get(scene)))),
             tuple(sorted(t for scene in table for t in take(scene, "validation", smoke))),
             tuple(sorted(t for scene in table for t in take(scene, "test", smoke))))
+
+
+def train_prefix_length(system: str, per_scene: dict | None = None) -> int:
+    """P2-fix1 (finalize inventory rule, docs/segments/P2_SYSTEM_TRAINING.md): the encoded training inventory of a
+    multi-scene generator is the generator-order prefix textbook.train_ids(N) (a superset), where N is the smallest prefix
+    that contains the first n_s training ids of every scene s per configs/splits/multi_scene_ids.json. per_scene maps every
+    scene (or '<generator>/<scene>', the parse_train_counts keys) to n_s; None = each scene's whole table list."""
+    from .physlaw import textbook
+    if system not in textbook.MULTI_SCENE:
+        raise ValueError(f"{system} is not a multi-scene generator: its training prefix is textbook.train_ids(n)")
+    table = scene_table()[system]
+    wanted = ({s: len(row["train"]) for s, row in table.items()} if per_scene is None else
+              {(k.split("/", 1)[1] if k.startswith(f"{system}/") else k): n for k, n in per_scene.items()})
+    if set(wanted) != set(table):
+        raise ValueError(f"{system}: per-scene counts must name every training scene {sorted(table)}, got {sorted(wanted)}")
+    last = -1
+    for scene, n in wanted.items():
+        ids = table[scene]["train"]
+        if type(n) is not int or not 1 <= n <= len(ids):
+            raise ValueError(f"{system}/{scene}: {n} train ids asked, the split table has {len(ids)}")
+        t = ids[n-1]
+        last = max(last, t-textbook.TRAIN.start if t in textbook.TRAIN else len(textbook.TRAIN)+t-textbook.EXTENSION.start)
+    return last+1
+
+
+def apply_encode_prefix(n_prefix: int | None) -> "DatasetSpec":
+    """P2-fix1: tools/encode_v7.py on a multi-scene v1.4 dataset encodes (and finalize records) the training inventory
+    textbook.train_ids(N), N = n_prefix (encode_v7 --train-count) or train_prefix_length over the whole table lists;
+    validation / test stay exactly the per-scene lists. Sets and returns active()."""
+    global _ACTIVE
+    from dataclasses import replace
+    from .physlaw import textbook
+    if _MIXTURE is not None or not multi_scene(_ACTIVE):
+        raise ValueError("the generator-prefix training inventory is for one multi-scene v1.4 registered dataset")
+    n = train_prefix_length(_ACTIVE.system) if n_prefix is None else n_prefix
+    _ACTIVE = replace(_ACTIVE, train_override=textbook.train_ids(n))
+    return _ACTIVE
 
 
 def resolve_train_ids(spec: "DatasetSpec", counts: dict) -> tuple | None:
