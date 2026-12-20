@@ -11,7 +11,8 @@ import numpy as np
 
 from . import stats
 from .certify import NULLS_BY_QUANTITY, Predictor, SlotInput, WindowErrors
-from .judge import SLOTS
+from . import registry
+from .judge import SLOTS, slots_of
 
 
 def windows(rng, n, per_trajectory, empty_fraction=0., shape=2.):
@@ -87,4 +88,48 @@ def certification_inputs(seed=0, n=200, levels=None, oracle=.02, broken=()):
                            WindowErrors(e_n4[0], den, cl, e_n4[1]),
                            min_signal_ok=True, robustness_ok=s.key not in broken, second_reader_ok=True,
                            trajectory_ids=np.arange(n))
+    return out
+
+
+SYSTEM_LEVELS = dict(sar=.08, N0=1.0, N1=1.0, N3=.7, N4=.6, N5=.5)     # development numbers for every system slot
+
+
+def system_certification_inputs(units=registry.SYSTEMS, seed=0, per_scene=registry.N_PER_SCENE, levels=None, oracle=.02,
+                                broken=(), scene_scale=None):
+    """{Slot: SlotInput} for every headline slot of the given systems, with stratum labels = training-scene codes
+    (per_scene certification trajectories per scene, the registered design). levels {slot key: dict} overrides
+    SYSTEM_LEVELS; scene_scale {scene code: factor} multiplies a scene's denominators (heterogeneous scenes)."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name in units:
+        u = registry.unit(name)
+        labels = np.repeat(np.asarray(u.scenes), per_scene)
+        n = labels.size
+        scale = np.asarray([(scene_scale or {}).get(x, 1.) for x in labels])
+        for s in slots_of([name]):
+            lv = dict(SYSTEM_LEVELS, **(levels or {}).get(s.key, {}))
+            per = 5 if s.horizon == 8 else 3
+            den, cl = windows(rng, n, per, empty_fraction={"QA2": .2, "QA1coll": .5}.get(s.quantity, 0.))
+            den = den*scale[cl]
+            M = stats.cluster_sums(den, cl, n)
+
+            def pred(D, **kw):
+                e = errors(rng, den, cl, n, D, **kw)
+                e2 = e*rng.lognormal(0, .02, e.size)
+                return (e, e2), Predictor(stats.cluster_sums(e, cl, n), stats.cluster_sums(e2, cl, n))
+            _, orc = pred(oracle, sigma_trajectory=.1)
+            e_sar, sar = pred(lv["sar"])
+            nulls, e_n4 = {}, None
+            for nm in NULLS_BY_QUANTITY[s.quantity]:
+                if nm == "N1":
+                    nulls[nm] = Predictor(M.copy(), M.copy(), window_equal_denominator=True)
+                    continue
+                e, p = pred(lv[nm])
+                nulls[nm] = p
+                if nm == "N4":
+                    e_n4 = e
+            out[s] = SlotInput(M, orc, sar, nulls, WindowErrors(e_sar[0], den, cl, e_sar[1]),
+                               WindowErrors(e_n4[0], den, cl, e_n4[1]), min_signal_ok=True,
+                               robustness_ok=s.key not in broken, second_reader_ok=True,
+                               trajectory_ids=np.arange(n), strata=labels)
     return out

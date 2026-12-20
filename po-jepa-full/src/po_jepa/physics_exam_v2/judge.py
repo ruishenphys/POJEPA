@@ -26,6 +26,13 @@ Rules implemented (prereg 12.5, 12.6.1):
   over 4 contrasts x slots; credit rule A per slot: p_IUT = max(Holm-adjusted p_win of sigma_L and sigma_0) <= 0.05,
   every seed > 0 and R2 > 0 for both; contrasts involving an excluded arm (A4 diverged or stopped early) are not
   reported and stay placeholders, and credit is then not reported.
+- judgement units (registry.py, stage E3 2026-12-20): the Stage 1 main scenes keep the rules above; the five classical
+  systems K, N, C, R, O (supplementary prereg t3 sections 3.1, 5.1, 6, 7; amendment 6) use the same decision rules with
+  ONE Holm family per system for every family above (absolute pass / fail, comparison win / loss, 2x2 per direction),
+  22 headline slots (C adds QA1coll at H = 8, 16), cells pooled over the system's training scenes, resampling within the
+  collapsed strata and the stratified standard error (SlotTruth.strata); per-scene values are reported descriptively
+  and qualify the system-level sentence (section 7.3 scene sign qualification); the subset-level sentence needs the
+  system-level sentence on all five systems.
 - exploratory (prereg section 1, 12.11 item 7): a result built on fewer than three seeds, or on a development
   certification record, is computed and reported but its status does not hold: the status becomes 'exploratory', the
   status it would have had is kept in `exploratory_status`, and no credit or scene-level sentence is written from it.
@@ -37,7 +44,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import stats
+from . import registry, stats
 
 SCENES = ("double_well", "pendulum")       # prereg 12.2 / addendum T4: fixed slot order
 QUANTITIES = ("QA1", "QA2")                # QA1 position, QA2 action response
@@ -71,25 +78,43 @@ class Slot:
 
 
 SLOTS = tuple(Slot(s, q, t) for s in SCENES for q in QUANTITIES for t in HORIZONS)
+SYSTEMS = registry.SYSTEMS                 # K, N, C, R, O (supplementary prereg t3 + amendment 6)
+SYSTEM_SLOTS = tuple(Slot(*x) for x in registry.slot_specs(SYSTEMS))      # 22 headline slots, fixed order
+ALL_SLOTS = SLOTS + SYSTEM_SLOTS
 
 
 def slots_of(scenes):
-    """Fixed-order slots of the given scenes (the family of an arm or comparison run on these scenes)."""
+    """Fixed-order slots of the given judgement units (Stage 1 scenes and / or systems; the family scope of an arm or
+    comparison run on them). The argument keeps its old name: a 'scene' here is any registered unit."""
     scenes = set(scenes)
-    unknown = scenes - set(SCENES)
+    unknown = scenes - set(registry.UNITS)
     if unknown:
         raise ValueError(f"unknown scenes {sorted(unknown)}")
-    return tuple(s for s in SLOTS if s.scene in scenes)
+    return tuple(s for s in ALL_SLOTS if s.scene in scenes)
+
+
+def families_of(slots):
+    """Split fixed-order slots into Holm families (registry.Unit.family), each keeping the fixed order: the Stage 1
+    main scenes form one family, every system its own (supplementary prereg section 5.1)."""
+    out = {}
+    for s in slots:
+        out.setdefault(registry.unit(s.scene).family, []).append(s)
+    return [tuple(v) for v in out.values()]
 
 
 @dataclass
 class SlotTruth:
     trajectory_ids: np.ndarray      # [n] test trajectory ids (the cluster order)
     M: np.ndarray                   # [n] per-trajectory denominator (simulator truth)
+    strata: np.ndarray | None = None  # [n] stratum labels ('K1', 'C2/graph3'; registry.py); systems only
 
     def __post_init__(self):
         self.trajectory_ids = np.asarray(self.trajectory_ids, np.int64)
         self.M = np.asarray(self.M, np.float64)
+        if self.strata is not None:
+            self.strata = np.asarray([str(x) for x in self.strata])
+            if self.strata.shape != self.M.shape:
+                raise ValueError("strata must be [n]")
         if self.trajectory_ids.shape != self.M.shape or self.M.ndim != 1:
             raise ValueError("trajectory_ids and M must be [n]")
         if len(set(self.trajectory_ids.tolist())) != len(self.trajectory_ids):
@@ -140,11 +165,35 @@ def _registered_counts():
     return stats.scene_draws({sc: N_TEST for sc in SCENES})
 
 
-def _check_scenes(truths, counts, family):
-    """Every slot of a scene must use the same test trajectories in the same order (one cluster order per scene, shared
-    with the resampling counts). Returns the reasons why the inputs are not at the registered formal scale ([] if they
-    are): each scene must have n = 200 test trajectories and use exactly the registered counts (B = 10000 from
-    SeedSequence(20261215), prereg 12.5, 12.11 item 4). Results on other inputs are computed but exploratory."""
+def registered_counts(truths, units, draws=None):
+    """{unit: [B, n] counts}: the registered resampling matrices for the units' test sets (prereg 12.5 for the Stage 1
+    scenes; supplementary section 6 / amendment 6 for the systems: SeedSequence([20261215, k]), within the collapsed
+    strata of SlotTruth.strata). truths {Slot: SlotTruth} must hold at least one slot of each unit."""
+    draws = stats.B if draws is None else int(draws)
+    out = {}
+    for name in units:
+        u = registry.unit(name)
+        t = next((v for s, v in truths.items() if s.scene == name), None)
+        if t is None:
+            raise ValueError(f"{name}: no truth")
+        if u.kind == "scene":
+            out[name] = _registered_counts()[name] if draws == stats.B else \
+                stats.scene_draws({sc: N_TEST for sc in SCENES}, draws)[name]
+        else:
+            if t.strata is None:
+                raise ValueError(f"{name}: a system's truth needs stratum labels")
+            out[name] = registry.system_draws(u, registry.strata_ids(u, t.strata), draws)
+    return out
+
+
+def _check_scenes(truths, counts, family, strata_out=None):
+    """Every slot of a unit must use the same test trajectories in the same order (one cluster order per unit, shared
+    with the resampling counts) and, for a system, the same stratum labels. Returns the reasons why the inputs are not
+    at the registered formal scale ([] if they are): a Stage 1 scene must have n = 200 test trajectories and use exactly
+    the registered counts (B = 10000 from SeedSequence(20261215), prereg 12.5, 12.11 item 4); a system must have 200
+    test trajectories in every pooled training scene, no trajectory of another scene (C4 is per-scene only), stratum
+    labels, and exactly the registered stratified counts (supplementary section 6). Results on other inputs are
+    computed but exploratory. strata_out (dict, optional) receives {unit: collapsed stratum ids or None}."""
     first = {}
     for s in family:
         t = truths.get(s)
@@ -152,20 +201,67 @@ def _check_scenes(truths, counts, family):
             continue
         if s.scene not in first:
             first[s.scene] = (s, t)
-        elif not np.array_equal(first[s.scene][1].trajectory_ids, t.trajectory_ids):
-            raise ValueError(f"{s.key}: test trajectories differ from {first[s.scene][0].key} (order or membership)")
+        else:
+            f = first[s.scene][1]
+            if not np.array_equal(f.trajectory_ids, t.trajectory_ids):
+                raise ValueError(f"{s.key}: test trajectories differ from {first[s.scene][0].key} (order or membership)")
+            if (f.strata is None) != (t.strata is None) or (f.strata is not None and not np.array_equal(f.strata,
+                                                                                                      t.strata)):
+                raise ValueError(f"{s.key}: stratum labels differ from {first[s.scene][0].key}")
     for sc, (s, t) in first.items():
         c = counts.get(sc)
         if c is None or np.asarray(c).ndim != 2 or np.asarray(c).shape[1] != t.trajectory_ids.shape[0]:
             raise ValueError(f"{sc}: resampling counts missing or not [B, n] for the scene's trajectories")
     problems = []
     for sc, (s, t) in sorted(first.items()):
+        u = registry.unit(sc)
         n = t.trajectory_ids.shape[0]
-        if n != N_TEST:
-            problems.append(f"{sc}: {n} test trajectories, not {N_TEST}")
-        elif not np.array_equal(np.asarray(counts[sc]), _registered_counts()[sc]):
-            problems.append(f"{sc}: resampling counts are not the registered B = {stats.B} draws of seed {stats.SEED}")
+        if u.kind == "scene":
+            if strata_out is not None:
+                strata_out[sc] = None
+            if n != N_TEST:
+                problems.append(f"{sc}: {n} test trajectories, not {N_TEST}")
+            elif not np.array_equal(np.asarray(counts[sc]), _registered_counts()[sc]):
+                problems.append(f"{sc}: resampling counts are not the registered B = {stats.B} draws of seed "
+                                f"{stats.SEED}")
+            continue
+        if t.strata is None:
+            if strata_out is not None:
+                strata_out[sc] = None
+            problems.append(f"{sc}: no stratum labels (unstratified resampling)")
+            continue
+        scenes = np.asarray([registry.scene_of_label(x) for x in t.strata])
+        outside = sorted(set(scenes.tolist()) - set(u.scenes))
+        if outside:
+            raise ValueError(f"{sc}: trajectories of {outside} are not in the pooled headline mixture {u.scenes}")
+        ids = registry.strata_ids(u, t.strata)
+        if strata_out is not None:
+            strata_out[sc] = ids
+        per = {x: int((scenes == x).sum()) for x in u.scenes}
+        short = {x: v for x, v in per.items() if v != registry.N_PER_SCENE}
+        if short:
+            problems.append(f"{sc}: test trajectories per scene {short}, not {registry.N_PER_SCENE}")
+        elif np.asarray(counts[sc]).shape[0] != stats.B or not np.array_equal(
+                np.asarray(counts[sc]), registry.system_draws(u, ids, stats.B)):
+            problems.append(f"{sc}: resampling counts are not the registered B = {stats.B} stratified draws of "
+                            f"SeedSequence([{stats.SEED}, {u.stream}])")
     return problems
+
+
+def per_scene(num, M, strata):
+    """Descriptive per-scene values of a pooled cell (supplementary section 3.1): {scene: {value, weight, n}} with
+    value = sum num / sum M over the scene's trajectories, weight = M_j / sum M."""
+    if strata is None:
+        return {}
+    num, M = np.asarray(num, np.float64), np.asarray(M, np.float64)
+    scenes = np.asarray([registry.scene_of_label(x) for x in strata])
+    tot = M.sum()
+    out = {}
+    for sc in dict.fromkeys(scenes.tolist()):
+        g = scenes == sc
+        out[sc] = {"value": _f(stats.ratio(num[g], M[g])), "weight": _f(M[g].sum()/tot) if tot > 0 else None,
+                   "n_trajectories": int(g.sum()), "n_with_windows": int((M[g] > 0).sum())}
+    return out
 
 
 def _aligned(answer, truth, slot, arm):
@@ -233,7 +329,8 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
     scenes: the scenes the arm is registered to run (fixes the family before any answer is read).
     Returns (results [SlotResult] in family order, summary dict)."""
     family = slots_of(scenes)
-    scale = _check_scenes(truths, counts, family)
+    strata = {}
+    scale = _check_scenes(truths, counts, family, strata)
     results = []
     for slot in family:
         c = cert[slot]
@@ -258,7 +355,7 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
             res.diagnostics = {"exact_constant": True}
         else:
             e = ans.E1.mean(0)
-            boot = stats.boot_ratio(e, truth.M, counts[slot.scene])
+            boot = stats.boot_ratio(e, truth.M, counts[slot.scene], strata.get(slot.scene))
             p_pass, p_fail, info = stats.absolute_pvalues(boot, r)
             res.d_hat, res.se = _f(boot.d_hat[0]), _f(boot.se_hat[0])
             lo, hi = stats.interval(boot, max(np.nan_to_num(boot.d_hat[0]), r))
@@ -269,9 +366,10 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
                                "n_zero_se_replicates": int(info["n_zero_se"][0])}
             if not boot.defined[0]:
                 res.reason = "denominator sum is zero"
+        if truth.strata is not None:
+            res.diagnostics["per_scene_D"] = per_scene(ans.E1.mean(0), truth.M, truth.strata)
         results.append(res)
-    adj_pass = stats.holm_adjust([x.p_pass for x in results])
-    adj_fail = stats.holm_adjust([x.p_fail for x in results])
+    adj_pass, adj_fail = _holm_by_family(results, "p_pass"), _holm_by_family(results, "p_fail")
     for x, ap, af in zip(results, adj_pass, adj_fail):
         x.p_pass_holm, x.p_fail_holm = float(ap), float(af)
         if x.status in (NOT_CERTIFIED, INCOMPLETE):
@@ -310,10 +408,22 @@ def judge_absolute(arm, answers, truths, cert, counts, scenes):
         why.append("development certification record")
     if any(x.exploratory for x in results) and not why:
         why.append("exploratory slot results")
-    summary = {"arm": arm, "family": [s.key for s in family], "alpha": stats.ALPHA,
+    summary = {"arm": arm, "family": [s.key for s in family],
+               "families": [[s.key for s in f] for f in families_of(family)], "alpha": stats.ALPHA,
                "seeds": sorted({sd for t in seeds for sd in t}), "exploratory": bool(why),
                "exploratory_reasons": why}
     return results, summary
+
+
+def _holm_by_family(rows, attr):
+    """Holm-adjusted values of rows' `attr`, adjusted within each registry family (rows in fixed slot order)."""
+    adj = np.ones(len(rows))
+    groups = {}
+    for i, x in enumerate(rows):
+        groups.setdefault(registry.unit(x.slot.scene).family, []).append(i)
+    for idx in groups.values():
+        adj[idx] = stats.holm_adjust([getattr(rows[i], attr) for i in idx])
+    return adj
 
 
 def _mark_exploratory(x):
@@ -349,7 +459,7 @@ class ContrastResult:
                 "diagnostics": self.diagnostics}
 
 
-def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excluded, scale=()):
+def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excluded, scale=(), strata=None):
     """Raw (pre-Holm) contrast in one slot. answers {arm: {Slot: Answer}}."""
     res = ContrastResult(name, slot, NOT_SEPARATED)
     if first in excluded or second in excluded:
@@ -379,7 +489,7 @@ def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excl
                       for j, (a, b) in enumerate(zip(ix, iy))}
     res.delta_r2 = _f(stats.ratio(ey2.mean(0) - ex2.mean(0), truth.M))
     g = ey1.mean(0) - ex1.mean(0)
-    boot = stats.boot_ratio(g, truth.M, counts[slot.scene])
+    boot = stats.boot_ratio(g, truth.M, counts[slot.scene], (strata or {}).get(slot.scene))
     lx, ly = stats.ratio(ex1.mean(0), truth.M), stats.ratio(ey1.mean(0), truth.M)
     p_win, p_loss, info = stats.paired_pvalues(boot, lx, ly)
     res.delta, res.se = _f(boot.d_hat[0]), _f(boot.se_hat[0])
@@ -388,13 +498,15 @@ def _contrast_raw(name, first, second, slot, answers, truths, cert, counts, excl
     res.p_win, res.p_loss = float(p_win[0]), float(p_loss[0])
     res.diagnostics = {"zero_se": bool(info["zero_se"][0]), "n_zero_denominator_replicates": int(info["n_zero_den"][0]),
                        "n_zero_se_replicates": int(info["n_zero_se"][0]), "D_first": _f(lx), "D_second": _f(ly)}
+    if truth.strata is not None:
+        res.diagnostics["per_scene_Delta"] = per_scene(g, truth.M, truth.strata)
     return res
 
 
 def _decide_contrasts(rows):
-    """Holm over one family per direction (rows: all ContrastResults of the family, fixed order) and decide."""
-    adj_w = stats.holm_adjust([x.p_win for x in rows])
-    adj_l = stats.holm_adjust([x.p_loss for x in rows])
+    """Holm over one family per direction (rows: all ContrastResults of the family, fixed order) and decide.
+    Rows spanning several registry families (systems) are adjusted within each family."""
+    adj_w, adj_l = _holm_by_family(rows, "p_win"), _holm_by_family(rows, "p_loss")
     for x, aw, al in zip(rows, adj_w, adj_l):
         x.p_win_holm, x.p_loss_holm = float(aw), float(al)
         if x.status in (NOT_CERTIFIED, INCOMPLETE, NOT_REPORTED):
@@ -428,22 +540,31 @@ def judge_comparison(name, first, second, answers, truths, cert, counts, scenes,
     """A registered comparison (prereg 12.6.1). scenes: scenes where both arms are registered to run.
     Returns [ContrastResult] in fixed slot order (one win family and one loss family over these slots)."""
     family = slots_of(scenes)
-    scale = _check_scenes(truths, counts, family)
-    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded), scale) for s in family]
+    strata = {}
+    scale = _check_scenes(truths, counts, family, strata)
+    rows = [_contrast_raw(name, first, second, s, answers, truths, cert, counts, set(excluded), scale, strata)
+            for s in family]
     return _decide_contrasts(rows)
 
 
 def judge_factorial(answers, truths, cert, counts, scenes=SCENES, excluded=()):
     """The 2x2 (prereg 12.6.1, 12.6.3). One family per direction over the fixed 4 contrasts x 8 slots (contrast-major,
     fixed order); a slot without answers is an incomplete placeholder, so the family never shrinks. `scenes` must be
-    both scenes (kept only so that a narrower call fails loudly).
+    both Stage 1 scenes (kept so that a narrower call fails loudly) or exactly one system, whose family is 4 contrasts x
+    the system's slots (supplementary section 7.1).
     Returns (rows {contrast: [ContrastResult]}, credit {slot key: dict})."""
-    if set(scenes) != set(SCENES):
-        raise ValueError("the 2x2 families are fixed at 4 contrasts x 8 slots (prereg 12.6.1); scenes must be both")
-    family = SLOTS
-    scale = _check_scenes(truths, counts, family)
+    scenes = tuple(scenes)
+    if set(scenes) == set(SCENES):
+        family = SLOTS
+    elif len(scenes) == 1 and registry.unit(scenes[0]).kind == "system":
+        family = slots_of(scenes)
+    else:
+        raise ValueError("the 2x2 families are fixed at 4 contrasts x 8 slots (prereg 12.6.1) or 4 contrasts x one "
+                         "system's slots (supplementary 7.1); scenes must be both Stage 1 scenes or one system")
+    strata = {}
+    scale = _check_scenes(truths, counts, family, strata)
     excluded = set(excluded)
-    rows = [_contrast_raw(c, *CONTRASTS[c], s, answers, truths, cert, counts, excluded, scale)
+    rows = [_contrast_raw(c, *CONTRASTS[c], s, answers, truths, cert, counts, excluded, scale, strata)
             for c in CONTRASTS for s in family]
     _decide_contrasts(rows)
     by = {c: [x for x in rows if x.name == c] for c in CONTRASTS}
@@ -500,6 +621,20 @@ def scene_statement(scene, a1, comparison, cert, comparator_ok=True, comparator=
            "coverage_ok": covered, "comparator_premise_ok": bool(comparator_ok),
            "comparator_exceeds_tolerance": keys(c_fail), "both_meet_not_separated": keys(both),
            "exploratory": exploratory}
+    if registry.unit(scene).kind == "system":
+        # supplementary 7.3 scene sign qualification (descriptive): a training scene whose seed-mean Delta in a slot is
+        # <= 0 or not estimable is named in the sentence
+        quals = []
+        for s in slots:
+            x = comp.get(s)
+            per = (x.diagnostics.get("per_scene_Delta") if x is not None else None) or {}
+            for sc in registry.unit(scene).scenes:
+                v = per.get(sc, {}).get("value")
+                if v is None:
+                    quals.append({"scene": sc, "slot": s.key, "kind": "not_estimable"})
+                elif not v > 0:
+                    quals.append({"scene": sc, "slot": s.key, "kind": "not_more_accurate", "Delta": v})
+        out["scene_sign_qualifications"] = quals
     if exploratory:
         out["statement"] = "exploratory_only"      # fewer than three seeds or development certification: no sentence
         return out
@@ -545,3 +680,19 @@ def not_only_consistency(scene, better_vs_a3, credit, a2, lambda_tf):
             and not cond["iii_A2_passes_all_cells"]:
         out["a2_clause"] = True   # write: A2 without the consistency loss did not meet the standard; A1 with it did
     return out
+
+
+def subset_statement(system_statements, cert):
+    """Supplementary 7.3 (with amendment 6): the subset-level sentence without a system qualifier needs the system-level
+    sentence 'better_dynamics' on all five systems; the subset may be called 'with certified evaluation cells' only if all
+    22 headline slots are certified, otherwise 'with certification-assessed evaluation cells' naming the uncertified
+    slots. system_statements {system: scene_statement(...)}; cert {Slot: CertifiedSlot} covering the 22 slots."""
+    missing = [u for u in SYSTEMS if u not in system_statements]
+    holds = not missing and all(system_statements[u].get("statement") == "better_dynamics" for u in SYSTEMS)
+    exploratory = any(system_statements[u].get("exploratory") for u in system_statements)
+    uncertified = [s.key for s in SYSTEM_SLOTS if not (s in cert and cert[s].certified)]
+    return {"holds": bool(holds and not exploratory), "exploratory": bool(exploratory), "missing_systems": missing,
+            "systems_with_sentence": [u for u in SYSTEMS if system_statements.get(u, {}).get("statement")
+                                      == "better_dynamics"],
+            "cells_wording": "certified" if not uncertified else "certification_assessed",
+            "uncertified_slots": uncertified}

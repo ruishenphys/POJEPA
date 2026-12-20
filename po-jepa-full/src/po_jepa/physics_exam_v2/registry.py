@@ -166,3 +166,32 @@ def system_draws(u, strata, draws, seed=SEED):
         raise ValueError(f"{u.name} is not a system")
     rng = np.random.default_rng(np.random.SeedSequence([seed, u.stream]))
     return stratified_counts(rng, strata, draws)
+
+
+# Names used by the Stage 1 v3 job table, the learning-curve and training stages (P2, P4, P6; 2026-12-20). The scoring
+# core keeps its audited keys (A1-A4, A6; K/N/C/R/O); tools map at the boundary.
+SYSTEM_ALIASES = {"kinematics": "K", "newton": "N", "collisions": "C", "rotation": "R", "vibration": "O",
+                  "oscillations": "O", "double_well": "double_well", "pendulum": "pendulum"}
+SYSTEM_DIRNAME = {"K": "kinematics", "N": "newton", "C": "collisions", "R": "rotation", "O": "vibration",
+                  "double_well": "double_well", "pendulum": "pendulum"}
+ARM_KEYS = {"lf_full": "A1", "lf_no_consistency": "A2", "tf": "A3", "tf_consistency": "A4", "tf_multires": "A5",
+            "jepa_wm": "A6", "lf_inv_dg": "A7", "dino_wm": "dino_wm"}
+ARM_NAMES = {v: k for k, v in ARM_KEYS.items()}
+
+
+def unit_name(name):
+    """Unit key from a unit key or a job-table system name ('kinematics' -> 'K')."""
+    if name in UNITS:
+        return name
+    if name in SYSTEM_ALIASES:
+        return SYSTEM_ALIASES[name]
+    raise ValueError(f"unknown system {name!r}")
+
+
+def arm_key(name):
+    """Scoring-core arm key from a key or a job-table arm name ('lf_full' -> 'A1')."""
+    if name in ARM_NAMES:
+        return name
+    if name in ARM_KEYS:
+        return ARM_KEYS[name]
+    raise ValueError(f"unknown arm {name!r}")
