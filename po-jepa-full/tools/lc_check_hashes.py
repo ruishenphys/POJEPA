@@ -13,7 +13,8 @@ Check on the rented machine (after lc_generate_encode.py):
 What is compared per trajectory (learning_curve_io.trajectory_fingerprint): every frame's image SHA-256 (and the previous frame
 of a two-frame tubelet), the true-state file SHA-256 and the SHA-256 of the manifest's controls record (commanded actions, v1.4
 schedule and acceptance record). Encoder outputs are not compared. Default ids: training ids 0..4 of every generator of the
-system (--train-ids; --validation-ids a-b adds validation ids, which the reference machine must then have encoded). A reference may hold several systems;
+system (--train-ids; --validation-ids a-b adds validation ids, which the reference machine must then have encoded). Test ids
+are refused in both modes, also inside a reference file (exit 2). A reference may hold several systems;
 check reads the generators of --system. Exit codes: 0 all identical ("OK" printed), 1 a mismatch or a missing trajectory,
 2 invalid input. A mismatch means the rented machine does not reproduce the registered data: stop, return the log, do not train.
 """
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 from po_jepa import learning_curve as lc  # noqa: E402
 from po_jepa import learning_curve_io as lio  # noqa: E402
+from po_jepa.physlaw import textbook  # noqa: E402
 
 DEFAULT_LAYOUT = ROOT/"configs"/"learning_curve"/"lc_prerun_layout.json"
 
@@ -40,8 +42,20 @@ def _ids(text: str) -> list:
     return list(range(lo, hi+1))
 
 
+def require_split(ids, allowed: tuple, what: str) -> None:
+    """Codex LC2 P2: this tool never reads a test trajectory. Every id must be a dataset id of an allowed split."""
+    for tid in ids:
+        split = textbook.split_of(int(tid))      # ValueError for ids outside the dataset blocks
+        if split not in allowed:
+            raise ValueError(f"{what}: id {tid} is a {split} id; only {'/'.join(allowed)} ids are allowed")
+
+
 def make_reference(args, layout) -> int:
-    ids = _ids(args.train_ids)+(_ids(args.validation_ids) if args.validation_ids else [])
+    train = _ids(args.train_ids)
+    validation = _ids(args.validation_ids) if args.validation_ids else []
+    require_split(train, ("train",), "--train-ids")
+    require_split(validation, ("validation",), "--validation-ids")
+    ids = train+validation
     path = Path(args.out)
     ref = json.loads(path.read_text(encoding="utf-8")) if path.exists() else dict(schema=lio.REFERENCE_SCHEMA, datasets={})
     if ref.get("schema") != lio.REFERENCE_SCHEMA:
@@ -73,6 +87,9 @@ def check(args, layout) -> int:
         if entry is None or not entry.get("trajectories"):
             bad.append(f"{generator}: the reference has no trajectories of dataset {dataset!r}")
             continue
+        if any(not str(t).isdigit() for t in entry["trajectories"]):
+            raise ValueError(f"{args.reference}: trajectory keys must be ids")
+        require_split([int(t) for t in entry["trajectories"]], ("train", "validation"), f"reference {dataset}")
         folder = lio.dataset_folder(args.features_root, generator, dataset)
         for tid, expected in sorted(entry["trajectories"].items(), key=lambda kv: int(kv[0])):
             try:

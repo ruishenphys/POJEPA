@@ -579,11 +579,13 @@ def scene_table() -> dict:
             row = {}
             for split, ids in splits.items():
                 need = textbook.SCENE_SPLIT[split]
-                if (not isinstance(ids, list) or any(type(t) is not int for t in ids) or len(set(ids)) != len(ids)
+                # LC2-fix3: strictly increasing (each list is the scene's prefix of split_order; train_prefix_length
+                # takes ids[n-1] as the scene's last id, so a reordered list would give a prefix missing some ids)
+                if (not isinstance(ids, list) or any(type(t) is not int for t in ids) or ids != sorted(set(ids))
                         or (len(ids) < need if split == "train" else len(ids) != need)
                         or any(textbook.split_of(t) != split for t in ids) or seen & set(ids)):
                     raise ValueError(f"{path}: {gen}/{scene} {split}: needs {'at least ' if split == 'train' else ''}{need} "
-                                     f"distinct {split} ids not used by another scene")
+                                     f"distinct, strictly increasing {split} ids not used by another scene")
                 seen |= set(ids)
                 row[split] = tuple(ids)
             table[gen][scene] = row

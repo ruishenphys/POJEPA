@@ -40,5 +40,20 @@
       "open_chain",
       "oscillator_net/triangle"
     ]
+  },
+  "mixed_validation": [
+    [
+      1600,
+      1800
+    ],
+    [
+      200000,
+      210000
+    ]
+  ],
+  "run_config": {
+    "arm": "lf_full",
+    "scale": "3m",
+    "updates": 20000
   }
 }
