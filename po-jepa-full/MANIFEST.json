@@ -114,7 +114,7 @@
     "src/po_jepa/physics_exam_v2/registry.py": "a595d98d0698aab18b37e006506d793c36fabe2c348e96253ffe1f7b953f60b9",
     "src/po_jepa/physics_exam_v2/scoring.py": "18cfaed57e87f80f1f6a4210c0a091e446af4697305dd9ef41eda7daee8ae2c2",
     "src/po_jepa/physics_exam_v2/stats.py": "3f1feddd7adc610d0dcfc12b60909d6f94c1d2a427c04d8864217cd84aff12d5",
-    "src/po_jepa/physics_exam_v2/synthetic.py": "ec0c3e0d03c58272cc73e20a853c54e50080697b47d5cd1946d2b39c88cf14bc",
+    "src/po_jepa/physics_exam_v2/synthetic.py": "81039229e40d3ea190417a4a6792a6ef48b2dd73fd87cc39d16219b7d50d529a",
     "src/po_jepa/physlaw/__init__.py": "8c558e4d7d374294e4a352399a355ed8f88434c297e3b31038f10ae14b31d07e",
     "src/po_jepa/physlaw/adapter.py": "7b706e904e305d2d2e3fe7f6c2e32c2d4ce0babad21873244d4466962a9a59ac",
     "src/po_jepa/physlaw/certify.py": "ce3fd59cacea5db42b1b8cca9592a309063bb0a0517f0920185e667d62afed5d",

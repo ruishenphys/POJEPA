@@ -194,11 +194,13 @@ def window_table(unit_name, seed=0, per_scene=registry.N_PER_SCENE, horizons=(8,
         cols[k] = np.nan_to_num(cols[k])                     # E2 pads with zeros beyond n_bodies
     cols["group"] = cols["code"].copy()
     # E2-fix4 columns (double-well barrier crossing; False elsewhere). Deterministic from (id, start), no extra draws, so the
-    # other columns are unchanged: own branch crosses on a third of the double-well rows, the u' branch on another third.
+    # other columns are unchanged: own branch crosses on a third of the double-well rows, the u' branch (rows with a donor) on two thirds.
     phase = (cols["trajectory_id"] + cols["start"]) % 3
     dw = cols["code"] == "double_well"
     cols["crossing"] = dw & (phase == 0)
-    cols["crossing_any"] = cols["crossing"] | (dw & (phase == 1) & (cols["donor"] >= 0))
+    cols["crossing_cf"] = dw & (phase != 2) & (cols["donor"] >= 0)
+    cols["crossing_any"] = cols["crossing"] | cols["crossing_cf"]
+    cols["well_changed"] = dw & (phase == 1) & (cols["donor"] >= 0)
     return cols
 
 
