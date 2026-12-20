@@ -620,6 +620,28 @@ def lc_smoke(p):
     return ""
 
 
+def lc_run_flags(p):
+    """Codex STAGE1V3-fix4 P2-1: arm / scale / updates of a learning-curve run are the layout's run_config, which
+    lc_train_eval uses when none is given and checks when one is. The smoke layout fixes lf_full / 1m / 500, so smoke lines
+    pass none of them; formal lines pin lf_full / TIER / UPDATES (a test compares them with lc_prerun_layout.json)."""
+    return "" if p.smoke else f" --arm lf_full --scale {TIER} --updates {p.updates}"
+
+
+def lc_layout_file(p):
+    return ROOT/"configs"/"learning_curve"/("lc_smoke_layout.json" if p.smoke else "lc_prerun_layout.json")
+
+
+LC_NEXT_ROLES = ("add", "confirm")   # lc_train_eval --role (lc_decide's next_runs); curve runs come from stage lc
+
+
+def lc_next_out(role, seed, counts, base) -> str:
+    """Codex STAGE1V3-fix4 P2-3: one output directory per decided run. Role, the raised scene and its count of an add run
+    (readable) and a digest of the full counts (stable across rounds, so a later 3200 -> 6400 run gets a new directory)."""
+    digest = hashlib.sha256(json.dumps(counts, sort_keys=True).encode()).hexdigest()[:10]
+    raised = "".join(f"-{k.replace('/', '.')}-{n}" for k, n in counts.items() if role == "add" and n != base)
+    return f"{role}{raised}-c{digest}-s{seed}"
+
+
 def lc_reference(p):
     return f"{p.results}/lc-reference/lc_reference_hashes.json"
 
@@ -662,8 +684,8 @@ def stage_lc(t, a, p):
     t.segment("S1V3-LCR", f"learning-curve runs, round 1 (GPU, {len(runs)*len(SYSTEMS)} independent)")
     for s in SYSTEMS:
         for frac, seed in runs:
-            t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --train-fraction {frac} --seed {seed} "
-                  f"--arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0{lc_layout(p)}"
+            t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --train-fraction {frac} --seed {seed}"
+                  f"{lc_run_flags(p)} --eval-split validation --device cuda:0{lc_layout(p)}"
                   f"{lc_smoke(p)} --out {lc_root(p, s)}/r1-f{frac}-s{seed}")
     stage_lc_decide(t, p)
 
@@ -680,6 +702,8 @@ def stage_lc_decide(t, p):
 def stage_lc_next(t, a, p):
     if a.lc_decisions is None:
         raise SystemExit("--lc-decisions is required for stage lc-next")
+    from po_jepa import learning_curve as lcm
+    layout = lcm.load_layout(lc_layout_file(p))
     lines = []
     for s in SYSTEMS:
         path = Path(a.lc_decisions)/f"lc_decision_{s}.json"
@@ -689,10 +713,21 @@ def stage_lc_next(t, a, p):
         if d.get("complete") is True:
             continue
         for i, r in enumerate(d.get("next_runs") or []):
-            counts = r.get("scene_train_counts")
+            counts, role, seed = r.get("scene_train_counts"), r.get("role"), r.get("seed")
             if type(counts) is not dict or set(counts) != set(system_scenes(s)):
                 raise SystemExit(f"{path}: next_runs[{i}].scene_train_counts must name exactly {system_scenes(s)}")
-            lines.append((s, r.get("role", f"next{i}"), int(r["seed"]), counts))
+            # Codex STAGE1V3-fix4 P2-2: lc_train_eval needs --role add|confirm with explicit counts; check the run with
+            # LC2's own run rules so a bad decision stops here, not on the rented machine
+            if role not in LC_NEXT_ROLES:
+                raise SystemExit(f"{path}: next_runs[{i}].role must be one of {LC_NEXT_ROLES}, got {role!r}")
+            try:
+                lcm.validate_run_spec(s, seed, role, counts, layout, f"{path}: next_runs[{i}]")
+            except ValueError as exc:
+                raise SystemExit(str(exc))
+            lines.append((s, role, seed, counts))
+    outs = [f"{lc_root(p, s)}/{lc_next_out(role, seed, c, layout.base_train)}" for s, role, seed, c in lines]
+    if len(set(outs)) != len(outs):
+        raise SystemExit(f"{a.lc_decisions}: two next_runs name the same run (same system, role, seed and counts)")
     if not lines:
         t.comment("Every learning curve is complete: nothing to run. Go on with stage encode-final.")
         return
@@ -706,10 +741,10 @@ def stage_lc_next(t, a, p):
         t.add(f"python tools/lc_generate_encode.py --system {s} --features-root {feats(p)} --counts {counts_flag(need)} "
               f"--splits train,validation {enc_flags(a)} --device cuda:0{lc_layout(p)}", mix_ext(need))
     t.segment("S1V3-LCN", f"learning-curve runs named by the decisions (GPU, {len(lines)} independent)")
-    for s, role, seed, c in lines:
+    for (s, role, seed, c), out in zip(lines, outs):
         t.add(f"python tools/lc_train_eval.py --system {s} --features-root {feats(p)} --scene-train-counts {counts_flag(c)} "
-              f"--seed {seed} --arm lf_full --scale {TIER} --updates {p.updates} --eval-split validation --device cuda:0"
-              f"{lc_layout(p)}{lc_smoke(p)} --out {lc_root(p, s)}/{role}-s{seed}", mix_ext(c))
+              f"--role {role} --seed {seed}{lc_run_flags(p)} --eval-split validation --device cuda:0"
+              f"{lc_layout(p)}{lc_smoke(p)} --out {out}", mix_ext(c))
     stage_lc_decide(t, p)
 
 

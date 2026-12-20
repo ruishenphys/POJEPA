@@ -45,7 +45,8 @@ def _decisions(tmp_path, counts=None, complete=True):
         keys = jobs.system_scenes(s)
         body = dict(format="lc-decision/1", complete=complete, final_counts={k: (counts or {}).get(k, 1600) for k in keys})
         if not complete:
-            body["next_runs"] = [dict(role="double", seed=2703, scene_train_counts={k: 3200 for k in keys})]
+            body["next_runs"] = [dict(role="add", seed=2703,
+                                      scene_train_counts={k: 3200 if k == keys[0] else 1600 for k in keys})]
         (d/f"lc_decision_{s}.json").write_text(json.dumps(body))
     return d
 
@@ -751,3 +752,85 @@ def test_segment_doc_matches_the_code():
     s = jobs.PROFILES["smoke"]
     assert f"{s.train_count} training ids per scene" in doc and f"--smoke-eval-count {s.eval_ids}" in doc
     assert "P2-SMOKE-ENC" not in doc and "all verified and fixed" not in doc
+
+
+# ---------------------------------------------------------------- Codex STAGE1V3-fix4 P2-1 / P2-2 / P2-3 ----
+def _lc_layout(profile):
+    from po_jepa import learning_curve as lcm
+    return lcm.load_layout(jobs.lc_layout_file(jobs.PROFILES[profile]))
+
+
+def _lc_next_decisions(tmp_path, profile, runs=None):
+    """Incomplete decisions for every system: two add runs raising different scenes to 200 %, the first scene again at
+    400 % (a later round) and one confirmation run, all valid under LC2's validate_run_spec for the profile's layout."""
+    base = _lc_layout(profile).base_train
+    d = tmp_path/f"lc-next-{profile}"
+    d.mkdir(exist_ok=True)
+    for s in jobs.SYSTEMS:
+        keys = jobs.system_scenes(s)
+        add = lambda k, m: dict(role="add", seed=2703, scene_train_counts={x: m*base if x == k else base for x in keys})
+        nxt = runs(keys, base) if runs else [add(keys[0], 2), add(keys[1], 2), add(keys[0], 4),
+                                             dict(role="confirm", seed=2703, scene_train_counts={x: 2*base for x in keys})]
+        body = dict(format="lc-decision/1", complete=False, final_counts={k: base for k in keys}, next_runs=nxt)
+        (d/f"lc_decision_{s}.json").write_text(json.dumps(body))
+    return d
+
+
+def _lc_train_lines(tmp_path, profile):
+    d = _lc_next_decisions(tmp_path, profile)
+    lc = [c for c, _ in _commands(_run("--stage", "lc", "--draft", "--profile", profile)) if "lc_train_eval.py" in c]
+    nxt = [c for c, _ in _commands(_run("--stage", "lc-next", "--draft", "--profile", profile, "--lc-decisions", str(d)))
+           if "lc_train_eval.py" in c]
+    assert lc and len(nxt) == 4*len(jobs.SYSTEMS)
+    return lc, nxt
+
+
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_lc_train_lines_pass_the_lc2_run_checks(tmp_path, monkeypatch, profile):
+    """P2-1 / P2-2: every stage lc and lc-next line of lc_train_eval passes the real LC2 entry (argparse, counts and role,
+    validate_run_spec, run_config against the layout, new --out) and reaches the cache resolution, stubbed here."""
+    lc, nxt = _lc_train_lines(tmp_path, profile)
+    mod = _tool("lc_train_eval")
+
+    class Reached(Exception):
+        pass
+
+    def stop(args, layout, counts):
+        raise Reached
+    monkeypatch.setattr(mod, "resolve", stop)
+    monkeypatch.chdir(ROOT)
+    for c in lc+nxt:
+        with pytest.raises(Reached):
+            mod.main(shlex.split(c)[2:])
+    for c in nxt:
+        assert shlex.split(c)[shlex.split(c).index("--role")+1] in ("add", "confirm")
+    cfg = _lc_layout(profile).run_config
+    for c in lc+nxt:
+        argv = shlex.split(c)
+        if profile == "smoke":           # the smoke layout's run_config (1m / 500) is taken as lc_train_eval's default
+            assert not {"--arm", "--scale", "--updates"} & set(argv)
+        else:
+            assert {k: argv[argv.index(f"--{k}")+1] for k in cfg} == {k: str(v) for k, v in cfg.items()}
+
+
+@pytest.mark.parametrize("profile", ["formal", "smoke"])
+def test_lc_next_out_dirs_are_unique(tmp_path, profile):
+    """P2-3: each decided run writes its own --out (two adds of one system, the same scene at 200 % then 400 %, a
+    confirmation run), and none collides with a round-1 directory."""
+    lc, nxt = _lc_train_lines(tmp_path, profile)
+    outs = [shlex.split(c)[shlex.split(c).index("--out")+1] for c in lc+nxt]
+    assert len(set(outs)) == len(outs)
+    newton = [o for c, o in zip(lc+nxt, outs) if "--system newton " in c and "--role add" in c]
+    assert len(newton) == 3 and all("/" not in o.rsplit("/learning-curve/newton/", 1)[1] for o in newton)
+
+
+def test_lc_next_refuses_bad_decisions(tmp_path):
+    """P2-2 / P2-3: a role LC2 does not accept, a run outside LC2's rules or the same run twice stops the generator."""
+    def bad(runs, msg):
+        d = _lc_next_decisions(tmp_path, "formal", runs)
+        assert msg in _run("--stage", "lc-next", "--draft", "--lc-decisions", str(d), ok=False)
+    add = lambda keys, b: dict(role="add", seed=2703, scene_train_counts={k: 2*b if k == keys[0] else b for k in keys})
+    bad(lambda keys, b: [dict(add(keys, b), role="double")], "role must be one of")
+    bad(lambda keys, b: [dict(role="add", seed=2703, scene_train_counts={k: 2*b for k in keys})], "an add run")
+    bad(lambda keys, b: [dict(add(keys, b), seed=2704)], "an add run")
+    bad(lambda keys, b: [add(keys, b), add(keys, b)], "same run")
