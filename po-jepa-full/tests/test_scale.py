@@ -292,16 +292,26 @@ def test_20000_schedule_is_the_10000_one_stretched_twice():
 @pytest.mark.parametrize("updates,factor", [(40000, 2), (60000, 3)])
 def test_long_schedules_are_the_20000_one_stretched(updates, factor):
     """SCHED（2026-12-20）：40000、60000 是 20000 档按 2、3 倍同比例拉长（微批 32 不变；patience 和检查点规则不变）：
-    学习率预热 5%、一致性预热 10%、验证间隔 = 预算/20、早检和一致性间隔同比例、早停门槛 = 预算/2。"""
+    学习率预热 5%、一致性预热 10%、验证间隔 = 预算/20、早检和一致性间隔同比例。
+    SCHED-fix1（Codex SCHED1 P1）：步数探测要跑满预算，所以这两档早停门槛 = 预算（不是预算/2），早停实际上不会触发。"""
     v7 = yaml.safe_load((ROOT/"configs/train/v7.yaml").read_text(encoding="utf-8"))["schedules"]
     a, b = v7[20000], v7[updates]
     assert b["training"] == dict(updates_per_condition=updates, microbatch=32)
-    for block in ("loss", "validation", "early_stopping"):
-        assert {k: (factor*v if k != "patience_validations" else v) for k, v in a[block].items()} == b[block], block
+    for block in ("loss", "validation"):
+        assert {k: factor*v for k, v in a[block].items()} == b[block], block
+    assert b["early_stopping"] == dict(min_updates=updates, patience_validations=a["early_stopping"]["patience_validations"])
     assert b["monitoring"] == {k: factor*v for k, v in a["monitoring"].items()}
     assert b["checkpoints"] == a["checkpoints"]
     assert (b["loss"]["lr_warmup_updates"], b["loss"]["consistency_warmup_updates"], b["validation"]["interval_updates"],
-            b["early_stopping"]["min_updates"]) == (updates//20, updates//10, updates//20, updates//2)
+            b["early_stopping"]["min_updates"]) == (updates//20, updates//10, updates//20, updates)
+    # 平坦的验证序列（第 0 步起每个验证点都不刷新最好值）：20000 档第 10000 步就停；这两档一直到预算用完都不停
+    from po_jepa.runtime.comparison import early_stop_decision
+    def flat(budget, every):
+        return [dict(step=s, mean=1.0) for s in range(0, budget+1, every)]
+    rows = flat(updates, b["validation"]["interval_updates"])
+    assert not any(early_stop_decision(rows[:k], updates, b["early_stopping"])["stop"] for k in range(1, len(rows)+1))
+    rows = flat(20000, a["validation"]["interval_updates"])
+    assert [r["step"] for k, r in enumerate(rows) if early_stop_decision(rows[:k+1], 20000, a["early_stopping"])["stop"]][0] == 10000
 
 
 def test_scale_table_tool_agrees(monkeypatch):

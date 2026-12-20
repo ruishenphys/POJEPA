@@ -317,6 +317,23 @@ def split_pair_problems(a, b, *, allowed_variant_keys=(), check_init=True) -> li
     return out
 
 
+def parse_root_label(label) -> dict:
+    """SCHED-fix1（Codex SCHED1 P2）：结果根名 = <变体>[-n<条数>][-u<步数>]（-n 在 -u 前面），只在这里解析一次，
+    root_summary 和跨根配对都用它。变体末尾可以是 -mr<k>（多分辨率对照臂，arm / base_variant）。
+    -u 后面不是 LONG_UPDATES 之一（包括显式 -u20000）时 problem 不为 None，整个根不出分数。"""
+    u = UPDATES_SUFFIX.search(label)
+    updates = int(u.group(1)) if u else LADDER_BUDGET["updates"]
+    problem = (f"{label}：结果根名的步数后缀 -u{updates} 不是 {', '.join(f'-u{x}' for x in LONG_UPDATES)} 之一，整个结果根不出分数"
+               if u and updates not in LONG_UPDATES else None)
+    data_label = label[:u.start()] if u else label
+    d = DATA_SUFFIX.search(data_label)
+    variant = data_label[:d.start()] if d else data_label
+    arm = ARM_SUFFIX.search(variant)
+    return dict(variant=variant, data_suffix=d.group(1) if d else None, n=int(d.group(1)) if d else LADDER_BUDGET["n"],
+                updates=updates, arm=arm.group(0) if arm else None, base_variant=variant[:arm.start()] if arm else None,
+                problem=problem)
+
+
 def _conditions(seed_dir):
     """seed 目录下的条件目录名（续训目录 -resume<k> 归到原名下）。"""
     return sorted({RESUME.sub("", p.name) for p in Path(seed_dir).iterdir() if p.is_dir()})
@@ -330,13 +347,11 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
     if not root.is_dir():
         problems.append(f"{label}：结果根 {root} 不存在")
         return dict(root=str(root), label=label, scenes={})
-    updates_suffix = UPDATES_SUFFIX.search(label)
-    expected_updates = int(updates_suffix.group(1)) if updates_suffix else LADDER_BUDGET["updates"]
-    if expected_updates not in (LADDER_BUDGET["updates"], *LONG_UPDATES) or (updates_suffix and expected_updates == LADDER_BUDGET["updates"]):
-        problems.append(f"{label}：结果根名的步数后缀 -u{expected_updates} 不是 {', '.join(f'-u{u}' for u in LONG_UPDATES)} 之一，整个结果根不出分数")
+    parsed = parse_root_label(label)
+    if parsed["problem"]:
+        problems.append(parsed["problem"])
         return dict(root=str(root), label=label, scenes={})
-    data_label = UPDATES_SUFFIX.sub("", label)      # -n<条数> 写在 -u<步数> 前面
-    expected_variant = DATA_SUFFIX.sub("", data_label)
+    expected_updates, expected_variant = parsed["updates"], parsed["variant"]
     loaded, identity_dataset = {}, None
     seed_name = re.compile(r"seed\d+")
     for scene_dir in sorted(p for p in root.iterdir() if p.is_dir() and any(q.is_dir() and seed_name.fullmatch(q.name) for q in p.iterdir())):
@@ -362,7 +377,7 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
                     bad.append(f"job.json 的数据集 {job.get('dataset')} 不是场景 {scene_dir.name}")
                 if sv.variant_label(sv.variant_of(job)) != expected_variant:
                     bad.append(f"变体 {sv.variant_label(sv.variant_of(job))} 和结果根 {label} 不符")
-                n = int(DATA_SUFFIX.search(data_label).group(1)) if DATA_SUFFIX.search(data_label) else LADDER_BUDGET["n"]
+                n = parsed["n"]
                 if job.get("dataset") != f"{scene_dir.name}-{n}":
                     bad.append(f"数据集 {job.get('dataset')} 不是阶梯的 {scene_dir.name}-{n}")
                 if job.get("updates") != expected_updates:
@@ -385,9 +400,9 @@ def root_summary(root, problems, missing, roll_problems=None) -> dict:
     if len(budgets) > 1:
         problems.append(f"{label}：同一结果根里数据集条数或步数预算不止一种 {sorted(budgets)}，整个结果根不出分数")
         return dict(root=str(root), label=label, scenes={})
-    suffix = DATA_SUFFIX.search(data_label)
-    if suffix and budgets and next(iter(budgets))[0] != suffix.group(1):
-        problems.append(f"{label}：结果根名写的是 {suffix.group(1)} 条，任务的数据集是 {next(iter(budgets))[0]} 条，整个结果根不出分数")
+    suffix = parsed["data_suffix"]
+    if suffix and budgets and next(iter(budgets))[0] != suffix:
+        problems.append(f"{label}：结果根名写的是 {suffix} 条，任务的数据集是 {next(iter(budgets))[0]} 条，整个结果根不出分数")
         return dict(root=str(root), label=label, scenes={})
     scenes = {}
     for scene in sorted({k[0] for k in loaded}):
@@ -479,24 +494,27 @@ def summarize(roots) -> dict:
     out = dict(stage="ladder-score", definition=SCORE_DEFINITION, interpretation=INTERPRETATION, tie_points=TIE_POINTS,
                score_times=list(SCORE_TIMES), grid=SCORE_GRID, results=results, identity_checks=checks,
                problems=problems, missing=missing, rollout_definition=ROLLOUT_DEFINITION, rollout_problems=roll_problems)
-    if any(ARM_SUFFIX.search(res["label"]) for res in results):   # MRES：只在有 -mr1 根时出这个键（阶梯原来的输出逐键不变）
+    if any(parse_root_label(res["label"])["arm"] for res in results):   # MRES：只在有 -mr1 根时出这个键（阶梯原来的输出逐键不变）
         out["arm_comparisons"] = arm_comparisons(identities, problems)
     return out
 
 
 def arm_comparisons(identities, problems) -> list:
     """MRES：-mr1 根和同档阶梯根之间的配对（ARM_COMPARISONS）。identities = [(结果根的汇总, {场景: identity 的 folder/seed})]。"""
-    by_label = {res["label"]: (res, refs) for res, refs in identities}
+    # SCHED-fix1（Codex SCHED1 P2）：臂和阶梯根按解析后的变体配对，且只配同一数据量、同一步数预算的根（-u 后缀不再挡住 -mr1）
+    parsed = [(parse_root_label(res["label"]), res, refs) for res, refs in identities]
     out = []
-    for res, refs in identities:
-        match = ARM_SUFFIX.search(res["label"])
-        if not match:
+    for p, res, refs in parsed:
+        if not p["arm"] or p["problem"]:
+            continue      # 不是臂；或根名后缀不合法（已在 problems 里）
+        bases = [(r, rr) for q, r, rr in parsed if not q["problem"] and q["variant"] == p["base_variant"]
+                 and (q["n"], q["updates"]) == (p["n"], p["updates"])]
+        if len(bases) != 1:
+            why = (f"找不到同档阶梯的结果根 {p['base_variant']}（同 {p['n']} 条、同 {p['updates']} 步；两个根要一起用 --results 给）"
+                   if not bases else f"同档、同条数、同步数的阶梯结果根不止一个 {[r['label'] for r, _ in bases]}")
+            problems.append(f"{res['label']}：多分辨率对照臂{why}，不出跨根配对")
             continue
-        base_label = res["label"][:match.start()]
-        if base_label not in by_label:
-            problems.append(f"{res['label']}：多分辨率对照臂找不到同档阶梯的结果根 {base_label}（两个根要一起用 --results 给），不出跨根配对")
-            continue
-        base, base_refs = by_label[base_label]
+        (base, base_refs), base_label = bases[0], bases[0][0]["label"]
         for scene in sorted(set(res["scenes"]) & set(base["scenes"])):
             if not refs.get(scene) or not base_refs.get(scene):
                 continue      # 没有 identity 的场景已在 problems 里
@@ -508,7 +526,7 @@ def arm_comparisons(identities, problems) -> list:
             for seed in sorted(set(arm_cells) & set(base_cells), key=int):
                 cells = dict(arm=arm_cells[seed], base=base_cells[seed])
                 for (ca, ra), (cb, rb) in ARM_COMPARISONS:
-                    name = lambda c, r: c+res["label"][match.start():] if r == "arm" else c
+                    name = lambda c, r: c+p["arm"] if r == "arm" else c
                     if ca not in cells[ra] or cb not in cells[rb]:
                         arm_side = (ca, ra) if ra == "arm" else (cb, rb)
                         if arm_side[0] in cells["arm"]:     # 臂有、对面没有：报缺，不悄悄少一对（例如 3m 阶梯没有无一致性对照）

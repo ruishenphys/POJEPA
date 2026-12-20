@@ -382,21 +382,24 @@ def small_ladder(monkeypatch):
     monkeypatch.setattr(t.ladder, "LADDER_BUDGET", dict(n=t.N, updates=20000))
 
 
-def ladder_pair(tmp_path, *, arm_identity=None, init=None, with_base=True, base_nc=True, prereg_extra=None):
+def ladder_pair(tmp_path, *, arm_identity=None, init=None, with_base=True, base_nc=True, prereg_extra=None,
+                base_suffix="", arm_suffix="", updates=20000, arm_updates=None):
+    """SCHED-fix1：base_suffix / arm_suffix 接在阶梯根和 -mr1 根后面（如 -u60000），updates / arm_updates 是两边任务的步数预算。"""
     import test_ladder_score as t
-    base = t.ladder_root(tmp_path, full=t.FULL, tf=t.TF) if with_base else None
-    seed = tmp_path/t.LABEL/"van_der_pol"/"seed1703"
+    arm_updates = arm_updates or updates
+    base = t.ladder_root(tmp_path, full=t.FULL, tf=t.TF, label=t.LABEL+base_suffix, updates=updates) if with_base else None
+    seed = tmp_path/(t.LABEL+base_suffix)/"van_der_pol"/"seed1703"
     if with_base:
         if base_nc:
-            t.write_job(seed/"po_jepa_no_consistency", "po_jepa_no_consistency", t.ratio_distance(BASE_NC))
+            t.write_job(seed/"po_jepa_no_consistency", "po_jepa_no_consistency", t.ratio_distance(BASE_NC), updates=updates)
         for c in ("po_jepa_full", "matched_transformer", "po_jepa_no_consistency")[:3 if base_nc else 2]:
             _with_init(seed/c, f"init-{c}", variant=t.VARIANT)
     arm_variant = dict(t.VARIANT, multires_jepa="1")
-    arm = tmp_path/(t.LABEL+"-mr1")
+    arm = tmp_path/(t.LABEL+"-mr1"+arm_suffix)
     aseed = arm/"van_der_pol"/"seed1703"
-    t.write_job(aseed/"identity", "identity", arm_identity or t.identity_distance, variant=arm_variant)
+    t.write_job(aseed/"identity", "identity", arm_identity or t.identity_distance, variant=arm_variant, updates=arm_updates)
     for c, ratios in (("matched_transformer", ARM_TF), ("po_jepa_no_consistency", ARM_NC)):
-        t.write_job(aseed/c, c, t.ratio_distance(ratios), variant=arm_variant)
+        t.write_job(aseed/c, c, t.ratio_distance(ratios), variant=arm_variant, updates=arm_updates)
         _with_init(aseed/c, (init or {}).get(c, f"init-{c}"), variant=arm_variant, prereg_extra=(prereg_extra or {}).get(c))
     return t, base, arm
 
@@ -764,3 +767,42 @@ def test_droid_loss_config_is_untouched_by_the_switch(monkeypatch):
     monkeypatch.setenv(checks.MULTIRES_ENV, "1")
     config_ = load_config(ROOT/"configs"/"droid"/"pilot.yaml")
     assert config_.loss_config(time_weight=0., space_weight=0.).multires_weight == 0.
+
+
+# ---------- SCHED-fix1（Codex SCHED1 P2）：长日程（-u 后缀）的臂只和同预算、同数据量的阶梯根配对 ----------
+
+PAIRS = [("po_jepa_full", "matched_transformer-mr1"), ("po_jepa_full", "po_jepa_no_consistency-mr1"),
+         ("matched_transformer-mr1", "matched_transformer"), ("po_jepa_no_consistency-mr1", "po_jepa_no_consistency")]
+
+
+@pytest.mark.parametrize("updates", [40000, 60000])
+def test_ladder_cross_root_pairs_same_long_budget(tmp_path, small_ladder, updates):
+    t, base, arm = ladder_pair(tmp_path, base_suffix=f"-u{updates}", arm_suffix=f"-u{updates}", updates=updates)
+    other = t.ladder_root(tmp_path, full=t.FULL, tf=t.TF)          # 同档 20000 的阶梯根一起给：不能配到它
+    s = t.ladder.summarize([other, base, arm])
+    assert s["problems"] == [] and s["missing"] == []
+    assert [(x["a"], x["b"]) for x in s["arm_comparisons"]] == PAIRS
+    assert {(x["base_root"], x["arm_root"]) for x in s["arm_comparisons"]} == {(t.LABEL+f"-u{updates}", t.LABEL+f"-mr1-u{updates}")}
+    full, arm_tf = 100*(.30+.20+.10+.05)/4, 100*(.29+.20+.08+.03)/4
+    assert s["arm_comparisons"][0]["difference"] == pytest.approx(full-arm_tf, abs=1e-9)
+
+
+@pytest.mark.parametrize("base_suffix,updates,arm_suffix,arm_updates", [
+    ("", 20000, "-u40000", 40000),            # 臂 40000、阶梯 20000（无后缀）
+    ("-u60000", 60000, "-u40000", 40000),     # 两个长预算不同
+    ("-u40000", 40000, "", 20000),            # 臂 20000、阶梯 40000
+])
+def test_ladder_cross_root_pairs_refuse_other_budget(tmp_path, small_ladder, base_suffix, updates, arm_suffix, arm_updates):
+    t, base, arm = ladder_pair(tmp_path, base_suffix=base_suffix, arm_suffix=arm_suffix, updates=updates, arm_updates=arm_updates)
+    s = t.ladder.summarize([base, arm])
+    assert s["arm_comparisons"] == [] and any("找不到同档阶梯的结果根" in p and f"{arm_updates} 步" in p for p in s["problems"])
+    assert all(r["scenes"]["van_der_pol"]["cells"] for r in s["results"])        # 两个根各自的分数照出
+
+
+def test_ladder_cross_root_pairs_refuse_invalid_suffix_and_other_data_amount(tmp_path, small_ladder):
+    t, base, arm = ladder_pair(tmp_path/"a", arm_suffix="-u20000")       # 非法后缀：臂整个不出分数，也不配到无后缀的 20000 根
+    s = t.ladder.summarize([base, arm])
+    assert s["arm_comparisons"] == [] and any("步数后缀 -u20000" in p for p in s["problems"])
+    t, base, arm = ladder_pair(tmp_path/"b", base_suffix="-n200-u40000", arm_suffix="-u40000", updates=40000)
+    s = t.ladder.summarize([base, arm])                                   # 同预算、数据量不同（-n200 和阶梯条数）：不配对
+    assert s["arm_comparisons"] == [] and any("找不到同档阶梯的结果根" in p for p in s["problems"])
