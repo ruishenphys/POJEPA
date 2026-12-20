@@ -65,8 +65,8 @@ The list equals the PENDING dictionary of `tools/make_stage1_v3_jobs.py` (tested
 
 - `P2-MIX-EXT`: a per-scene count above 1600 for a scene of a mixed generator; the P2 split table lists 1600 training ids per
   scene and `datasets.train_prefix_length` refuses more (lines of such counts wait; smaller counts are ready).
-\1 (still so at P2 c03d349) (the factorial
-  block is off by default).
+- `P2-ADDON`: calibrate-addon / check-addon are refused under a physics-system mixture and at the smoke tier (still so at
+  P2 c03d349; the factorial block is off by default).
 - `P2-ACTCHK`: P2 checks a mixture job one generator at a time
   (`action_check.py run --job --dataset <generator>`); the collapse rule reads one r_col per unit and run, and
   `reference_predictors.py` takes one `--system` dataset, so the per-generator combination is still undefined.
@@ -114,14 +114,14 @@ default. Then this generator emits the explicit counts (if option 1) and the key
 Finalize inventory rule (fix4, Codex STAGE1V3-fix3 P2-2; one rule for the learning curve and the final encode):
 - Training: N is the generator-prefix length; finalize records the superset `textbook.train_ids(N)`; each consumer takes
   the first n_s ids of each scene list in `configs/splits/multi_scene_ids.json` (1600 training / 200 validation / 200
-  test per scene). One resolver for N: `datasets.train_prefix_length`, called by `learning_curve_io.train_prefix`
-  (lc_generate_encode, no growth loop) and by `make_stage1_v3_jobs.prefix_length` (encode-final). A raw max per-scene
-  count is not a valid N.
+  test per scene). One resolver for N: `datasets.train_prefix_length`, called by `learning_curve_io.encode_train_count`
+  (lc_generate_encode, no growth loop) and by `make_stage1_v3_jobs.prefix_length` (encode-final). Note that a raw max
+  per-scene count is not a valid N.
 - Evaluation: validation and test are exactly the per-scene lists of the split table (800 / 800 ids for
   unequal_collisions, 400 / 400 for oscillator_net), the same for every N and count, in encode_v7, run.py and
-  `learning_curve_io.resolve_eval_ids` alike; the registry 1600-1999 pool is never the evaluation inventory of a mixed
+  `learning_curve_io.resolve_validation_ids` alike; the registry 1600-1999 pool is never the evaluation inventory of a mixed
   generator. The learning curve encodes train,validation only; the final encode adds test with the same rule.
-- `resolve_train_ids` / `resolve_eval_ids` refuse a prefix shorter than N, a count above the table list (no fallback to
+- `resolve_train_ids` / `resolve_validation_ids` refuse a prefix shorter than N, a count above the table list (no fallback to
   the registry 2000) and an encoded manifest label that disagrees with the table.
 
 

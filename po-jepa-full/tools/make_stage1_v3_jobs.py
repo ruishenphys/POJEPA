@@ -448,7 +448,7 @@ def mix_ext(counts) -> tuple:
 
 def prefix_length(generator, counts) -> int:
     """Codex STAGE1V3-fix3 P2-2: the ONE resolver of the encoded training prefix N of a mixed generator, shared with
-    lc_generate_encode (learning_curve_io.train_prefix) and encode_v7: po_jepa.datasets.train_prefix_length over the split
+    lc_generate_encode (learning_curve_io.encode_train_count) and encode_v7: po_jepa.datasets.train_prefix_length over the split
     table. The encoded inventory is textbook.train_ids(N) (a superset); consumers take the first n_s of each scene list."""
     from po_jepa import datasets
     return datasets.train_prefix_length(generator, {k: n for k, n in counts.items() if k.split("/")[0] == generator})
@@ -615,8 +615,9 @@ def stage_calibrate(t, a, p, runs):
 
 
 def lc_smoke(p):
-    """LC2: lc_train_eval passes --smoke-eval-count through to run.py's smoke tier (with --updates 500)."""
-    return f" --smoke-eval-count {p.eval_ids}" if p.smoke else ""
+    """LC2 (cf2499c): the smoke layout (lc_layout) carries smoke_eval_count and lc_train_eval passes it to run.py itself;
+    lc_train_eval has no --smoke-eval-count flag, so nothing is added here."""
+    return ""
 
 
 def lc_reference(p):

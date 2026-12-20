@@ -201,22 +201,23 @@ def _check_run_py(run, lines, tmp_path, monkeypatch):
 
     def stop(*a, **k):
         raise Done
-    monkeypatch.setattr(run.subprocess, "run", stop)
-    for i, c in enumerate(lines):
-        argv = shlex.split(c)
-        argv = argv[argv.index("run.py")+1:]
-        for flag in ("--features-root", "--training-run"):
-            if flag in argv:
-                argv[argv.index(flag)+1] = str(feats)
-        if "--output" in argv:
-            argv[argv.index("--output")+1] = str(tmp_path/f"o{i}")
-        try:
-            run.main(argv)
-        except Done:
-            continue
-        except SystemExit as e:
-            raise AssertionError(f"run.py refused: {c}") from e
-        raise AssertionError(f"run.py did not reach its subprocess: {c}")
+    with monkeypatch.context() as mp:    # patch subprocess.run only while run.py is checked: later _run calls need it
+        mp.setattr(run.subprocess, "run", stop)
+        for i, c in enumerate(lines):
+            argv = shlex.split(c)
+            argv = argv[argv.index("run.py")+1:]
+            for flag in ("--features-root", "--training-run"):
+                if flag in argv:
+                    argv[argv.index(flag)+1] = str(feats)
+            if "--output" in argv:
+                argv[argv.index("--output")+1] = str(tmp_path/f"o{i}")
+            try:
+                run.main(argv)
+            except Done:
+                continue
+            except SystemExit as e:
+                raise AssertionError(f"run.py refused: {c}") from e
+            raise AssertionError(f"run.py did not reach its subprocess: {c}")
 
 
 def test_run_py_accepts_the_tabletop_lines(tmp_path, monkeypatch):
@@ -734,8 +735,8 @@ def test_segment_doc_states_the_finalize_inventory_rule():
     rule = section.split("Finalize inventory rule")[1]
     for phrase in ("generator-prefix length", "superset", "configs/splits/multi_scene_ids.json",
                    "1600 training / 200 validation / 200 test per scene", "datasets.train_prefix_length",
-                   "learning_curve_io.train_prefix", "a raw max per-scene count is not a valid N",
-                   "exactly the per-scene lists of the split table", "learning_curve_io.resolve_eval_ids",
+                   "learning_curve_io.encode_train_count", "a raw max per-scene count is not a valid N",
+                   "exactly the per-scene lists of the split table", "learning_curve_io.resolve_validation_ids",
                    "no fallback to the registry 2000"):
         assert phrase in " ".join(rule.split()), phrase
 
