@@ -53,6 +53,7 @@ BLOCKS = {
     # generators never use them.
     "validation_extension": range(200000, 210000),
     "test_extension": range(210000, 220000),
+    "exam_check_extension": range(220000, 230000),   # E2 certification ids of multi-scene generators (CERTIFICATION_EXTENSION)
 }
 PREDICTION_START = 32                                   # G2 branch point (after the common 32-tick history)
 
