@@ -276,6 +276,12 @@ def _parameters(model: POJEPA) -> list:
     # SSTR2：块内一阶矩的读入矩阵在最后（dg 关时没有）
     if getattr(model, "moment_reader", None) is not None:
         expected += ["moment_reader.gain"]
+    # CTX / CTX32：上下文编码器与调制模块建在所有别的参数之后（model.py：关时不建、属性为 None，参数表和以前逐位相同）。
+    # 2026-12-20 vast 学习曲线冒烟：此前漏列，ctx32 的 run.py calibrate 在这里报 "parameter names/order" 后退出。
+    for name in ("scene_encoder", "scene_modulation"):
+        module = getattr(model, name, None)
+        if module is not None:
+            expected += [f"{name}.{n}" for n, _ in module.named_parameters()]
     parameters = list(model.named_parameters())
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")

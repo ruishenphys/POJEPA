@@ -9,6 +9,7 @@ test_act_action_check (vdp_cache, vdp_truth).
 """
 
 from dataclasses import replace
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -309,7 +310,7 @@ def test_fit_record(reference_fit, env):
     assert meta["fit_trajectories"] == list(TRAIN_IDS) and meta["basis_trajectories"] == [0, 4, 8, 12, 16, 20, 24, 28]
     # geometry's names of the formal transfers (configs/train/default.yaml: divisible_average_pool, bilinear_align_corners_false_edge_extension)
     assert meta["transfers"] == {"16": None, "12": "bilinear", "8": "average_pool"}
-    assert meta["dataset"] == VDP.tag and meta["grid_note"] == rp.GRID_NOTE and meta["peak_rss_gb"] > 0
+    assert meta["dataset"] == VDP.tag and meta["grid_note"] == rp.GRID_NOTE and (meta["peak_rss_gb"] > 0 if importlib.util.find_spec("resource") is not None else meta["peak_rss_gb"] is None)
     assert set(meta["variance_explained"]["16"]) == {"64", "256"}
 
 
