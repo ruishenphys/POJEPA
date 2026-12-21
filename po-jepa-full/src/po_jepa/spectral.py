@@ -330,9 +330,17 @@ class GraphSpectrum(nn.Module):
         依次 affinity → normalized_laplacian → lowest_eigenpairs，参数原样转交，不另加检查或缓存。
         子类（固定 Fourier，08 §4）重写本方法。
         """
-        affinity = self.affinity(source, grid)
-        laplacian = self.normalized_laplacian(affinity).laplacian
-        return self.lowest_eigenpairs(laplacian, k=k, model_device=model_device)
+        def compute():
+            affinity = self.affinity(source, grid)
+            laplacian = self.normalized_laplacian(affinity).laplacian
+            return self.lowest_eigenpairs(laplacian, k=k, model_device=model_device)
+        # PERF1: inside one training update (update_cache.parameter_maps_once) the same source tensor on the same grid gives
+        # the same spectrum on every Phi (the 16x16 spectrum of the observed frame was solved twice per update). The
+        # spectrum carries no gradient (built from source.detach()), so reusing it is bit-identical in values and in
+        # gradients. Keyed by the identity and version of every tensor it reads; outside the update scope, computed as before
+        from . import update_cache
+        name = f"graph_spectrum:{grid.height}x{grid.width}:k{k}:{torch.device(model_device)}:{source.dtype}"
+        return update_cache.reuse(name, (source, grid.coords, self.q, self.sigma_x, self.sigma_z), compute)
 
 
 def _validate_modal_tensors(values: Tensor, basis: Tensor, width: int = 64) -> None:

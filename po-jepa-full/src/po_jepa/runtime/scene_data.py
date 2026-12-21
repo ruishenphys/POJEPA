@@ -62,13 +62,22 @@ def observation_for(path: Path, start_tick: int, frames: int, *, device: str) ->
     first = start_tick-frames
     ticks = np.arange(first, start_tick)
     present = ticks >= 0
-    context = np.zeros((frames,)+raw.shape[1:], dtype=np.float32)
-    if present.any():
-        context[present] = np.array(raw[ticks[present]], dtype=np.float32, copy=True)
     act = np.zeros((frames, actions.shape[1]), dtype=np.float32)
     act[present] = actions[ticks[present]].astype(np.float32)
     with torch.inference_mode(False), torch.no_grad():
-        value = SceneObservation(torch.from_numpy(context).unsqueeze(0).to(device).clone(),
+        if first >= 0:
+            # PERF1: every context frame is cached (always so for registered-context data): one contiguous read of the
+            # cached float16 frames, sent to the device as float16 and widened there to float32. float16 -> float32 is
+            # exact, so the frames are bit-identical to the former host-side float32 copy, at half the transfer and
+            # without the extra device copy
+            block = torch.from_numpy(np.array(raw[first:start_tick], copy=True))
+            frames_t = block.unsqueeze(0).to(device=device).to(dtype=torch.float32, copy=True)
+        else:
+            context = np.zeros((frames,)+raw.shape[1:], dtype=np.float32)
+            if present.any():
+                context[present] = np.array(raw[ticks[present]], dtype=np.float32, copy=True)
+            frames_t = torch.from_numpy(context).unsqueeze(0).to(device).clone()
+        value = SceneObservation(frames_t,
                                  torch.from_numpy(act).unsqueeze(0).to(device).clone(),
                                  torch.from_numpy(present).unsqueeze(0).to(device).clone(), origin)
     return value

@@ -63,7 +63,10 @@ def test_forward_is_bitwise_identical_and_decompositions_run_once(name):
     if name != "invb":
         expected["bounded_weights"] = 1
     # 互逆 b 不带画图部分（invb）时是 (A,s,None)、(A,s,G) 两种取法；带画图部分时 G 不建，是 (A,s,None) 和 U 的 (A,None,None)
-    assert update_cache.COMPUTED == expected
+    # PERF1: the graph spectrum of the one observation is solved once for the three forwards (spectral.spectrum_for)
+    spectra = {k: v for k, v in update_cache.COMPUTED.items() if k.startswith("graph_spectrum:")}
+    assert list(spectra.values()) == [1]
+    assert {k: v for k, v in update_cache.COMPUTED.items() if k not in spectra} == expected
 
 
 def test_outside_the_scope_nothing_is_cached_and_scopes_do_not_nest():

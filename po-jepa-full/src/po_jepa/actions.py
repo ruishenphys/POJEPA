@@ -409,14 +409,13 @@ def concatenate_action_segments(first: ActionSegments,
 
 
 def _indices(starts: Tensor, ends: Tensor, valid: Tensor, time: Tensor, active: Tensor) -> Tensor:
-    """只在active样本按半开区间选段；精确切换点属于右边的新命令。"""
-    index = torch.full(time.shape, -1, dtype=torch.int64)
-    for b in torch.nonzero(active).flatten():
-        matches = torch.nonzero(valid[b] & (starts[b] <= time[b]) & (time[b] < ends[b])).flatten()
-        if matches.numel() != 1:
-            raise ValueError("active time must select exactly one half-open segment")
-        index[b] = matches[0]
-    return index
+    """只在active样本按半开区间选段；精确切换点属于右边的新命令。
+
+    PERF1：整批一次比较（与逐样本循环同样的 float64 比较，结果逐位相同）。"""
+    matches = valid & (starts <= time[:, None]) & (time[:, None] < ends)
+    if ((matches.sum(dim=1) != 1) & active).any():
+        raise ValueError("active time must select exactly one half-open segment")
+    return torch.where(active, matches.to(torch.int64).argmax(dim=1), torch.full_like(time, -1, dtype=torch.int64))
 
 
 def action_at(controls: ActionSegments, *, time: Tensor,
@@ -426,7 +425,12 @@ def action_at(controls: ActionSegments, *, time: Tensor,
     time是CPU float64 [B]内部周期，active是CPU bool [B]；active在最终
     终点没有命令，必须报错。inactive返回零占位，后续不得推进或统计。
     """
-    starts, ends = _canonical(controls)
+    return _action_at(controls, _canonical(controls), time=time, active=active)
+
+
+def _action_at(controls: ActionSegments, canonical: tuple[Tensor, Tensor], *, time: Tensor, active: Tensor) -> Tensor:
+    """action_at on endpoints already returned by _canonical(controls) for this same, unchanged path (PERF1)."""
+    starts, ends = canonical
     batch = controls.duration.numel()
     _cpu(time, (batch,), torch.float64, "time")
     _cpu(active, (batch,), torch.bool, "active")
@@ -447,15 +451,34 @@ def next_step_schedule(controls: ActionSegments, *, time: Tensor,
         raise ValueError("max_step is nonfinite")
     if type(max_step) not in (int, float) or max_step <= 0:
         raise ValueError("max_step must be positive")
-    starts, ends = _canonical(controls, query_duration, check_values=False)
+    canonical = _canonical(controls, query_duration, check_values=False)
+    return _next_step_schedule(controls, canonical, _bounded_all(query_duration, controls.duration), time=time,
+                               max_step=max_step)
+
+
+def _bounded_all(value: Tensor, duration: Tensor) -> Tensor:
+    """_bounded on every element (PERF1): the same checks and min(value, duration), as one float64 tensor op."""
+    value, duration = value.to(torch.float64), duration.to(torch.float64)
+    scale = torch.maximum(torch.maximum(torch.ones_like(value), value.abs()), torch.maximum(value.abs(), duration.abs()))
+    near = (value-duration).abs() <= 1e-12*scale
+    if (value < 0).any() or ((value > duration) & ~near).any():
+        raise ValueError("time outside covered interval")
+    return torch.minimum(value, duration)
+
+
+def _next_step_schedule(controls: ActionSegments, canonical: tuple[Tensor, Tensor], query: Tensor, *, time: Tensor,
+                        max_step: float) -> StepSchedule:
+    """next_step_schedule on endpoints from _canonical(controls, query_duration, check_values=False) and the bounded
+    query of this same, unchanged path (PERF1). delta = min(max_step, query-t, end-t) per active row, elementwise in
+    float64 exactly as the former per-row Python min."""
+    starts, ends = canonical
     _cpu(time, controls.duration.shape, torch.float64, "time")
-    query = torch.tensor([_bounded(float(q), float(d)) for q, d in zip(query_duration, controls.duration)], dtype=torch.float64)
-    current = torch.tensor([_bounded(float(t), float(q)) for t, q in zip(time, query)], dtype=torch.float64)
+    current = _bounded_all(time, query)
     active = current < query
     index = _indices(starts, ends, controls.segment_valid, current, active)
-    delta = torch.zeros_like(current)
-    for b in torch.nonzero(active).flatten():
-        delta[b] = min(max_step, float(query[b]-current[b]), float(ends[b, index[b]]-current[b]))
-        if delta[b] <= 0 or current[b]+delta[b] <= current[b]:
-            raise ValueError("positive integration interval cannot be represented")
+    to_end = ends.gather(1, index.clamp(min=0)[:, None])[:, 0]-current
+    step = torch.minimum(torch.minimum(torch.full_like(current, max_step), query-current), to_end)
+    delta = torch.where(active, step, torch.zeros_like(current))
+    if (((delta <= 0) | (current+delta <= current)) & active).any():
+        raise ValueError("positive integration interval cannot be represented")
     return StepSchedule(current, delta, active, index)

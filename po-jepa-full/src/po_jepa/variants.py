@@ -45,6 +45,7 @@ S24c 新增流 12 = 相机（pan 的方向角）。
   （它只决定画面走原实现还是可调实现，和编码器无关）。tubelet 规则不变：一阶场景单帧复制，二阶场景写 tubelet=pair。
 """
 from dataclasses import dataclass, field, fields, replace
+import functools
 import math
 
 import numpy as np
@@ -519,7 +520,15 @@ _ALIASES = {f.name for f in fields(Variant)} - {"params"}
 
 
 def parse(system: str, text: str) -> Variant:
-    """"gain=2,axes=x,mu=1.5" → Variant；未知名字、越界值直接报错。"""
+    """"gain=2,axes=x,mu=1.5" → Variant；未知名字、越界值直接报错。
+
+    PERF1: memoized by (system, text). Variant is a frozen dataclass of immutable fields, so the cached value is the same
+    result; errors are not cached (raised again on every call). DatasetSpec.knobs called this a few hundred times per update."""
+    return _parse(system, text)
+
+
+@functools.lru_cache(maxsize=4096)
+def _parse(system: str, text: str) -> Variant:
     if system not in PARAMS:
         raise ValueError(f"unknown system {system!r}")
     if not text:

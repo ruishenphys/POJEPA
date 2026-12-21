@@ -108,8 +108,8 @@ from torch import Tensor, nn
 from torch.nn import functional
 
 from . import update_cache
-from .actions import (ActionSegments, action_at, clip_action_segments,
-                      next_step_schedule, validate_action_segments)
+from .actions import (ActionSegments, _action_at, _bounded_all, _canonical, _next_step_schedule, action_at,
+                      clip_action_segments, next_step_schedule, validate_action_segments)
 
 
 # SCALE：六个宽度的第一轮固定值（default.yaml）；规模档位（runtime.scale）只在 token 模式下换成别的值
@@ -1578,8 +1578,18 @@ class ModalDynamics(nn.Module):
         n_steps = torch.zeros((batch,), dtype=torch.int64, device="cpu")
         steps = []
         max_step = float(config.max_step)
+        # PERF1: the clipped path does not change inside this loop; next_step_schedule / action_at validated and aligned
+        # it again on every step. Now once, on the first step, with the same checks in the same order (same errors)
+        schedule_path = action_path = None
         while (time < duration).any():
-            schedule = next_step_schedule(clipped, time=time, query_duration=duration, max_step=max_step)
+            if schedule_path is None:
+                if not math.isfinite(max_step):
+                    raise ValueError("max_step is nonfinite")
+                if max_step <= 0:
+                    raise ValueError("max_step must be positive")
+                schedule_path = _canonical(clipped, duration, check_values=False)
+                schedule_query = _bounded_all(duration, clipped.duration)
+            schedule = _next_step_schedule(clipped, schedule_path, schedule_query, time=time, max_step=max_step)
             if not torch.equal(schedule.time, time) or not torch.equal(schedule.active, time < duration):
                 raise ValueError("schedule must preserve the actual clock and remaining positive intervals")
             indices = torch.nonzero(schedule.active).flatten()
@@ -1598,7 +1608,9 @@ class ModalDynamics(nn.Module):
             next_time = torch.minimum(next_time, boundary)
             if (next_time <= start).any():
                 raise ValueError("positive integration interval cannot be represented")
-            action = action_at(clipped, time=schedule.time, active=schedule.active).index_select(0, model_indices)
+            if action_path is None:
+                action_path = _canonical(clipped)
+            action = _action_at(clipped, action_path, time=schedule.time, active=schedule.active).index_select(0, model_indices)
             active_context = self.select_context(context, model_indices)
             if context.scene is not None and context.scene.module.time:
                 # CTX 时间输入：在这一子步起点的绝对时刻 t0 + start 重算 A 和 s_G、s_B（分段常值，和 B(Y_t) 每步重算同一阶）

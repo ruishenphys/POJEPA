@@ -286,16 +286,23 @@ def _parameters(model: POJEPA) -> list:
     if [n for n, _ in parameters] != expected or len({id(p) for _, p in parameters}) != len(expected):
         raise ValueError("complete predictor parameter names/order must remain unchanged and unique")
     device = parameters[0][1].device
-    for name, parameter in parameters:
-        if (not parameter.requires_grad or parameter.dtype != torch.float32 or parameter.device != device
-            or parameter.layout != torch.strided or parameter.is_meta or torch.is_inference(parameter)
-            or not torch.isfinite(parameter).all()):
-            raise ValueError(f"{name} must be an unfrozen finite model float32 parameter")
+    # PERF1: the finiteness of all parameters is read back once when every parameter passes its metadata checks; any
+    # failure goes through the former per-parameter loop, which raises the same error naming the same first parameter
+    if not (all(parameter.requires_grad and parameter.dtype == torch.float32 and parameter.device == device
+                and parameter.layout == torch.strided and not parameter.is_meta and not torch.is_inference(parameter)
+                for _, parameter in parameters) and _all_finite(p for _, p in parameters)):
+        for name, parameter in parameters:
+            if (not parameter.requires_grad or parameter.dtype != torch.float32 or parameter.device != device
+                or parameter.layout != torch.strided or parameter.is_meta or torch.is_inference(parameter)
+                or not torch.isfinite(parameter).all()):
+                raise ValueError(f"{name} must be an unfrozen finite model float32 parameter")
     if device.type not in ("cpu", "cuda") or (device.type == "cuda" and not torch.cuda.is_available()):
         raise ValueError("model must use CPU or available CUDA")
-    for buffer in model.buffers():
-        if buffer.device != device or buffer.requires_grad or not torch.isfinite(buffer).all():
-            raise ValueError("fixed buffers must stay finite, fixed and on model device")
+    buffers = list(model.buffers())
+    if not (all(b.device == device and not b.requires_grad for b in buffers) and _all_finite(buffers)):
+        for buffer in buffers:
+            if buffer.device != device or buffer.requires_grad or not torch.isfinite(buffer).all():
+                raise ValueError("fixed buffers must stay finite, fixed and on model device")
     model.spectrum._working_buffers()
     return parameters
 
@@ -333,8 +340,37 @@ def _optimizer(model: POJEPA, optimizer: torch.optim.AdamW) -> list:
     _optimizer_finite(optimizer)
     return parameters
 
+def _all_finite(tensors) -> bool:
+    """PERF1: torch.isfinite(t).all() of every tensor, read back once (one device sync instead of one per tensor)."""
+    tensors = list(tensors)
+    if not tensors:
+        return True
+    by_device = {}
+    for t in tensors:
+        by_device.setdefault(t.device, []).append(torch.isfinite(t).all())
+    return all(bool(torch.stack(flags).all()) for flags in by_device.values())
+
+
+def _checked_grad_max(parameters) -> float:
+    """max |grad| over all parameters after the missing / nonfinite gradient checks (PERF1: one device read when every
+    gradient is present and finite; otherwise the former per-parameter loop raises the same first error)."""
+    grads = [p.grad for _, p in parameters]
+    if all(g is not None for g in grads) and _all_finite(grads):
+        return max(0., torch.stack([g.detach().abs().max() for g in grads]).max().item())
+    grad_max_abs = 0.
+    for name, parameter in parameters:
+        if parameter.grad is None:                               # ACTS1-fix2: a missing gradient is no divergence
+            raise ValueError(f"required predictor gradient missing: {name}")
+        if not torch.isfinite(parameter.grad).all():
+            raise ValueError(f"required predictor gradient nonfinite: {name}")
+        grad_max_abs = max(grad_max_abs, parameter.grad.detach().abs().max().item())
+    return grad_max_abs
+
+
 def _optimizer_finite(optimizer: torch.optim.AdamW) -> None:
     """有限参数/grad不足以保证AdamW二阶矩有限；每次step后显式核查实际state。"""
+    if _all_finite(v for state in optimizer.state.values() for v in state.values() if isinstance(v, Tensor)):
+        return
     for state in optimizer.state.values():
         for value in state.values():
             if isinstance(value, Tensor) and not torch.isfinite(value).all():
@@ -504,16 +540,10 @@ def train_step(model: POJEPA, optimizer: torch.optim.AdamW, batch: TrainingBatch
     # METHOD 开关二：一致性的梯度是否进画图部分（默认 "pass"：就是 losses["total"].backward()）
     backward_total(losses, parameters, loss_config)
     unused_moment_gradient(model, moment_calls)
-    grad_max_abs = 0.
-    for name, parameter in parameters:
-        if parameter.grad is None:                               # ACTS1-fix2: a missing gradient is no divergence
-            raise ValueError(f"required predictor gradient missing: {name}")
-        if not torch.isfinite(parameter.grad).all():
-            raise ValueError(f"required predictor gradient nonfinite: {name}")
-        grad_max_abs = max(grad_max_abs, parameter.grad.detach().abs().max().item())
+    grad_max_abs = _checked_grad_max(parameters)
     grad_norm = clip_gradients([p for _, p in parameters], loss_config.grad_clip_norm)
     scheduled_step(optimizer, loss_config, completed_steps)
-    if any(not torch.isfinite(p).all() for _, p in parameters):
+    if not _all_finite([p for _, p in parameters]):
         raise ValueError("updated parameter is nonfinite; stop without rollback")
     _optimizer_finite(optimizer)
     return TrainingStepResult(completed_steps+1, {k: None if value is None else value.detach().item() for k, value in losses.items()},

@@ -15,7 +15,7 @@ import io
 
 import json
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import math
 
 import os
@@ -45,6 +45,7 @@ from . import data as data
 from . import training as training
 from . import monitors as monitors
 from po_jepa.actions import split_action_segments, concatenate_action_segments
+from po_jepa import update_cache
 
 from po_jepa.baselines import TokenTransformer, TransformerSpec, IdentityPredictor
 
@@ -694,16 +695,21 @@ def validate_condition(model, features, output, device, config):
                 for window in windows: data._window_boundary(window, windows[0])
                 grid = windows[0].inputs.grid
                 transfer = build_spatial_transfer(grid, target_height=8, target_width=8)
-                metrics = evaluate_batch(model, cat_observations([w.inputs.raw_z for w in windows]),
-                    data.stack_controls([w.inputs.controls for w in windows]),
-                    torch.cat([w.inputs.duration for w in windows]), transfer,
-                    torch.cat([w.target.raw_z for w in windows]), config)
-                values = {name:m.values.detach().cpu().double() for name,m in metrics.items()}
-                if check.is_v7():
-                    values.update(coarse_future(model, cat_observations([w.inputs.raw_z for w in windows]),
+                # PERF1: parameters are frozen during validation, so the parameter-only decompositions (inverse-projection
+                # QR, BE singular vectors) and the graph spectrum of one observation are computed once per batch, as in a
+                # training update (update_cache). Under no_grad the reused values are the same tensors the recomputation
+                # gives: metrics are bit-identical
+                with (nullcontext() if update_cache.active() else update_cache.parameter_maps_once()):
+                    metrics = evaluate_batch(model, cat_observations([w.inputs.raw_z for w in windows]),
                         data.stack_controls([w.inputs.controls for w in windows]),
-                        torch.cat([w.inputs.duration for w in windows]), grid,
-                        torch.cat([w.target.raw_z for w in windows]), config))
+                        torch.cat([w.inputs.duration for w in windows]), transfer,
+                        torch.cat([w.target.raw_z for w in windows]), config)
+                    values = {name:m.values.detach().cpu().double() for name,m in metrics.items()}
+                    if check.is_v7():
+                        values.update(coarse_future(model, cat_observations([w.inputs.raw_z for w in windows]),
+                            data.stack_controls([w.inputs.controls for w in windows]),
+                            torch.cat([w.inputs.duration for w in windows]), grid,
+                            torch.cat([w.target.raw_z for w in windows]), config))
                 if any(v.shape != (4,) for v in values.values()):
                     raise ValueError("four values per validation metric required")
                 if any(not torch.isfinite(v).all() for v in values.values()):   # ACTS1-fix3: count and finiteness apart

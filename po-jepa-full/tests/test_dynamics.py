@@ -4460,6 +4460,22 @@ def test_d11_broken_schedule_cannot_fake_completion_or_spin(kind, monkeypatch):
     monkeypatch.setattr(actions, "next_step_schedule", broken)
     if hasattr(api(), "next_step_schedule"):
         monkeypatch.setattr(api(), "next_step_schedule", broken)
+    if hasattr(api(), "_next_step_schedule"):
+        # PERF1: the integration loop schedules on the path validated once (actions._next_step_schedule); inject the same
+        # faults there, so the loop's own guards are what must refuse them
+        private = actions._next_step_schedule
+
+        def broken_private(controls, canonical, query, *, time, max_step):
+            value = private(controls, canonical, query, time=time, max_step=max_step)
+            calls.append(value)
+            if kind == "inactive":
+                return replace(value, active=torch.zeros_like(value.active), delta=torch.zeros_like(value.delta))
+            if kind == "nonadvance":
+                return replace(value, delta=torch.full_like(value.delta, torch.finfo(torch.float64).tiny)) if len(calls) > 1 else value
+            if kind == "cross-boundary":
+                return replace(value, delta=torch.ones_like(value.delta))
+            return replace(value, time=value.time-.01)
+        monkeypatch.setattr(api(), "_next_step_schedule", broken_private)
     with pytest.raises((ValueError, RuntimeError)):
         dynamics.integrate_segments(c, controls, context, duration=controls.duration, config=integration_config())
     assert len(calls) <= 2
