@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="theory.title">Question and theory · PO-JEPA</title>
+<meta name="description" data-i18n-content="meta.theory" content="When does an accurate forecast show that a model learned a law? Nine drawings you can move, calculated from formulas or set by hand; none shows a trained model.">
+<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/pages.css">
+<link rel="stylesheet" href="../assets/theory.css">
+<link rel="stylesheet" href="../assets/layout.css">
+</head>
+<body data-page="theory" data-root="../">
+<a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
+<nav id="site-nav"></nav>
+<noscript><p class="no-script"><a href="../index.html">Home</a> · <a href="../theory/index.html">Question and theory</a> · <a href="../systems/index.html">Systems</a> · <a href="../method/index.html">Method</a> · <a href="../benchmark/index.html">Benchmark</a> · <a href="../results/index.html">Results</a> · <a href="../release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
+<main id="main">
+<header class="hero">
+<h1 data-i18n="theory.h1">When has a model learned a law?</h1>
+<p data-i18n="theory.sub" class="subtitle">We say that a model has learned a law, for a given set of questions, when it passes them by criteria fixed beforehand. For the wheel the criteria ask for both, the right law and the right place: an accurate forecast alone does not decide it. Other questions need their own test. <a href="../benchmark/index.html">What our exam asks</a></p>
+</header>
+<nav class="links-row" aria-label="Question and theory" data-i18n-aria="nav.theory"><a href="#places" data-i18n="theory.c2">Three places where a law gets lost</a><a href="#results" data-i18n="theory.c3">What films can decide</a><a href="#consistency" data-i18n="theory.c4">Two consistencies</a><a href="#questions" data-i18n="theory.c6">Seven questions</a></nav>
+<section id="twins">
+<h2 data-i18n="th.tw_h">One film, two laws</h2>
+<p data-i18n="th.tw_p" class="section-lead">A wheel runs down. Does its resistance grow with the speed, or with its square? On one short film both laws draw nearly the same motion, and when the conditions change they part. We call two such laws <b>twin laws</b>. If both forecasts lie within the error that is allowed, this film alone cannot tell which of the two a model follows, or whether it uses a law at all.</p>
+<div class="widget" id="faster" data-widget="twins"></div>
+<p data-i18n="th.tw_note" class="small muted w-note">Calculated from two formulas: ω̇ = −gω with g = 0.2, and ω̇ = −k ω|ω|. Here ω is the turning speed, ω̇ how fast it changes, g and k the strength of the resistance. For the twin, k = 0.220 and its start are fitted, that is, chosen so that it comes closest to the film. The film’s length is the unit of time, and the speed at its start the unit of speed. Percentages are shares of the angle under the first law. An example, not a result.</p>
+<p data-i18n="th.tw_prior" class="small muted w-note">That two laws can share one motion and part later is not our finding: see Yuan and Liu (arXiv 2610.06877) and Thorpe et al. (arXiv 2605.30542). We ask where, in practice, the law gets lost.</p>
+</section>
+<p data-i18n="theory.note" class="small muted">The drawings on this page are calculated from formulas or, where it says so, set by hand. None shows a trained model.</p>
+<section id="places">
+<h2 data-i18n="th.g_h">Learning a law can go wrong in three places</h2>
+<p data-i18n="th.g_p" class="section-lead">Break one place, or several, and see whether an exam can still tell a model that knows the law from one that copies. Our framework has one part for each place.</p>
+<div class="widget" data-widget="gates"></div>
+<p data-i18n="th.g_note" class="small muted w-note">When a real model fails, separate checks have to find the place.</p>
+</section>
+<section id="results">
+<h2 data-i18n="th.r_h">What films can decide, and what they cannot</h2>
+<p data-i18n="th.r_p" class="section-lead">Each result holds only under conditions: the main one stands under the text, the rest open with a click.</p>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.ev_h">1. A missing force can leave evidence</h3>
+<p data-i18n="th.ev_p">A law that lacks a force can blame the misfit on bad readings, that is, on the gap between the place read and the true one. LF, our model that chooses a law, charges for that excuse: every candidate has to state how large it takes the reading errors to be, and loses points for a larger claim. A closer fit can win points back. What the missing force leaves behind in the misfit we call its trace. In the case drawn here, a larger trace gives the true law a larger lead.</p>
+<p class="pre" data-i18n="th.pre1"><b>Holds for</b> one film, with the reading errors modelled correctly.</p>
+<details><summary data-i18n="th.cond">All conditions</summary><p class="small muted"><span data-i18n="th.ev_c">One film. The log evidence is a score of how well a law accounts for all readings; the lead is the difference of two such scores, averaged over reading errors. Assumed: the model of the reading errors is correct, small changes add up (the paths are linearised), and the trace shows only in two patterns that vary slowly along the film. The rival gets the one error size that is best for it on average. With D the trace in reading errors, the two curves are then ln(1 + D²/2) for separate error sizes and D²/(2 + D²) for a shared one. A strong force can still leave a small trace.</span></p></details>
+</div>
+<div class="widget" data-widget="evidence"></div>
+</div>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.me_h">2. A force that acts every time comes back, fresh errors need not</h3>
+<p data-i18n="th.me_p">On one film a small force and a slowly varying reading error can look alike. If the reading errors of the films are independent and lean to neither side, the same bend again and again speaks for a force that belongs to the object. Show more films and compare the two rows.</p>
+<p class="pre" data-i18n="th.pre2"><b>Holds for</b> films of the same object whose reading errors are independent and lean to neither side.</p>
+<details><summary data-i18n="th.cond">All conditions</summary><p class="small muted"><span data-i18n="th.me_c">The force has one strength in all films of the object, start and numbers do not already draw it, and in every film at least two slowly varying patterns of misfit are still free. The theorem then says that the two cases differ, not how many films it takes to see it. The bends are random draws with strengths chosen by us: above, one fixed bend plus small errors; below, errors alone of about the same size. The programs that sit the exam do not use this result when they are taught.</span></p></details>
+</div>
+<div class="widget" data-widget="memory"></div>
+</div>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.di_h">3. A hidden push can disguise a law, if it may do anything</h3>
+<p data-i18n="th.di_p">This wheel is slowed by a resistance. A rival law says: no resistance, somebody was pushing against it. It may choose its own starting speed and invent the push. Give it more freedom and see how well it can redraw the motion.</p>
+<p class="pre" data-i18n="th.pre3"><b>Holds for</b> one moving body whose hidden push may change at every moment.</p>
+<details><summary data-i18n="th.cond">All conditions</summary><p class="small muted"><span data-i18n="th.di_c">The drawing shows one path only: with enough freedom the rival can redraw it. The other direction needs more. If pushes are a few stretches of constant force, and the paths pass through every state of a region under at least two sizes of push while the object moves, the law is fixed there up to one constant. This holds for one moving body and exact, continuous paths; films read step by step show less.</span></p></details>
+</div>
+<div class="widget" data-widget="disguise"></div>
+</div>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.op_h">4. Laws that the films cannot rule out stay open</h3>
+<p data-i18n="th.op_p">Five candidate laws are fitted to two films of one wheel. The first film starts at speed 1; choose how fast the second one starts. A law whose misfit is above the cutoff, the largest misfit we accept, is struck out. The others stay open, each with its own forecast.</p>
+<p class="small muted" data-i18n="th.op_c">An illustration, not LF’s calculation: readings without noise, every law measured against the true one, a line chosen by hand. The range shown carries no probability.</p>
+<p class="pre" data-i18n="th.pre4"><b>Holds if</b> the true law is among the candidates and the reading errors are modelled correctly.</p>
+<details><summary data-i18n="th.op_t">What the theorem says</summary><p data-i18n="th.op_tp">Let the model of the readings be correct and the true law be one of the candidates listed beforehand. Then an ideal calculation that keeps every law not clearly contradicted by the films throws the true one out with at most a probability fixed beforehand. It can still throw it out, and it says nothing about a law that is not on the list. This does not cover the programs that sit the exam: they do not compute the whole set.</p></details>
+</div>
+<div class="widget" data-widget="open"></div>
+</div>
+<div class="theorem" id="ruler">
+<div class="t-words">
+<h3 data-i18n="th.ru_h">The limit: an uneven ruler</h3>
+<p data-i18n="th.ru_p">Suppose the model reads places with an uneven ruler of its own. A simple law and an uneven ruler can then give exactly the same readings as a more complicated law and an even one. Move the slider: the readings stay where they are, the law changes. More films of this kind do not help.</p>
+<p data-i18n="th.ru_c" class="small muted">These readings cannot check the ruler, so we state what we assume: the reader’s scale is even, and it has no error common to all films. LF reads places first and looks for the law afterwards.</p>
+</div>
+<div class="widget" data-widget="ruler"></div>
+</div>
+</section>
+<section id="consistency">
+<h2 data-i18n="th.c_h">One law, whichever film we watch and however we cut time</h2>
+<p data-i18n="th.c_p" class="section-lead">Both demands are design choices in LF’s structure. Neither shows that the law is right, and no benefit has been measured yet.</p>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.on_h">One object, one law</h3>
+<p data-i18n="th.on_p">Four films of one wheel, each with another start. One number says how strong its resistance is, and it has to serve all four. Try to find it.</p>
+<p data-i18n="th.on_c" class="small muted">The dots are example readings with offsets set by hand. A film counts as fitting when the error, the root of the mean squared gap between dots and line, is below 0.090 radians, a limit we chose for this drawing. The programs that sit the exam do not pool several films of one object when they are taught. In five scenes the numbers found in one film are carried to a second question about the same object; on the wheel other wheels are asked.</p>
+</div>
+<div class="widget" data-widget="onelaw"></div>
+</div>
+<div class="theorem">
+<div class="t-words">
+<h3 data-i18n="th.cu_h">At once or in parts, the same forecast</h3>
+<p data-i18n="th.cu_p">Follow a law for 32 steps at once. Or stop somewhere, hand over the full state, which is everything the law needs to go on, and continue from there. Move the cut.</p>
+</div>
+<div class="widget" data-widget="cut"></div>
+</div>
+</section>
+<section id="questions">
+<h2 data-i18n="th.q_h">The seven questions, one by one</h2>
+<table class="seven">
+<thead><tr><th data-i18n="th.q_c1" scope="col">Question</th><th data-i18n="th.q_c2" scope="col">What this work offers</th><th data-i18n="th.q_c3" scope="col">Answered?</th></tr></thead>
+<tbody>
+<tr><th scope="row"><b aria-hidden="true">1</b> <span data-i18n="th.q1">Is predicting accurately the same as having learned the physical law?</span></th><td data-i18n="th.a1">In general, no: twin laws predict one set of films almost equally well and differ elsewhere.</td><td data-i18n="th.s1">In theory, with one check on our own model. After the wheel’s exam we forced a wrong law of resistance on LF; from simulated positions of wheels with resistance, many of its forecasts still <a href="../results/index.html#wrong-law">came close to the right place</a>. How large the effect is in other models: not yet.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">2</b> <span data-i18n="th.q2">If not, should the law be written into the structure, be taught by training, or will it be learned by itself once there are enough data?</span></th><td data-i18n="th.a2">LF fixes in its structure that there is a law, and picks which one from a list of forms. It is planned to compare its forecasts, on the same films, with those of published models that name no law. How many steps of a film a model sees, and whether it is told the pushes, can differ.</td><td data-i18n="th.s2">Not yet.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">3</b> <span data-i18n="th.q3">Can it be learned from more data alone, and does a prediction that fails as soon as the scene is changed count as learned?</span></th><td data-i18n="th.a3">More films can help where the laws differ on them, even a little, if the reading errors are fresh each time. If two laws give identical readings under every condition filmed, more films of those conditions never separate them. A forecast that fails after the change does not count as learned for the new conditions, however good it was before.</td><td data-i18n="th.s3">In part, for the wheel alone and from simulated positions: for both kinds with resistance, the error was smaller with 64 teaching films of each kind than with one. <a href="../results/index.html#conditions">Numbers and limits</a>. Nobody outside the project has checked it yet.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">4</b> <span data-i18n="th.q4">Does an accurate prediction that generalises count as learned?</span></th><td data-i18n="th.a4">Only if it meets both criteria, the right law and the right place, and only for the questions tested.</td><td data-i18n="th.s4">A definition, not a result.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">5</b> <span data-i18n="th.q5">What counts as not having learned: doing badly at the task, or failing after a change of scene?</span></th><td data-i18n="th.a5">Missing the criteria under a changed condition where a reference program, given the true forms of law, meets them. The miss alone does not say why.</td><td data-i18n="th.s5">Not yet.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">6</b> <span data-i18n="th.q6">When a model has not learned the law, is it that the data do not show it, that the structure cannot take it in, or that the exam cannot test it?</span></th><td data-i18n="th.a6">Three separate checks: what a solver that knows how the films are made can tell from them, one change of the model at a time, and examinees with a planted fault for the exam.</td><td data-i18n="th.s6">Proposed. Worked cases: not yet.</td></tr>
+<tr><th scope="row"><b aria-hidden="true">7</b> <span data-i18n="th.q7">And how can we make sure that all three gates are passed, so that the model learns better dynamics?</span></th><td data-i18n="th.a7">The three checks in this order, and LF, whose full design demands both consistencies. The programs that sit the exam do not yet pool several films of one object.</td><td data-i18n="th.s7">Not yet: of six scenes only the wheel has a verdict, from simulated positions and not from pictures.</td></tr>
+</tbody>
+</table>
+</section>
+</main>
+<footer><div class="inner">
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.updated">Last updated 31 December 2026</p>
+</div></footer>
+<script src="../assets/sections.js"></script>
+<script src="../assets/site.js"></script>
+<script src="../assets/i18n/common.js"></script>
+<script src="../assets/i18n/theory.js"></script>
+<script src="../assets/theory.js"></script>
+</body>
+</html>

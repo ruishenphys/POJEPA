@@ -1,0 +1,17 @@
+/* One left edge for every page: headings, text, tables and figures start at the same line.
+   Loaded last on every page. Text keeps a reading width; figures and tables may use the full width. */
+main > section > :is(h2, h3), .hero { max-width: none; margin-inline: 0; }
+main > section > :is(p, ul, ol, blockquote, .note, .section-lead, .w-note), .diagram figcaption, .hero > p {
+  max-width: 46rem; margin-inline: 0; }
+main > section > :is(table, figure, .steps, .lf-steps, .behind, .cards, .two, .questions, .examinees, .facts, .limits) { margin-inline: 0; max-width: none; width: 100%; }
+main > section > h2 { max-width: none; }
+.hero { padding-bottom: var(--s-4); }
+.facts, .err, .shares { max-width: 56rem; }
+.links-next { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-5); }
+@media (min-width: 61rem) { body[data-page] .diagram:is(.lf, .exam), .diagram .panels { max-width: none; } }
+/* Chinese headings break after a comma or a colon, not inside a word */
+html[data-lang="zh"] :is(h1, h2, h3) { word-break: keep-all; overflow-wrap: anywhere; text-wrap: wrap; }
+.next-page { margin: 0 0 var(--s-4); font-size: 1.125rem; } .next-page a { display: inline-block; padding-block: .5rem; }
+main > section > ol.nest { max-width: none; }
+main > section { max-width: none; }
+.no-script { max-width: 65rem; margin: 0 auto; padding: var(--s-2) var(--s-4); line-height: 2; font-size: var(--fs-sm); }

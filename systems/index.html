@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="scenes.title">Systems · PO-JEPA</title>
+<meta name="description" data-i18n-content="meta.systems" content="Six systems of mechanics, one scene of each. Three objects look alike and obey different laws.">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+  <link rel="stylesheet" href="../assets/site.css">
+  <link rel="stylesheet" href="../assets/theory.css">
+  <link rel="stylesheet" href="../assets/scenes.css">
+  <link rel="stylesheet" href="../assets/layout.css">
+</head>
+<body data-page="systems" data-root="../">
+<a class="skip-link" href="#main" data-i18n="ui.skip">Skip to content</a>
+<nav id="site-nav"></nav>
+<noscript><p class="no-script"><a href="../index.html">Home</a> · <a href="../theory/index.html">Question and theory</a> · <a href="../systems/index.html">Systems</a> · <a href="../method/index.html">Method</a> · <a href="../benchmark/index.html">Benchmark</a> · <a href="../results/index.html">Results</a> · <a href="../release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
+<main id="main">
+  <header class="hero">
+    <h1 data-i18n="scenes.h1">Six systems of mechanics</h1>
+    <p class="subtitle" data-i18n="scenes.sub">A system is a topic like vibration. A scene is one example, like a disc on a spring.</p>
+  </header>
+  <div class="overview">
+    <div class="framework">
+      <b data-i18n="map.f">Framework</b>
+      <a href="../release/index.html#data"><b data-i18n="map.data">Physics data set</b><small data-i18n="map.data_p">films chosen to tell the laws apart</small></a>
+      <a href="../method/index.html"><b data-i18n="compare.lf">LF</b><small data-i18n="compare.lfRole">the model that chooses a law and then follows it</small></a>
+      <a href="../benchmark/index.html"><b data-i18n="map.exam">Physics exam</b><small data-i18n="compare.examRole">asks where the laws predict different motion</small></a>
+    </div>
+    <nav id="scenes" class="scene-links" data-i18n-aria="map.s" aria-label="Six systems">
+      <a href="#wheel">
+        <img src="../assets/media/scenes/wheel_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.wheel">Rotation</b>
+        <span data-i18n="scene.wheel">Wheel</span>
+      </a>
+      <a href="#spring">
+        <img src="../assets/media/scenes/spring_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.spring">Vibration</b>
+        <span data-i18n="scene.spring">Spring</span>
+      </a>
+      <a href="#incline">
+        <img src="../assets/media/scenes/incline_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.incline">Incline</b>
+        <span data-i18n="scene.incline">Cart on a slope</span>
+      </a>
+      <a href="#thrown_ball">
+        <img src="../assets/media/scenes/thrown_ball_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.thrown_ball">Kinematics</b>
+        <span data-i18n="scene.thrown_ball">Thrown ball</span>
+      </a>
+      <a href="#two_pucks">
+        <img src="../assets/media/scenes/two_pucks_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.two_pucks">Newton’s laws</b>
+        <span data-i18n="scene.two_pucks">Two pucks</span>
+      </a>
+      <a href="#collision">
+        <img src="../assets/media/scenes/collision_C.jpg" width="512" height="512" alt="" aria-hidden="true">
+        <b data-i18n="sys.collision">Collision</b>
+        <span data-i18n="scene.collision">Two beads on a ring</span>
+      </a>
+      <div id="destinations" hidden tabindex="-1" role="group" aria-labelledby="selected-scene">
+        <b id="selected-scene" data-i18n="scene.wheel">Wheel</b>
+        <a href="#lab" data-i18n="scenes.lab_h">Change the start</a>
+        <a href="#comparison" data-i18n="compare.clips">Compare preset clips</a>
+      </div>
+    </nav>
+    <p class="small muted"><span data-i18n="compare.scope">Each system has one scene so far. Results apply to that scene alone.</span> <span data-i18n="systems.plan_note">Planned scenes have no results yet.</span></p>
+  </div>
+
+  <section id="lab">
+    <h2><span class="eyebrow" data-i18n="compare.calculated">Laboratory · Adjustable drawing</span>
+      <span data-i18n="scenes.lab_h">Change the start</span></h2>
+    <div id="experiment" hidden>
+      <p class="small" id="lab-definitions">
+        <span id="lab-note" data-i18n="lab.drawing">Motion is calculated from the equations. One step is one interval of simulated time.</span>
+        <span id="hit-terms" hidden data-i18n="meaning.collision">Closing speed tells how fast the beads approach along the ring. Parting speed tells how fast they separate. Parting speed divided by closing speed gives the share kept.</span>
+      </p>
+      <p id="lab-transition" class="small muted" data-i18n="lab.transition">Change the drawing here. The clips below always use preset starts.</p>
+      <p class="intro" id="lab-task" data-i18n="task.wheel">Press “Reset”. Which wheel turns clockwise from step 36 to step 64?</p>
+      <div class="settings">
+        <label><span data-i18n="lab.scene">Scene</span>
+          <select id="choice" aria-describedby="lab-definitions lab-task">
+            <option value="wheel" data-i18n="scene.wheel">Wheel</option>
+            <option value="spring" data-i18n="scene.spring">Spring</option>
+            <option value="incline" data-i18n="scene.incline">Cart on a slope</option>
+            <option value="thrown_ball" data-i18n="scene.thrown_ball">Thrown ball</option>
+            <option value="two_pucks" data-i18n="scene.two_pucks">Two pucks</option>
+            <option value="collision" data-i18n="scene.collision">Two beads on a ring</option>
+          </select>
+        </label>
+        <div id="parameters"></div>
+        <p id="lab-terms" class="small">
+          <span id="turn-note" data-i18n="lab.direction">Zero is at three o’clock. Anticlockwise is positive, clockwise negative. One turn is 360°.</span>
+          <span id="ring-note" hidden data-i18n="lab.ring">Zero is at the right edge of the ring. Each anticlockwise turn adds 360°. Each clockwise turn subtracts 360°.</span>
+          <span id="lab-scene-note" data-i18n="meaning.wheel">Linear drag is proportional to angular speed, square drag to its square.</span>
+          <span id="length-note" hidden data-i18n="lab.length">100% is one picture width before zooming.</span>
+        </p>
+        <div id="puck-check" hidden>
+          <button type="button" id="first-push" data-i18n="lab.firstPush">End of first push</button>
+          <span><span data-i18n="lab.distanceRatio">No drag · distance ratio (lower ÷ upper)</span> <strong id="ratio-value"></strong></span>
+        </div>
+        <div id="hit-controls" class="hit-controls" hidden>
+          <button type="button" id="hit-slow" data-i18n="hit.slow">Slow hit</button>
+          <button type="button" id="hit-fast" data-i18n="hit.fast">Fast hit</button>
+          <button type="button" id="hit-jump" data-i18n="hit.jump">Jump to first hit</button>
+        </div>
+      </div>
+      <figure>
+        <div class="plots">
+          <canvas id="bodies" role="img" aria-describedby="lab-definitions lab-terms describe"></canvas>
+          <div class="lab-chart">
+            <div id="slope-view" hidden>
+              <div role="radiogroup" data-i18n-aria="lab.slopeView" aria-label="Cart on a slope, vertical axis">
+                <label><input type="radio" name="slope-axis" value="position" aria-controls="curves" autocomplete="off"><span data-i18n="lab.slopePosition">Position</span></label>
+                <label><input type="radio" name="slope-axis" value="speed" aria-controls="curves" autocomplete="off" checked><span data-i18n="lab.slopeSpeed">Velocity along the slope, uphill positive</span></label>
+              </div>
+              <span id="slope-unit" class="small"></span>
+            </div>
+            <canvas id="curves" role="img" aria-describedby="lab-definitions lab-terms describe push-times"></canvas>
+          </div>
+        </div>
+        <div id="push-key" class="small">
+          <span data-i18n="lab.scheduled">Programmed push</span>
+          <span id="manual-key" data-i18n="lab.manual">Your push</span>
+        </div>
+        <div class="transport">
+          <div class="lab-controls">
+            <button type="button" id="run" data-i18n="player.play">Play</button>
+            <button type="button" id="push" aria-describedby="manual-key" data-i18n="lab.push">Hold to push</button>
+            <button type="button" id="slow" aria-pressed="false" data-i18n="player.half">Half speed</button>
+            <button type="button" id="reset" data-i18n="lab.reset">Reset</button>
+          </div>
+          <label class="timeline"><span data-i18n="player.step">Step</span>
+            <input id="time" aria-label="Step" type="range" step="0.5" min="0" max="64" value="0">
+            <output id="position" aria-live="off"></output>
+          </label>
+        </div>
+        <div id="hit-panel" hidden>
+          <h3 data-i18n="hit.title">Closing and parting speeds</h3>
+          <div>
+            <p data-i18n="hit.rule">The first law keeps all of the closing speed. The second keeps a fixed share. Under the third, a higher closing speed means a smaller share.</p>
+            <p id="hit-note" class="small muted" data-i18n="hit.note">One mark per hit, in degrees per step. Larger marks show your start alongside the slow and fast hits. Pale marks are later hits.</p>
+          </div>
+          <canvas id="hit-chart" role="img" data-i18n-aria="hit.title" aria-label="Closing and parting speeds" aria-describedby="hit-note hit-data"></canvas>
+          <p id="hit-data" class="visually-hidden" aria-live="off"></p>
+        </div>
+        <figcaption class="lab-foot">
+          <a id="see-clips" aria-describedby="lab-transition" href="#wheel"><span data-i18n="scene.wheel">Wheel</span> · <span data-i18n="compare.display">Display clips</span> <span aria-hidden="true">↓</span></a>
+        </figcaption>
+      </figure>
+      <p id="lab-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
+      <p id="push-times" class="visually-hidden" aria-live="off"></p>
+      <p id="describe" class="visually-hidden" aria-live="off"></p>
+    </div>
+  </section>
+
+  <section id="comparison">
+    <h2 data-i18n="compare.clips">Compare preset clips</h2>
+    <p class="small muted" data-i18n="clip.note">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
+    <p class="small muted"><span data-i18n="scenes.how">Each row shares a start and any pushes.</span> <span data-i18n="path.source">Curves use the positions calculated for the clips. Vertical lines mark the current step.</span></p>
+    <a id="system-picker" href="#scenes" hidden><span data-i18n="compare.change">Change scene</span> ↑</a>
+  </section>
+
+  <section id="wheel" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.wheel">Wheel</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="wheel-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="wheel-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.wheel.tell">A wider range of turning speeds helps you tell the two kinds of resistance apart.</p>
+    <p class="notation small muted" data-i18n="compare.wheel">ω is angular velocity. Its sign gives the direction. The dot means rate of change. The bars in |ω| give angular speed. h is the angular acceleration from the push. g and k set the resistance.</p>
+    <div data-triple="wheel" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/wheel_A.mp4" poster="../assets/media/scenes/wheel_A.jpg" data-i18n-aria="law.wheel.A" aria-label="No resistance"></video>
+        <figcaption id="wheel-A"><b data-i18n="law.wheel.A">No resistance</b>
+          <span class="equation" role="math" data-i18n-aria="rate.A" aria-label="The rate of change of angular velocity equals the angular acceleration due to the push.">ω̇ = h</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/wheel_B.mp4" poster="../assets/media/scenes/wheel_B.jpg" data-i18n-aria="law.wheel.B" aria-label="Resistance grows with the speed"></video>
+        <figcaption id="wheel-B"><b data-i18n="law.wheel.B">Resistance grows with the speed</b>
+          <span class="equation" role="math" data-i18n-aria="rate.B" aria-label="The rate of change of angular velocity equals the angular acceleration due to the push minus g times the angular velocity.">ω̇ = −gω + h</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/wheel_C.mp4" poster="../assets/media/scenes/wheel_C.jpg" data-i18n-aria="law.wheel.C" aria-label="Resistance grows with the square of the speed"></video>
+        <figcaption id="wheel-C"><b data-i18n="law.wheel.C">Resistance grows with the square of the speed</b>
+          <span class="equation" role="math" data-i18n-aria="rate.C" aria-label="The rate of change of angular velocity equals the angular acceleration due to the push minus k times the angular velocity times its absolute value.">ω̇ = −k <span>ω|ω|</span> + h</span>
+        </figcaption>
+      </figure>
+    </div>
+    <a class="try-lab" hidden href="#experiment" data-i18n="try.wheel">Change the angular velocity in the laboratory</a>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.wheel">Rotation</h4>
+          <p data-i18n="systems.wheel" class="intro">How a body turns, and what slows the turning.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.wheel.does">A wheel turns on a fixed axle. A coloured mark shows the turning. Now and then something unseen pushes the rim.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.wheel.hidden">When and how hard the wheel is pushed, its rotational inertia, the resistance and the law. Inertia tells how hard it is to change the wheel’s angular velocity.</p>
+          <p class="small" data-i18n="compare.pastPush">JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="compare.wheelQuestion">Try other wheels with higher starting speeds.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.rod">Turning rod, weights drawn in</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.stick">Thrown stick</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.roll">Ball that slides, then rolls</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.cylinder">Hollow and solid cylinder</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section id="spring" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.spring">Spring</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="spring-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="spring-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.spring.tell">Between pushes, an ordinary spring takes the same time for each swing. A stiffening spring swings faster at larger amplitudes.</p>
+    <p class="notation small muted" data-i18n="compare.spring">q is displacement from the place of rest, positive when stretched and negative when compressed. The sign of velocity q̇ gives its direction. q̈ is acceleration. h is the acceleration from the push. κ and k set stiffness, c sets drag.</p>
+    <div data-triple="spring" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/spring_A.mp4" poster="../assets/media/scenes/spring_A.jpg" data-i18n-aria="law.spring.A" aria-label="Pull grows with the stretch"></video>
+        <figcaption id="spring-A"><b data-i18n="law.spring.A">Pull grows with the stretch</b>
+          <span class="equation">q̈ = −κq + h</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/spring_B.mp4" poster="../assets/media/scenes/spring_B.jpg" data-i18n-aria="law.spring.B" aria-label="The same spring, with drag"></video>
+        <figcaption id="spring-B"><b data-i18n="law.spring.B">The same spring, with drag</b>
+          <span class="equation">q̈ = −κq − c q̇ + h</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/spring_C.mp4" poster="../assets/media/scenes/spring_C.jpg" data-i18n-aria="compare.stiffer" aria-label="Stiffer the farther it is stretched"></video>
+        <figcaption id="spring-C"><b data-i18n="compare.stiffer">Stiffer the farther it is stretched</b>
+          <span class="equation">q̈ = −k q³ + h</span>
+        </figcaption>
+      </figure>
+    </div>
+    <a class="try-lab" hidden href="#experiment" data-i18n="try.spring">Try a different stretch in the laboratory</a>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.spring">Vibration</h4>
+          <p data-i18n="systems.spring" class="intro">How a body swings back and forth, and what sets its beat.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.spring.does">A disc slides on a straight track, joined to a post by a spring. Something unseen pushes it along the track now and then.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.spring.hidden">The pushes, how stiff the spring is, where the disc would rest, and which law holds.</p>
+          <p class="small" data-i18n="compare.pastPush">JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="compare.springQuestion">Release the disc from rest at a different position.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.pendulum">Pendulum</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.driven">Driven spring</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.coupled">Two coupled pendulums</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.beam">Loaded beam at rest</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section id="incline" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.incline">Cart on a slope</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="incline-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="incline-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.incline.tell">With dry friction, acceleration is constant as the cart climbs and smaller if it slides back. At rest, static friction can balance the downhill pull. Drag weakens as the cart slows.</p>
+    <p class="notation small muted" data-i18n="compare.incline">q is position along the slope. Velocity q̇ is positive uphill and negative downhill. sign(q̇) gives its sign. q̈ is acceleration, α the slope angle and G the acceleration due to gravity. c sets the drag and f the friction.</p>
+    <div data-triple="incline" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/incline_A.mp4" poster="../assets/media/scenes/incline_A.jpg" data-i18n-aria="compare.downhill" aria-label="Only gravity pulls along the slope"></video>
+        <figcaption id="incline-A"><b data-i18n="compare.downhill">Only gravity pulls along the slope</b>
+          <span class="equation">q̈ = −<span>G sin α</span></span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/incline_B.mp4" poster="../assets/media/scenes/incline_B.jpg" data-i18n-aria="law.incline.B" aria-label="Drag grows with the speed"></video>
+        <figcaption id="incline-B"><b data-i18n="law.incline.B">Drag grows with the speed</b>
+          <span class="equation">q̈ = −<span>G sin α</span> − c q̇</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/incline_C.mp4" poster="../assets/media/scenes/incline_C.jpg" data-i18n-aria="compare.sliding" aria-label="Dry friction while sliding"></video>
+        <figcaption id="incline-C"><b data-i18n="compare.sliding">Dry friction while sliding</b>
+          <span class="equation">q̈ = −<span>G sin α</span> − f <span>G cos α</span> · sign(q̇)</span>
+        </figcaption>
+      </figure>
+    </div>
+    <p class="rest-rule">
+      <b data-i18n="incline.stopped">At rest (q̇ = 0)</b>
+      <span class="condition" role="math" data-i18n-aria="incline.condition" aria-label="G times the sine of the slope angle is at most f times G times the cosine of that angle."><span>G sin α</span> ≤ f <span>G cos α</span></span>
+      <span data-i18n="incline.rest">If this holds, the cart stays still.</span>
+      <span data-i18n="incline.slide">Otherwise the cart slides down.</span>
+    </p>
+    <a class="try-lab" hidden href="#experiment" data-i18n="try.incline">Change the slope in the laboratory</a>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.incline">Incline</h4>
+          <p data-i18n="systems.incline" class="intro">Motion on a slope, up and down, with and without loss.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.incline.does">The component of gravity along the slope pulls downhill. The cart slows as it climbs. On a gentle slope, static friction can hold it when it stops.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.incline.hidden">The downhill pull of gravity, the strength of drag or friction, and the law.</p>
+          <p class="small" data-i18n="compare.noPush">This scene has no pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="compare.slopeQuestion">Change the slope and increase the cart’s starting speed.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.track">Cart on a curved track</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section id="thrown_ball" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.thrown_ball">Thrown ball</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="thrown_ball-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="thrown_ball-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.thrown_ball.tell">Without air the path is a parabola. Compare the way up and the way down at the same height. With air, the way down is steeper.</p>
+    <p class="notation small muted" data-i18n="compare.thrown_ball">v is velocity. The bars in |v| give speed, its size without direction. The dot means rate of change. g is acceleration due to gravity. c and k set the drag.</p>
+    <div data-triple="thrown_ball" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/thrown_ball_A.mp4" poster="../assets/media/scenes/thrown_ball_A.jpg" data-i18n-aria="law.thrown_ball.A" aria-label="No air"></video>
+        <figcaption id="thrown_ball-A"><b data-i18n="law.thrown_ball.A">No air</b>
+          <span class="equation">v̇ = g</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/thrown_ball_B.mp4" poster="../assets/media/scenes/thrown_ball_B.jpg" data-i18n-aria="law.thrown_ball.B" aria-label="Drag grows with the speed"></video>
+        <figcaption id="thrown_ball-B"><b data-i18n="law.thrown_ball.B">Drag grows with the speed</b>
+          <span class="equation">v̇ = g − c v</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/thrown_ball_C.mp4" poster="../assets/media/scenes/thrown_ball_C.jpg" data-i18n-aria="law.thrown_ball.C" aria-label="Drag grows with the square of the speed"></video>
+        <figcaption id="thrown_ball-C"><b data-i18n="law.thrown_ball.C">Drag grows with the square of the speed</b>
+          <span class="equation">v̇ = g − k <span>|v| v</span></span>
+        </figcaption>
+      </figure>
+    </div>
+    <a class="try-lab" hidden href="#experiment" data-i18n="try.thrown_ball">Try a different throw in the laboratory</a>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.thrown_ball">Kinematics</h4>
+          <p data-i18n="systems.thrown_ball" class="intro">Motion in a plane under gravity, with and without air.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.thrown_ball.does">A ball is thrown from a ledge and seen from the side. After the throw nobody touches it.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.thrown_ball.hidden">How strong gravity is in this picture, how strong the drag is, and which law holds.</p>
+          <p class="small" data-i18n="compare.noPush">This scene has no pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="exam.q2.thrown_ball">Throw the ball faster. Count 20 steps from this throw.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.fall">Falling ball</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.river">Boat in a river</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section id="two_pucks" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.two_pucks">Two pucks</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="two_pucks-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="two_pucks-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.two_pucks.tell">To estimate the mass ratio, compare changes in velocity under the same push and allow for drag or friction.</p>
+    <p class="notation small muted" data-i18n="compare.two_pucks">The small i tells the pucks apart. m is mass, v velocity, v̇ acceleration and sign(v) the sign of v. F is the push, c sets drag and μ sets dry friction. At rest, friction can balance a weak push.</p>
+    <div data-triple="two_pucks" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/two_pucks_A.mp4" poster="../assets/media/scenes/two_pucks_A.jpg" data-i18n-aria="lab.free" aria-label="No drag"></video>
+        <figcaption id="two_pucks-A"><b data-i18n="lab.free">No drag</b>
+          <span class="equation">mᵢ v̇ᵢ = F</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/two_pucks_B.mp4" poster="../assets/media/scenes/two_pucks_B.jpg" data-i18n-aria="law.two_pucks.B" aria-label="Drag grows with the speed"></video>
+        <figcaption id="two_pucks-B"><b data-i18n="law.two_pucks.B">Drag grows with the speed</b>
+          <span class="equation">mᵢ v̇ᵢ = F − c vᵢ</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/two_pucks_C.mp4" poster="../assets/media/scenes/two_pucks_C.jpg" data-i18n-aria="law.two_pucks.C" aria-label="Dry friction"></video>
+        <figcaption id="two_pucks-C"><b data-i18n="law.two_pucks.C">Dry friction</b>
+          <span class="equation">mᵢ v̇ᵢ = F − μ mᵢ sign(vᵢ)</span>
+        </figcaption>
+      </figure>
+    </div>
+    <a class="try-lab" hidden href="#experiment" data-i18n="try.two_pucks">Change the mass ratio in the laboratory</a>
+    <h3 data-i18n="scenes.two_pucks.off">Separate display · The pucks push each other apart</h3>
+    <div class="force-pair">
+      <span class="clue" data-i18n="task.push_off">Compare steps 22 and 32. In which clip does the left puck stay still?</span>
+      <span data-i18n="force.opposite">Pushes F₁ and F₂ are equal and opposite.</span>
+      <span role="math" data-i18n-aria="force.signs" aria-label="Puck two is pushed to the left with force minus F. Puck one is pushed to the right with force plus F.">← F₂ = −F&emsp;F₁ = +F →</span>
+    </div>
+    <div data-triple="push_off" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/push_off_A.mp4" poster="../assets/media/scenes/push_off_A.jpg" data-i18n-aria="lab.free" aria-label="No drag"></video>
+        <figcaption id="push_off-A"><b data-i18n="lab.free">No drag</b>
+          <span class="equation">mᵢ v̇ᵢ = Fᵢ</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/push_off_B.mp4" poster="../assets/media/scenes/push_off_B.jpg" data-i18n-aria="law.two_pucks.B" aria-label="Drag grows with the speed"></video>
+        <figcaption id="push_off-B"><b data-i18n="law.two_pucks.B">Drag grows with the speed</b>
+          <span class="equation">mᵢ v̇ᵢ = Fᵢ − c vᵢ</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/push_off_C.mp4" poster="../assets/media/scenes/push_off_C.jpg" data-i18n-aria="law.two_pucks.C" aria-label="Dry friction"></video>
+        <figcaption id="push_off-C"><b data-i18n="law.two_pucks.C">Dry friction</b>
+          <span class="equation">mᵢ v̇ᵢ = Fᵢ − μ mᵢ sign(vᵢ)</span>
+        </figcaption>
+      </figure>
+    </div>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.two_pucks">Newton’s laws</h4>
+          <p data-i18n="systems.two_pucks" class="intro">How force and mass set the motion of two bodies.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.two_pucks.does">The same puff of air pushes two pucks along parallel tracks. A separate display shows them pushing each other apart.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.two_pucks.hidden">The past pushes, mass ratio, strength of drag or friction, and law of motion.</p>
+          <p class="small" data-i18n="compare.pastPush">JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="exam.q2.two_pucks">Both pucks start again from rest at step 0 and get the same long push. LF is told when it begins and ends, and one puck’s speed when it ends. Where is the other puck at step 48, counted from the restart? Only that puck is scored.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.pulley">Two weights over a pulley</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.drag">Block dragged by a spring</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.string">Puck on a string</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.orbit">Orbit</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.table">Seen from a turning table</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section id="collision" class="system-panel">
+    <div class="scene-tools">
+      <h3 class="scene-name"><span data-i18n="scene.collision">Two beads on a ring</span></h3>
+      <label class="guides" hidden><input type="checkbox" role="switch" autocomplete="off" aria-describedby="collision-help"> <span data-i18n="compare.help">With lines and arrows</span></label>
+    </div>
+    <p id="collision-help" class="guide-note small muted" hidden data-i18n="compare.guides">Lines, arrows and labels are for the reader. No model sees them.</p>
+    <p class="clue" data-i18n="scenes.collision.tell">Compare the closing speed just before a hit with the parting speed just after it.</p>
+    <a id="try-hits" class="try-lab" hidden href="#hit-controls" data-i18n="hit.try">Try slow and fast hits in the laboratory</a>
+    <p class="notation small muted" data-i18n="compare.collision">Along the ring, w is closing speed and w′ is parting speed. The share kept is w′/w. The second law keeps a fixed share e. In the third, c sets how fast the share lost grows with closing speed. Each hit conserves momentum along the ring.</p>
+    <div data-triple="collision" role="group" data-i18n-aria="scenes.lab_law" aria-label="The three laws">
+      <figure data-law="A">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/collision_A.mp4" poster="../assets/media/scenes/collision_A.jpg" data-i18n-aria="law.collision.A" aria-label="A hit keeps all of the closing speed"></video>
+        <figcaption id="collision-A"><b data-i18n="law.collision.A">A hit keeps all of the closing speed</b>
+          <span class="equation">w′ = w</span>
+        </figcaption>
+      </figure>
+      <figure data-law="B">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/collision_B.mp4" poster="../assets/media/scenes/collision_B.jpg" data-i18n-aria="law.collision.B" aria-label="Every hit keeps the same share of the closing speed"></video>
+        <figcaption id="collision-B"><b data-i18n="law.collision.B">Every hit keeps the same share of the closing speed</b>
+          <span class="equation">w′ = e w</span>
+        </figcaption>
+      </figure>
+      <figure data-law="C">
+        <video muted loop playsinline controls preload="none" width="512" height="512"
+          src="../assets/media/scenes/collision_C.mp4" poster="../assets/media/scenes/collision_C.jpg" data-i18n-aria="law.collision.C" aria-label="The faster the hit, the smaller the share kept"></video>
+        <figcaption id="collision-C"><b data-i18n="law.collision.C">The faster the hit, the smaller the share kept</b>
+          <span class="equation">w′ = (1 − c w) w</span>
+        </figcaption>
+      </figure>
+    </div>
+    <details class="scene-info">
+      <summary data-i18n="compare.more">About the scene and its exam</summary>
+      <div class="reading">
+        <div>
+          <h4 data-i18n="sys.collision">Collision</h4>
+          <p data-i18n="systems.collision" class="intro">What is kept and what is lost when bodies hit each other.</p>
+          <h4 data-i18n="scenes.lab_does">What happens</h4>
+          <p class="intro" data-i18n="scenes.collision.does">Two beads slide around a ring. Each gets a push at a different time.</p>
+          <p data-i18n="scenes.collision.ring">The ring keeps both beads in view so they can meet again.</p>
+        </div>
+        <div>
+          <h4 data-i18n="scenes.lab_hidden">What LF is not told in the standard task</h4>
+          <p data-i18n="scenes.collision.hidden">The pushes, the mass ratio, the share of the closing speed kept and which law holds.</p>
+          <p class="small" data-i18n="compare.pastPush">JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.</p>
+          <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
+          <p data-i18n="compare.beadQuestion">Release the beads twice, once for a slow hit and once for a fast hit.</p>
+        </div>
+      </div>
+      <div class="planned-list">
+        <h4 data-i18n="systems.planned">Planned scenes</h4>
+        <ul>
+          <li><span data-i18n="plan.bounce">Bouncing ball</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.oblique">Oblique hit of two pucks</span> <small data-i18n="status.planned">planned</small></li>
+          <li><span data-i18n="plan.rocket">Rocket, and cart with a fan</span> <small data-i18n="status.planned">planned</small></li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <details id="films">
+    <summary data-i18n="scenes.d_h">What helps us tell the laws apart?</summary>
+    <table>
+      <caption data-i18n="scenes.d_note">The first three rows apply to scenes with pushes.</caption>
+      <thead><tr><th scope="col" data-i18n="scenes.d_c1">What helps</th><th scope="col" data-i18n="scenes.d_c2">What can happen without it</th></tr></thead>
+      <tbody>
+        <tr><td data-i18n="scenes.d1a">stretches without a push</td><td data-i18n="scenes.d1b">it can be hard to tell how much of the motion comes from a push</td></tr>
+        <tr><td data-i18n="scenes.d2a">pushes of two sizes or more</td><td data-i18n="scenes.d2b">a force that depends on the motion can pass as a push</td></tr>
+        <tr><td data-i18n="scenes.d3a">quiet time after a push</td><td data-i18n="scenes.d3b">speed and push can be hard to read</td></tr>
+        <tr><td data-i18n="scenes.d4a">fast and slow motion</td><td data-i18n="scenes.d4b">the two kinds of resistance can look much alike over a narrow range of speeds</td></tr>
+        <tr><td data-i18n="scenes.d5a">different starts and pushes of one object</td><td data-i18n="scenes.d5b">a force can pass as reading error</td></tr>
+        <tr><td data-i18n="scenes.d6a">looks that have nothing to do with the law</td><td data-i18n="scenes.d6b">colours tied to a law can give a shortcut to guessing it</td></tr>
+      </tbody>
+    </table>
+  </details>
+</main>
+<footer><div class="inner">
+  <p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+  <p data-i18n="ui.updated">Last updated 31 December 2026</p>
+</div></footer>
+<script src="../assets/sections.js"></script>
+<script src="../assets/site.js"></script>
+<script src="../assets/i18n/common.js"></script>
+<script src="../assets/i18n/scenes.js"></script>
+<script src="../assets/i18n/exam.js"></script>
+<script src="../assets/i18n/scenes_extra.js"></script>
+<script src="selector.js"></script>
+<script src="../assets/law-styles.js"></script>
+<script src="../assets/hits.js"></script>
+<script src="../assets/lab.js"></script>
+<script src="../assets/scene-tracks.js"></script>
+<script src="../assets/path-plot.js"></script>
+<script src="../assets/triple.js"></script>
+<script src="compare.js"></script>
+<script src="player-access.js"></script>
+</body>
+</html>

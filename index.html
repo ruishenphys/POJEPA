@@ -1,94 +1,260 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" data-lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="PO-JEPA project page: method, physics dataset, tabletop simulator, physics exam and results.">
-<title data-i18n="home.title">PO-JEPA</title>
-<meta name="claude:search" content="Academic project page for a world-model paper on learning physics from video and actions. Visitors browse a physics dataset with sample videos, a tabletop sandbox simulator and an exam that scores predictions, switching between English and Chinese. Clean white research-page layout with a video teaser and section tiles.">
+<title data-i18n="home.title">Learning Reusable Physical Laws in Latent World Models</title>
+<meta name="description" data-i18n-content="home.meta" content="Working draft. A physics data set, a model that learns a law and then follows it, and a physics exam, in six systems of mechanics, all simulated.">
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg">
 <link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/pages.css">
+<link rel="stylesheet" href="assets/theory.css">
+<link rel="stylesheet" href="assets/layout.css">
+<link rel="stylesheet" href="assets/home.css">
 </head>
 <body data-page="home" data-root="./">
-<a class="skip-link" href="#main" data-i18n="ui.skip">Skip to content</a>
+<a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
 <nav id="site-nav"></nav>
+<noscript><p class="no-script"><a href="index.html">Home</a> · <a href="theory/index.html">Question and theory</a> · <a href="systems/index.html">Systems</a> · <a href="method/index.html">Method</a> · <a href="benchmark/index.html">Benchmark</a> · <a href="results/index.html">Results</a> · <a href="release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
 <main id="main">
-  <header class="hero">
-    <h1 data-i18n="home.h1">Physical Operator JEPA: Discretization-Consistent World Models Learn Better Dynamics</h1>
-    <p class="draft-line" data-i18n="home.draft">Working draft, December 2026 · authors, venue and paper link will be added at submission</p>
-    <div class="buttons">
-      <a class="btn" href="#" aria-disabled="true" data-i18n="home.btn_paper">Paper</a>
-      <a class="btn" href="#" aria-disabled="true" data-i18n="home.btn_code">Code (with the paper)</a>
-      <a class="btn" href="dataset/index.html" data-i18n="home.btn_dataset">Dataset</a>
-      <a class="btn" href="simulator/index.html" data-i18n="home.btn_sim">Simulator</a>
-      <a class="btn" href="exam/index.html" data-i18n="home.btn_exam">Physics exam</a>
-    </div>
-  </header>
+<header class="hero hero-home">
+<div class="hero-text">
+<h1 data-i18n="home.h1">Learning Reusable Physical Laws in Latent World Models</h1>
+<p data-i18n="home.sub" class="subtitle">An accurate forecast does not show that a model has learned the physical law. We propose a simulated data set, a model called LF that chooses a law and predicts with it, and an exam that changes the start.</p>
+<p data-i18n="home.draft" class="draft-line">Working draft. Only the wheel has an exam result so far, from simulated positions. No exam from pictures has a result yet.</p>
+<div class="buttons">
+<a data-i18n="home.btn_theory" class="btn" href="theory/index.html#faster">Change the speed</a>
+<a data-i18n="home.btn_results" class="more-link" href="results/index.html">Wheel results</a>
+</div>
+</div>
+<div class="hero-show"><div data-hero></div>
+<p class="hero-key"><span class="ka"><span data-i18n="hero.a">Resistance grows with the speed</span></span><span class="kb"><span data-i18n="hero.b">Resistance grows with its square</span></span></p>
+<p data-i18n="hero.note" class="small muted">An example with one wheel, not the exam; the exam’s faster question uses other wheels. The start and the strength of the second law are fitted to the original motion. In the fast run both laws begin at the same place and speed. Percentages: the gap as a share of the angle turned under the first law.</p>
+</div>
+</header>
+<section class="split">
+<div>
+<h2 data-i18n="home.tw_h">A right place does not prove a right law</h2>
+<p data-i18n="home.hook">In the first picture above both laws put the mark in nearly the same place. A good forecast of that motion does not say which law stands behind it.</p>
+<p data-i18n="home.tw_p">We call such a pair <b>twin laws</b>: two different laws that give nearly the same motion on the films shown and part when the conditions change. Every film shows a law only under its own conditions; what would happen under others, it may leave open.</p>
+<p data-i18n="home.tw_p2">Nor does one right place say much about our own model, LF, which picks a law from the film and predicts with it. After the wheel’s exam we forced it to use the wrong kind of resistance. For wheels with resistance, 53 % of its forecasts still ended within 10 pixels of the true place, 32 steps after the stop. With the right kind it was 86 %. (A step is one time interval of the simulation.)</p>
+<p><a data-i18n="home.tw_link" href="results/index.html">The wheel’s results and their limits</a></p>
+</div>
+<figure class="shares">
+<p class="shares-when" data-i18n="results.k_when">After the wheel’s exam · wheels with resistance only · law chosen by us, not by LF</p>
+<p class="shares-top" data-i18n="results.k_top">Share of forecasts within 10 pixels of the true place, 32 steps ahead</p>
+<div class="share"><p><span data-i18n="results.k_right">LF forced to use the right kind of resistance</span> <b>86 %</b></p><div class="share-bar"><i style="width:86.3%"></i></div></div>
+<div class="share wrong"><p><span data-i18n="results.k_wrong">LF forced to use the wrong kind</span> <b>53 %</b></p><div class="share-bar"><i style="width:53.1%"></i></div></div>
+<figcaption data-i18n="results.k_cap">Simulated positions. 369 questions where the resistance grows with the speed (86.3 % and 53.5 %) and 357 where it grows with the square (86.3 % and 52.7 %), after each of five trainings. No condition was set for this.</figcaption>
+</figure>
+</section>
+<section class="stage compare">
+<h2 data-i18n="home.strip_h">The framework in six systems, one scene of each so far</h2>
+<p data-i18n="home.strip_p" class="section-lead">Each scene has three kinds of object; a kind fixes the form of the law. In the three clips the objects look alike, start in the same way and get the same pushes. Pick a system and watch how far apart the marks get.</p>
+<div class="picker tiles" role="group" data-i18n-aria="fig.picker" aria-label="Choose a scene to compare three laws">
+<button type="button" data-scene="wheel" aria-pressed="true"><img src="assets/media/scenes/wheel_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.wheel">Rotation</b><small data-i18n="scene.wheel">Wheel</small></button>
+<button type="button" data-scene="spring" aria-pressed="false"><img src="assets/media/scenes/spring_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.spring">Vibration</b><small data-i18n="scene.spring">Spring</small></button>
+<button type="button" data-scene="incline" aria-pressed="false"><img src="assets/media/scenes/incline_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.incline">Incline</b><small data-i18n="scene.incline">Cart on a slope</small></button>
+<button type="button" data-scene="thrown_ball" aria-pressed="false"><img src="assets/media/scenes/thrown_ball_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.thrown_ball">Kinematics</b><small data-i18n="scene.thrown_ball">Thrown ball</small></button>
+<button type="button" data-scene="two_pucks" aria-pressed="false"><img src="assets/media/scenes/two_pucks_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.two_pucks">Newton’s laws</b><small data-i18n="scene.two_pucks">Two pucks</small></button>
+<button type="button" data-scene="collision" aria-pressed="false"><img src="assets/media/scenes/collision_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.collision">Collision</b><small data-i18n="scene.collision">Two beads on a ring</small></button>
+</div>
+<div data-triple="wheel">
+<figure data-law="A"><video muted loop playsinline autoplay preload="metadata" width="512" height="512" data-i18n-aria="law.wheel.A" aria-label="No resistance"  poster="assets/media/scenes/wheel_A.jpg" src="assets/media/scenes/wheel_A.mp4"></video><figcaption data-i18n="law.wheel.A">No resistance</figcaption></figure>
+<figure data-law="B"><video muted loop playsinline autoplay preload="metadata" width="512" height="512" data-i18n-aria="law.wheel.B" aria-label="Resistance grows with the speed"  poster="assets/media/scenes/wheel_B.jpg" src="assets/media/scenes/wheel_B.mp4"></video><figcaption data-i18n="law.wheel.B">Resistance grows with the speed</figcaption></figure>
+<figure data-law="C"><video muted loop playsinline autoplay preload="metadata" width="512" height="512" data-i18n-aria="law.wheel.C" aria-label="Resistance grows with the square of the speed"  poster="assets/media/scenes/wheel_C.jpg" src="assets/media/scenes/wheel_C.mp4"></video><figcaption data-i18n="law.wheel.C">Resistance grows with the square of the speed</figcaption></figure>
+</div>
+<p class="clip-gap" data-gap></p>
+<p class="visually-hidden" data-gap-said role="status"></p>
+<p data-i18n="clip.note" class="small">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
+<p class="links-row"><a data-i18n="home.big_link" data-enlarge href="systems/index.html#wheel">Enlarge the clips and compare the curves</a> <a data-i18n="home.f_link" href="systems/index.html">All systems, with the scenes that are planned</a></p>
+</section>
+<section>
+<h2 data-i18n="home.q_h">The seven questions behind this work</h2>
+<ol class="seven">
+<li><span data-i18n="th.q1">Is predicting accurately the same as having learned the physical law?</span></li>
+<li><span data-i18n="th.q2">If not, should the law be written into the structure, be taught by training, or will it be learned by itself once there are enough data?</span></li>
+<li><span data-i18n="th.q3">Can it be learned from more data alone, and does a prediction that fails as soon as the scene is changed count as learned?</span></li>
+<li><span data-i18n="th.q4">Does an accurate prediction that generalises count as learned?</span></li>
+<li><span data-i18n="th.q5">What counts as not having learned: doing badly at the task, or failing after a change of scene?</span></li>
+<li><span data-i18n="th.q6">When a model has not learned the law, is it that the data do not show it, that the structure cannot take it in, or that the exam cannot test it?</span></li>
+<li><span data-i18n="th.q7">And how can we make sure that all three gates are passed, so that the model learns better dynamics?</span></li>
+</ol>
+<p><a data-i18n="home.q_link" href="theory/index.html#questions">What we can answer so far, question by question</a></p>
+</section>
+<section>
+<h2 data-i18n="home.b_h">Learning a law can go wrong in three places. The framework has one part for each</h2>
+<p data-i18n="home.b_lead" class="section-lead">When a model answers wrongly, each place is to get its own check before the model is blamed.</p>
+<div class="grid-3 art">
+<div>
+<!-- break1 -->
+<svg viewBox="0 0 300 132" role="img" data-i18n-aria="fig.b1" aria-label="Drawing of two unpushed wheels, a heavy one with strong drag and a light one with weak drag. Their speeds fall along one and the same curve.">
+<g transform="translate(50 42) scale(0.933)"><circle cx="0.0" cy="0.0" r="30" class="heavy"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><text lang="en" data-i18n="fig.heavy" x="50" y="96" class="" text-anchor="middle">Heavy</text><text lang="zh" data-i18n="fig.heavy" x="50" y="96" class="" text-anchor="middle">重</text><text lang="en" data-i18n="fig.heavyDrag" x="50" y="117" class="" text-anchor="middle">strong drag</text><text lang="zh" data-i18n="fig.heavyDrag" x="50" y="117" class="" text-anchor="middle">阻力大</text><g transform="translate(146 42) scale(0.933)"><circle cx="0.0" cy="0.0" r="30" class="light"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><text lang="en" data-i18n="fig.light" x="146" y="96" class="" text-anchor="middle">Light</text><text lang="zh" data-i18n="fig.light" x="146" y="96" class="" text-anchor="middle">轻</text><text lang="en" data-i18n="fig.lightDrag" x="146" y="117" class="" text-anchor="middle">weak drag</text><text lang="zh" data-i18n="fig.lightDrag" x="146" y="117" class="" text-anchor="middle">阻力小</text><path class="rule" d="M206 24V108H296"/><text lang="en" data-i18n="fig.speed" x="206" y="18" class="" text-anchor="start">Speed</text><text lang="zh" data-i18n="fig.speed" x="206" y="18" class="" text-anchor="start">转速</text><text lang="en" data-i18n="fig.time" x="296" y="128" class="" text-anchor="end">Time</text><text lang="zh" data-i18n="fig.time" x="296" y="128" class="" text-anchor="end">时间</text><path class="both" d="M206.0,31.0 208.2,35.0 210.4,38.7 212.6,42.3 214.8,45.6 217.0,48.8 219.2,51.8 221.4,54.6 223.6,57.3 225.8,59.9 228.0,62.3 230.2,64.6 232.4,66.8 234.6,68.8 236.8,70.7 239.0,72.6 241.2,74.3 243.4,75.9 245.6,77.5 247.8,79.0 250.0,80.4 252.2,81.7 254.4,82.9 256.6,84.1 258.8,85.2 261.0,86.3 263.2,87.3 265.4,88.2 267.6,89.1 269.8,90.0 272.0,90.8 274.2,91.5 276.4,92.3 278.6,92.9 280.8,93.6 283.0,94.2 285.2,94.8 287.4,95.3 289.6,95.8 291.8,96.3 294.0,96.8"/><path class="dash" d="M206.0,31.0 208.2,35.0 210.4,38.7 212.6,42.3 214.8,45.6 217.0,48.8 219.2,51.8 221.4,54.6 223.6,57.3 225.8,59.9 228.0,62.3 230.2,64.6 232.4,66.8 234.6,68.8 236.8,70.7 239.0,72.6 241.2,74.3 243.4,75.9 245.6,77.5 247.8,79.0 250.0,80.4 252.2,81.7 254.4,82.9 256.6,84.1 258.8,85.2 261.0,86.3 263.2,87.3 265.4,88.2 267.6,89.1 269.8,90.0 272.0,90.8 274.2,91.5 276.4,92.3 278.6,92.9 280.8,93.6 283.0,94.2 285.2,94.8 287.4,95.3 289.6,95.8 291.8,96.3 294.0,96.8"/>
+</svg>
+<!-- /break1 -->
+<h3 data-i18n="home.b1_h">The data do not show the law</h3>
+<p data-i18n="home.b1_p">When nobody pushes, a heavy wheel with strong drag and a light one with weak drag can slow down in exactly the same way. If the drag is proportional to the speed, such films show only the ratio of its strength to the wheel’s inertia, never the two apart.</p>
+<p class="part"><a href="release/index.html#data" data-i18n="map.data">Physics data set</a></p>
+<p data-i18n="home.b1_m" class="answer">Starts and pushes chosen so that the laws should be easy to tell apart.</p>
+</div>
+<div>
+<!-- break2 -->
+<svg viewBox="0 0 300 132" role="img" data-i18n-aria="fig.b2" aria-label="Two ways from a film to a forecast. One goes straight there. The other passes through three boxes: law, state and push.">
+<g transform="translate(4 42)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="11.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="90.0" cy="21.0" r="4" class="dot"/></g><rect x="138" y="56" width="86" height="72" rx="8" class="plate"/><text lang="en" data-i18n="fig.law" x="181" y="78" class="" text-anchor="middle">Law</text><text lang="zh" data-i18n="fig.law" x="181" y="78" class="" text-anchor="middle">规律</text><text lang="en" data-i18n="fig.state" x="181" y="99" class="" text-anchor="middle">State</text><text lang="zh" data-i18n="fig.state" x="181" y="99" class="" text-anchor="middle">状态</text><text lang="en" data-i18n="fig.push" x="181" y="120" class="" text-anchor="middle">Push</text><text lang="zh" data-i18n="fig.push" x="181" y="120" class="" text-anchor="middle">推</text><path class="dash" d="M110 44C140 8 215 8 258 48"/><path class="dash head" d="M246 45l12 3-1 -12"/><path class="blue" d="M56 90C60 108 90 112 132 100l-10 -5m10 5-7 9"/><path class="blue" d="M224 92C240 92 246 86 258 76l-11 2m11 -2-4 10"/><text x="276" y="72" class="big" text-anchor="middle">?</text>
+</svg>
+<!-- /break2 -->
+<h3 data-i18n="home.b2_h">The model need not say its law</h3>
+<p data-i18n="home.b2_p">A latent world model turns pictures into an inner state and predicts how that state changes. Trained only on what comes next, it can go straight from film to forecast. It never has to say which law it used, or what a push added.</p>
+<p class="part"><a href="method/index.html" data-i18n="map.lf">Model LF</a></p>
+<p data-i18n="home.b2_m" class="answer">It first picks a law from the motion it has seen and then follows it.</p>
+</div>
+<div>
+<!-- break3 -->
+<svg viewBox="0 0 300 132" role="img" data-i18n-aria="fig.b3" aria-label="Drawing of a film picked from a pile to match the question.">
+<g transform="translate(18 16)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="24.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="77.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(23 42)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="17.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="84.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(28 68)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="11.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="90.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(178 36)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="11.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="90.0" cy="21.0" r="4" class="dot"/></g><path class="blue" d="M131 87L173 62l-10 -1m10 1-4 10"/><text x="228" y="29" class="big" text-anchor="middle">?</text>
+</svg>
+<!-- /break3 -->
+<h3 data-i18n="home.b3_h">The exam cannot tell</h3>
+<p data-i18n="home.b3_p">If the questions resemble the training films, looking up the nearest film can score as well as knowing the law.</p>
+<p class="part"><a href="benchmark/index.html" data-i18n="map.exam">Physics exam</a></p>
+<p data-i18n="home.b3_m" class="answer">Learning stops before the exam. Then the conditions change.</p>
+</div>
+</div>
+</section>
+<section>
+<h2 data-i18n="home.m_h">LF: learn the law, then follow it</h2>
+<p data-i18n="home.m_p" class="section-lead">LF scores candidate laws on everything it has seen of the motion, takes the best one and follows it step by step. It can take a wrong one. In the wheel’s exam the right form was on its list, but nobody told it which one it was, or when something was pushed. It was given simulated positions, not pictures.</p>
+<figure class="diagram lf">
+<figcaption data-i18n="fig.lfCap">An example drawn by us: a spring that gets stiffer the further it is pulled, q̈ = −kq³ + push. q is its displacement from rest (the thin grey line), q̇ its velocity and sign q̇ the direction alone. The curves in panels 1, 3 and 4 are calculated from this equation, with time running to the right. We set the selected term and the error bars; LF did not find them. The dashed box is an option. The wheel’s exam began at step 2, from simulated positions, and did not use it.</figcaption>
+<div class="panels" role="img" data-i18n-aria="fig.lf" aria-label="Four panels. Stills of a spring turn into positions with error bars. One term, q³, is selected; a dashed box holds an optional learned curve, added acceleration against position. Free motion plus the change caused by a push gives the pushed motion. From the last reading the path is followed for 32 steps, or for 8 and then 24, and ends at the same point.">
+<!-- lf -->
+<svg viewBox="0 0 228 253" aria-hidden="true">
+<text class="number" x="10" y="27">1</text><text lang="en" data-i18n="fig.read" x="33" y="27" class="heading" text-anchor="start">Read positions</text><text lang="zh" data-i18n="fig.read" x="33" y="27" class="heading" text-anchor="start">读出位置</text><rect x="6" y="45" width="216" height="82" rx="4" class="film"/><image x="10" y="52" width="68" height="68" href="assets/media/figures/spring-0.jpg"/><image x="80" y="52" width="68" height="68" href="assets/media/figures/spring-12.jpg"/><image x="150" y="52" width="68" height="68" href="assets/media/figures/spring-24.jpg"/><path class="rule" d="M14 173H214"/><path class="bar" d="M18 134.8v14m-4 0h8m-8 -14h8"/><circle cx="18.0" cy="141.8" r="3" class="dot"/><path class="bar" d="M34 135.9v14m-4 0h8m-8 -14h8"/><circle cx="34.0" cy="142.9" r="3" class="dot"/><path class="bar" d="M50 139.1v14m-4 0h8m-8 -14h8"/><circle cx="50.0" cy="146.1" r="3" class="dot"/><path class="bar" d="M66 143.8v14m-4 0h8m-8 -14h8"/><circle cx="66.0" cy="150.8" r="3" class="dot"/><path class="bar" d="M82 149.4v14m-4 0h8m-8 -14h8"/><circle cx="82.0" cy="156.4" r="3" class="dot"/><path class="bar" d="M98 155.3v14m-4 0h8m-8 -14h8"/><circle cx="98.0" cy="162.3" r="3" class="dot"/><path class="bar" d="M114 161.3v14m-4 0h8m-8 -14h8"/><circle cx="114.0" cy="168.3" r="3" class="dot"/><path class="bar" d="M130 167.4v14m-4 0h8m-8 -14h8"/><circle cx="130.0" cy="174.4" r="3" class="dot"/><path class="bar" d="M146 173.4v14m-4 0h8m-8 -14h8"/><circle cx="146.0" cy="180.4" r="3" class="dot"/><path class="bar" d="M162 179.4v14m-4 0h8m-8 -14h8"/><circle cx="162.0" cy="186.4" r="3" class="dot"/><path class="bar" d="M178 185.3v14m-4 0h8m-8 -14h8"/><circle cx="178.0" cy="192.3" r="3" class="dot"/><path class="bar" d="M194 189.7v14m-4 0h8m-8 -14h8"/><circle cx="194.0" cy="196.7" r="3" class="dot"/><path class="bar" d="M210 191.5v14m-4 0h8m-8 -14h8"/><circle cx="210.0" cy="198.5" r="3" class="dot"/><text lang="en" data-i18n="fig.error" x="114" y="236" class="" text-anchor="middle">Position, with reading error</text><text lang="zh" data-i18n="fig.error" x="114" y="236" class="" text-anchor="middle">位置，带读数误差</text>
+</svg>
+<svg viewBox="0 0 228 253" aria-hidden="true">
+<text class="number" x="10" y="27">2</text><text lang="en" data-i18n="fig.choose" x="33" y="27" class="heading" text-anchor="start">Choose terms</text><text lang="zh" data-i18n="fig.choose" x="33" y="27" class="heading" text-anchor="start">选择各项</text><rect x="9" y="50" width="48" height="35" rx="4" class="box"/><text x="33" y="74" class="math" text-anchor="middle">1</text><rect x="63" y="50" width="48" height="35" rx="4" class="box"/><text x="87" y="74" class="math" text-anchor="middle">q</text><rect x="117" y="50" width="48" height="35" rx="4" class="box"/><text x="141" y="74" class="math" text-anchor="middle">q̇</text><rect x="171" y="50" width="48" height="35" rx="4" class="box"/><text x="195" y="74" class="math" text-anchor="middle">q̇|q̇|</text><rect x="9" y="94" width="66" height="35" rx="4" class="box"/><text x="42" y="118" class="math" text-anchor="middle">sign q̇</text><rect x="81" y="94" width="66" height="35" rx="4" class="selected"/><text x="114" y="118" class="math taken" text-anchor="middle">q³</text><rect x="153" y="94" width="66" height="35" rx="4" class="box"/><text x="186" y="118" class="math" text-anchor="middle">sin q</text><rect x="38" y="138" width="152" height="84" rx="4" class="option"/><path class="rule" d="M114 146v52M58 172h112"/><path class="blue" d="M62.0,149.2 63.7,151.4 65.5,153.5 67.2,155.4 68.9,157.2 70.7,158.8 72.4,160.3 74.1,161.7 75.9,163.0 77.6,164.2 79.3,165.2 81.1,166.2 82.8,167.1 84.5,167.9 86.3,168.5 88.0,169.2 89.7,169.7 91.5,170.1 93.2,170.5 94.9,170.9 96.7,171.2 98.4,171.4 100.1,171.6 101.9,171.7 103.6,171.8 105.3,171.9 107.1,171.9 108.8,172.0 110.5,172.0 112.3,172.0 114.0,172.0 115.7,172.0 117.5,172.0 119.2,172.0 120.9,172.1 122.7,172.1 124.4,172.2 126.1,172.3 127.9,172.4 129.6,172.6 131.3,172.8 133.1,173.1 134.8,173.5 136.5,173.9 138.3,174.3 140.0,174.8 141.7,175.5 143.5,176.1 145.2,176.9 146.9,177.8 148.7,178.8 150.4,179.8 152.1,181.0 153.9,182.3 155.6,183.7 157.3,185.2 159.1,186.8 160.8,188.6 162.5,190.5 164.3,192.6 166.0,194.8"/><text x="16" y="186" class="big">+</text><text x="180" y="177" class="math" text-anchor="middle">q</text><text lang="en" data-i18n="fig.added" x="114" y="214" class="" text-anchor="middle">added acceleration</text><text lang="zh" data-i18n="fig.added" x="114" y="214" class="" text-anchor="middle">附加的加速度</text><text lang="en" data-i18n="fig.learned" x="114" y="240" class="" text-anchor="middle">Learned curve (optional)</text><text lang="zh" data-i18n="fig.learned" x="114" y="240" class="" text-anchor="middle">学出的曲线（可选）</text>
+</svg>
+<svg viewBox="0 0 228 253" aria-hidden="true">
+<text class="number" x="10" y="27">3</text><text lang="en" data-i18n="fig.split" x="33" y="27" class="heading" text-anchor="start">Separate motion</text><text lang="zh" data-i18n="fig.split" x="33" y="27" class="heading" text-anchor="start">拆分运动</text><text lang="en" data-i18n="fig.free" x="120" y="58" class="" text-anchor="middle">Free motion</text><text lang="zh" data-i18n="fig.free" x="120" y="58" class="" text-anchor="middle">自由运动</text><path class="rule" d="M32 82h183"/><path class="ink" d="M32.0,62.0 33.9,62.0 35.8,62.2 37.7,62.4 39.6,62.7 41.5,63.1 43.4,63.6 45.3,64.2 47.2,64.8 49.2,65.5 51.1,66.2 53.0,67.0 54.9,67.8 56.8,68.7 58.7,69.5 60.6,70.4 62.5,71.4 64.4,72.3 66.3,73.2 68.2,74.2 70.1,75.2 72.0,76.1 73.9,77.1 75.8,78.0 77.8,79.0 79.7,80.0 81.6,81.0 83.5,81.9 85.4,82.9 87.3,83.9 89.2,84.8 91.1,85.8 93.0,86.8 94.9,87.7 96.8,88.7 98.7,89.7 100.6,90.6 102.5,91.6 104.4,92.5 106.3,93.4 108.2,94.3 110.2,95.2 112.1,96.1 114.0,96.9 115.9,97.7 117.8,98.4 119.7,99.1 121.6,99.7 123.5,100.3 125.4,100.8 127.3,101.2 129.2,101.5 131.1,101.8 133.0,101.9 134.9,102.0 136.8,102.0 138.8,101.8 140.7,101.6 142.6,101.3 144.5,100.9 146.4,100.5 148.3,99.9 150.2,99.3 152.1,98.6 154.0,97.9 155.9,97.1 157.8,96.3 159.7,95.5 161.6,94.6 163.5,93.7 165.4,92.8 167.3,91.9 169.2,90.9 171.2,90.0 173.1,89.0 175.0,88.0 176.9,87.1 178.8,86.1 180.7,85.1 182.6,84.2 184.5,83.2 186.4,82.2 188.3,81.3 190.2,80.3 192.1,79.3 194.0,78.4 195.9,77.4 197.8,76.4 199.8,75.5 201.7,74.5 203.6,73.5 205.5,72.6 207.4,71.7 209.3,70.7 211.2,69.8 213.1,68.9 215.0,68.1"/><text lang="en" data-i18n="fig.add" x="120" y="126" class="" text-anchor="middle">Change caused by the push</text><text lang="zh" data-i18n="fig.add" x="120" y="126" class="" text-anchor="middle">推力造成的变化</text><path class="rule" d="M32 150h183"/><path class="blue" d="M32.0,150.0 33.9,150.0 35.8,150.0 37.7,150.0 39.6,150.0 41.5,150.0 43.4,150.0 45.3,150.0 47.2,150.0 49.2,150.0 51.1,150.0 53.0,150.0 54.9,150.0 56.8,150.0 58.7,150.0 60.6,150.0 62.5,150.0 64.4,150.0 66.3,150.0 68.2,150.0 70.1,150.0 72.0,150.0 73.9,150.0 75.8,150.0 77.8,150.0 79.7,150.0 81.6,150.0 83.5,150.0 85.4,150.0 87.3,150.0 89.2,150.0 91.1,150.0 93.0,150.0 94.9,150.0 96.8,150.0 98.7,150.0 100.6,150.0 102.5,150.0 104.4,150.0 106.3,150.0 108.2,150.0 110.2,150.0 112.1,149.9 114.0,149.7 115.9,149.5 117.8,149.2 119.7,148.9 121.6,148.5 123.5,148.0 125.4,147.6 127.3,147.0 129.2,146.5 131.1,145.9 133.0,145.4 134.9,144.8 136.8,144.4 138.8,144.0 140.7,143.7 142.6,143.4 144.5,143.2 146.4,143.0 148.3,142.9 150.2,142.9 152.1,142.9 154.0,142.9 155.9,143.0 157.8,143.1 159.7,143.2 161.6,143.4 163.5,143.6 165.4,143.8 167.3,144.0 169.2,144.3 171.2,144.5 173.1,144.8 175.0,145.0 176.9,145.3 178.8,145.5 180.7,145.8 182.6,146.0 184.5,146.3 186.4,146.6 188.3,146.8 190.2,147.1 192.1,147.3 194.0,147.6 195.9,147.9 197.8,148.1 199.8,148.4 201.7,148.7 203.6,148.9 205.5,149.2 207.4,149.5 209.3,149.8 211.2,150.1 213.1,150.4 215.0,150.6"/><text x="5" y="156" class="big">+</text><text lang="en" data-i18n="fig.sum" x="120" y="194" class="" text-anchor="middle">Pushed motion</text><text lang="zh" data-i18n="fig.sum" x="120" y="194" class="" text-anchor="middle">受推后的运动</text><path class="rule" d="M32 218h183"/><path class="blue" d="M32.0,198.0 33.9,198.0 35.8,198.2 37.7,198.4 39.6,198.7 41.5,199.1 43.4,199.6 45.3,200.2 47.2,200.8 49.2,201.5 51.1,202.2 53.0,203.0 54.9,203.8 56.8,204.7 58.7,205.5 60.6,206.4 62.5,207.4 64.4,208.3 66.3,209.2 68.2,210.2 70.1,211.2 72.0,212.1 73.9,213.1 75.8,214.0 77.8,215.0 79.7,216.0 81.6,217.0 83.5,217.9 85.4,218.9 87.3,219.9 89.2,220.8 91.1,221.8 93.0,222.8 94.9,223.7 96.8,224.7 98.7,225.7 100.6,226.6 102.5,227.6 104.4,228.5 106.3,229.4 108.2,230.3 110.2,231.2 112.1,231.9 114.0,232.6 115.9,233.2 117.8,233.6 119.7,234.0 121.6,234.2 123.5,234.3 125.4,234.4 127.3,234.2 129.2,234.0 131.1,233.7 133.0,233.3 134.9,232.8 136.8,232.4 138.8,231.8 140.7,231.3 142.6,230.7 144.5,230.1 146.4,229.5 148.3,228.8 150.2,228.2 152.1,227.5 154.0,226.8 155.9,226.1 157.8,225.4 159.7,224.7 161.6,224.0 163.5,223.3 165.4,222.6 167.3,221.9 169.2,221.2 171.2,220.5 173.1,219.8 175.0,219.1 176.9,218.3 178.8,217.6 180.7,216.9 182.6,216.2 184.5,215.5 186.4,214.8 188.3,214.1 190.2,213.4 192.1,212.7 194.0,212.0 195.9,211.3 197.8,210.6 199.8,209.9 201.7,209.2 203.6,208.5 205.5,207.8 207.4,207.2 209.3,206.5 211.2,205.9 213.1,205.3 215.0,204.7"/><text x="5" y="224" class="big">=</text>
+</svg>
+<svg viewBox="0 0 228 253" aria-hidden="true">
+<text class="number" x="10" y="27">4</text><text lang="en" data-i18n="fig.follow" x="33" y="27" class="heading" text-anchor="start">Follow the law</text><text lang="zh" data-i18n="fig.follow" x="33" y="27" class="heading" text-anchor="start">按规律预测</text><path class="rule" d="M14 114H216"/><path class="stop" d="M53.6 50V214"/><path class="guide" d="M93.2 66V214M212.0 66V214"/><text lang="en" data-i18n="fig.film" x="48.6" y="60" class="" text-anchor="end">Film</text><text lang="zh" data-i18n="fig.film" x="48.6" y="60" class="" text-anchor="end">片子</text><text lang="en" data-i18n="fig.ahead" x="59.6" y="60" class="" text-anchor="start">Forecast</text><text lang="zh" data-i18n="fig.ahead" x="59.6" y="60" class="" text-anchor="start">预测</text><path class="bar" d="M14.0 116.9v18m-3 0h6m-6 -18h6"/><circle cx="14.0" cy="125.9" r="3" class="dot"/><path class="bar" d="M23.9 126.5v18m-3 0h6m-6 -18h6"/><circle cx="23.9" cy="135.5" r="3" class="dot"/><path class="bar" d="M33.8 135.8v18m-3 0h6m-6 -18h6"/><circle cx="33.8" cy="144.8" r="3" class="dot"/><path class="bar" d="M43.7 142.9v18m-3 0h6m-6 -18h6"/><circle cx="43.7" cy="151.9" r="3" class="dot"/><path class="bar" d="M53.6 145.9v18m-3 0h6m-6 -18h6"/><circle cx="53.6" cy="154.9" r="3" class="dot"/><path class="blue" d="M53.6,154.9 56.1,155.0 58.6,154.9 61.0,154.8 63.5,154.5 66.0,154.1 68.5,153.6 70.9,153.0 73.4,152.2 75.9,151.3 78.3,150.4 80.8,149.4 83.3,148.2 85.8,147.0 88.2,145.8 90.7,144.4 93.2,143.1 95.7,141.6 98.2,140.2 100.6,138.7 103.1,137.1 105.6,135.6 108.1,134.0 110.5,132.4 113.0,130.8 115.5,129.2 118.0,127.6 120.4,126.0 122.9,124.4 125.4,122.7 127.8,121.1 130.3,119.5 132.8,117.9 135.3,116.2 137.8,114.6 140.2,113.0 142.7,111.4 145.2,109.7 147.7,108.1 150.1,106.5 152.6,104.9 155.1,103.3 157.6,101.6 160.0,100.0 162.5,98.4 165.0,96.8 167.5,95.2 169.9,93.6 172.4,92.1 174.9,90.5 177.3,89.0 179.8,87.5 182.3,86.0 184.8,84.6 187.2,83.3 189.7,81.9 192.2,80.7 194.7,79.5 197.2,78.4 199.6,77.4 202.1,76.4 204.6,75.6 207.1,74.9 209.5,74.3 212.0,73.8"/><circle cx="53.6" cy="154.9" r="3" class="sample"/><circle cx="58.6" cy="154.9" r="3" class="sample"/><circle cx="63.5" cy="154.5" r="3" class="sample"/><circle cx="68.5" cy="153.6" r="3" class="sample"/><circle cx="73.4" cy="152.2" r="3" class="sample"/><circle cx="78.3" cy="150.4" r="3" class="sample"/><circle cx="83.3" cy="148.2" r="3" class="sample"/><circle cx="88.2" cy="145.8" r="3" class="sample"/><circle cx="93.2" cy="143.1" r="3" class="sample"/><circle cx="98.2" cy="140.2" r="3" class="sample"/><circle cx="103.1" cy="137.1" r="3" class="sample"/><circle cx="108.1" cy="134.0" r="3" class="sample"/><circle cx="113.0" cy="130.8" r="3" class="sample"/><circle cx="118.0" cy="127.6" r="3" class="sample"/><circle cx="122.9" cy="124.4" r="3" class="sample"/><circle cx="127.8" cy="121.1" r="3" class="sample"/><circle cx="132.8" cy="117.9" r="3" class="sample"/><circle cx="137.8" cy="114.6" r="3" class="sample"/><circle cx="142.7" cy="111.4" r="3" class="sample"/><circle cx="147.7" cy="108.1" r="3" class="sample"/><circle cx="152.6" cy="104.9" r="3" class="sample"/><circle cx="157.6" cy="101.6" r="3" class="sample"/><circle cx="162.5" cy="98.4" r="3" class="sample"/><circle cx="167.5" cy="95.2" r="3" class="sample"/><circle cx="172.4" cy="92.1" r="3" class="sample"/><circle cx="177.3" cy="89.0" r="3" class="sample"/><circle cx="182.3" cy="86.0" r="3" class="sample"/><circle cx="187.2" cy="83.3" r="3" class="sample"/><circle cx="192.2" cy="80.7" r="3" class="sample"/><circle cx="197.2" cy="78.4" r="3" class="sample"/><circle cx="202.1" cy="76.4" r="3" class="sample"/><circle cx="207.1" cy="74.9" r="3" class="sample"/><circle cx="212.0" cy="73.8" r="3" class="sample"/><circle cx="93.2" cy="143.1" r="6" class="dot"/><circle cx="212.0" cy="73.8" r="6" class="dot"/><path class="blue" d="M53.6 179v10m0 -5H212.0m0 -5v10"/><rect x="118.8" y="175" width="28" height="18" rx="0" class="gap"/><text x="132.8" y="189" text-anchor="middle">32</text><path class="blue" d="M53.6 203v10m0 -5H93.2m0 -5v10"/><rect x="59.4" y="199" width="28" height="18" rx="0" class="gap"/><text x="73.4" y="213" text-anchor="middle">8</text><path class="blue" d="M93.2 203v10m0 -5H212.0m0 -5v10"/><rect x="138.6" y="199" width="28" height="18" rx="0" class="gap"/><text x="152.6" y="213" text-anchor="middle">24</text><text lang="en" data-i18n="fig.steps" x="114" y="238" class="" text-anchor="middle">Steps</text><text lang="zh" data-i18n="fig.steps" x="114" y="238" class="" text-anchor="middle">步数</text>
+</svg>
+<!-- /lf -->
+</div>
 
-  <figure class="teaser teaser-grid">
-    <div class="tgrid">
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/projectile_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/projectile_0.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">1.2</span><span data-i18n="home.t_0">Thrown ball: a parabola under gravity</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/push_one_puck_of_many_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/push_one_puck_of_many_1.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">2.3</span><span data-i18n="home.t_2">Push one puck: the others move only if hit</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/three_disc_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/three_disc_0.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">3.3</span><span data-i18n="home.t_3">Three discs: a chain of collisions</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/bouncing_balls_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/bouncing_balls_0.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">3.4</span><span data-i18n="home.t_4">Balls bouncing in a box</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/rolling_incline_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/rolling_incline_1.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">4.2</span><span data-i18n="home.t_1">Cylinder on an incline: it rolls, or slips when spun</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/spring_oscillator_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/spring_oscillator_0.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">5.1</span><span data-i18n="home.t_5">Mass on a spring: oscillation</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/pendulum_0.png" aria-hidden="true"><source src="assets/media/dataset/scenes/pendulum_0.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">5.2</span><span data-i18n="home.t_6">Pendulum driven by a torque</span></figcaption></figure>
-      <figure class="tcell"><video autoplay muted loop playsinline preload="metadata" poster="assets/media/dataset/scenes/triangle_1.png" aria-hidden="true"><source src="assets/media/dataset/scenes/triangle_1.mp4" type="video/mp4"></video>
-        <figcaption><span class="num">5.5</span><span data-i18n="home.t_7">Three masses joined by springs</span></figcaption></figure>
-    </div>
-    <figcaption data-i18n="home.teaser_cap"></figcaption>
-  </figure>
-
-  <section class="inshort" aria-labelledby="short-h">
-    <h2 id="short-h" class="section-title" data-i18n="home.short_h">In short</h2>
-    <p data-i18n="home.short"></p>
-  </section>
-
-  <section class="abstract" aria-labelledby="abs-h">
-    <h2 id="abs-h" class="section-title" data-i18n="home.abs_h">Abstract</h2>
-    <p data-i18n="home.abs">Latent world models are usually trained and judged as transition maps at one frame rate and on one token grid, and a low feature-prediction error does not show that a model has learned how a physical system moves. We start from a property that learned dynamics must have if they are correct: predictions of the same process should not depend on how the process is discretized, in time or in space. We build this property into Physical Operator JEPA (PO-JEPA), an action-conditioned predictor on frozen video features. Its predictions compose exactly: with the same carried operator and context, a horizon reached in one step or in several shorter steps on the integration grid gives the same prediction. It is trained with a self-supervised loss to commute with changes of the token grid, and we bound how the remaining defects accumulate. The paper tests one claim: under the same frozen features, data, parameter count and update budget, this structure learns better physical dynamics than a Transformer predictor. To test it, we build two instruments. The first is data: a physics dataset of 19 classical-mechanics scenes ordered like a mechanics textbook, in which a fixed history of 32 control intervals is checked, scene by scene, to identify the registered coefficients that matter for the prediction and every action segment is checked to leave a visible trace, and a reproducible tabletop simulator that also generates paired rollouts which share a start and differ only in the actions. The second is a physics evaluation suite, registered before training, that decodes the predicted motion and the predicted response to actions, validates its own measurements first, scores only motion larger than the measured readout error by a fixed margin, and separates the contribution of the structure from that of the consistency loss. <i>Results: pending the main training runs.</i></p>
-  </section>
-
-
-  <figure class="method-fig" aria-labelledby="mfig-cap">
-    <svg class="method-svg" viewBox="0 0 960 330" role="img" aria-labelledby="mfig-t"><title id="mfig-t">PO-JEPA in one picture</title><text x="10" y="22" fill="#1f2328" font-size="14" text-anchor="start" font-weight="bold" lang="en">A. What the model does</text><text x="10" y="22" fill="#1f2328" font-size="14" text-anchor="start" font-weight="bold" lang="zh">A. 模型做什么</text><rect x="10" y="36" width="175" height="64" rx="8" fill="#eef4ff" stroke="#3b6fd8" stroke-width="1.5"/><text x="97" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="en">video frames</text><text x="97" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="zh">视频画面</text><text x="97" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en">32-tick context</text><text x="97" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh">32 tick 上下文</text><line x1="187.0" y1="68.0" x2="207.0" y2="68.0" stroke="#8c959f" stroke-width="2" stroke-linecap="round"/><polygon points="207.0,68.0 200.7,64.5 200.7,71.5" fill="#8c959f"/><rect x="200" y="36" width="175" height="64" rx="8" fill="#eef4ff" stroke="#3b6fd8" stroke-width="1.5"/><text x="287" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="en">frozen video encoder</text><text x="287" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="zh">冻结的视频编码器</text><text x="287" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en">pretrained, not trained here</text><text x="287" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh">预训练好，这里不训练</text><line x1="377.0" y1="68.0" x2="397.0" y2="68.0" stroke="#8c959f" stroke-width="2" stroke-linecap="round"/><polygon points="397.0,68.0 390.7,64.5 390.7,71.5" fill="#8c959f"/><rect x="390" y="36" width="175" height="64" rx="8" fill="#fff4e8" stroke="#d9822b" stroke-width="1.5"/><text x="477" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="en">predictor</text><text x="477" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="zh">预测器</text><text x="477" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en">+ future actions</text><text x="477" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh">+ 未来动作</text><line x1="567.0" y1="68.0" x2="587.0" y2="68.0" stroke="#8c959f" stroke-width="2" stroke-linecap="round"/><polygon points="587.0,68.0 580.7,64.5 580.7,71.5" fill="#8c959f"/><rect x="580" y="36" width="175" height="64" rx="8" fill="#eef4ff" stroke="#3b6fd8" stroke-width="1.5"/><text x="667" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="en">predicted features</text><text x="667" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="zh">预测的特征</text><text x="667" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en">for the next ticks</text><text x="667" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh">接下来若干 tick</text><line x1="757.0" y1="68.0" x2="777.0" y2="68.0" stroke="#8c959f" stroke-width="2" stroke-linecap="round"/><polygon points="777.0,68.0 770.7,64.5 770.7,71.5" fill="#8c959f"/><rect x="770" y="36" width="175" height="64" rx="8" fill="#eef4ff" stroke="#3b6fd8" stroke-width="1.5"/><text x="857" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="en">read out motion</text><text x="857" y="62" fill="#1f2328" font-size="13" text-anchor="middle" font-weight="bold" lang="zh">读出运动</text><text x="857" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en">positions, scored by the exam</text><text x="857" y="82" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh">位置，由考卷打分</text><text x="477" y="120" fill="#d9822b" font-size="12" text-anchor="middle" font-weight="normal" lang="en">Only the predictor differs: PO-JEPA vs a Transformer, with the same encoder, data, size and training budget.</text><text x="477" y="120" fill="#d9822b" font-size="12" text-anchor="middle" font-weight="normal" lang="zh">两臂只有预测器不同：PO-JEPA 对 Transformer，编码器、数据、参数量和训练预算都相同。</text><text x="10" y="160" fill="#1f2328" font-size="14" text-anchor="start" font-weight="bold" lang="en">B. The property built into PO-JEPA</text><text x="10" y="160" fill="#1f2328" font-size="14" text-anchor="start" font-weight="bold" lang="zh">B. PO-JEPA 内置的性质</text><text x="30" y="186" fill="#1f2328" font-size="12" text-anchor="start" font-weight="bold" lang="en">In time: one long step = several short steps</text><text x="30" y="186" fill="#1f2328" font-size="12" text-anchor="start" font-weight="bold" lang="zh">时间上：一大步 = 几小步</text><circle cx="50" cy="250" r="5" fill="#1f2328"/><circle cx="140" cy="250" r="5" fill="#1f2328"/><circle cx="230" cy="250" r="5" fill="#1f2328"/><circle cx="320" cy="250" r="5" fill="#1f2328"/><circle cx="410" cy="250" r="5" fill="#1f2328"/><path d="M50,245 Q230,180 410,245" fill="none" stroke="#d9822b" stroke-width="2.5"/><path d="M50,255 Q95,290 140,255" fill="none" stroke="#3b6fd8" stroke-width="2.5"/><path d="M140,255 Q185,290 230,255" fill="none" stroke="#3b6fd8" stroke-width="2.5"/><path d="M230,255 Q275,290 320,255" fill="none" stroke="#3b6fd8" stroke-width="2.5"/><path d="M320,255 Q365,290 410,255" fill="none" stroke="#3b6fd8" stroke-width="2.5"/><text x="230" y="210" fill="#d9822b" font-size="12" text-anchor="middle" font-weight="normal" lang="en">1 step of 4Δ</text><text x="230" y="210" fill="#d9822b" font-size="12" text-anchor="middle" font-weight="normal" lang="zh">1 步走 4Δ</text><text x="230" y="305" fill="#3b6fd8" font-size="12" text-anchor="middle" font-weight="normal" lang="en">4 steps of Δ: same prediction</text><text x="230" y="305" fill="#3b6fd8" font-size="12" text-anchor="middle" font-weight="normal" lang="zh">4 步各走 Δ：预测相同</text><text x="520" y="186" fill="#1f2328" font-size="12" text-anchor="start" font-weight="bold" lang="en">In space: coarse or fine token grid, same physics</text><text x="520" y="186" fill="#1f2328" font-size="12" text-anchor="start" font-weight="bold" lang="zh">空间上：粗网格或细网格，物理一样</text><line x1="530.0" y1="200" x2="530.0" y2="320" stroke="#c9d1d9"/><line x1="530" y1="200.0" x2="650" y2="200.0" stroke="#c9d1d9"/><line x1="560.0" y1="200" x2="560.0" y2="320" stroke="#c9d1d9"/><line x1="530" y1="230.0" x2="650" y2="230.0" stroke="#c9d1d9"/><line x1="590.0" y1="200" x2="590.0" y2="320" stroke="#c9d1d9"/><line x1="530" y1="260.0" x2="650" y2="260.0" stroke="#c9d1d9"/><line x1="620.0" y1="200" x2="620.0" y2="320" stroke="#c9d1d9"/><line x1="530" y1="290.0" x2="650" y2="290.0" stroke="#c9d1d9"/><line x1="650.0" y1="200" x2="650.0" y2="320" stroke="#c9d1d9"/><line x1="530" y1="320.0" x2="650" y2="320.0" stroke="#c9d1d9"/><circle cx="575" cy="245" r="11" fill="#3b6fd8" opacity=".85"/><line x1="588.0" y1="245.0" x2="625.0" y2="275.0" stroke="#d9822b" stroke-width="2.5" stroke-linecap="round"/><polygon points="625.0,275.0 622.3,268.3 617.9,273.8" fill="#d9822b"/><text x="590" y="194" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en"></text><text x="590" y="194" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh"></text><line x1="770.0" y1="200" x2="770.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="200.0" x2="890" y2="200.0" stroke="#c9d1d9"/><line x1="785.0" y1="200" x2="785.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="215.0" x2="890" y2="215.0" stroke="#c9d1d9"/><line x1="800.0" y1="200" x2="800.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="230.0" x2="890" y2="230.0" stroke="#c9d1d9"/><line x1="815.0" y1="200" x2="815.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="245.0" x2="890" y2="245.0" stroke="#c9d1d9"/><line x1="830.0" y1="200" x2="830.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="260.0" x2="890" y2="260.0" stroke="#c9d1d9"/><line x1="845.0" y1="200" x2="845.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="275.0" x2="890" y2="275.0" stroke="#c9d1d9"/><line x1="860.0" y1="200" x2="860.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="290.0" x2="890" y2="290.0" stroke="#c9d1d9"/><line x1="875.0" y1="200" x2="875.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="305.0" x2="890" y2="305.0" stroke="#c9d1d9"/><line x1="890.0" y1="200" x2="890.0" y2="320" stroke="#c9d1d9"/><line x1="770" y1="320.0" x2="890" y2="320.0" stroke="#c9d1d9"/><circle cx="815" cy="245" r="11" fill="#3b6fd8" opacity=".85"/><line x1="828.0" y1="245.0" x2="865.0" y2="275.0" stroke="#d9822b" stroke-width="2.5" stroke-linecap="round"/><polygon points="865.0,275.0 862.3,268.3 857.9,273.8" fill="#d9822b"/><text x="830" y="194" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en"></text><text x="830" y="194" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh"></text><text x="710" y="262" fill="#1f2328" font-size="22" text-anchor="middle" font-weight="normal" lang="en">⇄</text><text x="710" y="262" fill="#1f2328" font-size="22" text-anchor="middle" font-weight="normal" lang="zh">⇄</text><text x="590" y="196" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="en"></text><text x="590" y="196" fill="#57606a" font-size="11" text-anchor="middle" font-weight="normal" lang="zh"></text></svg>
-    <figcaption id="mfig-cap" data-i18n="home.mfig_cap"></figcaption>
-  </figure>
-
-  <section aria-labelledby="st-h">
-    <h2 id="st-h" class="section-title" data-i18n="home.st_h">Where the project stands</h2>
-    <div class="status-grid">
-      <div class="card"><h3><span class="badge ok" data-i18n="home.st1_b">built</span> <span data-i18n="home.st1_h">Tools to test the claim</span></h3>
-        <ul><li data-i18n="home.st1_1"><a href="dataset/index.html">Physics dataset</a>: 19 scenes specified and checked in simulation</li>
-            <li data-i18n="home.st1_2"><a href="simulator/index.html">Tabletop simulator</a> for richer contact physics</li>
-            <li data-i18n="home.st1_3"><a href="exam/index.html">Physics exam</a>: how predictions are scored, fixed before any model is trained</li></ul></div>
-      <div class="card"><h3><span class="badge ok" data-i18n="home.st2_b">registered</span> <span data-i18n="home.st2_h">How the claim will be judged</span></h3>
-        <ul><li data-i18n="home.st2_1">Comparison against a Transformer predictor with the same features, data, size and budget</li>
-            <li data-i18n="home.st2_2">Decision rules and pass lines written down before training (pre-registration)</li></ul></div>
-      <div class="card"><h3><span class="badge warn" data-i18n="home.st3_b">pending</span> <span data-i18n="home.st3_h">Main experiments</span></h3>
-        <ul><li data-i18n="home.st3_1">Full-scale training runs and their exam scores</li>
-            <li data-i18n="home.st3_2">Results, action-use diagnostics and ablation pages are reserved below and will be filled from those runs</li></ul></div>
-    </div>
-  </section>
-
-  <section aria-labelledby="sec-h">
-    <h2 id="sec-h" class="section-title" data-i18n="home.sections_h">Explore</h2>
-    <div class="tiles" data-section-tiles></div>
-    <h3 class="small muted" style="margin-top:1.4rem" data-i18n="home.planned_h">Pages reserved for results (filled after the main runs)</h3>
-    <ul class="planned" data-section-planned></ul>
-  </section>
+</figure>
+<blockquote data-i18n="home.m_quote">With the right law, the right start and known pushes, a forecast can follow the truth step by step for as long as the conditions hold. Fix a margin beforehand: up to the first step outside it, every step of the forecast was close enough. Whether the law was learned has to be tested on another film, under changed conditions. Whether it also serves another scene needs a test of its own.</blockquote>
+<p><a data-i18n="home.m_link" href="method/index.html">More about the method</a></p>
+</section>
+<section>
+<h2 data-i18n="home.e_h">The exam asks where the two laws disagree</h2>
+<p data-i18n="home.e_p" class="section-lead">The film stops. Question 1: where will the object be if nobody pushes any more? Question 2: where, if it starts again in another way: from another place, on another slope, with a faster throw? The model has stopped learning by then. In five scenes question 2 is set against one named wrong law, which should fail there; whether it does is part of what we check. The wheel differs: there question 1 is the one set against a wrong law, and question 2 goes to other wheels that turn faster.</p>
+<figure class="diagram exam">
+<div class="panels" role="img" data-i18n-aria="fig.exam" aria-label="Two plots of displacement over 46 steps. After the film stops, the ordinary and the stiffening spring stay close through step 32. Released from another place, they are clearly apart at step 32.">
+<!-- exam -->
+<svg viewBox="0 0 360 260" text-anchor="middle" aria-hidden="true">
+  <text lang="en" x="180" y="23" class="heading">Question 1 · <tspan data-i18n="fig.on">It goes on</tspan></text>
+  <text lang="zh" x="180" y="23" class="heading">第一题 · <tspan data-i18n="fig.on">接着走</tspan></text>
+  <rect class="unscored" x="246" y="36" width="91" height="172" fill="#e3e8ef"/>
+  <text lang="en" x="4" y="54" text-anchor="start">Displacement (pixels)</text>
+  <text lang="zh" x="4" y="54" text-anchor="start">位移（像素）</text>
+  <text lang="en" x="291.5" y="54">not scored</text>
+  <text lang="zh" x="291.5" y="54">不计分</text>
+  <path stroke="var(--line)" d="M38 82H337 M38 194H337 M90 66V208 M142 66V208 M246 66V208"/>
+  <path class="rule" d="M38 66V208H337 M38 138H337"/>
+  <text x="31" y="87" text-anchor="end">+40</text>
+  <text x="31" y="143" text-anchor="end">0</text>
+  <text x="31" y="199" text-anchor="end">−40</text>
+  <text x="38" y="227">0</text>
+  <text x="90" y="227">+8</text>
+  <text x="142" y="227">+16</text>
+  <text x="246" y="227">+32</text>
+  <text x="337" y="227">+46</text>
+  <text lang="en" x="38" y="248">Stop</text>
+  <text lang="zh" x="38" y="248">停片</text>
+  <text lang="en" x="188" y="248">Steps later</text>
+  <text lang="zh" x="188" y="248">之后的步数</text>
+  <polyline class="ordinary" points="38.00,98.95 41.25,96.36 44.50,93.90 47.75,91.57 51.00,89.38 54.25,87.34 57.50,85.46 60.75,83.74 64.00,82.18 67.25,80.79 70.50,79.58 73.75,78.54 77.00,77.69 80.25,77.02 83.50,76.54 86.75,76.25 90.00,76.14 93.25,76.22 96.50,76.49 99.75,76.95 103.00,77.60 106.25,78.43 109.50,79.44 112.75,80.63 116.00,81.99 119.25,83.53 122.50,85.23 125.75,87.10 129.00,89.12 132.25,91.29 135.50,93.60 138.75,96.04 142.00,98.62 145.25,101.31 148.50,104.12 151.75,107.03 155.00,110.04 158.25,113.13 161.50,116.29 164.75,119.52 168.00,122.81 171.25,126.15 174.50,129.52 177.75,132.92 181.00,136.33 184.25,139.75 187.50,143.16 190.75,146.56 194.00,149.93 197.25,153.26 200.50,156.55 203.75,159.78 207.00,162.95 210.25,166.04 213.50,169.04 216.75,171.95 220.00,174.75 223.25,177.44 226.50,180.01 229.75,182.46 233.00,184.77 236.25,186.93 239.50,188.95 242.75,190.81 246.00,192.51 249.25,194.04 252.50,195.40 255.75,196.59 259.00,197.59 262.25,198.42 265.50,199.06 268.75,199.52 272.00,199.78 275.25,199.86 278.50,199.75 281.75,199.45 285.00,198.96 288.25,198.29 291.50,197.43 294.75,196.40 298.00,195.18 301.25,193.79 304.50,192.23 307.75,190.50 311.00,188.61 314.25,186.57 317.50,184.38 320.75,182.05 324.00,179.58 327.25,176.99 330.50,174.28 333.75,171.45 337.00,168.53"/>
+  <polyline class="stiff" points="38.00,98.95 41.25,96.33 44.50,93.78 47.75,91.31 51.00,88.94 54.25,86.68 57.50,84.55 60.75,82.57 64.00,80.75 67.25,79.11 70.50,77.66 73.75,76.43 77.00,75.42 80.25,74.64 83.50,74.10 86.75,73.82 90.00,73.79 93.25,74.01 96.50,74.48 99.75,75.19 103.00,76.15 106.25,77.32 109.50,78.72 112.75,80.31 116.00,82.08 119.25,84.03 122.50,86.12 125.75,88.35 129.00,90.69 132.25,93.13 135.50,95.67 138.75,98.27 142.00,100.93 145.25,103.65 148.50,106.40 151.75,109.18 155.00,111.99 158.25,114.81 161.50,117.64 164.75,120.49 168.00,123.33 171.25,126.18 174.50,129.04 177.75,131.89 181.00,134.74 184.25,137.60 187.50,140.45 190.75,143.30 194.00,146.16 197.25,149.01 200.50,151.86 203.75,154.71 207.00,157.55 210.25,160.39 213.50,163.22 216.75,166.03 220.00,168.82 223.25,171.58 226.50,174.30 229.75,176.98 233.00,179.60 236.25,182.16 239.50,184.63 242.75,187.00 246.00,189.26 249.25,191.40 252.50,193.38 255.75,195.21 259.00,196.85 262.25,198.30 265.50,199.54 268.75,200.56 272.00,201.34 275.25,201.89 278.50,202.18 281.75,202.22 285.00,202.00 288.25,201.54 291.50,200.83 294.75,199.88 298.00,198.71 301.25,197.32 304.50,195.73 307.75,193.96 311.00,192.02 314.25,189.93 317.50,187.71 320.75,185.37 324.00,182.93 327.25,180.40 330.50,177.80 333.75,175.13 337.00,172.42"/>
+  <g class="scored">
+    <circle class="copy-dot" cx="90.0" cy="76.14" r="6" fill="var(--paper)" stroke="var(--accent)" stroke-width="2"/>
+    <circle class="stiff-dot" cx="90.0" cy="73.79" r="3.7" fill="var(--ok)" stroke="var(--paper)" stroke-width="1"/>
+    <circle class="copy-dot" cx="142.0" cy="98.62" r="6" fill="var(--paper)" stroke="var(--accent)" stroke-width="2"/>
+    <circle class="stiff-dot" cx="142.0" cy="100.93" r="3.7" fill="var(--ok)" stroke="var(--paper)" stroke-width="1"/>
+    <circle class="copy-dot" cx="246.0" cy="192.51" r="6" fill="var(--paper)" stroke="var(--accent)" stroke-width="2"/>
+    <circle class="stiff-dot" cx="246.0" cy="189.26" r="3.7" fill="var(--ok)" stroke="var(--paper)" stroke-width="1"/>
+  </g>
+</svg>
+<svg viewBox="0 0 360 260" text-anchor="middle" aria-hidden="true">
+  <text lang="en" x="180" y="23" class="heading">Question 2 · <tspan data-i18n="fig.again">It starts again</tspan></text>
+  <text lang="zh" x="180" y="23" class="heading">第二题 · <tspan data-i18n="fig.again">重新开始</tspan></text>
+  <rect class="unscored" x="246" y="36" width="91" height="172" fill="#e3e8ef"/>
+  <text lang="en" x="4" y="54" text-anchor="start">Displacement (pixels)</text>
+  <text lang="zh" x="4" y="54" text-anchor="start">位移（像素）</text>
+  <text lang="en" x="291.5" y="54">not scored</text>
+  <text lang="zh" x="291.5" y="54">不计分</text>
+  <path stroke="var(--line)" d="M38 82H337 M38 194H337 M90 66V208 M142 66V208 M246 66V208"/>
+  <path class="rule" d="M38 66V208H337 M38 138H337"/>
+  <text x="31" y="87" text-anchor="end">+40</text>
+  <text x="31" y="143" text-anchor="end">0</text>
+  <text x="31" y="199" text-anchor="end">−40</text>
+  <text x="38" y="227">0</text>
+  <text x="90" y="227">+8</text>
+  <text x="142" y="227">+16</text>
+  <text x="246" y="227">+32</text>
+  <text x="337" y="227">+46</text>
+  <text lang="en" x="38" y="248">Release</text>
+  <text lang="zh" x="38" y="248">松手</text>
+  <text lang="en" x="188" y="248">Steps later</text>
+  <text lang="zh" x="188" y="248">之后的步数</text>
+  <polyline class="ordinary" points="38.00,168.80 41.25,168.75 44.50,168.61 47.75,168.38 51.00,168.05 54.25,167.63 57.50,167.12 60.75,166.52 64.00,165.84 67.25,165.07 70.50,164.22 73.75,163.28 77.00,162.27 80.25,161.19 83.50,160.03 86.75,158.81 90.00,157.53 93.25,156.18 96.50,154.78 99.75,153.33 103.00,151.83 106.25,150.29 109.50,148.71 112.75,147.10 116.00,145.46 119.25,143.80 122.50,142.12 125.75,140.42 129.00,138.72 132.25,137.02 135.50,135.32 138.75,133.63 142.00,131.96 145.25,130.30 148.50,128.66 151.75,127.05 155.00,125.48 158.25,123.95 161.50,122.45 164.75,121.01 168.00,119.62 171.25,118.28 174.50,117.00 177.75,115.79 181.00,114.65 184.25,113.57 187.50,112.57 190.75,111.65 194.00,110.81 197.25,110.05 200.50,109.38 203.75,108.80 207.00,108.30 210.25,107.89 213.50,107.58 216.75,107.36 220.00,107.23 223.25,107.20 226.50,107.26 229.75,107.42 233.00,107.67 236.25,108.01 239.50,108.44 242.75,108.96 246.00,109.57 249.25,110.27 252.50,111.05 255.75,111.92 259.00,112.86 262.25,113.88 265.50,114.98 268.75,116.14 272.00,117.38 275.25,118.67 278.50,120.03 281.75,121.43 285.00,122.89 288.25,124.40 291.50,125.95 294.75,127.53 298.00,129.15 301.25,130.79 304.50,132.45 307.75,134.14 311.00,135.83 314.25,137.53 317.50,139.23 320.75,140.93 324.00,142.62 327.25,144.29 330.50,145.95 333.75,147.58 337.00,149.18"/>
+  <polyline class="stiff" points="38.00,168.80 41.25,168.79 44.50,168.74 47.75,168.67 51.00,168.58 54.25,168.45 57.50,168.30 60.75,168.12 64.00,167.92 67.25,167.69 70.50,167.43 73.75,167.15 77.00,166.85 80.25,166.52 83.50,166.18 86.75,165.81 90.00,165.42 93.25,165.01 96.50,164.58 99.75,164.13 103.00,163.67 106.25,163.19 109.50,162.69 112.75,162.18 116.00,161.66 119.25,161.12 122.50,160.58 125.75,160.02 129.00,159.45 132.25,158.87 135.50,158.28 138.75,157.69 142.00,157.08 145.25,156.48 148.50,155.86 151.75,155.24 155.00,154.61 158.25,153.98 161.50,153.35 164.75,152.71 168.00,152.07 171.25,151.43 174.50,150.79 177.75,150.14 181.00,149.49 184.25,148.84 187.50,148.19 190.75,147.53 194.00,146.88 197.25,146.23 200.50,145.57 203.75,144.92 207.00,144.26 210.25,143.61 213.50,142.95 216.75,142.29 220.00,141.64 223.25,140.98 226.50,140.33 229.75,139.67 233.00,139.01 236.25,138.36 239.50,137.70 242.75,137.05 246.00,136.39 249.25,135.73 252.50,135.08 255.75,134.42 259.00,133.77 262.25,133.11 265.50,132.45 268.75,131.80 272.00,131.14 275.25,130.49 278.50,129.83 281.75,129.18 285.00,128.53 288.25,127.87 291.50,127.22 294.75,126.57 298.00,125.92 301.25,125.27 304.50,124.63 307.75,123.99 311.00,123.35 314.25,122.71 317.50,122.07 320.75,121.44 324.00,120.82 327.25,120.20 330.50,119.58 333.75,118.97 337.00,118.37"/>
+  <g class="scored">
+    <circle class="copy-dot" cx="246.0" cy="109.57" r="6" fill="var(--paper)" stroke="var(--accent)" stroke-width="2"/>
+    <circle class="stiff-dot" cx="246.0" cy="136.39" r="3.7" fill="var(--ok)" stroke="var(--paper)" stroke-width="1"/>
+  </g>
+</svg>
+<!-- /exam -->
+</div>
+<div class="key"><span class="k-stiff" data-i18n="fig.true">Stiffening spring</span><span data-i18n="fig.copy">Ordinary spring</span></div>
+<figcaption data-i18n="fig.examCap">Curves calculated from the spring equations. Green is the stiffening spring. Blue is an ordinary spring, fitted once to the motion before the stop, which both questions share. Both start each question at the same position and speed. Zero is the place of rest. Only the marked steps count. In question 2 blue turns back before step 32, while green is still moving forward at step 46.</figcaption>
+</figure>
+<p><a data-i18n="home.e_link" href="benchmark/index.html">What the benchmark asks, system by system</a></p>
+</section>
+<section>
+<h2 data-i18n="home.s_h">Where the work stands</h2>
+<p class="facts-top" data-i18n="results.f_top">The wheel’s exam. Input: simulated positions, no pictures. Nobody outside the project has checked it yet.</p>
+<dl class="facts">
+<div><dt><span data-i18n="results.f0t">Training: right form of law, 15 choices</span> <b>15 / 15</b></dt><dd><span data-i18n="results.f0">Five trainings, three kinds of wheel in each. The right form was on LF’s list</span></dd></div>
+<div><dt><span data-i18n="results.f1t">New wheels, question 1: law named rightly</span> <b>71 %</b></dt><dd><span data-i18n="results.f1">Averaged over the three kinds of wheel. One law out of three; guessing gets a third</span></dd></div>
+<div><dt><span data-i18n="results.f2t">Question 1, step 32: LF’s error ÷ that of the reference program</span> <b data-i18n="results.f2v">0.99 to 1.06</b></dt><dd><span data-i18n="results.f2">The range over three kinds of wheel and two versions of the reference program. That program is given the three true forms and has to find which one applies. One-sided upper 95 % bound: 1.10</span> <a data-i18n="results.f2a" href="results/index.html#ratio">How this ratio is made</a></dd></div>
+</dl>
+<ul>
+<li data-i18n="home.s1">One scene of six, the wheel, has passed its exam, at the fifth attempt, from simulated positions and not from pictures.</li>
+<li data-i18n="home.s2">The other five scenes are built in the simulator. None of them has an exam result yet.</li>
+<li data-i18n="home.s3">The comparison with three published models, SlotFormer, a Neural ODE and JEPA-WM, is planned. In this project none of them has been trained yet.</li>
+</ul>
+</section>
+<section>
+<h2 data-i18n="home.r_h">Paper, data and code</h2>
+<p data-i18n="home.r_p" class="section-lead">None of these is released yet.</p>
+<div class="places"><a href="release/index.html#paper"><span data-i18n="rel.paper">Paper</span><small data-i18n="rel.soon">not released yet</small></a><a href="release/index.html#data"><span data-i18n="rel.data">Data set</span><small data-i18n="rel.soon">not released yet</small></a><a href="release/index.html#code"><span data-i18n="rel.code">Code</span><small data-i18n="rel.soon">not released yet</small></a><a href="benchmark/index.html#scoreboard"><span data-i18n="rel.bench">Benchmark</span><small data-i18n="rel.soon">not released yet</small></a></div>
+</section>
 </main>
-<footer><div class="inner"><p data-i18n="ui.footer"></p></div></footer>
+<footer><div class="inner">
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.updated">Last updated 31 December 2026</p>
+</div></footer>
 <script src="assets/sections.js"></script>
 <script src="assets/site.js"></script>
 <script src="assets/i18n/common.js"></script>
 <script src="assets/i18n/home.js"></script>
+<script src="assets/i18n/pages_extra.js"></script>
+<script src="assets/i18n/theory.js"></script>
+<script src="assets/i18n/results.js"></script>
+<script src="assets/hero.js"></script>
+<script src="assets/clip-gaps.js"></script>
+<script src="assets/home.js"></script>
 </body>
 </html>

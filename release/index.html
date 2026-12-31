@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="release.title">Paper and data · PO-JEPA</title>
+<meta name="description" data-i18n-content="meta.release" content="Paper, data and code are not released yet. How the data set is built, and what can already be read.">
+<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/pages.css">
+<link rel="stylesheet" href="../assets/theory.css">
+<link rel="stylesheet" href="../assets/layout.css">
+</head>
+<body data-page="release" data-root="../">
+<a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
+<nav id="site-nav"></nav>
+<noscript><p class="no-script"><a href="../index.html">Home</a> · <a href="../theory/index.html">Question and theory</a> · <a href="../systems/index.html">Systems</a> · <a href="../method/index.html">Method</a> · <a href="../benchmark/index.html">Benchmark</a> · <a href="../results/index.html">Results</a> · <a href="../release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
+<main id="main">
+<header class="hero">
+<h1 data-i18n="release.h1">Paper, data and code</h1>
+<p data-i18n="release.sub" class="subtitle">The paper, the data set, the code and the benchmark are not released yet. What you can read now: the tasks, the conditions set so far, and the wheel’s results from simulated positions.</p>
+<div class="buttons">
+<a class="btn" href="../benchmark/index.html#systems" data-i18n="release.go_exam">Read the tasks</a>
+<a class="btn light" href="../results/index.html" data-i18n="release.go_wheel">See the wheel’s results</a>
+</div>
+</header>
+<section id="paper">
+<h2><span data-i18n="rel.paper">Paper</span> <span class="badge soon" data-i18n="rel.soon">not released yet</span></h2>
+<p><b data-i18n="release.p1">Learning Reusable Physical Laws in Latent World Models</b></p>
+<p data-i18n="release.p3">Working draft. The paper asks when a model has learned a law. It proposes a data set, a model and an exam that are made for each other, and derives conditions under which films can tell two laws apart.</p>
+<p><a data-i18n="release.p_link" href="../theory/index.html">The question and the theory, in drawings</a></p>
+<p data-i18n="release.bib" class="small muted">How to cite: will be added together with the paper.</p>
+</section>
+<section id="data">
+<h2><span data-i18n="rel.data">Data set</span> <span class="badge soon" data-i18n="rel.soon">not released yet</span></h2>
+<p data-i18n="release.d1">The data set has five levels. The table uses one wheel to show what each level fixes.</p>
+<p class="levels-key"><em data-i18n="release.ex">Example: one wheel</em></p>
+<ol class="levels">
+<li><b data-i18n="release.l1">System</b> <span data-i18n="release.l1p">a topic of mechanics</span> <em data-i18n="release.l1e">Rotation</em></li>
+<li><b data-i18n="release.l2">Scene</b> <span data-i18n="release.l2p">one arrangement of objects</span> <em data-i18n="release.l2e">Wheel</em></li>
+<li><b data-i18n="release.l3">Kind</b> <span data-i18n="release.l3p">fixes the form of the law; the three kinds look alike</span> <em data-i18n="release.l3e">Resistance grows with the speed</em></li>
+<li><b data-i18n="release.l4">Object</b> <span data-i18n="release.l4p">has numbers of its own, the same in all its films</span> <em data-i18n="release.l4e">One wheel. It is equally hard to turn in every film, and its drag coefficient stays the same. The resistance itself changes with the speed</em></li>
+<li><b data-i18n="release.l5">Film</b> <span data-i18n="release.l5p">one start and the pushes that follow</span> <em data-i18n="release.l5e">One recording of that wheel turning</em></li>
+</ol>
+<p class="small muted" data-i18n="release.l_note">So far each system has one scene.</p>
+<p data-i18n="release.d2">A film holds pictures of 256 × 256 and the number of each step, and nothing else. True places, pushes and laws are stored apart from the films. Some models will be told more than others.</p>
+<p><a href="../benchmark/index.html#participants" data-i18n="release.d_link">What each model will be given</a></p>
+<p class="small" data-i18n="release.pics">Each picture below overlays several moments of a display clip; a film of the data set shows one moment at a time. Choose a scene to compare its three laws.</p>
+<div class="gallery">
+<a href="../systems/index.html#wheel"><img src="../assets/media/scenes/wheel_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.wheel">Rotation</b><small data-i18n="scene.wheel">Wheel</small></a>
+<a href="../systems/index.html#spring"><img src="../assets/media/scenes/spring_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.spring">Vibration</b><small data-i18n="scene.spring">Spring</small></a>
+<a href="../systems/index.html#incline"><img src="../assets/media/scenes/incline_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.incline">Incline</b><small data-i18n="scene.incline">Cart on a slope</small></a>
+<a href="../systems/index.html#thrown_ball"><img src="../assets/media/scenes/thrown_ball_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.thrown_ball">Kinematics</b><small data-i18n="scene.thrown_ball">Thrown ball</small></a>
+<a href="../systems/index.html#two_pucks"><img src="../assets/media/scenes/two_pucks_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.two_pucks">Newton’s laws</b><small data-i18n="scene.two_pucks">Two pucks</small></a>
+<a href="../systems/index.html#collision"><img src="../assets/media/scenes/collision_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" loading="lazy" decoding="async"><b data-i18n="sys.collision">Collision</b><small data-i18n="scene.collision">Two beads on a ring</small></a>
+</div>
+<p class="small muted" data-i18n="release.d3">Number of films, size, licence and download for each system: will be added at release.</p>
+</section>
+<section id="code">
+<h2><span data-i18n="rel.code">Code</span> <span class="badge soon" data-i18n="rel.soon">not released yet</span></h2>
+<ul><li data-i18n="release.k1">The simulator that makes the films</li><li data-i18n="release.k2">The model LF, with the program that reads positions from pictures</li><li data-i18n="release.k3">The exam: questions, scoring, and a set of programs with deliberate errors to check that the exam catches them</li><li data-i18n="release.k4">The settings planned for each published model</li></ul>
+</section>
+<section id="benchmark">
+<h2><span data-i18n="rel.bench">Benchmark</span> <span class="badge soon" data-i18n="rel.soon">not released yet</span></h2>
+<p data-i18n="release.b1">Eligible models, tasks and an empty table for the scores are on the benchmark page.</p>
+<p><a data-i18n="release.b_link" href="../benchmark/index.html#enter">Who can take part, and how scoring works</a></p>
+</section>
+</main>
+<footer><div class="inner">
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.updated">Last updated 31 December 2026</p>
+</div></footer>
+<script src="../assets/sections.js"></script>
+<script src="../assets/site.js"></script>
+<script src="../assets/i18n/common.js"></script>
+<script src="../assets/i18n/release.js"></script>
+</body>
+</html>

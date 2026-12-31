@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="exam.title">Benchmark · PO-JEPA</title>
+<meta name="description" data-i18n-content="meta.benchmark" content="What the physics exam asks in six systems, how an answer is judged, and an empty scoreboard.">
+<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/pages.css">
+<link rel="stylesheet" href="../assets/theory.css">
+<link rel="stylesheet" href="../assets/layout.css">
+<link rel="stylesheet" href="../assets/benchmark.css">
+</head>
+<body data-page="benchmark" data-root="../">
+<a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
+<nav id="site-nav"></nav>
+<noscript><p class="no-script"><a href="../index.html">Home</a> · <a href="../theory/index.html">Question and theory</a> · <a href="../systems/index.html">Systems</a> · <a href="../method/index.html">Method</a> · <a href="../benchmark/index.html">Benchmark</a> · <a href="../results/index.html">Results</a> · <a href="../release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
+<main id="main">
+<header class="hero">
+<div class="exam-title">
+<h1 data-i18n="demo.title">A physics exam for world models</h1>
+<div class="exam-jumps">
+<a href="#enter"><span data-i18n="demo.authors">For model authors</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v13m-5-5 5 5 5-5"/></svg></a>
+<a href="#scoreboard"><span data-i18n="demo.scores">Scoreboard</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v13m-5-5 5 5 5-5"/></svg></a>
+</div>
+</div>
+<p class="subtitle" data-i18n="demo.intro">A world model predicts how a scene changes. The film stops. Question 1 (Q1) asks where the disc goes next. Question 2 (Q2) asks where it goes if we release the same spring elsewhere. The two spring laws predict similar paths in Q1 and differ more in Q2.</p>
+</header>
+<figure class="spring-demo" aria-labelledby="spring-caption" aria-describedby="spring-turn">
+<p id="spring-caption" data-i18n="demo.ask">Green tracks the disc, the mass on a stiffening spring. The spring’s pull grows with the cube of the stretch. Blue shows an ordinary spring with pull proportional to stretch, fitted once to the shared grey trace. A step is one interval of simulated time.</p>
+<div class="spring-pair">
+<div class="spring-question">
+<h2><span data-i18n="demo.heading1">Question 1</span><span data-i18n="demo.on">Continue without a push</span></h2>
+<div class="spring-scene">
+<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="on" data-i18n-aria="demo.onAlt" aria-label="Q1 stops the film at step zero. Both springs continue without a push. Steps 8, 16 and 32 count." poster="../assets/media/benchmark-on.jpg" src="../assets/media/benchmark-on.mp4"></video>
+<canvas class="spring-film" width="768" height="768" role="img" data-i18n-aria="demo.onAlt" aria-label="Q1 stops the film at step zero. Both springs continue without a push. Steps 8, 16 and 32 count."></canvas>
+<span class="ring-label stiff"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.true">Stiffening spring</span></span>
+<span class="ring-label ordinary"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.copy">Ordinary spring</span></span>
+<span class="phase" aria-hidden="true"></span>
+<div class="clip-time" aria-hidden="true"></div>
+</div>
+<div class="spring-plot" role="img" data-i18n-aria="demo.plotOn" aria-label="The same observed motion and ordinary spring fit are used in both plots. Displacement from rest in pixels against steps after the stop. Zero marks the stop. The springs stay close at the filled dots at steps 8, 16 and 32.">
+<svg viewBox="-29 -4 380 120" aria-hidden="true">
+  <rect x="-29" y="-4" width="153.4" height="120" fill="var(--panel)"/>
+  <rect class="unscored" x="271.6" y="-4" width="79.4" height="120"/>
+  <path class="grid" d="M4 28H336 M4 84H336 M161.2 18V93 M198 18V93 M271.6 18V93 M336 18V93"/>
+  <path class="zero" d="M4 56H336"/>
+  <path class="cut" d="M124.4 18V93"/>
+  <polyline class="history" points="14.0,86.80 16.3,87.30 18.6,87.69 20.9,87.95 23.2,88.09 25.5,88.11 27.8,87.99 30.1,87.75 32.4,87.39 34.7,86.91 37.0,86.32 39.3,85.62 41.6,84.82 43.9,83.93 46.2,82.96 48.5,81.91 50.8,80.80 53.1,79.62 55.4,78.40 57.7,77.13 60.0,75.83 62.3,74.50 64.6,73.14 66.9,71.77 69.2,70.37 71.5,68.97 73.8,67.56 76.1,66.14 78.4,64.72 80.7,63.30 83.0,61.87 85.3,60.45 87.6,59.02 89.9,57.59 92.2,56.17 94.5,54.74 96.8,53.31 99.1,51.89 101.4,50.46 103.7,49.03 106.0,47.61 108.3,46.19 110.6,44.77 112.9,43.36 115.2,41.95 117.5,40.56 119.8,39.18 122.1,37.81 124.4,36.48"/>
+  <polyline class="copy-line" points="124.4,36.48 126.7,35.18 129.0,33.95 131.3,32.78 133.6,31.69 135.9,30.67 138.2,29.73 140.5,28.87 142.8,28.09 145.1,27.40 147.4,26.79 149.7,26.27 152.0,25.85 154.3,25.51 156.6,25.27 158.9,25.12 161.2,25.07 163.5,25.11 165.8,25.25 168.1,25.48 170.4,25.80 172.7,26.21 175.0,26.72 177.3,27.31 179.6,28.00 181.9,28.77 184.2,29.62 186.5,30.55 188.8,31.56 191.1,32.64 193.4,33.80 195.7,35.02 198.0,36.31 200.3,37.66 202.6,39.06 204.9,40.52 207.2,42.02 209.5,43.56 211.8,45.15 214.1,46.76 216.4,48.41 218.7,50.07 221.0,51.76 223.3,53.46 225.6,55.17 227.9,56.87 230.2,58.58 232.5,60.28 234.8,61.96 237.1,63.63 239.4,65.28 241.7,66.89 244.0,68.47 246.3,70.02 248.6,71.52 250.9,72.97 253.2,74.38 255.5,75.72 257.8,77.01 260.1,78.23 262.4,79.38 264.7,80.47 267.0,81.47 269.3,82.40 271.6,83.25 273.9,84.02 276.2,84.70 278.5,85.29 280.8,85.80 283.1,86.21 285.4,86.53 287.7,86.76 290.0,86.89 292.3,86.93 294.6,86.87 296.9,86.73 299.2,86.48 301.5,86.15 303.8,85.72 306.1,85.20 308.4,84.59 310.7,83.89 313.0,83.11 315.3,82.25 317.6,81.31 319.9,80.28 322.2,79.19 324.5,78.02 326.8,76.79 329.1,75.49 331.4,74.14 333.7,72.73 336.0,71.26"/>
+  <polyline class="stiff-line" points="124.4,36.48 126.7,35.17 129.0,33.89 131.3,32.65 133.6,31.47 135.9,30.34 138.2,29.28 140.5,28.28 142.8,27.37 145.1,26.55 147.4,25.83 149.7,25.21 152.0,24.71 154.3,24.32 156.6,24.05 158.9,23.91 161.2,23.89 163.5,24.00 165.8,24.24 168.1,24.60 170.4,25.07 172.7,25.66 175.0,26.36 177.3,27.15 179.6,28.04 181.9,29.01 184.2,30.06 186.5,31.17 188.8,32.34 191.1,33.57 193.4,34.83 195.7,36.14 198.0,37.47 200.3,38.82 202.6,40.20 204.9,41.59 207.2,42.99 209.5,44.40 211.8,45.82 214.1,47.24 216.4,48.67 218.7,50.09 221.0,51.52 223.3,52.95 225.6,54.37 227.9,55.80 230.2,57.23 232.5,58.65 234.8,60.08 237.1,61.50 239.4,62.93 241.7,64.35 244.0,65.78 246.3,67.20 248.6,68.61 250.9,70.01 253.2,71.41 255.5,72.79 257.8,74.15 260.1,75.49 262.4,76.80 264.7,78.08 267.0,79.31 269.3,80.50 271.6,81.63 273.9,82.70 276.2,83.69 278.5,84.60 280.8,85.43 283.1,86.15 285.4,86.77 287.7,87.28 290.0,87.67 292.3,87.94 294.6,88.09 296.9,88.11 299.2,88.00 301.5,87.77 303.8,87.41 306.1,86.94 308.4,86.35 310.7,85.66 313.0,84.87 315.3,83.98 317.6,83.01 319.9,81.97 322.2,80.86 324.5,79.69 326.8,78.46 329.1,77.20 331.4,75.90 333.7,74.57 336.0,73.21"/>
+  <g class="cursor">
+    <path d="M0 18V94"/>
+    <polygon points="-3.5,94 0,89 3.5,94"/>
+  </g>
+  <g class="scored">
+    <circle class="copy-dot" cx="161.2" cy="25.07" r="4"/>
+    <circle class="stiff-dot" cx="161.2" cy="23.89" r="2.8"/>
+    <circle class="copy-dot" cx="198.0" cy="36.31" r="4"/>
+    <circle class="stiff-dot" cx="198.0" cy="37.47" r="2.8"/>
+    <circle class="copy-dot" cx="271.6" cy="83.25" r="4"/>
+    <circle class="stiff-dot" cx="271.6" cy="81.63" r="2.8"/>
+  </g>
+</svg>
+<span class="ordinate" style="top:26.667%">+40</span>
+<span class="ordinate zero-label" style="top:50%">0</span>
+<span class="ordinate" style="top:73.333%">−40</span>
+<span class="plot-label top start" style="left:2.1053%" data-i18n="demo.rest">Displacement (px)</span>
+<span class="plot-label top cut-label" style="left:40.3684%" data-i18n="demo.stop">Stop</span>
+<span class="plot-label top tail-label" style="left:89.5526%" data-i18n="demo.tail">not scored</span>
+<span class="plot-label bottom time-axis" data-i18n="demo.stepsStop">Steps after stop</span>
+<span class="plot-label bottom" style="left:40.3684%">0</span>
+<span class="plot-label bottom" style="left:50.0526%">8</span>
+<span class="plot-label bottom" style="left:59.7368%">16</span>
+<span class="plot-label bottom" style="left:79.1053%">32</span>
+<span class="plot-label bottom" style="left:96.0526%">46</span>
+</div>
+</div>
+<div class="spring-question">
+<h2><span data-i18n="demo.heading2">Question 2</span><span data-i18n="demo.again">Release from rest elsewhere</span></h2>
+<div class="spring-scene">
+<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="again" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Blue shows the ordinary spring and green the stiffening spring. Only step 32 counts." poster="../assets/media/benchmark-again.jpg" src="../assets/media/benchmark-again.mp4"></video>
+<canvas class="spring-film" width="768" height="768" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Blue shows the ordinary spring and green the stiffening spring. Only step 32 counts."></canvas>
+<span class="ring-label stiff"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.true">Stiffening spring</span></span>
+<span class="ring-label ordinary"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.copy">Ordinary spring</span></span>
+<span class="phase" aria-hidden="true"></span>
+<div class="clip-time" aria-hidden="true"></div>
+</div>
+<div class="spring-plot" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.plotAgain" aria-label="The observed motion is the same as in Q1. Displacement from rest in pixels against steps after release. At zero the spring restarts from rest elsewhere. The dots at step 32 are farther apart than in Q1. Steps 8 and 16 do not count.">
+<svg viewBox="-29 -4 380 120" aria-hidden="true">
+  <rect x="-29" y="-4" width="143.4" height="120" fill="var(--panel)"/>
+  <rect class="unscored" x="271.6" y="-4" width="79.4" height="120"/>
+  <path class="grid" d="M4 28H336 M4 84H336 M161.2 18V93 M198 18V93 M271.6 18V93 M336 18V93"/>
+  <path class="zero" d="M4 56H336"/>
+  <path class="cut" d="M124.4 18V93"/>
+  <path class="restart-leader" d="M108 28 H119.4 V68 m-3 -4 3 4 3 -4"/>
+  <g transform="translate(-10 0)"><polyline class="history" points="14.0,86.80 16.3,87.30 18.6,87.69 20.9,87.95 23.2,88.09 25.5,88.11 27.8,87.99 30.1,87.75 32.4,87.39 34.7,86.91 37.0,86.32 39.3,85.62 41.6,84.82 43.9,83.93 46.2,82.96 48.5,81.91 50.8,80.80 53.1,79.62 55.4,78.40 57.7,77.13 60.0,75.83 62.3,74.50 64.6,73.14 66.9,71.77 69.2,70.37 71.5,68.97 73.8,67.56 76.1,66.14 78.4,64.72 80.7,63.30 83.0,61.87 85.3,60.45 87.6,59.02 89.9,57.59 92.2,56.17 94.5,54.74 96.8,53.31 99.1,51.89 101.4,50.46 103.7,49.03 106.0,47.61 108.3,46.19 110.6,44.77 112.9,43.36 115.2,41.95 117.5,40.56 119.8,39.18 122.1,37.81 124.4,36.48"/></g>
+  <polyline class="copy-line" points="124.4,71.40 126.7,71.38 129.0,71.31 131.3,71.19 133.6,71.03 135.9,70.82 138.2,70.56 140.5,70.26 142.8,69.92 145.1,69.53 147.4,69.11 149.7,68.64 152.0,68.14 154.3,67.59 156.6,67.02 158.9,66.41 161.2,65.76 163.5,65.09 165.8,64.39 168.1,63.66 170.4,62.91 172.7,62.14 175.0,61.35 177.3,60.55 179.6,59.73 181.9,58.90 184.2,58.06 186.5,57.21 188.8,56.36 191.1,55.51 193.4,54.66 195.7,53.82 198.0,52.98 200.3,52.15 202.6,51.33 204.9,50.53 207.2,49.74 209.5,48.97 211.8,48.23 214.1,47.50 216.4,46.81 218.7,46.14 221.0,45.50 223.3,44.90 225.6,44.32 227.9,43.79 230.2,43.29 232.5,42.83 234.8,42.41 237.1,42.03 239.4,41.69 241.7,41.40 244.0,41.15 246.3,40.95 248.6,40.79 250.9,40.68 253.2,40.62 255.5,40.60 257.8,40.63 260.1,40.71 262.4,40.83 264.7,41.00 267.0,41.22 269.3,41.48 271.6,41.79 273.9,42.14 276.2,42.53 278.5,42.96 280.8,43.43 283.1,43.94 285.4,44.49 287.7,45.07 290.0,45.69 292.3,46.34 294.6,47.01 296.9,47.72 299.2,48.45 301.5,49.20 303.8,49.97 306.1,50.77 308.4,51.57 310.7,52.39 313.0,53.23 315.3,54.07 317.6,54.91 319.9,55.76 322.2,56.62 324.5,57.46 326.8,58.31 329.1,59.15 331.4,59.97 333.7,60.79 336.0,61.59"/>
+  <polyline class="stiff-line" points="124.4,71.40 126.7,71.39 129.0,71.37 131.3,71.34 133.6,71.29 135.9,71.23 138.2,71.15 140.5,71.06 142.8,70.96 145.1,70.84 147.4,70.72 149.7,70.58 152.0,70.43 154.3,70.26 156.6,70.09 158.9,69.90 161.2,69.71 163.5,69.50 165.8,69.29 168.1,69.07 170.4,68.83 172.7,68.59 175.0,68.35 177.3,68.09 179.6,67.83 181.9,67.56 184.2,67.29 186.5,67.01 188.8,66.72 191.1,66.43 193.4,66.14 195.7,65.84 198.0,65.54 200.3,65.24 202.6,64.93 204.9,64.62 207.2,64.31 209.5,63.99 211.8,63.68 214.1,63.36 216.4,63.04 218.7,62.72 221.0,62.39 223.3,62.07 225.6,61.74 227.9,61.42 230.2,61.09 232.5,60.77 234.8,60.44 237.1,60.11 239.4,59.79 241.7,59.46 244.0,59.13 246.3,58.80 248.6,58.48 250.9,58.15 253.2,57.82 255.5,57.49 257.8,57.16 260.1,56.84 262.4,56.51 264.7,56.18 267.0,55.85 269.3,55.52 271.6,55.20 273.9,54.87 276.2,54.54 278.5,54.21 280.8,53.88 283.1,53.56 285.4,53.23 287.7,52.90 290.0,52.57 292.3,52.24 294.6,51.92 296.9,51.59 299.2,51.26 301.5,50.94 303.8,50.61 306.1,50.29 308.4,49.96 310.7,49.64 313.0,49.31 315.3,48.99 317.6,48.67 319.9,48.35 322.2,48.04 324.5,47.72 326.8,47.41 329.1,47.10 331.4,46.79 333.7,46.49 336.0,46.18"/>
+  <g class="cursor">
+    <path d="M0 18V94"/>
+    <polygon points="-3.5,94 0,89 3.5,94"/>
+  </g>
+  <g class="scored">
+    <circle class="copy-dot" cx="271.6" cy="41.79" r="4"/>
+    <circle class="stiff-dot" cx="271.6" cy="55.20" r="2.8"/>
+  </g>
+</svg>
+<span class="ordinate" style="top:26.667%">+40</span>
+<span class="ordinate zero-label" style="top:50%">0</span>
+<span class="ordinate" style="top:73.333%">−40</span>
+<span class="plot-label top start" style="left:2.1053%" data-i18n="demo.rest">Displacement (px)</span>
+<span class="plot-label top cut-label" style="left:40.3684%" data-i18n="demo.release">Release</span>
+<span class="plot-label top tail-label" style="left:89.5526%" data-i18n="demo.tail">not scored</span>
+<span class="plot-label restart-label" data-i18n="demo.restart">new start</span>
+<span class="plot-label bottom time-axis" data-i18n="demo.stepsRelease">Steps after release</span>
+<span class="plot-label bottom" style="left:40.3684%">0</span>
+<span class="plot-label bottom" style="left:50.0526%">8</span>
+<span class="plot-label bottom" style="left:59.7368%">16</span>
+<span class="plot-label bottom" style="left:79.1053%">32</span>
+<span class="plot-label bottom" style="left:96.0526%">46</span>
+</div>
+</div>
+</div>
+<div class="spring-controls" role="group" data-i18n-aria="demo.controls" aria-label="Play both spring clips and plots together" hidden>
+<button type="button" class="start-pause" data-i18n="demo.play">Play both</button>
+<button type="button" class="half" aria-pressed="false" data-i18n-aria="ui.speed_aria" aria-label="Play at half speed (0.5×)">0.5×</button>
+<div class="scrub"><input type="range" min="-24" max="46" value="32" step="0.5" data-i18n-aria="demo.timing" aria-label="Steps after the stop in Q1 and after the release in Q2"></div>
+<div class="jump-steps">
+<button type="button" value="0" data-i18n-aria="demo.skipZero" aria-label="Step zero. Stop in Q1, release in Q2."><span data-i18n="demo.atStop">Stop / Release</span></button>
+<button type="button" value="8" data-i18n-aria="demo.skip8" aria-label="Step 8 after the stop in Q1 and release in Q2. Only Q1 counts.">+8</button>
+<button type="button" value="16" data-i18n-aria="demo.skip16" aria-label="Step 16 after the stop in Q1 and release in Q2. Only Q1 counts.">+16</button>
+<button type="button" value="32" data-i18n-aria="demo.skip32" aria-label="Step 32 after the stop in Q1 and release in Q2. Both count.">+32</button>
+</div>
+<div class="score-guide" aria-hidden="true">
+<div><span data-i18n="demo.score1">Q1 · scored at <b>+8</b>, <b>+16</b>, <b>+32</b></span><span class="now"></span></div>
+<div><span data-i18n="demo.score2">Q2 · scored at <b>+32</b> only</span><span class="now"></span></div>
+</div>
+</div>
+<figcaption>
+<p id="spring-turn" data-i18n="demo.turn">Only the marked steps count. In Q2, blue turns back before step 32. Green is still moving forward at step 46.</p>
+<p data-i18n="clip.note">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
+<details>
+<summary data-i18n="demo.detail">How the clips and plots were made</summary>
+<p data-i18n="demo.span">Grey shows the same film up to the preset stop in both plots. Filled dots mark scored positions. Displacement is measured from the rest position, positive up the track to the right.</p>
+<p data-i18n="demo.laws">We calculate the curves from the spring equations. We fit one number (a parameter), the ordinary spring’s frequency, to the positions from step −24 to the stop. Both forecasts use this fit. At zero, Q1 continues from the stop and Q2 starts from rest elsewhere. In each question both laws start with the same position and speed.</p>
+<p data-i18n="clip.help">Lines, arrows and labels are for the reader. No model sees them.</p>
+</details>
+</figcaption>
+</figure>
+<p class="small muted exam-status" data-i18n="bench.status">Paper draft. One scene, the wheel, has passed its exam, from simulated positions and not from pictures. The benchmark is not open for download or submission.</p>
+<section id="systems">
+<h2 id="systems-title" data-i18n="bench.g_h">What each system asks</h2>
+<p class="section-lead" data-i18n="paper.conditions">Training ends before the test. Our model LF chooses a law to predict positions. A hidden push is one the model is not told about.</p>
+<p class="small muted" data-i18n="sys.one">Each system has one scene so far. A result for one scene does not cover the whole system.</p>
+<table class="system-questions" aria-labelledby="systems-title">
+<thead><tr>
+<th scope="col" data-i18n="paper.system">System and scene</th>
+<th scope="col" data-i18n="paper.steps">Q1 · no further push</th>
+<th scope="col" data-i18n="bench.c_push">Hidden pushes</th>
+<th scope="col" data-i18n="paper.changed">Q2 · changed start</th>
+<th scope="col" data-i18n="paper.wrong">Law that must fail</th>
+</tr></thead>
+<tbody>
+<tr>
+<th scope="row"><span data-i18n="sys.wheel">Rotation</span> <span data-i18n="scene.wheel">Wheel</span><a href="../results/index.html#conditions" data-i18n="paper.wheelLink">Rules and step 32 results</a></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedOne">One mark’s position</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.wheelClock">32 steps after each film stops</b> <span data-i18n="paper.swap">Other wheels turning faster</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q1">Q1</b> <span data-i18n="paper.wheel">One law for all wheels</span></div></td>
+</tr>
+<tr>
+<th scope="row"><span data-i18n="sys.spring">Vibration</span> <span data-i18n="scene.spring">Spring</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedOne">One mark’s position</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead32">32 steps after release</b> <span data-i18n="paper.spring">Release from rest at another position</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="exam.w.spring">An ordinary spring for all</span></div></td>
+</tr>
+<tr>
+<th scope="row"><span data-i18n="sys.incline">Incline</span> <span data-i18n="scene.incline">Cart on a slope</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedOne">One mark’s position</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.no">none</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead24">24 steps after restart</b> <span data-i18n="paper.slope">Change the slope and increase the starting speed</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.loss">Confusing dry friction with drag proportional to speed</span></div></td>
+</tr>
+<tr>
+<th scope="row"><span data-i18n="sys.thrown_ball">Kinematics</span> <span data-i18n="scene.thrown_ball">Thrown ball</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s20">8, 16, 20 steps after the stop</b> <span data-i18n="paper.judgedBall">One mark’s position.</span> <span data-i18n="paper.exit">Scoring stops at step 20 while the ball is still in the picture.</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.no">none</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead20">20 steps after the throw</b> <span data-i18n="paper.throw">A faster throw</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.drag">Confusing drag proportional to speed with drag proportional to speed squared</span></div></td>
+</tr>
+<tr>
+<th scope="row"><span data-i18n="sys.two_pucks">Newton’s laws</span> <span data-i18n="scene.two_pucks">Two pucks</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedTwo">Both positions</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead48">48 steps from restart</b> <span data-i18n="paper.pucks">Both pucks start again from rest at step 0 and get the same long push. LF is told when it begins and ends, and one puck’s speed when it ends. Where is the other puck at step 48? Only that puck is scored.</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.loss">Confusing dry friction with drag proportional to speed</span></div></td>
+</tr>
+<tr>
+<th scope="row"><span data-i18n="sys.collision">Collision</span> <span data-i18n="scene.collision">Two beads on a ring</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedTwo">Both positions</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.collisionClock">32 steps after each release</b> <span data-i18n="paper.collision">Release twice for one slow and one fast collision</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.hit">Confusing a fixed fraction of relative speed lost with one that grows with impact speed</span></div></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="scoring">
+<h2 data-i18n="bench.j_h">How an answer is judged</h2>
+<p class="section-lead" data-i18n="judge.distance">At each scored step, the error is the distance in pixels from the forecast to the true position.</p>
+<ul class="law-checks">
+<li data-i18n="judge.named">Each scene names a <b>wrong law</b> that must fail Q1 for the wheel or Q2 for the other scenes.</li>
+<li data-i18n="judge.nearest">The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.</li>
+<li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
+</ul>
+<figure class="measure-error">
+<div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The blue line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
+<div class="distance-sketch">
+<div class="distance-line">
+<span class="true-position" data-i18n="judge.true">True position</span>
+<span class="forecast-position" data-i18n="judge.forecast">Forecast</span>
+</div>
+</div>
+<div class="ruler">
+<svg aria-hidden="true" viewBox="0 0 400 16" preserveAspectRatio="none"><path d="M0 1H400 M0 1v13 M16 1v7 M32 1v7 M48 1v7 M64 1v7 M80 1v13 M96 1v7 M112 1v7 M128 1v7 M144 1v7 M160 1v13 M176 1v7 M192 1v7 M208 1v7 M224 1v7 M240 1v13 M256 1v7 M272 1v7 M288 1v7 M304 1v7 M320 1v13 M336 1v7 M352 1v7 M368 1v7 M384 1v7 M400 1v13"/></svg>
+<span class="ruler-ticks" aria-hidden="true"><i style="left:0%">0</i><i style="left:20%">5</i><i style="left:40%">10</i><i style="left:60%">15</i><i style="left:80%">20</i><i style="left:100%">25</i></span>
+<span class="ruler-unit" data-i18n="judge.px">Error in pixels</span>
+<span class="ten" style="left:40%"><b data-i18n="judge.ten">10-pixel line</b></span>
+<span class="reference-mark diamond" style="left:20%"><b data-i18n="judge.ref">Reference program</b></span>
+<span class="reference-mark square" style="left:80%"><b data-i18n="judge.lower">Nearest wrong law</b></span>
+</div>
+</div>
+<div class="measure-key">
+<label hidden><span data-i18n="judge.move">Move the forecast</span><input id="forecast-distance" type="range" min="0" max="25" step="0.5" value="13.5" aria-describedby="measure-caption"></label>
+<output for="forecast-distance"></output>
+</div>
+<figcaption id="measure-caption" data-i18n="judge.caption">Both blue lines show the same forecast error. The marks of the reference program and of the wrong law are set by hand. The 10-pixel line holds for the cart, thrown ball, two pucks and collision; the wheel and the spring have conditions of their own.</figcaption>
+</figure>
+<p data-i18n="judge.rules">The cart, thrown ball, two pucks and collision must meet all six conditions. Other figures are reported but do not affect the verdict.</p>
+<p class="small muted" data-i18n="judge.other">The paper gives the exact cutoffs for these summaries. The wheel and the spring have conditions of their own.</p>
+<details class="pass-rules">
+<summary data-i18n="judge.show">Six conditions for passing</summary>
+<p data-i18n="judge.hit">A forecast is right when it lands within 10 pixels at the last scored step. Two pucks: Q1 scores both, and both must be right; Q2 scores only the other puck. Two beads: both must be right, after each release.</p>
+<ol>
+<li data-i18n="judge.form">Learn the right form of the law in nearly every training run.</li>
+<li data-i18n="judge.average">On Q2, make smaller errors than a program that uses one average number for all objects of a kind. This is asked where the objects differ enough.</li>
+<li data-i18n="judge.unseen">Name the law of an unseen object correctly in more than two thirds of the films.</li>
+<li data-i18n="judge.pixels">On each question, be right in at least four out of five films, for every kind of object.</li>
+<li data-i18n="judge.better">On Q2, get clearly more films right than each wrong law set against it. The wrong laws are fitted to the same films.</li>
+<li data-i18n="judge.apart">Give two laws different names when Q2 can tell them apart.</li>
+</ol>
+</details>
+<p data-i18n="judge.open">More than one law can fit what was seen. A model may say so and must still predict a position. A missing forecast counts as no movement.</p>
+</section>
+<section id="exam-check">
+<h2 data-i18n="paper.test">How the exam itself is tested</h2>
+<p class="section-lead" data-i18n="paper.testLead">Control programs test the exam before use. Those with deliberate faults must fail. Each kind of object follows one form of law, such as pull proportional to stretch. Its numbers (parameters) can vary. The reference program, given the three true forms, must pass. It knows how parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.</p>
+<figure class="examinees">
+<figcaption data-i18n="paper.required">Drawings · requirements for using the exam</figcaption>
+<ul>
+<li>
+<!-- case1 -->
+<svg viewBox="0 0 150 70" role="img" data-i18n-aria="fig.t1" aria-label="Drawing of a point continuing along a straight line.">
+<path class="blue" d="M6 54L144 16"/><circle cx="6.0" cy="54.0" r="4" class="sample"/><circle cx="29.0" cy="47.7" r="4" class="sample"/><circle cx="52.0" cy="41.3" r="4" class="sample"/><circle cx="75.0" cy="35.0" r="4" class="sample"/><circle cx="98.0" cy="28.7" r="4" class="sample"/><circle cx="121.0" cy="22.3" r="4" class="sample"/><circle cx="144.0" cy="16.0" r="4" class="sample"/>
+</svg>
+<!-- /case1 -->
+<span data-i18n="exam.t1">Moves straight on at constant speed</span>
+<strong data-i18n="exam.fail">must fail</strong>
+</li>
+<li>
+<!-- case2 -->
+<svg viewBox="0 0 150 70" role="img" data-i18n-aria="fig.t2" aria-label="Drawing of a matching film copied from a stack.">
+<g transform="translate(3 8) scale(.54)"><g transform="translate(0 0)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="24.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="77.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(5 24)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="17.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="84.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(10 48)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="11.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="90.0" cy="21.0" r="4" class="dot"/></g><g transform="translate(159 24)"><rect x="0" y="0" width="101" height="44" rx="4" class="film"/><path class="holes" d="M5 2v4m0 32v4M15 2v4m0 32v4M25 2v4m0 32v4M35 2v4m0 32v4M45 2v4m0 32v4M55 2v4m0 32v4M65 2v4m0 32v4M75 2v4m0 32v4M85 2v4m0 32v4M95 2v4m0 32v4"/><rect x="4" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="11.0" cy="21.0" r="4" class="dot"/><rect x="36" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="51.0" cy="21.0" r="4" class="dot"/><rect x="68" y="8" width="29" height="28" rx="1" class="cell"/><circle cx="90.0" cy="21.0" r="4" class="dot"/></g></g><path class="ink" d="M65 35H84l-6 -5m6 5-6 5"/>
+</svg>
+<!-- /case2 -->
+<span data-i18n="exam.t2">Copies the most similar film</span>
+<strong data-i18n="exam.fail">must fail</strong>
+</li>
+<li>
+<!-- case3 -->
+<svg viewBox="0 0 150 70" role="img" data-i18n-aria="fig.t3" aria-label="Drawing of different settings replaced by one average.">
+<path class="ink" d="M65 35H84l-6 -5m6 5-6 5"/><path class="rule" d="M6 16h54m30 0h54"/><circle cx="15.0" cy="16.0" r="5" class="dot"/><circle cx="117.0" cy="16.0" r="5" class="dot"/><path class="rule" d="M6 35h54m30 0h54"/><circle cx="37.0" cy="35.0" r="5" class="dot"/><circle cx="117.0" cy="35.0" r="5" class="dot"/><path class="rule" d="M6 54h54m30 0h54"/><circle cx="47.0" cy="54.0" r="5" class="dot"/><circle cx="117.0" cy="54.0" r="5" class="dot"/>
+</svg>
+<!-- /case3 -->
+<span data-i18n="exam.t3">Knows the law’s form but averages its parameters across objects</span>
+<strong data-i18n="exam.fail">must fail</strong>
+</li>
+<li class="spring-laws">
+<!-- case4 -->
+<svg viewBox="0 0 150 70" role="img" data-i18n-aria="fig.t4" aria-label="Drawing of a straight force law in place of a cubic law.">
+<path class="rule" d="M6 35h54 M33 8v54 M90 35h54 M117 8v54"/><path class="ink" d="M65 35H84l-6 -5m6 5-6 5"/><path class="blue" d="M6.0,11.0 7.3,14.4 8.7,17.5 10.1,20.3 11.4,22.7 12.8,24.9 14.1,26.8 15.5,28.4 16.8,29.8 18.1,31.0 19.5,32.0 20.9,32.8 22.2,33.5 23.6,34.0 24.9,34.4 26.2,34.6 27.6,34.8 29.0,34.9 30.3,35.0 31.7,35.0 33.0,35.0 34.4,35.0 35.7,35.0 37.0,35.1 38.4,35.2 39.8,35.4 41.1,35.6 42.5,36.0 43.8,36.5 45.2,37.2 46.5,38.0 47.9,39.0 49.2,40.2 50.6,41.6 51.9,43.2 53.2,45.1 54.6,47.3 56.0,49.7 57.3,52.5 58.7,55.6 60.0,59.0"/><path class="dash" d="M90.0,11.3 91.3,12.5 92.7,13.7 94.0,14.9 95.4,16.1 96.8,17.3 98.1,18.4 99.5,19.6 100.8,20.8 102.2,22.0 103.5,23.2 104.8,24.4 106.2,25.5 107.5,26.7 108.9,27.9 110.2,29.1 111.6,30.3 113.0,31.5 114.3,32.6 115.7,33.8 117.0,35.0 118.3,36.2 119.7,37.4 121.0,38.5 122.4,39.7 123.8,40.9 125.1,42.1 126.5,43.3 127.8,44.5 129.2,45.6 130.5,46.8 131.8,48.0 133.2,49.2 134.6,50.4 135.9,51.6 137.2,52.7 138.6,53.9 139.9,55.1 141.3,56.3 142.7,57.5 144.0,58.7"/>
+</svg>
+<!-- /case4 -->
+<span data-i18n="exam.t4">Was taught the wrong law</span>
+<strong data-i18n="exam.fail">must fail</strong>
+</li>
+<li class="spring-laws">
+<!-- case5 -->
+<svg viewBox="0 0 150 70" role="img" data-i18n-aria="paper.referenceAlt" aria-label="Drawing of one law used by the reference program, given the three true forms.">
+<path class="rule" d="M6 35h54 M33 8v54 M90 35h54 M117 8v54"/><path class="ink" d="M65 35H84l-6 -5m6 5-6 5"/><path class="blue" d="M6.0,11.0 7.3,14.4 8.7,17.5 10.1,20.3 11.4,22.7 12.8,24.9 14.1,26.8 15.5,28.4 16.8,29.8 18.1,31.0 19.5,32.0 20.9,32.8 22.2,33.5 23.6,34.0 24.9,34.4 26.2,34.6 27.6,34.8 29.0,34.9 30.3,35.0 31.7,35.0 33.0,35.0 34.4,35.0 35.7,35.0 37.0,35.1 38.4,35.2 39.8,35.4 41.1,35.6 42.5,36.0 43.8,36.5 45.2,37.2 46.5,38.0 47.9,39.0 49.2,40.2 50.6,41.6 51.9,43.2 53.2,45.1 54.6,47.3 56.0,49.7 57.3,52.5 58.7,55.6 60.0,59.0"/><path class="blue" d="M90.0,11.0 91.3,14.4 92.7,17.5 94.0,20.3 95.4,22.7 96.8,24.9 98.1,26.8 99.5,28.4 100.8,29.8 102.2,31.0 103.5,32.0 104.8,32.8 106.2,33.5 107.5,34.0 108.9,34.4 110.2,34.6 111.6,34.8 113.0,34.9 114.3,35.0 115.7,35.0 117.0,35.0 118.3,35.0 119.7,35.0 121.0,35.1 122.4,35.2 123.8,35.4 125.1,35.6 126.5,36.0 127.8,36.5 129.2,37.2 130.5,38.0 131.8,39.0 133.2,40.2 134.6,41.6 135.9,43.2 137.2,45.1 138.6,47.3 139.9,49.7 141.3,52.5 142.7,55.6 144.0,59.0"/>
+</svg>
+<!-- /case5 -->
+<span data-i18n="entry.test">Reference program, given the three true forms</span>
+<strong data-i18n="exam.pass">must pass</strong>
+</li>
+</ul>
+</figure>
+</section>
+<section id="directions">
+<h2 data-i18n="exam.d_h">Six changes, two underway and four planned</h2>
+<p data-i18n="exam.d_p">A single change can help explain an error. In Q2 the cart’s slope and starting speed both change. We plan to measure difficulty separately, then try combinations.</p>
+<details>
+<summary data-i18n="paper.axes">See all six changes</summary>
+<figure>
+<figcaption data-i18n="fig.draw">Drawings</figcaption>
+<ul class="axes">
+<li>
+<!-- axis1 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="fig.d1" aria-label="Drawing of a wheel changing size and colour.">
+<g transform="translate(71 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M132 63h33l-7 -6m7 6-7 6"/><g transform="translate(229 63) scale(1.400)"><circle cx="0.0" cy="0.0" r="30" class="dark"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g>
+</svg>
+<!-- /axis1 -->
+<h3 data-i18n="exam.d1_h">Appearance</h3>
+<p data-i18n="exam.d1_p">Sizes and colours can change. We still need to check how accurately positions can be read after a change.</p></li>
+<li>
+<!-- axis2 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="fig.d2" aria-label="Drawing of a wheel moved from a stand to a hanging support.">
+<path class="ink" d="M35 108h72M45 108l26 -45 26 45"/><path class="ink" d="M193 18h72M203 18l26 45 26 -45"/><g transform="translate(71 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M132 63h33l-7 -6m7 6-7 6"/><g transform="translate(229 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g>
+</svg>
+<!-- /axis2 -->
+<h3 data-i18n="exam.d2_h">Scene</h3>
+<p data-i18n="exam.d2_p">Another scene of the same system. Planned.</p></li>
+<li>
+<!-- axis3 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="fig.d3" aria-label="Drawing of a setting moved beyond the shaded range.">
+<g transform="translate(71 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M132 63h33l-7 -6m7 6-7 6"/><g transform="translate(229 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><rect x="46" y="101" width="50" height="12" rx="4" class="range"/><path class="ink" d="M22 107h98"/><circle cx="71.0" cy="107.0" r="5" class="dot"/><rect x="204" y="101" width="50" height="12" rx="4" class="range"/><path class="ink" d="M180 107h98"/><circle cx="269.0" cy="107.0" r="5" class="dot"/>
+</svg>
+<!-- /axis3 -->
+<h3 data-i18n="exam.d3_h">Parameters</h3>
+<p data-i18n="exam.d3_p">Values outside the range used in training. Planned.</p></li>
+<li>
+<!-- axis4 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="fig.d4" aria-label="Drawing of the same wheel over a longer span of time.">
+<g transform="translate(71 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M132 63h33l-7 -6m7 6-7 6"/><g transform="translate(229 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="ink" d="M27 106h30"/><path class="blue" d="M27 102v8"/><path class="blue" d="M37 102v8"/><path class="blue" d="M47 102v8"/><path class="blue" d="M57 102v8"/><path class="ink" d="M185 106h90"/><path class="blue" d="M185 102v8"/><path class="blue" d="M195 102v8"/><path class="blue" d="M205 102v8"/><path class="blue" d="M215 102v8"/><path class="blue" d="M225 102v8"/><path class="blue" d="M235 102v8"/><path class="blue" d="M245 102v8"/><path class="blue" d="M255 102v8"/><path class="blue" d="M265 102v8"/><path class="blue" d="M275 102v8"/>
+</svg>
+<!-- /axis4 -->
+<h3 data-i18n="exam.d4_h">Length of time</h3>
+<p data-i18n="paper.time">Q1 scores selected steps from 8 to 32 after the stop. Longer spans are planned. An imitation can follow a law briefly and drift away later.</p></li>
+<li>
+<!-- axis5 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="paper.two" aria-label="Drawing of a wheel with another added beside it.">
+<g transform="translate(63 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M119 63h33l-7 -6m7 6-7 6"/><g transform="translate(195 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><g transform="translate(261 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g>
+</svg>
+<!-- /axis5 -->
+<h3 data-i18n="exam.d5_h">Number of objects</h3>
+<p data-i18n="exam.d5_p">More objects, testing several laws at once. Planned.</p></li>
+<li>
+<!-- axis6 -->
+<svg viewBox="0 0 300 126" role="img" data-i18n-aria="fig.d6" aria-label="Drawing of a screen hiding part of the wheel.">
+<g transform="translate(71 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><path class="blue" d="M132 63h33l-7 -6m7 6-7 6"/><g transform="translate(229 63) scale(0.967)"><circle cx="0.0" cy="0.0" r="30" class="wheel"/><path class="spoke" d="M-30 0H30 M0 -30V30"/><circle cx="0.0" cy="0.0" r="4" class="hub"/><circle cx="16.0" cy="-16.0" r="4" class="dot"/></g><rect x="224" y="19" width="43" height="88" rx="1" class="screen"/><path class="hatch" d="M230 25v76"/><path class="hatch" d="M237 25v76"/><path class="hatch" d="M244 25v76"/><path class="hatch" d="M251 25v76"/><path class="hatch" d="M258 25v76"/>
+</svg>
+<!-- /axis6 -->
+<h3 data-i18n="exam.d6_h">Occlusion</h3>
+<p data-i18n="exam.d6_p">An object is briefly hidden from view, then reappears. Planned.</p></li>
+</ul>
+</figure>
+</details>
+</section>
+<section id="participate">
+<h2 id="enter" data-i18n="bench.y_h">How to take the exam</h2>
+<p data-i18n="entry.who">LF and the reference program take both questions. The published models below and LF given past pushes take Q1 only.</p>
+<p><span data-i18n="entry.compare">The planned Q1 comparison uses forecasts made from pictures. A model may output pictures, features or positions. The entry rules are not final.</span> <a href="#participants" data-i18n="entry.differences">Steps seen and past pushes supplied vary by model.</a> <span data-i18n="entry.how">We will compare position errors at the last scored step. How the table sums up the films is still open.</span></p>
+<dl class="model-gloss">
+<div><dt>SlotFormer</dt><dd data-i18n="entry.roleSlot">Predicts each object’s motion.</dd></div>
+<div><dt>Neural ODE</dt><dd data-i18n="entry.roleODE">Learns an ordinary differential equation for motion.</dd></div>
+<div><dt>JEPA-WM</dt><dd data-i18n="entry.roleJEPA">Predicts changes in its internal representation of a scene.</dd></div>
+</dl>
+<details>
+<summary data-i18n="entry.start">Planned inputs, outputs and scoring</summary>
+<p data-i18n="entry.plan">A model need not represent a law. The numbers it computes internally are called features.</p>
+<dl class="model-io">
+<div>
+<dt data-i18n="entry.in">Input</dt>
+<dd><strong data-i18n="entry.picture">One 256 × 256 picture per step</strong><span data-i18n="entry.watch">Watch an unfamiliar object up to the preset stop. Models that need past pushes will get a separate record for each step.</span></dd>
+</div>
+<div>
+<dt data-i18n="entry.out">Output</dt>
+<dd><strong data-i18n="entry.forecast">Pictures, features or positions</strong><span data-i18n="entry.steps">With no further push, predict steps 8, 16 and 32 after the stop, or 8, 16 and 20 for the thrown ball.</span></dd>
+</div>
+<div>
+<dt data-i18n="entry.scored">Scored positions</dt>
+<dd><strong data-i18n="entry.shape">3 steps × (1 or 2 positions)</strong><span data-i18n="entry.points">At each step, one (x, y) pair for the mark, or one for each of the two bodies. Position error is measured in pixels.</span></dd>
+</div>
+</dl>
+<h3 data-i18n="entry.training">Training and position readout</h3>
+<p data-i18n="entry.q1">We plan to use the published models’ own code.</p>
+<p data-i18n="entry.read">Training films show all three kinds of object in 256 × 256 pictures. LF is told how many objects there are and how they can move.</p>
+<p data-i18n="bench.y4_p">For models that output pictures or features, we plan to use the same small program, trained the same way, to read out positions.</p>
+<h3 data-i18n="entry.q2Heading">How Q2 gives the starting conditions</h3>
+<p data-i18n="entry.q2">Five scenes give the starting conditions in numbers. A model must accept them to answer Q2. A picture version is not built yet. Count from the restart. For the wheel, count from the stop in each film of a different, faster wheel.</p>
+<p data-i18n="entry.release">The films, scoring program and submission rules will appear here when final.</p>
+</details>
+</section>
+<section id="participants">
+<h2 id="inputs-title" data-i18n="entry.inputs">What each model will get</h2>
+<p><strong data-i18n="entry.unequal">The information is not equal.</strong> <span data-i18n="entry.plain">Nobody gets the lines, arrows or labels drawn for readers.</span></p>
+<p class="small" data-i18n="entry.lf">We plan to show LF more steps of each film than the published models. The counts are not fixed yet. Only LF gets training films grouped by kind. LF’s list includes the true form. It gets no object IDs, parameter values or labels linking films of the same object.</p>
+<table class="given" aria-labelledby="inputs-title">
+<thead><tr>
+<th scope="col" data-i18n="entry.participant">Participant</th>
+<th scope="col" data-i18n="entry.length">Steps observed</th>
+<th scope="col" data-i18n="entry.pushes">Past pushes supplied</th>
+<th scope="col" data-i18n="entry.groups">Training films grouped by kind</th>
+<th scope="col" data-i18n="entry.forms">Candidate forms given</th>
+<th scope="col" data-i18n="entry.questions">Questions</th>
+</tr></thead>
+<tbody>
+<tr><th scope="row" data-i18n="entry.hidden">LF · past pushes hidden</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.yes">Yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.list">List</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="entry.both">Q1, Q2</span></td>
+</tr>
+<tr><th scope="row" data-i18n="entry.supplied">LF · past pushes given</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.yes">Yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.yes">Yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.list">List</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="demo.q1">Q1</span></td>
+</tr>
+<tr><th scope="row">SlotFormer</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.neither">None</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="demo.q1">Q1</span></td>
+</tr>
+<tr><th scope="row">Neural ODE</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.neither">None</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="demo.q1">Q1</span></td>
+</tr>
+<tr><th scope="row">JEPA-WM</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.yes">Yes</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.neither">None</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="demo.q1">Q1</span></td>
+</tr>
+<tr><th scope="row" data-i18n="entry.test">Reference program, given the three true forms</th>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortSteps">Steps seen</span><span data-i18n="entry.pending">not fixed yet</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortPush">Past pushes</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortGroup">Kind groups</span><span data-i18n="entry.no">No</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.shortForm">Forms</span><span data-i18n="entry.trueForms">All three</span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="entry.questions">Questions</span><span data-i18n="entry.both">Q1, Q2</span></td>
+</tr>
+</tbody>
+</table>
+<p class="small" data-i18n="entry.lfGiven">LF will get past pushes for the Q1 comparison with JEPA-WM. The incline and thrown ball have no pushes, so both LF rows use the same inputs.</p>
+</section>
+<section id="scoreboard">
+<h2 id="board-title" data-i18n="entry.board">Scoreboard · from pictures</h2>
+<p><strong data-i18n="entry.metric">Q1 position error. Lower is better.</strong> <span data-i18n="entry.units">This page will list errors in pixels,</span> <a href="../results/index.html#rivals" data-i18n="entry.results">Results</a> <span data-i18n="entry.ratio">the error of LF divided by that of the other model.</span></p>
+<p class="small" data-i18n="entry.combine">With two bodies the table takes the mean of the two distances; the 10-pixel condition looks at each body by itself. We will fix and publish how the table sums up the films before any scores appear.</p>
+<table class="board scores" aria-labelledby="board-title">
+<thead><tr><th data-i18n="bench.c_model" scope="col">Model</th><th data-i18n="sys.wheel" scope="col">Rotation</th><th data-i18n="sys.spring" scope="col">Vibration</th><th data-i18n="sys.incline" scope="col">Incline</th><th data-i18n="sys.thrown_ball" scope="col">Kinematics</th><th data-i18n="sys.two_pucks" scope="col">Newton’s laws</th><th data-i18n="sys.collision" scope="col">Collision</th></tr></thead>
+<tbody>
+<tr><th scope="row"><span data-i18n="entry.hidden">LF · past pushes hidden</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+<tr><th scope="row"><span data-i18n="entry.supplied">LF · past pushes given</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+<tr><th scope="row"><span>SlotFormer</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+<tr><th scope="row"><span>Neural ODE</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+<tr><th scope="row"><span>JEPA-WM</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+<tr><th scope="row"><span data-i18n="entry.test">Reference program, given the three true forms</span><span class="no-scores" data-i18n="entry.allEmpty">not yet in any of the six systems</span></th>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.wheel">Rotation</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.spring">Vibration</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.incline">Incline</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.thrown_ball">Kinematics</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.two_pucks">Newton’s laws</span><span><span data-i18n="bench.none">not yet</span></span></td>
+<td><span class="metric" aria-hidden="true" data-i18n="sys.collision">Collision</span><span><span data-i18n="bench.none">not yet</span></span></td>
+</tr>
+</tbody>
+</table>
+<p class="small muted" data-i18n="entry.scope">Scores will measure forecast accuracy. They cannot tell us who learned a law.</p>
+</section>
+</main>
+<footer><div class="inner">
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.updated">Last updated 31 December 2026</p>
+</div></footer>
+<script src="../assets/sections.js"></script>
+<script src="../assets/site.js"></script>
+<script src="../assets/i18n/common.js"></script>
+<script src="../assets/i18n/exam.js"></script>
+<script src="../assets/i18n/pages_extra.js"></script>
+<script src="../assets/i18n/benchmark_extra.js"></script>
+<script src="../assets/law-styles.js"></script>
+<script src="../assets/benchmark.js"></script>
+</body>
+</html>

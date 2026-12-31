@@ -1,0 +1,420 @@
+/* The two spring questions share one clock. Keep the pictures and the
+   corresponding position plots on identical scales, including on phones. */
+.hero { padding-block: var(--s-6) var(--s-5); }
+.hero .subtitle { max-width: 54rem; line-height: 1.5; text-wrap: pretty; }
+.exam-title { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.25rem; margin-bottom: var(--s-3); }
+.exam-title h1 { margin: 0 auto 0 0; }
+.exam-jumps { display: flex; gap: 1.25rem; font-size: var(--fs-sm); font-weight: 600; }
+.exam-jumps a { display: inline-flex; align-items: center; min-height: 2.5rem; gap: .4rem; text-decoration: none; }
+.exam-jumps a:hover { text-decoration: underline; }
+.exam-jumps svg { width: .8rem; stroke: currentColor; stroke-width: 1.6; }
+
+.spring-demo { margin: 0; }
+#spring-caption { max-width: none; margin: 0 0 .875rem; font-size: .9375rem; line-height: 1.45; color: var(--ink-2); }
+/* Leave the full axis title to the left of step zero, even on narrow plots. */
+.spring-plot .time-axis { left: 2%; transform: none; }
+.spring-question { min-width: 0; container-type: inline-size; }
+.spring-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--s-5); }
+.spring-pair h2 { border: none; padding: 0; font-size: 1.2rem; margin: 0 0 .75rem; }
+.spring-pair h2 span:first-child { color: var(--accent); margin-right: .6em; }
+.spring-scene { position: relative; background: #222; border-radius: var(--r-2); overflow: hidden; }
+.spring-demo.is-ready video, .spring-demo:not(.is-ready) :is(.spring-film, .ring-label, .phase, .cursor, .clip-time, .aligned-only) { display: none; }
+.spring-demo.is-ready .spring-scene { border-radius: var(--r-2) var(--r-2) 0 0; }
+/* Leave the time below the fixed end, clear of the rings at every step. */
+.spring-film { display: block; width: 100%; height: auto; min-height: calc(25cqi + 3.25rem);
+  aspect-ratio: 2.5; object-fit: cover; cursor: pointer; }
+.ring-label, .phase {
+  position: absolute; pointer-events: none; font-size: clamp(.8125rem, 1.35vw, .9375rem);
+  font-weight: 600; line-height: 1.25; padding: .18em .4em; background: #222;
+}
+.ring-label:not([hidden]) { display: flex; gap: .3em; align-items: center; background: var(--paper); border-radius: .25rem; }
+.ring-label.stiff { top: 5%; left: 2.5%; color: var(--stiff, var(--ok)); }
+.ring-label.ordinary { bottom: 8%; right: 2.5%; color: var(--ordinary, var(--accent)); }
+.ring-label canvas { width: 2.25em; height: 1em; }
+
+.phase { bottom: 3%; left: 2.5%; padding-block: .05em; color: white; font-variant-numeric: tabular-nums; }
+.clip-time { position: absolute; bottom: 0; height: 3px; background: #626770; pointer-events: none; }
+.clip-time::before { content: ""; position: absolute; bottom: 0; left: var(--stop); height: 10px; border-left: 2px solid white; }
+.clip-time::after { content: ""; display: block; width: var(--elapsed); height: 100%; background: #f7faff; }
+main > .exam-status { max-width: none; margin-top: var(--s-2); }
+.spring-plot { position: relative; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--r-2) var(--r-2); }
+.spring-plot svg { display: block; width: 100%; height: auto; }
+.spring-plot polyline { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.spring-plot .history { stroke: var(--muted); stroke-width: 2; }
+.spring-plot .copy-line, .spring-laws .dash {
+  stroke: var(--ordinary, var(--accent)); stroke-dasharray: var(--ordinary-dash, none);
+}
+.spring-plot .stiff-line, .spring-laws .blue {
+  stroke: var(--stiff, var(--ok)); stroke-dasharray: var(--stiff-dash, 1 5);
+}
+.spring-plot .cursor { stroke: var(--ink); stroke-width: 1.2; }
+.spring-plot .cursor polygon { fill: var(--ink); }
+.spring-plot .scored circle { stroke: var(--paper); stroke-width: 1; }
+.copy-dot { fill: var(--ordinary, var(--accent)); }
+.stiff-dot { fill: var(--stiff, var(--ok)); }
+.spring-laws path:is(.blue, .dash) { stroke-width: 3.25; }
+.spring-plot { overflow: hidden; }
+.spring-plot .grid { stroke: var(--line); stroke-width: .8; }
+.spring-plot .cut { stroke: var(--ink-2); stroke-dasharray: 3 2; }
+.spring-plot .zero { stroke: var(--line-strong); stroke-width: 1.2; }
+.spring-plot .unscored { fill: #e3e8ef; }
+.plot-label, .ordinate {
+  position: absolute; font-size: clamp(.8125rem, 1.25vw, .875rem); line-height: 1.15;
+  color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ordinate { right: 92.55%; transform: translateY(-50%); }
+.plot-label { transform: translateX(-50%); }
+.plot-label.top { top: 3%; }
+.plot-label.bottom { bottom: 3%; }
+.plot-label.cut-label, .zero-label { font-weight: bold; color: var(--ink); }
+.plot-label.tail-label { color: var(--ink-2); }
+.plot-label.start { transform: none; }
+/* The leader ends in the break, between the grey history and step zero. */
+.restart-leader { stroke: var(--ink-2); stroke-width: 1.2; fill: none; }
+.restart-label { right: 64.5%; top: 26.667%; transform: translateY(-50%); background: var(--panel); color: var(--ink-2); }
+
+.spring-controls:not([hidden]) {
+  display: flex; align-items: center; gap: var(--s-2); margin-block: var(--s-3);
+}
+.spring-controls button { cursor: pointer; min-height: 2.625rem; padding: .375rem .875rem; border: 1px solid var(--line);
+  background: var(--paper); color: var(--ink); font: 600 var(--fs-sm) var(--sans); border-radius: var(--r-2); }
+.spring-controls button:hover { border-color: var(--accent); color: var(--accent); }
+.spring-controls button[aria-pressed="true"], .spring-controls button.at-step { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.spring-controls .start-pause { display: flex; gap: .5rem; align-items: center; justify-content: center;
+  min-width: 7.25rem; background: var(--accent); border-color: var(--accent); color: white; }
+.spring-controls .start-pause:hover { background: var(--accent-hover); color: white; }
+.start-pause::before { content: ""; border: .4rem solid transparent; border-left: .64rem solid; border-right: none; }
+.is-playing .start-pause::before { border: 0; border-inline: 3px solid; width: 4px; height: .8rem; }
+.scrub { flex: 1; min-width: 0; position: relative; margin-inline: .5rem; }
+.scrub input { display: block; width: 100%; margin: 0; height: 2.75rem; accent-color: var(--accent); cursor: pointer; }
+.scrub::before { content: ""; position: absolute; top: 24%; bottom: 24%; left: calc(34.286% + 2px);
+  border-left: 2px solid var(--ink); pointer-events: none; }
+.jump-steps { display: flex; gap: .375rem; }
+.score-guide { font-size: .875rem; line-height: 1.65; font-variant-numeric: tabular-nums; min-width: 21rem;
+  padding-left: 1rem; margin-left: .5rem; border-left: 1px solid var(--line); color: var(--ink-2); }
+.score-guide > div { display: flex; align-items: baseline; justify-content: space-between; gap: .25rem; }
+.score-guide b { font-weight: 600; }
+.score-guide .at-step { color: var(--accent); background: var(--accent-soft); outline: 2px solid var(--accent-soft); text-decoration: underline; }
+.score-guide .now { color: var(--muted); white-space: nowrap; }
+.score-guide .counts { font-weight: 700; color: var(--accent); }
+@media (max-width: 64rem) {
+  .spring-controls:not([hidden]) { flex-wrap: wrap; }
+  .score-guide { order: 3; flex: 1 0 100%; min-width: 0; padding: .25rem 0 0; margin: 0; border: 0; }
+  .score-guide > div { max-width: 24rem; margin: 0 auto; }
+}
+@media (max-width: 23rem) {
+  .score-guide { font-size: .8125rem; }
+}
+.spring-demo figcaption { max-width: none; }
+.spring-demo figcaption p { margin: .375rem 0; }
+.spring-demo figcaption p:first-child { color: var(--ink-2); font-size: 1rem; }
+.spring-demo details { margin-top: .5rem; border: 0; padding: 0; max-width: 48rem; }
+.spring-demo details summary { min-height: 2.25rem; color: var(--accent); }
+.spring-demo details[open] summary { border: 0; }
+@media (max-width: 43.75rem) {
+  .spring-pair { grid-template-columns: 1fr; gap: 1rem; }
+  .spring-demo { max-width: 32rem; display: flex; flex-direction: column; }
+  #spring-caption { order: -2; font-size: .875rem; margin: 0; }
+  .spring-controls { order: -1; }
+  .spring-pair { margin-top: .375rem; }
+  .spring-pair h2 { font-size: 1.0625rem; margin-bottom: .5rem; }
+  .spring-controls:not([hidden]) { flex-wrap: wrap; gap: .375rem; margin-block: .5rem; }
+  .spring-controls button { min-height: 2.75rem; padding-inline: .55rem; }
+  .spring-controls .start-pause { min-width: 6.5rem; }
+  .spring-controls .scrub { order: 1; margin: 0 0 0 .375rem; }
+  .jump-steps { order: 2; flex: 1 0 100%; }
+  .jump-steps button { flex: auto; }
+}
+@media (max-width: 37.5rem) {
+  .hero h1 { font-size: clamp(1.375rem, 5.82vw, 1.625rem); }
+  .hero .subtitle { font-size: 1rem; line-height: 1.45; }
+  .spring-film { aspect-ratio: 2.85; }
+  .exam-title { display: contents; }
+  .spring-pair { gap: .625rem; }
+  .spring-pair h2 { margin-bottom: .375rem; }
+  .hero { display: flex; flex-direction: column; gap: .25rem; padding-block: .75rem .5rem; }
+  .exam-jumps { order: 1; gap: 1.5rem; }
+  .exam-jumps a { min-height: 2.25rem; }
+}
+
+/* These are required outcomes for the planted faults, not model scores. */
+#exam-check h2 { margin-top: var(--s-6); }
+.examinees { margin: var(--s-5) 0; }
+.examinees strong { white-space: nowrap; }
+@media (min-width: 51.01rem) {
+  .examinees ul { display: grid; grid-template-columns: repeat(5, 1fr); border-bottom: 1px solid var(--ink); }
+  .examinees li { grid-template-columns: 1fr; grid-template-rows: 5rem 1fr auto; gap: .875rem;
+    font-size: .9375rem; line-height: var(--lh-cap); align-items: start; padding: 1rem; border: 0; }
+  .examinees svg { max-width: 9rem; align-self: center; }
+  .examinees li + li { border-left: 1px solid var(--line); }
+  .examinees li:last-child { background: var(--accent-soft); }
+  .examinees li:first-child { padding-left: 0; }
+}
+@media (max-width: 26rem) {
+  .examinees li { font-size: var(--fs-sm); gap: .65rem; grid-template-columns: 21% 1fr auto; }
+}
+
+/* Both questions and the faulty law stay together in one system row. */
+.system-questions { margin-top: var(--s-5); table-layout: fixed; }
+.system-questions .metric { display: none; }
+.system-questions :is(th,td) { padding: .875rem .65rem; line-height: 1.45; vertical-align: top; }
+.system-questions tr > :first-child { padding-left: 0; }
+.system-questions tr > :last-child { padding-right: 0; }
+.system-questions thead th:nth-child(1) { width: 16%; }
+.system-questions thead th:nth-child(2) { width: 21%; }
+.system-questions thead th:nth-child(3) { width: 10%; }
+.system-questions thead th:nth-child(4) { width: 28%; }
+.system-questions tbody th span, .system-questions b { display: block; }
+.system-questions tbody th span + span { font-weight: 400; color: var(--muted); }
+.system-questions tbody th a { display: inline-flex; align-items: center; min-height: 2.25rem; font-size: .875rem; }
+.system-questions b { color: var(--accent); font-variant-numeric: tabular-nums; }
+.system-questions tbody tr:hover { background: var(--panel); }
+@media (max-width: 56rem) {
+  .system-questions, .system-questions tbody { display: block; }
+  .system-questions thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .system-questions tbody tr { display: grid; grid-template-columns: 1fr auto; gap: .4rem; padding: .875rem 0; }
+  .system-questions tbody tr + tr { border-top: 1px solid var(--line-strong); }
+  .system-questions tbody tr > :is(th,td) { border: 0; padding: 0; }
+  .system-questions tbody th { font-size: 1rem; }
+  .system-questions tbody th span { display: inline-block; }
+  .system-questions tbody th span + span { margin-left: .25em; font-size: .9375rem; }
+  .system-questions tbody th a { display: flex; width: fit-content; }
+  .system-questions tbody tr > td { display: grid; gap: .5rem; grid-template-columns: 4.75rem 1fr;
+    grid-column: 1 / -1; font-size: .875rem; text-wrap: pretty; }
+  .system-questions tbody tr > td:nth-child(3) { grid-area: 1 / 2; display: flex; align-items: baseline; gap: .3em; }
+  .system-questions .metric { display: block; color: var(--muted); }
+  .system-questions b { display: inline; white-space: nowrap; margin-right: .35em; }
+  html[data-lang="zh"] .system-questions tbody tr > td { grid-template-columns: 3.75rem 1fr; }
+}
+
+/* The distance line and the ruler have the same width and move as a unit. */
+.measure-error { --distance: 55%; margin-block: var(--s-5); }
+.law-checks { padding-left: 1.15rem; margin: .75rem 0; font-size: .9375rem; line-height: 1.45; }
+.law-checks li { margin: .25rem 0; }
+.law-checks li::marker { color: var(--accent); }
+.measure-layout, .measure-key { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 6%;
+  font-size: .9375rem; line-height: 1.4; padding: 1.5rem 5%; }
+.measure-layout { border-block: 1px solid var(--line); }
+.distance-sketch { margin-block: 2.75rem; }
+.distance-line, .ruler { position: relative; }
+.distance-line { border-top: 2px dotted var(--line-strong); }
+.distance-line::before, .ruler::before {
+  content: ""; background: var(--accent); height: 4px;
+}
+.distance-line::before, .ruler::before { position: absolute; width: var(--distance); left: 0; top: -3px; }
+.distance-line::after, .ruler::after, .true-position::before {
+  content: ""; position: absolute; width: .95rem; height: .95rem; background: white; border: 3px solid var(--accent);
+  border-radius: 50%; transform: translate(-50%, -50%); left: var(--distance); top: -1px; box-sizing: border-box;
+}
+.distance-line::after { width: 1.125rem; height: 1.125rem; background: transparent; }
+.true-position, .forecast-position { position: absolute; font-weight: 600; }
+.true-position { bottom: 1.25rem; left: -.5rem; }
+.true-position::before { left: .5rem; top: calc(100% + 1.25rem - 1px); background: var(--ink); border: 0; }
+.forecast-position { top: 1.25rem; left: var(--distance); color: var(--accent); transform: translateX(-50%); white-space: nowrap; }
+.ruler { top: .5rem; }
+.ruler svg { display: block; width: 100%; height: 1rem; stroke: var(--line-strong); stroke-width: 1.3; }
+/* Even at an exact tie the hollow forecast ring surrounds the fixed mark. */
+.ruler::after { width: 1.375rem; height: 1.375rem; border-width: 2px; }
+.reference-mark { position: absolute; top: -1px; z-index: 1; }
+.reference-mark b { position: absolute; bottom: 1.375rem; transform: translateX(-50%); font-weight: 600; white-space: nowrap; }
+.reference-mark::before, .reference-mark::after { content: ""; position: absolute; background: var(--ink); }
+.reference-mark::before { bottom: .75rem; height: .625rem; width: 1px; }
+.reference-mark::after { width: .6875rem; height: .6875rem; transform: translate(-50%, -50%); }
+.diamond::after { transform: translate(-50%, -50%) rotate(45deg); }
+.measure-key { background: var(--panel); padding-block: .625rem; font-size: var(--fs-sm); }
+.measure-key label:not([hidden]) { display: flex; align-items: center; gap: .625rem; }
+.measure-key label { font-weight: 600; }
+.measure-key output { color: var(--accent); font-weight: 700; }
+.measure-key input { accent-color: var(--accent); cursor: pointer; min-width: 5rem; flex: 1; height: 2.75rem; margin: 0; }
+.ruler-ticks { display: block; position: relative; height: 1.25rem; font-size: .8125rem; color: var(--muted); }
+.ruler-ticks i { position: absolute; font-style: normal; transform: translateX(-50%); }
+.ruler-unit { display: block; text-align: right; margin-right: -.4rem; font-size: .8125rem; color: var(--muted); }
+.ten { position: absolute; top: -1rem; height: 1.95rem; border-left: 2px dashed var(--ok); }
+.ten b { position: absolute; top: calc(100% + 1.2rem); transform: translateX(-50%); white-space: nowrap; font-size: .8125rem; line-height: 1.3; color: var(--ok); font-weight: 600; }
+.measure-error figcaption { max-width: none; }
+.pass-rules ol { margin: 1rem 0 0; padding-left: 1.5rem; }
+.pass-rules li + li { margin-top: .5rem; }
+.pass-rules summary, .pass-rules li::marker { color: var(--accent); font-weight: 700; }
+@media (max-width: 51rem) {
+  .measure-layout, .measure-key { grid-template-columns: 1fr; gap: .875rem; padding-inline: clamp(2.25rem,10%,3.5rem); }
+  .measure-layout { padding-block: 1rem; row-gap: 3rem; }
+  .ruler { top: 0; margin-bottom: .5rem; }
+  .reference-mark b { font-size: .875rem; }
+  .measure-key { padding-inline: 1rem; gap: .375rem; }
+  .measure-key output { min-height: 3em; }
+}
+
+.model-gloss { display: grid; grid-template-columns: repeat(3, 1fr); gap: .65rem 1.5rem;
+  max-width: none; margin: 1rem 0; font-size: .9375rem; line-height: 1.45; }
+.model-gloss div { display: grid; align-content: start; gap: .25rem; }
+.model-gloss dt { font-weight: 700; }
+.model-gloss dd { margin: 0; color: var(--ink-2); }
+@media (max-width: 56rem) {
+  .model-gloss { grid-template-columns: 1fr; gap: .4rem; font-size: .875rem; margin: .65rem 0; }
+  .model-gloss div { grid-template-columns: 5.625rem 1fr; }
+}
+
+/* Model authors can read the shapes down the middle column. */
+.model-io { max-width: none; margin-block: var(--s-5) var(--s-3); border-block: 1px solid var(--ink); }
+.model-io div { display: grid; grid-template-columns: 19% 1fr; gap: 1rem; padding: .875rem 0; }
+.model-io div + div { border-top: 1px solid var(--line); }
+.model-io dt { color: var(--accent); font-weight: bold; }
+.model-io dd { display: grid; grid-template-columns: 34% 1fr; gap: 1.25rem; margin: 0; }
+.model-io dt, .model-io dd { font-size: 1rem; line-height: var(--lh-cap); }
+.model-io dd span { color: var(--ink-2); font-size: .9375rem; }
+#participate details p { max-width: 46rem; font-size: .9375rem; }
+.given { margin-block: 1rem .625rem; }
+.given :is(th,td) { text-align: left; padding: .75rem .6rem; line-height: 1.4; vertical-align: middle; }
+.given th:first-child { width: 22%; padding-left: 0; }
+.given .metric { display: none; }
+#participants .small, #scoreboard .small { max-width: none; margin-block: .5rem; }
+@media (max-width: 54rem) {
+  .given, .given tbody { display: block; }
+  .given thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .given tbody tr { display: grid; grid-template-columns: 1.1fr 1.1fr 1.05fr .75fr; row-gap: .2rem; padding: .45rem 0; }
+  html[data-lang="zh"] .given tbody tr { grid-template-columns: repeat(4, 1fr); }
+  .given tbody tr + tr { border-top: 1px solid var(--line); }
+  .given tbody :is(th,td) { border: none; padding: 0; font-size: .875rem; line-height: 1.35; }
+  .given tbody th:first-child { width: auto; grid-column: 1 / 3; padding-right: .25rem; }
+  .given tbody td:last-child { grid-area: 1 / 3 / 2 / 5; color: var(--accent); text-align: right; font-weight: 600; }
+  .given .metric { display: block; color: var(--muted); font-weight: 400; font-size: .8125rem; }
+  .given td:last-child .metric { display: inline; }
+  .given td:last-child .metric::after { content: " "; }
+}
+.board { margin-top: var(--s-5); }
+.board th { white-space: normal; }
+.board tbody th { font-weight: 600; }
+.board.scores thead th:first-child { width: 22%; }
+.board .no-scores { display: none; }
+@media (max-width: 61rem) {
+  .model-io div { grid-template-columns: 24% 1fr; }
+  .model-io dd { display: block; }
+  .model-io strong { display: block; margin-bottom: .25rem; }
+  .board.scores tbody tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); column-gap: .75rem; }
+  .board.scores tbody th { grid-column: 1 / -1; margin-bottom: .5rem; }
+  .board.scores tbody td { display: block; border-top: 1px solid var(--line); white-space: normal; }
+  .board.scores tbody td .metric { font-weight: 500; }
+
+  /* As on Results, a score is a b element. With no scores, show one
+     status. Adding a score exposes the six system labels for that row. */
+  .board.scores tbody tr:not(:has(td b)) {
+    margin: 0; padding: .75rem 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  }
+  .board.scores tr:not(:has(td b)) th {
+    display: flex; justify-content: space-between; gap: .25rem; margin: 0; align-items: baseline;
+    font-size: .875rem; white-space: normal; text-wrap: wrap; line-height: 1.4;
+  }
+  .board.scores tr:not(:has(td b)) .no-scores {
+    display: block; font-weight: 400; color: var(--muted); font-size: .8125rem; text-align: right;
+  }
+  .board.scores tr:not(:has(td b)) td { display: none; }
+  .board.scores { border-top: 1px solid var(--ink); }
+}
+
+@media (max-width: 41rem) {
+  .model-io div { display: block; }
+  .model-io dt { margin-bottom: .25rem; font-size: var(--fs-sm); }
+  .board.scores tbody tr { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+#directions details, #participate details, .pass-rules { max-width: none; margin: .75rem 0 0; }
+#directions summary, #participate summary { color: var(--accent); }
+#participate details h3 { margin-top: 1.25rem; }
+#directions details figure { margin: 1rem 0 0; }
+@media (max-width: 43.75rem) {
+  main { padding-bottom: 2rem; }
+  main > section > h2 { font-size: 1.4rem; margin: 2rem 0 .625rem; padding-top: 1rem; }
+  main > section > p:not(.small) { font-size: 1rem; line-height: 1.48; margin: .625rem 0; }
+  .examinees, .measure-error, .system-questions, .board { margin-block: 1rem; }
+  .examinees li { padding-block: .6rem; }
+  .system-questions tbody tr { padding-block: .7rem; gap: .25rem; }
+  #participate details, #directions details { padding-inline: .75rem; }
+}
+
+@media (max-width: 37.5rem) {
+  main > section > h2, #exam-check h2 { margin-top: 1.25rem; padding-top: .875rem; }
+  main > section > p:not(.small) { font-size: .9375rem; line-height: 1.45; margin: .5rem 0; }
+  .examinees, .measure-error, .system-questions, .given, .board { margin-block: .75rem; }
+  .examinees li { padding-block: .5rem; }
+  .system-questions tbody tr { padding-block: .5rem; gap: .2rem; }
+  .board.scores tbody tr:not(:has(td b)) { padding-block: .5rem; }
+  .measure-layout { padding-block: .5rem; }
+  .measure-key { padding-inline: .75rem; }
+}
+
+/* Keep the signed tick labels clear of the curves on narrow phones. */
+@media (max-width: 24.25rem) {
+  :root { --gutter: .75rem; }
+  .hero .subtitle, .spring-demo figcaption p:first-child { font-size: .9375rem; line-height: 1.45; }
+  .spring-pair h2 { font-size: 1rem; }
+  .spring-pair h2 span:first-child { margin-right: .4em; }
+  .plot-label.top, .plot-label.bottom { line-height: 1; }
+  main > section > h2 { font-size: 1.3rem; }
+  .examinees li { gap: .45rem; padding-block: .5rem; line-height: 1.45; }
+  .measure-key { padding-inline: .625rem; }
+}
+@media (max-width: 21.5rem) {
+  .plot-label.tail-label { letter-spacing: -.02em; }
+  .spring-plot .ordinate { right: 92%; }
+  .spring-controls .start-pause { min-width: 5.75rem; }
+  .model-gloss div { grid-template-columns: 5.15rem 1fr; }
+  .spring-pair h2 { font-size: .9375rem; }
+  .measure-layout { padding-inline: 1.875rem; }
+}
+
+@media (max-width: 37.5rem) {
+  .spring-demo figcaption p, main > .exam-status { line-height: 1.4; }
+  #exam-check h2, main > section > h2 { margin-top: 1rem; padding-top: .75rem; }
+  .system-questions tbody tr > td { display: block; line-height: 1.4; text-wrap: wrap; }
+  .system-questions tbody td div, .system-questions tbody td .metric { display: inline; }
+  .system-questions tbody td:not(:nth-child(3)) .metric { margin-right: .5em; }
+  .system-questions b { white-space: normal; }
+  .given tbody tr { row-gap: .125rem; padding-block: .375rem; }
+}
+@media (max-width: 23.5rem) {
+  main > section > p:not(.small), main > section > p.small { line-height: 1.38; }
+  #participants .small { line-height: 1.4; }
+  .examinees, .measure-error, .system-questions, .given, .board { margin-block: .5rem; }
+  .examinees li { padding-block: .375rem; }
+  .system-questions tbody tr { gap: .125rem; }
+  .board.scores tbody tr:not(:has(td b)) { padding-block: .375rem; }
+}
+
+@media (max-width: 22rem) {
+  main > section > p:not(.small), main > section > p.small, .law-checks,
+  .hero .subtitle, .spring-demo figcaption p:first-child { font-size: .875rem; line-height: 1.4; }
+  .hero h1 { font-size: 1.25rem; }
+  .system-questions tbody tr > td, .board.scores tr:not(:has(td b)) th { font-size: .8125rem; }
+  .system-questions tbody td:not(:nth-child(3)) .metric { margin-right: .25em; }
+  .law-checks { padding-left: .875rem; }
+}
+
+@container (max-width: 23.5rem) {
+  .plot-label.cut-label { margin-left: max(0px, 8.75rem - 40.3684%); }
+  .spring-plot .time-axis { left: 1%; }
+}
+/* Avoid splitting the project name just above the menu breakpoint. */
+
+@media (min-width: 53.76rem) and (max-width: 60rem) {
+  .topnav .inner, .topnav .links { gap: .75rem; }
+  .topnav .brand { white-space: nowrap; }
+}
+
+/* Keep the floating link out of the table cells on small screens. */
+@media (min-width: 23rem) and (max-width: 53.75rem) {
+  .to-top { z-index: 51; top: .25rem; left: calc(var(--gutter) + 5.625rem);
+    bottom: auto; right: auto; border: 0; box-shadow: none; }
+}
+@media (max-width: 22.99rem) {
+  .to-top { position: static; margin: .5rem var(--gutter); }
+}
+@media print {
+  .exam-jumps, .spring-controls:not([hidden]), .measure-key label:not([hidden]) { display: none; }
+  .spring-question, .measure-error, .system-questions tr, .board tr { break-inside: avoid; }
+}
+
+@media (max-width: 40rem) { .spring-plot[aria-describedby="spring-turn"] .cut-label { transform: translateX(.35rem); } }
