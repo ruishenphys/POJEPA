@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="../assets/site.css">
 <link rel="stylesheet" href="../assets/pages.css">
 <link rel="stylesheet" href="../assets/layout.css">
+<link rel="stylesheet" href="../assets/look.css">
 </head>
 <body data-page="method" data-root="../">
 <a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
@@ -25,7 +26,6 @@
 <p><strong data-i18n="method.route_full">Full design</strong><span class="r-in" data-i18n="method.route_pics">Pictures</span><span class="r-step"><b>1</b> <span data-i18n="method.route_1">Read</span></span><span class="r-step"><b>2</b> <span data-i18n="method.route_2">Choose</span></span><span class="r-step"><b>3</b> <span data-i18n="method.route_3">Split</span></span><span class="r-step"><b>4</b> <span data-i18n="method.route_4">Follow</span></span></p>
 <p><strong data-i18n="method.route_wheel">Wheel’s exam</strong><span class="r-in" data-i18n="method.route_sim">Simulated positions</span><span class="r-step r-off"><b>1</b> <span data-i18n="method.route_skip">skipped</span></span><span class="r-step"><b>2</b> <span data-i18n="method.route_2">Choose</span></span><span class="r-step"><b>3</b> <span data-i18n="method.route_3">Split</span></span><span class="r-step"><b>4</b> <span data-i18n="method.route_4">Follow</span></span></p>
 </div>
-<p class="small muted" data-i18n="fig.lfCap">An example drawn by us: a spring that gets stiffer the further it is pulled, q̈ = −kq³ + push. q is its displacement from rest (the thin grey line), q̇ its velocity and sign q̇ the direction alone. The curves in panels 1, 3 and 4 are calculated from this equation, with time running to the right. We set the selected term and the error bars; LF did not find them. The dashed box is an option. The wheel’s exam began at step 2, from simulated positions, and did not use it.</p>
 <ol class="lf-steps">
 <li><h3><span class="n" aria-hidden="true">1</span><span data-i18n="method.s1_h">Read where the objects are</span></h3>
 <svg viewBox="0 38 228 212" role="img" data-i18n-aria="fig.read4" aria-label="Stills of a spring above its positions at successive steps, each with an error bar.">
@@ -48,6 +48,7 @@
 </svg>
 <p data-i18n="method.s4_p">Question 1 starts from the last moment seen. The state reached at step 8 (position and speed) is the start of the next 24 steps. With the same law, the same pushes and no new pictures, this ends where 32 steps in one go end. In five scenes question 2 keeps the law and the numbers found in the film and starts from a new state that is given. When new pictures arrive, LF fits again: the start, the numbers and, if necessary, the law.</p><p class="used" data-i18n="method.w4">Used in the wheel’s exam. No new pictures came, so nothing was fitted again.</p></li>
 </ol>
+<p class="small muted" data-i18n="fig.lfCap">An example drawn by us: a spring that gets stiffer the further it is pulled, q̈ = −kq³ + push. q is its displacement from rest (the thin grey line), q̇ its velocity and sign q̇ the direction alone. The curves in panels 1, 3 and 4 are calculated from this equation, with time running to the right. We set the selected term and the error bars; LF did not find them. The dashed box is an option. The wheel’s exam began at step 2, from simulated positions, and did not use it.</p>
 <figure class="equation">
 <figcaption><span data-i18n="method.eq_cap">The acceleration is the sum of a few selected terms, a learned curve if wanted, and pushes that nobody announces.</span> <span data-i18n="fig.symbols">q is the position along the path, for the spring its displacement from rest; one dot gives the speed with its direction, two dots the acceleration. q³ is q times q times q. Bars mean size without direction, sign keeps only the direction. Σ adds up the selected terms fⱼ, f̃ is the learned curve, h(t) the hidden push, u a push that LF is told about. The numbers cⱼ and s say how strong each part is.</span></figcaption>
 <div class="formula">
@@ -60,7 +61,7 @@
 </div>
 </figure>
 </section>
-<section>
+<section class="pale">
 <h2 data-i18n="method.g_h">What LF is given, and what it has to find</h2>
 <p data-i18n="method.g_key" class="section-lead">A <b>kind</b> has one form of law. An <b>object</b> of that kind has its own fixed numbers, called parameters. A <b>film</b> records one run: one start and the pushes that follow. Some scenes have two bodies.</p>
 <table class="given">
@@ -88,7 +89,7 @@
 </tbody>
 </table>
 </section>
-<section>
+<section class="pale">
 <h2 data-i18n="method.t_h">What is behind it, and where it stops</h2>
 <div class="grid-2 behind">
 <div><h3 data-i18n="method.t_h2">Shown on paper</h3>

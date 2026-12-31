@@ -87,7 +87,7 @@ SITE.add({
   "th.op_say1": { en: "<b>Only law 3, the true one, stays below the cutoff,</b> so one forecast is left. What made the difference is a film with fast motion; there are still only two films.", zh: "<b>只有第 3 条，也就是真规律，误差低于界线，</b>所以只剩一个预测。关键在第二段转得快，片子还是只有两段。" },
   "th.op_c": { en: "An illustration, not LF’s calculation: readings without noise, every law measured against the true one, a line chosen by hand. The range shown carries no probability.", zh: "这是示意，不是 LF 的计算：读数没有噪声，每条规律都直接和真规律比，界线是手工选的。图里只给出范围，没有说哪个答案更可能。" },
 
-  "th.c_h": { en: "One law, whichever film we watch and however we cut time", zh: "一条规律，看哪段片子、怎么划分时间都一样" },
+  "th.c_h": { en: "One law for every film, however we cut time", zh: "一条规律，看哪段片子、怎么划分时间都一样" },
   "th.c_p": { en: "Both demands are design choices in LF’s structure. Neither shows that the law is right, and no benefit has been measured yet.", zh: "这两条要求是 LF 结构上的设计选择。它们都不能说明规律是对的，有没有好处也还没有测出来。" },
   "th.on_h": { en: "One object, one law", zh: "同一个物体，同一条规律" },
   "th.on_p": { en: "Four films of one wheel, each with another start. One number says how strong its resistance is, and it has to serve all four. Try to find it.", zh: "同一个轮子的四段片子，起点各不相同。阻力的强弱只用一个数表示，四段都得用它。试试把它找出来。" },

@@ -84,5 +84,6 @@ SITE.add({
   "meta.systems": { en: "Six systems of mechanics, one scene of each. Three objects look alike and obey different laws.", zh: "六个力学系统，目前每个系统一个场景。三种物体长得一样，遵守的规律不同。" },
   "meta.benchmark": { en: "What the physics exam asks in six systems, how an answer is judged, and an empty scoreboard.", zh: "物理考卷在六个系统里考什么，答案怎么评判，还有一张空的评测结果表。" },
   "meta.results": { en: "One scene judged so far: the wheel, from simulated positions, with the main conditions and what the result does not show.", zh: "目前考完一个场景：轮子，输入是模拟的位置。列出主要条件，也写明这个成绩说明不了什么。" },
-  "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" }
+  "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" },
+  "ui.fork": { en: "The wheel’s two laws, calculated from their formulas. While the film runs (shaded) they draw nearly one line. Later they are two.", zh: "轮子的两条规律，按公式算出。片子放映时（阴影部分）几乎是同一条线，往后就成了两条。" }
 });

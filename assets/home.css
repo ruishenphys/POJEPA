@@ -1,3 +1,4 @@
+@layer base {
 /* Home page only */
 body .hero.hero-home { max-width: none; margin: 0; }
 .hero-home { text-align: left; display: grid; width: 100%; grid-template-columns: 1fr 1.08fr; gap: var(--s-6) var(--s-7); align-items: center; padding-block: var(--s-6) var(--s-5); }
@@ -87,4 +88,5 @@ html[data-lang="zh"] body[data-page="home"] .hero-home h1 { font-size: clamp(1.7
   .hero-home .hero-show { display: contents; } .hero-home h1 { order: 1; } .hero-home .subtitle { order: 2; } .hero-show [data-hero] { order: 3; min-width: 0; } .hero-show .hero-key { order: 4; margin: 0; } .hero-home .buttons { order: 5; } .hero-home .draft-line { order: 6; } .hero-show > .small { order: 7; margin: 0; }
   .hero-bar { margin-bottom: var(--s-1); }
   .hero-home { gap: var(--s-3) var(--s-4); }
+}
 }
