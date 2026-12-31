@@ -184,3 +184,14 @@ html body .contents details > summary { border: 0; } html body .contents summary
   .article .float .whole-view { display: none; } .part-view { display: block; overflow: hidden; width: 32rem; } .part-view:first-child { width: 100%; max-width: 22rem; margin-bottom: 1.25rem; } .article .float.wide .part-view img { max-width: none; min-width: 0; height: auto; }
 }
 @media print { .contents, .open-figure { display: none; } .article-frame { display: block; } }
+/* phone: the two wheels of Figure 1 and where each ends are in the first view */
+@media (max-width: 40rem) {
+  html body main.article { margin-top: .5rem; } html body .contents details > summary { padding: .55rem 0; }
+  .article .article-head { padding-top: .9rem; padding-bottom: .75rem; }
+  .article .status { font-size: .8125rem; line-height: 1.45; margin-bottom: .5rem; } .article .status li:not(:last-child)::after { margin: 0 .3rem; }
+  .article .article-head h1 { font-size: 1.625rem; line-height: 1.15; margin: 0 0 .6rem; }
+  .article .lead { font-size: 1.0625rem; line-height: 1.42; margin-bottom: .7rem; } html[data-lang="zh"] .article .lead { font-size: 1.0625rem; line-height: 1.55; }
+  .article .places-row { padding-top: .45rem; gap: 0 1.5rem; font-size: .9375rem; line-height: 1.6; } .article .places-row small { font-size: .8125rem; }
+  html body main.article > header + section.teaser, html body main.article > header + .teaser { margin-top: 0; } .article .teaser .float { margin-top: .75rem; }
+  .article .hero-one .hero-top { font-size: .9375rem; line-height: 1.3; min-height: 2.6em; } html[data-lang="zh"] .article .hero-one .hero-top { min-height: 0; }
+}

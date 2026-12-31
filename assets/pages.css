@@ -340,3 +340,5 @@ html :is(ol.levels, p.levels-key) em { font-style: normal; font-weight: 600; col
 .fact-more { display: block; margin-top: var(--s-1); }
 .clip-gap { min-height: 1.6em; margin: var(--s-3) 0 0; }
 }
+.scores .row-scene, .rivals .row-scene { display: block; font-weight: 400; color: var(--muted); font-size: .875rem; }
+@media (max-width: 40rem) { .scores.law tbody td > span:last-child { text-align: right; justify-self: end; } }
