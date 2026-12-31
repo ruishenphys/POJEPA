@@ -1,7 +1,7 @@
 SITE.add({
   "method.title": { en: "Method · PO-JEPA", zh: "方法 · PO-JEPA" },
   "method.h1": { en: "LF: choose a law, then follow it", zh: "LF：先选规律，再照它预测" },
-  "method.sub": { en: "LF works in two stages. From the motion it has seen it first chooses a law; then it predicts with that law, step by step.", zh: "LF 分两个阶段：先根据看到的运动选出一条规律，再照这条规律一步一步往后预测。" },
+  "method.sub": { en: "LF chooses a law, then predicts with it. In the full procedure step 1 reads positions from the pictures, step 2 chooses the law, and steps 3 and 4 predict: free motion and the change caused by a push are calculated apart, from the same law.", zh: "LF 先选规律，再预测。完整流程的第 1 步从画面读取位置，第 2 步选出规律，第 3、4 步预测：自由运动和推力带来的变化分别计算，用的是同一条规律。" },
 
   "method.f_h": { en: "The full procedure in four steps", zh: "完整流程的四步" },
   "method.s1_h":  { en: "Read where the objects are", zh: "读出物体在哪里" },
@@ -11,7 +11,7 @@ SITE.add({
   "method.s3_h": { en: "Split free motion from pushes", zh: "分开自由运动和推力的影响" },
   "method.s3_p": { en: "The chosen law gives two parts: how the object moves without a push, and what a push changes. The second is the difference between the pushed path and the free path from the same start. Both come from the same law. Nothing is fitted a second time.", zh: "用选出的规律算两次：没人推时物体怎么动，受推时怎么动。从同一个起点出发，两条路径在每一刻的位置差，就是推力造成的变化。两部分出自同一条规律，不需要重新拟合。" },
   "method.s4_h":  { en: "Follow it step by step", zh: "一步一步往后推" },
-  "method.s4_p": { en: "Question 1 starts from the last moment seen. In a forecast of 32 steps, the state reached at step 8 (position and speed) is the start of the next 24. With the same law, the same pushes and no new pictures, this ends where 32 steps in one go end. (For the thrown ball scoring ends at step 20.) In five scenes question 2 keeps the law and the numbers found in the film and starts from a new state that is given. When new pictures arrive, LF fits again: the start, the numbers and, if necessary, the law.", zh: "第一题从看到的最后一刻开始预测。以预测 32 步为例，走到第 8 步时，用那一刻的状态（位置和速度）作为起点，再走 24 步。只要规律和推力不变，又没有新画面，终点就和一口气走 32 步相同。（抛球只考到第 20 步。）有五个场景的第二题沿用从片子里找到的规律和数值，从另外给定的新状态出发。有新画面时，LF 重新拟合：起点、数值，必要时连规律也重选。" },
+  "method.s4_p": { en: "A state is the position and the speed at one moment. In question 1 the motion simply goes on, and the forecast starts from the last state seen. In a forecast of 32 steps, the state reached at step 8 is the start of the next 24. With the same law, the same pushes and no new pictures, this ends where 32 steps in one go end. (For the thrown ball scoring ends at step 20.) Question 2 changes the conditions. In five scenes it keeps the law and the numbers found in the film and starts from a new state that is given. When new pictures arrive, LF fits again: the start, the numbers and, if necessary, the law.", zh: "状态就是某一刻的位置和速度。第一题让运动照常继续，从看到的最后一个状态开始预测。以预测 32 步为例，走到第 8 步时，用那一刻的状态作为起点，再走 24 步。只要规律和推力不变，又没有新画面，终点就和一口气走 32 步相同。（抛球只考到第 20 步。）第二题改变条件：有五个场景沿用从片子里找到的规律和数值，从另外给定的新状态出发。有新画面时，LF 重新拟合：起点、数值，必要时连规律也重选。" },
   "method.eq_cap": { en: "The acceleration is the sum of a few selected terms, a learned curve if wanted, and h(t), the acceleration caused by pushes that nobody announces.", zh: "加速度 = 选出的几项 + 一条学出的曲线（可选）+ h(t)，也就是没有事先说明的推力造成的加速度。" },
 
   "method.g_h": { en: "What LF is given, and what it has to find", zh: "哪些已经给定，哪些要 LF 自己找" },
@@ -40,13 +40,13 @@ SITE.add({
   "method.u3b": { en: "Not used in teaching. In five scenes the numbers found in one film are used for a second question about the same object", zh: "训练时没有用。在五个场景里，从一段片子得到的数值会用来回答关于同一个物体的第二题" },
   "method.u4a": { en: "Four separate options: keeping several laws open; finding out by itself which films show the same object; a law or a push that changes suddenly; the learned curve", zh: "四个独立的选项：同时留着几条规律；自己判断哪些片子拍的是同一个物体；规律或推力突然改变；用学出的曲线" },
   "method.u4b": { en: "Small trials only, not in an exam", zh: "只做过小规模试验，考试没有采用" },
-  "method.u5a": { en: "A safeguard against films that were read wrongly; the ideal calculation that limits the chance of losing the true law", zh: "减轻误读片子影响的方法；限制误排真规律概率的理想算法" },
+  "method.u5a": { en: "A safeguard against films that were read wrongly; the ideal calculation that limits the chance of losing the true law", zh: "减轻误读片子影响的方法；控制误删真实规律风险的理论算法" },
   "method.u5b": { en: "Derived on paper only", zh: "只有推导" },
 
   "method.t_h": { en: "What is behind it, and where it stops", zh: "有什么依据，适用到哪里" },
   "method.t1": { en: "For a stated model of the reading error: when a missing force leaves evidence, and when it can hide as reading error.", zh: "先写明读数误差的模型，再推导：少掉的一个力什么时候会留下证据，什么时候能藏在读数误差里。" },
   "method.t2": { en: "Which laws no film can tell apart. If the hidden push may be anything at every moment, every law on the list can explain every smooth path of one moving body: the push makes up the difference in acceleration.", zh: "有些规律，看多少片子也分不清。如果隐藏的推力时时刻刻都可以任意变，清单上的每条规律就都能解释单个物体的任何一条平滑路径：加速度差多少，推力就补多少。" },
-  "method.t3": { en: "An ideal calculation keeps every law that the films do not clearly rule out. If the model of the reading error is right and the true law is a candidate, the chance of throwing the true law out is at most a limit fixed beforehand. This does not cover the programs that sit the exam: they follow one law only.", zh: "有一种理想的算法，会留下片子没有明确排除的每条规律。只要误差模型正确，而且真规律就在候选里，误排真规律的概率就不超过事先定好的上限。这个结论不适用于参加考试的程序，它们每次只选一条规律来预测。" },
+  "method.t3": { en: "An ideal calculation keeps every law that the films do not clearly rule out. If the model of the reading error is right and the true law is a candidate, the chance of throwing the true law out is at most a limit fixed beforehand. This does not cover the programs that sit the exam: they follow one law only.", zh: "有一种理想的算法，会留下片子没有明确排除的每条规律。只要误差模型正确，而且真规律就在候选里，误删真规律的概率就不超过事先定好的上限。这个结论不适用于参加考试的程序，它们每次只选一条规律来预测。" },
 
   "method.l_h":   { en: "Limits", zh: "局限" },
   "method.l1": { en: "LF chooses from a list that we write down and can add one learned curve. In a few development trials we took the true law off the list. Each time LF chose a wrong one and gave no warning.", zh: "LF 只从我们写好的清单里选，也可以再加一条学出的曲线。在开发阶段的几次试验里，我们把真规律从清单上拿掉。每一次，LF 都选了一条错的，而且没有提醒。" },
@@ -55,10 +55,10 @@ SITE.add({
   "method.t_h2": { en: "Shown on paper", zh: "推导出来的" },
   "method.t4": { en: "One object, one law: in the full design, one set of numbers serves every film of the same object. The programs that sit the exam do not do this in training yet: there every film gets numbers of its own.", zh: "同一个物体，同一条规律：按完整的设计，同一个物体的每段片子共用一组数值。参加考试的程序在训练时还没有这样做，每段片子各有各的数值。" },
   "method.t_link": { en: "The same points as drawings you can move", zh: "这几点在理论页都有可以动手操作的图" },
-  "method.w1": { en: "The wheel’s exam skipped this step. LF was given simulated positions.", zh: "轮子那场考试跳过了这一步，直接给 LF 模拟的位置。" },
-  "method.w2": { en: "The wheel’s exam started here, without the learned curve.", zh: "轮子那场考试从这里开始，没有用学出的曲线。" },
-  "method.w3": { en: "Used in the wheel’s exam. Nothing pushed after the film stopped.", zh: "轮子那场考试用了这一步。片子停住以后不再有推力。" },
-  "method.w4": { en: "Used in the wheel’s exam. No new pictures came, so nothing was fitted again.", zh: "轮子那场考试用了这一步。没有新画面，所以没有重新拟合。" },
+  "method.w1": { en: "Skipped in the wheel’s exam: positions were simulated.", zh: "轮子的考试跳过这一步，直接给模拟的位置。" },
+  "method.w2": { en: "Used in the wheel’s exam, without the learned curve.", zh: "轮子的考试用了，没有用学出的曲线。" },
+  "method.w3": { en: "Used in the wheel’s exam, with no push after the stop.", zh: "轮子的考试用了，停片以后没有推力。" },
+  "method.w4": { en: "Used in the wheel’s exam, without fitting again.", zh: "轮子的考试用了，中途没有重新拟合。" },
   "method.t_h3": { en: "Chosen by design, not proved", zh: "设计选择，不是证明出来的" },
   "method.t5": { en: "One law, however time is cut: hand over the full state at the cut, keep the law and the pushes, add no new pictures, and the forecast goes on along the same path. Neither choice shows that the law is right.", zh: "无论在哪一步分段，都是同一条规律：停下时保留完整的状态，规律和推力不变，又没有新画面，预测就沿着同一条路径走下去。这两条都不能说明规律是对的。" },
   "method.g_key": { en: "A <b>kind</b> has one form of law. An <b>object</b> of that kind has its own fixed numbers, called parameters. A <b>film</b> records one run: one start and the pushes that follow. Some scenes have two bodies.", zh: "<b>种类</b>决定规律的形式；同一种类里，每个<b>物体</b>有自己固定的数值，叫做参数；一段<b>片子</b>记录一次运动：一个起点，加上随后的推力。有的场景里有两个物体。" },
@@ -80,6 +80,6 @@ SITE.add({
   "fits.q": { en: "Displacement q", zh: "位移 q" },
   "fits.r": { en: "Reading minus path, enlarged", zh: "读数减去路径（放大）" },
   "fits.x": { en: "step 24", zh: "第 24 步" },
-  "fits.cap": { en: "How step 2 tells two candidates apart, in one example made by us. Both curves are fitted to the same dots, each with the start, speed and strength that suit it best. The dots lie on the path of the cubic spring, with small offsets set by hand. The band is the typical miss (root mean square). The first displacement is the unit. LF did not make this choice, and larger reading errors would make the two harder to tell apart.", zh: "用我们自己做的一个例子，看第 2 步怎样分辨两条候选规律。两条曲线拟合的是同一组点，起点、速度和强弱都取对自己最有利的。这些点取自三次方弹簧的路径，再加上手工设定的小偏移。浅色带是典型偏差（均方根）。位移以开始时的位移为单位。这不是 LF 做出的选择；读数误差越大，这两条就越难分开。" },
-  "fits.h": { en: "Step 2 in one example: the same readings, two candidates", zh: "用一个例子看第 2 步：同一组读数，两条候选" }
+  "fits.cap": { en: "How step 2 tells two candidates apart, in one example made by us. Both curves are fitted to the same dots, each with the start, speed and strength that suit it best. The dots lie on the path of the cubic spring, with small offsets set by hand. The band is the typical miss (root mean square). The first displacement is the unit. LF did not make this choice, and larger reading errors would make the two harder to tell apart.", zh: "用我们自己做的一个例子，看第 2 步怎样分辨两条候选规律。两条曲线拟合的是同一组点，分别拟合初始位置、初速度和弹力系数。这些点取自三次方弹簧的路径，再加上手工设定的小偏移。浅色带是典型偏差（均方根）。位移以开始时的位移为单位。这不是 LF 做出的选择；读数误差越大，这两条就越难分开。" },
+  "fits.h": { en: "Step 2 in one example: the same readings, two candidates", zh: "用一个例子看第 2 步：同一组读数，两条候选规律" }
 });

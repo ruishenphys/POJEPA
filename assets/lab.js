@@ -540,7 +540,7 @@
       });
       byId("describe").textContent = phrase(scene(),at(step),axis(),...values);
       const ranges = (key,spans) => spans?.length && phrase(text(key),
-        ...spans.map(([a,b]) => at(a)+(zh() ? "至" : " to ")+at(b)));
+        ...spans.map(([a,b]) => zh() ? "第 "+a+" 至 "+b+" 步" : at(a)+" to "+at(b)));
       byId("push-times").textContent = phrase(ranges("lab.scheduled",pulses[name]),
         ranges("lab.manual",manualPushes()));
     }

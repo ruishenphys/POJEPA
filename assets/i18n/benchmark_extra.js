@@ -38,7 +38,7 @@ SITE.add({
   "judge.lower": { en: "Nearest wrong law", zh: "拟合最好的错误规律" },
   "judge.line": { en: "Forecast error", zh: "预测误差" },
   "judge.ref": { en: "Reference program", zh: "参照程序" },
-  "judge.caption": { en: "The black line and the mark on the ruler show the same forecast error; dashed is the second object. We set the marks of the reference program and of the wrong law by hand.", zh: "黑线和尺上的圆圈表示同一个预测误差，虚线是第二个物体。参照程序和错误规律的标记由我们手工设定，只作示意。" },
+  "judge.caption": { en: "The black line and the mark on the ruler show the same forecast error; dashed is the second object. “Nearest wrong law” means the one that fits this single film best. We set the marks of the reference program and of the wrong law by hand.", zh: "黑线和尺上的圆圈表示同一个预测误差，虚线是第二个物体。“拟合最好的错误规律”只针对这一段片子。参照程序和错误规律的标记由我们手工设定，只作示意。" },
   "judge.alt": { en: "The black line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.", zh: "黑线在 0 到 25 像素的刻度上表示预测误差，10 像素处有一条线。菱形在 5 像素处，标出参照程序的误差；方形在 20 像素处，标出拟合最好的错误规律的误差。" },
   "judge.rules": { en: "The cart, thrown ball, two pucks and collision must meet all six conditions. Other figures are reported but do not affect the verdict.", zh: "小车、抛球、两个冰球和碰撞这四个场景都要满足六项条件才算通过。其他数字随结果列出，不影响判定。" },
   "judge.open": { en: "More than one law can fit what was seen. A model may say so and must still predict a position. A missing forecast counts as no movement.", zh: "有时，多条规律都符合片子中的运动。模型可以说明这一点，但仍要预测位置。没有预测，就按物体停在原地计分。" },
@@ -74,7 +74,7 @@ SITE.add({
   "judge.pixels": { en: "On each question, be right in at least four out of five films, for every kind of object.", zh: "每道题、每种物体，都要在至少五分之四的片子里预测正确。" },
   "judge.better": { en: "On Q2, be right in at least 25 percentage points more films than each wrong law set against it. The wrong laws are fitted to the same films.", zh: "第二题中，逐一与每条用来对照的错误规律比较，模型答对的比例都要至少高出 25 个百分点。这些错误规律也用同样的片子拟合。" },
   "judge.apart": { en: "Give two laws different names when Q2 can tell them apart: right in more than 55 % of the films of these two kinds.", zh: "如果第二题能区分两条规律，模型也要把它们认成不同的规律：这两种物体的片子里，认对的要超过 55%。" },
-  "judge.other": { en: "Second, third, fifth and sixth condition: the one-sided 95 % bound has to meet the cutoff, not only the measured value. For the beads the conditions become final when their exam is set. The spring is judged by ratios instead: on Q2, LF’s error 32 steps after the release, divided by that of an ordinary spring fitted to the same films; lower is better. Its full list of conditions is not on this page yet.", zh: "第二、三、五、六项要求单侧 95% 界也达到门槛，光是实测值达到还不够。珠子的条件要到考卷定稿时才最终确定。弹簧改用误差之比来判定：第二题看松手后第 32 步，用 LF 的误差除以在同样片子上拟合出来的普通弹簧的误差，越小越好。弹簧的全部条件还没有列在这里。" },
+  "judge.other": { en: "For conditions 2, 3, 5 and 6 the one-sided 95 % bound has to meet the cutoff, not only the measured value: the upper bound where a maximum is set, the lower bound where a minimum is set. Such a bound allows for the chance of the draw. For the beads the conditions become final when their exam is set. The spring is judged by ratios instead: on Q2, LF’s error 32 steps after the release, divided by that of an ordinary spring fitted to the same films; lower is better. Its full list of conditions is not on this page yet.", zh: "第 2、3、5、6 项还要检查单侧 95% 置信界是否达标：设上限的看上界，设下限的看下界。这样是为了把抽样的偶然性算进去。珠子的条件要到考卷定稿时才最终确定。弹簧改用误差之比来判定：第二题看松手后第 32 步，用 LF 的误差除以在同样片子上拟合出来的普通弹簧的误差，越小越好。弹簧的全部条件还没有列在这里。" },
 
   "paper.exit": { en: "Scoring stops at step 20 while the ball is still in the picture.", zh: "计分到第 20 步为止，此时球还在画面内。" },
   "paper.swap": { en: "Other wheels turning faster", zh: "改看其他转得更快的轮子" },
@@ -103,7 +103,7 @@ SITE.add({
   "entry.q2Heading": { en: "How Q2 gives the starting conditions", zh: "第二题怎样给出初始条件" },
   "paper.axes": { en: "See all six changes", zh: "查看六个方向的图解" },
 
-  "paper.testLead": { en: "Control programs test the exam before use. Those with deliberate faults must fail. Each kind of object follows one form of law, such as pull proportional to stretch. Its numbers (parameters) can vary. The reference program, given the three true forms, must pass. It knows how parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.", zh: "考模型前，先用对照程序检验考卷。预设了错误的对照程序必须被淘汰。同类物体的规律形式相同，例如拉力与伸长量成正比。规律中的数值叫参数，因物体而异。参照程序已知三种真实的规律形式，必须通过考试。它知道参数怎样变化、物体通常怎样受推，仍要自己判断片子里物体的种类、参数和所受的推力。" },
+  "paper.testLead": { en: "Control programs test the exam before use. The exam must reject the named ones with deliberate faults; other wrong laws can still pass. Each kind of object follows one form of law, such as pull proportional to stretch. Its numbers (parameters) can vary. The reference program, given the three true forms, must pass. It knows how parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.", zh: "考模型前，先用对照程序检验考卷。考卷必须排除指定的、故意写错的对照程序；其他错误规律仍可能过关。同类物体的规律形式相同，例如拉力与伸长量成正比。规律中的数值叫参数，因物体而异。参照程序已知三种真实的规律形式，必须通过考试。它知道参数怎样变化、物体通常怎样受推，仍要自己判断片子里物体的种类、参数和所受的推力。" },
   "entry.read": { en: "Training films show all three kinds of object in 256 × 256 pictures. LF is told how many objects there are and how they can move.", zh: "训练片子中有三种物体，画面大小为 256 × 256。LF 还会获知物体的数量和运动方式。" },
 
   "demo.laws": { en: "We calculate the curves from the spring equations. We fit one number (a parameter), the ordinary spring’s frequency, to the positions from step −24 to the stop. Both forecasts use this fit. At zero, Q1 continues from the stop and Q2 starts from rest elsewhere. In each question both laws start with the same position and speed.", zh: "曲线由弹簧方程算出。只拟合一个参数，即普通弹簧的振动频率。用第 −24 步到停片时的位置找出最合适的频率，两题都用这个值。第 0 步，第一题接着运动，第二题换个位置从静止开始。每题中，两条规律的初始位置和速度都相同。" },
@@ -164,7 +164,7 @@ SITE.add({
   "entry.results": { en: "Results", zh: "结果页" },
   "paper.wheelClock": { en: "32 steps after each film stops", zh: "每段片子停片后第 32 步" },
   "paper.collisionClock": { en: "32 steps after each release", zh: "每次松手后第 32 步" },
-  "paper.throw": { en: "A faster throw", zh: "抛得更快" },
+  "paper.throw": { en: "Another throw, faster and in another direction", zh: "再抛一次，速度和方向都变" },
   "paper.required": { en: "Drawings · requirements for using the exam", zh: "示意图 · 考卷使用前必须满足的要求" },
   "judge.named": { en: "Each scene names a <b>wrong law</b> that must fail Q1 for the wheel or Q2 for the other scenes.", zh: "每个场景都指定一条<b>错误规律</b>，考卷必须能识别这种错误。轮子用第一题，其余场景用第二题。" },
   "judge.nearest": { en: "The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.", zh: "每段片子都要从错误规律中找出与观测最吻合的一条，称为<b>拟合最好的错误规律</b>。" },

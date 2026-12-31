@@ -76,7 +76,7 @@
         <span id="lab-note" data-i18n="lab.drawing">Motion is calculated from the equations. One step is one interval of simulated time.</span>
         <span id="hit-terms" hidden data-i18n="meaning.collision">Closing speed tells how fast the beads approach along the ring. Parting speed tells how fast they separate. Parting speed divided by closing speed gives the share kept.</span>
       </p>
-      <p id="lab-transition" class="small muted" data-i18n="lab.transition">Change the drawing here. The clips below always use preset starts.</p>
+      <p id="lab-transition" class="small muted" data-i18n="lab.transition">This drawing has an adjustable start. The clips below always use preset starts, whatever the sliders say.</p>
       <p class="small" data-i18n="lab.peers">Three laws side by side. Colours only tell them apart; none of them is the wrong one here.</p>
       <p class="intro" id="lab-task" data-i18n="task.wheel">Press “Reset”. Which wheel turns clockwise from step 36 to step 64?</p>
       <div class="settings">
@@ -159,7 +159,7 @@
   <section id="comparison">
     <h2 data-i18n="compare.clips">Compare preset clips</h2>
     <p class="small muted" data-i18n="clip.note">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
-    <p class="small muted"><span data-i18n="scenes.how">Each row shares a start and any pushes.</span> <span data-i18n="path.source">Curves use the positions calculated for the clips. Vertical lines mark the current step.</span></p>
+    <p class="small muted"><span data-i18n="scenes.how">Each row shares a start and any pushes.</span> <span data-i18n="path.source">Curves use the positions calculated for the clips. Symbols mark the current positions; where the axis counts steps, a vertical line marks the current step.</span></p>
     <a id="system-picker" href="#scenes" hidden><span data-i18n="compare.change">Change scene</span> ↑</a>
   </section>
 
@@ -395,7 +395,7 @@
           <p data-i18n="scenes.thrown_ball.hidden">How strong gravity is in this picture, how strong the drag is, and which law holds.</p>
           <p class="small" data-i18n="compare.noPush">This scene has no pushes.</p>
           <h4 data-i18n="scenes.lab_q2">The second exam question</h4>
-          <p data-i18n="exam.q2.thrown_ball">Throw the ball faster. Count 20 steps from this throw.</p>
+          <p data-i18n="exam.q2.thrown_ball">Throw the ball again, faster and in another direction. Count 20 steps from this throw.</p>
         </div>
       </div>
       <div class="planned-list">
@@ -526,7 +526,7 @@
       <figure data-law="C">
         <video muted loop playsinline controls preload="none" width="512" height="512"
           src="../assets/media/scenes/collision_C.mp4" poster="../assets/media/scenes/collision_C.jpg" data-i18n-aria="law.collision.C" aria-label="The faster the hit, the smaller the share kept"></video>
-        <figcaption id="collision-C"><b data-i18n="law.collision.C">The faster the hit, the smaller the share kept</b>
+        <figcaption id="collision-C"><b data-i18n="law.collision.C">The faster the hit, the smaller the share of closing speed kept</b>
           <span class="equation">w′ = (1 − c w) w</span>
         </figcaption>
       </figure>

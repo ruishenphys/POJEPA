@@ -28,7 +28,7 @@ SITE.add({
   "lab.ratio": { en: "Mass ratio (upper ÷ lower)", zh: "质量比（上方冰球 ÷ 下方冰球）" },
   "lab.push": { en: "Hold to push", zh: "按住推" },
   "lab.reset": { en: "Reset", zh: "重置" },
-  "lab.caption": { en: "The drawings and curves follow the equations above. The vertical line marks the current step.", zh: "图和曲线都按上面的方程画出。竖线标出当前这一步。" },
+  "lab.caption": { en: "The drawings and curves follow the equations above. Symbols mark the current positions; where the axis counts steps, a vertical line marks the current step.", zh: "图和曲线都按上面的方程画出。符号标出当前位置；横轴是步数的图上，竖线标出当前这一步。" },
   "lab.wheel.y": { en: "Wheel angle (°)", zh: "轮子转角（°）" },
   "lab.spring.y": { en: "Displacement (% of picture width)", zh: "位移（占画面宽度的百分比）" },
   "lab.incline.y": { en: "Position on slope (% of picture width)", zh: "沿斜面的位置（占画面宽度的百分比）" },
@@ -64,7 +64,7 @@ SITE.add({
   "path.heavy": { en: "Heavier puck", zh: "较重的冰球" },
   "path.height": { en: "Height", zh: "高度" },
   "path.gap": { en: "Largest distance now", zh: "各片中同一标记的最大间距" },
-  "path.source": { en: "Curves use the positions calculated for the clips. Vertical lines mark the current step.", zh: "曲线按演示片中的位置绘制，竖线标出当前这一步。" },
+  "path.source": { en: "Curves use the positions calculated for the clips. Symbols mark the current positions; where the axis counts steps, a vertical line marks the current step.", zh: "曲线按演示片中的位置绘制。符号标出当前位置；横轴是步数的图上，竖线标出当前这一步。" },
   "path.arc": { en: "Zero is at three o’clock. Count anticlockwise, including full turns.", zh: "轮缘最右端对应零度，逆时针为正，转满一圈后继续计数。" },
   "path.width": { en: "Same mark across clips · 100% = picture width", zh: "间距按画面宽度的百分比表示。" },
   "path.both": { en: "Same puck across clips · 100% = picture width", zh: "比较同一冰球的位置，间距按画面宽度的百分比表示。" }
@@ -188,6 +188,6 @@ SITE.add({
   "lab.incline.speed": { en: "Velocity along the slope, uphill positive (% of picture width per step)", zh: "沿斜面的速度（上坡为正，每步占画面宽度的百分比）" }
 });
 SITE.add({
-  "lab.transition": { en: "Change the drawing here. The clips below always use preset starts.", zh: "这里调节的是示意图。下面的演示片始终使用预设的初始条件。" },
+  "lab.transition": { en: "This drawing has an adjustable start. The clips below always use preset starts, whatever the sliders say.", zh: "这幅示意图的起点可以调。下面的演示片用预设的起点，不随滑块改变。" },
   "compare.noPush": { en: "This scene has no pushes.", zh: "这个场景没有推力。" }
 });

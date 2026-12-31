@@ -125,7 +125,7 @@
       return Math.abs(ends[0] - ends[1]) / PIXEL;
     });
     slider.step = on ? .5 : 1; slider.value = half; name.textContent = t("step"); button.textContent = t(on ? "pause" : "play");
-    says.innerHTML = t("apart").replace("{n}", half % 1 ? half.toFixed(1) : half).replace("{a}", gaps[0].toFixed(1)).replace("{b}", gaps[1].toFixed(1));
+    says.innerHTML = t("apart").replace("{n}", half % 1 ? half.toFixed(1) : half).replace("{a}", gaps[0].toFixed(1)).replace("{b}", gaps[1].toFixed(1)) + (half > 32 ? t("beyond") : "");
   }
   function run(now) {
     asked = 0;

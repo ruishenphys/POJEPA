@@ -40,7 +40,7 @@ SITE.add({
   "exam.q2.wheel": { en: "Use films of other, faster wheels. Count 32 steps from the stop in each film.", zh: "改看其他转得更快的轮子，预测每段片子停下后第 32 步的位置。" },
   "exam.q2.spring": { en: "Release the spring from rest at another position. Count 32 steps from release.", zh: "换个位置，从静止状态释放。从松手时算起，预测第 32 步的位置。" },
   "exam.q2.incline": { en: "Change the slope and increase the starting speed. Count 24 steps from the restart.", zh: "换个坡度，提高初速度。从重新出发时算起，预测第 24 步的位置。" },
-  "exam.q2.thrown_ball": { en: "Throw the ball faster. Count 20 steps from this throw.", zh: "把球抛得更快。从这次抛出时算起，预测第 20 步的位置。" },
+  "exam.q2.thrown_ball": { en: "Throw the ball again, faster and in another direction. Count 20 steps from this throw.", zh: "再抛一次，速度更快，方向也变。从这次抛出时算起，预测第 20 步的位置。" },
   "exam.q2.two_pucks": { en: "Both pucks start again from rest at step 0 and get the same long push. LF is told when it begins and ends, and one puck’s speed when it ends. Where is the other puck at step 48, counted from the restart? Only that puck is scored.", zh: "第 0 步，两个冰球从静止重新出发，同时受到持续较久的同一次推力。LF 知道推力何时开始、何时结束，也知道结束时其中一个冰球的速度。从重新出发算起，第 48 步时另一个冰球在哪里？只计这一个冰球的位置。" },
   "exam.q2.collision": { en: "Release twice for one slow and one fast collision. Count 32 steps from each release.", zh: "分两次释放珠子，让它们一次低速碰撞，一次高速碰撞。每次都从松手时算起，预测第 32 步的位置。" },
   "exam.w.wheel": { en: "One and the same law for all wheels (first question)", zh: "所有轮子共用一条规律（第一题）" },
@@ -60,7 +60,7 @@ SITE.add({
   "exam.d6_h": { en: "Occlusion", zh: "遮挡" },    "exam.d6_p": { en: "An object is briefly hidden from view, then reappears. Planned.", zh: "物体暂时被挡住，随后重新出现。计划中。" },
 
   "exam.t_h":   { en: "The exam is tested first", zh: "先考考卷自己" },
-  "exam.t_p": { en: "Before a model takes the exam, the programs with deliberate faults must fail. The reference program, given the three true forms, must pass.", zh: "考模型前，故意引入错误的程序必须被淘汰，参照程序（已知三种真实规律的形式）必须通过。" },
+  "exam.t_p": { en: "Before a model takes the exam, the exam must reject the control programs named here. Other wrong laws can still pass. The reference program, given the three true forms, must pass.", zh: "考模型前，考卷必须排除这里列出的对照程序；其他错误规律仍可能过关。参照程序（已知三种真实规律的形式）必须通过。" },
   "exam.t1": { en: "Moves straight on at constant speed", zh: "沿原方向匀速运动" },
   "exam.t2": { en: "Copies the most similar film", zh: "照搬最相似的片子" },
   "exam.t3": { en: "Knows the law’s form but averages its parameters across objects", zh: "已知规律形式，但对所有物体都用同一组平均参数" },

@@ -73,7 +73,7 @@ SITE.add({
   "law.two_pucks.C":   { en: "Dry friction", zh: "干摩擦" },
   "law.collision.A": { en: "A hit keeps all of the closing speed", zh: "碰后分开得和碰前靠近时一样快" },
   "law.collision.B": { en: "Every hit keeps the same share of the closing speed", zh: "每次碰撞，分离速度与接近速度之比都相同" },
-  "law.collision.C": { en: "The faster the hit, the smaller the share kept", zh: "撞得越快，这个比例越小" },
+  "law.collision.C": { en: "The faster the hit, the smaller the share of closing speed kept", zh: "撞得越快，分离速度与接近速度之比越小" },
 
   "clip.note":     { en: "Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.",
                      zh: "这是仿真器为本页单独画的演示片，不是数据集或考卷里的片子，也不是模型的预测。" },
@@ -83,7 +83,7 @@ SITE.add({
   "meta.method": { en: "LF chooses a law from the film it has seen and then predicts with it, step by step.", zh: "LF 先从看到的片子里选出一条规律，再用它一步一步往后预测。" },
   "meta.systems": { en: "Six systems of mechanics, one scene of each. Three objects look alike and obey different laws.", zh: "六个力学系统，目前每个系统一个场景。三种物体长得一样，遵守的规律不同。" },
   "meta.benchmark": { en: "What the physics exam asks in six systems, how an answer is judged, and an empty scoreboard.", zh: "物理考卷在六个系统里考什么，答案怎么评判，还有一张空的评测结果表。" },
-  "meta.results": { en: "One scene judged so far: the wheel, from simulated positions, with the main conditions and what the result does not show.", zh: "目前考完一个场景：轮子，输入是模拟的位置。列出主要条件，也写明这项成绩还不能说明什么。" },
+  "meta.results": { en: "The wheel’s exam, from simulated positions: the main conditions, what came out, and what the result does not show.", zh: "轮子的考试，输入是模拟的位置：列出主要条件和结果，也写明这项成绩有哪些局限。" },
   "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" },
   "alt.wheel": { en: "The mark on the rim at successive angles.", zh: "轮缘上的标记依次转过不同的角度。" },
   "alt.spring": { en: "The disc at several points along its straight track.", zh: "圆盘在直轨道上的几个位置。" },
