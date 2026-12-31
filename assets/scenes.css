@@ -1,3 +1,4 @@
+@layer base {
 /* The selected picture leads to both views of its scene. */
 .hero { padding: 1.375rem 0 0; }
 .hero h1 { margin-bottom: 0; }
@@ -70,7 +71,7 @@ main > section > h3 { font-size: 1.125rem; margin: 1rem 0 .25rem; }
 .system-panel .clue { margin: .25rem 0; max-width: 55rem; color: var(--ink-2); }
 .guides:not([hidden]) { display: inline-flex; flex: none; align-items: center; min-height: 44px; gap: .625rem;
   border-radius: var(--r-2); background: var(--accent-soft); border: 1px solid var(--accent-light);
-  padding: .35rem .8rem; cursor: pointer; color: var(--accent); font-weight: 700; font-size: .9375rem; }
+  padding: .35rem .8rem; cursor: pointer; color: var(--link); font-weight: 700; font-size: .9375rem; }
 .guides:hover, .guides:has(:checked) { border-color: var(--accent); }
 .guides input { appearance: none; position: relative; cursor: pointer; margin: 0;
   width: 38px; height: 22px; border-radius: var(--r-pill); background: var(--muted); }
@@ -83,10 +84,10 @@ main > section > h3 { font-size: 1.125rem; margin: 1rem 0 .25rem; }
   .guides input { appearance: auto; }
   .guides input::after { content: none; }
 }
-.system-panel .guide-note { margin: .35rem 0; color: var(--accent); }
+.system-panel .guide-note { margin: .35rem 0; color: var(--ink); }
 #films, .scene-info { margin: 0; max-width: none; }
 #films { margin-top: .625rem; }
-#films summary, .scene-info summary { font-weight: 700; cursor: pointer; color: var(--accent);
+#films summary, .scene-info summary { font-weight: 700; cursor: pointer; color: var(--link);
   padding: .85rem 0; line-height: 1.45; }
 #films summary:hover, .scene-info summary:hover { text-decoration: underline; }
 @media (max-width: 50rem) {
@@ -150,7 +151,7 @@ main > section > h3 { font-size: 1.125rem; margin: 1rem 0 .25rem; }
 
 /* The laboratory */
 #lab h2 { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem 1rem; }
-.eyebrow { font-size: 1rem; color: var(--accent); border-right: 1px solid var(--line-strong); padding-right: 1rem; }
+.eyebrow { font-size: 1rem; color: var(--ink); border-right: 1px solid var(--line-strong); padding-right: 1rem; }
 #lab .intro { max-width: none; margin: 0 0 .625rem; }
 #experiment { margin-top: .5rem; }
 .settings { padding: .75rem 1rem; background: var(--panel); border-radius: var(--r-2); }
@@ -168,7 +169,7 @@ main > section > h3 { font-size: 1.125rem; margin: 1rem 0 .25rem; }
 #choice { grid-column: 1/-1; min-width: 0; }
 #experiment button:hover, #choice:hover { border-color: var(--accent); }
 #experiment #run { background: var(--accent); border-color: var(--accent); color: white; min-width: 5em; }
-#experiment button[aria-pressed=true], #experiment #push:active { color: var(--accent); background: var(--accent-soft); border-color: currentColor; }
+#experiment button[aria-pressed=true], #experiment #push:active { color: var(--link); background: var(--accent-soft); border-color: currentColor; }
 #push { user-select: none; touch-action: none; }
 #experiment figure { margin: .75rem 0; }
 .plots { container-type: inline-size; display: grid; grid-template-columns: 44% minmax(0,1fr); align-items: center; gap: 1.5rem; }
@@ -213,7 +214,7 @@ main > section > h3 { font-size: 1.125rem; margin: 1rem 0 .25rem; }
   #experiment #first-push { max-width: 43%; }
   #puck-check > span { text-wrap: balance; }
 }
-#ratio-value { color: var(--accent); font-variant-numeric: tabular-nums; }
+#ratio-value { color: var(--ink); font-variant-numeric: tabular-nums; }
 .timeline { flex: 1 1 17rem; font-size: var(--fs-sm); }
 .timeline input { flex: 1; min-width: 0; }
 .timeline output { min-width: 5.5em; text-align: right; }
@@ -317,7 +318,7 @@ html[data-lang="zh"] .triple-bar output::after { content: " " attr(data-unit); }
 .to-top:not(.is-on) { visibility: hidden; }
 [data-triple] .show-all { grid-column: 1/-1; justify-self: center; font: inherit; font-weight: 600;
   border: 1px solid var(--accent); border-radius: 6px; padding: .375rem 1rem; min-height: 44px;
-  color: var(--accent); background: var(--accent-soft); cursor: pointer; }
+  color: var(--link); background: var(--accent-soft); cursor: pointer; }
 [data-triple] .show-all:hover { text-decoration: underline; }
 
 .hit-controls:not([hidden]) { display: flex; flex-wrap: wrap; gap: .375rem; }
@@ -391,4 +392,5 @@ html[data-lang="zh"] .triple-bar output::after { content: " " attr(data-unit); }
 @media (max-width: 23rem) {
   [data-law] figcaption { grid-template-columns: 2rem 1fr; row-gap: .1rem; }
   [data-law] .equation { grid-column: 2; }
+}
 }

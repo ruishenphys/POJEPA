@@ -109,7 +109,7 @@
       const film = state.mode === "fast" ? "" : `<rect class="w-film" x="${x(0)}" y="12" width="${x(1) - x(0)}" height="${H - 50}"/>` +
         (x(1) - x(0) > 60 ? text(x(0) + 6, 28, t("tw_seen"), 'class="soft"') : "");
       const marks = range(0, end, end > 1 ? end : 2).filter(v => end < 5 || v === end || (v % 2 === 0 && v < end - (W < 420 ? 1 : 0))).map(v => text(x(v), H - 20, v, 'text-anchor="middle"')).join("");
-      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 1 ? gap.toFixed(1) : Math.round(gap);
+      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 3 ? gap.toFixed(1) : Math.round(gap);
       const bracket = at === end && gap >= 2 ? `<path class="w-gap" d="M${x(end) + 5} ${y(a(end))}V${y(b(end))}"/>` + text(x(end) + 12, (y(a(end)) + y(b(end))) / 2 + 6, share + " %", 'class="w-gap-num"') : "";
       plot.innerHTML = svg(W, H, t("tw_plot"), film + `<path class="w-axis" d="M58 12V${H - 38}H${right}"/>` + marks +
         range(0, Math.floor(top / step) * step, Math.floor(top / step)).map(v => text(50, y(v) + 5, v, 'text-anchor="end"')).join("") +
@@ -156,7 +156,7 @@
         c.button.setAttribute("aria-checked", on[name]);
         c.button.textContent = t(on[name] ? "g_fixed" : "g_broken");
         c.button.setAttribute("aria-label", t("g_" + name) + ": " + c.button.textContent);
-        c.words.said = t("g_" + name + (on[name] ? "_on" : "_off"));
+        c.words.textContent = t("g_" + name + (on[name] ? "_on" : "_off"));
         c.pic.parentElement.classList.toggle("is-off", !on[name]);
       }
       const both = !on.data;      // the films leave two laws open
@@ -297,7 +297,7 @@
       left.innerHTML = svg(W, H + low, t("di_left"), `<path class="w-axis" d="M44 26V${H - 24}H${W - 14}M44 ${y(1).toFixed(1)}h-5"/>` + [0, 1].map(v => text(35, y(v) + 5, v, 'text-anchor="end"')).join("") + text(8, 16, t("di_speed"), 'class="soft"') + text(W - 14, H - 6, t("time"), 'text-anchor="end" class="soft"') +
         `<path class="s-true" d="${line(xs.map(v => [v, truth(v)]), x, y)}"/><path class="s-twin" d="${line(xs.map(v => [v, speed(v)]), x, y)}"/>` +
         `<circle class="w-now" r="5" cx="${x(0)}" cy="${y(truth(0))}"/><circle class="w-now twin" r="5" cx="${x(0)}" cy="${y(speed(0))}"/>` +
-        `<path class="w-axis" d="M44 ${z(.2)}V${z(-.2)}"/><path class="w-cut" d="M44 ${z(0)}H${W - 14}"/>` + [-20, 0, 20].map(v => text(38, z(v / 100) + 5, signed(v), 'text-anchor="end"')).join("") + text(8, H + 10, t("di_gap"), 'class="soft"') + (any ? "" : text(x(worst) + (worst > .8 ? -9 : 11), z(speed(worst) - truth(worst)) + (speed(worst) < truth(worst) ? 15 : -7), miss.toFixed(miss < 1 ? 1 : 0) + " %", `text-anchor="${worst > .8 ? "end" : "start"}" class="w-gap-num"`)) + `<path class="s-twin solid" d="${line(xs.map(v => [v, speed(v) - truth(v)]), x, z)}"/>` +
+        `<path class="w-axis" d="M44 ${z(.2)}V${z(-.2)}"/><path class="w-cut" d="M44 ${z(0)}H${W - 14}"/>` + [-20, 0, 20].map(v => text(38, z(v / 100) + 5, signed(v), 'text-anchor="end"')).join("") + text(8, H + 10, t("di_gap"), 'class="soft"') + (any ? "" : text(x(worst) + (worst > .8 ? -9 : 11), z(speed(worst) - truth(worst)) + (speed(worst) < truth(worst) && miss < 10 ? 15 : speed(worst) < truth(worst) ? 5 : -7), (speed(worst) < truth(worst) ? "−" : "") + miss.toFixed(miss < 1 ? 1 : 0) + " %", `text-anchor="${worst > .8 ? "end" : "start"}" class="w-gap-num"`)) + `<path class="s-twin solid" d="${line(xs.map(v => [v, speed(v) - truth(v)]), x, z)}"/>` +
         (any ? "" : `<path class="w-gap" d="M${x(worst) + (worst ? 0 : 2)} ${z(0)}V${z(speed(worst) - truth(worst))}"/><circle class="w-now twin" r="4.5" cx="${x(worst) + (worst ? 0 : 2)}" cy="${z(speed(worst) - truth(worst))}"/>`));
       /* constant pushes jump upright at each joint */
       const steps = any ? xs.map(v => [v, push(v)]) : range(0, k - 1, k - 1 || 1).slice(0, k).flatMap(j => [[j / k, (joints[j + 1] - joints[j]) * k], [(j + 1) / k, (joints[j + 1] - joints[j]) * k]]);
@@ -313,7 +313,7 @@
   }
 
   /* ---------- 6. Result 4: the true law stays among the open ones ---------- */
-  /* [loss, answer] of five laws for start speeds 1.0, 1.1, ... 4.0 of the second film; tools/figures/open_laws.py */
+  /* [loss, answer] of five laws for start speeds 1.0, 1.1, ... 4.0 of the second film */
   const OPEN = [[[0.01,3.909],[0.0,3.813],[0.0,3.625],[0.0,3.306],[0.01,2.868]],[[0.09,3.905],[0.02,3.808],[0.0,3.625],[0.02,3.321],[0.09,2.909]],[[0.33,3.9],[0.08,3.803],[0.0,3.625],[0.08,3.338],[0.31,2.955]],[[0.72,3.896],[0.18,3.798],[0.0,3.625],[0.17,3.355],[0.63,3.002]],[[1.27,3.891],[0.31,3.793],[0.0,3.625],[0.28,3.372],[1.03,3.05]],[[1.98,3.887],[0.48,3.788],[0.0,3.625],[0.41,3.389],[1.48,3.096]],[[2.85,3.882],[0.68,3.783],[0.0,3.625],[0.56,3.405],[1.94,3.139]],[[3.87,3.878],[0.92,3.777],[0.0,3.625],[0.71,3.421],[2.4,3.179]],[[5.05,3.873],[1.18,3.772],[0.0,3.625],[0.88,3.435],[2.86,3.216]],[[6.39,3.869],[1.48,3.767],[0.0,3.625],[1.04,3.449],[3.3,3.251]],[[7.89,3.864],[1.8,3.762],[0.0,3.625],[1.21,3.462],[3.73,3.283]],[[9.54,3.86],[2.15,3.757],[0.0,3.625],[1.37,3.474],[4.14,3.312]],[[11.35,3.855],[2.53,3.752],[0.0,3.625],[1.53,3.486],[4.52,3.339]],[[13.32,3.851],[2.93,3.747],[0.0,3.625],[1.69,3.497],[4.89,3.364]],[[15.45,3.846],[3.35,3.742],[0.0,3.625],[1.85,3.507],[5.23,3.387]],[[17.73,3.842],[3.8,3.737],[0.0,3.625],[2.01,3.517],[5.56,3.409]],[[20.17,3.837],[4.27,3.732],[0.0,3.625],[2.16,3.526],[5.87,3.429]],[[22.77,3.832],[4.75,3.727],[0.0,3.625],[2.3,3.534],[6.17,3.448]],[[25.53,3.828],[5.26,3.722],[0.0,3.625],[2.45,3.542],[6.44,3.465]],[[28.44,3.823],[5.78,3.717],[0.0,3.625],[2.59,3.55],[6.71,3.481]],[[31.51,3.819],[6.33,3.712],[0.0,3.625],[2.72,3.557],[6.96,3.497]],[[34.74,3.814],[6.88,3.708],[0.0,3.625],[2.85,3.564],[7.2,3.511]],[[38.13,3.81],[7.46,3.703],[0.0,3.625],[2.98,3.571],[7.42,3.525]],[[41.67,3.805],[8.05,3.698],[0.0,3.625],[3.11,3.577],[7.64,3.538]],[[45.37,3.801],[8.66,3.694],[0.0,3.625],[3.23,3.583],[7.85,3.55]],[[49.23,3.796],[9.28,3.689],[0.0,3.625],[3.35,3.589],[8.04,3.561]],[[53.24,3.792],[9.91,3.685],[0.0,3.625],[3.46,3.595],[8.23,3.572]],[[57.41,3.787],[10.56,3.68],[0.0,3.625],[3.58,3.6],[8.41,3.583]],[[61.74,3.783],[11.22,3.676],[0.0,3.625],[3.68,3.605],[8.58,3.593]],[[66.23,3.778],[11.89,3.671],[0.0,3.625],[3.79,3.61],[8.74,3.602]],[[70.88,3.774],[12.58,3.667],[0.0,3.625],[3.89,3.615],[8.9,3.611]]];
   function open(host) {
     const limit = Math.log(20), names = ["op_0", "op_1", "op_2", "op_3", "op_4"];
@@ -354,15 +354,17 @@
       number.words();
       let fits = 0;
       films.innerHTML = starts.map((w, f) => {
-        const x = scale(0, 4, 12, 148), y = scale(0, 12, 92, 10);
+        const x = scale(0, 4, 34, 190), y = scale(0, 12, 112, 26);
         const seen = range(.4, 4, 9).map((v, i) => [v, angle(G, w, v) + .05 * jitter[(i + 3 * f) % 10]]);
         const off = Math.sqrt(seen.reduce((s, [v, a]) => s + (a - angle(number.value, w, v)) ** 2, 0) / 10), ok = off < .09;
         fits += ok;
-        return `<div class="${ok ? "is-fit" : ""}">` + svg(160, 118, t("on_film", {n: f + 1}), `<path class="w-axis" d="M12 8V92H150"/>` + (f ? "" : text(18, 18, t("on_y"), 'class="soft"') + text(150, 114, t("time"), 'text-anchor="end" class="soft"')) + `<path class="s-true" d="${line(range(0, 4, 40).map(v => [v, angle(number.value, w, v)]), x, y)}"/>` +
+        return `<div class="${ok ? "is-fit" : ""}">` + svg(200, 154, t("on_film", {n: f + 1}), `<path class="w-axis" d="M34 26V112H192"/>` + [0, 5, 10].map(v => text(28, y(v) + 6, v, 'text-anchor="end"')).join("") + [0, 2, 4].map(v => text(x(v), 131, v, 'text-anchor="middle"')).join("") + text(6, 15, t("on_y"), 'class="soft"') + text(192, 151, t("on_x"), 'text-anchor="end" class="soft"') + `<path class="s-true" d="${line(range(0, 4, 40).map(v => [v, angle(number.value, w, v)]), x, y)}"/>` +
           seen.map(([v, a]) => `<circle class="w-dot" r="3" cx="${x(v).toFixed(1)}" cy="${y(a).toFixed(1)}"/>`).join("")) + `<p>${t("on_film", {n: f + 1})}<b>${t(ok ? "on_fits" : "on_not")}</b><small>${t("on_off", {d: off.toFixed(4)})}</small></p></div>`;
       }).join("");
       words.said = t(fits === 4 ? "on_say4" : fits ? "on_say" : "on_say0", {n: fits});
     }
+    const key = make("div", "w-key", host);
+    make("span", "k-dot", key, "on_dots"); make("span", "k-true", key, "on_line");
     draw();
     return draw;
   }

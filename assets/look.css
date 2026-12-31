@@ -1,0 +1,159 @@
+/* The look of the site, loaded last on every page: the home page of a paper.
+   White ground, text first, figures as in the paper. Cool colours only, no green: rust, for the wrong law, is the one warm colour. Each colour has one meaning, the same as in
+   the paper's figures: black, solid = the law that made the film, and the truth; rust, dashed = its rival; blue-violet = LF.
+   A darker blue-violet is for links and controls. Black is for text, lines and marks, never for an area.
+   The clips keep their own dark ground, because that is what the simulator draws. */
+/* Faces: STIX Two (text, mathematics) and Noto Serif SC, cut to the characters of the site. */
+@font-face { font-family: "STIX Two Text"; src: url("fonts/stix-two-text-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "STIX Two Text"; src: url("fonts/stix-two-text-400-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "STIX Two Text"; src: url("fonts/stix-two-text-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "STIX Two Math"; src: url("fonts/stix-two-math.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Noto Serif SC"; src: url("fonts/noto-serif-sc-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Noto Serif SC"; src: url("fonts/noto-serif-sc-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+/* In Chinese the quotation marks and the dash come from the Chinese face. */
+@font-face { font-family: "Zh Marks"; src: url("fonts/noto-serif-sc-400.woff2") format("woff2"); unicode-range: U+2014, U+2018-201D, U+2026; }
+
+/* ---------- 1. tokens ---------- */
+/* The palette, in one place. The three parts of the work have a cool colour each, from the contents list and Figure 2 to their own
+   sections and pages: films = blue, model = blue-violet, exam = deep blue; the ground is silver-white. Blue-violet is
+   the small accent: LF, links and controls. Per part: --part for small marks and
+   headings, --tint for grounds, --tint-2 for the point of a section and heads of tables, --rule for lines. */
+:root {
+  --ground: #F4F6F9; --head-ground: linear-gradient(100deg, #DCE5F0, #F3F6FA 85%); --sheet-line: #CBD3DE;
+  --rule-films: #5E9BDB; --rule-lf: #7F7FE0; --rule-exam: #4F74A8;
+  --todo: #3D5F8F; --lf: #4A48C8; --lf-light: #C6C6F2; --key: #2F6FBF;
+}
+:root, .part-none { --part: #1F5FA8; --tint: #F3F7FC; --tint-2: #DEE9F6; --rule: #9BB9DB; }
+#films, .part-films, body[data-page="systems"] main { --part: #1A62B0; --tint: #EDF5FD; --tint-2: #CBE1F8; --rule: var(--rule-films); }
+#lf, .part-lf, body[data-page="method"] main { --part: #4A48C8; --tint: #F1F1FC; --tint-2: #DADAF7; --rule: var(--rule-lf); --key: #5755D6; }
+#exam, .part-exam, body[data-page="benchmark"] main { --part: #27497D; --tint: #EFF3F9; --tint-2: #CFDCED; --rule: var(--rule-exam); }
+:root {
+  --article: "STIX Two Text", "Noto Serif SC", "Times New Roman", "Songti SC", "SimSun", serif; --head: var(--article);
+  --accent: #1A1A1A; --accent-hover: #000; --accent-light: #C3CCDC; --accent-soft: #EEF2F9;
+  --baseline: #BD491F; --action: #5F6B7A; --ok: #1A62B0; --ok-soft: #EDF5FD; --bad: #A03A15; --bad-soft: #F3F4F8; --warn: #4B5A78; --warn-soft: #EEF1F7;
+  --link: #3B3A9E; --link-soft: #B3B3E2;
+  --panel: #F3F6FB; --ink: #1A1A1A; --ink-2: #333; --muted: #595959; --line: #D5DCE8; --line-strong: #7F8AA0;
+  --stage: white;
+  --fs-h1: clamp(1.75rem, 1.2rem + 1.7vw, 2.375rem); --fs-h2: clamp(1.4375rem, 1.3rem + .5vw, 1.6875rem); --fs-h3: 1.1875rem;
+  --r-1: 2px; --r-2: 3px;
+}
+
+/* ---------- 2. text ---------- */
+:is(h1, h2, h3) { font-family: var(--head); font-weight: 700; letter-spacing: 0; }
+html body h2 { border: 0; padding-top: 0; }
+html body main > section { margin-top: var(--s-8); }
+html body main > section > h2:first-child, html body main > section > div > h2:first-child { margin-top: 0; }
+a { color: var(--link); text-decoration-color: var(--link-soft); }
+a:hover { color: var(--ink); }
+main :is(p, li, td, dd, figcaption, .note) a:not(.btn) { text-decoration-color: var(--link-soft); }
+main li::marker { color: var(--muted); }
+:focus-visible { outline-color: var(--link); }
+html[data-lang="zh"] { --article: "Zh Marks", "STIX Two Text", "Noto Serif SC", "Times New Roman", "Songti SC", "SimSun", serif; }
+.section-lead { color: var(--ink-2); }
+.section-lead b, .split b, .question b, .seven tbody b { color: inherit; }
+blockquote { border-left-color: var(--line-strong); }
+.section-lead, .subtitle, .hero-text p { text-wrap: pretty; }
+
+.skip-link, .skip-link:hover { background: white; color: var(--link); border: 1px solid var(--link); }
+
+main { font-family: var(--article); font-size: 1.0625rem; }
+main :is(.widget, svg, button, input, select, .triple-bar) { font-family: var(--sans); }
+
+/* ---------- 3. navigation and controls ---------- */
+.topnav { background: white; border-bottom: 1px solid var(--line); backdrop-filter: none; }
+.topnav .brand { font-family: var(--head); font-weight: 600; }
+.topnav .links a.active::before { background: var(--ink); height: 1px; }
+.topnav .lang-toggle { border-color: transparent; background: none; }
+.topnav .lang-toggle span { background: none; color: var(--muted); }
+html[data-lang="en"] .topnav .lang-toggle .t-en, html[data-lang="zh"] .topnav .lang-toggle .t-zh { background: none; color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: .3em; }
+html body .btn, html body .hero .btn:first-child { background: white; color: var(--link); border: 1px solid var(--link); border-radius: var(--r-2); font-weight: 600; }
+html body .btn:hover, html body .hero .btn:first-child:hover { background: #EFEFFB; border-color: var(--link); color: var(--link); }
+input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color: var(--link) !important; }
+.picker [aria-pressed="true"], .widget button[aria-pressed="true"], .count-choice button[aria-pressed="true"],
+main .triple-bar button[aria-pressed="true"], .spring-controls button[aria-pressed="true"] { background: #EFEFFB; color: var(--link); border-color: var(--link); }
+main .triple-bar button:first-child, .spring-controls .start-pause, #experiment #run, .clip-action { background: white; color: var(--link); border: 1px solid var(--link); }
+main .triple-bar button:first-child:hover, .spring-controls .start-pause:hover, #experiment #run:hover, .clip-action:hover { background: #EFEFFB; color: var(--link); }
+summary, .more summary { color: var(--link) !important; }
+.note, .widget .w-say { background: var(--tint); border-radius: 0; }
+.note > b:first-child, .note > span:first-child > b:first-child { color: var(--ink); }
+
+/* ---------- 4. tables, as in the paper: three rules and no boxes ---------- */
+main table { border: 0; border-block: 1.5px solid var(--ink); }
+main table :is(th, td) { border-inline: 0; background: none; }
+main thead :is(th, td) { border-bottom: 1px solid var(--ink); background: var(--tint-2); }
+
+/* ---------- 5. figures ---------- */
+.widget, .diagram svg, .art svg, .lf-steps svg { border-radius: 0; }
+.widget { background: white; border: 1px solid var(--line); }
+.art svg { background: none; }
+.art .part { border-top: 1px solid var(--line); }
+.err-row.lf .bar { background: var(--lf-light); } .err-row.lf .dot { background: var(--lf); } .share-bar i { background: var(--lf); }
+
+.stiff { stroke: var(--accent); stroke-dasharray: none; } .stiff-end { fill: var(--accent); }
+.ordinary { stroke: var(--baseline); stroke-dasharray: 8 6; } .ordinary-end { fill: var(--baseline); }
+.key span::before { border-top: 3px dashed var(--baseline); } .key .k-stiff::before { border-top: 3px solid var(--accent); }
+
+.w-gate { border: 1px solid var(--line-strong); border-radius: 0; } .w-gate.is-off { border: 1.5px dashed var(--baseline); }
+.widget button { border-radius: var(--r-2); }
+.w-rim { fill: white; stroke: var(--ink); stroke-width: 1.5; } .w-film { fill: #EDF1F8; } .number { fill: var(--ink); }
+html body :is(ol.levels, p.levels-key) em { border-left: 1px solid var(--line-strong); }
+.term.push, .hidden-push { color: var(--ink); }
+
+/* ---------- 6. shares (the home page itself is in article.css) ---------- */
+.shares .share b, .split .shares .share b { font-size: 1.125rem; color: var(--ink); }
+.share-bar { height: .75rem; border: 0; background: #E3E8F1; }
+.share.wrong .share-bar i { background: repeating-linear-gradient(135deg, var(--baseline) 0 6px, #D99A80 6px 9px); }
+.split { border-top: 0; }
+
+/* the clips: light page, dark films */
+html body main > .stage { background: none; color: var(--ink); box-shadow: none; clip-path: none; padding: 0; margin-block: var(--s-8) 0; }
+.stage :is(h2, .section-lead, [data-law] figcaption, .triple-bar) { color: var(--ink); }
+.stage a { color: var(--link); } .stage :is(.small, .muted) { color: var(--muted); }
+.stage .triple-bar button { color: var(--ink); }
+
+.seven li { font-size: var(--fs-base); } .seven li::before { color: var(--muted); font-weight: 400; }
+.facts dt b { font-family: var(--head); font-weight: 600; color: var(--ink); }
+
+/* ---------- 7. inner pages ---------- */
+.framework a, .nest li, .places a, .map .three > * { background: white; border-color: var(--line); }
+.scene-name .system-tag, .guides, .eyebrow { color: var(--muted); border-color: var(--line-strong); background: none; }
+.guides input:checked { background: var(--link); }
+.scene-links a[aria-current] img { outline: 2px solid var(--ink); } .scene-links a:hover img { outline-color: var(--line-strong); }
+.exam-status { background: white !important; }
+
+/* ---------- 8. pieces that came with the later drawings ---------- */
+/* benchmark: one object or two */
+.measure-error [hidden] { display: none !important; }
+.count-choice { display: inline-flex; gap: 0; margin-bottom: var(--s-3); }
+.count-choice button { min-height: 2.75rem; padding: .5rem 1.1rem; font: inherit; font-weight: 600; border: 1px solid var(--line-strong); background: white; color: var(--ink); cursor: pointer; }
+.count-choice button[aria-pressed="true"] { background: #EFEFFB; color: var(--link); }
+.distance-line.second { --distance: var(--second); margin-top: 4.25rem; }
+.distance-line.second::before { background: none; border-top: 4px dashed var(--accent); height: 0; }
+.ring-second { position: absolute; left: var(--second); top: -1px; width: 1.375rem; height: 1.375rem; border: 2px dashed var(--accent); border-radius: 50%; transform: translate(-50%, -50%); box-sizing: border-box; }
+.distance-line.second i { position: absolute; left: 0; top: -1px; width: .95rem; height: .95rem; border-radius: 50%; background: var(--ink); transform: translate(-50%, -50%); }
+.measure-key output b { color: inherit; } .measure-key .second:not([hidden]) + output { grid-column: 1 / -1; min-height: 0; }
+/* theory: four films, each with numbers on its axes */
+.widget .w-four svg text { font-size: 19px; }
+@media (max-width: 56rem) { .widget .w-four svg text { font-size: 18px; } }
+/* method: two candidate laws fitted to the same readings */
+.fit-pair { margin: var(--s-6) 0 0; } .fit-pair .fits { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4) var(--s-5); }
+.fit-pair .fits > div { border: 1px solid var(--line); padding: var(--s-4); } .fit-pair h3 { margin: 0 0 var(--s-4); font-size: var(--fs-h3); } .fit-pair h4 { margin: 0 0 var(--s-2); font-size: 1.0625rem; }
+@media (min-width: 60rem) { html body .fit-pair svg { font-size: 11.5px; } }
+.fit-pair svg { width: 100%; height: auto; display: block; font-size: 15px; fill: var(--ink); }
+.fit-pair .axis { fill: none; stroke: var(--line-strong); stroke-width: 1.2; } .fit-pair .fit { fill: none; stroke: var(--accent); stroke-width: 3; }
+.fit-pair .fit.other { stroke: var(--baseline); stroke-dasharray: 9 6; } .fit-pair .stick { stroke: var(--baseline); stroke-width: 2.5; } .fit-pair .stick.ok { stroke: var(--accent); }
+.fit-pair .band { fill: #E4E9F4; } .fit-pair .soft { fill: var(--muted); } .fit-pair .rest { stroke: var(--line); stroke-width: 1; }
+.fit-pair figcaption { margin-top: var(--s-4); max-width: 46rem; }
+@media (max-width: 40rem) { .fit-pair .fits { grid-template-columns: 1fr; } }
+html body :is(ol.levels, p.levels-key) em { color: var(--ink); font-weight: 500; }
+/* release: an example is not a link, a picture with a link is */
+.gallery a b { text-decoration: underline; text-underline-offset: .2em; }
+
+/* ---------- 9. every page is a white sheet on the coloured ground, its head in the colour of its part ---------- */
+html body, html body footer { background: var(--ground); }
+html body:not([data-page="home"]) main { --edge: clamp(1.125rem, 4vw, 3rem); box-sizing: border-box; max-width: calc(var(--maxw) + 2 * var(--edge)); margin: 1.5rem auto 3rem; padding: 0 var(--edge) 3rem; background: white; border: 1px solid var(--sheet-line); box-shadow: 0 1px 6px rgb(40 60 100 / .08); }
+html body:not([data-page="home"]) main > .hero { margin: 0 calc(-1 * var(--edge)) var(--s-5); padding: 2rem var(--edge) 1.5rem; background: var(--tint-2); border-top: 5px solid var(--rule); }
+html body:not([data-page="home"], [data-page="systems"], [data-page="method"], [data-page="benchmark"]) main > .hero { background: var(--head-ground); border-image: linear-gradient(90deg, var(--rule-films) 33.3%, var(--rule-lf) 33.3% 66.6%, var(--rule-exam) 66.6%) 1; }
+html body:not([data-page="home"]) main > section > h2 { padding-bottom: .4rem; border-bottom: 2px solid var(--rule); }
+@media (max-width: 40rem) { html body:not([data-page="home"]) main { margin-block: 0; border-inline: 0; } }

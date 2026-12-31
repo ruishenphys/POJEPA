@@ -83,6 +83,12 @@ SITE.add({
   "meta.method": { en: "LF chooses a law from the film it has seen and then predicts with it, step by step.", zh: "LF 先从看到的片子里选出一条规律，再用它一步一步往后预测。" },
   "meta.systems": { en: "Six systems of mechanics, one scene of each. Three objects look alike and obey different laws.", zh: "六个力学系统，目前每个系统一个场景。三种物体长得一样，遵守的规律不同。" },
   "meta.benchmark": { en: "What the physics exam asks in six systems, how an answer is judged, and an empty scoreboard.", zh: "物理考卷在六个系统里考什么，答案怎么评判，还有一张空的评测结果表。" },
-  "meta.results": { en: "One scene judged so far: the wheel, from simulated positions, with the main conditions and what the result does not show.", zh: "目前考完一个场景：轮子，输入是模拟的位置。列出主要条件，也写明这个成绩说明不了什么。" },
-  "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" }
+  "meta.results": { en: "One scene judged so far: the wheel, from simulated positions, with the main conditions and what the result does not show.", zh: "目前考完一个场景：轮子，输入是模拟的位置。列出主要条件，也写明这项成绩还不能说明什么。" },
+  "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" },
+  "alt.wheel": { en: "The mark on the rim at successive angles.", zh: "轮缘上的标记依次转过不同的角度。" },
+  "alt.spring": { en: "The disc at several points along its straight track.", zh: "圆盘在直轨道上的几个位置。" },
+  "alt.incline": { en: "The cart at several points along the slope.", zh: "小车在斜坡上的几个位置。" },
+  "alt.thrown_ball": { en: "The ball rising and falling along an arc.", zh: "球沿弧线升起又落下。" },
+  "alt.two_pucks": { en: "Two pucks moving along parallel tracks.", zh: "两个冰球沿平行轨道滑动。" },
+  "alt.collision": { en: "Two beads at successive points on a ring.", zh: "两颗珠子在圆环上先后经过的位置。" }
 });

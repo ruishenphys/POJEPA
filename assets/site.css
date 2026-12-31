@@ -1,3 +1,4 @@
+@layer base {
 /* Shared stylesheet for the PO-JEPA project pages (dataset / simulator / exam).
    Academic project-page style: restrained, readable, media-first.
    Language: every bilingual piece is written twice, <x lang="en">…</x><x lang="zh">…</x>;
@@ -12,8 +13,8 @@
   --line: #d8dee4;
   --accent: #1f5fae;       /* links, active nav */
   --accent-soft: #e8f0fb;
-  --ok: #1a7f37;  --ok-soft: #e6f4ea;
-  --warn: #9a6700; --warn-soft: #fff6db;
+  --ok: #2C5688;  --ok-soft: #EFF4FB;
+  --warn: #4B5A78; --warn-soft: #EEF1F7;
   --bad: #b42318;  --bad-soft: #fdecea;
   --wip: #6e40c9;  --wip-soft: #f1ebfd;
   --maxw: 1040px;
@@ -107,8 +108,8 @@ figcaption b { color: var(--fg); }
 /* status badges */
 .badge { display: inline-block; font-size: .74rem; font-weight: 600; letter-spacing: .02em; padding: .1rem .5rem;
          border-radius: 999px; vertical-align: middle; white-space: nowrap; border: 1px solid transparent; }
-.badge.ok   { color: var(--ok);   background: var(--ok-soft);   border-color: #b7dfc2; }
-.badge.warn { color: var(--warn); background: var(--warn-soft); border-color: #eed48f; }
+.badge.ok   { color: var(--ok);   background: var(--ok-soft);   border-color: #B7CCE6; }
+.badge.warn { color: var(--warn); background: var(--warn-soft); border-color: #C3CCDC; }
 .badge.bad  { color: var(--bad);  background: var(--bad-soft);  border-color: #f2b8b2; }
 .badge.wip  { color: var(--wip);  background: var(--wip-soft);  border-color: #d3c2f5; }
 .badge.info { color: var(--accent); background: var(--accent-soft); border-color: #bcd3f0; }
@@ -266,7 +267,7 @@ html[data-lang="zh"] .topnav .links a.soon::after { content: "暂无"; }
   --accent: #1F4E99; --accent-hover: #173B75; --accent-light: #8FB4E3; --accent-soft: #E9F0FA;
   --baseline: #C0504D; --action: #E69F00;
   /* status */
-  --ok: #1B6B34;   --ok-soft: #E7F2E7;   --ok-line: #B5D6B8;
+  --ok: #2C5688;   --ok-soft: #EFF4FB;   --ok-line: #B7CCE6;
   --wip: #5B3DB0;  --wip-soft: #F0ECFA;  --wip-line: #CFC4EE;
   --warn: #7A5600; --warn-soft: #FDF4DC; --warn-line: #F3D58A;
   --bad: #A33A37;  --bad-soft: #FAECEB;  --bad-line: #F4C3BB;
@@ -589,3 +590,4 @@ main :is(p, li, td, dd, figcaption, .note) a:not(.btn) { text-decoration: underl
 .lad-ch { overflow-wrap: anywhere; }
 @media (max-width: 37.5rem) { .st-phys, .lad-ch, .lad-chn, .lad-sys, .stat .l, .tcell figcaption { font-size: .8125rem; } }
 picture { display: contents; }
+}

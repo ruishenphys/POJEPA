@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="../assets/theory.css">
 <link rel="stylesheet" href="../assets/layout.css">
 <link rel="stylesheet" href="../assets/benchmark.css">
+<link rel="stylesheet" href="../assets/look.css">
 </head>
 <body data-page="benchmark" data-root="../">
 <a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
@@ -28,7 +29,7 @@
 <p class="subtitle" data-i18n="demo.intro">A world model predicts how a scene changes. The film stops. Question 1 (Q1) asks where the disc goes next. Question 2 (Q2) asks where it goes if we release the same spring elsewhere. The two spring laws predict similar paths in Q1 and differ more in Q2.</p>
 </header>
 <figure class="spring-demo" aria-labelledby="spring-caption" aria-describedby="spring-turn">
-<p id="spring-caption" data-i18n="demo.ask">Green tracks the disc, the mass on a stiffening spring. The spring’s pull grows with the cube of the stretch. Blue shows an ordinary spring with pull proportional to stretch, fitted once to the shared grey trace. A step is one interval of simulated time.</p>
+<p id="spring-caption" data-i18n="demo.ask">Black tracks the disc, the mass on a stiffening spring. The spring’s pull grows with the cube of the stretch. Rust shows an ordinary spring with pull proportional to stretch, fitted once to the shared grey trace. A step is one interval of simulated time.</p>
 <div class="spring-pair">
 <div class="spring-question">
 <h2><span data-i18n="demo.heading1">Question 1</span><span data-i18n="demo.on">Continue without a push</span></h2>
@@ -80,8 +81,8 @@
 <div class="spring-question">
 <h2><span data-i18n="demo.heading2">Question 2</span><span data-i18n="demo.again">Release from rest elsewhere</span></h2>
 <div class="spring-scene">
-<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="again" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Blue shows the ordinary spring and green the stiffening spring. Only step 32 counts." poster="../assets/media/benchmark-again.jpg" src="../assets/media/benchmark-again.mp4"></video>
-<canvas class="spring-film" width="768" height="768" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Blue shows the ordinary spring and green the stiffening spring. Only step 32 counts."></canvas>
+<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="again" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. Only step 32 counts." poster="../assets/media/benchmark-again.jpg" src="../assets/media/benchmark-again.mp4"></video>
+<canvas class="spring-film" width="768" height="768" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. Only step 32 counts."></canvas>
 <span class="ring-label stiff"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.true">Stiffening spring</span></span>
 <span class="ring-label ordinary"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.copy">Ordinary spring</span></span>
 <span class="phase" aria-hidden="true"></span>
@@ -139,7 +140,7 @@
 </div>
 </div>
 <figcaption>
-<p id="spring-turn" data-i18n="demo.turn">Only the marked steps count. In Q2, blue turns back before step 32. Green is still moving forward at step 46.</p>
+<p id="spring-turn" data-i18n="demo.turn">Only the marked steps count. In Q2, rust turns back before step 32. Black is still moving forward at step 46.</p>
 <p data-i18n="clip.note">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
 <details>
 <summary data-i18n="demo.detail">How the clips and plots were made</summary>
@@ -216,17 +217,21 @@
 <li data-i18n="judge.nearest">The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.</li>
 <li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
 </ul>
+<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring have conditions of their own. The scoreboard shows average distances instead.</p>
 <figure class="measure-error">
-<div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The blue line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
+<div class="count-choice" role="group" data-i18n-aria="judge.count" aria-label="How many objects count" hidden><button type="button" aria-pressed="true" value="1" data-i18n="judge.count1">One object counts</button><button type="button" aria-pressed="false" value="2" data-i18n="judge.count2">Two objects count</button></div>
+<div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The black line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
 <div class="distance-sketch">
 <div class="distance-line">
 <span class="true-position" data-i18n="judge.true">True position</span>
 <span class="forecast-position" data-i18n="judge.forecast">Forecast</span>
 </div>
+<div class="distance-line second" hidden><i></i></div>
 </div>
 <div class="ruler">
 <svg aria-hidden="true" viewBox="0 0 400 16" preserveAspectRatio="none"><path d="M0 1H400 M0 1v13 M16 1v7 M32 1v7 M48 1v7 M64 1v7 M80 1v13 M96 1v7 M112 1v7 M128 1v7 M144 1v7 M160 1v13 M176 1v7 M192 1v7 M208 1v7 M224 1v7 M240 1v13 M256 1v7 M272 1v7 M288 1v7 M304 1v7 M320 1v13 M336 1v7 M352 1v7 M368 1v7 M384 1v7 M400 1v13"/></svg>
 <span class="ruler-ticks" aria-hidden="true"><i style="left:0%">0</i><i style="left:20%">5</i><i style="left:40%">10</i><i style="left:60%">15</i><i style="left:80%">20</i><i style="left:100%">25</i></span>
+<span class="ring-second" hidden></span>
 <span class="ruler-unit" data-i18n="judge.px">Error in pixels</span>
 <span class="ten" style="left:40%"><b data-i18n="judge.ten">10-pixel line</b></span>
 <span class="reference-mark diamond" style="left:20%"><b data-i18n="judge.ref">Reference program</b></span>
@@ -235,15 +240,16 @@
 </div>
 <div class="measure-key">
 <label hidden><span data-i18n="judge.move">Move the forecast</span><input id="forecast-distance" type="range" min="0" max="25" step="0.5" value="13.5" aria-describedby="measure-caption"></label>
-<output for="forecast-distance"></output>
+<label class="second" hidden><span data-i18n="judge.second">Forecast of the second object</span><input id="second-distance" type="range" min="0" max="25" step="0.5" value="4" aria-describedby="measure-caption"></label>
+<output for="forecast-distance second-distance"></output>
 </div>
-<figcaption id="measure-caption" data-i18n="judge.caption">Both blue lines show the same forecast error. The marks of the reference program and of the wrong law are set by hand. The 10-pixel line holds for the cart, thrown ball, two pucks and collision; the wheel and the spring have conditions of their own.</figcaption>
+<figcaption id="measure-caption" data-i18n="judge.caption">The black line and the mark on the ruler show the same forecast error; dashed is the second object. We set the marks of the reference program and of the wrong law by hand.</figcaption>
 </figure>
 <p data-i18n="judge.rules">The cart, thrown ball, two pucks and collision must meet all six conditions. Other figures are reported but do not affect the verdict.</p>
-<p class="small muted" data-i18n="judge.other">The paper gives the exact cutoffs for these summaries. The wheel and the spring have conditions of their own.</p>
+<p class="small muted" data-i18n="judge.other">The paper gives the exact cutoffs for these summaries.</p>
 <details class="pass-rules">
 <summary data-i18n="judge.show">Six conditions for passing</summary>
-<p data-i18n="judge.hit">A forecast is right when it lands within 10 pixels at the last scored step. Two pucks: Q1 scores both, and both must be right; Q2 scores only the other puck. Two beads: both must be right, after each release.</p>
+<p data-i18n="judge.hit">A forecast is right when every position that counts is within 10 pixels at the last scored step.</p>
 <ol>
 <li data-i18n="judge.form">Learn the right form of the law in nearly every training run.</li>
 <li data-i18n="judge.average">On Q2, make smaller errors than a program that uses one average number for all objects of a kind. This is asked where the objects differ enough.</li>
@@ -464,7 +470,7 @@
 </table>
 <p class="small" data-i18n="entry.lfGiven">LF will get past pushes for the Q1 comparison with JEPA-WM. The incline and thrown ball have no pushes, so both LF rows use the same inputs.</p>
 </section>
-<section id="scoreboard">
+<section id="scoreboard" class="stage">
 <h2 id="board-title" data-i18n="entry.board">Scoreboard · from pictures</h2>
 <p><strong data-i18n="entry.metric">Q1 position error. Lower is better.</strong> <span data-i18n="entry.units">This page will list errors in pixels,</span> <a href="../results/index.html#rivals" data-i18n="entry.results">Results</a> <span data-i18n="entry.ratio">the error of LF divided by that of the other model.</span></p>
 <p class="small" data-i18n="entry.combine">With two bodies the table takes the mean of the two distances; the 10-pixel condition looks at each body by itself. We will fix and publish how the table sums up the films before any scores appear.</p>

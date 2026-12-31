@@ -4,7 +4,7 @@ SITE.hitPlot = function ({setSpeed, jump, beadSpeed}) {
   const byId = id => document.getElementById(id);
   const chart = byId("hit-chart"), controls = byId("hit-controls"), panel = byId("hit-panel");
   const presets = [{id:"slow", speed:.05}, {id:"fast", speed:.24}];
-  const laws = SITE.lawStyles;
+  const laws = SITE.stylesForScene("collision");
   const css = getComputedStyle(document.documentElement);
   const token = key => css.getPropertyValue("--"+key).trim();
   const ink = token("ink"), muted = token("muted"), grid = token("line"), font = token("sans");

@@ -64,9 +64,10 @@
   /* The way on at the foot of every page: the next page in the order of the nav (the first one from the landing page). */
   function nextPage(here, r) {
     var foot = document.querySelector("footer .inner"), at = SITE.sections.map(function (s) { return s.id; }).indexOf(here);
-    var next = SITE.sections[at + 1]; if (!foot || !next) return;
+    if (!foot) return;
+    var next = SITE.sections[at + 1]; if (!next) return;
     foot.insertAdjacentHTML("afterbegin", '<p class="next-page"><a href="' + r + next.href + '"><span data-i18n="ui.next">Next: </span><b data-i18n="nav.' +
-      next.id + '">' + SITE.t("nav." + next.id, "en") + '</b> <span aria-hidden="true">→</span></a></p>');
+      next.id + '">' + SITE.t("nav." + next.id, "en") + '</b></a></p>');
   }
 
   /* The stylesheet decides when the nav folds (--nav-collapse: 1 on .topnav inside a media query). Without that rule the

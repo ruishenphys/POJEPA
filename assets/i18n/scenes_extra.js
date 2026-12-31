@@ -34,7 +34,7 @@ SITE.add({
   "lab.incline.y": { en: "Position on slope (% of picture width)", zh: "沿斜面的位置（占画面宽度的百分比）" },
   "lab.thrown_ball.y": { en: "Ball path (% of picture width)", zh: "球的轨迹（占画面宽度的百分比）" },
   "lab.two_pucks.y": { en: "Distance along each track (% of picture width)", zh: "沿轨道滑行的路程（占画面宽度的百分比）" },
-  "lab.collision.y": { en: "Yellow bead’s angle (°)", zh: "黄色珠子的转角（度）" },
+  "lab.collision.y": { en: "White bead’s angle (°)", zh: "白色珠子的转角（度）" },
   "lab.free": { en: "No drag", zh: "无阻力" },
   "lab.linear": { en: "Linear drag", zh: "线性阻力" },
   "lab.square": { en: "Square drag", zh: "平方阻力" },
@@ -58,7 +58,7 @@ SITE.add({
   "path.thrown_ball": { en: "Ball path", zh: "抛球轨迹" },
   "path.two_pucks": { en: "Puck paths", zh: "冰球轨迹" },
   "path.collision": { en: "Angles on the ring", zh: "圆环上的角度" },
-  "path.yellow": { en: "Yellow bead", zh: "黄色珠子" },
+  "path.yellow": { en: "White bead", zh: "白色珠子" },
   "path.blue": { en: "Blue bead", zh: "蓝色珠子" },
   "path.light": { en: "Lighter puck", zh: "较轻的冰球" },
   "path.heavy": { en: "Heavier puck", zh: "较重的冰球" },
@@ -108,7 +108,7 @@ SITE.add({
   "lab.direction": { en: "Zero is at three o’clock. Anticlockwise is positive, clockwise negative. One turn is 360°.", zh: "轮缘最右端对应零度，逆时针为正，顺时针为负。每圈计 360°。" },
   "lab.scheduled": { en: "Programmed push", zh: "预设推力" },
   "lab.manual": { en: "Your push", zh: "你的推力" },
-  "lab.bead": { en: "Yellow bead’s starting speed (clockwise)", zh: "黄珠的初始速率（顺时针）" }
+  "lab.bead": { en: "White bead’s starting speed (clockwise)", zh: "白珠的初始速率（顺时针）" }
 });
 SITE.add({
   "try.wheel": { en: "Change the angular velocity in the laboratory", zh: "到实验室调节初始角速度" },
@@ -139,7 +139,7 @@ SITE.add({
 });
 SITE.add({
   "compare.scope": { en: "Each system has one scene so far. Results apply to that scene alone.", zh: "每个系统目前只有一个场景，结果只适用于该场景。" },
-  "compare.wheelQuestion": { en: "Try other wheels with higher starting speeds.", zh: "改用初始转速更高的其他轮子。" },
+  "compare.wheelQuestion": { en: "Question 2 uses other wheels that turn faster, 32 steps after each film stops.", zh: "第二题换另一批转得更快的轮子，看各自停片后第 32 步。" },
   "compare.calculated": { en: "Laboratory · Adjustable drawing", zh: "实验室 · 可调示意图" },
   "compare.change": { en: "Change scene", zh: "换场景" },
   "lab.lower": { en: "Lower puck · distance", zh: "下方冰球的路程" },
@@ -152,8 +152,8 @@ SITE.add({
   "lab.length": { en: "100% is one picture width before zooming.", zh: "缩放前的画面宽度为 100%。" },
   "lab.percentStep": { en: "%/step", zh: "%/步" },
   "lab.degreesStep": { en: "°/step", zh: "°/步" },
-  "path.wheelGap": { en: "Use the shorter arc between the marks.", zh: "按两个标记之间的短弧量夹角。" },
-  "path.beadGap": { en: "Compare the same bead across clips, using the shorter arc.", zh: "比较同一颗珠子在三段片子中的位置，按短弧量夹角。" },
+  "path.wheelGap": { en: "Measure the smaller angle between the marks.", zh: "量两个标记之间较小的那个夹角。" },
+  "path.beadGap": { en: "Compare the same bead across clips; measure the smaller angle.", zh: "比较同一颗珠子在三段片子中的位置，量较小的那个夹角。" },
   "path.slopeZero": { en: "Zero is at the picture centre. Uphill is positive.", zh: "以画面中心为零点，沿斜面向上为正。" },
   "compare.pastPush": { en: "JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.", zh: "我们计划比较 LF 和已发表的模型 JEPA-WM。两个模型在这项测试中都会得到此前的推力记录。" },
   "compare.examRole": { en: "asks where the laws predict different motion", zh: "针对不同规律的预测差异出题" },

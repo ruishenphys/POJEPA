@@ -60,15 +60,15 @@
 
   site.lawStyles = Object.freeze([
     law("--accent", [], "circle"),
-    law("--bad", [8, 5], "square"),
-    law("--ok", [1, 5], "triangle")
+    law("--baseline", [8, 5], "square"),
+    law("--action", [1, 5], "triangle")
   ]);
 
-  // Wheel order: free, linear, square. Keep the shared palette stable
-  // for other diagrams such as the spring comparison on Benchmark.
+  // One kind of law keeps one colour in every scene, as in the paper's figures. The order of the clips is no loss,
+  // loss in proportion to the speed, the other law; for the spring: ordinary, with drag, stiffening.
   const [linear, square, free] = site.lawStyles;
-  const wheel = Object.freeze([free, linear, square]);
-  site.stylesForScene = name => name === "wheel" ? wheel : site.lawStyles;
+  const usual = Object.freeze([free, linear, square]), spring = Object.freeze([square, free, linear]);
+  site.stylesForScene = name => name === "spring" ? spring : usual;
 
   if (document.body?.dataset.page !== "systems") return;
   for (const row of document.querySelectorAll("[data-triple]")) {

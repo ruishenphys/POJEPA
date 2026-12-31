@@ -249,14 +249,14 @@
       line(c,steel,2,[-73,0],[73,0]);
       c.restore();
       disc(c,128,128,7,"#bbb");
-      disc(c,x,y,8,"#ffe85a");
+      disc(c,x,y,8,"#e8f2ff");
     } else if (name === "collision") {
       disc(c,128,128,80,steel);
       disc(c,128,128,76,"#1a1e24");
       points.forEach(([a,b],i) => {
-        disc(c,a,b,15,i ? "#4198ac" : "#b69a43");
-        disc(c,a,b,12,i ? "#153943" : "#483e19");
-        disc(c,a,b,6,i ? "#5ee4ff" : "#ffde62");
+        disc(c,a,b,15,i ? "#3f6fb8" : "#98a4ba");
+        disc(c,a,b,12,i ? "#1b2c46" : "#363d4a");
+        disc(c,a,b,6,i ? "#60a0ff" : "#e8f0ff");
       });
     } else if (name === "incline") {
       c.translate(128,128);
@@ -265,9 +265,9 @@
       c.fillRect(-512,8,1024,512);
       line(c,steel,3,[-512,9],[512,9]);
       c.translate((x-128)/Math.cos(start.slope*rad),0);
-      c.fillStyle="#24703e";
+      c.fillStyle="#5670b0";
       c.fillRect(-12,-8,24,16);
-      disc(c,0,0,5.5,"#8cff96");
+      disc(c,0,0,5.5,"#deecff");
     } else if (name === "spring") {
       c.translate(150,122);
       c.rotate(-14*rad);
@@ -277,17 +277,17 @@
       const coil = Array.from({length:28},(_,i) => [-128+(128+end)*(i+1)/29,i%2 ? 8 : -8]);
       line(c,steel,1.6,[-128,0],...coil,[end,0]);
       disc(c,end,0,14,steel);
-      disc(c,end,0,12,"#962828");
+      disc(c,end,0,12,"#544eb0");
       disc(c,end,0,5.5,"white");
     } else if (name === "thrown_ball") {
-      line(c,"#b09676",2,[18,203],[48,203]);
-      line(c,"#80694f",2,[34,203],[34,300]);
+      line(c,"#8c96ac",2,[18,203],[48,203]);
+      line(c,"#666e80",2,[34,203],[34,300]);
       disc(c,x,y,13,"#703a8a");
-      disc(c,x,y,5.5,"#ffaae1");
+      disc(c,x,y,5.5,"#e8b8ff");
     } else {
       for (const [a,b] of points) {
         disc(c,a,b,14,"#285c96");
-        disc(c,a,b,6,"#ffbe78");
+        disc(c,a,b,6,"#c4e2ff");
       }
     }
   }
