@@ -63,7 +63,7 @@ html[data-lang="zh"] .article .float > figcaption, html[data-lang="zh"] .article
 .law-word, .law-eq { display: block; } .law-word { color: var(--ink-2); } .law-eq { white-space: nowrap; margin-top: .15rem; font-size: 1.0625rem; }
 .article .results :is(th, td) { text-align: center; padding-inline: .3rem; } .article .results tbody th, .article .results thead tr:first-child th:first-child { text-align: left; white-space: nowrap; padding-left: .75rem; }
 .article .results thead tr:first-child th[colspan] { border-bottom: 1px solid var(--line-strong); }
-.article .results td { white-space: nowrap; } .article .results td.blank { color: var(--muted); } .article .results tbody tr:first-child { background: var(--tint); }
+.article .results td { white-space: nowrap; } .article .results td.blank { color: var(--muted); } .article .results tbody tr:not(:has(td[colspan])) { background: var(--tint); }
 
 /* what makes the page easy to enter: a sentence under the title, a figure to play with, the point of each section first */
 .article .lead { font-size: 1.3125rem; line-height: 1.5; color: var(--ink-2); margin: 0 0 1.25rem; text-wrap: pretty; } html[data-lang="zh"] .article .lead { font-size: 1.1875rem; line-height: 1.75; }
@@ -166,7 +166,7 @@ html body .contents details > summary { border: 0; } html body .contents summary
   .article .float.wide .float-body:not(.exam) { overflow-x: auto; } .article .float.wide .float-body img { width: 44rem; max-width: none; }
   .article .diagram .panels { grid-template-columns: 1fr; }
   .status li:not(:last-child)::after { margin: 0 .4rem; }
-  .hero-pair { gap: 1rem; } .article .lead { font-size: 1.1875rem; }
+  .hero-pair { gap: 1rem; } .article .lead { font-size: 1.1875rem; } .article .lead-q { display: none; }
   .head-art { display: none; } .article .gates { grid-template-columns: 1fr; grid-template-rows: none; gap: 1rem; } .article .gates > div { display: block; } .article .gates svg { max-width: 20rem; margin: 0; }
   .article .picker.tiles:not([hidden]) { grid-template-columns: repeat(3, minmax(0, 1fr)); } .article [data-triple] { column-gap: .375rem; }
   .to-top { display: none; } .article .slide-hint { display: block; margin: .4rem 0 0; font-size: .875rem; color: var(--muted); }
@@ -195,3 +195,4 @@ html body .contents details > summary { border: 0; } html body .contents summary
   html body main.article > header + section.teaser, html body main.article > header + .teaser { margin-top: 0; } .article .teaser .float { margin-top: .75rem; }
   .article .hero-one .hero-top { font-size: .9375rem; line-height: 1.3; min-height: 2.6em; } html[data-lang="zh"] .article .hero-one .hero-top { min-height: 0; }
 }
+@media (min-width: 40.01rem) { .article #tab-seven tbody th { width: 10.5rem; } .article #tab-seven td:last-child { width: 23rem; } }

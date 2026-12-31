@@ -1,5 +1,5 @@
 SITE.add({
-  "bench.status": { en: "Paper draft. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。本站目前报告一个场景：轮子通过了考试，用的是模拟位置，没有用画面。考卷尚未开放下载或提交。" },
+  "bench.status": { en: "Paper draft. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。六个场景里，轮子、小车和抛球通过了考试，用的是模拟位置，没有用画面。考卷尚未开放下载或提交。" },
   "bench.g_h": { en: "What each system asks", zh: "每个系统考什么" },
   "bench.g_p": { en: "In Q1 count from the stop in the film. In Q2 count from the restart, except for the wheel. There, count from the stop in each film of a different, faster wheel.", zh: "第一题从停片时算起。第二题从重新出发时算起，只有轮子例外。轮子题改看其他转得更快的轮子，从各自停片时算起。" },
   "bench.c_judged": { en: "What is judged", zh: "看哪里" }, "bench.c_push": { en: "Hidden pushes", zh: "隐藏推力" }, "bench.c_steps": { en: "First question asked at", zh: "第一题问到第几步" },
@@ -60,7 +60,7 @@ SITE.add({
   "exam.d6_h": { en: "Occlusion", zh: "遮挡" },    "exam.d6_p": { en: "An object is briefly hidden from view, then reappears. Planned.", zh: "物体暂时被挡住，随后重新出现。计划中。" },
 
   "exam.t_h":   { en: "The exam is tested first", zh: "先考考卷自己" },
-  "exam.t_p": { en: "Before a model takes the exam, the exam must reject the control programs named here. Other wrong laws can still pass. The reference program, given the three true forms, must pass.", zh: "考模型前，考卷必须排除这里列出的对照程序；其他错误规律仍可能过关。参照程序（已知三种真实规律的形式）必须通过。" },
+  "exam.t_p": { en: "Before a model takes the exam, the exam must reject the control programs named here. Other wrong laws can still pass, as two programs with a wrong friction did on the cart. The reference program, given the three true forms, must pass.", zh: "考模型前，考卷必须排除这里列出的对照程序；其他错误规律仍可能过关，小车就有两个摩擦写错的程序过了关。参照程序（已知三种真实规律的形式）必须通过。" },
   "exam.t1": { en: "Moves straight on at constant speed", zh: "沿原方向匀速运动" },
   "exam.t2": { en: "Copies the most similar film", zh: "照搬最相似的片子" },
   "exam.t3": { en: "Knows the law’s form but averages its parameters across objects", zh: "已知规律形式，但对所有物体都用同一组平均参数" },

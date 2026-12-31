@@ -2,7 +2,7 @@
 SITE.add({
   "release.title": { en: "Paper and data · PO-JEPA", zh: "论文与数据 · PO-JEPA" },
   "release.h1":  { en: "Paper, data and code", zh: "论文、数据和代码" },
-  "release.sub": { en: "The paper, the data set, the code and the benchmark are not released yet. What you can read now: the tasks, the conditions set so far, and the wheel’s results from simulated positions.", zh: "论文、数据集、代码和 Benchmark 都还没有发布。现在能看的有：考题、已经定下的及格条件，以及轮子考试的结果（输入是模拟的位置）。" },
+  "release.sub": { en: "The paper, the data set, the code and the benchmark are not released yet. What you can read now: the tasks, the conditions set so far, and the results of three scenes from simulated positions.", zh: "论文、数据集、代码和 Benchmark 都还没有发布。现在能看的有：考题、已经定下的及格条件，以及三个场景的考试结果（输入是模拟的位置）。" },
   "release.p1": { en: "Learning Reusable Physical Laws in Latent World Models", zh: "Learning Reusable Physical Laws in Latent World Models（在隐空间世界模型中学习可复用的物理规律）" },
   "release.p3": { en: "Working draft. The paper asks when a model has learned a law. It proposes a data set, a model and an exam that are made for each other, and derives conditions under which films can tell two laws apart.", zh: "目前是初稿。论文问的是：模型怎样才算学到规律。它提出相互配套的数据集、模型和考卷，并推导出在什么条件下，仅凭片子就能区分两条规律。" },
   "release.p_link": { en: "The question and the theory, in drawings", zh: "用图看懂问题和理论" },
@@ -13,7 +13,7 @@ SITE.add({
   "release.k1": { en: "The simulator that makes the films", zh: "生成片子的仿真器" }, "release.k2": { en: "The model LF, which chooses one of several candidate laws and predicts with it, and the program that reads positions from pictures", zh: "从候选规律中选择并据此预测的模型 LF，以及从画面读位置的程序" }, "release.k3": { en: "The exam: questions, scoring, and a set of programs with deliberate errors to check that the exam catches them", zh: "考卷：出题和打分的程序，以及一组预设了错误的程序，用来检验考卷能不能识别这些错误" }, "release.k4": { en: "The settings planned for each published model", zh: "计划为各个已发表模型采用的评测设置" },
   "release.b_link": { en: "On the benchmark page: the tasks, how scoring works, the draft rules for taking part, and an empty scoreboard", zh: "Benchmark 页上有：题目、计分办法、参评规则草案和空着的成绩榜" },
   "release.go_exam": { en: "Read the tasks", zh: "看考题" },
-  "release.go_wheel": { en: "See the wheel’s results", zh: "看轮子的结果" },
+  "release.go_wheel": { en: "Results for wheel, cart and thrown ball", zh: "轮子、小车和抛球的结果" },
   "release.l1": { en: "System", zh: "系统" },
   "release.l1p": { en: "a topic of mechanics", zh: "力学里的一个主题" },
   "release.l1e": { en: "Rotation", zh: "转动" },

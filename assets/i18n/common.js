@@ -5,7 +5,7 @@ SITE.add({
   "ui.nav_aria":   { en: "Site sections", zh: "站内导航" },
   "ui.to_top":     { en: "Back to top", zh: "回到顶部" },
   "ui.back_home":  { en: "Back to project page", zh: "返回项目主页" },
-  "ui.footer": { en: "Working draft. All scenes are simulated. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。本站目前报告一个场景：轮子通过了正式考试，输入是模拟的位置，不是画面。" },
+  "ui.footer": { en: "Working draft. All scenes are simulated. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。六个场景里，轮子、小车和抛球通过了正式考试，输入是模拟的位置，不是画面。" },
   "ui.updated": { en: "Last updated 31 December 2026", zh: "最后更新：2026 年 12 月 31 日" },
 
   "status.ok":     { en: "ready", zh: "已完成" },
@@ -83,7 +83,7 @@ SITE.add({
   "meta.method": { en: "LF chooses a law from the film it has seen and then predicts with it, step by step.", zh: "LF 先从看到的片子里选出一条规律，再用它一步一步往后预测。" },
   "meta.systems": { en: "Six systems of mechanics, one scene of each. Three objects look alike and obey different laws.", zh: "六个力学系统，目前每个系统一个场景。三种物体长得一样，遵守的规律不同。" },
   "meta.benchmark": { en: "What the physics exam asks in six systems, how an answer is judged, and an empty scoreboard.", zh: "物理考卷在六个系统里考什么，答案怎么评判，还有一张空的评测结果表。" },
-  "meta.results": { en: "The wheel’s exam, from simulated positions: the main conditions, what came out, and what the result does not show.", zh: "轮子的考试，输入是模拟的位置：列出主要条件和结果，也写明这项成绩有哪些局限。" },
+  "meta.results": { en: "The exams of wheel, cart and thrown ball, from simulated positions: the main conditions, what came out, and what the results do not show.", zh: "轮子、小车和抛球的考试，输入是模拟的位置：列出主要条件和结果，也写明这些成绩有哪些局限。" },
   "meta.release": { en: "Paper, data and code are not released yet. How the data set is built, and what can already be read.", zh: "论文、数据和代码都还没有发布。这里说明数据集怎么分层，以及现在能看什么。" },
   "alt.wheel": { en: "The mark on the rim at successive angles.", zh: "轮缘上的标记依次转过不同的角度。" },
   "alt.spring": { en: "The disc at several points along its straight track.", zh: "圆盘在直轨道上的几个位置。" },
