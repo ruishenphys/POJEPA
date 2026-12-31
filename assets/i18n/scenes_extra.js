@@ -188,6 +188,6 @@ SITE.add({
   "lab.incline.speed": { en: "Velocity along the slope, uphill positive (% of picture width per step)", zh: "沿斜面的速度（上坡为正，每步占画面宽度的百分比）" }
 });
 SITE.add({
-  "lab.transition": { en: "This drawing has an adjustable start. The clips below always use preset starts, whatever the sliders say.", zh: "这幅示意图的起点可以调。下面的演示片用预设的起点，不随滑块改变。" },
+  "lab.transition": { en: "This drawing has an adjustable start. The clips below always use preset starts, whatever the sliders say.", zh: "这幅示意图的起点可以调。下面的演示片始终使用预设的初始条件，不随滑块改变。" },
   "compare.noPush": { en: "This scene has no pushes.", zh: "这个场景没有推力。" }
 });
