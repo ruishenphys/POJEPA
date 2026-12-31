@@ -196,3 +196,9 @@ html body .contents details > summary { border: 0; } html body .contents summary
   .article .hero-one .hero-top { font-size: .9375rem; line-height: 1.3; min-height: 2.6em; } html[data-lang="zh"] .article .hero-one .hero-top { min-height: 0; }
 }
 @media (min-width: 40.01rem) { .article #tab-seven tbody th { width: 10.5rem; } .article #tab-seven td:last-child { width: 23rem; } }
+/* the note of Table 3, one line for each column; what is said of the wheel stands in its cells on a phone */
+.article .note-line { display: block; } .article .note-line + .note-line { margin-top: .35rem; } .cell-note { display: none; }
+@media (max-width: 40rem) {
+  .article .note-wheel { display: none; } .article .results td .cell-note { display: block; grid-column: 1 / -1; color: var(--ink-2); font-size: .875rem; line-height: 1.45; margin: -.4rem 0 .3rem; }
+  .article #tab-seven tbody td:last-child { width: auto; }
+}

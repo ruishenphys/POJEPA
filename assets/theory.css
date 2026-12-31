@@ -214,3 +214,4 @@ main > section > ol.nest { max-width: none; } .nest { list-style: none; display:
   .w-scale span:last-child { grid-column: 1; }
 }
 }
+@media (min-width: 64rem) { .seven :is(th, td):nth-child(1) { width: 28%; } .seven :is(th, td):nth-child(3) { width: 40%; } }
