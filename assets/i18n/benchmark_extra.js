@@ -31,6 +31,7 @@ SITE.add({
   "paper.s20": { en: "8, 16, 20 steps after the stop", zh: "停片后第 8、16、20 步" },
   "paper.wheel": { en: "One law for all wheels", zh: "所有轮子共用一条规律" },
 
+  "judge.reference": { en: "Objects of one kind follow one form of law, such as pull proportional to stretch; its numbers (parameters) vary from object to object. The <b>reference program</b> is given the three true forms, how the parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.", zh: "同类物体的规律形式相同，例如拉力与伸长量成正比；规律中的数值叫参数，因物体而异。<b>参照程序</b>已知三种真实的规律形式，也知道参数怎样变化、物体通常怎样受推；片子里物体的种类、参数和所受的推力，仍要由它自己判断。" },
   "judge.distance": { en: "At each scored step, the error is the distance in pixels from the forecast to the true position.", zh: "每到一个计分时刻，就量出预测位置与真实位置之间的距离。这就是位置误差，单位为像素。" },
   "judge.true": { en: "True position", zh: "真实位置" },
   "judge.forecast": { en: "Forecast", zh: "预测位置" },
@@ -103,7 +104,7 @@ SITE.add({
   "entry.q2Heading": { en: "How Q2 gives the starting conditions", zh: "第二题怎样给出初始条件" },
   "paper.axes": { en: "See all six changes", zh: "查看六个方向的图解" },
 
-  "paper.testLead": { en: "Control programs test the exam before use. The exam must reject the named ones with deliberate faults; other wrong laws can still pass. Each kind of object follows one form of law, such as pull proportional to stretch. Its numbers (parameters) can vary. The reference program, given the three true forms, must pass. It knows how parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.", zh: "考模型前，先用对照程序检验考卷。考卷必须排除指定的、故意写错的对照程序；其他错误规律仍可能过关。同类物体的规律形式相同，例如拉力与伸长量成正比。规律中的数值叫参数，因物体而异。参照程序已知三种真实的规律形式，必须通过考试。它知道参数怎样变化、物体通常怎样受推，仍要自己判断片子里物体的种类、参数和所受的推力。" },
+  "paper.testLead": { en: "Control programs test the exam before use. The exam must reject the named ones with deliberate faults; other wrong laws can still pass. The reference program must pass.", zh: "考模型前，先用对照程序检验考卷。考卷必须排除指定的、故意写错的对照程序；其他错误规律仍可能过关。参照程序必须通过考试。" },
   "entry.read": { en: "Training films show all three kinds of object in 256 × 256 pictures. LF is told how many objects there are and how they can move.", zh: "训练片子中有三种物体，画面大小为 256 × 256。LF 还会获知物体的数量和运动方式。" },
 
   "demo.laws": { en: "We calculate the curves from the spring equations. We fit one number (a parameter), the ordinary spring’s frequency, to the positions from step −24 to the stop. Both forecasts use this fit. At zero, Q1 continues from the stop and Q2 starts from rest elsewhere. In each question both laws start with the same position and speed.", zh: "曲线由弹簧方程算出。只拟合一个参数，即普通弹簧的振动频率。用第 −24 步到停片时的位置找出最合适的频率，两题都用这个值。第 0 步，第一题接着运动，第二题换个位置从静止开始。每题中，两条规律的初始位置和速度都相同。" },
@@ -178,7 +179,7 @@ SITE.add({
   "judge.out": { en: "{n} pixels off. More than 10 pixels at this position.", zh: "差 {n} 像素，超过 10 像素。" },
   "judge.ten": { en: "10-pixel line", zh: "10 像素线" },
   "judge.px": { en: "Error in pixels", zh: "误差（像素）" },
-  "judge.scope": { en: "<b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead. The scoreboard shows average distances instead.", zh: "<b>哪些场景用 10 像素来判定。</b>小车、抛球、冰球和珠子：到最后一个计分时刻，每个计分的位置都要在 10 像素以内。第一题，两个冰球、两颗珠子都计分。第二题，冰球只计另一个，看重新出发后的第 48 步；珠子松手两次，每次都看第 32 步，两颗都计。轮子和弹簧改用误差之比来判定。成绩榜列的则是平均距离。" },
+  "judge.scope": { en: "<b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead.", zh: "<b>哪些场景用 10 像素来判定。</b>小车、抛球、冰球和珠子：到最后一个计分时刻，每个计分的位置都要在 10 像素以内。第一题，两个冰球、两颗珠子都计分。第二题，冰球只计另一个，看重新出发后的第 48 步；珠子松手两次，每次都看第 32 步，两颗都计。轮子和弹簧改用误差之比来判定。" },
   "judge.second": { en: "Forecast of the second object", zh: "第二个物体的预测" },
   "judge.first": { en: "Forecast of the first object", zh: "第一个物体的预测" },
   "judge.both": { en: "<b>{a} and {b} pixels.</b> Both within 10: right.", zh: "<b>{a} 和 {b} 像素。</b>两个都在 10 像素以内：答对。" },

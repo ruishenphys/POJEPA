@@ -215,9 +215,10 @@
 <ul class="law-checks">
 <li data-i18n="judge.named">Each scene names a <b>wrong law</b> that must fail Q1 for the wheel or Q2 for the other scenes.</li>
 <li data-i18n="judge.nearest">The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.</li>
+<li data-i18n="judge.reference">Objects of one kind follow one form of law, such as pull proportional to stretch; its numbers (parameters) vary from object to object. The <b>reference program</b> is given the three true forms, how the parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.</li>
 <li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
 </ul>
-<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead. The scoreboard shows average distances instead.</p>
+<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead.</p>
 <figure class="measure-error">
 <div class="count-choice" role="group" data-i18n-aria="judge.count" aria-label="How many objects count" hidden><button type="button" aria-pressed="true" value="1" data-i18n="judge.count1">One object counts</button><button type="button" aria-pressed="false" value="2" data-i18n="judge.count2">Two objects count</button></div>
 <div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The black line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
@@ -263,7 +264,7 @@
 </section>
 <section id="exam-check">
 <h2 data-i18n="paper.test">How the exam itself is tested</h2>
-<p class="section-lead" data-i18n="paper.testLead">Control programs test the exam before use. The exam must reject the named ones with deliberate faults; other wrong laws can still pass. Each kind of object follows one form of law, such as pull proportional to stretch. Its numbers (parameters) can vary. The reference program, given the three true forms, must pass. It knows how parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.</p>
+<p class="section-lead" data-i18n="paper.testLead">Control programs test the exam before use. The exam must reject the named ones with deliberate faults; other wrong laws can still pass. The reference program must pass.</p>
 <figure class="examinees">
 <figcaption data-i18n="paper.required">Drawings · requirements for using the exam</figcaption>
 <ul>

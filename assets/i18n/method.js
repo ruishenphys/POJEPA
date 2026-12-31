@@ -1,7 +1,7 @@
 SITE.add({
   "method.title": { en: "Method · PO-JEPA", zh: "方法 · PO-JEPA" },
   "method.h1": { en: "LF: choose a law, then follow it", zh: "LF：先选规律，再照它预测" },
-  "method.sub": { en: "LF chooses a law, then predicts with it. In the full procedure step 1 reads positions from the pictures, step 2 chooses the law, and steps 3 and 4 predict: free motion and the change caused by a push are calculated apart, from the same law.", zh: "LF 先选规律，再预测。完整流程的第 1 步从画面读取位置，第 2 步选出规律，第 3、4 步预测：自由运动和推力带来的变化分别计算，用的是同一条规律。" },
+  "method.sub": { en: "In the full procedure step 1 reads positions from the pictures, step 2 chooses the law, and steps 3 and 4 predict: free motion and the change caused by a push are calculated apart, from the same law.", zh: "完整流程的第 1 步从画面读取位置，第 2 步选出规律，第 3、4 步预测：自由运动和推力带来的变化分别计算，用的是同一条规律。" },
 
   "method.f_h": { en: "The full procedure in four steps", zh: "完整流程的四步" },
   "method.s1_h":  { en: "Read where the objects are", zh: "读出物体在哪里" },
