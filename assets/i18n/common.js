@@ -5,12 +5,12 @@ SITE.add({
   "ui.nav_aria":   { en: "Site sections", zh: "站内导航" },
   "ui.to_top":     { en: "Back to top", zh: "回到顶部" },
   "ui.back_home":  { en: "Back to project page", zh: "返回项目主页" },
-  "ui.footer": { en: "Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。有一个场景（轮子）通过了正式考试，输入是模拟的位置，不是画面。" },
+  "ui.footer": { en: "Working draft. All scenes are simulated. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。本站目前报告一个场景：轮子通过了正式考试，输入是模拟的位置，不是画面。" },
   "ui.updated": { en: "Last updated 31 December 2026", zh: "最后更新：2026 年 12 月 31 日" },
 
   "status.ok":     { en: "ready", zh: "已完成" },
   "status.wip":    { en: "in progress", zh: "进行中" },
-  "status.soon":   { en: "no results yet", zh: "还没有结果" },
+  "status.soon":   { en: "no results here yet", zh: "这里还没有结果" },
   "status.built":  { en: "built", zh: "已建好" },
   "status.planned":{ en: "planned", zh: "计划中" },
 

@@ -40,7 +40,7 @@ math { font-family: "STIX Two Math", "Cambria Math", math; font-size: 1em; }
 math mtext { font-family: var(--article); font-size: max(.8125rem, 1em); }
 math .under { border-bottom: 1px solid currentColor; padding-bottom: .2em; }
 .equation-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; margin: .25rem 0 1.25rem; }
-.eq-body { overflow-x: auto; overflow-y: hidden; padding: .35rem 0; text-align: center; } .eq-body math { font-size: 1.1em; }
+.eq-body { overflow-x: auto; overflow-y: hidden; padding: .35rem 0; text-align: center; } .eq-body math { font-size: 1.1em; } .eq-piece { display: inline-block; max-width: 100%; } .eq-piece + .eq-piece { margin-left: .25em; } #eq-gen .eq-piece + .eq-piece { margin-left: 1.25em; } .slide-hint { display: none; }
 .eq-no { grid-column: 2; }
 
 /* figures and tables: title above, note below */
@@ -80,7 +80,7 @@ html[data-lang="zh"] .article .float > figcaption, html[data-lang="zh"] .article
 
 /* figures that can be played with stand on the tint */
 .article .plays :is([data-hero], .hero-key, .play, .diagram) { background: var(--tint); } .article .plays .diagram { padding: 1.25rem; border-block: 1px solid var(--rule); }
-.plays [data-hero] { padding: 1rem 1.25rem 0; border-top: 1px solid var(--rule); } .article .plays .hero-key { margin: 0; padding: .5rem 1.25rem .9rem; border-bottom: 1px solid var(--rule); }
+.plays [data-hero] { padding: .5rem 1.25rem 1rem; border-bottom: 1px solid var(--rule); } .article .plays .hero-key { margin: 0; padding: 1rem 1.25rem 0; border-top: 1px solid var(--rule); }
 .playable { display: inline-block; margin-left: .4rem; padding: 0 .5rem; font-size: .8125rem; line-height: 1.5; color: var(--link); background: white; border: 1px solid var(--link-soft); border-radius: 1rem; white-space: nowrap; }
 
 /* Figure 1: two wheels */
@@ -127,10 +127,12 @@ html[data-lang="zh"] .article .float > figcaption, html[data-lang="zh"] .article
 .play-law { display: block; font-size: 1.1875rem; margin-bottom: .25rem; } .article .play .play-says { min-height: 8.5rem; margin: 0; }
 .p-axis { fill: none; stroke: var(--line-strong); } .p-rest { stroke: var(--line); } .p-fit { fill: none; stroke: var(--accent); stroke-width: 2.5; } .p-fit.other { stroke: var(--baseline); stroke-dasharray: 8 5; } .p-stick { stroke: var(--baseline); stroke-width: 3; } .p-stick.ok { stroke: var(--accent); }
 .play-list { grid-column: 1 / -1; margin-top: .75rem; } .article .play .play-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1.5rem; margin: 0 0 .25rem; font-size: .9375rem; } .play-head > span:first-child { font-weight: 700; }
-.play-key i { display: inline-block; width: .8rem; height: .8rem; margin: 0 .4rem 0 1rem; vertical-align: -.1em; } .play i.miss { background: var(--baseline); } .play i.price { background: #8A93A0; }
+.play-key i { display: inline-block; width: .8rem; height: .8rem; margin: 0 .4rem 0 1rem; vertical-align: -.1em; } .play i.miss { background: #4B5A78; } .play i.price { background: #AEB9CC; }
 .play-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) 2.75rem 7rem; gap: .75rem; align-items: center; padding: .2rem .4rem; font-size: .9375rem; } .play-row.now { background: var(--tint-2); } .play-bar { display: flex; height: .75rem; } .play-row b { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; } .play-row small { color: var(--ink-2); font-size: .875rem; }
-.play[data-play="wheels"] { grid-template-columns: 15rem minmax(0, 28rem); grid-template-areas: "ask ask" "wheel plot" "choose choose" "foot tally"; justify-content: center; gap: 0 2.5rem; align-items: center; } [data-play="wheels"] .play-side { display: contents; } .play-wheel { grid-area: wheel; } .play-plot { grid-area: plot; } .play .play-plot svg { font-size: 12.5px; }
+.play[data-play="wheels"] { grid-template-columns: 15rem minmax(0, 28rem); grid-template-areas: "ask ask" "wheel plot" "read read" "choose choose" "foot tally"; justify-content: center; gap: 0 2.5rem; align-items: center; } [data-play="wheels"] .play-side { display: contents; } .play-wheel { grid-area: wheel; } .play-plot { grid-area: plot; } .play .play-plot svg { font-size: 12.5px; }
 [data-play="wheels"] .play-ask { grid-area: ask; } .article .play[data-play="wheels"] .play-ask { min-height: 3.5rem; margin: 0; } [data-play="wheels"] .play-chips { grid-area: choose; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: .75rem 0; } [data-play="wheels"] .play-tally { grid-area: tally; } .play-foot { grid-area: foot; }
+.play-read { grid-area: read; margin: .5rem 0 0; padding: 0; border: 0; background: none; font-size: .9375rem; } .play-read summary { width: fit-content; padding: .5rem 0; color: var(--link); cursor: pointer; } .play-read-box { max-height: 14rem; overflow-y: auto; border: 1px solid var(--rule); background: white; }
+.article .play-read table { display: table; min-width: 0; width: 100%; } .article .play-read tbody { display: table-row-group; } .article .play-read thead { display: table-header-group; } .article .play-read tr { display: table-row; } .article .play-read :is(th, td) { display: table-cell; width: 50%; padding: .2rem .75rem; text-align: left; font-variant-numeric: tabular-nums; } .article .play-read caption { padding: .4rem .75rem; text-align: left; }
 .play-foot { display: flex; flex-wrap: wrap; gap: .5rem; } .article .play .play-tally { margin: 0; font-size: .9375rem; }
 .g-true { fill: var(--ink); stroke: white; stroke-width: 1.5; } .g-mine { fill: none; stroke: var(--lf); stroke-width: 3; } .g-near { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; } .g-ahead { fill: var(--tint-2); opacity: .7; } .g-truth { fill: none; stroke: var(--ink); stroke-width: 2; } .g-forecast { fill: none; stroke: var(--lf); stroke-width: 2.5; stroke-dasharray: 7 4; }
 
@@ -158,7 +160,7 @@ html body .contents details > summary { border: 0; } html body .contents summary
 }
 @media (max-width: 40rem) {
   .play { grid-template-columns: minmax(0, 1fr); } .play .play-side { margin-top: .75rem; } .play svg, .play .play-plot svg { font-size: 15.5px; } .play-row { grid-template-columns: 4.5rem minmax(0, 1fr) 2.5rem; } .play-row small { grid-column: 2 / -1; } .play-row small:empty { display: none; }
-  .play[data-play="wheels"] { grid-template: "ask" "wheel" "plot" "choose" "foot" "tally" / minmax(0, 1fr); gap: 0; } .play-wheel { width: 12rem; margin: 0 auto; } .article .play[data-play="wheels"] .play-ask { min-height: 5rem; } [data-play="wheels"] .play-chips { grid-template-columns: 1fr; } .article .play .play-tally { margin-top: .75rem; }
+  .play[data-play="wheels"] { grid-template: "ask" "wheel" "plot" "read" "choose" "foot" "tally" / minmax(0, 1fr); gap: 0; } .play-wheel { width: 12rem; margin: 0 auto; } .article .play[data-play="wheels"] .play-ask { min-height: 5rem; } [data-play="wheels"] .play-chips { grid-template-columns: 1fr; } .article .play .play-tally { margin-top: .75rem; }
   :root { --edge: 1.125rem; } .article-frame { padding: 0; } .play { margin-inline: calc(-1 * var(--edge)); padding-inline: var(--edge); } html body main.article { border-inline: 0; margin-top: 1rem; } .contents details { margin: 0 var(--edge); }
   .article .float.wide .float-body:not(.exam) { overflow-x: auto; } .article .float.wide .float-body img { width: 44rem; max-width: none; }
   .article .diagram .panels { grid-template-columns: 1fr; }
@@ -166,6 +168,7 @@ html body .contents details > summary { border: 0; } html body .contents summary
   .hero-pair { gap: 1rem; } .article .lead { font-size: 1.1875rem; }
   .head-art { display: none; } .article .gates { grid-template-columns: 1fr; grid-template-rows: none; gap: 1rem; } .article .gates > div { display: block; } .article .gates svg { max-width: 20rem; margin: 0; }
   .article .picker.tiles:not([hidden]) { grid-template-columns: repeat(3, minmax(0, 1fr)); } .article [data-triple] { column-gap: .375rem; }
+  .to-top { display: none; } .article .slide-hint { display: block; margin: .4rem 0 0; font-size: .875rem; color: var(--muted); }
   .equation-row { gap: .5rem; } .eq-body math { font-size: 1em; }
   :is(#eq-kinds, #eq-law, #eq-gen) { grid-template-columns: minmax(0, 1fr); gap: 0; } :is(#eq-kinds, #eq-law, #eq-gen) .eq-no { grid-column: 1; justify-self: end; } :is(#eq-kinds, #eq-law, #eq-gen) .eq-body math { font-size: .92em; }
   .hero-one .hero-top { min-height: 2.8em; display: flex; align-items: end; justify-content: center; }

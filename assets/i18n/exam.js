@@ -1,5 +1,5 @@
 SITE.add({
-  "bench.status": { en: "Paper draft. One scene, the wheel, has passed its exam, from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。目前只有轮子这一个场景通过了考试。考试用的是模拟位置，没有用画面。考卷尚未开放下载或提交。" },
+  "bench.status": { en: "Paper draft. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。本站目前报告一个场景：轮子通过了考试，用的是模拟位置，没有用画面。考卷尚未开放下载或提交。" },
   "bench.g_h": { en: "What each system asks", zh: "每个系统考什么" },
   "bench.g_p": { en: "In Q1 count from the stop in the film. In Q2 count from the restart, except for the wheel. There, count from the stop in each film of a different, faster wheel.", zh: "第一题从停片时算起。第二题从重新出发时算起，只有轮子例外。轮子题改看其他转得更快的轮子，从各自停片时算起。" },
   "bench.c_judged": { en: "What is judged", zh: "看哪里" }, "bench.c_push": { en: "Hidden pushes", zh: "隐藏推力" }, "bench.c_steps": { en: "First question asked at", zh: "第一题问到第几步" },

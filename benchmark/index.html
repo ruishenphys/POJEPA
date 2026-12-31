@@ -150,7 +150,7 @@
 </details>
 </figcaption>
 </figure>
-<p class="small muted exam-status" data-i18n="bench.status">Paper draft. One scene, the wheel, has passed its exam, from simulated positions and not from pictures. The benchmark is not open for download or submission.</p>
+<p class="small muted exam-status" data-i18n="bench.status">Paper draft. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures. The benchmark is not open for download or submission.</p>
 <section id="systems">
 <h2 id="systems-title" data-i18n="bench.g_h">What each system asks</h2>
 <p class="section-lead" data-i18n="paper.conditions">Training ends before the test. Our model LF chooses a law to predict positions. A hidden push is one the model is not told about.</p>
@@ -217,7 +217,7 @@
 <li data-i18n="judge.nearest">The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.</li>
 <li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
 </ul>
-<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring have conditions of their own. The scoreboard shows average distances instead.</p>
+<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead. The scoreboard shows average distances instead.</p>
 <figure class="measure-error">
 <div class="count-choice" role="group" data-i18n-aria="judge.count" aria-label="How many objects count" hidden><button type="button" aria-pressed="true" value="1" data-i18n="judge.count1">One object counts</button><button type="button" aria-pressed="false" value="2" data-i18n="judge.count2">Two objects count</button></div>
 <div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The black line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
@@ -246,12 +246,12 @@
 <figcaption id="measure-caption" data-i18n="judge.caption">The black line and the mark on the ruler show the same forecast error; dashed is the second object. We set the marks of the reference program and of the wrong law by hand.</figcaption>
 </figure>
 <p data-i18n="judge.rules">The cart, thrown ball, two pucks and collision must meet all six conditions. Other figures are reported but do not affect the verdict.</p>
-<p class="small muted" data-i18n="judge.other">Second, third, fifth and sixth condition: the one-sided 95 % bound has to meet the cutoff, not only the measured value. For the beads the conditions become final when their exam is set. The spring has conditions of its own.</p>
+<p class="small muted" data-i18n="judge.other">Second, third, fifth and sixth condition: the one-sided 95 % bound has to meet the cutoff, not only the measured value. For the beads the conditions become final when their exam is set. The spring is judged by ratios instead: on Q2, LF’s error 32 steps after the release, divided by that of an ordinary spring fitted to the same films; lower is better. Its full list of conditions is not on this page yet.</p>
 <details class="pass-rules">
 <summary data-i18n="judge.show">Six conditions for passing</summary>
 <p data-i18n="judge.hit">A forecast is right when every position that counts is within 10 pixels at the last scored step.</p>
 <ol>
-<li data-i18n="judge.form">Learn the right form of the law in at least 14 of 15 training runs, and in at least 4 of 5 for every kind.</li>
+<li data-i18n="judge.form">Train five times; each time choose one form of law for each of the three kinds. Of these 15 choices at least 14 must be right, and for every kind at least 4 of 5.</li>
 <li data-i18n="judge.average">On Q2, make smaller errors than a program that uses one average number for all objects of a kind. Asked for a kind if, on planning films, the reference program’s error is at most 0.8 of that program’s.</li>
 <li data-i18n="judge.unseen">Name the law of an unseen object correctly in more than two thirds of the films (averaged over the three kinds).</li>
 <li data-i18n="judge.pixels">On each question, be right in at least four out of five films, for every kind of object.</li>
@@ -531,7 +531,7 @@
 </section>
 </main>
 <footer><div class="inner">
-<p data-i18n="ui.footer">Working draft. All scenes are simulated. One scene, the wheel, has passed its exam, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. Reported here so far: the wheel, which passed its exam from simulated positions and not from pictures.</p>
 <p data-i18n="ui.updated">Last updated 31 December 2026</p>
 </div></footer>
 <script src="../assets/sections.js"></script>

@@ -76,6 +76,9 @@
     let at = 0, step = 0, on = false, seen = false, last = 0, asked = 0;
     const wheel = add(game, "div", "play-wheel"), plot = add(game, "div", "play-plot"), side = add(game, "div", "play-side");
     const ask = add(side, "p", "play-ask"); ask.setAttribute("role", "status");
+    // The same readings as numbers, for readers who cannot use the picture. Nothing after the film is listed.
+    const read = add(side, "details", "play-read"), opener = add(read, "summary"), box = add(read, "div", "play-read-box"); box.tabIndex = 0; box.setAttribute("role", "region");
+    let listed = "";
     const choices = add(side, "div", "play-chips"); choices.setAttribute("role", "group");
     const laws = [0, 1, 2].map(i => button(choices, () => { if (picks[at] === null) { picks[at] = i; step = STOP; on = !calm.matches; if (!on) step = END; draw(); wake(); } }));
     const foot = add(side, "div", "play-foot");
@@ -115,6 +118,12 @@
       const words = !seenFilm ? t("watch", { n: at + 1 }) : pick === null ? t("which", { n: at + 1 }) : !done ? t("follows") :
         t(pick === card.kind ? "named" : "misnamed", { law: t("law" + card.kind) }) + " " + t(card.miss[pick] <= 10 ? "near" : "far", { d: card.miss[pick].toFixed(1) }) + (pick !== card.kind && card.miss[pick] <= 10 ? " " + t("lucky") : "");
       if (ask.innerHTML !== words) ask.innerHTML = words;
+      const cap = t("read_cap", { n: at + 1 });
+      if (listed !== cap) {
+        listed = cap; opener.textContent = t("read_open"); box.setAttribute("aria-label", cap); box.scrollTop = 0;
+        box.innerHTML = `<table><caption>${cap}</caption><thead><tr><th scope="col">${t("read_step")}</th><th scope="col">${t("read_angle")}</th></tr></thead><tbody>` +
+          card.read.slice(0, STOP + 1).map((a, i) => `<tr><th scope="row">${i}</th><td>${a.toFixed(2).replace("-", "−")}</td></tr>`).join("") + "</tbody></table>";
+      }
       choices.setAttribute("aria-label", t("wheel_group"));
       laws.forEach((b, i) => {
         b.innerHTML = t("law" + i); b.disabled = !seenFilm || pick !== null; b.setAttribute("aria-pressed", pick === i);
