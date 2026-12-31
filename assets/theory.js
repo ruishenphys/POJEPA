@@ -109,7 +109,7 @@
       const film = state.mode === "fast" ? "" : `<rect class="w-film" x="${x(0)}" y="12" width="${x(1) - x(0)}" height="${H - 50}"/>` +
         (x(1) - x(0) > 60 ? text(x(0) + 6, 28, t("tw_seen"), 'class="soft"') : "");
       const marks = range(0, end, end > 1 ? end : 2).filter(v => end < 5 || v === end || (v % 2 === 0 && v < end - (W < 420 ? 1 : 0))).map(v => text(x(v), H - 20, v, 'text-anchor="middle"')).join("");
-      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 1 ? gap.toFixed(1) : Math.round(gap);
+      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 3 ? gap.toFixed(1) : Math.round(gap);
       const bracket = at === end && gap >= 2 ? `<path class="w-gap" d="M${x(end) + 5} ${y(a(end))}V${y(b(end))}"/>` + text(x(end) + 12, (y(a(end)) + y(b(end))) / 2 + 6, share + " %", 'class="w-gap-num"') : "";
       plot.innerHTML = svg(W, H, t("tw_plot"), film + `<path class="w-axis" d="M58 12V${H - 38}H${right}"/>` + marks +
         range(0, Math.floor(top / step) * step, Math.floor(top / step)).map(v => text(50, y(v) + 5, v, 'text-anchor="end"')).join("") +
@@ -156,7 +156,7 @@
         c.button.setAttribute("aria-checked", on[name]);
         c.button.textContent = t(on[name] ? "g_fixed" : "g_broken");
         c.button.setAttribute("aria-label", t("g_" + name) + ": " + c.button.textContent);
-        c.words.said = t("g_" + name + (on[name] ? "_on" : "_off"));
+        c.words.textContent = t("g_" + name + (on[name] ? "_on" : "_off"));
         c.pic.parentElement.classList.toggle("is-off", !on[name]);
       }
       const both = !on.data;      // the films leave two laws open
@@ -297,7 +297,7 @@
       left.innerHTML = svg(W, H + low, t("di_left"), `<path class="w-axis" d="M44 26V${H - 24}H${W - 14}M44 ${y(1).toFixed(1)}h-5"/>` + [0, 1].map(v => text(35, y(v) + 5, v, 'text-anchor="end"')).join("") + text(8, 16, t("di_speed"), 'class="soft"') + text(W - 14, H - 6, t("time"), 'text-anchor="end" class="soft"') +
         `<path class="s-true" d="${line(xs.map(v => [v, truth(v)]), x, y)}"/><path class="s-twin" d="${line(xs.map(v => [v, speed(v)]), x, y)}"/>` +
         `<circle class="w-now" r="5" cx="${x(0)}" cy="${y(truth(0))}"/><circle class="w-now twin" r="5" cx="${x(0)}" cy="${y(speed(0))}"/>` +
-        `<path class="w-axis" d="M44 ${z(.2)}V${z(-.2)}"/><path class="w-cut" d="M44 ${z(0)}H${W - 14}"/>` + [-20, 0, 20].map(v => text(38, z(v / 100) + 5, signed(v), 'text-anchor="end"')).join("") + text(8, H + 10, t("di_gap"), 'class="soft"') + (any ? "" : text(x(worst) + (worst > .8 ? -9 : 11), z(speed(worst) - truth(worst)) + (speed(worst) < truth(worst) ? 15 : -7), miss.toFixed(miss < 1 ? 1 : 0) + " %", `text-anchor="${worst > .8 ? "end" : "start"}" class="w-gap-num"`)) + `<path class="s-twin solid" d="${line(xs.map(v => [v, speed(v) - truth(v)]), x, z)}"/>` +
+        `<path class="w-axis" d="M44 ${z(.2)}V${z(-.2)}"/><path class="w-cut" d="M44 ${z(0)}H${W - 14}"/>` + [-20, 0, 20].map(v => text(38, z(v / 100) + 5, signed(v), 'text-anchor="end"')).join("") + text(8, H + 10, t("di_gap"), 'class="soft"') + (any ? "" : text(x(worst) + (worst > .8 ? -9 : 11), z(speed(worst) - truth(worst)) + (speed(worst) < truth(worst) && miss < 10 ? 15 : speed(worst) < truth(worst) ? 5 : -7), (speed(worst) < truth(worst) ? "−" : "") + miss.toFixed(miss < 1 ? 1 : 0) + " %", `text-anchor="${worst > .8 ? "end" : "start"}" class="w-gap-num"`)) + `<path class="s-twin solid" d="${line(xs.map(v => [v, speed(v) - truth(v)]), x, z)}"/>` +
         (any ? "" : `<path class="w-gap" d="M${x(worst) + (worst ? 0 : 2)} ${z(0)}V${z(speed(worst) - truth(worst))}"/><circle class="w-now twin" r="4.5" cx="${x(worst) + (worst ? 0 : 2)}" cy="${z(speed(worst) - truth(worst))}"/>`));
       /* constant pushes jump upright at each joint */
       const steps = any ? xs.map(v => [v, push(v)]) : range(0, k - 1, k - 1 || 1).slice(0, k).flatMap(j => [[j / k, (joints[j + 1] - joints[j]) * k], [(j + 1) / k, (joints[j + 1] - joints[j]) * k]]);
@@ -354,15 +354,17 @@
       number.words();
       let fits = 0;
       films.innerHTML = starts.map((w, f) => {
-        const x = scale(0, 4, 12, 148), y = scale(0, 12, 92, 10);
+        const x = scale(0, 4, 34, 190), y = scale(0, 12, 112, 26);
         const seen = range(.4, 4, 9).map((v, i) => [v, angle(G, w, v) + .05 * jitter[(i + 3 * f) % 10]]);
         const off = Math.sqrt(seen.reduce((s, [v, a]) => s + (a - angle(number.value, w, v)) ** 2, 0) / 10), ok = off < .09;
         fits += ok;
-        return `<div class="${ok ? "is-fit" : ""}">` + svg(160, 118, t("on_film", {n: f + 1}), `<path class="w-axis" d="M12 8V92H150"/>` + (f ? "" : text(18, 18, t("on_y"), 'class="soft"') + text(150, 114, t("time"), 'text-anchor="end" class="soft"')) + `<path class="s-true" d="${line(range(0, 4, 40).map(v => [v, angle(number.value, w, v)]), x, y)}"/>` +
+        return `<div class="${ok ? "is-fit" : ""}">` + svg(200, 154, t("on_film", {n: f + 1}), `<path class="w-axis" d="M34 26V112H192"/>` + [0, 5, 10].map(v => text(28, y(v) + 6, v, 'text-anchor="end"')).join("") + [0, 2, 4].map(v => text(x(v), 131, v, 'text-anchor="middle"')).join("") + text(6, 15, t("on_y"), 'class="soft"') + text(192, 151, t("on_x"), 'text-anchor="end" class="soft"') + `<path class="s-true" d="${line(range(0, 4, 40).map(v => [v, angle(number.value, w, v)]), x, y)}"/>` +
           seen.map(([v, a]) => `<circle class="w-dot" r="3" cx="${x(v).toFixed(1)}" cy="${y(a).toFixed(1)}"/>`).join("")) + `<p>${t("on_film", {n: f + 1})}<b>${t(ok ? "on_fits" : "on_not")}</b><small>${t("on_off", {d: off.toFixed(4)})}</small></p></div>`;
       }).join("");
       words.said = t(fits === 4 ? "on_say4" : fits ? "on_say" : "on_say0", {n: fits});
     }
+    const key = make("div", "w-key", host);
+    make("span", "k-dot", key, "on_dots"); make("span", "k-true", key, "on_line");
     draw();
     return draw;
   }
