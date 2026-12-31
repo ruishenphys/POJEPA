@@ -11,7 +11,6 @@
 <link rel="stylesheet" href="../assets/theory.css">
 <link rel="stylesheet" href="../assets/layout.css">
 <link rel="stylesheet" href="../assets/benchmark.css">
-<link rel="stylesheet" href="../assets/look.css">
 </head>
 <body data-page="benchmark" data-root="../">
 <a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
@@ -209,7 +208,7 @@
 </tbody>
 </table>
 </section>
-<section id="scoring" class="pale">
+<section id="scoring">
 <h2 data-i18n="bench.j_h">How an answer is judged</h2>
 <p class="section-lead" data-i18n="judge.distance">At each scored step, the error is the distance in pixels from the forecast to the true position.</p>
 <ul class="law-checks">
@@ -217,21 +216,17 @@
 <li data-i18n="judge.nearest">The <b>nearest wrong law</b> is the wrong law that best fits the motion seen in this film.</li>
 <li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
 </ul>
-<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring have conditions of their own. The scoreboard shows average distances instead.</p>
 <figure class="measure-error">
-<div class="count-choice" role="group" data-i18n-aria="judge.count" aria-label="How many objects count" hidden><button type="button" aria-pressed="true" value="1" data-i18n="judge.count1">One object counts</button><button type="button" aria-pressed="false" value="2" data-i18n="judge.count2">Two objects count</button></div>
 <div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The blue line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
 <div class="distance-sketch">
 <div class="distance-line">
 <span class="true-position" data-i18n="judge.true">True position</span>
 <span class="forecast-position" data-i18n="judge.forecast">Forecast</span>
 </div>
-<div class="distance-line second" hidden><i></i></div>
 </div>
 <div class="ruler">
 <svg aria-hidden="true" viewBox="0 0 400 16" preserveAspectRatio="none"><path d="M0 1H400 M0 1v13 M16 1v7 M32 1v7 M48 1v7 M64 1v7 M80 1v13 M96 1v7 M112 1v7 M128 1v7 M144 1v7 M160 1v13 M176 1v7 M192 1v7 M208 1v7 M224 1v7 M240 1v13 M256 1v7 M272 1v7 M288 1v7 M304 1v7 M320 1v13 M336 1v7 M352 1v7 M368 1v7 M384 1v7 M400 1v13"/></svg>
 <span class="ruler-ticks" aria-hidden="true"><i style="left:0%">0</i><i style="left:20%">5</i><i style="left:40%">10</i><i style="left:60%">15</i><i style="left:80%">20</i><i style="left:100%">25</i></span>
-<span class="ring-second" hidden></span>
 <span class="ruler-unit" data-i18n="judge.px">Error in pixels</span>
 <span class="ten" style="left:40%"><b data-i18n="judge.ten">10-pixel line</b></span>
 <span class="reference-mark diamond" style="left:20%"><b data-i18n="judge.ref">Reference program</b></span>
@@ -240,16 +235,15 @@
 </div>
 <div class="measure-key">
 <label hidden><span data-i18n="judge.move">Move the forecast</span><input id="forecast-distance" type="range" min="0" max="25" step="0.5" value="13.5" aria-describedby="measure-caption"></label>
-<label class="second" hidden><span data-i18n="judge.second">Forecast of the second object</span><input id="second-distance" type="range" min="0" max="25" step="0.5" value="4" aria-describedby="measure-caption"></label>
-<output for="forecast-distance second-distance"></output>
+<output for="forecast-distance"></output>
 </div>
-<figcaption id="measure-caption" data-i18n="judge.caption">The blue line and the mark on the ruler show the same forecast error; dashed is the second object. We set the marks of the reference program and of the wrong law by hand.</figcaption>
+<figcaption id="measure-caption" data-i18n="judge.caption">Both blue lines show the same forecast error. The marks of the reference program and of the wrong law are set by hand. The 10-pixel line holds for the cart, thrown ball, two pucks and collision; the wheel and the spring have conditions of their own.</figcaption>
 </figure>
 <p data-i18n="judge.rules">The cart, thrown ball, two pucks and collision must meet all six conditions. Other figures are reported but do not affect the verdict.</p>
-<p class="small muted" data-i18n="judge.other">The paper gives the exact cutoffs for these summaries.</p>
+<p class="small muted" data-i18n="judge.other">The paper gives the exact cutoffs for these summaries. The wheel and the spring have conditions of their own.</p>
 <details class="pass-rules">
 <summary data-i18n="judge.show">Six conditions for passing</summary>
-<p data-i18n="judge.hit">A forecast is right when every position that counts is within 10 pixels at the last scored step.</p>
+<p data-i18n="judge.hit">A forecast is right when it lands within 10 pixels at the last scored step. Two pucks: Q1 scores both, and both must be right; Q2 scores only the other puck. Two beads: both must be right, after each release.</p>
 <ol>
 <li data-i18n="judge.form">Learn the right form of the law in nearly every training run.</li>
 <li data-i18n="judge.average">On Q2, make smaller errors than a program that uses one average number for all objects of a kind. This is asked where the objects differ enough.</li>
@@ -315,7 +309,7 @@
 </ul>
 </figure>
 </section>
-<section id="directions" class="pale">
+<section id="directions">
 <h2 data-i18n="exam.d_h">Six changes, two underway and four planned</h2>
 <p data-i18n="exam.d_p">A single change can help explain an error. In Q2 the cart’s slope and starting speed both change. We plan to measure difficulty separately, then try combinations.</p>
 <details>
@@ -410,7 +404,7 @@
 <p data-i18n="entry.release">The films, scoring program and submission rules will appear here when final.</p>
 </details>
 </section>
-<section id="participants" class="pale">
+<section id="participants">
 <h2 id="inputs-title" data-i18n="entry.inputs">What each model will get</h2>
 <p><strong data-i18n="entry.unequal">The information is not equal.</strong> <span data-i18n="entry.plain">Nobody gets the lines, arrows or labels drawn for readers.</span></p>
 <p class="small" data-i18n="entry.lf">We plan to show LF more steps of each film than the published models. The counts are not fixed yet. Only LF gets training films grouped by kind. LF’s list includes the true form. It gets no object IDs, parameter values or labels linking films of the same object.</p>
@@ -470,7 +464,7 @@
 </table>
 <p class="small" data-i18n="entry.lfGiven">LF will get past pushes for the Q1 comparison with JEPA-WM. The incline and thrown ball have no pushes, so both LF rows use the same inputs.</p>
 </section>
-<section id="scoreboard" class="stage">
+<section id="scoreboard">
 <h2 id="board-title" data-i18n="entry.board">Scoreboard · from pictures</h2>
 <p><strong data-i18n="entry.metric">Q1 position error. Lower is better.</strong> <span data-i18n="entry.units">This page will list errors in pixels,</span> <a href="../results/index.html#rivals" data-i18n="entry.results">Results</a> <span data-i18n="entry.ratio">the error of LF divided by that of the other model.</span></p>
 <p class="small" data-i18n="entry.combine">With two bodies the table takes the mean of the two distances; the 10-pixel condition looks at each body by itself. We will fix and publish how the table sums up the films before any scores appear.</p>

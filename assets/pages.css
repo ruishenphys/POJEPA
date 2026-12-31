@@ -1,4 +1,3 @@
-@layer base {
 /* Pages share the type scale, measure and colour tokens in site.css. */
 main > section > :is(p, h2, ul, blockquote, .note), .diagram figcaption { margin-inline: auto; }
 main > header + section > h2 { margin-top: var(--s-4); }
@@ -339,4 +338,3 @@ html :is(ol.levels, p.levels-key) em { font-style: normal; font-weight: 600; col
 }
 .fact-more { display: block; margin-top: var(--s-1); }
 .clip-gap { min-height: 1.6em; margin: var(--s-3) 0 0; }
-}

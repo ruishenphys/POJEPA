@@ -1,4 +1,3 @@
-@layer base {
 /* Shared stylesheet for the PO-JEPA project pages (dataset / simulator / exam).
    Academic project-page style: restrained, readable, media-first.
    Language: every bilingual piece is written twice, <x lang="en">…</x><x lang="zh">…</x>;
@@ -590,4 +589,3 @@ main :is(p, li, td, dd, figcaption, .note) a:not(.btn) { text-decoration: underl
 .lad-ch { overflow-wrap: anywhere; }
 @media (max-width: 37.5rem) { .st-phys, .lad-ch, .lad-chn, .lad-sys, .stat .l, .tcell figcaption { font-size: .8125rem; } }
 picture { display: contents; }
-}

@@ -76,9 +76,9 @@
   const gapLine = document.querySelector("[data-gap]"), gapSaid = document.querySelector("[data-gap-said]");
   let shownStep = 0;
   function gapWords() {
-    const row = SITE.clipGaps[group.dataset.triple], at = Math.min(row.length - 1, Math.max(0, Math.round(shownStep * 2)));
-    return SITE.t(row[at] === 0 ? "home.gap0" : row[at] < .1 ? "home.gapSmall" : "home.gap", document.documentElement.dataset.lang)
-      .replace("{n}", at / 2).replace("{d}", row[at].toFixed(1));
+    const row = SITE.clipGaps[group.dataset.triple], step = Math.min(row.length - 1, Math.floor(shownStep));
+    return SITE.t(row[step] < 1 ? "home.gap0" : "home.gap", document.documentElement.dataset.lang)
+      .replace("{n}", step).replace("{d}", Math.round(row[step]));
   }
   function showGap() {
     const words = gapWords();

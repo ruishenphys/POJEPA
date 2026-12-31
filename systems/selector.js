@@ -51,15 +51,7 @@
     history.pushState({system:id}, "", "#" + id);
     select(fromHash(location.hash));
   }
-  // The menu belongs to the laboratory, so the address it leaves opens the laboratory.
-  choice.addEventListener("change", () => {
-    if (current.id === choice.value) return;
-    const url = new URL(location.href);
-    url.searchParams.set("scene", choice.value);
-    url.hash = "lab";
-    history.pushState({system:choice.value}, "", url);
-    select(panels.find(panel => panel.id === choice.value));
-  });
+  choice.addEventListener("change", () => choose(choice.value));
   for (const link of links) {
     link.addEventListener("click", event => {
       if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

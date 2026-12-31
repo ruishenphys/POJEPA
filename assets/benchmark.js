@@ -216,31 +216,18 @@
 /* A hand-set illustration, independent of the display clips and scoreboard. */
 (() => {
   const drawing = document.querySelector(".measure-error");
-  const [first, second] = drawing.querySelectorAll("input");
+  const forecast = drawing.querySelector("input");
   const comparison = drawing.querySelector("output");
-  const choice = drawing.querySelector(".count-choice");
-  const extra = drawing.querySelectorAll(".second, .ring-second");
-  let two = false;
   function compare() {
-    const a = first.valueAsNumber, b = second.valueAsNumber;
-    drawing.style.setProperty("--distance", a / first.max * 100 + "%");
-    drawing.style.setProperty("--second", b / second.max * 100 + "%");
-    const right = (a <= 10) + (b <= 10);
-    const key = !two ? (a <= 10 ? "judge.in" : "judge.out") : ["judge.none", "judge.one", "judge.both"][right];
-    const text = SITE.t(key, document.documentElement.dataset.lang).replace("{n}", a).replace("{a}", a).replace("{b}", b);
-    if (comparison.innerHTML !== text) comparison.innerHTML = text;
-    for (const slider of [first, second]) slider.setAttribute("aria-valuetext", comparison.textContent);
+    const distance = forecast.valueAsNumber;
+    drawing.style.setProperty("--distance", distance / forecast.max * 100 + "%");
+    const text = SITE.t(distance <= 10 ? "judge.in" : "judge.out", document.documentElement.dataset.lang)
+      .replace("{n}", distance);
+    if (comparison.textContent !== text) comparison.textContent = text;
+    forecast.setAttribute("aria-valuetext", text);
   }
-  for (const button of choice.children) button.addEventListener("click", () => {
-    two = button.value === "2";
-    for (const other of choice.children) other.setAttribute("aria-pressed", String(other === button));
-    for (const part of extra) part.hidden = !two;
-    first.previousElementSibling.dataset.i18n = two ? "judge.first" : "judge.move";
-    first.previousElementSibling.textContent = SITE.t(first.previousElementSibling.dataset.i18n, document.documentElement.dataset.lang);
-    compare();
-  });
-  first.parentElement.hidden = choice.hidden = false;
-  for (const slider of [first, second]) slider.addEventListener("input", compare);
+  forecast.parentElement.hidden = false;
+  forecast.addEventListener("input", compare);
   new MutationObserver(compare).observe(document.documentElement, { attributeFilter: ["data-lang"] });
   compare();
 })();

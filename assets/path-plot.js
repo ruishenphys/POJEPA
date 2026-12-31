@@ -195,8 +195,7 @@
       if (!name || !plot.clientWidth) return;
       if (!panels) layout();
       const current = paths.map(bodies => bodies.map(path => path[sample]));
-      const apart = gap(current, angular), shown = apart.toFixed(1);
-      number.value = (apart > 1e-6 && shown === "0.0" ? "< 0.1" : shown) + unit;
+      number.value = gap(current, angular).toFixed(1) + unit;
       for (const draw of panels) draw(sample);
       const values = current.map((bodies, i) => {
         const label = captions[i].textContent;

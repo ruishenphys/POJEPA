@@ -11,7 +11,6 @@
 <link rel="stylesheet" href="assets/theory.css">
 <link rel="stylesheet" href="assets/layout.css">
 <link rel="stylesheet" href="assets/home.css">
-<link rel="stylesheet" href="assets/look.css">
 </head>
 <body data-page="home" data-root="./">
 <a data-i18n="ui.skip" class="skip-link" href="#main">Skip to content</a>
@@ -19,53 +18,47 @@
 <noscript><p class="no-script"><a href="index.html">Home</a> · <a href="theory/index.html">Question and theory</a> · <a href="systems/index.html">Systems</a> · <a href="method/index.html">Method</a> · <a href="benchmark/index.html">Benchmark</a> · <a href="results/index.html">Results</a> · <a href="release/index.html">Paper and data</a><br>The moving drawings need JavaScript.</p></noscript>
 <main id="main">
 <header class="hero hero-home">
-<h1 data-i18n="home.h1">Learning Reusable Physical Laws in Latent World Models</h1>
 <div class="hero-text">
-<p data-i18n="home.sub" class="subtitle">An accurate forecast does not show that a model has learned the law: two laws can fit one film and part when the wheel starts faster. We propose simulated films, a model called LF that chooses a law and predicts with it, and an exam that changes the start.</p>
-<p data-i18n="home.draft" class="draft-line">Working draft. Only the wheel has an exam result, from simulated positions. Nothing from pictures yet.</p>
+<h1 data-i18n="home.h1">Learning Reusable Physical Laws in Latent World Models</h1>
+<p data-i18n="home.sub" class="subtitle">An accurate forecast does not show that a model has learned the physical law. We propose a simulated data set, a model called LF that chooses a law and predicts with it, and an exam that changes the start.</p>
+<p data-i18n="home.draft" class="draft-line">Working draft. Only the wheel has an exam result so far, from simulated positions. No exam from pictures has a result yet.</p>
 <div class="buttons">
-<a data-i18n="home.btn_theory" class="btn" href="theory/index.html">The theory in drawings</a>
+<a data-i18n="home.btn_theory" class="btn" href="theory/index.html#faster">Change the speed</a>
 <a data-i18n="home.btn_results" class="more-link" href="results/index.html">Wheel results</a>
 </div>
 </div>
-<div class="hero-show"><p class="hero-src" data-i18n="hero.src">Calculated from two formulas, not by a model</p>
-<div data-hero></div>
+<div class="hero-show"><div data-hero></div>
 <p class="hero-key"><span class="ka"><span data-i18n="hero.a">Resistance grows with the speed</span></span><span class="kb"><span data-i18n="hero.b">Resistance grows with its square</span></span></p>
-<p data-i18n="hero.note" class="small muted">An example with one wheel, not the exam; the exam’s faster question uses other wheels. The start and the strength of the second law are fitted to the filmed motion. In the faster run both laws begin at the same place and speed. Faint marks are earlier moments.</p>
+<p data-i18n="hero.note" class="small muted">An example with one wheel, not the exam; the exam’s faster question uses other wheels. The start and the strength of the second law are fitted to the original motion. In the fast run both laws begin at the same place and speed. Percentages: the gap as a share of the angle turned under the first law.</p>
 </div>
 </header>
 <section class="split">
 <div>
 <h2 data-i18n="home.tw_h">A right place does not prove a right law</h2>
-<p data-i18n="home.tw_p">The two laws in the picture above are <b>twin laws</b>: two different laws that give nearly the same motion on the films shown and part when the conditions change. Every film shows a law only under its own conditions; what would happen under others, it may leave open.</p>
-<p data-i18n="home.tw_p2">Nor does one right place say much about our own model, LF, which picks a law from the film and predicts with it. After the wheel’s exam we forced it to use the wrong kind of resistance. For wheels with resistance, 53 % of its forecasts still ended within 10 pixels of the true place, 32 steps after the stop. With the right kind it was 86 %. (A step is one time interval of the simulation.)</p>
+<p data-i18n="home.hook">In the first picture above both laws put the mark in nearly the same place. A good forecast of that motion does not say which law stands behind it.</p>
+<p data-i18n="home.tw_p">We call such a pair <b>twin laws</b>: two different laws that give nearly the same motion on the films shown and part when the conditions change. Every film shows a law only under its own conditions; what would happen under others, it may leave open.</p>
+<p data-i18n="home.tw_p2">Nor does one right place say much about our own model, LF, which picks a law from the film and predicts with it. After the wheel’s exam we forced it to use the wrong kind of resistance. For wheels with resistance, 53 % of its forecasts still ended within 10 pixels of the true place, 32 steps after the stop. With the right kind it was 86 %. (A step is one time interval of the simulation.)</p>
 <p><a data-i18n="home.tw_link" href="results/index.html">The wheel’s results and their limits</a></p>
 </div>
 <figure class="shares">
-<p class="shares-when" data-i18n="results.k_when">A separate check after the wheel’s exam; it had no part in the verdict · wheels with resistance only · law chosen by us, not by LF</p>
+<p class="shares-when" data-i18n="results.k_when">After the wheel’s exam · wheels with resistance only · law chosen by us, not by LF</p>
 <p class="shares-top" data-i18n="results.k_top">Share of forecasts within 10 pixels of the true place, 32 steps ahead</p>
 <div class="share"><p><span data-i18n="results.k_right">LF forced to use the right kind of resistance</span> <b>86 %</b></p><div class="share-bar"><i style="width:86.3%"></i></div></div>
 <div class="share wrong"><p><span data-i18n="results.k_wrong">LF forced to use the wrong kind</span> <b>53 %</b></p><div class="share-bar"><i style="width:53.1%"></i></div></div>
-<figcaption data-i18n="results.k_cap">Simulated positions. 369 questions where the resistance grows with the speed (86.3 % and 53.5 %) and 357 where it grows with the square (86.3 % and 52.7 %), after each of five trainings. No condition was set for this.</figcaption>
+<figcaption data-i18n="results.k_cap">Simulated positions. 369 questions where the resistance grows with the speed (86.3 % and 53.5 %) and 357 where it grows with the square (86.3 % and 52.7 %), after each of five trainings. No condition was set for this.</figcaption>
 </figure>
 </section>
 <section class="stage compare">
-<h2 data-i18n="home.strip_h">Six systems, one scene of each so far</h2>
+<h2 data-i18n="home.strip_h">The framework in six systems, one scene of each so far</h2>
 <p data-i18n="home.strip_p" class="section-lead">Each scene has three kinds of object; a kind fixes the form of the law. In the three clips the objects look alike, start in the same way and get the same pushes. Pick a system and watch how far apart the marks get.</p>
 <div class="picker tiles" role="group" data-i18n-aria="fig.picker" aria-label="Choose a scene to compare three laws">
-<button type="button" data-scene="wheel" aria-describedby="alt-wheel" aria-pressed="true"><img src="assets/media/scenes/wheel_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.wheel">Rotation</b><small data-i18n="scene.wheel">Wheel</small></button>
-<button type="button" data-scene="spring" aria-describedby="alt-spring" aria-pressed="false"><img src="assets/media/scenes/spring_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.spring">Vibration</b><small data-i18n="scene.spring">Spring</small></button>
-<button type="button" data-scene="incline" aria-describedby="alt-incline" aria-pressed="false"><img src="assets/media/scenes/incline_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.incline">Incline</b><small data-i18n="scene.incline">Cart on a slope</small></button>
-<button type="button" data-scene="thrown_ball" aria-describedby="alt-thrown_ball" aria-pressed="false"><img src="assets/media/scenes/thrown_ball_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.thrown_ball">Kinematics</b><small data-i18n="scene.thrown_ball">Thrown ball</small></button>
-<button type="button" data-scene="two_pucks" aria-describedby="alt-two_pucks" aria-pressed="false"><img src="assets/media/scenes/two_pucks_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.two_pucks">Newton’s laws</b><small data-i18n="scene.two_pucks">Two pucks</small></button>
-<button type="button" data-scene="collision" aria-describedby="alt-collision" aria-pressed="false"><img src="assets/media/scenes/collision_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.collision">Collision</b><small data-i18n="scene.collision">Two beads on a ring</small></button>
+<button type="button" data-scene="wheel" aria-pressed="true"><img src="assets/media/scenes/wheel_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.wheel">Rotation</b><small data-i18n="scene.wheel">Wheel</small></button>
+<button type="button" data-scene="spring" aria-pressed="false"><img src="assets/media/scenes/spring_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.spring">Vibration</b><small data-i18n="scene.spring">Spring</small></button>
+<button type="button" data-scene="incline" aria-pressed="false"><img src="assets/media/scenes/incline_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.incline">Incline</b><small data-i18n="scene.incline">Cart on a slope</small></button>
+<button type="button" data-scene="thrown_ball" aria-pressed="false"><img src="assets/media/scenes/thrown_ball_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.thrown_ball">Kinematics</b><small data-i18n="scene.thrown_ball">Thrown ball</small></button>
+<button type="button" data-scene="two_pucks" aria-pressed="false"><img src="assets/media/scenes/two_pucks_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.two_pucks">Newton’s laws</b><small data-i18n="scene.two_pucks">Two pucks</small></button>
+<button type="button" data-scene="collision" aria-pressed="false"><img src="assets/media/scenes/collision_C_strobe.jpg" width="512" height="512" alt="" aria-hidden="true" decoding="async"><b data-i18n="sys.collision">Collision</b><small data-i18n="scene.collision">Two beads on a ring</small></button>
 </div>
-<span id="alt-wheel" data-i18n="alt.wheel" hidden>The mark on the rim at successive angles.</span>
-<span id="alt-spring" data-i18n="alt.spring" hidden>The disc at several points along its straight track.</span>
-<span id="alt-incline" data-i18n="alt.incline" hidden>The cart at several points along the slope.</span>
-<span id="alt-thrown_ball" data-i18n="alt.thrown_ball" hidden>The ball rising and falling along an arc.</span>
-<span id="alt-two_pucks" data-i18n="alt.two_pucks" hidden>Two pucks moving along parallel tracks.</span>
-<span id="alt-collision" data-i18n="alt.collision" hidden>Two beads at successive points on a ring.</span>
 <div data-triple="wheel">
 <figure data-law="A"><video muted loop playsinline autoplay preload="metadata" width="512" height="512" data-i18n-aria="law.wheel.A" aria-label="No resistance"  poster="assets/media/scenes/wheel_A.jpg" src="assets/media/scenes/wheel_A.mp4"></video><figcaption data-i18n="law.wheel.A">No resistance</figcaption></figure>
 <figure data-law="B"><video muted loop playsinline autoplay preload="metadata" width="512" height="512" data-i18n-aria="law.wheel.B" aria-label="Resistance grows with the speed"  poster="assets/media/scenes/wheel_B.jpg" src="assets/media/scenes/wheel_B.mp4"></video><figcaption data-i18n="law.wheel.B">Resistance grows with the speed</figcaption></figure>
@@ -76,7 +69,7 @@
 <p data-i18n="clip.note" class="small">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
 <p class="links-row"><a data-i18n="home.big_link" data-enlarge href="systems/index.html#wheel">Enlarge the clips and compare the curves</a> <a data-i18n="home.f_link" href="systems/index.html">All systems, with the scenes that are planned</a></p>
 </section>
-<section class="field">
+<section>
 <h2 data-i18n="home.q_h">The seven questions behind this work</h2>
 <ol class="seven">
 <li><span data-i18n="th.q1">Is predicting accurately the same as having learned the physical law?</span></li>
@@ -89,9 +82,9 @@
 </ol>
 <p><a data-i18n="home.q_link" href="theory/index.html#questions">What we can answer so far, question by question</a></p>
 </section>
-<section class="heads">
-<h2 data-i18n="home.b_h">Learning a law can go wrong in three places</h2>
-<p data-i18n="home.b_lead" class="section-lead">The framework has one part for each. When a model answers wrongly, each place is to get its own check before the model is blamed.</p>
+<section>
+<h2 data-i18n="home.b_h">Learning a law can go wrong in three places. The framework has one part for each</h2>
+<p data-i18n="home.b_lead" class="section-lead">When a model answers wrongly, each place is to get its own check before the model is blamed.</p>
 <div class="grid-3 art">
 <div>
 <!-- break1 -->
@@ -128,11 +121,11 @@
 </div>
 </div>
 </section>
-<section class="pale heads">
-<h2 data-i18n="home.m_h">LF: choose a law, then follow it</h2>
+<section>
+<h2 data-i18n="home.m_h">LF: learn the law, then follow it</h2>
 <p data-i18n="home.m_p" class="section-lead">LF scores candidate laws on everything it has seen of the motion, takes the best one and follows it step by step. It can take a wrong one. In the wheel’s exam the right form was on its list, but nobody told it which one it was, or when something was pushed. It was given simulated positions, not pictures.</p>
 <figure class="diagram lf">
-<figcaption data-i18n="fig.lfCap">An example drawn by us: a spring that gets stiffer the further it is pulled, q̈ = −kq³ + h(t). q is its displacement from rest (the thin grey line), q̇ its velocity, q̈ its acceleration, k its stiffness, sign q̇ the direction alone, and h(t) the acceleration caused by a push. The curves in panels 1, 3 and 4 are calculated from this equation, with time running to the right. We set the selected term and the error bars; LF did not find them. The dashed box is an option that this example does not use, and neither did the wheel’s exam, which began at step 2, from simulated positions.</figcaption>
+<figcaption data-i18n="fig.lfCap">An example drawn by us: a spring that gets stiffer the further it is pulled, q̈ = −kq³ + push. q is its displacement from rest (the thin grey line), q̇ its velocity and sign q̇ the direction alone. The curves in panels 1, 3 and 4 are calculated from this equation, with time running to the right. We set the selected term and the error bars; LF did not find them. The dashed box is an option. The wheel’s exam began at step 2, from simulated positions, and did not use it.</figcaption>
 <div class="panels" role="img" data-i18n-aria="fig.lf" aria-label="Four panels. Stills of a spring turn into positions with error bars. One term, q³, is selected; a dashed box holds an optional learned curve, added acceleration against position. Free motion plus the change caused by a push gives the pushed motion. From the last reading the path is followed for 32 steps, or for 8 and then 24, and ends at the same point.">
 <!-- lf -->
 <svg viewBox="0 0 228 253" aria-hidden="true">
@@ -151,11 +144,11 @@
 </div>
 
 </figure>
-<blockquote data-i18n="home.m_quote">With the right law, the right numbers, the right start and known pushes, a forecast can stay with the truth step by step for as long as the conditions hold. We fix a margin beforehand and count how many steps it stays inside. Whether the law was learned has to be tested on another film, under changed conditions. Whether it also serves another scene needs a test of its own.</blockquote>
+<blockquote data-i18n="home.m_quote">With the right law, the right start and known pushes, a forecast can follow the truth step by step for as long as the conditions hold. Fix a margin beforehand: up to the first step outside it, every step of the forecast was close enough. Whether the law was learned has to be tested on another film, under changed conditions. Whether it also serves another scene needs a test of its own.</blockquote>
 <p><a data-i18n="home.m_link" href="method/index.html">More about the method</a></p>
 </section>
-<section class="heads">
-<h2 data-i18n="home.e_h">The exam changes the start, where twin laws should part</h2>
+<section>
+<h2 data-i18n="home.e_h">The exam asks where the two laws disagree</h2>
 <p data-i18n="home.e_p" class="section-lead">The film stops. Question 1: where will the object be if nobody pushes any more? Question 2: where, if it starts again in another way: from another place, on another slope, with a faster throw? The model has stopped learning by then. In five scenes question 2 is set against one named wrong law, which should fail there; whether it does is part of what we check. The wheel differs: there question 1 is the one set against a wrong law, and question 2 goes to other wheels that turn faster.</p>
 <figure class="diagram exam">
 <div class="panels" role="img" data-i18n-aria="fig.exam" aria-label="Two plots of displacement over 46 steps. After the film stops, the ordinary and the stiffening spring stay close through step 32. Released from another place, they are clearly apart at step 32.">
@@ -229,13 +222,13 @@
 </figure>
 <p><a data-i18n="home.e_link" href="benchmark/index.html">What the benchmark asks, system by system</a></p>
 </section>
-<section class="pale">
+<section>
 <h2 data-i18n="home.s_h">Where the work stands</h2>
 <p class="facts-top" data-i18n="results.f_top">The wheel’s exam. Input: simulated positions, no pictures. Nobody outside the project has checked it yet.</p>
 <dl class="facts">
-<div><dt><span data-i18n="results.f0t">Training: right form of law, 15 choices</span> <b>15 / 15</b></dt><dd><span data-i18n="results.f0">Five trainings, three kinds of wheel in each. The right form was on LF’s list. This counts choices made in training, not answers on new wheels</span></dd></div>
-<div><dt><span data-i18n="results.f1t">New wheels, question 1: law named rightly</span> <b>71 %</b></dt><dd><span data-i18n="results.f1">Averaged over the three kinds of wheel. Three laws to choose from: pure guessing is right one time in three on average</span></dd></div>
-<div><dt><span data-i18n="results.f2t">Question 1, step 32: LF’s error ÷ that of the reference program</span> <b data-i18n="results.f2v">0.99 to 1.06</b></dt><dd><span data-i18n="results.f2">The range over three kinds of wheel and two versions of the reference program. That program is given the three true forms and has to find which one applies. One-sided upper 95 % bound: 1.10</span> <a data-i18n="results.f2a" href="results/index.html#ratio">How this ratio is made</a></dd></div>
+<div><dt><span data-i18n="results.f0t">Training: right form of law, 15 choices</span> <b>15 / 15</b></dt><dd><span data-i18n="results.f0">Five trainings, three kinds of wheel in each. The right form was on LF’s list</span></dd></div>
+<div><dt><span data-i18n="results.f1t">New wheels, question 1: law named rightly</span> <b>71 %</b></dt><dd><span data-i18n="results.f1">Averaged over the three kinds of wheel. One law out of three; guessing gets a third</span></dd></div>
+<div><dt><span data-i18n="results.f2t">Question 1, step 32: LF’s error ÷ that of the reference program</span> <b data-i18n="results.f2v">0.99 to 1.06</b></dt><dd><span data-i18n="results.f2">The range over three kinds of wheel and two versions of the reference program. That program is given the three true forms and has to find which one applies. One-sided upper 95 % bound: 1.10</span> <a data-i18n="results.f2a" href="results/index.html#ratio">How this ratio is made</a></dd></div>
 </dl>
 <ul>
 <li data-i18n="home.s1">One scene of six, the wheel, has passed its exam, at the fifth attempt, from simulated positions and not from pictures.</li>

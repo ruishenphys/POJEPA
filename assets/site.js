@@ -64,35 +64,9 @@
   /* The way on at the foot of every page: the next page in the order of the nav (the first one from the landing page). */
   function nextPage(here, r) {
     var foot = document.querySelector("footer .inner"), at = SITE.sections.map(function (s) { return s.id; }).indexOf(here);
-    if (!foot) return;
-    foot.insertAdjacentHTML("afterbegin", fork());
-    var next = SITE.sections[at + 1]; if (!next) return;
+    var next = SITE.sections[at + 1]; if (!foot || !next) return;
     foot.insertAdjacentHTML("afterbegin", '<p class="next-page"><a href="' + r + next.href + '"><span data-i18n="ui.next">Next: </span><b data-i18n="nav.' +
-      next.id + '">' + SITE.t("nav." + next.id, "en") + '</b></a></p>');
-  }
-
-  /* The idea of the site in one line: the two laws of the first picture (same numbers as hero.js), nine film lengths long. */
-  function fork() {
-    var G = .2, K = .220434, W0 = 1.003963, C = -.000305, T = 9, W = 1240, H = 210, a = "", b = "";
-    for (var i = 0; i <= 120; i++) {
-      var t = T * i / 120, x = (W * i / 120).toFixed(1);
-      a += (i ? "L" : "M") + x + " " + (H - 8 - 38 * (1 - Math.exp(-G * t)) / G).toFixed(1);
-      b += (i ? "L" : "M") + x + " " + (H - 8 - 38 * (C + Math.log(1 + K * W0 * t) / K)).toFixed(1);
-    }
-    return '<figure class="fork" data-draw><svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" aria-hidden="true"><rect class="film-part" width="' + (W / T).toFixed(1) + '" height="' + H +
-      '"/><path class="fa" d="' + a + '"/><path class="fb" d="' + b + '"/></svg><figcaption data-i18n="ui.fork">' + SITE.t("ui.fork", "en") + "</figcaption></figure>";
-  }
-
-  /* Curves over time are drawn from left to right when they first come into view, bars grow to their value. */
-  function drawOnce() {
-    var found = all("[data-draw], .exam .panels svg, .lf .panels svg, .share-bar, .err-track");
-    if (reduceMotion || !("IntersectionObserver" in window)) return;
-    html.classList.add("draws");
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) { if (e.isIntersecting) { e.target.watched.forEach(function (el) { el.classList.add("is-drawn"); }); io.unobserve(e.target); } });
-    }, { threshold: .2 });
-    /* a clipped picture counts as out of view, so its parent is watched */
-    found.forEach(function (el) { el.classList.add("to-draw"); (el.parentNode.watched = el.parentNode.watched || []).push(el); io.observe(el.parentNode); });
+      next.id + '">' + SITE.t("nav." + next.id, "en") + '</b> <span aria-hidden="true">→</span></a></p>');
   }
 
   /* The stylesheet decides when the nav folds (--nav-collapse: 1 on .topnav inside a media query). Without that rule the
@@ -352,7 +326,7 @@
   }
 
   function init() {
-    buildNav(); buildTiles(); drawOnce(); speedButtons(); teaserGrid();
+    buildNav(); buildTiles(); speedButtons(); teaserGrid();
     autoplayOnScreen(); lazyDetails();
     apply(initial()); copyButtons(); window.addEventListener("load", toTop);
     all(".lang-toggle").forEach(function (b) {
