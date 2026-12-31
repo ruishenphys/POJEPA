@@ -118,7 +118,7 @@ SITE.add({
   "try.incline": { en: "Change the slope in the laboratory", zh: "到实验室调节坡角" }
 });
 SITE.add({
-  "compare.guides": { en: "Lines, arrows and labels are for the reader. No model sees them.", zh: "线条、箭头和文字标注是给读者看的。模型都看不到这些标注。" }
+  "compare.guides": { en: "Lines, arrows and labels are for the reader. No model sees them. Colours and line styles only tell the three laws apart; here none of them is the wrong one.", zh: "线条、箭头和文字标注是给读者看的。模型都看不到这些标注。颜色和线型只用来区分三条规律，这里不表示哪一条是错的。" }
 });
 SITE.add({
   "path.rest": { en: "Place of rest", zh: "平衡位置" }

@@ -21,6 +21,7 @@ main > section > h3 { margin-top: var(--s-7); }
 .w-ghost { fill: none; stroke: var(--line); stroke-width: 1.5; }
 .w-ref { fill: none; stroke: var(--line-strong); stroke-width: 1.75; }
 .s-true.tip { fill: var(--accent); stroke: none; }
+.s-parts { fill: none; stroke: var(--lf); stroke-width: 3; stroke-dasharray: 7 7; }
 .s-twin.tip { fill: white; stroke-dasharray: none; }
 .w-axis, .w-tick { fill: none; stroke: var(--line-strong); stroke-width: 1.25; }
 .w-row-line { fill: none; stroke: var(--line); }
@@ -32,6 +33,7 @@ main > section > h3 { margin-top: var(--s-7); }
 .w-dot { fill: var(--ink-2); }
 .w-now { fill: var(--accent); }
 .w-now.twin { fill: white; stroke: var(--baseline); stroke-width: 3; }
+.w-now.parts { fill: white; stroke: var(--lf); stroke-width: 3; }
 .w-gone { fill: white; stroke: var(--line); stroke-width: 2; }
 .w-ruler { fill: #EDF2FC; stroke: var(--line-strong); }
 .w-law { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
@@ -56,6 +58,7 @@ main > section > h3 { margin-top: var(--s-7); }
 .t-words .pre { font-size: var(--fs-sm); color: var(--ink-2); margin: 0; }
 .w-key .k-once::before { border-top: 9px solid #C3CCDC; border-radius: 5px; }
 .w-key .k-ref::before { border-top: 2px solid var(--line-strong); }
+.w-key .k-parts::before { border-top: 3px dashed var(--lf); }
 .w-key .k-twin::before { border-top: 3px dashed var(--baseline); }
 .w-twins { display: grid; grid-template-columns: 14rem 1fr; gap: var(--s-5); align-items: center; }
 .w-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-5); align-items: center; }

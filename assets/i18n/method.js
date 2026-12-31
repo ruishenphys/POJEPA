@@ -5,13 +5,13 @@ SITE.add({
 
   "method.f_h": { en: "The full procedure in four steps", zh: "完整流程的四步" },
   "method.s1_h":  { en: "Read where the objects are", zh: "读出物体在哪里" },
-  "method.s1_p": { en: "A video encoder with fixed weights turns each picture into features, that is, into lists of numbers. A small program, the reader, finds the object in them at each step. It is trained without true positions. It checks itself: the features at the object’s place now must be found again at the place it reads later. The speed is not read from a picture; it is found together with the law.", zh: "权重固定的视频编码器把每幅画面变成一组组数字，叫做特征。一个小程序再从特征里逐步定位物体，我们叫它读数器。训练读数器时，不给它真实位置，由它自己核对：它在后面的画面里定位物体，再看那个位置的特征是否和先前一致。速度不从画面读，而是和规律一起算出来。" },
+  "method.s1_p": { en: "A video encoder with fixed weights turns each picture into features, that is, into lists of numbers. A small program, the reader, finds the object in them at each step. It is trained without true positions. It learns from a tracker, a program that follows the object in the pixels of the teaching films. The speed is not read from a picture; it is found together with the law.", zh: "权重固定的视频编码器把每幅画面变成一组组数字，叫做特征。一个小程序再从特征里逐步定位物体，我们叫它读数器。训练读数器时，不给它真实位置，由一个跟踪程序来教它：这个程序直接在训练片子的像素里跟踪物体。速度不从画面读，而是和规律一起算出来。" },
   "method.s2_h":  { en: "Choose the law", zh: "选出规律" },
   "method.s2_p": { en: "LF combines a few general terms into candidate laws and can add one curve that it learns itself. Every candidate is scored on the whole path. It also has to say how large the reading errors are, that is, the gaps between read and true positions. Claiming larger errors costs points, so a missing force cannot be explained away for free. LF follows the candidate with the best score, and that can be a wrong one.", zh: "LF 把几个常用的函数项组合成候选规律，也可以再加一条自己学出来的曲线。LF 根据整段轨迹给每条候选打分，还要为每条候选估计读数误差，也就是读出的位置和真实位置差多少。误差估得越大，扣分越多，所以漏掉一个力，推给“读数不准”也要扣分。LF 采用得分最好的那条，它也可能是错的。" },
   "method.s3_h": { en: "Split free motion from pushes", zh: "分开自由运动和推力的影响" },
   "method.s3_p": { en: "The chosen law gives two parts: how the object moves without a push, and what a push changes. The second is the difference between the pushed path and the free path from the same start. Both come from the same law. Nothing is fitted a second time.", zh: "用选出的规律算两次：没人推时物体怎么动，受推时怎么动。从同一个起点出发，两条路径在每一刻的位置差，就是推力造成的变化。两部分出自同一条规律，不需要重新拟合。" },
   "method.s4_h":  { en: "Follow it step by step", zh: "一步一步往后推" },
-  "method.s4_p": { en: "Question 1 starts from the last moment seen. In a forecast of 32 steps, the state reached at step 8 (position and speed) is the start of the next 24. With the same law, the same pushes and no new pictures, this ends where 32 steps in one go end. (The thrown ball stops at step 20.) In five scenes question 2 keeps the law and the numbers found in the film and starts from a new state that is given. When new pictures arrive, LF fits again: the start, the numbers and, if necessary, the law.", zh: "第一题从看到的最后一刻开始预测。以预测 32 步为例，走到第 8 步时，用那一刻的状态（位置和速度）作为起点，再走 24 步。只要规律和推力不变，又没有新画面，终点就和一口气走 32 步相同。（抛球只考到第 20 步。）有五个场景的第二题沿用从片子里找到的规律和数值，从另外给定的新状态出发。有新画面时，LF 重新拟合：起点、数值，必要时连规律也重选。" },
+  "method.s4_p": { en: "Question 1 starts from the last moment seen. In a forecast of 32 steps, the state reached at step 8 (position and speed) is the start of the next 24. With the same law, the same pushes and no new pictures, this ends where 32 steps in one go end. (For the thrown ball scoring ends at step 20.) In five scenes question 2 keeps the law and the numbers found in the film and starts from a new state that is given. When new pictures arrive, LF fits again: the start, the numbers and, if necessary, the law.", zh: "第一题从看到的最后一刻开始预测。以预测 32 步为例，走到第 8 步时，用那一刻的状态（位置和速度）作为起点，再走 24 步。只要规律和推力不变，又没有新画面，终点就和一口气走 32 步相同。（抛球只考到第 20 步。）有五个场景的第二题沿用从片子里找到的规律和数值，从另外给定的新状态出发。有新画面时，LF 重新拟合：起点、数值，必要时连规律也重选。" },
   "method.eq_cap": { en: "The acceleration is the sum of a few selected terms, a learned curve if wanted, and h(t), the acceleration caused by pushes that nobody announces.", zh: "加速度 = 选出的几项 + 一条学出的曲线（可选）+ h(t)，也就是没有事先说明的推力造成的加速度。" },
 
   "method.g_h": { en: "What LF is given, and what it has to find", zh: "哪些已经给定，哪些要 LF 自己找" },
@@ -32,7 +32,7 @@ SITE.add({
   "method.u_p": { en: "The programs that sit the exam use only a part of the method.", zh: "参加考试的程序只用了方法的一部分。" },
   "method.u_a": { en: "Part of LF", zh: "LF 的部分" },
   "method.u_b": { en: "Where it is used", zh: "用在哪里" },
-  "method.u1a": { en: "Choosing the terms of a law on whole paths, with the reading error picked from a few sizes; hidden pushes; one law followed step by step", zh: "根据整段轨迹选规律的各项，读数误差从预设的几档里选；处理没有告诉它的推力；一步一步按同一条规律预测" },
+  "method.u1a": { en: "Choosing the terms of a law on whole paths, summing over a few sizes of the reading error; hidden pushes; one law followed step by step", zh: "根据整段轨迹选规律的各项，对预设的几档读数误差求和；处理没有告诉它的推力；一步一步按同一条规律预测" },
   "method.u1b": { en: "In the programs that sit the exam", zh: "参加考试的程序已经采用" },
   "method.u2a": { en: "Reading places from pictures", zh: "从画面读位置" },
   "method.u2b": { en: "Only in the tests that start from pictures, which have no result yet", zh: "只用于从画面开始的考试，那部分还没有成绩" },
@@ -40,7 +40,7 @@ SITE.add({
   "method.u3b": { en: "Not used in teaching. In five scenes the numbers found in one film are used for a second question about the same object", zh: "训练时没有用。在五个场景里，从一段片子得到的数值会用来回答关于同一个物体的第二题" },
   "method.u4a": { en: "Four separate options: keeping several laws open; finding out by itself which films show the same object; a law or a push that changes suddenly; the learned curve", zh: "四个独立的选项：同时留着几条规律；自己判断哪些片子拍的是同一个物体；规律或推力突然改变；用学出的曲线" },
   "method.u4b": { en: "Small trials only, not in an exam", zh: "只做过小规模试验，考试没有采用" },
-  "method.u5a": { en: "A safeguard against films that were read wrongly; the ideal calculation that limits the chance of losing the true law", zh: "减少读错的片子带来的影响的方法；限制误排真规律概率的理想算法" },
+  "method.u5a": { en: "A safeguard against films that were read wrongly; the ideal calculation that limits the chance of losing the true law", zh: "减轻误读片子影响的方法；限制误排真规律概率的理想算法" },
   "method.u5b": { en: "Derived on paper only", zh: "只有推导" },
 
   "method.t_h": { en: "What is behind it, and where it stops", zh: "有什么依据，适用到哪里" },
@@ -74,12 +74,12 @@ SITE.add({
   "fits.lin": { en: "Candidate: pull grows with q", zh: "候选一：弹力与 q 成正比" },
   "fits.cub": { en: "Candidate: pull grows with q³", zh: "候选二：弹力与 q³ 成正比" },
   "fits.lin_p": { en: "The path passes close to every reading. But the misses come in runs, some to one side and then some to the other. To keep this law, one has to say the readings are off by 0.035.", zh: "路径离每个读数都不远。可是偏差一段偏上、一段偏下，不像随机的误差。要留住这条规律，就得说读数误差有 0.035。" },
-  "fits.cub_p": { en: "What is left is small and changes sides from reading to reading. A reading error of 0.010 is enough, and claiming less error costs fewer points.", zh: "剩下的偏差很小，忽上忽下。读数误差只要估 0.010 就够了；误差估得小，扣的分也少。" },
+  "fits.cub_p": { en: "What is left is small and lies on both sides of the curve. A reading error of 0.010 is enough, and claiming less error costs fewer points.", zh: "剩下的偏差很小，两侧都有。读数误差估 0.010 就够；误差估得小，扣的分也少。" },
   "fits.lin_alt": { en: "Thirteen readings of a spring and the best path under a pull that grows with q. The misses, drawn below, run to one side and then to the other; typical size 0.035.", zh: "弹簧的十三个读数，和弹力与 q 成正比时拟合得最好的路径。下方画出偏差：一段偏上，一段偏下，典型大小 0.035。" },
   "fits.cub_alt": { en: "The same thirteen readings and the best path under a pull that grows with q cubed. The misses are small and scattered; typical size 0.010.", zh: "同样的十三个读数，和弹力与 q³ 成正比时拟合得最好的路径。偏差小而分散，典型大小 0.010。" },
   "fits.q": { en: "Displacement q", zh: "位移 q" },
   "fits.r": { en: "Reading minus path, enlarged", zh: "读数减去路径（放大）" },
   "fits.x": { en: "step 24", zh: "第 24 步" },
-  "fits.cap": { en: "How step 2 tells two candidates apart, in one example made by us. Both curves are fitted to the same dots, each with the start, speed and strength that suit it best. The dots lie on the path of the cubic spring, with small offsets set by hand. The band is the typical miss (root mean square). The first displacement is the unit. LF did not make this choice, and with larger reading errors the two could not be told apart.", zh: "用我们自己做的一个例子，看第 2 步怎样分辨两条候选规律。两条曲线拟合的是同一组点，起点、速度和强弱都取对自己最有利的。这些点取自三次方弹簧的路径，再加上手工设定的小偏移。浅色带是典型偏差（均方根）。位移以开始时的位移为单位。这不是 LF 做出的选择；读数误差再大一些，这两条就分不开了。" },
+  "fits.cap": { en: "How step 2 tells two candidates apart, in one example made by us. Both curves are fitted to the same dots, each with the start, speed and strength that suit it best. The dots lie on the path of the cubic spring, with small offsets set by hand. The band is the typical miss (root mean square). The first displacement is the unit. LF did not make this choice, and larger reading errors would make the two harder to tell apart.", zh: "用我们自己做的一个例子，看第 2 步怎样分辨两条候选规律。两条曲线拟合的是同一组点，起点、速度和强弱都取对自己最有利的。这些点取自三次方弹簧的路径，再加上手工设定的小偏移。浅色带是典型偏差（均方根）。位移以开始时的位移为单位。这不是 LF 做出的选择；读数误差越大，这两条就越难分开。" },
   "fits.h": { en: "Step 2 in one example: the same readings, two candidates", zh: "用一个例子看第 2 步：同一组读数，两条候选" }
 });

@@ -20,7 +20,7 @@
     const least = Object.keys(rows).reduce((a, b) => cost(b) < cost(a) ? b : a);
     const law = key => {
       const parts = NAMES.map((name, i) => key[i] === "1" ? [rows[key].c[i], name] : null).filter(Boolean);
-      return "<i>q̈</i> = " + (parts.map(([c, name], i) => (c <= 0 ? "−" : i ? "+" : "") + (i ? " " : "") + `${Math.abs(c).toFixed(2)}&nbsp;<i>${name}</i>`).join(" ") || "0");
+      return "<i>q̈</i> = " + (parts.map(([c, name], i) => { const none = Math.abs(c) < .005; return (none ? i ? "+ " : "" : c < 0 ? "−" + (i ? " " : "") : i ? "+ " : "") + `${none ? "(≈ 0)" : Math.abs(c).toFixed(2)}&nbsp;<i>${name}</i>`; }).join(" ") || "0");
     };
     let now = "100";
     const tried = ["100"];
@@ -37,18 +37,20 @@
     const says = add(side, "p", "play-says"); says.setAttribute("role", "status");
     const list = add(terms, "div", "play-list");
     function plot() {
-      const x = i => 46 + 330 * i / 60, y = q => 80 - 52 * q, z = r => 222 - 300 * Math.max(-.14, Math.min(.14, r));
-      const path = rows[now].path, off = readings.map((r, i) => r - path[i * 5]);
+      const x = i => 46 + 330 * i / 60, y = q => 80 - 52 * q, path = rows[now].path, off = readings.map((r, i) => r - path[i * 5]);
+      // Two scales for the misses, never cut off: the wide one for poor fits, one eight times finer when every miss is below .1.
+      const wide = off.some(r => Math.abs(r) > .1), most = wide ? .8 : .1, z = r => 222 - 42 * r / most;
       const good = now === least;
-      return `<svg viewBox="0 0 384 296" role="img" aria-label="${t("terms_alt", { s: rows[now].size.toFixed(3) })}">` +
-        text(6, 14, t("q")) + `<path class="p-axis" d="M46 22V138"/><path class="p-rest" d="M46 ${y(0)}H376"/>` +
+      return `<svg viewBox="0 0 390 312" role="img" aria-label="${t("terms_alt", { s: rows[now].size.toFixed(3) })}">` +
+        text(376, 14, t("q"), 'text-anchor="end"') + `<path class="p-axis" d="M46 22V138"/><path class="p-rest" d="M46 ${y(0)}H376"/>` +
         [1, 0, -1].map(v => text(38, y(v) + 5, signed(v, 0), 'text-anchor="end"')).join("") +
         `<path class="p-fit${good ? "" : " other"}" d="M${path.map((q, i) => x(i).toFixed(1) + "," + y(q).toFixed(1)).join(" ")}"/>` +
         readings.map((q, i) => `<circle r="3.6" cx="${x(i * 5).toFixed(1)}" cy="${y(q).toFixed(1)}"/>`).join("") +
-        text(6, 166, t("off")) + `<path class="p-axis" d="M46 176V268"/><path class="p-rest" d="M46 222H376"/>` +
-        [.1, 0, -.1].map(v => text(38, z(v) + 5, signed(v, v ? 1 : 0), 'text-anchor="end"')).join("") +
+        text(6, 166, t("off") + (wide ? "" : ` (${t("finer")})`)) + `<path class="p-axis" d="M46 176V268"/><path class="p-rest" d="M46 222H376"/>` +
+        [most, 0, -most].map(v => text(38, z(v) + 5, signed(v, v ? 1 : 0), 'text-anchor="end"')).join("") +
+        [0, 6, 12].map(i => `<path class="p-axis" d="M${x(i * 5).toFixed(1)} 138v5M${x(i * 5).toFixed(1)} 268v5"/>` + text(x(i * 5), 288, i + 1, 'text-anchor="middle"')).join("") +
         off.map((r, i) => `<path class="p-stick${good ? " ok" : ""}" d="M${x(i * 5).toFixed(1)} 222V${z(r).toFixed(1)}"/>`).join("") +
-        text(376, 288, t("time"), 'text-anchor="end"') + "</svg>";
+        text(352, 306, t("time"), 'text-anchor="end"') + "</svg>";
     }
     function draw() {
       ask.innerHTML = t("terms_ask");
@@ -86,7 +88,8 @@
     const spot = (a, r = R) => [Math.sin(a) * r, -Math.cos(a) * r].map(v => v.toFixed(1));
     const point = (list, s) => { const i = Math.min(list.length - 1, Math.floor(s)), j = Math.min(list.length - 1, i + 1); return list[i] + (list[j] - list[i]) * (s - i); };
     function pictures() {
-      const card = cards[at], pick = picks[at], angle = point(card.true, Math.min(step, pick === null ? STOP : END)), mine = pick === null ? 0 : point(card.laws[pick], step);
+      // Before the choice the picture shows what was read and nothing of the true motion.
+      const card = cards[at], pick = picks[at], angle = pick === null || step <= STOP ? point(card.read, Math.min(step, STOP)) : point(card.true, step), mine = pick === null ? 0 : point(card.laws[pick], step);
       const label = t(pick === null ? "wheel_alt" : "wheel_alt2", { n: at + 1, d: pick === null ? "" : card.miss[pick].toFixed(1) });
       const [x, y] = spot(angle), [mx, my] = spot(mine);
       const trail = card.read.slice(Math.max(0, Math.floor(Math.min(step, STOP)) - 8), Math.floor(Math.min(step, STOP)) + 1)
@@ -95,11 +98,12 @@
         `<g class="hw-spokes" transform="rotate(${(angle * 180 / Math.PI).toFixed(1)})">${[0, 60, 120].map(d => `<path transform="rotate(${d})" d="M0 -97V97"/>`).join("")}</g><circle class="hw-hub" r="4"/>` +
         (step <= STOP ? trail : "") + `<circle class="g-true" cx="${x}" cy="${y}" r="7"/>` +
         (pick !== null && step > STOP ? `<circle class="g-near" cx="${x}" cy="${y}" r="${(10 / 44 * R).toFixed(1)}"/><circle class="g-mine" cx="${mx}" cy="${my}" r="12"/>` : "") + "</svg>";
-      const top = Math.max(...card.true, ...(pick === null ? [] : card.laws[pick])) * 1.05, X = s => 34 + 336 * s / END, Y = a => 196 - 168 * a / top;
+      // One scale for all wheels and all choices, so that the picture gives away nothing of what comes.
+      const X = s => 34 + 336 * s / END, Y = a => 182 - 14 * a;
       const line = (list, a, b) => list.slice(a, b + 1).map((v, i) => X(a + i).toFixed(1) + "," + Y(v).toFixed(1)).join(" ");
       const to = Math.floor(step);
       plot.innerHTML = `<svg viewBox="0 0 384 236" aria-hidden="true"><rect class="g-ahead" x="${X(STOP)}" y="20" width="${X(END) - X(STOP)}" height="176"/><path class="p-axis" d="M34 20V196H370"/>` +
-        text(34, 13, t("angle")) + text(X(0), 214, "0", 'text-anchor="middle"') + text(X(STOP), 214, STOP, 'text-anchor="middle"') + text(X(END), 214, END, 'text-anchor="middle"') +
+        text(34, 13, t("angle")) + [0, 5, 10].map(v => `<path class="p-axis" d="M29 ${Y(v)}h5"/>` + text(25, Y(v) + 5, v, 'text-anchor="end"')).join("") + text(X(0), 214, "0", 'text-anchor="middle"') + text(X(STOP), 214, STOP, 'text-anchor="middle"') + text(X(END), 214, END, 'text-anchor="middle"') +
         text(X(STOP) - 6, 34, t("film"), 'text-anchor="end"') + text(X(STOP) + 6, 34, t("ahead")) + text(370, 232, t("steps"), 'text-anchor="end"') +
         card.read.slice(0, Math.min(to, STOP) + 1).map((a, i) => `<circle r="2" cx="${X(i).toFixed(1)}" cy="${Y(a).toFixed(1)}"/>`).join("") +
         (pick === null || to <= STOP ? "" : `<polyline class="g-truth" points="${line(card.true, STOP, to)}"/><polyline class="g-forecast" points="${line(card.laws[pick], STOP, to)}"/>`) + "</svg>";

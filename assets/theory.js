@@ -109,7 +109,7 @@
       const film = state.mode === "fast" ? "" : `<rect class="w-film" x="${x(0)}" y="12" width="${x(1) - x(0)}" height="${H - 50}"/>` +
         (x(1) - x(0) > 60 ? text(x(0) + 6, 28, t("tw_seen"), 'class="soft"') : "");
       const marks = range(0, end, end > 1 ? end : 2).filter(v => end < 5 || v === end || (v % 2 === 0 && v < end - (W < 420 ? 1 : 0))).map(v => text(x(v), H - 20, v, 'text-anchor="middle"')).join("");
-      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 3 ? gap.toFixed(1) : Math.round(gap);
+      const gap = Math.abs(a(end) - b(end)) / a(end) * 100, share = gap < 10 ? gap.toFixed(1) : Math.round(gap);
       const bracket = at === end && gap >= 2 ? `<path class="w-gap" d="M${x(end) + 5} ${y(a(end))}V${y(b(end))}"/>` + text(x(end) + 12, (y(a(end)) + y(b(end))) / 2 + 6, share + " %", 'class="w-gap-num"') : "";
       plot.innerHTML = svg(W, H, t("tw_plot"), film + `<path class="w-axis" d="M58 12V${H - 38}H${right}"/>` + marks +
         range(0, Math.floor(top / step) * step, Math.floor(top / step)).map(v => text(50, y(v) + 5, v, 'text-anchor="end"')).join("") +
@@ -383,12 +383,12 @@
       plot.innerHTML = svg(W, H, t("cu_plot"), `<path class="w-axis" d="M44 28V${H - 40}H${W - 20}"/>` +
         [0, 8, 16, 24, 32].map(n => text(x(n), H - 22, n, 'text-anchor="middle"')).join("") + [0, 5, 10, 15].map(v => text(36, y(v) + 5, v, 'text-anchor="end"')).join("") +
         text(44, 16, t("cu_y"), 'class="soft"') + text(W - 20, H - 4, t("cu_x"), 'text-anchor="end" class="soft"') +
-        `<path class="s-once" d="${path(0, start, 32)}"/><path class="s-twin" d="${path(0, start, s)}"/><path class="s-twin" d="${path(s, mid, 32 - s)}"/>` +
-        `<path class="w-cut" d="M${x(s)} 28V${H - 40}"/><circle class="w-now twin" r="7" cx="${x(s)}" cy="${y(mid[0])}"/><circle class="w-now" r="7" cx="${x(32)}" cy="${y(once[0])}"/>`);
+        `<path class="s-once" d="${path(0, start, 32)}"/><path class="s-parts" d="${path(0, start, s)}"/><path class="s-parts" d="${path(s, mid, 32 - s)}"/>` +
+        `<path class="w-cut" d="M${x(s)} 28V${H - 40}"/><circle class="w-now parts" r="7" cx="${x(s)}" cy="${y(mid[0])}"/><circle class="w-now" r="7" cx="${x(32)}" cy="${y(once[0])}"/>`);
       words.said = t("cu_say", {d: Math.abs(once[0] - twice[0]).toFixed(3), a: once[0].toFixed(3), b: twice[0].toFixed(3), s, r: 32 - s});
     }
     const key = make("div", "w-key", host);
-    make("span", "k-once", key, "cu_once"); make("span", "k-twin", key, "cu_two");
+    make("span", "k-once", key, "cu_once"); make("span", "k-parts", key, "cu_two");
     draw();
     return draw;
   }

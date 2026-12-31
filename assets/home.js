@@ -50,7 +50,7 @@
       const [ax, ay] = spot(a(i / FLASHES)), [bx, by] = spot(b(i / FLASHES)), shade = (.18 + .4 * i / FLASHES).toFixed(2);
       flashes += `<g opacity="${shade}"><circle class="hw-dot" cx="${ax}" cy="${ay}" r="7"/><circle class="hw-ring" cx="${bx}" cy="${by}" r="12"/></g>`;
     }
-    return `<svg viewBox="-190 -190 380 362" role="img" aria-label="${word("alt_" + part)}">` +
+    return `<svg viewBox="-190 -190 380 380" role="img" aria-label="${word("alt_" + part)}">` +
       `<circle class="hw-rim" r="${R}"/>${wedge}<g class="hw-spokes" transform="rotate(${(one * 180 / Math.PI).toFixed(2)})">` +
       [0, 60, 120].map(d => `<path transform="rotate(${d})" d="M0 -146V146"/>`).join("") + `</g>` +
       `<path class="hw-a" d="${arc(one, 170)}"/><path class="hw-b" d="${arc(two, 180)}"/>` +
@@ -112,7 +112,7 @@
   const says = bar.appendChild(document.createElement("p"));
   button.type = "button"; Object.assign(slider, { type: "range", min: 0, max: LAST, step: 1 });
   function draw() {
-    const x = START + STEP * step;
+    const half = Math.floor(step * 2 + .01) / 2, x = START + STEP * half;   // the curves are known at every half step; label, dots and gaps use the same one
     const gaps = plots.map(plot => {
       const ends = plot.curves.map(({ part, dot, points }) => {
         const past = points.filter(p => p[0] <= x + .01), end = past.at(-1);
@@ -120,12 +120,12 @@
         dot.setAttribute("cx", end[0]); dot.setAttribute("cy", end[1]);
         return end[1];
       });
-      plot.svg.classList.toggle("running", step < LAST);
+      plot.svg.classList.toggle("running", half < LAST);
       plot.marks.forEach(m => { m.style.visibility = m.cx.baseVal.value <= x + .01 ? "" : "hidden"; });
       return Math.abs(ends[0] - ends[1]) / PIXEL;
     });
-    slider.value = step; name.textContent = t("step"); button.textContent = t(on ? "pause" : "play");
-    says.innerHTML = t("apart").replace("{n}", Math.round(step)).replace("{a}", gaps[0].toFixed(1)).replace("{b}", gaps[1].toFixed(1));
+    slider.step = on ? .5 : 1; slider.value = half; name.textContent = t("step"); button.textContent = t(on ? "pause" : "play");
+    says.innerHTML = t("apart").replace("{n}", half % 1 ? half.toFixed(1) : half).replace("{a}", gaps[0].toFixed(1)).replace("{b}", gaps[1].toFixed(1));
   }
   function run(now) {
     asked = 0;
