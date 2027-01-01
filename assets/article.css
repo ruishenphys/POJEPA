@@ -54,7 +54,7 @@ html[data-lang="zh"] .article .float > figcaption, html[data-lang="zh"] .article
 .scene-grid figure { margin: 0; } .scene-grid img { width: 100%; height: auto; display: block; } .scene-grid figcaption { margin: .3rem 0 0; font-size: .9375rem; line-height: 1.4; color: var(--ink); }
 .article .diagram { margin: 0; max-width: none; } .article .diagram .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .article .diagram svg text { font-family: var(--article); } .article .key { font-size: 1rem; margin-top: .5rem; }
 .article .shares { max-width: 34rem; } .article .shares .share b { font-size: 1.0625rem; }
-.table-body { overflow-x: auto; } .cell-l, .part-view { display: none; }
+.table-body { overflow-x: auto; } .cell-l, .part-view, .article .no-pictures { display: none; }
 .article table { width: 100%; border-collapse: collapse; font-size: .9375rem; line-height: 1.4; font-family: inherit; margin: 0; min-width: 40rem; }
 .article table :is(th, td) { padding: .5rem .75rem; text-align: left; vertical-align: top; border: 0; font-family: inherit; font-size: inherit; color: var(--ink); font-weight: 400; text-transform: none; letter-spacing: 0; }
 .article thead th { font-weight: 700; vertical-align: bottom; background: var(--tint-2); } .article thead tr:first-child th { border-top: 1px solid var(--ink); } .article thead tr:last-child th { border-bottom: 1px solid var(--ink); }
@@ -202,3 +202,23 @@ html body .contents details > summary { border: 0; } html body .contents summary
   .article .note-wheel { display: none; } .article .results td .cell-note { display: block; grid-column: 1 / -1; color: var(--ink-2); font-size: .875rem; line-height: 1.45; margin: -.4rem 0 .3rem; }
   .article #tab-seven tbody td:last-child { width: auto; }
 }
+/* the first look, below the abstract: the three parts of the work, the six scenes, where it stands */
+.article .six { list-style: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .75rem; margin: 1.25rem 0 0; padding: 0; } .article .six li { margin: 0; }
+.article .six a { display: block; color: var(--ink); text-decoration: none; font-size: .9375rem; line-height: 1.35; } .article .six img { display: block; width: 100%; height: auto; margin-bottom: .4rem; }
+.article .six :is(b, small) { display: block; } .article .six small { font-size: .875rem; color: var(--muted); } .article .six a:hover b { text-decoration: underline; text-underline-offset: .15em; }
+.article .stands { margin: -.5rem 0 1rem; padding: .75rem 1rem; max-width: none; background: var(--tint); border-left: 3px solid var(--part); }
+/* a drawing in parts on a phone; Table 1 and Table 3 in fewer lines */
+.part-view { position: relative; } .part-view i { position: absolute; background: var(--sheet, white); }
+@media (max-width: 40rem) {
+  .article .six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem .5rem; }
+  .article #fig-lf .part-view { width: 100%; max-width: 24rem; margin: 0 auto 1rem; } .article #fig-lf .part-view:first-child { max-width: 17rem; }
+  .article .results td.pic { display: none; } .article .no-pictures { display: block; }
+  .article :is(.laws, .pairs) tbody td { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: 0 .75rem; align-items: baseline; } .article .pairs tbody td { grid-template-columns: minmax(0, 1fr) 3rem; }
+  .article .laws tbody td > :not(.cell-l) { grid-column: 2; } .article .laws tbody tr { padding-block: .55rem; }
+}
+/* Figure 7: one answer of the exam in each scene, above the counts */
+.article .case-key { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0 0 .5rem; font-size: .9375rem; } .case-key span::before { content: ""; display: inline-block; width: 1.5rem; margin-right: .45rem; vertical-align: .25em; border-top: 2.5px solid #1A1A1A; }
+.case-key .kc::before { border-color: #4A48C8; } .case-key .kb::before { border-top-style: dashed; border-color: #BD491F; } .case-key .kr::before { box-sizing: border-box; width: 1rem; height: 1rem; vertical-align: -.15em; border: 1.5px solid #6B7686; border-radius: 50%; }
+.tw-case { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .25rem 0 .5rem; } .tw-case svg { display: block; width: 100%; height: auto; max-width: none; background: #F3F7FC; } .article .tw-case p { margin: .35rem 0 0; font-size: .875rem; line-height: 1.4; color: var(--ink-2); }
+.tw-case path { fill: none; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; } .tw-case .c-true { stroke: #1A1A1A; stroke-width: 1.7; } .tw-case .c-lf { stroke: #4A48C8; } .tw-case .c-wrong { stroke: #BD491F; stroke-dasharray: 3 2.2; } .tw-case .c-track { stroke: #C3CCDC; stroke-width: 2.4; }
+.c-ring { fill: none; stroke: #6B7686; stroke-width: .7; } .c-start { fill: #8A94A3; } .c-true-end { fill: #1A1A1A; } .c-lf-end { fill: none; stroke: #4A48C8; stroke-width: 1.4; } .c-wrong-end { fill: none; stroke: #BD491F; stroke-width: 1.3; }

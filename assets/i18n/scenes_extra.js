@@ -158,7 +158,7 @@ SITE.add({
   "compare.pastPush": { en: "JEPA-WM is one of the published models we plan to compare with LF. In that test, both models get a record of past pushes.", zh: "我们计划比较 LF 和已发表的模型 JEPA-WM。两个模型在这项测试中都会得到此前的推力记录。" },
   "compare.examRole": { en: "asks where the laws predict different motion", zh: "针对不同规律的预测差异出题" },
   "lab.peers": { en: "Three laws side by side. Colours only tell them apart; none of them is the wrong one here.", zh: "三条规律并列比较。颜色只用来区分，这里没有哪一条是错的。" },
-  "compare.beadQuestion": { en: "Release the beads twice, once for a slow hit and once for a fast hit. Both beads are scored 32 steps after each release.", zh: "分两次释放珠子，让它们一次低速碰撞，一次高速碰撞。每次松手后第 32 步，两颗珠子都计分。" },
+  "compare.beadQuestion": { en: "Release the beads twice, once for a slow hit and once for a fast hit. Both beads are scored 32 steps after the slow release and 10 steps after the fast one.", zh: "分两次释放珠子，让它们一次低速碰撞，一次高速碰撞。慢的一次看松手后第 32 步，快的一次看第 10 步，两颗珠子都计分。" },
   "compare.springQuestion": { en: "Release the disc from rest at a different position. The place 32 steps after the release is scored.", zh: "把圆盘移到另一个位置，从静止状态释放。看松手后第 32 步的位置。" },
   "compare.slopeQuestion": { en: "Change the slope and increase the cart’s starting speed. The place 24 steps after the restart is scored.", zh: "改变坡角，提高小车的初速度。看重新出发后第 24 步的位置。" }
 });

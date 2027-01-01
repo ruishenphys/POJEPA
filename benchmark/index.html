@@ -26,7 +26,7 @@
 <a href="#scoreboard"><span data-i18n="demo.scores">Scoreboard</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v13m-5-5 5 5 5-5"/></svg></a>
 </div>
 </div>
-<p class="subtitle" data-i18n="demo.intro">A world model predicts how a scene changes. The film stops. Question 1 (Q1) asks where the disc goes next. Question 2 (Q2) asks where it goes if we release the same spring elsewhere. The two spring laws predict similar paths in Q1 and differ more in Q2.</p>
+<p class="subtitle" data-i18n="demo.intro">This exam tests whether a world model holds the law of a motion, not only whether it forecasts well. A film stops. Question 1 (Q1) asks where the object goes next. Question 2 (Q2) changes the conditions and asks again. Here is one spring under two laws: their forecasts nearly agree in Q1 and part in Q2.</p>
 </header>
 <figure class="spring-demo" aria-labelledby="spring-caption" aria-describedby="spring-turn">
 <p id="spring-caption" data-i18n="demo.ask">Black tracks the disc, the mass on a stiffening spring. The spring’s pull grows with the cube of the stretch. Rust shows an ordinary spring with pull proportional to stretch, fitted once to the shared grey trace. A step is one interval of simulated time.</p>
@@ -150,7 +150,7 @@
 </details>
 </figcaption>
 </figure>
-<p class="small muted exam-status" data-i18n="bench.status">Paper draft. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures. The benchmark is not open for download or submission.</p>
+<p class="small muted exam-status" data-i18n="bench.status">Working draft. This site reports wheel, cart and thrown ball so far; all three passed, from simulated positions and not from pictures. The benchmark is not open for download or submission.</p>
 <section id="systems">
 <h2 id="systems-title" data-i18n="bench.g_h">What each system asks</h2>
 <p class="section-lead" data-i18n="paper.conditions">Training ends before the test. Our model LF chooses a law to predict positions. A hidden push is one the model is not told about.</p>
@@ -196,14 +196,14 @@
 <th scope="row"><span data-i18n="sys.two_pucks">Newton’s laws</span> <span data-i18n="scene.two_pucks">Two pucks</span></th>
 <td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedTwo">Both positions</span></div></td>
 <td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
-<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead48">48 steps from restart</b> <span data-i18n="paper.pucks">Both pucks start again from rest at step 0 and get the same long push. LF is told when it begins and ends, and one puck’s speed when it ends. Where is the other puck at step 48? Only that puck is scored.</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.ahead48">48 steps from restart</b> <span data-i18n="paper.pucks">Both pucks start again from rest at step 0 and get the same new push, weaker than those in the teaching films. LF is told when it begins and ends, and one puck’s velocity when it ends. Where is the other puck at step 48? Only that puck is scored.</span></div></td>
 <td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.loss">Confusing dry friction with drag proportional to speed</span></div></td>
 </tr>
 <tr>
 <th scope="row"><span data-i18n="sys.collision">Collision</span> <span data-i18n="scene.collision">Two beads on a ring</span></th>
 <td><span class="metric" aria-hidden="true" data-i18n="demo.q1">Q1</span><div><b data-i18n="paper.s32">8, 16, 32 steps after the stop</b> <span data-i18n="paper.judgedTwo">Both positions</span></div></td>
 <td><span class="metric" aria-hidden="true" data-i18n="bench.c_push">Hidden pushes</span><span data-i18n="bench.yes">yes</span></td>
-<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.collisionClock">32 steps after each release</b> <span data-i18n="paper.collision">Release twice for one slow and one fast collision</span></div></td>
+<td><span class="metric" aria-hidden="true" data-i18n="demo.q2">Q2</span><div><b data-i18n="paper.collisionClock">32 steps after the slow release, 10 after the fast one</b> <span data-i18n="paper.collision">Release twice for one slow and one fast collision</span></div></td>
 <td><span class="metric" aria-hidden="true" data-i18n="paper.fail">Wrong law</span><div><b data-i18n="demo.q2">Q2</b> <span data-i18n="paper.hit">Confusing a fixed fraction of relative speed lost with one that grows with impact speed</span></div></td>
 </tr>
 </tbody>
@@ -218,7 +218,7 @@
 <li data-i18n="judge.reference">Objects of one kind follow one form of law, such as pull proportional to stretch; its numbers (parameters) vary from object to object. The <b>reference program</b> is given the three true forms, how the parameters vary and how objects are usually pushed. It must infer this object’s kind, parameters and pushes.</li>
 <li data-i18n="judge.forced"><b>Wheel only</b> · After scoring, a separate check forced LF to use the wrong resistance law.</li>
 </ul>
-<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after each of two releases. The wheel and the spring are judged by ratios of errors instead.</p>
+<p class="note" data-i18n="judge.scope"><b>Where 10 pixels decide.</b> For the cart, ball, pucks and beads, every position that counts must be within 10 pixels at the last scored step. Question 1 counts both pucks and both beads. Question 2 counts only the other puck, at step 48 from the restart, and both beads, at step 32 after the slow release and step 10 after the fast one. The wheel and the spring are judged by ratios of errors instead.</p>
 <figure class="measure-error">
 <div class="count-choice" role="group" data-i18n-aria="judge.count" aria-label="How many objects count" hidden><button type="button" aria-pressed="true" value="1" data-i18n="judge.count1">One object counts</button><button type="button" aria-pressed="false" value="2" data-i18n="judge.count2">Two objects count</button></div>
 <div class="measure-layout" role="img" data-i18n-aria="judge.alt" aria-label="The black line shows the forecast error on a scale from 0 to 25 pixels, with a line at 10. A diamond marks the error of the reference program at 5 pixels and a square that of the nearest wrong law at 20.">
@@ -259,7 +259,7 @@
 <li data-i18n="judge.apart">Give two laws different names when Q2 can tell them apart: right in more than 55 % of the films of these two kinds.</li>
 </ol>
 </details>
-<p class="small muted" data-i18n="judge.other">For conditions 2, 3, 5 and 6 the one-sided 95 % bound has to meet the cutoff, not only the measured value: the upper bound where a maximum is set, the lower bound where a minimum is set. Such a bound allows for the chance of the draw. For the beads the conditions become final when their exam is set. The spring is judged by ratios instead: on Q2, LF’s error 32 steps after the release, divided by that of an ordinary spring fitted to the same films; lower is better. Its full list of conditions is not on this page yet.</p>
+<p class="small muted" data-i18n="judge.other">For conditions 2, 3, 5 and 6 the one-sided 95 % bound has to meet the cutoff, not only the measured value: the upper bound where a maximum is set, the lower bound where a minimum is set. Such a bound allows for the chance of the draw. For the beads, condition 2 covers Q1 as well. The spring has seven conditions of its own: the right form in all 15 choices; on Q1 at most half the error of moving straight on; on both questions a smaller error than with average numbers, and at most 1.25 times that of the reference program; on Q2, for the stiffening spring, at most 0.7 of the error of an ordinary spring fitted to the same films; the law named in more than two thirds of the films, and for no kind more than 8 points less often than by the reference program; and with 64 teaching films at most 1.10 times the error with 4.</p>
 <p data-i18n="judge.open">More than one law can fit what was seen. A model may say so and must still predict a position. A missing forecast counts as no movement.</p>
 </section>
 <section id="exam-check">
@@ -532,8 +532,8 @@
 </section>
 </main>
 <footer><div class="inner">
-<p data-i18n="ui.footer">Working draft. All scenes are simulated. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures.</p>
-<p data-i18n="ui.updated">Last updated 31 December 2026</p>
+<p data-i18n="ui.footer">Working draft. All scenes are simulated. This site reports three of its six scenes so far: wheel, cart and thrown ball passed their exams, from simulated positions and not from pictures.</p>
+<p data-i18n="ui.updated">Last updated 1 January 2027</p>
 </div></footer>
 <script src="../assets/sections.js"></script>
 <script src="../assets/site.js"></script>

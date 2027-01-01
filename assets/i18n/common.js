@@ -5,8 +5,8 @@ SITE.add({
   "ui.nav_aria":   { en: "Site sections", zh: "站内导航" },
   "ui.to_top":     { en: "Back to top", zh: "回到顶部" },
   "ui.back_home":  { en: "Back to project page", zh: "返回项目主页" },
-  "ui.footer": { en: "Working draft. All scenes are simulated. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。六个场景里，轮子、小车和抛球通过了正式考试，输入是模拟的位置，不是画面。" },
-  "ui.updated": { en: "Last updated 31 December 2026", zh: "最后更新：2026 年 12 月 31 日" },
+  "ui.footer": { en: "Working draft. All scenes are simulated. This site reports three of its six scenes so far: wheel, cart and thrown ball passed their exams, from simulated positions and not from pictures.", zh: "论文初稿。所有场景都是仿真的。六个场景里，这个网站目前报告三个：轮子、小车和抛球，它们都通过了考试，输入是模拟的位置，不是画面。" },
+  "ui.updated": { en: "Last updated 1 January 2027", zh: "最后更新：2027 年 1 月 1 日" },
 
   "status.ok":     { en: "ready", zh: "已完成" },
   "status.wip":    { en: "in progress", zh: "进行中" },

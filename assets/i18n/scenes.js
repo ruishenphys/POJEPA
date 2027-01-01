@@ -1,6 +1,6 @@
 SITE.add({
   "systems.planned": { en: "Planned scenes", zh: "计划中的场景" },
-  "systems.plan_note": { en: "Planned scenes have no results yet.", zh: "计划中的场景暂无结果。" },
+  "systems.plan_note": { en: "The further scenes planned for each system, listed below, have no results yet.", zh: "下面列出的各系统其他计划场景，还没有结果。" },
   "systems.wheel": { en: "How a body turns, and what slows the turning.", zh: "物体怎样转动？什么会让它减速？" },
   "systems.spring": { en: "How a body swings back and forth, and what sets its beat.", zh: "物体怎样来回振动？什么决定它振动一次所用的时间？" },
   "systems.incline": { en: "Motion on a slope, up and down, with and without loss.", zh: "比较有无阻力时小车沿斜面上滑和下滑的运动。" },
@@ -16,7 +16,7 @@ SITE.add({
 
   "scenes.title": { en: "Systems · PO-JEPA", zh: "系统 · PO-JEPA" },
   "scenes.h1":    { en: "Six systems of mechanics", zh: "六个力学系统" },
-  "scenes.sub": { en: "A system is a topic like vibration. A scene is one example, like a disc on a spring.", zh: "系统是力学中的一个主题，如振动。场景是一个具体例子，如连在弹簧上的圆盘。" },
+  "scenes.sub": { en: "The data set covers six systems, the topics of a first mechanics course, with one scene for each. In every scene three kinds of object look alike and follow different laws. Watch where their motions part.", zh: "数据集涵盖六个系统，也就是一门基础力学课的六个主题，每个系统有一个场景。每个场景里有三种物体，看起来一样，遵循的规律不同。看看它们的运动在哪里分开。" },
   "scenes.how": { en: "Each row shares a start and any pushes.", zh: "每行三段演示片的初始条件相同。有推力时，推力也相同。" },
   "scenes.lab_does":  { en: "What happens", zh: "发生了什么" },
   "scenes.lab_law":   { en: "The three laws", zh: "三种规律" },

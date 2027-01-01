@@ -1,5 +1,5 @@
 SITE.add({
-  "bench.status": { en: "Paper draft. Three of six scenes, wheel, cart and thrown ball, have passed their exams, from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。六个场景里，轮子、小车和抛球通过了考试，用的是模拟位置，没有用画面。考卷尚未开放下载或提交。" },
+  "bench.status": { en: "Working draft. This site reports wheel, cart and thrown ball so far; all three passed, from simulated positions and not from pictures. The benchmark is not open for download or submission.", zh: "论文初稿。这个网站目前报告轮子、小车和抛球：三个都通过了考试，输入是模拟的位置，不是画面。考卷尚未开放下载或提交。" },
   "bench.g_h": { en: "What each system asks", zh: "每个系统考什么" },
   "bench.g_p": { en: "In Q1 count from the stop in the film. In Q2 count from the restart, except for the wheel. There, count from the stop in each film of a different, faster wheel.", zh: "第一题从停片时算起。第二题从重新出发时算起，只有轮子例外。轮子题改看其他转得更快的轮子，从各自停片时算起。" },
   "bench.c_judged": { en: "What is judged", zh: "看哪里" }, "bench.c_push": { en: "Hidden pushes", zh: "隐藏推力" }, "bench.c_steps": { en: "First question asked at", zh: "第一题问到第几步" },
@@ -41,8 +41,8 @@ SITE.add({
   "exam.q2.spring": { en: "Release the spring from rest at another position. Count 32 steps from release.", zh: "换个位置，从静止状态释放。从松手时算起，预测第 32 步的位置。" },
   "exam.q2.incline": { en: "Change the slope and increase the starting speed. Count 24 steps from the restart.", zh: "换个坡度，提高初速度。从重新出发时算起，预测第 24 步的位置。" },
   "exam.q2.thrown_ball": { en: "Throw the ball again, faster and in another direction. Count 20 steps from this throw.", zh: "再抛一次，速度更快，方向也变。从这次抛出时算起，预测第 20 步的位置。" },
-  "exam.q2.two_pucks": { en: "Both pucks start again from rest at step 0 and get the same long push. LF is told when it begins and ends, and one puck’s speed when it ends. Where is the other puck at step 48, counted from the restart? Only that puck is scored.", zh: "第 0 步，两个冰球从静止重新出发，同时受到持续较久的同一次推力。LF 知道推力何时开始、何时结束，也知道结束时其中一个冰球的速度。从重新出发算起，第 48 步时另一个冰球在哪里？只计这一个冰球的位置。" },
-  "exam.q2.collision": { en: "Release twice for one slow and one fast collision. Count 32 steps from each release.", zh: "分两次释放珠子，让它们一次低速碰撞，一次高速碰撞。每次都从松手时算起，预测第 32 步的位置。" },
+  "exam.q2.two_pucks": { en: "Both pucks start again from rest at step 0 and get the same new push, weaker than those in the teaching films. LF is told when it begins and ends, and one puck’s velocity when it ends. Where is the other puck at step 48, counted from the restart? Only that puck is scored.", zh: "第 0 步，两个冰球从静止重新出发，受到同一次新的推力，比训练片子里的更弱。LF 知道推力何时开始、何时结束，也知道结束时其中一个冰球的速度。从重新出发算起，第 48 步时另一个冰球在哪里？只计这一个冰球的位置。" },
+  "exam.q2.collision": { en: "Release twice, for one slow and one fast collision. Count 32 steps from the slow release and 10 from the fast one.", zh: "分两次释放珠子，让它们一次低速碰撞，一次高速碰撞。从松手时算起，慢的一次预测第 32 步，快的一次预测第 10 步。" },
   "exam.w.wheel": { en: "One and the same law for all wheels (first question)", zh: "所有轮子共用一条规律（第一题）" },
   "exam.w.spring":       { en: "An ordinary spring for all", zh: "一律当成普通弹簧" },
   "exam.w.incline":      { en: "The other kind of loss", zh: "另一种损失" },
