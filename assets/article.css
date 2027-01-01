@@ -54,7 +54,7 @@ html[data-lang="zh"] .article .float > figcaption, html[data-lang="zh"] .article
 .scene-grid figure { margin: 0; } .scene-grid img { width: 100%; height: auto; display: block; } .scene-grid figcaption { margin: .3rem 0 0; font-size: .9375rem; line-height: 1.4; color: var(--ink); }
 .article .diagram { margin: 0; max-width: none; } .article .diagram .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .article .diagram svg text { font-family: var(--article); } .article .key { font-size: 1rem; margin-top: .5rem; }
 .article .shares { max-width: 34rem; } .article .shares .share b { font-size: 1.0625rem; }
-.table-body { overflow-x: auto; } .cell-l, .part-view, .article .no-pictures { display: none; }
+.table-body { overflow-x: auto; } .cell-l, .part-view, .part-say, .article .no-pictures { display: none; }
 .article table { width: 100%; border-collapse: collapse; font-size: .9375rem; line-height: 1.4; font-family: inherit; margin: 0; min-width: 40rem; }
 .article table :is(th, td) { padding: .5rem .75rem; text-align: left; vertical-align: top; border: 0; font-family: inherit; font-size: inherit; color: var(--ink); font-weight: 400; text-transform: none; letter-spacing: 0; }
 .article thead th { font-weight: 700; vertical-align: bottom; background: var(--tint-2); } .article thead tr:first-child th { border-top: 1px solid var(--ink); } .article thead tr:last-child th { border-bottom: 1px solid var(--ink); }
@@ -208,11 +208,12 @@ html body .contents details > summary { border: 0; } html body .contents summary
 .article .six :is(b, small) { display: block; } .article .six small { font-size: .875rem; color: var(--muted); } .article .six a:hover b { text-decoration: underline; text-underline-offset: .15em; }
 .article .stands { margin: -.5rem 0 1rem; padding: .75rem 1rem; max-width: none; background: var(--tint); border-left: 3px solid var(--part); }
 /* a drawing in parts on a phone; Table 1 and Table 3 in fewer lines */
-.part-view { position: relative; } .part-view i { position: absolute; background: var(--sheet, white); }
+.part-view { position: relative; } .part-view:has(i) { box-sizing: content-box; border-top: 1px solid var(--sheet, white); }
+.part-view:has(i)::after { content: ""; position: absolute; inset: -1px 0 auto; height: 2px; background: var(--sheet, white); } .part-view i { position: absolute; background: var(--sheet, white); }
 @media (max-width: 40rem) {
   .article .six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem .5rem; }
   .article #fig-lf .part-view { width: 100%; max-width: 24rem; margin: 0 auto 1rem; } .article #fig-lf .part-view:first-child { max-width: 17rem; }
-  .article .results td.pic { display: none; } .article .no-pictures { display: block; }
+  .article .results :is(td, th).pic { display: none; } .article .part-say { display: block; max-width: 24rem; margin: 1.25rem auto .5rem; font-size: .9375rem; line-height: 1.45; } .article .no-pictures { display: block; }
   .article :is(.laws, .pairs) tbody td { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: 0 .75rem; align-items: baseline; } .article .pairs tbody td { grid-template-columns: minmax(0, 1fr) 3rem; }
   .article .laws tbody td > :not(.cell-l) { grid-column: 2; } .article .laws tbody tr { padding-block: .55rem; }
 }
