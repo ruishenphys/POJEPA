@@ -5,7 +5,7 @@ SITE.add({
   "ui.nav_aria":   { en: "Site sections", zh: "站内导航" },
   "ui.to_top":     { en: "Back to top", zh: "回到顶部" },
   "ui.back_home":  { en: "Back to project page", zh: "返回项目主页" },
-  "ui.footer": { en: "Working draft. All scenes are simulated. All six scenes have passed an exam from simulated positions; nothing has been tested from pictures yet.", zh: "论文初稿。所有场景都是仿真的。六个场景都通过了以模拟位置为输入的考试；从画面开始的考试还没有做。" },
+  "ui.footer": { en: "Working draft. All scenes are simulated. All six scenes have passed an exam from simulated positions; no exam has started from pictures yet.", zh: "论文初稿。所有场景都是仿真的。六个场景都通过了以模拟位置为输入的考试；从画面开始的考试还没有做。" },
   "ui.updated": { en: "Last updated 2 January 2027", zh: "最后更新：2027 年 1 月 2 日" },
 
   "status.ok":     { en: "ready", zh: "已完成" },

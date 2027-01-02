@@ -35,7 +35,7 @@ SITE.add({
   "method.u1a": { en: "Choosing the terms of a law on whole paths, summing over a few sizes of the reading error; hidden pushes; one law followed step by step", zh: "根据整段轨迹选规律的各项，对预设的几档读数误差求和；处理没有告诉它的推力；一步一步按同一条规律预测" },
   "method.u1b": { en: "In the programs that sit the exam", zh: "参加考试的程序已经采用" },
   "method.u2a": { en: "Reading places from pictures", zh: "从画面读位置" },
-  "method.u2b": { en: "Only in the tests that start from pictures, which have no result yet", zh: "只用于从画面开始的考试，那部分还没有成绩" },
+  "method.u2b": { en: "Only in the exams that start from pictures; none has been held yet", zh: "只用于从画面开始的考试，这种考试还没有做过" },
   "method.u3a": { en: "One set of numbers for several films of one object", zh: "同一个物体的几段片子共用一组数值" },
   "method.u3b": { en: "Not used in teaching. In five scenes the numbers found in one film are used for a second question about the same object", zh: "训练时没有用。在五个场景里，从一段片子得到的数值会用来回答关于同一个物体的第二题" },
   "method.u4a": { en: "Four separate options: keeping several laws open; finding out by itself which films show the same object; a law or a push that changes suddenly; the learned curve", zh: "四个独立的选项：同时留着几条规律；自己判断哪些片子拍的是同一个物体；规律或推力突然改变；用学出的曲线" },
