@@ -13,7 +13,7 @@ SITE.add({
   "release.k1": { en: "The simulator that makes the films", zh: "生成片子的仿真器" }, "release.k2": { en: "The model LF, which chooses one of several candidate laws and predicts with it, and the program that reads positions from pictures", zh: "从候选规律中选择并据此预测的模型 LF，以及从画面读位置的程序" }, "release.k3": { en: "The exam: questions, scoring, and a set of programs with deliberate errors to check that the exam catches them", zh: "考卷：出题和打分的程序，以及一组预设了错误的程序，用来检验考卷能不能识别这些错误" }, "release.k4": { en: "The settings planned for each published model", zh: "计划为各个已发表模型采用的评测设置" },
   "release.b_link": { en: "On the benchmark page: the tasks, how scoring works, the draft rules for taking part, and an empty scoreboard", zh: "Benchmark 页上有：题目、计分办法、参评规则草案和空着的成绩榜" },
   "release.go_exam": { en: "Read the tasks", zh: "看考题" },
-  "release.go_wheel": { en: "Results for wheel, cart and thrown ball", zh: "轮子、小车和抛球的结果" },
+  "release.go_wheel": { en: "Results for all six scenes", zh: "六个场景的结果" },
   "release.l1": { en: "System", zh: "系统" },
   "release.l1p": { en: "a topic of mechanics", zh: "力学里的一个主题" },
   "release.l1e": { en: "Rotation", zh: "转动" },

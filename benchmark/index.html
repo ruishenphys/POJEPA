@@ -81,14 +81,14 @@
 <div class="spring-question">
 <h2><span data-i18n="demo.heading2">Question 2</span><span data-i18n="demo.again">Release from rest elsewhere</span></h2>
 <div class="spring-scene">
-<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="again" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. Only step 32 counts." poster="../assets/media/benchmark-again.jpg" src="../assets/media/benchmark-again.mp4"></video>
-<canvas class="spring-film" width="768" height="768" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. Only step 32 counts."></canvas>
+<video muted playsinline loop preload="none" controls data-no-speed width="512" height="512" data-question="again" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. This drawing compares them at step 32." poster="../assets/media/benchmark-again.jpg" src="../assets/media/benchmark-again.mp4"></video>
+<canvas class="spring-film" width="768" height="768" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.againAlt" aria-label="Q2 releases the same spring from rest elsewhere at step zero. Rust shows the ordinary spring and black the stiffening spring. This drawing compares them at step 32."></canvas>
 <span class="ring-label stiff"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.true">Stiffening spring</span></span>
 <span class="ring-label ordinary"><canvas width="72" height="32" aria-hidden="true"></canvas><span data-i18n="fig.copy">Ordinary spring</span></span>
 <span class="phase" aria-hidden="true"></span>
 <div class="clip-time" aria-hidden="true"></div>
 </div>
-<div class="spring-plot" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.plotAgain" aria-label="The observed motion is the same as in Q1. Displacement from rest in pixels against steps after release. At zero the spring restarts from rest elsewhere. The dots at step 32 are farther apart than in Q1. Steps 8 and 16 do not count.">
+<div class="spring-plot" role="img" aria-describedby="spring-turn" data-i18n-aria="demo.plotAgain" aria-label="The observed motion is the same as in Q1. Displacement from rest in pixels against steps after release. At zero the spring restarts from rest elsewhere. The dots at step 32 are farther apart than in Q1. Only step 32 is marked here; the exam scores every step from 1 to 56.">
 <svg viewBox="-29 -4 380 120" aria-hidden="true">
   <rect x="-29" y="-4" width="143.4" height="120" fill="var(--panel)"/>
   <rect class="unscored" x="271.6" y="-4" width="79.4" height="120"/>
@@ -113,7 +113,7 @@
 <span class="ordinate" style="top:73.333%">−40</span>
 <span class="plot-label top start" style="left:2.1053%" data-i18n="demo.rest">Displacement (px)</span>
 <span class="plot-label top cut-label" style="left:40.3684%" data-i18n="demo.release">Release</span>
-<span class="plot-label top tail-label" style="left:89.5526%" data-i18n="demo.tail">not scored</span>
+<span class="plot-label top tail-label" style="left:89.5526%" data-i18n="demo.beyond">after the dot</span>
 <span class="plot-label restart-label" data-i18n="demo.restart">new start</span>
 <span class="plot-label bottom time-axis" data-i18n="demo.stepsRelease">Steps after release</span>
 <span class="plot-label bottom" style="left:40.3684%">0</span>
@@ -130,21 +130,21 @@
 <div class="scrub"><input type="range" min="-24" max="46" value="32" step="0.5" data-i18n-aria="demo.timing" aria-label="Steps after the stop in Q1 and after the release in Q2"></div>
 <div class="jump-steps">
 <button type="button" value="0" data-i18n-aria="demo.skipZero" aria-label="Step zero. Stop in Q1, release in Q2."><span data-i18n="demo.atStop">Stop / Release</span></button>
-<button type="button" value="8" data-i18n-aria="demo.skip8" aria-label="Step 8 after the stop in Q1 and release in Q2. Only Q1 counts.">+8</button>
-<button type="button" value="16" data-i18n-aria="demo.skip16" aria-label="Step 16 after the stop in Q1 and release in Q2. Only Q1 counts.">+16</button>
-<button type="button" value="32" data-i18n-aria="demo.skip32" aria-label="Step 32 after the stop in Q1 and release in Q2. Both count.">+32</button>
+<button type="button" value="8" data-i18n-aria="demo.skip8" aria-label="Step 8 after the stop in Q1 and release in Q2. Only Q1 is marked here. The exam scores both.">+8</button>
+<button type="button" value="16" data-i18n-aria="demo.skip16" aria-label="Step 16 after the stop in Q1 and release in Q2. Only Q1 is marked here. The exam scores both.">+16</button>
+<button type="button" value="32" data-i18n-aria="demo.skip32" aria-label="Step 32 after the stop in Q1 and release in Q2. Both are marked here, and the exam scores both.">+32</button>
 </div>
 <div class="score-guide" aria-hidden="true">
 <div><span data-i18n="demo.score1">Q1 · scored at <b>+8</b>, <b>+16</b>, <b>+32</b></span><span class="now"></span></div>
-<div><span data-i18n="demo.score2">Q2 · compared here at <b>+32</b></span><span class="now"></span></div>
+<div><span data-i18n="demo.score2">Q2 · marked at <b>+32</b>, the exam scores 1 to 56</span><span class="now"></span></div>
 </div>
 </div>
 <figcaption>
-<p id="spring-turn" data-i18n="demo.turn">Only the marked steps count in this drawing. The exam itself scores Q2 of the spring at every step up to 56. In Q2, rust turns back before step 32. Black is still moving forward at step 46.</p>
+<p id="spring-turn" data-i18n="demo.turn">This drawing marks Q1 at steps 8, 16 and 32 and Q2 at step 32. The exam scores every step of Q2 from 1 to 56. In Q2, rust turns back before step 32. Black is still moving forward at step 46.</p>
 <p data-i18n="clip.note">Display clip from our simulator, drawn for this page. It is not a film of the data set or the exam, and not a model prediction.</p>
 <details>
 <summary data-i18n="demo.detail">How the clips and plots were made</summary>
-<p data-i18n="demo.span">Grey shows the same film up to the preset stop in both plots. Filled dots mark scored positions. Displacement is measured from the rest position, positive up the track to the right.</p>
+<p data-i18n="demo.span">Grey shows the same film up to the preset stop in both plots. Filled dots mark the steps compared in this drawing: 8, 16 and 32 in Q1, 32 in Q2. Displacement is measured from the rest position, positive up the track to the right.</p>
 <p data-i18n="demo.laws">We calculate the curves from the spring equations. We fit one number (a parameter), the ordinary spring’s frequency, to the positions from step −24 to the stop. Both forecasts use this fit. At zero, Q1 continues from the stop and Q2 starts from rest elsewhere. In each question both laws start with the same position and speed.</p>
 <p data-i18n="clip.help">Lines, arrows and labels are for the reader. No model sees them.</p>
 </details>
@@ -259,7 +259,7 @@
 <li data-i18n="judge.apart">Give two laws different names when Q2 can tell them apart: right in more than 55 % of the films of these two kinds.</li>
 </ol>
 </details>
-<p class="small muted" data-i18n="judge.other">For conditions 2, 3, 5 and 6 the one-sided 95 % bound has to meet the cutoff, not only the measured value: the upper bound where a maximum is set, the lower bound where a minimum is set. Such a bound allows for the chance of the draw. For the beads, condition 2 covers Q1 as well. The spring has a list of its own: conditions 1 to 5, with an ordinary spring as the only wrong law, and besides these ratios of errors to moving straight on, to the reference program and to training on 4 films. <a href="../results/index.html#spring-conditions">All of them, with results</a>.</p>
+<p class="small muted" data-i18n="judge.other">For conditions 2, 3, 5 and 6 the one-sided 95 % bound has to meet the cutoff, not only the measured value: the upper bound where a maximum is set, the lower bound where a minimum is set. Such a bound allows for the chance of the draw. For the beads, condition 2 covers Q1 as well. The spring has conditions of its own. Ratios there compare the mean error along the whole path. An answer is right when it is within 10 pixels at step 32 on Q1 and at every step from 1 to 56 on Q2. Besides, no kind of spring may be named rightly more than 8 percentage points less often than by the reference program. <a href="../results/index.html#spring-conditions">All conditions of the spring’s third exam, with results</a>.</p>
 <p data-i18n="judge.open">More than one law can fit what was seen. A model may say so and must still predict a position. A missing forecast counts as no movement.</p>
 </section>
 <section id="exam-check">

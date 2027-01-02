@@ -122,7 +122,7 @@
       const label = step < 0 ? "demo.before" :
         step === 0 ? (release ? "demo.release" : "demo.stop") :
         !release ? "demo.after" :
-        step === 8 || step === 16 ? "demo.unscoredStep" : "demo.released";
+        "demo.released";
       phase.textContent = translate(label).replace("{n}", Math.abs(step));
       const x = i < 0 ? point.x + historyOffset : point.x;
       time.style.setProperty("--elapsed", fraction(x));
@@ -153,7 +153,7 @@
       }
       const status = row.querySelector(".now");
       status.classList.toggle("counts", scored);
-      status.textContent = signed + " · " + translate(scored ? "demo.scored" : "demo.tail");
+      status.textContent = signed + " · " + translate(scored ? "demo.scored" : row === rows[0] ? "demo.tail" : "demo.unmarkedStep");
     }
     const description = step < 0 ? "demo.before" : step === 0 ? "demo.skipZero" :
       step === 8 || step === 16 ? "demo.q1Only" : step === 32 ? "demo.both" : "demo.unmarked";
