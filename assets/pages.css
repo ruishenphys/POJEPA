@@ -342,3 +342,14 @@ html :is(ol.levels, p.levels-key) em { font-style: normal; font-weight: 600; col
 }
 .scores .row-scene, .rivals .row-scene { display: block; font-weight: 400; color: var(--muted); font-size: .875rem; }
 @media (max-width: 40rem) { .scores.law tbody td > span:last-child { text-align: right; justify-self: end; } }
+/* Results: two springs drawn from the exam */
+.sp-fig { margin: 1rem 0 1.5rem; } .sp-fig .case-key { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0 0 .75rem; font-size: var(--fs-sm); max-width: none; }
+.sp-fig .case-key span::before { content: ""; display: inline-block; width: 1.5rem; margin-right: .45rem; vertical-align: .25em; border-top: 2.5px solid #1A1A1A; }
+.sp-fig .case-key .kc::before { border-color: #4A48C8; } .sp-fig .case-key .ko::before { border-color: #4A48C8; border-top-style: dotted; } .sp-fig .case-key .kb::before { border-top-style: dashed; border-color: #BD491F; }
+.sp-fig .case-key .ka::before { height: .7rem; vertical-align: -.1em; border: 0; background: linear-gradient(#1A1A1A,#1A1A1A) center/100% 2.5px no-repeat #D3DCEA; } .sp-fig .case-key .kd::before { width: .4rem; height: .4rem; border: 0; border-radius: 50%; background: #6B7686; vertical-align: .1em; }
+.sp-cols { display: grid; gap: 1.25rem; } .sp-cols .tw-scene { margin: 0 0 .35rem; font-weight: 700; } .sp-pair { display: grid; grid-template-columns: 304fr 184fr; gap: .75rem 1.25rem; } .sp-pair p { margin: .35rem 0 0; font-size: var(--fs-sm); line-height: 1.4; color: var(--ink-2); max-width: none; }
+.sp-pair svg { display: block; width: 100%; height: auto; background: #F3F7FC; } .sp-pair svg path { fill: none; stroke-width: 1.3; stroke-linejoin: round; } .sp-pair svg text { font-size: 9px; fill: #55606F; }
+.sp-pair svg .sp-band { fill: #D3DCEA; } .sp-pair svg .sp-rest { stroke: #C3CCDC; stroke-width: .7; } .sp-pair svg .sp-stop { stroke: #6B7686; stroke-width: .8; stroke-dasharray: 2 2; } .sp-read { fill: #6B7686; }
+.sp-pair svg .sp-true { stroke: #1A1A1A; stroke-width: 1.7; } .sp-pair svg .sp-lf { stroke: #4A48C8; } .sp-pair svg .sp-own { stroke: #4A48C8; stroke-width: 1.6; stroke-dasharray: .1 3; stroke-linecap: round; } .sp-pair svg .sp-wrong { stroke: #BD491F; stroke-dasharray: 3.5 2.4; }
+.sp-fig figcaption { margin-top: .75rem; } main > section > .asked.four, main > section > .asked.pucks { max-width: none; } .asked.three td { min-width: 9rem; } .asked.pucks td { white-space: normal; } .asked.four td { white-space: normal; }
+@media (max-width: 40rem) { .sp-pair svg text { font-size: 11.5px; } .sp-pair { grid-template-columns: minmax(0, 1fr); } .sp-pair > div:nth-child(2) svg { width: 62%; } }

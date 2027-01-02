@@ -2,7 +2,7 @@
 SITE.add({
   "release.title": { en: "Paper and data · PO-JEPA", zh: "论文与数据 · PO-JEPA" },
   "release.h1":  { en: "Paper, data and code", zh: "论文、数据和代码" },
-  "release.sub": { en: "The paper, the data set, the code and the benchmark are not released yet. What you can read now: the tasks, the conditions set so far, and the results of three scenes from simulated positions.", zh: "论文、数据集、代码和 Benchmark 都还没有发布。现在能看的有：考题、已经定下的及格条件，以及三个场景的考试结果（输入是模拟的位置）。" },
+  "release.sub": { en: "The paper, the data set, the code and the benchmark are not released yet. What you can read now: the tasks, the conditions set so far, and the results of all six scenes from simulated positions.", zh: "论文、数据集、代码和 Benchmark 都还没有发布。现在能看的有：考题、已经定下的及格条件，以及六个场景的考试结果（输入是模拟的位置）。" },
   "release.p1": { en: "Learning Reusable Physical Laws in Latent World Models", zh: "Learning Reusable Physical Laws in Latent World Models（在隐空间世界模型中学习可复用的物理规律）" },
   "release.p3": { en: "Working draft. The paper asks when a model has learned a law. It proposes a data set, a model and an exam that are made for each other, and derives conditions under which films can tell two laws apart.", zh: "目前是初稿。论文问的是：模型怎样才算学到规律。它提出相互配套的数据集、模型和考卷，并推导出在什么条件下，仅凭片子就能区分两条规律。" },
   "release.p_link": { en: "The question and the theory, in drawings", zh: "用图看懂问题和理论" },
