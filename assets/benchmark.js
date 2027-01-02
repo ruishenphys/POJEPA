@@ -156,7 +156,7 @@
       status.textContent = signed + " · " + translate(scored ? "demo.scored" : row === rows[0] ? "demo.tail" : "demo.unmarkedStep");
     }
     const description = step < 0 ? "demo.before" : step === 0 ? "demo.skipZero" :
-      step === 8 || step === 16 ? "demo.q1Only" : step === 32 ? "demo.both" : "demo.unmarked";
+      step % 1 ? "demo.halfStep" : step === 8 || step === 16 ? "demo.q1Only" : step === 32 ? "demo.both" : "demo.unmarked";
     range.setAttribute("aria-valuetext", translate(description).replace("{n}", Math.abs(step)));
     for (const button of jumps) button.classList.toggle("at-step", Number(button.value) === step);
   }
